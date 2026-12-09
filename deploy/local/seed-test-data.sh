@@ -2,12 +2,13 @@
 # DEVELOPMENT ONLY. Fills a fresh phoenix-local stack (deploy/local/compose.yml) with test data through the same
 # APIs the web client uses: a second administrator, a space, and many users who are members of it.
 #
-#   deploy/local/seed-test-data.sh                        # 50 members in the space "testspace"
+#   deploy/local/seed-test-data.sh                        # the space "testspace": 2 members, 1 invitation pending
 #   deploy/local/seed-test-data.sh --members 400          # a big space
 #   deploy/local/seed-test-data.sh --members 400 --pending 5 --space bigspace
 #
-# --members N   users to create (seed-NNNN@dev.alkem.io) and invite to the space
-# --pending K   leave the last K invitations unanswered, to test accepting one by hand (default 0)
+# --members N   users to create (seed-NNNN@dev.alkem.io) and invite to the space (default 3; 0 for none)
+# --pending K   leave the last K invitations unanswered, to test accepting one by hand
+#               (default 1, or 0 with --members 0)
 # --space H     handle of the space (default testspace); an existing space with that handle is reused
 #
 # Why two administrators: admin@alkem.io is seeded with roles-admin but without license-manager, and nobody may
@@ -28,7 +29,7 @@ root=$(cd "$here/../.." && pwd)
 fail() { echo "seed-test-data: $*" >&2; exit 1; }
 say() { echo "seed-test-data: $*"; }
 
-members=50 pending=0 space=testspace
+members=3 pending='' space=testspace
 while (($#)); do
   case $1 in
     --members) members=${2:?} && shift 2 ;;
@@ -37,6 +38,7 @@ while (($#)); do
     *) fail 'usage: seed-test-data.sh [--members N] [--pending K] [--space HANDLE]' ;;
   esac
 done
+[[ -n $pending ]] || pending=$((members > 0 ? 1 : 0))
 [[ $members =~ ^[0-9]+$ && $pending =~ ^[0-9]+$ ]] || fail '--members and --pending take a number'
 ((pending <= members)) || fail '--pending cannot exceed --members'
 [[ $space =~ ^[a-z0-9-]+$ ]] || fail '--space takes lowercase letters, digits and dashes'

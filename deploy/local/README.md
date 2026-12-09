@@ -104,8 +104,8 @@ A fresh database has no space `admin@alkem.io` can manage and no other users. Af
 `update.sh --reset`, fill it with:
 
 ```sh
-deploy/local/seed-test-data.sh --members 50              # a space with 50 members
-deploy/local/seed-test-data.sh --members 400 --pending 1 # a big space, one invitation left to accept by hand
+deploy/local/seed-test-data.sh                          # a space, 2 members, 1 invitation left to accept by hand
+deploy/local/seed-test-data.sh --members 400            # a big space, for load tests
 ```
 
 It creates a second administrator (`peer-admin@dev.alkem.io`; the two grant each other the platform roles

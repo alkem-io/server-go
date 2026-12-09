@@ -10,7 +10,7 @@ script fills it:
 
 ```sh
 deploy/local/update.sh --reset                               # fresh seeded database (deletes local data)
-deploy/local/seed-test-data.sh --members 400 --pending 1     # then the test data
+deploy/local/seed-test-data.sh                               # then the test data
 ```
 
 Run the second command after every fresh database. It is safe to run again: accounts, roles and members that
@@ -18,8 +18,8 @@ exist are kept.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--members N` | 50 | users `seed-0001@dev.alkem.io` … created and invited to the space |
-| `--pending K` | 0 | the last K invitations stay unanswered, to accept one by hand |
+| `--members N` | 3 | users `seed-0001@dev.alkem.io` … created and invited to the space; 0 for none |
+| `--pending K` | 1 (0 with `--members 0`) | the last K invitations stay unanswered, to accept one by hand |
 | `--space H` | `testspace` | handle of the space; an existing one is reused |
 
 A stack on other ports or under another project name: set `HTTP_PORT`, `KRATOS_ADMIN_PORT` and
