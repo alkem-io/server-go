@@ -100,8 +100,8 @@ Every outgoing email, including password recovery, arrives in the mail inbox at 
 
 ## Test data on a fresh database
 
-A fresh database has no space `admin@alkem.io` can manage and no other users. After a first start or
-`update.sh --reset`, fill it with:
+A fresh database has no space `admin@alkem.io` can manage and no other users. After a first start, or after
+`update.sh --reset` replaced the database, fill it with:
 
 ```sh
 deploy/local/seed-test-data.sh                          # a space, 2 members, 1 invitation left to accept by hand

@@ -88,16 +88,19 @@ gql() {
     -d "$(jq -n --arg q "$2" --argjson v "${3:-{\}}" '{query: $q, variables: $v}')" "$base/graphql"
 }
 
-# accept <id|email>: log in as the user and accept the pending invitation.
+# accept <id|email> <space id>: log in as the user and accept the pending invitation to that space.
 accept() {
-  local email=${1#*|} invitation
+  local email=${1#*|} pending invitation
   login "$email"
-  invitation=$(gql "$email" '{ viewer { pageStatus { pendingInvitations { id } } } }' |
-    jq -r '.data.viewer.pageStatus.pendingInvitations[0].id // empty')
-  [[ -n $invitation ]] || return 0 # already a member
+  pending=$(gql "$email" '{ viewer { pageStatus { pendingInvitations { id space { id } } } } }')
+  jq -e '(.errors | not) and .data.viewer.pageStatus.pendingInvitations' >/dev/null <<<"$pending" ||
+    { echo "seed-test-data: $email could not read its invitations" >&2; return 1; }
+  invitation=$(jq -r --arg s "$2" \
+    '[.data.viewer.pageStatus.pendingInvitations[] | select(.space.id == $s)][0].id // empty' <<<"$pending")
+  [[ -n $invitation ]] || return 0 # nothing pending for this space; the final counts show who is a member
   gql "$email" 'mutation($id: UUID!) { respondToRequest(id: $id, event: "accept") { request { state } } }' \
-    "$(jq -n --arg id "$invitation" '{id: $id}')" | jq -e '.data.respondToRequest' >/dev/null ||
-    echo "seed-test-data: $email could not accept" >&2
+    "$(jq -n --arg id "$invitation" '{id: $id}')" | jq -e '(.errors | not) and .data.respondToRequest' >/dev/null ||
+    { echo "seed-test-data: $email could not accept" >&2; return 1; }
 }
 export -f identity login gql accept
 
@@ -119,7 +122,10 @@ grant() { # grant <by> <actor> <role>
 for role in roles-admin license-manager resource-admin; do grant "$admin" "$peer_id" "$role"; done
 for role in license-manager resource-admin content-full-access; do grant "$peer" "$admin_id" "$role"; done
 
-space_id=$(sql -v handle="$space" <<<"SELECT id FROM entity WHERE entity_type = 'space' AND handle = :'handle'")
+# A subspace may carry the same handle under another parent: only a top-level space is reused.
+space_id=$(sql -v handle="$space" <<<"SELECT e.id FROM entity e JOIN entity p ON p.id = e.parent_id
+  WHERE e.entity_type = 'space' AND e.handle = :'handle' AND p.entity_type <> 'space'")
+(($(grep -c . <<<"$space_id" || true) <= 1)) || fail "more than one top-level space has the handle $space"
 if [[ -z $space_id ]]; then
   say "creating the space $space"
   account=$(gql "$admin" '{ viewer { account { id } } }' | jq -r '.data.viewer.account.id // empty')
@@ -139,6 +145,8 @@ if [[ -z $space_id ]]; then
     created=$(create)
   fi
   space_id=$(jq -r '.data.createSpace.node.id // empty' <<<"$created")
+  [[ $(jq -r '.errors[0].message // empty' <<<"$created") != 'entitlement unavailable' ]] ||
+    fail "the account of $admin already holds as many spaces as its plan allows: reuse one with --space"
   [[ -n $space_id ]] || fail "could not create the space: $(jq -c '.errors[0].message' <<<"$created")"
 fi
 
@@ -147,23 +155,32 @@ say "creating $members users"
 seq -f 'seed-%04g@dev.alkem.io' 1 "$members" | xargs -P 8 -I{} bash -c 'identity "$1" "${1%%@*}"' _ {}
 for _ in $(seq 60); do
   users=$(sql <<<"SELECT id || '|' || email FROM \"user\" WHERE email ~ '^seed-[0-9]{4}@dev\.alkem\.io$' ORDER BY email")
-  (($(wc -l <<<"$users") >= members)) && break
+  (($(grep -c . <<<"$users" || true) >= members)) && break
   sleep 1
 done
 users=$(head -n "$members" <<<"$users")
-(($(wc -l <<<"$users") == members)) || fail 'Core did not create every user'
+(($(grep -c . <<<"$users" || true) == members)) || fail 'Core did not create every user'
 
 say 'inviting them to the space'
+batches=$(cut -d'|' -f1 <<<"$users" | jq -Rn -c '[inputs] as $ids | range(0; $ids | length; 50) | $ids[.:. + 50]')
+[[ -n $batches ]] || fail 'no users to invite'
 while read -r batch; do
   gql "$admin" 'mutation($r: UUID!, $a: [UUID!]) { invite(resource: $r, input: {actors: $a, roles: ["member"]}) { outcome } }' \
     "$(jq -n --arg r "$space_id" --argjson a "$batch" '{r: $r, a: $a}')" | jq -e '.data.invite' >/dev/null ||
     fail 'could not invite'
-done < <(cut -d'|' -f1 <<<"$users" | jq -Rn -c '[inputs] | _nwise(50)')
+done <<<"$batches"
 
 say "accepting as $((members - pending)) users"
-head -n $((members - pending)) <<<"$users" | xargs -P 6 -I{} bash -c 'accept "$1"' _ {}
+head -n $((members - pending)) <<<"$users" | xargs -P 6 -I{} bash -c 'accept "$1" "$2"' _ {} "$space_id" ||
+  fail 'not every user could accept'
 
-holders=$(gql "$admin" 'query($r: UUID!) { rolePolicies(resource: $r) { role actorType holders } }' \
-  "$(jq -n --arg r "$space_id" '{r: $r}')" |
-  jq -r '.data.rolePolicies[] | select(.role == "member" and .actorType == "user") | .holders')
-say "done. Space $base/$space has $holders members; $pending invitations pending (the last seed-NNNN users)"
+
+# The counts are read back, not assumed: a user who was already a member gets no new invitation.
+vars=$(jq -n --arg r "$space_id" '{r: $r}')
+holders=$(gql "$admin" 'query($r: UUID!) { rolePolicies(resource: $r) { role actorType holders } }' "$vars" |
+  jq -er '.data.rolePolicies[] | select(.role == "member" and .actorType == "user") | .holders') ||
+  fail 'could not read the member count'
+open=$(gql "$admin" 'query($r: UUID!) { requests(resource: $r, state: INVITED, first: 500) { edges { node { id } } pageInfo { hasNextPage } } }' "$vars" |
+  jq -er '.data.requests | "\(.edges | length)\(if .pageInfo.hasNextPage then "+" else "" end)"') ||
+  fail 'could not read the pending invitations'
+say "done. Space $base/$space has $holders members and $open pending invitations"

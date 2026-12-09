@@ -1,6 +1,6 @@
 ---
 name: local-test-data
-description: Fill a fresh local stack (deploy/local) with test data - a second administrator, a space and many member users - through the same APIs the web client uses. Use right after creating a database from scratch (update.sh --reset or a first start), or when a test needs a big space, many members or a pending invitation.
+description: Fill a fresh local stack (deploy/local) with test data - a second administrator, a space and many member users - through the same APIs the web client uses. Use right after creating a database from scratch (a first start, or update.sh --reset replacing it), or when a test needs a big space, many members or a pending invitation.
 ---
 
 # Local test data
@@ -9,11 +9,15 @@ A fresh database has `admin@alkem.io`, a few seeded spaces it cannot manage, and
 script fills it:
 
 ```sh
-deploy/local/update.sh --reset                               # fresh seeded database (deletes local data)
-deploy/local/seed-test-data.sh                               # then the test data
+docker compose -f deploy/local/compose.yml --profile '*' down --volumes   # delete the local data
+deploy/local/update.sh                                                    # first start: a fresh seeded database
+deploy/local/seed-test-data.sh                                            # then the test data
 ```
 
-Run the second command after every fresh database. It is safe to run again: accounts, roles and members that
+`update.sh --reset` replaces the database only when the new schema refuses the existing one; otherwise it keeps
+the data. Use it when a pull changed the schema, and seed again if it did replace the database.
+
+Run the seed command after every fresh database. It is safe to run again: accounts, roles and members that
 exist are kept.
 
 | Option | Default | Meaning |
@@ -39,6 +43,7 @@ Every account's password is `DEV_ACCOUNT_PASSWORD` in `deploy/dev/dev.env`. The 
 2. **A space.** A new account cannot hold a space (`createSpace` answers `entitlement unavailable`). With
    `license-manager`, `admin` assigns `ACCOUNT_LICENSE_PLUS` to its own account (`Mutation.assignPlan`), then
    creates the space on `SPACE_LICENSE_FREE` with tutorial callouts, which gives it comment rooms.
+   The plan allows three spaces per account: for a fourth, reuse one with `--space`.
 3. **Users.** A verified identity created through the Kratos admin API is enough: Core's identity capture
    creates the user, its account and its profile within a second or two.
 4. **Members.** The `member` role is entered by join, apply or invite (`Query.rolePolicies`), so
