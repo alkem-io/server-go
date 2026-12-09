@@ -343,8 +343,6 @@ Runs on pull requests and on pushes to `develop` and `main`.
 
 | Workflow | Trigger | Effect |
 |---|---|---|
-| `build-push-deploy.yml` | push to `develop`, or manual | Builds and pushes six images tagged with the commit SHA, optionally runs the legacy import in the target environment, then moves Core, File and Collaboration to the new images. A manual run selects the environment (`dev`, `test` or `sandbox`) and the import mode. |
-| `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension. |
 | `build-release-registry.yml` | a published GitHub release | Builds and pushes the release images. |
 
 ## Container images and releases
