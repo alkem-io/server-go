@@ -73,7 +73,7 @@ func TestPostRetirementRemovesCommentMedia(t *testing.T) {
 		return nil
 	}))
 	padPostProfiles(t, pool)
-	// Give the media index the sandbox's distribution. The unrelated synthetic scopes never enter the retirement.
+	// Give the media index the distribution of a deployed database. The unrelated synthetic scopes never enter the retirement.
 	require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role=replica`); err != nil {
 			return err
@@ -116,7 +116,7 @@ CROSS JOIN attribute_type k WHERE k.namespace='native' AND k.name='media' AND k.
 	require.True(t, otherProfile, "the other room keeps its profile")
 }
 
-// The fixture has the same number of unrelated profile keys as the sandbox. Without statistics
+// The fixture has the same number of unrelated profile keys as a deployed database. Without statistics
 // a single-page profile can make either the bound delete or the bound rename look like a scan.
 func padPostProfiles(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()

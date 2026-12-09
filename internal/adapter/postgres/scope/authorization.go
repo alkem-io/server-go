@@ -92,7 +92,7 @@ func prepareHotStatements(ctx context.Context, conn *pgx.Conn) error {
 	return tx.Commit(ctx)
 }
 
-// Generic planning for these reads showed up in the acceptance or sandbox first-use timings.
+// Generic planning for these reads showed up in first-use timings.
 var hotStatements = []string{
 	sqlc.ReadRouteResolution,
 	sqlc.ReadKeyedFaces,

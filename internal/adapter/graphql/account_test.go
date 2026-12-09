@@ -583,7 +583,7 @@ func TestAccountStepOverRootsOverHTTP(t *testing.T) {
 
 // V2Foundation's viewer account selection as a signed-in space admin whose account holds ACCOUNT_LICENSE_PLUS: its
 // account-ai-assistant-tokens-month entitlement has no declared usage source, so its usage is null, and the viewer is
-// served with it (seed sandbox 83e9d723 answered INTERNAL at viewer: the usages array carried the NULL).
+// served with it (the usages array carrying that NULL once answered INTERNAL at viewer).
 func TestViewerAccountEntitlementWithoutUsageOverHTTP(t *testing.T) {
 	f := newProfileFixture(t)
 	var own, plan uuid.UUID

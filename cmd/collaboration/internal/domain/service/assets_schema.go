@@ -143,7 +143,7 @@ const memoRoot = "default"
 // `src` attributes that validateAssetsRoot enforces on a whiteboard's `files`
 // entries.
 //
-// The invariant is Anton's and it is one invariant, not two: a collaboration
+// It is one invariant, not two: a collaboration
 // document carries REFERENCES to blobs, never blob bytes. A whiteboard smuggles
 // them through `files`; a memo smuggles them through an image node's `src`. The
 // value rule is shared (validateLocator) precisely so the two cannot drift.

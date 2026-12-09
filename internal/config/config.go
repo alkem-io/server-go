@@ -218,7 +218,7 @@ func loadConfig(inputs *Inputs) (*Config, error) {
 	}
 	identityEnabled := inputs.Bool("IDENTITY_ENABLED")
 	oidcHTTPTimeout := inputs.Duration("OIDC_HTTP_TIMEOUT")
-	// The sandbox was faster at 16 connections than at 40. Scale down with Core's CPU limit.
+	// 16 connections measured faster than 40. Scale down with Core's CPU limit.
 	poolMax := inputs.Int("DATABASE_POOL_MAX", 4*min(runtime.GOMAXPROCS(0), 4))
 	retirement := poolRetirement{
 		lifetime: inputs.Duration("DATABASE_POOL_MAX_LIFETIME"),

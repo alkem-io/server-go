@@ -82,7 +82,7 @@ RUN rm -rf /sbin/apk /etc/apk /lib/apk /usr/share/apk /var/cache/apk
 #   CreateContainerConfigError: container has runAsNonRoot and image has
 #   non-numeric user (nonroot), cannot verify user is non-root
 #
-# Reproduced on k8s-hetzner-sandbox. The `nonroot` account created above still
+# The `nonroot` account created above still
 # provides the passwd entry and owns /storage; only the DECLARATION changes.
 USER 65532:65532
 
