@@ -1,0 +1,9 @@
+ cfg
+ WHERE cfg.entity_type IN (SELECT a.entity_type FROM actor_set a)
+), bound_field AS MATERIALIZED (
+ -- Attribute bindings and privileges are shared by all selected actors of the same type.
+ SELECT b.entity_type,f.field,t.read_privilege,cardinality(t.allowed_entity_types)=0 OR b.entity_type=ANY(t.allowed_entity_types) AS allowed_type
+ FROM actor_attribute_bindings b
+ CROSS JOIN LATERAL (SELECT t.read_privilege,t.allowed_entity_types FROM attribute_type t WHERE t.id=(b.binding).attribute_type_id OFFSET 0) t
+ JOIN (SELECT unnest(i.actor_fields) AS field FROM input i) f
+  ON f.field::text=array_to_string((b.binding).field_path,'.') OR f.field::text LIKE array_to_string((b.binding).field_path,'.')||'.%'

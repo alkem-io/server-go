@@ -1,0 +1,223 @@
+http:
+  routers:
+    graphql:
+      rule: 'Path(`/api/private/graphql`) || Path(`/graphql`)'
+      middlewares: [clear-correlation, graphql-clear-context, graphql-identity, graphql-upstream-path]
+      service: core-private
+    core:
+      rule: '(PathPrefix(`/api/private/`) || PathPrefix(`/api/public/`) || PathPrefix(`/api/auth/`) || PathPrefix(`/api/oidc/`) || Path(`/healthz`)) && !Path(`/api/private/graphql`) && !Path(`/api/oidc/hook`) && !Path(`/api/private/rest/storage/file/by-reference`) && !PathPrefix(`/api/private/rest/storage/document/`) && !PathPrefix(`/api/private/rest/document/`)'
+      middlewares: [clear-correlation]
+      service: core
+    mcp:
+      rule: 'Path(`/rest/mcp`)'
+      middlewares: [clear-correlation]
+      service: core
+    matrix-discovery:
+      rule: 'Path(`/.well-known/matrix/client`) || Path(`/.well-known/matrix/server`) || Path(`/_matrix/client/versions`) || Path(`/_matrix/client/v3/register`) || Path(`/_matrix/client/v1/auth_metadata`) || Path(`/_matrix/client/unstable/org.matrix.msc2965/auth_metadata`) || PathRegexp(`^/_matrix/client/(r0|v3)/login(/sso/(redirect|callback))?$`)'
+      priority: 300
+      middlewares: [clear-correlation, matrix-wire-version]
+      service: core
+    matrix-openid:
+      rule: 'Path(`/_matrix/federation/v1/openid/userinfo`)'
+      priority: 300
+      observability:
+        accessLogs: false
+      middlewares: [clear-correlation]
+      service: core
+    # the Cleverbase provider's return to the trust gateway cmd/file mounts, its one public route
+    cleverbase-callback:
+      rule: 'Method(`GET`) && Path(`/oauth/cleverbase/callback`)'
+      middlewares: [clear-correlation, file-clear-actor]
+      service: file
+    calendar-ics:
+      rule: 'Method(`GET`) && PathRegexp(`^/calendar/event/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/ics$`)'
+      middlewares: [clear-correlation]
+      service: core
+    matrix:
+      rule: 'Path(`/_matrix/client`) || PathPrefix(`/_matrix/client/`)'
+      priority: 100
+      middlewares: [clear-correlation, matrix-clear-context, matrix-wire-version, matrix-identity, matrix-strip-cookie]
+      service: core-private
+    matrix-options:
+      rule: 'Method(`OPTIONS`) && (PathPrefix(`/_matrix/client/`) || Path(`/_matrix/media/v3/upload`) || Path(`/_matrix/media/r0/upload`))'
+      priority: 210
+      middlewares: [clear-correlation, file-clear-actor, matrix-clear-context, matrix-wire-version, file-strip-credentials]
+      service: core-private
+    matrix-media:
+      rule: 'PathPrefix(`/_matrix/client/v1/media/`) || Path(`/_matrix/media/v3/upload`) || Path(`/_matrix/media/r0/upload`)'
+      priority: 200
+      middlewares: [clear-correlation, file-clear-actor, matrix-clear-context, matrix-wire-version, matrix-identity, file-strip-credentials]
+      service: file
+    kratos-login:
+      rule: 'Method(`POST`) && Path(`/ory/kratos/public/self-service/login`)'
+      middlewares: [clear-correlation]
+      service: core
+    kratos:
+      rule: 'PathPrefix(`/ory/kratos/public/`)'
+      middlewares: [kratos-prefix]
+      service: kratos
+    hydra:
+      rule: 'PathPrefix(`/hydra/`)'
+      middlewares: [hydra-prefix]
+      service: hydra
+    collaboration:
+      rule: 'PathPrefix(`/collab/`)'
+      middlewares: [clear-correlation, collaboration-clear-actor, collaboration-identity]
+      service: collaboration
+    collabora:
+      rule: 'PathPrefix(`/browser/`) || PathPrefix(`/cool/`) || Path(`/hosting/discovery`) || Path(`/hosting/capabilities`)'
+      service: collabora
+    file:
+      rule: 'PathPrefix(`/api/files/`) || PathPrefix(`/api/storage/`) || Path(`/api/private/rest/storage/file/by-reference`)'
+      middlewares: [clear-correlation, file-clear-actor, file-strip-cookie]
+      service: file
+    file-download:
+      rule: '(Method(`GET`) || Method(`HEAD`)) && (PathPrefix(`/api/files/`) || Path(`/api/private/rest/storage/file/by-reference`))'
+      priority: 200
+      middlewares: [clear-correlation, file-clear-actor, file-identity, file-strip-credentials]
+      service: file
+    # a reader's PDF of a document, as its ForwardAuth actor
+    document-pdf:
+      rule: 'Method(`GET`) && PathRegexp(`^/api/private/rest/document/[0-9A-Fa-f-]{36}/pdf$`)'
+      middlewares: [clear-correlation, file-clear-actor, file-identity, file-strip-credentials]
+      service: file
+    # Collabora's callbacks carry their access token. Token issue and lock status use the ForwardAuth actor header.
+    wopi:
+      rule: 'PathPrefix(`/wopi/`)'
+      middlewares: [clear-correlation, file-clear-actor, file-strip-cookie]
+      service: file
+    wopi-actor:
+      rule: 'Path(`/wopi/token`) || PathRegexp(`^/wopi/files/[^/]+/lock-status$`)'
+      priority: 100
+      middlewares: [clear-correlation, file-clear-actor, file-identity, file-strip-cookie]
+      service: file
+    # a legacy file link held outside the platform answers with the canonical one
+    file-legacy-document:
+      rule: 'PathRegexp(`^/api/private/rest/storage/document/[0-9A-Fa-f-]{36}$`)'
+      middlewares: [clear-correlation, file-legacy-document]
+      service: file
+    client:
+      rule: 'PathPrefix(`/`) && !PathPrefix(`/rest/internal/`) && !PathPrefix(`/internal/`) && !PathPrefix(`/collab/`) && !PathPrefix(`/_matrix/federation/`)'
+      priority: 1
+      service: client
+
+  middlewares:
+    clear-correlation:
+      headers:
+        customRequestHeaders:
+          X-Correlation-ID: ''
+    matrix-wire-version:
+      replacePathRegex:
+        regex: '^/_matrix/(client|media)/r0/(.*)$'
+        replacement: '/_matrix/${1}/v3/${2}'
+    matrix-clear-context:
+      headers:
+        customRequestHeaders:
+          X-Alkemio-Request-Context: ''
+          X-Alkemio-Matrix-Identity: ''
+    matrix-identity:
+      forwardAuth:
+        address: '{{ env "DEV_CORE_PRIVATE_UPSTREAM" }}/internal/forward-auth/matrix'
+        trustForwardHeader: false
+        preserveRequestMethod: false
+        authResponseHeaders: [X-Request-ID, X-Alkemio-Request-Context, X-Alkemio-Matrix-Identity]
+        addAuthCookiesToResponse: ['{{ env "OIDC_SESSION_COOKIE_NAME" }}']
+    file-strip-credentials:
+      headers:
+        customRequestHeaders:
+          Cookie: ''
+          Authorization: ''
+          X-Alkemio-Matrix-Identity: ''
+    file-strip-cookie:
+      headers:
+        customRequestHeaders:
+          Cookie: ''
+    matrix-strip-cookie:
+      headers:
+        customRequestHeaders:
+          Cookie: ''
+    graphql-clear-context:
+      headers:
+        customRequestHeaders:
+          X-Alkemio-Request-Context: ''
+    graphql-identity:
+      forwardAuth:
+        address: '{{ env "DEV_CORE_PRIVATE_UPSTREAM" }}/internal/forward-auth/app'
+        trustForwardHeader: false
+        preserveRequestMethod: false
+        authResponseHeaders: [X-Request-ID, X-Alkemio-Request-Context]
+        addAuthCookiesToResponse: ['{{ env "OIDC_SESSION_COOKIE_NAME" }}']
+    graphql-upstream-path:
+      replacePath:
+        path: /internal/app/graphql
+    file-legacy-document:
+      redirectRegex:
+        regex: '^(https?://[^/]+)/api/private/rest/storage/document/([0-9A-Fa-f-]{36})$'
+        replacement: '${1}/api/files/${2}'
+        permanent: true
+    kratos-prefix:
+      stripPrefix:
+        prefixes: [/ory/kratos/public]
+    hydra-prefix:
+      stripPrefix:
+        prefixes: [/hydra]
+    file-clear-actor:
+      headers:
+        customRequestHeaders:
+          X-Alkemio-Actor-Id: ''
+    file-identity:
+      forwardAuth:
+        address: '{{ env "DEV_CORE_PRIVATE_UPSTREAM" }}/internal/forward-auth'
+        trustForwardHeader: false
+        authResponseHeaders: [X-Request-ID, X-Alkemio-Actor-Id]
+        addAuthCookiesToResponse: ['{{ env "OIDC_SESSION_COOKIE_NAME" }}']
+    collaboration-clear-actor:
+      headers:
+        customRequestHeaders:
+          X-Alkemio-Actor-Id: ''
+    collaboration-identity:
+      forwardAuth:
+        address: '{{ env "DEV_CORE_PRIVATE_UPSTREAM" }}/internal/forward-auth'
+        trustForwardHeader: false
+        authResponseHeaders: [X-Request-ID, X-Alkemio-Actor-Id]
+        addAuthCookiesToResponse: ['{{ env "OIDC_SESSION_COOKIE_NAME" }}']
+
+  services:
+    core:
+      loadBalancer:
+        servers:
+          - url: '{{ env "DEV_CORE_UPSTREAM" }}'
+    core-private:
+      loadBalancer:
+        servers:
+          - url: '{{ env "DEV_CORE_PRIVATE_UPSTREAM" }}'
+    client:
+      loadBalancer:
+        servers:
+          - url: '{{ env "DEV_CLIENT_UPSTREAM" }}'
+    kratos:
+      loadBalancer:
+        servers:
+          - url: http://kratos:4433
+    hydra:
+      loadBalancer:
+        servers:
+          - url: http://hydra:4444
+    collaboration:
+      loadBalancer:
+        servers:
+          - url: http://collaboration:4006
+    collabora:
+      loadBalancer:
+        servers:
+          - url: http://collabora:9980
+    file:
+      loadBalancer:
+        servers:
+          - url: http://file:4003
+
+# Refuse the fallback TLS handshake on the HTTP-only dev gateway.
+tls:
+  options:
+    default:
+      sniStrict: true

@@ -1,0 +1,156 @@
+# UUID string exception policy: v1
+# Reason: Matrix C-S device_id protocol string: provider-assigned and opaque for OIDC/Element devices, or the platform session's canonical UUIDv5 rendered as text; one wire field for both authorities, never an actor or entity UUID.
+internal/adapter/matrixclient/session.go:Session.DeviceID
+# Reason: Matrix C-S device_id remains the exact opaque binding selected for account management.
+internal/adapter/matrixclient/devices.go:DeviceRemovalIntent.DeviceID
+internal/app/native_matrix_devices.go:OwnedMatrixDeviceGrant.deviceID
+internal/app/native_matrix_devices.go:OIDCProvider.RevokeOwnedMatrixDevice.deviceID
+# Reason: MSC4186 conn_id is an opaque client-chosen connection label, not an entity UUID.
+# Reason: Matrix C-S device_id protocol string naming the device whose sync bookkeeping is retired: provider-assigned and opaque for OIDC/Element devices, or the platform session's canonical UUIDv5 as text; never an actor or entity UUID.
+# Reason: Message normalization retains opaque Matrix device_id for declared device-scoped state keys.
+internal/kind/native_message.go:MessageNormalizeInput.DeviceID
+# Reason: OAuth client_id is an opaque protocol identifier.
+internal/app/oidc_clients.go:RegisteredClient.ClientID
+# Reason: OAuth client_id is an opaque protocol identifier.
+internal/app/oidc_provider.go:HydraClient.ClientID
+# Reason: The engine provider assigns this opaque assistant identifier, which never identifies a platform actor or entity.
+internal/app/ai_invocation.go:VCExternal.AssistantID
+# Reason: OAuth client_id is configured as an opaque protocol identifier.
+internal/config/config.go:OIDC.ClientID
+# Reason: Session client_id is an opaque OAuth protocol identifier.
+internal/session/session.go:Session.ClientID
+# Reason: Configured JWS key identifier, not an entity UUID.
+internal/adapter/http/document_session.go:NewWOPITokenSigner.kid
+# Reason: JWS kid is an opaque configured signing-key selector, not an entity identity.
+internal/adapter/http/collab_session.go:NewCollabTokenSigner.kid
+# Reason: JWS kid is an opaque label used to select the configured Ed25519 signing key.
+internal/adapter/http/file_jws.go:fileSigningKeys.kid
+# Reason: This opaque JWS kid value is serialized into the protected header and indexes the verifier key map.
+internal/adapter/http/file_jws.go:fileTokenKeys.kid
+# Reason: Opaque random Redis and cookie session token, not a UUID.
+internal/adapter/http/middleware/session.go:SessionConfig.extendSession.sid
+# Reason: Opaque random Redis and cookie session token, not a UUID.
+internal/adapter/http/middleware/cookie.go:SignSession.sid
+# Reason: Opaque random Redis and cookie session token, not a UUID.
+internal/adapter/http/oidc_handlers.go:bffHandlers.doRefresh.sid
+# Reason: Opaque random Redis and cookie session token, not a UUID.
+internal/adapter/http/oidc_handlers.go:bffHandlers.refreshFailed.sid
+# Reason: Configured JWS key identifier, not an entity UUID.
+internal/adapter/http/upload_token.go:NewUploadTokenSigner.kid
+# Reason: OAuth client_id is an opaque protocol identifier.
+internal/adapter/hydra/admin.go:Client.Client.id
+# Reason: Pinned opaque random Redis and cookie session token; the client instance is the UUID.
+internal/adapter/redis/instances.go:Store.AdmitInstance.sid
+# Reason: The same opaque base64url Redis session handle used by AdmitInstance. The tab instance is a typed UUID.
+internal/adapter/redis/instances.go:Store.ReleaseInstance.sid
+# Reason: Pinned opaque random Redis and cookie session token used to name its instances hash.
+internal/adapter/redis/instances.go:instancesKey.sid
+# Reason: Opaque random Redis and cookie session token, not a UUID.
+internal/adapter/redis/store.go:Store.Destroy.sid
+# Reason: Opaque random Redis and cookie session token, not a UUID.
+internal/adapter/redis/store.go:Store.Get.sid
+# Reason: Opaque random Redis and cookie session token, not a UUID.
+internal/adapter/redis/store.go:Store.Update.sid
+# Reason: Opaque random Redis and cookie session token, not a UUID.
+internal/adapter/redis/store.go:Store.write.sid
+# Reason: OAuth client_id is an opaque protocol identifier.
+internal/app/oidc_provider.go:OIDCProvider.row.clientID
+# Reason: OAuth client_id is an opaque protocol identifier.
+internal/adapter/postgres/oidc_clients.go:OIDCClientRepo.OIDCClient.clientID
+# Reason: OAuth client_id is an opaque protocol identifier.
+internal/app/oidc_provider.go:OIDCProvider.VerifyBrowserClient.clientID
+# Reason: OAuth client_id is an opaque protocol identifier.
+internal/app/oidc_provider.go:OIDCProvider.registeredRow.clientID
+# Reason: Matrix C-S device_id is a client-chosen opaque protocol identifier.
+internal/app/native_message_ports.go:MessageIdentity.DeviceID
+# Reason: Matrix C-S transaction ID is a client-chosen opaque retry key.
+internal/app/native_message_ports.go:MessageWrite.ClientTxnID
+# Reason: Room title text comes from profile.display_name, not an identity value.
+internal/app/native_message_ports.go:NativeRoom.Subject
+# Reason: Projected room title text comes from the declared own/owner profile.display_name.
+internal/app/native_projection_ports.go:ProjectedNode.Subject
+# Reason: Matrix C-S device_id is a client-chosen opaque protocol identifier.
+internal/app/oidc_device_grant.go:DeviceGrant.DeviceID
+# Reason: OAuth client_id is an opaque protocol identifier.
+internal/app/oidc_device_grant.go:DeviceGrantRef.ClientID
+# Reason: NATS delivery topic, not an identity value.
+internal/app/outbox.go:DeadLetter.Subject
+# Reason: Configured COLLAB key label selects the dedicated JWS signing key by kid, not an entity UUID.
+internal/config/document_open.go:CollabSessions.KeyID
+# Reason: OAuth client_id is an opaque protocol identifier returned by Hydra introspection.
+internal/app/oidc_matrix_auth.go:HydraIntrospection.ClientID
+# Reason: OAuth client_id is an opaque protocol identifier retained in a verified grant.
+internal/app/oidc_matrix_auth.go:MatrixPrincipal.ClientID
+# Reason: Matrix C-S device_id is a client-chosen opaque protocol identifier retained in a verified grant.
+internal/app/oidc_matrix_auth.go:MatrixPrincipal.DeviceID
+
+# Reason: Matrix C-S transaction ID is a client-chosen opaque retry key, not an entity UUID.
+internal/app/native_message_write.go:AddReactionInput.TransactionID
+
+# Reason: Matrix C-S transaction ID is a client-chosen opaque retry key, not an entity UUID.
+internal/app/native_message_write.go:EditMessageInput.TransactionID
+
+# Reason: Matrix C-S transaction ID is a client-chosen opaque retry key, not an entity UUID.
+internal/app/native_message_write.go:RedactMessageInput.TransactionID
+
+# Reason: Matrix C-S transaction ID is a client-chosen opaque retry key, not an entity UUID.
+internal/app/native_message_write.go:RemoveReactionInput.TransactionID
+
+# Reason: Matrix C-S transaction ID is a client-chosen opaque retry key, not an entity UUID.
+internal/app/native_message_write.go:SendMessageInput.TransactionID
+
+# Reason: Matrix C-S transaction ID is a client-chosen opaque retry key, not an entity UUID.
+internal/app/native_message_write.go:NativeMessageService.write.transactionID
+# Reason: Inbound Matrix event wire address '$<uuid>'; the sole strict ParseEvent codec decodes it to uuid.UUID at the HTTP edge.
+internal/adapter/matrixclient/send_content.go:sendRelation.EventID
+
+# Reason: Opaque random Redis and cookie session handle, not an entity UUID; never a credential or log field.
+internal/app/session.go:SessionResolution.SessionID
+# Reason: Matrix C-S device_id is a client-chosen opaque protocol identifier.
+internal/adapter/postgres/matrix_device_repo.go:DeviceGrantRepo.DeviceGrant.deviceID
+# Reason: Stored device identifiers retain the opaque Matrix C-S device_id.
+internal/adapter/postgres/matrix_device_repo.go:decodeDeviceGrant.deviceID
+# Reason: OAuth client_id is an opaque provider protocol identifier.
+internal/adapter/postgres/matrix_device_repo.go:DeviceGrantRepo.ClaimingDeviceGrants.clientID
+# Reason: The durable grant family retains the opaque OAuth client_id.
+internal/adapter/postgres/matrix_device_repo.go:matrixDeviceValue.ClientID
+# Reason: Claiming reconciliation is scoped by the opaque OAuth client_id.
+internal/app/oidc_provider.go:OIDCProvider.retireClaimingGrants.clientID
+
+# Reason: Matrix C-S userId is the complete @<uuid>:<server> wire address rendered by the injected canonical codec, not a UUID identity.
+internal/app/matrix_access.go:MatrixAccess.UserID
+# Reason: Matrix serverName is an external protocol hostname (possibly with a port), validated by the one MXC codec.
+internal/app/fileverdict/grant.go:MatrixRequest.ServerName
+# Reason: Matrix mediaId is an untrusted URL path segment; only the core HTTP edge's canonical ParseMedia decodes it into a UUID.
+internal/app/fileverdict/grant.go:MatrixRequest.MediaID
+# Reason: Legacy classification valueSet[].id is an opaque authored slug, mapped once to a fresh native choice UUID; it is not an entity or source-row UUID.
+cmd/importer/about/children.go:choiceValue.Key
+
+# Collaboration Yjs GUIDs and request correlation strings are opaque protocol values.
+cmd/collaboration/internal/domain/model/control.go:ControlMessage.RequestID
+cmd/collaboration/internal/domain/service/assets_schema.go:cloneDoc.guid
+cmd/collaboration/internal/domain/service/convention.go:newRoomDoc.guid
+cmd/collaboration/internal/domain/service/room.go:Room.answerBarrier.id
+cmd/collaboration/internal/domain/service/room.go:Room.failBarrier.id
+cmd/collaboration/internal/domain/service/room.go:validRequestID.id
+# Excalidraw scene keys, shape names and styling values are browser wire data. Asset UUIDs live at the values of the separate file map.
+cmd/collaboration/internal/domain/service/whiteboardrender/render.go:assetImages.get.id
+cmd/collaboration/internal/domain/service/whiteboardrender/scene.go:savedElement.BackgroundColor
+cmd/collaboration/internal/domain/service/whiteboardrender/scene.go:savedElement.ContainerID
+cmd/collaboration/internal/domain/service/whiteboardrender/scene.go:savedElement.EndArrowhead
+cmd/collaboration/internal/domain/service/whiteboardrender/scene.go:savedElement.FileID
+cmd/collaboration/internal/domain/service/whiteboardrender/scene.go:savedElement.FillStyle
+cmd/collaboration/internal/domain/service/whiteboardrender/scene.go:savedElement.FrameID
+cmd/collaboration/internal/domain/service/whiteboardrender/scene.go:savedElement.GroupIds
+cmd/collaboration/internal/domain/service/whiteboardrender/scene.go:savedElement.ID
+cmd/collaboration/internal/domain/service/whiteboardrender/scene.go:savedElement.Index
+cmd/collaboration/internal/domain/service/whiteboardrender/scene.go:savedElement.Name
+cmd/collaboration/internal/domain/service/whiteboardrender/scene.go:savedElement.StartArrowhead
+cmd/collaboration/internal/domain/service/whiteboardrender/scene.go:savedElement.StrokeColor
+cmd/collaboration/internal/domain/service/whiteboardrender/scene.go:savedElement.StrokeStyle
+cmd/collaboration/internal/domain/service/whiteboardrender/scene.go:savedElement.Type
+# Reason: The trust gateway's correlation id is an opaque random handle (cmd/file/trust-gateway/alkemio/mount.go, Signer.Start),
+# never an entity UUID; the row-backed session store keeps it as the gateway hands it over.
+cmd/file/trust-gateway/alkemio/store.go:Store.New.correlationID
+cmd/file/trust-gateway/alkemio/store.go:Store.ViewByID.correlationID
+cmd/file/trust-gateway/alkemio/store.go:value.CorrelationID

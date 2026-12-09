@@ -1,0 +1,8 @@
+), preference_actors AS MATERIALIZED (
+ SELECT h.id FROM faces h
+ WHERE (SELECT 'notificationPrefs'=ANY(i.actor_fields) FROM input i) AND h.ref='actor'
+  AND ((h.entity_type,h.privileges) IN (SELECT f.entity_type,f.privileges FROM tier f
+   WHERE f.lead AND 'notificationPrefs'=ANY(f.allowed_fields))) IS TRUE
+), preference_values AS MATERIALIZED (
+ SELECT p.user_id,p.purpose_id,p.in_app,p.email,p.push FROM notification_preference p
+ WHERE p.user_id=ANY(ARRAY(SELECT h.id FROM preference_actors h))

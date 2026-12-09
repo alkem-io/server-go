@@ -1,0 +1,62 @@
+stamped	canonical	placement	basis
+organization_account	auth_source.entity_type in (organization)	the account's parent is an organization	
+level	auth_source.entity_type in (platform) for level 0; in (space) for level 1 or 2	top-level = parent is the platform	
+privacy	fact privacy	entity_fact	
+visibility	fact visibility read at the root	entity_fact of the top-level space	
+allow_subspaces	fact allow_subspaces	entity_fact	
+allow_callouts	fact allow_callouts	entity_fact	
+inherit_membership	fact inherit_membership	entity_fact	
+platform:anonymous:read-about	top-level: parent type platform; subspace: the tree status root.visibility in (active, demo, inactive) and the same audience READ on the parent	lowered stored flag	
+platform_first:anonymous:read-about	not read by any captured predicate	no predicate uses it	
+platform:anonymous:read	not read by any captured predicate	no predicate uses it	
+platform_first:anonymous:read	not read by any captured predicate	no predicate uses it	
+platform:guest:read-about	top-level: parent type platform; subspace: the tree status root.visibility in (active, demo, inactive) and the same audience READ on the parent	lowered stored flag	
+platform_first:guest:read-about	not read by any captured predicate	no predicate uses it	
+platform:guest:read	not read by any captured predicate	no predicate uses it	
+platform_first:guest:read	not read by any captured predicate	no predicate uses it	
+platform:guest:read-users	not read by any captured predicate	no predicate uses it	
+platform_first:guest:read-users	not read by any captured predicate	no predicate uses it	
+platform:registered:read-about	top-level: parent type platform; subspace: the tree status root.visibility in (active, demo, inactive) and the same audience READ on the parent	lowered stored flag	
+platform_first:registered:read-about	not read by any captured predicate	no predicate uses it	
+platform:registered:read	not read by any captured predicate	no predicate uses it	
+platform_first:registered:read	not read by any captured predicate	no predicate uses it	
+platform:platform-spaces-reader:read	not read by any captured predicate	no predicate uses it	
+platform_first:platform-spaces-reader:read	always true: dropped; the rule's own predicates remain	lowered stored flag	
+platform:platform-resource-admin:read	always true: dropped; the rule's own predicates remain	lowered stored flag	
+platform_first:platform-resource-admin:read	always true: dropped; the rule's own predicates remain	lowered stored flag	
+platform:platform-resource-admin:read-about	always true: dropped; the rule's own predicates remain	lowered stored flag	
+platform_first:platform-resource-admin:read-about	always true: dropped; the rule's own predicates remain	lowered stored flag	
+platform:platform-support:create	not read by any captured predicate	no predicate uses it	
+platform_first:platform-support:create	not read by any captured predicate	no predicate uses it	
+platform:platform-support:read	not read by any captured predicate	no predicate uses it	
+platform_first:platform-support:read	not read by any captured predicate	no predicate uses it	
+platform:platform-support:update	root.allow_platform_support_as_admin in (true)	the top space's opt-in at the root	
+platform_first:platform-support:update	not read by any captured predicate	no predicate uses it	
+platform:platform-support:delete	not read by any captured predicate	no predicate uses it	
+platform_first:platform-support:delete	not read by any captured predicate	no predicate uses it	
+platform:platform-support:grant	root.allow_platform_support_as_admin in (true)	the top space's opt-in at the root	
+platform_first:platform-support:grant	not read by any captured predicate	no predicate uses it	
+platform:platform-license-manager:read-license	auth_source.entity_type in (platform)	lowered stored flag	
+platform_first:platform-license-manager:read-license	not read by any captured predicate	no predicate uses it	
+platform:platform-license-manager:read-about	auth_source.entity_type in (platform)	lowered stored flag	
+platform_first:platform-license-manager:read-about	not read by any captured predicate	no predicate uses it	
+platform:platform-support:public-share	not read by any captured predicate	no predicate uses it	
+platform_first:platform-support:public-share	not read by any captured predicate	no predicate uses it	
+discussion_public	fact discussion_privacy in (public) on the discussion	the stored discussion privacy	
+search_visibility	fact who_may_read on the VC (read through the parent from a knowledge base)	entity_fact	
+contents_visible	fact contents_visible on the knowledge base	entity_fact	
+not_form	the post kind is not form (callout kind list without form)	kind test	
+draft_filter	fact draft_filter (post status)	entity_fact	
+allows:link	removed: the allowed contribution type is a code check at creation	no rule row; implications 30, 32, 34 and 36 not seeded; 29, 31, 33 and 35 become the one unconditioned CREATE ⇒ CONTRIBUTE implication on every callout	
+allows:post	removed: the allowed contribution type is a code check at creation	no rule row; implications 30, 32, 34 and 36 not seeded; 29, 31, 33 and 35 become the one unconditioned CREATE ⇒ CONTRIBUTE implication on every callout	
+allows:whiteboard	removed: the allowed contribution type is a code check at creation	no rule row; implications 30, 32, 34 and 36 not seeded; 29, 31, 33 and 35 become the one unconditioned CREATE ⇒ CONTRIBUTE implication on every callout	
+allows:collabora_document	removed: the allowed contribution type is a code check at creation	no rule row; implications 30, 32, 34 and 36 not seeded; 29, 31, 33 and 35 become the one unconditioned CREATE ⇒ CONTRIBUTE implication on every callout	
+task_board	the post kind task_board (no fact)	post kind	
+missing_creator	removed	grants 311, 346-349 removed	
+content_update	fact content_update	entity_fact	
+allow_guests	fact allow_guests on the lineage	entity_fact read at any ancestor	
+retained_guest_enabled	the live courtesy offer (guest-contributor credential)	no fact	
+subspace_invites	fact subspace_invites	entity_fact	
+membership_policy	fact membership_policy	entity_fact	
+combined_global	combined_stop.entity_type in (platform)	declared walk	
+threaded_support_profile	the owner type: PLATFORM_SUPPORT_ORG_RESOURCES implies UPDATE, CREATE and FILE_UPLOAD on innovation_hub, innovation_pack and template, and DELETE on template; PSOR is held only on organisation-hosted accounts and what they own (stamped:grant_rule#50)	implication rows, no fact	

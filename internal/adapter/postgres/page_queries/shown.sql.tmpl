@@ -1,0 +1,5 @@
+), shown AS MATERIALIZED (
+ -- a row's root is the topmost space above it (itself without one), its depth the spaces above it
+ SELECT b.o,b.id,b.link,b.out_link,b.held,COALESCE(c.root,b.id) AS root,COALESCE(c.spaces,0) AS depth,b.entity_type,b.handle,b.created_at,
+  b.sp_c,b.pinned,b.sort_order,b.settings,b.pr_c,b.stored_profile,CASE WHEN c.root IS NULL THEN b.vis END AS vis
+ FROM base b LEFT JOIN chain c ON c.id=b.link

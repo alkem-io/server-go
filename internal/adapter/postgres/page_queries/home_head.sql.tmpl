@@ -1,0 +1,7 @@
+), home AS MATERIALIZED (
+ -- each actor's selected references: its leaf, target and declared target privilege; a leaf whose target the requester may
+ -- not read is never answered (masked_leaves)
+ SELECT a.id AS owner,hb.field,array_to_string(hb.field_path[cardinality(hb.binding_path)+1:],'.') AS leaf,
+  (v.value#>>hb.field_path[cardinality(hb.binding_path)+1:]::text[])::uuid AS id,hb.control,hb.privilege
+ FROM actor_set a JOIN home_binding hb ON hb.entity_type=a.entity_type
+  JOIN{{" "}}

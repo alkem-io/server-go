@@ -1,0 +1,38 @@
+stamped	canonical_criterion	basis
+platform-content-full-access	content-full-access@platform	
+platform-operations-admin	operations-admin@platform	
+platform-users-admin	users-admin@platform	
+global-registered	audience:registered	
+user-self	owner@self (user); owner@applicant:user (application)	
+space-admin	admin@member_space:space (grant 18); admin@any:space (grant 203)	
+organization-admin	admin@associate_org:organization (grant 19); admin@self (organization role set); admin@any:organization (grant 202)	
+global-anonymous	audience:anonymous	
+platform-license-manager	license-manager@platform	
+platform-spaces-reader	spaces-reader@platform	
+platform-resource-admin	resource-admin@platform	
+account-admin	admin@self (account); admin@account:account; admin@host:account; admin@invitation_account:account; admin@invited_account:account	
+platform-support	support@platform	
+organization-associate	associate@self; associate@trusted_org:organization	
+organization-owner	owner@self (organization)	
+space-invitee	invitee@self	
+global-guest	identity:any guest	
+user-group-member	removed with grant 176	
+platform-settings-admin	settings-admin@platform	
+platform-audit-reader	audit-reader@platform	
+platform-roles-admin	roles-admin@platform	
+space-lead	lead@any:space	
+feature-organization-creator	feature-organization-creator@platform	
+feature-virtual-assistant	feature-virtual-assistant@platform	
+space-member	member@host_community:space	
+direct_role@admin_role	admin@self (space); admin@auth_source:space (callouts, collaboration posts)	
+parent_role@admin_role	admin@parent_spaces:space	
+direct_role@member_role	member@self (space); member@auth_source:space (callouts, events)	
+direct_role@lead_role	none (retired)	
+direct_role@parent_admin_role	admin@auth_source:space	
+first_parent_role@member_role	member@auth_source:space	
+direct_role@visibility_role	member@auth_source:space	
+public_visibility_parent_role@visibility_parent_alternatives	member@visibility_parent_alternatives:space	
+parent_role@visibility_parent_alternatives	member@visibility_parent_alternatives:space	
+parent_role@member_role	member@parent_spaces:space	
+subspace_admin@member_role	inviter@self	
+direct_role@combined_member_role	member@combined_stop:space	

@@ -1,0 +1,387 @@
+# Identity and sessions
+
+This page describes how a request to the platform gets an identity: which component authenticates people, how the platform session and bearer tokens work, how the gateway admits a request once and hands the resolved actor to the services behind it, how a provider identity is linked to a user, and how API keys admit programmatic clients. It ends with the configuration that controls all of it.
+
+Authorization (what an admitted actor may do) is a separate subject. This page stops at the point where a request carries a resolved actor.
+
+## Components
+
+| Component | Role |
+|---|---|
+| Ory Kratos | Owns identities and credentials. Serves the self-service login, registration, recovery, verification and settings flows, including social sign-in and second factors. |
+| Ory Hydra | OAuth2 / OpenID Connect server. Issues the authorization codes, ID tokens, JWT access tokens and refresh tokens. It delegates login, consent and logout decisions to core. |
+| `cmd/core` | Serves the browser session endpoints, Hydra's login, consent and logout challenges, Hydra's token hook, the client registration endpoint, the gateway admission endpoints and the MCP endpoint. Stores sessions in Redis and the identity link in PostgreSQL. |
+| Redis | Holds session records, one-time native-app handoffs and login attempt counters. |
+| Traefik | The gateway. Routes public paths and calls core's ForwardAuth endpoints before forwarding to core's private GraphQL mount, `cmd/file` and `cmd/collaboration`. |
+| `cmd/file`, `cmd/collaboration` | Read the actor the gateway resolved from a request header. They do not validate cookies or tokens themselves. |
+| `cmd/kratos-capture` | Installs and verifies the change-capture triggers in the Kratos database that core reads to keep its user records in step with Kratos. |
+
+The development stack in `deploy/dev/compose.yml` runs Kratos and Hydra at version v26.2.0 and wires them as described below. The gateway routes are in `deploy/dev/traefik.yml`.
+
+## Kratos: identities, login and registration
+
+Kratos is the only place credentials live. Core never sees a password.
+
+The development configuration (`deploy/dev/kratos/kratos.yml`) enables these methods: password, link (recovery and verification by email), OIDC (social sign-in), passkey, TOTP, lookup secrets (recovery codes) and WebAuthn as a second factor. The identity schema (`deploy/dev/kratos/identity.schema.json`) has four traits: `email` (required, the login identifier, verified and recovered by email), `name.first` and `name.last` (required, at most 64 and 63 characters), `accepted_terms` (required) and `picture`.
+
+The browser reaches Kratos through the gateway under `/ory/kratos/public/`. Kratos redirects to the web client's own pages for login, registration, recovery, verification, settings and errors; the URLs are set by environment variables on the Kratos container in `deploy/dev/compose.yml`.
+
+### Social sign-in providers
+
+Each provider is a JSON profile in `deploy/dev/kratos/oidc/` with a Jsonnet claims mapper beside it. The repository ships profiles for LinkedIn, Microsoft, GitHub and Cleverbase. One setting, `KRATOS_OIDC_ENABLED_PROVIDERS`, selects the enabled set for both sides:
+
+- The Kratos entrypoint (`deploy/poc/kratos-entrypoint.sh`) concatenates the named profiles into Kratos's provider list at start.
+- Core reads the same list so that it can report which providers an account is linked to. Core refuses to start when the setting is absent; an empty value enables no providers.
+
+### Login attempt limiting
+
+The gateway routes `POST /ory/kratos/public/self-service/login` to core rather than to Kratos. Core counts the attempt in Redis by login identifier and by client address, then proxies the request to Kratos (`cmd/core/identity_login_backoff.go`, `internal/app/identity_service_backoff.go`). Each counter lasts 120 seconds from its first attempt. More than 10 attempts for an identifier or more than 20 from an address are refused with the remaining wait time. A Kratos web hook after a successful password login (`deploy/dev/kratos/hooks.json`) calls core's internal listener to reset the counters. When the counters cannot be reached, the attempt goes to Kratos unchanged.
+
+The same hook file requires a verified address before a password or passkey login completes.
+
+## Hydra: OAuth2 and OIDC
+
+Hydra issues every token the platform accepts. It is configured to use JWT access tokens, to enforce PKCE for public clients, and to allow the top-level claims `email`, `email_verified`, `given_name`, `family_name` and `alkemio_actor_id`. Its login, consent and logout URLs and its token hook URL point at core.
+
+### Declared clients
+
+Core does not accept arbitrary OAuth2 clients. Every client is a declared row: an `oidc.client` setting paired with an `oidc.consent` rule, seeded from `db/seed/attributes/attribute_type.tsv` and read by `internal/adapter/postgres/oidc_clients.go`. A row fixes the client's name, redirect URIs, grant and response types, scope, audience, token lifespans and the claims it receives. Deployment-specific values in a row are written as `{{placeholder}}` and filled from configuration at read time.
+
+| Client | Admission | Purpose | Claims |
+|---|---|---|---|
+| `alkemio-web-go` | Provisioned at startup | The browser session client core itself uses | `alkemio_actor_id`, `email`, `email_verified` |
+| `element-web` | Provisioned at startup, only when `ELEMENT_WEB_PUBLIC_URL` is set | A self-hosted Element Web | none |
+| `element-classic-android` | Provisioned at startup | Matrix SSO login bridge for Element Classic | none |
+| `element-web-hosted`, `element-x-android` | Registration broker | Stock Element clients that register themselves | none |
+
+At startup core creates each provisioned client in Hydra when it is missing and compares it with its declaration when it exists. A client in Hydra that differs from its declaration stops startup; it is never adopted (`internal/app/oidc_clients.go`).
+
+The Matrix clients share the `matrix-device` consent rule: a grant must contain the Matrix API scope and exactly one device scope, and the device is recorded as a grant family that can be listed and revoked.
+
+### Core's OIDC endpoints
+
+All are registered in `internal/adapter/http/router.go`.
+
+| Endpoint | Caller | Behaviour |
+|---|---|---|
+| `GET /api/oidc/login` | Browser, redirected by Hydra | Reads the browser's Kratos session through Kratos's `sessions/whoami`. With a live session it accepts the login challenge with the Kratos identity as subject and the methods actually used as `amr`. Without one it redirects to the Kratos login flow, which returns here. |
+| `GET /api/oidc/consent` | Browser, redirected by Hydra | Applies the client's declared rule: an undeclared client, scope or audience is rejected; otherwise the declared scopes, audience and claims are granted. There is no consent screen. |
+| `GET /api/oidc/logout` | Browser, redirected by Hydra | Accepts the logout challenge. |
+| `POST /api/oidc/register` | A stock client | Dynamic client registration limited to the broker rows. Metadata that exactly matches a declared row returns that row's fixed client id; anything else is refused. Unknown fields are refused. |
+| `POST /api/oidc/hook` | Hydra | Token hook, called on code exchange and on refresh. |
+| `GET /_matrix/client/v1/auth_metadata` | Matrix clients | OAuth2 discovery metadata for Matrix clients. |
+
+Login and consent for a client that receives `alkemio_actor_id` require the Kratos identity to be linked to an active actor (see [Linking an identity to a user](#linking-an-identity-to-a-user)).
+
+The token hook answers `204` to keep the token's claims, `200` with replacement claims, or `403` to deny the exchange. On refresh it rechecks that the Hydra client still matches its declaration, that the stored grant is still one the consent rule would give, and that the subject is still linked to an admitted actor. If the linked actor has changed it reissues the claims with the current actor id.
+
+The gateway does not route `/api/oidc/hook` from the public side. Hydra calls it directly on the private network.
+
+## The platform session
+
+A browser does not hold tokens. Core acts as a backend-for-frontend: it runs the authorization code flow against Hydra, keeps the tokens in Redis, and gives the browser an opaque, signed session reference.
+
+### Session endpoints
+
+| Endpoint | Behaviour |
+|---|---|
+| `GET /api/auth/oidc/login` | Starts the flow. Generates state, nonce and a PKCE verifier, stores them with the validated `returnTo` path in a short-lived signed cookie, and redirects to Hydra. |
+| `GET /api/auth/oidc/callback` | Verifies state, exchanges the code, verifies the ID token and nonce, creates a session under a newly generated id, sets the session cookie and redirects to `returnTo`. |
+| `GET /api/auth/oidc/refresh` | Rotates the Hydra tokens of the current session. Returns `204` on success. |
+| `GET /api/auth/oidc/id-token-hint` | Returns the session's ID token and whether a second factor is currently required. The web client uses the status code as its signed-in probe. |
+| `GET /api/auth/oidc/logout` | Destroys the session, clears the cookie, revokes the refresh token at Hydra and redirects to Hydra's end-session endpoint. |
+| `GET /api/auth/oidc/app-handoff` | Redeems a native-app handoff code (see below). |
+| `POST /api/auth/offers/exchange` | Exchanges a share-link offer for a guest session. |
+
+`returnTo` accepts only a same-origin relative path (`internal/adapter/http/returnto.go`). An OIDC flow failure on the callback answers `400` with a plain page; a session store failure answers `503`.
+
+### Cookies
+
+| Cookie | Content | Attributes |
+|---|---|---|
+| Session cookie, name from `OIDC_SESSION_COOKIE_NAME` (default `alkemio_session`) | `<session id>.<base64url HMAC-SHA256 of the id>`, keyed by `SESSION_SIGNING_KEY` | `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` and `Domain` from configuration |
+| `alkemio_oidc_pre_auth` | HS256-signed state, nonce, PKCE verifier and return path, keyed by `PRE_AUTH_COOKIE_SIGNING_KEY` | `HttpOnly`, `SameSite=Lax`, `Path=/api/auth/oidc`, 10 minutes |
+| Kratos session cookie, name from `KRATOS_SESSION_COOKIE_NAME` (default `ory_kratos_session`) | Owned by Kratos; core only forwards it to Kratos when answering a login challenge | Set by Kratos |
+
+The session cookie carries no claims. A value whose signature does not verify is treated as an invalid credential and the cookie is cleared.
+
+### The session record
+
+`internal/session/session.go` defines the record and `internal/adapter/redis/store.go` stores it as JSON under the key prefix `alkemio:sid:`. It holds the Kratos identity id (`sub`), the actor id, the access, ID and refresh tokens, the token expiry, the absolute expiry, the verified email, the authentication methods, creation and authentication times, whether the sign-in reached a second factor, and the client id. This record is the only place the tokens exist outside Hydra.
+
+### Lifetimes
+
+| Bound | Source | Effect |
+|---|---|---|
+| Idle | `OIDC_SESSION_COOKIE_IDLE_TTL_S` (required) | The Redis key expires after this much inactivity. Admission extends it once more than half of the window has passed, and reissues the cookie. |
+| Absolute | `OIDC_SESSION_COOKIE_ABSOLUTE_TTL_S` (required) | Fixed at sign-in. No renewal or refresh moves it. |
+| Guest idle and absolute | `core.identity.guest_session` in `alkemio.yml` (defaults 24 hours and 7 days) | The same two bounds for guest sessions. |
+| Freshness | `core.identity.session_freshness` (default 15 minutes) | A session younger than this is reported as fresh, which self-service account removal requires. |
+| Access and ID token | Client declaration (10 minutes for the browser client) | Rotated through the refresh endpoint. |
+| Refresh token | Client declaration (336 hours for the browser client) | Rotated on each refresh. |
+| Kratos session | `session.lifespan` in `kratos.yml` | Kratos's own single sign-on session. |
+
+The Redis expiry of a record is the smaller of the idle window and the time left to the absolute bound.
+
+### Refresh
+
+Concurrent refresh calls for one session share a single outcome, and a rotation that completed within `OIDC_REFRESH_LEEWAY_S` (default 30 seconds) is reused instead of repeated. A refusal by Hydra ends the session: the record is replaced by a tombstone and the cookie is cleared with `401`. A Hydra or Redis outage answers `503` and leaves the session in place.
+
+A destroyed session leaves a tombstone for five minutes so that other tabs read an explicit termination rather than appearing never to have signed in. Session updates are compare-and-swap, so a refresh that races a logout cannot restore the session.
+
+### Guest sessions
+
+A guest session is created by the offer exchange endpoint and holds an actor id but no Kratos identity and no tokens. It uses the same cookie and the same admission path. The refresh endpoint answers `204` for it without contacting Hydra. When a guest signs in, the callback upgrades the guest before issuing the user session.
+
+### Native-app handoff
+
+A native app that authenticates in the system browser passes an `app_challenge` (the SHA-256 of a verifier it keeps) to the login endpoint. After the callback, core stores the prepared session under a one-time code for one minute and redirects to the app's registered callback scheme with that code. The app's WebView calls `/api/auth/oidc/app-handoff` with the code and sends the verifier in the `X-Alkemio-App-Verifier` header. A matching verifier establishes the session cookie in the WebView. The code is consumed on first use.
+
+## Bearer tokens
+
+A request without a session cookie may carry `Authorization: Bearer <token>` with a Hydra-issued JWT (`internal/adapter/http/middleware/bearer.go`). Core verifies:
+
+- the signature against Hydra's JWKS (`HYDRA_JWKS_URL`), with the issuer `HYDRA_ISSUER_URL` and the expiry;
+- that at least one audience is in `BEARER_AUD_ALLOW_LIST`;
+- that the `alkemio_actor_id` claim is present.
+
+The token subject is the Kratos identity id. A failure to fetch the signing keys is reported as unavailable (`503`), not as an invalid token.
+
+## Admission
+
+One chain resolves the actor for every entry point (`internal/adapter/http/middleware/auth.go`). It tries, in order:
+
+1. The session cookie. A valid session yields its actor.
+2. A bearer token, when an `Authorization` header is present.
+3. No credential at all: the request is admitted as the seeded anonymous actor.
+
+A credential that is present but invalid is never downgraded to anonymous. The one exception is a correctly signed session cookie whose record has expired from Redis: it is treated as no cookie, so the request continues to steps 2 and 3.
+
+After a credential verifies, the actor resolver (`internal/app/actor.go`) admits the actor against the database: the actor must exist and be active, the identity link must not be retired, and the authentication must not predate a cutoff recorded on the link. It also evaluates the second-factor rule.
+
+| Outcome | Status | Error code |
+|---|---|---|
+| Admitted | Request proceeds | |
+| Invalid, expired or terminated credential; unknown or inactive actor | `401` | `UNAUTHENTICATED` |
+| A second factor is required and the grace period has ended | `403` | `SECOND_FACTOR_REQUIRED` |
+| Redis, PostgreSQL or the signing keys unavailable | `503` with `Retry-After: 5` | `SESSION_STORE_UNAVAILABLE` |
+
+### Second-factor rule
+
+The platform and each organization can require a second factor from the people they cover. The deadline is the earliest covering rule's start plus 14 days. After the deadline, admission requires that the sign-in used a second factor and, when the number of second-factor methods was counted at sign-in, that the account holds at least two (`internal/app/second_factor.go`). The rule applies to people who signed in; guests and API keys are outside it.
+
+## Gateway admission and the forwarded identity
+
+The gateway authenticates each request once and forwards the result. Services behind it act on the forwarded identity and do not repeat the check.
+
+### Core's two listeners
+
+| Listener | Address | Serves |
+|---|---|---|
+| Public | `PORT` (default 8080) | Session and OIDC endpoints, the public GraphQL mount, MCP, Matrix discovery, health. Any path under `/internal/` answers `404`. |
+| Private | `CORE_INTERNAL_ADDRESS` (default `:8443`) | The ForwardAuth endpoints, the forwarded GraphQL mount, the Matrix mount, the Kratos login hook and service-to-service calls. Cleartext HTTP/1.1 and HTTP/2. |
+
+### ForwardAuth endpoints
+
+Registered in `cmd/core/identity_forward_auth.go` and `cmd/core/matrix_gateway.go`, all on the private listener and all running the admission chain above.
+
+| Endpoint | Success | Header returned to the gateway |
+|---|---|---|
+| `GET /internal/forward-auth/app` | `204` | `X-Alkemio-Request-Context` |
+| `GET /internal/forward-auth` | `200` | `X-Alkemio-Actor-Id` |
+| `GET /internal/forward-auth/matrix` | `204` | `X-Alkemio-Request-Context` and `X-Alkemio-Matrix-Identity` |
+
+`X-Alkemio-Request-Context` is base64url-encoded JSON with the requester and effective actor ids, the anonymous flag, the Kratos identity id, the authentication facts (time, methods, freshness, second factor), the verified email and, for a cookie session, its idle and absolute expiry.
+
+`X-Alkemio-Actor-Id` is the effective actor's UUID. An anonymous request gets the nil UUID.
+
+A failed admission returns its `401`, `403` or `503` to the gateway, which returns it to the client. When admission renewed an idle session, the gateway copies the reissued session cookie onto the response.
+
+### Routes
+
+For each identity-bearing route the gateway first blanks the forwarded header on the incoming request, so the value a service receives is always the one core produced, and then calls ForwardAuth.
+
+| Public path | ForwardAuth | Forwarded to | Credentials removed before forwarding |
+|---|---|---|---|
+| `/api/private/graphql`, `/graphql` | `/internal/forward-auth/app` | Core private listener, `/internal/app/graphql` | |
+| `/_matrix/client/…` | `/internal/forward-auth/matrix` | Core private listener | `Cookie` |
+| `/collab/…` | `/internal/forward-auth` | `cmd/collaboration` | |
+| File downloads (`GET`/`HEAD` under `/api/files/`), document PDF | `/internal/forward-auth` | `cmd/file` | `Cookie`, `Authorization` |
+| `/wopi/token`, `/wopi/files/{id}/lock-status` | `/internal/forward-auth` | `cmd/file` | `Cookie` |
+| Matrix media under `/_matrix/client/v1/media/` and media upload | `/internal/forward-auth/matrix` | `cmd/file` | `Cookie`, `Authorization` |
+| `/api/auth/…`, `/api/oidc/…`, `/rest/mcp` | none | Core public listener | |
+| `/ory/kratos/public/…`, `/hydra/…` | none | Kratos, Hydra | |
+
+Routes with no ForwardAuth are either unauthenticated by nature (sign-in and provider flows) or authenticate inside core (MCP). File uploads and the office suite's WOPI callbacks carry their own signed tokens (an upload token signed by core, a WOPI access token issued by the file service) and are forwarded with the actor header cleared.
+
+### What the services do with it
+
+- Core's forwarded GraphQL mount and Matrix mount decode `X-Alkemio-Request-Context` into the request's actor context (`middleware.ForwardedActor`). A request with no header, more than one, or an inconsistent payload is refused with `401`.
+- `cmd/file` reads `X-Alkemio-Actor-Id` and refuses a request without it.
+- `cmd/collaboration` runs with `AUTH_MODE=header` and reads the header named by `AUTH_TOKEN_HEADER`. It refuses to start in that mode when the header name is unset or is `Authorization`, because the named header is trusted as given.
+
+### Deployment contract
+
+The forwarded headers are assertions, not credentials: they are not signed, and the private listeners do not authenticate their callers. The services are built to run behind the gateway on a private network. A deployment must therefore ensure that:
+
+- only the gateway and the platform's own services can reach core's private listener, `cmd/file` and `cmd/collaboration`;
+- every public route to those services passes through a gateway chain that clears the forwarded header and then calls ForwardAuth, as `deploy/dev/traefik.yml` does;
+- Kratos and Hydra reach core's hook endpoints over the same private network.
+
+Client addresses follow the same rule. Core believes `X-Forwarded-For` only when the TCP peer is inside `TRUSTED_PROXY_CIDRS`, and examines at most `TRUSTED_PROXY_MAX_HOPS` entries. With no trusted proxy configured the forwarded address is ignored and the client is the TCP peer.
+
+## Linking an identity to a user
+
+Kratos identities and platform users are different records. The link is a row in `identity_binding` (`db/schema.sql`):
+
+| Column | Meaning |
+|---|---|
+| `actor_id` | The user actor. |
+| `provider`, `external_id` | `kratos` and the Kratos identity id. Primary key. |
+| `state` | `bound`, `unconfirmed` or `deleted`. |
+| `sessions_not_before`, `platform_sessions_not_before` | Cutoffs: an authentication older than these is not admitted. |
+| `credential_types`, `oidc_providers` | The account's credential types and linked social providers, as last observed. |
+
+An actor has at most one binding per provider that is not `deleted`.
+
+### Change capture
+
+Core does not rely on Kratos web hooks to learn about registrations. `cmd/kratos-capture install` adds triggers to three Kratos tables (`identities`, `identity_verifiable_addresses`, `identity_credentials`) that write a row to a `kratos_outbox` table in the same transaction as the change and notify a channel. `cmd/kratos-capture verify` checks that the installed triggers match the expected shape for the pinned Kratos version (`internal/identity/kratos-v26.2.0.json`). The Kratos container runs migrate, install, verify and then serve, in that order.
+
+Core connects to the Kratos database (`KRATOS_CAPTURE_DATABASE_URL`), reads the outbox, and for each changed identity fetches the current identity from the Kratos admin API and projects it (`internal/app/identity_capture_run.go`). A notice is acknowledged only after its projection commits, so a notice is processed again after a failure. The notices carry identity ids only, never credential material. Core waits on the notification channel and also polls at `IDENTITY_CAPTURE_POLL_INTERVAL`.
+
+### Provisioning rules
+
+For an identity with no binding (`internal/app/identity_provisioning.go`):
+
+| Situation | Result |
+|---|---|
+| No user has the identity's email | A new user, its account and a `bound` binding are created in one transaction. An `identity.registered.v1` event is queued. |
+| An active user has the email, has no live binding, and Kratos reports the address verified | The existing user is bound to the identity. No new user is created. |
+| The same, but the address is not verified | Nothing happens until it is verified. |
+| The matching user is not active, or already has a live binding | Refused; the identity gets no actor. |
+| The identity is inactive or no longer exists in Kratos | Nothing is created. |
+
+Creation and linking each write an `identity_provisioning` audit entry.
+
+For an identity that already has a binding, core projects the verified email, verification state, accepted terms, password change time, credential types and linked providers onto the user. When Kratos reports the identity deleted, the binding is retired and the user actor is kept.
+
+Core also writes to Kratos through its admin API (`internal/adapter/kratos/`): it deactivates and reactivates an identity when an actor is parked or restored, deletes it when an actor is scrubbed, changes the email, ends the identity's Kratos sessions, and removes second-factor credentials during a support reset.
+
+The operator command `core identity reconcile-unconfirmed [--confirm]` re-examines bindings in the `unconfirmed` state against Kratos.
+
+## API keys
+
+API keys admit programmatic clients to the MCP endpoint. They are not accepted anywhere else.
+
+### Storage and lifecycle
+
+Keys live in the `api_key` table (`db/schema.sql`). Core generates 32 random bytes, prefixes the encoding with `mcp_`, and stores only the SHA-256 of the resulting string. The plaintext is returned once, in the result of the mint mutation.
+
+| Field | Notes |
+|---|---|
+| `actor_id` | The actor the key acts as. |
+| `name`, `description` | Name is required, 1 to 128 characters. |
+| `scopes` | One or both of `read` and `tools`. |
+| `expires_at` | Optional; must be in the future when given. |
+| `revoked_at`, `revoked_by` | Set on revocation. |
+| `last_used_at`, `last_used_from_ip` | Updated on each admitted use. |
+
+A key is live while it is not revoked and not expired. Each actor type has a cap on live keys in `entity_type_config.api_key_live_cap`: 10 for a user, 1 for a service actor, and 0 (minting refused) for every other type.
+
+The GraphQL surface (`internal/adapter/graphql/schema/actors.graphql`, `viewer.graphql`):
+
+| Operation | Rule |
+|---|---|
+| `viewer.apiKeys` | The caller's own keys, metadata only. |
+| `User.apiKeys` | Another user's keys, subject to the field read rule on that user. |
+| `mintApiKey` | For the caller's own actor, any authenticated actor. For another actor, the caller needs the `ACTOR_API_KEY_MINT` privilege on it. |
+| `revokeApiKey` | The key's own actor, or a caller with `PLATFORM_USERS_ADMIN` on that actor. Revoking twice returns the already revoked key. |
+
+Minting and the first revocation write an `mcp_api_key` audit entry in the same transaction as the change.
+
+### Admission at the MCP endpoint
+
+`/rest/mcp` (`internal/adapter/http/mcp_whiteboard.go`) accepts a key in either of two places: the `X-MCP-API-Key` header, or `Authorization: Bearer` when the token starts with `mcp_`. Core hashes the value, looks up a live key, and resolves the key's actor through the same actor admission as any other credential. The request then runs as that actor with the authentication method `mcp_api_key`.
+
+A request without a key goes through the ordinary admission chain, so a session cookie or a Hydra bearer token also works. Anonymous requests receive `401`.
+
+Scopes only narrow: `read` is required to read MCP resources and `tools` to call tools; without `tools` the tool list is empty. A scope never grants anything the actor could not already do; every operation still passes the actor's own authorization checks. Requests admitted by cookie or Hydra bearer are not scope-limited.
+
+A caller may send `X-Alkemio-On-Behalf-Of` with an actor id to act for another actor. Core admits this only for an actor the caller is allowed to act for.
+
+When the request carries an `Origin` header, it must be one of `CORS_ALLOWED_ORIGINS`.
+
+## Configuration
+
+Every setting is read in `internal/config/`. A setting can come from an environment variable or from the service's section of the YAML file named by `ALKEMIO_CONFIG_PATH` (the repository's `alkemio.yml` is the reference). The YAML key is the lower-case form of the variable name, and the environment variable wins when both are present. An unknown key in a service section stops startup. Secrets are expected from the environment.
+
+Core refuses to start unless `IDENTITY_ENABLED` is `true`.
+
+### Endpoints and clients
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PUBLIC_BASE_URL` | `http://localhost:3000` | Browser-facing origin of the platform. Fills the `public_origin` placeholder in client declarations. |
+| `HYDRA_ISSUER_URL` | `http://localhost:3000/` | Issuer, matched exactly, trailing slash included. |
+| `HYDRA_JWKS_URL` | `http://localhost:3000/.well-known/jwks.json` | Signing keys for bearer verification. |
+| `HYDRA_ADMIN_URL` | `http://localhost:3000/hydra/admin` | Hydra admin API. |
+| `ALKEMIO_WEB_CLIENT_ID` | `alkemio-web-go` | The browser session client. Must be a declared client that receives the actor claim. |
+| `OIDC_WEB_REDIRECT_URI` | `http://localhost:3000/api/auth/oidc/callback` | Callback URL of the session flow. |
+| `BEARER_AUD_ALLOW_LIST` | `alkemio-web, synapse-client, element-client, ecosystem-analytics` | Audiences accepted on bearer tokens. |
+| `OIDC_HTTP_TIMEOUT` | none, required | Timeout for calls to Hydra. |
+| `OIDC_REFRESH_LEEWAY_S` | `30` | Window in which a completed refresh is reused. |
+| `AUTH_ORY_KRATOS_ADMIN_BASE_URL_SERVER` | `http://localhost:4434` | Kratos admin API, as core reaches it. |
+| `AUTH_ORY_KRATOS_PUBLIC_BASE_URL_SERVER` | `http://localhost:3000/ory/kratos/public` | Kratos public API, as core reaches it. |
+| `KRATOS_PUBLIC_BASE_URL` | `http://localhost:3000/ory/kratos/public` | Kratos public API, as the browser reaches it. |
+| `KRATOS_SESSION_COOKIE_NAME` | `ory_kratos_session` | Name of Kratos's session cookie. |
+| `KRATOS_OIDC_ENABLED_PROVIDERS` | none, must be set | Enabled social sign-in providers, comma-separated. May be empty. |
+| `ELEMENT_WEB_PUBLIC_URL` | unset | Origin of a self-hosted Element Web. Setting it enables the `element-web` client. |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:3000, http://localhost:3001` | Origins allowed on the browser-facing and MCP endpoints. |
+
+### Session
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SESSION_SIGNING_KEY` | none, required | Key for the session cookie signature. Hex or base64, at least 32 bytes decoded. |
+| `PRE_AUTH_COOKIE_SIGNING_KEY` | none, required | Key for the pre-auth cookie. Same format rule. |
+| `OIDC_SESSION_COOKIE_NAME` | `alkemio_session` | Session cookie name. The gateway needs the same value to pass renewed cookies through. |
+| `OIDC_SESSION_COOKIE_DOMAIN` | unset | Cookie domain. Unset gives a host-only cookie. |
+| `OIDC_SESSION_COOKIE_SECURE` | `false` | Sets the `Secure` attribute. Must be `true` when `ENVIRONMENT` is `production`, or core refuses to start. |
+| `OIDC_SESSION_COOKIE_IDLE_TTL_S` | none, required | Idle bound in seconds. |
+| `OIDC_SESSION_COOKIE_ABSOLUTE_TTL_S` | none, required | Absolute bound in seconds. |
+| `REDIS_HOST`, `REDIS_PORT` | `localhost`, `6379` | Session store. |
+
+In `alkemio.yml`, under `core.identity`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `session_freshness` | `15m` | Age below which a session counts as fresh. |
+| `guest_session.idle` | `24h` | Guest idle bound. |
+| `guest_session.absolute` | `168h` | Guest absolute bound. |
+
+These durations must be positive whole seconds.
+
+### Gateway, listeners and capture
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `8080` | Public listener. |
+| `CORE_INTERNAL_ADDRESS` | `:8443` | Private listener. |
+| `TRUSTED_PROXY_CIDRS` | unset | Networks of the proxies whose forwarded client address core believes. |
+| `TRUSTED_PROXY_MAX_HOPS` | none | Required with `TRUSTED_PROXY_CIDRS`; rejected without it. |
+| `KRATOS_CAPTURE_DATABASE_URL` | none | Kratos database, read by core's identity capture. Required when the poll interval is set. |
+| `IDENTITY_CAPTURE_POLL_INTERVAL` | unset | Poll interval of identity capture. `alkemio.yml` sets `1s`. |
+| `KRATOS_DATABASE_URL` | none, required | Kratos database, used by `cmd/kratos-capture`. |
+
+`cmd/collaboration` reads `AUTH_MODE`, `AUTH_TOKEN_HEADER` and `AUTH_SERVICE_URL` (core's private listener) in `cmd/collaboration/internal/config/`.
+
+### Development files
+
+| File | Content |
+|---|---|
+| `deploy/dev/dev.env` | Development values for all of the above, including fixed development-only keys. Not for any shared or production deployment. |
+| `deploy/dev/compose.yml` | Kratos, Hydra, Redis, PostgreSQL, the gateway and the services, with Hydra's challenge and hook URLs pointed at core. |
+| `deploy/dev/traefik.yml` | The gateway routes and ForwardAuth chains. |
+| `deploy/dev/kratos/` | Kratos configuration, identity schema, login hooks and provider profiles. |
+| `deploy/dev/oidc.env` | The enabled social sign-in providers for the Kratos container. |

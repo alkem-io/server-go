@@ -1,0 +1,2 @@
+-- valid: no legacy rule refuses either VIRTUAL_CONTRIBUTORS plan: plan names are free text, the credential `space-feature-virtual-contributors` is an enum value on both, createLicensePlan has no duplicate-credential check, and the bootstrap dedups by name only, so its 2024-11-11 name fix (34dbf6a8c) created the correctly spelt plan beside the misspelt one itself
+-- cite: S:platform/licensing/credential-based/license-plan/license.plan.service.ts:21-40; S:core/bootstrap/bootstrap.service.ts:383-398

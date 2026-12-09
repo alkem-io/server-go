@@ -1,0 +1,2 @@
+-- valid: the TypeORM query-result cache table created by the baseline migration (0 rows on the restore); bookkeeping no service reads as data and no legacy rule refuses a row
+-- cite: S:migrations/1764590884532-baseline.ts:846

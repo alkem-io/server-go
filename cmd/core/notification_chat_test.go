@@ -1,0 +1,484 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/quotedprintable"
+	"net/http"
+	"net/http/httptest"
+	"net/mail"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+
+	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
+	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
+	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
+	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
+	"github.com/alkem-io/server-go/internal/adapter/postgres"
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/domain/entity"
+	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/testkit"
+)
+
+func TestMatrixChatNotificationOverHTTP(t *testing.T) {
+	const source, origin = "chat.message.changed.v1", "https://platform.test"
+	pool := testkit.RegistryDatabase(t)
+	sender, senderSubject := convOtherActor(t, pool, "q6-sender", "Q6 sender")
+	recipient, recipientSubject := convOtherActor(t, pool, "q6-recipient", "Q6 recipient")
+	stranger, _ := convOtherActor(t, pool, "q6-stranger", "Q6 stranger")
+	direct, group := convRoom(t, pool, sender, recipient, true), convRoom(t, pool, sender, recipient, false)
+	removedGroup, otherGroup := convRoom(t, pool, sender, recipient, false), convRoom(t, pool, sender, recipient, false)
+	_, err := pool.Exec(t.Context(), `UPDATE profile SET display_name='group-conversation-2-members' WHERE entity_id=$1`, otherGroup)
+	require.NoError(t, err)
+	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
+		"uploader":  {Subject: senderSubject, RequesterID: sender, EffectiveID: sender, DeviceID: "Q6-SEND"},
+		"recipient": {Subject: recipientSubject, RequesterID: recipient, EffectiveID: recipient, DeviceID: "Q6-READ"},
+	})
+	dbSource := pgscope.New(pool)
+	store := postgres.NewStore(dbSource, config.DefaultCorePolicy())
+	registry, err := postgres.LoadRegistryDeclarations(t.Context(), dbSource, kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
+	workerActor, err := store.ServiceActor(t.Context(), "core")
+	require.NoError(t, err)
+	// A shared stream can replay another fixture's facts against this database.
+	broker := testBroker(t, runtimeStartupNATS(t))
+	ctx, cancel := context.WithTimeout(app.WithActor(t.Context(), app.ActorContext{Requester: workerActor, Effective: workerActor}), 30*time.Second)
+	defer cancel()
+	channels, err := store.NotificationChannels(ctx, []string{source})
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"inapp": true, "email": true, "push": true}, channels)
+
+	logCore, logs := observer.New(zap.InfoLevel)
+	worker := &app.NotificationConsumer{Apply: store.MaterializeNotification, Actor: workerActor, Logger: zap.New(logCore), Origin: origin}
+	consumer, err := broker.Consumer(ctx, "chat-notification-"+uuid.NewString(), []kind.Binding{{Kind: source}}, worker, store, []time.Duration{time.Second})
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { done <- consumer.Run(ctx) }()
+	defer func() {
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	}()
+	t.Cleanup(func() {
+		if t.Failed() {
+			for _, entry := range logs.FilterLevelExact(zap.WarnLevel).All() {
+				t.Logf("%s %v", entry.Message, entry.ContextMap())
+			}
+		}
+	})
+	intake := func(room uuid.UUID) {
+		t.Helper()
+		_, err := store.PublishBatch(ctx, 100, broker.Publish)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			var pending int
+			err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind=$1 AND aggregate_id=$2
+				AND NOT notification_intake_complete`, source, room).Scan(&pending)
+			return err == nil && pending == 0
+		}, 5*time.Second, 20*time.Millisecond)
+	}
+
+	graph := graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
+		Resolvers:  &resolver.Resolver{Svc: &app.Services{Notifications: &app.NotificationService{Repo: store.Notifications()}, Viewer: &app.ViewerService{Reader: store, Accounts: store}}},
+		Directives: resolver.Directives(),
+	}), false, false)
+	inbox := func(actor uuid.UUID) []byte {
+		t.Helper()
+		request := httptest.NewRequestWithContext(app.WithActor(ctx, app.ActorContext{Requester: actor, Effective: actor}),
+			http.MethodPost, "/graphql", bytes.NewBufferString(`{"query":"{notifications{edges{node{type payload}}} viewer{unread{notifications}}}"}`))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		graph.ServeHTTP(response, request)
+		require.Equal(t, http.StatusOK, response.Code)
+		require.NotContains(t, response.Body.String(), `"errors"`)
+		return response.Body.Bytes()
+	}
+	_, err = pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
+		SELECT $1,id,false,true,true FROM attribute_type WHERE namespace='core' AND name='user_conversation_message_direct'`, recipient)
+	require.NoError(t, err)
+	body := []byte(fmt.Sprintf(`{"msgtype":"m.text","body":"synthetic text","m.mentions":{"user_ids":[%q]}}`, stack.ids.User(recipient)))
+	plain := []byte(`{"msgtype":"m.text","body":"synthetic text"}`)
+	stack.send(t, direct, "q6-direct", body, http.StatusOK)
+	anchor := stack.send(t, removedGroup, "q6-group-anchor", plain, http.StatusOK)
+	intake(removedGroup)
+	stack.send(t, group, "q6-group", plain, http.StatusOK)
+	stack.send(t, otherGroup, "q6-other-group", plain, http.StatusOK)
+	stack.redact(t, removedGroup, anchor, "q6-remove-digest-anchor")
+	intake(group)
+	intake(otherGroup)
+	intake(removedGroup)
+	require.Contains(t, string(inbox(recipient)), `"notifications":0`)
+	var tracks int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM entity_actor_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+		WHERE t.name='notification_debounce' AND a.actor_id=$1`, recipient).Scan(&tracks))
+	require.Equal(t, 3, tracks, "two push tracks and one opted-in email track; a direct-chat mention stays in the digest")
+	fire := func() {
+		t.Helper()
+		_, err := pool.Exec(ctx, `UPDATE entity_actor_attribute a SET value=jsonb_set(a.value,'{quiet_until}',to_jsonb(now() - interval '1 second'))
+			FROM attribute_type t WHERE t.id=a.attribute_type_id AND t.name='notification_debounce' AND a.actor_id=$1`, recipient)
+		require.NoError(t, err)
+	}
+	fire()
+	for range tracks {
+		worked, err := store.MaterializeDueNotification(ctx, origin)
+		require.NoError(t, err)
+		require.True(t, worked)
+	}
+	for purpose, path := range map[string]string{"direct": "/?chat=" + direct.String(), "group": "/?chat=all"} {
+		var raw []byte
+		require.NoError(t, pool.QueryRow(ctx, `SELECT payload FROM notification_delivery WHERE recipient_id=$1 AND purpose=$2 AND channel='push'`,
+			recipient, "user_conversation_message_"+purpose).Scan(&raw))
+		var push map[string]string
+		require.NoError(t, json.Unmarshal(raw, &push))
+		require.Equal(t, "messaging-digest-"+purpose, push["tag"])
+		require.Equal(t, path, push["url"])
+		if purpose == "group" {
+			require.Equal(t, "2 messages in 2 conversations", push["body"])
+		}
+		require.NotContains(t, string(raw), "synthetic text")
+	}
+
+	var digestEmail []byte
+	require.NoError(t, pool.QueryRow(ctx, `SELECT payload FROM notification_delivery WHERE recipient_id=$1
+		AND purpose='user_conversation_message_direct' AND channel='email'`, recipient).Scan(&digestEmail))
+	var message []byte
+	require.NoError(t, json.Unmarshal(digestEmail, &message))
+	digest, err := mail.ReadMessage(bytes.NewReader(message))
+	require.NoError(t, err)
+	require.Equal(t, "Q6 sender sent you a message", digest.Header.Get("Subject"))
+	require.Empty(t, digest.Header.Get("Reply-To"))
+	html, err := io.ReadAll(quotedprintable.NewReader(digest.Body))
+	require.NoError(t, err)
+	require.Contains(t, string(html), origin+"/?chat="+direct.String())
+	require.NotContains(t, string(html), "synthetic text")
+
+	read := stack.send(t, direct, "q6-direct-then-read", body, http.StatusOK)
+	intake(direct)
+	address := "/_matrix/client/v3/rooms/" + url.PathEscape(stack.ids.Room(direct))
+	stack.call(t, stack.core, http.MethodPost, address+"/receipt/m.read/"+url.PathEscape(read),
+		"recipient", "application/json", []byte("{}"), http.StatusOK)
+	fire()
+	for range 2 {
+		worked, err := store.MaterializeDueNotification(ctx, origin)
+		require.NoError(t, err)
+		require.True(t, worked)
+	}
+	var copies int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery WHERE recipient_id=$1
+		AND purpose='user_conversation_message_direct' AND channel='push'`, recipient).Scan(&copies))
+	require.Equal(t, 1, copies, "a Matrix receipt before due prevents a second digest")
+
+	stack.send(t, group, "q6-group-then-muted", plain, http.StatusOK)
+	intake(group)
+	_, err = pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
+		SELECT $1,id,false,false,false FROM attribute_type WHERE namespace='core' AND name='user_conversation_message_group'`, recipient)
+	require.NoError(t, err)
+	fire()
+	worked, err := store.MaterializeDueNotification(ctx, origin)
+	require.NoError(t, err)
+	require.True(t, worked)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery WHERE recipient_id=$1
+		AND purpose='user_conversation_message_group'`, recipient).Scan(&copies))
+	require.Equal(t, 1, copies, "muting after intake still prevents pending digest delivery")
+
+	var space, updates uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Q6 updates',
+		'{"parent_rights_policy":"inherit","visibility":"active"}'::jsonb,
+		(SELECT id FROM entity WHERE parent_id=$2 AND entity_type='account'),$2)`, "q6-"+uuid.NewString(), sender).Scan(&space))
+	require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')
+			ON CONFLICT DO NOTHING`, recipient, space)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO entity(entity_type,parent_id,created_by) VALUES('room',$1,$2) RETURNING id`, space, sender).Scan(&updates); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO room(id,kind,state) VALUES($1,'updates','provisioned')`, updates)
+		return err
+	}))
+	assertNoticePath := func(room, parent uuid.UUID, purpose, suffix string) {
+		t.Helper()
+		page, err := store.ReadSubtreePage(ctx, app.SubtreeQuery{IDs: []uuid.UUID{parent}, Selection: app.SpaceSelection{Fields: []string{"url"}, Parents: true}}, nil, nil, 1)
+		require.NoError(t, err)
+		headers := page.Headers
+		path := ""
+		if canonical := headers[parent].URL(headers); canonical != nil {
+			path = *canonical
+		}
+		var actual string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT d.payload->>'url' FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+ WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3 AND d.channel='push' ORDER BY o.id DESC LIMIT 1`,
+			room, purpose, recipient).Scan(&actual))
+		require.Equal(t, path+suffix, actual)
+	}
+	event := stack.send(t, updates, "q6-update", body, http.StatusOK)
+	intake(updates)
+	assertNoticePath(updates, space, "space_communication_updates", "/updates")
+	require.Contains(t, string(inbox(recipient)), `"type":"space_communication_updates"`)
+	require.Contains(t, string(inbox(recipient)), `"type":"mention"`)
+	require.Contains(t, string(inbox(stranger)), `"notifications":0`)
+	var mention []byte
+	require.NoError(t, pool.QueryRow(ctx, `SELECT payload FROM notification_delivery
+		WHERE purpose='mention' AND recipient_id=$1 AND channel='email'`, recipient).Scan(&mention))
+	require.NoError(t, json.Unmarshal(mention, &message))
+	mentionMail, err := mail.ReadMessage(bytes.NewReader(message))
+	require.NoError(t, err)
+	require.Equal(t, "Q6 sender mentioned you in a comment on Alkemio", mentionMail.Header.Get("Subject"))
+	require.Equal(t, "<q6-sender@example.test>", mentionMail.Header.Get("Reply-To"))
+
+	stack.redact(t, updates, event, "q6-remove")
+	intake(updates)
+	require.Contains(t, string(inbox(recipient)), `"notifications":0`)
+	late := stack.send(t, updates, "q6-late-sent", body, http.StatusOK)
+	var lateSent int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM outbox WHERE kind=$1 AND aggregate_id=$2
+		AND payload->>'operation'='sent' ORDER BY id DESC LIMIT 1`, source, updates).Scan(&lateSent))
+	stack.redact(t, updates, late, "q6-late-removed")
+	intake(updates)
+	suppressions := logs.FilterMessage("notification intake suppressed").All()
+	require.Len(t, suppressions, 1)
+	require.Equal(t, "source_removed", suppressions[0].ContextMap()["outcome"])
+	require.Equal(t, lateSent, suppressions[0].ContextMap()["outboxID"])
+	require.Contains(t, string(inbox(recipient)), `"notifications":0`)
+	var suppressed int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
+		WHERE recipient_id=$1 AND outcome='source_removed' AND payload IS NULL AND destination IS NULL`, recipient).Scan(&suppressed))
+	require.Equal(t, 4, suppressed)
+
+	parent := convImportedText(t, pool, updates, recipient, time.Now().Add(-time.Hour).UnixMilli(), "synthetic parent")
+	reply := []byte(fmt.Sprintf(`{"msgtype":"m.text","body":"synthetic reply","m.relates_to":{"m.in_reply_to":{"event_id":%q}}}`, matrixclient.Event(parent)))
+	stack.send(t, updates, "q6-reply", reply, http.StatusOK)
+	intake(updates)
+	require.Contains(t, string(inbox(recipient)), `"type":"comment_reply"`)
+
+	comments := peekForumRoom(t, pool, sender)
+	var post uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT parent_id FROM entity WHERE id=$1`, comments).Scan(&post))
+	stack.send(t, comments, "q6-post-mention", body, http.StatusOK)
+	intake(comments)
+	assertNoticePath(comments, post, "mention", "")
+	require.Contains(t, string(inbox(recipient)), `"posts":["`+post.String()+`"]`)
+
+	var article, articleComments uuid.UUID
+	require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind)
+ VALUES(create_entity_with_profile('post',$1,'q6-article','Q6 article',p_created_by=>$2),'text','text') RETURNING id`,
+			space, sender).Scan(&article); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `INSERT INTO room(id,kind)
+ VALUES(create_entity_with_profile('room',$1,NULL,'Q6 article',p_created_by=>$2),'comments') RETURNING id`,
+			article, sender).Scan(&articleComments)
+	}))
+	stack.send(t, articleComments, "q6-article-mention", body, http.StatusOK)
+	intake(articleComments)
+	assertNoticePath(articleComments, article, "mention", "")
+	stack.send(t, articleComments, "q6-callout-comment", []byte(`{"msgtype":"m.text","body":"ordinary callout comment"}`), http.StatusOK)
+	intake(articleComments)
+	assertNoticePath(articleComments, article, "space_collaboration_callout_comment", "")
+	require.Contains(t, string(inbox(recipient)), `"type":"space_collaboration_callout_comment"`)
+
+	creation := app.Creation{Repo: store}
+	handle := "org-" + uuid.NewString()
+	org, _, err := creation.CreateOrganization(ctx, entity.PlatformID, workerActor, &handle, app.CreationProfile{Name: "Mentioned organization"})
+	require.NoError(t, err)
+	require.NoError(t, creation.AssignRole(ctx, workerActor, recipient, org, "admin"))
+	organizationMessage := []byte(fmt.Sprintf(`{"msgtype":"m.text","body":"Organization mention","m.mentions":{"user_ids":[%q]}}`, stack.ids.User(org)))
+	event = stack.send(t, articleComments, "q6-organization-mention", organizationMessage, http.StatusOK)
+	intake(articleComments)
+	require.Contains(t, string(inbox(recipient)), `"type":"organization_mention"`)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT d.payload FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+		WHERE o.aggregate_id=$1 AND d.purpose='organization_mention' AND d.recipient_id=$2 AND d.channel='email'`,
+		articleComments, recipient).Scan(&mention))
+	require.NoError(t, json.Unmarshal(mention, &message))
+	organizationMail, err := mail.ReadMessage(bytes.NewReader(message))
+	require.NoError(t, err)
+	require.Equal(t, "Q6 sender mentioned Mentioned organization in a comment on Alkemio", organizationMail.Header.Get("Subject"))
+	stack.redact(t, articleComments, event, "q6-organization-remove")
+	intake(articleComments)
+	require.NotContains(t, string(inbox(recipient)), `"type":"organization_mention"`)
+
+	verifyGroupChatMentions(t, ctx, pool, store, stack, sender, stranger, intake, inbox)
+
+	verifyContentRoomNotifications(t, ctx, pool, store, stack, article, space, recipient, intake, inbox)
+}
+
+func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Pool, store *postgres.Store,
+	stack matrixMediaStack, sender, stranger uuid.UUID, intake func(uuid.UUID), inbox func(uuid.UUID) []byte) {
+	t.Helper()
+	const purpose, origin = "user_conversation_message_group", "https://platform.test"
+	mentioned, _ := convOtherActor(t, pool, "group-mentioned", "Mentioned")
+	mixed, _ := convOtherActor(t, pool, "group-mixed", "Mixed preferences")
+	other, _ := convOtherActor(t, pool, "group-other", "Unmentioned")
+	room := convRoom(t, pool, sender, mentioned, false)
+	_, err := pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$3,'member'),($2,$3,'member')`,
+		mixed, other, room)
+	require.NoError(t, err)
+	members := []uuid.UUID{mentioned, mixed, other}
+	_, err = pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
+		SELECT member.id,p.id,false,true,true FROM unnest($1::uuid[]) member(id)
+		CROSS JOIN attribute_type p WHERE p.namespace='core' AND p.name=$2`, members, purpose)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
+		SELECT $1,id,true,false,true FROM attribute_type WHERE namespace='core' AND name='mention'`, mixed)
+	require.NoError(t, err)
+
+	outboxID := func() int64 {
+		var id int64
+		require.NoError(t, pool.QueryRow(ctx, `SELECT max(id) FROM outbox WHERE kind=$1 AND aggregate_id=$2`,
+			kind.ChatNotificationSourceKind, room).Scan(&id))
+		return id
+	}
+	deliveries := func(id int64) map[string]string {
+		rows, err := pool.Query(ctx, `SELECT recipient_id::text||' '||purpose||' '||channel,COALESCE(payload->>'body','')
+			FROM notification_delivery WHERE outbox_id=$1`, id)
+		require.NoError(t, err)
+		defer rows.Close()
+		found := make(map[string]string)
+		for rows.Next() {
+			var key, body string
+			require.NoError(t, rows.Scan(&key, &body))
+			found[key] = body
+		}
+		require.NoError(t, rows.Err())
+		return found
+	}
+	fire := func(windows int) {
+		_, err := pool.Exec(ctx, `UPDATE entity_actor_attribute a SET value=jsonb_set(a.value,'{quiet_until}',to_jsonb(now() - interval '1 second'))
+			FROM attribute_type t WHERE t.id=a.attribute_type_id AND t.name='notification_debounce' AND a.actor_id=ANY($1::uuid[])`, members)
+		require.NoError(t, err)
+		for range windows {
+			due, err := store.MaterializeDueNotification(ctx, origin)
+			require.NoError(t, err)
+			require.True(t, due)
+		}
+		due, err := store.MaterializeDueNotification(ctx, origin)
+		require.NoError(t, err)
+		require.False(t, due, "each expected digest was already materialized")
+	}
+
+	body := []byte(fmt.Sprintf(`{"msgtype":"m.text","body":"group mention","m.mentions":{"user_ids":[%q,%q,%q,%q]}}`,
+		stack.ids.User(mentioned), stack.ids.User(mixed), stack.ids.User(stranger), stack.ids.User(sender)))
+	event := stack.send(t, room, "q6-group-mention", body, http.StatusOK)
+	intake(room)
+	id := outboxID()
+	_, err = store.MaterializeNotification(ctx, id, origin)
+	require.NoError(t, err)
+	notice := mentioned.String() + " mention "
+	partial := mixed.String() + " mention "
+	expected := map[string]string{notice + "email": "", notice + "push": "Q6 sender mentioned you", partial + "push": "Q6 sender mentioned you"}
+	require.Equal(t, expected, deliveries(id), "only admitted mentioned peers receive their immediate channels once")
+	var path string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT payload->>'url' FROM notification_delivery
+		WHERE outbox_id=$1 AND recipient_id=$2 AND purpose='mention' AND channel='push'`, id, mentioned).Scan(&path))
+	require.Equal(t, "/?chat="+room.String(), path)
+	for _, actor := range []uuid.UUID{mentioned, mixed} {
+		read := string(inbox(actor))
+		require.Equal(t, 1, strings.Count(read, `"type":"mention"`))
+		require.Contains(t, read, `"rooms":["`+room.String()+`"]`)
+	}
+	require.NotContains(t, string(inbox(sender)), `"type":"mention"`)
+	require.Contains(t, string(inbox(stranger)), `"notifications":0`)
+
+	fire(3)
+	expected[mixed.String()+" "+purpose+" email"] = ""
+	expected[other.String()+" "+purpose+" email"] = ""
+	expected[other.String()+" "+purpose+" push"] = "1 new message"
+	require.Equal(t, expected, deliveries(id), "digest email reaches the peer with mention email off and the unmentioned peer")
+
+	stack.send(t, room, "q6-group-after-mention", []byte(`{"msgtype":"m.text","body":"ordinary group message"}`), http.StatusOK)
+	intake(room)
+	id = outboxID()
+	fire(6)
+	counts := deliveries(id)
+	require.Len(t, counts, 6)
+	require.Equal(t, "1 new message", counts[mentioned.String()+" "+purpose+" push"])
+	require.Equal(t, "1 new message", counts[mixed.String()+" "+purpose+" push"])
+	require.Equal(t, "2 new messages", counts[other.String()+" "+purpose+" push"])
+
+	stack.redact(t, room, event, "q6-remove-group-mention")
+	intake(room)
+	require.NotContains(t, string(inbox(mentioned)), `"type":"mention"`)
+	require.NotContains(t, string(inbox(mixed)), `"type":"mention"`)
+}
+
+func verifyContentRoomNotifications(t *testing.T, ctx context.Context, pool *pgxpool.Pool, store *postgres.Store,
+	stack matrixMediaStack, article, space, recipient uuid.UUID, intake func(uuid.UUID), inbox func(uuid.UUID) []byte) {
+	t.Helper()
+	replyRoom := func(parent uuid.UUID, contentKind string, calendar bool) uuid.UUID {
+		t.Helper()
+		var subject, room uuid.UUID
+		require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, `INSERT INTO post(id,content_kind,starts_on)
+				VALUES(create_entity_with_profile('post',$1,$2,'Another subject',p_created_by=>$3),$4::text::authz_entity_kind,
+					CASE WHEN $5::boolean THEN '2026-12-01'::date END) RETURNING id`,
+				parent, "room-notice-"+uuid.NewString(), recipient, contentKind, calendar).Scan(&subject); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `INSERT INTO room(id,kind)
+				VALUES(create_entity_with_profile('room',$1,NULL,'Another subject',p_created_by=>$2),'comments') RETURNING id`, subject, recipient).Scan(&room)
+		}))
+		return room
+	}
+	responseRoom := replyRoom(article, "text", false)
+	calendarRoom := replyRoom(space, "event", true)
+	forum := peekForumRoom(t, pool, recipient)
+	_, err := pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
+		SELECT $1,id,true,true,true FROM attribute_type WHERE kind='notification' AND name IN
+		('space_collaboration_callout_post_contribution_comment','space_community_calendar_events','platform_forum_discussion_comment')`, recipient)
+	require.NoError(t, err)
+	delivered := map[string]bool{}
+	delivery := &app.NotificationDeliveryWorker{Store: store, Policy: app.NotificationDeliveryPolicy{Attempts: 5, MaxAgeSeconds: 86400},
+		Send: func(_ context.Context, row app.NotificationDelivery) error {
+			if row.Recipient != nil && *row.Recipient == recipient {
+				delivered[row.Purpose+":"+row.Channel] = true
+			}
+			return nil
+		}}
+	var tracks int
+	for _, test := range []struct {
+		room    uuid.UUID
+		purpose string
+	}{
+		{responseRoom, "space_collaboration_callout_post_contribution_comment"},
+		{calendarRoom, "space_community_calendar_events"},
+		{forum, "platform_forum_discussion_comment"},
+	} {
+		message := stack.send(t, test.room, "notice-"+test.purpose, []byte(`{"msgtype":"m.text","body":"This is a comment"}`), http.StatusOK)
+		intake(test.room)
+		require.Contains(t, string(inbox(recipient)), `"type":"`+test.purpose+`"`)
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+			WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.recipient_id=$3 AND d.channel='email' AND d.payload IS NOT NULL`,
+			test.room, test.purpose, recipient).Scan(&tracks))
+		require.Equal(t, 1, tracks, test.purpose)
+		if test.room == forum {
+			require.NoError(t, delivery.Drain(ctx))
+			require.True(t, delivered[test.purpose+":email"])
+		}
+		stack.redact(t, test.room, message, "remove-"+test.purpose)
+		intake(test.room)
+		require.NotContains(t, string(inbox(recipient)), `"type":"`+test.purpose+`"`)
+		if test.room != forum {
+			require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+				WHERE o.aggregate_id=$1 AND d.purpose=$2 AND d.channel='email' AND d.state='suppressed' AND d.outcome='source_removed'`,
+				test.room, test.purpose).Scan(&tracks))
+			require.Equal(t, 1, tracks)
+		}
+	}
+}

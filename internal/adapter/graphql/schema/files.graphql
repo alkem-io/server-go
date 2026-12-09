@@ -1,0 +1,49 @@
+type StorageSummary { usedBytes: Long!, quotaBytes: Long, maxFileSize: Long!, allowedMimeTypes: [String!]!, can: StorageCan! }
+type StorageCan { upload: Boolean! }
+
+type UploadToken {
+  token: String!
+  url: String!
+  expiresAt: DateTime!
+  maxSize: Int!
+  allowedMime: [String!]!
+}
+
+# parent is the item the file was listed under, its bucket's owner, under that item's own READ.
+type DeleteResult {
+  deletedId: UUID!
+  parent: Node
+}
+
+# File is the byte descriptor. name is visible only to its uploader or FILE_DELETE on the bucket's owner, never an occurrence's
+# display name; uploadedBy and createdAt go to every actor who may READ the file, as legacy Document.createdBy did. folder is the
+# item the file was uploaded for, the owner entity of its bucket: the Storage tab lists the file under it while the file exists,
+# also after it lost every reference; it requires FILE_DELETE on the bucket's owner and READ_META on that item, null otherwise.
+extend type File {
+  name: String
+  uploadedBy: Actor
+  createdAt: DateTime
+  folder: Node
+  can: FileCan!
+}
+type FileCan { delete: Boolean! }   # projected from the one file verdict; deleteFile is allowed with FILE_DELETE through the bucket owner or as the file's creator
+
+extend type Query {
+  files(resource: UUID!, includeSubspaces: Boolean = false, first: Int = 20, after: String): FileConnection!
+}
+
+extend type Mutation {
+  # A 5-minute grant for CREATE_AND_ATTACH or REPLACE_CONTENT. Core admits onBehalfOf through shared act-as for this action.
+  # File completes the grant with one PUT. Office grants may include a new document display name.
+  requestUpload(owner: UUID!, mime: String!, size: Long!, action: String!, destination: String, displayName: String, sortOrder: Int, alt: String, aspectRatio: Float, onBehalfOf: UUID): UploadToken!
+  # changing an image (avatar, banner, banner_wide, card, gallery) needs UPDATE on the owner; aspectRatio is checked
+  # against the slot range and taken from the image when absent; attaching the same (owner, file, destination) again updates alt,
+  # sortOrder and aspectRatio in place. Both mutations take destination.
+  attachFile(owner: UUID!, file: UUID!, destination: String!, displayName: String!, sortOrder: Int, alt: String, aspectRatio: Float): Node!
+  # Admit a readable image into the owner's bucket before inserting it in an editor.
+  attachInlineImage(owner: UUID!, file: UUID!): UUID!
+  detachFile(owner: UUID!, file: UUID!, destination: String!): Node!
+  # allowed as the file's creator or with FILE_DELETE on the bucket's owner; detaches every reference and records the deletion;
+  # the file is no longer listed or served; its durable blob stays
+  deleteFile(id: UUID!): DeleteResult!
+}

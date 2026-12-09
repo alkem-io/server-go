@@ -1,0 +1,4 @@
+email	first_name	last_name	display_name	service_profile	platform_roles	basis
+admin@alkem.io	admin	alkemio	admin alkemio	false	{roles-admin,operations-admin,users-admin,settings-admin}	
+notifications@alkem.io	notifications	admin	notifications admin	false	{}	
+spaces-reader@alkem.io	spaces	reader	spaces reader	true	{spaces-reader}	

@@ -1,0 +1,454 @@
+package http
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+	"golang.org/x/oauth2"
+	"golang.org/x/sync/singleflight"
+
+	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/session"
+)
+
+// bffHandlers implements the five upstream-parity OIDC BFF endpoints.
+type bffHandlers struct {
+	oidc             *oidcClient
+	sc               *middleware.SessionConfig
+	preAuthKey       []byte
+	absoluteTTL      time.Duration
+	leeway           time.Duration // refresh dedup window (OIDC_REFRESH_LEEWAY_S)
+	logger           *zap.Logger
+	flights          singleflight.Group
+	appHandoffs      session.AppHandoffStore
+	appURLScheme     string // native app callback scheme of this deployment; empty disables app mode
+	offers           *app.OfferService
+	kratosCookieName string
+	secondFactorWays func(context.Context, uuid.UUID) (int, error)
+	secondFactor     func(context.Context, app.ActorContext, bool) (app.SecondFactorRequirement, error)
+}
+
+const failedHTML = `<!doctype html><meta charset="utf-8"><title>Authentication failed</title><p>Authentication failed.</p>`
+
+func (h *bffHandlers) authFailed(w http.ResponseWriter, reason string, err error) {
+	// OIDC-flow failure: upstream-parity 400 page, never token material in
+	// logs (contract §2).
+	h.logger.Warn("oidc callback rejected", zap.String("reason", reason), zap.Error(err))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusBadRequest)
+	_, _ = w.Write([]byte(failedHTML))
+}
+
+func randomHex() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// login — contract §1.
+func (h *bffHandlers) login(w http.ResponseWriter, r *http.Request) {
+	v := validateReturnTo(r.URL.Query().Get("returnTo"))
+	if v.Rejected {
+		h.logger.Warn("returnTo rejected", zap.String("reason", v.Reason))
+	}
+	state, err1 := randomHex()
+	nonce, err2 := randomHex()
+	if err1 != nil || err2 != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	verifier := oauth2.GenerateVerifier()
+	pre := preAuthState{
+		State: state, Nonce: nonce, CodeVerifier: verifier, ReturnTo: v.Value,
+	}
+	challenges := r.URL.Query()["app_challenge"]
+	if len(challenges) == 1 && r.Referer() == "" && h.appScheme(challenges[0]) != "" {
+		pre.AppChallenge = challenges[0]
+		h.clearAppBrowserKratosCookie(w)
+	}
+	cookie, err := newPreAuthCookie(&pre, h.preAuthKey, h.sc.CookieSecure)
+	if err != nil {
+		h.logger.Error("pre-auth cookie", zap.Error(err))
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	http.SetCookie(w, cookie)
+	http.Redirect(w, r, h.oidc.authURL(state, nonce, verifier), http.StatusFound)
+}
+
+// callback — contract §2. OIDC-flow failures → 400 page; session-store
+// failure → 503 (never the 400 page for infrastructure outages).
+func (h *bffHandlers) callback(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, clearPreAuthCookie(h.sc.CookieSecure))
+	q := r.URL.Query()
+	pre, err := parsePreAuth(r, h.preAuthKey)
+	var scheme string
+	if err == nil {
+		scheme = h.appScheme(pre.AppChallenge)
+		if scheme != "" {
+			h.clearAppBrowserKratosCookie(w)
+		}
+	}
+	if errCode := q.Get("error"); errCode != "" {
+		h.rejectCallback(w, r, scheme, "provider_error", errors.New(errCode))
+		return
+	}
+	if err != nil {
+		h.authFailed(w, "pre_auth_cookie", err)
+		return
+	}
+	state := q.Get("state")
+	if state == "" || subtle.ConstantTimeCompare([]byte(state), []byte(pre.State)) != 1 {
+		h.rejectCallback(w, r, scheme, "state_mismatch", nil)
+		return
+	}
+	code := q.Get("code")
+	if code == "" {
+		h.rejectCallback(w, r, scheme, "code_missing", nil)
+		return
+	}
+	token, claims, err := h.oidc.exchange(r.Context(), code, pre.CodeVerifier, pre.Nonce)
+	if err != nil {
+		h.rejectCallback(w, r, scheme, "exchange", err)
+		return
+	}
+
+	// Always a FRESH sid — never derived from any inbound cookie
+	// (session-fixation defense, contract §2).
+	now := time.Now().Unix()
+	sess := &session.Session{
+		Sub:               claims.Sub,
+		ActorID:           claims.ActorID,
+		AccessToken:       token.AccessToken,
+		IDToken:           claims.rawToken,
+		RefreshToken:      token.RefreshToken,
+		ExpiresAt:         token.Expiry.Unix(),
+		AbsoluteExpiresAt: now + int64(h.absoluteTTL/time.Second),
+		CreatedAt:         now,
+		AuthenticatedAt:   claims.AuthenticatedAt,
+		AMR:               claims.AMR,
+		ClientID:          h.oidc.oauth.ClientID,
+	}
+	if claims.EmailVerified {
+		sess.VerifiedEmail = strings.ToLower(claims.Email)
+	}
+	// Count at the shared browser/native authentication callback, before the
+	// current guest can be retired or a replacement session can be issued.
+	ways, err := h.secondFactorWays(r.Context(), claims.Sub)
+	if err != nil {
+		h.rejectCallback(w, r, scheme, "session_establish_failed", err)
+		return
+	}
+	sess.AAL2, sess.SecondFactorWays = claims.ACR == "aal2", &ways
+	if err := h.upgradeGuest(r, claims.ActorID); err != nil {
+		h.logger.Error("guest upgrade failed", zap.Error(err))
+		writeBFFError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+		return
+	}
+	returnTo := validateReturnTo(pre.ReturnTo).Value
+	if scheme != "" {
+		h.createAppHandoff(w, r, scheme, session.AppHandoff{Bundle: *sess, Challenge: pre.AppChallenge, ReturnTo: returnTo})
+		return
+	}
+	if err := h.establishSession(r.Context(), w, sess); err != nil {
+		h.logger.Error("session create failed", zap.Error(err))
+		writeBFFError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+		return
+	}
+	h.logger.Info("session created",
+		zap.String("sub", claims.Sub.String()), zap.String("actorID", claims.ActorID.String()))
+	http.Redirect(w, r, returnTo, http.StatusFound) //nolint:gosec // same-origin-relative enforced by validateReturnTo
+}
+
+func writeBFFError(w http.ResponseWriter, status int, code string) {
+	if status == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", middleware.SessionRetryAfter)
+	}
+	writeError(w, status, code)
+}
+
+func (h *bffHandlers) cookieMaxAge(sess *session.Session, now int64) int {
+	maxAge := sess.AbsoluteExpiresAt - now
+	if idle := int64(h.sc.IdleTTL / time.Second); maxAge > idle {
+		maxAge = idle
+	}
+	return int(maxAge)
+}
+
+// currentSession reads the cookie + store for the session-management
+// endpoints. status!=0 means "answer that status" (401 unauthenticated
+// semantics include clearing stale cookies; 503 = store down).
+func (h *bffHandlers) currentSession(w http.ResponseWriter, r *http.Request) (sid string, sess *session.Session, status int, errCode string) {
+	cookie, err := r.Cookie(h.sc.CookieName)
+	if err != nil {
+		return "", nil, http.StatusUnauthorized, "unauthenticated"
+	}
+	sid, ok := middleware.VerifySessionCookie(cookie.Value, h.sc.Key)
+	if !ok {
+		http.SetCookie(w, h.sc.ClearSessionCookie())
+		return "", nil, http.StatusUnauthorized, "unauthenticated"
+	}
+	sess, err = h.sc.Store.Get(r.Context(), sid)
+	if err != nil {
+		var term *session.TerminatedError
+		switch {
+		case errors.As(err, &term), errors.Is(err, domain.ErrNotFound):
+			http.SetCookie(w, h.sc.ClearSessionCookie())
+			return "", nil, http.StatusUnauthorized, "unauthenticated"
+		default:
+			h.logger.Warn("session store unavailable", zap.Error(err))
+			return "", nil, http.StatusServiceUnavailable, "temporarily_unavailable"
+		}
+	}
+	if time.Now().Unix() >= sess.AbsoluteExpiresAt {
+		if derr := h.sc.Store.Destroy(r.Context(), sid, "absolute_ttl"); derr != nil {
+			h.logger.Warn("session destroy failed", zap.Error(derr))
+		}
+		http.SetCookie(w, h.sc.ClearSessionCookie())
+		return "", nil, http.StatusUnauthorized, "unauthenticated"
+	}
+	return sid, sess, 0, ""
+}
+
+// idTokenHint — contract §4, the client's probe (status code is the signal).
+func (h *bffHandlers) idTokenHint(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	_, sess, status, errCode := h.currentSession(w, r)
+	if status != 0 {
+		writeBFFError(w, status, errCode)
+		return
+	}
+	if sess.IDToken == "" {
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	authenticatedAt := time.Unix(cmp.Or(sess.AuthenticatedAt, sess.CreatedAt), 0).UTC()
+	requirement, err := h.secondFactor(r.Context(), app.ActorContext{
+		Requester: sess.ActorID, Effective: sess.ActorID, KratosID: sess.Sub,
+		Authentication: app.SessionInfo{Authenticated: true, AuthenticatedAt: &authenticatedAt, FirstPartyAuthAt: &authenticatedAt,
+			AAL2: sess.AAL2, SecondFactorWays: sess.SecondFactorWays},
+	}, true)
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		http.SetCookie(w, h.sc.ClearSessionCookie())
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+	case err != nil:
+		writeBFFError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"id_token": sess.IDToken, "second_factor_required": requirement.RefusedAt(time.Now())})
+	}
+}
+
+// logout — contract §5.
+func (h *bffHandlers) logout(w http.ResponseWriter, r *http.Request) {
+	cookie, err := r.Cookie(h.sc.CookieName)
+	if err != nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	postLogout := r.URL.Query().Get("post_logout_redirect_uri")
+	// LOCAL redirect rule: exact match with the derived default, else "/".
+	localRedirect := defaultReturnTo
+	if postLogout == h.oidc.postLogoutDefault {
+		localRedirect = postLogout
+	}
+
+	sid, ok := middleware.VerifySessionCookie(cookie.Value, h.sc.Key)
+	if !ok {
+		http.SetCookie(w, h.sc.ClearSessionCookie())
+		http.Redirect(w, r, localRedirect, http.StatusFound) //nolint:gosec // exact-match-or-/ rule, contract §5
+		return
+	}
+	sess, err := h.sc.Store.Get(r.Context(), sid)
+	if err != nil {
+		var term *session.TerminatedError
+		switch {
+		case errors.As(err, &term), errors.Is(err, domain.ErrNotFound):
+			http.SetCookie(w, h.sc.ClearSessionCookie())
+			http.Redirect(w, r, localRedirect, http.StatusFound) //nolint:gosec // exact-match-or-/ rule, contract §5
+		default:
+			h.logger.Warn("session store unavailable", zap.Error(err))
+			writeBFFError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+		}
+		return
+	}
+	if hint := r.URL.Query().Get("id_token_hint"); hint != "" &&
+		subtle.ConstantTimeCompare([]byte(hint), []byte(sess.IDToken)) != 1 {
+		writeError(w, http.StatusBadRequest, "invalid_id_token_hint")
+		return
+	}
+	if err := h.sc.Store.Destroy(r.Context(), sid, "logout"); err != nil {
+		h.logger.Warn("session destroy failed", zap.Error(err))
+		writeBFFError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+		return
+	}
+	http.SetCookie(w, h.sc.ClearSessionCookie())
+	if sess.RefreshToken != "" {
+		if err := h.oidc.revokeRefreshToken(r.Context(), sess.RefreshToken); err != nil {
+			h.logger.Warn("ending the browser refresh grant failed", zap.Error(err))
+		}
+	}
+	h.logger.Info("session ended", zap.String("sub", sess.Sub.String()))
+	http.Redirect(w, r, h.oidc.endSessionURL(sess.IDToken, postLogout), http.StatusFound)
+}
+
+// refreshOutcome is the singleflight-shared result (contract §3).
+type refreshOutcome struct {
+	status      int
+	errCode     string // "" for 204
+	clearCookie bool
+}
+
+// refresh — contract §3: 30 s dedup + per-sid single-flight + the
+// transient/terminal split with tombstoned teardown.
+func (h *bffHandlers) refresh(w http.ResponseWriter, r *http.Request) {
+	cookie, err := r.Cookie(h.sc.CookieName)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "no_session")
+		return
+	}
+	sid, ok := middleware.VerifySessionCookie(cookie.Value, h.sc.Key)
+	if !ok {
+		http.SetCookie(w, h.sc.ClearSessionCookie())
+		writeError(w, http.StatusUnauthorized, "no_session")
+		return
+	}
+	res, _, _ := h.flights.Do(sid, func() (any, error) {
+		return h.doRefresh(r, sid), nil
+	})
+	out := res.(*refreshOutcome)
+	if out.clearCookie {
+		http.SetCookie(w, h.sc.ClearSessionCookie())
+	}
+	if out.status == http.StatusNoContent {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeBFFError(w, out.status, out.errCode)
+}
+
+//nolint:gocyclo // the upstream refresh state machine is one linear ladder
+func (h *bffHandlers) doRefresh(r *http.Request, sid string) *refreshOutcome {
+	ctx := r.Context()
+	sess, err := h.sc.Store.Get(ctx, sid)
+	if err != nil {
+		return h.storeFailure(err)
+	}
+	now := time.Now().Unix()
+	if now >= sess.AbsoluteExpiresAt {
+		return &refreshOutcome{status: http.StatusUnauthorized, errCode: "no_session", clearCookie: true}
+	}
+	if sess.RefreshToken == "" {
+		// Token-less but still-valid session = a guest (006-guest-access, S1):
+		// no OIDC tokens to rotate, and it idle-renews via the cookie auth path.
+		// It must NOT be terminated here — report success and leave it intact
+		// (a failed/empty refresh wrongly clearing the cookie would log the
+		// guest out mid-visit).
+		return &refreshOutcome{status: http.StatusNoContent}
+	}
+	// Back-to-back dedup: a rotation within the leeway window is shared.
+	if sess.LastRefreshedAt != 0 && now-sess.LastRefreshedAt < int64(h.leeway/time.Second) {
+		return &refreshOutcome{status: http.StatusNoContent}
+	}
+
+	token, err := h.oidc.refresh(ctx, sess.RefreshToken)
+	if err != nil {
+		return h.refreshFailed(ctx, sid, sess, err)
+	}
+	claims, err := h.oidc.refreshIdentity(ctx, token, sess.Sub)
+	if err != nil {
+		if derr := h.sc.Store.Destroy(ctx, sid, "refresh_invalid_id_token"); derr != nil {
+			h.logger.Warn("session destroy failed", zap.Error(derr))
+		}
+		return &refreshOutcome{status: http.StatusUnauthorized, errCode: "session_terminated", clearCookie: true}
+	}
+	sess.AccessToken = token.AccessToken
+	if token.RefreshToken != "" {
+		sess.RefreshToken = token.RefreshToken // rotation
+	}
+	sess.VerifiedEmail = ""
+	if claims != nil {
+		sess.IDToken = claims.rawToken
+		if claims.EmailVerified {
+			sess.VerifiedEmail = strings.ToLower(claims.Email)
+		}
+	}
+	sess.ExpiresAt = token.Expiry.Unix()
+	sess.LastRefreshedAt = now
+	if err := h.sc.Store.Update(ctx, sid, sess); err != nil {
+		out := h.storeFailure(err)
+		if out.clearCookie {
+			h.revokeOrphanedGrant(ctx, sess)
+		}
+		return out
+	}
+	h.logger.Info("session refresh rotated", zap.String("sub", sess.Sub.String()))
+	return &refreshOutcome{status: http.StatusNoContent}
+}
+
+// revokeOrphanedGrant revokes at the issuer the refresh token a rotation just obtained for a session that was torn down
+// while the rotation was in flight, so no live grant outlives a logout. It is best effort and never changes the answer:
+// a failure is logged, and runs on a context that outlives the request.
+func (h *bffHandlers) revokeOrphanedGrant(ctx context.Context, sess *session.Session) {
+	if err := h.oidc.revokeRefreshToken(ctx, sess.RefreshToken); err != nil {
+		h.logger.Warn("revoking the grant of a session destroyed during refresh failed",
+			zap.String("sub", sess.Sub.String()), zap.Error(err))
+	}
+}
+
+// storeFailure is the refresh answer to a failed session read or write: a session that was torn down or expired, even
+// while this refresh was in flight, is 401 and clears the cookie; an unreachable store is 503.
+func (h *bffHandlers) storeFailure(err error) *refreshOutcome {
+	var term *session.TerminatedError
+	switch {
+	case errors.As(err, &term):
+		return &refreshOutcome{status: http.StatusUnauthorized, errCode: "session_terminated", clearCookie: true}
+	case errors.Is(err, domain.ErrNotFound):
+		return &refreshOutcome{status: http.StatusUnauthorized, errCode: "no_session", clearCookie: true}
+	}
+	h.logger.Warn("session store unavailable", zap.Error(err))
+	return &refreshOutcome{status: http.StatusServiceUnavailable, errCode: "temporarily_unavailable"}
+}
+
+func (h *bffHandlers) refreshFailed(ctx context.Context, sid string, sess *session.Session, err error) *refreshOutcome {
+	code, terminal := classifyRefreshError(err)
+	if !terminal {
+		// A concurrent logout or expiry may have ended the session while Hydra was answering.
+		if _, readErr := h.sc.Store.Get(ctx, sid); readErr != nil {
+			return h.storeFailure(readErr)
+		}
+		h.logger.Warn("session refresh temporarily unavailable", zap.String("errorCode", code))
+		return &refreshOutcome{status: http.StatusServiceUnavailable, errCode: "temporarily_unavailable"}
+	}
+	if derr := h.sc.Store.Destroy(ctx, sid, "refresh_"+code); derr != nil {
+		h.logger.Warn("session destroy failed", zap.Error(derr))
+	}
+	h.logger.Warn("session refresh grant refused",
+		zap.String("errorCode", code), zap.String("sub", sess.Sub.String()))
+	return &refreshOutcome{status: http.StatusUnauthorized, errCode: "session_terminated", clearCookie: true}
+}
+
+func (h *bffHandlers) upgradeGuest(r *http.Request, user uuid.UUID) error {
+	cookies := r.CookiesNamed(h.sc.CookieName)
+	if len(cookies) != 1 {
+		return nil
+	}
+	handle, ok := middleware.VerifySessionCookie(cookies[0].Value, h.sc.Key)
+	if !ok {
+		return nil
+	}
+	return h.offers.UpgradeGuest(r.Context(), handle, user)
+}

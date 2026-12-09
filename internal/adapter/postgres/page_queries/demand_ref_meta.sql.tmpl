@@ -1,0 +1,1 @@
+ UNION SELECT r.id,t.privilege FROM refs r JOIN meta_tier t ON t.entity_type=r.entity_type AND t.actor=(r.ref='actor')

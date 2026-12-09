@@ -1,0 +1,10 @@
+), read_field_type AS MATERIALIZED (
+ -- Expand each type's declarations before joining them to its node and actor faces.
+ SELECT k.entity_type,k.actor,(f.rule).field AS field,(f.rule).privilege AS privilege,(f.rule).field=ANY(f.platform_read_fields) AS platform_scoped,
+  k.page AND (f.rule).privilege NOT IN ('READ','READ_META') AND (f.rule).field=ANY(i.fields) AS page,
+  k.reference AND ((f.rule).field=ANY(CASE WHEN k.actor THEN i.actor_fields ELSE i.fields END)
+   OR split_part((f.rule).field::text,'.',1)=ANY((CASE WHEN k.actor THEN i.actor_fields ELSE i.fields END)::text[])) AS reference
+ FROM input i,face_types k JOIN (
+  SELECT cfg.entity_type,cfg.platform_read_fields,unnest(cfg.read_field_privileges) AS rule
+  FROM face_declaration cfg
+ ) f ON f.entity_type=k.entity_type

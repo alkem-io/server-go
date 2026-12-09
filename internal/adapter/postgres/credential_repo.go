@@ -1,0 +1,98 @@
+package postgres
+
+import (
+	"cmp"
+	"context"
+
+	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
+	"github.com/alkem-io/server-go/internal/domain/entity"
+)
+
+type credentialRepo struct{ s *Store }
+
+func (s *Store) AdmitActor(ctx context.Context, actorID uuid.UUID, authenticationID *uuid.UUID, covering bool) ([]app.SecondFactorSetting, error) {
+	ctx, cancel := s.identityReadContext(ctx)
+	defer cancel()
+	proof := app.ActorFrom(ctx).Authentication
+	input := sqlc.ReadActorAdmissionParams{
+		ActorID: actorID, PlatformID: entity.PlatformID, VerifyActor: true, ReadRules: covering,
+		AuthenticationID: authenticationID, FirstPartyAuthenticatedAt: proof.FirstPartyAuthAt,
+	}
+	if issuedAt := cmp.Or(proof.AuthenticatedAt, proof.IssuedAt); issuedAt != nil {
+		seconds := issuedAt.Unix()
+		input.IssuedAtSeconds = &seconds
+	}
+	rows, err := s.source.Unbound().ReadActorAdmission(ctx, input)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	if len(rows) == 0 {
+		return nil, domain.ErrNotFound
+	}
+	if !covering {
+		return nil, nil
+	}
+	return secondFactorSettings(rows), nil
+}
+
+func (s *Store) ReadSecondFactorSettings(ctx context.Context, actorID uuid.UUID) ([]app.SecondFactorSetting, error) {
+	ctx, cancel := s.identityReadContext(ctx)
+	defer cancel()
+	rows, err := s.source.Unbound().ReadActorAdmission(ctx, sqlc.ReadActorAdmissionParams{
+		ActorID: actorID, PlatformID: entity.PlatformID, ReadRules: true,
+	})
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	return secondFactorSettings(rows), nil
+}
+
+func secondFactorSettings(rows []sqlc.ReadActorAdmissionRow) []app.SecondFactorSetting {
+	settings := make([]app.SecondFactorSetting, 0, len(rows))
+	for _, row := range rows {
+		if row.HasSetting {
+			settings = append(settings, app.SecondFactorSetting{Platform: row.Platform, Value: row.Value, DefaultRequired: row.DefaultRequired})
+		}
+	}
+	return settings
+}
+
+// Grant validates the role against credential_allowed_role for the
+// resource's entity type (the config table is the single source of truth),
+// then inserts. Duplicate grants surface as domain.ErrConflict.
+// Grant is a single INSERT — the credential_allowed_role check is a DB
+// trigger now (0050, AKC01 → domain.ErrInvalid), single source of truth.
+func (r *credentialRepo) Grant(ctx context.Context, c *credential.Credential) error {
+	return writeOnly(ctx, r.s, func(ctx context.Context, bound *BoundStore) error {
+		row, err := bound.q.GrantCredential(ctx, sqlc.GrantCredentialParams{
+			ActorID:    c.ActorID,
+			Role:       sqlc.AuthzRelation(c.Role),
+			ResourceID: c.ResourceID,
+			IssuedBy:   c.IssuedBy,
+			GrantedVia: c.GrantedVia,
+			ExpiresAt:  c.ExpiresAt,
+		})
+		if err != nil {
+			return mapErr(err)
+		}
+		c.ID = row.ID
+		c.CreatedAt = row.CreatedAt
+
+		return nil
+	})
+}
+
+func (r *credentialRepo) Revoke(ctx context.Context, ids []uuid.UUID, grantedVia *uuid.UUID) ([]uuid.UUID, error) {
+	var revoked []uuid.UUID
+	err := writeOnly(ctx, r.s, func(ctx context.Context, bound *BoundStore) error {
+		var err error
+		revoked, err = bound.q.RevokeCredentials(ctx, sqlc.RevokeCredentialsParams{Ids: ids, GrantedVia: grantedVia})
+		return mapErr(err)
+	})
+	return revoked, err
+}

@@ -1,0 +1,73 @@
+extend type Query {
+  plans(scope: PlanScope): [Plan!]!
+}
+
+extend type Mutation {
+  upsertPlan(input: PlanInput!): Plan!
+  deletePlan(id: UUID!): Boolean!
+  assignPlan(input: PlanAssignInput!): PlanAssignment!
+  revokePlan(id: UUID!): Boolean!
+}
+
+extend type Plan {
+  requiresContact: Boolean!
+  autoAssignTo: [String!]!
+  pricing: JSON
+  entitlements: [Entitlement!]!
+}
+
+extend type Space {
+  entitlements: [Entitlement!] @spaceField
+  planAssignments: [PlanAssignment!] @spaceField
+}
+
+extend type AccountSummary {
+  entitlements: [Entitlement!] # null when its declared field privilege (READ_LICENSE) is not held
+  canCreate: [CanCreate!]!
+}
+
+type Entitlement {
+  name: String!
+  limit: Int
+  usage: Int
+}
+
+type CanCreate {
+  kind: String!
+  allowed: Boolean!
+  reason: CanCreateReason
+  byEntitlement: [EntitlementAvailability!]!
+}
+
+type EntitlementAvailability { name: String!, allowed: Boolean!, reason: CanCreateReason, remaining: Int }
+
+extend type Config { entitlementCatalog: [EntitlementInfo!]! }
+type EntitlementInfo {
+  name: String!
+  usagePriority: Int
+  effectiveEntitlement: String
+  creationKinds: [EntitlementCreationKind!]!
+}
+type EntitlementCreationKind { entityType: String!, kind: String! }
+
+enum CanCreateReason { PRIVILEGE, ENTITLEMENT }
+
+input PlanInput {
+  id: UUID
+  name: String!
+  scope: PlanScope!
+  tier: String
+  sortOrder: Int
+  enabled: Boolean
+  requiresContact: Boolean
+  autoAssignTo: [String!]
+  pricing: JSON
+  entitlements: JSON
+}
+
+input PlanAssignInput {
+  plan: UUID!
+  target: UUID!
+  expiresAt: DateTime
+  externalRef: String
+}

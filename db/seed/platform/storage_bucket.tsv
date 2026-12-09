@@ -1,0 +1,2 @@
+entity_id	allowed_mime	max_file_size	quota_bytes	basis
+00000000-0000-0000-0000-000000000001	{image/png,image/x-png,image/gif,image/jpeg,image/jpg,image/svg+xml,image/webp,image/avif,image/heic,image/heif,application/pdf,text/calendar}	5242880	\N	

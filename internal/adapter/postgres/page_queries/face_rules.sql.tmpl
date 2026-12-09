@@ -1,0 +1,31 @@
+{{template "face_declarations.sql.tmpl" .}}), selected_can_rules AS MATERIALIZED (
+ -- Match only requested rules before expanding their operands.
+ SELECT c.entity_type,c.rule,
+  'Node'=ANY((c.rule).contexts) AND (c.rule).name::text=ANY(i.can) AS node_selected,
+  'Actor'=ANY((c.rule).contexts) AND (c.rule).name::text=ANY(i.actor_fields::text[]) AS actor_selected
+ FROM input i,(SELECT d.entity_type,unnest(d.read_can_rules) AS rule FROM face_declaration d) c
+ WHERE c.entity_type IN (SELECT k.entity_type FROM face_types k WHERE NOT k.actor OR i.actor_fields IS NOT NULL)
+  AND (('Node'=ANY((c.rule).contexts) AND (c.rule).name::text=ANY(i.can))
+   OR ('Actor'=ANY((c.rule).contexts) AND (c.rule).name::text=ANY(i.actor_fields::text[])))
+), type_rule AS MATERIALIZED (
+ SELECT m.entity_type,(m.rule).name AS name,COALESCE((m.required).resource,'self') AS resource,
+  COALESCE((m.required).privilege,m.optional) AS privilege,(m.required).privilege IS NULL AS any_of,m.node_selected,m.actor_selected
+ FROM (SELECT r.*,unnest(CASE WHEN (r.required).resource IS NULL AND cardinality((r.rule).any_of)>0
+  THEN (r.rule).any_of ELSE ARRAY[NULL::public.authz_privilege] END) AS optional
+ FROM (SELECT r.*,unnest(CASE WHEN cardinality((r.rule).all_of)>0 THEN (r.rule).all_of
+  ELSE ARRAY[NULL::public.authz_read_can_operand] END) AS required FROM selected_can_rules r) r) m
+{{template "read_field_type.sql.tmpl"}}{{template "meta_tier.sql.tmpl"}}), operand AS MATERIALIZED (
+ SELECT p.id,r.name,r.resource,r.privilege,
+  -- the read resources as db/seed/types/vocab-authz_read_resource.tsv defines them: source is the owner and destination the
+  -- furthest space. The containing space and the comments room are optional; responses are decided on the post itself.
+  CASE r.resource WHEN 'self' THEN p.id WHEN 'source' THEN p.id WHEN 'root' THEN p.root WHEN 'destination' THEN p.root
+   WHEN 'space' THEN public.entity_space(p.id) WHEN 'responses' THEN p.id WHEN 'platform' THEN i.platform
+   WHEN 'comments' THEN cr.targets[array_position(cr.owners,p.id)]
+  END AS target,r.any_of
+ FROM input i,(SELECT s.id,s.root,s.entity_type,false AS actor FROM shown s
+  UNION ALL SELECT f.id,COALESCE(c.root,parent.root),f.entity_type,f.ref='actor' FROM refs f LEFT JOIN chain c ON c.id=f.id
+  LEFT JOIN shown parent ON f.ref='child' AND parent.id=f.link
+  WHERE NOT EXISTS(SELECT FROM shown s WHERE s.id=f.id)) p JOIN type_rule r ON r.entity_type=p.entity_type
+  AND CASE WHEN p.actor THEN r.actor_selected ELSE r.node_selected END
+ -- the comments rooms, read once per statement as owner and target arrays, never scanned per operand row
+ CROSS JOIN (SELECT array_agg(x.owner) AS owners,array_agg(x.target) AS targets FROM selected_reference x WHERE x.field='room') cr

@@ -1,0 +1,1 @@
+ UNION SELECT a.id,b.read_privilege FROM actor_set a JOIN bound_field b USING (entity_type) WHERE b.read_privilege IS NOT NULL

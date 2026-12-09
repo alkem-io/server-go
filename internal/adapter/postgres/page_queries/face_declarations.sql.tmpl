@@ -1,0 +1,11 @@
+{{template "face_types.sql.tmpl"}}), face_declaration AS MATERIALIZED (
+{{if eq . "navigation"}} SELECT c.* FROM page_declaration c
+{{else}} SELECT c.* FROM reference_declaration c
+ UNION ALL
+ SELECT c.* FROM actor_declaration c WHERE NOT EXISTS(SELECT FROM reference_declaration r WHERE r.entity_type=c.entity_type)
+ UNION ALL
+ SELECT cfg.* FROM (SELECT DISTINCT k.entity_type FROM face_types k
+  WHERE NOT EXISTS(SELECT FROM reference_declaration c WHERE c.entity_type=k.entity_type)
+   AND NOT EXISTS(SELECT FROM actor_declaration a WHERE a.entity_type=k.entity_type)) t
+ CROSS JOIN LATERAL ({{template "type_declaration.sql.tmpl" "t.entity_type"}}) cfg
+{{end}}

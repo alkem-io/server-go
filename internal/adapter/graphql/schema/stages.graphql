@@ -1,0 +1,8 @@
+input StageInput { id: UUID, name: String!, description: String, settings: JSON }
+
+extend type Mutation {
+ upsertStage(owner: UUID!, input: StageInput!): Node!
+ deleteStage(id: UUID!): Node!
+ reorderStages(input: ReorderInput!): Node!
+ setCurrentStage(space: UUID!, stage: UUID!): Space!
+}

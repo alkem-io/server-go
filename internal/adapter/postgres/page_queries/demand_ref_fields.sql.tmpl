@@ -1,0 +1,2 @@
+ UNION SELECT CASE WHEN f.platform_scoped THEN i.platform ELSE r.id END,f.privilege
+ FROM refs r JOIN read_field_type f ON f.entity_type=r.entity_type AND f.actor=(r.ref='actor') AND f.reference CROSS JOIN input i

@@ -1,0 +1,8 @@
+handle	entity_type	source_type	basis
+legacy-unrecorded-creator	parked_actor	user	
+legacy-unrecorded-updater	parked_actor	user	
+legacy-unrecorded-verifier	parked_actor	user	
+legacy-unrecorded-revoker	parked_actor	user	
+legacy-unrecorded-issuer	parked_actor	user	
+legacy-unrecorded-assigner	parked_actor	user	
+legacy-unrecorded-decider	parked_actor	user	

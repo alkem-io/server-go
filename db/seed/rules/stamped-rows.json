@@ -1,0 +1,7547 @@
+{
+  "fact_definition": [
+    {
+      "name": "organization_account",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "level",
+      "value_kind": "number"
+    },
+    {
+      "name": "privacy",
+      "value_kind": "string"
+    },
+    {
+      "name": "visibility",
+      "value_kind": "string"
+    },
+    {
+      "name": "allow_subspaces",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "allow_callouts",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "inherit_membership",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:anonymous:read-about",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:anonymous:read-about",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:anonymous:read",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:anonymous:read",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:guest:read-about",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:guest:read-about",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:guest:read",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:guest:read",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:guest:read-users",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:guest:read-users",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:registered:read-about",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:registered:read-about",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:registered:read",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:registered:read",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:platform-spaces-reader:read",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:platform-spaces-reader:read",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:platform-resource-admin:read",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:platform-resource-admin:read",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:platform-resource-admin:read-about",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:platform-resource-admin:read-about",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:platform-support:create",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:platform-support:create",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:platform-support:read",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:platform-support:read",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:platform-support:update",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:platform-support:update",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:platform-support:delete",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:platform-support:delete",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:platform-support:grant",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:platform-support:grant",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:platform-license-manager:read-license",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:platform-license-manager:read-license",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:platform-license-manager:read-about",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:platform-license-manager:read-about",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform:platform-support:public-share",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "platform_first:platform-support:public-share",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "discussion_public",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "search_visibility",
+      "value_kind": "string"
+    },
+    {
+      "name": "contents_visible",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "not_form",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "draft_filter",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "allows:link",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "allows:post",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "allows:whiteboard",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "allows:collabora_document",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "task_board",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "missing_creator",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "content_update",
+      "value_kind": "string"
+    },
+    {
+      "name": "allow_guests",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "retained_guest_enabled",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "subspace_invites",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "membership_policy",
+      "value_kind": "string"
+    },
+    {
+      "name": "combined_global",
+      "value_kind": "boolean"
+    },
+    {
+      "name": "threaded_support_profile",
+      "value_kind": "boolean"
+    }
+  ],
+  "condition_group": [
+    {
+      "id": 1
+    },
+    {
+      "id": 2
+    },
+    {
+      "id": 3
+    },
+    {
+      "id": 4
+    },
+    {
+      "id": 5
+    },
+    {
+      "id": 6
+    },
+    {
+      "id": 7
+    },
+    {
+      "id": 8
+    },
+    {
+      "id": 9
+    },
+    {
+      "id": 10
+    },
+    {
+      "id": 11
+    },
+    {
+      "id": 12
+    },
+    {
+      "id": 13
+    },
+    {
+      "id": 14
+    },
+    {
+      "id": 15
+    },
+    {
+      "id": 16
+    },
+    {
+      "id": 17
+    },
+    {
+      "id": 18
+    },
+    {
+      "id": 19
+    },
+    {
+      "id": 20
+    },
+    {
+      "id": 21
+    },
+    {
+      "id": 22
+    },
+    {
+      "id": 23
+    },
+    {
+      "id": 24
+    },
+    {
+      "id": 25
+    },
+    {
+      "id": 26
+    },
+    {
+      "id": 27
+    },
+    {
+      "id": 28
+    },
+    {
+      "id": 29
+    },
+    {
+      "id": 30
+    },
+    {
+      "id": 31
+    },
+    {
+      "id": 32
+    },
+    {
+      "id": 33
+    },
+    {
+      "id": 34
+    },
+    {
+      "id": 35
+    },
+    {
+      "id": 36
+    },
+    {
+      "id": 37
+    },
+    {
+      "id": 38
+    },
+    {
+      "id": 39
+    },
+    {
+      "id": 40
+    },
+    {
+      "id": 41
+    },
+    {
+      "id": 42
+    },
+    {
+      "id": 43
+    },
+    {
+      "id": 44
+    },
+    {
+      "id": 45
+    },
+    {
+      "id": 46
+    },
+    {
+      "id": 47
+    },
+    {
+      "id": 48
+    },
+    {
+      "id": 49
+    },
+    {
+      "id": 50
+    },
+    {
+      "id": 51
+    },
+    {
+      "id": 52
+    },
+    {
+      "id": 53
+    },
+    {
+      "id": 54
+    },
+    {
+      "id": 55
+    },
+    {
+      "id": 56
+    },
+    {
+      "id": 57
+    },
+    {
+      "id": 58
+    },
+    {
+      "id": 59
+    },
+    {
+      "id": 60
+    },
+    {
+      "id": 61
+    },
+    {
+      "id": 62
+    },
+    {
+      "id": 63
+    },
+    {
+      "id": 64
+    },
+    {
+      "id": 65
+    },
+    {
+      "id": 66
+    },
+    {
+      "id": 67
+    },
+    {
+      "id": 68
+    },
+    {
+      "id": 69
+    },
+    {
+      "id": 70
+    },
+    {
+      "id": 71
+    },
+    {
+      "id": 72
+    },
+    {
+      "id": 73
+    },
+    {
+      "id": 74
+    },
+    {
+      "id": 75
+    },
+    {
+      "id": 76
+    },
+    {
+      "id": 77
+    },
+    {
+      "id": 78
+    },
+    {
+      "id": 79
+    },
+    {
+      "id": 80
+    },
+    {
+      "id": 81
+    },
+    {
+      "id": 82
+    },
+    {
+      "id": 83
+    },
+    {
+      "id": 84
+    },
+    {
+      "id": 85
+    },
+    {
+      "id": 86
+    },
+    {
+      "id": 87
+    },
+    {
+      "id": 88
+    },
+    {
+      "id": 89
+    },
+    {
+      "id": 90
+    },
+    {
+      "id": 91
+    },
+    {
+      "id": 92
+    },
+    {
+      "id": 93
+    },
+    {
+      "id": 94
+    },
+    {
+      "id": 95
+    },
+    {
+      "id": 96
+    },
+    {
+      "id": 97
+    },
+    {
+      "id": 98
+    },
+    {
+      "id": 99
+    },
+    {
+      "id": 100
+    },
+    {
+      "id": 101
+    },
+    {
+      "id": 102
+    },
+    {
+      "id": 103
+    },
+    {
+      "id": 104
+    },
+    {
+      "id": 105
+    },
+    {
+      "id": 106
+    },
+    {
+      "id": 107
+    },
+    {
+      "id": 108
+    },
+    {
+      "id": 109
+    },
+    {
+      "id": 110
+    },
+    {
+      "id": 111
+    },
+    {
+      "id": 112
+    },
+    {
+      "id": 113
+    },
+    {
+      "id": 114
+    },
+    {
+      "id": 115
+    },
+    {
+      "id": 116
+    },
+    {
+      "id": 117
+    },
+    {
+      "id": 118
+    },
+    {
+      "id": 119
+    },
+    {
+      "id": 120
+    },
+    {
+      "id": 121
+    },
+    {
+      "id": 122
+    },
+    {
+      "id": 123
+    },
+    {
+      "id": 124
+    },
+    {
+      "id": 125
+    },
+    {
+      "id": 126
+    },
+    {
+      "id": 127
+    },
+    {
+      "id": 128
+    }
+  ],
+  "predicate": [
+    {
+      "id": 1,
+      "group_id": 1,
+      "node": "self",
+      "fact": "organization_account",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 2,
+      "group_id": 2,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 3,
+      "group_id": 3,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 4,
+      "group_id": 4,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 5,
+      "group_id": 5,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 6,
+      "group_id": 6,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 7,
+      "group_id": 7,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 8,
+      "group_id": 8,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 9,
+      "group_id": 9,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 10,
+      "group_id": 10,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 11,
+      "group_id": 10,
+      "node": "self",
+      "fact": "allow_subspaces",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 12,
+      "group_id": 11,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 13,
+      "group_id": 11,
+      "node": "self",
+      "fact": "allow_subspaces",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 14,
+      "group_id": 11,
+      "node": "self",
+      "fact": "inherit_membership",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 15,
+      "group_id": 11,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 16,
+      "group_id": 12,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 17,
+      "group_id": 13,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 18,
+      "group_id": 14,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 19,
+      "group_id": 14,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 20,
+      "group_id": 15,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 21,
+      "group_id": 15,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 22,
+      "group_id": 16,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 23,
+      "group_id": 17,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 24,
+      "group_id": 17,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 25,
+      "group_id": 17,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 26,
+      "group_id": 18,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 27,
+      "group_id": 18,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 28,
+      "group_id": 18,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 29,
+      "group_id": 19,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 30,
+      "group_id": 19,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 31,
+      "group_id": 20,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 32,
+      "group_id": 20,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 33,
+      "group_id": 21,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 34,
+      "group_id": 21,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 35,
+      "group_id": 22,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 36,
+      "group_id": 22,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 37,
+      "group_id": 23,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 38,
+      "group_id": 23,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 39,
+      "group_id": 24,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 40,
+      "group_id": 24,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 41,
+      "group_id": 25,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 42,
+      "group_id": 25,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 43,
+      "group_id": 26,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 44,
+      "group_id": 26,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 45,
+      "group_id": 27,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 46,
+      "group_id": 27,
+      "node": "self",
+      "fact": "platform:anonymous:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 47,
+      "group_id": 28,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 48,
+      "group_id": 28,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 49,
+      "group_id": 28,
+      "node": "self",
+      "fact": "platform:anonymous:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 50,
+      "group_id": 29,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 51,
+      "group_id": 29,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 52,
+      "group_id": 29,
+      "node": "self",
+      "fact": "platform:anonymous:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 53,
+      "group_id": 30,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 54,
+      "group_id": 30,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 55,
+      "group_id": 30,
+      "node": "self",
+      "fact": "platform:anonymous:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 56,
+      "group_id": 31,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 57,
+      "group_id": 31,
+      "node": "self",
+      "fact": "platform:guest:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 58,
+      "group_id": 32,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 59,
+      "group_id": 32,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 60,
+      "group_id": 32,
+      "node": "self",
+      "fact": "platform:guest:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 61,
+      "group_id": 33,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 62,
+      "group_id": 33,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 63,
+      "group_id": 33,
+      "node": "self",
+      "fact": "platform:guest:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 64,
+      "group_id": 34,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 65,
+      "group_id": 34,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 66,
+      "group_id": 34,
+      "node": "self",
+      "fact": "platform:guest:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 67,
+      "group_id": 35,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 68,
+      "group_id": 35,
+      "node": "self",
+      "fact": "platform:platform-license-manager:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 69,
+      "group_id": 36,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 70,
+      "group_id": 36,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 71,
+      "group_id": 36,
+      "node": "self",
+      "fact": "platform:platform-license-manager:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 72,
+      "group_id": 37,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 73,
+      "group_id": 37,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 74,
+      "group_id": 37,
+      "node": "self",
+      "fact": "platform:platform-license-manager:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 75,
+      "group_id": 38,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 76,
+      "group_id": 38,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 77,
+      "group_id": 38,
+      "node": "self",
+      "fact": "platform:platform-license-manager:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 78,
+      "group_id": 39,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 79,
+      "group_id": 39,
+      "node": "self",
+      "fact": "platform:platform-license-manager:read-license",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 80,
+      "group_id": 40,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 81,
+      "group_id": 40,
+      "node": "self",
+      "fact": "platform_first:platform-resource-admin:read",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 82,
+      "group_id": 41,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 83,
+      "group_id": 41,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 84,
+      "group_id": 41,
+      "node": "self",
+      "fact": "platform_first:platform-resource-admin:read",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 85,
+      "group_id": 42,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 86,
+      "group_id": 42,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 87,
+      "group_id": 42,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 88,
+      "group_id": 42,
+      "node": "self",
+      "fact": "platform_first:platform-resource-admin:read",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 89,
+      "group_id": 43,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 90,
+      "group_id": 43,
+      "node": "self",
+      "fact": "platform:platform-resource-admin:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 91,
+      "group_id": 44,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 92,
+      "group_id": 44,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 93,
+      "group_id": 44,
+      "node": "self",
+      "fact": "platform:platform-resource-admin:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 94,
+      "group_id": 45,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 95,
+      "group_id": 45,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 96,
+      "group_id": 45,
+      "node": "self",
+      "fact": "platform:platform-resource-admin:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 97,
+      "group_id": 46,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 98,
+      "group_id": 46,
+      "node": "self",
+      "fact": "platform_first:platform-resource-admin:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 99,
+      "group_id": 47,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 100,
+      "group_id": 47,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 101,
+      "group_id": 47,
+      "node": "self",
+      "fact": "platform_first:platform-resource-admin:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 102,
+      "group_id": 48,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 103,
+      "group_id": 48,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 104,
+      "group_id": 48,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 105,
+      "group_id": 48,
+      "node": "self",
+      "fact": "platform_first:platform-resource-admin:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 106,
+      "group_id": 49,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 107,
+      "group_id": 49,
+      "node": "self",
+      "fact": "platform_first:platform-spaces-reader:read",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 108,
+      "group_id": 50,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 109,
+      "group_id": 50,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 110,
+      "group_id": 50,
+      "node": "self",
+      "fact": "platform_first:platform-spaces-reader:read",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 111,
+      "group_id": 51,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 112,
+      "group_id": 51,
+      "node": "self",
+      "fact": "platform:platform-support:update",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 113,
+      "group_id": 52,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 114,
+      "group_id": 52,
+      "node": "self",
+      "fact": "platform:platform-support:update",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 115,
+      "group_id": 53,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 116,
+      "group_id": 53,
+      "node": "self",
+      "fact": "platform:registered:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 117,
+      "group_id": 54,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 118,
+      "group_id": 54,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 119,
+      "group_id": 54,
+      "node": "self",
+      "fact": "platform:registered:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 120,
+      "group_id": 55,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 121,
+      "group_id": 55,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "private"
+      ]
+    },
+    {
+      "id": 122,
+      "group_id": 55,
+      "node": "self",
+      "fact": "platform:registered:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 123,
+      "group_id": 56,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 124,
+      "group_id": 56,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 125,
+      "group_id": 56,
+      "node": "self",
+      "fact": "platform:registered:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 126,
+      "group_id": 57,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 127,
+      "group_id": 57,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 128,
+      "group_id": 58,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 129,
+      "group_id": 59,
+      "node": "self",
+      "fact": "platform:anonymous:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 130,
+      "group_id": 60,
+      "node": "self",
+      "fact": "platform:guest:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 131,
+      "group_id": 61,
+      "node": "self",
+      "fact": "platform:platform-license-manager:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 132,
+      "group_id": 62,
+      "node": "self",
+      "fact": "platform:platform-resource-admin:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 133,
+      "group_id": 63,
+      "node": "self",
+      "fact": "platform:registered:read-about",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 134,
+      "group_id": 64,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 135,
+      "group_id": 64,
+      "node": "self",
+      "fact": "allow_callouts",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 136,
+      "group_id": 65,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 137,
+      "group_id": 65,
+      "node": "self",
+      "fact": "allow_callouts",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 138,
+      "group_id": 65,
+      "node": "self",
+      "fact": "inherit_membership",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 139,
+      "group_id": 65,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 140,
+      "group_id": 66,
+      "node": "self",
+      "fact": "privacy",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 141,
+      "group_id": 67,
+      "node": "self",
+      "fact": "inherit_membership",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 142,
+      "group_id": 68,
+      "node": "self",
+      "fact": "platform:platform-support:update",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 143,
+      "group_id": 69,
+      "node": "self",
+      "fact": "allow_callouts",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 144,
+      "group_id": 70,
+      "node": "self",
+      "fact": "discussion_public",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 145,
+      "group_id": 71,
+      "node": "self",
+      "fact": "discussion_public",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 146,
+      "group_id": 72,
+      "node": "self",
+      "fact": "search_visibility",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 147,
+      "group_id": 73,
+      "node": "self",
+      "fact": "search_visibility",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 148,
+      "group_id": 73,
+      "node": "self",
+      "fact": "contents_visible",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 149,
+      "group_id": 74,
+      "node": "self",
+      "fact": "search_visibility",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 150,
+      "group_id": 74,
+      "node": "self",
+      "fact": "contents_visible",
+      "values": [
+        false
+      ]
+    },
+    {
+      "id": 151,
+      "group_id": 75,
+      "node": "self",
+      "fact": "search_visibility",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 152,
+      "group_id": 76,
+      "node": "self",
+      "fact": "search_visibility",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 153,
+      "group_id": 77,
+      "node": "self",
+      "fact": "search_visibility",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 154,
+      "group_id": 77,
+      "node": "self",
+      "fact": "contents_visible",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 155,
+      "group_id": 78,
+      "node": "self",
+      "fact": "search_visibility",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 156,
+      "group_id": 78,
+      "node": "self",
+      "fact": "contents_visible",
+      "values": [
+        false
+      ]
+    },
+    {
+      "id": 157,
+      "group_id": 79,
+      "node": "self",
+      "fact": "search_visibility",
+      "values": [
+        "public"
+      ]
+    },
+    {
+      "id": 158,
+      "group_id": 80,
+      "node": "self",
+      "fact": "search_visibility",
+      "values": [
+        "account"
+      ]
+    },
+    {
+      "id": 159,
+      "group_id": 81,
+      "node": "self",
+      "fact": "search_visibility",
+      "values": [
+        "account"
+      ]
+    },
+    {
+      "id": 160,
+      "group_id": 81,
+      "node": "self",
+      "fact": "contents_visible",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 161,
+      "group_id": 82,
+      "node": "self",
+      "fact": "search_visibility",
+      "values": [
+        "account"
+      ]
+    },
+    {
+      "id": 162,
+      "group_id": 82,
+      "node": "self",
+      "fact": "contents_visible",
+      "values": [
+        false
+      ]
+    },
+    {
+      "id": 163,
+      "group_id": 83,
+      "node": "self",
+      "fact": "search_visibility",
+      "values": [
+        "account"
+      ]
+    },
+    {
+      "id": 164,
+      "group_id": 84,
+      "node": "self",
+      "fact": "not_form",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 165,
+      "group_id": 85,
+      "node": "self",
+      "fact": "draft_filter",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 166,
+      "group_id": 86,
+      "node": "self",
+      "fact": "draft_filter",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 167,
+      "group_id": 87,
+      "node": "self",
+      "fact": "draft_filter",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 168,
+      "group_id": 88,
+      "node": "self",
+      "fact": "allows:link",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 169,
+      "group_id": 89,
+      "node": "self",
+      "fact": "allows:post",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 170,
+      "group_id": 90,
+      "node": "self",
+      "fact": "allows:whiteboard",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 171,
+      "group_id": 91,
+      "node": "self",
+      "fact": "allows:collabora_document",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 172,
+      "group_id": 92,
+      "node": "self",
+      "fact": "task_board",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 173,
+      "group_id": 93,
+      "node": "self",
+      "fact": "task_board",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 174,
+      "group_id": 94,
+      "node": "self",
+      "fact": "draft_filter",
+      "values": [
+        false
+      ]
+    },
+    {
+      "id": 175,
+      "group_id": 95,
+      "node": "self",
+      "fact": "draft_filter",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 176,
+      "group_id": 96,
+      "node": "self",
+      "fact": "missing_creator",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 177,
+      "group_id": 97,
+      "node": "self",
+      "fact": "platform:platform-support:update",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 178,
+      "group_id": 98,
+      "node": "self",
+      "fact": "platform:platform-support:update",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 179,
+      "group_id": 99,
+      "node": "self",
+      "fact": "content_update",
+      "values": [
+        "admins"
+      ]
+    },
+    {
+      "id": 180,
+      "group_id": 100,
+      "node": "self",
+      "fact": "content_update",
+      "values": [
+        "contributors"
+      ]
+    },
+    {
+      "id": 181,
+      "group_id": 101,
+      "node": "self",
+      "fact": "allow_guests",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 182,
+      "group_id": 102,
+      "node": "self",
+      "fact": "allow_guests",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 183,
+      "group_id": 103,
+      "node": "self",
+      "fact": "allow_guests",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 184,
+      "group_id": 104,
+      "node": "self",
+      "fact": "allow_guests",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 185,
+      "group_id": 104,
+      "node": "self",
+      "fact": "retained_guest_enabled",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 186,
+      "group_id": 105,
+      "node": "self",
+      "fact": "allow_guests",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 187,
+      "group_id": 105,
+      "node": "self",
+      "fact": "retained_guest_enabled",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 188,
+      "group_id": 106,
+      "node": "self",
+      "fact": "content_update",
+      "values": [
+        "admins"
+      ]
+    },
+    {
+      "id": 189,
+      "group_id": 107,
+      "node": "self",
+      "fact": "content_update",
+      "values": [
+        "contributors"
+      ]
+    },
+    {
+      "id": 190,
+      "group_id": 108,
+      "node": "self",
+      "fact": "allow_guests",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 191,
+      "group_id": 109,
+      "node": "self",
+      "fact": "missing_creator",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 192,
+      "group_id": 110,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 193,
+      "group_id": 111,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 194,
+      "group_id": 112,
+      "node": "self",
+      "fact": "platform:platform-support:grant",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 195,
+      "group_id": 113,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 196,
+      "group_id": 113,
+      "node": "self",
+      "fact": "platform:platform-support:grant",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 197,
+      "group_id": 114,
+      "node": "self",
+      "fact": "subspace_invites",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 198,
+      "group_id": 115,
+      "node": "self",
+      "fact": "platform:platform-resource-admin:read",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 199,
+      "group_id": 116,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 200,
+      "group_id": 116,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 201,
+      "group_id": 116,
+      "node": "self",
+      "fact": "membership_policy",
+      "values": [
+        "applications"
+      ]
+    },
+    {
+      "id": 202,
+      "group_id": 117,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 203,
+      "group_id": 117,
+      "node": "self",
+      "fact": "membership_policy",
+      "values": [
+        "applications"
+      ]
+    },
+    {
+      "id": 204,
+      "group_id": 118,
+      "node": "self",
+      "fact": "membership_policy",
+      "values": [
+        "applications"
+      ]
+    },
+    {
+      "id": 205,
+      "group_id": 118,
+      "node": "self",
+      "fact": "combined_global",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 206,
+      "group_id": 119,
+      "node": "self",
+      "fact": "membership_policy",
+      "values": [
+        "applications"
+      ]
+    },
+    {
+      "id": 207,
+      "group_id": 120,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 208,
+      "group_id": 120,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 209,
+      "group_id": 120,
+      "node": "self",
+      "fact": "membership_policy",
+      "values": [
+        "open"
+      ]
+    },
+    {
+      "id": 210,
+      "group_id": 121,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 211,
+      "group_id": 121,
+      "node": "self",
+      "fact": "membership_policy",
+      "values": [
+        "open"
+      ]
+    },
+    {
+      "id": 212,
+      "group_id": 122,
+      "node": "self",
+      "fact": "membership_policy",
+      "values": [
+        "open"
+      ]
+    },
+    {
+      "id": 213,
+      "group_id": 122,
+      "node": "self",
+      "fact": "combined_global",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 214,
+      "group_id": 123,
+      "node": "self",
+      "fact": "membership_policy",
+      "values": [
+        "open"
+      ]
+    },
+    {
+      "id": 215,
+      "group_id": 124,
+      "node": "self",
+      "fact": "level",
+      "values": [
+        0
+      ]
+    },
+    {
+      "id": 216,
+      "group_id": 124,
+      "node": "self",
+      "fact": "visibility",
+      "values": [
+        "active",
+        "demo",
+        "inactive"
+      ]
+    },
+    {
+      "id": 217,
+      "group_id": 125,
+      "node": "self",
+      "fact": "threaded_support_profile",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 218,
+      "group_id": 126,
+      "node": "self",
+      "fact": "threaded_support_profile",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 219,
+      "group_id": 127,
+      "node": "self",
+      "fact": "threaded_support_profile",
+      "values": [
+        true
+      ]
+    },
+    {
+      "id": 220,
+      "group_id": 128,
+      "node": "self",
+      "fact": "threaded_support_profile",
+      "values": [
+        true
+      ]
+    }
+  ],
+  "criterion": [
+    {
+      "id": 1,
+      "relation": "platform-content-full-access",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 2,
+      "relation": "platform-operations-admin",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 3,
+      "relation": "platform-users-admin",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 4,
+      "relation": "global-registered",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 5,
+      "relation": "user-self",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "scope"
+    },
+    {
+      "id": 6,
+      "relation": "space-admin",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "member_space"
+    },
+    {
+      "id": 7,
+      "relation": "organization-admin",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "associate_org"
+    },
+    {
+      "id": 8,
+      "relation": "global-anonymous",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 9,
+      "relation": "platform-license-manager",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 10,
+      "relation": "platform-spaces-reader",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 11,
+      "relation": "platform-resource-admin",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 12,
+      "relation": "account-admin",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "scope"
+    },
+    {
+      "id": 13,
+      "relation": "platform-support",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 14,
+      "relation": "organization-associate",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "scope"
+    },
+    {
+      "id": 15,
+      "relation": "organization-admin",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "scope"
+    },
+    {
+      "id": 16,
+      "relation": "organization-owner",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "scope"
+    },
+    {
+      "id": 17,
+      "relation": "account-admin",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "account"
+    },
+    {
+      "id": 18,
+      "relation": "direct_role",
+      "mode": "edge",
+      "view": "expanded",
+      "edge": "admin_role"
+    },
+    {
+      "id": 19,
+      "relation": "parent_role",
+      "mode": "edge",
+      "view": "expanded",
+      "edge": "admin_role"
+    },
+    {
+      "id": 20,
+      "relation": "direct_role",
+      "mode": "edge",
+      "view": "expanded",
+      "edge": "member_role"
+    },
+    {
+      "id": 21,
+      "relation": "direct_role",
+      "mode": "edge",
+      "view": "expanded",
+      "edge": "lead_role"
+    },
+    {
+      "id": 22,
+      "relation": "direct_role",
+      "mode": "edge",
+      "view": "expanded",
+      "edge": "parent_admin_role"
+    },
+    {
+      "id": 23,
+      "relation": "first_parent_role",
+      "mode": "edge",
+      "view": "expanded",
+      "edge": "member_role"
+    },
+    {
+      "id": 24,
+      "relation": "account-admin",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "host"
+    },
+    {
+      "id": 25,
+      "relation": "space-invitee",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "scope"
+    },
+    {
+      "id": 26,
+      "relation": "account-admin",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "invitation_account"
+    },
+    {
+      "id": 27,
+      "relation": "direct_role",
+      "mode": "edge",
+      "view": "expanded",
+      "edge": "visibility_role"
+    },
+    {
+      "id": 28,
+      "relation": "public_visibility_parent_role",
+      "mode": "edge",
+      "view": "expanded",
+      "edge": "visibility_parent_alternatives"
+    },
+    {
+      "id": 29,
+      "relation": "parent_role",
+      "mode": "edge",
+      "view": "expanded",
+      "edge": "visibility_parent_alternatives"
+    },
+    {
+      "id": 30,
+      "relation": "global-guest",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 31,
+      "relation": "user-group-member",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "scope"
+    },
+    {
+      "id": 32,
+      "relation": "parent_role",
+      "mode": "edge",
+      "view": "expanded",
+      "edge": "member_role"
+    },
+    {
+      "id": 33,
+      "relation": "platform-settings-admin",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 34,
+      "relation": "platform-audit-reader",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 35,
+      "relation": "platform-roles-admin",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 36,
+      "relation": "organization-admin",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 37,
+      "relation": "space-admin",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 38,
+      "relation": "space-lead",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 39,
+      "relation": "feature-organization-creator",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 40,
+      "relation": "feature-virtual-assistant",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 41,
+      "relation": "user-self",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "participant"
+    },
+    {
+      "id": 42,
+      "relation": "space-member",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "account_space"
+    },
+    {
+      "id": 43,
+      "relation": "user-self",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "creator"
+    },
+    {
+      "id": 44,
+      "relation": "user-self",
+      "mode": "any",
+      "view": "direct",
+      "resource_type": "legacy_object"
+    },
+    {
+      "id": 45,
+      "relation": "subspace_admin",
+      "mode": "edge",
+      "view": "expanded",
+      "edge": "member_role"
+    },
+    {
+      "id": 46,
+      "relation": "direct_role",
+      "mode": "edge",
+      "view": "expanded",
+      "edge": "combined_member_role"
+    },
+    {
+      "id": 47,
+      "relation": "organization-associate",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "trusted_org"
+    },
+    {
+      "id": 48,
+      "relation": "organization-admin",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "organization"
+    },
+    {
+      "id": 49,
+      "relation": "organization-owner",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "organization"
+    },
+    {
+      "id": 50,
+      "relation": "user-self",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "applicant"
+    },
+    {
+      "id": 51,
+      "relation": "account-admin",
+      "mode": "edge",
+      "view": "direct",
+      "edge": "invited_account"
+    }
+  ],
+  "grant_rule": [
+    {
+      "id": 1,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 1,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 2,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 1,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 3,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 1,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 4,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 1,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 5,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 1,
+      "privilege": "platform-content-full-access",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 6,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 2,
+      "privilege": "authorization-reset",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 7,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 3,
+      "privilege": "platform-users-admin",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 8,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 9,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 5,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 10,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 5,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 11,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 5,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 12,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 5,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 13,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 5,
+      "privilege": "update-nameid",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 14,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 3,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 15,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 3,
+      "privilege": "read-user-settings",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 16,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 3,
+      "privilege": "read-user-pii",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 17,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 5,
+      "privilege": "read-user-pii",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 18,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 6,
+      "privilege": "read-user-pii",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 19,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "criterion": 7,
+      "privilege": "read-user-pii",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 20,
+      "target_type": "legacy_object",
+      "target_kind": "user_profile",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 21,
+      "target_type": "legacy_object",
+      "target_kind": "user_profile",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 22,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 1,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 23,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 1,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 24,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 1,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 25,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 1,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 26,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 1,
+      "privilege": "platform-content-full-access",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 27,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 28,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 29,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 1,
+      "privilege": "create-space",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 30,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 1,
+      "privilege": "create-innovation-hub",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 31,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 1,
+      "privilege": "create-innovation-pack",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 32,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 1,
+      "privilege": "create-virtual-contributor",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 33,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 9,
+      "privilege": "create-innovation-hub",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 34,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 9,
+      "privilege": "account-license-manage",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 35,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 2,
+      "privilege": "authorization-reset",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 36,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 2,
+      "privilege": "license-reset",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 37,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 10,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 38,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 11,
+      "privilege": "read",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 39,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 11,
+      "privilege": "transfer-resource-offer",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 40,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 11,
+      "privilege": "transfer-resource-accept",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 41,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 12,
+      "privilege": "transfer-resource-offer",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 42,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 12,
+      "privilege": "transfer-resource-accept",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 43,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 12,
+      "privilege": "create-space",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 44,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 12,
+      "privilege": "create-virtual-contributor",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 45,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 12,
+      "privilege": "create-innovation-pack",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 46,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 12,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 47,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 12,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 48,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 12,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 49,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 12,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 50,
+      "target_type": "legacy_object",
+      "target_kind": "account",
+      "criterion": 13,
+      "privilege": "platform-support-org-resources",
+      "cascade": true,
+      "condition": 1
+    },
+    {
+      "id": 51,
+      "target_type": "legacy_object",
+      "target_kind": "storage_aggregator",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 52,
+      "target_type": "legacy_object",
+      "target_kind": "storage_aggregator",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 53,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 1,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 54,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 1,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 55,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 1,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 56,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 1,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 57,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 1,
+      "privilege": "platform-content-full-access",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 58,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 2,
+      "privilege": "authorization-reset",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 59,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 60,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 14,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 61,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 15,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 62,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 16,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 63,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 15,
+      "privilege": "grant",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 64,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 15,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 65,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 15,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 66,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 15,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 67,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 15,
+      "privilege": "receive-notifications-admin",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 68,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 15,
+      "privilege": "update-nameid",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 69,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 16,
+      "privilege": "grant",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 70,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 16,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 71,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 16,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 72,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 16,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 73,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 16,
+      "privilege": "receive-notifications-admin",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 74,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 16,
+      "privilege": "update-nameid",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 75,
+      "target_type": "legacy_object",
+      "target_kind": "organization",
+      "criterion": 13,
+      "privilege": "delete-organization",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 76,
+      "target_type": "legacy_object",
+      "target_kind": "organization_profile",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 77,
+      "target_type": "legacy_object",
+      "target_kind": "organization_profile",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 78,
+      "target_type": "legacy_object",
+      "target_kind": "organization_verification",
+      "criterion": 13,
+      "privilege": "read",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 79,
+      "target_type": "legacy_object",
+      "target_kind": "organization_verification",
+      "criterion": 13,
+      "privilege": "update",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 80,
+      "target_type": "legacy_object",
+      "target_kind": "organization_verification",
+      "criterion": 13,
+      "privilege": "grant",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 81,
+      "target_type": "legacy_object",
+      "target_kind": "organization_verification",
+      "criterion": 17,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 82,
+      "target_type": "legacy_object",
+      "target_kind": "organization_verification",
+      "criterion": 17,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 83,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 18,
+      "privilege": "create",
+      "cascade": true,
+      "condition": 2
+    },
+    {
+      "id": 84,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 18,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 2
+    },
+    {
+      "id": 85,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 18,
+      "privilege": "update",
+      "cascade": true,
+      "condition": 2
+    },
+    {
+      "id": 86,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 18,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": 2
+    },
+    {
+      "id": 87,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 18,
+      "privilege": "grant",
+      "cascade": true,
+      "condition": 2
+    },
+    {
+      "id": 88,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 18,
+      "privilege": "update-nameid",
+      "cascade": false,
+      "condition": 3
+    },
+    {
+      "id": 89,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 18,
+      "privilege": "receive-notifications-admin",
+      "cascade": false,
+      "condition": 3
+    },
+    {
+      "id": 90,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 19,
+      "privilege": "create",
+      "cascade": true,
+      "condition": 4
+    },
+    {
+      "id": 91,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 19,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 4
+    },
+    {
+      "id": 92,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 19,
+      "privilege": "update",
+      "cascade": true,
+      "condition": 4
+    },
+    {
+      "id": 93,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 19,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": 4
+    },
+    {
+      "id": 94,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 19,
+      "privilege": "grant",
+      "cascade": true,
+      "condition": 4
+    },
+    {
+      "id": 95,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 19,
+      "privilege": "update-nameid",
+      "cascade": false,
+      "condition": 5
+    },
+    {
+      "id": 96,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 19,
+      "privilege": "receive-notifications-admin",
+      "cascade": false,
+      "condition": 5
+    },
+    {
+      "id": 97,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 20,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 6
+    },
+    {
+      "id": 98,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 20,
+      "privilege": "receive-notifications",
+      "cascade": false,
+      "condition": 7
+    },
+    {
+      "id": 99,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 21,
+      "privilege": "receive-notifications-admin",
+      "cascade": false,
+      "condition": 8
+    },
+    {
+      "id": 100,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 22,
+      "privilege": "delete",
+      "cascade": false,
+      "condition": 9
+    },
+    {
+      "id": 101,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 20,
+      "privilege": "create-subspace",
+      "cascade": false,
+      "condition": 10
+    },
+    {
+      "id": 102,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 23,
+      "privilege": "create-subspace",
+      "cascade": false,
+      "condition": 11
+    },
+    {
+      "id": 103,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 1,
+      "privilege": "create",
+      "cascade": true,
+      "condition": 12
+    },
+    {
+      "id": 104,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 1,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 12
+    },
+    {
+      "id": 105,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 1,
+      "privilege": "update",
+      "cascade": true,
+      "condition": 12
+    },
+    {
+      "id": 106,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 1,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": 12
+    },
+    {
+      "id": 107,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 1,
+      "privilege": "platform-content-full-access",
+      "cascade": true,
+      "condition": 12
+    },
+    {
+      "id": 108,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 9,
+      "privilege": "account-license-manage",
+      "cascade": false,
+      "condition": 13
+    },
+    {
+      "id": 109,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 1,
+      "privilege": "create",
+      "cascade": true,
+      "condition": 14
+    },
+    {
+      "id": 110,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 1,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 14
+    },
+    {
+      "id": 111,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 1,
+      "privilege": "update",
+      "cascade": true,
+      "condition": 14
+    },
+    {
+      "id": 112,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 1,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": 14
+    },
+    {
+      "id": 113,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 1,
+      "privilege": "platform-content-full-access",
+      "cascade": true,
+      "condition": 14
+    },
+    {
+      "id": 114,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 9,
+      "privilege": "account-license-manage",
+      "cascade": false,
+      "condition": 15
+    },
+    {
+      "id": 115,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 24,
+      "privilege": "read-license",
+      "cascade": false,
+      "condition": 16
+    },
+    {
+      "id": 116,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 24,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 16
+    },
+    {
+      "id": 117,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 24,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 17
+    },
+    {
+      "id": 118,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 24,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 18
+    },
+    {
+      "id": 119,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 25,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 19
+    },
+    {
+      "id": 120,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 25,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 20
+    },
+    {
+      "id": 121,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 26,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 21
+    },
+    {
+      "id": 122,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 26,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 22
+    },
+    {
+      "id": 123,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 27,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 23
+    },
+    {
+      "id": 124,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 27,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 24
+    },
+    {
+      "id": 125,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 28,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 25
+    },
+    {
+      "id": 126,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 29,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 26
+    },
+    {
+      "id": 127,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 8,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 27
+    },
+    {
+      "id": 128,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 8,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 28
+    },
+    {
+      "id": 129,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 8,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 29
+    },
+    {
+      "id": 130,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 30
+    },
+    {
+      "id": 131,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 30,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 31
+    },
+    {
+      "id": 132,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 30,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 32
+    },
+    {
+      "id": 133,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 30,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 33
+    },
+    {
+      "id": 134,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 30,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 34
+    },
+    {
+      "id": 135,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 9,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 35
+    },
+    {
+      "id": 136,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 9,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 36
+    },
+    {
+      "id": 137,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 9,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 37
+    },
+    {
+      "id": 138,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 9,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 38
+    },
+    {
+      "id": 139,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 9,
+      "privilege": "read-license",
+      "cascade": false,
+      "condition": 39
+    },
+    {
+      "id": 140,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 11,
+      "privilege": "read",
+      "cascade": false,
+      "condition": 40
+    },
+    {
+      "id": 141,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 11,
+      "privilege": "read",
+      "cascade": false,
+      "condition": 41
+    },
+    {
+      "id": 142,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 11,
+      "privilege": "read",
+      "cascade": false,
+      "condition": 42
+    },
+    {
+      "id": 143,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 11,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 43
+    },
+    {
+      "id": 144,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 11,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 44
+    },
+    {
+      "id": 145,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 11,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 45
+    },
+    {
+      "id": 146,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 11,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 46
+    },
+    {
+      "id": 147,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 11,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 47
+    },
+    {
+      "id": 148,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 11,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 48
+    },
+    {
+      "id": 149,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 10,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 49
+    },
+    {
+      "id": 150,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 10,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 50
+    },
+    {
+      "id": 151,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 13,
+      "privilege": "create",
+      "cascade": true,
+      "condition": 51
+    },
+    {
+      "id": 152,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 13,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 51
+    },
+    {
+      "id": 153,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 13,
+      "privilege": "update",
+      "cascade": true,
+      "condition": 51
+    },
+    {
+      "id": 154,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 13,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": 51
+    },
+    {
+      "id": 155,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 13,
+      "privilege": "grant",
+      "cascade": true,
+      "condition": 51
+    },
+    {
+      "id": 156,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 13,
+      "privilege": "receive-notifications-admin",
+      "cascade": false,
+      "condition": 52
+    },
+    {
+      "id": 157,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 4,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 53
+    },
+    {
+      "id": 158,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 4,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 54
+    },
+    {
+      "id": 159,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 4,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 55
+    },
+    {
+      "id": 160,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 56
+    },
+    {
+      "id": 161,
+      "target_type": "legacy_object",
+      "target_kind": "space_about_main",
+      "criterion": 24,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 58
+    },
+    {
+      "id": 162,
+      "target_type": "legacy_object",
+      "target_kind": "space_about_main",
+      "criterion": 25,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 163,
+      "target_type": "legacy_object",
+      "target_kind": "space_about_main",
+      "criterion": 26,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 164,
+      "target_type": "legacy_object",
+      "target_kind": "space_about_main",
+      "criterion": 27,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 165,
+      "target_type": "legacy_object",
+      "target_kind": "space_about_main",
+      "criterion": 29,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 166,
+      "target_type": "legacy_object",
+      "target_kind": "space_about_main",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 59
+    },
+    {
+      "id": 167,
+      "target_type": "legacy_object",
+      "target_kind": "space_about_main",
+      "criterion": 30,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 60
+    },
+    {
+      "id": 168,
+      "target_type": "legacy_object",
+      "target_kind": "space_about_main",
+      "criterion": 9,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 61
+    },
+    {
+      "id": 169,
+      "target_type": "legacy_object",
+      "target_kind": "space_about_main",
+      "criterion": 11,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 62
+    },
+    {
+      "id": 170,
+      "target_type": "legacy_object",
+      "target_kind": "space_about_main",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 63
+    },
+    {
+      "id": 171,
+      "target_type": "legacy_object",
+      "target_kind": "space_profile",
+      "criterion": 20,
+      "privilege": "file-upload",
+      "cascade": true,
+      "condition": 64
+    },
+    {
+      "id": 172,
+      "target_type": "legacy_object",
+      "target_kind": "space_profile",
+      "criterion": 23,
+      "privilege": "file-upload",
+      "cascade": true,
+      "condition": 65
+    },
+    {
+      "id": 173,
+      "target_type": "legacy_object",
+      "target_kind": "community_guidelines",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 174,
+      "target_type": "legacy_object",
+      "target_kind": "community_guidelines",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 175,
+      "target_type": "legacy_object",
+      "target_kind": "space_community",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 66
+    },
+    {
+      "id": 176,
+      "target_type": "legacy_object",
+      "target_kind": "user_group",
+      "criterion": 31,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 177,
+      "target_type": "legacy_object",
+      "target_kind": "space_collaboration",
+      "criterion": 18,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 178,
+      "target_type": "legacy_object",
+      "target_kind": "space_collaboration",
+      "criterion": 20,
+      "privilege": "contribute",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 179,
+      "target_type": "legacy_object",
+      "target_kind": "space_collaboration",
+      "criterion": 32,
+      "privilege": "contribute",
+      "cascade": true,
+      "condition": 67
+    },
+    {
+      "id": 180,
+      "target_type": "legacy_object",
+      "target_kind": "space_collaboration",
+      "criterion": 13,
+      "privilege": "update",
+      "cascade": true,
+      "condition": 68
+    },
+    {
+      "id": 181,
+      "target_type": "legacy_object",
+      "target_kind": "space_collaboration",
+      "criterion": 13,
+      "privilege": "contribute",
+      "cascade": true,
+      "condition": 68
+    },
+    {
+      "id": 182,
+      "target_type": "legacy_object",
+      "target_kind": "space_callouts_set",
+      "criterion": 11,
+      "privilege": "transfer-resource-offer",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 183,
+      "target_type": "legacy_object",
+      "target_kind": "space_callouts_set",
+      "criterion": 11,
+      "privilege": "transfer-resource-accept",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 184,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 1,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 185,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 1,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 186,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 1,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 187,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 1,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 188,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 1,
+      "privilege": "platform-content-full-access",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 189,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 2,
+      "privilege": "platform-operations-admin",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 190,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 2,
+      "privilege": "authorization-reset",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 191,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 33,
+      "privilege": "platform-settings-admin",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 192,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 34,
+      "privilege": "platform-audit-read",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 193,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 35,
+      "privilege": "set-service-profile",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 194,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 35,
+      "privilege": "receive-notifications-admin",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 195,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 3,
+      "privilege": "platform-users-admin",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 196,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 3,
+      "privilege": "receive-notifications-admin",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 197,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 13,
+      "privilege": "platform-support-lists-read",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 198,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 13,
+      "privilege": "create-organization",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 199,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 13,
+      "privilege": "receive-notifications-admin",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 200,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 9,
+      "privilege": "platform-licensing-lists-read",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 201,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 9,
+      "privilege": "receive-notifications-admin",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 202,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 36,
+      "privilege": "receive-notifications-organization-admin",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 203,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 37,
+      "privilege": "receive-notifications-space-admin",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 204,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 38,
+      "privilege": "receive-notifications-space-lead",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 205,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 4,
+      "privilege": "read-users",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 206,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 4,
+      "privilege": "access-interactive-guidance",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 207,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 39,
+      "privilege": "create-organization",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 208,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 40,
+      "privilege": "access-virtual-assistant",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 209,
+      "target_type": "legacy_object",
+      "target_kind": "platform",
+      "criterion": 13,
+      "privilege": "platform-forum-manage",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 210,
+      "target_type": "legacy_object",
+      "target_kind": "library",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 211,
+      "target_type": "legacy_object",
+      "target_kind": "library",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 212,
+      "target_type": "legacy_object",
+      "target_kind": "platform_storage",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 213,
+      "target_type": "legacy_object",
+      "target_kind": "platform_storage",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 214,
+      "target_type": "legacy_object",
+      "target_kind": "platform_storage",
+      "criterion": 4,
+      "privilege": "file-upload",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 215,
+      "target_type": "legacy_object",
+      "target_kind": "platform_role_set",
+      "criterion": 35,
+      "privilege": "platform-roles-assign",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 216,
+      "target_type": "legacy_object",
+      "target_kind": "platform_role_set",
+      "criterion": 35,
+      "privilege": "feature-role-assign",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 217,
+      "target_type": "legacy_object",
+      "target_kind": "platform_role_set",
+      "criterion": 35,
+      "privilege": "platform-role-holders-read",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 218,
+      "target_type": "legacy_object",
+      "target_kind": "platform_role_set",
+      "criterion": 3,
+      "privilege": "feature-role-assign",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 219,
+      "target_type": "legacy_object",
+      "target_kind": "platform_role_set",
+      "criterion": 3,
+      "privilege": "feature-role-holders-read",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 220,
+      "target_type": "legacy_object",
+      "target_kind": "platform_role_set",
+      "criterion": 34,
+      "privilege": "platform-role-holders-read",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 221,
+      "target_type": "legacy_object",
+      "target_kind": "licensing_framework",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 222,
+      "target_type": "legacy_object",
+      "target_kind": "licensing_framework",
+      "criterion": 33,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 223,
+      "target_type": "legacy_object",
+      "target_kind": "licensing_framework",
+      "criterion": 33,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 224,
+      "target_type": "legacy_object",
+      "target_kind": "licensing_framework",
+      "criterion": 33,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 225,
+      "target_type": "legacy_object",
+      "target_kind": "licensing_framework",
+      "criterion": 33,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 226,
+      "target_type": "legacy_object",
+      "target_kind": "licensing_framework",
+      "criterion": 9,
+      "privilege": "grant",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 227,
+      "target_type": "legacy_object",
+      "target_kind": "licensing_framework",
+      "criterion": 2,
+      "privilege": "license-reset",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 228,
+      "target_type": "legacy_object",
+      "target_kind": "forum",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 229,
+      "target_type": "legacy_object",
+      "target_kind": "forum",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 230,
+      "target_type": "legacy_object",
+      "target_kind": "forum",
+      "criterion": 4,
+      "privilege": "create-discussion",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 231,
+      "target_type": "legacy_object",
+      "target_kind": "forum",
+      "criterion": 4,
+      "privilege": "contribute",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 232,
+      "target_type": "legacy_object",
+      "target_kind": "discussion",
+      "criterion": 13,
+      "privilege": "update",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 233,
+      "target_type": "legacy_object",
+      "target_kind": "discussion",
+      "criterion": 13,
+      "privilege": "platform-forum-manage",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 234,
+      "target_type": "legacy_object",
+      "target_kind": "discussion",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 70
+    },
+    {
+      "id": 235,
+      "target_type": "legacy_object",
+      "target_kind": "discussion",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 71
+    },
+    {
+      "id": 236,
+      "target_type": "legacy_object",
+      "target_kind": "messaging",
+      "criterion": 4,
+      "privilege": "create",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 237,
+      "target_type": "legacy_object",
+      "target_kind": "conversation",
+      "criterion": 41,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 238,
+      "target_type": "legacy_object",
+      "target_kind": "conversation",
+      "criterion": 41,
+      "privilege": "contribute",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 239,
+      "target_type": "legacy_object",
+      "target_kind": "ai_server",
+      "criterion": 1,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 240,
+      "target_type": "legacy_object",
+      "target_kind": "ai_server",
+      "criterion": 1,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 241,
+      "target_type": "legacy_object",
+      "target_kind": "ai_server",
+      "criterion": 1,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 242,
+      "target_type": "legacy_object",
+      "target_kind": "ai_server",
+      "criterion": 1,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 243,
+      "target_type": "legacy_object",
+      "target_kind": "ai_server",
+      "criterion": 2,
+      "privilege": "authorization-reset",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 244,
+      "target_type": "legacy_object",
+      "target_kind": "ai_server",
+      "criterion": 2,
+      "privilege": "create",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 245,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 1,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 246,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 1,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 247,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 1,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 248,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 1,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 249,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 1,
+      "privilege": "platform-content-full-access",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 250,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 2,
+      "privilege": "platform-operations-admin",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 251,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 17,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 252,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 17,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 253,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 17,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 254,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 17,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 255,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 17,
+      "privilege": "contribute",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 256,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 17,
+      "privilege": "receive-notifications",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 257,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 17,
+      "privilege": "update-nameid",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 258,
+      "target_type": "legacy_object",
+      "target_kind": "vc_base",
+      "criterion": 1,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 259,
+      "target_type": "legacy_object",
+      "target_kind": "vc_base",
+      "criterion": 1,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 260,
+      "target_type": "legacy_object",
+      "target_kind": "vc_base",
+      "criterion": 1,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 261,
+      "target_type": "legacy_object",
+      "target_kind": "vc_base",
+      "criterion": 1,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 262,
+      "target_type": "legacy_object",
+      "target_kind": "vc_base",
+      "criterion": 1,
+      "privilege": "platform-content-full-access",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 263,
+      "target_type": "legacy_object",
+      "target_kind": "vc_base",
+      "criterion": 2,
+      "privilege": "platform-operations-admin",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 264,
+      "target_type": "legacy_object",
+      "target_kind": "vc_base",
+      "criterion": 17,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 265,
+      "target_type": "legacy_object",
+      "target_kind": "vc_base",
+      "criterion": 17,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 266,
+      "target_type": "legacy_object",
+      "target_kind": "vc_base",
+      "criterion": 17,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 267,
+      "target_type": "legacy_object",
+      "target_kind": "vc_base",
+      "criterion": 17,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 268,
+      "target_type": "legacy_object",
+      "target_kind": "vc_base",
+      "criterion": 17,
+      "privilege": "contribute",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 269,
+      "target_type": "legacy_object",
+      "target_kind": "vc_base",
+      "criterion": 17,
+      "privilege": "receive-notifications",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 270,
+      "target_type": "legacy_object",
+      "target_kind": "vc_base",
+      "criterion": 17,
+      "privilege": "update-nameid",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 271,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 72
+    },
+    {
+      "id": 272,
+      "target_type": "legacy_object",
+      "target_kind": "knowledge_base",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 73
+    },
+    {
+      "id": 273,
+      "target_type": "legacy_object",
+      "target_kind": "knowledge_base",
+      "criterion": 8,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 74
+    },
+    {
+      "id": 274,
+      "target_type": "legacy_object",
+      "target_kind": "knowledge_base_profile",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 75
+    },
+    {
+      "id": 275,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 76
+    },
+    {
+      "id": 276,
+      "target_type": "legacy_object",
+      "target_kind": "knowledge_base",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 77
+    },
+    {
+      "id": 277,
+      "target_type": "legacy_object",
+      "target_kind": "knowledge_base",
+      "criterion": 4,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 78
+    },
+    {
+      "id": 278,
+      "target_type": "legacy_object",
+      "target_kind": "knowledge_base_profile",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 79
+    },
+    {
+      "id": 279,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "criterion": 42,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 80
+    },
+    {
+      "id": 280,
+      "target_type": "legacy_object",
+      "target_kind": "knowledge_base",
+      "criterion": 42,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 81
+    },
+    {
+      "id": 281,
+      "target_type": "legacy_object",
+      "target_kind": "knowledge_base",
+      "criterion": 42,
+      "privilege": "read-about",
+      "cascade": false,
+      "condition": 82
+    },
+    {
+      "id": 282,
+      "target_type": "legacy_object",
+      "target_kind": "knowledge_base_profile",
+      "criterion": 42,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 83
+    },
+    {
+      "id": 283,
+      "target_type": "legacy_object",
+      "target_kind": "vc_profile",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 284,
+      "target_type": "legacy_object",
+      "target_kind": "vc_profile",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 285,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_pack",
+      "criterion": 17,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 286,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_pack",
+      "criterion": 17,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 287,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_pack",
+      "criterion": 17,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 288,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_pack",
+      "criterion": 17,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 289,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_pack",
+      "criterion": 17,
+      "privilege": "grant",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 290,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_hub",
+      "criterion": 17,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 291,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_hub",
+      "criterion": 17,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 292,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_hub",
+      "criterion": 17,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 293,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_hub",
+      "criterion": 17,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 294,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_hub",
+      "criterion": 17,
+      "privilege": "grant",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 295,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_hub",
+      "criterion": 8,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 296,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_hub",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 297,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "criterion": 43,
+      "privilege": "create",
+      "cascade": true,
+      "condition": 84
+    },
+    {
+      "id": 298,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "criterion": 43,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 84
+    },
+    {
+      "id": 299,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "criterion": 43,
+      "privilege": "update",
+      "cascade": true,
+      "condition": 84
+    },
+    {
+      "id": 300,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "criterion": 43,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": 84
+    },
+    {
+      "id": 301,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "criterion": 1,
+      "privilege": "update-callout-publisher",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 302,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "criterion": 11,
+      "privilege": "update-callout-publisher",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 303,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "criterion": 18,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 85
+    },
+    {
+      "id": 304,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "criterion": 19,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 86
+    },
+    {
+      "id": 305,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "criterion": 43,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 87
+    },
+    {
+      "id": 306,
+      "target_type": "legacy_object",
+      "target_kind": "space_contribution",
+      "criterion": 43,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 307,
+      "target_type": "legacy_object",
+      "target_kind": "space_contribution",
+      "criterion": 43,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 308,
+      "target_type": "legacy_object",
+      "target_kind": "space_contribution",
+      "criterion": 43,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 309,
+      "target_type": "legacy_object",
+      "target_kind": "space_contribution",
+      "criterion": 43,
+      "privilege": "delete",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 310,
+      "target_type": "legacy_object",
+      "target_kind": "space_post",
+      "criterion": 43,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 311,
+      "target_type": "legacy_object",
+      "target_kind": "space_post",
+      "criterion": 44,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": 96
+    },
+    {
+      "id": 312,
+      "target_type": "legacy_object",
+      "target_kind": "space_contribution",
+      "criterion": 11,
+      "privilege": "move-contribution",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 313,
+      "target_type": "legacy_object",
+      "target_kind": "space_contribution",
+      "criterion": 18,
+      "privilege": "move-contribution",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 314,
+      "target_type": "legacy_object",
+      "target_kind": "space_contribution",
+      "criterion": 19,
+      "privilege": "move-contribution",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 315,
+      "target_type": "legacy_object",
+      "target_kind": "space_contribution",
+      "criterion": 13,
+      "privilege": "move-contribution",
+      "cascade": false,
+      "condition": 97
+    },
+    {
+      "id": 316,
+      "target_type": "legacy_object",
+      "target_kind": "space_post",
+      "criterion": 11,
+      "privilege": "move-post",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 317,
+      "target_type": "legacy_object",
+      "target_kind": "space_post",
+      "criterion": 18,
+      "privilege": "move-post",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 318,
+      "target_type": "legacy_object",
+      "target_kind": "space_post",
+      "criterion": 19,
+      "privilege": "move-post",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 319,
+      "target_type": "legacy_object",
+      "target_kind": "space_post",
+      "criterion": 13,
+      "privilege": "move-post",
+      "cascade": false,
+      "condition": 98
+    },
+    {
+      "id": 320,
+      "target_type": "legacy_object",
+      "target_kind": "content_link",
+      "criterion": 43,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 321,
+      "target_type": "legacy_object",
+      "target_kind": "content_memo",
+      "criterion": 43,
+      "privilege": "update-content",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 322,
+      "target_type": "legacy_object",
+      "target_kind": "content_memo",
+      "criterion": 43,
+      "privilege": "contribute",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 323,
+      "target_type": "legacy_object",
+      "target_kind": "content_memo",
+      "criterion": 43,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 324,
+      "target_type": "legacy_object",
+      "target_kind": "content_collabora",
+      "criterion": 43,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 325,
+      "target_type": "legacy_object",
+      "target_kind": "content_collabora",
+      "criterion": 43,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 326,
+      "target_type": "legacy_object",
+      "target_kind": "content_collabora",
+      "criterion": 43,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 327,
+      "target_type": "legacy_object",
+      "target_kind": "content_collabora",
+      "criterion": 43,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 328,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "criterion": 43,
+      "privilege": "update-content",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 329,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "criterion": 43,
+      "privilege": "contribute",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 330,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "criterion": 43,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 331,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "criterion": 43,
+      "privilege": "public-share",
+      "cascade": true,
+      "condition": 101
+    },
+    {
+      "id": 332,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "criterion": 18,
+      "privilege": "public-share",
+      "cascade": true,
+      "condition": 102
+    },
+    {
+      "id": 333,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "criterion": 19,
+      "privilege": "public-share",
+      "cascade": true,
+      "condition": 103
+    },
+    {
+      "id": 334,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "criterion": 30,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 104
+    },
+    {
+      "id": 335,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "criterion": 30,
+      "privilege": "update-content",
+      "cascade": true,
+      "condition": 104
+    },
+    {
+      "id": 336,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "criterion": 30,
+      "privilege": "contribute",
+      "cascade": true,
+      "condition": 104
+    },
+    {
+      "id": 337,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "criterion": 4,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 105
+    },
+    {
+      "id": 338,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "criterion": 4,
+      "privilege": "update-content",
+      "cascade": true,
+      "condition": 105
+    },
+    {
+      "id": 339,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "criterion": 4,
+      "privilege": "contribute",
+      "cascade": true,
+      "condition": 105
+    },
+    {
+      "id": 340,
+      "target_type": "legacy_object",
+      "target_kind": "content_media_gallery",
+      "criterion": 43,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 341,
+      "target_type": "legacy_object",
+      "target_kind": "content_media_gallery",
+      "criterion": 43,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 342,
+      "target_type": "legacy_object",
+      "target_kind": "space_calendar_event",
+      "criterion": 43,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 343,
+      "target_type": "legacy_object",
+      "target_kind": "space_calendar_event",
+      "criterion": 43,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 344,
+      "target_type": "legacy_object",
+      "target_kind": "space_calendar_event",
+      "criterion": 43,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 345,
+      "target_type": "legacy_object",
+      "target_kind": "space_calendar_event",
+      "criterion": 43,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 346,
+      "target_type": "legacy_object",
+      "target_kind": "space_calendar_event",
+      "criterion": 44,
+      "privilege": "create",
+      "cascade": true,
+      "condition": 109
+    },
+    {
+      "id": 347,
+      "target_type": "legacy_object",
+      "target_kind": "space_calendar_event",
+      "criterion": 44,
+      "privilege": "read",
+      "cascade": true,
+      "condition": 109
+    },
+    {
+      "id": 348,
+      "target_type": "legacy_object",
+      "target_kind": "space_calendar_event",
+      "criterion": 44,
+      "privilege": "update",
+      "cascade": true,
+      "condition": 109
+    },
+    {
+      "id": 349,
+      "target_type": "legacy_object",
+      "target_kind": "space_calendar_event",
+      "criterion": 44,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": 109
+    },
+    {
+      "id": 350,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 18,
+      "privilege": "roleset-entry-role-invite",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 351,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 18,
+      "privilege": "community-assign-vc-from-account",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 352,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 18,
+      "privilege": "roleset-entry-role-assign",
+      "cascade": false,
+      "condition": 110
+    },
+    {
+      "id": 353,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 19,
+      "privilege": "roleset-entry-role-invite",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 354,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 19,
+      "privilege": "community-assign-vc-from-account",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 355,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 19,
+      "privilege": "roleset-entry-role-assign",
+      "cascade": false,
+      "condition": 111
+    },
+    {
+      "id": 356,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 13,
+      "privilege": "roleset-entry-role-invite",
+      "cascade": false,
+      "condition": 112
+    },
+    {
+      "id": 357,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 13,
+      "privilege": "community-assign-vc-from-account",
+      "cascade": false,
+      "condition": 112
+    },
+    {
+      "id": 358,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 13,
+      "privilege": "roleset-entry-role-assign",
+      "cascade": false,
+      "condition": 113
+    },
+    {
+      "id": 359,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 45,
+      "privilege": "roleset-entry-role-invite",
+      "cascade": false,
+      "condition": 114
+    },
+    {
+      "id": 360,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 45,
+      "privilege": "community-assign-vc-from-account",
+      "cascade": false,
+      "condition": 114
+    },
+    {
+      "id": 361,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 11,
+      "privilege": "read",
+      "cascade": false,
+      "condition": 115
+    },
+    {
+      "id": 362,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 4,
+      "privilege": "roleset-entry-role-apply",
+      "cascade": false,
+      "condition": 116
+    },
+    {
+      "id": 363,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 23,
+      "privilege": "roleset-entry-role-apply",
+      "cascade": false,
+      "condition": 117
+    },
+    {
+      "id": 364,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 4,
+      "privilege": "roleset-entry-role-apply",
+      "cascade": false,
+      "condition": 118
+    },
+    {
+      "id": 365,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 46,
+      "privilege": "roleset-entry-role-apply",
+      "cascade": false,
+      "condition": 119
+    },
+    {
+      "id": 366,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 4,
+      "privilege": "roleset-entry-role-join",
+      "cascade": false,
+      "condition": 120
+    },
+    {
+      "id": 367,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 23,
+      "privilege": "roleset-entry-role-join",
+      "cascade": false,
+      "condition": 121
+    },
+    {
+      "id": 368,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 4,
+      "privilege": "roleset-entry-role-join",
+      "cascade": false,
+      "condition": 122
+    },
+    {
+      "id": 369,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 46,
+      "privilege": "roleset-entry-role-join",
+      "cascade": false,
+      "condition": 123
+    },
+    {
+      "id": 370,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "criterion": 47,
+      "privilege": "roleset-entry-role-join",
+      "cascade": false,
+      "condition": 124
+    },
+    {
+      "id": 371,
+      "target_type": "legacy_object",
+      "target_kind": "organization_role_set",
+      "criterion": 48,
+      "privilege": "roleset-entry-role-assign",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 372,
+      "target_type": "legacy_object",
+      "target_kind": "organization_role_set",
+      "criterion": 49,
+      "privilege": "roleset-entry-role-assign",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 373,
+      "target_type": "legacy_object",
+      "target_kind": "organization_role_set",
+      "criterion": 4,
+      "privilege": "roleset-entry-role-apply",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 374,
+      "target_type": "legacy_object",
+      "target_kind": "organization_role_set",
+      "criterion": 13,
+      "privilege": "platform-support-org-membership",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 375,
+      "target_type": "legacy_object",
+      "target_kind": "organization_role_set",
+      "criterion": 13,
+      "privilege": "roleset-entry-role-invite",
+      "cascade": false,
+      "condition": null
+    },
+    {
+      "id": 376,
+      "target_type": "legacy_object",
+      "target_kind": "membership_application",
+      "criterion": 50,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 377,
+      "target_type": "legacy_object",
+      "target_kind": "membership_application",
+      "criterion": 50,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 378,
+      "target_type": "legacy_object",
+      "target_kind": "membership_application",
+      "criterion": 50,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 379,
+      "target_type": "legacy_object",
+      "target_kind": "membership_invitation",
+      "criterion": 51,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 380,
+      "target_type": "legacy_object",
+      "target_kind": "membership_invitation",
+      "criterion": 51,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 381,
+      "target_type": "legacy_object",
+      "target_kind": "membership_invitation",
+      "criterion": 51,
+      "privilege": "roleset-entry-role-invite-accept",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 382,
+      "target_type": "legacy_object",
+      "target_kind": "file_with_creator",
+      "criterion": 43,
+      "privilege": "create",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 383,
+      "target_type": "legacy_object",
+      "target_kind": "file_with_creator",
+      "criterion": 43,
+      "privilege": "read",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 384,
+      "target_type": "legacy_object",
+      "target_kind": "file_with_creator",
+      "criterion": 43,
+      "privilege": "update",
+      "cascade": true,
+      "condition": null
+    },
+    {
+      "id": 385,
+      "target_type": "legacy_object",
+      "target_kind": "file_with_creator",
+      "criterion": 43,
+      "privilege": "delete",
+      "cascade": true,
+      "condition": null
+    }
+  ],
+  "inheritance": [
+    {
+      "id": 1,
+      "target_type": "legacy_object",
+      "target_kind": "user_settings",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 2,
+      "target_type": "legacy_object",
+      "target_kind": "storage_aggregator",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 3,
+      "target_type": "legacy_object",
+      "target_kind": "user_profile",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 4,
+      "target_type": "legacy_object",
+      "target_kind": "license",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 5,
+      "target_type": "legacy_object",
+      "target_kind": "profile",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 6,
+      "target_type": "legacy_object",
+      "target_kind": "storage_bucket",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 7,
+      "target_type": "legacy_object",
+      "target_kind": "organization_profile",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 8,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "edge": "auth_source",
+      "excluded": [],
+      "condition": 57
+    },
+    {
+      "id": 9,
+      "target_type": "legacy_object",
+      "target_kind": "space_profile",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 10,
+      "target_type": "legacy_object",
+      "target_kind": "space_about_main",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 11,
+      "target_type": "legacy_object",
+      "target_kind": "community_guidelines",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 12,
+      "target_type": "legacy_object",
+      "target_kind": "space_community",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 13,
+      "target_type": "legacy_object",
+      "target_kind": "communication",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 14,
+      "target_type": "legacy_object",
+      "target_kind": "updates_room",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 15,
+      "target_type": "legacy_object",
+      "target_kind": "space_collaboration",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 16,
+      "target_type": "legacy_object",
+      "target_kind": "space_callouts_set",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 17,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_flow",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 18,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_flow_state",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 19,
+      "target_type": "legacy_object",
+      "target_kind": "timeline",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 20,
+      "target_type": "legacy_object",
+      "target_kind": "calendar",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 21,
+      "target_type": "legacy_object",
+      "target_kind": "user_group",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 22,
+      "target_type": "legacy_object",
+      "target_kind": "library",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 23,
+      "target_type": "legacy_object",
+      "target_kind": "forum",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 24,
+      "target_type": "legacy_object",
+      "target_kind": "licensing_framework",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 25,
+      "target_type": "legacy_object",
+      "target_kind": "messaging",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 26,
+      "target_type": "legacy_object",
+      "target_kind": "platform_role_set",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 27,
+      "target_type": "legacy_object",
+      "target_kind": "platform_storage",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 28,
+      "target_type": "legacy_object",
+      "target_kind": "license_policy",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 29,
+      "target_type": "legacy_object",
+      "target_kind": "discussion",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 30,
+      "target_type": "legacy_object",
+      "target_kind": "participant_comments",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 31,
+      "target_type": "legacy_object",
+      "target_kind": "conversation_storage",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 32,
+      "target_type": "legacy_object",
+      "target_kind": "ai_persona",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 33,
+      "target_type": "legacy_object",
+      "target_kind": "vc_profile",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 34,
+      "target_type": "legacy_object",
+      "target_kind": "knowledge_base",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 35,
+      "target_type": "legacy_object",
+      "target_kind": "knowledge_base_profile",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 36,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_pack",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 37,
+      "target_type": "legacy_object",
+      "target_kind": "templates_set",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 38,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_hub",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 39,
+      "target_type": "legacy_object",
+      "target_kind": "templates_manager",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 40,
+      "target_type": "legacy_object",
+      "target_kind": "template_default",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 41,
+      "target_type": "legacy_object",
+      "target_kind": "template",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 42,
+      "target_type": "legacy_object",
+      "target_kind": "template_content_space",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 43,
+      "target_type": "legacy_object",
+      "target_kind": "template_collaboration",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 44,
+      "target_type": "legacy_object",
+      "target_kind": "space_about",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 45,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "edge": "auth_source",
+      "excluded": [],
+      "condition": 94
+    },
+    {
+      "id": 46,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "edge": "auth_source",
+      "excluded": [
+        "read"
+      ],
+      "condition": 95
+    },
+    {
+      "id": 47,
+      "target_type": "legacy_object",
+      "target_kind": "classification",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 48,
+      "target_type": "legacy_object",
+      "target_kind": "tagset",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 49,
+      "target_type": "legacy_object",
+      "target_kind": "callout_framing",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 50,
+      "target_type": "legacy_object",
+      "target_kind": "space_contribution",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 51,
+      "target_type": "legacy_object",
+      "target_kind": "content_link",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 52,
+      "target_type": "legacy_object",
+      "target_kind": "content_comments",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 53,
+      "target_type": "legacy_object",
+      "target_kind": "space_post",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 54,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 55,
+      "target_type": "legacy_object",
+      "target_kind": "content_memo",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 56,
+      "target_type": "legacy_object",
+      "target_kind": "content_collabora",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 57,
+      "target_type": "legacy_object",
+      "target_kind": "content_media_gallery",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 58,
+      "target_type": "legacy_object",
+      "target_kind": "visual",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 59,
+      "target_type": "legacy_object",
+      "target_kind": "poll",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 60,
+      "target_type": "legacy_object",
+      "target_kind": "space_calendar_event",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 61,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 62,
+      "target_type": "legacy_object",
+      "target_kind": "organization_role_set",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 63,
+      "target_type": "legacy_object",
+      "target_kind": "membership_application",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 64,
+      "target_type": "legacy_object",
+      "target_kind": "membership_invitation",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 65,
+      "target_type": "legacy_object",
+      "target_kind": "platform_invitation",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 66,
+      "target_type": "legacy_object",
+      "target_kind": "reference",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 67,
+      "target_type": "legacy_object",
+      "target_kind": "file_profile_projection",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 68,
+      "target_type": "legacy_object",
+      "target_kind": "file_with_creator",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 69,
+      "target_type": "legacy_object",
+      "target_kind": "file_conversation",
+      "edge": "auth_source",
+      "excluded": []
+    },
+    {
+      "id": 70,
+      "target_type": "legacy_object",
+      "target_kind": "file_collabora",
+      "edge": "auth_source",
+      "excluded": []
+    }
+  ],
+  "implication": [
+    {
+      "id": 1,
+      "target_type": "legacy_object",
+      "target_kind": "user",
+      "source": "update",
+      "output": "read-user-settings",
+      "condition": null
+    },
+    {
+      "id": 2,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "source": "read",
+      "output": "read-about",
+      "condition": null
+    },
+    {
+      "id": 3,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "source": "read",
+      "output": "read-license",
+      "condition": null
+    },
+    {
+      "id": 4,
+      "target_type": "legacy_object",
+      "target_kind": "space",
+      "source": "create",
+      "output": "create-subspace",
+      "condition": null
+    },
+    {
+      "id": 5,
+      "target_type": "legacy_object",
+      "target_kind": "updates_room",
+      "source": "create",
+      "output": "create-message",
+      "condition": null
+    },
+    {
+      "id": 6,
+      "target_type": "legacy_object",
+      "target_kind": "updates_room",
+      "source": "create",
+      "output": "create-message-reply",
+      "condition": null
+    },
+    {
+      "id": 7,
+      "target_type": "legacy_object",
+      "target_kind": "updates_room",
+      "source": "create",
+      "output": "create-message-reaction",
+      "condition": null
+    },
+    {
+      "id": 8,
+      "target_type": "legacy_object",
+      "target_kind": "updates_room",
+      "source": "contribute",
+      "output": "create-message-reply",
+      "condition": null
+    },
+    {
+      "id": 9,
+      "target_type": "legacy_object",
+      "target_kind": "updates_room",
+      "source": "contribute",
+      "output": "create-message-reaction",
+      "condition": null
+    },
+    {
+      "id": 10,
+      "target_type": "legacy_object",
+      "target_kind": "innovation_flow",
+      "source": "create",
+      "output": "update-innovation-flow",
+      "condition": null
+    },
+    {
+      "id": 11,
+      "target_type": "legacy_object",
+      "target_kind": "space_callouts_set",
+      "source": "create",
+      "output": "create-callout",
+      "condition": null
+    },
+    {
+      "id": 12,
+      "target_type": "legacy_object",
+      "target_kind": "space_callouts_set",
+      "source": "contribute",
+      "output": "create-callout",
+      "condition": 69
+    },
+    {
+      "id": 13,
+      "target_type": "legacy_object",
+      "target_kind": "platform_role_set",
+      "source": "roleset-entry-role-assign",
+      "output": "roleset-entry-role-invite",
+      "condition": null
+    },
+    {
+      "id": 14,
+      "target_type": "legacy_object",
+      "target_kind": "forum",
+      "source": "create",
+      "output": "create-discussion",
+      "condition": null
+    },
+    {
+      "id": 15,
+      "target_type": "legacy_object",
+      "target_kind": "participant_comments",
+      "source": "create",
+      "output": "create-message",
+      "condition": null
+    },
+    {
+      "id": 16,
+      "target_type": "legacy_object",
+      "target_kind": "participant_comments",
+      "source": "create",
+      "output": "create-message-reply",
+      "condition": null
+    },
+    {
+      "id": 17,
+      "target_type": "legacy_object",
+      "target_kind": "participant_comments",
+      "source": "create",
+      "output": "create-message-reaction",
+      "condition": null
+    },
+    {
+      "id": 18,
+      "target_type": "legacy_object",
+      "target_kind": "participant_comments",
+      "source": "contribute",
+      "output": "create-message",
+      "condition": null
+    },
+    {
+      "id": 19,
+      "target_type": "legacy_object",
+      "target_kind": "participant_comments",
+      "source": "contribute",
+      "output": "create-message-reply",
+      "condition": null
+    },
+    {
+      "id": 20,
+      "target_type": "legacy_object",
+      "target_kind": "participant_comments",
+      "source": "contribute",
+      "output": "create-message-reaction",
+      "condition": null
+    },
+    {
+      "id": 21,
+      "target_type": "legacy_object",
+      "target_kind": "virtual_contributor",
+      "source": "read",
+      "output": "read-about",
+      "condition": null
+    },
+    {
+      "id": 22,
+      "target_type": "legacy_object",
+      "target_kind": "knowledge_base",
+      "source": "read",
+      "output": "read-about",
+      "condition": null
+    },
+    {
+      "id": 23,
+      "target_type": "legacy_object",
+      "target_kind": "content_comments",
+      "source": "create",
+      "output": "create-message",
+      "condition": null
+    },
+    {
+      "id": 24,
+      "target_type": "legacy_object",
+      "target_kind": "content_comments",
+      "source": "create",
+      "output": "create-message-reply",
+      "condition": null
+    },
+    {
+      "id": 25,
+      "target_type": "legacy_object",
+      "target_kind": "content_comments",
+      "source": "create",
+      "output": "create-message-reaction",
+      "condition": null
+    },
+    {
+      "id": 26,
+      "target_type": "legacy_object",
+      "target_kind": "content_comments",
+      "source": "contribute",
+      "output": "create-message",
+      "condition": null
+    },
+    {
+      "id": 27,
+      "target_type": "legacy_object",
+      "target_kind": "content_comments",
+      "source": "contribute",
+      "output": "create-message-reply",
+      "condition": null
+    },
+    {
+      "id": 28,
+      "target_type": "legacy_object",
+      "target_kind": "content_comments",
+      "source": "contribute",
+      "output": "create-message-reaction",
+      "condition": null
+    },
+    {
+      "id": 29,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "source": "create",
+      "output": "contribute",
+      "condition": 88
+    },
+    {
+      "id": 30,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "source": "contribute",
+      "output": "contribute",
+      "condition": 88
+    },
+    {
+      "id": 31,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "source": "create",
+      "output": "create-post",
+      "condition": 89
+    },
+    {
+      "id": 32,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "source": "contribute",
+      "output": "create-post",
+      "condition": 89
+    },
+    {
+      "id": 33,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "source": "create",
+      "output": "create-whiteboard",
+      "condition": 90
+    },
+    {
+      "id": 34,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "source": "contribute",
+      "output": "create-whiteboard",
+      "condition": 90
+    },
+    {
+      "id": 35,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "source": "create",
+      "output": "contribute",
+      "condition": 91
+    },
+    {
+      "id": 36,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "source": "contribute",
+      "output": "contribute",
+      "condition": 91
+    },
+    {
+      "id": 37,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "source": "contribute",
+      "output": "move-task",
+      "condition": 92
+    },
+    {
+      "id": 38,
+      "target_type": "legacy_object",
+      "target_kind": "space_callout",
+      "source": "update",
+      "output": "move-task",
+      "condition": 93
+    },
+    {
+      "id": 39,
+      "target_type": "legacy_object",
+      "target_kind": "content_memo",
+      "source": "update",
+      "output": "update-content",
+      "condition": 99
+    },
+    {
+      "id": 40,
+      "target_type": "legacy_object",
+      "target_kind": "content_memo",
+      "source": "contribute",
+      "output": "update-content",
+      "condition": 100
+    },
+    {
+      "id": 41,
+      "target_type": "legacy_object",
+      "target_kind": "content_collabora",
+      "source": "contribute",
+      "output": "update-content",
+      "condition": null
+    },
+    {
+      "id": 42,
+      "target_type": "legacy_object",
+      "target_kind": "file_collabora",
+      "source": "contribute",
+      "output": "update-content",
+      "condition": null
+    },
+    {
+      "id": 43,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "source": "update",
+      "output": "update-content",
+      "condition": 106
+    },
+    {
+      "id": 44,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "source": "contribute",
+      "output": "update-content",
+      "condition": 107
+    },
+    {
+      "id": 45,
+      "target_type": "legacy_object",
+      "target_kind": "content_whiteboard",
+      "source": "grant",
+      "output": "public-share",
+      "condition": 108
+    },
+    {
+      "id": 46,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "source": "roleset-entry-role-assign",
+      "output": "roleset-entry-role-invite",
+      "condition": null
+    },
+    {
+      "id": 47,
+      "target_type": "legacy_object",
+      "target_kind": "organization_role_set",
+      "source": "roleset-entry-role-assign",
+      "output": "roleset-entry-role-invite",
+      "condition": null
+    },
+    {
+      "id": 48,
+      "target_type": "legacy_object",
+      "target_kind": "space_role_set",
+      "source": "grant",
+      "output": "community-assign-vc-from-account",
+      "condition": null
+    },
+    {
+      "id": 49,
+      "target_type": "legacy_object",
+      "target_kind": "profile",
+      "source": "platform-support-org-resources",
+      "output": "update",
+      "condition": 125
+    },
+    {
+      "id": 50,
+      "target_type": "legacy_object",
+      "target_kind": "profile",
+      "source": "platform-support-org-resources",
+      "output": "create",
+      "condition": 125
+    },
+    {
+      "id": 51,
+      "target_type": "legacy_object",
+      "target_kind": "profile",
+      "source": "platform-support-org-resources",
+      "output": "file-upload",
+      "condition": 125
+    },
+    {
+      "id": 52,
+      "target_type": "legacy_object",
+      "target_kind": "reference",
+      "source": "platform-support-org-resources",
+      "output": "update",
+      "condition": 126
+    },
+    {
+      "id": 53,
+      "target_type": "legacy_object",
+      "target_kind": "reference",
+      "source": "platform-support-org-resources",
+      "output": "create",
+      "condition": 126
+    },
+    {
+      "id": 54,
+      "target_type": "legacy_object",
+      "target_kind": "reference",
+      "source": "platform-support-org-resources",
+      "output": "file-upload",
+      "condition": 126
+    },
+    {
+      "id": 55,
+      "target_type": "legacy_object",
+      "target_kind": "visual",
+      "source": "platform-support-org-resources",
+      "output": "update",
+      "condition": 127
+    },
+    {
+      "id": 56,
+      "target_type": "legacy_object",
+      "target_kind": "visual",
+      "source": "platform-support-org-resources",
+      "output": "create",
+      "condition": 127
+    },
+    {
+      "id": 57,
+      "target_type": "legacy_object",
+      "target_kind": "visual",
+      "source": "platform-support-org-resources",
+      "output": "file-upload",
+      "condition": 127
+    },
+    {
+      "id": 58,
+      "target_type": "legacy_object",
+      "target_kind": "storage_bucket",
+      "source": "platform-support-org-resources",
+      "output": "update",
+      "condition": 128
+    },
+    {
+      "id": 59,
+      "target_type": "legacy_object",
+      "target_kind": "storage_bucket",
+      "source": "platform-support-org-resources",
+      "output": "create",
+      "condition": 128
+    },
+    {
+      "id": 60,
+      "target_type": "legacy_object",
+      "target_kind": "storage_bucket",
+      "source": "platform-support-org-resources",
+      "output": "file-upload",
+      "condition": 128
+    },
+    {
+      "id": 61,
+      "target_type": "legacy_object",
+      "target_kind": "visual",
+      "source": "contribute",
+      "output": "update",
+      "condition": null
+    },
+    {
+      "id": 62,
+      "target_type": "legacy_object",
+      "target_kind": "storage_bucket",
+      "source": "update",
+      "output": "file-upload",
+      "condition": null
+    },
+    {
+      "id": 63,
+      "target_type": "legacy_object",
+      "target_kind": "storage_bucket",
+      "source": "contribute",
+      "output": "file-upload",
+      "condition": null
+    },
+    {
+      "id": 64,
+      "target_type": "legacy_object",
+      "target_kind": "storage_bucket",
+      "source": "delete",
+      "output": "file-delete",
+      "condition": null
+    }
+  ]
+}

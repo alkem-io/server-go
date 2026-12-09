@@ -1,0 +1,129 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+
+	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/reporting"
+)
+
+const (
+	chatMessageChanged = "chat.message.changed.v1"
+	chatMessageSent    = "sent"
+	chatMessageRemoved = "removed"
+)
+
+type chatMessageFact struct {
+	RoomID            uuid.UUID   `json:"room_id"`
+	MessageID         uuid.UUID   `json:"message_id"`
+	Operation         string      `json:"operation"`
+	ReplyToID         *uuid.UUID  `json:"reply_to_id,omitempty"`
+	MentionedActorIDs []uuid.UUID `json:"mentioned_actor_ids,omitempty"`
+	Attribution       struct {
+		Effective uuid.UUID  `json:"effective"`
+		Initiator *uuid.UUID `json:"initiator,omitempty"`
+	} `json:"attribution"`
+	Refs struct {
+		Actors   []uuid.UUID `json:"actors"`
+		Subjects []uuid.UUID `json:"subjects"`
+	} `json:"refs"`
+}
+
+func (s *BoundStore) recordNativeMessageChange(ctx context.Context, in nativeRoomMessage, record app.MessageRecord) error {
+	switch record.Kind {
+	case "text", "media":
+		return s.recordNativeMessageText(ctx, in, record)
+	case "redaction":
+		removed, err := s.recordNativeRedaction(ctx, in.room, *in.target, record.ID)
+		if err != nil || !removed {
+			return err
+		}
+		return s.recordNativeChatFact(ctx, in, *in.target, chatMessageRemoved, kind.OutboxEvent{}, nil)
+	default:
+		return nil
+	}
+}
+
+func (s *BoundStore) recordNativeMessageText(ctx context.Context, in nativeRoomMessage, record app.MessageRecord) error {
+	origin := record.OriginServerTS.UnixMilli()
+	var activity kind.OutboxEvent
+	a := in.admission
+	source, ok := s.registry.roomActivity[[3]string{a.RoomKind, a.OwnerType, a.ContainerType}]
+	if !ok && a.ContainerType != "" {
+		source = s.registry.roomActivity[[3]string{a.RoomKind, a.OwnerType, ""}]
+	}
+	report := s.registry.reportingKinds[chatMessageChanged] && !a.Authoring && reporting.ChatRoom(a.RoomKind, a.OwnerType, a.ContainerType)
+	observed := reporting.Snapshot{}
+	if !a.Authoring && (source.Kind != "" || report) {
+		path, err := s.q.RecordNativeMessageTextWithActivity(ctx, sqlc.RecordNativeMessageTextWithActivityParams{
+			Room: in.room, OriginMs: origin, Owner: a.OwnerID, OwnerType: a.OwnerType,
+			Container: a.ContainerID, ContainerType: a.ContainerType, Next: a.NextID, Report: report,
+			OwnerHandle: a.OwnerHandle, ContainerHandle: a.ContainerHandle,
+		})
+		if err != nil {
+			return err
+		}
+		if source.Kind != "" {
+			activity = nativeRoomActivity(record, source, path, app.ActorFrom(ctx))
+		}
+		if report {
+			observed = chatReportingSnapshot(in, path)
+		}
+	} else if err := s.q.RecordNativeMessageText(ctx, sqlc.RecordNativeMessageTextParams{Room: in.room, OriginMs: origin}); err != nil {
+		return err
+	}
+	return s.recordNativeChatFact(ctx, in, record.ID, chatMessageSent, activity, &observed)
+}
+
+func (s *BoundStore) recordNativeChatFact(ctx context.Context, in nativeRoomMessage, messageID uuid.UUID, operation string, activity kind.OutboxEvent, observed *reporting.Snapshot) error {
+	actor := app.ActorFrom(ctx)
+	fact := chatMessageFact{RoomID: in.room, MessageID: messageID, Operation: operation}
+	fact.Attribution.Effective = actor.Effective
+	fact.Refs.Actors = []uuid.UUID{actor.Effective}
+	fact.Refs.Subjects = []uuid.UUID{in.room}
+	if actor.Requester != actor.Effective {
+		fact.Attribution.Initiator = &actor.Requester
+		fact.Refs.Actors = append(fact.Refs.Actors, actor.Requester)
+	}
+	if identity, ok := app.MessageIdentityFrom(ctx); ok && identity.Transport == app.MessageTransportServer {
+		fact.Attribution.Initiator = &identity.ServiceActorID
+		fact.Refs.Actors = append(fact.Refs.Actors, identity.ServiceActorID)
+	}
+	if operation == chatMessageSent {
+		fact.ReplyToID = in.target
+		if fact.ReplyToID == nil {
+			fact.ReplyToID = in.root
+		}
+		if in.intent.Mentions != nil {
+			fact.MentionedActorIDs = in.intent.Mentions.ActorIDs
+			for _, id := range fact.MentionedActorIDs {
+				if !slices.Contains(fact.Refs.Actors, id) {
+					fact.Refs.Actors = append(fact.Refs.Actors, id)
+				}
+			}
+		}
+	}
+	payload, _ := json.Marshal(fact) // Fixed typed fields always encode.
+	events := []kind.OutboxEvent{{Kind: chatMessageChanged, AggregateID: in.room, Payload: payload}}
+	if activity.Kind != "" {
+		events = append(events, activity)
+	}
+	tx := transaction{BoundStore: s}
+	return tx.enqueue(ctx, events, &in.admission.Authoring, observed)
+}
+
+func chatReportingSnapshot(in nativeRoomMessage, path []sqlc.RecordNativeMessageTextWithActivityRow) reporting.Snapshot {
+	chain := make([]reporting.Node, 1, len(path)+1)
+	chain[0] = reporting.Node{ID: in.room, EntityType: "room", RoomKind: in.admission.RoomKind}
+	for _, row := range path {
+		chain = append(chain, reporting.Node{ID: row.ID, EntityType: row.EntityType, Handle: row.Handle, Name: row.DisplayName,
+			PostKind: row.PostKind, State: row.PostState})
+	}
+	return reporting.Snapshot{Chain: chain}
+}

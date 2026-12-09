@@ -1,0 +1,28 @@
+enum RoomKind { COMMENTS, UPDATES, DIRECT, GROUP, DISCUSSION }
+
+directive @roomSummaryField on FIELD_DEFINITION
+
+type Room implements Node {
+  id: UUID!
+  entityType: String!
+  kind: RoomKind! @roomSummaryField
+  messageCount: Int! @roomSummaryField
+  lastMessageAt: DateTime @roomSummaryField
+  can: RoomCan!
+}
+
+type RoomCan {
+  createMessage: Boolean! @canField
+  react: Boolean! @canField
+  deleteAny: Boolean! @canField
+}
+
+extend type Mutation {
+  """Clear a user–VC conversation's history and agent context in place. Requires CONTRIBUTE."""
+  resetConversation(id: UUID!): Room!
+}
+
+extend type Query {
+  """Find actors eligible to read the room, filtered by display-name prefix."""
+  mentionCandidates(room: UUID!, prefix: String!, first: Int!, after: String): ActorConnection!
+}

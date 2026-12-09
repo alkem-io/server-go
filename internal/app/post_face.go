@@ -1,0 +1,437 @@
+package app
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+
+	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
+)
+
+// PostFaceRow is one row the Post statement faces: an id another read admitted and the face fields its tier allows.
+type PostFaceRow struct {
+	ID                  uuid.UUID `json:"id"`
+	Allowed             []string  `json:"fields,omitempty"`
+	Meta                *Meta     `json:"-"`
+	ContentKind         string    `json:"-"`
+	ContentDocument     bool      `json:"content_owner,omitempty"`
+	ContributorRefsOnly bool      `json:"-"`
+	ContributorTypes    []string  `json:"contributor_types,omitempty"`
+}
+
+// PostFaceValues are one row's face values, each already masked by the row's allowed fields.
+type PostFaceValues struct {
+	Post      *NodeDetails
+	Content   any
+	Reactions *PostReactions
+}
+
+// PostFaceRepository is the Post statement: post and document faces apart from the shared
+// page statement, read only when a face field is selected, in the page read's own read scope.
+type PostFaceRepository interface {
+	ReadScope
+	PostFaces(ctx context.Context, rows []PostFaceRow, fields []string) (map[uuid.UUID]PostFaceValues, error)
+	DocumentFaces(ctx context.Context, rows []PostFaceRow, read DocumentFaceRead) (map[uuid.UUID]*DocumentFace, error)
+	ViewerOpenRequests(ctx context.Context, viewer uuid.UUID) (*ViewerOpenRequests, error)
+}
+
+// DocumentFaceRead reads the requested can flags and attestation payload files.
+type DocumentFaceRead struct {
+	CanFields []string
+	Payloads  bool
+}
+
+// postFaceFields and documentFaceFields are the selected fields the Post statement answers (posts.graphql Post, Document).
+var (
+	postFaceFields = []string{"responseKind", "responsePolicy", "responseDefaults", "commentsEnabled", "links", "parentPost",
+		"status", "publishedAt", "updatedAt", "availableEvents", "responseCount", "content", "reactions", "contributors", "counts"}
+	documentFaceFields = []string{"docType", "role", "about", "preview", "contentFile", "engine", "updatePolicy",
+		"updatedAt", "contentVersion", "draftExpiresAt", "versions", "can", "attestations"} // about: a document serves it only when standalone, a face value
+)
+
+// FieldsWithFaceDependencies adds the engine needed by saveServiceAvailable. The original selection still binds the cursor.
+func (s SpaceSelection) FieldsWithFaceDependencies() []string {
+	return includeDocumentEngine(s.Fields)
+}
+
+func includeDocumentEngine(fields []string) []string {
+	if slices.Contains(fields, "saveServiceAvailable") && !slices.Contains(fields, "engine") {
+		return append(slices.Clone(fields), "engine")
+	}
+	return fields
+}
+
+// LoadFaces fills the requested Post and Document faces for the admitted rows and their selected references.
+func (s *SubtreeService) LoadFaces(ctx context.Context, headers BootDocument, selection SpaceSelection) error {
+	return s.completeFaces(ctx, headers, selection, nil)
+}
+
+func (s *SubtreeService) completeFaces(ctx context.Context, headers BootDocument, selection SpaceSelection, hub *hubPageDetails) error {
+	if err := s.loadFaces(ctx, headers, selection, hub); err != nil {
+		return err
+	}
+	if s.Posts != nil {
+		return s.Posts.decodeCardColumns(headers)
+	}
+	return nil
+}
+
+// loadPostFaces finishes a post page after its bound header reads supply the inputs.
+func (s *SubtreeService) loadPostFaces(ctx context.Context, headers BootDocument, selection SpaceSelection) error {
+	fields := selectedFaceFields(selection)
+	posts, documents := faceRows(headers, fields, selection.PostFields, true, nil)
+	if err := s.applyFaces(ctx, headers, selection, posts, documents, fields); err != nil {
+		return err
+	}
+	if selection.PostFields.HeaderSelection == nil {
+		return nil
+	}
+	faces := *selection.PostFields.HeaderSelection
+	faces.PostFields.Tasks, faces.PostFields.Columns = false, false
+	faces.PostFields.Spaces, faces.PostFields.SpacesStatus = selection.PostFields.Spaces, selection.PostFields.SpacesStatus
+	return s.readPostFaceReferences(ctx, headers, faces, posts, nil)
+}
+
+func (s *SubtreeService) loadFaces(ctx context.Context, headers BootDocument, selection SpaceSelection, hub *hubPageDetails) error {
+	stageRefs, err := s.loadStageDefaults(ctx, headers, selection)
+	if err != nil {
+		return err
+	}
+	if err := s.readFaceNodes(ctx, headers, selection, stageRefs, nil); err != nil {
+		return err
+	}
+	templateRefs, err := s.loadTemplateFaces(ctx, headers, selection)
+	if err != nil {
+		return err
+	}
+	if err := s.loadHubDetails(ctx, headers, selection, hub); err != nil {
+		return err
+	}
+	hosts, err := s.loadCatalogueFaces(ctx, headers, selection)
+	if err != nil {
+		return err
+	}
+	if err := s.readFaceNodes(ctx, headers, selection, templateRefs, hosts); err != nil {
+		return err
+	}
+	fields := selectedFaceFields(selection)
+	if len(fields) == 0 {
+		return nil
+	}
+	posts, documents := faceRows(headers, fields, selection.PostFields, false, nil)
+	if err := s.applyFaces(ctx, headers, selection, posts, documents, fields); err != nil {
+		return err
+	}
+	lookup := selection
+	lookup.PostFields.Content = slices.Contains(selection.PostFields.ParentSelected, "content")
+	lookup.PostFields.Reactions = slices.Contains(selection.PostFields.ParentSelected, "reactions")
+	added := map[uuid.UUID]bool{}
+	if err := s.readPostFaceReferences(ctx, headers, lookup, posts, added); err != nil {
+		return err
+	}
+	if len(added) == 0 {
+		return nil
+	}
+	posts, documents = faceRows(headers, fields, selection.PostFields, true, added)
+	return s.applyFaces(ctx, headers, selection, posts, documents, fields)
+}
+
+func (s *SubtreeService) readPostFaceReferences(ctx context.Context, headers BootDocument, selection SpaceSelection, posts []PostFaceRow, added map[uuid.UUID]bool) error {
+	relations := selection.PostFields.ContributorRelations
+	nodes, actors, contributors := faceReferences(headers, posts, relations != nil, selection.PostFields.Spaces)
+	// a spaces post's selected membership status: the operation's one read of the viewer's open requests runs here, in the
+	// page's read, not in a read of its own after the page
+	if selection.PostFields.SpacesStatus && slices.ContainsFunc(posts, func(row PostFaceRow) bool {
+		return len(selectedSpaces(headers[row.ID].Details.Content, true)) > 0
+	}) {
+		if _, err := viewerOpenRequests(ctx, s.Faces); err != nil {
+			return err
+		}
+	}
+	if selection.Issuers || selection.PostFields.Issuers {
+		actors = attestationIssuers(headers, actors)
+	}
+	query := SubtreeQuery{IDs: nodes, Actors: actors, Selection: selection}
+	var public map[uuid.UUID]*PublicActor
+	if len(contributors) > 0 {
+		if s.Accounts == nil {
+			return domain.ErrUnavailable
+		}
+		// A card's relation fields use the existing D0 batch for the authorized contributor set.
+		query.Actors = contributors
+		var err error
+		public, _, err = relationQuery(ctx, s.Accounts, &query, relations)
+		if err != nil {
+			return err
+		}
+		query.Actors = append(actors, query.Actors[len(contributors):]...)
+	}
+	if err := s.readFaceQuery(ctx, headers, query, added); err != nil {
+		return err
+	}
+	placeRelations(headers, public)
+	return nil
+}
+
+// readFaceNodes reads the referenced nodes and actor faces the document does not hold yet in one shared read by id.
+func (s *SubtreeService) readFaceNodes(ctx context.Context, headers BootDocument, selection SpaceSelection, ids, actors []uuid.UUID) error {
+	return s.readFaceQuery(ctx, headers, SubtreeQuery{IDs: ids, Actors: actors, Selection: selection}, nil)
+}
+
+func (s *SubtreeService) readFaceQuery(ctx context.Context, headers BootDocument, query SubtreeQuery, added map[uuid.UUID]bool) error {
+	first := len(query.IDs) + len(query.Actors)
+	if first == 0 {
+		return nil
+	}
+	listing, err := s.Repository.ReadSubtreePage(ctx, query, nil, nil, first)
+	if err != nil {
+		return err
+	}
+	for id, header := range listing.Headers {
+		if added != nil && headers[id] == nil {
+			added[id] = true
+		}
+		if headers[id] == nil || header.Details.IsActor && headers.Actor(id) == nil {
+			headers.Place(id, header)
+		}
+	}
+	return nil
+}
+
+func (s *SubtreeService) applyFaces(ctx context.Context, headers BootDocument, selection SpaceSelection, posts, documents []PostFaceRow, fields []string) error {
+	if len(posts)+len(documents) == 0 {
+		return nil
+	}
+	if s.Faces == nil {
+		return fmt.Errorf("post faces: %w", domain.ErrUnavailable)
+	}
+	if len(posts) > 0 {
+		values, err := s.Faces.PostFaces(ctx, posts, fields)
+		if err != nil {
+			return err
+		}
+		for _, row := range posts {
+			applyFace(headers[row.ID], values[row.ID])
+		}
+	}
+	if len(documents) == 0 {
+		return nil
+	}
+	values, err := s.Faces.DocumentFaces(ctx, documents, DocumentFaceRead{CanFields: selection.PostFields.DocumentCan,
+		Payloads: selection.Payloads || selection.PostFields.Payloads})
+	if err != nil {
+		return err
+	}
+	for id, face := range values {
+		attachDocumentFace(headers, id, face)
+	}
+	return nil
+}
+
+// attestationIssuers adds the read documents' attestation issuers the page has yet to admit.
+func attestationIssuers(headers BootDocument, actors []uuid.UUID) []uuid.UUID {
+	for _, header := range headers {
+		if header.Document == nil {
+			continue
+		}
+		for _, a := range header.Document.Attestations {
+			if a.Issuer != nil && headers.Actor(*a.Issuer) == nil && !slices.Contains(actors, *a.Issuer) {
+				actors = append(actors, *a.Issuer)
+			}
+		}
+	}
+	return actors
+}
+
+// attachDocumentFace places a bound face and connects a content slot to its admitted parent.
+func attachDocumentFace(headers BootDocument, id uuid.UUID, face *DocumentFace) {
+	document := headers[id]
+	if document == nil {
+		document = &NodeHeader{ID: id, Type: "document", ParentID: face.Parent, Handle: face.Handle, Privileges: slices.Clone(face.Privileges)}
+		headers[id] = document
+	}
+	if document.Has("READ") && !slices.Contains(face.Privileges, "READ") {
+		face.Privileges = append(face.Privileges, "READ")
+	}
+	for i, attestation := range face.Attestations { // the caller's own pending attempts as signingEnd reads them
+		face.Attestations[i] = attestation.asRead()
+	}
+	document.Document = face
+	if document.ParentID == nil || face.StoredRole != "content" {
+		return
+	}
+	parent := headers[*document.ParentID]
+	if parent != nil && parent.CanReadField("content") && postHasDocument(parent) {
+		parent.Details.Content = PostContentDocument(document.ID)
+	}
+}
+
+func postHasDocument(post *NodeHeader) bool {
+	name := post.Details.ContentKind
+	if post.Post != nil {
+		name = &post.Post.ContentKind
+	}
+	return name != nil && kind.PostContentProjection(*name) == kind.ContentDocument
+}
+
+func selectedFaceFields(selection SpaceSelection) []string {
+	fields := faceFields(selection.FieldsWithFaceDependencies())
+	if slices.Contains(fields, "reactions") {
+		if selection.PostFields.Reactors {
+			fields = append(fields, "reactors")
+		}
+		if selection.PostFields.ReactionFields == nil || slices.Contains(selection.PostFields.ReactionFields, "allowed") {
+			fields = append(fields, "reactionAllowed")
+		}
+	}
+	if selection.PostFields.PollVotes {
+		fields = append(fields, "pollVotes")
+	}
+	return fields
+}
+
+// faceFields are the selected fields the Post statement answers.
+func faceFields(selected []string) []string {
+	fields := []string{}
+	for _, field := range selected {
+		known := slices.Contains(postFaceFields, field) || slices.Contains(documentFaceFields, field)
+		if known && !slices.Contains(fields, field) {
+			fields = append(fields, field)
+		}
+	}
+	return fields
+}
+
+// faceRows are the posts and documents the reader may READ, with the selected face fields their
+// tiers allow; only the rows in only, when given.
+func faceRows(headers BootDocument, fields []string, selection PostReadFields, distinguishParents bool, only map[uuid.UUID]bool) (posts, documents []PostFaceRow) {
+	contentFields := includeDocumentEngine(selection.DocumentFields)
+	for id, header := range headers {
+		if !facedRow(header, fields, selection.Content) || only != nil && !only[id] {
+			continue
+		}
+		row := PostFaceRow{ID: id, Allowed: []string{}, Meta: header.Details.Meta, ContributorRefsOnly: selection.ContributorRefsOnly,
+			ContributorTypes: selection.ContributorTypes}
+		parent := distinguishParents && header.Post == nil
+		for _, field := range fields {
+			if selection.selectsFaceField(header, field, parent) && header.CanReadField(field) {
+				row.Allowed = append(row.Allowed, field)
+			}
+		}
+		if header.Type == "document" {
+			documents = append(documents, row)
+			continue
+		}
+		if parent && len(row.Allowed) == 0 {
+			continue
+		}
+		row.ContentKind = faceContentKind(header)
+		posts = append(posts, row)
+		if slices.Contains(row.Allowed, "content") && postHasDocument(header) {
+			documents = append(documents, PostFaceRow{ID: id, Allowed: contentFields, ContentDocument: true})
+		}
+	}
+	return posts, documents
+}
+
+func faceContentKind(header *NodeHeader) string {
+	if post := cmp.Or(header.Post, header.PostExtras); post != nil {
+		return post.ContentKind
+	}
+	if header.Details.ContentKind != nil {
+		return *header.Details.ContentKind
+	}
+	return ""
+}
+
+// facedRow is a READ post or document with one of its own face fields selected.
+func facedRow(header *NodeHeader, fields []string, content bool) bool {
+	if header == nil || !header.Has("READ") {
+		return false
+	}
+	selects := func(own []string) bool {
+		return slices.ContainsFunc(fields, func(f string) bool { return slices.Contains(own, f) })
+	}
+	return header.Type == "post" && selects(postFaceFields) || header.Type == "document" && (content || selects(documentFaceFields))
+}
+
+// faceReferences finds selected parent posts, actor faces and, when selected, a spaces post's spaces the page has yet
+// to admit.
+func faceReferences(headers BootDocument, rows []PostFaceRow, relations, spaces bool) (nodes, actors, contributors []uuid.UUID) {
+	add := func(list []uuid.UUID, id *uuid.UUID) []uuid.UUID {
+		if id == nil || headers[*id] != nil || slices.Contains(list, *id) {
+			return list
+		}
+		return append(list, *id)
+	}
+	seenActors := map[uuid.UUID]bool{}
+	seenContributors := map[uuid.UUID]bool{}
+	addActor := func(id uuid.UUID) {
+		if headers.Actor(id) == nil && !seenActors[id] {
+			seenActors[id] = true
+			actors = append(actors, id)
+		}
+	}
+	for _, row := range rows {
+		d := headers[row.ID].Details
+		nodes = add(nodes, d.ParentPostID)
+		for _, id := range selectedSpaces(d.Content, spaces) {
+			nodes = add(nodes, &id)
+		}
+		if post := cmp.Or(headers[row.ID].Post, headers[row.ID].PostExtras); post != nil {
+			for _, reactor := range post.Reactions.Actors {
+				addActor(reactor.Actor)
+			}
+		}
+		if content, ok := d.Content.(PostContributorsContent); ok && !content.ReferencesOnly {
+			for _, entry := range content.Entries {
+				addActor(entry.ActorID)
+				if relations && !seenContributors[entry.ActorID] {
+					contributors = append(contributors, entry.ActorID)
+					seenContributors[entry.ActorID] = true
+				}
+			}
+		}
+	}
+	return nodes, actors, contributors
+}
+
+// selectedSpaces is a spaces post's spaces when the page selects them.
+func selectedSpaces(content any, selected bool) []uuid.UUID {
+	if c, ok := content.(PostSpacesContent); ok && selected {
+		return c.Spaces
+	}
+	return nil
+}
+
+// applyFace copies a row's masked face values onto its header.
+func applyFace(header *NodeHeader, values PostFaceValues) {
+	if values.Reactions != nil {
+		post := header.Post
+		if post == nil {
+			post = header.PostExtras
+			if post == nil {
+				post = &PostDocument{ID: header.ID}
+				header.PostExtras = post
+			}
+		}
+		post.Reactions = *values.Reactions
+	}
+	if face := values.Post; face != nil {
+		d := &header.Details
+		d.ResponseKind, d.ResponsePolicy, d.ResponseDefaults, d.CommentsEnabled = face.ResponseKind, face.ResponsePolicy, face.ResponseDefaults, face.CommentsEnabled
+		d.ParentPostID, d.PostStatus, d.PublishedAt = face.ParentPostID, face.PostStatus, face.PublishedAt
+		d.UpdatedAt, d.AvailableEvents = face.UpdatedAt, face.AvailableEvents
+		d.ResponseCount = face.ResponseCount
+		if face.Links != nil {
+			d.Links = face.Links
+		}
+	}
+	if values.Content != nil {
+		header.Details.Content = values.Content
+	}
+}

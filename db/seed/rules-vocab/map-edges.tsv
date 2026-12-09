@@ -1,0 +1,22 @@
+stamped	canonical	placement	basis
+account	account (packs and hubs: their parent account)	declared path	
+account_space	host_community	declared path parent -> host^-1	
+admin_role	self on the space; auth_source to the space on callouts; move/share rights as cascading space grants	re-hung onto the canonical nodes	
+applicant	applicant	entity_reference role addressee	
+associate_org	associate_org	credential step	
+auth_source	auth_source (packs and hubs: their hosting account); forum for discussions and their comments rooms; no row for collapsed wrappers	inheritance source edges	
+combined_member_role	combined_stop	declared walk with a stop node	
+creator	creator	entity.created_by	
+host	host	entity_reference role host	
+invitation_account	invitation_account	declared path	
+invited_account	invited_account	declared path addressee -> account	
+lead_role	self	held lead on the space	
+member_role	self on the space or the direct or group room; auth_source to the space on callouts and events	re-hung onto the canonical nodes	
+member_space	member_space	credential step	
+organization	self	held admin/owner on the organization itself	
+parent_admin_role	auth_source	held admin on the parent space	
+participant	self	held member on the direct or group room	
+scope	self	the scope context is the target itself	
+trusted_org	trusted_org	entity_reference role trusted_org	
+visibility_parent_alternatives	visibility_parent_alternatives	declared path (1B)	
+visibility_role	auth_source	held member on the parent space	

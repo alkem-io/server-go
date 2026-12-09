@@ -1,0 +1,400 @@
+# Data model
+
+The server stores its domain in one PostgreSQL schema, defined in `db/schema.sql`. Every domain object that
+can be addressed, parented or authorized is a row of one table, `entity`. That row carries the object's type,
+its parent and its URL handle. Type-specific columns live in a second table that shares the primary key, and
+everything a feature adds on top (settings, sections, choice lists, per-actor state, relations) is stored as
+rows of a small set of generic tables.
+
+## The entity tree
+
+```sql
+CREATE TABLE entity (
+  id            uuid PRIMARY KEY DEFAULT uuidv7(),
+  entity_type   public.authz_entity_type NOT NULL REFERENCES entity_type_config(entity_type),
+  parent_id     uuid NOT NULL REFERENCES entity(id) ON DELETE CASCADE,
+  handle        text,
+  created_by    uuid NOT NULL REFERENCES entity(id),
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  updated_at    timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT entity_platform_self_parent CHECK ((parent_id = id) = (entity_type = 'platform')),
+  ...
+);
+```
+
+The tree is `entity.parent_id` and nothing else. The column is `NOT NULL`, so an entity without a parent
+cannot exist.
+
+### The platform is its own parent
+
+The root of the tree is the single `platform` entity. Its `parent_id` equals its own `id`. Two constraints fix
+this:
+
+- the check `entity_platform_self_parent` allows `parent_id = id` for the type `platform` and for no other
+  type, and requires it for `platform`;
+- the unique index `uq_entity_platform` (on rows where `parent_id = id`) allows one such row.
+
+The SQL function `platform_id()` returns that row's id (`SELECT id FROM entity WHERE parent_id = id`). Every
+other entity has a real, different parent.
+
+### How tree walks terminate
+
+Because the root points at itself, an upward walk never meets a `NULL`. Every walk therefore stops explicitly
+where `parent_id = id`:
+
+- `entity_ancestors(id)` returns the entity and its ancestors with a depth; its recursive step joins the
+  parent only while `up.parent_id <> up.id`.
+- `entity_subtree(id)` returns the entity and its descendants; its recursive step selects children with `id <> parent_id`, so the platform is not returned as its own child.
+- The depth counters inside the structural triggers, and the recursive queries under
+  `internal/adapter/postgres/queries/`, carry the same condition.
+
+`internal/adapter/postgres/entity_walk_test.go` runs the repository's ancestor walk and `entity_ancestors`
+from the platform and from a deep entity and asserts that both end at the platform.
+
+### Which parent a type may have
+
+`entity_type_allowed_hierarchy(parent_type, child_type, max_depth)` lists the allowed parent-to-child edges.
+The trigger `entity_validate` on `entity` rejects an insert or a move whose edge is not listed, and enforces
+`max_depth`, which bounds how many consecutive ancestors of the same type a child may have. The seeded rows
+are in `db/seed/types/entity_type_allowed_hierarchy.tsv`:
+
+| Child type | Allowed parent types |
+|---|---|
+| `space` | `platform`, `space` (`max_depth` 2), `template` |
+| `post` | `space`, `post` (`max_depth` 1), `knowledge_base`, `forum_category`, `template` |
+| `document` | `space`, `post`, `room`, `account`, `user`, `organization`, `virtual_contributor`, `knowledge_base`, `innovation_pack`, `platform`, `template` |
+| `room` | `space`, `post`, `document`, `messaging` |
+| `template` | `platform`, `space`, `innovation_pack` |
+| `user`, `organization`, `guest`, `parked_actor`, `anonymous`, `service_actor` | `platform` |
+| `account` | `user`, `organization` |
+| `virtual_contributor`, `innovation_pack`, `innovation_hub` | `account` |
+| `knowledge_base` | `virtual_contributor` |
+| `membership_request` | `platform`, `space`, `organization`, `document` |
+| `forum` | `platform` |
+| `forum_category` | `forum` |
+| `messaging`, `ai_server`, `licensing` | `platform` |
+| `ai_persona` | `ai_server` |
+| `tombstone` | most content and actor types |
+
+A few consequences of these rows:
+
+- A root space is a child of the platform. Who hosts it is the column `space.account_id`, not its parent. The
+  deferred constraint trigger `space_hosting` requires `account_id` on a root space and forbids it on a nested
+  one.
+- An account is a child of the user or organization that owns it (one account per owner, by the unique index
+  `uq_one_account_per_owner`). Innovation packs, innovation hubs and virtual contributors are children of
+  their hosting account, so they need no account column.
+- A membership request is a child of the entity it asks to join.
+- Moving an entity is an update of `parent_id`; the deferred constraint trigger `entity_reparent` re-checks
+  the moved subtree at commit.
+- Deleting an entity deletes its subtree (`parent_id` is `ON DELETE CASCADE`).
+
+### Handles
+
+`entity.handle` is the optional URL segment: 1 to 64 characters matching `^[a-z0-9](-?[a-z0-9])*$`, unique per
+`(entity_type, parent_id)`. The table `reserved_handle` lists names that may not be used, `mint_handle`
+derives a free handle from a display name, and the trigger `entity_handle_guard` rejects an invalid or
+reserved one.
+
+## Entity types
+
+An entity type is a value of the PostgreSQL enum `public.authz_entity_type` and a row of `entity_type_config`.
+The configuration row holds what generic code needs to know about the type: whether it is an actor, whether it
+needs a profile, which table specializes it, which column holds its kind, and typed declarations read by the
+authorization evaluator and the read layer, plus a JSON `options` document of type-level defaults.
+
+The seeded types (`db/seed/types/entity_type_config.tsv`):
+
+| Type | Actor | Profile required | Specialization table | Kind column |
+|---|---|---|---|---|
+| `platform` | no | yes | none | none |
+| `user` | yes | yes | `user` | none |
+| `organization` | yes | yes | `organization` | none |
+| `virtual_contributor` | yes | yes | `agent` | `kind` |
+| `service_actor` | yes | yes | `agent` | `kind` |
+| `guest` | yes | yes | `guest` | none |
+| `parked_actor` | yes | no | `parked_actor` | none |
+| `anonymous` | yes | yes | none | none |
+| `account` | yes | yes | `account` | none |
+| `space` | yes | yes | `space` | none |
+| `knowledge_base` | no | yes | none | none |
+| `post` | no | yes | `post` | `content_kind` |
+| `document` | no | yes | `document` | `doc_type` |
+| `room` | no | no | `room` | `kind` |
+| `template` | no | yes | `template` | `kind` |
+| `membership_request` | no | no | `membership_request` | `kind` |
+| `innovation_pack` | no | yes | `innovation_pack` | none |
+| `innovation_hub` | no | yes | `innovation_hub` | none |
+| `forum` | no | yes | none | none |
+| `forum_category` | no | yes | none | none |
+| `ai_persona` | no | no | `ai_persona` | none |
+| `messaging` | no | no | none | none |
+| `ai_server` | no | no | none | none |
+| `licensing` | no | no | none | none |
+| `tombstone` | no | no | none | none |
+
+A type with no specialization table exists as `entity` rows only.
+
+An entity can change type in place: an actor that is parked becomes a `parked_actor`, and a removed entity can
+become a `tombstone`. The id stays the same. On such a change the trigger `entity_validate` removes the
+entity's `entity_fact` rows, and the composite foreign keys of `credential` follow the new type through `ON
+UPDATE CASCADE`.
+
+## Kinds
+
+A kind subdivides a type. All kinds are values of one enum, `public.authz_entity_kind`; the column that stores
+an entity's kind is named in `entity_type_config.authz_kind_column`, and it lives in the specialization table.
+
+| Type | Column | Kinds |
+|---|---|---|
+| `virtual_contributor`, `service_actor` | `agent.kind` | `vc`, `assistant`, `service`, `bot` |
+| `post` | `post.content_kind`, `post.response_kind` | rows of `post_kind` (below) |
+| `document` | `document.doc_type` | `excalidraw`, `richtext`, `office_text`, `office_sheet`, `office_slides`, `office_drawing`, `pdf` |
+| `room` | `room.kind` | `comments`, `updates`, `direct`, `group` |
+| `template` | `template.kind` | rows of `template_kind`: `space`, `post`, `document`, `guidelines`, `response_default`, `classification` |
+| `membership_request` | `membership_request.kind` | `membership_application`, `membership_invitation`, `platform_invitation`, `membership_offer` |
+
+A space has no kind. Things that resemble a space but behave differently (innovation packs, innovation hubs,
+knowledge bases, the forum) are entity types of their own.
+
+Post kinds are rows of the table `post_kind` (`db/seed/types/post_kind.tsv`). Each row states whether the kind
+may be the content of a post (`text`, `document`, `cta`, `gallery`, `poll`, `event`, `form`, `task_board`,
+`contributors`, `spaces`), the kind of its responses (`text`, `document`, `link`, `task`, `form_response`),
+which table holds its content, and whether it can be a template, has a room, or is edited live. A post's
+responses are child posts: `post` may parent `post` one level deep.
+
+## Specialization tables
+
+A specialization table holds the columns of one type (or, for `agent`, two types). Its shape is always the
+same:
+
+- `id uuid PRIMARY KEY` equals the id of the `entity` row.
+- An `entity_type` column, constrained by a check to the table's type or types.
+- `FOREIGN KEY (id, entity_type) REFERENCES entity(id, entity_type) ON DELETE CASCADE DEFERRABLE INITIALLY
+  DEFERRED`. The pair key guarantees that a specialization row is attached to a spine row of the right type;
+  the deferral lets one transaction insert both rows in either order.
+
+Deleting the `entity` row removes the specialization row through the cascade. The reverse holds for `user`,
+`organization`, `agent`, `account`, `guest`, `parked_actor`, `space`, `post`, `document` and `template`: each
+has a `<table>_spine_delete` trigger that deletes the `entity` row when the specialization row is deleted,
+unless the entity has meanwhile changed type.
+
+The SQL function `create_entity_with_profile` creates a complete entity in one call: the spine row (minting a
+handle), its default facts, a profile when the type requires one or profile values are given, a storage bucket
+when the type declares a default bucket, and the specialization row.
+
+## References beyond the tree
+
+A relation between two entities that is not parent and child is never a second tree. It takes one of two
+forms.
+
+**A foreign-key column**, when the relation is a fixed property of the type:
+
+| Column | Meaning |
+|---|---|
+| `space.account_id` | the account hosting a root space |
+| `agent.knowledge_entity_id` | the knowledge source of a virtual contributor |
+| `agent.ai_persona_id` | the AI persona an agent uses |
+| `organization.verified_by` | the actor who verified the organization |
+| `post.stage_id`, `space.current_stage_id` | a `choice` row used as stage |
+| `document.content_file_id`, `document.preview_file_id` | the stored snapshot and preview files |
+| `entity.created_by` | the creating actor |
+
+**An `entity_reference` row**, for every other relation. The table holds `owner_entity_id`,
+`target_entity_id`, `role`, `sort_order` and `created_at`, with the primary key `(owner_entity_id, role,
+target_entity_id)`; both ids cascade on delete.
+
+A role is valid only if it is declared: the generated `role_namespace` column and the foreign key require an
+`attribute_type` row with namespace `entity_reference.role` and the role as its name. That row says which owner types may carry the role
+and, in its options, which target types are allowed, the cardinality, and which privilege a client needs to
+write it. The declared roles are:
+
+| Role | Owner types | Use |
+|---|---|---|
+| `item` | `innovation_hub`, `post` | an ordered, curated list of entities |
+| `trusted_org` | `space` | organizations a space trusts |
+| `host` | `space` | the hosting account, a copy of `space.account_id` |
+| `addressee` | `membership_request` | the actor a request is addressed to |
+
+`host` and `addressee` are declared with write privilege `internal`: no client request sets them. The `host`
+row is written by the code that sets or changes a space's account, in the same transaction as
+`space.account_id` (space creation in `db/schema.sql`, moves in `internal/app/space_move.go`).
+`internal/app/references.go` admits client writes of the other roles against the role's declaration.
+
+## Profiles
+
+The table `profile` holds the presentation of an entity: `display_name` (1 to 128 characters after trimming),
+`tagline`, `description` (Markdown), `location` (JSON), and four image slots with alt texts: `avatar_file_id`,
+`banner_file_id`, `banner_wide_file_id`, `card_file_id`. Its primary key is the entity id, so an entity has at
+most one profile and there is no profile entity between an owner and its fields.
+
+`entity_type_config.requires_profile` states whether an entity of the type is created with a profile. For the
+other types a profile is optional and is created only when a name, tagline or description is supplied. A room
+is such a type. A room under a content entity keeps a copy of its owner's display name in its own profile,
+written when the owner is renamed (`RenameContentRooms` in
+`internal/adapter/postgres/queries/space_write.sql`), so reading a room's name needs no walk to its owner.
+
+## Fixed root rows and umbrella nodes
+
+The initial migration inserts a fixed set of entities with well-known ids (`db/seed/platform/entity.tsv`):
+
+| Id (last digits) | Type | Role |
+|---|---|---|
+| `…0001` | `platform` | root of the tree, its own parent |
+| `…0002` | `messaging` | umbrella node |
+| `…0003` | `ai_server` | umbrella node |
+| `…0004` | `licensing` | umbrella node |
+| `…0005` | `forum` | the single forum; its eight categories are `…0030` to `…0037` |
+| `…0008` | `anonymous` | the one actor that stands for a visitor who is not signed in |
+| `…000b` | `service_actor` (handle `core`) | the system actor recorded as creator of system-created rows |
+
+`messaging`, `ai_server` and `licensing` are umbrella nodes: ordinary entity types with no specialization
+table and one seeded instance each, directly under the platform. An umbrella node does two things.
+
+- It is the parent of the items of one platform function. Direct and group rooms are children of `messaging`;
+  AI personas are children of `ai_server`. There is no separate conversation entity: a direct or group
+  conversation is a room.
+- It is the authorization target of that function. The grant rules in `db/seed/rules/grant_rule.tsv` that
+  concern messaging, the AI server and licence plan management name these types as their target, while
+  platform-level grants name the platform. Licence plans themselves are catalogue rows (`license_plan`,
+  `plan_entitlement`, `plan_assignment`), not entities.
+
+An umbrella node is not a wrapper. The model has no per-owner wrapper object between an owner and its parts: a
+space's posts, rooms, templates and profile attach to the space itself.
+
+## Extension by data
+
+Adding a feature should add rows, not tables or schema code. The schema provides generic carriers, and a
+feature declares what it stores in them.
+
+| Need | Declaration | Stored in |
+|---|---|---|
+| A JSON section or settings document on an entity | `attribute_type` row of kind `section` or `setting` | `entity_attribute` |
+| State per actor and entity (reactions, read markers, votes) | `attribute_type` row of kind `actor_state` | `entity_actor_attribute` |
+| A list of options, and which entities carry which option (stages, polls, classifications, task columns) | `attribute_type` row of kind `choice_set` | `choice_set`, `choice`, `label` |
+| A typed value that authorization rules read | `fact_type` row per (fact, entity type) | `entity_fact` |
+| A relation between entities | `entity_reference.role` row | `entity_reference` |
+| A kind of link on an entity | `attribute_type` row of kind `link_role` | `link` |
+| An event or notification payload shape | `attribute_type` row of kind `outbox`, `notification` or `message` | `outbox`, `notification`, `message` |
+| A new post kind or template kind | `post_kind`, `template_kind` row | `post`, `template` |
+| A type-level default or limit | `entity_type_config` column or `options` key | read at startup or by SQL |
+
+`attribute_type` is the registry: one row per declared name, unique by `(namespace, name)`, with a `kind`, the
+entity types it applies to, an optional JSON Schema (`value_schema`) and options. Triggers on
+`entity_attribute` and `entity_actor_attribute` check a stored value against its declaration.
+
+### Declarations as rows, behaviour in code
+
+A value is declared in the database only when changing the row changes behaviour without a code change: a
+parameter that generic code reads, or a selector among behaviours that code implements once and several rows
+share. Behaviour itself is Go. The reason is that a row cannot create code; a value that only repeats what one
+piece of code already does would have to be kept in step with it by hand.
+
+Kind-specific behaviour lives in the package `internal/kind` and nowhere else:
+
+- `PostHandler` is the fixed lifecycle of a post kind: `Validate`, `BeforeCreate`, `SideEffects`, `Export`,
+  `Upgrade`, `Resolve`. Each handler registers itself under its kind name in an `init` function, for example
+  `RegisterPost("poll", pollHandler{})`. A kind without a registered handler gets `Default`.
+- `AttributeHandler` (`Validate`, `Derive`, `Project`) covers attribute types that need more than the generic
+  behaviour. A registry row selects one by name in `attribute_type.options.handler`.
+- The same package holds the message, notification and membership handlers.
+
+`internal/kind/registry.gen.go` lists the seeded post kinds, attribute types and entity types. It is generated
+from `db/seed` by `cmd/tools/gen-registry` (`make gen-registry`). At startup each binary loads the registry
+through `internal/adapter/postgres/registry_loader.go`, which calls `kind.Verify`; a row that names a handler
+the binary does not contain stops the process.
+
+### Adding a table
+
+A new table needs a written argument that the need is not met by one of the carriers above. `db/proofs.md`
+holds one `## <table>` section per table added beyond the baseline. Its test: a value that is sorted,
+filtered, joined or aggregated is a column or typed row; one that needs foreign-key integrity, a navigable id
+or its own authorization is a row or an entity; a state machine is a column with declared `lifecycle_state`
+and `lifecycle_transition` rows; anything else is an attribute and gets no table.
+
+`cmd/tools/check-types` (`make check-types`) enforces this. It counts the tables in `db/schema.sql` and
+`migrations/`, the GraphQL types under `internal/adapter/graphql/schema/` and the packages under
+`internal/domain/`, and compares them with the baseline `db/type-counts.json`. A table that is in neither the
+baseline nor `db/proofs.md` fails the check. Shrinking always passes. Transaction-scoped temporary tables are
+not counted.
+
+## Typed UUIDs
+
+Entity ids default to `uuidv7()`, so ids are ordered by creation time.
+
+In handwritten Go every UUID is a `uuid.UUID` from `github.com/google/uuid` (also as `*uuid.UUID`,
+`[]uuid.UUID` and map keys): struct fields, function parameters, JSON bodies and token claims. A malformed
+value is rejected where it is decoded, not deep inside the code. Identifiers that are not UUIDs by contract,
+such as OAuth client ids or external provider ids, stay strings.
+
+`cmd/tools/check-uuid-types` (`make check-uuid-types`) scans the handwritten code for id-like fields and
+parameters typed as strings. The exceptions are listed in `scripts/uuid-string-allowlist.txt`.
+
+## Timestamps
+
+All timestamps are `timestamptz`.
+
+Every entity has `entity.created_at` and `entity.updated_at`. Several specialization and detail tables carry
+their own `updated_at` as well (`space`, `post`, `document`, `template`, `profile`, `entity_attribute`).
+
+No trigger maintains `updated_at`. The query that changes a row sets it, for example `UPDATE entity SET
+updated_at = now() WHERE id IN (...)` at the end of a write statement in `internal/adapter/postgres/queries/`.
+The source check `tools/gates/check_timestamps.py` (`make check-timestamps`) reads the query files and fails
+when an `UPDATE` of a table with a retained `updated_at` does not set it.
+
+## How the schema is maintained
+
+| File | Role |
+|---|---|
+| `db/schema.sql` | The canonical schema: types, tables, indexes, functions, triggers, and a generated seed section. Edited by hand, except the seed section. |
+| `db/seed/` | Tab-separated row files for the declaration tables and the fixed root rows, plus `vocab-*.tsv` files listing the labels of each enum. |
+| `migrations/0001_initial.up.sql` | The one migration: a generated copy of `db/schema.sql`. Never edited. |
+| `db/guard-checks.sql` | Assertions run against a freshly loaded schema. |
+| `db/type-counts.json` | Baseline of tables, GraphQL types and domain packages for `check-types`. |
+| `db/proofs.md` | The written argument for each table beyond the baseline. |
+
+### Structural guards
+
+The schema enforces structure, not product behaviour. Its triggers and checks keep rows well-formed: the
+allowed hierarchy and nesting depth, handle grammar and reservations, hosting of root spaces, the pairing of
+spine and specialization rows, the shape of declarations, declared lifecycle transitions, and the validity of
+stored attribute values. Product behaviour runs in Go; read queries return rows as stored, and the server does
+the grouping, filtering, sorting and JSON assembly.
+
+### The seed section and the migration
+
+`cmd/tools/gen-migration` (`make gen-migration`) does two things:
+
+1. It renders the row files under `db/seed/` into `INSERT` statements and writes them into `db/schema.sql`
+   between the markers `-- BEGIN GENERATED SEED` and `-- END GENERATED SEED`. To change a seeded row, edit the
+   row file and rerun the generator.
+2. It writes `db/schema.sql` out as `migrations/0001_initial.up.sql`. The down file drops and recreates the
+   `public` schema.
+
+`go run ./cmd/tools/gen-migration -check` fails when either copy is stale; it is part of `make drift-checks`.
+
+The migration contains the schema and the declarations: entity types and their configuration, the hierarchy,
+the attribute registry, the authorization rule rows, the other declaration tables, and the fixed root rows
+listed above. It contains no user data.
+
+A database is initialized with `make migrate-up DATABASE_URL=... MIGRATE_TIMEOUT=30s`, which runs the embedded
+golang-migrate runner in `migrations/` (`cmd/tools/migrate`). The runner records a SHA-256 stamp of the
+applied migration bodies as the comment on the `public` schema and checks it against the embedded files.
+`migrate-down` and `migrate-create` are refused: the schema is one generated migration, and a disposable
+database is recreated rather than rolled back.
+
+Initial data beyond the declarations is created by Go code in `internal/bootstrap`, which the core binary runs
+at start (`cmd/core`).
+
+### Guard checks
+
+`make schema-check` runs `scripts/schema-check.sh`. It needs Docker (a throwaway PostgreSQL container) or a
+database given in `LEDGER_DB`. The script:
+
+1. verifies the generated migration is current;
+2. loads `db/schema.sql` in a single transaction;
+3. compares every seeded table and enum with its row file under `db/seed/`;
+4. runs `db/guard-checks.sql`, in which each named check goes through `assert_ok(name, condition)` and a false
+   or `NULL` condition aborts the run;
+5. reruns the guard file with its first assertion flipped to false and requires that run to fail, which proves
+   the runner detects a failing assertion.

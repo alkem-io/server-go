@@ -1,0 +1,29 @@
+enum CatalogueType { INNOVATION_PACK INNOVATION_HUB }
+enum HubSelectionMode { LIST VISIBILITY }
+
+input HubSelectionInput {
+  mode: HubSelectionMode!
+  statusFilter: [SpaceStatus!]
+}
+
+input CreateCatalogueInput {
+  account: UUID!
+  type: CatalogueType!
+  blueprint: JSON!
+  subdomain: String
+  selection: HubSelectionInput
+}
+
+input UpdateCatalogueInput {
+  id: UUID!
+  about: UpdateAboutInput
+  listed: Boolean
+  searchVisibility: SearchVisibility
+  statusFilter: [SpaceStatus!]
+}
+
+extend type Mutation {
+  createCatalogue(input: CreateCatalogueInput!): Node!
+  updateCatalogue(input: UpdateCatalogueInput!): Node!
+  deleteCatalogue(id: UUID!): DeleteResult!
+}

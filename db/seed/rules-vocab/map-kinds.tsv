@@ -1,0 +1,79 @@
+stamped	canonical	placement	basis
+account	account	canonical node	
+ai_persona	ai_persona	entity type ai_persona, a child of the AI server; inherits from it (inheritance 32)	
+ai_server	ai_server	umbrella node (one seeded instance under the platform, no specialization table): content-full-access CRUD and persona creation; AI personas are its children	
+calendar	space	collapsed into the space (events are post kind event)	
+callout_framing	post (callout)	collapsed into the callout post	
+classification	post (callout or response)	collapsed: the selected phase is post.stage_id, tags are labels of the post	
+communication	space	collapsed; the updates room is a room of kind updates under the space	
+community_guidelines	space (About facet core.guidelines)	read at the space's READ_META; grants 173, 174 removed	
+content_collabora	document office_text|office_sheet|office_slides|office_drawing|pdf	canonical node, one row per document kind	
+content_comments	room comments	canonical node	
+content_link	post link (response)	collapsed into the response post of kind link	
+content_media_gallery	post gallery (callout)	collapsed into the gallery callout post	
+content_memo	document richtext	canonical node	
+content_whiteboard	document excalidraw	canonical node	
+conversation	room (direct, group)	collapsed into the room: every room has its name, avatar, attachments and messages; a direct or group room also holds its participants as member credentials	
+conversation_storage	room (direct, group)	storage scope only: no rule row	
+discussion	post whose parent is a forum_category	canonical node; source edge forum	
+file_collabora	document (office kinds)	collapsed into its document	
+file_conversation	the file rule	no rule row	
+file_profile_projection	the file rule	no rule row	
+file_with_creator	the file rule	no rule row: the creator reads their file through file.created_by, never a deleted file, and may delete it; deleteFile is allowed with FILE_DELETE through the bucket's owner or as the file's creator	
+forum	forum	canonical node	
+innovation_flow	space	collapsed: the flow is the space's core.stage set (UPDATE_INNOVATION_FLOW)	
+innovation_flow_state	space	collapsed: a state is a core.stage choice	
+innovation_hub	innovation_hub	canonical node; parented on and inheriting from its hosting account	
+innovation_pack	innovation_pack	canonical node; parented on and inheriting from its hosting account	
+knowledge_base	knowledge_base	own entity type, parented on its VC; takes no inheritance	
+knowledge_base_profile	knowledge_base	collapsed: READ_META face of the knowledge base	
+library	platform	no rule row: the library listing is public at the query surface	
+license	account, space	no rule row: a space's plan assignments and current subscription are read by whoever loads the space, its entitlements under READ_LICENSE; account licences under account READ	
+license_policy	plan data	no rule row: license_plan / plan_entitlement rows	
+licensing_framework	licensing	umbrella node licensing (one seeded instance under the platform, no specialization table): the plan-management grants	
+membership_application	membership_request membership_application	canonical node, parented on its resource	
+membership_invitation	membership_request membership_invitation	canonical node, parented on its resource	
+messaging	messaging	umbrella node (one seeded instance under the platform, no specialization table): starting a conversation; direct and group rooms are its children	
+organization	organization	canonical node	
+organization_profile	organization	collapsed: READ_META face	
+organization_role_set	organization	collapsed into the organization	
+organization_verification	organization	collapsed: UPDATE -> REQUEST_ORGANIZATION_VERIFICATION, GRANT -> VERIFY_ORGANIZATION	
+participant_comments	room direct|group; room comments below a forum	every room has the same rules; a direct or group room holds its participants (no inheritance), a discussion comment room takes them from the forum	
+platform	platform	canonical node	
+platform_invitation	membership_request platform_invitation	canonical node, parented on the platform	
+platform_role_set	platform	collapsed: role-set privileges on the platform	
+platform_storage	platform	collapsed: registered FILE_UPLOAD on the platform node, non-cascading (it reaches the platform bucket only); reads follow the file rule	
+poll	post poll (callout)	collapsed into the callout post	
+profile	the owner	collapsed: owner About face READ_META; writes by the owner's intent	
+reference	the owner	collapsed: About links of the owner	
+space	space space	canonical node	
+space_about	space (template body)	collapsed into the body space	
+space_about_main	space	collapsed: About face READ_META	
+space_calendar_event	post event	canonical node	
+space_callout	post callout (parent space, knowledge base or template; callout kinds)	canonical node	
+space_callouts_set	space; knowledge_base	collapsed into the space and the knowledge base	
+space_collaboration	space; its callouts and events	collapsed: non-cascading on the space, cascading on its callouts and events	
+space_community	space; its updates room and requests	collapsed: its registered READ reaches the updates room and the space's requests	
+space_contribution	post response (parent post; kinds text|link|document)	canonical node (one with its post)	
+space_post	post response	the same node as its contribution	
+space_profile	space	collapsed: profile upload on the space	
+space_role_set	space	collapsed into the space	
+storage_aggregator	storage scope	no rule row	
+storage_bucket	the bucket owner	bucket administration implications on every bucket-owner type	
+tagset	the owner	collapsed: tags are labels of the owner	
+template	template	canonical node; inherits from its scope	
+template_collaboration	space (template body)	collapsed into the body space	
+template_content_space	space with a template ancestor	canonical node; inherits from its parent (inheritance 42)	
+template_default	the scope	collapsed	
+templates_manager	the scope	collapsed	
+templates_set	the scope	collapsed	
+timeline	space	collapsed	
+updates_room	room updates	canonical node	
+user	user	canonical node	
+user_group	removed	user groups are retired	
+user_profile	user	collapsed: READ_META face	
+user_settings	user	collapsed: settings read at READ_USER_SETTINGS	
+vc_base	knowledge_base	its grants placed on the knowledge base; grant 263 is grant 250 on the VC	
+vc_profile	virtual_contributor	collapsed: READ_META face	
+virtual_contributor	virtual_contributor vc	canonical node	
+visual	the owner	collapsed: avatar READ_META; changing an image needs UPDATE on its owner and previews are written only by the collab service, so no visual implication is seeded	

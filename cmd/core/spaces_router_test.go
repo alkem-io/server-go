@@ -1,0 +1,158 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
+	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
+	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
+	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
+	redisadapter "github.com/alkem-io/server-go/internal/adapter/redis"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/config"
+)
+
+func spacesRouterFixture(t *testing.T) routerDeps {
+	t.Helper()
+	var issuer string
+	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/openid-configuration" {
+			http.NotFound(w, r)
+			return
+		}
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]string{
+			"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token",
+			"jwks_uri": issuer + "/keys", "end_session_endpoint": issuer + "/logout", "revocation_endpoint": issuer + "/revoke",
+		}))
+	}))
+	issuer = metadata.URL
+	t.Cleanup(metadata.Close)
+	pool, err := pgxpool.New(t.Context(), "postgres://localhost/unused?connect_timeout=1")
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	client := goredis.NewClient(&goredis.Options{Addr: "localhost:1", MaxRetries: -1})
+	t.Cleanup(func() { _ = client.Close() })
+	cfg := &config.Config{}
+	cfg.Identity.Enabled, cfg.Identity.PublicBaseURL = true, "https://platform.test"
+	cfg.Identity.CORSAllowedOrigins = []string{"https://platform.test"}
+	cfg.Identity.Session.PreAuthSigningKey = strings.Repeat("ab", 32)
+	cfg.Identity.Session.AbsoluteTTLS = 3600
+	cfg.Identity.OIDC = config.OIDC{IssuerURL: issuer, ClientID: "web", RedirectURI: "https://platform.test/api/auth/oidc/callback", HTTPTimeout: time.Second}
+	return routerDeps{cfg: cfg, pool: pool, rdb: client, logger: zap.NewNop(),
+		private:    http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }),
+		identity:   &identityRuntime{provider: &app.OIDCProvider{}},
+		sessionCfg: &middleware.SessionConfig{Store: redisadapter.NewStore(client, time.Hour, time.Hour), CookieName: "session", Key: make([]byte, 32), IdleTTL: time.Hour},
+	}
+}
+
+func TestSpacesRouterRejectsExcludedEndpointsBeforeTransportOrAuthentication(t *testing.T) {
+	router, err := buildRouter(t.Context(), spacesRouterFixture(t))
+	require.NoError(t, err)
+	for _, path := range []string{"/api/public/graphql", "/api/public/oidc/hook", "/playground", "/share/token", "/rest/internal/identity/resolve",
+		"/.well-known/matrix/client", "/_matrix/client/v3/sync", "/api/matrix/_matrix/client/v3/sync", "/wopi/files/test"} {
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodOptions} {
+			t.Run(method+path, func(t *testing.T) {
+				request := httptest.NewRequest(method, path, nil)
+				request.Header.Set("Origin", "https://platform.test")
+				request.Header.Set("Access-Control-Request-Method", http.MethodGet)
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, request)
+				require.Equal(t, http.StatusNotImplemented, response.Code)
+				require.Contains(t, response.Body.String(), "unsupported_endpoint")
+				require.Empty(t, response.Header().Values("Set-Cookie"))
+			})
+		}
+	}
+	for _, path := range []string{"/internal/authz/file", gatewayAppAuth, gatewayActorAuth, gatewayGraphQL} {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequest(method, path, nil))
+			require.Equal(t, http.StatusNotFound, response.Code, "internal routes exist only on the internal listener")
+			require.Empty(t, response.Header().Values("Set-Cookie"))
+		}
+	}
+	request := httptest.NewRequest(http.MethodPost, "/graphql", nil)
+	request.Header.Set("X-Forwarded-Prefix", "/api/public")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	require.Equal(t, http.StatusNotImplemented, response.Code)
+}
+
+func TestSpacesRouterMountsBFFAndPrivateHookWithoutMatrix(t *testing.T) {
+	d := spacesRouterFixture(t)
+	router, err := buildRouter(t.Context(), d)
+	require.NoError(t, err)
+	for _, path := range []string{"/api/private/graphql", "/graphql"} {
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, nil))
+		require.Equal(t, http.StatusNoContent, response.Code)
+	}
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/auth/oidc/login?returnTo=%2Fspaces", nil))
+	require.Equal(t, http.StatusFound, response.Code)
+	redirect, err := url.Parse(response.Header().Get("Location"))
+	require.NoError(t, err)
+	require.Equal(t, "/authorize", redirect.Path)
+	require.Equal(t, "S256", redirect.Query().Get("code_challenge_method"))
+	require.NotEmpty(t, redirect.Query().Get("state"))
+	require.NotEmpty(t, redirect.Query().Get("nonce"))
+	require.NotEmpty(t, response.Result().Cookies())
+	response = httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/oidc/hook", strings.NewReader(`{`)))
+	require.Equal(t, http.StatusBadRequest, response.Code)
+	require.Contains(t, response.Body.String(), "invalid_request")
+	response = httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/auth/oidc/logout", nil))
+	require.Equal(t, http.StatusNoContent, response.Code)
+	require.NoError(t, d.rdb.Close())
+	d.pool.Close()
+	response = httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+}
+
+func TestSpacesRouterRejectsWholeGraphQLOperationBeforeResolvers(t *testing.T) {
+	d := spacesRouterFixture(t)
+	executable := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{}, Directives: resolver.Directives()})
+	d.private = middleware.RequestID(d.logger, middleware.Auth(middleware.AuthConfig{}, d.logger,
+		graphadapter.NewServer(executable, false, false)))
+	router, err := buildRouter(t.Context(), d)
+	require.NoError(t, err)
+	for _, path := range []string{"/api/private/graphql", "/graphql"} {
+		for _, test := range []struct{ query, code string }{
+			{`{spaces(filter:{kind:SPACE,depths:[1],status:[ACTIVE]}){edges{node{id}}}}`, "UNAVAILABLE"}, // an unserved filter shape
+			{`mutation{first:ops(command:"prune-notifications"){ok} invalid:ops(command:1){ok}}`, "VALIDATION"},
+			{`mutation{ops(command:"outbox-replay",args:{ids:["1"],capability:"test"},unexpected:true){ok}}`, "VALIDATION"},
+			{`{spaces(filter:{kind:SPACE,depths:[0],status:[ACTIVE]}){edges{node{id}}} later:spaces(filter:{kind:SPACE,depths:[0],status:[ACTIVE]},after:"invalid"){edges{node{id}}}}`, "VALIDATION"},
+		} {
+			body, err := json.Marshal(map[string]string{"query": test.query})
+			require.NoError(t, err)
+			request := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			var result struct {
+				Data   any `json:"data"`
+				Errors []struct {
+					Extensions map[string]string `json:"extensions"`
+				} `json:"errors"`
+			}
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+			require.Len(t, result.Errors, 1, response.Body.String())
+			require.Equal(t, test.code, result.Errors[0].Extensions["code"], response.Body.String())
+			require.Nil(t, result.Data)
+		}
+	}
+}

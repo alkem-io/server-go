@@ -1,0 +1,21 @@
+value	value_kind	carried_by	basis
+visibility	string	space (top-level)	
+parent_rights_policy	string	space	
+discussion_privacy	string	post (discussion)	
+allow_subspaces	boolean	space	
+allow_callouts	boolean	space; knowledge_base	
+inherit_membership	boolean	space	
+allow_platform_support_as_admin	boolean	space	
+membership_policy	string	space	
+subspace_invites	boolean	space	
+allow_guests	boolean	space	
+who_may_read	string	virtual_contributor	
+contents_visible	boolean	knowledge_base	
+draft_filter	string	post	
+content_update	string	document	
+comments_enabled	boolean	post	
+lifecycle_state	string	membership_request	
+response_readers	string	post (form)	
+promote	boolean	space; innovation_pack; virtual_contributor	
+contact	string	user; organization; virtual_contributor	
+email_contact	boolean	user	

@@ -1,0 +1,13 @@
+{
+  "id": "microsoft",
+  "provider": "microsoft",
+  "client_id": "1045418f-c674-44d5-808c-060922be5a4a",
+  "client_secret": "REPLACE_WITH_YOUR_CLIENT_SECRET",
+  "microsoft_tenant": "d7cd650f-6063-4276-8982-07e68da3c582",
+  "subject_source": "userinfo",
+  "mapper_url": "file:///etc/config/kratos/oidc/oidc.microsoft.jsonnet",
+  "scope": [
+    "profile",
+    "email"
+  ]
+}

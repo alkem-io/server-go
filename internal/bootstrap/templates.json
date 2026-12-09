@@ -1,0 +1,632 @@
+[
+  {
+    "Profile": {
+      "Name": "space-Template"
+    },
+    "Kind": "space",
+    "Slot": "space_l0",
+    "Level": 0,
+    "Body": {
+      "Profile": {
+        "Name": "Home Space",
+        "Tagline": "A home to go from here to there, together!"
+      },
+      "Settings": {
+        "events_from_subspaces": true,
+        "permissions": {
+          "members_video_call": false
+        }
+      },
+      "Facts": {
+        "parent_rights_policy": "closed",
+        "allow_platform_support_as_admin": false,
+        "membership_policy": "applications",
+        "subspace_invites": true,
+        "inherit_membership": false,
+        "allow_subspaces": false,
+        "allow_callouts": false,
+        "allow_guests": false
+      },
+      "Flow": {
+        "min": 1,
+        "max": 8,
+        "display_name": "Space Innovation Flow"
+      },
+      "Stages": [
+        {
+          "value": "Home",
+          "description": "🔍 A journey of discovery! Gather insights through research and observation.",
+          "sort_order": 0,
+          "settings": {
+            "allow_new_posts": true,
+            "sidebar": [
+              "intent",
+              "about",
+              "createPost",
+              "search",
+              "applicationButton",
+              "subspaceLinks",
+              "events",
+              "updates"
+            ]
+          }
+        },
+        {
+          "value": "Community",
+          "description": "🔍 The contributors to this Space!",
+          "sort_order": 1,
+          "settings": {
+            "allow_new_posts": true,
+            "sidebar": [
+              "intent",
+              "createPost",
+              "search",
+              "applicationButton",
+              "contactLeads",
+              "addUser",
+              "virtualContributors",
+              "guidelines"
+            ]
+          }
+        },
+        {
+          "value": "Subspaces",
+          "description": "🔍 Here you can explore the hosted Subspaces. Filter by key words to show just the topics you care about.",
+          "sort_order": 2,
+          "settings": {
+            "allow_new_posts": true,
+            "sidebar": [
+              "intent",
+              "createSubspace",
+              "createPost",
+              "search",
+              "applicationButton"
+            ]
+          }
+        },
+        {
+          "value": "Knowledge",
+          "description": "🔍 In the Knowledge Base you will find relevant documents, insights and other materials about the topic. The leads of the Space can provide the content, but also community members can contribute.",
+          "sort_order": 3,
+          "settings": {
+            "allow_new_posts": true,
+            "sidebar": [
+              "intent",
+              "createPost",
+              "applicationButton",
+              "search",
+              "index"
+            ]
+          }
+        }
+      ],
+      "Posts": [
+        {
+          "Handle": "welcome",
+          "Kind": "text",
+          "Stage": "Home",
+          "Profile": {
+            "Name": "👋 Welcome to your space!",
+            "Description": "An empty space for you to configure!."
+          },
+          "SortOrder": 1,
+          "Settings": {},
+          "ResponsePolicy": {}
+        },
+        {
+          "Handle": "contributors",
+          "Kind": "contributors",
+          "Stage": "Community",
+          "Profile": {
+            "Name": "Contributors"
+          },
+          "SortOrder": 1,
+          "Settings": {
+            "types": [
+              "user",
+              "organization",
+              "virtual_contributor"
+            ],
+            "default_type": "user",
+            "view": "list"
+          },
+          "ResponsePolicy": {}
+        },
+        {
+          "Handle": "subspaces",
+          "Kind": "spaces",
+          "Stage": "Subspaces",
+          "Profile": {
+            "Name": "Subspaces"
+          },
+          "SortOrder": 1,
+          "Settings": {},
+          "ResponsePolicy": {}
+        }
+      ],
+      "CurrentStage": "Home"
+    }
+  },
+  {
+    "Profile": {
+      "Name": "subspace-Template"
+    },
+    "Kind": "space",
+    "Slot": "subspace",
+    "Level": 1,
+    "Body": {
+      "Profile": {
+        "Name": "A working subspace",
+        "Tagline": "Work together in this subspace!"
+      },
+      "Settings": {
+        "events_from_subspaces": true,
+        "permissions": {
+          "members_video_call": false
+        }
+      },
+      "Facts": {
+        "parent_rights_policy": "inherit",
+        "allow_platform_support_as_admin": false,
+        "membership_policy": "open",
+        "subspace_invites": false,
+        "inherit_membership": true,
+        "allow_subspaces": true,
+        "allow_callouts": true,
+        "allow_guests": false
+      },
+      "Flow": {
+        "min": 1,
+        "max": 8,
+        "display_name": "Subspace Innovation Flow"
+      },
+      "Stages": [
+        {
+          "value": "Explore",
+          "description": "🔍 A journey of discovery! Gather insights through research and observation.",
+          "sort_order": 0,
+          "settings": {
+            "allow_new_posts": true,
+            "sidebar": [
+              "intent",
+              "about",
+              "createPost",
+              "community",
+              "events",
+              "activity",
+              "index",
+              "subspaceLinks",
+              "virtualContributors",
+              "updates"
+            ]
+          }
+        },
+        {
+          "value": "Define",
+          "description": "🎯 Sharpen your focus. Define the challenge with precision and set a clear direction.",
+          "sort_order": 1,
+          "settings": {
+            "allow_new_posts": true,
+            "sidebar": [
+              "intent",
+              "createPost",
+              "search",
+              "applicationButton",
+              "contactLeads",
+              "addUser",
+              "virtualContributors",
+              "guidelines"
+            ]
+          }
+        },
+        {
+          "value": "Brainstorm",
+          "description": "🎨 Ignite creativity. Generate a constellation of ideas, using concepts from diverse perspectives to get inspired.",
+          "sort_order": 2,
+          "settings": {
+            "allow_new_posts": true,
+            "sidebar": [
+              "intent",
+              "createSubspace",
+              "createPost",
+              "search",
+              "applicationButton"
+            ]
+          }
+        },
+        {
+          "value": "Validate",
+          "description": "🛠️ Test assumptions. Build prototypes, seek feedback, and validate your concepts. Adapt based on real-world insights.",
+          "sort_order": 3,
+          "settings": {
+            "allow_new_posts": true,
+            "sidebar": [
+              "intent",
+              "createPost",
+              "applicationButton",
+              "search",
+              "index"
+            ]
+          }
+        },
+        {
+          "value": "Evaluate",
+          "description": "✅ Assess impact, feasibility, and alignment to make informed choices.",
+          "sort_order": 4,
+          "settings": {
+            "allow_new_posts": true,
+            "sidebar": [
+              "intent",
+              "createPost",
+              "applicationButton",
+              "search",
+              "index"
+            ]
+          }
+        }
+      ],
+      "Posts": [
+        {
+          "Handle": "welcome",
+          "Kind": "text",
+          "Stage": "Explore",
+          "Profile": {
+            "Name": "👋 Welcome to your subspace!",
+            "Description": "Take an interactive tour below to discover how our subspaces are designed. We're excited to have you here! \n<div style='position: relative; padding-bottom: calc(40% + 41px); height: 0; width: 100%;'><iframe src='https://demo.arcade.software/X6hQiRnkEmUSoOgRupvA?embed&show_copy_link=true'title='Welcome to your Subspace ' frameborder='0' loading='lazy' webkitallowfullscreen mozallowfullscreen allowfullscreen allow='clipboard-write' style='position: absolute; top: 0; left: 0; width: 100%; height: 100%;color-scheme: light;'></iframe></div>\n"
+          },
+          "SortOrder": 1,
+          "Settings": {},
+          "ResponsePolicy": {}
+        },
+        {
+          "Handle": "collaboration-tools",
+          "Kind": "text",
+          "Stage": "Explore",
+          "Profile": {
+            "Name": "🪇 Write, draw, or link anything with the Collaboration Tools",
+            "Description": "Collaboration tools allow you to gather existing knowledge from your community and (co-)create new insights through text and visuals. In the tour below you will learn all about the different tools and how to use them. Enjoy! \n<div style='position: relative; padding-bottom: calc(40% + 41px); height: 0; width: 100%;'><iframe src='https://demo.arcade.software/5fvizP4ekEOya5CGHIwa?embed&show_copy_link=true'title='Subpace Collaboration Tools' frameborder='0' loading='lazy' webkitallowfullscreen mozallowfullscreen allowfullscreen allow='clipboard-write' style='position: absolute; top: 0; left: 0; width: 100%; height: 100%;color-scheme: light;'></iframe></div>\n"
+          },
+          "SortOrder": 2,
+          "Settings": {},
+          "ResponsePolicy": {}
+        }
+      ],
+      "CurrentStage": "Explore"
+    }
+  },
+  {
+    "Profile": {
+      "Name": "space-tutorials-Template"
+    },
+    "Kind": "space",
+    "Slot": "tutorials",
+    "Level": 0,
+    "Body": {
+      "Profile": {
+        "Name": "Space Template to provide tutorials",
+        "Tagline": "Getting started tutorials!"
+      },
+      "Settings": {
+        "events_from_subspaces": true,
+        "permissions": {
+          "members_video_call": false
+        }
+      },
+      "Facts": {
+        "parent_rights_policy": "closed",
+        "allow_platform_support_as_admin": false,
+        "membership_policy": "applications",
+        "subspace_invites": true,
+        "inherit_membership": false,
+        "allow_subspaces": false,
+        "allow_callouts": false,
+        "allow_guests": false
+      },
+      "Flow": {
+        "min": 1,
+        "max": 8,
+        "display_name": "Space Tutorials Innovation Flow"
+      },
+      "Stages": [
+        {
+          "value": "Home",
+          "description": "🔍 A journey of discovery! Gather insights through research and observation.",
+          "sort_order": 0,
+          "settings": {}
+        }
+      ],
+      "Posts": [
+        {
+          "Handle": "welcome",
+          "Kind": "text",
+          "Stage": "Home",
+          "Profile": {
+            "Name": "👋 Welcome to your space!",
+            "Description": "Take an interactive tour below to discover how our spaces are designed. We also invite you to explore the other tutorials available on this page and beyond. We're excited to have you here! \n<div style='position: relative; padding-bottom: calc(40% + 41px); height: 0; width: 100%;'><iframe src='https://demo.arcade.software/zVYe3x4PkZjUkMEMP9Kg?embed&show_copy_link=true' title='👋 Welcome to your space' frameborder='0' loading='lazy' webkitallowfullscreen mozallowfullscreen allowfullscreen allow='clipboard-write' style='position: absolute; top: 0; left: 0; width: 100%; height: 100%;color-scheme: light;'></iframe></div>\n"
+          },
+          "SortOrder": 1,
+          "Settings": {},
+          "ResponsePolicy": {}
+        },
+        {
+          "Handle": "space-setup",
+          "Kind": "text",
+          "Stage": "Home",
+          "Profile": {
+            "Name": "⚙️ Set it up your way!",
+            "Description": "In this concise guide, you'll discover how to customize your Space to suit your needs. Learn more about how to set the visibility of the Space, how people can join, and what essential information to include on the about page. Let's get started! \n<div style='position: relative; padding-bottom: calc(40% + 41px); height: 0; width: 100%;'><iframe src='https://demo.arcade.software/Rbwhpk4zro3Uer61iQKL?embed&show_copy_link=true' title='⚙️ Set it up your way!' frameborder='0' loading='lazy' webkitallowfullscreen mozallowfullscreen allowfullscreen allow='clipboard-write' style='position: absolute; top: 0; left: 0; width: 100%; height: 100%;color-scheme: light;'></iframe></div>\n"
+          },
+          "SortOrder": 2,
+          "Settings": {},
+          "ResponsePolicy": {}
+        },
+        {
+          "Handle": "collaboration-tools",
+          "Kind": "text",
+          "Stage": "Home",
+          "Profile": {
+            "Name": "🧩 Collaboration tools",
+            "Description": "Collaboration tools allow you to gather existing knowledge from your community and (co-)create new insights through text and visuals. In the tour below you will learn all about the different tools and how to use them. Enjoy! \n<div style='position: relative; padding-bottom: calc(40% + 41px); height: 0; width: 100%;'><iframe src='https://demo.arcade.software/ItWjHrsXuFfVr0E7Epbo?embed&show_copy_link=true' title='Collaboration Tools' frameborder='0' loading='lazy' webkitallowfullscreen mozallowfullscreen allowfullscreen allow='clipboard-write' style='position: absolute; top: 0; left: 0; width: 100%; height: 100%;color-scheme: light;'></iframe></div>\n"
+          },
+          "SortOrder": 3,
+          "Settings": {},
+          "ResponsePolicy": {}
+        },
+        {
+          "Handle": "cleaning-up",
+          "Kind": "text",
+          "Stage": "Home",
+          "Profile": {
+            "Name": "🧹 Cleaning up",
+            "Description": "Done with the tutorials and ready to build up this Space/Subspace your way? You can move the tutorials or delete them completely. \n\n*   To move in a Space:\n\n    *   Go to the settings using the ⚙️ icon on the top right of the space \n    *   Go to the LAYOUT tab \n    *   Drag the tool to the page you want\n\n* To move in a Subspace:\n\n    *   Go to the innovation flow and click on the icon to manage the flow \n    *   Drag the tool to the phase you want\n\n*   To remove:\n\n    *   Click on the ⚙️ icon on the block with the tutorial > Delete\n    *   Confirm \n\n You can always find the tutorials in the [tutorials template pack](https://alkem.io/innovation-packs/newspace) and in the [documentation](https://alkem.io/docs/how-to/tutorials.en-US)."
+          },
+          "SortOrder": 4,
+          "Settings": {},
+          "ResponsePolicy": {}
+        },
+        {
+          "Handle": "community-setup",
+          "Kind": "text",
+          "Stage": "Home",
+          "Profile": {
+            "Name": "🤝 Set up your Community",
+            "Description": "In this tour, you'll discover how to define permissions, create guidelines, set up an application process, and send out invitations. Let's get started! \n<div style='position: relative; padding-bottom: calc(40% + 41px); height: 0; width: 100%;'><iframe src='https://demo.arcade.software/guBQToL8DWsnjCE7GLve?embed&show_copy_link=true'title='🏘️ Set up your Community' frameborder='0' loading='lazy' webkitallowfullscreen mozallowfullscreen allowfullscreen allow='clipboard-write' style='position: absolute; top: 0; left: 0; width: 100%; height: 100%;color-scheme: light;'></iframe></div>"
+          },
+          "SortOrder": 1,
+          "Settings": {},
+          "ResponsePolicy": {}
+        },
+        {
+          "Handle": "about-subspaces",
+          "Kind": "text",
+          "Stage": "Home",
+          "Profile": {
+            "Name": "↪️ Subspaces",
+            "Description": "Below, we'll explore the concept of Subspaces. You will learn more about what to use these Subspaces for, what functionality is available, and how you can guide the process using an Innovation Flow. \n<div style='position: relative; padding-bottom: calc(40% + 41px); height: 0; width: 100%;'><iframe src='https://demo.arcade.software/gekGPsfEADYWHGaB0QKW?embed&show_copy_link=true' title='Subspaces' frameborder='0' loading='lazy' webkitallowfullscreen mozallowfullscreen allowfullscreen allow='clipboard-write' style='position: absolute; top: 0; left: 0; width: 100%; height: 100%;color-scheme: light;'></iframe></div>\n"
+          },
+          "SortOrder": 1,
+          "Settings": {},
+          "ResponsePolicy": {}
+        },
+        {
+          "Handle": "about-knowledge-base",
+          "Kind": "text",
+          "Stage": "Home",
+          "Profile": {
+            "Name": "📚 The Knowledge Base",
+            "Description": "Welcome to your knowledge base! This page serves as a central repository for valuable information and references that are relevant for the entire community.\n<div style='position: relative; padding-bottom: calc(40% + 41px); height: 0; width: 100%;'><iframe src='https://demo.arcade.software/pSXpCpds3Mcdibk8LhBE?embed&show_copy_link=true' title='Knowledge Base' frameborder='0' loading='lazy' webkitallowfullscreen mozallowfullscreen allowfullscreen allow='clipboard-write' style='position: absolute; top: 0; left: 0; width: 100%; height: 100%;color-scheme: light;'></iframe></div>\n"
+          },
+          "SortOrder": 1,
+          "Settings": {},
+          "ResponsePolicy": {}
+        }
+      ],
+      "CurrentStage": "Home"
+    }
+  },
+  {
+    "Profile": {
+      "Name": "knowledge-Template"
+    },
+    "Kind": "space",
+    "Slot": "vc_knowledge",
+    "Level": 0,
+    "Body": {
+      "Profile": {
+        "Name": "Home Space",
+        "Tagline": "A home to go from here to there, together!"
+      },
+      "Settings": {
+        "events_from_subspaces": true,
+        "permissions": {
+          "members_video_call": false
+        }
+      },
+      "Facts": {
+        "parent_rights_policy": "closed",
+        "allow_platform_support_as_admin": false,
+        "membership_policy": "applications",
+        "subspace_invites": true,
+        "inherit_membership": false,
+        "allow_subspaces": false,
+        "allow_callouts": false,
+        "allow_guests": false
+      },
+      "Flow": {
+        "min": 1,
+        "max": 8,
+        "display_name": "Subspace knowledge Innovation Flow"
+      },
+      "Stages": [
+        {
+          "value": "Introduction",
+          "description": "Scroll down to read more about how to get started. Ready to add some knowledge to your Virtual Contributor? Click on Body of Knowledge ⬆️",
+          "sort_order": 0,
+          "settings": {}
+        },
+        {
+          "value": "Body of Knowledge",
+          "description": "Here you can share all relevant information for the Virtual Contributor to know about. To get started, three posts have already been added. Click on the ➕ Collaboration Tool to add more.",
+          "sort_order": 1,
+          "settings": {}
+        },
+        {
+          "value": "Knowledge Updates",
+          "description": "",
+          "sort_order": 2,
+          "settings": {}
+        }
+      ],
+      "Posts": [
+        {
+          "Handle": "summary",
+          "Kind": "text",
+          "Stage": "Introduction",
+          "Profile": {
+            "Name": "No Time? A quick summary ⬇️",
+            "Description": "*   <strong>Virtual Contributors</strong> are dynamic entities that engage with you based on a curated body of knowledge.\n*   This knowledge repository consists of texts and documents that you collect within a designated <strong>Subspace</strong> of your Space.\n*   To update the Virtual Contributor with newly added knowledge, Go to the profile of your Virtual Contributor.\n2. Go to the settings and click on the settings tab.\n3. Click on the button UPDATE KNOWLEDGE.\n*   Anyone in your Space can interact with the Virtual Contributor by mentioning it in a comment to a post using the format <strong>@name-of-virtual-contributor</strong>.\n"
+          },
+          "SortOrder": 1,
+          "Settings": {},
+          "ResponsePolicy": {},
+          "CommentsEnabled": false
+        },
+        {
+          "Handle": "introduction",
+          "Kind": "text",
+          "Stage": "Introduction",
+          "Profile": {
+            "Name": "The Virtual Contributor",
+            "Description": "# 🤖 What is a Virtual Contributor?\n\nThink of it as a dynamic repository of knowledge with which you can interact. Powered by generative AI, these bots provide answers based on the documents and texts they were trained on. Unlike generic chatbots, the Virtual Contributor responds only to questions it can confidently answer.\n\n# 🛠️ How to make your own:\n\n1.  Learn More in this <strong>Introduction</strong>: Discover additional details about the Virtual Contributor and how you can interact with it.\n2.  Build Your <strong>Knowledge Base</strong>: Click the next step in the flow to create the body of knowledge you want to train your Virtual Contributor on.\n3.  Read how to Publish Your VC in <strong>Going Live</strong>: Once you’ve crafted your Virtual Contributor, publish it so anyone in your Space can interact with it!\n\n# ❗Keep in mind:\n\nAlkemio is currently in Public Preview. We invite you to join us in shaping a better future with safe technology and responsible AI usage. The Virtual Contributor is available to Spaces with a Plus subscription. Even if your subscription (or the free trial) ends, your Virtual Contributor will remain accessible, although it won’t answer new questions.\n"
+          },
+          "SortOrder": 2,
+          "Settings": {},
+          "ResponsePolicy": {},
+          "CommentsEnabled": false
+        },
+        {
+          "Handle": "interacting-with-vc",
+          "Kind": "text",
+          "Stage": "Introduction",
+          "Profile": {
+            "Name": "Interacting with a Virtual Contributor",
+            "Description": "Once you’ve published your <strong>Virtual Contributor (VC)</strong>, everyone in your Space can engage with it. The process is straightforward: simply mention or tag the VC in a comment (@name-of-your-vc), just as you would with any other contributor. The VC will then respond in a comment below. Be patient—it might take a few seconds; after all, even our VC needs a moment to think! 😉\n\nIf you’d like your VC to interact in a different Space, feel free to [contact our support team here](https://welcome.alkem.io/contact/)—they’ll be happy to assist you.\n\nRemember that you can ask your VC questions anywhere within your Space. Admins of Subspaces in your Space can also add them there (Subspace Settings > Community). However, please keep the posts in this Subspace (Virtual Contributor)<span> </span><strong>closed for interaction with the VC</strong> since it could clutter your knowledge base.\n"
+          },
+          "SortOrder": 3,
+          "Settings": {},
+          "ResponsePolicy": {},
+          "CommentsEnabled": false
+        },
+        {
+          "Handle": "vc-profile",
+          "Kind": "text",
+          "Stage": "Introduction",
+          "Profile": {
+            "Name": "The Profile of your Virtual Contributor",
+            "Description": "Similar to users and organizations, your Virtual Contributor (VC) will have a <strong>profile</strong> that others can view by clicking on its name or avatar. When the VC is linked to your account, you will also notice a ⚙️ icon on the profile page next to the VC’s name. Click there to edit the profile and enhance it with a nice description, perhaps including instructions for people on what questions to ask.\n"
+          },
+          "SortOrder": 4,
+          "Settings": {},
+          "ResponsePolicy": {},
+          "CommentsEnabled": false
+        },
+        {
+          "Handle": "content-types",
+          "Kind": "text",
+          "Stage": "Introduction",
+          "Profile": {
+            "Name": "Types of Content",
+            "Description": "Currently, the Virtual Contributor can read:\n\n*   Text written anywhere in this Subspace\n*   PDF files uploaded in Collections of Links and Documents\n*   PDF files added as a reference to a post or other collaboration tool\n*   Website texts pointed to through a link in a post or other collaboration tool\n"
+          },
+          "SortOrder": 5,
+          "Settings": {},
+          "ResponsePolicy": {},
+          "CommentsEnabled": false
+        },
+        {
+          "Handle": "terms-conditions",
+          "Kind": "text",
+          "Stage": "Introduction",
+          "Profile": {
+            "Name": "Terms & Conditions",
+            "Description": "As a host of a Space, and thus of the Body of Knowledge this Virtual Contributor is based upon, you are responsible for the content in there. To read all Terms and Conditions, [click here](https://welcome.alkem.io/legal).\n"
+          },
+          "SortOrder": 6,
+          "Settings": {},
+          "ResponsePolicy": {},
+          "CommentsEnabled": false
+        },
+        {
+          "Handle": "body-of-knowledge-ex1",
+          "Kind": "text",
+          "Stage": "Body of Knowledge",
+          "Profile": {
+            "Name": "Example 1: Background information",
+            "Description": "Click on the ⚙️ at the top right of this post, click EDIT and then update this text with the background information or something else you want your Virtual Contributor to know about.\n"
+          },
+          "SortOrder": 7,
+          "Settings": {},
+          "ResponsePolicy": {},
+          "CommentsEnabled": false
+        },
+        {
+          "Handle": "body-of-knowledge-ex2",
+          "Kind": "text",
+          "Stage": "Body of Knowledge",
+          "Profile": {
+            "Name": "Example 2: Random facts and figures",
+            "Description": "Use this post to add facts, figures, insights, etc, that you cannot group in a more structure place, like for instance:\n\n*   Alkemio was launched in 2021\n*   <strong>New Zealand Features the World’s Longest Mountain Name.</strong> The name holds the Guinness World Record and consists of 85 characters. The name of this mountain is Taumatawhakatangihangakoauauotamateapokaiwhenuakitanatahu. When translated into English, the word means “the place where Tmatea, the man with the big knees, who slid, climbed, and swallowed mountains, known as – landeater – played his nose flute to his loved one”. Source: <https://mystart.com/blog/8-amazing-facts-about-mountains/>\n*   Etc.\n\nClick on the ⚙️ at the top right of this post, click EDIT and then update this text with the facts and figures you want your Virtual Contributor to know about.\n"
+          },
+          "SortOrder": 8,
+          "Settings": {},
+          "ResponsePolicy": {},
+          "CommentsEnabled": false
+        },
+        {
+          "Handle": "body-of-knowledge-ex3",
+          "Kind": "text",
+          "Stage": "Body of Knowledge",
+          "Profile": {
+            "Name": "Example 3: Links and Documents",
+            "Description": "Aside from inserting text, you can also upload documents and add links to expand the Body of Knowledge. Click on the plus below to add a link or (PDF) document and click on the ⚙️ at the top right of this post, and click EDIT to update this text.\n"
+          },
+          "SortOrder": 9,
+          "Settings": {},
+          "ResponsePolicy": {
+            "accept_new": false,
+            "comments_on_responses": false
+          },
+          "ResponseKind": "link",
+          "CommentsEnabled": false
+        },
+        {
+          "Handle": "where-to-find-vc-profile",
+          "Kind": "text",
+          "Stage": "Knowledge Updates",
+          "Profile": {
+            "Name": "Where to find the Virtual Contributor Profile",
+            "Description": "You can find the profile of your VC in your account page. \n\n1. Go to your profile (by clicking on your profile picture in the top right of your screen and selecting MY PROFILE in the dropdown menu).\n2. Go to the settings by clicking on the gear icon right of your name.\n3. Go to the ACCOUNT tab.\n Here you can see a list of all your VCs and go to their profile by clicking on their name."
+          },
+          "SortOrder": 10,
+          "Settings": {},
+          "ResponsePolicy": {},
+          "CommentsEnabled": false
+        },
+        {
+          "Handle": "activate",
+          "Kind": "text",
+          "Stage": "Knowledge Updates",
+          "Profile": {
+            "Name": "Updating my Body of Knowledge",
+            "Description": "You can add additional information to the Body of Knowledge at any time. However, you need to update your Virtual Contributor to pick up the latest information. How? \n\n1. Go to the profile of your Virtual Contributor.\n2. Go to the settings and click on the settings tab.\n3. Click on the button UPDATE KNOWLEDGE.\n"
+          },
+          "SortOrder": 11,
+          "Settings": {},
+          "ResponsePolicy": {},
+          "CommentsEnabled": false
+        }
+      ],
+      "CurrentStage": "Introduction"
+    }
+  }
+]

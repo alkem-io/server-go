@@ -1,0 +1,338 @@
+{
+  "account": {
+    "class": "transform",
+    "reason": "owner/subscription anchor, permanent owner and zero baseline floor mapped; legacy subscription entitlement mapping unresolved"
+  },
+  "activity": {
+    "class": "unmappable",
+    "reason": "migration identity/frozen-fact/read-mark policy unresolved; retain source archive, no replay"
+  },
+  "actor": {
+    "class": "transform",
+    "reason": "actor spine partially mapped; agent and structural profile ownership require follow-up"
+  },
+  "ai_persona": {
+    "class": "merge:agent",
+    "reason": "persona/VC config, secret and lifecycle translations not yet approved"
+  },
+  "ai_server": {
+    "class": "merge:agent",
+    "reason": "persona/VC config, secret and lifecycle translations not yet approved"
+  },
+  "application": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "application_questions": {
+    "class": "merge:entity_attribute",
+    "reason": "settings/sections require typed contract and owner crosswalk; not yet executed"
+  },
+  "authorization_policy": {
+    "class": "dropped",
+    "reason": "obsolete policy evaluator state; target verdict derives from credentials"
+  },
+  "calendar": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "calendar_event": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "callout": {
+    "class": "merge:post",
+    "reason": "space-owned text callouts mapped; templates, dates and policy fields remain partial"
+  },
+  "callout_contribution": {
+    "class": "merge:post",
+    "reason": "post response UUID preserved; contribution wrapper becomes crosswalk"
+  },
+  "callout_contribution_defaults": {
+    "class": "merge:post",
+    "reason": "space-owned text callouts mapped; templates, dates and policy fields remain partial"
+  },
+  "callout_framing": {
+    "class": "merge:post",
+    "reason": "space-owned text callouts mapped; templates, dates and policy fields remain partial"
+  },
+  "callouts_set": {
+    "class": "merge:post",
+    "reason": "space-owned text callouts mapped; templates, dates and policy fields remain partial"
+  },
+  "classification": {
+    "class": "merge:choice_set/label",
+    "reason": "empty tag sets have no values; flow-state selections map to post.stage_id"
+  },
+  "collabora_document": {
+    "class": "merge:document",
+    "reason": "no source rows; conversion/asset seed protocol unverified"
+  },
+  "collaboration": {
+    "class": "merge:post",
+    "reason": "space-owned text callouts mapped; templates, dates and policy fields remain partial"
+  },
+  "communication": {
+    "class": "transform",
+    "reason": "partial metadata anchors only; Matrix binding/history export absent; never provision replacement"
+  },
+  "community": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "community_guidelines": {
+    "class": "merge:entity_attribute",
+    "reason": "settings/sections require typed contract and owner crosswalk; not yet executed"
+  },
+  "conversation": {
+    "class": "transform",
+    "reason": "partial metadata anchors only; Matrix binding/history export absent; never provision replacement"
+  },
+  "conversation_membership": {
+    "class": "transform",
+    "reason": "partial metadata anchors only; Matrix binding/history export absent; never provision replacement"
+  },
+  "credential": {
+    "class": "merge:credential",
+    "reason": "structural grants and explicit user-self owner grants mapped; 027 platform remaps unapproved"
+  },
+  "discussion": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "file": {
+    "class": "transform",
+    "reason": "requires source bytes and SHA3-256 over processed bytes; metadata alone rejected"
+  },
+  "form": {
+    "class": "merge:entity_attribute",
+    "reason": "settings/sections require typed contract and owner crosswalk; not yet executed"
+  },
+  "forum": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "in_app_notification": {
+    "class": "unmappable",
+    "reason": "migration identity/frozen-fact/read-mark policy unresolved; retain source archive, no replay"
+  },
+  "innovation_flow": {
+    "class": "merge:choice_set/label",
+    "reason": "empty tag sets have no values; flow-state selections map to post.stage_id"
+  },
+  "innovation_flow_state": {
+    "class": "merge:choice_set/label",
+    "reason": "empty tag sets have no values; flow-state selections map to post.stage_id"
+  },
+  "innovation_hub": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "innovation_pack": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "invitation": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "knowledge_base": {
+    "class": "merge:agent",
+    "reason": "persona/VC config, secret and lifecycle translations not yet approved"
+  },
+  "library": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "license": {
+    "class": "unmappable",
+    "reason": "authoritative subscription and instance-entitlement-to-plan mapping absent"
+  },
+  "license_entitlement": {
+    "class": "unmappable",
+    "reason": "authoritative subscription and instance-entitlement-to-plan mapping absent"
+  },
+  "license_plan": {
+    "class": "unmappable",
+    "reason": "authoritative subscription and instance-entitlement-to-plan mapping absent"
+  },
+  "license_policy": {
+    "class": "unmappable",
+    "reason": "authoritative subscription and instance-entitlement-to-plan mapping absent"
+  },
+  "licensing_framework": {
+    "class": "unmappable",
+    "reason": "authoritative subscription and instance-entitlement-to-plan mapping absent"
+  },
+  "lifecycle": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "link": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "location": {
+    "class": "merge:profile.location",
+    "reason": "location folded into mapped owner profile; remaining owners unresolved"
+  },
+  "media_gallery": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "memo": {
+    "class": "merge:document",
+    "reason": "no source rows; conversion/asset seed protocol unverified"
+  },
+  "messaging": {
+    "class": "transform",
+    "reason": "partial metadata anchors only; Matrix binding/history export absent; never provision replacement"
+  },
+  "migrations_typeorm": {
+    "class": "dropped",
+    "reason": "ORM/cache/migration bookkeeping, not user data"
+  },
+  "nvp": {
+    "class": "merge:entity_attribute",
+    "reason": "settings/sections require typed contract and owner crosswalk; not yet executed"
+  },
+  "organization": {
+    "class": "transform",
+    "reason": "identity/profile anchor imported; organization settings and verification mapping unresolved"
+  },
+  "organization_verification": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "platform": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "platform_audit_entry": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "platform_invitation": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "poll": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "poll_option": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "poll_vote": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "post": {
+    "class": "merge:post",
+    "reason": "post response UUID preserved; contribution wrapper becomes crosswalk"
+  },
+  "profile": {
+    "class": "merge:profile",
+    "reason": "owner crosswalk preserves profile data; visual/blob dependencies unresolved"
+  },
+  "push_subscription": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "query-result-cache": {
+    "class": "dropped",
+    "reason": "ORM/cache/migration bookkeeping, not user data"
+  },
+  "reference": {
+    "class": "merge:entity_reference",
+    "reason": "reference roles and owning entity crosswalk unresolved"
+  },
+  "role": {
+    "class": "merge:credential",
+    "reason": "only explicit structural role translations attempted; 027 platform remaps unapproved"
+  },
+  "role_set": {
+    "class": "merge:credential",
+    "reason": "only explicit structural role translations attempted; 027 platform remaps unapproved"
+  },
+  "room": {
+    "class": "transform",
+    "reason": "partial metadata anchors only; Matrix binding/history export absent; never provision replacement"
+  },
+  "space": {
+    "class": "transform",
+    "reason": "spine/status, declared settings and approved audience grants mapped; pending subspace-admin inviter materializer remains residual"
+  },
+  "space_about": {
+    "class": "merge:entity_attribute",
+    "reason": "settings/sections require typed contract and owner crosswalk; not yet executed"
+  },
+  "storage_aggregator": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "storage_bucket": {
+    "class": "merge:storage_bucket",
+    "reason": "profile bucket becomes owner bucket; aggregator/account buckets unresolved"
+  },
+  "tagset": {
+    "class": "merge:choice_set/label",
+    "reason": "empty tag sets have no values; flow-state selections map to post.stage_id"
+  },
+  "tagset_template": {
+    "class": "merge:choice_set/label",
+    "reason": "empty tag sets have no values; flow-state selections map to post.stage_id"
+  },
+  "tagset_template_set": {
+    "class": "merge:choice_set/label",
+    "reason": "empty tag sets have no values; flow-state selections map to post.stage_id"
+  },
+  "template": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "template_content_space": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "template_default": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "templates_manager": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "templates_set": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "timeline": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "user": {
+    "class": "transform",
+    "reason": "identity fields imported; poc-seed creates separate dev Kratos identities, E1 standalone does not provision credentials"
+  },
+  "user_group": {
+    "class": "transform",
+    "reason": "ownership/semantic mapping outside executed top20; classified, not claimed migrated"
+  },
+  "user_settings": {
+    "class": "merge:entity_attribute",
+    "reason": "settings/sections require typed contract and owner crosswalk; not yet executed"
+  },
+  "virtual_contributor": {
+    "class": "merge:agent",
+    "reason": "persona/VC config, secret and lifecycle translations not yet approved"
+  },
+  "visual": {
+    "class": "merge:file_ref",
+    "reason": "empty visual slots intentionally omitted; nonempty URIs need verified asset bytes"
+  },
+  "whiteboard": {
+    "class": "merge:document",
+    "reason": "no source rows; conversion/asset seed protocol unverified"
+  }
+}

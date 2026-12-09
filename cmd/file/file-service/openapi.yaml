@@ -1,0 +1,1074 @@
+components:
+  schemas:
+    authhttp.evaluateRequest:
+      properties:
+        actorId:
+          type: string
+        authorizationPolicyId:
+          type: string
+        privilege:
+          type: string
+      required:
+        - actorId
+        - privilege
+        - authorizationPolicyId
+      type: object
+    http.ContentBatchIDs:
+      items:
+        type: string
+      maxItems: 256
+      minItems: 1
+      type: array
+    http.ContentBatchItem:
+      properties:
+        contentBase64:
+          type: string
+        error:
+          type: string
+        found:
+          type: boolean
+        id:
+          type: string
+        mimeType:
+          type: string
+      required:
+        - id
+        - found
+      type: object
+    http.ContentBatchRequest:
+      properties:
+        ids:
+          $ref: '#/components/schemas/http.ContentBatchIDs'
+      required:
+        - ids
+      type: object
+    http.ContentBatchResponse:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/http.ContentBatchItem'
+          type: array
+      required:
+        - items
+      type: object
+    http.CopyDocumentRequest:
+      properties:
+        authorizationId:
+          format: uuid
+          type: string
+        createdBy:
+          format: uuid
+          type: string
+        destinationBucketId:
+          format: uuid
+          type: string
+        displayName:
+          type: string
+        externalReference:
+          type: string
+        skipDedup:
+          type: boolean
+        sourceId:
+          format: uuid
+          type: string
+        tagsetId:
+          format: uuid
+          type: string
+      required:
+        - sourceId
+        - destinationBucketId
+        - authorizationId
+      type: object
+    http.CreateDocumentResponse:
+      properties:
+        externalID:
+          type: string
+        id:
+          type: string
+        imageHeight:
+          type: integer
+        imageWidth:
+          type: integer
+        mimeType:
+          type: string
+        reused:
+          type: boolean
+        size:
+          type: integer
+      required:
+        - id
+        - externalID
+        - mimeType
+        - size
+        - reused
+      type: object
+    http.DeleteDocumentResponse:
+      properties:
+        authorizationId:
+          type: string
+        tagsetId:
+          type: string
+      type: object
+    http.DocumentMetaResponse:
+      properties:
+        authorizationId:
+          type: string
+        createdBy:
+          type: string
+        createdDate:
+          format: date-time
+          type: string
+        displayName:
+          type: string
+        externalID:
+          type: string
+        externalReference:
+          type: string
+        id:
+          type: string
+        imageHeight:
+          type: integer
+        imageWidth:
+          type: integer
+        mimeType:
+          type: string
+        size:
+          type: integer
+        storageBucketId:
+          type: string
+        tagsetId:
+          type: string
+        temporaryLocation:
+          type: boolean
+        updatedDate:
+          format: date-time
+          type: string
+      required:
+        - id
+        - externalID
+        - mimeType
+        - size
+        - displayName
+        - temporaryLocation
+        - storageBucketId
+        - createdDate
+        - updatedDate
+      type: object
+    http.LiveResponse:
+      properties:
+        status:
+          type: string
+      required:
+        - status
+      type: object
+    http.MimeMismatchDetail:
+      properties:
+        detectedMime:
+          type: string
+        knownMime:
+          type: string
+      required:
+        - knownMime
+        - detectedMime
+      type: object
+    http.RejectedContentResponse:
+      properties:
+        code:
+          type: string
+        detail:
+          $ref: '#/components/schemas/http.MimeMismatchDetail'
+        error:
+          type: string
+      required:
+        - code
+        - error
+      type: object
+    http.ReplaceContentResponse:
+      properties:
+        externalID:
+          type: string
+        imageHeight:
+          type: integer
+        imageWidth:
+          type: integer
+        mimeType:
+          type: string
+        size:
+          type: integer
+      required:
+        - externalID
+        - mimeType
+        - size
+      type: object
+    http.UpdateDocumentRequest:
+      properties:
+        authorizationId:
+          format: uuid
+          type: string
+        createdBy:
+          format: uuid
+          type: string
+        displayName:
+          type: string
+        expectedStorageBucketId:
+          format: uuid
+          type: string
+        externalReference:
+          type: string
+        storageBucketId:
+          format: uuid
+          type: string
+        tagsetId:
+          format: uuid
+          type: string
+        temporaryLocation:
+          type: boolean
+      type: object
+    http.UpdateDocumentResponse:
+      properties:
+        displayName:
+          type: string
+        id:
+          type: string
+        imageHeight:
+          type: integer
+        imageWidth:
+          type: integer
+        storageBucketId:
+          type: string
+        temporaryLocation:
+          type: boolean
+      required:
+        - id
+        - storageBucketId
+        - temporaryLocation
+        - displayName
+      type: object
+    http.errorResponse:
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+      required:
+        - error
+        - message
+      type: object
+    nats.evaluateData:
+      properties:
+        actorId:
+          type: string
+        authorizationPolicyId:
+          type: string
+        privilege:
+          type: string
+      required:
+        - actorId
+        - privilege
+        - authorizationPolicyId
+      type: object
+    nats.evaluateRequest:
+      properties:
+        data:
+          $ref: '#/components/schemas/nats.evaluateData'
+        pattern:
+          type: string
+      required:
+        - pattern
+        - data
+      type: object
+info:
+  contact:
+    email: info@alkem.io
+    name: Alkemio
+    url: https://alkem.io
+  description: |
+    Universal file I/O gateway and document lifecycle manager for the Alkemio platform.
+    Provides authenticated file serving (public), document CRUD, image processing,
+    and MIME validation (internal).
+  license:
+    name: EUPL-1.2
+    url: https://opensource.org/licenses/EUPL-1.2
+  title: Alkemio File Service
+  version: 0.2.0
+openapi: 3.1.1
+paths:
+  /internal/blob/{hash}/content:
+    get:
+      description: |-
+        GetBlobContent handles GET /internal/blob/{hash}/content — a content-addressed
+        read. It returns the immutable blob stored under a SHA3-256 content hash,
+        independent of any document row. The store is already content-addressed
+        (Storage.Read keys on the hash); this exposes that read over the API.
+
+        This is the read path the backup/replication worker uses: the outbox records an object's content hash, and the blob under a
+        hash never changes, so a fetch-by-hash is version-exact — it returns the
+        EXACT bytes that were enqueued, never whichever version the (mutable)
+        document currently points at, which is what GET /file/{id}/content returns.
+        A hash with no blob (e.g. a version superseded and refcount-deleted) is a
+        clean 404, distinguishable by the caller from a transport failure.
+      operationId: DocumentHandler.GetBlobContent
+      parameters:
+        - in: path
+          name: hash
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                format: binary
+                type: string
+          description: OK
+        "400":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Bad Request
+        "404":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Not Found
+        "500":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Internal Server Error
+      summary: |-
+        GetBlobContent handles GET /internal/blob/{hash}/content — a content-addressed
+        read.
+      tags:
+        - /internal
+  /internal/file:
+    post:
+      description: |-
+        Create handles POST /internal/file — streaming ingest: the
+        file part flows request → sniff → (transcode) → staged storage without
+        whole-file buffering. Parts are processed in whatever order they arrive;
+        metadata validation always happens after the loop, before the stage is
+        published. (The known caller sends the file part first — research R4 —
+        which is why bucket-level limits cannot gate the stream early.)
+
+        One ordering dependency exists: skipImageProcessing is consumed
+        when the file part is staged, so the verbatim/byte-exact contract can only
+        be honored if it precedes the file. A skipImageProcessing=true that arrives
+        AFTER the file part is rejected with 400 rather than silently transcoded.
+      operationId: DocumentHandler.Create
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/http.CreateDocumentResponse'
+          description: Created
+        "400":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Bad Request
+        "408":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Request Timeout
+        "409":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Conflict
+        "413":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Request Entity Too Large
+        "415":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Unsupported Media Type
+        "422":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.RejectedContentResponse'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Internal Server Error
+      summary: |-
+        Create handles POST /internal/file — streaming ingest: the
+        file part flows request → sniff → (transcode) → staged storage without
+        whole-file buffering.
+      tags:
+        - /internal
+  /internal/file/by-reference:
+    get:
+      description: |-
+        ByReference handles GET /internal/file/by-reference?ref=<v>&bucketId=<uuid?>.
+        ref is required. bucketId OMITTED → GLOBAL resolution (the provider's fetch:
+        any document carrying the reference, all sharing one blob). bucketId present
+        → bucket-SCOPED resolution (read resolution: the document in that bucket).
+        200 → document meta (incl. externalReference + image dims); 404 → no match.
+
+        Only an ABSENT bucketId parameter selects the global lookup. A bucketId that
+        is PRESENT but empty (`&bucketId=`) is malformed input, not an omission, and
+        is rejected with the same 400 as a malformed one — silently widening a
+        bucket-scoped read into a cross-bucket one because the caller's variable
+        interpolated empty is exactly the failure mode that must not be quiet.
+      operationId: DocumentHandler.ByReference
+      parameters:
+        - in: query
+          name: ref
+          schema:
+            type: string
+        - in: query
+          name: bucketId
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/http.DocumentMetaResponse'
+          description: OK
+        "400":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Bad Request
+        "404":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Not Found
+        "500":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Internal Server Error
+      summary: ByReference handles GET /internal/file/by-reference?ref=<v>&bucketId=<uuid?>.
+      tags:
+        - /internal
+  /internal/file/by-reference/content:
+    get:
+      description: |-
+        ContentByReference handles internal GET/HEAD content by opaque reference.
+        An omitted bucketId selects global lookup; a supplied bucketId scopes it.
+      operationId: DocumentHandler.ContentByReference
+      parameters:
+        - in: query
+          name: ref
+          schema:
+            type: string
+        - in: query
+          name: bucketId
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                format: binary
+                type: string
+          description: OK
+        "400":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/error.Error'
+          description: Bad Request
+        "404":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/document-not-found'
+          description: Not Found
+        "500":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/internal-error'
+          description: Internal Server Error
+      summary: ContentByReference handles internal GET/HEAD content by opaque reference.
+      tags:
+        - /internal
+    head:
+      operationId: DocumentHandler.HeadContentByReference
+      parameters:
+        - in: query
+          name: ref
+          schema:
+            type: string
+        - in: query
+          name: bucketId
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "0":
+          content:
+            application/octet-stream:
+              schema:
+                $ref: '#/components/schemas/net_http.Request'
+          description: Status code could not be determined
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                format: binary
+                type: string
+          description: OK
+        "400":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/error.Error'
+          description: Bad Request
+        "404":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/document-not-found'
+          description: Not Found
+        "500":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/internal-error'
+          description: Internal Server Error
+      summary: HeadContentByReference serves internal reference headers through the same read path.
+      tags:
+        - /internal
+  /internal/file/content-batch:
+    post:
+      description: |-
+        ContentBatch handles POST /internal/file/content-batch. Results preserve
+        request order and report malformed ids and missing content per item.
+      operationId: DocumentHandler.ContentBatch
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/http.ContentBatchRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/http.ContentBatchResponse'
+          description: OK
+        "400":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Bad Request
+        "413":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Request Entity Too Large
+      summary: ContentBatch handles POST /internal/file/content-batch.
+      tags:
+        - /internal
+  /internal/file/copy:
+    post:
+      description: |-
+        Copy handles POST /internal/file/copy.
+        Materializes a new file row in another bucket that references the same
+        content as the source. No bytes traverse the wire — content is
+        content-addressed, so the new row simply points at the existing blob.
+
+        Per-bucket dedup applies by default; SkipDedup=true forces a fresh row.
+        On dedup hit, caller-supplied authorizationId/tagsetId are ignored
+        (existing row is authoritative), matching the createDocument contract.
+      operationId: DocumentHandler.Copy
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/http.CopyDocumentRequest'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/http.CreateDocumentResponse'
+          description: Created
+        "400":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Bad Request
+        "404":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Not Found
+        "409":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Conflict
+        "413":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Request Entity Too Large
+        "500":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Internal Server Error
+      summary: Copy handles POST /internal/file/copy.
+      tags:
+        - /internal
+  /internal/file/{id}:
+    delete:
+      description: |-
+        Delete handles DELETE /internal/file/{id}. Optional expectedStorageBucketId
+        atomically rejects cleanup of a missing or relocated staging row with 409.
+      operationId: DocumentHandler.Delete
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: query
+          name: expectedStorageBucketId
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/http.DeleteDocumentResponse'
+          description: OK
+        "400":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Bad Request
+        "404":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Not Found
+        "409":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Conflict
+        "500":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Internal Server Error
+      summary: Delete handles DELETE /internal/file/{id}.
+      tags:
+        - /internal
+    patch:
+      description: |-
+        Update handles PATCH /internal/file/{id}.
+        Mutates the "move + re-attribute" fields: storageBucketId, temporaryLocation,
+        displayName, authorizationId, tagsetId, createdBy, and externalReference. Each field is
+        optional; at least one must produce an effective change. Omitted fields retain
+        their current value; createdBy and externalReference accept an explicit JSON
+        null to clear (authorizationId is NOT clearable — clearing it orphans the
+        document from its policy). tagsetId is optional and omitted values retain the existing tagset.
+        expectedStorageBucketId checks the same snapshot used by the versioned write.
+
+        displayName notes:
+          - Validation rejects empty/whitespace-only, length > 512 (matches
+            the file."displayName" VARCHAR(512) column), path separators, and
+            control characters.
+          - mimeType is immutable on this endpoint, so callers renaming a file
+            are responsible for keeping the extension consistent with mimeType.
+            This service does not parse extensions or enforce mimeType matching.
+          - displayName is not part of any uniqueness/dedup index, so renames
+            never conflict at the DB level.
+      operationId: DocumentHandler.Update
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/http.UpdateDocumentRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/http.UpdateDocumentResponse'
+          description: OK
+        "400":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Bad Request
+        "404":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Not Found
+        "409":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Conflict
+        "413":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Request Entity Too Large
+        "500":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Internal Server Error
+      summary: Update handles PATCH /internal/file/{id}.
+      tags:
+        - /internal
+  /internal/file/{id}/content:
+    get:
+      operationId: DocumentHandler.GetContent
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                format: binary
+                type: string
+          description: OK
+        "404":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Not Found
+        "500":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Internal Server Error
+      summary: GetContent handles GET /internal/file/{id}/content
+      tags:
+        - /internal
+    put:
+      operationId: DocumentHandler.ReplaceContent
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/http.ReplaceContentResponse'
+          description: OK
+        "400":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Bad Request
+        "404":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Not Found
+        "408":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Request Timeout
+        "409":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Conflict
+        "413":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Request Entity Too Large
+        "422":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.RejectedContentResponse'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Internal Server Error
+      summary: ReplaceContent handles PUT /internal/file/{id}/content (store-and-link)
+      tags:
+        - /internal
+  /internal/file/{id}/meta:
+    get:
+      operationId: DocumentHandler.GetMeta
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/http.DocumentMetaResponse'
+          description: OK
+        "404":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Not Found
+        "500":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Internal Server Error
+      summary: GetMeta handles GET /internal/file/{id}/meta
+      tags:
+        - /internal
+  /live:
+    get:
+      operationId: http.ServeLive
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/http.LiveResponse'
+          description: OK
+      summary: |-
+        ServeLive is the K8s liveness handler: returns 200 unconditionally so the
+        probe reflects process-alive only, independent of DB/NATS availability.
+  /rest/storage/file/by-reference:
+    get:
+      operationId: PublicHandler.ServeByReference
+      parameters:
+        - in: query
+          name: ref
+          schema:
+            type: string
+        - in: query
+          name: bucketId
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/nats.evaluateRequest'
+                  - format: binary
+                    type: string
+                  - $ref: '#/components/schemas/authhttp.evaluateRequest'
+                  - format: binary
+                    type: string
+          description: OK
+        "400":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/authhttp.evaluateRequest'
+          description: Bad Request
+        "403":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/insufficient-privileges'
+          description: Forbidden
+        "404":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/document-not-found'
+          description: Not Found
+        "500":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/internal-error'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/authorization-service-unavailable'
+          description: Service Unavailable
+      summary: ServeByReference handles public GET/HEAD content scoped to a bucket and reference.
+      tags:
+        - /rest/storage
+    head:
+      operationId: PublicHandler.HeadByReference
+      parameters:
+        - in: query
+          name: ref
+          schema:
+            type: string
+        - in: query
+          name: bucketId
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                format: binary
+                type: string
+          description: OK
+        "400":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/error.Error'
+          description: Bad Request
+        "403":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/insufficient-privileges'
+          description: Forbidden
+        "404":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/document-not-found'
+          description: Not Found
+        "500":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/internal-error'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/authorization-service-unavailable'
+          description: Service Unavailable
+      summary: HeadByReference serves the public reference headers through the same read path.
+      tags:
+        - /rest/storage
+  /rest/storage/file/{id}:
+    get:
+      operationId: PublicHandler.ServeDocument
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                format: binary
+                type: string
+          description: OK
+        "403":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Forbidden
+        "404":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Not Found
+        "500":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json; charset=utf-8:
+              schema:
+                $ref: '#/components/schemas/http.errorResponse'
+          description: Service Unavailable
+      summary: ServeDocument handles GET /rest/storage/file/{id} (and the /rest/storage/document/{id} back-compat alias)
+      tags:
+        - /rest/storage

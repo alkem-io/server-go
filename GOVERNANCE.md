@@ -1,0 +1,103 @@
+# Contribution rules
+
+This file lists the rules a change to this repository must meet. Each rule is enforced by the Makefile, the
+scripts under `tools/gates/` and `scripts/`, or the CI workflow in `.github/workflows/ci.yml`.
+[docs/development.md](docs/development.md) describes each check in detail.
+
+## Pull requests
+
+CI runs on every pull request and on pushes to `develop` and `main`. It runs these jobs:
+
+| Job | Runs |
+|---|---|
+| `gate-selftests` | `make check-gate-selftests`: the unit tests of the gate scripts |
+| `gates` | `make check-gates`: the source gates |
+| `drift` | `make drift-checks`: generated code is current |
+| `schema` | `scripts/schema-check.sh`: the schema loads and the guard checks pass |
+| `lint` | Full build, `go vet` and golangci-lint over the whole module |
+| `test` | The test suite with the race detector, in parallel shards with live services |
+| `coverage` | The coverage ratchet against `coverage.baseline` |
+| `vips` | `make vips-check`: the libvips-tagged code |
+| `govulncheck` | Vulnerability scan of the builds |
+
+`lint`, `test` and `vips` start only after `gates`, `schema` and `drift` pass. Draft pull requests skip them.
+The `sonarqube` and `trivy` jobs are advisory. A pull request that changes `Dockerfile`, `.dockerignore`,
+`go.mod` or `go.sum` also builds the images.
+
+Run the same checks locally before you push:
+
+```sh
+make check-gates drift-checks lint
+make schema-check
+make test
+```
+
+## Generated code
+
+Never edit a generated file by hand. Change the source, run the generator and commit both. `make generate` runs
+every generator in dependency order. `make drift-checks` fails when a generated file differs from what its
+generator produces.
+
+See [Code generators](docs/development.md#code-generators).
+
+## Schema and migrations
+
+- `db/schema.sql` and the row files under `db/seed/` are the source of the schema. `make gen-migration` writes
+  the single migration in `migrations/` from them.
+- Do not edit the files in `migrations/`. `make migrate-create`, `make migrate-down` and `make migrate-down-all`
+  are refused.
+- `make schema-check` loads the schema into a throwaway PostgreSQL, compares every seeded table with its row
+  file and runs the assertions in `db/guard-checks.sql`.
+
+See [Database lifecycle](docs/development.md#database-lifecycle).
+
+## Source gates
+
+`make check-gates` runs these checks. None needs a database.
+
+- **Type counts.** The numbers of tables, GraphQL object types and Go domain packages are compared with
+  `db/type-counts.json`. A new table needs a section in `db/proofs.md`.
+- **UUID types.** Identifier fields and parameters in handwritten code are typed UUIDs, not strings. Exceptions
+  are listed with a reason in `scripts/uuid-string-allowlist.txt`.
+- **Read bindings.** Handwritten code reaches the database only through the bound query API of the PostgreSQL
+  adapter. Request handlers derive their context from the request.
+- **Entity inserts.** No SQL query or Go string literal inserts directly into the core entity and authorization
+  tables. Such rows are created through the database factory functions.
+- **SQL actors.** Calls of the authorization evaluator functions do not pass a caller-supplied identity, outside
+  the probes listed in `scripts/sql-actor-probes.json`.
+- **Timestamps.** Every sqlc `UPDATE` of a table with an `updated_at` column sets it explicitly.
+- **Search facts.** Every write of a column held in the search index is paired, in
+  `tools/gates/search-facts.tsv`, with the fact the search consumer reads and a test that proves it.
+- **SQL objects.** The number of SQL functions and triggers, and the total function body lines, do not grow
+  compared with the merge base.
+- **Kernel loops.** Every loop in `integration/authz/native/kernel.c` uses one of the pinned loop macros.
+- **SQL plan baseline.** The list of query-plan exceptions does not gain or widen entries compared with the
+  merge base. The tree currently has no such list, so no exception can be added.
+
+See [Source gates](docs/development.md#source-gates).
+
+## Lint
+
+`.golangci.yml` is the lint configuration. Among other things it:
+
+- denies `reflect` and `unsafe` in handwritten code under `internal/app/` and `internal/adapter/`;
+- limits cyclomatic complexity to 15;
+- checks `gofmt` and `goimports` formatting, with `github.com/alkem-io/server-go` as the local import prefix;
+- uses no exclusion presets and reports every issue;
+- does not require package comments or doc comments on exported names.
+
+`make lint` lints the packages changed since the merge base with `LINT_BASE`. Set `LINT_FULL=1` to lint the
+whole module, as CI does.
+
+## Tests and coverage
+
+- `make test` requires `DATABASE_URL`, `NATS_URL` and `REDIS_ADDR` and refuses to run without them. A skipped
+  suite is not a pass.
+- `make check-coverage` fails when the coverage of handwritten code falls below the number in
+  `coverage.baseline`.
+
+See [Quality gates](docs/development.md#quality-gates).
+
+## Licence
+
+The repository is licensed under the EUPL v. 1.2 ([LICENSE](LICENSE)).

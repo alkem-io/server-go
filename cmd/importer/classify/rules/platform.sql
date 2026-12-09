@@ -1,0 +1,2 @@
+-- valid: the platform is the root singleton (PlatformService.getPlatformOrFail loads the one row with `where: {}`); it owns forum, library, templates manager, storage aggregator, licensing framework, role set and messaging and is owned by nothing; no legacy rule refuses it
+-- cite: S:platform/platform/platform.entity.ts:22-76; S:platform/platform/platform.service.ts:39-50

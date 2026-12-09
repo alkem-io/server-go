@@ -1,0 +1,223 @@
+{{template "walk.sql.tmpl"}}), member_anchors AS MATERIALIZED (
+ -- One active entry-credential set, including anchors at every depth.
+ SELECT e.id,e.parent_id,e.entity_type,e.handle,e.created_at,s.pinned,s.sort_order,s.settings
+ FROM input i JOIN entity_type_config cfg ON cfg.entity_type='space' JOIN credential c ON c.actor_id=i.actor
+  AND c.role::public.authz_relation=cfg.membership_entry_role AND (c.expires_at IS NULL OR c.expires_at>now())
+ CROSS JOIN LATERAL (SELECT e.* FROM entity e WHERE e.id=c.resource_id AND e.entity_type=cfg.entity_type OFFSET 0) e
+ CROSS JOIN LATERAL (SELECT s.* FROM space s WHERE s.id=e.id OFFSET 0) s
+ WHERE (SELECT x.list AND x.membership AND x.root IS NULL FROM input x)
+  AND e.authoring_scope_id IS NULL AND (i.statuses IS NULL OR
+  (SELECT (f.value).string_value FROM entity_fact f
+   WHERE f.entity_id=CASE WHEN e.parent_id=i.platform THEN e.id ELSE e.parent_id END AND f.fact_id='visibility')=ANY(i.statuses))
+), parent_targets AS MATERIALIZED (
+ SELECT p.id,p.settings,NULL::timestamptz AS anchor_created,i.host_rule AS privilege
+ FROM input i CROSS JOIN LATERAL (SELECT s.id,s.settings FROM space s
+  WHERE i.list AND (i.account_of IS NULL OR i.host_rule IS NOT NULL) AND s.id=COALESCE(i.root,i.account_of) OFFSET 0) p
+ UNION ALL
+ SELECT a.id,a.settings,a.created_at,NULL FROM input i,member_anchors a WHERE i.include_children
+), parent_verdicts AS MATERIALIZED (
+ -- The direct parent, membership scopes and editor host use the same admission batch.
+ SELECT p.id,p.settings,p.anchor_created,v.allowed
+ FROM (SELECT array_agg(ROW(id,COALESCE(privilege,(SELECT read_privilege FROM input)))::public.authz_demand) AS asks
+  FROM parent_targets HAVING count(*)>0) d
+ CROSS JOIN LATERAL public.authz_evaluate(d.asks,false) v(target,privilege,allowed,proofs)
+ JOIN parent_targets p ON p.id=v.target AND (p.privilege IS NULL OR p.privilege=v.privilege)
+), list_order AS MATERIALIZED (
+ -- a spaces list: the top level promoted first, then by creation, or newest first with no promoted group (the admin
+ -- lists, legacy 77fb57b60 platform.admin.service.ts:49-62), or a space's children in its sort_mode,
+ -- the parent admitted alone first by F1 (a face-only, hidden or unknown parent lists nothing);
+ -- a face-only row is listed only when every filter used is a declared read_meta_filter
+ SELECT CASE WHEN i.recent THEN 'recent' WHEN i.most_active_days IS NOT NULL THEN 'most_active' WHEN i.root IS NULL AND i.newest THEN 'newest' WHEN i.root IS NULL THEN 'created' WHEN p.settings->>'sort_mode'='custom' THEN 'CUSTOM' ELSE 'ALPHABETICAL' END AS name,
+  CASE WHEN i.account_of IS NOT NULL THEN p.allowed IS TRUE ELSE i.root IS NULL OR p.allowed END AS open,
+  NOT i.recent AND i.filter_keys<@ARRAY(SELECT jsonb_array_elements_text(cfg.options->'read_meta_filters')) AS meta_ok,
+  -- a PLATFORM_LIST_SPACES holder gets the exact total of the filtered, admitted set; it never selects rows
+  CASE WHEN i.root IS NULL AND i.account_of IS NULL AND i.total THEN EXISTS(SELECT FROM public.authz_evaluate(
+   ARRAY[ROW(i.platform,'PLATFORM_LIST_SPACES')::public.authz_demand],false) v WHERE v.allowed) ELSE false END AS holder
+ FROM input i JOIN entity_type_config cfg ON cfg.entity_type='space' LEFT JOIN parent_verdicts p ON p.id=COALESCE(i.root,i.account_of)
+ WHERE i.list AND (i.root IS NULL OR p.id IS NOT NULL)
+), participation AS MATERIALIZED (
+ -- the actor's own latest activity in each space (legacy activity.service.ts:320-380), read only for the recent
+ -- list: the bound comes from the parameter alone, so any other request prunes every activity partition at executor start
+ SELECT a.scope_id AS id,max(a.created_at)::timestamptz AS last FROM input i JOIN activity a ON a.actor_id=i.actor
+  AND a.created_at>=CASE WHEN sqlc.arg(recent)::boolean THEN '-infinity'::timestamptz END
+ GROUP BY a.scope_id
+), child_scopes AS MATERIALIZED (
+ -- Direct children share one candidate path, including the admitted anchor scopes.
+ SELECT COALESCE(i.root,i.platform) AS parent,NULL::timestamptz AS anchor_created,NULL::uuid AS anchor_id,o.name,
+  i.root IS NULL AS top_level
+ FROM input i JOIN list_order o ON o.open
+ WHERE NOT i.membership AND NOT i.recent AND i.most_active_days IS NULL AND i.list_account IS NULL AND i.account_of IS NULL
+ UNION ALL
+ SELECT a.id,a.anchor_created,a.id,CASE WHEN a.settings->>'sort_mode'='custom' THEN 'CUSTOM' ELSE 'ALPHABETICAL' END,false
+ FROM parent_verdicts a WHERE a.allowed AND a.anchor_created IS NOT NULL
+), host_chain AS (
+ SELECT h.id,h.parent_id,0 AS depth FROM input i JOIN list_order o ON o.open
+ CROSS JOIN LATERAL (SELECT e.id,e.parent_id FROM entity e WHERE e.id=i.account_of OFFSET 0) h
+ WHERE i.account_of IS NOT NULL
+ UNION ALL
+ SELECT p.id,p.parent_id,h.depth+1 FROM host_chain h
+ CROSS JOIN LATERAL (SELECT e.id,e.parent_id FROM entity e WHERE e.id=h.parent_id OFFSET 0) p
+ WHERE h.parent_id<>h.id
+), account_spaces AS (
+ -- An account's indexed roots and their descendants. Only the cursor keys are needed before READ.
+ SELECT e.*::entity AS stored
+ FROM (SELECT i.list_account,i.account_of FROM input i JOIN list_order o ON o.open
+  WHERE i.list_account IS NOT NULL OR i.account_of IS NOT NULL OFFSET 0) i
+ CROSS JOIN LATERAL (SELECT s.id FROM space s WHERE s.account_id=COALESCE(i.list_account,(
+  SELECT root.account_id FROM host_chain h
+  CROSS JOIN LATERAL (SELECT s.account_id FROM space s WHERE s.id=h.id AND s.account_id IS NOT NULL OFFSET 0) root
+  ORDER BY h.depth DESC LIMIT 1
+ )) OFFSET 0) s
+ CROSS JOIN LATERAL (SELECT e.* FROM entity e WHERE e.id=s.id AND e.authoring_scope_id IS NULL OFFSET 0) e
+ UNION ALL
+ SELECT e.* FROM account_spaces a
+ CROSS JOIN LATERAL (SELECT e.*::entity AS stored FROM entity e
+  WHERE e.parent_id=(a.stored).id AND e.entity_type=(a.stored).entity_type AND e.id<>e.parent_id AND e.authoring_scope_id IS NULL OFFSET 0) e
+), child_entities AS MATERIALIZED (
+ SELECT e.id,e.parent_id,e.entity_type,e.handle,e.created_at,g.name,g.top_level,g.anchor_created,g.anchor_id
+ FROM input i,child_scopes g
+ CROSS JOIN LATERAL (SELECT e.id,e.parent_id,e.entity_type,e.handle,e.created_at,e.authoring_scope_id FROM entity e
+  WHERE e.parent_id=g.parent AND e.entity_type='space' AND e.id<>e.parent_id OFFSET 0) e
+ WHERE (NOT g.top_level OR e.authoring_scope_id IS NULL)
+ AND (NOT i.include_children OR NOT EXISTS(SELECT FROM member_anchors a WHERE a.id=e.id))
+), child_spaces AS MATERIALIZED (
+ SELECT s.id,s.pinned,s.sort_order,s.settings FROM space s
+ WHERE s.id=ANY(ARRAY(SELECT e.id FROM child_entities e))
+), top_level_facts AS MATERIALIZED (
+ -- Only top-level ordering needs these facts, keyed together and carried through to the admitted cards.
+ SELECT f.entity_id,max((f.value).string_value) AS vis,bool_or((f.value).boolean_value) AS promote FROM entity_fact f
+ WHERE f.entity_id=ANY(ARRAY(SELECT e.id FROM child_entities e WHERE e.top_level))
+  AND f.fact_id IN ('visibility','promote') GROUP BY f.entity_id
+), space_candidates AS (
+ SELECT e.id,e.parent_id AS link,s.pinned,s.sort_order,s.settings,e.name='ALPHABETICAL' AS pr_c,pr.*::profile AS stored_profile,
+  e.entity_type AS etype,e.handle,e.created_at,v.vis,e.anchor_created,e.anchor_id,e.name,true AS child,e.name='created' AND v.promote IS NOT TRUE AS unpromoted
+ FROM input i,child_entities e JOIN child_spaces s USING(id)
+ -- an alphabetical list reads every candidate's profile to order it: read it once here and carry it to the card (a NULL key
+ -- reads nothing for the other orders)
+ LEFT JOIN LATERAL (SELECT p.* FROM profile p WHERE p.entity_id=CASE WHEN e.name='ALPHABETICAL' THEN e.id END OFFSET 0) pr ON true
+ LEFT JOIN top_level_facts v ON e.top_level AND v.entity_id=e.id
+ WHERE NOT e.top_level OR v.vis=ANY(i.statuses)
+ UNION ALL
+ SELECT a.id,a.parent_id,a.pinned,a.sort_order,a.settings,false,NULL::profile,a.entity_type,a.handle,a.created_at,NULL,
+  a.created_at,a.id,'created',false,true FROM member_anchors a
+ UNION ALL
+ SELECT a.id,a.parent_id,NULL,NULL,NULL,false,NULL::profile,a.entity_type,a.handle,a.created_at,NULL,
+  NULL,NULL,'created',false,true
+ -- Keep the recursive estimate out of the shared prepared plan.
+ FROM unnest(ARRAY(SELECT a.stored FROM account_spaces a)) a
+), candidate AS MATERIALIZED (
+ -- Anchor groups keep created_at,id. Independent child lists are also ordered: CUSTOM by sort_order,
+ -- otherwise pinned by sort_order followed by unpinned in Unicode root order. UUID breaks every tie.
+ SELECT row_number() OVER (ORDER BY c.anchor_created,c.anchor_id,c.child,c.unpromoted,
+   CASE WHEN c.name='created' THEN c.created_at END,CASE WHEN c.name='newest' THEN c.created_at END DESC,
+   CASE WHEN c.name='newest' THEN c.id END DESC,CASE WHEN c.name='ALPHABETICAL' THEN NOT c.pinned END,
+   CASE WHEN c.name='CUSTOM' OR c.name='ALPHABETICAL' AND c.pinned THEN c.sort_order END,
+   CASE WHEN c.name='ALPHABETICAL' AND NOT c.pinned THEN (c.stored_profile).display_name END COLLATE "und-x-icu",c.id) AS pos,
+  c.id,c.link,c.pinned,c.sort_order,c.settings,c.pr_c,c.stored_profile,c.etype,c.handle,c.created_at,c.vis
+ FROM input i,space_candidates c
+ WHERE i.list_public IS NULL OR COALESCE((SELECT (f.value).string_value='inherit' FROM entity_fact f
+   WHERE f.entity_id=c.id AND f.fact_id='parent_rights_policy'),false)=i.list_public
+ UNION ALL
+ -- the most active: levels 0 and 1 ranked by each space's own visible events in the window, less the
+ -- platform policy's excluded types (an absent policy refuses), legacy space.service.ts:880-913; a subspace takes its
+ -- top-level parent's visibility. The window comes from the parameter itself, so an unrequested list prunes every
+ -- activity partition at executor start
+ SELECT row_number() OVER (ORDER BY m.score DESC,CASE WHEN o.name='created' THEN e.created_at END,CASE WHEN o.name='ALPHABETICAL' THEN NOT s.pinned END,
+   CASE WHEN o.name='CUSTOM' OR o.name='ALPHABETICAL' AND s.pinned THEN s.sort_order END,
+   CASE WHEN o.name='ALPHABETICAL' AND NOT s.pinned THEN pr.display_name END COLLATE "und-x-icu",e.id),
+  e.id,e.parent_id,s.pinned,s.sort_order,s.settings,o.name='ALPHABETICAL',pr.*::profile,
+  e.entity_type,e.handle,e.created_at,NULL
+ FROM input i JOIN list_order o ON o.open JOIN (SELECT a.scope_id,count(*) AS score FROM entity_type_config cfg
+   CROSS JOIN LATERAL public.space_activity_policy(cfg.options) p
+   JOIN activity a ON a.created_at>=now()-sqlc.narg(most_active_days)::bigint*interval '1 day' AND a.visibility AND a.type<>ALL(p.excluded)
+   WHERE (SELECT x.list AND x.most_active_days IS NOT NULL FROM input x)
+    AND cfg.entity_type='platform' GROUP BY a.scope_id) m ON true
+  CROSS JOIN LATERAL (SELECT e.* FROM entity e WHERE e.id=m.scope_id AND e.entity_type='space' OFFSET 0) e
+  CROSS JOIN LATERAL (SELECT s.* FROM space s WHERE s.id=e.id OFFSET 0) s
+ LEFT JOIN LATERAL (SELECT p.* FROM profile p WHERE p.entity_id=CASE WHEN o.name='ALPHABETICAL' THEN e.id END OFFSET 0) pr ON true
+ WHERE NOT i.membership AND NOT i.recent AND i.most_active_days IS NOT NULL AND (i.root IS NOT NULL OR e.authoring_scope_id IS NULL
+  AND (e.parent_id=i.platform OR (SELECT x.parent_id FROM entity x WHERE x.id=e.parent_id)=i.platform) AND (SELECT (f.value).string_value FROM entity_fact f
+   WHERE f.entity_id=CASE WHEN e.parent_id=i.platform THEN e.id ELSE e.parent_id END AND f.fact_id='visibility')=ANY(i.statuses))
+ UNION ALL
+ -- recent participation (legacy me.service.ts:366-405): the spaces at any depth the actor holds the space type's
+ -- declared entry role on directly (the membership arm's rule), by its own latest activity there, latest first; the chunks
+ -- READ-filter them before the limit
+ SELECT row_number() OVER (ORDER BY r.last DESC,e.id),e.id,e.parent_id,s.pinned,s.sort_order,s.settings,false,NULL::profile,
+  e.entity_type,e.handle,e.created_at,NULL
+ FROM input i JOIN list_order o ON o.open JOIN participation r ON true
+  CROSS JOIN LATERAL (SELECT e.* FROM entity e WHERE e.id=r.id AND e.entity_type='space' OFFSET 0) e
+  CROSS JOIN LATERAL (SELECT s.* FROM space s WHERE s.id=e.id OFFSET 0) s
+ WHERE i.recent AND EXISTS(SELECT FROM entity_type_config cfg JOIN credential c ON c.actor_id=i.actor AND c.resource_id=e.id
+   AND c.role::public.authz_relation=cfg.membership_entry_role AND (c.expires_at IS NULL OR c.expires_at>now())
+  WHERE cfg.entity_type='space')
+), chunk(k,id,pos,held,listed,hi,found,cursor_ok) AS (
+ -- F1 in chunks of first+1, twice and four times that after the cursor row; the order match and the cursor
+ -- row's candidacy are checked before the first, whose one call also decides the cursor row: its verdict gates the rest.
+ -- Keep only paging keys and verdicts in the recursive rows. Card values are joined after the page is cut.
+ SELECT 0,NULL::uuid,NULL::bigint,NULL::public.authz_privilege[],false,COALESCE(c.pos,0),0::bigint,
+  i.after IS NULL OR i.order_name=o.name AND c.pos IS NOT NULL
+ FROM input i JOIN list_order o ON o.open LEFT JOIN candidate c ON c.id=i.after
+ UNION ALL
+ SELECT w.k+1,d.id,d.pos,d.held,d.listed,w.hi+((i.first+1)<<w.k),w.found+count(*) FILTER (WHERE d.listed AND d.pos>w.hi) OVER (),
+  CASE WHEN w.k=0 AND i.after IS NOT NULL THEN bool_or(d.listed AND d.id=i.after) OVER () ELSE w.cursor_ok END
+ FROM chunk w CROSS JOIN input i CROSS JOIN list_order o CROSS JOIN LATERAL (
+  SELECT NULL::uuid AS id,NULL::bigint AS pos,NULL::public.authz_privilege[] AS held,false AS listed
+  UNION ALL
+  SELECT c.id,c.pos,a.held,a.listed
+  FROM (SELECT v.target,array_agg(v.privilege ORDER BY v.privilege) FILTER (WHERE v.allowed) AS held,
+    coalesce(bool_or(v.allowed AND (v.privilege='READ' OR o.meta_ok)),false) AS listed
+   FROM public.authz_evaluate(ARRAY(SELECT ROW(c.id,p.privilege)::public.authz_demand
+    FROM candidate c CROSS JOIN (VALUES ('READ'::public.authz_privilege),('READ_META')) p(privilege)
+    WHERE c.pos>w.hi AND c.pos<=w.hi+((i.first+1)<<w.k) OR w.k=0 AND c.id=i.after),false) v(target,privilege,allowed,proofs)
+   GROUP BY v.target) a JOIN candidate c ON c.id=a.target) d
+ WHERE w.id IS NULL AND w.k<3 AND w.cursor_ok AND w.found<=i.first AND EXISTS(SELECT FROM candidate c WHERE c.pos>w.hi)
+), status AS MATERIALIZED (
+ SELECT w.cursor_valid,w.held::text[] AS root_privileges,w.ended,w.found,NULL::text AS order_name FROM walk w WHERE w.rank=0
+ UNION ALL SELECT true,NULL,true,0,NULL FROM input i WHERE i.root IS NULL AND NOT i.list
+ UNION ALL
+ -- the list's status: the last step's cursor answer, ended when no candidate lies beyond the last decided position
+ SELECT l.cursor_ok,CASE WHEN o.open THEN '{READ}'::text[] ELSE '{}' END,NOT EXISTS(SELECT FROM candidate c WHERE c.pos>l.hi),l.found,o.name
+ FROM list_order o LEFT JOIN LATERAL (SELECT * FROM chunk w WHERE w.id IS NULL ORDER BY w.k DESC LIMIT 1) l ON true
+ UNION ALL SELECT true,'{}',true,0,NULL FROM input i WHERE i.list AND NOT EXISTS(SELECT FROM list_order)
+), total AS MATERIALIZED (
+ -- the holder's total: every candidate's listing verdict by the same rule as the chunks, in one call made only for a holder
+ SELECT CASE WHEN o.holder THEN (SELECT count(DISTINCT v.target) FROM public.authz_evaluate(ARRAY(SELECT ROW(c.id,p.privilege)::public.authz_demand
+   FROM candidate c CROSS JOIN (VALUES ('READ'::public.authz_privilege),('READ_META')) p(privilege)),false) v(target,privilege,allowed,proofs)
+  WHERE v.allowed AND (v.privilege='READ' OR o.meta_ok)) END::bigint AS total
+ FROM list_order o
+), listed AS MATERIALIZED (
+ SELECT l.rank,l.id,l.link,l.held,l.pinned,l.sort_order,l.settings,l.pr_c,l.stored_profile,l.etype,l.handle,
+  l.created_at,l.vis FROM (
+  SELECT w.rank,w.id,w.link,w.held,NULL::boolean AS pinned,NULL::integer AS sort_order,
+   NULL::jsonb AS settings,NULL::boolean AS pr_c,NULL::profile AS stored_profile,
+   NULL::public.authz_entity_type AS etype,NULL::text AS handle,NULL::timestamptz AS created_at,NULL::text AS vis
+  FROM walk w WHERE w.rank>0
+  UNION ALL
+  SELECT p.rank,c.id,c.link,p.held,c.pinned,c.sort_order,c.settings,c.pr_c,c.stored_profile,
+   c.etype,c.handle,c.created_at,c.vis
+  FROM (SELECT row_number() OVER (ORDER BY c.pos) AS rank,c.id,c.pos,c.held FROM chunk c,input i,status s
+   WHERE c.listed AND c.id IS DISTINCT FROM i.after AND s.cursor_valid AND s.order_name IS NOT NULL
+   ORDER BY c.pos LIMIT (SELECT i.first+1 FROM input i)) p JOIN candidate c ON c.id=p.id AND c.pos=p.pos
+  UNION ALL
+  -- rows read by id (the template reads' page): their own verdicts decide their fields, never a walk's
+  SELECT x.n,x.id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM input i,unnest(i.ids) WITH ORDINALITY x(id,n)) l,input i
+ WHERE l.rank<=i.first+1
+ UNION ALL
+ -- a walked spaces post the reader may READ admits its selected spaces with the page rows, unranked, before
+ -- the one face pass: AUTO the live host's direct children, CUSTOM its item references to live spaces (ReadPostFace keeps
+ -- order, account and READ). Each distinct host or post is read by key once; a space the walk holds is not added again.
+ SELECT DISTINCT ON (t.id) NULL::bigint,t.id,t.parent_id,NULL::public.authz_privilege[],NULL::boolean,NULL::integer,NULL::jsonb,
+  NULL::boolean,NULL::profile,t.entity_type,t.handle,t.created_at,NULL::text
+ FROM (SELECT DISTINCT w.link AS host,CASE WHEN p.mode='custom' THEN w.id END AS post FROM walk w
+  CROSS JOIN LATERAL (SELECT COALESCE(p.settings#>>'{selection,mode}','auto') AS mode FROM post p
+   WHERE p.id=w.id AND p.content_kind='spaces' OFFSET 0) p
+  WHERE (SELECT i.spaces_content FROM input i) AND w.rank>0 AND 'READ'=ANY(w.held)) s
+ CROSS JOIN LATERAL (SELECT FROM entity h WHERE h.id=s.host AND h.entity_type='space' AND h.authoring_scope_id IS NULL OFFSET 0) h
+ CROSS JOIN LATERAL (SELECT c.id,c.parent_id,c.entity_type,c.handle,c.created_at FROM entity c
+   WHERE s.post IS NULL AND c.parent_id=s.host AND c.entity_type='space' AND c.id<>c.parent_id
+  UNION ALL
+  SELECT c.id,c.parent_id,c.entity_type,c.handle,c.created_at FROM entity_reference x
+   CROSS JOIN LATERAL (SELECT c.* FROM entity c WHERE c.id=x.target_entity_id AND c.entity_type='space'
+    AND c.authoring_scope_id IS NULL OFFSET 0) c
+   WHERE x.owner_entity_id=s.post AND x.role='item') t
+ WHERE t.id<>ALL(ARRAY(SELECT w.id FROM walk w WHERE w.rank>0))

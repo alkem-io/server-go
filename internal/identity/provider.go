@@ -1,0 +1,72 @@
+// Package identity defines the identity-provider ports (Kratos admin lookup;
+// live browser session) and their shared account metadata.
+package identity
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Identity carries the traits identity-resolve provisioning reads
+// (upstream identity.schema.json: email required, names minLength 1).
+type Identity struct {
+	ID                          uuid.UUID
+	Email                       string
+	Terms                       bool
+	State                       string
+	UpdatedAt                   time.Time
+	PasswordCredentialUpdatedAt *time.Time
+	CredentialTypes             []string
+	OIDCProviders               []string
+	EmailVerified               bool
+	FirstName                   string
+	LastName                    string
+}
+
+// Provider resolves a Kratos identity id to its traits. Unknown ids map to
+// domain.ErrNotFound (resolve answers 404, creates nothing).
+type Provider interface {
+	Identity(ctx context.Context, id uuid.UUID) (*Identity, error)
+}
+
+// SecondFactorCredential is a Kratos type removed in a support reset.
+type SecondFactorCredential string
+
+const (
+	SecondFactorTOTP     SecondFactorCredential = "totp"
+	SecondFactorWebAuthn SecondFactorCredential = "webauthn"
+	SecondFactorRecovery SecondFactorCredential = "lookup_secret"
+)
+
+// Session is a live browser session at the identity provider: who, and how they actually authenticated.
+type Session struct {
+	IdentityID      uuid.UUID
+	AuthenticatedAt time.Time
+	Assurance       string
+	Methods         []string // e.g. "password", in authentication order
+}
+
+// Sessions resolves the browser's identity-provider session cookies. No live session maps to
+// domain.ErrNotFound.
+type Sessions interface {
+	Session(ctx context.Context, cookieHeader string) (*Session, error)
+}
+
+// Page carries opaque provider pagination; bootstrap only needs identity keys.
+type Page struct {
+	IDs  []uuid.UUID
+	Next string
+}
+
+// ProviderIdentity is one identity of the provider's admin listing (legacy
+// S:platform-admin/core/identity/dto/kratos.identity.dto.ts:9-45).
+type ProviderIdentity struct {
+	ID                  uuid.UUID
+	Email               string
+	FirstName, LastName *string
+	CreatedAt           time.Time
+	VerificationStatus  string
+	IsVerified          bool
+}

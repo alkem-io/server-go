@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: alkemio-wopi-service
+  labels:
+    app: alkemio-wopi-service
+spec:
+  ports:
+    - protocol: TCP
+      name: http
+      port: 8080
+      targetPort: http
+  selector:
+    app: alkemio-wopi-service

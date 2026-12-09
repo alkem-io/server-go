@@ -1,0 +1,21 @@
+), parent_type AS MATERIALIZED (
+ -- each row's parent's type and whether it is the self-parented root, once per distinct parent: from the climb above the
+ -- page, else read once (a lead's account)
+ SELECT x.parent AS id,COALESCE(u.entity_type,e.entity_type) AS entity_type,COALESCE(u.link=u.id,e.parent_id=e.id) AS root
+ FROM (SELECT DISTINCT h.parent FROM node h) x LEFT JOIN up u ON u.id=x.parent
+  LEFT JOIN LATERAL (SELECT e.entity_type,e.parent_id,e.id FROM entity e WHERE u.id IS NULL AND e.id=x.parent OFFSET 0) e ON true
+), route_rule AS MATERIALIZED (
+ -- the canonical route declaration of each parent type, child type, space level and kind condition among the rows (one per
+ -- condition by construction; each row takes the one its own kind matches: a whiteboard's /whiteboards, an event's
+ -- /calendar). A declaration through an intermediate type (via_type: a discussion on the forum through its category)
+ -- matches the row's actual parent as that type, never also directly, and projects its declaring parent's fixed
+ -- segment as the URL root (global_handle)
+ SELECT k.parent_type,k.child_type,k.depth,r.child_kind,r.via_type,
+  CASE WHEN r.via_type IS NULL THEN r.prefix ELSE (SELECT f.prefix||f.fixed_handle FROM entity_route_declarations f
+   WHERE f.child_type=ANY(r.parent_types) AND f.fixed_handle IS NOT NULL AND 'platform'=ANY(f.parent_types))||r.prefix END AS prefix,
+  r.global_handle OR r.via_type IS NOT NULL AS global_handle,r.fixed_handle
+ FROM (SELECT DISTINCT p.entity_type AS parent_type,h.entity_type AS child_type,COALESCE(h.depth,0)::integer AS depth
+  FROM node h JOIN parent_type p ON p.id=h.parent) k
+ JOIN entity_route_declarations r ON r.child_type=k.child_type
+  AND CASE WHEN r.via_type IS NULL THEN k.parent_type=ANY(r.parent_types) AND k.depth>=COALESCE(r.min_level,k.depth)
+   AND k.depth<=COALESCE(r.max_level,k.depth) ELSE r.via_type=k.parent_type END

@@ -1,0 +1,31 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
+	"github.com/alkem-io/server-go/internal/app"
+)
+
+func (s *Store) AboutLocationToGeocode(ctx context.Context, owner uuid.UUID) (json.RawMessage, error) {
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (json.RawMessage, error) {
+		location, err := bound.q.AboutLocationToGeocode(ctx, owner)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return location, err
+	})
+}
+
+func (s *Store) StoreAboutCoordinates(ctx context.Context, owner uuid.UUID, location json.RawMessage, point app.Coordinates) error {
+	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
+		return bound.q.StoreAboutCoordinates(ctx, sqlc.StoreAboutCoordinatesParams{
+			ID: owner, ObservedLocation: location, Lat: point.Latitude, Lng: point.Longitude,
+		})
+	})
+}

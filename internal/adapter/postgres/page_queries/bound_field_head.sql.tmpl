@@ -1,0 +1,3 @@
+), actor_attribute_bindings AS MATERIALIZED (
+ SELECT cfg.entity_type,unnest((cfg.read_projection).entity_attribute_bindings) AS binding
+ FROM{{" "}}

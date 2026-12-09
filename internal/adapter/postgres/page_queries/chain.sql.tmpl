@@ -1,0 +1,15 @@
+), chain_edges AS MATERIALIZED (
+ -- Index the already selected edges by parent so each recursive step takes only its own children.
+ SELECT jsonb_object_agg(k.link,k.children) AS by_parent
+ FROM (SELECT u.link,jsonb_agg(jsonb_build_array(u.id,u.space)) AS children
+  FROM up u WHERE u.id<>u.link GROUP BY u.link) k
+), chain(id,space,root,spaces,nearest) AS (
+ -- carried down from the top (parent_id = id), never climbed per row: each entity's topmost space and its count of spaces
+ SELECT u.id,u.space,CASE WHEN u.space THEN u.id END,u.space::integer,CASE WHEN u.space THEN u.id END
+ FROM up u WHERE u.link=u.id
+ UNION ALL
+ SELECT u.id,u.space,COALESCE(c.root,CASE WHEN u.space THEN u.id END),c.spaces+u.space::integer,
+  CASE WHEN u.space THEN u.id ELSE c.nearest END
+ FROM chain c CROSS JOIN JSON_TABLE(
+  (SELECT e.by_parent FROM chain_edges e)->c.id::text, '$[*]'
+  COLUMNS(id uuid PATH '$[0]',space boolean PATH '$[1]')) u

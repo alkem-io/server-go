@@ -1,0 +1,70 @@
+stamped	canonical	basis
+access-interactive-guidance	ACCESS_INTERACTIVE_GUIDANCE	
+access-virtual-assistant	ACCESS_VIRTUAL_ASSISTANT	
+account-license-manage	ACCOUNT_LICENSE_MANAGE	
+authorization-reset	removed	
+community-assign-vc-from-account	ASSIGN_VC_FROM_ACCOUNT	
+contribute	CONTRIBUTE	
+create	CREATE	
+create-callout	CREATE_CALLOUT	
+create-discussion	removed	
+create-innovation-hub	CREATE_INNOVATION_HUB	
+create-innovation-pack	CREATE_INNOVATION_PACK	
+create-message	CREATE_MESSAGE	
+create-message-reaction	CREATE_MESSAGE_REACTION	
+create-message-reply	CREATE_MESSAGE_REPLY	
+create-organization	CREATE_ORGANIZATION	
+create-post	removed	
+create-space	CREATE_SPACE	
+create-subspace	CREATE_SUBSPACE	
+create-virtual-contributor	CREATE_VIRTUAL	
+create-whiteboard	removed	
+delete	DELETE	
+delete-organization	DELETE_ORGANIZATION	
+feature-role-assign	FEATURE_ROLE_ASSIGN	
+feature-role-holders-read	FEATURE_ROLE_HOLDERS_READ	
+file-delete	FILE_DELETE	
+file-upload	FILE_UPLOAD	
+grant	GRANT	
+license-reset	removed	
+move-contribution	MOVE	
+move-post	MOVE_POST	
+move-task	MOVE_TASK	
+platform-audit-read	PLATFORM_AUDIT_READ	
+platform-content-full-access	PLATFORM_CONTENT_FULL_ACCESS	
+platform-forum-manage	PLATFORM_FORUM_MANAGE	
+platform-licensing-lists-read	PLATFORM_LICENSING_LISTS_READ	
+platform-operations-admin	PLATFORM_OPERATIONS_ADMIN	
+platform-role-holders-read	PLATFORM_ROLE_HOLDERS_READ	
+platform-roles-assign	PLATFORM_ROLES_ASSIGN	
+platform-settings-admin	PLATFORM_SETTINGS_ADMIN	
+platform-support-lists-read	PLATFORM_SUPPORT_LISTS_READ	
+platform-support-org-membership	PLATFORM_SUPPORT_ORG_MEMBERSHIP	
+platform-support-org-resources	PLATFORM_SUPPORT_ORG_RESOURCES	
+platform-users-admin	PLATFORM_USERS_ADMIN	
+public-share	PUBLIC_SHARE	
+read	READ	
+read-about	READ_META	
+read-license	READ_LICENSE	
+read-user-pii	READ_USER_PII	
+read-user-settings	READ_USER_SETTINGS	
+read-users	READ_USERS	
+receive-notifications	none (removed)	
+receive-notifications-admin	none (removed)	
+receive-notifications-organization-admin	none (removed)	
+receive-notifications-space-admin	none (removed)	
+receive-notifications-space-lead	none (removed)	
+roleset-entry-role-apply	APPLY	
+roleset-entry-role-assign	ASSIGN	
+roleset-entry-role-invite	INVITE	
+roleset-entry-role-invite-accept	ROLESET_ENTRY_ROLE_INVITE_ACCEPT	
+roleset-entry-role-join	JOIN	
+set-service-profile	SET_SERVICE_PROFILE	
+transfer-resource-accept	TRANSFER_RESOURCE_ACCEPT	
+transfer-resource-offer	TRANSFER_RESOURCE_OFFER	
+update	UPDATE	
+update-callout-publisher	UPDATE_CALLOUT_PUBLISHER	
+update-content	UPDATE_CONTENT	
+update-innovation-flow	UPDATE_INNOVATION_FLOW	
+update-nameid	UPDATE_NAMEID	
+read, update, grant on organization_verification	READ, REQUEST_ORGANIZATION_VERIFICATION, VERIFY_ORGANIZATION	

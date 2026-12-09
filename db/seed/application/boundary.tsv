@@ -1,0 +1,83 @@
+object	class	bootstrap_steps	owner	basis	note
+account	instance	4,7	platform		
+activity	instance		application		
+activity_default	instance		application		
+agent	migrate+instance	2,6	platform		
+agent_config_secret_path	migrate		platform		
+ai_engine	migrate		platform		
+ai_invocation	instance		application		
+ai_persona	instance	6	platform		
+api_key	instance		application		
+attestation	instance		application		
+attribute_type	migrate		attributes		
+authz_path_step	migrate		rules		
+audit_entry	instance		application		
+blob	instance		application		
+blob_replica	instance		application		
+choice	migrate+instance	3,5	attributes		
+choice_set	migrate+instance	3,5	attributes		
+condition_group	migrate		rules		
+credential	migrate+instance	7,8	platform		
+credential_allowed_role	migrate		types		
+criterion	migrate		rules		
+criterion_requirement	migrate		rules		
+delete_blocker_kind	migrate		types		
+document	instance		application		
+eligibility_rule	migrate		rules		
+entity	migrate+instance	2,3,4,5,6,7,11	platform		
+entity_actor_attribute	instance		application		
+entity_attribute	migrate+instance	6,7,10	platform		
+entity_fact	instance	4,5,6,7,11	application		
+entity_list_order	migrate		types		
+entity_marker	instance	6	application		
+entity_reference	instance	11	application		
+entity_type_allowed_hierarchy	migrate		types		
+entity_type_config	migrate		types		
+fact_type	migrate		attributes		
+file	instance		application		
+gallery_item	instance		application		
+grant_rule	migrate		rules		
+guest	instance		application		
+identity_binding	instance		platform		
+implication	migrate		rules		
+inheritance	migrate		rules		
+innovation_hub	instance		types		
+innovation_pack	instance	5	types		
+label	instance	2	application		
+license_plan	migrate+instance	9	platform		
+lifecycle_state	migrate		attributes		
+lifecycle_transition	migrate		attributes		
+link	instance		application		
+membership_request	instance		application		
+message	instance		application		
+message_budget_usage	instance		application		
+notification	instance		application		
+notification_default	instance		application		
+notification_delivery	instance		application		
+notification_preference	instance		application		
+organization	instance	4	application		
+outbox	instance		application		
+parked_actor	instance		application		
+plan_assignment	instance	4,7,11	platform		
+plan_entitlement	instance	9	platform		
+platform_actor_seed	migrate		platform		
+post	instance	3	application		
+post_kind	migrate		types		
+predicate	migrate		rules		
+profile	migrate+instance	2,3,4,5,6,7,11	platform		
+push_subscription	instance		application		
+reserved_handle	migrate		platform		
+retention_policy	migrate		platform		
+room	instance		application		
+room_agent	instance		application		
+room_agent_reply	instance		application		
+secret	instance		application		
+space	instance	3,11	application		
+stage_template_default	instance		application		
+storage_bucket	migrate+instance		platform		
+storage_target	instance	1	platform		
+template	instance	3,5	platform		
+template_default	instance	3	platform		
+template_kind	migrate		types		
+template_slot	migrate		types		
+user	instance	7	application		

@@ -1,0 +1,70 @@
+# Identity BFF poc override. Applied ON TOP of the old
+# repo's quickstart-services.yml — original files are never modified:
+#
+#   cd <legacy-server-checkout> && docker compose --env-file .env.docker \
+#     -f quickstart-services.yml -f $SERVER_GO_DIR/deploy/poc/compose.poc.yml \
+#     up -d --remove-orphans
+#
+# SERVER_GO_DIR is exported by scripts/poc-up.sh. Deltas:
+#   traefik      → derived dynamic config (alkemio-server + ForwardAuth → :8080)
+#   oidc-service → identity-resolve targets the Go server
+#   kratos       → admin API pinned to host port 4434 (data-model §9)
+#   hydra        → login/consent/logout/token hook served by core;
+#                  the quickstart client registration is off: core provisions clients
+services:
+  trust-gateway:
+    deploy:
+      replicas: 0
+
+  poc-nats:
+    image: nats:2.11-alpine
+    command: ['-js', '--store_dir', '/data']
+    ports:
+      - '127.0.0.1:4222:4222'
+    tmpfs:
+      - /data
+    networks:
+      - alkemio_dev_net
+
+  poc-postgres:
+    image: postgres:18.6@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6
+    environment:
+      POSTGRES_USER: synapse
+      POSTGRES_PASSWORD: synapse
+      POSTGRES_DB: alkemio_dev_postgres
+    ports:
+      - '127.0.0.1:55439:5432'
+    volumes:
+      - poc_postgres:/var/lib/postgresql
+    networks:
+      - alkemio_dev_net
+
+  traefik:
+    volumes:
+      - ${SERVER_GO_DIR}/deploy/poc/.generated/traefik-http.yml:/etc/traefik/http.yml:ro
+
+  oidc-service:
+    environment:
+      - OIDC_ALKEMIO_SERVER_URL=http://host.docker.internal:8080
+
+  kratos:
+    ports:
+      - '4434:4434'
+
+  # Slice 13: core serves Hydra's login/consent/logout (through the gateway) and token hook (direct,
+  # internal network); core's startup ensure is the ONE client provisioner (DESIGN-A 3).
+  hydra:
+    environment:
+      - URLS_LOGIN=${HYDRA_PUBLIC_URL}/api/oidc/login
+      - URLS_CONSENT=${HYDRA_PUBLIC_URL}/api/oidc/consent
+      - URLS_LOGOUT=${HYDRA_PUBLIC_URL}/api/oidc/logout
+      - OAUTH2_TOKEN_HOOK_URL=http://host.docker.internal:8080/api/oidc/hook
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+
+  hydra-client-setup:
+    deploy:
+      replicas: 0
+
+volumes:
+  poc_postgres:

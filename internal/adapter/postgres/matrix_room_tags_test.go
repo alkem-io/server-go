@@ -1,0 +1,103 @@
+package postgres
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/testkit"
+)
+
+func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
+	ctx := t.Context()
+	pool := testkit.RegistryDatabase(t)
+	store := registeredStore(t, pgscope.New(pool)).WithNativeRoster(ReadNativeRosterHolders)
+	writer, peer, outsider := creationTestActors(t, pool)
+	conversations := app.ConversationService{Rooms: store}
+	room, err := conversations.CreateConversation(conversationCreateActor(ctx, writer), app.CreateConversationInput{Direct: true, Invitees: []uuid.UUID{peer}})
+	require.NoError(t, err)
+	var system uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='service_actor' LIMIT 1`).Scan(&system))
+	ids := matrixclient.MatrixIDs{Server: "tags.test", System: system}
+	tokens, err := matrixclient.NewSyncTokens(make([]byte, 32))
+	require.NoError(t, err)
+	routes := &matrixclient.SyncRoutes{Envelopes: matrixclient.Envelopes{IDs: ids}, Tokens: tokens,
+		Logger: zap.NewNop(), MaxRequestBytes: 65536, RoomTags: store, Deliveries: store}
+	router := chi.NewRouter()
+	router.Route("/_matrix/client", func(r chi.Router) {
+		routes.Conversations(store, nil)(r)
+		routes.Sliding(r, store, nil, nil)
+	})
+	request := func(actor uuid.UUID, method, path, body string, status int) []byte {
+		t.Helper()
+		actorCtx := conversationCreateActor(ctx, actor)
+		identity, _ := app.MessageIdentityFrom(actorCtx)
+		identity.DeviceID = "tags-fixture"
+		actorCtx = app.WithMessageIdentity(actorCtx, identity)
+		actorCtx = matrixclient.WithSession(actorCtx, matrixclient.Session{ActorID: actor, DeviceID: identity.DeviceID, Authority: identity.Authority})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequestWithContext(actorCtx, method, "/_matrix/client"+path, strings.NewReader(body)))
+		require.Equal(t, status, w.Code, "%s: %s", path, w.Body)
+		return w.Body.Bytes()
+	}
+	tagPath := func(actor, target uuid.UUID) string {
+		return "/v3/user/" + url.PathEscape(ids.User(actor)) + "/rooms/" + url.PathEscape(ids.Room(target)) + "/tags"
+	}
+	authorTags := tagPath(writer, room)
+	request(writer, http.MethodPut, tagPath(peer, room)+"/m.favourite", "{}", http.StatusForbidden)
+	request(outsider, http.MethodGet, tagPath(outsider, room), "", http.StatusForbidden)
+	request(writer, http.MethodGet, tagPath(writer, writer), "", http.StatusForbidden)
+	request(writer, http.MethodPut, authorTags+"/m.favourite", `{"order":null}`, http.StatusBadRequest)
+	request(writer, http.MethodPut, authorTags+"/m.favourite", `{"order":2}`, http.StatusBadRequest)
+	request(writer, http.MethodPut, authorTags+"/m.favourite", `{"order":0.2}`, http.StatusOK)
+	request(writer, http.MethodPut, authorTags+"/u.project", "{}", http.StatusOK)
+	require.JSONEq(t, `{"tags":{"m.favourite":{"order":0.2},"u.project":{}}}`,
+		string(request(writer, http.MethodGet, authorTags, "", http.StatusOK)))
+	require.JSONEq(t, `{"tags":{}}`, string(request(peer, http.MethodGet, tagPath(peer, room), "", http.StatusOK)))
+
+	classic := request(writer, http.MethodGet, "/v3/sync", "", http.StatusOK)
+	require.Contains(t, string(classic), `"type":"m.tag"`)
+	require.NotContains(t, string(request(peer, http.MethodGet, "/v3/sync", "", http.StatusOK)), `"type":"m.tag"`)
+
+	const sliding = "/unstable/org.matrix.simplified_msc3575/sync"
+	body := fmt.Sprintf(`{"conn_id":"tags","lists":{"fav":{"ranges":[[0,9]],"filters":{"tags":["m.favourite"]}}},"room_subscriptions":{%q:{}},"extensions":{"account_data":{"enabled":true}}}`, ids.Room(room))
+	type slidingTagsReply struct {
+		Pos        string `json:"pos"`
+		Lists      map[string]struct{ Count int }
+		Extensions struct {
+			AccountData struct{ Rooms map[string][]json.RawMessage } `json:"account_data"`
+		}
+	}
+	var initial slidingTagsReply
+	require.NoError(t, json.Unmarshal(request(writer, http.MethodPost, sliding, body, http.StatusOK), &initial))
+	require.Equal(t, 1, initial.Lists["fav"].Count)
+	require.Len(t, initial.Extensions.AccountData.Rooms[ids.Room(room)], 1)
+
+	request(writer, http.MethodDelete, authorTags+"/m.favourite", "", http.StatusOK)
+	request(writer, http.MethodDelete, authorTags+"/u.project", "", http.StatusOK)
+	var next slidingTagsReply
+	require.NoError(t, json.Unmarshal(request(writer, http.MethodPost, sliding+"?pos="+url.QueryEscape(initial.Pos), body, http.StatusOK), &next))
+	require.Zero(t, next.Lists["fav"].Count)
+	require.Len(t, next.Extensions.AccountData.Rooms[ids.Room(room)], 1)
+	require.JSONEq(t, `{"type":"m.tag","content":{"tags":{}}}`, string(next.Extensions.AccountData.Rooms[ids.Room(room)][0]))
+
+	// Losing room READ hides an already stored tag in both the direct and sync reads.
+	request(writer, http.MethodPut, authorTags+"/u.project", "{}", http.StatusOK)
+	_, err = pool.Exec(ctx, `DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2`, writer, room)
+	require.NoError(t, err)
+	request(writer, http.MethodGet, authorTags, "", http.StatusForbidden)
+	request(writer, http.MethodDelete, authorTags+"/u.project", "", http.StatusForbidden)
+	require.NotContains(t, string(request(writer, http.MethodGet, "/v3/sync", "", http.StatusOK)), `"u.project"`)
+}

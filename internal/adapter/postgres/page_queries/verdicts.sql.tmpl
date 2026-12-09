@@ -1,0 +1,5 @@
+), demands AS MATERIALIZED (
+ SELECT ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM demand d) AS list
+), verdict AS MATERIALIZED (
+ SELECT v.target,v.privilege FROM demands d,public.authz_evaluate(d.list,false) v(target,privilege,allowed,proofs)
+ WHERE cardinality(d.list)>0 AND v.allowed

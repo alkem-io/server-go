@@ -1,0 +1,2 @@
+ UNION ALL SELECT p.user_id,'notification_preference','',p.purpose_id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+  ARRAY[p.in_app,p.email,p.push] FROM preference_values p

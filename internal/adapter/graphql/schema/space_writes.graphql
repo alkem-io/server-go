@@ -1,0 +1,14 @@
+enum SearchVisibility { PUBLIC, ACCOUNT, HIDDEN }
+
+input ReorderInput { parent: UUID!, ids: [UUID!]! }
+input AboutFacetInput { namespace: String!, name: String!, value: JSON! }
+
+extend type Mutation {
+  updateSpace(id: UUID!, about: UpdateAboutInput, handle: String, tags: [String!], guidelines: JSON, settings: JSON, applicationForm: JSON, listed: Boolean, searchVisibility: SearchVisibility): Space!
+  reorderSubspaces(input: ReorderInput!): Space!
+  pinSubspace(id: UUID!, pinned: Boolean!): Space!
+  setTemplateDefault(scope: UUID!, slot: String!, stage: UUID, template: UUID): [TemplateDefault!]!
+  setSpaceAudience(id: UUID!, audience: Audience!): Space!
+  setSpaceStatus(id: UUID!, event: String!): Space! # a declared space lifecycle event under its transition privilege (ACCOUNT_LICENSE_MANAGE); root spaces only, descendants read the root's status
+  setReferences(owner: UUID!, role: String!, targets: [UUID!]!): Node!
+}

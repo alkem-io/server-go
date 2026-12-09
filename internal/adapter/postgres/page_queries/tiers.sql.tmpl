@@ -1,0 +1,32 @@
+), tier_group AS MATERIALIZED (
+ -- each reference kind, entity type and privilege set the page's rows share, with its type's declared fields, those its
+ -- privileges allow (a platform-scoped field by the platform's verdicts) and an actor type's bound fields they do not
+ -- reach: the declarations and the bindings are each read once for the page, never per group and field
+ SELECT t.lead,t.entity_type,t.privileges,array_agg(f.field) AS declared,
+  array_agg(f.field) FILTER (WHERE CASE WHEN f.platform_scoped THEN f.privilege=ANY(pv.held) ELSE f.privilege=ANY(t.privileges) END) AS passed,
+  COALESCE(array_agg(b.field) FILTER (WHERE b.field IS NOT NULL AND NOT COALESCE(b.read_privilege=ANY(t.privileges),false)),'{}') AS denied
+ FROM (SELECT DISTINCT h.ref='actor' AS lead,h.entity_type,h.privileges FROM node h) t
+ -- the platform's allowed privileges, read from the verdicts once per statement, never per type
+ CROSS JOIN (SELECT ARRAY(SELECT v.privilege FROM verdict v,input x WHERE v.target=x.platform) AS held) pv
+ LEFT JOIN read_field_type f ON f.entity_type=t.entity_type AND f.actor=t.lead
+ LEFT JOIN bound_field b ON t.lead AND b.entity_type=t.entity_type
+ GROUP BY t.lead,t.entity_type,t.privileges
+), selected_fields AS MATERIALIZED (
+ SELECT false AS lead,f AS field FROM input i CROSS JOIN unnest(i.fields) f
+ UNION SELECT true,f FROM input i CROSS JOIN unnest(i.actor_fields) f
+), tier_input AS MATERIALIZED (
+ SELECT t.*,cfg.options->>'handle' AS handle_policy,cfg.read_meta_fields,i.meta_only,cfg.requires_profile,
+  CASE WHEN t.lead AND i.actor_fields&&'{settings,apply}' THEN {{template "settings_attribute.sql.tmpl"}} END AS settings_attribute
+ FROM tier_group t CROSS JOIN input i JOIN face_declaration cfg ON cfg.entity_type=t.entity_type
+), tier AS MATERIALIZED (
+ -- Match shared tier groups to the selected fields, expanded once for the statement.
+ SELECT t.lead,t.entity_type,t.privileges,t.handle_policy,t.settings_attribute,
+  COALESCE(array_agg(f.field::text ORDER BY f.field) FILTER (WHERE f.field IS NOT NULL
+   AND CASE WHEN f.field=ANY(t.declared) THEN f.field=ANY(t.passed)
+    WHEN 'READ'=ANY(t.privileges) THEN t.read_meta_fields IS NOT NULL
+      -- PRINCIPLES #6 protects the obligatory About core of a type with a profile.
+      OR t.meta_only AND t.requires_profile AND f.field IN ('displayName','tagline')
+    ELSE f.field=ANY(t.read_meta_fields) AND 'READ_META'=ANY(t.privileges) END
+   AND NOT f.field=ANY(t.denied)),'{}')::text[] AS allowed_fields
+ FROM tier_input t LEFT JOIN selected_fields f ON f.lead=t.lead
+ GROUP BY t.lead,t.entity_type,t.privileges,t.handle_policy,t.settings_attribute

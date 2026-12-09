@@ -1,0 +1,42 @@
+extend type Query { viewer: Viewer! }
+
+type Viewer {
+  id: UUID!
+  actor: Actor
+  apiKeys: [ApiKey!]! @goField(forceResolver: true) # own keys
+  session: SessionInfo!
+  pageStatus: ViewerPageStatus @goField(forceResolver: true)
+  secondFactorRequirement: SecondFactorRequirement! @goField(forceResolver: true)
+  matrix: MatrixAccess
+  language: String
+  homeSpace: Space
+  account: AccountSummary # my personal account
+  platformPrivileges: [String!]! # the viewer's allowed privileges on the platform node
+  platformRoles: [String!]! # the viewer's live credentials on the platform node
+  recentSpaces(first: Int = 5): [RecentSpace!]! # personal participation, distinct directly joined spaces, latest first; READ-filtered before limit
+}
+
+# The signed-in page shell's auxiliary reads. A field can fail independently of the Viewer and the other fields.
+type ViewerPageStatus {
+  unread: UnreadCounts @goField(forceResolver: true)
+  pendingInvitations: [MembershipRequest!] @goField(forceResolver: true)
+  pendingApplications: [MembershipRequest!] @goField(forceResolver: true)
+  secondFactorRequirement: SecondFactorRequirement @goField(forceResolver: true)
+}
+
+type SecondFactorRequirement { covered: Boolean!, deadline: DateTime, satisfied: Boolean!, secondWayNeeded: Boolean! }
+type MatrixAccess { userId: String!, sessionBaseUrl: String!, expiresAt: DateTime! }
+type RecentSpace { space: Space!, lastParticipatedAt: DateTime! }
+
+type SessionInfo {
+  authenticated: Boolean!
+  issuedAt: DateTime
+  fresh: Boolean!
+  authMethods: [String!]!
+}
+
+type AccountSummary { id: UUID!, host: Actor, canAcceptTransfer: Boolean!, planAssignments: [PlanAssignment!]!, hosted: HostedResources!, externalSubscriptionLinked: Boolean! }
+type PlanAssignment { id: UUID!, plan: Plan!, assignedAt: DateTime!, expiresAt: DateTime, externalRef: String }
+type Plan { id: UUID!, name: String!, scope: PlanScope!, tier: String, sortOrder: Int!, enabled: Boolean! }
+enum PlanScope { ACCOUNT, SPACE }
+type HostedResources { agents: [Agent!]!, spaces: [Space!]!, packs: [InnovationPack!]!, homepages: [InnovationHub!]! }

@@ -1,0 +1,16 @@
+[
+  {"email": "roles-admin@dev.alkem.io", "first_name": "Dev", "last_name": "roles-admin", "display_name": "Dev roles-admin", "platform_roles": ["roles-admin"]},
+  {"email": "operations-admin@dev.alkem.io", "first_name": "Dev", "last_name": "operations-admin", "display_name": "Dev operations-admin", "platform_roles": ["operations-admin"]},
+  {"email": "users-admin@dev.alkem.io", "first_name": "Dev", "last_name": "users-admin", "display_name": "Dev users-admin", "platform_roles": ["users-admin"]},
+  {"email": "settings-admin@dev.alkem.io", "first_name": "Dev", "last_name": "settings-admin", "display_name": "Dev settings-admin", "platform_roles": ["settings-admin"]},
+  {"email": "resource-admin@dev.alkem.io", "first_name": "Dev", "last_name": "resource-admin", "display_name": "Dev resource-admin", "platform_roles": ["resource-admin"]},
+  {"email": "content-full-access@dev.alkem.io", "first_name": "Dev", "last_name": "content-full-access", "display_name": "Dev content-full-access", "platform_roles": ["content-full-access"]},
+  {"email": "support@dev.alkem.io", "first_name": "Dev", "last_name": "support", "display_name": "Dev support", "platform_roles": ["support"]},
+  {"email": "license-manager@dev.alkem.io", "first_name": "Dev", "last_name": "license-manager", "display_name": "Dev license-manager", "platform_roles": ["license-manager"]},
+  {"email": "spaces-reader@dev.alkem.io", "first_name": "Dev", "last_name": "spaces-reader", "display_name": "Dev spaces-reader", "platform_roles": ["spaces-reader"]},
+  {"email": "audit-reader@dev.alkem.io", "first_name": "Dev", "last_name": "audit-reader", "display_name": "Dev audit-reader", "platform_roles": ["audit-reader"]},
+  {"email": "feature-beta-tester@dev.alkem.io", "first_name": "Dev", "last_name": "feature-beta-tester", "display_name": "Dev feature-beta-tester", "platform_roles": ["feature-beta-tester"]},
+  {"email": "feature-virtual-assistant@dev.alkem.io", "first_name": "Dev", "last_name": "feature-virtual-assistant", "display_name": "Dev feature-virtual-assistant", "platform_roles": ["feature-virtual-assistant"]},
+  {"email": "feature-organization-creator@dev.alkem.io", "first_name": "Dev", "last_name": "feature-organization-creator", "display_name": "Dev feature-organization-creator", "platform_roles": ["feature-organization-creator"]},
+  {"email": "feature-vc-campaign@dev.alkem.io", "first_name": "Dev", "last_name": "feature-vc-campaign", "display_name": "Dev feature-vc-campaign", "platform_roles": ["feature-vc-campaign"]}
+]

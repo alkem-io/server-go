@@ -1,0 +1,13 @@
+{
+  "name": "alkemio-import-whiteboard-rehome",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "test": "node --test rehome.test.cjs"
+  },
+  "dependencies": {
+    "@excalidraw-yjs/excalidraw": "0.5.5",
+    "pg": "8.16.3",
+    "yjs": "13.6.27"
+  }
+}

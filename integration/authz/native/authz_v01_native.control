@@ -1,0 +1,7 @@
+comment = 'Alkemio authz v0.1 typed-input native entry'
+default_version = '0.1'
+module_pathname = '$libdir/algebra_native_v01'
+relocatable = false
+schema = 'public'
+superuser = true
+trusted = false

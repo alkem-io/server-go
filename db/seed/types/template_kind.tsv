@@ -1,0 +1,7 @@
+kind	body_root_type	section_name	choice_set_name	picker_filter	basis	note
+classification	\N	\N	core.classification	{}		
+document	document	\N	\N	{}		
+guidelines	\N	core.guidelines	\N	{}		
+post	post	\N	\N	{}		
+response_default	\N	core.response_default	\N	{}		
+space	space	\N	\N	{}		

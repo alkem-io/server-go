@@ -1,0 +1,399 @@
+# Development and operations
+
+This page describes how to build, run, test and ship the Alkemio Go server (module
+`github.com/alkem-io/server-go`). It covers the toolchain, the local stacks, configuration, the Makefile, the
+code generators, the database lifecycle, the legacy importer, the quality gates, CI, the container images and
+the Go conventions the checks enforce.
+
+One module builds six binaries: Core (`cmd/core`, the API server), File (`cmd/file`), Collaboration
+(`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`), the legacy importer (`cmd/importer/cmd`)
+and the Kratos capture installer (`cmd/kratos-capture`).
+
+## Prerequisites and toolchain
+
+| Tool | Version source | Needed for |
+|---|---|---|
+| Go | the `go` directive in `go.mod` | everything |
+| Docker with Compose and buildx | — | local stacks, `make schema-check`, image builds |
+| GNU Make, Bash, Python 3, Git | — | Makefile recipes, `scripts/`, `tools/gates/` |
+| `psql` (PostgreSQL 18 client) | — | `make migrate-version`, schema checks against an external database |
+| sqlc | pinned in `scripts/ci/check.sh` (`sqlc` case) | `make sqlc` |
+| gqlgen | pinned in `go.mod`, run through `tools/gqlgen` | `make gqlgen` |
+| golangci-lint v2 | pinned in `scripts/ci/check.sh` and `.github/workflows/ci.yml` | `make lint`, `make vips-check` |
+| libvips with HEIF, JPEG XL and Poppler support, `pkg-config`, a C compiler | — | building or testing `cmd/file`, `internal/adapter/imaging` and the importer with the `vips` build tag |
+
+gqlgen needs no separate installation: `make gqlgen` runs it with `go run`. sqlc and golangci-lint must be on
+`PATH`.
+
+Core, Collaboration and the migrator build with `CGO_ENABLED=0`. Code that needs libvips is behind the `vips`
+build tag, so `go build ./...` works without libvips installed. To build the tagged code, set `CGO_ENABLED=1`
+and pass `-tags vips` (on Alpine also `musl`, as in the `Dockerfile`).
+
+The database is PostgreSQL 18 with a native authorization extension, `authz_v01_native`, whose sources live in
+`integration/authz/native/` (`kernel.c`, the extension SQL and a `Dockerfile` that builds PostgreSQL with the
+extension). `db/schema.sql` creates the extension, so a stock PostgreSQL image cannot load the schema. The
+local stacks build the right image for you.
+
+## Starting a local stack
+
+There are two Compose-based stacks. Both start from an empty database.
+
+### `make dev-up` (`deploy/dev`)
+
+`make dev-up` runs `scripts/dev-up.sh`, which does five things in order:
+
+1. Starts the dependent services from `deploy/dev/compose.yml` and waits for
+   them: Traefik (gateway), PostgreSQL with the native extension, NATS, Redis,
+   Elasticsearch, Ory Kratos, Ory Hydra, a development mail inbox, Collabora
+   and LiveKit with its helper containers.
+2. Runs `make migrate-up` against the development database.
+3. Builds Core into `bin/alkemio-server` and starts it on the host in the
+   foreground.
+4. Runs the `dev-accounts` Compose service, which creates verified development
+   accounts.
+5. Starts the File and Collaboration containers and a mock of the document
+   signing provider.
+
+Ctrl-C stops Core; the containers keep running. `make dev-down` (or `make dev-down-containerized`) removes
+them.
+
+| Target | Effect |
+|---|---|
+| `make dev-up` | Services in Docker, Core on the host. |
+| `make dev-up-containerized` | Adds `deploy/dev/compose.containerized.yml`: everything in Docker, including Core. |
+| `make dev-qa-up`, `make dev-qa-core`, `make dev-qa-down` | Run `deploy/dev/qa-host.sh`, a variant that restores a data snapshot before Core starts. It needs a snapshot bundle that is not part of this repository. |
+| `make run` | Runs Core alone from source (`go run ./cmd/core`) with `ALKEMIO_CONFIG_PATH`. |
+
+Settings for this stack are in `deploy/dev/dev.env` (ports, URLs, development credentials) and
+`deploy/dev/oidc.env`; `deploy/dev/load-env.sh` loads both. The gateway listens on `DEV_HTTP_PORT` (default
+3000), Core on `PORT` (default 8080) and the mail inbox UI on `DEV_MAIL_UI_PORT` (default 8025). The password
+of the development accounts is the `DEV_ACCOUNT_PASSWORD` entry in `deploy/dev/dev.env`.
+
+Set `DEV_REUSE_IMAGES=1` to skip rebuilding the locally built images.
+
+### `deploy/local`
+
+`deploy/local` is a self-contained Compose project named `phoenix-local` with its own ports, volumes and
+network. It also runs the web client, built from a sibling checkout of `client-web`. `deploy/local/README.md`
+is the full guide; in short:
+
+In Docker mode, `docker compose -f deploy/local/compose.yml up -d --build --wait` runs everything in
+containers. In host mode, add `-f deploy/local/compose.host.yml` and start Core and the client with
+`deploy/local/run-core.sh` and `deploy/local/run-client.sh`.
+
+`deploy/local/update.sh` pulls, migrates and restarts the stack. Elasticsearch is opt-in through the Compose
+profile `search`.
+
+`deploy/import` holds the SQL and restore script that prepare a legacy database as importer input, and
+`deploy/elasticsearch` the API key definition for the search index.
+
+## Configuration
+
+All configuration is read at startup by `internal/config`. There are two sources:
+
+1. A YAML file named by `ALKEMIO_CONFIG_PATH`. The repository root holds a
+   working example, `alkemio.yml`, which the Makefile and the development
+   stacks use by default.
+2. Environment variables.
+
+The YAML file is one document with up to four top-level sections: `shared`, `core`, `file` and
+`collaboration`. Each service reads `shared` and its own section (`OpenInputs` in
+`internal/config/deployment.go`). The importer reads the `core` section.
+
+Rules the loader applies:
+
+- A setting's environment variable is its YAML key in upper case
+  (`database_url` and `DATABASE_URL`). When both are set, the environment
+  variable wins.
+- An omitted setting takes its built-in default.
+- An unknown key in a service section fails startup. The accepted keys per
+  service are listed in `serviceSettings` in `internal/config/deployment.go`.
+- A YAML `null` fails startup, except for a small set of optional fields under
+  `core.public` and the bucket of a bootstrap storage target.
+- The file must contain exactly one YAML document.
+
+The development values of every variable are in `deploy/dev/dev.env`.
+
+### Tracing and metrics
+
+Tracing is off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set (`StartTracing` in
+`internal/config/tracing.go`). When it is set, Core, File and Collaboration export OpenTelemetry
+spans over OTLP/HTTP. The standard `OTEL_*` variables configure the exporter, the sampler and
+the resource attributes. The default service names are `phoenix-core`, `phoenix-file` and
+`phoenix-collaboration`. A log record written inside a traced request carries its `trace_id`.
+
+Core serves Prometheus metrics at `/metrics` (`cmd/core/metrics.go`): request durations, the Go
+runtime, the database pool, and `core_outbox_oldest_pending_seconds`, the age of the oldest
+unpublished outbox event.
+
+### Geocoding
+
+Geocoding is off unless `GEOAPIFY_ENABLED` is true. It then requires `GEOAPIFY_API_KEY`.
+`GEOAPIFY_GEOCODE_REST_ENDPOINT` overrides the endpoint and must be an absolute HTTPS URL
+(`internal/config/geocoding.go`).
+
+## Makefile targets
+
+Run `make <target>` from the repository root.
+
+| Target | What it does |
+|---|---|
+| `build` | `go build ./...`. |
+| `run` | Runs Core from source with `ALKEMIO_CONFIG_PATH`. |
+| `test` | The full test suite with the race detector, then the Python tests under `bench/etl`. Requires live services (see [Tests](#tests)). |
+| `test-coverage`, `check-coverage` | The suite with a coverage profile; `check-coverage` also applies the ratchet. |
+| `test-collaboration` | Builds the File binary and runs the Collaboration round-trip integration test against it. |
+| `lint` | `go vet` and golangci-lint through `scripts/lint-go.py`. |
+| `generate` | All generators in dependency order: `gen-migration`, `gen-registry`, `gen-connections`, `sqlc`, `gqlgen`. |
+| `drift-checks` | Fails when any generated file differs from what its generator produces. |
+| `check-gates` | All source gates that need no database. |
+| `check-gate-selftests` | Unit tests of the gate scripts in `tools/gates`. |
+| `schema-check` | Loads the schema into a throwaway PostgreSQL and runs the guard checks. |
+| `vips-check` | Builds, vets, lints and tests the `vips`-tagged code with CGO. |
+| `migrate-up` | Applies the embedded migration. Requires `MIGRATE_TIMEOUT` (for example `30s`) and uses `DATABASE_URL`. |
+| `migrate-version` | Prints the version and dirty flag from `schema_migrations`. |
+| `migrate-down`, `migrate-down-all`, `migrate-create` | Refused with an explanation: the schema is one generated migration. |
+| `docker`, `docker-collaboration`, `build-collaboration` | Build the Core image, the Collaboration image and the Collaboration binary. |
+| `dev-up`, `dev-down` and variants | The development stack, described above. |
+| `poc-seed`, `poc-fixtures` | Load the proof-of-concept seed and client fixtures from `bench/etl` and `bench/fixtures`. |
+
+## Code generators
+
+Generated files are never edited by hand. Change the source, run the generator, and commit both.
+
+| Generator | Source of truth | Output |
+|---|---|---|
+| `make gen-migration` (`cmd/tools/gen-migration`) | `db/schema.sql`, the TSV row files under `db/seed/`, `db/seed/platform/bootstrap/` | the seed section inside `db/schema.sql`, `migrations/0001_initial.up.sql`, `migrations/0001_initial.down.sql`, `internal/bootstrap/catalog.gen.go` |
+| `make gen-registry` (`cmd/tools/gen-registry`) | row files under `db/seed/` (post kinds, attribute types, entity types) | `internal/kind/registry.gen.go` |
+| `make gen-connections` (`cmd/tools/gen-connections`) | `cmd/tools/gen-connections/manifest.txt`, one paginated type name per line | `internal/adapter/graphql/schema/connections.gen.graphql` (Relay connection and edge types) |
+| `make sqlc` | `internal/adapter/postgres/page_queries/*.sql.in` and `*.sql.tmpl` (rendered first by `cmd/tools/gen-page-reads` into `queries/`), `internal/adapter/postgres/queries/*.sql`, the schema in `migrations/` | `internal/adapter/postgres/sqlc/` |
+| `make gqlgen` (`tools/gqlgen`, configured by `gqlgen.yml`) | `internal/adapter/graphql/schema/*.graphql` | `internal/adapter/graphql/generated/generated.go`, `internal/adapter/graphql/model/models_gen.go` |
+
+The order in `make generate` matters: sqlc reads its schema from `migrations/`, so the migration must be
+regenerated before sqlc runs, and gqlgen reads the generated connection types.
+
+### Drift check
+
+`make drift-checks` proves that generated code is current. It runs `gen-migration -check`, regenerates the
+connection schema, the sqlc output and the gqlgen output, and fails on any `git diff` in the generated paths.
+CI runs the same target.
+
+## Database lifecycle
+
+### One generated migration
+
+`db/schema.sql` is the canonical schema. It holds the DDL (tables, types, functions, triggers, the native
+extension) and a generated seed section between the markers `-- BEGIN GENERATED SEED` and `-- END GENERATED
+SEED`.
+
+`make gen-migration` renders the seed section from the row files in `db/seed/` and writes the whole file as
+the single migration `migrations/0001_initial.up.sql`. The down migration drops and recreates the `public`
+schema. To change the schema, edit `db/schema.sql` or a row file and run `make gen-migration`; never edit the
+files in `migrations/`.
+
+### Seed tables in `db/seed`
+
+The row files are tab-separated, one file per table or vocabulary:
+
+| Directory | Contents |
+|---|---|
+| `db/seed/types` | Entity types, their configuration and allowed hierarchy, post kinds, template kinds. |
+| `db/seed/attributes` | Attribute types, fact types, lifecycle states and transitions, choice sets. |
+| `db/seed/platform` | The platform's root rows: entities, profiles, agents, credentials, licence plans, reserved handles, retention policies. |
+| `db/seed/rules`, `db/seed/rules-vocab` | The authorization rule set (grant rules, criteria, predicates, condition groups, inheritance, implications, eligibility rules, path steps) and its vocabularies. |
+| `db/seed/platform/bootstrap` | Inputs of the Go seed that Core runs at start. |
+
+`db/seed/inventory.tsv` lists every table and says whether its rows come from the migration (`migrate`), are
+created at run time (`instance`) or both.
+
+### Applying the migration
+
+```sh
+make migrate-up DATABASE_URL='postgres://…' MIGRATE_TIMEOUT=30s
+```
+
+This runs `cmd/tools/migrate`, which applies the migrations embedded in the `migrations` package through
+golang-migrate. The same binary is shipped as the `migration` image.
+
+Each applied version leaves a stamp in the comment of the `public` schema: a SHA-256 digest over every
+migration body up to that version (`migrations/ledger.go`). Core does not migrate. At startup it compares the
+stamp with the fingerprint of its own embedded migrations and refuses to start on a mismatch
+(`migrations.Check`, called from `cmd/core/boot.go`). Because the initial migration is regenerated in place
+when the schema changes, a database created from an older schema fails this check and has to be recreated.
+
+### The Go seed in Core
+
+The migration holds the schema and the declaration rows. Initial data is created by Go code in
+`internal/bootstrap`, which Core runs at every start before it serves. The steps run in a fixed order, and
+each creates its item only when it is absent: storage targets from the configuration, the platform assistant,
+the platform's default templates, the host organization, the classification pack, the guidance virtual
+contributor, bootstrap users and their platform roles, the administrator's roles on the host organization, the
+licence plan catalogue, the platform application form and a default space.
+
+A failing step stops startup. Extra bootstrap users can be listed in the configuration
+(`bootstrap.extra_users` in the `core` section, or a file named by `BOOTSTRAP_EXTRA_USERS_CONFIG`); Core
+rejects that list in production mode.
+
+## Legacy data importer
+
+`cmd/importer` copies data from the legacy Alkemio platform into an empty database of this server. It is an
+offline tool: Core never imports or runs it.
+
+The source is a disposable PostgreSQL restore of a legacy database, prepared with the scripts in
+`deploy/import`. The target is a database that has had only the migration applied. The single subcommand is
+`importer import`; its flags name files that hold the source and target connection strings, the file storage
+configuration and the encryption keys (see `cmd/importer/actors/command.go`).
+
+The import runs as an ordered list of families defined in `cmd/importer/cmd/registry.go`: actors, spaces,
+catalogues, templates, accounts, membership, credentials, posts, rooms, audit entries, profiles, files, room
+history, notifications, API keys and final content rewrites. Each family has its own package under
+`cmd/importer/`. The run writes a report with counts and the identifiers of skipped or altered rows.
+
+The importer normalizes images the same way the File service does, so it is built with the `vips` tag.
+
+## Quality gates
+
+### Lint
+
+`make lint` runs `scripts/lint-go.py`. By default it lints the packages that contain files changed since the
+merge base with `LINT_BASE` and reports findings on those files. It lints the whole module when `LINT_FULL=1`
+or when a lint input changed (`.golangci.yml`, `go.mod`, `go.sum`, the lint script, or the lint sections of
+the Makefile and the CI workflow). CI always runs the full lint.
+
+### Tests
+
+`make test` runs `go test -race -count=1` over the module. It requires `DATABASE_URL` (a migrated PostgreSQL
+with the native extension), `NATS_URL` (NATS with JetStream) and `REDIS_ADDR`, and refuses to start without
+them. Skipped tests count as failures, with the exception of a short list of latency tests that need dedicated
+fixtures. Some packages also use Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store.
+
+### Coverage ratchet
+
+`scripts/coverage.sh` runs the suite with a coverage profile over `./internal/...`, `./cmd/...` and
+`./migrations/...`. `scripts/coverage_merge.py` then computes the share of covered statements in handwritten
+code; generated code is excluded. With `--check` (`make check-coverage`) the run fails when that figure is
+below the number in `coverage.baseline`. The baseline is raised as coverage improves; the stated target is
+95%.
+
+### Source gates
+
+`make check-gates` runs the gates below. None needs a database.
+
+| Gate | Implementation | What it enforces |
+|---|---|---|
+| `check-types` | `cmd/tools/check-types` | Counts tables, GraphQL object types and Go domain packages against `db/type-counts.json`. A new table needs a `## <table>` section in `db/proofs.md`. Shrinking always passes; `-update` accepts the current counts. |
+| `check-uuid-types` | `cmd/tools/check-uuid-types` | Handwritten fields and parameters with identifier-like names must be typed UUIDs, not strings. Exceptions are listed with a reason in `scripts/uuid-string-allowlist.txt`. |
+| `check-read-bindings` | `cmd/tools/check-read-bindings` | A type-aware check that handwritten code reaches the database only through the bound query API of the PostgreSQL adapter, and that request handlers derive their context from the request. |
+| `check-entity-inserts` | `scripts/check-entity-inserts.py` | Scans SQL queries and Go string literals for direct `INSERT`, `MERGE` or `COPY` into the core entity and authorization tables; such rows are created through the database factory functions. |
+| `check-sql-actors` | `scripts/check-sql-actors.py` | Rejects calls of the authorization evaluator functions that pass a caller-supplied identity, outside the reviewed probes in `scripts/sql-actor-probes.json`. Runs its own self-test first. |
+| `check-timestamps` | `tools/gates/check_timestamps.py` | Every sqlc `UPDATE` of a table that has an `updated_at` column sets it explicitly. |
+| `check-search-facts` | `tools/gates/check_search_facts.py` | Every write of a column held in the search index is paired, in `tools/gates/search-facts.tsv`, with the fact the search consumer reads and a named test that proves it. |
+| `sql-objects` | `tools/gates/gates.py` | The number of SQL functions and triggers and the total function body lines may not grow compared with the merge base. |
+| `kernel-loops` | `tools/gates/gates.py` | Every loop in `integration/authz/native/kernel.c` uses one of the pinned loop macros, so data-dependent loops check for query cancellation on each iteration. |
+| `sql-plan-baseline` | `tools/gates/gates.py` | `internal/adapter/postgres/sql-plan-baseline.tsv`, an optional list of query-plan exceptions, may not gain or widen entries compared with the merge base. The file does not exist today, so there are no exceptions. |
+
+The three `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`.
+
+### Schema check
+
+`make schema-check` (`scripts/schema-check.sh`) needs Docker, or `LEDGER_DB` set to `psql` arguments for an
+existing server. It:
+
+1. verifies the migration is current (`gen-migration -check`);
+2. starts a throwaway PostgreSQL with the native extension and loads
+   `db/schema.sql` in a single transaction;
+3. checks that every seeded table equals its row file and every instance table
+   is empty, then runs the assertions in `db/guard-checks.sql`;
+4. reruns the guard file with one assertion flipped to false and requires that
+   run to fail, which proves the runner detects failures.
+
+### libvips check
+
+`make vips-check` builds, vets and lints the module with `CGO_ENABLED=1` and the `vips` tag, then runs the
+imaging adapter tests, the signing gateway tests and a set of File service tests against a freshly built File
+binary.
+
+## CI workflows
+
+Workflows are in `.github/workflows`; shared job commands are in `scripts/ci/check.sh`.
+
+### `ci.yml`
+
+Runs on pull requests and on pushes to `develop` and `main`.
+
+| Job | What it runs |
+|---|---|
+| `gate-selftests` | `make check-gate-selftests`. |
+| `gates` | `make check-gates`, after the self-tests pass. |
+| `drift` | `make drift-checks`. |
+| `schema` | `scripts/schema-check.sh` against a PostgreSQL built with the native extension. |
+| `lint` | Full build, `go vet` and golangci-lint. |
+| `test` | The suite in four parallel shards (`importer-1`, `importer-2`, `postgres-graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. |
+| `coverage` | Merges the shard profiles and applies the `coverage.baseline` ratchet. |
+| `sonarqube` | Static analysis scan using `sonar-project.properties`. Advisory. |
+| `vips` | Checks that the built File image uses the same Alpine release as the job, then runs `make vips-check`. |
+| `govulncheck` | Scans the CGO-free build and the libvips build of `cmd/file`. |
+| `trivy` | Scans the tree for dependency, secret and configuration findings. Advisory. |
+| `build-image` | Builds the `core`, `file` and `migration` images without pushing, when a pull request changes `Dockerfile`, `.dockerignore`, `go.mod` or `go.sum`. |
+
+`lint`, `test`, `vips` and `build-image` wait for `gates`, `schema` and `drift`. Draft pull requests skip
+`lint`, `test` and `vips`. The Go version comes from `go.mod` in every job.
+
+### Other workflows
+
+| Workflow | Trigger | Effect |
+|---|---|---|
+| `build-push-deploy.yml` | push to `develop`, or manual | Builds and pushes six images tagged with the commit SHA, optionally runs the legacy import in the target environment, then moves Core, File and Collaboration to the new images. A manual run selects the environment (`dev`, `test` or `sandbox`) and the import mode. |
+| `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension. |
+| `build-release-registry.yml` | a published GitHub release | Builds and pushes the release images. |
+
+## Container images and releases
+
+The root `Dockerfile` is a multi-stage build with one target per image. All runtime images run as the non-root
+user `65532`.
+
+| Target | Binary | Notes |
+|---|---|---|
+| default | `/bin/alkemio-server` (Core) | Alpine runtime, CGO-free, port 8080. Migrations are embedded in the binary. |
+| `file` | `/bin/alkemio-file` | Linked dynamically against libvips, which the runtime layer carries. Port 4003. |
+| `collaboration` | `/bin/alkemio-collaboration` | CGO-free. Port 4006. |
+| `migration` | `/bin/alkemio-migrate` | Built `FROM scratch` with CA certificates. |
+| `importer` | `/bin/alkemio-importer` | libvips runtime, plus the import SQL and the Kratos restore script under `/import`. |
+| `kratos-capture` | `/bin/kratos-capture` | Distroless static runtime. |
+
+The CGO-free binaries are cross-compiled on the build platform. The File and importer binaries are
+cross-linked against a target sysroot when host and target architecture differ, so no emulation is needed.
+
+PostgreSQL with the native extension is a separate image, built from `integration/authz/native/Dockerfile`.
+
+Release flow:
+
+1. Every merge to `develop` publishes images named `alkemio-phoenix-<image>`
+   tagged with the commit SHA and deploys them to the development environment.
+2. Publishing a GitHub release with a tag of the form `vX.Y.Z` builds the
+   `core`, `file`, `migration` and `collaboration` images for `linux/amd64`
+   and tags them `vX.Y.Z`, `vX.Y`, `vX` and `latest`. A pre-release
+   (`vX.Y.Z-suffix`) gets only its full tag. A tag that is not semver fails
+   the workflow. Releases do not deploy.
+
+## Go conventions
+
+**Lint configuration.** `.golangci.yml` (golangci-lint v2) enables errcheck, errorlint, govet, ineffassign,
+staticcheck (all checks except `ST1000`), unused, bodyclose, containedctx, depguard, gocyclo, misspell,
+unconvert, unparam, revive, gocritic, gosec, prealloc and whitespace. There are no exclusion presets and no
+cap on reported issues. Formatting is gofmt and goimports with the local prefix
+`github.com/alkem-io/server-go`. Cyclomatic complexity above 15 is a finding. depguard forbids `reflect` and
+`unsafe` in handwritten code under `internal/app` and `internal/adapter`; tests, generated code and one named
+file at the database edge are exempt.
+
+**Typed UUIDs.** Identifiers are `uuid.UUID` values in Go, never strings. sqlc maps the `uuid` column type
+accordingly, and `check-uuid-types` rejects string-typed identifier fields outside its allowlist.
+
+**Configuration in one package.** Under `internal/`, only `internal/config` reads environment variables and
+the deployment file; other packages receive typed configuration structs. Collaboration and the File
+sub-services keep their own `config` packages under `cmd/`.
+
+**Generated code is never edited.** Files under `internal/adapter/postgres/sqlc/`,
+`internal/adapter/graphql/generated/`, `internal/adapter/graphql/model/models_gen.go`, `*.gen.go`,
+`connections.gen.graphql` and `migrations/0001_initial.*.sql` are generator output. The drift check fails any
+change that does not come from their sources.

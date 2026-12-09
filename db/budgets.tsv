@@ -1,0 +1,55 @@
+query	max_sql	max_ms	note
+config	0	50	
+
+plans	3	50	
+
+resolve	5	50	
+node	7	50	
+spaces	6	100	
+library	6	100	
+templates	6	100	
+templateDefaults	7	100	
+inspectAccess	5	50	
+sendContactMessage	8	500	
+spacePosts	6	100	
+spaceTags	2	79	
+spaceEvents	4	193	
+GET /calendar/event/{uuid}/ics	3	13	
+candidates	9	100	
+actors	6	100	
+mentionCandidates	6	100	
+activity	6	46	
+spaceActivity	6	47	
+
+notifications	2	4	
+
+members	3	461	
+rolePolicies	2	210	
+post	5	188	
+viewer	7	16	
+readMeta	3	50	
+apply	20	500	
+joinSpace	26	500	
+joinOrganization	15	500	
+setPlatformRoles	32	500	
+setPlatformRole	14	500	
+subtree	4	50	
+walk	4	50	
+requests	15	50	
+files	5	13	
+createCatalogue	23	500	
+deleteCatalogue	37	500	
+deleteTemplate	20	500	
+updateTemplate	100	500	
+transfer	8	500	
+updateCatalogue	14	500	
+deletePreflight	4	500	
+auditEntries	3	500	
+identities	2	500	
+activityCreated	6	47	
+responseCreated	3	188	
+postChanged	3	188	
+forumDiscussionCreated	3	188	
+notificationsUnreadCount	2	4	
+search	6	200	
+movePost	20	20	

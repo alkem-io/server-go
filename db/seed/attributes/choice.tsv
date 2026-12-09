@@ -1,0 +1,49 @@
+choice_set_id	value	description	sort_order	settings	created_by	basis
+core|agent_initial_state|00000000-0000-0000-0000-000000000001|external	ready		0	{}	00000000-0000-0000-0000-00000000000b	
+core|agent_initial_state|00000000-0000-0000-0000-000000000001|none	ready		0	{}	00000000-0000-0000-0000-00000000000b	
+core|agent_initial_state|00000000-0000-0000-0000-000000000001|space	initializing		0	{}	00000000-0000-0000-0000-00000000000b	
+core|reaction|00000000-0000-0000-0000-000000000001|default	heart		0	{}	00000000-0000-0000-0000-00000000000b	
+core|reaction|00000000-0000-0000-0000-000000000001|default	hugging-face		1	{}	00000000-0000-0000-0000-00000000000b	
+core|reaction|00000000-0000-0000-0000-000000000001|default	clapping-hands		2	{}	00000000-0000-0000-0000-00000000000b	
+core|reaction|00000000-0000-0000-0000-000000000001|default	light-bulb		3	{}	00000000-0000-0000-0000-00000000000b	
+core|reaction|00000000-0000-0000-0000-000000000001|default	bullseye		4	{}	00000000-0000-0000-0000-00000000000b	
+core|reaction|00000000-0000-0000-0000-000000000001|default	check-mark		5	{}	00000000-0000-0000-0000-00000000000b	
+core|reaction|00000000-0000-0000-0000-000000000001|default	rocket		6	{}	00000000-0000-0000-0000-00000000000b	
+core|search_categories|00000000-0000-0000-0000-000000000001|default	spaces		0	{"type_set":[{"kinds":["space"],"position":"any","entity_type":"space"}]}	00000000-0000-0000-0000-00000000000b	
+core|search_categories|00000000-0000-0000-0000-000000000001|default	collaboration-tools		1	{"type_set":[{"kinds":["text","document","cta","gallery","poll","contributors","spaces","form"],"position":"callout","entity_type":"post"}]}	00000000-0000-0000-0000-00000000000b	
+core|search_categories|00000000-0000-0000-0000-000000000001|default	framings		2	{"type_set":[{"kinds":["excalidraw","richtext","office_text","office_sheet","office_slides","office_drawing","pdf"],"position":"callout","entity_type":"document"}]}	00000000-0000-0000-0000-00000000000b	
+core|search_categories|00000000-0000-0000-0000-000000000001|default	contributions		3	{"type_set":[{"kinds":["text"],"position":"response","entity_type":"post"},{"kinds":["excalidraw","richtext","office_text","office_sheet","office_slides","office_drawing","pdf"],"position":"response","entity_type":"document"}]}	00000000-0000-0000-0000-00000000000b	
+core|search_categories|00000000-0000-0000-0000-000000000001|default	contributors		4	{"type_set":[{"kinds":[],"position":"any","entity_type":"user"},{"kinds":[],"position":"any","entity_type":"organization"}]}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	about		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	activity		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	addUser		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	applicationButton		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	community		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	contactLeads		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	createPost		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	createSubspace		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	events		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	guidelines		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	index		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	intent		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	search		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	subspaceLinks		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	updates		0	{}	00000000-0000-0000-0000-00000000000b	
+core|sidebar_widget|00000000-0000-0000-0000-000000000001|default	virtualContributors		0	{}	00000000-0000-0000-0000-00000000000b	
+core|event_type|00000000-0000-0000-0000-000000000001|default	event		0	{}	00000000-0000-0000-0000-00000000000b	
+core|event_type|00000000-0000-0000-0000-000000000001|default	deadline		1	{}	00000000-0000-0000-0000-00000000000b	
+core|event_type|00000000-0000-0000-0000-000000000001|default	meeting		2	{}	00000000-0000-0000-0000-00000000000b	
+core|event_type|00000000-0000-0000-0000-000000000001|default	milestone		3	{}	00000000-0000-0000-0000-00000000000b	
+core|event_type|00000000-0000-0000-0000-000000000001|default	training		4	{}	00000000-0000-0000-0000-00000000000b	
+core|event_type|00000000-0000-0000-0000-000000000001|default	other		5	{}	00000000-0000-0000-0000-00000000000b	
+core|assistant_capabilities||default	analyze_whiteboard		0	{"display_name":"Analyze Whiteboard","kind":"READ"}	00000000-0000-0000-0000-00000000000b	
+core|assistant_capabilities||default	list_whiteboards		1	{"display_name":"List Whiteboards","kind":"READ"}	00000000-0000-0000-0000-00000000000b	
+core|assistant_capabilities||default	analyze_contributions		2	{"display_name":"Analyze Contributions","kind":"READ"}	00000000-0000-0000-0000-00000000000b	
+core|assistant_capabilities||default	community_activity_summary		3	{"display_name":"Community Activity Summary","kind":"READ"}	00000000-0000-0000-0000-00000000000b	
+core|assistant_capabilities||default	navigate_templates		4	{"display_name":"Navigate Templates","kind":"READ"}	00000000-0000-0000-0000-00000000000b	
+core|assistant_capabilities||default	analyze_audit_log		5	{"display_name":"Analyze Audit Log","kind":"READ"}	00000000-0000-0000-0000-00000000000b	
+core|assistant_capabilities||default	create_whiteboard		6	{"display_name":"Create Whiteboard","kind":"WRITE_ADDITIVE"}	00000000-0000-0000-0000-00000000000b	
+core|assistant_capabilities||default	create_whiteboard_in_space		7	{"display_name":"Create Whiteboard In Space","kind":"WRITE_ADDITIVE"}	00000000-0000-0000-0000-00000000000b	
+core|assistant_capabilities||default	edit_whiteboard_elements		8	{"display_name":"Edit Whiteboard Elements","kind":"WRITE_ADDITIVE"}	00000000-0000-0000-0000-00000000000b	
+core|assistant_capabilities||default	import_whiteboard_scene		9	{"display_name":"Import Whiteboard Scene","kind":"WRITE_ADDITIVE"}	00000000-0000-0000-0000-00000000000b	
+core|assistant_capabilities||default	search_content		10	{"display_name":"Search Content","kind":"READ"}	00000000-0000-0000-0000-00000000000b	

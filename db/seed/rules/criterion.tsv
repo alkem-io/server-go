@@ -1,0 +1,57 @@
+id	subject_match	relation	audience	mode	resource	edge	resource_type	view	condition	needs	basis
+content-full-access@platform	held	content-full-access		exact	00000000-0000-0000-0000-000000000001		platform	direct			
+operations-admin@platform	held	operations-admin		exact	00000000-0000-0000-0000-000000000001		platform	direct			
+users-admin@platform	held	users-admin		exact	00000000-0000-0000-0000-000000000001		platform	direct			
+license-manager@platform	held	license-manager		exact	00000000-0000-0000-0000-000000000001		platform	direct			
+spaces-reader@platform	held	spaces-reader		exact	00000000-0000-0000-0000-000000000001		platform	direct			
+resource-admin@platform	held	resource-admin		exact	00000000-0000-0000-0000-000000000001		platform	direct			
+support@platform	held	support		exact	00000000-0000-0000-0000-000000000001		platform	direct			
+settings-admin@platform	held	settings-admin		exact	00000000-0000-0000-0000-000000000001		platform	direct			
+audit-reader@platform	held	audit-reader		exact	00000000-0000-0000-0000-000000000001		platform	direct			
+roles-admin@platform	held	roles-admin		exact	00000000-0000-0000-0000-000000000001		platform	direct			
+feature-organization-creator@platform	held	feature-organization-creator		exact	00000000-0000-0000-0000-000000000001		platform	direct			
+feature-virtual-assistant@platform	held	feature-virtual-assistant		exact	00000000-0000-0000-0000-000000000001		platform	direct			
+audience:registered	audience		registered					direct			
+audience:anonymous	audience		anonymous					direct			
+identity:any guest	identity			any			guest	direct			
+admin@self	held	admin		self				direct			
+member@self	held	member		self				direct			
+owner@self	held	owner		self				direct			
+associate@self	held	associate		self				direct			
+invitee@self	held	invitee		self				direct			
+inviter@self	held	inviter		self				direct			
+guest-contributor@self	held	guest-contributor		self				direct			
+admin@auth_source:space	held	admin		edge		auth_source	space	direct			
+member@auth_source:space	held	member		edge		auth_source	space	direct			
+admin@parent_spaces:space	held	admin		edge		parent_spaces	space	direct			
+member@parent_spaces:space	held	member		edge		parent_spaces	space	direct			
+member@visibility_parent_alternatives:space	held	member		edge		visibility_parent_alternatives	space	direct			
+member@combined_stop:space	held	member		edge		combined_stop	space	direct			
+member@host_community:space	held	member		edge		host_community	space	direct			
+admin@host:account	held	admin		edge		host	account	direct			
+admin@account:account	held	admin		edge		account	account	direct			
+admin@invitation_account:account	held	admin		edge		invitation_account	account	direct			
+admin@invited_account:account	held	admin		edge		invited_account	account	direct			
+owner@applicant:user	held	owner		edge		applicant	user	direct			
+associate@trusted_org:organization	held	associate		edge		trusted_org	organization	direct			
+admin@member_space:space	held	admin		edge		member_space	space	direct			
+admin@associate_org:organization	held	admin		edge		associate_org	organization	direct			
+identity:creator	identity			edge		creator		direct			
+audience:registered+requires support	audience		registered					direct			
+content-full-access@platform+requires support	held	content-full-access		exact	00000000-0000-0000-0000-000000000001		platform	direct			
+identity:self	identity			self				direct			
+admin@space:space	held	admin		edge		space	space	direct			
+member@space:space	held	member		edge		space	space	direct			
+member@member_space:space	held	member		edge		member_space	space	direct			
+lead@member_space:space	held	lead		edge		member_space	space	direct			
+member@lead_space:space	held	member		edge		lead_space	space	direct			
+lead@lead_space:space	held	lead		edge		lead_space	space	direct			
+admin@lead_space:space	held	admin		edge		lead_space	space	direct			
+member@hosted_space:space	held	member		edge		hosted_space	space	direct			
+lead@hosted_space:space	held	lead		edge		hosted_space	space	direct			
+admin@hosted_space:space	held	admin		edge		hosted_space	space	direct			
+admin@ancestors:space	held	admin		edge		ancestors	space	direct			
+inviter@auth_source:space	held	inviter		edge		auth_source	space	direct			
+lead@self	held	lead		self				direct			
+feature-beta-tester@platform	held	feature-beta-tester		exact	00000000-0000-0000-0000-000000000001		platform	direct			
+feature-vc-campaign@platform	held	feature-vc-campaign		exact	00000000-0000-0000-0000-000000000001		platform	direct			

@@ -1,0 +1,39 @@
+relation	variant	ordinal	kind	direction	pick	repeat	include_origin	reference_role	credential_role	candidate_type	parent_type	origin_condition	while_condition	basis
+auth_source	1	1	parent	forward	each	false	false	\N	\N	\N	\N	\N	\N	
+creator	1	1	creator	forward	each	false	false	\N	\N	\N	\N	\N	\N	
+root	1	1	parent	forward	nearest	true	true	\N	\N	space	platform	\N	\N	
+ancestors	1	1	parent	forward	each	true	false	\N	\N	\N	\N	\N	\N	
+parent_spaces	1	1	parent	forward	each	true	false	\N	\N	space	\N	\N	\N	
+space_terminal	1	1	parent	forward	terminal	true	false	\N	\N	space	\N	\N	\N	
+lineage	1	1	parent	forward	each	true	true	\N	\N	\N	\N	\N	\N	
+visibility_parent_alternatives	1	1	parent	forward	each	false	false	\N	\N	\N	\N	\N	\N	
+visibility_parent_alternatives	2	1	parent	forward	each	true	false	\N	\N	space	\N	\N	self.parent_rights_policy in (inherit)	
+visibility_parent_alternatives	3	1	parent	forward	terminal	true	false	\N	\N	space	\N	\N	self.parent_rights_policy in (inherit)	
+combined_stop	1	1	parent	forward	terminal	true	false	\N	\N	space	\N	\N	self.parent_rights_policy in (inherit) & self.subspace_invites in (true)	
+forum	1	1	parent	forward	nearest	true	false	\N	\N	forum	\N	\N	\N	
+host	1	1	reference	forward	each	false	false	host	\N	\N	\N	\N	\N	
+account	1	1	parent	backward	each	false	false	\N	\N	account	\N	self.entity_type in (organization,user)	\N	
+account	2	1	parent	forward	each	false	false	\N	\N	account	\N	self.entity_type in (virtual_contributor,innovation_pack,innovation_hub)	\N	
+account	3	1	parent	forward	each	false	false	\N	\N	virtual_contributor	\N	self.entity_type in (knowledge_base)	\N	
+account	3	2	parent	forward	each	false	false	\N	\N	account	\N	\N	\N	
+host_community	1	1	parent	forward	nearest	true	false	\N	\N	account	\N	\N	\N	
+host_community	1	2	reference	backward	each	false	false	host	\N	\N	\N	\N	\N	
+applicant	1	1	reference	forward	each	false	false	addressee	\N	\N	\N	\N	\N	
+invited_account	1	1	reference	forward	each	false	false	addressee	\N	\N	\N	\N	self.entity_type in (organization,user)	
+invited_account	1	2	parent	backward	each	false	false	\N	\N	account	\N	\N	\N	
+invited_account	2	1	reference	forward	each	false	false	addressee	\N	\N	\N	\N	self.entity_type in (virtual_contributor)	
+invited_account	2	2	parent	forward	each	false	false	\N	\N	account	\N	\N	\N	
+invitation_account	1	1	parent	backward	each	false	false	\N	\N	membership_request	\N	\N	self.entity_kind in (membership_invitation) & self.lifecycle_state in (invited,accepting)	
+invitation_account	1	2	reference	forward	each	false	false	addressee	\N	\N	\N	\N	self.entity_type in (organization)	
+invitation_account	1	3	parent	backward	each	false	false	\N	\N	account	\N	\N	\N	
+invitation_account	2	1	parent	backward	each	false	false	\N	\N	membership_request	\N	\N	self.entity_kind in (membership_invitation) & self.lifecycle_state in (invited,accepting)	
+invitation_account	2	2	reference	forward	each	false	false	addressee	\N	\N	\N	\N	self.entity_type in (virtual_contributor)	
+invitation_account	2	3	parent	forward	each	false	false	\N	\N	account	\N	\N	\N	
+member_space	1	1	credential	forward	each	false	false	\N	member	space	\N	\N	\N	
+associate_org	1	1	credential	forward	each	false	false	\N	associate	organization	\N	\N	\N	
+trusted_org	1	1	reference	forward	each	false	false	trusted_org	\N	organization	\N	\N	\N	
+space	1	1	parent	forward	nearest	true	false	\N	\N	space	\N	\N	\N	
+content_terminal	1	1	parent	forward	terminal	true	false	\N	\N	\N	\N	\N	self.entity_type in (space,post,room,document)	
+lead_space	1	1	credential	forward	each	false	false	\N	lead	space	\N	\N	\N	
+hosted_space	1	1	credential	forward	each	false	false	\N	owner	account	\N	\N	\N	
+hosted_space	1	2	reference	backward	each	false	false	host	\N	space	\N	\N	\N	

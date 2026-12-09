@@ -1,0 +1,19 @@
+# Add after deploy/dev/compose.yml and acc-db/compose.qa-snapshot.yml.
+services:
+  core-migrate:
+    depends_on:
+      postgres-init: {condition: service_completed_successfully}
+  core:
+    profiles: [containerized]
+  client:
+    profiles: [containerized]
+  file:
+    profiles: !reset []
+    depends_on:
+      core-migrate: {condition: service_completed_successfully}
+  collaboration:
+    profiles: !reset []
+    depends_on:
+      core-migrate: {condition: service_completed_successfully}
+      nats: {condition: service_healthy}
+      file: {condition: service_started}

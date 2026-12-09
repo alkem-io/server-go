@@ -1,0 +1,16 @@
+value	basis
+agent	
+ai_invocation	
+attestation	
+identity_binding	
+membership_request:application	
+membership_request:invitation	
+membership_request:offer	
+membership_request:platform_invitation	
+notification_delivery	
+organization:status	
+organization:verification	
+parked_actor	
+post	
+space	
+user	

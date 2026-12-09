@@ -1,0 +1,366 @@
+# Events, notifications and search
+
+Everything the server does after a request has committed runs from one mechanism: a transactional outbox in PostgreSQL, relayed to a NATS JetStream stream and handled by durable consumers. Activity feeds, the notification inbox, email and push delivery, contribution reporting and the Elasticsearch search index are all projections built by those consumers. None of them is written inline by a mutation, and each can be rebuilt or retried from retained facts.
+
+This page describes that pipeline as it is implemented in `cmd/core`, `internal/adapter/nats`, `internal/app`, `internal/kind`, `internal/search`, `internal/adapter/search`, `internal/reporting` and `db/schema.sql`.
+
+## Overview
+
+```
+mutation tx ──► outbox row ──► relay ──► JetStream stream ALKEMIO ──► durable consumer per capability
+ (PostgreSQL)   (same tx)     (1 s poll)  alkemio.<kind>.<aggregate>      ├─ activity       → activity table
+                                                                          ├─ notifications  → notification + notification_delivery
+                                                                          ├─ search         → Elasticsearch entity index
+                                                                          ├─ search-reindex → full index pass
+                                                                          ├─ reporting      → Elasticsearch contribution index
+                                                                          ├─ identity       → identity provider lifecycle
+                                                                          └─ invitation_claim → membership invitations
+```
+
+## The transactional outbox
+
+### Writing a fact
+
+A mutation enqueues its events through `Transaction.Enqueue` (`internal/adapter/postgres/transaction.go`) inside the same database transaction as its domain writes. Either both commit or neither does, so a fact never describes a change that was rolled back and a committed change never lacks its fact.
+
+`Enqueue` does three things before inserting:
+
+1. It refuses any kind that is not declared in the registry.
+2. It calls the SQL function `outbox_event_facts`, which overwrites declared payload fields with values observed in the database in that transaction (subject, parent, containing space, root space, post kind, attribution, actor and subject references). Caller-supplied values for those fields are discarded. A required observation that is missing aborts the transaction.
+3. For kinds bound to reporting, it freezes an event-time snapshot of the subject's ancestor chain and actor types into the payload.
+
+The row also records the request's correlation id, when there is one.
+
+### The `outbox` table
+
+| Column | Meaning |
+|---|---|
+| `id` | `bigint` identity. The business identity of the event for its whole life. |
+| `kind` | Wire kind, for example `post.published.v1`. |
+| `aggregate_id` | The entity the event is about; the platform id for global events. |
+| `correlation_id` | Request trace id; null for background work. |
+| `payload` | JSON object. |
+| `created_at` | Event time. |
+| `redelivery` | Transport retry generation, starting at 0. Only an operator replay increments it. |
+| `published_at` | Set when the broker has accepted the message. Null means pending. |
+| `notification_intake_complete` | Set by the notification consumer when it has projected the row. |
+
+A partial index on `id WHERE published_at IS NULL` serves the relay. A trigger on the table keeps actor display facts in the payload in the frozen, redactable form shared with activity and notification payloads.
+
+### Kinds
+
+A kind is a dot-separated lower-case name ending in `.v<n>` (`ValidOutboxKind` in `internal/app/outbox.go`). The suffix versions the payload. Each kind is one `attribute_type` row with `kind = 'outbox'`; its `value_schema` is the JSON Schema of the payload and its `options` declare:
+
+| Option | Effect |
+|---|---|
+| `class` | `fact`, `command` or `reconcile`. |
+| `bindings.<capability>` | A consumer for this kind: `owner`, `handler`, `class`, `replay`, `deliver_new`, optional `missing_source`. |
+| `publish_max_age_seconds` | An unpublished row older than this is abandoned instead of published. |
+| `retention.published_max_age_seconds` | A published row older than this is deleted by the sweep; also the per-message broker TTL. |
+| `replay.enabled` | Whether an operator may replay the kind. |
+| `producer.fact_fields` | The payload fields `outbox_event_facts` stamps. |
+
+The registry is loaded once at startup. There is no second list of kinds in Go: a kind the registry does not declare cannot be enqueued, and a binding names its handler by string.
+
+The seed declares these families:
+
+| Family | Kinds |
+|---|---|
+| Activity | `activity.calendar.event.created.v1`, `activity.callout.link.added.v1`, `activity.discussion.comment.v1`, `activity.memo.created.v1`, `activity.post.comment.v1`, `activity.subspace.created.v1`, `activity.update.sent.v1`, `activity.whiteboard.created.v1`, `activity.whiteboard.content.modified.v1` |
+| Content | `post.published.v1`, `post.response.created.v1`, `post.changed.v1`, `post.poll_voted.v1`, `post.poll_edited.v1`, `post.reaction_added.v1`, `forum.discussion.created.v1` |
+| Membership | `member.joined.v1`, `membership.requested.v1`, `membership.decided.v1` |
+| Messaging | `chat.message.changed.v1`, `contact.message.v1` |
+| Identity | `identity.registered.v1`, `identity.email_verified.v1`, `identity.email_changed.v1`, `identity.password_changed.v1`, `identity.second_factor_changed.v1`, `identity.user_profile_removed.v1`, `identity.deactivate.v1`, `identity.reactivate.v1`, `identity.delete.v1` |
+| Platform | `space.created.v1`, `platform.role.changed.v1`, `platform.settings.changed.v1`, `template.defaults_cleared.v1` |
+| Documents | `document.opened.v1`, `document.viewed.v1`, `document.edited.v1`, `document.deleted.v1`, `collab.seed.v1`, `collab.reset.v1`, `file.copy.v1` |
+| Search | `entity.changed.v1`, `search.reindex.v1` |
+
+## The relay
+
+Each core process runs one relay loop (`runOutboxRelay` in `cmd/core/outbox.go`). Every second it:
+
+1. reads up to 100 rows with `published_at IS NULL`, in `id` order;
+2. publishes each to JetStream;
+3. after the broker acknowledges, sets `published_at` on the row matching both `id` and the `redelivery` it read.
+
+A batch stops at the first publish or write-back error and resumes on the next tick. Because the write-back follows the publish, a crash between the two republishes the row: delivery is at least once. Several core replicas may relay the same row; they send the same message id, which the broker deduplicates within its window.
+
+A row older than its kind's `publish_max_age_seconds` is not published. It is deleted and an `audit_entry` with category `outbox`, action `abandoned` is written in the same transaction, recording the outbox id, kind, subject ids and age.
+
+## Stream, subjects and envelope
+
+| Property | Value |
+|---|---|
+| Stream | `ALKEMIO`, created or updated on connect |
+| Subjects | `alkemio.>` |
+| Storage | File |
+| Retention | Limits policy |
+| Duplicate window | 2 minutes |
+| Per-message TTL | Enabled; set from the kind's published-row retention |
+| Subject of a message | `alkemio.<kind>.<aggregate_id>` |
+
+The message body is a JSON envelope:
+
+```json
+{"v":1,"kind":"post.published.v1","aggregate_id":"<uuid>","outbox_id":"123","created_at":"<RFC 3339 UTC>","payload":{}}
+```
+
+`outbox_id` is the row id as a decimal string. `created_at` is the row's event time, not the publish time.
+
+| Header | Value |
+|---|---|
+| `Nats-Msg-Id` | `<outbox id>:<redelivery>` — the broker deduplication key |
+| `Alkemio-Outbox-Id` | The outbox id |
+| `Alkemio-Outbox-Redelivery` | The redelivery generation |
+| Correlation header | The row's correlation id, when present; consumers restore it into their logging context |
+
+The connection retries indefinitely with a one-second wait. At startup, connecting and registering consumers retry transient broker failures with exponential backoff capped at 30 seconds.
+
+### Live signals
+
+`internal/adapter/nats/live.go` also publishes loss-tolerant signals on plain NATS subjects `live.<topic>.<key>`, outside the stream: only current subscribers receive them and nothing is stored. They are sent after commit to tell connected clients that something appeared (`created`, keyed by each ancestor of the new item) or that an inbox changed (`inbox`, keyed by recipient). GraphQL subscriptions follow these, and can also follow a fact's subject directly.
+
+## Consumers
+
+### One durable consumer per capability
+
+At startup `serveWithOutbox` groups the registry's bindings by capability and creates one JetStream durable pull consumer for each, named after the capability and filtered to `alkemio.<kind>.*` for every kind bound to it. A capability has exactly one handler; core refuses to start if a capability declares two.
+
+| Capability | Handler | Result |
+|---|---|---|
+| `activity` | `activity.materialize` | Rows in `activity` |
+| `notifications` | `notifications.intake` | Rows in `notification` and `notification_delivery` |
+| `search` | `search` | Entries in the Elasticsearch entity index |
+| `search-reindex` | `search-reindex` | A full pass over the index |
+| `reporting` | `reporting` | Documents in the contribution index |
+| `identity` | `identity.lifecycle` | Deactivate, reactivate and delete at the identity provider |
+| `invitation_claim` | `membership.invitation_claim` | Pending invitations claimed by a newly registered or verified user |
+
+`reporting` is disabled when no reporting index is configured, and `search` and `search-reindex` are disabled when no Elasticsearch URL is configured. A disabled capability gets no consumer and is left out of retention accounting.
+
+Consumer settings: explicit acknowledgement, `MaxAckPending = 1`, unlimited broker redelivery, and the backoff list from `capability_consumer_backoff` in `alkemio.yml` (default `[1s, 5s, 30s, 2m, 10m]`). A binding with `deliver_new` starts at messages published after the consumer was created; the others start from the beginning of the stream.
+
+The collaboration service additionally uses an ephemeral consumer on `alkemio.document.deleted.v1.*` to close the live editing room of a deleted document (`internal/adapter/nats/collaboration.go`).
+
+### Delivery guarantees
+
+Delivery is at least once and unordered across rows. Handlers are written so that repeating a message is harmless: they key their effect on the outbox id or re-read current state.
+
+For each message the consumer (`internal/adapter/nats/consumer.go`):
+
+1. Decodes the envelope and the redelivery header. An undecodable message is quarantined, never retried into a handler.
+2. Reads the current `redelivery` of the source row from the database.
+   - If the row's generation is newer than the message's, the message is superseded and acknowledged.
+   - If it is older, the message is invalid and quarantined.
+   - If the row is gone, the message is quarantined, unless the binding's policy is `destination_receipt` and the handler confirms the effect was already applied, in which case it is acknowledged.
+   - If the database read fails, the message is negatively acknowledged with the backoff delay.
+3. Calls the handler. Success is double-acknowledged.
+4. On failure, negatively acknowledges with the delay for that delivery number. A message gets five delivery attempts; on the fifth failure, or any later delivery, it is quarantined.
+
+**Quarantine** writes a dead letter and then acknowledges. A dead letter is an `audit_entry` row with category `outbox` and action `dead_letter`, holding the capability, subject, outbox id, redelivery and a reason; the payload is not copied. Its id is a deterministic UUID derived from capability, outbox id and redelivery, so repeated quarantine of the same attempt writes one row. If the dead letter cannot be stored, the message is negatively acknowledged and tried again later, so a message is never dropped without a record.
+
+### Coalescing consumers
+
+The `search` consumer runs in coalescing mode. After the first message it keeps pulling for a 250 ms window, up to 100 messages, then makes one reconcile call for the distinct targets of the whole window. Each message keeps its own admission check and is acknowledged only if all of its own targets succeeded. This turns a burst of edits to one entity into one index write.
+
+### Operator replay
+
+`ops(command: "outbox-replay", args: {ids: [...], capability: "..."})` republishes dead-lettered rows. It requires the `PLATFORM_OPERATIONS_ADMIN` privilege on the platform. In one transaction it checks that the kind and capability are declared replayable, that the row is still within its publication deadline, that the row is published, and that a dead letter exists for the current attempt; it then increments `redelivery`, clears `published_at` and appends a `platform_operations` audit entry. The relay publishes the row again under a new message id. Every capability bound to the kind receives the replay, which is why a kind is replayable only when all its bindings declare `replay`.
+
+### Retention of published rows
+
+A periodic sweep (`SweepExpiredPublishedOutbox`) deletes published rows older than the kind's `published_max_age_seconds` (seven days in the seed), 1,000 at a time. When completion cannot be established for a deleted row — notification intake never completed, or the kind has more than one active consumer — the sweep also writes an `outbox`/`abandoned` audit entry in the same transaction.
+
+## Activity
+
+The `activity` table is an append-only event log, range-partitioned by `created_at` with a default partition. Feeds are computed at read time from it; there are no per-user feed tables.
+
+The `activity.materialize` handler re-reads the source outbox row, verifies that the message matches it, redacts erased actor facts from the payload, and inserts one row whose `id`, `type`, `actor_id`, `subject_id`, `scope_id` (containing space) and `root_id` (top-level space) come from the SQL function `activity_projection`. The insert is skipped when the row already exists, when a referenced entity is gone, or when the kind's activity retention has passed. The handler reports the outcome as `applied`, `duplicate`, `invalid`, `not_selected` or `activation_age_exceeded`. After commit a `created` live signal goes to the spaces above the scope.
+
+Kinds bound to `activity` include the `activity.*` family, `post.published.v1`, `post.response.created.v1` and `member.joined.v1`.
+
+The GraphQL queries `activity` and `spaceActivity` (`internal/adapter/graphql/schema/notifications.graphql`) page over the table with a cursor of `(created_at, row id)`. The read runs inside the caller's read scope and the database marks each candidate row visible or not for that caller; only visible rows are returned, and a page made entirely of hidden rows still advances the cursor.
+
+## Notifications
+
+### Purposes
+
+A notification purpose is an `attribute_type` row with `kind = 'notification'`. The seed declares 48. Each declares:
+
+| Option | Meaning |
+|---|---|
+| `category` | `messages`, `organization`, `platform`, `space_admin`, `space_member` or `virtual_contributor` |
+| `channels` | Subset of `inapp`, `email`, `push` |
+| `defaults` | Whether each channel is on when the user has not chosen |
+| `locked` | Channels the user cannot change |
+| `source_kinds` | The outbox kinds that can produce it |
+| `debounce` | Per channel: `mode` (`immediate`, `leading` or `digest`) with `quiet` and `max` in seconds |
+| `channels_by_actor_kind` | Channel restrictions by recipient type; guests receive none |
+| `support_fallback` | Whether an email may go to the platform support address when there is no other destination |
+
+`db/notification-catalog.tsv` lists the user-facing purposes with their category, channels and defaults, and is read by the test fixtures in `internal/testkit`. Clients read the live registry through the `notificationKinds` query.
+
+For example, `post.published.v1` produces `post_published`, `member.joined.v1` produces `member_joined` and two others, and `chat.message.changed.v1` produces `mention`, `comment_reply`, the conversation-message purposes and several more.
+
+Most purposes are `immediate` on every channel. The two conversation-message purposes are `digest` on push and email, and the reaction purpose is `leading` on email.
+
+### Intake
+
+The `notifications.intake` handler (`MaterializeNotification` in `internal/adapter/postgres/notification_repo.go`) turns one fact into inbox rows and delivery rows in one transaction:
+
+1. **Claim.** It sets `notification_intake_complete` on the outbox row. If the flag was already set, the message is a duplicate and nothing happens. If the fact is older than the platform's activation window (24 hours in the seed), intake is skipped.
+2. **Resolve.** For each purpose whose `source_kinds` contains the fact's kind, the purpose's Go handler (`internal/kind/notification*.go`, registered with `RegisterNotification`) reads current state and returns an audience and a renderer. An audience is a set of named recipients, the holders of given roles on a resource, or a declared audience, minus exclusions such as the acting user.
+3. **Decide.** One SQL statement (`NotificationRecipientDecisions`) expands the audiences into recipients. It keeps only actors that are not parked and for whom the authorization check grants `read` on the fact's aggregate, evaluated as that recipient. It joins each recipient's stored preferences and remaining push allowance.
+4. **Select channels.** A channel is used when the purpose offers it, the recipient's preference (or the default) enables it, the recipient's actor kind allows it, and — for email — the recipient has an address.
+5. **Schedule.** `immediate` channels proceed. `leading` and `digest` channels go through a per-recipient window state that decides whether they proceed now; a digest that falls due is rendered later by the delivery worker.
+6. **Render and store.** The renderer produces the per-channel payload. In-app rows go to `notification`; email and push rows go to `notification_delivery`. An `inbox` live signal is sent to each recipient after commit.
+
+If the source or its sender has been removed or erased by the time intake runs, the fact is suppressed and logged rather than failed. A fact that removes a chat message deletes the notification rows produced for that message.
+
+### In-app inbox
+
+`notification` holds one row per recipient per fact per purpose, partitioned by month on `created_at`.
+
+- The id is deterministic: a UUIDv5 of the recipient and `<outbox id>:<purpose>`. `created_at` is the event time. Redelivering or replaying a fact therefore writes the same rows.
+- `payload` is frozen at intake (names, titles, references).
+- `state` is `unread`, `read` or `archived`; marks are the recipient's own data.
+
+Clients use `notifications` (paged, filterable by category, archived rows hidden), `viewer.unread`, `markNotifications`, and the `notificationsUnreadCount` subscription. The inbox is the caller's own; an anonymous caller gets an empty page.
+
+The sweep keeps an inbox to the configured age and size (`core.notifications.inbox`, default 90 days and 100 rows per recipient) and creates partitions ahead of time.
+
+### Preferences
+
+`notification_preference` stores a user's channel choice per purpose only where it differs from the purpose's defaults; an absent row means the defaults apply. Preferences are read at intake.
+
+### External delivery
+
+`notification_delivery` is the work queue for email and push. Its key is `(outbox_id, purpose, destination_key, channel)`, so one fact produces at most one delivery per recipient, purpose and channel.
+
+The delivery worker (`NotificationDeliveryWorker` in `internal/app/notification_delivery.go`) runs every second:
+
+1. Claims one row, incrementing `attempts`. Before sending, the claim suppresses the row if its source row, its recipient or any actor it refers to no longer exists or is parked.
+2. Sends through the channel's transport.
+3. Records the result.
+
+| State | Meaning |
+|---|---|
+| `sending` | Waiting for an attempt, in an attempt, or waiting to retry after `provider_failed` |
+| `sent` | The provider accepted it |
+| `sent_unknown` | The attempt ended without a known result; it is retried |
+| `suppressed` | Deliberately not sent: `source_or_actor_erased`, `sender_erased`, `endpoint_gone` or `email_blacklisted` |
+| `dead_letter` | Given up: `exhausted` (attempt limit) or `expired` (too old) |
+
+The platform configuration sets the attempt limit (5) and the maximum delivery age (24 hours). An attempt with no recorded result after 10 minutes is reclaimed as `sent_unknown`. Reaching `sent`, `suppressed` or `dead_letter` clears the stored destination and rendered payload. The transport receives a stable provider key derived from the row key, so a provider that supports idempotency keys can collapse a repeated send.
+
+Transports are configured per deployment (`cmd/core/notification_transports.go`):
+
+| Channel | Adapter | Package |
+|---|---|---|
+| Email | SMTP | `internal/adapter/smtp` |
+| Push (browser) | Web Push | `internal/adapter/push/webpush.go` |
+| Push (iOS) | APNs | `internal/adapter/push/apns.go` |
+| Push (Android) | FCM | `internal/adapter/push/fcm.go` |
+
+Core refuses to start when a purpose bound to an active fact uses email and SMTP is not configured, or uses push and no push sender is configured. An email address on the block list is suppressed rather than sent.
+
+### Push devices
+
+`push_subscription` holds a user's devices: a declared transport, a unique endpoint, the Web Push key pair for browser subscriptions, a status (`active`, `disabled`, `expired`) and a last-active time. Clients manage them with `subscribePush`, `unsubscribePush`, `enablePush` and `viewer.pushSubscriptions`.
+
+A push delivery is sent to every active device of the recipient and counts as delivered when at least one device accepts it. A device whose endpoint reports gone is marked accordingly. Push to one recipient is limited per minute (10 in the seed); digest pushes are not counted against the limit. Browser devices that are expired or inactive for the configured period (30 days) are removed by the sweep. iOS pushes carry a badge count of pushes sent since the user last called `resetPushBadgeCount`.
+
+## Contribution events
+
+When `ELASTIC_INDEX_ACTIVITY_NAME` is set, the `reporting` capability (`internal/reporting`) writes contribution documents to that Elasticsearch index. It consumes, among others, `member.joined.v1`, `post.published.v1`, `post.response.created.v1`, `post.poll_voted.v1`, `post.poll_edited.v1`, `chat.message.changed.v1`, `activity.subspace.created.v1`, `activity.calendar.event.created.v1` and the `document.*` usage facts.
+
+Each fact maps to one or more typed documents such as `SPACE_JOINED`, `SUBSPACE_CREATED`, `CALLOUT_CREATED`, `CALENDAR_EVENT_CREATED` or `POLL_VOTE_CONTRIBUTION`, carrying the subject id and name, the space, the author fields, the environment and a timestamp. Names and types come from the snapshot frozen into the payload at enqueue time, not from current state, so a later rename or deletion does not change what is reported.
+
+Every document has a deterministic id (`phoenix:<environment>:<key>:<type>`) and is written create-only. A conflict answer means it was written before and counts as success, which makes redelivery safe.
+
+## Search
+
+### A rebuildable projection
+
+The search index holds nothing that is not derived from PostgreSQL. Every write to it starts by re-reading the current state of the entities involved, so a fact only says *what to look at*, never *what to write*. Consequences:
+
+- duplicated and reordered messages converge on the same index content;
+- index writes carry no version;
+- deleting the index loses nothing: a full pass rebuilds it from the database.
+
+Search is on when `ELASTICSEARCH_URL` is set. The client (`internal/adapter/search/index.go`) uses one index named `phoenix-entities-v<mapping version>`, an optional API key and an optional CA certificate as the only trust root. Every call has a 10-second timeout and client retries are disabled. Building the client contacts nothing, so core starts and serves while Elasticsearch is down.
+
+### What is indexed
+
+The mapping (`internal/adapter/search/mapping.go`) is strict — unknown fields are rejected:
+
+| Field | Type | Content |
+|---|---|---|
+| `id` | keyword | Entity id; also the document id |
+| `entity_type`, `kind`, `position` | keyword | Type, post or document kind, and `callout` or `response` |
+| `depth` | byte | For a space, the number of spaces above it |
+| `ancestors` | keyword | Ids of every ancestor |
+| `stage_id` | keyword | The stage of the containing callout |
+| `display_name`, `tagline`, `description`, `location`, `tags` | text | Profile text, each truncated to 32 KiB |
+
+Which entities are indexed is declared by the seeded `search_categories` choice set. Each category is a set of `(entity type, kinds, position)` tuples:
+
+| Category | Indexed |
+|---|---|
+| `spaces` | Spaces |
+| `collaboration-tools` | Posts placed directly under a space (callouts), of the listed kinds |
+| `framings` | Content documents of a callout |
+| `contributions` | Text posts under a callout, and content documents of such responses |
+| `contributors` | Users and organizations |
+
+An entity is not indexed when it is a tombstone, is template-authoring content, has a type excluded from search listing, or matches no tuple. For spaces and actors the indexed text fields are fields their public face discloses.
+
+### How facts keep the index current
+
+The `search` capability is bound to `entity.changed.v1`, `space.created.v1`, `activity.subspace.created.v1`, `post.published.v1`, `post.response.created.v1`, `identity.registered.v1` and `document.deleted.v1`. `search.Keys` turns a message into reconcile targets:
+
+- creation facts name their aggregate **and its subtree**;
+- `entity.changed.v1` names the subjects in its payload, some flagged as subtrees;
+- any other bound kind names its aggregate.
+
+`Service.Reconcile` (`internal/search/reconcile.go`) then, for the distinct targets of a coalescing window:
+
+1. reads the targets from the database in one query;
+2. for a target that is gone or a tombstone, deletes its entry and every entry naming it as an ancestor;
+3. for a target that exists but is no longer indexable, deletes its entry, and sweeps its descendants if it had one;
+4. otherwise writes its entry and, for a subtree target, the entries of all its current descendants;
+5. sends writes and deletes through the bulk API in requests of at most 500 actions, checking every item.
+
+A message is acknowledged only when every target it named succeeded. A rejected item, a failed request or a `429` fails the affected messages, which follow the normal retry and quarantine path.
+
+A build-time gate, `tools/gates/check_search_facts.py`, keeps the fact coverage complete. It finds every SQL write to a column the index holds (profile text, labels, an entity's parent or type, a post's stage or kind, a document's role or type) and requires a row in `tools/gates/search-facts.tsv` naming either the fact that write enqueues together with the test proving it, or a listed exemption reason.
+
+### Full pass and reconcile
+
+A full pass is the outbox command `search.reindex.v1`, handled by the `search-reindex` consumer with a 30-minute acknowledgement wait (`internal/search/pass.go`):
+
+1. page through every entity of an indexed type in the database, 500 ids at a time, and write the entry of each indexable one;
+2. page through every entry in the index, 1,000 at a time, and delete those whose entity is absent or no longer indexable.
+
+The pass runs beside the incremental consumer and is safe to repeat. It is enqueued from three places:
+
+| Trigger | Detail |
+|---|---|
+| Empty index | On first use, core ensures the index exists and, if it holds no entries, enqueues a pass |
+| Schedule | Every day at 02:00 UTC (`runSearchMaintenance` in `cmd/core/search.go`) |
+| Operator | `ops(command: "reindex")`, which requires `PLATFORM_OPERATIONS_ADMIN` on the platform and writes its audit entry in the same transaction as the command |
+
+A changed mapping changes the index name, so a new mapping version starts from an empty index and fills itself by the same pass. An existing index whose stored mapping differs from the compiled one is not written to.
+
+### Querying
+
+`search(input: SearchInput!)` (`internal/adapter/graphql/schema/search.graphql`, `internal/app/search.go`) returns one bucket per requested category, in seeded order.
+
+- Input: 1 to 5 terms of at most 128 characters; optional `scope` (a space), `stage`, `categories`, `types` (`SPACE` or `SUBSPACE`); `size` times the number of categories at most 40.
+- Terms are matched as plain text with a `multi_match` over display name (weight 3), tags (weight 2), tagline, description and location. They are never parsed as a query language.
+- Elasticsearch returns up to 1,000 ranked candidate ids per bucket and no content.
+- The database then judges every candidate as the requesting actor in one evaluation: `READ_META` on a space or actor candidate; for content, `READ` on the candidate and on each of its ancestors. Only admitted candidates are returned, and paging and totals count admitted candidates only. A `scope` or `stage` the caller cannot read answers as one with no matches.
+- Returned hits are rendered from the database, not from the index. A second index query supplies the matched terms.
+- Bucket cursors are sealed and bound to the request's terms, scope, stage, types and category.
+
+At most eight searches are evaluated at once per core process, and the index work of one request is bounded to five seconds. When search is off, the index is unreachable, or the deadline passes, the query fails as unavailable; it does not return a partial answer.

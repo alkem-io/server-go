@@ -1,0 +1,58 @@
+package config
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestFileConfigurationRequiresKeysStorageAndCore(t *testing.T) {
+	public, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	raw, err := json.Marshal(map[string]string{"fixture": base64.StdEncoding.EncodeToString(public)})
+	require.NoError(t, err)
+	t.Setenv("UPLOAD_PUBLIC_KEYS", string(raw))
+	t.Setenv("DATABASE_URL", "postgres://file@db.example/alkemio")
+	t.Setenv("DB_TRANSACTION_TIMEOUT", "30s")
+	t.Setenv("CORE_INTERNAL_URL", "http://core.example:8081")
+	t.Setenv("FILE_CACHE_DIR", t.TempDir())
+	t.Setenv("FILE_CACHE_BYTES", "4096")
+	t.Setenv("FILE_PORT", "4003")
+	t.Setenv("FILE_CORE_TIMEOUT", "3s")
+	t.Setenv("FILE_UPLOAD_STALL_TIMEOUT", "5s")
+	t.Setenv("FILE_REPLICA_INTERVAL", "10s")
+	cfg, err := LoadFile()
+	require.NoError(t, err)
+	require.Equal(t, public, cfg.UploadPublicKeys["fixture"])
+	require.EqualValues(t, 4096, cfg.CacheBytes)
+	require.Equal(t, 3*time.Second, cfg.CoreTimeout)
+	require.Equal(t, 5*time.Second, cfg.UploadStallTimeout)
+	require.Equal(t, ":8443", cfg.InternalAddress)
+	require.Equal(t, 10*time.Second, cfg.ReplicaInterval)
+	t.Setenv("COLLAB_INTERNAL_URL", "http://collaboration:4016/")
+	cfg, err = LoadFile()
+	require.NoError(t, err)
+	require.Equal(t, "http://collaboration:4016", cfg.CollabInternalURL)
+	t.Run("UPLOAD_PUBLIC_KEYS", func(t *testing.T) {
+		for _, value := range []string{"", `{}`, `{"fixture":"bad"}`, `{"":"YQ=="}`} {
+			t.Setenv("UPLOAD_PUBLIC_KEYS", value)
+			_, err := LoadFile()
+			require.ErrorContains(t, err, "UPLOAD_PUBLIC_KEYS")
+		}
+	})
+	for _, name := range []string{"CORE_INTERNAL_URL", "FILE_CACHE_DIR", "FILE_CACHE_BYTES", "FILE_PORT", "FILE_CORE_TIMEOUT", "FILE_UPLOAD_STALL_TIMEOUT", "FILE_REPLICA_INTERVAL", "MAX_UPLOAD_SIZE", "DATABASE_URL", "COLLAB_INTERNAL_URL"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "invalid")
+			if name == "CORE_INTERNAL_URL" || name == "DATABASE_URL" {
+				t.Setenv(name, "")
+			}
+			_, err := LoadFile()
+			require.ErrorContains(t, err, name)
+		})
+	}
+}

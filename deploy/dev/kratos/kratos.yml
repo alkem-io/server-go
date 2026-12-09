@@ -1,0 +1,76 @@
+# Development Kratos. Compose supplies the DSN, public URL and client routes.
+version: v26.2.0
+dsn: memory
+
+serve:
+  public:
+    cors:
+      enabled: true
+  admin:
+    base_url: http://kratos:4434/
+
+selfservice:
+  methods:
+    password:
+      enabled: true
+    link:
+      enabled: true
+    oidc:
+      enabled: true
+    passkey:
+      enabled: true
+      config:
+        rp:
+          id: localhost
+          display_name: Alkemio
+    totp:
+      enabled: true
+      config:
+        issuer: Alkemio Local
+    lookup_secret:
+      enabled: true
+    webauthn:
+      enabled: true
+      config:
+        passwordless: false
+        rp:
+          id: localhost
+          display_name: Alkemio
+
+  flows:
+    settings:
+      privileged_session_max_age: 15m
+    recovery:
+      enabled: true
+      use: link
+    verification:
+      enabled: true
+      use: link
+    login:
+      lifespan: 10m
+    registration:
+      lifespan: 10m
+
+session:
+  lifespan: 720h
+  earliest_possible_extend: 360h
+
+secrets:
+  cookie:
+    - dev-only-kratos-cookie-secret-not-for-production
+
+identity:
+  default_schema_id: default
+  schemas:
+    - id: default
+      url: file:///etc/config/kratos/identity.schema.json
+
+courier:
+  smtp:
+    connection_uri: smtp://swarmail:1025/?disable_starttls=true
+    from_name: Team Alkemio
+    from_address: info@alkem.io
+
+log:
+  level: info
+  format: text

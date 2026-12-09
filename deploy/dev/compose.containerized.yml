@@ -1,0 +1,157 @@
+# Use with compose.yml through make dev-up-containerized.
+x-core-database-url: &core-database-url postgres://${DEV_DB_USER}:${DEV_DB_PASSWORD}@postgres:5432/alkemio?sslmode=disable
+
+services:
+  traefik:
+    command:
+      - --entrypoints.web.address=:${DEV_HTTP_PORT}
+      # Core uses port 8080 in this network namespace.
+      - --entrypoints.traefik.address=127.0.0.1:8081
+      - --providers.file.filename=/etc/traefik/routes.yml
+      - --ping=true
+    environment:
+      DEV_CORE_UPSTREAM: http://127.0.0.1:${PORT}
+      DEV_CORE_PRIVATE_UPSTREAM: http://127.0.0.1:8443
+      DEV_CLIENT_UPSTREAM: http://client:8080
+    networks:
+      default:
+        aliases: [core-internal]
+    extra_hosts: !reset []
+    ports: !override ['127.0.0.1:${DEV_HTTP_PORT}:${DEV_HTTP_PORT}']
+    healthcheck:
+      test: ['CMD', 'traefik', 'healthcheck', '--ping', '--entrypoints.traefik.address=127.0.0.1:8081']
+
+  calls-tls:
+    environment:
+      CALLS_GATEWAY: traefik:${DEV_HTTP_PORT}
+
+  postgres:
+    ports: !reset []
+
+  kratos:
+    extra_hosts: !reset []
+    ports: !reset []
+
+  hydra:
+    environment:
+      OAUTH2_TOKEN_HOOK_URL: http://traefik:${PORT}/api/oidc/hook
+    extra_hosts: !reset []
+    ports: !reset []
+
+  nats:
+    ports: !reset []
+
+  redis:
+    ports: !reset []
+
+  elasticsearch:
+    ports: !reset []
+
+  collabora:
+    environment:
+      aliasgroup1: http://traefik:${DEV_HTTP_PORT}
+
+  collaboration:
+    profiles: !reset []
+    ports: !reset []
+    depends_on:
+      core-migrate: { condition: service_completed_successfully }
+      file: { condition: service_healthy }
+      nats: { condition: service_healthy }
+    extra_hosts: !reset []
+    environment:
+      AUTH_SERVICE_URL: http://core-internal:8443
+
+  core-migrate:
+    build:
+      context: ../..
+      target: migration
+    depends_on:
+      postgres-init: { condition: service_completed_successfully }
+    command: ['-database', *core-database-url, '-timeout', '5m']
+
+  core:
+    build: ../..
+    depends_on:
+      traefik: { condition: service_healthy, restart: true }
+      core-migrate: { condition: service_completed_successfully }
+      hydra: { condition: service_healthy }
+      kratos: { condition: service_healthy }
+      nats: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      elasticsearch: { condition: service_healthy }
+    # Hydra advertises the browser's localhost issuer and token URLs. The shared
+    # loopback lets Core use those same URLs for discovery and token exchange.
+    network_mode: service:traefik
+    env_file: [dev.env, oidc.env]
+    environment:
+      DATABASE_URL: *core-database-url
+      NATS_URL: nats://nats:4222
+      REDIS_HOST: redis
+      REDIS_PORT: '6379'
+      ELASTICSEARCH_URL: http://elasticsearch:9200
+      EMAIL_SMTP_HOST: swarmail
+      EMAIL_SMTP_PORT: '1025'
+      HYDRA_ADMIN_URL: http://hydra:4445
+      AUTH_ORY_KRATOS_PUBLIC_BASE_URL_SERVER: http://kratos:4433
+      AUTH_ORY_KRATOS_ADMIN_BASE_URL_SERVER: http://kratos:4434
+      KRATOS_CAPTURE_DATABASE_URL: postgres://${DEV_DB_USER}:${DEV_DB_PASSWORD}@postgres:5432/kratos?sslmode=disable
+      ALKEMIO_CONFIG_PATH: /etc/alkemio.yml
+      EMAIL_SMTP_HOST: swarmail
+      EMAIL_SMTP_PORT: '1025'
+      PUBLIC_CONFIG:
+      MATRIX_SERVER_NAME:
+      MATRIX_HOMESERVER_URL:
+      MATRIX_SYNC_TOKEN_KEY: ${MATRIX_SYNC_TOKEN_KEY:-}
+      CAPABILITY_CONSUMER_BACKOFF:
+      DB_TRANSACTION_TIMEOUT:
+      FILE_CACHE_RECONCILE_INTERVAL:
+      IDENTITY_CAPTURE_POLL_INTERVAL:
+      MATRIX_MAX_REQUEST_BYTES:
+      MATRIX_SYNC_MAX_WAIT:
+      MATRIX_SYNC_POLL:
+      MATRIX_SYNC_TYPING_HORIZON:
+      OIDC_HTTP_TIMEOUT:
+      FILE_INTERNAL_URL: http://file:8443
+      COLLAB_EDIT_URL: http://collaboration:4016
+    configs:
+      - {source: dev-config, target: /etc/alkemio.yml}
+    volumes:
+      - './storage-targets.json:/deploy/dev/storage-targets.json:ro'
+      - './bootstrap-users.json:/deploy/dev/bootstrap-users.json:ro'
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:${PORT}/healthz']
+      interval: 2s
+      retries: 60
+
+  file:
+    profiles: !reset []
+    extra_hosts: !reset []
+    environment:
+      CORE_INTERNAL_URL: http://traefik:8443
+      WOPI_CALLBACK_URL: http://traefik:${DEV_HTTP_PORT}
+    depends_on:
+      core: { condition: service_healthy }
+
+  cleverbase-refmock:
+    profiles: !reset []
+
+  dev-accounts:
+    profiles: !reset []
+    depends_on:
+      core: { condition: service_healthy }
+      swarmail: { condition: service_started }
+
+  client:
+    build:
+      context: ${DEV_CLIENT_SOURCE:-../../../client-web}
+    depends_on:
+      dev-accounts: { condition: service_completed_successfully }
+    environment:
+      VITE_APP_ALKEMIO_DOMAIN: ${PUBLIC_BASE_URL}
+      VITE_APP_MATRIX_HOMESERVER_URL: ${PUBLIC_BASE_URL}
+      VITE_APP_LIVEKIT_SERVICE_URL: ${MATRIX_LIVEKIT_SERVICE_URL}
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/index.html']
+      interval: 2s
+      retries: 30

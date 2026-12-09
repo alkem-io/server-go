@@ -1,0 +1,26 @@
+input TemplateSectionInit { value: JSON!, links: [TemplateSectionLinkInit!] }
+input TemplateSectionLinkInit { uri: String!, title: String, description: String, file: UUID }
+input TemplateChoiceSetInit { settings: JSON, values: [TemplateChoiceInit!]! }
+input TemplateChoiceInit { key: String!, value: String!, description: String }
+input TemplateInitInput { section: TemplateSectionInit, choiceSet: TemplateChoiceSetInit }
+
+input UpdateTemplateInput {
+  id: UUID!
+  source: UUID
+  recursive: Boolean = true
+  about: UpdateAboutInput
+  tags: [String!]
+  settings: JSON
+  init: TemplateInitInput
+}
+
+extend type Mutation {
+  deleteTemplate(id: UUID!): DeleteResult!
+  # source captures a live space or subspace (SPACE) or post (POST); with init it is refused.
+  createTemplate(scope: UUID!, kind: TemplateKind!, source: UUID, recursive: Boolean = true, init: TemplateInitInput, about: UpdateAboutInput, handle: String): BlueprintResult!
+  applyTemplate(target: UUID!, template: UUID!, mode: String!): BlueprintResult!
+  updateTemplate(input: UpdateTemplateInput!): BlueprintResult!
+  addClassification(space: UUID!, template: UUID!, label: String): BlueprintResult!
+  updateClassification(id: UUID!, label: String, settings: JSON, selected: [UUID!]): Space!
+  removeClassification(id: UUID!): Space!
+}

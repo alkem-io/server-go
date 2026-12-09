@@ -1,0 +1,226 @@
+package actors
+
+import (
+	"context"
+	_ "embed"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/alkem-io/server-go/cmd/importer/classify"
+	"github.com/alkem-io/server-go/cmd/importer/idmap"
+	"github.com/alkem-io/server-go/cmd/importer/receipt"
+	"github.com/alkem-io/server-go/cmd/importer/virtualcontributors"
+	"github.com/alkem-io/server-go/migrations"
+)
+
+type Count = receipt.Count
+type Report = receipt.Report
+
+func ImportJSON(ctx context.Context, source, target pgx.Tx, report Report, sourceSQL, writeSQL, reportCursor string, sourceArgs ...any) error {
+	return receipt.ImportJSON(ctx, source, target, report, sourceSQL, writeSQL, reportCursor, sourceArgs...)
+}
+
+//go:embed space_source_preparation.sql
+var spaceSourcePreparation string
+
+type Inputs struct {
+	FileStorage   string
+	LegacyStorage string
+	Synapse       pgx.Tx
+	PersonaKeys   virtualcontributors.Keys
+}
+
+//nolint:gocyclo // one linear operator command: flags, inputs, empty-target refusal, source preparation, migration
+func Command(ctx context.Context, args []string, out io.Writer, registry func(Inputs) []Family) (err error) {
+	started := time.Now()
+	flags := flag.NewFlagSet("import", flag.ContinueOnError)
+	targetFile := flags.String("target-dsn-file", "", "empty target database DSN file")
+	sourceFile := flags.String("source-dsn-file", "", "fresh disposable f155 restore DSN file")
+	output := flags.String("out", "", "private counts, skipped/altered IDs and whole run time")
+	fileStorage := flags.String("file-storage-config", "", "native file storage targets JSON: every migrated and new blob is written to each")
+	legacyStorage := flags.String("legacy-storage-file", "", "legacy storage JSON: the legacy volume, the legacy replicas (empty for none) and their ledger DSN file")
+	synapseFile := flags.String("synapse-dsn-file", "", "read-only same-capture Synapse database DSN file")
+	legacyKeyFile := flags.String("legacy-encryption-key-file", "", "private 0600 file containing the raw 32-byte legacy encryption key")
+	targetKeyFile := flags.String("target-secretbox-key-file", "", "private 0600 file containing SECRETBOX_KEYS JSON for SECRETBOX_ACTIVE_VERSION")
+	census := flags.Bool("census", false, "exclude classified source refusals and their dependents for a trial run")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	for name, value := range map[string]string{"source-dsn-file": *sourceFile, "target-dsn-file": *targetFile, "out": *output, "file-storage-config": *fileStorage, "legacy-storage-file": *legacyStorage} {
+		if value == "" {
+			return fmt.Errorf("import: -%s is required", name)
+		}
+	}
+	keys, err := readPersonaKeys(*legacyKeyFile, *targetKeyFile)
+	if err != nil {
+		return err
+	}
+	defer clear(keys.Legacy)
+	source, err := importConnection(ctx, *sourceFile)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	inputs := Inputs{FileStorage: *fileStorage, LegacyStorage: *legacyStorage, PersonaKeys: keys}
+	if *synapseFile != "" {
+		synapse, err := importConnection(ctx, *synapseFile)
+		if err != nil {
+			return fmt.Errorf("open Synapse capture: %w", err)
+		}
+		defer synapse.Close()
+		inputs.Synapse, err = synapse.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return fmt.Errorf("read Synapse capture: %w", err)
+		}
+		defer func() { _ = inputs.Synapse.Rollback(context.WithoutCancel(ctx)) }()
+	}
+	target, err := importConnection(ctx, *targetFile)
+	if err != nil {
+		return err
+	}
+	defer target.Close()
+	var populated bool
+	if err := target.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema'))`).Scan(&populated); err != nil {
+		return err
+	}
+	if populated {
+		return fmt.Errorf("import requires an empty target database")
+	}
+	preparation, err := source.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = preparation.Rollback(context.WithoutCancel(ctx)) }()
+	report := Report{}
+	_, err = preparation.Exec(ctx, spaceSourcePreparation)
+	if err == nil {
+		err = preparation.QueryRow(ctx, `FETCH ALL FROM import_preparation`).Scan(&report)
+	}
+	if err != nil {
+		return err
+	}
+	rules, err := classify.Declared()
+	if err != nil {
+		return err
+	}
+	classification, err := classify.Run(ctx, preparation, rules, *census)
+	if err != nil {
+		return err
+	}
+	if err := keys.Preflight(ctx, preparation); err != nil {
+		return err
+	}
+	initialization, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := migrations.Up(initialization, target); err != nil {
+		return err
+	}
+	if err = preparation.Commit(ctx); err != nil {
+		return err
+	}
+	return executeImport(ctx, source, target, report, classification, *output, started, registry(inputs), out, *census)
+}
+
+//nolint:gocyclo // one linear import transaction: families, constraints, migration map, receipt
+func executeImport(ctx context.Context, source, target *pgxpool.Pool, report Report, classification classify.Result, output string, started time.Time, families []Family, out io.Writer, census bool) error {
+	for table, rows := range classification.Tables {
+		count := Count{Read: rows.Total, Skipped: int64(rows.Orphaned.Len() + rows.Refused.Len()),
+			SkippedIDs: append(rows.Orphaned.UUIDs, rows.Refused.UUIDs...),
+			Refusals:   make(map[string]receipt.Refusal, len(rows.Exclusions))}
+		for reason, ids := range rows.Exclusions {
+			count.Refusals[reason] = receipt.Refusal{Count: int64(ids.Len()), IDs: ids.UUIDs, IntegerKeys: ids.Ints, Keys: ids.Keys}
+		}
+		report["source_census/"+table] = count
+	}
+	read, err := source.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = read.Rollback(context.WithoutCancel(ctx)) }()
+	write, err := target.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = write.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err = write.Exec(ctx, idmap.PrepareSQL+`
+ CREATE TEMP TABLE import_comments_history(room_id uuid NOT NULL,post_id uuid NOT NULL,has_history boolean NOT NULL,
+ PRIMARY KEY(room_id,post_id)) ON COMMIT DROP; -- filled by the posts family from the same-capture Synapse`); err != nil {
+		return fmt.Errorf("prepare import tables: %w", err)
+	}
+	triggersSQL := `DO $body$ DECLARE item record; BEGIN
+ FOR item IN SELECT n.nspname,c.relname,t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+ JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND NOT t.tgisinternal AND t.tgconstraint=0
+ AND t.tgname<>'credential_00_fill_types' -- imported credentials take their types from it
+ AND c.relname IN ('entity','entity_marker','profile','storage_bucket','user','identity_binding','account','parked_actor','credential','plan_assignment','entity_attribute','organization','space','storage_target','blob','blob_replica','file','license_plan','plan_entitlement','audit_entry','post','choice_set','choice','room','message','document','attestation','link')
+ LOOP EXECUTE format('ALTER TABLE %%I.%%I %s TRIGGER %%I',item.nspname,item.relname,item.tgname); END LOOP; END $body$`
+	if _, err = write.Exec(ctx, fmt.Sprintf(triggersSQL, "DISABLE")); err != nil {
+		return err
+	}
+	for _, family := range families {
+		if err = family(ctx, read, write, report); err != nil {
+			return err
+		}
+	}
+	// Deferred guards plan against the loaded relations before autovacuum can see them.
+	if _, err = write.Exec(ctx, `ANALYZE`); err != nil {
+		return fmt.Errorf("analyze imported tables before validation: %w", err)
+	}
+	if _, err = write.Exec(ctx, `SET CONSTRAINTS ALL IMMEDIATE`); err != nil {
+		return err
+	}
+	// The role check of the disabled holders trigger, once over the whole load.
+	var credentials, refused int64
+	if err = write.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE NOT public.credential_role_admitted(resource_id,role,actor_id))
+ FROM public.credential`).Scan(&credentials, &refused); err != nil {
+		return err
+	}
+	report["credential_role_admission"] = Count{Read: credentials, Skipped: refused}
+	if refused > 0 {
+		return fmt.Errorf("%d imported credentials carry a role no declaration admits (AKR01)", refused)
+	}
+	if _, err = write.Exec(ctx, fmt.Sprintf(triggersSQL, "ENABLE")); err != nil {
+		return err
+	}
+	if err = read.Commit(ctx); err != nil {
+		return err
+	}
+	mapping, err := source.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = mapping.Rollback(context.WithoutCancel(ctx)) }()
+	if err = idmap.Save(ctx, write, mapping); err != nil {
+		return fmt.Errorf("save migration ID map: %w", err)
+	}
+	// The map in the disposable source commits first, so any failure leaves the target without a committed import.
+	if err = mapping.Commit(ctx); err != nil {
+		return fmt.Errorf("commit migration ID map: %w", err)
+	}
+	if err = write.Commit(ctx); err != nil {
+		return err
+	}
+	if err = receipt.Write(output, report, time.Since(started), classification.Census, census); err != nil {
+		return err
+	}
+	if census {
+		_, err = fmt.Fprintln(out, "census complete; not an import result")
+		return err
+	}
+	_, err = fmt.Fprintln(out, "import complete")
+	return err
+}
+
+func importConnection(ctx context.Context, path string) (*pgxpool.Pool, error) {
+	dsn, err := os.ReadFile(path) //nolint:gosec // offline operator supplies the DSN file
+	if err != nil {
+		return nil, err
+	}
+	return pgxpool.New(ctx, strings.TrimSpace(string(dsn)))
+}

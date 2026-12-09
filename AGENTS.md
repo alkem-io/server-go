@@ -1,0 +1,110 @@
+# AGENTS.md — Alkemio Server (Go)
+
+This is the operating manual for AI coding agents working in this repository. Codex and other tools read it
+directly; Claude Code imports it from `CLAUDE.md`. Put shared guidance here, not in a tool-specific file.
+
+It is a short entry point. The details live in the documents it links:
+
+- [docs/architecture.md](docs/architecture.md): processes, data stores, request flow, code layout, generators.
+- [docs/development.md](docs/development.md): toolchain, local stacks, Makefile targets, gates, CI, conventions.
+- [docs/authorization.md](docs/authorization.md) and [docs/data-model.md](docs/data-model.md): the two
+  subjects to read before changing rules or the schema.
+- [GOVERNANCE.md](GOVERNANCE.md): the rules CI enforces on every pull request.
+
+When this file and the code disagree, the code is right: fix this file in the same change.
+
+## What this repository is
+
+The Alkemio collaboration platform backend, written in Go. One module (`github.com/alkem-io/server-go`)
+builds six binaries: Core (`cmd/core`: GraphQL, sessions, Matrix client-server routes, MCP, outbox),
+File (`cmd/file`), Collaboration (`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`), the
+importer (`cmd/importer/cmd`) and `cmd/kratos-capture`.
+
+**Stack**: Go (version from `go.mod`), chi, gqlgen (GraphQL), pgx/v5 with sqlc (PostgreSQL 18 plus the native
+authorization extension in `integration/authz/native/`), golang-migrate (embedded), NATS JetStream through a
+transactional outbox, Redis, Zap, testify, golangci-lint v2.
+
+## Commands
+
+```bash
+make build                # go build ./...
+make dev-up               # Compose services, migration, then Core on the host; Ctrl-C stops Core only
+make run                  # Core alone from source, using alkemio.yml
+make generate             # all generators in dependency order
+make drift-checks         # fails when generated code is stale
+make check-gates          # source gates, no database needed
+make schema-check         # loads db/schema.sql into a throwaway PostgreSQL and runs the guard checks
+make lint                 # go vet and golangci-lint on changed packages; LINT_FULL=1 for the whole module
+make test                 # go test -race; needs DATABASE_URL, NATS_URL and REDIS_ADDR exported
+```
+
+`make test` refuses to run without the three variables, and a skipped suite counts as a failure. The stack
+`make dev-up` starts provides the services. Code behind the `vips` build tag (`cmd/file`, the importer,
+`internal/adapter/imaging`) needs libvips, CGO and `make vips-check`; everything else builds without it.
+
+Before you call a change done, run what CI runs: `make check-gates drift-checks lint`, `make schema-check`
+when the schema or seed rows changed, and the tests of the packages you touched.
+
+## Where a change goes
+
+The code follows a ports-and-adapters layout. Application code declares the interfaces it needs, adapters
+implement them, and the `cmd/` packages wire them together.
+
+| To change | Edit | Then run |
+|---|---|---|
+| The GraphQL API | `internal/adapter/graphql/schema/*.graphql`, resolvers in `resolver/` | `make gqlgen` |
+| A paginated type | add its name to `cmd/tools/gen-connections/manifest.txt` | `make gen-connections` |
+| A database query | `internal/adapter/postgres/queries/*.sql` (or `page_queries/`) | `make sqlc` |
+| The schema or declaration rows | `db/schema.sql`, row files under `db/seed/` | `make generate`, then recreate the dev database |
+| Business logic | `internal/app/`; per-kind behaviour in `internal/kind/` | |
+| Configuration | `internal/config/` and `alkemio.yml` | |
+
+The usual order for a new operation is: SQL query, `make sqlc`, application service, resolver or handler,
+tests. A new root query also gets a row in `db/budgets.tsv`; tests assert it with `testkit.AssertBudget`.
+
+## Rules
+
+Most of these are enforced by a gate or the linter. Follow them from the start instead of meeting the gate.
+
+1. **Never edit generated files.** That covers `internal/adapter/postgres/sqlc/`,
+   `internal/adapter/graphql/generated/`, `model/models_gen.go`, `*.gen.go`, `connections.gen.graphql` and
+   everything in `migrations/`. Change the source and run the generator.
+2. **One generated migration.** The schema source is `db/schema.sql` with the row files in `db/seed/`.
+   `make migrate-create`, `migrate-down` and `migrate-down-all` are refused by design.
+3. **Layer boundaries.** `internal/app/` imports no adapter. `internal/domain/` and `internal/kind/` import
+   neither adapters nor `internal/app/`. The generated `sqlc` package is imported only inside
+   `internal/adapter/postgres/`.
+4. **Identifiers are typed.** A UUID is a `uuid.UUID` in fields, parameters, DTOs and claims, never a string.
+   Decode and reject a malformed value at the edge.
+5. **Authorization is evaluated in PostgreSQL.** Go asks for a verdict and consumes it; it does not compute
+   access itself. Every action is gated by one privilege on a declared target. Rules are rows under
+   `db/seed/rules/`, not code. Read [docs/authorization.md](docs/authorization.md) before touching them, and
+   treat any change to the rule rows, the evaluator functions or `integration/authz/native/` as a change that
+   needs explicit maintainer review.
+6. **Entity rows come from the database factory functions.** No query or Go string inserts directly into the
+   core entity and authorization tables.
+7. **Side effects go through the outbox.** A write commits its `outbox` row in the same transaction as the
+   domain change.
+8. **Flows are written once over actors.** Users, organizations, virtual contributors and spaces are actor
+   kinds. Add a per-kind branch only where the behaviour really differs, and declare the difference as data.
+9. **Only `internal/config` reads the environment** (Collaboration and the File sub-services keep their own
+   `config` packages under `cmd/`).
+10. **SQL objects do not grow.** The number of SQL functions and triggers may not increase against the merge
+    base, and every `UPDATE` of a table with `updated_at` sets it explicitly.
+11. **No `reflect` or `unsafe`** in handwritten code under `internal/app` and `internal/adapter`; cyclomatic
+    complexity stays at or below 15.
+12. **Tests prove behaviour through real services.** Integration tests use a real PostgreSQL, NATS and Redis.
+    Do not pad coverage, do not skip a suite, and do not weaken an assertion to make a change pass.
+
+GraphQL naming: mutations are imperative (`createSpace`), queries descriptive (`spaceById`), input types end
+in `Input` and are unique per mutation, result types end in `Result` or carry the entity name.
+
+## Working practice
+
+- Find the root cause with evidence before changing code. Do not add a guard for a state you have not shown
+  to be reachable.
+- Before adding logic, search for the existing implementation and keep one definition.
+- Prefer the smallest change. No wrapper, helper, interface or option with a single caller.
+- Fail closed: no silent fallback, and no empty success in place of an error.
+- Never put production data, secrets or personal data into code, tests, fixtures or commits.
+- Skills for agents live in `.agents/skills/`; Claude Code reads them through the `.claude/skills` link.

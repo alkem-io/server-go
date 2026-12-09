@@ -1,0 +1,52 @@
+type Member implements Node {
+  id: UUID!
+  entityType: String!
+  actor: Actor!
+  roles: [String!]!
+  joinedAt: DateTime
+}
+
+type RolePolicy {
+  role: String!
+  actorType: String!
+  entryModes: [String!]!
+  minHolders: Int
+  maxHolders: Int
+  holders: Int!
+}
+
+extend type Query {
+  members(resource: UUID!, role: String, actorType: String, terms: String, first: Int = 500, after: String): MemberConnection!
+  rolePolicies(resource: UUID!): [RolePolicy!]!
+  candidates(resource: UUID!, role: String!, entry: CandidateEntry!, actorType: String, terms: String, first: Int = 20, after: String): ActorConnection!
+}
+
+# One picker serves two intents: INVITE admission and DIRECT assignment remain separate verdicts.
+enum CandidateEntry { DIRECT INVITE }
+
+extend type Mutation {
+  createOffer(target: UUID!, role: String!, expiresAt: DateTime, useLimit: Int): MembershipRequest!
+  revokeOffer(id: UUID!): MembershipResult!
+  # Exact desired set: unchanged credential ids are kept. Removing the entry role also revokes the target's roles that
+  # require it and its roles in the subspaces. No automatic promotion. The audit records the added and removed
+  # roles and the actual revoked credential ids in the same transaction.
+  setRoles(resource: UUID!, actor: UUID!, roles: [String!]!): MembershipResult!
+  leave(resource: UUID!, actor: UUID, role: String): MembershipResult! # actor omitted uses SELF_LEAVE; another actor requires GRANT on it. role: "associate" removes only that organization credential.
+  joinSpace(actor: UUID!, space: UUID!): MembershipResult!
+  joinOrganization(actor: UUID!, organization: UUID!): MembershipResult!
+  setPlatformRoles(actor: UUID!, roles: [String!]!): Actor!
+  """Change one platform holding using that role's declared grant or revoke privilege."""
+  setPlatformRole(actor: UUID!, role: String!, held: Boolean!): UUID!
+}
+
+type MembershipResult { node: Node, request: MembershipRequest, viewer: Viewer! }
+
+# An authorized acting requester previews every joining-space display name/link for the addressed actor, including private ancestors; null without permission to act, no READ_META filter or private About data.
+# availableEvents is viewer-specific (including actions on behalf of an organization), never an unfiltered lifecycle list.
+enum RequestDirection { INBOUND, OUTBOUND }
+enum RequestState { NEW, APPROVING, APPROVED, REJECTED, ARCHIVED, INVITED, ACCEPTING, ACCEPTED, CANCELLED, OPEN } # CANCELLED: the invitation/offer machine ends in cancelled
+enum WithheldRoleReason { ROLE_LIMITS, STANDING_LOST, SELF_OFFER, OFFERER_DELETED }
+type WithheldRole { role: String!, reason: WithheldRoleReason! }
+type JoiningSpace { displayName: String!, url: String! }
+# answers: frozen submission [{question: String, value: String, sort_order: Number}]; render by sort_order, then question and value; never reread the current form for history. At most one answer per (question, sort_order).
+type MembershipRequest { id: UUID!, offerToken: String, expiresAt: DateTime, wouldJoin: [JoiningSpace!], resource: Node!, space: Space, direction: RequestDirection!, actor: Actor, email: String, state: RequestState, profileCreated: Boolean, roles: [String!]!, withheldRoles: [WithheldRole!]!, message: String, answers: JSON, language: String, createdBy: Actor, createdAt: DateTime!, updatedAt: DateTime!, decidedBy: Actor, decidedAt: DateTime, availableEvents: [String!]! }

@@ -1,0 +1,106 @@
+-- name: RoleChangeSubject :one
+SELECT r.entity_type::text AS resource_type, t.entity_type::text AS target_type,
+ (tc.is_actor AND public.actor_active(t.id))::boolean AS target_active,
+ COALESCE(rc.direct_grant_existing_role::text,'')::text AS shortcut,
+ COALESCE(rc.membership_entry_role::text,'')::text AS entry_role,
+ ARRAY(SELECT a.id FROM entity a WHERE a.parent_id=r.id AND a.entity_type='account' AND r.entity_type='organization')::uuid[] AS accounts,
+ (CASE WHEN r.entity_type='platform' THEN tc.options->'account_plan_by_platform_role' END)::jsonb AS account_plans
+FROM entity r JOIN entity_type_config rc ON rc.entity_type=r.entity_type
+CROSS JOIN entity t JOIN entity_type_config tc ON tc.entity_type=t.entity_type
+WHERE r.id=sqlc.arg(resource)::uuid AND t.id=sqlc.arg(target)::uuid;
+
+-- name: RoleChangeRoles :many
+-- One row per requested or held role: its winning declaration on the resource for the target's type.
+WITH requested AS (
+ SELECT u.label,min(u.n)::integer AS position FROM unnest(sqlc.arg(roles)::text[]) WITH ORDINALITY u(label,n) GROUP BY u.label
+), held AS (
+ SELECT c.role::text AS label,c.id,(c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) AS unexpired,
+  (c.resource_id<>platform_id() OR public.actor_active(c.actor_id) AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())) AS live
+ FROM credential c WHERE c.actor_id=sqlc.arg(target)::uuid AND c.resource_id=sqlc.arg(resource)::uuid
+), labels AS (SELECT label FROM requested UNION SELECT label FROM held WHERE live)
+SELECT l.label::text AS role, COALESCE(h.live,false)::boolean AS held, COALESCE(h.unexpired,false)::boolean AS unexpired, h.id AS credential, q.position AS position,
+ (k.role IS NOT NULL AND (k.parent_types IS NULL OR p.entity_type=ANY(k.parent_types)))::boolean AS declared,
+ COALESCE(k.grant_privilege::text,'')::text AS grant_privilege,COALESCE(k.revoke_privilege::text,'')::text AS revoke_privilege,
+ COALESCE(k.requires_entry_role::text,'')::text AS requires_entry_role,
+ COALESCE(k.count_scope::text,'')::text AS count_scope, k.max_holders,
+ -- the floor is checked by the caller; a parent-deferred floor is the parent's
+ COALESCE(CASE WHEN k.holder_floor<>'deferred_parent'::public.authz_holder_floor THEN k.min_holders END,0)::integer AS min_holders,
+ COALESCE(public.membership_direct_grant_placement_allowed(r.id,sqlc.arg(target)::uuid,k.direct_grant_new_holder),false)::boolean AS placement,
+ -- T34 (was authz_role_caps_validate): a role counted across its actor types has one cap; declarations of one resource
+ -- scope that count it across the role but disagree on the count scope or cap leave no cap to admit an addition by
+ COALESCE(NOT EXISTS(SELECT FROM credential_allowed_role d WHERE d.resource_type=r.entity_type AND (d.resource_id IS NULL OR d.resource_id=r.id)
+  AND d.role::text=l.label GROUP BY d.resource_id,d.parent_types
+  HAVING bool_or(d.count_scope='role') AND count(DISTINCT ROW(d.count_scope,d.max_holders))>1),false)::boolean AS caps_agree
+FROM labels l LEFT JOIN held h USING(label) LEFT JOIN requested q USING(label)
+LEFT JOIN (SELECT DISTINCT d.role FROM credential_allowed_role d) e ON e.role::text=l.label
+LEFT JOIN LATERAL public.credential_role_rule(sqlc.arg(resource)::uuid,e.role,sqlc.arg(target)::uuid) k ON true
+CROSS JOIN entity r JOIN entity p ON p.id=r.parent_id
+WHERE r.id=sqlc.arg(resource)::uuid
+ORDER BY q.position NULLS LAST,l.label;
+
+-- name: RoleChangeCredentials :many
+-- The target's credentials under the resource: the receipt's sources.
+SELECT c.id, c.actor_id, c.role::text AS role
+FROM credential c JOIN entity_subtree(sqlc.arg(resource)::uuid) s ON s.id=c.resource_id
+WHERE c.actor_id=sqlc.arg(target)::uuid
+ORDER BY c.id;
+
+-- name: RevokeEntryDependents :many
+-- Was trg_credential_entry_removal: once the target no longer holds an entry role (the resource
+-- type's revoke_dependents_roles) on the resource, its credentials on the same-type resources below go, and on the
+-- resource the roles that require that entry role. The deleted ids are the intent's receipt and audit.
+DELETE FROM credential c USING entity r JOIN entity_type_config cfg ON cfg.entity_type=r.entity_type,
+ entity_subtree(sqlc.arg(resource)::uuid) subtree JOIN entity below ON below.id=subtree.id
+WHERE r.id=sqlc.arg(resource)::uuid
+ AND sqlc.arg(role)::text::public.authz_relation=ANY(cfg.revoke_dependents_roles::public.authz_relation[])
+ AND NOT EXISTS(SELECT FROM credential h WHERE h.actor_id=sqlc.arg(actor)::uuid AND h.resource_id=r.id
+  AND h.role::public.authz_relation=sqlc.arg(role)::text::public.authz_relation)
+ AND c.actor_id=sqlc.arg(actor)::uuid AND c.resource_id=subtree.id AND below.entity_type=r.entity_type
+ AND (subtree.depth>0 OR EXISTS(SELECT FROM public.credential_role_rule(c.resource_id,c.role,c.actor_id) rule
+  WHERE rule.requires_entry_role=sqlc.arg(role)::text::public.authz_relation))
+RETURNING c.id;
+
+-- name: RoleChangeActorFacts :many
+SELECT e.id, e.entity_type::text AS actor_type, p.display_name, e.handle
+FROM entity e JOIN profile p ON p.entity_id=e.id
+WHERE e.id=ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: DirectCandidates :many
+-- Actors setRoles could add the role to directly. Every direct grant needs a held entry role, the same role on the
+-- parent, or a host account (placement same_account_at_root), so the sources are those holders and that account's actors.
+WITH resource AS MATERIALIZED (
+ SELECT r.id,r.parent_id,s.account_id FROM entity r LEFT JOIN space s ON s.id=r.id WHERE r.id=sqlc.arg(resource)::uuid
+), sources AS (
+ SELECT c.actor_id AS id FROM credential c JOIN resource r ON c.resource_id IN (r.id,r.parent_id)
+ UNION SELECT e.id FROM entity e JOIN resource r ON e.parent_id=r.account_id
+), actors AS MATERIALIZED (
+ SELECT a.id,a.entity_type,COALESCE(p.display_name,'') AS display_name
+ FROM sources s JOIN entity a ON a.id=s.id JOIN entity_type_config tc ON tc.entity_type=a.entity_type AND tc.is_actor
+ LEFT JOIN profile p ON p.entity_id=a.id
+ WHERE (sqlc.narg(actor_type)::text IS NULL OR a.entity_type::text=sqlc.narg(actor_type)::text)
+   AND (sqlc.narg(terms)::text IS NULL OR p.display_name ILIKE '%'||sqlc.narg(terms)::text||'%')
+), rules AS MATERIALIZED (
+ SELECT t.entity_type,k.* FROM (SELECT DISTINCT entity_type FROM actors) t
+ JOIN (SELECT DISTINCT d.role FROM credential_allowed_role d) e ON e.role::text=sqlc.arg(role)::text
+ CROSS JOIN LATERAL public.credential_role_rule_for_type(sqlc.arg(resource)::uuid,e.role,ROW('exact',t.entity_type)::public.authz_actor_selector) k
+)
+SELECT a.id,a.display_name,k.grant_privilege::text AS grant_privilege,
+ (NOT EXISTS(SELECT FROM entity_fact f WHERE f.entity_id=a.id AND f.fact_id='promote' AND (f.value).boolean_value))::boolean AS unpromoted,
+ public.actor_active(a.id)::boolean AS active,
+ (k.parent_types IS NULL OR pr.entity_type=ANY(k.parent_types))::boolean AS declared,
+ (public.membership_direct_grant_placement_allowed(r.id,a.id,k.direct_grant_new_holder)
+  OR EXISTS(SELECT FROM credential c JOIN entity_type_config rc ON rc.entity_type=re.entity_type
+   WHERE c.actor_id=a.id AND c.resource_id=r.id AND c.role::text=rc.direct_grant_existing_role::text))::boolean AS placement,
+ (k.requires_entry_role IS NULL OR EXISTS(SELECT FROM credential c
+   WHERE c.actor_id=a.id AND c.resource_id=r.id AND c.role::text=k.requires_entry_role::text))::boolean AS entry_held,
+ (NOT k.requires_same_role_in_parent OR EXISTS(SELECT FROM credential c
+   WHERE c.actor_id=a.id AND c.resource_id=r.parent_id AND c.role::text=k.role::text))::boolean AS parent_held,
+ EXISTS(SELECT FROM credential c WHERE c.actor_id=a.id AND c.resource_id=r.id AND c.role::text=k.role::text)::boolean AS held
+FROM actors a JOIN rules k ON k.entity_type=a.entity_type
+CROSS JOIN resource r JOIN entity re ON re.id=r.id JOIN entity pr ON pr.id=r.parent_id;
+
+-- name: RoleGrantPrivileges :many
+-- The picker's gate: the grant privileges the role's declarations on the resource name, read even for an empty picker.
+SELECT DISTINCT d.grant_privilege::text AS grant_privilege
+FROM credential_allowed_role d JOIN entity r ON r.id=sqlc.arg(resource)::uuid
+WHERE d.resource_type=r.entity_type AND (d.resource_id IS NULL OR d.resource_id=r.id) AND d.role::text=sqlc.arg(role)::text;

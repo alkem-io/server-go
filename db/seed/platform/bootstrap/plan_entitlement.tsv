@@ -1,0 +1,19 @@
+plan	entitlement	quantity	basis
+SPACE_LICENSE_FREE	space-free	\N	
+SPACE_LICENSE_PLUS	space-plus	\N	
+SPACE_LICENSE_PLUS	space-flag-whiteboard-multi-user	\N	
+SPACE_LICENSE_PLUS	space-flag-save-as-template	\N	
+SPACE_LICENSE_PREMIUM	space-premium	\N	
+SPACE_LICENSE_PREMIUM	space-flag-whiteboard-multi-user	\N	
+SPACE_LICENSE_PREMIUM	space-flag-save-as-template	\N	
+ACCOUNT_LICENSE_PLUS	account-space-free	3	
+ACCOUNT_LICENSE_PLUS	account-virtual-contributor	3	
+ACCOUNT_LICENSE_PLUS	account-innovation-hub	1	
+ACCOUNT_LICENSE_PLUS	account-innovation-pack	3	
+ACCOUNT_LICENSE_PLUS	account-ai-assistant-tokens-month	10000000	
+SPACE_FEATURE_WHITEBOARD_MULTI_USER	space-flag-whiteboard-multi-user	\N	
+SPACE_FEATURE_MEMO_MULTI_USER	space-flag-memo-multi-user	\N	
+SPACE_FEATURE_VIRTUAL_CONTRIBUTORS	space-flag-virtual-contributor-access	\N	
+SPACE_FEATURE_SAVE_AS_TEMPLATE	space-flag-save-as-template	\N	
+SPACE_FEATURE_OFFICE_DOCUMENTS	space-flag-office-documents	\N	
+SPACE_FEATURE_MEMO_SIGNING	space-flag-memo-signing	\N	

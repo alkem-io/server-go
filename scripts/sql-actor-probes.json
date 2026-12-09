@@ -1,0 +1,55 @@
+{
+  "engines": {
+    "actor_provenance": {
+      "actor_argument": 0,
+      "owner": "astra-native",
+      "reason": "Internal invalidation dependency IDs for the bound viewer or SQL-selected roster candidates; never access or content."
+    },
+    "actor_verdict_expiry": {
+      "actor_argument": 0,
+      "owner": "astra-native",
+      "reason": "Internal invalidation deadlines for the bound viewer or SQL-selected roster candidates; never access or content."
+    },
+    "message_write_allowed": {
+      "actor_argument": 0,
+      "owner": "astra-native",
+      "reason": "Bound-writer admission, or SQL-selected candidate membership and declared power document under the caller disclosure gates; never candidate authority for the caller."
+    },
+    "message_write_lock_operands": {
+      "actor_argument": 0,
+      "owner": "astra-native",
+      "reason": "Lock operands only for the bound writer or canonical erasure executor; the admission trigger checks the current bound verdict after the union."
+    },
+    "message_readable": {
+      "actor_argument": 0,
+      "owner": "astra-native",
+      "reason": "Parameterized read engine; client-facing entries pass bound_actor(), and no candidate result is returned as caller content."
+    },
+    "message_current": {
+      "actor_argument": 0,
+      "owner": "astra-native",
+      "reason": "Current-message rendering for the caller; its sole production caller NativeCommentThreads passes bound_actor()."
+    },
+    "conversation_open_lock_operands": {
+      "actor_argument": 0,
+      "owner": "astra-native",
+      "reason": "Lock-only direct-conversation prelude for the bound writer, validated by conversation_open_existing; no content or verdict result."
+    },
+    "message_scrub_lock_operands": {
+      "actor_argument": 0,
+      "owner": "astra-native",
+      "reason": "Lock-only erasure prelude for the bound canonical executor; the erased sender is a separate subject, never the authorizing caller."
+    },
+    "actor_parking_lock_operands": {
+      "actor_argument": 0,
+      "owner": "astra-3",
+      "reason": "Lock-only parking union for the canonical executor; the parked actor is a separate subject. Structural park/restore validates proof and authority under the complete lock union."
+    },
+    "assert_actor_parking_scope": {
+      "actor_argument": 0,
+      "owner": "astra-3",
+      "reason": "Asserts the complete previously acquired parking union for the same canonical executor; no acquisition, caller content or grant is returned."
+    }
+  },
+  "probes": []
+}

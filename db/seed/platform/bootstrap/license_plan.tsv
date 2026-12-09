@@ -1,0 +1,12 @@
+name	scope	tier	sort_order	enabled	requires_contact	auto_assign_to	pricing	basis
+SPACE_LICENSE_FREE	space	free	10	true	false	{user,organization}	{"is_free":true,"price_per_month":0.00,"trial_enabled":false,"requires_payment_method":false}	
+SPACE_LICENSE_PLUS	space	plus	20	true	false	{}	{"is_free":false,"price_per_month":249.00,"trial_enabled":true,"requires_payment_method":false}	
+SPACE_LICENSE_PREMIUM	space	premium	30	true	true	{}	{"is_free":false,"price_per_month":749.00,"trial_enabled":false,"requires_payment_method":false}	
+SPACE_LICENSE_ENTERPRISE	space	enterprise	40	true	true	{}	{"is_free":false,"price_per_month":null,"trial_enabled":false,"requires_payment_method":false}	
+ACCOUNT_LICENSE_PLUS	account	plus	50	true	true	{}	{"is_free":false,"price_per_month":0.00,"trial_enabled":false,"requires_payment_method":false}	
+SPACE_FEATURE_WHITEBOARD_MULTI_USER	space	feature	60	true	true	{}	{"is_free":true,"price_per_month":0.00,"trial_enabled":false,"requires_payment_method":false}	
+SPACE_FEATURE_MEMO_MULTI_USER	space	feature	70	true	true	{}	{"is_free":true,"price_per_month":0.00,"trial_enabled":false,"requires_payment_method":false}	
+SPACE_FEATURE_VIRTUAL_CONTRIBUTORS	space	feature	80	true	true	{user,organization}	{"is_free":true,"price_per_month":0.00,"trial_enabled":false,"requires_payment_method":false}	
+SPACE_FEATURE_SAVE_AS_TEMPLATE	space	feature	90	true	true	{user,organization}	{"is_free":true,"price_per_month":0.00,"trial_enabled":false,"requires_payment_method":false}	
+SPACE_FEATURE_OFFICE_DOCUMENTS	space	feature	100	true	true	{}	{"is_free":true,"price_per_month":0.00,"trial_enabled":false,"requires_payment_method":false}	
+SPACE_FEATURE_MEMO_SIGNING	space	feature	110	true	true	{}	{"is_free":true,"price_per_month":0.00,"trial_enabled":false,"requires_payment_method":false}	

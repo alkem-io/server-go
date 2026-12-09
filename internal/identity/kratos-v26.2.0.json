@@ -1,0 +1,120 @@
+{
+  "shape_version": "kratos-v26.2.0-capture-v1",
+  "provider_version": "v26.2.0",
+  "provider_image": "oryd/kratos:v26.2.0@sha256:2a13bb8d362c7a7ae33bd7c0f5168aee46921f15c916a06346db91c06dc76643",
+  "schema": "public",
+  "notification_channel": "kratos_capture",
+  "function": "capture_identity_change",
+  "sources": [
+    {
+      "table": "identities",
+      "identity_column": "id",
+      "identity_type": "uuid",
+      "trigger": "kratos_capture_identities",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "UPDATE",
+        "DELETE"
+      ],
+      "level": "ROW",
+      "enabled": true
+    },
+    {
+      "table": "identity_verifiable_addresses",
+      "identity_column": "identity_id",
+      "identity_type": "uuid",
+      "trigger": "kratos_capture_identity_verifiable_addresses",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "UPDATE",
+        "DELETE"
+      ],
+      "level": "ROW",
+      "enabled": true
+    },
+    {
+      "table": "identity_credentials",
+      "identity_column": "identity_id",
+      "identity_type": "uuid",
+      "trigger": "kratos_capture_identity_credentials",
+      "timing": "AFTER",
+      "events": [
+        "INSERT",
+        "UPDATE",
+        "DELETE"
+      ],
+      "level": "ROW",
+      "enabled": true
+    }
+  ],
+  "outbox": {
+    "table": "kratos_outbox",
+    "columns": [
+      {
+        "name": "id",
+        "type": "bigint",
+        "nullable": false,
+        "identity": "ALWAYS",
+        "primary_key": true
+      },
+      {
+        "name": "identity_id",
+        "type": "uuid",
+        "nullable": false
+      },
+      {
+        "name": "source",
+        "type": "text",
+        "nullable": false,
+        "allowed": [
+          "identities",
+          "identity_verifiable_addresses",
+          "identity_credentials"
+        ]
+      },
+      {
+        "name": "op",
+        "type": "text",
+        "nullable": false,
+        "allowed": [
+          "INSERT",
+          "UPDATE",
+          "DELETE"
+        ]
+      },
+      {
+        "name": "changed_at",
+        "type": "timestamp with time zone",
+        "nullable": false,
+        "default": "now()"
+      }
+    ]
+  },
+  "state": {
+    "table": "kratos_capture_state",
+    "columns": [
+      {
+        "name": "key",
+        "type": "text",
+        "nullable": false,
+        "primary_key": true
+      },
+      {
+        "name": "value",
+        "type": "text",
+        "nullable": true
+      },
+      {
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "nullable": true
+      }
+    ],
+    "keys": [
+      "installed_at",
+      "shape"
+    ]
+  }
+}

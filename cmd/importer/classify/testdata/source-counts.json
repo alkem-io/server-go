@@ -1,0 +1,426 @@
+{
+  "namespace": "f155-schema-testdata",
+  "snapshot_sha256": "02885ed35fa9a9255077e9bb824675da57ef15f5d82a849ec2803efe8e194a37",
+  "tables": {
+    "_agent_backup_account": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "_agent_backup_organization": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "_agent_backup_space": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "_agent_backup_user": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "_agent_backup_virtual_contributor": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "_agent_table_backup": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "_auth_profile_backup_account": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "_auth_profile_backup_organization": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "_auth_profile_backup_space": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "_auth_profile_backup_user": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "_auth_profile_backup_virtual_contributor": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "_invitation_contributor_type_backup": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "account": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "activity": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "actor": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "ai_persona": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "ai_server": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "application": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "application_questions": {
+      "count": 0,
+      "id_type": "composite"
+    },
+    "authorization_policy": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "calendar": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "calendar_event": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "callout": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "callout_contribution": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "callout_contribution_defaults": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "callout_form": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "callout_form_response": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "callout_framing": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "callouts_set": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "classification": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "classification_entry": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "collabora_document": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "collaboration": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "communication": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "community": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "community_guidelines": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "conversation": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "conversation_membership": {
+      "count": 0,
+      "id_type": "composite"
+    },
+    "credential": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "device_push_token": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "discussion": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "file": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "file_backup_outbox": {
+      "count": 0,
+      "id_type": "int64"
+    },
+    "form": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "forum": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "in_app_notification": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "innovation_flow": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "innovation_flow_state": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "innovation_hub": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "innovation_pack": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "invitation": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "knowledge_base": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "library": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "license": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "license_entitlement": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "license_plan": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "license_policy": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "licensing_framework": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "lifecycle": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "link": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "location": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "mcp_api_key": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "media_gallery": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "memo": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "messaging": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "migrations_typeorm": {
+      "count": 0,
+      "id_type": "int64"
+    },
+    "nvp": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "organization": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "organization_verification": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "platform": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "platform_audit_entry": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "platform_invitation": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "poll": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "poll_option": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "poll_vote": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "post": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "profile": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "push_subscription": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "query-result-cache": {
+      "count": 0,
+      "id_type": "int64"
+    },
+    "reaction": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "reference": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "role": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "role_set": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "room": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "signing_attempt": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "space": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "space_about": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "storage_aggregator": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "storage_bucket": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "tagset": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "tagset_template": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "tagset_template_set": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "template": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "template_content_space": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "template_default": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "templates_manager": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "templates_set": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "timeline": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "user": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "user_group": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "user_settings": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "virtual_assistant": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "virtual_contributor": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "visual": {
+      "count": 0,
+      "id_type": "uuid"
+    },
+    "whiteboard": {
+      "count": 0,
+      "id_type": "uuid"
+    }
+  }
+}

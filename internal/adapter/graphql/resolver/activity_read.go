@@ -1,0 +1,89 @@
+package resolver
+
+import (
+	"context"
+
+	"github.com/99designs/gqlgen/graphql"
+	"github.com/google/uuid"
+	"github.com/vektah/gqlparser/v2/ast"
+
+	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
+	"github.com/alkem-io/server-go/internal/app"
+)
+
+func (r *queryResolver) Activity(ctx context.Context, space *uuid.UUID, mine *bool, roles []string, types []string, excludeTypes []string, first *int, after *string) (*model.ActivityConnection, error) {
+	q := app.ActivityQuery{Space: space, Mine: mine, Roles: roles, Types: types, ExcludeTypes: excludeTypes}
+	return r.activityConnection(ctx, q, first, after)
+}
+
+func (r *queryResolver) SpaceActivity(ctx context.Context, space uuid.UUID, types []string, first *int, after *string) (*model.ActivityConnection, error) {
+	q := app.ActivityQuery{Space: &space, Types: types}
+	return r.activityConnection(ctx, q, first, after)
+}
+
+func (r *queryResolver) activityConnection(ctx context.Context, q app.ActivityQuery, first *int, after *string) (*model.ActivityConnection, error) {
+	if err := mounted(r.Svc.ActivityRead); err != nil {
+		return nil, err
+	}
+	page, err := r.Svc.ActivityRead.Page(ctx, q, activitySelection(ctx, connectionNodes(ctx)), firstOr(first), after)
+	if err != nil {
+		return nil, err
+	}
+	result := &model.ActivityConnection{Edges: []model.ActivityEdge{}, PageInfo: &model.PageInfo{HasNextPage: page.HasNext, HasPreviousPage: page.HasPrevious,
+		StartCursor: page.Start, EndCursor: page.End}}
+	for _, row := range page.Rows {
+		node, err := activityModel(row.ActivityRow, page.Headers)
+		if err != nil {
+			return nil, err
+		}
+		result.Edges = append(result.Edges, model.ActivityEdge{Node: node, Cursor: row.Cursor})
+	}
+	return result, nil
+}
+
+func activitySelection(ctx context.Context, nodes ast.SelectionSet) app.SpaceSelection {
+	operation := graphql.GetOperationContext(ctx)
+	var references ast.SelectionSet
+	for _, field := range graphql.CollectFields(operation, nodes, []string{"Activity"}) {
+		switch field.Name {
+		case "actor", "space", "subject":
+			references = append(references, field.Selections...)
+		}
+	}
+	if len(references) == 0 {
+		return app.SpaceSelection{}
+	}
+	return nodeSelection(operation, references)
+}
+
+func activityModel(row app.ActivityRow, headers map[uuid.UUID]*app.NodeHeader) (*model.Activity, error) {
+	subject, err := activitySubjectRef(row.SubjectID, headers)
+	if err != nil {
+		return nil, err
+	}
+	node := &model.Activity{ID: row.ID, Type: row.Type, CreatedAt: row.CreatedAt, Payload: map[string]any{}, Subject: subject}
+	node.Space = activitySpaceRef(row.ScopeID, headers)
+	node.Actor = activityActorRef(row.ActorID, headers)
+	return node, decodeJSONValue(row.Payload, &node.Payload)
+}
+
+func activitySpaceRef(id uuid.UUID, headers map[uuid.UUID]*app.NodeHeader) *model.Space {
+	if h := headers[id]; h != nil && h.Type == "space" && visibleHeader(h) {
+		return bootSpace(h, headers)
+	}
+	return nil
+}
+
+func activityActorRef(id uuid.UUID, headers map[uuid.UUID]*app.NodeHeader) model.Actor {
+	if h := headers[id]; h != nil && h.Details.IsActor && visibleHeader(h) {
+		return bootActor(h, headers)
+	}
+	return nil
+}
+
+func activitySubjectRef(id uuid.UUID, headers map[uuid.UUID]*app.NodeHeader) (model.Node, error) {
+	if h := headers[id]; h != nil && h.FaceVisible() && h.IsBootNode() {
+		return bootNode(h, headers)
+	}
+	return nil, nil
+}

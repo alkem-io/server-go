@@ -1,0 +1,338 @@
+-- name: NativeSyncConversationSnapshot :one
+SELECT (pg_control_system()).system_identifier::bigint AS system_identifier,
+       (pg_control_checkpoint()).timeline_id::bigint AS timeline_id,
+       pg_current_snapshot()::text AS snapshot;
+
+-- name: NativeSyncConversationRooms :many
+-- The supplied joined IDs come from the native projection in this snapshot.
+WITH joined AS MATERIALIZED (
+  SELECT e.id,e.created_at,r.kind,r.pair_key,
+    COALESCE(parent.entity_type='messaging' AND r.kind IN ('direct','group'),false)::boolean AS is_conversation
+  FROM unnest(sqlc.arg(joined_ids)::uuid[]) ids(id)
+  CROSS JOIN LATERAL (SELECT id,parent_id,created_at FROM entity WHERE id=ids.id OFFSET 0) e
+  CROSS JOIN LATERAL (SELECT entity_type FROM entity WHERE id=e.parent_id OFFSET 0) parent
+  LEFT JOIN room r ON r.id=e.id
+), heroes AS MATERIALIZED (
+  SELECT r.id AS room_id, roster.actor_id, roster.others, roster.joined_at
+  FROM joined r
+  CROSS JOIN LATERAL (
+    SELECT member.actor_id, count(*) OVER () AS others, member.joined_at
+    FROM (
+      SELECT c.actor_id, min(c.created_at) AS joined_at
+      FROM credential c
+      WHERE c.resource_id = r.id AND c.actor_id <> bound_actor()
+        AND c.role::text IN ('member', 'admin')
+        AND (c.expires_at IS NULL OR c.expires_at > now())
+        AND public.actor_active(c.actor_id)
+      GROUP BY c.actor_id
+    ) member
+    ORDER BY member.joined_at, member.actor_id
+    LIMIT 5
+  ) roster
+  WHERE r.is_conversation
+), profile_targets AS (
+  SELECT h.actor_id FROM heroes h UNION SELECT bound_actor()
+), numbered AS (
+  SELECT actor_id,(row_number() OVER (ORDER BY actor_id)-1)/100 AS batch FROM profile_targets
+), readable_profiles AS MATERIALIZED (
+  SELECT verdict.target FROM (
+    SELECT array_agg(ROW(actor_id,'READ_META')::public.authz_demand) AS demands FROM numbered GROUP BY batch
+  ) b CROSS JOIN LATERAL public.authz_evaluate(b.demands,false) verdict(target,privilege,allowed,proofs)
+  WHERE verdict.allowed
+)
+SELECT r.id, r.is_conversation::boolean AS is_conversation,
+       COALESCE(viewer.display_name, '')::text AS viewer_name,
+       COALESCE(CASE WHEN r.is_conversation AND r.kind = 'direct' THEN CASE
+         WHEN split_part(r.pair_key, ':', 1)::uuid = bound_actor()
+           THEN split_part(r.pair_key, ':', 2)::uuid
+         WHEN split_part(r.pair_key, ':', 2)::uuid = bound_actor()
+           THEN split_part(r.pair_key, ':', 1)::uuid
+       END END, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS direct_peer,
+       COALESCE(h.actor_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS hero_actor,
+       COALESCE(hero.display_name, '')::text AS hero_name,
+       COALESCE(h.others, 0)::bigint AS others,
+       COALESCE(latest.origin_server_ts, floor(extract(epoch FROM r.created_at)*1000)::bigint)::bigint AS activity
+FROM joined r
+LEFT JOIN readable_profiles own ON own.target = bound_actor()
+LEFT JOIN profile viewer ON viewer.entity_id = own.target
+LEFT JOIN LATERAL (
+  SELECT m.origin_server_ts
+  FROM message m JOIN attribute_type t ON t.id=m.kind_id
+  WHERE sqlc.arg(sliding)::boolean AND m.scope_id=r.id AND m.owner_actor_id IS NULL
+    AND t.namespace='native' AND t.options->>'channel'='timeline'
+  ORDER BY m.origin_server_ts DESC
+  LIMIT 1
+) latest ON r.kind IS NOT NULL
+LEFT JOIN heroes h ON h.room_id = r.id
+LEFT JOIN readable_profiles allowed ON allowed.target = h.actor_id
+LEFT JOIN profile hero ON hero.entity_id = allowed.target
+ORDER BY r.id, h.joined_at, h.actor_id;
+
+-- name: NativeSyncConversationLeaves :many
+-- Report the viewer's departure only until its writing transaction is in the client's snapshot.
+SELECT DISTINCT ON (m.scope_id) m.id, m.scope_id, m.origin_server_ts, m.sender_id, m.state_key, m.payload
+FROM message m
+JOIN attribute_type t ON t.id = m.kind_id
+JOIN room r ON r.id = m.scope_id AND r.kind IN ('direct', 'group')
+JOIN entity e ON e.id = r.id
+JOIN entity parent ON parent.id = e.parent_id AND parent.entity_type = 'messaging'
+WHERE t.namespace = 'native' AND t.name = 'member' AND t.kind = 'message'
+  AND m.owner_actor_id IS NULL AND m.state_key = bound_actor()::text
+  AND m.payload ->> 'membership' IN ('leave', 'ban')
+  AND NOT pg_visible_in_snapshot(m.tx, sqlc.arg(previous_snapshot)::text::pg_snapshot)
+  AND NOT EXISTS (
+    SELECT FROM credential c WHERE c.resource_id = m.scope_id AND c.actor_id = bound_actor() AND c.role::text IN ('member','admin')
+      AND (c.expires_at IS NULL OR c.expires_at > now())
+  )
+ORDER BY m.scope_id, m.origin_server_ts DESC;
+
+-- name: NativeSyncConversationTimeline :many
+-- The caller supplies only rooms authorized in this same read transaction.
+SELECT event.id, event.scope_id, event.origin_server_ts, event.kind, event.sender_id, event.state_key,
+       event.relation_id, event.relation_kind, event.reply_root_id,
+       event.redacted, event.payload, event.file_id, event.locator_id,
+       event.mime, event.size, event.content_metadata, event.name,
+       (sqlc.narg(live_snapshot)::text IS NOT NULL
+         AND NOT pg_visible_in_snapshot(event.tx, sqlc.narg(live_snapshot)::text::pg_snapshot))::boolean AS live
+FROM ROWS FROM(unnest(sqlc.arg(rooms)::uuid[]),unnest(sqlc.narg(room_limits)::bigint[]),unnest(sqlc.narg(fresh_windows)::boolean[]))
+ AS room(id,event_limit,fresh)
+CROSS JOIN LATERAL (
+  SELECT m.id, m.scope_id, m.origin_server_ts, m.tx, t.name AS kind, m.sender_id, m.state_key,
+         m.relation_id, m.relation_kind, m.reply_root_id,
+         deletion.redacted::boolean AS redacted,
+         (CASE WHEN NOT deletion.redacted THEN m.payload END)::jsonb AS payload,
+         COALESCE(media.file_id, '00000000-0000-0000-0000-000000000000')::uuid AS file_id,
+         COALESCE(CASE WHEN media.file_id IS NULL THEN NULL ELSE m.media_locator_id END, '00000000-0000-0000-0000-000000000000')::uuid AS locator_id,
+         COALESCE(media.mime, '')::text AS mime,
+         COALESCE(media.size, 0)::bigint AS size,
+         media.content_metadata,
+         COALESCE(media.name, '')::text AS name
+  FROM message m
+  JOIN attribute_type t ON t.id = m.kind_id
+  CROSS JOIN LATERAL (
+    SELECT CASE WHEN t.name IN ('text', 'media', 'replace')
+                     AND m.payload = jsonb_build_object('refs', m.payload->'refs') THEN true
+                ELSE message_redacted(m.id) END AS redacted
+  ) deletion
+  LEFT JOIN LATERAL (
+    SELECT f.id AS file_id, f.mime, f.size, f.content_metadata, f.name
+    FROM file f JOIN link l ON l.file_id = f.id
+    WHERE t.name = 'media' AND NOT deletion.redacted
+      AND f.id = m.media_file_id AND f.attachment_state <> 'deleted'
+      -- the message's own MXC link of this room: the keys prove existence only, not the binding
+      AND l.id = m.media_locator_id AND l.owner_entity_id = m.scope_id AND l.role = public.link_protocol_role('mxc')
+      AND m.media_file_id = (m.payload->>'file_id')::uuid
+      AND m.media_locator_id = (m.payload->>'locator_id')::uuid
+  ) media ON true
+  WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
+    AND t.namespace = 'native' AND t.options->>'channel' = 'timeline'
+    AND (sqlc.narg(event_ids)::uuid[] IS NULL OR m.id = ANY(sqlc.narg(event_ids)::uuid[]))
+    AND (sqlc.narg(previous_snapshot)::text IS NULL OR room.fresh IS TRUE
+      OR NOT pg_visible_in_snapshot(m.tx, sqlc.narg(previous_snapshot)::text::pg_snapshot))
+    AND (sqlc.narg(before_ts)::bigint IS NULL OR m.origin_server_ts < sqlc.narg(before_ts)::bigint)
+  ORDER BY m.origin_server_ts DESC
+  LIMIT COALESCE(room.event_limit,sqlc.arg(limit_per_room)::bigint)
+) event
+ORDER BY room.id, event.origin_server_ts DESC;
+
+-- name: NativeMatrixPreferences :many
+WITH kinds AS MATERIALIZED (
+  SELECT t.id,t.name FROM attribute_type t WHERE t.namespace='native' AND t.kind='actor_state'
+  AND ((sqlc.arg(preferences)::boolean AND t.name IN ('breadcrumbs','recent_emoji','web_settings','chat_presence','device_notifications'))
+    OR (cardinality(sqlc.narg(tag_rooms)::uuid[])>0 AND t.name='room_tags'))
+), keys AS (
+  SELECT k.id,k.name,CASE WHEN k.name='device_notifications' THEN sqlc.arg(device)::text ELSE '' END AS state_key,NULL::uuid AS room
+  FROM kinds k WHERE k.name<>'room_tags'
+  UNION ALL
+  SELECT k.id,k.name,r.id::text,r.id FROM kinds k CROSS JOIN unnest(sqlc.narg(tag_rooms)::uuid[]) r(id) WHERE k.name='room_tags'
+)
+SELECT k.name,k.room,a.value FROM keys k
+CROSS JOIN LATERAL (
+  SELECT a.value FROM entity_actor_attribute a WHERE a.entity_id=bound_actor() AND a.actor_id=bound_actor()
+    AND a.attribute_type_id=k.id AND a.state_key=k.state_key OFFSET 0
+) a
+UNION ALL
+SELECT 'room_tags',NULL::uuid,NULL::jsonb
+WHERE cardinality(sqlc.narg(tag_rooms)::uuid[])>0 AND NOT EXISTS(SELECT FROM kinds k WHERE k.name='room_tags')
+ORDER BY 1,2;
+
+-- name: NativeMatrixPreferenceBinding :one
+SELECT id FROM attribute_type
+WHERE namespace = 'native' AND kind = 'actor_state' AND name = sqlc.arg(name)::text;
+
+-- name: SetNativeMatrixPreference :exec
+INSERT INTO entity_actor_attribute (entity_id, actor_id, attribute_type_id, state_key, value, updated_at)
+VALUES (bound_actor(), bound_actor(), sqlc.arg(kind)::uuid, sqlc.arg(state_key)::text, sqlc.arg(value)::jsonb, now())
+ON CONFLICT (entity_id, actor_id, attribute_type_id, state_key)
+DO UPDATE SET value = EXCLUDED.value, updated_at = now();
+
+-- name: NativeSyncThreadRoots :many
+SELECT root.id, max(reply.origin_server_ts)::bigint AS latest_ts
+FROM message reply
+JOIN message root ON root.id = reply.reply_root_id AND root.scope_id = reply.scope_id
+WHERE reply.scope_id = sqlc.arg(room_id)::uuid AND reply.owner_actor_id IS NULL
+  AND reply.reply_root_id IS NOT NULL
+  AND NOT message_redacted(reply.id)
+  AND reply.payload IS DISTINCT FROM jsonb_build_object('refs', reply.payload->'refs')
+GROUP BY root.id, root.sender_id
+HAVING (NOT sqlc.arg(participated)::boolean OR root.sender_id = bound_actor()
+        OR bool_or(reply.sender_id = bound_actor()))
+  AND (sqlc.narg(before_ts)::bigint IS NULL OR max(reply.origin_server_ts) < sqlc.narg(before_ts)::bigint)
+ORDER BY latest_ts DESC
+LIMIT sqlc.arg(page_size)::bigint;
+
+-- name: NativeSyncConversationEventPosition :one
+SELECT m.origin_server_ts
+FROM message m JOIN attribute_type t ON t.id = m.kind_id
+WHERE m.id = sqlc.arg(event_id)::uuid AND m.scope_id = sqlc.arg(room_id)::uuid
+  AND m.owner_actor_id IS NULL AND t.namespace = 'native' AND t.options->>'channel' = 'timeline';
+
+-- name: NativeSyncConversationNeighbors :many
+WITH before AS (
+  SELECT m.id, m.origin_server_ts
+  FROM message m JOIN attribute_type t ON t.id = m.kind_id
+  WHERE m.scope_id = sqlc.arg(room_id)::uuid AND m.origin_server_ts < sqlc.arg(position)::bigint
+    AND m.owner_actor_id IS NULL AND t.namespace = 'native' AND t.options->>'channel' = 'timeline'
+  ORDER BY m.origin_server_ts DESC
+  LIMIT sqlc.arg(before_count)::bigint
+), after AS (
+  SELECT m.id, m.origin_server_ts
+  FROM message m JOIN attribute_type t ON t.id = m.kind_id
+  WHERE m.scope_id = sqlc.arg(room_id)::uuid AND m.origin_server_ts > sqlc.arg(position)::bigint
+    AND m.owner_actor_id IS NULL AND t.namespace = 'native' AND t.options->>'channel' = 'timeline'
+    AND (sqlc.narg(previous_snapshot)::text IS NULL
+         OR NOT pg_visible_in_snapshot(m.tx, sqlc.narg(previous_snapshot)::text::pg_snapshot))
+  ORDER BY m.origin_server_ts
+  LIMIT sqlc.arg(after_count)::bigint
+), neighbors AS (
+  SELECT * FROM before
+  UNION ALL
+  SELECT * FROM after
+)
+SELECT id, origin_server_ts FROM neighbors
+ORDER BY CASE WHEN origin_server_ts < sqlc.arg(position)::bigint THEN origin_server_ts END DESC NULLS LAST,
+         origin_server_ts ASC;
+
+-- name: NativeSyncEventRelations :many
+WITH RECURSIVE relation_tree(id, origin_server_ts, rel, depth) AS (
+  SELECT sqlc.arg(event_id)::uuid, 0::bigint, ''::text, 0
+  UNION ALL
+  SELECT child.id, child.origin_server_ts, child.rel, parent.depth + 1
+  FROM relation_tree parent
+  CROSS JOIN LATERAL (
+    SELECT m.id, m.origin_server_ts, 'thread'::text AS rel, m.scope_id, m.owner_actor_id, m.payload
+    FROM message m WHERE m.reply_root_id = parent.id
+    UNION ALL
+    SELECT m.id, m.origin_server_ts, m.relation_kind, m.scope_id, m.owner_actor_id, m.payload
+    FROM message m WHERE m.relation_id = parent.id AND m.relation_kind IN ('reaction', 'replace')
+  ) child
+  WHERE parent.depth < sqlc.arg(depth)::integer AND child.scope_id = sqlc.arg(room_id)::uuid
+    AND child.owner_actor_id IS NULL AND NOT message_redacted(child.id)
+    AND child.payload IS DISTINCT FROM jsonb_build_object('refs', child.payload->'refs')
+)
+SELECT id, origin_server_ts FROM relation_tree
+WHERE depth > 0 AND rel = ANY(sqlc.arg(kinds)::text[])
+  AND (sqlc.narg(from_ts)::bigint IS NULL
+    OR CASE WHEN sqlc.arg(forward)::boolean THEN origin_server_ts > sqlc.narg(from_ts)::bigint
+           ELSE origin_server_ts < sqlc.narg(from_ts)::bigint END)
+ORDER BY CASE WHEN sqlc.arg(forward)::boolean THEN origin_server_ts END,
+         CASE WHEN NOT sqlc.arg(forward)::boolean THEN origin_server_ts END DESC
+LIMIT sqlc.arg(page_size)::bigint;
+
+-- name: NativeSyncRelationBundles :many
+SELECT root.id,
+       COALESCE(threads.latest_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS latest_id,
+       COALESCE(threads.reply_count, 0)::integer AS reply_count,
+       (root.sender_id IS NOT DISTINCT FROM bound_actor() OR COALESCE(threads.participated, false))::boolean AS participated,
+       COALESCE(reactions.key, '')::text AS reaction_key,
+       COALESCE(reactions.count, 0)::bigint AS reaction_count,
+       COALESCE(reactions.mine, false)::boolean AS reaction_mine
+FROM (SELECT DISTINCT unnest(sqlc.arg(event_ids)::uuid[]) AS id) requested
+CROSS JOIN LATERAL (
+  SELECT id,scope_id,sender_id FROM message WHERE id=requested.id AND owner_actor_id IS NULL OFFSET 0
+) root
+LEFT JOIN LATERAL (
+  SELECT (array_agg(reply.id ORDER BY reply.origin_server_ts DESC))[1] AS latest_id,
+         count(*) AS reply_count, bool_or(reply.sender_id = bound_actor()) AS participated
+  FROM message reply
+  WHERE reply.reply_root_id = root.id AND reply.scope_id = root.scope_id AND reply.owner_actor_id IS NULL
+    AND NOT message_redacted(reply.id)
+    AND reply.payload IS DISTINCT FROM jsonb_build_object('refs', reply.payload->'refs')
+) threads ON true
+LEFT JOIN LATERAL (
+  SELECT reaction.payload->>'key' AS key, count(*) AS count,
+         bool_or(reaction.sender_id = bound_actor()) AS mine
+  FROM message reaction
+  WHERE reaction.relation_id = root.id AND reaction.scope_id = root.scope_id
+    AND reaction.relation_kind = 'reaction' AND reaction.owner_actor_id IS NULL
+    AND NOT message_redacted(reaction.id) AND reaction.payload ? 'key'
+  GROUP BY reaction.payload->>'key'
+) reactions ON true
+WHERE threads.reply_count > 0 OR reactions.count IS NOT NULL
+ORDER BY root.id, reactions.key;
+
+-- name: NativeSyncUnread :many
+-- A room-wide receipt advances every timeline; a main or root receipt advances only its own.
+-- Read notifications and receipts from the same keyed room stream. A room without events needs no receipt lookup.
+-- The caller supplies rooms admitted in this snapshot. Fully-read markers do not change notifications.
+WITH activity AS (
+  SELECT m.id,m.scope_id,m.reply_root_id,m.payload,m.origin_server_ts,kind.name,kind.is_receipt,
+    CASE WHEN kind.is_receipt AND m.payload->>'category'='unthreaded' THEN NULL::uuid
+      WHEN kind.is_receipt AND m.payload->>'category'='main' THEN '00000000-0000-0000-0000-000000000000'::uuid
+      ELSE COALESCE(m.reply_root_id,'00000000-0000-0000-0000-000000000000'::uuid)
+    END AS lane,
+    anchor.origin_server_ts AS receipt_ts
+  FROM (SELECT DISTINCT unnest(sqlc.arg(rooms)::uuid[]) AS id) requested
+  CROSS JOIN LATERAL (
+    SELECT id,scope_id,kind_id,sender_id,owner_actor_id,relation_id,reply_root_id,payload,origin_server_ts
+    FROM message WHERE scope_id=requested.id AND origin_server_ts>0 OFFSET 0
+  ) m
+  CROSS JOIN LATERAL (
+    SELECT name,name IN ('receipt','private_receipt') AS is_receipt
+    FROM attribute_type WHERE id=m.kind_id AND namespace='native' OFFSET 0
+  ) kind
+  LEFT JOIN LATERAL (
+    SELECT target.origin_server_ts FROM message target
+    WHERE kind.is_receipt AND target.scope_id=m.scope_id AND target.id=m.relation_id
+    OFFSET 0
+  ) anchor ON true
+  WHERE (((kind.name='receipt' AND m.owner_actor_id IS NULL AND m.sender_id=sqlc.arg(recipient)::uuid
+      OR kind.name='private_receipt' AND m.owner_actor_id=sqlc.arg(recipient)::uuid)
+      AND (m.payload->>'category' IN ('main','unthreaded')
+        OR sqlc.arg(include_threads)::boolean AND m.reply_root_id IS NOT NULL))
+    OR (m.owner_actor_id IS NULL AND m.sender_id IS DISTINCT FROM sqlc.arg(recipient)::uuid
+      AND (sqlc.arg(include_threads)::boolean OR m.reply_root_id IS NULL) AND NOT message_redacted(m.id)
+      AND (kind.name='call_notify' AND m.payload->>'type'=ANY(sqlc.arg(call_types)::text[])
+        OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs'))))
+), advanced AS (
+  SELECT *,max(receipt_ts) FILTER (WHERE lane IS NULL) OVER (PARTITION BY scope_id) AS whole,
+    max(receipt_ts) OVER (PARTITION BY scope_id,lane) AS lane_ts
+  FROM activity
+), unread AS MATERIALIZED (
+  SELECT * FROM advanced WHERE NOT is_receipt AND origin_server_ts>greatest(whole,lane_ts,0)
+), mentioned AS (
+  SELECT o.payload->>'message_id' AS event_key
+  FROM outbox o
+  CROSS JOIN LATERAL (
+    SELECT 1 FROM notification_delivery d
+    WHERE d.outbox_id=o.id AND d.purpose='mention' AND d.channel=sqlc.narg(mention_channel)::text
+      AND d.destination_key=sqlc.arg(recipient)::uuid::text AND d.state IN ('sending','sent','sent_unknown')
+    OFFSET 0
+  ) delivery
+  WHERE o.kind='chat.message.changed.v1'
+    AND o.payload->>'message_id'=ANY(ARRAY(
+      SELECT id::text FROM unread WHERE sqlc.narg(mention_channel)::text IS NOT NULL
+        AND payload#>'{mentions,actors}' ? sqlc.arg(recipient)::uuid::text
+    ))
+)
+SELECT scope_id AS room_id,
+  COALESCE(CASE WHEN sqlc.arg(by_thread)::boolean AND name<>'call_notify' THEN reply_root_id END,
+    '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS thread_root,
+  count(*)::bigint AS notifications,
+  count(*) FILTER (WHERE name<>'call_notify' AND payload#>'{mentions,actors}' ? sqlc.arg(recipient)::uuid::text)::bigint AS highlights,
+  (CASE WHEN name='call_notify' THEN payload->>'type' ELSE '' END)::text AS call_type,
+  COALESCE(CASE WHEN name='call_notify' THEN payload#>>'{content,notification_type}' END,'')::text AS notification_type,
+  COALESCE(CASE WHEN name='call_notify' THEN payload#>>'{content,notify_type}' END,'')::text AS notify_type
+FROM unread
+WHERE NOT EXISTS (SELECT FROM mentioned WHERE mentioned.event_key=unread.id::text)
+GROUP BY 1,2,5,6,7;

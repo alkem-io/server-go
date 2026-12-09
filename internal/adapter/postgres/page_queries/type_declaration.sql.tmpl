@@ -1,0 +1,3 @@
+-- Seek the requested type once. An equality scan can otherwise re-read the tiny registry for every distinct type.
+SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>={{.}}
+ ORDER BY c.entity_type LIMIT 1) c WHERE c.entity_type={{.}}

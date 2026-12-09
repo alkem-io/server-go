@@ -1,0 +1,112 @@
+package app
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/domain"
+)
+
+// StorageQuery is one Storage tab page: the resource's scope, the rows after the cursor and the page size plus one.
+type StorageQuery struct {
+	Resource         uuid.UUID
+	IncludeSubspaces bool
+	After            *StorageCursor
+	Limit            int32
+}
+
+// StorageCursor is a listed file's place in upload order, and its opaque cursor.
+type StorageCursor struct {
+	At time.Time `json:"t"`
+	ID uuid.UUID `json:"i"`
+}
+
+func (c StorageCursor) String() string { return encodeJSONCursor(c) }
+
+// StorageRow is a listed file as the one file verdict answers it for the bound actor: whether the caller may see its upload
+// name (the uploader or FILE_DELETE on the bucket's owner), whether it administers the bucket (FILE_DELETE there) and whether a
+// chat message holds it as its media.
+type StorageRow struct {
+	ID, Bucket        uuid.UUID
+	Mime, Name        string
+	Size              int64
+	CreatedBy         *uuid.UUID
+	CreatedAt         time.Time
+	CanName, CanAdmin bool
+	OwnerManaged      bool
+}
+
+type StorageRepository interface {
+	// StorageFiles is false when the resource is absent or the bound actor may not READ it; else one page of listed files and
+	// the listed total.
+	StorageFiles(ctx context.Context, query StorageQuery) (bool, []StorageRow, int, error)
+}
+
+// StorageFile is one Storage tab file as the caller may see it: the name to the uploader or a FILE_DELETE holder on the bucket's
+// owner, the uploader and date to every lister, the folder (the bucket's owner, its READ_META applied by the face read) to a
+// bucket administrator, and deleteFile's own answer.
+type StorageFile struct {
+	ID         uuid.UUID
+	Mime       string
+	Size       int64
+	Name       *string
+	UploadedBy *uuid.UUID
+	CreatedAt  time.Time
+	Folder     *uuid.UUID
+	CanDelete  bool
+	Cursor     string
+}
+
+type StoragePage struct {
+	Files                []StorageFile
+	Total                int
+	HasNext, HasPrevious bool
+}
+
+// FileStorageService is the Storage tab listing: the files uploaded for the items of a
+// readable resource, each listed under the item it was uploaded for while it exists, also after it lost every reference.
+type FileStorageService struct {
+	Repository StorageRepository
+}
+
+func (s *FileStorageService) Files(ctx context.Context, resource uuid.UUID, includeSubspaces bool, first int, after *string) (*StoragePage, error) {
+	limit, err := clampFirst(first)
+	if err != nil {
+		return nil, err
+	}
+	query := StorageQuery{Resource: resource, IncludeSubspaces: includeSubspaces, Limit: limit}
+	if after != nil {
+		var cursor StorageCursor
+		raw, err := base64.RawURLEncoding.DecodeString(*after)
+		if err != nil || json.Unmarshal(raw, &cursor) != nil || cursor.ID == uuid.Nil {
+			return nil, domain.ErrInvalid
+		}
+		query.After = &cursor
+	}
+	readable, rows, total, err := s.Repository.StorageFiles(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("storage files of %s: %w", resource, err)
+	}
+	if !readable {
+		return nil, domain.ErrNotFound
+	}
+	page := &StoragePage{Total: total, HasNext: len(rows) > first, HasPrevious: after != nil}
+	for _, row := range rows[:min(len(rows), first)] {
+		file := StorageFile{ID: row.ID, Mime: row.Mime, Size: row.Size, UploadedBy: row.CreatedBy, CreatedAt: row.CreatedAt,
+			CanDelete: deletable(DeletableFile{CanDelete: row.CanName, OwnerManaged: row.OwnerManaged}),
+			Cursor:    StorageCursor{At: row.CreatedAt, ID: row.ID}.String()}
+		if row.CanName {
+			file.Name = &row.Name
+		}
+		if row.CanAdmin {
+			file.Folder = &row.Bucket
+		}
+		page.Files = append(page.Files, file)
+	}
+	return page, nil
+}

@@ -1,0 +1,180 @@
+directive @goField(forceResolver: Boolean) on FIELD_DEFINITION
+
+# Actor profile read + update (user / organization / VC-read).
+# Reads ride the node/resolve boot path (no new root query); writes are single-actor
+# own-entity updates gated on UPDATE (a new link and an edit alike). email/phone require
+# READ_USER_PII, otherwise null. createOrganization is served from creations.graphql.
+
+enum VerificationState { NOT_VERIFIED, PENDING, VERIFIED, REJECTED, ARCHIVED }
+
+type Link { id: UUID!, role: String!, uri: String!, title: String, description: String, file: File, sortOrder: Int! }
+
+type ActorCan {
+  privileges: [String!]! @canField
+  join: Boolean! @canField
+  apply: Boolean! @canField
+  read: Boolean! @canField
+  update: Boolean! @canField
+  delete: Boolean! @canField
+  message: Boolean! @canField
+  invite: Boolean! @canField
+}
+
+extend type About { location: JSON, facets(namespace: String, names: [String!]): [AboutFacet!]! }
+# ReadMeta's extensions, every one the entity's type configures
+type AboutFacet { namespace: String!, name: String!, value: JSON }
+
+extend type User {
+  apiKeys: [ApiKey!]! @goField(forceResolver: true)
+  credentialTypes: [String!]
+  oidcProviders: [String!]
+  settings: JSON
+  notificationPrefs: JSON
+  firstName: String
+  lastName: String
+  email: String # READ_USER_PII on the user, null without it
+  phone: String # READ_USER_PII on the user, null without it
+  organizations: [OrganizationMembership!]!
+  memberships: [SpaceMembership!]!
+  hosted: HostedResources
+  skills: [String!]!
+  keywords: [String!]!
+  assistantCapabilities: [String!] # the enabled assistant capabilities (core.assistant_capabilities), read field assistant_capabilities under READ_USER_SETTINGS; null without it
+  links: [Link!]!
+  can: ActorCan!
+  account: AccountSummary
+}
+
+extend type Organization {
+  membership: Membership @spaceField
+  applicationForm: JSON @spaceField
+  settings: JSON
+  notificationPrefs: JSON
+  legalName: String
+  domain: String
+  website: String
+  contactEmail: String # READ_ORGANIZATION_DETAILS
+  verification: VerificationState @goField(forceResolver: true)
+  tags: [String!]!
+  associateCount: Int
+  associates: [User!]
+  admins: [User!] # READ_USERS on the organization
+  owners: [User!]
+  spacesLed: [Space!]!
+  spacesMemberOf: [Space!]!
+  hosted: HostedResources
+  capabilities: [String!]!
+  links: [Link!]!
+  can: ActorCan!
+  account: AccountSummary
+}
+
+enum AgentKind { VC, ASSISTANT, SERVICE, BOT }
+type OrganizationMembership { organization: Organization!, roles: [String!]! }
+type SpaceMembership { space: Space!, roles: [String!]!, joinedAt: DateTime }
+# The one attestation type: subject served under READ on it;
+# claims null on the signing paths, which never read them.
+type Attestation { id: UUID!, kind: String!, subject: Node!, subjectHash: String, issuer: Actor, issuerExternal: JSON, format: String!,
+  claims: JSON, status: String!, issuedAt: DateTime!, expiresAt: DateTime, parent: Attestation, payloadFile: File, verification: JSON,
+  verifiedAt: DateTime }
+
+type Agent implements Node & Actor {
+  settings: JSON
+  notificationPrefs: JSON
+  entityType: String!
+  id: UUID!
+  actorType: String!
+  about: About!
+  url: String
+  handle: String!
+  kind: AgentKind!
+  promote: Boolean @goField(forceResolver: true)
+  listed: Boolean! @goField(forceResolver: true)
+  searchVisibility: SearchVisibility! @goField(forceResolver: true)
+  keywords: [String!]!
+  links: [Link!]!
+  account: AccountSummary
+  engine: AiEngine
+  knowledgeKind: String
+  knowledgeDescription: String
+  config: JSON @goField(forceResolver: true) # declared readable paths
+  knowledge: Space
+  modelCard: AgentModelCard
+  memberships: [SpaceMembership!]!
+  can: ActorCan!
+}
+
+type AgentModelCard { spaceUsage: [AgentModelCardSpaceUsage!], aiEngine: AiEngine, monitoring: AgentModelCardMonitoring, attestation: Attestation }
+type AgentModelCardSpaceUsage { modelCardEntry: String!, flags: [AgentModelCardFlag!]! }
+type AgentModelCardFlag { name: String!, enabled: Boolean! }
+type AgentModelCardMonitoring { isUsageMonitoredByAlkemio: Boolean! }
+
+input UpdateAboutInput { displayName: String, tagline: String, description: String, location: JSON, facets: [AboutFacetInput!] }
+input SetLabelsInput { entity: UUID!, choiceSet: UUID, name: String, values: [String!]! }
+
+enum AdminEmailChangeStatus { COMPLETED PENDING }
+type AdminEmailChangeResult { status: AdminEmailChangeStatus!, user: User }
+input ApproverInput { name: String!, role: String!, organization: String }
+
+enum ParkMode { SCRUB, KEPT }
+type ParkResult { id: UUID!, mode: ParkMode! }
+input AdminResetUserSecondFactorInput { userID: UUID!, invalidatePassword: Boolean! }
+type AdminResetUserSecondFactorResult { removedCredentialTypes: [String!]!, passwordInvalidated: Boolean!, sessionsRevoked: Int! }
+type PromoteResult { id: UUID!, promote: Boolean! }
+
+enum ApiKeyStatus { ACTIVE EXPIRED REVOKED }
+type ApiKey { id: UUID!, name: String!, description: String, scopes: [String!]!, status: ApiKeyStatus!, createdAt: DateTime!, expiresAt: DateTime, revokedAt: DateTime, lastUsedAt: DateTime, lastUsedFromIp: String }
+type MintedKey { key: ApiKey!, plaintext: String! }
+input MintKeyInput { actor: UUID!, name: String!, description: String, scopes: [String!]!, expiresAt: DateTime }
+
+extend type Mutation {
+  mintApiKey(input: MintKeyInput!): MintedKey!
+  revokeApiKey(id: UUID!): ApiKey!
+  setPromotion(id: UUID!, promote: Boolean!): PromoteResult!
+  adminResetUserSecondFactor(resetData: AdminResetUserSecondFactorInput!): AdminResetUserSecondFactorResult! # PLATFORM_SECOND_FACTOR_RESET
+  adminChangeEmail(user: UUID!, email: String!, reason: String!, approver: ApproverInput!): AdminEmailChangeResult!
+  setOrganizationVerification(id: UUID!, event: String!): Organization!
+  parkActor(id: UUID!, mode: ParkMode!): ParkResult!
+  restoreActor(id: UUID!): Actor!
+  updateAgent(id: UUID!, config: JSON, knowledge: UUID, listed: Boolean, searchVisibility: SearchVisibility): Agent!
+  updateActor(id: UUID!, about: UpdateAboutInput, handle: String, tags: [String!], fields: JSON): Actor!
+  setLabels(input: SetLabelsInput!): Node!
+  upsertLink(owner: UUID!, id: UUID, role: String!, uri: String!, title: String, description: String, file: UUID, sortOrder: Int): Node!
+  deleteLink(id: UUID!): Node!
+  sendContactMessage(actor: UUID!, message: String!, onBehalfOf: UUID): Boolean! # actor is the recipient, onBehalfOf the sender actor
+}
+
+# ids, types and terms are the ordinary directory; any other key is the admin listing,
+# each kind under its admin_list_privilege; email needs READ_USER_PII, platformRole the role's holders-read privilege.
+input ActorFilter {
+  admin:             Boolean # explicit admin-list admission and oldest-first order
+  nameOrEmail:       String # names or email, with the existing email search authority
+  ids:               [UUID!]
+  types:             [String!]
+  terms:             String # display name, and a user's first and last name in the admin listing
+  email:             String
+  verification:      VerificationState
+  hasAccount:        Boolean
+  status:            String
+  platformRole:      String
+  listed:            Boolean # agents
+  searchVisibility:  SearchVisibility # agents
+  canAcceptTransfer: Boolean # the owner account's TRANSFER_RESOURCE_ACCEPT, before paging
+}
+
+extend type Query {
+  actors(filter: ActorFilter, first: Int = 20, after: String): ActorConnection!
+}
+
+# Released generic face for registry-declared actor kinds without a specialized face.
+type GenericActor implements Node & Actor {
+  settings: JSON
+  notificationPrefs: JSON
+  id: UUID!
+  entityType: String!
+  actorType: String!
+  about: About
+  url: String
+  account: AccountSummary
+  can: ActorCan!
+}

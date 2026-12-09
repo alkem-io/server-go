@@ -1,0 +1,218 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// MatrixDeliveryRefreshInterval is the cadence for expiry refresh and sweep.
+const MatrixDeliveryRefreshInterval = time.Minute
+
+// SyncStateRecord is a committed account-data or receipt record.
+type SyncStateRecord struct {
+	ID           uuid.UUID
+	ScopeID      uuid.UUID
+	Kind         string
+	Channel      string
+	State        string // the kind's declared state rule (wire_type, tick, receipt, …)
+	WireType     string
+	SenderID     *uuid.UUID
+	OwnerActorID *uuid.UUID
+	StateKey     *string
+	RelationID   *uuid.UUID
+	Payload      json.RawMessage
+	CreatedAt    time.Time
+}
+
+// NativeSyncRepository reads private account data within the request snapshot.
+type NativeSyncRepository interface {
+	AccountData(ctx context.Context, actor, scope uuid.UUID, wireType string) (SyncStateRecord, bool, error)
+}
+
+// SyncProfile is the face of an actor the viewer may see (erasure applied). Wire addresses come from the one ID
+// codec, never from a profile.
+type SyncProfile struct {
+	DisplayName     string
+	AvatarLocatorID *uuid.UUID
+}
+
+// SyncRoomFacts is what a read gathered about its rooms for the renderer: M5's memberships, the faces of their
+// members and each room's anonymous READ verdict.
+type SyncRoomFacts struct {
+	Members       map[uuid.UUID]RoomMembership
+	Profiles      map[uuid.UUID]SyncProfile
+	WorldReadable map[uuid.UUID]bool
+	CallStates    map[uuid.UUID][]SyncStateEvent
+	Presence      []MatrixPresence
+}
+
+// SyncStateRenderer renders the complete current state of joined rooms for one wire protocol: M6's computed state
+// (the one computed-state renderer), the access presentation from the anonymous READ verdict, and M5's powers and
+// members. A room absent from the result has no current state for the actor and is narrowed out. Cleared is the
+// explicit "no longer set" content of an event type.
+type SyncStateRenderer interface {
+	RoomStates(ctx context.Context, actor uuid.UUID, rooms []uuid.UUID, facts SyncRoomFacts) (map[uuid.UUID][]SyncStateEvent, error)
+	// MembershipState is the part of a room's state M5 decides: its powers and selected members, as RoomStates renders
+	// them; the emit recheck re-renders it alone under a fresher roster verdict.
+	MembershipState(m RoomMembership, profiles map[uuid.UUID]SyncProfile) ([]SyncStateEvent, error)
+	Cleared(eventType string) json.RawMessage
+}
+
+// NativeSyncProfiles resolves member/sender profiles for a viewer; package 08 owns member profiles and media.
+type NativeSyncProfiles interface {
+	Profiles(ctx context.Context, viewer uuid.UUID, actors []uuid.UUID) (map[uuid.UUID]SyncProfile, error)
+}
+
+// SyncTyping is the one shared ephemeral typing store (CS §5). The typing route writes it after actor equality and
+// the send verdict; sync delivers it to viewers with current READ. It is never durable, replayed or a message.
+type SyncTyping interface {
+	Set(ctx context.Context, room, actor uuid.UUID, until time.Time) error
+	Clear(ctx context.Context, room, actor uuid.UUID) error
+	// Changed lists the rooms whose typists changed in (since, now]: a write, or a typist's expiry. complete is false
+	// when since lies beyond the retained change log; the caller then re-reads every room it holds.
+	Changed(ctx context.Context, since, now time.Time) (rooms []uuid.UUID, complete bool, err error)
+	// Typists lists each room's current typists (expiry after now), in a stable order.
+	Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) (map[uuid.UUID][]uuid.UUID, error)
+}
+
+// SyncReaders hold the repositories bound to the request’s repeatable-read snapshot.
+type SyncReaders struct {
+	Stream     NativeSyncRepository
+	Projection NativeProjectionRepository
+	Messages   NativeMessageReadRepository
+	Membership NativeMembershipRepository
+	Profiles   NativeSyncProfiles
+	Renderer   SyncStateRenderer
+}
+
+// SyncSnapshots runs fn over readers bound to one read-only repeatable-read snapshot, released when fn returns: no
+// snapshot outlives a pull, and none is held across a long-poll wait.
+type SyncSnapshots interface {
+	Snapshot(ctx context.Context, fn func(context.Context, SyncReaders) error) error
+}
+
+// ConversationSnapshot names the database and recovery timeline of an MVCC snapshot.
+type ConversationSnapshot struct {
+	SystemIdentifier int64
+	Timeline         int64
+	Snapshot         string
+}
+
+func (s ConversationSnapshot) SameCluster(previous *ConversationSnapshot) bool {
+	return previous != nil && s.SystemIdentifier == previous.SystemIdentifier && s.Timeline == previous.Timeline
+}
+
+type ConversationSyncRead struct {
+	SnapshotOnly bool
+	OmitPosition bool // /messages emits a room cursor. A supplied sync position still needs cluster validation.
+	RoomTags     bool
+	Markers      bool
+	Unread       bool
+	ThreadUnread bool
+	Roster       bool
+	Lazy         bool
+	Since        *ConversationSnapshot
+	Preferences  bool
+	PresenceWait time.Duration
+	Room         *uuid.UUID
+	// ConversationRooms adds requested rooms to the web client's default conversations.
+	// Nil uses the full readable projection.
+	ConversationRooms []uuid.UUID
+	Before            *int64
+	After             *int64 // Explicit forward history boundary for Room.
+	Limit             int
+	DeliveredMembers  map[uuid.UUID][]uuid.UUID
+	// SelectRooms receives the current authorized list before timelines are read
+	// and selects only this request's windows and explicit subscriptions.
+	SelectRooms func([]ConversationSyncRoom) map[uuid.UUID]ConversationSyncWindow
+}
+
+type ConversationSyncWindow struct {
+	Limit      int
+	Fresh      bool
+	FullRoster bool
+}
+
+func (r ConversationSyncRead) TimelineLimit() int {
+	if r.Room != nil {
+		return min(r.Limit, maxRoomHistoryPage)
+	}
+	return min(r.Limit, maxTimelineWindow)
+}
+
+type ConversationSyncRoom struct {
+	DirectPeer     uuid.UUID
+	ID             uuid.UUID
+	State          RoomComputedState
+	IsConversation bool
+	ViewerName     string
+	Heroes         []ConversationHero
+	Others         int64
+	Activity       int64
+	Tags           map[string]bool
+	TagData        json.RawMessage
+	Unread         *ConversationUnread
+	UnreadThreads  map[uuid.UUID]ConversationUnread
+	NumLive        int
+	Timeline       []MessageRecord
+	Markers        []SyncStateRecord
+	Limited        bool
+}
+
+type ConversationUnread struct {
+	Notifications int64 `json:"notification_count"`
+	Highlights    int64 `json:"highlight_count"`
+}
+
+type ConversationHero struct {
+	ActorID     uuid.UUID `json:"actor_id"`
+	DisplayName string    `json:"display_name"`
+}
+
+type MatrixPresence struct {
+	Actor      uuid.UUID
+	Mode       string
+	Status     string
+	LastActive time.Time
+}
+
+type ConversationSyncPage struct {
+	Next        ConversationSnapshot
+	Preferences map[string]json.RawMessage
+	Rooms       []ConversationSyncRoom
+	RoomFacts   *SyncRoomFacts
+	Left        []MessageRecord
+	Typing      map[uuid.UUID]json.RawMessage
+}
+
+// ConversationThreadRead selects roots by their newest thread reply.
+type ConversationThreadRead struct {
+	Room         uuid.UUID
+	Before       *int64
+	Limit        int
+	Participated bool
+}
+
+// MaxRelationDepth is the recursive Matrix relation depth used by the pinned clients.
+const MaxRelationDepth = 3
+
+// ConversationRelationRead selects the same-room descendants of one event.
+type ConversationRelationRead struct {
+	Room, Event uuid.UUID
+	From        *int64
+	Limit       int
+	Depth       int32
+	Forward     bool
+	Kinds       []string
+}
+
+type ConversationEventPage struct {
+	Events []MessageRecord
+	Next   int64
+}
+
+func (r ConversationThreadRead) TimelineLimit() int   { return min(r.Limit, maxTimelineWindow) }
+func (r ConversationRelationRead) TimelineLimit() int { return min(r.Limit, maxTimelineWindow) }

@@ -1,0 +1,258 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"regexp"
+
+	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/domain"
+)
+
+type PostCopySnapshot struct {
+	Document, Bucket uuid.UUID
+	File             DocumentContentFile
+	DocType          string
+	Readable         bool
+}
+
+type preparedPostDocumentCopy struct {
+	source, file uuid.UUID
+	docType      string
+	hash         [sha256.Size]byte
+	assets       map[uuid.UUID]uuid.UUID
+	pins         map[uuid.UUID]FilePin // a capture's observed blobs, every file it copies; nil otherwise
+}
+
+// FilePin is the blob a capture observed for a file; blobs are never erased.
+type FilePin struct {
+	Hash []byte
+	Size int64
+}
+
+// preparePostSnapshots admits the source and prospective destination before calling File.
+// The write transaction rechecks the source and copies only the prepared file rows.
+func (s *PostService) preparePostSnapshots(ctx context.Context, input CreatePostInput, documents *DocumentService) (map[uuid.UUID]*preparedPostDocumentCopy, error) {
+	if input.Template == nil && (input.board == nil || input.board.template == nil) || documents == nil {
+		return nil, nil
+	}
+	var snapshots []PostCopySnapshot
+	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+		var err error
+		snapshots, err = postCopySnapshots(ctx, tx, input)
+		return err
+	})
+	if err != nil || len(snapshots) == 0 {
+		return nil, err
+	}
+	prepared := make(map[uuid.UUID]*preparedPostDocumentCopy, len(snapshots))
+	for _, snapshot := range snapshots {
+		staged, err := documents.preparePostSnapshot(ctx, snapshot)
+		if err != nil {
+			return nil, err
+		}
+		prepared[snapshot.Document] = staged
+	}
+	return prepared, nil
+}
+
+func postCopySnapshots(ctx context.Context, tx Transaction, input CreatePostInput) ([]PostCopySnapshot, error) {
+	if err := writer(ctx); err != nil {
+		return nil, err
+	}
+	var snapshots []PostCopySnapshot
+	var err error
+	creation := tx.DocumentCreation()
+	if input.board != nil {
+		var snapshot PostCopySnapshot
+		snapshot, err = boardTemplateSnapshot(ctx, tx, *input.board.template, input.Parent)
+		snapshots = []PostCopySnapshot{snapshot}
+	} else {
+		var source *PostTemplateSource
+		source, err = templatePostInput(ctx, tx, &input)
+		if err != nil || !source.HasDocuments {
+			return nil, err
+		}
+		snapshots, err = creation.PostCopySnapshots(ctx, []uuid.UUID{source.ID}, input.Parent, nil)
+	}
+	if err != nil || len(snapshots) == 0 {
+		return nil, err
+	}
+	data, acknowledged, err := postCreationInput(&input)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := input.admit(ctx, tx.PostCreation(), data.Kind, acknowledged, false); err != nil {
+		return nil, err
+	}
+	files := make([]uuid.UUID, 0, len(snapshots))
+	for i := range snapshots {
+		snapshot := &snapshots[i]
+		state, err := readableDocumentSource(ctx, creation, snapshot.Document)
+		if err != nil {
+			return nil, err
+		}
+		if state.Content == nil || *state.Content != snapshot.File.ID {
+			return nil, domain.ErrConflict
+		}
+		snapshot.DocType = state.DocType
+		files = append(files, snapshot.File.ID)
+	}
+	readable, err := tx.Documents().ReadableFileSources(ctx, files)
+	if err == nil && len(readable) != len(files) {
+		err = domain.ErrNotFound
+	}
+	return snapshots, err
+}
+
+func boardTemplateSnapshot(ctx context.Context, tx Transaction, template, destination uuid.UUID) (PostCopySnapshot, error) {
+	if _, err := readTemplateUseState(ctx, tx.TemplateUse(), VerdictActor(ctx), template, "document"); err != nil {
+		return PostCopySnapshot{}, err
+	}
+	rows, err := tx.DocumentCreation().PostCopySnapshots(ctx, []uuid.UUID{template}, destination, new("excalidraw"))
+	if err != nil {
+		return PostCopySnapshot{}, err
+	}
+	if len(rows) != 1 {
+		return PostCopySnapshot{}, ErrTemplateNotReady
+	}
+	return rows[0], nil
+}
+
+func (s *PostService) preparePostDocumentEdits(ctx context.Context, post uuid.UUID, edits []postDocumentEdit) error {
+	if s.Boot == nil || s.Boot.Documents == nil {
+		return domain.ErrUnavailable
+	}
+	snapshots := make([]PostCopySnapshot, len(edits))
+	if err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+		if _, err := postWriteState(ctx, tx, post, "UPDATE"); err != nil {
+			return err
+		}
+		for i, edit := range edits {
+			if edit.input == nil || edit.input.Source == nil {
+				continue
+			}
+			snapshot, err := readPostDocumentEditCopy(ctx, tx, post, edit)
+			if err != nil {
+				return err
+			}
+			snapshots[i] = snapshot
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for i, snapshot := range snapshots {
+		if snapshot.Document == uuid.Nil {
+			continue
+		}
+		prepared, err := s.Boot.Documents.preparePostSnapshot(ctx, snapshot)
+		if err != nil {
+			return err
+		}
+		edits[i].input.postSnapshot = prepared
+	}
+	return nil
+}
+
+func readPostDocumentEditCopy(ctx context.Context, tx Transaction, post uuid.UUID, edit postDocumentEdit) (PostCopySnapshot, error) {
+	id := *edit.input.Source
+	documents := tx.DocumentCreation()
+	source, err := readableDocumentSource(ctx, documents, id)
+	if err != nil || source.Engine != engineYjs || source.Content == nil {
+		return PostCopySnapshot{}, err
+	}
+	state, err := documents.State(ctx, VerdictActor(ctx), post, source.DocType, string(edit.role))
+	switch {
+	case err != nil:
+		return PostCopySnapshot{}, err
+	case !state.Readable:
+		return PostCopySnapshot{}, domain.ErrNotFound
+	case !state.Writable:
+		return PostCopySnapshot{}, domain.ErrForbidden
+	case !state.Entitled:
+		return PostCopySnapshot{}, domain.ErrEntitlement
+	}
+	content := documentCreationContent{file: source.Content, checkRead: true}
+	if err := content.admitSourceRead(ctx, tx.Documents()); err != nil {
+		return PostCopySnapshot{}, err
+	}
+	return PostCopySnapshot{Document: id, Bucket: state.Bucket, File: source.Snapshot, DocType: source.DocType}, nil
+}
+
+func (s *DocumentService) preparePostSnapshot(ctx context.Context, source PostCopySnapshot) (*preparedPostDocumentCopy, error) {
+	if s.Files == nil || len(source.File.Hash) != sha256.Size {
+		return nil, ErrYjsCopyUnavailable
+	}
+	data, err := s.Files.ReadBlob(ctx, [sha256.Size]byte(source.File.Hash), source.File.Size)
+	if err != nil {
+		return nil, err
+	}
+	return s.stageSnapshotBytes(ctx, source, data)
+}
+
+func (s *DocumentService) prepareInitialMemo(ctx context.Context, destination PostCopySnapshot, markdown string) (*preparedPostDocumentCopy, error) {
+	if s.Files == nil || s.CollabContent == nil {
+		return nil, domain.ErrUnavailable
+	}
+	data, err := s.CollabContent.EncodeMemo(ctx, markdown)
+	if err != nil {
+		return nil, err
+	}
+	return s.stageSnapshotBytes(ctx, destination, data)
+}
+
+func (s *DocumentService) stageSnapshotBytes(ctx context.Context, source PostCopySnapshot, data []byte) (*preparedPostDocumentCopy, error) {
+	prepared := &preparedPostDocumentCopy{source: source.File.ID, file: source.File.ID, docType: source.DocType}
+	prefix := ""
+	if source.File.ID == uuid.Nil {
+		prefix = "/api/files/"
+	}
+	ids := snapshotFileCandidates(data, prefix)
+	var readable []uuid.UUID
+	if len(ids) != 0 {
+		if err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) (err error) {
+			readable, err = tx.Documents().ReadableFileSources(ctx, ids)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if len(readable) != 0 {
+		// Equal-length ASCII UUID substitutions preserve native Yjs string lengths.
+		prepared.assets = make(map[uuid.UUID]uuid.UUID, len(readable))
+		for _, old := range readable {
+			id := uuid.Must(uuid.NewV7())
+			prepared.assets[old] = id
+			data = bytes.ReplaceAll(data, []byte(prefix+old.String()), []byte(prefix+id.String()))
+		}
+	}
+	prepared.hash = sha256.Sum256(data)
+	if prepared.source != uuid.Nil && len(readable) == 0 {
+		return prepared, nil
+	}
+	file, err := s.Files.Ingest(ctx, InternalFileCreate{Bucket: source.Bucket, Creator: ActorFrom(ctx).Effective,
+		Name: source.File.Name, MIME: source.File.MIME, Temporary: true}, data)
+	prepared.file = file
+	return prepared, err
+}
+
+var snapshotFileUUID = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
+
+func snapshotFileCandidates(data []byte, prefix string) []uuid.UUID {
+	seen := map[uuid.UUID]bool{}
+	var ids []uuid.UUID
+	for _, match := range snapshotFileUUID.FindAllIndex(data, -1) {
+		if !bytes.HasSuffix(data[:match[0]], []byte(prefix)) {
+			continue
+		}
+		id := uuid.MustParse(string(data[match[0]:match[1]]))
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}

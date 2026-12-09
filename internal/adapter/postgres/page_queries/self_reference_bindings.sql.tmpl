@@ -1,0 +1,13 @@
+), reference_slots AS MATERIALIZED (
+ SELECT b.entity_type,b.field,b.table_name,b.column_name
+ FROM ROWS FROM (unnest(sqlc.narg(ref_owner_types)::text[]::public.authz_entity_type[]),
+  unnest(sqlc.narg(ref_fields)::text[]::public.authz_read_field[]),unnest(sqlc.narg(ref_tables)::text[]),
+  unnest(sqlc.narg(ref_columns)::text[])) b(entity_type,field,table_name,column_name)
+), reference_privileges AS MATERIALIZED (
+ -- Expand the selected owners' live tiers once per type, then match the requested physical slots.
+ SELECT c.entity_type,unnest(c.read_reference_privileges) AS rule FROM {{.}} c
+ WHERE c.entity_type=ANY(ARRAY(SELECT DISTINCT b.entity_type FROM reference_slots b))
+), self_reference_bindings AS MATERIALIZED (
+ SELECT b.entity_type,b.field,b.table_name,b.column_name,(p.rule).privilege AS privilege
+ FROM reference_slots b JOIN reference_privileges p ON p.entity_type=b.entity_type AND (p.rule).field=b.field
+ WHERE (p.rule).privilege IS NOT NULL

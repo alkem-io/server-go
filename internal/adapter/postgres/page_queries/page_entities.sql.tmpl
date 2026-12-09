@@ -1,0 +1,28 @@
+{{define "live_page_leads"}} -- the page spaces' live lead credentials, read once for the lead references and each card's lead ids
+ SELECT c.resource_id,c.actor_id FROM (SELECT c.resource_id,c.actor_id FROM credential c
+   WHERE c.resource_id=ANY(ARRAY(SELECT p.id FROM {{.}} p)) AND c.role::public.authz_relation='lead'
+    AND (c.expires_at IS NULL OR c.expires_at>now()) OFFSET 0) c
+ -- each selection gate is decided once for the statement (a one-time filter), never joined per row
+ WHERE (SELECT x.leads FROM input x)
+{{end}}), page_carrier AS MATERIALIZED (
+ -- List rows already carry the columns, and the walk and id arms read only their own entity keys.
+ SELECT l.rank AS o,l.id,CASE WHEN l.etype IS NULL THEN e.parent_id ELSE l.link END AS link,COALESCE(l.link,e.parent_id) AS out_link,l.held,
+  COALESCE(l.etype,e.entity_type) AS entity_type,COALESCE(l.handle,e.handle) AS handle,COALESCE(l.created_at,e.created_at) AS created_at,
+  l.pinned IS NOT NULL AS sp_c,l.pinned,l.sort_order,l.settings,COALESCE(l.pr_c,false) AS pr_c,l.stored_profile,l.vis,e.created_by
+ FROM listed l LEFT JOIN LATERAL (SELECT e.parent_id,e.entity_type,e.handle,e.created_at,e.created_by FROM entity e WHERE l.etype IS NULL AND e.id=l.id OFFSET 0) e ON true
+), page_declaration AS MATERIALIZED (
+ -- Read each present type by key. Face rules downstream reuse these same declarations.
+ SELECT cfg.* FROM (SELECT DISTINCT p.entity_type FROM {{if eq . "navigation"}}(
+  SELECT entity_type FROM page_carrier UNION ALL SELECT entity_type FROM up UNION ALL SELECT entity_type FROM lead_entities
+ ) p{{else}}page_carrier p{{end}}) t
+ CROSS JOIN LATERAL ({{template "type_declaration.sql.tmpl" "t.entity_type"}}) cfg
+), base AS MATERIALIZED (
+ SELECT p.* FROM page_carrier p JOIN page_declaration cfg ON cfg.entity_type=p.entity_type
+ WHERE cfg.read_meta_fields IS NOT NULL OR (SELECT meta_only FROM input) AND NOT cfg.is_actor
+  -- The selected GenericNode.privileges face adds only the addressed non-actor root.
+  OR NOT cfg.is_actor AND p.id=sqlc.narg(root)::uuid
+    AND 'privileges'=ANY(sqlc.arg(fields)::text[]) AND 'can.privileges'=ANY(sqlc.arg(can)::text[])
+), lead AS MATERIALIZED (
+{{if eq . "navigation"}} SELECT l.* FROM lead_candidates l
+ WHERE l.resource_id=ANY(ARRAY(SELECT b.id FROM base b))
+{{else}}{{template "live_page_leads" "base"}}{{end}}

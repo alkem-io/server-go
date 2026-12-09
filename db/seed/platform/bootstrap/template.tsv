@@ -1,0 +1,6 @@
+key	kind	display_name	description	body	basis
+slot space_l0	space	space-Template	\N	S:src/core/bootstrap/platform-template-definitions/default-templates/bootstrap.template.space.content.space.l0.ts:22-189	
+slot subspace	space	subspace-Template	\N	S:src/core/bootstrap/platform-template-definitions/default-templates/bootstrap.template.space.content.subspace.ts:1-148	
+slot tutorials	space	space-tutorials-Template	\N	S:src/core/bootstrap/platform-template-definitions/default-templates/bootstrap.template.space.content.callouts.space.l0.tutorials.ts:1-197	
+slot vc_knowledge	space	knowledge-Template	\N	S:src/core/bootstrap/platform-template-definitions/default-templates/bootstrap.template.space.content.callouts.vc.knowledge.base.ts:1-345	
+pack platform-classifications, handle sdgs	classification	SDGs	The UN Sustainable Development Goals.	classification_value.tsv; cardinality multi-select	

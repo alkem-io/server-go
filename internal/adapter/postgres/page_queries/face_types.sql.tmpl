@@ -1,0 +1,6 @@
+), face_types AS MATERIALIZED (
+ -- Share the distinct type/face keys between the selected leaf and metadata demands.
+ SELECT k.entity_type,k.actor,bool_or(k.page) AS page,bool_or(NOT k.page) AS reference
+ FROM (SELECT p.entity_type,false AS actor,true AS page FROM shown p
+       UNION ALL SELECT r.entity_type,r.ref='actor',false FROM refs r) k
+ GROUP BY k.entity_type,k.actor

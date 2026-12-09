@@ -1,0 +1,5 @@
+kind	meaning	resource_kinds	basis	note
+CHILD_SPACES	Contains child spaces	{space}		
+HOSTED	Hosts resources that must be transferred or deleted first	{space,virtual_contributor,innovation_pack,innovation_hub}		
+LAST_HOLDER	Is the last holder required by the resource role policy	{organization}		
+KNOWLEDGE_USERS	Uses this space as a knowledge source	{virtual_contributor}		

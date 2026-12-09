@@ -1,0 +1,99 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type OutboxMessage struct {
+	ID            int64
+	Redelivery    int16
+	Kind          string
+	AggregateID   uuid.UUID
+	CorrelationID *uuid.UUID
+	Payload       json.RawMessage
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
+}
+
+type ReconcileTarget struct {
+	ID      uuid.UUID
+	Subtree bool
+}
+
+type OutboxPublisher interface {
+	Publish(context.Context, OutboxMessage) error
+}
+type RelayStore interface {
+	PublishBatch(context.Context, int32, func(context.Context, OutboxMessage) error) (int, error)
+}
+
+type RelayService struct {
+	Store     RelayStore
+	Publisher OutboxPublisher
+}
+
+func (r *RelayService) Run(ctx context.Context) (int, error) {
+	return r.Store.PublishBatch(ctx, 100, r.Publisher.Publish)
+}
+
+type ConsumerHandler interface {
+	Handle(context.Context, OutboxMessage) error
+}
+
+// RetainedSourceHandler checks the delivery generation while loading its source in the handler transaction.
+type RetainedSourceHandler interface {
+	ConsumerHandler
+	ChecksRetainedSource()
+}
+
+var (
+	ErrOutboxSourceMissing = errors.New("retained outbox source missing")
+	ErrOutboxSourceRead    = errors.New("retained outbox source read failed")
+	ErrOutboxAttemptStale  = errors.New("stale outbox redelivery")
+	ErrOutboxAttemptFuture = errors.New("future outbox redelivery")
+)
+
+type CommandReceiptHandler interface {
+	AppliedReceipt(context.Context, OutboxMessage) (bool, error)
+}
+type DeadLetter struct {
+	Capability string
+	Message    OutboxMessage
+	Subject    string
+	Stream     string
+	Sequence   uint64
+	Error      string
+}
+type DeadLetterStore interface {
+	CurrentOutboxAttempts(context.Context, []int64) (map[int64]int16, error)
+	DeadLetter(context.Context, DeadLetter) error
+}
+
+func ValidOutboxKind(kind string) bool {
+	if kind == "" {
+		return false
+	}
+	for _, part := range strings.Split(kind, ".") {
+		if part == "" {
+			return false
+		}
+		for _, r := range part {
+			if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyz0123456789_-", r) {
+				return false
+			}
+		}
+	}
+	last := kind[strings.LastIndex(kind, ".")+1:]
+	if len(last) < 2 || last[0] != 'v' {
+		return false
+	}
+	version, err := strconv.ParseUint(last[1:], 10, 32)
+	return err == nil && version > 0 && strconv.FormatUint(version, 10) == last[1:]
+}

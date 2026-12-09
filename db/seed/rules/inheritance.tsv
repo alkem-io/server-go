@@ -1,0 +1,25 @@
+id	target_type	target_kind	target_id	edge	excluded	condition	needs	basis
+stamped:inheritance#32	ai_persona			auth_source	{}			
+stamped:inheritance#24	licensing			auth_source	{}			
+stamped:inheritance#25	messaging			auth_source	{}			
+stamped:inheritance#23	forum			auth_source	{}			
+stamped:inheritance#29	post			forum	{UPDATE,DELETE}	auth_source.entity_type in (forum_category)		
+stamped:inheritance#30	room			forum	{GRANT}			
+design:forum_category READ from its forum	forum_category			auth_source	ALL-{READ}			
+design:18a offer inherits from its resource	membership_request	membership_offer		auth_source	{}			
+stamped:inheritance#36	innovation_pack			auth_source	{}			
+stamped:inheritance#38	innovation_hub			auth_source	{}			
+stamped:inheritance#41	template			auth_source	{PUBLIC_SHARE}			
+stamped:inheritance#42	space			auth_source	{}	ancestors.entity_type in (template)		
+stamped:inheritance#8	space			auth_source	{MOVE,MOVE_POST,PUBLIC_SHARE}	auth_source.entity_type in (space) & self.parent_rights_policy in (inherit) & space_terminal.entity_type in (platform)		
+stamped:inheritance#14	room			auth_source	{GRANT}	auth_source.entity_type in (space,post,document)		
+stamped:inheritance#63	membership_request	membership_application		auth_source	{READ}			
+stamped:inheritance#64	membership_request	membership_invitation		auth_source	{READ}			
+stamped:inheritance#65	membership_request	platform_invitation		auth_source	{READ}			
+stamped:inheritance#45	post			auth_source	{}	auth_source.entity_type in (space,knowledge_base,template) & self.draft_filter in (published,archived) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:inheritance#46/live	post			auth_source	{READ}	auth_source.entity_type in (space,knowledge_base,template) & self.draft_filter in (draft) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board) & space_terminal.entity_type in (platform,knowledge_base)		
+stamped:inheritance#46/template	post			auth_source	{}	auth_source.entity_type in (space,knowledge_base,template) & self.draft_filter in (draft) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board) & space_terminal.entity_type in (template)		
+stamped:inheritance#50	post			auth_source	{}	auth_source.entity_type in (post) & self.entity_kind in (text,link,document)		
+stamped:inheritance#60	post	event		auth_source	{}			
+stamped:inheritance#54	document			auth_source	{}			
+design:W3A task inherits board	post	task		auth_source	{}	auth_source.entity_kind in (task_board)		

@@ -1,0 +1,10 @@
+{
+  "id": "github",
+  "provider": "github",
+  "client_id": "Ov23lizFYULcSqONM2wR",
+  "client_secret": "REPLACE_WITH_YOUR_CLIENT_SECRET",
+  "mapper_url": "file:///etc/config/kratos/oidc/oidc.github.jsonnet",
+  "scope": [
+    "user:email"
+  ]
+}

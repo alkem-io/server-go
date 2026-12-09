@@ -1,0 +1,300 @@
+package postgres_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/alkem-io/server-go/internal/adapter/postgres"
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
+	"github.com/alkem-io/server-go/internal/app"
+	deploymentconfig "github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/testkit"
+)
+
+// The page statement's can operands (source the captured object,
+// destination its furthest space, comments its child room of kind comments) and SpaceCan.saveAsTemplate:
+// the seeded row's gate (source UPDATE, destination CREATE) and, beside it, the source
+// space's space-flag-save-as-template entitlement and a live (non-authoring) source, and PostCan.saveAsTemplate by the
+// same facts for a post listed under its space. The witness reads the statement through the store. PostCan.comment's seeded rule is Post-context and no listed row is
+// a post, so its operand is witnessed by a test-only Space-context rule (comments, CREATE_MESSAGE).
+func TestReadSubtreePageCanOperandsAndTemplateCapture(t *testing.T) {
+	ctx := t.Context()
+	owner := testkit.RegistryDatabase(t)
+	tx, err := owner.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	var creator, account, member uuid.UUID
+	require.NoError(t, tx.QueryRow(ctx, `SELECT (g->>'user_id')::uuid,(g->>'account_id')::uuid FROM
+ (SELECT create_user_graph(NULL,$1,'Capture','Creator','Capture creator') g) x`, uuid.NewString()+"@example.test").Scan(&creator, &account))
+	require.NoError(t, tx.QueryRow(ctx, `SELECT (create_user_graph(NULL,$1,'Capture','Member','Capture member')->>'user_id')::uuid`,
+		uuid.NewString()+"@example.test").Scan(&member))
+	space := func(parent *uuid.UUID) (id uuid.UUID) {
+		require.NoError(t, tx.QueryRow(ctx, `SELECT create_space_graph(COALESCE($1,platform_id()),$2,'Capture',
+ '{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}',
+ CASE WHEN $1::uuid IS NULL THEN $3::uuid END,$4)`, parent, "capture-"+uuid.NewString(), account, creator).Scan(&id))
+		return id
+	}
+	entitled, unentitled := space(nil), space(nil)
+	sub := space(&entitled) // source the subspace, destination its furthest space
+	var room, body uuid.UUID
+	// a template body space under the entitled space: an authoring (non-live) source
+	require.NoError(t, tx.QueryRow(ctx, `WITH tpl AS (INSERT INTO template(id,kind)
+ VALUES(create_entity_with_profile('template',$1,NULL,'Capture template',p_created_by=>$2),'space') RETURNING id)
+ SELECT create_space_graph(tpl.id,$3,'Capture body',
+ '{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false}',
+ NULL,$2) FROM tpl`, entitled, creator, "capture-"+uuid.NewString()).Scan(&body))
+	posts := map[uuid.UUID]uuid.UUID{} // a post in each owner: its row answers PostCan.saveAsTemplate by the same facts
+	for _, owner := range []uuid.UUID{entitled, unentitled, body} {
+		var post uuid.UUID
+		require.NoError(t, tx.QueryRow(ctx, `INSERT INTO post(id,content_kind)
+ VALUES(create_entity_with_profile('post',$1,NULL,'Capture post',NULL,NULL,$2),'text') RETURNING id`, owner, creator).Scan(&post))
+		posts[owner] = post
+	}
+	require.NoError(t, tx.QueryRow(ctx, `INSERT INTO room(id,kind)
+ VALUES(create_entity_with_profile('room',$1,NULL,'Comments',p_created_by=>$2),'comments') RETURNING id`, entitled, creator).Scan(&room))
+	_, err = tx.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, member, entitled)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `UPDATE entity_type_config SET read_can_rules=read_can_rules||
+ '(,comment,,"{""(comments,CREATE_MESSAGE)""}","{Node,Space}")'::public.authz_read_can_rule WHERE entity_type='space'`)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+	// the entitled space's plan carries the save-as-template flag; a plan write takes the account's plan fence
+	plans, err := owner.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = plans.Rollback(context.WithoutCancel(ctx)) })
+	var plan uuid.UUID
+	require.NoError(t, plans.QueryRow(ctx, `INSERT INTO license_plan(name,scope) VALUES($1,'space') RETURNING id`, "capture-"+uuid.NewString()).Scan(&plan))
+	_, err = plans.Exec(ctx, `INSERT INTO plan_entitlement(plan_id,entitlement) VALUES($1,'space-flag-save-as-template')`, plan)
+	require.NoError(t, err)
+	_, err = plans.Exec(ctx, `INSERT INTO plan_assignment(plan_id,target_entity_id) VALUES($1,$2)`, plan, entitled)
+	require.NoError(t, err)
+	require.NoError(t, plans.Commit(ctx))
+	_, err = owner.Exec(ctx, "ANALYZE entity_fact")
+	require.NoError(t, err)
+	store := postgres.NewStore(pgscope.New(owner), deploymentconfig.DefaultCorePolicy())
+	flag := func(actor app.ActorContext, id uuid.UUID, name string) (allowed, known bool) {
+		bounded, cancel := context.WithTimeout(app.WithActor(ctx, actor), 10*time.Second)
+		defer cancel()
+		listing, err := store.ReadSubtreePage(bounded, app.SubtreeQuery{Root: id, IncludeRoot: true, RequireRoot: true,
+			Selection: app.SpaceSelection{Fields: []string{}, Can: []string{name}}}, nil, nil, 1)
+		require.NoError(t, err)
+		require.Contains(t, listing.Headers, id)
+		require.Nil(t, listing.Headers[id].Status, "a can-only selection need not read root visibility for the face")
+		allowed, known = listing.Headers[id].Details.ReadFieldVerdicts["can."+name]
+		return allowed, known
+	}
+	f1 := func(actor app.ActorContext, target uuid.UUID, privilege string) (allowed bool) {
+		require.NoError(t, pgscope.New(owner).Read(app.WithActor(ctx, actor), time.Minute, pgx.TxOptions{}, func(ctx context.Context, view *pgscope.View) error {
+			return view.QueryRow(ctx, `SELECT COALESCE(bool_or(v.allowed),false)
+ FROM public.authz_evaluate(ARRAY[ROW($1::uuid,$2::public.authz_privilege)::public.authz_demand]) v`, target, privilege).Scan(&allowed)
+		}))
+		return allowed
+	}
+	holder, visitor := app.ActorContext{Requester: creator, Effective: creator}, app.ActorContext{Anonymous: true}
+	for _, c := range []struct {
+		name                string
+		actor               app.ActorContext
+		source, destination uuid.UUID
+		gated, want         bool
+	}{
+		{"a holder with the entitlement", holder, entitled, entitled, true, true},
+		{"a non-holder", visitor, entitled, entitled, false, false},
+		{"a holder without the entitlement", holder, unentitled, unentitled, true, false},
+		{"a holder on a non-live (template body) source", holder, body, entitled, true, false},
+		{"a subspace: source the subspace, destination the top space", holder, sub, entitled, true, true},
+	} {
+		gated := f1(c.actor, c.source, "UPDATE") && f1(c.actor, c.destination, "CREATE")
+		require.Equal(t, c.gated, gated, "%s: the row's own gate per F1", c.name)
+		allowed, known := flag(c.actor, c.source, "saveAsTemplate")
+		require.True(t, known, c.name)
+		require.Equal(t, c.want, allowed, c.name)
+	}
+	// PostCan.saveAsTemplate: each post listed under its space carries the facts
+	// of its containing space, read once per space, and its own liveness; the gate is the post's own row
+	postFlag := func(actor app.ActorContext, owner uuid.UUID) (allowed, known bool) {
+		bounded, cancel := context.WithTimeout(app.WithActor(ctx, actor), 10*time.Second)
+		defer cancel()
+		listing, err := store.ReadSubtreePage(bounded, app.SubtreeQuery{Root: owner, IncludeRoot: true, RequireRoot: true, MaxDepth: 1,
+			Types: []string{"space", "post"}, Selection: app.SpaceSelection{Fields: []string{}, Can: []string{"saveAsTemplate"}}}, nil, nil, 10)
+		require.NoError(t, err)
+		require.Contains(t, listing.Headers, posts[owner])
+		allowed, known = listing.Headers[posts[owner]].Details.ReadFieldVerdicts["can.saveAsTemplate"]
+		return allowed, known
+	}
+	for _, c := range []struct {
+		name  string
+		actor app.ActorContext
+		owner uuid.UUID
+		want  bool
+	}{
+		{"a post of an entitled space", holder, entitled, true},
+		{"a post of an unentitled space", holder, unentitled, false},
+		{"a post of a template body (non-live)", holder, body, false},
+	} {
+		gated := f1(c.actor, posts[c.owner], "UPDATE") && f1(c.actor, c.owner, "CREATE")
+		require.True(t, gated, "%s: the holder passes the post's own gate", c.name)
+		allowed, known := postFlag(c.actor, c.owner)
+		require.True(t, known, c.name)
+		require.Equal(t, c.want, allowed, c.name)
+	}
+	// comments: F1's verdict on the child room, a known false without one
+	commented := map[bool]int{}
+	for name, actor := range map[string]app.ActorContext{"creator": holder, "member": {Requester: member, Effective: member}, "visitor": visitor} {
+		allowed, known := flag(actor, entitled, "comment")
+		require.True(t, known, "%s: the comments operand is decided", name)
+		require.Equal(t, f1(actor, room, "CREATE_MESSAGE"), allowed, "%s: the flag is F1's verdict on the comments room", name)
+		commented[allowed]++
+		allowed, known = flag(actor, unentitled, "comment")
+		require.True(t, known, "%s: an owner without a comments room is decided too", name)
+		require.False(t, allowed, "%s: no comments room answers false", name)
+	}
+	require.Positive(t, commented[true], "a comments room holder answers true")
+	require.Positive(t, commented[false], "a non-holder answers false")
+	// The page's ancestry gives the containing space for the five posts and the root's own template check.
+	for range 4 {
+		_, err := owner.Exec(ctx, `INSERT INTO post(id,content_kind)
+ VALUES(create_entity_with_profile('post',$1,NULL,'Capture post',NULL,NULL,$2),'text')`, entitled, creator)
+		require.NoError(t, err)
+	}
+	calls := func(can []string) (n int64) {
+		require.NoError(t, pgscope.New(owner).Read(app.WithActor(ctx, holder), time.Minute, pgx.TxOptions{}, func(ctx context.Context, view *pgscope.View) error {
+			count := `SELECT COALESCE(sum(calls),0)::bigint FROM pg_stat_xact_user_functions WHERE funcname='entity_space'`
+			var before int64
+			if _, err := view.Exec(ctx, `SET LOCAL track_functions='all'`); err != nil {
+				return err
+			}
+			if err := view.QueryRow(ctx, count).Scan(&before); err != nil {
+				return err
+			}
+			listing, err := store.BindView(view).ReadSubtreePage(ctx, app.SubtreeQuery{Root: entitled, IncludeRoot: true, RequireRoot: true, MaxDepth: 1,
+				Types: []string{"space", "post"}, Selection: app.SpaceSelection{Fields: []string{}, Can: can}}, nil, nil, 10)
+			if err != nil {
+				return err
+			}
+			listed := 0
+			for _, id := range listing.Rows {
+				if listing.Headers[id].Type == "post" {
+					listed++
+				}
+			}
+			require.Equal(t, 5, listed, "the page lists the five posts")
+			if err := view.QueryRow(ctx, count).Scan(&n); err != nil {
+				return err
+			}
+			n -= before
+			return nil
+		}))
+		return n
+	}
+	require.Zero(t, calls([]string{}), "no saveAsTemplate, no containing space")
+	require.Zero(t, calls([]string{"saveAsTemplate"}), "the page's ancestry supplies the containing space")
+}
+
+// The page statement reads every entity, credential and reference a row names by its key, never a table whole: at the
+// acceptance copy's scale (56,541 entities, 13,881 credentials, where
+// refs and parent_type hashed a full entity scan, and lead a full credential scan once the credentials are there) its
+// generic plan, the plan the core serves (plan_cache_mode force_generic_plan), holds no sequential scan of entity,
+// credential or entity_reference, so a one-space read stays bounded by its space and chain.
+// The statement is the shipped text sqlc generated; the padding rows are planted with triggers off in this
+// test's own database.
+func TestReadSubtreePageGenericPlanReadsEntitiesByKey(t *testing.T) {
+	ctx := t.Context()
+	owner := testkit.RegistryDatabase(t)
+	tx, err := owner.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	for _, step := range []string{`SET LOCAL session_replication_role=replica`,
+		`INSERT INTO entity(id,entity_type,parent_id,handle,created_by) SELECT uuidv7(),'post',platform_id(),'scale-'||g,platform_id()
+ FROM generate_series(1,56541) g`,
+		`WITH p AS (SELECT id,row_number() OVER (ORDER BY id) n FROM entity WHERE handle LIKE 'scale-%')
+ INSERT INTO credential(id,actor_id,resource_id,role,created_at,actor_type,resource_type)
+ SELECT uuidv7(),a.id,r.id,'member',now(),'user','space' FROM p a JOIN p r ON r.n=(a.n*7)%2400+1 WHERE a.n<=13881`,
+		`WITH p AS (SELECT id,row_number() OVER (ORDER BY id) n FROM entity WHERE handle LIKE 'scale-%')
+ INSERT INTO entity_reference(owner_entity_id,target_entity_id,role,sort_order,created_at)
+ SELECT a.id,r.id,'host',0,now() FROM p a JOIN p r ON r.n=(a.n*13)%56000+1 WHERE a.n<=30000`} {
+		_, err = tx.Exec(ctx, step)
+		require.NoError(t, err, step)
+	}
+	require.NoError(t, tx.Commit(ctx))
+	_, err = owner.Exec(ctx, `ANALYZE entity,credential,entity_reference`)
+	require.NoError(t, err)
+	conn, err := owner.Acquire(ctx)
+	require.NoError(t, err)
+	defer conn.Release()
+	// a raw simple query: the statement's $n parameters stay unbound, as EXPLAIN (GENERIC_PLAN) plans them
+	results, err := conn.Conn().PgConn().Exec(ctx, "SET plan_cache_mode=force_generic_plan; EXPLAIN (GENERIC_PLAN, COSTS OFF) "+sqlc.ReadSubtreePage).ReadAll()
+	require.NoError(t, err)
+	require.Len(t, results, 2)
+	plan := results[1].Rows
+	require.Greater(t, len(plan), 100, "the whole statement's plan")
+	for _, line := range plan {
+		require.NotRegexp(t, `Seq Scan on (entity|credential|entity_reference)\b`, string(line[0]), "a row read by its key is an index probe")
+	}
+}
+
+// A page space's activity score counts its events over the platform policy's 7-day window, and reads only the
+// activity partitions that window reaches: the acceptance copy's monthly partitions were each read whole or by scope
+// for a score the window had already bounded (V2DashboardHostedResources). Under the
+// generic plan the core serves, the policy row's window prunes the partitions while executing: an old month stays
+// unread in the statement's own transaction counters, the window's month is read, and the score counts its events.
+func TestReadSubtreePageActivityScoreReadsOnlyTheWindowPartitions(t *testing.T) {
+	ctx := t.Context()
+	owner := testkit.RegistryDatabase(t)
+	tx, err := owner.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	var creator, account, space uuid.UUID
+	require.NoError(t, tx.QueryRow(ctx, `SELECT (g->>'user_id')::uuid,(g->>'account_id')::uuid FROM
+ (SELECT create_user_graph(NULL,$1,'Window','Creator','Window creator') g) x`, uuid.NewString()+"@example.test").Scan(&creator, &account))
+	require.NoError(t, tx.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Window',
+ '{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}',
+ $2,$3)`, "window-"+uuid.NewString(), account, creator).Scan(&space))
+	for _, step := range []string{
+		`CREATE TABLE activity_witness_old PARTITION OF activity FOR VALUES FROM (now()-interval '400 days') TO (now()-interval '30 days')`,
+		`CREATE TABLE activity_witness_window PARTITION OF activity FOR VALUES FROM (now()-interval '30 days') TO (now()+interval '30 days')`,
+		`INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
+ SELECT 'callout-published',$2,$1,$1,$1,now()-interval '1 day' FROM generate_series(1,3)`,
+		`INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,created_at)
+ SELECT 'callout-published',$2,$1,$1,$1,now()-interval '200 days' FROM generate_series(1,4)`,
+	} {
+		var args []any
+		if strings.Contains(step, "$1") {
+			args = []any{space, creator}
+		}
+		_, err = tx.Exec(ctx, step, args...)
+		require.NoError(t, err, step)
+	}
+	require.NoError(t, tx.Commit(ctx))
+	read, err := owner.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = read.Rollback(context.WithoutCancel(ctx)) })
+	_, err = read.Exec(ctx, `SELECT set_config('plan_cache_mode','force_generic_plan',true),set_config('app.requester',$1,true),
+ set_config('app.actor',$1,true)`, creator.String())
+	require.NoError(t, err)
+	// the backend's pending counters may still hold the setup's scans: the read is measured as its own difference
+	scans := func(partition string) (n int64) {
+		require.NoError(t, read.QueryRow(ctx, `SELECT COALESCE(sum(seq_scan+COALESCE(idx_scan,0)),0)::bigint FROM pg_stat_xact_user_tables
+ WHERE relname=$1`, partition).Scan(&n))
+		return n
+	}
+	old, window := scans("activity_witness_old"), scans("activity_witness_window")
+	rows, err := sqlc.New(read).ReadSubtreePage(ctx, sqlc.ReadSubtreePageParams{Root: &space, RequireRoot: true, IncludeRoot: true,
+		First: 1, Fields: []string{"activityScore"}})
+	require.NoError(t, err)
+	var scored []int64
+	for _, row := range rows {
+		if row.ID != nil && *row.ID == space && row.ActivityScore != nil {
+			scored = append(scored, *row.ActivityScore)
+		}
+	}
+	require.Equal(t, []int64{3}, scored, "the window's events only")
+	require.Greater(t, scans("activity_witness_window"), window, "the window's partition is read")
+	require.Equal(t, old, scans("activity_witness_old"), "a partition outside the window is never read")
+}

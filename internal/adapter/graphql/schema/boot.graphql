@@ -1,0 +1,129 @@
+directive @spaceField on FIELD_DEFINITION
+directive @canField on FIELD_DEFINITION
+
+scalar DateTime
+scalar Long
+scalar JSON
+scalar UUID
+
+interface Node { id: UUID!, entityType: String! }
+type GenericNode implements Node { id: UUID!, entityType: String!, kind: String, about: About, privileges: [String!]! }
+interface Actor { id: UUID!, actorType: String!, about: About, url: String, account: AccountSummary, can: ActorCan!, settings: JSON, notificationPrefs: JSON }
+
+type User implements Node & Actor { id: UUID!
+  entityType: String!, actorType: String!, handle: String!, about: About!, url: String }
+type Organization implements Node & Actor { id: UUID!
+  entityType: String!, actorType: String!, handle: String!, about: About!, url: String }
+type About { displayName: String, tagline: String, description: String }
+type ReadMetaEntry { id: UUID!, meta: About! }
+type File { id: UUID!, url: String!, mime: String!, size: Long! }
+type FileRef { file: File!, alt: String, aspectRatio: Float }
+
+enum SpaceKind { SPACE, KNOWLEDGE_BASE, PACK, HOMEPAGE, FORUM }
+enum SpaceStatus { ACTIVE, DEMO, ARCHIVED, INACTIVE }
+# the top level: promoted first, then oldest (the Explorer); or newest first with no promoted group (the admin lists, legacy getAllSpaces)
+enum SpaceOrder { PROMOTED_OLDEST, NEWEST }
+enum Audience { PUBLIC, REGISTERED, RESTRICTED }
+type Membership { roles: [String!]! }
+type Space implements Node {
+  id: UUID! @spaceField
+  entityType: String! @spaceField
+  handle: String! @spaceField
+  url: String @spaceField
+  kind: SpaceKind! @spaceField
+  status: SpaceStatus! @spaceField
+  createdAt: DateTime! @spaceField
+  about: About! @spaceField
+  tags: [String!]! @spaceField
+  links: [Link!] @spaceField
+  parent: Space @spaceField
+  depth: Int! @spaceField
+  audience: Audience @spaceField
+  isContentPublic: Boolean! @spaceField
+  pinned: Boolean @spaceField
+  promote: Boolean @spaceField
+  sortOrder: Int @spaceField
+  can: SpaceCan! @spaceField
+  membership: Membership @spaceField
+  templateCount: Int @spaceField
+  settings: JSON @spaceField
+  guidelines: JSON @spaceField
+  applicationForm: JSON @spaceField
+  videoCallUrl: String @spaceField
+  memberCount: Int @spaceField
+  activityScore: Int @spaceField
+  host: Actor @spaceField
+  leads: [Actor!] @spaceField
+  subdomain: String @spaceField
+  curated: [CuratedItem!] @spaceField
+  subspaces(first: Int = 60): [Space!] @spaceField
+  stages: [Stage!] @spaceField
+  currentStage: Stage @spaceField
+  stagePolicy: StagePolicy @spaceField
+  storage: StorageSummary @spaceField
+  classifications: [Classification!] @spaceField
+}
+type CuratedItem { role: String!, node: Node!, sortOrder: Int! }
+type TagCount { tag: String!, count: Int! }
+type SpaceCan {
+  privileges: [String!]! @canField
+  read: Boolean! @canField
+  update: Boolean! @canField
+  delete: Boolean! @canField
+  archive: Boolean! @canField
+  createPost: Boolean! @canField
+  createEvent: Boolean! @canField
+  manageStages: Boolean! @canField
+  createSubspace: Boolean! @canField
+  createDocument: Boolean! @canField
+  invite: Boolean! @canField
+  manageMembers: Boolean! @canField
+  manageTemplates: Boolean! @canField
+  upload: Boolean! @canField
+  readActivity: Boolean! @canField
+  join: Boolean! @canField
+  apply: Boolean! @canField
+  saveAsTemplate: Boolean! @canField # its facts beside the gate
+}
+enum ResolveState { OK, NOT_FOUND, FORBIDDEN }
+type ResolveResult { matchedPrefix: String, remainder: [String!]!, state: ResolveState!, node: Node, ancestors: [Node!]!, closestReadable: Node, space: Space, homepage: InnovationHub }
+input SpaceFilter { depths: [Int!], status: [SpaceStatus!], kind: SpaceKind, membership: Boolean, includeChildren: Boolean, public: Boolean, parent: UUID, account: UUID, accountOf: UUID, mostActiveDays: Int, ids: [UUID!], listed: Boolean, labels: [UUID!] }
+
+enum TemplateKind { SPACE, POST, DOCUMENT, GUIDELINES, RESPONSE_DEFAULT, CLASSIFICATION }
+type Template implements Node { handle: String!, url: String, id: UUID!
+  entityType: String!, kind: TemplateKind!, about: About!, tags: [String!]!, scope: Node!, provider: Actor, body: Node, settings: JSON!, ready: Boolean!, documents: [Document!]!, can: TemplateCan! }
+type TemplateCan { privileges: [String!]!, read: Boolean!, update: Boolean!, delete: Boolean!, use: Boolean! }
+type Stage { id: UUID!, name: String!, description: String, sortOrder: Int!, settings: JSON, defaultTemplate: Template }
+type StagePolicy { min: Int!, max: Int, protectedFirst: Int! }
+# a CLASSIFICATION template's body is its one choice set with its ordered values, selected empty
+type Classification implements Node { id: UUID!, entityType: String!, label: String!, settings: JSON, values: [Choice!]!, selected: [Choice!]! }
+# the pack face: host is the owner of its hosting account (a
+# pack template's provider), templateCount its templates the viewer may READ, classification included (null when
+# unavailable to the viewer), can.update
+# the UPDATE verdict (PLATFORM_SUPPORT_ORG_RESOURCES implies it on packs)
+type InnovationPack implements Node { id: UUID!, entityType: String!, url: String, about: About!, tags: [String!]!, links: [Link!], host: Actor, templateCount: Int, can: CatalogCan!, promote: Boolean, listed: Boolean, searchVisibility: SearchVisibility }
+type InnovationHub implements Node { id: UUID!, entityType: String!, url: String, about: About!, tags: [String!]!, links: [Link!], host: Actor, can: CatalogCan!, listed: Boolean, searchVisibility: SearchVisibility, subdomain: String, selection: HubSelection, curated: [CuratedItem!] }
+type HubSelection { mode: HubSelectionMode!, statusFilter: [SpaceStatus!] }
+type CatalogCan { update: Boolean!, delete: Boolean! }
+type TemplateDefault { slot: String!, stage: Stage, template: Template }
+enum LibraryItemType { TEMPLATE, INNOVATION_PACK, INNOVATION_HUB }
+input LibraryFilter { itemType: LibraryItemType!, kinds: [TemplateKind!], terms: [String!], scope: UUID }
+
+extend type Query {
+  spaceTags(space: UUID!, stage: UUID): [TagCount!]!
+  subtree(root: UUID!, maxDepth: Int!, includeRoot: Boolean = false, types: [String!], kinds: [String!], kindTypes: [String!], stopAt: [String!], first: Int = 500, after: String): NodeConnection
+  walk(root: UUID!, types: [String!]!, maxDepth: Int, first: Int = 500, after: String): NodeConnection!
+  resolve(url: String!): ResolveResult!
+  node(id: UUID!): Node
+  readMeta(ids: [UUID!]!): [ReadMetaEntry!]!
+  spaces(filter: SpaceFilter, order: SpaceOrder = PROMOTED_OLDEST, first: Int = 500, after: String): SpaceConnection!
+  library(filter: LibraryFilter!, first: Int = 20, after: String): NodeConnection!
+  templates(scope: UUID!, kind: TemplateKind): [Template!]!
+  templateDefaults(scope: UUID!): [TemplateDefault!]!
+}
+
+enum AccessInspectionReason { PARKED INACTIVE }
+type AccessInspection { actor: UUID!, target: UUID!, privileges: [String!]!, proofs: [AuthorizationProof!], subjectReason: AccessInspectionReason }
+type AuthorizationProof { grantId: Long!, criterion: Long!, origin: UUID!, privilege: String!, path: [UUID!]!, basePrivilege: String!, implicationId: Long }
+
+type Mutation { inspectAccess(actor: UUID!, target: UUID!): AccessInspection! }

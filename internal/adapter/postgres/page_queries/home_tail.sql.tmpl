@@ -1,0 +1,2 @@
+ v ON v.entity_id=a.id AND v.attribute_type_id=hb.attribute_type_id
+ WHERE (SELECT EXISTS(SELECT FROM home_binding))

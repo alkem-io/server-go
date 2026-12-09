@@ -1,0 +1,108 @@
+-- Rendered from db/seed by cmd/tools/gen-migration; edit the row files, then `make gen-migration`.
+
+-- attribute_type: attribute_type.tsv (2 rows)
+INSERT INTO public.attribute_type (name,namespace,kind) VALUES
+ ('tags','core','choice_set'),
+ ('locale','core','settings');
+
+-- entity_type_config: entity_type_config.tsv, audit_category.tsv (2 rows)
+
+-- credential_allowed_role: credential_allowed_role.tsv (1 rows)
+WITH step_0 AS (
+INSERT INTO public.entity_type_config (entity_type,options,read_projection) VALUES
+ ('platform','{"audit_categories":{"mutation":{"pii_keys":["email"],"read":["READ"]},"system":{"read":["UPDATE"]}}}','()'),
+ ('user','{}',('({('||(SELECT a.id FROM public.attribute_type a WHERE a.namespace='core' AND a.name='tags')::text||',{tags}),('||(SELECT a.id FROM public.attribute_type a WHERE a.namespace='core' AND a.name='locale')::text||',{locale})})')::public.authz_read_projection)
+ RETURNING 1)
+INSERT INTO public.credential_allowed_role (resource_type,role) VALUES
+ ('user','owner');
+
+-- entity_type_allowed_hierarchy: entity_type_allowed_hierarchy.tsv (0 rows)
+
+-- entity_list_order: entity_list_order.tsv (0 rows)
+
+-- delete_blocker_kind: delete_blocker_kind.tsv (0 rows)
+
+-- fact_type: fact_type.tsv (1 rows)
+INSERT INTO public.fact_type (fact_id,value_kind) VALUES
+ ('privacy','string');
+
+-- post_kind: post_kind.tsv (0 rows)
+
+-- template_kind: template_kind.tsv (0 rows)
+
+-- template_slot: template_slot.tsv (0 rows)
+
+-- lifecycle_state: lifecycle_state.tsv (0 rows)
+
+-- lifecycle_transition: lifecycle_transition.tsv (0 rows)
+
+-- ai_engine: ai_engine.tsv (0 rows)
+
+-- agent_config_secret_path: agent_config_secret_path.tsv (0 rows)
+
+-- platform_actor_seed: platform_actor_seed.tsv (0 rows)
+
+-- retention_policy: retention_policy.tsv (0 rows)
+
+-- reserved_handle: reserved_handle.tsv (0 rows)
+
+-- license_plan: license_plan.tsv (0 rows)
+
+-- entity: entity.tsv (1 rows)
+INSERT INTO public.entity (id,entity_type,handle,created_by) VALUES
+ ('00000000-0000-0000-0000-000000000001','platform',NULL,DEFAULT);
+
+-- profile: profile.tsv (0 rows)
+
+-- storage_bucket: storage_bucket.tsv (0 rows)
+
+-- agent: agent.tsv (0 rows)
+
+-- credential: credential.tsv (0 rows)
+
+-- entity_attribute: entity_attribute.tsv (1 rows)
+INSERT INTO public.entity_attribute (entity_id,attribute_type_id,value) VALUES
+ ('00000000-0000-0000-0000-000000000001',(SELECT a.id FROM public.attribute_type a WHERE a.namespace='core' AND a.name='locale'),'{"name":"O''Reilly"}');
+
+-- choice_set: choice_set.tsv (1 rows)
+INSERT INTO public.choice_set (attribute_type_id,name) VALUES
+ ((SELECT a.id FROM public.attribute_type a WHERE a.namespace='core' AND a.name='tags'),'shared');
+
+-- choice: choice.tsv (2 rows)
+INSERT INTO public.choice (choice_set_id,value) VALUES
+ ((SELECT s.id FROM public.choice_set s JOIN public.attribute_type a ON a.id=s.attribute_type_id WHERE a.namespace='core' AND a.name='tags' AND s.owner_entity_id IS NULL AND s.name='shared'),'one'),
+ ((SELECT s.id FROM public.choice_set s JOIN public.attribute_type a ON a.id=s.attribute_type_id WHERE a.namespace='core' AND a.name='tags' AND s.owner_entity_id='00000000-0000-0000-0000-000000000001'::uuid AND s.name='owned'),'two');
+
+-- condition_group: condition_group.tsv (2 rows)
+INSERT INTO public.condition_group (id) VALUES
+ (1),
+ (2);
+
+-- predicate: predicate.tsv (3 rows)
+INSERT INTO public.predicate (id,group_id,fact,"values") VALUES
+ (1,2,'privacy',ARRAY[ROW('string',NULL,NULL,'private')::public.authz_scalar,ROW('string',NULL,NULL,'registered')::public.authz_scalar]),
+ (2,1,'allow_subspaces',ARRAY[ROW('boolean','false',NULL,NULL)::public.authz_scalar,ROW('boolean','true',NULL,NULL)::public.authz_scalar]),
+ (3,1,'entity_kind',ARRAY[ROW('string',NULL,NULL,'vc')::public.authz_scalar]);
+
+-- criterion: criterion.tsv (2 rows)
+INSERT INTO public.criterion (id,condition) VALUES
+ (1,2),
+ (2,1);
+
+-- criterion_requirement: criterion_requirement.tsv (1 rows)
+INSERT INTO public.criterion_requirement (criterion,required) VALUES
+ (1,2);
+
+-- grant_rule: grant_rule.tsv (0 rows)
+
+-- inheritance: inheritance.tsv (1 rows)
+INSERT INTO public.inheritance (id,condition,excluded) VALUES
+ (1,1,'{READ,CREATE}');
+
+-- implication: implication.tsv (0 rows)
+
+-- eligibility_rule: eligibility_rule.tsv (0 rows)
+
+-- authz_path_step: authz_path_step.tsv (1 rows)
+INSERT INTO public.authz_path_step (relation,variant,ordinal,kind,while_condition) VALUES
+ ('root','1','1','parent',1);

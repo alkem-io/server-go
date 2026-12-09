@@ -1,0 +1,11 @@
+.git
+.github
+bin/
+bench/
+*.md
+!README.md
+coverage.out
+openapi.yaml
+.env*
+Dockerfile
+.dockerignore

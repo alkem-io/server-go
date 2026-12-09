@@ -1,0 +1,9 @@
+attribute_type_id	owner_entity_id	name	settings	basis
+core|agent_initial_state	00000000-0000-0000-0000-000000000001	external	{}	
+core|agent_initial_state	00000000-0000-0000-0000-000000000001	none	{}	
+core|agent_initial_state	00000000-0000-0000-0000-000000000001	space	{}	
+core|assistant_capabilities		default	{}	
+core|reaction	00000000-0000-0000-0000-000000000001	default	{}	
+core|search_categories	00000000-0000-0000-0000-000000000001	default	{}	
+core|sidebar_widget	00000000-0000-0000-0000-000000000001	default	{}	
+core|event_type	00000000-0000-0000-0000-000000000001	default	{}	

@@ -1,0 +1,243 @@
+package main
+
+import (
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
+	goredis "github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
+	"github.com/alkem-io/server-go/internal/adapter/kratos"
+	redisadapter "github.com/alkem-io/server-go/internal/adapter/redis"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/identity"
+	"github.com/alkem-io/server-go/internal/session"
+	"github.com/alkem-io/server-go/internal/testkit"
+)
+
+func TestSecondFactorResetCutsOnlyFirstPartySessionsOverHTTP(t *testing.T) {
+	f := newDocumentFixture(t)
+	ctx := t.Context()
+	memberID, unaffectedID := uuid.New(), uuid.New()
+	_, err := f.pool.Exec(ctx, `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at) VALUES
+ ($1,'kratos',$2,'bound',now()),($3,'kratos',$4,'bound',now())`, f.member, memberID.String(), f.outsider, unaffectedID.String())
+	require.NoError(t, err)
+	redis := goredis.NewClient(&goredis.Options{Addr: config.IntegrationRedisAddr()})
+	t.Cleanup(func() { require.NoError(t, redis.Close()) })
+	require.NoError(t, redis.Ping(ctx).Err())
+	cookies := &middleware.SessionConfig{Store: redisadapter.NewStore(redis, time.Hour, time.Hour),
+		CookieName: "id1-factor-reset", Key: []byte(strings.Repeat("x", 32)), IdleTTL: time.Hour}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	const issuer, audience, platformClient = "https://hydra.example.test/", "alkemio-web", "alkemio-web-core"
+	cfg := &config.Config{}
+	cfg.Identity.OIDC.ClientID = platformClient
+	authConfig := buildAuthConfig(ctx, cfg, f.store, cookies)
+	authConfig.Bearer = middleware.NewHydraBearer(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}, []string{audience})
+	gateway := middleware.ForwardAuth(authConfig, zap.NewNop())
+	issued := time.Now().UTC().Truncate(time.Second)
+	before := issued.Add(-time.Hour)
+	cookie := func(actor, identity uuid.UUID, authenticated time.Time) *http.Cookie {
+		t.Helper()
+		sid, err := cookies.Store.Create(ctx, &session.Session{ActorID: actor, Sub: identity, CreatedAt: issued.Unix(),
+			AuthenticatedAt: authenticated.Unix(), ClientID: platformClient,
+			ExpiresAt: issued.Add(time.Hour).Unix(), AbsoluteExpiresAt: issued.Add(time.Hour).Unix()})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, cookies.Store.Destroy(context.WithoutCancel(ctx), sid, "test-complete")) })
+		return cookies.SessionCookie(middleware.SignSession(sid, cookies.Key), 3600)
+	}
+	bearer := func(actor, identity uuid.UUID, clientID string, authenticated time.Time) string {
+		t.Helper()
+		token, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+			"iss": issuer, "aud": audience, "sub": identity.String(), "client_id": clientID,
+			"alkemio_actor_id": actor, "iat": issued.Unix(), "exp": issued.Add(time.Hour).Unix(),
+			"ext": map[string]any{app.ClaimAuthenticatedAt: authenticated.Unix()},
+		}).SignedString(key)
+		require.NoError(t, err)
+		return token
+	}
+	admit := func(bearerToken string, cookie *http.Cookie, status int) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, gatewayAppAuth, nil)
+		if bearerToken != "" {
+			req.Header.Set("Authorization", "Bearer "+bearerToken)
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		res := httptest.NewRecorder()
+		gateway.ServeHTTP(res, req)
+		require.Equal(t, status, res.Code, res.Body.String())
+	}
+	oldCookie := cookie(f.member, memberID, before)
+	oldPlatform := bearer(f.member, memberID, platformClient, before)
+	oldExternal := bearer(f.member, memberID, "third-party-fixture", before)
+	platformWithoutProof := bearer(f.member, memberID, platformClient, time.Time{})
+	admit("", oldCookie, http.StatusNoContent)
+	admit(oldPlatform, nil, http.StatusNoContent)
+	admit(platformWithoutProof, nil, http.StatusNoContent)
+	admit(oldExternal, nil, http.StatusNoContent)
+
+	operator := app.WithActor(ctx, app.ActorContext{Requester: f.admin, Effective: f.admin})
+	var cutoff time.Time
+	require.NoError(t, f.store.WithIdentityWrite(operator, f.member, func(ctx context.Context, tx app.IdentityProjectionTx) error {
+		cutoff, err = tx.CutoffPlatformSessions(ctx, memberID)
+		return err
+	}))
+	require.False(t, cutoff.IsZero())
+	admit("", oldCookie, http.StatusUnauthorized)
+	admit(oldPlatform, nil, http.StatusUnauthorized)
+	admit(platformWithoutProof, nil, http.StatusUnauthorized)
+	admit(bearer(f.member, memberID, platformClient, cutoff.Truncate(time.Second)), nil, http.StatusUnauthorized)
+	admit(oldExternal, nil, http.StatusNoContent)
+	admit("", cookie(f.outsider, unaffectedID, before), http.StatusNoContent)
+	admit(bearer(f.outsider, unaffectedID, platformClient, before), nil, http.StatusNoContent)
+	fresh := cutoff.Truncate(time.Second).Add(time.Second)
+	admit("", cookie(f.member, memberID, fresh), http.StatusNoContent)
+	admit(bearer(f.member, memberID, platformClient, fresh), nil, http.StatusNoContent)
+}
+
+func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
+	f := newDocumentFixture(t)
+	provider := testkit.KratosCapture(t)
+	ctx := t.Context()
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+	const email, password = "factor-command@example.test", "synthetic reset command password"
+	do := func(method, url, payload, sessionToken string, status int, result any) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(payload))
+		require.NoError(t, err)
+		request.Header.Set("Accept", "application/json")
+		request.Header.Set("Content-Type", "application/json")
+		if sessionToken != "" {
+			request.Header.Set("X-Session-Token", sessionToken)
+		}
+		response, err := httpClient.Do(request)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, response.Body.Close()) }()
+		require.Equal(t, status, response.StatusCode)
+		if result != nil {
+			require.NoError(t, json.NewDecoder(response.Body).Decode(result))
+		}
+	}
+	var member struct{ ID uuid.UUID }
+	do(http.MethodPost, provider.AdminURL+"/admin/identities", fmt.Sprintf(`{"schema_id":"default",
+ "traits":{"email":%q,"accepted_terms":true,"name":{"first":"Command","last":"Fixture"}},
+ "credentials":{"password":{"config":{"password":%q}}}}`, email, password), "", http.StatusCreated, &member)
+	signIn := func() string {
+		t.Helper()
+		var flow struct{ ID uuid.UUID }
+		do(http.MethodGet, provider.PublicURL+"/self-service/login/api", "", "", http.StatusOK, &flow)
+		var login struct {
+			Token string `json:"session_token"`
+		}
+		do(http.MethodPost, provider.PublicURL+"/self-service/login?flow="+flow.ID.String(),
+			fmt.Sprintf(`{"method":"password","identifier":%q,"password":%q}`, email, password), "", http.StatusOK, &login)
+		require.NotEmpty(t, login.Token)
+		return login.Token
+	}
+	sessions := []string{signIn(), signIn()}
+	require.NotEqual(t, sessions[0], sessions[1])
+	_, err := provider.Owner.Exec(ctx, `INSERT INTO identity_credentials(id,identity_id,identity_credential_type_id,config,created_at,updated_at,nid)
+ SELECT uuidv7(), i.id, t.id, '{}'::jsonb, now(), now(), i.nid
+ FROM identities i CROSS JOIN identity_credential_types t WHERE i.id=$1 AND t.name='totp'`, member.ID)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(ctx, `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at)
+ VALUES($1,'kratos',$2,'bound',now())`, f.member, member.ID.String())
+	require.NoError(t, err)
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'support')`, f.admin)
+	require.NoError(t, err)
+
+	f.services.SupportReset = &app.SecondFactorResetService{
+		Repository: f.store, Provider: kratos.NewClient(provider.AdminURL, provider.PublicURL),
+	}
+	const query = `mutation($user: UUID!, $replace: Boolean!) {
+  adminResetUserSecondFactor(resetData: {userID:$user, invalidatePassword:$replace}) {
+    removedCredentialTypes passwordInvalidated sessionsRevoked
+  }
+}`
+	var result struct{ AdminResetUserSecondFactor app.SecondFactorResetResult }
+	args := map[string]any{"user": f.member, "replace": false}
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, query, args, &result))
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.admin, query, map[string]any{"user": f.admin, "replace": false}, &result))
+	require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.admin, query, map[string]any{"user": f.outsider, "replace": false}, &result))
+	for _, token := range sessions {
+		do(http.MethodGet, provider.PublicURL+"/sessions/whoami", "", token, http.StatusOK, nil)
+	}
+	var effectCount int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM audit_entry WHERE subject_id=$1 AND category='authentication'`, f.member).Scan(&effectCount))
+	require.Zero(t, effectCount)
+	require.Empty(t, f.call(t, f.admin, query, args, &result))
+	require.Equal(t, new(2), result.AdminResetUserSecondFactor.SessionsRevoked)
+	require.Equal(t, []identity.SecondFactorCredential{identity.SecondFactorTOTP, identity.SecondFactorWebAuthn}, result.AdminResetUserSecondFactor.RemovedCredentialTypes)
+	require.False(t, result.AdminResetUserSecondFactor.PasswordInvalidated)
+	for _, token := range sessions {
+		do(http.MethodGet, provider.PublicURL+"/sessions/whoami", "", token, http.StatusUnauthorized, nil)
+	}
+
+	rows, err := f.pool.Query(ctx, `SELECT action,outcome,correlation_id,initiator_id,payload->'removedCredentialTypes' FROM audit_entry
+ WHERE subject_id=$1 AND category='authentication' ORDER BY created_at,id`, f.member)
+	require.NoError(t, err)
+	defer rows.Close()
+	var actions, outcomes []string
+	var correlations []uuid.UUID
+	for rows.Next() {
+		var action, outcome string
+		var correlation, initiator uuid.UUID
+		var removed []byte
+		require.NoError(t, rows.Scan(&action, &outcome, &correlation, &initiator, &removed))
+		require.Equal(t, f.admin, initiator)
+		if outcome == "completed" {
+			require.JSONEq(t, `["totp","webauthn"]`, string(removed))
+		}
+		actions, outcomes, correlations = append(actions, action), append(outcomes, outcome), append(correlations, correlation)
+	}
+	require.NoError(t, rows.Err())
+	require.Equal(t, []string{"second_factor_reset_started", "second_factor_reset_completed"}, actions)
+	require.Equal(t, []string{"requested", "completed"}, outcomes)
+	require.Len(t, correlations, 2)
+	require.Equal(t, correlations[0], correlations[1])
+
+	var cutoff time.Time
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT platform_sessions_not_before FROM identity_binding WHERE actor_id=$1`, f.member).Scan(&cutoff))
+	var count int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox
+ WHERE kind='identity.second_factor_changed.v1' AND aggregate_id=$1
+  AND (payload->>'capture_position')::timestamptz=$2 AND payload->'authoring'='false'::jsonb
+  AND payload->'actor_facts'='{}'::jsonb AND payload#>'{refs,actors}'=payload#>'{refs,subjects}'
+  AND (payload#>>'{refs,actors,0}')::uuid=$1`, f.member, cutoff).Scan(&count))
+	require.Equal(t, 1, count)
+	assertSecondFactorNoticeSent(t, f.pool, f.store, f.member, cutoff)
+
+	// Kratos accepts deletion of the keyless WebAuthn entry on a later reset.
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, f.outsider)
+	require.NoError(t, err)
+	args["replace"] = true
+	require.Empty(t, f.call(t, f.outsider, query, args, &result))
+	require.Equal(t, []identity.SecondFactorCredential{identity.SecondFactorWebAuthn}, result.AdminResetUserSecondFactor.RemovedCredentialTypes)
+	require.True(t, result.AdminResetUserSecondFactor.PasswordInvalidated)
+	require.Equal(t, new(0), result.AdminResetUserSecondFactor.SessionsRevoked)
+	var removed []byte
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload->'removedCredentialTypes' FROM audit_entry
+ WHERE subject_id=$1 AND category='authentication' AND outcome='completed' AND initiator_id=$2`, f.member, f.outsider).Scan(&removed))
+	require.JSONEq(t, `["webauthn"]`, string(removed))
+	var flow struct{ ID uuid.UUID }
+	do(http.MethodGet, provider.PublicURL+"/self-service/login/api", "", "", http.StatusOK, &flow)
+	do(http.MethodPost, provider.PublicURL+"/self-service/login?flow="+flow.ID.String(),
+		fmt.Sprintf(`{"method":"password","identifier":%q,"password":%q}`, email, password), "", http.StatusBadRequest, nil)
+}

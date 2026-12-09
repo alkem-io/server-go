@@ -1,0 +1,193 @@
+package postgres
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
+)
+
+const delayedCallKind = "delayed_call_leave"
+
+func (s *Store) WithMatrixCalls(enabled bool) *Store {
+	configured := *s
+	configured.matrixCalls = enabled
+	return &configured
+}
+
+func (s *Store) WriteCallEvent(ctx context.Context, event app.CallEvent) (id uuid.UUID, err error) {
+	err = s.writeRoomMessage(ctx, func(ctx context.Context, bound *BoundStore) error {
+		id, err = bound.writeCallEvent(ctx, event)
+		return err
+	})
+	return id, mapErr(err)
+}
+
+func (s *BoundStore) admitCall(ctx context.Context, room uuid.UUID, kind string) error {
+	_, err := s.q.NativeMessageSendAllowed(ctx, sqlc.NativeMessageSendAllowedParams{
+		Room: room, Privilege: sqlc.AuthzPrivilegeCREATEMESSAGE, EventKind: kind,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrForbidden
+	}
+	return err
+}
+
+func (s *BoundStore) writeCallEvent(ctx context.Context, event app.CallEvent) (uuid.UUID, error) {
+	kind, payload := "call_member", []byte(event.Content)
+	if event.StateKey == nil {
+		kind = "call_notify"
+		var err error
+		payload, err = json.Marshal(app.CallSignal{Type: event.Type, Content: event.Content})
+		if err != nil {
+			return uuid.Nil, err
+		}
+	}
+	if err := s.admitCall(ctx, event.Room, kind); err != nil {
+		return uuid.Nil, err
+	}
+	input := sqlc.InsertNativeMessageParams{Room: event.Room, EventKind: kind,
+		StateKey: event.StateKey, Payload: payload}
+	if event.Txn != "" {
+		actor := app.ActorFrom(ctx).Effective
+		device, _ := app.MessageIdentityFrom(ctx)
+		key := sha256.Sum256([]byte("matrix-call-notify\x00" + actor.String() + "\x00" + device.DeviceID +
+			"\x00" + event.Room.String() + "\x00" + event.Txn))
+		hash := sha256.Sum256(payload)
+		input.RetryKey, input.RequestHash = key[:], hash[:]
+	}
+	result, _, err := s.persistNativeEvent(ctx, input)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if result.Outcome == app.MessageInserted {
+		err = s.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{
+			RoomID: event.Room, WakeChannel: pgscope.NativeStreamChannel,
+		})
+	}
+	return *result.RecordID, err
+}
+
+func (s *Store) QueueCallLeave(ctx context.Context, leave app.DelayedCallLeave) (uuid.UUID, error) {
+	key := uuid.New()
+	if leave.Txn != "" {
+		key = uuid.NewSHA1(app.VerdictActor(ctx), []byte("matrix-call-leave\x00"+leave.Room.String()+"\x00"+leave.Device+"\x00"+leave.Txn))
+	}
+	leave.Restart()
+	value, _ := json.Marshal(leave) // fixed scalar fields
+	err := s.writeRoomMessage(ctx, func(ctx context.Context, bound *BoundStore) error {
+		if err := bound.admitCall(ctx, leave.Room, "call_member"); err != nil {
+			return err
+		}
+		purpose, err := bound.q.NativeMatrixPreferenceBinding(ctx, delayedCallKind)
+		if err != nil {
+			return err
+		}
+		_, err = bound.q.CreateMatrixActorState(ctx, sqlc.CreateMatrixActorStateParams{Kind: purpose, Key: key, Value: value})
+		return err
+	})
+	return key, mapErr(err)
+}
+
+func (s *Store) UpdateCallLeave(ctx context.Context, key uuid.UUID, device, action string) error {
+	return mapErr(s.writeRoomMessage(ctx, func(ctx context.Context, bound *BoundStore) error {
+		purpose, err := bound.q.NativeMatrixPreferenceBinding(ctx, delayedCallKind)
+		if err != nil {
+			return err
+		}
+		raw, err := bound.q.ReadNativeCallLeave(ctx, sqlc.ReadNativeCallLeaveParams{Kind: purpose, Key: key})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var leave app.DelayedCallLeave
+		if err := json.Unmarshal(raw, &leave); err != nil {
+			return err
+		}
+		if leave.Device != device {
+			return domain.ErrNotFound
+		}
+		if action == "restart" {
+			leave.Restart()
+			value, _ := json.Marshal(leave) // fixed scalar fields
+			changed, err := bound.q.UpdateMatrixActorState(ctx, sqlc.UpdateMatrixActorStateParams{
+				Kind: purpose, Key: key, Value: value, Previous: raw,
+			})
+			if err == nil && changed == 0 {
+				return domain.ErrNotFound
+			}
+			return err
+		}
+		return bound.consumeCallLeave(ctx, purpose, key, raw, leave, action == "send")
+	}))
+}
+
+func (s *BoundStore) consumeCallLeave(ctx context.Context, kind, key uuid.UUID, raw []byte, leave app.DelayedCallLeave, send bool) error {
+	removed, err := s.q.ConsumeNativeCallLeave(ctx, sqlc.ConsumeNativeCallLeaveParams{Kind: kind, Key: key, Previous: raw})
+	if err != nil {
+		return err
+	}
+	if removed == 0 {
+		return domain.ErrNotFound
+	}
+	if send {
+		_, err = s.writeCallEvent(ctx, app.CallEvent{Room: leave.Room, StateKey: &leave.StateKey, Content: json.RawMessage(`{}`)})
+		// Revoked room access consumes the old leave without publishing it.
+		if errors.Is(err, domain.ErrForbidden) {
+			return nil
+		}
+	}
+	return err
+}
+
+func (s *Store) SweepCallLeaves(ctx context.Context) error {
+	due, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.DueNativeCallLeavesRow, error) {
+		return bound.q.DueNativeCallLeaves(ctx, delayedCallKind)
+	})
+	if err != nil {
+		return err
+	}
+	for _, row := range due {
+		var leave app.DelayedCallLeave
+		if err := json.Unmarshal(row.Value, &leave); err != nil {
+			return err
+		}
+		actor := app.WithActor(ctx, app.ActorContext{Requester: row.ActorID, Effective: row.ActorID})
+		err := s.writeScopeMessage(actor, func(ctx context.Context, bound *BoundStore) error {
+			return bound.consumeCallLeave(ctx, row.AttributeTypeID, row.DelayID, row.Value, leave, true)
+		})
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+// CallRoomStates is called with rooms already admitted in the same read snapshot.
+func (s *Store) CallRoomStates(ctx context.Context, rooms []uuid.UUID) (map[uuid.UUID][]app.SyncStateEvent, error) {
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (map[uuid.UUID][]app.SyncStateEvent, error) {
+		rows, err := bound.q.NativeCallRoomStates(ctx, rooms)
+		if err != nil {
+			return nil, err
+		}
+		states := make(map[uuid.UUID][]app.SyncStateEvent)
+		for _, row := range rows {
+			states[row.ScopeID] = append(states[row.ScopeID], app.SyncStateEvent{
+				Type: app.MatrixCallMember, StateKey: *row.StateKey, Ref: *row.SenderID,
+				Content: row.Payload, EventID: row.ID, At: time.UnixMilli(row.OriginServerTs),
+			})
+		}
+		return states, nil
+	})
+}

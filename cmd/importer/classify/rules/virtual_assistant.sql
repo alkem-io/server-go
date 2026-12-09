@@ -1,0 +1,2 @@
+-- valid: the virtual assistant is the singleton platform actor seeded by migration VirtualAssistant, a pure internal CTI child of actor with no owner relation; no legacy rule refuses it
+-- cite: S:domain/community/virtual-assistant/virtual.assistant.entity.ts:7-20; S:migrations/1780483789228-VirtualAssistant.ts:4-5

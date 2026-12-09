@@ -1,0 +1,9 @@
+# Live pushes for open pages; rooms and conversations stay on Matrix.
+# Each push is the ordinary read bound to the subscriber; a denied or empty read pushes nothing.
+type Subscription {
+  activityCreated(scope: UUID!, types: [String!]): Activity!
+  responseCreated(post: UUID!): Post!
+  postChanged(post: UUID!): Post!
+  forumDiscussionCreated(forum: UUID!): Post!
+  notificationsUnreadCount: Int!
+}

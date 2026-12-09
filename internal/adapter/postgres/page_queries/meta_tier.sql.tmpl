@@ -1,0 +1,12 @@
+), meta_field AS MATERIALIZED (
+ SELECT false AS actor,f.field::text FROM input i CROSS JOIN unnest(i.fields) f(field)
+ WHERE f.field='links' OR 'about'=ANY(i.fields)
+ UNION
+ SELECT true,f.field::text FROM input i CROSS JOIN unnest(i.actor_fields) f(field)
+ WHERE f.field='links' OR 'about'=ANY(i.actor_fields)
+), meta_tier AS MATERIALIZED (
+ SELECT DISTINCT k.entity_type,k.actor,t.privilege::public.authz_privilege AS privilege
+ FROM (SELECT DISTINCT x.entity_type,x.actor FROM face_types x) k JOIN meta_field f USING (actor)
+ CROSS JOIN input i CROSS JOIN JSON_TABLE(i.meta_tiers->k.entity_type::text->f.field,
+  '$[*]' COLUMNS(privilege text PATH '$')) t
+ WHERE f.field<>'links' OR i.meta_link_tiers ? k.entity_type::text

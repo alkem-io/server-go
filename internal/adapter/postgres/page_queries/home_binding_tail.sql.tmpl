@@ -1,0 +1,17 @@
+ cfg
+ WHERE cfg.entity_type IN (SELECT a.entity_type FROM actor_set a)
+), home_reference_privileges AS MATERIALIZED (
+ SELECT cfg.entity_type,unnest(cfg.read_reference_privileges) AS rule
+ FROM actor_declaration cfg WHERE cfg.entity_type=ANY(ARRAY(SELECT r.entity_type FROM home_reference_rules r))
+), home_binding AS MATERIALIZED (
+ -- A reference inside an attribute (settings.home_space.id) carries its declared target privilege.
+ SELECT ref.entity_type,(ref.ref).field AS field,(ref.ref).field_path AS field_path,
+  (b.binding).field_path AS binding_path,(b.binding).attribute_type_id AS attribute_type_id,
+  (rp.rule).control::text AS control,(rp.rule).privilege AS privilege
+ FROM input i,home_reference_rules ref
+ JOIN actor_attribute_bindings b ON b.entity_type=ref.entity_type
+  AND (ref.ref).field_path[1:cardinality((b.binding).field_path)]=(b.binding).field_path
+  AND cardinality((ref.ref).field_path)>cardinality((b.binding).field_path)
+ LEFT JOIN home_reference_privileges rp ON rp.entity_type=ref.entity_type AND (rp.rule).field=(ref.ref).field
+ WHERE ((ref.ref).field=ANY(i.actor_fields) OR array_to_string((b.binding).field_path,'.')=ANY(i.actor_fields::text[]))
+  AND (SELECT EXISTS(SELECT FROM bound_field WHERE read_privilege IS NOT NULL AND allowed_type))

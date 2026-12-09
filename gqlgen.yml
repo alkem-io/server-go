@@ -1,0 +1,235 @@
+# gqlgen config. One executable schema serves both chi mounts; the
+# public mount is restricted to the Configuration query by middleware.
+# Child collections are field resolvers backed by per-request dataloaders;
+# everything else is value-filled generated models.
+schema:
+  - internal/adapter/graphql/schema/*.graphql
+
+exec:
+  package: generated
+  worker_limit: 8
+  layout: single-file
+  filename: internal/adapter/graphql/generated/generated.go
+
+model:
+  package: model
+  filename: internal/adapter/graphql/model/models_gen.go
+
+# resolver.go is HAND-OWNED (no resolver section): gqlgen's single-file
+# resolver layout rewrites the file each run — stubbing the fielded Resolver
+# struct and dropping non-interface helpers (the regen trap). Coverage is
+# still compiler-enforced: Resolver must satisfy generated.ResolverRoot, so a
+# schema change yields missing-method errors, not silent gaps.
+
+omit_slice_element_pointers: true
+omit_getters: true
+
+models:
+  ContributorsContent:
+    fields:
+      contributorDetails: { resolver: true }
+  ContributorDetail:
+    extraFields:
+      ActorType:
+        type: string
+        overrideTags: 'json:"-"'
+  ProviderIdentity:
+    model: github.com/alkem-io/server-go/internal/identity.ProviderIdentity
+  About:
+    model: github.com/alkem-io/server-go/internal/adapter/graphql/model.About
+  ActorCan:
+    extraFields:
+      Header:
+        type: '*github.com/alkem-io/server-go/internal/app.NodeHeader'
+        overrideTags: 'json:"-"'
+  SpaceCan:
+    extraFields:
+      Header:
+        type: '*github.com/alkem-io/server-go/internal/app.NodeHeader'
+        overrideTags: 'json:"-"'
+  PostCan:
+    extraFields:
+      Header:
+        type: '*github.com/alkem-io/server-go/internal/app.NodeHeader'
+        overrideTags: 'json:"-"'
+  Room:
+    extraFields:
+      Header:
+        type: '*github.com/alkem-io/server-go/internal/app.NodeHeader'
+        overrideTags: 'json:"-"'
+  RoomCan:
+    extraFields:
+      Header:
+        type: '*github.com/alkem-io/server-go/internal/app.NodeHeader'
+        overrideTags: 'json:"-"'
+  User:
+    extraFields:
+      Header:
+        type: "*github.com/alkem-io/server-go/internal/app.NodeHeader"
+        overrideTags: 'json:"-"'
+      Document:
+        type: github.com/alkem-io/server-go/internal/app.BootDocument
+        overrideTags: 'json:"-"'
+    fields:
+      organizations: { resolver: true }
+      memberships: { resolver: true }
+      hosted: { resolver: true }
+      account: { resolver: true }
+  AccountSummary:
+    extraFields:
+      Account:
+        type: "*github.com/alkem-io/server-go/internal/app.ViewerAccount"
+        overrideTags: 'json:"-"'
+    fields:
+      planAssignments: { resolver: true }
+      hosted: { resolver: true }
+  Organization:
+    extraFields:
+      Header:
+        type: "*github.com/alkem-io/server-go/internal/app.NodeHeader"
+        overrideTags: 'json:"-"'
+      Document:
+        type: github.com/alkem-io/server-go/internal/app.BootDocument
+        overrideTags: 'json:"-"'
+    fields:
+      associateCount: { resolver: true }
+      associates: { resolver: true }
+      admins: { resolver: true }
+      owners: { resolver: true }
+      spacesLed: { resolver: true }
+      spacesMemberOf: { resolver: true }
+      hosted: { resolver: true }
+      account: { resolver: true }
+  Agent:
+    extraFields:
+      Header:
+        type: "*github.com/alkem-io/server-go/internal/app.NodeHeader"
+        overrideTags: 'json:"-"'
+      Document:
+        type: github.com/alkem-io/server-go/internal/app.BootDocument
+        overrideTags: 'json:"-"'
+    fields:
+      account: { resolver: true }
+      engine: { resolver: true }
+      modelCard: { resolver: true }
+      memberships: { resolver: true }
+  Document:
+    extraFields:
+      Face:
+        type: '*github.com/alkem-io/server-go/internal/app.DocumentFace'
+        overrideTags: 'json:"-"'
+    fields:
+      versions: { resolver: true }
+      saveServiceAvailable: { resolver: true }
+  Attestation:
+    extraFields: # the signing mutations name its subject and issuer; Document.attestations places them
+      SubjectID:
+        type: '*github.com/google/uuid.UUID'
+        overrideTags: 'json:"-"'
+      IssuerID:
+        type: '*github.com/google/uuid.UUID'
+        overrideTags: 'json:"-"'
+    fields:
+      subject: { resolver: true }
+      issuer: { resolver: true }
+  Stage:
+    extraFields:
+      DefaultTemplateID:
+        type: github.com/google/uuid.UUID
+        overrideTags: 'json:"-"'
+      Document:
+        type: github.com/alkem-io/server-go/internal/app.BootDocument
+        overrideTags: 'json:"-"'
+    fields:
+      defaultTemplate: { resolver: true }
+  InnovationPack:
+    extraFields:
+      Header:
+        type: '*github.com/alkem-io/server-go/internal/app.NodeHeader'
+        overrideTags: 'json:"-"'
+    fields:
+      can: { resolver: true }
+  InnovationHub:
+    extraFields:
+      Header:
+        type: '*github.com/alkem-io/server-go/internal/app.NodeHeader'
+        overrideTags: 'json:"-"'
+      Document:
+        type: github.com/alkem-io/server-go/internal/app.BootDocument
+        overrideTags: 'json:"-"'
+    fields:
+      curated: { resolver: true }
+      can: { resolver: true }
+  Template:
+    extraFields:
+      ScopeID:
+        type: github.com/google/uuid.UUID
+        overrideTags: 'json:"-"'
+      Document:
+        type: github.com/alkem-io/server-go/internal/app.BootDocument
+        overrideTags: 'json:"-"'
+    fields:
+      scope:
+        resolver: true
+      can:
+        resolver: true
+  Date:
+    model: github.com/alkem-io/server-go/internal/adapter/graphql/model.Date
+  DateTime:
+    model: github.com/99designs/gqlgen/graphql.Time
+  Long:
+    model: github.com/99designs/gqlgen/graphql.Int64
+  UUID:
+    model: github.com/alkem-io/server-go/internal/adapter/graphql/model.UUID
+  JSON:
+    model: github.com/alkem-io/server-go/internal/adapter/graphql/model.JSON
+  NotificationKindInfo:
+    extraFields:
+      ChannelDebounce:
+        type: github.com/alkem-io/server-go/internal/app.NotificationTimings
+        overrideTags: 'json:"-"'
+    fields:
+      debounce: { resolver: true }
+  Viewer:
+    fields:
+      pendingInvitations: { resolver: true }
+      pendingApplications: { resolver: true }
+      recentSpaces: { resolver: true }
+      pushSubscriptions: { resolver: true }
+      unread: { resolver: true }
+  Membership:
+    extraFields:
+      SpaceID:
+        type: github.com/google/uuid.UUID
+        overrideTags: 'json:"-"'
+      Header:
+        type: '*github.com/alkem-io/server-go/internal/app.NodeHeader'
+        overrideTags: 'json:"-"'
+      Document:
+        type: github.com/alkem-io/server-go/internal/app.BootDocument
+        overrideTags: 'json:"-"'
+    fields:
+      status: { resolver: true }
+      request: { resolver: true }
+      wouldJoin: { resolver: true }
+  Space:
+    extraFields:
+      Document:
+        type: github.com/alkem-io/server-go/internal/app.BootDocument
+        overrideTags: 'json:"-"'
+    fields:
+      subspaces: { resolver: true }
+      curated: { resolver: true }
+
+  Post:
+    extraFields:
+      Document:
+        type: github.com/alkem-io/server-go/internal/app.BootDocument
+        overrideTags: 'json:"-"'
+    fields:
+      responses: { resolver: true }
+      reactions: { resolver: true }
+      content: { resolver: true }
+      columns: { resolver: true }
+      columnPolicy: { resolver: true }
+      space: { resolver: true }

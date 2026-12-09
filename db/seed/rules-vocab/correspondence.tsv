@@ -1,0 +1,109 @@
+source_class	source_name	source_symbol	source_declaration	target	basis
+privilege	create	CREATE		CREATE	
+privilege	read	READ		READ	
+privilege	update	UPDATE		UPDATE	
+privilege	delete	DELETE		DELETE	
+privilege	grant	GRANT		GRANT	
+privilege	platform-roles-assign	PLATFORM_ROLES_ASSIGN		PLATFORM_ROLES_ASSIGN	
+privilege	authorization-reset	AUTHORIZATION_RESET		removed	
+privilege	license-reset	LICENSE_RESET		removed	
+privilege	platform-operations-admin	PLATFORM_OPERATIONS_ADMIN		PLATFORM_OPERATIONS_ADMIN	
+privilege	platform-settings-admin	PLATFORM_SETTINGS_ADMIN		PLATFORM_SETTINGS_ADMIN	
+privilege	contribute	CONTRIBUTE		CONTRIBUTE	
+privilege	create-callout	CREATE_CALLOUT		CREATE_CALLOUT	
+privilege	create-post	CREATE_POST		removed	
+privilege	create-discussion	CREATE_DISCUSSION		removed	
+privilege	create-message	CREATE_MESSAGE		CREATE_MESSAGE	
+privilege	create-message-reply	CREATE_MESSAGE_REPLY		CREATE_MESSAGE_REPLY	
+privilege	create-message-reaction	CREATE_MESSAGE_REACTION		CREATE_MESSAGE_REACTION	
+privilege	create-whiteboard	CREATE_WHITEBOARD		removed	
+privilege	create-space	CREATE_SPACE		CREATE_SPACE	
+privilege	create-subspace	CREATE_SUBSPACE		CREATE_SUBSPACE	
+privilege	create-organization	CREATE_ORGANIZATION		CREATE_ORGANIZATION	
+privilege	create-virtual-contributor	CREATE_VIRTUAL		CREATE_VIRTUAL	
+privilege	create-innovation-pack	CREATE_INNOVATION_PACK		CREATE_INNOVATION_PACK	
+privilege	create-innovation-hub	CREATE_INNOVATION_HUB		CREATE_INNOVATION_HUB	
+privilege	file-upload	FILE_UPLOAD		FILE_UPLOAD	
+privilege	file-delete	FILE_DELETE		FILE_DELETE	
+privilege	update-innovation-flow	UPDATE_INNOVATION_FLOW		UPDATE_INNOVATION_FLOW	
+privilege	roleset-entry-role-join	ROLESET_ENTRY_ROLE_JOIN		JOIN	
+privilege	roleset-entry-role-apply	ROLESET_ENTRY_ROLE_APPLY		APPLY	
+privilege	roleset-entry-role-invite	ROLESET_ENTRY_ROLE_INVITE		INVITE	
+privilege	roleset-entry-role-invite-accept	ROLESET_ENTRY_ROLE_INVITE_ACCEPT		ROLESET_ENTRY_ROLE_INVITE_ACCEPT	
+privilege	roleset-entry-role-assign	ROLESET_ENTRY_ROLE_ASSIGN		ASSIGN	
+privilege	roleset-entry-role-assign-organization	ROLESET_ENTRY_ROLE_ASSIGN_ORGANIZATION		ROLESET_ENTRY_ROLE_ASSIGN_ORGANIZATION	
+privilege	community-assign-vc-from-account	COMMUNITY_ASSIGN_VC_FROM_ACCOUNT		ASSIGN_VC_FROM_ACCOUNT	
+privilege	update-callout-publisher	UPDATE_CALLOUT_PUBLISHER		UPDATE_CALLOUT_PUBLISHER	
+privilege	read-about	READ_ABOUT		READ_META	
+privilege	read-license	READ_LICENSE		READ_LICENSE	
+privilege	read-users	READ_USERS		READ_USERS	
+privilege	read-user-pii	READ_USER_PII		READ_USER_PII	
+privilege	read-user-settings	READ_USER_SETTINGS		READ_USER_SETTINGS	
+privilege	move-post	MOVE_POST		MOVE_POST	
+privilege	move-contribution	MOVE_CONTRIBUTION		MOVE	
+privilege	move-task	MOVE_TASK		MOVE_TASK	
+privilege	access-interactive-guidance	ACCESS_INTERACTIVE_GUIDANCE		ACCESS_INTERACTIVE_GUIDANCE	
+privilege	access-virtual-assistant	ACCESS_VIRTUAL_ASSISTANT		ACCESS_VIRTUAL_ASSISTANT	
+privilege	update-content	UPDATE_CONTENT		UPDATE_CONTENT	
+privilege	receive-notifications	RECEIVE_NOTIFICATIONS		removed	
+privilege	receive-notifications-admin	RECEIVE_NOTIFICATIONS_ADMIN		removed	
+privilege	receive-notifications-organization-admin	RECEIVE_NOTIFICATIONS_ORGANIZATION_ADMIN		removed	
+privilege	receive-notifications-space-admin	RECEIVE_NOTIFICATIONS_SPACE_ADMIN		removed	
+privilege	receive-notifications-space-lead	RECEIVE_NOTIFICATIONS_SPACE_LEAD		removed	
+privilege	transfer-resource-offer	TRANSFER_RESOURCE_OFFER		TRANSFER_RESOURCE_OFFER	
+privilege	transfer-resource-accept	TRANSFER_RESOURCE_ACCEPT		TRANSFER_RESOURCE_ACCEPT	
+privilege	account-license-manage	ACCOUNT_LICENSE_MANAGE		ACCOUNT_LICENSE_MANAGE	
+privilege	public-share	PUBLIC_SHARE		PUBLIC_SHARE	
+privilege	feature-role-assign	FEATURE_ROLE_ASSIGN		FEATURE_ROLE_ASSIGN	
+privilege	platform-content-full-access	PLATFORM_CONTENT_FULL_ACCESS		PLATFORM_CONTENT_FULL_ACCESS	
+privilege	platform-users-admin	PLATFORM_USERS_ADMIN		PLATFORM_USERS_ADMIN	
+privilege	platform-support-org-resources	PLATFORM_SUPPORT_ORG_RESOURCES		PLATFORM_SUPPORT_ORG_RESOURCES	
+privilege	platform-support-org-membership	PLATFORM_SUPPORT_ORG_MEMBERSHIP		PLATFORM_SUPPORT_ORG_MEMBERSHIP	
+privilege	platform-support-lists-read	PLATFORM_SUPPORT_LISTS_READ		PLATFORM_SUPPORT_LISTS_READ	
+privilege	platform-licensing-lists-read	PLATFORM_LICENSING_LISTS_READ		PLATFORM_LICENSING_LISTS_READ	
+privilege	platform-forum-manage	PLATFORM_FORUM_MANAGE		PLATFORM_FORUM_MANAGE	
+privilege	delete-organization	DELETE_ORGANIZATION		DELETE_ORGANIZATION	
+privilege	platform-audit-read	PLATFORM_AUDIT_READ		PLATFORM_AUDIT_READ	
+privilege	platform-role-holders-read	PLATFORM_ROLE_HOLDERS_READ		PLATFORM_ROLE_HOLDERS_READ	
+privilege	feature-role-holders-read	FEATURE_ROLE_HOLDERS_READ		FEATURE_ROLE_HOLDERS_READ	
+privilege	set-service-profile	SET_SERVICE_PROFILE		SET_SERVICE_PROFILE	
+privilege	update-nameid	UPDATE_NAMEID		UPDATE_NAMEID	
+AuthorizationCredential	global-anonymous	GLOBAL_ANONYMOUS		audience anonymous (no credential)	
+AuthorizationCredential	global-guest	GLOBAL_GUEST		actor type guest (identity criterion, no credential)	
+AuthorizationCredential	global-registered	GLOBAL_REGISTERED		audience registered (no credential)	
+AuthorizationCredential	platform-operations-admin	PLATFORM_OPERATIONS_ADMIN		operations-admin on the platform	
+AuthorizationCredential	platform-roles-admin	PLATFORM_ROLES_ADMIN		roles-admin on the platform	
+AuthorizationCredential	platform-content-full-access	PLATFORM_CONTENT_FULL_ACCESS		content-full-access on the platform	
+AuthorizationCredential	platform-resource-admin	PLATFORM_RESOURCE_ADMIN		resource-admin on the platform	
+AuthorizationCredential	platform-settings-admin	PLATFORM_SETTINGS_ADMIN		settings-admin on the platform	
+AuthorizationCredential	platform-users-admin	PLATFORM_USERS_ADMIN		users-admin on the platform	
+AuthorizationCredential	platform-support	PLATFORM_SUPPORT		support on the platform	
+AuthorizationCredential	platform-license-manager	PLATFORM_LICENSE_MANAGER		license-manager on the platform	
+AuthorizationCredential	platform-spaces-reader	PLATFORM_SPACES_READER		spaces-reader on the platform	
+AuthorizationCredential	platform-audit-reader	PLATFORM_AUDIT_READER		audit-reader on the platform	
+AuthorizationCredential	feature-beta-tester	FEATURE_BETA_TESTER		feature-beta-tester on the platform	
+AuthorizationCredential	feature-virtual-assistant	FEATURE_VIRTUAL_ASSISTANT		feature-virtual-assistant on the platform	
+AuthorizationCredential	feature-organization-creator	FEATURE_ORGANIZATION_CREATOR		feature-organization-creator on the platform	
+AuthorizationCredential	feature-vc-campaign	FEATURE_VC_CAMPAIGN		feature-vc-campaign on the platform	
+AuthorizationCredential	user-self	USER_SELF_MANAGEMENT		owner on the user	
+AuthorizationCredential	account-admin	ACCOUNT_ADMIN		admin on the account	
+AuthorizationCredential	space-admin	SPACE_ADMIN		admin on the space	
+AuthorizationCredential	space-member	SPACE_MEMBER		member on the space	
+AuthorizationCredential	space-lead	SPACE_LEAD		lead on the space	
+AuthorizationCredential	space-subspace-admin	SPACE_SUBSPACE_ADMIN		inviter on the parent space	
+AuthorizationCredential	space-invitee	SPACE_MEMBER_INVITEE		invitee on the space	
+AuthorizationCredential	organization-owner	ORGANIZATION_OWNER		owner on the organization	
+AuthorizationCredential	organization-admin	ORGANIZATION_ADMIN		admin on the organization	
+AuthorizationCredential	organization-associate	ORGANIZATION_ASSOCIATE		associate on the organization	
+AuthorizationCredential	user-group-member	USER_GROUP_MEMBER		removed: user groups are retired	
+licensing credential	space-license-free	SPACE_LICENSE_FREE		plan_assignment of the plan of the same name on the hosting account or top-level space; a subspace-held plan credential is dropped and counted	
+licensing credential	space-license-plus	SPACE_LICENSE_PLUS		plan_assignment of the plan of the same name on the hosting account or top-level space; a subspace-held plan credential is dropped and counted	
+licensing credential	space-license-premium	SPACE_LICENSE_PREMIUM		plan_assignment of the plan of the same name on the hosting account or top-level space; a subspace-held plan credential is dropped and counted	
+licensing credential	space-license-enterprise	SPACE_LICENSE_ENTERPRISE		plan_assignment of the plan of the same name on the hosting account or top-level space; a subspace-held plan credential is dropped and counted	
+licensing credential	space-feature-save-as-template	SPACE_FEATURE_SAVE_AS_TEMPLATE		plan_assignment of the plan of the same name on the hosting account or top-level space; a subspace-held plan credential is dropped and counted	
+licensing credential	space-feature-virtual-contributors	SPACE_FEATURE_VIRTUAL_CONTRIBUTORS		plan_assignment of the plan of the same name on the hosting account or top-level space; a subspace-held plan credential is dropped and counted	
+licensing credential	space-feature-whiteboard-multi-user	SPACE_FEATURE_WHITEBOARD_MULTI_USER		plan_assignment of the plan of the same name on the hosting account or top-level space; a subspace-held plan credential is dropped and counted	
+licensing credential	space-feature-memo-multi-user	SPACE_FEATURE_MEMO_MULTI_USER		plan_assignment of the plan of the same name on the hosting account or top-level space; a subspace-held plan credential is dropped and counted	
+licensing credential	space-feature-office-documents	SPACE_FEATURE_OFFICE_DOCUMENTS		plan_assignment of the plan of the same name on the hosting account or top-level space; a subspace-held plan credential is dropped and counted	
+licensing credential	space-feature-memo-signing	SPACE_FEATURE_MEMO_SIGNING		plan_assignment of the plan of the same name on the hosting account or top-level space; a subspace-held plan credential is dropped and counted	
+licensing credential	account-license-plus	ACCOUNT_LICENSE_PLUS		plan_assignment of the plan of the same name on the hosting account or top-level space; a subspace-held plan credential is dropped and counted	

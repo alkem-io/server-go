@@ -1,0 +1,412 @@
+id	target_type	target_kind	target_id	criterion	privilege	cascade	condition	needs	basis
+stamped:grant_rule#1	user			content-full-access@platform	CREATE	true			
+stamped:grant_rule#2	user			content-full-access@platform	READ	true			
+stamped:grant_rule#3	user			content-full-access@platform	UPDATE	true			
+stamped:grant_rule#4	user			content-full-access@platform	DELETE	true			
+stamped:grant_rule#5	user			content-full-access@platform	PLATFORM_CONTENT_FULL_ACCESS	true			
+stamped:grant_rule#7	user			users-admin@platform	PLATFORM_USERS_ADMIN	false			
+stamped:grant_rule#8	user			audience:registered	READ	true			
+stamped:grant_rule#9	user			owner@self	CREATE	true			
+stamped:grant_rule#10	user			owner@self	READ	true			
+stamped:grant_rule#11	user			owner@self	UPDATE	true			
+stamped:grant_rule#12	user			owner@self	DELETE	true			
+stamped:grant_rule#13	user			owner@self	UPDATE_NAMEID	true			
+stamped:grant_rule#14	user			users-admin@platform	READ	true			
+stamped:grant_rule#15	user			users-admin@platform	READ_USER_SETTINGS	true			
+stamped:grant_rule#16	user			users-admin@platform	READ_USER_PII	true			
+stamped:grant_rule#17	user			owner@self	READ_USER_PII	true			
+stamped:grant_rule#18	user			admin@member_space:space	READ_USER_PII	true			
+stamped:grant_rule#19	user			admin@associate_org:organization	READ_USER_PII	true			
+stamped:grant_rule#20	user			audience:anonymous	READ_META	false			
+stamped:grant_rule#22	account			content-full-access@platform	CREATE	true			
+stamped:grant_rule#23	account			content-full-access@platform	READ	true			
+stamped:grant_rule#24	account			content-full-access@platform	UPDATE	true			
+stamped:grant_rule#25	account			content-full-access@platform	DELETE	true			
+stamped:grant_rule#26	account			content-full-access@platform	PLATFORM_CONTENT_FULL_ACCESS	true			
+stamped:grant_rule#27	account			audience:anonymous	READ	true			
+stamped:grant_rule#29	account			content-full-access@platform	CREATE_SPACE	false			
+stamped:grant_rule#30	account			content-full-access@platform	CREATE_INNOVATION_HUB	false			
+stamped:grant_rule#31	account			content-full-access@platform	CREATE_INNOVATION_PACK	false			
+stamped:grant_rule#32	account			content-full-access@platform	CREATE_VIRTUAL	false			
+stamped:grant_rule#33	account			license-manager@platform	CREATE_INNOVATION_HUB	false			
+stamped:grant_rule#34	account			license-manager@platform	ACCOUNT_LICENSE_MANAGE	false			
+stamped:grant_rule#37	account			spaces-reader@platform	READ	true			
+stamped:grant_rule#38	account			resource-admin@platform	READ	false			
+stamped:grant_rule#39	account			resource-admin@platform	TRANSFER_RESOURCE_OFFER	false			
+stamped:grant_rule#40	account			resource-admin@platform	TRANSFER_RESOURCE_ACCEPT	false			
+stamped:grant_rule#41	account			admin@self	TRANSFER_RESOURCE_OFFER	false			
+stamped:grant_rule#42	account			admin@self	TRANSFER_RESOURCE_ACCEPT	false			
+stamped:grant_rule#43	account			admin@self	CREATE_SPACE	false			
+stamped:grant_rule#44	account			admin@self	CREATE_VIRTUAL	false			
+stamped:grant_rule#45	account			admin@self	CREATE_INNOVATION_PACK	false			
+stamped:grant_rule#46	account			admin@self	CREATE	true			
+stamped:grant_rule#47	account			admin@self	READ	true			
+stamped:grant_rule#48	account			admin@self	UPDATE	true			
+stamped:grant_rule#49	account			admin@self	DELETE	true			
+stamped:grant_rule#50	account			support@platform	PLATFORM_SUPPORT_ORG_RESOURCES	true	auth_source.entity_type in (organization)		
+stamped:grant_rule#53	organization			content-full-access@platform	CREATE	true			
+stamped:grant_rule#54	organization			content-full-access@platform	READ	true			
+stamped:grant_rule#55	organization			content-full-access@platform	UPDATE	true			
+stamped:grant_rule#56	organization			content-full-access@platform	DELETE	true			
+stamped:grant_rule#57	organization			content-full-access@platform	PLATFORM_CONTENT_FULL_ACCESS	true			
+stamped:grant_rule#59	organization			audience:registered	READ	true			
+stamped:grant_rule#60	organization			associate@self	READ	true			
+stamped:grant_rule#61	organization			admin@self	READ	true			
+stamped:grant_rule#63	organization			admin@self	GRANT	true			
+stamped:grant_rule#64	organization			admin@self	CREATE	true			
+stamped:grant_rule#65	organization			admin@self	UPDATE	true			
+stamped:grant_rule#66	organization			admin@self	DELETE	true			
+stamped:grant_rule#68	organization			admin@self	UPDATE_NAMEID	true			
+stamped:grant_rule#62	organization			owner@self	READ	true			
+stamped:grant_rule#69	organization			owner@self	GRANT	true			
+stamped:grant_rule#70	organization			owner@self	CREATE	true			
+stamped:grant_rule#71	organization			owner@self	UPDATE	true			
+stamped:grant_rule#72	organization			owner@self	DELETE	true			
+stamped:grant_rule#74	organization			owner@self	UPDATE_NAMEID	true			
+stamped:grant_rule#75	organization			support@platform	DELETE_ORGANIZATION	false			
+stamped:grant_rule#78	organization			support@platform	READ	false			
+stamped:grant_rule#79	organization			support@platform	REQUEST_ORGANIZATION_VERIFICATION	false			
+stamped:grant_rule#80	organization			support@platform	VERIFY_ORGANIZATION	false			
+stamped:grant_rule#81	organization			admin@account:account	READ	false			
+stamped:grant_rule#82	organization			admin@account:account	REQUEST_ORGANIZATION_VERIFICATION	false			
+stamped:grant_rule#83	space			admin@self	CREATE	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#84	space			admin@self	READ	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#85	space			admin@self	UPDATE	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#86	space			admin@self	DELETE	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#87	space			admin@self	GRANT	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#88	space			admin@self	UPDATE_NAMEID	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#90	space			admin@parent_spaces:space	CREATE	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#91	space			admin@parent_spaces:space	READ	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#92	space			admin@parent_spaces:space	UPDATE	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#93	space			admin@parent_spaces:space	DELETE	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#94	space			admin@parent_spaces:space	GRANT	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#95	space			admin@parent_spaces:space	UPDATE_NAMEID	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#97	space			member@self	READ	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#100	space			admin@auth_source:space	DELETE	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#101	space			member@self	CREATE_SUBSPACE	false	root.visibility in (active,demo,inactive) & self.allow_subspaces in (true)		
+stamped:grant_rule#102	space			member@auth_source:space	CREATE_SUBSPACE	false	root.visibility in (active,demo,inactive) & self.allow_subspaces in (true) & self.inherit_membership in (true) & self.parent_rights_policy in (inherit)		
+stamped:grant_rule#103	space			content-full-access@platform	CREATE	true	auth_source.entity_type in (platform)		
+stamped:grant_rule#104	space			content-full-access@platform	READ	true	auth_source.entity_type in (platform)		
+stamped:grant_rule#105	space			content-full-access@platform	UPDATE	true	auth_source.entity_type in (platform)		
+stamped:grant_rule#106	space			content-full-access@platform	DELETE	true	auth_source.entity_type in (platform)		
+stamped:grant_rule#107	space			content-full-access@platform	PLATFORM_CONTENT_FULL_ACCESS	true	auth_source.entity_type in (platform)		
+stamped:grant_rule#108	space			license-manager@platform	ACCOUNT_LICENSE_MANAGE	false	auth_source.entity_type in (platform)		
+stamped:grant_rule#109	space			content-full-access@platform	CREATE	true	auth_source.entity_type in (space) & self.parent_rights_policy in (closed)		
+stamped:grant_rule#110	space			content-full-access@platform	READ	true	auth_source.entity_type in (space) & self.parent_rights_policy in (closed)		
+stamped:grant_rule#111	space			content-full-access@platform	UPDATE	true	auth_source.entity_type in (space) & self.parent_rights_policy in (closed)		
+stamped:grant_rule#112	space			content-full-access@platform	DELETE	true	auth_source.entity_type in (space) & self.parent_rights_policy in (closed)		
+stamped:grant_rule#113	space			content-full-access@platform	PLATFORM_CONTENT_FULL_ACCESS	true	auth_source.entity_type in (space) & self.parent_rights_policy in (closed)		
+stamped:grant_rule#114	space			license-manager@platform	ACCOUNT_LICENSE_MANAGE	false	auth_source.entity_type in (space) & self.parent_rights_policy in (closed)		
+stamped:grant_rule#115	space			admin@host:account	READ_LICENSE	false	auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#116	space			admin@host:account	READ_META	false	auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#117	space			admin@host:account	READ	true	auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive) & self.parent_rights_policy in (inherit)		
+stamped:grant_rule#119	space			invitee@self	READ	true	root.visibility in (active,demo,inactive) & self.parent_rights_policy in (inherit)		
+stamped:grant_rule#121	space			admin@invitation_account:account	READ	true	root.visibility in (active,demo,inactive) & self.parent_rights_policy in (inherit)		
+stamped:grant_rule#123	space			member@auth_source:space	READ	true	root.visibility in (active,demo,inactive) & self.parent_rights_policy in (inherit)		
+stamped:grant_rule#125	space			member@visibility_parent_alternatives:space	READ	true	root.visibility in (active,demo,inactive) & self.parent_rights_policy in (inherit)		
+stamped:grant_rule#127	space			audience:anonymous	READ_META	false	auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#130/top	space			audience:anonymous	READ	true	auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive) & self.parent_rights_policy in (inherit)		
+stamped:grant_rule#131	space			identity:any guest	READ_META	false	auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#134/top	space			identity:any guest	READ	true	auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive) & self.parent_rights_policy in (inherit)		
+stamped:grant_rule#160/top	space			audience:registered	READ	true	auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive) & self.parent_rights_policy in (inherit,registered)		
+stamped:grant_rule#135	space			license-manager@platform	READ_META	false	auth_source.entity_type in (platform)		
+stamped:grant_rule#138	space			license-manager@platform	READ	true	auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive) & self.parent_rights_policy in (inherit)		
+stamped:grant_rule#139	space			license-manager@platform	READ_LICENSE	false	auth_source.entity_type in (platform)		
+stamped:grant_rule#140	space			resource-admin@platform	READ	false	auth_source.entity_type in (platform)		
+stamped:grant_rule#141	space			resource-admin@platform	READ	false	auth_source.entity_type in (space) & self.parent_rights_policy in (closed)		
+stamped:grant_rule#142	space			resource-admin@platform	READ	false	auth_source.entity_type in (space) & root.visibility in (active,demo,inactive) & self.parent_rights_policy in (inherit)		
+stamped:grant_rule#149	space			spaces-reader@platform	READ	true	auth_source.entity_type in (platform)		
+stamped:grant_rule#150	space			spaces-reader@platform	READ	true	auth_source.entity_type in (space) & self.parent_rights_policy in (closed)		
+stamped:grant_rule#151	space			support@platform	CREATE	true	root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#152	space			support@platform	READ	true	root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#153	space			support@platform	UPDATE	true	root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#154	space			support@platform	DELETE	true	root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#155	space			support@platform	GRANT	true	root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#162	space			invitee@self	READ_META	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#163	space			admin@invitation_account:account	READ_META	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#164	space			member@auth_source:space	READ_META	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#165	space			member@visibility_parent_alternatives:space	READ_META	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#169	space			resource-admin@platform	READ_META	false			
+stamped:grant_rule#166/sub	space			audience:anonymous	READ_META	false	auth_source.answer in (READ) & auth_source.entity_type in (space) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#167/sub	space			identity:any guest	READ_META	false	auth_source.answer in (READ) & auth_source.entity_type in (space) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#170/sub	space			audience:registered	READ_META	false	auth_source.answer in (READ) & auth_source.entity_type in (space) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#171	space			member@self	FILE_UPLOAD	false	root.visibility in (active,demo,inactive) & self.allow_callouts in (true)		
+stamped:grant_rule#172	space			member@auth_source:space	FILE_UPLOAD	false	root.visibility in (active,demo,inactive) & self.allow_callouts in (true) & self.inherit_membership in (true) & self.parent_rights_policy in (inherit)		
+stamped:grant_rule#175/room	room			audience:registered	READ	true	auth_source.parent_rights_policy in (inherit) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#177/space	space			admin@self	UPDATE_INNOVATION_FLOW	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#177/callout	post			admin@auth_source:space	UPDATE	true	auth_source.entity_type in (space,knowledge_base,template) & root.visibility in (active,demo,inactive) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:grant_rule#177/event	post	event		admin@auth_source:space	UPDATE	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#178/space	space			member@self	CONTRIBUTE	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#178/callout	post			member@auth_source:space	CONTRIBUTE	true	auth_source.entity_type in (space,knowledge_base,template) & root.visibility in (active,demo,inactive) & self.draft_filter in (published,archived) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:grant_rule#178/event	post	event		member@auth_source:space	CONTRIBUTE	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#179/space	space			member@visibility_parent_alternatives:space	CREATE_CALLOUT	false	root.visibility in (active,demo,inactive) & self.allow_callouts in (true) & self.answer in (READ) & self.inherit_membership in (true) & self.parent_rights_policy in (inherit)		
+stamped:grant_rule#179/callout	post			member@visibility_parent_alternatives:space	CONTRIBUTE	true	auth_source.answer in (READ) & auth_source.entity_type in (space,knowledge_base,template) & auth_source.inherit_membership in (true) & root.visibility in (active,demo,inactive) & self.draft_filter in (published,archived) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:grant_rule#179/event	post	event		member@visibility_parent_alternatives:space	CONTRIBUTE	true	auth_source.answer in (READ) & auth_source.inherit_membership in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#180/space	space			support@platform	UPDATE_INNOVATION_FLOW	false	root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#180/callout	post			support@platform	UPDATE	true	auth_source.entity_type in (space,knowledge_base,template) & root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:grant_rule#180/event	post	event		support@platform	UPDATE	true	root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#181/space	space			support@platform	CONTRIBUTE	false	root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#181/callout	post			support@platform	CONTRIBUTE	true	auth_source.entity_type in (space,knowledge_base) & root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:grant_rule#181/event	post	event		support@platform	CONTRIBUTE	true	root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#182/space	space			resource-admin@platform	TRANSFER_RESOURCE_OFFER	false			
+stamped:grant_rule#182/knowledge_base	knowledge_base			resource-admin@platform	TRANSFER_RESOURCE_OFFER	false			
+stamped:grant_rule#183/space	space			resource-admin@platform	TRANSFER_RESOURCE_ACCEPT	false			
+stamped:grant_rule#183/knowledge_base	knowledge_base			resource-admin@platform	TRANSFER_RESOURCE_ACCEPT	false			
+stamped:grant_rule#184	platform			content-full-access@platform	CREATE	true			
+stamped:grant_rule#185	platform			content-full-access@platform	READ	true			
+stamped:grant_rule#186	platform			content-full-access@platform	UPDATE	true			
+stamped:grant_rule#187	platform			content-full-access@platform	DELETE	true			
+stamped:grant_rule#188	platform			content-full-access@platform	PLATFORM_CONTENT_FULL_ACCESS	true			
+stamped:grant_rule#189	platform			operations-admin@platform	PLATFORM_OPERATIONS_ADMIN	false			
+stamped:grant_rule#191	platform			settings-admin@platform	PLATFORM_SETTINGS_ADMIN	false			
+stamped:grant_rule#192	platform			audit-reader@platform	PLATFORM_AUDIT_READ	false			
+stamped:grant_rule#193	platform			roles-admin@platform	SET_SERVICE_PROFILE	false			
+stamped:grant_rule#195	platform			users-admin@platform	PLATFORM_USERS_ADMIN	false			
+stamped:grant_rule#197	platform			support@platform	PLATFORM_SUPPORT_LISTS_READ	false			
+stamped:grant_rule#198	platform			support@platform	CREATE_ORGANIZATION	false			
+stamped:grant_rule#200	platform			license-manager@platform	PLATFORM_LICENSING_LISTS_READ	false			
+stamped:grant_rule#205	platform			audience:registered	READ_USERS	false			
+stamped:grant_rule#206	platform			audience:registered	ACCESS_INTERACTIVE_GUIDANCE	false			
+stamped:grant_rule#207	platform			feature-organization-creator@platform	CREATE_ORGANIZATION	false			
+stamped:grant_rule#208	platform			feature-virtual-assistant@platform	ACCESS_VIRTUAL_ASSISTANT	false			
+stamped:grant_rule#209	platform			support@platform	PLATFORM_FORUM_MANAGE	true			
+stamped:grant_rule#214	platform			audience:registered	FILE_UPLOAD	false			
+stamped:grant_rule#215	platform			roles-admin@platform	PLATFORM_ROLES_ASSIGN	false			
+stamped:grant_rule#216	platform			roles-admin@platform	FEATURE_ROLE_ASSIGN	false			
+stamped:grant_rule#217	platform			roles-admin@platform	PLATFORM_ROLE_HOLDERS_READ	false			
+stamped:grant_rule#218	platform			users-admin@platform	FEATURE_ROLE_ASSIGN	false			
+stamped:grant_rule#219	platform			users-admin@platform	FEATURE_ROLE_HOLDERS_READ	false			
+stamped:grant_rule#220	platform			audit-reader@platform	PLATFORM_ROLE_HOLDERS_READ	false			
+stamped:grant_rule#221	licensing			audience:registered	READ	true			
+stamped:grant_rule#222	licensing			settings-admin@platform	CREATE	true			
+stamped:grant_rule#223	licensing			settings-admin@platform	READ	true			
+stamped:grant_rule#224	licensing			settings-admin@platform	UPDATE	true			
+stamped:grant_rule#225	licensing			settings-admin@platform	DELETE	true			
+stamped:grant_rule#226	licensing			license-manager@platform	GRANT	true			
+stamped:grant_rule#236	messaging			audience:registered	CREATE	false			
+stamped:grant_rule#239	ai_server			content-full-access@platform	CREATE	true			
+stamped:grant_rule#240	ai_server			content-full-access@platform	READ	true			
+stamped:grant_rule#241	ai_server			content-full-access@platform	UPDATE	true			
+stamped:grant_rule#242	ai_server			content-full-access@platform	DELETE	true			
+stamped:grant_rule#244	ai_server			operations-admin@platform	CREATE	false			
+stamped:grant_rule#228	forum			audience:anonymous	READ	true			
+stamped:grant_rule#231	forum			audience:registered	CONTRIBUTE	true			
+stamped:grant_rule#232	post			support@platform	UPDATE	false	auth_source.entity_type in (forum_category)		
+stamped:grant_rule#233	post			support@platform	PLATFORM_FORUM_MANAGE	false	auth_source.entity_type in (forum_category)		
+stamped:grant_rule#234	post			audience:anonymous	READ	true	auth_source.entity_type in (forum_category) & self.discussion_privacy in (public)		
+design:forum_category releases CREATE by registered	forum_category		00000000-0000-0000-0000-000000000030	audience:registered+requires support	CREATE	false			
+design:forum_category releases CREATE by content-full-access	forum_category		00000000-0000-0000-0000-000000000030	content-full-access@platform+requires support	CREATE	false			
+design:forum_category newsletter CREATE by registered	forum_category		00000000-0000-0000-0000-000000000031	audience:registered+requires support	CREATE	false			
+design:forum_category newsletter CREATE by content-full-access	forum_category		00000000-0000-0000-0000-000000000031	content-full-access@platform+requires support	CREATE	false			
+design:forum_category tips-and-tricks CREATE by registered	forum_category		00000000-0000-0000-0000-000000000032	audience:registered	CREATE	false			
+design:forum_category tips-and-tricks CREATE by content-full-access	forum_category		00000000-0000-0000-0000-000000000032	content-full-access@platform	CREATE	false			
+design:forum_category help CREATE by registered	forum_category		00000000-0000-0000-0000-000000000033	audience:registered	CREATE	false			
+design:forum_category help CREATE by content-full-access	forum_category		00000000-0000-0000-0000-000000000033	content-full-access@platform	CREATE	false			
+design:forum_category platform-functionalities CREATE by registered	forum_category		00000000-0000-0000-0000-000000000034	audience:registered	CREATE	false			
+design:forum_category platform-functionalities CREATE by content-full-access	forum_category		00000000-0000-0000-0000-000000000034	content-full-access@platform	CREATE	false			
+design:forum_category community-building CREATE by registered	forum_category		00000000-0000-0000-0000-000000000035	audience:registered	CREATE	false			
+design:forum_category community-building CREATE by content-full-access	forum_category		00000000-0000-0000-0000-000000000035	content-full-access@platform	CREATE	false			
+design:forum_category challenge-centric CREATE by registered	forum_category		00000000-0000-0000-0000-000000000036	audience:registered	CREATE	false			
+design:forum_category challenge-centric CREATE by content-full-access	forum_category		00000000-0000-0000-0000-000000000036	content-full-access@platform	CREATE	false			
+design:forum_category other CREATE by registered	forum_category		00000000-0000-0000-0000-000000000037	audience:registered	CREATE	false			
+design:forum_category other CREATE by content-full-access	forum_category		00000000-0000-0000-0000-000000000037	content-full-access@platform	CREATE	false			
+stamped:grant_rule#237	room			member@self	READ	true			
+stamped:grant_rule#238	room			member@self	CONTRIBUTE	true			
+design:S23-ROOM-ADMIN-ORDINARY admin READ	room			admin@self	READ	true			
+design:S23-ROOM-ADMIN-ORDINARY admin CREATE	room			admin@self	CREATE	true			
+design:S23-ROOM-ADMIN-ORDINARY admin CONTRIBUTE	room			admin@self	CONTRIBUTE	true			
+design:S23-ROOM-ADMIN-ORDINARY admin UPDATE	room			admin@self	UPDATE	true			
+design:S23-ROOM-ADMIN-ORDINARY admin DELETE	room			admin@self	DELETE	true			
+design:S23-ROOM-ADMIN-ORDINARY admin GRANT	room			admin@self	GRANT	true			
+stamped:grant_rule#245	virtual_contributor			content-full-access@platform	CREATE	true			
+stamped:grant_rule#246	virtual_contributor			content-full-access@platform	READ	true			
+stamped:grant_rule#247	virtual_contributor			content-full-access@platform	UPDATE	true			
+stamped:grant_rule#248	virtual_contributor			content-full-access@platform	DELETE	true			
+stamped:grant_rule#249	virtual_contributor			content-full-access@platform	PLATFORM_CONTENT_FULL_ACCESS	true			
+stamped:grant_rule#250	virtual_contributor			operations-admin@platform	PLATFORM_OPERATIONS_ADMIN	false			
+stamped:grant_rule#251	virtual_contributor			admin@account:account	CREATE	true			
+stamped:grant_rule#252	virtual_contributor			admin@account:account	READ	true			
+stamped:grant_rule#253	virtual_contributor			admin@account:account	UPDATE	true			
+stamped:grant_rule#254	virtual_contributor			admin@account:account	DELETE	true			
+stamped:grant_rule#255	virtual_contributor			admin@account:account	CONTRIBUTE	true			
+stamped:grant_rule#257	virtual_contributor			admin@account:account	UPDATE_NAMEID	true			
+stamped:grant_rule#271	virtual_contributor			audience:anonymous	READ	true	self.who_may_read in (everyone)		
+stamped:grant_rule#279	virtual_contributor			member@host_community:space	READ	true	self.who_may_read in (host_community)		
+stamped:grant_rule#283	virtual_contributor			audience:anonymous	READ_META	false			
+stamped:grant_rule#258	knowledge_base			content-full-access@platform	CREATE	true			
+stamped:grant_rule#259	knowledge_base			content-full-access@platform	READ	true			
+stamped:grant_rule#260	knowledge_base			content-full-access@platform	UPDATE	true			
+stamped:grant_rule#261	knowledge_base			content-full-access@platform	DELETE	true			
+stamped:grant_rule#262	knowledge_base			content-full-access@platform	PLATFORM_CONTENT_FULL_ACCESS	true			
+stamped:grant_rule#264	knowledge_base			admin@account:account	CREATE	true			
+stamped:grant_rule#265	knowledge_base			admin@account:account	READ	true			
+stamped:grant_rule#266	knowledge_base			admin@account:account	UPDATE	true			
+stamped:grant_rule#267	knowledge_base			admin@account:account	DELETE	true			
+stamped:grant_rule#268	knowledge_base			admin@account:account	CONTRIBUTE	true			
+stamped:grant_rule#270	knowledge_base			admin@account:account	UPDATE_NAMEID	true			
+stamped:grant_rule#272	knowledge_base			audience:anonymous	READ	true	auth_source.who_may_read in (everyone) & self.contents_visible in (true)		
+stamped:grant_rule#280	knowledge_base			member@host_community:space	READ	true	auth_source.who_may_read in (host_community) & self.contents_visible in (true)		
+stamped:grant_rule#274	knowledge_base			audience:anonymous	READ_META	false	auth_source.who_may_read in (everyone)		
+stamped:grant_rule#282	knowledge_base			member@host_community:space	READ_META	false	auth_source.who_may_read in (host_community)		
+stamped:grant_rule#285	innovation_pack			admin@account:account	CREATE	true			
+stamped:grant_rule#286	innovation_pack			admin@account:account	READ	true			
+stamped:grant_rule#287	innovation_pack			admin@account:account	UPDATE	true			
+stamped:grant_rule#288	innovation_pack			admin@account:account	DELETE	true			
+stamped:grant_rule#289	innovation_pack			admin@account:account	GRANT	true			
+stamped:grant_rule#290	innovation_hub			admin@account:account	CREATE	true			
+stamped:grant_rule#291	innovation_hub			admin@account:account	READ	true			
+stamped:grant_rule#292	innovation_hub			admin@account:account	UPDATE	true			
+stamped:grant_rule#293	innovation_hub			admin@account:account	DELETE	true			
+stamped:grant_rule#294	innovation_hub			admin@account:account	GRANT	true			
+stamped:grant_rule#295	innovation_hub			audience:anonymous	READ	true			
+stamped:grant_rule#350	space			admin@self	INVITE	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#351	space			admin@self	ASSIGN_VC_FROM_ACCOUNT	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#352	space			admin@self	ASSIGN	false	auth_source.entity_type in (space) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#353	space			admin@parent_spaces:space	INVITE	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#354	space			admin@parent_spaces:space	ASSIGN_VC_FROM_ACCOUNT	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#355	space			admin@parent_spaces:space	ASSIGN	false	auth_source.entity_type in (space) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#356	space			support@platform	INVITE	false	root.allow_platform_support_as_admin in (true)		
+stamped:grant_rule#357	space			support@platform	ASSIGN_VC_FROM_ACCOUNT	false	root.allow_platform_support_as_admin in (true)		
+stamped:grant_rule#358	space			support@platform	ASSIGN	false	auth_source.entity_type in (space) & root.allow_platform_support_as_admin in (true)		
+stamped:grant_rule#359	space			inviter@self	INVITE	false	root.visibility in (active,demo,inactive) & self.subspace_invites in (true)		
+stamped:grant_rule#360	space			inviter@self	ASSIGN_VC_FROM_ACCOUNT	false	root.visibility in (active,demo,inactive) & self.subspace_invites in (true)		
+stamped:grant_rule#361	space			resource-admin@platform	READ	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#362	space			audience:registered	APPLY	false	auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive) & self.membership_policy in (applications)		
+stamped:grant_rule#363	space			member@auth_source:space	APPLY	false	auth_source.entity_type in (space) & root.visibility in (active,demo,inactive) & self.membership_policy in (applications)		
+stamped:grant_rule#364	space			audience:registered	APPLY	false	auth_source.entity_type in (space) & combined_stop.entity_type in (platform) & self.membership_policy in (applications)		
+stamped:grant_rule#365	space			member@combined_stop:space	APPLY	false	auth_source.parent_rights_policy in (inherit) & auth_source.subspace_invites in (true) & combined_stop.parent_rights_policy in (closed,registered) & root.visibility in (active,demo,inactive) & self.membership_policy in (applications)		
+stamped:grant_rule#366	space			audience:registered	JOIN	false	auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive) & self.membership_policy in (open)		
+stamped:grant_rule#367	space			member@auth_source:space	JOIN	false	auth_source.entity_type in (space) & root.visibility in (active,demo,inactive) & self.membership_policy in (open)		
+stamped:grant_rule#368	space			audience:registered	JOIN	false	auth_source.entity_type in (space) & combined_stop.entity_type in (platform) & self.membership_policy in (open)		
+stamped:grant_rule#369	space			member@combined_stop:space	JOIN	false	auth_source.parent_rights_policy in (inherit) & auth_source.subspace_invites in (true) & combined_stop.parent_rights_policy in (closed,registered) & root.visibility in (active,demo,inactive) & self.membership_policy in (open)		
+stamped:grant_rule#370	space			associate@trusted_org:organization	JOIN	false	auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#371	organization			admin@self	ASSIGN	false			
+stamped:grant_rule#372	organization			owner@self	ASSIGN	false			
+stamped:grant_rule#373	organization			audience:registered	APPLY	false			
+stamped:grant_rule#374	organization			support@platform	PLATFORM_SUPPORT_ORG_MEMBERSHIP	true			
+stamped:grant_rule#375	organization			support@platform	INVITE	false			
+stamped:grant_rule#376	membership_request	membership_application		owner@applicant:user	READ	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#377	membership_request	membership_application		owner@applicant:user	UPDATE	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#378	membership_request	membership_application		owner@applicant:user	DELETE	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#379	membership_request	membership_invitation		admin@invited_account:account	READ	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#380	membership_request	membership_invitation		admin@invited_account:account	UPDATE	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#381	membership_request	membership_invitation		admin@invited_account:account	ROLESET_ENTRY_ROLE_INVITE_ACCEPT	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#297	post			identity:creator	CREATE	true	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,task_board)		
+stamped:grant_rule#298	post			identity:creator	READ	true	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,task_board)		
+stamped:grant_rule#299	post			identity:creator	UPDATE	true	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,task_board)		
+stamped:grant_rule#300	post			identity:creator	DELETE	true	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,task_board)		
+stamped:grant_rule#301	post			content-full-access@platform	UPDATE_CALLOUT_PUBLISHER	false	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:grant_rule#302	post			resource-admin@platform	UPDATE_CALLOUT_PUBLISHER	false	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:grant_rule#303	post			admin@auth_source:space	READ	true	auth_source.entity_type in (space,knowledge_base,template) & root.visibility in (active,demo,inactive) & self.draft_filter in (draft) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:grant_rule#304	post			admin@parent_spaces:space	READ	true	auth_source.entity_type in (space,knowledge_base,template) & root.visibility in (active,demo,inactive) & self.draft_filter in (draft) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:grant_rule#305	post			identity:creator	READ	true	auth_source.entity_type in (space,knowledge_base,template) & self.draft_filter in (draft) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board) & space_terminal.entity_type in (platform,knowledge_base)		
+design:support draft READ (FC1b)	post			support@platform	READ	true	auth_source.entity_type in (space,knowledge_base,template) & root.allow_platform_support_as_admin in (true) & root.visibility in (active,demo,inactive) & self.draft_filter in (draft) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:grant_rule#306	post			identity:creator	CREATE	true	auth_source.entity_type in (post) & self.entity_kind in (text,link,document)		
+stamped:grant_rule#307	post			identity:creator	READ	true	auth_source.entity_type in (post) & self.entity_kind in (text,link,document,form_response)		
+stamped:grant_rule#308	post			identity:creator	UPDATE	true	auth_source.entity_type in (post) & self.entity_kind in (text,link,document)		
+stamped:grant_rule#309	post			identity:creator	DELETE	false	auth_source.entity_type in (post) & self.entity_kind in (text,link,document)		
+stamped:grant_rule#312	post			resource-admin@platform	MOVE	false	auth_source.entity_type in (post) & self.entity_kind in (text,link,document)		
+stamped:grant_rule#315	post			support@platform	MOVE	false	auth_source.entity_type in (post) & root.allow_platform_support_as_admin in (true) & self.entity_kind in (text,link,document)		
+stamped:grant_rule#316	post			resource-admin@platform	MOVE_POST	false	auth_source.entity_type in (post) & self.entity_kind in (text,link,document)		
+stamped:grant_rule#319	post			support@platform	MOVE_POST	false	auth_source.entity_type in (post) & root.allow_platform_support_as_admin in (true) & self.entity_kind in (text,link,document)		
+stamped:grant_rule#320	post	link		identity:creator	DELETE	false	auth_source.entity_type in (post)		
+stamped:grant_rule#313	space			admin@self	MOVE	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#314	space			admin@parent_spaces:space	MOVE	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#317	space			admin@self	MOVE_POST	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#318	space			admin@parent_spaces:space	MOVE_POST	true	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#332	space			admin@self	PUBLIC_SHARE	true	lineage.allow_guests in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#333	space			admin@parent_spaces:space	PUBLIC_SHARE	true	lineage.allow_guests in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#340	post	gallery		identity:creator	UPDATE	false	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:grant_rule#341	post	gallery		identity:creator	DELETE	false	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:grant_rule#342	post	event		identity:creator	CREATE	false			
+stamped:grant_rule#343	post	event		identity:creator	READ	false			
+stamped:grant_rule#344	post	event		identity:creator	UPDATE	false			
+stamped:grant_rule#345	post	event		identity:creator	DELETE	false			
+stamped:grant_rule#321	document			identity:creator	UPDATE_CONTENT	true			
+stamped:grant_rule#322	document			identity:creator	CONTRIBUTE	true			
+stamped:grant_rule#323	document			identity:creator	DELETE	true			
+stamped:grant_rule#331	document			identity:creator	PUBLIC_SHARE	true	content_terminal.entity_type in (platform,knowledge_base) & lineage.allow_guests in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#334	document			guest-contributor@self	READ	true	lineage.allow_guests in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#335	document			guest-contributor@self	UPDATE_CONTENT	true	lineage.allow_guests in (true) & root.visibility in (active,demo,inactive)		
+stamped:grant_rule#336	document			guest-contributor@self	CONTRIBUTE	true	lineage.allow_guests in (true) & root.visibility in (active,demo,inactive)		
+design:30a PLATFORM_SECTION_TRANSFER by resource-admin	platform			resource-admin@platform	PLATFORM_SECTION_TRANSFER	false			
+design:FC-S4 registered READ/sub	space			audience:registered	READ	true	auth_source.answer in (READ) & auth_source.entity_type in (space) & root.visibility in (active,demo,inactive) & self.parent_rights_policy in (registered)		
+design:FC-P1 anonymous READ organization	organization			audience:anonymous	READ	false			
+design:FC-P1 registered READ_ORGANIZATION_DETAILS	organization			audience:registered	READ_ORGANIZATION_DETAILS	false			
+design:PARK_ACTOR_SCRUB user self	user			owner@self	PARK_ACTOR_SCRUB	false			
+design:PARK_ACTOR_SCRUB organization owner	organization			owner@self	PARK_ACTOR_SCRUB	false			
+design:PARK_ACTOR_SCRUB guest self	guest			identity:self	PARK_ACTOR_SCRUB	false			
+design:PARK_ACTOR_SCRUB user by users admin	user			users-admin@platform	PARK_ACTOR_SCRUB	false			
+design:PARK_ACTOR_SCRUB organization by users admin	organization			users-admin@platform	PARK_ACTOR_SCRUB	false			
+design:PARK_ACTOR_SCRUB guest by users admin	guest			users-admin@platform	PARK_ACTOR_SCRUB	false			
+design:FC-PL forum moderation	room			support@platform	DELETE_MESSAGE	false	forum.entity_type in (forum)		
+design:C-10 form responses READ by owning-space admins	post	form_response		admin@ancestors:space	READ	true	auth_source.response_readers in (admin,member) & root.visibility in (active,demo,inactive)		
+design:C-10 form responses READ by owning-space members	post	form_response		member@space:space	READ	true	auth_source.response_readers in (member) & root.visibility in (active,demo,inactive)		
+design:A2.2 contact any_registered user	user			audience:registered	CREATE_MESSAGE	false	self.contact in (any_registered)		
+design:A2.2 contact any_registered organization	organization			audience:registered	CREATE_MESSAGE	false	self.contact in (any_registered)		
+design:A2.2 contact shares_space member@member_space	organization			member@member_space:space	CREATE_MESSAGE	false	self.contact in (shares_space)		
+design:A2.2 contact shares_space lead@member_space	organization			lead@member_space:space	CREATE_MESSAGE	false	self.contact in (shares_space)		
+design:A2.2 contact shares_space admin@member_space	organization			admin@member_space:space	CREATE_MESSAGE	false	self.contact in (shares_space)		
+design:A2.2 contact shares_space member@lead_space	organization			member@lead_space:space	CREATE_MESSAGE	false	self.contact in (shares_space)		
+design:A2.2 contact shares_space lead@lead_space	organization			lead@lead_space:space	CREATE_MESSAGE	false	self.contact in (shares_space)		
+design:A2.2 contact shares_space admin@lead_space	organization			admin@lead_space:space	CREATE_MESSAGE	false	self.contact in (shares_space)		
+design:A2.2 contact shares_space member@hosted_space	organization			member@hosted_space:space	CREATE_MESSAGE	false	self.contact in (shares_space)		
+design:A2.2 contact shares_space lead@hosted_space	organization			lead@hosted_space:space	CREATE_MESSAGE	false	self.contact in (shares_space)		
+design:A2.2 contact shares_space admin@hosted_space	organization			admin@hosted_space:space	CREATE_MESSAGE	false	self.contact in (shares_space)		
+design:self-leave/space	space			member@self	SELF_LEAVE	false			
+design:self-leave/organization	organization			associate@self	SELF_LEAVE	false			
+design:A2.2 contact any_registered virtual_contributor	virtual_contributor			audience:registered	CREATE_MESSAGE	false	self.contact in (any_registered)		
+design:S25-AUTHZ-ACCOUNT-LICENCE-MANAGER license-manager	account			license-manager@platform	READ_LICENSE	false			
+design:S25-AUTHZ-ACCOUNT-LICENCE-MANAGER admin@self	account			admin@self	READ_LICENSE	false			
+design:W3A own Form withdrawal	post	form_response		identity:creator	DELETE	false	auth_source.entity_kind in (form)		
+design:W3A task creator READ	post	task		identity:creator	READ	true	auth_source.entity_kind in (task_board)		
+design:W3A task creator UPDATE	post	task		identity:creator	UPDATE	true	auth_source.entity_kind in (task_board)		
+design:W3A task creator DELETE	post	task		identity:creator	DELETE	false	auth_source.entity_kind in (task_board)		
+design:W3A form responses READ by opted-in support	post	form_response		support@platform	READ	true	auth_source.response_readers in (admin,member) & root.visibility in (active,demo,inactive) & root.allow_platform_support_as_admin in (true)		
+design:L109 post transfer offer on platform	platform			resource-admin@platform	TRANSFER_RESOURCE_OFFER	false			
+design:L109 post transfer accept on platform	platform			resource-admin@platform	TRANSFER_RESOURCE_ACCEPT	false			
+design:M1DOC creator UPDATE	document			identity:creator	UPDATE	false			
+design:S24 Form READ_RESPONSES by space admins	post	form		admin@ancestors:space	READ_RESPONSES	false	self.response_readers in (admin,member) & root.visibility in (active,demo,inactive)		
+design:S24 Form READ_RESPONSES by space members	post	form		member@space:space	READ_RESPONSES	false	self.response_readers in (member) & root.visibility in (active,demo,inactive)		
+design:S24 Form READ_RESPONSES by opted-in support	post	form		support@platform	READ_RESPONSES	false	self.response_readers in (admin,member) & root.visibility in (active,demo,inactive) & root.allow_platform_support_as_admin in (true)		
+design:Security authentication disclosure self	user			identity:self	READ_USER_AUTHENTICATION	false			
+design:org-invitee/READ	membership_request	membership_invitation		admin@invited_account:account	READ	true	auth_source.entity_type in (organization)		
+design:org-applicant/READ	membership_request	membership_application		owner@applicant:user	READ	true	auth_source.entity_type in (organization)		
+design:S25-AUTHZ-REQUEST-READ inviter/membership_invitation	membership_request	membership_invitation		inviter@auth_source:space	READ	true	root.visibility in (active,demo,inactive) & auth_source.subspace_invites in (true)		
+design:S25-AUTHZ-REQUEST-READ inviter/platform_invitation	membership_request	platform_invitation		inviter@auth_source:space	READ	true	root.visibility in (active,demo,inactive) & auth_source.subspace_invites in (true)		
+design:W7A remove-vc/virtual_contributor	virtual_contributor			admin@account:account	GRANT	false			
+design:S19 e-mail contact/user	user			audience:registered	SEND_CONTACT_MESSAGE	false	self.email_contact in (true)		
+design:OFF1 guest reads own viewer face	guest			identity:self	READ_META	false			
+design:platform promote by content-full-access	platform			content-full-access@platform	PLATFORM_PROMOTE_MANAGE	false			
+design:platform promote by license-manager	platform			license-manager@platform	PLATFORM_PROMOTE_MANAGE	false			
+design:platform second-factor reset by support	platform			support@platform	PLATFORM_SECOND_FACTOR_RESET	false			
+design:platform second-factor reset by users-admin	platform			users-admin@platform	PLATFORM_SECOND_FACTOR_RESET	false			
+design:org-invitee/UPDATE	membership_request	membership_invitation		admin@invited_account:account	UPDATE	true	auth_source.entity_type in (organization)		
+design:org-invitee/ROLESET_ENTRY_ROLE_INVITE_ACCEPT	membership_request	membership_invitation		admin@invited_account:account	ROLESET_ENTRY_ROLE_INVITE_ACCEPT	true	auth_source.entity_type in (organization)		
+design:WP-C8 licensing reads user account link	user			license-manager@platform	READ_ACTOR_ACCOUNT	false			
+design:WP-C8 licensing reads organization account link	organization			license-manager@platform	READ_ACTOR_ACCOUNT	false			
+design:D27 assistant API key mint	service_actor	assistant		operations-admin@platform	ACTOR_API_KEY_MINT	false			
+design:S25 resource admin reads user account link	user			resource-admin@platform	READ_ACTOR_ACCOUNT	false			
+design:S25 hosted account admin reads user account link	user			admin@account:account	READ_ACTOR_ACCOUNT	false			
+design:S25 resource admin reads organization account link	organization			resource-admin@platform	READ_ACTOR_ACCOUNT	false			
+design:S25 hosted account admin reads organization account link	organization			admin@account:account	READ_ACTOR_ACCOUNT	false			
+design:self-leave/space/admin	space			admin@self	SELF_LEAVE	false			
+design:self-leave/space/lead	space			lead@self	SELF_LEAVE	false			
+design:self-leave/organization/admin	organization			admin@self	SELF_LEAVE	false			
+design:self-leave/organization/owner	organization			owner@self	SELF_LEAVE	false			
+design:self-leave/account/admin	account			admin@self	SELF_LEAVE	false			
+design:self-leave/account/owner	account			owner@self	SELF_LEAVE	false			
+design:self-leave/platform/audit-reader	platform			audit-reader@platform	SELF_LEAVE	false			
+design:self-leave/platform/content-full-access	platform			content-full-access@platform	SELF_LEAVE	false			
+design:self-leave/platform/feature-beta-tester	platform			feature-beta-tester@platform	SELF_LEAVE	false			
+design:self-leave/platform/feature-organization-creator	platform			feature-organization-creator@platform	SELF_LEAVE	false			
+design:self-leave/platform/feature-vc-campaign	platform			feature-vc-campaign@platform	SELF_LEAVE	false			
+design:self-leave/platform/feature-virtual-assistant	platform			feature-virtual-assistant@platform	SELF_LEAVE	false			
+design:self-leave/platform/license-manager	platform			license-manager@platform	SELF_LEAVE	false			
+design:self-leave/platform/operations-admin	platform			operations-admin@platform	SELF_LEAVE	false			
+design:self-leave/platform/resource-admin	platform			resource-admin@platform	SELF_LEAVE	false			
+design:self-leave/platform/roles-admin	platform			roles-admin@platform	SELF_LEAVE	false			
+design:self-leave/platform/settings-admin	platform			settings-admin@platform	SELF_LEAVE	false			
+design:self-leave/platform/spaces-reader	platform			spaces-reader@platform	SELF_LEAVE	false			
+design:self-leave/platform/support	platform			support@platform	SELF_LEAVE	false			
+design:self-leave/platform/users-admin	platform			users-admin@platform	SELF_LEAVE	false			

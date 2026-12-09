@@ -1,0 +1,107 @@
+enum PostStatus { DRAFT, PUBLISHED, ARCHIVED }
+enum PostOrder { MANUAL, NEWEST, OLDEST, MOST_ACTIVE }
+
+type Post implements Node {
+ id: UUID!
+ entityType: String!
+ handle: String!
+ url: String
+ about: About!
+ tags: [String!]!
+ links: [Link!]!
+ stage: Stage
+ columnPolicy: StagePolicy
+ columns: [Stage!]!
+ sortOrder: Int!
+ status: PostStatus!
+ availableEvents: [String!]!
+ publishedAt: DateTime
+ publishedBy: Actor
+ author: Actor
+ createdAt: DateTime!
+ updatedAt: DateTime!
+ contentKind: String!
+ responseKind: String
+ responsePolicy: JSON
+ responseDefaults: JSON
+ responses(first: Int = 3, after: String, stage: UUID, lane: UUID, mine: Boolean = false, order: PostOrder = MANUAL): PostConnection!
+ responseCount: Int!
+ commentsEnabled: Boolean!
+ reactions: ReactionSummary!
+ content: PostContent
+ room: Room
+ can: PostCan!
+ parentPost: Post
+ space: Space # null for a forum post, which has no containing space
+}
+
+type PostCan {
+ privileges: [String!]! @canField
+ read: Boolean! @canField
+ update: Boolean! @canField
+ delete: Boolean! @canField
+ respond: Boolean! @canField
+ readAllResponses: Boolean! @canField
+ moderateResponses: Boolean! @canField
+ comment: Boolean! @canField
+ react: Boolean! @canField
+ vote: Boolean! @canField
+ move: Boolean! @canField
+ moveTask: Boolean! @canField
+ publish: Boolean! @canField
+ share: Boolean! @canField
+ saveAsTemplate: Boolean! @canField # its facts beside the gate
+ manageColumns: Boolean! @canField
+}
+
+extend type PostConnection {
+ "Tag counts across the readable posts and responses before pagination, when using the unfiltered manual stage feed."
+ tagCounts: [TagCount!]
+}
+
+extend type Query {
+ post(id: UUID!): Post
+ spacePosts(space: UUID!, stage: UUID, kinds: [String!], responseKinds: [String!], tags: [String!], labels: [UUID!], order: PostOrder = MANUAL, first: Int = 20, after: String): PostConnection!
+ spaceEvents(space: UUID!, from: DateTime, to: DateTime, includeSubspaces: Boolean = true, first: Int = 500, after: String): PostConnection!
+}
+
+type Reactor { actor: Actor!, emoji: String!, at: DateTime! }
+type ReactionSummary { total: Int!, emojis: [String!]!, myReactionEmoji: String, allowed: [String!]!, reactors: [Reactor!] }
+type MovePostResult { post: Post, from: Stage, to: Stage, fromParent: Post }
+input CreatePostInput { parent: UUID!, stage: UUID, handle: String, blueprint: JSON!, template: UUID, publish: Boolean, notify: Boolean }
+input EventInput { startsAt: DateTime, endsAt: DateTime, startsOn: Date, endsOn: Date, timezone: String, allDay: Boolean, location: String, type: String, rollUp: Boolean }
+input PollOptionInput { id: UUID, value: String!, sortOrder: Int }
+
+extend type Mutation {
+ createPost(input: CreatePostInput!): BlueprintResult!
+ deletePost(id: UUID!): DeleteResult!
+ movePost(id: UUID!, parent: UUID, stage: UUID): MovePostResult!
+ reorderPosts(input: ReorderInput!): Node!
+ setEvent(post: UUID!, input: EventInput!): Post!
+ react(post: UUID!, emoji: String): Post!
+ vote(post: UUID!, options: [UUID!]!): Post!
+ addPollOption(post: UUID!, value: String!): Post!
+ updatePollOptions(post: UUID!, options: [PollOptionInput!]!): Post!
+ setPollStatus(post: UUID!, event: String!): Post!
+ updatePost(id: UUID!, about: UpdateAboutInput, tags: [String!], settings: JSON, content: JSON, responsePolicy: JSON, responseDefaults: JSON, commentsEnabled: Boolean): BlueprintResult!
+ setPostStatus(id: UUID!, event: String!, notify: Boolean): Post!
+}
+
+scalar Date
+
+union PostContent = DocumentContent | LinkContent | GalleryContent | PollContent | EventContent | ContributorsContent | SpacesContent | FormContent | FormResponseContent | TaskBoardContent
+type DocumentContent { document: Document! }
+type LinkContent { link: Link! }
+type GalleryContent { images: [FileRef!]! }
+type PollContent { question: String!, status: PollStatus!, deadline: DateTime, options: [PollOption!]!, settings: JSON, totalVotes: Int, myVotes: [UUID!]! }
+enum PollStatus { OPEN, CLOSED }
+type PollOption { id: UUID!, value: String!, sortOrder: Int!, votes: Int, percentage: Int, voters: [Actor!], mine: Boolean! }   # percentage = Math.round((voteCount / totalVotes) * 100), legacy poll.service.ts:189; hidden/zero-denominator is null. voters null unless poll results_detail='full' AND READ_USERS
+type CalendarLink { provider: String!, url: String! }
+type EventContent { calendarLinks: [CalendarLink!]!, startsAt: DateTime, endsAt: DateTime, startsOn: Date, endsOn: Date, allDay: Boolean!, timezone: String, location: String, type: String, rollUp: Boolean! }   # exactly one pair: startsAt/endsAt (timed, timezone = IANA display zone) or startsOn/endsOn (all-day dates)
+type ContributorsContent { settings: JSON, contributors: [Actor!], counts: [TypeCount!], contributorDetails(actorType: String): [ContributorDetail!] } # counts cover all configured types; actorType narrows details only
+type ContributorDetail { actor: Actor!, roleLabel: String!, joinedDate: DateTime }
+type TypeCount { type: String!, count: Int! }
+type SpacesContent { settings: JSON, spaces: [Space!]!, hasHiddenSpaces: Boolean! } # CUSTOM: current-account selected targets denied READ; never stale/deleted/out-of-account
+type FormResponseContent { answers: JSON! } # immutable core.form_answers submission snapshot; missing section is an error
+type FormContent { questions: JSON!, responseCount: Int!, myResponseCount: Int! }
+type TaskBoardContent { columns: [Stage!]!, tasks: [Post!]! } # content_kind task_board; columns are the board's own Post.columns, tasks its complete authorized task list, each by its own READ, no board connection

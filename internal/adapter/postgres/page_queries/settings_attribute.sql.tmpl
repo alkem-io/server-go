@@ -1,0 +1,2 @@
+(SELECT b.attribute_type_id FROM unnest((cfg.read_projection).entity_attribute_bindings)
+   b(attribute_type_id,field_path,output_path,expected_kind) WHERE b.field_path='{settings}')

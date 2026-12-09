@@ -1,0 +1,189 @@
+package graphql_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
+	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
+	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
+	"github.com/alkem-io/server-go/internal/adapter/postgres"
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/app"
+	deploymentconfig "github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/testkit"
+)
+
+func TestExplorerHTTPWholeOperationRefusal(t *testing.T) {
+	executable := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{}, Directives: resolver.Directives()})
+	server := graphadapter.NewServer(executable, false, false)
+	actor := uuid.New()
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor})
+	for _, tc := range []struct {
+		query, code string
+	}{
+		{`{spaces(filter:{kind:SPACE,depths:[0],status:[ACTIVE]}){edges{node{id}}} later:spaces(filter:{kind:SPACE,depths:[0],status:[ACTIVE]},after:"invalid"){edges{node{id}}}}`, "VALIDATION"},
+		{`{config{links{key url}} spaces(filter:{kind:SPACE,depths:[1],status:[ACTIVE]}){edges{node{id}}}}`, "UNAVAILABLE"}, // an unserved filter shape
+	} {
+		payload, err := json.Marshal(map[string]string{"query": tc.query})
+		require.NoError(t, err)
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/graphql", bytes.NewReader(payload))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		var result struct {
+			Data   any `json:"data"`
+			Errors []struct {
+				Extensions map[string]string `json:"extensions"`
+			} `json:"errors"`
+		}
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		require.Len(t, result.Errors, 1, response.Body.String())
+		require.Equal(t, tc.code, result.Errors[0].Extensions["code"], response.Body.String())
+		require.Nil(t, result.Data)
+	}
+}
+
+type mountedReadRepository struct {
+	actor uuid.UUID
+	ids   []uuid.UUID
+	calls int
+}
+
+func (r *mountedReadRepository) HubHostID(context.Context, string) (*uuid.UUID, error) {
+	return nil, nil
+}
+
+func (r *mountedReadRepository) WithReadScope(ctx context.Context, read func(context.Context) error) error {
+	return read(ctx)
+}
+
+func (r *mountedReadRepository) ReadSubtreePage(ctx context.Context, query app.SubtreeQuery, _ *uuid.UUID, _ *string, _ int) (*app.SubtreeListing, error) {
+	r.actor, r.ids = app.ActorFrom(ctx).Effective, []uuid.UUID{query.Root}
+	r.calls++
+	return nil, domain.ErrForbidden
+}
+
+func TestDesignedNodeRootHTTPReachesReaderAndPreservesRefusal(t *testing.T) {
+	actor, target := uuid.New(), uuid.New()
+	repository := &mountedReadRepository{}
+	executable := generated.NewExecutableSchema(generated.Config{
+		Resolvers:  &resolver.Resolver{Svc: &app.Services{Boot: &app.BootService{Reader: &app.SubtreeService{Repository: repository}}}},
+		Directives: resolver.Directives(),
+	})
+	server := graphadapter.NewServer(executable, false, false)
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor})
+	payload, err := json.Marshal(map[string]string{"query": `{selected:node(id:"` + target.String() + `"){id ... on Space{about{displayName}}}}`})
+	require.NoError(t, err)
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/graphql", bytes.NewReader(payload))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Equal(t, 1, repository.calls)
+	require.Equal(t, actor, repository.actor)
+	require.Equal(t, []uuid.UUID{target}, repository.ids)
+	var result struct {
+		Errors []struct {
+			Path       []string          `json:"path"`
+			Extensions map[string]string `json:"extensions"`
+		} `json:"errors"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+	require.Len(t, result.Errors, 1, response.Body.String())
+	require.Equal(t, []string{"selected"}, result.Errors[0].Path)
+	require.Equal(t, "FORBIDDEN", result.Errors[0].Extensions["code"])
+}
+
+func TestRegistrationLegalLinksDoNotLoadUnservedServices(t *testing.T) {
+	configuration, err := app.NewPublicConfig(t.Context(), postgres.NewStore(pgscope.New(testkit.RegistryDatabase(t)), deploymentconfig.DefaultCorePolicy()), configTestOptions())
+	require.NoError(t, err)
+	services := &app.Services{Config: configuration}
+	executable := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{Svc: services}, Directives: resolver.Directives()})
+	server := graphadapter.NewServer(executable, false, false)
+	payload := []byte(`{"query":"{legal:config{items:links{name:key href:url}}}"}`)
+	request := httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewReader(payload))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code)
+	require.JSONEq(t, `{"data":{"legal":{"items":[{"name":"terms","href":"https://example.test/terms"},{"name":"privacy","href":"https://example.test/privacy"},{"name":"support","href":"https://example.test/support"},{"name":"documentation","href":"https://example.test/docs"},{"name":"domain","href":"https://example.test"}]}}}`, response.Body.String())
+}
+
+func TestPublicConfigServesAssistantChoices(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	configuration, err := app.NewPublicConfig(ctx, postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()), configTestOptions())
+	require.NoError(t, err)
+	services := &app.Services{Config: configuration}
+	executable := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{Svc: services}, Directives: resolver.Directives()})
+	server := graphadapter.NewServer(executable, false, false)
+	payload := []byte(`{"query":"{config{assistantCapabilities{name displayName description kind}}}"}`)
+	request := httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewReader(payload))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code)
+	var rows []app.ConfigCapability
+	raw, err := pool.Query(ctx, `SELECT c.value,c.settings->>'display_name',c.description,c.settings->>'kind'
+ FROM choice c JOIN choice_set s ON s.id=c.choice_set_id JOIN attribute_type a ON a.id=s.attribute_type_id
+ WHERE a.namespace='core' AND a.name='assistant_capabilities' AND s.owner_entity_id IS NULL
+ ORDER BY s.name,s.id,c.sort_order,c.id`)
+	require.NoError(t, err)
+	defer raw.Close()
+	for raw.Next() {
+		var row app.ConfigCapability
+		require.NoError(t, raw.Scan(&row.Name, &row.DisplayName, &row.Description, &row.Kind))
+		rows = append(rows, row)
+	}
+	require.NoError(t, raw.Err())
+	require.Len(t, rows, 11)
+	expected, err := json.Marshal(rows)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"data":{"config":{"assistantCapabilities":`+string(expected)+`}}}`, response.Body.String())
+}
+
+func TestPublicConfigServesDeclaredAIEngines(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	configuration, err := app.NewPublicConfig(t.Context(), postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()), configTestOptions())
+	require.NoError(t, err)
+	executable := generated.NewExecutableSchema(generated.Config{
+		Resolvers: &resolver.Resolver{Svc: &app.Services{Config: configuration}}, Directives: resolver.Directives(),
+	})
+	server := graphadapter.NewServer(executable, false, false)
+	request := httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewBufferString(`{"query":"{config{aiEngines{name displayName enabled hostingLocation capabilities}}}"}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code)
+	var result struct {
+		Errors []json.RawMessage
+		Data   struct{ Config app.ConfigDocument }
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+	require.Empty(t, result.Errors)
+	var count int
+	require.NoError(t, pool.QueryRow(t.Context(), "SELECT count(*) FROM ai_engine").Scan(&count))
+	require.Len(t, result.Data.Config.AIEngines, count)
+	require.Greater(t, count, 0)
+	for _, engine := range result.Data.Config.AIEngines {
+		if engine.Name == "expert" {
+			require.True(t, engine.Enabled)
+			require.NotEmpty(t, engine.DisplayName)
+			require.NotNil(t, engine.HostingLocation)
+			var capabilities struct{ Ingest bool }
+			require.NoError(t, json.Unmarshal(engine.Capabilities, &capabilities))
+			require.True(t, capabilities.Ingest)
+			return
+		}
+	}
+	t.Fatal("the declared expert engine is missing")
+}

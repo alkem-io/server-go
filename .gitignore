@@ -1,0 +1,63 @@
+# Build artifacts
+bin/
+*.test
+
+# Local environment
+.env
+.env.local
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# Database dumps (bench insurance lives outside the repo)
+*.dump
+
+# poc-up derived artifacts (traefik config, dev secrets)
+deploy/poc/.generated/
+
+.cache/
+
+# Binaries from `go build ./<package>` at the repository root, named after the package directory
+/check-*
+/core
+/file
+/file-backup-service
+/fixture
+/gen-*
+/importer
+/kratos-capture
+/migrate
+/native-messaging
+/native-proto
+/report
+/seed
+/server
+/sweep-ipfs-cids
+
+# Go
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.out
+*.prof
+*.pprof
+coverage.html
+go.work
+go.work.sum
+
+# Python and Node tooling
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+node_modules/
+
+# Editors, OS and logs
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+*.log

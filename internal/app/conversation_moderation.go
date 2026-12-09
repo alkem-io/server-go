@@ -1,0 +1,72 @@
+package app
+
+import (
+	"context"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/domain"
+)
+
+type ConversationChange uint8
+
+const (
+	ConversationRename ConversationChange = iota + 1
+	ConversationAvatar
+	ConversationInvite
+	ConversationKick
+	ConversationBan
+	ConversationUnban
+	ConversationPowerLevels
+)
+
+type ConversationUpdate struct {
+	Room   uuid.UUID
+	Change ConversationChange
+	Name   string
+	Avatar *uuid.UUID
+	Target uuid.UUID
+	Powers RoomPowerLevels
+}
+
+type ConversationUpdateResult struct {
+	RoomComputedState
+	Powers RoomPowerLevels
+}
+
+type ConversationUpdateRepository interface {
+	UpdateConversation(context.Context, ConversationUpdate) (ConversationUpdateResult, error)
+}
+
+type ConversationModerationService struct {
+	Rooms ConversationUpdateRepository
+}
+
+func (s *ConversationModerationService) Update(ctx context.Context, in ConversationUpdate) (ConversationUpdateResult, error) {
+	actor := ActorFrom(ctx)
+	identity, bound := MessageIdentityFrom(ctx)
+	if actor.Anonymous || actor.Requester == uuid.Nil || actor.Effective == uuid.Nil ||
+		!bound || identity.Transport != MessageTransportMatrix {
+		return ConversationUpdateResult{}, domain.ErrForbidden
+	}
+	if in.Room == uuid.Nil {
+		return ConversationUpdateResult{}, domain.ErrInvalid
+	}
+	switch in.Change {
+	case ConversationRename:
+		in.Name = strings.TrimSpace(in.Name)
+		if n := utf8.RuneCountInString(in.Name); n < 3 || n > 128 {
+			return ConversationUpdateResult{}, domain.ErrInvalid
+		}
+	case ConversationInvite, ConversationKick, ConversationBan, ConversationUnban:
+		if in.Target == uuid.Nil || in.Target == actor.Effective {
+			return ConversationUpdateResult{}, domain.ErrInvalid
+		}
+	case ConversationAvatar, ConversationPowerLevels:
+	default:
+		return ConversationUpdateResult{}, domain.ErrInvalid
+	}
+	return s.Rooms.UpdateConversation(ctx, in)
+}

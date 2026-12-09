@@ -1,0 +1,510 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
+)
+
+func (s *Store) ReadMatrixPreferences(ctx context.Context) (map[string]json.RawMessage, error) {
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (map[string]json.RawMessage, error) {
+		return readMatrixAccountData(ctx, bound, nil, true, false)
+	})
+}
+
+func readMatrixAccountData(ctx context.Context, bound *BoundStore, rooms []app.ConversationSyncRoom,
+	preferences, tags bool,
+) (map[string]json.RawMessage, error) {
+	var params sqlc.NativeMatrixPreferencesParams
+	params.Preferences = preferences
+	if preferences {
+		device, err := matrixPreferenceDevice(ctx)
+		if err != nil {
+			return nil, err
+		}
+		params.Device = device
+	}
+	indices := make(map[uuid.UUID]int)
+	if tags {
+		for i, room := range rooms {
+			params.TagRooms = append(params.TagRooms, room.ID)
+			indices[room.ID] = i
+		}
+	}
+	if !preferences && len(params.TagRooms) == 0 {
+		return nil, nil
+	}
+	rows, err := bound.q.NativeMatrixPreferences(ctx, params)
+	if err != nil {
+		return nil, fmt.Errorf("read matrix preferences and room tags: %w", err)
+	}
+	var out map[string]json.RawMessage
+	if preferences {
+		out = make(map[string]json.RawMessage, len(rows))
+	}
+	for _, row := range rows {
+		if row.Name != "room_tags" {
+			out[row.Name] = row.Value
+			continue
+		}
+		if row.Room == nil {
+			return nil, fmt.Errorf("matrix room tags: %w", domain.ErrKindUnbound)
+		}
+		value, err := decodeMatrixRoomTags(row.Value)
+		if err != nil {
+			return nil, err
+		}
+		room := &rooms[indices[*row.Room]]
+		room.TagData = row.Value
+		room.Tags = make(map[string]bool, len(value.Tags))
+		for tag := range value.Tags {
+			room.Tags[tag] = true
+		}
+	}
+	return out, nil
+}
+
+func matrixPreferenceDevice(ctx context.Context) (string, error) {
+	identity, ok := app.MessageIdentityFrom(ctx)
+	if !ok || identity.Transport != app.MessageTransportMatrix || app.ActorFrom(ctx).Anonymous {
+		return "", domain.ErrForbidden
+	}
+	return identity.DeviceID, nil
+}
+
+func (s *Store) SetMatrixPreference(ctx context.Context, name string, value json.RawMessage) error {
+	device, err := matrixPreferenceDevice(ctx)
+	if err != nil {
+		return err
+	}
+	stateKey := ""
+	switch name {
+	case "breadcrumbs", "recent_emoji", "web_settings", "chat_presence":
+	case "device_notifications":
+		stateKey = device
+	default:
+		return domain.ErrNotFound
+	}
+	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
+		return bound.setMatrixPreference(ctx, name, stateKey, value)
+	})
+}
+
+func (s *BoundStore) setMatrixPreference(ctx context.Context, name, stateKey string, value json.RawMessage) error {
+	id, err := s.q.NativeMatrixPreferenceBinding(ctx, name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrKindUnbound
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.schemas.Validate("native", name, value); err != nil {
+		return fmt.Errorf("invalid matrix preference: %w", domain.ErrInvalid)
+	}
+	return s.q.SetNativeMatrixPreference(ctx, sqlc.SetNativeMatrixPreferenceParams{Kind: id, StateKey: stateKey, Value: value})
+}
+
+func (s *Store) SessionDeviceIdle(context.Context) (time.Duration, error) {
+	return s.deployment.Matrix.Session.DeviceIdle, nil
+}
+
+// NativeSyncSnapshots implements app.SyncSnapshots over the one bounded read path (C1): each call reads through
+// readers built over one read-only REPEATABLE READ transaction (MD §4) with the request's acting pair stamped once,
+// released when fn returns. The readers' Store is bound to that transaction, so every read they make reuses it and
+// none can step outside the snapshot.
+type NativeSyncSnapshots struct {
+	Store   *Store
+	Readers func(*Store) app.SyncReaders
+}
+
+func (n NativeSyncSnapshots) Snapshot(ctx context.Context, fn func(context.Context, app.SyncReaders) error) error {
+	return n.Store.WithReadTransactionOptions(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, bound *BoundStore) error {
+		return fn(ctx, n.Readers(bound.Store))
+	})
+}
+
+// ReadConversationSync takes the next sync token and all returned data from one authorized read snapshot.
+func (s *Store) ReadConversationSync(ctx context.Context, req app.ConversationSyncRead) (app.ConversationSyncPage, error) {
+	var page app.ConversationSyncPage
+	limit := req.TimelineLimit()
+	if limit < 0 {
+		return page, domain.ErrInvalid
+	}
+	err := s.WithReadTransactionOptions(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, bound *BoundStore) error {
+		if !req.OmitPosition || req.Since != nil {
+			position, err := bound.q.NativeSyncConversationSnapshot(ctx)
+			if err != nil {
+				return fmt.Errorf("read conversation snapshot: %w", err)
+			}
+			page.Next = app.ConversationSnapshot{SystemIdentifier: position.SystemIdentifier, Timeline: position.TimelineID, Snapshot: position.Snapshot}
+		}
+		if req.SnapshotOnly {
+			return nil // the encryption-only connection asks for no room data
+		}
+		var err error
+		page.Rooms, err = readConversationSyncRooms(ctx, bound, req)
+		if err != nil {
+			return err
+		}
+		page.Preferences, err = readMatrixAccountData(ctx, bound, page.Rooms, req.Preferences, req.RoomTags)
+		if err != nil {
+			return err
+		}
+		var previous *string
+		if page.Next.SameCluster(req.Since) {
+			previous = &req.Since.Snapshot
+		} else if req.After != nil && req.Since != nil {
+			return domain.ErrInvalid
+		}
+		page.Left, err = readConversationLeaves(ctx, bound, req.Room, previous)
+		if err != nil {
+			return err
+		}
+		if req.SelectRooms != nil {
+			return readSlidingRooms(ctx, bound, req, &page, previous)
+		}
+		return readClassicRoomData(ctx, bound, req, &page, previous, limit)
+	})
+	return page, err
+}
+
+func readClassicRoomData(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, page *app.ConversationSyncPage, since *string, limit int) error {
+	if req.After != nil {
+		if len(page.Rooms) == 0 || limit == 0 {
+			return nil
+		}
+		return readForwardHistory(ctx, bound, &page.Rooms[0], *req.After, since, limit)
+	}
+	if err := readSyncTimelines(ctx, bound, req, page.Rooms, since, limit, nil); err != nil {
+		return err
+	}
+	if req.Markers {
+		if err := readSyncRoomMarkers(ctx, bound, page.Rooms, since, nil); err != nil {
+			return err
+		}
+	}
+	if req.Unread {
+		if err := readConversationUnread(ctx, bound, page.Rooms, true, req.ThreadUnread); err != nil {
+			return err
+		}
+	}
+	if req.Roster || req.PresenceWait > 0 {
+		var err error
+		page.RoomFacts, err = readSyncRoomFacts(ctx, bound, page.Rooms, req, nil)
+		return err
+	}
+	return nil
+}
+
+func readForwardHistory(ctx context.Context, bound *BoundStore, room *app.ConversationSyncRoom, after int64, since *string, limit int) error {
+	rows, err := bound.q.NativeSyncConversationNeighbors(ctx, sqlc.NativeSyncConversationNeighborsParams{
+		RoomID: room.ID, Position: after, AfterCount: int64(limit + 1), PreviousSnapshot: since,
+	})
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	room.Limited = len(rows) > limit
+	edges := make([]conversationEventEdge, min(len(rows), limit))
+	for i, row := range rows[:len(edges)] {
+		edges[len(edges)-1-i] = conversationEventEdge{id: row.ID}
+	}
+	room.Timeline, err = materializeConversationEdges(ctx, bound, room.ID, edges)
+	return err
+}
+
+func readSyncTimelines(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, rooms []app.ConversationSyncRoom,
+	since *string, limit int, windows map[uuid.UUID]app.ConversationSyncWindow) error {
+	params := sqlc.NativeSyncConversationTimelineParams{PreviousSnapshot: since, LiveSnapshot: since, BeforeTs: req.Before, LimitPerRoom: int64(limit + 1)}
+	roomIndex := make(map[uuid.UUID]int, len(rooms))
+	for i, room := range rooms {
+		window := windows[room.ID]
+		if room.State.IsSpace || max(limit, window.Limit) == 0 {
+			continue
+		}
+		params.Rooms = append(params.Rooms, room.ID)
+		roomIndex[room.ID] = i
+		if windows != nil {
+			params.RoomLimits = append(params.RoomLimits, int64(window.Limit+1))
+			params.FreshWindows = append(params.FreshWindows, window.Fresh)
+		}
+	}
+	if len(params.Rooms) == 0 {
+		return nil
+	}
+	return readConversationTimelines(ctx, bound, params, rooms, roomIndex, limit, windows)
+}
+
+// readSlidingRooms reads only the windows chosen from this snapshot. A room
+// appearing or expanding into a window needs history even before the last pos.
+func readSlidingRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, page *app.ConversationSyncPage, since *string) error {
+	windows := req.SelectRooms(page.Rooms)
+	selected := make([]app.ConversationSyncRoom, 0, len(windows))
+	var fresh []uuid.UUID
+	fullRoster := make(map[uuid.UUID]bool)
+	for _, room := range page.Rooms {
+		if window, ok := windows[room.ID]; ok {
+			selected = append(selected, room)
+			if window.Fresh {
+				fresh = append(fresh, room.ID)
+			}
+			if window.FullRoster {
+				fullRoster[room.ID] = true
+			}
+		}
+	}
+	page.Rooms = selected
+	if err := readSyncTimelines(ctx, bound, req, page.Rooms, since, 0, windows); err != nil {
+		return err
+	}
+	if req.Markers {
+		if err := readSyncRoomMarkers(ctx, bound, page.Rooms, since, fresh); err != nil {
+			return err
+		}
+	}
+	if len(selected) != 0 {
+		req.Lazy = true
+		facts, err := readSyncRoomFacts(ctx, bound, page.Rooms, req, fullRoster)
+		if err != nil {
+			return err
+		}
+		page.RoomFacts = facts
+	}
+	return readConversationUnread(ctx, bound, page.Rooms, false, false)
+}
+
+func readConversationUnread(ctx context.Context, bound *BoundStore, rooms []app.ConversationSyncRoom, includeThreads, byThread bool) error {
+	ids := make([]uuid.UUID, 0, len(rooms))
+	index := make(map[uuid.UUID]int, len(rooms))
+	for i := range rooms {
+		rooms[i].Unread = &app.ConversationUnread{}
+		if !rooms[i].State.IsSpace {
+			index[rooms[i].ID] = i
+			ids = append(ids, rooms[i].ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	const (
+		callInvite      = "m.call.invite"
+		callNotify      = "org.matrix.msc4075.call.notify"
+		rtcNotification = "org.matrix.msc4075.rtc.notification"
+	)
+	rows, err := bound.q.NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{
+		Rooms: ids, IncludeThreads: includeThreads, ByThread: byThread, Recipient: app.ActorFrom(ctx).Effective,
+		CallTypes: []string{callInvite, callNotify, rtcNotification},
+	})
+	if err != nil {
+		return fmt.Errorf("read Matrix unread counts: %w", err)
+	}
+	for _, row := range rows {
+		// Like Synapse's .m.rule.call, an incoming ring notifies without a highlight.
+		if row.CallType == callNotify && row.NotifyType != "ring" ||
+			row.CallType == rtcNotification && row.NotificationType != "ring" {
+			continue
+		}
+		room := &rooms[index[row.RoomID]]
+		count := app.ConversationUnread{Notifications: row.Notifications, Highlights: row.Highlights}
+		if row.ThreadRoot == uuid.Nil {
+			room.Unread.Notifications += count.Notifications
+			room.Unread.Highlights += count.Highlights
+		} else {
+			if room.UnreadThreads == nil {
+				room.UnreadThreads = make(map[uuid.UUID]app.ConversationUnread)
+			}
+			room.UnreadThreads[row.ThreadRoot] = count
+		}
+	}
+	return nil
+}
+
+func readSyncRoomMarkers(ctx context.Context, bound *BoundStore, rooms []app.ConversationSyncRoom, since *string, fresh []uuid.UUID) error {
+	ids := make([]uuid.UUID, 0, len(rooms))
+	for _, room := range rooms {
+		if !room.State.IsSpace {
+			ids = append(ids, room.ID)
+		}
+	}
+	markers, err := bound.readMatrixRoomMarkers(ctx, ids, since, fresh, false, true)
+	if err != nil {
+		return fmt.Errorf("read sync markers: %w", err)
+	}
+	for i := range rooms {
+		rooms[i].Markers = markers[rooms[i].ID]
+	}
+	return nil
+}
+
+func readSyncRoomFacts(ctx context.Context, bound *BoundStore, rooms []app.ConversationSyncRoom,
+	req app.ConversationSyncRead, fullRoster map[uuid.UUID]bool,
+) (*app.SyncRoomFacts, error) {
+	viewer := app.VerdictActor(ctx)
+	q := syncRosterQuery(viewer, rooms, req.Lazy, req.DeliveredMembers, fullRoster)
+	worldReadable := make(map[uuid.UUID]bool, len(q.RoomIDs))
+	rosters, err := readNativeRoster(ctx, bound, q, worldReadable)
+	if err != nil {
+		return nil, err
+	}
+	facts := &app.SyncRoomFacts{Members: make(map[uuid.UUID]app.RoomMembership, len(rosters)), WorldReadable: worldReadable}
+	if req.PresenceWait > 0 {
+		// The lazy m.room.member projection can omit peers who are still joined.
+		facts.Presence, err = readMatrixPresence(ctx, bound, rosters, req.PresenceWait)
+		if err != nil {
+			return nil, err
+		}
+	}
+	actors := make(map[uuid.UUID]struct{})
+	for _, r := range app.ProjectNativeMemberships(rosters, q) {
+		facts.Members[r.RoomID] = r
+		for _, member := range r.Members {
+			actors[member.ActorID] = struct{}{}
+		}
+	}
+	ids := make([]uuid.UUID, 0, len(actors))
+	for id := range actors {
+		ids = append(ids, id)
+	}
+	facts.Profiles, err = bound.NativeSyncProfiles().Profiles(ctx, viewer, ids)
+	if err != nil {
+		return nil, err
+	}
+	if bound.matrixCalls {
+		facts.CallStates, err = bound.CallRoomStates(ctx, q.RoomIDs)
+	}
+	return facts, err
+}
+
+func syncRosterQuery(viewer uuid.UUID, rooms []app.ConversationSyncRoom, lazy bool,
+	delivered map[uuid.UUID][]uuid.UUID, fullRoster map[uuid.UUID]bool,
+) app.RoomMembershipQuery {
+	q := app.RoomMembershipQuery{ActorID: viewer, Lazy: lazy, FullRosterRooms: fullRoster,
+		TimelineSenders: make(map[uuid.UUID][]uuid.UUID), DeliveredMembers: delivered}
+	for _, room := range rooms {
+		q.RoomIDs = append(q.RoomIDs, room.ID)
+		if q.LazyRoom(room.ID) {
+			for _, event := range room.Timeline {
+				if event.SenderID != nil {
+					q.TimelineSenders[room.ID] = append(q.TimelineSenders[room.ID], *event.SenderID)
+				}
+			}
+			for _, hero := range room.Heroes {
+				q.TimelineSenders[room.ID] = append(q.TimelineSenders[room.ID], hero.ActorID)
+			}
+		}
+	}
+	return q
+}
+
+func readConversationSyncRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead) ([]app.ConversationSyncRoom, error) {
+	if req.Room != nil {
+		err := readableTimelineRoom(ctx, bound, *req.Room)
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return []app.ConversationSyncRoom{{ID: *req.Room}}, nil
+	}
+	nodes, err := bound.ProjectedNodes(ctx, app.ProjectionQuery{
+		ActorID: app.VerdictActor(ctx), ConversationRooms: req.ConversationRooms,
+	})
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(nodes))
+	for _, node := range nodes {
+		if node.Joined {
+			ids = append(ids, node.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	states := app.ProjectedRoomStates(nodes, ids)
+	summaries, err := bound.q.NativeSyncConversationRooms(ctx, sqlc.NativeSyncConversationRoomsParams{JoinedIds: ids, Sliding: req.SelectRooms != nil})
+	if err != nil {
+		return nil, fmt.Errorf("read conversation summaries: %w", err)
+	}
+	out := make([]app.ConversationSyncRoom, 0, len(ids))
+	for _, summary := range summaries {
+		if len(out) == 0 || out[len(out)-1].ID != summary.ID {
+			out = append(out, app.ConversationSyncRoom{
+				ID: summary.ID, DirectPeer: summary.DirectPeer, IsConversation: summary.IsConversation, State: states[summary.ID],
+				ViewerName: summary.ViewerName, Others: summary.Others, Activity: summary.Activity,
+			})
+		}
+		if summary.HeroActor != uuid.Nil {
+			room := &out[len(out)-1]
+			room.Heroes = append(room.Heroes, app.ConversationHero{ActorID: summary.HeroActor, DisplayName: summary.HeroName})
+		}
+	}
+	return out, nil
+}
+
+func readConversationTimelines(ctx context.Context, bound *BoundStore, params sqlc.NativeSyncConversationTimelineParams,
+	rooms []app.ConversationSyncRoom, roomIndex map[uuid.UUID]int, limit int, windows map[uuid.UUID]app.ConversationSyncWindow) error {
+	rows, err := bound.q.NativeSyncConversationTimeline(ctx, params)
+	if err != nil {
+		return fmt.Errorf("read conversation timeline: %w", err)
+	}
+	for _, row := range rows {
+		room := &rooms[roomIndex[row.ScopeID]]
+		if len(room.Timeline) == max(limit, windows[room.ID].Limit) {
+			room.Limited = true
+			continue
+		}
+		room.Timeline = append(room.Timeline, conversationRecord(row))
+		if row.Live {
+			room.NumLive++
+		}
+	}
+	batches := make([][]app.MessageRecord, 0, len(rooms))
+	for _, room := range rooms {
+		batches = append(batches, room.Timeline)
+	}
+	return bundleConversationRecords(ctx, bound, params.Rooms, batches...)
+}
+
+func readConversationLeaves(ctx context.Context, bound *BoundStore, room *uuid.UUID, previous *string) ([]app.MessageRecord, error) {
+	if room != nil || previous == nil {
+		return nil, nil
+	}
+	rows, err := bound.q.NativeSyncConversationLeaves(ctx, *previous)
+	if err != nil {
+		return nil, fmt.Errorf("read conversation leaves: %w", err)
+	}
+	leaves := make([]app.MessageRecord, 0, len(rows))
+	for _, row := range rows {
+		leaves = append(leaves, app.MessageRecord{
+			ID: row.ID, ScopeID: row.ScopeID, Kind: "member", SenderID: row.SenderID,
+			OriginServerTS: time.UnixMilli(row.OriginServerTs), StateKey: row.StateKey, Payload: row.Payload,
+		})
+	}
+	return leaves, nil
+}
+
+func conversationRecord(row sqlc.NativeSyncConversationTimelineRow) app.MessageRecord {
+	record := app.MessageRecord{
+		ID: row.ID, ScopeID: row.ScopeID, OriginServerTS: time.UnixMilli(row.OriginServerTs),
+		Kind: row.Kind, SenderID: row.SenderID, StateKey: row.StateKey, RelationID: row.RelationID, ReplyRootID: row.ReplyRootID,
+		Payload: row.Payload, Redacted: row.Redacted,
+	}
+	if row.RelationKind != nil {
+		record.RelationKind = *row.RelationKind
+	}
+	if row.FileID != uuid.Nil && row.LocatorID != uuid.Nil {
+		record.Media = &app.MessageFileView{FileID: row.FileID, LocatorID: row.LocatorID,
+			DisplayName: row.Name, MimeType: row.Mime, Size: row.Size, ContentMetadata: row.ContentMetadata}
+	}
+	return record
+}

@@ -1,0 +1,144 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/domain"
+)
+
+const NotificationReclaimAge = 600 * time.Second
+
+type NotificationDelivery struct {
+	OutboxID       int64           `json:"-"`
+	Recipient      *uuid.UUID      `json:"recipient_id"`
+	DestinationKey string          `json:"-"`
+	Purpose        string          `json:"purpose"`
+	Channel        string          `json:"channel"`
+	State          string          `json:"-"`
+	Attempts       int16           `json:"-"`
+	Destination    json.RawMessage `json:"destination"`
+	Payload        json.RawMessage `json:"payload"`
+}
+
+func (d NotificationDelivery) ProviderKey() string {
+	return fmt.Sprintf("%d:%d:%s%d:%s%d:%s", d.OutboxID, len(d.Purpose), d.Purpose,
+		len(d.DestinationKey), d.DestinationKey, len(d.Channel), d.Channel)
+}
+
+type NotificationDeliveryStore interface {
+	RecoverNotificationDeliveries(context.Context, int32) error
+	MaterializeDueNotification(context.Context, string) (bool, error)
+	ClaimNotificationDelivery(context.Context, NotificationDeliveryPolicy) (NotificationDelivery, error)
+	FinishNotificationDelivery(context.Context, NotificationDelivery, string, *string) error
+}
+
+type NotificationDeliveryPolicy struct {
+	Attempts      int16 `json:"attempts"`
+	MaxAgeSeconds int32 `json:"delivery_max_age_seconds"`
+}
+
+type NotificationDeliveryWorker struct {
+	Store  NotificationDeliveryStore
+	Send   func(context.Context, NotificationDelivery) error
+	Policy NotificationDeliveryPolicy
+	Origin string
+}
+
+func (w NotificationDeliveryWorker) Drain(ctx context.Context) error {
+	var due, delivery bool
+	for i := 0; ctx.Err() == nil; i++ {
+		if i%100 == 0 {
+			if err := w.Store.RecoverNotificationDeliveries(ctx, w.Policy.MaxAgeSeconds); err != nil {
+				return err
+			}
+			due, delivery = true, true
+		}
+		var dueErr, deliveryErr error
+		if due {
+			due, dueErr = w.Store.MaterializeDueNotification(ctx, w.Origin)
+		}
+		if delivery {
+			delivery, deliveryErr = w.DeliverNext(ctx)
+		}
+		if err := errors.Join(dueErr, deliveryErr); err != nil || !due && !delivery {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (w NotificationDeliveryWorker) DeliverNext(ctx context.Context) (bool, error) {
+	delivery, err := w.Store.ClaimNotificationDelivery(ctx, w.Policy)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil || delivery.State == "suppressed" {
+		return err == nil, err
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, NotificationReclaimAge)
+	sendErr := w.Send(sendCtx, delivery)
+	cancel()
+	state, outcome := deliveryResult(delivery.Attempts, w.Policy.Attempts, sendErr)
+	return true, w.Store.FinishNotificationDelivery(ctx, delivery, state, outcome)
+}
+
+func deliveryResult(attempts, limit int16, err error) (string, *string) {
+	switch {
+	case err == nil:
+		return "sent", nil
+	case errors.Is(err, domain.ErrNotFound):
+		return "suppressed", new("source_or_actor_erased")
+	case errors.Is(err, ErrNotificationEndpointGone):
+		return "suppressed", new("endpoint_gone")
+	case errors.Is(err, ErrNotificationEmailBlocked):
+		return "suppressed", new("email_blacklisted")
+	case errors.Is(err, ErrNotificationSendUnknown):
+		return "sent_unknown", new("outcome_unknown")
+	case attempts >= limit:
+		return "dead_letter", new("exhausted")
+	default:
+		return "sending", new("provider_failed")
+	}
+}
+
+type NotificationSender func(ctx context.Context, endpoint, deliveryKey string, keys, payload json.RawMessage) error
+
+var ErrNotificationSendUnknown = errors.New("notification provider outcome unknown")
+
+var ErrNotificationEndpointGone = errors.New("notification endpoint gone")
+var ErrNotificationEmailBlocked = errors.New("notification email blacklisted")
+
+const IOSPushBadgeWindowDays int32 = 30
+
+type PushMessage struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	URL   string `json:"url"`
+	Badge *int64 `json:"badge,omitempty"`
+}
+
+type NotificationAddress struct {
+	Address string `json:"address"`
+}
+
+type NotificationPushTarget struct {
+	ID          uuid.UUID
+	TransportID uuid.UUID
+	Adapter     string
+	Class       string
+	Endpoint    string
+	Keys        json.RawMessage
+}
+
+type NotificationPushFeedback struct {
+	ID          uuid.UUID `json:"id"`
+	TransportID uuid.UUID `json:"transport_id"`
+	Browser     bool      `json:"browser"`
+	Gone        bool      `json:"gone"`
+}

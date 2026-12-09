@@ -1,0 +1,7 @@
+), walk AS MATERIALIZED (
+ SELECT b.rank::bigint AS rank,b.id::uuid AS id,b.parent_id::uuid AS link,b.privileges::public.authz_privilege[] AS held,
+  b.cursor_valid::boolean AS cursor_valid,b.ended::boolean AS ended,
+  count(*) FILTER (WHERE b.rank>0) OVER () AS found
+ FROM (SELECT * FROM input WHERE filters_valid AND NOT list AND root IS NOT NULL OFFSET 0) i
+ CROSS JOIN LATERAL public.authz_subtree_batch(i.root,i.require_root,i.max_depth,i.include_root,i.types,
+  '{READ,READ_META}'::public.authz_privilege[],i.after,false,(i.first+1)::integer,i.stop_at,i.kinds,i.kind_types,i.welcome_only) b(rank,id,depth,parent_id,privileges,cursor_valid,visited,resume_after,ended)

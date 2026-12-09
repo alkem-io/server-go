@@ -1,0 +1,3 @@
+email	first_name	last_name	display_name	service_profile	platform_roles	basis
+ava@example.test	Ava	O'Reilly	Ava "AJ" O'Reilly	false	{users-admin,roles-admin}	test
+service@example.test	Build	Bot	Build Bot	true	{}	test

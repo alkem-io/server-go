@@ -1,0 +1,78 @@
+directive @documentField on FIELD_DEFINITION
+
+enum DocType { EXCALIDRAW RICHTEXT OFFICE_TEXT OFFICE_SHEET OFFICE_SLIDES OFFICE_DRAWING PDF }
+enum DocRole { CONTENT RESPONSE_DEFAULT STANDALONE }
+enum DocDraftPurpose { CALLOUT_DRAFT TEMPLATE_DRAFT }
+enum UpdatePolicy { OWNER ADMINS CONTRIBUTORS }
+
+type Document implements Node {
+  id: UUID!
+  entityType: String!
+  url: String @documentField
+  updatedAt: DateTime! @documentField
+  docType: DocType! @documentField
+  engine: String! @documentField
+  role: DocRole! @documentField
+  about: About @documentField
+  contentVersion: Int! @documentField
+  contentFile: File @documentField
+  preview: File @documentField
+  versions(last: Int = 20): [FileRef!]! @documentField
+  updatePolicy: UpdatePolicy! @documentField
+  draftExpiresAt: DateTime @documentField
+  # read lazily under the document's own READ: the WOPI save path's reachability, no session minted; null for a
+  # document without a probe.
+  saveServiceAvailable: Boolean
+  offers: [MembershipRequest!]! @goField(forceResolver: true)
+  can: DocumentCan!
+  # the valid ones and the caller's own attempts in any status, newest issuedAt first; payloadFile.url names the payload occurrence
+  attestations: [Attestation!]! @documentField
+}
+
+type DocumentCan {
+  privileges: [String!]!
+  read: Boolean!
+  edit: Boolean!
+  rename: Boolean!
+  delete: Boolean!
+  share: Boolean!
+  sign: Boolean!
+}
+
+# declared document edit outcomes; every session returns a null reason and the client derives it.
+enum EditDeniedReason { POLICY NO_MEMBERSHIP UNAUTHENTICATED ARCHIVED DRAFT_EXPIRED INACTIVITY MULTI_USER_NOT_ENTITLED ROOM_CAPACITY NO_OWNER }
+enum DocumentSessionKind { WOPI COLLAB }
+type DocumentSession { kind: DocumentSessionKind!, editorUrl: String!, token: String!, expiresAt: DateTime!, editDeniedReason: EditDeniedReason }
+
+# draftPurpose is required with draft: true. It selects the creation rule on the parent.
+input CreateDocumentInput { parent: UUID!, displayName: String, handle: String, docType: DocType!, role: DocRole = STANDALONE, blueprint: JSON, sourceDocument: UUID, file: UUID, draft: Boolean, initialMarkdown: String, draftPurpose: DocDraftPurpose }
+
+extend type Mutation {
+  # the creation rule of the role, or of the draft purpose, on the parent; an office document is blank (zero bytes ingested
+  # at creation) or the own copy of an upload, a source document or a blueprint's document. Whiteboard and memo source copies
+  # start from the saved checkpoint. A richtext memo can start from initialMarkdown.
+  createDocument(input: CreateDocumentInput!): BlueprintResult!
+  # READ-gated; a WOPI document's editor URL and token come from the file container, a collab document's session is minted.
+  openDocument(id: UUID!): DocumentSession!
+  # UPDATE for every document kind, each About facet also under its declared write privilege; a WOPI
+  # document's file takes the new name, as legacy; settings admits only previewSettings, the core.preview_settings setting.
+  updateDocument(id: UUID!, about: UpdateAboutInput, updatePolicy: UpdatePolicy, settings: JSON): Document!
+  # DELETE; the tombstone transition in one transaction: identity and attribution stay, the content and
+  # files go; parent is the item the document was under.
+  deleteDocument(id: UUID!): DeleteResult!
+  # UPDATE; copies a whiteboard from a source through the live collaboration room.
+  # Office content instead uses requestUpload with REPLACE_CONTENT.
+  replaceDocument(id: UUID!, sourceDocument: UUID!): Document!
+  # READ on its subject; a valid content signature's PDF checked by the trust gateway, VERIFIED or INVALID recorded, UNAVAILABLE
+  # recording nothing
+  verifyAttestation(id: UUID!): Attestation!
+  # ends the caller's own content signature when its journey is over; CONTRIBUTE on the subject, and the attestation
+  # through the READ read, null without READ
+  completeSignature(attestation: UUID!): Attestation
+  # CONTRIBUTE on the document and its type's signing entitlement, then a Cleverbase identity; the preview and the consent URL come
+  # back together
+  requestSignature(subject: UUID!): SignatureSession!
+}
+
+# preview precedes the nullable consent redirect.
+type SignatureSession { attestation: Attestation!, preview: File!, redirectUrl: String, expiresAt: DateTime! }

@@ -1,0 +1,50 @@
+extend type Query { config: Config! }
+
+type Config {
+  platformId: UUID!
+  languages: [String!]!
+  defaultLanguage: String!
+  authProviders: [String!]!
+  features: JSON!
+  authentication: ConfigAuthentication!
+  matrix: ConfigMatrix!
+  telemetry: ConfigTelemetry
+  pointers: ConfigPointers!
+  activityKinds: [ActivityKindInfo!]!
+  visualConstraints: [VisualConstraint!]!
+  links: [ConfigLink!]!
+  iframeAllowlist: [String!]!
+  geo: ConfigGeo
+  vapidPublicKey: String
+  versions: ConfigVersions
+  storage: StorageLimits!
+  choiceSets: [ChoiceSetRef!]!            # platform choice sets (tags, skills, keywords, capabilities, reaction, event_type, …)
+  postKinds: [PostKindInfo!]!                # registry rows incl. blueprint schema per kind
+  aiEngines: [AiEngine!]!
+  assistantCapabilities: [Capability!]!
+  notificationKinds: [NotificationKindInfo!]!   # registry rows attribute_type.kind='notification'
+}
+type ActivityKindInfo { type: String!, payloadSchema: JSON }
+type NotificationDebounce { quiet: Int!, max: Int! }
+type NotificationKindInfo { payloadSchema: JSON, debounce(channel: String!): NotificationDebounce!,  type: String!, category: NotificationCategory!, channels: [String!]!, defaults: JSON!, locked: [String!]! }   # locked = channels the user cannot disable (registry options.locked), per channel, never a single boolean
+type ConfigLink { key: String!, url: String! }
+type ConfigAuthentication { kratosPublicUrl: String! }
+type ConfigMatrix { homeserverUrl: String!, serverName: String!, sessionBaseUrl: String! }
+type ConfigVersions { server: String }
+type ConfigGeo { enabled: Boolean!, endpoint: String }
+type ConfigTelemetry { environment: String, sentry: SentryConfig, apm: ApmConfig }
+type SentryConfig { enabled: Boolean!, endpoint: String, submitPII: Boolean!, environment: String }
+type ApmConfig { rumEnabled: Boolean!, endpoint: String }
+type ConfigPointers { forumSpace: UUID, releasesCategory: UUID, guidanceVirtualContributor: UUID, licensing: UUID! }
+type VisualConstraint { name: String!, minWidth: Int!, maxWidth: Int!, minHeight: Int!, maxHeight: Int!, aspectRatio: Float!, minAspectRatio: Float!, maxAspectRatio: Float!, allowedTypes: [String!]! }
+type StorageLimits { maxFileSize: Long!, allowedMime: [String!]! }
+type ChoiceSetRef { id: UUID!, namespace: String!, name: String!, mode: String!, values: [Choice!] }
+type PostKindInfo { kind: String!, role: String!, templatable: Boolean!, computed: Boolean!, blueprintSchema: JSON, settingsSchema: JSON }
+type AiEngine { name: String!, displayName: String, capabilities: JSON!, enabled: Boolean!, isExternal: Boolean, isUsingOpenWeightsModel: Boolean, isInteractionDataUsedForTraining: Boolean, areAnswersRestrictedToBodyOfKnowledge: String, canAccessWebWhenAnswering: Boolean, hostingLocation: String, additionalTechnicalDetails: String }
+type Capability { name: String!, displayName: String!, description: String, kind: CapabilityKind! }
+enum CapabilityKind { READ, WRITE_ADDITIVE, WRITE_DESTRUCTIVE }
+
+
+enum NotificationCategory { MESSAGES, SPACE_MEMBER, SPACE_ADMIN, PLATFORM, ORGANIZATION, VIRTUAL_CONTRIBUTOR }
+
+type Choice { id: UUID!, value: String!, description: String, sortOrder: Int!, settings: JSON }

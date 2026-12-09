@@ -1,0 +1,2 @@
+name	scope	tier	auto_assign_to	pricing	basis
+Base account	account	free	{user,organization}	{"is_free":true}	

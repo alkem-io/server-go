@@ -1,0 +1,14 @@
+kind	role	content_table	templatable	has_room	live_collab	computed	options	basis	note
+contributors	content	\N	true	true	false	true	{"cross_space_transfer":true,"max_per_contributor_default":null}		
+cta	content	link	true	true	false	false	{"content":{"role":"cta"},"edit_schema":{"type":"object","properties":{"uri":{"type":"string"},"title":{"type":["string","null"]}},"additionalProperties":false},"cross_space_transfer":true,"max_per_contributor_default":null}		
+document	both	document	true	true	true	false	{"cross_space_transfer":true,"max_per_contributor_default":null}		
+event	content	\N	true	true	false	false	{"cross_space_transfer":true,"max_per_contributor_default":null}		
+form	content	\N	true	true	false	false	{"cross_space_transfer":false,"max_per_contributor_default":1}		
+form_response	response	\N	false	false	false	false	{"form":{"answer_max_utf16":{"long_text":2048,"short_text":512}},"cross_space_transfer":false,"max_per_contributor_default":null}		
+gallery	content	gallery_item	true	true	false	false	{"cross_space_transfer":true,"max_per_contributor_default":null}		
+link	response	link	true	true	false	false	{"content":{"role":"item"},"edit_schema":{"type":"object","properties":{"uri":{"type":"string"},"title":{"type":["string","null"]}},"additionalProperties":false},"cross_space_transfer":false,"max_per_contributor_default":null}		
+poll	content	label	true	true	false	false	{"content":{"choice_set":"core.poll_option"},"edit_schema":{"type":"object","properties":{"question":{"type":"string"}},"additionalProperties":false},"cross_space_transfer":true,"max_per_contributor_default":null}		
+spaces	content	\N	true	true	false	true	{"cross_space_transfer":true,"max_per_contributor_default":null}		
+task	response	\N	true	true	false	false	{"cross_space_transfer":false,"max_per_contributor_default":null}		
+task_board	content	\N	true	true	false	false	{"cross_space_transfer":true,"max_per_contributor_default":null}		
+text	both	\N	true	true	false	false	{"cross_space_transfer":true,"max_per_contributor_default":null}		

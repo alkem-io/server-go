@@ -1,0 +1,24 @@
+value	path	needs	basis
+auth_source	the parent: entity.parent_id		
+creator	entity.created_by		
+root	the top-level space at or above the node: the ancestor-or-self of type space whose parent is the platform		
+ancestors	every ancestor: parent repeated up to the platform		
+parent_spaces	the consecutive parent spaces: the parent while it is a space, then its parent while that is a space; stops at the first parent that is not a space (a template, an account or the platform)		
+space_terminal	from the parent, the parent repeated while it is a space; the first entity that is not a space (the platform for a live space, the knowledge base for knowledge-base content, the template for template content, even when the template is owned by a live space)		
+lineage	the node itself and every ancestor up to the platform		
+visibility_parent_alternatives	the parent, then parent repeated while the space passed has privacy public		
+combined_stop	from the parent, parent repeated while the space passed is a space with privacy public and subspace_invites true; the entity where that stops (the platform when every ancestor passes)		
+forum	the nearest ancestor of type forum		
+host	entity_reference role host: a space to its hosting account		
+account	the account that manages the node: an organization's or user's child of type account; a VC's, innovation pack's or innovation hub's parent; a knowledge base's VC's parent		
+host_community	the spaces hosted by the account above the node: the nearest ancestor account, then entity_reference role host backwards		
+applicant	entity_reference role addressee of a membership request: the applying actor		
+invited_account	entity_reference role addressee of the request, then that actor's account (as account)		
+invitation_account	the space's membership requests of kind membership_invitation whose lifecycle_state fact is invited or accepting (children of the space), their organization or virtual-contributor addressee, then that actor's account		
+member_space	the spaces on which the target actor holds member		
+associate_org	the organizations on which the target actor holds associate		
+trusted_org	entity_reference role trusted_org: a space to the organizations it trusts		
+space	the nearest ancestor of type space		
+content_terminal	from the parent, the parent repeated while it is a space, a post, a room or a document; the first entity that is none of these (the platform for live content, the knowledge base for knowledge-base content, the template for template content, even when the template is owned by a live space)		
+lead_space	the spaces on which the target actor holds lead		
+hosted_space	the spaces hosted by an account the target actor owns		

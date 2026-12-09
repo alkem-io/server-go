@@ -1,0 +1,72 @@
+# Host mode: the same phoenix-local stack, with Core and client-web run on the host (debugger, hot reload),
+# like the legacy server's quickstart-services.yml. Docker runs everything else and routes the gateway to the host.
+#
+#   docker compose -f deploy/local/compose.yml -f deploy/local/compose.host.yml up -d --build --wait
+#   deploy/local/run-core.sh          # Core on :8480 (internal :8443); once it serves, starts file and registers admin
+#   deploy/local/run-client.sh        # client-web (Vite) on :3401
+#   open http://localhost:3400
+#
+# Run `docker compose -f deploy/local/compose.yml down` before switching between this mode and the all-in-Docker one;
+# the data volumes are shared. Extra published ports, all on 127.0.0.1: Kratos public 54436, Hydra admin 54437,
+# NATS 54438, Redis 56380, Elasticsearch 59201,
+# SMTP 51026, file internal 58444.
+services:
+  core:
+    profiles: [containerized]
+  client:
+    profiles: [containerized]
+
+  traefik:
+    environment:
+      DEV_CORE_UPSTREAM: http://host.docker.internal:${CORE_PORT:-8480}
+      DEV_CORE_PRIVATE_UPSTREAM: http://host.docker.internal:8443
+      DEV_CLIENT_UPSTREAM: http://host.docker.internal:${CLIENT_PORT:-3401}
+    extra_hosts: ['host.docker.internal:host-gateway']
+    networks: !override { default: {} }  # core-internal is the host now
+
+  kratos:
+    # deploy/dev/kratos/hooks.json calls Core's internal listener at core-internal:8443
+    extra_hosts: ['core-internal:host-gateway']
+    ports: ['127.0.0.1:${KRATOS_ADMIN_PORT:-54435}:4434', '127.0.0.1:${KRATOS_PUBLIC_PORT:-54436}:4433']
+
+  hydra:
+    environment:
+      OAUTH2_TOKEN_HOOK_URL: http://host.docker.internal:${CORE_PORT:-8480}/api/oidc/hook
+    extra_hosts: ['host.docker.internal:host-gateway']
+    ports: ['127.0.0.1:${HYDRA_ADMIN_PORT:-54437}:4445']
+
+  nats:
+    ports: ['127.0.0.1:${NATS_PORT:-54438}:4222']
+
+  redis:
+    ports: ['127.0.0.1:${REDIS_PORT:-56380}:6379']
+
+  elasticsearch:
+    ports: ['127.0.0.1:${ELASTICSEARCH_PORT:-59201}:9200']
+  swarmail:
+    ports: ['127.0.0.1:${SMTP_PORT:-51026}:1025']
+
+  collaboration:
+    depends_on: !override
+      core-migrate: { condition: service_completed_successfully }
+      file: { condition: service_started }
+      nats: { condition: service_healthy }
+    environment:
+      AUTH_SERVICE_URL: http://host.docker.internal:8443
+    extra_hosts: ['host.docker.internal:host-gateway']
+    ports: ['127.0.0.1:${COLLAB_PRIVATE_PORT:-4016}:4016']
+
+  file:
+    depends_on: !override
+      core-config: { condition: service_completed_successfully }
+      core-migrate: { condition: service_completed_successfully }
+    environment:
+      CORE_INTERNAL_URL: http://host.docker.internal:8443
+    extra_hosts: ['host.docker.internal:host-gateway']
+    ports: ['127.0.0.1:${FILE_INTERNAL_PORT:-58444}:8443']
+
+  # Started by run-core.sh once Core serves.
+  dev-accounts:
+    profiles: [accounts]
+    depends_on: !override
+      kratos: { condition: service_healthy }

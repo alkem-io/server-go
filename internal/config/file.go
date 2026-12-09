@@ -1,0 +1,88 @@
+package config
+
+import (
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/alkem-io/server-go/internal/logging"
+)
+
+// File configures the file container: download serving, the browser upload and the internal ingest listener.
+type File struct {
+	Logging           logging.Settings
+	Imaging           FileImaging
+	CacheMaxResidence time.Duration
+	Shared            Shared
+	FileServe
+	InternalAddress     string
+	UploadPublicKeys    map[string]ed25519.PublicKey
+	UploadStallTimeout  time.Duration
+	InternalUploadLimit int64
+	// ReplicaInterval paces the replication passes; it has no code default (legacy's 10 s floor is the deployments' value).
+	ReplicaInterval time.Duration
+	// WOPI configures the moved WOPI service; it is mounted only when its Collabora URL is set.
+	WOPI WOPI
+	// Trust configures the imported trust gateway; with no TRUST_GATEWAY_* setting the deployment has no signer.
+	Trust Trust
+	// CollabInternalURL is collab's private h2c origin, the whiteboard PDF's source; unset, a whiteboard has no PDF.
+	CollabInternalURL string
+}
+
+func LoadFile() (File, error) {
+	inputs, err := OpenInputs("file")
+	if err != nil {
+		return File{}, err
+	}
+	serve, err := loadFileServe(inputs)
+	if err != nil {
+		return File{}, err
+	}
+	keys, err := filePublicKeys("UPLOAD_PUBLIC_KEYS")
+	if err != nil {
+		return File{}, err
+	}
+	stall, err := positiveFileDuration(inputs, "FILE_UPLOAD_STALL_TIMEOUT", "30s")
+	if err != nil {
+		return File{}, errors.New("FILE_UPLOAD_STALL_TIMEOUT must be a positive duration")
+	}
+	internalUploadLimit, err := strconv.ParseInt(inputs.String("MAX_UPLOAD_SIZE", "33554432"), 10, 64)
+	if err != nil || internalUploadLimit <= 0 || internalUploadLimit > 1<<30 {
+		return File{}, errors.New("MAX_UPLOAD_SIZE must be a positive byte count of at most 1 GiB")
+	}
+	replicaInterval, err := time.ParseDuration(inputs.String("FILE_REPLICA_INTERVAL", ""))
+	if err != nil || replicaInterval <= 0 {
+		return File{}, errors.New("FILE_REPLICA_INTERVAL is required: a positive duration such as 10s")
+	}
+	wopi, err := loadWOPI(inputs)
+	if err != nil {
+		return File{}, err
+	}
+	imaging, err := loadFileImaging(inputs)
+	if err != nil {
+		return File{}, err
+	}
+	collab, err := internalOrigin("COLLAB_INTERNAL_URL", inputs.Get("COLLAB_INTERNAL_URL"))
+	if err != nil {
+		return File{}, err
+	}
+	cache := struct {
+		MaxResidence time.Duration `yaml:"max_residence"`
+	}{MaxResidence: 7 * 24 * time.Hour}
+	inputs.YAML("cache", &cache)
+	if cache.MaxResidence <= 0 {
+		return File{}, errors.New("file.cache.max_residence must be a positive duration")
+	}
+	return File{Logging: inputs.Logging(), Imaging: imaging, CacheMaxResidence: cache.MaxResidence, Shared: inputs.Shared, FileServe: serve, InternalAddress: inputs.String("FILE_INTERNAL_ADDRESS", ":8443"), UploadPublicKeys: keys, UploadStallTimeout: stall, InternalUploadLimit: internalUploadLimit,
+		ReplicaInterval: replicaInterval, WOPI: wopi, Trust: loadTrust(inputs), CollabInternalURL: collab}, inputs.Err()
+}
+
+func positiveFileDuration(inputs *Inputs, name, fallback string) (time.Duration, error) {
+	value, err := time.ParseDuration(inputs.String(name, fallback))
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("%s must be a positive duration", name)
+	}
+	return value, nil
+}

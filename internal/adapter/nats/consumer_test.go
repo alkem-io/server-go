@@ -1,0 +1,214 @@
+package nats_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	adapter "github.com/alkem-io/server-go/internal/adapter/nats"
+	"github.com/alkem-io/server-go/internal/adapter/postgres"
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/app"
+	deploymentconfig "github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/logging"
+)
+
+type handlerFunc func(context.Context, app.OutboxMessage) error
+
+func (f handlerFunc) Handle(ctx context.Context, event app.OutboxMessage) error { return f(ctx, event) }
+
+func TestMalformedEnvelopeQuarantine(t *testing.T) {
+	ctx, pool, client, js := infrastructure(t)
+	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
+	aggregate := uuid.New()
+	capability := "invalid-" + uuid.NewString()
+	eventKind := "test.invalid." + uuid.NewString() + ".v1"
+	var calls atomic.Int32
+	consumer, err := client.Consumer(ctx, capability, []kind.Binding{{Kind: eventKind, Capability: capability}}, handlerFunc(func(context.Context, app.OutboxMessage) error { calls.Add(1); return nil }), store, []time.Duration{10 * time.Millisecond})
+	require.NoError(t, err)
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- consumer.Run(runCtx) }()
+	defer func() {
+		stop()
+		require.ErrorIs(t, <-done, context.Canceled)
+	}()
+	t.Cleanup(func() {
+		require.NoError(t, js.DeleteConsumer(context.Background(), adapter.StreamName, capability))
+		_, err := pool.Exec(context.Background(), "DELETE FROM audit_entry WHERE payload->>'capability'=$1", capability)
+		require.NoError(t, err)
+	})
+	msg := natsgo.NewMsg("alkemio." + eventKind + "." + aggregate.String())
+	msg.Data = []byte(`{"v":999,"outbox_id":"001","payload":{"secret":"do-not-copy"}}`)
+	ack, err := js.PublishMsg(ctx, msg)
+	require.NoError(t, err)
+	auditID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("alkemio/outbox/invalid/v1/%s/%d/%s", adapter.StreamName, ack.Sequence, capability)))
+	require.Eventually(t, func() bool {
+		var payload string
+		err := pool.QueryRow(ctx, "SELECT payload::text FROM audit_entry WHERE id=$1", auditID).Scan(&payload)
+		return err == nil && !strings.Contains(payload, "do-not-copy")
+	}, 3*time.Second, 10*time.Millisecond)
+	require.Zero(t, calls.Load())
+}
+
+func TestConsumerTransactionCommitsStateAndOutboxTogether(t *testing.T) {
+	ctx, pool, client, js := infrastructure(t)
+	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
+	source := app.ActorFrom(ctx).Requester
+	correlation := uuid.New()
+	capability := "atomic-" + uuid.NewString()
+	eventKind := "test.atomic." + uuid.NewString() + ".v1"
+	bindTestKinds(t, ctx, pool, store, capability, "command", eventKind, "test.atomic-output.v1")
+	var sourceID int64
+	require.NoError(t, store.WithTx(logging.WithCorrelation(ctx, &correlation), func(ctx context.Context, tx app.Transaction) error {
+		return tx.Enqueue(ctx, []kind.OutboxEvent{{Kind: eventKind, AggregateID: source, Payload: []byte(`{}`)}})
+	}))
+	var persisted *uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, "SELECT id, correlation_id FROM outbox WHERE kind=$1", eventKind).Scan(&sourceID, &persisted))
+	require.Equal(t, &correlation, persisted)
+	type observation struct {
+		id          uuid.UUID
+		err         error
+		source      int64
+		correlation *uuid.UUID
+	}
+	rolledBack := make(chan observation, 1)
+	committed := make(chan observation, 1)
+	retry := make(chan struct{})
+	forced := errors.New("forced after outbox insert")
+	var calls atomic.Int32
+	handler := handlerFunc(func(ctx context.Context, event app.OutboxMessage) error {
+		first := calls.Add(1) == 1
+		var id uuid.UUID
+		err := store.WithTx(ctx, func(ctx context.Context, tx app.Transaction) error {
+			id = uuid.New()
+			// The audience type is gone; a plain spine node (no specialization, no profile) stands in.
+			if err := tx.Exec(ctx, `INSERT INTO entity(id,entity_type,parent_id,created_by)
+ VALUES($1,'licensing',platform_id(),'00000000-0000-0000-0000-00000000000b')`, id); err != nil {
+				return err
+			}
+			node, err := tx.Entities().FindByID(ctx, id)
+			if err != nil {
+				return err
+			}
+			if node.ID != id {
+				return errors.New("transaction read missed its uncommitted entity")
+			}
+			if err := tx.Enqueue(ctx, []kind.OutboxEvent{{Kind: "test.atomic-output.v1", AggregateID: id, Payload: []byte(`{}`)}}); err != nil {
+				return err
+			}
+			if first {
+				return forced
+			}
+			return nil
+		})
+		result := observation{id: id, err: err, source: event.ID, correlation: logging.CorrelationID(ctx)}
+		if first {
+			rolledBack <- result
+			select {
+			case <-retry:
+			case <-ctx.Done():
+			}
+			return err
+		}
+		if err == nil {
+			committed <- result
+		}
+		return err
+	})
+	consumer, err := client.Consumer(ctx, capability, []kind.Binding{{Kind: eventKind, Capability: capability}}, handler, store, []time.Duration{100 * time.Millisecond})
+	require.NoError(t, err)
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- consumer.Run(runCtx) }()
+	defer func() {
+		stop()
+		require.ErrorIs(t, <-done, context.Canceled)
+	}()
+	count, err := store.PublishBatch(ctx, 100, client.Publish)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	var failed observation
+	select {
+	case failed = <-rolledBack:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.ErrorIs(t, failed.err, forced)
+	require.Equal(t, sourceID, failed.source)
+	require.Equal(t, &correlation, failed.correlation)
+	var n int
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM entity WHERE id=$1", failed.id).Scan(&n))
+	require.Zero(t, n)
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM outbox WHERE aggregate_id=$1", failed.id).Scan(&n))
+	require.Zero(t, n)
+	close(retry)
+	var delivered observation
+	select {
+	case delivered = <-committed:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	saved := delivered.id
+	t.Cleanup(func() {
+		_, err := pool.Exec(context.Background(), "DELETE FROM outbox WHERE aggregate_id=ANY($1::uuid[])", []uuid.UUID{source, saved})
+		require.NoError(t, err)
+		require.NoError(t, js.DeleteConsumer(context.Background(), adapter.StreamName, capability))
+	})
+	require.Equal(t, sourceID, delivered.source)
+	require.Equal(t, &correlation, delivered.correlation)
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM entity WHERE id=$1", saved).Scan(&n))
+	require.Equal(t, 1, n)
+	require.NoError(t, pool.QueryRow(ctx, "SELECT correlation_id FROM outbox WHERE aggregate_id=$1 AND kind='test.atomic-output.v1'", saved).Scan(&persisted))
+	require.Equal(t, &correlation, persisted)
+}
+
+func TestDocumentDeletionConsumerRestoresOnlyPresentCorrelation(t *testing.T) {
+	ctx, _, client, _ := infrastructure(t)
+	type observed struct {
+		document    uuid.UUID
+		correlation *uuid.UUID
+	}
+	delivered := make(chan observed, 3)
+	documents := [2]uuid.UUID{uuid.New(), uuid.New()}
+	var failedOnce atomic.Bool
+	stop, err := client.ConsumeDocumentDeletions(ctx, func(ctx context.Context, document uuid.UUID) error {
+		if document == documents[0] || document == documents[1] {
+			delivered <- observed{document, logging.CorrelationID(ctx)}
+		}
+		if document == documents[0] && !failedOnce.Swap(true) {
+			return errors.New("room close failed on first delivery")
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	defer stop()
+	trace := uuid.New()
+	for index, correlation := range []*uuid.UUID{&trace, nil} {
+		document := documents[index]
+		require.NoError(t, client.Publish(ctx, app.OutboxMessage{ID: time.Now().UnixNano() + int64(index), Kind: "document.deleted.v1",
+			AggregateID: document, CorrelationID: correlation, Payload: []byte(`{}`), CreatedAt: time.Now()}))
+		attempts := 1
+		if correlation != nil {
+			attempts = 2
+		}
+		for range attempts {
+			select {
+			case got := <-delivered:
+				require.Equal(t, document, got.document)
+				require.Equal(t, correlation, got.correlation)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+	}
+}

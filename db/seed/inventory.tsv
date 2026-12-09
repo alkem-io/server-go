@@ -1,0 +1,192 @@
+object	kind	owner	place	files
+account	table	platform	instance	platform/bootstrap/steps.tsv
+activity	table	application	instance	
+activity_default	table	application	instance	
+agent	table	platform	migrate+instance	platform/agent.tsv; platform/bootstrap/steps.tsv
+agent_config_secret_path	table	platform	migrate	platform/agent_config_secret_path.tsv
+ai_engine	table	platform	migrate	platform/ai_engine.tsv
+ai_invocation	table	application	instance	
+ai_persona	table	platform	instance	platform/bootstrap/steps.tsv
+api_key	table	application	instance	
+attestation	table	application	instance	
+attribute_type	table	attributes	migrate	attributes/attribute_type.tsv
+authz_path_step	table	rules	migrate	rules/authz_path_step.tsv
+audit_entry	table	application	instance	
+blob	table	application	instance	
+blob_replica	table	application	instance	
+choice	table	attributes	migrate+instance	attributes/choice.tsv; platform/bootstrap/steps.tsv
+choice_set	table	attributes	migrate+instance	attributes/choice_set.tsv; platform/bootstrap/steps.tsv
+condition_group	table	rules	migrate	rules/condition_group.tsv
+credential	table	platform	migrate+instance	platform/credential.tsv; platform/bootstrap/steps.tsv
+credential_allowed_role	table	types	migrate	types/credential_allowed_role.tsv
+criterion	table	rules	migrate	rules/criterion.tsv
+criterion_requirement	table	rules	migrate	rules/criterion_requirement.tsv
+delete_blocker_kind	table	types	migrate	types/delete_blocker_kind.tsv
+document	table	application	instance	
+eligibility_rule	table	rules	migrate	rules/eligibility_rule.tsv
+entity	table	platform	migrate+instance	platform/entity.tsv; platform/bootstrap/steps.tsv
+entity_actor_attribute	table	application	instance	
+entity_attribute	table	platform	migrate+instance	platform/entity_attribute.tsv; platform/bootstrap/steps.tsv
+entity_fact	table	application	instance	platform/bootstrap/steps.tsv
+entity_list_order	table	types	migrate	types/entity_list_order.tsv
+entity_marker	table	application	instance	platform/bootstrap/steps.tsv
+entity_reference	table	application	instance	platform/bootstrap/steps.tsv
+entity_type_allowed_hierarchy	table	types	migrate	types/entity_type_allowed_hierarchy.tsv
+entity_type_config	table	types	migrate	types/entity_type_config.tsv; attributes/audit_category.tsv
+fact_type	table	attributes	migrate	attributes/fact_type.tsv
+file	table	application	instance	
+gallery_item	table	application	instance	application/boundary.tsv
+grant_rule	table	rules	migrate	rules/grant_rule.tsv
+guest	table	application	instance	
+identity_binding	table	platform	instance	
+implication	table	rules	migrate	rules/implication.tsv
+inheritance	table	rules	migrate	rules/inheritance.tsv
+innovation_hub	table	types	instance	
+innovation_pack	table	types	instance	platform/bootstrap/steps.tsv
+label	table	application	instance	platform/bootstrap/steps.tsv
+license_plan	table	platform	migrate+instance	platform/license_plan.tsv; platform/bootstrap/steps.tsv
+lifecycle_state	table	attributes	migrate	attributes/lifecycle_state.tsv
+lifecycle_transition	table	attributes	migrate	attributes/lifecycle_transition.tsv
+link	table	application	instance	
+membership_request	table	application	instance	
+message	table	application	instance	
+message_budget_usage	table	application	instance	
+notification	table	application	instance	
+notification_default	table	application	instance	
+notification_delivery	table	application	instance	
+notification_preference	table	application	instance	
+organization	table	application	instance	platform/bootstrap/steps.tsv
+outbox	table	application	instance	
+parked_actor	table	application	instance	
+plan_assignment	table	platform	instance	platform/bootstrap/steps.tsv
+plan_entitlement	table	platform	instance	platform/bootstrap/steps.tsv
+platform_actor_seed	table	platform	migrate	platform/platform_actor_seed.tsv
+post	table	application	instance	platform/bootstrap/steps.tsv
+post_kind	table	types	migrate	types/post_kind.tsv
+predicate	table	rules	migrate	rules/predicate.tsv
+profile	table	platform	migrate+instance	platform/profile.tsv; platform/bootstrap/steps.tsv
+push_subscription	table	application	instance	
+reserved_handle	table	platform	migrate	platform/reserved_handle.tsv
+retention_policy	table	platform	migrate	platform/retention_policy.tsv
+room	table	application	instance	
+room_agent	table	application	instance	
+room_agent_reply	table	application	instance	
+secret	table	application	instance	
+space	table	application	instance	platform/bootstrap/steps.tsv
+stage_template_default	table	application	instance	
+storage_bucket	table	platform	migrate+instance	platform/storage_bucket.tsv
+storage_target	table	platform	instance	platform/bootstrap/steps.tsv
+template	table	platform	instance	platform/bootstrap/steps.tsv
+template_default	table	platform	instance	platform/bootstrap/steps.tsv
+template_kind	table	types	migrate	types/template_kind.tsv
+template_slot	table	types	migrate	types/template_slot.tsv
+user	table	application	instance	platform/bootstrap/steps.tsv
+authz_entity_type	enum	types	migrate	types/vocab-authz_entity_type.tsv
+authz_entity_kind	enum	types	migrate	types/vocab-authz_entity_kind.tsv
+authz_relation	enum	rules-vocab	migrate	rules-vocab/vocab-authz_relation.tsv
+authz_credential_role	domain	rules-vocab	migrate	rules-vocab/vocab-authz_credential_role.tsv
+authz_edge_name	enum	rules-vocab	migrate	rules-vocab/vocab-authz_edge_name.tsv
+authz_path_step_kind	enum	rules-vocab	migrate	rules-vocab/vocab-authz_path_step_kind.tsv
+authz_path_direction	enum	rules-vocab	migrate	rules-vocab/vocab-authz_path_direction.tsv
+authz_path_pick	enum	rules-vocab	migrate	rules-vocab/vocab-authz_path_pick.tsv
+authz_fact_name	enum	rules-vocab	migrate	rules-vocab/vocab-authz_fact_name.tsv
+authz_privilege	enum	rules-vocab	migrate	rules-vocab/vocab-authz_privilege.tsv
+authz_resource_mode	enum	rules-vocab	migrate	rules-vocab/vocab-authz_resource_mode.tsv
+authz_subject_match	enum	rules-vocab	migrate	rules-vocab/vocab-authz_subject_match.tsv
+authz_criterion_view	enum	rules-vocab	migrate	rules-vocab/vocab-authz_criterion_view.tsv
+authz_value_kind	enum	rules-vocab	migrate	rules-vocab/vocab-authz_value_kind.tsv
+authz_scalar	composite	structure	migrate	
+authz_actor_match	enum	rules-vocab	migrate	rules-vocab/vocab-authz_actor_match.tsv
+authz_actor_selector	composite	structure	migrate	
+authz_content_marker	enum	types	migrate	types/vocab-authz_content_marker.tsv
+authz_count_scope	enum	rules-vocab	migrate	rules-vocab/vocab-authz_count_scope.tsv
+authz_holder_floor	enum	rules-vocab	migrate	rules-vocab/vocab-authz_holder_floor.tsv
+authz_entry_mode	enum	rules-vocab	migrate	rules-vocab/vocab-authz_entry_mode.tsv
+authz_invitation_target_binding	enum	rules-vocab	migrate	rules-vocab/vocab-authz_invitation_target_binding.tsv
+authz_direct_grant_new_holder	enum	rules-vocab	migrate	rules-vocab/vocab-authz_direct_grant_new_holder.tsv
+authz_membership_invite_target_kind	enum	rules-vocab	migrate	rules-vocab/vocab-authz_membership_invite_target_kind.tsv
+authz_membership_invite_candidate	composite	structure	migrate	
+authz_membership_invite_outcome	enum	rules-vocab	migrate	rules-vocab/vocab-authz_membership_invite_outcome.tsv
+authz_membership_invite_gate	composite	structure	migrate	
+authz_membership_invite_answer	composite	structure	migrate	
+authz_membership_role_change_kind	enum	rules-vocab	migrate	rules-vocab/vocab-authz_membership_role_change_kind.tsv
+authz_membership_role_change	composite	structure	migrate	
+authz_membership_role_placement	composite	structure	migrate	
+authz_audience	enum	platform	migrate	platform/vocab-authz_audience.tsv
+authz_agent_kind	domain	types	migrate	types/vocab-authz_agent_kind.tsv
+authz_agent_audiences	composite	structure	migrate	
+authz_delegation_mask	composite	structure	migrate	
+post_read_request_values	composite	structure	migrate	
+post_read_request	domain	structure	migrate	
+post_read_batch	domain	structure	migrate	
+authz_creation_context	enum	types	migrate	types/vocab-authz_creation_context.tsv
+authz_creation_rule	composite	structure	migrate	
+authz_lifecycle_control	enum	attributes	migrate	attributes/vocab-authz_lifecycle_control.tsv
+authz_lifecycle_machine	enum	attributes	migrate	attributes/vocab-authz_lifecycle_machine.tsv
+authz_read_field	enum	types	migrate	types/vocab-authz_read_field.tsv
+authz_read_field_privilege	composite	structure	migrate	
+authz_read_path	composite	structure	migrate	
+authz_read_reference_control	enum	types	migrate	types/vocab-authz_read_reference_control.tsv
+authz_read_reference_rule	composite	structure	migrate	
+authz_copy_mode	enum	types	migrate	types/vocab-authz_copy_mode.tsv
+authz_copy_node_mode	enum	types	migrate	types/vocab-authz_copy_node_mode.tsv
+authz_copy_plan_node	composite	structure	migrate	
+authz_copy_plan_choice_set	composite	structure	migrate	
+authz_copy_plan_choice	composite	structure	migrate	
+authz_copy_plan_label	composite	structure	migrate	
+authz_copy_plan_file	composite	structure	migrate	
+authz_copy_plan	composite	structure	migrate	
+authz_lifecycle_binding	composite	structure	migrate	
+authz_lifecycle_effect	composite	structure	migrate	
+actor_listing	enum	types	migrate	types/vocab-actor_listing.tsv
+authz_read_context	enum	types	migrate	types/vocab-authz_read_context.tsv
+authz_read_order_binding	enum	types	migrate	types/vocab-authz_read_order_binding.tsv
+authz_read_action	enum	types	migrate	types/vocab-authz_read_action.tsv
+authz_read_resource	enum	types	migrate	types/vocab-authz_read_resource.tsv
+authz_read_handle_policy	enum	types	migrate	types/vocab-authz_read_handle_policy.tsv
+authz_read_guard	composite	structure	migrate	
+authz_read_field_path	composite	structure	migrate	
+authz_read_presentation	composite	structure	migrate	
+authz_projection_variant	composite	structure	migrate	
+authz_projection_context	composite	structure	migrate	
+authz_projection_origin	composite	structure	migrate	
+authz_projection_reference	composite	structure	migrate	
+authz_projection_resource	composite	structure	migrate	
+authz_projection_order	composite	structure	migrate	
+attribute_kind	domain	attributes	migrate	attributes/vocab-attribute_kind.tsv
+authz_projection_attribute	composite	structure	migrate	
+authz_read_projection	composite	structure	migrate	
+authz_read_can_operand	composite	structure	migrate	
+authz_read_can_rule	composite	structure	migrate	
+link_role_key	enum	attributes	migrate	attributes/vocab-link_role_key.tsv
+link_role_behavior	composite	structure	migrate	
+parent_rights_policy	enum	attributes	migrate	attributes/vocab-parent_rights_policy.tsv
+handle_reservation_scope	enum	platform	migrate	platform/vocab-handle_reservation_scope.tsv
+discovery_scope	enum	platform	migrate	
+authz_binding	composite	structure	migrate	
+authz_actor_principal_input	composite	structure	migrate	
+authz_demand	composite	structure	migrate	
+authz_proof	composite	structure	migrate	
+authz_decision	composite	structure	migrate	
+authz_subject_decision	composite	structure	migrate	
+authz_entity_input	composite	structure	migrate	
+authz_held_input	composite	structure	migrate	
+authz_edge_input	composite	structure	migrate	
+authz_operands	composite	structure	migrate	
+authz_input	composite	structure	migrate	
+authz_support	composite	structure	migrate	
+authz_subject_support	composite	structure	migrate	
+authz_set_node	composite	structure	migrate	
+authz_holder_lookup	composite	structure	migrate	
+authz_holder_ref	composite	structure	migrate	
+authz_holder_proof	composite	structure	migrate	
+authz_lookup_ref	composite	structure	migrate	
+authz_target_ceiling	composite	structure	migrate	
+authz_set_projection	composite	structure	migrate	
+authz_projection_ref	composite	structure	migrate	
+authz_projection_members	composite	structure	migrate	
+authz_holder_plan	composite	structure	migrate	
+authz_inverse_result	composite	structure	migrate	
+authz_holder_result	composite	structure	migrate	
+authz_file_access_row	composite	structure	migrate	
+evaluator capabilities	list	rules	—	rules/capabilities.tsv

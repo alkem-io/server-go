@@ -1,0 +1,166 @@
+package scope
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
+	"github.com/alkem-io/server-go/internal/app"
+)
+
+var _ app.BoundAuthorization = (*View)(nil)
+
+// Only codec metadata is retained on the physical connection. Decisions and
+// dependencies are fetched anew on this View's transaction for every call.
+// Every minted View loads these before its callback can encode raw sqlc inputs.
+func (v *View) authorizationTypes(ctx context.Context) error {
+	if err := v.check(ctx); err != nil {
+		return err
+	}
+	ctx, cancel := v.held.context(ctx)
+	defer cancel()
+	return loadAuthorizationTypes(ctx, v.held.tx.Conn())
+}
+
+// PrepareAuthorizationPool shares codec definitions across the pool before it serves reads.
+func PrepareAuthorizationPool(ctx context.Context, conn *pgx.Conn, config *pgxpool.Config) error {
+	types, err := readAuthorizationTypes(ctx, conn)
+	if err != nil {
+		return err
+	}
+	for _, typ := range types {
+		// EnumCodec caches decoded labels in a mutable map. TextCodec uses the same wire format.
+		if _, ok := typ.Codec.(*pgtype.EnumCodec); ok {
+			typ.Codec = pgtype.TextCodec{}
+		}
+	}
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		conn.TypeMap().RegisterTypes(types)
+		return prepareHotStatements(ctx, conn)
+	}
+	return nil
+}
+
+// PrepareConnection sets up standalone connections without a shared type list.
+func PrepareConnection(ctx context.Context, conn *pgx.Conn) error {
+	if err := loadAuthorizationTypes(ctx, conn); err != nil {
+		return err
+	}
+	return prepareHotStatements(ctx, conn)
+}
+
+// Register by SQL text so pgx reuses the plan in both Query and SendBatch. EXPLAIN plans without running the read.
+func prepareHotStatements(ctx context.Context, conn *pgx.Conn) error {
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer rollback(ctx, tx)
+	// Selectivity estimation can call STABLE bound_actor(). Give planning an identity only in this transaction.
+	ctx = app.WithActor(ctx, app.ActorContext{Anonymous: true})
+	actor := app.VerdictActor(ctx)
+	if err := SetActorContext(ctx, tx, app.ActingIdentity{Requester: actor, Effective: actor}); err != nil {
+		return err
+	}
+	for _, sql := range hotStatements {
+		description, err := conn.Prepare(ctx, sql, sql)
+		if err != nil {
+			return fmt.Errorf("prepare %s: %w", StatementName(sql), err)
+		}
+		explain := "EXPLAIN EXECUTE " + pgx.Identifier{description.Name}.Sanitize()
+		if len(description.ParamOIDs) > 0 {
+			args := make([]string, len(description.ParamOIDs))
+			for i, oid := range description.ParamOIDs {
+				args[i] = "NULL"
+				if typ, ok := conn.TypeMap().TypeForOID(oid); ok {
+					if _, array := typ.Codec.(*pgtype.ArrayCodec); array {
+						args[i] = "'{}'" // also valid for the required post-read batch domain
+					}
+				}
+			}
+			explain += "(" + strings.Join(args, ",") + ")"
+		}
+		if _, err := conn.PgConn().Exec(ctx, explain).ReadAll(); err != nil {
+			return fmt.Errorf("plan %s: %w", StatementName(sql), err)
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// Generic planning for these reads showed up in the acceptance or sandbox first-use timings.
+var hotStatements = []string{
+	sqlc.ReadRouteResolution,
+	sqlc.ReadKeyedFaces,
+	sqlc.ReadForumPage,
+	sqlc.ReadSpaceNavigation,
+	sqlc.ReadSpaceEventWindow,
+	sqlc.ReadManualPostFeed,
+	sqlc.ReadPlainPostFace,
+	sqlc.ReadViewerFace,
+	sqlc.ReadSubtreePage,
+	sqlc.ReadActorAccounts,
+	sqlc.GraphSpacePlans,
+	sqlc.GraphSpaceBodies,
+	sqlc.MembershipInviteDirectory,
+}
+
+var authorizationTypeNames = []string{
+	"public._authz_demand", "public._authz_proof",
+	"public._authz_relation", "public._authz_credential_role", "public._authz_decision",
+	"public._authz_membership_invite_candidate", "public._authz_membership_invite_gate",
+	"public._authz_membership_invite_answer",
+	"public._authz_membership_role_change", "public._authz_membership_role_placement",
+	"public.post_read_batch",
+	"public._authz_read_path", "public._authz_entity_type",
+	"public.authz_copy_plan",
+}
+
+// loadAuthorizationTypes serves a standalone connection without the production pool's types.
+func loadAuthorizationTypes(ctx context.Context, conn *pgx.Conn) error {
+	for _, name := range authorizationTypeNames {
+		if _, ok := conn.TypeMap().TypeForName(name); !ok {
+			_, err := readAuthorizationTypes(ctx, conn)
+			return err
+		}
+	}
+	return nil
+}
+
+func readAuthorizationTypes(ctx context.Context, conn *pgx.Conn) ([]*pgtype.Type, error) {
+	types, err := conn.LoadTypes(ctx, authorizationTypeNames)
+	if err != nil {
+		return nil, fmt.Errorf("load bound authorization types: %w", err)
+	}
+	for _, name := range authorizationTypeNames { // LoadTypes skips a name the database does not declare
+		if _, ok := conn.TypeMap().TypeForName(name); !ok {
+			return nil, fmt.Errorf("load bound authorization types: %s is not declared", name)
+		}
+	}
+	return types, nil
+}
+
+func (v *View) EvaluateAuthorization(ctx context.Context, demands []app.AuthorizationDemand, proofs bool) ([]app.AuthorizationDecision, error) {
+	rows, err := v.Query(ctx, `SELECT target,privilege,allowed,proofs
+FROM public.authz_evaluate($1::public.authz_demand[],$2::boolean)`, demands, proofs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	decisions := make([]app.AuthorizationDecision, 0, len(demands))
+	for rows.Next() {
+		var decision app.AuthorizationDecision
+		if err := rows.Scan(&decision.Target, &decision.Privilege, &decision.Allowed, &decision.Proofs); err != nil {
+			return nil, err
+		}
+		decisions = append(decisions, decision)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return decisions, nil
+}

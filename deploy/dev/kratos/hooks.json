@@ -1,0 +1,29 @@
+{
+  "selfservice": {
+    "flows": {
+      "login": {
+        "after": {
+          "password": {
+            "hooks": [
+              {
+                "hook": "require_verified_address"
+              },
+              {
+                "hook": "web_hook",
+                "config": {
+                  "url": "http://core-internal:8443/internal/kratos/login-backoff/after-login",
+                  "method": "POST",
+                  "body": "file:///etc/config/kratos/login-backoff-after.jsonnet",
+                  "response": { "ignore": true }
+                }
+              }
+            ]
+          },
+          "passkey": {
+            "hooks": [{ "hook": "require_verified_address" }]
+          }
+        }
+      }
+    }
+  }
+}

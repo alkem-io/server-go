@@ -1,0 +1,145 @@
+id	target_type	target_kind	target_id	source	output	condition	needs	basis
+stamped:implication#1	user			UPDATE	READ_USER_SETTINGS			
+stamped:implication#21	virtual_contributor			READ	READ_META			
+stamped:implication#22	knowledge_base			READ	READ_META			
+stamped:implication#2	space			READ	READ_META			
+stamped:implication#3	space			READ	READ_LICENSE			
+stamped:implication#4	space			CREATE	CREATE_SUBSPACE			
+stamped:implication#10	space			CREATE	UPDATE_INNOVATION_FLOW			
+stamped:implication#11/space	space			CREATE	CREATE_CALLOUT			
+stamped:implication#11/knowledge_base	knowledge_base			CREATE	CREATE_CALLOUT			
+stamped:implication#12/space	space			CONTRIBUTE	CREATE_CALLOUT	self.allow_callouts in (true)		
+stamped:implication#12/knowledge_base	knowledge_base			CONTRIBUTE	CREATE_CALLOUT	self.allow_callouts in (true)		
+stamped:implication#13	platform			ASSIGN	INVITE			
+stamped:implication#46	space			ASSIGN	INVITE			
+stamped:implication#47	organization			ASSIGN	INVITE			
+stamped:implication#48	space			GRANT	ASSIGN_VC_FROM_ACCOUNT			
+stamped:implication#29/callout	post			CREATE	CONTRIBUTE	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:implication#37	post			CONTRIBUTE	MOVE_TASK	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (task_board)		
+stamped:implication#38	post			UPDATE	MOVE_TASK	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (task_board)		
+stamped:implication#39	document			UPDATE	UPDATE_CONTENT	self.content_update in (admins)		
+stamped:implication#40	document			CONTRIBUTE	UPDATE_CONTENT	self.content_update in (contributors)		
+stamped:implication#45	document			GRANT	PUBLIC_SHARE	content_terminal.entity_type in (platform,knowledge_base) & lineage.allow_guests in (true)		
+stamped:implication#49/innovation_hub	innovation_hub			PLATFORM_SUPPORT_ORG_RESOURCES	UPDATE			
+stamped:implication#49/innovation_pack	innovation_pack			PLATFORM_SUPPORT_ORG_RESOURCES	UPDATE			
+stamped:implication#49/template	template			PLATFORM_SUPPORT_ORG_RESOURCES	UPDATE			
+stamped:implication#50/innovation_hub	innovation_hub			PLATFORM_SUPPORT_ORG_RESOURCES	CREATE			
+stamped:implication#50/innovation_pack	innovation_pack			PLATFORM_SUPPORT_ORG_RESOURCES	CREATE			
+stamped:implication#50/template	template			PLATFORM_SUPPORT_ORG_RESOURCES	CREATE			
+stamped:implication#51/innovation_hub	innovation_hub			PLATFORM_SUPPORT_ORG_RESOURCES	FILE_UPLOAD			
+stamped:implication#51/innovation_pack	innovation_pack			PLATFORM_SUPPORT_ORG_RESOURCES	FILE_UPLOAD			
+stamped:implication#51/template	template			PLATFORM_SUPPORT_ORG_RESOURCES	FILE_UPLOAD			
+design:6a template delete	template			PLATFORM_SUPPORT_ORG_RESOURCES	DELETE			
+design:6a pack delete	innovation_pack			PLATFORM_CONTENT_FULL_ACCESS	DELETE			
+design:6a hub delete	innovation_hub			PLATFORM_CONTENT_FULL_ACCESS	DELETE			
+design:30a PLATFORM_LIST_SPACES by PLATFORM_CONTENT_FULL_ACCESS	platform			PLATFORM_CONTENT_FULL_ACCESS	PLATFORM_LIST_SPACES			
+design:30a PLATFORM_LIST_SPACES by PLATFORM_LICENSING_LISTS_READ	platform			PLATFORM_LICENSING_LISTS_READ	PLATFORM_LIST_SPACES			
+design:30a PLATFORM_LIST_USERS by PLATFORM_USERS_ADMIN	platform			PLATFORM_USERS_ADMIN	PLATFORM_LIST_USERS			
+design:30a PLATFORM_LIST_USERS by PLATFORM_LICENSING_LISTS_READ	platform			PLATFORM_LICENSING_LISTS_READ	PLATFORM_LIST_USERS			
+design:30a PLATFORM_LIST_ORGANIZATIONS by PLATFORM_CONTENT_FULL_ACCESS	platform			PLATFORM_CONTENT_FULL_ACCESS	PLATFORM_LIST_ORGANIZATIONS			
+design:30a PLATFORM_LIST_ORGANIZATIONS by PLATFORM_SUPPORT_LISTS_READ	platform			PLATFORM_SUPPORT_LISTS_READ	PLATFORM_LIST_ORGANIZATIONS			
+design:30a PLATFORM_LIST_ORGANIZATIONS by PLATFORM_LICENSING_LISTS_READ	platform			PLATFORM_LICENSING_LISTS_READ	PLATFORM_LIST_ORGANIZATIONS			
+design:30a PLATFORM_LIST_INNOVATION_HUBS by PLATFORM_CONTENT_FULL_ACCESS	platform			PLATFORM_CONTENT_FULL_ACCESS	PLATFORM_LIST_INNOVATION_HUBS			
+design:30a PLATFORM_LIST_INNOVATION_HUBS by PLATFORM_SUPPORT_LISTS_READ	platform			PLATFORM_SUPPORT_LISTS_READ	PLATFORM_LIST_INNOVATION_HUBS			
+design:30a PLATFORM_LIST_INNOVATION_PACKS by PLATFORM_CONTENT_FULL_ACCESS	platform			PLATFORM_CONTENT_FULL_ACCESS	PLATFORM_LIST_INNOVATION_PACKS			
+design:30a PLATFORM_LIST_INNOVATION_PACKS by PLATFORM_SUPPORT_LISTS_READ	platform			PLATFORM_SUPPORT_LISTS_READ	PLATFORM_LIST_INNOVATION_PACKS			
+design:30a PLATFORM_LIST_VIRTUAL_CONTRIBUTORS by PLATFORM_CONTENT_FULL_ACCESS	platform			PLATFORM_CONTENT_FULL_ACCESS	PLATFORM_LIST_VIRTUAL_CONTRIBUTORS			
+design:30a FEATURE_ROLE_HOLDERS_READ by PLATFORM_ROLE_HOLDERS_READ	platform			PLATFORM_ROLE_HOLDERS_READ	FEATURE_ROLE_HOLDERS_READ			
+design:30a PLATFORM_SECTION_SPACES by PLATFORM_CONTENT_FULL_ACCESS	platform			PLATFORM_CONTENT_FULL_ACCESS	PLATFORM_SECTION_SPACES			
+design:30a PLATFORM_SECTION_USERS by PLATFORM_USERS_ADMIN	platform			PLATFORM_USERS_ADMIN	PLATFORM_SECTION_USERS			
+design:30a PLATFORM_SECTION_ORGANIZATIONS by PLATFORM_CONTENT_FULL_ACCESS	platform			PLATFORM_CONTENT_FULL_ACCESS	PLATFORM_SECTION_ORGANIZATIONS			
+design:30a PLATFORM_SECTION_ORGANIZATIONS by PLATFORM_SUPPORT_LISTS_READ	platform			PLATFORM_SUPPORT_LISTS_READ	PLATFORM_SECTION_ORGANIZATIONS			
+design:30a PLATFORM_SECTION_AUTHORIZATION by PLATFORM_ROLES_ASSIGN	platform			PLATFORM_ROLES_ASSIGN	PLATFORM_SECTION_AUTHORIZATION			
+design:30a PLATFORM_SECTION_AUTHORIZATION by FEATURE_ROLE_ASSIGN	platform			FEATURE_ROLE_ASSIGN	PLATFORM_SECTION_AUTHORIZATION			
+design:30a PLATFORM_SECTION_AUTHORIZATION by PLATFORM_ROLE_HOLDERS_READ	platform			PLATFORM_ROLE_HOLDERS_READ	PLATFORM_SECTION_AUTHORIZATION			
+design:30a PLATFORM_SECTION_AUTHORIZATION by FEATURE_ROLE_HOLDERS_READ	platform			FEATURE_ROLE_HOLDERS_READ	PLATFORM_SECTION_AUTHORIZATION			
+design:30a PLATFORM_SECTION_AUTHORIZATION_POLICIES by PLATFORM_OPERATIONS_ADMIN	platform			PLATFORM_OPERATIONS_ADMIN	PLATFORM_SECTION_AUTHORIZATION_POLICIES			
+design:5a post READ implies READ_META	post			READ	READ_META			
+stamped:implication#62/user	user			UPDATE	FILE_UPLOAD			
+stamped:implication#62/account	account			UPDATE	FILE_UPLOAD			
+stamped:implication#62/organization	organization			UPDATE	FILE_UPLOAD			
+stamped:implication#62/virtual_contributor	virtual_contributor			UPDATE	FILE_UPLOAD			
+stamped:implication#62/space	space			UPDATE	FILE_UPLOAD			
+stamped:implication#62/knowledge_base	knowledge_base			UPDATE	FILE_UPLOAD			
+stamped:implication#62/post	post			UPDATE	FILE_UPLOAD			
+stamped:implication#62/template	template			UPDATE	FILE_UPLOAD			
+stamped:implication#62/document	document			UPDATE	FILE_UPLOAD			
+stamped:implication#62/innovation_pack	innovation_pack			UPDATE	FILE_UPLOAD			
+stamped:implication#62/innovation_hub	innovation_hub			UPDATE	FILE_UPLOAD			
+stamped:implication#62/platform	platform			UPDATE	FILE_UPLOAD			
+stamped:implication#62/room	room			UPDATE	FILE_UPLOAD			
+stamped:implication#63/user	user			CONTRIBUTE	FILE_UPLOAD			
+stamped:implication#63/account	account			CONTRIBUTE	FILE_UPLOAD			
+stamped:implication#63/organization	organization			CONTRIBUTE	FILE_UPLOAD			
+stamped:implication#63/virtual_contributor	virtual_contributor			CONTRIBUTE	FILE_UPLOAD			
+stamped:implication#63/space	space			CONTRIBUTE	FILE_UPLOAD			
+stamped:implication#63/knowledge_base	knowledge_base			CONTRIBUTE	FILE_UPLOAD			
+stamped:implication#63/post	post			CONTRIBUTE	FILE_UPLOAD			
+stamped:implication#63/template	template			CONTRIBUTE	FILE_UPLOAD			
+stamped:implication#63/document	document			CONTRIBUTE	FILE_UPLOAD			
+stamped:implication#63/innovation_pack	innovation_pack			CONTRIBUTE	FILE_UPLOAD			
+stamped:implication#63/innovation_hub	innovation_hub			CONTRIBUTE	FILE_UPLOAD			
+stamped:implication#63/platform	platform			CONTRIBUTE	FILE_UPLOAD			
+stamped:implication#63/room	room			CONTRIBUTE	FILE_UPLOAD			
+stamped:implication#64/user	user			DELETE	FILE_DELETE			
+stamped:implication#64/account	account			DELETE	FILE_DELETE			
+stamped:implication#64/organization	organization			DELETE	FILE_DELETE			
+stamped:implication#64/virtual_contributor	virtual_contributor			DELETE	FILE_DELETE			
+stamped:implication#64/space	space			DELETE	FILE_DELETE			
+stamped:implication#64/knowledge_base	knowledge_base			DELETE	FILE_DELETE			
+stamped:implication#64/post	post			DELETE	FILE_DELETE			
+stamped:implication#64/template	template			DELETE	FILE_DELETE			
+stamped:implication#64/document	document			DELETE	FILE_DELETE			
+stamped:implication#64/innovation_pack	innovation_pack			DELETE	FILE_DELETE			
+stamped:implication#64/innovation_hub	innovation_hub			DELETE	FILE_DELETE			
+stamped:implication#64/platform	platform			DELETE	FILE_DELETE			
+stamped:implication#64/room	room			DELETE	FILE_DELETE			
+stamped:implication#5/room	room			CREATE	CREATE_MESSAGE	auth_source.entity_type in (messaging,space)		
+stamped:implication#5/post-room	room			CREATE	CREATE_MESSAGE	auth_source.comments_enabled in (true)		
+stamped:implication#6/room	room			CREATE	CREATE_MESSAGE_REPLY	auth_source.entity_type in (messaging,space)		
+stamped:implication#6/post-room	room			CREATE	CREATE_MESSAGE_REPLY	auth_source.comments_enabled in (true)		
+stamped:implication#7/room	room			CREATE	CREATE_MESSAGE_REACTION			
+stamped:implication#18/room	room			CONTRIBUTE	CREATE_MESSAGE	auth_source.entity_type in (messaging,space)		
+stamped:implication#18/post-room	room			CONTRIBUTE	CREATE_MESSAGE	auth_source.comments_enabled in (true)		
+stamped:implication#8/room	room			CONTRIBUTE	CREATE_MESSAGE_REPLY	auth_source.entity_type in (messaging,space)		
+stamped:implication#8/post-room	room			CONTRIBUTE	CREATE_MESSAGE_REPLY	auth_source.comments_enabled in (true)		
+stamped:implication#9/room	room			CONTRIBUTE	CREATE_MESSAGE_REACTION			
+design:FC-PL moderate: DELETE implies DELETE_MESSAGE	room			DELETE	DELETE_MESSAGE			
+design:READ implies READ_META on account	account			READ	READ_META			
+design:READ implies READ_META on ai_persona	ai_persona			READ	READ_META			
+design:READ implies READ_META on ai_server	ai_server			READ	READ_META			
+design:READ implies READ_META on anonymous	anonymous			READ	READ_META			
+design:READ implies READ_META on document	document			READ	READ_META			
+design:READ implies READ_META on forum	forum			READ	READ_META			
+design:READ implies READ_META on forum_category	forum_category			READ	READ_META			
+design:READ implies READ_META on guest	guest			READ	READ_META			
+design:READ implies READ_META on innovation_hub	innovation_hub			READ	READ_META			
+design:READ implies READ_META on innovation_pack	innovation_pack			READ	READ_META			
+design:READ implies READ_META on licensing	licensing			READ	READ_META			
+design:READ implies READ_META on membership_request	membership_request			READ	READ_META			
+design:READ implies READ_META on messaging	messaging			READ	READ_META			
+design:READ implies READ_META on organization	organization			READ	READ_META			
+design:READ implies READ_META on parked_actor	parked_actor			READ	READ_META			
+design:READ implies READ_META on platform	platform			READ	READ_META			
+design:READ implies READ_META on room	room			READ	READ_META			
+design:READ implies READ_META on service_actor	service_actor			READ	READ_META			
+design:READ implies READ_META on template	template			READ	READ_META			
+design:READ implies READ_META on user	user			READ	READ_META			
+design:READ implies READ_META on tombstone	tombstone			READ	READ_META			
+design:Security authentication disclosure users admin	user			PLATFORM_USERS_ADMIN	READ_USER_AUTHENTICATION			
+design:S25-AUTHZ-REQUEST-READ GRANT implies READ	membership_request			GRANT	READ			
+design:S25-AUTHZ-REQUEST-READ UPDATE implies READ	membership_request			UPDATE	READ			
+design:S25-AUTHZ-REQUEST-READ support implies READ	membership_request			PLATFORM_SUPPORT_ORG_MEMBERSHIP	READ			
+design:S25-AUTHZ-REQUEST-READ GRANT implies READ_META	membership_request			GRANT	READ_META			
+design:S25-AUTHZ-REQUEST-READ UPDATE implies READ_META	membership_request			UPDATE	READ_META			
+design:S25-AUTHZ-REQUEST-READ PLATFORM_SUPPORT_ORG_MEMBERSHIP implies READ_META	membership_request			PLATFORM_SUPPORT_ORG_MEMBERSHIP	READ_META			
+design:platform roster READ by PLATFORM_ROLE_HOLDERS_READ	platform			PLATFORM_ROLE_HOLDERS_READ	READ			
+design:platform roster READ by FEATURE_ROLE_HOLDERS_READ	platform			FEATURE_ROLE_HOLDERS_READ	READ			
+design:platform roster READ_META by PLATFORM_ROLE_HOLDERS_READ	platform			PLATFORM_ROLE_HOLDERS_READ	READ_META			
+design:platform roster READ_META by FEATURE_ROLE_HOLDERS_READ	platform			FEATURE_ROLE_HOLDERS_READ	READ_META			
+design:forum discussion moderator UPDATE	post			PLATFORM_FORUM_MANAGE	UPDATE	auth_source.entity_type in (forum_category)		
+design:forum discussion moderator DELETE	post			PLATFORM_FORUM_MANAGE	DELETE	auth_source.entity_type in (forum_category)		
+design:forum discussion moderator MOVE	post			PLATFORM_FORUM_MANAGE	MOVE	auth_source.entity_type in (forum_category)		
+design:S30-CONTRIBUTORS-MODE-UPDATE-EDITS	document			UPDATE	UPDATE_CONTENT	self.content_update in (contributors)		
+design:WP-C8 preserve user account link disclosure	user			READ_USER_PII	READ_ACTOR_ACCOUNT			
+design:WP-C8 preserve organization account link disclosure	organization			UPDATE	READ_ACTOR_ACCOUNT			

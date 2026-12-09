@@ -1,0 +1,10 @@
+), answered_leaves AS (
+ -- a reference inside a settings value is answered only on an affirmative verdict: its target's READ or READ_META and the
+ -- declared reference privilege; a reference without a declaration answers nothing (fail closed, never a NULL verdict)
+ SELECT x.owner,x.field,x.leaf,x.id,(x.id IN (SELECT y.target FROM verdict y WHERE y.privilege IN ('READ','READ_META'))) IS TRUE
+  AND (x.control='no_requirement' OR (x.id,x.privilege) IN (SELECT y.target,y.privilege FROM verdict y)) IS TRUE AS answered
+ FROM home x
+), answer AS MATERIALIZED (
+ SELECT x.owner,((array_agg(x.id) FILTER (WHERE x.field='settings.home_space.id' AND x.answered))[1])::uuid AS home_id,
+  array_agg(x.leaf) FILTER (WHERE NOT x.answered)::text[] AS masked_leaves
+ FROM answered_leaves x GROUP BY x.owner

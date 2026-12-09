@@ -1,0 +1,26 @@
+fact_id	entity_type	default_value	machine	basis
+allow_callouts	space			
+allow_guests	space	(boolean,f,,)		
+allow_platform_support_as_admin	space	(boolean,f,,)		
+allow_subspaces	space			
+inherit_membership	space			
+membership_policy	space			
+parent_rights_policy	space			
+subspace_invites	space	(boolean,f,,)		
+visibility	space		space	
+allow_callouts	knowledge_base	(boolean,f,,)		
+contents_visible	knowledge_base	(boolean,f,,)		
+comments_enabled	post	(boolean,t,,)		
+discussion_privacy	post	(string,,,authenticated)		
+draft_filter	post	(string,,,published)	post	
+content_update	document	(string,,,admins)		
+lifecycle_state	membership_request			
+who_may_read	virtual_contributor	(string,,,host_community)		
+response_readers	post			
+promote	space	(boolean,f,,)		
+promote	innovation_pack	(boolean,f,,)		
+promote	virtual_contributor	(boolean,f,,)		
+contact	user	(string,,,any_registered)		
+contact	organization	(string,,,any_registered)		
+contact	virtual_contributor	(string,,,any_registered)		
+email_contact	user	(boolean,f,,)		

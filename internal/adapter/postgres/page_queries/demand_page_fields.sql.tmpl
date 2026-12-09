@@ -1,0 +1,2 @@
+ UNION SELECT CASE WHEN f.platform_scoped THEN i.platform ELSE p.id END,f.privilege
+ FROM shown p JOIN read_field_type f ON f.entity_type=p.entity_type AND f.page CROSS JOIN input i

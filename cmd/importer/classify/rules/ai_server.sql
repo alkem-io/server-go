@@ -1,0 +1,2 @@
+-- valid: the AI server is a root singleton (AiServerService.getAiServerOrFail loads the one row with `where: {}`), held by no other entity (no FK into ai_server except ai_persona.aiServerId, its children); no legacy rule refuses it
+-- cite: S:services/ai-server/ai-server/ai.server.entity.ts:8-16; S:services/ai-server/ai-server/ai.server.service.ts:359-373

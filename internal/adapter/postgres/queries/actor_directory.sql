@@ -1,0 +1,39 @@
+-- name: DirectoryActors :many
+-- Query.actors' ordinary directory: the asked kinds' actors in creation order (legacy
+-- rowId order), minus the declared directory listing exclusions (the kind's listing_exclusions, and a service
+-- profile's service_profile_listing_exclusions), a display-name substring when terms is given. Each asked kind's gate is its
+-- declared `actors` field privilege at the platform (users READ_USERS, legacy usersPaginated, user.resolver.queries.ts:45-63);
+-- a kind declaring none has no gate. Each candidate's own READ_META decides it before the page boundary, in
+-- chunks of page_size doubling until the page is full or the candidates end (subtree.sql's list chunks), so a face the
+-- viewer may not read never takes a slot and only the span the page needs is decided.
+WITH RECURSIVE asked AS MATERIALIZED (
+ SELECT DISTINCT f.privilege FROM entity_type_config c CROSS JOIN LATERAL unnest(c.read_field_privileges) f(field,privilege)
+ WHERE c.entity_type=ANY(sqlc.arg(types)::public.authz_entity_type[]) AND f.field::text='actors'
+), gate AS MATERIALIZED (
+ SELECT NOT EXISTS(SELECT FROM asked a WHERE a.privilege NOT IN (SELECT v.privilege FROM authz_evaluate(ARRAY(
+  SELECT ROW(platform_id(),a.privilege)::public.authz_demand FROM asked a),false) v(target,privilege,allowed,proofs) WHERE v.allowed)) AS allowed
+), candidates AS MATERIALIZED (
+ SELECT row_number() OVER (ORDER BY e.created_at,e.id) AS pos,e.id,e.created_at FROM entity e
+ WHERE (SELECT allowed FROM gate) AND e.entity_type=ANY(sqlc.arg(types)::public.authz_entity_type[])
+  AND NOT EXISTS(SELECT FROM entity_type_config c WHERE c.entity_type=e.entity_type AND ('directory'=ANY(c.listing_exclusions)
+   OR 'directory'=ANY(c.service_profile_listing_exclusions) AND EXISTS(SELECT FROM entity_attribute a JOIN attribute_type t
+   ON t.id=a.attribute_type_id AND t.namespace='core' AND t.name='service_profile' WHERE a.entity_id=e.id AND a.value='true'::jsonb)))
+  AND (sqlc.narg(terms)::text IS NULL OR EXISTS(SELECT FROM profile p WHERE p.entity_id=e.id AND p.display_name ILIKE '%'||sqlc.narg(terms)::text||'%'))
+  AND (sqlc.narg(after_at)::timestamptz IS NULL OR (e.created_at,e.id)>(sqlc.narg(after_at)::timestamptz,sqlc.narg(after_id)::uuid))
+), chunk(k,hi,found,pos) AS (
+ -- the progress row (pos NULL) carries the decided span and the readable count; the readable candidates ride beside it
+ SELECT 0,0::bigint,0::bigint,NULL::bigint
+ UNION ALL
+ SELECT w.k+1,w.hi+(sqlc.arg(page_size)::integer::bigint<<w.k),w.found+count(d.pos) OVER (),d.pos
+ FROM chunk w CROSS JOIN LATERAL (
+  SELECT NULL::bigint AS pos
+  UNION ALL
+  SELECT c.pos FROM authz_evaluate(ARRAY(SELECT ROW(c.id,'READ_META'::public.authz_privilege)::public.authz_demand FROM candidates c
+   WHERE c.pos>w.hi AND c.pos<=w.hi+(sqlc.arg(page_size)::integer::bigint<<w.k)),false) v(target,privilege,allowed,proofs)
+  JOIN candidates c ON c.id=v.target WHERE v.allowed) d
+ WHERE w.pos IS NULL AND w.found<sqlc.arg(page_size)::integer::bigint AND EXISTS(SELECT FROM candidates c WHERE c.pos>w.hi)
+), page AS MATERIALIZED (
+ SELECT c.id,c.created_at FROM chunk w JOIN candidates c ON c.pos=w.pos ORDER BY c.pos LIMIT sqlc.arg(page_size)::integer
+)
+SELECT g.allowed::boolean AS allowed,x.id,x.created_at FROM gate g LEFT JOIN page x ON g.allowed
+ORDER BY x.created_at,x.id;

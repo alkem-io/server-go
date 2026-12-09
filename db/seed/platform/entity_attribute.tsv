@@ -1,0 +1,2 @@
+entity_id	attribute_type_id	value	updated_by	basis
+00000000-0000-0000-0000-000000000001	core.platform_settings	{"iframe_allowlist":[],"notificationEmailBlacklist":[]}	00000000-0000-0000-0000-00000000000b	

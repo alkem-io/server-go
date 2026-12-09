@@ -1,0 +1,3 @@
+ UNION SELECT r.id,unnest(CASE WHEN r.ref='actor' AND 'privileges'=ANY(sqlc.narg(actor_fields)::text[])
+  THEN enum_range(NULL::public.authz_privilege) ELSE '{READ,READ_META}'::public.authz_privilege[] END)
+ FROM refs r WHERE r.ref NOT IN ('child','room_ref')

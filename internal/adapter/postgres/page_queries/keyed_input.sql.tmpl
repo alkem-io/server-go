@@ -1,0 +1,20 @@
+-- Route and explicit-key reads do not need a cursor, list candidates or a subtree walk.
+), route_verdict AS MATERIALIZED (
+ -- Admit only the deepest match. A hidden terminal never discloses a shorter match.
+ SELECT r.id,ARRAY(SELECT v.privilege
+  FROM public.authz_evaluate(ARRAY[ROW(r.id,'READ')::public.authz_demand,ROW(r.id,'READ_META')::public.authz_demand],false) v(target,privilege,allowed,proofs)
+  WHERE v.allowed ORDER BY v.privilege) AS held
+ FROM route r JOIN input i ON i.filters_valid AND i.include_root WHERE r.id IS NOT NULL
+), status AS (
+ SELECT true AS cursor_valid,true AS ended,NULL::text AS order_name,(SELECT held FROM route_verdict)::text[] AS root_privileges
+), total AS (
+ SELECT NULL::bigint AS total
+), participation AS (
+ SELECT NULL::uuid AS id,NULL::timestamptz AS last WHERE false
+), listed AS MATERIALIZED (
+ SELECT l.rank,l.id::uuid AS id,NULL::uuid AS link,l.held,NULL::boolean AS pinned,NULL::integer AS sort_order,
+  NULL::jsonb AS settings,NULL::boolean AS pr_c,NULL::profile AS stored_profile,
+  NULL::public.authz_entity_type AS etype,NULL::text AS handle,NULL::timestamptz AS created_at,NULL::text AS vis
+ FROM (SELECT 1::bigint AS rank,r.id,r.held FROM route_verdict r WHERE cardinality(r.held)>0
+  UNION ALL SELECT x.n,x.id,NULL::public.authz_privilege[] FROM input i,unnest(i.ids) WITH ORDINALITY x(id,n)) l,input i
+ WHERE l.rank<=i.first+1

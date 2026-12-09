@@ -1,0 +1,632 @@
+package matrixclient
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/app"
+)
+
+const (
+	slidingSyncPath = "/unstable/org.matrix.simplified_msc3575/sync"
+	slidingPosition = "sliding"
+)
+
+type slidingRoomConfig struct {
+	TimelineLimit int        `json:"timeline_limit"`
+	RequiredState [][]string `json:"required_state"`
+}
+
+type slidingList struct {
+	slidingRoomConfig
+	Ranges  [][]int `json:"ranges"`
+	Filters struct {
+		DM           *bool     `json:"is_dm"`
+		Invite       *bool     `json:"is_invite"`
+		RoomTypes    []*string `json:"room_types"`
+		NotRoomTypes []*string `json:"not_room_types"`
+		Tags         []string  `json:"tags"`
+		NotTags      []string  `json:"not_tags"`
+	} `json:"filters"`
+}
+
+type slidingExtension struct {
+	Enabled bool     `json:"enabled"`
+	Rooms   []string `json:"rooms"`
+	Lists   []string `json:"lists"`
+}
+
+type slidingRequest struct {
+	SetPresence       *string                      `json:"set_presence"`
+	ConnID            syncConnection               `json:"conn_id"`
+	Lists             map[string]slidingList       `json:"lists"`
+	RoomSubscriptions map[string]slidingRoomConfig `json:"room_subscriptions"`
+	Extensions        map[string]slidingExtension  `json:"extensions"`
+}
+
+type slidingRoutes struct {
+	conversationRoutes
+	typing app.SyncTyping
+}
+
+// Sliding serves the pinned Web Labs and Element X MSC4186 request and response.
+func (s *SyncRoutes) Sliding(r chi.Router, reader ConversationReader, wakes app.SyncWakes, typing app.SyncTyping) {
+	sliding := slidingRoutes{conversationRoutes: conversationRoutes{SyncRoutes: s, reader: reader, wakes: wakes}, typing: typing}
+	r.Post(slidingSyncPath, sliding.sync)
+}
+
+func (s *slidingRoutes) sync(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	raw, err := readSendBody(w, r, s.MaxRequestBytes)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	var wire *slidingRequest
+	if err := json.Unmarshal(raw, &wire); err != nil || wire == nil {
+		WriteError(w, BadJSON("invalid sliding sync request"))
+		return
+	}
+
+	mode, err := syncPresenceMode(r.URL.Query(), wire.SetPresence)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	body, err := wire.request(s.IDs)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	page, err := s.read(r.Context(), r, sess, body, mode)
+	if err != nil {
+		if r.Context().Err() == nil {
+			s.fail(w, "sliding sync", err)
+		}
+		return
+	}
+	WriteJSON(w, http.StatusOK, page)
+}
+
+func (r slidingRequest) request(ids MatrixIDs) (*slidingSelection, error) {
+	if len(r.Lists) > 100 || len(r.ConnID) > 16 {
+		return nil, InvalidParam("too many lists or invalid conn_id")
+	}
+	request := &slidingSelection{request: r, lists: make(map[string]app.SyncListRequest), subscriptions: make(map[uuid.UUID]slidingRoomConfig)}
+	for name, list := range r.Lists {
+		if len(name) > 64 {
+			return nil, InvalidParam("list name is too long")
+		}
+		if err := list.validate(); err != nil {
+			return nil, err
+		}
+		f := list.Filters
+		entry := app.SyncListRequest{Filters: app.SyncListFilters{IsDM: f.DM, IsInvite: f.Invite,
+			RoomTypes: f.RoomTypes, NotRoomTypes: f.NotRoomTypes, Tags: f.Tags, NotTags: f.NotTags}}
+		for _, rg := range list.Ranges {
+			if len(rg) != 2 || rg[0] < 0 || rg[1] < rg[0] {
+				return nil, InvalidParam("ranges must contain ordered nonnegative pairs")
+			}
+			entry.Ranges = append(entry.Ranges, [2]int{rg[0], rg[1]})
+		}
+		request.lists[name] = entry
+	}
+	for wire, cfg := range r.RoomSubscriptions {
+		if err := cfg.validate(); err != nil {
+			return nil, err
+		}
+		if id, err := ids.ParseRoom(wire); err == nil {
+			request.subscriptions[id] = cfg
+		}
+	}
+	return request, nil
+}
+
+func (c slidingRoomConfig) validate() error {
+	if c.TimelineLimit < 0 || c.TimelineLimit > 1000 {
+		return InvalidParam("timeline_limit")
+	}
+	for _, pair := range c.RequiredState {
+		if len(pair) != 2 || pair[0] == "" {
+			return InvalidParam("required_state must contain [type,state_key] pairs")
+		}
+		if (pair[1] == "$ME" || pair[1] == "$LAZY") && pair[0] != "m.room.member" {
+			return InvalidParam("$ME and $LAZY select member state")
+		}
+	}
+	return nil
+}
+
+type slidingSelection struct {
+	request               slidingRequest
+	lists                 map[string]app.SyncListRequest
+	subscriptions         map[uuid.UUID]slidingRoomConfig
+	eligible              map[uuid.UUID]bool
+	eligibleConversations []app.ConversationSyncRoom
+	selected              map[uuid.UUID]slidingRoomConfig
+	windows               map[string]app.SyncListWindow
+}
+
+func (s *slidingSelection) choose(rooms []app.ConversationSyncRoom, delivery *syncDelivery) map[uuid.UUID]app.ConversationSyncWindow {
+	s.eligible = make(map[uuid.UUID]bool, len(rooms))
+	s.eligibleConversations = rooms
+	list := make([]app.SyncListRoom, 0, len(rooms))
+	for _, room := range rooms {
+		s.eligible[room.ID] = true
+		list = append(list, app.SyncListRoom{ID: room.ID, Activity: room.Activity, Space: room.State.IsSpace, DM: room.DirectPeer != uuid.Nil, Tags: room.Tags})
+	}
+	s.windows = app.SyncListWindows(list, s.lists)
+	s.selected = make(map[uuid.UUID]slidingRoomConfig)
+	for name, window := range s.windows {
+		for _, id := range window.IDs {
+			s.add(id, s.request.Lists[name].slidingRoomConfig)
+		}
+	}
+	for room, cfg := range s.subscriptions {
+		if s.eligible[room] {
+			s.add(room, cfg)
+		}
+	}
+	out := make(map[uuid.UUID]app.ConversationSyncWindow, len(s.selected))
+	for room, cfg := range s.selected {
+		_, delivered := delivery.old[room]
+		limit := (app.ConversationSyncRead{Limit: cfg.TimelineLimit}).TimelineLimit()
+		out[room] = app.ConversationSyncWindow{Limit: limit, Fresh: !delivered || limit > delivery.depth[room], FullRoster: cfg.fullRoster()}
+	}
+	return out
+}
+
+func (s *slidingSelection) add(id uuid.UUID, cfg slidingRoomConfig) {
+	selected := s.selected[id]
+	selected.TimelineLimit = max(selected.TimelineLimit, cfg.TimelineLimit)
+	selected.RequiredState = append(selected.RequiredState, cfg.RequiredState...)
+	s.selected[id] = selected
+}
+
+func (c slidingRoomConfig) fullRoster() bool {
+	for _, pair := range c.RequiredState {
+		if pair[0] == "m.room.member" && pair[1] != "$LAZY" && pair[1] != "$ME" {
+			return true
+		}
+	}
+	return slices.ContainsFunc(c.RequiredState, func(pair []string) bool { return pair[0] == "*" && pair[1] == "*" }) &&
+		!slices.ContainsFunc(c.RequiredState, func(pair []string) bool { return pair[0] == "m.room.member" && pair[1] == "$LAZY" })
+}
+
+func (s *slidingRoutes) read(ctx context.Context, r *http.Request, sess Session, selection *slidingSelection, mode string) (map[string]any, error) {
+	query := r.URL.Query()
+	var cursor conversationCursor
+	token := query.Get("pos")
+	if token != "" && (s.Tokens.open(token, slidingPosition, &cursor) != nil || cursor.Snapshot == "" || cursor.Delivery == uuid.Nil) {
+		return nil, unknownSlidingPosition()
+	}
+	var wait time.Duration
+	if raw := query.Get("timeout"); raw != "" {
+		ms, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil || ms < 0 {
+			return nil, InvalidParam("timeout")
+		}
+		wait = min(time.Duration(ms)*time.Millisecond, s.MaxTimeout)
+	}
+	delivery, err := startSyncDelivery(ctx, s.Deliveries, cursor, sess.DeviceID, slidingPosition, selection.request.ConnID)
+	if err != nil {
+		return nil, err
+	}
+	delivery.presence = mode
+	req := app.ConversationSyncRead{
+		RoomTags: s.RoomTags != nil,
+		Roster:   true, Lazy: true, Markers: selection.request.Extensions["receipts"].Enabled || selection.request.Extensions["account_data"].Enabled,
+		Preferences: selection.request.Extensions["account_data"].Enabled, DeliveredMembers: delivery.deliveredMembers(s.IDs),
+		SelectRooms: func(rooms []app.ConversationSyncRoom) map[uuid.UUID]app.ConversationSyncWindow {
+			return selection.choose(rooms, delivery)
+		},
+	}
+	req.SnapshotOnly = len(selection.lists) == 0 && len(selection.subscriptions) == 0 && len(delivery.old) == 0 && !req.Preferences
+	if token != "" {
+		if delivery.previous == nil {
+			return nil, unknownSlidingPosition()
+		}
+		req.Since = &cursor.ConversationSnapshot
+	}
+	return s.pollSliding(ctx, sess, req, selection, delivery, wait)
+}
+
+func unknownSlidingPosition() *Error {
+	return &Error{Status: http.StatusBadRequest, Code: "M_UNKNOWN_POS", Message: "unknown position"}
+}
+
+func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.ConversationSyncRead,
+	selection *slidingSelection, delivery *syncDelivery, wait time.Duration,
+) (map[string]any, error) {
+	var ready, wakeTyping <-chan struct{}
+	if req.Since != nil && wait > 0 {
+		wake, cancel := s.wakes.Subscribe()
+		ready = wake
+		defer cancel()
+		if selection.request.Extensions["typing"].Enabled {
+			wake, cancel := s.subscribeTyping()
+			wakeTyping = wake
+			defer cancel()
+		}
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		page, err := s.reader.ReadConversationSync(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		if req.Since != nil && !page.Next.SameCluster(req.Since) {
+			return nil, unknownSlidingPosition()
+		}
+		delivery.next.Rooms = delivery.next.Rooms[:0]
+		out, changed, err := s.render(ctx, sess, page, selection, delivery)
+		if err != nil {
+			return nil, err
+		}
+		if wait == 0 || req.Since == nil || changed {
+			return out, delivery.save(ctx)
+		}
+		timedOut, err := waitForSync(ctx, ready, wakeTyping, timer.C)
+		if err != nil {
+			return nil, err
+		}
+		if timedOut {
+			wait = 0
+		}
+	}
+}
+
+func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.ConversationSyncPage,
+	selection *slidingSelection, delivery *syncDelivery,
+) (map[string]any, bool, error) {
+	typists, err := s.slidingTyping(ctx, page.Rooms, selection)
+	if err != nil {
+		return nil, false, err
+	}
+	aux := slidingAuxiliary{typing: make(map[string]any), tags: make(map[string][]any)}
+	rooms := make(map[string]any, len(page.Rooms))
+	for _, room := range page.Rooms {
+		if account := selection.request.Extensions["account_data"]; !account.Enabled || !selection.includes(account, room.ID, s.IDs) {
+			room.TagData = nil
+		}
+		roomView, err := s.room(sess, room, page.RoomFacts, selection.selected[room.ID], delivery, typists[room.ID], aux)
+		if err != nil {
+			return nil, false, err
+		}
+		if roomView != nil {
+			rooms[s.IDs.Room(room.ID)] = roomView
+		}
+	}
+	if err := s.removals(sess, page.Left, rooms, selection, delivery); err != nil {
+		return nil, false, err
+	}
+	pos, err := delivery.seal(ctx, s.Tokens, slidingPosition, conversationCursor{ConversationSnapshot: page.Next})
+	if err != nil {
+		return nil, false, err
+	}
+	extensions, changed, err := s.extensions(sess, page, selection, pos, aux)
+	if err != nil {
+		return nil, false, err
+	}
+	return map[string]any{"pos": pos, "lists": s.wireLists(selection.windows), "rooms": rooms, "extensions": extensions},
+		len(rooms) != 0 || changed, nil
+}
+
+func (s *slidingRoutes) wireLists(windows map[string]app.SyncListWindow) map[string]any {
+	lists := make(map[string]any, len(windows))
+	for name, list := range windows {
+		ops := make([]any, 0, len(list.Ops))
+		for _, op := range list.Ops {
+			rooms := make([]string, 0, len(op.Rooms))
+			for _, room := range op.Rooms {
+				rooms = append(rooms, s.IDs.Room(room))
+			}
+			ops = append(ops, map[string]any{"op": "SYNC", "range": op.Range, "room_ids": rooms})
+		}
+		lists[name] = map[string]any{"count": list.Count, "ops": ops}
+	}
+	return lists
+}
+
+func (s *slidingRoutes) room(sess Session, room app.ConversationSyncRoom, facts *app.SyncRoomFacts,
+	cfg slidingRoomConfig, delivery *syncDelivery, typing json.RawMessage, aux slidingAuxiliary,
+) (map[string]any, error) {
+	state, err := s.joinedState(sess.ActorID, room, facts)
+	if err != nil {
+		return nil, err
+	}
+	limit := (app.ConversationSyncRead{Limit: cfg.TimelineLimit}).TimelineLimit()
+	_, seen := delivery.old[room.ID]
+	now := time.Now()
+	if typing != nil {
+		state = append(state, app.SyncStateEvent{Type: "m.typing", Content: typing})
+	}
+	if room.TagData != nil {
+		state = append(state, app.SyncStateEvent{Type: roomTagType, Content: room.TagData})
+	}
+	changed := delivery.selectedChanges(room.ID, state, !seen, limit, cfg.stateSelector(s.IDs.User(sess.ActorID)))
+	changed = slices.DeleteFunc(changed, func(event app.SyncStateEvent) bool { return aux.take(s.IDs.Room(room.ID), event) })
+	timeline, err := s.events(room, true)
+	if err != nil {
+		return nil, err
+	}
+	if seen && len(changed) == 0 && len(timeline) == 0 && len(room.Markers) == 0 {
+		return nil, nil
+	}
+	out := map[string]any{
+		"timeline": timeline, "limited": room.Limited, "num_live": room.NumLive,
+		"bump_stamp": room.Activity, "invited_count": 0,
+	}
+	if !seen {
+		out["initial"] = true
+	}
+	if len(timeline) != 0 {
+		backfill, err := s.backfill(sess.ActorID, room)
+		if err != nil {
+			return nil, err
+		}
+		out["prev_batch"] = backfill
+	}
+	if room.DirectPeer != uuid.Nil {
+		out["is_dm"] = true
+	}
+	s.summaries(room, facts, out)
+	var stateEvents = make([]any, 0, len(changed))
+	for _, event := range changed {
+		if err := slidingRoomField(event, out); err != nil {
+			return nil, err
+		}
+		stateEvents = append(stateEvents, s.stateEvent(room.ID, room.State.CreatedAt, event, now))
+	}
+	out["required_state"] = stateEvents
+	return out, nil
+}
+
+func (s *slidingRoutes) summaries(room app.ConversationSyncRoom, facts *app.SyncRoomFacts, out map[string]any) {
+	if room.Unread != nil {
+		out["notification_count"], out["highlight_count"] = room.Unread.Notifications, room.Unread.Highlights
+	}
+	if !room.IsConversation {
+		return
+	}
+	out["joined_count"] = room.Others + 1
+	if room.State.Name == "" && len(room.Heroes) != 0 {
+		heroes := make([]any, 0, len(room.Heroes))
+		for _, person := range room.Heroes {
+			hero := map[string]any{"user_id": s.IDs.User(person.ActorID)}
+			if person.DisplayName != "" {
+				hero["displayname"] = person.DisplayName
+			}
+			if profile := facts.Profiles[person.ActorID]; profile.AvatarLocatorID != nil {
+				hero["avatar_url"] = s.IDs.Media(*profile.AvatarLocatorID)
+			}
+			heroes = append(heroes, hero)
+		}
+		out["heroes"] = heroes
+	}
+}
+
+func slidingRoomField(event app.SyncStateEvent, room map[string]any) error {
+	var value struct {
+		Name string  `json:"name"`
+		URL  *string `json:"url"`
+	}
+	switch event.Type {
+	case "m.room.name", "m.room.avatar":
+		if err := json.Unmarshal(event.Content, &value); err != nil {
+			return err
+		}
+		if event.Type == "m.room.name" {
+			room["name"] = value.Name
+		} else {
+			room["avatar"] = value.URL
+		}
+	}
+	return nil
+}
+
+func (c slidingRoomConfig) stateSelector(viewer string) func(app.SyncStateEvent) bool {
+	all := slices.ContainsFunc(c.RequiredState, func(pair []string) bool { return pair[0] == "*" && pair[1] == "*" })
+	return func(event app.SyncStateEvent) bool {
+		switch event.Type {
+		case "m.room.name", "m.room.avatar", "m.room.topic", "m.room.power_levels", "m.typing", roomTagType:
+			return true
+		case "m.room.member":
+			// The viewer always receives its own membership. Former member changes
+			// clean up state this connection previously saw.
+			switch {
+			case event.StateKey == viewer, string(event.Content) == `{"membership":"leave"}`, string(event.Content) == `{"membership":"ban"}`:
+				return true
+			}
+		}
+		explicit := false
+		for _, pair := range c.RequiredState {
+			if pair[0] == "*" && pair[1] == "*" {
+				continue
+			}
+			if pair[0] != event.Type && pair[0] != "*" {
+				continue
+			}
+			explicit = true
+			if pair[1] == event.StateKey || pair[1] == "*" || pair[1] == "$LAZY" {
+				return true
+			}
+		}
+		return all && !explicit
+	}
+}
+
+func (s *slidingRoutes) removals(sess Session, left []app.MessageRecord, rooms map[string]any,
+	selection *slidingSelection, delivery *syncDelivery,
+) error {
+	delivered := make(map[uuid.UUID]app.MessageRecord, len(left))
+	for _, record := range left {
+		delivered[record.ScopeID] = record
+	}
+	renderer := eventRender{Envelopes: s.Envelopes, now: time.Now()}
+	for id, keys := range delivery.old {
+		if selection.eligible[id] {
+			if _, selected := selection.selected[id]; !selected {
+				delivery.next.Rooms = append(delivery.next.Rooms, deliveredRoom{ID: id, Keys: keys})
+			}
+			continue
+		}
+		var event map[string]any
+		if record, found := delivered[id]; found {
+			leave, err := renderer.record(id, record)
+			if err != nil {
+				return err
+			}
+			event = leave
+		} else {
+			event = s.stateEvent(id, renderer.now, app.SyncStateEvent{Type: "m.room.member", StateKey: s.IDs.User(sess.ActorID),
+				Content: json.RawMessage(`{"membership":"leave"}`)}, renderer.now)
+		}
+		rooms[s.IDs.Room(id)] = map[string]any{"timeline": []any{event}, "required_state": []any{event}, "num_live": 1, "limited": false}
+	}
+	return nil
+}
+
+func (s *slidingRoutes) extensions(sess Session, page app.ConversationSyncPage,
+	selection *slidingSelection, pos string, aux slidingAuxiliary,
+) (map[string]any, bool, error) {
+	out := map[string]any{}
+	ext := selection.request.Extensions
+	records := eventRender{Envelopes: s.Envelopes}
+	changed := false
+	if ext["account_data"].Enabled {
+		data, markChange, err := s.slidingAccountData(sess, page, selection, aux.tags)
+		if err != nil {
+			return nil, false, err
+		}
+		out["account_data"], changed = data, markChange
+	}
+	if ext["receipts"].Enabled {
+		rooms := map[string]any{}
+		for _, room := range page.Rooms {
+			if !selection.includes(ext["receipts"], room.ID, s.IDs) {
+				continue
+			}
+			event, err := records.receipts(room.Markers)
+			if err != nil {
+				return nil, false, err
+			}
+			if event != nil {
+				rooms[s.IDs.Room(room.ID)] = event
+			}
+		}
+		out["receipts"], changed = map[string]any{"rooms": rooms}, changed || len(rooms) != 0
+	}
+	if ext["typing"].Enabled {
+		out["typing"], changed = map[string]any{"rooms": aux.typing}, changed || len(aux.typing) != 0
+	}
+	if ext["e2ee"].Enabled {
+		out["e2ee"] = map[string]any{"device_one_time_keys_count": map[string]int{}, "device_unused_fallback_key_types": []string{},
+			"device_lists": map[string][]string{"changed": {}, "left": {}}}
+	}
+	if ext["to_device"].Enabled {
+		out["to_device"] = map[string]any{"next_batch": pos, "events": []any{}}
+	}
+	return out, changed, nil
+}
+
+type slidingAuxiliary struct {
+	typing map[string]any
+	tags   map[string][]any
+}
+
+func (x slidingAuxiliary) take(room string, event app.SyncStateEvent) bool {
+	switch event.Type {
+	case "m.typing":
+		x.typing[room] = map[string]any{"type": event.Type, "content": event.Content}
+	case roomTagType:
+		x.tags[room] = append(x.tags[room], roomTagAccountData(event.Content))
+	default:
+		return false
+	}
+	return true
+}
+
+func (s *slidingRoutes) slidingAccountData(sess Session, page app.ConversationSyncPage,
+	selection *slidingSelection, rooms map[string][]any,
+) (map[string]any, bool, error) {
+	global := []any{map[string]any{"type": directAccountDataType, "content": s.directRooms(selection.eligibleConversations)}}
+	for _, binding := range preferenceBindings {
+		content, found := page.Preferences[binding.name]
+		if !found {
+			continue
+		}
+		global = append(global, map[string]any{"type": binding.wireType(sess.DeviceID), "content": content})
+		if binding.name == "recent_emoji" {
+			alias, err := recentEmojiTupleContent(content)
+			if err != nil {
+				return nil, false, err
+			}
+			global = append(global, map[string]any{"type": recentEmojiAlias, "content": alias})
+		}
+	}
+	for _, room := range page.Rooms {
+		if !selection.includes(selection.request.Extensions["account_data"], room.ID, s.IDs) {
+			continue
+		}
+		for _, mark := range room.Markers {
+			if mark.Kind != "fully_read" {
+				continue
+			}
+			event, err := accountData(mark)
+			if err != nil {
+				return nil, false, err
+			}
+			id := s.IDs.Room(room.ID)
+			rooms[id] = append(rooms[id], event)
+		}
+	}
+	return map[string]any{"global": global, "rooms": rooms}, len(rooms) != 0, nil
+}
+
+func (s *slidingSelection) includes(ext slidingExtension, room uuid.UUID, ids MatrixIDs) bool {
+	if _, subscribed := s.subscriptions[room]; subscribed && extensionIncludes(ext.Rooms, ids.Room(room)) {
+		return true
+	}
+	for name, window := range s.windows {
+		if extensionIncludes(ext.Lists, name) && slices.Contains(window.IDs, room) {
+			return true
+		}
+	}
+	return false
+}
+
+func extensionIncludes(selectors []string, value string) bool {
+	return selectors == nil || slices.Contains(selectors, "*") || slices.Contains(selectors, value)
+}
+
+func (s *slidingRoutes) slidingTyping(ctx context.Context, rooms []app.ConversationSyncRoom,
+	selection *slidingSelection,
+) (map[uuid.UUID]json.RawMessage, error) {
+	ext := selection.request.Extensions["typing"]
+	if !ext.Enabled {
+		return nil, nil
+	}
+	if s.typing == nil {
+		return nil, errors.New("sliding sync typing store is unbound")
+	}
+	ids := make([]uuid.UUID, 0, len(rooms))
+	for _, room := range rooms {
+		if !room.State.IsSpace && selection.includes(ext, room.ID, s.IDs) {
+			ids = append(ids, room.ID)
+		}
+	}
+	return currentTyping(ctx, s.typing, s.IDs, ids)
+}

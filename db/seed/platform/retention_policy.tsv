@@ -1,0 +1,4 @@
+family	relation	clock_column	action	basis
+attestation	attestation	session	expire	
+credential	credential	expires_at	delete	
+offer	membership_request	expires_at	delete	

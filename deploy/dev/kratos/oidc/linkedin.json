@@ -1,0 +1,12 @@
+{
+  "id": "linkedin",
+  "provider": "linkedin_v2",
+  "client_id": "775c24tex2bnn8",
+  "client_secret": "REPLACE_WITH_YOUR_CLIENT_SECRET",
+  "mapper_url": "file:///etc/config/kratos/oidc/oidc.linkedin.jsonnet",
+  "scope": [
+    "openid",
+    "profile",
+    "email"
+  ]
+}

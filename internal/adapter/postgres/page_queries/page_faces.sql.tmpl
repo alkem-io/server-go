@@ -1,0 +1,86 @@
+), shown_privileges AS MATERIALIZED (
+ SELECT p.id,unnest(p.held) AS privilege FROM shown p
+), can AS MATERIALIZED (
+ -- match all operands against one set of affirmative answers, including the page's listing privileges
+ SELECT o.id,o.name,bool_or(v.id IS NOT NULL) FILTER (WHERE o.any_of) IS NOT FALSE
+  AND bool_and(v.id IS NOT NULL) FILTER (WHERE NOT o.any_of) IS NOT FALSE AS ok
+ FROM operand o LEFT JOIN (
+  SELECT v.target AS id,v.privilege FROM verdict v
+  UNION SELECT p.id,p.privilege FROM shown_privileges p
+ ) v ON v.id=o.target AND v.privilege=o.privilege
+ GROUP BY o.id,o.name HAVING bool_and(o.target IS NOT NULL OR o.resource IN ('comments','space'))
+), node AS MATERIALIZED (
+ -- one row per page space and reference with its listing privileges, decided privileges and can flags, grouped from one
+ -- stream: rows are never looked up one by one, so a low row estimate cannot make this quadratic; an id reached as several references
+ -- takes its root and depth from a reference that carries them (a parent's chain), never from an arbitrary one
+ SELECT u.id,((array_agg(u.ref) FILTER (WHERE u.ref IS NOT NULL))[1])::text AS ref,((array_agg(u.root ORDER BY u.root IS NULL) FILTER (WHERE u.ref IS NOT NULL))[1])::uuid AS root,
+  ((array_agg(u.depth ORDER BY u.root IS NULL) FILTER (WHERE u.ref IS NOT NULL))[1])::bigint AS depth,((array_agg(u.rank) FILTER (WHERE u.ref IS NOT NULL))[1])::bigint AS rank,
+  ((array_agg(u.link) FILTER (WHERE u.ref IS NOT NULL))[1])::uuid AS link,
+  max(u.own_roles) AS own_roles,
+  max(u.lead_ids) AS lead_ids,
+  -- These columns come from the same entity row for every face of an id.
+  any_value(u.entity_type)::public.authz_entity_type AS entity_type,
+  any_value(u.parent)::uuid AS parent,any_value(u.handle)::text AS handle,
+  any_value(u.created_at)::timestamptz AS created_at,
+  COALESCE(bool_or(u.sp_c),false) AS sp_c,bool_or(u.pinned) AS pinned,max(u.sort_order) AS sort_order,
+  (any_value(u.settings) FILTER (WHERE u.sp_c))::jsonb AS settings,COALESCE(bool_or(u.pr_c),false) AS pr_c,
+  any_value(u.stored_profile) AS stored_profile,
+  (array_agg(u.held ORDER BY u.held) FILTER (WHERE u.held IS NOT NULL))::text[] AS held,
+  COALESCE(array_agg(DISTINCT u.privilege ORDER BY u.privilege) FILTER (WHERE u.privilege IS NOT NULL),'{}') AS privileges,
+  array_agg(DISTINCT u.can ORDER BY u.can) FILTER (WHERE u.can IS NOT NULL) AS can_known,
+  array_agg(DISTINCT u.can ORDER BY u.can) FILTER (WHERE u.can_ok) AS can_true
+ FROM (SELECT p.id,'page'::text AS ref,p.root,p.depth,p.o AS rank,p.out_link AS link,NULL::text AS held,NULL::public.authz_privilege AS privilege,
+   NULL::text AS can,NULL::boolean AS can_ok,p.entity_type,p.link AS parent,p.handle,p.created_at,
+   p.sp_c,p.pinned,p.sort_order,p.settings,p.pr_c,p.stored_profile,NULL::text[] AS own_roles,NULL::uuid[] AS lead_ids FROM shown p
+  UNION ALL SELECT p.id,NULL,NULL,NULL,NULL,NULL,p.privilege::text,p.privilege,NULL,NULL,NULL,NULL,NULL,NULL,
+   NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM shown_privileges p
+  -- a parent's root and depth (the spaces above it) from the carried chain
+  UNION ALL SELECT r.id,r.ref,COALESCE(c.root,parent.root),COALESCE(c.spaces-1,parent.depth,-1),NULL,r.link,NULL,NULL,NULL,NULL,r.entity_type,r.link,r.handle,r.created_at,
+   NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM refs r
+   LEFT JOIN chain c ON c.id=r.id AND r.ref='parent'
+   LEFT JOIN shown parent ON r.ref='child' AND parent.id=r.link
+  UNION ALL SELECT v.target,NULL,NULL,NULL,NULL,NULL,NULL,v.privilege,NULL,NULL,NULL,NULL,NULL,NULL,
+   NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM verdict v
+  UNION ALL SELECT c.id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,c.name::text,c.ok,NULL,NULL,NULL,NULL,
+   NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM can c
+  UNION ALL SELECT o.id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,o.roles,NULL FROM own_role o
+  UNION ALL SELECT lo.id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,lo.ids FROM lead_of lo) u
+ GROUP BY u.id HAVING bool_or(u.ref IS NOT NULL)
+), faces AS MATERIALIZED (
+ -- Reuse the disclosed set for every face carrier. Undisclosed references keep their identity only.
+ SELECT n.* FROM node n WHERE n.ref='page' OR 'READ'=ANY(n.privileges) OR n.ref<>'child' AND 'READ_META'=ANY(n.privileges)
+{{template "tiers.sql.tmpl"}}), tag_label AS MATERIALIZED (
+ -- Only disclosed faces with a selected label field supply owner keys for the label read.
+ SELECT h.id AS entity_id,l.value_id,l.sort_order,l.actor_id,a.allowed_fields,h.ref='actor' AS profile
+ FROM faces h JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
+ CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=h.id OFFSET 0) l
+ WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR sqlc.narg(profile_label_names)::text[] IS NOT NULL FROM input i)
+ AND ('tags'=ANY(a.allowed_fields) OR h.ref='actor' AND a.allowed_fields&&sqlc.narg(profile_label_names)::text[])
+), tag_value AS MATERIALIZED (
+ SELECT v.id,v.value,v.choice_set_id FROM choice v
+ WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))
+), tag_set AS MATERIALIZED (
+ -- One set of declarations classifies referenced choice sets, with the profile names supplied by Go.
+ SELECT s.id,t.name FROM choice_set s CROSS JOIN LATERAL (SELECT name FROM attribute_type
+  WHERE id=s.attribute_type_id AND namespace='core' AND name=ANY(ARRAY['tags']||sqlc.narg(profile_label_names)::text[])
+  AND (name='tags' OR kind='choice_set') OFFSET 0) t
+ WHERE s.id=ANY(ARRAY(SELECT DISTINCT v.choice_set_id FROM tag_value v))
+), face_labels AS MATERIALIZED (
+ -- Tags and actor-owned profile labels travel in stored order on the selected face.
+ SELECT l.entity_id,array_agg(v.value ORDER BY l.sort_order,v.id) FILTER (WHERE s.name='tags')::text[] AS tags,
+  array_agg(s.name ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_names,
+  array_agg(v.value ORDER BY l.sort_order,v.id) FILTER (WHERE s.name<>'tags')::text[] AS profile_values
+ FROM tag_label l JOIN tag_value v ON v.id=l.value_id JOIN tag_set s ON s.id=v.choice_set_id
+ WHERE s.name=ANY(l.allowed_fields) AND (s.name='tags' OR l.profile AND l.actor_id IS NULL)
+ GROUP BY l.entity_id
+{{template "root_status.sql.tmpl" .}}), own_role AS MATERIALIZED (
+ -- the viewer's own live roles on the page spaces, one read of the viewer's credentials
+ SELECT c.resource_id AS id,array_agg(c.role::text ORDER BY c.role::text) AS roles
+ FROM input i JOIN credential c ON c.actor_id=i.actor AND (c.expires_at IS NULL OR c.expires_at>now())
+ -- one index scan over the viewer's entries with the page ids as array keys
+ WHERE 'membership'=ANY(i.fields) AND c.resource_id=ANY(ARRAY(SELECT p.id FROM shown p)||
+  CASE WHEN i.parent_membership_status THEN ARRAY(SELECT DISTINCT p.link FROM shown p) ELSE '{}'::uuid[] END)
+ GROUP BY c.resource_id
+), lead_of AS MATERIALIZED (
+ SELECT l.resource_id AS id,array_agg(l.actor_id ORDER BY l.actor_id) AS ids FROM lead l GROUP BY l.resource_id
+{{template "routes.sql.tmpl"}}

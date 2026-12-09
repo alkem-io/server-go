@@ -1,0 +1,37 @@
+# Notifications & activity client surface (read / config / device).
+# No delivery engine: these roots read the retained activity/notification facts and
+# the push_subscription device table; the async fan-out projection, external channels
+# and broadcast/org-message delivery are not part of it. NotificationCategory /
+# NotificationKindInfo already live in public.graphql.
+
+extend type Query {
+  notifications(categories: [NotificationCategory!], first: Int = 20, after: String): NotificationConnection!
+  activity(space: UUID, mine: Boolean, roles: [String!], types: [String!], excludeTypes: [String!], first: Int = 20, after: String): ActivityConnection!
+  spaceActivity(space: UUID!, types: [String!], first: Int = 20, after: String): ActivityConnection!
+}
+
+extend type Viewer {
+  unread: UnreadCounts!
+  pushSubscriptions: [PushSubscription!]!
+}
+
+extend type Mutation {
+  markNotifications(ids: [UUID!], categories: [NotificationCategory!], state: NotificationState!): Viewer!
+  subscribePush(transport: String!, endpoint: String!, keys: JSON, userAgent: String): PushSubscription!
+  unsubscribePush(id: UUID!): Boolean!
+  enablePush(id: UUID!): Boolean!
+  resetPushBadgeCount: Boolean!
+  setSettings(id: UUID!, namespace: String!, name: String!, value: JSON!): Actor!
+  setSecondFactorRequirement(id: UUID!, required: Boolean!): UUID!
+}
+
+enum NotificationState { UNREAD, READ, ARCHIVED }
+
+type Notification { id: UUID!, type: String!, category: NotificationCategory!, payload: JSON!, state: NotificationState!, createdAt: DateTime!, readAt: DateTime }
+
+type Activity { id: UUID!, type: String!, actor: Actor, subject: Node, space: Space, payload: JSON!, createdAt: DateTime! }
+
+type PushSubscription { id: UUID!, transport: String!, status: String!, userAgent: String }
+
+type UnreadCounts { notifications: Int!, byCategory: [CategoryCount!]! }
+type CategoryCount { category: NotificationCategory!, count: Int! }

@@ -1,0 +1,4 @@
+extend type Mutation {
+  moveSpace(id: UUID!, parent: UUID!, account: UUID, autoInvite: Boolean, message: String): Space!
+  convertAgentKnowledge(agent: UUID!): Agent!
+}

@@ -1,0 +1,25 @@
+		{{- $type := $field.TypeReference -}}
+		{{- if and (not $object.Root) (not $field.Stream) $field.IsVariable (not $field.IsResolver) (not $field.HasHaser)
+			(not $field.Args) (not $field.FieldDefinition.Directives) (not ($.AllDirectives.LocationDirectives "FIELD"))
+			(not $type.GQL.Elem) (not $type.IsContext) (eq (printf "%T" $object.Reference) "*types.Pointer")
+			(or $type.IsScalar (eq $type.Definition.Kind "ENUM")) -}}
+			{{- $stock := and $type.Marshaler (eq $type.Marshaler.Pkg.Path "github.com/99designs/gqlgen/graphql") -}}
+			{{- $goType := $type.GO -}}
+			{{- if $type.IsPtr }}{{ $goType = $type.Elem.GO }}{{ end -}}
+			{{- $enum := and (eq $type.Definition.Kind "ENUM") $type.IsMarshaler
+				(eq ($.Config.NewBinder.TypePosition $goType).Filename $.Config.Model.Filename) -}}
+			{{- $model := $object.Reference.Elem.Underlying -}}
+			{{- $direct := false -}}
+			{{- if and (or $stock $enum) (eq (printf "%T" $model) "*types.Struct") -}}
+				{{- range $i := $model.NumFields -}}
+					{{- if eq ($model.Field $i).Name $field.GoFieldName -}}{{- $direct = true -}}{{- break -}}{{- end -}}
+				{{- end -}}
+			{{- end -}}
+			{{- if $direct }}
+		if ec.plainScalars && obj != nil {
+			// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+			scalar := {{$.ECDot}}{{ $type.MarshalFunc }}(nil, field.Selections, obj.{{ $field.GoFieldName }})
+			if scalar != nil {{ if $type.GQL.NonNull }}&& scalar != graphql.Null {{ end }}{ return scalar }
+		}
+			{{- end }}
+		{{- end }}

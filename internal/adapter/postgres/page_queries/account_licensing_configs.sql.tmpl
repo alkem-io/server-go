@@ -1,0 +1,3 @@
+), licensing_configs AS MATERIALIZED (
+ SELECT c.options->'entitlement' AS map,c.creation_rules
+ FROM entity_type_config c WHERE (c.options ? 'entitlement')=(SELECT true WHERE {{.}})

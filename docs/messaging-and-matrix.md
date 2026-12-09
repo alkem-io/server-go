@@ -1,0 +1,352 @@
+# Rooms, messaging and the Matrix client API
+
+The server stores every conversation itself: rooms are entities in the entity tree, and everything said in a room is a row in one PostgreSQL table. There is no Matrix homeserver behind it. The server exposes a subset of the Matrix client-server API under `/_matrix/client` as a translation layer over those rows, so that stock Matrix clients (Element Web, Element X, Element Classic on Android) and the platform's own web client can all read and write the same rooms.
+
+This page describes what a room is, who participates in it, how messages, reactions and attachments are stored, how history and sync work, and which Matrix endpoints exist and how a request is admitted.
+
+| Concern | Where it lives |
+|---|---|
+| Tables, triggers, declared message kinds, authorization rows | `db/schema.sql` |
+| Use cases (send, edit, react, create conversation, sync reads) | `internal/app/native_*.go`, `internal/app/conversation_*.go` |
+| Matrix wire shapes, ID codec, route table, error envelope | `internal/adapter/matrixclient/` |
+| SQL for rooms, rosters, sync and writes | `internal/adapter/postgres/queries/native_*.sql`, `conversation_*.sql`, `matrix_*.sql` |
+| Matrix login, device management, media routes | `internal/adapter/http/matrix_*.go` |
+| Composition and listeners | `cmd/core/main.go`, `cmd/core/matrix_*.go` |
+| Typing store | `internal/adapter/redis/native_typing.go` |
+
+## Rooms
+
+A room is an entity of type `room` with one row in the `room` table. Like every entity it has exactly one parent (`entity.parent_id`), and the parent decides what the room is for.
+
+| Room kind | Parent entity | Created by |
+|---|---|---|
+| `comments` | a post (including forum discussions and calendar events, which are posts) | the post-creation path, `internal/app/content_create.go` |
+| `updates` | a space | the space-creation path, `internal/app/create_space_template.go` |
+| `direct` | the platform's `messaging` entity | `ConversationService.CreateConversation` |
+| `group` | the platform's `messaging` entity | `ConversationService.CreateConversation` |
+
+`comments` and `updates` rooms are *content rooms*: they belong to a piece of content and follow it. `direct` and `group` rooms are *conversations*: they hang under the single `messaging` entity, which is a child of the platform.
+
+The `room` table is small. Beside the kind it keeps `pair_key` (direct rooms only), and two summary columns, `message_count` and `last_message_at`, which the write path maintains in the same transaction as the message. A room has no Matrix ID or alias column; both are derived from the room UUID (see [Matrix identifiers](#matrix-identifiers)).
+
+A direct room is unique per pair of actors. `pair_key` is the two actor UUIDs sorted and joined with `:` (`conversation_pair()`), a partial unique index enforces one direct room per pair, and a trigger makes the kind and the pair immutable.
+
+### Rooms in the Matrix room graph
+
+Matrix clients see a tree of spaces and rooms. The server computes that tree from the entity tree on every read; nothing about it is stored.
+
+- Entity types whose type configuration sets `messaging.matrix_space` appear as Matrix spaces (`m.room.create` with `type: m.space`). In the shipped configuration these are `space`, `knowledge_base`, `forum` and `forum_category`.
+- Every `room` row appears as a Matrix room with a timeline.
+- Entities between a room and its nearest space ancestor (a post, for example) are collapsed: the room's `m.space.parent` points at the nearest readable, joined space above it, and that space lists the room in `m.space.child`.
+- A content room also carries an `io.alkemio.room_context` state event naming its owning space.
+
+The projection query is `internal/adapter/postgres/queries/native_projection.sql`. The setting `MATRIX_EXCLUDED_CONTENT_ROOM_CATEGORIES` removes whole categories of content rooms from this Matrix view; the accepted values are `post`, `callout`, `calendar_event`, `discussion_forum` and `updates`, and the default excludes `post` and `callout`. Excluded rooms still exist and still serve the rest of the product.
+
+## Participants
+
+Who is in a room depends on the kind of room.
+
+### Conversations: explicit members
+
+Membership of a `direct` or `group` room is a `credential` row: actor, room, and the role `admin` or `member`. Creating a conversation inserts the room and grants the credentials in one transaction.
+
+| | Direct | Group |
+|---|---|---|
+| Members | exactly two | creator plus 1 to 99 invitees (100 at most) |
+| Roles at creation | both `admin` | creator `admin`, invitees `member` |
+| Name, topic, avatar | none; clients show the other party | optional; a name is 3 to 128 characters |
+| Second room for the same pair | refused | not applicable |
+
+Creation requires `CREATE` on the `messaging` entity, and every invitee must be an actor on which the creator holds `CREATE_MESSAGE`. That second check is the recipient's own contact rule, so an actor who does not accept messages from the creator cannot be put in a conversation by them. A creator may act on behalf of another actor (`onBehalfOf`) when a delegation allows it.
+
+After creation, group membership changes through the moderation operations: invite, kick, ban, unban, and power-level changes need `GRANT` on the room; rename and avatar change need `UPDATE`. Every operation also needs `READ`. An invite repeats the recipient contact check and the 100-member cap. In a direct room the only permitted operation is re-inviting the other member of the pair after they left. An actor who holds `GRANT` on the room cannot be kicked or banned.
+
+Leaving deletes the caller's own credential and appends a `member` record with `membership: leave` to the room, so other members' clients learn about it from the timeline. A ban is recorded the same way with `membership: ban` and stays visible after the credential is gone.
+
+### Content rooms: inherited participation
+
+Content rooms have no membership rows. Access comes from the authorization verdict on the room, which the room inherits from its parent content:
+
+- Any signed-in actor who can `READ` the room is treated as joined. There is nothing to join or leave.
+- The roster a client sees for a content room is derived: the viewer, the actors who have posted a message in the room (unless a later `leave` record says otherwise), and the actors who hold `DELETE_MESSAGE` there through a credential. Inactive actors are left out.
+- An anonymous viewer of a publicly readable room sees only the senders of the events on the page it is reading.
+
+The roster query is `internal/adapter/postgres/queries/native_membership.sql`.
+
+### Privileges and power levels
+
+The rules below are rows in `db/schema.sql` (`grant_rule`, `inheritance`, `implication`); several of them carry conditions declared in the same tables.
+
+| Source | Effect on a room |
+|---|---|
+| Credential `member` on the room | `READ`, `CONTRIBUTE` |
+| Credential `admin` on the room | `READ`, `CREATE`, `CONTRIBUTE`, `UPDATE`, `DELETE`, `GRANT` |
+| Parent in the tree | the room inherits the parent's privileges, except `GRANT` |
+| `CREATE` or `CONTRIBUTE` | implies `CREATE_MESSAGE`, `CREATE_MESSAGE_REPLY`, `CREATE_MESSAGE_REACTION` |
+| `DELETE` | implies `DELETE_MESSAGE` |
+| `CONTRIBUTE` or `UPDATE` | implies `FILE_UPLOAD` |
+
+Matrix power levels are not stored. `m.room.power_levels` is computed for each reader from current privileges (`internal/app/native_membership.go`):
+
+| Condition | Power level |
+|---|---|
+| Holds `GRANT` in a conversation | 100 |
+| Holds `DELETE_MESSAGE` | 50 |
+| The viewer itself, able to read but not to send | -1 |
+| Everyone else | 0 |
+
+The thresholds are fixed: state changes, invite, kick and ban need 100; redacting others' messages and `@room` notifications need 50. In a Matrix space the level needed to send any event is 100, so spaces are read-only containers.
+
+## Room name, topic and avatar
+
+A room's name, topic and avatar are its entity profile: `profile.display_name`, `profile.tagline` and `profile.avatar_file_id`. Matrix clients receive them as computed `m.room.name`, `m.room.topic` and `m.room.avatar` state events. Because they are computed per reader, a field the reader is not allowed to see is simply absent from that reader's state.
+
+- A content room is created with the name of the content it belongs to.
+- A group conversation gets its name, topic and avatar from `createRoom`, and later from `PUT …/state/m.room.name` and `PUT …/state/m.room.avatar`.
+- A direct conversation has no profile fields. Clients name it after the other party, which sync supplies as room heroes and in the `m.direct` account data.
+
+An avatar is an uploaded media item. Setting it re-points the upload's `link` row to the room with the role `mxc_avatar`, and superseded avatar links are removed in the same write.
+
+## Messages
+
+Everything that happens in a room is a row in `message`. The table is append-only in practice: an update trigger rejects any change to a row's headers, and the payload can change only through redaction or the erasure of a sender's content.
+
+| Column | Meaning |
+|---|---|
+| `id` | UUIDv7; the Matrix event ID is derived from it |
+| `scope_id` | the room (or, for contact messages, the recipient actor) |
+| `kind_id` | the declared kind, a row in `attribute_type` with namespace `native` |
+| `sender_id` | the acting actor |
+| `origin_server_ts` | millisecond timestamp, unique and strictly increasing within a scope |
+| `tx` | the writing transaction's `xid8`, used by sync |
+| `relation_id`, `relation_kind` | the message this one refers to, and how |
+| `reply_root_id` | the thread root, for threaded replies |
+| `owner_actor_id`, `state_key` | set for per-actor and keyed records such as receipts and member changes |
+| `media_file_id`, `media_locator_id` | the attachment, when there is one |
+| `payload` | the kind's JSON body, validated against the kind's schema |
+| `dedupe_key`, `request_hash` | idempotency for client retries |
+
+Order inside a room is `origin_server_ts` alone. Each insert takes `greatest(now, max + 1)` for its scope, and a writer that loses the race for a timestamp reruns its transaction and orders after the winner.
+
+### Declared kinds
+
+| Kind | Purpose | Privilege checked on the room |
+|---|---|---|
+| `text` | plain or HTML message, optional mentions, optional reply or thread relation | `CREATE_MESSAGE` |
+| `media` | image, file, audio or video message | `CREATE_MESSAGE` and `CONTRIBUTE` |
+| `replace` | edit of the sender's own `text` message | `CONTRIBUTE` |
+| `reaction` | emoji reaction to a message | `CREATE_MESSAGE_REACTION` |
+| `redaction` | removal of a `text`, `media` or `reaction` record | `DELETE_MESSAGE`, or none beyond `READ` for the sender's own record |
+| `member` | `leave` or `ban` membership change in a conversation | written by the leave and moderation paths |
+| `receipt`, `private_receipt`, `fully_read` | read position per actor | `READ` |
+| `call_member`, `call_notify` | call signalling, when calling is configured | `CREATE_MESSAGE` |
+| `contact` | a contact message addressed to a user or organization | not a room record; scope is the recipient |
+
+Every write also requires `READ` on the room. In a direct room every write except a redaction additionally requires `CREATE_MESSAGE` on the other party, so the recipient's contact rule keeps applying after the room exists. The single admission query is `NativeMessageSendAllowed` in `internal/adapter/postgres/queries/native_message_write.sql`.
+
+### Write path
+
+All sends go through `NativeMessageService` (`internal/app/native_message_write.go`), whichever client made the request.
+
+1. The caller must be an authenticated actor with a verified message identity (a Matrix device, or a trusted server-side sender). Anonymous actors cannot write.
+2. The client transaction ID is required. It yields the row's `dedupe_key`, and a hash of the request is stored beside it; a retry with the same request returns the original event ID, and the same transaction ID with a different request is refused.
+3. Admission, insert, room summary update and any outbox rows (notifications, activity) commit together.
+4. The stored event, rendered as a client would receive it, may not exceed 65,536 bytes; a larger event rolls the write back (`M_TOO_LARGE`).
+5. An insert trigger issues `pg_notify('native_stream', room)` so waiting syncs wake on commit.
+
+### Replies, threads and edits
+
+- A reply names its target in `relation_id` with relation kind `reply`. The target must be an unredacted `text` or `media` message in the same room.
+- A threaded reply also sets `reply_root_id`. The root must be a top-level `text` or `media` message of the same room; a composite foreign key keeps a root and its replies in one room.
+- An edit is a `replace` record pointing at the original. Only the sender can edit, only `text` messages can be edited, and a redacted message cannot be edited. Readers receive the original event with the latest replacement bundled.
+
+### Reactions
+
+A reaction is a `reaction` record whose `relation_id` is the target message and whose payload holds the key (at most 500 characters). The same actor cannot add the same key to the same message twice (`M_DUPLICATE_ANNOTATION`). Removing a reaction is a redaction of the reaction record. Timeline events carry aggregated reaction counts per key.
+
+### Redaction
+
+A `redaction` record points at its target. An insert trigger then strips the payload of the target, and of every edit of it, down to its reference list, so the removed content no longer exists in the database. Redacting a `text` or `media` message decrements the room's `message_count` and, if it was the newest, recomputes `last_message_at`.
+
+### Mentions
+
+`text`, `media` and `replace` payloads may declare mentions: a list of actor UUIDs and a room-wide flag. The kinds of actor that can be mentioned are set by `matrix.mentionable_actor_kinds` in `alkemio.yml`. The GraphQL query `mentionCandidates(room, prefix, …)` returns the actors eligible to read a room, filtered by name prefix, for a client's autocomplete.
+
+## Attachments
+
+Attachments are ordinary files in the platform's file storage; a message refers to one, it does not embed it.
+
+1. The client uploads to `POST /_matrix/media/v3/upload`. The response is an `mxc://<server>/<locator>` URI whose last segment is the UUID of a `link` row pointing at the stored file.
+2. The client sends an `m.room.message` with `msgtype` `m.image`, `m.file`, `m.audio` or `m.video` and that URI. The server writes a `media` record with `media_file_id` and `media_locator_id` set and associates the file with the room.
+3. Readers fetch bytes from `GET /_matrix/client/v1/media/download/{server}/{id}` or `…/thumbnail/{server}/{id}`. Each request is authorized for the requesting actor at read time (`matrix_media_access` in `db/schema.sql`).
+
+Only `mxc://` URIs of the configured server are accepted. A room's storage bucket and allowed MIME types come from the `room` entity type configuration; `comments` rooms are further limited to JPEG, PNG, WebP and GIF images (`internal/kind/room.go`). The media routes are served by the file service (`cmd/file`), which asks the core service for the verdict; the handlers are in `internal/adapter/http/matrix_media.go`.
+
+## History and sync
+
+### History
+
+`GET /rooms/{roomId}/messages` pages a room's timeline in either direction, at most 1,000 events per page. The companion routes return a single event, an event with its surrounding context, the relations of an event (up to three levels deep), and a room's thread roots ordered by latest reply.
+
+Pagination tokens are opaque envelopes signed with an HMAC key (`MATRIX_SYNC_TOKEN_KEY`). A history token is bound to the actor and the room it was issued for and is rejected anywhere else. Every page is authorized again at read time; holding a token grants nothing.
+
+### Sync
+
+Two sync protocols are served from the same reads:
+
+| Protocol | Endpoint | Used by |
+|---|---|---|
+| Classic sync | `GET /_matrix/client/v3/sync` | Element Web, Element Classic, the platform web client |
+| Simplified sliding sync | `POST /_matrix/client/unstable/org.matrix.simplified_msc3575/sync` | Element X, Element Web with sliding sync enabled |
+
+The sync position is a PostgreSQL snapshot, not a counter. Each response's `next_batch` seals the database's system identifier, its recovery timeline and `pg_current_snapshot()`. The next request returns the messages whose writing transaction (`message.tx`) was not visible in that snapshot. This is why each message records its `xid8`: a transaction that commits late is still delivered, because visibility, not insertion order, decides what is new. If the token comes from a different database cluster or timeline, the server answers with a full state reset instead of an incremental page.
+
+Each sync read runs inside one read-only repeatable-read transaction, so room list, authorization verdicts, rosters and timelines are mutually consistent. The transaction ends before any waiting begins.
+
+Long-polling works as follows. If a read finds nothing new and the client sent a timeout, the request subscribes to two wake sources and reads again when either fires or the timeout passes:
+
+- one process-wide `LISTEN native_stream` connection, fed by the message insert trigger and by membership and room-profile changes;
+- a Redis channel for typing changes.
+
+The wait is capped by `MATRIX_SYNC_MAX_WAIT`. A lost notification is harmless: the timeout ends the wait with an empty, well-formed response and the client polls again.
+
+What a sync response contains:
+
+- joined rooms with their new timeline events, a `prev_batch` history token, and the state events that changed since the last response;
+- rooms the actor left or lost access to, reported as left;
+- account data: `m.direct`, plus a fixed set of client preferences (recent emoji, breadcrumbs, web settings, per-device notification settings, chat presence preference);
+- read receipts, fully-read markers and unread notification and highlight counts, including per-thread counts when the client asks for them;
+- typing notifications and presence of room peers.
+
+The one piece of per-connection state the server keeps is a *delivery record* per device and sync connection: the hashes of the state events already sent, stored as a row of actor state in PostgreSQL. It lets the server send only state that changed, and report a room as left when the actor no longer reaches it. Delivery records expire when idle, and a background sweep removes them.
+
+### Read position, typing and presence
+
+- **Receipts and read markers** are message records (`receipt`, `private_receipt`, `fully_read`) keyed by actor. They are monotone: a marker that would move the position backwards is not written. A receipt can cover the whole room, the main timeline, or one thread.
+- **Typing** is ephemeral and never stored in PostgreSQL. `PUT …/typing/{userId}` writes an expiring entry in Redis after checking the room's typing policy for the caller; sync delivers current typists to readers.
+- **Presence** of room peers is delivered as `m.presence` in sync. `PUT /v3/presence/{userId}/status` sets the actor's own status.
+
+## The Matrix client API
+
+### Scope
+
+The server implements the part of the Matrix client-server API that the supported clients use, and nothing else. It is not a homeserver: there is no federation, no room state resolution, no user registration, and no server-side end-to-end encryption support. `/_matrix/client/versions` advertises Matrix `v1.1` to `v1.11`. An authenticated request to an endpoint outside the subset gets `404 M_UNRECOGNIZED`, or `405` when the path exists with another method.
+
+Target clients:
+
+| Client | Authentication | Sync |
+|---|---|---|
+| Element Web | OAuth 2.0 bearer token (Matrix native OIDC) | classic or sliding |
+| Element X | OAuth 2.0 bearer token (Matrix native OIDC) | sliding |
+| Element Classic (Android) | `m.login.sso` then `m.login.token`, yielding the same kind of bearer token | classic |
+| Platform web client | the platform session cookie | classic, scoped to conversations |
+
+The clients are used unmodified. The platform web client runs a stock Matrix SDK against the same routes.
+
+### Matrix identifiers
+
+Every Matrix identifier is a typed UUID in a fixed text form, produced and parsed by one codec (`internal/adapter/matrixclient/ids.go`). Formatting needs no database lookup.
+
+| Matrix identifier | Form | UUID of |
+|---|---|---|
+| User ID | `@<uuid>:<server>` | the actor (user, organization, virtual contributor, guest) |
+| Room ID | `!<uuid>:<server>` | the room, or the space-like entity projected as a Matrix space |
+| Event ID | `$<uuid>` | the `message` row |
+| Media URI | `mxc://<server>/<uuid>` | the `link` row that locates the file |
+| Device ID (web client) | `<uuid>` | UUIDv5 of the platform session ID |
+
+`<server>` is `MATRIX_SERVER_NAME`. Parsing is strict: only the configured server name and the canonical lowercase dashed UUID form are accepted, so one identity has exactly one address. An identifier confers no permission; every use is authorized.
+
+### Endpoints
+
+All paths are under `/_matrix/client` unless shown otherwise. Legacy `r0` paths are rewritten to `v3` at the edge proxy.
+
+| Area | Endpoints |
+|---|---|
+| Discovery (no authentication) | `GET /.well-known/matrix/client`, `GET /versions`, `GET /v1/auth_metadata` (and its `unstable/org.matrix.msc2965` alias); `/v3/register` answers `M_UNRECOGNIZED` |
+| Login | `GET`/`POST /v3/login`, `GET /v3/login/sso/redirect`, `GET /v3/login/sso/callback`, `POST /v3/logout` |
+| Session | `GET /v3/account/whoami`, `GET /v3/capabilities`, `GET /v3/devices`, `GET /v3/pushers`, `GET /v3/pushrules/`, `GET /v3/thirdparty/protocols` |
+| Sync | `GET /v3/sync`, `POST /unstable/org.matrix.simplified_msc3575/sync`, `POST /v3/user/{userId}/filter`, `GET /v3/user/{userId}/filter/{filterId}` |
+| Timeline reads | `GET /v3/rooms/{roomId}/messages`, `…/event/{eventId}`, `…/context/{eventId}`, `GET /v1/rooms/{roomId}/relations/{eventId}[/{relType}[/{eventType}]]`, `GET /v1/rooms/{roomId}/threads` |
+| Room state reads | `GET /v3/rooms/{roomId}/state[/{eventType}[/{stateKey}]]`, `…/members`, `…/joined_members`, `GET /v1/rooms/{roomId}/hierarchy` |
+| Sending | `PUT /v3/rooms/{roomId}/send/{eventType}/{txnId}` for `m.room.message` and `m.reaction`, `PUT /v3/rooms/{roomId}/redact/{eventId}/{txnId}` |
+| Read position and typing | `POST /v3/rooms/{roomId}/receipt/{receiptType}/{eventId}`, `POST …/read_markers`, `PUT …/typing/{userId}` |
+| Conversations | `POST /v3/createRoom`, `POST /v3/rooms/{roomId}/leave`, `…/invite`, `…/kick`, `…/ban`, `…/unban`, `PUT …/state/m.room.name`, `…/state/m.room.avatar`, `…/state/m.room.power_levels` |
+| Account data | `GET`/`PUT /v3/user/{userId}/account_data/{type}`, `GET /v3/user/{userId}/rooms/{roomId}/account_data/m.fully_read`, `GET`/`PUT`/`DELETE /v3/user/{userId}/rooms/{roomId}/tags[/{tag}]` |
+| Profiles and directory | `GET /v3/profile/{userId}`, `POST /v3/user_directory/search` |
+| Presence | `PUT /v3/presence/{userId}/status` |
+| Device keys | `POST /v3/keys/upload`, `POST /v3/keys/query`; `GET /v3/room_keys/version` answers `M_NOT_FOUND` |
+| Media | `POST /_matrix/media/v3/upload`, `GET /v1/media/download/{server}/{id}[/{name}]`, `GET /v1/media/thumbnail/{server}/{id}`, `GET /v1/media/config` |
+| Calls (only when configured) | `GET /v3/voip/turnServer`, `GET /unstable/org.matrix.msc4143/rtc/transports`, `POST /v3/user/{userId}/openid/request_token`, call-member state and delayed-event routes, `GET /_matrix/federation/v1/openid/userinfo` |
+
+Notes on behaviour that differs from a homeserver:
+
+- `createRoom` only creates private conversations. It accepts `is_direct`, `invite`, `name`, `topic`, the matching private preset, and an initial avatar. Third-party invites, public visibility, federation and encryption are refused.
+- Rooms are not end-to-end encrypted. Discovery sets `io.element.e2ee.force_disable`, and an `m.room.encryption` initial state is refused. Device public keys can be uploaded and queried; there is no key backup.
+- Room state is read-only except for the conversation name, avatar and power levels listed above. Name, topic, avatar, hierarchy edges, membership and power levels are otherwise computed from platform data.
+- Request bodies are decoded strictly: unknown fields are rejected, and bodies are limited to `MATRIX_MAX_REQUEST_BYTES`.
+- Errors use the Matrix envelope (`errcode`, `error`, and `retry_after_ms` with a `Retry-After` header when the condition is temporary).
+
+### How a request is admitted
+
+Admission happens once, before any handler runs. The edge proxy sends every `/_matrix/client` and Matrix media request to a forward-auth endpoint on the core service (`/internal/forward-auth/matrix`, `cmd/core/matrix_gateway.go`). The proxy clears any client-supplied identity headers first. The endpoint resolves the caller and returns two headers that only the proxy can set: the acting actor context and a Matrix identity (device ID, transport, authority). The Matrix routes are mounted on the core service's private listener and read identity only from those headers.
+
+A request is admitted through exactly one of three paths (`internal/adapter/matrixclient/gateway.go`):
+
+| Path | Credential | Conditions |
+|---|---|---|
+| Platform session | the platform session cookie | header `X-Alkemio-Client: web`; header `X-Alkemio-Client-Instance` with a canonical UUID; `Origin`, when present, equal to the platform origin |
+| Bearer | `Authorization: Bearer <token>` or `access_token` query parameter | the token is introspected at the OAuth provider on every request, and the device grant it belongs to must be live |
+| Anonymous peek | no session cookie and no token, with the same two `X-Alkemio-*` headers | read-only routes only |
+
+Rules that apply across the paths:
+
+- A valid platform session takes precedence; a bearer token is considered only when no valid session is present.
+- A presented but invalid session, a session awaiting its second factor, or an unknown token is refused with `M_UNKNOWN_TOKEN`. It is never downgraded to anonymous.
+- If session or token verification cannot be performed, the answer is a retryable `503`, not a denial and not an admission.
+- On the session path, all tabs of one platform session share one device ID. Each tab identifies itself with its instance UUID; the number of concurrently admitted instances per session is capped, idle instances are reclaimed, and `DELETE /api/auth/matrix/instance` releases one explicitly.
+- On the bearer path, the token must belong to a declared OAuth client and to one device grant. Each (actor, device) pair holds one grant with a declared lifecycle; `POST /v3/logout` revokes it.
+- Media requests must carry credentials in the `Authorization` header; an `access_token` query parameter is refused there, because the query string is forwarded to the file service.
+- Cross-origin rules differ by path: session requests allow only the platform origin with credentials; bearer requests allow any origin without credentials.
+
+Anonymous peek covers room messages, a single event, event context, relations, threads and room state. The anonymous actor is evaluated by the same authorization rules as anyone else, so it reads exactly the rooms that are publicly readable. A room it cannot read answers `404 M_NOT_FOUND`, the same as a room that does not exist. There is no anonymous sync, membership, account data or write.
+
+After admission, every handler authorizes its own read or write against current data. Being admitted proves who the caller is; it does not grant access to any room.
+
+### Login for stock clients
+
+Stock clients sign in against the platform's OAuth 2.0 provider. `GET /_matrix/client/v1/auth_metadata` republishes the provider's metadata after verifying the issuer and the capabilities the Matrix SDK requires, and adds the core service's own client registration endpoint (`POST /api/oidc/register`).
+
+Element Classic does not speak OAuth natively, so `/_matrix/client/v3/login` offers `m.login.sso` and `m.login.token`: the SSO redirect runs an authorization-code flow with PKCE on the client's behalf and hands the app a short-lived login token, which the app exchanges for the bearer token. The device ID travels in the requested scope. This path is mounted only when the corresponding OAuth client is declared.
+
+The platform web client needs none of this. The GraphQL field `viewer.matrix` gives it its Matrix user ID, the base URL to use and the session expiry, and `GET /v3/account/whoami` returns its device ID.
+
+## Outside the Matrix API
+
+A few messaging features are reached through GraphQL instead (`internal/adapter/graphql/schema/`):
+
+| Operation | Purpose |
+|---|---|
+| `Room` type (`kind`, `messageCount`, `lastMessageAt`, `can { createMessage react deleteAny }`) | room summary and the caller's capabilities, for pages that show a comment count or a composer |
+| `mentionCandidates` | mention autocomplete for a room |
+| `resetConversation` | clears the history and agent context of a direct conversation between a user and a virtual contributor; requires `CONTRIBUTE` |
+| `sendContactMessage` | sends a `contact` message to a user or organization; it is stored in `message` with the recipient as scope and delivered as a notification, not shown in a room |
+| `config.matrix`, `viewer.matrix` | server name, homeserver URL and session details for the web client |
+
+Live updates for rooms and conversations are delivered through Matrix sync, not through GraphQL subscriptions.
+
+## Configuration
+
+| Setting | Purpose |
+|---|---|
+| `MATRIX_SERVER_NAME` | server part of every Matrix ID; when empty, no Matrix route is mounted |
+| `MATRIX_HOMESERVER_URL` | public base URL published in `/.well-known/matrix/client` |
+| `MATRIX_MAX_REQUEST_BYTES` | request body limit for Matrix routes |
+| `MATRIX_SYNC_TOKEN_KEY` | secret (at least 32 bytes) that signs sync, history and filter tokens |
+| `MATRIX_SYNC_MAX_WAIT` | upper bound of a sync long-poll |
+| `MATRIX_SYNC_POLL`, `MATRIX_SYNC_TYPING_HORIZON` | sync probe interval and retention of the typing change log |
+| `MATRIX_EXCLUDED_CONTENT_ROOM_CATEGORIES` | content-room categories hidden from the Matrix view |
+| `MATRIX_LIVEKIT_SERVICE_URL`, `MATRIX_TURN_URIS`, `MATRIX_TURN_SHARED_SECRET` | enable the call routes |
+| `matrix.mentionable_actor_kinds` (`alkemio.yml`) | actor kinds that can be mentioned |
+
+The loader and its validation are in `internal/config/matrix.go`; a development routing example, including the forward-auth middleware and header stripping, is in `deploy/dev/traefik.yml`.

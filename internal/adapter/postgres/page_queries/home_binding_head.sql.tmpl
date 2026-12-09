@@ -1,0 +1,4 @@
+), home_reference_rules AS MATERIALIZED (
+ -- Expand the declared reference slots and privileges once per type.
+ SELECT cfg.entity_type,unnest((cfg.read_projection).reference_bindings) AS ref
+ FROM{{" "}}

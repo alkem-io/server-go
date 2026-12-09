@@ -1,0 +1,17 @@
+# TLS for lk-jwt's token check in development calls (deploy/dev/compose.yml and deploy/local/compose.yml). Caddy
+# runs in the LiveKit container's network namespace, with lk-jwt, and signs with its own local CA, which only lk-jwt
+# meets and does not verify. The browser reaches lk-jwt over plain HTTP on localhost.
+{
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+# lk-jwt checks a Matrix OpenID token at https://<Matrix server name>/_matrix/federation/v1/openid/userinfo. The
+# server name is localhost:<gateway port>, so inside this namespace that name is answered here and forwarded to
+# the gateway.
+https://{$MATRIX_SERVER_NAME} {
+	tls internal
+	reverse_proxy {$CALLS_GATEWAY} {
+		header_up Host {$MATRIX_SERVER_NAME}
+	}
+}

@@ -1,0 +1,124 @@
+package kratoscapture
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/identity"
+)
+
+type Source struct {
+	pool     *pgxpool.Pool
+	listener *pgx.Conn
+	shape    identity.CaptureShape
+	outbox   string
+	state    string
+}
+
+func Open(ctx context.Context, dsn string) (*Source, error) {
+	if strings.TrimSpace(dsn) == "" {
+		return nil, fmt.Errorf("capture database URL is required")
+	}
+	var shape identity.CaptureShape
+	if err := json.Unmarshal([]byte(identity.KratosCaptureShapeJSON()), &shape); err != nil {
+		return nil, fmt.Errorf("capture declaration: %w", err)
+	}
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("capture pool: %w", err)
+	}
+	s := &Source{pool: pool, shape: shape, outbox: pgx.Identifier{shape.Schema, shape.Outbox.Table}.Sanitize(), state: pgx.Identifier{shape.Schema, shape.State.Table}.Sanitize()}
+	if err := s.Wait(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	if _, err = s.Check(ctx); err != nil {
+		return nil, errors.Join(err, s.Close(context.WithoutCancel(ctx)))
+	}
+	return s, nil
+}
+
+func (s *Source) Close(ctx context.Context) error {
+	err := s.listener.Close(ctx)
+	s.pool.Close()
+	return err
+}
+
+func (s *Source) Check(ctx context.Context) (time.Time, error) {
+	var mismatch string
+	if err := s.pool.QueryRow(ctx, verifySQL, functionBody, identity.KratosCaptureShapeJSON()).Scan(&mismatch); err != nil {
+		return time.Time{}, fmt.Errorf("inspect capture presence: %w", err)
+	}
+	if mismatch != "" {
+		return time.Time{}, fmt.Errorf("capture is missing or mismatched: %s", mismatch)
+	}
+	var installed time.Time
+	var version string
+	if err := s.pool.QueryRow(ctx, `SELECT value::timestamptz,(SELECT value FROM `+s.state+` WHERE key='shape') FROM `+s.state+` WHERE key='installed_at' AND isfinite(value::timestamptz)`).Scan(&installed, &version); err != nil {
+		return time.Time{}, fmt.Errorf("inspect capture presence: %w", err)
+	}
+	if version != s.shape.Version {
+		return time.Time{}, fmt.Errorf("capture shape version is mismatched")
+	}
+	return installed, nil
+}
+
+func (s *Source) Next(ctx context.Context) (*app.IdentityCaptureHint, error) {
+	query := `WITH hint AS (
+		SELECT id,identity_id,source,op,changed_at FROM ` + s.outbox + ` ORDER BY id LIMIT 1
+	)
+	SELECT hint.id,hint.identity_id,hint.source,hint.op,hint.changed_at,batch.ids,batch.identity_deleted
+	FROM hint CROSS JOIN LATERAL (
+		SELECT array_agg(id) AS ids,bool_or(source='identities' AND op='DELETE') AS identity_deleted
+		FROM ` + s.outbox + ` WHERE identity_id=hint.identity_id
+	) batch`
+	var hint app.IdentityCaptureHint
+	err := s.pool.QueryRow(ctx, query).Scan(&hint.ID, &hint.IdentityID, &hint.Source, &hint.Op, &hint.ChangedAt,
+		&hint.BatchIDs, &hint.IdentityDeleted)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read capture hint: %w", err)
+	}
+	return &hint, nil
+}
+
+func (s *Source) Ack(ctx context.Context, identityID uuid.UUID, ids []int64) (int64, error) {
+	if identityID == uuid.Nil || len(ids) == 0 {
+		return 0, domain.ErrInvalid
+	}
+	result, err := s.pool.Exec(ctx, `DELETE FROM `+s.outbox+` WHERE identity_id=$1 AND id=ANY($2)`, identityID, ids)
+	if err != nil {
+		return 0, fmt.Errorf("ack capture hints: %w", err)
+	}
+	return result.RowsAffected(), nil
+}
+
+// Wait establishes the subscription on its first call and after a disconnect, then returns so the caller re-reads durable hints.
+func (s *Source) Wait(ctx context.Context) error {
+	if s.listener != nil && !s.listener.IsClosed() {
+		_, err := s.listener.WaitForNotification(ctx)
+		return err
+	}
+	listener, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig.Copy())
+	if err != nil {
+		return fmt.Errorf("capture listener: %w", err)
+	}
+	if _, err := listener.Exec(ctx, "LISTEN "+pgx.Identifier{s.shape.NotificationChannel}.Sanitize()); err != nil {
+		return errors.Join(fmt.Errorf("capture subscribe: %w", err), listener.Close(ctx))
+	}
+	s.listener = listener
+	return nil
+}

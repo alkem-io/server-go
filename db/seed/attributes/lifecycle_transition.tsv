@@ -1,0 +1,78 @@
+kind	from_state	event	to_state	privilege	control	basis
+agent	disabled	enable	ready	UPDATE	privilege	
+agent	disabled	reingest	initializing	UPDATE	privilege	
+agent	failed	disable	disabled	UPDATE	privilege	
+agent	failed	reingest	initializing	UPDATE	privilege	
+agent	initializing	fail	failed		read	
+agent	initializing	ready	ready		read	
+agent	ready	disable	disabled	UPDATE	privilege	
+agent	ready	reingest	initializing	UPDATE	privilege	
+ai_invocation	awaiting_confirmation	confirm	running		self	
+ai_invocation	awaiting_confirmation	decline	done		self	
+ai_invocation	awaiting_confirmation	expire	failed		read	
+ai_invocation	pending	fail	failed		read	
+ai_invocation	pending	start	running		read	
+ai_invocation	running	fail	failed		read	
+ai_invocation	running	finish	done		read	
+ai_invocation	running	propose	awaiting_confirmation		read	
+attestation	pending	cancel	cancelled		read	
+attestation	pending	expire	expired		read	
+attestation	pending	fail	failed		read	
+attestation	pending	reject	invalid		read	
+attestation	pending	verify	valid		read	
+attestation	valid	expire	expired		read	
+identity_binding	bound	delete	deleted		read	
+identity_binding	bound	unconfirm	unconfirmed		read	
+identity_binding	unconfirmed	confirm	bound		read	
+identity_binding	unconfirmed	delete	deleted		read	
+membership_request:application	approving	APPROVED	approved	GRANT	privilege	
+membership_request:application	approving	REJECT	rejected	UPDATE	privilege	
+membership_request:application	new	APPROVE	approving	GRANT	privilege	
+membership_request:application	new	REJECT	rejected	UPDATE	privilege	
+membership_request:application	rejected	ARCHIVE	archived	UPDATE	privilege	
+membership_request:application	rejected	REOPEN	new	UPDATE	privilege	
+membership_request:invitation	accepting	ACCEPTED	accepted	ROLESET_ENTRY_ROLE_INVITE_ACCEPT	privilege	
+membership_request:invitation	accepting	CANCEL	cancelled	DELETE	privilege	
+membership_request:invitation	invited	ACCEPT	accepting	ROLESET_ENTRY_ROLE_INVITE_ACCEPT	privilege	
+membership_request:invitation	invited	CANCEL	cancelled	DELETE	privilege	
+membership_request:invitation	invited	REJECT	rejected	UPDATE	privilege	
+membership_request:invitation	rejected	ARCHIVE	archived	UPDATE	privilege	
+membership_request:offer	open	CANCEL	cancelled	DELETE	privilege	
+membership_request:platform_invitation	invited	CANCEL	cancelled	DELETE	privilege	
+membership_request:platform_invitation	invited	CLAIM	archived		system	
+notification_delivery	dead_letter	erase	suppressed		read	
+notification_delivery	sending	exhaust	dead_letter		read	
+notification_delivery	sending	expire	dead_letter		read	
+notification_delivery	sending	sent	sent		read	
+notification_delivery	sending	suppress	suppressed		read	
+notification_delivery	sending	unknown	sent_unknown		read	
+notification_delivery	sent	erase	suppressed		read	
+notification_delivery	sent_unknown	exhaust	dead_letter		read	
+notification_delivery	sent_unknown	expire	dead_letter		read	
+notification_delivery	sent_unknown	retry	sending		read	
+notification_delivery	sent_unknown	suppress	suppressed		read	
+organization:verification	manually_verified	reset	not_verified	VERIFY_ORGANIZATION	privilege	
+organization:verification	not_verified	verification_request	verification_pending	REQUEST_ORGANIZATION_VERIFICATION	privilege	
+organization:verification	rejected	archive	archived	VERIFY_ORGANIZATION	privilege	
+organization:verification	rejected	reopen	not_verified	VERIFY_ORGANIZATION	privilege	
+organization:verification	verification_pending	manually_verify	manually_verified	VERIFY_ORGANIZATION	privilege	
+organization:verification	verification_pending	reject	rejected	REQUEST_ORGANIZATION_VERIFICATION	privilege	
+post	archived	archive	archived	UPDATE	privilege	
+post	archived	restore	published	UPDATE	privilege	
+post	draft	publish	published	UPDATE	privilege	
+post	draft	unpublish	draft	UPDATE	privilege	
+post	published	archive	archived	UPDATE	privilege	
+post	published	publish	published	UPDATE	privilege	
+post	published	unpublish	draft	UPDATE	privilege	
+space	active	archive	archived	ACCOUNT_LICENSE_MANAGE	privilege	
+space	active	deactivate	inactive	ACCOUNT_LICENSE_MANAGE	privilege	
+space	active	demo	demo	ACCOUNT_LICENSE_MANAGE	privilege	
+space	archived	deactivate	inactive	ACCOUNT_LICENSE_MANAGE	privilege	
+space	archived	demo	demo	ACCOUNT_LICENSE_MANAGE	privilege	
+space	archived	restore	active	ACCOUNT_LICENSE_MANAGE	privilege	
+space	demo	activate	active	ACCOUNT_LICENSE_MANAGE	privilege	
+space	demo	archive	archived	ACCOUNT_LICENSE_MANAGE	privilege	
+space	demo	deactivate	inactive	ACCOUNT_LICENSE_MANAGE	privilege	
+space	inactive	activate	active	ACCOUNT_LICENSE_MANAGE	privilege	
+space	inactive	archive	archived	ACCOUNT_LICENSE_MANAGE	privilege	
+space	inactive	demo	demo	ACCOUNT_LICENSE_MANAGE	privilege	

@@ -1,0 +1,251 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+	"golang.org/x/text/cases"
+
+	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
+)
+
+// ApplyTemplate applies the legacy callout flags and the stage
+// policy in a single write transaction.
+func (s *TemplateWriteService) ApplyTemplate(ctx context.Context, target, template uuid.UUID, mode string) (*CopyResult, error) {
+	var addCallouts, deleteExistingCallouts bool
+	switch mode {
+	case "flow":
+	case "add":
+		addCallouts = true
+	case "replace":
+		addCallouts, deleteExistingCallouts = true, true
+	case "delete":
+		deleteExistingCallouts = true
+	default:
+		return nil, domain.ErrInvalid
+	}
+	result := &CopyResult{Root: target}
+	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+		result.Omissions = nil
+		if err := writer(ctx); err != nil {
+			return err
+		}
+		if err := requireDemands(ctx, tx.TemplateWrites(), target, privilegeUpdate); err != nil {
+			return err
+		}
+		state, err := readTemplateState(ctx, tx.TemplateUse(), VerdictActor(ctx), template, "")
+		if err != nil {
+			return err
+		}
+		handlers := kind.TemplateApplyHandlers[func(templateApplication, context.Context) error]{
+			Section: templateApplication.section, Flow: templateApplication.flow,
+		}
+		handler := handlers.For(string(state.Kind))
+		if handler == nil {
+			return domain.ErrInvalid
+		}
+		return handler(templateApplication{tx: tx, documents: s.Documents, result: result, template: template,
+			ready: state.Ready, add: addCallouts, retire: deleteExistingCallouts}, ctx)
+	})
+	return result, err
+}
+
+type templateApplication struct {
+	tx                 Transaction
+	documents          *DocumentService
+	result             *CopyResult
+	template           uuid.UUID
+	ready, add, retire bool
+}
+
+func (a templateApplication) section(ctx context.Context) error {
+	// Guidelines use the replacement mode for the entire section.
+	if !a.add || !a.retire {
+		return domain.ErrInvalid
+	}
+	if !a.ready {
+		return ErrTemplateNotReady
+	}
+	target := a.result.Root
+	if _, err := a.tx.SpaceWrites().Subspace(ctx, target); err != nil {
+		return err
+	}
+	repo := a.tx.TemplateWrites()
+	section, err := repo.GuidelineSection(ctx, a.template)
+	if err != nil {
+		return err
+	}
+	admitted, err := admitTemplateSection(ctx, a.tx, target, section, true)
+	if err != nil {
+		return err
+	}
+	return repo.ReplaceGuidelineSection(ctx, target, a.template, ActorFrom(ctx).Effective, admitted)
+}
+
+func (a templateApplication) flow(ctx context.Context) error {
+	if a.add && !a.ready {
+		return ErrTemplateNotReady
+	}
+	tx, target := a.tx, a.result.Root
+	graph, stages := tx.Graph(), tx.Stages()
+	bodies, err := graph.SpaceBodies(ctx, a.template, nil, false, a.add)
+	if err != nil {
+		return err
+	}
+	if len(bodies) != 1 || len(bodies[0].Body.Stages) == 0 {
+		return ErrTemplateNotReady
+	}
+	set, err := stages.StageSet(ctx, &target, nil)
+	if err != nil {
+		return err
+	}
+	if set.OwnerType != "space" {
+		return domain.ErrInvalid
+	}
+	current, err := stages.Choices(ctx, set.ID)
+	if err != nil {
+		return err
+	}
+	schemas := tx.Attributes().Schemas()
+	policy, err := DecodeStagePolicy(schemas, set.Settings, set.OwnerDefaults)
+	if err != nil {
+		return err
+	}
+	body := bodies[0]
+	subjects, err := a.retireCallouts(ctx, target)
+	if err != nil {
+		return err
+	}
+	var flow templateFlow
+	if err := flow.write(ctx, tx, set, policy, current, body); err != nil {
+		return err
+	}
+	subjects = append(subjects, flow.reflowed...)
+	subtrees := flow.reflowed
+	if a.add {
+		copied, err := appendSpaceTemplatePosts(ctx, graph, VerdictActor(ctx), a.template, body, flow.destinations, flow.order[0], a.result, a.documents, nil)
+		if err != nil {
+			return err
+		}
+		subjects = append(subjects, copied...)
+		subtrees = append(subtrees, copied...)
+	}
+	return enqueueEntityChanged(ctx, tx, target, subjects, subtrees)
+}
+
+// retireCallouts retires the space's callouts when the application replaces them, and answers them.
+func (a templateApplication) retireCallouts(ctx context.Context, target uuid.UUID) ([]uuid.UUID, error) {
+	if !a.retire {
+		return nil, nil
+	}
+	children, err := a.tx.Posts().PostChildren(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	ids := postPlacementIDs(children)
+	return ids, retirePostInTx(ctx, a.tx, ids...)
+}
+
+type templateFlow struct {
+	order        []uuid.UUID
+	reflowed     []uuid.UUID
+	destinations map[string]uuid.UUID
+}
+
+func (f *templateFlow) write(ctx context.Context, tx Transaction, set StageWriteSet, policy StagePolicy, current []ChoiceWriteValue, source SourceSpace) error {
+	schemas := tx.Attributes().Schemas()
+	incoming := source.Body.Stages
+	f.destinations = make(map[string]uuid.UUID, len(incoming))
+	var changes stageChoicePatch
+	fold := cases.Fold()
+	available := make(map[string][]ChoiceWriteValue, len(current))
+	fixed := make(map[uuid.UUID]bool)
+	unmatched := make(map[uuid.UUID]struct{})
+	for i, stage := range current {
+		protected, err := stageProtected(policy, i, stage)
+		if err != nil {
+			return err
+		}
+		name := fold.String(strings.TrimSpace(stage.Value))
+		available[name] = append(available[name], stage)
+		if protected {
+			fixed[stage.ID] = true
+			f.order = append(f.order, stage.ID)
+		} else {
+			unmatched[stage.ID] = struct{}{}
+		}
+	}
+	for _, source := range incoming {
+		name := fold.String(strings.TrimSpace(source.Value))
+		if name == "" {
+			return domain.ErrInvalid
+		}
+		candidates := available[name]
+		stage := ChoiceWriteValue{ChoiceInput: source}
+		edits := &changes.inserts
+		var previous json.RawMessage
+		if len(candidates) == 0 {
+			stage.ID = uuid.Must(uuid.NewV7())
+		} else {
+			stage = candidates[0]
+			previous = stage.Settings
+			available[name] = candidates[1:]
+			edits = &changes.updates
+		}
+		var next map[string]json.RawMessage
+		if err := json.Unmarshal(source.Settings, &next); err != nil {
+			return err
+		}
+		delete(next, "protected")
+		if fixed[stage.ID] {
+			var kept map[string]json.RawMessage
+			if err := json.Unmarshal(previous, &kept); err != nil {
+				return err
+			}
+			delete(kept, "sidebar")
+			maps.DeleteFunc(next, func(key string, _ json.RawMessage) bool { return key != "sidebar" })
+			next = maps.Collect(maps.All(next))
+			maps.Copy(next, kept)
+		} else {
+			stage.Description = source.Description
+			f.order = append(f.order, stage.ID)
+		}
+		// Both maps contain only values decoded from valid JSON above.
+		raw, _ := json.Marshal(next)
+		settings, err := schemas.Normalize("core", "stage", raw)
+		if err != nil {
+			return err
+		}
+		stage.Settings = settings
+		*edits = append(*edits, stage)
+		f.destinations[source.Value] = stage.ID
+		delete(unmatched, stage.ID)
+	}
+	if err := checkStageCapacity(policy, len(current), len(f.order)); err != nil {
+		return err
+	}
+	changes.order = f.order
+	changes.reflow = f.order[0]
+	changes.removed = slices.Collect(maps.Keys(unmatched))
+	sortUUIDs(changes.removed)
+	repo := tx.Stages()
+	if err := changes.write(ctx, repo, set); err != nil {
+		return err
+	}
+	f.reflowed = changes.reflowed
+	if set.Subspace {
+		var stored struct {
+			Sidebar json.RawMessage `json:"subspace_sidebar"`
+		}
+		if err := json.Unmarshal(source.Body.Settings, &stored); err != nil {
+			return err
+		}
+		return writeStageSidebar(ctx, tx, set.Owner, stored.Sidebar)
+	}
+	return repo.Touch(ctx, set.Owner)
+}

@@ -1,0 +1,509 @@
+legacy	legacy_src	disposition	product_type	product_kind	basis	note
+Application		kept	membership_request	membership_application		
+PlatformInvitation		kept	membership_request	platform_invitation		
+Invitation		kept	membership_request	membership_invitation		
+RoleSet		merged				
+Role		merged				
+Credential		merged				
+CalloutContributionDefaults		merged				
+CalloutContribution		kept	post	text,link,document		
+CalloutFormResponse		kept	post	form_response		
+CalloutForm		merged				
+CalloutFraming		merged				
+Callout		kept	post	text,document,cta,gallery,poll,contributors,spaces,form		
+CalloutsSet		merged				
+CollaboraDocument		kept	document	office_text,office_sheet,office_slides,office_drawing,pdf		
+Collaboration		merged				
+InnovationFlowState		merged				
+InnovationFlow		merged				
+Link		merged				
+PollOption		merged				
+PollVote		merged				
+Poll		merged				
+Post		kept	post	text		
+Reaction		merged				
+Classification		merged				
+Form		merged				
+KnowledgeBase		kept	knowledge_base			
+LicenseEntitlement		merged				
+License		merged				
+Lifecycle		merged				
+Location		merged				
+MediaGallery		merged				
+Memo		kept	document	richtext		
+NVP		merged				
+Profile		merged				
+Reference		merged				
+TagsetTemplateSet		merged				
+TagsetTemplate		merged				
+Tagset		merged				
+Visual		merged				
+Whiteboard		kept	document	excalidraw		
+Communication		merged				
+ConversationMembership		merged				
+Conversation		kept	room	direct,group		
+Messaging		kept	messaging			
+Room		kept	room	comments,updates,direct,group		
+CommunityGuidelines		merged				
+Community		merged				
+OrganizationVerification		merged				
+Organization		kept	organization			
+UserGroup		dropped				
+UserSettings		merged				
+User		kept	user			
+VirtualAssistant		kept	service_actor	assistant		
+VirtualContributor		kept	virtual_contributor	vc		
+DevicePushToken		merged				
+InnovationHub		kept	innovation_hub			
+PushSubscription		merged				
+Account		kept	account			
+ClassificationEntry		merged				
+SpaceAbout		merged				
+Space		kept	space			
+Document		merged				
+StorageAggregator		merged				
+StorageBucket		merged				
+TemplateContentSpace		kept	space			
+TemplateDefault		merged				
+Template		kept	template	space,post,document,guidelines,response_default,classification		
+TemplatesManager		dropped				
+TemplatesSet		dropped				
+Calendar		merged				
+CalendarEvent		kept	post	event		
+Timeline		merged				
+InnovationPack		kept	innovation_pack			
+Library		dropped				
+Activity		merged				
+Discussion		kept	post	text		
+Forum		kept	forum			
+InAppNotification		merged				
+LicensePlan		merged				
+LicensePolicy		merged				
+LicensingFramework		kept	licensing			
+Platform		kept	platform			
+AiPersona		kept	ai_persona			
+AiServer		kept	ai_server			
+McpApiKey		merged				
+table:_agent_backup_account		dropped				
+table:_agent_backup_organization		dropped				
+table:_agent_backup_space		dropped				
+table:_agent_backup_user		dropped				
+table:_agent_backup_virtual_contributor		dropped				
+table:_agent_table_backup		dropped				
+table:_auth_profile_backup_account		dropped				
+table:_auth_profile_backup_organization		dropped				
+table:_auth_profile_backup_space		dropped				
+table:_auth_profile_backup_user		dropped				
+table:_auth_profile_backup_virtual_contributor		dropped				
+table:_invitation_contributor_type_backup		dropped				
+table:application_questions		merged				
+table:file_backup_outbox		merged				
+table:migrations_typeorm		dropped				
+table:nvp		merged				
+table:query-result-cache		dropped				
+table:application		kept	membership_request	membership_application		
+table:invitation		kept	membership_request	membership_invitation		
+table:platform_invitation		kept	membership_request	platform_invitation		
+table:role		merged				
+table:role_set		merged				
+table:actor		merged				
+table:credential		merged				
+table:callout		kept	post	text,document,cta,gallery,poll,contributors,spaces,form		
+table:callout_contribution		kept	post	text,link,document		
+table:callout_contribution_defaults		merged				
+table:callout_form		merged				
+table:callout_form_response		kept	post	form_response		
+table:callout_framing		merged				
+table:callouts_set		merged				
+table:collabora_document		kept	document	office_text,office_sheet,office_slides,office_drawing,pdf		
+table:collaboration		merged				
+table:innovation_flow		merged				
+table:innovation_flow_state		merged				
+table:link		merged				
+table:poll		merged				
+table:poll_option		merged				
+table:poll_vote		merged				
+table:post		kept	post	text		
+table:reaction		merged				
+table:authorization_policy		merged				
+table:classification		merged				
+table:signing_attempt		merged				
+table:form		merged				
+table:knowledge_base		kept	knowledge_base			
+table:license		merged				
+table:license_entitlement		merged				
+table:lifecycle		merged				
+table:location		merged				
+table:media_gallery		merged				
+table:memo		kept	document	richtext		
+table:profile		merged				
+table:reference		merged				
+table:tagset		merged				
+table:tagset_template		merged				
+table:tagset_template_set		merged				
+table:visual		merged				
+table:whiteboard		kept	document	excalidraw		
+table:communication		merged				
+table:conversation		kept	room	direct,group		
+table:conversation_membership		merged				
+table:messaging		kept	messaging			
+table:room		kept	room	comments,updates,direct,group		
+table:community		merged				
+table:community_guidelines		merged				
+table:organization		kept	organization			
+table:organization_verification		merged				
+table:user		kept	user			
+table:platform_audit_entry		merged				
+table:user_group		dropped				
+table:user_settings		merged				
+table:virtual_assistant		kept	service_actor	assistant		
+table:virtual_contributor		kept	virtual_contributor	vc		
+table:innovation_hub		kept	innovation_hub			
+table:push_subscription		merged				
+table:account		kept	account			
+table:classification_entry		merged				
+table:space		kept	space			
+table:space_about		merged				
+table:file		merged				
+table:storage_aggregator		merged				
+table:storage_bucket		merged				
+table:template		kept	template	space,post,document,guidelines,response_default,classification		
+table:template_content_space		kept	space			
+table:template_default		merged				
+table:templates_manager		dropped				
+table:templates_set		dropped				
+table:calendar		merged				
+table:calendar_event		kept	post	event		
+table:timeline		merged				
+table:innovation_pack		kept	innovation_pack			
+table:library		dropped				
+table:activity		merged				
+table:discussion		kept	post	text		
+table:forum		kept	forum			
+table:in_app_notification		merged				
+table:license_plan		merged				
+table:license_policy		merged				
+table:licensing_framework		kept	licensing			
+table:platform		kept	platform			
+table:ai_persona		kept	ai_persona			
+table:ai_server		kept	ai_server			
+table:mcp_api_key		merged				
+concept:platform		kept	platform			
+concept:actor-credential		merged				
+concept:user		kept	user			
+concept:organization		kept	organization			
+concept:virtual-contributor		kept	virtual_contributor	vc		
+concept:account		kept	account			
+concept:about-meta		merged				
+concept:space		kept	space			
+concept:community-roles		merged				
+concept:collaboration-stages		merged				
+concept:callout-post		kept	post	text,document,cta,gallery,poll,contributors,spaces,form,link,form_response		
+concept:documents		kept	document	excalidraw,richtext,office_text,office_sheet,office_slides,office_drawing,pdf		
+concept:calendar		kept	post	event		
+concept:messaging		kept	room,messaging	comments,updates,direct,group		
+concept:files-storage		merged				
+concept:templates		kept	template	space,post,document,guidelines,response_default,classification		
+concept:licensing		merged				
+concept:innovation-hub		kept	innovation_hub			
+concept:innovation-pack		kept	innovation_pack			
+concept:forum		kept	forum,forum_category			
+concept:notifications		merged				
+concept:activity		merged				
+concept:api-keys		merged				
+concept:identity-session		merged				
+concept:search		merged				
+concept:url-resolution		merged				
+concept:admin-ops		merged				
+concept:bookkeeping-dropped		dropped				
+AccountDeletionBlockerKind.ACCOUNT_SPACE		merged				
+AccountDeletionBlockerKind.ACCOUNT_VIRTUAL_CONTRIBUTOR		merged				
+AccountDeletionBlockerKind.ACCOUNT_INNOVATION_PACK		merged				
+AccountDeletionBlockerKind.ACCOUNT_INNOVATION_HUB		merged				
+AccountDeletionBlockerKind.SOLE_ORGANIZATION_OWNER		merged				
+AccountType.USER		merged				
+AccountType.ORGANIZATION		merged				
+ActivityEventType.CALLOUT_PUBLISHED		merged				
+ActivityEventType.CALLOUT_POST_CREATED		merged				
+ActivityEventType.CALLOUT_POST_COMMENT		merged				
+ActivityEventType.CALLOUT_WHITEBOARD_CREATED		merged				
+ActivityEventType.CALLOUT_WHITEBOARD_CONTENT_MODIFIED		merged				
+ActivityEventType.CALLOUT_LINK_CREATED		merged				
+ActivityEventType.CALLOUT_MEMO_CREATED		merged				
+ActivityEventType.DISCUSSION_COMMENT		merged				
+ActivityEventType.UPDATE_SENT		merged				
+ActivityEventType.MEMBER_JOINED		merged				
+ActivityEventType.SUBSPACE_CREATED		merged				
+ActivityEventType.CALENDAR_EVENT_CREATED		merged				
+ActorType.USER		kept	user			
+ActorType.ORGANIZATION		kept	organization			
+ActorType.VIRTUAL_CONTRIBUTOR		kept	virtual_contributor			
+ActorType.VIRTUAL_ASSISTANT		kept	service_actor	assistant		
+ActorType.SPACE		kept	space			
+ActorType.ACCOUNT		kept	account			
+AiPersonaEngine.GUIDANCE		merged				
+AiPersonaEngine.EXPERT		merged				
+AiPersonaEngine.LIBRA_FLOW		merged				
+AiPersonaEngine.GENERIC_OPENAI		merged				
+AiPersonaEngine.OPENAI_ASSISTANT		merged				
+AiPersonaEngine.COMMUNITY_MANAGER		merged				
+AuthorizationPolicyType.AGENT		merged				
+AuthorizationPolicyType.CALLOUT		kept	post			
+AuthorizationPolicyType.CALLOUTS_SET		dropped				
+AuthorizationPolicyType.CALLOUT_CONTRIBUTION		kept	post			
+AuthorizationPolicyType.CALLOUT_FRAMING		merged				
+AuthorizationPolicyType.COLLABORATION		dropped				
+AuthorizationPolicyType.COMMUNICATION_CONVERSATION		kept	room	direct,group		
+AuthorizationPolicyType.COMMUNICATION_MESSAGING		kept	messaging			
+AuthorizationPolicyType.INNOVATION_FLOW		merged				
+AuthorizationPolicyType.INNOVATION_FLOW_STATE		merged				
+AuthorizationPolicyType.INNOVATION_HUB		kept	innovation_hub			
+AuthorizationPolicyType.INNOVATION_PACK		kept	innovation_pack			
+AuthorizationPolicyType.LINK		merged				
+AuthorizationPolicyType.POST		kept	post	text		
+AuthorizationPolicyType.WHITEBOARD		kept	document	excalidraw		
+AuthorizationPolicyType.MEMO		kept	document	richtext		
+AuthorizationPolicyType.MEDIA_GALLERY		merged				
+AuthorizationPolicyType.KNOWLEDGE_BASE		kept	knowledge_base			
+AuthorizationPolicyType.PROFILE		merged				
+AuthorizationPolicyType.CLASSIFICATION		merged				
+AuthorizationPolicyType.REFERENCE		merged				
+AuthorizationPolicyType.TAGSET		merged				
+AuthorizationPolicyType.VISUAL		merged				
+AuthorizationPolicyType.COMMUNICATION		dropped				
+AuthorizationPolicyType.ROOM		kept	room			
+AuthorizationPolicyType.AI_PERSONA		kept	ai_persona			
+AuthorizationPolicyType.AI_SERVER		kept	ai_server			
+AuthorizationPolicyType.APPLICATION		kept	membership_request	membership_application		
+AuthorizationPolicyType.ROLE_SET		merged				
+AuthorizationPolicyType.COMMUNITY		merged				
+AuthorizationPolicyType.COMMUNITY_GUIDELINES		merged				
+AuthorizationPolicyType.INVITATION		kept	membership_request	membership_invitation		
+AuthorizationPolicyType.FORUM		kept	forum			
+AuthorizationPolicyType.PLATFORM		kept	platform			
+AuthorizationPolicyType.DISCUSSION		kept	post	text		
+AuthorizationPolicyType.USER		kept	user			
+AuthorizationPolicyType.USER_GROUP		dropped				
+AuthorizationPolicyType.USER_SETTINGS		merged				
+AuthorizationPolicyType.ORGANIZATION		kept	organization			
+AuthorizationPolicyType.ORGANIZATION_VERIFICATION		merged				
+AuthorizationPolicyType.VIRTUAL_CONTRIBUTOR		kept	virtual_contributor			
+AuthorizationPolicyType.VIRTUAL_ASSISTANT		kept	service_actor	assistant		
+AuthorizationPolicyType.SPACE		kept	space			
+AuthorizationPolicyType.SPACE_ABOUT		merged				
+AuthorizationPolicyType.ACCOUNT		kept	account			
+AuthorizationPolicyType.DOCUMENT		merged				
+AuthorizationPolicyType.STORAGE_AGGREGATOR		merged				
+AuthorizationPolicyType.STORAGE_BUCKET		merged				
+AuthorizationPolicyType.TEMPLATE		kept	template			
+AuthorizationPolicyType.TEMPLATE_CONTENT_SPACE		kept	space			
+AuthorizationPolicyType.TEMPLATES_SET		dropped				
+AuthorizationPolicyType.TEMPLATES_MANAGER		dropped				
+AuthorizationPolicyType.TEMPLATE_DEFAULT		merged				
+AuthorizationPolicyType.POLL		merged				
+AuthorizationPolicyType.CALENDAR		dropped				
+AuthorizationPolicyType.CALENDAR_EVENT		kept	post	event		
+AuthorizationPolicyType.TIMELINE		dropped				
+AuthorizationPolicyType.LIBRARY		dropped				
+AuthorizationPolicyType.IN_MEMORY		dropped				
+AuthorizationPolicyType.LICENSING		kept	licensing			
+AuthorizationPolicyType.LICENSE		merged				
+AuthorizationPolicyType.LICENSE_POLICY		merged				
+AuthorizationPolicyType.COLLABORA_DOCUMENT		kept	document			
+AuthorizationPolicyType.UNKNOWN		dropped				
+CalendarEventType.EVENT		merged				
+CalendarEventType.DEADLINE		merged				
+CalendarEventType.MEETING		merged				
+CalendarEventType.MILESTONE		merged				
+CalendarEventType.TRAINING		merged				
+CalendarEventType.OTHER		merged				
+CalloutContributionType.POST		kept	post	text		
+CalloutContributionType.WHITEBOARD		kept	post	document		
+CalloutContributionType.LINK		kept	post	link		
+CalloutContributionType.MEMO		kept	post	document		
+CalloutContributionType.COLLABORA_DOCUMENT		kept	post	document		
+CalloutFormQuestionType.SHORT_TEXT		merged				
+CalloutFormQuestionType.LONG_TEXT		merged				
+CalloutFormQuestionType.SINGLE_CHOICE		merged				
+CalloutFormQuestionType.MULTIPLE_CHOICE		merged				
+CalloutFramingType.NONE		kept	post	text		
+CalloutFramingType.WHITEBOARD		kept	post	document		
+CalloutFramingType.LINK		kept	post	cta		
+CalloutFramingType.MEMO		kept	post	document		
+CalloutFramingType.MEDIA_GALLERY		kept	post	gallery		
+CalloutFramingType.POLL		kept	post	poll		
+CalloutFramingType.COLLABORA_DOCUMENT		kept	post	document		
+CalloutFramingType.CONTRIBUTORS		kept	post	contributors		
+CalloutFramingType.SPACES		kept	post	spaces		
+CalloutFramingType.FORM		kept	post	form		
+CalloutsSetType.COLLABORATION		merged				
+CalloutsSetType.KNOWLEDGE_BASE		merged				
+CollaboraDocumentType.SPREADSHEET		kept	document	office_sheet		
+CollaboraDocumentType.PRESENTATION		kept	document	office_slides		
+CollaboraDocumentType.WORDPROCESSING		kept	document	office_text		
+CollaboraDocumentType.DRAWING		kept	document	office_drawing		
+CollaboraDocumentType.PDF		kept	document	pdf		
+CollaborationContentType.MEMO		kept	document	richtext		
+CollaborationContentType.WHITEBOARD		kept	document	excalidraw		
+ConversationCreationType.DIRECT		kept	room	direct		
+ConversationCreationType.GROUP		kept	room	group		
+ForumDiscussionCategory.RELEASES		merged				
+ForumDiscussionCategory.NEWSLETTER		merged				
+ForumDiscussionCategory.TIPS_AND_TRICKS		merged				
+ForumDiscussionCategory.HELP		merged				
+ForumDiscussionCategory.PLATFORM_FUNCTIONALITIES		merged				
+ForumDiscussionCategory.COMMUNITY_BUILDING		merged				
+ForumDiscussionCategory.CHALLENGE_CENTRIC		merged				
+ForumDiscussionCategory.OTHER		merged				
+LicenseType.ACCOUNT		merged				
+LicenseType.SPACE		merged				
+LicenseType.WHITEBOARD		merged				
+LicenseType.ROLESET		merged				
+LicenseType.COLLABORATION		merged				
+LicenseType.TEMPLATE_CONTENT_SPACE		dropped				
+LicensingCredentialBasedPlanType.ACCOUNT_FEATURE_FLAG		merged				
+LicensingCredentialBasedPlanType.ACCOUNT_PLAN		merged				
+LicensingCredentialBasedPlanType.SPACE_PLAN		merged				
+LicensingCredentialBasedPlanType.SPACE_FEATURE_FLAG		merged				
+ProfileType.SPACE_ABOUT		merged				
+ProfileType.INNOVATION_FLOW		merged				
+ProfileType.CALLOUT_FRAMING		merged				
+ProfileType.KNOWLEDGE_BASE		merged				
+ProfileType.POST		merged				
+ProfileType.CONTRIBUTION_LINK		merged				
+ProfileType.WHITEBOARD		merged				
+ProfileType.MEMO		merged				
+ProfileType.DISCUSSION		merged				
+ProfileType.ORGANIZATION		merged				
+ProfileType.USER_GROUP		dropped				
+ProfileType.USER		merged				
+ProfileType.INNOVATION_HUB		merged				
+ProfileType.CALENDAR_EVENT		merged				
+ProfileType.INNOVATION_PACK		merged				
+ProfileType.TEMPLATE		merged				
+ProfileType.COMMUNITY_GUIDELINES		merged				
+ProfileType.VIRTUAL_CONTRIBUTOR		merged				
+ProfileType.VIRTUAL_PERSONA		dropped				
+ProfileType.SPACE		merged				
+ProfileType.ACCOUNT		merged	account			
+ProfileType.COLLABORA_DOCUMENT		merged				
+ReactionType.POST		merged				
+RoleSetType.SPACE		merged				
+RoleSetType.ORGANIZATION		merged				
+RoleSetType.PLATFORM		merged				
+RoomType.POST		kept	room	comments		
+RoomType.CALENDAR_EVENT		kept	room	comments		
+RoomType.DISCUSSION_FORUM		kept	room	comments		
+RoomType.UPDATES		kept	room	updates		
+RoomType.CALLOUT		kept	room	comments		
+RoomType.CONVERSATION		kept	room			
+RoomType.CONVERSATION_DIRECT		kept	room	direct		
+RoomType.CONVERSATION_GROUP		kept	room	group		
+StorageAggregatorType.SPACE		merged				
+StorageAggregatorType.ACCOUNT		merged				
+StorageAggregatorType.USER		merged				
+StorageAggregatorType.ORGANIZATION		merged				
+StorageAggregatorType.PLATFORM		merged				
+StorageAggregatorType.CONVERSATION		merged				
+TagsetReservedName.DEFAULT		merged				
+TagsetReservedName.FLOW_STATE		merged				
+TagsetReservedName.SKILLS		merged				
+TagsetReservedName.CAPABILITIES		merged				
+TagsetReservedName.KEYWORDS		merged				
+TagsetReservedName.TASK		merged				
+TagsetType.FREEFORM		merged				
+TagsetType.SELECT_ONE		merged				
+TagsetType.SELECT_MANY		merged				
+TemplateDefaultType.PLATFORM_SPACE		merged				
+TemplateDefaultType.PLATFORM_SPACE_TUTORIALS		merged				
+TemplateDefaultType.PLATFORM_SUBSPACE		merged				
+TemplateDefaultType.PLATFORM_SUBSPACE_KNOWLEDGE		merged				
+TemplateDefaultType.SPACE_SUBSPACE		merged				
+TemplateType.CALLOUT		kept	template	post		
+TemplateType.POST		kept	template	response_default		
+TemplateType.WHITEBOARD		kept	template	document		
+TemplateType.COMMUNITY_GUIDELINES		kept	template	guidelines		
+TemplateType.SPACE		kept	template	space		
+TemplateType.CLASSIFICATION		kept	template	classification		
+UrlType.HOME		merged				
+UrlType.SPACE		merged				
+UrlType.CALLOUT		merged				
+UrlType.CALLOUTS_SET		dropped				
+UrlType.CONTRIBUTION_POST		merged				
+UrlType.ORGANIZATION		merged				
+UrlType.USER		merged				
+UrlType.VIRTUAL_CONTRIBUTOR		merged				
+UrlType.CONTRIBUTION_WHITEBOARD		merged				
+UrlType.CONTRIBUTION_MEMO		merged				
+UrlType.FORUM		merged				
+UrlType.DISCUSSION		merged				
+UrlType.SPACE_EXPLORER		merged				
+UrlType.CONTRIBUTORS_EXPLORER		merged				
+UrlType.INNOVATION_HUB		merged				
+UrlType.INNOVATION_LIBRARY		merged				
+UrlType.INNOVATION_PACKS		merged				
+UrlType.ADMIN		merged				
+UrlType.DOCUMENTATION		merged				
+UrlType.UNKNOWN		merged				
+UrlType.NOT_AUTHORIZED		merged				
+UrlType.FLOW		merged				
+UrlType.LOGIN		merged				
+UrlType.LOGOUT		merged				
+UrlType.REGISTRATION		merged				
+UrlType.SIGN_UP		merged				
+UrlType.VERIFY		merged				
+UrlType.RECOVERY		merged				
+UrlType.REQUIRED		merged				
+UrlType.ERROR		merged				
+UrlType.RESTRICTED		merged				
+VirtualContributorBodyOfKnowledgeType.ALKEMIO_SPACE		merged				
+VirtualContributorBodyOfKnowledgeType.ALKEMIO_KNOWLEDGE_BASE		merged				
+VirtualContributorBodyOfKnowledgeType.WEBSITE		merged				
+VirtualContributorBodyOfKnowledgeType.OTHER		merged				
+VirtualContributorBodyOfKnowledgeType.NONE		merged				
+VisualType.AVATAR		merged				
+VisualType.BANNER		merged				
+VisualType.WHITEBOARD_PREVIEW		merged				
+VisualType.CARD		merged				
+VisualType.BANNER_WIDE		merged				
+VisualType.MEDIA_GALLERY_IMAGE		merged				
+VisualType.MEDIA_GALLERY_VIDEO		merged				
+column:profile.type		merged				
+column:tagset.name		merged				
+column:tagset.type		merged				
+column:tagset_template.name		merged				
+column:tagset_template.type		merged				
+column:visual.name		merged				
+column:account.account_type		merged				
+column:activity.type		kept				
+column:actor.type		kept				
+column:authorization_policy.type		dropped				
+column:credential.type		merged				
+column:_agent_table_backup.type		dropped				
+column:_invitation_contributor_type_backup.contributorType		dropped				
+column:calendar_event.type		merged				
+column:callout_contribution.type		kept	post			
+column:callout_framing.type		kept	post			
+column:reaction.type		merged				
+column:callouts_set.type		merged				
+column:role_set.type		merged				
+column:collabora_document.documentType		kept	document			
+column:storage_aggregator.type		merged				
+column:discussion.category		merged				
+column:innovation_hub.type		merged				
+column:license.type		merged				
+column:license_entitlement.type		merged				
+column:license_entitlement.dataType		merged				
+column:license_plan.type		merged				
+column:room.type		kept	room			
+column:in_app_notification.type		merged				
+column:in_app_notification.category		merged				
+column:forum.discussionCategories		merged				
+column:space.level		merged				
+column:template.type		kept	template			
+column:template_content_space.level		merged				
+column:template_default.type		merged				
+column:template_default.allowedTemplateType		merged				
+column:platform_audit_entry.category		merged				
+column:ai_persona.engine		merged				
+column:virtual_contributor.bodyOfKnowledgeType		merged				

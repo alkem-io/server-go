@@ -1,0 +1,165 @@
+package matrixclient
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/alkem-io/server-go/internal/app"
+)
+
+func TestSyncDeliveryUsesTheEarlierBrowserDeadline(t *testing.T) {
+	tokens, err := NewSyncTokens([]byte(strings.Repeat("k", 32)))
+	require.NoError(t, err)
+	now := time.Now()
+	for _, tt := range []struct {
+		name            string
+		sessionDeadline time.Time
+		want            time.Time
+	}{
+		{name: "stock"},
+		{name: "seven days idle", sessionDeadline: now.Add(14 * 24 * time.Hour), want: now.Add(7 * 24 * time.Hour)},
+		{name: "earlier login expiry", sessionDeadline: now.Add(time.Hour), want: now.Add(time.Hour)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			if !tt.sessionDeadline.IsZero() {
+				ctx = app.WithSessionResolution(ctx, app.SessionResolution{State: app.SessionValid, ExpiresAt: tt.sessionDeadline})
+			}
+			delivery := &syncDelivery{id: uuid.New()}
+			_, err := delivery.seal(ctx, tokens, tokenConversationSnapshot, conversationCursor{})
+			require.NoError(t, err)
+			if tt.want.IsZero() {
+				require.NotContains(t, string(delivery.value), "expires_at_unix")
+				return
+			}
+			var stored expiringDelivery
+			require.NoError(t, json.Unmarshal(delivery.value, &stored))
+			require.WithinDuration(t, tt.want, time.Unix(stored.ExpiresAtUnix, 0), time.Second)
+		})
+	}
+}
+
+func TestSyncDeliveryKeepsTheCursorWhenOnlyBrowserExpiryChanges(t *testing.T) {
+	ctx := t.Context()
+	tokens, err := NewSyncTokens([]byte(strings.Repeat("k", 32)))
+	require.NoError(t, err)
+	store := slidingDeliveryFixture{rows: make(map[uuid.UUID][]byte)}
+	first, err := startSyncDelivery(ctx, store, conversationCursor{}, "device", "classic", "")
+	require.NoError(t, err)
+	browser := app.SessionResolution{State: app.SessionValid, ExpiresAt: time.Now().Add(time.Hour)}
+	ctx = app.WithSessionResolution(ctx, browser)
+	token, err := first.seal(ctx, tokens, tokenConversationSnapshot, conversationCursor{})
+	require.NoError(t, err)
+	require.NoError(t, first.save(ctx))
+	var position conversationCursor
+	require.NoError(t, tokens.open(token, tokenConversationSnapshot, &position))
+	second, err := startSyncDelivery(ctx, store, position, "device", "classic", "")
+	require.NoError(t, err)
+	browser.ExpiresAt = browser.ExpiresAt.Add(time.Hour)
+	ctx = app.WithSessionResolution(ctx, browser)
+	_, err = second.seal(ctx, tokens, tokenConversationSnapshot, conversationCursor{})
+	require.NoError(t, err)
+	require.NotEqual(t, first.value, second.value)
+	require.NoError(t, second.save(ctx))
+	retry, err := startSyncDelivery(ctx, store, position, "device", "classic", "")
+	require.NoError(t, err)
+	require.Equal(t, first.id, retry.id)
+	require.NotEmpty(t, retry.previous)
+	require.Len(t, store.rows, 1)
+}
+
+func TestUnchangedSyncDeliveryCoalescesRefreshesAndKeepsBrowserCap(t *testing.T) {
+	base := t.Context()
+	tokens, err := NewSyncTokens([]byte(strings.Repeat("k", 32)))
+	require.NoError(t, err)
+	now := time.Now()
+	browser := app.SessionResolution{State: app.SessionValid, ExpiresAt: now.Add(time.Hour)}
+	for _, name := range []string{"stock", "browser"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := base
+			if name == "browser" {
+				ctx = app.WithSessionResolution(base, browser)
+			}
+			calls := 0
+			store := slidingDeliveryFixture{rows: make(map[uuid.UUID][]byte), refreshAt: now.Add(time.Minute), saves: &calls}
+			first, err := startSyncDelivery(ctx, store, conversationCursor{}, "device", "classic", "")
+			require.NoError(t, err)
+			token, err := first.seal(ctx, tokens, tokenConversationSnapshot, conversationCursor{})
+			require.NoError(t, err)
+			require.NoError(t, first.save(ctx))
+			before := store.rows[first.id]
+			var position conversationCursor
+			require.NoError(t, tokens.open(token, tokenConversationSnapshot, &position))
+			resume := func() {
+				t.Helper()
+				delivery, err := startSyncDelivery(ctx, store, position, "device", "classic", "")
+				require.NoError(t, err)
+				next, err := delivery.seal(ctx, tokens, tokenConversationSnapshot, conversationCursor{})
+				require.NoError(t, err)
+				require.NoError(t, delivery.save(ctx))
+				require.NoError(t, tokens.open(next, tokenConversationSnapshot, &position))
+				require.Equal(t, first.id, position.Delivery)
+			}
+			resume()
+			require.Equal(t, 1, calls)
+			if name == "browser" {
+				browser.ExpiresAt = now.Add(30 * time.Minute)
+				ctx = app.WithSessionResolution(base, browser)
+				resume()
+				require.Equal(t, 2, calls)
+				var stored expiringDelivery
+				require.NoError(t, json.Unmarshal(store.rows[first.id], &stored))
+				require.Equal(t, browser.ExpiresAt.Unix(), stored.ExpiresAtUnix)
+				before = store.rows[first.id]
+			}
+			saved := calls
+			store.refreshAt = now.Add(-time.Second)
+			resume()
+			require.Equal(t, saved+1, calls)
+			require.Equal(t, before, store.rows[first.id])
+		})
+	}
+}
+
+func TestSyncTokensRoundTripAndRejectTampering(t *testing.T) {
+	tokens, err := NewSyncTokens([]byte(strings.Repeat("k", 32)))
+	require.NoError(t, err)
+	actor, intruder := uuid.New(), uuid.New()
+	room := uuid.New()
+	const timestamp = "1720000000123"
+
+	tok, err := tokens.SealBackfill(actor, room, timestamp)
+
+	require.NoError(t, err)
+	got, err := tokens.OpenBackfill(actor, room, tok)
+	require.NoError(t, err)
+	assert.Equal(t, timestamp, got)
+
+	body, sig, _ := strings.Cut(tok, ".")
+	forged := b64.EncodeToString([]byte(strings.Replace(mustDecode(t, body), actor.String(), intruder.String(), 1))) + "." + sig
+	_, err = tokens.OpenBackfill(intruder, room, forged)
+	assert.ErrorIs(t, err, ErrSyncToken, "a changed body fails the MAC: no rebinding to another actor")
+
+	other, _ := NewSyncTokens([]byte(strings.Repeat("x", 32)))
+	_, err = other.OpenBackfill(actor, room, tok)
+	assert.ErrorIs(t, err, ErrSyncToken, "another key cannot open it")
+
+	for _, bad := range []string{"", body, body + ".!!", "x.y"} {
+		_, err = tokens.OpenBackfill(actor, room, bad)
+		assert.ErrorIs(t, err, ErrSyncToken, bad)
+	}
+	_, err = NewSyncTokens([]byte("short"))
+	assert.Error(t, err, "short keys are refused")
+}
+
+func mustDecode(t *testing.T, body string) string {
+	raw, err := b64.DecodeString(body)
+	require.NoError(t, err)
+	return string(raw)
+}

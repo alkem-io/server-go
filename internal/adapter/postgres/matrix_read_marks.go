@@ -1,0 +1,165 @@
+package postgres
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
+)
+
+type matrixReadMarks struct {
+	store        *Store
+	normalizer   kind.MessageHandler
+	declarations map[uuid.UUID]kind.MessageDeclaration
+}
+
+var matrixReadMarkerWireTypes = map[string]string{
+	"receipt": "m.read", "private_receipt": "m.read.private", "fully_read": "m.fully_read",
+}
+
+func (s *Store) MatrixReadMarks(ctx context.Context) (app.NativeMessageControlRepository, map[string]uuid.UUID, error) {
+	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.MatrixReadMarkerKindsRow, error) {
+		return bound.q.MatrixReadMarkerKinds(ctx)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	wireTypes := matrixReadMarkerWireTypes
+	bindings := make(map[string]uuid.UUID, len(wireTypes))
+	declarations := make(map[uuid.UUID]kind.MessageDeclaration, len(wireTypes))
+	for _, row := range rows {
+		wire, ok := wireTypes[row.Name]
+		if !ok {
+			continue
+		}
+		options, err := kind.ParseNativeMessageOptions(row.Options)
+		if err != nil {
+			return nil, nil, err
+		}
+		options.WireType = wire
+		state := "receipt"
+		if row.Name == "fully_read" {
+			options.Relation = row.Name
+			state = "wire_type"
+		}
+		if options.State != state || options.Action != "READ" || options.Relation == "" {
+			return nil, nil, fmt.Errorf("read marker binding %s: %w", row.Name, domain.ErrKindUnbound)
+		}
+		normalizedOptions, err := json.Marshal(options)
+		if err != nil {
+			return nil, nil, err
+		}
+		bindings[wire] = row.ID
+		declarations[row.ID] = kind.MessageDeclaration{ID: row.ID, Namespace: "native", Name: row.Name, Options: normalizedOptions}
+	}
+	if len(bindings) != len(wireTypes) {
+		return nil, nil, fmt.Errorf("read marker bindings: %w", domain.ErrKindUnbound)
+	}
+	normalizer, err := kind.Message("native_message")
+	if err != nil {
+		return nil, nil, err
+	}
+	return &matrixReadMarks{store: s, normalizer: normalizer, declarations: declarations}, bindings, nil
+}
+
+func (s *Store) ReadMatrixRoomMarkers(ctx context.Context, rooms []uuid.UUID, sinceSnapshot *string, fullyReadOnly bool) (map[uuid.UUID][]app.SyncStateRecord, error) {
+	if len(rooms) == 0 {
+		return nil, nil
+	}
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (map[uuid.UUID][]app.SyncStateRecord, error) {
+		return bound.readMatrixRoomMarkers(ctx, rooms, sinceSnapshot, nil, fullyReadOnly, false)
+	})
+}
+
+// readChecked means the sync reader already admitted every room in this transaction.
+func (s *BoundStore) readMatrixRoomMarkers(ctx context.Context, rooms []uuid.UUID, sinceSnapshot *string, fresh []uuid.UUID, fullyReadOnly, readChecked bool) (map[uuid.UUID][]app.SyncStateRecord, error) {
+	if len(rooms) == 0 {
+		return nil, nil
+	}
+	rows, err := s.q.ReadMatrixRoomMarkers(ctx, sqlc.ReadMatrixRoomMarkersParams{
+		Rooms: rooms, SinceSnapshot: sinceSnapshot, FreshRooms: fresh, FullyReadOnly: fullyReadOnly, ReadChecked: readChecked,
+	})
+	if err != nil {
+		return nil, err
+	}
+	marks := make(map[uuid.UUID][]app.SyncStateRecord, len(rooms))
+	for _, row := range rows {
+		marks[row.ScopeID] = append(marks[row.ScopeID], app.SyncStateRecord{
+			ID: row.ID, ScopeID: row.ScopeID, Kind: row.Kind, Channel: row.Channel, State: row.State,
+			WireType: matrixReadMarkerWireTypes[row.Kind], SenderID: row.SenderID, OwnerActorID: row.OwnerActorID,
+			StateKey: row.StateKey, RelationID: row.RelationID, Payload: row.Payload, CreatedAt: row.CreatedAt,
+		})
+	}
+	return marks, nil
+}
+
+func (m *matrixReadMarks) QueueNativeState(ctx context.Context, writes []app.MessageWrite) ([]app.MessageWriteResult, error) {
+	actor := app.ActorFrom(ctx).Effective
+	prepared := make([]sqlc.WriteMatrixReadMarkerParams, len(writes))
+	for i, write := range writes {
+		decl, ok := m.declarations[write.KindID]
+		if !ok || write.RelationID == nil || write.ClientTxnID != "" || write.Operation != "" || len(write.Attachments) != 0 {
+			return nil, domain.ErrInvalid
+		}
+		columns, err := m.normalizer.Normalize(ctx, kind.MessageNormalizeInput{
+			Declaration: decl, Schemas: m.store.schemas, ActorID: actor, ScopeID: write.ScopeID, Payload: write.Payload,
+			Target: &kind.MessageTarget{ID: *write.RelationID, ScopeID: write.ScopeID},
+		})
+		if err != nil {
+			return nil, err
+		}
+		key := sha256.Sum256([]byte("matrix-read-marker\x00" + actor.String() + "\x00" + write.ScopeID.String() + "\x00" +
+			write.KindID.String() + "\x00" + *columns.StateKey + "\x00" + write.RelationID.String()))
+		prepared[i] = sqlc.WriteMatrixReadMarkerParams{
+			ID: write.RecordID, Room: write.ScopeID, Kind: write.KindID, Event: *write.RelationID,
+			StateKey: *columns.StateKey, Owner: columns.OwnerActorID, Root: columns.ReplyRootID,
+			Relation: *columns.RelationKind, Payload: columns.Payload, Dedupe: key[:],
+		}
+	}
+	results := make([]app.MessageWriteResult, len(prepared))
+	err := m.store.writeRoomMessage(ctx, func(ctx context.Context, bound *BoundStore) error {
+		for i, mark := range prepared {
+			result, err := bound.writeMatrixReadMarker(ctx, mark)
+			if err != nil {
+				return err
+			}
+			results[i] = result
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	return results, nil
+}
+
+func (s *BoundStore) writeMatrixReadMarker(ctx context.Context, mark sqlc.WriteMatrixReadMarkerParams) (app.MessageWriteResult, error) {
+	row, err := s.q.WriteMatrixReadMarker(ctx, mark)
+	if err != nil {
+		return app.MessageWriteResult{}, err
+	}
+	if !row.Allowed {
+		return app.MessageWriteResult{}, domain.ErrForbidden
+	}
+	if !row.Valid {
+		return app.MessageWriteResult{}, domain.ErrInvalid
+	}
+	outcome := app.MessageUnchanged
+	if row.Inserted {
+		outcome = app.MessageInserted
+	}
+	if row.ID == uuid.Nil {
+		row.ID, err = s.q.MatrixReadMarkerDuplicate(ctx, mark.Dedupe)
+		if err != nil {
+			return app.MessageWriteResult{}, err
+		}
+	}
+	return app.MessageWriteResult{RecordID: &row.ID, ScopeID: mark.Room, Outcome: outcome}, nil
+}

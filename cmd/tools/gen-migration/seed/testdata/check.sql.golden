@@ -1,0 +1,413 @@
+CREATE TEMP TABLE seed_expect_attribute_type (LIKE public.attribute_type INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_attribute_type'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_attribute_type ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+INSERT INTO seed_expect_attribute_type (name,namespace,kind) VALUES
+ ('tags','core','choice_set'),
+ ('locale','core','settings');
+DO $seed$ BEGIN
+  IF EXISTS (SELECT name,namespace,kind FROM public.attribute_type EXCEPT ALL SELECT name,namespace,kind FROM seed_expect_attribute_type)
+    OR EXISTS (SELECT name,namespace,kind FROM seed_expect_attribute_type EXCEPT ALL SELECT name,namespace,kind FROM public.attribute_type) THEN
+    RAISE EXCEPTION 'seed rows of attribute_type differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows attribute_type ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_entity_type_config (LIKE public.entity_type_config INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_entity_type_config'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_entity_type_config ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+INSERT INTO seed_expect_entity_type_config (entity_type,options,read_projection) VALUES
+ ('platform','{"audit_categories":{"mutation":{"pii_keys":["email"],"read":["READ"]},"system":{"read":["UPDATE"]}}}','()'),
+ ('user','{}',('({('||(SELECT a.id FROM public.attribute_type a WHERE a.namespace='core' AND a.name='tags')::text||',{tags}),('||(SELECT a.id FROM public.attribute_type a WHERE a.namespace='core' AND a.name='locale')::text||',{locale})})')::public.authz_read_projection);
+DO $seed$ BEGIN
+  IF EXISTS (SELECT entity_type,options,read_projection FROM public.entity_type_config EXCEPT ALL SELECT entity_type,options,read_projection FROM seed_expect_entity_type_config)
+    OR EXISTS (SELECT entity_type,options,read_projection FROM seed_expect_entity_type_config EXCEPT ALL SELECT entity_type,options,read_projection FROM public.entity_type_config) THEN
+    RAISE EXCEPTION 'seed rows of entity_type_config differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows entity_type_config ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_credential_allowed_role (LIKE public.credential_allowed_role INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_credential_allowed_role'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_credential_allowed_role ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+INSERT INTO seed_expect_credential_allowed_role (resource_type,role) VALUES
+ ('user','owner');
+DO $seed$ BEGIN
+  IF EXISTS (SELECT resource_type,role FROM public.credential_allowed_role EXCEPT ALL SELECT resource_type,role FROM seed_expect_credential_allowed_role)
+    OR EXISTS (SELECT resource_type,role FROM seed_expect_credential_allowed_role EXCEPT ALL SELECT resource_type,role FROM public.credential_allowed_role) THEN
+    RAISE EXCEPTION 'seed rows of credential_allowed_role differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows credential_allowed_role ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_entity_type_allowed_hierarchy (LIKE public.entity_type_allowed_hierarchy INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_entity_type_allowed_hierarchy'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_entity_type_allowed_hierarchy ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT parent_type FROM public.entity_type_allowed_hierarchy EXCEPT ALL SELECT parent_type FROM seed_expect_entity_type_allowed_hierarchy)
+    OR EXISTS (SELECT parent_type FROM seed_expect_entity_type_allowed_hierarchy EXCEPT ALL SELECT parent_type FROM public.entity_type_allowed_hierarchy) THEN
+    RAISE EXCEPTION 'seed rows of entity_type_allowed_hierarchy differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows entity_type_allowed_hierarchy ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_entity_list_order (LIKE public.entity_list_order INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_entity_list_order'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_entity_list_order ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT kind FROM public.entity_list_order EXCEPT ALL SELECT kind FROM seed_expect_entity_list_order)
+    OR EXISTS (SELECT kind FROM seed_expect_entity_list_order EXCEPT ALL SELECT kind FROM public.entity_list_order) THEN
+    RAISE EXCEPTION 'seed rows of entity_list_order differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows entity_list_order ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_delete_blocker_kind (LIKE public.delete_blocker_kind INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_delete_blocker_kind'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_delete_blocker_kind ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT kind FROM public.delete_blocker_kind EXCEPT ALL SELECT kind FROM seed_expect_delete_blocker_kind)
+    OR EXISTS (SELECT kind FROM seed_expect_delete_blocker_kind EXCEPT ALL SELECT kind FROM public.delete_blocker_kind) THEN
+    RAISE EXCEPTION 'seed rows of delete_blocker_kind differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows delete_blocker_kind ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_fact_type (LIKE public.fact_type INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_fact_type'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_fact_type ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+INSERT INTO seed_expect_fact_type (fact_id,value_kind) VALUES
+ ('privacy','string');
+DO $seed$ BEGIN
+  IF EXISTS (SELECT fact_id,value_kind FROM public.fact_type EXCEPT ALL SELECT fact_id,value_kind FROM seed_expect_fact_type)
+    OR EXISTS (SELECT fact_id,value_kind FROM seed_expect_fact_type EXCEPT ALL SELECT fact_id,value_kind FROM public.fact_type) THEN
+    RAISE EXCEPTION 'seed rows of fact_type differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows fact_type ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_post_kind (LIKE public.post_kind INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_post_kind'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_post_kind ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT kind FROM public.post_kind EXCEPT ALL SELECT kind FROM seed_expect_post_kind)
+    OR EXISTS (SELECT kind FROM seed_expect_post_kind EXCEPT ALL SELECT kind FROM public.post_kind) THEN
+    RAISE EXCEPTION 'seed rows of post_kind differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows post_kind ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_template_kind (LIKE public.template_kind INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_template_kind'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_template_kind ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT kind FROM public.template_kind EXCEPT ALL SELECT kind FROM seed_expect_template_kind)
+    OR EXISTS (SELECT kind FROM seed_expect_template_kind EXCEPT ALL SELECT kind FROM public.template_kind) THEN
+    RAISE EXCEPTION 'seed rows of template_kind differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows template_kind ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_template_slot (LIKE public.template_slot INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_template_slot'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_template_slot ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT slot FROM public.template_slot EXCEPT ALL SELECT slot FROM seed_expect_template_slot)
+    OR EXISTS (SELECT slot FROM seed_expect_template_slot EXCEPT ALL SELECT slot FROM public.template_slot) THEN
+    RAISE EXCEPTION 'seed rows of template_slot differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows template_slot ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_lifecycle_state (LIKE public.lifecycle_state INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_lifecycle_state'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_lifecycle_state ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT kind FROM public.lifecycle_state EXCEPT ALL SELECT kind FROM seed_expect_lifecycle_state)
+    OR EXISTS (SELECT kind FROM seed_expect_lifecycle_state EXCEPT ALL SELECT kind FROM public.lifecycle_state) THEN
+    RAISE EXCEPTION 'seed rows of lifecycle_state differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows lifecycle_state ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_lifecycle_transition (LIKE public.lifecycle_transition INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_lifecycle_transition'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_lifecycle_transition ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT kind FROM public.lifecycle_transition EXCEPT ALL SELECT kind FROM seed_expect_lifecycle_transition)
+    OR EXISTS (SELECT kind FROM seed_expect_lifecycle_transition EXCEPT ALL SELECT kind FROM public.lifecycle_transition) THEN
+    RAISE EXCEPTION 'seed rows of lifecycle_transition differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows lifecycle_transition ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_ai_engine (LIKE public.ai_engine INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_ai_engine'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_ai_engine ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT name FROM public.ai_engine EXCEPT ALL SELECT name FROM seed_expect_ai_engine)
+    OR EXISTS (SELECT name FROM seed_expect_ai_engine EXCEPT ALL SELECT name FROM public.ai_engine) THEN
+    RAISE EXCEPTION 'seed rows of ai_engine differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows ai_engine ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_agent_config_secret_path (LIKE public.agent_config_secret_path INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_agent_config_secret_path'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_agent_config_secret_path ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT kind FROM public.agent_config_secret_path EXCEPT ALL SELECT kind FROM seed_expect_agent_config_secret_path)
+    OR EXISTS (SELECT kind FROM seed_expect_agent_config_secret_path EXCEPT ALL SELECT kind FROM public.agent_config_secret_path) THEN
+    RAISE EXCEPTION 'seed rows of agent_config_secret_path differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows agent_config_secret_path ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_platform_actor_seed (LIKE public.platform_actor_seed INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_platform_actor_seed'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_platform_actor_seed ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT handle FROM public.platform_actor_seed EXCEPT ALL SELECT handle FROM seed_expect_platform_actor_seed)
+    OR EXISTS (SELECT handle FROM seed_expect_platform_actor_seed EXCEPT ALL SELECT handle FROM public.platform_actor_seed) THEN
+    RAISE EXCEPTION 'seed rows of platform_actor_seed differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows platform_actor_seed ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_retention_policy (LIKE public.retention_policy INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_retention_policy'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_retention_policy ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT family FROM public.retention_policy EXCEPT ALL SELECT family FROM seed_expect_retention_policy)
+    OR EXISTS (SELECT family FROM seed_expect_retention_policy EXCEPT ALL SELECT family FROM public.retention_policy) THEN
+    RAISE EXCEPTION 'seed rows of retention_policy differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows retention_policy ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_reserved_handle (LIKE public.reserved_handle INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_reserved_handle'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_reserved_handle ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT scope FROM public.reserved_handle EXCEPT ALL SELECT scope FROM seed_expect_reserved_handle)
+    OR EXISTS (SELECT scope FROM seed_expect_reserved_handle EXCEPT ALL SELECT scope FROM public.reserved_handle) THEN
+    RAISE EXCEPTION 'seed rows of reserved_handle differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows reserved_handle ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_license_plan (LIKE public.license_plan INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_license_plan'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_license_plan ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT name FROM public.license_plan EXCEPT ALL SELECT name FROM seed_expect_license_plan)
+    OR EXISTS (SELECT name FROM seed_expect_license_plan EXCEPT ALL SELECT name FROM public.license_plan) THEN
+    RAISE EXCEPTION 'seed rows of license_plan differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows license_plan ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_entity (LIKE public.entity INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_entity'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_entity ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+INSERT INTO seed_expect_entity (id,entity_type,handle,created_by) VALUES
+ ('00000000-0000-0000-0000-000000000001','platform',NULL,DEFAULT);
+DO $seed$ BEGIN
+  IF EXISTS (SELECT id,entity_type,handle,created_by FROM public.entity EXCEPT ALL SELECT id,entity_type,handle,created_by FROM seed_expect_entity)
+    OR EXISTS (SELECT id,entity_type,handle,created_by FROM seed_expect_entity EXCEPT ALL SELECT id,entity_type,handle,created_by FROM public.entity) THEN
+    RAISE EXCEPTION 'seed rows of entity differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows entity ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_profile (LIKE public.profile INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_profile'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_profile ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT entity_id FROM public.profile EXCEPT ALL SELECT entity_id FROM seed_expect_profile)
+    OR EXISTS (SELECT entity_id FROM seed_expect_profile EXCEPT ALL SELECT entity_id FROM public.profile) THEN
+    RAISE EXCEPTION 'seed rows of profile differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows profile ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_storage_bucket (LIKE public.storage_bucket INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_storage_bucket'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_storage_bucket ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT entity_id FROM public.storage_bucket EXCEPT ALL SELECT entity_id FROM seed_expect_storage_bucket)
+    OR EXISTS (SELECT entity_id FROM seed_expect_storage_bucket EXCEPT ALL SELECT entity_id FROM public.storage_bucket) THEN
+    RAISE EXCEPTION 'seed rows of storage_bucket differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows storage_bucket ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_agent (LIKE public.agent INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_agent'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_agent ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT id FROM public.agent EXCEPT ALL SELECT id FROM seed_expect_agent)
+    OR EXISTS (SELECT id FROM seed_expect_agent EXCEPT ALL SELECT id FROM public.agent) THEN
+    RAISE EXCEPTION 'seed rows of agent differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows agent ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_credential (LIKE public.credential INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_credential'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_credential ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT actor_id FROM public.credential EXCEPT ALL SELECT actor_id FROM seed_expect_credential)
+    OR EXISTS (SELECT actor_id FROM seed_expect_credential EXCEPT ALL SELECT actor_id FROM public.credential) THEN
+    RAISE EXCEPTION 'seed rows of credential differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows credential ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_entity_attribute (LIKE public.entity_attribute INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_entity_attribute'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_entity_attribute ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+INSERT INTO seed_expect_entity_attribute (entity_id,attribute_type_id,value) VALUES
+ ('00000000-0000-0000-0000-000000000001',(SELECT a.id FROM public.attribute_type a WHERE a.namespace='core' AND a.name='locale'),'{"name":"O''Reilly"}');
+DO $seed$ BEGIN
+  IF EXISTS (SELECT entity_id,attribute_type_id,value FROM public.entity_attribute EXCEPT ALL SELECT entity_id,attribute_type_id,value FROM seed_expect_entity_attribute)
+    OR EXISTS (SELECT entity_id,attribute_type_id,value FROM seed_expect_entity_attribute EXCEPT ALL SELECT entity_id,attribute_type_id,value FROM public.entity_attribute) THEN
+    RAISE EXCEPTION 'seed rows of entity_attribute differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows entity_attribute ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_choice_set (LIKE public.choice_set INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_choice_set'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_choice_set ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+INSERT INTO seed_expect_choice_set (attribute_type_id,name) VALUES
+ ((SELECT a.id FROM public.attribute_type a WHERE a.namespace='core' AND a.name='tags'),'shared');
+DO $seed$ BEGIN
+  IF EXISTS (SELECT attribute_type_id,name FROM public.choice_set EXCEPT ALL SELECT attribute_type_id,name FROM seed_expect_choice_set)
+    OR EXISTS (SELECT attribute_type_id,name FROM seed_expect_choice_set EXCEPT ALL SELECT attribute_type_id,name FROM public.choice_set) THEN
+    RAISE EXCEPTION 'seed rows of choice_set differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows choice_set ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_choice (LIKE public.choice INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_choice'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_choice ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+INSERT INTO seed_expect_choice (choice_set_id,value) VALUES
+ ((SELECT s.id FROM public.choice_set s JOIN public.attribute_type a ON a.id=s.attribute_type_id WHERE a.namespace='core' AND a.name='tags' AND s.owner_entity_id IS NULL AND s.name='shared'),'one'),
+ ((SELECT s.id FROM public.choice_set s JOIN public.attribute_type a ON a.id=s.attribute_type_id WHERE a.namespace='core' AND a.name='tags' AND s.owner_entity_id='00000000-0000-0000-0000-000000000001'::uuid AND s.name='owned'),'two');
+DO $seed$ BEGIN
+  IF EXISTS (SELECT choice_set_id,value FROM public.choice EXCEPT ALL SELECT choice_set_id,value FROM seed_expect_choice)
+    OR EXISTS (SELECT choice_set_id,value FROM seed_expect_choice EXCEPT ALL SELECT choice_set_id,value FROM public.choice) THEN
+    RAISE EXCEPTION 'seed rows of choice differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows choice ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_condition_group (LIKE public.condition_group INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_condition_group'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_condition_group ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+INSERT INTO seed_expect_condition_group (id) VALUES
+ (1),
+ (2);
+DO $seed$ BEGIN
+  IF EXISTS (SELECT id FROM public.condition_group EXCEPT ALL SELECT id FROM seed_expect_condition_group)
+    OR EXISTS (SELECT id FROM seed_expect_condition_group EXCEPT ALL SELECT id FROM public.condition_group) THEN
+    RAISE EXCEPTION 'seed rows of condition_group differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows condition_group ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_predicate (LIKE public.predicate INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_predicate'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_predicate ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+INSERT INTO seed_expect_predicate (id,group_id,fact,"values") VALUES
+ (1,2,'privacy',ARRAY[ROW('string',NULL,NULL,'private')::public.authz_scalar,ROW('string',NULL,NULL,'registered')::public.authz_scalar]),
+ (2,1,'allow_subspaces',ARRAY[ROW('boolean','false',NULL,NULL)::public.authz_scalar,ROW('boolean','true',NULL,NULL)::public.authz_scalar]),
+ (3,1,'entity_kind',ARRAY[ROW('string',NULL,NULL,'vc')::public.authz_scalar]);
+DO $seed$ BEGIN
+  IF EXISTS (SELECT id,group_id,fact,"values" FROM public.predicate EXCEPT ALL SELECT id,group_id,fact,"values" FROM seed_expect_predicate)
+    OR EXISTS (SELECT id,group_id,fact,"values" FROM seed_expect_predicate EXCEPT ALL SELECT id,group_id,fact,"values" FROM public.predicate) THEN
+    RAISE EXCEPTION 'seed rows of predicate differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows predicate ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_criterion (LIKE public.criterion INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_criterion'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_criterion ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+INSERT INTO seed_expect_criterion (id,condition) VALUES
+ (1,2),
+ (2,1);
+DO $seed$ BEGIN
+  IF EXISTS (SELECT id,condition FROM public.criterion EXCEPT ALL SELECT id,condition FROM seed_expect_criterion)
+    OR EXISTS (SELECT id,condition FROM seed_expect_criterion EXCEPT ALL SELECT id,condition FROM public.criterion) THEN
+    RAISE EXCEPTION 'seed rows of criterion differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows criterion ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_criterion_requirement (LIKE public.criterion_requirement INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_criterion_requirement'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_criterion_requirement ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+INSERT INTO seed_expect_criterion_requirement (criterion,required) VALUES
+ (1,2);
+DO $seed$ BEGIN
+  IF EXISTS (SELECT criterion,required FROM public.criterion_requirement EXCEPT ALL SELECT criterion,required FROM seed_expect_criterion_requirement)
+    OR EXISTS (SELECT criterion,required FROM seed_expect_criterion_requirement EXCEPT ALL SELECT criterion,required FROM public.criterion_requirement) THEN
+    RAISE EXCEPTION 'seed rows of criterion_requirement differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows criterion_requirement ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_grant_rule (LIKE public.grant_rule INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_grant_rule'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_grant_rule ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT id FROM public.grant_rule EXCEPT ALL SELECT id FROM seed_expect_grant_rule)
+    OR EXISTS (SELECT id FROM seed_expect_grant_rule EXCEPT ALL SELECT id FROM public.grant_rule) THEN
+    RAISE EXCEPTION 'seed rows of grant_rule differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows grant_rule ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_inheritance (LIKE public.inheritance INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_inheritance'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_inheritance ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+INSERT INTO seed_expect_inheritance (id,condition,excluded) VALUES
+ (1,1,'{READ,CREATE}');
+DO $seed$ BEGIN
+  IF EXISTS (SELECT id,condition,excluded FROM public.inheritance EXCEPT ALL SELECT id,condition,excluded FROM seed_expect_inheritance)
+    OR EXISTS (SELECT id,condition,excluded FROM seed_expect_inheritance EXCEPT ALL SELECT id,condition,excluded FROM public.inheritance) THEN
+    RAISE EXCEPTION 'seed rows of inheritance differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows inheritance ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_implication (LIKE public.implication INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_implication'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_implication ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT id FROM public.implication EXCEPT ALL SELECT id FROM seed_expect_implication)
+    OR EXISTS (SELECT id FROM seed_expect_implication EXCEPT ALL SELECT id FROM public.implication) THEN
+    RAISE EXCEPTION 'seed rows of implication differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows implication ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_eligibility_rule (LIKE public.eligibility_rule INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_eligibility_rule'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_eligibility_rule ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+DO $seed$ BEGIN
+  IF EXISTS (SELECT id FROM public.eligibility_rule EXCEPT ALL SELECT id FROM seed_expect_eligibility_rule)
+    OR EXISTS (SELECT id FROM seed_expect_eligibility_rule EXCEPT ALL SELECT id FROM public.eligibility_rule) THEN
+    RAISE EXCEPTION 'seed rows of eligibility_rule differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows eligibility_rule ok';
+END $seed$;
+CREATE TEMP TABLE seed_expect_authz_path_step (LIKE public.authz_path_step INCLUDING DEFAULTS);
+DO $seed$ DECLARE a name; BEGIN FOR a IN SELECT attname FROM pg_attribute WHERE attrelid='seed_expect_authz_path_step'::regclass AND attnum>0 AND attnotnull
+  LOOP EXECUTE format('ALTER TABLE seed_expect_authz_path_step ALTER COLUMN %I DROP NOT NULL',a); END LOOP; END $seed$;
+INSERT INTO seed_expect_authz_path_step (relation,variant,ordinal,kind,while_condition) VALUES
+ ('root','1','1','parent',1);
+DO $seed$ BEGIN
+  IF EXISTS (SELECT relation,variant,ordinal,kind,while_condition FROM public.authz_path_step EXCEPT ALL SELECT relation,variant,ordinal,kind,while_condition FROM seed_expect_authz_path_step)
+    OR EXISTS (SELECT relation,variant,ordinal,kind,while_condition FROM seed_expect_authz_path_step EXCEPT ALL SELECT relation,variant,ordinal,kind,while_condition FROM public.authz_path_step) THEN
+    RAISE EXCEPTION 'seed rows of authz_path_step differ from db/seed';
+  END IF;
+  RAISE NOTICE 'seed rows authz_path_step ok';
+END $seed$;
+DO $seed$ DECLARE got text[]; want text[]:=ARRAY['privacy','allow_subspaces']::text[]; BEGIN
+  SELECT CASE t.typtype WHEN 'e' THEN (SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid=t.oid)
+    WHEN 'd' THEN (SELECT array_agg(m[1] ORDER BY m[1]) FROM pg_constraint k, regexp_matches(pg_get_constraintdef(k.oid),'''((?:[^'']|'''')*)''','g') m WHERE k.contypid=t.oid) END
+    INTO got FROM pg_type t WHERE t.typname='authz_fact_name' AND t.typnamespace='public'::regnamespace;
+  IF (SELECT typtype FROM pg_type WHERE typname='authz_fact_name' AND typnamespace='public'::regnamespace)='d' THEN
+    want:=ARRAY(SELECT x FROM unnest(want) x ORDER BY x);
+  END IF;
+  IF got IS DISTINCT FROM want THEN RAISE EXCEPTION 'labels of authz_fact_name differ from rules-vocab/vocab-authz_fact_name.tsv'; END IF;
+  RAISE NOTICE 'seed vocabulary authz_fact_name ok';
+END $seed$;
+DO $seed$ DECLARE got text[]; want text[]:=ARRAY['READ','UPDATE','CREATE']::text[]; BEGIN
+  SELECT CASE t.typtype WHEN 'e' THEN (SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid=t.oid)
+    WHEN 'd' THEN (SELECT array_agg(m[1] ORDER BY m[1]) FROM pg_constraint k, regexp_matches(pg_get_constraintdef(k.oid),'''((?:[^'']|'''')*)''','g') m WHERE k.contypid=t.oid) END
+    INTO got FROM pg_type t WHERE t.typname='authz_privilege' AND t.typnamespace='public'::regnamespace;
+  IF (SELECT typtype FROM pg_type WHERE typname='authz_privilege' AND typnamespace='public'::regnamespace)='d' THEN
+    want:=ARRAY(SELECT x FROM unnest(want) x ORDER BY x);
+  END IF;
+  IF got IS DISTINCT FROM want THEN RAISE EXCEPTION 'labels of authz_privilege differ from rules-vocab/vocab-authz_privilege.tsv'; END IF;
+  RAISE NOTICE 'seed vocabulary authz_privilege ok';
+END $seed$;
+DO $seed$ DECLARE t text; n bigint; BEGIN
+  FOREACH t IN ARRAY ARRAY['post','user']::text[] LOOP
+    CONTINUE WHEN to_regclass(format('public.%I',t)) IS NULL;
+    EXECUTE format('SELECT count(*) FROM public.%I',t) INTO n;
+    IF n<>0 THEN RAISE EXCEPTION 'instance table % holds % rows after migration', t, n; END IF;
+  END LOOP;
+  RAISE NOTICE 'seed instance tables empty ok';
+END $seed$;

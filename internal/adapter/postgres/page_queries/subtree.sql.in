@@ -1,0 +1,15 @@
+-- name: ReadSubtreePage :many
+-- One bound snapshot: F2 admits the root and position and supplies first+1 matching rows. F1 decides the remaining
+-- selected references, and the same statement supplies the requested values.
+-- resolve(url) passes the URL's handles instead of a root: the deepest entity of the existing route lookup is the root
+-- (none: no walk, an empty page) and locator_depth the handles it consumed. An actor face (a listed actor,
+-- a page's lead or host, an explicit actors id) reads actor_fields with its bound settings, notification overrides and selected
+-- reference (settings.home_space.id), whose space reads like a parent; the viewer and the Matrix profiles read here.
+{{template "page_input.sql.tmpl"}}{{template "window.sql.tmpl"}}{{template "projection.sql.tmpl"}}
+
+-- name: HubHostID :one
+-- The ordinary node read applies the hub's face verdict to this route identity.
+SELECT h.id FROM innovation_hub h WHERE h.subdomain=sqlc.arg(host)::text;
+
+-- name: ReadAgentListingFields :many
+SELECT id,listed,discovery_scope FROM agent WHERE id=ANY(sqlc.arg(actors)::uuid[]);

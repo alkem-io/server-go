@@ -1,0 +1,644 @@
+# CI for pull requests and pushes. Every job runs on GitHub-hosted runners; Docker jobs run in an Alpine container.
+# Job and service containers come from mirror.gcr.io, Google's copy of the Docker Hub official images, and build-image
+# tries it before Docker Hub. NATS, native PostgreSQL and the vips file-image check also use the mirror inside their jobs.
+name: CI
+on:
+  # Skipped for a change to nothing but files no job below reads: every workflow except this one (the others are
+  # GitHub-only and only ever run from develop) and the review bot's configuration. Any other file in the same change
+  # runs everything. The patterns are read in order: everything counts, the workflows directory does not, this file
+  # does again. Markdown counts on purpose: tools/gates/docs_only.py keeps the heavy
+  # steps off for a documentation-only change.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: ['**', '!.github/workflows/**', '.github/workflows/ci.yml', '!.coderabbit.yaml']
+  push:
+    branches: [develop, main]
+    paths: ['**', '!.github/workflows/**', '.github/workflows/ci.yml', '!.coderabbit.yaml']
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+env:
+  GOFLAGS: -count=1 -p=1
+  CGO_ENABLED: "1"
+  PGOPTIONS: -c jit=off
+  CAPABILITY_CONSUMER_BACKOFF: 1s,5s,30s,2m,10m
+  CI_DOCKERHUB_MIRROR: mirror.gcr.io/library
+  DOCKER_BUILD_SUMMARY: 'false'
+jobs:
+  lint:
+    needs: [gates, schema, drift]
+    if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: ${{ github.event_name == 'push' && '0' || '1' }}
+      LINT_FULL: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0 }
+      - id: docs
+        run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        with: { go-version-file: go.mod, cache: false }
+      - name: Restore the Go build and module cache
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            /tmp/alkemio-go-build
+            /tmp/alkemio-go-mod
+          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+          restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        with: { version: v2.15.0, install-only: true }
+      - name: Lint the Go module
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/check.sh lint
+      - name: Save the Go build and module cache
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            /tmp/alkemio-go-build
+            /tmp/alkemio-go-mod
+          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+
+
+  # make drift-checks is the one definition of the generator checks; the self-hosted runner image has no make,
+  # so drift runs on GitHub-hosted runners.
+  drift:
+    runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.images.outputs.changed }}
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0 }
+      - id: docs
+        run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+      - name: Check whether the PR changes what the images are built from
+        id: images
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          files=$(git diff --name-only --no-renames "$BASE...HEAD" -- Dockerfile .dockerignore go.mod go.sum)
+          echo "changed=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        with: { go-version-file: go.mod, cache: false }
+      - name: Restore the Go build and module cache
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            /tmp/alkemio-go-build
+            /tmp/alkemio-go-mod
+          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+          restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
+      - name: Install sqlc
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/check.sh sqlc
+      - name: Generated code is fresh (make drift-checks)
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: make drift-checks
+      - name: Save the Go build and module cache
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            /tmp/alkemio-go-build
+            /tmp/alkemio-go-mod
+          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+
+
+  schema:
+    runs-on: ubuntu-latest
+    container:
+      image: mirror.gcr.io/library/node:24-alpine3.24
+    steps:
+      - run: apk add --no-cache bash git python3 tar
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0 }
+      - run: git config --global --add safe.directory '*'
+      - id: docs
+        run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+      - run: bash scripts/ci/check.sh deps schema
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+      - name: Log in to Docker Hub
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        # Fork PRs get no secrets: pull anonymously then.
+        run: if [ -n "$DOCKERHUB_USERNAME" ]; then printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin; fi
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start native PostgreSQL
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/native-postgres.sh schema_check
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        with: { go-version-file: go.mod, cache: false }
+      - name: Restore the Go build and module cache
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            /tmp/alkemio-go-build
+            /tmp/alkemio-go-mod
+          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+          restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
+      - run: LEDGER_DB="-h postgres -U x -d schema_check" PGPASSWORD=x bash scripts/schema-check.sh
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+      - name: Stop native PostgreSQL
+        if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/native-postgres.sh stop
+      - name: Save the Go build and module cache
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            /tmp/alkemio-go-build
+            /tmp/alkemio-go-mod
+          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+
+
+  gate-selftests:
+    runs-on: ubuntu-latest
+    container:
+      image: mirror.gcr.io/library/node:24-alpine3.24
+    steps:
+      - run: apk add --no-cache bash git python3 tar
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0 }
+      - run: git config --global --add safe.directory '*'
+      - id: docs
+        run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+      - run: bash scripts/ci/check.sh deps gates
+        if: ${{ steps.docs.outputs.gate_selftests == 'true' }}
+      - name: Log in to Docker Hub
+        if: ${{ steps.docs.outputs.gate_selftests == 'true' }}
+        # Fork PRs get no secrets: pull anonymously then.
+        run: if [ -n "$DOCKERHUB_USERNAME" ]; then printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin; fi
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: ${{ steps.docs.outputs.gate_selftests == 'true' }}
+        with: { go-version-file: go.mod, cache: false }
+      - name: Restore the Go build and module cache
+        if: ${{ steps.docs.outputs.gate_selftests == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            /tmp/alkemio-go-build
+            /tmp/alkemio-go-mod
+          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+          restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
+      - name: Run gate self-tests
+        if: ${{ steps.docs.outputs.gate_selftests == 'true' }}
+        run: make check-gate-selftests
+        env:
+          GATE_BASE: origin/${{ github.base_ref || 'develop' }}
+          GATE_BRANCH: ${{ github.head_ref || github.ref_name }}
+      - name: Save the Go build and module cache
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.gate_selftests == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            /tmp/alkemio-go-build
+            /tmp/alkemio-go-mod
+          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+
+
+  gates:
+    needs: [gate-selftests]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    container:
+      image: mirror.gcr.io/library/node:24-alpine3.24
+    steps:
+      - name: Require gate self-tests
+        if: ${{ needs.gate-selftests.result != 'success' }}
+        run: exit 1
+      - run: apk add --no-cache bash git python3 tar
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0 }
+      - run: bash scripts/ci/check.sh deps gates
+      - run: git config --global --add safe.directory '*'
+      - name: Log in to Docker Hub
+        # Fork PRs get no secrets: pull anonymously then.
+        run: if [ -n "$DOCKERHUB_USERNAME" ]; then printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin; fi
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      - run: git fetch origin develop "$BASE_REF"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version-file: go.mod, cache: false }
+      - name: Restore the Go build and module cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            /tmp/alkemio-go-build
+            /tmp/alkemio-go-mod
+          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+          restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
+      - name: Run gates on the published base and candidate
+        run: |
+          git merge-base HEAD "$GATE_BASE"
+          make check-gates
+        env:
+          GATE_BASE: origin/${{ github.base_ref || 'develop' }}
+          GATE_BRANCH: ${{ github.head_ref || github.ref_name }}
+      - name: Save the Go build and module cache
+        if: ${{ always() && github.event_name == 'push' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            /tmp/alkemio-go-build
+            /tmp/alkemio-go-mod
+          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+
+  # The suite runs one package at a time against one database, so it is split across parallel jobs, each with its own
+  # Postgres, NATS and Redis; `coverage` merges their profiles and applies the baseline. cmd/importer/cmd alone takes
+  # half the suite and is split by test name.
+  test:
+    name: test (${{ matrix.shard }})
+    needs: [gates, schema, drift]
+    # Draft PRs skip the suite; marking the PR ready for review runs it.
+    if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [importer-1, importer-2, postgres-graphql, rest]
+    container:
+      image: mirror.gcr.io/library/node:24-alpine3.24
+    env:
+      COVERAGE_OUT: .cache/${{ matrix.shard }}-cover.out
+      LATENCY_REPORT_ONLY: 'true'
+      GOCACHE: /tmp/alkemio-go-build
+      GOMODCACHE: /tmp/alkemio-go-mod
+    services:
+      redis:
+        image: mirror.gcr.io/library/redis:7-alpine
+      elasticsearch:
+        image: ${{ (matrix.shard == 'postgres-graphql' || matrix.shard == 'rest') && 'docker.elastic.co/elasticsearch/elasticsearch:9.5.7@sha256:8aa3b18f6a26880f4c2fa1ffb37a48213e201b0b6a1a47412c66b1f5d533de91' || '' }}
+        env:
+          discovery.type: single-node
+          xpack.security.enabled: 'false'
+          node.store.allow_mmap: 'false'
+          cluster.routing.allocation.disk.threshold_enabled: 'false'
+          ES_JAVA_OPTS: -Xms512m -Xmx512m
+        options: >-
+          --memory 2g
+          --tmpfs /usr/share/elasticsearch/data:rw,size=512m,uid=1000,gid=0,mode=0770
+          --health-cmd curl${IFS}-fsS${IFS}http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow
+          --health-interval 3s --health-timeout 4s --health-retries 40
+    steps:
+      - run: apk add --no-cache bash git python3 tar
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0 }
+      - run: git config --global --add safe.directory '*'
+      - id: docs
+        run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+      - run: bash scripts/ci/check.sh deps test "${{ matrix.shard }}"
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+      - run: bash .github/ci/free-disk.sh
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+      - name: Log in to Docker Hub
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        # Fork PRs get no secrets: pull anonymously then.
+        run: if [ -n "$DOCKERHUB_USERNAME" ]; then printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin; fi
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start NATS JetStream
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash .github/ci/sidecar.sh nats mirror.gcr.io/library/nats:2.11-alpine -js
+      - name: Start native PostgreSQL
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/native-postgres.sh alkemio_test
+      - name: Start MinIO
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        # The file replication tests need S3; with disposable credentials.
+        run: bash .github/ci/sidecar.sh minio -e MINIO_ROOT_USER=replication-test -e MINIO_ROOT_PASSWORD=replication-test-only cgr.dev/chainguard/minio@sha256:b288eaa709ba2f799a39e9a8ceda71a08fabf90109b12c90badba9afff29485c server /data
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        with: { go-version-file: go.mod, cache: false }
+      - name: Restore the Go build and module cache
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            /tmp/alkemio-go-build
+            /tmp/alkemio-go-mod
+          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+          restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
+      - run: bash scripts/ci/check.sh migrate
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+      - name: Select the shard
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/test-shard.sh "${{ matrix.shard }}" >> "$GITHUB_ENV"
+      - name: Prepare unprivileged tests
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/unprivileged-tests.sh
+      - id: coverage
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/check.sh test "${{ matrix.shard }}"
+        # GitHub splits custom shell arguments on spaces. BusyBox su takes the script file.
+        shell: su -s /bin/bash alkemio-test {0}
+      - name: Stop native PostgreSQL
+        if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/native-postgres.sh stop
+      - name: Summarize coverage failure
+        if: ${{ failure() && steps.docs.outputs.heavy == 'true' }}
+        run: python3 -B scripts/ci/coverage-diagnostics.py --coverage-outcome '${{ steps.coverage.outcome }}'
+      - name: Upload coverage failure diagnostics
+        if: ${{ failure() && steps.docs.outputs.heavy == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-failure-${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: warn
+          path: |
+            .cache/*-cover.json
+            .cache/*-cover.err
+            .cache/failed-test-names.txt
+            .cache/coverage-diagnostics.md
+      - name: Upload coverage profile
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: error
+          path: .cache/${{ matrix.shard }}-cover.out
+      - name: Save the Go build and module cache
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            /tmp/alkemio-go-build
+            /tmp/alkemio-go-mod
+          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+
+
+  coverage:
+    needs: [test]
+    if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0 }
+      - id: docs
+        run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        with: { pattern: coverage-*, path: shards, merge-multiple: true }
+      - name: Check merged test coverage
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/check.sh coverage shards
+      - name: Upload the merged profile
+        if: ${{ !cancelled() && steps.docs.outputs.heavy == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: merged-coverage
+          if-no-files-found: error
+          path: |
+            merged-cover.out
+            coverage.log
+
+  # Advisory, as in server: SonarQube's analysis and quality gate never block a merge. sonarqube.alkem.io runs the
+  # community branch plugin, so pull requests are analysed as pull requests and pushes to develop and main as their
+  # branches; the scanner detects which. It reads the merged coverage profile from the coverage job.
+  sonarqube:
+    needs: [coverage]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write  # the PR comment
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0 }
+      - id: docs
+        run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        with: { name: merged-coverage }
+      - name: SonarQube scan
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        uses: sonarsource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8
+        continue-on-error: true
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+      - name: SonarQube quality gate
+        id: quality-gate
+        if: ${{ !cancelled() && steps.docs.outputs.heavy == 'true' }}
+        uses: sonarsource/sonarqube-quality-gate-action@7a5fffe8e523c40e0c740b6bc2712ab503e52efa # v1
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+      # Stopgap until the SonarQube GitHub App is installed on this repository and decorates PRs itself.
+      - name: Comment coverage and the quality gate on the PR
+        if: >-
+          ${{ !cancelled() && github.event_name == 'pull_request' && steps.docs.outputs.heavy == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository }}
+        continue-on-error: true
+        run: bash .github/ci/coverage-comment.sh "${{ github.event.pull_request.number }}" "${{ steps.quality-gate.outputs.quality-gate-status }}" coverage.log
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+
+  vips:
+    needs: [gates, schema, drift]
+    if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    container:
+      image: mirror.gcr.io/library/node:24-alpine3.24
+    services:
+      refmock:
+        image: ghcr.io/alkem-io/cleverbase-refmock@sha256:271f70ee82e8114c0fc03f45788512d5d8f54a9a4fb3c3d7b33057781233fee2
+    steps:
+      - run: apk add --no-cache bash git python3 tar
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0 }
+      - run: git config --global --add safe.directory '*'
+      - id: docs
+        run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+      - run: bash scripts/ci/check.sh deps vips
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+      - run: bash .github/ci/free-disk.sh
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+      - name: Log in to Docker Hub
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        # Fork PRs get no secrets: pull anonymously then.
+        run: if [ -n "$DOCKERHUB_USERNAME" ]; then printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin; fi
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start native PostgreSQL
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/native-postgres.sh alkemio_test
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        with: { go-version-file: go.mod, cache: false }
+      - name: Restore the Go build and module cache
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            /tmp/alkemio-go-build
+            /tmp/alkemio-go-mod
+            .cache/golangci-lint
+          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+          restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
+      - run: bash scripts/ci/check.sh migrate
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+      - name: Compare the built file image's Alpine with this job's
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/check.sh vips-image
+      - name: Install golangci-lint
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/check.sh golangci-lint
+      - name: Build, vet, lint and test the vips-tagged main module
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/check.sh vips
+      - name: Stop native PostgreSQL
+        if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/native-postgres.sh stop
+      - name: Save the Go build and module cache
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            /tmp/alkemio-go-build
+            /tmp/alkemio-go-mod
+            .cache/golangci-lint
+          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+
+  # Go vulnerabilities the code actually reaches, blocking. It runs on the latest Go 1.26 patch, the toolchain the
+  # Dockerfile builds the images with, not go.mod's minimum.
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version-file: go.mod, check-latest: true, cache: false }
+      - name: Scan the CGO-free build (core, migration, tools)
+        run: CGO_ENABLED=0 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      # cmd/file ships with libvips (CGO_ENABLED=1 -tags vips, see the Dockerfile), which loads packages the CGO-free
+      # build leaves out.
+      - name: Scan the libvips build of cmd/file
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvips-dev
+          CGO_ENABLED=1 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -tags vips ./cmd/file/...
+
+  # Trivy: dependency CVEs, secrets and IaC misconfigurations across the tree, including the imported cmd/file modules
+  # and the npm tool under cmd/importer. Advisory: the findings go to the job summary and never fail the job, since
+  # govulncheck is the blocking check for Go and Renovate opens the fixes.
+  trivy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with: { version: v0.76.2, cache: true }
+      - name: Scan the repository
+        run: |
+          trivy fs --quiet --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed \
+            --format table --output trivy.txt .
+          { echo '## Trivy (HIGH, CRITICAL; fixable only)'; echo '```'; cat trivy.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat trivy.txt
+
+  # Builds the Dockerfile targets (core, file, migration) so a broken image fails the PR. Nothing is pushed. Only for a PR
+  # that changes the Dockerfile, .dockerignore or the Go dependencies: the other jobs compile the code, and after a merge
+  # build-push-deploy.yml builds every image.
+  build-image:
+    needs: [gates, schema, drift]
+    if: ${{ needs.drift.outputs.images == 'true' && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [core, file, migration]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0 }
+      - id: docs
+        run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        with:
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        if: ${{ steps.docs.outputs.heavy == 'true' && (github.event_name == 'push' || !github.event.pull_request.head.repo.fork) }}
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        with:
+          context: .
+          target: ${{ matrix.target != 'core' && matrix.target || '' }}
+          push: false
+          # Read only: build-push-deploy.yml writes these scopes on develop. A copy per PR pushed the Go caches out of the
+          # repository's 10 GB.
+          cache-from: type=gha,scope=${{ matrix.target }}
+
+  # develop writes one Go cache per job and commit; PRs only restore the newest. This keeps that newest entry per job and
+  # deletes the older ones, so the 10 GB repository cache holds the current set instead of evicting it.
+  cache-prune:
+    if: ${{ always() && github.event_name == 'push' }}
+    needs: [lint, drift, schema, gate-selftests, gates, test, vips]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key go- --limit 1000 --sort created_at --order desc --json key \
+            | jq -r 'group_by(.key | sub("-[0-9a-f]{40}$"; "")) | .[] | .[1:][] | .key' \
+            | while read -r key; do gh cache delete "$key" -R "$GITHUB_REPOSITORY"; done

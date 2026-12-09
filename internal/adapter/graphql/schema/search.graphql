@@ -1,0 +1,16 @@
+enum SearchResultType { SPACE SUBSPACE }
+
+input SearchInput {
+  terms: [String!]!
+  scope: UUID
+  stage: UUID
+  categories: [String!]
+  types: [SearchResultType!]
+  size: Int = 4
+  cursors: JSON
+}
+
+type SearchBucket { category: String!, total: Int, cursor: String, hits: [SearchHit!]! }
+type SearchHit { node: Node, room: Room, score: Float!, matched: [String!]!, snippet: String, space: Space, parentPost: Post }
+
+extend type Query { search(input: SearchInput!): [SearchBucket!]! }

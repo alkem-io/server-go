@@ -1,0 +1,2 @@
+-- valid: the TypeORM migration ledger (migrationsTableName), bookkeeping read only by the migration CLI; every row is an applied migration (144 after the D3.1 replay) and no legacy rule refuses one
+-- cite: S:config/typeorm.cli.config.ts:19-20

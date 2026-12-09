@@ -1,0 +1,436 @@
+# Local stack — the whole system in Docker, separate from every other Alkemio stack on this host
+# (own project, ports, volumes and network). Boots on a fresh database seeded by Core, with admin@alkem.io.
+#
+#   docker compose -f deploy/local/compose.yml up -d --build --wait   # first start / after pulling code
+#   docker compose -f deploy/local/compose.yml up -d --wait           # later starts
+#   docker compose -f deploy/local/compose.yml down                   # stop, keep data
+#   docker compose -f deploy/local/compose.yml down --volumes         # wipe
+#   deploy/local/update.sh                                            # pull, check the database, rebuild and start
+#   deploy/local/restore-acc.sh                                       # replace the data with the QA acceptance snapshot
+#
+# To run Core and client-web on the host instead (debugger, hot reload), add deploy/local/compose.host.yml; see its header.
+#
+# Gateway http://localhost:3400 · mail http://localhost:8405 · Postgres 127.0.0.1:55434 · Kratos admin 127.0.0.1:54435
+# The web client is built from ../client-web-phoenix (github alkem-io/client-web, branch develop; CLIENT_WEB_DIR).
+# DEVELOPMENT ONLY: Postgres trusts every local connection; fixed dev signing keys come from deploy/dev/dev.env.
+name: phoenix-local
+
+x-postgres-image: &postgres-image
+  image: phoenix-local/postgres
+  build:
+    context: ../..
+    dockerfile: integration/authz/native/Dockerfile
+
+x-tools-image: &tools-image
+  image: phoenix-local/tools
+  build:
+    context: .
+    dockerfile_inline: |
+      FROM alpine:3.24
+      RUN apk add --no-cache bash curl jq openssl
+
+services:
+  postgres:
+    <<: *postgres-image
+    environment:
+      POSTGRES_USER: alkemio
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports: ['127.0.0.1:${POSTGRES_PORT:-55434}:5432']
+    volumes: ['postgres:/var/lib/postgresql']
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, alkemio]
+      interval: 2s
+      retries: 30
+
+  postgres-init:
+    <<: *postgres-image
+    depends_on: { postgres: { condition: service_healthy } }
+    environment: { PGHOST: postgres, PGUSER: alkemio }
+    entrypoint: [bash, -ec]
+    command:
+      - |
+        for db in alkemio kratos hydra; do
+          [ -n "$$(psql -XAtqc "SELECT 1 FROM pg_database WHERE datname='$$db'")" ] || psql -Xqc "CREATE DATABASE \"$$db\""
+        done
+
+  core-migrate:
+    image: phoenix-local/migrate
+    build: { context: ../.., target: migration }
+    depends_on: { postgres-init: { condition: service_completed_successfully } }
+    command: [-database, 'postgres://alkemio@postgres:5432/alkemio?sslmode=disable', -timeout, 5m]
+
+  # Core's Matrix sync token key and web push (VAPID) key pair, generated once and kept in the core-config volume;
+  # File owns its storage volume.
+  core-config:
+    <<: *tools-image
+    volumes:
+      - 'core-config:/config'
+      - 'storage:/storage'
+    entrypoint: [bash, -euo, pipefail, -c]
+    command:
+      - |
+        [ -s /config/matrix-sync-key ] || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /config/matrix-sync-key
+        # vapid.pem is the key; both halves are derived from it on every run, so they always match.
+        if [ ! -s /config/vapid.pem ]; then
+          openssl ecparam -name prime256v1 -genkey -noout -out /config/vapid.pem.new
+          mv /config/vapid.pem.new /config/vapid.pem
+        fi
+        b64url() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
+        openssl ec -in /config/vapid.pem -outform DER 2>/dev/null | tail -c +8 | head -c 32 | b64url > /config/vapid-private
+        openssl ec -in /config/vapid.pem -pubout -outform DER 2>/dev/null | tail -c 65 | b64url > /config/vapid-public
+        chmod 644 /config/matrix-sync-key /config/vapid-private /config/vapid-public
+        chown 65532:65532 /storage
+
+  # ── Identity ──
+  kratos:
+    image: phoenix-local/kratos
+    env_file: ../dev/oidc.env
+    build:
+      context: ../..
+      dockerfile: deploy/dev/kratos.Dockerfile
+      args: { KRATOS_IMAGE: 'oryd/kratos:v26.2.0@sha256:2a13bb8d362c7a7ae33bd7c0f5168aee46921f15c916a06346db91c06dc76643' }
+    depends_on:
+      postgres-init: { condition: service_completed_successfully }
+      swarmail: { condition: service_started }
+    environment:
+      DSN: postgres://alkemio@postgres:5432/kratos?sslmode=disable&max_conns=20&max_idle_conns=4
+      KRATOS_DATABASE_URL: postgres://alkemio@postgres:5432/kratos?sslmode=disable
+      SERVE_PUBLIC_BASE_URL: http://localhost:${HTTP_PORT:-3400}/ory/kratos/public/
+      SELFSERVICE_METHODS_PASSKEY_CONFIG_RP_ORIGINS: http://localhost:${HTTP_PORT:-3400}
+      SELFSERVICE_ALLOWED_RETURN_URLS: http://localhost:${HTTP_PORT:-3400}
+      SELFSERVICE_DEFAULT_BROWSER_RETURN_URL: http://localhost:${HTTP_PORT:-3400}/
+      SELFSERVICE_FLOWS_ERROR_UI_URL: http://localhost:${HTTP_PORT:-3400}/error
+      SELFSERVICE_FLOWS_SETTINGS_UI_URL: http://localhost:${HTTP_PORT:-3400}/settings
+      SELFSERVICE_FLOWS_RECOVERY_UI_URL: http://localhost:${HTTP_PORT:-3400}/recovery
+      SELFSERVICE_FLOWS_RECOVERY_AFTER_DEFAULT_BROWSER_RETURN_URL: http://localhost:${HTTP_PORT:-3400}/api/auth/oidc/login
+      SELFSERVICE_FLOWS_VERIFICATION_UI_URL: http://localhost:${HTTP_PORT:-3400}/verify
+      SELFSERVICE_FLOWS_VERIFICATION_AFTER_DEFAULT_BROWSER_RETURN_URL: http://localhost:${HTTP_PORT:-3400}/login
+      SELFSERVICE_FLOWS_LOGOUT_AFTER_DEFAULT_BROWSER_RETURN_URL: http://localhost:${HTTP_PORT:-3400}/
+      SELFSERVICE_FLOWS_LOGIN_UI_URL: http://localhost:${HTTP_PORT:-3400}/login
+      SELFSERVICE_FLOWS_REGISTRATION_UI_URL: http://localhost:${HTTP_PORT:-3400}/registration
+    ports: ['127.0.0.1:${KRATOS_ADMIN_PORT:-54435}:4434']
+    volumes:
+      - '../dev/kratos:/etc/config/kratos:ro'
+      - '../dev/kratos/hooks.json:/etc/config/kratos-capture/hooks.json:ro'
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:4434/health/ready']
+      interval: 2s
+      retries: 60
+
+  hydra-migrate:
+    image: oryd/hydra:v26.2.0@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9
+    depends_on: { postgres-init: { condition: service_completed_successfully } }
+    environment:
+      DSN: postgres://alkemio@postgres:5432/hydra?sslmode=disable
+    command: [migrate, sql, -e, --yes]
+
+  hydra:
+    image: oryd/hydra:v26.2.0@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9
+    depends_on: { hydra-migrate: { condition: service_completed_successfully } }
+    environment:
+      DSN: postgres://alkemio@postgres:5432/hydra?sslmode=disable&max_conns=20&max_idle_conns=4
+      SECRETS_SYSTEM: dev-only-hydra-system-secret-not-for-production
+      URLS_SELF_ISSUER: http://localhost:${HTTP_PORT:-3400}/hydra/
+      URLS_SELF_PUBLIC: http://localhost:${HTTP_PORT:-3400}/hydra/
+      URLS_SELF_ADMIN: http://hydra:4445/
+      URLS_LOGIN: http://localhost:${HTTP_PORT:-3400}/api/oidc/login
+      URLS_CONSENT: http://localhost:${HTTP_PORT:-3400}/api/oidc/consent
+      URLS_LOGOUT: http://localhost:${HTTP_PORT:-3400}/api/oidc/logout
+      OAUTH2_TOKEN_HOOK_URL: http://traefik:8080/api/oidc/hook
+      OAUTH2_ALLOWED_TOP_LEVEL_CLAIMS: email,email_verified,given_name,family_name,alkemio_actor_id
+      # Every registered client is public; a code without an S256 challenge is refused.
+      OAUTH2_PKCE_ENFORCED_FOR_PUBLIC_CLIENTS: 'true'
+      STRATEGIES_ACCESS_TOKEN: jwt
+      SERVE_PUBLIC_CORS_ENABLED: 'true'
+    command: [serve, all, --dev]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:4445/health/ready']
+      interval: 2s
+      retries: 30
+
+  # ── Infrastructure ──
+  nats:
+    image: nats:2.11-alpine
+    command: [nats-server, -js, -sd, /data, -m, '8222']
+    volumes: ['nats:/data']
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8222/healthz?js-enabled-only=true']
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      retries: 30
+
+  # Defined here, not by `extends` from ../dev/compose.yml: Compose then parses that whole file, whose port
+  # mappings need deploy/dev/dev.env, and every command of this stack fails with "invalid proto".
+  # Opt-in (`--profile search`): it holds about 1 GB even when idle.
+  # Enable search with ELASTICSEARCH_URL=http://elasticsearch:9200 and --profile search.
+  elasticsearch:
+    profiles: [search]
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.7@sha256:8aa3b18f6a26880f4c2fa1ffb37a48213e201b0b6a1a47412c66b1f5d533de91
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: 'false'
+      node.store.allow_mmap: 'false'
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+      # Absolute headroom keeps the dev index usable on smaller shared filesystems.
+      cluster.routing.allocation.disk.watermark.low: 1gb
+      cluster.routing.allocation.disk.watermark.high: 768mb
+      cluster.routing.allocation.disk.watermark.flood_stage: 512mb
+    volumes: ['elasticsearch:/usr/share/elasticsearch/data']
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=2s']
+      interval: 3s
+      timeout: 4s
+      retries: 40
+
+  swarmail:
+    image: ghcr.io/feedback-loop-ai/swarmail:0.5.0@sha256:b634d4da4a8a49180fd24f2633297dffcd2d8062b6e1b31574296609f6d2425b
+    stop_grace_period: 30s
+    environment: { SWARMAIL_MAX_PER_INBOX: '2000' }
+    ports: ['127.0.0.1:${MAIL_UI_PORT:-8405}:8025']
+
+  # The gateway. Core shares its network namespace, so Core reaches the browser-facing
+  # http://localhost:$HTTP_PORT issuer and token URLs through Traefik exactly like the browser.
+  traefik:
+    image: traefik:v3.8.0@sha256:cd3078e07dfe0c551b1df6fca2697c52f35da0a18c7bd81da4d3b1f012405098
+    command:
+      - --entrypoints.web.address=:${HTTP_PORT:-3400}
+      - --entrypoints.traefik.address=127.0.0.1:8081
+      - --providers.file.filename=/etc/traefik/routes.yml
+      - --ping=true
+    environment:
+      DEV_CORE_UPSTREAM: http://127.0.0.1:8080
+      DEV_CORE_PRIVATE_UPSTREAM: http://127.0.0.1:8443
+      DEV_CLIENT_UPSTREAM: http://client:8080
+      OIDC_SESSION_COOKIE_NAME: phoenix_local_session
+    networks:
+      default:
+        aliases: [core-internal]
+    ports: ['127.0.0.1:${HTTP_PORT:-3400}:${HTTP_PORT:-3400}']
+    volumes: ['../dev/traefik.yml:/etc/traefik/routes.yml:ro']
+    healthcheck:
+      test: [CMD, traefik, healthcheck, --ping, --entrypoints.traefik.address=127.0.0.1:8081]
+      interval: 2s
+      retries: 30
+
+  # ── Server ──
+  core:
+    image: phoenix-local/core
+    build: ../..
+    depends_on:
+      traefik: { condition: service_healthy, restart: true }
+      core-migrate: { condition: service_completed_successfully }
+      core-config: { condition: service_completed_successfully }
+      hydra: { condition: service_healthy }
+      kratos: { condition: service_healthy }
+      nats: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      swarmail: { condition: service_started }
+    network_mode: service:traefik
+    env_file: [../dev/dev.env, ../dev/oidc.env]
+    environment:
+      ALKEMIO_CONFIG_PATH: /etc/alkemio.yml
+      PORT: '8080'
+      PUBLIC_BASE_URL: http://localhost:${HTTP_PORT:-3400}
+      CORS_ALLOWED_ORIGINS: http://localhost:${HTTP_PORT:-3400}
+      DATABASE_URL: postgres://alkemio@postgres:5432/alkemio?sslmode=disable
+      KRATOS_CAPTURE_DATABASE_URL: postgres://alkemio@postgres:5432/kratos?sslmode=disable
+      NATS_URL: nats://nats:4222
+      REDIS_HOST: redis
+      REDIS_PORT: '6379'
+      ELASTICSEARCH_URL: ${ELASTICSEARCH_URL:-}
+      OIDC_SESSION_COOKIE_NAME: phoenix_local_session
+      OIDC_WEB_REDIRECT_URI: http://localhost:${HTTP_PORT:-3400}/api/auth/oidc/callback
+      HYDRA_ADMIN_URL: http://hydra:4445
+      HYDRA_ISSUER_URL: http://localhost:${HTTP_PORT:-3400}/hydra/
+      HYDRA_JWKS_URL: http://localhost:${HTTP_PORT:-3400}/hydra/.well-known/jwks.json
+      OIDC_ISSUER: http://localhost:${HTTP_PORT:-3400}/hydra/
+      KRATOS_PUBLIC_BASE_URL: http://localhost:${HTTP_PORT:-3400}/ory/kratos/public
+      AUTH_ORY_KRATOS_PUBLIC_BASE_URL_SERVER: http://kratos:4433
+      AUTH_ORY_KRATOS_ADMIN_BASE_URL_SERVER: http://kratos:4434
+      MATRIX_SERVER_NAME: localhost:${HTTP_PORT:-3400}
+      MATRIX_HOMESERVER_URL: http://localhost:${HTTP_PORT:-3400}
+      MATRIX_LIVEKIT_SERVICE_URL: http://localhost:${CALLS_PORT:-7443}
+      FILE_INTERNAL_URL: http://file:8443
+      COLLAB_EDIT_URL: http://collaboration:4016
+      # Core refuses to start without a sender for each active notification channel: mail goes to the mail
+      # catcher, like Kratos's; web push uses the generated key pair.
+      VAPID_SUBJECT: mailto:noreply@alkem.io
+      EMAIL_SMTP_HOST: swarmail
+      EMAIL_SMTP_PORT: '1025'
+      EMAIL_FROM: noreply@alkem.io
+      # admin@alkem.io only: the extra development users would be seeded into a restored snapshot too.
+      BOOTSTRAP_EXTRA_USERS_CONFIG: ''
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        MATRIX_SYNC_TOKEN_KEY=$$(cat /config/matrix-sync-key) VAPID_PRIVATE_KEY=$$(cat /config/vapid-private)
+        PUBLIC_CONFIG="{\"vapidPublicKey\":\"$$(cat /config/vapid-public)\"}"  # replaces only that key of alkemio.yml
+        export MATRIX_SYNC_TOKEN_KEY VAPID_PRIVATE_KEY PUBLIC_CONFIG
+        exec /bin/alkemio-server
+    configs: [{ source: alkemio, target: /etc/alkemio.yml }]
+    volumes:
+      - 'core-config:/config:ro'
+      - '../dev/storage-targets.json:/deploy/dev/storage-targets.json:ro'
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/healthz']
+      interval: 2s
+      retries: 60
+
+  # Registers and verifies admin@alkem.io in Kratos (password DEV_ACCOUNT_PASSWORD in deploy/dev/dev.env);
+  # an existing identity is left as it is.
+  dev-accounts:
+    <<: *tools-image
+    depends_on: { core: { condition: service_healthy } }
+    network_mode: host
+    env_file: ../dev/dev.env
+    environment:
+      CORE_URL: http://localhost:${HTTP_PORT:-3400}
+      KRATOS_PUBLIC_URL: http://localhost:${HTTP_PORT:-3400}/ory/kratos/public
+      MAIL_API_URL: http://127.0.0.1:${MAIL_UI_PORT:-8405}
+      WAIT_SECONDS: '600'
+    configs: [{ source: no-extra-users, target: /bootstrap-users.json }]
+    volumes: ['../dev/dev-accounts.sh:/dev-accounts.sh:ro']
+    command: [bash, /dev-accounts.sh]
+
+  file:
+    image: phoenix-local/file
+    build: { context: ../.., target: file }
+    depends_on:
+      core: { condition: service_healthy }
+    env_file: ../dev/dev.env  # upload verification keys and WOPI token secret
+    environment:
+      ALKEMIO_CONFIG_PATH: /etc/alkemio.yml
+      DATABASE_URL: postgres://alkemio@postgres:5432/alkemio?sslmode=disable
+      CORE_INTERNAL_URL: http://traefik:8443
+      COLLAB_INTERNAL_URL: http://collaboration:4016
+      FILE_CACHE_DIR: /cache
+      FILE_CACHE_BYTES: '1073741824'
+      FILE_REPLICA_INTERVAL: 10s
+      WOPI_COLLABORA_URL: http://collabora:9980
+      WOPI_BASE_URL: http://localhost:${HTTP_PORT:-3400}
+      WOPI_CALLBACK_URL: http://traefik:${HTTP_PORT:-3400}  # Collabora calls back through the gateway
+      WOPI_PROOF_VALIDATION: 'false'
+    configs: [{ source: alkemio, target: /etc/alkemio.yml }]
+    tmpfs: ['/cache:uid=65532,gid=65532,mode=0700,size=1g']
+    volumes: ['storage:/storage']
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:4003/health']
+      interval: 2s
+      retries: 30
+
+  collabora:
+    image: collabora/code:26.04.2.4.1@sha256:1f864ce3f0c49e867787b6dd303bd6ba989542d3023f6809df558eafd04c1b97
+    environment:
+      aliasgroup1: http://traefik:${HTTP_PORT:-3400}
+      DONT_GEN_SSL_CERT: '1'
+      extra_params: '--o:ssl.enable=false --o:net.proto=IPv4 --o:quarantine_files[@enable]=true'
+    cap_drop: [ALL]
+    cap_add: [SYS_ADMIN, SYS_CHROOT, CHOWN, FOWNER]
+    tmpfs: ['/opt/cool/child-roots:exec,mode=1777,size=512m']
+
+  # Live whiteboards and memos: metadata in the Core database, checkpoints in the file service, the actor from
+  # the gateway's forward-auth header.
+  collaboration:
+    image: phoenix-local/collaboration
+    build: { context: ../.., target: collaboration }
+    depends_on:
+      core-migrate: { condition: service_completed_successfully }
+      file: { condition: service_healthy }
+      nats: { condition: service_healthy }
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - 'export MEMO_MARKDOWN_ADDR="$$(hostname -i):4016"; exec /bin/alkemio-collaboration'
+    environment:
+      ALKEMIO_CONFIG_PATH: /etc/alkemio.yml
+      PORT: '4006'
+      HUB_MODE: inmemory
+      METADATA_STORE: postgres
+      CHECKPOINT_STORE: file-service
+      AUTH_MODE: header
+      AUTH_TOKEN_HEADER: X-Alkemio-Actor-Id
+      AUTH_SERVICE_URL: http://core-internal:8443
+      FILE_SERVICE_URL: http://file:8443
+      DATABASE_URL: postgres://alkemio@postgres:5432/alkemio?sslmode=disable
+      NATS_URL: nats://nats:4222
+    configs: [{ source: alkemio, target: /etc/alkemio.yml }]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:4006/healthz']
+      interval: 2s
+      timeout: 1s
+      retries: 30
+
+  # ── Web client (client-web, branch develop) ──
+  client:
+    image: phoenix-local/client
+    build: ${CLIENT_WEB_DIR:-../../../client-web-phoenix}
+    depends_on:
+      dev-accounts: { condition: service_completed_successfully }
+      collaboration: { condition: service_healthy }
+    environment:
+      VITE_APP_ALKEMIO_DOMAIN: http://localhost:${HTTP_PORT:-3400}
+      VITE_APP_MATRIX_HOMESERVER_URL: http://localhost:${HTTP_PORT:-3400}
+      VITE_APP_LIVEKIT_SERVICE_URL: http://localhost:${CALLS_PORT:-7443}
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/index.html']
+      interval: 2s
+      retries: 30
+
+  # ── Calls: LiveKit, its JWT service, and TLS for its token check (deploy/dev/livekit/Caddyfile) ──
+  # lk-jwt and calls-tls share LiveKit's network namespace, so localhost:<LIVEKIT_PORT> is LiveKit for the
+  # browser and lk-jwt alike.
+  livekit:
+    image: livekit/livekit-server:v1.13.10@sha256:89ca9ce0791e18d6e03bf6e2c49ceb27e1c754eae8bd50c989386c1a5963791a
+    environment:
+      LIVEKIT_CONFIG: |
+        port: ${LIVEKIT_PORT:-7980}
+        rtc: { tcp_port: ${LIVEKIT_TCP_PORT:-7981}, udp_port: ${LIVEKIT_UDP_PORT:-7982}, use_external_ip: false, node_ip: 127.0.0.1 }
+        room: { auto_create: false }
+        keys: { devkey: dev-only-livekit-secret-not-for-production }
+    ports:
+      - 127.0.0.1:${LIVEKIT_PORT:-7980}:${LIVEKIT_PORT:-7980}
+      - 127.0.0.1:${LIVEKIT_TCP_PORT:-7981}:${LIVEKIT_TCP_PORT:-7981}
+      - 127.0.0.1:${LIVEKIT_UDP_PORT:-7982}:${LIVEKIT_UDP_PORT:-7982}/udp
+      - 127.0.0.1:${CALLS_PORT:-7443}:8080  # lk-jwt's default port
+
+  calls-tls:
+    image: caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5
+    network_mode: service:livekit
+    environment:
+      MATRIX_SERVER_NAME: localhost:${HTTP_PORT:-3400}
+      CALLS_GATEWAY: traefik:${HTTP_PORT:-3400}
+    volumes:
+      - '../dev/livekit/Caddyfile:/etc/caddy/Caddyfile:ro'
+
+  lk-jwt:
+    image: ghcr.io/element-hq/lk-jwt-service:0.9.0@sha256:d210fd778ba38b7e42e6fc64e8a24a7d66ccc3b938fb20d73bd713224af2dfea
+    network_mode: service:livekit
+    environment:
+      LIVEKIT_URL: ws://localhost:${LIVEKIT_PORT:-7980}
+      LIVEKIT_KEY: devkey
+      LIVEKIT_SECRET: dev-only-livekit-secret-not-for-production
+      LIVEKIT_FULL_ACCESS_HOMESERVERS: localhost:${HTTP_PORT:-3400}
+      # calls-tls signs localhost:<HTTP_PORT> with its own CA, which lk-jwt does not trust.
+      LIVEKIT_INSECURE_SKIP_VERIFY_TLS: YES_I_KNOW_WHAT_I_AM_DOING
+
+configs:
+  # The deployment config of Core, file and collaboration. This stack's origin and Matrix names come from the
+  # environment, which overrides the file. ALKEMIO_CONFIG_PATH (absolute) selects another file.
+  alkemio:
+    file: ${ALKEMIO_CONFIG_PATH:-../../alkemio.yml}
+  no-extra-users:
+    content: '[]'
+
+volumes:
+  postgres:
+  nats:
+  elasticsearch:
+  storage:
+  core-config:

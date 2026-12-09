@@ -1,0 +1,25 @@
+), space_fact_type AS MATERIALIZED (
+ -- The settings projection uses these same defaults for each page space and ancestor.
+ SELECT t.fact_id,t.default_value FROM fact_type t
+ WHERE (SELECT w.facts FROM want w) AND EXISTS(SELECT FROM node h WHERE h.entity_type='space')
+  AND t.entity_type='space' AND t.fact_id IN
+   ('allow_callouts','allow_guests','allow_platform_support_as_admin','allow_subspaces','inherit_membership','membership_policy','subspace_invites')
+), setting_spaces AS MATERIALIZED (
+ SELECT DISTINCT h.id FROM node h WHERE (SELECT w.facts FROM want w) AND h.entity_type='space'
+), stored_space_settings AS MATERIALIZED (
+ SELECT f.entity_id,f.fact_id,f.value FROM entity_fact f
+ WHERE f.entity_id=ANY(ARRAY(SELECT s.id FROM setting_spaces s))
+  AND f.fact_id=ANY(ARRAY(SELECT t.fact_id FROM space_fact_type t))
+), fact_of AS MATERIALIZED (
+ -- a space's settings facts as the evaluator reads them (its row, else the type default), typed, once for the page's
+ -- spaces; the adapter merges them into Space.settings as flat fact-id keys
+ SELECT h.id,
+  bool_or((COALESCE(f.value,t.default_value)).boolean_value) FILTER (WHERE t.fact_id='allow_callouts') AS allow_callouts,
+  bool_or((COALESCE(f.value,t.default_value)).boolean_value) FILTER (WHERE t.fact_id='allow_guests') AS allow_guests,
+  bool_or((COALESCE(f.value,t.default_value)).boolean_value) FILTER (WHERE t.fact_id='allow_platform_support_as_admin') AS allow_platform_support_as_admin,
+  bool_or((COALESCE(f.value,t.default_value)).boolean_value) FILTER (WHERE t.fact_id='allow_subspaces') AS allow_subspaces,
+  bool_or((COALESCE(f.value,t.default_value)).boolean_value) FILTER (WHERE t.fact_id='inherit_membership') AS inherit_membership,
+  max((COALESCE(f.value,t.default_value)).string_value) FILTER (WHERE t.fact_id='membership_policy') AS membership_policy,
+  bool_or((COALESCE(f.value,t.default_value)).boolean_value) FILTER (WHERE t.fact_id='subspace_invites') AS subspace_invites
+ FROM setting_spaces h CROSS JOIN space_fact_type t LEFT JOIN stored_space_settings f ON f.entity_id=h.id AND f.fact_id=t.fact_id
+ GROUP BY h.id

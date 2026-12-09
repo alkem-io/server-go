@@ -1,0 +1,4 @@
+extend type Mutation {
+  # Move a hosted root space, innovation pack, innovation hub or virtual contributor.
+  transfer(id: UUID!, account: UUID!): Node!
+}

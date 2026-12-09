@@ -1,0 +1,19 @@
+defaults:
+  requestContentType: application/json
+  responseContentType: application/json
+  responseStatus: 200
+info:
+  title: Alkemio Server (Go) — REST surface
+  description: |
+    REST/service endpoints of the Alkemio Go server: health, identity/BFF endpoints,
+    and future infra endpoints (file callbacks, WOPI).
+    The GraphQL API is documented separately via its SDL
+    (internal/adapter/graphql/schema/).
+  version: 0.1.0
+  contact:
+    name: Alkemio Foundation
+    url: https://alkem.io
+    email: info@alkem.io
+  license:
+    name: EUPL-1.2
+    url: https://opensource.org/licenses/EUPL-1.2

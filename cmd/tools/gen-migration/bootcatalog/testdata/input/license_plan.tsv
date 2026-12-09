@@ -1,0 +1,3 @@
+name	scope	tier	sort_order	enabled	requires_contact	auto_assign_to	pricing	basis
+SPACE_BASE	space	base	0	true	false	{space}	{}	test
+SPACE_PLUS	space	plus	2	false	true	{}	{"amount":250}	test

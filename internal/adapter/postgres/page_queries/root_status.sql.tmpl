@@ -1,0 +1,11 @@
+{{if eq . "navigation"}}), root_status AS MATERIALIZED (
+ -- Every walked card uses the visibility of its top-level space.
+ SELECT f.entity_id AS root,(f.value).string_value::text AS status FROM entity_fact f
+ WHERE f.fact_id='visibility' AND f.entity_id=ANY(ARRAY(SELECT n.root FROM node n WHERE n.entity_type='space'))
+{{else}}), root_status AS MATERIALIZED (
+ -- Only a selected status needs the root visibility. A top-level list can reuse the value it read for eligibility.
+ SELECT r.root,(CASE WHEN 'status'=ANY(sqlc.arg(fields)::text[]||sqlc.narg(actor_fields)::text[]) THEN
+  COALESCE(max(r.vis),(SELECT (f.value).string_value FROM entity_fact f WHERE f.entity_id=r.root AND f.fact_id='visibility'))
+ END)::text AS status
+ FROM (SELECT s.root,s.vis FROM shown s UNION ALL SELECT h.root,NULL FROM node h WHERE h.root IS NOT NULL) r GROUP BY r.root
+{{end}}

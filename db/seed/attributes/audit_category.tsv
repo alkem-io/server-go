@@ -1,0 +1,20 @@
+category	read	pii_keys	basis
+email_change	{"subject_required":true}	["old_email","new_email"]	
+password_change	{"subject_required":false,"target":"platform"}		
+platform_operations	{"subject_required":false,"target":"platform"}		
+platform_role_assignment	{"subject_required":false,"target":"platform"}		
+platform_user_record	{"subject_required":false,"target":"platform"}		
+platform_configuration	{"subject_required":false,"target":"platform"}		
+platform_resource	{"subject_required":false,"target":"platform"}		
+mcp_api_key	{"subject_required":false,"target":"platform"}		
+organization_administration	{"subject_required":false,"target":"platform"}		
+matrix_session	{"subject_required":false,"target":"platform"}		
+authentication	{"subject_required":false,"target":"platform"}		
+identity_provisioning	{"subject_required":false,"target":"platform"}	["email","client_ip"]	
+space	{"subject_required":false,"target":"platform"}		
+entity_tombstoned	{"subject_required":false,"target":"platform"}	[]	
+identity_reconcile	{"subject_required":false,"target":"platform"}	[]	
+actor_parked	{"subject_required":false,"target":"platform"}	[]	
+actor_restored	{"subject_required":false,"target":"platform"}	[]	
+outbox	{"subject_required":false,"target":"platform"}		
+mcp_agent_write	{"subject_required":false,"target":"platform"}		

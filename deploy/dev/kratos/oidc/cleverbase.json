@@ -1,0 +1,11 @@
+{
+  "id": "cleverbase",
+  "provider": "generic",
+  "client_id": "trust-gateway-fixtures",
+  "client_secret": "fixtures",
+  "issuer_url": "http://cleverbase-refmock:9000",
+  "mapper_url": "file:///etc/config/kratos/oidc/oidc.linkedin.jsonnet",
+  "scope": [
+    "openid"
+  ]
+}

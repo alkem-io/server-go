@@ -1,0 +1,2 @@
+-- valid: an organization is a root actor: created by OrganizationService.createOrganization, owned by no other entity (no ManyToOne/owner FK; it holds its own account, verification, role set and storage aggregator); no legacy rule refuses a stored organization and D1 lists no invalid organization rows (its over-limit and ownerless role cases are role_set's, D1.md:276)
+-- cite: S:domain/community/organization/organization.entity.ts:20-24; S:domain/community/organization/organization.service.ts:85

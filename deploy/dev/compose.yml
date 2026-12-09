@@ -1,0 +1,360 @@
+# Development dependencies and gateway for the host-run Core and web client. See `make dev-up`.
+name: alkemio-go-dev
+
+x-postgres-image: &postgres-image
+  image: ${DEV_POSTGRES_IMAGE:-alkemio-go-dev/postgres}
+  build:
+    context: ../..
+    dockerfile: integration/authz/native/Dockerfile
+
+x-tools-image: &tools-image
+  image: alkemio-go-dev/tools
+  build:
+    context: .
+    dockerfile_inline: |
+      FROM alpine:3.24
+      RUN apk add --no-cache bash curl jq postgresql-client
+
+services:
+  traefik:
+    image: traefik:v3.8.0@sha256:cd3078e07dfe0c551b1df6fca2697c52f35da0a18c7bd81da4d3b1f012405098
+    command:
+      - --entrypoints.web.address=:80
+      - --providers.file.filename=/etc/traefik/routes.yml
+      - --ping=true
+    environment:
+      DEV_CORE_UPSTREAM: http://host.docker.internal:${PORT}
+      # Host-run development trusts the developer host. Traefik keeps the internal routes private.
+      DEV_CORE_PRIVATE_UPSTREAM: http://host.docker.internal:8443
+      DEV_CLIENT_UPSTREAM: http://host.docker.internal:${DEV_CLIENT_PORT}
+      OIDC_SESSION_COOKIE_NAME: ${OIDC_SESSION_COOKIE_NAME}
+    extra_hosts: ['host.docker.internal:host-gateway']
+    ports: ['127.0.0.1:${DEV_HTTP_PORT}:80']
+    volumes: ['./traefik.yml:/etc/traefik/routes.yml:ro']
+    healthcheck:
+      test: ['CMD', 'traefik', 'healthcheck', '--ping']
+      interval: 2s
+      retries: 30
+
+  postgres:
+    <<: *postgres-image
+    environment:
+      POSTGRES_USER: ${DEV_DB_USER}
+      POSTGRES_PASSWORD: ${DEV_DB_PASSWORD}
+    ports: ['127.0.0.1:${DEV_POSTGRES_PORT}:5432']
+    volumes: ['postgres:/var/lib/postgresql']
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', '${DEV_DB_USER}']
+      interval: 2s
+      retries: 30
+
+  # The databases of core, Kratos and Hydra, created when missing and owned by the admin role.
+  postgres-init:
+    <<: *postgres-image
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      PGHOST: postgres
+      PGUSER: ${DEV_DB_USER}
+      PGPASSWORD: ${DEV_DB_PASSWORD}
+    entrypoint: ['bash', '-ec']
+    command:
+      - |
+        for db in alkemio kratos hydra; do
+          if [ -z "$$(psql -XAtqc "SELECT 1 FROM pg_database WHERE datname='$$db'")" ]; then
+            psql -Xqc "CREATE DATABASE \"$$db\"" && echo "postgres-init: created $$db"
+          fi
+        done
+
+  kratos:
+    image: alkemio-go-dev/kratos
+    env_file: oidc.env
+    build:
+      context: ../..
+      dockerfile: deploy/dev/kratos.Dockerfile
+      args: { KRATOS_IMAGE: '${KRATOS_IMAGE:-}' }
+    depends_on:
+      postgres-init: { condition: service_completed_successfully }
+      swarmail: { condition: service_started }
+    environment:
+      DSN: postgres://${DEV_DB_USER}:${DEV_DB_PASSWORD}@postgres:5432/kratos?sslmode=disable&max_conns=20&max_idle_conns=4
+      KRATOS_DATABASE_URL: postgres://${DEV_DB_USER}:${DEV_DB_PASSWORD}@postgres:5432/kratos?sslmode=disable
+      SERVE_PUBLIC_BASE_URL: ${KRATOS_PUBLIC_BASE_URL}/
+      SELFSERVICE_METHODS_PASSKEY_CONFIG_RP_ORIGINS: ${PUBLIC_BASE_URL}
+      SELFSERVICE_METHODS_WEBAUTHN_CONFIG_RP_ORIGINS: ${PUBLIC_BASE_URL}
+      SELFSERVICE_ALLOWED_RETURN_URLS: ${PUBLIC_BASE_URL}
+      SELFSERVICE_DEFAULT_BROWSER_RETURN_URL: ${PUBLIC_BASE_URL}/
+      SELFSERVICE_FLOWS_ERROR_UI_URL: ${PUBLIC_BASE_URL}/error
+      SELFSERVICE_FLOWS_SETTINGS_UI_URL: ${PUBLIC_BASE_URL}/settings
+      SELFSERVICE_FLOWS_RECOVERY_UI_URL: ${PUBLIC_BASE_URL}/recovery
+      SELFSERVICE_FLOWS_RECOVERY_AFTER_DEFAULT_BROWSER_RETURN_URL: ${PUBLIC_BASE_URL}/api/auth/oidc/login
+      SELFSERVICE_FLOWS_VERIFICATION_UI_URL: ${PUBLIC_BASE_URL}/verify
+      SELFSERVICE_FLOWS_VERIFICATION_AFTER_DEFAULT_BROWSER_RETURN_URL: ${PUBLIC_BASE_URL}/login
+      SELFSERVICE_FLOWS_LOGOUT_AFTER_DEFAULT_BROWSER_RETURN_URL: ${PUBLIC_BASE_URL}/
+      SELFSERVICE_FLOWS_LOGIN_UI_URL: ${PUBLIC_BASE_URL}/login
+      SELFSERVICE_FLOWS_REGISTRATION_UI_URL: ${PUBLIC_BASE_URL}/registration
+    extra_hosts: ['core-internal:host-gateway']
+    ports: ['127.0.0.1:${DEV_KRATOS_PUBLIC_PORT}:4433', '127.0.0.1:${DEV_KRATOS_ADMIN_PORT}:4434']
+    volumes:
+      - './kratos:/etc/config/kratos:ro'
+      - './kratos/hooks.json:/etc/config/kratos-capture/hooks.json:ro'
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:4434/health/ready']
+      interval: 2s
+      retries: 60
+
+  swarmail:
+    image: ghcr.io/feedback-loop-ai/swarmail:0.5.0@sha256:b634d4da4a8a49180fd24f2633297dffcd2d8062b6e1b31574296609f6d2425b
+    stop_grace_period: 30s
+    environment:
+      SWARMAIL_MAX_PER_INBOX: '2000'
+    ports:
+      - '127.0.0.1:${DEV_MAIL_UI_PORT}:8025'
+      - '127.0.0.1:${DEV_SMTP_PORT}:1025'
+
+  hydra-migrate:
+    image: oryd/hydra:v26.2.0@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9
+    depends_on: { postgres-init: { condition: service_completed_successfully } }
+    environment:
+      DSN: postgres://${DEV_DB_USER}:${DEV_DB_PASSWORD}@postgres:5432/hydra?sslmode=disable
+    command: ['migrate', 'sql', '-e', '--yes']
+
+  hydra:
+    image: oryd/hydra:v26.2.0@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9
+    depends_on: { hydra-migrate: { condition: service_completed_successfully } }
+    environment:
+      DSN: postgres://${DEV_DB_USER}:${DEV_DB_PASSWORD}@postgres:5432/hydra?sslmode=disable&max_conns=20&max_idle_conns=4
+      SECRETS_SYSTEM: dev-only-hydra-system-secret-not-for-production
+      URLS_SELF_ISSUER: ${HYDRA_ISSUER_URL}
+      URLS_SELF_PUBLIC: ${HYDRA_ISSUER_URL}
+      URLS_SELF_ADMIN: http://localhost:${DEV_HYDRA_ADMIN_PORT}/
+      # Core serves login, consent and logout, and the token hook on its own address (core runs on the host).
+      URLS_LOGIN: ${PUBLIC_BASE_URL}/api/oidc/login
+      URLS_CONSENT: ${PUBLIC_BASE_URL}/api/oidc/consent
+      URLS_LOGOUT: ${PUBLIC_BASE_URL}/api/oidc/logout
+      OAUTH2_TOKEN_HOOK_URL: http://host.docker.internal:${PORT}/api/oidc/hook
+      OAUTH2_ALLOWED_TOP_LEVEL_CLAIMS: email,email_verified,given_name,family_name,alkemio_actor_id
+      # Every registered client is public; a code without an S256 challenge is refused.
+      OAUTH2_PKCE_ENFORCED_FOR_PUBLIC_CLIENTS: 'true'
+      STRATEGIES_ACCESS_TOKEN: jwt
+      SERVE_PUBLIC_CORS_ENABLED: 'true'
+    extra_hosts: ['host.docker.internal:host-gateway']
+    command: ['serve', 'all', '--dev']
+    ports: ['127.0.0.1:${DEV_HYDRA_PUBLIC_PORT}:4444', '127.0.0.1:${DEV_HYDRA_ADMIN_PORT}:4445']
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:4445/health/ready']
+      interval: 2s
+      retries: 30
+
+  nats:
+    image: nats:2.11-alpine
+    command: ['nats-server', '-js', '-sd', '/data', '-m', '8222']
+    ports: ['127.0.0.1:${DEV_NATS_PORT}:4222']
+    volumes: ['nats:/data']
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8222/healthz?js-enabled-only=true']
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    ports: ['127.0.0.1:${DEV_REDIS_PORT}:6379']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      retries: 30
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.7@sha256:8aa3b18f6a26880f4c2fa1ffb37a48213e201b0b6a1a47412c66b1f5d533de91
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: 'false'
+      node.store.allow_mmap: 'false'
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+      # Absolute headroom keeps the dev index usable on smaller shared filesystems.
+      cluster.routing.allocation.disk.watermark.low: 1gb
+      cluster.routing.allocation.disk.watermark.high: 768mb
+      cluster.routing.allocation.disk.watermark.flood_stage: 512mb
+    ports: ['127.0.0.1:${DEV_ELASTICSEARCH_PORT:-59200}:9200']
+    volumes: ['elasticsearch:/usr/share/elasticsearch/data']
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=2s']
+      start_period: 3m
+      interval: 3s
+      timeout: 4s
+      retries: 40
+
+  collabora:
+    image: collabora/code:26.04.2.4.1@sha256:1f864ce3f0c49e867787b6dd303bd6ba989542d3023f6809df558eafd04c1b97
+    environment:
+      aliasgroup1: http://traefik
+      DONT_GEN_SSL_CERT: '1'
+      extra_params: '--o:ssl.enable=false --o:net.proto=IPv4 --o:quarantine_files[@enable]=true'
+    cap_drop: [ALL]
+    cap_add: [SYS_ADMIN, SYS_CHROOT, CHOWN, FOWNER]
+    tmpfs: ['/opt/cool/child-roots:exec,mode=1777,size=512m']
+    healthcheck:
+      test: ['CMD', '/usr/bin/coolwsd', '--probe', '--use-env-vars']
+      start_period: 3m
+      interval: 30s
+      timeout: 10s
+      retries: 4
+
+  collaboration:
+    profiles: ['core']
+    image: alkemio-go-dev/collaboration
+    build:
+      context: ../..
+      target: collaboration
+    extra_hosts: ['host.docker.internal:host-gateway']
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - 'export MEMO_MARKDOWN_ADDR="$$(hostname -i):4016"; exec /bin/alkemio-collaboration'
+    ports: ['127.0.0.1:${DEV_COLLAB_PRIVATE_PORT:-4016}:4016']
+    environment:
+      PORT: '4006'
+      HUB_MODE: inmemory
+      METADATA_STORE: postgres
+      CHECKPOINT_STORE: file-service
+      AUTH_MODE: header
+      AUTH_TOKEN_HEADER: X-Alkemio-Actor-Id
+      AUTH_SERVICE_URL: http://host.docker.internal:8443
+      FILE_SERVICE_URL: http://file:8443
+      DATABASE_URL: postgres://${DEV_DB_USER}:${DEV_DB_PASSWORD}@postgres:5432/alkemio?sslmode=disable
+      DB_TRANSACTION_TIMEOUT:
+      ALKEMIO_CONFIG_PATH: /etc/alkemio.yml
+      NATS_URL: nats://nats:4222
+    configs:
+      - {source: dev-config, target: /etc/alkemio.yml}
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:4006/healthz']
+      interval: 2s
+      timeout: 1s
+      retries: 30
+
+  # Legacy's Cleverbase reference mock at its pinned digest: the provider the dev signer runs against
+  # (legacy quickstart-services.yml:78-84). Loopback keeps it off the LAN; the browser's consent page is localhost:9000.
+  cleverbase-refmock:
+    profiles: ['core']
+    image: ghcr.io/alkem-io/cleverbase-refmock@sha256:271f70ee82e8114c0fc03f45788512d5d8f54a9a4fb3c3d7b33057781233fee2
+    ports: ['127.0.0.1:9000:9000']
+
+  file:
+    profiles: ['core']
+    image: alkemio-go-dev/file
+    build:
+      context: ../..
+      target: file
+    extra_hosts: ['host.docker.internal:host-gateway']
+    environment:
+      DATABASE_URL: postgres://${DEV_DB_USER}:${DEV_DB_PASSWORD}@postgres:5432/alkemio?sslmode=disable
+      DB_TRANSACTION_TIMEOUT:
+      FILE_CACHE_RECONCILE_INTERVAL:
+      ALKEMIO_CONFIG_PATH: /etc/alkemio.yml
+      CORE_INTERNAL_URL: http://host.docker.internal:8443
+      FILE_CACHE_DIR: /cache
+      FILE_CACHE_BYTES: '1073741824'
+      FILE_REPLICA_INTERVAL: 10s
+      UPLOAD_PUBLIC_KEYS: ${UPLOAD_PUBLIC_KEYS}
+      # the WOPI service moved into the file container; Collabora reaches it back through the gateway
+      WOPI_COLLABORA_URL: http://collabora:9980
+      WOPI_BASE_URL: ${PUBLIC_BASE_URL}
+      WOPI_CALLBACK_URL: http://traefik
+      WOPI_TOKEN_SECRET: ${WOPI_TOKEN_SECRET}
+      WOPI_PROOF_VALIDATION: 'false'
+      # collab's private h2c listener, a whiteboard's PDF
+      COLLAB_INTERNAL_URL: http://collaboration:4016
+      # the trust gateway against legacy's reference mock, its in-cluster mode with no key
+      # (legacy quickstart-services.yml:50-75); signing runs only against the mock
+      TRUST_GATEWAY_MODE: fixtures
+      TRUST_GATEWAY_ENV: acceptance
+      TRUST_GATEWAY_CSC_API: v1_rsa
+      TRUST_GATEWAY_CLIENT_ID: trust-gateway-fixtures
+      TRUST_GATEWAY_CLIENT_SECRET: fixtures
+      TRUST_GATEWAY_REDIRECT_URI: ${PUBLIC_BASE_URL}/oauth/cleverbase/callback
+      TRUST_GATEWAY_RETURN_URL: ${PUBLIC_BASE_URL}/
+      TRUST_GATEWAY_AUTH_DISABLED: 'true'
+      TRUST_GATEWAY_DEFAULT_CONFORMANCE: B-B
+      TRUST_GATEWAY_SESSION_TTL: 15m
+      TRUST_GATEWAY_BASE_URL: http://cleverbase-refmock:9000
+      TRUST_GATEWAY_PUBLIC_BASE_URL: http://localhost:9000
+      TRUST_GATEWAY_TSA_URL: http://cleverbase-refmock:9000/tsr
+      # a development-only key sealing the signing sessions' SDK handle at rest
+      SECRETBOX_ACTIVE_VERSION: '1'
+      SECRETBOX_KEYS: '{"1":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="}'
+    # the internal h2c listener (FILE_INTERNAL_ADDRESS :8443) for a host-run core's openDocument and saveServiceAvailable
+    ports: ['127.0.0.1:${DEV_FILE_INTERNAL_PORT}:8443']
+    tmpfs: ['/cache:uid=65532,gid=65532,mode=0700,size=1g']
+    # Set DEV_FILE_STORAGE_SOURCE to the restored store path to serve imported files; uploads are written to it.
+    volumes:
+      - '${DEV_FILE_STORAGE_SOURCE:-storage}:/storage'
+    configs:
+      - {source: dev-config, target: /etc/alkemio.yml}
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:4003/health']
+      interval: 2s
+      retries: 30
+
+  # DEVELOPMENT ONLY, once core serves: Kratos self-service registration of admin@alkem.io and the extra bootstrap
+  # users (host network so every endpoint is loopback; the script refuses any other).
+  dev-accounts:
+    <<: *tools-image
+    profiles: ['core']
+    network_mode: host
+    environment:
+      CORE_URL: ${PUBLIC_BASE_URL}
+      KRATOS_PUBLIC_URL: ${KRATOS_PUBLIC_BASE_URL}
+      MAIL_API_URL: http://127.0.0.1:${DEV_MAIL_UI_PORT}
+      DEV_ACCOUNT_PASSWORD: ${DEV_ACCOUNT_PASSWORD}
+      WAIT_SECONDS: '600'
+    volumes:
+      - './dev-accounts.sh:/dev-accounts.sh:ro'
+      - '../../${BOOTSTRAP_EXTRA_USERS_CONFIG}:/bootstrap-users.json:ro'
+    command: ['bash', '/dev-accounts.sh']
+
+  # Calls: LiveKit, its JWT service, and TLS for the JWT service's token check (livekit/Caddyfile). lk-jwt and
+  # calls-tls share LiveKit's network namespace, so localhost:<DEV_LIVEKIT_PORT> is LiveKit for the browser and
+  # lk-jwt alike.
+  livekit:
+    image: livekit/livekit-server:v1.13.10@sha256:89ca9ce0791e18d6e03bf6e2c49ceb27e1c754eae8bd50c989386c1a5963791a
+    environment:
+      LIVEKIT_CONFIG: |
+        port: ${DEV_LIVEKIT_PORT}
+        rtc: { tcp_port: ${DEV_LIVEKIT_TCP_PORT}, udp_port: ${DEV_LIVEKIT_UDP_PORT}, use_external_ip: false, node_ip: 127.0.0.1 }
+        room: { auto_create: false }
+        keys: { devkey: dev-only-livekit-secret-not-for-production }
+    ports:
+      - 127.0.0.1:${DEV_LIVEKIT_PORT}:${DEV_LIVEKIT_PORT}
+      - 127.0.0.1:${DEV_LIVEKIT_TCP_PORT}:${DEV_LIVEKIT_TCP_PORT}
+      - 127.0.0.1:${DEV_LIVEKIT_UDP_PORT}:${DEV_LIVEKIT_UDP_PORT}/udp
+      - 127.0.0.1:${DEV_CALLS_PORT}:8080  # lk-jwt's default port
+
+  calls-tls:
+    image: caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5
+    network_mode: service:livekit
+    environment:
+      MATRIX_SERVER_NAME: localhost:${DEV_HTTP_PORT}
+      CALLS_GATEWAY: traefik:80
+    volumes:
+      - './livekit/Caddyfile:/etc/caddy/Caddyfile:ro'
+
+  lk-jwt:
+    image: ghcr.io/element-hq/lk-jwt-service:0.9.0@sha256:d210fd778ba38b7e42e6fc64e8a24a7d66ccc3b938fb20d73bd713224af2dfea
+    network_mode: service:livekit
+    environment:
+      LIVEKIT_URL: ws://localhost:${DEV_LIVEKIT_PORT}
+      LIVEKIT_KEY: devkey
+      LIVEKIT_SECRET: dev-only-livekit-secret-not-for-production
+      LIVEKIT_FULL_ACCESS_HOMESERVERS: localhost:${DEV_HTTP_PORT}
+      # calls-tls signs localhost:<DEV_HTTP_PORT> with its own CA, which lk-jwt does not trust.
+      LIVEKIT_INSECURE_SKIP_VERIFY_TLS: YES_I_KNOW_WHAT_I_AM_DOING
+
+volumes:
+  postgres:
+  nats:
+  elasticsearch:
+  storage:
+
+configs:
+  dev-config:
+    file: '${ALKEMIO_CONFIG_PATH:-../../alkemio.yml}'

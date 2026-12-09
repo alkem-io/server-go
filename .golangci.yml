@@ -1,0 +1,92 @@
+version: "2"
+
+run:
+  timeout: 5m
+  modules-download-mode: readonly
+
+linters:
+  enable:
+    - errcheck
+    - errorlint         # Catches direct error comparisons that fail on wrapped errors
+    - govet
+    - ineffassign
+    - staticcheck       # Includes stylecheck rules for error strings
+    - unused
+    - bodyclose
+    - containedctx
+    - depguard
+    - gocyclo
+    - misspell
+    - unconvert
+    - unparam
+    - revive
+    - gocritic
+    - gosec
+    - prealloc
+    - whitespace
+  settings:
+    depguard:
+      rules:
+        no_reflect_or_unsafe_in_app:
+          files:
+            - "${base-path}/internal/app/*.go"
+            - "${base-path}/internal/app/**/*.go"
+            - "!**/*_test.go"
+            - "!**/generated/**"
+            - "!**/sqlc/**"
+          deny:
+            - pkg: "reflect$"
+              desc: reflection is forbidden in handwritten application code
+            - pkg: "unsafe$"
+              desc: unsafe is forbidden in handwritten application code
+        no_reflect_or_unsafe_in_adapters:
+          files:
+            - "${base-path}/internal/adapter/*.go"
+            - "${base-path}/internal/adapter/**/*.go"
+            - "!**/*_test.go"
+            # ReadMeta's per-type reflect.StructOf at the database edge, this one file only. Behaviour
+            # attached by reflection is forbidden; this is a data shape the stored meta decodes into, not behaviour.
+            - "!${base-path}/internal/adapter/postgres/meta.go"
+            - "!**/generated/**"
+            - "!**/sqlc/**"
+          deny:
+            - pkg: "reflect$"
+              desc: reflection is forbidden in handwritten adapter code
+            - pkg: "unsafe$"
+              desc: unsafe is forbidden in handwritten adapter code
+    gocyclo:
+      min-complexity: 15  # stricter than file-service's 20, deliberate
+    staticcheck:
+      checks:
+        - "all"
+        - "-ST1000"     # Don't require package comments (no obvious comments)
+    revive:
+      enable-all-rules: false
+      rules:
+        - name: package-comments
+          disabled: true              # Don't require package comments
+        - name: exported
+          disabled: true              # Don't require comments on every export
+        - name: unused-parameter
+        - name: unreachable-code
+        - name: redefines-builtin-id
+        - name: defer
+        - name: constant-logical-expr
+        - name: bool-literal-in-expr
+        - name: atomic
+        - name: error-strings    # Error strings should not be capitalized or end with punctuation
+  exclusions:
+    presets: []  # No default exclusions - we want all linter warnings
+
+formatters:
+  enable:
+    - gofmt
+    - goimports       # Checks import sorting
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/alkem-io/server-go
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

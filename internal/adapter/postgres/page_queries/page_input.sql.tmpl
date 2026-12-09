@@ -1,0 +1,33 @@
+WITH RECURSIVE route AS MATERIALIZED (
+ SELECT p.id,p.depth FROM public.entity_by_path(sqlc.narg(handles)::text[]) p(id,entity_type,handle,depth) ORDER BY p.depth DESC LIMIT 1
+), input AS MATERIALIZED (
+ SELECT COALESCE(sqlc.narg(root)::uuid,(SELECT r.id FROM route r)) AS root,sqlc.arg(require_root)::boolean AS require_root,
+  -- a node document's lists walk, to their own bound, below a root of the type declaring them (010 R42, R45), never another
+  GREATEST(sqlc.arg(max_depth)::integer,v.list_depth) AS max_depth,
+  sqlc.arg(include_root)::boolean AS include_root,v.valid AS filters_valid,
+  -- An empty global kinds list selects no faces. A scoped empty list excludes only its scoped types.
+  CASE WHEN v.valid AND cardinality(sqlc.narg(kinds)::text[])=0 AND sqlc.narg(kind_types)::text[] IS NULL THEN '{}'
+   WHEN v.valid THEN sqlc.narg(types)::text[]::public.authz_entity_type[] END AS types,
+  CASE WHEN v.valid THEN sqlc.narg(kinds)::text[]::public.authz_entity_kind[] END AS kinds,sqlc.narg(after)::uuid AS after,
+  CASE WHEN v.list_depth IS NULL THEN sqlc.arg(first)::bigint ELSE sqlc.arg(list_first)::bigint END AS first,
+  -- stop descent at these types below the root, listing their faces only if selected
+  CASE WHEN v.valid THEN COALESCE(sqlc.narg(stop_at)::text[],'{}')::public.authz_entity_type[] END AS stop_at,
+  CASE WHEN v.valid THEN sqlc.narg(kind_types)::text[]::public.authz_entity_type[] END AS kind_types,sqlc.arg(welcome_only)::boolean AS welcome_only,
+  sqlc.arg(fields)::text[]::public.authz_read_field[] AS fields,sqlc.arg(can)::text[] AS can,
+  sqlc.narg(actor_fields)::text[]::public.authz_read_field[] AS actor_fields,sqlc.arg(parents)::boolean AS parents,sqlc.arg(list)::boolean AS list,sqlc.narg(statuses)::text[] AS statuses,
+  sqlc.arg(leads)::boolean AS leads,sqlc.narg(actors)::uuid[] AS actors,sqlc.narg(ids)::uuid[] AS ids,
+  sqlc.arg(filter_keys)::text[] AS filter_keys,sqlc.narg(order_name)::text AS order_name,sqlc.arg(host)::boolean AS host,sqlc.arg(total)::boolean AS total,sqlc.arg(membership)::boolean AS membership,sqlc.narg(most_active_days)::bigint AS most_active_days,
+  sqlc.arg(recent)::boolean AS recent,sqlc.arg(newest)::boolean AS newest,sqlc.narg(list_public)::boolean AS list_public,sqlc.arg(include_children)::boolean AS include_children,
+  sqlc.narg(list_account)::uuid AS list_account,sqlc.narg(list_account_of)::uuid AS account_of,sqlc.narg(host_rule)::public.authz_privilege AS host_rule,
+  sqlc.arg(parent_membership_status)::boolean AS parent_membership_status,
+  sqlc.arg(spaces_content)::boolean AS spaces_content,
+  sqlc.narg(reference_paths)::text[] AS reference_paths,
+  sqlc.arg(meta_only)::boolean AS meta_only,sqlc.narg(meta_tiers)::jsonb AS meta_tiers,
+  sqlc.narg(meta_choice_types)::jsonb AS meta_choice_types,sqlc.narg(meta_link_tiers)::jsonb AS meta_link_tiers,
+  'READ'::public.authz_privilege AS read_privilege,bound_actor() AS actor,platform_id() AS platform
+ FROM (SELECT (sqlc.narg(types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
+  AND (sqlc.narg(kinds)::text[] <@ enum_range(NULL::public.authz_entity_kind)::text[]) IS NOT FALSE
+  AND (sqlc.narg(kind_types)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE
+  AND (sqlc.narg(stop_at)::text[] <@ enum_range(NULL::public.authz_entity_type)::text[]) IS NOT FALSE AS valid,
+  (SELECT (sqlc.narg(depths)::integer[])[array_position(sqlc.narg(depth_types)::text[],e.entity_type::text)]
+   FROM entity e WHERE e.id=sqlc.narg(root)::uuid) AS list_depth) v

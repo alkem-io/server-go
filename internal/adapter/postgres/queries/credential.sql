@@ -1,0 +1,78 @@
+-- name: ReadActorAdmission :many
+-- A session that needs a second-factor rule reads it only after the same statement admits its actor.
+WITH admitted AS MATERIALIZED (
+  SELECT sqlc.arg(actor_id)::uuid AS actor_id
+  WHERE CASE
+    WHEN NOT sqlc.arg(verify_actor)::boolean THEN true
+    WHEN sqlc.narg(authentication_id)::uuid IS NULL OR EXISTS (
+      SELECT FROM public.authz_identity_find(sqlc.narg(authentication_id)::uuid) binding
+      WHERE binding.actor_id=sqlc.arg(actor_id)::uuid
+        AND binding.entity_type='user'::public.authz_entity_type AND binding.binding_state<>'deleted'
+        AND (binding.sessions_not_before IS NULL
+          OR sqlc.narg(issued_at_seconds)::bigint>floor(EXTRACT(epoch FROM binding.sessions_not_before)))
+        AND (binding.platform_sessions_not_before IS NULL OR sqlc.narg(first_party_authenticated_at)::timestamptz IS NULL
+          OR sqlc.narg(first_party_authenticated_at)::timestamptz>binding.platform_sessions_not_before)
+    ) THEN sqlc.arg(actor_id)::uuid<>'00000000-0000-0000-0000-000000000008'::uuid
+      AND actor_active(sqlc.arg(actor_id)::uuid)
+    ELSE false
+  END
+), declared AS MATERIALIZED (
+  SELECT id, allowed_entity_types, options->'second_factor_roles' AS roles,
+    COALESCE((value_schema#>>'{properties,security,properties,second_factor_required,default}')::boolean,false)::boolean AS default_required
+  FROM attribute_type
+  WHERE namespace='core' AND name IN ('platform_settings','org_settings')
+    AND sqlc.arg(read_rules)::boolean AND EXISTS (SELECT FROM admitted)
+), held AS MATERIALIZED (
+  SELECT c.resource_id,c.resource_type,c.role
+  FROM admitted a CROSS JOIN LATERAL (
+    SELECT resource_id,resource_type,role FROM credential
+    WHERE actor_id=a.actor_id AND (expires_at IS NULL OR expires_at>now()) AND sqlc.arg(read_rules)::boolean OFFSET 0
+  ) c
+), rules AS (
+  SELECT target.resource_id, setting.value,target.default_required
+  FROM (
+    SELECT DISTINCT held.resource_id,declaration.id AS attribute_type_id,declaration.default_required
+    FROM held
+    JOIN declared declaration ON held.resource_type=ANY(declaration.allowed_entity_types)
+      AND declaration.roles ? held.role::text
+  ) target
+  LEFT JOIN entity_attribute setting ON setting.attribute_type_id=target.attribute_type_id AND setting.entity_id=target.resource_id
+  WHERE setting.entity_id IS NOT NULL OR (target.resource_id<>sqlc.arg(platform_id)::uuid AND target.default_required)
+)
+SELECT (r.resource_id IS NOT NULL)::boolean AS has_setting,
+  COALESCE(r.resource_id=sqlc.arg(platform_id)::uuid,false)::boolean AS platform,
+  r.value,COALESCE(r.default_required,false)::boolean AS default_required
+FROM admitted a LEFT JOIN rules r ON true;
+
+-- name: GrantCredential :one
+INSERT INTO credential (actor_id, role, resource_id, issued_by, granted_via, expires_at)
+VALUES (sqlc.arg(actor_id)::uuid, sqlc.arg(role)::public.authz_credential_role,
+        sqlc.arg(resource_id)::uuid, sqlc.narg(issued_by)::uuid, sqlc.narg(granted_via)::uuid, sqlc.narg(expires_at)::timestamptz)
+RETURNING id, actor_id, role::public.authz_relation AS role, resource_id, issued_by, expires_at, created_at;
+
+-- name: RevokeCredentials :many
+DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[]) OR granted_via=sqlc.narg(granted_via)::uuid RETURNING id;
+
+-- name: DecideAccess :many
+-- The checked evaluator admits the binding even when no question uses a declared privilege.
+WITH requested_privileges AS (
+    SELECT array_agg(declared.privilege ORDER BY requested.ord) AS privileges
+    FROM unnest(sqlc.arg(privileges)::text[]) WITH ORDINALITY AS requested(name, ord)
+    LEFT JOIN unnest(enum_range(NULL::public.authz_privilege)) AS declared(privilege)
+      ON declared.privilege::text = requested.name
+), questions AS MATERIALIZED (
+    SELECT t.target, t.ord AS target_ord,
+        unnest(p.privileges) AS privilege, generate_subscripts(p.privileges, 1) AS privilege_ord
+    FROM unnest(sqlc.arg(targets)::uuid[]) WITH ORDINALITY AS t(target, ord)
+    CROSS JOIN requested_privileges p
+), decisions AS MATERIALIZED (
+    SELECT answer.target::uuid, answer.privilege::public.authz_privilege, answer.allowed::boolean
+    FROM public.authz_evaluate(ARRAY(
+        SELECT DISTINCT ROW(q.target, q.privilege)::public.authz_demand
+        FROM questions q WHERE q.privilege IS NOT NULL
+    ), false) AS answer(target, privilege, allowed, proofs)
+)
+SELECT (CASE WHEN q.privilege IS NULL THEN false ELSE d.allowed END)::boolean AS allowed
+FROM questions q LEFT JOIN decisions d USING (target, privilege)
+ORDER BY q.target_ord, q.privilege_ord
+OFFSET (SELECT count(*) * 0 FROM decisions);

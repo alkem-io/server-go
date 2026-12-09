@@ -1,0 +1,48 @@
+# Admin and delete reads.
+
+extend type Query {
+  # actor: declared parking authority; other nodes: DELETE on id
+  deletePreflight(id: UUID!): DeletePreflight!
+}
+
+type DeletePreflight { externalSubscriptionLinked: Boolean, allowed: Boolean!, sessionFresh: Boolean, blockers: [DeleteBlocker!]!, truncated: Boolean! }
+enum DeleteBlockerKind { HOSTED, KNOWLEDGE_USERS, OWNED_ACCOUNTS, LAST_HOLDER, CHILD_SPACES }
+type DeleteBlocker { kind: DeleteBlockerKind!, resourceKind: String!, count: Int!, samples: [DeleteBlockerSample!]! }
+type DeleteBlockerSample { node: Node!, url: String!, selfResolvable: Boolean! }
+
+extend type Query {
+  # PLATFORM_AUDIT_READ on the platform; the category's pii_keys masked without READ_USER_PII on the subject
+  auditEntries(subject: UUID, initiator: UUID, category: String, from: DateTime, to: DateTime, first: Int = 20, after: String): AuditEntryConnection!
+}
+
+type AuditEntry { id: UUID!, category: String!, action: String!, initiator: Actor, initiatorRole: String, effectiveActor: Actor, subject: Node, subjectId: UUID, outcome: String, payload: JSON!, correlationId: UUID, createdAt: DateTime! }
+
+extend type Query {
+  # PLATFORM_USERS_ADMIN on the platform; the provider's identities filtered
+  # within a bounded provider window
+  identities(verification: IdentityVerificationFilter = ALL, first: Int = 20, after: String): ProviderIdentityConnection!
+}
+
+enum IdentityVerificationFilter { ALL, VERIFIED, UNVERIFIED }
+type ProviderIdentity { id: UUID!, email: String!, firstName: String, lastName: String, createdAt: DateTime!, verificationStatus: String!, isVerified: Boolean! }
+
+extend type Mutation {
+  # prune-notifications records the age and cap removal counts in the same transaction.
+  # delete-identity accepts {kratosId: UUID} under PLATFORM_USERS_ADMIN.
+  # The outbox-replay receipt and replay attempt changes commit together.
+  # reindex audits the operator's request and enqueues the search command.
+  ops(command: String!, args: JSON): OpsResult!
+}
+
+type OpsResult { command: String!, ok: Boolean!, output: JSON, auditEntryId: UUID! }
+
+# Both actions use PLATFORM_SETTINGS_ADMIN on the platform.
+extend type Mutation {
+  setAttribute(input: SetAttributeInput!): Node!
+  setPlatformWellKnownVirtualContributor(mappingData: SetPlatformWellKnownVirtualContributorInput!): PlatformWellKnownVirtualContributors!
+}
+input SetAttributeInput { entity: UUID!, namespace: String!, name: String!, value: JSON, key: String }
+enum VirtualContributorWellKnown { CHAT_GUIDANCE STEWARD_OWNERSHIP_EXPERT }
+input SetPlatformWellKnownVirtualContributorInput { wellKnown: VirtualContributorWellKnown!, virtualContributorID: UUID! }
+type PlatformWellKnownVirtualContributorMapping { wellKnown: VirtualContributorWellKnown!, virtualContributorID: UUID! }
+type PlatformWellKnownVirtualContributors { mappings: [PlatformWellKnownVirtualContributorMapping!]! }

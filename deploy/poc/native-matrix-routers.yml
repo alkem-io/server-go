@@ -1,0 +1,17 @@
+    native-matrix-media-read:
+      rule: '(Method(`GET`) || Method(`OPTIONS`)) && PathRegexp(`^(/api/matrix)?/_matrix/client/v1/media/(download/[^/]+/[^/]+(/[^/]+)?|thumbnail/[^/]+/[^/]+|config)$`)'
+      service: file-service
+      entryPoints: [web, synapse]
+      priority: 300
+
+    native-matrix-media-upload:
+      rule: '(Method(`POST`) || Method(`OPTIONS`)) && PathRegexp(`^(/api/matrix)?/_matrix/media/v3/upload$`)'
+      service: file-service
+      entryPoints: [web, synapse]
+      priority: 300
+
+    native-matrix-core:
+      rule: 'PathRegexp(`^(/api/matrix(/|$)|/_matrix(/|$)|/\.well-known/matrix/client$)`)'
+      service: alkemio-server
+      entryPoints: [web, synapse]
+      priority: 200
