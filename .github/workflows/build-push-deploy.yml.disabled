@@ -1,0 +1,240 @@
+# On every merge to develop: pushes the images built from the Go sources to the private registry, tagged with the
+# commit sha, then moves the services on the dev cluster (core, file, collaboration) to that commit, as the legacy
+# service repositories do. Run by hand, it does the same for the environment chosen (dev, test or sandbox), from the
+# branch the run is started on: a feature branch can be tried on an environment before it merges, and the next merge to
+# develop moves dev back to develop. The environment itself (manifests, configuration, routes, Kratos, PostgreSQL, the import
+# job) is set up from alkem-io/dev-orchestration, phoenix/; nothing of it is read or applied here.
+# PostgreSQL has its own build workflow (build-push-postgres.yml). Before a develop import on dev or sandbox, roll
+# out that build so the migration uses the matching native extension.
+#
+# The import replaces the dev databases and stored files. It runs when the migration, the native extension, the
+# importer or its source preparation changed since the last import on dev; a manual run can force or skip it.
+# It is a job created from the CronJob `import` that dev-orchestration keeps in the cluster, and a job of its own
+# here: the run's graph shows it as run or skipped.
+name: Build, Push & Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to deploy to
+        type: choice
+        default: dev
+        options: [dev, test, sandbox]
+      import:
+        description: Import the legacy data (replaces the environment's databases and files)
+        type: choice
+        default: on-change
+        options: [on-change, always, never]
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+# No Docker build summary and no .dockerbuild artifact.
+env:
+  DOCKER_BUILD_SUMMARY: 'false'
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/develop' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: core }
+          - { image: file, target: file }
+          - { image: migration, target: migration }
+          - { image: collaboration, target: collaboration }
+          - { image: importer, target: importer }
+          - { image: kratos-capture, target: kratos-capture }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ${{ secrets.REGISTRY_LOGIN_SERVER }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+      # The tag is the commit sha, so an image already in the registry is this commit's build: the test nightly and
+      # manual runs redeploy a develop commit its push run already built. Rebuilding it cold, once the GHA cache
+      # evicted its layers, cost ~6 minutes on the importer alone.
+      - name: Check whether this commit's image is already pushed
+        id: pushed
+        env:
+          IMAGE: ${{ secrets.REGISTRY_LOGIN_SERVER }}/alkemio-phoenix-${{ matrix.image }}:${{ github.sha }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE" > /dev/null 2>&1; then
+            echo "already pushed: alkemio-phoenix-${{ matrix.image }}:${{ github.sha }}, build skipped"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        if: steps.pushed.outputs.exists != 'true'
+        with:
+          context: .
+          target: ${{ matrix.target || '' }}
+          push: true
+          tags: ${{ secrets.REGISTRY_LOGIN_SERVER }}/alkemio-phoenix-${{ matrix.image }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  # Runs beside the builds: whether this commit needs an import. Its own job so that the import below shows in the
+  # run's graph as run or skipped.
+  import-check:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/develop' || github.event_name == 'workflow_dispatch'
+    env:
+      IMPORT: ${{ inputs.import || 'on-change' }}
+    outputs:
+      due: ${{ steps.decide.outputs.due }}
+      fingerprint: ${{ steps.decide.outputs.fingerprint }}
+      postgres_tag: ${{ steps.decide.outputs.postgres_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0 }
+      - name: Set up the cluster's kubeconfig
+        # Only the chosen environment's secret reaches the job; a missing one stops it and never falls back to dev.
+        env:
+          ENVIRONMENT: ${{ inputs.environment || 'dev' }}
+          KUBECONFIG_DEV: ${{ (inputs.environment || 'dev') == 'dev' && secrets.KUBECONFIG_SECRET_HETZNER_DEV || '' }}
+          KUBECONFIG_TEST: ${{ inputs.environment == 'test' && secrets.KUBECONFIG_SECRET_HETZNER_TEST || '' }}
+          KUBECONFIG_SANDBOX: ${{ inputs.environment == 'sandbox' && secrets.KUBECONFIG_SECRET_HETZNER_SANDBOX || '' }}
+        run: |
+          kubeconfig="$KUBECONFIG_DEV$KUBECONFIG_TEST$KUBECONFIG_SANDBOX"
+          [ -n "$kubeconfig" ] || { echo "::error::no kubeconfig secret for $ENVIRONMENT"; exit 1; }
+          mkdir -p "$HOME/.kube"
+          printf '%s\n' "$kubeconfig" > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+          kubectl config set-context --current --namespace=default
+      - name: Decide whether to import
+        id: decide
+        run: |
+          # The Git trees of what an import depends on (build.md §3); kept in the cluster after each import.
+          fingerprint=$(for path in migrations integration/authz/native cmd/importer deploy/import; do
+            git rev-parse "HEAD:$path"
+          done | sha256sum | cut -d' ' -f1)
+          deployed=$(kubectl get configmap import-state -o jsonpath='{.data.fingerprint}' 2>/dev/null || true)
+          case $IMPORT in
+            always) due=true ;;
+            never) due=false ;;
+            *) [ "$deployed" = "$fingerprint" ] && due=false || due=true ;;
+          esac
+          echo "import $IMPORT: due=$due (inputs ${deployed:-none} -> $fingerprint)"
+          echo "due=$due" >> "$GITHUB_OUTPUT"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+          # Match the develop push paths that publish a PostgreSQL tag.
+          postgres_tag=$(git log --first-parent -1 --format=%H -- integration/authz/native .github/workflows/build-push-postgres.yml)
+          test -n "$postgres_tag"
+          echo "postgres_tag=$postgres_tag" >> "$GITHUB_OUTPUT"
+          if [ "$due" = true ]; then
+            echo "**Import: runs.** Mode \`$IMPORT\`; the ${{ inputs.environment || 'dev' }} databases and files are replaced." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "**Import: skipped.** Mode \`$IMPORT\`; its inputs are unchanged since the last import." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # Replaces the dev databases and stored files with the legacy data. Leaves the services stopped: deploy starts
+  # them on the new images.
+  import:
+    needs: [push, import-check]
+    if: needs.import-check.outputs.due == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-${{ inputs.environment || 'dev' }}
+      cancel-in-progress: false
+    env:
+      REGISTRY: ${{ secrets.REGISTRY_LOGIN_SERVER }}
+    steps:
+      - name: Set up the cluster's kubeconfig
+        # Only the chosen environment's secret reaches the job; a missing one stops it and never falls back to dev.
+        env:
+          ENVIRONMENT: ${{ inputs.environment || 'dev' }}
+          KUBECONFIG_DEV: ${{ (inputs.environment || 'dev') == 'dev' && secrets.KUBECONFIG_SECRET_HETZNER_DEV || '' }}
+          KUBECONFIG_TEST: ${{ inputs.environment == 'test' && secrets.KUBECONFIG_SECRET_HETZNER_TEST || '' }}
+          KUBECONFIG_SANDBOX: ${{ inputs.environment == 'sandbox' && secrets.KUBECONFIG_SECRET_HETZNER_SANDBOX || '' }}
+        run: |
+          kubeconfig="$KUBECONFIG_DEV$KUBECONFIG_TEST$KUBECONFIG_SANDBOX"
+          [ -n "$kubeconfig" ] || { echo "::error::no kubeconfig secret for $ENVIRONMENT"; exit 1; }
+          mkdir -p "$HOME/.kube"
+          printf '%s\n' "$kubeconfig" > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+          kubectl config set-context --current --namespace=default
+      # Everything that reads or writes the databases or the file storage, Kratos and the client included.
+      - name: Stop the services
+        run: |
+          kubectl get cronjob/import -o name
+          kubectl scale deployment core file collaboration kratos alkemio-web-deployment --replicas=0
+          kubectl wait --for=delete pod -l 'app in (core, file, collaboration, alkemio-web)' --timeout=120s || true
+          kubectl wait --for=delete pod -l app.kubernetes.io/instance=kratos --timeout=120s || true
+      - name: Match the PostgreSQL image to the import
+        if: ${{ github.ref == 'refs/heads/develop' && ((inputs.environment || 'dev') == 'dev' || inputs.environment == 'sandbox') }}
+        env:
+          POSTGRES_TAG: ${{ needs.import-check.outputs.postgres_tag }}
+        run: |
+          postgres="$REGISTRY/alkemio-phoenix-postgres:$POSTGRES_TAG"
+          kubectl set image statefulset/postgres "postgres=$postgres"
+          kubectl rollout status statefulset/postgres --timeout=10m
+          kubectl set image cronjob/import "prepare=$postgres" "kratos-restore=$postgres"
+      - name: Run the import
+        run: |
+          importer="$REGISTRY/alkemio-phoenix-importer:$GITHUB_SHA"
+          kubectl set image cronjob/import "scripts=$importer" "import=$importer"
+          kubectl delete job import --ignore-not-found --wait
+          kubectl create job --from=cronjob/import import
+          # kubectl wait takes one condition: wait for either end.
+          kubectl wait --for=condition=complete job/import --timeout=4h &
+          kubectl wait --for=condition=failed job/import --timeout=4h && exit 1 &
+          if ! wait -n; then
+            kubectl describe job/import || true
+            kubectl get pods -l job-name=import || true
+            for pod in $(kubectl get pods -l job-name=import -o name || true); do
+              containers=$(kubectl get "$pod" -o jsonpath='{.spec.initContainers[*].name} {.spec.containers[*].name}' || true)
+              for container in $containers; do
+                kubectl logs "$pod" -c "$container" --prefix --tail=80 || true
+              done
+            done
+            exit 1
+          fi
+          kubectl create configmap import-state --from-literal=fingerprint="${{ needs.import-check.outputs.fingerprint }}" \
+            --from-literal=phoenix="$GITHUB_SHA" --dry-run=client -o yaml | kubectl apply -f -
+
+  # Moves the services to this commit. After an import it is also what starts them again; a failed import leaves
+  # them stopped and this job does not run.
+  deploy:
+    needs: [push, import]
+    if: ${{ !cancelled() && needs.push.result == 'success' && (needs.import.result == 'success' || needs.import.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-${{ inputs.environment || 'dev' }}
+      cancel-in-progress: false
+    env:
+      REGISTRY: ${{ secrets.REGISTRY_LOGIN_SERVER }}
+    steps:
+      - name: Set up the cluster's kubeconfig
+        # Only the chosen environment's secret reaches the job; a missing one stops it and never falls back to dev.
+        env:
+          ENVIRONMENT: ${{ inputs.environment || 'dev' }}
+          KUBECONFIG_DEV: ${{ (inputs.environment || 'dev') == 'dev' && secrets.KUBECONFIG_SECRET_HETZNER_DEV || '' }}
+          KUBECONFIG_TEST: ${{ inputs.environment == 'test' && secrets.KUBECONFIG_SECRET_HETZNER_TEST || '' }}
+          KUBECONFIG_SANDBOX: ${{ inputs.environment == 'sandbox' && secrets.KUBECONFIG_SECRET_HETZNER_SANDBOX || '' }}
+        run: |
+          kubeconfig="$KUBECONFIG_DEV$KUBECONFIG_TEST$KUBECONFIG_SANDBOX"
+          [ -n "$kubeconfig" ] || { echo "::error::no kubeconfig secret for $ENVIRONMENT"; exit 1; }
+          mkdir -p "$HOME/.kube"
+          printf '%s\n' "$kubeconfig" > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+          kubectl config set-context --current --namespace=default
+      - name: Set the images
+        run: |
+          image() { echo "$REGISTRY/alkemio-phoenix-$1:$GITHUB_SHA"; }
+          kubectl set image deployment/core "core=$(image core)" "migrate=$(image migration)"
+          kubectl set image deployment/file "file=$(image file)"
+          kubectl set image deployment/collaboration "collaboration=$(image collaboration)"
+      - name: Start the services
+        run: |
+          # Kratos first: after an import its init containers install the capture Core requires.
+          kubectl scale deployment kratos --replicas=1
+          kubectl rollout status deployment kratos --timeout=10m
+          kubectl scale deployment core file collaboration alkemio-web-deployment --replicas=1
+          for name in core file collaboration alkemio-web-deployment; do kubectl rollout status deployment "$name" --timeout=10m; done
