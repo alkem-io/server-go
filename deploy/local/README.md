@@ -98,6 +98,21 @@ Log in as `admin@alkem.io`. Its password is the `DEV_ACCOUNT_PASSWORD` entry in 
 
 Every outgoing email, including password recovery, arrives in the mail inbox at http://localhost:8405.
 
+## Test data on a fresh database
+
+A fresh database has no space `admin@alkem.io` can manage and no other users. After a first start or
+`update.sh --reset`, fill it with:
+
+```sh
+deploy/local/seed-test-data.sh --members 50              # a space with 50 members
+deploy/local/seed-test-data.sh --members 400 --pending 1 # a big space, one invitation left to accept by hand
+```
+
+It creates a second administrator (`peer-admin@dev.alkem.io`; the two grant each other the platform roles
+neither can grant itself), a space (`--space`, default `testspace`) and users `seed-0001@dev.alkem.io` onwards,
+who are invited and accept. Every account uses `DEV_ACCOUNT_PASSWORD`. It needs `jq`, and is safe to run again.
+The steps and the reasons for them are in `.agents/skills/local-test-data/SKILL.md`.
+
 ## Loading a data snapshot
 
 `restore-acc.sh` replaces the stack's data with a QA acceptance snapshot bundle. The bundle is not part of this
