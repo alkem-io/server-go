@@ -1429,8 +1429,8 @@ BEGIN
   INSERT INTO parked_actor(id,parked_from,mode,parked_at,parked_by,retained)
   SELECT guest_,'guest','kept',statement_timestamp(),core_,
    (to_jsonb(g)-'id')||jsonb_build_object('handle',e.handle) FROM guest g JOIN entity e ON e.id=g.id WHERE g.id=guest_;
-  RAISE EXCEPTION 'guest retained';
- EXCEPTION WHEN check_violation THEN RAISE NOTICE 'ok parking_guest_kept_shape_refused'; END;
+  RAISE NOTICE 'ok parking_guest_kept_shape_admitted'; -- guests are always KEPT
+ END;
  BEGIN
   INSERT INTO parked_actor(id,parked_from,mode,parked_at,parked_by,retained)
    VALUES(core_,'service_actor','scrub',statement_timestamp(),core_,'{}');

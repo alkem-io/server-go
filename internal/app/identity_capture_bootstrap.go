@@ -140,8 +140,10 @@ func (s *IdentityCaptureService) projectKnownIdentity(ctx context.Context, bindi
 		if err != nil || observed == nil {
 			return err
 		}
-		if hint != nil && (observed.State == "inactive" && current.ParkedMode == "" ||
-			observed.State == "active" && current.ParkedMode == string(ParkKept)) {
+		if hint != nil && observed.State == "active" && current.ParkedMode == string(ParkKept) {
+			return ErrActorRestoreUnavailable
+		}
+		if hint != nil && observed.State == "inactive" && current.ParkedMode == "" {
 			return tx.ApplyCapturedLifecycle(ctx, *hint, observed.State, s.Registration.CoreServiceActor)
 		}
 		if current.ParkedMode != "" {

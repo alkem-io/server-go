@@ -50,8 +50,11 @@ func (s *IdentityCaptureService) Run(ctx context.Context, pollInterval time.Dura
 func (s *IdentityCaptureService) projectCapturedHint(ctx context.Context, hint IdentityCaptureHint) bool {
 	fields := []zap.Field{zap.Int64("hintID", hint.ID), zap.String("identityID", hint.IdentityID.String())}
 	if err := s.projectHint(ctx, hint); err != nil {
-		s.Logger.Warn("identity capture projection failed", append(fields, zap.Error(err))...)
-		return false
+		if !errors.Is(err, ErrActorRestoreUnavailable) {
+			s.Logger.Warn("identity capture projection failed", append(fields, zap.Error(err))...)
+			return false
+		}
+		s.Logger.Info("identity capture refused restoration", append(fields, zap.Error(err))...)
 	}
 	if _, err := s.Source.Ack(ctx, hint.IdentityID, hint.BatchIDs); err != nil {
 		s.Logger.Warn("identity capture acknowledgement failed", append(fields, zap.Error(err))...)

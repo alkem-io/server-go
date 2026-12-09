@@ -2,30 +2,45 @@
 -- The declared source kind and modes are kept on the common parking declaration.
 SELECT COALESCE(p.parked_from,e.entity_type)::public.authz_entity_type AS parked_from,
  COALESCE(p.mode,'')::text AS mode,
- COALESCE(c.options->'modes'->(COALESCE(p.parked_from,e.entity_type)::text) ? sqlc.arg(mode)::text,false)::boolean AS allows_mode
+ COALESCE(c.options->'modes'->(COALESCE(p.parked_from,e.entity_type)::text) ? sqlc.arg(mode)::text,false)::boolean AS allows_mode,
+ COALESCE(c.options->'authority'->COALESCE(p.parked_from,e.entity_type)::text->>'admin','')::text AS admin_privilege,
+ COALESCE(parent.entity_type='parked_actor',false)::boolean AS parked_parent,
+ live.id AS live_account, COALESCE(paired.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS paired_account
 FROM entity e
 CROSS JOIN entity_type_config c
 LEFT JOIN parked_actor p ON p.id=e.id
+JOIN entity parent ON parent.id=e.parent_id
+LEFT JOIN entity live ON live.parent_id=e.id AND live.entity_type='account'
+LEFT JOIN LATERAL (
+ SELECT a.id FROM entity child JOIN parked_actor a ON a.id=child.id
+ WHERE child.parent_id=e.id AND child.entity_type='parked_actor'
+  AND a.parked_from='account' AND a.mode='kept' AND a.reason='owner_park'
+ LIMIT 1
+) paired ON p.mode='kept'
 WHERE e.id=sqlc.arg(actor)::uuid AND c.entity_type='parked_actor';
 
 -- name: ReadActorLifecycleSource :one
-SELECT e.handle,c.specialization_table,o.verified_by
+SELECT c.specialization_table,o.verified_by
 FROM entity e JOIN entity_type_config c ON c.entity_type=e.entity_type
 LEFT JOIN organization o ON o.id=e.id
 WHERE e.id=sqlc.arg(actor)::uuid;
 
 -- name: InsertParkedActor :exec
 INSERT INTO parked_actor(id,parked_from,mode,parked_at,parked_by,reason,retained,verified_by)
-VALUES(sqlc.arg(actor)::uuid,sqlc.arg(parked_from)::public.authz_entity_type,sqlc.arg(mode)::text,
- now(),sqlc.arg(parked_by)::uuid,sqlc.narg(reason)::text,sqlc.arg(retained)::jsonb,sqlc.narg(verified_by)::uuid);
+SELECT actor,sqlc.arg(parked_from)::public.authz_entity_type,sqlc.arg(mode)::text,
+ now(),sqlc.arg(parked_by)::uuid,sqlc.narg(reason)::text,snapshot,sqlc.narg(verified_by)::uuid
+FROM ROWS FROM(unnest(sqlc.arg(actors)::uuid[]),unnest(sqlc.arg(retained)::jsonb[])) rows(actor,snapshot);
 
 -- name: ScrubKeptActor :execrows
-UPDATE parked_actor SET mode='scrub',parked_by=sqlc.arg(parked_by)::uuid,parked_at=now(),retained='{}',verified_by=NULL
-WHERE id=sqlc.arg(actor)::uuid AND mode='kept';
+WITH changed AS (
+ UPDATE parked_actor SET mode='scrub',parked_by=sqlc.arg(parked_by)::uuid,parked_at=now(),retained='{}',verified_by=NULL
+ WHERE id=sqlc.arg(actor)::uuid AND mode='kept' RETURNING id
+)
+UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM changed);
 
 -- name: FlipActorToParked :execrows
 UPDATE entity SET entity_type='parked_actor',handle=NULL,updated_at=now()
-WHERE id=sqlc.arg(actor)::uuid AND entity_type=sqlc.arg(source_kind)::public.authz_entity_type;
+WHERE id=ANY(sqlc.arg(actors)::uuid[]) AND entity_type=sqlc.arg(source_kind)::public.authz_entity_type;
 
 -- name: ReadActorRestoreSnapshot :one
 SELECT p.retained,p.verified_by,c.specialization_table
@@ -43,7 +58,7 @@ DELETE FROM parked_actor WHERE id=sqlc.arg(actor)::uuid;
 SELECT external_id FROM identity_binding
 WHERE actor_id=sqlc.arg(actor)::uuid AND provider='kratos' AND state<>'deleted';
 
--- name: RetireScrubbedIdentity :exec
+-- name: RetireParkedIdentity :exec
 UPDATE identity_binding SET state='deleted',deleted_at=now(),provider_confirmed=false,credential_types=NULL,oidc_providers=NULL
 WHERE actor_id=sqlc.arg(actor)::uuid AND state<>'deleted';
 
@@ -52,16 +67,16 @@ UPDATE identity_binding SET sessions_not_before=now()
 WHERE actor_id=sqlc.arg(actor)::uuid;
 
 -- name: DropPreParkingRows :exec
-WITH facts AS (DELETE FROM entity_fact WHERE entity_id=sqlc.arg(actor)::uuid)
-DELETE FROM credential WHERE actor_id=sqlc.arg(actor)::uuid AND resource_id<>sqlc.arg(actor)::uuid;
+WITH facts AS (DELETE FROM entity_fact WHERE entity_id=ANY(sqlc.arg(actors)::uuid[]))
+DELETE FROM credential WHERE actor_id=ANY(sqlc.arg(actors)::uuid[]) AND resource_id<>ALL(sqlc.arg(actors)::uuid[]);
 
 -- name: DropParkedActorRows :exec
-WITH grants AS (DELETE FROM credential WHERE resource_id=sqlc.arg(actor)::uuid),
- keys AS (DELETE FROM api_key WHERE actor_id=sqlc.arg(actor)::uuid),
- labels AS (DELETE FROM label WHERE actor_id=sqlc.arg(actor)::uuid),
- push AS (UPDATE push_subscription SET status='disabled' WHERE user_id=sqlc.arg(actor)::uuid AND status='active')
+WITH grants AS (DELETE FROM credential WHERE resource_id=ANY(sqlc.arg(actors)::uuid[])),
+ keys AS (DELETE FROM api_key WHERE actor_id=ANY(sqlc.arg(actors)::uuid[])),
+ labels AS (DELETE FROM label WHERE actor_id=ANY(sqlc.arg(actors)::uuid[])),
+ push AS (UPDATE push_subscription SET status='disabled' WHERE user_id=ANY(sqlc.arg(actors)::uuid[]) AND status='active')
 DELETE FROM entity_actor_attribute a USING attribute_type t
-WHERE t.id=a.attribute_type_id AND (a.entity_id=sqlc.arg(actor)::uuid OR a.actor_id=sqlc.arg(actor)::uuid)
+WHERE t.id=a.attribute_type_id AND (a.entity_id=ANY(sqlc.arg(actors)::uuid[]) OR a.actor_id=ANY(sqlc.arg(actors)::uuid[]))
   AND t.options#>'{parking,retain}' IS DISTINCT FROM 'true'::jsonb;
 
 -- name: ReadRetainedParkingState :many
@@ -71,10 +86,10 @@ WHERE (a.entity_id=sqlc.arg(actor)::uuid OR a.actor_id=sqlc.arg(actor)::uuid)
   AND t.options#>'{parking,retain}'='true'::jsonb;
 
 -- name: UpdateRetainedParkingState :execrows
-UPDATE entity_actor_attribute SET value=sqlc.arg(value)::jsonb,updated_at=now()
-WHERE entity_id=sqlc.arg(entity_id)::uuid AND actor_id=sqlc.arg(actor_id)::uuid
-  AND attribute_type_id=sqlc.arg(attribute_type_id)::uuid AND state_key=sqlc.arg(state_key)::text
-  AND value=sqlc.arg(previous)::jsonb;
+UPDATE entity_actor_attribute a SET value=p.value,updated_at=now()
+FROM ROWS FROM(unnest(sqlc.arg(entities)::uuid[]),unnest(sqlc.arg(actors)::uuid[]),unnest(sqlc.arg(types)::uuid[]),
+ unnest(sqlc.arg(keys)::text[]),unnest(sqlc.arg(values)::jsonb[]),unnest(sqlc.arg(previous)::jsonb[])) p(entity_id,actor_id,attribute_type_id,state_key,value,previous)
+WHERE (a.entity_id,a.actor_id,a.attribute_type_id,a.state_key,a.value)=(p.entity_id,p.actor_id,p.attribute_type_id,p.state_key,p.previous);
 
 -- name: ReadScrubbedActorAddress :one
 SELECT COALESCE(u.email,o.contact_email,p.retained->>'email',p.retained->>'contact_email','')::text
@@ -87,74 +102,86 @@ UPDATE profile f SET display_name=c.options->'face'->>p.parked_from::text,
  banner_file_id=NULL,banner_alt=NULL,banner_wide_file_id=NULL,banner_wide_alt=NULL,
  card_file_id=NULL,card_alt=NULL,updated_at=now()
 FROM parked_actor p JOIN entity_type_config c ON c.entity_type='parked_actor'
-WHERE f.entity_id=p.id AND p.id=sqlc.arg(actor)::uuid;
+WHERE f.entity_id=p.id AND p.id=ANY(sqlc.arg(actors)::uuid[]);
 
 -- name: EraseActorProfileAttachments :exec
--- After the profile slots are cleared, the actor's links, gallery items and file rows go with their WOPI tokens; the bytes
+-- After the profile slots are cleared, the actors' links, gallery items and file rows go with their WOPI tokens; the bytes
 -- stay. A file is used only by rows of its owner (ReleaseOwnerFile),
 -- and an actor owns no document, room or attestation subject, so these are all the uses.
-WITH links AS (DELETE FROM link WHERE owner_entity_id=sqlc.arg(actor)::uuid),
- gallery AS (DELETE FROM gallery_item WHERE owner_entity_id=sqlc.arg(actor)::uuid),
- owned AS (DELETE FROM file WHERE owner_entity_id=sqlc.arg(actor)::uuid RETURNING id),
+WITH links AS (DELETE FROM link WHERE owner_entity_id=ANY(sqlc.arg(actors)::uuid[])),
+ gallery AS (DELETE FROM gallery_item WHERE owner_entity_id=ANY(sqlc.arg(actors)::uuid[])),
+ owned AS (DELETE FROM file WHERE owner_entity_id=ANY(sqlc.arg(actors)::uuid[]) RETURNING id),
  released AS MATERIALIZED (SELECT array_agg(id ORDER BY id) AS ids FROM owned)
 DELETE FROM access_tokens t USING released r -- on the released key interval, as DetachFileReferences
 WHERE t.file_id BETWEEN r.ids[1] AND r.ids[cardinality(r.ids)] AND t.file_id=ANY(r.ids);
 
 -- name: EraseActorProfileAttributes :exec
-WITH scoped AS (DELETE FROM entity_attribute WHERE entity_id=sqlc.arg(actor)::uuid),
- labels AS (DELETE FROM label WHERE entity_id=sqlc.arg(actor)::uuid)
-DELETE FROM choice_set WHERE owner_entity_id=sqlc.arg(actor)::uuid;
+WITH plans AS (
+ DELETE FROM plan_assignment p USING parked_actor a
+ WHERE p.target_entity_id=a.id AND a.id=ANY(sqlc.arg(actors)::uuid[]) AND a.parked_from='account'
+), scoped AS (DELETE FROM entity_attribute WHERE entity_id=ANY(sqlc.arg(actors)::uuid[])),
+ labels AS (DELETE FROM label WHERE entity_id=ANY(sqlc.arg(actors)::uuid[]))
+DELETE FROM choice_set WHERE owner_entity_id=ANY(sqlc.arg(actors)::uuid[]);
 
 -- name: DropScrubbedActorPush :exec
-DELETE FROM push_subscription WHERE user_id=sqlc.arg(actor)::uuid;
+DELETE FROM push_subscription WHERE user_id=ANY(sqlc.arg(actors)::uuid[]);
 
 -- name: DropAnonymousInvitationAddress :exec
 DELETE FROM membership_request WHERE actor_id IS NULL AND email=sqlc.arg(address)::text;
 
 -- name: ClearActorInvitationDetails :exec
 UPDATE membership_request SET email=NULL,answers=NULL,message=NULL
-WHERE actor_id=sqlc.arg(actor)::uuid;
+WHERE actor_id=ANY(sqlc.arg(actors)::uuid[]);
 
 -- name: ReadActorMessageBodies :many
-SELECT m.id,(m.payload->'refs')::jsonb AS refs,m.payload
+SELECT m.id,m.xmin::text AS version,(m.payload->'refs')::jsonb AS refs
 FROM message m JOIN attribute_type k ON k.id=m.kind_id
-WHERE m.sender_id=sqlc.arg(actor)::uuid AND k.options->>'channel'='timeline'
+WHERE m.sender_id=ANY(sqlc.arg(actors)::uuid[]) AND k.options->>'channel'='timeline'
   AND m.payload-ARRAY['refs']<>'{}';
 
--- name: PermitActorMessageScrub :exec
-SELECT set_config('app.message_scrub_actor',sqlc.arg(actor)::uuid::text,true);
-
 -- name: ScrubActorMessageBody :execrows
-UPDATE message SET payload=sqlc.arg(scrubbed)::jsonb,media_file_id=NULL,media_locator_id=NULL
-WHERE id=sqlc.arg(id)::uuid AND payload=sqlc.arg(previous)::jsonb;
+-- The row's SET list names its sender for the message guard before the guard trigger reads it.
+UPDATE message m SET
+ payload=CASE WHEN current_setting('app.message_scrub_actor',true)=m.sender_id::text THEN p.scrubbed
+  WHEN set_config('app.message_scrub_actor',m.sender_id::text,true) IS NOT NULL THEN p.scrubbed ELSE m.payload END,
+ media_file_id=NULL,media_locator_id=NULL
+FROM ROWS FROM(unnest(sqlc.arg(ids)::uuid[]),unnest(sqlc.arg(versions)::text[]),unnest(sqlc.arg(scrubbed)::jsonb[])) p(id,version,scrubbed)
+WHERE m.id=p.id AND m.sender_id=ANY(sqlc.arg(actors)::uuid[]) AND m.xmin=p.version::xid;
 
 -- name: RemoveFrozenActorFacts :exec
 WITH events AS (
- UPDATE outbox SET payload=payload #- ARRAY['actor_facts',sqlc.arg(actor)::uuid::text]
- WHERE payload#>'{refs,actors}' @> sqlc.arg(refs)::jsonb
+ UPDATE outbox SET payload=jsonb_set(payload,'{actor_facts}',(payload->'actor_facts')-sqlc.arg(keys)::text[])
+ WHERE payload#>'{refs,actors}' @> ANY(sqlc.arg(refs)::jsonb[]) AND (payload->'actor_facts') ?| sqlc.arg(keys)::text[]
 ), feed AS (
- UPDATE activity SET payload=payload #- ARRAY['actor_facts',sqlc.arg(actor)::uuid::text]
- WHERE payload#>'{refs,actors}' @> sqlc.arg(refs)::jsonb
+ UPDATE activity SET payload=jsonb_set(payload,'{actor_facts}',(payload->'actor_facts')-sqlc.arg(keys)::text[])
+ WHERE payload#>'{refs,actors}' @> ANY(sqlc.arg(refs)::jsonb[]) AND (payload->'actor_facts') ?| sqlc.arg(keys)::text[]
 ), own_inbox AS (
- DELETE FROM notification WHERE recipient_id=sqlc.arg(actor)::uuid
+ DELETE FROM notification WHERE recipient_id=ANY(sqlc.arg(actors)::uuid[])
 ), other_inbox AS (
- UPDATE notification SET payload=payload #- ARRAY['actor_facts',sqlc.arg(actor)::uuid::text]
- WHERE recipient_id<>sqlc.arg(actor)::uuid AND payload#>'{refs,actors}' @> sqlc.arg(refs)::jsonb
+ UPDATE notification SET payload=jsonb_set(payload,'{actor_facts}',(payload->'actor_facts')-sqlc.arg(keys)::text[])
+ WHERE recipient_id<>ALL(sqlc.arg(actors)::uuid[]) AND payload#>'{refs,actors}' @> ANY(sqlc.arg(refs)::jsonb[])
+ AND (payload->'actor_facts') ?| sqlc.arg(keys)::text[]
 )
 UPDATE notification_delivery SET state='suppressed',payload=NULL,destination=NULL,outcome='actor_erased',updated_at=now()
-WHERE recipient_id=sqlc.arg(actor)::uuid OR payload#>'{refs,actors}' @> sqlc.arg(refs)::jsonb;
+WHERE recipient_id=ANY(sqlc.arg(actors)::uuid[]) OR payload#>'{refs,actors}' @> ANY(sqlc.arg(refs)::jsonb[]);
 
 -- name: ReadActorScrubAuditEntries :many
+WITH addressed AS MATERIALIZED (
+ SELECT id,category,payload FROM audit_entry WHERE subject_id=ANY(sqlc.arg(actors)::uuid[])
+ UNION ALL
+ SELECT id,category,payload FROM audit_entry WHERE initiator_id=ANY(sqlc.arg(actors)::uuid[])
+ AND (subject_id IS NULL OR subject_id<>ALL(sqlc.arg(actors)::uuid[]))
+)
 SELECT a.id,a.payload,ARRAY(
  SELECT jsonb_array_elements_text(c.options->'audit_categories'->a.category->'pii_keys')
 )::text[] AS pii_keys
-FROM audit_entry a CROSS JOIN entity_type_config c
-WHERE c.entity_type='platform' AND (a.subject_id=sqlc.arg(actor)::uuid OR a.initiator_id=sqlc.arg(actor)::uuid)
-  AND jsonb_typeof(c.options->'audit_categories'->a.category->'pii_keys')='array';
+FROM addressed a CROSS JOIN entity_type_config c
+WHERE c.entity_type='platform' AND jsonb_typeof(c.options->'audit_categories'->a.category->'pii_keys')='array';
 
 -- name: ScrubActorAuditEntry :execrows
-UPDATE audit_entry SET payload=sqlc.arg(scrubbed)::jsonb
-WHERE id=sqlc.arg(id)::uuid AND payload=sqlc.arg(previous)::jsonb;
+UPDATE audit_entry a SET payload=p.scrubbed
+FROM ROWS FROM(unnest(sqlc.arg(ids)::uuid[]),unnest(sqlc.arg(previous)::jsonb[]),unnest(sqlc.arg(scrubbed)::jsonb[])) p(id,previous,scrubbed)
+WHERE a.id=p.id AND a.payload=p.previous;
 
 -- name: CurrentActorLifecycleIntent :one
 SELECT COALESCE((
@@ -183,3 +210,70 @@ WHERE b.provider='kratos' AND b.actor_id=sqlc.arg(actor)::uuid
  AND b.external_id=sqlc.arg(external)::uuid::text AND b.state=sqlc.arg(binding_state)::text
  AND e.entity_type=sqlc.arg(entity_type)::public.authz_entity_type
  AND COALESCE(p.mode,'')=sqlc.arg(mode)::text;
+
+-- name: FinishParkingRequests :exec
+-- Invitations and applications leave their actionable states by the declared transitions, with the fact and timestamps.
+WITH action AS MATERIALIZED (
+ SELECT r.id,r.machine,r.state,CASE
+  WHEN sqlc.arg(archive)::boolean THEN 'ARCHIVE'
+  WHEN r.kind='membership_application' THEN 'REJECT'
+  ELSE 'CANCEL' END AS event
+ FROM membership_request r
+ WHERE r.actor_id=ANY(sqlc.arg(actors)::uuid[])
+  AND (NOT sqlc.arg(archive)::boolean OR r.kind='membership_application')
+), steps AS MATERIALIZED (
+ SELECT a.id,a.state,t.to_state
+ FROM action a
+ JOIN LATERAL (
+  SELECT to_state FROM lifecycle_transition
+  WHERE kind=a.machine AND from_state=a.state AND event=a.event
+  OFFSET 0
+ ) t ON true
+), requests AS (
+ UPDATE membership_request r SET state=s.to_state,decided_by=sqlc.arg(contributor)::uuid,decided_at=now()
+ FROM steps s WHERE r.id=s.id AND r.state=s.state
+ RETURNING r.id,r.state
+), facts AS (
+ UPDATE entity_fact f SET value=ROW('string',NULL,NULL,r.state)::public.authz_scalar
+ FROM requests r WHERE f.entity_id=r.id AND f.fact_id='lifecycle_state'
+)
+UPDATE entity e SET updated_at=now() FROM requests r WHERE e.id=r.id;
+
+-- name: ReadVCParkingState :many
+SELECT e.id,g.ai_persona_id,p.retained,k.id AS knowledge_root
+FROM unnest(sqlc.arg(actors)::uuid[]) ids(id)
+JOIN entity e ON e.id=ids.id
+LEFT JOIN agent g ON g.id=e.id
+LEFT JOIN parked_actor p ON p.id=e.id AND p.mode='kept' AND p.parked_from='virtual_contributor'
+LEFT JOIN entity k ON k.parent_id=e.id AND k.entity_type='knowledge_base'
+WHERE (g.entity_type='virtual_contributor'
+ AND (sqlc.narg(expected_source)::uuid IS NULL OR (g.knowledge_kind='space' AND g.knowledge_entity_id=sqlc.narg(expected_source))))
+ OR (sqlc.arg(kept)::boolean AND p.id IS NOT NULL);
+
+-- name: DeleteParkedVCAgents :execrows
+DELETE FROM agent WHERE id=ANY(sqlc.arg(actors)::uuid[]) AND entity_type='virtual_contributor'
+ AND (sqlc.narg(expected_source)::uuid IS NULL OR (knowledge_kind='space' AND knowledge_entity_id=sqlc.narg(expected_source)));
+
+-- name: DeleteParkedVCPersonas :exec
+DELETE FROM entity WHERE id=ANY(sqlc.arg(personas)::uuid[]) AND entity_type='ai_persona';
+
+-- name: VCParkingHolderBlocked :one
+WITH departing AS (
+ SELECT c.resource_id,c.role,ROW(c.resource_id,c.role,ROW('exact',c.actor_type)::public.authz_actor_selector)::public.authz_credential_role_key AS demand
+ FROM credential c JOIN delete_blocker_kind k ON k.kind='LAST_HOLDER' AND c.resource_type=ANY(k.resource_kinds)
+ WHERE c.actor_id=ANY(sqlc.arg(actors)::uuid[]) AND (c.expires_at IS NULL OR c.expires_at>now()) AND actor_active(c.actor_id)
+)
+SELECT EXISTS (
+ SELECT FROM authz_credential_role_selection(ARRAY(SELECT DISTINCT demand FROM departing),false) AS p(demand,policy,admits)
+ WHERE (p.policy).min_holders IS NOT NULL AND NOT EXISTS (
+  SELECT FROM credential c WHERE c.resource_id=(p.demand).resource AND c.role::text=(p.demand).role::text
+   AND c.actor_id<>ALL(sqlc.arg(actors)::uuid[]) AND (c.expires_at IS NULL OR c.expires_at>now()) AND actor_active(c.actor_id)
+ )
+)::boolean AS blocked;
+
+
+-- name: AppendParkingAudit :exec
+INSERT INTO audit_entry(category,action,subject_id,initiator_id,effective_actor_id,initiator_role,outcome,payload)
+SELECT sqlc.arg(category),sqlc.arg(action),actor,sqlc.arg(initiator)::uuid,sqlc.arg(effective)::uuid,
+ sqlc.narg(role)::text,sqlc.arg(outcome)::text,sqlc.arg(payload)::jsonb
+FROM unnest(sqlc.arg(actors)::uuid[]) ids(actor);

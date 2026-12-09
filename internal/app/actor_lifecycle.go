@@ -25,16 +25,29 @@ const (
 	lifecycleReactivate = "identity.reactivate.v1"
 )
 
+type ParkingRefusal struct {
+	Code, Message string
+}
+
+func (e *ParkingRefusal) Error() string { return e.Message }
+
+var ErrActorRestoreUnavailable = &ParkingRefusal{Code: "RESTORE_NOT_AVAILABLE", Message: "Actor restoration is not available yet."}
+
 type ActorLifecycleState struct {
-	From       AuthorizationEntityType
-	Mode       ParkMode
-	AllowsMode bool
+	From                     AuthorizationEntityType
+	Mode                     ParkMode
+	AllowsMode, ParkedParent bool
+	AdminPrivilege           AuthorizationPrivilege
+	LiveAccount              *uuid.UUID
+	PairedAccount            uuid.UUID
 }
 
 type ActorLifecycleTx interface {
 	LifecycleState(context.Context, uuid.UUID, ParkMode) (ActorLifecycleState, error)
 	ParkingBlockers(context.Context, uuid.UUID, bool) (DeleteBlockerRows, error)
-	CanRestoreActor(context.Context) (bool, error)
+	CanRestoreActor(context.Context, AuthorizationPrivilege) (bool, error)
+	ParkVirtualContributors(context.Context, []uuid.UUID, *uuid.UUID) error
+	ScrubVirtualContributors(context.Context, []uuid.UUID, *uuid.UUID) error
 	ParkActor(context.Context, uuid.UUID, ActorLifecycleState, ParkMode, uuid.UUID, *string) (*uuid.UUID, error)
 	RestoreActor(context.Context, uuid.UUID, ActorLifecycleState) (*uuid.UUID, error)
 	Audit() audit.Repository
@@ -54,63 +67,61 @@ func (s *ActorLifecycle) Park(ctx context.Context, id uuid.UUID, mode ParkMode) 
 		if err != nil {
 			return err
 		}
-		admin := state.Mode != "" || mode == ParkKept
+		admin := state.Mode != ""
 		preflight, err := checkedDeleteBlockers(tx.ParkingBlockers(ctx, id, admin))
 		if err != nil {
 			return err
 		}
 		if actor.Requester == id && !actor.Authentication.Fresh {
-			return domain.ErrForbidden
+			return &ParkingRefusal{Code: "SESSION_REFRESH_REQUIRED", Message: "refresh your session before deleting your account"}
 		}
 		if !state.AllowsMode || state.Mode == ParkScrub && mode == ParkKept {
 			return domain.ErrInvalid
 		}
 		if !preflight.Allowed {
-			return domain.ErrConflict
+			return &ParkingRefusal{Code: "ACCOUNT_DELETION_BLOCKED", Message: "actor deletion is blocked"}
 		}
 		if state.Mode == mode {
 			return nil
+		}
+		if state.From == "virtual_contributor" && state.Mode == "" {
+			if mode == ParkScrub {
+				return tx.ScrubVirtualContributors(ctx, []uuid.UUID{id}, nil)
+			}
+			return tx.ParkVirtualContributors(ctx, []uuid.UUID{id}, nil)
 		}
 		external, err := tx.ParkActor(ctx, id, state, mode, actor.Effective, nil)
 		if err != nil {
 			return err
 		}
-		command := lifecycleDelete
-		role := audit.InitiatorRole("")
-		if admin {
-			role = audit.InitiatorPlatformAdmin
-		} else if actor.Requester == id {
-			role = audit.InitiatorSelf
-		}
-		if mode == ParkKept {
-			command = lifecycleDeactivate
-		}
-		return appendLifecycle(ctx, tx, id, state, mode, "actor_parked", role, command, external)
+		return appendLifecycle(ctx, tx, id, state, mode, "actor_parked", external)
 	})
 }
 
 func (s *ActorLifecycle) Restore(ctx context.Context, id uuid.UUID) error {
 	return s.Repository.WithActorLifecycle(ctx, func(ctx context.Context, tx ActorLifecycleTx) error {
-		allowed, err := tx.CanRestoreActor(ctx)
+		state, err := tx.LifecycleState(ctx, id, ParkKept)
+		if errors.Is(err, domain.ErrNotFound) {
+			return domain.ErrForbidden
+		}
+		if err != nil {
+			return err
+		}
+		allowed, err := tx.CanRestoreActor(ctx, state.AdminPrivilege)
 		if err != nil {
 			return err
 		}
 		if !allowed {
 			return domain.ErrForbidden
 		}
-		state, err := tx.LifecycleState(ctx, id, ParkKept)
-		if err != nil {
-			return err
-		}
-		if state.Mode != ParkKept {
+		if state.Mode != ParkKept || state.From == "guest" {
 			return domain.ErrInvalid
 		}
 		external, err := tx.RestoreActor(ctx, id, state)
 		if err != nil {
 			return err
 		}
-		return appendLifecycle(ctx, tx, id, state, ParkKept, "actor_restored",
-			audit.InitiatorPlatformAdmin, lifecycleReactivate, external)
+		return appendLifecycle(ctx, tx, id, state, ParkKept, "actor_restored", external)
 	})
 }
 
@@ -128,36 +139,25 @@ type lifecycleCommand struct {
 const ActorLifecycleHandlerName = "identity.lifecycle"
 
 func appendLifecycle(ctx context.Context, tx ActorLifecycleTx, id uuid.UUID, state ActorLifecycleState, mode ParkMode,
-	action string, role audit.InitiatorRole, command string, external *uuid.UUID,
+	action string, external *uuid.UUID,
 ) error {
-	entry := &audit.Write{Category: audit.Category(action), Action: action,
-		SubjectID: &id, InitiatorRole: role, Outcome: audit.OutcomeCompleted}
-	if external != nil {
-		entry.Outcome = audit.OutcomeRequested
+	role := audit.InitiatorRole("")
+	switch {
+	case action == "actor_restored":
+		role = audit.InitiatorPlatformAdmin
+	case state.Mode != "":
+		role = audit.InitiatorPlatformAdmin
+	case ActorFrom(ctx).Requester == id:
+		role = audit.InitiatorSelf
 	}
-	operation := "PARK_SCRUB"
-	switch command {
-	case lifecycleDeactivate:
-		operation = "PARK_KEPT"
-	case lifecycleReactivate:
-		operation = "RESTORE"
-	}
-	entry.Payload, _ = json.Marshal(struct {
-		Mode  string            `json:"mode"`
-		From  string            `json:"parked_from"`
-		Proof map[string]string `json:"proof"`
-	}{string(mode), string(state.From), map[string]string{"source": "intent", "operation": operation}})
+	entry := ActorLifecycleAudit(state.From, mode, action, external != nil)
+	entry.SubjectID, entry.InitiatorRole = &id, role
 	if err := tx.Audit().Append(ctx, entry); err != nil {
 		return err
 	}
 	var events []kind.OutboxEvent
 	if external != nil {
-		event := lifecycleCommand{ActorID: id, Provider: "kratos", ExternalID: *external, IntentAuditID: entry.ID}
-		event.Refs.Actors = []uuid.UUID{id}
-		event.Refs.Subjects = []uuid.UUID{id}
-		// The lifecycle command contains only typed IDs, strings and slices of IDs.
-		payload, _ := json.Marshal(event)
-		events = append(events, kind.OutboxEvent{Kind: command, AggregateID: id, Payload: payload})
+		events = append(events, ActorIdentityLifecycleEvent(id, *external, entry.ID, action))
 	}
 	// Administrators are notified once for a live user's removal, including a kept park.
 	if state.Mode == "" && entity.Type(state.From) == entity.TypeUser {
@@ -176,6 +176,39 @@ func appendLifecycle(ctx context.Context, tx ActorLifecycleTx, id uuid.UUID, sta
 		return err
 	}
 	return EntityChanged(ctx, tx, id) // a parked actor leaves the search index, a restored one returns to it
+}
+
+// ActorIdentityLifecycleEvent ties the provider command to the durable parking intent.
+func ActorIdentityLifecycleEvent(actor, external, intent uuid.UUID, action string) kind.OutboxEvent {
+	command := lifecycleDelete
+	if action == "actor_restored" {
+		command = lifecycleReactivate
+	}
+	event := lifecycleCommand{ActorID: actor, Provider: "kratos", ExternalID: external, IntentAuditID: intent}
+	event.Refs.Actors = []uuid.UUID{actor}
+	event.Refs.Subjects = []uuid.UUID{actor}
+	payload, _ := json.Marshal(event)
+	return kind.OutboxEvent{Kind: command, AggregateID: actor, Payload: payload}
+}
+
+func ActorLifecycleAudit(from AuthorizationEntityType, mode ParkMode, action string, linked bool) *audit.Write {
+	entry := &audit.Write{Category: audit.Category(action), Action: action, Outcome: audit.OutcomeCompleted}
+	if linked {
+		entry.Outcome = audit.OutcomeRequested
+	}
+	operation := "PARK_SCRUB"
+	switch {
+	case action == "actor_restored":
+		operation = "RESTORE"
+	case mode == ParkKept:
+		operation = "PARK_KEPT"
+	}
+	entry.Payload, _ = json.Marshal(struct {
+		Mode  string            `json:"mode"`
+		From  string            `json:"parked_from"`
+		Proof map[string]string `json:"proof"`
+	}{string(mode), string(from), map[string]string{"source": "intent", "operation": operation}})
+	return entry
 }
 
 type ActorLifecycleConsumer struct {
