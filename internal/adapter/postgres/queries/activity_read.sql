@@ -111,12 +111,12 @@ WITH RECURSIVE roots AS (
  SELECT page.*,row_number() OVER (ORDER BY created_at DESC,row_id DESC) AS position FROM page
 )
 SELECT p.row_id,p.id,p.type,p.actor_id,p.subject_id,p.scope_id,p.payload,p.created_at,
- (scope.id IS NOT NULL AND subject.id IS NOT NULL)::boolean AS visible,t.n AS total,COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text
+ (scope.id IS NOT NULL AND subject.id IS NOT NULL)::boolean AS visible,t.n AS total,COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text,
+ COALESCE(msg.media_type,'')::text AS message_media_type,COALESCE(msg.filename,'')::text AS message_filename
 FROM total t LEFT JOIN positions p ON true
 LEFT JOIN readable scope ON scope.id=p.scope_id LEFT JOIN readable subject ON subject.id=p.subject_id
 LEFT JOIN LATERAL (
- SELECT (CASE WHEN NOT (m.payload ? 'media_type') THEN excerpt.body
-              WHEN excerpt.body <> m.payload->>'filename' THEN NULLIF(excerpt.body,'') END)::text AS body
+ SELECT COALESCE(edit.body,m.payload->>'body')::text AS body,m.payload->>'media_type' AS media_type,m.payload->>'filename' AS filename
  FROM message m
  CROSS JOIN LATERAL (
   SELECT FROM entity room WHERE room.id=m.scope_id AND room.entity_type='room'
@@ -128,7 +128,6 @@ LEFT JOIN LATERAL (
     AND e.owner_actor_id IS NULL AND e.payload ? 'body' AND NOT message_redacted(e.id)
   ORDER BY e.origin_server_ts DESC LIMIT 1
  ) edit ON true
- CROSS JOIN LATERAL (VALUES (COALESCE(edit.body,m.payload->>'body'))) excerpt(body)
  WHERE sqlc.arg(with_message_text)::boolean AND p.position<sqlc.arg(page_limit)::int
    AND scope.id IS NOT NULL AND subject.id IS NOT NULL AND p.type IN ('discussion-comment','post-comment','update-sent')
    AND m.id=(p.payload->>'message_id')::uuid AND m.owner_actor_id IS NULL AND m.payload ? 'body'

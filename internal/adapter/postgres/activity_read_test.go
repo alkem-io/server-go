@@ -384,3 +384,23 @@ func activitySteps(t *testing.T, tx pgx.Tx, read func()) (steps map[string][3]in
 	}
 	return steps, keys, probes
 }
+
+func TestCardTextTreatsAnAttachmentBodyAsACaptionOnlyBesideItsFilename(t *testing.T) {
+	text := func(s string) *string { return &s }
+	for _, tc := range []struct {
+		name                      string
+		has                       bool
+		body, mediaType, filename string
+		want                      *string
+	}{
+		{"text message", true, "hello", "", "", text("hello")},
+		{"empty text message", true, "", "", "", text("")},
+		{"no message", false, "", "", "", nil},
+		{"captionless image, body is the file name", true, "cat.png", "image", "", nil},
+		{"captionless image, body equals the stored filename", true, "cat.png", "image", "cat.png", nil},
+		{"captionless image, empty body", true, "", "image", "cat.png", nil},
+		{"captioned file", true, "the minutes", "file", "minutes.pdf", text("the minutes")},
+	} {
+		require.Equal(t, tc.want, cardText(tc.has, tc.body, tc.mediaType, tc.filename), tc.name)
+	}
+}

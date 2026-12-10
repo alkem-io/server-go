@@ -90,7 +90,7 @@ WITH retained AS MATERIALIZED (
 SELECT n.id,n.type,n.category,n.payload,n.state,n.created_at,n.read_at,
        COALESCE(contact.body,'')::text AS contact_body,(contact.id IS NOT NULL)::boolean AS has_contact,
        COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text,
-       COALESCE(msg.media_type,'')::text AS message_media_type
+       COALESCE(msg.media_type,'')::text AS message_media_type,COALESCE(msg.filename,'')::text AS message_filename
 FROM page n
 LEFT JOIN LATERAL (
     SELECT contact_body_message.id,(contact_body_message.payload->>'body')::text AS body
@@ -102,11 +102,8 @@ LEFT JOIN LATERAL (
     OFFSET 0
 ) contact ON true
 LEFT JOIN LATERAL (
-    SELECT (CASE WHEN $3::boolean THEN CASE
-             WHEN NOT (m.payload ? 'media_type') THEN excerpt.body
-             WHEN excerpt.body <> m.payload->>'filename' THEN NULLIF(excerpt.body,'')
-           END END)::text AS body,
-           (CASE WHEN $4::boolean THEN m.payload->>'media_type' END)::text AS media_type
+    SELECT (CASE WHEN $3::boolean THEN COALESCE(edit.body,m.payload->>'body') END)::text AS body,
+           m.payload->>'media_type' AS media_type,m.payload->>'filename' AS filename
     FROM message m
     LEFT JOIN LATERAL (
         SELECT e.payload->>'body' AS body FROM message e
@@ -115,7 +112,6 @@ LEFT JOIN LATERAL (
           AND e.owner_actor_id IS NULL AND e.payload ? 'body' AND NOT message_redacted(e.id)
         ORDER BY e.origin_server_ts DESC LIMIT 1
     ) edit ON true
-    CROSS JOIN LATERAL (VALUES (COALESCE(edit.body,m.payload->>'body'))) excerpt(body)
     WHERE ($3::boolean OR $4::boolean)
       AND n.position<$2::int
       AND n.payload#>>'{refs,messages,0}' IS NOT NULL AND n.payload#>>'{refs,rooms,0}' IS NOT NULL
@@ -154,6 +150,7 @@ type NotificationInboxRow struct {
 	MessageText      string
 	HasMessageText   bool
 	MessageMediaType string
+	MessageFilename  string
 }
 
 func (q *Queries) NotificationInbox(ctx context.Context, arg NotificationInboxParams) ([]NotificationInboxRow, error) {
@@ -191,6 +188,7 @@ func (q *Queries) NotificationInbox(ctx context.Context, arg NotificationInboxPa
 			&i.MessageText,
 			&i.HasMessageText,
 			&i.MessageMediaType,
+			&i.MessageFilename,
 		); err != nil {
 			return nil, err
 		}

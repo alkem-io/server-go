@@ -733,10 +733,7 @@ func (r *notificationRepo) NotificationInbox(ctx context.Context, recipient uuid
 				payload["message"], _ = json.Marshal(row.ContactBody)
 				row.Payload, _ = json.Marshal(payload)
 			}
-			var messageText *string
-			if row.HasMessageText {
-				messageText = &row.MessageText
-			}
+			messageText := cardText(row.HasMessageText, row.MessageText, row.MessageMediaType, row.MessageFilename)
 			result[i] = app.NotificationRow{ID: row.ID, Type: row.Type, Category: row.Category,
 				Payload: row.Payload, MessageText: messageText, MessageMediaType: row.MessageMediaType,
 				State: row.State, CreatedAt: row.CreatedAt, ReadAt: row.ReadAt}

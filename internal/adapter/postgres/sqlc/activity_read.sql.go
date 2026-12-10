@@ -121,12 +121,12 @@ WITH RECURSIVE roots AS (
  SELECT page.created_at, page.row_id, page.subject_id, page.scope_id, page.id, page.type, page.actor_id, page.payload,row_number() OVER (ORDER BY created_at DESC,row_id DESC) AS position FROM page
 )
 SELECT p.row_id,p.id,p.type,p.actor_id,p.subject_id,p.scope_id,p.payload,p.created_at,
- (scope.id IS NOT NULL AND subject.id IS NOT NULL)::boolean AS visible,t.n AS total,COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text
+ (scope.id IS NOT NULL AND subject.id IS NOT NULL)::boolean AS visible,t.n AS total,COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text,
+ COALESCE(msg.media_type,'')::text AS message_media_type,COALESCE(msg.filename,'')::text AS message_filename
 FROM total t LEFT JOIN positions p ON true
 LEFT JOIN readable scope ON scope.id=p.scope_id LEFT JOIN readable subject ON subject.id=p.subject_id
 LEFT JOIN LATERAL (
- SELECT (CASE WHEN NOT (m.payload ? 'media_type') THEN excerpt.body
-              WHEN excerpt.body <> m.payload->>'filename' THEN NULLIF(excerpt.body,'') END)::text AS body
+ SELECT COALESCE(edit.body,m.payload->>'body')::text AS body,m.payload->>'media_type' AS media_type,m.payload->>'filename' AS filename
  FROM message m
  CROSS JOIN LATERAL (
   SELECT FROM entity room WHERE room.id=m.scope_id AND room.entity_type='room'
@@ -138,7 +138,6 @@ LEFT JOIN LATERAL (
     AND e.owner_actor_id IS NULL AND e.payload ? 'body' AND NOT message_redacted(e.id)
   ORDER BY e.origin_server_ts DESC LIMIT 1
  ) edit ON true
- CROSS JOIN LATERAL (VALUES (COALESCE(edit.body,m.payload->>'body'))) excerpt(body)
  WHERE $1::boolean AND p.position<$2::int
    AND scope.id IS NOT NULL AND subject.id IS NOT NULL AND p.type IN ('discussion-comment','post-comment','update-sent')
    AND m.id=(p.payload->>'message_id')::uuid AND m.owner_actor_id IS NULL AND m.payload ? 'body'
@@ -162,18 +161,20 @@ type ReadActivityPageParams struct {
 }
 
 type ReadActivityPageRow struct {
-	RowID          *int64
-	ID             *uuid.UUID
-	Type           *string
-	ActorID        *uuid.UUID
-	SubjectID      *uuid.UUID
-	ScopeID        *uuid.UUID
-	Payload        []byte
-	CreatedAt      *time.Time
-	Visible        bool
-	Total          int64
-	MessageText    string
-	HasMessageText bool
+	RowID            *int64
+	ID               *uuid.UUID
+	Type             *string
+	ActorID          *uuid.UUID
+	SubjectID        *uuid.UUID
+	ScopeID          *uuid.UUID
+	Payload          []byte
+	CreatedAt        *time.Time
+	Visible          bool
+	Total            int64
+	MessageText      string
+	HasMessageText   bool
+	MessageMediaType string
+	MessageFilename  string
 }
 
 // Authorize the scoped spaces in one evaluation before filtering the feed and cutting its keyset page.
@@ -213,6 +214,8 @@ func (q *Queries) ReadActivityPage(ctx context.Context, arg ReadActivityPagePara
 			&i.Total,
 			&i.MessageText,
 			&i.HasMessageText,
+			&i.MessageMediaType,
+			&i.MessageFilename,
 		); err != nil {
 			return nil, err
 		}
