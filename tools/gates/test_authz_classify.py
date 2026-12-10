@@ -184,6 +184,21 @@ class Classifier(unittest.TestCase):
         added = [x['line'] for x in self.classify()['gated_actions'][SERVICE]['added']]
         self.assertEqual(added, [4, 5])
 
+    def test_go_entry_point_name_escaped_or_split(self):
+        self.rebase(SERVICE, textwrap.dedent("""\
+            package app
+
+            func names(tx Tx) {
+            \ttx.Query(ctx, "SELECT \\x61uthz_evaluate(\\n  demands, false)", a)
+            \ttx.Query(ctx, "SELECT authz_" + "evaluate(\\n" +
+            \t\t"  demands, false)", b)
+            }
+            """))
+        self.edit(SERVICE, 'false)", a)', 'true)", a)')
+        self.edit(SERVICE, 'false)", b)', 'true)", b)')
+        added = [x['line'] for x in self.classify()['gated_actions'][SERVICE]['added']]
+        self.assertEqual(added, [4, 6])
+
     def test_sql_parenthesis_in_string_before_changed_argument(self):
         media = 'internal/adapter/postgres/queries/media.sql'
         self.rebase(media, "SELECT matrix_media_access(bound_actor(), 'mxc://x)' ||\n  sqlc.arg(uri)::text);\n")

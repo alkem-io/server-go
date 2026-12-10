@@ -321,11 +321,15 @@ The three `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_
 
 `python3 tools/gates/authz_classify.py [--base <ref>]` is not a gate: it prints, as JSON, which authorization
 changes the committed diff from the merge base to `HEAD` carries — privilege checks (lines inside a call of a named
-evaluator entry point, or holding an `authz_privilege` value), rule rows, enum and guard lines, kernel files,
-evaluator functions in `db/schema.sql`, the actor binding, and all other code. It over-reports on purpose: an extra
-line only routes a change to the evaluator's code owner. SQL, including SQL in Go strings and in dollar-quoted
-function bodies, is read with the gates' lexer (`sqlstmt`); a SQL source it cannot read fails the run rather than
-being left out.
+evaluator entry point, or holding an `authz_privilege` value in a file under the two query directories or in a file
+that calls an entry point), rule rows, enum and guard lines, kernel files, evaluator functions in `db/schema.sql`, the
+actor binding, and every other changed `.go`, `.sql`, `.in` or `.tmpl` file. Generated files (sqlc and gqlgen output,
+`*.gen.*`, `migrations/`) are left out of every list, and so are other file types. Nothing consumes the output yet;
+it is meant for a later gate and for routing a change to the evaluator's code owner, so it over-reports on purpose.
+SQL, including SQL in Go strings and in dollar-quoted function bodies, is read with the gates' lexer (`sqlstmt`).
+A `.sql`, `.in` or `.tmpl` source it cannot read fails the run. A Go string or dollar-quoted body it cannot read does
+not: it is skipped, unless it names an entry point, in which case its lines are reported as checks (a Go string's
+through the end of the file).
 
 ### Schema check
 

@@ -4,8 +4,9 @@ Reads the committed diff from merge-base(HEAD, base) to HEAD (base: --base, else
 is a privilege check when it lies inside the argument list of a call to a named evaluator entry point, or when it
 holds an authz_privilege value in a file that calls one or sits under the query directories. Values are never followed
 through casts, CTEs or result columns: over-reporting only routes a change to the evaluator's code owner. SQL is
-read with sqlstmt.lex, the gates' one SQL lexer; Go strings are read as one SQL token stream, so a call concatenated
-from several strings is one call.
+read with sqlstmt.lex, the gates' one SQL lexer. Go strings are decoded, strings joined by `+` alone are lexed as one
+text, and all of a file's strings form one token stream, so a call whose name or arguments span several strings is one
+call.
 """
 import argparse
 import bisect
@@ -30,7 +31,9 @@ SQL_ENTRY = ('authz_evaluate', 'authz_evaluate_bound', 'authz_subtree_batch', 'a
              'matrix_media_access', 'authz_native_check')
 SQL_ENTRY_WORD = re.compile(r'(?<![\w$])(?:%s)(?![\w$])' % '|'.join(SQL_ENTRY), re.I)
 TEMPLATE_ACTION = re.compile(r'\{\{.*?\}\}', re.S)
-GO_ESCAPE = re.compile(r'\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{3}|.)', re.S)
+GO_CHAR = re.compile(r'\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{3}|.)|.', re.S)
+GO_SIMPLE_ESCAPE = {'a': '\a', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v'}
+GO_JOIN = re.compile(r'\s*\+\s*')
 
 
 def generated(path):
@@ -78,34 +81,50 @@ def go_calls(code):
         yield m.start(), end
 
 
-def go_escape(m):
-    """A Go escape as blanks of its own length, its first a newline when it denotes one: a newline ends an SQL line
-    comment, and the escape's length keeps every SQL token at its position in the source."""
-    e = m.group()[1:]
-    newline = e == 'n' or (len(e) > 1 and int(e.lstrip('xuU'), 8 if e[0].isdigit() else 16) == 10)
-    return ('\n' if newline else ' ') + ' ' * len(e)
+def go_decode(text, a, b):
+    """The characters the contents text[a:b] of a Go string denote, and the offset in `text` of each."""
+    if text[a - 1] == '`':
+        return text[a:b], list(range(a, b))
+    chars, offsets = [], []
+    for m in GO_CHAR.finditer(text, a, b):
+        e = m.group()
+        if e[0] != '\\':
+            chars.append(e)
+        elif e[1] in 'xuU' or e[1].isdigit():
+            chars.append(chr(int(e[2:], 16) if e[1] in 'xuU' else int(e[1:], 8)))
+        else:
+            chars.append(GO_SIMPLE_ESCAPE.get(e[1], e[1]))
+        offsets.append(m.start())
+    return ''.join(chars), offsets
 
 
-def go_sql(text, strings):
-    """sqlstmt tokens of the Go string contents that lex as SQL, as one stream positioned in `text`, so a call
-    concatenated from several strings is one call; and the spans of the strings that do not lex but name an entry
-    point, which run to the end of the text like an unclosed call."""
-    toks, opaque = [], []
+def go_sql(text, code, strings):
+    """sqlstmt tokens, function bodies included, of the Go strings that lex as SQL, as one stream positioned in
+    `text`; strings joined by `+` alone are decoded and lexed as one text. Also the spans of the texts that do not lex
+    but name an entry point, which run to the end of the text like an unclosed call."""
+    units = []                                     # [characters, their offsets in text, end of the last string]
     for a, b in strings:
         if text[a - 1] == "'":                     # a rune literal, never SQL
             continue
-        body = text[a:b]
-        if text[a - 1] == '"':                     # an interpreted string: its escapes are not SQL
-            body = GO_ESCAPE.sub(go_escape, body)
+        chars, offsets = go_decode(text, a, b)
+        if units and GO_JOIN.fullmatch(code, units[-1][2] + 1, a - 1):
+            units[-1][0] += chars
+            units[-1][1] += offsets
+            units[-1][2] = b
+        else:
+            units.append([chars, offsets, b])
+    toks, opaque = [], []
+    for chars, offsets, _ in units:
         try:
-            part = sqlstmt.lex(body)
+            part, spans = with_bodies(sqlstmt.lex(chars))
         except sqlstmt.SQLLexError:
-            if SQL_ENTRY_WORD.search(body):
-                opaque.append((a, len(text)))
+            if SQL_ENTRY_WORD.search(chars):
+                opaque.append((offsets[0], len(text)))
             continue
         for t in part:
-            t.pos, t.end = t.pos + a, t.end + a
+            t.pos, t.end = offsets[t.pos], offsets[t.end - 1] + 1
         toks += part
+        opaque += [(offsets[s], offsets[e - 1] + 1) for s, e in spans]
     return toks, opaque
 
 
@@ -164,14 +183,14 @@ def check_lines(path, text, names):
     """1-based numbers of the lines of `text` that are privilege checks."""
     if path.endswith('.go'):
         code, strings = go_scan(text)
-        toks, spans = go_sql(text, strings)
+        toks, spans = go_sql(text, code, strings)
         spans += go_calls(code)
-        values = [(a, b) for a, b in strings if privilege_value(text[a:b], names)]
+        values = [(a, b) for a, b in strings if privilege_value(go_decode(text, a, b)[0], names)]
     else:   # template actions blanked, psql meta-commands dropped; SQL the lexer cannot read fails the run
-        toks = sqlstmt.lex(TEMPLATE_ACTION.sub(lambda m: re.sub(r'[^\n]', ' ', m.group()), text), psql=True)
-        spans, values = [], []
-    toks, opaque = with_bodies(toks)
-    spans += opaque + list(sql_calls(toks, len(text)))
+        toks, spans = with_bodies(sqlstmt.lex(TEMPLATE_ACTION.sub(lambda m: re.sub(r'[^\n]', ' ', m.group()), text),
+                                              psql=True))
+        values = []
+    spans += list(sql_calls(toks, len(text)))
     values += [(t.pos, t.end) for t in toks if t.t in ('str', 'dstr') and privilege_value(t.v, names)]
     starts = [0] + [m.end() for m in re.finditer('\n', text)]
     lines = set()
