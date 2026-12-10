@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 const marker = "zq-search-marker-7c1"
@@ -85,6 +86,18 @@ func TestSearchIndexErrorsCarryStatusAndTypeOnly(t *testing.T) {
 	})
 	_, err = missing.Match(t.Context(), app.SearchCriteria{Terms: []string{"x"}}, []uuid.UUID{uuid.New()})
 	require.EqualError(t, err, "elasticsearch answered 404 index_not_found_exception", "a missing index is an error, not an empty answer")
+	require.Equal(t, "elasticsearch answered 404 index_not_found_exception", logging.ErrorDetails(err).Interface.(error).Error(),
+		"a known type is logged in authored wording")
+	echoing, _ := fakeCluster(t, "", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprintf(w, `{"error":{"type":"%s"}}`, marker)
+	})
+	_, err = echoing.Count(t.Context())
+	var refused StatusError
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, StatusError{http.StatusForbidden, marker}, refused, "the typed error keeps the answer")
+	require.Equal(t, "elasticsearch answered 403", logging.ErrorDetails(err).Interface.(error).Error(),
+		"an unknown type from the body is not logged")
 	broken, _ := fakeCluster(t, "", func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, marker) })
 	_, err = broken.Count(t.Context())
 	require.EqualError(t, err, "elasticsearch answer not understood")

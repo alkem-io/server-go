@@ -12,6 +12,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/logging"
 	"github.com/alkem-io/server-go/internal/session"
 )
 
@@ -72,7 +73,7 @@ func (a *SessionAuth) resolvedContext(ctx context.Context, resolved app.SessionR
 	case app.SessionAbsent, app.SessionInvalid, app.SessionSecondFactorRequired:
 		return nil, UnknownToken(false)
 	case app.SessionUnavailable:
-		return nil, a.unavailable(ctx, "session resolution")
+		return nil, a.unavailable(ctx, "session resolution", resolved.Err)
 	case app.SessionValid:
 	default:
 		return nil, a.invariant(ctx, "unknown session resolution")
@@ -94,7 +95,7 @@ func (a *SessionAuth) admissionError(ctx context.Context, err error) error {
 	case errors.Is(err, domain.ErrKindUnbound), errors.Is(err, domain.ErrInvalid):
 		return a.invariant(ctx, "session device declaration refused")
 	default:
-		return a.unavailable(ctx, "device admission")
+		return a.unavailable(ctx, "device admission", err)
 	}
 }
 
@@ -103,7 +104,8 @@ func (a *SessionAuth) invariant(ctx context.Context, reason string) error {
 	return &Error{Status: http.StatusInternalServerError, Code: "M_UNKNOWN", Message: "internal error"}
 }
 
-func (a *SessionAuth) unavailable(ctx context.Context, stage string) error {
-	a.Logger.Warn("platform Matrix session unavailable", zap.String("stage", stage), zap.String("requestID", chimiddleware.GetReqID(ctx)))
+func (a *SessionAuth) unavailable(ctx context.Context, stage string, err error) error {
+	a.Logger.Warn("platform Matrix session unavailable", zap.String("stage", stage), logging.ErrorDetails(err),
+		zap.String("requestID", chimiddleware.GetReqID(ctx)))
 	return Unavailable(5 * time.Second)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,8 +13,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 func TestGatewayReleasesOnlyTheResolvedPlatformSessionInstance(t *testing.T) {
@@ -182,6 +186,50 @@ func TestGatewayRejectsMissingAndMixedForwardedDeviceAssertions(t *testing.T) {
 			gateway.Forwarded(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("an invalid assertion reached the Matrix API") }), false).ServeHTTP(w, r)
 			require.Equal(t, http.StatusUnauthorized, w.Code)
 			require.Contains(t, w.Body.String(), "M_UNKNOWN_TOKEN")
+		})
+	}
+}
+
+func TestGatewayLogsWhySessionResolutionFailedUnlessTheClientLeft(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cause  error
+		cancel bool
+		want   int
+		logged string
+	}{
+		{"store read failed", logging.Diagnostic("redis session read").Wrap(errors.New("dial tcp 10.0.0.9:6379: refused")), false,
+			http.StatusServiceUnavailable, "redis session read"},
+		{"renewal failed", logging.Diagnostic("redis session update").Wrap(errors.New("READONLY replica")), false,
+			http.StatusServiceUnavailable, "redis session update"},
+		{"client left", logging.Diagnostic("redis session read").Wrap(context.Canceled), true,
+			middleware.StatusClientClosedRequest, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.DebugLevel)
+			resolver := &platformResolverWitness{result: app.SessionResolution{State: app.SessionUnavailable, Err: tc.cause}}
+			platform := &SessionAuth{Resolver: resolver, Devices: &platformDevicesWitness{}, Logger: zap.New(core)}
+			gateway, err := NewGateway(platform, nil, "https://platform.test")
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client/v3/account/whoami", nil)
+			req.Header.Set("X-Alkemio-Client", "web")
+			req.Header.Set("X-Alkemio-Client-Instance", uuid.NewString())
+			res := httptest.NewRecorder()
+			gateway.Admit(http.NotFoundHandler(), false).ServeHTTP(res, req)
+			require.Equal(t, tc.want, res.Code, res.Body.String())
+			if tc.logged == "" {
+				require.Zero(t, logs.Len(), "a request the client abandoned logs nothing")
+				return
+			}
+			entries := logs.All()
+			require.Len(t, entries, 1)
+			require.Equal(t, "session resolution", entries[0].ContextMap()["stage"])
+			require.Equal(t, tc.logged, entries[0].ContextMap()["error"], "the step is named, the Redis text is not")
 		})
 	}
 }

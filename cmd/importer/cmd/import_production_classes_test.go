@@ -51,7 +51,7 @@ func TestImporterBlankUserNameTakesHandlePublicCommand(t *testing.T) {
 		f.users[1].ID).Scan(&name, &handle))
 	require.NotEmpty(t, handle)
 	require.Equal(t, handle, name)
-	require.Equal(t, []uuid.UUID{f.users[1].ID}, f.report(t)["PRO06/handle_as_display_name"].AlteredIDs)
+	require.Equal(t, []uuid.UUID{f.users[1].ID}, f.report(t)["USR01/handle_as_display_name"].AlteredIDs)
 }
 
 // An empty comma-delimited tag entry is skipped and counted; the other tags

@@ -30,15 +30,24 @@ type profile struct {
 // Import is the one generic profile pass. It runs after every entity family and writes the About of every entity
 // a family registered in import_profile_source: the profile, its tags, purpose, classifications and links.
 func Import(ctx context.Context, source, target pgx.Tx, report actors.Report) error {
-	owners, kinds := map[uuid.UUID]uuid.UUID{}, map[uuid.UUID]string{}
-	rows, err := target.Query(ctx, `SELECT o.entity_id,o.profile_id,e.entity_type::text FROM import_profile_source o JOIN entity e ON e.id=o.entity_id`)
+	owners, kinds, repairs := map[uuid.UUID]uuid.UUID{}, map[uuid.UUID]string{}, map[uuid.UUID]string{}
+	rows, err := target.Query(ctx, `SELECT o.entity_id,o.profile_id,e.entity_type::text,
+ EXISTS(SELECT FROM import_entity_ids i WHERE i.target_id=o.entity_id AND i.source_table='template_content_space')
+ FROM import_profile_source o JOIN entity e ON e.id=o.entity_id`)
 	if err != nil {
 		return err
 	}
 	var owner, id uuid.UUID
 	var kind string
-	if _, err = pgx.ForEachRow(rows, []any{&owner, &id, &kind}, func() error {
+	var templateBody bool
+	if _, err = pgx.ForEachRow(rows, []any{&owner, &id, &kind, &templateBody}, func() error {
 		owners[owner], kinds[owner] = id, kind
+		switch {
+		case kind == "user":
+			repairs[owner] = userHandleAsDisplayName
+		case templateBody:
+			repairs[owner] = templateBodyHandleAsDisplayName
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -54,11 +63,13 @@ func Import(ctx context.Context, source, target pgx.Tx, report actors.Report) er
 	if len(profiles) != len(owners) {
 		return fmt.Errorf("profile pass: %d registered entities, %d admitted source profiles", len(owners), len(profiles))
 	}
-	named, err := nameBlankProfiles(ctx, target, profiles)
+	named, err := nameBlankProfiles(ctx, target, profiles, repairs)
 	if err != nil {
 		return err
 	}
-	report["PRO06/handle_as_display_name"] = actors.Count{Written: int64(len(named)), AlteredIDs: named}
+	for _, key := range []string{userHandleAsDisplayName, templateBodyHandleAsDisplayName} {
+		report[key] = actors.Count{Written: int64(len(named[key])), AlteredIDs: named[key]}
+	}
 	titles := report["title"]
 	byOwner := make(map[uuid.UUID]string, len(profiles))
 	for _, p := range profiles {
@@ -91,13 +102,20 @@ func Import(ctx context.Context, source, target pgx.Tx, report actors.Report) er
 	return errors.Join(err, json.Unmarshal(children.ReferenceOutcomes, &report))
 }
 
-// nameBlankProfiles gives an entity whose source display name is empty or blank its handle as display name (a user,
-// or a template body whose legacy About title was cleared); one with no handle keeps the blank name and the profile
-// check stops.
-func nameBlankProfiles(ctx context.Context, target pgx.Tx, profiles []profile) ([]uuid.UUID, error) {
+// The blank-title repairs, by the report key that counts them. Only users and template bodies (a space template's
+// content space, whose legacy About title may have been cleared) are repaired; any other blank title is left for the
+// profile check to refuse.
+const (
+	userHandleAsDisplayName         = "USR01/handle_as_display_name"
+	templateBodyHandleAsDisplayName = "PRO06/handle_as_display_name"
+)
+
+// nameBlankProfiles gives an entity in repairs whose source display name is empty or blank its handle as display name
+// and returns the renamed entities by repair key; one with no handle keeps the blank name and the profile check stops.
+func nameBlankProfiles(ctx context.Context, target pgx.Tx, profiles []profile, repairs map[uuid.UUID]string) (map[string][]uuid.UUID, error) {
 	var blank []uuid.UUID
 	for _, p := range profiles {
-		if strings.TrimSpace(p.Title) == "" {
+		if _, ok := repairs[p.Owner]; ok && strings.TrimSpace(p.Title) == "" {
 			blank = append(blank, p.Owner)
 		}
 	}
@@ -117,11 +135,12 @@ func nameBlankProfiles(ctx context.Context, target pgx.Tx, profiles []profile) (
 	}); err != nil {
 		return nil, err
 	}
-	var named []uuid.UUID
+	named := map[string][]uuid.UUID{}
 	for i := range profiles {
 		if h, ok := handles[profiles[i].Owner]; ok && strings.TrimSpace(profiles[i].Title) == "" {
 			profiles[i].Title = h
-			named = append(named, profiles[i].Owner)
+			key := repairs[profiles[i].Owner]
+			named[key] = append(named[key], profiles[i].Owner)
 		}
 	}
 	return named, nil
