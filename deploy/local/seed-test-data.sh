@@ -165,15 +165,16 @@ say 'inviting them to the space'
 batches=$(cut -d'|' -f1 <<<"$users" | jq -Rn -c '[inputs] as $ids | range(0; $ids | length; 50) | $ids[.:. + 50]')
 [[ -n $batches ]] || fail 'no users to invite'
 while read -r batch; do
-  gql "$admin" 'mutation($r: UUID!, $a: [UUID!]) { invite(resource: $r, input: {actors: $a, roles: ["member"]}) { outcome } }' \
-    "$(jq -n --arg r "$space_id" --argjson a "$batch" '{r: $r, a: $a}')" | jq -e '.data.invite' >/dev/null ||
-    fail 'could not invite'
+  invited=$(gql "$admin" 'mutation($r: UUID!, $a: [UUID!]) { invite(resource: $r, input: {actors: $a, roles: ["member"]}) { outcome } }' \
+    "$(jq -n --arg r "$space_id" --argjson a "$batch" '{r: $r, a: $a}')")
+  # A rerun finds members and open invitations; any other outcome (a role limit, say) leaves a user out.
+  jq -e '.data.invite | type == "array" and all(.[]; .outcome | IN("SENT", "ALREADY_MEMBER", "ALREADY_INVITED"))' \
+    >/dev/null <<<"$invited" || fail "could not invite every user: $(jq -c '[.data.invite[]?.outcome] | unique' <<<"$invited")"
 done <<<"$batches"
 
 say "accepting as $((members - pending)) users"
 head -n $((members - pending)) <<<"$users" | xargs -P 6 -I{} bash -c 'accept "$1" "$2"' _ {} "$space_id" ||
   fail 'not every user could accept'
-
 
 # The counts are read back, not assumed: a user who was already a member gets no new invitation.
 vars=$(jq -n --arg r "$space_id" '{r: $r}')
@@ -181,6 +182,6 @@ holders=$(gql "$admin" 'query($r: UUID!) { rolePolicies(resource: $r) { role act
   jq -er '.data.rolePolicies[] | select(.role == "member" and .actorType == "user") | .holders') ||
   fail 'could not read the member count'
 open=$(gql "$admin" 'query($r: UUID!) { requests(resource: $r, state: INVITED, first: 500) { edges { node { id } } pageInfo { hasNextPage } } }' "$vars" |
-  jq -er '.data.requests | "\(.edges | length)\(if .pageInfo.hasNextPage then "+" else "" end)"') ||
+  jq -er '.data.requests // empty | "\(.edges | length)\(if .pageInfo.hasNextPage then "+" else "" end)"') ||
   fail 'could not read the pending invitations'
 say "done. Space $base/$space has $holders members and $open pending invitations"
