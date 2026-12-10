@@ -847,3 +847,27 @@ func (f userReadFixture) faceBoundaries(ctx context.Context, t *testing.T) {
 		}
 	})
 }
+
+func TestReadViewerPlatformReadsPlatformOnce(t *testing.T) {
+	setup, pool, store, binding, _ := captureFixture(t)
+	actor := binding.ActorID
+	_, err := pool.Exec(setup, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, actor)
+	require.NoError(t, err)
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor})
+	_, err = readValue(ctx, store, func(ctx context.Context, scoped *BoundStore) (struct{}, error) {
+		_, err := scoped.db.Exec(ctx, "SET LOCAL track_functions='all'")
+		require.NoError(t, err)
+		const calls = `SELECT COALESCE(sum(calls),0)::bigint FROM pg_stat_xact_user_functions
+ WHERE funcid='public.platform_id()'::regprocedure`
+		var before, after int64
+		require.NoError(t, scoped.db.QueryRow(ctx, calls).Scan(&before))
+		roles, privileges, err := store.ReadViewerPlatform(ctx, actor, nil, false)
+		require.NoError(t, err)
+		require.Contains(t, roles, "users-admin")
+		require.Contains(t, privileges, "PLATFORM_USERS_ADMIN")
+		require.NoError(t, scoped.db.QueryRow(ctx, calls).Scan(&after))
+		require.EqualValues(t, 1, after-before, "roles and privilege demands share one platform lookup")
+		return struct{}{}, nil
+	})
+	require.NoError(t, err)
+}
