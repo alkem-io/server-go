@@ -139,8 +139,9 @@ The seeded types (`db/seed/types/entity_type_config.tsv`):
 A type with no specialization table exists as `entity` rows only.
 
 An entity can change type in place: an actor that is parked becomes a `parked_actor`, and a removed entity can
-become a `tombstone`. The id stays the same. A deleted space is the exception: it keeps its `space` type and moves
-under the `tombstones` umbrella (see below). On such a change the trigger `entity_validate` removes the
+become a `tombstone`. The id stays the same. A space removed with `deleteSpace` is the exception: it keeps its `space`
+type and moves under the `tombstones` umbrella (see below). A space in a template's body still becomes a `tombstone`
+when the template is retired. On such a change the trigger `entity_validate` removes the
 entity's `entity_fact` rows, and the composite foreign keys of `credential` follow the new type through `ON
 UPDATE CASCADE`.
 

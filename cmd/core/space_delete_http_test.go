@@ -133,7 +133,7 @@ func TestSpaceDeletionOverHTTP(t *testing.T) {
 
 	retired(f.admin, hiddenParent, uuid.Nil)
 
-	// A template a root space owns retires with it: a default held elsewhere is cleared and a copy keeps its origin.
+	// A template a root space owns stays in the subtree: a default held elsewhere is cleared and a copy keeps its origin.
 	var doomed, keeper, template, stage uuid.UUID
 	createRoot := `SELECT create_space_graph(platform_id(),$2,'Template retirement',
  '{"parent_rights_policy":"closed","visibility":"active"}',(SELECT a.id FROM account a JOIN entity e USING(id) WHERE e.parent_id=$1),$1)`

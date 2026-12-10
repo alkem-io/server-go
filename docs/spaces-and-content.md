@@ -348,7 +348,7 @@ Retirement works on a subtree: it collects the root and every descendant, then r
 `deleteSpace` (`internal/app/space_delete.go`) works differently, because a space is more than content. It applies to a space that is not template-authoring content, needs `DELETE` on the space, and is refused with a conflict while the space has child spaces (`CHILD_SPACES`). In one transaction it:
 
 - parks the virtual contributors that use the space as their knowledge source, as `KEPT` (see [Deactivation and deletion](actors-and-membership.md#deactivation-and-deletion));
-- retires the templates the space owns, clearing every default binding that pointed to them;
+- clears every default binding that points at a template the space owns, with an audit entry and a `template.defaults_cleared.v1` event per affected scope; the templates themselves stay in the subtree;
 - moves the space, with its whole subtree, under the `tombstones` umbrella, clears its handle, takes it off its account, and deletes every credential held by or on the subtree (the space is also an actor, so a membership it holds elsewhere goes too);
 - closes the subtree's open membership requests with their facts;
 - writes an `entity_tombstoned` audit entry with the former parent and account, and refreshes the search index for the subtree.
