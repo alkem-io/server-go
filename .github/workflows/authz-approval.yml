@@ -77,7 +77,8 @@ jobs:
           run=$(gh run list --repo "$REPO" --workflow authz-approval.yml --event pull_request_target --commit "$HEAD" \
             --limit 1 --json databaseId --jq '.[0].databaseId // empty')
           if [[ -z $run ]]; then
-            echo "::error::No approval check has run for $HEAD yet."
-            exit 1
+            # Nothing to re-run: the check starts with the next push, or this workflow is not on the base branch yet.
+            echo "::notice::No approval check has run for $HEAD yet."
+            exit 0
           fi
           gh run rerun "$run" --repo "$REPO"
