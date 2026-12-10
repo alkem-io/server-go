@@ -78,14 +78,20 @@ func TestActorLifecycleKeepsTheIdentityOfAProviderDeactivation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "inactive", observed.State)
 
+	stopWorker()
+	require.ErrorIs(t, <-worker, context.Canceled)
 	require.NoError(t, provider.SetIdentityActive(ctx, id, true))
-	require.Eventually(t, drained, 15*time.Second, 50*time.Millisecond, "the reactivation hint is acknowledged")
+	require.Eventually(t, func() bool { return !drained() }, 15*time.Second, 25*time.Millisecond, "the provider update emitted a reactivation hint")
+	resumeContext, stopResumed := context.WithCancel(ctx)
+	defer stopResumed()
+	go func() { worker <- runtime.service.Run(resumeContext, runtime.config.PollInterval) }()
+	require.Eventually(t, drained, 15*time.Second, 50*time.Millisecond, "the reactivation hint is acknowledged without a restore")
 	var kind string
 	var restored int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT entity_type::text FROM entity WHERE id=$1`, f.outsider).Scan(&kind))
 	require.Equal(t, "parked_actor", kind, "a later reactivation in Kratos writes nothing")
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM audit_entry WHERE subject_id=$1 AND category='actor_restored'`, f.outsider).Scan(&restored))
 	require.Zero(t, restored)
-	stopWorker()
+	stopResumed()
 	require.ErrorIs(t, <-worker, context.Canceled)
 }

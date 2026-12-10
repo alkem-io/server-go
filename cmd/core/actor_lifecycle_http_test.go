@@ -71,7 +71,7 @@ func TestActorLifecycleKeepsGuests(t *testing.T) {
 	f := newParkingDocumentFixture(t)
 	var guest uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_guest_graph('Guest witness','guest-witness',now()+interval '1 hour')`).Scan(&guest))
-	parkAsSelf(t, f, guest)
+	parkAsSelf(t, f, guest, false) // a guest session has no provider sign-in to refresh
 	var retained string
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT retained->>'session_ref' FROM parked_actor
  WHERE id=$1 AND parked_from='guest' AND mode='kept'`, guest).Scan(&retained))
@@ -150,7 +150,7 @@ func TestActorLifecycleSelfParksThenSignsUpAgain(t *testing.T) {
 		Resolvers: &resolver.Resolver{Svc: svc.Services, Cfg: cfg}, Directives: resolver.Directives(),
 	}), false, false)
 
-	parkAsSelf(t, f, f.outsider)
+	parkAsSelf(t, f, f.outsider, true)
 	const restore = `mutation($id:UUID!){restoreActor(id:$id){id}}`
 	vars := map[string]any{"id": f.outsider}
 	require.Equal(t, []string{"RESTORE_NOT_AVAILABLE"}, f.call(t, f.admin, restore, vars, nil))
@@ -222,11 +222,11 @@ UPDATE profile SET avatar_file_id=$1 WHERE entity_id=$3`, avatar, digest[:], f.o
 	require.True(t, erased)
 }
 
-func parkAsSelf(t *testing.T, f *documentFixture, id uuid.UUID) {
+func parkAsSelf(t *testing.T, f *documentFixture, id uuid.UUID, fresh bool) {
 	t.Helper()
 	payload, err := json.Marshal(map[string]any{"query": parkActorWitness, "variables": map[string]any{"id": id, "mode": "KEPT"}})
 	require.NoError(t, err)
-	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: id, Effective: id, Authentication: app.SessionInfo{Fresh: true}})
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: id, Effective: id, Authentication: app.SessionInfo{Fresh: fresh}})
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/graphql", bytes.NewReader(payload))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()

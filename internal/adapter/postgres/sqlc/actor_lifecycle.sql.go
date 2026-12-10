@@ -194,7 +194,7 @@ WITH action AS MATERIALIZED (
  WHERE r.actor_id=ANY($2::uuid[])
   AND (NOT $1::boolean OR r.kind='membership_application')
 ), steps AS MATERIALIZED (
- SELECT a.id,a.state,t.to_state
+ SELECT a.id,a.state,a.event,t.to_state
  FROM action a
  JOIN LATERAL (
   SELECT to_state FROM lifecycle_transition
@@ -202,7 +202,9 @@ WITH action AS MATERIALIZED (
   OFFSET 0
  ) t ON true
 ), requests AS (
- UPDATE membership_request r SET state=s.to_state,decided_by=$3::uuid,decided_at=now()
+ UPDATE membership_request r SET state=s.to_state,
+  decided_by=CASE WHEN s.event='ARCHIVE' THEN r.decided_by ELSE $3::uuid END, -- archiving keeps the earlier decision
+  decided_at=CASE WHEN s.event='ARCHIVE' THEN r.decided_at ELSE now() END
  FROM steps s WHERE r.id=s.id AND r.state=s.state
  RETURNING r.id,r.state
 ), facts AS (

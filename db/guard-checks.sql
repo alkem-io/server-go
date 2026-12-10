@@ -4609,4 +4609,4 @@ SELECT assert_ok('parking_proof_pairs_name_admitted_modes', NOT EXISTS (
   CROSS JOIN LATERAL jsonb_array_elements(c.options->'proof_pairs') p
   CROSS JOIN LATERAL jsonb_array_elements_text(p->'parked_from') k
   WHERE c.entity_type='parked_actor' AND p->>'transition' IN ('kept','scrub')
-    AND NOT (c.options->'modes'->k) ? (p->>'transition')));
+    AND ((c.options->'modes'->k) ? (p->>'transition')) IS NOT TRUE));

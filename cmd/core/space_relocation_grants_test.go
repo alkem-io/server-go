@@ -81,6 +81,9 @@ func TestDeletedSpaceGrantsNothingBelowIt(t *testing.T) {
 	require.Contains(t, granted(author), "post READ", "the author reads what they wrote while the space lives")
 
 	r.delete(t)
+	var remaining int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM entity WHERE id=ANY($1)`, subtree).Scan(&remaining))
+	require.Equal(t, len(subtree), remaining, "every entity of the subtree is still there, so an empty grant list is not an empty subtree")
 	actors := maps.Clone(r.actors)
 	actors["author"] = author
 	actors["every platform role"] = id(`WITH u AS (SELECT (create_user_graph($1,$1||'@test.invalid','Every','Role',$1)->>'user_id')::uuid id)

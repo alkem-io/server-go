@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -92,7 +94,7 @@ func newRelocated(t *testing.T) relocated {
 func (r relocated) reads(t *testing.T, actor, id uuid.UUID) bool {
 	t.Helper()
 	var answer struct{ Node *struct{ ID uuid.UUID } }
-	r.f.call(t, actor, `query($id:UUID!){node(id:$id){id}}`, map[string]any{"id": id}, &answer)
+	require.Empty(t, r.f.call(t, actor, `query($id:UUID!){node(id:$id){id}}`, map[string]any{"id": id}, &answer), "a hidden node answers null, not an error")
 	return answer.Node != nil
 }
 
@@ -155,7 +157,7 @@ func TestDeletedSpaceIsUnreadable(t *testing.T) {
 		var answer struct {
 			Activity struct{ Edges []struct{ Cursor string } }
 		}
-		r.f.call(t, actor, `query($space:UUID!){activity(space:$space){edges{cursor}}}`, map[string]any{"space": r.space}, &answer)
+		require.Empty(t, r.f.call(t, actor, `query($space:UUID!){activity(space:$space){edges{cursor}}}`, map[string]any{"space": r.space}, &answer), "the activity read succeeds")
 		return len(answer.Activity.Edges)
 	}
 	require.Equal(t, 1, feed(r.actors["member"]), "the live space's feed carries the entry")
@@ -279,29 +281,49 @@ func TestSpaceDeletionLeavesSearchOverHTTP(t *testing.T) {
 	})
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: p.svc.CoreServiceActor, Effective: p.svc.CoreServiceActor})
 	token := "relocated" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	// reconciliation rewrites the entry from the database, so the profile carries the token too
+	_, err = p.pool.Exec(ctx, `UPDATE profile SET display_name=$1 WHERE entity_id=$2`, token, p.space)
+	require.NoError(t, err)
 	index.put(t, searchadapter.Document{ID: p.space, EntityType: "space", Kind: "space", DisplayName: token})
-	found := func() bool {
+	found := func() (bool, error) {
 		answer := p.do(t, p.admin, `query($input:SearchInput!){search(input:$input){hits{node{id}}}}`,
 			map[string]any{"input": map[string]any{"terms": []string{token}}})
-		require.Empty(t, answer.Errors)
-		return strings.Contains(string(answer.Data), p.space.String())
+		if len(answer.Errors) > 0 {
+			return false, fmt.Errorf("the search failed: %v", answer.Errors)
+		}
+		return strings.Contains(string(answer.Data), p.space.String()), nil
 	}
-	require.EventuallyWithT(t, func(c *assert.CollectT) { assert.True(c, found()) }, 8*time.Second, 100*time.Millisecond)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		hit, err := found()
+		assert.NoError(c, err)
+		assert.True(c, hit)
+	}, 8*time.Second, 100*time.Millisecond)
 	var node uuid.UUID
 	require.NoError(t, p.pool.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='tombstones'`).Scan(&node))
 
 	outbox := explorerSearchOutbox(t, ctx, p.store, pgscope.New(p.pool), index.Index)
 	broker := testBroker(t, runtimeStartupNATS(t))
 	require.NoError(t, serveWithOutbox(ctx, p.store, outbox, broker, zap.NewNop(), func(context.Context) error {
+		// failures return an error instead of ending the test goroutine, so the workers stop before cleanup
 		answer := p.do(t, p.admin, `mutation($id:UUID!){deleteSpace(id:$id){deletedId}}`, map[string]any{"id": p.space})
-		require.Empty(t, answer.Errors)
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
+		if len(answer.Errors) > 0 {
+			return fmt.Errorf("deleteSpace failed: %v", answer.Errors)
+		}
+		if !assert.EventuallyWithT(t, func(c *assert.CollectT) {
 			stored, err := index.Stored(ctx, []uuid.UUID{p.space})
 			if assert.NoError(c, err) && assert.Contains(c, stored, p.space) {
 				assert.True(c, slices.Contains(stored[p.space].Ancestors, node), "the entry follows the move")
 			}
-		}, 8*time.Second, 100*time.Millisecond)
-		require.False(t, found())
+		}, 8*time.Second, 100*time.Millisecond) {
+			return errors.New("the index entry did not follow the move")
+		}
+		hit, err := found()
+		if err != nil {
+			return err
+		}
+		if hit {
+			return errors.New("search still admits the deleted space")
+		}
 		return nil
 	}))
 }

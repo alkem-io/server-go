@@ -72,7 +72,7 @@ func (s *ActorLifecycle) Park(ctx context.Context, id uuid.UUID, mode ParkMode) 
 		if err != nil {
 			return err
 		}
-		if actor.Requester == id && !actor.Authentication.Fresh {
+		if actor.Requester == id && state.From != "guest" && !actor.Authentication.Fresh { // a guest has no provider sign-in to refresh
 			return &ParkingRefusal{Code: "SESSION_REFRESH_REQUIRED", Message: "refresh your session before deleting your account"}
 		}
 		if !state.AllowsMode || state.Mode == ParkScrub && mode == ParkKept {
