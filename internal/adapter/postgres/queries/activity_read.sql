@@ -107,9 +107,30 @@ WITH RECURSIVE roots AS (
   AND a.created_at>=(SELECT min(created_at) FROM candidates) AND a.created_at<=(SELECT max(created_at) FROM candidates)
   AND a.created_at=ANY(ARRAY(SELECT created_at FROM candidates)) AND a.row_id=ANY(ARRAY(SELECT row_id FROM candidates))
  ORDER BY a.scope_id,a.created_at DESC,a.row_id DESC LIMIT (SELECT NULL::bigint)
+), positions AS (
+ SELECT page.*,row_number() OVER (ORDER BY created_at DESC,row_id DESC) AS position FROM page
 )
 SELECT p.row_id,p.id,p.type,p.actor_id,p.subject_id,p.scope_id,p.payload,p.created_at,
- (scope.id IS NOT NULL AND subject.id IS NOT NULL)::boolean AS visible,t.n AS total
-FROM total t LEFT JOIN page p ON true
+ (scope.id IS NOT NULL AND subject.id IS NOT NULL)::boolean AS visible,t.n AS total,COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text
+FROM total t LEFT JOIN positions p ON true
 LEFT JOIN readable scope ON scope.id=p.scope_id LEFT JOIN readable subject ON subject.id=p.subject_id
+LEFT JOIN LATERAL (
+ SELECT COALESCE(edit.body,m.payload->>'body')::text AS body
+ FROM message m
+ CROSS JOIN LATERAL (
+  SELECT FROM entity room WHERE room.id=m.scope_id AND room.entity_type='room'
+    AND (room.id=p.subject_id OR room.parent_id=p.subject_id) OFFSET 0
+ ) room
+ LEFT JOIN LATERAL (
+  SELECT e.payload->>'body' AS body FROM message e
+  WHERE e.relation_id=m.id AND e.scope_id=m.scope_id AND e.relation_kind='replace'
+    AND e.owner_actor_id IS NULL AND e.payload ? 'body' AND NOT message_redacted(e.id)
+  ORDER BY e.origin_server_ts DESC LIMIT 1
+ ) edit ON true
+ WHERE sqlc.arg(with_message_text)::boolean AND p.position<sqlc.arg(page_limit)::int
+   AND scope.id IS NOT NULL AND subject.id IS NOT NULL AND p.type IN ('discussion-comment','post-comment','update-sent')
+   AND m.id=(p.payload->>'message_id')::uuid AND m.owner_actor_id IS NULL AND m.payload ? 'body'
+   AND NOT message_redacted(m.id)
+ OFFSET 0
+) msg ON true
 ORDER BY p.created_at DESC,p.row_id DESC;

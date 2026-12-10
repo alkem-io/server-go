@@ -25,8 +25,10 @@ func (r *queryResolver) activityConnection(ctx context.Context, q app.ActivityQu
 	if err := mounted(r.Svc.ActivityRead); err != nil {
 		return nil, err
 	}
-	q.Total = selectsField(graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections, "totalCount")
-	page, err := r.Svc.ActivityRead.Page(ctx, q, activitySelection(ctx, connectionNodes(ctx)), firstOr(first), after)
+	operation, nodes := graphql.GetOperationContext(ctx), connectionNodes(ctx)
+	q.Total = selectsField(operation, graphql.GetFieldContext(ctx).Field.Selections, "totalCount")
+	q.MessageText = selectsField(operation, nodes, "messageText")
+	page, err := r.Svc.ActivityRead.Page(ctx, q, activitySelection(ctx, nodes), firstOr(first), after)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +64,7 @@ func activityModel(row app.ActivityRow, headers map[uuid.UUID]*app.NodeHeader) (
 	if err != nil {
 		return nil, err
 	}
-	node := &model.Activity{ID: row.ID, Type: row.Type, CreatedAt: row.CreatedAt, Payload: map[string]any{}, Subject: subject}
+	node := &model.Activity{ID: row.ID, Type: row.Type, CreatedAt: row.CreatedAt, Payload: map[string]any{}, MessageText: row.MessageText, Subject: subject}
 	node.Space = activitySpaceRef(row.ScopeID, headers)
 	node.Actor = activityActorRef(row.ActorID, headers)
 	return node, decodeJSONValue(row.Payload, &node.Payload)

@@ -708,16 +708,18 @@ func (s *BoundStore) insertNotificationRows(ctx context.Context, outboxID int64,
 	return err
 }
 
-func (s *BoundStore) notificationInbox(ctx context.Context, recipient uuid.UUID) ([]sqlc.NotificationInboxRow, error) {
+func (s *BoundStore) notificationInbox(ctx context.Context, recipient uuid.UUID, query app.NotificationInboxQuery) ([]sqlc.NotificationInboxRow, error) {
 	rows, err := s.q.NotificationInbox(ctx, sqlc.NotificationInboxParams{
 		Recipient: recipient, InboxDays: s.deployment.Inbox.Days, InboxCap: s.deployment.Inbox.Cap, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead), ContactSource: kind.ContactNotificationSourceKind,
+		PageLimit: query.Limit, Categories: query.Categories, AfterCreated: query.AfterCreated, AfterID: query.AfterID, WithMessageText: query.MessageText,
+		WithMessageMediaKind: query.MessageMediaKind, WithPayload: query.Payload,
 	})
 	return rows, mapErr(err)
 }
 
-func (r *notificationRepo) NotificationInbox(ctx context.Context, recipient uuid.UUID) ([]app.NotificationRow, error) {
+func (r *notificationRepo) NotificationInbox(ctx context.Context, recipient uuid.UUID, query app.NotificationInboxQuery) ([]app.NotificationRow, error) {
 	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) ([]app.NotificationRow, error) {
-		rows, err := bound.notificationInbox(ctx, recipient)
+		rows, err := bound.notificationInbox(ctx, recipient, query)
 		if err != nil {
 			return nil, err
 		}
@@ -731,8 +733,13 @@ func (r *notificationRepo) NotificationInbox(ctx context.Context, recipient uuid
 				payload["message"], _ = json.Marshal(row.ContactBody)
 				row.Payload, _ = json.Marshal(payload)
 			}
+			var messageText *string
+			if row.HasMessageText {
+				messageText = &row.MessageText
+			}
 			result[i] = app.NotificationRow{ID: row.ID, Type: row.Type, Category: row.Category,
-				Payload: row.Payload, State: row.State, CreatedAt: row.CreatedAt, ReadAt: row.ReadAt}
+				Payload: row.Payload, MessageText: messageText, MessageMediaType: row.MessageMediaType,
+				State: row.State, CreatedAt: row.CreatedAt, ReadAt: row.ReadAt}
 		}
 		return result, nil
 	})
@@ -740,7 +747,7 @@ func (r *notificationRepo) NotificationInbox(ctx context.Context, recipient uuid
 
 func (r *notificationRepo) MarkNotifications(ctx context.Context, recipient uuid.UUID, ids []uuid.UUID, categories []string, state string) error {
 	return writeOnly(ctx, r.s, func(ctx context.Context, bound *BoundStore) error {
-		rows, err := bound.notificationInbox(ctx, recipient)
+		rows, err := bound.notificationInbox(ctx, recipient, app.NotificationInboxQuery{})
 		if err != nil {
 			return err
 		}

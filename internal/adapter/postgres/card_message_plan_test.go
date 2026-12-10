@@ -1,0 +1,224 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
+	"github.com/alkem-io/server-go/internal/testkit"
+)
+
+func TestCardMessageTextProbesFollowPageAndSelection(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	user := createTestUser(t, ctx, pool, "card-plan", "card-plan@example.test")
+	other := createTestUser(t, ctx, pool, "card-plan-other", "card-plan-other@example.test")
+	var space, room uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),'card-plan','Card plan',$1,$2,$3)`,
+		activityFacts, user.AccountID, user.UserID).Scan(&space))
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO room(id,kind)
+		VALUES(create_entity_with_profile('room',$1,NULL,'Updates',p_created_by=>$2),'updates') RETURNING id`,
+		space, user.UserID).Scan(&room))
+	_, err := pool.Exec(ctx, `WITH originals AS (
+	  INSERT INTO message (scope_id,kind_id,sender_id,origin_server_ts,payload)
+	  SELECT $1,id,$2,n,'{"body":"Original","refs":{}}'
+	  FROM attribute_type CROSS JOIN generate_series(1,100) n WHERE namespace='native' AND kind='message' AND name='text'
+	  RETURNING id,origin_server_ts
+	), edits AS (
+	  INSERT INTO message (scope_id,kind_id,sender_id,origin_server_ts,payload,relation_id,relation_kind)
+	  SELECT $1,t.id,$2,100+m.origin_server_ts,'{"body":"Edited","refs":{}}',m.id,'replace'
+	  FROM originals m CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.kind='message' AND t.name='replace'
+	), inbox AS (
+	  INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload,created_at)
+	  SELECT uuidv7(),$2,m.origin_server_ts,t.id,
+	    jsonb_build_object('refs',jsonb_build_object('rooms',ARRAY[$1::uuid],'messages',ARRAY[m.id])),
+	    now() - m.origin_server_ts*interval '1 second'
+	  FROM originals m CROSS JOIN attribute_type t WHERE t.namespace='core' AND t.kind='notification' AND t.name='space_communication_updates'
+	)
+	INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,payload,created_at)
+	SELECT 'update-sent',$2,$1,$3,$3,jsonb_build_object('message_id',id),now()-origin_server_ts*interval '1 second'
+	FROM originals`, room, user.UserID, space)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `WITH older_inbox AS (
+	  INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload)
+	  SELECT uuidv7(),$1,n,id,'{}' FROM attribute_type CROSS JOIN generate_series(1,3000) n
+	  WHERE namespace='core' AND kind='notification' AND name='space_communication_updates'
+	)
+	INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,payload)
+	SELECT 'seen',$1,$2,platform_id(),platform_id(),'{}' FROM generate_series(1,3000)`, other.UserID, space)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `ANALYZE message,notification,activity`)
+	require.NoError(t, err)
+
+	tx := activityViewerTx(t, pool, user.UserID, "force_custom_plan")
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	probe := &cardMessagePlan{Tx: tx}
+	q := sqlc.New(probe)
+	inbox := sqlc.NotificationInboxParams{
+		Recipient: user.UserID, InboxDays: 90, InboxCap: 100, ContactSource: "contact.message.v1", Privilege: "READ",
+	}
+	for _, tc := range []struct {
+		name        string
+		limit       *int32
+		text, media bool
+		wantRows    int
+		wantReads   int
+		wantEdits   int
+	}{
+		{"page", new(int32(11)), true, true, 11, 10, 10},
+		{"page with media kind only", new(int32(11)), false, true, 11, 10, 0},
+		{"page without message fields", new(int32(11)), false, false, 11, 0, 0},
+		{"count and mark eligibility", nil, false, false, 100, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inbox.PageLimit, inbox.WithMessageText = tc.limit, tc.text
+			inbox.WithMessageMediaKind = tc.media
+			rows, err := q.NotificationInbox(ctx, inbox)
+			require.NoError(t, err)
+			require.Len(t, rows, tc.wantRows)
+			probe.assertMessageProbes(t, tc.wantReads, tc.wantEdits)
+			for i, row := range rows {
+				require.Equal(t, i < tc.wantEdits, row.HasMessageText)
+				require.Empty(t, row.MessageMediaType)
+			}
+		})
+	}
+	for _, withText := range []bool{false, true} {
+		want := 0
+		if withText {
+			want = 10
+		}
+		rows, err := q.ReadActivityPage(ctx, sqlc.ReadActivityPageParams{Space: &space, PageLimit: 11, WithMessageText: withText})
+		require.NoError(t, err)
+		require.Len(t, rows, 11)
+		probe.assertMessageProbes(t, want, want)
+	}
+}
+
+func TestContactBodyProbesFollowPageAndSelection(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	user := createTestUser(t, ctx, pool, "contact-plan", "contact-plan@example.test")
+	sender := createTestUser(t, ctx, pool, "contact-plan-sender", "contact-plan-sender@example.test")
+	_, err := pool.Exec(ctx, `WITH contacts AS (
+	  INSERT INTO message (scope_id,kind_id,sender_id,origin_server_ts,payload)
+	  SELECT $1,id,$2,n,'{"body":"Contact message","refs":{"actors":[],"subjects":[]}}'
+	  FROM attribute_type CROSS JOIN generate_series(1,100) n WHERE namespace='native' AND kind='message' AND name='contact'
+	  RETURNING id,origin_server_ts
+	)
+	INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload,created_at)
+	SELECT uuidv7(),$1,m.origin_server_ts,t.id,jsonb_build_object('refs',jsonb_build_object('messages',ARRAY[m.id])),
+	       now()-m.origin_server_ts*interval '1 second'
+	FROM contacts m CROSS JOIN attribute_type t WHERE t.namespace='core' AND t.kind='notification' AND t.name='message_received'`,
+		user.UserID, sender.UserID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `WITH other_messages AS (
+	  INSERT INTO message (scope_id,kind_id,sender_id,origin_server_ts,payload)
+	  SELECT $1,id,$2,n,'{"body":"Unrelated","refs":{"actors":[],"subjects":[]}}'
+	  FROM attribute_type CROSS JOIN generate_series(1,3000) n WHERE namespace='native' AND kind='message' AND name='contact'
+	)
+	INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload)
+	SELECT uuidv7(),$1,n,id,'{}' FROM attribute_type CROSS JOIN generate_series(1,3000) n
+	WHERE namespace='core' AND kind='notification' AND name='message_received'`, sender.UserID, user.UserID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `ANALYZE message,notification`)
+	require.NoError(t, err)
+
+	tx := activityViewerTx(t, pool, user.UserID, "force_custom_plan")
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	probe := &cardMessagePlan{Tx: tx}
+	q := sqlc.New(probe)
+	inbox := sqlc.NotificationInboxParams{
+		Recipient: user.UserID, InboxDays: 90, InboxCap: 100, ContactSource: "contact.message.v1", Privilege: "READ",
+	}
+	for _, tc := range []struct {
+		name       string
+		limit      *int32
+		categories []string
+		payload    bool
+		wantRows   int
+		wantBodies int
+	}{
+		{"empty page with payload", new(int32(11)), []string{"platform"}, true, 0, 0},
+		{"page without payload", new(int32(11)), nil, false, 11, 0},
+		{"page with payload", new(int32(11)), nil, true, 11, 10},
+		{"count and mark eligibility", nil, nil, false, 100, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inbox.PageLimit, inbox.Categories, inbox.WithPayload = tc.limit, tc.categories, tc.payload
+			rows, err := q.NotificationInbox(ctx, inbox)
+			require.NoError(t, err)
+			require.Len(t, rows, tc.wantRows)
+			reads := probe.messageProbes()
+			t.Logf("contact scope probes %.0f, contact body probes %.0f", reads["contact_scope_message"], reads["contact_body_message"])
+			require.Equal(t, float64(100), reads["contact_scope_message"])
+			require.Equal(t, float64(tc.wantBodies), reads["contact_body_message"])
+			for i, row := range rows {
+				require.Equal(t, i < tc.wantBodies, row.HasContact)
+				if row.HasContact {
+					require.Equal(t, "Contact message", row.ContactBody)
+				} else {
+					require.Empty(t, row.ContactBody)
+				}
+			}
+		})
+	}
+}
+
+type cardMessagePlan struct {
+	pgx.Tx
+	plan planNode
+}
+
+func (p *cardMessagePlan) Query(ctx context.Context, query string, args ...any) (pgx.Rows, error) {
+	var raw []byte
+	if err := p.Tx.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query, args...).Scan(&raw); err != nil {
+		return nil, err
+	}
+	var plan []planNotice
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		return nil, err
+	}
+	p.plan = plan[0].Plan
+	return p.Tx.Query(ctx, query, args...)
+}
+
+func (p *cardMessagePlan) messageProbes() map[string]float64 {
+	reads := map[string]float64{}
+	var visit func(planNode)
+	visit = func(scan planNode) {
+		if scan.Relation == "message" {
+			if scan.Index == "idx_message_relation" {
+				reads["edits"] += scan.loops()
+			} else {
+				reads[scan.Alias] += scan.loops()
+			}
+		}
+		for _, child := range scan.Children {
+			visit(child)
+		}
+	}
+	visit(p.plan)
+	return reads
+}
+
+func (p *cardMessagePlan) assertMessageProbes(t *testing.T, wantReads, wantEdits int) {
+	t.Helper()
+	reads := p.messageProbes()
+	delete(reads, "contact_scope_message")
+	delete(reads, "contact_body_message")
+	edits := reads["edits"]
+	delete(reads, "edits")
+	var messages float64
+	for _, count := range reads {
+		messages += count
+	}
+	t.Logf("message probes %.0f, edit probes %.0f", messages, edits)
+	require.Equal(t, float64(wantReads), messages)
+	require.Equal(t, float64(wantEdits), edits)
+}

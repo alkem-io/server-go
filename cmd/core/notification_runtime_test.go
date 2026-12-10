@@ -777,7 +777,7 @@ WHERE t.namespace='core' AND t.name='mention' AND t.kind='notification'`, recipi
 	require.NoError(t, err)
 	for id, expected := range map[uuid.UUID]int{recipient: 5, other: 0} {
 		user := app.WithActor(ctx, app.ActorContext{Requester: id, Effective: id})
-		rows, err := store.Notifications().NotificationInbox(user, id)
+		rows, err := store.Notifications().NotificationInbox(user, id, app.NotificationInboxQuery{})
 		require.NoError(t, err)
 		require.Len(t, rows, expected)
 	}

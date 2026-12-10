@@ -36,6 +36,7 @@ func TestIssuedMembershipOutcomes(t *testing.T) {
 	declined := pump("membership.decided.v1", f.space, 0)
 	assertIssuedNotice(t, ctx, f, declined, "user_membership_space_community_joined", alice,
 		"Ada Admin declined your application for Invite space", "declined your application")
+	assertApplicationOutcome(t, f, alice, new("declined"))
 
 	require.Empty(t, f.do(t, bob, apply, map[string]any{"actor": bob, "resource": f.space}).Errors)
 	application = pendingOutcomeRequest(t, f, bob, f.space)
@@ -47,18 +48,27 @@ func TestIssuedMembershipOutcomes(t *testing.T) {
 	require.Equal(t, application, requestID)
 	assertIssuedNotice(t, ctx, f, joined, "user_membership_space_community_joined", bob,
 		"Invite space - Welcome to the Community!", "Thank you for joining")
+	assertApplicationOutcome(t, f, bob, new("accepted"))
+
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"open"}`)
+	plain, _ := inviteUser(t, f.pool, "Plain join")
+	const join = `mutation($actor:UUID!,$space:UUID!){joinSpace(actor:$actor,space:$space){node{id}}}`
+	require.Empty(t, f.do(t, plain, join, map[string]any{"actor": plain, "space": f.space}).Errors)
+	plainJoin := pump("member.joined.v1", f.space, joined)
+	assertApplicationOutcome(t, f, plain, nil)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications"}`)
 
 	answer := f.do(t, f.admin, inviteMutation, map[string]any{"resource": f.space, "input": map[string]any{"actors": []uuid.UUID{nancy}}})
 	require.Empty(t, answer.Errors)
 	request := pendingOutcomeRequest(t, f, nancy, f.space)
 	f.grant(t, nancy, f.space, "member")
 	require.Equal(t, "ACCEPTED", f.respond(t, nancy, request, "accept").RespondToRequest.Request.State)
-	accepted := pump("membership.decided.v1", f.space, joined)
+	accepted := pump("membership.decided.v1", f.space, plainJoin)
 	assertIssuedNotice(t, ctx, f, accepted, "space_admin_community_invitation_response", f.admin,
 		"Nancy invitee accepted the invitation to Invite space", "accepted the invitation to join")
 	var count int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND id>$2 AND kind='member.joined.v1'`,
-		f.space, joined).Scan(&count))
+		f.space, plainJoin).Scan(&count))
 	require.Zero(t, count)
 
 	deferred, _ := inviteUser(t, f.pool, "Deferred invitee")
@@ -88,6 +98,35 @@ func TestIssuedMembershipOutcomes(t *testing.T) {
 	require.Zero(t, count, "an invitation that expires before intake delivers no copies")
 }
 
+func assertApplicationOutcome(t *testing.T, f *inviteFixture, recipient uuid.UUID, want *string) {
+	t.Helper()
+	reply := f.do(t, recipient, `{notifications{edges{node{type payload}}}}`, nil)
+	require.Empty(t, reply.Errors)
+	var data struct {
+		Notifications struct {
+			Edges []struct {
+				Node struct {
+					Type    string
+					Payload map[string]any
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(reply.Data, &data))
+	for _, edge := range data.Notifications.Edges {
+		if edge.Node.Type != "user_membership_space_community_joined" {
+			continue
+		}
+		if want == nil {
+			require.NotContains(t, edge.Node.Payload, "outcome")
+		} else {
+			require.Equal(t, *want, edge.Node.Payload["outcome"])
+		}
+		return
+	}
+	t.Fatal("space membership notification missing")
+}
+
 func TestIssuedOrganizationMembershipOutcomes(t *testing.T) {
 	f := newInviteFixture(t)
 	enableIssuedNotificationGraph(t, f, nil)
@@ -108,6 +147,7 @@ func TestIssuedOrganizationMembershipOutcomes(t *testing.T) {
 		assertIssuedNotice(t, ctx, f, last, "user_membership_organization_associate_application_decided", actor,
 			"Your application to associate with Decision organization was "+decision.copy, "was "+decision.copy)
 	}
+	const inbox = `{notifications(first:50){edges{node{type payload}}}}`
 	for _, decision := range []struct{ action, state, copy string }{
 		{"accept", "ACCEPTED", "accepted"},
 		{"reject", "REJECTED", "declined"},
@@ -121,6 +161,12 @@ func TestIssuedOrganizationMembershipOutcomes(t *testing.T) {
 		last = pump("membership.decided.v1", org, last)
 		assertIssuedNotice(t, ctx, f, last, "organization_admin_associate_invitation_response", admin,
 			name+" "+decision.copy+" the invitation to associate with Decision organization", "the invitation to associate")
+		answer = f.do(t, admin, inbox, nil)
+		require.Empty(t, answer.Errors)
+		require.Contains(t, string(answer.Data), `"outcome":"`+decision.copy+`"`)
+		applicantInbox := f.do(t, actor, inbox, nil)
+		require.Empty(t, applicantInbox.Errors)
+		require.NotContains(t, string(applicantInbox.Data), `"outcome"`)
 	}
 	require.Positive(t, deliverIssuedNotices(t, ctx, f)["organization_admin_associate_invitation_response:email"])
 }

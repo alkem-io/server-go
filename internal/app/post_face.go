@@ -74,6 +74,26 @@ func (s *SubtreeService) completeFaces(ctx context.Context, headers BootDocument
 	if err := s.loadFaces(ctx, headers, selection, hub); err != nil {
 		return err
 	}
+	if slices.Contains(selection.Fields, "planAssignments") {
+		var spaces []uuid.UUID
+		for id, header := range headers {
+			if header.Type == "space" && header.CanReadField("planAssignments") {
+				spaces = append(spaces, id)
+			}
+		}
+		if len(spaces) != 0 {
+			if s.Accounts == nil {
+				return domain.ErrUnavailable
+			}
+			plans, err := s.Accounts.BatchSpacePlanAssignments(ctx, spaces)
+			if err != nil {
+				return err
+			}
+			for id, assignments := range plans {
+				headers[id].SpacePlanAssignments = assignments
+			}
+		}
+	}
 	if s.Posts != nil {
 		return s.Posts.decodeCardColumns(headers)
 	}
