@@ -42,7 +42,8 @@ make test                 # go test -race; needs DATABASE_URL, NATS_URL and REDI
 scripts/dev-test.sh ./internal/app/...   # go test for the named packages; starts and wires the services itself
 ```
 
-`make test` refuses to run without the three variables, and a skipped suite counts as a failure. To test the
+`make test` refuses to run without the three variables. It does not fail on a skipped test, and neither does
+`go test`: only the coverage run in CI does, so look for skips yourself (`pre-pr-check` says how). To test the
 packages you touched, use `scripts/dev-test.sh`: it starts PostgreSQL and NATS from the development stack when
 they are not running, gives the run a database and a Redis of its own and passes its arguments to
 `go test -race -count=1`. It does not start Elasticsearch: a package that needs it, `cmd/core` among them,

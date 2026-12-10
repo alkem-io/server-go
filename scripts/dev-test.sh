@@ -34,11 +34,17 @@ compose() (
 )
 admin() { compose exec -T postgres psql -U "$DEV_DB_USER" -d postgres -X -q -v ON_ERROR_STOP=1 "$@"; }
 
-# Stops the tests before it removes what they use. A signal to this script would otherwise leave them running.
+# Stops the tests before it removes what they use. `go test` is only the driver: the compiled test binary is its
+# child and outlives it, so the whole process group is ended and seen to be gone.
 tests=
 cleanup() {
   if [[ -n $tests ]]; then
-    kill "$tests" 2>/dev/null || true
+    kill -TERM -- "-$tests" 2>/dev/null || true
+    for _ in $(seq 50); do
+      kill -0 -- "-$tests" 2>/dev/null || break
+      sleep 0.2
+    done
+    kill -KILL -- "-$tests" 2>/dev/null || true
     wait "$tests" 2>/dev/null || true
   fi
   docker rm --force "$redis" >/dev/null 2>&1 || true
@@ -59,9 +65,12 @@ redis_addr=$(docker port "$redis" 6379/tcp)
 admin -c "CREATE DATABASE $test_db"
 go run ./cmd/tools/migrate -database "$test_url" -timeout 5m
 
-# In the background, so that a signal reaches the trap above while the tests run.
+# In the background, so that a signal reaches the trap above while the tests run, and under job control, so that
+# the tests get a process group of their own, named by this pid.
+set -m
 DATABASE_URL=$test_url NATS_URL=$NATS_URL REDIS_ADDR=$redis_addr go test -race -count=1 "$@" &
 tests=$!
+set +m
 status=0
 wait "$tests" || status=$?
 tests=
