@@ -810,7 +810,7 @@ func TestPendingInvitationsAndRequests(t *testing.T) {
 	require.NoError(t, json.Unmarshal(answer.Data, &listed))
 	require.Equal(t, 1, listed.Requests.TotalCount)
 	require.Equal(t, "NEW", listed.Requests.Edges[0].Node.State)
-	require.ElementsMatch(t, []string{"approve", "reject"}, listed.Requests.Edges[0].Node.AvailableEvents)
+	require.ElementsMatch(t, []string{"approve", "cancel", "reject"}, listed.Requests.Edges[0].Node.AvailableEvents)
 	require.Nil(t, listed.Requests.Edges[0].Node.WouldJoin)
 	require.Equal(t, applicant, listed.Requests.Edges[0].Node.Actor.ID)
 	answer = f.do(t, f.admin, requests, map[string]any{"resource": sub, "state": "INVITED"})

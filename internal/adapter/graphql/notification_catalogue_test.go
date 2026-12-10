@@ -57,7 +57,7 @@ func TestNotificationCatalogueOverHTTP(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
 	require.Empty(t, result.Errors, response.Body.String())
 	require.Equal(t, publicKey, result.Data.Config.VAPIDPublicKey)
-	require.Len(t, result.Data.Config.NotificationKinds, 49, response.Body.String())
+	require.Len(t, result.Data.Config.NotificationKinds, 50, response.Body.String())
 	byType := make(map[string]purpose, len(result.Data.Config.NotificationKinds))
 	for _, declaration := range result.Data.Config.NotificationKinds {
 		byType[declaration.Type] = declaration
@@ -74,7 +74,7 @@ func TestNotificationCatalogueOverHTTP(t *testing.T) {
 	require.Zero(t, byType["password_changed"].Push)
 	require.Equal(t, []string{"email"}, byType["second_factor_changed"].Locked)
 	require.Zero(t, byType["second_factor_changed"].Push)
-	for _, fixed := range []string{"identity_email_changed_old_address", "identity_email_changed_new_address", "space_community_invitation_user_platform"} {
+	for _, fixed := range []string{"identity_email_changed_old_address", "identity_email_changed_new_address", "space_community_invitation_user_platform", "organization_associate_invitation_user_platform"} {
 		require.Equal(t, []string{"email"}, byType[fixed].Channels, fixed)
 		require.Equal(t, []string{"email"}, byType[fixed].Locked, fixed)
 	}

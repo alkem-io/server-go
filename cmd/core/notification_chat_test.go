@@ -349,6 +349,15 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 		message, err := matrixclient.ParseEvent(event)
 		require.NoError(t, err)
 		intake(group)
+		// Older group-chat mentions can remain in the inbox after new ones move to the digest.
+		require.NotContains(t, string(inbox(recipient)), message.String())
+		tag, err := pool.Exec(ctx, `INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload)
+ SELECT uuidv7(),$1,o.id,t.id,jsonb_build_object('refs',jsonb_build_object('rooms',ARRAY[$2::uuid],'messages',ARRAY[$3::uuid]))
+ FROM outbox o CROSS JOIN attribute_type t
+ WHERE o.aggregate_id=$2 AND o.kind=$4 AND t.namespace='core' AND t.kind='notification' AND t.name='mention'
+ ORDER BY o.id DESC LIMIT 1`, recipient, group, message, source)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
 		assertMediaNotice(t, inbox(recipient), message, file.mediaKind, file.caption)
 		if file.caption != nil {
 			captioned = message
