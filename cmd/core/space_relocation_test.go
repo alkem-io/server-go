@@ -1,17 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	searchadapter "github.com/alkem-io/server-go/internal/adapter/search"
@@ -142,6 +148,17 @@ func TestDeletedSpaceIsUnreadable(t *testing.T) {
 	require.Contains(t, r.listed(t, r.actors["platform"], top), r.space)
 	require.Contains(t, r.listed(t, r.actors["member"], mine), r.space)
 	require.Contains(t, r.listed(t, r.f.admin, hosted), r.space)
+	_, err := r.f.pool.Exec(t.Context(), `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id)
+ VALUES('post-created',$1,$2,$3,$3)`, r.f.admin, r.authored[0], r.space)
+	require.NoError(t, err)
+	feed := func(actor uuid.UUID) int {
+		var answer struct {
+			Activity struct{ Edges []struct{ Cursor string } }
+		}
+		r.f.call(t, actor, `query($space:UUID!){activity(space:$space){edges{cursor}}}`, map[string]any{"space": r.space}, &answer)
+		return len(answer.Activity.Edges)
+	}
+	require.Equal(t, 1, feed(r.actors["member"]), "the live space's feed carries the entry")
 	r.delete(t)
 	for name, actor := range r.actors {
 		for _, id := range r.subtree {
@@ -151,13 +168,15 @@ func TestDeletedSpaceIsUnreadable(t *testing.T) {
 			assert.NotContains(t, r.listed(t, actor, mine), r.space, name)
 		}
 		assert.NotContains(t, r.listed(t, actor, top), r.space, name)
+		assert.Zero(t, feed(actor), "%s still reads the activity feed", name)
 	}
 	assert.False(t, r.reads(t, r.f.admin, r.space), "the creator no longer reads the space itself")
 	assert.NotContains(t, r.listed(t, r.f.admin, hosted), r.space)
 }
 
 // TestDeletedSpaceKeepsNoReadForItsAuthors: no former role keeps READ, authors
-// included: neither the space's creator nor a former member reads what they wrote, under any post creator rule.
+// included: neither the space's creator nor a former member reads what they wrote, under any post creator rule or as a
+// file's creator.
 func TestDeletedSpaceKeepsNoReadForItsAuthors(t *testing.T) {
 	r := newRelocated(t)
 	f, ctx := r.f, t.Context()
@@ -190,14 +209,32 @@ func TestDeletedSpaceKeepsNoReadForItsAuthors(t *testing.T) {
 	for _, w := range all {
 		require.True(t, r.reads(t, w.author, w.id), "the author reads the live %s", w.what)
 	}
+	// A file's creator reads it through the file verdict, not through a node.
+	var file uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO file(bucket_id,owner_entity_id,content_hash,mime,size,name,
+ content_metadata,created_by,attachment_state) SELECT entity_bucket($2),$2,content_hash,mime,size,name,content_metadata,$3,
+ attachment_state FROM file WHERE id=$1 RETURNING id`, f.content, r.space, r.actors["member"]).Scan(&file))
+	router := chi.NewRouter()
+	httpadapter.AuthzCheckRoutes(router, &app.FileAccessService{Repository: f.store}, func(next http.Handler) http.Handler { return next })
+	fileStatus := func() int {
+		member := r.actors["member"]
+		body, err := json.Marshal(app.FileAuthzCheckRequest{File: file, Actor: &member})
+		require.NoError(t, err)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodPost, "/internal/authz/file", bytes.NewReader(body)))
+		return response.Code
+	}
+	require.Equal(t, http.StatusOK, fileStatus(), "the creator reads the live file")
 	r.delete(t)
 	for _, w := range all {
 		assert.False(t, r.reads(t, w.author, w.id), "the %s's author still reads it", w.what)
 	}
+	assert.Equal(t, http.StatusForbidden, fileStatus(), "the file's creator still reads it")
 }
 
 // TestNothingMovesIntoADeletedSpace: the hierarchy admits a space under a space, so the move itself refuses a
-// destination whose tree no account hosts; a space moved in there could not be moved out again.
+// destination whose tree no account hosts; a space moved in there could not be moved out again. Nobody holds the right
+// to create a subspace under it either.
 func TestNothingMovesIntoADeletedSpace(t *testing.T) {
 	r := newRelocated(t)
 	f := r.f
@@ -212,6 +249,11 @@ func TestNothingMovesIntoADeletedSpace(t *testing.T) {
 	require.Equal(t, []string{"NOT_FOUND"}, f.call(t, r.actors["platform"],
 		`mutation($id:UUID!,$parent:UUID!){moveSpace(id:$id,parent:$parent){id}}`,
 		map[string]any{"id": child, "parent": r.space}, &ignored))
+	for _, actor := range []uuid.UUID{r.actors["platform"], r.actors["space admin"], f.admin} {
+		require.Equal(t, []string{"FORBIDDEN"}, f.call(t, actor, `mutation($parent:UUID!){createSpace(input:{parent:$parent,
+ blueprint:{v:1,root:"s",nodes:[{key:"s",parent:null,type:"space",profile:{display_name:"Under it"}}]}}){node{id}}}`,
+			map[string]any{"parent": r.space}, &ignored))
+	}
 }
 
 // TestSpaceDeletionLeavesSearchOverHTTP: the index keeps the document, and no reader is admitted to it.

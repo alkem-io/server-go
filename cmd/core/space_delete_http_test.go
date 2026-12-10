@@ -194,8 +194,15 @@ func TestSpaceDeletionOverHTTP(t *testing.T) {
 	require.Equal(t, 1, live, "a failed deletion leaves the space where it was")
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND kind=$2`, f.space, app.EntityChangedKind).Scan(&facts))
 	require.Zero(t, facts)
+	var host uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT account_id FROM space WHERE id=$1`, f.space).Scan(&host))
 	retired(f.admin, f.space, uuid.Nil)
 	refused(f.admin, f.space, "NOT_FOUND")
+	var kept int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM audit_entry WHERE category='entity_tombstoned'
+ AND (subject_id=$1 AND payload->>'parent'=platform_id()::text AND payload->>'account'=$2::text
+   OR subject_id=$3 AND payload->>'parent'=$1::text AND payload->'account'='null')`, f.space, host, l1).Scan(&kept))
+	require.Equal(t, 2, kept, "the audit record keeps the former parent and account")
 	var audits, held int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT
   (SELECT count(*) FROM audit_entry WHERE subject_id=$1 AND category='entity_tombstoned' AND action='deleteSpace'),

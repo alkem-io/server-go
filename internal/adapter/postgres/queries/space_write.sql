@@ -87,7 +87,7 @@ LEFT JOIN lifecycle_transition t ON t.kind=f.machine AND t.from_state=f.state AN
  AND t.control='privilege'
 WHERE e.id=sqlc.arg(id)::uuid AND e.entity_type='space';
 
--- name: RelocateDeletedSpace :exec
+-- name: RelocateDeletedSpace :one
 -- The space moves under the tombstones node with its content. Its handle and host leave it,
 -- every credential held by or on its subtree goes, and the subtree's open membership requests close with their facts.
 WITH moved AS (
@@ -108,5 +108,7 @@ WITH moved AS (
 ), facts AS (
  UPDATE entity_fact SET value=ROW('string',NULL,NULL,c.state)::public.authz_scalar FROM closed c
  WHERE entity_fact.entity_id=c.id AND fact_id='lifecycle_state' RETURNING entity_fact.entity_id
+), touched AS (
+ UPDATE entity SET updated_at=now() WHERE entity.id IN (SELECT entity_id FROM facts)
 )
-UPDATE entity SET updated_at=now() WHERE entity.id IN (SELECT entity_id FROM facts);
+SELECT account_id FROM space WHERE space.id=sqlc.arg(space)::uuid; -- the statement's snapshot: the former account

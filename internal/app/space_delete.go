@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 
 	"github.com/google/uuid"
@@ -44,14 +45,20 @@ func (s Creation) DeleteSpace(ctx context.Context, id uuid.UUID) (uuid.UUID, err
 		for i, node := range tree {
 			subtree[i] = node.ID
 		}
-		if err := tx.SpaceWrites().RelocateDeletedSpace(ctx, id, subtree, VerdictActor(ctx)); err != nil {
+		account, err := tx.SpaceWrites().RelocateDeletedSpace(ctx, id, subtree, VerdictActor(ctx))
+		if err != nil {
 			return err
 		}
 		if err := EntitySubtreesChanged(ctx, tx, id); err != nil {
 			return err
 		}
+		// The former parent and account are what moving the space back needs.
+		former, err := json.Marshal(map[string]any{"parent": parent, "account": account})
+		if err != nil {
+			return err
+		}
 		return tx.Audit().Append(ctx, &audit.Write{Category: "entity_tombstoned", Action: "deleteSpace", SubjectID: &id,
-			InitiatorRole: audit.InitiatorSelf, Outcome: audit.OutcomeCommitted})
+			InitiatorRole: audit.InitiatorSelf, Outcome: audit.OutcomeCommitted, Payload: former})
 	})
 	return parent, err
 }
