@@ -1,15 +1,21 @@
 package main
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+
+	"github.com/alkem-io/server-go/internal/app"
 )
 
 func TestCreateSpaceFromTemplateWithBlankDocumentsOverHTTP(t *testing.T) {
-	f := newFileFixture(t)
+	unsetDocumentOpen(t)
+	files := &ingestingFileContainer{}
+	t.Setenv("FILE_INTERNAL_URL", files.serve(t))
+	f := newDocumentFixture(t)
+	files.bind(t, f.pool)
+	files.outsideTx.Store(f.serving)
 	var template, body uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO template(id,kind)
  VALUES(create_entity_with_profile('template',$1,NULL,'Empty document template',p_created_by=>$2),'space') RETURNING id`,
@@ -17,26 +23,24 @@ func TestCreateSpaceFromTemplateWithBlankDocumentsOverHTTP(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,'empty-documents','Empty documents',
  '{"allow_subspaces":true,"allow_callouts":true,"parent_rights_policy":"inherit"}',NULL,$2)`, template, f.admin).Scan(&body))
 	stage := postControlsStage(t, &documentFixture{pool: f.pool, space: body, admin: f.admin})
+	var memo uuid.UUID
 	for _, docType := range []string{"excalidraw", "richtext"} {
-		_, err := f.pool.Exec(t.Context(), `WITH made AS (
+		require.NoError(t, f.pool.QueryRow(t.Context(), `WITH made AS (
  INSERT INTO post(id,content_kind,stage_id)
  VALUES(create_entity_with_profile('post',$1,NULL,$3,NULL,NULL,$2),'document',$4) RETURNING id
 )
 INSERT INTO document(id,doc_type,role)
 SELECT create_entity_with_profile('document',id,NULL,$3,NULL,NULL,$2,$3::authz_entity_kind),$3::authz_entity_kind,'content'
-FROM made`, body, f.admin, docType, stage)
-		require.NoError(t, err)
+FROM made RETURNING id`, body, f.admin, docType, stage).Scan(&memo))
 	}
 	blueprint := map[string]any{"v": 1, "root": "space", "nodes": []any{map[string]any{
 		"key": "space", "parent": nil, "type": "space", "profile": map[string]any{"display_name": "From empty documents"},
 	}}}
-	response := f.do(t, f.admin, `mutation($input:CreateSpaceInput!){createSpace(input:$input){node{id}}}`,
-		map[string]any{"input": map[string]any{"parent": f.space, "template": template, "blueprint": blueprint}})
-	require.Empty(t, response.Errors, "%+v", response.Errors)
 	var result struct {
 		CreateSpace struct{ Node struct{ ID uuid.UUID } }
 	}
-	require.NoError(t, json.Unmarshal(response.Data, &result))
+	require.Empty(t, f.call(t, f.admin, `mutation($input:CreateSpaceInput!){createSpace(input:$input){node{id}}}`,
+		map[string]any{"input": map[string]any{"parent": f.space, "template": template, "blueprint": blueprint}}, &result))
 	space := result.CreateSpace.Node.ID
 	require.NotEqual(t, uuid.Nil, space)
 	var kinds []string
@@ -44,6 +48,24 @@ FROM made`, body, f.admin, docType, stage)
 FROM entity p JOIN entity e ON e.parent_id=p.id JOIN document d ON d.id=e.id
 WHERE p.parent_id=$1 AND d.content_file_id IS NULL`, space).Scan(&kinds))
 	require.Equal(t, []string{"excalidraw", "richtext"}, kinds)
+
+	t.Run("append a saved memo and a blank whiteboard", func(t *testing.T) {
+		ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.admin, Effective: f.admin})
+		snapshot := encodePostCopySnapshot(t, true, nil)
+		original := storePostCopySnapshot(t, f, ctx, memo, snapshot)
+		const apply = `mutation($space:UUID!,$template:UUID!){applyTemplate(target:$space,template:$template,mode:"add"){node{id}}}`
+		require.Empty(t, f.call(t, f.admin, apply, map[string]any{"space": space, "template": template}, new(any)))
+		var copied uuid.UUID
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT d.id FROM entity p JOIN entity e ON e.parent_id=p.id
+ JOIN document d ON d.id=e.id WHERE p.parent_id=$1 AND d.doc_type='richtext' AND d.content_file_id IS NOT NULL`, space).Scan(&copied))
+		file, content := readPostCopySnapshot(t, f, ctx, copied)
+		require.NotEqual(t, original, file)
+		require.Equal(t, snapshot, content)
+		var blankBoards int
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM entity p JOIN entity e ON e.parent_id=p.id
+ JOIN document d ON d.id=e.id WHERE p.parent_id=$1 AND d.doc_type='excalidraw' AND d.content_file_id IS NULL`, space).Scan(&blankBoards))
+		require.Equal(t, 2, blankBoards)
+	})
 }
 
 func TestMemoDialogReadsShareURLOverHTTP(t *testing.T) {

@@ -715,6 +715,8 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   ('forum.can.privileges'=ANY($16::text[]) AND p.entity_type IN ('forum','forum_category')) OR
   ('post.can.privileges'=ANY($16::text[]) AND p.entity_type='post') AS full_set) requested
  WHERE p.held IS NULL OR requested.full_set
+ UNION SELECT r.id,unnest(enum_range(NULL::public.authz_privilege))
+ FROM refs r CROSS JOIN input i WHERE r.entity_type='post' AND 'post.can.privileges'=ANY(i.can)
  UNION SELECT CASE WHEN f.platform_scoped THEN i.platform ELSE r.id END,f.privilege
  FROM refs r JOIN read_field_type f ON f.entity_type=r.entity_type AND f.actor=(r.ref='actor') AND f.reference CROSS JOIN input i
  UNION SELECT p.id,t.privilege FROM shown p JOIN meta_tier t ON t.entity_type=p.entity_type AND NOT t.actor
