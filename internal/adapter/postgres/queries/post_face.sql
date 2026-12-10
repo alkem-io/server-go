@@ -4,7 +4,6 @@
 -- One evaluator batch decides response readability, selected transitions and actor visibility.
 WITH input AS MATERIALIZED (
  SELECT (i.item->>'id')::uuid AS id,ARRAY(SELECT jsonb_array_elements_text(i.item->'fields')) AS allowed,
-  (i.item->>'selection_update')::boolean AS selection_update,
   ARRAY(SELECT jsonb_array_elements_text(i.item->'contributor_types')) AS contributor_types,
   ARRAY(SELECT jsonb_array_elements_text(i.item->'poll_options')::uuid) AS poll_options,
   ARRAY(SELECT jsonb_array_elements_text(i.item->'loaded_links')::uuid) AS loaded_links
@@ -17,7 +16,7 @@ WITH input AS MATERIALIZED (
  FROM (SELECT sqlc.arg(fields)::text[] AS f) x
 ), row AS MATERIALIZED (
  -- Each input reads its post and selected facts once, before any related-item output.
- SELECT i.id,i.allowed,i.contributor_types,i.poll_options,i.loaded_links,i.selection_update,e.entity_type,e.parent_id,e.updated_at,
+ SELECT i.id,i.allowed,i.contributor_types,i.poll_options,i.loaded_links,e.entity_type,e.parent_id,e.updated_at,
   p.id AS post_id,p.content_kind,p.response_kind,p.published_at,p.starts_at,p.ends_at,p.starts_on,p.ends_on,p.timezone,p.roll_up,
   p.response_policy,p.response_defaults,p.settings,
   CASE WHEN i.allowed&&ARRAY['status','availableEvents'] AND e.entity_type='post' THEN
@@ -54,7 +53,7 @@ WITH input AS MATERIALIZED (
  WHERE w.responses AND p.post_id IS NOT NULL AND
  ('responseCount'=ANY(p.allowed) OR ('content'=ANY(p.allowed) AND p.content_kind='form'))
 ), collection_selection AS MATERIALIZED (
- SELECT r.id,r.selection_update FROM row r
+ SELECT r.id FROM row r
  WHERE 'content'=ANY(r.allowed) AND 'selectedIds'=ANY(r.allowed)
  AND r.content_kind IN ('contributors','spaces') AND r.settings#>>'{selection,mode}'='custom'
 ), collection_refs AS MATERIALIZED (
@@ -132,14 +131,14 @@ WITH input AS MATERIALIZED (
   JOIN lifecycle_transition t ON t.kind='post' AND t.from_state=s.state AND t.privilege IS NOT NULL WHERE w.events
  UNION SELECT c.actor_id,'READ_META'::public.authz_privilege FROM contributor_candidate c
  UNION SELECT i.id,'READ'::public.authz_privilege FROM spaces_item i WHERE i.custom
- UNION SELECT c.id,'UPDATE'::public.authz_privilege FROM collection_selection c WHERE c.selection_update IS NULL
+ UNION SELECT c.id,'UPDATE'::public.authz_privilege FROM collection_selection c
 ), verdict AS MATERIALIZED (
  SELECT v.* FROM public.authz_evaluate(ARRAY(SELECT ROW(d.target,d.privilege)::public.authz_demand FROM demand d
   ORDER BY d.target,d.privilege),false) AS v(target,privilege,allowed,proofs)
 ), editable_selection AS MATERIALIZED (
  SELECT c.id,COALESCE(array_agg(x.id ORDER BY x.sort_order,x.id) FILTER(WHERE x.id IS NOT NULL),ARRAY[]::uuid[]) AS ids
  FROM collection_selection c LEFT JOIN collection_refs x ON x.post=c.id
- WHERE COALESCE(c.selection_update,(c.id IN (SELECT v.target FROM verdict v WHERE v.privilege='UPDATE' AND v.allowed)) IS TRUE)
+ WHERE c.id IN (SELECT v.target FROM verdict v WHERE v.privilege='UPDATE' AND v.allowed)
  GROUP BY c.id
 ), contributor_visible AS MATERIALIZED (
  -- Keep the verdict set as a hashed subplan. Pulling it up as a join rescanned the set for each candidate.
@@ -290,7 +289,6 @@ FROM post_base r JOIN item ON item.owner=r.id LEFT JOIN editable_selection es ON
 -- One evaluator batch decides response readability, selected transitions and actor visibility.
 WITH input AS MATERIALIZED (
  SELECT (i.item->>'id')::uuid AS id,ARRAY(SELECT jsonb_array_elements_text(i.item->'fields')) AS allowed,
-  (i.item->>'selection_update')::boolean AS selection_update,
   ARRAY(SELECT jsonb_array_elements_text(i.item->'contributor_types')) AS contributor_types,
   ARRAY(SELECT jsonb_array_elements_text(i.item->'poll_options')::uuid) AS poll_options,
   ARRAY(SELECT jsonb_array_elements_text(i.item->'loaded_links')::uuid) AS loaded_links
@@ -303,7 +301,7 @@ WITH input AS MATERIALIZED (
  FROM (SELECT sqlc.arg(fields)::text[] AS f) x
 ), row AS MATERIALIZED (
  -- Each input reads its post and selected facts once, before any related-item output.
- SELECT i.id,i.allowed,i.contributor_types,i.poll_options,i.loaded_links,i.selection_update,e.entity_type,e.parent_id,e.updated_at,
+ SELECT i.id,i.allowed,i.contributor_types,i.poll_options,i.loaded_links,e.entity_type,e.parent_id,e.updated_at,
   p.id AS post_id,p.content_kind,p.response_kind,p.published_at,p.starts_at,p.ends_at,p.starts_on,p.ends_on,p.timezone,p.roll_up,
   p.response_policy,p.response_defaults,p.settings,
   CASE WHEN i.allowed&&ARRAY['status','availableEvents'] AND e.entity_type='post' THEN

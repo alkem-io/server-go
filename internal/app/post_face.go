@@ -21,7 +21,6 @@ type PostFaceRow struct {
 	ContentDocument     bool      `json:"content_owner,omitempty"`
 	ContributorRefsOnly bool      `json:"-"`
 	ContributorTypes    []string  `json:"contributor_types,omitempty"`
-	SelectionUpdate     *bool     `json:"selection_update,omitempty"`
 }
 
 // PostFaceValues are one row's face values, each already masked by the row's allowed fields.
@@ -364,9 +363,6 @@ func (row *PostFaceRow) selectFields(header *NodeHeader, fields []string, select
 		if selection.selectsFaceField(header, field, parent) && header.CanReadField(tier) {
 			row.Allowed = append(row.Allowed, field)
 		}
-	}
-	if allowed, known := header.Details.ReadFieldVerdicts["can.update"]; known {
-		row.SelectionUpdate = &allowed
 	}
 }
 
