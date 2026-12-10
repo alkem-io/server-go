@@ -906,7 +906,7 @@ func (s *BoundStore) FactSettings(ctx context.Context, id uuid.UUID, namespace s
 	return values, nil
 }
 
-func (s *BoundStore) ReplaceNotificationPreferences(ctx context.Context, user uuid.UUID, selectOverrides func([]app.NotificationPurpose) ([]app.NotificationPreference, error)) error {
+func (s *BoundStore) PatchNotificationPreferences(ctx context.Context, user uuid.UUID, selectPatch func([]app.NotificationPurpose) (map[uuid.UUID]app.NotificationPreferencePatch, error)) error {
 	etype, err := s.q.GetTargetEntityType(ctx, user)
 	if err != nil {
 		return err
@@ -925,13 +925,18 @@ func (s *BoundStore) ReplaceNotificationPreferences(ctx context.Context, user uu
 		}
 		purposes[i].ID, purposes[i].Name = row.ID, row.Name
 	}
-	overrides, err := selectOverrides(purposes)
+	patch, err := selectPatch(purposes)
+	if err != nil || len(patch) == 0 {
+		return err
+	}
+	raw, err := json.Marshal(patch)
 	if err != nil {
 		return err
 	}
-	if err := s.q.DeleteNotificationPreferences(ctx, user); err != nil || len(overrides) == 0 {
+	if err := s.q.UpsertNotificationPreferences(ctx, sqlc.UpsertNotificationPreferencesParams{UserID: user, Patch: raw}); err != nil {
 		return err
 	}
-	raw, _ := json.Marshal(overrides)
-	return s.q.InsertNotificationPreferences(ctx, sqlc.InsertNotificationPreferencesParams{UserID: user, Overrides: raw})
+	return s.q.DeleteDefaultNotificationPreferences(ctx, sqlc.DeleteDefaultNotificationPreferencesParams{
+		UserID: user, Patch: raw,
+	})
 }

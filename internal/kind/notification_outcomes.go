@@ -48,6 +48,12 @@ func globalRoleNotice(ctx context.Context, event OutboxEvent, origin string, rea
 	if err := json.Unmarshal(event.Payload, &fact); err != nil {
 		return NotificationAudience{}, nil, err
 	}
+	isFeatureRole := func(role string) bool { return strings.HasPrefix(role, "feature-") }
+	fact.Added = slices.DeleteFunc(fact.Added, isFeatureRole)
+	fact.Removed = slices.DeleteFunc(fact.Removed, isFeatureRole)
+	if len(fact.Added)+len(fact.Removed) == 0 {
+		return NotificationAudience{}, nil, nil
+	}
 	faces, err := reads.Faces(ctx, event.AggregateID, fact.Actor)
 	if err != nil {
 		return NotificationAudience{}, nil, err
@@ -104,7 +110,7 @@ func forumDiscussionRecipients(fact notificationOutcomeFact, post ContentNotific
 }
 
 func reactionRecipients(fact notificationOutcomeFact, post ContentNotificationSource, id uuid.UUID) NotificationAudience {
-	audience := recipientsNamed(post.Publisher).except(fact.Actor)
+	audience := recipientsNamed(post.Publisher).except(fact.Actor).when(post.ParentType == "space" && post.Kind != "event")
 	audience.ReplaceKey = &id
 	return audience
 }
