@@ -235,6 +235,9 @@ func stageWriteValue(schemas *kind.Schemas, set StageWriteSet, stages []ChoiceWr
 		if err := checkStageCapacity(policy, len(stages), len(stages)+1); err != nil {
 			return stage, nil, err
 		}
+		if set.OwnerType == "space" && !set.Subspace {
+			previous["sidebar"] = []string{"intent", "createPost", "applicationButton", "search", "index"}
+		}
 		stage.ID = uuid.Must(uuid.NewV7())
 		if len(stages) > 0 {
 			stage.SortOrder = stages[len(stages)-1].SortOrder + 1
