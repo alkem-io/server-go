@@ -18,7 +18,6 @@ import (
 	"github.com/alkem-io/server-go/internal/devtoken"
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/entity"
-	"github.com/alkem-io/server-go/internal/logging"
 	"github.com/alkem-io/server-go/internal/session"
 )
 
@@ -76,8 +75,7 @@ func Auth(cfg AuthConfig, logger *zap.Logger, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(app.WithSessionResolution(app.WithActor(r.Context(), resolved.Actor), resolved)))
 			return
 		case app.SessionUnavailable:
-			logging.LoggerOr(r.Context(), logger).Warn("session store unavailable", zap.Error(resolved.Err))
-			writeSessionUnavailable(w)
+			writeSessionFailure(w, r, logger, "session store unavailable", resolved.Err)
 			return
 		case app.SessionSecondFactorRequired:
 			writeAdmissionError(w, http.StatusForbidden, "SECOND_FACTOR_REQUIRED", app.ErrSecondFactorRequired.Error())
@@ -101,8 +99,7 @@ func Auth(cfg AuthConfig, logger *zap.Logger, next http.Handler) http.Handler {
 				case errors.Is(err, app.ErrSecondFactorRequired):
 					writeAdmissionError(w, http.StatusForbidden, "SECOND_FACTOR_REQUIRED", app.ErrSecondFactorRequired.Error())
 				default:
-					logging.LoggerOr(r.Context(), logger).Warn("authentication unavailable", zap.Error(err))
-					writeSessionUnavailable(w)
+					writeSessionFailure(w, r, logger, "authentication unavailable", err)
 				}
 				return
 			}

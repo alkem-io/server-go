@@ -17,6 +17,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/logging"
 	"github.com/alkem-io/server-go/internal/session"
 )
 
@@ -110,7 +111,7 @@ func (s *Store) fetch(ctx context.Context, key string) ([]byte, error) {
 		return nil, domain.ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("session read: %w", err)
+		return nil, logging.Diagnostic("redis session read").Wrap(err)
 	}
 	return raw, nil
 }
@@ -134,7 +135,7 @@ func (s *Store) Get(ctx context.Context, sid string) (*session.Session, error) {
 		return nil, domain.ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("session read: %w", err)
+		return nil, logging.Diagnostic("redis session read").Wrap(err)
 	}
 	record, err := decodeRecord([]byte(values[0].(string)))
 	if err != nil {
@@ -161,7 +162,7 @@ return 1
 // updateAttempts bounds retries when a session record changes before an atomic write.
 const updateAttempts = 4
 
-var errUpdateContended = errors.New("the session changed under every update attempt")
+var errUpdateContended error = logging.Diagnostic("the session changed under every update attempt")
 
 // Update replaces a live session and never creates one: a session that expired (domain.ErrNotFound) or was torn down
 // (*session.TerminatedError) stays gone, and a record that does not decode is left as it is, so a request that raced a
@@ -195,17 +196,17 @@ func (s *Store) update(ctx context.Context, sessionKey string, change func(*sess
 		change(sess)
 		replacement, err := (payload{sess}).MarshalBinary()
 		if err != nil {
-			return fmt.Errorf("session update: %w", err)
+			return logging.Diagnostic("redis session update").Wrap(err)
 		}
 		swapped, err := swapScript.Run(ctx, s.rdb, []string{key}, current, replacement, s.ttl(sess).Milliseconds()).Int()
 		if err != nil {
-			return fmt.Errorf("session update: %w", err)
+			return logging.Diagnostic("redis session update").Wrap(err)
 		}
 		if swapped == 1 {
 			return nil
 		}
 	}
-	return fmt.Errorf("session update: %w", errUpdateContended)
+	return logging.Diagnostic("redis session update").Wrap(errUpdateContended)
 }
 
 // Destroy replaces the record with a tombstone so concurrent tabs read an

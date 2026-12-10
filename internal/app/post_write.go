@@ -54,7 +54,7 @@ func (s *PostService) Delete(ctx context.Context, id uuid.UUID) (uuid.UUID, erro
 			return err
 		}
 		parent = state.Parent
-		if err := retirePostInTx(ctx, tx, id); err != nil {
+		if err := RetireOwnedContent(ctx, tx, id); err != nil {
 			return err
 		}
 		if err := EntityChanged(ctx, tx, id); err != nil { // the projection removes the entries under the tombstone
@@ -95,7 +95,7 @@ func authorizePostDeletion(ctx context.Context, tx Transaction, id uuid.UUID) (*
 	return state, nil
 }
 
-func retirePostInTx(ctx context.Context, tx Transaction, ids ...uuid.UUID) error {
+func RetireOwnedContent(ctx context.Context, tx Transaction, ids ...uuid.UUID) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -113,7 +113,7 @@ func retireContentInTx(ctx context.Context, tx Transaction, tree []PostRetiremen
 		switch node.Type {
 		case "document":
 			documents = append(documents, node.ID)
-		case "post", "room", "space", "template", "innovation_pack", "innovation_hub":
+		case "post", "room", "space", "template", "innovation_pack", "innovation_hub", "knowledge_base":
 			retired = append(retired, node)
 		default:
 			return domain.ErrInvalid

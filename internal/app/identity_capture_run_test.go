@@ -66,6 +66,27 @@ func TestIdentityCaptureRunAcknowledgesCommittedBatchAndStopsOnMissingSource(t *
 	require.Equal(t, []int64{11, 13}, source.acked)
 }
 
+func TestIdentityCaptureRunAcknowledgesUnavailableRestore(t *testing.T) {
+	service, repository, provider, bootstrap := newBootstrap(t)
+	installed := bootstrap.generations[0]
+	repository.completed = &installed
+	repository.tx.binding.ParkedMode, repository.tx.binding.EntityType = "kept", "parked_actor"
+	repository.bindings[0] = repository.tx.binding
+	provider.observed[0].State = "active"
+	hint := IdentityCaptureHint{ID: 11, IdentityID: repository.tx.binding.IdentityID, Source: "identities", Op: "UPDATE", BatchIDs: []int64{11}}
+	ended := errors.New("capture fixture complete")
+	source := &captureRunSource{installed: installed, refusal: ended, hints: []IdentityCaptureHint{hint}}
+	source.beforeAck = func() {
+		require.False(t, repository.bound)
+		require.Zero(t, repository.tx.projects)
+		require.Equal(t, "kept", repository.tx.binding.ParkedMode)
+	}
+	service.Source = source
+	require.ErrorIs(t, service.projectHint(t.Context(), hint), ErrActorRestoreUnavailable)
+	require.ErrorIs(t, service.Run(t.Context(), time.Second), ended)
+	require.Equal(t, []int64{11}, source.acked)
+}
+
 func TestIdentityCaptureRunRetainsFailedBatch(t *testing.T) {
 	service, repository, _, bootstrap := newBootstrap(t)
 	installed := bootstrap.generations[0]

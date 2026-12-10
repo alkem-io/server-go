@@ -12,6 +12,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	searchadapter "github.com/alkem-io/server-go/internal/adapter/search"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 const ProjectionCapability = "search"
@@ -94,13 +95,13 @@ func (s *Service) Reconcile(ctx context.Context, targets []app.ReconcileTarget) 
 		var err error
 		plans, err = s.reconcile(ctx, entities)
 		if err != nil {
-			return nil, fmt.Errorf("read search projection: %w", err)
+			return nil, logging.Diagnostic("read search projection").Wrap(err)
 		}
 	}
 	if len(messageIDs) != 0 {
 		actions, err := s.messageActions(ctx, messageIDs)
 		if err != nil {
-			return nil, fmt.Errorf("read search messages: %w", err)
+			return nil, logging.Diagnostic("read search messages").Wrap(err)
 		}
 		for _, action := range actions {
 			plans[action.ID] = projection{actions: []searchadapter.Action{action}}
@@ -114,7 +115,7 @@ func (s *Service) Reconcile(ctx context.Context, targets []app.ReconcileTarget) 
 		// Keep the old entry until the sweep succeeds so retries can still identify it.
 		if err == nil && plan.sweep {
 			if err = s.deps.Index.DeleteByAncestor(ctx, id); err != nil {
-				err = fmt.Errorf("sweep search descendants: %w", err)
+				err = logging.Diagnostic("sweep search descendants").Wrap(err)
 			}
 		}
 		if err == nil {
@@ -133,22 +134,22 @@ func (s *Service) Prepare(ctx context.Context) error {
 		return nil
 	}
 	if err := s.deps.Index.Ensure(ctx); err != nil {
-		return fmt.Errorf("ensure search index: %w", err)
+		return logging.Diagnostic("ensure search index").Wrap(err)
 	}
 	if err := s.deps.Index.EnsureReadAlias(ctx); err != nil {
-		return fmt.Errorf("ensure search alias: %w", err)
+		return logging.Diagnostic("ensure search alias").Wrap(err)
 	}
 	current, err := s.deps.Index.ServesCurrent(ctx)
 	if err != nil {
-		return fmt.Errorf("read search alias: %w", err)
+		return logging.Diagnostic("read search alias").Wrap(err)
 	}
 	entries, err := s.deps.Index.Count(ctx)
 	if err != nil {
-		return fmt.Errorf("count search index: %w", err)
+		return logging.Diagnostic("count search index").Wrap(err)
 	}
 	if !current || entries == 0 {
 		if err := s.deps.QueueBackfill(ctx); err != nil {
-			return fmt.Errorf("enqueue search backfill: %w", err)
+			return logging.Diagnostic("enqueue search backfill").Wrap(err)
 		}
 	}
 	s.prepared.Store(true)
@@ -158,10 +159,10 @@ func (s *Service) Prepare(ctx context.Context) error {
 func (s *Service) writeActions(ctx context.Context, actions []searchadapter.Action) error {
 	rejected, err := s.deps.Index.Bulk(ctx, actions)
 	if err != nil {
-		return fmt.Errorf("write search index: %w", err)
+		return logging.Diagnostic("write search index").Wrap(err)
 	}
 	if len(rejected) != 0 {
-		return fmt.Errorf("search index rejected %d bulk items", len(rejected))
+		return logging.Diagnostic(fmt.Sprintf("search index rejected %d bulk items", len(rejected)))
 	}
 	return nil
 }

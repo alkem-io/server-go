@@ -56,7 +56,7 @@ func (s *OpsService) deleteProviderIdentity(ctx context.Context, id uuid.UUID) (
 	if err := s.platformOperation(ctx, "PLATFORM_USERS_ADMIN"); err != nil {
 		return uuid.Nil, err
 	}
-	// An existing binding needs actor SCRUB so the local graph is erased with the provider identity.
+	// A bound actor's provider identity is deleted by parking the actor (parkActor), so an existing binding refuses this command.
 	if _, err := s.LookupIdentityBinding(ctx, id); err == nil {
 		return uuid.Nil, domain.ErrConflict
 	} else if !errors.Is(err, domain.ErrNotFound) {

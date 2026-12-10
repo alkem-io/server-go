@@ -34,7 +34,7 @@ The vocabulary is a set of PostgreSQL enum types. Each has a label file in `db/s
 |---|---|---|
 | `authz_privilege` | What can be asked for | `READ`, `READ_META`, `UPDATE`, `DELETE`, `GRANT`, `CONTRIBUTE`, `CREATE_SUBSPACE`, `FILE_UPLOAD`, `PLATFORM_LIST_SPACES` |
 | `authz_relation` / `authz_credential_role` | Roles an actor can hold on an entity | `member`, `lead`, `admin`, `owner`, `associate`, `support`, `users-admin` |
-| `authz_edge_name` | Named paths from an entity to related entities | `auth_source` (the parent), `creator`, `root`, `ancestors`, `parent_spaces`, `host`, `account` |
+| `authz_edge_name` | Named paths from an entity to related entities | `auth_source` (the parent), `creator`, `root`, `platform_child`, `ancestors`, `parent_spaces`, `host`, `account` |
 | `authz_fact_name` | Typed facts a rule may read from an entity | `visibility`, `allow_subspaces`, `membership_policy`, `draft_filter` |
 | `authz_audience` | Classes of subject by actor type | `anonymous`, `registered` |
 | `authz_subject_match` | How a criterion matches the subject | `held`, `identity`, `audience` |
@@ -164,6 +164,15 @@ role), a `direction` (`forward`, `backward`), an optional `repeat` with a `pick`
 | `auth_source` | one `parent` step: the entity's parent |
 | `ancestors` | a repeated `parent` step picking `each`: every ancestor |
 | `root` | a repeated `parent` step including the origin, picking the `nearest` space whose parent is the platform |
+| `platform_child` | a repeated `parent` step including the origin, picking the `nearest` ancestor-or-self whose parent is the platform, of any type: the top-level space, user, organization or template the node lives under, or the `tombstones` umbrella for everything a space deletion moved there |
+
+A deleted space is moved under the `tombstones` umbrella (see [Data model](data-model.md#the-tombstones-umbrella)),
+and the rows name that node nowhere, so nothing is granted through it. The rules that give access without a role,
+such as a post, task or document creator reading their own content, are the ones that would otherwise keep
+working below the umbrella. Each of them carries a condition on `platform_child.entity_type` that lists the live
+platform children, so the rule stops matching once the node's `platform_child` is `tombstones`. A type newly
+placed directly under the platform has to be added to those lists; the guard checks in `db/guard-checks.sql` fail
+until it is.
 
 ### Criteria
 

@@ -15,7 +15,7 @@
 CREATE TYPE public.authz_entity_type AS ENUM (
   'platform','user','organization','virtual_contributor','service_actor','guest','parked_actor','account','space',
   'post','document','room','template','tombstone','membership_request','innovation_pack','innovation_hub','forum',
-  'forum_category','knowledge_base','ai_persona','messaging','ai_server','licensing','anonymous'
+  'forum_category','knowledge_base','ai_persona','messaging','ai_server','licensing','anonymous','tombstones'
 );
 
 CREATE TYPE public.authz_entity_kind AS ENUM (
