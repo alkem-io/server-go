@@ -240,7 +240,7 @@ Because the body is real rows, the same editors and intents work on it as on liv
 - A row cannot be moved across the boundary between live and template content; the transition is always a copy.
 - Search indexing and the candidate scans behind space lists skip rows whose `authoring_scope_id` is set.
 
-A template is ready when its body root exists and no document under it is still waiting for its first content (`template_ready` in `db/schema.sql`). `Template.ready` serves this, and using an unready template fails with `TEMPLATE_NOT_READY`.
+A template is ready when its body root exists and its required documents have their first content (`template_ready` in `db/schema.sql`). A space template can copy a post's whiteboard or memo slot as an empty document when that slot has no saved content. `Template.ready` serves this, and using an unready template fails with `TEMPLATE_NOT_READY`.
 
 ### Creating and editing
 

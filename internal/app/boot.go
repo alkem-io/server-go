@@ -23,8 +23,11 @@ var ErrUnsupportedNodeType = errors.New("unsupported node type")
 // PagePrivilegeSet selects the shared page evaluator’s affirmative verdict set.
 const PagePrivilegeSet = "can.privileges"
 
-// ForumPrivilegeSet selects the full verdict set for ForumCan, which posts do not expose.
+// ForumPrivilegeSet selects the full verdict set for forums and categories.
 const ForumPrivilegeSet = "forum.can.privileges"
+
+// PostPrivilegeSet selects the full verdict set for post cards.
+const PostPrivilegeSet = "post.can.privileges"
 
 type BootDocument map[uuid.UUID]*NodeHeader
 

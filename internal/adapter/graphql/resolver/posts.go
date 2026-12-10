@@ -307,8 +307,18 @@ func (r *postResolver) Space(_ context.Context, obj *model.Post) (*model.Space, 
 	if obj.Space != nil {
 		return obj.Space, nil
 	}
-	if header := obj.Document[obj.ID]; header != nil && header.ParentID != nil {
-		if parent := obj.Document[*header.ParentID]; parent != nil && parent.Type == "forum_category" {
+	for header := obj.Document[obj.ID]; header != nil && header.ParentID != nil && *header.ParentID != header.ID; {
+		header = obj.Document[*header.ParentID]
+		if header == nil {
+			break
+		}
+		switch header.Type {
+		case "space":
+			if header.Has("READ") {
+				return bootSpace(header, obj.Document), nil
+			}
+			return nil, domain.ErrNotFound
+		case "forum_category":
 			return nil, nil // a forum post has no containing space
 		}
 	}
@@ -318,7 +328,7 @@ func (r *postResolver) Space(_ context.Context, obj *model.Post) (*model.Space, 
 // bootPostCard maps a post the shared statement answered: its card and the face values its tier allowed.
 func bootPostCard(header *app.NodeHeader, headers app.BootDocument, address *string) (*model.Post, error) {
 	result := &model.Post{ID: header.ID, EntityType: header.Type, URL: address, About: bootAbout(header), Tags: orEmpty(header.Tags),
-		Can: &model.PostCan{Header: header}, Document: headers} // no Space: the card has no producer for it, so Post.space answers UNAVAILABLE
+		Can: &model.PostCan{Header: header}, Document: headers}
 	if header.Handle != nil {
 		result.Handle = *header.Handle
 	}
@@ -711,6 +721,7 @@ func postReadFields(operation *graphql.OperationContext, selections ast.Selectio
 
 func selectPostHeaders(operation *graphql.OperationContext, selections ast.SelectionSet, fields *app.PostReadFields) {
 	selection := spaceSelection(operation, postHeaderFields(operation, selections))
+	selection.Can = slices.DeleteFunc(selection.Can, func(field string) bool { return field == app.PostPrivilegeSet })
 	selection.Parents = selection.Parents || fields.Content
 	fields.HeaderSelection = &selection
 }

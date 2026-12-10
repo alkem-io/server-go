@@ -759,6 +759,36 @@ JOIN attribute_type a ON a.id=s.attribute_type_id WHERE s.owner_entity_id=$1 AND
 	})
 }
 
+func TestTaskCardServesItsFullPrivilegeSetOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	board, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("task_board", "Board", map[string]any{}, nil))
+	require.Empty(t, codes)
+	var task uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,stage_id)
+SELECT create_entity_with_profile('post',$1,NULL,'Task',NULL,NULL,$2),'task',c.id
+FROM choice c JOIN choice_set s ON s.id=c.choice_set_id
+WHERE s.owner_entity_id=$1 ORDER BY c.sort_order LIMIT 1 RETURNING id`, board, f.member).Scan(&task))
+	type taskCard struct {
+		ID  uuid.UUID
+		Can struct{ Privileges []string }
+	}
+	var nested struct {
+		Node struct{ Content struct{ Tasks []taskCard } }
+	}
+	const query = `query($id:UUID!){node(id:$id){... on Post{content{... on TaskBoardContent{tasks{id can{privileges}}}}}}}`
+	require.Empty(t, f.call(t, f.member, query, map[string]any{"id": board}, &nested))
+	require.Len(t, nested.Node.Content.Tasks, 1)
+	var direct struct{ Node taskCard }
+	const directQuery = `query($id:UUID!){node(id:$id){... on Post{id can{privileges}}}}`
+	require.Empty(t, f.call(t, f.member, directQuery, map[string]any{"id": task}, &direct))
+	require.Subset(t, direct.Node.Can.Privileges, []string{"READ", "UPDATE", "DELETE"})
+	child := nested.Node.Content.Tasks[0]
+	require.Equal(t, task, child.ID)
+	require.ElementsMatch(t, direct.Node.Can.Privileges, child.Can.Privileges)
+}
+
 func TestCorePostPageBatchesTaskBoards(t *testing.T) {
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})

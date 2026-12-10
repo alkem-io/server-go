@@ -2763,9 +2763,9 @@ END $$;
 CREATE TRIGGER authoring_01_policy BEFORE INSERT OR UPDATE OF parent_id ON entity
   FOR EACH ROW WHEN (NEW.authoring_scope_id IS NOT NULL) EXECUTE FUNCTION trg_template_construction();
 CREATE OR REPLACE FUNCTION template_ready(p_id uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
-  SELECT COALESCE((SELECT
-    (k.body_root_type IS NULL OR EXISTS(SELECT 1 FROM entity WHERE parent_id=t.id AND entity_type=k.body_root_type))
-    AND NOT EXISTS(SELECT 1 FROM entity_subtree(t.id) x JOIN document d ON d.id=x.id WHERE d.content_version=0)
+  SELECT COALESCE((SELECT (k.body_root_type IS NULL OR EXISTS(SELECT 1 FROM entity WHERE parent_id=t.id AND entity_type=k.body_root_type))
+    AND NOT EXISTS(SELECT FROM entity_subtree(t.id) x JOIN document d USING(id) JOIN entity e USING(id) LEFT JOIN post p ON p.id=e.parent_id
+      WHERE d.content_version=0 AND NOT (t.kind='space' AND p.id IS NOT NULL AND d.content_file_id IS NULL AND d.role IN ('content','response_default') AND d.doc_type IN ('richtext','excalidraw')))
     FROM template t JOIN template_kind k ON k.kind=t.kind WHERE t.id=p_id),false)
 $$;
 CREATE OR REPLACE FUNCTION trg_template_shape() RETURNS trigger LANGUAGE plpgsql AS $$
