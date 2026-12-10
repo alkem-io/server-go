@@ -24,6 +24,10 @@ CI runs on every pull request and on pushes to `develop` and `main`. It runs the
 The `sonarqube` and `trivy` jobs are advisory. A pull request that changes `Dockerfile`, `.dockerignore`,
 `go.mod` or `go.sum` also builds the images.
 
+A pull request that changes the authorization rules under `db/seed/rules/` or the native extension under
+`integration/authz/native/` also needs the maintainer's approval of its head commit: the `authz-approval`
+workflow fails until then. Propose such a change as an issue first; see rule 5 in [AGENTS.md](AGENTS.md).
+
 Run the same checks locally before you push:
 
 ```sh

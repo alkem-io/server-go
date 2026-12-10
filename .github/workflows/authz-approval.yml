@@ -1,0 +1,52 @@
+# Fails a pull request that changes the authorization rules or the native extension until the maintainer has approved
+# its current head commit (AGENTS.md rule 5). A later push needs a new approval. A pull request the maintainer opened
+# passes: GitHub lets nobody approve their own.
+# pull_request_target runs this file as it is on the base branch, so a pull request cannot edit the check it is judged
+# by, and no step checks out or runs the pull request's code. The review trigger re-evaluates after an approval.
+# The check blocks a merge only where branch protection requires it.
+name: Authorization approval
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  pull_request_review:
+    types: [submitted, dismissed]
+concurrency:
+  group: authz-approval-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  pull-requests: read
+jobs:
+  authz-approval:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      MAINTAINER: antst
+    steps:
+      - name: Require the maintainer's approval for an authorization change
+        run: |
+          set -euo pipefail
+          touched=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' \
+            | grep -E '^(db/seed/rules/|integration/authz/native/)' | sort -u || true)
+          if [[ -z $touched ]]; then
+            echo 'No authorization path changed.'
+            exit 0
+          fi
+          read -r author head < <(gh api "repos/$REPO/pulls/$PR" --jq '"\(.user.login) \(.head.sha)"')
+          if [[ $author == "$MAINTAINER" ]]; then
+            echo "Opened by $MAINTAINER."
+            exit 0
+          fi
+          # The maintainer's last verdict on the head commit decides; a comment is not a verdict.
+          verdict=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
+            --jq ".[] | select(.user.login == \"$MAINTAINER\" and .commit_id == \"$head\" and .state != \"COMMENTED\") | .state" \
+            | tail -n 1)
+          if [[ $verdict == APPROVED ]]; then
+            echo "Approved by $MAINTAINER at $head."
+            exit 0
+          fi
+          echo "::error::This pull request changes the authorization rules or the native extension and $MAINTAINER has not approved commit $head."
+          echo 'Changed paths:'
+          echo "$touched"
+          exit 1

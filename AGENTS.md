@@ -90,7 +90,9 @@ Most of these are enforced by a gate or the linter. Follow them from the start i
    `gh issue create --repo alkem-io/server-go --assignee antst`, titled `Authorization change request: …`,
    with three sections: what prompted it (the task, what you observed, paths and output), the proposed change
    (the exact rows or code, as a diff) and why (why the current rules do not cover the case, and what you
-   ruled out first). Report the issue's URL and carry on only with work that does not depend on it.
+   ruled out first). Report the issue's URL and carry on only with work that does not depend on it. The
+   `authz-approval` workflow fails a pull request that changes these paths until `antst` has approved its head
+   commit.
 6. **Entity rows come from the database factory functions.** No query or Go string inserts directly into the
    core entity and authorization tables.
 7. **Side effects go through the outbox.** A write commits its `outbox` row in the same transaction as the
