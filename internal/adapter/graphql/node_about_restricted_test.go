@@ -560,20 +560,27 @@ func TestPlatformSpaceNavigationStopsAtTombstones(t *testing.T) {
 	require.Equal(t, "tombstones", parentType)
 
 	const query = `query($root:UUID!,$after:String){subtree(root:$root,maxDepth:2,types:["space"],stopAt:["template"],first:1,after:$after){
- pageInfo{hasNextPage endCursor} edges{node{id}}}}`
-	vars := map[string]any{"root": entity.PlatformID}
-	for i, id := range []uuid.UUID{f.root, child} {
-		var result subtreeResponse
-		f.post(t, f.actor, query, vars, &result)
-		require.Equal(t, []uuid.UUID{id}, result.ids(t))
-		require.Equal(t, i == 0, result.Data.Subtree.PageInfo.HasNext)
-		require.NotNil(t, result.Data.Subtree.PageInfo.After)
-		vars["after"] = result.Data.Subtree.PageInfo.After
+ pageInfo{hasNextPage endCursor} edges{node{id %s}}}}`
+	for _, shape := range []struct{ statement, fields string }{
+		{"ReadSpaceNavigation", ""},
+		{"ReadSubtreePage", "... on Space{about{description}}"},
+	} {
+		t.Run(shape.statement, func(t *testing.T) {
+			vars := map[string]any{"root": entity.PlatformID}
+			for i, id := range []uuid.UUID{f.root, child} {
+				var result subtreeResponse
+				f.post(t, f.actor, fmt.Sprintf(query, shape.fields), vars, &result)
+				require.Equal(t, []uuid.UUID{id}, result.ids(t))
+				require.Equal(t, i == 0, result.Data.Subtree.PageInfo.HasNext)
+				require.NotNil(t, result.Data.Subtree.PageInfo.After)
+				vars["after"] = result.Data.Subtree.PageInfo.After
 
-		sent := f.trace.page.Load()
-		require.NotNil(t, sent)
-		require.Equal(t, "ReadSpaceNavigation", pgscope.StatementName(sent.SQL))
-		require.Contains(t, sent.Args, []string{"template", "tombstones"}, "the native walk stops at the deleted branch on both pages")
+				sent := f.trace.page.Load()
+				require.NotNil(t, sent)
+				require.Equal(t, shape.statement, pgscope.StatementName(sent.SQL))
+				require.Contains(t, sent.Args, []string{"template", "tombstones"}, "the native walk stops at the deleted branch on both pages")
+			}
+		})
 	}
 	require.Equal(t, int64(2), f.trace.navigation.Load())
 }
