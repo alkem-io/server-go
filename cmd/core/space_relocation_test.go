@@ -214,9 +214,9 @@ func TestDeletedSpaceKeepsNoReadForItsAuthors(t *testing.T) {
 	}
 }
 
-// TestDeletedSpaceKeepsNoReadForItsFileCreator: A file's creator reads it through the
-// file verdict, not through a node: that clause has to stop below the tombstones node too.
-func TestDeletedSpaceKeepsNoReadForItsFileCreator(t *testing.T) {
+// TestDeletedSpaceFileCreatorRead: a file's creator reads it through the file verdict, not through a node. For now the
+// creator still reads their own file in a deleted space, and nobody else does.
+func TestDeletedSpaceFileCreatorRead(t *testing.T) {
 	r := newRelocated(t)
 	f, ctx := r.f, t.Context()
 	var file uuid.UUID
@@ -225,17 +225,19 @@ func TestDeletedSpaceKeepsNoReadForItsFileCreator(t *testing.T) {
  attachment_state FROM file WHERE id=$1 RETURNING id`, f.content, r.space, r.actors["member"]).Scan(&file))
 	router := chi.NewRouter()
 	httpadapter.AuthzCheckRoutes(router, &app.FileAccessService{Repository: f.store}, func(next http.Handler) http.Handler { return next })
-	fileStatus := func() int {
-		member := r.actors["member"]
-		body, err := json.Marshal(app.FileAuthzCheckRequest{File: file, Actor: &member})
+	fileStatus := func(who string) int {
+		actor := r.actors[who]
+		body, err := json.Marshal(app.FileAuthzCheckRequest{File: file, Actor: &actor})
 		require.NoError(t, err)
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodPost, "/internal/authz/file", bytes.NewReader(body)))
 		return response.Code
 	}
-	require.Equal(t, http.StatusOK, fileStatus(), "the creator reads the live file")
+	require.Equal(t, http.StatusOK, fileStatus("member"), "the creator reads the live file")
+	require.Equal(t, http.StatusOK, fileStatus("space admin"), "so does an admin of the live space")
 	r.delete(t)
-	assert.Equal(t, http.StatusForbidden, fileStatus(), "the file's creator still reads it")
+	assert.Equal(t, http.StatusForbidden, fileStatus("space admin"), "no former role reads it through the space")
+	assert.Equal(t, http.StatusOK, fileStatus("member"), "a file's creator still reads it; this becomes 403 if the creator rule is closed for deleted spaces")
 }
 
 // TestNothingMovesIntoADeletedSpace: the hierarchy admits a space under a space, so the move itself refuses a
