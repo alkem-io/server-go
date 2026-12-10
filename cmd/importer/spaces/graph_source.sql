@@ -1,5 +1,5 @@
 WITH source_spaces AS (
- SELECT 'space' source_table,s.id,s."rowId" row_id,s."parentSpaceId" parent_id,s."accountId" account_id,
+ SELECT 'space' source_table,s.id,s."rowId" row_id,s."parentSpaceId" parent_id,s.level,s."accountId" account_id,
         a."createdDate" created_at,a."updatedDate" updated_at,a."nameID" handle,
         s.settings,s.visibility,s."sortOrder" sort_order,s.pinned,s."storageAggregatorId" storage_id,
         s."aboutId" about_id,s."collaborationId" collaboration_id,a."profileId" actor_profile_id,
@@ -7,10 +7,13 @@ WITH source_spaces AS (
  FROM admitted.space s LEFT JOIN admitted.actor a ON a.id=s.id
  WHERE NOT $1::boolean
  UNION ALL
- SELECT 'template_content_space',s.id,s."rowId",s."parentSpaceId",NULL,
+ SELECT 'template_content_space',s.id,s."rowId",s."parentSpaceId",s.level,NULL,
         s."createdDate",s."updatedDate",t."nameID",s.settings,NULL,0,false,NULL,s."aboutId",s."collaborationId",NULL,NULL,t.id
  FROM admitted.template_content_space s LEFT JOIN admitted.template t ON t."contentSpaceId"=s.id
  WHERE $1::boolean
+), first_sidebars AS (
+ SELECT DISTINCT ON (st."innovationFlowId") st."innovationFlowId" flow_id,st.settings->'sidebar' sidebar
+ FROM admitted.innovation_flow_state st ORDER BY st."innovationFlowId",st."sortOrder",st.id
 ), projected AS (
  SELECT s.source_table,s.id,s.row_id,s.parent_id,s.account_id,s.created_at,s.updated_at,
         CASE WHEN s.source_table='template_content_space' AND p."displayName" ~ '[^[:space:]]' THEN btrim(p."displayName") ELSE s.handle END handle,
@@ -34,15 +37,15 @@ WITH source_spaces AS (
           'user_information_visibility',CASE s.settings#>>'{privacy,userInformationVisibility}'
            WHEN 'members-only' THEN 'members' WHEN 'follow-space-visibility' THEN 'space' END,
           'sort_mode',s.settings->'sortMode','video_call_room_id',s.storage_id,
-          'subspace_sidebar',CASE WHEN s.parent_id IS NOT NULL THEN (
-           SELECT st.settings->'sidebar' FROM admitted.innovation_flow_state st
-           WHERE st."innovationFlowId"=c."innovationFlowId" ORDER BY st."sortOrder",st.id LIMIT 1) END)) settings,
+          'subspace_sidebar',sidebar.sidebar)) settings,
         s.settings#>'{membership,trustedOrganizations}' trusted_orgs,
         b."allowedMimeTypes" source_mime,b."maxFileSize" source_max_file_size
  FROM source_spaces s LEFT JOIN admitted.space_about a ON a.id=s.about_id
  LEFT JOIN admitted.profile p ON p.id=a."profileId"
  LEFT JOIN admitted.profile ap ON ap.id=s.actor_profile_id
  LEFT JOIN admitted.collaboration c ON c.id=s.collaboration_id
+ LEFT JOIN first_sidebars sidebar ON sidebar.flow_id=c."innovationFlowId"
+  AND (s.parent_id IS NOT NULL OR (s.source_table='template_content_space' AND s.level IN (1,2)))
  LEFT JOIN admitted.storage_aggregator ag ON ag.id=s.storage_id
  LEFT JOIN admitted.storage_bucket b ON b.id=coalesce(ag."directStorageId",p."storageBucketId")
 )
