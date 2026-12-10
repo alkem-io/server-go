@@ -201,7 +201,7 @@ A notification purpose is an `attribute_type` row with `kind = 'notification'`. 
 | `debounce` | Per channel: `mode` (`immediate`, `leading` or `digest`) with `quiet` and `max` in seconds |
 | `channels_by_actor_kind` | Channel restrictions by recipient type; guests receive none |
 | `support_fallback` | Whether an email may go to the platform support address when there is no other destination |
-| `source_privilege` | The privilege a recipient must hold on the fact's aggregate, and on every space or room an inbox notice references; `READ` when absent (see below) |
+| `source_privilege` | The privilege a recipient must hold on the fact's aggregate and the source of an inbox notice. The default is `READ`. |
 
 `db/notification-catalog.tsv` lists the user-facing purposes with their category, channels and defaults, and is read by the test fixtures in `internal/testkit`. Clients read the live registry through the `notificationKinds` query.
 
@@ -209,7 +209,7 @@ For example, `post.published.v1` produces `post_published`, `member.joined.v1` p
 
 Most purposes are `immediate` on every channel. The two conversation-message purposes are `digest` on push and email, and the reaction purpose is `leading` on email.
 
-Four purposes declare `source_privilege: READ_META`: `invitation_received`, `organization_invited_to_space`, `vc_invited` and `user_membership_space_community_joined` (which also carries the declined-application notice). They are addressed to actors outside the space: an invitee, the admins of an invited organization or virtual contributor, a declined applicant. Such an actor holds `READ_META` on the space, the card they are shown, but not `READ`: on a top-level space (`parent_rights_policy` `closed`) the invitee role grants `READ` only under `inherit`, and an applicant holds no role. `READ_META` lapses with the space as `READ` does, so an archived or deleted space reaches no one. Every other purpose keeps the `READ` default.
+Four purposes declare `source_privilege: READ_META`: `invitation_received`, `organization_invited_to_space`, `vc_invited` and `user_membership_space_community_joined` (which also carries the declined-application notice). They are addressed to actors outside the space: an invitee, the admins of an invited organization or virtual contributor, a declined applicant. Such an actor holds `READ_META` on the space, the card they are shown, but not `READ`: on a top-level space (`parent_rights_policy` `closed`) the invitee role grants `READ` only under `inherit`, and an applicant holds no role. `READ_META` lapses with the space as `READ` does, so an archived or deleted space reaches no one. Organization applications, associate joins and invitation outcomes addressed to organization admins require `GRANT` on the organization. Support fallback for applications still routes to the configured email destination.
 
 ### Intake
 
@@ -236,7 +236,7 @@ If the source or its sender has been removed or erased by the time intake runs, 
 - `payload` is frozen at intake (names, titles, references).
 - `state` is `unread`, `read` or `archived`; marks are the recipient's own data.
 
-A notice is listed only while its reader still holds the purpose's `source_privilege` on every space and room the payload references (`refs.spaces`, `refs.rooms`); a contact-message notice is also checked for `READ` on the message's scope. Losing the privilege hides the notice without deleting it.
+A notice is listed only while its reader still holds the purpose's source privilege on each referenced space and room. A purpose that declares its source privilege uses organization references when the payload has no space reference. A contact-message notice also requires `READ` on the message's scope. Losing the privilege hides the notice without deleting it.
 
 Clients use `notifications` (paged, filterable by category, archived rows hidden), `viewer.unread`, `markNotifications`, and the `notificationsUnreadCount` subscription. The inbox is the caller's own; an anonymous caller gets an empty page.
 
