@@ -15,8 +15,8 @@ var platformUsers = []app.NewUser{
 }
 
 var sdgs = []app.ChoiceInput{
-	{Value: "4", Description: new("Quality education"), SortOrder: 4, Settings: json.RawMessage(`{}`)},
-	{Value: "7", Description: new("Affordable and clean energy"), SortOrder: 7, Settings: json.RawMessage(`{}`)},
+	{Key: "4", Value: "Quality education", SortOrder: 4, Settings: json.RawMessage("{\"key\":\"4\"}")},
+	{Key: "7", Value: "Affordable and clean energy", SortOrder: 7, Settings: json.RawMessage("{\"key\":\"7\"}")},
 }
 
 var licensePlans = []LicensePlan{
