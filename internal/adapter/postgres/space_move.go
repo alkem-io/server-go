@@ -124,6 +124,10 @@ func (r spaceWrites) SelectOwnedAgentKnowledge(ctx context.Context, agent, sourc
 func (s *Store) ReadAgentKnowledge(ctx context.Context, id uuid.UUID) (app.AgentKnowledge, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (app.AgentKnowledge, error) {
 		row, err := bound.q.ReadAgentKnowledge(ctx, id)
-		return app.AgentKnowledge{Kind: row.Kind, Space: row.Space, ReferencePrivilege: row.ReferencePrivilege}, mapErr(err)
+		knowledge := app.AgentKnowledge{Kind: row.Kind, Space: row.Space, ReferencePrivilege: row.ReferencePrivilege}
+		if row.OwnedKnowledge {
+			knowledge.ContentsVisible = &row.ContentsVisible
+		}
+		return knowledge, mapErr(err)
 	})
 }

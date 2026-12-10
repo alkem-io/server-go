@@ -184,6 +184,32 @@ func TestIssuedPlatformRoleNotifications(t *testing.T) {
 	require.Zero(t, count)
 }
 
+func TestPostReactorIdentitiesUsePlatformReadUsers(t *testing.T) {
+	f := newOutcomePostFixture(t)
+	member, _ := inviteUser(t, f.pool, "Reactor")
+	f.grant(t, member, f.space, "member")
+	post := createOutcomePost(t, f, f.admin, f.space, "text", "Reaction post", nil, true)
+	const react = `mutation($id:UUID!){react(post:$id,emoji:"heart"){id}}`
+	require.Empty(t, f.do(t, member, react, map[string]any{"id": post}).Errors)
+	const reactions = `reactions{total reactors{emoji actor{id}}}`
+	const read = `query($id:UUID!){post(id:$id){` + reactions + `}}`
+	const node = `query($id:UUID!){node(id:$id){... on Post{` + reactions + `}}}`
+	const subtree = `query($id:UUID!){subtree(root:$id,maxDepth:0,includeRoot:true){edges{node{... on Post{` + reactions + `}}}}}`
+	face := `{"reactions":{"total":1,"reactors":[{"emoji":"heart","actor":{"id":"` + member.String() + `"}}]}}`
+	for _, entry := range []struct{ query, want string }{
+		{read, `{"post":` + face + `}`},
+		{node, `{"node":` + face + `}`},
+		{subtree, `{"subtree":{"edges":[{"node":` + face + `}]}}`},
+	} {
+		answer := f.do(t, f.admin, entry.query, map[string]any{"id": post})
+		require.Empty(t, answer.Errors)
+		require.JSONEq(t, entry.want, string(answer.Data))
+	}
+	answer := f.do(t, entity.AnonymousActorID, read, map[string]any{"id": post})
+	require.Empty(t, answer.Errors)
+	require.JSONEq(t, `{"post":{"reactions":{"total":1,"reactors":null}}}`, string(answer.Data))
+}
+
 func TestIssuedForumAndReactionNotifications(t *testing.T) {
 	f := newOutcomePostFixture(t)
 	member, _ := inviteUser(t, f.pool, "Reaction member")

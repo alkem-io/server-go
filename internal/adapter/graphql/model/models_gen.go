@@ -140,31 +140,32 @@ type AdminResetUserSecondFactorResult struct {
 }
 
 type Agent struct {
-	Settings             any               `json:"settings,omitempty"`
-	NotificationPrefs    any               `json:"notificationPrefs,omitempty"`
-	EntityType           string            `json:"entityType"`
-	ID                   uuid.UUID         `json:"id"`
-	ActorType            string            `json:"actorType"`
-	About                *About            `json:"about"`
-	URL                  *string           `json:"url,omitempty"`
-	Handle               string            `json:"handle"`
-	Kind                 AgentKind         `json:"kind"`
-	Promote              *bool             `json:"promote,omitempty"`
-	Listed               bool              `json:"listed"`
-	SearchVisibility     SearchVisibility  `json:"searchVisibility"`
-	Keywords             []string          `json:"keywords"`
-	Links                []Link            `json:"links"`
-	Account              *AccountSummary   `json:"account,omitempty"`
-	Engine               *AiEngine         `json:"engine,omitempty"`
-	KnowledgeKind        *string           `json:"knowledgeKind,omitempty"`
-	KnowledgeDescription *string           `json:"knowledgeDescription,omitempty"`
-	Config               any               `json:"config,omitempty"`
-	Knowledge            *Space            `json:"knowledge,omitempty"`
-	ModelCard            *AgentModelCard   `json:"modelCard,omitempty"`
-	Memberships          []SpaceMembership `json:"memberships"`
-	Can                  *ActorCan         `json:"can"`
-	Document             app.BootDocument  `json:"-"`
-	Header               *app.NodeHeader   `json:"-"`
+	Settings                 any               `json:"settings,omitempty"`
+	NotificationPrefs        any               `json:"notificationPrefs,omitempty"`
+	EntityType               string            `json:"entityType"`
+	ID                       uuid.UUID         `json:"id"`
+	ActorType                string            `json:"actorType"`
+	About                    *About            `json:"about"`
+	URL                      *string           `json:"url,omitempty"`
+	Handle                   string            `json:"handle"`
+	Kind                     AgentKind         `json:"kind"`
+	Promote                  *bool             `json:"promote,omitempty"`
+	Listed                   bool              `json:"listed"`
+	SearchVisibility         SearchVisibility  `json:"searchVisibility"`
+	Keywords                 []string          `json:"keywords"`
+	Links                    []Link            `json:"links"`
+	Account                  *AccountSummary   `json:"account,omitempty"`
+	Engine                   *AiEngine         `json:"engine,omitempty"`
+	KnowledgeKind            *string           `json:"knowledgeKind,omitempty"`
+	KnowledgeDescription     *string           `json:"knowledgeDescription,omitempty"`
+	KnowledgeContentsVisible *bool             `json:"knowledgeContentsVisible,omitempty"`
+	Config                   any               `json:"config,omitempty"`
+	Knowledge                *Space            `json:"knowledge,omitempty"`
+	ModelCard                *AgentModelCard   `json:"modelCard,omitempty"`
+	Memberships              []SpaceMembership `json:"memberships"`
+	Can                      *ActorCan         `json:"can"`
+	Document                 app.BootDocument  `json:"-"`
+	Header                   *app.NodeHeader   `json:"-"`
 }
 
 func (Agent) IsNode() {}

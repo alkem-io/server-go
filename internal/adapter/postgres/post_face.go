@@ -355,6 +355,9 @@ func assemblePostContent(row *sqlc.ReadPostFaceRow, source app.PostFaceRow, item
 
 func faceContributors(row *sqlc.ReadPostFaceRow, source app.PostFaceRow) app.PostContributorsContent {
 	content := app.PostContributorsContent{Settings: row.PostSettings, SelectedIDs: row.SelectedIds, ReferencesOnly: source.ContributorRefsOnly}
+	if !row.ContributorAccess {
+		return content
+	}
 	if slices.Contains(source.Allowed, "contributors") {
 		content.Entries = make([]app.PostContributor, len(row.ContributorIds))
 		for i, id := range row.ContributorIds {

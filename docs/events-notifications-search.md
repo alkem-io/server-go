@@ -179,7 +179,7 @@ The `activity` table is an append-only event log, range-partitioned by `created_
 
 The `activity.materialize` handler re-reads the source outbox row, verifies that the message matches it, redacts erased actor facts from the payload, and inserts one row whose `id`, `type`, `actor_id`, `subject_id`, `scope_id` (containing space) and `root_id` (top-level space) come from the SQL function `activity_projection`. The insert is skipped when the row already exists, when a referenced entity is gone, or when the kind's activity retention has passed. The handler reports the outcome as `applied`, `duplicate`, `invalid`, `not_selected` or `activation_age_exceeded`. After commit a `created` live signal goes to the spaces above the scope.
 
-Kinds bound to `activity` include the `activity.*` family, `post.published.v1`, `post.response.created.v1` and `member.joined.v1`.
+Kinds bound to `activity` include the `activity.*` family, `post.published.v1`, `post.response.created.v1` and `member.joined.v1`. Creating a text response or task under a published post in a space records `post-created` activity.
 
 The two whiteboard content kinds are enqueued by the collaboration service's save, not by a GraphQL mutation. A live editing connection is noted the first time it changes a whiteboard; the next save records the document's new version and, in the same transaction, one fact per noted connection, attributed to that connection's editor (`SaveCollaborationDocument` in `internal/adapter/postgres/collaboration.go`). `activity.whiteboard.framing.content.modified.v1` is for a whiteboard that is a callout's content, `activity.whiteboard.content.modified.v1` for one that is a response. A save attempt carries its editors once, so a failed save records no activity for them.
 
@@ -189,7 +189,7 @@ The GraphQL queries `activity` and `spaceActivity` (`internal/adapter/graphql/sc
 
 ### Purposes
 
-A notification purpose is an `attribute_type` row with `kind = 'notification'`. The seed declares 48. Each declares:
+A notification purpose is an `attribute_type` row with `kind = 'notification'`. Each declares:
 
 | Option | Meaning |
 |---|---|

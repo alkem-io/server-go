@@ -119,6 +119,7 @@ var AttributeTypes = []AttributeType{
 	{Namespace: "core", Name: "organization_admin_associate_invitation_response", Kind: "notification", Governs: "value"},
 	{Namespace: "core", Name: "organization_admin_associate_joined", Kind: "notification", Governs: "value"},
 	{Namespace: "core", Name: "organization_associate_application", Kind: "notification", Governs: "value"},
+	{Namespace: "core", Name: "organization_associate_invitation_user_platform", Kind: "notification", Governs: "value"},
 	{Namespace: "core", Name: "organization_contact", Kind: "setting", Governs: "value"},
 	{Namespace: "core", Name: "organization_invited_to_space", Kind: "notification", Governs: "value"},
 	{Namespace: "core", Name: "organization_mention", Kind: "notification", Governs: "value"},

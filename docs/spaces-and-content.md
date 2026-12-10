@@ -155,6 +155,8 @@ Kinds are rows of `post_kind` (`db/seed/types/post_kind.tsv`). `role` says wheth
 
 Kind-specific behaviour lives only in `internal/kind/`: each kind registers a `PostHandler` (`Validate`, `BeforeCreate`, `SideEffects`, `Export`, `Upgrade`, `Resolve`), and kinds without one use the default handler. The app layer looks the handler up by kind rather than branching on it. Kind metadata is also served to clients through `Config.postKinds`, including each kind's blueprint and settings schemas.
 
+A visitor who can read a Contributors post in a public, non-archived space can see its roster and counts. The host's members-only setting and each contributor's `READ_META` verdict still apply. Other hosts retain the platform `READ_USERS` requirement for these fields. A readable post's reaction totals are available separately from the reactor identities, which require platform `READ_USERS`.
+
 ### Creating a post
 
 `createPost(input: {parent, stage, handle, blueprint, template, publish, notify})` returns a `BlueprintResult` (`internal/app/content_create.go`). The blueprint is a versioned JSON envelope with one root node of type `post`; it is the same format a template uses to transport a post.

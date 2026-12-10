@@ -67,6 +67,15 @@ type AgentKnowledge struct {
 	Kind               string
 	Space              uuid.UUID
 	ReferencePrivilege string
+	ContentsVisible    *bool
+}
+
+func (s *BootService) ContributorKnowledgeContentsVisible(ctx context.Context, contributor *NodeHeader) (*bool, error) {
+	if contributor == nil || contributor.Type != "virtual_contributor" || !contributor.CanReadField("knowledgeContentsVisible") {
+		return nil, nil
+	}
+	knowledge, err := s.Repository.ReadAgentKnowledge(ctx, contributor.ID)
+	return knowledge.ContentsVisible, err
 }
 
 func (s *BootService) readAgentDetails(ctx context.Context, agent *NodeHeader, headers BootDocument, selection SpaceSelection) error {

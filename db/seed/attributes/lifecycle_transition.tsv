@@ -28,6 +28,7 @@ identity_binding	unconfirmed	delete	deleted		read
 membership_request:application	approving	APPROVED	approved	GRANT	privilege	
 membership_request:application	approving	REJECT	rejected	UPDATE	privilege	
 membership_request:application	new	APPROVE	approving	GRANT	privilege	
+membership_request:application	new	CANCEL	cancelled	DELETE	privilege	
 membership_request:application	new	REJECT	rejected	UPDATE	privilege	
 membership_request:application	rejected	ARCHIVE	archived	UPDATE	privilege	
 membership_request:application	rejected	REOPEN	new	UPDATE	privilege	

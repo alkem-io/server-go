@@ -1523,14 +1523,15 @@ ON CONFLICT DO NOTHING`, []any{f.member, org, vc, host, f.outsider}},
 		RoleLabel  string
 		JoinedDate *time.Time
 	}
+	type contributor struct {
+		ID        uuid.UUID
+		ActorType string
+		Typename  string `json:"__typename"`
+		About     struct{ DisplayName string }
+	}
 	type content struct {
-		Settings     json.RawMessage
-		Contributors []struct {
-			ID        uuid.UUID
-			ActorType string
-			Typename  string `json:"__typename"`
-			About     struct{ DisplayName string }
-		}
+		Settings            json.RawMessage
+		Contributors        []contributor
 		SelectedIDs         []uuid.UUID
 		ContributorDetails  []contributorDetail
 		OrganizationDetails []contributorDetail
@@ -1635,11 +1636,24 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 			}
 		}
 	}
-	masked, _ := read(entity.AnonymousActorID, post, `content{... on ContributorsContent{settings contributors{id} contributorDetails{roleLabel joinedDate} counts{type count}}}`)
-	require.NotEmpty(t, masked.Settings, "the post is readable without platform READ_USERS")
+	const roster = `content{... on ContributorsContent{settings contributors{id} contributorDetails{roleLabel joinedDate} counts{type count}}}`
+	public, _ := read(entity.AnonymousActorID, post, roster)
+	require.NotEmpty(t, public.Settings)
+	require.Contains(t, public.Counts, count{"user", 2})
+	require.NotEmpty(t, public.ContributorDetails)
+	require.True(t, slices.ContainsFunc(public.Contributors, func(actor contributor) bool {
+		return actor.ID == f.member
+	}))
+	const setAudience = `UPDATE entity_fact SET value=ROW('string',NULL,NULL,$2)::authz_scalar
+ WHERE entity_id=$1 AND fact_id='parent_rights_policy'`
+	_, err = f.pool.Exec(t.Context(), setAudience, host, "closed")
+	require.NoError(t, err)
+	masked, _ := read(entity.AnonymousActorID, post, roster)
 	require.Nil(t, masked.Contributors)
 	require.Nil(t, masked.ContributorDetails)
 	require.Nil(t, masked.Counts)
+	_, err = f.pool.Exec(t.Context(), setAudience, host, "inherit")
+	require.NoError(t, err)
 	counts, countTrace := read(f.member, post, `content{... on ContributorsContent{counts{type count}}}`)
 	require.Equal(t, auto.Counts, counts.Counts)
 	require.Equal(t, countTrace.statements["ReadSubtreePage"].Calls+1, listTrace.statements["ReadSubtreePage"].Calls)

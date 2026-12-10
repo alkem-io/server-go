@@ -39,6 +39,7 @@ type noticeCopy struct {
 	Preferences string
 	Date        string
 	Message     string
+	Roles       string
 	Action      string
 	ReplyTo     string
 	UnreadRooms []NotificationUnreadRoom
@@ -192,4 +193,9 @@ Please reset your password immediately and contact Alkemio support so we can hel
 <p><a href="{{.AuthorURL}}">{{.Author.FirstName}}</a> has invited you to join {{.Subject.DisplayName}}.</p>
 <pre><i>{{.Message}}</i></pre>
 <p><a href="{{.SubjectURL}}">click here to accept or decline</a></p>{{end}}
+{{define "organization_email_invitation"}}
+<p><a href="{{.AuthorURL}}">{{.Author.DisplayName}}</a> has invited you to associate with {{.Subject.DisplayName}}.</p>
+<p>Offered roles: {{.Roles}}</p>
+{{if .Message}}<pre><i>{{.Message}}</i></pre>{{end}}
+<p><a href="{{.SubjectURL}}">Review the invitation</a></p>{{end}}
 `))

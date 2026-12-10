@@ -677,6 +677,28 @@ func TestInviteRoleLimits(t *testing.T) {
 // An application answered through the same runner: an open one blocks an invitation (OPEN_APPLICATION); approve
 // grants the entry role with member.joined.v1 origin direct; reject, reopen (membership.requested.v1 inbound) and
 // archive follow the declared machine; the applicant cannot approve itself.
+func TestApplicantCanWithdrawAndReapply(t *testing.T) {
+	f := newInviteFixture(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
+	applicant, _ := inviteUser(t, f.pool, "Applicant")
+	other, _ := inviteUser(t, f.pool, "Other applicant")
+	const apply = `mutation($actor:UUID!,$space:UUID!){apply(actor:$actor,target:$space,answers:[]){request{id availableEvents}}}`
+	input := map[string]any{"actor": applicant, "space": f.space}
+	first := f.do(t, applicant, apply, input)
+	require.Empty(t, first.Errors)
+	require.Contains(t, string(first.Data), `"cancel"`)
+	request := pendingOutcomeRequest(t, f, applicant, f.space)
+	cancel := map[string]any{"id": request, "event": "cancel"}
+	require.Contains(t, []string{"FORBIDDEN", "NOT_FOUND"}, f.do(t, other, respondMutation, cancel).code(t))
+	require.Equal(t, "CANCELLED", f.respond(t, applicant, request, "cancel").RespondToRequest.Request.State)
+	require.Equal(t, "VALIDATION", f.do(t, applicant, respondMutation, cancel).code(t))
+	answer := f.do(t, applicant, `{viewer{pendingApplications{id}}}`, nil)
+	require.Empty(t, answer.Errors)
+	require.JSONEq(t, `{"viewer":{"pendingApplications":[]}}`, string(answer.Data))
+	require.Empty(t, f.do(t, applicant, apply, input).Errors)
+	require.NotEqual(t, request, pendingOutcomeRequest(t, f, applicant, f.space))
+}
+
 func TestApplicationEvents(t *testing.T) {
 	f := newInviteFixture(t)
 	application := func(applicant uuid.UUID) uuid.UUID {

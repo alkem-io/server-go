@@ -452,7 +452,8 @@ func (s *Store) ReadNotificationInvitation(ctx context.Context, outboxID int64) 
 		if err != nil {
 			return mapErr(err)
 		}
-		invite = kind.NotificationInvitation{Resource: row.Resource, Author: row.Author, Address: row.Address, Message: row.Message}
+		invite = kind.NotificationInvitation{Resource: row.Resource, Author: row.Author, Type: row.ResourceType,
+			Roles: row.Roles, Address: row.Address, Message: row.Message}
 		faces, err = bound.notificationFaces(ctx, invite.Author, invite.Resource)
 		if err == nil && (faces[invite.Author].DisplayName == "" || faces[invite.Resource].DisplayName == "") {
 			return domain.ErrNotFound
@@ -462,12 +463,12 @@ func (s *Store) ReadNotificationInvitation(ctx context.Context, outboxID int64) 
 	return invite, faces, err
 }
 
-func (s *BoundStore) PendingNotificationInvitation(ctx context.Context, outboxID int64) (bool, error) {
-	_, err := s.q.PendingNotificationInvitation(ctx, outboxID)
+func (s *BoundStore) PendingNotificationInvitation(ctx context.Context, outboxID int64) (string, error) {
+	row, err := s.q.PendingNotificationInvitation(ctx, outboxID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return "", nil
 	}
-	return err == nil, err
+	return row.ResourceType, err
 }
 
 func renderNotification(ctx context.Context, render kind.NotificationRenderer, input kind.NotificationRenderInput, purpose string, address *string) (notificationDraft, error) {

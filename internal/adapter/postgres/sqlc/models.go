@@ -1510,6 +1510,7 @@ const (
 	AuthzReadFieldKeywords                                               AuthzReadField = "keywords"
 	AuthzReadFieldKind                                                   AuthzReadField = "kind"
 	AuthzReadFieldKnowledge                                              AuthzReadField = "knowledge"
+	AuthzReadFieldKnowledgeContentsVisible                               AuthzReadField = "knowledgeContentsVisible"
 	AuthzReadFieldKnowledgeDescription                                   AuthzReadField = "knowledgeDescription"
 	AuthzReadFieldKnowledgeKind                                          AuthzReadField = "knowledgeKind"
 	AuthzReadFieldLastName                                               AuthzReadField = "lastName"

@@ -749,7 +749,7 @@ type BootResolution struct {
 // Actor.account reads the account itself; the viewer's memberships are read under their own verdict.
 var ActorFaceFields = []string{"id", "entityType", "actorType", "handle", "url", "about", "displayName", "tagline", "description", "facets", "tags", "settings", "notificationPrefs", "account", "apiKeys", "firstName", "lastName", "email", "phone", "location", "memberships", "skills", "keywords", "listed", "searchVisibility",
 	"privileges", "join", "apply", "message", "read", "update", "delete", "invite", "membership", "membership.status", "applicationForm", "promote", "knowledgeKind", "knowledge",
-	"engine", "knowledgeDescription", "modelCard", "config",
+	"engine", "knowledgeContentsVisible", "knowledgeDescription", "modelCard", "config",
 	// the relation fields, each read by its root's one relation statement
 	"organizations", "associateCount", "associates", "admins", "owners", "spacesLed", "spacesMemberOf", "hosted",
 	"legalName", "domain", "website", "contactEmail", "verification", "capabilities", "assistantCapabilities"}
