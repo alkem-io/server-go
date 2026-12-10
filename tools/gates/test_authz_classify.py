@@ -192,6 +192,47 @@ class Classifier(unittest.TestCase):
             'removed': [{'line': 1, 'text': 'SELECT $p$READ$p$::public.authz_privilege;'}],
             'added': [{'line': 1, 'text': 'SELECT $p$UPDATE$p$::public.authz_privilege;'}]}})
 
+    def test_wrapper_body_argument_edit(self):
+        # a non-authz function whose body calls an entry point, as file_read_set calls authz_file_access
+        self.rebase(SCHEMA, BASE_FILES[SCHEMA] + textwrap.dedent("""\
+            CREATE FUNCTION public.file_read_set(p_files uuid[]) RETURNS SETOF uuid LANGUAGE plpgsql AS $$
+            BEGIN
+              RETURN QUERY SELECT a.id FROM public.authz_file_access(p_files,
+                false) a;
+            END $$;
+            """))
+        self.edit(SCHEMA, '    false) a;', '    true) a;')
+        self.assertOnly(self.classify(), gated_actions={SCHEMA: {
+            'removed': [{'line': 14, 'text': '    false) a;'}], 'added': [{'line': 14, 'text': '    true) a;'}]}})
+
+    def test_inter_hunk_context_setting(self):
+        # two separate check edits must keep their own line numbers whatever the user's diff settings
+        self.git('config', 'diff.interHunkContext', '20')
+        self.edit(QUERY, "ROW(sqlc.arg(owner)::uuid,'READ'::", "ROW(sqlc.arg(owner)::uuid,'UPDATE'::")
+        self.edit(QUERY, "v.privilege='READ'", "v.privilege='UPDATE'")
+        sides = self.classify()['gated_actions'][QUERY]
+        self.assertEqual([x['line'] for x in sides['removed']], [3, 6])
+        self.assertEqual([x['line'] for x in sides['added']], [3, 6])
+
+    def test_dollar_quoted_enum_label(self):
+        self.rebase(SCHEMA, BASE_FILES[SCHEMA].replace("'READ','UPDATE'", "'READ',$e$UPDATE$e$"))
+        self.rebase(QUERY, "SELECT v.target FROM verdict v WHERE v.privilege='READ';\n")
+        self.edit(QUERY, "'READ'", "'UPDATE'")
+        self.assertOnly(self.classify(), gated_actions={QUERY: {
+            'removed': [{'line': 1, 'text': "SELECT v.target FROM verdict v WHERE v.privilege='READ';"}],
+            'added': [{'line': 1, 'text': "SELECT v.target FROM verdict v WHERE v.privilege='UPDATE';"}]}})
+
+    def test_label_replaced(self):
+        # the removed label is known only at base, the added one only at HEAD
+        self.rebase(QUERY, "SELECT v.target FROM verdict v WHERE v.privilege='UPDATE';\n")
+        self.edit(SCHEMA, "'READ','UPDATE'", "'READ','MOVE'")
+        self.edit(QUERY, "'UPDATE'", "'MOVE'")
+        result = self.classify()
+        self.assertEqual(result['gated_actions'], {QUERY: {
+            'removed': [{'line': 1, 'text': "SELECT v.target FROM verdict v WHERE v.privilege='UPDATE';"}],
+            'added': [{'line': 1, 'text': "SELECT v.target FROM verdict v WHERE v.privilege='MOVE';"}]}})
+        self.assertEqual([h['path'] for h in result['rule_support']], [SCHEMA])
+
     def test_source_marked_binary(self):
         self.write('.gitattributes', '*.go binary\n')
         self.edit(SERVICE, '\treturn s.repo', '\ts.Guard.CheckPrivilege(ctx, id, privilegeUpdate)\n\treturn s.repo')

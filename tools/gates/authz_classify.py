@@ -101,14 +101,42 @@ def go_sql(text, strings):
     return toks, opaque
 
 
+def with_bodies(toks):
+    """`toks` with the tokens of each dollar-quoted body that lexes as SQL (a function body) after its string token,
+    positioned in the same text; and the spans of the bodies that do not lex but name an entry point."""
+    out, opaque = [], []
+    for t in toks:
+        out.append(t)
+        if t.t != 'dstr':
+            continue
+        a = t.pos + (t.end - t.pos - len(t.v)) // 2     # the body's first character, past the opening tag
+        try:
+            inner = sqlstmt.lex(t.v)
+        except sqlstmt.SQLLexError:
+            if SQL_ENTRY_WORD.search(t.v):
+                opaque.append((t.pos, t.end))
+            continue
+        for u in inner:
+            u.pos, u.end = u.pos + a, u.end + a
+        inner, more = with_bodies(inner)
+        out += inner
+        opaque += more
+    return out, opaque
+
+
 def sql_calls(toks, n):
     """(start, end) of each call of a named SQL entry point (a quoted or schema-qualified name included) through its
-    closing parenthesis token (n when unbalanced); parentheses inside strings, identifiers and comments never count."""
+    closing parenthesis token (n when unbalanced); parentheses inside strings, identifiers and comments never count,
+    nor do those of a dollar-quoted body passed as an argument."""
     for k, t in enumerate(toks[:-1]):
         if t.t == 'id' and t.v in SQL_ENTRY and toks[k + 1].t == 'op' and toks[k + 1].v == '(':
-            depth, end = 0, n
+            depth, end, body_end = 0, n, -1
             for u in toks[k + 1:]:
-                if u.t == 'op' and u.v in ('(', ')'):
+                if u.pos < body_end:
+                    continue
+                if u.t == 'dstr':
+                    body_end = u.end
+                elif u.t == 'op' and u.v in ('(', ')'):
                     depth += 1 if u.v == '(' else -1
                     if depth == 0:
                         end = u.end
@@ -134,7 +162,8 @@ def check_lines(path, text, names):
     else:   # template actions blanked, psql meta-commands dropped; SQL the lexer cannot read fails the run
         toks = sqlstmt.lex(TEMPLATE_ACTION.sub(lambda m: re.sub(r'[^\n]', ' ', m.group()), text), psql=True)
         spans, values = [], []
-    spans += sql_calls(toks, len(text))
+    toks, opaque = with_bodies(toks)
+    spans += opaque + list(sql_calls(toks, len(text)))
     values += [(t.pos, t.end) for t in toks if t.t in ('str', 'dstr') and privilege_value(t.v, names)]
     starts = [0] + [m.end() for m in re.finditer('\n', text)]
     lines = set()
@@ -149,7 +178,7 @@ def schema_spans(text):
     for s in sqlstmt.split(text or ''):
         if s.kind == 'create_type' and s.name == 'authz_privilege':
             enum.append((s.start, s.end))
-            names.update(t.v for t in s.toks if t.t == 'str')
+            names.update(t.v for t in s.toks if t.t in ('str', 'dstr'))
         elif s.kind == 'create_function' and (s.name.startswith('authz_') or s.name == 'matrix_media_access'):
             evaluator.append((s.start, s.end))
     return enum, evaluator, names
@@ -183,9 +212,10 @@ def classify(mb):
         elif p == BINDING:
             out['binding'].append(p)
         elif p.endswith(CODE):
-            # --text: a source marked binary by Git attributes is still classified from its text
+            # --text: a source marked binary by Git attributes is still classified from its text;
+            # --inter-hunk-context=0: a diff.interHunkContext setting must not merge hunks over unchanged lines
             hunks = g.parse_diff(g.git('diff', '--no-renames', '--no-color', '--no-ext-diff', '--text', '--no-textconv',
-                                       '-U0', mb, 'HEAD', '--', p), p)
+                                       '-U0', '--inter-hunk-context=0', mb, 'HEAD', '--', p), p)
             rest = []
             for h in hunks:
                 support = p == GUARDS or (p == g.SCHEMA and touches(h, base_enum, head_enum))
