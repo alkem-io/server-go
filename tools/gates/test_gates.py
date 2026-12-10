@@ -265,6 +265,61 @@ class AuthzSinglePathProbes(Fixture):
         self.assertIn('internal/adapter/postgres/shortcut.go:4: calls the authorization evaluator',
                       self.gates('authz-single-path', ok=False))
 
+    def test_every_postgresql_spelling_counts(self):
+        sql = 'internal/adapter/postgres/reads/spelled.sql'
+        self.write(sql, '-- authz_evaluate(d, false) in a comment\n'
+                        'SELECT public.AUTHZ_EVALUATE(d, false);\n'
+                        'SELECT public."authz_evaluate_bound"(d, false);\n'
+                        'SELECT Authz_Holders /* the holders */ (t, p);\n'
+                        'SELECT authz_file_access -- the file\n  (f);\n'
+                        'SELECT U&"\\0061uthz_subtree_batch"(r);\n'
+                        'DO $$ BEGIN PERFORM matrix_media_access(m); END $$;\n'
+                        'SELECT "AUTHZ_NATIVE_CHECK"(s, d), \'authz_native_check is not called\';\n')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            out = self.gates('authz-single-path', ok=False, snapshot=snapshot)
+            for line in (2, 3, 4, 5, 7, 8):
+                self.assertIn(f'{sql}:{line}: calls the authorization evaluator', out)
+            self.assertEqual(out.count(f'{sql}:'), 6)
+
+    def test_go_string_constants_are_decoded_and_joined(self):
+        path = 'internal/adapter/postgres/spelled.go'
+        self.write(path, 'package postgres\n\n'
+                         'const a = "SELECT authz_" + "evaluate($1, false)"\n'
+                         'const b = ("SELECT authz_" + // the holders\n\t"holders($1)")\n'
+                         'const c = "SELECT authz\\u005ffile_access\\x28$1)"\n'
+                         'const d = "SELECT AUTHZ_NATIVE_CHECK($1)"\n'
+                         'const e = `SELECT x\n  FROM matrix_media_access($1)`\n')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            out = self.gates('authz-single-path', ok=False, snapshot=snapshot)
+            for line in (3, 4, 6, 7, 9):
+                self.assertIn(f'{path}:{line}: calls the authorization evaluator', out)
+            self.assertEqual(out.count(f'{path}:'), 5)
+
+    def test_go_selector_may_span_blanks_and_comments(self):
+        path = 'internal/app/selector.go'
+        self.write(path, 'package app\n\n'
+                         'func f() { repo.\n\tDecide(ctx, a, t, p) }\n'
+                         'func g() { repo. /* the repo */ Decide (ctx, a, t, p) }\n'
+                         'func h() { decide := repo.Decide; decide(ctx, a, t, p) }\n')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            out = self.gates('authz-single-path', ok=False, snapshot=snapshot)
+            for line in (3, 5, 6):
+                self.assertIn(f'{path}:{line}: calls the authorization evaluator', out)
+            self.assertEqual(out.count(f'{path}:'), 3)
+
+    def test_go_string_counts_only_when_written_as_a_call(self):
+        """A Go string is read as SQL: one naming an entry point counts only when it is written as a call."""
+        path = 'internal/app/diagnostic.go'
+        self.write(path, 'package app\n\nvar err = fmt.Errorf("authz_evaluate failed: %w", cause)\n')
+        self.git('add', '-A')
+        self.gates('authz-single-path', ok=True)
+        self.write(path, 'package app\n\nvar err = fmt.Errorf("authz_evaluate(%s) failed: %w", d, cause)\n')
+        self.git('add', '-A')
+        self.assertIn(f'{path}:3: calls the authorization evaluator', self.gates('authz-single-path', ok=False))
+
     def test_untracked_files_are_out_of_scope(self):
         self.write('internal/app/scratch.go', 'package app\n\nfunc f() { repo.Decide(ctx, a, t, p) }\n')
         self.gates('authz-single-path', ok=True)

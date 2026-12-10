@@ -310,47 +310,120 @@ def gate_sql_plan_baseline(ctx):
 
 # Only the files listed here reach the authorization evaluator; everything else asks the guard (AGENTS.md rule 5).
 AUTHZ_SINGLE_PATH = 'tools/gates/authz-single-path.tsv'
-# The SQL entry points count in any file type, Go strings included (sqlc output and the scope package hold their SQL
-# there); the Go entry point counts in Go code only.
-EVALUATOR_SQL = re.compile(r'\b(?:authz_evaluate|authz_evaluate_bound|authz_subtree_batch|authz_holders'
-                           r'|authz_file_access|matrix_media_access|authz_native_check)\s*\(')
-EVALUATOR_GO = re.compile(r'\.Decide\s*\(')
-GO_LITERAL = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|`[^`]*`?|"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])*\'?', re.S)
+# SQL is read by the gates' one PostgreSQL lexer (sqlstmt.lex), so a call counts in every spelling PostgreSQL resolves
+# to the entry point: any letter case, schema-qualified, quoted, U&-escaped, with comments before its '('. Every file
+# type is read as SQL, and so is every Go string constant (sqlc output and the scope package hold their SQL there):
+# a literal, or literals joined by +, decoded as Go decodes them. The Go entry point counts in Go code only.
+EVALUATORS = ('authz_evaluate', 'authz_evaluate_bound', 'authz_subtree_batch', 'authz_holders',
+              'authz_file_access', 'matrix_media_access', 'authz_native_check')
+# Text the lexer can find a call in holds an entry point's name in some letter case, or a U& identifier.
+EVALUATOR_SPELLED = re.compile('|'.join(EVALUATORS) + '|u&', re.I)
+# Text the lexer cannot read (a C file, a shell script, a Go template) is matched on its spelling: a name in any letter
+# case, perhaps quoted, then comments or blanks, then '('.
+EVALUATOR_TEXT = re.compile(r'\b(?:' + '|'.join(EVALUATORS) + r')"?(?:\s|/\*.*?\*/|--[^\n]*)*\(', re.I | re.S)
+EVALUATOR_GO = re.compile(r'\.\s*Decide\b')   # a selector, called or taken as a method value
+GO_TOKEN = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|`[^`]*`?|"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])*\'?', re.S)
+GO_ESCAPE = re.compile(r'\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[0-7]{3}|.)', re.S)
+GO_JOIN = re.compile(r'[\s()]*\+[\s()]*')
 
 
-def go_blanked(text):
-    """Two copies of Go source with every character but a newline blanked: (comments, comments and literals)."""
-    comments, literals = [], []
-    last = 0
-    for m in GO_LITERAL.finditer(text):
-        blank = re.sub(r'[^\n]', ' ', m.group())
-        comments += [text[last:m.start()], blank if m.group()[0] == '/' else m.group()]
-        literals += [text[last:m.start()], blank]
+def sql_calls(text, line=1):
+    """Lines of the evaluator calls in text read as SQL. The contents of dollar quotes (function bodies), strings and
+    quoted identifiers (dynamic SQL, or SQL in another language's string) are read as SQL too."""
+    if not EVALUATOR_SPELLED.search(text):
+        return []
+    try:
+        toks = sqlstmt.lex(text, line)
+    except sqlstmt.SQLLexError:
+        return [line + text.count('\n', 0, m.start()) for m in EVALUATOR_TEXT.finditer(text)]
+    found = []
+    for tok, nxt in zip(toks, toks[1:] + [None]):
+        if tok.t == 'id' and tok.v in EVALUATORS and nxt is not None and nxt.t == 'op' and nxt.v == '(':
+            found.append(tok.line)
+        if tok.t in ('str', 'dstr') or (tok.t == 'id' and tok.quoted):
+            found += sql_calls(tok.v, tok.body_line or tok.line)
+    return found
+
+
+def go_string(lit):
+    """The value of a Go string literal."""
+    if lit[0] == '`':
+        return lit[1:-1].replace('\r', '')
+
+    def escape(m):
+        e = m.group()[1:]
+        if e[0] in 'xuU' and len(e) > 1:
+            return chr(min(int(e[1:], 16), 0x10FFFF))
+        if e[0] in '01234567':
+            return chr(int(e, 8))
+        return {'a': '\a', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v'}.get(e, e)
+    return GO_ESCAPE.sub(escape, lit[1:-1])
+
+
+def go_calls(text):
+    """Lines of the evaluator calls in Go source: .Decide in code, and the SQL entry points in its string constants."""
+    code, strings, last = [], [], 0
+    for m in GO_TOKEN.finditer(text):
+        code += [text[last:m.start()], re.sub(r'[^\n]', ' ', m.group())]
         last = m.end()
-    return ''.join(comments + [text[last:]]), ''.join(literals + [text[last:]])
+        if m.group()[0] in '"`':
+            strings.append(m)
+    code = ''.join(code + [text[last:]])
+    found = [text.count('\n', 0, m.start()) + 1 for m in EVALUATOR_GO.finditer(code)]
+    runs = []   # literals joined by +, each [first literal, value, a lone raw literal, end of the last literal]
+    for m in strings:
+        if runs and GO_JOIN.fullmatch(code, runs[-1][3], m.start()):
+            runs[-1][1] += go_string(m.group())
+            runs[-1][2], runs[-1][3] = False, m.end()
+        else:
+            runs.append([m, go_string(m.group()), m.group()[0] == '`', m.end()])
+    for first, value, raw, _ in runs:
+        hits = sql_calls(value, 0)
+        if hits:
+            line = text.count('\n', 0, first.start()) + 1
+            # a lone raw literal keeps its source lines; any other run is reported on its first line
+            found += [line + n if raw else line for n in hits]
+    return found
+
+
+def snapshot_texts(ref):
+    """{path: text} of the tracked text files of ref, the index (GATE_SNAPSHOT=index) or the working tree, test files
+    and Markdown aside."""
+    names = g.git('ls-tree', '-r', '-z', '--name-only', ref) if ref else g.git('ls-files', '-z', '--cached')
+    paths = [p for p in names.split('\0') if p and not p.endswith(('_test.go', '.md'))
+             and not re.fullmatch(r'(?:.*/)?test_[^/]*\.py', p)]
+    blobs = {}
+    if ref or g.INDEX:
+        spec = ''.join(f'{ref or ""}:{p}\n' for p in paths if '\n' not in p)
+        out = subprocess.run(['git', '-C', str(g.ROOT), 'cat-file', '--batch'], input=spec.encode(),
+                             capture_output=True, env=g.GIT_ENV, check=True).stdout
+        i = 0
+        for p in (p for p in paths if '\n' not in p):
+            head_end = out.index(b'\n', i)
+            head = out[i:head_end].split()
+            if head[-1] == b'missing':
+                i = head_end + 1
+                continue
+            size = int(head[2])
+            blobs[p] = out[head_end + 1:head_end + 1 + size] if head[1] == b'blob' else b''
+            i = head_end + 1 + size + 1
+        for p in (p for p in paths if '\n' in p):
+            blobs[p] = g.git('show', f'{ref or ""}:{p}', text=False)
+    else:
+        for p in paths:
+            f = g.ROOT / p
+            if f.is_file() and not f.is_symlink():
+                blobs[p] = f.read_bytes()
+    return {p: b.decode('utf-8', 'surrogateescape') for p, b in blobs.items() if b'\0' not in b[:8000]}
 
 
 def evaluator_calls(ref=None):
     """(path, line) of every evaluator call in the tracked files of the snapshot, or of ref, test files and Markdown
     aside. A call may span lines; it is reported on the line where it starts."""
-    where = [ref] if ref else ['--cached'] if g.INDEX else []
-    r = subprocess.run(['git', '-C', str(g.ROOT), 'grep', '-l', '-z', '-I', '-F', '-e', 'authz_',
-                        '-e', 'matrix_media_access', '-e', '.Decide', *where], capture_output=True, env=g.GIT_ENV)
-    if r.returncode not in (0, 1):
-        raise g.GateError(f"git grep: {r.stderr.decode('utf-8', 'surrogateescape').strip()}")
     calls = []
-    for path in filter(None, r.stdout.decode('utf-8', 'surrogateescape').split('\0')):
-        path = path.removeprefix(f'{ref}:') if ref else path
-        name = path.rsplit('/', 1)[-1]
-        if name.endswith(('_test.go', '.md')) or (name.startswith('test_') and name.endswith('.py')):
-            continue
-        text = g.base_text(ref, path) if ref else g.head_text(path)
-        if name.endswith('.go'):
-            sql_text, go_text = go_blanked(text)
-            found = [*EVALUATOR_SQL.finditer(sql_text), *EVALUATOR_GO.finditer(go_text)]
-        else:
-            found = EVALUATOR_SQL.finditer(text)
-        calls += sorted((path, text.count('\n', 0, m.start()) + 1) for m in found)
+    for path, text in sorted(snapshot_texts(ref).items()):
+        found = go_calls(text) if path.endswith('.go') else sql_calls(text)
+        calls += sorted((path, line) for line in found)
     return calls
 
 
