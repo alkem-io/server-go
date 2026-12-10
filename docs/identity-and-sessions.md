@@ -30,7 +30,7 @@ The browser reaches Kratos through the gateway under `/ory/kratos/public/`. Krat
 
 Each provider is a JSON profile in `deploy/dev/kratos/oidc/` with a Jsonnet claims mapper beside it. The repository ships profiles for LinkedIn, Microsoft, GitHub and Cleverbase. One setting, `KRATOS_OIDC_ENABLED_PROVIDERS`, selects the enabled set for both sides:
 
-- The Kratos entrypoint (`deploy/poc/kratos-entrypoint.sh`) concatenates the named profiles into Kratos's provider list at start.
+- The Kratos entrypoint (`deploy/poc/kratos-entrypoint.sh`) concatenates the named profiles into Kratos's provider list at start. When `<id>.local.json` exists beside a profile, it is used instead.
 - Core reads the same list so that it can report which providers an account is linked to. Core refuses to start when the setting is absent; an empty value enables no providers.
 
 ### Login attempt limiting
@@ -101,7 +101,7 @@ A browser does not hold tokens. Core acts as a backend-for-frontend: it runs the
 | `GET /api/auth/oidc/login` | Starts the flow. Generates state, nonce and a PKCE verifier, stores them with the validated `returnTo` path in a short-lived signed cookie, and redirects to Hydra. |
 | `GET /api/auth/oidc/callback` | Verifies state, exchanges the code, verifies the ID token and nonce, creates a session under a newly generated id, sets the session cookie and redirects to `returnTo`. |
 | `GET /api/auth/oidc/refresh` | Rotates the Hydra tokens of the current session. Returns `204` on success. |
-| `GET /api/auth/oidc/id-token-hint` | Returns the session's ID token and whether a second factor is currently required. The web client uses the status code as its signed-in probe. |
+| `GET /api/auth/oidc/id-token-hint` | Returns the session's ID token and whether a second factor is currently required. The web client uses the status code as its signed-in probe. An expected unauthenticated 401 has a request completion record without a failure log. Service errors still produce failure logs. |
 | `GET /api/auth/oidc/logout` | Destroys the session, clears the cookie, revokes the refresh token at Hydra and redirects to Hydra's end-session endpoint. |
 | `GET /api/auth/oidc/app-handoff` | Redeems a native-app handoff code (see below). |
 | `POST /api/auth/offers/exchange` | Exchanges a share-link offer for a guest session. |

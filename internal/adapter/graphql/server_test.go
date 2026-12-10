@@ -235,9 +235,17 @@ func TestGraphQLLogsWhatRanAndWhyItFailed(t *testing.T) {
 		failure                                              error
 	}{
 		{"UpdatePost", http.MethodPost, `mutation UpdatePost($id: UUID!, $tags: [String!]) {
-			AliasPrivatePerson: updatePost(id: $id, tags: $tags, content: "literal-private@example.test") { node { id } }
-			UnknownPrivatePerson
-		}`, "validation", "VALIDATION", "updatePost", "{updatePost{node{id } } ? }", "FieldsOnCorrectType", http.StatusUnprocessableEntity, nil},
+			AliasPrivatePerson: updatePost(id: $id, tags: $tags, content: "literal-private@example.test") { node { id unknownNestedField } }
+			unknownRootField
+		}`, "validation", "VALIDATION", "updatePost", "{updatePost{node{id unknownNestedField } } unknownRootField }", "FieldsOnCorrectType", http.StatusUnprocessableEntity, nil},
+		{"UnknownInputType", http.MethodPost, `mutation UnknownInputType($privateVariable: [UnknownInput!]!) {
+			deletePost(id: $privateVariable) { deletedId }
+		}`, "validation", "VALIDATION", "deletePost", "type UnknownInput {deletePost{deletedId } }", "KnownTypeNames", http.StatusUnprocessableEntity, nil},
+		{"UnknownInlineType", http.MethodPost, `mutation UnknownInlineType { ... on UnknownInline { privateSelection } }`,
+			"validation", "VALIDATION", "", "{... on UnknownInline }", "KnownTypeNames", http.StatusUnprocessableEntity, nil},
+		{"UnknownFragmentType", http.MethodPost, `mutation UnknownFragmentType { ...PrivateFragment }
+		fragment PrivateFragment on UnknownFragment { privateSelection }`,
+			"validation", "VALIDATION", "", "{... on UnknownFragment }", "KnownTypeNames", http.StatusUnprocessableEntity, nil},
 		{"RemovePost", http.MethodPost, `mutation RemovePost($id: UUID!) { deletePost(id:$id){deletedId} }`,
 			"execution", "FORBIDDEN", "deletePost", "{deletePost{deletedId } }", "", http.StatusOK, domain.ErrForbidden},
 		{"Timeout", http.MethodPost, `mutation Timeout($id: UUID!) { deletePost(id:$id){deletedId} }`,
@@ -281,7 +289,8 @@ func TestGraphQLLogsWhatRanAndWhyItFailed(t *testing.T) {
 			require.Equal(t, test.method, event["method"])
 			require.Equal(t, test.name, event["operationName"])
 			require.Equal(t, "mutation", event["operationType"])
-			require.Equal(t, test.roots, event["operationFields"])
+			roots, _ := event["operationFields"].(string)
+			require.Equal(t, test.roots, roots)
 			require.Contains(t, event["message"], test.method+" /graphql mutation "+test.name)
 			if test.phase == "" {
 				require.Equal(t, "request completed", event["event"])
@@ -309,7 +318,7 @@ func TestGraphQLLogsWhatRanAndWhyItFailed(t *testing.T) {
 				require.Positive(t, event["line"].(float64))
 				require.Positive(t, event["column"].(float64))
 			}
-			for _, secret := range []string{"literal-private", "variable-private", "private-resolver", "AliasPrivatePerson", "UnknownPrivatePerson"} {
+			for _, secret := range []string{"literal-private", "variable-private", "private-resolver", "AliasPrivatePerson", "privateVariable", "PrivateFragment", "privateSelection", "Cannot query field", "Unknown type"} {
 				require.NotContains(t, stream.String(), secret)
 			}
 		})
