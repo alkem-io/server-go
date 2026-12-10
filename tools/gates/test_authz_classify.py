@@ -49,6 +49,12 @@ BASE_FILES = {
     'db/seed/settings.sql': "INSERT INTO setting(name) VALUES ('READ');\n",
 }
 
+# Git's repository-location variables (set for a hook) would point the fixture's commands at the enclosing checkout,
+# and the gate base variables would override --base.
+DROPPED = {*subprocess.run(['git', 'rev-parse', '--local-env-vars'], text=True, capture_output=True,
+                           check=True).stdout.split(), 'GATE_BASE', 'PENDING_BASE', 'GATE_SNAPSHOT'}
+ENV = {k: v for k, v in os.environ.items() if k not in DROPPED}
+
 EMPTY = {'binding': [], 'evaluator_sql': [], 'gated_actions': {}, 'kernel': [], 'other_code': [], 'rule_rows': [],
          'rule_support': []}
 
@@ -70,7 +76,8 @@ class Classifier(unittest.TestCase):
         self.git('checkout', '-q', '-b', 'change')
 
     def git(self, *args):
-        return subprocess.run(['git', '-C', str(self.root), *args], text=True, capture_output=True, check=True)
+        return subprocess.run(['git', '-C', str(self.root), *args], text=True, capture_output=True, check=True,
+                              env=ENV)
 
     def write(self, path, text):
         p = self.root / path
@@ -90,9 +97,8 @@ class Classifier(unittest.TestCase):
         self.commit('change')
         # an uncommitted edit is not part of the committed diff the classifier reads
         self.write('internal/app/uncommitted.go', 'package app\n')
-        env = {k: v for k, v in os.environ.items() if k not in ('GATE_BASE', 'PENDING_BASE', 'GATE_SNAPSHOT')}
         run = subprocess.run([sys.executable, '-B', 'tools/gates/authz_classify.py', '--base', 'develop'],
-                             cwd=self.root, text=True, capture_output=True, env=env)
+                             cwd=self.root, text=True, capture_output=True, env=ENV)
         self.assertEqual(run.returncode, 0, run.stderr)
         result = json.loads(run.stdout)
         self.assertEqual(run.stdout, json.dumps(result, indent=2, sort_keys=True) + '\n')

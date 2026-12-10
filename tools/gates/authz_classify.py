@@ -158,7 +158,8 @@ def sql_calls(toks, n):
     for k, t in enumerate(toks[:-1]):
         if t.t == 'id' and t.v in SQL_ENTRY and toks[k + 1].t == 'op' and toks[k + 1].v == '(':
             depth, end, body_end = 0, n, -1
-            for u in toks[k + 1:]:
+            for j in range(k + 1, len(toks)):
+                u = toks[j]
                 if u.pos < body_end:
                     continue
                 if u.t == 'dstr':
@@ -274,7 +275,8 @@ def classify_lines(out, path, mb, hunks, names):
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
-    parser.add_argument('--base', help='base ref (default: GATE_BASE, then origin/develop, then develop)')
+    parser.add_argument('--base', help='base ref (default: GATE_BASE, then PENDING_BASE, then origin/develop, '
+                                       'then develop)')
     args = parser.parse_args(argv)
     try:
         result = classify(g.merge_base(args.base))

@@ -327,7 +327,8 @@ actor binding, and every other changed `.go`, `.sql`, `.in` or `.tmpl` file. Gen
 `*.gen.*`, `migrations/`) are left out of every list, and so are other file types. Nothing consumes the output yet;
 it is meant for a later gate and for routing a change to the evaluator's code owner, so it over-reports on purpose.
 SQL, including SQL in Go strings and in dollar-quoted function bodies, is read with the gates' lexer (`sqlstmt`).
-A `.sql`, `.in` or `.tmpl` source it cannot read fails the run. A Go string or dollar-quoted body it cannot read does
+A changed `.sql`, `.in` or `.tmpl` source it cannot read fails the run, and so does a `db/schema.sql` it cannot read;
+`db/guard-checks.sql` is listed by hunk without being read. A Go string or dollar-quoted body it cannot read does
 not: it is skipped, unless it names an entry point, in which case its lines are reported as checks (a Go string's
 through the end of the file).
 
