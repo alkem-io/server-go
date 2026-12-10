@@ -354,20 +354,26 @@ WITH selectors AS MATERIALIZED (
     SELECT s.purpose_id,e.id FROM selectors s JOIN entity_type_config et ON et.authz_audiences && s.audiences
     JOIN entity e ON e.entity_type=et.entity_type
 ), candidates AS MATERIALIZED (
-    SELECT e.id AS recipient_id,e.entity_type,c.purpose_id
+    -- A purpose addressed to actors outside the source (an invitee, an applicant) names the privilege they hold
+    -- on it in source_privilege; every other recipient must READ the source.
+    SELECT e.id AS recipient_id,e.entity_type,c.purpose_id,
+           COALESCE((t.options->>'source_privilege')::authz_privilege,$2::authz_privilege) AS privilege
     FROM recipients c JOIN entity e ON e.id=c.id JOIN selectors s ON s.purpose_id=c.purpose_id
+    JOIN attribute_type t ON t.id=c.purpose_id
     JOIN entity_type_config et ON et.entity_type=e.entity_type
     WHERE et.is_actor AND c.id IS DISTINCT FROM s.excluded AND NOT c.id=ANY(s.excluded_others)
       AND (s.only_actor IS NULL OR s.only_actor=e.id) AND (s.actor_type IS NULL OR s.actor_type=e.entity_type::text) AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=e.id)
 ), readable AS MATERIALIZED (
-    SELECT a.recipient_id
-    FROM (SELECT DISTINCT recipient_id FROM candidates) a
+    SELECT a.recipient_id,a.privilege
+    FROM (SELECT DISTINCT recipient_id,privilege FROM candidates) a
     WHERE (SELECT verdict.allowed FROM authz_native_check(authz_subject_of(a.recipient_id,a.recipient_id),
-           ARRAY[ROW($2::uuid,$3::authz_privilege)::authz_demand],false) verdict)
+           ARRAY[ROW($3::uuid,a.privilege)::authz_demand],false) verdict)
+), readers AS MATERIALIZED (
+    SELECT DISTINCT recipient_id FROM readable
 ), push_counts AS MATERIALIZED (
     SELECT d.recipient_id,count(*)::int AS used
     FROM notification_delivery d
-    JOIN readable a ON a.recipient_id=d.recipient_id
+    JOIN readers a ON a.recipient_id=d.recipient_id
     JOIN attribute_type t ON t.kind='notification' AND t.name=d.purpose
     WHERE d.channel='push' AND d.created_at>=date_trunc('minute',statement_timestamp())
       AND t.options#>>'{debounce,push,mode}' IS DISTINCT FROM 'digest'
@@ -377,12 +383,12 @@ WITH selectors AS MATERIALIZED (
     FROM entity_type_config WHERE entity_type='platform'
 ), push_slots AS (
     SELECT a.recipient_id,GREATEST(0,p.maximum-COALESCE(c.used,0))::int AS remaining
-    FROM readable a CROSS JOIN push_limit p
+    FROM readers a CROSS JOIN push_limit p
     LEFT JOIN push_counts c ON c.recipient_id=a.recipient_id
 )
 SELECT c.recipient_id,c.entity_type,t.id AS purpose_id,t.name AS purpose,u.email AS address,
        COALESCE(u.first_name,'')::text AS first_name,p.in_app,p.email,p.push,s.remaining
-FROM candidates c JOIN push_slots s USING(recipient_id)
+FROM candidates c JOIN readable USING(recipient_id,privilege) JOIN push_slots s USING(recipient_id)
 JOIN attribute_type t ON t.id=c.purpose_id
 LEFT JOIN notification_preference p ON p.purpose_id=t.id AND p.user_id=c.recipient_id
 LEFT JOIN "user" u ON u.id=c.recipient_id
@@ -391,8 +397,8 @@ ORDER BY c.recipient_id,t.name
 
 type NotificationRecipientDecisionsParams struct {
 	Selectors []byte
-	SourceID  uuid.UUID
 	Privilege AuthzPrivilege
+	SourceID  uuid.UUID
 }
 
 type NotificationRecipientDecisionsRow struct {
@@ -409,7 +415,7 @@ type NotificationRecipientDecisionsRow struct {
 }
 
 func (q *Queries) NotificationRecipientDecisions(ctx context.Context, arg NotificationRecipientDecisionsParams) ([]NotificationRecipientDecisionsRow, error) {
-	rows, err := q.db.Query(ctx, NotificationRecipientDecisions, arg.Selectors, arg.SourceID, arg.Privilege)
+	rows, err := q.db.Query(ctx, NotificationRecipientDecisions, arg.Selectors, arg.Privilege, arg.SourceID)
 	if err != nil {
 		return nil, err
 	}

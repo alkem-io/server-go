@@ -258,3 +258,42 @@ func deliverIssuedNotices(t *testing.T, ctx context.Context, f *inviteFixture) m
 	require.NoError(t, delivery.Drain(ctx))
 	return delivered
 }
+
+// A top-level space is closed to its parent rights: an invitee or a declined applicant holds READ_META on it,
+// never READ, and must still receive the notices addressed to them (by email and in the inbox).
+func TestIssuedMembershipNoticesReachOutsidersOfClosedSpace(t *testing.T) {
+	f := newInviteFixture(t)
+	enableIssuedNotificationGraph(t, f, nil)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"closed"}`)
+	ctx, pump := issuedNoticePump(t, f, requestNoticeFact, "membership.decided.v1")
+	delivered := func(id int64, purpose string, recipient uuid.UUID) {
+		t.Helper()
+		var count int
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
+			WHERE outbox_id=$1 AND purpose=$2 AND recipient_id=$3 AND channel='email'`, id, purpose, recipient).Scan(&count))
+		require.Equal(t, 1, count, purpose)
+		answer := f.do(t, recipient, `{notifications(first:50){edges{node{type}}}}`, nil)
+		require.Empty(t, answer.Errors)
+		require.Contains(t, string(answer.Data), `"type":"`+purpose+`"`)
+	}
+
+	invitee, _ := inviteUser(t, f.pool, "Closed space invitee")
+	answer := f.do(t, f.admin, inviteMutation, map[string]any{
+		"resource": f.space, "input": map[string]any{"actors": []uuid.UUID{invitee}},
+	})
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	last := pump(requestNoticeFact, f.space, 0)
+	delivered(last, "invitation_received", invitee)
+
+	applicant, _ := inviteUser(t, f.pool, "Closed space applicant")
+	const applyDoc = `mutation($actor:UUID!,$target:UUID!,$answers:JSON!){apply(actor:$actor,target:$target,answers:$answers){request{id}}}`
+	answer = f.do(t, applicant, applyDoc, map[string]any{"actor": applicant, "target": f.space, "answers": []any{}})
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	var applied struct {
+		Apply struct{ Request struct{ ID uuid.UUID } }
+	}
+	require.NoError(t, json.Unmarshal(answer.Data, &applied))
+	pump(requestNoticeFact, f.space, last)
+	require.Equal(t, "REJECTED", f.respond(t, f.admin, applied.Apply.Request.ID, "reject").RespondToRequest.Request.State)
+	delivered(pump("membership.decided.v1", f.space, 0), "user_membership_space_community_joined", applicant)
+}
