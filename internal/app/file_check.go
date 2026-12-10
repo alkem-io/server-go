@@ -52,9 +52,16 @@ type EntityAuthzCheckService struct {
 }
 
 func (s *EntityAuthzCheckService) Check(ctx context.Context, request EntityAuthzCheckRequest) (bool, error) {
-	privilege, err := credential.ParsePrivilege(request.Privilege)
-	if request.Entity == uuid.Nil || err != nil || request.Actor == uuid.Nil {
+	if request.Entity == uuid.Nil || request.Privilege == "" || request.Actor == uuid.Nil {
 		return false, domain.ErrInvalid
 	}
-	return s.Guard.CheckPrivilege(WithActor(ctx, ActorContext{Requester: request.Actor, Effective: request.Actor}), request.Actor, request.Entity, privilege)
+	ctx = WithActor(ctx, ActorContext{Requester: request.Actor, Effective: request.Actor})
+	privilege, err := credential.ParsePrivilege(request.Privilege)
+	if err != nil {
+		// No one holds a privilege the schema does not declare. The verdict still binds the stated actor, asked with no
+		// declared question, so the denial comes from the same evaluation as any other.
+		_, err = s.Guard.CheckPrivileges(ctx, request.Actor, []uuid.UUID{request.Entity}, nil)
+		return false, err
+	}
+	return s.Guard.CheckPrivilege(ctx, request.Actor, request.Entity, privilege)
 }

@@ -294,7 +294,7 @@ func (s MCPResourceService) activityWindows(ctx context.Context, guard Guard, qu
 			}
 		}
 		if len(subjects) > 0 {
-			allowed, err := guard.CheckPrivileges(ctx, VerdictActor(ctx), subjects, []credential.Privilege{credential.PrivilegeRead})
+			allowed, err := guard.CheckPrivileges(ctx, VerdictActor(ctx), subjects, []credential.Privilege{credential.PrivilegeRead()})
 			if err != nil {
 				return nil, err
 			}

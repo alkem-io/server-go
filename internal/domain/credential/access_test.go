@@ -17,7 +17,7 @@ func TestParsePrivilegeAcceptsOnlyDeclaredLabels(t *testing.T) {
 	}
 	got, err := ParsePrivilege("UPDATE_CONTENT")
 	require.NoError(t, err)
-	require.Equal(t, PrivilegeUpdateContent, got)
+	require.Equal(t, PrivilegeUpdateContent(), got)
 	for _, label := range []string{"", "read", "internal", "update-content", " READ", "READ "} {
 		_, err := ParsePrivilege(label)
 		require.Error(t, err, "%q", label)

@@ -2,184 +2,444 @@
 
 package credential
 
-// One value per label of the authz_privilege enum, in declaration order.
-var (
-	PrivilegeAccessInteractiveGuidance            = Privilege{name: "ACCESS_INTERACTIVE_GUIDANCE"}
-	PrivilegeAccessVirtualAssistant               = Privilege{name: "ACCESS_VIRTUAL_ASSISTANT"}
-	PrivilegeAccountLicenseManage                 = Privilege{name: "ACCOUNT_LICENSE_MANAGE"}
-	PrivilegeActorAPIKeyMint                      = Privilege{name: "ACTOR_API_KEY_MINT"}
-	PrivilegeApply                                = Privilege{name: "APPLY"}
-	PrivilegeAssign                               = Privilege{name: "ASSIGN"}
-	PrivilegeAssignVcFromAccount                  = Privilege{name: "ASSIGN_VC_FROM_ACCOUNT"}
-	PrivilegeContribute                           = Privilege{name: "CONTRIBUTE"}
-	PrivilegeCreate                               = Privilege{name: "CREATE"}
-	PrivilegeCreateCallout                        = Privilege{name: "CREATE_CALLOUT"}
-	PrivilegeCreateInnovationHub                  = Privilege{name: "CREATE_INNOVATION_HUB"}
-	PrivilegeCreateInnovationPack                 = Privilege{name: "CREATE_INNOVATION_PACK"}
-	PrivilegeCreateMessage                        = Privilege{name: "CREATE_MESSAGE"}
-	PrivilegeCreateMessageReaction                = Privilege{name: "CREATE_MESSAGE_REACTION"}
-	PrivilegeCreateMessageReply                   = Privilege{name: "CREATE_MESSAGE_REPLY"}
-	PrivilegeCreateOrganization                   = Privilege{name: "CREATE_ORGANIZATION"}
-	PrivilegeCreateSpace                          = Privilege{name: "CREATE_SPACE"}
-	PrivilegeCreateSubspace                       = Privilege{name: "CREATE_SUBSPACE"}
-	PrivilegeCreateVirtual                        = Privilege{name: "CREATE_VIRTUAL"}
-	PrivilegeDelete                               = Privilege{name: "DELETE"}
-	PrivilegeDeleteMessage                        = Privilege{name: "DELETE_MESSAGE"}
-	PrivilegeDeleteOrganization                   = Privilege{name: "DELETE_ORGANIZATION"}
-	PrivilegeFeatureRoleAssign                    = Privilege{name: "FEATURE_ROLE_ASSIGN"}
-	PrivilegeFeatureRoleHoldersRead               = Privilege{name: "FEATURE_ROLE_HOLDERS_READ"}
-	PrivilegeFileDelete                           = Privilege{name: "FILE_DELETE"}
-	PrivilegeFileUpload                           = Privilege{name: "FILE_UPLOAD"}
-	PrivilegeGrant                                = Privilege{name: "GRANT"}
-	PrivilegeInvite                               = Privilege{name: "INVITE"}
-	PrivilegeJoin                                 = Privilege{name: "JOIN"}
-	PrivilegeMove                                 = Privilege{name: "MOVE"}
-	PrivilegeMovePost                             = Privilege{name: "MOVE_POST"}
-	PrivilegeMoveTask                             = Privilege{name: "MOVE_TASK"}
-	PrivilegeParkActorScrub                       = Privilege{name: "PARK_ACTOR_SCRUB"}
-	PrivilegePlatformAuditRead                    = Privilege{name: "PLATFORM_AUDIT_READ"}
-	PrivilegePlatformContentFullAccess            = Privilege{name: "PLATFORM_CONTENT_FULL_ACCESS"}
-	PrivilegePlatformForumManage                  = Privilege{name: "PLATFORM_FORUM_MANAGE"}
-	PrivilegePlatformLicensingListsRead           = Privilege{name: "PLATFORM_LICENSING_LISTS_READ"}
-	PrivilegePlatformListInnovationHubs           = Privilege{name: "PLATFORM_LIST_INNOVATION_HUBS"}
-	PrivilegePlatformListInnovationPacks          = Privilege{name: "PLATFORM_LIST_INNOVATION_PACKS"}
-	PrivilegePlatformListOrganizations            = Privilege{name: "PLATFORM_LIST_ORGANIZATIONS"}
-	PrivilegePlatformListSpaces                   = Privilege{name: "PLATFORM_LIST_SPACES"}
-	PrivilegePlatformListUsers                    = Privilege{name: "PLATFORM_LIST_USERS"}
-	PrivilegePlatformListVirtualContributors      = Privilege{name: "PLATFORM_LIST_VIRTUAL_CONTRIBUTORS"}
-	PrivilegePlatformOperationsAdmin              = Privilege{name: "PLATFORM_OPERATIONS_ADMIN"}
-	PrivilegePlatformPromoteManage                = Privilege{name: "PLATFORM_PROMOTE_MANAGE"}
-	PrivilegePlatformRolesAssign                  = Privilege{name: "PLATFORM_ROLES_ASSIGN"}
-	PrivilegePlatformRoleHoldersRead              = Privilege{name: "PLATFORM_ROLE_HOLDERS_READ"}
-	PrivilegePlatformSecondFactorReset            = Privilege{name: "PLATFORM_SECOND_FACTOR_RESET"}
-	PrivilegePlatformSectionAuthorization         = Privilege{name: "PLATFORM_SECTION_AUTHORIZATION"}
-	PrivilegePlatformSectionAuthorizationPolicies = Privilege{name: "PLATFORM_SECTION_AUTHORIZATION_POLICIES"}
-	PrivilegePlatformSectionOrganizations         = Privilege{name: "PLATFORM_SECTION_ORGANIZATIONS"}
-	PrivilegePlatformSectionSpaces                = Privilege{name: "PLATFORM_SECTION_SPACES"}
-	PrivilegePlatformSectionTransfer              = Privilege{name: "PLATFORM_SECTION_TRANSFER"}
-	PrivilegePlatformSectionUsers                 = Privilege{name: "PLATFORM_SECTION_USERS"}
-	PrivilegePlatformSettingsAdmin                = Privilege{name: "PLATFORM_SETTINGS_ADMIN"}
-	PrivilegePlatformSupportListsRead             = Privilege{name: "PLATFORM_SUPPORT_LISTS_READ"}
-	PrivilegePlatformSupportOrgMembership         = Privilege{name: "PLATFORM_SUPPORT_ORG_MEMBERSHIP"}
-	PrivilegePlatformSupportOrgResources          = Privilege{name: "PLATFORM_SUPPORT_ORG_RESOURCES"}
-	PrivilegePlatformUsersAdmin                   = Privilege{name: "PLATFORM_USERS_ADMIN"}
-	PrivilegePublicShare                          = Privilege{name: "PUBLIC_SHARE"}
-	PrivilegeRead                                 = Privilege{name: "READ"}
-	PrivilegeReadActorAccount                     = Privilege{name: "READ_ACTOR_ACCOUNT"}
-	PrivilegeReadLicense                          = Privilege{name: "READ_LICENSE"}
-	PrivilegeReadMeta                             = Privilege{name: "READ_META"}
-	PrivilegeReadOrganizationDetails              = Privilege{name: "READ_ORGANIZATION_DETAILS"}
-	PrivilegeReadResponses                        = Privilege{name: "READ_RESPONSES"}
-	PrivilegeReadUsers                            = Privilege{name: "READ_USERS"}
-	PrivilegeReadUserAuthentication               = Privilege{name: "READ_USER_AUTHENTICATION"}
-	PrivilegeReadUserPii                          = Privilege{name: "READ_USER_PII"}
-	PrivilegeReadUserSettings                     = Privilege{name: "READ_USER_SETTINGS"}
-	PrivilegeRequestOrganizationVerification      = Privilege{name: "REQUEST_ORGANIZATION_VERIFICATION"}
-	PrivilegeRolesetEntryRoleAssignOrganization   = Privilege{name: "ROLESET_ENTRY_ROLE_ASSIGN_ORGANIZATION"}
-	PrivilegeRolesetEntryRoleInviteAccept         = Privilege{name: "ROLESET_ENTRY_ROLE_INVITE_ACCEPT"}
-	PrivilegeSelfAccept                           = Privilege{name: "SELF_ACCEPT"}
-	PrivilegeSelfDecline                          = Privilege{name: "SELF_DECLINE"}
-	PrivilegeSelfLeave                            = Privilege{name: "SELF_LEAVE"}
-	PrivilegeSelfWithdraw                         = Privilege{name: "SELF_WITHDRAW"}
-	PrivilegeSendContactMessage                   = Privilege{name: "SEND_CONTACT_MESSAGE"}
-	PrivilegeSetServiceProfile                    = Privilege{name: "SET_SERVICE_PROFILE"}
-	PrivilegeTransferResourceAccept               = Privilege{name: "TRANSFER_RESOURCE_ACCEPT"}
-	PrivilegeTransferResourceOffer                = Privilege{name: "TRANSFER_RESOURCE_OFFER"}
-	PrivilegeUpdate                               = Privilege{name: "UPDATE"}
-	PrivilegeUpdateCalloutPublisher               = Privilege{name: "UPDATE_CALLOUT_PUBLISHER"}
-	PrivilegeUpdateContent                        = Privilege{name: "UPDATE_CONTENT"}
-	PrivilegeUpdateInnovationFlow                 = Privilege{name: "UPDATE_INNOVATION_FLOW"}
-	PrivilegeUpdateNameid                         = Privilege{name: "UPDATE_NAMEID"}
-	PrivilegeVerifyOrganization                   = Privilege{name: "VERIFY_ORGANIZATION"}
-)
+// One accessor per label of the authz_privilege enum, in declaration order. A function, not a variable, so no
+// caller can reassign a privilege.
+
+func PrivilegeAccessInteractiveGuidance() Privilege {
+	return Privilege{name: "ACCESS_INTERACTIVE_GUIDANCE"}
+}
+
+func PrivilegeAccessVirtualAssistant() Privilege {
+	return Privilege{name: "ACCESS_VIRTUAL_ASSISTANT"}
+}
+
+func PrivilegeAccountLicenseManage() Privilege {
+	return Privilege{name: "ACCOUNT_LICENSE_MANAGE"}
+}
+
+func PrivilegeActorAPIKeyMint() Privilege {
+	return Privilege{name: "ACTOR_API_KEY_MINT"}
+}
+
+func PrivilegeApply() Privilege {
+	return Privilege{name: "APPLY"}
+}
+
+func PrivilegeAssign() Privilege {
+	return Privilege{name: "ASSIGN"}
+}
+
+func PrivilegeAssignVcFromAccount() Privilege {
+	return Privilege{name: "ASSIGN_VC_FROM_ACCOUNT"}
+}
+
+func PrivilegeContribute() Privilege {
+	return Privilege{name: "CONTRIBUTE"}
+}
+
+func PrivilegeCreate() Privilege {
+	return Privilege{name: "CREATE"}
+}
+
+func PrivilegeCreateCallout() Privilege {
+	return Privilege{name: "CREATE_CALLOUT"}
+}
+
+func PrivilegeCreateInnovationHub() Privilege {
+	return Privilege{name: "CREATE_INNOVATION_HUB"}
+}
+
+func PrivilegeCreateInnovationPack() Privilege {
+	return Privilege{name: "CREATE_INNOVATION_PACK"}
+}
+
+func PrivilegeCreateMessage() Privilege {
+	return Privilege{name: "CREATE_MESSAGE"}
+}
+
+func PrivilegeCreateMessageReaction() Privilege {
+	return Privilege{name: "CREATE_MESSAGE_REACTION"}
+}
+
+func PrivilegeCreateMessageReply() Privilege {
+	return Privilege{name: "CREATE_MESSAGE_REPLY"}
+}
+
+func PrivilegeCreateOrganization() Privilege {
+	return Privilege{name: "CREATE_ORGANIZATION"}
+}
+
+func PrivilegeCreateSpace() Privilege {
+	return Privilege{name: "CREATE_SPACE"}
+}
+
+func PrivilegeCreateSubspace() Privilege {
+	return Privilege{name: "CREATE_SUBSPACE"}
+}
+
+func PrivilegeCreateVirtual() Privilege {
+	return Privilege{name: "CREATE_VIRTUAL"}
+}
+
+func PrivilegeDelete() Privilege {
+	return Privilege{name: "DELETE"}
+}
+
+func PrivilegeDeleteMessage() Privilege {
+	return Privilege{name: "DELETE_MESSAGE"}
+}
+
+func PrivilegeDeleteOrganization() Privilege {
+	return Privilege{name: "DELETE_ORGANIZATION"}
+}
+
+func PrivilegeFeatureRoleAssign() Privilege {
+	return Privilege{name: "FEATURE_ROLE_ASSIGN"}
+}
+
+func PrivilegeFeatureRoleHoldersRead() Privilege {
+	return Privilege{name: "FEATURE_ROLE_HOLDERS_READ"}
+}
+
+func PrivilegeFileDelete() Privilege {
+	return Privilege{name: "FILE_DELETE"}
+}
+
+func PrivilegeFileUpload() Privilege {
+	return Privilege{name: "FILE_UPLOAD"}
+}
+
+func PrivilegeGrant() Privilege {
+	return Privilege{name: "GRANT"}
+}
+
+func PrivilegeInvite() Privilege {
+	return Privilege{name: "INVITE"}
+}
+
+func PrivilegeJoin() Privilege {
+	return Privilege{name: "JOIN"}
+}
+
+func PrivilegeMove() Privilege {
+	return Privilege{name: "MOVE"}
+}
+
+func PrivilegeMovePost() Privilege {
+	return Privilege{name: "MOVE_POST"}
+}
+
+func PrivilegeMoveTask() Privilege {
+	return Privilege{name: "MOVE_TASK"}
+}
+
+func PrivilegeParkActorScrub() Privilege {
+	return Privilege{name: "PARK_ACTOR_SCRUB"}
+}
+
+func PrivilegePlatformAuditRead() Privilege {
+	return Privilege{name: "PLATFORM_AUDIT_READ"}
+}
+
+func PrivilegePlatformContentFullAccess() Privilege {
+	return Privilege{name: "PLATFORM_CONTENT_FULL_ACCESS"}
+}
+
+func PrivilegePlatformForumManage() Privilege {
+	return Privilege{name: "PLATFORM_FORUM_MANAGE"}
+}
+
+func PrivilegePlatformLicensingListsRead() Privilege {
+	return Privilege{name: "PLATFORM_LICENSING_LISTS_READ"}
+}
+
+func PrivilegePlatformListInnovationHubs() Privilege {
+	return Privilege{name: "PLATFORM_LIST_INNOVATION_HUBS"}
+}
+
+func PrivilegePlatformListInnovationPacks() Privilege {
+	return Privilege{name: "PLATFORM_LIST_INNOVATION_PACKS"}
+}
+
+func PrivilegePlatformListOrganizations() Privilege {
+	return Privilege{name: "PLATFORM_LIST_ORGANIZATIONS"}
+}
+
+func PrivilegePlatformListSpaces() Privilege {
+	return Privilege{name: "PLATFORM_LIST_SPACES"}
+}
+
+func PrivilegePlatformListUsers() Privilege {
+	return Privilege{name: "PLATFORM_LIST_USERS"}
+}
+
+func PrivilegePlatformListVirtualContributors() Privilege {
+	return Privilege{name: "PLATFORM_LIST_VIRTUAL_CONTRIBUTORS"}
+}
+
+func PrivilegePlatformOperationsAdmin() Privilege {
+	return Privilege{name: "PLATFORM_OPERATIONS_ADMIN"}
+}
+
+func PrivilegePlatformPromoteManage() Privilege {
+	return Privilege{name: "PLATFORM_PROMOTE_MANAGE"}
+}
+
+func PrivilegePlatformRolesAssign() Privilege {
+	return Privilege{name: "PLATFORM_ROLES_ASSIGN"}
+}
+
+func PrivilegePlatformRoleHoldersRead() Privilege {
+	return Privilege{name: "PLATFORM_ROLE_HOLDERS_READ"}
+}
+
+func PrivilegePlatformSecondFactorReset() Privilege {
+	return Privilege{name: "PLATFORM_SECOND_FACTOR_RESET"}
+}
+
+func PrivilegePlatformSectionAuthorization() Privilege {
+	return Privilege{name: "PLATFORM_SECTION_AUTHORIZATION"}
+}
+
+func PrivilegePlatformSectionAuthorizationPolicies() Privilege {
+	return Privilege{name: "PLATFORM_SECTION_AUTHORIZATION_POLICIES"}
+}
+
+func PrivilegePlatformSectionOrganizations() Privilege {
+	return Privilege{name: "PLATFORM_SECTION_ORGANIZATIONS"}
+}
+
+func PrivilegePlatformSectionSpaces() Privilege {
+	return Privilege{name: "PLATFORM_SECTION_SPACES"}
+}
+
+func PrivilegePlatformSectionTransfer() Privilege {
+	return Privilege{name: "PLATFORM_SECTION_TRANSFER"}
+}
+
+func PrivilegePlatformSectionUsers() Privilege {
+	return Privilege{name: "PLATFORM_SECTION_USERS"}
+}
+
+func PrivilegePlatformSettingsAdmin() Privilege {
+	return Privilege{name: "PLATFORM_SETTINGS_ADMIN"}
+}
+
+func PrivilegePlatformSupportListsRead() Privilege {
+	return Privilege{name: "PLATFORM_SUPPORT_LISTS_READ"}
+}
+
+func PrivilegePlatformSupportOrgMembership() Privilege {
+	return Privilege{name: "PLATFORM_SUPPORT_ORG_MEMBERSHIP"}
+}
+
+func PrivilegePlatformSupportOrgResources() Privilege {
+	return Privilege{name: "PLATFORM_SUPPORT_ORG_RESOURCES"}
+}
+
+func PrivilegePlatformUsersAdmin() Privilege {
+	return Privilege{name: "PLATFORM_USERS_ADMIN"}
+}
+
+func PrivilegePublicShare() Privilege {
+	return Privilege{name: "PUBLIC_SHARE"}
+}
+
+func PrivilegeRead() Privilege {
+	return Privilege{name: "READ"}
+}
+
+func PrivilegeReadActorAccount() Privilege {
+	return Privilege{name: "READ_ACTOR_ACCOUNT"}
+}
+
+func PrivilegeReadLicense() Privilege {
+	return Privilege{name: "READ_LICENSE"}
+}
+
+func PrivilegeReadMeta() Privilege {
+	return Privilege{name: "READ_META"}
+}
+
+func PrivilegeReadOrganizationDetails() Privilege {
+	return Privilege{name: "READ_ORGANIZATION_DETAILS"}
+}
+
+func PrivilegeReadResponses() Privilege {
+	return Privilege{name: "READ_RESPONSES"}
+}
+
+func PrivilegeReadUsers() Privilege {
+	return Privilege{name: "READ_USERS"}
+}
+
+func PrivilegeReadUserAuthentication() Privilege {
+	return Privilege{name: "READ_USER_AUTHENTICATION"}
+}
+
+func PrivilegeReadUserPii() Privilege {
+	return Privilege{name: "READ_USER_PII"}
+}
+
+func PrivilegeReadUserSettings() Privilege {
+	return Privilege{name: "READ_USER_SETTINGS"}
+}
+
+func PrivilegeRequestOrganizationVerification() Privilege {
+	return Privilege{name: "REQUEST_ORGANIZATION_VERIFICATION"}
+}
+
+func PrivilegeRolesetEntryRoleAssignOrganization() Privilege {
+	return Privilege{name: "ROLESET_ENTRY_ROLE_ASSIGN_ORGANIZATION"}
+}
+
+func PrivilegeRolesetEntryRoleInviteAccept() Privilege {
+	return Privilege{name: "ROLESET_ENTRY_ROLE_INVITE_ACCEPT"}
+}
+
+func PrivilegeSelfAccept() Privilege {
+	return Privilege{name: "SELF_ACCEPT"}
+}
+
+func PrivilegeSelfDecline() Privilege {
+	return Privilege{name: "SELF_DECLINE"}
+}
+
+func PrivilegeSelfLeave() Privilege {
+	return Privilege{name: "SELF_LEAVE"}
+}
+
+func PrivilegeSelfWithdraw() Privilege {
+	return Privilege{name: "SELF_WITHDRAW"}
+}
+
+func PrivilegeSendContactMessage() Privilege {
+	return Privilege{name: "SEND_CONTACT_MESSAGE"}
+}
+
+func PrivilegeSetServiceProfile() Privilege {
+	return Privilege{name: "SET_SERVICE_PROFILE"}
+}
+
+func PrivilegeTransferResourceAccept() Privilege {
+	return Privilege{name: "TRANSFER_RESOURCE_ACCEPT"}
+}
+
+func PrivilegeTransferResourceOffer() Privilege {
+	return Privilege{name: "TRANSFER_RESOURCE_OFFER"}
+}
+
+func PrivilegeUpdate() Privilege {
+	return Privilege{name: "UPDATE"}
+}
+
+func PrivilegeUpdateCalloutPublisher() Privilege {
+	return Privilege{name: "UPDATE_CALLOUT_PUBLISHER"}
+}
+
+func PrivilegeUpdateContent() Privilege {
+	return Privilege{name: "UPDATE_CONTENT"}
+}
+
+func PrivilegeUpdateInnovationFlow() Privilege {
+	return Privilege{name: "UPDATE_INNOVATION_FLOW"}
+}
+
+func PrivilegeUpdateNameid() Privilege {
+	return Privilege{name: "UPDATE_NAMEID"}
+}
+
+func PrivilegeVerifyOrganization() Privilege {
+	return Privilege{name: "VERIFY_ORGANIZATION"}
+}
 
 // privileges indexes every declared privilege by its database label.
 var privileges = map[string]Privilege{
-	"ACCESS_INTERACTIVE_GUIDANCE":             PrivilegeAccessInteractiveGuidance,
-	"ACCESS_VIRTUAL_ASSISTANT":                PrivilegeAccessVirtualAssistant,
-	"ACCOUNT_LICENSE_MANAGE":                  PrivilegeAccountLicenseManage,
-	"ACTOR_API_KEY_MINT":                      PrivilegeActorAPIKeyMint,
-	"APPLY":                                   PrivilegeApply,
-	"ASSIGN":                                  PrivilegeAssign,
-	"ASSIGN_VC_FROM_ACCOUNT":                  PrivilegeAssignVcFromAccount,
-	"CONTRIBUTE":                              PrivilegeContribute,
-	"CREATE":                                  PrivilegeCreate,
-	"CREATE_CALLOUT":                          PrivilegeCreateCallout,
-	"CREATE_INNOVATION_HUB":                   PrivilegeCreateInnovationHub,
-	"CREATE_INNOVATION_PACK":                  PrivilegeCreateInnovationPack,
-	"CREATE_MESSAGE":                          PrivilegeCreateMessage,
-	"CREATE_MESSAGE_REACTION":                 PrivilegeCreateMessageReaction,
-	"CREATE_MESSAGE_REPLY":                    PrivilegeCreateMessageReply,
-	"CREATE_ORGANIZATION":                     PrivilegeCreateOrganization,
-	"CREATE_SPACE":                            PrivilegeCreateSpace,
-	"CREATE_SUBSPACE":                         PrivilegeCreateSubspace,
-	"CREATE_VIRTUAL":                          PrivilegeCreateVirtual,
-	"DELETE":                                  PrivilegeDelete,
-	"DELETE_MESSAGE":                          PrivilegeDeleteMessage,
-	"DELETE_ORGANIZATION":                     PrivilegeDeleteOrganization,
-	"FEATURE_ROLE_ASSIGN":                     PrivilegeFeatureRoleAssign,
-	"FEATURE_ROLE_HOLDERS_READ":               PrivilegeFeatureRoleHoldersRead,
-	"FILE_DELETE":                             PrivilegeFileDelete,
-	"FILE_UPLOAD":                             PrivilegeFileUpload,
-	"GRANT":                                   PrivilegeGrant,
-	"INVITE":                                  PrivilegeInvite,
-	"JOIN":                                    PrivilegeJoin,
-	"MOVE":                                    PrivilegeMove,
-	"MOVE_POST":                               PrivilegeMovePost,
-	"MOVE_TASK":                               PrivilegeMoveTask,
-	"PARK_ACTOR_SCRUB":                        PrivilegeParkActorScrub,
-	"PLATFORM_AUDIT_READ":                     PrivilegePlatformAuditRead,
-	"PLATFORM_CONTENT_FULL_ACCESS":            PrivilegePlatformContentFullAccess,
-	"PLATFORM_FORUM_MANAGE":                   PrivilegePlatformForumManage,
-	"PLATFORM_LICENSING_LISTS_READ":           PrivilegePlatformLicensingListsRead,
-	"PLATFORM_LIST_INNOVATION_HUBS":           PrivilegePlatformListInnovationHubs,
-	"PLATFORM_LIST_INNOVATION_PACKS":          PrivilegePlatformListInnovationPacks,
-	"PLATFORM_LIST_ORGANIZATIONS":             PrivilegePlatformListOrganizations,
-	"PLATFORM_LIST_SPACES":                    PrivilegePlatformListSpaces,
-	"PLATFORM_LIST_USERS":                     PrivilegePlatformListUsers,
-	"PLATFORM_LIST_VIRTUAL_CONTRIBUTORS":      PrivilegePlatformListVirtualContributors,
-	"PLATFORM_OPERATIONS_ADMIN":               PrivilegePlatformOperationsAdmin,
-	"PLATFORM_PROMOTE_MANAGE":                 PrivilegePlatformPromoteManage,
-	"PLATFORM_ROLES_ASSIGN":                   PrivilegePlatformRolesAssign,
-	"PLATFORM_ROLE_HOLDERS_READ":              PrivilegePlatformRoleHoldersRead,
-	"PLATFORM_SECOND_FACTOR_RESET":            PrivilegePlatformSecondFactorReset,
-	"PLATFORM_SECTION_AUTHORIZATION":          PrivilegePlatformSectionAuthorization,
-	"PLATFORM_SECTION_AUTHORIZATION_POLICIES": PrivilegePlatformSectionAuthorizationPolicies,
-	"PLATFORM_SECTION_ORGANIZATIONS":          PrivilegePlatformSectionOrganizations,
-	"PLATFORM_SECTION_SPACES":                 PrivilegePlatformSectionSpaces,
-	"PLATFORM_SECTION_TRANSFER":               PrivilegePlatformSectionTransfer,
-	"PLATFORM_SECTION_USERS":                  PrivilegePlatformSectionUsers,
-	"PLATFORM_SETTINGS_ADMIN":                 PrivilegePlatformSettingsAdmin,
-	"PLATFORM_SUPPORT_LISTS_READ":             PrivilegePlatformSupportListsRead,
-	"PLATFORM_SUPPORT_ORG_MEMBERSHIP":         PrivilegePlatformSupportOrgMembership,
-	"PLATFORM_SUPPORT_ORG_RESOURCES":          PrivilegePlatformSupportOrgResources,
-	"PLATFORM_USERS_ADMIN":                    PrivilegePlatformUsersAdmin,
-	"PUBLIC_SHARE":                            PrivilegePublicShare,
-	"READ":                                    PrivilegeRead,
-	"READ_ACTOR_ACCOUNT":                      PrivilegeReadActorAccount,
-	"READ_LICENSE":                            PrivilegeReadLicense,
-	"READ_META":                               PrivilegeReadMeta,
-	"READ_ORGANIZATION_DETAILS":               PrivilegeReadOrganizationDetails,
-	"READ_RESPONSES":                          PrivilegeReadResponses,
-	"READ_USERS":                              PrivilegeReadUsers,
-	"READ_USER_AUTHENTICATION":                PrivilegeReadUserAuthentication,
-	"READ_USER_PII":                           PrivilegeReadUserPii,
-	"READ_USER_SETTINGS":                      PrivilegeReadUserSettings,
-	"REQUEST_ORGANIZATION_VERIFICATION":       PrivilegeRequestOrganizationVerification,
-	"ROLESET_ENTRY_ROLE_ASSIGN_ORGANIZATION":  PrivilegeRolesetEntryRoleAssignOrganization,
-	"ROLESET_ENTRY_ROLE_INVITE_ACCEPT":        PrivilegeRolesetEntryRoleInviteAccept,
-	"SELF_ACCEPT":                             PrivilegeSelfAccept,
-	"SELF_DECLINE":                            PrivilegeSelfDecline,
-	"SELF_LEAVE":                              PrivilegeSelfLeave,
-	"SELF_WITHDRAW":                           PrivilegeSelfWithdraw,
-	"SEND_CONTACT_MESSAGE":                    PrivilegeSendContactMessage,
-	"SET_SERVICE_PROFILE":                     PrivilegeSetServiceProfile,
-	"TRANSFER_RESOURCE_ACCEPT":                PrivilegeTransferResourceAccept,
-	"TRANSFER_RESOURCE_OFFER":                 PrivilegeTransferResourceOffer,
-	"UPDATE":                                  PrivilegeUpdate,
-	"UPDATE_CALLOUT_PUBLISHER":                PrivilegeUpdateCalloutPublisher,
-	"UPDATE_CONTENT":                          PrivilegeUpdateContent,
-	"UPDATE_INNOVATION_FLOW":                  PrivilegeUpdateInnovationFlow,
-	"UPDATE_NAMEID":                           PrivilegeUpdateNameid,
-	"VERIFY_ORGANIZATION":                     PrivilegeVerifyOrganization,
+	"ACCESS_INTERACTIVE_GUIDANCE":             PrivilegeAccessInteractiveGuidance(),
+	"ACCESS_VIRTUAL_ASSISTANT":                PrivilegeAccessVirtualAssistant(),
+	"ACCOUNT_LICENSE_MANAGE":                  PrivilegeAccountLicenseManage(),
+	"ACTOR_API_KEY_MINT":                      PrivilegeActorAPIKeyMint(),
+	"APPLY":                                   PrivilegeApply(),
+	"ASSIGN":                                  PrivilegeAssign(),
+	"ASSIGN_VC_FROM_ACCOUNT":                  PrivilegeAssignVcFromAccount(),
+	"CONTRIBUTE":                              PrivilegeContribute(),
+	"CREATE":                                  PrivilegeCreate(),
+	"CREATE_CALLOUT":                          PrivilegeCreateCallout(),
+	"CREATE_INNOVATION_HUB":                   PrivilegeCreateInnovationHub(),
+	"CREATE_INNOVATION_PACK":                  PrivilegeCreateInnovationPack(),
+	"CREATE_MESSAGE":                          PrivilegeCreateMessage(),
+	"CREATE_MESSAGE_REACTION":                 PrivilegeCreateMessageReaction(),
+	"CREATE_MESSAGE_REPLY":                    PrivilegeCreateMessageReply(),
+	"CREATE_ORGANIZATION":                     PrivilegeCreateOrganization(),
+	"CREATE_SPACE":                            PrivilegeCreateSpace(),
+	"CREATE_SUBSPACE":                         PrivilegeCreateSubspace(),
+	"CREATE_VIRTUAL":                          PrivilegeCreateVirtual(),
+	"DELETE":                                  PrivilegeDelete(),
+	"DELETE_MESSAGE":                          PrivilegeDeleteMessage(),
+	"DELETE_ORGANIZATION":                     PrivilegeDeleteOrganization(),
+	"FEATURE_ROLE_ASSIGN":                     PrivilegeFeatureRoleAssign(),
+	"FEATURE_ROLE_HOLDERS_READ":               PrivilegeFeatureRoleHoldersRead(),
+	"FILE_DELETE":                             PrivilegeFileDelete(),
+	"FILE_UPLOAD":                             PrivilegeFileUpload(),
+	"GRANT":                                   PrivilegeGrant(),
+	"INVITE":                                  PrivilegeInvite(),
+	"JOIN":                                    PrivilegeJoin(),
+	"MOVE":                                    PrivilegeMove(),
+	"MOVE_POST":                               PrivilegeMovePost(),
+	"MOVE_TASK":                               PrivilegeMoveTask(),
+	"PARK_ACTOR_SCRUB":                        PrivilegeParkActorScrub(),
+	"PLATFORM_AUDIT_READ":                     PrivilegePlatformAuditRead(),
+	"PLATFORM_CONTENT_FULL_ACCESS":            PrivilegePlatformContentFullAccess(),
+	"PLATFORM_FORUM_MANAGE":                   PrivilegePlatformForumManage(),
+	"PLATFORM_LICENSING_LISTS_READ":           PrivilegePlatformLicensingListsRead(),
+	"PLATFORM_LIST_INNOVATION_HUBS":           PrivilegePlatformListInnovationHubs(),
+	"PLATFORM_LIST_INNOVATION_PACKS":          PrivilegePlatformListInnovationPacks(),
+	"PLATFORM_LIST_ORGANIZATIONS":             PrivilegePlatformListOrganizations(),
+	"PLATFORM_LIST_SPACES":                    PrivilegePlatformListSpaces(),
+	"PLATFORM_LIST_USERS":                     PrivilegePlatformListUsers(),
+	"PLATFORM_LIST_VIRTUAL_CONTRIBUTORS":      PrivilegePlatformListVirtualContributors(),
+	"PLATFORM_OPERATIONS_ADMIN":               PrivilegePlatformOperationsAdmin(),
+	"PLATFORM_PROMOTE_MANAGE":                 PrivilegePlatformPromoteManage(),
+	"PLATFORM_ROLES_ASSIGN":                   PrivilegePlatformRolesAssign(),
+	"PLATFORM_ROLE_HOLDERS_READ":              PrivilegePlatformRoleHoldersRead(),
+	"PLATFORM_SECOND_FACTOR_RESET":            PrivilegePlatformSecondFactorReset(),
+	"PLATFORM_SECTION_AUTHORIZATION":          PrivilegePlatformSectionAuthorization(),
+	"PLATFORM_SECTION_AUTHORIZATION_POLICIES": PrivilegePlatformSectionAuthorizationPolicies(),
+	"PLATFORM_SECTION_ORGANIZATIONS":          PrivilegePlatformSectionOrganizations(),
+	"PLATFORM_SECTION_SPACES":                 PrivilegePlatformSectionSpaces(),
+	"PLATFORM_SECTION_TRANSFER":               PrivilegePlatformSectionTransfer(),
+	"PLATFORM_SECTION_USERS":                  PrivilegePlatformSectionUsers(),
+	"PLATFORM_SETTINGS_ADMIN":                 PrivilegePlatformSettingsAdmin(),
+	"PLATFORM_SUPPORT_LISTS_READ":             PrivilegePlatformSupportListsRead(),
+	"PLATFORM_SUPPORT_ORG_MEMBERSHIP":         PrivilegePlatformSupportOrgMembership(),
+	"PLATFORM_SUPPORT_ORG_RESOURCES":          PrivilegePlatformSupportOrgResources(),
+	"PLATFORM_USERS_ADMIN":                    PrivilegePlatformUsersAdmin(),
+	"PUBLIC_SHARE":                            PrivilegePublicShare(),
+	"READ":                                    PrivilegeRead(),
+	"READ_ACTOR_ACCOUNT":                      PrivilegeReadActorAccount(),
+	"READ_LICENSE":                            PrivilegeReadLicense(),
+	"READ_META":                               PrivilegeReadMeta(),
+	"READ_ORGANIZATION_DETAILS":               PrivilegeReadOrganizationDetails(),
+	"READ_RESPONSES":                          PrivilegeReadResponses(),
+	"READ_USERS":                              PrivilegeReadUsers(),
+	"READ_USER_AUTHENTICATION":                PrivilegeReadUserAuthentication(),
+	"READ_USER_PII":                           PrivilegeReadUserPii(),
+	"READ_USER_SETTINGS":                      PrivilegeReadUserSettings(),
+	"REQUEST_ORGANIZATION_VERIFICATION":       PrivilegeRequestOrganizationVerification(),
+	"ROLESET_ENTRY_ROLE_ASSIGN_ORGANIZATION":  PrivilegeRolesetEntryRoleAssignOrganization(),
+	"ROLESET_ENTRY_ROLE_INVITE_ACCEPT":        PrivilegeRolesetEntryRoleInviteAccept(),
+	"SELF_ACCEPT":                             PrivilegeSelfAccept(),
+	"SELF_DECLINE":                            PrivilegeSelfDecline(),
+	"SELF_LEAVE":                              PrivilegeSelfLeave(),
+	"SELF_WITHDRAW":                           PrivilegeSelfWithdraw(),
+	"SEND_CONTACT_MESSAGE":                    PrivilegeSendContactMessage(),
+	"SET_SERVICE_PROFILE":                     PrivilegeSetServiceProfile(),
+	"TRANSFER_RESOURCE_ACCEPT":                PrivilegeTransferResourceAccept(),
+	"TRANSFER_RESOURCE_OFFER":                 PrivilegeTransferResourceOffer(),
+	"UPDATE":                                  PrivilegeUpdate(),
+	"UPDATE_CALLOUT_PUBLISHER":                PrivilegeUpdateCalloutPublisher(),
+	"UPDATE_CONTENT":                          PrivilegeUpdateContent(),
+	"UPDATE_INNOVATION_FLOW":                  PrivilegeUpdateInnovationFlow(),
+	"UPDATE_NAMEID":                           PrivilegeUpdateNameid(),
+	"VERIFY_ORGANIZATION":                     PrivilegeVerifyOrganization(),
 }

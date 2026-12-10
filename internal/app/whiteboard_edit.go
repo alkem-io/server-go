@@ -116,7 +116,7 @@ func (s WhiteboardEditService) admit(ctx context.Context, board uuid.UUID) error
 	if board == uuid.Nil {
 		return domain.ErrInvalid
 	}
-	allowed, err := s.Guard.CheckPrivilege(ctx, VerdictActor(ctx), board, credential.PrivilegeUpdateContent)
+	allowed, err := s.Guard.CheckPrivilege(ctx, VerdictActor(ctx), board, credential.PrivilegeUpdateContent())
 	if err != nil {
 		return err
 	}

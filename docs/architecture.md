@@ -370,10 +370,12 @@ How the steps connect:
   `tools/gqlgen`. Resolvers are hand-written: `resolver.Resolver` must satisfy the
   generated `ResolverRoot` interface, so a schema change without a resolver is a compile
   error.
-- **Enum to privileges.** `gen-privileges` writes one `credential.Privilege` value per label of
-  the `authz_privilege` enum. The type's field is unexported, so the guard (`Guard.CheckPrivilege`,
-  `CheckPrivileges`, `checkVisibleAction`) accepts only a generated value, or a label decoded by
-  `credential.ParsePrivilege`, and a privilege the schema does not declare does not compile.
+- **Enum to privileges.** `gen-privileges` writes one accessor function per label of the
+  `authz_privilege` enum (`credential.PrivilegeRead()` returns `READ`). The `credential.Privilege`
+  type's field is unexported, so the guard (`Guard.CheckPrivilege`, `CheckPrivileges`,
+  `checkVisibleAction`) accepts only a value from an accessor, or a label decoded by
+  `credential.ParsePrivilege`; a privilege the schema does not declare does not compile, and
+  because the accessors are functions rather than variables no caller can reassign one.
 
 To change the schema: edit `db/schema.sql` or a row file under `db/seed/`, run
 `make generate`, and recreate the development database, because the initial migration is

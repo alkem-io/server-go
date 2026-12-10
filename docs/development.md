@@ -165,7 +165,7 @@ Generated files are never edited by hand. Change the source, run the generator, 
 |---|---|---|
 | `make gen-migration` (`cmd/tools/gen-migration`) | `db/schema.sql`, the TSV row files under `db/seed/`, `db/seed/platform/bootstrap/` | the seed section inside `db/schema.sql`, `migrations/0001_initial.up.sql`, `migrations/0001_initial.down.sql`, `internal/bootstrap/catalog.gen.go` |
 | `make gen-registry` (`cmd/tools/gen-registry`) | row files under `db/seed/` (post kinds, attribute types, entity types) | `internal/kind/registry.gen.go` |
-| `make gen-privileges` (`cmd/tools/gen-privileges`) | the `authz_privilege` enum in `db/schema.sql` | `internal/domain/credential/privilege.gen.go` (one `credential.Privilege` value per label) |
+| `make gen-privileges` (`cmd/tools/gen-privileges`) | the `authz_privilege` enum in `db/schema.sql` | `internal/domain/credential/privilege.gen.go` (one `credential.Privilege` accessor function per label) |
 | `make gen-connections` (`cmd/tools/gen-connections`) | `cmd/tools/gen-connections/manifest.txt`, one paginated type name per line | `internal/adapter/graphql/schema/connections.gen.graphql` (Relay connection and edge types) |
 | `make sqlc` | `internal/adapter/postgres/page_queries/*.sql.in` and `*.sql.tmpl` (rendered first by `cmd/tools/gen-page-reads` into `queries/`), `internal/adapter/postgres/queries/*.sql`, the schema in `migrations/` | `internal/adapter/postgres/sqlc/` |
 | `make gqlgen` (`tools/gqlgen`, configured by `gqlgen.yml`) | `internal/adapter/graphql/schema/*.graphql` | `internal/adapter/graphql/generated/generated.go`, `internal/adapter/graphql/model/models_gen.go` |

@@ -202,7 +202,7 @@ func SearchReindexCommand(auditID *uuid.UUID) kind.OutboxEvent {
 
 // RequestReindex commits the operator's audit and the search command together.
 func (s *OpsService) RequestReindex(ctx context.Context) (bool, uuid.UUID, error) {
-	allowed, err := s.Guard.CheckPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, credential.PrivilegePlatformOperationsAdmin)
+	allowed, err := s.Guard.CheckPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, credential.PrivilegePlatformOperationsAdmin())
 	if err != nil {
 		return false, uuid.Nil, err
 	}

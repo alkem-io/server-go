@@ -64,3 +64,54 @@ func TestDeleteLinkAppliesToTheAuthorizedOwnerAndReportsALostRace(t *testing.T) 
 		require.Equal(t, uuid.Nil, repo.deletedBy)
 	}
 }
+
+type writePrivilegeAdmission struct {
+	AttributeAdmission
+	label string
+}
+
+func (a writePrivilegeAdmission) AttributeDeclarations(_ context.Context, _ uuid.UUID, refs []AttributeInput) ([]AttributeDeclaration, error) {
+	out := make([]AttributeDeclaration, len(refs))
+	for i := range refs {
+		out[i] = AttributeDeclaration{Applicable: true, WritePrivilege: a.label}
+	}
+	return out, nil
+}
+
+type recordingActionGuard struct {
+	Guard
+	answers []bool
+	asked   []credential.Privilege
+}
+
+func (g *recordingActionGuard) CheckPrivileges(_ context.Context, _ uuid.UUID, _ []uuid.UUID, privileges []credential.Privilege) ([]bool, error) {
+	g.asked = privileges
+	return g.answers, nil
+}
+
+// An attribute declared under a privilege the schema does not declare keeps the actor's existence mask: an actor the
+// requester cannot read is not found, a readable one refuses the write, and the refusal names neither the actor nor the
+// label. The repository is never reached.
+func TestUpdateActorUnderAnUndeclaredWritePrivilegeKeepsTheVisibilityCheck(t *testing.T) {
+	const label = "UPDTE_PROFILE"
+	for _, tc := range []struct {
+		name    string
+		answers []bool
+		want    error
+	}{
+		{"unreadable actor", []bool{false, true}, domain.ErrNotFound},
+		{"readable actor", []bool{true, true}, domain.ErrForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, guard := uuid.New(), &recordingActionGuard{answers: tc.answers}
+			service := &ActorService{Guard: guard, Attributes: writePrivilegeAdmission{label: label}}
+			err := service.UpdateActor(context.Background(), UpdateActorInput{ID: id, Facets: []AttributeInput{{Namespace: "profile", Name: "x"}}})
+			require.ErrorIs(t, err, tc.want)
+			require.Equal(t, []credential.Privilege{credential.PrivilegeRead(), credential.PrivilegeUpdate()}, guard.asked)
+			if tc.want == domain.ErrForbidden {
+				require.NotContains(t, err.Error(), id.String())
+				require.NotContains(t, err.Error(), label)
+			}
+		})
+	}
+}

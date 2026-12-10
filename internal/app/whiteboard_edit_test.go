@@ -40,7 +40,7 @@ func TestWhiteboardEditUsesTheAdmittedEffectiveActor(t *testing.T) {
 			require.Equal(t, effective, subject)
 			require.Equal(t, effective, ActorFrom(ctx).Effective)
 			require.Equal(t, board, target)
-			require.Equal(t, credential.PrivilegeUpdateContent, privilege)
+			require.Equal(t, credential.PrivilegeUpdateContent(), privilege)
 			return true, nil
 		}},
 		Editor: whiteboardEditorFunc(func(_ context.Context, target uuid.UUID, edit WhiteboardEdit) (WhiteboardEditResult, error) {

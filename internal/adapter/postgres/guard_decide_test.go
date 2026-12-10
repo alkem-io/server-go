@@ -141,7 +141,7 @@ func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
 	unknown := uuid.New()
 	targets := []uuid.UUID{deep, unknown, entity.PlatformID, public, org, private, deep}
 	slices.Reverse(privileges)
-	privileges = append(privileges, credential.PrivilegeRead)
+	privileges = append(privileges, credential.PrivilegeRead())
 	compare := func(round string) (allowed, denied, refusedBindings int) {
 		for _, a := range actors {
 			t.Run(round+"/"+a.name, func(t *testing.T) {
@@ -176,7 +176,7 @@ func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
 		}
 		require.NotEmpty(t, deniedPrivilege.String())
 		tracer.take()
-		got, err := guard.CheckPrivileges(admin, creator, []uuid.UUID{private}, []credential.Privilege{credential.PrivilegeRead, deniedPrivilege})
+		got, err := guard.CheckPrivileges(admin, creator, []uuid.UUID{private}, []credential.Privilege{credential.PrivilegeRead(), deniedPrivilege})
 		require.NoError(t, err)
 		require.Equal(t, []bool{true, false}, got)
 		evals, _ := tracer.take()
@@ -186,6 +186,13 @@ func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
 		allowed, err := store.Credentials().HasPrivilege(admin, creator, private, "internal")
 		require.NoError(t, err)
 		require.False(t, allowed)
+		// The entity check asks an undeclared label as a batch with no question: one bound evaluation, no answer.
+		tracer.take()
+		got, err = guard.CheckPrivileges(admin, creator, []uuid.UUID{private}, nil)
+		require.NoError(t, err)
+		require.Empty(t, got)
+		evals, _ = tracer.take()
+		require.Equal(t, 1, evals)
 	})
 	outsider := app.WithActor(ctx, actors[1].actor)
 	// the plan catalogue's one gate is READ on the licensing node, which registered users hold (grant 206),
@@ -226,7 +233,7 @@ func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
 	require.Less(t, notLive, allowed, "held credentials of users who are not live stop counting")
 	require.Positive(t, refusedBindings, "a user who is not live can no longer act for the organization")
 	delegated := app.WithActor(ctx, actors[4].actor)
-	for _, asked := range [][]credential.Privilege{{credential.PrivilegeRead}, {}} {
+	for _, asked := range [][]credential.Privilege{{credential.PrivilegeRead()}, {}} {
 		_, err := guard.CheckPrivileges(delegated, org, []uuid.UUID{private}, asked)
 		require.Error(t, err)
 		require.Equal(t, "42501", sqlState(err))
@@ -242,7 +249,7 @@ func checkGuardBatchBudget(ctx context.Context, t *testing.T, guard *app.AuthzGu
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	for _, target := range []uuid.UUID{deep, entity.PlatformID} {
-		_, err := guard.CheckPrivilege(bounded, creator, target, credential.PrivilegeRead)
+		_, err := guard.CheckPrivilege(bounded, creator, target, credential.PrivilegeRead())
 		require.NoError(t, err, "bounded point query on %s", target)
 	}
 	for _, size := range []int{1, 20, 200} {
@@ -251,7 +258,7 @@ func checkGuardBatchBudget(ctx context.Context, t *testing.T, guard *app.AuthzGu
 			targets = append(targets, uuid.New())
 		}
 		tracer.take()
-		answers, err := guard.CheckPrivileges(bounded, creator, targets, []credential.Privilege{credential.PrivilegeRead, credential.PrivilegeReadMeta})
+		answers, err := guard.CheckPrivileges(bounded, creator, targets, []credential.Privilege{credential.PrivilegeRead(), credential.PrivilegeReadMeta()})
 		require.NoError(t, err)
 		require.Len(t, answers, 2*size)
 		evals, demands := tracer.take()
@@ -289,7 +296,7 @@ func compareGuardDecisions(ctx context.Context, t *testing.T, guard *app.AuthzGu
 		require.Error(t, err)
 		require.Equal(t, sqlState(refused), sqlState(err))
 		for _, target := range targets {
-			_, err := guard.CheckPrivilege(ctx, subject, target, credential.PrivilegeRead)
+			_, err := guard.CheckPrivilege(ctx, subject, target, credential.PrivilegeRead())
 			require.Error(t, err)
 			require.Equal(t, sqlState(refused), sqlState(err))
 		}

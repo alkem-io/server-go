@@ -7,9 +7,10 @@ import (
 	"github.com/google/uuid"
 )
 
-// Privilege is one label of the authz_privilege enum. Its field is unexported, so a value exists only as one of the
-// generated Privilege* variables (privilege.gen.go, from db/schema.sql) or from ParsePrivilege: a string literal at a
-// call site does not compile. PrivilegeRead gates visibility; its absence masks existence.
+// Privilege is one label of the authz_privilege enum. Its field is unexported, so a value comes only from one of the
+// generated Privilege* accessor functions (privilege.gen.go, from db/schema.sql) or from ParsePrivilege: a string
+// literal at a call site does not compile, and no caller can reassign a privilege. PrivilegeRead gates visibility;
+// its absence masks existence.
 type Privilege struct{ name string }
 
 // String returns the database label.

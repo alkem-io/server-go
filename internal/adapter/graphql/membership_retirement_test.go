@@ -519,7 +519,7 @@ func TestRawCapabilitySetsOverHTTP(t *testing.T) {
 	org := inviteOrganization(t, f.pool, uuid.Nil, "W6 capability organization")
 	membershipSpaceFacts(t, f, f.space, `{"parent_rights_policy":"inherit","membership_policy":"open"}`)
 	const doc = `query($id:UUID!){node(id:$id){... on Space{can{privileges}} ... on Organization{can{privileges}}}}`
-	privileges := []credential.Privilege{credential.PrivilegeRead, credential.PrivilegeApply, credential.PrivilegeAssign, credential.PrivilegeAssignVcFromAccount}
+	privileges := []credential.Privilege{credential.PrivilegeRead(), credential.PrivilegeApply(), credential.PrivilegeAssign(), credential.PrivilegeAssignVcFromAccount()}
 	for _, pair := range [][2]uuid.UUID{{f.admin, f.space}, {actor, f.space}, {actor, org}} {
 		ctx := app.WithActor(t.Context(), app.ActorContext{Requester: pair[0], Effective: pair[0]})
 		verdicts, err := f.store.Credentials().Decide(ctx, pair[0], []uuid.UUID{pair[1]}, privileges)

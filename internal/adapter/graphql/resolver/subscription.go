@@ -120,7 +120,7 @@ func live[T any](ctx context.Context, r *subscriptionResolver, target uuid.UUID,
 		return nil, fmt.Errorf("subscriptions are served over the WebSocket transport only: %w", domain.ErrInvalid)
 	}
 	if target != uuid.Nil {
-		if allowed, err := r.Svc.Guard.CheckPrivilege(ctx, app.VerdictActor(ctx), target, credential.PrivilegeRead); err != nil || !allowed {
+		if allowed, err := r.Svc.Guard.CheckPrivilege(ctx, app.VerdictActor(ctx), target, credential.PrivilegeRead()); err != nil || !allowed {
 			return nil, cmp.Or(err, domain.ErrForbidden)
 		}
 	}

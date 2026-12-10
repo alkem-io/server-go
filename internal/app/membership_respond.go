@@ -109,7 +109,7 @@ func planResponse(ctx context.Context, tx MembershipTx, id uuid.UUID, event, exp
 			offered = step
 		}
 	}
-	privilege := cmp.Or(offered.Privilege, credential.PrivilegeRead.String()) // an unavailable event is refused only to a reader
+	privilege := cmp.Or(offered.Privilege, credential.PrivilegeRead().String()) // an unavailable event is refused only to a reader
 	if err := requireDemands(ctx, tx, id, privilege); err != nil {
 		return nil, err
 	}

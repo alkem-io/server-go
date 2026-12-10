@@ -57,7 +57,7 @@ func (g *AuthzGuard) CheckPrivileges(ctx context.Context, subject uuid.UUID, tar
 
 // checkVisibleAction applies the action's existence mask after one batch of decisions.
 func checkVisibleAction(ctx context.Context, guard Guard, target uuid.UUID, privilege credential.Privilege, also ...credential.Privilege) ([]bool, error) {
-	privileges := append([]credential.Privilege{credential.PrivilegeRead, privilege}, also...)
+	privileges := append([]credential.Privilege{credential.PrivilegeRead(), privilege}, also...)
 	answers, err := guard.CheckPrivileges(ctx, VerdictActor(ctx), []uuid.UUID{target}, privileges)
 	if err != nil {
 		return nil, err

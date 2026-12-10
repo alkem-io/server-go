@@ -49,7 +49,7 @@ var pdfSlug = regexp.MustCompile(`[^a-z0-9]+`)
 // document the reader may not read answered as a missing one, the PDF rendered whole and named <slug>-<UTC date>.pdf
 // (memo.pdf.download.service.ts:38-46, memo.pdf.controller.ts:38-95, memo.pdf.filename.ts).
 func (s *DocumentPDFService) Download(ctx context.Context, id uuid.UUID, now time.Time) ([]byte, string, error) {
-	read, err := s.Guard.CheckPrivileges(ctx, VerdictActor(ctx), []uuid.UUID{id}, []credential.Privilege{credential.PrivilegeRead})
+	read, err := s.Guard.CheckPrivileges(ctx, VerdictActor(ctx), []uuid.UUID{id}, []credential.Privilege{credential.PrivilegeRead()})
 	if err != nil || !read[0] {
 		return nil, "", cmp.Or(err, domain.ErrNotFound)
 	}

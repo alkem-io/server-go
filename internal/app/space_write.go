@@ -235,7 +235,7 @@ func writer(ctx context.Context) error {
 // is forbidden.
 func requireDemands(ctx context.Context, auth BoundAuthorization, target uuid.UUID, privileges ...string) error {
 	demands := make([]AuthorizationDemand, 0, 1+len(privileges))
-	demands = append(demands, AuthorizationDemand{target, AuthorizationPrivilege(credential.PrivilegeRead.String())})
+	demands = append(demands, AuthorizationDemand{target, AuthorizationPrivilege(credential.PrivilegeRead().String())})
 	for _, p := range privileges {
 		demands = append(demands, AuthorizationDemand{target, AuthorizationPrivilege(p)})
 	}
