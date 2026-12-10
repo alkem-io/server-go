@@ -725,6 +725,12 @@ FROM public.authz_evaluate(ARRAY[ROW($1::uuid,'MOVE_TASK')::authz_demand,ROW($2:
 func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
+	var subspace uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,'sidebar-child','Sidebar child',
+ '{"allow_callouts":true,"parent_rights_policy":"closed","visibility":"active"}',NULL,$2)`, f.space, f.admin).Scan(&subspace))
+	child := *f
+	child.space = subspace
+	postControlsStage(t, &child)
 	type stageView struct {
 		Name     string
 		Settings struct {
@@ -737,12 +743,14 @@ func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 }`
 	for _, tc := range []struct {
 		name     string
+		owner    uuid.UUID
 		settings map[string]any
 		want     []string
 	}{
-		{"omitted", map[string]any{"allow_new_posts": true}, []string{"intent", "createPost", "applicationButton", "search", "index"}},
-		{"empty", map[string]any{"allow_new_posts": true, "sidebar": []string{}}, []string{}},
-		{"custom", map[string]any{"allow_new_posts": true, "sidebar": []string{"events", "about"}}, []string{"events", "about"}},
+		{"omitted", f.space, map[string]any{"allow_new_posts": true}, []string{"intent", "createPost", "applicationButton", "search", "index"}},
+		{"empty", f.space, map[string]any{"allow_new_posts": true, "sidebar": []string{}}, []string{}},
+		{"custom", f.space, map[string]any{"allow_new_posts": true, "sidebar": []string{"events", "about"}}, []string{"events", "about"}},
+		{"subspace", subspace, map[string]any{"allow_new_posts": true}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var data struct {
@@ -751,7 +759,7 @@ func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 				}
 			}
 			require.Empty(t, f.call(t, f.admin, create, map[string]any{
-				"owner": f.space, "input": map[string]any{"name": tc.name, "settings": tc.settings},
+				"owner": tc.owner, "input": map[string]any{"name": tc.name, "settings": tc.settings},
 			}, &data))
 			stages := data.UpsertStage.Stages
 			i := slices.IndexFunc(stages, func(stage stageView) bool { return stage.Name == tc.name })
