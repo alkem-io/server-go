@@ -145,10 +145,6 @@ var emailTemplates = template.Must(template.New("notification").Parse(`
 {{define "chat_message"}}<p>Hi {{.FirstName}},</p>
 <p><b>{{.Author.DisplayName}}</b> {{.Action}} <a href="{{.SubjectURL}}">{{.Subject.DisplayName}}</a>.</p>
 <pre>{{.Message}}</pre><p><a href="{{.SubjectURL}}">HAVE A LOOK!</a></p>{{template "footer" .}}{{end}}
-{{define "chat_group_mention"}}<p>Hi {{.FirstName}},</p>
-<p><b>{{.Author.DisplayName}}</b> mentioned you in a group chat on Alkemio.</p>
-<p>Open Alkemio to read it in your messages.</p>
-<p><a href="{{.Origin}}" target="_blank" rel="noopener noreferrer">GO TO ALKEMIO</a></p>{{template "footer" .}}{{end}}
 {{define "chat_digest"}}<p>Hi {{.FirstName}},</p>
 <p>{{.Subject.DisplayName}} on Alkemio.</p><ul>
 {{range .UnreadRooms}}<li><a href="{{$.SubjectURL}}/?chat={{.ID}}">{{.Name}}</a> ({{.Count}})</li>{{end}}

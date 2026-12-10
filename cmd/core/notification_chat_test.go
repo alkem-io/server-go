@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"net/mail"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -381,28 +380,21 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	id := outboxID()
 	_, err = store.MaterializeNotification(ctx, id, origin)
 	require.NoError(t, err)
-	notice := mentioned.String() + " mention "
-	partial := mixed.String() + " mention "
-	expected := map[string]string{notice + "email": "", notice + "push": "Q6 sender mentioned you", partial + "push": "Q6 sender mentioned you"}
-	require.Equal(t, expected, deliveries(id), "only admitted mentioned peers receive their immediate channels once")
-	var path string
-	require.NoError(t, pool.QueryRow(ctx, `SELECT payload->>'url' FROM notification_delivery
-		WHERE outbox_id=$1 AND recipient_id=$2 AND purpose='mention' AND channel='push'`, id, mentioned).Scan(&path))
-	require.Equal(t, "/?chat="+room.String(), path)
-	for _, actor := range []uuid.UUID{mentioned, mixed} {
-		read := string(inbox(actor))
-		require.Equal(t, 1, strings.Count(read, `"type":"mention"`))
-		require.Contains(t, read, `"rooms":["`+room.String()+`"]`)
+	require.Empty(t, deliveries(id), "a group-chat mention schedules a regular digest")
+	for _, actor := range members {
+		require.NotContains(t, string(inbox(actor)), `"type":"mention"`)
 	}
 	require.NotContains(t, string(inbox(sender)), `"type":"mention"`)
 	require.Contains(t, string(inbox(stranger)), `"notifications":0`)
 
-	fire(3)
-	expected[mixed.String()+" "+purpose+" email"] = ""
-	expected[other.String()+" "+purpose+" email"] = ""
-	expected[other.String()+" "+purpose+" push"] = "1 new message"
-	require.Equal(t, expected, deliveries(id), "digest email reaches the peer with mention email off and the unmentioned peer")
-	assertDigestPreview(t, ctx, pool, graph, sender, room, id, purpose, []uuid.UUID{mixed, other}, []uuid.UUID{other})
+	fire(2 * len(members))
+	expected := make(map[string]string, 2*len(members))
+	for _, member := range members {
+		expected[member.String()+" "+purpose+" email"] = ""
+		expected[member.String()+" "+purpose+" push"] = "1 new message"
+	}
+	require.Equal(t, expected, deliveries(id), "each member receives the normal digest in their enabled channels")
+	assertDigestPreview(t, ctx, pool, graph, sender, room, id, purpose, members, members)
 
 	stack.send(t, room, "q6-group-after-mention", []byte(`{"msgtype":"m.text","body":"ordinary group message"}`), http.StatusOK)
 	intake(room)
@@ -410,9 +402,9 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	fire(6)
 	counts := deliveries(id)
 	require.Len(t, counts, 6)
-	require.Equal(t, "1 new message", counts[mentioned.String()+" "+purpose+" push"])
-	require.Equal(t, "1 new message", counts[mixed.String()+" "+purpose+" push"])
-	require.Equal(t, "2 new messages", counts[other.String()+" "+purpose+" push"])
+	for _, member := range members {
+		require.Equal(t, "2 new messages", counts[member.String()+" "+purpose+" push"])
+	}
 
 	stack.redact(t, room, event, "q6-remove-group-mention")
 	intake(room)
