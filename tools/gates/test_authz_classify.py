@@ -124,6 +124,21 @@ class Classifier(unittest.TestCase):
             {'line': 9, 'text': '\tif _, err := checkVisibleAction(ctx, s.Guard, id, privilegeUpdate); err != nil {'},
         ]}})
 
+    def test_go_has_privilege_argument_edit(self):
+        self.rebase(SERVICE, textwrap.dedent("""\
+            package app
+
+            func (s *Service) Move(ctx context.Context, tx Tx, id, parent uuid.UUID, edge Edge) error {
+            \tallowed, err := tx.Credentials().HasPrivilege(ctx,
+            \t\tVerdictActor(ctx), id, edge.Privilege)
+            \treturn check(allowed, err)
+            }
+            """))
+        self.edit(SERVICE, 'VerdictActor(ctx), id,', 'VerdictActor(ctx), parent,')
+        self.assertOnly(self.classify(), gated_actions={SERVICE: {
+            'removed': [{'line': 5, 'text': '\t\tVerdictActor(ctx), id, edge.Privilege)'}],
+            'added': [{'line': 5, 'text': '\t\tVerdictActor(ctx), parent, edge.Privilege)'}]}})
+
     def test_go_decide_and_embedded_sql(self):
         self.edit(SERVICE, '\treturn s.repo.Rename(ctx, id)', (
             "\tconst q = `SELECT allowed FROM authz_evaluate(\n"
@@ -198,6 +213,45 @@ class Classifier(unittest.TestCase):
         self.edit(SERVICE, 'false)", b)', 'true)", b)')
         added = [x['line'] for x in self.classify()['gated_actions'][SERVICE]['added']]
         self.assertEqual(added, [4, 6])
+
+    def test_go_quoted_entry_point_raw_and_interpreted(self):
+        self.rebase(SERVICE, textwrap.dedent("""\
+            package app
+
+            func quoted(tx Tx) {
+            \ttx.Query(ctx, `SELECT public."authz_evaluate"(
+            \t  demands, false)`, a)
+            \ttx.Query(ctx, "SELECT public.\\"authz_evaluate\\"(\\n" +
+            \t\t"  demands, false)", b)
+            \tlog(ctx, "queried")
+            }
+            """))
+        self.edit(SERVICE, 'false)`, a)', 'true)`, a)')
+        self.edit(SERVICE, 'false)", b)', 'true)", b)')
+        # a changed line after the calls is no check: both calls end where their Go source ends
+        self.edit(SERVICE, '"queried"', '"checked"')
+        self.assertOnly(self.classify(), other_code=[SERVICE], gated_actions={SERVICE: {
+            'removed': [{'line': 5, 'text': '\t  demands, false)`, a)'},
+                        {'line': 7, 'text': '\t\t"  demands, false)", b)'}],
+            'added': [{'line': 5, 'text': '\t  demands, true)`, a)'},
+                      {'line': 7, 'text': '\t\t"  demands, true)", b)'}]}})
+
+    def test_file_set_wrapper_call_argument_edit(self):
+        self.rebase(QUERY, textwrap.dedent("""\
+            -- name: FileReadable :one
+            SELECT r.can_read FROM public.file_read_set(bound_actor(),
+              ARRAY[sqlc.arg(file)::uuid]) AS r(id,can_read);
+            -- name: FileAdmin :one
+            SELECT v.can_admin FROM file_access_set(bound_actor(),
+              ARRAY[sqlc.arg(file)::uuid]) AS v(id,can_read,can_read_upload_metadata,can_admin);
+            """))
+        self.edit(QUERY, 'ARRAY[sqlc.arg(file)::uuid]) AS r', 'ARRAY[sqlc.arg(asset)::uuid]) AS r')
+        self.edit(QUERY, 'ARRAY[sqlc.arg(file)::uuid]) AS v', 'ARRAY[sqlc.arg(asset)::uuid]) AS v')
+        self.assertOnly(self.classify(), gated_actions={QUERY: {
+            'removed': [{'line': 3, 'text': '  ARRAY[sqlc.arg(file)::uuid]) AS r(id,can_read);'},
+                        {'line': 6, 'text': '  ARRAY[sqlc.arg(file)::uuid]) AS v(id,can_read,can_read_upload_metadata,can_admin);'}],
+            'added': [{'line': 3, 'text': '  ARRAY[sqlc.arg(asset)::uuid]) AS r(id,can_read);'},
+                      {'line': 6, 'text': '  ARRAY[sqlc.arg(asset)::uuid]) AS v(id,can_read,can_read_upload_metadata,can_admin);'}]}})
 
     def test_sql_parenthesis_in_string_before_changed_argument(self):
         media = 'internal/adapter/postgres/queries/media.sql'
