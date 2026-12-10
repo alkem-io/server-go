@@ -371,7 +371,7 @@ func TestImporterBlankTemplateBodyTitle(t *testing.T) {
 	f := newImportFixture(t, "Template owner")
 	set, manager, tpl, body, templateProfile, bodyProfile, bodyAbout := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	_, err := f.source.Exec(t.Context(), `
-INSERT INTO profile(id,version,"displayName",type) VALUES ($1,1,'Fixture default','template'),($2,1,'','space');
+INSERT INTO profile(id,version,"displayName",type) VALUES ($1,1,'Fixture default','template'),($2,1,E'\t ','space');
 INSERT INTO space_about(id,version,"profileId") VALUES($3,1,$2);
 INSERT INTO templates_set(id,version) VALUES($4,1);
 INSERT INTO templates_manager(id,version,"templatesSetId") VALUES($5,1,$4);

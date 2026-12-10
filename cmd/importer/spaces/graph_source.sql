@@ -13,7 +13,7 @@ WITH source_spaces AS (
  WHERE $1::boolean
 ), projected AS (
  SELECT s.source_table,s.id,s.row_id,s.parent_id,s.account_id,s.created_at,s.updated_at,
-        CASE WHEN s.source_table='template_content_space' THEN coalesce(nullif(btrim(p."displayName"),''),s.handle) ELSE s.handle END handle,
+        CASE WHEN s.source_table='template_content_space' AND p."displayName" ~ '[^[:space:]]' THEN btrim(p."displayName") ELSE s.handle END handle,
         s.sort_order,s.pinned,p.id profile_id,s.promote,s.template_id,
         ap.id IS NOT NULL AND p."displayName" IS DISTINCT FROM ap."displayName" title_changed,
         jsonb_build_object(
