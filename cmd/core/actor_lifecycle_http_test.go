@@ -297,6 +297,24 @@ func TestActorLifecycleUserAndOrganizationParkingModes(t *testing.T) {
 	// The creation path gives its caller the associate and admin roles. Exercise the distinct organization owner grant.
 	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'owner')`, f.member, org)
 	require.NoError(t, err)
+
+	adminOrg := uuid.New()
+	_, err = f.pool.Exec(ctx, `SELECT create_organization(NULL,'Admin parking fixture',
+	 p_created_by=>$1,p_id=>$2,p_account_id=>$3,p_creator_roles=>false)`, f.member, adminOrg, uuid.New())
+	require.NoError(t, err)
+
+	// The organization profile can offer parking through the direct actor read.
+	const profile = `query($id:UUID!){node(id:$id){... on Organization{can{privileges}}}}`
+	for _, caller := range []uuid.UUID{f.member, f.admin} {
+		var result struct {
+			Node struct {
+				Can struct{ Privileges []string }
+			}
+		}
+		require.Empty(t, f.call(t, caller, profile, map[string]any{"id": org}, &result))
+		require.Contains(t, result.Node.Can.Privileges, "PARK_ACTOR_SCRUB")
+	}
+
 	park := func(caller, target uuid.UUID, mode string) []string {
 		t.Helper()
 		var result map[string]any
@@ -335,6 +353,11 @@ func TestActorLifecycleUserAndOrganizationParkingModes(t *testing.T) {
 	assertMode(f.member, "kept")
 	require.Empty(t, park(f.admin, f.member, "SCRUB"))
 	assertMode(f.member, "scrub")
+
+	require.Empty(t, park(f.admin, adminOrg, "KEPT"))
+	assertMode(adminOrg, "kept")
+	require.Empty(t, park(f.admin, adminOrg, "SCRUB"))
+	assertMode(adminOrg, "scrub")
 }
 
 func TestActorLifecycleDoesNotWriteForHostedAccountsOrStaleSelf(t *testing.T) {
