@@ -313,40 +313,62 @@ AUTHZ_SINGLE_PATH = 'tools/gates/authz-single-path.tsv'
 EVALUATOR_CALL = re.compile(r'\bauthz_native_check\s*\(|\.Decide\s*\(')
 
 
-def evaluator_calls():
-    """(path, line) of every evaluator call in the snapshot, test files and Markdown aside."""
+def evaluator_calls(ref=None):
+    """(path, line) of every evaluator call in the tracked files of the snapshot, or of ref, test files and Markdown
+    aside. A call may span lines; it is reported on the line where it starts."""
+    where = [ref] if ref else ['--cached'] if g.INDEX else []
     r = subprocess.run(['git', '-C', str(g.ROOT), 'grep', '-l', '-z', '-I', '-F', '-e', 'authz_native_check',
-                        '-e', '.Decide', '--cached' if g.INDEX else '--untracked'], capture_output=True, env=g.GIT_ENV)
+                        '-e', '.Decide', *where], capture_output=True, env=g.GIT_ENV)
     if r.returncode not in (0, 1):
         raise g.GateError(f"git grep: {r.stderr.decode('utf-8', 'surrogateescape').strip()}")
     calls = []
     for path in filter(None, r.stdout.decode('utf-8', 'surrogateescape').split('\0')):
+        path = path.removeprefix(f'{ref}:') if ref else path
         name = path.rsplit('/', 1)[-1]
         if name.endswith(('_test.go', '.md')) or (name.startswith('test_') and name.endswith('.py')):
             continue
-        calls += [(path, n) for n, line in enumerate(g.head_text(path).split('\n'), 1) if EVALUATOR_CALL.search(line)]
+        text = g.base_text(ref, path) if ref else g.head_text(path)
+        calls += [(path, text.count('\n', 0, m.start()) + 1) for m in EVALUATOR_CALL.finditer(text)]
     return calls
 
 
-def gate_authz_single_path(ctx):
-    text = g.head_text(AUTHZ_SINGLE_PATH)
-    if text is None:
-        raise g.GateError(f'{AUTHZ_SINGLE_PATH}: missing')
+def authz_single_path_entries(text):
     listed = []
     for row in g.read_tsv(text, AUTHZ_SINGLE_PATH, ('path', 'reason')):
         if not (row['path'] or '').strip() or not (row['reason'] or '').strip():
             raise g.GateError(f'{AUTHZ_SINGLE_PATH}: entry {row["path"]!r} without a reason')
         listed.append(row['path'])
+    return listed
+
+
+def covers(entry, path):
+    return path == entry or (entry.endswith('/') and path.startswith(entry))
+
+
+def gate_authz_single_path(ctx):
+    """Only the listed files call the evaluator, and the list may only shrink or narrow against the merge base."""
+    text = g.head_text(AUTHZ_SINGLE_PATH)
+    if text is None:
+        raise g.GateError(f'{AUTHZ_SINGLE_PATH}: missing')
+    listed = authz_single_path_entries(text)
     calls = evaluator_calls()
-
-    def covers(entry, path):
-        return path == entry or (entry.endswith('/') and path.startswith(entry))
-
     fails = [f'{path}:{line}: calls the authorization evaluator directly; only the files in {AUTHZ_SINGLE_PATH} '
              'may, everything else asks the guard (AGENTS.md rule 5)'
              for path, line in calls if not any(covers(entry, path) for entry in listed)]
-    return fails + [f'{AUTHZ_SINGLE_PATH}: {entry} no longer calls the evaluator; remove it from the list'
-                    for entry in listed if not any(covers(entry, path) for path, _ in calls)]
+    fails += [f'{AUTHZ_SINGLE_PATH}: {entry} no longer calls the evaluator; remove it from the list'
+              for entry in listed if not any(covers(entry, path) for path, _ in calls)]
+    before = g.base_text(ctx.mb, AUTHZ_SINGLE_PATH)
+    if before is not None:
+        base = authz_single_path_entries(before)
+        return fails + [f'{AUTHZ_SINGLE_PATH}: added or widened entry {entry}'
+                        for entry in listed if not any(covers(old, entry) for old in base)]
+    # The list's first appearance may cover only the callers the merge base already has.
+    ctx.notes.append(f'BOOTSTRAP {AUTHZ_SINGLE_PATH}: absent at the merge base, checked against its callers')
+    base_callers = {path for path, _ in evaluator_calls(ctx.mb)}
+    fails += [f'{AUTHZ_SINGLE_PATH}: {entry} covers no caller at the merge base'
+              for entry in listed if not any(covers(entry, path) for path in base_callers)]
+    return fails + [f'{path}:{line}: a new caller of the authorization evaluator cannot enter with the list'
+                    for path, line in calls if path not in base_callers and any(covers(e, path) for e in listed)]
 
 
 GATES = {'sql-objects': gate_sql_objects, 'kernel-loops': gate_kernel_loops,

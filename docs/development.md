@@ -316,9 +316,9 @@ below the number in `coverage.baseline`. The baseline is raised as coverage impr
 | `sql-objects` | `tools/gates/gates.py` | The number of SQL functions and triggers and the total function body lines may not grow compared with the merge base. |
 | `kernel-loops` | `tools/gates/gates.py` | Every loop in `integration/authz/native/kernel.c` uses one of the pinned loop macros, so data-dependent loops check for query cancellation on each iteration. |
 | `sql-plan-baseline` | `tools/gates/gates.py` | `internal/adapter/postgres/sql-plan-baseline.tsv`, an optional list of query-plan exceptions, may not gain or widen entries compared with the merge base. The file does not exist today, so there are no exceptions. |
-| `authz-single-path` | `tools/gates/gates.py` | Only the files in `tools/gates/authz-single-path.tsv` (a path or a directory ending in `/`, each with a reason) may call the authorization evaluator directly, as `authz_native_check(` or `.Decide(`; test files and Markdown are out of scope. A listed path that no longer holds a call fails too, so the list only shrinks. |
+| `authz-single-path` | `tools/gates/gates.py` | Only the files in `tools/gates/authz-single-path.tsv` (a path or a directory ending in `/`, each with a reason) may call the authorization evaluator directly, as `authz_native_check(` or `.Decide(` (a call may span lines); tracked files only, test files and Markdown aside. A listed path that no longer holds a call fails, and so does an entry added or widened against the merge base, so the list only shrinks. When the list first appears, each entry must cover a caller the merge base already has. |
 
-The first three `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`.
+The `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`.
 
 ### Schema check
 

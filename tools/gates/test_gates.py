@@ -225,18 +225,66 @@ class AuthzSinglePathProbes(Fixture):
         self.write('internal/app/shortcut.go', 'package app\n\n\nfunc f() { repo.Decide(ctx, a, t, p) }\n')
         self.write('internal/adapter/postgres/queries/shortcut.sql',
                    '-- name: Shortcut :one\nSELECT allowed FROM authz_native_check (s, d, false);\n')
-        out = self.gates('authz-single-path', ok=False)
-        self.assertIn('internal/app/shortcut.go:4: calls the authorization evaluator', out)
-        self.assertIn('internal/adapter/postgres/queries/shortcut.sql:2: calls the authorization evaluator', out)
-        self.commit('Commit the shortcut')
-        out = self.gates('authz-single-path', ok=False, snapshot='index')
-        self.assertIn('internal/app/shortcut.go:4:', out)
+        self.write('internal/adapter/postgres/queries/split.sql',
+                   '-- name: Split :one\nSELECT allowed\nFROM authz_native_check\n  (s, d, false);\n')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            out = self.gates('authz-single-path', ok=False, snapshot=snapshot)
+            self.assertIn('internal/app/shortcut.go:4: calls the authorization evaluator', out)
+            self.assertIn('internal/adapter/postgres/queries/shortcut.sql:2: calls the authorization evaluator', out)
+            self.assertIn('internal/adapter/postgres/queries/split.sql:3: calls the authorization evaluator', out)
+
+    def test_untracked_files_are_out_of_scope(self):
+        self.write('internal/app/scratch.go', 'package app\n\nfunc f() { repo.Decide(ctx, a, t, p) }\n')
+        self.gates('authz-single-path', ok=True)
 
     def test_tests_and_prose_are_out_of_scope(self):
         self.write('internal/app/shortcut_test.go', 'package app\n\nfunc t() { repo.Decide(ctx, a, t, p) }\n')
         self.write('tools/gates/test_probe.py', "SQL = 'SELECT authz_native_check(s, d, false)'\n")
         self.write('docs/authorization.md', '`authz_native_check(subject, demands, proofs)`\n')
+        self.git('add', '-A')
         self.gates('authz-single-path', ok=True)
+        self.gates('authz-single-path', ok=True, snapshot='index')
+
+    def test_list_may_only_shrink_or_narrow(self):
+        shortcut = 'internal/app/shortcut.go'
+        self.write(shortcut, 'package app\n\nfunc f() { repo.Decide(ctx, a, t, p) }\n')
+        self.edit(self.LIST, 'integration/', f'{shortcut}\ta shortcut\nintegration/')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            self.assertIn(f'{self.LIST}: added or widened entry {shortcut}',
+                          self.gates('authz-single-path', ok=False, snapshot=snapshot))
+        self.edit(self.LIST, f'{shortcut}\ta shortcut\n', '')
+        self.edit(self.LIST, f'{self.GUARD}\t', 'internal/app/\t')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            self.assertIn(f'{self.LIST}: added or widened entry internal/app/',
+                          self.gates('authz-single-path', ok=False, snapshot=snapshot))
+        (self.root / shortcut).unlink()
+        self.write(self.LIST, 'path\treason\nintegration/authz/native/kernel.c\tthe evaluator, narrowed\n')
+        self.write(self.GUARD, 'package app\n')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            self.gates('authz-single-path', ok=True, snapshot=snapshot)
+
+    def test_first_list_covers_only_base_callers(self):
+        self.git('checkout', '-q', 'develop')
+        self.git('rm', '-q', self.LIST)
+        self.git('commit', '-q', '-m', 'No list yet')
+        self.branch('t1.2-probe')
+        self.write(self.LIST, 'path\treason\n'
+                              f'{self.GUARD}\tthe guard\n'
+                              'integration/authz/native/\tthe evaluator itself\n')
+        self.git('add', '-A')
+        self.gates('authz-single-path', ok=True)
+        self.write('integration/authz/native/shortcut.c', 'Datum f() { return authz_native_check(a); }\n')
+        self.write('internal/app/shortcut.go', 'package app\n\nfunc f() { repo.Decide(ctx, a, t, p) }\n')
+        self.edit(self.LIST, 'integration/', 'internal/app/shortcut.go\ta shortcut\nintegration/')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            out = self.gates('authz-single-path', ok=False, snapshot=snapshot)
+            self.assertIn(f'{self.LIST}: internal/app/shortcut.go covers no caller at the merge base', out)
+            self.assertIn('integration/authz/native/shortcut.c:1: a new caller of the authorization evaluator', out)
 
     def test_stale_entry_fails(self):
         self.write(self.GUARD, 'package app\n')
