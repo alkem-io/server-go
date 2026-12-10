@@ -130,6 +130,8 @@ func TestSigningJourneyAgainstTheReferenceMock(t *testing.T) {
 	t.Setenv("TRUST_GATEWAY_RETURN_URL", "http://core.invalid/")
 	// process starts the built cmd/file binary with the environment set so far: its own listeners, the one database.
 	process := func(port string) {
+		releaseAddress(net.JoinHostPort("127.0.0.1", port)) // the binary binds its own listeners
+		releaseAddress(os.Getenv("FILE_INTERNAL_ADDRESS"))
 		file := exec.CommandContext(ctx, binary) //nolint:gosec // the binary under test
 		file.Env, file.Stdout, file.Stderr = os.Environ(), os.Stdout, os.Stderr
 		require.NoError(t, file.Start())

@@ -39,7 +39,7 @@ import (
 // free internal listener address.
 func fileEnv(t *testing.T) *httpadapter.UploadTokenCodec {
 	t.Helper()
-	t.Setenv("FILE_INTERNAL_ADDRESS", freeAddress(t))
+	t.Setenv("FILE_INTERNAL_ADDRESS", reserveAddress(t))
 	t.Setenv("FILE_REPLICA_INTERVAL", "10s")
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
@@ -123,7 +123,7 @@ func TestUploadStoresTheTicketFileOnce(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"allowed":true}`))
 	}))
-	_, port, err := net.SplitHostPort(freeAddress(t))
+	_, port, err := net.SplitHostPort(reserveAddress(t))
 	require.NoError(t, err)
 	databaseURL, err := url.Parse(pool.Config().ConnString())
 	require.NoError(t, err)
@@ -323,7 +323,7 @@ func fileContainerEnv(t *testing.T, pool *pgxpool.Pool, storageRoot, cacheDirect
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"allowed":true}`))
 	}))
-	_, port, err := net.SplitHostPort(freeAddress(t))
+	_, port, err := net.SplitHostPort(reserveAddress(t))
 	require.NoError(t, err)
 	databaseURL, err := url.Parse(pool.Config().ConnString())
 	require.NoError(t, err)

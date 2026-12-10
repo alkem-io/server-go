@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -505,11 +506,19 @@ func serveAll(ctx context.Context, logger *zap.Logger, servers ...*http.Server) 
 	return first
 }
 
+// listen binds a server's address. Tests replace it to hand over a listener they bound first, so the port they chose
+// stays theirs until the server owns it.
+var listen = func(address string) (net.Listener, error) { return net.Listen("tcp", address) }
+
 func serve(ctx context.Context, server *http.Server, logger *zap.Logger) error {
+	listener, err := listen(server.Addr)
+	if err != nil {
+		return err
+	}
 	result := make(chan error, 1)
 	go func() {
 		logger.Info("file server listening", zap.String("address", server.Addr))
-		result <- server.ListenAndServe()
+		result <- server.Serve(listener)
 	}()
 	select {
 	case err := <-result:
