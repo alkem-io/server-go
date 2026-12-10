@@ -91,6 +91,7 @@ type profileAnswer struct {
 	Extensions struct {
 		SQL int `json:"sqlQueries"`
 	}
+	accountReads int64
 }
 
 // relationTrace counts the relation statement beside the request's statement count.
@@ -198,7 +199,7 @@ func (f *profileFixture) hold(t *testing.T, actor, resource uuid.UUID, role stri
 }
 
 // ask runs a document as the viewer (nil is anonymous) after one warm-up, so the counts exclude a cold connection's codec
-// load, and returns the answer with the relation statements it ran.
+// load, and returns the answer and statement counts for the measured request.
 func (f *profileFixture) ask(t *testing.T, viewer *uuid.UUID, document string, variables map[string]any) (profileAnswer, int64) {
 	t.Helper()
 	actor := app.ActorContext{Anonymous: true}
@@ -213,10 +214,10 @@ func (f *profileFixture) ask(t *testing.T, viewer *uuid.UUID, document string, v
 		request := httptest.NewRequestWithContext(app.WithActor(t.Context(), actor), http.MethodPost, "/api/private/graphql", bytes.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
-		before := f.trace.relations.Load()
+		beforeRelations, beforeAccounts := f.trace.relations.Load(), f.trace.accountReads.Load()
 		f.server.ServeHTTP(response, request)
-		relations = f.trace.relations.Load() - before
-		result = profileAnswer{}
+		relations = f.trace.relations.Load() - beforeRelations
+		result = profileAnswer{accountReads: f.trace.accountReads.Load() - beforeAccounts}
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result), response.Body.String())
 	}
 	return result, relations

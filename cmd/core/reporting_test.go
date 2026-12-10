@@ -341,11 +341,11 @@ func assertReportedDocumentReadBudget(t *testing.T, f *documentFixture, post, do
 }
 
 func TestReportingOutageLeavesCoreServing(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	f, ctx := newReportingCore(t, ctx)
+	f, ctx := newReportingCore(t, t.Context())
 	es := httptest.NewServer(http.NotFoundHandler())
 	es.Close() // Elasticsearch is unreachable
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	require.NoError(t, serveWithOutbox(ctx, f.store, f.outbox(t, es.URL), f.broker, zap.NewNop(), func(serving context.Context) error {
 		require.Eventually(t, func() bool { _, err := f.js.Consumer(ctx, natsadapter.StreamName, "reporting"); return err == nil }, 10*time.Second, 10*time.Millisecond)
 		f.enqueue(t, ctx)
