@@ -156,6 +156,16 @@ func TestDeletedSpaceIsUnreadable(t *testing.T) {
 	assert.NotContains(t, r.listed(t, r.f.admin, hosted), r.space)
 }
 
+// TestDeletedSpaceKeepsNoReadForItsAuthors: the post creator grants (grant_rule 294) name no root, so moving and
+// purging leave the author reading what they wrote. Awaiting the user's decision.
+func TestDeletedSpaceKeepsNoReadForItsAuthors(t *testing.T) {
+	r := newRelocated(t)
+	r.delete(t)
+	for _, id := range r.authored {
+		assert.False(t, r.reads(t, r.f.admin, id), "the author still reads %s", id)
+	}
+}
+
 // TestNothingMovesIntoADeletedSpace: the hierarchy admits a space under a space, so the move itself refuses a
 // destination whose tree no account hosts; a space moved in there could not be moved out again.
 func TestNothingMovesIntoADeletedSpace(t *testing.T) {
