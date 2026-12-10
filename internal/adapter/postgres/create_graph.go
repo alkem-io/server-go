@@ -335,9 +335,13 @@ func (t *graphCreationTx) BodyPost(ctx context.Context, in app.NewEntity, stage 
 	if err != nil {
 		return err
 	}
-	if err := t.q.InsertGraphBodyPost(ctx, sqlc.InsertGraphBodyPostParams{ID: in.ID, Parent: in.Parent, Author: in.Author, Handle: in.Handle,
-		DisplayName: &in.Profile.Name, Tagline: in.Profile.Tagline, Description: in.Profile.Description, Detail: raw}); err != nil {
+	rows, err := t.q.InsertGraphBodyPost(ctx, sqlc.InsertGraphBodyPostParams{ID: in.ID, Parent: in.Parent, Author: in.Author, Handle: in.Handle,
+		DisplayName: &in.Profile.Name, Tagline: in.Profile.Tagline, Description: in.Profile.Description, Detail: raw, ResponseLimit: post.ResponseLimit})
+	if err != nil {
 		return mapErr(err)
+	}
+	if rows == 0 {
+		return domain.ErrForbidden
 	}
 	if post.Draft {
 		if _, err := t.q.ApplyPostStatus(ctx, sqlc.ApplyPostStatusParams{ID: in.ID, Actor: in.Author, Status: "draft"}); err != nil {

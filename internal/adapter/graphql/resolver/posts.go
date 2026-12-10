@@ -135,6 +135,8 @@ func bootPost(header *app.NodeHeader, headers app.BootDocument) (*model.Post, er
 		Can: &model.PostCan{Privileges: post.Privileges, Read: has("read"), Update: has("update"), Delete: has("delete"), Respond: has("respond") && post.ResponseKind != nil, React: has("react"), Vote: has("vote"), Move: has("move"), MoveTask: has("moveTask"), Publish: has("publish"), Share: has("share"), ManageColumns: has("manageColumns")}}
 	if post.ContentKind == "form" {
 		result.ResponsePolicy = header.Details.ResponsePolicy
+		result.Can.ReadAllResponses = header.Details.ReadFieldVerdicts["can.readAllResponses"]
+		result.Can.ModerateResponses = header.Details.ReadFieldVerdicts["can.moderateResponses"]
 	}
 	result.Reactions = projectPostReactions(post.Reactions, headers)
 	if post.Stage != nil {

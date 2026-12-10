@@ -170,6 +170,8 @@ Which privilege is needed on the parent is declared per child kind in the post t
 
 A parent the caller cannot read answers as not found; a readable parent without the privilege answers as forbidden. A response is also checked against its parent: the kind must equal the parent's `response_kind`, `accept_new` must not be false, `who: admins` additionally needs `UPDATE` on the parent, and the contributor's count must be below `max_per_contributor` (or the kind's default).
 
+Response creation checks the count and inserts in one statement. Concurrent statements can still both see unfilled capacity before either commits.
+
 A new post is placed first in its stage. A post in a space takes the selected stage or the first one, except an event. A comments room is created when the kind declares one. With `publish: false` the post starts as a draft.
 
 ### Status

@@ -505,6 +505,32 @@ WHERE s.owner_entity_id=$1 AND c.value='Second'`, poll).Scan(&second))
 FROM post p JOIN entity_attribute a ON a.entity_id=$2 WHERE p.id=$1`, form, response).Scan(&title, &answer))
 	require.Equal(t, "Feedback", title)
 	require.Equal(t, "How was it?", answer)
+	t.Run("Form moderation flags agree on the post and card", func(t *testing.T) {
+		const query = `query($id:UUID!){
+ post(id:$id){can{readAllResponses moderateResponses}}
+ node(id:$id){... on Post{can{readAllResponses moderateResponses}}}
+}`
+		type capabilities struct {
+			Can struct{ ReadAllResponses, ModerateResponses bool }
+		}
+		for _, sample := range []struct {
+			actor    uuid.UUID
+			moderate bool
+		}{{f.admin, true}, {f.member, false}} {
+			var values struct{ Post, Node capabilities }
+			require.Empty(t, f.call(t, sample.actor, query, formID, &values))
+			require.True(t, values.Post.Can.ReadAllResponses)
+			require.Equal(t, sample.moderate, values.Post.Can.ModerateResponses)
+			require.Equal(t, values.Node, values.Post)
+		}
+	})
+	t.Run("Form response URL without other selections", func(t *testing.T) {
+		const query = `query($id:UUID!){post(id:$id){url} node(id:$id){... on Post{url}}}`
+		var values struct{ Post, Node struct{ URL string } }
+		require.Empty(t, f.call(t, f.member, query, map[string]any{"id": response}, &values))
+		require.NotEmpty(t, values.Post.URL)
+		require.Equal(t, values.Post.URL, values.Node.URL)
+	})
 	editForm := `mutation($id:UUID!,$defaults:JSON!){updatePost(id:$id,responseDefaults:$defaults){node{id}}}`
 	definition["questions"].([]any)[0].(map[string]any)["prompt"] = "  Updated prompt  "
 	definition["default_collapsed"] = true
@@ -567,6 +593,36 @@ FROM post p JOIN entity_attribute a ON a.entity_id=$2 WHERE p.id=$1`, form, resp
 	require.Empty(t, f.call(t, f.member, deletePost, withdrawInput, &data))
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT entity_type FROM entity WHERE id=$1`, response).Scan(&tombstoned))
 	require.Equal(t, "tombstone", tombstoned)
+}
+
+func TestFormResponseCapacityIsCheckedAtInsertOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t, postPageTracer{})
+	postControlsStage(t, f)
+	question := uuid.New()
+	form := postControlsBlueprint("form", "Limited form", map[string]any{
+		"response_defaults": map[string]any{"title": "Feedback", "questions": []any{
+			map[string]any{"id": question, "prompt": "How was it?", "type": "short_text", "required": true},
+		}},
+		"response_policy": map[string]any{"read": "all", "max_per_contributor": 2},
+	}, nil)
+	parent, codes := postControlsCreate(t, f, f.admin, f.space, form)
+	require.Empty(t, codes)
+	answer := postControlsBlueprint("form_response", "", map[string]any{"acknowledged_visibility": "members"}, nil)
+	node := answer["nodes"].([]any)[0].(map[string]any)
+	delete(node, "profile")
+	node["attributes"] = []any{map[string]any{"type": "core.form_answers", "value": []any{map[string]any{"questionID": question, "text": "Good"}}}}
+	for range 2 {
+		trace := f.tracePostMutation(t, postControlsCreateMutation, map[string]any{
+			"in": map[string]any{"parent": parent, "blueprint": answer},
+		}, nil)
+		require.NotContains(t, trace.statements, "PostCreationResponseCount")
+		require.Equal(t, 1, trace.statements["InsertGraphBodyPost"].Calls)
+	}
+	_, codes = postControlsCreate(t, f, f.admin, parent, answer)
+	require.Equal(t, []string{"FORBIDDEN"}, codes)
+	_, codes = postControlsCreate(t, f, f.member, parent, answer)
+	require.Empty(t, codes)
 }
 
 func TestCorePostLifecycleAndSharedFileEviction(t *testing.T) {
