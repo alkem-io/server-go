@@ -1,5 +1,5 @@
-# On every merge to develop: pushes the images built from the Go sources to the private registry, tagged with the
-# commit sha, then moves the services on the dev cluster (core, file, collaboration) to that commit, as the legacy
+# On every merge to develop: pushes the images built from the Go sources to the Scaleway registry (REGISTRY_* secrets),
+# tagged with the commit sha, then moves the services on the dev cluster (core, file, collaboration) to that commit, as the legacy
 # service repositories do. Run by hand, it does the same for the environment chosen (dev, test or sandbox), from the
 # branch the run is started on: a feature branch can be tried on an environment before it merges, and the next merge to
 # develop moves dev back to develop. The environment itself (manifests, configuration, routes, Kratos, PostgreSQL, the import
@@ -95,7 +95,8 @@ jobs:
       - name: Fingerprint the import inputs
         id: inputs
         run: |
-          # The Git trees of what an import depends on (build.md §3); kept in the cluster after each import.
+          # The Git trees of what an import depends on: the migrations, the native extension, the importer and its source
+          # preparation. Kept in the cluster (configmap import-state) after each import.
           fingerprint=$(for path in migrations integration/authz/native cmd/importer deploy/import; do
             git rev-parse "HEAD:$path"
           done | sha256sum | cut -d' ' -f1)

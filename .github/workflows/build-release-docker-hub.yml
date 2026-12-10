@@ -1,7 +1,7 @@
-# On a published GitHub release: pushes the service images to the private registry under the release's semver
-# tags, as server does on Docker Hub: vX.Y.Z, vX.Y, vX and latest. A pre-release gets its full tag only
+# On a published GitHub release: pushes the service images to the public Docker Hub (alkemio/server-go-<image>) under
+# the release's semver tags, as server does: vX.Y.Z, vX.Y, vX and latest. A pre-release gets its full tag only
 # (v1.2.3-rc.1) and moves none of the others. No deployment.
-name: Release to registry
+name: Release to Docker Hub
 
 on:
   release:
@@ -37,7 +37,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
-          images: ${{ secrets.REGISTRY_LOGIN_SERVER }}/alkemio-phoenix-${{ matrix.image }}
+          images: alkemio/server-go-${{ matrix.image }}
           # latest comes only from the raw rule below: the default derives it from the tag name and ignores the
           # release's pre-release flag. The v is a prefix, not part of the pattern: a pre-release tag ignores the
           # pattern and would lose it.
@@ -48,12 +48,11 @@ jobs:
             type=semver,pattern={{major}},prefix=v
             type=raw,value=latest,enable=${{ github.event.release.prerelease == false }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - name: Login to the registry
+      - name: Login to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
-          registry: ${{ secrets.REGISTRY_LOGIN_SERVER }}
-          username: ${{ secrets.REGISTRY_USERNAME }}
-          password: ${{ secrets.REGISTRY_PASSWORD }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build and push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
