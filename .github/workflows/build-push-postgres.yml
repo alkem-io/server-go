@@ -1,4 +1,4 @@
-# Pushes PostgreSQL 18.6 with the native authorization extension to the private registry, only when the
+# Pushes PostgreSQL 18.6 with the native authorization extension to the Scaleway registry (REGISTRY_* secrets), only when the
 # extension sources or this workflow change on develop. Every other commit leaves the image and its tag alone,
 # so a deployment that follows the latest application tag does not restart its database.
 name: Build & Push PostgreSQL to registry
