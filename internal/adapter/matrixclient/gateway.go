@@ -90,7 +90,7 @@ func (g *Gateway) admit(w http.ResponseWriter, r *http.Request, next http.Handle
 	case app.SessionValid:
 		g.platformEntry(w, r, next, resolved, false)
 	case app.SessionUnavailable:
-		WriteError(w, g.platform.unavailable(ctx, "session resolution"))
+		WriteError(w, g.platform.unavailable(ctx, "session resolution", resolved.Err))
 	case app.SessionSecondFactorRequired:
 		WriteError(w, UnknownToken(false))
 	case app.SessionAbsent, app.SessionInvalid:

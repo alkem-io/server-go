@@ -72,6 +72,9 @@ jobs:
             echo "already pushed: alkemio-phoenix-${{ matrix.image }}:${{ github.sha }}, build skipped"
             echo "exists=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Short commit
+        id: commit
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         if: steps.pushed.outputs.exists != 'true'
         with:
@@ -79,6 +82,8 @@ jobs:
           target: ${{ matrix.target || '' }}
           push: true
           tags: ${{ secrets.REGISTRY_LOGIN_SERVER }}/alkemio-phoenix-${{ matrix.image }}:${{ github.sha }}
+          # The help dialog's server version on dev, test and sandbox: a pre-release of the commit, e.g. 0.0.0-a6493c5.
+          build-args: VERSION=0.0.0-${{ steps.commit.outputs.short }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 

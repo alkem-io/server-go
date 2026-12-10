@@ -273,6 +273,25 @@ with the native extension), `NATS_URL` (NATS with JetStream) and `REDIS_ADDR`, a
 them. Skipped tests count as failures, with the exception of a short list of latency tests that need dedicated
 fixtures. Some packages also use Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store.
 
+`scripts/dev-test.sh <go test arguments>` runs chosen packages without that setup, for example
+`scripts/dev-test.sh -run '^TestInvite' ./internal/app`. It starts the `postgres` and `nats` services of
+`deploy/dev/compose.yml` when they are not running, creates and migrates a database for this run on that
+PostgreSQL (`alkemio_test_<time>_<pid>`), starts a Redis container for this run, and runs
+`go test -race -count=1` with the three variables set. The database and the Redis are removed when the run
+ends, also when it is interrupted. Each run gets its own because several tests write rows straight into the
+database `DATABASE_URL` names and some assert on fixed Redis keys, so two runs at once, or a run beside a
+running Core, would otherwise disturb each other; the development database `alkemio` and the stack's Redis are
+not touched. NATS is shared with a running Core.
+
+The script starts neither Elasticsearch nor an object store. A package that requires one fails without it:
+`cmd/core` needs Elasticsearch. Start the service and pass its address, both taken from
+`deploy/dev/dev.env`:
+
+```sh
+(source deploy/dev/load-env.sh && docker compose --env-file "$env_file" -f deploy/dev/compose.yml up -d --wait elasticsearch)
+ELASTICSEARCH_URL=http://127.0.0.1:<DEV_ELASTICSEARCH_PORT> scripts/dev-test.sh ./cmd/core/...
+```
+
 ### Coverage ratchet
 
 `scripts/coverage.sh` runs the suite with a coverage profile over `./internal/...`, `./cmd/...` and
@@ -351,6 +370,7 @@ Runs on pull requests and on pushes to `develop` and `main`.
 |---|---|---|
 | `build-push-deploy.yml` | push to `develop`, or manual | Builds and pushes six images tagged with the commit SHA to the Scaleway registry, optionally runs the legacy import in the target environment, then moves Core, File and Collaboration to the new images. A manual run selects the environment (`dev`, `test` or `sandbox`) and the import mode. |
 | `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension to the Scaleway registry. |
+| `authz-approval.yml` | a pull request opened or updated, or a review submitted or dismissed | Fails a pull request that changes `db/seed/rules/` or `integration/authz/native/` until the maintainer has approved its current head commit. A pull request the maintainer opened passes. Runs from the base branch and checks out no code. |
 | `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration). |
 
 ## Container images and releases
