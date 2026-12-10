@@ -54,11 +54,11 @@ func Import(ctx context.Context, source, target pgx.Tx, report actors.Report) er
 	if len(profiles) != len(owners) {
 		return fmt.Errorf("profile pass: %d registered entities, %d admitted source profiles", len(owners), len(profiles))
 	}
-	named, err := nameBlankUsers(ctx, target, profiles, kinds)
+	named, err := nameBlankProfiles(ctx, target, profiles)
 	if err != nil {
 		return err
 	}
-	report["USR01/handle_as_display_name"] = actors.Count{Written: int64(len(named)), AlteredIDs: named}
+	report["PRO06/handle_as_display_name"] = actors.Count{Written: int64(len(named)), AlteredIDs: named}
 	titles := report["title"]
 	byOwner := make(map[uuid.UUID]string, len(profiles))
 	for _, p := range profiles {
@@ -91,12 +91,13 @@ func Import(ctx context.Context, source, target pgx.Tx, report actors.Report) er
 	return errors.Join(err, json.Unmarshal(children.ReferenceOutcomes, &report))
 }
 
-// nameBlankUsers gives a user whose source display name is empty or blank its handle as display name;
-// a user with no handle keeps the blank name and the profile check stops.
-func nameBlankUsers(ctx context.Context, target pgx.Tx, profiles []profile, kinds map[uuid.UUID]string) ([]uuid.UUID, error) {
+// nameBlankProfiles gives an entity whose source display name is empty or blank its handle as display name (a user,
+// or a template body whose legacy About title was cleared); one with no handle keeps the blank name and the profile
+// check stops.
+func nameBlankProfiles(ctx context.Context, target pgx.Tx, profiles []profile) ([]uuid.UUID, error) {
 	var blank []uuid.UUID
 	for _, p := range profiles {
-		if kinds[p.Owner] == "user" && strings.TrimSpace(p.Title) == "" {
+		if strings.TrimSpace(p.Title) == "" {
 			blank = append(blank, p.Owner)
 		}
 	}

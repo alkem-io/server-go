@@ -13,6 +13,8 @@ import (
 
 	"github.com/elastic/elastic-transport-go/v8/elastictransport"
 	"github.com/elastic/go-elasticsearch/v9"
+
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 // callTimeout bounds every call: no request of core waits for search, and the search root's own deadline is shorter.
@@ -81,7 +83,7 @@ func (s *Index) request(ctx context.Context, method, path string, body []byte, o
 		if inner := errors.Unwrap(err); inner != nil {
 			err = inner
 		}
-		return fmt.Errorf("elasticsearch unreachable: %T", err)
+		return logging.Diagnostic(fmt.Sprintf("elasticsearch unreachable: %T", err))
 	}
 	defer func() { _, _ = io.Copy(io.Discard, res.Body); _ = res.Body.Close() }()
 	if res.StatusCode >= http.StatusMultipleChoices {
@@ -91,7 +93,8 @@ func (s *Index) request(ctx context.Context, method, path string, body []byte, o
 			} `json:"error"`
 		}
 		_ = json.NewDecoder(res.Body).Decode(&refusal)
-		return StatusError{res.StatusCode, refusal.Error.Type}
+		refused := StatusError{res.StatusCode, refusal.Error.Type}
+		return logging.Diagnostic(refused.Error()).Annotate(refused)
 	}
 	if out != nil && json.NewDecoder(res.Body).Decode(out) != nil {
 		return errors.New("elasticsearch answer not understood")

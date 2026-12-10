@@ -364,3 +364,36 @@ INSERT INTO virtual_contributor(id,"rowId",settings,"platformSettings","aiPerson
 		require.Equal(t, int64(1), report[key].Written, key)
 	}
 }
+
+// A template body whose legacy About title was cleared keeps its body: the template's nameID becomes its handle and
+// the handle its title, so the template stays ready as a subspace default.
+func TestImporterBlankTemplateBodyTitle(t *testing.T) {
+	f := newImportFixture(t, "Template owner")
+	set, manager, tpl, body, templateProfile, bodyProfile, bodyAbout := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	_, err := f.source.Exec(t.Context(), `
+INSERT INTO profile(id,version,"displayName",type) VALUES ($1,1,'Fixture default','template'),($2,1,'','space');
+INSERT INTO space_about(id,version,"profileId") VALUES($3,1,$2);
+INSERT INTO templates_set(id,version) VALUES($4,1);
+INSERT INTO templates_manager(id,version,"templatesSetId") VALUES($5,1,$4);
+UPDATE platform SET "templatesManagerId"=$5;
+INSERT INTO template_content_space(id,version,"rowId",settings,level,"aboutId","createdDate")
+ SELECT $6,1,701,settings,1,$3,'2012-03-04T05:06:07Z' FROM space WHERE id=$8;
+INSERT INTO template(id,version,"nameID",type,"profileId","templatesSetId","contentSpaceId","rowId")
+ VALUES($7,1,'fixture-default','space',$1,$4,$6,702);
+INSERT INTO template_default(id,version,type,"allowedTemplateType","templatesManagerId","templateId")
+ VALUES (uuid_generate_v4(),1,'platform-subspace','space',$5,$7)`, pgx.QueryExecModeSimpleProtocol,
+		templateProfile, bodyProfile, bodyAbout, set, manager, body, tpl, f.spaces[0])
+	require.NoError(t, err)
+	f.bindDSNs(t)
+	out, err := f.run(t)
+	require.NoError(t, err, string(out))
+	var bodySpace uuid.UUID
+	var handle, title string
+	var ready bool
+	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT e.id,e.handle,p.display_name,template_ready($1) FROM entity e
+ JOIN profile p ON p.entity_id=e.id WHERE e.entity_type='space' AND e.parent_id=$1`, tpl).Scan(&bodySpace, &handle, &title, &ready))
+	require.Equal(t, "fixture-default", handle)
+	require.Equal(t, handle, title)
+	require.True(t, ready)
+	require.Contains(t, f.report(t)["PRO06/handle_as_display_name"].AlteredIDs, bodySpace)
+}
