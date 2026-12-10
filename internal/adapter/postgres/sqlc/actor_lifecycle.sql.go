@@ -11,13 +11,45 @@ import (
 	"github.com/google/uuid"
 )
 
-const ClearActorInvitationDetails = `-- name: ClearActorInvitationDetails :exec
-UPDATE membership_request SET email=NULL,answers=NULL,message=NULL
-WHERE actor_id=$1::uuid
+const AppendParkingAudit = `-- name: AppendParkingAudit :exec
+INSERT INTO audit_entry(category,action,subject_id,initiator_id,effective_actor_id,initiator_role,outcome,payload)
+SELECT $1,$2,actor,$3::uuid,$4::uuid,
+ $5::text,$6::text,$7::jsonb
+FROM unnest($8::uuid[]) ids(actor)
 `
 
-func (q *Queries) ClearActorInvitationDetails(ctx context.Context, actor uuid.UUID) error {
-	_, err := q.db.Exec(ctx, ClearActorInvitationDetails, actor)
+type AppendParkingAuditParams struct {
+	Category  string
+	Action    string
+	Initiator uuid.UUID
+	Effective uuid.UUID
+	Role      *string
+	Outcome   string
+	Payload   []byte
+	Actors    []uuid.UUID
+}
+
+func (q *Queries) AppendParkingAudit(ctx context.Context, arg AppendParkingAuditParams) error {
+	_, err := q.db.Exec(ctx, AppendParkingAudit,
+		arg.Category,
+		arg.Action,
+		arg.Initiator,
+		arg.Effective,
+		arg.Role,
+		arg.Outcome,
+		arg.Payload,
+		arg.Actors,
+	)
+	return err
+}
+
+const ClearActorInvitationDetails = `-- name: ClearActorInvitationDetails :exec
+UPDATE membership_request SET email=NULL,answers=NULL,message=NULL
+WHERE actor_id=ANY($1::uuid[])
+`
+
+func (q *Queries) ClearActorInvitationDetails(ctx context.Context, actors []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, ClearActorInvitationDetails, actors)
 	return err
 }
 
@@ -51,6 +83,33 @@ func (q *Queries) DeleteParkedActor(ctx context.Context, actor uuid.UUID) error 
 	return err
 }
 
+const DeleteParkedVCAgents = `-- name: DeleteParkedVCAgents :execrows
+DELETE FROM agent WHERE id=ANY($1::uuid[]) AND entity_type='virtual_contributor'
+ AND ($2::uuid IS NULL OR (knowledge_kind='space' AND knowledge_entity_id=$2))
+`
+
+type DeleteParkedVCAgentsParams struct {
+	Actors         []uuid.UUID
+	ExpectedSource *uuid.UUID
+}
+
+func (q *Queries) DeleteParkedVCAgents(ctx context.Context, arg DeleteParkedVCAgentsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, DeleteParkedVCAgents, arg.Actors, arg.ExpectedSource)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const DeleteParkedVCPersonas = `-- name: DeleteParkedVCPersonas :exec
+DELETE FROM entity WHERE id=ANY($1::uuid[]) AND entity_type='ai_persona'
+`
+
+func (q *Queries) DeleteParkedVCPersonas(ctx context.Context, personas []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, DeleteParkedVCPersonas, personas)
+	return err
+}
+
 const DropAnonymousInvitationAddress = `-- name: DropAnonymousInvitationAddress :exec
 DELETE FROM membership_request WHERE actor_id IS NULL AND email=$1::text
 `
@@ -61,64 +120,107 @@ func (q *Queries) DropAnonymousInvitationAddress(ctx context.Context, address st
 }
 
 const DropParkedActorRows = `-- name: DropParkedActorRows :exec
-WITH grants AS (DELETE FROM credential WHERE resource_id=$1::uuid),
- keys AS (DELETE FROM api_key WHERE actor_id=$1::uuid),
- labels AS (DELETE FROM label WHERE actor_id=$1::uuid),
- push AS (UPDATE push_subscription SET status='disabled' WHERE user_id=$1::uuid AND status='active')
+WITH grants AS (DELETE FROM credential WHERE resource_id=ANY($1::uuid[])),
+ keys AS (DELETE FROM api_key WHERE actor_id=ANY($1::uuid[])),
+ labels AS (DELETE FROM label WHERE actor_id=ANY($1::uuid[])),
+ push AS (UPDATE push_subscription SET status='disabled' WHERE user_id=ANY($1::uuid[]) AND status='active')
 DELETE FROM entity_actor_attribute a USING attribute_type t
-WHERE t.id=a.attribute_type_id AND (a.entity_id=$1::uuid OR a.actor_id=$1::uuid)
+WHERE t.id=a.attribute_type_id AND (a.entity_id=ANY($1::uuid[]) OR a.actor_id=ANY($1::uuid[]))
   AND t.options#>'{parking,retain}' IS DISTINCT FROM 'true'::jsonb
 `
 
-func (q *Queries) DropParkedActorRows(ctx context.Context, actor uuid.UUID) error {
-	_, err := q.db.Exec(ctx, DropParkedActorRows, actor)
+func (q *Queries) DropParkedActorRows(ctx context.Context, actors []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, DropParkedActorRows, actors)
 	return err
 }
 
 const DropPreParkingRows = `-- name: DropPreParkingRows :exec
-WITH facts AS (DELETE FROM entity_fact WHERE entity_id=$1::uuid)
-DELETE FROM credential WHERE actor_id=$1::uuid AND resource_id<>$1::uuid
+WITH facts AS (DELETE FROM entity_fact WHERE entity_id=ANY($1::uuid[]))
+DELETE FROM credential WHERE actor_id=ANY($1::uuid[]) AND resource_id<>ALL($1::uuid[])
 `
 
-func (q *Queries) DropPreParkingRows(ctx context.Context, actor uuid.UUID) error {
-	_, err := q.db.Exec(ctx, DropPreParkingRows, actor)
+func (q *Queries) DropPreParkingRows(ctx context.Context, actors []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, DropPreParkingRows, actors)
 	return err
 }
 
 const DropScrubbedActorPush = `-- name: DropScrubbedActorPush :exec
-DELETE FROM push_subscription WHERE user_id=$1::uuid
+DELETE FROM push_subscription WHERE user_id=ANY($1::uuid[])
 `
 
-func (q *Queries) DropScrubbedActorPush(ctx context.Context, actor uuid.UUID) error {
-	_, err := q.db.Exec(ctx, DropScrubbedActorPush, actor)
+func (q *Queries) DropScrubbedActorPush(ctx context.Context, actors []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, DropScrubbedActorPush, actors)
 	return err
 }
 
 const EraseActorProfileAttachments = `-- name: EraseActorProfileAttachments :exec
-WITH links AS (DELETE FROM link WHERE owner_entity_id=$1::uuid),
- gallery AS (DELETE FROM gallery_item WHERE owner_entity_id=$1::uuid),
- owned AS (DELETE FROM file WHERE owner_entity_id=$1::uuid RETURNING id),
+WITH links AS (DELETE FROM link WHERE owner_entity_id=ANY($1::uuid[])),
+ gallery AS (DELETE FROM gallery_item WHERE owner_entity_id=ANY($1::uuid[])),
+ owned AS (DELETE FROM file WHERE owner_entity_id=ANY($1::uuid[]) RETURNING id),
  released AS MATERIALIZED (SELECT array_agg(id ORDER BY id) AS ids FROM owned)
 DELETE FROM access_tokens t USING released r -- on the released key interval, as DetachFileReferences
 WHERE t.file_id BETWEEN r.ids[1] AND r.ids[cardinality(r.ids)] AND t.file_id=ANY(r.ids)
 `
 
-// After the profile slots are cleared, the actor's links, gallery items and file rows go with their WOPI tokens; the bytes
+// After the profile slots are cleared, the actors' links, gallery items and file rows go with their WOPI tokens; the bytes
 // stay. A file is used only by rows of its owner (ReleaseOwnerFile),
 // and an actor owns no document, room or attestation subject, so these are all the uses.
-func (q *Queries) EraseActorProfileAttachments(ctx context.Context, actor uuid.UUID) error {
-	_, err := q.db.Exec(ctx, EraseActorProfileAttachments, actor)
+func (q *Queries) EraseActorProfileAttachments(ctx context.Context, actors []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, EraseActorProfileAttachments, actors)
 	return err
 }
 
 const EraseActorProfileAttributes = `-- name: EraseActorProfileAttributes :exec
-WITH scoped AS (DELETE FROM entity_attribute WHERE entity_id=$1::uuid),
- labels AS (DELETE FROM label WHERE entity_id=$1::uuid)
-DELETE FROM choice_set WHERE owner_entity_id=$1::uuid
+WITH plans AS (
+ DELETE FROM plan_assignment p USING parked_actor a
+ WHERE p.target_entity_id=a.id AND a.id=ANY($1::uuid[]) AND a.parked_from='account'
+), scoped AS (DELETE FROM entity_attribute WHERE entity_id=ANY($1::uuid[])),
+ labels AS (DELETE FROM label WHERE entity_id=ANY($1::uuid[]))
+DELETE FROM choice_set WHERE owner_entity_id=ANY($1::uuid[])
 `
 
-func (q *Queries) EraseActorProfileAttributes(ctx context.Context, actor uuid.UUID) error {
-	_, err := q.db.Exec(ctx, EraseActorProfileAttributes, actor)
+func (q *Queries) EraseActorProfileAttributes(ctx context.Context, actors []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, EraseActorProfileAttributes, actors)
+	return err
+}
+
+const FinishParkingRequests = `-- name: FinishParkingRequests :exec
+WITH action AS MATERIALIZED (
+ SELECT r.id,r.machine,r.state,CASE
+  WHEN $1::boolean THEN 'ARCHIVE'
+  WHEN r.kind='membership_application' THEN 'REJECT'
+  ELSE 'CANCEL' END AS event
+ FROM membership_request r
+ WHERE r.actor_id=ANY($2::uuid[])
+  AND (NOT $1::boolean OR r.kind='membership_application')
+), steps AS MATERIALIZED (
+ SELECT a.id,a.state,t.to_state
+ FROM action a
+ JOIN LATERAL (
+  SELECT to_state FROM lifecycle_transition
+  WHERE kind=a.machine AND from_state=a.state AND event=a.event
+  OFFSET 0
+ ) t ON true
+), requests AS (
+ UPDATE membership_request r SET state=s.to_state,decided_by=$3::uuid,decided_at=now()
+ FROM steps s WHERE r.id=s.id AND r.state=s.state
+ RETURNING r.id,r.state
+), facts AS (
+ UPDATE entity_fact f SET value=ROW('string',NULL,NULL,r.state)::public.authz_scalar
+ FROM requests r WHERE f.entity_id=r.id AND f.fact_id='lifecycle_state'
+)
+UPDATE entity e SET updated_at=now() FROM requests r WHERE e.id=r.id
+`
+
+type FinishParkingRequestsParams struct {
+	Archive     bool
+	Actors      []uuid.UUID
+	Contributor uuid.UUID
+}
+
+// Invitations and applications leave their actionable states by the declared transitions, with the fact and timestamps.
+func (q *Queries) FinishParkingRequests(ctx context.Context, arg FinishParkingRequestsParams) error {
+	_, err := q.db.Exec(ctx, FinishParkingRequests, arg.Archive, arg.Actors, arg.Contributor)
 	return err
 }
 
@@ -143,16 +245,16 @@ func (q *Queries) FlipActorFromParked(ctx context.Context, arg FlipActorFromPark
 
 const FlipActorToParked = `-- name: FlipActorToParked :execrows
 UPDATE entity SET entity_type='parked_actor',handle=NULL,updated_at=now()
-WHERE id=$1::uuid AND entity_type=$2::public.authz_entity_type
+WHERE id=ANY($1::uuid[]) AND entity_type=$2::public.authz_entity_type
 `
 
 type FlipActorToParkedParams struct {
-	Actor      uuid.UUID
+	Actors     []uuid.UUID
 	SourceKind AuthzEntityType
 }
 
 func (q *Queries) FlipActorToParked(ctx context.Context, arg FlipActorToParkedParams) (int64, error) {
-	result, err := q.db.Exec(ctx, FlipActorToParked, arg.Actor, arg.SourceKind)
+	result, err := q.db.Exec(ctx, FlipActorToParked, arg.Actors, arg.SourceKind)
 	if err != nil {
 		return 0, err
 	}
@@ -161,39 +263,31 @@ func (q *Queries) FlipActorToParked(ctx context.Context, arg FlipActorToParkedPa
 
 const InsertParkedActor = `-- name: InsertParkedActor :exec
 INSERT INTO parked_actor(id,parked_from,mode,parked_at,parked_by,reason,retained,verified_by)
-VALUES($1::uuid,$2::public.authz_entity_type,$3::text,
- now(),$4::uuid,$5::text,$6::jsonb,$7::uuid)
+SELECT actor,$1::public.authz_entity_type,$2::text,
+ now(),$3::uuid,$4::text,snapshot,$5::uuid
+FROM ROWS FROM(unnest($6::uuid[]),unnest($7::jsonb[])) rows(actor,snapshot)
 `
 
 type InsertParkedActorParams struct {
-	Actor      uuid.UUID
 	ParkedFrom AuthzEntityType
 	Mode       string
 	ParkedBy   uuid.UUID
 	Reason     *string
-	Retained   []byte
 	VerifiedBy *uuid.UUID
+	Actors     []uuid.UUID
+	Retained   [][]byte
 }
 
 func (q *Queries) InsertParkedActor(ctx context.Context, arg InsertParkedActorParams) error {
 	_, err := q.db.Exec(ctx, InsertParkedActor,
-		arg.Actor,
 		arg.ParkedFrom,
 		arg.Mode,
 		arg.ParkedBy,
 		arg.Reason,
-		arg.Retained,
 		arg.VerifiedBy,
+		arg.Actors,
+		arg.Retained,
 	)
-	return err
-}
-
-const PermitActorMessageScrub = `-- name: PermitActorMessageScrub :exec
-SELECT set_config('app.message_scrub_actor',$1::uuid::text,true)
-`
-
-func (q *Queries) PermitActorMessageScrub(ctx context.Context, actor uuid.UUID) error {
-	_, err := q.db.Exec(ctx, PermitActorMessageScrub, actor)
 	return err
 }
 
@@ -210,14 +304,13 @@ func (q *Queries) ReadActorLifecycleIdentity(ctx context.Context, actor uuid.UUI
 }
 
 const ReadActorLifecycleSource = `-- name: ReadActorLifecycleSource :one
-SELECT e.handle,c.specialization_table,o.verified_by
+SELECT c.specialization_table,o.verified_by
 FROM entity e JOIN entity_type_config c ON c.entity_type=e.entity_type
 LEFT JOIN organization o ON o.id=e.id
 WHERE e.id=$1::uuid
 `
 
 type ReadActorLifecycleSourceRow struct {
-	Handle              *string
 	SpecializationTable *string
 	VerifiedBy          *uuid.UUID
 }
@@ -225,17 +318,28 @@ type ReadActorLifecycleSourceRow struct {
 func (q *Queries) ReadActorLifecycleSource(ctx context.Context, actor uuid.UUID) (ReadActorLifecycleSourceRow, error) {
 	row := q.db.QueryRow(ctx, ReadActorLifecycleSource, actor)
 	var i ReadActorLifecycleSourceRow
-	err := row.Scan(&i.Handle, &i.SpecializationTable, &i.VerifiedBy)
+	err := row.Scan(&i.SpecializationTable, &i.VerifiedBy)
 	return i, err
 }
 
 const ReadActorLifecycleState = `-- name: ReadActorLifecycleState :one
 SELECT COALESCE(p.parked_from,e.entity_type)::public.authz_entity_type AS parked_from,
  COALESCE(p.mode,'')::text AS mode,
- COALESCE(c.options->'modes'->(COALESCE(p.parked_from,e.entity_type)::text) ? $1::text,false)::boolean AS allows_mode
+ COALESCE(c.options->'modes'->(COALESCE(p.parked_from,e.entity_type)::text) ? $1::text,false)::boolean AS allows_mode,
+ COALESCE(c.options->'authority'->COALESCE(p.parked_from,e.entity_type)::text->>'admin','')::text AS admin_privilege,
+ COALESCE(parent.entity_type='parked_actor',false)::boolean AS parked_parent,
+ live.id AS live_account, COALESCE(paired.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS paired_account
 FROM entity e
 CROSS JOIN entity_type_config c
 LEFT JOIN parked_actor p ON p.id=e.id
+JOIN entity parent ON parent.id=e.parent_id
+LEFT JOIN entity live ON live.parent_id=e.id AND live.entity_type='account'
+LEFT JOIN LATERAL (
+ SELECT a.id FROM entity child JOIN parked_actor a ON a.id=child.id
+ WHERE child.parent_id=e.id AND child.entity_type='parked_actor'
+  AND a.parked_from='account' AND a.mode='kept' AND a.reason='owner_park'
+ LIMIT 1
+) paired ON p.mode='kept'
 WHERE e.id=$2::uuid AND c.entity_type='parked_actor'
 `
 
@@ -245,34 +349,46 @@ type ReadActorLifecycleStateParams struct {
 }
 
 type ReadActorLifecycleStateRow struct {
-	ParkedFrom AuthzEntityType
-	Mode       string
-	AllowsMode bool
+	ParkedFrom     AuthzEntityType
+	Mode           string
+	AllowsMode     bool
+	AdminPrivilege string
+	ParkedParent   bool
+	LiveAccount    *uuid.UUID
+	PairedAccount  uuid.UUID
 }
 
 // The declared source kind and modes are kept on the common parking declaration.
 func (q *Queries) ReadActorLifecycleState(ctx context.Context, arg ReadActorLifecycleStateParams) (ReadActorLifecycleStateRow, error) {
 	row := q.db.QueryRow(ctx, ReadActorLifecycleState, arg.Mode, arg.Actor)
 	var i ReadActorLifecycleStateRow
-	err := row.Scan(&i.ParkedFrom, &i.Mode, &i.AllowsMode)
+	err := row.Scan(
+		&i.ParkedFrom,
+		&i.Mode,
+		&i.AllowsMode,
+		&i.AdminPrivilege,
+		&i.ParkedParent,
+		&i.LiveAccount,
+		&i.PairedAccount,
+	)
 	return i, err
 }
 
 const ReadActorMessageBodies = `-- name: ReadActorMessageBodies :many
-SELECT m.id,(m.payload->'refs')::jsonb AS refs,m.payload
+SELECT m.id,m.xmin::text AS version,(m.payload->'refs')::jsonb AS refs
 FROM message m JOIN attribute_type k ON k.id=m.kind_id
-WHERE m.sender_id=$1::uuid AND k.options->>'channel'='timeline'
+WHERE m.sender_id=ANY($1::uuid[]) AND k.options->>'channel'='timeline'
   AND m.payload-ARRAY['refs']<>'{}'
 `
 
 type ReadActorMessageBodiesRow struct {
 	ID      uuid.UUID
+	Version string
 	Refs    []byte
-	Payload []byte
 }
 
-func (q *Queries) ReadActorMessageBodies(ctx context.Context, actor uuid.UUID) ([]ReadActorMessageBodiesRow, error) {
-	rows, err := q.db.Query(ctx, ReadActorMessageBodies, actor)
+func (q *Queries) ReadActorMessageBodies(ctx context.Context, actors []uuid.UUID) ([]ReadActorMessageBodiesRow, error) {
+	rows, err := q.db.Query(ctx, ReadActorMessageBodies, actors)
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +396,7 @@ func (q *Queries) ReadActorMessageBodies(ctx context.Context, actor uuid.UUID) (
 	var items []ReadActorMessageBodiesRow
 	for rows.Next() {
 		var i ReadActorMessageBodiesRow
-		if err := rows.Scan(&i.ID, &i.Refs, &i.Payload); err != nil {
+		if err := rows.Scan(&i.ID, &i.Version, &i.Refs); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -316,12 +432,17 @@ func (q *Queries) ReadActorRestoreSnapshot(ctx context.Context, arg ReadActorRes
 }
 
 const ReadActorScrubAuditEntries = `-- name: ReadActorScrubAuditEntries :many
+WITH addressed AS MATERIALIZED (
+ SELECT id,category,payload FROM audit_entry WHERE subject_id=ANY($1::uuid[])
+ UNION ALL
+ SELECT id,category,payload FROM audit_entry WHERE initiator_id=ANY($1::uuid[])
+ AND (subject_id IS NULL OR subject_id<>ALL($1::uuid[]))
+)
 SELECT a.id,a.payload,ARRAY(
  SELECT jsonb_array_elements_text(c.options->'audit_categories'->a.category->'pii_keys')
 )::text[] AS pii_keys
-FROM audit_entry a CROSS JOIN entity_type_config c
-WHERE c.entity_type='platform' AND (a.subject_id=$1::uuid OR a.initiator_id=$1::uuid)
-  AND jsonb_typeof(c.options->'audit_categories'->a.category->'pii_keys')='array'
+FROM addressed a CROSS JOIN entity_type_config c
+WHERE c.entity_type='platform' AND jsonb_typeof(c.options->'audit_categories'->a.category->'pii_keys')='array'
 `
 
 type ReadActorScrubAuditEntriesRow struct {
@@ -330,8 +451,8 @@ type ReadActorScrubAuditEntriesRow struct {
 	PiiKeys []string
 }
 
-func (q *Queries) ReadActorScrubAuditEntries(ctx context.Context, actor uuid.UUID) ([]ReadActorScrubAuditEntriesRow, error) {
-	rows, err := q.db.Query(ctx, ReadActorScrubAuditEntries, actor)
+func (q *Queries) ReadActorScrubAuditEntries(ctx context.Context, actors []uuid.UUID) ([]ReadActorScrubAuditEntriesRow, error) {
+	rows, err := q.db.Query(ctx, ReadActorScrubAuditEntries, actors)
 	if err != nil {
 		return nil, err
 	}
@@ -453,40 +574,92 @@ func (q *Queries) ReadScrubbedActorAddress(ctx context.Context, actor uuid.UUID)
 	return column_1, err
 }
 
+const ReadVCParkingState = `-- name: ReadVCParkingState :many
+SELECT e.id,g.ai_persona_id,p.retained,k.id AS knowledge_root
+FROM unnest($1::uuid[]) ids(id)
+JOIN entity e ON e.id=ids.id
+LEFT JOIN agent g ON g.id=e.id
+LEFT JOIN parked_actor p ON p.id=e.id AND p.mode='kept' AND p.parked_from='virtual_contributor'
+LEFT JOIN entity k ON k.parent_id=e.id AND k.entity_type='knowledge_base'
+WHERE (g.entity_type='virtual_contributor'
+ AND ($2::uuid IS NULL OR (g.knowledge_kind='space' AND g.knowledge_entity_id=$2)))
+ OR ($3::boolean AND p.id IS NOT NULL)
+`
+
+type ReadVCParkingStateParams struct {
+	Actors         []uuid.UUID
+	ExpectedSource *uuid.UUID
+	Kept           bool
+}
+
+type ReadVCParkingStateRow struct {
+	ID            uuid.UUID
+	AiPersonaID   *uuid.UUID
+	Retained      []byte
+	KnowledgeRoot *uuid.UUID
+}
+
+func (q *Queries) ReadVCParkingState(ctx context.Context, arg ReadVCParkingStateParams) ([]ReadVCParkingStateRow, error) {
+	rows, err := q.db.Query(ctx, ReadVCParkingState, arg.Actors, arg.ExpectedSource, arg.Kept)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadVCParkingStateRow
+	for rows.Next() {
+		var i ReadVCParkingStateRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AiPersonaID,
+			&i.Retained,
+			&i.KnowledgeRoot,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const RemoveFrozenActorFacts = `-- name: RemoveFrozenActorFacts :exec
 WITH events AS (
- UPDATE outbox SET payload=payload #- ARRAY['actor_facts',$1::uuid::text]
- WHERE payload#>'{refs,actors}' @> $2::jsonb
+ UPDATE outbox SET payload=jsonb_set(payload,'{actor_facts}',(payload->'actor_facts')-$3::text[])
+ WHERE payload#>'{refs,actors}' @> ANY($2::jsonb[]) AND (payload->'actor_facts') ?| $3::text[]
 ), feed AS (
- UPDATE activity SET payload=payload #- ARRAY['actor_facts',$1::uuid::text]
- WHERE payload#>'{refs,actors}' @> $2::jsonb
+ UPDATE activity SET payload=jsonb_set(payload,'{actor_facts}',(payload->'actor_facts')-$3::text[])
+ WHERE payload#>'{refs,actors}' @> ANY($2::jsonb[]) AND (payload->'actor_facts') ?| $3::text[]
 ), own_inbox AS (
- DELETE FROM notification WHERE recipient_id=$1::uuid
+ DELETE FROM notification WHERE recipient_id=ANY($1::uuid[])
 ), other_inbox AS (
- UPDATE notification SET payload=payload #- ARRAY['actor_facts',$1::uuid::text]
- WHERE recipient_id<>$1::uuid AND payload#>'{refs,actors}' @> $2::jsonb
+ UPDATE notification SET payload=jsonb_set(payload,'{actor_facts}',(payload->'actor_facts')-$3::text[])
+ WHERE recipient_id<>ALL($1::uuid[]) AND payload#>'{refs,actors}' @> ANY($2::jsonb[])
+ AND (payload->'actor_facts') ?| $3::text[]
 )
 UPDATE notification_delivery SET state='suppressed',payload=NULL,destination=NULL,outcome='actor_erased',updated_at=now()
-WHERE recipient_id=$1::uuid OR payload#>'{refs,actors}' @> $2::jsonb
+WHERE recipient_id=ANY($1::uuid[]) OR payload#>'{refs,actors}' @> ANY($2::jsonb[])
 `
 
 type RemoveFrozenActorFactsParams struct {
-	Actor uuid.UUID
-	Refs  []byte
+	Actors []uuid.UUID
+	Refs   [][]byte
+	Keys   []string
 }
 
 func (q *Queries) RemoveFrozenActorFacts(ctx context.Context, arg RemoveFrozenActorFactsParams) error {
-	_, err := q.db.Exec(ctx, RemoveFrozenActorFacts, arg.Actor, arg.Refs)
+	_, err := q.db.Exec(ctx, RemoveFrozenActorFacts, arg.Actors, arg.Refs, arg.Keys)
 	return err
 }
 
-const RetireScrubbedIdentity = `-- name: RetireScrubbedIdentity :exec
+const RetireParkedIdentity = `-- name: RetireParkedIdentity :exec
 UPDATE identity_binding SET state='deleted',deleted_at=now(),provider_confirmed=false,credential_types=NULL,oidc_providers=NULL
 WHERE actor_id=$1::uuid AND state<>'deleted'
 `
 
-func (q *Queries) RetireScrubbedIdentity(ctx context.Context, actor uuid.UUID) error {
-	_, err := q.db.Exec(ctx, RetireScrubbedIdentity, actor)
+func (q *Queries) RetireParkedIdentity(ctx context.Context, actor uuid.UUID) error {
+	_, err := q.db.Exec(ctx, RetireParkedIdentity, actor)
 	return err
 }
 
@@ -501,18 +674,19 @@ func (q *Queries) RevokeParkedActorSessions(ctx context.Context, actor uuid.UUID
 }
 
 const ScrubActorAuditEntry = `-- name: ScrubActorAuditEntry :execrows
-UPDATE audit_entry SET payload=$1::jsonb
-WHERE id=$2::uuid AND payload=$3::jsonb
+UPDATE audit_entry a SET payload=p.scrubbed
+FROM ROWS FROM(unnest($1::uuid[]),unnest($2::jsonb[]),unnest($3::jsonb[])) p(id,previous,scrubbed)
+WHERE a.id=p.id AND a.payload=p.previous
 `
 
 type ScrubActorAuditEntryParams struct {
-	Scrubbed []byte
-	ID       uuid.UUID
-	Previous []byte
+	Ids      []uuid.UUID
+	Previous [][]byte
+	Scrubbed [][]byte
 }
 
 func (q *Queries) ScrubActorAuditEntry(ctx context.Context, arg ScrubActorAuditEntryParams) (int64, error) {
-	result, err := q.db.Exec(ctx, ScrubActorAuditEntry, arg.Scrubbed, arg.ID, arg.Previous)
+	result, err := q.db.Exec(ctx, ScrubActorAuditEntry, arg.Ids, arg.Previous, arg.Scrubbed)
 	if err != nil {
 		return 0, err
 	}
@@ -520,18 +694,29 @@ func (q *Queries) ScrubActorAuditEntry(ctx context.Context, arg ScrubActorAuditE
 }
 
 const ScrubActorMessageBody = `-- name: ScrubActorMessageBody :execrows
-UPDATE message SET payload=$1::jsonb,media_file_id=NULL,media_locator_id=NULL
-WHERE id=$2::uuid AND payload=$3::jsonb
+UPDATE message m SET
+ payload=CASE WHEN current_setting('app.message_scrub_actor',true)=m.sender_id::text THEN p.scrubbed
+  WHEN set_config('app.message_scrub_actor',m.sender_id::text,true) IS NOT NULL THEN p.scrubbed ELSE m.payload END,
+ media_file_id=NULL,media_locator_id=NULL
+FROM ROWS FROM(unnest($2::uuid[]),unnest($3::text[]),unnest($4::jsonb[])) p(id,version,scrubbed)
+WHERE m.id=p.id AND m.sender_id=ANY($1::uuid[]) AND m.xmin=p.version::xid
 `
 
 type ScrubActorMessageBodyParams struct {
-	Scrubbed []byte
-	ID       uuid.UUID
-	Previous []byte
+	Actors   []uuid.UUID
+	Ids      []uuid.UUID
+	Versions []string
+	Scrubbed [][]byte
 }
 
+// The row's SET list names its sender for the message guard before the guard trigger reads it.
 func (q *Queries) ScrubActorMessageBody(ctx context.Context, arg ScrubActorMessageBodyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, ScrubActorMessageBody, arg.Scrubbed, arg.ID, arg.Previous)
+	result, err := q.db.Exec(ctx, ScrubActorMessageBody,
+		arg.Actors,
+		arg.Ids,
+		arg.Versions,
+		arg.Scrubbed,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -539,8 +724,11 @@ func (q *Queries) ScrubActorMessageBody(ctx context.Context, arg ScrubActorMessa
 }
 
 const ScrubKeptActor = `-- name: ScrubKeptActor :execrows
-UPDATE parked_actor SET mode='scrub',parked_by=$1::uuid,parked_at=now(),retained='{}',verified_by=NULL
-WHERE id=$2::uuid AND mode='kept'
+WITH changed AS (
+ UPDATE parked_actor SET mode='scrub',parked_by=$1::uuid,parked_at=now(),retained='{}',verified_by=NULL
+ WHERE id=$2::uuid AND mode='kept' RETURNING id
+)
+UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM changed)
 `
 
 type ScrubKeptActorParams struct {
@@ -562,41 +750,63 @@ UPDATE profile f SET display_name=c.options->'face'->>p.parked_from::text,
  banner_file_id=NULL,banner_alt=NULL,banner_wide_file_id=NULL,banner_wide_alt=NULL,
  card_file_id=NULL,card_alt=NULL,updated_at=now()
 FROM parked_actor p JOIN entity_type_config c ON c.entity_type='parked_actor'
-WHERE f.entity_id=p.id AND p.id=$1::uuid
+WHERE f.entity_id=p.id AND p.id=ANY($1::uuid[])
 `
 
-func (q *Queries) ScrubParkedActorProfile(ctx context.Context, actor uuid.UUID) error {
-	_, err := q.db.Exec(ctx, ScrubParkedActorProfile, actor)
+func (q *Queries) ScrubParkedActorProfile(ctx context.Context, actors []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, ScrubParkedActorProfile, actors)
 	return err
 }
 
 const UpdateRetainedParkingState = `-- name: UpdateRetainedParkingState :execrows
-UPDATE entity_actor_attribute SET value=$1::jsonb,updated_at=now()
-WHERE entity_id=$2::uuid AND actor_id=$3::uuid
-  AND attribute_type_id=$4::uuid AND state_key=$5::text
-  AND value=$6::jsonb
+UPDATE entity_actor_attribute a SET value=p.value,updated_at=now()
+FROM ROWS FROM(unnest($1::uuid[]),unnest($2::uuid[]),unnest($3::uuid[]),
+ unnest($4::text[]),unnest($5::jsonb[]),unnest($6::jsonb[])) p(entity_id,actor_id,attribute_type_id,state_key,value,previous)
+WHERE (a.entity_id,a.actor_id,a.attribute_type_id,a.state_key,a.value)=(p.entity_id,p.actor_id,p.attribute_type_id,p.state_key,p.previous)
 `
 
 type UpdateRetainedParkingStateParams struct {
-	Value           []byte
-	EntityID        uuid.UUID
-	ActorID         uuid.UUID
-	AttributeTypeID uuid.UUID
-	StateKey        string
-	Previous        []byte
+	Entities []uuid.UUID
+	Actors   []uuid.UUID
+	Types    []uuid.UUID
+	Keys     []string
+	Values   [][]byte
+	Previous [][]byte
 }
 
 func (q *Queries) UpdateRetainedParkingState(ctx context.Context, arg UpdateRetainedParkingStateParams) (int64, error) {
 	result, err := q.db.Exec(ctx, UpdateRetainedParkingState,
-		arg.Value,
-		arg.EntityID,
-		arg.ActorID,
-		arg.AttributeTypeID,
-		arg.StateKey,
+		arg.Entities,
+		arg.Actors,
+		arg.Types,
+		arg.Keys,
+		arg.Values,
 		arg.Previous,
 	)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const VCParkingHolderBlocked = `-- name: VCParkingHolderBlocked :one
+WITH departing AS (
+ SELECT c.resource_id,c.role,ROW(c.resource_id,c.role,ROW('exact',c.actor_type)::public.authz_actor_selector)::public.authz_credential_role_key AS demand
+ FROM credential c JOIN delete_blocker_kind k ON k.kind='LAST_HOLDER' AND c.resource_type=ANY(k.resource_kinds)
+ WHERE c.actor_id=ANY($1::uuid[]) AND (c.expires_at IS NULL OR c.expires_at>now()) AND actor_active(c.actor_id)
+)
+SELECT EXISTS (
+ SELECT FROM authz_credential_role_selection(ARRAY(SELECT DISTINCT demand FROM departing),false) AS p(demand,policy,admits)
+ WHERE (p.policy).min_holders IS NOT NULL AND NOT EXISTS (
+  SELECT FROM credential c WHERE c.resource_id=(p.demand).resource AND c.role::text=(p.demand).role::text
+   AND c.actor_id<>ALL($1::uuid[]) AND (c.expires_at IS NULL OR c.expires_at>now()) AND actor_active(c.actor_id)
+ )
+)::boolean AS blocked
+`
+
+func (q *Queries) VCParkingHolderBlocked(ctx context.Context, actors []uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, VCParkingHolderBlocked, actors)
+	var blocked bool
+	err := row.Scan(&blocked)
+	return blocked, err
 }
