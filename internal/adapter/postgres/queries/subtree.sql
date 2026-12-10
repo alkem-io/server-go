@@ -657,11 +657,12 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
 
  UNION SELECT c.id,i.read_privilege FROM collection_child c CROSS JOIN input i
  -- a row read by id holds no walk's privileges: its own READ and READ_META are decided here
- -- 010 R42-R46: ForumCan asks for the forum and category privilege sets, never for those of their posts.
+ -- Each concrete can selection asks for the privilege sets of its own type.
  UNION SELECT p.id,unnest(CASE WHEN requested.full_set THEN (SELECT enum_range(NULL::public.authz_privilege))
   ELSE '{READ,READ_META}'::public.authz_privilege[] END)
  FROM shown p CROSS JOIN LATERAL (SELECT 'can.privileges'=ANY(sqlc.arg(can)::text[]) OR
-  ('forum.can.privileges'=ANY(sqlc.arg(can)::text[]) AND p.entity_type IN ('forum','forum_category')) AS full_set) requested
+  ('forum.can.privileges'=ANY(sqlc.arg(can)::text[]) AND p.entity_type IN ('forum','forum_category')) OR
+  ('post.can.privileges'=ANY(sqlc.arg(can)::text[]) AND p.entity_type='post') AS full_set) requested
  WHERE p.held IS NULL OR requested.full_set
  UNION SELECT CASE WHEN f.platform_scoped THEN i.platform ELSE r.id END,f.privilege
  FROM refs r JOIN read_field_type f ON f.entity_type=r.entity_type AND f.actor=(r.ref='actor') AND f.reference CROSS JOIN input i
