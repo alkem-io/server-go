@@ -25,6 +25,11 @@ const (
 	lifecycleReactivate = "identity.reactivate.v1"
 )
 
+type ParkActorRequest struct {
+	Mode   ParkMode
+	Public bool
+}
+
 type ParkingRefusal struct {
 	Code, Message string
 }
@@ -60,20 +65,27 @@ type ActorLifecycle struct {
 	}
 }
 
-func (s *ActorLifecycle) Park(ctx context.Context, id uuid.UUID, mode ParkMode) error {
-	actor := ActorFrom(ctx)
+func (s *ActorLifecycle) Park(ctx context.Context, id uuid.UUID, request ParkActorRequest) error {
+	actor, mode := ActorFrom(ctx), request.Mode
 	return s.Repository.WithActorLifecycle(ctx, func(ctx context.Context, tx ActorLifecycleTx) error {
 		state, err := tx.LifecycleState(ctx, id, mode)
 		if err != nil {
 			return err
 		}
-		admin := state.Mode != ""
+		userOrOrganization := state.From == "user" || state.From == "organization"
+		admin := state.Mode != "" || userOrOrganization && mode == ParkKept
 		preflight, err := checkedDeleteBlockers(tx.ParkingBlockers(ctx, id, admin))
 		if err != nil {
 			return err
 		}
 		if actor.Requester == id && state.From != "guest" && !actor.Authentication.Fresh { // a guest has no provider sign-in to refresh
 			return &ParkingRefusal{Code: "SESSION_REFRESH_REQUIRED", Message: "refresh your session before deleting your account"}
+		}
+		if userOrOrganization && actor.Requester == id && mode == ParkKept {
+			return domain.ErrForbidden
+		}
+		if request.Public && mode == ParkScrub && !userOrOrganization {
+			return &ParkingRefusal{Code: "SCRUB_NOT_AVAILABLE", Message: "Data removal is not available for this actor type."}
 		}
 		if !state.AllowsMode || state.Mode == ParkScrub && mode == ParkKept {
 			return domain.ErrInvalid

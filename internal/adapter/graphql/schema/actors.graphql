@@ -135,7 +135,7 @@ extend type Mutation {
   adminResetUserSecondFactor(resetData: AdminResetUserSecondFactorInput!): AdminResetUserSecondFactorResult! # PLATFORM_SECOND_FACTOR_RESET
   adminChangeEmail(user: UUID!, email: String!, reason: String!, approver: ApproverInput!): AdminEmailChangeResult!
   setOrganizationVerification(id: UUID!, event: String!): Organization!
-  parkActor(id: UUID!, mode: ParkMode!): ParkResult! # KEPT only. SCRUB_NOT_AVAILABLE otherwise.
+  parkActor(id: UUID!, mode: ParkMode!): ParkResult! # SCRUB is available for users and organizations.
   restoreActor(id: UUID!): Actor! # RESTORE_NOT_AVAILABLE for now.
   updateAgent(id: UUID!, config: JSON, knowledge: UUID, listed: Boolean, searchVisibility: SearchVisibility, knowledgeContentsVisible: Boolean): Agent!
   updateActor(id: UUID!, about: UpdateAboutInput, handle: String, tags: [String!], fields: JSON): Actor!

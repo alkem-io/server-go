@@ -108,7 +108,7 @@ func assertCoreCredentialRevocation(t *testing.T, pool *pgxpool.Pool, kratos *te
 	kratosHeaders := map[string]string{"X-Session-Token": kratosToken}
 	revocationRequest(t, client, http.MethodGet, kratos.PublicURL+"/sessions/whoami", "", kratosHeaders, nil, http.StatusOK, nil)
 
-	park, err := json.Marshal(map[string]any{"query": `mutation($id:UUID!){parkActor(id:$id,mode:KEPT){id mode}}`, "variables": map[string]any{"id": actor}})
+	park, err := json.Marshal(map[string]any{"query": `mutation($id:UUID!){parkActor(id:$id,mode:SCRUB){id mode}}`, "variables": map[string]any{"id": actor}})
 	require.NoError(t, err)
 	var parked struct {
 		Data   struct{ ParkActor struct{ Mode string } }
@@ -116,7 +116,7 @@ func assertCoreCredentialRevocation(t *testing.T, pool *pgxpool.Pool, kratos *te
 	}
 	revocationRequest(t, client, http.MethodPost, graphql, string(park), nil, second, http.StatusOK, &parked)
 	require.Empty(t, parked.Errors)
-	require.Equal(t, "KEPT", parked.Data.ParkActor.Mode)
+	require.Equal(t, "SCRUB", parked.Data.ParkActor.Mode)
 	// This audit is completed by the outbox consumer after all provider effects.
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		var done bool
