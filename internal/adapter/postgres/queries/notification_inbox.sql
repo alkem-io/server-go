@@ -11,12 +11,14 @@ WITH retained AS MATERIALIZED (
     LEFT JOIN message m ON m.id=(n.payload#>>'{refs,messages,0}')::uuid AND public.actor_active(m.sender_id)
     WHERE purpose.options->'source_kinds' ? sqlc.arg(contact_source)::text AND n.payload#>>'{refs,messages,0}' IS NOT NULL
 ), source_refs AS MATERIALIZED (
-    SELECT n.id,n.created_at,source.id::uuid AS source_id
-    FROM retained n CROSS JOIN LATERAL jsonb_array_elements_text(
+    SELECT n.id,n.created_at,source.id::uuid AS source_id,
+           COALESCE((purpose.options->>'source_privilege')::authz_privilege,sqlc.arg(privilege)::authz_privilege) AS privilege
+    FROM retained n JOIN attribute_type purpose ON purpose.id=n.type_id
+    CROSS JOIN LATERAL jsonb_array_elements_text(
         COALESCE(n.payload#>'{refs,spaces}','[]') || COALESCE(n.payload#>'{refs,rooms}','[]')) source(id)
-    UNION ALL SELECT id,created_at,scope_id FROM contact_sources
+    UNION ALL SELECT id,created_at,scope_id,sqlc.arg(privilege)::authz_privilege FROM contact_sources
 ), readable AS MATERIALIZED (
-    SELECT v.target FROM authz_evaluate(ARRAY(SELECT DISTINCT ROW(source_id,sqlc.arg(privilege)::authz_privilege)::authz_demand
+    SELECT v.target,v.privilege FROM authz_evaluate(ARRAY(SELECT DISTINCT ROW(source_id,privilege)::authz_demand
                                              FROM source_refs WHERE source_id IS NOT NULL),false) v(target,privilege,allowed,proofs)
     WHERE v.allowed
 )
@@ -24,7 +26,7 @@ SELECT n.id,purpose.name AS type,(purpose.options->>'category')::text AS categor
 FROM retained n JOIN attribute_type purpose ON purpose.id=n.type_id AND purpose.kind=n.type_kind
 LEFT JOIN contact_sources c ON (c.created_at,c.id)=(n.created_at,n.id)
 WHERE NOT EXISTS (SELECT FROM source_refs s WHERE (s.created_at,s.id)=(n.created_at,n.id)
-    AND NOT EXISTS (SELECT FROM readable v WHERE v.target=s.source_id))
+    AND NOT EXISTS (SELECT FROM readable v WHERE v.target=s.source_id AND v.privilege=s.privilege))
 ORDER BY n.created_at DESC,n.id DESC;
 
 -- name: MarkNotificationInbox :execrows
