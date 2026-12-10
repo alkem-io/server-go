@@ -14,4 +14,5 @@ These pages describe the Alkemio server as it is built. Each statement was check
 | [Messaging and Matrix](messaging-and-matrix.md) | Rooms, participants, messages, sync and the Matrix client API |
 | [Events, notifications and search](events-notifications-search.md) | The outbox, the event stream and its consumers, notifications, activity and search |
 | [Identity and sessions](identity-and-sessions.md) | Kratos and Hydra, sessions and tokens, gateway admission, API keys and configuration |
+| [Third-party licences](third-party-licences.md) | The licences of the Go modules and native packages in each image, where they come from, and what publishing an image obliges |
 | [Development](development.md) | Toolchain, local stack, Makefile targets, generators, database lifecycle, quality gates and CI |
