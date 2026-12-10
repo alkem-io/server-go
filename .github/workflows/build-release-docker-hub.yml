@@ -61,6 +61,7 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
+          build-args: VERSION=${{ github.event.release.tag_name }}
           # OCI labels (source, revision, version, created, licenses, …) generated from the GitHub context
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.image }}

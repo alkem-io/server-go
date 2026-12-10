@@ -8,12 +8,12 @@ WITH source_spaces AS (
  WHERE NOT $1::boolean
  UNION ALL
  SELECT 'template_content_space',s.id,s."rowId",s."parentSpaceId",NULL,
-        s."createdDate",s."updatedDate",NULL,s.settings,NULL,0,false,NULL,s."aboutId",s."collaborationId",NULL,NULL,t.id
+        s."createdDate",s."updatedDate",t."nameID",s.settings,NULL,0,false,NULL,s."aboutId",s."collaborationId",NULL,NULL,t.id
  FROM admitted.template_content_space s LEFT JOIN admitted.template t ON t."contentSpaceId"=s.id
  WHERE $1::boolean
 ), projected AS (
  SELECT s.source_table,s.id,s.row_id,s.parent_id,s.account_id,s.created_at,s.updated_at,
-        CASE WHEN s.source_table='template_content_space' THEN p."displayName" ELSE s.handle END handle,
+        CASE WHEN s.source_table='template_content_space' AND p."displayName" ~ '[^[:space:]]' THEN btrim(p."displayName") ELSE s.handle END handle,
         s.sort_order,s.pinned,p.id profile_id,s.promote,s.template_id,
         ap.id IS NOT NULL AND p."displayName" IS DISTINCT FROM ap."displayName" title_changed,
         jsonb_build_object(

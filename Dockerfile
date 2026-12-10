@@ -21,11 +21,12 @@ COPY . .
 FROM source AS builder
 
 # Pure Go (no CGO) → cross-compile for the target platform from the build host
-ARG TARGETOS TARGETARCH
+# VERSION is the release the help dialog reports as the server version; config versions.server overrides it.
+ARG TARGETOS TARGETARCH VERSION=
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags "-s -w" -o /out/alkemio-server ./cmd/core
+    go build -trimpath -ldflags "-s -w -X github.com/alkem-io/server-go/internal/config.Version=${VERSION}" -o /out/alkemio-server ./cmd/core
 
 FROM source AS collaboration-builder
 
