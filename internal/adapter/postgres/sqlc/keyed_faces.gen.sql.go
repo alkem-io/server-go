@@ -1060,7 +1060,8 @@ SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,
  COALESCE(r.message_count,0)::integer AS room_message_count,r.last_message_at AS room_last_message_at,l.promote,labels.tags,labels.profile_names,labels.profile_values
 FROM input i LEFT JOIN status s ON true LEFT JOIN total t ON true LEFT JOIN output l ON true
  LEFT JOIN (SELECT t.max_depth,true AS found FROM entity_type_allowed_hierarchy t
-  WHERE t.parent_type='space' AND t.child_type='space' OFFSET 0) space_child ON true
+  WHERE t.parent_type='space' AND t.child_type='space'
+   AND (SELECT 'createSubspace'=ANY(i.can) FROM input i) OFFSET 0) space_child ON true
  LEFT JOIN face_labels labels ON labels.entity_id=l.id
  LEFT JOIN participation pa ON pa.id=l.id AND l.ref='page'
  LEFT JOIN banner_metadata bm ON bm.id=l.banner_file_id
