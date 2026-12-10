@@ -1,18 +1,22 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/logging"
 	"github.com/alkem-io/server-go/internal/session"
 )
 
@@ -101,4 +105,39 @@ func TestRedisDegradation(t *testing.T) {
 	if resp.Header.Get("Retry-After") != "5" || len(resp.Cookies()) != 0 {
 		t.Fatalf("outage must keep the cookie and request retry: %v", resp.Header)
 	}
+}
+
+func TestIDTokenHintLogging(t *testing.T) {
+	var logs bytes.Buffer
+	logger := logging.New(&logs, "core", logging.Settings{})
+	sc := &middleware.SessionConfig{
+		Store: downStore{}, CookieName: "alkemio_session", Key: mustDecode(key32()),
+	}
+	op := newStubOP(t)
+	router := chi.NewRouter()
+	router.Use(logging.HTTP(logger, false))
+	require.NoError(t, Routes(t.Context(), router, Deps{
+		SecondFactorWays: zeroSecondFactorWays, SecondFactorStatus: noSecondFactorRequirement,
+		Session: sc, OIDC: config.OIDC{IssuerURL: op.srv.URL, ClientID: "alkemio-web-go",
+			RedirectURI: "http://localhost:3000/api/auth/oidc/callback", HTTPTimeout: time.Second},
+		PreAuthKey: key32(), AbsoluteTTL: time.Hour, Logger: logger,
+	}))
+
+	const path = "/api/auth/oidc/id-token-hint"
+	anonymous := httptest.NewRecorder()
+	router.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, path, nil))
+	require.Equal(t, http.StatusUnauthorized, anonymous.Code)
+	require.Contains(t, anonymous.Body.String(), `"error":"unauthenticated"`)
+	require.NotEmpty(t, anonymous.Header().Get(logging.ErrorHeader))
+	require.NotContains(t, logs.String(), `"event":"request failed"`)
+	require.Contains(t, logs.String(), `"event":"request completed"`)
+
+	logs.Reset()
+	request := httptest.NewRequest(http.MethodGet, path, nil)
+	request.AddCookie(sc.SessionCookie(middleware.SignSession("some-sid", sc.Key), 3600))
+	unavailable := httptest.NewRecorder()
+	router.ServeHTTP(unavailable, request)
+	require.Equal(t, http.StatusServiceUnavailable, unavailable.Code)
+	require.Contains(t, logs.String(), `"event":"request failed"`)
+	require.Contains(t, logs.String(), `"code":"temporarily_unavailable"`)
 }
