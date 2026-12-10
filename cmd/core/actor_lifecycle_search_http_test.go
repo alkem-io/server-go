@@ -73,6 +73,9 @@ func TestActorLifecycleRemovesVCFromSearchOverHTTP(t *testing.T) {
 		require.NotContains(t, string(after.Data), vc.String())
 		restored := f.do(t, f.admin, `mutation($id:UUID!) { restoreActor(id:$id) { id } }`, map[string]any{"id": vc})
 		require.Equal(t, []string{"RESTORE_NOT_AVAILABLE"}, restored.codes())
+		var parkedKept bool
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM parked_actor WHERE id=$1 AND mode='kept')`, vc).Scan(&parkedKept))
+		require.True(t, parkedKept, "the refused restore leaves the VC parked")
 		require.NoError(t, restoreActorForTest(t, store, f.admin, vc))
 		require.Eventually(t, func() bool {
 			hits, err := index.Stored(ctx, []uuid.UUID{vc})

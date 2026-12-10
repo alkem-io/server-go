@@ -4590,3 +4590,11 @@ BEGIN
  THEN RAISE EXCEPTION 'revoke privilege declarations diverged from their role contract'; END IF;
  RAISE NOTICE 'ok role_revoke_privilege_declared_per_row';
 END $$;
+
+-- Every kind a parking proof pair names admits that pair's transition mode.
+SELECT assert_ok('parking_proof_pairs_name_admitted_modes', NOT EXISTS (
+  SELECT FROM entity_type_config c
+  CROSS JOIN LATERAL jsonb_array_elements(c.options->'proof_pairs') p
+  CROSS JOIN LATERAL jsonb_array_elements_text(p->'parked_from') k
+  WHERE c.entity_type='parked_actor' AND p->>'transition' IN ('kept','scrub')
+    AND NOT (c.options->'modes'->k) ? (p->>'transition')));

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -126,4 +127,27 @@ func TestActorLifecyclePairedKeepBudget(t *testing.T) {
 	}
 	slices.Sort(durations)
 	t.Logf("paired KEPT p95 %s on the dev host", durations[(95*len(durations)+99)/100-1])
+}
+
+// A KEPT request that reaches an actor already parked KEPT (an inactive provider observation, a retry) keeps its retained data.
+func TestActorLifecycleKeptRequestOfAKeptActorKeepsItsData(t *testing.T) {
+	var store *postgres.Store
+	f := newFileFixture(t, func(_ *app.Services, st *postgres.Store) { store = st })
+	ctx := t.Context()
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES ($1,platform_id(),'users-admin')`, f.admin)
+	require.NoError(t, err)
+	require.Empty(t, f.do(t, f.admin, parkActorWitness, map[string]any{"id": f.member, "mode": "KEPT"}).Errors)
+	acting := app.WithActor(ctx, app.ActorContext{Requester: f.admin, Effective: f.admin})
+	require.NoError(t, store.WithActorLifecycle(acting, func(ctx context.Context, tx app.ActorLifecycleTx) error {
+		state, err := tx.LifecycleState(ctx, f.member, app.ParkKept)
+		require.NoError(t, err)
+		require.Equal(t, app.ParkKept, state.Mode)
+		_, err = tx.ParkActor(ctx, f.member, state, app.ParkKept, f.admin, nil)
+		return err
+	}))
+	var mode string
+	var retained bool
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT mode,retained<>'{}'::jsonb FROM parked_actor WHERE id=$1`, f.member).Scan(&mode, &retained))
+	require.Equal(t, "kept", mode)
+	require.True(t, retained)
 }

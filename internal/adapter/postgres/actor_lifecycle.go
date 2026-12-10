@@ -110,6 +110,10 @@ func (t *transaction) parkOwnedAccount(ctx context.Context, id uuid.UUID, state 
 }
 
 func (t *transaction) parkActorState(ctx context.Context, id uuid.UUID, state app.ActorLifecycleState, mode app.ParkMode, contributor uuid.UUID, reason *string) error {
+	// A repeat, or a KEPT request for an actor that is already parked, changes nothing and never scrubs retained data.
+	if state.Mode != "" && (mode == app.ParkKept || state.Mode == mode) {
+		return nil
+	}
 	if state.Mode != app.ParkKept {
 		return t.parkLiveActors(ctx, []uuid.UUID{id}, state.From, mode, contributor, reason, nil)
 	}

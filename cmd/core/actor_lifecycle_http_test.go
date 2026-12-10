@@ -172,10 +172,25 @@ func TestActorLifecycleSelfParksThenSignsUpAgain(t *testing.T) {
 	require.Equal(t, int32(1), revocations.Load())
 
 	require.NoError(t, runtime.initialize(ctx, f.store, provider, svc.CoreServiceActor, 5*time.Second, zaptest.NewLogger(t, zaptest.Level(zap.WarnLevel))))
-	workerContext, stopWorker := context.WithCancel(ctx)
-	defer stopWorker()
+	workerContext, cancelWorker := context.WithCancel(ctx)
 	worker := make(chan error, 1)
 	go func() { worker <- runtime.service.Run(workerContext, runtime.config.PollInterval) }()
+	workerStopped := false
+	stopWorker := func() {
+		t.Helper()
+		if workerStopped {
+			return
+		}
+		workerStopped = true
+		cancelWorker()
+		select {
+		case err := <-worker:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(5 * time.Second):
+			t.Error("capture worker did not stop")
+		}
+	}
+	t.Cleanup(stopWorker) // registered after runtime.close, so the worker stops before the runtime closes
 	registered := registerParkingEmail(t, capture.PublicURL, email)
 	require.NotEqual(t, id, registered)
 	var actor uuid.UUID
@@ -188,7 +203,6 @@ func TestActorLifecycleSelfParksThenSignsUpAgain(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT retained->>'email' FROM parked_actor WHERE id=$1 AND mode='kept'`, f.outsider).Scan(&oldEmail))
 	require.Equal(t, email, oldEmail)
 	stopWorker()
-	require.ErrorIs(t, <-worker, context.Canceled)
 
 	avatar, digest := uuid.New(), sha256.Sum256([]byte("scrubbed avatar"))
 	_, err = f.pool.Exec(ctx, `WITH b AS (INSERT INTO blob(content_hash,name,size,committed) VALUES($2,encode($2,'hex'),1,true)),
@@ -251,8 +265,27 @@ func TestActorLifecycleDoesNotWriteForHostedAccountsOrStaleSelf(t *testing.T) {
 	f := newParkingDocumentFixture(t)
 	ctx := t.Context()
 	const park = `mutation($id:UUID!){parkActor(id:$id,mode:KEPT){id}}`
+	_, err := f.pool.Exec(ctx, `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at)
+ VALUES($1,'kratos',$2,'bound',now())`, f.outsider, uuid.NewString())
+	require.NoError(t, err)
+	// A refused stale self-park leaves the actor live and its session cutoff untouched.
+	lifecycle := func() (kind string, parked bool, cutoff *time.Time) {
+		t.Helper()
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT (SELECT entity_type::text FROM entity WHERE id=$1),
+ EXISTS(SELECT FROM parked_actor WHERE id=$1),(SELECT sessions_not_before FROM identity_binding WHERE actor_id=$1)`,
+			f.outsider).Scan(&kind, &parked, &cutoff))
+		return kind, parked, cutoff
+	}
+	kindBefore, parkedBefore, cutoffBefore := lifecycle()
+	require.Equal(t, "user", kindBefore)
+	require.False(t, parkedBefore)
+	require.Nil(t, cutoffBefore)
 	require.Equal(t, []string{"SESSION_REFRESH_REQUIRED"}, f.call(t, f.outsider, park, map[string]any{"id": f.outsider}, nil))
-	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
+	kindAfter, parkedAfter, cutoffAfter := lifecycle()
+	require.Equal(t, kindBefore, kindAfter)
+	require.Equal(t, parkedBefore, parkedAfter)
+	require.Equal(t, cutoffBefore, cutoffAfter)
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
  VALUES($1,platform_id(),'users-admin')`, f.member)
 	require.NoError(t, err)
 	const invite = `mutation($space:UUID!,$actor:UUID!){
