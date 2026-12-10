@@ -703,8 +703,10 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  UNION SELECT CASE WHEN f.platform_scoped THEN i.platform ELSE p.id END,f.privilege
  FROM shown p JOIN read_field_type f ON f.entity_type=p.entity_type AND f.page CROSS JOIN input i
  UNION SELECT r.id,unnest(CASE WHEN r.ref='actor' AND 'privileges'=ANY($17::text[])
+  OR r.entity_type='post' AND 'post.can.privileges'=ANY($16::text[])
   THEN enum_range(NULL::public.authz_privilege) ELSE '{READ,READ_META}'::public.authz_privilege[] END)
  FROM refs r WHERE r.ref NOT IN ('child','room_ref')
+  OR r.entity_type='post' AND 'post.can.privileges'=ANY($16::text[])
 
  UNION SELECT c.id,i.read_privilege FROM collection_child c CROSS JOIN input i
  -- a row read by id holds no walk's privileges: its own READ and READ_META are decided here
@@ -715,8 +717,6 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   ('forum.can.privileges'=ANY($16::text[]) AND p.entity_type IN ('forum','forum_category')) OR
   ('post.can.privileges'=ANY($16::text[]) AND p.entity_type='post') AS full_set) requested
  WHERE p.held IS NULL OR requested.full_set
- UNION SELECT r.id,unnest(enum_range(NULL::public.authz_privilege))
- FROM refs r CROSS JOIN input i WHERE r.entity_type='post' AND 'post.can.privileges'=ANY(i.can)
  UNION SELECT CASE WHEN f.platform_scoped THEN i.platform ELSE r.id END,f.privilege
  FROM refs r JOIN read_field_type f ON f.entity_type=r.entity_type AND f.actor=(r.ref='actor') AND f.reference CROSS JOIN input i
  UNION SELECT p.id,t.privilege FROM shown p JOIN meta_tier t ON t.entity_type=p.entity_type AND NOT t.actor

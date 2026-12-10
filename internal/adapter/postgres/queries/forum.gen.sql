@@ -194,8 +194,6 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
   ('forum.can.privileges'=ANY(sqlc.arg(can)::text[]) AND p.entity_type IN ('forum','forum_category')) OR
   ('post.can.privileges'=ANY(sqlc.arg(can)::text[]) AND p.entity_type='post') AS full_set) requested
  WHERE p.held IS NULL OR requested.full_set
- UNION SELECT r.id,unnest(enum_range(NULL::public.authz_privilege))
- FROM refs r CROSS JOIN input i WHERE r.entity_type='post' AND 'post.can.privileges'=ANY(i.can)
 
  UNION SELECT CASE WHEN f.platform_scoped THEN i.platform ELSE r.id END,f.privilege
  FROM refs r JOIN read_field_type f ON f.entity_type=r.entity_type AND f.actor=(r.ref='actor') AND f.reference CROSS JOIN input i

@@ -6,5 +6,3 @@
   ('forum.can.privileges'=ANY(sqlc.arg(can)::text[]) AND p.entity_type IN ('forum','forum_category')) OR
   ('post.can.privileges'=ANY(sqlc.arg(can)::text[]) AND p.entity_type='post') AS full_set) requested
  WHERE p.held IS NULL OR requested.full_set
- UNION SELECT r.id,unnest(enum_range(NULL::public.authz_privilege))
- FROM refs r CROSS JOIN input i WHERE r.entity_type='post' AND 'post.can.privileges'=ANY(i.can)
