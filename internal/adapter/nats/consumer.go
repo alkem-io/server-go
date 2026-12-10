@@ -246,7 +246,11 @@ func (c *Consumer) reconcile(ctx context.Context, pending []delivery) (map[uuid.
 	}
 	positions := map[uuid.UUID]int{}
 	var targets []app.ReconcileTarget
+	var producers []string
 	for _, d := range pending {
+		if len(d.targets) != 0 {
+			producers = append(producers, d.event.TraceParent)
+		}
 		for _, target := range d.targets {
 			if i, exists := positions[target.ID]; exists {
 				targets[i].Subtree = targets[i].Subtree || target.Subtree
@@ -259,7 +263,7 @@ func (c *Consumer) reconcile(ctx context.Context, pending []delivery) (map[uuid.
 	if len(targets) == 0 {
 		return nil, nil
 	}
-	ctx, span := logging.ConsumerSpan(ctx, c.capability)
+	ctx, span := logging.ConsumerSpan(ctx, c.capability, producers...)
 	defer span.End()
 	return c.coalescing.Reconcile(ctx, targets)
 }
@@ -278,7 +282,7 @@ func (c *Consumer) admit(ctx context.Context, d *delivery, attempts map[int64]in
 			return false, d.msg.DoubleAck(ctx)
 		}
 		if reason != "" {
-			d.event, d.reason = app.OutboxMessage{CorrelationID: d.event.CorrelationID}, reason
+			d.event, d.reason = app.OutboxMessage{CorrelationID: d.event.CorrelationID, TraceParent: d.event.TraceParent}, reason
 			return true, nil
 		}
 	}
@@ -308,7 +312,7 @@ func (c *Consumer) finish(ctx context.Context, d delivery, outcomes map[uuid.UUI
 			case retry:
 				return d.msg.NakWithDelay(c.delay(d.metadata.NumDelivered))
 			case reason != "":
-				d.event, d.reason = app.OutboxMessage{CorrelationID: d.event.CorrelationID}, reason
+				d.event, d.reason = app.OutboxMessage{CorrelationID: d.event.CorrelationID, TraceParent: d.event.TraceParent}, reason
 			}
 		} else if reconcileErr == nil && !slices.ContainsFunc(d.targets, func(target app.ReconcileTarget) bool { return outcomes[target.ID] != nil }) {
 			return d.msg.DoubleAck(ctx)
