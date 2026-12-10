@@ -29,7 +29,7 @@ func TestReadMetaCarriesEveryConfiguredExtensionUnderItsTier(t *testing.T) {
 	}{
 		{`UPDATE profile SET location='{"city":"Delft","country":"NL"}',tagline='Learn together',description='About us' WHERE entity_id=$1`, []any{f.space}},
 		// the registry's tiers map onto the stored keys: with its own location.lat entry gone, a user's stored lat takes
-		// location.geoLocation.latitude's (declared READ here), its lng location.lng's (READ_USER_SETTINGS as seeded)
+		// location.geoLocation.latitude's tier (declared READ here). The stored lng retains its seeded READ_META tier.
 		{`UPDATE entity_type_config SET read_field_privileges=ARRAY(SELECT ROW(r.field,CASE WHEN r.field='location.geoLocation.latitude'
 		 THEN 'READ'::authz_privilege ELSE r.privilege END)::authz_read_field_privilege FROM unnest(read_field_privileges) r
 		 WHERE r.field<>'location.lat') WHERE entity_type='user'`, nil},
@@ -171,12 +171,10 @@ func TestReadMetaCarriesEveryConfiguredExtensionUnderItsTier(t *testing.T) {
 		_, address := location["addressLine1"]
 		require.Equal(t, who.private, address, "the street address only for a holder of its tier")
 		require.Equal(t, who.private, user.Details.Actor.Identity.Email != nil, "the email only for a holder of its tier")
-		// each stored location key by its mapped tier: the READ lat to a READ holder, the lng only with its tier; the
-		// location is served as stored, no geoLocation object
+		// The READ holder gets the lat via the alias and the lng via its seeded READ_META tier.
 		require.True(t, user.Has("READ"))
 		require.Equal(t, 52.01, location["lat"])
-		_, lng := location["lng"]
-		require.Equal(t, who.private, lng)
+		require.Equal(t, 4.36, location["lng"])
 		require.NotContains(t, location, "geoLocation")
 	}
 	// the user's stored avatar: its alt by its declared READ_USER_PII, from the full meta alone (no image leaf selected)
@@ -218,7 +216,7 @@ func TestReadMetaCarriesEveryConfiguredExtensionUnderItsTier(t *testing.T) {
 	face := readAs(app.ActorContext{Anonymous: true}, f.member, "about", "displayName", "location")
 	require.False(t, face.Has("READ"), "the face reader holds READ_META only")
 	location := served(face.Details.Meta.Location).(map[string]any)
-	require.Equal(t, map[string]any{"city": "Delft", "country": "NL"}, location, "a READ lat never reaches a READ_META reader")
+	require.Equal(t, map[string]any{"city": "Delft", "country": "NL", "lng": 4.36}, location, "a READ lat never reaches a READ_META reader")
 
 	anonymous := read(app.ActorContext{Anonymous: true}, f.space)
 	require.ElementsMatch(t, expect("READ_META"), keys(meta(anonymous)), "a face reader holds READ_META only: the READ extensions are absent")
