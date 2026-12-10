@@ -334,9 +334,9 @@ The whole creation is one transaction, including the outbox events it emits.
 
 ## Deletion
 
-Deleting content does not remove its `entity` row. The row's type becomes `tombstone` and its handle is cleared, so the id, parent and attribution remain for history, audit and references. The files, links and choice sets of the retired content are removed (`internal/app/post_write.go`, `internal/adapter/postgres/queries/post_write.sql`).
+Deleting a post, document, template, pack or hub does not remove its `entity` row. The row's type becomes `tombstone` and its handle is cleared, so the id, parent and attribution remain for history, audit and references. The files, links and choice sets of the retired content are removed (`internal/app/post_write.go`, `internal/adapter/postgres/queries/post_write.sql`).
 
-Retirement works on a subtree: it collects the root and every descendant, then retires documents first and the remaining nodes after. The node types it accepts are post, room, space, template, innovation pack and innovation hub, which is how a template's body or a pack's templates go with their owner.
+Retirement works on a subtree: it collects the root and every descendant, then retires documents first and the remaining nodes after. The node types it accepts are post, room, space, template, innovation pack, innovation hub and, for the internal path that scrubs a virtual contributor, knowledge base, which is how a template's body or a pack's templates go with their owner.
 
 | Mutation | Gate | Notes |
 |---|---|---|
@@ -344,6 +344,16 @@ Retirement works on a subtree: it collects the root and every descendant, then r
 | `deleteDocument` | `DELETE` on the document | |
 | `deleteTemplate` | `DELETE` on the template, no blockers | Clears every default binding to the template first, with an audit entry and a `template.defaults_cleared.v1` event per affected scope |
 | `deleteCatalogue` | `DELETE` on the pack or hub, no blockers | A pack's templates are retired with it |
+
+`deleteSpace` (`internal/app/space_delete.go`) works differently, because a space is more than content. It applies to a space that is not template-authoring content, needs `DELETE` on the space, and is refused with a conflict while the space has child spaces (`CHILD_SPACES`). In one transaction it:
+
+- parks the active virtual contributors that use the space as their knowledge source, as `KEPT`; a disabled contributor is not counted as a user of the space and keeps its reference (see [Deactivation and deletion](actors-and-membership.md#deactivation-and-deletion));
+- clears every default binding that points at a template the space owns, with an audit entry and a `template.defaults_cleared.v1` event per affected template and scope; the templates themselves stay in the subtree;
+- moves the space, with its whole subtree, under the `tombstones` umbrella, clears its handle, takes it off its account, and deletes every credential held by or on the subtree (the space is also an actor, so a membership it holds elsewhere goes too);
+- closes the subtree's open membership requests with their facts;
+- writes an `entity_tombstoned` audit entry with the former parent and account as the delete read them, and queues a refresh of the search index for the subtree, which the index follows asynchronously.
+
+Nothing is deleted: posts, documents and files stay in place with their ids. The authorization rules name the umbrella nowhere, so nobody reads anything under it, and no listing carries the space. For now a file's uploader still reads their own file there. A subspace that exists when the delete reads the subtree makes it fail with a conflict instead of leaving with its parent. The delete takes no lock, so a subspace or a move that commits after that read is not detected; if a move commits in that window, the audit entry names the parent the delete read. `moveSpace` refuses a deleted space and a target inside one, because neither has an account.
 
 `deletePreflight(id)` answers whether a delete is allowed and what blocks it (`internal/app/delete_preflight.go`). Blocker kinds are data (`db/seed/types/delete_blocker_kind.tsv`): `CHILD_SPACES` (a space that still contains child spaces), `HOSTED` (an owner that still hosts spaces, virtual contributors, packs or hubs), `LAST_HOLDER` and `KNOWLEDGE_USERS` (a virtual contributor that uses the space as its knowledge source). The response gives a count per kind and a bounded sample of the blocking nodes, each with whether the caller can resolve it. The same decision is run again inside the write transaction of the delete, so a preview cannot go stale into a wrong delete.
 

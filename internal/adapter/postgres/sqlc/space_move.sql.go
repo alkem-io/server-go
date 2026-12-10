@@ -233,6 +233,9 @@ CROSS JOIN LATERAL (SELECT id,account_id FROM space WHERE id=(SELECT id FROM ori
 LEFT JOIN entity_fact visibility ON visibility.entity_id=root.id AND visibility.fact_id='visibility' AND new_parent.entity_type='platform'
 WHERE item.id=$2::uuid AND item.entity_type='space'
  AND item.authoring_scope_id IS NULL AND new_parent.authoring_scope_id IS NULL AND root.account_id IS NOT NULL
+ -- A space moves only into a hosted tree: a deleted space keeps no account.
+ AND (new_parent.entity_type='platform' OR EXISTS(SELECT FROM space d
+  WHERE d.id=(SELECT id FROM target ORDER BY depth DESC LIMIT 1) AND d.account_id IS NOT NULL))
 `
 
 type SpaceMovePlacementParams struct {

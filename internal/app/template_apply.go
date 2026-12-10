@@ -148,7 +148,7 @@ func (a templateApplication) retireCallouts(ctx context.Context, target uuid.UUI
 		return nil, err
 	}
 	ids := postPlacementIDs(children)
-	return ids, retirePostInTx(ctx, a.tx, ids...)
+	return ids, RetireOwnedContent(ctx, a.tx, ids...)
 }
 
 type templateFlow struct {

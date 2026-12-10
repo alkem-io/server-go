@@ -86,3 +86,29 @@ LEFT JOIN entity_fact f ON f.entity_id=e.id AND f.fact_id='visibility'
 LEFT JOIN lifecycle_transition t ON t.kind=f.machine AND t.from_state=f.state AND t.event=sqlc.arg(event)::text
  AND t.control='privilege'
 WHERE e.id=sqlc.arg(id)::uuid AND e.entity_type='space';
+
+-- name: RelocateDeletedSpace :one
+-- The space moves under the tombstones node with its content. Its handle and host leave it,
+-- every credential held by or on its subtree goes, and the subtree's open membership requests close with their facts.
+WITH moved AS (
+ UPDATE entity SET parent_id=(SELECT t.id FROM entity t WHERE t.entity_type='tombstones' AND t.parent_id=platform_id()),
+  handle=NULL,updated_at=now()
+ WHERE entity.id=sqlc.arg(space)::uuid
+), unhosted AS (
+ UPDATE space SET account_id=NULL,updated_at=now() WHERE space.id=sqlc.arg(space)::uuid
+), host AS (
+ DELETE FROM entity_reference WHERE owner_entity_id=sqlc.arg(space)::uuid AND role='host'
+), permissions AS (
+ DELETE FROM credential WHERE resource_id=ANY(sqlc.arg(ids)::uuid[]) OR actor_id=ANY(sqlc.arg(ids)::uuid[])
+), closed AS (
+ UPDATE membership_request SET state=CASE kind WHEN 'membership_application' THEN 'rejected' ELSE 'cancelled' END,
+  decided_by=sqlc.arg(actor)::uuid,decided_at=transaction_timestamp()
+ WHERE membership_request.id=ANY(sqlc.arg(ids)::uuid[]) AND state IN ('new','approving','invited','accepting','open')
+ RETURNING membership_request.id,state
+), facts AS (
+ UPDATE entity_fact SET value=ROW('string',NULL,NULL,c.state)::public.authz_scalar FROM closed c
+ WHERE entity_fact.entity_id=c.id AND fact_id='lifecycle_state' RETURNING entity_fact.entity_id
+), touched AS (
+ UPDATE entity SET updated_at=now() WHERE entity.id IN (SELECT entity_id FROM facts)
+)
+SELECT account_id FROM space WHERE space.id=sqlc.arg(space)::uuid; -- the statement's snapshot: the former account

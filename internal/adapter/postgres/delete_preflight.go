@@ -20,19 +20,24 @@ func (s *BoundStore) readDeleteBlockers(ctx context.Context, params sqlc.DeleteP
 	if err != nil || len(rows) == 0 {
 		return app.DeleteBlockerRows{}, mapErr(err)
 	}
-	var groups []app.DeleteBlockerGroup
+	result := app.DeleteBlockerRows{Readable: rows[0].Readable, Admitted: rows[0].Admitted,
+		SubscriptionLinked: rows[0].SubscriptionLinked, Parent: rows[0].ParentID}
 	for _, row := range rows {
 		if row.Kind == nil {
 			continue
 		}
-		if n := len(groups); n == 0 || groups[n-1].Kind != *row.Kind || groups[n-1].ResourceKind != string(row.ResourceKind.AuthzEntityType) {
-			groups = append(groups, app.DeleteBlockerGroup{Kind: *row.Kind, ResourceKind: string(row.ResourceKind.AuthzEntityType),
+		if n := len(result.Groups); n == 0 || result.Groups[n-1].Kind != *row.Kind || result.Groups[n-1].ResourceKind != string(row.ResourceKind.AuthzEntityType) {
+			result.Groups = append(result.Groups, app.DeleteBlockerGroup{Kind: *row.Kind, ResourceKind: string(row.ResourceKind.AuthzEntityType),
 				Total: int(*row.Total), Unresolvable: int(*row.Unresolvable)})
 		}
 		if row.Sample != nil {
-			g := &groups[len(groups)-1]
-			g.Samples = append(g.Samples, app.DeleteBlockerSample{ID: *row.Sample, Deletable: *row.Deletable, Actor: *row.Actor})
+			if params.SpaceRetirement {
+				result.KnowledgeUsers = append(result.KnowledgeUsers, *row.Sample)
+			} else {
+				g := &result.Groups[len(result.Groups)-1]
+				g.Samples = append(g.Samples, app.DeleteBlockerSample{ID: *row.Sample, Deletable: *row.Deletable, Actor: *row.Actor})
+			}
 		}
 	}
-	return app.DeleteBlockerRows{Readable: rows[0].Readable, Admitted: rows[0].Admitted, SubscriptionLinked: rows[0].SubscriptionLinked, Groups: groups}, nil
+	return result, nil
 }

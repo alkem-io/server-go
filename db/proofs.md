@@ -103,6 +103,8 @@ request's tree parent is its resource; `parent_request_id` is the request chain.
 under the platform that carries the grants of its function. AI personas are entities under the `ai_server`
 node. There is no conversation table: a direct or group conversation is a `room`, and every room kind uses the
 same `room` table. See [docs/messaging-and-matrix.md](../docs/messaging-and-matrix.md).
+The fourth umbrella node, `tombstones`, likewise needs no table: one entity type and one seeded instance under the platform,
+carrying no grants and parenting deleted spaces.
 
 ## storage_target
 Config rows: one per durable storage target, with adapter kind, endpoint, bucket, read priority and enabled
@@ -549,7 +551,7 @@ inventory is empty.
 
 No table. An audit category declares the payload keys that hold personal data (`pii_keys`). Scrubbing an actor
 removes those values from its audit payloads in the same transaction as the scrub.
-`TestActorLifecycleKeptAndRestoreOverGraphQL` covers the keep, restore and scrub paths.
+`TestActorLifecycleSelfParksThenSignsUpAgain` covers the keep path over GraphQL, the refused restore and the erase path in the service.
 ## message
 
 One relation holds every message record of a room: content events, receipts, account data and participation.
@@ -589,9 +591,9 @@ There is no audience entity type and no audience credential. Audiences are decla
 
 Parking keeps an actor's entity identity and removes its live specialization. An attribute cannot replace the
 specialization or enforce one parking record per actor, its source-type foreign key and its executor foreign
-key. One table serves user, organization and guest. `mode` is `scrub` or `kept`; kept scalar data is a JSON
+key. One table serves user, organization, guest, account and virtual contributor. `mode` is `scrub` or `kept`; kept scalar data is a JSON
 document in `retained`. `verified_by` stays an indexed entity foreign key and is allowed only for
-organizations. Guests support scrub only. See
+organizations. Guests are kept only. See
 [docs/actors-and-membership.md](../docs/actors-and-membership.md).
 
 `audit_entry.recorded_tx` is a NOT NULL `xid8` defaulting to `pg_current_xact_id()`. It records the inserting
