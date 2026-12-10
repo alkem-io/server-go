@@ -200,18 +200,7 @@ func diagnosticFields(ctx context.Context, err error, code string) []zap.Field {
 		fields = append(fields, zap.String("resolverField", field.Object+"."+field.Field.Name))
 	}
 	if source, ok := ctx.Value(diagnosticSourceKey{}).(diagnosticTransport); ok {
-		schema := source.schema
-		root := schema.Query
-		switch op.Operation {
-		case ast.Mutation:
-			root = schema.Mutation
-		case ast.Subscription:
-			root = schema.Subscription
-		}
-		var shape strings.Builder
-		var rootNames []string
-		writeQueryShape(&shape, &rootNames, schema, doc, root, op.SelectionSet, 0, true)
-		fields = append(fields, zap.String("operationFields", strings.Join(rootNames, ",")), zap.String("queryShape", shape.String()))
+		fields = append(fields, queryOutline(source.schema, doc, op)...)
 	}
 	return fields
 }
@@ -236,8 +225,30 @@ func transportReason(err *gqlerror.Error, code string) string {
 	}
 }
 
-// Only field names from the schema enter the outline. In particular, we never
-// render aliases, arguments, values, directives or fragment labels from the AST.
+func queryOutline(schema *ast.Schema, doc *ast.QueryDocument, op *ast.OperationDefinition) []zap.Field {
+	root := schema.Query
+	switch op.Operation {
+	case ast.Mutation:
+		root = schema.Mutation
+	case ast.Subscription:
+		root = schema.Subscription
+	}
+	var shape strings.Builder
+	for _, variable := range op.VariableDefinitions {
+		if name := variable.Type.Name(); schema.Types[name] == nil {
+			if !writeQueryName(&shape, "type "+name) {
+				break
+			}
+			shape.WriteByte(' ')
+		}
+	}
+	var roots []string
+	writeQueryShape(&shape, &roots, schema, doc, root, op.SelectionSet, 0, true)
+	return []zap.Field{zap.String("operationFields", strings.Join(roots, ",")), zap.String("queryShape", shape.String())}
+}
+
+// Render only field names and unknown type names, including on refused queries.
+// Never render aliases, arguments, values, directives or fragment labels.
 func writeQueryShape(out *strings.Builder, roots *[]string, schema *ast.Schema, doc *ast.QueryDocument, parent *ast.Definition, selections ast.SelectionSet, depth int, root bool) {
 	if parent == nil || len(selections) == 0 || depth == 4 || out.Len() >= 480 {
 		return
@@ -250,27 +261,43 @@ func writeQueryShape(out *strings.Builder, roots *[]string, schema *ast.Schema, 
 		switch field := selection.(type) {
 		case *ast.Field:
 			def := parent.Fields.ForName(field.Name)
-			if def == nil || out.Len()+len(def.Name) >= 480 {
-				out.WriteString("? ")
-				continue
+			if writeQueryName(out, field.Name) && def != nil {
+				if root {
+					*roots = append(*roots, def.Name)
+				}
+				writeQueryShape(out, roots, schema, doc, schema.Types[def.Type.Name()], field.SelectionSet, depth+1, false)
 			}
-			if root {
-				*roots = append(*roots, def.Name)
-			}
-			out.WriteString(def.Name)
-			writeQueryShape(out, roots, schema, doc, schema.Types[def.Type.Name()], field.SelectionSet, depth+1, false)
 			out.WriteByte(' ')
 		case *ast.InlineFragment:
-			target := parent
-			if field.TypeCondition != "" {
-				target = schema.Types[field.TypeCondition]
-			}
-			writeQueryShape(out, roots, schema, doc, target, field.SelectionSet, depth+1, root)
+			writeQueryFragmentShape(out, roots, schema, doc, parent, field.TypeCondition, field.SelectionSet, depth, root)
 		case *ast.FragmentSpread:
 			if fragment := doc.Fragments.ForName(field.Name); fragment != nil {
-				writeQueryShape(out, roots, schema, doc, schema.Types[fragment.TypeCondition], fragment.SelectionSet, depth+1, root)
+				writeQueryFragmentShape(out, roots, schema, doc, parent, fragment.TypeCondition, fragment.SelectionSet, depth, root)
 			}
 		}
 	}
 	out.WriteByte('}')
+}
+
+// GraphQL names are ASCII identifier tokens. The existing shape budget also
+// bounds names that are not declared in the schema.
+func writeQueryName(out *strings.Builder, name string) bool {
+	if out.Len()+len(name) >= 480 {
+		out.WriteByte('?')
+		return false
+	}
+	out.WriteString(name)
+	return true
+}
+
+func writeQueryFragmentShape(out *strings.Builder, roots *[]string, schema *ast.Schema, doc *ast.QueryDocument, parent *ast.Definition, condition string, selections ast.SelectionSet, depth int, root bool) {
+	if condition != "" {
+		parent = schema.Types[condition]
+		if parent == nil {
+			writeQueryName(out, "... on "+condition)
+			out.WriteByte(' ')
+			return
+		}
+	}
+	writeQueryShape(out, roots, schema, doc, parent, selections, depth+1, root)
 }

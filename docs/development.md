@@ -349,9 +349,9 @@ Runs on pull requests and on pushes to `develop` and `main`.
 
 | Workflow | Trigger | Effect |
 |---|---|---|
-| `build-push-deploy.yml` | push to `develop`, or manual | Builds and pushes six images tagged with the commit SHA, optionally runs the legacy import in the target environment, then moves Core, File and Collaboration to the new images. A manual run selects the environment (`dev`, `test` or `sandbox`) and the import mode. |
-| `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension. |
-| `build-release-registry.yml` | a published GitHub release | Builds and pushes the release images. |
+| `build-push-deploy.yml` | push to `develop`, or manual | Builds and pushes six images tagged with the commit SHA to the Scaleway registry, optionally runs the legacy import in the target environment, then moves Core, File and Collaboration to the new images. A manual run selects the environment (`dev`, `test` or `sandbox`) and the import mode. |
+| `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension to the Scaleway registry. |
+| `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration). |
 
 ## Container images and releases
 
@@ -375,10 +375,12 @@ PostgreSQL with the native extension is a separate image, built from `integratio
 Release flow:
 
 1. Every merge to `develop` publishes images named `alkemio-phoenix-<image>`
-   tagged with the commit SHA and deploys them to the development environment.
+   to the Scaleway registry, tagged with the commit SHA, and deploys them to
+   the development environment. These are temporary build images.
 2. Publishing a GitHub release with a tag of the form `vX.Y.Z` builds the
-   `core`, `file`, `migration` and `collaboration` images for `linux/amd64`
-   and tags them `vX.Y.Z`, `vX.Y`, `vX` and `latest`. A pre-release
+   `core`, `file`, `migration` and `collaboration` images for `linux/amd64`,
+   pushes them to the public Docker Hub as `alkemio/server-go-<image>` and
+   tags them `vX.Y.Z`, `vX.Y`, `vX` and `latest`. A pre-release
    (`vX.Y.Z-suffix`) gets only its full tag. A tag that is not semver fails
    the workflow. Releases do not deploy.
 

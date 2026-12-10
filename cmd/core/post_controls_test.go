@@ -666,6 +666,46 @@ FROM public.authz_evaluate(ARRAY[ROW($1::uuid,'MOVE_TASK')::authz_demand,ROW($2:
 	require.Equal(t, done, retainedStage)
 }
 
+func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	type stageView struct {
+		Name     string
+		Settings struct {
+			Sidebar       []string
+			AllowNewPosts bool `json:"allow_new_posts"`
+		}
+	}
+	const create = `mutation($owner:UUID!,$input:StageInput!){
+ upsertStage(owner:$owner,input:$input){... on Space{stages{name settings}}}
+}`
+	for _, tc := range []struct {
+		name     string
+		settings map[string]any
+		want     []string
+	}{
+		{"omitted", map[string]any{"allow_new_posts": true}, []string{"intent", "createPost", "applicationButton", "search", "index"}},
+		{"empty", map[string]any{"allow_new_posts": true, "sidebar": []string{}}, []string{}},
+		{"custom", map[string]any{"allow_new_posts": true, "sidebar": []string{"events", "about"}}, []string{"events", "about"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var data struct {
+				UpsertStage struct {
+					Stages []stageView
+				}
+			}
+			require.Empty(t, f.call(t, f.admin, create, map[string]any{
+				"owner": f.space, "input": map[string]any{"name": tc.name, "settings": tc.settings},
+			}, &data))
+			stages := data.UpsertStage.Stages
+			i := slices.IndexFunc(stages, func(stage stageView) bool { return stage.Name == tc.name })
+			require.NotEqual(t, -1, i)
+			require.True(t, stages[i].Settings.AllowNewPosts)
+			require.Equal(t, tc.want, stages[i].Settings.Sidebar)
+		})
+	}
+}
+
 func TestCoreStageWritesUseDeclaredOwnerPolicy(t *testing.T) {
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
