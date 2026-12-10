@@ -2492,6 +2492,7 @@ CREATE TABLE outbox (
   kind         text NOT NULL,
   aggregate_id uuid NOT NULL,                        -- platform id for global events
   correlation_id uuid,                              -- private request trace, absent for background work
+  trace_parent text CHECK (trace_parent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'), -- W3C traceparent of the producing span, absent for background work
   payload      jsonb NOT NULL,
   created_at   timestamptz NOT NULL DEFAULT now(),
   redelivery   smallint NOT NULL DEFAULT 0 CHECK (redelivery >= 0), -- transport retry generation, never a projection fence

@@ -85,6 +85,9 @@ func (c *Client) Publish(ctx context.Context, event app.OutboxMessage) error {
 	if event.CorrelationID != nil {
 		msg.Header.Set(logging.CorrelationHeader, event.CorrelationID.String())
 	}
+	if event.TraceParent != "" {
+		msg.Header.Set(logging.TraceParentHeader, event.TraceParent)
+	}
 	var options []jetstream.PublishOpt
 	if !event.ExpiresAt.IsZero() {
 		remaining := time.Until(event.ExpiresAt)

@@ -230,7 +230,7 @@ func (c *Consumer) deliver(ctx context.Context, msgs []jetstream.Msg) error {
 
 	outcomes, reconcileErr := c.reconcile(logging.WithLogger(ctx, c.logger), pending)
 	for _, d := range pending {
-		eventCtx, span := logging.ConsumerSpan(logging.WithCorrelation(ctx, d.event.CorrelationID), c.capability)
+		eventCtx, span := logging.ConsumerSpan(logging.WithTraceParent(logging.WithCorrelation(ctx, d.event.CorrelationID), d.event.TraceParent), c.capability)
 		err := c.finish(logging.WithLogger(eventCtx, c.logger), d, outcomes, reconcileErr)
 		span.End()
 		if err != nil {
@@ -404,5 +404,6 @@ func (c *Consumer) decode(msg jetstream.Msg) (app.OutboxMessage, error) {
 		return app.OutboxMessage{}, domain.ErrInvalid
 	}
 	return app.OutboxMessage{ID: envelope.OutboxID, Kind: envelope.Kind, AggregateID: envelope.AggregateID, Payload: envelope.Payload,
-		CreatedAt: envelope.CreatedAt, Redelivery: int16(redelivery), CorrelationID: logging.ParseCorrelation(msg.Headers().Values(logging.CorrelationHeader))}, nil
+		CreatedAt: envelope.CreatedAt, Redelivery: int16(redelivery), CorrelationID: logging.ParseCorrelation(msg.Headers().Values(logging.CorrelationHeader)),
+		TraceParent: msg.Headers().Get(logging.TraceParentHeader)}, nil
 }

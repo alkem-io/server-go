@@ -64,3 +64,14 @@ func TestRequestTrace(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"correlationId", "http.request.method", "http.route", "http.response.status_code", "outcome"}, keys)
 }
+
+func TestTraceParentRoundTrip(t *testing.T) {
+	require.Nil(t, logging.TraceParent(t.Context()))
+	const value = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+	ctx := logging.WithTraceParent(t.Context(), value)
+	require.NotNil(t, logging.TraceParent(ctx))
+	require.Equal(t, value, *logging.TraceParent(ctx))
+	for _, invalid := range []string{"", "opaque", "00-00000000000000000000000000000000-b7ad6b7169203331-01"} {
+		require.Nil(t, logging.TraceParent(logging.WithTraceParent(t.Context(), invalid)))
+	}
+}

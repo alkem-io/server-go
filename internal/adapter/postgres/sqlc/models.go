@@ -3520,6 +3520,7 @@ type Outbox struct {
 	Kind                       string
 	AggregateID                uuid.UUID
 	CorrelationID              *uuid.UUID
+	TraceParent                *string
 	Payload                    []byte
 	CreatedAt                  time.Time
 	Redelivery                 int16
