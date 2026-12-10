@@ -84,8 +84,8 @@ only `internal/config` reads the environment.
 
 `.github/workflows/ci.yml` runs on pull requests and on pushes to `develop` and `main`: gate self-tests,
 gates, drift, schema, lint, tests in four shards, coverage, the libvips check and vulnerability scans.
-`build-push-deploy.yml` builds and pushes the six images on a push to `develop`;
-`build-release-registry.yml` publishes release images for a `vX.Y.Z` tag. Shared job commands are in
+`build-push-deploy.yml` builds and pushes the six images to the Scaleway registry on a push to `develop`;
+`build-release-docker-hub.yml` publishes release images to Docker Hub for a `vX.Y.Z` tag. Shared job commands are in
 `scripts/ci/check.sh`.
 
 ## Where to read more
