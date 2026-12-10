@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 // FileAuthzCheckRequest is /internal/authz/file: the file verdict and nothing else (files are not entities; one
@@ -51,8 +52,9 @@ type EntityAuthzCheckService struct {
 }
 
 func (s *EntityAuthzCheckService) Check(ctx context.Context, request EntityAuthzCheckRequest) (bool, error) {
-	if request.Entity == uuid.Nil || request.Privilege == "" || request.Actor == uuid.Nil {
+	privilege, err := credential.ParsePrivilege(request.Privilege)
+	if request.Entity == uuid.Nil || err != nil || request.Actor == uuid.Nil {
 		return false, domain.ErrInvalid
 	}
-	return s.Guard.CheckPrivilege(WithActor(ctx, ActorContext{Requester: request.Actor, Effective: request.Actor}), request.Actor, request.Entity, request.Privilege)
+	return s.Guard.CheckPrivilege(WithActor(ctx, ActorContext{Requester: request.Actor, Effective: request.Actor}), request.Actor, request.Entity, privilege)
 }

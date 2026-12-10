@@ -15,6 +15,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 // socketSubscriptions bounds one socket: each subscription holds a goroutine and a NATS subscription.
@@ -119,7 +120,7 @@ func live[T any](ctx context.Context, r *subscriptionResolver, target uuid.UUID,
 		return nil, fmt.Errorf("subscriptions are served over the WebSocket transport only: %w", domain.ErrInvalid)
 	}
 	if target != uuid.Nil {
-		if allowed, err := r.Svc.Guard.CheckPrivilege(ctx, app.VerdictActor(ctx), target, "READ"); err != nil || !allowed {
+		if allowed, err := r.Svc.Guard.CheckPrivilege(ctx, app.VerdictActor(ctx), target, credential.PrivilegeRead); err != nil || !allowed {
 			return nil, cmp.Or(err, domain.ErrForbidden)
 		}
 	}

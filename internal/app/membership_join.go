@@ -20,7 +20,7 @@ func (s *MembershipService) Join(ctx context.Context, actor, target uuid.UUID, o
 	}
 	resourceType, privilege, mode := "space", privilegeJoin, "join"
 	if organization {
-		resourceType, privilege, mode = "organization", credential.PrivilegeRead, ""
+		resourceType, privilege, mode = "organization", credential.PrivilegeRead.String(), ""
 	}
 	return s.Repo.WithMembership(ctx, func(ctx context.Context, tx MembershipTx) error {
 		if err := requireDecisions(ctx, tx, []AuthorizationDemand{{target, AuthorizationPrivilege(privilege)}}); err != nil {

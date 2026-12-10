@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
@@ -118,7 +119,7 @@ func (s *PlanService) GetPlanByID(ctx context.Context, id uuid.UUID) (*Plan, err
 
 // readCatalog is the catalogue's one gate: READ on the licensing umbrella node, which registered users hold (grant 206).
 func (s *PlanService) readCatalog(ctx context.Context) error {
-	allowed, err := s.Guard.CheckPrivileges(ctx, VerdictActor(ctx), []uuid.UUID{entity.LicensingID}, []string{"READ"})
+	allowed, err := s.Guard.CheckPrivileges(ctx, VerdictActor(ctx), []uuid.UUID{entity.LicensingID}, []credential.Privilege{credential.PrivilegeRead})
 	if err != nil {
 		return err
 	}
@@ -130,9 +131,9 @@ func (s *PlanService) readCatalog(ctx context.Context) error {
 
 // UpsertPlan creates or updates a definition on the licensing umbrella.
 func (s *PlanService) UpsertPlan(ctx context.Context, input UpsertPlanInput) (*Plan, error) {
-	privilege := "CREATE"
+	privilege := credential.PrivilegeCreate
 	if input.ID != nil {
-		privilege = "UPDATE"
+		privilege = credential.PrivilegeUpdate
 	}
 	if _, err := checkVisibleAction(ctx, s.Guard, entity.LicensingID, privilege); err != nil {
 		return nil, err
@@ -150,7 +151,7 @@ func (s *PlanService) UpsertPlan(ctx context.Context, input UpsertPlanInput) (*P
 
 // DeletePlan removes an unused definition under DELETE on licensing.
 func (s *PlanService) DeletePlan(ctx context.Context, id uuid.UUID) error {
-	if _, err := checkVisibleAction(ctx, s.Guard, entity.LicensingID, "DELETE"); err != nil {
+	if _, err := checkVisibleAction(ctx, s.Guard, entity.LicensingID, credential.PrivilegeDelete); err != nil {
 		return err
 	}
 	return s.Repo.DeletePlan(ctx, id)
@@ -195,13 +196,13 @@ func (s *PlanService) RevokePlan(ctx context.Context, id uuid.UUID) error {
 
 // The target's READ verdict masks its existence. GRANT on licensing authorizes the write.
 func (s *PlanService) assignmentAuthority(ctx context.Context, target uuid.UUID) error {
-	answers, err := s.Guard.CheckPrivileges(ctx, VerdictActor(ctx), []uuid.UUID{target}, []string{"READ"})
+	answers, err := s.Guard.CheckPrivileges(ctx, VerdictActor(ctx), []uuid.UUID{target}, []credential.Privilege{credential.PrivilegeRead})
 	if err != nil {
 		return err
 	}
 	if !answers[0] {
 		return domain.ErrNotFound
 	}
-	_, err = checkVisibleAction(ctx, s.Guard, entity.LicensingID, "GRANT")
+	_, err = checkVisibleAction(ctx, s.Guard, entity.LicensingID, credential.PrivilegeGrant)
 	return err
 }

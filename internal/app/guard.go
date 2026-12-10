@@ -16,9 +16,9 @@ var ErrActorUnbound = errors.New("actor context is unbound")
 
 // Guard reads authorization decisions for the bound subject.
 type Guard interface {
-	CheckPrivilege(ctx context.Context, subject, target uuid.UUID, privilege string) (bool, error)
+	CheckPrivilege(ctx context.Context, subject, target uuid.UUID, privilege credential.Privilege) (bool, error)
 	// CheckPrivileges returns one answer for every target and privilege in the supplied order, targets first.
-	CheckPrivileges(ctx context.Context, subject uuid.UUID, targets []uuid.UUID, privileges []string) ([]bool, error)
+	CheckPrivileges(ctx context.Context, subject uuid.UUID, targets []uuid.UUID, privileges []credential.Privilege) ([]bool, error)
 }
 
 // AuthzGuard consumes fresh database decisions in the caller's bound scope.
@@ -27,8 +27,8 @@ type AuthzGuard struct {
 	Logger *zap.Logger
 }
 
-func (g *AuthzGuard) CheckPrivilege(ctx context.Context, subject, target uuid.UUID, privilege string) (bool, error) {
-	answers, err := g.CheckPrivileges(ctx, subject, []uuid.UUID{target}, []string{privilege})
+func (g *AuthzGuard) CheckPrivilege(ctx context.Context, subject, target uuid.UUID, privilege credential.Privilege) (bool, error) {
+	answers, err := g.CheckPrivileges(ctx, subject, []uuid.UUID{target}, []credential.Privilege{privilege})
 	if err != nil {
 		return false, err
 	}
@@ -38,7 +38,7 @@ func (g *AuthzGuard) CheckPrivilege(ctx context.Context, subject, target uuid.UU
 	return answers[0], nil
 }
 
-func (g *AuthzGuard) CheckPrivileges(ctx context.Context, subject uuid.UUID, targets []uuid.UUID, privileges []string) ([]bool, error) {
+func (g *AuthzGuard) CheckPrivileges(ctx context.Context, subject uuid.UUID, targets []uuid.UUID, privileges []credential.Privilege) ([]bool, error) {
 	actor := ActorFrom(ctx)
 	if actor.Requester == uuid.Nil || subject == uuid.Nil || subject != actor.Effective {
 		RequestLogger(ctx).Error("unbound actor context", zap.String("query", "AuthzGuard"), zap.Error(ErrActorUnbound))
@@ -56,8 +56,8 @@ func (g *AuthzGuard) CheckPrivileges(ctx context.Context, subject uuid.UUID, tar
 }
 
 // checkVisibleAction applies the action's existence mask after one batch of decisions.
-func checkVisibleAction(ctx context.Context, guard Guard, target uuid.UUID, privilege string, also ...string) ([]bool, error) {
-	privileges := append([]string{credential.PrivilegeRead, privilege}, also...)
+func checkVisibleAction(ctx context.Context, guard Guard, target uuid.UUID, privilege credential.Privilege, also ...credential.Privilege) ([]bool, error) {
+	privileges := append([]credential.Privilege{credential.PrivilegeRead, privilege}, also...)
 	answers, err := guard.CheckPrivileges(ctx, VerdictActor(ctx), []uuid.UUID{target}, privileges)
 	if err != nil {
 		return nil, err

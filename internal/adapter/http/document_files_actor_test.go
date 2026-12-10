@@ -13,6 +13,7 @@ import (
 
 	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 type actorVerdicts struct{ asked []uuid.UUID }
@@ -24,15 +25,15 @@ func (v *actorVerdicts) FileOccurrenceAccess(ctx context.Context, _, _ uuid.UUID
 
 type actorGuard struct{ asked []string }
 
-func (g *actorGuard) CheckPrivilege(ctx context.Context, subject, target uuid.UUID, privilege string) (bool, error) {
+func (g *actorGuard) CheckPrivilege(ctx context.Context, subject, target uuid.UUID, privilege credential.Privilege) (bool, error) {
 	if a := app.ActorFrom(ctx); a.Effective != subject || a.Requester != subject {
 		return false, app.ErrActorUnbound
 	}
-	g.asked = append(g.asked, subject.String()+" "+target.String()+" "+privilege)
-	return privilege == "UPDATE_CONTENT", nil
+	g.asked = append(g.asked, subject.String()+" "+target.String()+" "+privilege.String())
+	return privilege == credential.PrivilegeUpdateContent, nil
 }
 
-func (g *actorGuard) CheckPrivileges(context.Context, uuid.UUID, []uuid.UUID, []string) ([]bool, error) {
+func (g *actorGuard) CheckPrivileges(context.Context, uuid.UUID, []uuid.UUID, []credential.Privilege) ([]bool, error) {
 	return nil, nil
 }
 
@@ -70,13 +71,15 @@ func TestStatedActorChecks(t *testing.T) {
 		path, body string
 		header     []string
 	}{
-		"entity without actor":            {"/internal/authz/entity", `{"entity":"` + document.String() + `","privilege":"UPDATE"}`, nil},
-		"entity with a nil actor":         {"/internal/authz/entity", `{"entity":"` + document.String() + `","privilege":"UPDATE","actor":"` + uuid.Nil.String() + `"}`, nil},
-		"entity actor beside a cookie":    {"/internal/authz/entity", `{"entity":"` + document.String() + `","privilege":"UPDATE","actor":"` + actor.String() + `"}`, []string{"Cookie", "session=x"}},
-		"file actor beside authorization": {"/internal/authz/file", `{"file":"` + file.String() + `","actor":"` + actor.String() + `"}`, []string{"Authorization", "Bearer x"}},
-		"file without actor":              {"/internal/authz/file", `{"file":"` + file.String() + `"}`, nil},
-		"file with a nil actor":           {"/internal/authz/file", `{"file":"` + file.String() + `","actor":"` + uuid.Nil.String() + `"}`, nil},
-		"entity with an unknown key":      {"/internal/authz/entity", `{"entity":"` + document.String() + `","privilege":"UPDATE","actor":"` + actor.String() + `","x":1}`, nil},
+		"entity without actor":                {"/internal/authz/entity", `{"entity":"` + document.String() + `","privilege":"UPDATE"}`, nil},
+		"entity with a nil actor":             {"/internal/authz/entity", `{"entity":"` + document.String() + `","privilege":"UPDATE","actor":"` + uuid.Nil.String() + `"}`, nil},
+		"entity actor beside a cookie":        {"/internal/authz/entity", `{"entity":"` + document.String() + `","privilege":"UPDATE","actor":"` + actor.String() + `"}`, []string{"Cookie", "session=x"}},
+		"file actor beside authorization":     {"/internal/authz/file", `{"file":"` + file.String() + `","actor":"` + actor.String() + `"}`, []string{"Authorization", "Bearer x"}},
+		"file without actor":                  {"/internal/authz/file", `{"file":"` + file.String() + `"}`, nil},
+		"file with a nil actor":               {"/internal/authz/file", `{"file":"` + file.String() + `","actor":"` + uuid.Nil.String() + `"}`, nil},
+		"entity with an unknown key":          {"/internal/authz/entity", `{"entity":"` + document.String() + `","privilege":"UPDATE","actor":"` + actor.String() + `","x":1}`, nil},
+		"entity with an undeclared privilege": {"/internal/authz/entity", `{"entity":"` + document.String() + `","privilege":"update-content","actor":"` + actor.String() + `"}`, nil},
+		"entity without a privilege":          {"/internal/authz/entity", `{"entity":"` + document.String() + `","actor":"` + actor.String() + `"}`, nil},
 	} {
 		response := post(refused.path, refused.body, refused.header...)
 		require.Equal(t, http.StatusBadRequest, response.Code, name)

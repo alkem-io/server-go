@@ -42,10 +42,10 @@ type mcpVerdict struct {
 	credential.AccessReader
 	calls        int
 	actor, board uuid.UUID
-	privilege    string
+	privilege    credential.Privilege
 }
 
-func (v *mcpVerdict) Decide(ctx context.Context, actor uuid.UUID, targets []uuid.UUID, privileges []string) ([]bool, error) {
+func (v *mcpVerdict) Decide(ctx context.Context, actor uuid.UUID, targets []uuid.UUID, privileges []credential.Privilege) ([]bool, error) {
 	v.calls++
 	if len(targets) != 1 || len(privileges) != 1 {
 		return nil, fmt.Errorf("expected a single target privilege, got %v %v", targets, privileges)
@@ -180,7 +180,7 @@ func TestMCPWhiteboardAuthorizationAndForwarding(t *testing.T) {
 	require.Equal(t, 1, access.calls)
 	require.Equal(t, f.member, access.actor)
 	require.Equal(t, f.whiteboard, access.board)
-	require.Equal(t, "UPDATE_CONTENT", access.privilege)
+	require.Equal(t, credential.PrivilegeUpdateContent, access.privilege)
 	require.Empty(t, forwarded)
 
 	require.Contains(t, request("Bearer reader", f.admin.String(), "tools/call", args).Body.String(), "FORBIDDEN")

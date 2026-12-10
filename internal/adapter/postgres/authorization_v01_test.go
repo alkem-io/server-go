@@ -11,6 +11,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 func TestV01AccessCannotOverrideBoundEffectiveActor(t *testing.T) {
@@ -19,7 +20,7 @@ func TestV01AccessCannotOverrideBoundEffectiveActor(t *testing.T) {
 	// No source is available: identity rejection must precede acquisition.
 	repository := &credentialRepo{s: &Store{}}
 	for _, other := range []uuid.UUID{uuid.Nil, uuid.New()} {
-		if _, err := repository.Decide(ctx, other, []uuid.UUID{target}, []string{"READ", "UPDATE"}); !errors.Is(err, app.ErrActorUnbound) {
+		if _, err := repository.Decide(ctx, other, []uuid.UUID{target}, []credential.Privilege{credential.PrivilegeRead, credential.PrivilegeUpdate}); !errors.Is(err, app.ErrActorUnbound) {
 			t.Fatalf("decision accepted subject override: %v", err)
 		}
 		if _, err := repository.HasPrivilege(ctx, other, target, "READ"); !errors.Is(err, app.ErrActorUnbound) {

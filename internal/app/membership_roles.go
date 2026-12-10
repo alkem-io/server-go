@@ -316,14 +316,14 @@ func planRoleChange(declarations []RoleDeclaration) (roleChangePlan, error) {
 func (c *roleChange) authorize(ctx context.Context) error {
 	var demands []AuthorizationDemand
 	if c.subject.ResourceType != "platform" {
-		demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(credential.PrivilegeRead)})
+		demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(credential.PrivilegeRead.String())})
 	}
 	switch {
 	case c.action == "leave" && c.target != ActorFrom(ctx).Effective:
 		if c.removeRole != "" && c.subject.ResourceType != "organization" {
 			return domain.ErrForbidden
 		}
-		demands = []AuthorizationDemand{{c.target, AuthorizationPrivilege(credential.PrivilegeRead)}, {c.target, "GRANT"}}
+		demands = []AuthorizationDemand{{c.target, AuthorizationPrivilege(credential.PrivilegeRead.String())}, {c.target, "GRANT"}}
 	case c.action == "leave":
 		demands = append(demands, AuthorizationDemand{c.resource, "SELF_LEAVE"})
 	case c.singleRoleHeld != nil:

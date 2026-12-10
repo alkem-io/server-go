@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 // ActorRepository writes actor profiles, labels and link cleanup in one transaction per intent.
@@ -40,7 +41,7 @@ type LinkService struct{ Tx LinkTransactor }
 
 func (s *LinkService) Upsert(ctx context.Context, in LinkInput) error {
 	return s.Tx.WithLinks(ctx, func(ctx context.Context, repo LinkRepository, guard Guard) error {
-		if _, err := checkVisibleAction(ctx, guard, in.Owner, privilegeUpdate); err != nil {
+		if _, err := checkVisibleAction(ctx, guard, in.Owner, credential.PrivilegeUpdate); err != nil {
 			return err
 		}
 		return repo.UpsertLinks(ctx, in.Owner, in)
@@ -100,7 +101,13 @@ func (s *ActorService) UpdateActor(ctx context.Context, in UpdateActorInput) err
 	if err != nil {
 		return err
 	}
-	answers, err := checkVisibleAction(ctx, s.Guard, in.ID, "UPDATE", declared...)
+	also := make([]credential.Privilege, len(declared))
+	for i, label := range declared {
+		if also[i], err = credential.ParsePrivilege(label); err != nil {
+			return fmt.Errorf("attribute write privilege on %s: %w", in.ID, err)
+		}
+	}
+	answers, err := checkVisibleAction(ctx, s.Guard, in.ID, credential.PrivilegeUpdate, also...)
 	if err != nil {
 		return err
 	}
@@ -117,7 +124,7 @@ func (s *ActorService) SetLabels(ctx context.Context, in SetLabelsInput) error {
 	if in.ChoiceSet == nil && in.Name == nil {
 		return &ValidationError{Message: "setLabels needs a choice set or name", Cause: domain.ErrInvalid}
 	}
-	if _, err := checkVisibleAction(ctx, s.Guard, in.Entity, "UPDATE"); err != nil {
+	if _, err := checkVisibleAction(ctx, s.Guard, in.Entity, credential.PrivilegeUpdate); err != nil {
 		return err
 	}
 	return s.Repo.SetLabels(ctx, in)
@@ -135,7 +142,7 @@ func deleteLink(ctx context.Context, repo linkDeletion, guard Guard, id uuid.UUI
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if _, err := checkVisibleAction(ctx, guard, owner, "UPDATE"); err != nil {
+	if _, err := checkVisibleAction(ctx, guard, owner, credential.PrivilegeUpdate); err != nil {
 		return uuid.Nil, err
 	}
 	if err := repo.DeleteLink(ctx, id, owner); err != nil {

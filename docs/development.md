@@ -144,7 +144,7 @@ Run `make <target>` from the repository root.
 | `test-coverage`, `check-coverage` | The suite with a coverage profile; `check-coverage` also applies the ratchet. |
 | `test-collaboration` | Builds the File binary and runs the Collaboration round-trip integration test against it. |
 | `lint` | `go vet` and golangci-lint through `scripts/lint-go.py`. |
-| `generate` | All generators in dependency order: `gen-migration`, `gen-registry`, `gen-connections`, `sqlc`, `gqlgen`. |
+| `generate` | All generators in dependency order: `gen-migration`, `gen-registry`, `gen-privileges`, `gen-connections`, `sqlc`, `gqlgen`. |
 | `drift-checks` | Fails when any generated file differs from what its generator produces. |
 | `check-gates` | All source gates that need no database. |
 | `check-gate-selftests` | Unit tests of the gate scripts in `tools/gates`. |
@@ -165,6 +165,7 @@ Generated files are never edited by hand. Change the source, run the generator, 
 |---|---|---|
 | `make gen-migration` (`cmd/tools/gen-migration`) | `db/schema.sql`, the TSV row files under `db/seed/`, `db/seed/platform/bootstrap/` | the seed section inside `db/schema.sql`, `migrations/0001_initial.up.sql`, `migrations/0001_initial.down.sql`, `internal/bootstrap/catalog.gen.go` |
 | `make gen-registry` (`cmd/tools/gen-registry`) | row files under `db/seed/` (post kinds, attribute types, entity types) | `internal/kind/registry.gen.go` |
+| `make gen-privileges` (`cmd/tools/gen-privileges`) | the `authz_privilege` enum in `db/schema.sql` | `internal/domain/credential/privilege.gen.go` (one `credential.Privilege` value per label) |
 | `make gen-connections` (`cmd/tools/gen-connections`) | `cmd/tools/gen-connections/manifest.txt`, one paginated type name per line | `internal/adapter/graphql/schema/connections.gen.graphql` (Relay connection and edge types) |
 | `make sqlc` | `internal/adapter/postgres/page_queries/*.sql.in` and `*.sql.tmpl` (rendered first by `cmd/tools/gen-page-reads` into `queries/`), `internal/adapter/postgres/queries/*.sql`, the schema in `migrations/` | `internal/adapter/postgres/sqlc/` |
 | `make gqlgen` (`tools/gqlgen`, configured by `gqlgen.yml`) | `internal/adapter/graphql/schema/*.graphql` | `internal/adapter/graphql/generated/generated.go`, `internal/adapter/graphql/model/models_gen.go` |
@@ -174,8 +175,8 @@ regenerated before sqlc runs, and gqlgen reads the generated connection types.
 
 ### Drift check
 
-`make drift-checks` proves that generated code is current. It runs `gen-migration -check`, regenerates the
-connection schema, the sqlc output and the gqlgen output, and fails on any `git diff` in the generated paths.
+`make drift-checks` proves that generated code is current. It runs `gen-migration -check` and `gen-privileges -check`,
+regenerates the connection schema, the sqlc output and the gqlgen output, and fails on any `git diff` in the generated paths.
 CI runs the same target.
 
 ## Database lifecycle

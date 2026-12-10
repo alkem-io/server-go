@@ -151,7 +151,7 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 	}
 	selectorsJSON, _ := json.Marshal(selectors)
 	rows, err := s.q.NotificationRecipientDecisions(ctx, sqlc.NotificationRecipientDecisionsParams{
-		Selectors: selectorsJSON, SourceID: event.AggregateID, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead),
+		Selectors: selectorsJSON, SourceID: event.AggregateID, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead.String()),
 	})
 	return rows, plans, err
 }
@@ -639,7 +639,7 @@ func (s *Store) MaterializeDueNotification(ctx context.Context, origin string) (
 
 func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid.UUID, roomKind, purpose, channel string) ([]kind.NotificationUnreadRoom, string, error) {
 	rooms, err := s.q.NotificationDigestRooms(ctx, sqlc.NotificationDigestRoomsParams{Recipient: recipient, RoomKind: roomKind, Purpose: purpose,
-		Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead)})
+		Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead.String())})
 	if err != nil || len(rooms) == 0 {
 		return nil, "", err
 	}
@@ -687,7 +687,7 @@ func (s *BoundStore) insertNotificationRows(ctx context.Context, outboxID int64,
 
 func (s *BoundStore) notificationInbox(ctx context.Context, recipient uuid.UUID, query app.NotificationInboxQuery) ([]sqlc.NotificationInboxRow, error) {
 	rows, err := s.q.NotificationInbox(ctx, sqlc.NotificationInboxParams{
-		Recipient: recipient, InboxDays: s.deployment.Inbox.Days, InboxCap: s.deployment.Inbox.Cap, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead), ContactSource: kind.ContactNotificationSourceKind,
+		Recipient: recipient, InboxDays: s.deployment.Inbox.Days, InboxCap: s.deployment.Inbox.Cap, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead.String()), ContactSource: kind.ContactNotificationSourceKind,
 		PageLimit: query.Limit, Categories: query.Categories, AfterCreated: query.AfterCreated, AfterID: query.AfterID, WithMessageText: query.MessageText,
 		WithMessageMediaKind: query.MessageMediaKind, WithPayload: query.Payload,
 	})

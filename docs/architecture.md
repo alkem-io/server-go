@@ -338,16 +338,17 @@ development file.
 
 ## Code generation
 
-Five generators produce committed code. `make generate` runs them in dependency order and
+Six generators produce committed code. `make generate` runs them in dependency order and
 `make drift-checks` fails when a committed output is stale.
 
 | Step | Command | Input | Output |
 | --- | --- | --- | --- |
 | 1 | `make gen-migration` | `db/schema.sql` and the row files under `db/seed/` | The seed section of `db/schema.sql`; `migrations/0001_initial.up.sql` and `.down.sql` |
 | 2 | `make gen-registry` | The same row files | `internal/kind/registry.gen.go` |
-| 3 | `make gen-connections` | `cmd/tools/gen-connections/manifest.txt` | `internal/adapter/graphql/schema/connections.gen.graphql` |
-| 4 | `make sqlc` | `migrations/` (schema) and `internal/adapter/postgres/queries/*.sql` | `internal/adapter/postgres/sqlc/` |
-| 5 | `make gqlgen` | `internal/adapter/graphql/schema/*.graphql` and `gqlgen.yml` | `internal/adapter/graphql/generated/generated.go`, `model/models_gen.go` |
+| 3 | `make gen-privileges` | The `authz_privilege` enum in `db/schema.sql` | `internal/domain/credential/privilege.gen.go` |
+| 4 | `make gen-connections` | `cmd/tools/gen-connections/manifest.txt` | `internal/adapter/graphql/schema/connections.gen.graphql` |
+| 5 | `make sqlc` | `migrations/` (schema) and `internal/adapter/postgres/queries/*.sql` | `internal/adapter/postgres/sqlc/` |
+| 6 | `make gqlgen` | `internal/adapter/graphql/schema/*.graphql` and `gqlgen.yml` | `internal/adapter/graphql/generated/generated.go`, `model/models_gen.go` |
 
 How the steps connect:
 
@@ -369,6 +370,10 @@ How the steps connect:
   `tools/gqlgen`. Resolvers are hand-written: `resolver.Resolver` must satisfy the
   generated `ResolverRoot` interface, so a schema change without a resolver is a compile
   error.
+- **Enum to privileges.** `gen-privileges` writes one `credential.Privilege` value per label of
+  the `authz_privilege` enum. The type's field is unexported, so the guard (`Guard.CheckPrivilege`,
+  `CheckPrivileges`, `checkVisibleAction`) accepts only a generated value, or a label decoded by
+  `credential.ParsePrivilege`, and a privilege the schema does not declare does not compile.
 
 To change the schema: edit `db/schema.sql` or a row file under `db/seed/`, run
 `make generate`, and recreate the development database, because the initial migration is

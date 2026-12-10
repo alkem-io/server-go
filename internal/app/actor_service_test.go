@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 type deleteLinkRepo struct {
@@ -31,7 +32,7 @@ type actionGuard struct {
 	answers []bool
 }
 
-func (g actionGuard) CheckPrivileges(context.Context, uuid.UUID, []uuid.UUID, []string) ([]bool, error) {
+func (g actionGuard) CheckPrivileges(context.Context, uuid.UUID, []uuid.UUID, []credential.Privilege) ([]bool, error) {
 	return g.answers, nil
 }
 

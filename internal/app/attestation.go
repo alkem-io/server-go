@@ -11,6 +11,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 // Attestation is an attestation row as stored, as the signing paths serve it: never its claims.
@@ -54,7 +55,7 @@ func (s *DocumentService) VerifyAttestation(ctx context.Context, id uuid.UUID) (
 	if err != nil {
 		return Attestation{}, err
 	}
-	if readable, err := s.Guard.CheckPrivilege(ctx, VerdictActor(ctx), signature.Subject, "READ"); err != nil || !readable {
+	if readable, err := s.Guard.CheckPrivilege(ctx, VerdictActor(ctx), signature.Subject, credential.PrivilegeRead); err != nil || !readable {
 		return Attestation{}, cmp.Or(err, domain.ErrForbidden)
 	}
 	if s.Trust == nil {
