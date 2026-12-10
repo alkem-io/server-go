@@ -170,6 +170,20 @@ class Classifier(unittest.TestCase):
         added = [x['line'] for x in self.classify()['gated_actions'][SERVICE]['added']]
         self.assertEqual(added, [5, 7])
 
+    def test_go_escaped_newline_ends_sql_line_comment(self):
+        self.rebase(SERVICE, textwrap.dedent("""\
+            package app
+
+            func media(tx Tx) {
+            \ttx.Query(ctx, "-- media lookup\\nSELECT matrix_media_access(bound_actor(), $1)", uri)
+            \ttx.Query(ctx, "-- by octal\\012SELECT authz_holders(\\x0a$1)", target)
+            }
+            """))
+        self.edit(SERVICE, '$1)", uri)', '$2)", uri)')
+        self.edit(SERVICE, '$1)", target)', '$2)", target)')
+        added = [x['line'] for x in self.classify()['gated_actions'][SERVICE]['added']]
+        self.assertEqual(added, [4, 5])
+
     def test_sql_parenthesis_in_string_before_changed_argument(self):
         media = 'internal/adapter/postgres/queries/media.sql'
         self.rebase(media, "SELECT matrix_media_access(bound_actor(), 'mxc://x)' ||\n  sqlc.arg(uri)::text);\n")

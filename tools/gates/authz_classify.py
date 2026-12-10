@@ -30,7 +30,7 @@ SQL_ENTRY = ('authz_evaluate', 'authz_evaluate_bound', 'authz_subtree_batch', 'a
              'matrix_media_access', 'authz_native_check')
 SQL_ENTRY_WORD = re.compile(r'(?<![\w$])(?:%s)(?![\w$])' % '|'.join(SQL_ENTRY), re.I)
 TEMPLATE_ACTION = re.compile(r'\{\{.*?\}\}', re.S)
-GO_ESCAPE = re.compile(r'\\.', re.S)
+GO_ESCAPE = re.compile(r'\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{3}|.)', re.S)
 
 
 def generated(path):
@@ -78,6 +78,14 @@ def go_calls(code):
         yield m.start(), end
 
 
+def go_escape(m):
+    """A Go escape as blanks of its own length, its first a newline when it denotes one: a newline ends an SQL line
+    comment, and the escape's length keeps every SQL token at its position in the source."""
+    e = m.group()[1:]
+    newline = e == 'n' or (len(e) > 1 and int(e.lstrip('xuU'), 8 if e[0].isdigit() else 16) == 10)
+    return ('\n' if newline else ' ') + ' ' * len(e)
+
+
 def go_sql(text, strings):
     """sqlstmt tokens of the Go string contents that lex as SQL, as one stream positioned in `text`, so a call
     concatenated from several strings is one call; and the spans of the strings that do not lex but name an entry
@@ -88,7 +96,7 @@ def go_sql(text, strings):
             continue
         body = text[a:b]
         if text[a - 1] == '"':                     # an interpreted string: its escapes are not SQL
-            body = GO_ESCAPE.sub('  ', body)
+            body = GO_ESCAPE.sub(go_escape, body)
         try:
             part = sqlstmt.lex(body)
         except sqlstmt.SQLLexError:
