@@ -78,6 +78,28 @@ func TestActorLifecycleKeepsGuests(t *testing.T) {
 	require.Equal(t, "guest-witness", retained)
 }
 
+func TestActorLifecycleKeepsTheDecisionOnAnArchivedApplication(t *testing.T) {
+	f := newParkingDocumentFixture(t)
+	ctx := t.Context()
+	application := uuid.New()
+	_, err := f.pool.Exec(ctx, `SELECT create_membership_request($1,$2,'membership_application',$3,NULL,ARRAY['member']::authz_credential_role[],
+ NULL,'[]',NULL,$3,now(),NULL,NULL)`, application, f.space, f.outsider)
+	require.NoError(t, err)
+	decidedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	_, err = f.pool.Exec(ctx, `UPDATE membership_request SET state='rejected',decided_by=$2,decided_at=$3 WHERE id=$1`, application, f.admin, decidedAt)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,'rejected')::authz_scalar WHERE entity_id=$1 AND fact_id='lifecycle_state'`, application)
+	require.NoError(t, err)
+	parkAsSelf(t, f, f.outsider, true)
+	var state string
+	var decidedBy uuid.UUID
+	var at time.Time
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT state,decided_by,decided_at FROM membership_request WHERE id=$1`, application).Scan(&state, &decidedBy, &at))
+	require.Equal(t, "archived", state)
+	require.Equal(t, f.admin, decidedBy, "archiving keeps who rejected the application")
+	require.True(t, decidedAt.Equal(at), "archiving keeps when it was rejected")
+}
+
 func TestActorLifecycleSelfParksThenSignsUpAgain(t *testing.T) {
 	f := newParkingDocumentFixture(t)
 	capture := testkit.KratosCaptureWithMail(t)
