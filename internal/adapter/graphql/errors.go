@@ -139,6 +139,11 @@ func presentTypedError(err error, gqlErr *gqlerror.Error, code string) string {
 		gqlErr.Message, gqlErr.Extensions["code"] = budget.Message, budget.Code
 		return budget.Code
 	}
+	var parking *app.ParkingRefusal
+	if errors.As(err, &parking) {
+		gqlErr.Message, gqlErr.Extensions["code"] = parking.Message, parking.Code
+		return parking.Code
+	}
 	var validation *app.ValidationError
 	if code == "VALIDATION" && gqlErr.Message == domain.ErrInvalid.Error() && errors.As(err, &validation) {
 		gqlErr.Message = validation.Message

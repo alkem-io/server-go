@@ -220,7 +220,7 @@ func (t *transaction) parkFromProvider(ctx context.Context, id uuid.UUID, state 
 	if err != nil || len(blockers.Groups) > 0 {
 		return len(blockers.Groups) > 0, err
 	}
-	_, err = t.ParkActor(ctx, id, state, app.ParkKept, contributor, &reason)
+	_, err = t.parkActor(ctx, id, state, app.ParkKept, contributor, &reason, false)
 	return false, err
 }
 

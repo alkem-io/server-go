@@ -78,6 +78,46 @@ func (q *Queries) HandleRenameRequires(ctx context.Context, id uuid.UUID) ([]str
 	return privileges, err
 }
 
+const RelocateDeletedSpace = `-- name: RelocateDeletedSpace :one
+WITH moved AS (
+ UPDATE entity SET parent_id=(SELECT t.id FROM entity t WHERE t.entity_type='tombstones' AND t.parent_id=platform_id()),
+  handle=NULL,updated_at=now()
+ WHERE entity.id=$1::uuid
+), unhosted AS (
+ UPDATE space SET account_id=NULL,updated_at=now() WHERE space.id=$1::uuid
+), host AS (
+ DELETE FROM entity_reference WHERE owner_entity_id=$1::uuid AND role='host'
+), permissions AS (
+ DELETE FROM credential WHERE resource_id=ANY($2::uuid[]) OR actor_id=ANY($2::uuid[])
+), closed AS (
+ UPDATE membership_request SET state=CASE kind WHEN 'membership_application' THEN 'rejected' ELSE 'cancelled' END,
+  decided_by=$3::uuid,decided_at=transaction_timestamp()
+ WHERE membership_request.id=ANY($2::uuid[]) AND state IN ('new','approving','invited','accepting','open')
+ RETURNING membership_request.id,state
+), facts AS (
+ UPDATE entity_fact SET value=ROW('string',NULL,NULL,c.state)::public.authz_scalar FROM closed c
+ WHERE entity_fact.entity_id=c.id AND fact_id='lifecycle_state' RETURNING entity_fact.entity_id
+), touched AS (
+ UPDATE entity SET updated_at=now() WHERE entity.id IN (SELECT entity_id FROM facts)
+)
+SELECT account_id FROM space WHERE space.id=$1::uuid
+`
+
+type RelocateDeletedSpaceParams struct {
+	Space uuid.UUID
+	Ids   []uuid.UUID
+	Actor uuid.UUID
+}
+
+// The space moves under the tombstones node with its content. Its handle and host leave it,
+// every credential held by or on its subtree goes, and the subtree's open membership requests close with their facts.
+func (q *Queries) RelocateDeletedSpace(ctx context.Context, arg RelocateDeletedSpaceParams) (*uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, RelocateDeletedSpace, arg.Space, arg.Ids, arg.Actor)
+	var account_id *uuid.UUID
+	err := row.Scan(&account_id)
+	return account_id, err
+}
+
 const RenameContentRooms = `-- name: RenameContentRooms :exec
 WITH renamed AS (UPDATE profile p SET display_name=$1::text,updated_at=now()
  FROM entity e JOIN room r ON r.id=e.id

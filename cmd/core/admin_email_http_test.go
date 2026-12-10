@@ -208,9 +208,7 @@ func TestAdminEmailChangeEmitsOneConfirmedFact(t *testing.T) {
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT purpose FROM notification_delivery WHERE outbox_id=$1)`, live.ID).Scan(&purposes))
 		require.ElementsMatch(t, []string{"identity_email_changed_old_address", "identity_email_changed_new_address", "platform_admin_user_email_changed"}, purposes)
 		event := changeEmail("discarded-final@example.test")
-		const scrub = `mutation($id:UUID!){parkActor(id:$id,mode:SCRUB){id}}`
-		var parked map[string]any
-		require.Empty(t, f.call(t, f.admin, scrub, map[string]any{"id": subject}, &parked))
+		scrubActorForTest(t, store, f.admin, subject)
 		require.NoError(t, consumer.Handle(ctx, event))
 		var complete bool
 		var copies int
@@ -395,11 +393,12 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 	var result struct{ ParkActor struct{ Mode string } }
 	vars := map[string]any{"id": f.outsider, "mode": "KEPT"}
 	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.member, park, vars, &result))
-	for _, mode := range []string{"KEPT", "KEPT", "SCRUB", "SCRUB"} {
-		vars["mode"] = mode
+	for range 2 {
 		require.Empty(t, f.call(t, f.admin, park, vars, &result))
-		require.Equal(t, mode, result.ParkActor.Mode)
+		require.Equal(t, "KEPT", result.ParkActor.Mode)
 	}
+	scrubActorForTest(t, store, f.admin, f.outsider)
+	scrubActorForTest(t, store, f.admin, f.outsider)
 
 	var outboxID int64
 	var count int

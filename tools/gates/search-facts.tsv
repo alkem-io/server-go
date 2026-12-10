@@ -54,6 +54,7 @@ internal/adapter/postgres/queries/post_write.sql:SetTemplatePostKinds:post	exemp
 internal/adapter/postgres/queries/post_write.sql:TombstoneRetiredPosts:entity	entity.changed.v1	post and catalogue retirement reconcile their roots	TestEntityChangedPosts
 internal/adapter/postgres/queries/post_write.sql:UpdatePostProfile:profile	entity.changed.v1	post update	TestEntityChangedPosts
 internal/adapter/postgres/queries/space_move.sql:ReparentSpace:entity	entity.changed.v1	moveSpace names the moved space; the projection brings what is under it	TestEntityChangedSpaceMove
+internal/adapter/postgres/queries/space_write.sql:RelocateDeletedSpace:entity	entity.changed.v1	deleteSpace names the moved space; the projection brings what is under it	TestSpaceDeletionLeavesSearchOverHTTP
 internal/adapter/postgres/queries/space_write.sql:RenameContentRooms:profile	exempt	not-indexed-type: rooms' profiles	
 internal/adapter/postgres/queries/stage_write.sql:AddActorChoices:label	exempt	not-indexed-type: reaction and vote labels, never tags	
 internal/adapter/postgres/queries/stage_write.sql:ClearChoiceVotes:label	exempt	not-indexed-type: vote labels, never tags	
