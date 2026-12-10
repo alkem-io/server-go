@@ -1465,6 +1465,7 @@ CREATE TABLE parked_actor (
   retained    jsonb NOT NULL DEFAULT '{}',
   CONSTRAINT parked_actor_check1 CHECK (mode<>'scrub' OR (retained='{}'::jsonb AND verified_by IS NULL)),
   CONSTRAINT parked_actor_check2 CHECK (parked_from='organization'::public.authz_entity_type OR verified_by IS NULL),
+  CONSTRAINT parked_actor_check3 CHECK (parked_from<>'guest'::public.authz_entity_type OR mode='kept'),
   machine public.authz_lifecycle_machine NOT NULL DEFAULT 'parked_actor' CHECK (machine='parked_actor'),
   entity_type public.authz_entity_type NOT NULL DEFAULT 'parked_actor' CHECK (entity_type='parked_actor'),
   FOREIGN KEY (id,entity_type) REFERENCES entity(id,entity_type) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED

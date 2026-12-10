@@ -203,10 +203,10 @@ func TestActorLifecycleSelfParksThenSignsUpAgain(t *testing.T) {
 		if workerStopped {
 			return
 		}
-		workerStopped = true
 		cancelWorker()
 		select {
 		case err := <-worker:
+			workerStopped = true // only once the worker has returned, so a later cleanup call joins it again
 			require.ErrorIs(t, err, context.Canceled)
 		case <-time.After(5 * time.Second):
 			t.Error("capture worker did not stop")
