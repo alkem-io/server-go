@@ -199,5 +199,56 @@ class SQLObjectsProbes(Fixture):
         self.edit(SCHEMA, '  PERFORM 1;\n', '  PERFORM 1;\n  PERFORM 2;\n')
         self.assertIn('grow from merge base', self.gates('sql-objects', ok=False))
 
+
+class AuthzSinglePathProbes(Fixture):
+    LIST = 'tools/gates/authz-single-path.tsv'
+    GUARD = 'internal/app/guard.go'
+
+    def setUp(self):
+        super().setUp()
+        self.write(self.GUARD, 'package app\n\nfunc (g Guard) check() { g.Access.Decide(ctx, s, t, p) }\n')
+        self.write('integration/authz/native/kernel.c', 'Datum\nauthz_native_check(PG_FUNCTION_ARGS)\n')
+        self.write(self.LIST, 'path\treason\n'
+                              f'{self.GUARD}\tthe guard\n'
+                              'integration/authz/native/\tthe evaluator itself\n')
+        self.commit('The guard and the evaluator')
+        self.branch('t1.1-probe')
+
+    def test_clean_tree_passes(self):
+        self.gates('authz-single-path', ok=True)
+
+    def test_listed_file_may_add_a_call(self):
+        self.edit(self.GUARD, '}\n', '}\n\nfunc (g Guard) again() { g.Access.Decide(ctx, s, t, p) }\n')
+        self.gates('authz-single-path', ok=True)
+
+    def test_new_file_calling_the_evaluator_fails(self):
+        self.write('internal/app/shortcut.go', 'package app\n\n\nfunc f() { repo.Decide(ctx, a, t, p) }\n')
+        self.write('internal/adapter/postgres/queries/shortcut.sql',
+                   '-- name: Shortcut :one\nSELECT allowed FROM authz_native_check (s, d, false);\n')
+        out = self.gates('authz-single-path', ok=False)
+        self.assertIn('internal/app/shortcut.go:4: calls the authorization evaluator', out)
+        self.assertIn('internal/adapter/postgres/queries/shortcut.sql:2: calls the authorization evaluator', out)
+        self.commit('Commit the shortcut')
+        out = self.gates('authz-single-path', ok=False, snapshot='index')
+        self.assertIn('internal/app/shortcut.go:4:', out)
+
+    def test_tests_and_prose_are_out_of_scope(self):
+        self.write('internal/app/shortcut_test.go', 'package app\n\nfunc t() { repo.Decide(ctx, a, t, p) }\n')
+        self.write('tools/gates/test_probe.py', "SQL = 'SELECT authz_native_check(s, d, false)'\n")
+        self.write('docs/authorization.md', '`authz_native_check(subject, demands, proofs)`\n')
+        self.gates('authz-single-path', ok=True)
+
+    def test_stale_entry_fails(self):
+        self.write(self.GUARD, 'package app\n')
+        out = self.gates('authz-single-path', ok=False)
+        self.assertIn(f'{self.LIST}: {self.GUARD} no longer calls the evaluator', out)
+        (self.root / 'integration/authz/native/kernel.c').unlink()
+        self.assertIn('integration/authz/native/ no longer calls', self.gates('authz-single-path', ok=False))
+
+    def test_entry_without_reason_fails(self):
+        self.edit(self.LIST, f'{self.GUARD}\tthe guard\n', f'{self.GUARD}\t\n')
+        self.assertIn('without a reason', self.gates('authz-single-path', ok=False))
+
+
 if __name__ == '__main__':
     unittest.main()
