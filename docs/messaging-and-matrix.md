@@ -170,7 +170,7 @@ A `redaction` record points at its target. An insert trigger then strips the pay
 
 ### Mentions
 
-`text`, `media` and `replace` payloads may declare mentions: a list of actor UUIDs and a room-wide flag. The kinds of actor that can be mentioned are set by `matrix.mentionable_actor_kinds` in `alkemio.yml`. The GraphQL query `mentionCandidates(room, prefix, …)` returns the actors eligible to read a room, filtered by name prefix, for a client's autocomplete.
+`text`, `media` and `replace` payloads may declare mentions: a list of actor UUIDs and a room-wide flag. The kinds of actor that can be mentioned are set by `matrix.mentionable_actor_kinds` in `alkemio.yml`. The GraphQL query `mentionCandidates(room, prefix, …)` returns the actors eligible to read a room, filtered by name prefix, for a client's autocomplete. For a space's comment room, the nearest private space in its ancestry further limits suggestions to its current members. Open space trees and rooms outside spaces use the room-read scope.
 
 ## Attachments
 

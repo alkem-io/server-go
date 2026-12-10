@@ -13,10 +13,18 @@ import (
 )
 
 const RoomMentionCandidates = `-- name: RoomMentionCandidates :many
-WITH RECURSIVE gate AS MATERIALIZED (
- SELECT EXISTS(SELECT FROM room r CROSS JOIN LATERAL public.authz_evaluate(
+WITH RECURSIVE readable_room AS MATERIALIZED (
+ SELECT r.id,r.kind
+ FROM room r CROSS JOIN LATERAL public.authz_evaluate(
    ARRAY[ROW(r.id,'READ'::public.authz_privilege)::public.authz_demand],false) v
-   WHERE r.id=$1::uuid AND v.allowed)::boolean AS allowed
+ WHERE r.id=$1::uuid AND v.allowed
+), gate AS MATERIALIZED (
+ SELECT EXISTS(SELECT FROM readable_room)::boolean AS allowed
+), private_community AS MATERIALIZED (
+ SELECT a.id FROM readable_room r CROSS JOIN LATERAL entity_ancestors(r.id) a(id,entity_type,depth)
+ JOIN entity_fact f ON f.entity_id=a.id AND f.fact_id='parent_rights_policy'
+ WHERE r.kind='comments' AND a.entity_type='space' AND (f.value).string_value='closed'
+ ORDER BY a.depth LIMIT 1
 ), eligible AS NOT MATERIALIZED (
  SELECT e.id,e.created_at,e.entity_type
  FROM entity e
@@ -28,6 +36,10 @@ WITH RECURSIVE gate AS MATERIALIZED (
      SELECT FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
      WHERE a.entity_id=e.id AND t.namespace='core' AND t.name='service_profile' AND a.value='true'::jsonb))
    AND (e.entity_type<>'guest' OR EXISTS(SELECT FROM guest g WHERE g.id=e.id AND g.expires_at>now()))
+   AND (NOT EXISTS(SELECT FROM private_community) OR e.id IN (
+     SELECT c.actor_id FROM private_community pc JOIN credential c ON c.resource_id=pc.id
+     WHERE c.role::public.authz_relation='member' AND (c.expires_at IS NULL OR c.expires_at>now())
+   ))
 ), prefix_matches AS MATERIALIZED (
  -- Read the name range once. The walk slices this row in the same order as the empty-prefix keyset.
  SELECT array_agg(e.id ORDER BY e.created_at,e.id) AS ids,
@@ -108,7 +120,7 @@ type RoomMentionCandidatesRow struct {
 	GuestName string
 }
 
-// Candidate batches only ask the existing inverse READ verdict for matching room actors.
+// Scope comment mentions to the nearest private community before evaluating candidate readability.
 func (q *Queries) RoomMentionCandidates(ctx context.Context, arg RoomMentionCandidatesParams) ([]RoomMentionCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, RoomMentionCandidates,
 		arg.Room,
