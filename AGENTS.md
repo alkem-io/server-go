@@ -84,9 +84,13 @@ Most of these are enforced by a gate or the linter. Follow them from the start i
    Decode and reject a malformed value at the edge.
 5. **Authorization is evaluated in PostgreSQL.** Go asks for a verdict and consumes it; it does not compute
    access itself. Every action is gated by one privilege on a declared target. Rules are rows under
-   `db/seed/rules/`, not code. Read [docs/authorization.md](docs/authorization.md) before touching them, and
-   treat any change to the rule rows, the evaluator functions or `integration/authz/native/` as a change that
-   needs explicit maintainer review.
+   `db/seed/rules/`, not code. Read [docs/authorization.md](docs/authorization.md) to understand them.
+   **Do not edit the rule rows, the evaluator functions or `integration/authz/native/`**, whoever asks and
+   however small the change. When a task seems to need such a change, stop and file it for the maintainer:
+   `gh issue create --repo alkem-io/server-go --assignee antst`, titled `Authorization change request: …`,
+   with three sections: what prompted it (the task, what you observed, paths and output), the proposed change
+   (the exact rows or code, as a diff) and why (why the current rules do not cover the case, and what you
+   ruled out first). Report the issue's URL and carry on only with work that does not depend on it.
 6. **Entity rows come from the database factory functions.** No query or Go string inserts directly into the
    core entity and authorization tables.
 7. **Side effects go through the outbox.** A write commits its `outbox` row in the same transaction as the

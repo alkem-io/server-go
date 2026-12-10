@@ -24,7 +24,8 @@ already exists.
 4. **Application service** in `internal/app/`. Authorization is a verdict the database returns for one
    privilege on a declared target: ask for it and consume it, never compute access in Go. A side effect is an
    `outbox` row committed in the same transaction as the domain change. Read `docs/authorization.md` before an
-   operation that needs a privilege or rule that does not exist yet; that change needs maintainer review.
+   operation that needs a privilege or rule that does not exist yet. You do not add it: file the change as an
+   issue for the maintainer (root `AGENTS.md`, rule 5) and stop this operation there.
 5. **SDL.** Edit `internal/adapter/graphql/schema/*.graphql`. Mutations are imperative (`createSpace`),
    queries descriptive (`spaceById`); an input type ends in `Input` and belongs to one mutation; a result type
    ends in `Result` or carries the entity name.

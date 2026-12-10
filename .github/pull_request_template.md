@@ -16,6 +16,7 @@
 
 <!-- Delete the lines that do not apply. -->
 
-- Authorization: rule rows under `db/seed/rules/`, evaluator functions or `integration/authz/native/`
+- Authorization: rule rows under `db/seed/rules/`, evaluator functions or `integration/authz/native/` changed.
+  Link the `Authorization change request` issue this was agreed in (AGENTS.md, rule 5)
 - A baseline or allowlist moved: `db/type-counts.json`, `coverage.baseline`, `scripts/uuid-string-allowlist.txt`
 - The schema changed: existing databases have to be recreated

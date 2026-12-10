@@ -13,7 +13,8 @@ one, so every database made from the old schema has to be recreated.
 - Read `docs/data-model.md`. The model is an entity tree with typed kinds: check whether a row in `db/seed/`
   meets the need before adding a table.
 - **Authorization is separate.** Rule rows under `db/seed/rules/`, the evaluator functions and
-  `integration/authz/native/` need explicit maintainer review. Stop and ask before changing them.
+  `integration/authz/native/` are not edited. File the change as an issue for the maintainer instead (root
+  `AGENTS.md`, rule 5).
 - The number of SQL functions and triggers, and their total body lines, may not grow against the merge base
   (`sql-objects`). Change an existing function instead of adding one.
 

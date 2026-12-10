@@ -22,7 +22,8 @@
       "Bash(go list:*)",
       "Bash(go doc:*)",
       "Bash(gofmt -l:*)",
-      "Bash(golangci-lint run:*)"
+      "Bash(golangci-lint run:*)",
+      "Bash(gh issue create --repo alkem-io/server-go --assignee antst:*)"
     ]
   },
   "hooks": {
