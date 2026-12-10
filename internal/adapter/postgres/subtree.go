@@ -14,6 +14,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -32,7 +33,12 @@ func (s *Store) ReadSubtreePage(ctx context.Context, query app.SubtreeQuery, aft
 	if viewerFaceQuery(query, after, app.VerdictActor(ctx)) {
 		return s.readViewerFace(ctx, query.Selection)
 	}
-	if spaceNavigationOnly(query) {
+	navigation := spaceNavigationOnly(query)
+	if query.Root == entity.PlatformID && slices.Equal(query.Types, []string{"space"}) && !slices.Contains(query.StopAt, "tombstones") {
+		// Live platform space walks skip the branch that holds deleted spaces.
+		query.StopAt = append(slices.Clone(query.StopAt), "tombstones")
+	}
+	if navigation {
 		return s.readSpaceNavigation(ctx, query, after, first)
 	}
 	if after == nil && order == nil && first == 1 && forumPageOnly(query) {
