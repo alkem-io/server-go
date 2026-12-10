@@ -293,23 +293,14 @@ func imageFromAbout(about any, slot string) map[string]any {
 	return nil
 }
 
-// About.location over HTTP: the location as stored (cmd/importer/about/profiles_write.sql:3-5: top-level lat, lng),
-// each stored key by the tier the registry's paths map onto it.
+// About.location exposes city-level coordinates at READ_META and address details at READ_USER_SETTINGS.
 func TestReadMetaLocationOverHTTP(t *testing.T) {
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
-	// with location.lat's own entry gone, the stored lat takes location.geoLocation.latitude's tier (READ here); lng keeps
-	// location.lng's READ_USER_SETTINGS
-	_, err := f.pool.Exec(ctx, `UPDATE entity_type_config SET read_field_privileges=ARRAY(SELECT ROW(r.field,CASE WHEN r.field='location.geoLocation.latitude'
-	 THEN 'READ'::authz_privilege ELSE r.privilege END)::authz_read_field_privilege FROM unnest(read_field_privileges) r WHERE r.field<>'location.lat')
-	 WHERE entity_type='user'`)
-	require.NoError(t, err)
-	_, err = f.pool.Exec(ctx, `UPDATE profile SET location='{"city":"Delft","country":"NL","addressLine1":"Main street 1","lat":52.01,"lng":4.36}'
+	_, err := f.pool.Exec(ctx, `UPDATE profile SET location='{"city":"Delft","country":"NL","lat":52.01,"lng":4.36,
+	 "addressLine1":"Main street 1","addressLine2":"Unit 2","stateOrProvince":"South Holland","postalCode":"1234 AB"}'
 	 WHERE entity_id=$1`, f.member)
 	require.NoError(t, err)
-	registry, err := postgres.LoadRegistryDeclarations(ctx, pgscope.New(f.pool), kind.GeneratedMirror())
-	require.NoError(t, err)
-	f.store.SetRegistry(registry) // ReadMeta's definitions load at startup: the changed declaration reads as after a restart
 	location := func(actor app.ActorContext) map[string]any {
 		t.Helper()
 		body, err := json.Marshal(map[string]any{"query": `query($id: UUID!) { node(id: $id) { ... on User { about { location } } } }`,
@@ -331,13 +322,12 @@ func TestReadMetaLocationOverHTTP(t *testing.T) {
 		require.Empty(t, result.Errors, response.Body.String())
 		return result.Data.Node.About.Location
 	}
-	require.Equal(t, map[string]any{"city": "Delft", "country": "NL", "lat": 52.01},
-		location(app.ActorContext{Requester: f.stranger, Effective: f.stranger}), "a READ holder: lat by its mapped tier, no street, no lng")
-	self := location(app.ActorContext{Requester: f.member, Effective: f.member})
-	require.Equal(t, 52.01, self["lat"])
-	require.Equal(t, 4.36, self["lng"], "the user: both coordinates")
-	require.Equal(t, "Main street 1", self["addressLine1"])
-	require.NotContains(t, self, "geoLocation", "served as stored")
+	require.Equal(t, map[string]any{"city": "Delft", "country": "NL", "lat": 52.01, "lng": 4.36},
+		location(app.ActorContext{Requester: f.stranger, Effective: f.stranger}))
+	require.Equal(t, map[string]any{
+		"city": "Delft", "country": "NL", "lat": 52.01, "lng": 4.36,
+		"addressLine1": "Main street 1", "addressLine2": "Unit 2", "stateOrProvince": "South Holland", "postalCode": "1234 AB",
+	}, location(app.ActorContext{Requester: f.member, Effective: f.member}))
 }
 
 func TestReadMetaFacetFiltersAndCursorOverHTTP(t *testing.T) {
