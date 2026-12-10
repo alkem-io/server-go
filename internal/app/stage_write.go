@@ -98,6 +98,7 @@ type StageWriteRepository interface {
 	Choices(ctx context.Context, set uuid.UUID) ([]ChoiceWriteValue, error)
 	InsertChoice(ctx context.Context, set uuid.UUID, choice ChoiceWriteValue) error
 	UpdateChoice(ctx context.Context, choice ChoiceWriteValue) error
+	PatchStage(ctx context.Context, id uuid.UUID, name, description *string, settings json.RawMessage, clearSidebar bool) error
 	DeleteChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error
 	ReorderChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error
 	Reflow(ctx context.Context, source, destination uuid.UUID) ([]uuid.UUID, error)
@@ -113,7 +114,7 @@ type StageWriteRepository interface {
 
 type StageWriteInput struct {
 	ID          *uuid.UUID
-	Name        string
+	Name        *string
 	Description *string
 	Settings    map[string]any
 }
@@ -185,8 +186,13 @@ func (s *PostService) editStageChoices(ctx context.Context, owner, stage *uuid.U
 }
 
 func (s *PostService) UpsertStage(ctx context.Context, owner uuid.UUID, in StageWriteInput) error {
-	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" {
+	if in.Name != nil {
+		name := strings.TrimSpace(*in.Name)
+		if name == "" {
+			return domain.ErrInvalid
+		}
+		in.Name = &name
+	} else if in.ID == nil {
 		return domain.ErrInvalid
 	}
 	_, err := s.editStageChoices(ctx, &owner, nil, func(ctx context.Context, tx Transaction, r StageWriteRepository, set StageWriteSet, stages []ChoiceWriteValue) error {
@@ -194,28 +200,31 @@ func (s *PostService) UpsertStage(ctx context.Context, owner uuid.UUID, in Stage
 		if err != nil {
 			return err
 		}
-		stage.Settings, err = s.stageSettings(ctx, tx, set, previous, in.Settings)
+		stage.Settings, err = s.stageSettings(ctx, tx, set, previous, in.Settings, in.ID != nil)
 		if err != nil {
 			return err
 		}
 		if in.ID == nil {
 			return r.InsertChoice(ctx, set.ID, stage)
 		}
-		return r.UpdateChoice(ctx, stage)
+		return r.PatchStage(ctx, stage.ID, in.Name, in.Description, stage.Settings, set.Subspace && in.Settings["sidebar"] != nil)
 	})
 	return err
 }
 
 func stageWriteValue(schemas *kind.Schemas, set StageWriteSet, stages []ChoiceWriteValue, in StageWriteInput) (ChoiceWriteValue, map[string]any, error) {
-	stage := ChoiceWriteValue{ChoiceInput: ChoiceInput{Value: in.Name, Description: in.Description}}
+	stage := ChoiceWriteValue{ChoiceInput: ChoiceInput{Description: in.Description}}
+	if in.Name != nil {
+		stage.Value = *in.Name
+	}
 	fold := cases.Fold()
-	name := fold.String(in.Name)
+	name := fold.String(stage.Value)
 	i := -1
 	for j, stage := range stages {
 		if in.ID != nil && stage.ID == *in.ID {
 			i = j
-		} else if fold.String(strings.TrimSpace(stage.Value)) == name {
-			return stage, nil, fmt.Errorf("duplicate stage name %q: %w", in.Name, domain.ErrInvalid)
+		} else if in.Name != nil && fold.String(strings.TrimSpace(stage.Value)) == name {
+			return stage, nil, fmt.Errorf("duplicate stage name %q: %w", *in.Name, domain.ErrInvalid)
 		}
 	}
 	previous := map[string]any{}
@@ -246,9 +255,12 @@ func stageWriteValue(schemas *kind.Schemas, set StageWriteSet, stages []ChoiceWr
 	return stage, previous, nil
 }
 
-func (s *PostService) stageSettings(ctx context.Context, tx Transaction, set StageWriteSet, previous, patch map[string]any) (json.RawMessage, error) {
+func (s *PostService) stageSettings(ctx context.Context, tx Transaction, set StageWriteSet, previous, patch map[string]any, partial bool) (json.RawMessage, error) {
+	changed := make(map[string]any, len(patch))
 	for key, value := range patch {
 		switch {
+		case value == nil:
+			continue
 		case key == "protected":
 			protected, ok := value.(bool)
 			wasProtected, _ := previous[key].(bool)
@@ -266,6 +278,7 @@ func (s *PostService) stageSettings(ctx context.Context, tx Transaction, set Sta
 			delete(previous, "sidebar")
 		default:
 			previous[key] = value
+			changed[key] = value
 		}
 	}
 	raw, err := json.Marshal(previous)
@@ -275,6 +288,9 @@ func (s *PostService) stageSettings(ctx context.Context, tx Transaction, set Sta
 	normalized, err := s.Schemas.Normalize("core", "stage", raw)
 	if err != nil {
 		return nil, invalidCarrier("stage settings", err)
+	}
+	if partial {
+		return json.Marshal(changed)
 	}
 	return normalized, nil
 }

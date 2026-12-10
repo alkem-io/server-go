@@ -67,6 +67,10 @@ func (r stageWrites) UpdateChoice(ctx context.Context, in app.ChoiceWriteValue) 
 		Description: in.Description, Settings: in.Settings}))
 }
 
+func (r stageWrites) PatchStage(ctx context.Context, id uuid.UUID, name, description *string, settings json.RawMessage, clearSidebar bool) error {
+	return mapErr(r.q.PatchWriteStage(ctx, sqlc.PatchWriteStageParams{ID: id, Name: name, Description: description, Settings: settings, ClearSidebar: clearSidebar}))
+}
+
 func (r stageWrites) DeleteChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error {
 	if len(ids) == 0 {
 		return nil
