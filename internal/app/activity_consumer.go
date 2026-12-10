@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -30,6 +31,9 @@ func (c *ActivityConsumer) Handle(ctx context.Context, event OutboxMessage) erro
 	ctx = WithRequestLogger(ctx, c.logger.Named("activity"))
 	logger := RequestLogger(ctx)
 	outcome, err := c.repository.MaterializeActivity(ctx, event)
+	if errors.Is(err, ErrOutboxSourceMissing) {
+		outcome, err = "source_missing", nil
+	}
 	fields := []zap.Field{zap.Int64("outboxID", event.ID), zap.String("kind", event.Kind), zap.Stringer("entityId", event.AggregateID), zap.String("outcome", outcome)}
 	if err != nil {
 		logger.Warn("activity delivery failed", append(fields, zap.Error(err))...)

@@ -1111,6 +1111,26 @@ func TestSpaceTemplateApplyModesOverHTTP(t *testing.T) {
 	}
 }
 
+func TestApplyTemplateFlowDefaultsMissingSubspacePhaseSidebarOverHTTP(t *testing.T) {
+	f := newTemplatesFixture(t)
+	var child uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,NULL,'Subspace sidebar',
+ '{"allow_callouts":true,"parent_rights_policy":"inherit","visibility":"active"}',NULL,$2)`, f.root, f.owner.Effective).Scan(&child))
+	_, err := f.pool.Exec(t.Context(), `WITH cs AS (INSERT INTO choice_set(attribute_type_id,owner_entity_id)
+ SELECT id,$1 FROM attribute_type WHERE namespace='core' AND name='stage' RETURNING id)
+ INSERT INTO choice(choice_set_id,value) SELECT id,'Previous phase' FROM cs`, child)
+	require.NoError(t, err)
+	const apply = `mutation($target:UUID!,$source:UUID!){applyTemplate(target:$target,template:$source,mode:"flow"){node{id}}}`
+	result := f.request(t, f.owner, apply, map[string]any{"target": child, "source": f.spaceTemplate})
+	require.Empty(t, result.Errors)
+	var shared, first []string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT s.settings->'subspace_sidebar',c.settings->'sidebar'
+ FROM space s JOIN choice_set cs ON cs.owner_entity_id=s.id JOIN choice c ON c.choice_set_id=cs.id
+ WHERE s.id=$1 AND c.value='Explore'`, child).Scan(&shared, &first))
+	require.Equal(t, []string{"intent", "createPost", "applicationButton", "search", "index"}, shared)
+	require.Equal(t, shared, first)
+}
+
 func TestTemplateGuidelinesApplyRehomesFilesAtomicallyOverHTTP(t *testing.T) {
 	f := newTemplatesFixture(t)
 	ctx := t.Context()

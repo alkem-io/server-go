@@ -14,6 +14,8 @@ import (
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
+const genericStageSidebar = `["intent","createPost","applicationButton","search","index"]`
+
 type ChoiceWriteValue struct {
 	ID uuid.UUID
 	ChoiceInput
@@ -246,7 +248,7 @@ func stageWriteValue(schemas *kind.Schemas, set StageWriteSet, stages []ChoiceWr
 			return stage, nil, err
 		}
 		if set.OwnerType == "space" && !set.Subspace {
-			previous["sidebar"] = []string{"intent", "createPost", "applicationButton", "search", "index"}
+			previous["sidebar"] = json.RawMessage(genericStageSidebar)
 		}
 		stage.ID = uuid.Must(uuid.NewV7())
 		if len(stages) > 0 {

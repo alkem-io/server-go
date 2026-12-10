@@ -154,7 +154,7 @@ For each message the consumer (`internal/adapter/nats/consumer.go`):
 2. Reads the current `redelivery` of the source row from the database.
    - If the row's generation is newer than the message's, the message is superseded and acknowledged.
    - If it is older, the message is invalid and quarantined.
-   - If the row is gone, the message is quarantined, unless the binding's policy is `destination_receipt` and the handler confirms the effect was already applied, in which case it is acknowledged.
+   - If the row is gone, the message is quarantined, unless the binding's policy is `destination_receipt` and the handler confirms the effect was already applied, in which case it is acknowledged. The activity handler acknowledges a missing retained source immediately, since the event has no remaining payload to materialize.
    - If the database read fails, the message is negatively acknowledged with the backoff delay.
 3. Calls the handler. Success is double-acknowledged.
 4. On failure, negatively acknowledges with the delay for that delivery number. A message gets five delivery attempts; on the fifth failure, or any later delivery, it is quarantined.
