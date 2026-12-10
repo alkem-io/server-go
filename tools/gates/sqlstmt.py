@@ -1,7 +1,7 @@
 """The one SQL lexer of the gates, and the top-level statements of a DDL file with 1-based line spans.
 
 The lexer follows PostgreSQL's lexical rules (standard_conforming_strings on): '…' and E'…'/U&'…'/B'…'/X'…'/N'…'
-strings, "…" and U&"…" identifiers, $tag$…$tag$ quotes, -- and nested /* */ comments, parameters, numbers and
+strings (E and U& values decoded), "…" and U&"…" identifiers, $tag$…$tag$ quotes, -- and nested /* */ comments, parameters, numbers and
 operators. Unquoted identifiers fold to lower case; quoted ones keep their exact text. Anything it does not model
 raises SQLLexError: a gate that cannot read a statement fails, it never absorbs it into a neighbour.
 """
@@ -10,7 +10,9 @@ from dataclasses import dataclass, field
 
 
 class SQLLexError(ValueError):
-    pass
+    def __init__(self, msg, line=None):
+        super().__init__(msg)
+        self.line = line   # where the lexer stopped, when it raised
 
 
 class Tok:
@@ -31,7 +33,7 @@ OPERATOR = re.compile(r'[-+*/<>=~!@#%^&|`?]+')
 PUNCT = '(),;[]'
 
 
-def unicode_escapes(body, where):
+def unicode_escapes(body, line):
     """Decode the default-escape-character forms of U&'…' and U&"…": \\XXXX, \\+XXXXXX and \\\\."""
     out, i = [], 0
     while i < len(body):
@@ -41,9 +43,36 @@ def unicode_escapes(body, where):
             out.append('\\'); i += 2; continue
         m = re.match(r'\\(?:\+([0-9A-Fa-f]{6})|([0-9A-Fa-f]{4}))', body[i:])
         if not m:
-            raise SQLLexError(f'{where}: invalid Unicode escape in U& literal')
+            raise SQLLexError(f'line {line}: invalid Unicode escape in U& literal', line)
         out.append(chr(int(m.group(1) or m.group(2), 16))); i += m.end()
     return ''.join(out)
+
+
+E_ESCAPE = re.compile(r"''|\\(?:([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(.))", re.S)
+
+
+def e_escapes(body, line):
+    """The value of E'…': '' and the backslash escapes, octal and hex ones giving bytes of the UTF-8 value."""
+    out, last = bytearray(), 0
+    for m in E_ESCAPE.finditer(body):
+        out += body[last:m.start()].encode('utf-8', 'surrogateescape')
+        last = m.end()
+        octal, hex_, u4, u8, other = m.groups()
+        if octal or hex_:
+            out.append(int(octal, 8) & 0xFF if octal else int(hex_, 16))
+        elif u4 or u8:
+            code = int(u4 or u8, 16)
+            if code > 0x10FFFF:
+                raise SQLLexError(f'line {line}: invalid Unicode escape in E literal', line)
+            out += chr(code).encode('utf-8', 'surrogatepass')
+        else:
+            out += {'b': b'\b', 'f': b'\f', 'n': b'\n', 'r': b'\r', 't': b'\t'}.get(
+                other, (other or "'").encode('utf-8', 'surrogateescape'))
+    out += body[last:].encode('utf-8', 'surrogateescape')
+    try:
+        return out.decode('utf-8')
+    except UnicodeDecodeError:
+        raise SQLLexError(f'line {line}: invalid UTF-8 escape in E literal', line) from None
 
 
 def lex(text, line=1, psql=False):
@@ -56,7 +85,7 @@ def lex(text, line=1, psql=False):
         out.append(tok)
 
     def err(msg):
-        raise SQLLexError(f'line {line}: {msg}: {text[i:i + 40]!r}')
+        raise SQLLexError(f'line {line}: {msg}: {text[i:i + 40]!r}', line)
 
     def quoted_string(j, backslash):
         """Index after the closing quote of a string whose opening quote is at j."""
@@ -111,7 +140,7 @@ def lex(text, line=1, psql=False):
                     j = text.find('"', j + 2)
                 if j < 0:
                     err('unterminated identifier')
-                emit(Tok('id', unicode_escapes(text[i + 3:j].replace('""', '"'), f'line {line}'), start_line, True),
+                emit(Tok('id', unicode_escapes(text[i + 3:j].replace('""', '"'), line), start_line, True),
                      i, j + 1)
                 line += text.count('\n', i, j + 1); i = j + 1
                 if re.match(r'\s*UESCAPE\b', text[i:], re.I):
@@ -121,8 +150,12 @@ def lex(text, line=1, psql=False):
             q = i + (1 if m.group(1) else 2)
             j = quoted_string(q, backslash=(prefix == 'e'))
             body = text[q + 1:j - 1]
-            value = body if prefix == 'e' else body.replace("''", "'")
-            emit(Tok('str', unicode_escapes(value, f'line {line}') if prefix == 'u' else value, start_line), i, j)
+            if prefix == 'e':
+                value = e_escapes(body, line)
+            else:
+                value = body.replace("''", "'")
+                value = unicode_escapes(value, line) if prefix == 'u' else value
+            emit(Tok('str', value, start_line), i, j)
             line += text.count('\n', i, j); i = j
             if prefix == 'u' and re.match(r'\s*UESCAPE\b', text[i:], re.I):
                 err('UESCAPE is not modelled')

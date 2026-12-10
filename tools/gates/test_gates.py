@@ -108,7 +108,7 @@ class Fixture(unittest.TestCase):
             env.pop(k, None)
         entry = [str(self.root / 'tools/gates/gates.py')]
         run = subprocess.run([sys.executable, *entry, *names], cwd=self.root,
-                             text=True, capture_output=True, env=env)
+                             text=True, capture_output=True, env=env, timeout=120)
         out = run.stdout + run.stderr
         if ok:
             self.assertEqual(run.returncode, 0, out)
@@ -317,7 +317,7 @@ class AuthzSinglePathProbes(Fixture):
         self.git('add', '-A')
         for snapshot in ('worktree', 'index'):
             out = self.gates('authz-single-path', ok=False, snapshot=snapshot)
-            for path, line in ((escaped, 2), (script, 2), (go, 3)):
+            for path, line in ((escaped, 2), (script, 1), (go, 3)):
                 self.assertIn(f'{path}:{line}: calls the authorization evaluator in SQL the lexer cannot read', out)
 
     def test_listed_sql_the_lexer_cannot_read_passes(self):
@@ -340,6 +340,39 @@ class AuthzSinglePathProbes(Fixture):
             for line in (3, 4, 6, 7, 9):
                 self.assertIn(f'{path}:{line}: calls the authorization evaluator', out)
             self.assertEqual(out.count(f'{path}:'), 5)
+
+    def test_go_string_the_lexer_cannot_read_keeps_the_other_calls(self):
+        """A Go string the lexer cannot read is refused on its own line; the file's other strings are still read as
+        SQL and its comments still do not call."""
+        path = 'internal/app/diagnostic.go'
+        self.write(path, 'package app\n\n'
+                         '// repo.Decide(ctx, a, t, p) is for the guard\n'
+                         'var diag = "authz_holders failed (can\'t read)"\n'
+                         'const q = "SELECT authz_" + "evaluate($1, false)"\n')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            out = self.gates('authz-single-path', ok=False, snapshot=snapshot)
+            self.assertIn(f'{path}:4: calls the authorization evaluator in SQL the lexer cannot read', out)
+            self.assertIn(f'{path}:5: calls the authorization evaluator directly', out)
+            self.assertEqual(out.count(f'{path}:'), 2)
+
+    def test_e_strings_are_decoded(self):
+        """An E string spells any text through its escapes; its PostgreSQL value is read as SQL."""
+        path = 'scripts/escaped.sql'
+        self.write(path, '-- a probe\n'
+                         "DO $$ BEGIN EXECUTE E'SELECT authz\\x5fevaluate\\x28NULL, false)'; END $$;\n"
+                         "SELECT E'SELECT authz_n\\141tive_check\\050s, d)', E'it\\'s authz_holders';\n")
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            out = self.gates('authz-single-path', ok=False, snapshot=snapshot)
+            for line in (2, 3):
+                self.assertIn(f'{path}:{line}: calls the authorization evaluator directly', out)
+            self.assertEqual(out.count(f'{path}:'), 2)
+
+    def test_a_long_divider_is_scanned_in_linear_time(self):
+        self.write('scripts/divider.sh', '#!/bin/sh\n# authz_evaluate ' + '-' * 200 + '\necho done\n')
+        self.git('add', '-A')
+        self.gates('authz-single-path', ok=True)
 
     def test_go_selector_may_span_blanks_and_comments(self):
         path = 'internal/app/selector.go'

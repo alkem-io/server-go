@@ -311,20 +311,24 @@ def gate_sql_plan_baseline(ctx):
 # Only the files listed here reach the authorization evaluator; everything else asks the guard (AGENTS.md rule 5).
 AUTHZ_SINGLE_PATH = 'tools/gates/authz-single-path.tsv'
 # SQL is read by the gates' one PostgreSQL lexer (sqlstmt.lex), so a call counts in every spelling PostgreSQL resolves
-# to the entry point: any letter case, schema-qualified, quoted, U&-escaped, with comments before its '('. SQL files (a
-# .sql file, its .sql.in and .sql.tmpl templates) are read as SQL, and so is every Go string constant (sqlc output and
-# the scope package hold their SQL there): a literal, or literals joined by +, decoded as Go decodes them. The Go entry
-# point counts in Go code only.
+# to the entry point: any letter case, schema-qualified, quoted, U&-escaped, built in an E string, with comments before
+# its '('. SQL files (a .sql file, its .sql.in and .sql.tmpl templates) are read as SQL, and so is every Go string
+# constant (sqlc output and the scope package hold their SQL there): a literal, or literals joined by +, decoded as Go
+# decodes them. SQL the lexer cannot read that may hold a call is refused where it stands. The Go entry point counts in
+# Go code only.
 EVALUATORS = ('authz_evaluate', 'authz_evaluate_bound', 'authz_subtree_batch', 'authz_holders',
               'authz_file_access', 'matrix_media_access', 'authz_native_check')
-# Text the lexer can find a call in names an entry point in some letter case, or holds a U& literal.
-EVALUATOR_SPELLED = re.compile('|'.join(EVALUATORS) + '|u&', re.I)
+EVALUATOR_NAME = re.compile('|'.join(EVALUATORS), re.I)
+# A U& literal holding an escape or followed by UESCAPE, or an E string holding an escape, may spell any text.
+SQL_ENCODED = re.compile(r'''(?<![\w$])(?:u&(['"])(?:\1\1|(?!\1)[^\\])*(?:\\|\1\s*uescape\b)'''
+                         r'''|e'(?:''|[^'\\])*\\)''', re.I)
 SQL_FILE = re.compile(r'\.sql(?:\.[^./]+)?$')
-# The gate parses no other language (a C file, a shell script, a Python source) and no SQL or Go the lexer cannot
-# read. There a call is matched on its spelling, comments and prose included: a name in any letter case, then blanks,
-# SQL comments, quotes or backslashes (the host language's quoting), then '('; or a U& literal holding an escape or
-# followed by UESCAPE, as it may spell any name. In Go every .Decide counts too.
-EVALUATOR_TEXT = re.compile(r'\b(?:' + '|'.join(EVALUATORS) + r''')(?:\s|\\|["'`]|/\*.*?\*/|--[^\n]*)*\('''
+# The gate parses no other language (a C file, a shell script, a Python source). There a call is matched on its
+# spelling, comments and prose included: a name in any letter case, then blanks, SQL comments, quotes or backslashes
+# (the host language's quoting), then '('; or a U& literal holding an escape or followed by UESCAPE, as it may spell
+# any name. Each separator has one reading, so the scan stays linear on any text.
+EVALUATOR_TEXT = re.compile(r'\b(?:' + '|'.join(EVALUATORS) +
+                            r''')(?:\s|\\|["'`]|/\*(?:[^*]|\*(?!/))*\*/|--[^\n]*\n)*\('''
                             r'''|(?<![\w$])u&\\*(['"])(?:\1\1|(?!\1)[^\\])*(?:\\|\1\s*uescape\b)''', re.I | re.S)
 EVALUATOR_GO = re.compile(r'\.\s*Decide\b')   # a selector, called or taken as a method value
 GO_TOKEN = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|`[^`]*`?|"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])*\'?', re.S)
@@ -333,18 +337,23 @@ GO_JOIN = re.compile(r'[\s()]*\+[\s()]*')
 
 
 def sql_calls(text, line=1):
-    """Lines of the evaluator calls in text read as SQL. The contents of dollar quotes (function bodies), strings and
-    quoted identifiers (dynamic SQL, or SQL in another language's string) are read as SQL too. Raises SQLLexError when
-    the lexer cannot read text that names an entry point, here or in a string within it."""
-    if not EVALUATOR_SPELLED.search(text) or not re.search(r'\(|u&', text, re.I):
-        return []   # no call without a '(', or a U& literal that can spell one
-    toks = sqlstmt.lex(text, line)
+    """[(line, why)] of the evaluator calls in text read as SQL, why '' for a call and the lexer's error for text it
+    cannot read that names an entry point or holds an encoded literal. The values of dollar quotes (function bodies),
+    strings and quoted identifiers (dynamic SQL, or SQL in another language's string) are read as SQL too, each on its
+    own: one the lexer cannot read is refused on its line and the others are still read."""
+    if not SQL_ENCODED.search(text) and not (EVALUATOR_NAME.search(text) and '(' in text):
+        return []   # no call without a name and a '(', or a literal that can spell them
+    try:
+        toks = sqlstmt.lex(text, line)
+    except sqlstmt.SQLLexError as e:
+        return [(e.line, str(e))]
     found = []
     for tok, nxt in zip(toks, toks[1:] + [None]):
         if tok.t == 'id' and tok.v in EVALUATORS and nxt is not None and nxt.t == 'op' and nxt.v == '(':
-            found.append(tok.line)
+            found.append((tok.line, ''))
         if tok.t in ('str', 'dstr') or (tok.t == 'id' and tok.quoted):
-            found += sql_calls(tok.v, tok.body_line or tok.line)
+            last = tok.line + text.count('\n', tok.pos, tok.end)   # an escaped newline adds no source line
+            found += [(min(n, last), why) for n, why in sql_calls(tok.v, tok.body_line or tok.line)]
     return found
 
 
@@ -364,7 +373,8 @@ def go_string(lit):
 
 
 def go_calls(text):
-    """Lines of the evaluator calls in Go source: .Decide in code, and the SQL entry points in its string constants."""
+    """[(line, why)] of the evaluator calls in Go source: .Decide in code, and the SQL entry points in its string
+    constants (see sql_calls)."""
     code, strings, last = [], [], 0
     for m in GO_TOKEN.finditer(text):
         code += [text[last:m.start()], re.sub(r'[^\n]', ' ', m.group())]
@@ -372,7 +382,7 @@ def go_calls(text):
         if m.group()[0] in '"`':
             strings.append(m)
     code = ''.join(code + [text[last:]])
-    found = [text.count('\n', 0, m.start()) + 1 for m in EVALUATOR_GO.finditer(code)]
+    found = [(text.count('\n', 0, m.start()) + 1, '') for m in EVALUATOR_GO.finditer(code)]
     runs = []   # literals joined by +, each [first literal, value, a lone raw literal, end of the last literal]
     for m in strings:
         if runs and GO_JOIN.fullmatch(code, runs[-1][3], m.start()):
@@ -385,7 +395,7 @@ def go_calls(text):
         if hits:
             line = text.count('\n', 0, first.start()) + 1
             # a lone raw literal keeps its source lines; any other run is reported on its first line
-            found += [line + n if raw else line for n in hits]
+            found += [(line + n if raw else line, why) for n, why in hits]
     return found
 
 
@@ -422,24 +432,23 @@ def snapshot_texts(ref):
 
 def evaluator_calls(ref=None):
     """[(path, line, how)] of the tracked files of the snapshot, or of ref, test files and Markdown aside: every
-    evaluator call, reported on the line where it starts; in a file or SQL the gate does not read, every match of
-    EVALUATOR_TEXT."""
+    evaluator call, reported on the line where it starts, and all SQL the lexer cannot read that may hold one; in a
+    file the gate does not parse, every match of EVALUATOR_TEXT."""
     calls = []
     for path, text in sorted(snapshot_texts(ref).items()):
-        go, how = path.endswith('.go'), 'calls the authorization evaluator directly'
-        try:
-            if go:
-                found = go_calls(text)
-            elif SQL_FILE.search(path):
-                found = sql_calls(text)
-            else:
-                how = 'calls the authorization evaluator in a file the gate does not parse'
-                found = [1 + text.count('\n', 0, m.start()) for m in EVALUATOR_TEXT.finditer(text)]
-        except sqlstmt.SQLLexError as e:
-            how = f'calls the authorization evaluator in SQL the lexer cannot read ({e})'
-            spelled = [EVALUATOR_TEXT] + ([EVALUATOR_GO] if go else [])
-            found = [1 + text.count('\n', 0, m.start()) for p in spelled for m in p.finditer(text)]
-        calls += [(path, line, how) for line in sorted(set(found))]
+        if path.endswith('.go'):
+            found = go_calls(text)
+        elif SQL_FILE.search(path):
+            found = sql_calls(text)
+        else:
+            found = [(1 + text.count('\n', 0, m.start()), None) for m in EVALUATOR_TEXT.finditer(text)]
+        lines = {}
+        for line, why in sorted(found, key=lambda f: (f[0], bool(f[1]))):
+            lines.setdefault(line, why)   # a call and unreadable SQL on one line count once, as the call
+        calls += [(path, line, 'calls the authorization evaluator directly' if why == '' else
+                   'calls the authorization evaluator in a file the gate does not parse' if why is None else
+                   f'calls the authorization evaluator in SQL the lexer cannot read ({why})')
+                  for line, why in sorted(lines.items())]
     return calls
 
 
