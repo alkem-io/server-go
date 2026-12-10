@@ -66,6 +66,10 @@ func (s *Store) readSpaceNavigation(ctx context.Context, query app.SubtreeQuery,
 		ActorFields: selection.ActorFields, Can: selection.Can, Leads: selection.Leads, Parents: selection.Parents,
 		RoomSummary: len(selection.SummaryFields["room"]) != 0, RequireRoot: query.RequireRoot, MaxDepth: query.MaxDepth,
 		Types: query.Types, Kinds: query.Kinds, StopAt: query.StopAt}
+	if query.Root == entity.PlatformID {
+		// Live navigation skips the branch that holds deleted spaces.
+		params.StopAt = append(slices.Clone(params.StopAt), "tombstones")
+	}
 	if query.KindTypes != nil {
 		params.KindTypes = *query.KindTypes
 	}

@@ -61,32 +61,33 @@ type nodeAboutTrace struct {
 	keyed      atomic.Int64
 	viewer     atomic.Int64
 	navigation atomic.Int64
+	page       atomic.Pointer[pgx.TraceQueryStartData]
 	oldReads   atomic.Int64
 	cause      atomic.Pointer[pgconn.PgError]
 }
 
 func (trace *nodeAboutTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	trace.count(data.SQL)
+	trace.count(data.SQL, data.Args)
 	return trace.SQLTracer.TraceQueryStart(ctx, conn, data)
 }
 func (trace *nodeAboutTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
-	trace.count(data.SQL)
+	trace.count(data.SQL, data.Args)
 	trace.recordError(data.Err)
 	trace.SQLTracer.TraceBatchQuery(ctx, conn, data)
 }
-func (trace *nodeAboutTrace) count(sql string) {
+func (trace *nodeAboutTrace) count(sql string, args []any) {
 	switch pgscope.StatementName(sql) {
-	case "ReadSubtreePage":
+	case "ReadSubtreePage", "ReadKeyedFaces":
+		trace.page.Store(&pgx.TraceQueryStartData{SQL: sql, Args: args})
 		trace.reads.Add(1)
 	case "ReadRouteResolution":
 		trace.reads.Add(1)
 		trace.keyed.Add(1)
-	case "ReadKeyedFaces":
-		trace.reads.Add(1)
 	case "ReadViewerFace":
 		trace.reads.Add(1)
 		trace.viewer.Add(1)
 	case "ReadSpaceNavigation":
+		trace.page.Store(&pgx.TraceQueryStartData{SQL: sql, Args: args})
 		trace.reads.Add(1)
 		trace.navigation.Add(1)
 	case "ResolveBootPath":
@@ -540,6 +541,103 @@ func TestSpaceNavigationKeepsTheRankedCursor(t *testing.T) {
 	f.post(t, f.actor, strings.Replace(query, "displayName tagline", "displayName tagline description", 1), vars, &result)
 	require.Equal(t, ids[:1], result.ids(t))
 	require.Equal(t, int64(2), f.trace.navigation.Load(), "an additional profile field uses the general statement")
+}
+
+func TestPlatformSpaceNavigationStopsAtTombstones(t *testing.T) {
+	f := newNodeAboutFixture(t, false)
+	var child, deleted uuid.UUID
+	f.write(t, func(ctx context.Context, tx pgx.Tx) {
+		child = f.addSpace(t, ctx, tx, &f.root, nil, "inherit")
+		deleted = f.addSpace(t, ctx, tx, nil, nil, "inherit")
+	})
+	ctx := app.WithActor(t.Context(), f.actor)
+	require.NoError(t, f.store.WithTx(ctx, func(ctx context.Context, tx app.Transaction) error {
+		_, err := tx.SpaceWrites().RelocateDeletedSpace(ctx, deleted, []uuid.UUID{deleted}, f.actor.Effective)
+		return err
+	}))
+	var parentType string
+	require.NoError(t, f.owner.QueryRow(ctx, `SELECT p.entity_type FROM entity e JOIN entity p ON p.id=e.parent_id WHERE e.id=$1`, deleted).Scan(&parentType))
+	require.Equal(t, "tombstones", parentType)
+
+	const query = `query($root:UUID!,$after:String){subtree(root:$root,maxDepth:2,types:["space"],stopAt:["template"],first:1,after:$after){
+ pageInfo{hasNextPage endCursor} edges{node{id}}}}`
+	vars := map[string]any{"root": entity.PlatformID}
+	for i, id := range []uuid.UUID{f.root, child} {
+		var result subtreeResponse
+		f.post(t, f.actor, query, vars, &result)
+		require.Equal(t, []uuid.UUID{id}, result.ids(t))
+		require.Equal(t, i == 0, result.Data.Subtree.PageInfo.HasNext)
+		require.NotNil(t, result.Data.Subtree.PageInfo.After)
+		vars["after"] = result.Data.Subtree.PageInfo.After
+
+		sent := f.trace.page.Load()
+		require.NotNil(t, sent)
+		require.Equal(t, "ReadSpaceNavigation", pgscope.StatementName(sent.SQL))
+		require.Contains(t, sent.Args, []string{"template", "tombstones"}, "the native walk stops at the deleted branch on both pages")
+	}
+	require.Equal(t, int64(2), f.trace.navigation.Load())
+}
+
+func TestSpaceChildHierarchyRunsOnlyWhenSelected(t *testing.T) {
+	f := newNodeAboutFixture(t, false)
+	var child uuid.UUID
+	f.write(t, func(ctx context.Context, tx pgx.Tx) {
+		child = f.addSpace(t, ctx, tx, &f.root, nil, "inherit")
+		_, err := tx.Exec(ctx, `UPDATE entity_fact SET value=ROW('boolean',true,NULL,NULL)::authz_scalar
+ WHERE entity_id=ANY($1::uuid[]) AND fact_id='allow_subspaces'`, []uuid.UUID{f.root, child})
+		require.NoError(t, err)
+	})
+	ctx := t.Context()
+	tx, err := f.owner.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	_, err = tx.Exec(ctx, `SELECT set_config('app.requester',$1,true),set_config('app.actor',$1,true)`, f.actor.Effective.String())
+	require.NoError(t, err)
+	for _, shape := range []struct {
+		statement string
+		id        uuid.UUID
+		query     string
+	}{
+		{"ReadSubtreePage", f.root, `query($root:UUID!){node(id:$root){id ... on Space{depth can{read %s}}}}`},
+		{"ReadSubtreePage", child, `query($root:UUID!){spaces(filter:{parent:$root,kind:SPACE}){edges{node{id depth can{read %s}}}}}`},
+		{"ReadKeyedFaces", f.root, `query($url:String!){resolve(url:$url){node{id ... on Space{depth can{read %s}}}}}`},
+	} {
+		for _, field := range []string{"", "createSubspace"} {
+			var result struct {
+				Data   json.RawMessage
+				Errors []json.RawMessage
+			}
+			f.post(t, f.actor, fmt.Sprintf(shape.query, field), map[string]any{"root": f.root, "url": "/" + f.rootHandle}, &result)
+			require.Empty(t, result.Errors)
+			require.Contains(t, string(result.Data), shape.id.String())
+			want := 0
+			if field != "" {
+				want = 1
+				require.Contains(t, string(result.Data), `"createSubspace":true`)
+			} else {
+				require.NotContains(t, string(result.Data), `"createSubspace"`)
+			}
+
+			sent := f.trace.page.Load()
+			require.NotNil(t, sent)
+			require.Equal(t, shape.statement, pgscope.StatementName(sent.SQL))
+			rows, err := tx.Query(ctx, "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) "+sent.SQL, sent.Args...)
+			require.NoError(t, err)
+			plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			require.NoError(t, err)
+			scans := 0
+			for _, line := range plan {
+				if strings.Contains(line, "Scan") && strings.Contains(line, "entity_type_allowed_hierarchy") {
+					t.Logf("%s (createSubspace selected: %t): %s", shape.statement, want == 1, strings.TrimSpace(line))
+					if !strings.Contains(line, "never executed") {
+						require.Regexp(t, `rows=1(\.0+)? loops=1\)`, line)
+						scans++
+					}
+				}
+			}
+			require.Equal(t, want, scans, "%s lookup, createSubspace selected: %t", shape.statement, want == 1)
+		}
+	}
 }
 
 // A cursor is bound to its actor, request and order and names a listed row: once the viewer may no longer see that
