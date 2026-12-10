@@ -47,6 +47,26 @@ type ActorLifecycleState struct {
 	PairedAccount            uuid.UUID
 }
 
+func (s ActorLifecycleState) isUserOrOrganization() bool {
+	return s.From == "user" || s.From == "organization"
+}
+
+func (s ActorLifecycleState) validateParkingRequest(id uuid.UUID, actor ActorContext, request ParkActorRequest) error {
+	self := actor.Requester == id
+	switch {
+	case self && s.From != "guest" && !actor.Authentication.Fresh: // a guest has no provider sign-in to refresh
+		return &ParkingRefusal{Code: "SESSION_REFRESH_REQUIRED", Message: "refresh your session before deleting your account"}
+	case self && request.Mode == ParkKept && s.isUserOrOrganization():
+		return domain.ErrForbidden
+	case request.Public && request.Mode == ParkScrub && !s.isUserOrOrganization():
+		return &ParkingRefusal{Code: "SCRUB_NOT_AVAILABLE", Message: "Data removal is not available for this actor type."}
+	case !s.AllowsMode || s.Mode == ParkScrub && request.Mode == ParkKept:
+		return domain.ErrInvalid
+	default:
+		return nil
+	}
+}
+
 type ActorLifecycleTx interface {
 	LifecycleState(context.Context, uuid.UUID, ParkMode) (ActorLifecycleState, error)
 	ParkingBlockers(context.Context, uuid.UUID, bool) (DeleteBlockerRows, error)
@@ -72,23 +92,13 @@ func (s *ActorLifecycle) Park(ctx context.Context, id uuid.UUID, request ParkAct
 		if err != nil {
 			return err
 		}
-		userOrOrganization := state.From == "user" || state.From == "organization"
-		admin := state.Mode != "" || userOrOrganization && mode == ParkKept
+		admin := state.Mode != "" || state.isUserOrOrganization() && mode == ParkKept
 		preflight, err := checkedDeleteBlockers(tx.ParkingBlockers(ctx, id, admin))
 		if err != nil {
 			return err
 		}
-		if actor.Requester == id && state.From != "guest" && !actor.Authentication.Fresh { // a guest has no provider sign-in to refresh
-			return &ParkingRefusal{Code: "SESSION_REFRESH_REQUIRED", Message: "refresh your session before deleting your account"}
-		}
-		if userOrOrganization && actor.Requester == id && mode == ParkKept {
-			return domain.ErrForbidden
-		}
-		if request.Public && mode == ParkScrub && !userOrOrganization {
-			return &ParkingRefusal{Code: "SCRUB_NOT_AVAILABLE", Message: "Data removal is not available for this actor type."}
-		}
-		if !state.AllowsMode || state.Mode == ParkScrub && mode == ParkKept {
-			return domain.ErrInvalid
+		if err := state.validateParkingRequest(id, actor, request); err != nil {
+			return err
 		}
 		if !preflight.Allowed {
 			return &ParkingRefusal{Code: "ACCOUNT_DELETION_BLOCKED", Message: "actor deletion is blocked"}
