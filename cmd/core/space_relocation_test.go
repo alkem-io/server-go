@@ -175,8 +175,7 @@ func TestDeletedSpaceIsUnreadable(t *testing.T) {
 }
 
 // TestDeletedSpaceKeepsNoReadForItsAuthors: no former role keeps READ, authors
-// included: neither the space's creator nor a former member reads what they wrote, under any post creator rule or as a
-// file's creator.
+// included: neither the space's creator nor a former member reads what they wrote, under any post creator rule.
 func TestDeletedSpaceKeepsNoReadForItsAuthors(t *testing.T) {
 	r := newRelocated(t)
 	f, ctx := r.f, t.Context()
@@ -209,7 +208,17 @@ func TestDeletedSpaceKeepsNoReadForItsAuthors(t *testing.T) {
 	for _, w := range all {
 		require.True(t, r.reads(t, w.author, w.id), "the author reads the live %s", w.what)
 	}
-	// A file's creator reads it through the file verdict, not through a node.
+	r.delete(t)
+	for _, w := range all {
+		assert.False(t, r.reads(t, w.author, w.id), "the %s's author still reads it", w.what)
+	}
+}
+
+// TestDeletedSpaceKeepsNoReadForItsFileCreator: A file's creator reads it through the
+// file verdict, not through a node: that clause has to stop below the tombstones node too.
+func TestDeletedSpaceKeepsNoReadForItsFileCreator(t *testing.T) {
+	r := newRelocated(t)
+	f, ctx := r.f, t.Context()
 	var file uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO file(bucket_id,owner_entity_id,content_hash,mime,size,name,
  content_metadata,created_by,attachment_state) SELECT entity_bucket($2),$2,content_hash,mime,size,name,content_metadata,$3,
@@ -226,9 +235,6 @@ func TestDeletedSpaceKeepsNoReadForItsAuthors(t *testing.T) {
 	}
 	require.Equal(t, http.StatusOK, fileStatus(), "the creator reads the live file")
 	r.delete(t)
-	for _, w := range all {
-		assert.False(t, r.reads(t, w.author, w.id), "the %s's author still reads it", w.what)
-	}
 	assert.Equal(t, http.StatusForbidden, fileStatus(), "the file's creator still reads it")
 }
 
