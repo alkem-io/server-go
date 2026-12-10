@@ -43,64 +43,133 @@ func (q *Queries) MarkNotificationInbox(ctx context.Context, arg MarkNotificatio
 const NotificationInbox = `-- name: NotificationInbox :many
 WITH retained AS MATERIALIZED (
     SELECT n.id, n.recipient_id, n.outbox_id, n.payload, n.type_id, n.type_kind, n.activity_row_id, n.state, n.created_at, n.read_at FROM notification n
-    WHERE n.recipient_id=$1::uuid
-      AND n.created_at>=transaction_timestamp()-make_interval(days=>$2::int)
+    WHERE n.recipient_id=$5::uuid
+      AND n.created_at>=transaction_timestamp()-make_interval(days=>$6::int)
     ORDER BY n.created_at DESC,n.id DESC
-    LIMIT $3::int
-), contact_sources AS MATERIALIZED (
-    SELECT n.id,n.created_at,m.scope_id,(m.payload->>'body')::text AS body
-    FROM retained n JOIN attribute_type purpose ON purpose.id=n.type_id
-    LEFT JOIN message m ON m.id=(n.payload#>>'{refs,messages,0}')::uuid AND public.actor_active(m.sender_id)
-    WHERE purpose.options->'source_kinds' ? $4::text AND n.payload#>>'{refs,messages,0}' IS NOT NULL
+    LIMIT $7::int
+), sources AS MATERIALIZED (
+    SELECT n.id,n.created_at,n.payload,n.state,n.read_at,purpose.name AS type,
+           (purpose.options->>'category')::text AS category,
+           needed.contact, contact_scope.scope_id AS contact_scope,
+           purpose.options ? 'source_privilege' AS has_source_privilege,
+           COALESCE((purpose.options->>'source_privilege')::authz_privilege,$8::authz_privilege) AS privilege
+    FROM retained n JOIN attribute_type purpose ON purpose.id=n.type_id AND purpose.kind=n.type_kind
+    CROSS JOIN LATERAL (
+        SELECT purpose.options->'source_kinds' ? $9::text
+          AND n.payload#>>'{refs,messages,0}' IS NOT NULL AS contact
+    ) needed
+    LEFT JOIN LATERAL (
+        SELECT contact_scope_message.scope_id
+        FROM message contact_scope_message
+        WHERE needed.contact AND contact_scope_message.id=(n.payload#>>'{refs,messages,0}')::uuid
+          AND public.actor_active(contact_scope_message.sender_id)
+        OFFSET 0
+    ) contact_scope ON true
 ), source_refs AS MATERIALIZED (
-    SELECT n.id,n.created_at,source.id::uuid AS source_id,
-           COALESCE((purpose.options->>'source_privilege')::authz_privilege,$5::authz_privilege) AS privilege
-    FROM retained n JOIN attribute_type purpose ON purpose.id=n.type_id
-    CROSS JOIN LATERAL jsonb_array_elements_text(
-        COALESCE(n.payload#>'{refs,spaces}',
-                 CASE WHEN purpose.options ? 'source_privilege' THEN n.payload#>'{refs,organizations}' END,
-                 '[]') || COALESCE(n.payload#>'{refs,rooms}','[]')) source(id)
-    UNION ALL SELECT id,created_at,scope_id,$5::authz_privilege FROM contact_sources
+    SELECT id,created_at,jsonb_array_elements_text(
+        COALESCE(payload#>'{refs,spaces}',
+                 CASE WHEN has_source_privilege THEN payload#>'{refs,organizations}' END,
+                 '[]') || COALESCE(payload#>'{refs,rooms}','[]'))::uuid AS source_id,privilege
+    FROM sources
+    UNION ALL SELECT id,created_at,contact_scope,$8::authz_privilege FROM sources WHERE contact
 ), readable AS MATERIALIZED (
     SELECT v.target,v.privilege FROM authz_evaluate(ARRAY(SELECT DISTINCT ROW(source_id,privilege)::authz_demand
                                              FROM source_refs WHERE source_id IS NOT NULL),false) v(target,privilege,allowed,proofs)
     WHERE v.allowed
+), page AS MATERIALIZED (
+    SELECT n.id, n.created_at, n.payload, n.state, n.read_at, n.type, n.category, n.contact, n.contact_scope, n.has_source_privilege, n.privilege,row_number() OVER (ORDER BY n.created_at DESC,n.id DESC) AS position
+    FROM sources n
+    WHERE NOT EXISTS (
+        SELECT FROM source_refs s WHERE (s.created_at,s.id)=(n.created_at,n.id)
+          AND NOT EXISTS (SELECT FROM readable v WHERE v.target=s.source_id AND v.privilege=s.privilege))
+      AND ($2::int IS NULL OR n.state<>'archived')
+      AND (COALESCE(cardinality($10::text[]),0)=0
+           OR n.category=ANY($10::text[]))
+      AND ($11::timestamptz IS NULL
+           OR (n.created_at,n.id)<($11::timestamptz,$12::uuid))
+    ORDER BY n.created_at DESC,n.id DESC
+    LIMIT $2::int
 )
-SELECT n.id,purpose.name AS type,(purpose.options->>'category')::text AS category,n.payload,n.state,n.created_at,n.read_at,COALESCE(c.body,'')::text AS contact_body,(c.scope_id IS NOT NULL)::boolean AS has_contact
-FROM retained n JOIN attribute_type purpose ON purpose.id=n.type_id AND purpose.kind=n.type_kind
-LEFT JOIN contact_sources c ON (c.created_at,c.id)=(n.created_at,n.id)
-WHERE NOT EXISTS (SELECT FROM source_refs s WHERE (s.created_at,s.id)=(n.created_at,n.id)
-    AND NOT EXISTS (SELECT FROM readable v WHERE v.target=s.source_id AND v.privilege=s.privilege))
+SELECT n.id,n.type,n.category,n.payload,n.state,n.created_at,n.read_at,
+       COALESCE(contact.body,'')::text AS contact_body,(contact.id IS NOT NULL)::boolean AS has_contact,
+       COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text,
+       COALESCE(msg.media_type,'')::text AS message_media_type,COALESCE(msg.filename,'')::text AS message_filename
+FROM page n
+LEFT JOIN LATERAL (
+    SELECT contact_body_message.id,(contact_body_message.payload->>'body')::text AS body
+    FROM message contact_body_message
+    WHERE $1::boolean AND n.position<$2::int
+      AND n.contact_scope IS NOT NULL
+      AND contact_body_message.id=(n.payload#>>'{refs,messages,0}')::uuid
+      AND contact_body_message.scope_id=n.contact_scope
+    OFFSET 0
+) contact ON true
+LEFT JOIN LATERAL (
+    SELECT (CASE WHEN $3::boolean THEN COALESCE(edit.body,m.payload->>'body') END)::text AS body,
+           m.payload->>'media_type' AS media_type,m.payload->>'filename' AS filename
+    FROM message m
+    LEFT JOIN LATERAL (
+        SELECT e.payload->>'body' AS body FROM message e
+        WHERE $3::boolean
+          AND e.relation_id=m.id AND e.scope_id=m.scope_id AND e.relation_kind='replace'
+          AND e.owner_actor_id IS NULL AND e.payload ? 'body' AND NOT message_redacted(e.id)
+        ORDER BY e.origin_server_ts DESC LIMIT 1
+    ) edit ON true
+    WHERE ($3::boolean OR $4::boolean)
+      AND n.position<$2::int
+      AND n.payload#>>'{refs,messages,0}' IS NOT NULL AND n.payload#>>'{refs,rooms,0}' IS NOT NULL
+      AND m.id=(n.payload#>>'{refs,messages,0}')::uuid AND m.scope_id=(n.payload#>>'{refs,rooms,0}')::uuid
+      AND m.owner_actor_id IS NULL AND m.payload ? 'body' AND NOT message_redacted(m.id)
+    OFFSET 0
+) msg ON true
 ORDER BY n.created_at DESC,n.id DESC
 `
 
 type NotificationInboxParams struct {
-	Recipient     uuid.UUID
-	InboxDays     int32
-	InboxCap      int32
-	ContactSource string
-	Privilege     AuthzPrivilege
+	WithPayload          bool
+	PageLimit            *int32
+	WithMessageText      bool
+	WithMessageMediaKind bool
+	Recipient            uuid.UUID
+	InboxDays            int32
+	InboxCap             int32
+	Privilege            AuthzPrivilege
+	ContactSource        string
+	Categories           []string
+	AfterCreated         *time.Time
+	AfterID              *uuid.UUID
 }
 
 type NotificationInboxRow struct {
-	ID          uuid.UUID
-	Type        string
-	Category    string
-	Payload     []byte
-	State       string
-	CreatedAt   time.Time
-	ReadAt      *time.Time
-	ContactBody string
-	HasContact  bool
+	ID               uuid.UUID
+	Type             string
+	Category         string
+	Payload          []byte
+	State            string
+	CreatedAt        time.Time
+	ReadAt           *time.Time
+	ContactBody      string
+	HasContact       bool
+	MessageText      string
+	HasMessageText   bool
+	MessageMediaType string
+	MessageFilename  string
 }
 
 func (q *Queries) NotificationInbox(ctx context.Context, arg NotificationInboxParams) ([]NotificationInboxRow, error) {
 	rows, err := q.db.Query(ctx, NotificationInbox,
+		arg.WithPayload,
+		arg.PageLimit,
+		arg.WithMessageText,
+		arg.WithMessageMediaKind,
 		arg.Recipient,
 		arg.InboxDays,
 		arg.InboxCap,
-		arg.ContactSource,
 		arg.Privilege,
+		arg.ContactSource,
+		arg.Categories,
+		arg.AfterCreated,
+		arg.AfterID,
 	)
 	if err != nil {
 		return nil, err
@@ -119,6 +188,10 @@ func (q *Queries) NotificationInbox(ctx context.Context, arg NotificationInboxPa
 			&i.ReadAt,
 			&i.ContactBody,
 			&i.HasContact,
+			&i.MessageText,
+			&i.HasMessageText,
+			&i.MessageMediaType,
+			&i.MessageFilename,
 		); err != nil {
 			return nil, err
 		}

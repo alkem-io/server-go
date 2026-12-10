@@ -116,6 +116,8 @@ Each stage has a name (unique within its set), a description, a sort order and s
 
 Mutations (`internal/app/stage_write.go`): `upsertStage`, `deleteStage`, `reorderStages`, `setCurrentStage`. Deleting a stage first moves its posts to the first remaining stage; a protected stage cannot be deleted. A stage may also carry a default post template (see Template defaults).
 
+On update, omitted stage settings retain their stored values. An explicit JSON null removes a supplied setting, including the shared sidebar on a subspace.
+
 ## Posts
 
 A post is the one recursive content node. A top-level post (called a callout in parts of the code) is a child of a space, knowledge base, forum category or template. A response (a contribution) is a child of a post. The `post` row holds:
@@ -155,7 +157,7 @@ Kinds are rows of `post_kind` (`db/seed/types/post_kind.tsv`). `role` says wheth
 
 Kind-specific behaviour lives only in `internal/kind/`: each kind registers a `PostHandler` (`Validate`, `BeforeCreate`, `SideEffects`, `Export`, `Upgrade`, `Resolve`), and kinds without one use the default handler. The app layer looks the handler up by kind rather than branching on it. Kind metadata is also served to clients through `Config.postKinds`, including each kind's blueprint and settings schemas.
 
-A visitor who can read a Contributors post in a public, non-archived space can see its roster and counts. The host's members-only setting and each contributor's `READ_META` verdict still apply. Other hosts retain the platform `READ_USERS` requirement for these fields. A readable post's reaction totals are available separately from the reactor identities, which require platform `READ_USERS`.
+A readable post's reaction totals are available separately from the reactor identities, which require platform `READ_USERS`.
 
 ### Creating a post
 

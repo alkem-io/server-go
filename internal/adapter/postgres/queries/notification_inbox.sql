@@ -5,30 +5,81 @@ WITH retained AS MATERIALIZED (
       AND n.created_at>=transaction_timestamp()-make_interval(days=>sqlc.arg(inbox_days)::int)
     ORDER BY n.created_at DESC,n.id DESC
     LIMIT sqlc.arg(inbox_cap)::int
-), contact_sources AS MATERIALIZED (
-    SELECT n.id,n.created_at,m.scope_id,(m.payload->>'body')::text AS body
-    FROM retained n JOIN attribute_type purpose ON purpose.id=n.type_id
-    LEFT JOIN message m ON m.id=(n.payload#>>'{refs,messages,0}')::uuid AND public.actor_active(m.sender_id)
-    WHERE purpose.options->'source_kinds' ? sqlc.arg(contact_source)::text AND n.payload#>>'{refs,messages,0}' IS NOT NULL
-), source_refs AS MATERIALIZED (
-    SELECT n.id,n.created_at,source.id::uuid AS source_id,
+), sources AS MATERIALIZED (
+    SELECT n.id,n.created_at,n.payload,n.state,n.read_at,purpose.name AS type,
+           (purpose.options->>'category')::text AS category,
+           needed.contact, contact_scope.scope_id AS contact_scope,
+           purpose.options ? 'source_privilege' AS has_source_privilege,
            COALESCE((purpose.options->>'source_privilege')::authz_privilege,sqlc.arg(privilege)::authz_privilege) AS privilege
-    FROM retained n JOIN attribute_type purpose ON purpose.id=n.type_id
-    CROSS JOIN LATERAL jsonb_array_elements_text(
-        COALESCE(n.payload#>'{refs,spaces}',
-                 CASE WHEN purpose.options ? 'source_privilege' THEN n.payload#>'{refs,organizations}' END,
-                 '[]') || COALESCE(n.payload#>'{refs,rooms}','[]')) source(id)
-    UNION ALL SELECT id,created_at,scope_id,sqlc.arg(privilege)::authz_privilege FROM contact_sources
+    FROM retained n JOIN attribute_type purpose ON purpose.id=n.type_id AND purpose.kind=n.type_kind
+    CROSS JOIN LATERAL (
+        SELECT purpose.options->'source_kinds' ? sqlc.arg(contact_source)::text
+          AND n.payload#>>'{refs,messages,0}' IS NOT NULL AS contact
+    ) needed
+    LEFT JOIN LATERAL (
+        SELECT contact_scope_message.scope_id
+        FROM message contact_scope_message
+        WHERE needed.contact AND contact_scope_message.id=(n.payload#>>'{refs,messages,0}')::uuid
+          AND public.actor_active(contact_scope_message.sender_id)
+        OFFSET 0
+    ) contact_scope ON true
+), source_refs AS MATERIALIZED (
+    SELECT id,created_at,jsonb_array_elements_text(
+        COALESCE(payload#>'{refs,spaces}',
+                 CASE WHEN has_source_privilege THEN payload#>'{refs,organizations}' END,
+                 '[]') || COALESCE(payload#>'{refs,rooms}','[]'))::uuid AS source_id,privilege
+    FROM sources
+    UNION ALL SELECT id,created_at,contact_scope,sqlc.arg(privilege)::authz_privilege FROM sources WHERE contact
 ), readable AS MATERIALIZED (
     SELECT v.target,v.privilege FROM authz_evaluate(ARRAY(SELECT DISTINCT ROW(source_id,privilege)::authz_demand
                                              FROM source_refs WHERE source_id IS NOT NULL),false) v(target,privilege,allowed,proofs)
     WHERE v.allowed
+), page AS MATERIALIZED (
+    SELECT n.*,row_number() OVER (ORDER BY n.created_at DESC,n.id DESC) AS position
+    FROM sources n
+    WHERE NOT EXISTS (
+        SELECT FROM source_refs s WHERE (s.created_at,s.id)=(n.created_at,n.id)
+          AND NOT EXISTS (SELECT FROM readable v WHERE v.target=s.source_id AND v.privilege=s.privilege))
+      AND (sqlc.narg(page_limit)::int IS NULL OR n.state<>'archived')
+      AND (COALESCE(cardinality(sqlc.narg(categories)::text[]),0)=0
+           OR n.category=ANY(sqlc.narg(categories)::text[]))
+      AND (sqlc.narg(after_created)::timestamptz IS NULL
+           OR (n.created_at,n.id)<(sqlc.narg(after_created)::timestamptz,sqlc.narg(after_id)::uuid))
+    ORDER BY n.created_at DESC,n.id DESC
+    LIMIT sqlc.narg(page_limit)::int
 )
-SELECT n.id,purpose.name AS type,(purpose.options->>'category')::text AS category,n.payload,n.state,n.created_at,n.read_at,COALESCE(c.body,'')::text AS contact_body,(c.scope_id IS NOT NULL)::boolean AS has_contact
-FROM retained n JOIN attribute_type purpose ON purpose.id=n.type_id AND purpose.kind=n.type_kind
-LEFT JOIN contact_sources c ON (c.created_at,c.id)=(n.created_at,n.id)
-WHERE NOT EXISTS (SELECT FROM source_refs s WHERE (s.created_at,s.id)=(n.created_at,n.id)
-    AND NOT EXISTS (SELECT FROM readable v WHERE v.target=s.source_id AND v.privilege=s.privilege))
+SELECT n.id,n.type,n.category,n.payload,n.state,n.created_at,n.read_at,
+       COALESCE(contact.body,'')::text AS contact_body,(contact.id IS NOT NULL)::boolean AS has_contact,
+       COALESCE(msg.body,'')::text AS message_text,(msg.body IS NOT NULL)::boolean AS has_message_text,
+       COALESCE(msg.media_type,'')::text AS message_media_type,COALESCE(msg.filename,'')::text AS message_filename
+FROM page n
+LEFT JOIN LATERAL (
+    SELECT contact_body_message.id,(contact_body_message.payload->>'body')::text AS body
+    FROM message contact_body_message
+    WHERE sqlc.arg(with_payload)::boolean AND n.position<sqlc.narg(page_limit)::int
+      AND n.contact_scope IS NOT NULL
+      AND contact_body_message.id=(n.payload#>>'{refs,messages,0}')::uuid
+      AND contact_body_message.scope_id=n.contact_scope
+    OFFSET 0
+) contact ON true
+LEFT JOIN LATERAL (
+    SELECT (CASE WHEN sqlc.arg(with_message_text)::boolean THEN COALESCE(edit.body,m.payload->>'body') END)::text AS body,
+           m.payload->>'media_type' AS media_type,m.payload->>'filename' AS filename
+    FROM message m
+    LEFT JOIN LATERAL (
+        SELECT e.payload->>'body' AS body FROM message e
+        WHERE sqlc.arg(with_message_text)::boolean
+          AND e.relation_id=m.id AND e.scope_id=m.scope_id AND e.relation_kind='replace'
+          AND e.owner_actor_id IS NULL AND e.payload ? 'body' AND NOT message_redacted(e.id)
+        ORDER BY e.origin_server_ts DESC LIMIT 1
+    ) edit ON true
+    WHERE (sqlc.arg(with_message_text)::boolean OR sqlc.arg(with_message_media_kind)::boolean)
+      AND n.position<sqlc.narg(page_limit)::int
+      AND n.payload#>>'{refs,messages,0}' IS NOT NULL AND n.payload#>>'{refs,rooms,0}' IS NOT NULL
+      AND m.id=(n.payload#>>'{refs,messages,0}')::uuid AND m.scope_id=(n.payload#>>'{refs,rooms,0}')::uuid
+      AND m.owner_actor_id IS NULL AND m.payload ? 'body' AND NOT message_redacted(m.id)
+    OFFSET 0
+) msg ON true
 ORDER BY n.created_at DESC,n.id DESC;
 
 -- name: MarkNotificationInbox :execrows

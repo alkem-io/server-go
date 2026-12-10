@@ -99,7 +99,8 @@ func (q *Queries) InsertWriteChoice(ctx context.Context, arg InsertWriteChoicePa
 
 const PatchWriteStage = `-- name: PatchWriteStage :exec
 UPDATE choice SET value=COALESCE($1::text,value),description=COALESCE($2::text,description),
- settings=(CASE WHEN $3::boolean THEN settings-'sidebar' ELSE settings END)||$4::jsonb
+ settings=((CASE WHEN $3::boolean THEN settings-'sidebar' ELSE settings END)||$4::jsonb)
+          -ARRAY(SELECT key FROM jsonb_each($4::jsonb) WHERE value='null'::jsonb)
 WHERE id=$5::uuid
 `
 

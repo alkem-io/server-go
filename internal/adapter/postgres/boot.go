@@ -41,7 +41,6 @@ func (s *Store) ReadTemplates(ctx context.Context, query app.TemplateQuery) (*ap
 // one query using a LATERAL join on the space_entitlements function.
 func (s *Store) BatchSpaceEntitlements(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]app.SpaceEntitlement, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (map[uuid.UUID][]app.SpaceEntitlement, error) {
-		// loadSpaceExtras submits only nonempty space batches.
 		rows, err := bound.db.Query(ctx,
 			`SELECT u.id, se.entitlement, se.quantity, NULL::int AS usage
 		 FROM unnest($1::uuid[]) AS u(id)
@@ -66,20 +65,29 @@ func (s *Store) BatchSpaceEntitlements(ctx context.Context, ids []uuid.UUID) (ma
 	})
 }
 
-// BatchSpacePlanAssignments loads plan_assignment rows for all supplied space IDs
+// BatchSpacePlanAssignments loads plan_assignment rows for the supplied spaces or accounts
 // in one query.
 func (s *Store) BatchSpacePlanAssignments(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]app.SpacePlanAssignment, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (map[uuid.UUID][]app.SpacePlanAssignment, error) {
-		// loadSpaceExtras submits only nonempty space batches.
 		rows, err := bound.db.Query(ctx,
-			`SELECT pa.target_entity_id, pa.id, pa.assigned_at, pa.expires_at, pa.external_ref,
-		        lp.id, lp.name, lp.scope, lp.tier, lp.sort_order, lp.enabled, lp.requires_contact, lp.auto_assign_to, lp.pricing,
-		        (SELECT COALESCE(jsonb_agg(jsonb_build_object('entitlement', pe.entitlement, 'quantity', pe.quantity)
-		           ORDER BY pe.entitlement), '[]'::jsonb) FROM plan_entitlement pe WHERE pe.plan_id = lp.id)
-		 FROM plan_assignment pa
-		 JOIN license_plan lp ON lp.id = pa.plan_id
-		 WHERE pa.target_entity_id = ANY($1::uuid[])
-		 ORDER BY pa.target_entity_id, pa.assigned_at, pa.id`,
+			`-- name: BatchSpacePlanAssignments :many
+		 WITH assignments AS MATERIALIZED (
+		  SELECT pa.* FROM unnest($1::uuid[]) AS u(id)
+		  CROSS JOIN LATERAL (SELECT * FROM plan_assignment WHERE target_entity_id=u.id OFFSET 0) pa
+		 ), plans AS MATERIALIZED (
+		  SELECT lp.*,pe.names,pe.quantities FROM (SELECT DISTINCT plan_id FROM assignments) p
+		  CROSS JOIN LATERAL (SELECT * FROM license_plan WHERE id=p.plan_id OFFSET 0) lp
+		  CROSS JOIN LATERAL (
+		   SELECT array_agg(entitlement ORDER BY entitlement) AS names,
+		          array_agg(quantity ORDER BY entitlement) AS quantities
+		   FROM plan_entitlement WHERE plan_id=p.plan_id
+		  ) pe
+		 )
+		 SELECT pa.target_entity_id,pa.id,pa.assigned_at,pa.expires_at,pa.external_ref,
+		        lp.id,lp.name,lp.scope,lp.tier,lp.sort_order,lp.enabled,lp.requires_contact,lp.auto_assign_to,lp.pricing,
+		        lp.names,lp.quantities
+		 FROM assignments pa JOIN plans lp ON lp.id=pa.plan_id
+		 ORDER BY pa.target_entity_id,pa.assigned_at,pa.id`,
 			ids)
 		if err != nil {
 			return nil, fmt.Errorf("BatchSpacePlanAssignments: %w", err)
@@ -87,25 +95,20 @@ func (s *Store) BatchSpacePlanAssignments(ctx context.Context, ids []uuid.UUID) 
 		defer rows.Close()
 		result := make(map[uuid.UUID][]app.SpacePlanAssignment, len(ids))
 		for rows.Next() {
-			var targetID, planID uuid.UUID
+			var targetID uuid.UUID
 			var row app.SpacePlanAssignment
-			var name string
-			var scope sqlc.AuthzEntityType
-			var tier *string
-			var sortOrder int32
-			var enabled, requiresContact bool
-			var autoAssignTo []sqlc.AuthzEntityType
-			var pricing []byte
-			var entitlements any
+			var plan sqlc.LicensePlan
+			var entitlements []string
+			var quantities []*int32
 			if err := rows.Scan(&targetID, &row.ID, &row.AssignedAt, &row.ExpiresAt, &row.ExternalRef,
-				&planID, &name, &scope, &tier, &sortOrder, &enabled, &requiresContact, &autoAssignTo, &pricing, &entitlements); err != nil {
+				&plan.ID, &plan.Name, &plan.Scope, &plan.Tier, &plan.SortOrder, &plan.Enabled, &plan.RequiresContact, &plan.AutoAssignTo, &plan.Pricing,
+				&entitlements, &quantities); err != nil {
 				return nil, fmt.Errorf("BatchSpacePlanAssignments scan: %w", err)
 			}
-			plan, err := mapPlanRow(planID, name, scope, tier, sortOrder, enabled, requiresContact, autoAssignTo, pricing, entitlements)
-			if err != nil {
-				return nil, err
+			row.Plan = planFromRow(plan)
+			for i, name := range entitlements {
+				row.Plan.Entitlements = append(row.Plan.Entitlements, app.PlanEntitlement{Name: name, Quantity: quantities[i]})
 			}
-			row.Plan = plan
 			result[targetID] = append(result[targetID], row)
 		}
 		return result, rows.Err()

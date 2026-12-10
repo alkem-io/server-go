@@ -66,6 +66,8 @@ type Activity struct {
 	Space     *Space    `json:"space,omitempty"`
 	Payload   any       `json:"payload"`
 	CreatedAt time.Time `json:"createdAt"`
+	// The current comment or space update text, if available.
+	MessageText *string `json:"messageText,omitempty"`
 }
 
 type ActivityConnection struct {
@@ -931,6 +933,10 @@ type Notification struct {
 	State     NotificationState    `json:"state"`
 	CreatedAt time.Time            `json:"createdAt"`
 	ReadAt    *time.Time           `json:"readAt,omitempty"`
+	// The current comment or space update text, if available.
+	MessageText *string `json:"messageText,omitempty"`
+	// The attachment kind for a message that carries media.
+	MessageMediaKind *NotificationMessageMediaKind `json:"messageMediaKind,omitempty"`
 }
 
 type NotificationConnection struct {
@@ -3024,6 +3030,61 @@ func (e *NotificationCategory) UnmarshalJSON(b []byte) error {
 }
 
 func (e NotificationCategory) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type NotificationMessageMediaKind string
+
+const (
+	NotificationMessageMediaKindImage NotificationMessageMediaKind = "IMAGE"
+	NotificationMessageMediaKindFile  NotificationMessageMediaKind = "FILE"
+)
+
+var AllNotificationMessageMediaKind = []NotificationMessageMediaKind{
+	NotificationMessageMediaKindImage,
+	NotificationMessageMediaKindFile,
+}
+
+func (e NotificationMessageMediaKind) IsValid() bool {
+	switch e {
+	case NotificationMessageMediaKindImage, NotificationMessageMediaKindFile:
+		return true
+	}
+	return false
+}
+
+func (e NotificationMessageMediaKind) String() string {
+	return string(e)
+}
+
+func (e *NotificationMessageMediaKind) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = NotificationMessageMediaKind(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid NotificationMessageMediaKind", str)
+	}
+	return nil
+}
+
+func (e NotificationMessageMediaKind) MarshalGQL(w io.Writer) {
+	_, _ = fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *NotificationMessageMediaKind) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e NotificationMessageMediaKind) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
 	e.MarshalGQL(&buf)
 	return buf.Bytes(), nil

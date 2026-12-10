@@ -786,7 +786,7 @@ func TestCoreStageUpdatesKeepOmittedFields(t *testing.T) {
 	var edits sync.WaitGroup
 	edits.Go(func() { renameErrors = update(map[string]any{"id": id, "name": "Renamed tab"}) })
 	edits.Go(func() {
-		sidebarErrors = update(map[string]any{"id": id, "settings": map[string]any{"sidebar": []string{"about"}, "allow_new_posts": nil}})
+		sidebarErrors = update(map[string]any{"id": id, "settings": map[string]any{"sidebar": []string{"about"}}})
 	})
 	edits.Wait()
 	require.Empty(t, renameErrors)
@@ -797,10 +797,38 @@ func TestCoreStageUpdatesKeepOmittedFields(t *testing.T) {
 	require.Equal(t, "Renamed tab", name)
 	require.Equal(t, "Keep this", description)
 	require.JSONEq(t, `{"allow_new_posts":true,"sidebar":["about"]}`, string(settings))
+	require.Empty(t, update(map[string]any{"id": id, "settings": map[string]any{"allow_new_posts": nil}}))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings FROM choice WHERE id=$1`, id).Scan(&settings))
+	require.JSONEq(t, `{"sidebar":["about"]}`, string(settings))
 	require.Empty(t, update(map[string]any{"id": id, "description": ""}))
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT description FROM choice WHERE id=$1`, id).Scan(&description))
 	require.Empty(t, description)
 	require.Equal(t, []string{"VALIDATION"}, update(map[string]any{"settings": map[string]any{"sidebar": []string{"about"}}}))
+}
+
+func TestCoreSubspaceStageUpdatesClearSharedSidebar(t *testing.T) {
+	f := newDocumentFixture(t)
+	var child uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,'sidebar-clear','Sidebar clear',
+ '{"allow_callouts":true,"parent_rights_policy":"closed","visibility":"active"}',NULL,$2)`, f.space, f.admin).Scan(&child))
+	f.space = child
+	stage := postControlsStage(t, f)
+	const save = `mutation($owner:UUID!,$input:StageInput!){upsertStage(owner:$owner,input:$input){id}}`
+	update := func(settings map[string]any) {
+		t.Helper()
+		var result json.RawMessage
+		require.Empty(t, f.call(t, f.admin, save, map[string]any{
+			"owner": child, "input": map[string]any{"id": stage, "settings": settings},
+		}, &result))
+	}
+	update(map[string]any{"sidebar": []string{"about"}})
+	update(map[string]any{"allow_new_posts": true})
+	var sidebar json.RawMessage
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child).Scan(&sidebar))
+	require.JSONEq(t, `["about"]`, string(sidebar))
+	update(map[string]any{"sidebar": nil})
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child).Scan(&sidebar))
+	require.Nil(t, sidebar)
 }
 
 func TestCoreStageWritesUseDeclaredOwnerPolicy(t *testing.T) {
@@ -1523,15 +1551,14 @@ ON CONFLICT DO NOTHING`, []any{f.member, org, vc, host, f.outsider}},
 		RoleLabel  string
 		JoinedDate *time.Time
 	}
-	type contributor struct {
-		ID        uuid.UUID
-		ActorType string
-		Typename  string `json:"__typename"`
-		About     struct{ DisplayName string }
-	}
 	type content struct {
-		Settings            json.RawMessage
-		Contributors        []contributor
+		Settings     json.RawMessage
+		Contributors []struct {
+			ID        uuid.UUID
+			ActorType string
+			Typename  string `json:"__typename"`
+			About     struct{ DisplayName string }
+		}
 		SelectedIDs         []uuid.UUID
 		ContributorDetails  []contributorDetail
 		OrganizationDetails []contributorDetail
@@ -1636,24 +1663,11 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 			}
 		}
 	}
-	const roster = `content{... on ContributorsContent{settings contributors{id} contributorDetails{roleLabel joinedDate} counts{type count}}}`
-	public, _ := read(entity.AnonymousActorID, post, roster)
-	require.NotEmpty(t, public.Settings)
-	require.Contains(t, public.Counts, count{"user", 2})
-	require.NotEmpty(t, public.ContributorDetails)
-	require.True(t, slices.ContainsFunc(public.Contributors, func(actor contributor) bool {
-		return actor.ID == f.member
-	}))
-	const setAudience = `UPDATE entity_fact SET value=ROW('string',NULL,NULL,$2)::authz_scalar
- WHERE entity_id=$1 AND fact_id='parent_rights_policy'`
-	_, err = f.pool.Exec(t.Context(), setAudience, host, "closed")
-	require.NoError(t, err)
-	masked, _ := read(entity.AnonymousActorID, post, roster)
+	masked, _ := read(entity.AnonymousActorID, post, `content{... on ContributorsContent{settings contributors{id} contributorDetails{roleLabel joinedDate} counts{type count}}}`)
+	require.NotEmpty(t, masked.Settings, "the post is readable without platform READ_USERS")
 	require.Nil(t, masked.Contributors)
 	require.Nil(t, masked.ContributorDetails)
 	require.Nil(t, masked.Counts)
-	_, err = f.pool.Exec(t.Context(), setAudience, host, "inherit")
-	require.NoError(t, err)
 	counts, countTrace := read(f.member, post, `content{... on ContributorsContent{counts{type count}}}`)
 	require.Equal(t, auto.Counts, counts.Counts)
 	require.Equal(t, countTrace.statements["ReadSubtreePage"].Calls+1, listTrace.statements["ReadSubtreePage"].Calls)

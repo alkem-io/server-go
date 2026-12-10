@@ -256,6 +256,16 @@ func decisionCopy(email, suffix string) membershipRender {
 		path := scope.Path + suffix
 		content := liveNoticeMail{noticeCopy: noticeCopy{Subject: scope, Author: author, Action: outcome,
 			SubjectURL: origin + path, AuthorURL: origin + author.Path}, Scope: scope, Target: recipient}
+		switch {
+		case fact.RequestKind == "membership_invitation", fact.RequestKind == "membership_application":
+			content.Outcome = outcome
+			if outcome == "approved" {
+				content.Outcome = "accepted"
+			}
+		case fact.Origin == "direct" && source.RequestKind == "membership_application" && source.RequestState == "approved":
+			// Joining via an approved application also publishes a membership entry fact.
+			content.Outcome = "accepted"
+		}
 		for _, role := range fact.Withheld {
 			content.Withheld = append(content.Withheld, titleCase(role.Role))
 		}

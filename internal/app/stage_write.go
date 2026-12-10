@@ -207,7 +207,8 @@ func (s *PostService) UpsertStage(ctx context.Context, owner uuid.UUID, in Stage
 		if in.ID == nil {
 			return r.InsertChoice(ctx, set.ID, stage)
 		}
-		return r.PatchStage(ctx, stage.ID, in.Name, in.Description, stage.Settings, set.Subspace && in.Settings["sidebar"] != nil)
+		_, hasSidebar := in.Settings["sidebar"]
+		return r.PatchStage(ctx, stage.ID, in.Name, in.Description, stage.Settings, set.Subspace && hasSidebar)
 	})
 	return err
 }
@@ -259,8 +260,6 @@ func (s *PostService) stageSettings(ctx context.Context, tx Transaction, set Sta
 	changed := make(map[string]any, len(patch))
 	for key, value := range patch {
 		switch {
-		case value == nil:
-			continue
 		case key == "protected":
 			protected, ok := value.(bool)
 			wasProtected, _ := previous[key].(bool)
@@ -276,6 +275,9 @@ func (s *PostService) stageSettings(ctx context.Context, tx Transaction, set Sta
 				return nil, err
 			}
 			delete(previous, "sidebar")
+		case value == nil:
+			delete(previous, key)
+			changed[key] = nil
 		default:
 			previous[key] = value
 			changed[key] = value
@@ -300,7 +302,9 @@ func writeStageSidebar(ctx context.Context, tx Transaction, owner uuid.UUID, sid
 		return tx.Stages().Touch(ctx, owner)
 	}
 	var update SpaceUpdate
-	if err := update.settings(tx.Attributes().Schemas(), &SpaceSettings{Core: map[string]json.RawMessage{"subspace_sidebar": sidebar}}); err != nil {
+	if string(sidebar) == "null" {
+		update.Core = json.RawMessage(`{"subspace_sidebar":null}`)
+	} else if err := update.settings(tx.Attributes().Schemas(), &SpaceSettings{Core: map[string]json.RawMessage{"subspace_sidebar": sidebar}}); err != nil {
 		return err
 	}
 	_, err := tx.SpaceWrites().Update(ctx, owner, update)

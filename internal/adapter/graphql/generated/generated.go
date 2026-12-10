@@ -96,13 +96,14 @@ type ComplexityRoot struct {
 	}
 
 	Activity struct {
-		Actor     func(childComplexity int) int
-		CreatedAt func(childComplexity int) int
-		ID        func(childComplexity int) int
-		Payload   func(childComplexity int) int
-		Space     func(childComplexity int) int
-		Subject   func(childComplexity int) int
-		Type      func(childComplexity int) int
+		Actor       func(childComplexity int) int
+		CreatedAt   func(childComplexity int) int
+		ID          func(childComplexity int) int
+		MessageText func(childComplexity int) int
+		Payload     func(childComplexity int) int
+		Space       func(childComplexity int) int
+		Subject     func(childComplexity int) int
+		Type        func(childComplexity int) int
 	}
 
 	ActivityConnection struct {
@@ -897,13 +898,15 @@ type ComplexityRoot struct {
 	}
 
 	Notification struct {
-		Category  func(childComplexity int) int
-		CreatedAt func(childComplexity int) int
-		ID        func(childComplexity int) int
-		Payload   func(childComplexity int) int
-		ReadAt    func(childComplexity int) int
-		State     func(childComplexity int) int
-		Type      func(childComplexity int) int
+		Category         func(childComplexity int) int
+		CreatedAt        func(childComplexity int) int
+		ID               func(childComplexity int) int
+		MessageMediaKind func(childComplexity int) int
+		MessageText      func(childComplexity int) int
+		Payload          func(childComplexity int) int
+		ReadAt           func(childComplexity int) int
+		State            func(childComplexity int) int
+		Type             func(childComplexity int) int
 	}
 
 	NotificationConnection struct {
@@ -1990,6 +1993,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Activity.ID(childComplexity), true
+	case "Activity.messageText":
+		if e.ComplexityRoot.Activity.MessageText == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Activity.MessageText(childComplexity), true
 	case "Activity.payload":
 		if e.ComplexityRoot.Activity.Payload == nil {
 			break
@@ -5734,6 +5743,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Notification.ID(childComplexity), true
+	case "Notification.messageMediaKind":
+		if e.ComplexityRoot.Notification.MessageMediaKind == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Notification.MessageMediaKind(childComplexity), true
+	case "Notification.messageText":
+		if e.ComplexityRoot.Notification.MessageText == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Notification.MessageText(childComplexity), true
 	case "Notification.payload":
 		if e.ComplexityRoot.Notification.Payload == nil {
 			break
@@ -9694,10 +9715,33 @@ type NotificationRecipientResult {
 }
 
 enum NotificationState { UNREAD, READ, ARCHIVED }
+enum NotificationMessageMediaKind { IMAGE, FILE }
 
-type Notification { id: UUID!, type: String!, category: NotificationCategory!, payload: JSON!, state: NotificationState!, createdAt: DateTime!, readAt: DateTime }
+type Notification {
+  id: UUID!
+  type: String!
+  category: NotificationCategory!
+  payload: JSON!
+  state: NotificationState!
+  createdAt: DateTime!
+  readAt: DateTime
+  """The current comment or space update text, if available."""
+  messageText: String
+  """The attachment kind for a message that carries media."""
+  messageMediaKind: NotificationMessageMediaKind
+}
 
-type Activity { id: UUID!, type: String!, actor: Actor, subject: Node, space: Space, payload: JSON!, createdAt: DateTime! }
+type Activity {
+  id: UUID!
+  type: String!
+  actor: Actor
+  subject: Node
+  space: Space
+  payload: JSON!
+  createdAt: DateTime!
+  """The current comment or space update text, if available."""
+  messageText: String
+}
 
 type PushSubscription { id: UUID!, transport: String!, status: String!, userAgent: String }
 
@@ -10162,6 +10206,8 @@ func (ec *executionContext) childFields_Activity(ctx context.Context, field grap
 		return ec.fieldContext_Activity_payload(ctx, field)
 	case "createdAt":
 		return ec.fieldContext_Activity_createdAt(ctx, field)
+	case "messageText":
+		return ec.fieldContext_Activity_messageText(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type Activity", field.Name)
 }
@@ -11426,6 +11472,10 @@ func (ec *executionContext) childFields_Notification(ctx context.Context, field 
 		return ec.fieldContext_Notification_createdAt(ctx, field)
 	case "readAt":
 		return ec.fieldContext_Notification_readAt(ctx, field)
+	case "messageText":
+		return ec.fieldContext_Notification_messageText(ctx, field)
+	case "messageMediaKind":
+		return ec.fieldContext_Notification_messageMediaKind(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type Notification", field.Name)
 }
@@ -17260,6 +17310,36 @@ func (ec *executionContext) _Activity_createdAt(ctx context.Context, field graph
 }
 func (ec *executionContext) fieldContext_Activity_createdAt(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("Activity", field, false, false, "DateTime")
+}
+
+func (ec *executionContext) _Activity_messageText(ctx context.Context, field graphql.CollectedField, obj *model.Activity) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalOString2ᚖstring(nil, field.Selections, obj.MessageText)
+		if scalar != nil {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Activity_messageText(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.MessageText, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Activity_messageText(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Activity", field, false, false, "String")
 }
 
 func (ec *executionContext) _ActivityConnection_edges(ctx context.Context, field graphql.CollectedField, obj *model.ActivityConnection) (ret graphql.Marshaler) {
@@ -34463,6 +34543,66 @@ func (ec *executionContext) _Notification_readAt(ctx context.Context, field grap
 }
 func (ec *executionContext) fieldContext_Notification_readAt(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("Notification", field, false, false, "DateTime")
+}
+
+func (ec *executionContext) _Notification_messageText(ctx context.Context, field graphql.CollectedField, obj *model.Notification) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalOString2ᚖstring(nil, field.Selections, obj.MessageText)
+		if scalar != nil {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Notification_messageText(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.MessageText, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Notification_messageText(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Notification", field, false, false, "String")
+}
+
+func (ec *executionContext) _Notification_messageMediaKind(ctx context.Context, field graphql.CollectedField, obj *model.Notification) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalONotificationMessageMediaKind2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationMessageMediaKind(nil, field.Selections, obj.MessageMediaKind)
+		if scalar != nil {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Notification_messageMediaKind(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.MessageMediaKind, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.NotificationMessageMediaKind) graphql.Marshaler {
+			return ec.marshalONotificationMessageMediaKind2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationMessageMediaKind(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Notification_messageMediaKind(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Notification", field, false, false, "NotificationMessageMediaKind")
 }
 
 func (ec *executionContext) _NotificationConnection_edges(ctx context.Context, field graphql.CollectedField, obj *model.NotificationConnection) (ret graphql.Marshaler) {
@@ -52945,6 +53085,11 @@ func (ec *executionContext) _Activity(ctx context.Context, sel ast.SelectionSet,
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "messageText":
+			out.Values[i] = ec._Activity_messageText(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -58351,6 +58496,16 @@ func (ec *executionContext) _Notification(ctx context.Context, sel ast.Selection
 			}
 		case "readAt":
 			out.Values[i] = ec._Notification_readAt(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "messageText":
+			out.Values[i] = ec._Notification_messageText(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "messageMediaKind":
+			out.Values[i] = ec._Notification_messageMediaKind(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
@@ -66608,6 +66763,22 @@ func (ec *executionContext) marshalONotificationCategory2ᚕgithubᚗcomᚋalkem
 	}
 
 	return ret
+}
+
+func (ec *executionContext) unmarshalONotificationMessageMediaKind2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationMessageMediaKind(ctx context.Context, v any) (*model.NotificationMessageMediaKind, error) {
+	if v == nil {
+		return nil, nil
+	}
+	var res = new(model.NotificationMessageMediaKind)
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalONotificationMessageMediaKind2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationMessageMediaKind(ctx context.Context, sel ast.SelectionSet, v *model.NotificationMessageMediaKind) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return v
 }
 
 func (ec *executionContext) marshalONotificationRecipientFace2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationRecipientFace(ctx context.Context, sel ast.SelectionSet, v *model.NotificationRecipientFace) graphql.Marshaler {
