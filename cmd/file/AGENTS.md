@@ -32,8 +32,10 @@ Read the root [AGENTS.md](../../AGENTS.md) first; its rules apply here. This pag
 - **Authorization is asked of Core.** File receives the actor from the gateway and calls Core's internal
   listener for the verdict (`POST /internal/authz/file`). It does not decide access itself.
 - **`openapi.yaml` files are generated**, not written: the `openapi` target of a sub-service's `Makefile` runs
-  `apispec` over its routes and handler code, tuned by the `apispec.yaml` beside it. Change the handlers or
-  `apispec.yaml` and regenerate; do not edit `openapi.yaml` by hand.
+  `apispec` over its routes and handler code, tuned by the `apispec.yaml` beside it. Request and response
+  types (the `dto.go` files) define the schemas. After a change to a route, a handler, one of those types or
+  `apispec.yaml`, regenerate; do not edit `openapi.yaml` by hand. The root drift check does not regenerate
+  these files, so a stale one is not caught there.
 - **The sub-service `Makefile`s and `.githooks` came with the imports.** For the directories in the root
   module, the root gates decide where the two disagree.
 

@@ -274,12 +274,14 @@ them. Skipped tests count as failures, with the exception of a short list of lat
 fixtures. Some packages also use Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store.
 
 `scripts/dev-test.sh <go test arguments>` runs chosen packages without that setup, for example
-`scripts/dev-test.sh -run '^TestInvite' ./internal/app`. It starts the `postgres`, `nats` and `redis` services
-of `deploy/dev/compose.yml` when they are not running, creates and migrates a database for this run on that
-PostgreSQL (`alkemio_test_<time>_<pid>`, dropped when the run ends) and runs `go test -race -count=1` with the
-three variables set. Each run gets its own database because several tests write rows straight into the
-database `DATABASE_URL` names, and two runs at once would otherwise share it; the development database
-`alkemio` is not touched. NATS and Redis are shared with a running Core.
+`scripts/dev-test.sh -run '^TestInvite' ./internal/app`. It starts the `postgres` and `nats` services of
+`deploy/dev/compose.yml` when they are not running, creates and migrates a database for this run on that
+PostgreSQL (`alkemio_test_<time>_<pid>`), starts a Redis container for this run, and runs
+`go test -race -count=1` with the three variables set. The database and the Redis are removed when the run
+ends, also when it is interrupted. Each run gets its own because several tests write rows straight into the
+database `DATABASE_URL` names and some assert on fixed Redis keys, so two runs at once, or a run beside a
+running Core, would otherwise disturb each other; the development database `alkemio` and the stack's Redis are
+not touched. NATS is shared with a running Core.
 
 The script starts neither Elasticsearch nor an object store. A package that requires one fails without it:
 `cmd/core` needs Elasticsearch. Start the service and pass its address, both taken from

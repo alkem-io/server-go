@@ -37,8 +37,16 @@ jobs:
         run: |
           set -euo pipefail
           # Each lookup is its own assignment, so a failed API call stops the job instead of reading as "nothing found".
-          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
-          touched=$(grep -E '^(db/seed/rules/|integration/authz/native/)' <<<"$files" | sort -u) || true
+          # One line per changed file: its name, and its earlier name when it was renamed.
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')
+          changed=$(gh api "repos/$REPO/pulls/$PR" --jq .changed_files)
+          listed=$(grep -c . <<<"$files") || true
+          # The listing stops at 3000 files. A pull request it does not show whole is not judged on the part it shows.
+          if [[ $listed != "$changed" ]]; then
+            echo "::error::The file list holds $listed of the $changed changed files, so this check cannot tell whether an authorization path changed. Split the pull request."
+            exit 1
+          fi
+          touched=$(tr '\t' '\n' <<<"$files" | grep -E '^(db/seed/rules/|integration/authz/native/)' | sort -u) || true
           if [[ -z $touched ]]; then
             echo 'No authorization path changed.'
             exit 0

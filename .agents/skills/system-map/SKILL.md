@@ -82,8 +82,8 @@ only `internal/config` reads the environment.
 - `make schema-check` loads the schema into a throwaway PostgreSQL and runs `db/guard-checks.sql`.
 - `make test` needs `DATABASE_URL`, `NATS_URL` and `REDIS_ADDR` exported; the Makefile's default database URL
   does not satisfy it. `make dev-up` starts the services and runs Core on the host.
-- `scripts/dev-test.sh <go test arguments>` tests chosen packages: it starts PostgreSQL, NATS and Redis from
-  the development stack if needed and gives each run a database of its own.
+- `scripts/dev-test.sh <go test arguments>` tests chosen packages: it starts PostgreSQL and NATS from the
+  development stack if needed and gives each run a database and a Redis of its own.
 - `make check-coverage` applies the ratchet in `coverage.baseline` to handwritten code.
 
 ## CI and delivery

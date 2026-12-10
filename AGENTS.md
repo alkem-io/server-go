@@ -43,8 +43,8 @@ scripts/dev-test.sh ./internal/app/...   # go test for the named packages; start
 ```
 
 `make test` refuses to run without the three variables, and a skipped suite counts as a failure. To test the
-packages you touched, use `scripts/dev-test.sh`: it starts PostgreSQL, NATS and Redis from the development
-stack when they are not running, migrates a throwaway database for the run and passes its arguments to
+packages you touched, use `scripts/dev-test.sh`: it starts PostgreSQL and NATS from the development stack when
+they are not running, gives the run a database and a Redis of its own and passes its arguments to
 `go test -race -count=1`. It does not start Elasticsearch: a package that needs it, `cmd/core` among them,
 fails until you start that service and export `ELASTICSEARCH_URL` ([Tests](docs/development.md#tests)). Code behind the `vips` build tag (`cmd/file`, the importer,
 `internal/adapter/imaging`) needs libvips, CGO and `make vips-check`; everything else builds without it.
