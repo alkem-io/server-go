@@ -156,13 +156,43 @@ func TestDeletedSpaceIsUnreadable(t *testing.T) {
 	assert.NotContains(t, r.listed(t, r.f.admin, hosted), r.space)
 }
 
-// TestDeletedSpaceKeepsNoReadForItsAuthors: the post creator grants (grant_rule 294) name no root, so moving and
-// purging leave the author reading what they wrote. Awaiting the user's decision.
+// TestDeletedSpaceKeepsNoReadForItsAuthors: no former role keeps READ, authors
+// included: neither the space's creator nor a former member reads what they wrote, under any post creator rule.
 func TestDeletedSpaceKeepsNoReadForItsAuthors(t *testing.T) {
 	r := newRelocated(t)
-	r.delete(t)
+	f, ctx := r.f, t.Context()
+	type written struct {
+		what       string
+		author, id uuid.UUID
+	}
+	var all []written
 	for _, id := range r.authored {
-		assert.False(t, r.reads(t, r.f.admin, id), "the author still reads %s", id)
+		all = append(all, written{"seeded content", f.admin, id})
+	}
+	post := func(what string, author, parent uuid.UUID, kind string, responses *string) (id uuid.UUID) {
+		t.Helper()
+		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind,starts_on)
+ SELECT create_entity_with_profile('post',$1,NULL,$5,NULL,NULL,$2),$3::public.authz_entity_kind,$4,
+ CASE $3 WHEN 'event' THEN '2026-12-10'::date END RETURNING id`, parent, author, kind, responses, what).Scan(&id))
+		all = append(all, written{what, author, id})
+		return id
+	}
+	response, task := "text", "task"
+	for _, author := range []uuid.UUID{f.admin, r.actors["member"]} {
+		draft := post("draft", author, r.space, "text", nil)
+		_, err := f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,'draft')::public.authz_scalar
+ WHERE entity_id=$1 AND fact_id='draft_filter'`, draft)
+		require.NoError(t, err)
+		post("response", author, post("callout", author, r.space, "text", &response), "text", nil)
+		post("event", author, r.space, "event", nil)
+		post("task", author, post("task board", author, r.space, "task_board", &task), "task", nil)
+	}
+	for _, w := range all {
+		require.True(t, r.reads(t, w.author, w.id), "the author reads the live %s", w.what)
+	}
+	r.delete(t)
+	for _, w := range all {
+		assert.False(t, r.reads(t, w.author, w.id), "the %s's author still reads it", w.what)
 	}
 }
 
