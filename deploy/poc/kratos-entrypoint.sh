@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+# A gitignored <id>.local.json beside a profile replaces it, so a developer can add a real client secret.
+oidc=${KRATOS_OIDC_PROFILE_DIR:-/etc/config/kratos/oidc}
 SELFSERVICE_METHODS_OIDC_CONFIG_PROVIDERS=$(
     IFS=,
     set -f
@@ -12,8 +14,10 @@ SELFSERVICE_METHODS_OIDC_CONFIG_PROVIDERS=$(
             '') continue ;;
             */*) echo 'Kratos provider IDs cannot contain /' >&2; exit 1 ;;
         esac
+        profile=$oidc/$provider.json
+        [ -f "$oidc/$provider.local.json" ] && profile=$oidc/$provider.local.json
         printf '%s' "$separator"
-        cat "/etc/config/kratos/oidc/$provider.json" || exit 1
+        cat "$profile" || exit 1
         separator=,
     done
     printf ']'
