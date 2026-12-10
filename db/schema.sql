@@ -80,7 +80,8 @@ CREATE TYPE public.authz_edge_name AS ENUM (
   'visibility_parent_alternatives','combined_stop','forum','host','account','host_community','applicant',
   'invited_account','invitation_account','member_space','associate_org','trusted_org','space',
   'content_terminal',
-  'lead_space','hosted_space'
+  'lead_space','hosted_space',
+  'platform_child' -- grants inside a deleted space's subtree end
 );
 
 -- Labels = db/seed/rules-vocab/vocab-authz_fact_name.tsv (response_readers and promote added;
@@ -6689,7 +6690,7 @@ INSERT INTO public.choice (choice_set_id,value,description,sort_order,settings,c
  ((SELECT s.id FROM public.choice_set s JOIN public.attribute_type a ON a.id=s.attribute_type_id WHERE a.namespace='core' AND a.name='assistant_capabilities' AND s.owner_entity_id IS NULL AND s.name='default'),'import_whiteboard_scene',DEFAULT,'9','{"display_name":"Import Whiteboard Scene","kind":"WRITE_ADDITIVE"}','00000000-0000-0000-0000-00000000000b'),
  ((SELECT s.id FROM public.choice_set s JOIN public.attribute_type a ON a.id=s.attribute_type_id WHERE a.namespace='core' AND a.name='assistant_capabilities' AND s.owner_entity_id IS NULL AND s.name='default'),'search_content',DEFAULT,'10','{"display_name":"Search Content","kind":"READ"}','00000000-0000-0000-0000-00000000000b');
 
--- condition_group: rules/condition_group.tsv (95 rows)
+-- condition_group: rules/condition_group.tsv (99 rows)
 INSERT INTO public.condition_group (id) VALUES
  (1),
  (2),
@@ -6785,9 +6786,13 @@ INSERT INTO public.condition_group (id) VALUES
  (92),
  (93),
  (94),
- (95);
+ (95),
+ (96),
+ (97),
+ (98),
+ (99);
 
--- predicate: rules/predicate.tsv (216 rows)
+-- predicate: rules/predicate.tsv (230 rows)
 INSERT INTO public.predicate (id,group_id,node,edge,fact,"values") VALUES
  (1,1,'edge','auth_source','entity_type',ARRAY[ROW('string',NULL,NULL,'organization')::public.authz_scalar]),
  (2,2,'edge','auth_source','entity_type',ARRAY[ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'post')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar]),
@@ -7004,7 +7009,21 @@ INSERT INTO public.predicate (id,group_id,node,edge,fact,"values") VALUES
  (213,94,'edge','auth_source','entity_type',ARRAY[ROW('string',NULL,NULL,'platform')::public.authz_scalar]),
  (214,94,'edge','root','visibility',ARRAY[ROW('string',NULL,NULL,'active')::public.authz_scalar,ROW('string',NULL,NULL,'demo')::public.authz_scalar,ROW('string',NULL,NULL,'inactive')::public.authz_scalar]),
  (215,94,'self',DEFAULT,'parent_rights_policy',ARRAY[ROW('string',NULL,NULL,'inherit')::public.authz_scalar,ROW('string',NULL,NULL,'registered')::public.authz_scalar]),
- (216,95,'self',DEFAULT,'email_contact',ARRAY[ROW('boolean','true',NULL,NULL)::public.authz_scalar]);
+ (216,95,'self',DEFAULT,'email_contact',ARRAY[ROW('boolean','true',NULL,NULL)::public.authz_scalar]),
+ (217,89,'edge','platform_child','entity_type',ARRAY[ROW('string',NULL,NULL,'user')::public.authz_scalar,ROW('string',NULL,NULL,'organization')::public.authz_scalar,ROW('string',NULL,NULL,'service_actor')::public.authz_scalar,ROW('string',NULL,NULL,'guest')::public.authz_scalar,ROW('string',NULL,NULL,'parked_actor')::public.authz_scalar,ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'template')::public.authz_scalar,ROW('string',NULL,NULL,'membership_request')::public.authz_scalar,ROW('string',NULL,NULL,'forum')::public.authz_scalar,ROW('string',NULL,NULL,'messaging')::public.authz_scalar,ROW('string',NULL,NULL,'ai_server')::public.authz_scalar,ROW('string',NULL,NULL,'licensing')::public.authz_scalar,ROW('string',NULL,NULL,'anonymous')::public.authz_scalar]),
+ (218,7,'edge','platform_child','entity_type',ARRAY[ROW('string',NULL,NULL,'user')::public.authz_scalar,ROW('string',NULL,NULL,'organization')::public.authz_scalar,ROW('string',NULL,NULL,'service_actor')::public.authz_scalar,ROW('string',NULL,NULL,'guest')::public.authz_scalar,ROW('string',NULL,NULL,'parked_actor')::public.authz_scalar,ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'template')::public.authz_scalar,ROW('string',NULL,NULL,'membership_request')::public.authz_scalar,ROW('string',NULL,NULL,'forum')::public.authz_scalar,ROW('string',NULL,NULL,'messaging')::public.authz_scalar,ROW('string',NULL,NULL,'ai_server')::public.authz_scalar,ROW('string',NULL,NULL,'licensing')::public.authz_scalar,ROW('string',NULL,NULL,'anonymous')::public.authz_scalar]),
+ (219,73,'edge','platform_child','entity_type',ARRAY[ROW('string',NULL,NULL,'user')::public.authz_scalar,ROW('string',NULL,NULL,'organization')::public.authz_scalar,ROW('string',NULL,NULL,'service_actor')::public.authz_scalar,ROW('string',NULL,NULL,'guest')::public.authz_scalar,ROW('string',NULL,NULL,'parked_actor')::public.authz_scalar,ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'template')::public.authz_scalar,ROW('string',NULL,NULL,'membership_request')::public.authz_scalar,ROW('string',NULL,NULL,'forum')::public.authz_scalar,ROW('string',NULL,NULL,'messaging')::public.authz_scalar,ROW('string',NULL,NULL,'ai_server')::public.authz_scalar,ROW('string',NULL,NULL,'licensing')::public.authz_scalar,ROW('string',NULL,NULL,'anonymous')::public.authz_scalar]),
+ (220,45,'edge','platform_child','entity_type',ARRAY[ROW('string',NULL,NULL,'user')::public.authz_scalar,ROW('string',NULL,NULL,'organization')::public.authz_scalar,ROW('string',NULL,NULL,'service_actor')::public.authz_scalar,ROW('string',NULL,NULL,'guest')::public.authz_scalar,ROW('string',NULL,NULL,'parked_actor')::public.authz_scalar,ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'template')::public.authz_scalar,ROW('string',NULL,NULL,'membership_request')::public.authz_scalar,ROW('string',NULL,NULL,'forum')::public.authz_scalar,ROW('string',NULL,NULL,'messaging')::public.authz_scalar,ROW('string',NULL,NULL,'ai_server')::public.authz_scalar,ROW('string',NULL,NULL,'licensing')::public.authz_scalar,ROW('string',NULL,NULL,'anonymous')::public.authz_scalar]),
+ (221,50,'edge','platform_child','entity_type',ARRAY[ROW('string',NULL,NULL,'user')::public.authz_scalar,ROW('string',NULL,NULL,'organization')::public.authz_scalar,ROW('string',NULL,NULL,'service_actor')::public.authz_scalar,ROW('string',NULL,NULL,'guest')::public.authz_scalar,ROW('string',NULL,NULL,'parked_actor')::public.authz_scalar,ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'template')::public.authz_scalar,ROW('string',NULL,NULL,'membership_request')::public.authz_scalar,ROW('string',NULL,NULL,'forum')::public.authz_scalar,ROW('string',NULL,NULL,'messaging')::public.authz_scalar,ROW('string',NULL,NULL,'ai_server')::public.authz_scalar,ROW('string',NULL,NULL,'licensing')::public.authz_scalar,ROW('string',NULL,NULL,'anonymous')::public.authz_scalar]),
+ (222,96,'edge','platform_child','entity_type',ARRAY[ROW('string',NULL,NULL,'user')::public.authz_scalar,ROW('string',NULL,NULL,'organization')::public.authz_scalar,ROW('string',NULL,NULL,'service_actor')::public.authz_scalar,ROW('string',NULL,NULL,'guest')::public.authz_scalar,ROW('string',NULL,NULL,'parked_actor')::public.authz_scalar,ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'template')::public.authz_scalar,ROW('string',NULL,NULL,'membership_request')::public.authz_scalar,ROW('string',NULL,NULL,'forum')::public.authz_scalar,ROW('string',NULL,NULL,'messaging')::public.authz_scalar,ROW('string',NULL,NULL,'ai_server')::public.authz_scalar,ROW('string',NULL,NULL,'licensing')::public.authz_scalar,ROW('string',NULL,NULL,'anonymous')::public.authz_scalar]),
+ (223,97,'edge','auth_source','entity_kind',ARRAY[ROW('string',NULL,NULL,'task_board')::public.authz_scalar]),
+ (224,97,'edge','platform_child','entity_type',ARRAY[ROW('string',NULL,NULL,'user')::public.authz_scalar,ROW('string',NULL,NULL,'organization')::public.authz_scalar,ROW('string',NULL,NULL,'service_actor')::public.authz_scalar,ROW('string',NULL,NULL,'guest')::public.authz_scalar,ROW('string',NULL,NULL,'parked_actor')::public.authz_scalar,ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'template')::public.authz_scalar,ROW('string',NULL,NULL,'membership_request')::public.authz_scalar,ROW('string',NULL,NULL,'forum')::public.authz_scalar,ROW('string',NULL,NULL,'messaging')::public.authz_scalar,ROW('string',NULL,NULL,'ai_server')::public.authz_scalar,ROW('string',NULL,NULL,'licensing')::public.authz_scalar,ROW('string',NULL,NULL,'anonymous')::public.authz_scalar]),
+ (225,98,'edge','auth_source','entity_type',ARRAY[ROW('string',NULL,NULL,'post')::public.authz_scalar]),
+ (226,98,'self',DEFAULT,'entity_kind',ARRAY[ROW('string',NULL,NULL,'text')::public.authz_scalar,ROW('string',NULL,NULL,'link')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar]),
+ (227,98,'edge','platform_child','entity_type',ARRAY[ROW('string',NULL,NULL,'user')::public.authz_scalar,ROW('string',NULL,NULL,'organization')::public.authz_scalar,ROW('string',NULL,NULL,'service_actor')::public.authz_scalar,ROW('string',NULL,NULL,'guest')::public.authz_scalar,ROW('string',NULL,NULL,'parked_actor')::public.authz_scalar,ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'template')::public.authz_scalar,ROW('string',NULL,NULL,'membership_request')::public.authz_scalar,ROW('string',NULL,NULL,'forum')::public.authz_scalar,ROW('string',NULL,NULL,'messaging')::public.authz_scalar,ROW('string',NULL,NULL,'ai_server')::public.authz_scalar,ROW('string',NULL,NULL,'licensing')::public.authz_scalar,ROW('string',NULL,NULL,'anonymous')::public.authz_scalar]),
+ (228,99,'edge','auth_source','entity_type',ARRAY[ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'knowledge_base')::public.authz_scalar,ROW('string',NULL,NULL,'template')::public.authz_scalar]),
+ (229,99,'self',DEFAULT,'entity_kind',ARRAY[ROW('string',NULL,NULL,'text')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'cta')::public.authz_scalar,ROW('string',NULL,NULL,'gallery')::public.authz_scalar,ROW('string',NULL,NULL,'poll')::public.authz_scalar,ROW('string',NULL,NULL,'contributors')::public.authz_scalar,ROW('string',NULL,NULL,'spaces')::public.authz_scalar,ROW('string',NULL,NULL,'form')::public.authz_scalar,ROW('string',NULL,NULL,'task_board')::public.authz_scalar]),
+ (230,99,'edge','platform_child','entity_type',ARRAY[ROW('string',NULL,NULL,'user')::public.authz_scalar,ROW('string',NULL,NULL,'organization')::public.authz_scalar,ROW('string',NULL,NULL,'service_actor')::public.authz_scalar,ROW('string',NULL,NULL,'guest')::public.authz_scalar,ROW('string',NULL,NULL,'parked_actor')::public.authz_scalar,ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'template')::public.authz_scalar,ROW('string',NULL,NULL,'membership_request')::public.authz_scalar,ROW('string',NULL,NULL,'forum')::public.authz_scalar,ROW('string',NULL,NULL,'messaging')::public.authz_scalar,ROW('string',NULL,NULL,'ai_server')::public.authz_scalar,ROW('string',NULL,NULL,'licensing')::public.authz_scalar,ROW('string',NULL,NULL,'anonymous')::public.authz_scalar]);
 
 -- criterion: rules/criterion.tsv (56 rows)
 INSERT INTO public.criterion (id,subject_match,relation,audience,mode,resource,edge,resource_type,view,condition) VALUES
@@ -7199,7 +7218,7 @@ INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,pr
  (125,'space',DEFAULT,DEFAULT,32,'READ_META','false',3),
  (126,'space',DEFAULT,DEFAULT,24,'READ_META','false',3),
  (127,'space',DEFAULT,DEFAULT,27,'READ_META','false',3),
- (128,'space',DEFAULT,DEFAULT,6,'READ_META','false',DEFAULT),
+ (128,'space',DEFAULT,DEFAULT,6,'READ_META','false',96),
  (129,'space',DEFAULT,DEFAULT,14,'READ_META','false',16),
  (130,'space',DEFAULT,DEFAULT,15,'READ_META','false',16),
  (131,'space',DEFAULT,DEFAULT,13,'READ_META','false',16),
@@ -7221,9 +7240,9 @@ INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,pr
  (147,'space',DEFAULT,DEFAULT,7,'CONTRIBUTE','false',15),
  (148,'post',DEFAULT,DEFAULT,7,'CONTRIBUTE','true',82),
  (149,'post','event',DEFAULT,7,'CONTRIBUTE','true',15),
- (150,'space',DEFAULT,DEFAULT,6,'TRANSFER_RESOURCE_OFFER','false',DEFAULT),
+ (150,'space',DEFAULT,DEFAULT,6,'TRANSFER_RESOURCE_OFFER','false',96),
  (151,'knowledge_base',DEFAULT,DEFAULT,6,'TRANSFER_RESOURCE_OFFER','false',DEFAULT),
- (152,'space',DEFAULT,DEFAULT,6,'TRANSFER_RESOURCE_ACCEPT','false',DEFAULT),
+ (152,'space',DEFAULT,DEFAULT,6,'TRANSFER_RESOURCE_ACCEPT','false',96),
  (153,'knowledge_base',DEFAULT,DEFAULT,6,'TRANSFER_RESOURCE_ACCEPT','false',DEFAULT),
  (154,'platform',DEFAULT,DEFAULT,1,'CREATE','true',DEFAULT),
  (155,'platform',DEFAULT,DEFAULT,1,'READ','true',DEFAULT),
@@ -7368,19 +7387,19 @@ INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,pr
  (294,'post',DEFAULT,DEFAULT,38,'READ','true',45),
  (295,'post',DEFAULT,DEFAULT,38,'UPDATE','true',45),
  (296,'post',DEFAULT,DEFAULT,38,'DELETE','true',45),
- (297,'post',DEFAULT,DEFAULT,1,'UPDATE_CALLOUT_PUBLISHER','false',46),
- (298,'post',DEFAULT,DEFAULT,6,'UPDATE_CALLOUT_PUBLISHER','false',46),
+ (297,'post',DEFAULT,DEFAULT,1,'UPDATE_CALLOUT_PUBLISHER','false',99),
+ (298,'post',DEFAULT,DEFAULT,6,'UPDATE_CALLOUT_PUBLISHER','false',99),
  (299,'post',DEFAULT,DEFAULT,23,'READ','true',68),
  (300,'post',DEFAULT,DEFAULT,25,'READ','true',68),
  (301,'post',DEFAULT,DEFAULT,38,'READ','true',47),
  (302,'post',DEFAULT,DEFAULT,7,'READ','true',69),
- (303,'post',DEFAULT,DEFAULT,38,'CREATE','true',48),
+ (303,'post',DEFAULT,DEFAULT,38,'CREATE','true',98),
  (304,'post',DEFAULT,DEFAULT,38,'READ','true',73),
- (305,'post',DEFAULT,DEFAULT,38,'UPDATE','true',48),
- (306,'post',DEFAULT,DEFAULT,38,'DELETE','false',48),
- (307,'post',DEFAULT,DEFAULT,6,'MOVE','false',48),
+ (305,'post',DEFAULT,DEFAULT,38,'UPDATE','true',98),
+ (306,'post',DEFAULT,DEFAULT,38,'DELETE','false',98),
+ (307,'post',DEFAULT,DEFAULT,6,'MOVE','false',98),
  (308,'post',DEFAULT,DEFAULT,7,'MOVE','false',49),
- (309,'post',DEFAULT,DEFAULT,6,'MOVE_POST','false',48),
+ (309,'post',DEFAULT,DEFAULT,6,'MOVE_POST','false',98),
  (310,'post',DEFAULT,DEFAULT,7,'MOVE_POST','false',49),
  (311,'post','link',DEFAULT,38,'DELETE','false',50),
  (312,'space',DEFAULT,DEFAULT,16,'MOVE','true',3),
@@ -7389,15 +7408,15 @@ INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,pr
  (315,'space',DEFAULT,DEFAULT,25,'MOVE_POST','true',3),
  (316,'space',DEFAULT,DEFAULT,16,'PUBLIC_SHARE','true',70),
  (317,'space',DEFAULT,DEFAULT,25,'PUBLIC_SHARE','true',70),
- (318,'post','gallery',DEFAULT,38,'UPDATE','false',46),
- (319,'post','gallery',DEFAULT,38,'DELETE','false',46),
- (320,'post','event',DEFAULT,38,'CREATE','false',DEFAULT),
- (321,'post','event',DEFAULT,38,'READ','false',DEFAULT),
- (322,'post','event',DEFAULT,38,'UPDATE','false',DEFAULT),
- (323,'post','event',DEFAULT,38,'DELETE','false',DEFAULT),
- (324,'document',DEFAULT,DEFAULT,38,'UPDATE_CONTENT','true',DEFAULT),
- (325,'document',DEFAULT,DEFAULT,38,'CONTRIBUTE','true',DEFAULT),
- (326,'document',DEFAULT,DEFAULT,38,'DELETE','true',DEFAULT),
+ (318,'post','gallery',DEFAULT,38,'UPDATE','false',99),
+ (319,'post','gallery',DEFAULT,38,'DELETE','false',99),
+ (320,'post','event',DEFAULT,38,'CREATE','false',96),
+ (321,'post','event',DEFAULT,38,'READ','false',96),
+ (322,'post','event',DEFAULT,38,'UPDATE','false',96),
+ (323,'post','event',DEFAULT,38,'DELETE','false',96),
+ (324,'document',DEFAULT,DEFAULT,38,'UPDATE_CONTENT','true',96),
+ (325,'document',DEFAULT,DEFAULT,38,'CONTRIBUTE','true',96),
+ (326,'document',DEFAULT,DEFAULT,38,'DELETE','true',96),
  (327,'document',DEFAULT,DEFAULT,38,'PUBLIC_SHARE','true',84),
  (328,'document',DEFAULT,DEFAULT,22,'READ','true',70),
  (329,'document',DEFAULT,DEFAULT,22,'UPDATE_CONTENT','true',70),
@@ -7432,13 +7451,13 @@ INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,pr
  (358,'account',DEFAULT,DEFAULT,4,'READ_LICENSE','false',DEFAULT),
  (359,'account',DEFAULT,DEFAULT,16,'READ_LICENSE','false',DEFAULT),
  (360,'post','form_response',DEFAULT,38,'DELETE','false',89),
- (361,'post','task',DEFAULT,38,'READ','true',87),
- (362,'post','task',DEFAULT,38,'UPDATE','true',87),
- (363,'post','task',DEFAULT,38,'DELETE','false',87),
+ (361,'post','task',DEFAULT,38,'READ','true',97),
+ (362,'post','task',DEFAULT,38,'UPDATE','true',97),
+ (363,'post','task',DEFAULT,38,'DELETE','false',97),
  (364,'post','form_response',DEFAULT,7,'READ','true',88),
  (365,'platform',DEFAULT,DEFAULT,6,'TRANSFER_RESOURCE_OFFER','false',DEFAULT),
  (366,'platform',DEFAULT,DEFAULT,6,'TRANSFER_RESOURCE_ACCEPT','false',DEFAULT),
- (367,'document',DEFAULT,DEFAULT,38,'UPDATE','false',DEFAULT),
+ (367,'document',DEFAULT,DEFAULT,38,'UPDATE','false',96),
  (368,'post','form',DEFAULT,52,'READ_RESPONSES','false',90),
  (369,'post','form',DEFAULT,43,'READ_RESPONSES','false',91),
  (370,'post','form',DEFAULT,7,'READ_RESPONSES','false',92),
@@ -7660,7 +7679,7 @@ INSERT INTO public.implication (id,target_type,target_kind,target_id,source,outp
 
 -- eligibility_rule: rules/eligibility_rule.tsv (0 rows)
 
--- authz_path_step: rules/authz_path_step.tsv (38 rows)
+-- authz_path_step: rules/authz_path_step.tsv (39 rows)
 INSERT INTO public.authz_path_step (relation,variant,ordinal,kind,direction,pick,repeat,include_origin,reference_role,credential_role,candidate_type,parent_type,origin_condition,while_condition) VALUES
  ('auth_source','1','1','parent','forward','each','false','false',NULL,NULL,NULL,NULL,NULL,NULL),
  ('creator','1','1','creator','forward','each','false','false',NULL,NULL,NULL,NULL,NULL,NULL),
@@ -7699,7 +7718,8 @@ INSERT INTO public.authz_path_step (relation,variant,ordinal,kind,direction,pick
  ('content_terminal','1','1','parent','forward','terminal','true','false',NULL,NULL,NULL,NULL,NULL,83),
  ('lead_space','1','1','credential','forward','each','false','false',NULL,'lead','space',NULL,NULL,NULL),
  ('hosted_space','1','1','credential','forward','each','false','false',NULL,'owner','account',NULL,NULL,NULL),
- ('hosted_space','1','2','reference','backward','each','false','false','host',NULL,'space',NULL,NULL,NULL);
+ ('hosted_space','1','2','reference','backward','each','false','false','host',NULL,'space',NULL,NULL,NULL),
+ ('platform_child','1','1','parent','forward','nearest','true','true',NULL,NULL,NULL,'platform',NULL,NULL);
 -- END GENERATED SEED --
 
 -- Row-dependent DDL: runs after the seed rows it reads.

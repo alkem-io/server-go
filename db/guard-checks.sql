@@ -266,7 +266,19 @@ SELECT assert_ok('tree_walks_stop_at_the_platform',
     WHERE relation='root' AND variant=1 AND ordinal=1
       AND kind='parent' AND direction='forward' AND repeat AND include_origin AND pick='nearest'
       AND candidate_type='space' AND parent_type='platform')
+  AND EXISTS (SELECT FROM public.authz_path_step
+    WHERE relation='platform_child' AND variant=1 AND ordinal=1
+      AND kind='parent' AND direction='forward' AND repeat AND include_origin AND pick='nearest'
+      AND candidate_type IS NULL AND parent_type='platform')
 );
+-- Every platform_child test lists each live platform child (all but the tombstones node and
+-- a content tombstone), so a type newly placed under the platform keeps the grants these rules give its content.
+SELECT assert_ok('platform_child_lists_every_live_platform_child', NOT EXISTS (
+  SELECT FROM public.predicate p WHERE p.edge='platform_child' AND (p.fact<>'entity_type'
+    OR (SELECT array_agg(DISTINCT (v).string_value ORDER BY (v).string_value) FROM unnest(p."values") v)
+      IS DISTINCT FROM (SELECT array_agg(DISTINCT h.child_type::text ORDER BY h.child_type::text)
+        FROM public.entity_type_allowed_hierarchy h
+        WHERE h.parent_type='platform' AND h.child_type NOT IN ('tombstone','tombstones')))));
 -- The post walk of post_subtree_check and the depth walk of trg_entity_validate stop at the platform
 -- (the depth walk from a deep entity is the AKH04 space-depth refusal above).
 DO $$ BEGIN
