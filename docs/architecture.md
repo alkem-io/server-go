@@ -207,11 +207,13 @@ blob. Adapters are in `internal/adapter/storage/`.
 
 Elasticsearch is optional and has two independent uses:
 
-- **Search.** Setting `ELASTICSEARCH_URL` enables it. Core maintains one index,
-  `phoenix-entities-v<mapping version>`, as a projection of the database: outbox facts mark
-  entities as changed and the search consumer re-reads them from PostgreSQL and writes the
-  current state (`internal/search/`, `internal/adapter/search/`). The GraphQL `search` query
-  reads only this index. Core starts and serves when Elasticsearch is unreachable.
+- **Search.** Setting `ELASTICSEARCH_URL` enables it. Core writes the index
+  `phoenix-entities-v<mapping version>` as a projection of the database and reads it through
+  the alias `phoenix-entities`: outbox facts mark entities and chat messages as changed and the
+  search consumer re-reads them from PostgreSQL, fetches document bodies from Collaboration and
+  File, and writes the current state (`internal/search/`, `internal/adapter/search/`). The
+  GraphQL `search` query, the MCP search tools and Matrix message search read only through
+  this alias. Core starts and serves when Elasticsearch is unreachable.
 - **Contribution reporting.** Setting `ELASTIC_INDEX_ACTIVITY_NAME` enables a consumer that
   writes contribution events to that index (`internal/reporting/`).
 

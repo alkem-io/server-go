@@ -23,6 +23,39 @@ func (q *Queries) AboutLocationToGeocode(ctx context.Context, entityID uuid.UUID
 	return location, err
 }
 
+const GeocodeCandidates = `-- name: GeocodeCandidates :many
+SELECT p.entity_id FROM profile p JOIN entity e ON e.id=p.entity_id
+WHERE p.entity_id>$1::uuid AND e.id>$1::uuid
+  AND e.entity_type NOT IN ('tombstone','parked_actor') AND NOT (p.location ?& ARRAY['lat','lng'])
+  AND p.location->>'country' ~ '[^[:space:]]'
+ORDER BY p.entity_id LIMIT $2::int
+`
+
+type GeocodeCandidatesParams struct {
+	AfterID  uuid.UUID
+	PageSize int32
+}
+
+func (q *Queries) GeocodeCandidates(ctx context.Context, arg GeocodeCandidatesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, GeocodeCandidates, arg.AfterID, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var entity_id uuid.UUID
+		if err := rows.Scan(&entity_id); err != nil {
+			return nil, err
+		}
+		items = append(items, entity_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const PatchProfile = `-- name: PatchProfile :one
 UPDATE profile SET
   display_name=COALESCE($1::text,display_name),

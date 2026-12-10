@@ -25,16 +25,16 @@ type CaptureInput struct {
 	Metadata      TemplateMetadataUpdate
 }
 
-// TemplateCapture is the capture gate's answer (B2) with what the capture copies from: the source's type, parent and
+// TemplateCapture is the capture gate's answer with what the capture copies from: the source's type, parent and
 // level, and the scope's bucket that stages its documents.
 type TemplateCapture struct {
-	SourceType, Kind     string
-	SourceParent, Bucket uuid.UUID
-	Allowed              bool
-	Level                int32
+	SourceType, Kind             string
+	Source, SourceParent, Bucket uuid.UUID
+	Allowed, Catalogue, Ready    bool
+	Level                        int32
 }
 
-// CapturedSlot is one observed document slot of a captured post with its pinned content and bound assets (B5).
+// CapturedSlot is one observed document slot of a captured post with its pinned content and bound assets.
 type CapturedSlot struct {
 	Post, Document uuid.UUID
 	DocType        string
@@ -44,6 +44,7 @@ type CapturedSlot struct {
 	Hash           []byte
 	Size           int64
 	MIME, Name     string
+	Title          *string
 	Assets         []CapturedAsset
 }
 
@@ -62,7 +63,7 @@ type CapturedAsset struct {
 }
 
 // captured is one observation of a capture's source: the gate, the space tree and what the actor cannot READ in it
-// (B4), the document slots of the readable posts and every row the write copies of them (B5).
+// the document slots of the readable posts and every row the write copies of them.
 type captured struct {
 	gate       TemplateCapture
 	root       *sourceNode
@@ -78,9 +79,6 @@ type captured struct {
 // the template from the observation in a READ COMMITTED transaction that re-admits the source and ends by finding its
 // structure as observed.
 func (s *TemplateWriteService) CaptureTemplate(ctx context.Context, in CaptureInput) (*CopyResult, error) {
-	if !in.Refresh && in.Kind != "space" && in.Kind != "post" {
-		return nil, fmt.Errorf("createTemplate from a %s source is not built yet: %w", in.Kind, domain.ErrUnavailable)
-	}
 	if err := writer(ctx); err != nil {
 		return nil, err
 	}
@@ -125,8 +123,8 @@ func (s *TemplateWriteService) CaptureTemplate(ctx context.Context, in CaptureIn
 	return result, nil
 }
 
-// writeObserved re-admits the observed source (B2, B4, each captured document's and asset's READ), copies the observation,
-// and ends by finding the source's structure as observed: otherwise CONFLICT and nothing is written (B5).
+// writeObserved re-admits the observed source (the gate, the tree's READ, each captured document's and asset's READ), copies the observation,
+// and ends by finding the source's structure as observed: otherwise CONFLICT and nothing is written.
 func (s *TemplateWriteService) writeObserved(ctx context.Context, tx Transaction, in CaptureInput, observed *captured,
 	staged map[uuid.UUID]*preparedPostDocumentCopy, result *CopyResult, profile CreationProfile) error {
 	current, err := observeCapture(ctx, tx, in, observed)
@@ -147,11 +145,13 @@ func (s *TemplateWriteService) writeObserved(ctx context.Context, tx Transaction
 	if err == nil && !slices.Equal(structure, observed.structure) {
 		err = fmt.Errorf("source changed during capture; try again: %w", domain.ErrConflict)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return EntityChanged(ctx, tx, result.Root)
 }
 
-// observeCapture admits the source (B2), asks READ over it (B4) and lists its documents' slots (B5). The observation
-// (observed nil) reads the tree and every row the write copies; the write re-admits that observation and reads neither.
+// observeCapture admits and reads the source. The write phase re-admits the saved observation.
 func observeCapture(ctx context.Context, tx Transaction, in CaptureInput, observed *captured) (*captured, error) {
 	gate, err := tx.TemplateWrites().CaptureGate(ctx, in.Scope, in.Kind, in.Source, in.Refresh)
 	switch {
@@ -159,38 +159,39 @@ func observeCapture(ctx context.Context, tx Transaction, in CaptureInput, observ
 		return nil, err
 	case !gate.Allowed:
 		return nil, domain.ErrForbidden
-	case gate.Kind != "space" && gate.Kind != "post":
+	case !gate.Ready:
+		return nil, ErrTemplateNotReady
+	case !slices.Contains([]string{"space", "post", "document"}, gate.Kind):
 		return nil, fmt.Errorf("source capture is unavailable for template kind %s: %w", gate.Kind, domain.ErrUnavailable)
 	case gate.SourceType != gate.Kind:
 		return nil, &ValidationError{Message: "source: not a " + gate.Kind, Cause: ErrValidation}
 	}
-	c := &captured{gate: gate, unreadable: map[uuid.UUID]bool{}, entities: []uuid.UUID{in.Source}}
+	c := &captured{gate: gate, unreadable: map[uuid.UUID]bool{}, entities: []uuid.UUID{gate.Source}}
 	if observed != nil {
 		c.root, c.sources = observed.root, observed.sources
 	}
 	posts := c.entities
 	if gate.Kind == "space" {
-		if c.root == nil {
-			if c.root, err = captureSpaceTree(ctx, tx.Graph(), gate.SourceParent, &in.Source); err != nil {
-				return nil, err
-			}
-			if !in.Recursive {
-				c.root.Children = nil // the root keeps its tags, facts, stages and posts (B1)
-			}
-		}
-		if err := c.readable(ctx, tx, observed); err != nil {
+		posts, err = c.readSpace(ctx, tx, observed, in.Recursive)
+		if err != nil {
 			return nil, err
 		}
-		copier := spaceCopier{unreadable: c.unreadable}
-		posts = copier.posts(c.root)
-		copier.visit(c.root, 0, func(node *sourceNode) { c.spaces = append(c.spaces, node.ID) })
-		c.entities = append(slices.Clone(c.spaces), posts...)
 	}
 	if c.slots, err = observeDocumentSlots(ctx, tx.DocumentCreation(), posts); err != nil {
 		return nil, err
 	}
+	if gate.Kind == "document" {
+		if len(c.slots) != 1 || c.slots[0].DocType != "excalidraw" {
+			return nil, domain.ErrInvalid
+		}
+		return c, nil
+	}
 	if observed == nil {
-		c.sources, err = observeSources(ctx, tx, gate.Kind == "post", c.entities, posts)
+		var catalogue *uuid.UUID
+		if gate.Catalogue {
+			catalogue = &in.Source
+		}
+		c.sources, err = observeSources(ctx, tx, catalogue, gate.Kind == "post", c.entities, posts)
 	}
 	return c, err
 }
@@ -200,7 +201,7 @@ func observeDocumentSlots(ctx context.Context, documents DocumentCreationReposit
 	if err != nil {
 		return nil, err
 	}
-	for _, slot := range slots { // a required artifact (blueprints.md:323-327)
+	for _, slot := range slots { // a required artifact
 		if !slot.Readable || slices.ContainsFunc(slot.Assets, func(a CapturedAsset) bool { return !a.Readable }) {
 			return nil, fmt.Errorf("READ on captured document %s: %w", slot.Document, domain.ErrNotFound)
 		}
@@ -208,8 +209,8 @@ func observeDocumentSlots(ctx context.Context, documents DocumentCreationReposit
 	return slots, nil
 }
 
-// observeSources reads every row the write copies of the captured spaces and posts in one read, and each post's body (B5).
-func observeSources(ctx context.Context, tx Transaction, references bool, entities, posts []uuid.UUID) (map[uuid.UUID]PostTemplateSource, error) {
+// observeSources reads every row the write copies of the captured spaces and posts in one read, and each post's body.
+func observeSources(ctx context.Context, tx Transaction, catalogue *uuid.UUID, references bool, entities, posts []uuid.UUID) (map[uuid.UUID]PostTemplateSource, error) {
 	r := tx.PostCreation()
 	rows, err := r.TemplateRows(ctx, entities, true, references) // a captured space's references are its tree's
 	if err != nil {
@@ -220,7 +221,7 @@ func observeSources(ctx context.Context, tx Transaction, references bool, entiti
 		sources[id] = PostTemplateSource{ID: id, Rows: rows[id]}
 	}
 	for _, id := range posts {
-		source, err := r.TemplateBody(ctx, nil, &id, false)
+		source, err := r.TemplateBody(ctx, catalogue, &id, false)
 		if err != nil {
 			return nil, err
 		}
@@ -231,8 +232,11 @@ func observeSources(ctx context.Context, tx Transaction, references bool, entiti
 }
 
 // keeps fails unless the write finds the observed slots: one gone, or a bound asset no longer its document's (a final close
-// can release one), is NOT_FOUND; one the observation did not see, whose content it never pinned, is a CONFLICT (B5).
+// can release one), is NOT_FOUND; one the observation did not see, whose content it never pinned, is a CONFLICT.
 func (c *captured) keeps(observed *captured) error {
+	if c.gate.Source != observed.gate.Source {
+		return domain.ErrConflict
+	}
 	owned, slots := map[uuid.UUID]uuid.UUID{}, map[uuid.UUID]bool{}
 	for _, slot := range c.slots {
 		slots[slot.Document] = true
@@ -257,9 +261,18 @@ func (c *captured) keeps(observed *captured) error {
 	return nil
 }
 
-// readable asks READ on every captured subspace and post in one evaluation (B4); in the write, what the observation could
-// not READ stays omitted, since nothing of it was read.
-func (c *captured) readable(ctx context.Context, tx Transaction, observed *captured) error {
+// readSpace binds the captured Space tree to the current batched READ verdicts.
+func (c *captured) readSpace(ctx context.Context, tx Transaction, observed *captured, recursive bool) ([]uuid.UUID, error) {
+	if c.root == nil {
+		root, err := captureSpaceTree(ctx, tx.Graph(), c.gate.SourceParent, &c.gate.Source)
+		if err != nil {
+			return nil, err
+		}
+		c.root = root
+		if !recursive {
+			root.Children = nil
+		}
+	}
 	var demands []AuthorizationDemand
 	var walk func(*sourceNode)
 	walk = func(node *sourceNode) {
@@ -272,22 +285,25 @@ func (c *captured) readable(ctx context.Context, tx Transaction, observed *captu
 		}
 	}
 	walk(c.root)
-	if len(demands) == 0 {
-		return nil
-	}
-	verdicts, err := tx.PostCreation().EvaluateAuthorization(ctx, demands, false)
-	if err != nil {
-		return err
-	}
-	for _, demand := range demands { // a target the evaluator does not allow, answered or not, is unreadable (fail closed)
-		c.unreadable[demand.Target] = true
-	}
-	for _, verdict := range verdicts {
-		if verdict.Allowed && (observed == nil || !observed.unreadable[verdict.Target]) {
-			c.unreadable[verdict.Target] = false
+	if len(demands) > 0 {
+		verdicts, err := tx.PostCreation().EvaluateAuthorization(ctx, demands, false)
+		if err != nil {
+			return nil, err
+		}
+		for _, demand := range demands {
+			c.unreadable[demand.Target] = true
+		}
+		for _, verdict := range verdicts {
+			if verdict.Allowed && (observed == nil || !observed.unreadable[verdict.Target]) {
+				c.unreadable[verdict.Target] = false
+			}
 		}
 	}
-	return nil
+	copier := spaceCopier{unreadable: c.unreadable}
+	posts := copier.posts(c.root)
+	copier.visit(c.root, 0, func(node *sourceNode) { c.spaces = append(c.spaces, node.ID) })
+	c.entities = append(slices.Clone(c.spaces), posts...)
+	return posts, nil
 }
 
 func (s *TemplateWriteService) writeCapture(ctx context.Context, tx Transaction, in CaptureInput, c *captured,
@@ -310,12 +326,7 @@ func (s *TemplateWriteService) writeCapture(ctx context.Context, tx Transaction,
 		if err := writeTemplateMetadata(ctx, tx, in.Metadata, len(in.Metadata.Facets) > 0); err != nil {
 			return err
 		}
-		tree, err := tx.Posts().RetirementTree(ctx, result.Root)
-		if err != nil {
-			return err
-		}
-		body := slices.DeleteFunc(tree, func(node PostRetirementNode) bool { return node.Depth == 0 })
-		if err := retireContentInTx(ctx, tx, body, SupersedeTemplateDocument); err != nil {
+		if err := retireTemplateBody(ctx, tx, result.Root); err != nil {
 			return err
 		}
 	} else {
@@ -327,8 +338,20 @@ func (s *TemplateWriteService) writeCapture(ctx context.Context, tx Transaction,
 	if err := tx.TemplateWrites().SetTemplateSource(ctx, result.Root, in.Source); err != nil {
 		return err
 	}
+	if c.gate.Kind == "document" {
+		source := c.gate.Source
+		_, err := s.Documents.CreateInTx(ctx, tx, CreateDocumentInput{Parent: result.Root, Role: "standalone",
+			DocType: c.slots[0].DocType, Source: &source, postSnapshot: staged[source]})
+		return err
+	}
 	if c.gate.Kind == "post" {
-		source := c.sources[in.Source]
+		source := c.sources[c.gate.Source]
+		if c.gate.Catalogue {
+			source.blankOffice = make(map[uuid.UUID]*string, len(c.slots))
+			for _, slot := range c.slots {
+				source.blankOffice[slot.Document] = slot.Title
+			}
+		}
 		source.documentCopies = staged
 		_, err := createPostInTx(ctx, tx, CreatePostInput{Parent: result.Root, Blueprint: source.Body}, &source,
 			&SpaceBodyPostInput{Parent: result.Root, Author: author}, s.Documents)
@@ -346,6 +369,14 @@ func (s *TemplateWriteService) writeCapture(ctx context.Context, tx Transaction,
 	return copier.insertReferences(ctx, kept)
 }
 
+func retireTemplateBody(ctx context.Context, tx Transaction, template uuid.UUID) error {
+	tree, err := tx.Posts().RetirementTree(ctx, template)
+	if err != nil {
+		return err
+	}
+	return retireContentInTx(ctx, tx, slices.DeleteFunc(tree, func(node PostRetirementNode) bool { return node.Depth == 0 }), SupersedeTemplateDocument)
+}
+
 // stageCaptured pins one observed slot: every file it copies stays on its observed blob; a Yjs slot's observed bytes
 // get its bound assets' new ids by equal-length substitution (no other text changes) and are staged as a
 // temporary file in the scope's bucket.
@@ -356,7 +387,7 @@ func (s *DocumentService) stageCaptured(ctx context.Context, slot CapturedSlot, 
 	for _, asset := range slot.Assets {
 		prepared.assets[asset.ID], prepared.pins[asset.ID] = uuid.Must(uuid.NewV7()), FilePin{Hash: asset.Hash, Size: asset.Size}
 	}
-	if !slot.Yjs {
+	if len(prepared.assets) == 0 || !slot.Yjs {
 		prepared.pins[*slot.File] = FilePin{Hash: slot.Hash, Size: slot.Size}
 		return prepared, nil
 	}

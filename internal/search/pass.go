@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -21,13 +22,14 @@ func (s *Service) Handle(ctx context.Context, event app.OutboxMessage) error {
 	if err := s.deps.Index.Ensure(ctx); err != nil {
 		return err
 	}
+	types := append(slices.Clone(s.deps.Declarations.Indexed), "template")
 	for after := uuid.Nil; ; {
-		ids, err := s.deps.Store.SearchEntityIDsAfter(ctx, s.deps.Declarations.Indexed, after, passBatch)
+		ids, err := s.deps.Store.SearchEntityIDsAfter(ctx, types, after, passBatch)
 		if err != nil {
 			return err
 		}
 		if len(ids) == 0 {
-			return s.sweepIndex(ctx)
+			break
 		}
 		actions, err := s.documents(ctx, ids)
 		if err != nil {
@@ -38,6 +40,28 @@ func (s *Service) Handle(ctx context.Context, event app.OutboxMessage) error {
 		}
 		after = ids[len(ids)-1]
 	}
+	for after := uuid.Nil; ; {
+		ids, err := s.deps.Store.SearchMessageIDsAfter(ctx, after, passBatch)
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			break
+		}
+		actions, err := s.messageActions(ctx, ids)
+		if err != nil {
+			return err
+		}
+		live := slices.DeleteFunc(actions, func(action searchadapter.Action) bool { return action.Document == nil })
+		if err := s.writeActions(ctx, live); err != nil {
+			return err
+		}
+		after = ids[len(ids)-1]
+	}
+	if err := s.sweepIndex(ctx); err != nil {
+		return err
+	}
+	return s.deps.Index.Publish(ctx)
 }
 
 func (s *Service) sweepIndex(ctx context.Context) error {
@@ -54,10 +78,22 @@ func (s *Service) sweepIndex(ctx context.Context) error {
 		for _, row := range rows {
 			keep[row.ID] = document(s.deps.Declarations, row) != nil
 		}
-		var gone []searchadapter.Action
+		var unknown []uuid.UUID
 		for _, id := range ids {
 			if !keep[id] {
-				gone = append(gone, searchadapter.Action{ID: id})
+				unknown = append(unknown, id)
+			}
+		}
+		var gone []searchadapter.Action
+		if len(unknown) != 0 {
+			messages, err := s.messageActions(ctx, unknown)
+			if err != nil {
+				return err
+			}
+			for _, action := range messages {
+				if action.Document == nil {
+					gone = append(gone, action)
+				}
 			}
 		}
 		if err := s.writeActions(ctx, gone); err != nil {

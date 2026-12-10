@@ -16,6 +16,11 @@ func validatePublicConfigSources(d *ConfigDocument) error {
 	if err := publicURL(d.Authentication.KratosPublicURL, false); err != nil {
 		return fmt.Errorf("config authentication: %w", err)
 	}
+	if d.Authentication.Issuer != "" {
+		if err := publicURL(d.Authentication.Issuer, false); err != nil {
+			return fmt.Errorf("config authentication issuer: %w", err)
+		}
+	}
 	return validateConfigLinks(d)
 }
 

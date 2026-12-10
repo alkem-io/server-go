@@ -45,10 +45,16 @@ SELECT (r.resource_id IS NOT NULL)::boolean AS has_setting,
 FROM admitted a LEFT JOIN rules r ON true;
 
 -- name: GrantCredential :one
-INSERT INTO credential (actor_id, role, resource_id, issued_by, granted_via, expires_at)
-VALUES (sqlc.arg(actor_id)::uuid, sqlc.arg(role)::public.authz_credential_role,
-        sqlc.arg(resource_id)::uuid, sqlc.narg(issued_by)::uuid, sqlc.narg(granted_via)::uuid, sqlc.narg(expires_at)::timestamptz)
-RETURNING id, actor_id, role::public.authz_relation AS role, resource_id, issued_by, expires_at, created_at;
+WITH granted AS (
+ INSERT INTO credential (actor_id, role, resource_id, issued_by, granted_via, expires_at)
+ VALUES (sqlc.arg(actor_id)::uuid, sqlc.arg(role)::public.authz_credential_role,
+         sqlc.arg(resource_id)::uuid, sqlc.narg(issued_by)::uuid, sqlc.narg(granted_via)::uuid, sqlc.narg(expires_at)::timestamptz)
+ RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, issued_by, expires_at, created_at
+), notified AS MATERIALIZED (
+ SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
+)
+SELECT id, actor_id, role, resource_id, issued_by, expires_at, created_at FROM granted
+OFFSET (SELECT count(*) * 0 FROM notified);
 
 -- name: RevokeCredentials :many
 DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[]) OR granted_via=sqlc.narg(granted_via)::uuid RETURNING id;

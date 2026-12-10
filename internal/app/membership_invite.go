@@ -59,6 +59,7 @@ type MembershipTx interface {
 	SetRequestState(ctx context.Context, id uuid.UUID, from, state string, decidedBy *uuid.UUID, withheld []byte) error
 	MissingAncestors(ctx context.Context, resource, actor uuid.UUID, entryRole string, requireOpen bool) ([]uuid.UUID, error)
 	MembershipGrantAdmission
+	MembershipJoinPath(context.Context, uuid.UUID, uuid.UUID, string) ([]MembershipJoinStep, error)
 	HeldRoles(context.Context, uuid.UUID, uuid.UUID) ([]string, error)
 	RetireRequestGrants(context.Context, uuid.UUID) error
 }

@@ -75,7 +75,7 @@ func admitApplication(ctx context.Context, tx MembershipTx, res MembershipResour
 	if status.Applied || status.Invited || status.Member {
 		return fmt.Errorf("actor already has membership or an open request: %w", domain.ErrConflict)
 	}
-	if err := AdmitMembershipGrant(ctx, tx, res.ID, actor, uuid.Nil, res.EntryRole, "apply"); err != nil {
+	if err := AdmitMembershipGrants(ctx, tx, actor, uuid.Nil, res.EntryRole, MembershipPlacement{res.ID, "apply"}); err != nil {
 		return err
 	}
 	if res.ParentType != "space" || status.ParentMember {

@@ -20,73 +20,53 @@ import (
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
-// /messages pages one room from an actor- and room-bound timestamp cursor, renders senders' members,
-// and distinguishes absent from refused rooms.
+// /messages pages one room from a timestamp cursor bound to the actor and the room.
 func TestRoomMessagesPagesBoundTokens(t *testing.T) {
-	viewer, other, room := uuid.New(), uuid.New(), uuid.New()
-	m1 := uuid.New()
-	sync := &fakeClassic{page: app.RoomMessagesPage{
-		Events: []app.MessageView{{Original: app.MessageRecord{ID: m1, Kind: "text", SenderID: &other,
-			OriginServerTS: time.Now(), Payload: json.RawMessage(`{"body":"hi"}`)}}},
-		Next:     "1720000000038",
-		Members:  app.RoomMembership{RoomID: room, Members: []app.RoomMember{{ActorID: other, Membership: "join"}}},
-		Profiles: map[uuid.UUID]app.SyncProfile{other: {DisplayName: "O"}},
-	}}
-	sess := Session{ActorID: viewer, DeviceID: "DEV", Authority: app.MessageAuthorityBearer}
-	routes, h := syncServer(t, sync, sess)
+	viewer, other, room, event := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	const boundary, prior = int64(1720000000038), int64(1720000000042)
+	sync := &fakeClassic{page: app.ConversationSyncPage{Rooms: []app.ConversationSyncRoom{{
+		ID: room, Limited: true, Timeline: []app.MessageRecord{{ID: event, Kind: "text", SenderID: &other,
+			OriginServerTS: time.UnixMilli(boundary), Payload: json.RawMessage(`{"body":"hi"}`)}},
+	}}}}
+	routes, h := syncServer(t, sync, Session{ActorID: viewer, DeviceID: "DEV", Authority: app.MessageAuthorityBearer})
 	path := "/_matrix/client/v3/rooms/" + url.PathEscape(routes.IDs.Room(room)) + "/messages"
-
 	from, err := routes.Tokens.SealBackfill(viewer, room, "1720000000042")
-
 	require.NoError(t, err)
 	code, body := call(t, h, path+"?dir=b&limit=5&from="+url.QueryEscape(from))
 	require.Equal(t, http.StatusOK, code, body)
-	assert.Equal(t, app.RoomMessagesRequest{Actor: viewer, Room: room, Cursor: "1720000000042", Limit: 5}, sync.gotPage)
-	assert.Equal(t, Event(m1), at(body, "chunk", 0, "event_id"))
-	assert.Equal(t, routes.IDs.User(other), at(body, "state", 0, "state_key"))
-	assert.Equal(t, "O", at(body, "state", 0, "content", "displayname"))
+	assert.Equal(t, app.ConversationSyncRead{Room: &room, Before: new(prior), Limit: 5, OmitPosition: true}, sync.gotPage)
+	assert.Equal(t, viewer, sync.gotActor)
+	assert.Equal(t, Event(event), at(body, "chunk", 0, "event_id"))
 	assert.Equal(t, from, body["start"])
 	next, err := routes.Tokens.OpenBackfill(viewer, room, body["end"].(string))
 	require.NoError(t, err)
-	assert.Equal(t, "1720000000038", next, "end continues where the page stopped")
+	assert.Equal(t, "1720000000038", next)
 
 	code, _ = call(t, h, path+"?dir=f&from="+url.QueryEscape(from))
 	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, app.RoomMessagesRequest{Actor: viewer, Room: room, Cursor: "1720000000042", Limit: 10, Forward: true}, sync.gotPage)
+	assert.Equal(t, app.ConversationSyncRead{Room: &room, After: new(prior), Limit: defaultMessagesLimit, OmitPosition: true}, sync.gotPage)
 
-	pos, err := routes.Tokens.seal(tokenConversationSnapshot, app.ConversationSnapshot{Snapshot: "100:105:101"})
+	snapshot, err := routes.Tokens.seal(tokenConversationSnapshot, app.ConversationSnapshot{Snapshot: "100:105:101"})
 	require.NoError(t, err)
-	code, body = call(t, h, path+"?from="+url.QueryEscape(pos))
-	require.Equal(t, http.StatusBadRequest, code)
-	assert.Equal(t, "M_INVALID_PARAM", body["errcode"], "a sync token has no room pagination boundary")
-
-	elsewhere, err := routes.Tokens.SealBackfill(viewer, uuid.New(), "c")
-
+	elsewhere, err := routes.Tokens.SealBackfill(viewer, uuid.New(), "1720000000042")
 	require.NoError(t, err)
-	foreign, err := routes.Tokens.SealBackfill(other, room, "c")
+	foreign, err := routes.Tokens.SealBackfill(other, room, "1720000000042")
 	require.NoError(t, err)
-	for _, bad := range []string{"?from=" + url.QueryEscape(elsewhere), "?from=" + url.QueryEscape(foreign), "?dir=up", "?limit=-1"} {
-		_, body := call(t, h, path+bad)
+	for _, bad := range []string{"?from=" + url.QueryEscape(snapshot), "?from=" + url.QueryEscape(elsewhere),
+		"?from=" + url.QueryEscape(foreign), "?dir=up", "?limit=-1"} {
+		code, body = call(t, h, path+bad)
+		assert.Equal(t, http.StatusBadRequest, code, bad)
 		assert.Equal(t, "M_INVALID_PARAM", body["errcode"], bad)
 	}
 
-	for _, test := range []struct {
-		err    error
-		status int
-		code   string
-	}{
-		{domain.ErrForbidden, http.StatusForbidden, "M_FORBIDDEN"},
-		{domain.ErrNotFound, http.StatusNotFound, "M_NOT_FOUND"},
-	} {
-		sync.pageErr = fmt.Errorf("read: %w", test.err)
-		code, body := call(t, h, path)
-		assert.Equal(t, test.status, code)
-		assert.Equal(t, test.code, body["errcode"])
-		assert.NotContains(t, body, "chunk")
-	}
+	sync.page = app.ConversationSyncPage{}
+	code, body = call(t, h, path)
+	assert.Equal(t, http.StatusForbidden, code)
+	assert.Equal(t, "M_FORBIDDEN", body["errcode"])
+	assert.NotContains(t, body, "chunk")
 	code, _ = call(t, h, "/_matrix/client/v3/rooms/"+url.PathEscape("!"+room.String()+":evil.test")+"/messages")
-	assert.Equal(t, http.StatusNotFound, code, "a foreign room is never resolved")
-	sync.pageErr = fmt.Errorf("db down")
+	assert.Equal(t, http.StatusBadRequest, code)
+	sync.pageErr = errors.New("db down")
 	code, _ = call(t, h, path)
 	assert.Equal(t, http.StatusInternalServerError, code)
 }
@@ -153,7 +133,7 @@ func TestUnrenderableEventsFailTheResponse(t *testing.T) {
 	viewer, room, sender := uuid.New(), uuid.New(), uuid.New()
 	bad := app.MessageView{Original: app.MessageRecord{ID: uuid.New(), Kind: "undeclared", SenderID: &sender, Payload: json.RawMessage(`{}`)}}
 	sync := &fakeClassic{
-		page:    app.RoomMessagesPage{Events: []app.MessageView{bad}},
+		page:    app.ConversationSyncPage{Rooms: []app.ConversationSyncRoom{{ID: room, Timeline: []app.MessageRecord{bad.Original}}}},
 		context: app.RoomContextPage{Event: bad},
 	}
 	routes, h := syncServer(t, sync, Session{ActorID: viewer, DeviceID: "DEV", Authority: app.MessageAuthorityBearer})
@@ -188,14 +168,14 @@ func (failingComputed) Cleared(string) json.RawMessage { return nil }
 // anonymous actor under the same verdicts, and it can never borrow another actor’s history cursor.
 func TestPeekRoutesServeTheAnonymousActor(t *testing.T) {
 	room, other := uuid.New(), uuid.New()
-	sync := &fakeClassic{page: app.RoomMessagesPage{}, state: app.RoomStateView{}}
+	sync := &fakeClassic{page: app.ConversationSyncPage{Rooms: []app.ConversationSyncRoom{{ID: room}}}, state: app.RoomStateView{}}
 	anonymous := Session{ActorID: entity.AnonymousActorID}
 	routes, h := syncServer(t, sync, anonymous)
 	base := "/_matrix/client/v3/rooms/" + url.QueryEscape(routes.IDs.Room(room))
 
 	code, _ := call(t, h, base+"/messages")
 	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, entity.AnonymousActorID, sync.gotPage.Actor)
+	assert.Equal(t, entity.AnonymousActorID, sync.gotActor)
 	require.Equal(t, http.StatusOK, callRaw(t, h, base+"/state").Code)
 	assert.Equal(t, room, sync.gotRoom)
 
@@ -211,10 +191,11 @@ func TestPeekRoutesServeTheAnonymousActor(t *testing.T) {
 
 	// A refused anonymous peek is 404 M_NOT_FOUND on every peek route (an authenticated caller keeps 403).
 	refused := fmt.Errorf("read: %w", domain.ErrForbidden)
-	sync.pageErr, sync.stateErr, sync.contextErr = refused, refused, fmt.Errorf("read: %w", domain.ErrNotFound)
+	sync.page = app.ConversationSyncPage{}
+	sync.stateErr, sync.contextErr = refused, domain.ErrNotFound
 	evil := "/_matrix/client/v3/rooms/" + url.PathEscape("!"+room.String()+":evil.test")
 	for _, path := range []string{base + "/messages", base + "/state", base + "/state/m.room.name", base + "/event/" + url.PathEscape(Event(room)),
-		base + "/context/" + url.PathEscape(Event(room)), evil + "/messages", evil + "/state"} {
+		base + "/context/" + url.PathEscape(Event(room)), evil + "/state"} {
 		code, body := call(t, h, path)
 		assert.Equal(t, http.StatusNotFound, code, path)
 		assert.Equal(t, "M_NOT_FOUND", body["errcode"], path)

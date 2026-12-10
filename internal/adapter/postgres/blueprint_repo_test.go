@@ -28,9 +28,9 @@ func TestRegistryLoaderOutboxBindings(t *testing.T) {
 		if binding.Capability == "activity" {
 			activityBindings++
 		}
-		assert.NotContains(t, []string{"activity.whiteboard.content.modified.v1", "collab.seed.v1", "collab.reset.v1", "file.copy.v1"}, binding.Kind)
+		assert.NotContains(t, []string{"collab.seed.v1", "collab.reset.v1", "file.copy.v1"}, binding.Kind)
 	}
-	require.Equal(t, 11, activityBindings)
+	require.Equal(t, 13, activityBindings)
 }
 
 // TestParseOutboxBindings is a unit test for the outbox binding parser with a

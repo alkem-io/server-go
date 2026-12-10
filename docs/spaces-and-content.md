@@ -185,6 +185,7 @@ Post status is `draft`, `published` or `archived`, moved by `setPostStatus(id, e
 | `reorderPosts` | Manual order within a parent |
 | `deletePost` | Retire the post and everything under it (see Deletion) |
 | `setEvent` | Edit an event's schedule |
+| `setPostPublisher(id, publishedBy, publishedAt)` | Set who published a post and when. Requires `UPDATE_CALLOUT_PUBLISHER` on the post; `publishedBy` must be a user; an omitted argument leaves its column unchanged. Writes a `platform_resource` audit entry (`internal/app/post_update.go`) |
 | `react`, `vote`, `addPollOption`, `updatePollOptions`, `setPollStatus` | Reactions and polls |
 
 ### Forms
@@ -243,14 +244,15 @@ A template is ready when its body root exists and no document under it is still 
 
 ### Creating and editing
 
-`createTemplate(scope, kind, source | init, ...)` needs the template type's creation privilege on the scope (`CREATE`).
+`createTemplate(scope, kind, source | blueprint | init, about, settings, handle)` needs the template type's creation privilege on the scope (`CREATE`). Exactly one of `source`, `blueprint` and `init` supplies the body. `settings` sets the template's settings; a `SPACE` template requires `settings.level`.
 
 - With `source`, it captures live content: a space or subspace into a `SPACE` template (`recursive` controls whether subspaces are included), or a post into a `POST` template. The gate is evaluated in one call: `UPDATE` on the source, `CREATE` on the scope, a live (non-template) source, and the source space's `space-flag-save-as-template` entitlement. The same rule is served as `can.saveAsTemplate` on `Space` and `Post`.
-- With `init`, it creates a section template (`GUIDELINES`, `RESPONSE_DEFAULT`) from one section value with links, or a choice-set template (`CLASSIFICATION`) from 1 to 50 values with unique keys and names.
+- With `blueprint`, it writes the body from a blueprint envelope whose root node has the template's body type, without a live source (`internal/app/template_blueprint.go`). The files the blueprint binds must be readable by the caller and are copied into the template's own storage; the contents of collaborative documents are staged as copies before the write (`internal/app/template_artifact.go`).
+- With `init`, it creates a section template (`GUIDELINES`, `RESPONSE_DEFAULT`) from one section value with links, a choice-set template (`CLASSIFICATION`) from 1 to 50 values with unique keys and names, or — with `init.document` — a template whose body is one new standalone document, created blank, from a document blueprint, from a source document or from a file.
 
 Capture (`internal/app/template_capture.go`) reads the source in one `REPEATABLE READ` snapshot, stages the documents' content, then writes the template in a second transaction that re-checks the gate and confirms the source's structure is unchanged; otherwise it answers `CONFLICT` and writes nothing. Read access is evaluated per node: a subspace or post the caller cannot read is left out and reported in `BlueprintResult.omissions` (`SUBSPACE_UNAVAILABLE`, `POST_UNAVAILABLE`) by its position in the capture, never by id. A document or file the caller cannot read fails the capture. Files are copied into the template's own storage, so a template survives the deletion of its source.
 
-`updateTemplate` edits catalog metadata and, for section and choice-set kinds, the body value. Body rows of structural kinds are edited with the ordinary post, space and document mutations.
+`updateTemplate` edits catalog metadata and, for section and choice-set kinds, the body value. Given a `blueprint`, it replaces the template's body with that blueprint; at most one of `source`, `blueprint` and `init` may be supplied. Body rows of structural kinds are edited with the ordinary post, space and document mutations.
 
 ### Using a template
 
@@ -366,6 +368,7 @@ A caller with neither gets the same answer as for an id that does not exist. Ind
 | `walk(root, types, maxDepth, first, after)` | A typed walk below a root |
 | `spaces(filter, order, first, after)` | Space lists: top level, children of a parent, by account, by membership, most active |
 | `spacePosts`, `spaceEvents`, `post(id)`, `spaceTags` | Post lists, calendar events, one post, tag counts |
+| `myTasks(first, after)` | The open tasks assigned to the caller that the caller can read, across all task boards: earliest due date first, undated tasks last. A task in a column marked done is left out (`internal/app/task_mine.go`) |
 | `templates(scope, kind)`, `templateDefaults(scope)`, `library(filter)` | Template and catalogue lists |
 | `readMeta(ids)` | The about of several nodes by id |
 

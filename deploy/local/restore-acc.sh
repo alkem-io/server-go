@@ -75,6 +75,7 @@ DO $$ BEGIN
 END $$;
 UPDATE storage_target SET endpoint = '/storage' WHERE name = 'local';
 SQL
+sql -d alkemio -c 'VACUUM (ANALYZE)'
 
 echo 'restore-acc: replacing the files'
 docker run --rm -v phoenix-local_storage:/storage -v "$bundle/files.tar.gz:/files.tar.gz:ro" alpine:3.24 sh -ec '

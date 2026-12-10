@@ -95,6 +95,63 @@ func (q *Queries) AttachableFile(ctx context.Context, arg AttachableFileParams) 
 	return i, err
 }
 
+const AvatarRepairAttachment = `-- name: AvatarRepairAttachment :one
+SELECT f.mime,COALESCE((f.content_metadata->>'imageWidth')::int,0)::int AS width,
+ COALESCE((f.content_metadata->>'imageHeight')::int,0)::int AS height,
+ (platform.options->'visual_constraints')::jsonb AS constraints
+FROM file f CROSS JOIN entity_type_config platform
+WHERE f.id=$1::uuid AND f.attachment_state='never' AND platform.entity_type='platform'
+`
+
+type AvatarRepairAttachmentRow struct {
+	Mime        string
+	Width       int32
+	Height      int32
+	Constraints []byte
+}
+
+func (q *Queries) AvatarRepairAttachment(ctx context.Context, id uuid.UUID) (AvatarRepairAttachmentRow, error) {
+	row := q.db.QueryRow(ctx, AvatarRepairAttachment, id)
+	var i AvatarRepairAttachmentRow
+	err := row.Scan(
+		&i.Mime,
+		&i.Width,
+		&i.Height,
+		&i.Constraints,
+	)
+	return i, err
+}
+
+const AvatarRepairTarget = `-- name: AvatarRepairTarget :one
+SELECT p.avatar_file_id,b.entity_id AS bucket,COALESCE(i.external_id::uuid,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS identity,
+ LEAST(b.max_file_size,(platform.options#>>'{upload_flows,avatar,max_file_size}')::bigint)::bigint AS max_size
+FROM profile p JOIN entity e ON e.id=p.entity_id
+JOIN entity_type_config t ON t.entity_type=e.entity_type AND t.is_actor
+JOIN entity_type_config platform ON platform.entity_type='platform'
+JOIN storage_bucket b ON b.entity_id=entity_bucket(e.id)
+LEFT JOIN identity_binding i ON p.avatar_file_id IS NULL AND i.actor_id=e.id AND i.provider='kratos' AND i.state='bound'
+WHERE p.entity_id=$1::uuid
+`
+
+type AvatarRepairTargetRow struct {
+	AvatarFileID *uuid.UUID
+	Bucket       uuid.UUID
+	Identity     uuid.UUID
+	MaxSize      int64
+}
+
+func (q *Queries) AvatarRepairTarget(ctx context.Context, id uuid.UUID) (AvatarRepairTargetRow, error) {
+	row := q.db.QueryRow(ctx, AvatarRepairTarget, id)
+	var i AvatarRepairTargetRow
+	err := row.Scan(
+		&i.AvatarFileID,
+		&i.Bucket,
+		&i.Identity,
+		&i.MaxSize,
+	)
+	return i, err
+}
+
 const BackfillFileDimensions = `-- name: BackfillFileDimensions :execrows
 UPDATE file SET content_metadata=content_metadata||$1::jsonb
 WHERE id=$2::uuid AND content_hash=$3::bytea
@@ -1267,14 +1324,22 @@ func (q *Queries) ReferenceAdmittedFiles(ctx context.Context, arg ReferenceAdmit
 }
 
 const ReleaseOwnerFile = `-- name: ReleaseOwnerFile :exec
-UPDATE file f SET owner_entity_id=NULL WHERE f.owner_entity_id=$1::uuid AND f.id=ANY($2::uuid[])
- AND NOT EXISTS(SELECT FROM profile p WHERE p.entity_id=f.owner_entity_id
-  AND f.id IN (p.avatar_file_id,p.banner_file_id,p.banner_wide_file_id,p.card_file_id))
- AND NOT EXISTS(SELECT FROM gallery_item g WHERE g.owner_entity_id=f.owner_entity_id AND g.file_id=f.id)
- AND NOT EXISTS(SELECT FROM document d WHERE d.id=f.owner_entity_id AND f.id IN (d.preview_file_id,d.content_file_id))
- AND NOT EXISTS(SELECT FROM link l WHERE l.owner_entity_id=f.owner_entity_id AND l.file_id=f.id)
- AND NOT EXISTS(SELECT FROM message m WHERE m.scope_id=f.owner_entity_id AND m.media_file_id=f.id)
- AND NOT EXISTS(SELECT FROM attestation a WHERE a.subject_entity_id=f.owner_entity_id AND a.payload_file_id=f.id)
+WITH released AS (
+ DELETE FROM file f WHERE f.owner_entity_id=$1::uuid AND f.id=ANY($2::uuid[])
+  AND NOT EXISTS(SELECT FROM profile p WHERE p.entity_id=f.owner_entity_id
+   AND f.id IN (p.avatar_file_id,p.banner_file_id,p.banner_wide_file_id,p.card_file_id))
+  AND NOT EXISTS(SELECT FROM gallery_item g WHERE g.owner_entity_id=f.owner_entity_id AND g.file_id=f.id)
+  AND NOT EXISTS(SELECT FROM document d WHERE d.id=f.owner_entity_id AND f.id IN (d.preview_file_id,d.content_file_id))
+  AND NOT EXISTS(SELECT FROM link l WHERE l.owner_entity_id=f.owner_entity_id AND l.file_id=f.id)
+  AND NOT EXISTS(SELECT FROM message m WHERE m.scope_id=f.owner_entity_id AND m.media_file_id=f.id)
+  AND NOT EXISTS(SELECT FROM attestation a WHERE a.subject_entity_id=f.owner_entity_id AND a.payload_file_id=f.id)
+ RETURNING f.id
+), tokens AS MATERIALIZED (
+ -- Keep the token delete on the released key interval, as DetachFileReferences does.
+ SELECT array_agg(id ORDER BY id) AS ids FROM released
+)
+DELETE FROM access_tokens t USING tokens k
+WHERE t.file_id BETWEEN k.ids[1] AND k.ids[cardinality(k.ids)] AND t.file_id=ANY(k.ids)
 `
 
 type ReleaseOwnerFileParams struct {
@@ -1282,7 +1347,8 @@ type ReleaseOwnerFileParams struct {
 	Files []uuid.UUID
 }
 
-// The shared Go release checks saved text first. Clear the owner only after its last direct carrier (files.md §3).
+// The shared Go release checks saved text first. After the owner's last direct carrier the file row goes with its WOPI tokens
+// and its blob stays.
 func (q *Queries) ReleaseOwnerFile(ctx context.Context, arg ReleaseOwnerFileParams) error {
 	_, err := q.db.Exec(ctx, ReleaseOwnerFile, arg.Owner, arg.Files)
 	return err
@@ -1841,37 +1907,52 @@ WITH slot AS (
   card_alt=CASE WHEN $1::text='card' THEN $3::text ELSE p.card_alt END,
   updated_at=now()
  WHERE p.entity_id=$4::uuid
-  AND ($5::uuid IS NULL OR $5::uuid =
+  AND (NOT $5::boolean OR p.avatar_file_id IS NULL)
+  AND ($6::uuid IS NULL OR $6::uuid =
    CASE $1::text WHEN 'avatar' THEN p.avatar_file_id WHEN 'banner' THEN p.banner_file_id
     WHEN 'banner_wide' THEN p.banner_wide_file_id WHEN 'card' THEN p.card_file_id END)
  RETURNING p.entity_id, CASE $1::text WHEN 'avatar' THEN old.avatar_file_id WHEN 'banner' THEN old.banner_file_id
   WHEN 'banner_wide' THEN old.banner_wide_file_id WHEN 'card' THEN old.card_file_id END AS displaced
 ), touched AS (
  UPDATE entity e SET updated_at=now() FROM slot WHERE e.id=slot.entity_id
+ RETURNING e.entity_type,slot.displaced
 )
-SELECT COALESCE(displaced,'00000000-0000-0000-0000-000000000000')::uuid AS displaced FROM slot
+SELECT COALESCE(t.displaced,'00000000-0000-0000-0000-000000000000')::uuid AS displaced,
+ ($1::text='avatar' AND EXISTS (
+  SELECT FROM entity_type_config c WHERE c.entity_type=t.entity_type AND NOT public.face_is_fixed(c.options)
+   AND (c.is_actor OR t.entity_type='room' OR c.options#>'{messaging,matrix_space}'='true'::jsonb)
+ ))::boolean AS matrix_avatar
+FROM touched t
 `
 
 type SetProfileSlotFileParams struct {
-	Slot         string
-	File         *uuid.UUID
-	Alt          *string
-	Owner        uuid.UUID
-	ExpectedFile *uuid.UUID
+	Slot            string
+	File            *uuid.UUID
+	Alt             *string
+	Owner           uuid.UUID
+	OnlyEmptyAvatar bool
+	ExpectedFile    *uuid.UUID
+}
+
+type SetProfileSlotFileRow struct {
+	Displaced    uuid.UUID
+	MatrixAvatar bool
 }
 
 // Return the file displaced by the write. OLD is the row the UPDATE actually changed, including after a concurrent update.
-func (q *Queries) SetProfileSlotFile(ctx context.Context, arg SetProfileSlotFileParams) (uuid.UUID, error) {
+// Return avatar locator eligibility from the touched owner’s declared type.
+func (q *Queries) SetProfileSlotFile(ctx context.Context, arg SetProfileSlotFileParams) (SetProfileSlotFileRow, error) {
 	row := q.db.QueryRow(ctx, SetProfileSlotFile,
 		arg.Slot,
 		arg.File,
 		arg.Alt,
 		arg.Owner,
+		arg.OnlyEmptyAvatar,
 		arg.ExpectedFile,
 	)
-	var displaced uuid.UUID
-	err := row.Scan(&displaced)
-	return displaced, err
+	var i SetProfileSlotFileRow
+	err := row.Scan(&i.Displaced, &i.MatrixAvatar)
+	return i, err
 }
 
 const StartBlobReplicaPut = `-- name: StartBlobReplicaPut :execrows

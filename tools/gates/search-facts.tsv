@@ -1,9 +1,9 @@
 write	cover	reason	test
 internal/adapter/postgres/actor_repo.go:replaceLabels:label	entity.changed.v1	setLabels with an explicit choice set	TestEntityChangedActors
-internal/adapter/postgres/actor_repo.go:replaceLabelsByName:label	entity.changed.v1	updateSpace, updatePost and updateActor tags, setLabels by name; a template metadata edit writes a template, never indexed	TestEntityChangedActors
+internal/adapter/postgres/actor_repo.go:replaceLabelsByName:label	entity.changed.v1	updateSpace, updatePost and updateActor tags, setLabels by name; template metadata intents enqueue the changed template	TestEntityChangedActors
 internal/adapter/postgres/actor_repo.go:writeLabels:label	entity.changed.v1	under replaceLabels and replaceLabelsByName, and the labels of an organization created through createOrganization	TestEntityChangedSpaceUpdate
 internal/adapter/postgres/post_write.go:replaceEventType:label	entity.changed.v1	setEvent	TestEntityChangedPostEvent
-internal/adapter/postgres/queries/about_location.sql:PatchProfile:profile	entity.changed.v1	updateSpace and updateActor enqueue the changed profile; creation uses its bound fact or entity.changed.v1, and template and catalogue profiles are not indexed	TestEntityChangedSpaceUpdate
+internal/adapter/postgres/queries/about_location.sql:PatchProfile:profile	entity.changed.v1	updateSpace and updateActor enqueue the changed profile; creation uses its bound fact or entity.changed.v1; template metadata and capture refresh also reconcile	TestEntityChangedSpaceUpdate
 internal/adapter/postgres/queries/about_location.sql:StoreAboutCoordinates:profile	exempt	no-text-change: geocoding updates latitude and longitude only, preserving the indexed city and country	
 internal/adapter/postgres/queries/actor_lifecycle.sql:DropParkedActorRows:label	entity.changed.v1	an actor park, in appendLifecycle	TestEntityChangedActors
 internal/adapter/postgres/queries/actor_lifecycle.sql:EraseActorProfileAttributes:label	entity.changed.v1	an actor park, in appendLifecycle	TestEntityChangedActors
@@ -13,6 +13,7 @@ internal/adapter/postgres/queries/actor_lifecycle.sql:ScrubParkedActorProfile:pr
 internal/adapter/postgres/queries/bootstrap.sql:InsertSeedAssistant:entity	exempt	seed: the start-up seed's assistant	
 internal/adapter/postgres/queries/bootstrap.sql:InsertSeedAssistantCapabilities:label	exempt	seed: the start-up seed's assistant capabilities	
 internal/adapter/postgres/queries/catalogue_write.sql:InsertGraphHub:entity	exempt	not-indexed-type: an innovation hub	
+internal/adapter/postgres/queries/collaboration.sql:SaveCollaborationDocument:document	entity.changed.v1	committed checkpoint metadata after the writer saves content	TestEntityChangedDocuments
 internal/adapter/postgres/queries/conversation_create.sql:InsertConversationRoom:entity	exempt	not-indexed-type: a room	
 internal/adapter/postgres/queries/conversation_moderation.sql:RenameGroupConversation:profile	exempt	not-indexed-type: a room's profile	
 internal/adapter/postgres/queries/create_graph.sql:InsertGraphBodyPost:entity	entity.changed.v1	content creation; post.published.v1 or post.response.created.v1 when enqueued instead	TestEntityChangedPosts
@@ -22,7 +23,7 @@ internal/adapter/postgres/queries/create_graph.sql:InsertGraphPack:entity	exempt
 internal/adapter/postgres/queries/create_graph.sql:InsertGraphReadAssistantCapabilities:label	exempt	no-text-change: capability labels of a new user, never tags	
 internal/adapter/postgres/queries/create_graph.sql:InsertGraphRoom:entity	exempt	not-indexed-type: a room	
 internal/adapter/postgres/queries/create_graph.sql:InsertGraphSpace:entity	entity.changed.v1	space creation; space.created.v1 or activity.subspace.created.v1 when enqueued instead; the start-up seed's default space enqueues none, the backfill of a created index and the nightly pass index it	TestEntityChangedSpaceCreationWrites
-internal/adapter/postgres/queries/create_graph.sql:InsertGraphTemplate:entity	exempt	not-indexed-type: a template	
+internal/adapter/postgres/queries/create_graph.sql:InsertGraphTemplate:entity	entity.changed.v1	createTemplate initialization and capture write the catalogue root; bootstrap is covered by the shared backfill	TestEntityChangedCatalogueTemplates
 internal/adapter/postgres/queries/create_graph.sql:InsertGraphUser:entity	identity.registered.v1	user registration	TestIdentityProvisionWithoutActorScope
 internal/adapter/postgres/queries/create_graph.sql:SetGraphSpaceCopy:profile	entity.changed.v1	space creation from a template, with InsertGraphSpace; space.created.v1 or activity.subspace.created.v1 when enqueued instead	TestEntityChangedSpaceCreationWrites
 internal/adapter/postgres/queries/document_create.sql:CreateDocument:entity	entity.changed.v1	CreateInTx	TestEntityChangedDocuments
@@ -30,8 +31,11 @@ internal/adapter/postgres/queries/document_delete.sql:ClearDocumentContent:profi
 internal/adapter/postgres/queries/document_delete.sql:TombstoneDocument:entity	document.deleted.v1	document deletion	TestEntityChangedDocuments
 internal/adapter/postgres/queries/document_post.sql:AdoptPostDraft:document	entity.changed.v1	inside the post's creation, with InsertGraphBodyPost; the new post's descendants are reconciled with it; post.published.v1 or post.response.created.v1 when enqueued instead	TestEntityChangedPostCreationWrites
 internal/adapter/postgres/queries/document_post.sql:AdoptPostDraft:entity	entity.changed.v1	inside the post's creation, with InsertGraphBodyPost; the new post's descendants are reconciled with it; post.published.v1 or post.response.created.v1 when enqueued instead	TestEntityChangedPostCreationWrites
+internal/adapter/postgres/queries/document_replace.sql:AttachDocumentContent:document	exempt	no-text-change: publication is covered by createDocument or the checkpoint metadata transaction; the first Collaboration attachment alone is not a saved revision	
 internal/adapter/postgres/queries/document_update.sql:UpdateDocument:profile	entity.changed.v1	document update; the rename on ingest	TestEntityChangedDocuments
 internal/adapter/postgres/queries/file.sql:RenameContentDocument:profile	entity.changed.v1	RenameContentDocument	TestEntityChangedDocuments
+internal/adapter/postgres/queries/file.sql:ReplaceFileContent:document	entity.changed.v1	current Office or PDF revision; Collaboration emits at metadata commit	TestReplaceFileContentRepointsTheFileInPlace
+internal/adapter/postgres/queries/file.sql:ReplaceFileContent:file	entity.changed.v1	current Office or PDF revision; preview and unrelated file bytes have no search target	TestReplaceFileContentRepointsTheFileInPlace
 internal/adapter/postgres/queries/file.sql:RewriteOwnerTexts:profile	exempt	no-text-change: rewrites file links inside a description	
 internal/adapter/postgres/queries/membership_request.sql:CreateMembershipRequest:entity	exempt	not-indexed-type: a membership request	
 internal/adapter/postgres/queries/offer.sql:InsertOffer:entity	exempt	not-indexed-type: an offer	
@@ -47,7 +51,7 @@ internal/adapter/postgres/queries/post_write.sql:MovePostParent:entity	entity.ch
 internal/adapter/postgres/queries/post_write.sql:MovePostPlacement:post	entity.changed.v1	post move	TestEntityChangedPosts
 internal/adapter/postgres/queries/post_write.sql:RenamePostRoom:profile	exempt	not-indexed-type: a room's profile	
 internal/adapter/postgres/queries/post_write.sql:SetTemplatePostKinds:post	exempt	not-indexed-type: template authoring content is excluded from search	
-internal/adapter/postgres/queries/post_write.sql:TombstoneRetiredPosts:entity	entity.changed.v1	post deletion	TestEntityChangedPosts
+internal/adapter/postgres/queries/post_write.sql:TombstoneRetiredPosts:entity	entity.changed.v1	post and catalogue retirement reconcile their roots	TestEntityChangedPosts
 internal/adapter/postgres/queries/post_write.sql:UpdatePostProfile:profile	entity.changed.v1	post update	TestEntityChangedPosts
 internal/adapter/postgres/queries/space_move.sql:ReparentSpace:entity	entity.changed.v1	moveSpace names the moved space; the projection brings what is under it	TestEntityChangedSpaceMove
 internal/adapter/postgres/queries/space_write.sql:RenameContentRooms:profile	exempt	not-indexed-type: rooms' profiles	
@@ -56,5 +60,5 @@ internal/adapter/postgres/queries/stage_write.sql:ClearChoiceVotes:label	exempt	
 internal/adapter/postgres/queries/stage_write.sql:ReflowStagePosts:post	entity.changed.v1	stage deletion; the reflowed posts are the subjects	TestEntityChangedPosts
 internal/adapter/postgres/queries/stage_write.sql:RemoveActorChoices:label	exempt	not-indexed-type: reaction and vote labels, never tags	
 internal/adapter/postgres/queries/template_write.sql:UpdateSpaceClassification:label	exempt	not-indexed-type: classification labels, never tags	
-internal/adapter/postgres/queries/transfer.sql:TransferParent:entity	exempt	not-indexed-type: account transfers reparent packs, hubs and virtual contributors; space transfers only change the host reference, and those reparented subtrees have no indexed content	TestTransferResourceOverHTTP
+internal/adapter/postgres/queries/transfer.sql:TransferParent:entity	exempt	not-indexed-type: account transfers leave each template document’s pack scope unchanged; space transfers change only the host reference	TestTransferResourceOverHTTP
 db/schema.sql:trg_stage_reflow:post	exempt	database-internal: the stage-reflow trigger function	

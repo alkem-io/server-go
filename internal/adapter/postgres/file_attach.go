@@ -3,11 +3,13 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
@@ -19,7 +21,18 @@ import (
 // which the file read permission reads (set writes both). A slot's previous file loses its owner with the owner's last use of it.
 func (s *Store) AttachFile(ctx context.Context, attachment app.FileAttachment, privilege string, decide func(app.AttachableFile) (*float64, error)) (uuid.UUID, error) {
 	return writeValue(ctx, s, func(ctx context.Context, bound *BoundStore) (uuid.UUID, error) {
-		subject, err := bound.attachableFile(ctx, attachment.Owner, attachment.File, attachment.Destination, privilege)
+		var subject app.AttachableFile
+		var err error
+		if attachment.AvatarRepair == nil {
+			subject, err = bound.attachableFile(ctx, attachment.Owner, attachment.File, attachment.Destination, privilege)
+		} else {
+			row, readErr := bound.q.AvatarRepairAttachment(ctx, attachment.File)
+			subject = app.AttachableFile{Mime: row.Mime, ImageWidth: int(row.Width), ImageHeight: int(row.Height)}
+			err = mapErr(readErr)
+			if err == nil {
+				err = json.Unmarshal(row.Constraints, &subject.Constraints)
+			}
+		}
 		if err != nil {
 			return uuid.Nil, err
 		}
@@ -28,14 +41,28 @@ func (s *Store) AttachFile(ctx context.Context, attachment app.FileAttachment, p
 			return uuid.Nil, err
 		}
 		author := app.VerdictActor(ctx)
-		attachment.File, err = bound.fileForAttachment(ctx, attachment, subject, author)
+		if attachment.AvatarRepair == nil {
+			attachment.File, err = bound.fileForAttachment(ctx, attachment, subject, author)
+			if err != nil {
+				return uuid.Nil, err
+			}
+		}
+		err = bound.writeFileAttachment(ctx, attachment, aspect, author, subject.Mime)
+		if attachment.AvatarRepair != nil && errors.Is(err, pgx.ErrNoRows) {
+			winner, err := bound.q.AvatarRepairTarget(ctx, attachment.Owner)
+			if err != nil || winner.AvatarFileID == nil {
+				return uuid.Nil, errors.Join(domain.ErrConflict, mapErr(err))
+			}
+			return *winner.AvatarFileID, bound.Audit().Append(ctx, attachment.AvatarRepair)
+		}
 		if err != nil {
 			return uuid.Nil, err
 		}
-		if err := bound.writeFileAttachment(ctx, attachment, aspect, author, subject.Mime); err != nil {
-			return uuid.Nil, err
+		err = ownFiles(ctx, bound.q, sqlc.ReferenceAdmittedFilesParams{Owner: attachment.Owner, Files: []uuid.UUID{attachment.File}})
+		if err == nil && attachment.AvatarRepair != nil {
+			err = bound.Audit().Append(ctx, attachment.AvatarRepair)
 		}
-		return attachment.File, ownFiles(ctx, bound.q, sqlc.ReferenceAdmittedFilesParams{Owner: attachment.Owner, Files: []uuid.UUID{attachment.File}})
+		return attachment.File, err
 	})
 }
 
@@ -65,6 +92,9 @@ func (s *BoundStore) writeFileAttachment(ctx context.Context, attachment app.Fil
 		tx := transaction{BoundStore: s}
 		return tx.Enqueue(ctx, events)
 	default:
+		if attachment.AvatarRepair != nil {
+			return s.writeProfileSlot(ctx, sqlc.SetProfileSlotFileParams{Owner: attachment.Owner, Slot: attachment.Destination, File: &attachment.File, OnlyEmptyAvatar: true})
+		}
 		if err := s.setProfileSlot(ctx, attachment.Owner, attachment.Destination, attachment.File, attachment.Alt); err != nil {
 			return err
 		}
@@ -192,7 +222,7 @@ func (s *Store) DetachFile(ctx context.Context, owner, file uuid.UUID, destinati
 		case "gallery":
 			err = bound.q.RemoveGalleryItem(ctx, sqlc.RemoveGalleryItemParams{Owner: owner, File: file})
 		default:
-			_, err = bound.q.SetProfileSlotFile(ctx, sqlc.SetProfileSlotFileParams{Owner: owner, Slot: destination, ExpectedFile: &file})
+			return bound.writeProfileSlot(ctx, sqlc.SetProfileSlotFileParams{Owner: owner, Slot: destination, ExpectedFile: &file})
 		}
 		if err != nil {
 			return err
@@ -218,14 +248,32 @@ func (s *BoundStore) attachableFile(ctx context.Context, owner, file uuid.UUID, 
 // setProfileSlot names the file in the owner's profile slot; the file the slot named before keeps its owner only while the
 // owner still uses it.
 func (s *BoundStore) setProfileSlot(ctx context.Context, owner uuid.UUID, slot string, file uuid.UUID, alt *string) error {
-	previous, err := s.q.SetProfileSlotFile(ctx, sqlc.SetProfileSlotFileParams{Owner: owner, Slot: slot, File: &file, Alt: alt})
+	return s.writeProfileSlot(ctx, sqlc.SetProfileSlotFileParams{Owner: owner, Slot: slot, File: &file, Alt: alt})
+}
+
+func (s *BoundStore) writeProfileSlot(ctx context.Context, in sqlc.SetProfileSlotFileParams) error {
+	slot, err := s.q.SetProfileSlotFile(ctx, in)
 	if err != nil {
 		return mapErr(err)
 	}
-	if previous == uuid.Nil || previous == file {
+	if slot.MatrixAvatar {
+		if err := s.q.SetProfileMatrixAvatarLocator(ctx, sqlc.SetProfileMatrixAvatarLocatorParams{
+			Owner: in.Owner, Previous: slot.Displaced, File: in.File,
+		}); err != nil {
+			return mapErr(err)
+		}
+	}
+	if slot.Displaced == uuid.Nil || in.File != nil && slot.Displaced == *in.File {
 		return nil
 	}
-	return s.releaseOwnerFiles(ctx, owner, previous)
+	return s.releaseOwnerFiles(ctx, in.Owner, slot.Displaced)
+}
+
+func (s *Store) AvatarRepairTarget(ctx context.Context, id uuid.UUID) (app.AvatarRepairTarget, error) {
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (app.AvatarRepairTarget, error) {
+		row, err := bound.q.AvatarRepairTarget(ctx, id)
+		return app.AvatarRepairTarget{File: row.AvatarFileID, Bucket: row.Bucket, Identity: row.Identity, Limit: row.MaxSize}, mapErr(err)
+	})
 }
 
 func (s *BoundStore) releaseOwnerFiles(ctx context.Context, owner uuid.UUID, files ...uuid.UUID) error {

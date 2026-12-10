@@ -681,7 +681,7 @@ func TestMCPListWhiteboardsOverHTTP(t *testing.T) {
 	require.NoError(t, err)
 	deps := spacesRouterFixture(t)
 	deps.cfg.Identity.PublicBaseURL = "https://client.test"
-	auth := middleware.AuthConfig{Bearer: mcpTestBearer{"list-member": f.member, "list-outsider": f.outsider, "list-assistant": assistant},
+	auth := middleware.AuthConfig{Bearer: mcpTestBearer{"list-member": f.member, "list-admin": f.admin, "list-outsider": f.outsider, "list-assistant": assistant},
 		Resolve: func(_ context.Context, id, _ uuid.UUID) (app.ActorContext, error) {
 			return app.ActorContext{Requester: id, Effective: id}, nil
 		}}
@@ -818,7 +818,7 @@ func TestMCPListWhiteboardsOverHTTP(t *testing.T) {
 		require.True(t, failed)
 		require.Contains(t, message, "[VALIDATION]")
 	}
-	for _, query := range []string{"ListMCPWhiteboardCandidates", "ReadSubtreePage"} {
+	for _, query := range []string{"ListMCPWhiteboardCandidates", "ReadKeyedFaces"} {
 		faults.fail.Store(&query)
 		message, failed := invoke("list-member", "", "")
 		require.True(t, failed)
@@ -834,9 +834,11 @@ func TestMCPListWhiteboardsOverHTTP(t *testing.T) {
  SELECT create_entity_with_profile('post',$1,NULL,'Private callout response',NULL,NULL,$2),'document' RETURNING id`,
 		callout, f.outsider).Scan(&privateResponse))
 	outsideBoard := addBoard(privateResponse, f.outsider, "outside-response-board", "")
+	beforePages := faults.pages.Load()
 	mine, _ := list("list-outsider", `,"arguments":{"filter":"my_contributions","sortBy":"recent"}`)
 	require.Len(t, mine, 1)
 	require.Equal(t, outsideBoard, mine[0].ID)
+	require.Equal(t, beforePages+1, faults.pages.Load(), "the masked ancestor leaves the admitted board on the hydrated page")
 	require.Empty(t, mine[0].Context, "a readable response does not disclose its inaccessible callout")
 	require.Empty(t, mine[0].URL)
 
@@ -851,7 +853,11 @@ func assertMCPWhiteboardContinuation(t *testing.T, f *documentFixture, faults *m
 	require.NoError(t, err)
 	_, err = f.pool.Exec(ctx, `DELETE FROM profile WHERE entity_id=$1`, f.whiteboard)
 	require.NoError(t, err)
-	type row struct{ ID uuid.UUID }
+	type row struct {
+		ID                     uuid.UUID
+		Name, Description, URL string
+		Context                map[string]uuid.UUID
+	}
 	readPage := func(token, sort, cursor string, size int) ([]row, string) {
 		t.Helper()
 		args := map[string]any{"sortBy": sort, "limit": size}
@@ -885,6 +891,15 @@ func assertMCPWhiteboardContinuation(t *testing.T, f *documentFixture, faults *m
 		}
 		require.Empty(t, cursor)
 	}
+	admin, end := readPage("list-admin", "recent", "", 100)
+	require.Empty(t, end)
+	require.Greater(t, len(admin), 1)
+	adminFirst, next := readPage("list-admin", "recent", "", 1)
+	require.Equal(t, admin[:1], adminFirst)
+	require.NotEmpty(t, next)
+	adminTail, end := readPage("list-admin", "recent", next, 100)
+	require.Equal(t, admin[1:], adminTail)
+	require.Empty(t, end)
 	first, anchor := readPage("list-member", "name", "", 1)
 	require.NotEmpty(t, anchor)
 	args := fmt.Sprintf(`,"arguments":{"sortBy":"name","cursor":%q,"limit":1}`, anchor)
@@ -910,7 +925,7 @@ func assertMCPWhiteboardContinuation(t *testing.T, f *documentFixture, faults *m
 	require.Empty(t, first)
 	require.NotEmpty(t, anchor)
 	require.Equal(t, beforeSamples+3, faults.samples.Load())
-	require.Equal(t, beforePages+3, faults.pages.Load())
+	require.Equal(t, beforePages, faults.pages.Load(), "empty continued pages do not load faces")
 	var withheld uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT id FROM entity WHERE handle LIKE 'sparse-board-%' ORDER BY id OFFSET 706 LIMIT 1`).Scan(&withheld))
 	sealed, err := base64.RawURLEncoding.DecodeString(anchor)
@@ -927,6 +942,8 @@ func assertMCPWhiteboardContinuation(t *testing.T, f *documentFixture, faults *m
 		require.Contains(t, message, "[VALIDATION]")
 	}
 	tail, end := readPage("list-outsider", "recent", anchor, 100)
+	require.NotNil(t, faults.sampleAfter.Load())
+	require.Equal(t, withheld, *faults.sampleAfter.Load(), "continuation resumes after the denied last visited position")
 	require.Len(t, tail, 2)
 	require.Equal(t, outsideBoard, tail[0].ID)
 	require.Equal(t, f.publicBoard, tail[1].ID)
@@ -1569,6 +1586,7 @@ func (t *templateNavigationTrace) TraceQueryStart(ctx context.Context, conn *pgx
 }
 
 func TestMCPNavigateTemplatesOverHTTP(t *testing.T) {
+	t.Setenv("ELASTICSEARCH_URL", "") // This fixture covers list/details and the unavailable-search response.
 	unsetDocumentOpen(t)
 	files := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", files.serve(t))

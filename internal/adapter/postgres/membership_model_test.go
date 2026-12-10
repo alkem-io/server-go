@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	deploymentconfig "github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/domain/entity"
@@ -24,6 +25,19 @@ func TestMembershipAdmissionChecksEveryAncestorBeyondTheImmediateParent(t *testi
 	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Root','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"closed","allow_platform_support_as_admin":false,"visibility":"active"}',(SELECT id FROM entity WHERE entity_type='account' AND parent_id=$2),'00000000-0000-0000-0000-00000000000b')`, "ancestor-"+uuid.NewString(), actor).Scan(&root))
 	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph($1,'parent','Parent','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"closed","allow_platform_support_as_admin":false}',NULL,'00000000-0000-0000-0000-00000000000b')`, root).Scan(&parent))
 	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph($1,'leaf','Leaf','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"closed","allow_platform_support_as_admin":false}',NULL,'00000000-0000-0000-0000-00000000000b')`, parent).Scan(&leaf))
+	t.Run("preview placements", func(t *testing.T) {
+		q := sqlc.New(pool)
+		path, err := q.MembershipMissingAncestors(ctx, sqlc.MembershipMissingAncestorsParams{
+			Resource: leaf, Actor: actor, EntryRole: "member", IncludePath: true,
+		})
+		require.NoError(t, err)
+		require.Len(t, path, 3)
+		require.Equal(t, []uuid.UUID{root, parent, leaf}, []uuid.UUID{path[0].ID, path[1].ID, path[2].ID})
+		rows, err := q.RoleCapacity(ctx, sqlc.RoleCapacityParams{Resources: []uuid.UUID{root, parent, leaf},
+			Actor: actor, Role: "member", Modes: []string{"", "", "join"}})
+		require.NoError(t, err)
+		require.Len(t, rows, 3)
+	})
 	// The chain is deliberately incomplete only inside this uncommitted unit.
 	// Queue the leaf first so its deferred check runs before the parent;
 	// every trigger stays enabled and the failed unit admits no credentials.

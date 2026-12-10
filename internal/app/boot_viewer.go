@@ -15,7 +15,6 @@ type ViewerAccount struct {
 	CanCreate          json.RawMessage       `json:"canCreate"`
 	Hosted             ViewerHosted          `json:"hosted"`
 	AssignmentsAllowed bool                  `json:"-"` // the request actor holds planAssignments' declared field privilege
-	HostedUnread       bool                  `json:"-"` // its row was read without hosted (after the page): a selected hosted answers the marker
 	Assignments        []SpacePlanAssignment `json:"-"` // AccountSummary.planAssignments when asked and allowed
 }
 

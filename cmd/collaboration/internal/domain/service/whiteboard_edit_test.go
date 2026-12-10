@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +53,9 @@ func TestWhiteboardSceneReadsTheActiveRoomWithoutSaving(t *testing.T) {
 	require.Equal(t, "https://example.test/asset", scene.Files.GetOrNull("asset"))
 	_, err := deps.storedState(t.Context(), string(document))
 	require.Error(t, err, "the room changed before its first checkpoint")
+	readText := NewWhiteboardTextReader(deps.Metadata, deps.Checkpoint)
+	_, err = readText(t.Context(), document)
+	require.ErrorIs(t, err, ErrSavedContent, "unsaved live edits never enter the searchable text")
 }
 
 func TestWhiteboardEditUsesLiveRoomAndCheckpoint(t *testing.T) {
@@ -110,6 +114,13 @@ func TestWhiteboardEditUsesLiveRoomAndCheckpoint(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "arrow", bound.Get(string(arrow)))
 	require.Equal(t, "text", bound.Get(string(results.AddedElementIDs[2])))
+
+	readText := NewWhiteboardTextReader(deps.Metadata, deps.Checkpoint)
+	indexed, err := readText(t.Context(), document)
+	require.NoError(t, err)
+	require.Contains(t, indexed, label)
+	require.Contains(t, indexed, text)
+	require.Equal(t, 1, strings.Count(indexed, text), "the deleted text shape is excluded")
 
 	missing := WhiteboardElementID("missing")
 	refused := manager.EditWhiteboard(t.Context(), id, WhiteboardEdit{Actor: actor, Operations: []WhiteboardOperation{

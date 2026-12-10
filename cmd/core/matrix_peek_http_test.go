@@ -57,7 +57,7 @@ func TestMatrixPeekHTTP(t *testing.T) {
 	core, err := coreServiceActor(ctx, store)
 	require.NoError(t, err)
 	auth := buildAuthConfig(ctx, cfg, store, cookies)
-	routes, err := conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, convHostedBearer{}, zap.NewNop())
+	routes, err := conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, convHostedBearer{}, nil, zap.NewNop())
 	require.NoError(t, err)
 	router := chi.NewRouter()
 	routes.mount(router, zap.NewNop())

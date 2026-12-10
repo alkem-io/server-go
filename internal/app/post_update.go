@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/audit"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -44,6 +45,7 @@ type PostCarrierChanges struct {
 }
 
 type PostWriteRepository interface {
+	SetPublisher(ctx context.Context, id uuid.UUID, publisher *uuid.UUID, at *time.Time) error
 	State(ctx context.Context, actor, post uuid.UUID, privileges ...string) (*PostWriteState, error)
 	StatusTransition(ctx context.Context, status, event string) (PostTransition, error)
 	Event(ctx context.Context, id uuid.UUID, event EventWrite) error
@@ -59,6 +61,27 @@ type PostWriteRepository interface {
 	Tombstone(ctx context.Context, nodes []PostRetirementNode) error
 	Update(context.Context, uuid.UUID, UpdatePostInput) error
 	ApplyStatus(context.Context, uuid.UUID, uuid.UUID, string) (bool, error)
+}
+
+func (s *PostService) SetPublisher(ctx context.Context, id uuid.UUID, publisher *uuid.UUID, at *time.Time) error {
+	return s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), id, "UPDATE_CALLOUT_PUBLISHER")
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return domain.ErrForbidden
+		}
+		// With neither given the post is not written, as legacy's unchanged save; the admitted call is still audited.
+		if publisher != nil || at != nil {
+			if err := tx.Posts().SetPublisher(ctx, id, publisher, at); err != nil {
+				return err
+			}
+		}
+		return tx.Audit().Append(ctx, &audit.Write{Category: "platform_resource", Action: "visibility_changed",
+			SubjectID: &id, InitiatorRole: audit.InitiatorPlatformAdmin, Outcome: audit.OutcomeCompleted,
+			Payload: json.RawMessage(`{"resourceKind":"callout-publisher"}`)})
+	})
 }
 
 type UpdatePostInput struct {

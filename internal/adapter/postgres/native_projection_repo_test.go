@@ -129,7 +129,10 @@ func assertClassicProjectedRoom(t *testing.T, pool *pgxpool.Pool, store *Store, 
 	wire := &matrixclient.SyncRoutes{Tokens: tokens, ThreadReads: store, Logger: zap.NewNop(),
 		Envelopes: matrixclient.Envelopes{IDs: ids}}
 	router := chi.NewRouter()
-	router.Route("/_matrix/client", wire.Conversations(store, nil))
+	router.Route("/_matrix/client", func(r chi.Router) {
+		wire.ConversationStrictRoutes(store, nil)(r)
+		wire.ConversationPeekRoutes(store)(r)
+	})
 	get := func(actor uuid.UUID, path string, status int) string {
 		t.Helper()
 		ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor})
@@ -238,7 +241,10 @@ func assertClassicProjectRoster(t *testing.T, pool *pgxpool.Pool, store *Store, 
 	}}}
 	wire := &matrixclient.SyncRoutes{Tokens: tokens, Sync: service, Logger: zap.NewNop(), Envelopes: matrixclient.Envelopes{IDs: ids}}
 	router := chi.NewRouter()
-	router.Route("/_matrix/client", wire.Conversations(store, nil))
+	router.Route("/_matrix/client", func(r chi.Router) {
+		wire.ConversationStrictRoutes(store, nil)(r)
+		wire.ConversationPeekRoutes(store)(r)
+	})
 	get := func(actor uuid.UUID, path string, status int) []byte {
 		t.Helper()
 		ctx := matrixclient.WithSession(conversationCreateActor(t.Context(), actor), matrixclient.Session{ActorID: actor})

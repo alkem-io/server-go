@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -50,7 +51,31 @@ import (
 )
 
 func TestCoreStartupAndSpacesWithRestrictedRuntime(t *testing.T) {
+	broker := runtimeStartupNATS(t)
+	t.Setenv("NATS_URL", broker)
+
+	// Core registers search before serving even if Elasticsearch is unavailable.
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(endpoint.Close)
+	t.Setenv("ELASTICSEARCH_URL", endpoint.URL)
+	t.Setenv("COLLAB_EDIT_URL", endpoint.URL)
+	t.Setenv("FILE_INTERNAL_URL", endpoint.URL)
 	runtimeStartupWithCapture(t, false, false)
+
+	conn, err := natsgo.Connect(broker)
+	require.NoError(t, err)
+	defer conn.Close()
+	js, err := jetstream.New(conn)
+	require.NoError(t, err)
+	durable, err := js.Consumer(t.Context(), natsadapter.StreamName, "search")
+	require.NoError(t, err)
+	info, err := durable.Info(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, jetstream.DeliverNewPolicy, info.Config.DeliverPolicy)
+	require.Contains(t, info.Config.FilterSubjects, "alkemio.chat.message.changed.v1.*")
+	require.Contains(t, info.Config.FilterSubjects, "alkemio.chat.message.text.changed.v1.*")
 }
 
 func TestCoreRegistersProviderSignup(t *testing.T) {
@@ -79,6 +104,7 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 		invitations = prepareSignupInvitations(t, owner, space, actor)
 	}
 	if registration || revocation {
+		t.Setenv("ELASTICSEARCH_URL", "")
 		t.Setenv("NATS_URL", runtimeStartupNATS(t))
 	}
 	runtimeURL := runtimeStartupDatabase(t, owner)
@@ -166,7 +192,7 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 	t.Run("capture survives a terminated backend under traffic", func(t *testing.T) {
 		runtimeStartupCaptureBackendLoss(t, client, address, space, capture.Owner, output.Name())
 	})
-	runtimeStartupConfig(t, client, address)
+	runtimeStartupConfig(t, client, address, issuer+"/")
 	versions, err := client.Get(address + "/_matrix/client/versions")
 	require.NoError(t, err)
 	require.NoError(t, versions.Body.Close())
@@ -807,10 +833,10 @@ func runtimeStartupRegisteredViewer(t *testing.T, client *http.Client, coreURL s
 	require.Contains(t, string(result.Data.Viewer.Actor.Settings), "contribution_roles_publicly_visible")
 }
 
-func runtimeStartupConfig(t *testing.T, client *http.Client, address string) {
+func runtimeStartupConfig(t *testing.T, client *http.Client, address, issuer string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, address+"/api/private/graphql", strings.NewReader(
-		`{"query":"{config{platformId languages defaultLanguage features links{key url} authentication{kratosPublicUrl} authProviders iframeAllowlist telemetry{environment} geo{enabled} versions{server}}}"}`))
+		`{"query":"{config{platformId languages defaultLanguage features links{key url} authentication{kratosPublicUrl issuer} authProviders iframeAllowlist telemetry{environment} geo{enabled} versions{server}}}"}`))
 	require.NoError(t, err)
 	request.Header.Set("Content-Type", "application/json")
 	response, err := client.Do(request)
@@ -825,6 +851,7 @@ func runtimeStartupConfig(t *testing.T, client *http.Client, address string) {
 	}
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&result))
 	require.Empty(t, result.Errors, string(result.Errors))
+	require.Equal(t, issuer, result.Data.Config.Authentication.Issuer)
 	require.Equal(t, "nl", result.Data.Config.DefaultLanguage)
 	require.Contains(t, result.Data.Config.Languages, "nl")
 	require.Contains(t, string(result.Data.Config.Links), "https://example.test/terms")
@@ -917,7 +944,8 @@ func runtimeStartupFileAccess(t *testing.T, owner *pgxpool.Pool, runtimeURL, add
  WHERE content_hash=$1),
  f AS (INSERT INTO file(bucket_id,content_hash,mime,size,name,content_metadata,created_by,created_at,attachment_state)
  SELECT entity_bucket($4),content_hash,'text/plain',size,'x','{"format":"text/plain","format_version":1}',$5,
- now()-interval '2 days','attached' FROM b RETURNING id,content_hash)
+ CASE WHEN content_hash=$1 THEN now()-interval '2 days' ELSE now() END,CASE WHEN content_hash=$1 THEN 'attached' ELSE 'never' END
+ FROM b RETURNING id,content_hash)
  SELECT (SELECT id FROM f WHERE content_hash=$1),(SELECT id FROM f WHERE content_hash<>$1)`,
 			hash[:], len(content), name, space, creator).Scan(&attached, &unattached)
 	}))

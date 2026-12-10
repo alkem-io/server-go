@@ -1,15 +1,24 @@
 -- EXT01: alias and event-envelope admission from the same Synapse capture.
 WITH wanted AS (
- SELECT value::uuid room_id FROM jsonb_array_elements_text($1::jsonb)
-), aliases AS (
- SELECT w.room_id,a.room_id external_id,substring(a.room_alias FROM 39) homeserver
- FROM wanted w JOIN room_aliases a ON split_part(a.room_alias,':',1)='#'||w.room_id::text
+ SELECT source_id,target_id FROM jsonb_to_recordset($1::jsonb) w(source_id uuid,target_id uuid)
+), source_aliases AS (
+ SELECT w.source_id,w.target_id,min(r.room_id) external_id,min(substring(a.room_alias FROM 39)) homeserver
+ FROM wanted w JOIN room_aliases a ON split_part(a.room_alias,':',1)='#'||w.source_id::text
+ JOIN rooms r ON r.room_id=a.room_id
+ WHERE w.target_id IS NOT NULL
+ GROUP BY w.source_id,w.target_id
+ HAVING count(DISTINCT r.room_id)=1 AND count(DISTINCT substring(a.room_alias FROM 39))=1
+), alias_counts AS (
+ -- Known membership exclusions do not claim a history. Every other Core alias must resolve to the same admitted room.
+ SELECT a.room_id external_id,count(DISTINCT split_part(a.room_alias,':',1)) aliases
+ FROM room_aliases a LEFT JOIN wanted x ON x.target_id IS NULL AND split_part(a.room_alias,':',1)='#'||x.source_id::text
+ WHERE a.room_alias~'^#[0-9a-f-]{36}:' AND x.source_id IS NULL
+ GROUP BY a.room_id
 ), unique_rooms AS (
- SELECT a.room_id,min(a.external_id) external_id,min(a.homeserver) homeserver FROM aliases a
- JOIN rooms r ON r.room_id=a.external_id GROUP BY a.room_id
- HAVING count(DISTINCT a.external_id)=1 AND count(DISTINCT a.homeserver)=1
-  AND (SELECT count(DISTINCT split_part(x.room_alias,':',1)) FROM room_aliases x
-       WHERE x.room_id=min(a.external_id) AND x.room_alias~'^#[0-9a-f-]{36}:')=1
+ SELECT min(a.source_id::text)::uuid room_id,a.external_id,min(a.homeserver) homeserver
+ FROM source_aliases a JOIN alias_counts c USING(external_id)
+ GROUP BY a.external_id,c.aliases
+ HAVING count(DISTINCT a.target_id)=1 AND count(DISTINCT a.homeserver)=1 AND count(*)=c.aliases
 ), timeline AS (
  SELECT r.room_id,e.event_id,e.type,e.origin_server_ts ts,e.stream_ordering ordering,
    -- polls stay available as raw read-marker positions only.
@@ -46,7 +55,8 @@ WITH wanted AS (
  WHERE d.account_data_type='m.fully_read'
 )
 SELECT jsonb_build_object(
- 'unknown_rooms',ARRAY(SELECT w.room_id FROM wanted w LEFT JOIN unique_rooms r USING(room_id) WHERE r.room_id IS NULL),
+ 'unknown_rooms',ARRAY(SELECT w.source_id FROM wanted w LEFT JOIN source_aliases a USING(source_id)
+  LEFT JOIN unique_rooms r USING(external_id) WHERE w.target_id IS NOT NULL AND r.room_id IS NULL),
  'events',COALESCE((SELECT jsonb_agg(to_jsonb(t)-'omitted_poll') FROM timeline t WHERE NOT t.omitted_poll),'[]'),
  'polls_omitted',(SELECT count(*) FROM timeline WHERE omitted_poll),
  -- R2-IMP-CONVERSATION-ADMIN: each room's creator, the sender of its m.room.create

@@ -96,11 +96,11 @@ func TestInnovationPackFaceOverHTTP(t *testing.T) {
 	}
 	for name, viewer := range map[string]app.ActorContext{"anonymous": {Anonymous: true}, "stranger": f.stranger, "owner": f.owner} {
 		faces, statements := library(viewer)
-		require.Equal(t, 5, statements, name) // bind, pack list, page, pack faces, host faces
+		require.Equal(t, 4, statements, name) // bind, pack list, page with the pack faces, host faces
 		require.Len(t, faces, 2, name)        // the unlisted pack is not listed
 		listed := faces[f.listed]
 		direct, statements := node(viewer, f.listed)
-		require.Equal(t, 4, statements, name) // bind, page, pack faces, host faces
+		require.Equal(t, 3, statements, name) // bind, page with the pack faces, host faces
 		require.Equal(t, listed, direct, name)
 		require.Equal(t, "/innovation-packs/"+handle, *listed.URL, name)
 		require.Equal(t, []string{"Alpha", "Beta"}, listed.Tags, name)
@@ -140,7 +140,7 @@ func TestInnovationPackFaceOverHTTP(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data["templates"], &templates))
 	require.Len(t, templates, 3)
 
-	// neither host nor templateCount selected: no pack-face read
+	// neither host nor templateCount selected: no host-face read
 	_, statements := read(f.stranger, `query { library(filter: { itemType: INNOVATION_PACK }, first: 20) {
 	 edges { node { id ... on InnovationPack { url tags about { displayName } } } } } }`, nil)
 	require.Equal(t, 3, statements)

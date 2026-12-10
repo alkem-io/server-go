@@ -87,7 +87,7 @@ func TestClassicSyncReturnsATagOnlyChangeBeforeTimeout(t *testing.T) {
 	routes := &SyncRoutes{RoomTags: &tagStoreFixture{}, Deliveries: slidingDeliveryFixture{rows: make(map[uuid.UUID][]byte)},
 		Tokens: tokens, MaxTimeout: time.Millisecond, MaxRequestBytes: 8192, Logger: zap.NewNop(), Envelopes: Envelopes{IDs: ids}}
 	r := chi.NewRouter()
-	Mount(r, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: routes.Conversations(reader, classicMarkerIdleWakes{})})
+	Mount(r, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: routes.ConversationStrictRoutes(reader, classicMarkerIdleWakes{})}, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: routes.ConversationPeekRoutes(reader)})
 	pull := func(since string, reads int) (string, []json.RawMessage) {
 		t.Helper()
 		reader.requests = nil

@@ -218,7 +218,8 @@ func TestCallbackRejectsMissingIdentityTokenAndWrongNonce(t *testing.T) {
 				code = location.Query().Get("nonce")
 			}
 			response := h.get("/api/auth/oidc/callback?state=" + url.QueryEscape(location.Query().Get("state")) + "&code=" + url.QueryEscape(code))
-			require.NotEqual(t, http.StatusFound, response.status)
+			require.Equal(t, http.StatusFound, response.status)
+			require.Equal(t, "/login?app_signin=failed", response.header.Get("Location"))
 			h.store.mu.Lock()
 			count := len(h.store.m)
 			h.store.mu.Unlock()

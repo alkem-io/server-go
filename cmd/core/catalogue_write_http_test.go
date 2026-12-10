@@ -165,8 +165,9 @@ func TestCreateCatalogueThroughPublicGraphQL(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT bucket_id=$2 AND content_hash=$3 FROM file WHERE id=$1`,
 		inline, node.ID, digest[:]).Scan(&persisted))
 	require.True(t, persisted)
-	assertSends(trace, 23)
+	assertSends(trace, 22)
 	require.Equal(t, 1, trace["DecideAccess"].Calls)
+	require.Zero(t, trace["SetProfileMatrixAvatarLocator"].Calls, "packs have no Matrix avatar projection")
 	_, full, fullTrace := create(t, f.admin, input("innovation_pack", "Pack beyond capacity"))
 	require.Equal(t, []string{"ENTITLEMENT"}, full)
 	require.Equal(t, 2, fullTrace["DecideAccess"].Calls)
@@ -188,8 +189,8 @@ func TestCreateCatalogueThroughPublicGraphQL(t *testing.T) {
  WHERE e.id=$1 AND t.namespace='core' AND t.name='innovation_hub_settings'`, id, account, expected).Scan(&persisted))
 		require.True(t, persisted)
 	}
-	assertSends(hubTrace, 8)
-	assertSends(overrideTrace, 9)
+	assertSends(hubTrace, 7)
+	assertSends(overrideTrace, 8)
 	require.Equal(t, 1, hubTrace["DecideAccess"].Calls)
 	require.Equal(t, 2, overrideTrace["DecideAccess"].Calls)
 
@@ -300,7 +301,7 @@ func TestUpdateCatalogueThroughPublicGraphQL(t *testing.T) {
 			require.Equal(t, visibility, got.Data.Updated.SearchVisibility)
 			require.False(t, got.Data.Updated.Listed)
 			require.Equal(t, 1, trace["DecideAccess"].Calls)
-			require.Equal(t, 7, catalogueSQLSends(trace), "%v", trace)
+			require.Equal(t, 6, catalogueSQLSends(trace), "%v", trace)
 			read, codes, _ := call(unrelated, query, map[string]any{"id": attempt.id})
 			require.Empty(t, codes)
 			require.Equal(t, attempt.id, read.Data.Updated.ID)
@@ -329,7 +330,7 @@ func TestUpdateCatalogueThroughPublicGraphQL(t *testing.T) {
 	require.Equal(t, "Updated hub display", updated.Data.Updated.About.DisplayName)
 	require.Equal(t, "filter-hub", updated.Data.Updated.Subdomain)
 	require.Equal(t, "HIDDEN", updated.Data.Updated.SearchVisibility)
-	require.Equal(t, 12, catalogueSQLSends(trace), "%v", trace)
+	require.Equal(t, 11, catalogueSQLSends(trace), "%v", trace)
 	const countLocationChanges = `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND kind=$2`
 	var locationChanges int
 	require.NoError(t, f.pool.QueryRow(ctx, countLocationChanges, publicHub, app.AboutLocationChanged).Scan(&locationChanges))
@@ -339,7 +340,7 @@ func TestUpdateCatalogueThroughPublicGraphQL(t *testing.T) {
 		"about": map[string]any{"displayName": "Updated hub display", "tagline": "Updated tagline", "location": map[string]any{"country": "NL"}}})
 	require.Empty(t, codes)
 	require.Equal(t, "Updated tagline", updated.Data.Updated.About.Tagline)
-	require.Equal(t, 10, catalogueSQLSends(trace), "%v", trace)
+	require.Equal(t, 9, catalogueSQLSends(trace), "%v", trace)
 	require.NoError(t, f.pool.QueryRow(ctx, countLocationChanges, publicHub, app.AboutLocationChanged).Scan(&locationChanges))
 	require.Equal(t, 1, locationChanges)
 	_, codes, _ = update(f.member, publicHub, map[string]any{"statusFilter": nil, "listed": true})
@@ -375,7 +376,7 @@ func TestUpdateCatalogueThroughPublicGraphQL(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT bucket_id=$2 AND content_hash=$3 AND owner_entity_id=$2 FROM file WHERE id=$1`,
 		copyID, publicHub, digest[:]).Scan(&stored))
 	require.True(t, stored)
-	require.Equal(t, 14, catalogueSQLSends(trace), "%v", trace)
+	require.Equal(t, 13, catalogueSQLSends(trace), "%v", trace)
 
 	_, err = f.pool.Exec(ctx, `UPDATE entity_attribute a SET value='{}' FROM attribute_type t
  WHERE a.entity_id=$1 AND a.attribute_type_id=t.id AND t.namespace='core' AND t.name='innovation_hub_settings'`, publicHub)

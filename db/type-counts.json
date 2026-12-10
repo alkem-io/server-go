@@ -82,7 +82,7 @@
     "template_slot",
     "user"
   ],
-  "graphql_types": 238,
+  "graphql_types": 242,
   "graphql_type_names": [
     "About",
     "AboutFacet",
@@ -221,6 +221,9 @@
     "NotificationDebounce",
     "NotificationEdge",
     "NotificationKindInfo",
+    "NotificationRecipientFace",
+    "NotificationRecipientResult",
+    "NotificationRecipientsInput",
     "NotificationState",
     "OpsResult",
     "Organization",
@@ -302,6 +305,7 @@
     "TemplateChoiceSetInit",
     "TemplateConnection",
     "TemplateDefault",
+    "TemplateDocumentInitInput",
     "TemplateEdge",
     "TemplateInitInput",
     "TemplateKind",

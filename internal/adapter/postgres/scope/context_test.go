@@ -50,7 +50,7 @@ func TestHeldTransactionRefusesEveryNestedAcquisition(t *testing.T) {
 				return err
 			},
 			"listen": func() error {
-				return source.Listen(ctx, scope.NativeStreamChannel, func() { t.Fatal("nested listen woke") })
+				return source.Listen(ctx, scope.NativeStreamChannel, func(string) { t.Fatal("nested listen woke") })
 			},
 		}
 		for name, check := range checks {

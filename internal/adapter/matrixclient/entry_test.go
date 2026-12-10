@@ -48,7 +48,11 @@ func TestPlatformEntryUsesTheSameWriteAndWhoamiHandlersWithoutBearerCredentials(
 	router := chi.NewRouter()
 	router.Route("/api/matrix", func(r chi.Router) {
 		Mount(r, RouteGroup{Authenticate: entryMiddleware(ctx),
-			Routes: func(r chi.Router) { send.Routes(r); controls.Routes(r); ProtocolRoutes(ids)(r) }})
+			Routes: func(r chi.Router) {
+				send.ConversationMessageRoutes(r)
+				controls.ReadMarkerRoutes(r)
+				(CallProtocol{}).clientRoutes(ids)(r)
+			}})
 	})
 	room := ids.Room(uuid.New())
 	for _, tc := range []struct{ method, path, body string }{

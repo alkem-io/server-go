@@ -21,7 +21,7 @@ func TestPostRetirementRemovesCommentMedia(t *testing.T) {
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
 	var user, post, room, otherRoom uuid.UUID
-	file, locator := uuid.New(), uuid.New()
+	file, locator, inherited := uuid.New(), uuid.New(), uuid.New()
 	otherFile, otherLocator := uuid.New(), uuid.New()
 	hash := sha256.Sum256([]byte("comment image"))
 	require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -62,6 +62,16 @@ func TestPostRetirementRemovesCommentMedia(t *testing.T) {
 				return err
 			}
 		}
+		// A post in a legacy inherited bucket owns a file in its space's bucket, opened in Collabora; retirement deletes
+		// that row and its WOPI token too.
+		if _, err := tx.Exec(ctx, `WITH own AS (DELETE FROM storage_bucket WHERE entity_id=$1), inherited AS (
+INSERT INTO file(id,bucket_id,content_hash,mime,size,name,content_metadata,created_by,owner_entity_id,attachment_state)
+ VALUES($2,$3,$4,'image/png',13,'inline.png','{"format":"png","format_version":1}',$5,$1,'attached') RETURNING id)
+INSERT INTO access_tokens(token,file_id,actor_id,permissions,expires_at)
+SELECT gen_random_uuid()::text,id,$5,'read',now()+interval '1 hour' FROM inherited`,
+			post, inherited, space, hash[:], user); err != nil {
+			return err
+		}
 		for _, use := range []struct{ file, locator, room uuid.UUID }{{file, locator, room}, {otherFile, otherLocator, otherRoom}} {
 			if _, err := tx.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload,media_file_id,media_locator_id)
  SELECT $1,1,id,$2,jsonb_build_object('body','','file_id',$3::uuid,'locator_id',$4::uuid,
@@ -99,14 +109,15 @@ CROSS JOIN attribute_type k WHERE k.namespace='native' AND k.name='media' AND k.
 		return tx.Posts().Tombstone(ctx, nodes)
 	}))
 	var fileLeft, linkLeft, otherFileLeft, otherLinkLeft, blobLeft, targetProfile, otherMessage, otherProfile bool
-	require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM file WHERE id=$1), EXISTS(SELECT FROM link WHERE id=$2),
+	require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM file WHERE id=ANY(ARRAY[$1,$8]::uuid[])) OR EXISTS(SELECT FROM access_tokens WHERE file_id=$8),
+ EXISTS(SELECT FROM link WHERE id=$2),
  EXISTS(SELECT FROM file WHERE id=$3 AND owner_entity_id=$4), EXISTS(SELECT FROM link WHERE id=$5 AND file_id=$3),
  EXISTS(SELECT FROM blob WHERE content_hash=$6),
  EXISTS(SELECT FROM profile WHERE entity_id=$7),
  EXISTS(SELECT FROM message WHERE scope_id=$4 AND media_locator_id=$5 AND media_file_id=$3),
- EXISTS(SELECT FROM profile WHERE entity_id=$4)`, file, locator, otherFile, otherRoom, otherLocator, hash[:], room).
+ EXISTS(SELECT FROM profile WHERE entity_id=$4)`, file, locator, otherFile, otherRoom, otherLocator, hash[:], room, inherited).
 		Scan(&fileLeft, &linkLeft, &otherFileLeft, &otherLinkLeft, &blobLeft, &targetProfile, &otherMessage, &otherProfile))
-	require.False(t, fileLeft, "the comment image's file row goes with the post")
+	require.False(t, fileLeft, "the comment image's and the inherited bucket's file rows go with the post, with its token")
 	require.False(t, linkLeft, "its mxc locator goes with it")
 	require.True(t, otherFileLeft, "the other room still owns its own file use")
 	require.True(t, otherLinkLeft, "the other room still has its locator")

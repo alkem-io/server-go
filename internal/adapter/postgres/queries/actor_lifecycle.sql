@@ -90,8 +90,15 @@ FROM parked_actor p JOIN entity_type_config c ON c.entity_type='parked_actor'
 WHERE f.entity_id=p.id AND p.id=sqlc.arg(actor)::uuid;
 
 -- name: EraseActorProfileAttachments :exec
-WITH owned AS (UPDATE file SET owner_entity_id=NULL WHERE owner_entity_id=sqlc.arg(actor)::uuid)
-DELETE FROM link WHERE owner_entity_id=sqlc.arg(actor)::uuid;
+-- After the profile slots are cleared, the actor's links, gallery items and file rows go with their WOPI tokens; the bytes
+-- stay. A file is used only by rows of its owner (ReleaseOwnerFile),
+-- and an actor owns no document, room or attestation subject, so these are all the uses.
+WITH links AS (DELETE FROM link WHERE owner_entity_id=sqlc.arg(actor)::uuid),
+ gallery AS (DELETE FROM gallery_item WHERE owner_entity_id=sqlc.arg(actor)::uuid),
+ owned AS (DELETE FROM file WHERE owner_entity_id=sqlc.arg(actor)::uuid RETURNING id),
+ released AS MATERIALIZED (SELECT array_agg(id ORDER BY id) AS ids FROM owned)
+DELETE FROM access_tokens t USING released r -- on the released key interval, as DetachFileReferences
+WHERE t.file_id BETWEEN r.ids[1] AND r.ids[cardinality(r.ids)] AND t.file_id=ANY(r.ids);
 
 -- name: EraseActorProfileAttributes :exec
 WITH scoped AS (DELETE FROM entity_attribute WHERE entity_id=sqlc.arg(actor)::uuid),

@@ -157,6 +157,15 @@ func TestEntityChangedSpaceUpdate(t *testing.T) {
 	}
 	p.failsWhole(t, probeTags, p.space, tags)
 	require.Equal(t, changed(p.space), p.facts(t, tags), "updateSpace replaces the tags")
+	purpose := func() error {
+		answer := p.do(t, p.admin, `mutation($id:UUID!){updateSpace(id:$id,about:{facets:[{namespace:"core",name:"purpose",value:{why:"Searchable reason",who:"Searchable people"}}]}){id}}`,
+			map[string]any{"id": p.space})
+		if len(answer.Errors) != 0 {
+			return errors.New(answer.Errors[0].Extensions.Code)
+		}
+		return nil
+	}
+	require.Equal(t, changed(p.space), p.facts(t, purpose), "a purpose-only GraphQL edit emits a fact")
 	require.Empty(t, p.facts(t, func() error {
 		return p.svc.SpaceWrites.UpdateSpace(admin, app.UpdateSpaceInput{ID: p.space, Settings: json.RawMessage(`{"allow_subspaces":true}`)})
 	}), "a settings edit writes no indexed field")
@@ -267,6 +276,10 @@ func TestEntityChangedDocuments(t *testing.T) {
 	file := p.upload(t, p.space, p.admin, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", 0, 0)
 	_, err := p.pool.Exec(t.Context(), `UPDATE document SET content_file_id=$2 WHERE id=$1`, board, file)
 	require.NoError(t, err)
+	save := func() error { return p.store.SaveCollaborationDocument(p.as(p.svc.CoreServiceActor), board, 2, nil) }
+	probeVersion := `SELECT content_version::text FROM document WHERE id=$1`
+	p.failsWhole(t, probeVersion, board, save)
+	require.Equal(t, changed(board), p.facts(t, save), "successful saved metadata commits with the search fact")
 	editor := func() error {
 		renamed, err := p.store.RenameContentDocument(admin, file, "Editor's name", "Editor's name.docx")
 		require.True(t, err != nil || renamed)
@@ -654,4 +667,56 @@ func TestEntityChangedSpaceCreationWrites(t *testing.T) {
 			require.Equal(t, ptr("Searchable description"), description, "the template copy writes the supplied description")
 		})
 	}
+}
+
+func TestEntityChangedCatalogueTemplates(t *testing.T) {
+	p := newProducerFixture(t)
+	_, err := p.pool.Exec(t.Context(), `WITH plan AS (
+ INSERT INTO license_plan(name,scope) VALUES('Template search', 'space') RETURNING id
+), entitlement AS (
+ INSERT INTO plan_entitlement(plan_id,entitlement,quantity) SELECT id,'space-flag-save-as-template',1 FROM plan
+) INSERT INTO plan_assignment(plan_id,target_entity_id) SELECT id,$1 FROM plan`, p.space)
+	require.NoError(t, err)
+	source := p.createPost(t, "Template source", map[string]any{})
+	call := func(document string, vars map[string]any, id *uuid.UUID) func() error {
+		return func() error {
+			answer := p.do(t, p.admin, document, vars)
+			if len(answer.Errors) != 0 {
+				return errors.New(answer.Errors[0].Message)
+			}
+			if id != nil {
+				var data struct {
+					Result struct{ Node struct{ ID uuid.UUID } }
+				}
+				require.NoError(t, json.Unmarshal(answer.Data, &data))
+				*id = data.Result.Node.ID
+				require.NotEqual(t, uuid.Nil, *id)
+			}
+			return nil
+		}
+	}
+	var section uuid.UUID
+	create := call(`mutation($scope:UUID!){result:createTemplate(scope:$scope,kind:RESPONSE_DEFAULT,
+ about:{displayName:"Search default"},init:{section:{value:"A default response"}}){node{id}}}`, map[string]any{"scope": p.space}, &section)
+	facts := p.facts(t, create)
+	require.Equal(t, changed(section), facts)
+
+	var captured uuid.UUID
+	capture := call(`mutation($scope:UUID!,$source:UUID!){result:createTemplate(scope:$scope,kind:POST,source:$source,
+ about:{displayName:"Search captured post"}){node{id}}}`, map[string]any{"scope": p.space, "source": source}, &captured)
+	facts = p.facts(t, capture)
+	require.Contains(t, facts, changed(captured)[0])
+
+	refresh := call(`mutation($id:UUID!,$source:UUID!){updateTemplate(input:{id:$id,source:$source}){node{id}}}`,
+		map[string]any{"id": captured, "source": source}, nil)
+	require.Contains(t, p.facts(t, refresh), changed(captured)[0])
+
+	edit := call(`mutation($id:UUID!){updateTemplate(input:{id:$id,about:{displayName:"New search title"},tags:["template-search"]}){node{id}}}`,
+		map[string]any{"id": section}, nil)
+	p.failsWhole(t, probeName, section, edit)
+	require.Equal(t, changed(section), p.facts(t, edit))
+
+	remove := call(`mutation($id:UUID!){deleteTemplate(id:$id){deletedId}}`, map[string]any{"id": section}, nil)
+	p.failsWhole(t, probeType, section, remove)
+	require.Contains(t, p.facts(t, remove), changed(section)[0])
 }

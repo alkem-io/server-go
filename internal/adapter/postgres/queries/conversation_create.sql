@@ -50,9 +50,8 @@ WITH granted AS (
          sqlc.arg(issuer)::uuid
   FROM unnest(ARRAY[bound_actor()] || sqlc.arg(invitees)::uuid[]) AS actor
   ON CONFLICT (actor_id, role, resource_id) DO NOTHING
-  RETURNING resource_id
+  RETURNING actor_id, actor_type
 ), notified AS MATERIALIZED (
-  SELECT pg_notify(sqlc.arg(wake_channel)::text, sqlc.arg(room)::uuid::text)
-  WHERE EXISTS (SELECT 1 FROM granted)
+  SELECT pg_notify(sqlc.arg(wake_channel)::text, CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
 )
 SELECT (SELECT count(*) FROM granted)::bigint AS granted FROM (SELECT count(*) FROM notified) wake;

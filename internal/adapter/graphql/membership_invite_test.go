@@ -798,13 +798,36 @@ func TestPendingInvitationsAndRequests(t *testing.T) {
 	require.Equal(t, "INVITED", listed.Requests.Edges[0].Node.State)
 	require.Equal(t, "NOT_FOUND", f.do(t, outsider, requests, map[string]any{"resource": f.space}).code(t))
 
-	// the pending lookup's account arm: an organization's invitation reaches the administrator of its account
 	orgAdmin, _ := inviteUser(t, f.pool, "Olga Orgadmin")
-	organization := f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{inviteOrganization(t, f.pool, orgAdmin, "Pending org")}})
-	require.Equal(t, "SENT", organization[0].Outcome)
-	administered := read(orgAdmin).Viewer.PendingInvitations
-	require.Len(t, administered, 1)
-	require.Equal(t, organization[0].Request.ID, administered[0].ID)
+	vcAdmin, account := inviteUser(t, f.pool, "Pending VC admin")
+	org := inviteOrganization(t, f.pool, orgAdmin, "Pending org")
+	vc := p248VirtualContributor(t, f.pool, account, vcAdmin, "Pending VC")
+	sent := f.do(t, f.admin, inviteMutation, map[string]any{"resource": sub, "input": map[string]any{"actors": []uuid.UUID{org}}})
+	require.Empty(t, sent.Errors)
+	var outcomes struct{ Invite []inviteOutcome }
+	require.NoError(t, json.Unmarshal(sent.Data, &outcomes))
+	require.Len(t, outcomes.Invite, 1)
+	require.Equal(t, "SENT", outcomes.Invite[0].Outcome)
+	require.NotNil(t, outcomes.Invite[0].Request)
+	// This receipt stands in for a VC invitation already issued by the native path.
+	vcRequest := uuid.Must(uuid.NewV7())
+	_, err = f.pool.Exec(t.Context(), `SELECT create_membership_request($1,$2,'membership_invitation',$3,NULL,
+	 ARRAY['member']::public.authz_credential_role[],NULL,'[]'::jsonb,NULL,$4,now(),NULL,true)`, vcRequest, sub, vc, f.admin)
+	require.NoError(t, err)
+	f.grant(t, vc, sub, "invitee")
+	for _, addressed := range []struct{ actor, admin, request uuid.UUID }{{org, orgAdmin, outcomes.Invite[0].Request.ID}, {vc, vcAdmin, vcRequest}} {
+		administered := read(addressed.admin).Viewer.PendingInvitations
+		require.Len(t, administered, 1)
+		require.Equal(t, addressed.request, administered[0].ID)
+		require.ElementsMatch(t, []string{"accept", "reject"}, administered[0].AvailableEvents)
+		require.Equal(t, mine.PendingInvitations[0].WouldJoin, administered[0].WouldJoin)
+		require.Empty(t, read(outsider).Viewer.PendingInvitations)
+		f.respond(t, addressed.admin, addressed.request, "accept")
+		var state string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT state FROM membership_request WHERE id=$1`, addressed.request).Scan(&state))
+		require.Equal(t, "accepted", state)
+		require.Equal(t, []string{"member"}, f.roles(t, addressed.actor))
+	}
 }
 
 // requests reads one gate, one listing, one view batch (records, the machine, the decisions) and one face batch,

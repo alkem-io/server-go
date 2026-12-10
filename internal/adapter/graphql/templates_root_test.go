@@ -946,6 +946,20 @@ func TestTemplateMetadataOverHTTP(t *testing.T) {
 	result := f.request(t, f.owner, mutation, params)
 	require.Empty(t, result.Errors)
 	require.JSONEq(t, fmt.Sprintf(`{"node":{"about":{"displayName":"Edited template"},"tags":["layout"],"settings":{"level":1},"body":{"id":%q}}}`, f.body), string(result.Data["updateTemplate"]))
+	const level = `mutation($id: UUID!, $settings: JSON) { updateTemplate(input:{id:$id, settings:$settings}) { node { id } } }`
+	stored := func() (out string) {
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings::text FROM template WHERE id=$1`, f.spaceTemplate).Scan(&out))
+		return out
+	}
+	for _, bad := range []any{-1, nil, 1.5} {
+		refused := f.request(t, f.owner, level, map[string]any{"id": f.spaceTemplate, "settings": map[string]any{"level": bad, "columns": 3}})
+		require.NotEmpty(t, refused.Errors, bad)
+		require.Equal(t, "VALIDATION", refused.Errors[0].Extensions.Code, bad)
+		require.JSONEq(t, `{"level":1}`, stored(), bad)
+	}
+	// The subspace default binds this template at level 1, so a persisted change keeps that level.
+	require.Empty(t, f.request(t, f.owner, level, map[string]any{"id": f.spaceTemplate, "settings": map[string]any{"level": 1, "columns": 3}}).Errors)
+	require.JSONEq(t, `{"level":1,"columns":3}`, stored())
 }
 
 type templateApplyTrace struct {

@@ -45,8 +45,8 @@ WITH anchor AS MATERIALIZED (
  ) board
  WHERE NOT sqlc.arg(own_only)::boolean AND sqlc.arg(sort_by)::text='recent' AND e.entity_type='document'
   AND e.updated_at<=COALESCE((SELECT a.updated_at FROM anchor a),'infinity')
-  AND (sqlc.narg(after_id)::uuid IS NULL OR EXISTS(
-   SELECT FROM anchor a WHERE e.updated_at<a.updated_at OR (e.updated_at=a.updated_at AND e.id>a.id)))
+  AND (sqlc.narg(after_id)::uuid IS NULL OR e.updated_at<(SELECT a.updated_at FROM anchor a)
+   OR (e.updated_at=(SELECT a.updated_at FROM anchor a) AND e.id>sqlc.narg(after_id)::uuid))
  ORDER BY e.updated_at DESC,e.id LIMIT sqlc.arg(sample)::integer
 ), oldest AS (
  SELECT e.id,e.created_by,e.created_at,e.updated_at,NULL::text AS display_name
@@ -98,16 +98,27 @@ WITH anchor AS MATERIALIZED (
   CASE WHEN sqlc.arg(sort_by)::text='oldest' THEN e.updated_at END,
   CASE WHEN sqlc.arg(sort_by)::text='recent' THEN e.updated_at END DESC,e.id
  LIMIT sqlc.arg(sample)::integer
-)
-SELECT c.id,c.created_by,c.created_at,c.updated_at FROM (
+), ordered AS MATERIALIZED (
+ SELECT c.*,row_number() OVER (ORDER BY CASE WHEN sqlc.arg(sort_by)::text='name' THEN c.display_name END NULLS LAST,
+  CASE WHEN sqlc.arg(sort_by)::text='oldest' THEN c.updated_at END,
+  CASE WHEN sqlc.arg(sort_by)::text='recent' THEN c.updated_at END DESC,c.id) AS pos FROM (
  SELECT * FROM recent UNION ALL SELECT * FROM oldest UNION ALL SELECT * FROM named UNION ALL SELECT * FROM nameless UNION ALL SELECT * FROM own
  UNION ALL SELECT '00000000-0000-0000-0000-000000000000'::uuid,'00000000-0000-0000-0000-000000000000'::uuid,
   'epoch'::timestamptz,'epoch'::timestamptz,NULL::text
  WHERE sqlc.narg(after_id)::uuid IS NOT NULL AND NOT EXISTS(SELECT FROM anchor)
-) c
-ORDER BY CASE WHEN sqlc.arg(sort_by)::text='name' THEN c.display_name END NULLS LAST,
- CASE WHEN sqlc.arg(sort_by)::text='oldest' THEN c.updated_at END,
- CASE WHEN sqlc.arg(sort_by)::text='recent' THEN c.updated_at END DESC,c.id;
+ ) c
+), demand AS MATERIALIZED (
+ SELECT array_agg(ROW(id,'READ')::public.authz_demand) AS asks FROM ordered
+ WHERE pos<sqlc.arg(sample)::integer AND id<>'00000000-0000-0000-0000-000000000000'::uuid
+ -- Explicit IDs enter the shared page through its declared face carrier.
+ AND EXISTS(SELECT FROM entity_type_config WHERE entity_type='document' AND read_meta_fields IS NOT NULL)
+ HAVING count(*)>0
+), readable AS MATERIALIZED (
+ SELECT v.target FROM demand d CROSS JOIN LATERAL public.authz_evaluate(d.asks,false) v(target,privilege,allowed,proofs)
+ WHERE v.allowed
+)
+SELECT c.id,c.created_by,c.created_at,c.updated_at,(r.target IS NOT NULL)::boolean AS readable
+FROM ordered c LEFT JOIN readable r ON r.target=c.id ORDER BY c.pos;
 
 -- name: ListMCPContributionCandidates :many
 -- Select from one bounded scope before classifying and ordering responses.
@@ -152,9 +163,12 @@ ORDER BY c.resource_id,c.created_at,c.id;
 
 -- name: ListMCPReadableActivityScopes :many
 -- Deal with overlapping communities in one distinct descendant verdict batch.
-WITH roots AS MATERIALIZED (SELECT unnest(sqlc.arg(roots)::uuid[]) AS id), scopes AS MATERIALIZED (
- SELECT r.id AS root_id,s.id FROM roots r CROSS JOIN LATERAL entity_subtree(r.id) s(id,entity_type,depth)
- WHERE s.entity_type=sqlc.arg(space_type)::authz_entity_type
+WITH RECURSIVE roots AS MATERIALIZED (SELECT unnest(sqlc.arg(roots)::uuid[]) AS id), scopes AS MATERIALIZED (
+ -- each root and its subspaces, walked through space nodes only; the self-parented platform stops it
+ SELECT r.id AS root_id,e.id FROM roots r JOIN entity e ON e.id=r.id AND e.entity_type=sqlc.arg(space_type)::authz_entity_type
+ UNION ALL
+ SELECT s.root_id,c.id FROM scopes s CROSS JOIN LATERAL (
+  SELECT id FROM entity WHERE entity_type=sqlc.arg(space_type)::authz_entity_type AND parent_id=s.id AND id<>parent_id OFFSET 0) c
 ), readable AS MATERIALIZED (
  SELECT v.target FROM public.authz_evaluate(ARRAY(
   SELECT DISTINCT ROW(s.id,sqlc.arg(read_privilege)::authz_privilege)::public.authz_demand FROM scopes s

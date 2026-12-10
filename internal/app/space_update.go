@@ -144,7 +144,9 @@ func writeSpaceContentUpdate(ctx context.Context, tx Transaction, id uuid.UUID, 
 		return err
 	}
 	events = append(events, ContributionFact(ctx, kind.SpaceContentEdited, id, ""))
-	if update.Profile != nil || update.Tags != nil {
+	if update.Profile != nil || update.Tags != nil || slices.ContainsFunc(admitted, func(attribute AttributeInput) bool {
+		return attribute.Namespace == "core" && attribute.Name == "purpose"
+	}) {
 		events = append(events, EntityChangedEvent(id, nil, nil))
 	}
 	return tx.Enqueue(ctx, events)

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
@@ -19,9 +18,6 @@ import (
 
 // SyncService is the application service behind the sync and timeline routes.
 type SyncService interface {
-	RoomMessages(ctx context.Context, req app.RoomMessagesRequest) (app.RoomMessagesPage, error)
-	AccountData(ctx context.Context, q app.AccountDataQuery) (app.SyncStateRecord, error)
-	RoomContext(ctx context.Context, req app.RoomContextRequest) (app.RoomContextPage, error)
 	RoomState(ctx context.Context, actor, room uuid.UUID) (app.RoomStateView, error)
 }
 
@@ -41,27 +37,6 @@ type SyncRoutes struct {
 	MaxTimeout      time.Duration
 	MaxRequestBytes int64
 	Logger          *zap.Logger
-}
-
-// Strict are the session routes, behind the strict bearer: sync connections, filters, rosters and the actor's own
-// account data. They have no anonymous form.
-func (s *SyncRoutes) Strict(r chi.Router) {
-	s.threadRoutes(r)
-	r.Post("/v3/user/{userId}/filter", s.createFilter)
-	r.Get("/v3/user/{userId}/filter/{filterId}", s.getFilter)
-	s.memberRoutes(r)
-	r.Get("/v3/user/{userId}/account_data/{type}", s.getAccountData)
-	r.Get("/v3/user/{userId}/rooms/{roomId}/account_data/{type}", s.getAccountData)
-}
-
-// Peek are exactly the signed-out parity routes (cs-subset-design §2: room messages, state, context, relations and
-// threads, plus the single event): absent credentials read as the canonical anonymous actor under the same fresh verdicts. The bearer
-// middleware's anonymous allowance must name exactly these.
-func (s *SyncRoutes) Peek(r chi.Router) {
-	r.Get("/v3/rooms/{roomId}/messages", s.roomMessages)
-	r.Get("/v3/rooms/{roomId}/event/{eventId}", s.roomEvent)
-	r.Get("/v3/rooms/{roomId}/context/{eventId}", s.roomContext)
-	s.stateRoutes(r)
 }
 
 // classicFilter is the normalized subset of a Matrix filter the pinned clients use.

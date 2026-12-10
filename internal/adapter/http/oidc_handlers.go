@@ -39,17 +39,6 @@ type bffHandlers struct {
 	secondFactor     func(context.Context, app.ActorContext, bool) (app.SecondFactorRequirement, error)
 }
 
-const failedHTML = `<!doctype html><meta charset="utf-8"><title>Authentication failed</title><p>Authentication failed.</p>`
-
-func (h *bffHandlers) authFailed(w http.ResponseWriter, reason string, err error) {
-	// OIDC-flow failure: upstream-parity 400 page, never token material in
-	// logs (contract §2).
-	h.logger.Warn("oidc callback rejected", zap.String("reason", reason), zap.Error(err))
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusBadRequest)
-	_, _ = w.Write([]byte(failedHTML))
-}
-
 func randomHex() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -89,8 +78,8 @@ func (h *bffHandlers) login(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, h.oidc.authURL(state, nonce, verifier), http.StatusFound)
 }
 
-// callback — contract §2. OIDC-flow failures → 400 page; session-store
-// failure → 503 (never the 400 page for infrastructure outages).
+// callback — contract §2. OIDC-flow failures → the sign-in landing
+// (appSignInFailed); session-store failure → 503.
 func (h *bffHandlers) callback(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, clearPreAuthCookie(h.sc.CookieSecure))
 	q := r.URL.Query()
@@ -107,7 +96,7 @@ func (h *bffHandlers) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		h.authFailed(w, "pre_auth_cookie", err)
+		h.rejectCallback(w, r, scheme, "pre_auth_cookie", err)
 		return
 	}
 	state := q.Get("state")

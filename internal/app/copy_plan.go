@@ -77,4 +77,6 @@ type CopyPlan struct {
 	Choices           []CopyPlanChoice
 	Labels            []CopyPlanLabel
 	Files             []CopyPlanFile
+	templateWire      bool
+	staged            map[string]*preparedPostDocumentCopy
 }

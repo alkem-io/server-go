@@ -556,11 +556,15 @@ func selectOwnerAccount(operation *graphql.OperationContext, field string, selec
 		return
 	}
 	selectAccount(operation, selections, &owner)
+	selection.HostedDepth = max(selection.HostedDepth, owner.HostedDepth)
 	if selection.OwnerAccounts = app.AddOwnerAccount(selection.OwnerAccounts, field, &owner); owner.Account {
 		for _, name := range owner.ActorFields {
 			selection.ActorFields = appendSelectionField(selection.ActorFields, name)
 		}
 		selection.ActorFacets = append(selection.ActorFacets, owner.ActorFacets...)
+	}
+	if owner.Hosted != nil { // the page faces what a late hosted selects, so a hosted row already on it answers it too
+		selection.MergeFaces(*owner.Hosted)
 	}
 }
 
@@ -577,8 +581,12 @@ func addAccountFields(operation *graphql.OperationContext, account ast.Selection
 	}
 	selection.Account = true
 	selection.AccountPlans = selection.AccountPlans || selectsField(operation, account, "planAssignments")
-	selection.AccountHost = selection.AccountHost || selectsField(operation, account, "host")
-	selection.Hosted = app.MergeOptional(selection.Hosted, hostedSelection(operation, account))
+	if selection.AccountHost = selection.AccountHost || selectsField(operation, account, "host"); selection.AccountHost {
+		selection.HostedDepth = max(selection.HostedDepth, 1) // a host that is not the owner, an agent's, is a late row of its own
+	}
+	if hosted := hostedSelection(operation, account); hosted != nil {
+		selection.Hosted, selection.HostedDepth = app.MergeOptional(selection.Hosted, hosted), max(selection.HostedDepth, 1+hosted.HostedDepth)
+	}
 	hostFields, hostFacets := actorFieldsAndFacets(operation, selectedChildren(operation, account, "host"))
 	if hostFields = slices.DeleteFunc(hostFields, func(name string) bool { return slices.Contains(platformFields, name) }); len(hostFields) > 0 {
 		selection.ActorFields = append(append([]string{}, selection.ActorFields...), hostFields...)

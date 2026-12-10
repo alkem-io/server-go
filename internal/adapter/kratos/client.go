@@ -15,11 +15,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -77,6 +80,55 @@ func (c *Client) admin(ctx context.Context, method, path string, body []byte) ([
 		return nil, nil, fmt.Errorf("kratos admin response: %w", err)
 	}
 	return raw, resp.Header, nil
+}
+
+func (c *Client) AvatarPicture(ctx context.Context, id uuid.UUID, limit int64) ([]byte, error) {
+	raw, _, err := c.admin(ctx, http.MethodGet, "/"+id.String(), nil)
+	var row kratosIdentity
+	if err != nil || json.Unmarshal(raw, &row) != nil || row.ID != id {
+		return nil, domain.ErrUnavailable
+	}
+	if uri := strings.TrimSpace(row.Traits.Picture); uri != "" {
+		return fetchAvatarPicture(ctx, avatarPictureClient(), uri, limit)
+	}
+	return nil, nil
+}
+
+func avatarPictureClient() *http.Client {
+	dialer := net.Dialer{Control: publicAvatarAddress}
+	return &http.Client{Transport: &http.Transport{DialContext: dialer.DialContext, DisableKeepAlives: true}, Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func fetchAvatarPicture(ctx context.Context, client *http.Client, uri string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
+	if err != nil || req.URL.Scheme != "https" || req.URL.Hostname() == "" || req.URL.User != nil || limit <= 0 {
+		return nil, domain.ErrInvalid
+	}
+	resp, err := client.Do(req) //nolint:gosec // HTTPS only, direct public IP dial, no redirects or ambient credentials.
+	if err != nil {
+		return nil, domain.ErrUnavailable
+	}
+	defer resp.Body.Close() //nolint:errcheck // read-only body
+	if resp.StatusCode != http.StatusOK {
+		return nil, domain.ErrUnavailable
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(body) == 0 || int64(len(body)) > limit {
+		return nil, domain.ErrInvalid
+	}
+	return body, nil
+}
+
+// Control sees the resolved peer before the dial, including when DNS returned a private address.
+func publicAvatarAddress(_, address string, _ syscall.RawConn) error {
+	endpoint, err := netip.ParseAddrPort(address)
+	ip := endpoint.Addr().Unmap()
+	nonPublic := ip.Is4() && (ip.As4()[0] == 0 || ip.As4()[0] >= 240 || netip.MustParsePrefix("100.64.0.0/10").Contains(ip))
+	if err != nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || nonPublic {
+		return domain.ErrInvalid
+	}
+	return nil
 }
 
 type adminStatusError struct {
@@ -202,9 +254,10 @@ type kratosIdentity struct {
 		Passkey *struct{} `json:"passkey"`
 	} `json:"credentials"`
 	Traits struct {
-		Email string `json:"email"`
-		Terms bool   `json:"accepted_terms"`
-		Name  struct {
+		Email   string `json:"email"`
+		Picture string `json:"picture"`
+		Terms   bool   `json:"accepted_terms"`
+		Name    struct {
 			First string `json:"first"`
 			Last  string `json:"last"`
 		} `json:"name"`
@@ -250,7 +303,8 @@ func oidcProviderNames(identifiers, known []string) []string {
 }
 
 // Session resolves the browser's Kratos session from its cookies (public /sessions/whoami): the identity
-// and the methods it actually authenticated with. 401 = no live session.
+// and the methods it actually authenticated with. 401 = no live session; 403 with Kratos error id
+// session_aal2_required = a session that owes its second step; any other 403 = no live session.
 func (c *Client) Session(ctx context.Context, cookieHeader string) (*identity.Session, error) {
 	if cookieHeader == "" {
 		return nil, fmt.Errorf("kratos session: %w", domain.ErrNotFound)
@@ -265,7 +319,15 @@ func (c *Client) Session(ctx context.Context, cookieHeader string) (*identity.Se
 		return nil, fmt.Errorf("kratos session: %w", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-only body
+	var refusal struct {
+		Error struct {
+			ID string `json:"id"`
+		} `json:"error"`
+	}
 	switch {
+	case resp.StatusCode == http.StatusForbidden && json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&refusal) == nil &&
+		refusal.Error.ID == "session_aal2_required":
+		return nil, fmt.Errorf("kratos session: %w: %w", identity.ErrSecondFactorOwed, domain.ErrNotFound)
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return nil, fmt.Errorf("kratos session: %w", domain.ErrNotFound)
 	case resp.StatusCode != http.StatusOK:

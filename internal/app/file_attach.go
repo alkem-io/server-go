@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/audit"
 )
 
 // FileAttachment is one attachFile: the owner's occurrence of the file at its destination, with the values that destination carries.
@@ -19,6 +20,7 @@ type FileAttachment struct {
 	SortOrder                *int
 	Alt                      *string
 	AspectRatio              *float64
+	AvatarRepair             *audit.Write
 }
 
 // AttachableFile is what attachFile and detachFile decide from, read in their transaction: the owner verdicts (READ and the
@@ -105,10 +107,16 @@ type FileAttachService struct {
 // (storage.bucket.service.ts:281-303).
 func (s *FileAttachService) Attach(ctx context.Context, attachment FileAttachment) (uuid.UUID, error) {
 	policy, ok := uploadDestinationPolicy(attachment.Destination)
-	if !ok || attachment.Owner == uuid.Nil || attachment.File == uuid.Nil || !policy.carries(attachment) {
+	repair := attachment.AvatarRepair != nil
+	if !ok || attachment.Owner == uuid.Nil || attachment.File == uuid.Nil || !policy.carries(attachment) || repair && attachment.Destination != "avatar" {
 		return uuid.Nil, domain.ErrInvalid
 	}
 	file, err := s.Repository.AttachFile(ctx, attachment, policy.privilege, func(subject AttachableFile) (*float64, error) {
+		if repair {
+			slot := UploadDestination{Slot: attachment.Destination, Constraints: subject.Constraints}
+			_, err := slot.UploadAspect(subject.Mime, subject.ImageWidth, subject.ImageHeight)
+			return nil, err
+		}
 		if err := admits(attachment, subject); err != nil {
 			return nil, err
 		}

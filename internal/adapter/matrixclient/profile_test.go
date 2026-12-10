@@ -49,7 +49,7 @@ func TestMatrixProfileUsesVerifiedViewerAndCanonicalFace(t *testing.T) {
 		}
 	})
 	router := chi.NewRouter()
-	Mount(router, RouteGroup{Authenticate: auth.Middleware, Routes: ProfileRoutes(ids, profiles, zap.NewNop())})
+	Mount(router, RouteGroup{Authenticate: testBearer(auth), Routes: ProfileRoutes(ids, profiles, zap.NewNop())})
 	for _, tc := range []struct {
 		name, user, token, want string
 		status                  int

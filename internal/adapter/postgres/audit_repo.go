@@ -84,13 +84,14 @@ func appendAudit(ctx context.Context, q *sqlc.Queries, e *audit.Write, actor app
 	if err != nil {
 		return err
 	}
-	return insertAudit(ctx, q, e, actor, payload)
+	return insertAudit(ctx, q, e, actor, payload, nil)
 }
 
-func insertAudit(ctx context.Context, q *sqlc.Queries, e *audit.Write, actor app.ActingIdentity, payload json.RawMessage) error {
+func insertAudit(ctx context.Context, q *sqlc.Queries, e *audit.Write, actor app.ActingIdentity, payload json.RawMessage, fixedID *uuid.UUID) error {
 	role := string(e.InitiatorRole)
 	outcome := string(e.Outcome)
 	row, err := q.AppendAuditEntry(ctx, sqlc.AppendAuditEntryParams{
+		FixedID:          fixedID,
 		Category:         string(e.Category),
 		Action:           e.Action,
 		SubjectID:        e.SubjectID,

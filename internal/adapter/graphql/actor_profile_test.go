@@ -100,6 +100,7 @@ type relationTrace struct {
 	accountReads  atomic.Int64 // ReadActorAccounts statements run
 	forumReads    atomic.Int64
 	accountOwners atomic.Pointer[[]uuid.UUID]             // the owners the last ReadActorAccounts read
+	accountHosted atomic.Pointer[[]uuid.UUID]             // the owners whose hosted it read
 	page          atomic.Pointer[pgx.TraceQueryStartData] // the last ReadSubtreePage statement and its arguments
 }
 
@@ -115,6 +116,8 @@ func (trace *relationTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 		if owners, ok := data.Args[0].([]uuid.UUID); ok {
 			trace.accountReads.Add(1)
 			trace.accountOwners.Store(&owners)
+			hosted, _ := data.Args[1].([]uuid.UUID)
+			trace.accountHosted.Store(&hosted)
 		}
 	}
 	return trace.SQLTracer.TraceQueryStart(ctx, conn, data)
@@ -336,8 +339,101 @@ func TestOrganizationProfileOverHTTP(t *testing.T) {
 		require.EqualValues(t, 1, relations, "the detail values ride the relation statement")
 		require.JSONEq(t, `{"node":{`+c.want+`,"capabilities":["research","consulting"]}}`, string(answer.Data), name)
 	}
-	answer, _ := f.ask(t, &f.operator, `query($id:UUID!){node(id:$id){... on Organization{hosted{spaces{id}}}}}`, map[string]any{"id": f.org})
-	require.Equal(t, "UNAVAILABLE", answer.Errors[0].Extensions.Code, "hosted is UNAVAILABLE for now")
+}
+
+// User.hosted and Organization.hosted ride the relation statement under (hosted,READ) on
+// the actor: the account's spaces at their faces, its VCs, packs and hubs at their faces inside the discovery scope
+// (public, or own_organization for the host and its associates, admins and owners),
+// never direct_link, whoever may READ a VC (legacy account.lookup.service.ts:124-149).
+func TestProfileHostedDiscoveryOverHTTP(t *testing.T) {
+	f := newProfileFixture(t)
+	ctx := t.Context()
+	vc := func(scope, reader string) (id uuid.UUID) {
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_agent_graph($1,NULL,$2,'generic','{}','none',p_created_by=>$3)->>'agent_id')::uuid`,
+			f.account, "VC "+scope, f.admin).Scan(&id))
+		_, err := f.pool.Exec(ctx, `UPDATE agent SET discovery_scope=$2::text::public.discovery_scope WHERE id=$1`, id, scope)
+		require.NoError(t, err)
+		tag, err := f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,$2::text)::authz_scalar
+ WHERE entity_id=$1 AND fact_id='who_may_read'`, id, reader)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+		return id
+	}
+	// the listed VCs' who_may_read differs from their discovery scope, so READ would list another set
+	publicVC, ownVC, directVC := vc("public", "admins_only"), vc("own_organization", "host_community"), vc("direct_link", "everyone")
+	spaceMember, _ := inviteUser(t, f.pool, "Host space member")
+	f.hold(t, spaceMember, f.public, "member")
+	var personal uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='account' AND parent_id=$1`, f.subject).Scan(&personal))
+	catalogue := func(kind string, account uuid.UUID, scope string) (id uuid.UUID) {
+		handle := "c" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_entity_with_profile($1::text::public.authz_entity_type,$2,$3,$4,p_created_by=>$5,
+ p_detail=>jsonb_build_object('listed',true,'discovery_scope',$6::text)||CASE WHEN $1='innovation_hub' THEN jsonb_build_object('subdomain',$3::text) ELSE '{}' END)`,
+			kind, account, handle, kind+" "+scope, f.admin, scope).Scan(&id))
+		return id
+	}
+	public, own, _ := catalogue("innovation_pack", f.account, "public"), catalogue("innovation_pack", f.account, "own_organization"),
+		catalogue("innovation_pack", f.account, "direct_link")
+	hub, subjectPack := catalogue("innovation_hub", f.account, "own_organization"), catalogue("innovation_pack", personal, "own_organization")
+	empty := f.organization(t, "Hosts nothing")
+	const document = `query($id:UUID!){node(id:$id){... on Organization{hosted{...H}} ... on User{hosted{...H}}}}
+fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepages{__typename id}}`
+	type hosted struct {
+		Hosted *struct{ Spaces, Agents, Packs, Homepages []identified }
+	}
+	for _, c := range []struct {
+		name                  string
+		viewer                *uuid.UUID
+		actor                 uuid.UUID
+		spaces, agents, packs []uuid.UUID
+		homepages             []uuid.UUID
+	}{
+		{"organization admin: own_organization items", &f.admin, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC, ownVC}, []uuid.UUID{public, own}, []uuid.UUID{hub}},
+		{"associate: own_organization items", &f.subject, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC, ownVC}, []uuid.UUID{public, own}, []uuid.UUID{hub}},
+		{"associate outside the host spaces: own_organization items", &f.hidden, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC, ownVC}, []uuid.UUID{public, own}, []uuid.UUID{hub}},
+		{"host space member, not associated: public only", &spaceMember, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, nil},
+		{"registered outsider: public only", &f.outsider, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, nil},
+		{"anonymous: public only, the private space at face level", nil, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, nil},
+		{"the user's own own_organization pack", &f.subject, f.subject, nil, nil, []uuid.UUID{subjectPack}, nil},
+		{"another user's own_organization pack is omitted", &f.outsider, f.subject, nil, nil, nil, nil},
+		{"an authorized empty list", &f.outsider, empty, nil, nil, nil, nil},
+	} {
+		answer, relations := f.ask(t, c.viewer, document, map[string]any{"id": c.actor})
+		require.Empty(t, answer.Errors, c.name)
+		require.EqualValues(t, 1, relations, c.name)
+		require.Equal(t, 3, answer.Extensions.SQL, "%s: SET, the relation rows, the one page", c.name)
+		got := nodeOf[hosted](t, answer).Hosted
+		require.NotNil(t, got, c.name)
+		require.ElementsMatch(t, c.spaces, idsOf(got.Spaces), c.name)
+		require.ElementsMatch(t, c.agents, idsOf(got.Agents), c.name)
+		require.ElementsMatch(t, c.packs, idsOf(got.Packs), c.name)
+		require.ElementsMatch(t, c.homepages, idsOf(got.Homepages), c.name)
+	}
+	// hosted rides the relation statement a profile already runs: beside a relation field, and alone, the same 3 sends
+	for _, shape := range []string{`associates{id}`, `associates{id} hosted{packs{id}}`, `hosted{packs{id}}`} {
+		answer, relations := f.ask(t, &f.admin, `query($id:UUID!){node(id:$id){... on Organization{`+shape+`}}}`, map[string]any{"id": f.org})
+		require.Empty(t, answer.Errors, shape)
+		require.EqualValues(t, 1, relations, shape)
+		require.Equal(t, 3, answer.Extensions.SQL, shape)
+	}
+	answer, _ := f.ask(t, nil, document, map[string]any{"id": f.subject})
+	require.Empty(t, answer.Errors)
+	require.JSONEq(t, `{"node":{"hosted":null}}`, string(answer.Data), "(hosted,READ) on the user refused: null, not an empty list")
+	answer, _ = f.ask(t, &f.admin, `query($id:UUID!){node(id:$id){... on Organization{hosted{packs{__typename}}}}}`, map[string]any{"id": f.org})
+	require.Contains(t, string(answer.Data), `"InnovationPack"`)
+	answer, _ = f.ask(t, &f.outsider, `query($id:UUID!){node(id:$id){... on Organization{hosted{agents{about{displayName}}}}}}`, map[string]any{"id": f.org})
+	require.Empty(t, answer.Errors)
+	require.JSONEq(t, `{"node":{"hosted":{"agents":[{"about":{"displayName":"VC public"}}]}}}`, string(answer.Data), "an admins_only VC listed at its face")
+	// the admitted Account tab stays unfiltered: a license manager who may READ only the direct-link VC sees all three
+	manager, _ := inviteUser(t, f.pool, "License manager")
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'license-manager')`, manager)
+	require.NoError(t, err)
+	answer, _ = f.ask(t, &manager, `query($id:UUID!){node(id:$id){... on Organization{account{hosted{agents{id}}}}}}`, map[string]any{"id": f.org})
+	require.Empty(t, answer.Errors)
+	type tab struct {
+		Account struct{ Hosted struct{ Agents []identified } }
+	}
+	require.ElementsMatch(t, []uuid.UUID{publicVC, ownVC, directVC}, idsOf(nodeOf[tab](t, answer).Account.Hosted.Agents))
 }
 
 // The user profile reads 3 statements whatever its organization and space count.

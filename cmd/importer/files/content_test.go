@@ -66,7 +66,7 @@ func TestRewriteImportedFilesForTwoOwnersSharingABucket(t *testing.T) {
 		{Owner: bucket, Bucket: bucket, File: &withoutBucket, CreatedAt: time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)},
 	}}
 	require.NoError(t, deriveCarrierUses(ctx, tx, input))
-	planned, err := planFileUses(ctx, tx, input.Files)
+	planned, err := planFileUses(ctx, tx, input.Files, receipt.Report{})
 	require.NoError(t, err)
 	require.Len(t, planned, 4)
 	require.Equal(t, legacy.ID, planned[0].ID)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
@@ -121,6 +122,27 @@ func TestSpacesRouterMountsBFFAndPrivateHookWithoutMatrix(t *testing.T) {
 	response = httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+}
+
+func TestIssuerRevocationForwardsToHydraWithoutMatrix(t *testing.T) {
+	form := url.Values{"client_id": {"web"}, "token": {"test-refresh-token"}}
+	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/oauth2/revoke", r.URL.Path)
+		assert.NoError(t, r.ParseForm())
+		assert.Equal(t, form, r.PostForm)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(hydra.Close)
+	d := spacesRouterFixture(t)
+	d.cfg.Identity.HydraPublicInternalURL = hydra.URL
+	router, err := buildRouter(t.Context(), d)
+	require.NoError(t, err)
+	request := httptest.NewRequest(http.MethodPost, "/api/oidc/revoke", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	require.Equal(t, http.StatusNoContent, response.Code)
 }
 
 func TestSpacesRouterRejectsWholeGraphQLOperationBeforeResolvers(t *testing.T) {

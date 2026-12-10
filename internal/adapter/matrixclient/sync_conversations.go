@@ -26,7 +26,7 @@ type ConversationReader interface {
 type conversationRoutes struct {
 	*SyncRoutes
 	reader ConversationReader
-	wakes  app.SyncWakes
+	wakes  app.StreamWakes
 }
 
 const (
@@ -43,14 +43,7 @@ type conversationCursor struct {
 	PresenceHash string    `json:"presence_hash,omitempty"`
 }
 
-func (s *SyncRoutes) Conversations(reader ConversationReader, wakes app.SyncWakes) func(chi.Router) {
-	return func(r chi.Router) {
-		s.ConversationStrictRoutes(reader, wakes)(r)
-		s.ConversationPeekRoutes(reader)(r)
-	}
-}
-
-func (s *SyncRoutes) ConversationStrictRoutes(reader ConversationReader, wakes app.SyncWakes) func(chi.Router) {
+func (s *SyncRoutes) ConversationStrictRoutes(reader ConversationReader, wakes app.StreamWakes) func(chi.Router) {
 	c := &conversationRoutes{SyncRoutes: s, reader: reader, wakes: wakes}
 	return func(r chi.Router) {
 		s.Calling.clientRoutes(s.IDs)(r)
@@ -195,7 +188,8 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 	if req.Since == nil || wait <= 0 {
 		return c.readClassicPage(ctx, req)
 	}
-	ready, unsubscribe := c.wakes.Subscribe()
+	ready, watch, unsubscribe := c.wakes.SubscribeActor(sess.ActorID)
+	req.WatchRooms = watch
 	defer unsubscribe()
 	wakeTyping, unsubscribeTyping := c.subscribeTyping()
 	defer unsubscribeTyping()

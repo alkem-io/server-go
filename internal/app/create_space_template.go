@@ -33,7 +33,7 @@ func (s Creation) CreateTemplate(ctx context.Context, owner, author uuid.UUID, i
 			return err
 		}
 		if input.Kind == "space" {
-			if err := writeSpaceBody(ctx, tx, NewEntity{body, id, author, "space", nil, input.Body.Profile}, nil, nil, input.Body, false, nil, nil); err != nil {
+			if _, err := writeSpaceBody(ctx, tx, NewEntity{body, id, author, "space", nil, input.Body.Profile}, nil, nil, input.Body, false, nil, nil); err != nil {
 				return err
 			}
 		} else {
@@ -335,7 +335,7 @@ func (c *spaceCopier) write(ctx context.Context, node *sourceNode, parent uuid.U
 	if level == 0 {
 		placed = c.plans
 	}
-	if err := writeSpaceBody(ctx, c.tx, entity, account, c.origin, node.Body, roles, placed, c.copyPost); err != nil {
+	if _, err := writeSpaceBody(ctx, c.tx, entity, account, c.origin, node.Body, roles, placed, c.copyPost); err != nil {
 		return err
 	}
 	if err := c.tx.SpaceCopy(ctx, node.Target, parent, node.Body.Profile.Description); err != nil {
@@ -467,47 +467,47 @@ type spacePostCopy func(context.Context, uuid.UUID, uuid.UUID, SpaceBodyPost) er
 // placed runs once the space row exists, before any post or document is copied: a top-level create assigns its plans
 // there, so a copied Office document finds the space's entitlement.
 func writeSpaceBody(ctx context.Context, tx CreationTx, root NewEntity, account, origin *uuid.UUID, body SpaceBody, roles bool,
-	placed func(context.Context) error, copyPost spacePostCopy) error {
+	placed func(context.Context) error, copyPost spacePostCopy) (map[string]uuid.UUID, error) {
 	if err := tx.Space(ctx, root, account, origin, body, roles); err != nil {
-		return err
+		return nil, err
 	}
 	if placed != nil {
 		if err := placed(ctx); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	stages, err := tx.Choices(ctx, root.ID, root.Author, "stage", body.Flow, body.Stages)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if body.CurrentStage != nil {
 		stage, ok := stages[*body.CurrentStage]
 		if !ok {
-			return fmt.Errorf("current stage %q: %w", *body.CurrentStage, domain.ErrInvalid)
+			return nil, fmt.Errorf("current stage %q: %w", *body.CurrentStage, domain.ErrInvalid)
 		}
 		if err := tx.SetCurrentStage(ctx, root.ID, stage); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if origin != nil {
 		if err := createContentRoom(ctx, tx, root.ID, root.Author, root.Profile.Name, "updates"); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, post := range body.Posts {
 		stage, ok := stages[post.Stage]
 		if !ok {
-			return fmt.Errorf("post %q stage %q: %w", post.Handle, post.Stage, domain.ErrInvalid)
+			return nil, fmt.Errorf("post %q stage %q: %w", post.Handle, post.Stage, domain.ErrInvalid)
 		}
 		if copyPost != nil {
 			if err := copyPost(ctx, root.ID, stage, post); err != nil {
-				return err
+				return nil, err
 			}
 		} else if _, err := CreateSpaceBodyPostInTx(ctx, tx, SpaceBodyPostInput{Parent: root.ID, Stage: stage, Author: root.Author, Body: post}); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return stages, nil
 }
 
 func createContentRoom(ctx context.Context, tx CreationTx, parent, author uuid.UUID, name, kind string) error {

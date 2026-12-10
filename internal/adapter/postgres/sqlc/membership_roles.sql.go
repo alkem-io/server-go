@@ -24,14 +24,18 @@ WITH resource AS MATERIALIZED (
  WHERE ($2::text IS NULL OR a.entity_type::text=$2::text)
    AND ($3::text IS NULL OR p.display_name ILIKE '%'||$3::text||'%')
 ), rules AS MATERIALIZED (
- SELECT t.entity_type,k.resource_type, k.resource_id, k.role, k.actor_type, k.entry_modes, k.grant_privilege, k.revoke_privilege, k.min_holders, k.max_holders, k.count_scope, k.acts_for, k.principal_roles, k.parent_types, k.blocked_settings, k.options, k.requires_entry_role, k.requires_same_role_in_parent, k.invitation_capacity_outcome, k.holder_floor, k.invitation_target_binding, k.direct_grant_new_holder, k.holders_read_privilege FROM (SELECT DISTINCT entity_type FROM actors) t
- JOIN (SELECT DISTINCT d.role FROM credential_allowed_role d) e ON e.role::text=$4::text
- CROSS JOIN LATERAL public.credential_role_rule_for_type($1::uuid,e.role,ROW('exact',t.entity_type)::public.authz_actor_selector) k
+ SELECT ((k.demand).actor_type).entity_type AS entity_type,k.admits,(k.policy).grant_privilege AS grant_privilege,
+  (k.policy).direct_grant_new_holder AS direct_grant_new_holder,(k.policy).requires_entry_role AS requires_entry_role,
+  (k.policy).requires_same_role_in_parent AS requires_same_role_in_parent,(k.policy).role AS role
+ FROM authz_credential_role_selection(ARRAY(
+  SELECT DISTINCT ROW($1::uuid,d.role,ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM actors a CROSS JOIN (SELECT DISTINCT role FROM credential_allowed_role WHERE role::text=$4::text) d
+ ),false) AS k(demand,policy,admits)
 )
 SELECT a.id,a.display_name,k.grant_privilege::text AS grant_privilege,
  (NOT EXISTS(SELECT FROM entity_fact f WHERE f.entity_id=a.id AND f.fact_id='promote' AND (f.value).boolean_value))::boolean AS unpromoted,
  public.actor_active(a.id)::boolean AS active,
- (k.parent_types IS NULL OR pr.entity_type=ANY(k.parent_types))::boolean AS declared,
+ k.admits::boolean AS declared,
  (public.membership_direct_grant_placement_allowed(r.id,a.id,k.direct_grant_new_holder)
   OR EXISTS(SELECT FROM credential c JOIN entity_type_config rc ON rc.entity_type=re.entity_type
    WHERE c.actor_id=a.id AND c.resource_id=r.id AND c.role::text=rc.direct_grant_existing_role::text))::boolean AS placement,
@@ -103,6 +107,12 @@ func (q *Queries) DirectCandidates(ctx context.Context, arg DirectCandidatesPara
 }
 
 const RevokeEntryDependents = `-- name: RevokeEntryDependents :many
+WITH dependents AS MATERIALIZED (
+ SELECT (k.demand).role AS role FROM authz_credential_role_selection(ARRAY(
+  SELECT ROW(c.resource_id,c.role,ROW('exact',c.actor_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM credential c WHERE c.actor_id=$3::uuid AND c.resource_id=$1::uuid
+ ),false) AS k(demand,policy,admits) WHERE (k.policy).requires_entry_role=$2::text::public.authz_relation
+)
 DELETE FROM credential c USING entity r JOIN entity_type_config cfg ON cfg.entity_type=r.entity_type,
  entity_subtree($1::uuid) subtree JOIN entity below ON below.id=subtree.id
 WHERE r.id=$1::uuid
@@ -110,8 +120,7 @@ WHERE r.id=$1::uuid
  AND NOT EXISTS(SELECT FROM credential h WHERE h.actor_id=$3::uuid AND h.resource_id=r.id
   AND h.role::public.authz_relation=$2::text::public.authz_relation)
  AND c.actor_id=$3::uuid AND c.resource_id=subtree.id AND below.entity_type=r.entity_type
- AND (subtree.depth>0 OR EXISTS(SELECT FROM public.credential_role_rule(c.resource_id,c.role,c.actor_id) rule
-  WHERE rule.requires_entry_role=$2::text::public.authz_relation))
+ AND (subtree.depth>0 OR c.role::public.authz_relation IN (SELECT role::public.authz_relation FROM dependents))
 RETURNING c.id
 `
 
@@ -228,9 +237,17 @@ WITH requested AS (
  SELECT c.role::text AS label,c.id,(c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) AS unexpired,
   (c.resource_id<>platform_id() OR public.actor_active(c.actor_id) AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())) AS live
  FROM credential c WHERE c.actor_id=$1::uuid AND c.resource_id=$2::uuid
-), labels AS (SELECT label FROM requested UNION SELECT label FROM held WHERE live)
+), labels AS MATERIALIZED (SELECT label FROM requested UNION SELECT label FROM held WHERE live), rules AS (
+ SELECT (k.demand).role AS requested_role,k.admits,(k.policy).grant_privilege AS grant_privilege,(k.policy).revoke_privilege AS revoke_privilege,
+  (k.policy).requires_entry_role AS requires_entry_role,(k.policy).count_scope AS count_scope,(k.policy).max_holders::integer AS max_holders,
+  (k.policy).holder_floor AS holder_floor,(k.policy).min_holders::integer AS min_holders,(k.policy).direct_grant_new_holder AS direct_grant_new_holder
+ FROM authz_credential_role_selection(ARRAY(
+  SELECT ROW($2::uuid,d.role,ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM labels l JOIN unnest(enum_range(NULL::public.authz_relation)) d(role) ON d.role::text=l.label
+  CROSS JOIN entity a WHERE a.id=$1::uuid),false) AS k(demand,policy,admits)
+)
 SELECT l.label::text AS role, COALESCE(h.live,false)::boolean AS held, COALESCE(h.unexpired,false)::boolean AS unexpired, h.id AS credential, q.position AS position,
- (k.role IS NOT NULL AND (k.parent_types IS NULL OR p.entity_type=ANY(k.parent_types)))::boolean AS declared,
+ (k.requested_role IS NOT NULL AND k.admits)::boolean AS declared,
  COALESCE(k.grant_privilege::text,'')::text AS grant_privilege,COALESCE(k.revoke_privilege::text,'')::text AS revoke_privilege,
  COALESCE(k.requires_entry_role::text,'')::text AS requires_entry_role,
  COALESCE(k.count_scope::text,'')::text AS count_scope, k.max_holders,
@@ -243,8 +260,7 @@ SELECT l.label::text AS role, COALESCE(h.live,false)::boolean AS held, COALESCE(
   AND d.role::text=l.label GROUP BY d.resource_id,d.parent_types
   HAVING bool_or(d.count_scope='role') AND count(DISTINCT ROW(d.count_scope,d.max_holders))>1),false)::boolean AS caps_agree
 FROM labels l LEFT JOIN held h USING(label) LEFT JOIN requested q USING(label)
-LEFT JOIN (SELECT DISTINCT d.role FROM credential_allowed_role d) e ON e.role::text=l.label
-LEFT JOIN LATERAL public.credential_role_rule($2::uuid,e.role,$1::uuid) k ON true
+LEFT JOIN rules k ON k.requested_role::text=l.label
 CROSS JOIN entity r JOIN entity p ON p.id=r.parent_id
 WHERE r.id=$2::uuid
 ORDER BY q.position NULLS LAST,l.label

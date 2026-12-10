@@ -56,6 +56,13 @@ http:
       rule: 'PathPrefix(`/ory/kratos/public/`)'
       middlewares: [kratos-prefix]
       service: kratos
+    hydra-revocation:
+      rule: 'Method(`POST`) && Path(`/hydra/oauth2/revoke`)'
+      priority: 300
+      observability:
+        accessLogs: false
+      middlewares: [clear-correlation, hydra-revocation-path]
+      service: core
     hydra:
       rule: 'PathPrefix(`/hydra/`)'
       middlewares: [hydra-prefix]
@@ -158,6 +165,9 @@ http:
     kratos-prefix:
       stripPrefix:
         prefixes: [/ory/kratos/public]
+    hydra-revocation-path:
+      replacePath:
+        path: /api/oidc/revoke
     hydra-prefix:
       stripPrefix:
         prefixes: [/hydra]

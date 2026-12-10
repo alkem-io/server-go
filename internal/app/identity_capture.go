@@ -8,7 +8,9 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/alkem-io/server-go/internal/domain/audit"
 	"github.com/alkem-io/server-go/internal/identity"
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 type IdentityCaptureProvider interface {
@@ -26,6 +28,7 @@ type IdentityCaptureBinding struct {
 
 type IdentityCaptureTx interface {
 	CaptureBinding(context.Context) (IdentityCaptureBinding, error)
+	RecordIdentityObservation(context.Context, *audit.Write, kind.OutboxEvent) error
 	ReconcileIdentityBinding(context.Context, bool, uuid.UUID) error
 	RetireIdentityBinding(context.Context) error
 	ApplyCapturedLifecycle(context.Context, IdentityCaptureHint, string, uuid.UUID) error

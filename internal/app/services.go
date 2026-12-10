@@ -14,6 +14,7 @@ type Services struct {
 	CoreServiceActor uuid.UUID
 	Post             *PostService
 	SpaceEvents      *SpaceEvents
+	MyTasks          *MyTasks
 	Document         *DocumentService
 	Membership       *MembershipService
 	Offers           *OfferService

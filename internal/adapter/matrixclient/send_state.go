@@ -26,16 +26,8 @@ type StateHandler struct {
 	IDs             MatrixIDs
 	Logger          *zap.Logger
 	ReceiptKinds    map[string]uuid.UUID
-	Preferences     MatrixPreferences
 	Typing          *app.NativeTypingService
 	MaxRequestBytes int64
-}
-
-func (h *StateHandler) Routes(r chi.Router) {
-	h.ReadMarkerRoutes(r)
-	r.Put("/v3/user/{userId}/account_data/{type}", h.putAccountData)
-	r.Put("/v3/user/{userId}/rooms/{roomId}/account_data/{type}", h.putAccountData)
-	h.TypingRoutes(r)
 }
 
 func (h *StateHandler) ReadMarkerRoutes(r chi.Router) {

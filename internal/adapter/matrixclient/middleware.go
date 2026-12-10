@@ -45,26 +45,6 @@ func verifiedWriteContext(ctx context.Context) (context.Context, Session, error)
 	return ctx, s, nil
 }
 
-func (a *Auth) Middleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		a.serve(r.Context(), w, r, next)
-	})
-}
-
-func (a *Auth) serve(ctx context.Context, w http.ResponseWriter, r *http.Request, next http.Handler) {
-	token, err := accessToken(r)
-	if err != nil {
-		WriteError(w, err)
-		return
-	}
-	ctx, err = a.authenticate(ctx, token)
-	if err != nil {
-		WriteError(w, err)
-		return
-	}
-	next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, bearerRequestKey{}, r)))
-}
-
 func accessToken(r *http.Request) (string, error) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {

@@ -43,7 +43,7 @@ func (s *PostService) SetStatus(ctx context.Context, id uuid.UUID, event string,
 		if transition.To != "published" {
 			return nil
 		}
-		fact, err := PostSubjectFact("post.published.v1", VerdictActor(ctx), id, state.Parent, state.RootSpace, state.Kind, state.OccurredAt, notify != nil && *notify)
+		fact, err := PostSubjectFact("post.published.v1", VerdictActor(ctx), id, state.Parent, state.RootSpace, state.Kind, "", state.OccurredAt, notify != nil && *notify)
 		if err != nil {
 			return err
 		}

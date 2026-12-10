@@ -21,6 +21,8 @@ import (
 
 const appVerifierHeader = "X-Alkemio-App-Verifier"
 
+const appSignInFailed = "/login?app_signin=failed"
+
 var appChallengePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
 func (h *bffHandlers) appScheme(challenge string) string {
@@ -60,7 +62,8 @@ func (h *bffHandlers) rejectCallback(w http.ResponseWriter, r *http.Request, sch
 			writeBFFError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 			return
 		}
-		h.authFailed(w, reason, err)
+		h.logger.Warn("oidc callback rejected", zap.String("reason", reason), zap.Error(err))
+		http.Redirect(w, r, appSignInFailed, http.StatusFound)
 		return
 	}
 	switch {
@@ -122,7 +125,7 @@ func (h *bffHandlers) redeemAppHandoff(w http.ResponseWriter, r *http.Request) {
 
 func (h *bffHandlers) rejectHandoff(w http.ResponseWriter, r *http.Request, reason string) {
 	h.logger.Warn("app handoff refused", zap.String("reason", reason))
-	http.Redirect(w, r, "/login?app_signin=failed", http.StatusFound)
+	http.Redirect(w, r, appSignInFailed, http.StatusFound)
 }
 
 func (h *bffHandlers) establishSession(ctx context.Context, w http.ResponseWriter, sess *session.Session) error {

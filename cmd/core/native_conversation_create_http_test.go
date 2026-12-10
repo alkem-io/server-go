@@ -71,7 +71,7 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 	sync := &matrixclient.SyncRoutes{Envelopes: envelopes, Tokens: tokens, Logger: logger,
 		MaxTimeout: 30 * time.Second, MaxRequestBytes: matrixConfig.MaxRequestBytes, Deliveries: store}
 	wakes := postgres.NewNativeStreamWakes(source, logger)
-	connected, unsubscribe := wakes.Subscribe()
+	connected, _, unsubscribe := wakes.SubscribeActor(uuid.Nil)
 	go wakes.Run(ctx)
 	defer unsubscribe()
 	select {
@@ -96,7 +96,8 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 				return gateway.Admit(next, false)
 			},
 			Routes: func(r chi.Router) {
-				sync.Conversations(reader, wakes)(r)
+				sync.ConversationStrictRoutes(reader, wakes)(r)
+				sync.ConversationPeekRoutes(reader)(r)
 				create.Routes(r)
 				leave.Routes(r)
 			},
@@ -159,7 +160,11 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 	awaitEmptyPoll()
 	_, err = pool.Exec(ctx, `SELECT pg_notify($1,$2)`, pgscope.NativeStreamChannel, uuid.NewString())
 	require.NoError(t, err)
-	awaitEmptyPoll()
+	select {
+	case <-reads:
+		t.Fatal("an unrelated room hint must not re-read sync")
+	case <-time.After(100 * time.Millisecond):
+	}
 	created := createRoom(direct(bob), aliceTab, aliceCookie, http.StatusOK)
 	directID := convJSONString(t, created["room_id"])
 	select {

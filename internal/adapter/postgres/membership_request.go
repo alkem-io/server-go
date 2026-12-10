@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
@@ -19,6 +20,12 @@ type membershipTx struct{ *transaction }
 
 func (s *Store) WithMembership(ctx context.Context, fn func(context.Context, app.MembershipTx) error) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
+		return fn(ctx, &membershipTx{&transaction{BoundStore: bound}})
+	})
+}
+
+func (s *Store) WithMembershipRead(ctx context.Context, fn func(context.Context, app.MembershipTx) error) error {
+	return s.WithReadTransactionOptions(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, bound *BoundStore) error {
 		return fn(ctx, &membershipTx{&transaction{BoundStore: bound}})
 	})
 }
@@ -322,9 +329,28 @@ func (t *membershipTx) MissingAncestors(ctx context.Context, resource, actor uui
 	return ids, mapErr(err)
 }
 
-func (t *transaction) RoleCapacity(ctx context.Context, resource uuid.UUID, role string, actor, request uuid.UUID, mode string) (*int32, int64, error) {
-	row, err := t.q.RoleCapacity(ctx, sqlc.RoleCapacityParams{Resource: resource, Role: role, Actor: actor, Request: request, Mode: mode})
-	return row.MaxHolders, row.Usage, mapErr(err)
+func (t *membershipTx) MembershipJoinPath(ctx context.Context, resource, actor uuid.UUID, entryRole string) ([]app.MembershipJoinStep, error) {
+	rows, err := t.q.MembershipMissingAncestors(ctx, sqlc.MembershipMissingAncestorsParams{
+		Resource: resource, Actor: actor, EntryRole: entryRole, IncludePath: true,
+	})
+	path := make([]app.MembershipJoinStep, len(rows))
+	for i, row := range rows {
+		path[i] = app.MembershipJoinStep{ID: row.ID, Handle: row.Handle, DisplayName: row.DisplayName, Missing: row.Missing, Open: row.Open}
+	}
+	return path, mapErr(err)
+}
+
+func (t *transaction) RoleCapacity(ctx context.Context, actor, request uuid.UUID, role string, placements []app.MembershipPlacement) (map[uuid.UUID]app.MembershipRoleUsage, error) {
+	resources, modes := make([]uuid.UUID, len(placements)), make([]string, len(placements))
+	for i, placement := range placements {
+		resources[i], modes[i] = placement.Resource, placement.Mode
+	}
+	rows, err := t.q.RoleCapacity(ctx, sqlc.RoleCapacityParams{Resources: resources, Modes: modes, Role: role, Actor: actor, Request: request})
+	usage := make(map[uuid.UUID]app.MembershipRoleUsage, len(rows))
+	for _, row := range rows {
+		usage[row.ID] = app.MembershipRoleUsage{Limit: row.MaxHolders, Limited: row.Limited, Usage: row.Usage}
+	}
+	return usage, mapErr(err)
 }
 
 func (t *membershipTx) HeldRoles(ctx context.Context, actor, resource uuid.UUID) ([]string, error) {

@@ -378,6 +378,7 @@ type ComplexityRoot struct {
 	}
 
 	ConfigAuthentication struct {
+		Issuer          func(childComplexity int) int
 		KratosPublicURL func(childComplexity int) int
 	}
 
@@ -802,7 +803,7 @@ type ComplexityRoot struct {
 		CreateOrganization                     func(childComplexity int, blueprint any, handle *string) int
 		CreatePost                             func(childComplexity int, input model.CreatePostInput) int
 		CreateSpace                            func(childComplexity int, input model.CreateSpaceInput) int
-		CreateTemplate                         func(childComplexity int, scope uuid.UUID, kind model.TemplateKind, source *uuid.UUID, recursive *bool, init *model.TemplateInitInput, about *model.UpdateAboutInput, handle *string) int
+		CreateTemplate                         func(childComplexity int, scope uuid.UUID, kind model.TemplateKind, source *uuid.UUID, recursive *bool, blueprint any, init *model.TemplateInitInput, about *model.UpdateAboutInput, settings any, handle *string) int
 		DeleteCatalogue                        func(childComplexity int, id uuid.UUID) int
 		DeleteDocument                         func(childComplexity int, id uuid.UUID) int
 		DeleteFile                             func(childComplexity int, id uuid.UUID) int
@@ -852,6 +853,7 @@ type ComplexityRoot struct {
 		SetPlatformRoles                       func(childComplexity int, actor uuid.UUID, roles []string) int
 		SetPlatformWellKnownVirtualContributor func(childComplexity int, mappingData model.SetPlatformWellKnownVirtualContributorInput) int
 		SetPollStatus                          func(childComplexity int, post uuid.UUID, event string) int
+		SetPostPublisher                       func(childComplexity int, id uuid.UUID, publishedBy *uuid.UUID, publishedAt *time.Time) int
 		SetPostStatus                          func(childComplexity int, id uuid.UUID, event string, notify *bool) int
 		SetPromotion                           func(childComplexity int, id uuid.UUID, promote bool) int
 		SetReferences                          func(childComplexity int, owner uuid.UUID, role string, targets []uuid.UUID) int
@@ -925,6 +927,20 @@ type ComplexityRoot struct {
 		Locked        func(childComplexity int) int
 		PayloadSchema func(childComplexity int) int
 		Type          func(childComplexity int) int
+	}
+
+	NotificationRecipientFace struct {
+		DisplayName func(childComplexity int) int
+		ID          func(childComplexity int) int
+	}
+
+	NotificationRecipientResult struct {
+		EmailRecipients func(childComplexity int) int
+		EndCursor       func(childComplexity int) int
+		HasNextPage     func(childComplexity int) int
+		InAppRecipients func(childComplexity int) int
+		PushRecipients  func(childComplexity int) int
+		TriggeredBy     func(childComplexity int) int
 	}
 
 	OpsResult struct {
@@ -1139,36 +1155,38 @@ type ComplexityRoot struct {
 	}
 
 	Query struct {
-		Activity          func(childComplexity int, space *uuid.UUID, mine *bool, roles []string, types []string, excludeTypes []string, first *int, after *string) int
-		Actors            func(childComplexity int, filter *model.ActorFilter, first *int, after *string) int
-		AuditEntries      func(childComplexity int, subject *uuid.UUID, initiator *uuid.UUID, category *string, from *time.Time, to *time.Time, first *int, after *string) int
-		Candidates        func(childComplexity int, resource uuid.UUID, role string, entry model.CandidateEntry, actorType *string, terms *string, first *int, after *string) int
-		Config            func(childComplexity int) int
-		DeletePreflight   func(childComplexity int, id uuid.UUID) int
-		Files             func(childComplexity int, resource uuid.UUID, includeSubspaces *bool, first *int, after *string) int
-		Identities        func(childComplexity int, verification *model.IdentityVerificationFilter, first *int, after *string) int
-		Library           func(childComplexity int, filter model.LibraryFilter, first *int, after *string) int
-		Members           func(childComplexity int, resource uuid.UUID, role *string, actorType *string, terms *string, first *int, after *string) int
-		MentionCandidates func(childComplexity int, room uuid.UUID, prefix string, first int, after *string) int
-		Node              func(childComplexity int, id uuid.UUID) int
-		Notifications     func(childComplexity int, categories []model.NotificationCategory, first *int, after *string) int
-		Plans             func(childComplexity int, scope *model.PlanScope) int
-		Post              func(childComplexity int, id uuid.UUID) int
-		ReadMeta          func(childComplexity int, ids []uuid.UUID) int
-		Requests          func(childComplexity int, resource *uuid.UUID, actor *uuid.UUID, state *model.RequestState, first *int, after *string) int
-		Resolve           func(childComplexity int, url string) int
-		RolePolicies      func(childComplexity int, resource uuid.UUID) int
-		Search            func(childComplexity int, input model.SearchInput) int
-		SpaceActivity     func(childComplexity int, space uuid.UUID, types []string, first *int, after *string) int
-		SpaceEvents       func(childComplexity int, space uuid.UUID, from *time.Time, to *time.Time, includeSubspaces *bool, first *int, after *string) int
-		SpacePosts        func(childComplexity int, space uuid.UUID, stage *uuid.UUID, kinds []string, responseKinds []string, tags []string, labels []uuid.UUID, order *model.PostOrder, first *int, after *string) int
-		SpaceTags         func(childComplexity int, space uuid.UUID, stage *uuid.UUID) int
-		Spaces            func(childComplexity int, filter *model.SpaceFilter, order *model.SpaceOrder, first *int, after *string) int
-		Subtree           func(childComplexity int, root uuid.UUID, maxDepth int, includeRoot *bool, types []string, kinds []string, kindTypes []string, stopAt []string, first *int, after *string) int
-		TemplateDefaults  func(childComplexity int, scope uuid.UUID) int
-		Templates         func(childComplexity int, scope uuid.UUID, kind *model.TemplateKind) int
-		Viewer            func(childComplexity int) int
-		Walk              func(childComplexity int, root uuid.UUID, types []string, maxDepth *int, first *int, after *string) int
+		Activity               func(childComplexity int, space *uuid.UUID, mine *bool, roles []string, types []string, excludeTypes []string, first *int, after *string) int
+		Actors                 func(childComplexity int, filter *model.ActorFilter, first *int, after *string) int
+		AuditEntries           func(childComplexity int, subject *uuid.UUID, initiator *uuid.UUID, category *string, from *time.Time, to *time.Time, first *int, after *string) int
+		Candidates             func(childComplexity int, resource uuid.UUID, role string, entry model.CandidateEntry, actorType *string, terms *string, first *int, after *string) int
+		Config                 func(childComplexity int) int
+		DeletePreflight        func(childComplexity int, id uuid.UUID) int
+		Files                  func(childComplexity int, resource uuid.UUID, includeSubspaces *bool, first *int, after *string) int
+		Identities             func(childComplexity int, verification *model.IdentityVerificationFilter, first *int, after *string) int
+		Library                func(childComplexity int, filter model.LibraryFilter, first *int, after *string) int
+		Members                func(childComplexity int, resource uuid.UUID, role *string, actorType *string, terms *string, first *int, after *string) int
+		MentionCandidates      func(childComplexity int, room uuid.UUID, prefix string, first int, after *string) int
+		MyTasks                func(childComplexity int, first *int, after *string) int
+		Node                   func(childComplexity int, id uuid.UUID) int
+		NotificationRecipients func(childComplexity int, eventData model.NotificationRecipientsInput, first *int, after *string) int
+		Notifications          func(childComplexity int, categories []model.NotificationCategory, first *int, after *string) int
+		Plans                  func(childComplexity int, scope *model.PlanScope) int
+		Post                   func(childComplexity int, id uuid.UUID) int
+		ReadMeta               func(childComplexity int, ids []uuid.UUID) int
+		Requests               func(childComplexity int, resource *uuid.UUID, actor *uuid.UUID, state *model.RequestState, first *int, after *string) int
+		Resolve                func(childComplexity int, url string) int
+		RolePolicies           func(childComplexity int, resource uuid.UUID) int
+		Search                 func(childComplexity int, input model.SearchInput) int
+		SpaceActivity          func(childComplexity int, space uuid.UUID, types []string, first *int, after *string) int
+		SpaceEvents            func(childComplexity int, space uuid.UUID, from *time.Time, to *time.Time, includeSubspaces *bool, first *int, after *string) int
+		SpacePosts             func(childComplexity int, space uuid.UUID, stage *uuid.UUID, kinds []string, responseKinds []string, tags []string, labels []uuid.UUID, order *model.PostOrder, first *int, after *string) int
+		SpaceTags              func(childComplexity int, space uuid.UUID, stage *uuid.UUID) int
+		Spaces                 func(childComplexity int, filter *model.SpaceFilter, order *model.SpaceOrder, first *int, after *string) int
+		Subtree                func(childComplexity int, root uuid.UUID, maxDepth int, includeRoot *bool, types []string, kinds []string, kindTypes []string, stopAt []string, first *int, after *string) int
+		TemplateDefaults       func(childComplexity int, scope uuid.UUID) int
+		Templates              func(childComplexity int, scope uuid.UUID, kind *model.TemplateKind) int
+		Viewer                 func(childComplexity int) int
+		Walk                   func(childComplexity int, root uuid.UUID, types []string, maxDepth *int, first *int, after *string) int
 	}
 
 	ReactionSummary struct {
@@ -1663,6 +1681,7 @@ type MutationResolver interface {
 	UpdatePollOptions(ctx context.Context, post uuid.UUID, options []model.PollOptionInput) (*model.Post, error)
 	SetPollStatus(ctx context.Context, post uuid.UUID, event string) (*model.Post, error)
 	UpdatePost(ctx context.Context, id uuid.UUID, about *model.UpdateAboutInput, tags []string, settings any, content any, responsePolicy any, responseDefaults any, commentsEnabled *bool) (*model.BlueprintResult, error)
+	SetPostPublisher(ctx context.Context, id uuid.UUID, publishedBy *uuid.UUID, publishedAt *time.Time) (*model.Post, error)
 	SetPostStatus(ctx context.Context, id uuid.UUID, event string, notify *bool) (*model.Post, error)
 	UpdateSpace(ctx context.Context, id uuid.UUID, about *model.UpdateAboutInput, handle *string, tags []string, guidelines any, settings any, applicationForm any, listed *bool, searchVisibility *model.SearchVisibility) (*model.Space, error)
 	ReorderSubspaces(ctx context.Context, input model.ReorderInput) (*model.Space, error)
@@ -1678,7 +1697,7 @@ type MutationResolver interface {
 	ReorderStages(ctx context.Context, input model.ReorderInput) (model.Node, error)
 	SetCurrentStage(ctx context.Context, space uuid.UUID, stage uuid.UUID) (*model.Space, error)
 	DeleteTemplate(ctx context.Context, id uuid.UUID) (*model.DeleteResult, error)
-	CreateTemplate(ctx context.Context, scope uuid.UUID, kind model.TemplateKind, source *uuid.UUID, recursive *bool, init *model.TemplateInitInput, about *model.UpdateAboutInput, handle *string) (*model.BlueprintResult, error)
+	CreateTemplate(ctx context.Context, scope uuid.UUID, kind model.TemplateKind, source *uuid.UUID, recursive *bool, blueprint any, init *model.TemplateInitInput, about *model.UpdateAboutInput, settings any, handle *string) (*model.BlueprintResult, error)
 	ApplyTemplate(ctx context.Context, target uuid.UUID, template uuid.UUID, mode string) (*model.BlueprintResult, error)
 	UpdateTemplate(ctx context.Context, input model.UpdateTemplateInput) (*model.BlueprintResult, error)
 	AddClassification(ctx context.Context, space uuid.UUID, template uuid.UUID, label *string) (*model.BlueprintResult, error)
@@ -1734,6 +1753,7 @@ type QueryResolver interface {
 	Candidates(ctx context.Context, resource uuid.UUID, role string, entry model.CandidateEntry, actorType *string, terms *string, first *int, after *string) (*model.ActorConnection, error)
 	Requests(ctx context.Context, resource *uuid.UUID, actor *uuid.UUID, state *model.RequestState, first *int, after *string) (*model.MembershipRequestConnection, error)
 	MentionCandidates(ctx context.Context, room uuid.UUID, prefix string, first int, after *string) (*model.ActorConnection, error)
+	NotificationRecipients(ctx context.Context, eventData model.NotificationRecipientsInput, first *int, after *string) (*model.NotificationRecipientResult, error)
 	Notifications(ctx context.Context, categories []model.NotificationCategory, first *int, after *string) (*model.NotificationConnection, error)
 	Activity(ctx context.Context, space *uuid.UUID, mine *bool, roles []string, types []string, excludeTypes []string, first *int, after *string) (*model.ActivityConnection, error)
 	SpaceActivity(ctx context.Context, space uuid.UUID, types []string, first *int, after *string) (*model.ActivityConnection, error)
@@ -1741,6 +1761,7 @@ type QueryResolver interface {
 	Post(ctx context.Context, id uuid.UUID) (*model.Post, error)
 	SpacePosts(ctx context.Context, space uuid.UUID, stage *uuid.UUID, kinds []string, responseKinds []string, tags []string, labels []uuid.UUID, order *model.PostOrder, first *int, after *string) (*model.PostConnection, error)
 	SpaceEvents(ctx context.Context, space uuid.UUID, from *time.Time, to *time.Time, includeSubspaces *bool, first *int, after *string) (*model.PostConnection, error)
+	MyTasks(ctx context.Context, first *int, after *string) (*model.PostConnection, error)
 	Config(ctx context.Context) (*model.Config, error)
 	Search(ctx context.Context, input model.SearchInput) ([]model.SearchBucket, error)
 	Viewer(ctx context.Context) (*model.Viewer, error)
@@ -3076,6 +3097,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.Config.VisualConstraints(childComplexity), true
 
+	case "ConfigAuthentication.issuer":
+		if e.ComplexityRoot.ConfigAuthentication.Issuer == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ConfigAuthentication.Issuer(childComplexity), true
 	case "ConfigAuthentication.kratosPublicUrl":
 		if e.ComplexityRoot.ConfigAuthentication.KratosPublicURL == nil {
 			break
@@ -4795,7 +4822,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.ComplexityRoot.Mutation.CreateTemplate(childComplexity, args["scope"].(uuid.UUID), args["kind"].(model.TemplateKind), args["source"].(*uuid.UUID), args["recursive"].(*bool), args["init"].(*model.TemplateInitInput), args["about"].(*model.UpdateAboutInput), args["handle"].(*string)), true
+		return e.ComplexityRoot.Mutation.CreateTemplate(childComplexity, args["scope"].(uuid.UUID), args["kind"].(model.TemplateKind), args["source"].(*uuid.UUID), args["recursive"].(*bool), args["blueprint"].(any), args["init"].(*model.TemplateInitInput), args["about"].(*model.UpdateAboutInput), args["settings"].(any), args["handle"].(*string)), true
 	case "Mutation.deleteCatalogue":
 		if e.ComplexityRoot.Mutation.DeleteCatalogue == nil {
 			break
@@ -5330,6 +5357,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.SetPollStatus(childComplexity, args["post"].(uuid.UUID), args["event"].(string)), true
+	case "Mutation.setPostPublisher":
+		if e.ComplexityRoot.Mutation.SetPostPublisher == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_setPostPublisher_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.SetPostPublisher(childComplexity, args["id"].(uuid.UUID), args["publishedBy"].(*uuid.UUID), args["publishedAt"].(*time.Time)), true
 	case "Mutation.setPostStatus":
 		if e.ComplexityRoot.Mutation.SetPostStatus == nil {
 			break
@@ -5784,6 +5822,56 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.NotificationKindInfo.Type(childComplexity), true
+
+	case "NotificationRecipientFace.displayName":
+		if e.ComplexityRoot.NotificationRecipientFace.DisplayName == nil {
+			break
+		}
+
+		return e.ComplexityRoot.NotificationRecipientFace.DisplayName(childComplexity), true
+	case "NotificationRecipientFace.id":
+		if e.ComplexityRoot.NotificationRecipientFace.ID == nil {
+			break
+		}
+
+		return e.ComplexityRoot.NotificationRecipientFace.ID(childComplexity), true
+
+	case "NotificationRecipientResult.emailRecipients":
+		if e.ComplexityRoot.NotificationRecipientResult.EmailRecipients == nil {
+			break
+		}
+
+		return e.ComplexityRoot.NotificationRecipientResult.EmailRecipients(childComplexity), true
+	case "NotificationRecipientResult.endCursor":
+		if e.ComplexityRoot.NotificationRecipientResult.EndCursor == nil {
+			break
+		}
+
+		return e.ComplexityRoot.NotificationRecipientResult.EndCursor(childComplexity), true
+	case "NotificationRecipientResult.hasNextPage":
+		if e.ComplexityRoot.NotificationRecipientResult.HasNextPage == nil {
+			break
+		}
+
+		return e.ComplexityRoot.NotificationRecipientResult.HasNextPage(childComplexity), true
+	case "NotificationRecipientResult.inAppRecipients":
+		if e.ComplexityRoot.NotificationRecipientResult.InAppRecipients == nil {
+			break
+		}
+
+		return e.ComplexityRoot.NotificationRecipientResult.InAppRecipients(childComplexity), true
+	case "NotificationRecipientResult.pushRecipients":
+		if e.ComplexityRoot.NotificationRecipientResult.PushRecipients == nil {
+			break
+		}
+
+		return e.ComplexityRoot.NotificationRecipientResult.PushRecipients(childComplexity), true
+	case "NotificationRecipientResult.triggeredBy":
+		if e.ComplexityRoot.NotificationRecipientResult.TriggeredBy == nil {
+			break
+		}
+
+		return e.ComplexityRoot.NotificationRecipientResult.TriggeredBy(childComplexity), true
 
 	case "OpsResult.auditEntryId":
 		if e.ComplexityRoot.OpsResult.AuditEntryID == nil {
@@ -6816,6 +6904,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Query.MentionCandidates(childComplexity, args["room"].(uuid.UUID), args["prefix"].(string), args["first"].(int), args["after"].(*string)), true
+	case "Query.myTasks":
+		if e.ComplexityRoot.Query.MyTasks == nil {
+			break
+		}
+
+		args, err := ec.field_Query_myTasks_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.MyTasks(childComplexity, args["first"].(*int), args["after"].(*string)), true
 	case "Query.node":
 		if e.ComplexityRoot.Query.Node == nil {
 			break
@@ -6827,6 +6926,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Query.Node(childComplexity, args["id"].(uuid.UUID)), true
+	case "Query.notificationRecipients":
+		if e.ComplexityRoot.Query.NotificationRecipients == nil {
+			break
+		}
+
+		args, err := ec.field_Query_notificationRecipients_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.NotificationRecipients(childComplexity, args["eventData"].(model.NotificationRecipientsInput), args["first"].(*int), args["after"].(*string)), true
 	case "Query.notifications":
 		if e.ComplexityRoot.Query.Notifications == nil {
 			break
@@ -8597,6 +8707,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 			graphql.NewInputUnmarshaler("InviteInput", ec.unmarshalInputInviteInput),
 			graphql.NewInputUnmarshaler("LibraryFilter", ec.unmarshalInputLibraryFilter),
 			graphql.NewInputUnmarshaler("MintKeyInput", ec.unmarshalInputMintKeyInput),
+			graphql.NewInputUnmarshaler("NotificationRecipientsInput", ec.unmarshalInputNotificationRecipientsInput),
 			graphql.NewInputUnmarshaler("PlanAssignInput", ec.unmarshalInputPlanAssignInput),
 			graphql.NewInputUnmarshaler("PlanInput", ec.unmarshalInputPlanInput),
 			graphql.NewInputUnmarshaler("PollOptionInput", ec.unmarshalInputPollOptionInput),
@@ -8609,6 +8720,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 			graphql.NewInputUnmarshaler("StageInput", ec.unmarshalInputStageInput),
 			graphql.NewInputUnmarshaler("TemplateChoiceInit", ec.unmarshalInputTemplateChoiceInit),
 			graphql.NewInputUnmarshaler("TemplateChoiceSetInit", ec.unmarshalInputTemplateChoiceSetInit),
+			graphql.NewInputUnmarshaler("TemplateDocumentInitInput", ec.unmarshalInputTemplateDocumentInitInput),
 			graphql.NewInputUnmarshaler("TemplateInitInput", ec.unmarshalInputTemplateInitInput),
 			graphql.NewInputUnmarshaler("TemplateSectionInit", ec.unmarshalInputTemplateSectionInit),
 			graphql.NewInputUnmarshaler("TemplateSectionLinkInit", ec.unmarshalInputTemplateSectionLinkInit),
@@ -9361,8 +9473,8 @@ type DeleteResult {
 
 # File is the byte descriptor. name is visible only to its uploader or FILE_DELETE on the bucket's owner, never an occurrence's
 # display name; uploadedBy and createdAt go to every actor who may READ the file, as legacy Document.createdBy did. folder is the
-# item the file was uploaded for, the owner entity of its bucket: the Storage tab lists the file under it while the file exists,
-# also after it lost every reference; it requires FILE_DELETE on the bucket's owner and READ_META on that item, null otherwise.
+# item the file was uploaded for, the owner entity of its bucket: the Storage tab lists the file under it while the file exists;
+# a file whose last use ended no longer exists; it requires FILE_DELETE on the bucket's owner and READ_META on that item, null otherwise.
 extend type File {
   name: String
   uploadedBy: Actor
@@ -9513,6 +9625,7 @@ extend type Query {
 # NotificationKindInfo already live in public.graphql.
 
 extend type Query {
+  notificationRecipients(eventData: NotificationRecipientsInput!, first: Int = 20, after: String): NotificationRecipientResult!
   notifications(categories: [NotificationCategory!], first: Int = 20, after: String): NotificationConnection!
   activity(space: UUID, mine: Boolean, roles: [String!], types: [String!], excludeTypes: [String!], first: Int = 20, after: String): ActivityConnection!
   spaceActivity(space: UUID!, types: [String!], first: Int = 20, after: String): ActivityConnection!
@@ -9531,6 +9644,17 @@ extend type Mutation {
   resetPushBadgeCount: Boolean!
   setSettings(id: UUID!, namespace: String!, name: String!, value: JSON!): Actor!
   setSecondFactorRequirement(id: UUID!, required: Boolean!): UUID!
+}
+
+input NotificationRecipientsInput { sourceKind: String!, purpose: String, entityId: UUID!, triggeredBy: UUID, context: JSON }
+type NotificationRecipientFace { id: UUID!, displayName: String }
+type NotificationRecipientResult {
+  emailRecipients: [NotificationRecipientFace!]!
+  inAppRecipients: [NotificationRecipientFace!]!
+  pushRecipients: [NotificationRecipientFace!]!
+  triggeredBy: NotificationRecipientFace
+  endCursor: String
+  hasNextPage: Boolean!
 }
 
 enum NotificationState { UNREAD, READ, ARCHIVED }
@@ -9683,6 +9807,7 @@ extend type Query {
  post(id: UUID!): Post
  spacePosts(space: UUID!, stage: UUID, kinds: [String!], responseKinds: [String!], tags: [String!], labels: [UUID!], order: PostOrder = MANUAL, first: Int = 20, after: String): PostConnection!
  spaceEvents(space: UUID!, from: DateTime, to: DateTime, includeSubspaces: Boolean = true, first: Int = 500, after: String): PostConnection!
+ myTasks(first: Int = 20, after: String): PostConnection! # open tasks assigned to me, due first
 }
 
 type Reactor { actor: Actor!, emoji: String!, at: DateTime! }
@@ -9704,6 +9829,7 @@ extend type Mutation {
  updatePollOptions(post: UUID!, options: [PollOptionInput!]!): Post!
  setPollStatus(post: UUID!, event: String!): Post!
  updatePost(id: UUID!, about: UpdateAboutInput, tags: [String!], settings: JSON, content: JSON, responsePolicy: JSON, responseDefaults: JSON, commentsEnabled: Boolean): BlueprintResult!
+ setPostPublisher(id: UUID!, publishedBy: UUID, publishedAt: DateTime): Post
  setPostStatus(id: UUID!, event: String!, notify: Boolean): Post!
 }
 
@@ -9756,7 +9882,7 @@ type ActivityKindInfo { type: String!, payloadSchema: JSON }
 type NotificationDebounce { quiet: Int!, max: Int! }
 type NotificationKindInfo { payloadSchema: JSON, debounce(channel: String!): NotificationDebounce!,  type: String!, category: NotificationCategory!, channels: [String!]!, defaults: JSON!, locked: [String!]! }   # locked = channels the user cannot disable (registry options.locked), per channel, never a single boolean
 type ConfigLink { key: String!, url: String! }
-type ConfigAuthentication { kratosPublicUrl: String! }
+type ConfigAuthentication { kratosPublicUrl: String!, issuer: String }
 type ConfigMatrix { homeserverUrl: String!, serverName: String!, sessionBaseUrl: String! }
 type ConfigVersions { server: String }
 type ConfigGeo { enabled: Boolean!, endpoint: String }
@@ -9777,7 +9903,7 @@ enum NotificationCategory { MESSAGES, SPACE_MEMBER, SPACE_ADMIN, PLATFORM, ORGAN
 
 type Choice { id: UUID!, value: String!, description: String, sortOrder: Int!, settings: JSON }
 `, BuiltIn: false},
-	{Name: "../schema/search.graphql", Input: `enum SearchResultType { SPACE SUBSPACE }
+	{Name: "../schema/search.graphql", Input: `enum SearchResultType { SPACE SUBSPACE CALLOUT POST WHITEBOARD MEMO COLLABORA_DOCUMENT USER ORGANIZATION }
 
 input SearchInput {
   terms: [String!]!
@@ -9837,12 +9963,14 @@ type Subscription {
 input TemplateSectionLinkInit { uri: String!, title: String, description: String, file: UUID }
 input TemplateChoiceSetInit { settings: JSON, values: [TemplateChoiceInit!]! }
 input TemplateChoiceInit { key: String!, value: String!, description: String }
-input TemplateInitInput { section: TemplateSectionInit, choiceSet: TemplateChoiceSetInit }
+input TemplateDocumentInitInput { displayName: String, handle: String, docType: DocType!, role: DocRole = STANDALONE, blueprint: JSON, sourceDocument: UUID, file: UUID, draft: Boolean }
+input TemplateInitInput { document: TemplateDocumentInitInput, section: TemplateSectionInit, choiceSet: TemplateChoiceSetInit }
 
 input UpdateTemplateInput {
   id: UUID!
   source: UUID
   recursive: Boolean = true
+  blueprint: JSON
   about: UpdateAboutInput
   tags: [String!]
   settings: JSON
@@ -9851,8 +9979,8 @@ input UpdateTemplateInput {
 
 extend type Mutation {
   deleteTemplate(id: UUID!): DeleteResult!
-  # source captures a live space or subspace (SPACE) or post (POST); with init it is refused.
-  createTemplate(scope: UUID!, kind: TemplateKind!, source: UUID, recursive: Boolean = true, init: TemplateInitInput, about: UpdateAboutInput, handle: String): BlueprintResult!
+  # Exactly one body input: source, blueprint or init.
+  createTemplate(scope: UUID!, kind: TemplateKind!, source: UUID, recursive: Boolean = true, blueprint: JSON, init: TemplateInitInput, about: UpdateAboutInput, settings: JSON, handle: String): BlueprintResult!
   applyTemplate(target: UUID!, template: UUID!, mode: String!): BlueprintResult!
   updateTemplate(input: UpdateTemplateInput!): BlueprintResult!
   addClassification(space: UUID!, template: UUID!, label: String): BlueprintResult!
@@ -10549,6 +10677,8 @@ func (ec *executionContext) childFields_ConfigAuthentication(ctx context.Context
 	switch field.Name {
 	case "kratosPublicUrl":
 		return ec.fieldContext_ConfigAuthentication_kratosPublicUrl(ctx, field)
+	case "issuer":
+		return ec.fieldContext_ConfigAuthentication_issuer(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type ConfigAuthentication", field.Name)
 }
@@ -11311,6 +11441,34 @@ func (ec *executionContext) childFields_NotificationKindInfo(ctx context.Context
 		return ec.fieldContext_NotificationKindInfo_locked(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type NotificationKindInfo", field.Name)
+}
+
+func (ec *executionContext) childFields_NotificationRecipientFace(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "id":
+		return ec.fieldContext_NotificationRecipientFace_id(ctx, field)
+	case "displayName":
+		return ec.fieldContext_NotificationRecipientFace_displayName(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type NotificationRecipientFace", field.Name)
+}
+
+func (ec *executionContext) childFields_NotificationRecipientResult(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "emailRecipients":
+		return ec.fieldContext_NotificationRecipientResult_emailRecipients(ctx, field)
+	case "inAppRecipients":
+		return ec.fieldContext_NotificationRecipientResult_inAppRecipients(ctx, field)
+	case "pushRecipients":
+		return ec.fieldContext_NotificationRecipientResult_pushRecipients(ctx, field)
+	case "triggeredBy":
+		return ec.fieldContext_NotificationRecipientResult_triggeredBy(ctx, field)
+	case "endCursor":
+		return ec.fieldContext_NotificationRecipientResult_endCursor(ctx, field)
+	case "hasNextPage":
+		return ec.fieldContext_NotificationRecipientResult_hasNextPage(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type NotificationRecipientResult", field.Name)
 }
 
 func (ec *executionContext) childFields_OpsResult(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -13042,30 +13200,46 @@ func (ec *executionContext) field_Mutation_createTemplate_args(ctx context.Conte
 		return nil, err
 	}
 	args["recursive"] = arg3
-	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "init",
+	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "blueprint",
+		func(ctx context.Context, v any) (any, error) {
+			return ec.unmarshalOJSON2interface(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["blueprint"] = arg4
+	arg5, err := graphql.ProcessArgField(ctx, rawArgs, "init",
 		func(ctx context.Context, v any) (*model.TemplateInitInput, error) {
 			return ec.unmarshalOTemplateInitInput2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐTemplateInitInput(ctx, v)
 		})
 	if err != nil {
 		return nil, err
 	}
-	args["init"] = arg4
-	arg5, err := graphql.ProcessArgField(ctx, rawArgs, "about",
+	args["init"] = arg5
+	arg6, err := graphql.ProcessArgField(ctx, rawArgs, "about",
 		func(ctx context.Context, v any) (*model.UpdateAboutInput, error) {
 			return ec.unmarshalOUpdateAboutInput2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐUpdateAboutInput(ctx, v)
 		})
 	if err != nil {
 		return nil, err
 	}
-	args["about"] = arg5
-	arg6, err := graphql.ProcessArgField(ctx, rawArgs, "handle",
+	args["about"] = arg6
+	arg7, err := graphql.ProcessArgField(ctx, rawArgs, "settings",
+		func(ctx context.Context, v any) (any, error) {
+			return ec.unmarshalOJSON2interface(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["settings"] = arg7
+	arg8, err := graphql.ProcessArgField(ctx, rawArgs, "handle",
 		func(ctx context.Context, v any) (*string, error) {
 			return ec.unmarshalOString2ᚖstring(ctx, v)
 		})
 	if err != nil {
 		return nil, err
 	}
-	args["handle"] = arg6
+	args["handle"] = arg8
 	return args, nil
 }
 
@@ -14058,6 +14232,36 @@ func (ec *executionContext) field_Mutation_setPollStatus_args(ctx context.Contex
 		return nil, err
 	}
 	args["event"] = arg1
+	return args, nil
+}
+
+func (ec *executionContext) field_Mutation_setPostPublisher_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "id",
+		func(ctx context.Context, v any) (uuid.UUID, error) {
+			return ec.unmarshalNUUID2githubᚗcomᚋgoogleᚋuuidᚐUUID(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["id"] = arg0
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "publishedBy",
+		func(ctx context.Context, v any) (*uuid.UUID, error) {
+			return ec.unmarshalOUUID2ᚖgithubᚗcomᚋgoogleᚋuuidᚐUUID(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["publishedBy"] = arg1
+	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "publishedAt",
+		func(ctx context.Context, v any) (*time.Time, error) {
+			return ec.unmarshalODateTime2ᚖtimeᚐTime(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["publishedAt"] = arg2
 	return args, nil
 }
 
@@ -15399,6 +15603,28 @@ func (ec *executionContext) field_Query_mentionCandidates_args(ctx context.Conte
 	return args, nil
 }
 
+func (ec *executionContext) field_Query_myTasks_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "first",
+		func(ctx context.Context, v any) (*int, error) {
+			return ec.unmarshalOInt2ᚖint(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["first"] = arg0
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "after",
+		func(ctx context.Context, v any) (*string, error) {
+			return ec.unmarshalOString2ᚖstring(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["after"] = arg1
+	return args, nil
+}
+
 func (ec *executionContext) field_Query_node_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
@@ -15410,6 +15636,36 @@ func (ec *executionContext) field_Query_node_args(ctx context.Context, rawArgs m
 		return nil, err
 	}
 	args["id"] = arg0
+	return args, nil
+}
+
+func (ec *executionContext) field_Query_notificationRecipients_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "eventData",
+		func(ctx context.Context, v any) (model.NotificationRecipientsInput, error) {
+			return ec.unmarshalNNotificationRecipientsInput2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationRecipientsInput(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["eventData"] = arg0
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "first",
+		func(ctx context.Context, v any) (*int, error) {
+			return ec.unmarshalOInt2ᚖint(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["first"] = arg1
+	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "after",
+		func(ctx context.Context, v any) (*string, error) {
+			return ec.unmarshalOString2ᚖstring(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["after"] = arg2
 	return args, nil
 }
 
@@ -22173,6 +22429,36 @@ func (ec *executionContext) _ConfigAuthentication_kratosPublicUrl(ctx context.Co
 	)
 }
 func (ec *executionContext) fieldContext_ConfigAuthentication_kratosPublicUrl(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("ConfigAuthentication", field, false, false, "String")
+}
+
+func (ec *executionContext) _ConfigAuthentication_issuer(ctx context.Context, field graphql.CollectedField, obj *model.ConfigAuthentication) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalOString2ᚖstring(nil, field.Selections, obj.Issuer)
+		if scalar != nil {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_ConfigAuthentication_issuer(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Issuer, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_ConfigAuthentication_issuer(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("ConfigAuthentication", field, false, false, "String")
 }
 
@@ -32628,6 +32914,50 @@ func (ec *executionContext) fieldContext_Mutation_updatePost(ctx context.Context
 	return fc, nil
 }
 
+func (ec *executionContext) _Mutation_setPostPublisher(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Mutation_setPostPublisher(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Mutation().SetPostPublisher(ctx, fc.Args["id"].(uuid.UUID), fc.Args["publishedBy"].(*uuid.UUID), fc.Args["publishedAt"].(*time.Time))
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.Post) graphql.Marshaler {
+			return ec.marshalOPost2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPost(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Mutation_setPostPublisher(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_Post(ctx, field)
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_setPostPublisher_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Mutation_setPostStatus(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -33316,7 +33646,19 @@ func (ec *executionContext) _Mutation_createTemplate(ctx context.Context, field 
 		},
 		func(ctx context.Context) (any, error) {
 			fc := graphql.GetFieldContext(ctx)
-			return ec.Resolvers.Mutation().CreateTemplate(ctx, fc.Args["scope"].(uuid.UUID), fc.Args["kind"].(model.TemplateKind), fc.Args["source"].(*uuid.UUID), fc.Args["recursive"].(*bool), fc.Args["init"].(*model.TemplateInitInput), fc.Args["about"].(*model.UpdateAboutInput), fc.Args["handle"].(*string))
+			return ec.Resolvers.Mutation().CreateTemplate(ctx, fc.Args["scope"].(uuid.UUID), fc.Args["kind"].(model.TemplateKind), fc.Args["source"].(*uuid.UUID), fc.Args["recursive"].(*bool),
+				func() any {
+					if fc.Args["blueprint"] == nil {
+						return nil
+					}
+					return fc.Args["blueprint"].(any)
+				}(), fc.Args["init"].(*model.TemplateInitInput), fc.Args["about"].(*model.UpdateAboutInput),
+				func() any {
+					if fc.Args["settings"] == nil {
+						return nil
+					}
+					return fc.Args["settings"].(any)
+				}(), fc.Args["handle"].(*string))
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v *model.BlueprintResult) graphql.Marshaler {
@@ -34382,6 +34724,247 @@ func (ec *executionContext) _NotificationKindInfo_locked(ctx context.Context, fi
 }
 func (ec *executionContext) fieldContext_NotificationKindInfo_locked(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("NotificationKindInfo", field, false, false, "String")
+}
+
+func (ec *executionContext) _NotificationRecipientFace_id(ctx context.Context, field graphql.CollectedField, obj *model.NotificationRecipientFace) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_NotificationRecipientFace_id(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.ID, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v uuid.UUID) graphql.Marshaler {
+			return ec.marshalNUUID2githubᚗcomᚋgoogleᚋuuidᚐUUID(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_NotificationRecipientFace_id(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("NotificationRecipientFace", field, false, false, "UUID")
+}
+
+func (ec *executionContext) _NotificationRecipientFace_displayName(ctx context.Context, field graphql.CollectedField, obj *model.NotificationRecipientFace) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalOString2ᚖstring(nil, field.Selections, obj.DisplayName)
+		if scalar != nil {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_NotificationRecipientFace_displayName(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.DisplayName, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_NotificationRecipientFace_displayName(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("NotificationRecipientFace", field, false, false, "String")
+}
+
+func (ec *executionContext) _NotificationRecipientResult_emailRecipients(ctx context.Context, field graphql.CollectedField, obj *model.NotificationRecipientResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_NotificationRecipientResult_emailRecipients(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.EmailRecipients, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []model.NotificationRecipientFace) graphql.Marshaler {
+			return ec.marshalNNotificationRecipientFace2ᚕgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationRecipientFaceᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_NotificationRecipientResult_emailRecipients(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "NotificationRecipientResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_NotificationRecipientFace(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _NotificationRecipientResult_inAppRecipients(ctx context.Context, field graphql.CollectedField, obj *model.NotificationRecipientResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_NotificationRecipientResult_inAppRecipients(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.InAppRecipients, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []model.NotificationRecipientFace) graphql.Marshaler {
+			return ec.marshalNNotificationRecipientFace2ᚕgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationRecipientFaceᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_NotificationRecipientResult_inAppRecipients(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "NotificationRecipientResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_NotificationRecipientFace(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _NotificationRecipientResult_pushRecipients(ctx context.Context, field graphql.CollectedField, obj *model.NotificationRecipientResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_NotificationRecipientResult_pushRecipients(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.PushRecipients, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []model.NotificationRecipientFace) graphql.Marshaler {
+			return ec.marshalNNotificationRecipientFace2ᚕgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationRecipientFaceᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_NotificationRecipientResult_pushRecipients(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "NotificationRecipientResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_NotificationRecipientFace(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _NotificationRecipientResult_triggeredBy(ctx context.Context, field graphql.CollectedField, obj *model.NotificationRecipientResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_NotificationRecipientResult_triggeredBy(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.TriggeredBy, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.NotificationRecipientFace) graphql.Marshaler {
+			return ec.marshalONotificationRecipientFace2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationRecipientFace(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_NotificationRecipientResult_triggeredBy(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "NotificationRecipientResult",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_NotificationRecipientFace(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _NotificationRecipientResult_endCursor(ctx context.Context, field graphql.CollectedField, obj *model.NotificationRecipientResult) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalOString2ᚖstring(nil, field.Selections, obj.EndCursor)
+		if scalar != nil {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_NotificationRecipientResult_endCursor(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.EndCursor, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_NotificationRecipientResult_endCursor(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("NotificationRecipientResult", field, false, false, "String")
+}
+
+func (ec *executionContext) _NotificationRecipientResult_hasNextPage(ctx context.Context, field graphql.CollectedField, obj *model.NotificationRecipientResult) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalNBoolean2bool(nil, field.Selections, obj.HasNextPage)
+		if scalar != nil && scalar != graphql.Null {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_NotificationRecipientResult_hasNextPage(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.HasNextPage, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v bool) graphql.Marshaler {
+			return ec.marshalNBoolean2bool(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_NotificationRecipientResult_hasNextPage(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("NotificationRecipientResult", field, false, false, "Boolean")
 }
 
 func (ec *executionContext) _OpsResult_command(ctx context.Context, field graphql.CollectedField, obj *model.OpsResult) (ret graphql.Marshaler) {
@@ -39695,6 +40278,50 @@ func (ec *executionContext) fieldContext_Query_mentionCandidates(ctx context.Con
 	return fc, nil
 }
 
+func (ec *executionContext) _Query_notificationRecipients(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Query_notificationRecipients(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Query().NotificationRecipients(ctx, fc.Args["eventData"].(model.NotificationRecipientsInput), fc.Args["first"].(*int), fc.Args["after"].(*string))
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.NotificationRecipientResult) graphql.Marshaler {
+			return ec.marshalNNotificationRecipientResult2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationRecipientResult(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Query_notificationRecipients(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_NotificationRecipientResult(ctx, field)
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Query_notificationRecipients_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Query_notifications(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -39997,6 +40624,50 @@ func (ec *executionContext) fieldContext_Query_spaceEvents(ctx context.Context, 
 	}()
 	ctx = graphql.WithFieldContext(ctx, fc)
 	if fc.Args, err = ec.field_Query_spaceEvents_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Query_myTasks(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Query_myTasks(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Query().MyTasks(ctx, fc.Args["first"].(*int), fc.Args["after"].(*string))
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.PostConnection) graphql.Marshaler {
+			return ec.marshalNPostConnection2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPostConnection(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Query_myTasks(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_PostConnection(ctx, field)
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Query_myTasks_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
 		ec.Error(ctx, err)
 		return fc, err
 	}
@@ -50173,6 +50844,76 @@ func UnmarshalMintKeyInput(ctx context.Context, raw any) (model.MintKeyInput, er
 	return out, err
 }
 
+func (ec *executionContext) unmarshalInputNotificationRecipientsInput(ctx context.Context, obj any) (model.NotificationRecipientsInput, error) {
+	var it model.NotificationRecipientsInput
+	if obj == nil {
+		return it, nil
+	}
+
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	fieldsInOrder := [...]string{"sourceKind", "purpose", "entityId", "triggeredBy", "context"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "sourceKind":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("sourceKind"))
+			data, err := ec.unmarshalNString2string(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.SourceKind = data
+		case "purpose":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("purpose"))
+			data, err := ec.unmarshalOString2ᚖstring(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Purpose = data
+		case "entityId":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("entityId"))
+			data, err := ec.unmarshalNUUID2githubᚗcomᚋgoogleᚋuuidᚐUUID(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.EntityID = data
+		case "triggeredBy":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("triggeredBy"))
+			data, err := ec.unmarshalOUUID2ᚖgithubᚗcomᚋgoogleᚋuuidᚐUUID(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.TriggeredBy = data
+		case "context":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("context"))
+			data, err := ec.unmarshalOJSON2interface(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Context = data
+		}
+	}
+	return it, nil
+}
+
+// UnmarshalNotificationRecipientsInput unmarshals raw into the NotificationRecipientsInput input type, using the
+// unmarshaler bound to ctx's request. Call it from a resolver to decode an input
+// object that was not passed as a field argument.
+//
+// ctx must come from a gqlgen request; outside one there is no unmarshaler to use
+// and the returned error says so.
+func UnmarshalNotificationRecipientsInput(ctx context.Context, raw any) (model.NotificationRecipientsInput, error) {
+	var out model.NotificationRecipientsInput
+	err := graphql.UnmarshalNamedInputFromContext(ctx, "NotificationRecipientsInput", raw, &out)
+	return out, err
+}
+
 func (ec *executionContext) unmarshalInputPlanAssignInput(ctx context.Context, obj any) (model.PlanAssignInput, error) {
 	var it model.PlanAssignInput
 	if obj == nil {
@@ -51010,6 +51751,101 @@ func UnmarshalTemplateChoiceSetInit(ctx context.Context, raw any) (model.Templat
 	return out, err
 }
 
+func (ec *executionContext) unmarshalInputTemplateDocumentInitInput(ctx context.Context, obj any) (model.TemplateDocumentInitInput, error) {
+	var it model.TemplateDocumentInitInput
+	if obj == nil {
+		return it, nil
+	}
+
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	if _, present := asMap["role"]; !present {
+		asMap["role"] = "STANDALONE"
+	}
+
+	fieldsInOrder := [...]string{"displayName", "handle", "docType", "role", "blueprint", "sourceDocument", "file", "draft"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "displayName":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("displayName"))
+			data, err := ec.unmarshalOString2ᚖstring(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.DisplayName = data
+		case "handle":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("handle"))
+			data, err := ec.unmarshalOString2ᚖstring(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Handle = data
+		case "docType":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("docType"))
+			data, err := ec.unmarshalNDocType2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐDocType(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.DocType = data
+		case "role":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("role"))
+			data, err := ec.unmarshalODocRole2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐDocRole(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Role = data
+		case "blueprint":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("blueprint"))
+			data, err := ec.unmarshalOJSON2interface(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Blueprint = data
+		case "sourceDocument":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("sourceDocument"))
+			data, err := ec.unmarshalOUUID2ᚖgithubᚗcomᚋgoogleᚋuuidᚐUUID(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.SourceDocument = data
+		case "file":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("file"))
+			data, err := ec.unmarshalOUUID2ᚖgithubᚗcomᚋgoogleᚋuuidᚐUUID(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.File = data
+		case "draft":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("draft"))
+			data, err := ec.unmarshalOBoolean2ᚖbool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Draft = data
+		}
+	}
+	return it, nil
+}
+
+// UnmarshalTemplateDocumentInitInput unmarshals raw into the TemplateDocumentInitInput input type, using the
+// unmarshaler bound to ctx's request. Call it from a resolver to decode an input
+// object that was not passed as a field argument.
+//
+// ctx must come from a gqlgen request; outside one there is no unmarshaler to use
+// and the returned error says so.
+func UnmarshalTemplateDocumentInitInput(ctx context.Context, raw any) (model.TemplateDocumentInitInput, error) {
+	var out model.TemplateDocumentInitInput
+	err := graphql.UnmarshalNamedInputFromContext(ctx, "TemplateDocumentInitInput", raw, &out)
+	return out, err
+}
+
 func (ec *executionContext) unmarshalInputTemplateInitInput(ctx context.Context, obj any) (model.TemplateInitInput, error) {
 	var it model.TemplateInitInput
 	if obj == nil {
@@ -51021,13 +51857,20 @@ func (ec *executionContext) unmarshalInputTemplateInitInput(ctx context.Context,
 		asMap[k] = v
 	}
 
-	fieldsInOrder := [...]string{"section", "choiceSet"}
+	fieldsInOrder := [...]string{"document", "section", "choiceSet"}
 	for _, k := range fieldsInOrder {
 		v, ok := asMap[k]
 		if !ok {
 			continue
 		}
 		switch k {
+		case "document":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("document"))
+			data, err := ec.unmarshalOTemplateDocumentInitInput2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐTemplateDocumentInitInput(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Document = data
 		case "section":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("section"))
 			data, err := ec.unmarshalOTemplateSectionInit2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐTemplateSectionInit(ctx, v)
@@ -51326,7 +52169,7 @@ func (ec *executionContext) unmarshalInputUpdateTemplateInput(ctx context.Contex
 		asMap["recursive"] = true
 	}
 
-	fieldsInOrder := [...]string{"id", "source", "recursive", "about", "tags", "settings", "init"}
+	fieldsInOrder := [...]string{"id", "source", "recursive", "blueprint", "about", "tags", "settings", "init"}
 	for _, k := range fieldsInOrder {
 		v, ok := asMap[k]
 		if !ok {
@@ -51354,6 +52197,13 @@ func (ec *executionContext) unmarshalInputUpdateTemplateInput(ctx context.Contex
 				return it, err
 			}
 			it.Recursive = data
+		case "blueprint":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("blueprint"))
+			data, err := ec.unmarshalOJSON2interface(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Blueprint = data
 		case "about":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("about"))
 			data, err := ec.unmarshalOUpdateAboutInput2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐUpdateAboutInput(ctx, v)
@@ -53738,6 +54588,11 @@ func (ec *executionContext) _ConfigAuthentication(ctx context.Context, sel ast.S
 		case "kratosPublicUrl":
 			out.Values[i] = ec._ConfigAuthentication_kratosPublicUrl(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "issuer":
+			out.Values[i] = ec._ConfigAuthentication_issuer(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
 		default:
@@ -57002,6 +57857,13 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "setPostPublisher":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_setPostPublisher(ctx, field)
+			})
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
 		case "setPostStatus":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
 				return ec._Mutation_setPostStatus(ctx, field)
@@ -57482,6 +58344,102 @@ func (ec *executionContext) _NotificationKindInfo(ctx context.Context, sel ast.S
 			out.Values[i] = ec._NotificationKindInfo_locked(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				atomic.AddUint32(&out.Invalids, 1)
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
+var notificationRecipientFaceImplementors = []string{"NotificationRecipientFace"}
+
+func (ec *executionContext) _NotificationRecipientFace(ctx context.Context, sel ast.SelectionSet, obj *model.NotificationRecipientFace) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, notificationRecipientFaceImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("NotificationRecipientFace")
+		case "id":
+			out.Values[i] = ec._NotificationRecipientFace_id(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "displayName":
+			out.Values[i] = ec._NotificationRecipientFace_displayName(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
+var notificationRecipientResultImplementors = []string{"NotificationRecipientResult"}
+
+func (ec *executionContext) _NotificationRecipientResult(ctx context.Context, sel ast.SelectionSet, obj *model.NotificationRecipientResult) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, notificationRecipientResultImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("NotificationRecipientResult")
+		case "emailRecipients":
+			out.Values[i] = ec._NotificationRecipientResult_emailRecipients(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "inAppRecipients":
+			out.Values[i] = ec._NotificationRecipientResult_inAppRecipients(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "pushRecipients":
+			out.Values[i] = ec._NotificationRecipientResult_pushRecipients(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "triggeredBy":
+			out.Values[i] = ec._NotificationRecipientResult_triggeredBy(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "endCursor":
+			out.Values[i] = ec._NotificationRecipientResult_endCursor(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "hasNextPage":
+			out.Values[i] = ec._NotificationRecipientResult_hasNextPage(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
 			}
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
@@ -58982,6 +59940,12 @@ func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) gr
 				func(ctx context.Context) graphql.Marshaler {
 					return ec._Query_mentionCandidates(ctx, field)
 				})
+		case "notificationRecipients":
+			out.ResolveRootConcurrently(innerCtx, ec.OperationContext, i,
+				true, true,
+				func(ctx context.Context) graphql.Marshaler {
+					return ec._Query_notificationRecipients(ctx, field)
+				})
 		case "notifications":
 			out.ResolveRootConcurrently(innerCtx, ec.OperationContext, i,
 				true, true,
@@ -59023,6 +59987,12 @@ func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) gr
 				true, true,
 				func(ctx context.Context) graphql.Marshaler {
 					return ec._Query_spaceEvents(ctx, field)
+				})
+		case "myTasks":
+			out.ResolveRootConcurrently(innerCtx, ec.OperationContext, i,
+				true, true,
+				func(ctx context.Context) graphql.Marshaler {
+					return ec._Query_myTasks(ctx, field)
 				})
 		case "config":
 			out.ResolveRootConcurrently(innerCtx, ec.OperationContext, i,
@@ -63372,6 +64342,41 @@ func (ec *executionContext) marshalNNotificationKindInfo2ᚕgithubᚗcomᚋalkem
 	return ret
 }
 
+func (ec *executionContext) marshalNNotificationRecipientFace2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationRecipientFace(ctx context.Context, sel ast.SelectionSet, v model.NotificationRecipientFace) graphql.Marshaler {
+	return ec._NotificationRecipientFace(ctx, sel, &v)
+}
+
+func (ec *executionContext) marshalNNotificationRecipientFace2ᚕgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationRecipientFaceᚄ(ctx context.Context, sel ast.SelectionSet, v []model.NotificationRecipientFace) graphql.Marshaler {
+	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 8, false, func(ctx context.Context, i int) graphql.Marshaler {
+		fc := graphql.GetFieldContext(ctx)
+		fc.Result = &v[i]
+		return ec.marshalNNotificationRecipientFace2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationRecipientFace(ctx, sel, v[i])
+	})
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
+func (ec *executionContext) marshalNNotificationRecipientResult2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationRecipientResult(ctx context.Context, sel ast.SelectionSet, v *model.NotificationRecipientResult) graphql.Marshaler {
+	if v == nil {
+		if ctx != nil {
+			graphql.AddInvalidNullError(ctx, "NotificationRecipientResult!")
+		}
+		return graphql.Null
+	}
+	return ec._NotificationRecipientResult(ctx, sel, v)
+}
+
+func (ec *executionContext) unmarshalNNotificationRecipientsInput2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationRecipientsInput(ctx context.Context, v any) (model.NotificationRecipientsInput, error) {
+	res, err := ec.unmarshalInputNotificationRecipientsInput(ctx, v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
 func (ec *executionContext) unmarshalNNotificationState2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationState(ctx context.Context, v any) (model.NotificationState, error) {
 	var res model.NotificationState
 	err := res.UnmarshalGQL(v)
@@ -65408,6 +66413,13 @@ func (ec *executionContext) marshalONotificationCategory2ᚕgithubᚗcomᚋalkem
 	return ret
 }
 
+func (ec *executionContext) marshalONotificationRecipientFace2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationRecipientFace(ctx context.Context, sel ast.SelectionSet, v *model.NotificationRecipientFace) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return ec._NotificationRecipientFace(ctx, sel, v)
+}
+
 func (ec *executionContext) marshalOPlanAssignment2ᚕgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPlanAssignmentᚄ(ctx context.Context, sel ast.SelectionSet, v []model.PlanAssignment) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
@@ -65826,6 +66838,14 @@ func (ec *executionContext) unmarshalOTemplateChoiceSetInit2ᚖgithubᚗcomᚋal
 		return nil, nil
 	}
 	res, err := ec.unmarshalInputTemplateChoiceSetInit(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) unmarshalOTemplateDocumentInitInput2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐTemplateDocumentInitInput(ctx context.Context, v any) (*model.TemplateDocumentInitInput, error) {
+	if v == nil {
+		return nil, nil
+	}
+	res, err := ec.unmarshalInputTemplateDocumentInitInput(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 

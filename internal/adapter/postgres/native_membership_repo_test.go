@@ -155,7 +155,8 @@ func TestNativePublicForumRosterFollowsLiveParticipationAndCurrentRead(t *testin
 	router := chi.NewRouter()
 	router.Route("/_matrix/client", func(r chi.Router) {
 		routes.HierarchyRoutes(hierarchy)(r)
-		routes.Conversations(store, nil)(r)
+		routes.ConversationStrictRoutes(store, nil)(r)
+		routes.ConversationPeekRoutes(store)(r)
 	})
 	roomPath := func(id uuid.UUID) string { return "/rooms/" + url.PathEscape(ids.Room(id)) }
 	rootPath, membersPath := "/v1"+roomPath(room)+"/hierarchy", "/v3"+roomPath(room)+"/members"

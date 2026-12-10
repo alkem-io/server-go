@@ -42,7 +42,7 @@ func actorAccount(row sqlc.ReadActorAccountsRow) *app.ViewerAccount {
 	return account
 }
 
-func (s *Store) ReadActorAccounts(ctx context.Context, actors []uuid.UUID, hosted, details bool) (map[uuid.UUID]*app.ViewerAccount, error) {
+func (s *Store) ReadActorAccounts(ctx context.Context, actors, hosted []uuid.UUID, details bool) (map[uuid.UUID]*app.ViewerAccount, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (map[uuid.UUID]*app.ViewerAccount, error) {
 		rows, err := bound.q.ReadActorAccounts(ctx, sqlc.ReadActorAccountsParams{Actors: actors, Hosted: hosted, Details: details})
 		if err != nil {
@@ -141,7 +141,7 @@ func (s *Store) ReadActorPlatformFields(ctx context.Context, actors []uuid.UUID,
 		}
 		last := &field.Rows[len(field.Rows)-1]
 		last.Roles = append(last.Roles, *row.Role)
-		if row.GrantedAt.Before(*last.JoinedAt) {
+		if row.GrantedAt != nil && row.GrantedAt.Before(*last.JoinedAt) { // a hosted row has no grant
 			last.JoinedAt = row.GrantedAt
 		}
 	}

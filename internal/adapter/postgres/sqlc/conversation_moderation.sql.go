@@ -96,12 +96,16 @@ func (q *Queries) ConversationTargetCanGrant(ctx context.Context, arg Conversati
 }
 
 const GrantConversationRole = `-- name: GrantConversationRole :exec
-INSERT INTO credential(actor_id,resource_id,role,issued_by)
-VALUES ($1::uuid,$2::uuid,
-        $3::public.authz_relation::public.authz_credential_role,bound_actor())
-ON CONFLICT (actor_id,role,resource_id) DO UPDATE
-SET expires_at=NULL,issued_by=EXCLUDED.issued_by
-WHERE credential.expires_at<=now()
+WITH granted AS (
+  INSERT INTO credential(actor_id,resource_id,role,issued_by)
+  VALUES ($1::uuid,$2::uuid,
+          $3::public.authz_relation::public.authz_credential_role,bound_actor())
+  ON CONFLICT (actor_id,role,resource_id) DO UPDATE
+  SET expires_at=NULL,issued_by=EXCLUDED.issued_by
+  WHERE credential.expires_at<=now()
+  RETURNING actor_id, actor_type
+)
+SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
 `
 
 type GrantConversationRoleParams struct {

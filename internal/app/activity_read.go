@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -35,6 +36,7 @@ type ActivityQuery struct {
 	AfterCreated *time.Time
 	AfterRow     *int64
 	Limit        int32
+	Total        bool // count the cursor-free readable filtered rows in the same statement
 }
 
 type ActivityItem struct {
@@ -47,6 +49,7 @@ type ActivityPageResult struct {
 	Headers              BootDocument
 	Start, End           *string
 	HasNext, HasPrevious bool
+	Total                *int
 }
 
 type activityCursor struct {
@@ -56,7 +59,7 @@ type activityCursor struct {
 
 type ActivityReadRepository interface {
 	ReadScope
-	ActivityPage(context.Context, ActivityQuery) ([]ActivityRow, error)
+	ActivityPage(context.Context, ActivityQuery) ([]ActivityRow, int, error)
 }
 
 type ActivityRead struct {
@@ -81,17 +84,18 @@ func (s *ActivityRead) Page(ctx context.Context, q ActivityQuery, selection Spac
 	}
 	page := &ActivityPageResult{HasPrevious: after != nil}
 	err = s.Repo.WithReadScope(ctx, func(ctx context.Context) error {
-		rows, err := s.Repo.ActivityPage(ctx, q)
+		rows, total, err := s.Repo.ActivityPage(ctx, q)
 		if err != nil {
 			return fmt.Errorf("activity page: %w", err)
+		}
+		if q.Total {
+			page.Total = &total
 		}
 		page.HasNext = len(rows) > first
 		ids := map[uuid.UUID]struct{}{}
 		for _, row := range rows[:min(first, len(rows))] {
 			cursor := encodeJSONCursor(activityCursor{At: row.CreatedAt, Row: row.RowID})
-			if page.Start == nil {
-				page.Start = &cursor
-			}
+			page.Start = cmp.Or(page.Start, &cursor)
 			page.End = &cursor // a short or entirely masked page still advances past its candidates.
 			if row.Visible {
 				page.Rows = append(page.Rows, ActivityItem{row, cursor})

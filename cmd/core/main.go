@@ -84,7 +84,7 @@ type identityRuntime struct {
 	provider *app.OIDCProvider
 	kratos   *kratos.Client
 	actor    app.ActorResolver
-	devices  app.MatrixDeviceDirectory
+	store    *postgres.Store
 }
 
 func buildIdentityRuntime(ctx context.Context, cfg *config.Config, store *postgres.Store, lookups *postgres.IdentityLookups,
@@ -109,7 +109,7 @@ func buildIdentityRuntime(ctx context.Context, cfg *config.Config, store *postgr
 	if err := oidcProvider.VerifyBrowserClient(ctx, cfg.Identity.OIDC.ClientID); err != nil {
 		return nil, logging.Diagnostic("oidc clients").Wrap(err)
 	}
-	return &identityRuntime{provider: oidcProvider, kratos: kc, actor: app.ActorResolver{Actors: store}, devices: store}, nil
+	return &identityRuntime{provider: oidcProvider, kratos: kc, actor: app.ActorResolver{Actors: store}, store: store}, nil
 }
 
 func mountIdentity(ctx context.Context, r chi.Router, cfg *config.Config, identity *identityRuntime,
@@ -128,7 +128,7 @@ func mountIdentity(ctx context.Context, r chi.Router, cfg *config.Config, identi
 		KratosSessionCookieName: cfg.Identity.KratosSessionCookieName,
 		SecondFactorWays:        identity.kratos.SecondFactorWays,
 		SecondFactorStatus:      identity.actor.SecondFactorRequirement,
-		MatrixDeviceDirectory:   identity.devices,
+		MatrixDeviceDirectory:   identity.store,
 		MatrixBrowserActor:      identity.actor.Resolve,
 	}); err != nil {
 		return logging.Diagnostic("identity routes").Wrap(err)
@@ -175,6 +175,16 @@ func buildRouter(ctx context.Context, d routerDeps) (chi.Router, error) {
 	}))
 	if err := mountIdentity(ctx, r.With(boundary), d.cfg, d.identity, d.sessionCfg, d.rdb, d.offerService, d.logger); err != nil {
 		return nil, err
+	}
+	if d.cfg.Identity.HydraPublicInternalURL != "" {
+		var matrixProvider *app.OIDCProvider
+		if d.cfg.Matrix.ServerName != "" {
+			matrixProvider = d.identity.provider
+		}
+		if err := httpadapter.MountIssuerRevocation(r, d.cfg.Identity.HydraPublicInternalURL,
+			d.cfg.Identity.OIDC.IssuerURL, matrixclient.BearerBoundary(), matrixProvider, d.identity.store, d.logger); err != nil {
+			return nil, logging.Diagnostic("mount issuer revocation").Wrap(err)
+		}
 	}
 	if d.kratosLogin != nil {
 		r.With(boundary).Method(http.MethodPost, kratosLoginFlowPath, d.kratosLogin)
@@ -226,7 +236,7 @@ func mountMCP(ctx context.Context, cfg *config.Config, auth middleware.AuthConfi
 		Documents:  services.Document,
 	}
 	resources := app.MCPResourceService{CursorKey: cursorKey, Boot: services.Boot, Posts: services.Post, Viewer: services.Viewer,
-		Audit: services.AuditRead, WriteAudit: store.Audit(),
+		Audit: services.AuditRead, WriteAudit: store.Audit(), Search: services.Search,
 		Comments: &app.NativeCommentsService{Repository: store}, Boards: store, Contributions: store, Communities: store, Templates: store, Scenes: editor, PublicOrigin: cfg.Identity.PublicBaseURL}
 	resources.ActivityKinds = make([]string, len(publicConfig.ActivityKinds))
 	for i, kind := range publicConfig.ActivityKinds {
@@ -237,7 +247,7 @@ func mountMCP(ctx context.Context, cfg *config.Config, auth middleware.AuthConfi
 
 func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg middleware.AuthConfig,
 	store *postgres.Store, source *pgscope.Source, rdb *goredis.Client, coreActor uuid.UUID,
-	provider matrixclient.MatrixAuthenticator, logger *zap.Logger,
+	provider matrixclient.MatrixAuthenticator, index app.MessageSearchIndex, logger *zap.Logger,
 ) (*matrixRuntime, error) {
 	if cfg.Matrix.ServerName == "" {
 		return nil, nil
@@ -313,8 +323,10 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 		Directory: store, IDs: envelopes.IDs, Logger: logger, MaxRequestBytes: cfg.Matrix.MaxRequestBytes,
 	}
 	devices := matrixclient.DeviceRoutes{Auth: bearer, Directory: store}
+	search := &app.MessageSearch{Repo: store, Index: index, Profiles: nativeProfiles}
 	routes := func(r chi.Router) {
 		r.Post("/v3/logout", bearer.Logout)
+		r.Post("/v3/search", wire.MessageSearch(search))
 		devices.Mount(r)
 		wire.ConversationStrictRoutes(store, wakes)(r)
 		wire.Sliding(r, store, wakes, typing)
@@ -334,6 +346,7 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 		keys.Routes(r)
 	}
 	return &matrixRuntime{
+		search:  search,
 		gateway: gateway,
 		routes:  routes,
 		peek:    wire.ConversationPeekRoutes(store),
@@ -539,7 +552,7 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 		mcp:          mcpHandler,
 		identity:     identity,
 	}
-	matrix, err := conversationMatrixRoutes(ctx, cfg, authCfg, store, source, rdb, svc.CoreServiceActor, identity.provider, logger)
+	matrix, err := conversationMatrixRoutes(ctx, cfg, authCfg, store, source, rdb, svc.CoreServiceActor, identity.provider, svc.Search.Index, logger)
 	if err != nil {
 		return logging.Diagnostic("mount conversation Matrix").Wrap(err)
 	}
@@ -585,6 +598,8 @@ func matrixGuards(authCfg middleware.AuthConfig, store *postgres.Store, provider
 func internalRouter(store *postgres.Store, logger *zap.Logger) chi.Router {
 	router := chi.NewRouter()
 	router.Use(logging.HTTP(logger, true))
+	identityCapture := &app.IdentityCaptureService{Repository: store}
+	router.Post("/internal/kratos/second-factor-changed", httpadapter.SecondFactorChange(identityCapture))
 	files := &app.FileAccessService{Repository: store, TTL: app.FileVerdictTTL}
 	httpadapter.AuthzCheckRoutes(router, files, func(next http.Handler) http.Handler {
 		return middleware.RequestID(logger, next)

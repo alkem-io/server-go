@@ -41,6 +41,7 @@ type TemplateWriteRepository interface {
 	SetTemplateSource(ctx context.Context, id, source uuid.UUID) error
 	CaptureStructure(ctx context.Context, entities, spaces []uuid.UUID) ([]CapturedRow, error)
 	TemplateUpdateBody(context.Context, uuid.UUID) (TemplateBodyShape, error)
+	WireArtifactSources(context.Context, uuid.UUID, []uuid.UUID) (map[uuid.UUID]DocumentContentFile, uuid.UUID, error)
 	ReplaceTemplateSection(context.Context, uuid.UUID, uuid.UUID, AttributeInput, []LinkInput) error
 	TemplateOwnedChoiceSet(context.Context, uuid.UUID, string) (uuid.UUID, json.RawMessage, error)
 	VacateTemplateChoiceValues(context.Context, uuid.UUID, []uuid.UUID) error
@@ -187,9 +188,10 @@ func classificationSettings(tx Transaction, current, patch json.RawMessage, labe
 	return name, settings, nil
 }
 
-type TemplateBodyShape struct{ Section, ChoiceSet string }
+type TemplateBodyShape struct{ Root, Section, ChoiceSet string }
 
 type TemplateInit struct {
+	Document  *CreateDocumentInput
 	Section   *TemplateSectionInit
 	ChoiceSet *TemplateChoiceSetInit
 }
@@ -204,35 +206,43 @@ type TemplateChoiceSetInit struct {
 	Values   []ChoiceInput
 }
 
-func (s *TemplateWriteService) CreateTemplate(ctx context.Context, scope uuid.UUID, kind AuthorizationEntityKind, handle *string, in TemplateMetadataUpdate) (uuid.UUID, error) {
+func (s *TemplateWriteService) CreateTemplate(ctx context.Context, scope uuid.UUID, kind AuthorizationEntityKind, handle *string, in TemplateMetadataUpdate) (*CopyResult, error) {
 	author := ActorFrom(ctx).Effective
 	if err := writer(ctx); err != nil {
-		return uuid.Nil, err
+		return nil, err
 	}
 	profile := templateProfile(in)
 	if err := validCreation(scope, author, profile); err != nil {
-		return uuid.Nil, err
+		return nil, err
 	}
 	id := uuid.Must(uuid.NewV7())
 	in.ID = id
-	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
-		shape, allowed, err := tx.TemplateWrites().TemplateCreateBody(ctx, scope, kind)
+	gate := VerifiedOperation{Operation: "CREATE", Resource: scope}
+	staged, err := s.prepareWireArtifacts(ctx, gate, kind, in)
+	if err != nil {
+		return nil, err
+	}
+	var result *CopyResult
+	err = s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+		result = &CopyResult{Root: id}
+		shape, err := admitTemplateCreation(ctx, tx, scope, kind, in)
 		if err != nil {
 			return err
 		}
-		if !allowed {
-			return domain.ErrForbidden
-		}
-		if err := validateTemplateInit(shape, in.Init, true); err != nil {
-			return err
-		}
 		if err := tx.Graph().Template(ctx, NewEntity{ID: id, Parent: scope, Author: author, Type: "template",
-			Handle: handle, Profile: profile}, string(kind), json.RawMessage("{}")); err != nil {
+			Handle: handle, Profile: profile}, string(kind), json.RawMessage(cmp.Or(string(in.Settings), "{}"))); err != nil {
 			return err
 		}
-		if in.Init.Section != nil {
+		switch {
+		case in.Blueprint != nil:
+			err = s.writeBlueprintBody(ctx, tx, gate, in, shape, result, staged)
+		case in.Init.Document != nil:
+			doc := *in.Init.Document
+			doc.Parent, doc.DisplayName = id, cmp.Or(doc.DisplayName, &profile.Name)
+			_, err = s.Documents.CreateInTx(ctx, tx, doc)
+		case in.Init.Section != nil:
 			err = writeTemplateSection(ctx, tx, in, shape.Section, false)
-		} else {
+		default:
 			var plan templateChoicePlan
 			plan, err = planTemplateChoices(ctx, tx, id, shape.ChoiceSet, in.Init.ChoiceSet, profile.Name)
 			if err == nil {
@@ -242,9 +252,12 @@ func (s *TemplateWriteService) CreateTemplate(ctx context.Context, scope uuid.UU
 		if err != nil {
 			return err
 		}
-		return writeCreatedTemplateMetadata(ctx, tx, in)
+		if err := writeCreatedTemplateMetadata(ctx, tx, in); err != nil {
+			return err
+		}
+		return EntityChanged(ctx, tx, id)
 	})
-	return id, err
+	return result, err
 }
 
 func templateProfile(in TemplateMetadataUpdate) (profile CreationProfile) {
@@ -266,34 +279,42 @@ func writeCreatedTemplateMetadata(ctx context.Context, tx Transaction, in Templa
 
 func validateTemplateInit(shape TemplateBodyShape, input *TemplateInit, creating bool) error {
 	switch {
-	case shape == (TemplateBodyShape{}):
+	case input == nil:
+		return fmt.Errorf("template body is required: %w", domain.ErrInvalid)
+	case input.Document != nil:
+		if creating && shape.Root == "document" && input.Section == nil && input.ChoiceSet == nil {
+			return nil
+		}
+		return invalidCarrier("template document init does not match the body", domain.ErrInvalid)
+	case cmp.Or(shape.Section, shape.ChoiceSet) == "":
 		if creating {
 			return fmt.Errorf("this template kind needs a structural body: %w", domain.ErrUnavailable)
 		}
-		return fmt.Errorf("template init must have one member matching its declared body: %w", domain.ErrInvalid)
-	case input == nil:
-		return fmt.Errorf("template body is required: %w", domain.ErrInvalid)
+		return invalidCarrier("template init must match its declared body", domain.ErrInvalid)
 	case input.Section != nil && input.ChoiceSet == nil && shape.Section != "":
 		return nil
 	case input.Section == nil && input.ChoiceSet != nil && shape.ChoiceSet != "":
-		// Legacy template.service.ts:271–287 and :541–560 require 1–50 ordered choices with stable local keys.
-		choices := input.ChoiceSet.Values
-		if len(choices) == 0 || len(choices) > 50 {
-			return fmt.Errorf("template choice set must have 1–50 values: %w", domain.ErrInvalid)
-		}
-		keys, names := map[string]bool{}, map[string]bool{}
-		for _, choice := range choices {
-			key, value := strings.TrimSpace(choice.Key), strings.TrimSpace(choice.Value)
-			switch {
-			case key == "", utf8.RuneCountInString(key) > 128, value == "", strings.ContainsRune(value, 1), keys[key], names[value]:
-				return fmt.Errorf("template choice keys and values must be nonempty and unique: %w", domain.ErrInvalid)
-			}
-			keys[key], names[value] = true, true
-		}
-		return nil
+		return validateTemplateChoiceValues(input.ChoiceSet.Values)
 	default:
 		return fmt.Errorf("template init must have one member matching its declared body: %w", domain.ErrInvalid)
 	}
+}
+
+func validateTemplateChoiceValues(choices []ChoiceInput) error {
+	// Legacy template.service.ts:271–287 and :541–560 require 1–50 ordered choices with stable local keys.
+	if len(choices) == 0 || len(choices) > 50 {
+		return fmt.Errorf("template choice set must have 1–50 values: %w", domain.ErrInvalid)
+	}
+	keys, names := map[string]bool{}, map[string]bool{}
+	for _, choice := range choices {
+		key, value := strings.TrimSpace(choice.Key), strings.TrimSpace(choice.Value)
+		switch {
+		case key == "", utf8.RuneCountInString(key) > 128, value == "", strings.ContainsRune(value, 1), keys[key], names[value]:
+			return fmt.Errorf("template choice keys and values must be nonempty and unique: %w", domain.ErrInvalid)
+		}
+		keys[key], names[value] = true, true
+	}
+	return nil
 }
 
 func writeTemplateSection(ctx context.Context, tx Transaction, in TemplateMetadataUpdate, qualified string, updating bool) error {
@@ -448,6 +469,26 @@ type TemplateMetadataUpdate struct {
 	Facets   []AttributeInput
 	Tags     []string
 	Settings json.RawMessage
+
+	Blueprint json.RawMessage
+}
+
+func admitTemplateCreation(ctx context.Context, tx Transaction, scope uuid.UUID, kind AuthorizationEntityKind, in TemplateMetadataUpdate) (TemplateBodyShape, error) {
+	shape, allowed, err := tx.TemplateWrites().TemplateCreateBody(ctx, scope, kind)
+	if err != nil {
+		return shape, err
+	}
+	if !allowed {
+		return shape, domain.ErrForbidden
+	}
+	values, err := in.settings()
+	if err == nil && shape.Root == "space" && values["level"] == nil {
+		err = invalidCarrier("settings.level", domain.ErrInvalid)
+	}
+	if err != nil || in.Blueprint != nil {
+		return shape, err
+	}
+	return shape, validateTemplateInit(shape, in.Init, true)
 }
 
 func (in TemplateMetadataUpdate) settings() (map[string]json.RawMessage, error) {
@@ -458,37 +499,67 @@ func (in TemplateMetadataUpdate) settings() (map[string]json.RawMessage, error) 
 	if err := json.Unmarshal(in.Settings, &settings); err != nil || settings == nil {
 		return nil, fmt.Errorf("template settings must be an object: %w", domain.ErrInvalid)
 	}
+	// Validated before any write: stored default bindings cast settings.level to integer (schema.sql:2827).
+	var level *int32
+	if raw, found := settings["level"]; found && (json.Unmarshal(raw, &level) != nil || level == nil || *level < 0) {
+		return nil, invalidCarrier("settings.level", domain.ErrInvalid)
+	}
 	return settings, nil
 }
 
 // UpdateTemplateMetadata is the catalog-only Save boundary (templates.md §5.2).
-func (s *TemplateWriteService) UpdateTemplateMetadata(ctx context.Context, in TemplateMetadataUpdate) error {
+func (s *TemplateWriteService) UpdateTemplateMetadata(ctx context.Context, in TemplateMetadataUpdate) (*CopyResult, error) {
 	if _, err := in.settings(); err != nil {
+		return nil, err
+	}
+	if err := writer(ctx); err != nil {
+		return nil, err
+	}
+	gate := VerifiedOperation{Operation: "UPDATE", Resource: in.ID}
+	staged, err := s.prepareWireArtifacts(ctx, gate, "", in)
+	if err != nil {
+		return nil, err
+	}
+	var result *CopyResult
+	err = s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+		result = &CopyResult{Root: in.ID}
+		if err := writeTemplateMetadata(ctx, tx, in, true); err != nil {
+			return err
+		}
+		profile := cmp.Or(in.Profile, &ProfilePatch{})
+		if in.Tags != nil || cmp.Or(profile.DisplayName, profile.Description) != nil {
+			if err := EntityChanged(ctx, tx, in.ID); err != nil {
+				return err
+			}
+		}
+		return s.updateTemplateBody(ctx, tx, gate, in, result, staged)
+	})
+	return result, err
+}
+
+// updateTemplateBody applies any body change using the metadata write's transaction.
+func (s *TemplateWriteService) updateTemplateBody(ctx context.Context, tx Transaction, gate VerifiedOperation, in TemplateMetadataUpdate, result *CopyResult, staged map[string]*preparedPostDocumentCopy) error {
+	if in.Init == nil && in.Blueprint == nil {
+		return nil
+	}
+	shape, err := tx.TemplateWrites().TemplateUpdateBody(ctx, in.ID)
+	if err != nil {
 		return err
 	}
-	return s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
-		if err := writer(ctx); err != nil {
-			return err
-		}
-		if err := writeTemplateMetadata(ctx, tx, in, true); err != nil || in.Init == nil {
-			return err
-		}
-		shape, err := tx.TemplateWrites().TemplateUpdateBody(ctx, in.ID)
-		if err != nil {
-			return err
-		}
-		if err := validateTemplateInit(shape, in.Init, false); err != nil {
-			return err
-		}
-		if in.Init.Section != nil {
-			return writeTemplateSection(ctx, tx, in, shape.Section, true)
-		}
-		plan, err := planTemplateChoices(ctx, tx, in.ID, shape.ChoiceSet, in.Init.ChoiceSet, "")
-		if err != nil {
-			return err
-		}
-		return applyTemplateChoices(ctx, tx, in.ID, plan)
-	})
+	if in.Blueprint != nil {
+		return s.writeBlueprintBody(ctx, tx, gate, in, shape, result, staged)
+	}
+	if err := validateTemplateInit(shape, in.Init, false); err != nil {
+		return err
+	}
+	if in.Init.Section != nil {
+		return writeTemplateSection(ctx, tx, in, shape.Section, true)
+	}
+	plan, err := planTemplateChoices(ctx, tx, in.ID, shape.ChoiceSet, in.Init.ChoiceSet, "")
+	if err != nil {
+		return err
+	}
+	return applyTemplateChoices(ctx, tx, in.ID, plan)
 }
 
 func writeTemplateMetadata(ctx context.Context, tx Transaction, in TemplateMetadataUpdate, updating bool) error {

@@ -37,7 +37,8 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 		Logger: zap.NewNop(), MaxRequestBytes: 65536, RoomTags: store, Deliveries: store}
 	router := chi.NewRouter()
 	router.Route("/_matrix/client", func(r chi.Router) {
-		routes.Conversations(store, nil)(r)
+		routes.ConversationStrictRoutes(store, nil)(r)
+		routes.ConversationPeekRoutes(store)(r)
 		routes.Sliding(r, store, nil, nil)
 	})
 	request := func(actor uuid.UUID, method, path, body string, status int) []byte {

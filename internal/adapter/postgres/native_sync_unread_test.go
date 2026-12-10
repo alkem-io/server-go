@@ -81,7 +81,8 @@ func TestMatrixClassicUnreadUsesCurrentRoomAndThreadReceipts(t *testing.T) {
 		Authenticate: func(next http.Handler) http.Handler { return next },
 		Routes: func(r chi.Router) {
 			handler.ReadMarkerRoutes(r)
-			sync.Conversations(store, nil)(r)
+			sync.ConversationStrictRoutes(store, nil)(r)
+			sync.ConversationPeekRoutes(store)(r)
 		},
 	})
 	request := func(actor uuid.UUID, method, path, body string, status int) *httptest.ResponseRecorder {

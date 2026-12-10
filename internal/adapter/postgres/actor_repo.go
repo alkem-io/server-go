@@ -114,11 +114,7 @@ func writeProfilePatch(ctx context.Context, b *BoundStore, id uuid.UUID, p *app.
 	if err := b.referenceMentionedFiles(ctx, id, texts(description)...); err != nil || !changed {
 		return nil, err
 	}
-	payload, err := json.Marshal(map[string]any{"refs": map[string][]uuid.UUID{"subjects": {id}}})
-	if err != nil {
-		return nil, err
-	}
-	return []kind.OutboxEvent{{Kind: app.AboutLocationChanged, AggregateID: id, Payload: payload}}, nil
+	return []kind.OutboxEvent{app.AboutLocationFact(id)}, nil
 }
 
 func renameActor(ctx context.Context, tx *pgscope.View, id uuid.UUID, handle *string) error {

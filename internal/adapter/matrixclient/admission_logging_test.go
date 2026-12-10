@@ -20,7 +20,7 @@ func TestMatrixDenialDiagnosticsKeepTheHTTPTrace(t *testing.T) {
 	auth, provider := newAuthFixture()
 	auth.Logger = logger
 	provider.grantErr = errors.New("synthetic grant failure")
-	endpoint := auth.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	endpoint := testBearer(auth)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Fatal("an unavailable grant lookup must refuse the request")
 	}))
 	requestID := uuid.New()

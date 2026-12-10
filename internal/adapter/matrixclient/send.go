@@ -31,11 +31,6 @@ type SendHandler struct {
 	MaxRequestBytes int64
 }
 
-func (h *SendHandler) Routes(r chi.Router) {
-	r.Put("/v3/rooms/{roomId}/send/{eventType}/{txnId}", h.send)
-	r.Put("/v3/rooms/{roomId}/redact/{eventId}/{txnId}", h.redact)
-}
-
 func (h *SendHandler) ConversationMessageRoutes(r chi.Router) {
 	r.Put("/v3/rooms/{roomId}/send/{eventType:m[.]room[.]message|m[.]reaction}/{txnId}", h.send)
 	r.Put("/v3/rooms/{roomId}/redact/{eventId}/{txnId}", h.redact)

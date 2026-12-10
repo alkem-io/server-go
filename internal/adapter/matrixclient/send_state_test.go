@@ -37,7 +37,13 @@ func stateRouter() (*StateHandler, *stateWriter, *authProvider, http.Handler) {
 		ReceiptKinds: map[string]uuid.UUID{"m.read": uuid.New(), "m.read.private": uuid.New(), "m.fully_read": uuid.New()},
 	}
 	r := chi.NewRouter()
-	Mount(r, RouteGroup{Authenticate: a.Middleware, Routes: h.Routes})
+	Mount(r, RouteGroup{Authenticate: testBearer(a), Routes: func(r chi.Router) {
+		h.ReadMarkerRoutes(r)
+		h.TypingRoutes(r)
+		r.Put(conversationAccountDataPath, func(w http.ResponseWriter, r *http.Request) {
+			putAccountData(w, r, h.IDs, h.MaxRequestBytes, nil, h.Logger)
+		})
+	}})
 	return h, m, provider, r
 }
 

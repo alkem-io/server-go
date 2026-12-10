@@ -79,9 +79,24 @@ type MCPFacePage[T any] struct {
 	NextCursor *string
 }
 
+func mcpFaceHeaders[T any](ctx context.Context, boot *BootService, selection SpaceSelection, rows []T, id func(T) uuid.UUID, keyed bool) (BootDocument, error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	ids := make([]uuid.UUID, len(rows))
+	for i, row := range rows {
+		ids[i] = id(row)
+	}
+	faces, err := boot.Reader.Page(ctx, SubtreeQuery{IDs: ids, Selection: selection, Keyed: keyed}, len(ids), nil)
+	if err != nil {
+		return nil, err
+	}
+	return faces.Headers, nil
+}
+
 func readMCPFaces[T, K any](ctx context.Context, boot *BootService, selection SpaceSelection, limit int, widths []int32,
 	position mcpCursor[K], resumed bool, fetch func(context.Context, *K, int32) ([]T, error),
-	id func(T) uuid.UUID, key func(T) K) (MCPFacePage[T], error) {
+	id func(T) uuid.UUID, key func(T) K, admitted func(T) bool) (MCPFacePage[T], error) {
 	var page MCPFacePage[T]
 	var after *K
 	if resumed {
@@ -91,29 +106,38 @@ func readMCPFaces[T, K any](ctx context.Context, boot *BootService, selection Sp
 	err := boot.Repository.WithReadScope(ctx, func(ctx context.Context) error {
 		for _, width := range widths {
 			raw, err := fetch(ctx, after, width+1)
-			if err != nil || len(raw) == 0 {
-				window.after = nil
-				return err
-			}
-			ids := make([]uuid.UUID, min(int(width), len(raw)))
-			for i := range ids {
-				ids[i] = id(raw[i])
-			}
-			faces, err := boot.Reader.Page(ctx, SubtreeQuery{IDs: ids, Selection: selection}, len(ids), nil)
 			if err != nil {
 				return err
 			}
+			accept := admitted
+			var headers BootDocument
+			if accept == nil {
+				headers, err = mcpFaceHeaders(ctx, boot, selection, raw[:min(int(width), len(raw))], id, false)
+				if err != nil {
+					return err
+				}
+				accept = func(row T) bool { return headers[id(row)].Has("READ") }
+			}
 			window.take(raw, int(width), func(row T) bool {
-				if !faces.Headers[id(row)].Has("READ") {
+				if !accept(row) {
 					return false
 				}
-				page.Rows = append(page.Rows, MCPFaceRow[T]{Candidate: row, Headers: faces.Headers})
+				page.Rows = append(page.Rows, MCPFaceRow[T]{Candidate: row, Headers: headers})
 				return true
 			})
 			if window.after == nil || window.left == 0 {
 				break
 			}
 			after = new(key(*window.after))
+		}
+		if admitted != nil {
+			headers, err := mcpFaceHeaders(ctx, boot, selection, page.Rows, func(row MCPFaceRow[T]) uuid.UUID { return id(row.Candidate) }, true)
+			if err != nil {
+				return err
+			}
+			for i := range page.Rows {
+				page.Rows[i].Headers = headers
+			}
 		}
 		return nil
 	})
@@ -135,7 +159,7 @@ func (s MCPResourceService) WhiteboardPage(ctx context.Context, sortBy string, o
 	return readMCPFaces(ctx, s.Boot, SpaceSelection{Fields: []string{"id", "displayName", "about", "description", "url"}, Parents: true},
 		limit, []int32{width, 2 * width, 4 * width}, position, cursor != nil, func(ctx context.Context, key *uuid.UUID, sample int32) ([]MCPBoardCandidate, error) {
 			return s.Boards.ListMCPWhiteboardCandidates(ctx, sortBy, own, key, sample)
-		}, boardID, boardID)
+		}, boardID, boardID, func(row MCPBoardCandidate) bool { return row.Readable })
 }
 
 type mcpContributionPosition struct {
@@ -159,7 +183,7 @@ func (s MCPResourceService) ContributionPage(ctx context.Context, query MCPContr
 			return s.Contributions.ListMCPContributionCandidates(ctx, query)
 		}, func(row MCPContributionCandidate) uuid.UUID { return row.ID }, func(row MCPContributionCandidate) mcpContributionPosition {
 			return mcpContributionPosition{row.UpdatedAt.UnixMicro(), row.ID}
-		})
+		}, nil)
 }
 
 type MCPActivityGroup struct {

@@ -13,6 +13,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/secretbox"
 )
 
 // pageMax caps every 09a list page (budgets.tsv; the SDL default is 20).
@@ -23,6 +25,7 @@ const pageMax = 100
 type NotificationRepository interface {
 	ResetPushBadgeCount(context.Context) error
 	NotificationInbox(ctx context.Context, recipient uuid.UUID) ([]NotificationRow, error)
+	NotificationPreview(ctx context.Context, event kind.OutboxEvent, origin, purpose string, after uuid.UUID, limit int) ([]NotificationPreviewRecipient, error)
 	MarkNotifications(ctx context.Context, recipient uuid.UUID, ids []uuid.UUID, categories []string, state string) error
 	ListPush(ctx context.Context, userID uuid.UUID) ([]PushSub, error)
 	WithNotificationWrite(ctx context.Context, write func(context.Context, NotificationWriteTx) error) error
@@ -57,7 +60,9 @@ type NotificationPageResult struct {
 // the notification inbox and marks, the push-device registry
 // and setting-kind writes. It ships no producer, consumer or outbox side effect.
 type NotificationService struct {
-	Repo NotificationRepository
+	Repo             NotificationRepository
+	Origin           string
+	PreviewCursorKey secretbox.Key
 }
 
 type notifCursor struct {

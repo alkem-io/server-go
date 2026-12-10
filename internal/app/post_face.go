@@ -111,11 +111,7 @@ func (s *SubtreeService) loadFaces(ctx context.Context, headers BootDocument, se
 	if err := s.loadHubDetails(ctx, headers, selection, hub); err != nil {
 		return err
 	}
-	hosts, err := s.loadCatalogueFaces(ctx, headers, selection)
-	if err != nil {
-		return err
-	}
-	if err := s.readFaceNodes(ctx, headers, selection, templateRefs, hosts); err != nil {
+	if err := s.readFaceNodes(ctx, headers, selection, templateRefs, catalogueHosts(headers, selection)); err != nil {
 		return err
 	}
 	fields := selectedFaceFields(selection)

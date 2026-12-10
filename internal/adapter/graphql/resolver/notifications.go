@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"strings"
@@ -209,4 +210,59 @@ func notificationModel(row app.NotificationRow) (*model.Notification, error) {
 
 func visibleHeader(h *app.NodeHeader) bool {
 	return h.OwnIdentity || h.Has("READ_META") || h.Has("READ")
+}
+
+func (r *queryResolver) NotificationRecipients(ctx context.Context, in model.NotificationRecipientsInput, first *int, after *string) (*model.NotificationRecipientResult, error) {
+	if err := mounted(r.Svc.Notifications); err != nil {
+		return nil, err
+	}
+	fields, ok := in.Context.(map[string]any)
+	if in.Context != nil && !ok {
+		return nil, domain.ErrInvalid
+	}
+	page, err := r.Svc.Notifications.Preview(ctx, in.SourceKind, *cmp.Or(in.Purpose, new("")), in.EntityID, fields, in.TriggeredBy, firstOr(first), after)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(page.Recipients)+1)
+	for _, recipient := range page.Recipients {
+		ids = append(ids, recipient.ID)
+	}
+	if in.TriggeredBy != nil {
+		ids = append(ids, *in.TriggeredBy)
+	}
+	if len(ids) == 0 {
+		return notificationPreviewFaces(page, nil, nil), nil
+	}
+	meta, err := r.Svc.Subtree.ReadMeta(ctx, ids, []string{"displayName"})
+	if err != nil {
+		return nil, err
+	}
+	return notificationPreviewFaces(page, meta, in.TriggeredBy), nil
+}
+
+func notificationPreviewFaces(page app.NotificationPreviewPage, meta map[uuid.UUID]*app.Meta, trigger *uuid.UUID) *model.NotificationRecipientResult {
+	out := &model.NotificationRecipientResult{EmailRecipients: []model.NotificationRecipientFace{},
+		InAppRecipients: []model.NotificationRecipientFace{}, PushRecipients: []model.NotificationRecipientFace{},
+		EndCursor: page.NextCursor, HasNextPage: page.NextCursor != nil}
+	for _, recipient := range page.Recipients {
+		name := meta[recipient.ID]
+		if name == nil {
+			continue
+		}
+		face := model.NotificationRecipientFace{ID: recipient.ID, DisplayName: name.DisplayName}
+		if recipient.Email {
+			out.EmailRecipients = append(out.EmailRecipients, face)
+		}
+		if recipient.InApp {
+			out.InAppRecipients = append(out.InAppRecipients, face)
+		}
+		if recipient.Push {
+			out.PushRecipients = append(out.PushRecipients, face)
+		}
+	}
+	if trigger != nil && meta[*trigger] != nil {
+		out.TriggeredBy = &model.NotificationRecipientFace{ID: *trigger, DisplayName: meta[*trigger].DisplayName}
+	}
+	return out
 }

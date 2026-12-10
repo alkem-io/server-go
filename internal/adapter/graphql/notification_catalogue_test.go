@@ -57,7 +57,7 @@ func TestNotificationCatalogueOverHTTP(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
 	require.Empty(t, result.Errors, response.Body.String())
 	require.Equal(t, publicKey, result.Data.Config.VAPIDPublicKey)
-	require.Len(t, result.Data.Config.NotificationKinds, 48, response.Body.String())
+	require.Len(t, result.Data.Config.NotificationKinds, 49, response.Body.String())
 	byType := make(map[string]purpose, len(result.Data.Config.NotificationKinds))
 	for _, declaration := range result.Data.Config.NotificationKinds {
 		byType[declaration.Type] = declaration

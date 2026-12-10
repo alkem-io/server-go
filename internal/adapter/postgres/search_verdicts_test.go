@@ -144,3 +144,40 @@ func TestSearchStageOwnerIsTheStageSetsOwner(t *testing.T) {
 		require.Nil(t, owner, "a choice that is no stage, or no choice at all")
 	}
 }
+
+func TestSearchTemplateCandidatesUseOnlyRankedKeysAndCurrentPack(t *testing.T) {
+	f := newSearchFixture(t)
+	pack := func(name string) (id uuid.UUID) {
+		t.Helper()
+		require.NoError(t, f.pool.QueryRow(f.ctx, `INSERT INTO innovation_pack(id,listed,discovery_scope)
+ SELECT create_entity_with_profile('innovation_pack',id,NULL,$2,NULL,NULL,$1),true,'direct_link'
+ FROM entity WHERE parent_id=$1 AND entity_type='account' RETURNING id`, f.user, name).Scan(&id))
+		return id
+	}
+	template := func(parent uuid.UUID, kind string) (id uuid.UUID) {
+		t.Helper()
+		require.NoError(t, f.pool.QueryRow(f.ctx, `SELECT create_entity_with_profile('template',$1,NULL,'Template fixture',NULL,NULL,$2,
+ p_detail=>jsonb_build_object('kind',$3::text))`, parent, f.user, kind).Scan(&id))
+		return id
+	}
+	listed, other := pack("Ranked pack"), pack("Other pack")
+	allowed := template(listed, "classification")
+	unranked := template(listed, "classification")
+	wrongPack := template(other, "classification")
+	withoutBoard := template(listed, "document")
+	kinds := []string{"classification", "document"}
+	ranked := []uuid.UUID{withoutBoard, wrongPack, allowed, uuid.New()}
+	hits, err := f.store.SearchTemplateCandidates(f.ctx, ranked, &listed, kinds)
+	require.NoError(t, err)
+	require.Equal(t, []app.MCPTemplateCandidate{{NodeID: allowed, PackID: listed, Kind: "classification"}}, hits)
+	require.NotContains(t, ranked, unranked)
+
+	hits, err = f.store.SearchTemplateCandidates(f.ctx, nil, &listed, kinds)
+	require.NoError(t, err)
+	require.Equal(t, []app.MCPTemplateCandidate{{NodeID: listed, PackID: listed}}, hits)
+	_, err = f.pool.Exec(f.ctx, "UPDATE innovation_pack SET listed=false WHERE id=$1", listed)
+	require.NoError(t, err)
+	hits, err = f.store.SearchTemplateCandidates(f.ctx, ranked, &listed, kinds)
+	require.NoError(t, err)
+	require.Empty(t, hits)
+}

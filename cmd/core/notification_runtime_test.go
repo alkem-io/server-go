@@ -210,8 +210,8 @@ func assertSecondFactorNoticeSent(t *testing.T, pool *pgxpool.Pool, store *postg
 	require.NoError(t, err)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: core, Effective: core})
 	fact := app.OutboxMessage{Kind: source, AggregateID: recipient}
-	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM outbox WHERE kind=$1 AND aggregate_id=$2`,
-		fact.Kind, fact.AggregateID).Scan(&fact.ID))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM outbox WHERE kind=$1 AND aggregate_id=$2 AND (payload->>'capture_position')::timestamptz=$3`,
+		fact.Kind, fact.AggregateID, observed).Scan(&fact.ID))
 	registry, err := postgres.LoadRegistryDeclarations(ctx, pgscope.New(pool), kind.GeneratedMirror())
 	require.NoError(t, err)
 	var bindings []kind.Binding
@@ -236,7 +236,7 @@ func assertSecondFactorNoticeSent(t *testing.T, pool *pgxpool.Pool, store *postg
 	_, err = pool.Exec(ctx, `UPDATE "user" SET email=$2 WHERE id=$1`, recipient, currentEmail)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
-	SELECT $1,id,false,false,false FROM attribute_type WHERE namespace='core' AND name='second_factor_changed' AND kind='notification'`, recipient)
+	SELECT $1,id,false,false,false FROM attribute_type WHERE namespace='core' AND name='second_factor_changed' AND kind='notification' ON CONFLICT DO NOTHING`, recipient)
 	require.NoError(t, err)
 	key := (app.NotificationDelivery{OutboxID: fact.ID, Purpose: "second_factor_changed", DestinationKey: recipient.String(), Channel: "email"}).ProviderKey()
 	mail := make(chan error, 1)

@@ -13,7 +13,7 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
-var textFields = []string{"display_name^3", "tags^2", "tagline", "description", "location"}
+var textFields = []string{"display_name^3", "tags^2", "tagline", "description", "location", "content", "why", "who"}
 
 type hit struct {
 	ID        uuid.UUID           `json:"_id"`
@@ -59,6 +59,9 @@ func (s *Index) Match(ctx context.Context, criteria app.SearchCriteria, ids []uu
 // query ranks the criteria's matches: a category's type set as tuples of type, kinds and position, then scope, stage and
 // a space's depth. Terms travel only as the multi_match query value: they are never read as a query language.
 func (s *Index) query(ctx context.Context, criteria app.SearchCriteria, highlight []uuid.UUID) ([]hit, error) {
+	if criteria.Category != "" && len(criteria.Tuples) == 0 {
+		return nil, nil
+	}
 	filter := []any{}
 	if len(criteria.Tuples) != 0 {
 		tuples := make([]any, len(criteria.Tuples))
@@ -109,7 +112,7 @@ func (s *Index) query(ctx context.Context, criteria app.SearchCriteria, highligh
 	var response struct {
 		Hits struct{ Hits []hit }
 	}
-	err = s.do(ctx, http.MethodPost, "/_search", raw, &response)
+	err = s.request(ctx, http.MethodPost, "/"+s.alias+"/_search", raw, &response)
 	return response.Hits.Hits, err
 }
 

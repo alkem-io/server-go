@@ -16,8 +16,14 @@ import (
 type SearchEntity struct {
 	ID                                  uuid.UUID
 	Type, ContentKind, DocType, DocRole string
+	TemplateKind                        string
 	Authoring, ServiceProfile           bool
 	DisplayName, Tagline, Description   *string
+	Why, Who                            string
+	ContentFile                         *uuid.UUID
+	ContentHash                         []byte
+	ContentSize                         int64
+	ContentMIME                         string
 	Location                            []byte
 	Stage                               *uuid.UUID
 	Ancestors                           []SearchAncestor // nearest first, ending at the platform
@@ -43,9 +49,11 @@ func (s *Store) SearchEntities(ctx context.Context, ids []uuid.UUID) ([]SearchEn
 			if !ok {
 				continue
 			}
-			e := SearchEntity{ID: id, Type: row.EntityType, ContentKind: row.ContentKind, DocType: row.DocType, DocRole: row.DocRole,
+			e := SearchEntity{ID: id, Type: row.EntityType, ContentKind: row.ContentKind, DocType: row.DocType, DocRole: row.DocRole, TemplateKind: row.TemplateKind,
 				Authoring: row.Authoring, ServiceProfile: row.ServiceProfile, DisplayName: &row.DisplayName,
-				Tagline: row.Tagline, Description: row.Description, Location: row.Location, Stage: row.StageID, Tags: row.Tags}
+				Tagline: row.Tagline, Description: row.Description, Location: row.Location, Stage: row.StageID, Tags: row.Tags,
+				Why: row.Why, Who: row.Who, ContentFile: row.ContentFileID, ContentHash: row.ContentHash,
+				ContentSize: row.ContentSize, ContentMIME: row.ContentMime}
 			for _, a := range searchChain(id, spine)[1:] {
 				e.Ancestors = append(e.Ancestors, SearchAncestor{a.ID, a.EntityType, a.StageID})
 			}
@@ -196,5 +204,19 @@ func (s *Store) SearchStageOwner(ctx context.Context, stage uuid.UUID) (*uuid.UU
 func (s *Store) SearchScopeMembers(ctx context.Context, scope uuid.UUID, actors []uuid.UUID) ([]uuid.UUID, error) {
 	return readValue(ctx, s, func(ctx context.Context, b *BoundStore) ([]uuid.UUID, error) {
 		return b.q.SearchScopeMembers(ctx, sqlc.SearchScopeMembersParams{Scope: scope, Actors: actors})
+	})
+}
+
+func (s *Store) SearchTemplateCandidates(ctx context.Context, ids []uuid.UUID, pack *uuid.UUID, kinds []string) ([]app.MCPTemplateCandidate, error) {
+	return readValue(ctx, s, func(ctx context.Context, b *BoundStore) ([]app.MCPTemplateCandidate, error) {
+		rows, err := b.q.SearchTemplateCandidates(ctx, sqlc.SearchTemplateCandidatesParams{Ids: ids, PackID: pack, Kinds: kinds})
+		if err != nil {
+			return nil, err
+		}
+		candidates := make([]app.MCPTemplateCandidate, 0, len(rows))
+		for _, row := range rows {
+			candidates = append(candidates, app.MCPTemplateCandidate(row))
+		}
+		return candidates, nil
 	})
 }

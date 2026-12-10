@@ -414,11 +414,17 @@ WHERE l.owner_entity_id=$1`, owner, source, f.space).Scan(&copied, &uri, &ownCop
 	require.Equal(t, []string{"NOT_FOUND"}, edit(map[string]any{"uri": "/api/files/" + uuid.NewString()}))
 	require.Equal(t, responseFile, check(response, source, ""))
 	replacement := attach("Replacement image")
+	// The attachment was opened in Collabora: its WOPI token goes with its row.
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO access_tokens(token,file_id,actor_id,permissions,expires_at)
+ VALUES(gen_random_uuid()::text,$1,$2,'read',now()+interval '1 hour')`, responseFile, f.admin)
+	require.NoError(t, err)
 	require.Empty(t, edit(map[string]any{"uri": "/api/files/" + replacement.String() + "#preview"}))
 	require.NotEqual(t, responseFile, check(response, replacement, "#preview"))
 	var released bool
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT owner_entity_id IS NULL FROM file WHERE id=$1`, responseFile).Scan(&released))
-	require.True(t, released)
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT NOT EXISTS(SELECT FROM file WHERE id=$1)
+ AND NOT EXISTS(SELECT FROM access_tokens WHERE file_id=$1)
+ AND EXISTS(SELECT FROM file s JOIN blob b ON b.content_hash=s.content_hash AND b.committed WHERE s.id=$2)`, responseFile, source).Scan(&released))
+	require.True(t, released, "the replaced link file's row and token go; the shared blob stays")
 }
 
 func TestCorePostPollAndFormControls(t *testing.T) {
@@ -2587,4 +2593,138 @@ func TestResolvedSpacePageMatchesDirectNodeOverHTTP(t *testing.T) {
 		require.NoError(t, json.Unmarshal(reply.Data, &data))
 		require.JSONEq(t, string(data.Node), string(data.Resolve.SpacePage))
 	}
+}
+
+func TestCoreSetPostPublisherOverHTTP(t *testing.T) {
+	f := newFileFixture(t)
+	ctx := t.Context()
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
+VALUES($1,platform_id(),'content-full-access'),($2,platform_id(),'resource-admin')`, f.member, f.outsider)
+	require.NoError(t, err)
+	const operation = `mutation($id:UUID!,$user:UUID,$at:DateTime){
+ setPostPublisher(id:$id,publishedBy:$user,publishedAt:$at){id status publishedAt publishedBy{id}}}`
+	type post struct {
+		ID          uuid.UUID
+		Status      string
+		PublishedAt time.Time
+		PublishedBy *struct{ ID uuid.UUID }
+	}
+	audits := func() int {
+		var count int
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM audit_entry WHERE subject_id=$1
+ AND category='platform_resource' AND action='visibility_changed' AND payload->>'resourceKind'='callout-publisher'`, f.post).Scan(&count))
+		return count
+	}
+	at := time.Date(2026, 12, 1, 13, 30, 0, 0, time.UTC)
+	args := map[string]any{"id": f.post, "user": f.admin, "at": at}
+	require.Equal(t, []string{"FORBIDDEN"}, f.do(t, f.admin, operation, args).codes())
+	require.Zero(t, audits())
+	var samples []testkit.BudgetSample
+	for _, holder := range []struct {
+		actor     uuid.UUID
+		state     string
+		disclosed bool
+	}{{f.member, "draft", false}, {f.member, "draft", true}, {f.outsider, "published", true}} {
+		_, err := f.pool.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,machine,value)
+ VALUES($1,'post','draft_filter','post',ROW('string',NULL,NULL,$2::text)::authz_scalar)
+ ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, f.post, holder.state)
+		require.NoError(t, err)
+		if holder.disclosed {
+			role := "member"
+			if holder.state == "draft" {
+				role = "admin"
+			}
+			_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, holder.actor, f.space, role)
+			require.NoError(t, err)
+		}
+		start := time.Now()
+		answer := f.do(t, holder.actor, operation, args)
+		samples = append(samples, testkit.BudgetSample{SQLQueries: answer.Extensions.SQLQueries, SQLControls: answer.Extensions.SQLControls, Elapsed: time.Since(start)})
+		require.Empty(t, answer.Errors, "holder on %s, committed audits %d, SQL %d", holder.state, audits(), answer.Extensions.SQLQueries)
+		var data struct{ SetPostPublisher *post }
+		require.NoError(t, json.Unmarshal(answer.Data, &data))
+		result := data.SetPostPublisher
+		if holder.disclosed {
+			require.NotNil(t, result)
+			require.Equal(t, f.post, result.ID)
+			require.Equal(t, strings.ToUpper(holder.state), result.Status)
+			require.True(t, at.Equal(result.PublishedAt))
+			require.NotNil(t, result.PublishedBy)
+			require.Equal(t, f.admin, result.PublishedBy.ID)
+		} else {
+			require.Nil(t, result, "the admitted correction discloses no unreadable draft")
+		}
+		var recorded, publisher uuid.UUID
+		var storedAt time.Time
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT a.initiator_id,p.published_by,p.published_at
+ FROM post p JOIN audit_entry a ON a.subject_id=p.id WHERE p.id=$1 AND a.initiator_id=$2
+ AND a.action='visibility_changed' AND a.payload->>'resourceKind'='callout-publisher' ORDER BY a.created_at DESC LIMIT 1`,
+			f.post, holder.actor).Scan(&recorded, &publisher, &storedAt))
+		require.Equal(t, holder.actor, recorded)
+		require.Equal(t, f.admin, publisher)
+		require.True(t, at.Equal(storedAt))
+	}
+	for _, invalid := range []uuid.UUID{uuid.New(), f.space} {
+		args["user"] = invalid
+		require.Equal(t, []string{"VALIDATION"}, f.do(t, f.outsider, operation, args).codes())
+	}
+	args["user"], args["at"] = f.member, at.Add(time.Hour)
+	statement := "AppendAuditEntry"
+	f.faults.fail.Store(&statement)
+	require.NotEmpty(t, f.do(t, f.outsider, operation, args).codes())
+	f.faults.fail.Store(nil)
+	var publisher uuid.UUID
+	var publishedAt time.Time
+	var publications int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT published_by,published_at,
+ (SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND kind='post.published.v1') FROM post WHERE id=$1`, f.post).Scan(&publisher, &publishedAt, &publications))
+	require.Equal(t, f.admin, publisher)
+	require.True(t, at.Equal(publishedAt))
+	require.Zero(t, publications)
+	require.Equal(t, 3, audits())
+	// Each argument is optional and whichever is given is applied, as legacy updateCalloutPublishInfo.
+	later := at.Add(2 * time.Hour)
+	for i, step := range []struct {
+		args      map[string]any
+		publisher uuid.UUID
+		at        time.Time
+	}{
+		{map[string]any{"user": f.member}, f.member, at},
+		{map[string]any{"at": later}, f.member, later},
+	} {
+		step.args["id"] = f.post
+		require.Empty(t, f.do(t, f.outsider, operation, step.args).Errors, "step %d", i)
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT published_by,published_at FROM post WHERE id=$1`, f.post).Scan(&publisher, &publishedAt))
+		require.Equal(t, step.publisher, publisher, "step %d", i)
+		require.True(t, step.at.Equal(publishedAt), "step %d", i)
+		require.Equal(t, 4+i, audits(), "every admitted call is audited")
+	}
+	// With neither argument the post is returned as it is and not written, as legacy; the call is still audited.
+	var before, after time.Time
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT updated_at FROM post WHERE id=$1`, f.post).Scan(&before))
+	untouched := f.do(t, f.outsider, operation, map[string]any{"id": f.post})
+	require.Empty(t, untouched.Errors)
+	var returned struct{ SetPostPublisher post }
+	require.NoError(t, json.Unmarshal(untouched.Data, &returned))
+	require.Equal(t, f.member, returned.SetPostPublisher.PublishedBy.ID)
+	require.True(t, later.Equal(returned.SetPostPublisher.PublishedAt))
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT updated_at FROM post WHERE id=$1`, f.post).Scan(&after))
+	require.True(t, before.Equal(after), "post.updated_at moved from %s to %s", before, after)
+	require.Equal(t, 6, audits())
+	// A date alone cannot publish a post that never had a publisher (post_published_by_required).
+	_, err = f.pool.Exec(ctx, `UPDATE post SET published_at=NULL,published_by=NULL WHERE id=$1`, f.post)
+	require.NoError(t, err)
+	dateOnly := f.do(t, f.outsider, operation, map[string]any{"id": f.post, "at": at})
+	require.Equal(t, []string{"VALIDATION"}, dateOnly.codes())
+	require.Equal(t, "publishedBy: required, this post has no publisher yet", dateOnly.Errors[0].Message)
+	require.Empty(t, f.do(t, f.outsider, operation, map[string]any{"id": f.post, "user": f.admin}).Errors)
+	require.Equal(t, 7, audits())
+	args["user"], args["at"] = f.admin, at
+	for len(samples) < testkit.BudgetWarmups+testkit.BudgetMeasurements {
+		start := time.Now()
+		answer := f.do(t, f.outsider, operation, args)
+		require.Empty(t, answer.Errors)
+		samples = append(samples, testkit.BudgetSample{SQLQueries: answer.Extensions.SQLQueries, SQLControls: answer.Extensions.SQLControls, Elapsed: time.Since(start)})
+	}
+	testkit.AssertBudget(t, operation, "publisher correction", samples)
 }

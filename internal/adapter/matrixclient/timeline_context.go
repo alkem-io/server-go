@@ -14,17 +14,6 @@ import (
 // defaultContextLimit is the CS API's /context default.
 const defaultContextLimit = 10
 
-// roomEvent serves GET /rooms/{roomId}/event/{eventId}: one event the actor can currently read.
-func (s *SyncRoutes) roomEvent(w http.ResponseWriter, r *http.Request) {
-	s.serveContext(w, r, false, s.Sync.RoomContext)
-}
-
-// roomContext serves GET /rooms/{roomId}/context/{eventId}: the event, its neighbours each way, continuation
-// tokens from the page edges and the senders' members.
-func (s *SyncRoutes) roomContext(w http.ResponseWriter, r *http.Request) {
-	s.serveContext(w, r, true, s.Sync.RoomContext)
-}
-
 func (s *SyncRoutes) serveContext(w http.ResponseWriter, r *http.Request, around bool,
 	read func(context.Context, app.RoomContextRequest) (app.RoomContextPage, error)) {
 	sess, ok := s.session(w, r)

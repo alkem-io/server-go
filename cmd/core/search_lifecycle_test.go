@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -34,13 +35,30 @@ func TestExplorerSearchRebuildAndSpaceChangesThroughOutbox(t *testing.T) {
 	ctx = app.WithActor(ctx, app.ActorContext{Requester: f.svc.CoreServiceActor, Effective: f.svc.CoreServiceActor})
 	endpoint := config.IntegrationElasticsearchURL()
 	require.NotEmpty(t, endpoint, "ELASTICSEARCH_URL required")
-	index := newSearchIndex(t, endpoint, "explorer-rebuild-"+uuid.NewString())
+	prefix := "explorer-rebuild-" + uuid.NewString()
+	index := newSearchIndex(t, endpoint, prefix)
+	current, err := index.ServesCurrent(ctx)
+	require.NoError(t, err)
+	require.True(t, current, "the fresh alias points to an empty v2")
+	alias := "/_alias/" + prefix + "-entities"
+	prior := prefix + "-entities-v1"
+	index.raw(ctx, http.MethodDelete, alias)
+	index.rawIndex(ctx, http.MethodPut, prior, "")
+	t.Cleanup(func() {
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		index.rawIndex(cleanup, http.MethodDelete, prior, "")
+	})
+	require.NoError(t, index.EnsureReadAlias(ctx))
+	current, err = index.ServesCurrent(ctx)
+	require.NoError(t, err)
+	require.False(t, current, "an upgrade keeps its v1 target until the pass succeeds")
 	f.svc.Search.Index = index.Index
 	var target uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),'explorer-target','ExplorerRebuildWitness',
  '{"allow_subspaces":true,"allow_callouts":true,"parent_rights_policy":"inherit","visibility":"active"}',
  (SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'),$1)`, f.outsider).Scan(&target))
-	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'resource-admin')`, f.admin)
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'resource-admin')`, f.admin)
 	require.NoError(t, err)
 
 	outbox := explorerSearchOutbox(t, ctx, f.store, pgscope.New(f.pool), index.Index)
@@ -55,6 +73,12 @@ func TestExplorerSearchRebuildAndSpaceChangesThroughOutbox(t *testing.T) {
 		updateExplorerSearchSpace(t, f, child)
 		awaitSearchIDs(t, ctx, index.Index, "ExplorerUpdatedWitness", child)
 		awaitSearchIDs(t, ctx, index.Index, "ExplorerCreationWitness")
+		updateExplorerSearchPurpose(t, f, child, "PurposeReasonWitness", "PurposePeopleWitness")
+		awaitSearchIDs(t, ctx, index.Index, "PurposeReasonWitness", child)
+		awaitSearchIDs(t, ctx, index.Index, "PurposePeopleWitness", child)
+		updateExplorerSearchPurpose(t, f, child, "", "")
+		awaitSearchIDs(t, ctx, index.Index, "PurposeReasonWitness")
+		awaitSearchIDs(t, ctx, index.Index, "PurposePeopleWitness")
 		moveExplorerSearchSpace(t, ctx, f, index.Index, child, target)
 		exerciseRetiredSpaceReconcile(t, ctx, f, index)
 		return nil
@@ -73,6 +97,14 @@ func updateExplorerSearchSpace(t *testing.T, f *producerFixture, child uuid.UUID
 	t.Helper()
 	answer := f.do(t, f.admin, `mutation($id:UUID!){updateSpace(id:$id,about:{displayName:"ExplorerUpdatedWitness"}){id}}`,
 		map[string]any{"id": child})
+	require.Empty(t, answer.Errors)
+}
+
+func updateExplorerSearchPurpose(t *testing.T, f *producerFixture, id uuid.UUID, why, who string) {
+	t.Helper()
+	answer := f.do(t, f.admin, `mutation($id:UUID!,$purpose:JSON!){updateSpace(id:$id,
+		about:{facets:[{namespace:"core",name:"purpose",value:$purpose}]}){id}}`,
+		map[string]any{"id": id, "purpose": map[string]string{"why": why, "who": who}})
 	require.Empty(t, answer.Errors)
 }
 

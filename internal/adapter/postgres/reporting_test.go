@@ -123,7 +123,7 @@ func TestReportingFreezesProducerFacts(t *testing.T) {
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: tree.owner, Effective: tree.org})
 	makePost := func(name string, id, parent uuid.UUID, kind string) kind.OutboxEvent {
 		t.Helper()
-		event, err := app.PostSubjectFact(name, app.VerdictActor(ctx), id, parent, &tree.l0, kind, time.Now(), false)
+		event, err := app.PostSubjectFact(name, app.VerdictActor(ctx), id, parent, &tree.l0, kind, "", time.Now(), false)
 		require.NoError(t, err)
 		return event
 	}

@@ -27,8 +27,10 @@ WITH live_assignments AS MATERIALIZED (
  WHERE c.resource_id=$1::uuid
 ), role_rules AS MATERIALIZED (
  -- a role's rule depends on the role and the holder's type only: resolved once per pair, never per member
- SELECT k.role,k.entity_type,rule.holders_read_privilege FROM (SELECT DISTINCT ON (h.role::text,h.entity_type) h.role,h.entity_type FROM holders h) k
- CROSS JOIN LATERAL credential_role_rule_for_type($1::uuid,k.role,ROW('exact',k.entity_type)::public.authz_actor_selector) rule
+ SELECT (k.demand).role AS role,((k.demand).actor_type).entity_type AS entity_type,(k.policy).holders_read_privilege AS holders_read_privilege
+ FROM authz_credential_role_selection(ARRAY(
+  SELECT DISTINCT ROW($1::uuid,h.role,ROW('exact',h.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM holders h),false) AS k(demand,policy,admits)
 ), candidates AS MATERIALIZED (
  SELECT c.actor_id,c.role,c.created_at,p.display_name,rule.holders_read_privilege
  FROM holders c JOIN entity_type_config cfg ON cfg.entity_type=c.entity_type AND cfg.is_actor
@@ -135,9 +137,13 @@ const GetRolePolicies = `-- name: GetRolePolicies :many
 WITH resource AS (
  SELECT id,entity_type FROM entity WHERE id=$1::uuid
 ), resolved AS MATERIALIZED (
- SELECT rule.resource_type, rule.resource_id, rule.role, rule.actor_type, rule.entry_modes, rule.grant_privilege, rule.revoke_privilege, rule.min_holders, rule.max_holders, rule.count_scope, rule.acts_for, rule.principal_roles, rule.parent_types, rule.blocked_settings, rule.options, rule.requires_entry_role, rule.requires_same_role_in_parent, rule.invitation_capacity_outcome, rule.holder_floor, rule.invitation_target_binding, rule.direct_grant_new_holder, rule.holders_read_privilege FROM resource r
- JOIN (SELECT DISTINCT resource_type,role,actor_type FROM credential_allowed_role) names ON names.resource_type=r.entity_type
- CROSS JOIN LATERAL credential_role_rule_for_type(r.id,names.role,names.actor_type) rule
+ SELECT (rule.policy).role AS role,(rule.policy).actor_type AS actor_type,(rule.policy).entry_modes AS entry_modes,
+  (rule.policy).min_holders::integer AS min_holders,(rule.policy).max_holders::integer AS max_holders,
+  (rule.policy).count_scope AS count_scope,(rule.policy).holders_read_privilege AS holders_read_privilege
+ FROM authz_credential_role_selection(ARRAY(
+  SELECT DISTINCT ROW(r.id,d.role,d.actor_type)::public.authz_credential_role_key FROM resource r
+  JOIN credential_allowed_role d ON d.resource_type=r.entity_type),false) AS rule(demand,policy,admits)
+ WHERE rule.admits
 ), decisions AS MATERIALIZED (
  SELECT result.target, result.privilege, result.allowed, result.proofs FROM public.authz_evaluate(ARRAY(
   SELECT ROW($1::uuid,p.privilege)::public.authz_demand

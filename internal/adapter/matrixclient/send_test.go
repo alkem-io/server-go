@@ -54,7 +54,7 @@ func sendRouter() (*SendHandler, *authProvider, *sendMessages, http.Handler) {
 	m := &sendMessages{result: app.MessageWriteResult{RecordID: &record, Outcome: app.MessageInserted}}
 	h := &SendHandler{Messages: m, IDs: MatrixIDs{Server: "example.test"}, Logger: a.Logger, MaxRequestBytes: 1 << 20}
 	r := chi.NewRouter()
-	Mount(r, RouteGroup{Authenticate: a.Middleware, Routes: h.Routes})
+	Mount(r, RouteGroup{Authenticate: testBearer(a), Routes: h.ConversationMessageRoutes})
 	return h, p, m, r
 }
 
@@ -157,7 +157,6 @@ func TestSendRejectsMalformedOrUnsupportedContentBeforeWrite(t *testing.T) {
 		{"sender spoof", "m.room.message", `{"msgtype":"m.text","body":"hello","sender":"other"}`},
 		{"missing body", "m.room.message", `{"msgtype":"m.text"}`},
 		{"null body", "m.room.message", `{"msgtype":"m.text","body":null}`},
-		{"encrypted", "m.room.encrypted", `{}`},
 		{"media needs M7", "m.room.message", `{"msgtype":"m.image","body":"image","url":"mxc://example.test/file"}`},
 		{"unknown format", "m.room.message", `{"msgtype":"m.text","body":"x","format":"other","formatted_body":"x"}`},
 		{"missing formatted body", "m.room.message", `{"msgtype":"m.text","body":"x","format":"org.matrix.custom.html"}`},
@@ -190,6 +189,14 @@ func TestSendRejectsMalformedOrUnsupportedContentBeforeWrite(t *testing.T) {
 			assert.Empty(t, m.inputs)
 		})
 	}
+}
+
+func TestEncryptedSendIsUnrecognizedOnTheMountedRoute(t *testing.T) {
+	handler, _, messages, router := sendRouter()
+	response := putMessage(router, handler.IDs.Room(uuid.New())+"/send/m.room.encrypted/txn", `{}`)
+	require.Equal(t, http.StatusNotFound, response.Code)
+	require.Contains(t, response.Body.String(), "M_UNRECOGNIZED")
+	require.Empty(t, messages.inputs)
 }
 
 func TestSendResponseErrors(t *testing.T) {

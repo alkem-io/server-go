@@ -86,54 +86,27 @@ type CatalogueFace struct {
 	Subdomain      *string
 }
 
-type catalogueFaceRepository interface {
-	// ReadCatalogueFaces reads the hosts, the template counts when count, and the discovery pairs and subdomains when pair.
-	ReadCatalogueFaces(ctx context.Context, ids []uuid.UUID, count, pair bool) (map[uuid.UUID]CatalogueFace, error)
-}
-
 // catalogueTypes are the catalogue items: packs and hubs, each parented on its hosting account.
 var catalogueTypes = []string{"innovation_pack", "innovation_hub"}
 
-// loadCatalogueFaces gives every pack and hub the document holds its selected host, discovery pair, subdomain and template
-// count where its tier allows them, in one statement for all of them; it returns the
-// hosts whose actor faces are still to read.
-func (s *SubtreeService) loadCatalogueFaces(ctx context.Context, headers BootDocument, selection SpaceSelection) ([]uuid.UUID, error) {
-	asked := func(header *NodeHeader, field string) bool {
-		return slices.Contains(catalogueTypes, header.Type) && slices.Contains(selection.Fields, field) && header.CanReadField(field)
-	}
-	pairFields := []string{"listed", "searchVisibility", "subdomain"} // read from the item's own table
-	fields := append([]string{"host", "templateCount"}, pairFields...)
-	var ids []uuid.UUID
-	for id, header := range headers {
-		if header != nil && slices.ContainsFunc(fields, func(field string) bool { return asked(header, field) }) {
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	repo, ok := s.Repository.(catalogueFaceRepository)
-	if !ok {
-		return nil, fmt.Errorf("catalogue faces: %w", domain.ErrUnavailable)
-	}
-	pair := slices.ContainsFunc(pairFields, func(field string) bool { return slices.Contains(selection.Fields, field) })
-	faces, err := repo.ReadCatalogueFaces(ctx, ids, slices.Contains(selection.Fields, "templateCount"), pair)
-	if err != nil {
-		return nil, err
-	}
+// catalogueHosts is the hosts the document's packs and hubs name, their catalogue fields read by the face read itself,
+// whose actor faces are still to read.
+func catalogueHosts(headers BootDocument, selection SpaceSelection) []uuid.UUID {
 	var hosts []uuid.UUID // the shared read answers each actor once
-	for _, id := range ids {
-		header, face := headers[id], faces[id]
-		face.apply(header, asked)
-		if asked(header, "host") && headers.Actor(face.Host) == nil {
-			hosts = append(hosts, face.Host)
+	for _, header := range headers {
+		if header != nil && slices.Contains(catalogueTypes, header.Type) && slices.Contains(selection.Fields, "host") && header.CanReadField("host") &&
+			header.Details.HostID != nil && headers.Actor(*header.Details.HostID) == nil && !slices.Contains(hosts, *header.Details.HostID) {
+			hosts = append(hosts, *header.Details.HostID)
 		}
 	}
-	return hosts, nil
+	return hosts
 }
 
-// apply gives a header each face field its selection asks and its tier allows.
-func (face CatalogueFace) apply(header *NodeHeader, asked func(*NodeHeader, string) bool) {
+// Apply gives a pack or hub header each catalogue field the request selects and its tier allows.
+func (face CatalogueFace) Apply(header *NodeHeader, selected []string) {
+	asked := func(header *NodeHeader, field string) bool {
+		return slices.Contains(selected, field) && header.CanReadField(field)
+	}
 	if asked(header, "templateCount") {
 		header.Details.TemplateCount = &face.Templates
 	}

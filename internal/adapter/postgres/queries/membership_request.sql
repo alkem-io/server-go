@@ -68,18 +68,27 @@ ORDER BY t.position;
 
 -- name: MembershipInviteRules :many
 -- The winning declaration of each (actor type, role) on the resource and its current held-plus-pending usage.
-SELECT t.actor_type::text AS actor_type,r.role::text AS role,
- (k.role IS NOT NULL AND 'invite'=ANY(k.entry_modes)
-   AND (k.parent_types IS NULL OR p.entity_type=ANY(k.parent_types)))::boolean AS invitable,
+WITH requested AS MATERIALIZED (
+ SELECT t.actor_type,r.role FROM unnest(sqlc.arg(actor_types)::text[]) t(actor_type) CROSS JOIN unnest(sqlc.arg(roles)::text[]) r(role)
+), rules AS MATERIALIZED (
+ SELECT (k.demand).role AS requested_role,((k.demand).actor_type).entity_type AS actor_type,k.admits,(k.policy).entry_modes AS entry_modes,
+  (k.policy).max_holders::integer AS max_holders,(k.policy).invitation_capacity_outcome AS invitation_capacity_outcome,
+  (k.policy).invitation_target_binding AS invitation_target_binding,(k.policy).direct_grant_new_holder AS direct_grant_new_holder,
+  (k.policy).count_scope AS count_scope
+ FROM authz_credential_role_selection(ARRAY(
+  SELECT ROW(sqlc.arg(resource)::uuid,r.role::public.authz_credential_role,
+   ROW('exact',r.actor_type::public.authz_entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM requested r),false) AS k(demand,policy,admits)
+)
+SELECT r.actor_type::text AS actor_type,r.role::text AS role,
+ (k.requested_role IS NOT NULL AND 'invite'=ANY(k.entry_modes) AND k.admits)::boolean AS invitable,
  k.max_holders,COALESCE(k.invitation_capacity_outcome::text,'')::text AS capacity_outcome,
  COALESCE(k.invitation_target_binding::text,'none')::text AS target_binding,
  COALESCE(k.direct_grant_new_holder::text,'never')::text AS direct_grant,
  (CASE WHEN k.max_holders IS NULL THEN 0 ELSE membership_role_usage(res.id,r.role::public.authz_credential_role,
-   t.actor_type::public.authz_entity_type,k.count_scope,true) END)::bigint AS usage
-FROM unnest(sqlc.arg(actor_types)::text[]) t(actor_type) CROSS JOIN unnest(sqlc.arg(roles)::text[]) r(role)
-JOIN entity res ON res.id=sqlc.arg(resource)::uuid JOIN entity p ON p.id=res.parent_id
-LEFT JOIN LATERAL credential_role_rule_for_type(res.id,r.role::public.authz_credential_role,
- ROW('exact',t.actor_type::public.authz_entity_type)::public.authz_actor_selector) k ON true;
+   r.actor_type::public.authz_entity_type,k.count_scope,true) END)::bigint AS usage
+FROM requested r JOIN entity res ON res.id=sqlc.arg(resource)::uuid JOIN entity p ON p.id=res.parent_id
+LEFT JOIN rules k ON k.requested_role::text=r.role AND k.actor_type::text=r.actor_type;
 
 -- name: MembershipEntitled :one
 -- A space plan entitlement held through an active plan assignment on the space.
@@ -118,14 +127,16 @@ UPDATE entity SET updated_at=now() WHERE id IN (SELECT entity_id FROM written);
 -- The current form of a resource whose entry role admits the applying actor.
 SELECT form.value,COALESCE((c.options->>'application_message_max_length')::integer,0)::integer AS message_max_length
 FROM entity e
-JOIN entity p ON p.id=e.parent_id
 JOIN entity_type_config c ON c.entity_type=e.entity_type AND c.membership_entry_role IS NOT NULL
 JOIN attribute_type t ON t.namespace='core' AND t.name='application_form' AND t.kind='section'
  AND e.entity_type=ANY(t.allowed_entity_types)
-CROSS JOIN LATERAL credential_role_rule(e.id,c.membership_entry_role,sqlc.arg(actor)::uuid) r
+JOIN authz_credential_role_selection(ARRAY(
+ SELECT ROW(e.id,c.membership_entry_role,ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+ FROM entity e JOIN entity_type_config c USING(entity_type) CROSS JOIN entity a
+ WHERE e.id=sqlc.arg(resource)::uuid AND c.membership_entry_role IS NOT NULL AND a.id=sqlc.arg(actor)::uuid
+),false) AS r(demand,policy,admits) ON r.admits
 LEFT JOIN entity_attribute form ON form.entity_id=e.id AND form.attribute_type_id=t.id
-WHERE e.id=sqlc.arg(resource)::uuid AND 'apply'=ANY(r.entry_modes)
- AND (r.parent_types IS NULL OR p.entity_type=ANY(r.parent_types))
+WHERE e.id=sqlc.arg(resource)::uuid AND 'apply'=ANY((r.policy).entry_modes)
  AND (e.entity_type<>'organization' OR EXISTS(SELECT FROM attribute_type t
   LEFT JOIN entity_attribute a ON a.entity_id=e.id AND a.attribute_type_id=t.id
   WHERE t.namespace='core' AND t.name='org_settings'
@@ -196,30 +207,45 @@ WITH request AS (
 UPDATE entity SET updated_at=now() WHERE entity.id IN (SELECT entity_id FROM fact);
 
 -- name: MembershipMissingAncestors :many
--- The missing placements of a combined entry, top down. Public and opt-in
--- are facts of the resources that would receive new credentials.
-SELECT a.id::uuid AS id,
- COALESCE((parent_rights_policy.value).string_value='inherit' AND (optin.value).boolean_value,false)::boolean AS open
-FROM entity_ancestors(sqlc.arg(resource)::uuid) a(id,entity_type,depth)
-LEFT JOIN entity_fact parent_rights_policy ON parent_rights_policy.entity_id=a.id AND parent_rights_policy.fact_id='parent_rights_policy'
+-- The combined join's missing placements, or the same path with labels for the join preview.
+SELECT a.id::uuid AS id,(a.depth>0 AND h.id IS NULL)::boolean AS missing,
+ COALESCE((policy.value).string_value='inherit' AND (optin.value).boolean_value,false)::boolean AS open,
+ COALESCE(e.handle,'')::text AS handle,COALESCE(e.display_name,'')::text AS display_name
+FROM (
+ SELECT chain.id,chain.depth FROM entity_ancestors(sqlc.arg(resource)::uuid) chain(id,entity_type,depth)
+ WHERE chain.entity_type='space' AND (sqlc.arg(include_path)::boolean OR chain.depth>0) OFFSET 0
+) a
+LEFT JOIN LATERAL (
+ SELECT c.id FROM credential c WHERE c.resource_id=a.id AND c.actor_id=sqlc.arg(actor)::uuid
+ AND c.role::public.authz_relation=sqlc.arg(entry_role)::text::public.authz_relation
+ AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) LIMIT 1
+) h ON true
+LEFT JOIN entity_fact policy ON policy.entity_id=a.id AND policy.fact_id='parent_rights_policy'
 LEFT JOIN entity_fact optin ON optin.entity_id=a.id AND optin.fact_id='subspace_invites'
-WHERE a.depth>0 AND a.entity_type='space'
- AND NOT EXISTS(SELECT FROM credential c WHERE c.actor_id=sqlc.arg(actor)::uuid AND c.resource_id=a.id
-  AND c.role::text=sqlc.arg(entry_role)::text AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))
+LEFT JOIN LATERAL (
+ SELECT er.handle,p.display_name FROM entity er LEFT JOIN profile p ON p.entity_id=er.id
+ WHERE sqlc.arg(include_path)::boolean AND er.id=a.id OFFSET 0
+) e ON true
+WHERE sqlc.arg(include_path)::boolean OR h.id IS NULL
 ORDER BY a.depth DESC;
 
 -- name: HeldRoles :many
 SELECT c.role::text AS role FROM credential c WHERE c.actor_id=sqlc.arg(actor)::uuid AND c.resource_id=sqlc.arg(resource)::uuid;
 
--- name: RoleCapacity :one
--- One declared placement and its held-plus-pending usage, excluding the request being accepted.
-SELECT k.max_holders,(CASE WHEN k.max_holders IS NULL THEN 0 ELSE membership_role_usage(sqlc.arg(resource)::uuid,
-  sqlc.arg(role)::text::public.authz_credential_role,a.entity_type,k.count_scope,true,NULL,sqlc.arg(request)::uuid) END)::bigint AS usage
-FROM entity a JOIN entity r ON r.id=sqlc.arg(resource)::uuid JOIN entity p ON p.id=r.parent_id
-CROSS JOIN LATERAL credential_role_rule(r.id,sqlc.arg(role)::text::public.authz_credential_role,a.id) k
-WHERE a.id=sqlc.arg(actor)::uuid AND actor_active(a.id)
- AND (k.parent_types IS NULL OR p.entity_type=ANY(k.parent_types))
- AND (sqlc.arg(mode)::text='' OR sqlc.arg(mode)::text=ANY(k.entry_modes::text[]));
+-- name: RoleCapacity :many
+-- Resolve all placements together and count usage only for rules with a holder limit.
+SELECT (k.demand).resource::uuid AS id,COALESCE((k.policy).max_holders,0)::integer AS max_holders,
+ ((k.policy).max_holders IS NOT NULL)::boolean AS limited,
+ (CASE WHEN (k.policy).max_holders IS NULL THEN 0 ELSE membership_role_usage((k.demand).resource,
+  (k.demand).role,((k.demand).actor_type).entity_type,(k.policy).count_scope,true,NULL,sqlc.arg(request)::uuid) END)::bigint AS usage
+FROM public.authz_credential_role_selection(ARRAY(
+ SELECT ROW(p.resource,sqlc.arg(role)::text::public.authz_credential_role,
+  ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+ FROM entity a CROSS JOIN unnest(sqlc.arg(resources)::uuid[]) p(resource)
+ WHERE a.id=sqlc.arg(actor)::uuid AND actor_active(a.id)
+),false,false) k
+CROSS JOIN LATERAL (VALUES ((sqlc.arg(modes)::text[])[array_position(sqlc.arg(resources)::uuid[],(k.demand).resource)])) entry(mode)
+WHERE k.admits AND (entry.mode='' OR entry.mode=ANY((k.policy).entry_modes::text[]));
 
 -- name: MessageBudgets :many
 -- The platform's budgets counting one message kind, interval class first, each by id;
@@ -318,10 +344,12 @@ WITH target AS MATERIALIZED (
  ) org ON true
  WHERE e.id=sqlc.arg(resource)::uuid
 ), roles AS MATERIALIZED (
- SELECT cfg.entity_type,credential_role_rule_for_type(sqlc.arg(resource)::uuid,sqlc.arg(role)::text::public.authz_credential_role,
-  ROW('exact',cfg.entity_type)::public.authz_actor_selector) AS rule
- FROM entity_type_config cfg WHERE cfg.is_actor AND cfg.principal_capable
-  AND (sqlc.narg(actor_type)::text IS NULL OR cfg.entity_type::text=sqlc.narg(actor_type)::text)
+ SELECT ((k.demand).actor_type).entity_type AS entity_type,k.policy AS rule,k.admits
+ FROM authz_credential_role_selection(ARRAY(
+  SELECT ROW(sqlc.arg(resource)::uuid,sqlc.arg(role)::text::public.authz_credential_role,
+   ROW('exact',cfg.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM entity_type_config cfg WHERE cfg.is_actor AND cfg.principal_capable
+   AND (sqlc.narg(actor_type)::text IS NULL OR cfg.entity_type::text=sqlc.narg(actor_type)::text)),false) AS k(demand,policy,admits)
 ), page AS MATERIALIZED (
  SELECT e.id,e.entity_type,p.display_name,(f.entity_id IS NULL) AS unpromoted,
   t.parent_id,t.settings_type,t.default_value,COALESCE(t.account_id=e.parent_id,false) AS same_account
@@ -332,7 +360,7 @@ WITH target AS MATERIALIZED (
  LEFT JOIN LATERAL (SELECT entity_id FROM entity_fact f WHERE f.entity_id=e.id AND f.fact_id='promote' AND (f.value).boolean_value OFFSET 0) f ON true
  LEFT JOIN LATERAL (SELECT actor_id FROM credential c WHERE c.actor_id=e.id AND c.resource_id=t.id
   AND c.role::public.authz_relation=sqlc.arg(entry_role)::text::public.authz_relation OFFSET 0) member ON true
- WHERE 'invite'=ANY((k.rule).entry_modes) AND ((k.rule).parent_types IS NULL OR t.parent_type=ANY((k.rule).parent_types))
+ WHERE 'invite'=ANY((k.rule).entry_modes) AND k.admits
   AND member.actor_id IS NULL
   AND (f.entity_id IS NULL,p.display_name,e.id)>(COALESCE(sqlc.narg(after_unpromoted)::boolean,false),
    COALESCE(sqlc.narg(after_name)::text,''),COALESCE(sqlc.narg(after_id)::uuid,'00000000-0000-0000-0000-000000000000'::uuid))

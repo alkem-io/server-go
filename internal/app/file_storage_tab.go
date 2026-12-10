@@ -69,7 +69,7 @@ type StoragePage struct {
 }
 
 // FileStorageService is the Storage tab listing: the files uploaded for the items of a
-// readable resource, each listed under the item it was uploaded for while it exists, also after it lost every reference.
+// readable resource, each listed under the item it was uploaded for while it exists; a file whose last use ended has no row.
 type FileStorageService struct {
 	Repository StorageRepository
 }

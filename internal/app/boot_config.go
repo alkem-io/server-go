@@ -50,6 +50,7 @@ type ConfigDocument struct {
 
 type ConfigAuthentication struct {
 	KratosPublicURL string `json:"kratosPublicUrl"`
+	Issuer          string `json:"issuer,omitempty"`
 }
 type ConfigMatrix struct {
 	HomeserverURL  string `json:"homeserverUrl"`

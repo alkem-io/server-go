@@ -63,6 +63,7 @@ func (r *bootstrapRepo) CompleteIdentityCaptureBootstrap(_ context.Context, walk
 }
 
 type bootstrapTx struct {
+	IdentityCaptureTx
 	IdentityProjectionTx
 	repo       *bootstrapRepo
 	binding    IdentityCaptureBinding

@@ -1096,6 +1096,10 @@ func TestImporterFilesPreserveFactsCopiesAndSourceLoss(t *testing.T) {
 	copies := report.Counts["import_created_file/copy"].AlteredIDs
 	require.Len(t, copies, 1)
 	require.Equal(t, uuid.Version(7), copies[0].Version())
+	require.Equal(t, []receipt.FileCopy{{
+		SourceID: ids[0], TargetID: copies[0],
+		OwnerID: f.importedSpaceID(t, f.spaces[2]), Reason: "additional_owner",
+	}}, report.Counts["import_created_file/copy"].FileCopies)
 	var valid bool
 	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT c.bucket_id=$2 AND (c.name,c.mime,c.content_metadata,c.created_by,c.created_at,c.content_hash)=(f.name,f.mime,f.content_metadata,f.created_by,f.created_at,f.content_hash)
  AND c.owner_entity_id=$2
@@ -1803,7 +1807,7 @@ func TestImporterNotificationPreferencesPublicCommand(t *testing.T) {
 		SourceKinds         []string            `json:"source_kinds"`
 	}
 	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT jsonb_object_agg(name,options) FROM attribute_type WHERE namespace='core' AND kind='notification'`).Scan(&purposes))
-	require.Len(t, purposes, 48)
+	require.Len(t, purposes, 49)
 	for _, entry := range f.catalog {
 		o := purposes[strings.TrimPrefix(entry[1], "core.")]
 		require.Equal(t, entry[2], o.Category)

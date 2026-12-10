@@ -9,8 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// NativeStreamChannel is the stream-head NOTIFY raised when a native stream position is assigned
-// (schema: pg_notify('native_stream', head)).
+// NativeStreamChannel carries a room or actor key, or an empty broadcast hint.
 const NativeStreamChannel = "native_stream"
 
 // listenChannels is the declared set of channels a process may LISTEN on.
@@ -23,11 +22,10 @@ var ErrUndeclaredChannel = errors.New("undeclared listen channel")
 var ErrNilNotify = errors.New("listen requires a notify callback")
 
 // Listen holds one dedicated connection that executes nothing but LISTEN on a declared channel (and UNLISTEN at
-// close): no reads, no actor, no settings. notify carries no payload, so it is a pure wake and callers re-read
-// through their own bound read path. It fires once when the listen is established, covering anything missed while
-// disconnected, then once per NOTIFY, and returns the first error; reconnecting, with its backoff, is the caller's.
+// close): no reads, no actor, no settings. It passes an empty hint when LISTEN takes effect, then passes each
+// notification payload. Callers re-read through their own bound read path and handle reconnection.
 // A process runs one listener per channel and fans it out, never one connection per waiter.
-func (s *Source) Listen(ctx context.Context, channel string, notify func()) error {
+func (s *Source) Listen(ctx context.Context, channel string, notify func(string)) error {
 	if !slices.Contains(listenChannels, channel) {
 		return fmt.Errorf("%w: %q", ErrUndeclaredChannel, channel)
 	}
@@ -51,11 +49,12 @@ func (s *Source) Listen(ctx context.Context, channel string, notify func()) erro
 	if _, err := connection.Exec(ctx, "LISTEN "+identifier); err != nil {
 		return err
 	}
-	notify()
+	notify("")
 	for {
-		if _, err := connection.WaitForNotification(ctx); err != nil {
+		notification, err := connection.WaitForNotification(ctx)
+		if err != nil {
 			return err
 		}
-		notify()
+		notify(notification.Payload)
 	}
 }

@@ -1,8 +1,11 @@
 package graphql_test
 
 import (
+	"context"
 	"encoding/json"
+	"html"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -11,6 +14,7 @@ import (
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/testkit"
 )
 
 func TestIssuedContentNotifications(t *testing.T) {
@@ -102,6 +106,18 @@ func TestIssuedContentNotifications(t *testing.T) {
 	formFact := pump("post.response.created.v1", submission, 0)
 	assertIssuedNotice(t, ctx, f, formFact, "space_admin_collaboration_callout_form_response_received", f.admin,
 		`Invite space - New Form response to "Notice form"`, "Notice form")
+	const receipt = "user_collaboration_callout_form_response_receipt"
+	var receiptEmail json.RawMessage
+	var submittedAt time.Time
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload FROM notification_delivery
+ WHERE outbox_id=$1 AND purpose=$2 AND recipient_id=$3 AND channel='email'`, formFact, receipt, contributor).Scan(&receiptEmail))
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (payload->>'occurred_at')::timestamptz FROM outbox WHERE id=$1`, formFact).Scan(&submittedAt))
+	receiptSubject, receiptBody := issuedEmailText(t, receiptEmail)
+	require.Equal(t, `Invite space - Your response to "Notice form" was received`, receiptSubject)
+	require.Contains(t, html.UnescapeString(receiptBody), "Members of Invite space can read your response")
+	require.Contains(t, receiptBody, submittedAt.UTC().Format("2 January 2006, 15:04 UTC"))
+	require.NotContains(t, receiptBody, "private fixture answer")
+	assertNotificationPreview(t, f, formFact, submission, contributor)
 	var privateCopies int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
 		WHERE outbox_id=$1 AND (purpose='response_received' OR purpose='space_admin_collaboration_callout_contribution_created'
@@ -161,4 +177,134 @@ func TestIssuedContentNotifications(t *testing.T) {
 		require.Positive(t, delivered[purpose+":email"], purpose)
 		require.Positive(t, delivered[purpose+":push"], purpose)
 	}
+}
+
+func assertNotificationPreview(t *testing.T, f *inviteFixture, outbox int64, source, submitter uuid.UUID) {
+	t.Helper()
+	ctx := t.Context()
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'settings-admin')`, f.admin)
+	require.NoError(t, err)
+	operator, _ := inviteUser(t, f.pool, "Preview operator")
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
+ VALUES($1,platform_id(),'settings-admin'),($1,$2,'member')`, operator, f.space)
+	require.NoError(t, err)
+	var payload json.RawMessage
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload FROM outbox WHERE id=$1`, outbox).Scan(&payload))
+	const query = `query($event: NotificationRecipientsInput!) {
+ notificationRecipients(eventData:$event) { emailRecipients{id} inAppRecipients{id} pushRecipients{id} }
+}`
+	vars := map[string]any{"event": map[string]any{"sourceKind": "post.response.created.v1", "entityId": source, "context": payload}}
+	require.Equal(t, "FORBIDDEN", f.do(t, submitter, query, vars).code(t))
+	counts := func() []int {
+		var values []int
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY[(SELECT count(*) FROM outbox),
+ (SELECT count(*) FROM notification), (SELECT count(*) FROM notification_delivery)]`).Scan(&values))
+		return values
+	}
+	before := counts()
+	answer := f.do(t, f.admin, query, vars)
+	require.Equal(t, 9, answer.Extensions.SQLQueries)
+	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
+	for range cap(samples) {
+		started := time.Now()
+		timed := f.do(t, f.admin, query, vars)
+		samples = append(samples, testkit.BudgetSample{
+			SQLQueries: timed.Extensions.SQLQueries, SQLControls: timed.Extensions.SQLControls, Elapsed: time.Since(started),
+		})
+		require.Empty(t, timed.Errors)
+	}
+	testkit.AssertBudget(t, query, "preview a form response", samples)
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	var result struct {
+		NotificationRecipients map[string][]struct{ ID uuid.UUID }
+	}
+	require.NoError(t, json.Unmarshal(answer.Data, &result))
+	for _, channel := range []struct{ field, name string }{{"emailRecipients", "email"}, {"inAppRecipients", "inapp"}, {"pushRecipients", "push"}} {
+		var targets []uuid.UUID
+		sql := `SELECT ARRAY(SELECT DISTINCT recipient_id FROM notification_delivery WHERE outbox_id=$1 AND channel=$2)`
+		args := []any{outbox, channel.name}
+		if channel.name == "inapp" {
+			sql, args = `SELECT ARRAY(SELECT DISTINCT recipient_id FROM notification WHERE outbox_id=$1)`, args[:1]
+		}
+		require.NoError(t, f.pool.QueryRow(ctx, sql, args...).Scan(&targets))
+		var preview []uuid.UUID
+		for _, face := range result.NotificationRecipients[channel.field] {
+			preview = append(preview, face.ID)
+		}
+		require.ElementsMatch(t, targets, preview, channel.name)
+	}
+	event := vars["event"].(map[string]any)
+	event["purpose"] = "user_collaboration_callout_form_response_receipt"
+	narrow := f.do(t, f.admin, query, vars)
+	require.Empty(t, narrow.Errors)
+	require.NoError(t, json.Unmarshal(narrow.Data, &result))
+	require.Len(t, result.NotificationRecipients["emailRecipients"], 1)
+	require.Equal(t, submitter, result.NotificationRecipients["emailRecipients"][0].ID)
+	require.Empty(t, result.NotificationRecipients["inAppRecipients"])
+	require.Empty(t, result.NotificationRecipients["pushRecipients"])
+	event["purpose"] = "password_changed"
+	require.Equal(t, "VALIDATION", f.do(t, f.admin, query, vars).code(t))
+	delete(event, "purpose")
+	assertMaskedPreviewContinuation(t, f, event, operator, submitter)
+	require.Equal(t, before, counts())
+}
+
+func assertMaskedPreviewContinuation(t *testing.T, f *inviteFixture, event map[string]any, operator, submitter uuid.UUID) {
+	t.Helper()
+	masked, visible := f.admin, submitter
+	if masked.String() > visible.String() {
+		masked, visible = visible, masked
+	}
+	// Narrow the audience grants for user faces in this fixture to leave a denied first slot.
+	var rules []int64
+	require.NoError(t, f.pool.QueryRow(t.Context(), `WITH narrowed AS (
+ UPDATE grant_rule SET target_type=NULL,target_id=$1
+ WHERE target_type='user' AND target_id IS NULL AND privilege IN ('READ','READ_META')
+ AND criterion IN (SELECT id FROM criterion WHERE subject_match='audience') RETURNING id)
+ SELECT ARRAY(SELECT id FROM narrowed)`, visible).Scan(&rules))
+	require.Len(t, rules, 2)
+	f.pool.Reset()
+	f.serving.Reset() // Type-level grants are loaded on the first evaluator call per backend.
+	defer func() {
+		_, err := f.pool.Exec(context.WithoutCancel(t.Context()), `UPDATE grant_rule SET target_type='user', target_id=NULL WHERE id=ANY($1)`, rules)
+		require.NoError(t, err)
+		f.pool.Reset()
+		f.serving.Reset()
+	}()
+	const query = `query($event:NotificationRecipientsInput!,$after:String) {
+ notificationRecipients(eventData:$event,first:1,after:$after) {
+  emailRecipients{id} inAppRecipients{id} pushRecipients{id} endCursor hasNextPage
+ }
+}`
+	var result struct {
+		NotificationRecipients struct {
+			EmailRecipients, InAppRecipients, PushRecipients []struct{ ID uuid.UUID }
+			EndCursor                                        *string
+			HasNextPage                                      bool
+		}
+	}
+	vars := map[string]any{"event": event}
+	first := f.do(t, operator, query, vars)
+	require.Empty(t, first.Errors, "%+v", first.Errors)
+	require.NotContains(t, string(first.Data), masked.String())
+	require.NoError(t, json.Unmarshal(first.Data, &result))
+	page := &result.NotificationRecipients
+	require.Empty(t, page.EmailRecipients)
+	require.Empty(t, page.InAppRecipients)
+	require.Empty(t, page.PushRecipients)
+	require.True(t, page.HasNextPage)
+	require.NotNil(t, page.EndCursor)
+	vars["after"] = *page.EndCursor
+	require.Equal(t, "VALIDATION", f.do(t, f.admin, query, vars).code(t))
+	event["purpose"] = "user_collaboration_callout_form_response_receipt"
+	require.Equal(t, "VALIDATION", f.do(t, operator, query, vars).code(t))
+	delete(event, "purpose")
+	last := f.do(t, operator, query, vars)
+	require.Empty(t, last.Errors)
+	require.NotContains(t, string(last.Data), masked.String())
+	require.NoError(t, json.Unmarshal(last.Data, &result))
+	require.Len(t, page.EmailRecipients, 1)
+	require.Equal(t, visible, page.EmailRecipients[0].ID)
+	require.False(t, page.HasNextPage)
+	require.Nil(t, page.EndCursor)
 }

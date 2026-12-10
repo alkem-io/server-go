@@ -256,6 +256,10 @@ WITH source AS (
 ), reassigned_credentials AS (
  UPDATE credential c SET actor_id=$2::uuid FROM source
  WHERE c.actor_id=source.id AND NOT EXISTS(SELECT FROM duplicate_credentials d WHERE d.id=c.id)
+ RETURNING c.actor_id
+), notified AS MATERIALIZED (
+ SELECT pg_notify('native_stream',$2::uuid::text)
+ WHERE EXISTS(SELECT FROM reassigned_credentials)
 ), duplicate_labels AS (
  DELETE FROM label l USING source
  WHERE l.actor_id=source.id AND EXISTS(SELECT FROM label held
@@ -273,6 +277,7 @@ WITH source AS (
  FROM source WHERE e.created_by=source.id
 )
 SELECT EXISTS(SELECT FROM source) AS upgraded
+OFFSET (SELECT count(*) * 0 FROM notified)
 `
 
 type UpgradeOfferGuestParams struct {

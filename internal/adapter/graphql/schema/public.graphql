@@ -28,7 +28,7 @@ type ActivityKindInfo { type: String!, payloadSchema: JSON }
 type NotificationDebounce { quiet: Int!, max: Int! }
 type NotificationKindInfo { payloadSchema: JSON, debounce(channel: String!): NotificationDebounce!,  type: String!, category: NotificationCategory!, channels: [String!]!, defaults: JSON!, locked: [String!]! }   # locked = channels the user cannot disable (registry options.locked), per channel, never a single boolean
 type ConfigLink { key: String!, url: String! }
-type ConfigAuthentication { kratosPublicUrl: String! }
+type ConfigAuthentication { kratosPublicUrl: String!, issuer: String }
 type ConfigMatrix { homeserverUrl: String!, serverName: String!, sessionBaseUrl: String! }
 type ConfigVersions { server: String }
 type ConfigGeo { enabled: Boolean!, endpoint: String }

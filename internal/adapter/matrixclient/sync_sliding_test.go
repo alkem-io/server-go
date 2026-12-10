@@ -270,6 +270,10 @@ type slidingTestWake chan struct{}
 
 func (w slidingTestWake) Subscribe() (<-chan struct{}, func()) { return w, func() {} }
 
+func (w slidingTestWake) SubscribeActor(uuid.UUID) (<-chan struct{}, func([]app.ConversationSyncRoom), func()) {
+	return w, func([]app.ConversationSyncRoom) {}, func() {}
+}
+
 func TestSlidingKeepsTheAdmissionForTheDurationOfThePoll(t *testing.T) {
 	resolved := livePlatformResolution()
 	resolver := &platformResolverWitness{result: resolved}

@@ -273,7 +273,7 @@ func (fx *membershipEffects) Grant(ctx context.Context, req kind.MembershipReque
 }
 
 func (fx *membershipEffects) grant(ctx context.Context, req kind.MembershipRequest, resource uuid.UUID, role, mode string) error {
-	if err := AdmitMembershipGrant(ctx, fx.tx, resource, req.Actor, req.ID, role, mode); err != nil {
+	if err := AdmitMembershipGrants(ctx, fx.tx, req.Actor, req.ID, role, MembershipPlacement{resource, mode}); err != nil {
 		return err
 	}
 	decider := VerdictActor(ctx)

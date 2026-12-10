@@ -173,6 +173,8 @@ func TestCoreClearingPostFramingReleasesOnlyUnusedFilesOverHTTP(t *testing.T) {
  FROM gallery_item WHERE owner_entity_id=$1`, post).Scan(&files))
 	require.Len(t, files, 3)
 	unused, inline := []uuid.UUID{files[0], files[2]}, files[1]
+	var hashes [][]byte
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT array_agg(content_hash) FROM file WHERE id=ANY($1)`, unused).Scan(&hashes))
 	// Imported text may already mention the same occurrence as a gallery item.
 	_, err := f.pool.Exec(ctx, `UPDATE profile SET description=$2,updated_at=now() WHERE entity_id=$1`, post, "/api/files/"+inline.String())
 	require.NoError(t, err)
@@ -182,14 +184,17 @@ func TestCoreClearingPostFramingReleasesOnlyUnusedFilesOverHTTP(t *testing.T) {
 	require.Equal(t, 1, trace.statements["OwnerTexts"].Calls)
 	require.Equal(t, 1, trace.statements["ReleaseOwnerFile"].Calls)
 	var retained *uuid.UUID
-	var removed int
+	var left, blobs int
 	var description, framing string
 	var gallery int
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM file WHERE id=ANY($2) AND owner_entity_id IS NULL),
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM file WHERE id=ANY($2)),
+ (SELECT count(*) FROM blob WHERE content_hash=ANY($4) AND committed),
  (SELECT owner_entity_id FROM file WHERE id=$3),p.description,c.content_kind,
  (SELECT count(*) FROM gallery_item WHERE owner_entity_id=$1)
- FROM profile p JOIN post c ON c.id=p.entity_id WHERE p.entity_id=$1`, post, unused, inline).Scan(&removed, &retained, &description, &framing, &gallery))
-	require.Equal(t, 2, removed, "the gallery-only files have lost their last use")
+ FROM profile p JOIN post c ON c.id=p.entity_id WHERE p.entity_id=$1`, post, unused, inline, hashes).
+		Scan(&left, &blobs, &retained, &description, &framing, &gallery))
+	require.Zero(t, left, "the gallery-only files' rows go with their last use")
+	require.Equal(t, 2, blobs, "their blobs stay")
 	require.Equal(t, &post, retained, "the saved text still owns its inline file")
 	require.Equal(t, "/api/files/"+inline.String(), description)
 	require.Equal(t, "text", framing)

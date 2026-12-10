@@ -21,13 +21,14 @@ import (
 
 func TestProtocolBootstrapResponses(t *testing.T) {
 	r := chi.NewRouter()
-	r.Route("/_matrix/client", ProtocolRoutes(MatrixIDs{Server: "example.test"}))
+	r.Route("/_matrix/client", (CallProtocol{}).clientRoutes(MatrixIDs{Server: "example.test"}))
 	for _, tc := range []struct {
 		path   string
 		status int
 		body   string
 	}{
 		{"/v3/pushrules/", http.StatusOK, `{"global":{}}`},
+		{"/v3/account/3pid", http.StatusOK, `{"threepids":[]}`},
 		{"/v3/capabilities", http.StatusOK, `{"capabilities":{
 			"m.change_password":{"enabled":false},"m.set_displayname":{"enabled":false},"m.set_avatar_url":{"enabled":false},
 			"m.3pid_changes":{"enabled":false},"m.get_login_token":{"enabled":false},
@@ -50,7 +51,7 @@ func TestVersionsBypassAuthenticationAndReflectTheMountedSyncProtocol(t *testing
 		PublicProtocolRoutes(r, mounted, mounted)
 		Mount(r, RouteGroup{Authenticate: func(_ http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
-		}, Routes: ProtocolRoutes(MatrixIDs{Server: "example.test"})})
+		}, Routes: (CallProtocol{}).clientRoutes(MatrixIDs{Server: "example.test"})})
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/_matrix/client/versions", nil))
 		require.Equal(t, http.StatusOK, w.Code)
@@ -74,25 +75,36 @@ func TestPublicRefusalsUseTheMatrixEnvelopeOnBothMounts(t *testing.T) {
 		PublicProtocolRoutes(r, true, false)
 		Mount(r, RouteGroup{Authenticate: func(http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { WriteError(w, MissingToken()) })
-		}, Routes: ProtocolRoutes(MatrixIDs{Server: "example.test"})})
+		}, Routes: (CallProtocol{}).clientRoutes(MatrixIDs{Server: "example.test"})})
 	}
 	mount(r)
 	r.Route("/api/matrix", mount)
 	for _, prefix := range []string{"", "/api/matrix"} {
 		for _, tc := range []struct {
-			method, path string
-			status       int
+			method, path, token string
+			status              int
+			errcode             string
 		}{
-			{http.MethodPost, "/v3/register?kind=guest", http.StatusNotFound},
-			{http.MethodPost, "/v3/register?kind=user", http.StatusNotFound},
-			{http.MethodPost, "/versions", http.StatusMethodNotAllowed},
+			{http.MethodPost, "/v3/register?kind=guest", "", http.StatusForbidden, "M_FORBIDDEN"},
+			{http.MethodPost, "/v3/register?kind=user", "presented-token", http.StatusForbidden, "M_FORBIDDEN"},
+			{http.MethodGet, "/v3/register", "", http.StatusNotFound, "M_UNRECOGNIZED"},
+			{http.MethodGet, "/v3/account/3pid", "", http.StatusUnauthorized, "M_MISSING_TOKEN"},
+			{http.MethodPost, "/versions", "", http.StatusMethodNotAllowed, "M_UNRECOGNIZED"},
 		} {
 			t.Run(prefix+tc.method+tc.path, func(t *testing.T) {
 				rec := httptest.NewRecorder()
-				r.ServeHTTP(rec, httptest.NewRequest(tc.method, prefix+"/_matrix/client"+tc.path, nil))
+				request := httptest.NewRequest(tc.method, prefix+"/_matrix/client"+tc.path, nil)
+				if tc.token != "" {
+					request.Header.Set("Authorization", "Bearer "+tc.token)
+				}
+				r.ServeHTTP(rec, request)
 				assert.Equal(t, tc.status, rec.Code)
 				assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
-				assert.JSONEq(t, `{"errcode":"M_UNRECOGNIZED","error":"unrecognized request"}`, rec.Body.String())
+				var result struct {
+					ErrCode string `json:"errcode"`
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+				assert.Equal(t, tc.errcode, result.ErrCode)
 			})
 		}
 	}
@@ -107,7 +119,7 @@ func TestWhoamiReturnsOnlyTheVerifiedEffectiveActorAndDevice(t *testing.T) {
 	a, principal := newAuthFixture()
 	ids := MatrixIDs{Server: "example.test"}
 	router := chi.NewRouter()
-	Mount(router, RouteGroup{Authenticate: a.Middleware, Routes: ProtocolRoutes(ids)})
+	Mount(router, RouteGroup{Authenticate: testBearer(a), Routes: (CallProtocol{}).clientRoutes(ids)})
 	req := bearerRequest("presented-token")
 	req.URL.Path = "/_matrix/client/v3/account/whoami"
 	w := httptest.NewRecorder()
@@ -121,7 +133,7 @@ func TestWhoamiReturnsOnlyTheVerifiedEffectiveActorAndDevice(t *testing.T) {
 
 func TestWhoamiFailsClosedWithoutAVerifiedSession(t *testing.T) {
 	router := chi.NewRouter()
-	router.Route("/_matrix/client", ProtocolRoutes(MatrixIDs{Server: "example.test"}))
+	router.Route("/_matrix/client", (CallProtocol{}).clientRoutes(MatrixIDs{Server: "example.test"}))
 	req := httptest.NewRequest(http.MethodGet, "/_matrix/client/v3/account/whoami", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -138,7 +150,7 @@ func TestMatrixCallingDiscoveryAndLimitedTURNAccess(t *testing.T) {
 		TURNSharedSecret:  "fixture-turn-secret",
 	}}
 	router := chi.NewRouter()
-	Mount(router, RouteGroup{Authenticate: auth.Middleware, Routes: calling.clientRoutes(ids)})
+	Mount(router, RouteGroup{Authenticate: testBearer(auth), Routes: calling.clientRoutes(ids)})
 	const base = "/_matrix/client"
 	transports := base + "/unstable/org.matrix.msc4143/rtc/transports"
 	turn := base + "/v3/voip/turnServer"

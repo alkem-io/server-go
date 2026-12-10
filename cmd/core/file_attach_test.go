@@ -248,6 +248,16 @@ func (f *fileFixture) ownerRow(t *testing.T, owner, file uuid.UUID) (bool, *uuid
 	return true, by
 }
 
+// released reports an uploaded file's row gone with its blob kept.
+func (f *fileFixture) released(t *testing.T, file uuid.UUID) bool {
+	t.Helper()
+	hash := sha256.Sum256([]byte(file.String()))
+	var released bool
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT NOT EXISTS(SELECT FROM file WHERE id=$1)
+ AND EXISTS(SELECT FROM blob WHERE content_hash=$2 AND committed)`, file, hash[:]).Scan(&released))
+	return released
+}
+
 func (f *fileFixture) attachment(t *testing.T, file uuid.UUID) string {
 	t.Helper()
 	var state string
@@ -259,7 +269,7 @@ func (f *fileFixture) attachment(t *testing.T, file uuid.UUID) string {
 // a space administrator sets the avatar and banner from their own uploads and replaces the avatar, each
 // write naming the file in the profile slot and as the file's owner in one transaction and recording the attachment; the ratio is
 // the image's or the given one within the slot's range. A member without UPDATE, an unreadable file or an out-of-range ratio
-// is refused. Detaching clears the slot and the file's owner.
+// is refused. Replacing or detaching the last use removes the file row and keeps its blob.
 func TestAttachFileWritesTheSlotAndTheOwnerRow(t *testing.T) {
 	f := newFileFixture(t)
 	avatar := f.upload(t, f.space, f.admin, "image/png", 400, 400)
@@ -321,8 +331,7 @@ func TestAttachFileWritesTheSlotAndTheOwnerRow(t *testing.T) {
 
 	replacement := f.upload(t, f.space, f.admin, "image/png", 300, 300)
 	require.Empty(t, f.attach(t, f.admin, f.space, replacement, "avatar", nil))
-	present, _ = f.ownerRow(t, f.space, avatar)
-	require.False(t, present, "the replaced avatar loses its owner with its owner's last use")
+	require.True(t, f.released(t, avatar), "the replaced avatar's row goes with its owner's last use")
 	present, _ = f.ownerRow(t, f.space, replacement)
 	require.True(t, present)
 
@@ -341,12 +350,10 @@ func TestAttachFileWritesTheSlotAndTheOwnerRow(t *testing.T) {
 
 	require.Equal(t, []string{"FORBIDDEN"}, f.detach(t, f.member, f.space, replacement, "avatar"))
 	require.Empty(t, f.detach(t, f.admin, f.space, replacement, "avatar"))
-	present, _ = f.ownerRow(t, f.space, replacement)
-	require.False(t, present, "detaching clears the slot and the file's owner")
+	require.True(t, f.released(t, replacement), "detaching the last use removes the file row")
 	var slot *uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT avatar_file_id FROM profile WHERE entity_id=$1`, f.space).Scan(&slot))
 	require.Nil(t, slot)
-	require.Equal(t, "attached", f.attachment(t, replacement), "the attachment record stays")
 	require.Equal(t, []string{"NOT_FOUND"}, f.detach(t, f.admin, f.space, replacement, "avatar"), "an occurrence that is not there")
 }
 

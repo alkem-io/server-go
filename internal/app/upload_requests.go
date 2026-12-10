@@ -94,7 +94,9 @@ func (s *UploadService) request(ctx context.Context, input UploadRequest, limits
 	if err != nil {
 		return UploadAuthorizationToken{}, err
 	}
-	if !policy.Readable {
+	// An owner the caller may write is no secret to them: a write grant without READ (the platform's FILE_UPLOAD)
+	// still admits the upload. Only an owner neither readable nor writable is hidden as NOT_FOUND.
+	if !policy.Readable && !policy.Writable {
 		return UploadAuthorizationToken{}, domain.ErrNotFound
 	}
 	if !policy.Writable {

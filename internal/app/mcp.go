@@ -19,6 +19,7 @@ type MCPChoiceReader interface {
 type MCPBoardCandidate struct {
 	ID, CreatedBy        uuid.UUID
 	CreatedAt, UpdatedAt time.Time
+	Readable             bool
 }
 
 type MCPContributionCandidate struct {
@@ -69,6 +70,7 @@ type MCPResourceService struct {
 	CursorKey    secretbox.Key
 	PublicOrigin string
 	Boot         *BootService
+	Search       *SearchService
 	Posts        *PostService
 	Viewer       *ViewerService
 	Audit        *AuditReadService

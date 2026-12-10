@@ -104,3 +104,29 @@ func (q *Queries) RetireSupersededMatrixRoomAvatars(ctx context.Context, room uu
 	}
 	return items, nil
 }
+
+const SetProfileMatrixAvatarLocator = `-- name: SetProfileMatrixAvatarLocator :exec
+WITH old_locator AS (
+ DELETE FROM link l WHERE l.owner_entity_id=$1::uuid
+ AND l.role=public.link_protocol_role('mxc_avatar') AND l.file_id=$3::uuid
+ AND l.file_id IS DISTINCT FROM $2::uuid
+), new_locator AS MATERIALIZED (
+ SELECT uuidv7() AS id WHERE $2::uuid IS NOT NULL
+)
+INSERT INTO link(id,owner_entity_id,role,uri,file_id,created_by)
+SELECT id,$1::uuid,public.link_protocol_role('mxc_avatar'),'mxc://core/'||id,$2::uuid,bound_actor()
+FROM new_locator
+ON CONFLICT DO NOTHING
+`
+
+type SetProfileMatrixAvatarLocatorParams struct {
+	Owner    uuid.UUID
+	File     *uuid.UUID
+	Previous uuid.UUID
+}
+
+// The ordinary slot writer calls this only for an owner projected in Matrix.
+func (q *Queries) SetProfileMatrixAvatarLocator(ctx context.Context, arg SetProfileMatrixAvatarLocatorParams) error {
+	_, err := q.db.Exec(ctx, SetProfileMatrixAvatarLocator, arg.Owner, arg.File, arg.Previous)
+	return err
+}

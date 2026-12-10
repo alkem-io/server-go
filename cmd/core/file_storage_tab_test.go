@@ -60,7 +60,7 @@ func listedIDs(tab storageTab) []uuid.UUID {
 }
 
 // TestStorageTabListsFilesUnderTheirItems is a witness over core's served GraphQL: a
-// space administrator sees each live file under the item it was uploaded for, a file that lost every reference included, with
+// space administrator sees each live file under the item it was uploaded for, a never-attached upload included, with
 // its name and the delete answer; a reader sees the files they may read, folder null and the name only of their own uploads;
 // the sender of a chat attachment has can.delete false; a deleted file and a document's content are not listed; a subspace's
 // files only when asked; pages follow upload order with opaque cursors and a stable total; an outsider sees the space absent.
@@ -78,9 +78,8 @@ func TestStorageTabListsFilesUnderTheirItems(t *testing.T) {
 	}))
 	notes := f.upload(t, f.space, f.member, "application/pdf", 0, 0)
 	require.Empty(t, f.attach(t, f.member, f.space, notes, "attachment", nil))
-	detached := f.upload(t, f.post, f.admin, "image/png", 400, 400)
-	require.Empty(t, f.attach(t, f.admin, f.post, detached, "gallery", nil))
-	require.Empty(t, f.detach(t, f.admin, f.post, detached, "gallery"))
+	// A file whose last use ended has no row; an upload not attached yet is listed.
+	staged := f.upload(t, f.post, f.admin, "image/png", 400, 400)
 	deleted := f.upload(t, f.space, f.member, "application/pdf", 0, 0)
 	require.Empty(t, f.attach(t, f.member, f.space, deleted, "attachment", nil))
 	require.Empty(t, f.do(t, f.member, `mutation($id:UUID!){deleteFile(id:$id){deletedId}}`, map[string]any{"id": deleted}).Errors)
@@ -99,7 +98,7 @@ func TestStorageTabListsFilesUnderTheirItems(t *testing.T) {
 
 	tab, answer := f.storageTab(t, f.admin, map[string]any{"resource": f.space})
 	require.Empty(t, answer.Errors, "%+v", answer.Errors)
-	require.Equal(t, []uuid.UUID{notes, detached, chat}, listedIDs(tab), "upload order; deleted, content and subspace files not listed")
+	require.Equal(t, []uuid.UUID{notes, staged, chat}, listedIDs(tab), "upload order; deleted, content and subspace files not listed")
 	require.Equal(t, 3, tab.Files.TotalCount)
 	byID := map[uuid.UUID]int{}
 	for i, edge := range tab.Files.Edges {
@@ -111,16 +110,16 @@ func TestStorageTabListsFilesUnderTheirItems(t *testing.T) {
 	}
 	listed := func(id uuid.UUID) int { return byID[id] }
 	require.Equal(t, f.space, tab.Files.Edges[listed(notes)].Node.Folder.ID)
-	require.Equal(t, f.post, tab.Files.Edges[listed(detached)].Node.Folder.ID, "listed under its item after it lost every reference")
-	require.Equal(t, "Gallery post", tab.Files.Edges[listed(detached)].Node.Folder.About.DisplayName)
+	require.Equal(t, f.post, tab.Files.Edges[listed(staged)].Node.Folder.ID, "listed under the item it was uploaded for")
+	require.Equal(t, "Gallery post", tab.Files.Edges[listed(staged)].Node.Folder.About.DisplayName)
 	require.Equal(t, f.member, tab.Files.Edges[listed(notes)].Node.UploadedBy.ID)
 	require.True(t, tab.Files.Edges[listed(notes)].Node.Can.Delete)
-	require.True(t, tab.Files.Edges[listed(detached)].Node.Can.Delete)
+	require.True(t, tab.Files.Edges[listed(staged)].Node.Can.Delete)
 	require.False(t, tab.Files.Edges[listed(chat)].Node.Can.Delete, "a chat attachment lives and dies with its message")
 
 	tab, answer = f.storageTab(t, f.admin, map[string]any{"resource": f.space, "subspaces": true})
 	require.Empty(t, answer.Errors, "%+v", answer.Errors)
-	require.Equal(t, []uuid.UUID{notes, detached, inSubspace, chat}, listedIDs(tab))
+	require.Equal(t, []uuid.UUID{notes, staged, inSubspace, chat}, listedIDs(tab))
 
 	tab, answer = f.storageTab(t, f.member, map[string]any{"resource": f.space})
 	require.Empty(t, answer.Errors, "%+v", answer.Errors)
@@ -132,11 +131,11 @@ func TestStorageTabListsFilesUnderTheirItems(t *testing.T) {
 	}
 	require.True(t, tab.Files.Edges[0].Node.Can.Delete, "the creator deletes their own file")
 	require.False(t, tab.Files.Edges[1].Node.Can.Delete, "the sender of a chat attachment is refused")
-	require.Empty(t, f.attach(t, f.admin, f.post, detached, "gallery", nil))
+	require.Empty(t, f.attach(t, f.admin, f.post, chat, "gallery", nil))
 	var reattached uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT file_id FROM gallery_item WHERE owner_entity_id=$1`, f.post).Scan(&reattached))
-	require.NotEqual(t, detached, reattached)
-	require.Equal(t, f.fileHash(t, detached), f.fileHash(t, reattached))
+	require.NotEqual(t, chat, reattached, "another owner's file becomes a new use with its own id")
+	require.Equal(t, f.fileHash(t, chat), f.fileHash(t, reattached))
 	tab, answer = f.storageTab(t, f.member, map[string]any{"resource": f.space})
 	require.Empty(t, answer.Errors)
 	require.Equal(t, []uuid.UUID{notes, chat, reattached}, listedIDs(tab))
@@ -148,7 +147,7 @@ func TestStorageTabListsFilesUnderTheirItems(t *testing.T) {
 
 	page, answer := f.storageTab(t, f.admin, map[string]any{"resource": f.space, "first": 2})
 	require.Empty(t, answer.Errors, "%+v", answer.Errors)
-	require.Equal(t, []uuid.UUID{notes, detached}, listedIDs(page))
+	require.Equal(t, []uuid.UUID{notes, staged}, listedIDs(page))
 	require.True(t, page.Files.PageInfo.HasNextPage)
 	require.False(t, page.Files.PageInfo.HasPreviousPage)
 	next, answer := f.storageTab(t, f.admin, map[string]any{"resource": f.space, "first": 2, "after": *page.Files.PageInfo.EndCursor})

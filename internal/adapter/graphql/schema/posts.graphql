@@ -63,6 +63,7 @@ extend type Query {
  post(id: UUID!): Post
  spacePosts(space: UUID!, stage: UUID, kinds: [String!], responseKinds: [String!], tags: [String!], labels: [UUID!], order: PostOrder = MANUAL, first: Int = 20, after: String): PostConnection!
  spaceEvents(space: UUID!, from: DateTime, to: DateTime, includeSubspaces: Boolean = true, first: Int = 500, after: String): PostConnection!
+ myTasks(first: Int = 20, after: String): PostConnection! # open tasks assigned to me, due first
 }
 
 type Reactor { actor: Actor!, emoji: String!, at: DateTime! }
@@ -84,6 +85,7 @@ extend type Mutation {
  updatePollOptions(post: UUID!, options: [PollOptionInput!]!): Post!
  setPollStatus(post: UUID!, event: String!): Post!
  updatePost(id: UUID!, about: UpdateAboutInput, tags: [String!], settings: JSON, content: JSON, responsePolicy: JSON, responseDefaults: JSON, commentsEnabled: Boolean): BlueprintResult!
+ setPostPublisher(id: UUID!, publishedBy: UUID, publishedAt: DateTime): Post
  setPostStatus(id: UUID!, event: String!, notify: Boolean): Post!
 }
 

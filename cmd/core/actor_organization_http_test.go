@@ -40,6 +40,22 @@ func TestActorProfileSaveOverHTTP(t *testing.T) {
 	require.NotEmpty(t, save(f.member, f.outsider, "Unauthorized rename"))
 	require.Empty(t, save(f.admin, f.admin, "Shared profile name"))
 	require.Empty(t, save(f.member, f.member, "Shared profile name"))
+	t.Run("user reads and clears a saved phone", func(t *testing.T) {
+		const phoneQuery = `query($id:UUID!){node(id:$id){... on User{email phone}}}`
+		const phoneMutation = `mutation($id:UUID!,$fields:JSON){updateActor(id:$id,fields:$fields){id}}`
+		for _, phone := range []string{"+31201234567", ""} {
+			var mutation struct{ UpdateActor struct{ ID uuid.UUID } }
+			require.Empty(t, f.call(t, f.member, phoneMutation, map[string]any{"id": f.member, "fields": map[string]any{"phone": phone}}, &mutation))
+			require.Equal(t, f.member, mutation.UpdateActor.ID)
+			var face struct {
+				Node struct{ Email, Phone *string }
+			}
+			require.Empty(t, f.call(t, f.member, phoneQuery, map[string]any{"id": f.member}, &face))
+			require.NotNil(t, face.Node.Email)
+			require.NotNil(t, face.Node.Phone)
+			require.Equal(t, phone, *face.Node.Phone)
+		}
+	})
 	var contributors [2]uuid.UUID
 	for i := range contributors {
 		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (create_agent_graph(

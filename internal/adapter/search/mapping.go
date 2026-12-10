@@ -11,13 +11,15 @@ import (
 )
 
 // mappingVersion is part of the index name: a changed mapping is a new index, filled by its own backfill pass.
-const mappingVersion = "1"
+const mappingVersion = "3"
 
 // mapping refuses unknown fields; for space and actor entries every text field is one their face discloses.
 const mapping = `{"settings":{"number_of_shards":1},"mappings":{"dynamic":"strict","properties":{
  "id":{"type":"keyword"},"entity_type":{"type":"keyword"},"kind":{"type":"keyword"},"position":{"type":"keyword"},
  "depth":{"type":"byte"},"ancestors":{"type":"keyword"},"stage_id":{"type":"keyword"},"display_name":{"type":"text"},
- "tagline":{"type":"text"},"description":{"type":"text"},"location":{"type":"text"},"tags":{"type":"text"}}}}`
+ "tagline":{"type":"text"},"description":{"type":"text"},"location":{"type":"text"},"tags":{"type":"text"},
+ "content":{"type":"text"},"why":{"type":"text"},"who":{"type":"text"},
+ "message_ts":{"type":"long"},"message_revision":{"type":"keyword"}}}}`
 
 // Document is one entry; Depth is a space's number of spaces above it.
 type Document struct {
@@ -33,6 +35,11 @@ type Document struct {
 	Description string      `json:"description,omitempty"`
 	Location    string      `json:"location,omitempty"`
 	Tags        []string    `json:"tags,omitempty"`
+	Content     string      `json:"content,omitempty"`
+	Why         string      `json:"why,omitempty"`
+	Who         string      `json:"who,omitempty"`
+	MessageTS   int64       `json:"message_ts,omitempty"`
+	Revision    *uuid.UUID  `json:"message_revision,omitempty"`
 }
 
 // Ensure creates the index; an existing one must hold the compiled mapping, or search does not write to it.

@@ -479,9 +479,11 @@ func TestTemplateCaptureAdmission(t *testing.T) {
 	// between the phases: a released bound asset fails, a structural edit (an edit of a captured space, a post added to
 	// it) is a CONFLICT; nothing is written
 	templates := f.count(t, `SELECT count(*) FROM template`)
-	released := f.betweenPhases(t, space, `UPDATE file SET owner_entity_id=NULL WHERE id=$1`, f.asset)
+	var asset string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT to_jsonb(f) FROM file f WHERE id=$1`, f.asset).Scan(&asset))
+	released := f.betweenPhases(t, space, `DELETE FROM file WHERE id=$1`, f.asset)
 	require.Equal(t, []string{"NOT_FOUND"}, released.Codes)
-	_, err = f.pool.Exec(ctx, `UPDATE file SET owner_entity_id=$2 WHERE id=$1`, f.asset, f.board)
+	_, err = f.pool.Exec(ctx, `INSERT INTO file SELECT * FROM jsonb_populate_record(NULL::file,$1::jsonb)`, asset)
 	require.NoError(t, err)
 	renamed := f.betweenPhases(t, space, `UPDATE profile SET display_name='Renamed child' WHERE entity_id=$1`, f.sub)
 	require.Equal(t, []string{"CONFLICT"}, renamed.Codes)
@@ -750,7 +752,7 @@ func TestTemplateCaptureDocumentRechecks(t *testing.T) {
 	refusedBetween("a captured document whose type changed", "NOT_FOUND", 0, `UPDATE document SET doc_type='office_sheet' WHERE id=$1`, f.office)
 	_, err := f.pool.Exec(t.Context(), `UPDATE document SET doc_type='office_text' WHERE id=$1`, f.office)
 	require.NoError(t, err)
-	refusedBetween("a captured document deleted", "NOT_FOUND", 1, `WITH released AS (UPDATE file SET owner_entity_id=NULL WHERE owner_entity_id=$1)
+	refusedBetween("a captured document deleted", "NOT_FOUND", 1, `WITH released AS (DELETE FROM file WHERE owner_entity_id=$1)
  DELETE FROM entity WHERE id=$1`, f.office)
 	f.refusedCapture(t, f.admin, map[string]any{"scope": f.space, "kind": "SPACE", "source": f.space, "about": map[string]any{"displayName": ""}}, "VALIDATION")
 

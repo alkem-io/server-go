@@ -29,6 +29,7 @@ func Core(ctx context.Context, t *testing.T, store interface {
 		app.ActivityHandlerName:        app.NewActivityConsumer(store, actor, zap.NewNop()),
 		app.InvitationClaimHandlerName: &app.InvitationClaimConsumer{Repo: store, Actor: actor},
 		app.ActorLifecycleHandlerName:  lifecycleUnavailable{},
+		app.MatrixRevocationHandler:    lifecycleUnavailable{},
 		app.VCInvocationHandler:        vcUnavailable{},
 		app.NotificationHandlerName: &app.NotificationConsumer{
 			Apply: store.MaterializeNotification, Actor: actor, Logger: zap.NewNop(), Origin: "https://alkemio.example.test",

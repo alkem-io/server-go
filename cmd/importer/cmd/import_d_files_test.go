@@ -161,6 +161,10 @@ func TestImporterPreservesSeparateGalleryUploads(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &report))
 	require.EqualValues(t, 2, report.Counts["FIL04/gallery_copies"].Written)
 	require.ElementsMatch(t, ids[1:], report.Counts["FIL04/gallery_copies"].AlteredIDs)
+	require.ElementsMatch(t, []receipt.FileCopy{
+		{SourceID: original, TargetID: ids[1], OwnerID: owner, CarrierID: &second, Reason: "distinct_gallery_entry"},
+		{SourceID: original, TargetID: ids[2], OwnerID: owner, CarrierID: &last, Reason: "distinct_gallery_entry"},
+	}, report.Counts["import_created_file/copy"].FileCopies)
 	require.EqualValues(t, 1, report.Counts["file"].Written)
 	require.EqualValues(t, 3, report.Counts["canonical_file"].Written)
 }

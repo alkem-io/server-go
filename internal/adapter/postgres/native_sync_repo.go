@@ -155,6 +155,9 @@ func (s *Store) ReadConversationSync(ctx context.Context, req app.ConversationSy
 		if err != nil {
 			return err
 		}
+		if req.WatchRooms != nil {
+			req.WatchRooms(page.Rooms)
+		}
 		page.Preferences, err = readMatrixAccountData(ctx, bound, page.Rooms, req.Preferences, req.RoomTags)
 		if err != nil {
 			return err

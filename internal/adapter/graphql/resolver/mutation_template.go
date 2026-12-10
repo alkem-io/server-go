@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -92,14 +93,14 @@ func bootClassificationChoice(choice app.MetaChoice) model.Choice {
 		SortOrder: *choice.SortOrder, Settings: choice.Settings}
 }
 
-func (r *mutationResolver) CreateTemplate(ctx context.Context, scope uuid.UUID, kind model.TemplateKind, source *uuid.UUID, recursive *bool, init *model.TemplateInitInput, about *model.UpdateAboutInput, handle *string) (*model.BlueprintResult, error) {
+func (r *mutationResolver) CreateTemplate(ctx context.Context, scope uuid.UUID, kind model.TemplateKind, source *uuid.UUID, recursive *bool, blueprint any, init *model.TemplateInitInput, about *model.UpdateAboutInput, settings any, handle *string) (*model.BlueprintResult, error) {
 	if err := mounted(r.Svc.TemplateWrites); err != nil {
 		return nil, err
 	}
-	if source != nil && init != nil {
-		return nil, &app.ValidationError{Message: "source, init: a template is captured or initialised, not both", Cause: app.ErrValidation}
+	if !templateBodyInputs(source, blueprint, init, true) {
+		return nil, &app.ValidationError{Message: "supply exactly one of source, blueprint or init", Cause: app.ErrValidation}
 	}
-	in, err := templateMetadata(about, init)
+	in, err := templateMetadata(about, init, blueprint, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -112,30 +113,25 @@ func (r *mutationResolver) CreateTemplate(ctx context.Context, scope uuid.UUID, 
 		}
 		return r.blueprintResult(ctx, result)
 	}
-	id, err := r.Svc.TemplateWrites.CreateTemplate(ctx, scope, templateKind, handle, in)
+	result, err := r.Svc.TemplateWrites.CreateTemplate(ctx, scope, templateKind, handle, in)
 	if err != nil {
 		return nil, err
 	}
-	return r.blueprintResult(ctx, &app.CopyResult{Root: id})
+	return r.blueprintResult(ctx, result)
 }
 
 func (r *mutationResolver) UpdateTemplate(ctx context.Context, input model.UpdateTemplateInput) (*model.BlueprintResult, error) {
 	if err := mounted(r.Svc.TemplateWrites); err != nil {
 		return nil, err
 	}
-	if input.Source != nil && input.Init != nil {
-		return nil, &app.ValidationError{Message: "source, init: a template is captured or initialised, not both", Cause: app.ErrValidation}
+	if !templateBodyInputs(input.Source, input.Blueprint, input.Init, false) {
+		return nil, &app.ValidationError{Message: "supply at most one of source, blueprint or init", Cause: app.ErrValidation}
 	}
-	in, err := templateMetadata(input.About, input.Init)
+	in, err := templateMetadata(input.About, input.Init, input.Blueprint, input.Settings)
 	if err != nil {
 		return nil, err
 	}
 	in.ID, in.Tags = input.ID, input.Tags
-	if input.Settings != nil {
-		if in.Settings, err = json.Marshal(input.Settings); err != nil {
-			return nil, domain.ErrInvalid
-		}
-	}
 	if input.Source != nil {
 		result, err := r.Svc.TemplateWrites.CaptureTemplate(ctx, app.CaptureInput{Scope: input.ID, Source: *input.Source,
 			Refresh: true, Recursive: input.Recursive == nil || *input.Recursive, Metadata: in})
@@ -144,13 +140,30 @@ func (r *mutationResolver) UpdateTemplate(ctx context.Context, input model.Updat
 		}
 		return r.blueprintResult(ctx, result)
 	}
-	if err := r.Svc.TemplateWrites.UpdateTemplateMetadata(ctx, in); err != nil {
+	result, err := r.Svc.TemplateWrites.UpdateTemplateMetadata(ctx, in)
+	if err != nil {
 		return nil, err
 	}
-	return r.blueprintResult(ctx, &app.CopyResult{Root: input.ID})
+	return r.blueprintResult(ctx, result)
 }
 
-func templateMetadata(about *model.UpdateAboutInput, init *model.TemplateInitInput) (in app.TemplateMetadataUpdate, err error) {
+func templateBodyInputs(source *uuid.UUID, blueprint any, init *model.TemplateInitInput, required bool) bool {
+	n := 0
+	for _, present := range []bool{source != nil, blueprint != nil, init != nil} {
+		if present {
+			n++
+		}
+	}
+	return n == 1 || n == 0 && !required
+}
+
+func templateMetadata(about *model.UpdateAboutInput, init *model.TemplateInitInput, blueprint, settings any) (in app.TemplateMetadataUpdate, err error) {
+	if in.Blueprint, err = optionalTemplateJSON(blueprint); err != nil {
+		return in, err
+	}
+	if in.Settings, err = optionalTemplateJSON(settings); err != nil {
+		return in, err
+	}
 	if in.Profile, err = profilePatch(about); err != nil {
 		return in, err
 	}
@@ -161,6 +174,12 @@ func templateMetadata(about *model.UpdateAboutInput, init *model.TemplateInitInp
 		return in, nil
 	}
 	in.Init = &app.TemplateInit{}
+	if init.Document != nil {
+		in.Init.Document, err = templateDocumentInit(init.Document)
+		if err != nil {
+			return in, err
+		}
+	}
 	if section := init.Section; section != nil {
 		in.Init.Section = &app.TemplateSectionInit{}
 		if in.Init.Section.Value, err = json.Marshal(section.Value); err != nil {
@@ -172,16 +191,36 @@ func templateMetadata(about *model.UpdateAboutInput, init *model.TemplateInitInp
 	}
 	if choices := init.ChoiceSet; choices != nil {
 		in.Init.ChoiceSet = &app.TemplateChoiceSetInit{}
-		if choices.Settings != nil {
-			if in.Init.ChoiceSet.Settings, err = json.Marshal(choices.Settings); err != nil {
-				return in, domain.ErrInvalid
-			}
+		if in.Init.ChoiceSet.Settings, err = optionalTemplateJSON(choices.Settings); err != nil {
+			return in, err
 		}
 		for _, choice := range choices.Values {
 			in.Init.ChoiceSet.Values = append(in.Init.ChoiceSet.Values, app.ChoiceInput{Key: choice.Key, Value: choice.Value, Description: choice.Description})
 		}
 	}
 	return in, nil
+}
+
+func optionalTemplateJSON(value any) (json.RawMessage, error) {
+	if value == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, domain.ErrInvalid
+	}
+	return raw, nil
+}
+
+func templateDocumentInit(input *model.TemplateDocumentInitInput) (*app.CreateDocumentInput, error) {
+	doc := &app.CreateDocumentInput{DisplayName: input.DisplayName, Handle: input.Handle, DocType: strings.ToLower(string(input.DocType)),
+		Role: "standalone", Source: input.SourceDocument, File: input.File}
+	if *cmp.Or(input.Draft, new(false)) || *cmp.Or(input.Role, new(model.DocRoleStandalone)) != model.DocRoleStandalone {
+		return nil, domain.ErrInvalid
+	}
+	var err error
+	doc.Blueprint, err = optionalTemplateJSON(input.Blueprint)
+	return doc, err
 }
 
 func (r *mutationResolver) ApplyTemplate(ctx context.Context, target, template uuid.UUID, mode string) (*model.BlueprintResult, error) {

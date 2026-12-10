@@ -102,12 +102,12 @@ func (q *Queries) MissingCollaborationPreviews(ctx context.Context) ([]uuid.UUID
 	return items, nil
 }
 
-const SaveCollaborationDocument = `-- name: SaveCollaborationDocument :execrows
+const SaveCollaborationDocument = `-- name: SaveCollaborationDocument :one
 WITH saved AS (
  UPDATE document SET content_version=$1::bigint,updated_at=now()
  WHERE id=$2::uuid AND content_file_id IS NOT NULL RETURNING id
 )
-UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM saved)
+UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM saved) RETURNING parent_id
 `
 
 type SaveCollaborationDocumentParams struct {
@@ -115,12 +115,11 @@ type SaveCollaborationDocumentParams struct {
 	ID      uuid.UUID
 }
 
-func (q *Queries) SaveCollaborationDocument(ctx context.Context, arg SaveCollaborationDocumentParams) (int64, error) {
-	result, err := q.db.Exec(ctx, SaveCollaborationDocument, arg.Version, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) SaveCollaborationDocument(ctx context.Context, arg SaveCollaborationDocumentParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, SaveCollaborationDocument, arg.Version, arg.ID)
+	var parent_id uuid.UUID
+	err := row.Scan(&parent_id)
+	return parent_id, err
 }
 
 const SetCollaborationPreview = `-- name: SetCollaborationPreview :execrows

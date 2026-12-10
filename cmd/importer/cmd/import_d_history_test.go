@@ -15,6 +15,20 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
+const chatImportSnapshotSchema = ` CREATE TABLE rooms(room_id text);
+ CREATE TABLE room_aliases(room_alias text,room_id text);
+ CREATE TABLE room_tags(user_id text,room_id text,tag text,content text);
+ CREATE TABLE events(event_id text,room_id text,type text,origin_server_ts bigint,stream_ordering bigint,sender text,
+  rejection_reason text,state_key text,processed boolean,outlier boolean);
+ CREATE TABLE event_json(event_id text,room_id text,json text,internal_metadata text);
+ CREATE TABLE event_relations(event_id text,relates_to_id text,relation_type text);
+ CREATE TABLE state_events(event_id text);
+ CREATE TABLE redactions(event_id text,redacts text);
+ CREATE TABLE rejections(event_id text);
+ CREATE TABLE receipts_linearized(room_id text,event_id text,receipt_type text,user_id text,thread_id text,data text,stream_id bigint);
+ CREATE TABLE local_media_repository(media_id text PRIMARY KEY);
+ CREATE TABLE room_account_data(room_id text,user_id text,account_data_type text,content text,stream_id bigint);`
+
 func TestImporterSameCaptureRoomTimeline(t *testing.T) {
 	f := newImportFixture(t, "History actor", "History peer", "History former member")
 	ctx := t.Context()
@@ -46,20 +60,7 @@ func TestImporterSameCaptureRoomTimeline(t *testing.T) {
 	missingActor, unavailableContributor := uuid.New(), uuid.New()
 	missingRootActor := uuid.New()
 	f.exec(t, `INSERT INTO actor(id,version,type,"nameID") VALUES($1,1,'virtual-contributor','fixture-unavailable')`, unavailableContributor)
-	_, err = snapshot.Exec(ctx, `
- CREATE TABLE rooms(room_id text);
- CREATE TABLE room_aliases(room_alias text,room_id text);
- CREATE TABLE room_tags(user_id text,room_id text,tag text,content text);
- CREATE TABLE events(event_id text,room_id text,type text,origin_server_ts bigint,stream_ordering bigint,sender text,
-  rejection_reason text,state_key text,processed boolean,outlier boolean);
- CREATE TABLE event_json(event_id text,room_id text,json text,internal_metadata text);
- CREATE TABLE event_relations(event_id text,relates_to_id text,relation_type text);
- CREATE TABLE state_events(event_id text);
- CREATE TABLE redactions(event_id text,redacts text);
- CREATE TABLE rejections(event_id text);
- CREATE TABLE receipts_linearized(room_id text,event_id text,receipt_type text,user_id text,thread_id text,data text,stream_id bigint);
- CREATE TABLE local_media_repository(media_id text PRIMARY KEY);
- CREATE TABLE room_account_data(room_id text,user_id text,account_data_type text,content text,stream_id bigint);
+	_, err = snapshot.Exec(ctx, chatImportSnapshotSchema+`
  INSERT INTO rooms VALUES('!history:fixture.internal');
  INSERT INTO room_aliases VALUES('#'||$1::uuid::text||':fixture.internal','!history:fixture.internal');
  INSERT INTO room_tags VALUES ('@'||$2::uuid::text||':fixture.internal','!history:fixture.internal','m.favourite','{"order":0.25}'),

@@ -28,7 +28,9 @@ const testAPIKey = "search-test-api-key"
 const searchMapping = `{"settings":{"number_of_shards":1},"mappings":{"dynamic":"strict","properties":{
  "id":{"type":"keyword"},"entity_type":{"type":"keyword"},"kind":{"type":"keyword"},"position":{"type":"keyword"},
  "depth":{"type":"byte"},"ancestors":{"type":"keyword"},"stage_id":{"type":"keyword"},"display_name":{"type":"text"},
- "tagline":{"type":"text"},"description":{"type":"text"},"location":{"type":"text"},"tags":{"type":"text"}}}}`
+ "tagline":{"type":"text"},"description":{"type":"text"},"location":{"type":"text"},"tags":{"type":"text"},
+ "content":{"type":"text"},"why":{"type":"text"},"who":{"type":"text"},
+ "message_ts":{"type":"long"},"message_revision":{"type":"keyword"}}}}`
 
 // fakeStore serves rows from memory.
 type fakeStore struct {
@@ -99,6 +101,14 @@ func (s *fakeStore) SearchEntityIDsAfter(_ context.Context, _ []string, after uu
 	return ids[:min(len(ids), int(page))], nil
 }
 
+func (s *fakeStore) SearchMessages(context.Context, []uuid.UUID) ([]app.SearchMessage, error) {
+	return nil, s.failing("SearchMessages")
+}
+
+func (s *fakeStore) SearchMessageIDsAfter(context.Context, uuid.UUID, int32) ([]uuid.UUID, error) {
+	return nil, s.failing("SearchMessageIDsAfter")
+}
+
 // testDeclarations are the declarations as seeded: the five categories, the exclusions and the hierarchy under a space.
 func testDeclarations(t *testing.T) app.SearchDeclarations {
 	t.Helper()
@@ -122,6 +132,7 @@ type fakeElastic struct {
 	requests []string // method, path and body
 	fail     func(path string) int
 	reject   map[string]bool // ids whose bulk item is answered 400, echoing the document
+	alias    string
 	indexes  map[string]bool // created indexes: a second create is refused, as Elasticsearch does
 	server   *httptest.Server
 }
@@ -150,23 +161,47 @@ func (f *fakeElastic) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	path := r.URL.Path[strings.Index(r.URL.Path[1:], "/")+1:]
-	if !strings.HasSuffix(strings.SplitN(r.URL.Path[1:], "/", 2)[0], "-entities-v1") {
+	if r.URL.Path == "/_aliases" {
+		f.updateAlias(w, body)
+		return
+	}
+	index, path, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if r.Method == http.MethodGet && index == "_alias" {
+		if f.alias == "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{f.alias: map[string]any{"aliases": map[string]struct{}{path: {}}}})
+		return
+	}
+	if r.Method == http.MethodHead {
+		f.head(w, index, path)
+		return
+	}
+	f.indexRequest(w, r.Method, index, path, body)
+}
+
+func (f *fakeElastic) indexRequest(w http.ResponseWriter, method, index, path string, body []byte) {
+	if !strings.HasSuffix(index, "-entities-v3") {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	index := strings.SplitN(r.URL.Path[1:], "/", 2)[0]
+	path = "/" + path
+	if path == "/" {
+		path = ""
+	}
 	handlers := map[string]func([]byte) string{"/_bulk": f.bulk, "/_mget": f.mget, "/_delete_by_query": f.deleteByQuery, "/_search": f.scan,
 		"/_count":   func([]byte) string { return fmt.Sprintf(`{"count":%d}`, len(f.docs)) },
 		"/_refresh": func([]byte) string { return `{"_shards":{"failed":0}}` }}
 	switch handler := handlers[path]; {
-	case r.Method == http.MethodPut && f.indexes[index]:
+	case method == http.MethodPut && f.indexes[index]:
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, `{"error":{"type":"resource_already_exists_exception"}}`)
-	case r.Method == http.MethodPut:
+	case method == http.MethodPut:
 		f.indexes[index] = true
 		_, _ = io.WriteString(w, `{"acknowledged":true}`)
-	case r.Method == http.MethodGet && path == "/_mapping":
+	case method == http.MethodGet && path == "/_mapping":
 		var compiled struct {
 			Mappings json.RawMessage `json:"mappings"`
 		}
@@ -182,6 +217,29 @@ func (f *fakeElastic) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusBadRequest)
 	}
+}
+
+func (f *fakeElastic) head(w http.ResponseWriter, index, path string) {
+	present := f.indexes[index]
+	if index == "_alias" || strings.HasPrefix(path, "_alias/") {
+		present = f.alias != "" && (index == "_alias" || f.alias == index)
+	}
+	if !present {
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (f *fakeElastic) updateAlias(w http.ResponseWriter, body []byte) {
+	var update struct {
+		Actions []map[string]struct{ Index string }
+	}
+	_ = json.Unmarshal(body, &update)
+	for _, action := range update.Actions {
+		if add, ok := action["add"]; ok {
+			f.alias = add.Index
+		}
+	}
+	_, _ = io.WriteString(w, `{"acknowledged":true}`)
 }
 
 func (f *fakeElastic) bulk(body []byte) string {

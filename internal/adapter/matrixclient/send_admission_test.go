@@ -75,7 +75,12 @@ func TestEveryWriteRouteRequiresTheVerifiedTransportContext(t *testing.T) {
 			router := chi.NewRouter()
 			Mount(router, RouteGroup{Authenticate: func(next http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { next.ServeHTTP(w, r.WithContext(tc.change(verified))) })
-			}, Routes: func(r chi.Router) { send.Routes(r); controls.Routes(r); ProtocolRoutes(ids)(r) }})
+			}, Routes: func(r chi.Router) {
+				send.ConversationMessageRoutes(r)
+				controls.ReadMarkerRoutes(r)
+				controls.TypingRoutes(r)
+				(&SyncRoutes{Envelopes: Envelopes{IDs: ids}}).ConversationStrictRoutes(nil, nil)(r)
+			}})
 			for _, request := range []struct{ method, path string }{
 				{http.MethodGet, "account/whoami"},
 				{http.MethodPut, "rooms/" + room + "/send/m.room.message/txn"},

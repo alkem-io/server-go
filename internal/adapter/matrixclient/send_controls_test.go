@@ -175,7 +175,7 @@ func TestConversationPreferencesShareAliasAndRejectAnotherActorOrDevice(t *testi
 	routes := &SyncRoutes{Envelopes: Envelopes{IDs: ids}, Preferences: fixture, Tokens: tokens,
 		MaxRequestBytes: 4096, Logger: zap.NewNop()}
 	router := chi.NewRouter()
-	Mount(router, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: routes.Conversations(fixture, nil)})
+	Mount(router, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: routes.ConversationStrictRoutes(fixture, nil)}, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: routes.ConversationPeekRoutes(fixture)})
 	base := "/_matrix/client/v3/user/" + url.PathEscape(ids.User(session.ActorID)) + "/account_data/"
 	request := func(method, path, body string, status int) string {
 		t.Helper()

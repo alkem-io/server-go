@@ -46,6 +46,7 @@ func legacyRoutes(r chi.Router, h *legacyHandler) {
 	r.Get("/internal/file/{id}/meta", h.meta)
 	r.Get("/internal/file/{id}/content", h.fileContent)
 	r.Get("/internal/blob/{hash}/content", h.blobContent)
+	r.Get("/internal/blob/{hash}/search-text", h.documentSearchText)
 	r.Put("/internal/file/{id}/content", h.replaceContent)
 	r.Patch("/internal/file/{id}", h.update)
 	r.Delete("/internal/file/{id}", h.delete)

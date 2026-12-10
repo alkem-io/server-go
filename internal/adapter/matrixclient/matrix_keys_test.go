@@ -41,7 +41,7 @@ func TestMatrixKeyRoutesRejectInvalidBoundedRequestsBeforeStorage(t *testing.T) 
 	const budget = 128
 	h := KeyRoutes{Directory: directory, IDs: MatrixIDs{Server: "example.test"}, Logger: auth.Logger, MaxRequestBytes: budget}
 	router := chi.NewRouter()
-	Mount(router, RouteGroup{Authenticate: auth.Middleware, Routes: h.Routes})
+	Mount(router, RouteGroup{Authenticate: testBearer(auth), Routes: h.Routes})
 	owner := h.IDs.User(provider.principal.EffectiveID)
 	query := fmt.Sprintf(`{"device_keys":{%q:[]}}`, owner)
 	oversized := func(valid string) string { return valid + strings.Repeat(" ", budget+1-len(valid)) }
@@ -82,7 +82,7 @@ func TestMatrixKeyQueryFailsClosedOnDirectoryError(t *testing.T) {
 	}
 	h := KeyRoutes{Directory: directory, IDs: MatrixIDs{Server: "example.test"}, Logger: auth.Logger, MaxRequestBytes: 4096}
 	router := chi.NewRouter()
-	Mount(router, RouteGroup{Authenticate: auth.Middleware, Routes: h.Routes})
+	Mount(router, RouteGroup{Authenticate: testBearer(auth), Routes: h.Routes})
 
 	query := fmt.Sprintf(`{"device_keys":{%q:[],"@foreign:elsewhere.test":[]}}`, h.IDs.User(actor))
 	response := postMatrixKeyRequest(router, "query", query)

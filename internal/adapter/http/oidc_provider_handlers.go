@@ -20,11 +20,16 @@ type oidcProviderHandlers struct {
 	matrixAccount string
 }
 
-// failed answers a browser navigation that cannot proceed with a plain-text error page.
+// failed answers a browser navigation that cannot proceed. A login or consent challenge the provider no longer has
+// lands on the sign-in screen, where the person can start again; anything else is a
+// plain-text error page.
 func (h *oidcProviderHandlers) failed(w http.ResponseWriter, r *http.Request, err error) bool {
 	switch {
 	case err == nil:
 		return false
+	case errors.Is(err, app.ErrChallengeGone):
+		h.logger.Info("oidc challenge gone, redirected to sign-in")
+		http.Redirect(w, r, appSignInFailed, http.StatusFound)
 	case errors.Is(err, domain.ErrNotFound):
 		http.Error(w, "invalid_challenge", http.StatusBadRequest)
 	default:
@@ -34,8 +39,8 @@ func (h *oidcProviderHandlers) failed(w http.ResponseWriter, r *http.Request, er
 	return true
 }
 
-// login, consent and logout redirect to Hydra's own redirect_to or the configured Kratos login URL — never to a
-// request-chosen host.
+// login, consent and logout redirect to Hydra's own redirect_to or the configured Kratos login URL, and login and
+// consent to the fixed sign-in landing — never to a request-chosen host.
 func (h *oidcProviderHandlers) login(w http.ResponseWriter, r *http.Request) {
 	to, err := h.svc.Login(r.Context(), r.URL.Query().Get("login_challenge"), r.Header.Get("Cookie"))
 	if !h.failed(w, r, err) {

@@ -27,22 +27,6 @@ func (s *Store) ReadLibraryCatalogue(ctx context.Context, query app.LibraryCatal
 	return int(row.Total), items, mapErr(err)
 }
 
-func (s *Store) ReadCatalogueFaces(ctx context.Context, ids []uuid.UUID, count, pair bool) (map[uuid.UUID]app.CatalogueFace, error) {
-	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ReadCatalogueFacesRow, error) {
-		return bound.q.ReadCatalogueFaces(ctx, sqlc.ReadCatalogueFacesParams{Ids: ids, Count: count, Pair: pair})
-	})
-	faces := make(map[uuid.UUID]app.CatalogueFace, len(rows))
-	for _, row := range rows {
-		face := app.CatalogueFace{Host: row.Host, Templates: int(row.Templates), Listed: row.Listed, Subdomain: row.Subdomain}
-		if row.DiscoveryScope.Valid {
-			scope := string(row.DiscoveryScope.DiscoveryScope)
-			face.DiscoveryScope = &scope
-		}
-		faces[row.ID] = face
-	}
-	return faces, mapErr(err)
-}
-
 func (s *Store) ReadHubDetails(ctx context.Context, selected, curated []uuid.UUID, verifyRead bool) ([]app.HubDetail, error) {
 	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ReadHubDetailsRow, error) {
 		return bound.q.ReadHubDetails(ctx, sqlc.ReadHubDetailsParams{Selection: selected, Curated: curated, VerifyRead: verifyRead})

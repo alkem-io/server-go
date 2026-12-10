@@ -46,6 +46,7 @@ type CreatePostInput struct {
 	Blueprint       json.RawMessage
 	Publish, Notify *bool
 	board           *whiteboardPost
+	templatePlan    *CopyPlan
 }
 
 type whiteboardPost struct {
@@ -122,6 +123,7 @@ type PostTemplateSource struct {
 	HasDocuments    bool
 	Rows            any // the rows CopyTemplateRows copies, as TemplateRows read them; nil: it reads them itself
 	documentCopies  map[uuid.UUID]*preparedPostDocumentCopy
+	blankOffice     map[uuid.UUID]*string // Standalone Callout template duplication.
 }
 
 type PostCreationRepository interface {
@@ -473,7 +475,8 @@ func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePo
 			return body, plan, decl, err
 		}
 	} else {
-		plan = CopyPlan{Mode: CopyModeCreate, Nodes: []CopyPlanNode{{ID: uuid.Must(uuid.NewV7())}}}
+		plan = *cmp.Or(in.templatePlan, &CopyPlan{Mode: CopyModeCreate, Nodes: []CopyPlanNode{{ID: uuid.Must(uuid.NewV7())}}})
+		plan.Blueprint = normalized.Blueprint
 	}
 	if len(plan.Nodes) == 0 || slices.ContainsFunc(plan.Nodes[1:], func(node CopyPlanNode) bool {
 		return node.EntityType != "document"
@@ -484,7 +487,7 @@ func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePo
 		return body, plan, decl, domain.ErrInvalid
 	}
 	if source == nil {
-		err = validatePostBlueprintBody(ctx, r, decl.Options, body)
+		err = validatePostBlueprintBody(ctx, r, decl.Options, body, plan.templateWire)
 	} else {
 		plan.Mode = CopyModeCopy
 	}
@@ -756,7 +759,7 @@ func persistPostBody(ctx context.Context, tx PostFactoryTx, entity NewEntity, pl
 	if err := persistPostChoices(ctx, tx, entity, plan, body.ChoiceSets); err != nil {
 		return err
 	}
-	if err := persistPostFiles(ctx, r, entity.ID, body, plan.Mode == CopyModeCreate); err != nil {
+	if err := persistPostFiles(ctx, r, entity.ID, body, plan.Mode == CopyModeCreate, !plan.templateWire); err != nil {
 		return err
 	}
 	return persistPostReferences(ctx, tx, entity.ID, plan.Mode, body)
@@ -792,10 +795,13 @@ func persistPostChoices(ctx context.Context, tx PostFactoryTx, entity NewEntity,
 	return tx.PostCreation().Labels(ctx, entity.ID, ids)
 }
 
-func persistPostFiles(ctx context.Context, r PostCreationRepository, owner uuid.UUID, body postBlueprint, reportGallery bool) error {
+func persistPostFiles(ctx context.Context, r PostCreationRepository, owner uuid.UUID, body postBlueprint, reportGallery, copyLinks bool) error {
 	assets, occurrences, err := postFileSources(body)
 	if err != nil {
 		return err
+	}
+	if !copyLinks { // Template wire links bind through the common owning Link writer.
+		return r.AttachFiles(ctx, owner, occurrences, body.Files, reportGallery)
 	}
 	copies, err := r.CopyFiles(ctx, owner, slices.Collect(maps.Values(assets)))
 	if err != nil {
@@ -850,7 +856,8 @@ func enqueueCreatedPost(ctx context.Context, tx PostFactoryTx, id uuid.UUID, in 
 		if in.Notify != nil {
 			notify = *in.Notify
 		}
-		event, err := PostSubjectFact(fact, VerdictActor(ctx), id, in.Parent, parent.RootSpace, p.Kind, p.OccurredAt, notify)
+		event, err := PostSubjectFact(fact, VerdictActor(ctx), id, in.Parent, parent.RootSpace, p.Kind,
+			kind.PostResponseVisibility(p.Kind, parent.Audience), p.OccurredAt, notify)
 		if err != nil {
 			return err
 		}
@@ -940,7 +947,7 @@ func postCreationProfile(parent *PostCreationParent, body postBlueprint, postKin
 	return CreationProfile{Name: *p.Name, Tagline: p.Tagline, Description: p.Description}, nil
 }
 
-func validatePostBlueprintBody(ctx context.Context, r PostCreationRepository, config json.RawMessage, body postBlueprint) error {
+func validatePostBlueprintBody(ctx context.Context, r PostCreationRepository, config json.RawMessage, body postBlueprint, templateWire bool) error {
 	var spec struct {
 		Content struct {
 			Role      string
@@ -956,7 +963,7 @@ func validatePostBlueprintBody(ctx context.Context, r PostCreationRepository, co
 		}
 	}
 	if spec.Content.ChoiceSet == "" {
-		return nil
+		return body.rebindTemplateText(templateWire)
 	}
 	matches := 0
 	for _, set := range body.ChoiceSets {
@@ -973,7 +980,7 @@ func validatePostBlueprintBody(ctx context.Context, r PostCreationRepository, co
 	if matches != 1 {
 		return domain.ErrInvalid
 	}
-	return nil
+	return body.rebindTemplateText(templateWire)
 }
 
 // resolveBlueprintLinkRoles lets a post blueprint name each link role by its declared name (core.link_role, e.g.
@@ -1116,7 +1123,8 @@ func writePostBlueprintDocuments(ctx context.Context, tx Transaction, service *D
 			if err != nil {
 				return err
 			}
-			if _, err := service.CreateInTx(ctx, tx, CreateDocumentInput{Parent: post, DocType: string(planned.Kind), Role: string(slot.Role), Blueprint: child, parentCreatedInTx: true}); err != nil {
+			if _, err := service.CreateInTx(ctx, tx, CreateDocumentInput{Parent: post, DocType: string(planned.Kind), Role: string(slot.Role), Blueprint: child,
+				plannedID: &planned.ID, parentCreatedInTx: true, postSnapshot: plan.staged[planned.Key]}); err != nil {
 				return err
 			}
 		}
@@ -1145,6 +1153,14 @@ func copyPostDocumentSlots(ctx context.Context, tx Transaction, service *Documen
 		return ErrTemplateNotReady
 	}
 	for _, slot := range slots {
+		title, observed := source.blankOffice[slot.ID]
+		if _, office := officeBlank[slot.DocType]; observed && office && slot.Role == PostDocumentContent {
+			if _, err := service.CreateInTx(ctx, tx, CreateDocumentInput{Parent: post, Role: string(slot.Role),
+				DocType: slot.DocType, DisplayName: title, parentCreatedInTx: true}); err != nil {
+				return err
+			}
+			continue
+		}
 		prepared := source.documentCopies[slot.ID]
 		// A path that prepared (a capture, createSpace) copies no unprepared collaborative content; one that
 		// prepared nothing is refused by the document writer (ErrYjsCopyUnavailable).
@@ -1158,15 +1174,22 @@ func copyPostDocumentSlots(ctx context.Context, tx Transaction, service *Documen
 	return nil
 }
 
-func postDocumentBlueprint(key string, node, assets, artifacts, bindings map[string]json.RawMessage) (json.RawMessage, error) {
+func postDocumentBlueprint[Binding string | json.RawMessage](key string, node, assets, artifacts map[string]json.RawMessage, bindings map[string]Binding) (json.RawMessage, error) {
 	node["parent"] = json.RawMessage("null")
 	childAssets, childArtifacts, childBindings := map[string]json.RawMessage{}, map[string]json.RawMessage{}, map[string]json.RawMessage{}
 	if artifact, exists := artifacts[key]; exists {
-		var item struct{ Asset string }
+		var item struct {
+			Asset  string
+			Assets []string
+		}
 		if err := json.Unmarshal(artifact, &item); err != nil {
 			return nil, err
 		}
-		childArtifacts[key], childAssets[item.Asset], childBindings[item.Asset] = artifact, assets[item.Asset], bindings[item.Asset]
+		childArtifacts[key] = artifact
+		for _, asset := range append(item.Assets, item.Asset) {
+			childAssets[asset] = assets[asset]
+			childBindings[asset], _ = json.Marshal(bindings[asset])
+		}
 	}
 	return postBlueprintEnvelope(key, []map[string]json.RawMessage{node}, childAssets, childArtifacts, childBindings)
 }

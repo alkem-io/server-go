@@ -70,10 +70,6 @@ func (h *StateHandler) ownerContext(r *http.Request) (context.Context, Session, 
 	return verifiedAccountOwner(r, h.IDs)
 }
 
-func (h *StateHandler) putAccountData(w http.ResponseWriter, r *http.Request) {
-	putAccountData(w, r, h.IDs, h.MaxRequestBytes, h.Preferences, h.Logger)
-}
-
 func putAccountData(w http.ResponseWriter, r *http.Request, ids MatrixIDs, maxBytes int64, preferences MatrixPreferences, logger *zap.Logger) {
 	ctx, session, err := verifiedAccountOwner(r, ids)
 	if err != nil {

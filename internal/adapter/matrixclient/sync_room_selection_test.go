@@ -27,7 +27,7 @@ func TestClassicPlatformKeepsConversationsAndRequestsSelectedRooms(t *testing.T)
 	routes := &SyncRoutes{Tokens: tokens, Envelopes: Envelopes{IDs: ids}, Logger: zap.NewNop(), MaxRequestBytes: 65536,
 		Deliveries: slidingDeliveryFixture{rows: make(map[uuid.UUID][]byte)}}
 	router := chi.NewRouter()
-	Mount(router, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: routes.Conversations(reader, nil)})
+	Mount(router, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: routes.ConversationStrictRoutes(reader, nil)}, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: routes.ConversationPeekRoutes(reader)})
 	get := func(since string, status int, requested ...string) (string, string) {
 		t.Helper()
 		q := url.Values{"since": {since}, platformSyncRoomsParam: requested}
@@ -62,7 +62,7 @@ func TestClassicPlatformKeepsConversationsAndRequestsSelectedRooms(t *testing.T)
 
 	bearer := chi.NewRouter()
 	sess.Authority = app.MessageAuthorityBearer
-	Mount(bearer, RouteGroup{Authenticate: entryMiddleware(WithSession(ctx, sess)), Routes: routes.Conversations(reader, nil)})
+	Mount(bearer, RouteGroup{Authenticate: entryMiddleware(WithSession(ctx, sess)), Routes: routes.ConversationStrictRoutes(reader, nil)}, RouteGroup{Authenticate: entryMiddleware(WithSession(ctx, sess)), Routes: routes.ConversationPeekRoutes(reader)})
 	w := httptest.NewRecorder()
 	bearer.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/_matrix/client/v3/sync", nil))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())

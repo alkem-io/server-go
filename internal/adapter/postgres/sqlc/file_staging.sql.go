@@ -52,12 +52,15 @@ WITH removed AS (
  DELETE FROM file f USING entity_type_config c
  WHERE f.id=$1 AND c.entity_type='platform' AND f.attachment_state='never'
   AND f.created_at < now()-make_interval(secs=>c.file_staging_grace_seconds)
- RETURNING 1
+ RETURNING f.id
+), staged AS (
+ DELETE FROM link l USING removed r WHERE l.id=r.id AND l.file_id=r.id
 )
 SELECT EXISTS(SELECT 1 FROM removed)::boolean AS removed
 `
 
-// Recheck the row's age and attachment history when deleting it. Its blob stays.
+// Recheck the row's age and attachment history when deleting it. Its blob stays. An unsent Matrix
+// upload's staged locator (link id = file id) still names it and goes with it; a sent one names the room's copy.
 func (q *Queries) RemoveNeverAttachedFile(ctx context.Context, id uuid.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, RemoveNeverAttachedFile, id)
 	var removed bool

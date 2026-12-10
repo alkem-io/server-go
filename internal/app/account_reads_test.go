@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"maps"
 	"slices"
 	"testing"
 
@@ -9,7 +11,7 @@ import (
 )
 
 // The account step's planning over the demands of every entry point: which rows are
-// fetched, which plans batch, whose hosted answers the marker and where each account is placed. Owner deduplication is
+// fetched, which plans batch, whose row lacks hosted and where each account is placed. Owner deduplication is
 // the row fetch's alone; the composition probes are the "read before the page" rows.
 func TestAccountReadsPlan(t *testing.T) {
 	org, lead, space := uuid.New(), uuid.New(), uuid.New()
@@ -33,23 +35,25 @@ func TestAccountReadsPlan(t *testing.T) {
 		page         BootDocument
 		fetch        []uuid.UUID // rows read after the page
 		planned      []uuid.UUID // owners whose plans batch
-		unread       []uuid.UUID // owners whose row holds no complete hosted: a selected hosted answers the marker
+		bare         []uuid.UUID // owners whose row lacks hosted: none a path selects hosted of
 		placed       []uuid.UUID
 	}{
 		{"a late host's plans", SpaceSelection{}, false, map[string]*SpaceSelection{"host": plans}, page(true, false),
 			[]uuid.UUID{org}, []uuid.UUID{org}, []uuid.UUID{org}, []uuid.UUID{org}},
-		{"a late host's hosted: not read in full", SpaceSelection{}, false, map[string]*SpaceSelection{"host": hosted}, page(true, false),
-			[]uuid.UUID{org}, nil, []uuid.UUID{org}, []uuid.UUID{org}},
+		{"a late host's hosted: read in full", SpaceSelection{}, false, map[string]*SpaceSelection{"host": hosted}, page(true, false),
+			[]uuid.UUID{org}, nil, nil, []uuid.UUID{org}},
 		{"read before the page, plans selected late: no second row", SpaceSelection{Account: true}, false,
 			map[string]*SpaceSelection{"host": plans}, page(true, false), nil, []uuid.UUID{org}, []uuid.UUID{org}, []uuid.UUID{org}},
-		{"read before the page without hosted, hosted selected late: not read in full", SpaceSelection{Account: true}, false,
-			map[string]*SpaceSelection{"host": hosted}, page(true, false), nil, nil, []uuid.UUID{org}, []uuid.UUID{org}},
+		{"read before the page without hosted, hosted selected late: its hosted read again", SpaceSelection{Account: true}, false,
+			map[string]*SpaceSelection{"host": hosted}, page(true, false), []uuid.UUID{org}, nil, nil, []uuid.UUID{org}},
 		{"read before the page with hosted: complete", SpaceSelection{Account: true, Hosted: &SpaceSelection{}}, true,
 			map[string]*SpaceSelection{"host": hosted}, page(true, false), nil, nil, nil, []uuid.UUID{org}},
 		{"provenance: only the field that selects the account", SpaceSelection{}, false,
 			map[string]*SpaceSelection{"host": plans}, page(true, false), []uuid.UUID{org}, []uuid.UUID{org}, []uuid.UUID{org}, []uuid.UUID{org}},
 		{"two fields, one owner: the union", SpaceSelection{}, false, map[string]*SpaceSelection{"host": {Account: true}, "leads": plans},
 			page(true, false), []uuid.UUID{lead, org}, []uuid.UUID{lead, org}, []uuid.UUID{lead, org}, []uuid.UUID{lead, org}},
+		{"a mixed late batch: hosted for its owner alone", SpaceSelection{}, false, map[string]*SpaceSelection{"host": hosted, "leads": plans},
+			page(true, false), []uuid.UUID{lead, org}, []uuid.UUID{lead, org}, []uuid.UUID{lead}, []uuid.UUID{lead, org}},
 		{"the id alone on the declared reference", SpaceSelection{}, false, map[string]*SpaceSelection{"host": idOnly},
 			page(true, true), nil, nil, nil, nil},
 		{"the id alone without a declared reference", SpaceSelection{}, false, map[string]*SpaceSelection{"host": idOnly},
@@ -60,7 +64,11 @@ func TestAccountReadsPlan(t *testing.T) {
 		reads := &accountReads{}
 		reads.demand([]uuid.UUID{org}, c.before)
 		if unread := reads.unread(); len(unread) > 0 { // the read before the page
-			reads.record(unread, map[uuid.UUID]*ViewerAccount{org: {ID: uuid.New(), AssignmentsAllowed: true}}, c.hostedBefore, &SubtreeQuery{})
+			var hosted []uuid.UUID
+			if c.hostedBefore {
+				hosted = unread
+			}
+			reads.record(unread, map[uuid.UUID]*ViewerAccount{org: {ID: uuid.New(), AssignmentsAllowed: true}}, hosted, true, &SubtreeQuery{})
 		}
 		reads.fromPage(c.page, c.late)
 		fetch := reads.unread()
@@ -68,14 +76,20 @@ func TestAccountReadsPlan(t *testing.T) {
 		for _, id := range fetch {
 			rows[id] = &ViewerAccount{ID: uuid.New(), AssignmentsAllowed: true}
 		}
-		reads.record(fetch, rows, false, nil)
-		planned, marker, placed := []uuid.UUID{}, []uuid.UUID{}, []uuid.UUID{}
+		before := maps.Clone(reads.accounts)
+		details := slices.ContainsFunc(fetch, func(id uuid.UUID) bool { return reads.requested[id].details && !reads.carried[id].details })
+		withHosted := slices.DeleteFunc(slices.Clone(fetch), func(id uuid.UUID) bool { return !reads.requested[id].hosted || reads.carried[id].hosted })
+		reads.record(fetch, rows, withHosted, details, nil)
+		planned, bare, placed := []uuid.UUID{}, []uuid.UUID{}, []uuid.UUID{}
 		for owner, account := range reads.accounts {
 			if reads.planned()[account.ID] != nil {
 				planned = append(planned, owner)
 			}
-			if account.HostedUnread {
-				marker = append(marker, owner)
+			if !reads.carried[owner].hosted {
+				bare = append(bare, owner)
+			}
+			if before[owner] != nil {
+				require.Same(t, before[owner], account, "%s: a re-read keeps the row read before the page", c.name)
 			}
 		}
 		reads.placeOn(c.page)
@@ -90,7 +104,86 @@ func TestAccountReadsPlan(t *testing.T) {
 		}
 		require.Equal(t, sorted(slices.Clone(c.fetch)), sorted(fetch), "%s: rows fetched after the page", c.name)
 		require.ElementsMatch(t, c.planned, planned, "%s: plans", c.name)
-		require.ElementsMatch(t, c.unread, marker, "%s: hosted not read in full", c.name)
+		require.ElementsMatch(t, c.bare, bare, "%s: rows without hosted", c.name)
 		require.ElementsMatch(t, c.placed, placed, "%s: placed", c.name)
 	}
+}
+
+// A row read without details is read again, for them alone, when a later round selects them, and keeps the hosted read
+// first; a row that holds both is not read again.
+func TestAccountReadsCompleteARowReadWithoutDetails(t *testing.T) {
+	org, rows := uuid.New(), &detailRows{space: uuid.New()}
+	reads := &accountReads{}
+	reads.want(org, SpaceSelection{Account: true, Hosted: &SpaceSelection{}})
+	require.NoError(t, reads.read(t.Context(), rows, nil))
+	first := reads.accounts[org]
+	reads.want(org, SpaceSelection{Account: true, AccountDetails: true})
+	require.NoError(t, reads.read(t.Context(), rows, nil))
+	require.Same(t, first, reads.accounts[org], "a re-read completes the row its holders keep")
+	reads.want(org, SpaceSelection{Account: true, AccountDetails: true, Hosted: &SpaceSelection{}})
+	require.NoError(t, reads.read(t.Context(), rows, nil))
+	require.Equal(t, []string{"hosted", "details"}, rows.calls, "read again once, for its details alone")
+	require.True(t, reads.accounts[org].CanAcceptTransfer)
+	require.Equal(t, []uuid.UUID{rows.space}, reads.accounts[org].Hosted.Spaces, "the hosted read first is kept")
+	require.Equal(t, []uuid.UUID{rows.space}, reads.late.IDs, "its hosted queued once")
+}
+
+// Owners sharing an account, its agents or an organization and its agent, each get the plan assignments their paths
+// select from the one batch.
+func TestAccountReadsPlanEveryOwnerOfASharedAccount(t *testing.T) {
+	first, second, account := uuid.New(), uuid.New(), uuid.New()
+	reads := &accountReads{}
+	for _, id := range []uuid.UUID{first, second} {
+		reads.want(id, SpaceSelection{Account: true, AccountPlans: true, AccountDetails: true})
+	}
+	reads.record([]uuid.UUID{first, second}, map[uuid.UUID]*ViewerAccount{first: {ID: account, AssignmentsAllowed: true},
+		second: {ID: account, AssignmentsAllowed: true}}, nil, true, nil)
+	require.NoError(t, reads.place(t.Context(), planRows{}, BootDocument{}, SpaceSelection{}, nil))
+	require.NotNil(t, reads.accounts[first].Assignments)
+	require.NotNil(t, reads.accounts[second].Assignments)
+}
+
+type planRows struct{ PlatformFieldReader }
+
+func (planRows) BatchSpacePlanAssignments(context.Context, []uuid.UUID) (map[uuid.UUID][]SpacePlanAssignment, error) {
+	return nil, nil
+}
+
+type detailRows struct {
+	PlatformFieldReader
+	space uuid.UUID
+	calls []string
+}
+
+func (d *detailRows) ReadActorAccounts(_ context.Context, actors, hosted []uuid.UUID, details bool) (map[uuid.UUID]*ViewerAccount, error) {
+	rows := map[uuid.UUID]*ViewerAccount{}
+	for _, id := range actors {
+		rows[id] = &ViewerAccount{ID: id, CanAcceptTransfer: details}
+		if slices.Contains(hosted, id) {
+			rows[id].Hosted.Spaces = []uuid.UUID{d.space}
+			d.calls = append(d.calls, "hosted")
+		} else if details {
+			d.calls = append(d.calls, "details")
+		}
+	}
+	return rows, nil
+}
+
+type noAccountRows struct{ PlatformFieldReader }
+
+func (noAccountRows) ReadActorAccounts(context.Context, []uuid.UUID, []uuid.UUID, bool) (map[uuid.UUID]*ViewerAccount, error) {
+	return nil, nil
+}
+
+// The page read before an account step faces what the owners' hosted selects, its parents, host, leads, curated hub items and reference paths included.
+func TestAccountRowsFaceHostedParentsHostAndLeads(t *testing.T) {
+	var query SubtreeQuery
+	_, err := accountRows(t.Context(), noAccountRows{}, []uuid.UUID{uuid.New()}, nil, &query,
+		SpaceSelection{Account: true, Hosted: &SpaceSelection{Parents: true, Host: true, Leads: true, HubCurated: true, ReferencePaths: []string{"host.id"}}})
+	require.NoError(t, err)
+	require.True(t, query.Selection.Parents)
+	require.True(t, query.Selection.Host)
+	require.True(t, query.Selection.Leads)
+	require.True(t, query.Selection.HubCurated)
+	require.Equal(t, []string{"host.id"}, query.Selection.ReferencePaths)
 }

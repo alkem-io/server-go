@@ -41,7 +41,7 @@ The other `cmd/tools/*` mains are build-time generators and gates run by the Mak
   Loss-tolerant live signals use plain subjects under `live.`.
 - **Redis**: sessions, login back-off, app sign-in handoff codes, Matrix typing.
 - **Blobs**: `fs` or `s3` storage targets declared as rows; credentials only from the environment.
-- **Elasticsearch** (optional): the search index is a rebuildable projection, enabled by `ELASTICSEARCH_URL`.
+- **Elasticsearch** (optional): the search index is a rebuildable projection, enabled by `ELASTICSEARCH_URL`; written as `phoenix-entities-v<mapping version>`, read through the alias `phoenix-entities`.
 
 ## Configuration
 

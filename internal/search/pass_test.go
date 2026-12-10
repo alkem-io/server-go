@@ -58,6 +58,7 @@ func TestSearchInterruptedPassDeletesNothingThatExists(t *testing.T) {
 	for _, interruption := range []string{"cancelled", "bulk failure"} {
 		t.Run(interruption, func(t *testing.T) {
 			es := newFakeElastic(t)
+			es.alias = "test-entities-v1"
 			store := newFakeStore()
 			for range passBatch + 1 { // two batches in the first phase
 				id := uuid.New()
@@ -82,6 +83,9 @@ func TestSearchInterruptedPassDeletesNothingThatExists(t *testing.T) {
 			}
 			s := newTestService(t, store, es.server.URL)
 			require.Error(t, s.Handle(ctx, app.OutboxMessage{Kind: app.SearchReindexKind}))
+			es.mu.Lock()
+			require.Equal(t, "test-entities-v1", es.alias, "an interrupted fill never publishes v2")
+			es.mu.Unlock()
 			for _, r := range es.log() {
 				require.NotContains(t, r, `{"delete"`, "no entry of an existing entity is deleted")
 			}

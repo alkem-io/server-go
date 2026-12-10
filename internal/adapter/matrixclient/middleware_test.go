@@ -20,9 +20,10 @@ import (
 
 func TestBearerMountRequiresCredentialsOnEverySyncRoute(t *testing.T) {
 	a, provider := newAuthFixture()
-	routes := &SyncRoutes{}
+	fixture := &fakeClassic{}
+	routes := &SyncRoutes{Sync: fixture, ThreadReads: fixture}
 	router := chi.NewRouter()
-	Mount(router, RouteGroup{Authenticate: a.Middleware, Routes: routes.Strict}, RouteGroup{Authenticate: a.Middleware, Routes: routes.Peek})
+	Mount(router, RouteGroup{Authenticate: testBearer(a), Routes: routes.ConversationStrictRoutes(fixture, nil)}, RouteGroup{Authenticate: testBearer(a), Routes: routes.ConversationPeekRoutes(fixture)})
 	seen := 0
 	require.NoError(t, chi.Walk(router, func(method, path string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		seen++
@@ -35,6 +36,24 @@ func TestBearerMountRequiresCredentialsOnEverySyncRoute(t *testing.T) {
 	assert.Positive(t, seen)
 	assert.Empty(t, provider.tokens)
 	assert.Zero(t, provider.grantReads)
+}
+
+// Exercise both mounted gateway admissions for a stock bearer request.
+func testBearer(a *Auth) func(http.Handler) http.Handler {
+	gateway := &Gateway{platform: &SessionAuth{Resolver: &platformResolverWitness{
+		result: app.SessionResolution{State: app.SessionAbsent},
+	}}, bearer: a}
+	return func(next http.Handler) http.Handler {
+		return gateway.Admit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := WriteGatewayIdentity(w, r); err != nil {
+				WriteError(w, err)
+				return
+			}
+			forwarded := r.Clone(r.Context())
+			forwarded.Header.Set(GatewayIdentityHeader, w.Header().Get(GatewayIdentityHeader))
+			gateway.Forwarded(next, false).ServeHTTP(w, forwarded)
+		}), false)
+	}
 }
 
 type authProvider struct {
@@ -114,7 +133,7 @@ func authRequest(a *Auth, peek bool, req *http.Request, handler http.HandlerFunc
 	if peek {
 		req.URL.Path = "/_matrix/client/v3/rooms/!" + uuid.NewString() + ":example.test/messages"
 	}
-	a.Middleware(handler).ServeHTTP(w, req)
+	testBearer(a)(handler).ServeHTTP(w, req)
 	return w
 }
 
@@ -206,7 +225,7 @@ func TestBearerAuthenticationPreservesRequestContextAndRoute(t *testing.T) {
 		return resolve(ctx, actor, subject)
 	}
 	router := chi.NewRouter()
-	router.With(a.Middleware).Get("/rooms/{roomId}", func(w http.ResponseWriter, r *http.Request) {
+	router.With(testBearer(a)).Get("/rooms/{roomId}", func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "request-value", r.Context().Value(requestKey{}))
 		assert.Equal(t, "current-room", PathParam(r, "roomId"))
 		assert.NoError(t, r.Context().Err())

@@ -142,6 +142,7 @@ type Identity struct {
 	KratosPublicURL         string
 	KratosSessionCookieName string
 	HydraAdminURL           string
+	HydraPublicInternalURL  string
 	CORSAllowedOrigins      []string
 	// OIDCPlaceholders resolve the deployment-varying {{name}} references in the declared OIDC client rows;
 	// a row naming an unknown or empty placeholder is refused at startup.
@@ -289,6 +290,7 @@ func loadConfig(inputs *Inputs) (*Config, error) {
 			KratosPublicURL:         inputs.String("AUTH_ORY_KRATOS_PUBLIC_BASE_URL_SERVER", "http://localhost:3000/ory/kratos/public"),
 			KratosSessionCookieName: inputs.String("KRATOS_SESSION_COOKIE_NAME", "ory_kratos_session"),
 			HydraAdminURL:           inputs.String("HYDRA_ADMIN_URL", "http://localhost:3000/hydra/admin"),
+			HydraPublicInternalURL:  inputs.String("HYDRA_PUBLIC_INTERNAL_URL", "http://localhost:4444"),
 			OIDCPlaceholders: map[string]string{
 				"public_origin":         inputs.String("PUBLIC_BASE_URL", "http://localhost:3000"),
 				"synapse_public_url":    inputs.Get("SYNAPSE_PUBLIC_URL"),
