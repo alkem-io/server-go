@@ -214,8 +214,8 @@ func TestDeletedSpaceKeepsNoReadForItsAuthors(t *testing.T) {
 	}
 }
 
-// TestDeletedSpaceFileCreatorRead: a file's creator reads it through the file verdict, not through a node. For now the
-// creator still reads their own file in a deleted space, and nobody else does.
+// TestDeletedSpaceFileCreatorRead: a file's creator reads it through the file verdict, not through a node. That rule is
+// kept as it is for now: the creator still reads their own file in a deleted space, and no former role does through it.
 func TestDeletedSpaceFileCreatorRead(t *testing.T) {
 	r := newRelocated(t)
 	f, ctx := r.f, t.Context()
