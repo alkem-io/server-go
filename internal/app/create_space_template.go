@@ -365,26 +365,47 @@ func (c *spaceCopier) write(ctx context.Context, node *sourceNode, parent uuid.U
 	return nil
 }
 
-// Subspaces use the first phase's sidebar when the template has no space-wide sidebar.
+// Subspace phases inherit the template's sidebar or receive the generic stage default. A
+// template without a space-wide sidebar uses the first phase's list for the shared sidebar.
 func (body *SpaceBody) prepareSubspaceSidebar() (json.RawMessage, error) {
+	body.Stages = slices.Clone(body.Stages)
+	var first json.RawMessage
+	for i, stage := range body.Stages {
+		var settings map[string]json.RawMessage
+		if err := json.Unmarshal(stage.Settings, &settings); err != nil {
+			return nil, err
+		}
+		sidebar := settings["sidebar"]
+		if sidebar == nil || string(sidebar) == "null" {
+			sidebar = json.RawMessage(genericStageSidebar)
+			if settings == nil {
+				settings = make(map[string]json.RawMessage)
+			}
+			settings["sidebar"] = sidebar
+			encoded, err := json.Marshal(settings)
+			if err != nil {
+				return nil, err
+			}
+			body.Stages[i].Settings = encoded
+		}
+		if i == 0 {
+			first = sidebar
+		}
+	}
 	var settings map[string]json.RawMessage
 	if err := json.Unmarshal(body.Settings, &settings); err != nil {
 		return nil, err
 	}
-	if sidebar, explicit := settings["subspace_sidebar"]; explicit || len(body.Stages) == 0 {
+	if sidebar, explicit := settings["subspace_sidebar"]; explicit || first == nil {
 		return sidebar, nil
-	}
-	var stage struct{ Sidebar json.RawMessage }
-	if err := json.Unmarshal(body.Stages[0].Settings, &stage); err != nil || stage.Sidebar == nil {
-		return nil, err
 	}
 	if settings == nil {
 		settings = make(map[string]json.RawMessage)
 	}
-	settings["subspace_sidebar"] = stage.Sidebar
+	settings["subspace_sidebar"] = first
 	var err error
 	body.Settings, err = json.Marshal(settings)
-	return stage.Sidebar, err
+	return first, err
 }
 
 // visit calls fn on node and on every descendant write copies: admitted and readable.
