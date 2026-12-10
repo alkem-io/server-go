@@ -319,6 +319,12 @@ below the number in `coverage.baseline`. The baseline is raised as coverage impr
 
 The three `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`.
 
+`python3 tools/gates/authz_classify.py [--base <ref>]` is not a gate: it prints, as JSON, which authorization
+changes the committed diff from the merge base to `HEAD` carries — privilege checks (lines inside a call of a named
+evaluator entry point, or holding an `authz_privilege` value), rule rows, enum and guard lines, kernel files,
+evaluator functions in `db/schema.sql`, the actor binding, and all other code. It over-reports on purpose: an extra
+line only routes a change to the evaluator's code owner.
+
 ### Schema check
 
 `make schema-check` (`scripts/schema-check.sh`) needs Docker, or `LEDGER_DB` set to `psql` arguments for an
