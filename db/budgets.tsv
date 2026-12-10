@@ -47,6 +47,7 @@ transfer	8	500
 updateCatalogue	14	500	
 deletePreflight	4	500	
 parkActor	58	50	
+deleteSpace	45	500	
 auditEntries	3	500	
 identities	2	500	
 activityCreated	6	47	
