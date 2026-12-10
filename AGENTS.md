@@ -44,8 +44,9 @@ scripts/dev-test.sh ./internal/app/...   # go test for the named packages; start
 
 `make test` refuses to run without the three variables, and a skipped suite counts as a failure. To test the
 packages you touched, use `scripts/dev-test.sh`: it starts PostgreSQL, NATS and Redis from the development
-stack when they are not running, migrates a database of its own (`alkemio_test`) and passes its arguments to
-`go test -race -count=1`. Code behind the `vips` build tag (`cmd/file`, the importer,
+stack when they are not running, migrates a throwaway database for the run and passes its arguments to
+`go test -race -count=1`. It does not start Elasticsearch: a package that needs it, `cmd/core` among them,
+fails until you start that service and export `ELASTICSEARCH_URL` ([Tests](docs/development.md#tests)). Code behind the `vips` build tag (`cmd/file`, the importer,
 `internal/adapter/imaging`) needs libvips, CGO and `make vips-check`; everything else builds without it.
 
 Before you call a change done, run what CI runs: `make check-gates drift-checks lint`, `make schema-check`
@@ -91,8 +92,9 @@ Most of these are enforced by a gate or the linter. Follow them from the start i
    with three sections: what prompted it (the task, what you observed, paths and output), the proposed change
    (the exact rows or code, as a diff) and why (why the current rules do not cover the case, and what you
    ruled out first). Report the issue's URL and carry on only with work that does not depend on it. The
-   `authz-approval` workflow fails a pull request that changes these paths until `antst` has approved its head
-   commit.
+   `authz-approval` workflow backs this up for the two directories only: it fails a pull request that changes
+   a file under them until `antst` has approved its head commit, and passes one `antst` opened. It does not
+   see a change to an evaluator function in `db/schema.sql`; this rule covers those all the same.
 6. **Entity rows come from the database factory functions.** No query or Go string inserts directly into the
    core entity and authorization tables.
 7. **Side effects go through the outbox.** A write commits its `outbox` row in the same transaction as the

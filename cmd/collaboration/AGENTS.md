@@ -7,7 +7,9 @@ Read the root [AGENTS.md](../../AGENTS.md) first; its rules apply here. This pag
   template for new packages elsewhere in the repository.
 - **Part of the root module.** There is no `go.mod` here: the import path is
   `github.com/alkem-io/server-go/cmd/collaboration/...`, and the binary is built from `cmd/server`. The root
-  `make build`, `make lint` and `make test` cover this tree, and they are what CI runs.
+  `make build`, `make lint` and `make test` cover this tree. CI covers it through the root module's jobs
+  (`scripts/ci/check.sh`), which go further than the local targets: lint is always the whole module and the
+  tests run under the coverage ratchet.
 - **Round trip with File.** From the repository root, `make test-collaboration` builds the File binary and
   runs the integration test that saves and reloads a document through it.
 - **Own configuration package.** `internal/config` here reads the environment for this service (root rule 9

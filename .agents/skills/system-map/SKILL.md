@@ -83,7 +83,7 @@ only `internal/config` reads the environment.
 - `make test` needs `DATABASE_URL`, `NATS_URL` and `REDIS_ADDR` exported; the Makefile's default database URL
   does not satisfy it. `make dev-up` starts the services and runs Core on the host.
 - `scripts/dev-test.sh <go test arguments>` tests chosen packages: it starts PostgreSQL, NATS and Redis from
-  the development stack if needed and uses its own database, `alkemio_test`.
+  the development stack if needed and gives each run a database of its own.
 - `make check-coverage` applies the ratchet in `coverage.baseline` to handwritten code.
 
 ## CI and delivery

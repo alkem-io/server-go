@@ -31,8 +31,9 @@ Read the root [AGENTS.md](../../AGENTS.md) first; its rules apply here. This pag
   exception). Do not read environment variables anywhere else.
 - **Authorization is asked of Core.** File receives the actor from the gateway and calls Core's internal
   listener for the verdict (`POST /internal/authz/file`). It does not decide access itself.
-- **`openapi.yaml` files are generated** from the handler annotations. Regenerate with the `openapi` target of
-  the sub-service's `Makefile`; do not edit them by hand.
+- **`openapi.yaml` files are generated**, not written: the `openapi` target of a sub-service's `Makefile` runs
+  `apispec` over its routes and handler code, tuned by the `apispec.yaml` beside it. Change the handlers or
+  `apispec.yaml` and regenerate; do not edit `openapi.yaml` by hand.
 - **The sub-service `Makefile`s and `.githooks` came with the imports.** For the directories in the root
   module, the root gates decide where the two disagree.
 

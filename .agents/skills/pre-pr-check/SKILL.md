@@ -18,7 +18,9 @@ scripts/dev-test.sh <packages touched> # for example ./internal/app/... ./intern
 ```
 
 Add `make vips-check` when the change touches `cmd/file`, `internal/adapter/imaging` or the importer; it needs
-libvips and CGO. Add `make check-gate-selftests` when it touches `tools/gates/`.
+libvips and CGO. It builds, vets and lints the tagged code but tests only the imaging adapter. The importer's
+tagged tests are left out of an untagged run too, so for an importer change also run
+`CGO_ENABLED=1 scripts/dev-test.sh -tags vips ./cmd/importer/cmd`. Add `make check-gate-selftests` when it touches `tools/gates/`.
 
 `make lint` compares with `origin/develop`: fetch first. CI lints the whole module (`LINT_FULL=1`), so a
 finding in a package you did not touch appears only there.
@@ -43,7 +45,9 @@ jobs in CI (`tools/gates/docs_only.py`).
 
 ## What does not count as passing
 
-- A skipped suite. `make test` treats a skip as a failure, and so should you.
+- A skipped test. `go test` and `make test` report a skip as a pass; only the coverage run in CI
+  (`scripts/coverage.sh`) fails on one. Read the output for `SKIP`, or run with `-v`, and give a test the
+  service it asks for instead of accepting the skip.
 - A weakened assertion, an allowlist entry or a raised baseline added only to get past a gate. If the gate is
   wrong for this change, say so in the pull request and let a maintainer decide.
 - "Tests pass" when only some ran. Report which packages you ran and which checks you did not.

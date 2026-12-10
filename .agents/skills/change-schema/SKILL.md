@@ -40,8 +40,9 @@ schema change, yours or one you pulled:
 
 | Database | Command | Effect |
 |---|---|---|
-| Tests | `scripts/dev-test.sh <packages>` | Nothing to do: it replaces `alkemio_test` on every run. |
-| `deploy/local` | `deploy/local/update.sh --reset` | Replaces the database only when the new schema refuses the existing one. Then run `deploy/local/seed-test-data.sh` (see `local-test-data`). |
+| Tests | `scripts/dev-test.sh <packages>` | Nothing to do: every run creates and migrates its own database. |
+| `deploy/local` | `deploy/local/update.sh --reset` | Only when the new schema refuses the existing database, deletes **all** of the stack's volumes without asking: the databases, the uploaded files and the search index. Then run `deploy/local/seed-test-data.sh` (see `local-test-data`). |
 | `make dev-up` | `make dev-down`, `docker volume rm alkemio-go-dev_postgres`, `make dev-up` | Starts from an empty database. |
 
-Recreating a database deletes its data. Ask the person before you do it to a stack they are using.
+Recreating a database deletes its data, and on `deploy/local` the files and the search index with it. Tell the
+person exactly what will be deleted and get their agreement before you do it to a stack they are using.

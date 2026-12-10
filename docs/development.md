@@ -275,11 +275,20 @@ fixtures. Some packages also use Elasticsearch (`ELASTICSEARCH_URL`) and an S3-c
 
 `scripts/dev-test.sh <go test arguments>` runs chosen packages without that setup, for example
 `scripts/dev-test.sh -run '^TestInvite' ./internal/app`. It starts the `postgres`, `nats` and `redis` services
-of `deploy/dev/compose.yml` when they are not running, replaces and migrates the database `alkemio_test` on
-that PostgreSQL, and runs `go test -race -count=1` with the three variables set. The tests get a database of
-their own because several of them write rows straight into the database `DATABASE_URL` names; the development
-database `alkemio` is not touched. NATS and Redis are shared with a running Core. The script sets neither
-Elasticsearch nor the object store.
+of `deploy/dev/compose.yml` when they are not running, creates and migrates a database for this run on that
+PostgreSQL (`alkemio_test_<time>_<pid>`, dropped when the run ends) and runs `go test -race -count=1` with the
+three variables set. Each run gets its own database because several tests write rows straight into the
+database `DATABASE_URL` names, and two runs at once would otherwise share it; the development database
+`alkemio` is not touched. NATS and Redis are shared with a running Core.
+
+The script starts neither Elasticsearch nor an object store. A package that requires one fails without it:
+`cmd/core` needs Elasticsearch. Start the service and pass its address, both taken from
+`deploy/dev/dev.env`:
+
+```sh
+(source deploy/dev/load-env.sh && docker compose --env-file "$env_file" -f deploy/dev/compose.yml up -d --wait elasticsearch)
+ELASTICSEARCH_URL=http://127.0.0.1:<DEV_ELASTICSEARCH_PORT> scripts/dev-test.sh ./cmd/core/...
+```
 
 ### Coverage ratchet
 
