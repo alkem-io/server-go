@@ -149,6 +149,9 @@ func nativeMessageFingerprint(in nativeRoomMessage, payload, key []byte) sqlc.Na
 	}
 	if in.attachment != nil {
 		encoded = append(encoded, in.attachment.MediaType...)
+		if in.attachment.Filename != nil {
+			encoded = append(append(encoded, 0), (*in.attachment.Filename)...)
+		}
 	}
 	sum := sha256.Sum256(encoded)
 	return sqlc.NativeMessageRetryParams{RetryKey: key, RequestHash: sum[:]}
@@ -252,6 +255,7 @@ func (s *BoundStore) commitNativeMessage(ctx context.Context, in nativeRoomMessa
 		}
 		media = &admitted
 		in.intent.FileID, in.intent.LocatorID, in.intent.MediaType = &media.FileID, &media.LocatorID, in.attachment.MediaType
+		in.intent.Filename = in.attachment.Filename
 		_, params.Payload, err = kind.PrepareNativeMessage(in.intent)
 		if err != nil {
 			return app.MessageWriteResult{}, err

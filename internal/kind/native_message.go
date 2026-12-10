@@ -51,6 +51,7 @@ type NativeMessageIntent struct {
 	FileID        *uuid.UUID
 	LocatorID     *uuid.UUID
 	MediaType     string
+	Filename      *string
 	Mentions      *MessageMentions
 	NewMentions   *MessageMentions
 }
@@ -124,6 +125,9 @@ func prepareNativeMedia(in NativeMessageIntent, value map[string]any) error {
 		return domain.ErrInvalid
 	}
 	value["file_id"], value["locator_id"], value["media_type"] = in.FileID, in.LocatorID, in.MediaType
+	if in.Filename != nil {
+		value["filename"] = *in.Filename
+	}
 	return nil
 }
 

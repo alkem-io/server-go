@@ -38,10 +38,33 @@ type NotificationRecipientResult {
 }
 
 enum NotificationState { UNREAD, READ, ARCHIVED }
+enum NotificationMessageMediaKind { IMAGE, FILE }
 
-type Notification { id: UUID!, type: String!, category: NotificationCategory!, payload: JSON!, state: NotificationState!, createdAt: DateTime!, readAt: DateTime }
+type Notification {
+  id: UUID!
+  type: String!
+  category: NotificationCategory!
+  payload: JSON!
+  state: NotificationState!
+  createdAt: DateTime!
+  readAt: DateTime
+  """The current comment or space update text, if available."""
+  messageText: String
+  """The attachment kind for a message that carries media."""
+  messageMediaKind: NotificationMessageMediaKind
+}
 
-type Activity { id: UUID!, type: String!, actor: Actor, subject: Node, space: Space, payload: JSON!, createdAt: DateTime! }
+type Activity {
+  id: UUID!
+  type: String!
+  actor: Actor
+  subject: Node
+  space: Space
+  payload: JSON!
+  createdAt: DateTime!
+  """The current comment or space update text, if available."""
+  messageText: String
+}
 
 type PushSubscription { id: UUID!, transport: String!, status: String!, userAgent: String }
 
