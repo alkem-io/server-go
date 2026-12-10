@@ -23,8 +23,12 @@ The other `cmd/tools/*` mains are build-time generators and gates run by the Mak
 
 ## Listeners and calls between processes
 
-- Core serves a public router (GraphQL at `/api/private/graphql`) and an internal router on a separate
-  address. File and Collaboration follow the same public/internal split.
+- Core serves a public router and an internal router on a separate address. File and Collaboration follow
+  the same public/internal split.
+- GraphQL has one endpoint under two public paths, `/api/private/graphql` and `/graphql`. The gateway admits
+  both, attaches the caller's identity and forwards to `/internal/app/graphql` on Core's internal listener
+  (`deploy/dev/traefik.yml`). Core's public router mounts both too (`cmd/core/main.go`) and refuses `/graphql`
+  when it arrives with `X-Forwarded-Prefix: /api/public`.
 - Core calls File at `FILE_INTERNAL_URL` and Collaboration at `COLLAB_EDIT_URL`.
 - File calls Core at `CORE_INTERNAL_URL`; Collaboration calls Core at `AUTH_SERVICE_URL`. Both ask Core's
   internal listener for verdicts: `POST /internal/authz/file` and `POST /internal/authz/entity`.
@@ -78,6 +82,8 @@ only `internal/config` reads the environment.
 - `make schema-check` loads the schema into a throwaway PostgreSQL and runs `db/guard-checks.sql`.
 - `make test` needs `DATABASE_URL`, `NATS_URL` and `REDIS_ADDR` exported; the Makefile's default database URL
   does not satisfy it. `make dev-up` starts the services and runs Core on the host.
+- `scripts/dev-test.sh <go test arguments>` tests chosen packages: it starts PostgreSQL and NATS from the
+  development stack if needed and gives each run a database and a Redis of its own.
 - `make check-coverage` applies the ratchet in `coverage.baseline` to handwritten code.
 
 ## CI and delivery

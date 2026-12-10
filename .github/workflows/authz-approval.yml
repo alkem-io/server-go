@@ -1,0 +1,92 @@
+# Fails a pull request that changes a file under db/seed/rules/ or integration/authz/native/ until the maintainer has
+# approved its current head commit (AGENTS.md rule 5). A later push needs a new approval. A pull request the maintainer
+# opened passes: GitHub lets nobody approve their own. Evaluator functions in db/schema.sql are not covered: the check
+# goes by path.
+#
+# The decision is made only on pull_request_target, which runs this file as it is on the base branch and checks out no
+# code, so a pull request cannot edit the job it is judged by. `edited` is listed because a change of base branch
+# changes the diff. A review runs the workflow from the pull request's own merge commit, so that event decides nothing:
+# it only asks for the decision to be made again.
+#
+# This is a check, not a lock. It blocks a merge only where branch protection requires it, and whoever can push a
+# workflow can publish a check of the same name. Requiring this file through an organization ruleset closes that.
+name: Authorization approval
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+  pull_request_review:
+    types: [submitted, dismissed]
+permissions: {}
+env:
+  GH_TOKEN: ${{ github.token }}
+  REPO: ${{ github.repository }}
+  PR: ${{ github.event.pull_request.number }}
+jobs:
+  authz-approval:
+    if: ${{ github.event_name == 'pull_request_target' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    concurrency:
+      group: authz-approval-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      MAINTAINER: antst
+    steps:
+      - name: Require the maintainer's approval for an authorization change
+        run: |
+          set -euo pipefail
+          # Each lookup is its own assignment, so a failed API call stops the job instead of reading as "nothing found".
+          # One line per changed file: its name, and its earlier name when it was renamed.
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')
+          changed=$(gh api "repos/$REPO/pulls/$PR" --jq .changed_files)
+          listed=$(grep -c . <<<"$files") || true
+          # The listing stops at 3000 files. A pull request it does not show whole is not judged on the part it shows.
+          if [[ $listed != "$changed" ]]; then
+            echo "::error::The file list holds $listed of the $changed changed files, so this check cannot tell whether an authorization path changed. Split the pull request."
+            exit 1
+          fi
+          touched=$(tr '\t' '\n' <<<"$files" | grep -E '^(db/seed/rules/|integration/authz/native/)' | sort -u) || true
+          if [[ -z $touched ]]; then
+            echo 'No authorization path changed.'
+            exit 0
+          fi
+          author=$(gh api "repos/$REPO/pulls/$PR" --jq .user.login)
+          head=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+          if [[ $author == "$MAINTAINER" ]]; then
+            echo "Opened by $MAINTAINER."
+            exit 0
+          fi
+          # The maintainer's last verdict on the head commit decides; a comment is not a verdict.
+          verdicts=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
+            --jq ".[] | select(.user.login == \"$MAINTAINER\" and .commit_id == \"$head\" and .state != \"COMMENTED\") | .state")
+          if [[ $(tail -n 1 <<<"$verdicts") == APPROVED ]]; then
+            echo "Approved by $MAINTAINER at $head."
+            exit 0
+          fi
+          echo "::error::This pull request changes the authorization rules or the native extension and $MAINTAINER has not approved commit $head."
+          echo 'Changed paths:'
+          echo "$touched"
+          exit 1
+
+  # Runs the decision above again after a review, from the run that was started on the base branch. On a pull request
+  # from a fork the token cannot do this: re-run the authz-approval job by hand after the approval.
+  rerun-after-review:
+    if: ${{ github.event_name == 'pull_request_review' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Re-run the approval check of the head commit
+        run: |
+          set -euo pipefail
+          run=$(gh run list --repo "$REPO" --workflow authz-approval.yml --event pull_request_target --commit "$HEAD" \
+            --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [[ -z $run ]]; then
+            # Nothing to re-run: the check starts with the next push, or this workflow is not on the base branch yet.
+            echo "::notice::No approval check has run for $HEAD yet."
+            exit 0
+          fi
+          gh run rerun "$run" --repo "$REPO"
