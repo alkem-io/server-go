@@ -126,10 +126,23 @@ FROM (SELECT sqlc.narg(platform_actor)::uuid AS actor) p WHERE p.actor IS NOT NU
 -- name: NotificationPreferencePurposes :many
 SELECT id,name,options FROM attribute_type WHERE namespace='core' AND kind='notification';
 
--- name: DeleteNotificationPreferences :exec
-DELETE FROM notification_preference WHERE user_id=sqlc.arg(user_id)::uuid;
-
--- name: InsertNotificationPreferences :exec
+-- name: UpsertNotificationPreferences :exec
+-- A first choice inherits the purpose's defaults. Conflicting writes change only the supplied channels.
 INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
-SELECT sqlc.arg(user_id)::uuid,p.purpose_id,p.in_app,p.email,p.push
-FROM jsonb_to_recordset(sqlc.arg(overrides)::jsonb) p(purpose_id uuid,in_app boolean,email boolean,push boolean);
+SELECT sqlc.arg(user_id)::uuid,edit.key::uuid,
+ COALESCE((edit.value#>>'{channels,inapp}')::boolean,(edit.value#>>'{defaults,inapp}')::boolean,false),
+ COALESCE((edit.value#>>'{channels,email}')::boolean,(edit.value#>>'{defaults,email}')::boolean,false),
+ COALESCE((edit.value#>>'{channels,push}')::boolean,(edit.value#>>'{defaults,push}')::boolean,false)
+FROM jsonb_each(sqlc.arg(patch)::jsonb) edit
+ORDER BY edit.key::uuid
+ON CONFLICT (user_id,purpose_id) DO UPDATE SET
+ in_app=COALESCE((sqlc.arg(patch)::jsonb#>>ARRAY[excluded.purpose_id::text,'channels','inapp'])::boolean,notification_preference.in_app),
+ email=COALESCE((sqlc.arg(patch)::jsonb#>>ARRAY[excluded.purpose_id::text,'channels','email'])::boolean,notification_preference.email),
+ push=COALESCE((sqlc.arg(patch)::jsonb#>>ARRAY[excluded.purpose_id::text,'channels','push'])::boolean,notification_preference.push);
+
+-- name: DeleteDefaultNotificationPreferences :exec
+DELETE FROM notification_preference n USING jsonb_each(sqlc.arg(patch)::jsonb) edit
+WHERE n.user_id=sqlc.arg(user_id)::uuid AND n.purpose_id=edit.key::uuid
+ AND n.in_app=COALESCE((edit.value#>>'{defaults,inapp}')::boolean,false)
+ AND n.email=COALESCE((edit.value#>>'{defaults,email}')::boolean,false)
+ AND n.push=COALESCE((edit.value#>>'{defaults,push}')::boolean,false);
