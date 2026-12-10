@@ -205,31 +205,40 @@ func TestGatewayLogsWhySessionResolutionFailedUnlessTheClientLeft(t *testing.T) 
 		{"client left", logging.Diagnostic("redis session read").Wrap(context.Canceled), true,
 			middleware.StatusClientClosedRequest, ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			core, logs := observer.New(zap.DebugLevel)
-			resolver := &platformResolverWitness{result: app.SessionResolution{State: app.SessionUnavailable, Err: tc.cause}}
-			platform := &SessionAuth{Resolver: resolver, Devices: &platformDevicesWitness{}, Logger: zap.New(core)}
-			gateway, err := NewGateway(platform, nil, "https://platform.test")
-			require.NoError(t, err)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			if tc.cancel {
-				cancel()
-			}
-			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client/v3/account/whoami", nil)
-			req.Header.Set("X-Alkemio-Client", "web")
-			req.Header.Set("X-Alkemio-Client-Instance", uuid.NewString())
-			res := httptest.NewRecorder()
-			gateway.Admit(http.NotFoundHandler(), false).ServeHTTP(res, req)
-			require.Equal(t, tc.want, res.Code, res.Body.String())
-			if tc.logged == "" {
-				require.Zero(t, logs.Len(), "a request the client abandoned logs nothing")
-				return
-			}
-			entries := logs.All()
-			require.Len(t, entries, 1)
-			require.Equal(t, "session resolution", entries[0].ContextMap()["stage"])
-			require.Equal(t, tc.logged, entries[0].ContextMap()["error"], "the step is named, the Redis text is not")
-		})
+		for _, route := range []string{"admit", "release"} {
+			t.Run(tc.name+"/"+route, func(t *testing.T) {
+				core, logs := observer.New(zap.DebugLevel)
+				resolver := &platformResolverWitness{result: app.SessionResolution{State: app.SessionUnavailable, Err: tc.cause}}
+				platform := &SessionAuth{Resolver: resolver, Devices: &platformDevicesWitness{}, Logger: zap.New(core)}
+				gateway, err := NewGateway(platform, nil, "https://platform.test")
+				require.NoError(t, err)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.cancel {
+					cancel()
+				}
+				router := chi.NewRouter()
+				router.Get("/_matrix/client/v3/account/whoami", gateway.Admit(http.NotFoundHandler(), false).ServeHTTP)
+				router.With(SessionInstanceBoundary).Delete("/api/auth/matrix/instance", gateway.ReleaseInstance)
+				req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client/v3/account/whoami", nil)
+				if route == "release" {
+					req = httptest.NewRequestWithContext(ctx, http.MethodDelete, "/api/auth/matrix/instance", nil)
+					req.Header.Set("Origin", "https://platform.test")
+				}
+				req.Header.Set("X-Alkemio-Client", "web")
+				req.Header.Set("X-Alkemio-Client-Instance", uuid.NewString())
+				res := httptest.NewRecorder()
+				router.ServeHTTP(res, req)
+				require.Equal(t, tc.want, res.Code, res.Body.String())
+				if tc.logged == "" {
+					require.Zero(t, logs.Len(), "a request the client abandoned logs nothing")
+					return
+				}
+				entries := logs.All()
+				require.Len(t, entries, 1)
+				require.Equal(t, "session resolution", entries[0].ContextMap()["stage"])
+				require.Equal(t, tc.logged, entries[0].ContextMap()["error"], "the step is named, the Redis text is not")
+			})
+		}
 	}
 }

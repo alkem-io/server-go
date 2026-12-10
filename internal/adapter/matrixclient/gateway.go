@@ -10,7 +10,6 @@ import (
 
 	"github.com/go-chi/cors"
 
-	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/logging"
 )
@@ -91,10 +90,6 @@ func (g *Gateway) admit(w http.ResponseWriter, r *http.Request, next http.Handle
 	case app.SessionValid:
 		g.platformEntry(w, r, next, resolved, false)
 	case app.SessionUnavailable:
-		if errors.Is(ctx.Err(), context.Canceled) {
-			w.WriteHeader(middleware.StatusClientClosedRequest)
-			return
-		}
 		WriteError(w, g.platform.unavailable(ctx, "session resolution", resolved.Err))
 	case app.SessionSecondFactorRequired:
 		WriteError(w, UnknownToken(false))
