@@ -280,7 +280,10 @@ func (q *Queries) TemplateSlotRule(ctx context.Context, arg TemplateSlotRulePara
 }
 
 const TouchSpace = `-- name: TouchSpace :exec
-WITH changed AS (UPDATE space SET settings=settings||COALESCE($1::jsonb,'{}'::jsonb),updated_at=now()
+WITH changed AS (UPDATE space SET
+ settings=(settings||COALESCE($1::jsonb,'{}'::jsonb))
+          -ARRAY(SELECT key FROM jsonb_each($1::jsonb) WHERE value='null'::jsonb),
+ updated_at=now()
  WHERE id=$2::uuid RETURNING id)
 UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM changed)
 `
@@ -290,7 +293,7 @@ type TouchSpaceParams struct {
 	ID       uuid.UUID
 }
 
-// The supplied settings keys merge over the stored ones in the UPDATE itself.
+// Merge supplied keys into the stored settings. An explicit JSON null removes a key.
 func (q *Queries) TouchSpace(ctx context.Context, arg TouchSpaceParams) error {
 	_, err := q.db.Exec(ctx, TouchSpace, arg.Settings, arg.ID)
 	return err

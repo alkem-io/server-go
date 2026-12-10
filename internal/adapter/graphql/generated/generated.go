@@ -156,29 +156,30 @@ type ComplexityRoot struct {
 	}
 
 	Agent struct {
-		About                func(childComplexity int) int
-		Account              func(childComplexity int) int
-		ActorType            func(childComplexity int) int
-		Can                  func(childComplexity int) int
-		Config               func(childComplexity int) int
-		Engine               func(childComplexity int) int
-		EntityType           func(childComplexity int) int
-		Handle               func(childComplexity int) int
-		ID                   func(childComplexity int) int
-		Keywords             func(childComplexity int) int
-		Kind                 func(childComplexity int) int
-		Knowledge            func(childComplexity int) int
-		KnowledgeDescription func(childComplexity int) int
-		KnowledgeKind        func(childComplexity int) int
-		Links                func(childComplexity int) int
-		Listed               func(childComplexity int) int
-		Memberships          func(childComplexity int) int
-		ModelCard            func(childComplexity int) int
-		NotificationPrefs    func(childComplexity int) int
-		Promote              func(childComplexity int) int
-		SearchVisibility     func(childComplexity int) int
-		Settings             func(childComplexity int) int
-		URL                  func(childComplexity int) int
+		About                    func(childComplexity int) int
+		Account                  func(childComplexity int) int
+		ActorType                func(childComplexity int) int
+		Can                      func(childComplexity int) int
+		Config                   func(childComplexity int) int
+		Engine                   func(childComplexity int) int
+		EntityType               func(childComplexity int) int
+		Handle                   func(childComplexity int) int
+		ID                       func(childComplexity int) int
+		Keywords                 func(childComplexity int) int
+		Kind                     func(childComplexity int) int
+		Knowledge                func(childComplexity int) int
+		KnowledgeContentsVisible func(childComplexity int) int
+		KnowledgeDescription     func(childComplexity int) int
+		KnowledgeKind            func(childComplexity int) int
+		Links                    func(childComplexity int) int
+		Listed                   func(childComplexity int) int
+		Memberships              func(childComplexity int) int
+		ModelCard                func(childComplexity int) int
+		NotificationPrefs        func(childComplexity int) int
+		Promote                  func(childComplexity int) int
+		SearchVisibility         func(childComplexity int) int
+		Settings                 func(childComplexity int) int
+		URL                      func(childComplexity int) int
 	}
 
 	AgentModelCard struct {
@@ -426,6 +427,7 @@ type ComplexityRoot struct {
 		ContributorDetails func(childComplexity int, actorType *string) int
 		Contributors       func(childComplexity int) int
 		Counts             func(childComplexity int) int
+		SelectedIds        func(childComplexity int) int
 		Settings           func(childComplexity int) int
 	}
 
@@ -869,7 +871,7 @@ type ComplexityRoot struct {
 		Transfer                               func(childComplexity int, id uuid.UUID, account uuid.UUID) int
 		UnsubscribePush                        func(childComplexity int, id uuid.UUID) int
 		UpdateActor                            func(childComplexity int, id uuid.UUID, about *model.UpdateAboutInput, handle *string, tags []string, fields any) int
-		UpdateAgent                            func(childComplexity int, id uuid.UUID, config any, knowledge *uuid.UUID, listed *bool, searchVisibility *model.SearchVisibility) int
+		UpdateAgent                            func(childComplexity int, id uuid.UUID, config any, knowledge *uuid.UUID, listed *bool, searchVisibility *model.SearchVisibility, knowledgeContentsVisible *bool) int
 		UpdateCatalogue                        func(childComplexity int, input model.UpdateCatalogueInput) int
 		UpdateClassification                   func(childComplexity int, id uuid.UUID, label *string, settings any, selected []uuid.UUID) int
 		UpdateDocument                         func(childComplexity int, id uuid.UUID, about *model.UpdateAboutInput, updatePolicy *model.UpdatePolicy, settings any) int
@@ -1378,6 +1380,7 @@ type ComplexityRoot struct {
 
 	SpacesContent struct {
 		HasHiddenSpaces func(childComplexity int) int
+		SelectedIds     func(childComplexity int) int
 		Settings        func(childComplexity int) int
 		Spaces          func(childComplexity int) int
 	}
@@ -1580,6 +1583,7 @@ type AgentResolver interface {
 	Account(ctx context.Context, obj *model.Agent) (*model.AccountSummary, error)
 	Engine(ctx context.Context, obj *model.Agent) (*model.AiEngine, error)
 
+	KnowledgeContentsVisible(ctx context.Context, obj *model.Agent) (*bool, error)
 	Config(ctx context.Context, obj *model.Agent) (any, error)
 
 	ModelCard(ctx context.Context, obj *model.Agent) (*model.AgentModelCard, error)
@@ -1622,7 +1626,7 @@ type MutationResolver interface {
 	SetOrganizationVerification(ctx context.Context, id uuid.UUID, event string) (*model.Organization, error)
 	ParkActor(ctx context.Context, id uuid.UUID, mode model.ParkMode) (*model.ParkResult, error)
 	RestoreActor(ctx context.Context, id uuid.UUID) (model.Actor, error)
-	UpdateAgent(ctx context.Context, id uuid.UUID, config any, knowledge *uuid.UUID, listed *bool, searchVisibility *model.SearchVisibility) (*model.Agent, error)
+	UpdateAgent(ctx context.Context, id uuid.UUID, config any, knowledge *uuid.UUID, listed *bool, searchVisibility *model.SearchVisibility, knowledgeContentsVisible *bool) (*model.Agent, error)
 	UpdateActor(ctx context.Context, id uuid.UUID, about *model.UpdateAboutInput, handle *string, tags []string, fields any) (model.Actor, error)
 	SetLabels(ctx context.Context, input model.SetLabelsInput) (model.Node, error)
 	UpsertLink(ctx context.Context, owner uuid.UUID, id *uuid.UUID, role string, uri string, title *string, description *string, file *uuid.UUID, sortOrder *int) (model.Node, error)
@@ -2250,6 +2254,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Agent.Knowledge(childComplexity), true
+	case "Agent.knowledgeContentsVisible":
+		if e.ComplexityRoot.Agent.KnowledgeContentsVisible == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Agent.KnowledgeContentsVisible(childComplexity), true
 	case "Agent.knowledgeDescription":
 		if e.ComplexityRoot.Agent.KnowledgeDescription == nil {
 			break
@@ -3259,6 +3269,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.ContributorsContent.Counts(childComplexity), true
+	case "ContributorsContent.selectedIds":
+		if e.ComplexityRoot.ContributorsContent.SelectedIds == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ContributorsContent.SelectedIds(childComplexity), true
 	case "ContributorsContent.settings":
 		if e.ComplexityRoot.ContributorsContent.Settings == nil {
 			break
@@ -5543,7 +5559,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.ComplexityRoot.Mutation.UpdateAgent(childComplexity, args["id"].(uuid.UUID), args["config"].(any), args["knowledge"].(*uuid.UUID), args["listed"].(*bool), args["searchVisibility"].(*model.SearchVisibility)), true
+		return e.ComplexityRoot.Mutation.UpdateAgent(childComplexity, args["id"].(uuid.UUID), args["config"].(any), args["knowledge"].(*uuid.UUID), args["listed"].(*bool), args["searchVisibility"].(*model.SearchVisibility), args["knowledgeContentsVisible"].(*bool)), true
 	case "Mutation.updateCatalogue":
 		if e.ComplexityRoot.Mutation.UpdateCatalogue == nil {
 			break
@@ -7951,6 +7967,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.SpacesContent.HasHiddenSpaces(childComplexity), true
+	case "SpacesContent.selectedIds":
+		if e.ComplexityRoot.SpacesContent.SelectedIds == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SpacesContent.SelectedIds(childComplexity), true
 	case "SpacesContent.settings":
 		if e.ComplexityRoot.SpacesContent.Settings == nil {
 			break
@@ -8972,6 +8994,7 @@ type Agent implements Node & Actor {
   engine: AiEngine
   knowledgeKind: String
   knowledgeDescription: String
+  knowledgeContentsVisible: Boolean @goField(forceResolver: true) # the selected owned knowledge base, for its contributor's managers
   config: JSON @goField(forceResolver: true) # declared readable paths
   knowledge: Space
   modelCard: AgentModelCard
@@ -9011,7 +9034,7 @@ extend type Mutation {
   setOrganizationVerification(id: UUID!, event: String!): Organization!
   parkActor(id: UUID!, mode: ParkMode!): ParkResult! # KEPT only. SCRUB_NOT_AVAILABLE otherwise.
   restoreActor(id: UUID!): Actor! # RESTORE_NOT_AVAILABLE for now.
-  updateAgent(id: UUID!, config: JSON, knowledge: UUID, listed: Boolean, searchVisibility: SearchVisibility): Agent!
+  updateAgent(id: UUID!, config: JSON, knowledge: UUID, listed: Boolean, searchVisibility: SearchVisibility, knowledgeContentsVisible: Boolean): Agent!
   updateActor(id: UUID!, about: UpdateAboutInput, handle: String, tags: [String!], fields: JSON): Actor!
   setLabels(input: SetLabelsInput!): Node!
   upsertLink(owner: UUID!, id: UUID, role: String!, uri: String!, title: String, description: String, file: UUID, sortOrder: Int): Node!
@@ -9591,7 +9614,7 @@ type MembershipResult { node: Node, request: MembershipRequest, viewer: Viewer! 
 # An authorized acting requester previews every joining-space display name/link for the addressed actor, including private ancestors; null without permission to act, no READ_META filter or private About data.
 # availableEvents is viewer-specific (including actions on behalf of an organization), never an unfiltered lifecycle list.
 enum RequestDirection { INBOUND, OUTBOUND }
-enum RequestState { NEW, APPROVING, APPROVED, REJECTED, ARCHIVED, INVITED, ACCEPTING, ACCEPTED, CANCELLED, OPEN } # CANCELLED: the invitation/offer machine ends in cancelled
+enum RequestState { NEW, APPROVING, APPROVED, REJECTED, ARCHIVED, INVITED, ACCEPTING, ACCEPTED, CANCELLED, OPEN }
 enum WithheldRoleReason { ROLE_LIMITS, STANDING_LOST, SELF_OFFER, OFFERER_DELETED }
 type WithheldRole { role: String!, reason: WithheldRoleReason! }
 type JoiningSpace { displayName: String!, url: String! }
@@ -9901,10 +9924,10 @@ enum PollStatus { OPEN, CLOSED }
 type PollOption { id: UUID!, value: String!, sortOrder: Int!, votes: Int, percentage: Int, voters: [Actor!], mine: Boolean! }   # percentage = Math.round((voteCount / totalVotes) * 100), legacy poll.service.ts:189; hidden/zero-denominator is null. voters null unless poll results_detail='full' AND READ_USERS
 type CalendarLink { provider: String!, url: String! }
 type EventContent { calendarLinks: [CalendarLink!]!, startsAt: DateTime, endsAt: DateTime, startsOn: Date, endsOn: Date, allDay: Boolean!, timezone: String, location: String, type: String, rollUp: Boolean! }   # exactly one pair: startsAt/endsAt (timed, timezone = IANA display zone) or startsOn/endsOn (all-day dates)
-type ContributorsContent { settings: JSON, contributors: [Actor!], counts: [TypeCount!], contributorDetails(actorType: String): [ContributorDetail!] } # counts cover all configured types; actorType narrows details only
+type ContributorsContent { settings: JSON, selectedIds: [UUID!], contributors: [Actor!], counts: [TypeCount!], contributorDetails(actorType: String): [ContributorDetail!] } # counts cover all configured types; actorType narrows details only
 type ContributorDetail { actor: Actor!, roleLabel: String!, joinedDate: DateTime }
 type TypeCount { type: String!, count: Int! }
-type SpacesContent { settings: JSON, spaces: [Space!]!, hasHiddenSpaces: Boolean! } # CUSTOM: current-account selected targets denied READ; never stale/deleted/out-of-account
+type SpacesContent { settings: JSON, selectedIds: [UUID!], spaces: [Space!]!, hasHiddenSpaces: Boolean! } # CUSTOM: current-account selected targets denied READ; never stale/deleted/out-of-account
 type FormResponseContent { answers: JSON! } # immutable core.form_answers submission snapshot; missing section is an error
 type FormContent { questions: JSON!, responseCount: Int!, myResponseCount: Int! }
 type TaskBoardContent { columns: [Stage!]!, tasks: [Post!]! } # content_kind task_board; columns are the board's own Post.columns, tasks its complete authorized task list, each by its own READ, no board connection
@@ -9998,7 +10021,7 @@ extend type Mutation {
   convertAgentKnowledge(agent: UUID!): Agent!
 }
 `, BuiltIn: false},
-	{Name: "../schema/stages.graphql", Input: `input StageInput { id: UUID, name: String!, description: String, settings: JSON }
+	{Name: "../schema/stages.graphql", Input: `input StageInput { id: UUID, name: String, description: String, settings: JSON }
 
 extend type Mutation {
  upsertStage(owner: UUID!, input: StageInput!): Node!
@@ -10325,6 +10348,8 @@ func (ec *executionContext) childFields_Agent(ctx context.Context, field graphql
 		return ec.fieldContext_Agent_knowledgeKind(ctx, field)
 	case "knowledgeDescription":
 		return ec.fieldContext_Agent_knowledgeDescription(ctx, field)
+	case "knowledgeContentsVisible":
+		return ec.fieldContext_Agent_knowledgeContentsVisible(ctx, field)
 	case "config":
 		return ec.fieldContext_Agent_config(ctx, field)
 	case "knowledge":
@@ -14760,6 +14785,14 @@ func (ec *executionContext) field_Mutation_updateAgent_args(ctx context.Context,
 		return nil, err
 	}
 	args["searchVisibility"] = arg4
+	arg5, err := graphql.ProcessArgField(ctx, rawArgs, "knowledgeContentsVisible",
+		func(ctx context.Context, v any) (*bool, error) {
+			return ec.unmarshalOBoolean2ᚖbool(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["knowledgeContentsVisible"] = arg5
 	return args, nil
 }
 
@@ -18604,6 +18637,29 @@ func (ec *executionContext) _Agent_knowledgeDescription(ctx context.Context, fie
 }
 func (ec *executionContext) fieldContext_Agent_knowledgeDescription(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("Agent", field, false, false, "String")
+}
+
+func (ec *executionContext) _Agent_knowledgeContentsVisible(ctx context.Context, field graphql.CollectedField, obj *model.Agent) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Agent_knowledgeContentsVisible(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return ec.Resolvers.Agent().KnowledgeContentsVisible(ctx, obj)
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *bool) graphql.Marshaler {
+			return ec.marshalOBoolean2ᚖbool(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Agent_knowledgeContentsVisible(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Agent", field, true, true, "Boolean")
 }
 
 func (ec *executionContext) _Agent_config(ctx context.Context, field graphql.CollectedField, obj *model.Agent) (ret graphql.Marshaler) {
@@ -23109,6 +23165,29 @@ func (ec *executionContext) _ContributorsContent_settings(ctx context.Context, f
 }
 func (ec *executionContext) fieldContext_ContributorsContent_settings(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("ContributorsContent", field, false, false, "JSON")
+}
+
+func (ec *executionContext) _ContributorsContent_selectedIds(ctx context.Context, field graphql.CollectedField, obj *model.ContributorsContent) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_ContributorsContent_selectedIds(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.SelectedIds, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []uuid.UUID) graphql.Marshaler {
+			return ec.marshalOUUID2ᚕgithubᚗcomᚋgoogleᚋuuidᚐUUIDᚄ(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_ContributorsContent_selectedIds(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("ContributorsContent", field, false, false, "UUID")
 }
 
 func (ec *executionContext) _ContributorsContent_contributors(ctx context.Context, field graphql.CollectedField, obj *model.ContributorsContent) (ret graphql.Marshaler) {
@@ -30209,7 +30288,7 @@ func (ec *executionContext) _Mutation_updateAgent(ctx context.Context, field gra
 						return nil
 					}
 					return fc.Args["config"].(any)
-				}(), fc.Args["knowledge"].(*uuid.UUID), fc.Args["listed"].(*bool), fc.Args["searchVisibility"].(*model.SearchVisibility))
+				}(), fc.Args["knowledge"].(*uuid.UUID), fc.Args["listed"].(*bool), fc.Args["searchVisibility"].(*model.SearchVisibility), fc.Args["knowledgeContentsVisible"].(*bool))
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v *model.Agent) graphql.Marshaler {
@@ -45373,6 +45452,29 @@ func (ec *executionContext) fieldContext_SpacesContent_settings(_ context.Contex
 	return graphql.NewScalarFieldContext("SpacesContent", field, false, false, "JSON")
 }
 
+func (ec *executionContext) _SpacesContent_selectedIds(ctx context.Context, field graphql.CollectedField, obj *model.SpacesContent) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_SpacesContent_selectedIds(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.SelectedIds, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []uuid.UUID) graphql.Marshaler {
+			return ec.marshalOUUID2ᚕgithubᚗcomᚋgoogleᚋuuidᚐUUIDᚄ(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_SpacesContent_selectedIds(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("SpacesContent", field, false, false, "UUID")
+}
+
 func (ec *executionContext) _SpacesContent_spaces(ctx context.Context, field graphql.CollectedField, obj *model.SpacesContent) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -51822,7 +51924,7 @@ func (ec *executionContext) unmarshalInputStageInput(ctx context.Context, obj an
 			it.ID = data
 		case "name":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("name"))
-			data, err := ec.unmarshalNString2string(ctx, v)
+			data, err := ec.unmarshalOString2ᚖstring(ctx, v)
 			if err != nil {
 				return it, err
 			}
@@ -53460,6 +53562,12 @@ func (ec *executionContext) _Agent(ctx context.Context, sel ast.SelectionSet, ob
 			if out.Values[i] == graphql.RequiredNull {
 				atomic.AddUint32(&out.Invalids, 1)
 			}
+		case "knowledgeContentsVisible":
+			out.ResolveConcurrently(ec.OperationContext, &deferred, i,
+				true, false,
+				func(ctx context.Context) graphql.Marshaler {
+					return ec._Agent_knowledgeContentsVisible(ctx, field, obj)
+				})
 		case "config":
 			out.ResolveConcurrently(ec.OperationContext, &deferred, i,
 				true, false,
@@ -55128,6 +55236,11 @@ func (ec *executionContext) _ContributorsContent(ctx context.Context, sel ast.Se
 			out.Values[i] = graphql.MarshalString("ContributorsContent")
 		case "settings":
 			out.Values[i] = ec._ContributorsContent_settings(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "selectedIds":
+			out.Values[i] = ec._ContributorsContent_selectedIds(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
 				atomic.AddUint32(&out.Invalids, 1)
 			}
@@ -61454,6 +61567,11 @@ func (ec *executionContext) _SpacesContent(ctx context.Context, sel ast.Selectio
 			out.Values[i] = graphql.MarshalString("SpacesContent")
 		case "settings":
 			out.Values[i] = ec._SpacesContent_settings(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "selectedIds":
+			out.Values[i] = ec._SpacesContent_selectedIds(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}

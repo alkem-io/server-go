@@ -198,10 +198,15 @@ func TestIssuedPlatformRoleNotifications(t *testing.T) {
 	}), false, false)
 	ctx, pump := issuedNoticePump(t, f, "platform.role.changed.v1")
 	const change = `mutation($actor:UUID!,$roles:[String!]!){setPlatformRoles(actor:$actor,roles:$roles){id}}`
-	args := map[string]any{"actor": target, "roles": []string{"support"}}
+	args := map[string]any{"actor": target, "roles": []string{"feature-virtual-assistant"}}
+	require.Empty(t, f.do(t, f.admin, change, args).Errors)
+	feature := pump("platform.role.changed.v1", target, 0)
+	assertNoOutcomeCopies(t, ctx, f, feature)
+
+	args["roles"] = []string{"support", "feature-virtual-assistant", "feature-organization-creator"}
 	require.Empty(t, f.do(t, f.admin, change, args).Errors)
 	assertOutcomeRetriedAfterFaceReadFailure(t, ctx, f, "platform.role.changed.v1", target)
-	event := pump("platform.role.changed.v1", target, 0)
+	event := pump("platform.role.changed.v1", target, feature)
 	assertOutcomeEmail(t, ctx, f, event, "platform_admin_user_global_role_changed", operator,
 		"Global role change on Alkemio: Role recipient - added - support", "Action carried out by: Ada Admin.")
 	require.Empty(t, f.do(t, f.admin, change, args).Errors)
@@ -212,7 +217,7 @@ func TestIssuedPlatformRoleNotifications(t *testing.T) {
 		"Global role change on Alkemio: Role recipient - removed - support", "removed - support")
 	var count int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND kind='platform.role.changed.v1'`, target).Scan(&count))
-	require.Equal(t, 2, count)
+	require.Equal(t, 3, count)
 	require.Positive(t, deliverIssuedNotices(t, ctx, f)["platform_admin_user_global_role_changed:email"])
 
 	args["roles"] = []string{"support"}
@@ -223,6 +228,32 @@ func TestIssuedPlatformRoleNotifications(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM notification WHERE outbox_id=$1) +
 		(SELECT count(*) FROM notification_delivery WHERE outbox_id=$1)`, parked).Scan(&count))
 	require.Zero(t, count)
+}
+
+func TestPostReactorIdentitiesUsePlatformReadUsers(t *testing.T) {
+	f := newOutcomePostFixture(t)
+	member, _ := inviteUser(t, f.pool, "Reactor")
+	f.grant(t, member, f.space, "member")
+	post := createOutcomePost(t, f, f.admin, f.space, "text", "Reaction post", nil, true)
+	const react = `mutation($id:UUID!){react(post:$id,emoji:"heart"){id}}`
+	require.Empty(t, f.do(t, member, react, map[string]any{"id": post}).Errors)
+	const reactions = `reactions{total reactors{emoji actor{id}}}`
+	const read = `query($id:UUID!){post(id:$id){` + reactions + `}}`
+	const node = `query($id:UUID!){node(id:$id){... on Post{` + reactions + `}}}`
+	const subtree = `query($id:UUID!){subtree(root:$id,maxDepth:0,includeRoot:true){edges{node{... on Post{` + reactions + `}}}}}`
+	face := `{"reactions":{"total":1,"reactors":[{"emoji":"heart","actor":{"id":"` + member.String() + `"}}]}}`
+	for _, entry := range []struct{ query, want string }{
+		{read, `{"post":` + face + `}`},
+		{node, `{"node":` + face + `}`},
+		{subtree, `{"subtree":{"edges":[{"node":` + face + `}]}}`},
+	} {
+		answer := f.do(t, f.admin, entry.query, map[string]any{"id": post})
+		require.Empty(t, answer.Errors)
+		require.JSONEq(t, entry.want, string(answer.Data))
+	}
+	answer := f.do(t, entity.AnonymousActorID, read, map[string]any{"id": post})
+	require.Empty(t, answer.Errors)
+	require.JSONEq(t, `{"post":{"reactions":{"total":1,"reactors":null}}}`, string(answer.Data))
 }
 
 func TestIssuedForumAndReactionNotifications(t *testing.T) {
@@ -274,6 +305,8 @@ func TestIssuedForumAndReactionNotifications(t *testing.T) {
 	require.Zero(t, suppressedCopies)
 	post := createOutcomePost(t, f, f.admin, f.space, "text", "Reaction post", nil, true)
 	const react = `mutation($id:UUID!,$reaction:String){react(post:$id,emoji:$reaction){id}}`
+	require.Empty(t, f.do(t, member, react, map[string]any{"id": discussion, "reaction": "heart"}).Errors)
+	assertNoOutcomeCopies(t, ctx, f, pump("post.reaction_added.v1", discussion, 0))
 	require.Empty(t, f.do(t, member, react, map[string]any{"id": post, "reaction": "clapping-hands"}).Errors)
 	fact := pump("post.reaction_added.v1", post, 0)
 	assertOutcomeEmail(t, ctx, f, fact, "space_collaboration_callout_reaction", f.admin,
@@ -287,6 +320,15 @@ func TestIssuedForumAndReactionNotifications(t *testing.T) {
 	channels := deliverIssuedNotices(t, ctx, f)
 	require.Positive(t, channels["forum_discussion:email"])
 	require.Positive(t, channels["space_collaboration_callout_reaction:email"])
+}
+
+func assertNoOutcomeCopies(t *testing.T, ctx context.Context, f *inviteFixture, id int64) {
+	t.Helper()
+	var copies int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM notification WHERE outbox_id=$1) +
+		(SELECT count(*) FROM notification_delivery WHERE outbox_id=$1)`, id).Scan(&copies))
+	require.Zero(t, copies)
 }
 
 func assertOutcomeRetriedAfterFaceReadFailure(t *testing.T, ctx context.Context, f *inviteFixture, source string, subject uuid.UUID) {

@@ -893,7 +893,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   ) END::boolean AS template_ready,
   -- the page-read extras above, each only where the row's tier allows the field; an absent value or an unrequested
   -- extra is decided before the tier is looked at, so a card that requested none scans no field list
-  (CASE WHEN h.x_kind IS NOT NULL AND 'kind'=ANY(a.allowed_fields) THEN h.x_kind END)::text AS template_kind,
+  (CASE WHEN h.x_kind IS NOT NULL AND a.allowed_fields&&ARRAY['kind','body'] THEN h.x_kind END)::text AS template_kind,
   (CASE WHEN h.x_body_id IS NOT NULL AND 'body'=ANY(a.allowed_fields) THEN h.x_body_id END)::uuid AS body_id,
   (CASE WHEN h.x_provider_id IS NOT NULL AND 'provider'=ANY(a.allowed_fields) THEN h.x_provider_id END)::uuid AS provider_id,
   (CASE WHEN h.x_content_kind IS NOT NULL AND 'contentKind'=ANY(a.allowed_fields) THEN h.x_content_kind END)::text AS content_kind,

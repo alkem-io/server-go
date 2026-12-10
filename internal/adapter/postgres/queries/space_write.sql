@@ -64,8 +64,11 @@ WHERE a.authz_fact_domain IS NULL OR v.value=ANY(a.authz_fact_domain)
 ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value;
 
 -- name: TouchSpace :exec
--- The supplied settings keys merge over the stored ones in the UPDATE itself.
-WITH changed AS (UPDATE space SET settings=settings||COALESCE(sqlc.narg(settings)::jsonb,'{}'::jsonb),updated_at=now()
+-- Merge supplied keys into the stored settings. An explicit JSON null removes a key.
+WITH changed AS (UPDATE space SET
+ settings=(settings||COALESCE(sqlc.narg(settings)::jsonb,'{}'::jsonb))
+          -ARRAY(SELECT key FROM jsonb_each(sqlc.narg(settings)::jsonb) WHERE value='null'::jsonb),
+ updated_at=now()
  WHERE id=sqlc.arg(id)::uuid RETURNING id)
 UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM changed);
 

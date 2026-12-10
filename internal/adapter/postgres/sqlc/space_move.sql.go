@@ -71,6 +71,10 @@ func (q *Queries) KnowledgeConversionPosts(ctx context.Context, source uuid.UUID
 
 const ReadAgentKnowledge = `-- name: ReadAgentKnowledge :one
 SELECT (CASE WHEN p.entity_type='knowledge_base' THEN 'knowledge_base' ELSE a.knowledge_kind END)::text AS kind,
+ ((p.entity_type='knowledge_base' AND p.parent_id=a.id) IS TRUE)::boolean AS owned_knowledge,
+ COALESCE((SELECT (f.value).boolean_value FROM entity_fact f WHERE f.entity_id=p.id AND f.fact_id='contents_visible'
+  AND p.entity_type='knowledge_base' AND p.parent_id=a.id),
+  (SELECT (t.default_value).boolean_value FROM fact_type t WHERE t.entity_type='knowledge_base' AND t.fact_id='contents_visible'))::boolean AS contents_visible,
  COALESCE(CASE WHEN p.entity_type='space' THEN p.id END,'00000000-0000-0000-0000-000000000000')::uuid AS space,
  COALESCE((SELECT r.privilege::text FROM unnest(cfg.read_reference_privileges) r(field,control,privilege)
   WHERE r.field='knowledge' AND r.control='privilege'),'')::text AS reference_privilege
@@ -81,6 +85,8 @@ WHERE a.id=$1 AND a.entity_type='virtual_contributor'
 
 type ReadAgentKnowledgeRow struct {
 	Kind               string
+	OwnedKnowledge     bool
+	ContentsVisible    bool
 	Space              uuid.UUID
 	ReferencePrivilege string
 }
@@ -88,7 +94,13 @@ type ReadAgentKnowledgeRow struct {
 func (q *Queries) ReadAgentKnowledge(ctx context.Context, id uuid.UUID) (ReadAgentKnowledgeRow, error) {
 	row := q.db.QueryRow(ctx, ReadAgentKnowledge, id)
 	var i ReadAgentKnowledgeRow
-	err := row.Scan(&i.Kind, &i.Space, &i.ReferencePrivilege)
+	err := row.Scan(
+		&i.Kind,
+		&i.OwnedKnowledge,
+		&i.ContentsVisible,
+		&i.Space,
+		&i.ReferencePrivilege,
+	)
 	return i, err
 }
 

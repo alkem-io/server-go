@@ -20,6 +20,7 @@ identity_binding	unconfirmed	f	f
 membership_request:application	approved	f	t		
 membership_request:application	approving	f	t		
 membership_request:application	archived	f	t		
+membership_request:application	cancelled	f	t		
 membership_request:application	new	t	t		
 membership_request:application	rejected	f	t		
 membership_request:invitation	accepted	f	t		

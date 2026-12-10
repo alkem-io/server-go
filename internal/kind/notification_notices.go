@@ -39,6 +39,7 @@ type noticeCopy struct {
 	Preferences string
 	Date        string
 	Message     string
+	Roles       string
 	Action      string
 	ReplyTo     string
 	UnreadRooms []NotificationUnreadRoom
@@ -145,10 +146,6 @@ var emailTemplates = template.Must(template.New("notification").Parse(`
 {{define "chat_message"}}<p>Hi {{.FirstName}},</p>
 <p><b>{{.Author.DisplayName}}</b> {{.Action}} <a href="{{.SubjectURL}}">{{.Subject.DisplayName}}</a>.</p>
 <pre>{{.Message}}</pre><p><a href="{{.SubjectURL}}">HAVE A LOOK!</a></p>{{template "footer" .}}{{end}}
-{{define "chat_group_mention"}}<p>Hi {{.FirstName}},</p>
-<p><b>{{.Author.DisplayName}}</b> mentioned you in a group chat on Alkemio.</p>
-<p>Open Alkemio to read it in your messages.</p>
-<p><a href="{{.Origin}}" target="_blank" rel="noopener noreferrer">GO TO ALKEMIO</a></p>{{template "footer" .}}{{end}}
 {{define "chat_digest"}}<p>Hi {{.FirstName}},</p>
 <p>{{.Subject.DisplayName}} on Alkemio.</p><ul>
 {{range .UnreadRooms}}<li><a href="{{$.SubjectURL}}/?chat={{.ID}}">{{.Name}}</a> ({{.Count}})</li>{{end}}
@@ -196,4 +193,9 @@ Please reset your password immediately and contact Alkemio support so we can hel
 <p><a href="{{.AuthorURL}}">{{.Author.FirstName}}</a> has invited you to join {{.Subject.DisplayName}}.</p>
 <pre><i>{{.Message}}</i></pre>
 <p><a href="{{.SubjectURL}}">click here to accept or decline</a></p>{{end}}
+{{define "organization_email_invitation"}}
+<p><a href="{{.AuthorURL}}">{{.Author.DisplayName}}</a> has invited you to associate with {{.Subject.DisplayName}}.</p>
+<p>Offered roles: {{.Roles}}</p>
+{{if .Message}}<pre><i>{{.Message}}</i></pre>{{end}}
+<p><a href="{{.SubjectURL}}">Review the invitation</a></p>{{end}}
 `))

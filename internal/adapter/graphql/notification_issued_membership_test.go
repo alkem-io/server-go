@@ -259,6 +259,33 @@ func deliverIssuedNotices(t *testing.T, ctx context.Context, f *inviteFixture) m
 	return delivered
 }
 
+func TestOrganizationAdminNoticesHideAfterRoleLoss(t *testing.T) {
+	f := newInviteFixture(t)
+	enableIssuedNotificationGraph(t, f, nil)
+	org := inviteOrganization(t, f.pool, f.admin, "Membership notice organization")
+	admin, _ := inviteUser(t, f.pool, "Associate admin")
+	f.grant(t, admin, org, "associate")
+	f.grant(t, admin, org, "admin")
+	applicant, _ := inviteUser(t, f.pool, "Organization applicant")
+	ctx, pump := issuedNoticePump(t, f, requestNoticeFact)
+	const apply = `mutation($actor:UUID!,$target:UUID!){apply(actor:$actor,target:$target,answers:[]){request{id}}}`
+	require.Empty(t, f.do(t, applicant, apply, map[string]any{"actor": applicant, "target": org}).Errors)
+	pump(requestNoticeFact, org, 0)
+	read := func() string {
+		t.Helper()
+		result := f.do(t, admin, `{notifications(categories:[ORGANIZATION]){edges{node{type}}}}`, nil)
+		require.Empty(t, result.Errors)
+		return string(result.Data)
+	}
+	const purpose = `"type":"organization_associate_application"`
+	require.Contains(t, read(), purpose)
+	_, err := f.pool.Exec(ctx, "DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2 AND role::text='admin'", admin, org)
+	require.NoError(t, err)
+	require.NotContains(t, read(), purpose)
+	f.grant(t, admin, org, "admin")
+	require.Contains(t, read(), purpose, "the notice stays stored and is visible once the admin role returns")
+}
+
 // A top-level space is closed to its parent rights: an invitee or a declined applicant holds READ_META on it,
 // never READ, and must still receive the notices addressed to them (by email and in the inbox).
 func TestIssuedMembershipNoticesReachOutsidersOfClosedSpace(t *testing.T) {

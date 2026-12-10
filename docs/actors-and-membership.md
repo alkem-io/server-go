@@ -76,6 +76,8 @@ Handles are unique per entity type and parent. Virtual contributor handles are u
 
 Related mutations in the same schema file: `setLabels` (tags, skills, keywords), `upsertLink` and `deleteLink` (profile links), `updateAgent` (agent configuration, knowledge source, `listed`, search visibility) and `setOrganizationVerification`.
 
+A contributor's manager can read and set `knowledgeContentsVisible` when the selected source is the contributor's own knowledge base. The setting uses the existing `contents_visible` fact and the contributor's `UPDATE` privilege. An omitted setting preserves the current value.
+
 Organization verification is a state machine in `lifecycle_transition` (kind `organization:verification`). `OrganizationVerification.Apply` in `internal/app/actor_verification.go` reads the edge for the event and checks that edge's one privilege on the organization.
 
 | From | Event | To | Privilege |
@@ -249,6 +251,10 @@ A request stores the roles it is for (the entry role first), a welcome message o
 Acceptance grants the entry role, then each extra role. An extra role that cannot be granted is recorded in `withheld_roles` with a reason (`role_limits`, `standing_lost`, `self_offer`, `offerer_deleted`) and the acceptance still succeeds. The seeded rules give the accept privilege to the admins of the invited actor's account: a user for itself, an organization's admins and owners for the organization.
 
 `resendInvitation(id)` sends a pending email invitation again, under `INVITE` and a per recipient rate limit. `requests(resource | actor, state)` pages requests, and `Viewer.pendingInvitations` and `Viewer.pendingApplications` list the caller's own open ones, including invitations to actors the caller acts for.
+
+An organization invitation to an unregistered address uses an email-only purpose. The initial send and the resend name the inviting actor, the organization and the offered roles, and link to pending invitations.
+
+An applicant may withdraw a new application through `respondToRequest(id, "cancel")` using `DELETE` on their request. The runner records `cancelled`, removes the request from pending lists and allows a new application.
 
 ### Offers
 

@@ -97,6 +97,7 @@ type Agent implements Node & Actor {
   engine: AiEngine
   knowledgeKind: String
   knowledgeDescription: String
+  knowledgeContentsVisible: Boolean @goField(forceResolver: true) # the selected owned knowledge base, for its contributor's managers
   config: JSON @goField(forceResolver: true) # declared readable paths
   knowledge: Space
   modelCard: AgentModelCard
@@ -136,7 +137,7 @@ extend type Mutation {
   setOrganizationVerification(id: UUID!, event: String!): Organization!
   parkActor(id: UUID!, mode: ParkMode!): ParkResult! # KEPT only. SCRUB_NOT_AVAILABLE otherwise.
   restoreActor(id: UUID!): Actor! # RESTORE_NOT_AVAILABLE for now.
-  updateAgent(id: UUID!, config: JSON, knowledge: UUID, listed: Boolean, searchVisibility: SearchVisibility): Agent!
+  updateAgent(id: UUID!, config: JSON, knowledge: UUID, listed: Boolean, searchVisibility: SearchVisibility, knowledgeContentsVisible: Boolean): Agent!
   updateActor(id: UUID!, about: UpdateAboutInput, handle: String, tags: [String!], fields: JSON): Actor!
   setLabels(input: SetLabelsInput!): Node!
   upsertLink(owner: UUID!, id: UUID, role: String!, uri: String!, title: String, description: String, file: UUID, sortOrder: Int): Node!

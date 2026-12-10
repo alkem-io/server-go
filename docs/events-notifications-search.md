@@ -179,7 +179,7 @@ The `activity` table is an append-only event log, range-partitioned by `created_
 
 The `activity.materialize` handler re-reads the source outbox row, verifies that the message matches it, redacts erased actor facts from the payload, and inserts one row whose `id`, `type`, `actor_id`, `subject_id`, `scope_id` (containing space) and `root_id` (top-level space) come from the SQL function `activity_projection`. The insert is skipped when the row already exists, when a referenced entity is gone, or when the kind's activity retention has passed. The handler reports the outcome as `applied`, `duplicate`, `invalid`, `not_selected` or `activation_age_exceeded`. After commit a `created` live signal goes to the spaces above the scope.
 
-Kinds bound to `activity` include the `activity.*` family, `post.published.v1`, `post.response.created.v1` and `member.joined.v1`.
+Kinds bound to `activity` include the `activity.*` family, `post.published.v1`, `post.response.created.v1` and `member.joined.v1`. Creating a text response or task under a published post in a space records `post-created` activity.
 
 The two whiteboard content kinds are enqueued by the collaboration service's save, not by a GraphQL mutation. A live editing connection is noted the first time it changes a whiteboard; the next save records the document's new version and, in the same transaction, one fact per noted connection, attributed to that connection's editor (`SaveCollaborationDocument` in `internal/adapter/postgres/collaboration.go`). `activity.whiteboard.framing.content.modified.v1` is for a whiteboard that is a callout's content, `activity.whiteboard.content.modified.v1` for one that is a response. A save attempt carries its editors once, so a failed save records no activity for them.
 
@@ -189,7 +189,7 @@ The GraphQL queries `activity` and `spaceActivity` (`internal/adapter/graphql/sc
 
 ### Purposes
 
-A notification purpose is an `attribute_type` row with `kind = 'notification'`. The seed declares 48. Each declares:
+A notification purpose is an `attribute_type` row with `kind = 'notification'`. Each declares:
 
 | Option | Meaning |
 |---|---|
@@ -201,7 +201,7 @@ A notification purpose is an `attribute_type` row with `kind = 'notification'`. 
 | `debounce` | Per channel: `mode` (`immediate`, `leading` or `digest`) with `quiet` and `max` in seconds |
 | `channels_by_actor_kind` | Channel restrictions by recipient type; guests receive none |
 | `support_fallback` | Whether an email may go to the platform support address when there is no other destination |
-| `source_privilege` | The privilege a recipient must hold on the fact's aggregate, and on every space or room an inbox notice references; `READ` when absent (see below) |
+| `source_privilege` | The privilege a recipient must hold on the fact's aggregate and the source of an inbox notice. The default is `READ`. |
 
 `db/notification-catalog.tsv` lists the user-facing purposes with their category, channels and defaults, and is read by the test fixtures in `internal/testkit`. Clients read the live registry through the `notificationKinds` query.
 
@@ -209,7 +209,7 @@ For example, `post.published.v1` produces `post_published`, `member.joined.v1` p
 
 Most purposes are `immediate` on every channel. The two conversation-message purposes are `digest` on push and email, and the reaction purpose is `leading` on email.
 
-Four purposes declare `source_privilege: READ_META`: `invitation_received`, `organization_invited_to_space`, `vc_invited` and `user_membership_space_community_joined` (which also carries the declined-application notice). They are addressed to actors outside the space: an invitee, the admins of an invited organization or virtual contributor, a declined applicant. Such an actor holds `READ_META` on the space, the card they are shown, but not `READ`: on a top-level space (`parent_rights_policy` `closed`) the invitee role grants `READ` only under `inherit`, and an applicant holds no role. `READ_META` lapses with the space as `READ` does, so an archived or deleted space reaches no one. Every other purpose keeps the `READ` default.
+Four purposes declare `source_privilege: READ_META`: `invitation_received`, `organization_invited_to_space`, `vc_invited` and `user_membership_space_community_joined` (which also carries the declined-application notice). They are addressed to actors outside the space: an invitee, the admins of an invited organization or virtual contributor, a declined applicant. Such an actor holds `READ_META` on the space, the card they are shown, but not `READ`: on a top-level space (`parent_rights_policy` `closed`) the invitee role grants `READ` only under `inherit`, and an applicant holds no role. `READ_META` lapses with the space as `READ` does, so an archived or deleted space reaches no one. Organization applications, associate joins and invitation outcomes addressed to organization admins require `GRANT` on the organization. Support fallback for applications still routes to the configured email destination.
 
 ### Intake
 
@@ -236,7 +236,7 @@ If the source or its sender has been removed or erased by the time intake runs, 
 - `payload` is frozen at intake (names, titles, references).
 - `state` is `unread`, `read` or `archived`; marks are the recipient's own data.
 
-A notice is listed only while its reader still holds the purpose's `source_privilege` on every space and room the payload references (`refs.spaces`, `refs.rooms`); a contact-message notice is also checked for `READ` on the message's scope. Losing the privilege hides the notice without deleting it.
+A notice is listed only while its reader still holds the purpose's source privilege on each referenced space and room. A purpose that declares its source privilege uses organization references when the payload has no space reference. A contact-message notice also requires `READ` on the message's scope. Losing the privilege hides the notice without deleting it.
 
 Clients use `notifications` (paged, filterable by category, archived rows hidden), `viewer.unread`, `markNotifications`, and the `notificationsUnreadCount` subscription. The inbox is the caller's own; an anonymous caller gets an empty page.
 

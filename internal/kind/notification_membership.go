@@ -226,7 +226,7 @@ func spaceMembershipCopy(s membershipNoticeSource, origin string, faces map[uuid
 }
 
 func spaceInvitationAdmins(s membershipNoticeSource) NotificationAudience {
-	return membershipAdmins(s).when(s.ResourceType == "space" && s.State != "" &&
+	return recipientsAt(s.Scope, "admin").users().except(s.Attribution.Effective).when(s.ResourceType == "space" && s.State != "" &&
 		s.membershipNoticeFact.RequestKind == "membership_invitation" &&
 		(s.TargetType == "user" || s.TargetType == "organization" || s.TargetType == "virtual_contributor" && s.State == "rejected"))
 }

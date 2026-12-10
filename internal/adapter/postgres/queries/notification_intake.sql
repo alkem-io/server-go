@@ -118,11 +118,12 @@ WHERE NOT face_is_fixed(cfg.options);
 
 -- name: PendingNotificationInvitation :one
 SELECT e.parent_id AS resource, (o.payload#>>'{attribution,effective}')::uuid AS author,
+       parent.entity_type::text AS resource_type, r.roles::text[] AS roles,
        COALESCE(r.email,'')::text AS address, COALESCE(r.message,'')::text AS message
 FROM outbox o
 JOIN membership_request r ON r.id=(o.payload->>'request_id')::uuid
 JOIN entity e ON e.id=r.id AND e.parent_id=o.aggregate_id
-JOIN space s ON s.id=e.parent_id
+JOIN entity parent ON parent.id=e.parent_id AND parent.entity_type IN ('space','organization')
 WHERE o.id=sqlc.arg(outbox_id)::bigint AND r.kind='platform_invitation'
   AND r.state='invited' AND r.email IS NOT NULL
   AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp());

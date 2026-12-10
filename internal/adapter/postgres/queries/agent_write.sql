@@ -52,9 +52,16 @@ WITH changed AS (
   knowledge_kind=CASE WHEN sqlc.narg(knowledge)::uuid IS NULL THEN knowledge_kind ELSE 'space' END,
   listed=COALESCE(sqlc.narg(listed)::boolean,listed),
   discovery_scope=COALESCE(sqlc.narg(discovery)::public.discovery_scope,discovery_scope)
- WHERE id=sqlc.arg(id)::uuid AND entity_type='virtual_contributor' RETURNING id,ai_persona_id
+ WHERE id=sqlc.arg(id)::uuid AND entity_type='virtual_contributor' RETURNING id,ai_persona_id,knowledge_entity_id
 ), persona AS (
  UPDATE ai_persona p SET config=sqlc.narg(config)::jsonb
  FROM changed WHERE p.id=changed.ai_persona_id AND sqlc.narg(config)::jsonb IS NOT NULL RETURNING p.id
+), visibility AS (
+ INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+ SELECT kb.id,kb.entity_type,'contents_visible',ROW('boolean',sqlc.narg(knowledge_contents_visible)::boolean,NULL,NULL)::public.authz_scalar
+ FROM changed a JOIN entity kb ON kb.id=a.knowledge_entity_id AND kb.parent_id=a.id AND kb.entity_type='knowledge_base'
+ WHERE sqlc.narg(knowledge_contents_visible)::boolean IS NOT NULL
+ ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value RETURNING entity_id
 )
-UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM changed UNION ALL SELECT id FROM persona);
+UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM changed UNION ALL SELECT id FROM persona UNION ALL SELECT entity_id FROM visibility)
+ AND (sqlc.narg(knowledge_contents_visible)::boolean IS NULL OR EXISTS(SELECT FROM visibility));

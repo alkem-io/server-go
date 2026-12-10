@@ -3,6 +3,7 @@ package kind
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,12 +18,14 @@ type FixedEmailDraft struct {
 }
 
 type NotificationIntakeReader interface {
-	PendingNotificationInvitation(context.Context, int64) (bool, error)
+	PendingNotificationInvitation(context.Context, int64) (string, error)
 }
 
 type NotificationInvitation struct {
 	Resource uuid.UUID
 	Author   uuid.UUID
+	Type     string
+	Roles    []string
 	Address  string
 	Message  string
 }
@@ -40,11 +43,15 @@ var fixedNotificationEmails = map[string]FixedNotificationEmail{
 		if err := json.Unmarshal(event.Payload, &fact); err != nil || fact.Direction != "outbound" {
 			return nil, err
 		}
-		applies, err := reader.PendingNotificationInvitation(ctx, id)
-		if err != nil || !applies {
+		resourceType, err := reader.PendingNotificationInvitation(ctx, id)
+		if err != nil || resourceType == "" {
 			return nil, err
 		}
-		return []FixedEmailDraft{{Purpose: "space_community_invitation_user_platform", Selector: "invitation"}}, nil
+		purpose := "space_community_invitation_user_platform"
+		if resourceType == "organization" {
+			purpose = "organization_associate_invitation_user_platform"
+		}
+		return []FixedEmailDraft{{Purpose: purpose, Selector: "invitation"}}, nil
 	},
 	"identity.email_changed.v1": fixedEmailChangeReceipts,
 }
@@ -55,9 +62,13 @@ var notificationAttempts = map[string]NotificationAttempt{
 		if err != nil {
 			return "", nil, err
 		}
-		space, author := faces[invite.Resource], faces[invite.Author]
-		payload, err := emailNotice("invitation", "Invitation to join "+space.DisplayName, noticeCopy{
-			Subject: space, Author: author, Message: invite.Message,
+		resource, author := faces[invite.Resource], faces[invite.Author]
+		name, subject := "invitation", "Invitation to join "+resource.DisplayName
+		if invite.Type == "organization" {
+			name, subject = "organization_email_invitation", "Invitation to associate with "+resource.DisplayName
+		}
+		payload, err := emailNotice(name, subject, noticeCopy{
+			Subject: resource, Author: author, Message: invite.Message, Roles: strings.Join(invite.Roles, ", "),
 			SubjectURL: origin + "/home?dialog=invitations", AuthorURL: origin + author.Path,
 		})
 		return invite.Address, payload, err

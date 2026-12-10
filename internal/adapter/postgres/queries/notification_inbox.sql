@@ -9,6 +9,7 @@ WITH retained AS MATERIALIZED (
     SELECT n.id,n.created_at,n.payload,n.state,n.read_at,purpose.name AS type,
            (purpose.options->>'category')::text AS category,
            needed.contact, contact_scope.scope_id AS contact_scope,
+           purpose.options ? 'source_privilege' AS has_source_privilege,
            COALESCE((purpose.options->>'source_privilege')::authz_privilege,sqlc.arg(privilege)::authz_privilege) AS privilege
     FROM retained n JOIN attribute_type purpose ON purpose.id=n.type_id AND purpose.kind=n.type_kind
     CROSS JOIN LATERAL (
@@ -24,7 +25,9 @@ WITH retained AS MATERIALIZED (
     ) contact_scope ON true
 ), source_refs AS MATERIALIZED (
     SELECT id,created_at,jsonb_array_elements_text(
-        COALESCE(payload#>'{refs,spaces}','[]') || COALESCE(payload#>'{refs,rooms}','[]'))::uuid AS source_id,privilege
+        COALESCE(payload#>'{refs,spaces}',
+                 CASE WHEN has_source_privilege THEN payload#>'{refs,organizations}' END,
+                 '[]') || COALESCE(payload#>'{refs,rooms}','[]'))::uuid AS source_id,privilege
     FROM sources
     UNION ALL SELECT id,created_at,contact_scope,sqlc.arg(privilege)::authz_privilege FROM sources WHERE contact
 ), readable AS MATERIALIZED (

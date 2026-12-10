@@ -335,7 +335,13 @@ func (c *spaceCopier) write(ctx context.Context, node *sourceNode, parent uuid.U
 	if level == 0 {
 		placed = c.plans
 	}
-	if _, err := writeSpaceBody(ctx, c.tx, entity, account, c.origin, node.Body, roles, placed, c.copyPost); err != nil {
+	body := node.Body
+	if c.origin != nil && account == nil {
+		if _, err := body.prepareSubspaceSidebar(); err != nil {
+			return err
+		}
+	}
+	if _, err := writeSpaceBody(ctx, c.tx, entity, account, c.origin, body, roles, placed, c.copyPost); err != nil {
 		return err
 	}
 	if err := c.tx.SpaceCopy(ctx, node.Target, parent, node.Body.Profile.Description); err != nil {
@@ -357,6 +363,28 @@ func (c *spaceCopier) write(ctx context.Context, node *sourceNode, parent uuid.U
 		}
 	}
 	return nil
+}
+
+// Subspaces use the first phase's sidebar when the template has no space-wide sidebar.
+func (body *SpaceBody) prepareSubspaceSidebar() (json.RawMessage, error) {
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(body.Settings, &settings); err != nil {
+		return nil, err
+	}
+	if sidebar, explicit := settings["subspace_sidebar"]; explicit || len(body.Stages) == 0 {
+		return sidebar, nil
+	}
+	var stage struct{ Sidebar json.RawMessage }
+	if err := json.Unmarshal(body.Stages[0].Settings, &stage); err != nil || stage.Sidebar == nil {
+		return nil, err
+	}
+	if settings == nil {
+		settings = make(map[string]json.RawMessage)
+	}
+	settings["subspace_sidebar"] = stage.Sidebar
+	var err error
+	body.Settings, err = json.Marshal(settings)
+	return stage.Sidebar, err
 }
 
 // visit calls fn on node and on every descendant write copies: admitted and readable.

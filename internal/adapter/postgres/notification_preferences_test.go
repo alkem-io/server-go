@@ -16,7 +16,7 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-func TestNotificationSettingsReplaceOverrides(t *testing.T) {
+func TestNotificationSettingsPatchOverrides(t *testing.T) {
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	owner, err := testkit.SeedUserGraph(ctx, pool, &user.User{Email: "preference-owner@example.test", FirstName: "Preference", LastName: "Owner"}, "Preference owner")
@@ -65,6 +65,9 @@ func TestNotificationSettingsReplaceOverrides(t *testing.T) {
 	_, err = set(owner, owner, both)
 	require.NoError(t, err)
 	_, err = set(owner, owner, "")
+	require.NoError(t, err)
+	require.Equal(t, []preference{{"organization_message_sender", true, false, false}}, read())
+	_, err = set(owner, owner, `{"organization_message_sender":{"email":true,"push":true}}`)
 	require.NoError(t, err)
 	require.Empty(t, read())
 }

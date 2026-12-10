@@ -51,6 +51,7 @@ WITH retained AS MATERIALIZED (
     SELECT n.id,n.created_at,n.payload,n.state,n.read_at,purpose.name AS type,
            (purpose.options->>'category')::text AS category,
            needed.contact, contact_scope.scope_id AS contact_scope,
+           purpose.options ? 'source_privilege' AS has_source_privilege,
            COALESCE((purpose.options->>'source_privilege')::authz_privilege,$8::authz_privilege) AS privilege
     FROM retained n JOIN attribute_type purpose ON purpose.id=n.type_id AND purpose.kind=n.type_kind
     CROSS JOIN LATERAL (
@@ -66,7 +67,9 @@ WITH retained AS MATERIALIZED (
     ) contact_scope ON true
 ), source_refs AS MATERIALIZED (
     SELECT id,created_at,jsonb_array_elements_text(
-        COALESCE(payload#>'{refs,spaces}','[]') || COALESCE(payload#>'{refs,rooms}','[]'))::uuid AS source_id,privilege
+        COALESCE(payload#>'{refs,spaces}',
+                 CASE WHEN has_source_privilege THEN payload#>'{refs,organizations}' END,
+                 '[]') || COALESCE(payload#>'{refs,rooms}','[]'))::uuid AS source_id,privilege
     FROM sources
     UNION ALL SELECT id,created_at,contact_scope,$8::authz_privilege FROM sources WHERE contact
 ), readable AS MATERIALIZED (
@@ -74,7 +77,7 @@ WITH retained AS MATERIALIZED (
                                              FROM source_refs WHERE source_id IS NOT NULL),false) v(target,privilege,allowed,proofs)
     WHERE v.allowed
 ), page AS MATERIALIZED (
-    SELECT n.id, n.created_at, n.payload, n.state, n.read_at, n.type, n.category, n.contact, n.contact_scope, n.privilege,row_number() OVER (ORDER BY n.created_at DESC,n.id DESC) AS position
+    SELECT n.id, n.created_at, n.payload, n.state, n.read_at, n.type, n.category, n.contact, n.contact_scope, n.has_source_privilege, n.privilege,row_number() OVER (ORDER BY n.created_at DESC,n.id DESC) AS position
     FROM sources n
     WHERE NOT EXISTS (
         SELECT FROM source_refs s WHERE (s.created_at,s.id)=(n.created_at,n.id)

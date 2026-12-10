@@ -19,11 +19,9 @@ type NotificationPurpose struct {
 	Defaults map[string]bool `json:"defaults"`
 }
 
-type NotificationPreference struct {
-	PurposeID uuid.UUID `json:"purpose_id"`
-	InApp     bool      `json:"in_app"`
-	Email     bool      `json:"email"`
-	Push      bool      `json:"push"`
+type NotificationPreferencePatch struct {
+	Channels map[string]bool `json:"channels"`
+	Defaults map[string]bool `json:"defaults"`
 }
 
 func (p NotificationPurpose) EffectiveChannels(override map[string]*bool) map[string]any {
@@ -52,37 +50,34 @@ func setNotificationPreferences(ctx context.Context, tx SettingsTx, id uuid.UUID
 	if len(value) > 0 && json.Unmarshal(value, &choices) != nil {
 		return domain.ErrInvalid
 	}
-	return tx.ReplaceNotificationPreferences(ctx, id, func(purposes []NotificationPurpose) ([]NotificationPreference, error) {
+	return tx.PatchNotificationPreferences(ctx, id, func(purposes []NotificationPurpose) (map[uuid.UUID]NotificationPreferencePatch, error) {
 		byName := make(map[string]NotificationPurpose, len(purposes))
 		for _, purpose := range purposes {
 			byName[purpose.Name] = purpose
 		}
-		overrides := make([]NotificationPreference, 0, len(choices))
+		patch := make(map[uuid.UUID]NotificationPreferencePatch, len(choices))
 		for name, channels := range choices {
 			purpose, ok := byName[name]
 			if !ok || channels == nil {
 				return nil, fmt.Errorf("notification purpose %q: %w", name, domain.ErrInvalid)
 			}
-			preference := NotificationPreference{PurposeID: purpose.ID, InApp: purpose.Defaults["inapp"], Email: purpose.Defaults["email"], Push: purpose.Defaults["push"]}
-			values := map[string]*bool{"inapp": &preference.InApp, "email": &preference.Email, "push": &preference.Push}
-			differs := false
+			edits := make(map[string]bool, len(channels))
 			for channel, choice := range channels {
-				current := values[channel]
-				if current == nil || choice == nil || !slices.Contains(purpose.Channels, channel) {
+				if choice == nil || !slices.Contains(purpose.Channels, channel) {
 					return nil, fmt.Errorf("notification channel %q for %q: %w", channel, name, domain.ErrInvalid)
 				}
-				if *choice != *current {
-					if slices.Contains(purpose.Locked, channel) {
+				if slices.Contains(purpose.Locked, channel) {
+					if *choice != purpose.Defaults[channel] {
 						return nil, fmt.Errorf("locked notification channel %q for %q: %w", channel, name, domain.ErrInvalid)
 					}
-					*current = *choice
-					differs = true
+					continue
 				}
+				edits[channel] = *choice
 			}
-			if differs {
-				overrides = append(overrides, preference)
+			if len(edits) > 0 {
+				patch[purpose.ID] = NotificationPreferencePatch{Channels: edits, Defaults: purpose.Defaults}
 			}
 		}
-		return overrides, nil
+		return patch, nil
 	})
 }

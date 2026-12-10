@@ -76,6 +76,23 @@ func TestSeedBootstrap(t *testing.T) {
 	})
 }
 
+func TestSeedSDGChoiceLabelsAndUpgrade(t *testing.T) {
+	pool, start := bootstrapFixture(t)
+	require.NoError(t, start(config.Bootstrap{}))
+	var id uuid.UUID
+	const choices = `FROM choice c JOIN choice_set cs ON cs.id=c.choice_set_id JOIN entity e ON e.id=cs.owner_entity_id WHERE e.handle='sdgs'`
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT c.id `+choices+` AND c.value='1 · No Poverty' AND c.settings->>'key'='sdg-1'`).Scan(&id))
+	_, err := pool.Exec(t.Context(), `UPDATE choice SET value='sdg-1',description='1 · No Poverty',settings='{}' WHERE id=$1`, id)
+	require.NoError(t, err)
+	require.NoError(t, start(config.Bootstrap{}))
+	var value, key string
+	var description *string
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT value,settings->>'key',description FROM choice WHERE id=$1`, id).Scan(&value, &key, &description))
+	require.Equal(t, "1 · No Poverty", value)
+	require.Equal(t, "sdg-1", key)
+	require.Nil(t, description)
+}
+
 func count(t *testing.T, pool *pgxpool.Pool, query string) int {
 	t.Helper()
 	var n int

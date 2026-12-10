@@ -280,13 +280,11 @@ func (f *templateFlow) write(ctx context.Context, tx Transaction, set StageWrite
 	}
 	f.reflowed = changes.reflowed
 	if set.Subspace {
-		var stored struct {
-			Sidebar json.RawMessage `json:"subspace_sidebar"`
-		}
-		if err := json.Unmarshal(source.Body.Settings, &stored); err != nil {
+		sidebar, err := source.Body.prepareSubspaceSidebar()
+		if err != nil {
 			return err
 		}
-		return writeStageSidebar(ctx, tx, set.Owner, stored.Sidebar)
+		return writeStageSidebar(ctx, tx, set.Owner, sidebar)
 	}
 	return repo.Touch(ctx, set.Owner)
 }

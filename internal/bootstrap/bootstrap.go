@@ -50,6 +50,7 @@ type Repository interface {
 	CreateAssistant(context.Context, Assistant) error
 	TemplateBound(context.Context, uuid.UUID, string) (bool, error)
 	EntityByHandle(context.Context, app.AuthorizationEntityType, *uuid.UUID, string) (uuid.UUID, error)
+	RepairSDGChoices(context.Context, uuid.UUID, []app.ChoiceInput) error
 	OwnerAccount(context.Context, uuid.UUID) (uuid.UUID, error)
 	MarkerExists(context.Context, string) (bool, error)
 	UserByEmail(context.Context, string) (uuid.UUID, error)
@@ -168,7 +169,10 @@ func (b *seed) classifications(ctx context.Context) error {
 		return err
 	}
 	key, description := "sdgs", "The UN Sustainable Development Goals."
-	_, err = b.repo.EntityByHandle(ctx, "template", &pack, key)
+	template, err := b.repo.EntityByHandle(ctx, "template", &pack, key)
+	if err == nil {
+		return b.repo.RepairSDGChoices(ctx, template, sdgs)
+	}
 	if !errors.Is(err, domain.ErrNotFound) {
 		return err
 	}

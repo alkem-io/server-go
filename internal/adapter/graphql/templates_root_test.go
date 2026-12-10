@@ -861,7 +861,7 @@ SELECT cs.owner_entity_id,cs.id,c.id FROM cs CROSS JOIN c`, f.privateRoot, f.str
 		}
 		Selected []struct{ ID uuid.UUID }
 	}
-	const fields = `id kind body { id entityType ... on Classification { label settings values { id value } selected { id } } }`
+	const fields = `id body { id entityType ... on Classification { label settings values { id value } selected { id } } }`
 	list := f.request(t, f.stranger, `query($space: UUID!) { templates(scope: $space, kind: CLASSIFICATION) { `+fields+` } }`, map[string]any{"space": f.privateRoot})
 	require.Empty(t, list.Errors)
 	var listed []struct {

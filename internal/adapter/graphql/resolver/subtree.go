@@ -514,7 +514,7 @@ func contentArmSelection(operation *graphql.OperationContext, selections ast.Sel
 func nodeSelection(operation *graphql.OperationContext, selections ast.SelectionSet) app.SpaceSelection {
 	selection := spaceSelection(operation, selections)
 	selection.Parents = selection.Parents || slices.Contains(selection.Fields, "space")
-	for _, field := range graphql.CollectFields(operation, selections, []string{"Document"}) {
+	for _, field := range graphql.CollectFields(operation, selections, []string{"Document", "Post"}) {
 		if field.Name == "url" {
 			selection.Parents = true
 			break
