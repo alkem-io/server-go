@@ -246,8 +246,31 @@ class AuthzSinglePathProbes(Fixture):
         out = self.gates('authz-single-path', ok=False)
         self.assertIn('internal/adapter/postgres/reads/shortcut.sql:2: calls the authorization evaluator', out)
         for line in range(1, len(names) + 1):
-            self.assertIn(f'scripts/shortcut.sh:{line}: calls the authorization evaluator', out)
+            self.assertIn(f'scripts/shortcut.sh:{line}: calls the authorization evaluator in a file the gate does not '
+                          'parse', out)
         self.assertEqual(out.count('scripts/shortcut.sh:'), len(names))
+
+    def test_other_file_types_count_every_line_naming_the_evaluator(self):
+        """The gate parses Go and SQL only. In any other file a name written as a call counts, comments included, and
+        so does a U& literal that can spell one; a long option (--) is not taken for a SQL comment."""
+        shell = 'scripts/ops.sh'
+        python = 'scripts/ops.py'
+        self.write(shell, '#!/bin/sh\npsql --no-psqlrc -c "SELECT authz_evaluate(d, false)"\n'
+                          '# authz_holders is for the guard\n'
+                          '# psql -c "SELECT authz_holders (t, p)"\n'
+                          'psql -c "SELECT \\"Authz_File_Access\\"(f)"\n')
+        self.write(python, 'import psycopg\n\n'
+                           "Q = 'SELECT U&\"\\\\0061uthz_subtree_batch\"(r)'\n"
+                           "E = \"SELECT U&'!0061uthz_evaluate(d)' UESCAPE '!'\"\n"
+                           "P = \"U&'plain' and U&''quoted'' spell no escape\"\n"
+                           "N = ('authz_native_check', 'matrix_media_access_row(x)')\n")
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            out = self.gates('authz-single-path', ok=False, snapshot=snapshot)
+            for path, line in ((shell, 2), (shell, 4), (shell, 5), (python, 3), (python, 4)):
+                self.assertIn(f'{path}:{line}: calls the authorization evaluator in a file the gate does not parse',
+                              out)
+            self.assertEqual(out.count(f'{shell}:') + out.count(f'{python}:'), 5)
 
     def test_go_comments_and_strings_do_not_call(self):
         self.write('internal/app/prose.go', 'package app\n\n'
@@ -294,8 +317,8 @@ class AuthzSinglePathProbes(Fixture):
         self.git('add', '-A')
         for snapshot in ('worktree', 'index'):
             out = self.gates('authz-single-path', ok=False, snapshot=snapshot)
-            for path in (escaped, script, go):
-                self.assertIn(f'{path}: SQL the lexer cannot read', out)
+            for path, line in ((escaped, 2), (script, 2), (go, 3)):
+                self.assertIn(f'{path}:{line}: calls the authorization evaluator in SQL the lexer cannot read', out)
 
     def test_listed_sql_the_lexer_cannot_read_passes(self):
         self.write(SCHEMA, '\\set ON_ERROR_STOP on\nSELECT authz_evaluate(d, false);\n')
@@ -334,7 +357,8 @@ class AuthzSinglePathProbes(Fixture):
     def test_go_string_counts_only_when_written_as_a_call(self):
         """A Go string is read as SQL: one naming an entry point counts only when it is written as a call."""
         path = 'internal/app/diagnostic.go'
-        self.write(path, 'package app\n\nvar err = fmt.Errorf("authz_evaluate failed: %w", cause)\n')
+        self.write(path, 'package app\n\nvar err = fmt.Errorf("authz_evaluate failed: %w", cause)\n'
+                         'var why = fmt.Errorf("authz_evaluate didn\'t return a verdict: %w", cause)\n')
         self.git('add', '-A')
         self.gates('authz-single-path', ok=True)
         self.write(path, 'package app\n\nvar err = fmt.Errorf("authz_evaluate(%s) failed: %w", d, cause)\n')
