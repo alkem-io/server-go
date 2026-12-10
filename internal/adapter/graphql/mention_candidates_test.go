@@ -140,7 +140,7 @@ func TestCommentMentionsUseTheNearestPrivateCommunityOverHTTP(t *testing.T) {
 		t.Helper()
 		reply := requestMentionPage(t, handler, f.member, room, prefix, 10, nil)
 		require.Empty(t, reply.Errors)
-		var ids []uuid.UUID
+		ids := make([]uuid.UUID, 0, len(reply.Data.MentionCandidates.Edges))
 		for _, edge := range reply.Data.MentionCandidates.Edges {
 			ids = append(ids, edge.Node.ID)
 		}
