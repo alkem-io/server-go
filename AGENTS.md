@@ -20,6 +20,9 @@ builds six binaries: Core (`cmd/core`: GraphQL, sessions, Matrix client-server r
 File (`cmd/file`), Collaboration (`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`), the
 importer (`cmd/importer/cmd`) and `cmd/kratos-capture`.
 
+`cmd/collaboration` and the four directories under `cmd/file` are imported code with their own layout. Each
+of the two trees has an `AGENTS.md`; read it before working there.
+
 **Stack**: Go (version from `go.mod`), chi, gqlgen (GraphQL), pgx/v5 with sqlc (PostgreSQL 18 plus the native
 authorization extension in `integration/authz/native/`), golang-migrate (embedded), NATS JetStream through a
 transactional outbox, Redis, Zap, testify, golangci-lint v2.
@@ -36,10 +39,13 @@ make check-gates          # source gates, no database needed
 make schema-check         # loads db/schema.sql into a throwaway PostgreSQL and runs the guard checks
 make lint                 # go vet and golangci-lint on changed packages; LINT_FULL=1 for the whole module
 make test                 # go test -race; needs DATABASE_URL, NATS_URL and REDIS_ADDR exported
+scripts/dev-test.sh ./internal/app/...   # go test for the named packages; starts and wires the services itself
 ```
 
-`make test` refuses to run without the three variables, and a skipped suite counts as a failure. The stack
-`make dev-up` starts provides the services. Code behind the `vips` build tag (`cmd/file`, the importer,
+`make test` refuses to run without the three variables, and a skipped suite counts as a failure. To test the
+packages you touched, use `scripts/dev-test.sh`: it starts PostgreSQL, NATS and Redis from the development
+stack when they are not running, migrates a database of its own (`alkemio_test`) and passes its arguments to
+`go test -race -count=1`. Code behind the `vips` build tag (`cmd/file`, the importer,
 `internal/adapter/imaging`) needs libvips, CGO and `make vips-check`; everything else builds without it.
 
 Before you call a change done, run what CI runs: `make check-gates drift-checks lint`, `make schema-check`
@@ -108,3 +114,5 @@ in `Input` and are unique per mutation, result types end in `Result` or carry th
 - Fail closed: no silent fallback, and no empty success in place of an error.
 - Never put production data, secrets or personal data into code, tests, fixtures or commits.
 - Skills for agents live in `.agents/skills/`; Claude Code reads them through the `.claude/skills` link.
+  `system-map` and `local-test-data` are reference pages. `add-graphql-operation`, `change-schema` and
+  `pre-pr-check` are procedures: follow the one that matches the task.

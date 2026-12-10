@@ -1,0 +1,41 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(make build:*)",
+      "Bash(make generate:*)",
+      "Bash(make gen-migration:*)",
+      "Bash(make gen-registry:*)",
+      "Bash(make gen-connections:*)",
+      "Bash(make sqlc:*)",
+      "Bash(make gqlgen:*)",
+      "Bash(make drift-checks:*)",
+      "Bash(make check-gates:*)",
+      "Bash(make check-gate-selftests:*)",
+      "Bash(make schema-check:*)",
+      "Bash(make lint:*)",
+      "Bash(make vips-check:*)",
+      "Bash(scripts/dev-test.sh:*)",
+      "Bash(bash scripts/dev-test.sh:*)",
+      "Bash(go build:*)",
+      "Bash(go vet:*)",
+      "Bash(go test:*)",
+      "Bash(go list:*)",
+      "Bash(go doc:*)",
+      "Bash(gofmt -l:*)",
+      "Bash(golangci-lint run:*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-edit.py\""
+          }
+        ]
+      }
+    ]
+  }
+}

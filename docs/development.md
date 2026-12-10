@@ -273,6 +273,14 @@ with the native extension), `NATS_URL` (NATS with JetStream) and `REDIS_ADDR`, a
 them. Skipped tests count as failures, with the exception of a short list of latency tests that need dedicated
 fixtures. Some packages also use Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store.
 
+`scripts/dev-test.sh <go test arguments>` runs chosen packages without that setup, for example
+`scripts/dev-test.sh -run '^TestInvite' ./internal/app`. It starts the `postgres`, `nats` and `redis` services
+of `deploy/dev/compose.yml` when they are not running, replaces and migrates the database `alkemio_test` on
+that PostgreSQL, and runs `go test -race -count=1` with the three variables set. The tests get a database of
+their own because several of them write rows straight into the database `DATABASE_URL` names; the development
+database `alkemio` is not touched. NATS and Redis are shared with a running Core. The script sets neither
+Elasticsearch nor the object store.
+
 ### Coverage ratchet
 
 `scripts/coverage.sh` runs the suite with a coverage profile over `./internal/...`, `./cmd/...` and
@@ -349,9 +357,12 @@ Runs on pull requests and on pushes to `develop` and `main`.
 
 | Workflow | Trigger | Effect |
 |---|---|---|
-| `build-push-deploy.yml` | push to `develop`, or manual | Builds and pushes six images tagged with the commit SHA, optionally runs the legacy import in the target environment, then moves Core, File and Collaboration to the new images. A manual run selects the environment (`dev`, `test` or `sandbox`) and the import mode. |
-| `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension. |
 | `build-release-registry.yml` | a published GitHub release | Builds and pushes the release images. |
+
+Two more workflows are kept in the directory but switched off by their file name, which ends in `.disabled`,
+so GitHub does not run them: `build-push-deploy.yml.disabled` (builds and pushes the six images for a commit
+and moves an environment to them) and `build-push-postgres.yml.disabled` (builds and pushes PostgreSQL with
+the native extension). Nothing is deployed from this repository until they are renamed back.
 
 ## Container images and releases
 

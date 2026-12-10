@@ -9,4 +9,8 @@ Claude Code sees the same guidance). Do not add project rules to this file; add 
 
 - Skills are canonical in `.agents/skills/` (shared with Codex); `.claude/skills` is a symlink to it. Never
   put a skill only under `.claude/`.
+- `.claude/settings.json` is shared. It allows the build, generator, gate, lint and test commands without a
+  prompt, and runs `.claude/hooks/guard-edit.py` before every file edit. The hook refuses an edit of generator
+  output (rule 1) and asks you before an edit under `db/seed/rules/` or `integration/authz/native/` (rule 5).
+  It sees edits made with the editing tools only; the drift check and the gates remain the proof.
 - `.claude/settings.local.json` is ignored by Git; keep personal settings there.
