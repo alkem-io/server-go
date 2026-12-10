@@ -123,7 +123,7 @@ type PostTemplateSource struct {
 	HasDocuments    bool
 	Rows            any // the rows CopyTemplateRows copies, as TemplateRows read them; nil: it reads them itself
 	documentCopies  map[uuid.UUID]*preparedPostDocumentCopy
-	blankOffice     map[uuid.UUID]*string // TFC3: standalone Callout template duplication.
+	blankOffice     map[uuid.UUID]*string // Standalone Callout template duplication.
 }
 
 type PostCreationRepository interface {

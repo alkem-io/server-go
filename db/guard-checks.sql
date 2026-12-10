@@ -2607,7 +2607,7 @@ BEGIN
  RAISE NOTICE 'ok membership_typed_actor_entry_and_agency_declarations';
 END $$;
 
--- C33: the ordinary and agency modes share one selector, including its accumulated floor.
+-- The ordinary and agency modes share one selector, including its accumulated floor.
 DO $$ DECLARE resource_ uuid; selector_ public.authz_actor_selector; mode_ boolean;
  member_key public.authz_credential_role_key; guest_key public.authz_credential_role_key;
  ordinary_ public.credential_allowed_role; agency_ public.credential_allowed_role;
