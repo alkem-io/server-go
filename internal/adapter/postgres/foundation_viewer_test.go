@@ -460,7 +460,7 @@ func TestUserReadRestrictedHTTPUsesCapturedRowsAndPrivateLeaves(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	require.Empty(t, undeclared.Errors, "an undeclared host has nothing to resolve: NOT_FOUND, homepage null")
 	require.Nil(t, undeclared.Data.Resolve.Homepage)
-	const face = `query UserFace($id: UUID!) {node(id:$id){id entityType ...on User{url about{displayName tagline description facets{namespace name value}} settings notificationPrefs}}}`
+	const face = `query UserFace($id: UUID!) {node(id:$id){id entityType ...on User{url about{displayName tagline description location facets{namespace name value}} settings notificationPrefs}}}`
 	for _, tc := range []struct {
 		name    string
 		actor   uuid.UUID
@@ -482,12 +482,18 @@ func TestUserReadRestrictedHTTPUsesCapturedRowsAndPrivateLeaves(t *testing.T) {
 			require.True(t, header.Has("READ_META"))
 			require.Equal(t, tc.private, header.Has("READ_USER_SETTINGS"))
 			t.Logf("activation target-User: %s READ=%t READ_META=%t READ_USER_SETTINGS=%t; private leaves follow SETTINGS", tc.name, header.Has("READ"), header.Has("READ_META"), header.Has("READ_USER_SETTINGS"))
+			location := map[string]any{"city": "Visible city", "country": "NL", "lat": float64(11), "lng": float64(21)}
 			if tc.private {
 				require.NotEqual(t, "null", string(result.Data.Node.Settings))
+				location["addressLine1"] = "Private street"
+				location["addressLine2"] = "Private unit"
+				location["stateOrProvince"] = "Private state"
+				location["postalCode"] = "Private postal"
 			} else {
 				require.JSONEq(t, `null`, string(result.Data.Node.Settings))
 				require.JSONEq(t, `null`, string(result.Data.Node.NotificationPrefs))
 			}
+			require.Equal(t, location, result.Data.Node.About.Location)
 		})
 	}
 	status, anonymous := request(t, userFoundationOperation, uuid.Nil, "", map[string]any{"origin": "/", "resolveHomepage": false})
