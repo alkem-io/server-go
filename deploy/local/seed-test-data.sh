@@ -84,8 +84,9 @@ login() {
 
 # gql <email> <query> [variables]: the response body.
 gql() {
+  local vars=${3:-'{}'}  # not "${3:-{\}}": bash 3.2 (macOS /bin/bash) keeps the backslash
   curl -sS -b "$jars/$1" -H 'Content-Type: application/json' -H "Origin: $base" \
-    -d "$(jq -n --arg q "$2" --argjson v "${3:-{\}}" '{query: $q, variables: $v}')" "$base/graphql"
+    -d "$(jq -n --arg q "$2" --argjson v "$vars" '{query: $q, variables: $v}')" "$base/graphql"
 }
 
 # accept <id|email> <space id>: log in as the user and accept the pending invitation to that space.
