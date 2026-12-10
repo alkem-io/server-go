@@ -265,7 +265,7 @@ func TestIssuedMembershipNoticesReachOutsidersOfClosedSpace(t *testing.T) {
 	f := newInviteFixture(t)
 	enableIssuedNotificationGraph(t, f, nil)
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"closed"}`)
-	ctx, pump := issuedNoticePump(t, f, requestNoticeFact, "membership.decided.v1")
+	ctx, pump := issuedNoticePump(t, f, requestNoticeFact, "membership.decided.v1", "chat.message.changed.v1")
 	delivered := func(id int64, purpose string, recipient uuid.UUID) {
 		t.Helper()
 		var count int
@@ -296,4 +296,24 @@ func TestIssuedMembershipNoticesReachOutsidersOfClosedSpace(t *testing.T) {
 	pump(requestNoticeFact, f.space, last)
 	require.Equal(t, "REJECTED", f.respond(t, f.admin, applied.Apply.Request.ID, "reject").RespondToRequest.Request.State)
 	delivered(pump("membership.decided.v1", f.space, 0), "user_membership_space_community_joined", applicant)
+
+	// The widening stops at the declaration. With invitation_received's source_privilege removed, the purpose falls
+	// back to READ: a second invitee gets nothing at intake, and the first invitee's notice drops out of their inbox.
+	// A wrong default or a COALESCE on the wrong side would keep both.
+	_, err := f.pool.Exec(ctx, `UPDATE attribute_type SET options=options-'source_privilege'
+		WHERE kind='notification' AND namespace='core' AND name='invitation_received'`)
+	require.NoError(t, err)
+	undeclared, _ := inviteUser(t, f.pool, "Undeclared purpose invitee")
+	answer = f.do(t, f.admin, inviteMutation, map[string]any{
+		"resource": f.space, "input": map[string]any{"actors": []uuid.UUID{undeclared}},
+	})
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	withheld := pump(requestNoticeFact, f.space, last)
+	var count int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM notification WHERE outbox_id=$1)+
+		(SELECT count(*) FROM notification_delivery WHERE outbox_id=$1)`, withheld).Scan(&count))
+	require.Zero(t, count, "a READ-gated purpose must not reach a READ_META holder at intake")
+	inbox := f.do(t, invitee, `{notifications(first:50){edges{node{type}}}}`, nil)
+	require.Empty(t, inbox.Errors)
+	require.NotContains(t, string(inbox.Data), `"type":"invitation_received"`, "the inbox hides a READ-gated notice from a READ_META holder")
 }

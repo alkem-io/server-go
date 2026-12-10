@@ -201,6 +201,7 @@ A notification purpose is an `attribute_type` row with `kind = 'notification'`. 
 | `debounce` | Per channel: `mode` (`immediate`, `leading` or `digest`) with `quiet` and `max` in seconds |
 | `channels_by_actor_kind` | Channel restrictions by recipient type; guests receive none |
 | `support_fallback` | Whether an email may go to the platform support address when there is no other destination |
+| `source_privilege` | The privilege a recipient must hold on the fact's aggregate, and on every space or room an inbox notice references; `READ` when absent (see below) |
 
 `db/notification-catalog.tsv` lists the user-facing purposes with their category, channels and defaults, and is read by the test fixtures in `internal/testkit`. Clients read the live registry through the `notificationKinds` query.
 
@@ -208,13 +209,15 @@ For example, `post.published.v1` produces `post_published`, `member.joined.v1` p
 
 Most purposes are `immediate` on every channel. The two conversation-message purposes are `digest` on push and email, and the reaction purpose is `leading` on email.
 
+Four purposes declare `source_privilege: READ_META`: `invitation_received`, `organization_invited_to_space`, `vc_invited` and `user_membership_space_community_joined` (which also carries the declined-application notice). They are addressed to actors outside the space: an invitee, the admins of an invited organization or virtual contributor, a declined applicant. Such an actor holds `READ_META` on the space, the card they are shown, but not `READ`: on a top-level space (`parent_rights_policy` `closed`) the invitee role grants `READ` only under `inherit`, and an applicant holds no role. `READ_META` lapses with the space as `READ` does, so an archived or deleted space reaches no one. Every other purpose keeps the `READ` default.
+
 ### Intake
 
 The `notifications.intake` handler (`MaterializeNotification` in `internal/adapter/postgres/notification_repo.go`) turns one fact into inbox rows and delivery rows in one transaction:
 
 1. **Claim.** It sets `notification_intake_complete` on the outbox row. If the flag was already set, the message is a duplicate and nothing happens. If the fact is older than the platform's activation window (24 hours in the seed), intake is skipped.
 2. **Resolve.** For each purpose whose `source_kinds` contains the fact's kind, the purpose's Go handler (`internal/kind/notification*.go`, registered with `RegisterNotification`) reads current state and returns an audience and a renderer. An audience is a set of named recipients, the holders of given roles on a resource, or a declared audience, minus exclusions such as the acting user.
-3. **Decide.** One SQL statement (`NotificationRecipientDecisions`) expands the audiences into recipients. It keeps only actors that are not parked and for whom the authorization check grants `read` on the fact's aggregate, evaluated as that recipient. It joins each recipient's stored preferences and remaining push allowance.
+3. **Decide.** One SQL statement (`NotificationRecipientDecisions`) expands the audiences into recipients. It keeps only actors that are not parked and for whom the authorization check grants the purpose's `source_privilege` (`READ` by default) on the fact's aggregate, evaluated as that recipient and decided per purpose, so one recipient can be kept for one purpose of a fact and withheld from another. It joins each recipient's stored preferences and remaining push allowance.
 4. **Select channels.** A channel is used when the purpose offers it, the recipient's preference (or the default) enables it, the recipient's actor kind allows it, and — for email — the recipient has an address.
 5. **Schedule.** `immediate` channels proceed. `leading` and `digest` channels go through a per-recipient window state that decides whether they proceed now; a digest that falls due is rendered later by the delivery worker.
 6. **Render and store.** The renderer produces the per-channel payload. In-app rows go to `notification`; email and push rows go to `notification_delivery`. An `inbox` live signal is sent to each recipient after commit.
@@ -232,6 +235,8 @@ If the source or its sender has been removed or erased by the time intake runs, 
 - The id is deterministic: a UUIDv5 of the recipient and `<outbox id>:<purpose>`. `created_at` is the event time. Redelivering or replaying a fact therefore writes the same rows.
 - `payload` is frozen at intake (names, titles, references).
 - `state` is `unread`, `read` or `archived`; marks are the recipient's own data.
+
+A notice is listed only while its reader still holds the purpose's `source_privilege` on every space and room the payload references (`refs.spaces`, `refs.rooms`); a contact-message notice is also checked for `READ` on the message's scope. Losing the privilege hides the notice without deleting it.
 
 Clients use `notifications` (paged, filterable by category, archived rows hidden), `viewer.unread`, `markNotifications`, and the `notificationsUnreadCount` subscription. The inbox is the caller's own; an anonymous caller gets an empty page.
 
