@@ -323,7 +323,8 @@ The three `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_
 changes the committed diff from the merge base to `HEAD` carries — privilege checks (lines inside a call of a named
 evaluator entry point, or holding an `authz_privilege` value), rule rows, enum and guard lines, kernel files,
 evaluator functions in `db/schema.sql`, the actor binding, and all other code. It over-reports on purpose: an extra
-line only routes a change to the evaluator's code owner.
+line only routes a change to the evaluator's code owner. SQL, including SQL in Go strings, is read with the gates'
+lexer (`sqlstmt`); a SQL source it cannot read fails the run rather than being left out.
 
 ### Schema check
 

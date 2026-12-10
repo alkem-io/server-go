@@ -3,7 +3,9 @@
 Reads the committed diff from merge-base(HEAD, base) to HEAD (base: --base, else gatelib's base ref). A changed line
 is a privilege check when it lies inside the argument list of a call to a named evaluator entry point, or when it
 holds an authz_privilege value in a file that calls one or sits under the query directories. Values are never followed
-through casts, CTEs or result columns: over-reporting only routes a change to the evaluator's code owner.
+through casts, CTEs or result columns: over-reporting only routes a change to the evaluator's code owner. SQL is
+read with sqlstmt.lex, the gates' one SQL lexer; Go strings are read as one SQL token stream, so a call concatenated
+from several strings is one call.
 """
 import argparse
 import bisect
@@ -24,8 +26,11 @@ GENERATED_DIRS = ('internal/adapter/postgres/sqlc/', 'internal/adapter/graphql/g
 CODE = ('.go', '.sql', '.in', '.tmpl')
 
 GO_CALL = re.compile(r'(?<!\w)(?:CheckPrivileges?|checkVisibleAction)\s*\(|\.\s*Decide\s*\(')
-SQL_CALL = re.compile(r'(?<![\w$])(?:authz_evaluate|authz_evaluate_bound|authz_subtree_batch|authz_holders|'
-                      r'authz_file_access|matrix_media_access|authz_native_check)\s*\(', re.I)
+SQL_ENTRY = ('authz_evaluate', 'authz_evaluate_bound', 'authz_subtree_batch', 'authz_holders', 'authz_file_access',
+             'matrix_media_access', 'authz_native_check')
+SQL_ENTRY_WORD = re.compile(r'(?<![\w$])(?:%s)(?![\w$])' % '|'.join(SQL_ENTRY), re.I)
+TEMPLATE_ACTION = re.compile(r'\{\{.*?\}\}', re.S)
+GO_ESCAPE = re.compile(r'\\.', re.S)
 
 
 def generated(path):
@@ -61,26 +66,9 @@ def go_scan(text):
     return ''.join(code), strings
 
 
-def sql_scan(text):
-    """The SQL text with -- and /* */ comments blanked; quoted strings and identifiers are kept."""
-    code, i, n = list(text), 0, len(text)
-    while i < n:
-        if text.startswith('--', i) or text.startswith('/*', i):
-            j = text.find('\n' if text[i] == '-' else '*/', i + 2)
-            j = n if j < 0 else j + (0 if text[i] == '-' else 2)
-            blank(code, i, j)
-            i = j
-        elif text[i] in '\'"':
-            j = text.find(text[i], i + 1)
-            i = n if j < 0 else j + 1
-        else:
-            i += 1
-    return ''.join(code)
-
-
-def call_spans(code, pattern):
-    """(start, end) of each call of `pattern` through its closing parenthesis (end of text when unbalanced)."""
-    for m in pattern.finditer(code):
+def go_calls(code):
+    """(start, end) of each named Go call through its closing parenthesis (end of text when unbalanced)."""
+    for m in GO_CALL.finditer(code):
         depth, end = 0, len(code)
         for k in range(m.end() - 1, len(code)):
             depth += {'(': 1, ')': -1}.get(code[k], 0)
@@ -90,21 +78,68 @@ def call_spans(code, pattern):
         yield m.start(), end
 
 
-def check_lines(path, text, values):
+def go_sql(text, strings):
+    """sqlstmt tokens of the Go string contents that lex as SQL, as one stream positioned in `text`, so a call
+    concatenated from several strings is one call; and the spans of the strings that do not lex but name an entry
+    point, which run to the end of the text like an unclosed call."""
+    toks, opaque = [], []
+    for a, b in strings:
+        if text[a - 1] == "'":                     # a rune literal, never SQL
+            continue
+        body = text[a:b]
+        if text[a - 1] == '"':                     # an interpreted string: its escapes are not SQL
+            body = GO_ESCAPE.sub('  ', body)
+        try:
+            part = sqlstmt.lex(body)
+        except sqlstmt.SQLLexError:
+            if SQL_ENTRY_WORD.search(body):
+                opaque.append((a, len(text)))
+            continue
+        for t in part:
+            t.pos, t.end = t.pos + a, t.end + a
+        toks += part
+    return toks, opaque
+
+
+def sql_calls(toks, n):
+    """(start, end) of each call of a named SQL entry point (a quoted or schema-qualified name included) through its
+    closing parenthesis token (n when unbalanced); parentheses inside strings, identifiers and comments never count."""
+    for k, t in enumerate(toks[:-1]):
+        if t.t == 'id' and t.v in SQL_ENTRY and toks[k + 1].t == 'op' and toks[k + 1].v == '(':
+            depth, end = 0, n
+            for u in toks[k + 1:]:
+                if u.t == 'op' and u.v in ('(', ')'):
+                    depth += 1 if u.v == '(' else -1
+                    if depth == 0:
+                        end = u.end
+                        break
+            yield t.pos, end
+
+
+def privilege_value(v, names):
+    """Whether string contents `v` are an authz_privilege value, or an array literal holding one."""
+    v = v.strip()
+    if v[:1] == '{' and v[-1:] == '}':
+        return any(x.strip().strip('"') in names for x in v[1:-1].split(','))
+    return v in names
+
+
+def check_lines(path, text, names):
     """1-based numbers of the lines of `text` that are privilege checks."""
     if path.endswith('.go'):
         code, strings = go_scan(text)
-        spans = list(call_spans(code, GO_CALL))
-        for a, b in strings:
-            spans += [(a + s, a + e) for s, e in call_spans(sql_scan(text[a:b]), SQL_CALL)]
-    else:
-        spans = list(call_spans(sql_scan(text), SQL_CALL))
+        toks, spans = go_sql(text, strings)
+        spans += go_calls(code)
+        values = [(a, b) for a, b in strings if privilege_value(text[a:b], names)]
+    else:   # template actions blanked, psql meta-commands dropped; SQL the lexer cannot read fails the run
+        toks = sqlstmt.lex(TEMPLATE_ACTION.sub(lambda m: re.sub(r'[^\n]', ' ', m.group()), text), psql=True)
+        spans, values = [], []
+    spans += sql_calls(toks, len(text))
+    values += [(t.pos, t.end) for t in toks if t.t in ('str', 'dstr') and privilege_value(t.v, names)]
     starts = [0] + [m.end() for m in re.finditer('\n', text)]
     lines = set()
-    for s, e in spans:
+    for s, e in spans + (values if spans or path.startswith(QUERY_DIRS) else []):
         lines.update(range(bisect.bisect(starts, s), bisect.bisect(starts, max(s, e - 1)) + 1))
-    if values and (spans or path.startswith(QUERY_DIRS)):
-        lines.update(n for n, line in enumerate(text.split('\n'), 1) if values.search(line))
     return lines
 
 
@@ -137,8 +172,7 @@ def classify(mb):
              if p and not generated(p)]
     base_enum, base_eval, base_names = schema_spans(g.base_text(mb, g.SCHEMA))
     head_enum, head_eval, head_names = schema_spans(g.base_text('HEAD', g.SCHEMA))
-    names = sorted(base_names | head_names, key=lambda x: (-len(x), x))
-    values = re.compile(r"""['"`{,]\s*(?:%s)\s*['"`},]""" % '|'.join(map(re.escape, names))) if names else None
+    names = base_names | head_names
     out = {'binding': [], 'evaluator_sql': [], 'gated_actions': {}, 'kernel': [], 'other_code': [], 'rule_rows': [],
            'rule_support': []}
     for p in sorted(paths):
@@ -149,8 +183,9 @@ def classify(mb):
         elif p == BINDING:
             out['binding'].append(p)
         elif p.endswith(CODE):
-            hunks = g.parse_diff(g.git('diff', '--no-renames', '--no-color', '--no-ext-diff', '-U0', mb, 'HEAD',
-                                       '--', p), p)
+            # --text: a source marked binary by Git attributes is still classified from its text
+            hunks = g.parse_diff(g.git('diff', '--no-renames', '--no-color', '--no-ext-diff', '--text', '--no-textconv',
+                                       '-U0', mb, 'HEAD', '--', p), p)
             rest = []
             for h in hunks:
                 support = p == GUARDS or (p == g.SCHEMA and touches(h, base_enum, head_enum))
@@ -159,25 +194,25 @@ def classify(mb):
                     out['rule_support'].append(record(h))
                 if evaluator:
                     out['evaluator_sql'].append(record(h))
-                if not (support or evaluator or h.binary):
+                if not (support or evaluator):
                     rest.append(h)
-            classify_lines(out, p, mb, rest, values)
+            if classify_lines(out, p, mb, rest, names) or not hunks:
+                out['other_code'].append(p)
     return out
 
 
-def classify_lines(out, path, mb, hunks, values):
+def classify_lines(out, path, mb, hunks, names):
+    """Record the changed lines of `hunks` that are privilege checks; whether any other changed line remains."""
     if not hunks:
-        return
+        return False
     sides = {}
     for side, ref, start, attr in (('removed', mb, 'old_start', 'removed'), ('added', 'HEAD', 'new_start', 'added')):
-        checks = check_lines(path, g.base_text(ref, path) or '', values)
+        checks = check_lines(path, g.base_text(ref, path) or '', names)
         sides[side] = [{'line': getattr(h, start) + i, 'text': t} for h in hunks for i, t in enumerate(getattr(h, attr))
                        if getattr(h, start) + i in checks]
     if sides['removed'] or sides['added']:
         out['gated_actions'][path] = sides
-    reported = sum(1 for side in sides.values() for x in side if x['text'].strip())
-    if sum(1 for h in hunks for t in h.changed() if t.strip()) > reported:
-        out['other_code'].append(path)
+    return sum(len(h.changed()) for h in hunks) > len(sides['removed']) + len(sides['added'])
 
 
 def main(argv):

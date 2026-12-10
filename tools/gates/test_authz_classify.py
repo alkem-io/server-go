@@ -140,15 +140,67 @@ class Classifier(unittest.TestCase):
             'added': [{'line': 3, 'text': "  ARRAY[ROW(sqlc.arg(owner)::uuid,'UPDATE'::public.authz_privilege)::public.authz_demand],"}]}})
 
     def test_query_literal_without_entry_point(self):
-        self.write(QUERY, "SELECT v.target FROM verdict v WHERE v.privilege='READ';\n")
-        self.commit('a query file that calls no entry point')
-        self.git('branch', '-f', 'develop')
+        self.rebase(QUERY, "SELECT v.target FROM verdict v WHERE v.privilege='READ';\n")
         self.edit(QUERY, "v.privilege='READ'", "v.privilege='UPDATE'")
         # outside the query directories a literal counts only in a file that calls an entry point
         self.edit('db/seed/settings.sql', "('READ')", "('UPDATE')")
         self.assertOnly(self.classify(), other_code=['db/seed/settings.sql'], gated_actions={QUERY: {
             'removed': [{'line': 1, 'text': "SELECT v.target FROM verdict v WHERE v.privilege='READ';"}],
             'added': [{'line': 1, 'text': "SELECT v.target FROM verdict v WHERE v.privilege='UPDATE';"}]}})
+
+    def rebase(self, path, text):
+        """Commit `path` as part of the base, so the test's change is an edit of it."""
+        self.write(path, text)
+        self.commit('base: ' + path)
+        self.git('branch', '-f', 'develop')
+
+    def test_go_embedded_call_across_concatenation(self):
+        self.rebase(SERVICE, textwrap.dedent("""\
+            package app
+
+            func holders(tx Tx, privileges, classes string) {
+            \ttx.Query(ctx, "SELECT actor FROM public.authz_holders(ARRAY[$1::uuid],\\n"+privileges+`,`+classes+
+            \t\t`::public.authz_subject_match[],$2)`, target, of)
+            \ttx.Query(ctx, "SELECT authz_evaluate(ARRAY[ROW($1,'" + priv + "')]," +
+            \t\t"false)", target)
+            }
+            """))
+        self.edit(SERVICE, '$2)`', '$3)`')
+        self.edit(SERVICE, '"false)"', '"true)"')
+        added = [x['line'] for x in self.classify()['gated_actions'][SERVICE]['added']]
+        self.assertEqual(added, [5, 7])
+
+    def test_sql_parenthesis_in_string_before_changed_argument(self):
+        media = 'internal/adapter/postgres/queries/media.sql'
+        self.rebase(media, "SELECT matrix_media_access(bound_actor(), 'mxc://x)' ||\n  sqlc.arg(uri)::text);\n")
+        self.edit(media, 'sqlc.arg(uri)', 'sqlc.arg(path)')
+        self.assertOnly(self.classify(), gated_actions={media: {
+            'removed': [{'line': 2, 'text': '  sqlc.arg(uri)::text);'}],
+            'added': [{'line': 2, 'text': '  sqlc.arg(path)::text);'}]}})
+
+    def test_sql_quoted_entry_point(self):
+        self.rebase('db/seed/check.sql', 'SELECT public."authz_evaluate"(\n  demands(), false);\n')
+        self.edit('db/seed/check.sql', 'false', 'true')
+        self.assertOnly(self.classify(), gated_actions={'db/seed/check.sql': {
+            'removed': [{'line': 2, 'text': '  demands(), false);'}],
+            'added': [{'line': 2, 'text': '  demands(), true);'}]}})
+
+    def test_query_dollar_quoted_literal(self):
+        self.rebase(QUERY, 'SELECT $p$READ$p$::public.authz_privilege;\n')
+        self.edit(QUERY, '$p$READ$p$', '$p$UPDATE$p$')
+        self.assertOnly(self.classify(), gated_actions={QUERY: {
+            'removed': [{'line': 1, 'text': 'SELECT $p$READ$p$::public.authz_privilege;'}],
+            'added': [{'line': 1, 'text': 'SELECT $p$UPDATE$p$::public.authz_privilege;'}]}})
+
+    def test_source_marked_binary(self):
+        self.write('.gitattributes', '*.go binary\n')
+        self.edit(SERVICE, '\treturn s.repo', '\ts.Guard.CheckPrivilege(ctx, id, privilegeUpdate)\n\treturn s.repo')
+        self.assertOnly(self.classify(), gated_actions={SERVICE: {'removed': [], 'added': [
+            {'line': 4, 'text': '\ts.Guard.CheckPrivilege(ctx, id, privilegeUpdate)'}]}})
+
+    def test_blank_line_only(self):
+        self.edit(SERVICE, 'package app\n', 'package app\n\n')
+        self.assertOnly(self.classify(), other_code=[SERVICE])
 
     def test_rule_row_file(self):
         self.edit('db/seed/rules/grant_rule.tsv', 'READ\tmember\n', 'READ\tmember\nUPDATE\tadmin\n')
