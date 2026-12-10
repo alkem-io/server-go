@@ -258,6 +258,9 @@ func TestCreateSubspaceOverHTTP(t *testing.T) {
 	require.Empty(t, first.Errors)
 	child := first.Data.CreateSpace.Node
 	require.Equal(t, 1, child.Depth)
+	var sidebar []string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child.ID).Scan(&sidebar))
+	require.Equal(t, []string{"intent", "about", "createPost", "community", "events", "activity", "index", "subspaceLinks", "virtualContributors", "updates"}, sidebar)
 	require.Equal(t, []string{"admin", "lead", "member"}, f.roles(t, f.member, child.ID), "a member of the parent")
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM outbox WHERE kind='activity.subspace.created.v1' AND aggregate_id=$1`, child.ID))
 	second := f.create(t, f.eco1Admin, map[string]any{"parent": parent, "blueprint": blueprint("Admin child", nil)})
