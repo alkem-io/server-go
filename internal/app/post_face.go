@@ -21,6 +21,7 @@ type PostFaceRow struct {
 	ContentDocument     bool      `json:"content_owner,omitempty"`
 	ContributorRefsOnly bool      `json:"-"`
 	ContributorTypes    []string  `json:"contributor_types,omitempty"`
+	SelectionUpdate     *bool     `json:"selection_update,omitempty"`
 }
 
 // PostFaceValues are one row's face values, each already masked by the row's allowed fields.
@@ -48,7 +49,7 @@ type DocumentFaceRead struct {
 // postFaceFields and documentFaceFields are the selected fields the Post statement answers (posts.graphql Post, Document).
 var (
 	postFaceFields = []string{"responseKind", "responsePolicy", "responseDefaults", "commentsEnabled", "links", "parentPost",
-		"status", "publishedAt", "updatedAt", "availableEvents", "responseCount", "content", "reactions", "contributors", "counts"}
+		"status", "publishedAt", "updatedAt", "availableEvents", "responseCount", "content", "reactions", "contributors", "counts", "selectedIds"}
 	documentFaceFields = []string{"docType", "role", "about", "preview", "contentFile", "engine", "updatePolicy",
 		"updatedAt", "contentVersion", "draftExpiresAt", "versions", "can", "attestations"} // about: a document serves it only when standalone, a face value
 )
@@ -276,6 +277,10 @@ func postHasDocument(post *NodeHeader) bool {
 
 func selectedFaceFields(selection SpaceSelection) []string {
 	fields := faceFields(selection.FieldsWithFaceDependencies())
+	post := selection.PostFields
+	if slices.Contains(post.Selected, "selectedIds") || slices.Contains(post.TaskSelected, "selectedIds") || slices.Contains(post.ParentSelected, "selectedIds") {
+		fields = append(fields, "selectedIds")
+	}
 	if slices.Contains(fields, "reactions") {
 		if selection.PostFields.Reactors {
 			fields = append(fields, "reactors")
@@ -314,9 +319,16 @@ func faceRows(headers BootDocument, fields []string, selection PostReadFields, d
 			ContributorTypes: selection.ContributorTypes}
 		parent := distinguishParents && header.Post == nil
 		for _, field := range fields {
-			if selection.selectsFaceField(header, field, parent) && header.CanReadField(field) {
+			tier := field
+			if field == "selectedIds" {
+				tier = "content"
+			}
+			if selection.selectsFaceField(header, field, parent) && header.CanReadField(tier) {
 				row.Allowed = append(row.Allowed, field)
 			}
+		}
+		if allowed, known := header.Details.ReadFieldVerdicts["can.update"]; known {
+			row.SelectionUpdate = &allowed
 		}
 		if header.Type == "document" {
 			documents = append(documents, row)

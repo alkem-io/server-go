@@ -425,6 +425,7 @@ type ContributorDetail struct {
 
 type ContributorsContent struct {
 	Settings           any                 `json:"settings,omitempty"`
+	SelectedIds        []uuid.UUID         `json:"selectedIds,omitempty"`
 	Contributors       []Actor             `json:"contributors,omitempty"`
 	Counts             []TypeCount         `json:"counts,omitempty"`
 	ContributorDetails []ContributorDetail `json:"contributorDetails,omitempty"`
@@ -1467,9 +1468,10 @@ type SpaceMembership struct {
 }
 
 type SpacesContent struct {
-	Settings        any     `json:"settings,omitempty"`
-	Spaces          []Space `json:"spaces"`
-	HasHiddenSpaces bool    `json:"hasHiddenSpaces"`
+	Settings        any         `json:"settings,omitempty"`
+	SelectedIds     []uuid.UUID `json:"selectedIds,omitempty"`
+	Spaces          []Space     `json:"spaces"`
+	HasHiddenSpaces bool        `json:"hasHiddenSpaces"`
 }
 
 func (SpacesContent) IsPostContent() {}
@@ -1487,7 +1489,7 @@ type Stage struct {
 
 type StageInput struct {
 	ID          *uuid.UUID `json:"id,omitempty"`
-	Name        string     `json:"name"`
+	Name        *string    `json:"name,omitempty"`
 	Description *string    `json:"description,omitempty"`
 	Settings    any        `json:"settings,omitempty"`
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -416,7 +417,7 @@ func postContent(content any, headers app.BootDocument) (model.PostContent, erro
 }
 
 func contributorContent(value app.PostContributorsContent, headers app.BootDocument) (*model.ContributorsContent, error) {
-	result := &model.ContributorsContent{Settings: value.Settings}
+	result := &model.ContributorsContent{Settings: value.Settings, SelectedIds: value.SelectedIDs}
 	if value.Entries != nil {
 		result.Contributors = make([]model.Actor, 0, len(value.Entries))
 		result.ContributorDetails = make([]model.ContributorDetail, 0, len(value.Entries))
@@ -441,11 +442,7 @@ func contributorContent(value app.PostContributorsContent, headers app.BootDocum
 				return nil, domain.ErrForbidden
 			}
 			result.Contributors = append(result.Contributors, actor)
-			role := "member"
-			if entry.Lead {
-				role = "lead"
-			}
-			result.ContributorDetails = append(result.ContributorDetails, model.ContributorDetail{Actor: actor, ActorType: entry.ActorType, RoleLabel: role, JoinedDate: entry.JoinedDate})
+			result.ContributorDetails = append(result.ContributorDetails, contributorDetail(entry, actor))
 		}
 	}
 	if value.Counts != nil {
@@ -455,6 +452,23 @@ func contributorContent(value app.PostContributorsContent, headers app.BootDocum
 		}
 	}
 	return result, nil
+}
+
+func contributorDetail(entry app.PostContributor, actor model.Actor) model.ContributorDetail {
+	role := "member"
+	if entry.Lead {
+		role = "lead"
+	}
+	if organization, ok := actor.(*model.Organization); ok && organization.Website != nil {
+		card := *organization
+		card.Website = nil
+		trimmed := strings.TrimSpace(*organization.Website)
+		if parsed, err := url.Parse(trimmed); err == nil && parsed.Hostname() != "" && (parsed.Scheme == "http" || parsed.Scheme == "https") {
+			card.Website = &trimmed
+		}
+		actor = &card
+	}
+	return model.ContributorDetail{Actor: actor, ActorType: entry.ActorType, RoleLabel: role, JoinedDate: entry.JoinedDate}
 }
 
 func (r *Resolver) ContributorsContent() generated.ContributorsContentResolver {
@@ -478,7 +492,7 @@ func (*contributorsContentResolver) ContributorDetails(_ context.Context, conten
 
 // spacesContent maps a spaces post's admitted spaces from the faces the read placed.
 func spacesContent(value app.PostSpacesContent, headers app.BootDocument) *model.SpacesContent {
-	spaces := &model.SpacesContent{Settings: value.Settings, Spaces: make([]model.Space, 0, len(value.Spaces)), HasHiddenSpaces: value.HasHiddenSpaces}
+	spaces := &model.SpacesContent{Settings: value.Settings, SelectedIds: value.SelectedIDs, Spaces: make([]model.Space, 0, len(value.Spaces)), HasHiddenSpaces: value.HasHiddenSpaces}
 	for _, id := range value.Spaces {
 		if header := headers[id]; header != nil && header.Type == "space" {
 			spaces.Spaces = append(spaces.Spaces, *bootSpace(header, headers))
@@ -761,7 +775,8 @@ func postHeaderFields(operation *graphql.OperationContext, fields ast.SelectionS
 }
 
 var postContentReadFields = map[string]map[string]string{
-	"ContributorsContent": {"contributors": "contributors", "contributorDetails": "contributors", "counts": "counts"},
+	"ContributorsContent": {"contributors": "contributors", "contributorDetails": "contributors", "counts": "counts", "selectedIds": "selectedIds"},
+	"SpacesContent":       {"selectedIds": "selectedIds"},
 }
 
 func collectPostReadFields(op *graphql.OperationContext, selections ast.SelectionSet) app.PostReadFields {

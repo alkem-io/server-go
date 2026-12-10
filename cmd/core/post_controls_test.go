@@ -706,6 +706,39 @@ func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 	}
 }
 
+func TestCoreStageUpdatesKeepOmittedFields(t *testing.T) {
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	const save = `mutation($owner:UUID!,$input:StageInput!){upsertStage(owner:$owner,input:$input){id}}`
+	update := func(input map[string]any) []string {
+		var result json.RawMessage
+		return f.call(t, f.admin, save, map[string]any{"owner": f.space, "input": input}, &result)
+	}
+	require.Empty(t, update(map[string]any{"name": "Original tab", "description": "Keep this", "settings": map[string]any{"allow_new_posts": true}}))
+	var id uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT c.id FROM choice c JOIN choice_set s ON s.id=c.choice_set_id
+ WHERE s.owner_entity_id=$1 AND c.value='Original tab'`, f.space).Scan(&id))
+	var renameErrors, sidebarErrors []string
+	var edits sync.WaitGroup
+	edits.Go(func() { renameErrors = update(map[string]any{"id": id, "name": "Renamed tab"}) })
+	edits.Go(func() {
+		sidebarErrors = update(map[string]any{"id": id, "settings": map[string]any{"sidebar": []string{"about"}, "allow_new_posts": nil}})
+	})
+	edits.Wait()
+	require.Empty(t, renameErrors)
+	require.Empty(t, sidebarErrors)
+	var name, description string
+	var settings json.RawMessage
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT value,description,settings FROM choice WHERE id=$1`, id).Scan(&name, &description, &settings))
+	require.Equal(t, "Renamed tab", name)
+	require.Equal(t, "Keep this", description)
+	require.JSONEq(t, `{"allow_new_posts":true,"sidebar":["about"]}`, string(settings))
+	require.Empty(t, update(map[string]any{"id": id, "description": ""}))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT description FROM choice WHERE id=$1`, id).Scan(&description))
+	require.Empty(t, description)
+	require.Equal(t, []string{"VALIDATION"}, update(map[string]any{"settings": map[string]any{"sidebar": []string{"about"}}}))
+}
+
 func TestCoreStageWritesUseDeclaredOwnerPolicy(t *testing.T) {
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
@@ -1411,6 +1444,7 @@ ON CONFLICT DO NOTHING`, []any{f.member, org, vc, host, f.outsider}},
 			Typename  string `json:"__typename"`
 			About     struct{ DisplayName string }
 		}
+		SelectedIDs         []uuid.UUID
 		ContributorDetails  []contributorDetail
 		OrganizationDetails []contributorDetail
 		UserDetails         []contributorDetail
@@ -1445,6 +1479,26 @@ ON CONFLICT DO NOTHING`, []any{f.member, org, vc, host, f.outsider}},
 	require.Equal(t, 2, *auto.ContributorDetails[0].Actor.AssociateCount, "the creator and the added associate")
 	require.NotNil(t, auto.ContributorDetails[0].Actor.Website)
 	require.Equal(t, "https://example.test/contributor", *auto.ContributorDetails[0].Actor.Website)
+	for _, website := range []struct{ raw, trimmed string }{
+		{"  HTTPS://example.test/contributor  ", "HTTPS://example.test/contributor"},
+		{"www.example.test", ""},
+		{"javascript:void(0)", ""},
+	} {
+		_, err := f.pool.Exec(t.Context(), `UPDATE organization SET website=$2 WHERE id=$1`, org, website.raw)
+		require.NoError(t, err)
+		card, _ := read(f.member, post, `content{... on ContributorsContent{contributorDetails(actorType:"organization"){actor{... on Organization{website}}}}}`)
+		require.Len(t, card.ContributorDetails, 1)
+		if website.trimmed == "" {
+			require.Nil(t, card.ContributorDetails[0].Actor.Website)
+		} else {
+			require.Equal(t, &website.trimmed, card.ContributorDetails[0].Actor.Website)
+		}
+		var raw struct{ Node struct{ Website string } }
+		require.Empty(t, f.call(t, f.member, `query($id:UUID!){node(id:$id){... on Organization{website}}}`, map[string]any{"id": org}, &raw))
+		require.Equal(t, website.raw, raw.Node.Website)
+	}
+	_, err := f.pool.Exec(t.Context(), `UPDATE organization SET website='https://example.test/contributor' WHERE id=$1`, org)
+	require.NoError(t, err)
 	for i, entry := range auto.ContributorDetails {
 		require.Equal(t, auto.Contributors[i].ID, entry.Actor.ID)
 		switch entry.Actor.ID {
@@ -1466,7 +1520,7 @@ ON CONFLICT DO NOTHING`, []any{f.member, org, vc, host, f.outsider}},
 	require.Equal(t, 1, listTrace.statements["ReadPostFace"].Calls)
 	require.Equal(t, 1, listTrace.statements["ActorPlatformFieldRows"].Calls)
 
-	_, err := f.pool.Exec(t.Context(), `INSERT INTO post(id,content_kind,settings)
+	_, err = f.pool.Exec(t.Context(), `INSERT INTO post(id,content_kind,settings)
 SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second contributor list',p_created_by=>$2),
  content_kind,settings FROM post WHERE id=$3`, host, f.admin, post)
 	require.NoError(t, err)
@@ -1556,6 +1610,16 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 	require.Len(t, custom.Contributors, 1)
 	require.Equal(t, vc, custom.Contributors[0].ID)
 	require.Equal(t, []count{{"user", 0}, {"organization", 0}, {"virtual_contributor", 1}}, custom.Counts)
+	const selection = `content{... on ContributorsContent{selectedIds}}`
+	editor, _ := read(f.admin, post, selection)
+	require.ElementsMatch(t, []uuid.UUID{vc, f.outsider}, editor.SelectedIDs, "the former member remains in the editable selection")
+	viewer, _ := read(f.member, post, selection)
+	require.Nil(t, viewer.SelectedIDs)
+	var removed json.RawMessage
+	require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!,$targets:[UUID!]!){setReferences(owner:$id,role:"item",targets:$targets){id}}`,
+		map[string]any{"id": post, "targets": []uuid.UUID{vc}}, &removed))
+	editor, _ = read(f.admin, post, selection)
+	require.Equal(t, []uuid.UUID{vc}, editor.SelectedIDs)
 	_, err = f.pool.Exec(t.Context(), `UPDATE post SET settings=jsonb_set(settings,'{types}','["user"]') WHERE id=$1`, post)
 	require.NoError(t, err)
 	deselected, _ := read(f.member, post, selected)
@@ -2287,6 +2351,7 @@ SELECT create_entity_with_profile('post',$1,'c-'||left(gen_random_uuid()::text,8
 	type content struct {
 		Settings        json.RawMessage
 		HasHiddenSpaces bool
+		SelectedIDs     []uuid.UUID
 		Spaces          []struct {
 			ID     uuid.UUID
 			Pinned bool
@@ -2334,6 +2399,11 @@ SELECT create_entity_with_profile('post',$1,'c-'||left(gen_random_uuid()::text,8
 	_, err = f.pool.Exec(t.Context(), `INSERT INTO entity_reference(owner_entity_id,target_entity_id,role,sort_order)
 VALUES($1,$2,'item',0),($1,$3,'item',1),($1,$4,'item',2),($1,$5,'item',3)`, post, other, f.space, alpha, beta)
 	require.NoError(t, err)
+	const selection = `content{... on SpacesContent{selectedIds}}`
+	editor, _ := read(f.admin, post, selection)
+	require.Equal(t, []uuid.UUID{other, f.space, alpha, beta}, editor.SelectedIDs, "the unavailable out-of-account target is editable")
+	viewer, _ := read(f.outsider, post, selection)
+	require.Nil(t, viewer.SelectedIDs)
 	for _, reader := range []struct {
 		name   string
 		actor  uuid.UUID

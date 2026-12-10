@@ -425,6 +425,7 @@ type ComplexityRoot struct {
 		ContributorDetails func(childComplexity int, actorType *string) int
 		Contributors       func(childComplexity int) int
 		Counts             func(childComplexity int) int
+		SelectedIds        func(childComplexity int) int
 		Settings           func(childComplexity int) int
 	}
 
@@ -1375,6 +1376,7 @@ type ComplexityRoot struct {
 
 	SpacesContent struct {
 		HasHiddenSpaces func(childComplexity int) int
+		SelectedIds     func(childComplexity int) int
 		Settings        func(childComplexity int) int
 		Spaces          func(childComplexity int) int
 	}
@@ -3250,6 +3252,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.ContributorsContent.Counts(childComplexity), true
+	case "ContributorsContent.selectedIds":
+		if e.ComplexityRoot.ContributorsContent.SelectedIds == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ContributorsContent.SelectedIds(childComplexity), true
 	case "ContributorsContent.settings":
 		if e.ComplexityRoot.ContributorsContent.Settings == nil {
 			break
@@ -7930,6 +7938,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.SpacesContent.HasHiddenSpaces(childComplexity), true
+	case "SpacesContent.selectedIds":
+		if e.ComplexityRoot.SpacesContent.SelectedIds == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SpacesContent.SelectedIds(childComplexity), true
 	case "SpacesContent.settings":
 		if e.ComplexityRoot.SpacesContent.Settings == nil {
 			break
@@ -9857,10 +9871,10 @@ enum PollStatus { OPEN, CLOSED }
 type PollOption { id: UUID!, value: String!, sortOrder: Int!, votes: Int, percentage: Int, voters: [Actor!], mine: Boolean! }   # percentage = Math.round((voteCount / totalVotes) * 100), legacy poll.service.ts:189; hidden/zero-denominator is null. voters null unless poll results_detail='full' AND READ_USERS
 type CalendarLink { provider: String!, url: String! }
 type EventContent { calendarLinks: [CalendarLink!]!, startsAt: DateTime, endsAt: DateTime, startsOn: Date, endsOn: Date, allDay: Boolean!, timezone: String, location: String, type: String, rollUp: Boolean! }   # exactly one pair: startsAt/endsAt (timed, timezone = IANA display zone) or startsOn/endsOn (all-day dates)
-type ContributorsContent { settings: JSON, contributors: [Actor!], counts: [TypeCount!], contributorDetails(actorType: String): [ContributorDetail!] } # counts cover all configured types; actorType narrows details only
+type ContributorsContent { settings: JSON, selectedIds: [UUID!], contributors: [Actor!], counts: [TypeCount!], contributorDetails(actorType: String): [ContributorDetail!] } # counts cover all configured types; actorType narrows details only
 type ContributorDetail { actor: Actor!, roleLabel: String!, joinedDate: DateTime }
 type TypeCount { type: String!, count: Int! }
-type SpacesContent { settings: JSON, spaces: [Space!]!, hasHiddenSpaces: Boolean! } # CUSTOM: current-account selected targets denied READ; never stale/deleted/out-of-account
+type SpacesContent { settings: JSON, selectedIds: [UUID!], spaces: [Space!]!, hasHiddenSpaces: Boolean! } # CUSTOM: current-account selected targets denied READ; never stale/deleted/out-of-account
 type FormResponseContent { answers: JSON! } # immutable core.form_answers submission snapshot; missing section is an error
 type FormContent { questions: JSON!, responseCount: Int!, myResponseCount: Int! }
 type TaskBoardContent { columns: [Stage!]!, tasks: [Post!]! } # content_kind task_board; columns are the board's own Post.columns, tasks its complete authorized task list, each by its own READ, no board connection
@@ -9954,7 +9968,7 @@ extend type Mutation {
   convertAgentKnowledge(agent: UUID!): Agent!
 }
 `, BuiltIn: false},
-	{Name: "../schema/stages.graphql", Input: `input StageInput { id: UUID, name: String!, description: String, settings: JSON }
+	{Name: "../schema/stages.graphql", Input: `input StageInput { id: UUID, name: String, description: String, settings: JSON }
 
 extend type Mutation {
  upsertStage(owner: UUID!, input: StageInput!): Node!
@@ -23029,6 +23043,29 @@ func (ec *executionContext) _ContributorsContent_settings(ctx context.Context, f
 }
 func (ec *executionContext) fieldContext_ContributorsContent_settings(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("ContributorsContent", field, false, false, "JSON")
+}
+
+func (ec *executionContext) _ContributorsContent_selectedIds(ctx context.Context, field graphql.CollectedField, obj *model.ContributorsContent) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_ContributorsContent_selectedIds(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.SelectedIds, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []uuid.UUID) graphql.Marshaler {
+			return ec.marshalOUUID2ᚕgithubᚗcomᚋgoogleᚋuuidᚐUUIDᚄ(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_ContributorsContent_selectedIds(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("ContributorsContent", field, false, false, "UUID")
 }
 
 func (ec *executionContext) _ContributorsContent_contributors(ctx context.Context, field graphql.CollectedField, obj *model.ContributorsContent) (ret graphql.Marshaler) {
@@ -45233,6 +45270,29 @@ func (ec *executionContext) fieldContext_SpacesContent_settings(_ context.Contex
 	return graphql.NewScalarFieldContext("SpacesContent", field, false, false, "JSON")
 }
 
+func (ec *executionContext) _SpacesContent_selectedIds(ctx context.Context, field graphql.CollectedField, obj *model.SpacesContent) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_SpacesContent_selectedIds(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.SelectedIds, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []uuid.UUID) graphql.Marshaler {
+			return ec.marshalOUUID2ᚕgithubᚗcomᚋgoogleᚋuuidᚐUUIDᚄ(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_SpacesContent_selectedIds(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("SpacesContent", field, false, false, "UUID")
+}
+
 func (ec *executionContext) _SpacesContent_spaces(ctx context.Context, field graphql.CollectedField, obj *model.SpacesContent) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -51682,7 +51742,7 @@ func (ec *executionContext) unmarshalInputStageInput(ctx context.Context, obj an
 			it.ID = data
 		case "name":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("name"))
-			data, err := ec.unmarshalNString2string(ctx, v)
+			data, err := ec.unmarshalOString2ᚖstring(ctx, v)
 			if err != nil {
 				return it, err
 			}
@@ -54983,6 +55043,11 @@ func (ec *executionContext) _ContributorsContent(ctx context.Context, sel ast.Se
 			out.Values[i] = graphql.MarshalString("ContributorsContent")
 		case "settings":
 			out.Values[i] = ec._ContributorsContent_settings(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "selectedIds":
+			out.Values[i] = ec._ContributorsContent_selectedIds(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
 				atomic.AddUint32(&out.Invalids, 1)
 			}
@@ -61299,6 +61364,11 @@ func (ec *executionContext) _SpacesContent(ctx context.Context, sel ast.Selectio
 			out.Values[i] = graphql.MarshalString("SpacesContent")
 		case "settings":
 			out.Values[i] = ec._SpacesContent_settings(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "selectedIds":
+			out.Values[i] = ec._SpacesContent_selectedIds(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
