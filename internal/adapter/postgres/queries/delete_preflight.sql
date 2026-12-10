@@ -2,8 +2,9 @@
 -- deletePreflight(id): each declared delete_blocker_kind is one relation of the
 -- node; its resource_kinds are the blocking targets' types. The gate is the source kind's declared parking authority;
 -- READ masks live targets. One evaluator call also answers DELETE and READ_META on the complete blocker set.
+-- For the bound deletion write the same decision returns every admitted knowledge user instead of public samples.
 WITH node AS MATERIALIZED (
- SELECT e.id,e.entity_type,
+ SELECT e.id,e.entity_type,e.parent_id,
  CASE WHEN sqlc.arg(platform_parking_admin)::boolean THEN
    (c.options->'authority'->COALESCE(p.parked_from,e.entity_type)::text->>'admin')::public.authz_privilege
  WHEN c.options->'modes' ? e.entity_type::text THEN
@@ -14,6 +15,7 @@ WITH node AS MATERIALIZED (
  FROM entity e LEFT JOIN parked_actor p ON p.id=e.id
  JOIN entity_type_config c ON c.entity_type='parked_actor'
  WHERE e.id=sqlc.arg(node)::uuid
+  AND (NOT sqlc.arg(space_retirement)::boolean OR (e.entity_type='space' AND e.authoring_scope_id IS NULL))
 ), hosting_accounts AS MATERIALIZED (
  SELECT n.id FROM node n WHERE n.entity_type='account'
  UNION ALL SELECT a.id FROM node n JOIN entity a ON a.parent_id=n.id AND a.entity_type='account'
@@ -51,6 +53,7 @@ WITH node AS MATERIALIZED (
    SELECT ROW(n.id,'READ'::public.authz_privilege)::public.authz_demand FROM node n WHERE NOT n.parked_admin
    UNION SELECT ROW(n.gate_target,n.gate)::public.authz_demand FROM node n
    UNION SELECT ROW(m.target,v.p)::public.authz_demand FROM members m CROSS JOIN (VALUES ('DELETE'::public.authz_privilege),('READ_META')) v(p)
+    WHERE NOT sqlc.arg(space_retirement)::boolean OR v.p='DELETE'
   ),false) AS d(target,privilege,allowed,proofs) WHERE d.allowed AND NOT sqlc.arg(system_park)::boolean
 ), judged AS (
  SELECT m.*,EXISTS(SELECT FROM allowed a WHERE a.target=m.target AND a.privilege='DELETE') AS deletable,
@@ -59,7 +62,8 @@ WITH node AS MATERIALIZED (
  FROM members m JOIN entity_type_config c ON c.entity_type=m.target_type
 ), samples AS (
  SELECT j.*,row_number() OVER (PARTITION BY j.kind,j.target_type ORDER BY j.deletable,j.target) AS rn FROM judged j
- WHERE j.faceable
+ WHERE (NOT sqlc.arg(space_retirement)::boolean AND j.faceable)
+    OR (sqlc.arg(space_retirement)::boolean AND j.kind='KNOWLEDGE_USERS' AND j.deletable)
 ), groups AS (
  SELECT j.kind,j.target_type,count(*)::int AS total,count(*) FILTER (WHERE NOT j.deletable)::int AS unresolvable
  FROM judged j GROUP BY j.kind,j.target_type
@@ -76,8 +80,9 @@ WITH node AS MATERIALIZED (
  SELECT EXISTS(SELECT FROM plan_assignment p WHERE p.target_entity_id=a.id AND p.external_ref IS NOT NULL) AS linked
  FROM node n JOIN entity a ON a.parent_id=n.id AND a.id<>n.id AND a.entity_type='account'
 )
-SELECT gate.readable::boolean AS readable,gate.admitted::boolean AS admitted,owned.linked AS subscription_linked,g.kind,g.target_type AS resource_kind,g.total,
+SELECT gate.readable::boolean AS readable,gate.admitted::boolean AS admitted,n.parent_id,owned.linked AS subscription_linked,g.kind,g.target_type AS resource_kind,g.total,
  g.unresolvable,s.target AS sample,s.deletable,s.actor
-FROM gate LEFT JOIN owned ON true LEFT JOIN groups g ON gate.admitted
-LEFT JOIN samples s ON s.kind=g.kind AND s.target_type=g.target_type AND s.rn<=sqlc.arg(sample_limit)::integer
+FROM gate LEFT JOIN node n ON true LEFT JOIN owned ON true LEFT JOIN groups g ON gate.admitted
+LEFT JOIN samples s ON s.kind=g.kind AND s.target_type=g.target_type
+ AND (sqlc.arg(space_retirement)::boolean OR s.rn<=sqlc.arg(sample_limit)::integer)
 ORDER BY g.kind,g.target_type,s.rn;

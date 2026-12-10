@@ -1,0 +1,217 @@
+package main
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"github.com/alkem-io/server-go/internal/adapter/postgres"
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	searchadapter "github.com/alkem-io/server-go/internal/adapter/search"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/domain/entity"
+	"github.com/alkem-io/server-go/internal/secretbox"
+)
+
+// relocated is an open space with content, and one actor for each way into it that a deletion has to cut.
+type relocated struct {
+	f        *documentFixture
+	space    uuid.UUID
+	subtree  []uuid.UUID
+	authored []uuid.UUID // content the space's creator wrote
+	actors   map[string]uuid.UUID
+}
+
+func newRelocated(t *testing.T) relocated {
+	t.Helper()
+	t.Setenv("ELASTICSEARCH_URL", "")
+	r := relocated{f: documentFixtureWithSQLStats(t, false)}
+	f, ctx := r.f, t.Context()
+	id := func(statement string, args ...any) (id uuid.UUID) {
+		t.Helper()
+		require.NoError(t, f.pool.QueryRow(ctx, statement, args...).Scan(&id), statement)
+		return id
+	}
+	r.space = id(`SELECT create_space_graph(platform_id(),'relocated','Relocated',
+ '{"allow_subspaces":true,"allow_callouts":true,"inherit_membership":false,"subspace_invites":false,
+ "parent_rights_policy":"inherit","allow_platform_support_as_admin":true,"visibility":"active"}',
+ (SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'),$1)`, f.admin)
+	post := id(`INSERT INTO post(id,content_kind) VALUES(create_entity_with_profile('post',$1,NULL,'Callout',
+ p_created_by=>$2),'text') RETURNING id`, r.space, f.admin)
+	memo := id(`INSERT INTO document(id,doc_type,role) VALUES(create_entity_with_profile('document',$1,NULL,'Memo',
+ NULL,NULL,$2,'richtext'),'richtext','content') RETURNING id`, post, f.admin)
+	board := id(`INSERT INTO document(id,doc_type,role) VALUES(create_entity_with_profile('document',$1,NULL,'Board',
+ NULL,NULL,$2,'excalidraw'),'excalidraw','standalone') RETURNING id`, r.space, f.admin)
+	id(`INSERT INTO room(id,kind,state) VALUES(create_entity_with_profile('room',$1,NULL,'Updates',
+ p_created_by=>$2),'updates','provisioned') RETURNING id`, r.space, f.admin)
+	r.authored = []uuid.UUID{post, memo, board}
+	person := func(name string, roles ...string) uuid.UUID {
+		t.Helper()
+		actor := id(`SELECT (create_user_graph($1,$1||'@test.invalid','Re','Located',$1)->>'user_id')::uuid`, name)
+		for _, grant := range roles {
+			on, role, _ := strings.Cut(grant, ":")
+			resource := map[string]string{"space": `$2`, "platform": `platform_id()`,
+				"account": `(SELECT account_id FROM space WHERE id=$2)`}[on]
+			_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) SELECT $1,`+resource+
+				`,$3::public.authz_credential_role WHERE $2::uuid IS NOT NULL`, actor, r.space, role)
+			require.NoError(t, err, grant)
+		}
+		return actor
+	}
+	r.actors = map[string]uuid.UUID{
+		"platform": person("relocated-platform", "platform:content-full-access", "platform:support", "platform:spaces-reader",
+			"platform:resource-admin", "platform:license-manager"),
+		"host account admin": person("relocated-host", "account:admin"),
+		"space admin":        person("relocated-admin", "space:member", "space:admin"),
+		"member":             person("relocated-member", "space:member"),
+		"invitee":            person("relocated-invitee"),
+		"anonymous":          entity.AnonymousActorID,
+	}
+	var invited struct{ Invite []struct{ Outcome string } }
+	require.Empty(t, f.call(t, r.actors["space admin"], `mutation($resource:UUID!,$actor:UUID!){
+ invite(resource:$resource,input:{actors:[$actor]}){outcome}}`,
+		map[string]any{"resource": r.space, "actor": r.actors["invitee"]}, &invited))
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT array_agg(id) FROM entity_subtree($1)`, r.space).Scan(&r.subtree))
+	return r
+}
+
+func (r relocated) reads(t *testing.T, actor, id uuid.UUID) bool {
+	t.Helper()
+	var answer struct{ Node *struct{ ID uuid.UUID } }
+	r.f.call(t, actor, `query($id:UUID!){node(id:$id){id}}`, map[string]any{"id": id}, &answer)
+	return answer.Node != nil
+}
+
+func (r relocated) delete(t *testing.T) {
+	t.Helper()
+	var answer struct{ DeleteSpace struct{ DeletedID uuid.UUID } }
+	require.Empty(t, r.f.call(t, r.actors["space admin"], `mutation($id:UUID!){deleteSpace(id:$id){deletedId}}`,
+		map[string]any{"id": r.space}, &answer))
+	require.Equal(t, r.space, answer.DeleteSpace.DeletedID)
+}
+
+func (r relocated) listed(t *testing.T, actor uuid.UUID, query string) []uuid.UUID {
+	t.Helper()
+	var answer struct {
+		Spaces *struct {
+			Edges []struct{ Node struct{ ID uuid.UUID } }
+		}
+		Node *struct {
+			Hosted struct{ Spaces []struct{ ID uuid.UUID } }
+		}
+	}
+	codes := r.f.call(t, actor, query, nil, &answer)
+	if actor != entity.AnonymousActorID {
+		require.Empty(t, codes, query)
+	}
+	var ids []uuid.UUID
+	if answer.Spaces != nil {
+		for _, edge := range answer.Spaces.Edges {
+			ids = append(ids, edge.Node.ID)
+		}
+	}
+	if answer.Node != nil {
+		for _, space := range answer.Node.Hosted.Spaces {
+			ids = append(ids, space.ID)
+		}
+	}
+	return ids
+}
+
+// TestDeletedSpaceIsUnreadable: moved under the tombstones node and purged, a space and
+// its content are read by none of those who could reach it, and no list carries it.
+func TestDeletedSpaceIsUnreadable(t *testing.T) {
+	r := newRelocated(t)
+	const top = `{spaces(filter:{depths:[0]}){edges{node{id}}}}`
+	const mine = `{spaces(filter:{membership:true}){edges{node{id}}}}`
+	// The creator's profile page lists the spaces their account hosts.
+	hosted := `{node(id:"` + r.f.admin.String() + `"){... on User{hosted{spaces{id}}}}}`
+	for name, actor := range r.actors {
+		if name != "invitee" && name != "anonymous" {
+			require.True(t, r.reads(t, actor, r.space), "%s reads the live space", name)
+		}
+	}
+	require.Contains(t, r.listed(t, r.actors["platform"], top), r.space)
+	require.Contains(t, r.listed(t, r.actors["member"], mine), r.space)
+	require.Contains(t, r.listed(t, r.f.admin, hosted), r.space)
+	r.delete(t)
+	for name, actor := range r.actors {
+		for _, id := range r.subtree {
+			assert.False(t, r.reads(t, actor, id), "%s still reads %s", name, id)
+		}
+		if name != "anonymous" {
+			assert.NotContains(t, r.listed(t, actor, mine), r.space, name)
+		}
+		assert.NotContains(t, r.listed(t, actor, top), r.space, name)
+	}
+	assert.False(t, r.reads(t, r.f.admin, r.space), "the creator no longer reads the space itself")
+	assert.NotContains(t, r.listed(t, r.f.admin, hosted), r.space)
+}
+
+// TestNothingMovesIntoADeletedSpace: the hierarchy admits a space under a space, so the move itself refuses a
+// destination whose tree no account hosts; a space moved in there could not be moved out again.
+func TestNothingMovesIntoADeletedSpace(t *testing.T) {
+	r := newRelocated(t)
+	f := r.f
+	var root, child uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph(platform_id(),'other-root','Other root',
+ '{"allow_subspaces":true,"parent_rights_policy":"closed","visibility":"active"}',
+ (SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'),$1)`, f.admin).Scan(&root))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,NULL,'Movable',
+ '{"allow_subspaces":true,"parent_rights_policy":"closed"}',NULL,$2)`, root, f.admin).Scan(&child))
+	r.delete(t)
+	var ignored any
+	require.Equal(t, []string{"NOT_FOUND"}, f.call(t, r.actors["platform"],
+		`mutation($id:UUID!,$parent:UUID!){moveSpace(id:$id,parent:$parent){id}}`,
+		map[string]any{"id": child, "parent": r.space}, &ignored))
+}
+
+// TestSpaceDeletionLeavesSearchOverHTTP: the index keeps the document, and no reader is admitted to it.
+func TestSpaceDeletionLeavesSearchOverHTTP(t *testing.T) {
+	endpoint := config.IntegrationElasticsearchURL()
+	require.NotEmpty(t, endpoint, "ELASTICSEARCH_URL required")
+	index := newSearchIndex(t, endpoint, "space-delete-"+uuid.NewString())
+	key, err := secretbox.NewKey(app.MCPCursorKeyVersion, make([]byte, 32))
+	require.NoError(t, err)
+	var search *app.SearchService
+	p := &producerFixture{}
+	p.fileFixture = newFileFixture(t, func(s *app.Services, st *postgres.Store) {
+		search, p.svc, p.store = s.Search, s, st
+		search.Index, search.CursorKey = index.Index, key
+	})
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: p.svc.CoreServiceActor, Effective: p.svc.CoreServiceActor})
+	token := "relocated" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	index.put(t, searchadapter.Document{ID: p.space, EntityType: "space", Kind: "space", DisplayName: token})
+	found := func() bool {
+		answer := p.do(t, p.admin, `query($input:SearchInput!){search(input:$input){hits{node{id}}}}`,
+			map[string]any{"input": map[string]any{"terms": []string{token}}})
+		require.Empty(t, answer.Errors)
+		return strings.Contains(string(answer.Data), p.space.String())
+	}
+	require.EventuallyWithT(t, func(c *assert.CollectT) { assert.True(c, found()) }, 8*time.Second, 100*time.Millisecond)
+	var node uuid.UUID
+	require.NoError(t, p.pool.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='tombstones'`).Scan(&node))
+
+	outbox := explorerSearchOutbox(t, ctx, p.store, pgscope.New(p.pool), index.Index)
+	broker := testBroker(t, runtimeStartupNATS(t))
+	require.NoError(t, serveWithOutbox(ctx, p.store, outbox, broker, zap.NewNop(), func(context.Context) error {
+		answer := p.do(t, p.admin, `mutation($id:UUID!){deleteSpace(id:$id){deletedId}}`, map[string]any{"id": p.space})
+		require.Empty(t, answer.Errors)
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			stored, err := index.Stored(ctx, []uuid.UUID{p.space})
+			if assert.NoError(c, err) && assert.Contains(c, stored, p.space) {
+				assert.True(c, slices.Contains(stored[p.space].Ancestors, node), "the entry follows the move")
+			}
+		}, 8*time.Second, 100*time.Millisecond)
+		require.False(t, found())
+		return nil
+	}))
+}

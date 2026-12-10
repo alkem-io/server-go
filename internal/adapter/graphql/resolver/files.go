@@ -49,12 +49,13 @@ func (r *mutationResolver) deleteResult(ctx context.Context, deleted, parent uui
 		if field.Name != "parent" {
 			continue
 		}
+		// The deletion has committed: a failed parent lookup fails that field only, never the answered deletedId.
 		n, headers, err := r.Svc.Boot.Node(ctx, parent, nodeSelection(operation, field.Selections))
-		if err != nil {
-			return nil, err
+		if err == nil {
+			result.Parent, err = boundedNode(operation, field.Selections, n, headers)
 		}
-		if result.Parent, err = boundedNode(operation, field.Selections, n, headers); err != nil {
-			return nil, err
+		if err != nil {
+			graphql.AddError(graphql.WithPathContext(ctx, graphql.NewPathWithField(field.Alias)), err)
 		}
 	}
 	return result, nil

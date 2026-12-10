@@ -41,6 +41,8 @@ type DeleteBlockerRows struct {
 	Readable, Admitted bool
 	SubscriptionLinked *bool
 	Groups             []DeleteBlockerGroup
+	Parent             *uuid.UUID
+	KnowledgeUsers     []uuid.UUID
 }
 
 type DeletePreflightRows interface {

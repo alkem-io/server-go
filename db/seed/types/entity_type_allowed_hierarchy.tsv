@@ -40,6 +40,8 @@ room	document	\N
 platform	ai_server	\N		
 ai_server	ai_persona	\N		
 platform	licensing	\N		
+platform	tombstones	\N		
+tombstones	space	\N		
 innovation_pack	document	\N		
 platform	document	\N		
 knowledge_base	document	\N		
