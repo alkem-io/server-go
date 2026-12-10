@@ -318,18 +318,7 @@ func faceRows(headers BootDocument, fields []string, selection PostReadFields, d
 		row := PostFaceRow{ID: id, Allowed: []string{}, Meta: header.Details.Meta, ContributorRefsOnly: selection.ContributorRefsOnly,
 			ContributorTypes: selection.ContributorTypes}
 		parent := distinguishParents && header.Post == nil
-		for _, field := range fields {
-			tier := field
-			if field == "selectedIds" {
-				tier = "content"
-			}
-			if selection.selectsFaceField(header, field, parent) && header.CanReadField(tier) {
-				row.Allowed = append(row.Allowed, field)
-			}
-		}
-		if allowed, known := header.Details.ReadFieldVerdicts["can.update"]; known {
-			row.SelectionUpdate = &allowed
-		}
+		row.selectFields(header, fields, selection, parent)
 		if header.Type == "document" {
 			documents = append(documents, row)
 			continue
@@ -344,6 +333,21 @@ func faceRows(headers BootDocument, fields []string, selection PostReadFields, d
 		}
 	}
 	return posts, documents
+}
+
+func (row *PostFaceRow) selectFields(header *NodeHeader, fields []string, selection PostReadFields, parent bool) {
+	for _, field := range fields {
+		tier := field
+		if field == "selectedIds" {
+			tier = "content"
+		}
+		if selection.selectsFaceField(header, field, parent) && header.CanReadField(tier) {
+			row.Allowed = append(row.Allowed, field)
+		}
+	}
+	if allowed, known := header.Details.ReadFieldVerdicts["can.update"]; known {
+		row.SelectionUpdate = &allowed
+	}
 }
 
 func faceContentKind(header *NodeHeader) string {

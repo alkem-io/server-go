@@ -1458,6 +1458,29 @@ SELECT $1,id,'[]',$2 FROM attribute_type WHERE namespace='core' AND name='form_a
 	}
 }
 
+func assertContributorCardWebsites(t *testing.T, f *documentFixture, org uuid.UUID, readWebsite func() *string) {
+	t.Helper()
+	for _, website := range []struct{ raw, trimmed string }{
+		{"  HTTPS://example.test/contributor  ", "HTTPS://example.test/contributor"},
+		{"www.example.test", ""},
+		{"javascript:void(0)", ""},
+	} {
+		_, err := f.pool.Exec(t.Context(), `UPDATE organization SET website=$2 WHERE id=$1`, org, website.raw)
+		require.NoError(t, err)
+		card := readWebsite()
+		if website.trimmed == "" {
+			require.Nil(t, card)
+		} else {
+			require.Equal(t, &website.trimmed, card)
+		}
+		var raw struct{ Node struct{ Website string } }
+		require.Empty(t, f.call(t, f.member, `query($id:UUID!){node(id:$id){... on Organization{website}}}`, map[string]any{"id": org}, &raw))
+		require.Equal(t, website.raw, raw.Node.Website)
+	}
+	_, err := f.pool.Exec(t.Context(), `UPDATE organization SET website='https://example.test/contributor' WHERE id=$1`, org)
+	require.NoError(t, err)
+}
+
 func TestContributorsContentOverHTTP(t *testing.T) {
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
@@ -1543,26 +1566,11 @@ ON CONFLICT DO NOTHING`, []any{f.member, org, vc, host, f.outsider}},
 	require.Equal(t, 2, *auto.ContributorDetails[0].Actor.AssociateCount, "the creator and the added associate")
 	require.NotNil(t, auto.ContributorDetails[0].Actor.Website)
 	require.Equal(t, "https://example.test/contributor", *auto.ContributorDetails[0].Actor.Website)
-	for _, website := range []struct{ raw, trimmed string }{
-		{"  HTTPS://example.test/contributor  ", "HTTPS://example.test/contributor"},
-		{"www.example.test", ""},
-		{"javascript:void(0)", ""},
-	} {
-		_, err := f.pool.Exec(t.Context(), `UPDATE organization SET website=$2 WHERE id=$1`, org, website.raw)
-		require.NoError(t, err)
+	assertContributorCardWebsites(t, f, org, func() *string {
 		card, _ := read(f.member, post, `content{... on ContributorsContent{contributorDetails(actorType:"organization"){actor{... on Organization{website}}}}}`)
 		require.Len(t, card.ContributorDetails, 1)
-		if website.trimmed == "" {
-			require.Nil(t, card.ContributorDetails[0].Actor.Website)
-		} else {
-			require.Equal(t, &website.trimmed, card.ContributorDetails[0].Actor.Website)
-		}
-		var raw struct{ Node struct{ Website string } }
-		require.Empty(t, f.call(t, f.member, `query($id:UUID!){node(id:$id){... on Organization{website}}}`, map[string]any{"id": org}, &raw))
-		require.Equal(t, website.raw, raw.Node.Website)
-	}
-	_, err := f.pool.Exec(t.Context(), `UPDATE organization SET website='https://example.test/contributor' WHERE id=$1`, org)
-	require.NoError(t, err)
+		return card.ContributorDetails[0].Actor.Website
+	})
 	for i, entry := range auto.ContributorDetails {
 		require.Equal(t, auto.Contributors[i].ID, entry.Actor.ID)
 		switch entry.Actor.ID {
@@ -1584,7 +1592,7 @@ ON CONFLICT DO NOTHING`, []any{f.member, org, vc, host, f.outsider}},
 	require.Equal(t, 1, listTrace.statements["ReadPostFace"].Calls)
 	require.Equal(t, 1, listTrace.statements["ActorPlatformFieldRows"].Calls)
 
-	_, err = f.pool.Exec(t.Context(), `INSERT INTO post(id,content_kind,settings)
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO post(id,content_kind,settings)
 SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second contributor list',p_created_by=>$2),
  content_kind,settings FROM post WHERE id=$3`, host, f.admin, post)
 	require.NoError(t, err)
