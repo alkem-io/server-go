@@ -98,6 +98,16 @@ Log in as `admin@alkem.io`. Its password is the `DEV_ACCOUNT_PASSWORD` entry in 
 
 Every outgoing email, including password recovery, arrives in the mail inbox at http://localhost:8405.
 
+Social sign-in needs each provider's client secret. The profiles in `deploy/dev/kratos/oidc/` carry a placeholder
+instead, and the provider refuses it (Microsoft answers `AADSTS7000215: Invalid client secret`). Copy the profile to
+`<id>.local.json` beside it, for example `microsoft.local.json`, and set its `client_secret`. Git ignores these files.
+Then recreate Kratos so it reads them:
+
+```sh
+docker compose -f deploy/local/compose.yml up -d --no-deps --force-recreate kratos                                     # Docker mode
+docker compose -f deploy/local/compose.yml -f deploy/local/compose.host.yml up -d --no-deps --force-recreate kratos  # host mode
+```
+
 ## Test data on a fresh database
 
 A fresh database has no space `admin@alkem.io` can manage and no other users. After a first start, or after
