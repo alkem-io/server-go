@@ -810,6 +810,7 @@ type ComplexityRoot struct {
 		DeleteLink                             func(childComplexity int, id uuid.UUID) int
 		DeletePlan                             func(childComplexity int, id uuid.UUID) int
 		DeletePost                             func(childComplexity int, id uuid.UUID) int
+		DeleteSpace                            func(childComplexity int, id uuid.UUID) int
 		DeleteStage                            func(childComplexity int, id uuid.UUID) int
 		DeleteTemplate                         func(childComplexity int, id uuid.UUID) int
 		DetachFile                             func(childComplexity int, owner uuid.UUID, file uuid.UUID, destination string) int
@@ -1690,6 +1691,7 @@ type MutationResolver interface {
 	SetSpaceAudience(ctx context.Context, id uuid.UUID, audience model.Audience) (*model.Space, error)
 	SetSpaceStatus(ctx context.Context, id uuid.UUID, event string) (*model.Space, error)
 	SetReferences(ctx context.Context, owner uuid.UUID, role string, targets []uuid.UUID) (model.Node, error)
+	DeleteSpace(ctx context.Context, id uuid.UUID) (*model.DeleteResult, error)
 	MoveSpace(ctx context.Context, id uuid.UUID, parent uuid.UUID, account *uuid.UUID, autoInvite *bool, message *string) (*model.Space, error)
 	ConvertAgentKnowledge(ctx context.Context, agent uuid.UUID) (*model.Agent, error)
 	UpsertStage(ctx context.Context, owner uuid.UUID, input model.StageInput) (model.Node, error)
@@ -4889,6 +4891,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.DeletePost(childComplexity, args["id"].(uuid.UUID)), true
+	case "Mutation.deleteSpace":
+		if e.ComplexityRoot.Mutation.DeleteSpace == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_deleteSpace_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.DeleteSpace(childComplexity, args["id"].(uuid.UUID)), true
 	case "Mutation.deleteStage":
 		if e.ComplexityRoot.Mutation.DeleteStage == nil {
 			break
@@ -8975,8 +8988,8 @@ extend type Mutation {
   adminResetUserSecondFactor(resetData: AdminResetUserSecondFactorInput!): AdminResetUserSecondFactorResult! # PLATFORM_SECOND_FACTOR_RESET
   adminChangeEmail(user: UUID!, email: String!, reason: String!, approver: ApproverInput!): AdminEmailChangeResult!
   setOrganizationVerification(id: UUID!, event: String!): Organization!
-  parkActor(id: UUID!, mode: ParkMode!): ParkResult!
-  restoreActor(id: UUID!): Actor!
+  parkActor(id: UUID!, mode: ParkMode!): ParkResult! # KEPT only. SCRUB_NOT_AVAILABLE otherwise.
+  restoreActor(id: UUID!): Actor! # RESTORE_NOT_AVAILABLE for now.
   updateAgent(id: UUID!, config: JSON, knowledge: UUID, listed: Boolean, searchVisibility: SearchVisibility): Agent!
   updateActor(id: UUID!, about: UpdateAboutInput, handle: String, tags: [String!], fields: JSON): Actor!
   setLabels(input: SetLabelsInput!): Node!
@@ -9936,6 +9949,7 @@ extend type Mutation {
 }
 `, BuiltIn: false},
 	{Name: "../schema/spaces_move.graphql", Input: `extend type Mutation {
+  deleteSpace(id: UUID!): DeleteResult!
   moveSpace(id: UUID!, parent: UUID!, account: UUID, autoInvite: Boolean, message: String): Space!
   convertAgentKnowledge(agent: UUID!): Agent!
 }
@@ -13314,6 +13328,20 @@ func (ec *executionContext) field_Mutation_deletePlan_args(ctx context.Context, 
 }
 
 func (ec *executionContext) field_Mutation_deletePost_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "id",
+		func(ctx context.Context, v any) (uuid.UUID, error) {
+			return ec.unmarshalNUUID2githubᚗcomᚋgoogleᚋuuidᚐUUID(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["id"] = arg0
+	return args, nil
+}
+
+func (ec *executionContext) field_Mutation_deleteSpace_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
 	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "id",
@@ -33322,6 +33350,50 @@ func (ec *executionContext) fieldContext_Mutation_setReferences(ctx context.Cont
 	}()
 	ctx = graphql.WithFieldContext(ctx, fc)
 	if fc.Args, err = ec.field_Mutation_setReferences_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Mutation_deleteSpace(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Mutation_deleteSpace(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Mutation().DeleteSpace(ctx, fc.Args["id"].(uuid.UUID))
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.DeleteResult) graphql.Marshaler {
+			return ec.marshalNDeleteResult2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐDeleteResult(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Mutation_deleteSpace(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_DeleteResult(ctx, field)
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_deleteSpace_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
 		ec.Error(ctx, err)
 		return fc, err
 	}
@@ -57916,6 +57988,13 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 		case "setReferences":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
 				return ec._Mutation_setReferences(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "deleteSpace":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_deleteSpace(ctx, field)
 			})
 			if out.Values[i] == graphql.Null {
 				out.Invalids++

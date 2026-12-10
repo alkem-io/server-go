@@ -34,6 +34,8 @@ type CreationTx interface {
 	CatalogueSelection(context.Context, uuid.UUID, string) (json.RawMessage, error)
 	EditCatalogue(context.Context, CatalogueUpdate) error
 	DeletePreflightRows
+	ParkVirtualContributors(context.Context, []uuid.UUID, *uuid.UUID) error
+	ScrubVirtualContributors(context.Context, []uuid.UUID, *uuid.UUID) error
 	ClearTemplateDefaults(context.Context, []uuid.UUID) ([]ClearedTemplateDefault, error)
 	Contributor(context.Context, NewEntity, uuid.UUID, uuid.UUID, NewContributor) error
 	Grant(context.Context, *credential.Credential) error

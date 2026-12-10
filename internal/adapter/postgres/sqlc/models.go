@@ -467,6 +467,7 @@ const (
 	AuthzEdgeNameContentTerminal              AuthzEdgeName = "content_terminal"
 	AuthzEdgeNameLeadSpace                    AuthzEdgeName = "lead_space"
 	AuthzEdgeNameHostedSpace                  AuthzEdgeName = "hosted_space"
+	AuthzEdgeNamePlatformChild                AuthzEdgeName = "platform_child"
 )
 
 func (e *AuthzEdgeName) Scan(src interface{}) error {
@@ -609,6 +610,7 @@ const (
 	AuthzEntityTypeAiServer           AuthzEntityType = "ai_server"
 	AuthzEntityTypeLicensing          AuthzEntityType = "licensing"
 	AuthzEntityTypeAnonymous          AuthzEntityType = "anonymous"
+	AuthzEntityTypeTombstones         AuthzEntityType = "tombstones"
 )
 
 func (e *AuthzEntityType) Scan(src interface{}) error {

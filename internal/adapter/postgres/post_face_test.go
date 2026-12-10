@@ -157,7 +157,8 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // executes no catalogue scan (+15 gating Result and key nodes).
 // 1238: read the declared promote default once per admitted type by key and the stored value by key, not a per-row subplan.
 // 1234: test membership in the live, entitled source set for saveAsTemplate.
-const sharedStatementPlanNodes = 1234
+// 1233: with a 26th entity type (tombstones) promote_default hashes its distinct types instead of sort and unique.
+const sharedStatementPlanNodes = 1233
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.

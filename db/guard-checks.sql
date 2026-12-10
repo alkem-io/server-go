@@ -266,7 +266,19 @@ SELECT assert_ok('tree_walks_stop_at_the_platform',
     WHERE relation='root' AND variant=1 AND ordinal=1
       AND kind='parent' AND direction='forward' AND repeat AND include_origin AND pick='nearest'
       AND candidate_type='space' AND parent_type='platform')
+  AND EXISTS (SELECT FROM public.authz_path_step
+    WHERE relation='platform_child' AND variant=1 AND ordinal=1
+      AND kind='parent' AND direction='forward' AND repeat AND include_origin AND pick='nearest'
+      AND candidate_type IS NULL AND parent_type='platform')
 );
+-- Every platform_child test lists each live platform child (all but the tombstones node and
+-- a content tombstone), so a type newly placed under the platform keeps the grants these rules give its content.
+SELECT assert_ok('platform_child_lists_every_live_platform_child', NOT EXISTS (
+  SELECT FROM public.predicate p WHERE p.edge='platform_child' AND (p.fact<>'entity_type'
+    OR (SELECT array_agg(DISTINCT (v).string_value ORDER BY (v).string_value) FROM unnest(p."values") v)
+      IS DISTINCT FROM (SELECT array_agg(DISTINCT h.child_type::text ORDER BY h.child_type::text)
+        FROM public.entity_type_allowed_hierarchy h
+        WHERE h.parent_type='platform' AND h.child_type NOT IN ('tombstone','tombstones')))));
 -- The post walk of post_subtree_check and the depth walk of trg_entity_validate stop at the platform
 -- (the depth walk from a deep entity is the AKH04 space-depth refusal above).
 DO $$ BEGIN
@@ -1429,8 +1441,8 @@ BEGIN
   INSERT INTO parked_actor(id,parked_from,mode,parked_at,parked_by,retained)
   SELECT guest_,'guest','kept',statement_timestamp(),core_,
    (to_jsonb(g)-'id')||jsonb_build_object('handle',e.handle) FROM guest g JOIN entity e ON e.id=g.id WHERE g.id=guest_;
-  RAISE EXCEPTION 'guest retained';
- EXCEPTION WHEN check_violation THEN RAISE NOTICE 'ok parking_guest_kept_shape_refused'; END;
+  RAISE NOTICE 'ok parking_guest_kept_shape_admitted'; -- guests are always KEPT
+ END;
  BEGIN
   INSERT INTO parked_actor(id,parked_from,mode,parked_at,parked_by,retained)
    VALUES(core_,'service_actor','scrub',statement_timestamp(),core_,'{}');
@@ -4590,3 +4602,11 @@ BEGIN
  THEN RAISE EXCEPTION 'revoke privilege declarations diverged from their role contract'; END IF;
  RAISE NOTICE 'ok role_revoke_privilege_declared_per_row';
 END $$;
+
+-- Every kind a parking proof pair names admits that pair's transition mode.
+SELECT assert_ok('parking_proof_pairs_name_admitted_modes', NOT EXISTS (
+  SELECT FROM entity_type_config c
+  CROSS JOIN LATERAL jsonb_array_elements(c.options->'proof_pairs') p
+  CROSS JOIN LATERAL jsonb_array_elements_text(p->'parked_from') k
+  WHERE c.entity_type='parked_actor' AND p->>'transition' IN ('kept','scrub')
+    AND ((c.options->'modes'->k) ? (p->>'transition')) IS NOT TRUE));
