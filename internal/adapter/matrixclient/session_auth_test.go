@@ -125,7 +125,7 @@ func TestSessionEntryWhoamiSharesTheDeviceAndBindsTheResolvedPair(t *testing.T) 
 	router := chi.NewRouter()
 	gateway, err := NewGateway(entry, nil, "https://platform.test")
 	require.NoError(t, err)
-	Mount(router, RouteGroup{Authenticate: func(next http.Handler) http.Handler { return gateway.Admit(next, false) }, Routes: ProtocolRoutes(MatrixIDs{Server: "test"})})
+	Mount(router, RouteGroup{Authenticate: func(next http.Handler) http.Handler { return gateway.Admit(next, false) }, Routes: (CallProtocol{}).clientRoutes(MatrixIDs{Server: "test"})})
 	boundary := gateway.Boundary
 	first, second := uuid.New(), uuid.New()
 	seen := make([]string, 0, 3)

@@ -225,9 +225,12 @@ func (q *Queries) ListMCPContributionCandidates(ctx context.Context, arg ListMCP
 }
 
 const ListMCPReadableActivityScopes = `-- name: ListMCPReadableActivityScopes :many
-WITH roots AS MATERIALIZED (SELECT unnest($1::uuid[]) AS id), scopes AS MATERIALIZED (
- SELECT r.id AS root_id,s.id FROM roots r CROSS JOIN LATERAL entity_subtree(r.id) s(id,entity_type,depth)
- WHERE s.entity_type=$2::authz_entity_type
+WITH RECURSIVE roots AS MATERIALIZED (SELECT unnest($1::uuid[]) AS id), scopes AS MATERIALIZED (
+ -- each root and its subspaces, walked through space nodes only; the self-parented platform stops it
+ SELECT r.id AS root_id,e.id FROM roots r JOIN entity e ON e.id=r.id AND e.entity_type=$2::authz_entity_type
+ UNION ALL
+ SELECT s.root_id,c.id FROM scopes s CROSS JOIN LATERAL (
+  SELECT id FROM entity WHERE entity_type=$2::authz_entity_type AND parent_id=s.id AND id<>parent_id OFFSET 0) c
 ), readable AS MATERIALIZED (
  SELECT v.target FROM public.authz_evaluate(ARRAY(
   SELECT DISTINCT ROW(s.id,$3::authz_privilege)::public.authz_demand FROM scopes s
@@ -328,27 +331,27 @@ const ListMCPWhiteboardCandidates = `-- name: ListMCPWhiteboardCandidates :many
 WITH anchor AS MATERIALIZED (
  SELECT e.id,e.updated_at,p.display_name
  FROM entity e JOIN document d ON d.id=e.id
- LEFT JOIN profile p ON p.entity_id=e.id AND $2::text='name'
- WHERE e.id=$1::uuid AND d.doc_type='excalidraw'
+ LEFT JOIN profile p ON p.entity_id=e.id AND $1::text='name'
+ WHERE e.id=$2::uuid AND d.doc_type='excalidraw'
   AND (NOT $3::boolean OR e.created_by=bound_actor())
 ), recent AS (
  SELECT e.id,e.created_by,e.created_at,e.updated_at,NULL::text AS display_name
  FROM entity e CROSS JOIN LATERAL (
   SELECT FROM document d WHERE d.id=e.id AND d.doc_type='excalidraw' OFFSET 0
  ) board
- WHERE NOT $3::boolean AND $2::text='recent' AND e.entity_type='document'
+ WHERE NOT $3::boolean AND $1::text='recent' AND e.entity_type='document'
   AND e.updated_at<=COALESCE((SELECT a.updated_at FROM anchor a),'infinity')
-  AND ($1::uuid IS NULL OR EXISTS(
-   SELECT FROM anchor a WHERE e.updated_at<a.updated_at OR (e.updated_at=a.updated_at AND e.id>a.id)))
+  AND ($2::uuid IS NULL OR e.updated_at<(SELECT a.updated_at FROM anchor a)
+   OR (e.updated_at=(SELECT a.updated_at FROM anchor a) AND e.id>$2::uuid))
  ORDER BY e.updated_at DESC,e.id LIMIT $4::integer
 ), oldest AS (
  SELECT e.id,e.created_by,e.created_at,e.updated_at,NULL::text AS display_name
  FROM entity e CROSS JOIN LATERAL (
   SELECT FROM document d WHERE d.id=e.id AND d.doc_type='excalidraw' OFFSET 0
  ) board
- WHERE NOT $3::boolean AND $2::text='oldest' AND e.entity_type='document'
+ WHERE NOT $3::boolean AND $1::text='oldest' AND e.entity_type='document'
   AND e.updated_at>=COALESCE((SELECT a.updated_at FROM anchor a),'-infinity')
-  AND ($1::uuid IS NULL OR (e.updated_at,e.id)>(SELECT a.updated_at,a.id FROM anchor a))
+  AND ($2::uuid IS NULL OR (e.updated_at,e.id)>(SELECT a.updated_at,a.id FROM anchor a))
  ORDER BY e.updated_at,e.id LIMIT $4::integer
 ), named AS MATERIALIZED (
  SELECT e.id,e.created_by,e.created_at,e.updated_at,p.display_name
@@ -356,10 +359,10 @@ WITH anchor AS MATERIALIZED (
   SELECT e.id,e.created_by,e.created_at,e.updated_at FROM entity e JOIN document d ON d.id=e.id
   WHERE e.id=p.entity_id AND d.doc_type='excalidraw' OFFSET 0
  ) e
- WHERE NOT $3::boolean AND $2::text='name'
-  AND ($1::uuid IS NULL OR (SELECT a.display_name IS NOT NULL FROM anchor a))
+ WHERE NOT $3::boolean AND $1::text='name'
+  AND ($2::uuid IS NULL OR (SELECT a.display_name IS NOT NULL FROM anchor a))
   AND p.display_name>=COALESCE((SELECT a.display_name FROM anchor a),'')
-  AND ($1::uuid IS NULL OR (p.display_name,p.entity_id)>(SELECT a.display_name,a.id FROM anchor a))
+  AND ($2::uuid IS NULL OR (p.display_name,p.entity_id)>(SELECT a.display_name,a.id FROM anchor a))
  ORDER BY p.display_name,p.entity_id LIMIT $4::integer
 ), nameless AS (
  -- A missing profile sorts after all names. Only read this tail if names did not fill the window.
@@ -369,8 +372,8 @@ WITH anchor AS MATERIALIZED (
   WHERE e.id=d.id
    AND NOT EXISTS(SELECT FROM profile p WHERE p.entity_id=e.id) OFFSET 0
  ) e
- WHERE NOT $3::boolean AND $2::text='name' AND d.doc_type='excalidraw'
-  AND ($1::uuid IS NULL OR EXISTS(
+ WHERE NOT $3::boolean AND $1::text='name' AND d.doc_type='excalidraw'
+  AND ($2::uuid IS NULL OR EXISTS(
    SELECT FROM anchor a WHERE a.display_name IS NOT NULL OR d.id>a.id))
  ORDER BY d.id LIMIT GREATEST($4::integer-(SELECT count(*) FROM named),0)
 ), own AS (
@@ -379,33 +382,44 @@ WITH anchor AS MATERIALIZED (
  FROM entity e CROSS JOIN LATERAL (
   SELECT FROM document d WHERE d.id=e.id AND d.doc_type='excalidraw' OFFSET 0
  ) board
- LEFT JOIN profile p ON p.entity_id=e.id AND $2::text='name'
+ LEFT JOIN profile p ON p.entity_id=e.id AND $1::text='name'
  WHERE $3::boolean AND e.created_by=bound_actor() AND e.entity_type='document'
-  AND ($1::uuid IS NULL OR EXISTS(
-   SELECT FROM anchor a WHERE CASE $2::text
+  AND ($2::uuid IS NULL OR EXISTS(
+   SELECT FROM anchor a WHERE CASE $1::text
     WHEN 'name' THEN CASE WHEN a.display_name IS NULL THEN p.display_name IS NULL AND e.id>a.id
       ELSE p.display_name IS NULL OR (p.display_name,e.id)>(a.display_name,a.id) END
     WHEN 'oldest' THEN (e.updated_at,e.id)>(a.updated_at,a.id)
     ELSE e.updated_at<a.updated_at OR (e.updated_at=a.updated_at AND e.id>a.id) END))
- ORDER BY CASE WHEN $2::text='name' THEN p.display_name END NULLS LAST,
-  CASE WHEN $2::text='oldest' THEN e.updated_at END,
-  CASE WHEN $2::text='recent' THEN e.updated_at END DESC,e.id
+ ORDER BY CASE WHEN $1::text='name' THEN p.display_name END NULLS LAST,
+  CASE WHEN $1::text='oldest' THEN e.updated_at END,
+  CASE WHEN $1::text='recent' THEN e.updated_at END DESC,e.id
  LIMIT $4::integer
-)
-SELECT c.id,c.created_by,c.created_at,c.updated_at FROM (
+), ordered AS MATERIALIZED (
+ SELECT c.id, c.created_by, c.created_at, c.updated_at, c.display_name,row_number() OVER (ORDER BY CASE WHEN $1::text='name' THEN c.display_name END NULLS LAST,
+  CASE WHEN $1::text='oldest' THEN c.updated_at END,
+  CASE WHEN $1::text='recent' THEN c.updated_at END DESC,c.id) AS pos FROM (
  SELECT id, created_by, created_at, updated_at, display_name FROM recent UNION ALL SELECT id, created_by, created_at, updated_at, display_name FROM oldest UNION ALL SELECT id, created_by, created_at, updated_at, display_name FROM named UNION ALL SELECT id, created_by, created_at, updated_at, display_name FROM nameless UNION ALL SELECT id, created_by, created_at, updated_at, display_name FROM own
  UNION ALL SELECT '00000000-0000-0000-0000-000000000000'::uuid,'00000000-0000-0000-0000-000000000000'::uuid,
   'epoch'::timestamptz,'epoch'::timestamptz,NULL::text
- WHERE $1::uuid IS NOT NULL AND NOT EXISTS(SELECT FROM anchor)
-) c
-ORDER BY CASE WHEN $2::text='name' THEN c.display_name END NULLS LAST,
- CASE WHEN $2::text='oldest' THEN c.updated_at END,
- CASE WHEN $2::text='recent' THEN c.updated_at END DESC,c.id
+ WHERE $2::uuid IS NOT NULL AND NOT EXISTS(SELECT FROM anchor)
+ ) c
+), demand AS MATERIALIZED (
+ SELECT array_agg(ROW(id,'READ')::public.authz_demand) AS asks FROM ordered
+ WHERE pos<$4::integer AND id<>'00000000-0000-0000-0000-000000000000'::uuid
+ -- Explicit IDs enter the shared page through its declared face carrier.
+ AND EXISTS(SELECT FROM entity_type_config WHERE entity_type='document' AND read_meta_fields IS NOT NULL)
+ HAVING count(*)>0
+), readable AS MATERIALIZED (
+ SELECT v.target FROM demand d CROSS JOIN LATERAL public.authz_evaluate(d.asks,false) v(target,privilege,allowed,proofs)
+ WHERE v.allowed
+)
+SELECT c.id,c.created_by,c.created_at,c.updated_at,(r.target IS NOT NULL)::boolean AS readable
+FROM ordered c LEFT JOIN readable r ON r.target=c.id ORDER BY c.pos
 `
 
 type ListMCPWhiteboardCandidatesParams struct {
-	AfterID *uuid.UUID
 	SortBy  string
+	AfterID *uuid.UUID
 	OwnOnly bool
 	Sample  int32
 }
@@ -415,13 +429,14 @@ type ListMCPWhiteboardCandidatesRow struct {
 	CreatedBy uuid.UUID
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	Readable  bool
 }
 
 // Resolve the ordering keys from the same eligible source. The nil-ID row marks an invalid anchor.
 func (q *Queries) ListMCPWhiteboardCandidates(ctx context.Context, arg ListMCPWhiteboardCandidatesParams) ([]ListMCPWhiteboardCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, ListMCPWhiteboardCandidates,
-		arg.AfterID,
 		arg.SortBy,
+		arg.AfterID,
 		arg.OwnOnly,
 		arg.Sample,
 	)
@@ -437,6 +452,7 @@ func (q *Queries) ListMCPWhiteboardCandidates(ctx context.Context, arg ListMCPWh
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Readable,
 		); err != nil {
 			return nil, err
 		}

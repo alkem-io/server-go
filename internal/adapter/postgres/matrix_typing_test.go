@@ -24,6 +24,14 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
+type typingSessionAbsent struct{}
+
+func (typingSessionAbsent) Resolve(context.Context, *http.Request) app.SessionResolution {
+	return app.SessionResolution{State: app.SessionAbsent}
+}
+
+func (typingSessionAbsent) ApplyRenewal(http.ResponseWriter, app.SessionRenewal) {}
+
 func TestMatrixTypingUsesCurrentSendAuthorityAndSharedExpiry(t *testing.T) {
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
@@ -60,7 +68,11 @@ func TestMatrixTypingUsesCurrentSendAuthorityAndSharedExpiry(t *testing.T) {
 	state := &matrixclient.StateHandler{Typing: &app.NativeTypingService{Repository: store, Store: writer},
 		IDs: ids, Logger: zap.NewNop(), MaxRequestBytes: 1024}
 	router := chi.NewRouter()
-	matrixclient.Mount(router, matrixclient.RouteGroup{Authenticate: auth.Middleware, Routes: state.TypingRoutes})
+	gateway, err := matrixclient.NewGateway(&matrixclient.SessionAuth{Resolver: typingSessionAbsent{}}, auth, "https://typing.test")
+	require.NoError(t, err)
+	matrixclient.Mount(router, matrixclient.RouteGroup{Authenticate: func(next http.Handler) http.Handler {
+		return gateway.Admit(next, false)
+	}, Routes: state.TypingRoutes})
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
 	first, second := &http.Client{Timeout: 5 * time.Second}, &http.Client{Timeout: 5 * time.Second}

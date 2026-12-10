@@ -1,6 +1,46 @@
 {
   "selfservice": {
     "flows": {
+      "settings": {
+        "after": {
+          "totp": {
+            "hooks": [{
+              "hook": "web_hook",
+              "config": {
+                "url": "http://core-internal:8443/internal/kratos/second-factor-changed?method=totp",
+                "method": "POST",
+                "body": "file:///etc/config/kratos/second-factor-changed.jsonnet",
+                "emit_analytics_event": true,
+                "response": { "ignore": true }
+              }
+            }]
+          },
+          "webauthn": {
+            "hooks": [{
+              "hook": "web_hook",
+              "config": {
+                "url": "http://core-internal:8443/internal/kratos/second-factor-changed?method=webauthn",
+                "method": "POST",
+                "body": "file:///etc/config/kratos/second-factor-changed.jsonnet",
+                "emit_analytics_event": true,
+                "response": { "ignore": true }
+              }
+            }]
+          },
+          "lookup_secret": {
+            "hooks": [{
+              "hook": "web_hook",
+              "config": {
+                "url": "http://core-internal:8443/internal/kratos/second-factor-changed?method=lookup_secret",
+                "method": "POST",
+                "body": "file:///etc/config/kratos/second-factor-changed.jsonnet",
+                "emit_analytics_event": true,
+                "response": { "ignore": true }
+              }
+            }]
+          }
+        }
+      },
       "login": {
         "after": {
           "password": {

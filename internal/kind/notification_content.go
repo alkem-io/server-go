@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -18,10 +19,12 @@ type ContentNotificationSource struct {
 }
 
 type contentNoticeFact struct {
-	Notify           bool   `json:"notify"`
-	Authoring        bool   `json:"authoring"`
-	ParentVisibility string `json:"parent_visibility"`
-	Attribution      struct {
+	Notify             bool      `json:"notify"`
+	Authoring          bool      `json:"authoring"`
+	ParentVisibility   string    `json:"parent_visibility"`
+	ResponseVisibility string    `json:"response_visibility"`
+	OccurredAt         time.Time `json:"occurred_at"`
+	Attribution        struct {
 		Effective uuid.UUID `json:"effective"`
 	} `json:"attribution"`
 	Refs struct {
@@ -36,6 +39,7 @@ func init() {
 	RegisterNotification("response_received", NotificationHandler{Resolve: contentNotice("contribution", true, contributionRecipients("member"))})
 	RegisterNotification("space_admin_collaboration_callout_contribution_created", NotificationHandler{Resolve: contentNotice("admin_contribution", true, contributionRecipients("admin"))})
 	RegisterNotification("space_admin_collaboration_callout_form_response_received", NotificationHandler{Resolve: contentNotice("form", true, formResponseRecipients)})
+	RegisterNotification("user_collaboration_callout_form_response_receipt", NotificationHandler{Resolve: contentNotice("form_receipt", false, formReceiptRecipients)})
 	calendarComment, calendarEvent := roomNotice("calendar", true, calendarCommentRecipients), contentNotice("calendar", false, calendarEventRecipients)
 	RegisterNotification("space_community_calendar_events", NotificationHandler{Resolve: func(ctx context.Context, event OutboxEvent, origin string, reads NotificationReads) (NotificationAudience, NotificationRenderer, error) {
 		if event.Kind == ChatNotificationSourceKind {
@@ -65,8 +69,11 @@ func contentNotice(route string, requiresNotify bool, recipients contentRecipien
 		if author == uuid.Nil && len(fact.Refs.Actors) > 0 {
 			author = fact.Refs.Actors[0]
 		}
-		render, err := contentCopy(ctx, route, origin, event.AggregateID, author, source, reads.Faces)
-		return audience.except(author), render, err
+		render, err := contentCopy(ctx, route, origin, event.AggregateID, author, source, reads.Faces, fact)
+		if route != "form_receipt" {
+			audience = audience.except(author)
+		}
+		return audience, render, err
 	})
 }
 
@@ -84,11 +91,17 @@ func formResponseRecipients(source ContentNotificationSource, fact contentNotice
 	return recipientsAt(source.Space, "admin").users().when(source.ParentType == "post" && source.Kind == "form_response" && fact.ParentVisibility == "published")
 }
 
+func formReceiptRecipients(source ContentNotificationSource, fact contentNoticeFact) NotificationAudience {
+	return recipientsNamed(source.Creator).users().when(source.ParentType == "post" &&
+		source.Kind == "form_response" && fact.ParentVisibility == "published" &&
+		fact.ResponseVisibility != "" && !fact.OccurredAt.IsZero())
+}
+
 func calendarEventRecipients(source ContentNotificationSource, _ contentNoticeFact) NotificationAudience {
 	return recipientsAt(source.Space, "member").users().when(source.Kind == "event" && source.ParentType == "space")
 }
 
-func contentCopy(ctx context.Context, route, origin string, post, author uuid.UUID, source ContentNotificationSource, faceRead NotificationFaces) (NotificationRenderer, error) {
+func contentCopy(ctx context.Context, route, origin string, post, author uuid.UUID, source ContentNotificationSource, faceRead NotificationFaces, fact contentNoticeFact) (NotificationRenderer, error) {
 	subjectID := post
 	if source.ParentType == "post" {
 		subjectID = source.Parent
@@ -119,6 +132,11 @@ func contentCopy(ctx context.Context, route, origin string, post, author uuid.UU
 	refs := map[string][]uuid.UUID{"actors": {author}, "spaces": {source.Space}, "posts": {post}}
 	mailContent := liveNoticeMail{noticeCopy: noticeCopy{Subject: subject, Author: actor, AuthorURL: origin + actor.Path, SubjectURL: origin + emailPath},
 		Scope: scope, Item: item, ItemType: itemType, ScopeType: source.ScopeType, Calendar: source.Calendar}
+	if route == "form_receipt" {
+		mailContent.Date = fact.OccurredAt.UTC().Format("2 January 2006, 15:04 UTC")
+		mailContent.ResponseVisibility = fact.ResponseVisibility
+		mailContent.NoPreferencesLink = true
+	}
 	return renderLiveNotice(origin, liveNotice{title, body, subject.Path, route}, mailContent, refs), nil
 }
 

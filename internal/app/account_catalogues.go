@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -195,7 +196,7 @@ func (s Creation) RetireCatalogue(ctx context.Context, id uuid.UUID, template bo
 		if err != nil {
 			return err
 		}
-		if template && root.Type != "template" || !template && root.Type != "innovation_pack" && root.Type != entity.TypeInnovationHub {
+		if template != (root.Type == "template") || !slices.Contains([]entity.Type{"template", "innovation_pack", entity.TypeInnovationHub}, root.Type) {
 			return domain.ErrNotFound
 		}
 		decision, err := DeleteBlockers(ctx, tx, id, 0)
@@ -213,8 +214,13 @@ func (s Creation) RetireCatalogue(ctx context.Context, id uuid.UUID, template bo
 		if err := retireTemplateDefaults(ctx, tx, tree); err != nil {
 			return err
 		}
-		if err := retireContentInTx(ctx, tx, tree, RemoveDocument); err != nil || template {
+		if err := retireContentInTx(ctx, tx, tree, RemoveDocument); err != nil {
 			return err
+		}
+		if root.Type != entity.TypeInnovationHub {
+			if err := EntityChanged(ctx, tx, id); err != nil || template {
+				return err
+			}
 		}
 		return auditCatalogueRetirement(ctx, tx, root)
 	})

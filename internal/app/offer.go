@@ -167,7 +167,7 @@ func grantOffer(ctx context.Context, tx OfferTransaction, offer Offer, actor uui
 	if usedUp {
 		return domain.ErrNotFound
 	}
-	if err := AdmitMembershipGrant(ctx, tx, offer.Target, actor, offer.ID, string(offer.Role), mode); err != nil {
+	if err := AdmitMembershipGrants(ctx, tx, actor, offer.ID, string(offer.Role), MembershipPlacement{offer.Target, mode}); err != nil {
 		return err
 	}
 	return tx.Credentials().Grant(ctx, &credential.Credential{ActorID: actor, ResourceID: offer.Target,

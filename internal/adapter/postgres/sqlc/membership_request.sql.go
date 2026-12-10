@@ -180,14 +180,16 @@ func (q *Queries) HeldRoles(ctx context.Context, arg HeldRolesParams) ([]string,
 const MembershipApplicationForm = `-- name: MembershipApplicationForm :one
 SELECT form.value,COALESCE((c.options->>'application_message_max_length')::integer,0)::integer AS message_max_length
 FROM entity e
-JOIN entity p ON p.id=e.parent_id
 JOIN entity_type_config c ON c.entity_type=e.entity_type AND c.membership_entry_role IS NOT NULL
 JOIN attribute_type t ON t.namespace='core' AND t.name='application_form' AND t.kind='section'
  AND e.entity_type=ANY(t.allowed_entity_types)
-CROSS JOIN LATERAL credential_role_rule(e.id,c.membership_entry_role,$1::uuid) r
+JOIN authz_credential_role_selection(ARRAY(
+ SELECT ROW(e.id,c.membership_entry_role,ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+ FROM entity e JOIN entity_type_config c USING(entity_type) CROSS JOIN entity a
+ WHERE e.id=$1::uuid AND c.membership_entry_role IS NOT NULL AND a.id=$2::uuid
+),false) AS r(demand,policy,admits) ON r.admits
 LEFT JOIN entity_attribute form ON form.entity_id=e.id AND form.attribute_type_id=t.id
-WHERE e.id=$2::uuid AND 'apply'=ANY(r.entry_modes)
- AND (r.parent_types IS NULL OR p.entity_type=ANY(r.parent_types))
+WHERE e.id=$1::uuid AND 'apply'=ANY((r.policy).entry_modes)
  AND (e.entity_type<>'organization' OR EXISTS(SELECT FROM attribute_type t
   LEFT JOIN entity_attribute a ON a.entity_id=e.id AND a.attribute_type_id=t.id
   WHERE t.namespace='core' AND t.name='org_settings'
@@ -195,8 +197,8 @@ WHERE e.id=$2::uuid AND 'apply'=ANY(r.entry_modes)
 `
 
 type MembershipApplicationFormParams struct {
-	Actor    uuid.UUID
 	Resource uuid.UUID
+	Actor    uuid.UUID
 }
 
 type MembershipApplicationFormRow struct {
@@ -206,7 +208,7 @@ type MembershipApplicationFormRow struct {
 
 // The current form of a resource whose entry role admits the applying actor.
 func (q *Queries) MembershipApplicationForm(ctx context.Context, arg MembershipApplicationFormParams) (MembershipApplicationFormRow, error) {
-	row := q.db.QueryRow(ctx, MembershipApplicationForm, arg.Actor, arg.Resource)
+	row := q.db.QueryRow(ctx, MembershipApplicationForm, arg.Resource, arg.Actor)
 	var i MembershipApplicationFormRow
 	err := row.Scan(&i.Value, &i.MessageMaxLength)
 	return i, err
@@ -308,10 +310,12 @@ WITH target AS MATERIALIZED (
  ) org ON true
  WHERE e.id=$2::uuid
 ), roles AS MATERIALIZED (
- SELECT cfg.entity_type,credential_role_rule_for_type($2::uuid,$3::text::public.authz_credential_role,
-  ROW('exact',cfg.entity_type)::public.authz_actor_selector) AS rule
- FROM entity_type_config cfg WHERE cfg.is_actor AND cfg.principal_capable
-  AND ($4::text IS NULL OR cfg.entity_type::text=$4::text)
+ SELECT ((k.demand).actor_type).entity_type AS entity_type,k.policy AS rule,k.admits
+ FROM authz_credential_role_selection(ARRAY(
+  SELECT ROW($2::uuid,$3::text::public.authz_credential_role,
+   ROW('exact',cfg.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM entity_type_config cfg WHERE cfg.is_actor AND cfg.principal_capable
+   AND ($4::text IS NULL OR cfg.entity_type::text=$4::text)),false) AS k(demand,policy,admits)
 ), page AS MATERIALIZED (
  SELECT e.id,e.entity_type,p.display_name,(f.entity_id IS NULL) AS unpromoted,
   t.parent_id,t.settings_type,t.default_value,COALESCE(t.account_id=e.parent_id,false) AS same_account
@@ -322,7 +326,7 @@ WITH target AS MATERIALIZED (
  LEFT JOIN LATERAL (SELECT entity_id FROM entity_fact f WHERE f.entity_id=e.id AND f.fact_id='promote' AND (f.value).boolean_value OFFSET 0) f ON true
  LEFT JOIN LATERAL (SELECT actor_id FROM credential c WHERE c.actor_id=e.id AND c.resource_id=t.id
   AND c.role::public.authz_relation=$1::text::public.authz_relation OFFSET 0) member ON true
- WHERE 'invite'=ANY((k.rule).entry_modes) AND ((k.rule).parent_types IS NULL OR t.parent_type=ANY((k.rule).parent_types))
+ WHERE 'invite'=ANY((k.rule).entry_modes) AND k.admits
   AND member.actor_id IS NULL
   AND (f.entity_id IS NULL,p.display_name,e.id)>(COALESCE($6::boolean,false),
    COALESCE($7::text,''),COALESCE($8::uuid,'00000000-0000-0000-0000-000000000000'::uuid))
@@ -421,24 +425,33 @@ func (q *Queries) MembershipInviteDirectory(ctx context.Context, arg MembershipI
 }
 
 const MembershipInviteRules = `-- name: MembershipInviteRules :many
-SELECT t.actor_type::text AS actor_type,r.role::text AS role,
- (k.role IS NOT NULL AND 'invite'=ANY(k.entry_modes)
-   AND (k.parent_types IS NULL OR p.entity_type=ANY(k.parent_types)))::boolean AS invitable,
+WITH requested AS MATERIALIZED (
+ SELECT t.actor_type,r.role FROM unnest($2::text[]) t(actor_type) CROSS JOIN unnest($3::text[]) r(role)
+), rules AS MATERIALIZED (
+ SELECT (k.demand).role AS requested_role,((k.demand).actor_type).entity_type AS actor_type,k.admits,(k.policy).entry_modes AS entry_modes,
+  (k.policy).max_holders::integer AS max_holders,(k.policy).invitation_capacity_outcome AS invitation_capacity_outcome,
+  (k.policy).invitation_target_binding AS invitation_target_binding,(k.policy).direct_grant_new_holder AS direct_grant_new_holder,
+  (k.policy).count_scope AS count_scope
+ FROM authz_credential_role_selection(ARRAY(
+  SELECT ROW($1::uuid,r.role::public.authz_credential_role,
+   ROW('exact',r.actor_type::public.authz_entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM requested r),false) AS k(demand,policy,admits)
+)
+SELECT r.actor_type::text AS actor_type,r.role::text AS role,
+ (k.requested_role IS NOT NULL AND 'invite'=ANY(k.entry_modes) AND k.admits)::boolean AS invitable,
  k.max_holders,COALESCE(k.invitation_capacity_outcome::text,'')::text AS capacity_outcome,
  COALESCE(k.invitation_target_binding::text,'none')::text AS target_binding,
  COALESCE(k.direct_grant_new_holder::text,'never')::text AS direct_grant,
  (CASE WHEN k.max_holders IS NULL THEN 0 ELSE membership_role_usage(res.id,r.role::public.authz_credential_role,
-   t.actor_type::public.authz_entity_type,k.count_scope,true) END)::bigint AS usage
-FROM unnest($1::text[]) t(actor_type) CROSS JOIN unnest($2::text[]) r(role)
-JOIN entity res ON res.id=$3::uuid JOIN entity p ON p.id=res.parent_id
-LEFT JOIN LATERAL credential_role_rule_for_type(res.id,r.role::public.authz_credential_role,
- ROW('exact',t.actor_type::public.authz_entity_type)::public.authz_actor_selector) k ON true
+   r.actor_type::public.authz_entity_type,k.count_scope,true) END)::bigint AS usage
+FROM requested r JOIN entity res ON res.id=$1::uuid JOIN entity p ON p.id=res.parent_id
+LEFT JOIN rules k ON k.requested_role::text=r.role AND k.actor_type::text=r.actor_type
 `
 
 type MembershipInviteRulesParams struct {
+	Resource   uuid.UUID
 	ActorTypes []string
 	Roles      []string
-	Resource   uuid.UUID
 }
 
 type MembershipInviteRulesRow struct {
@@ -454,7 +467,7 @@ type MembershipInviteRulesRow struct {
 
 // The winning declaration of each (actor type, role) on the resource and its current held-plus-pending usage.
 func (q *Queries) MembershipInviteRules(ctx context.Context, arg MembershipInviteRulesParams) ([]MembershipInviteRulesRow, error) {
-	rows, err := q.db.Query(ctx, MembershipInviteRules, arg.ActorTypes, arg.Roles, arg.Resource)
+	rows, err := q.db.Query(ctx, MembershipInviteRules, arg.Resource, arg.ActorTypes, arg.Roles)
 	if err != nil {
 		return nil, err
 	}
@@ -636,32 +649,51 @@ func (q *Queries) MembershipJoiningSpaces(ctx context.Context, ids []uuid.UUID) 
 }
 
 const MembershipMissingAncestors = `-- name: MembershipMissingAncestors :many
-SELECT a.id::uuid AS id,
- COALESCE((parent_rights_policy.value).string_value='inherit' AND (optin.value).boolean_value,false)::boolean AS open
-FROM entity_ancestors($1::uuid) a(id,entity_type,depth)
-LEFT JOIN entity_fact parent_rights_policy ON parent_rights_policy.entity_id=a.id AND parent_rights_policy.fact_id='parent_rights_policy'
+SELECT a.id::uuid AS id,(a.depth>0 AND h.id IS NULL)::boolean AS missing,
+ COALESCE((policy.value).string_value='inherit' AND (optin.value).boolean_value,false)::boolean AS open,
+ COALESCE(e.handle,'')::text AS handle,COALESCE(e.display_name,'')::text AS display_name
+FROM (
+ SELECT chain.id,chain.depth FROM entity_ancestors($1::uuid) chain(id,entity_type,depth)
+ WHERE chain.entity_type='space' AND ($2::boolean OR chain.depth>0) OFFSET 0
+) a
+LEFT JOIN LATERAL (
+ SELECT c.id FROM credential c WHERE c.resource_id=a.id AND c.actor_id=$3::uuid
+ AND c.role::public.authz_relation=$4::text::public.authz_relation
+ AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) LIMIT 1
+) h ON true
+LEFT JOIN entity_fact policy ON policy.entity_id=a.id AND policy.fact_id='parent_rights_policy'
 LEFT JOIN entity_fact optin ON optin.entity_id=a.id AND optin.fact_id='subspace_invites'
-WHERE a.depth>0 AND a.entity_type='space'
- AND NOT EXISTS(SELECT FROM credential c WHERE c.actor_id=$2::uuid AND c.resource_id=a.id
-  AND c.role::text=$3::text AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))
+LEFT JOIN LATERAL (
+ SELECT er.handle,p.display_name FROM entity er LEFT JOIN profile p ON p.entity_id=er.id
+ WHERE $2::boolean AND er.id=a.id OFFSET 0
+) e ON true
+WHERE $2::boolean OR h.id IS NULL
 ORDER BY a.depth DESC
 `
 
 type MembershipMissingAncestorsParams struct {
-	Resource  uuid.UUID
-	Actor     uuid.UUID
-	EntryRole string
+	Resource    uuid.UUID
+	IncludePath bool
+	Actor       uuid.UUID
+	EntryRole   string
 }
 
 type MembershipMissingAncestorsRow struct {
-	ID   uuid.UUID
-	Open bool
+	ID          uuid.UUID
+	Missing     bool
+	Open        bool
+	Handle      string
+	DisplayName string
 }
 
-// The missing placements of a combined entry, top down. Public and opt-in
-// are facts of the resources that would receive new credentials.
+// The combined join's missing placements, or the same path with labels for the join preview.
 func (q *Queries) MembershipMissingAncestors(ctx context.Context, arg MembershipMissingAncestorsParams) ([]MembershipMissingAncestorsRow, error) {
-	rows, err := q.db.Query(ctx, MembershipMissingAncestors, arg.Resource, arg.Actor, arg.EntryRole)
+	rows, err := q.db.Query(ctx, MembershipMissingAncestors,
+		arg.Resource,
+		arg.IncludePath,
+		arg.Actor,
+		arg.EntryRole,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -669,7 +701,13 @@ func (q *Queries) MembershipMissingAncestors(ctx context.Context, arg Membership
 	var items []MembershipMissingAncestorsRow
 	for rows.Next() {
 		var i MembershipMissingAncestorsRow
-		if err := rows.Scan(&i.ID, &i.Open); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Missing,
+			&i.Open,
+			&i.Handle,
+			&i.DisplayName,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1012,41 +1050,66 @@ func (q *Queries) MessageBudgets(ctx context.Context, kind string) ([]MessageBud
 	return items, nil
 }
 
-const RoleCapacity = `-- name: RoleCapacity :one
-SELECT k.max_holders,(CASE WHEN k.max_holders IS NULL THEN 0 ELSE membership_role_usage($1::uuid,
-  $2::text::public.authz_credential_role,a.entity_type,k.count_scope,true,NULL,$3::uuid) END)::bigint AS usage
-FROM entity a JOIN entity r ON r.id=$1::uuid JOIN entity p ON p.id=r.parent_id
-CROSS JOIN LATERAL credential_role_rule(r.id,$2::text::public.authz_credential_role,a.id) k
-WHERE a.id=$4::uuid AND actor_active(a.id)
- AND (k.parent_types IS NULL OR p.entity_type=ANY(k.parent_types))
- AND ($5::text='' OR $5::text=ANY(k.entry_modes::text[]))
+const RoleCapacity = `-- name: RoleCapacity :many
+SELECT (k.demand).resource::uuid AS id,COALESCE((k.policy).max_holders,0)::integer AS max_holders,
+ ((k.policy).max_holders IS NOT NULL)::boolean AS limited,
+ (CASE WHEN (k.policy).max_holders IS NULL THEN 0 ELSE membership_role_usage((k.demand).resource,
+  (k.demand).role,((k.demand).actor_type).entity_type,(k.policy).count_scope,true,NULL,$1::uuid) END)::bigint AS usage
+FROM public.authz_credential_role_selection(ARRAY(
+ SELECT ROW(p.resource,$2::text::public.authz_credential_role,
+  ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+ FROM entity a CROSS JOIN unnest($3::uuid[]) p(resource)
+ WHERE a.id=$4::uuid AND actor_active(a.id)
+),false,false) k
+CROSS JOIN LATERAL (VALUES (($5::text[])[array_position($3::uuid[],(k.demand).resource)])) entry(mode)
+WHERE k.admits AND (entry.mode='' OR entry.mode=ANY((k.policy).entry_modes::text[]))
 `
 
 type RoleCapacityParams struct {
-	Resource uuid.UUID
-	Role     string
-	Request  uuid.UUID
-	Actor    uuid.UUID
-	Mode     string
+	Request   uuid.UUID
+	Role      string
+	Resources []uuid.UUID
+	Actor     uuid.UUID
+	Modes     []string
 }
 
 type RoleCapacityRow struct {
-	MaxHolders *int32
+	ID         uuid.UUID
+	MaxHolders int32
+	Limited    bool
 	Usage      int64
 }
 
-// One declared placement and its held-plus-pending usage, excluding the request being accepted.
-func (q *Queries) RoleCapacity(ctx context.Context, arg RoleCapacityParams) (RoleCapacityRow, error) {
-	row := q.db.QueryRow(ctx, RoleCapacity,
-		arg.Resource,
-		arg.Role,
+// Resolve all placements together and count usage only for rules with a holder limit.
+func (q *Queries) RoleCapacity(ctx context.Context, arg RoleCapacityParams) ([]RoleCapacityRow, error) {
+	rows, err := q.db.Query(ctx, RoleCapacity,
 		arg.Request,
+		arg.Role,
+		arg.Resources,
 		arg.Actor,
-		arg.Mode,
+		arg.Modes,
 	)
-	var i RoleCapacityRow
-	err := row.Scan(&i.MaxHolders, &i.Usage)
-	return i, err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RoleCapacityRow
+	for rows.Next() {
+		var i RoleCapacityRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MaxHolders,
+			&i.Limited,
+			&i.Usage,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const SeedInvitationLanguage = `-- name: SeedInvitationLanguage :exec

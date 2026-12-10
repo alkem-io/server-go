@@ -33,7 +33,9 @@ func (*classicMarkerPage) ReadConversationContext(context.Context, app.RoomConte
 
 type classicMarkerIdleWakes struct{}
 
-func (classicMarkerIdleWakes) Subscribe() (<-chan struct{}, func()) { return nil, func() {} }
+func (classicMarkerIdleWakes) SubscribeActor(uuid.UUID) (<-chan struct{}, func([]app.ConversationSyncRoom), func()) {
+	return nil, func([]app.ConversationSyncRoom) {}, func() {}
+}
 
 func TestClassicMarkerOnlySyncReturnsBothReceiptCategories(t *testing.T) {
 	ctx, sess := platformEntryContext()
@@ -62,7 +64,7 @@ func TestClassicMarkerOnlySyncReturnsBothReceiptCategories(t *testing.T) {
 	}}
 	sync := &SyncRoutes{Tokens: tokens, MaxTimeout: time.Millisecond, Logger: zap.NewNop(), Envelopes: Envelopes{IDs: ids}}
 	router := chi.NewRouter()
-	Mount(router, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: sync.Conversations(fake, classicMarkerIdleWakes{})})
+	Mount(router, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: sync.ConversationStrictRoutes(fake, classicMarkerIdleWakes{})}, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: sync.ConversationPeekRoutes(fake)})
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/_matrix/client/v3/sync?timeout=30000&since="+url.QueryEscape(since), nil))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -106,7 +108,7 @@ func TestClassicReturnsStateChangeAndReadLossWithoutTimelineEvents(t *testing.T)
 	sync := &SyncRoutes{Tokens: tokens, MaxTimeout: time.Minute, MaxRequestBytes: 65536, Logger: zap.NewNop(),
 		Envelopes: Envelopes{IDs: ids}, Deliveries: deliveries}
 	router := chi.NewRouter()
-	Mount(router, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: sync.Conversations(reader, classicMarkerIdleWakes{})})
+	Mount(router, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: sync.ConversationStrictRoutes(reader, classicMarkerIdleWakes{})}, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: sync.ConversationPeekRoutes(reader)})
 	get := func(since string, want int) (string, string) {
 		t.Helper()
 		w := httptest.NewRecorder()

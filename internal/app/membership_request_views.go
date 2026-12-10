@@ -283,7 +283,9 @@ func faceBatch(ctx context.Context, platform PlatformFieldReader, reader Subtree
 		return nil, err
 	}
 	placeRelations(headers, public)
-	return headers, accounts.place(ctx, platform, headers, query.Selection.OwnerAccounts)
+	return headers, accounts.place(ctx, platform, headers, query.Selection, func(ctx context.Context, late SubtreeQuery) (BootDocument, error) {
+		return readNamedFaces(ctx, reader, late) // as the batch reads its page; place faces the hosts its packs and hubs name
+	})
 }
 
 func readNamedFaces(ctx context.Context, repository SubtreeRepository, query SubtreeQuery) (BootDocument, error) {
@@ -361,12 +363,23 @@ func MergeSelections(a, b SpaceSelection) SpaceSelection {
 	merged.Account, merged.AccountPlans, merged.AccountID = a.Account || b.Account, a.AccountPlans || b.AccountPlans, a.AccountID || b.AccountID
 	merged.AccountHost = a.AccountHost || b.AccountHost
 	merged.AccountDetails = a.AccountDetails || b.AccountDetails
-	merged.Hosted = MergeOptional(a.Hosted, b.Hosted)
+	merged.Hosted, merged.HostedDepth = MergeOptional(a.Hosted, b.Hosted), max(a.HostedDepth, b.HostedDepth)
 	merged.OwnerAccounts = maps.Clone(a.OwnerAccounts)
 	for field, owner := range b.OwnerAccounts {
 		merged.OwnerAccounts = AddOwnerAccount(merged.OwnerAccounts, field, owner)
 	}
 	return merged
+}
+
+// MergeFaces merges into s what another selection asks of the page's faces: its fields, facets and can flags, its actor
+// faces and the owner accounts they name, and the parents, leads, host, curated hub items and reference paths it needs.
+// The account schedule, the relations and the page's own controls stay s's. Both hosted merges (accountRows, selectOwnerAccount) go through it, so a
+// field the faces need cannot be copied at one and missed at the other (TestMergeFacesClassifiesEverySelectionField).
+func (s *SpaceSelection) MergeFaces(other SpaceSelection) {
+	merged := MergeSelections(*s, other)
+	s.Fields, s.Facets, s.Can = merged.Fields, merged.Facets, merged.Can
+	s.ActorFields, s.ActorFacets = merged.ActorFields, merged.ActorFacets
+	s.Parents, s.Leads, s.Host, s.HubCurated, s.ReferencePaths, s.OwnerAccounts = merged.Parents, merged.Leads, merged.Host, merged.HubCurated, merged.ReferencePaths, merged.OwnerAccounts
 }
 
 // MergeOptional is the one selection of two optional selections (AccountSummary.hosted, an owner's account), nil when

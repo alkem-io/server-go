@@ -85,7 +85,7 @@ containers. In host mode, add `-f deploy/local/compose.host.yml` and start Core 
 profile `search`.
 
 `deploy/import` holds the SQL and restore script that prepare a legacy database as importer input, and
-`deploy/elasticsearch` the API key definition for the search index.
+`deploy/elasticsearch` the API key definition for the search alias and its indices.
 
 ## Configuration
 
@@ -248,6 +248,12 @@ The import runs as an ordered list of families defined in `cmd/importer/cmd/regi
 catalogues, templates, accounts, membership, credentials, posts, rooms, audit entries, profiles, files, room
 history, notifications, API keys and final content rewrites. Each family has its own package under
 `cmd/importer/`. The run writes a report with counts and the identifiers of skipped or altered rows.
+
+Chats are imported as far as they are valid (`cmd/importer/rooms/`). A group chat is kept while it has at
+least one member and a non-empty title; a title that is too long is shortened and reported. When the legacy
+data holds several direct-message rooms for the same pair of users, they become one conversation: the oldest
+room is kept, every source room maps to it, and their histories are merged in time order, with a reply, edit
+or redaction never placed before the message it refers to. Merged rooms are listed in the report.
 
 The importer normalizes images the same way the File service does, so it is built with the `vips` tag.
 

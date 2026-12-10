@@ -128,3 +128,48 @@ func TestUploadAspectRefusesUnknownAndUnmeasuredImages(t *testing.T) {
 	_, err = (UploadDestination{Slot: "avatar"}).UploadAspect("image/png", 0, 0)
 	require.ErrorIs(t, err, domain.ErrInvalid)
 }
+
+// TestUploadGrantAdmitsAWritableOwnerTheCallerCannotRead covers the platform's FILE_UPLOAD grant: a
+// registered user writes forum images to an owner they cannot READ. Only an owner neither readable nor writable stays
+// hidden, and a readable owner without the write grant is still FORBIDDEN.
+func TestUploadGrantAdmitsAWritableOwnerTheCallerCannotRead(t *testing.T) {
+	owner, actor := uuid.New(), uuid.New()
+	const mime = "image/png"
+	ctx := WithActor(t.Context(), ActorContext{Requester: actor, Effective: actor})
+	for _, test := range []struct {
+		name               string
+		readable, writable bool
+		want               error
+	}{
+		{"readable and writable", true, true, nil},
+		{"writable only", false, true, nil},
+		{"readable only", true, false, domain.ErrForbidden},
+		{"neither", false, false, domain.ErrNotFound},
+	} {
+		for _, slot := range []string{"inline", "attachment"} {
+			t.Run(test.name+"/"+slot, func(t *testing.T) {
+				policy := UploadAuthorization{Bucket: owner, BucketMax: 500, BucketMIME: []string{mime}, FlowMIME: []string{mime},
+					Readable: test.readable, Writable: test.writable}
+				var signed *UploadClaims
+				service := UploadService{Repository: &uploadGrantRepository{policy: policy}, MaxFileSize: 500,
+					Signer: uploadGrantSigning(func(claims UploadClaims) (string, error) {
+						signed = &claims
+						return "token", nil
+					})}
+				grant, err := service.request(ctx, UploadRequest{Owner: owner, Action: UploadCreateAndAttach, MIME: mime, Size: 100,
+					Destination: &UploadDestination{Slot: slot}}, nil)
+				if test.want != nil {
+					require.ErrorIs(t, err, test.want)
+					require.Nil(t, signed, "a refused request is never signed")
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, "token", grant.Token)
+				require.NotNil(t, signed)
+				require.Equal(t, owner, signed.Owner)
+				require.Equal(t, owner, signed.Bucket)
+				require.Equal(t, actor, signed.Effective)
+			})
+		}
+	}
+}

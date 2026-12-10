@@ -25,10 +25,6 @@ func (c CallProtocol) LiveKitTransports() []map[string]string {
 	return []map[string]string{{"type": "livekit", "livekit_service_url": c.LiveKitServiceURL}}
 }
 
-func ProtocolRoutes(ids MatrixIDs) func(chi.Router) {
-	return (CallProtocol{}).clientRoutes(ids)
-}
-
 func (c CallProtocol) clientRoutes(ids MatrixIDs) func(chi.Router) {
 	return func(r chi.Router) {
 		r.Get("/v3/account/whoami", func(w http.ResponseWriter, r *http.Request) {
@@ -41,6 +37,9 @@ func (c CallProtocol) clientRoutes(ids MatrixIDs) func(chi.Router) {
 				"m.3pid_changes": disabled, "m.get_login_token": disabled,
 				"m.room_versions": map[string]any{"default": nativeRoomVersion, "available": map[string]string{nativeRoomVersion: "stable"}},
 			}})
+		})
+		r.Get("/v3/account/3pid", func(w http.ResponseWriter, _ *http.Request) {
+			WriteJSON(w, http.StatusOK, map[string][]struct{}{"threepids": {}})
 		})
 		r.Get("/v3/pushrules/", func(w http.ResponseWriter, _ *http.Request) {
 			WriteJSON(w, http.StatusOK, map[string]any{"global": struct{}{}})
@@ -96,6 +95,9 @@ func whoami(ctx context.Context, w http.ResponseWriter, ids MatrixIDs) {
 // PublicProtocolRoutes registers discovery and closed registration outside the authenticated Matrix mount.
 func PublicProtocolRoutes(r chi.Router, slidingSync, delayedEvents bool) {
 	r.Handle("/_matrix/client/v3/register", unrecognized(http.StatusNotFound))
+	r.Post("/_matrix/client/v3/register", func(w http.ResponseWriter, _ *http.Request) {
+		WriteError(w, Forbidden("registration is not available"))
+	})
 	r.Handle("/_matrix/client/versions", unrecognized(http.StatusMethodNotAllowed))
 	r.Get("/_matrix/client/versions", func(w http.ResponseWriter, _ *http.Request) {
 		features := map[string]bool{}

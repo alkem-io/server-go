@@ -8,12 +8,12 @@ SELECT d.doc_type::text AS doc_type,d.content_version,d.content_file_id,d.previe
 FROM document d JOIN entity e ON e.id=d.id CROSS JOIN entity_type_config cfg
 WHERE d.id=sqlc.arg(id)::uuid AND public.document_engine(d.doc_type)='yjs' AND cfg.entity_type='document';
 
--- name: SaveCollaborationDocument :execrows
+-- name: SaveCollaborationDocument :one
 WITH saved AS (
  UPDATE document SET content_version=sqlc.arg(version)::bigint,updated_at=now()
  WHERE id=sqlc.arg(id)::uuid AND content_file_id IS NOT NULL RETURNING id
 )
-UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM saved);
+UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM saved) RETURNING parent_id;
 
 -- name: SetCollaborationPreview :execrows
 WITH saved AS (

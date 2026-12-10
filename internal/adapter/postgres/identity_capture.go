@@ -77,6 +77,21 @@ func (t *identityCaptureTx) CaptureBinding(context.Context) (app.IdentityCapture
 	return t.binding, nil
 }
 
+func (t *identityCaptureTx) RecordIdentityObservation(ctx context.Context, entry *audit.Write, event kind.OutboxEvent) error {
+	payload, err := admitAudit(ctx, t.store.q, entry, entry.Outcome)
+	if err != nil {
+		return err
+	}
+	actor := app.ActingIdentity{Requester: t.binding.ActorID, Effective: t.binding.ActorID}
+	if err := insertAudit(ctx, t.store.q, entry, actor, payload, &entry.ID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // The provider retried the same hook.
+		}
+		return err
+	}
+	return t.Enqueue(ctx, []kind.OutboxEvent{event})
+}
+
 func (t *identityCaptureTx) ReconcileIdentityBinding(ctx context.Context, present bool, contributor uuid.UUID) error {
 	next := "unconfirmed"
 	if present {
@@ -106,7 +121,7 @@ func (t *identityCaptureTx) ReconcileIdentityBinding(ctx context.Context, presen
 		if err != nil {
 			return err
 		}
-		if err := insertAudit(ctx, t.store.q, entry, app.ActingIdentity{Requester: contributor, Effective: contributor}, payload); err != nil {
+		if err := insertAudit(ctx, t.store.q, entry, app.ActingIdentity{Requester: contributor, Effective: contributor}, payload, nil); err != nil {
 			return err
 		}
 	}
@@ -317,7 +332,7 @@ func validateCaptureFact(event kind.OutboxEvent, actor uuid.UUID) error {
 		CapturePosition *string                    `json:"capture_position"`
 	}
 	subject := []uuid.UUID{actor}
-	if event.AggregateID != actor || (event.Kind != "identity.email_verified.v1" && event.Kind != "identity.password_changed.v1") ||
+	if event.AggregateID != actor || (event.Kind != "identity.email_verified.v1" && event.Kind != "identity.password_changed.v1" && event.Kind != "identity.second_factor_changed.v1") ||
 		json.Unmarshal(event.Payload, &payload) != nil || len(payload.Refs) != 2 || !slices.Equal(subject, payload.Refs["actors"]) ||
 		!slices.Equal(subject, payload.Refs["subjects"]) || payload.ActorFacts == nil || len(payload.ActorFacts) != 0 || payload.CapturePosition == nil {
 		return fmt.Errorf("identity fact is outside the declared projection: %w", domain.ErrInvalid)

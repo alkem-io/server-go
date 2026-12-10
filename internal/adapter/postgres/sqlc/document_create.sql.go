@@ -15,22 +15,23 @@ import (
 const CaptureDocumentSlots = `-- name: CaptureDocumentSlots :many
 WITH slots AS MATERIALIZED (
  SELECT e.parent_id AS post,d.id,d.doc_type,public.document_engine(d.doc_type)='yjs' AS yjs,d.preview_file_id,d.content_version,
-  f.id AS file_id,f.content_hash,f.size,f.mime,f.name
- FROM entity e JOIN document d USING(id) LEFT JOIN file f ON f.id=d.content_file_id
- WHERE e.parent_id=ANY($1::uuid[]) AND d.role IN ('content','response_default')
-), assets AS MATERIALIZED (
- SELECT a.owner_entity_id AS document,a.id,a.content_hash,a.size FROM file a JOIN slots s ON a.owner_entity_id=s.id
- WHERE a.id IS DISTINCT FROM s.file_id AND a.id IS DISTINCT FROM s.preview_file_id
+  f.id AS file_id,f.content_hash,f.size,f.mime,f.name,p.display_name AS title
+ FROM entity e JOIN document d USING(id) LEFT JOIN file f ON f.id=d.content_file_id LEFT JOIN profile p ON p.entity_id=d.id
+ WHERE (e.parent_id=ANY($1::uuid[]) AND d.role IN ('content','response_default'))
+    OR (e.id=ANY($1::uuid[]) AND d.role='standalone')
+), bound AS MATERIALIZED (
+ SELECT s.post, s.id, s.doc_type, s.yjs, s.preview_file_id, s.content_version, s.file_id, s.content_hash, s.size, s.mime, s.name, s.title,a.id AS asset,a.content_hash AS asset_hash,a.size AS asset_size FROM slots s
+ LEFT JOIN file a ON a.owner_entity_id=s.id AND a.id IS DISTINCT FROM s.file_id AND a.id IS DISTINCT FROM s.preview_file_id
 ), documents AS MATERIALIZED (
  SELECT a.target FROM public.authz_evaluate(ARRAY(SELECT ROW(s.id,'READ'::public.authz_privilege)::public.authz_demand FROM slots s),false)
   AS a(target,privilege,allowed,proofs) WHERE a.allowed
 ), files AS MATERIALIZED (
- SELECT v.id FROM public.file_read_set(bound_actor(),ARRAY(SELECT a.id FROM assets a)) AS v(id,can_read) WHERE v.can_read
+ SELECT v.id FROM public.file_read_set(bound_actor(),ARRAY(SELECT b.asset FROM bound b WHERE b.asset IS NOT NULL)) AS v(id,can_read) WHERE v.can_read
 )
-SELECT s.post,s.id,s.doc_type::text AS doc_type,s.yjs,s.content_version,s.file_id,s.content_hash,s.size,s.mime,s.name,
- EXISTS(SELECT FROM documents d WHERE d.target=s.id)::boolean AS readable,
- a.id AS asset,a.content_hash AS asset_hash,a.size AS asset_size,EXISTS(SELECT FROM files f WHERE f.id=a.id)::boolean AS asset_readable
-FROM slots s LEFT JOIN assets a ON a.document=s.id ORDER BY s.id,a.id
+SELECT s.post,s.id,s.doc_type::text AS doc_type,s.yjs,s.content_version,s.file_id,s.content_hash,s.size,s.mime,s.name,s.title,
+ (s.id=ANY(ARRAY(SELECT target FROM documents)))::boolean AS readable,
+ s.asset,s.asset_hash,s.asset_size,COALESCE(s.asset=ANY(ARRAY(SELECT id FROM files)),false)::boolean AS asset_readable
+FROM bound s ORDER BY s.id,s.asset
 `
 
 type CaptureDocumentSlotsRow struct {
@@ -44,6 +45,7 @@ type CaptureDocumentSlotsRow struct {
 	Size           *int64
 	Mime           *string
 	Name           *string
+	Title          *string
 	Readable       bool
 	Asset          *uuid.UUID
 	AssetHash      []byte
@@ -75,6 +77,7 @@ func (q *Queries) CaptureDocumentSlots(ctx context.Context, posts []uuid.UUID) (
 			&i.Size,
 			&i.Mime,
 			&i.Name,
+			&i.Title,
 			&i.Readable,
 			&i.Asset,
 			&i.AssetHash,
@@ -94,7 +97,7 @@ func (q *Queries) CaptureDocumentSlots(ctx context.Context, posts []uuid.UUID) (
 const CreateDocument = `-- name: CreateDocument :one
 WITH created AS MATERIALIZED (
  SELECT create_entity_with_profile('document',$5::uuid,$6::text,$7::text,NULL,NULL,
-  $8::uuid,$1::public.authz_entity_kind) AS id
+  $8::uuid,$1::public.authz_entity_kind,p_id=>$9::uuid) AS id
 )
 INSERT INTO document(id,doc_type,role,draft_expires_at,settings)
 SELECT created.id,$1::public.authz_entity_kind,$2::text,
@@ -111,6 +114,7 @@ type CreateDocumentParams struct {
 	Handle   *string
 	Name     string
 	Author   uuid.UUID
+	ID       *uuid.UUID
 }
 
 // createDocument's write: the entity and its profile through the one creation function, then the document row; a draft's
@@ -125,6 +129,7 @@ func (q *Queries) CreateDocument(ctx context.Context, arg CreateDocumentParams) 
 		arg.Handle,
 		arg.Name,
 		arg.Author,
+		arg.ID,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)

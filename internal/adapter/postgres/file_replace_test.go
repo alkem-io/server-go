@@ -26,8 +26,11 @@ import (
 func TestReplaceFileContentRepointsTheFileInPlace(t *testing.T) {
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
+	registry, err := postgres.LoadRegistryDeclarations(t.Context(), pgscope.New(pool), kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
 	owner := publicationUsers(t, pool, 1)[0]
-	_, err := pool.Exec(t.Context(), `INSERT INTO storage_target(name,kind,endpoint) VALUES('rp','fs','/rp')`)
+	_, err = pool.Exec(t.Context(), `INSERT INTO storage_target(name,kind,endpoint) VALUES('rp','fs','/rp')`)
 	require.NoError(t, err)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})
 	accept := func(context.Context, string, string) error { return nil }
@@ -66,6 +69,10 @@ func TestReplaceFileContentRepointsTheFileInPlace(t *testing.T) {
 	result, err := replace(uploaded.ID, current.Hash, saved)
 	require.NoError(t, err)
 	require.Equal(t, app.UploadedFile{ID: uploaded.ID, Hash: sha256.Sum256(saved), Size: int64(len(saved)), MIME: "application/pdf"}, result)
+	var facts int
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM outbox WHERE kind='entity.changed.v1'
+ AND aggregate_id=$1 AND payload->'refs'->'subjects'=$2::jsonb`, document, `["`+document.String()+`"]`).Scan(&facts))
+	require.Equal(t, 1, facts, "successful Office replace enqueues the current document exactly once")
 	var (
 		hash     []byte
 		size     int64

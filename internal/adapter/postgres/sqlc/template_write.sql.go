@@ -221,7 +221,9 @@ func (q *Queries) RemoveSpaceClassification(ctx context.Context, id uuid.UUID) (
 }
 
 const SetTemplateSource = `-- name: SetTemplateSource :exec
-UPDATE template SET source_entity_id=$1::uuid,captured_at=now(),updated_at=now() WHERE id=$2::uuid
+UPDATE template SET source_entity_id=NULLIF($1::uuid,'00000000-0000-0000-0000-000000000000'::uuid),
+ captured_at=CASE WHEN $1::uuid<>'00000000-0000-0000-0000-000000000000'::uuid THEN now() END,
+ updated_at=now() WHERE id=$2::uuid
 `
 
 type SetTemplateSourceParams struct {
@@ -272,63 +274,80 @@ func (q *Queries) TemplateBodyClassification(ctx context.Context, id uuid.UUID) 
 
 const TemplateCaptureGate = `-- name: TemplateCaptureGate :one
 WITH existing AS MATERIALIZED (
- SELECT t.kind FROM template t WHERE $4::boolean AND t.id=$2::uuid
+ SELECT t.kind FROM template t WHERE $3::boolean AND t.id=$2::uuid
 ), create_rule AS MATERIALIZED (
  SELECT r.privilege FROM entity scope JOIN entity_type_config cfg ON cfg.entity_type='template'
  CROSS JOIN LATERAL unnest(cfg.creation_rules) AS r(kind,parent_type,context,privilege,source_privilege)
- WHERE NOT $4::boolean AND scope.id=$2::uuid AND r.parent_type=scope.entity_type AND r.context IS NULL
+ WHERE NOT $3::boolean AND scope.id=$2::uuid AND r.parent_type=scope.entity_type AND r.context IS NULL
   AND (r.kind IS NULL OR r.kind=$1::public.authz_entity_kind)
  ORDER BY r.kind IS NULL LIMIT 1
 ), rule AS MATERIALIZED (
  SELECT privilege FROM create_rule
  UNION ALL SELECT 'UPDATE'::public.authz_privilege FROM existing
+), origin AS MATERIALIZED (
+ SELECT e.id,e.entity_type,e.parent_id,e.authoring_scope_id,t.kind,t.settings,
+ CASE WHEN e.entity_type='template' AND NOT $3::boolean THEN 'READ' ELSE 'UPDATE' END::public.authz_privilege AS privilege
+ FROM entity e LEFT JOIN template t ON t.id=e.id WHERE e.id=$4::uuid
 ), answers AS MATERIALIZED (
  SELECT a.target,a.privilege FROM public.authz_evaluate(ARRAY(
-   SELECT ROW($3::uuid,'UPDATE'::public.authz_privilege)::public.authz_demand
+   SELECT ROW(origin.id,origin.privilege)::public.authz_demand FROM origin
    UNION ALL SELECT ROW($2::uuid,r.privilege)::public.authz_demand FROM rule r WHERE r.privilege IS NOT NULL),false)
   AS a(target,privilege,allowed,proofs) WHERE a.allowed
 )
-SELECT src.entity_type::text AS source_type,src.parent_id AS source_parent,
+SELECT COALESCE(body.entity_type,src.entity_type)::text AS source_type,COALESCE(body.parent_id,src.parent_id)::uuid AS source_parent,
+ COALESCE(body.id,src.id)::uuid AS source_body,(src.privilege='READ')::boolean AS catalogue_copy,
+ CASE WHEN src.privilege='READ' THEN COALESCE(body.roots=1,false) AND template_ready(src.id) ELSE true END::boolean AS ready,
  COALESCE((SELECT t.kind::text FROM existing t),$1::text,'')::text AS kind,
- (EXISTS(SELECT FROM answers a WHERE a.target=src.id AND a.privilege='UPDATE')
+ (EXISTS(SELECT FROM answers a WHERE a.target=src.id AND a.privilege=src.privilege)
   AND EXISTS(SELECT FROM answers a JOIN rule r ON a.privilege=r.privilege WHERE a.target=$2::uuid)
-  AND src.authoring_scope_id IS NULL
-  AND EXISTS(SELECT FROM public.space_entitlements(public.entity_space(src.id)) x WHERE x.entitlement='space-flag-save-as-template'))::boolean AS allowed,
- (SELECT count(*) FROM public.entity_ancestors(src.id) a(id,entity_type,depth) WHERE a.entity_type='space' AND a.depth>0)::integer AS level,
+  AND (src.privilege='READ' OR (src.authoring_scope_id IS NULL
+   AND EXISTS(SELECT FROM public.space_entitlements(public.entity_space(src.id)) x WHERE x.entitlement='space-flag-save-as-template'))))::boolean AS allowed,
+ CASE WHEN src.privilege='READ' THEN COALESCE((src.settings->>'level')::integer,0)
+ ELSE (SELECT count(*) FROM public.entity_ancestors(src.id) a(id,entity_type,depth) WHERE a.entity_type='space' AND a.depth>0)::integer END AS level,
  COALESCE(public.entity_bucket($2::uuid),'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS bucket
-FROM entity src WHERE src.id=$3::uuid
+FROM origin src LEFT JOIN template_kind k ON k.kind=src.kind
+LEFT JOIN LATERAL (
+ SELECT e.id,e.entity_type,e.parent_id,count(*) OVER() AS roots FROM entity e
+ WHERE src.privilege='READ' AND e.parent_id=src.id AND e.entity_type=k.body_root_type LIMIT 1
+) body ON true
 `
 
 type TemplateCaptureGateParams struct {
 	Kind    *string
 	Scope   uuid.UUID
-	Source  uuid.UUID
 	Refresh bool
+	Source  uuid.UUID
 }
 
 type TemplateCaptureGateRow struct {
-	SourceType   string
-	SourceParent uuid.UUID
-	Kind         string
-	Allowed      bool
-	Level        int32
-	Bucket       uuid.UUID
+	SourceType    string
+	SourceParent  uuid.UUID
+	SourceBody    uuid.UUID
+	CatalogueCopy bool
+	Ready         bool
+	Kind          string
+	Allowed       bool
+	Level         int32
+	Bucket        uuid.UUID
 }
 
 // UPDATE on the source and the template creation rule's privilege on the
 // named scope in one evaluator call, or UPDATE on the retained template for refresh. Both check a live source;
-// the level is the captured space's (legacy input.creator.service.ts:313); the scope's bucket stages its documents (B5).
+// the level is the captured space's (legacy input.creator.service.ts:313); the scope's bucket stages its documents.
 func (q *Queries) TemplateCaptureGate(ctx context.Context, arg TemplateCaptureGateParams) (TemplateCaptureGateRow, error) {
 	row := q.db.QueryRow(ctx, TemplateCaptureGate,
 		arg.Kind,
 		arg.Scope,
-		arg.Source,
 		arg.Refresh,
+		arg.Source,
 	)
 	var i TemplateCaptureGateRow
 	err := row.Scan(
 		&i.SourceType,
 		&i.SourceParent,
+		&i.SourceBody,
+		&i.CatalogueCopy,
+		&i.Ready,
 		&i.Kind,
 		&i.Allowed,
 		&i.Level,
@@ -338,7 +357,7 @@ func (q *Queries) TemplateCaptureGate(ctx context.Context, arg TemplateCaptureGa
 }
 
 const TemplateCreateBody = `-- name: TemplateCreateBody :one
-SELECT COALESCE(k.section_name,'')::text AS section_name,COALESCE(k.choice_set_name,'')::text AS choice_set_name,EXISTS(
+SELECT COALESCE(k.body_root_type::text,'')::text AS root_type,COALESCE(k.section_name,'')::text AS section_name,COALESCE(k.choice_set_name,'')::text AS choice_set_name,EXISTS(
  SELECT FROM authz_evaluate(ARRAY(SELECT ROW(scope.id,rule.privilege)::authz_demand WHERE rule.privilege IS NOT NULL),false) a WHERE a.allowed
 )::boolean AS allowed
 FROM entity scope
@@ -360,6 +379,7 @@ type TemplateCreateBodyParams struct {
 }
 
 type TemplateCreateBodyRow struct {
+	RootType      string
 	SectionName   string
 	ChoiceSetName string
 	Allowed       bool
@@ -369,7 +389,12 @@ type TemplateCreateBodyRow struct {
 func (q *Queries) TemplateCreateBody(ctx context.Context, arg TemplateCreateBodyParams) (TemplateCreateBodyRow, error) {
 	row := q.db.QueryRow(ctx, TemplateCreateBody, arg.Kind, arg.Scope)
 	var i TemplateCreateBodyRow
-	err := row.Scan(&i.SectionName, &i.ChoiceSetName, &i.Allowed)
+	err := row.Scan(
+		&i.RootType,
+		&i.SectionName,
+		&i.ChoiceSetName,
+		&i.Allowed,
+	)
 	return i, err
 }
 
@@ -397,11 +422,12 @@ func (q *Queries) TemplateOwnedChoiceSet(ctx context.Context, arg TemplateOwnedC
 }
 
 const TemplateUpdateBody = `-- name: TemplateUpdateBody :one
-SELECT COALESCE(k.section_name,'')::text AS section_name,COALESCE(k.choice_set_name,'')::text AS choice_set_name
+SELECT COALESCE(k.body_root_type::text,'')::text AS root_type,COALESCE(k.section_name,'')::text AS section_name,COALESCE(k.choice_set_name,'')::text AS choice_set_name
 FROM template t JOIN template_kind k ON k.kind=t.kind WHERE t.id=$1::uuid
 `
 
 type TemplateUpdateBodyRow struct {
+	RootType      string
 	SectionName   string
 	ChoiceSetName string
 }
@@ -409,7 +435,7 @@ type TemplateUpdateBodyRow struct {
 func (q *Queries) TemplateUpdateBody(ctx context.Context, id uuid.UUID) (TemplateUpdateBodyRow, error) {
 	row := q.db.QueryRow(ctx, TemplateUpdateBody, id)
 	var i TemplateUpdateBodyRow
-	err := row.Scan(&i.SectionName, &i.ChoiceSetName)
+	err := row.Scan(&i.RootType, &i.SectionName, &i.ChoiceSetName)
 	return i, err
 }
 
@@ -487,4 +513,57 @@ type VacateTemplateChoiceValuesParams struct {
 func (q *Queries) VacateTemplateChoiceValues(ctx context.Context, arg VacateTemplateChoiceValuesParams) error {
 	_, err := q.db.Exec(ctx, VacateTemplateChoiceValues, arg.Owner, arg.Ids)
 	return err
+}
+
+const WireArtifactSources = `-- name: WireArtifactSources :many
+SELECT source.id, source.content_hash, source.size, source.mime, source.name, source.content_metadata, (SELECT COALESCE(entity_bucket($1::uuid),platform_id()))::uuid AS bucket
+FROM file_read_set(bound_actor(),$2::uuid[]) AS permitted(id,can_read)
+CROSS JOIN LATERAL (
+ SELECT f.id,f.content_hash,f.size,f.mime,f.name,f.content_metadata
+ FROM file f JOIN blob b ON b.content_hash=f.content_hash AND b.committed
+ WHERE f.id=permitted.id OFFSET 0
+) source WHERE permitted.can_read
+`
+
+type WireArtifactSourcesParams struct {
+	Scope uuid.UUID
+	Files []uuid.UUID
+}
+
+type WireArtifactSourcesRow struct {
+	ID              uuid.UUID
+	ContentHash     []byte
+	Size            int64
+	Mime            string
+	Name            string
+	ContentMetadata []byte
+	Bucket          uuid.UUID
+}
+
+func (q *Queries) WireArtifactSources(ctx context.Context, arg WireArtifactSourcesParams) ([]WireArtifactSourcesRow, error) {
+	rows, err := q.db.Query(ctx, WireArtifactSources, arg.Scope, arg.Files)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WireArtifactSourcesRow
+	for rows.Next() {
+		var i WireArtifactSourcesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ContentHash,
+			&i.Size,
+			&i.Mime,
+			&i.Name,
+			&i.ContentMetadata,
+			&i.Bucket,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

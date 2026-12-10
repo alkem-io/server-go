@@ -438,8 +438,26 @@ SELECT f.id AS file_id FROM file f
 WHERE f.owner_entity_id=sqlc.arg(owner)::uuid AND f.id=ANY(sqlc.arg(files)::uuid[])
  AND f.id=ANY(ARRAY(SELECT n.id FROM named n));
 
+-- name: AvatarRepairTarget :one
+SELECT p.avatar_file_id,b.entity_id AS bucket,COALESCE(i.external_id::uuid,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS identity,
+ LEAST(b.max_file_size,(platform.options#>>'{upload_flows,avatar,max_file_size}')::bigint)::bigint AS max_size
+FROM profile p JOIN entity e ON e.id=p.entity_id
+JOIN entity_type_config t ON t.entity_type=e.entity_type AND t.is_actor
+JOIN entity_type_config platform ON platform.entity_type='platform'
+JOIN storage_bucket b ON b.entity_id=entity_bucket(e.id)
+LEFT JOIN identity_binding i ON p.avatar_file_id IS NULL AND i.actor_id=e.id AND i.provider='kratos' AND i.state='bound'
+WHERE p.entity_id=sqlc.arg(id)::uuid;
+
+-- name: AvatarRepairAttachment :one
+SELECT f.mime,COALESCE((f.content_metadata->>'imageWidth')::int,0)::int AS width,
+ COALESCE((f.content_metadata->>'imageHeight')::int,0)::int AS height,
+ (platform.options->'visual_constraints')::jsonb AS constraints
+FROM file f CROSS JOIN entity_type_config platform
+WHERE f.id=sqlc.arg(id)::uuid AND f.attachment_state='never' AND platform.entity_type='platform';
+
 -- name: SetProfileSlotFile :one
 -- Return the file displaced by the write. OLD is the row the UPDATE actually changed, including after a concurrent update.
+-- Return avatar locator eligibility from the touched owner’s declared type.
 WITH slot AS (
  UPDATE profile p SET
   avatar_file_id=CASE WHEN sqlc.arg(slot)::text='avatar' THEN sqlc.narg(file)::uuid ELSE p.avatar_file_id END,
@@ -452,6 +470,7 @@ WITH slot AS (
   card_alt=CASE WHEN sqlc.arg(slot)::text='card' THEN sqlc.narg(alt)::text ELSE p.card_alt END,
   updated_at=now()
  WHERE p.entity_id=sqlc.arg(owner)::uuid
+  AND (NOT sqlc.arg(only_empty_avatar)::boolean OR p.avatar_file_id IS NULL)
   AND (sqlc.narg(expected_file)::uuid IS NULL OR sqlc.narg(expected_file)::uuid =
    CASE sqlc.arg(slot)::text WHEN 'avatar' THEN p.avatar_file_id WHEN 'banner' THEN p.banner_file_id
     WHEN 'banner_wide' THEN p.banner_wide_file_id WHEN 'card' THEN p.card_file_id END)
@@ -459,8 +478,14 @@ WITH slot AS (
   WHEN 'banner_wide' THEN old.banner_wide_file_id WHEN 'card' THEN old.card_file_id END AS displaced
 ), touched AS (
  UPDATE entity e SET updated_at=now() FROM slot WHERE e.id=slot.entity_id
+ RETURNING e.entity_type,slot.displaced
 )
-SELECT COALESCE(displaced,'00000000-0000-0000-0000-000000000000')::uuid AS displaced FROM slot;
+SELECT COALESCE(t.displaced,'00000000-0000-0000-0000-000000000000')::uuid AS displaced,
+ (sqlc.arg(slot)::text='avatar' AND EXISTS (
+  SELECT FROM entity_type_config c WHERE c.entity_type=t.entity_type AND NOT public.face_is_fixed(c.options)
+   AND (c.is_actor OR t.entity_type='room' OR c.options#>'{messaging,matrix_space}'='true'::jsonb)
+ ))::boolean AS matrix_avatar
+FROM touched t;
 
 -- name: SetImageAspectRatio :exec
 -- A profile image's display aspect ratio is its file's imageAspectRatio, as the importer carries legacy visual.aspectRatio and
@@ -503,15 +528,24 @@ WITH gone AS (DELETE FROM gallery_item g WHERE g.owner_entity_id=sqlc.arg(owner)
 UPDATE entity e SET updated_at=now() WHERE e.id IN (SELECT owner_entity_id FROM gone);
 
 -- name: ReleaseOwnerFile :exec
--- The shared Go release checks saved text first. Clear the owner only after its last direct carrier (files.md §3).
-UPDATE file f SET owner_entity_id=NULL WHERE f.owner_entity_id=sqlc.arg(owner)::uuid AND f.id=ANY(sqlc.arg(files)::uuid[])
- AND NOT EXISTS(SELECT FROM profile p WHERE p.entity_id=f.owner_entity_id
-  AND f.id IN (p.avatar_file_id,p.banner_file_id,p.banner_wide_file_id,p.card_file_id))
- AND NOT EXISTS(SELECT FROM gallery_item g WHERE g.owner_entity_id=f.owner_entity_id AND g.file_id=f.id)
- AND NOT EXISTS(SELECT FROM document d WHERE d.id=f.owner_entity_id AND f.id IN (d.preview_file_id,d.content_file_id))
- AND NOT EXISTS(SELECT FROM link l WHERE l.owner_entity_id=f.owner_entity_id AND l.file_id=f.id)
- AND NOT EXISTS(SELECT FROM message m WHERE m.scope_id=f.owner_entity_id AND m.media_file_id=f.id)
- AND NOT EXISTS(SELECT FROM attestation a WHERE a.subject_entity_id=f.owner_entity_id AND a.payload_file_id=f.id);
+-- The shared Go release checks saved text first. After the owner's last direct carrier the file row goes with its WOPI tokens
+-- and its blob stays.
+WITH released AS (
+ DELETE FROM file f WHERE f.owner_entity_id=sqlc.arg(owner)::uuid AND f.id=ANY(sqlc.arg(files)::uuid[])
+  AND NOT EXISTS(SELECT FROM profile p WHERE p.entity_id=f.owner_entity_id
+   AND f.id IN (p.avatar_file_id,p.banner_file_id,p.banner_wide_file_id,p.card_file_id))
+  AND NOT EXISTS(SELECT FROM gallery_item g WHERE g.owner_entity_id=f.owner_entity_id AND g.file_id=f.id)
+  AND NOT EXISTS(SELECT FROM document d WHERE d.id=f.owner_entity_id AND f.id IN (d.preview_file_id,d.content_file_id))
+  AND NOT EXISTS(SELECT FROM link l WHERE l.owner_entity_id=f.owner_entity_id AND l.file_id=f.id)
+  AND NOT EXISTS(SELECT FROM message m WHERE m.scope_id=f.owner_entity_id AND m.media_file_id=f.id)
+  AND NOT EXISTS(SELECT FROM attestation a WHERE a.subject_entity_id=f.owner_entity_id AND a.payload_file_id=f.id)
+ RETURNING f.id
+), tokens AS MATERIALIZED (
+ -- Keep the token delete on the released key interval, as DetachFileReferences does.
+ SELECT array_agg(id ORDER BY id) AS ids FROM released
+)
+DELETE FROM access_tokens t USING tokens k
+WHERE t.file_id BETWEEN k.ids[1] AND k.ids[cardinality(k.ids)] AND t.file_id=ANY(k.ids);
 
 -- name: StorageResource :one
 -- The Storage tab's gate: the resource exists and the bound actor may READ it (legacy space.storageAggregator under READ,

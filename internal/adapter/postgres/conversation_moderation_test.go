@@ -64,7 +64,8 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	router := chi.NewRouter()
 	router.Route("/_matrix/client", func(r chi.Router) {
 		moderation.Routes(r)
-		sync.Conversations(store, nil)(r)
+		sync.ConversationStrictRoutes(store, nil)(r)
+		sync.ConversationPeekRoutes(store)(r)
 		leave.Routes(r)
 	})
 	req := func(actor uuid.UUID, method, path, body string, status int) []byte {

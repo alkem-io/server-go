@@ -95,10 +95,17 @@ func (q *Queries) DropScrubbedActorPush(ctx context.Context, actor uuid.UUID) er
 }
 
 const EraseActorProfileAttachments = `-- name: EraseActorProfileAttachments :exec
-WITH owned AS (UPDATE file SET owner_entity_id=NULL WHERE owner_entity_id=$1::uuid)
-DELETE FROM link WHERE owner_entity_id=$1::uuid
+WITH links AS (DELETE FROM link WHERE owner_entity_id=$1::uuid),
+ gallery AS (DELETE FROM gallery_item WHERE owner_entity_id=$1::uuid),
+ owned AS (DELETE FROM file WHERE owner_entity_id=$1::uuid RETURNING id),
+ released AS MATERIALIZED (SELECT array_agg(id ORDER BY id) AS ids FROM owned)
+DELETE FROM access_tokens t USING released r -- on the released key interval, as DetachFileReferences
+WHERE t.file_id BETWEEN r.ids[1] AND r.ids[cardinality(r.ids)] AND t.file_id=ANY(r.ids)
 `
 
+// After the profile slots are cleared, the actor's links, gallery items and file rows go with their WOPI tokens; the bytes
+// stay. A file is used only by rows of its owner (ReleaseOwnerFile),
+// and an actor owns no document, room or attestation subject, so these are all the uses.
 func (q *Queries) EraseActorProfileAttachments(ctx context.Context, actor uuid.UUID) error {
 	_, err := q.db.Exec(ctx, EraseActorProfileAttachments, actor)
 	return err

@@ -379,7 +379,8 @@ type Config struct {
 }
 
 type ConfigAuthentication struct {
-	KratosPublicURL string `json:"kratosPublicUrl"`
+	KratosPublicURL string  `json:"kratosPublicUrl"`
+	Issuer          *string `json:"issuer,omitempty"`
 }
 
 type ConfigGeo struct {
@@ -955,6 +956,28 @@ type NotificationKindInfo struct {
 	Defaults        any                     `json:"defaults"`
 	Locked          []string                `json:"locked"`
 	ChannelDebounce app.NotificationTimings `json:"-"`
+}
+
+type NotificationRecipientFace struct {
+	ID          uuid.UUID `json:"id"`
+	DisplayName *string   `json:"displayName,omitempty"`
+}
+
+type NotificationRecipientResult struct {
+	EmailRecipients []NotificationRecipientFace `json:"emailRecipients"`
+	InAppRecipients []NotificationRecipientFace `json:"inAppRecipients"`
+	PushRecipients  []NotificationRecipientFace `json:"pushRecipients"`
+	TriggeredBy     *NotificationRecipientFace  `json:"triggeredBy,omitempty"`
+	EndCursor       *string                     `json:"endCursor,omitempty"`
+	HasNextPage     bool                        `json:"hasNextPage"`
+}
+
+type NotificationRecipientsInput struct {
+	SourceKind  string     `json:"sourceKind"`
+	Purpose     *string    `json:"purpose,omitempty"`
+	EntityID    uuid.UUID  `json:"entityId"`
+	TriggeredBy *uuid.UUID `json:"triggeredBy,omitempty"`
+	Context     any        `json:"context,omitempty"`
 }
 
 type OpsResult struct {
@@ -1559,14 +1582,26 @@ type TemplateDefault struct {
 	Template *Template `json:"template,omitempty"`
 }
 
+type TemplateDocumentInitInput struct {
+	DisplayName    *string    `json:"displayName,omitempty"`
+	Handle         *string    `json:"handle,omitempty"`
+	DocType        DocType    `json:"docType"`
+	Role           *DocRole   `json:"role,omitempty"`
+	Blueprint      any        `json:"blueprint,omitempty"`
+	SourceDocument *uuid.UUID `json:"sourceDocument,omitempty"`
+	File           *uuid.UUID `json:"file,omitempty"`
+	Draft          *bool      `json:"draft,omitempty"`
+}
+
 type TemplateEdge struct {
 	Node   *Template `json:"node"`
 	Cursor string    `json:"cursor"`
 }
 
 type TemplateInitInput struct {
-	Section   *TemplateSectionInit   `json:"section,omitempty"`
-	ChoiceSet *TemplateChoiceSetInit `json:"choiceSet,omitempty"`
+	Document  *TemplateDocumentInitInput `json:"document,omitempty"`
+	Section   *TemplateSectionInit       `json:"section,omitempty"`
+	ChoiceSet *TemplateChoiceSetInit     `json:"choiceSet,omitempty"`
 }
 
 type TemplateSectionInit struct {
@@ -1611,6 +1646,7 @@ type UpdateTemplateInput struct {
 	ID        uuid.UUID          `json:"id"`
 	Source    *uuid.UUID         `json:"source,omitempty"`
 	Recursive *bool              `json:"recursive,omitempty"`
+	Blueprint any                `json:"blueprint,omitempty"`
 	About     *UpdateAboutInput  `json:"about,omitempty"`
 	Tags      []string           `json:"tags,omitempty"`
 	Settings  any                `json:"settings,omitempty"`
@@ -3575,18 +3611,32 @@ func (e RoomKind) MarshalJSON() ([]byte, error) {
 type SearchResultType string
 
 const (
-	SearchResultTypeSpace    SearchResultType = "SPACE"
-	SearchResultTypeSubspace SearchResultType = "SUBSPACE"
+	SearchResultTypeSpace             SearchResultType = "SPACE"
+	SearchResultTypeSubspace          SearchResultType = "SUBSPACE"
+	SearchResultTypeCallout           SearchResultType = "CALLOUT"
+	SearchResultTypePost              SearchResultType = "POST"
+	SearchResultTypeWhiteboard        SearchResultType = "WHITEBOARD"
+	SearchResultTypeMemo              SearchResultType = "MEMO"
+	SearchResultTypeCollaboraDocument SearchResultType = "COLLABORA_DOCUMENT"
+	SearchResultTypeUser              SearchResultType = "USER"
+	SearchResultTypeOrganization      SearchResultType = "ORGANIZATION"
 )
 
 var AllSearchResultType = []SearchResultType{
 	SearchResultTypeSpace,
 	SearchResultTypeSubspace,
+	SearchResultTypeCallout,
+	SearchResultTypePost,
+	SearchResultTypeWhiteboard,
+	SearchResultTypeMemo,
+	SearchResultTypeCollaboraDocument,
+	SearchResultTypeUser,
+	SearchResultTypeOrganization,
 }
 
 func (e SearchResultType) IsValid() bool {
 	switch e {
-	case SearchResultTypeSpace, SearchResultTypeSubspace:
+	case SearchResultTypeSpace, SearchResultTypeSubspace, SearchResultTypeCallout, SearchResultTypePost, SearchResultTypeWhiteboard, SearchResultTypeMemo, SearchResultTypeCollaboraDocument, SearchResultTypeUser, SearchResultTypeOrganization:
 		return true
 	}
 	return false

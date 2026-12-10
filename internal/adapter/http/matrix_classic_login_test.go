@@ -51,6 +51,12 @@ func TestClassicSSOBindsStateAndOnlyRedirectsToTheStockApp(t *testing.T) {
 	require.Len(t, cookies, 1)
 	require.True(t, cookies[0].HttpOnly && cookies[0].Secure)
 	require.Equal(t, classicCallback, cookies[0].Path)
+	// Classic's browser state shares the Web BFF pre-auth lifetime: 30 minutes on the cookie and in the signed state.
+	require.Equal(t, 1800, cookies[0].MaxAge)
+	begunState, err := h.parse(cookies[0].Value, "browser")
+	require.NoError(t, err)
+	require.Equal(t, state, begunState.ID)
+	require.WithinDuration(t, time.Now().Add(30*time.Minute), begunState.ExpiresAt.Time, 5*time.Second)
 
 	callback := func(state string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		t.Helper()
@@ -64,6 +70,9 @@ func TestClassicSSOBindsStateAndOnlyRedirectsToTheStockApp(t *testing.T) {
 	}
 	require.Equal(t, http.StatusForbidden, callback(state, nil).Code)
 	require.Equal(t, http.StatusForbidden, callback("different-state", cookies[0]).Code)
+	lapsed, err := h.sign(state, "browser", "", -time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusForbidden, callback(state, h.cookie(lapsed, 60)).Code)
 	completed := callback(state, cookies[0])
 	require.Equal(t, http.StatusFound, completed.Code)
 	redirect, err := url.Parse(completed.Header().Get("Location"))

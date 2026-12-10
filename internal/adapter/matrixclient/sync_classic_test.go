@@ -3,7 +3,7 @@ package matrixclient
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,16 +17,13 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/app"
-	"github.com/alkem-io/server-go/internal/domain"
 )
 
 type fakeClassic struct {
-	page       app.RoomMessagesPage
+	page       app.ConversationSyncPage
 	pageErr    error
-	gotPage    app.RoomMessagesRequest
-	data       app.SyncStateRecord
-	dataErr    error
-	gotData    app.AccountDataQuery
+	gotPage    app.ConversationSyncRead
+	gotActor   uuid.UUID
 	context    app.RoomContextPage
 	contextErr error
 	gotContext app.RoomContextRequest
@@ -44,11 +41,6 @@ type fakeClassic struct {
 // systemActor stands in for the core service actor cmd/core resolves at startup.
 var systemActor = uuid.MustParse("5e5e5e5e-0000-4000-8000-000000000001")
 
-func (f *fakeClassic) AccountData(_ context.Context, q app.AccountDataQuery) (app.SyncStateRecord, error) {
-	f.gotData = q
-	return f.data, f.dataErr
-}
-
 func (f *fakeClassic) RoomState(_ context.Context, _, room uuid.UUID) (app.RoomStateView, error) {
 	f.gotRoom = room
 	return f.state, f.stateErr
@@ -64,13 +56,13 @@ func (f *fakeClassic) ReadConversationThreads(_ context.Context, req app.Convers
 	return f.threads, f.threadsErr
 }
 
-func (f *fakeClassic) RoomContext(_ context.Context, req app.RoomContextRequest) (app.RoomContextPage, error) {
+func (f *fakeClassic) ReadConversationContext(_ context.Context, req app.RoomContextRequest) (app.RoomContextPage, error) {
 	f.gotContext = req
 	return f.context, f.contextErr
 }
 
-func (f *fakeClassic) RoomMessages(_ context.Context, req app.RoomMessagesRequest) (app.RoomMessagesPage, error) {
-	f.gotPage = req
+func (f *fakeClassic) ReadConversationSync(ctx context.Context, req app.ConversationSyncRead) (app.ConversationSyncPage, error) {
+	f.gotPage, f.gotActor = req, app.ActorFrom(ctx).Effective
 	return f.page, f.pageErr
 }
 
@@ -83,10 +75,14 @@ func syncServer(t *testing.T, sync *fakeClassic, sess Session) (*SyncRoutes, htt
 	r := chi.NewRouter()
 	verified := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(w, r.WithContext(WithSession(r.Context(), sess)))
+			ctx := app.WithActor(r.Context(), app.ActorContext{Requester: sess.ActorID, Effective: sess.ActorID})
+			ctx = app.WithMessageIdentity(ctx, app.MessageIdentity{Transport: app.MessageTransportMatrix,
+				Authority: sess.Authority, DeviceID: sess.DeviceID,
+				GrantRef: &app.DeviceGrantRef{ClientID: "test", ConsentRequestID: uuid.New()}})
+			next.ServeHTTP(w, r.WithContext(WithSession(ctx, sess)))
 		})
 	}
-	Mount(r, RouteGroup{Authenticate: verified, Routes: routes.Strict}, RouteGroup{Authenticate: verified, Routes: routes.Peek})
+	Mount(r, RouteGroup{Authenticate: verified, Routes: routes.ConversationStrictRoutes(sync, nil)}, RouteGroup{Authenticate: verified, Routes: routes.ConversationPeekRoutes(sync)})
 	return routes, r
 }
 
@@ -111,7 +107,11 @@ func TestClassicBearerFilterBelongsToThePathOwner(t *testing.T) {
 	require.NoError(t, err)
 	routes := &SyncRoutes{Envelopes: Envelopes{IDs: ids}, Tokens: tokens, Logger: zap.NewNop()}
 	router := chi.NewRouter()
-	Mount(router, RouteGroup{Authenticate: auth.Middleware, Routes: routes.Conversations(&matrixPreferenceFixture{}, nil)})
+	reader := &matrixPreferenceFixture{}
+	Mount(router,
+		RouteGroup{Authenticate: testBearer(auth), Routes: routes.ConversationStrictRoutes(reader, nil)},
+		RouteGroup{Authenticate: testBearer(auth), Routes: routes.ConversationPeekRoutes(reader)},
+	)
 	path := func(actor uuid.UUID) string {
 		return "/_matrix/client/v3/user/" + url.PathEscape(ids.User(actor)) + "/filter"
 	}
@@ -188,44 +188,25 @@ func TestSyncRecordsCategoriesAndMalformedData(t *testing.T) {
 	assert.Nil(t, ev, "no receipts, no event")
 }
 
-// Account data is read only for the verified actor; values render as stored (fully_read as its
-// target), absent data is M_NOT_FOUND, and an unreadable room answers like an unknown one.
 func TestAccountDataRoutesReadOnlyOwnData(t *testing.T) {
-	viewer, room, target := uuid.New(), uuid.New(), uuid.New()
-	sync := &fakeClassic{}
+	viewer, room, peer := uuid.New(), uuid.New(), uuid.New()
+	sync := &fakeClassic{page: app.ConversationSyncPage{Rooms: []app.ConversationSyncRoom{{ID: room, DirectPeer: peer}}}}
 	routes, h := syncServer(t, sync, Session{ActorID: viewer, DeviceID: "DEV", Authority: app.MessageAuthorityBearer})
-	me := url.PathEscape(routes.IDs.User(viewer))
-
-	direct := "m.direct"
-	sync.data = app.SyncStateRecord{Kind: "direct", StateKey: &direct, Payload: json.RawMessage(`{"value":{"@x:test":["!r:test"]}}`)}
-	code, body := call(t, h, "/_matrix/client/v3/user/"+me+"/account_data/m.direct")
+	me := "/_matrix/client/v3/user/" + url.PathEscape(routes.IDs.User(viewer))
+	code, body := call(t, h, me+"/account_data/m.direct")
 	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, map[string]any{"@x:test": []any{"!r:test"}}, body)
-	assert.Equal(t, app.AccountDataQuery{Actor: viewer, WireType: "m.direct"}, sync.gotData)
+	assert.Equal(t, map[string]any{routes.IDs.User(peer): []any{routes.IDs.Room(room)}}, body)
+	assert.Equal(t, viewer, sync.gotActor)
 
-	fullyRead := "m.fully_read"
-	sync.data = app.SyncStateRecord{Kind: "fully_read", StateKey: &fullyRead, RelationID: &target, Payload: json.RawMessage(`{}`)}
-	code, body = call(t, h, "/_matrix/client/v3/user/"+me+"/rooms/"+url.PathEscape(routes.IDs.Room(room))+"/account_data/m.fully_read")
-	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, map[string]any{"event_id": Event(target)}, body)
-	require.NotNil(t, sync.gotData.Room)
-	assert.Equal(t, room, *sync.gotData.Room)
-
-	code, body = call(t, h, "/_matrix/client/v3/user/"+url.PathEscape(routes.IDs.User(uuid.New()))+"/account_data/m.direct")
-	assert.Equal(t, http.StatusForbidden, code, "another user's data")
+	code, body = call(t, h, "/_matrix/client/v3/user/"+url.PathEscape(routes.IDs.User(peer))+"/account_data/m.direct")
+	assert.Equal(t, http.StatusForbidden, code)
 	assert.Equal(t, "M_FORBIDDEN", body["errcode"])
-	code, _ = call(t, h, "/_matrix/client/v3/user/"+me+"/rooms/"+url.PathEscape("!"+room.String()+":evil.test")+"/account_data/m.fully_read")
-	assert.Equal(t, http.StatusNotFound, code)
-
-	sync.dataErr = fmt.Errorf("read: %w", domain.ErrNotFound)
-	code, body = call(t, h, "/_matrix/client/v3/user/"+me+"/account_data/m.tags")
+	code, body = call(t, h, me+"/account_data/m.unknown")
 	assert.Equal(t, http.StatusNotFound, code)
 	assert.Equal(t, "M_NOT_FOUND", body["errcode"])
-	sync.dataErr = fmt.Errorf("read: %w", domain.ErrForbidden)
-	code, _ = call(t, h, "/_matrix/client/v3/user/"+me+"/rooms/"+url.PathEscape(routes.IDs.Room(room))+"/account_data/m.fully_read")
-	assert.Equal(t, http.StatusForbidden, code)
-	sync.dataErr = fmt.Errorf("db down")
-	code, _ = call(t, h, "/_matrix/client/v3/user/"+me+"/account_data/m.direct")
+
+	sync.pageErr = errors.New("db down")
+	code, _ = call(t, h, me+"/account_data/m.direct")
 	assert.Equal(t, http.StatusInternalServerError, code)
 }
 

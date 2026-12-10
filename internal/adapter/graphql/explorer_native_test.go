@@ -943,7 +943,7 @@ func TestExplorerNativeRoleLookupDoesNotScaleWithHeldCredentials(t *testing.T) {
 	}
 	require.NoError(t, tx.Commit(ctx))
 	granted := 0
-	measure := func(held int) ([5]int64, explorerNativeResponse) {
+	measure := func(held int) ([2]int64, explorerNativeResponse) {
 		tx, err := f.pool.Begin(ctx)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
@@ -956,42 +956,53 @@ func TestExplorerNativeRoleLookupDoesNotScaleWithHeldCredentials(t *testing.T) {
 		var actual int
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM credential WHERE actor_id=$1`, f.actor.Effective).Scan(&actual))
 		require.Equal(t, held, actual)
-		var calls [5]int64
+		var lookups [2]int64
 		var response explorerNativeResponse
 		err = f.source.Read(ctx, 0, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, view *pgscope.View) error {
-			readCalls := func() ([5]int64, error) {
-				var value [5]int64
+			// Role policy lookups and held credential rows: the native kernel reads both from inside its one C call.
+			readLookups := func() ([2]int64, error) {
+				var value [2]int64
 				err := view.QueryRow(ctx, `SELECT
- COALESCE(sum(s.calls) FILTER(WHERE p.proname='authz_credential_role_selection'),0)::bigint,
- COALESCE(sum(s.calls) FILTER(WHERE p.proname='credential_role_rule'),0)::bigint,
- COALESCE(sum(s.calls) FILTER(WHERE p.proname='credential_role_rule_for_type'),0)::bigint,
- COALESCE(sum(s.calls) FILTER(WHERE p.proname='credential_role_rule_for_agency'),0)::bigint,
- COALESCE(sum(s.calls) FILTER(WHERE p.proname='authz_actor_selector_valid'),0)::bigint
- FROM pg_stat_xact_user_functions s JOIN pg_proc p ON p.oid=s.funcid
- WHERE p.pronamespace='public'::regnamespace`).Scan(&value[0], &value[1], &value[2], &value[3], &value[4])
+ COALESCE(sum(seq_scan+COALESCE(idx_scan,0)) FILTER(WHERE relname='credential_allowed_role'),0)::bigint,
+ COALESCE(sum(seq_tup_read+COALESCE(idx_tup_fetch,0)) FILTER(WHERE relname='credential'),0)::bigint
+ FROM pg_stat_xact_user_tables`).Scan(&value[0], &value[1])
 				return value, err
 			}
-			before, err := readCalls()
-			if err != nil {
+			// Keyed plans whatever the statistics say, so the rows counted are the rows the request asked for.
+			if _, err := view.Exec(ctx, `SET LOCAL enable_seqscan=off`); err != nil {
 				return err
 			}
 			f.handler = explorerNativeHandler(f.store.BindView(view))
-			response = f.request(ctx, t, f.actor, 10, nil, 1)
-			require.Empty(t, response.Errors)
-			require.NotNil(t, response.Data)
-			require.Len(t, response.Data.Spaces.Edges, len(f.roots))
-			after, err := readCalls()
-			for i := range calls {
-				calls[i] = after[i] - before[i]
+			// The least of three requests: the first in a session, or after an analyze, also loads the role policy.
+			for n := range 3 {
+				before, err := readLookups()
+				if err != nil {
+					return err
+				}
+				response = f.request(ctx, t, f.actor, 10, nil, 1)
+				require.Empty(t, response.Errors)
+				require.NotNil(t, response.Data)
+				require.Len(t, response.Data.Spaces.Edges, len(f.roots))
+				after, err := readLookups()
+				if err != nil {
+					return err
+				}
+				for i := range lookups {
+					if delta := after[i] - before[i]; n == 0 || delta < lookups[i] {
+						lookups[i] = delta
+					}
+				}
 			}
-			return err
+			return nil
 		})
 		require.NoError(t, err)
-		t.Logf("ROLE_LOOKUP held=%d selection/role/type/agency/selector=%v", actual, calls)
-		return calls, response
+		t.Logf("ROLE_LOOKUP held=%d policy lookups/credential rows=%v", actual, lookups)
+		return lookups, response
 	}
 	few, before := measure(3)
 	many, after := measure(len(resources))
 	require.Equal(t, before.Data.Spaces.Edges, after.Data.Spaces.Edges)
+	require.Positive(t, few[0], "the request must be seen looking up role policy")
+	require.Positive(t, few[1], "the request must be seen reading held credentials")
 	require.Equal(t, few, many, "fixed Explorer request must not repeat role lookup per held credential")
 }

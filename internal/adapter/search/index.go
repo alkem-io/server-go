@@ -18,11 +18,12 @@ import (
 // callTimeout bounds every call: no request of core waits for search, and the search root's own deadline is shorter.
 const callTimeout = 10 * time.Second
 
-// Index is search's one Elasticsearch client: the root's reads and the background writes, all under one index whose
-// name is the configured prefix and the mapping version.
+// Index reads through the search alias and writes to the index for the compiled mapping.
 type Index struct {
 	client *elasticsearch.Client
 	name   string
+	alias  string
+	prior  string
 }
 
 type Config struct {
@@ -43,7 +44,8 @@ func New(c Config) (*Index, error) {
 	if err != nil {
 		return nil, errors.New("elasticsearch client could not be built")
 	}
-	return &Index{client: client, name: c.Prefix + "-entities-v" + mappingVersion}, nil
+	alias := c.Prefix + "-entities"
+	return &Index{client: client, alias: alias, name: alias + "-v" + mappingVersion, prior: alias + "-v1"}, nil
 }
 
 func (s *Index) Name() string { return s.name }
@@ -58,17 +60,20 @@ func (e StatusError) Error() string {
 	return fmt.Sprintf("elasticsearch answered %d %s", e.Status, e.Type)
 }
 
-// do calls path under the one index, so no call names another. A transport failure is reported by its Go type only:
-// its text quotes the address.
 func (s *Index) do(ctx context.Context, method, path string, body []byte, out any) error {
+	return s.request(ctx, method, "/"+s.name+path, body, out)
+}
+
+// A transport failure is reported by Go type because its text quotes the address.
+func (s *Index) request(ctx context.Context, method, path string, body []byte, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, "/"+s.name+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if strings.HasPrefix(path, "/_bulk") {
+	if strings.HasPrefix(path, "/"+s.name+"/_bulk") {
 		req.Header.Set("Content-Type", "application/x-ndjson")
 	}
 	res, err := s.client.Perform(req)

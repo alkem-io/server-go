@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -133,6 +134,17 @@ func (r *postWriteRepository) updateProfile(ctx context.Context, id uuid.UUID, p
 		}
 	}
 	return r.t.referenceMentionedFiles(ctx, id, texts(description)...)
+}
+
+func (r *postWriteRepository) SetPublisher(ctx context.Context, id uuid.UUID, publisher *uuid.UUID, at *time.Time) error {
+	rows, err := r.t.q.SetPostPublisher(ctx, sqlc.SetPostPublisherParams{ID: id, Publisher: publisher, PublishedAt: at})
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "post_published_by_required" {
+		return &app.ValidationError{Message: "publishedBy: required, this post has no publisher yet", Cause: domain.ErrInvalid}
+	}
+	if err == nil && rows == 0 {
+		return domain.ErrInvalid
+	}
+	return mapErr(err)
 }
 
 func (r *postWriteRepository) ApplyStatus(ctx context.Context, id, actor uuid.UUID, status string) (bool, error) {

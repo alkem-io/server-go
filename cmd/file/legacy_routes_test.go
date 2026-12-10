@@ -248,6 +248,36 @@ func TestKeptLegacyInternalRoutes(t *testing.T) {
 	require.True(t, limited[0].Found)
 	require.ErrorIs(t, limited[1].Err, app.ErrBatchContentLimit, "an item the remaining budget no longer fits")
 
+	searchable := []byte("firstcell,secondcell\nnextrow")
+	planted(string(searchable), "attachment", false)
+	searchHash := sha256.Sum256(searchable)
+	searchRoute := "/internal/blob/" + hex.EncodeToString(searchHash[:]) + "/search-text"
+	extracted := httptest.NewRecorder()
+	router.ServeHTTP(extracted, httptest.NewRequestWithContext(t.Context(), http.MethodGet, searchRoute+"?mime=text%2Fcsv", nil))
+	require.Equal(t, http.StatusOK, extracted.Code)
+	require.Contains(t, extracted.Body.String(), "firstcell secondcell")
+	require.Contains(t, extracted.Body.String(), "nextrow")
+	long := strings.Repeat("longcell,", 5000) + "tailcell"
+	planted(long, "attachment", false)
+	longHash := sha256.Sum256([]byte(long))
+	whole := httptest.NewRecorder()
+	router.ServeHTTP(whole, httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		"/internal/blob/"+hex.EncodeToString(longHash[:])+"/search-text?mime=text%2Fcsv", nil))
+	require.Equal(t, http.StatusOK, whole.Code)
+	require.Contains(t, whole.Body.String(), "tailcell", "an Office body is served past the 32 KiB field bound")
+	unsupported := httptest.NewRecorder()
+	router.ServeHTTP(unsupported, httptest.NewRequestWithContext(t.Context(), http.MethodGet, searchRoute+"?mime=application%2Foctet-stream", nil))
+	require.Equal(t, http.StatusUnsupportedMediaType, unsupported.Code)
+	require.Empty(t, unsupported.Body.String())
+	oversize := strings.Repeat("x", searchSourceLimit+1)
+	planted(oversize, "attachment", false)
+	oversizeHash := sha256.Sum256([]byte(oversize))
+	oversizeRoute := "/internal/blob/" + hex.EncodeToString(oversizeHash[:]) + "/search-text?mime=text%2Fcsv"
+	tooLarge := httptest.NewRecorder()
+	router.ServeHTTP(tooLarge, httptest.NewRequestWithContext(t.Context(), http.MethodGet, oversizeRoute, nil))
+	require.Equal(t, http.StatusRequestEntityTooLarge, tooLarge.Code)
+	require.Empty(t, tooLarge.Body.String())
+
 	chat := planted("chat "+uuid.NewString(), "message", false)
 	status, _ = f.call(http.MethodDelete, "/internal/file/"+chat.String(), "")
 	require.Equal(t, http.StatusForbidden, status, "no caller verdict, but a chat attachment is still media retirement's")

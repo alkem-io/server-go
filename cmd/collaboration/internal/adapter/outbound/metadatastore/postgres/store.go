@@ -58,7 +58,7 @@ func (s Store) Save(ctx context.Context, meta model.Metadata) error {
 		return err
 	}
 	if meta.ContentPointer == "" {
-		return s.DB.SaveCollaborationDocument(s.system(ctx), document, int64(meta.Version))
+		return s.DB.SaveCollaborationDocument(s.system(ctx), document, int64(meta.Version), meta.Editors)
 	}
 	file, err := uuid.Parse(meta.ContentPointer)
 	if err != nil {

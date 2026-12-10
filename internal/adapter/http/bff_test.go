@@ -569,10 +569,10 @@ func TestBFFLifecycleAndTokenConfinement(t *testing.T) {
 		t.Fatalf("logout without cookie: %d", res.status)
 	}
 
-	// Callback with provider error param: the 400 page (§2).
-	if res := h.get("/api/auth/oidc/callback?error=access_denied"); res.status != http.StatusBadRequest ||
-		!strings.Contains(res.body, "Authentication failed.") {
-		t.Fatalf("error callback: %d %q", res.status, res.body)
+	// Callback with provider error param: the sign-in landing (§2).
+	if res := h.get("/api/auth/oidc/callback?error=access_denied"); res.status != http.StatusFound ||
+		res.header.Get("Location") != "/login?app_signin=failed" || strings.Contains(res.body, "Authentication failed") {
+		t.Fatalf("error callback: %d %q %q", res.status, res.header.Get("Location"), res.body)
 	}
 
 	// Terminal refresh failure: fresh session, OP revokes → 401
@@ -625,6 +625,23 @@ func TestBFFLifecycleAndTokenConfinement(t *testing.T) {
 }
 
 func zeroSecondFactorWays(context.Context, uuid.UUID) (int, error) { return 0, nil }
+
+func TestBFFPreAuthCookieLivesThirtyMinutes(t *testing.T) {
+	login := newBFFHarness(t).get("/api/auth/oidc/login?returnTo=%2F")
+	require.Equal(t, http.StatusFound, login.status)
+	for _, cookie := range (&http.Response{Header: login.header}).Cookies() {
+		if cookie.Name != preAuthCookieName {
+			continue
+		}
+		require.Equal(t, 1800, cookie.MaxAge)
+		var claims jwt.RegisteredClaims
+		_, _, err := jwt.NewParser().ParseUnverified(cookie.Value, &claims)
+		require.NoError(t, err)
+		require.Equal(t, 1800*time.Second, claims.ExpiresAt.Sub(claims.IssuedAt.Time))
+		return
+	}
+	t.Fatal("pre-auth cookie missing")
+}
 
 func TestBFFCopiesOriginalAssuranceAndKeepsTheCookieWhenWayCountFails(t *testing.T) {
 	h := newBFFHarness(t)

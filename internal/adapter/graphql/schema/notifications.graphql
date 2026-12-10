@@ -5,6 +5,7 @@
 # NotificationKindInfo already live in public.graphql.
 
 extend type Query {
+  notificationRecipients(eventData: NotificationRecipientsInput!, first: Int = 20, after: String): NotificationRecipientResult!
   notifications(categories: [NotificationCategory!], first: Int = 20, after: String): NotificationConnection!
   activity(space: UUID, mine: Boolean, roles: [String!], types: [String!], excludeTypes: [String!], first: Int = 20, after: String): ActivityConnection!
   spaceActivity(space: UUID!, types: [String!], first: Int = 20, after: String): ActivityConnection!
@@ -23,6 +24,17 @@ extend type Mutation {
   resetPushBadgeCount: Boolean!
   setSettings(id: UUID!, namespace: String!, name: String!, value: JSON!): Actor!
   setSecondFactorRequirement(id: UUID!, required: Boolean!): UUID!
+}
+
+input NotificationRecipientsInput { sourceKind: String!, purpose: String, entityId: UUID!, triggeredBy: UUID, context: JSON }
+type NotificationRecipientFace { id: UUID!, displayName: String }
+type NotificationRecipientResult {
+  emailRecipients: [NotificationRecipientFace!]!
+  inAppRecipients: [NotificationRecipientFace!]!
+  pushRecipients: [NotificationRecipientFace!]!
+  triggeredBy: NotificationRecipientFace
+  endCursor: String
+  hasNextPage: Boolean!
 }
 
 enum NotificationState { UNREAD, READ, ARCHIVED }

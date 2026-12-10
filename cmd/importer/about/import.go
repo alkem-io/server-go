@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/alkem-io/server-go/cmd/importer/actors"
+	"github.com/alkem-io/server-go/cmd/importer/spine"
 )
 
 //go:embed profiles_write.sql
@@ -59,7 +60,14 @@ func Import(ctx context.Context, source, target pgx.Tx, report actors.Report) er
 	}
 	report["USR01/handle_as_display_name"] = actors.Count{Written: int64(len(named)), AlteredIDs: named}
 	titles := report["title"]
-	titles.AlteredIDs = append(titles.AlteredIDs, shortenTitles(profiles)...)
+	byOwner := make(map[uuid.UUID]string, len(profiles))
+	for _, p := range profiles {
+		byOwner[p.Owner] = p.Title
+	}
+	titles.AlteredIDs = append(titles.AlteredIDs, spine.ShortenTitles(byOwner)...)
+	for i := range profiles {
+		profiles[i].Title = byOwner[profiles[i].Owner]
+	}
 	report["title"] = titles
 	payload, err := json.Marshal(map[string]any{"Profiles": profiles, "Children": children})
 	if err != nil {

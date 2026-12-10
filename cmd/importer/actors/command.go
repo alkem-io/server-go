@@ -150,6 +150,8 @@ func executeImport(ctx context.Context, source, target *pgxpool.Pool, report Rep
 	}
 	defer func() { _ = write.Rollback(context.WithoutCancel(ctx)) }()
 	if _, err = write.Exec(ctx, idmap.PrepareSQL+`
+ -- Flush the import WAL locally before VACUUM checks tuple visibility.
+ SET LOCAL synchronous_commit = 'local';
  CREATE TEMP TABLE import_comments_history(room_id uuid NOT NULL,post_id uuid NOT NULL,has_history boolean NOT NULL,
  PRIMARY KEY(room_id,post_id)) ON COMMIT DROP; -- filled by the posts family from the same-capture Synapse`); err != nil {
 		return fmt.Errorf("prepare import tables: %w", err)
@@ -177,8 +179,15 @@ func executeImport(ctx context.Context, source, target *pgxpool.Pool, report Rep
 	}
 	// The role check of the disabled holders trigger, once over the whole load.
 	var credentials, refused int64
-	if err = write.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE NOT public.credential_role_admitted(resource_id,role,actor_id))
- FROM public.credential`).Scan(&credentials, &refused); err != nil {
+	if err = write.QueryRow(ctx, `WITH keys AS MATERIALIZED (
+ SELECT ROW(c.resource_id,c.role,ROW('exact',c.actor_type)::public.authz_actor_selector)::public.authz_credential_role_key AS key,
+  count(*) AS credentials FROM public.credential c GROUP BY 1
+), admitted AS (
+ SELECT k.demand FROM public.authz_credential_role_selection(ARRAY(SELECT key FROM keys),false,false) k WHERE k.admits
+)
+SELECT COALESCE(sum(k.credentials),0)::bigint,
+ COALESCE(sum(k.credentials) FILTER (WHERE a.demand IS NULL),0)::bigint
+FROM keys k LEFT JOIN admitted a ON a.demand=k.key`).Scan(&credentials, &refused); err != nil {
 		return err
 	}
 	report["credential_role_admission"] = Count{Read: credentials, Skipped: refused}
@@ -199,7 +208,7 @@ func executeImport(ctx context.Context, source, target *pgxpool.Pool, report Rep
 	if err = idmap.Save(ctx, write, mapping); err != nil {
 		return fmt.Errorf("save migration ID map: %w", err)
 	}
-	// The map in the disposable source commits first, so any failure leaves the target without a committed import.
+	// Commit the migration map first so a map commit failure leaves the target uncommitted.
 	if err = mapping.Commit(ctx); err != nil {
 		return fmt.Errorf("commit migration ID map: %w", err)
 	}
@@ -208,6 +217,10 @@ func executeImport(ctx context.Context, source, target *pgxpool.Pool, report Rep
 	}
 	if err = receipt.Write(output, report, time.Since(started), classification.Census, census); err != nil {
 		return err
+	}
+	// Mark the imported partitions all-visible for index-only activity reads.
+	if _, err = target.Exec(ctx, `VACUUM (ANALYZE) public.activity`); err != nil {
+		return fmt.Errorf("vacuum activity after the import committed and the receipt was written: %w", err)
 	}
 	if census {
 		_, err = fmt.Fprintln(out, "census complete; not an import result")

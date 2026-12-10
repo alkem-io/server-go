@@ -168,8 +168,8 @@ func (p *statementFault) statementShape(text string) string {
 }
 
 // TestImporterFailsClosedAtEveryStatement: a synthetic-capture run is driven to fail at every statement call site it
-// reaches (source preparation, migration, every family, Synapse reads, the migration map, the commits); each run must
-// return an error, write no receipt and leave the target with nothing committed beyond a fresh migration.
+// reaches. Pre-commit failures must leave no receipt and no data beyond a fresh migration. Post-commit failures
+// preserve the receipt and committed target. The deferred Synapse rollback does not affect a completed import.
 func TestImporterFailsClosedAtEveryStatement(t *testing.T) {
 	f := newImportFixture(t, "Fault author", "Fault peer")
 	body := "Fault body"
@@ -238,18 +238,22 @@ func TestImporterFailsClosedAtEveryStatement(t *testing.T) {
 			pool := scratchPool(t, target)
 			defer pool.Close()
 			_, statErr := os.Stat(output)
-			if err == nil { // only the Synapse read transaction's closing rollback follows the commit
+			switch {
+			case strings.HasSuffix(site, " -> VACUUM (ANALYZE) public.activity"):
+				require.ErrorContains(t, err, "vacuum activity after the import committed and the receipt was written")
+			case err == nil:
 				require.True(t, strings.HasSuffix(site, "-> rollback"), "failure at %q must fail the run", site)
-				require.NoError(t, statErr)
-				require.Equal(t, imported, importedRows(t, pool))
+			default:
+				require.ErrorIs(t, statErr, os.ErrNotExist, "no receipt after a failure at %q", site)
+				var migratedTarget bool
+				require.NoError(t, pool.QueryRow(t.Context(), `SELECT to_regclass('public.entity') IS NOT NULL`).Scan(&migratedTarget))
+				if migratedTarget {
+					require.Equal(t, migrated, importedRows(t, pool), "nothing committed after a failure at %q", site)
+				}
 				return
 			}
-			require.ErrorIs(t, statErr, os.ErrNotExist, "no receipt after a failure at %q", site)
-			var migratedTarget bool
-			require.NoError(t, pool.QueryRow(t.Context(), `SELECT to_regclass('public.entity') IS NOT NULL`).Scan(&migratedTarget))
-			if migratedTarget {
-				require.Equal(t, migrated, importedRows(t, pool), "nothing committed after a failure at %q", site)
-			}
+			require.NoError(t, statErr, "receipt survives a post-commit fault at %q", site)
+			require.Equal(t, imported, importedRows(t, pool), "data stays committed after a fault at %q", site)
 		})
 	}
 }

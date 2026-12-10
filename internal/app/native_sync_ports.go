@@ -128,6 +128,7 @@ type ConversationSyncRead struct {
 	// SelectRooms receives the current authorized list before timelines are read
 	// and selects only this request's windows and explicit subscriptions.
 	SelectRooms func([]ConversationSyncRoom) map[uuid.UUID]ConversationSyncWindow
+	WatchRooms  func([]ConversationSyncRoom)
 }
 
 type ConversationSyncWindow struct {

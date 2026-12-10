@@ -107,9 +107,9 @@ func TestResetGuidanceConversationInPlace(t *testing.T) {
 	assertGuidanceHistoryWasReset(t, pool, room, user, agent, account, original)
 	for _, media := range [][2]uuid.UUID{{file, locator}, {secondFile, secondLocator}} {
 		var released bool
-		require.NoError(t, pool.QueryRow(ctx, `SELECT owner_entity_id IS NULL AND NOT EXISTS(SELECT FROM link WHERE id=$2)
-		 FROM file WHERE id=$1`, media[0], media[1]).Scan(&released))
-		require.True(t, released)
+		require.NoError(t, pool.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM file WHERE id=$1) AND NOT EXISTS(SELECT FROM link WHERE id=$2)
+		 AND EXISTS(SELECT FROM blob WHERE name=$1::text AND committed)`, media[0], media[1]).Scan(&released))
+		require.True(t, released, "a reset room's media rows and locators go; the blobs stay")
 	}
 	var shared bool
 	require.NoError(t, pool.QueryRow(ctx, `SELECT owner_entity_id=$3 AND EXISTS(SELECT FROM link WHERE id=$2 AND file_id=$1)

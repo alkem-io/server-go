@@ -82,7 +82,7 @@ func (s *OIDCProvider) RevokeDeviceGrant(ctx context.Context, grant DeviceGrant,
 			return false, fmt.Errorf("revoke device %s: %w", grant.DeviceID, ErrNotThisDevice)
 		}
 	}
-	if err := s.Hydra.DeleteConsentSession(ctx, grant.ConsentRequestID); err != nil {
+	if err := s.Hydra.DeleteConsentSession(ctx, grant.ConsentRequestID); err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return false, fmt.Errorf("revoke device %s: %w", grant.DeviceID, err)
 	}
 	confirmed, err := s.revocationConfirmed(ctx, grant, token, live)
@@ -139,6 +139,10 @@ func (s *OIDCProvider) principal(ctx context.Context, in *HydraIntrospection) (*
 	} else if err != nil {
 		return nil, err
 	}
+	return s.devicePrincipal(ctx, in, row)
+}
+
+func (s *OIDCProvider) devicePrincipal(ctx context.Context, in *HydraIntrospection, row *OIDCClientRow) (*MatrixPrincipal, error) {
 	device, ok := row.Consent.device(strings.Fields(in.Scope))
 	if !ok || in.Ext.ConsentRequestID == uuid.Nil {
 		return nil, ErrUnauthenticated

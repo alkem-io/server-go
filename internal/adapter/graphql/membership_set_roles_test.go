@@ -269,6 +269,11 @@ func TestSetRolesRefusesUndeclaredRolesAndMissingEntryRole(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT platform_id()`).Scan(&platform))
 	requireCode(t, f.setRoles(t, f.admin, platform, f.member, "support"), "VALIDATION")
 	require.Len(t, f.roles(t, f.member, f.space), 1)
+	// A role declared only on other resource types is undeclared here; the declared role beside it is granted alone.
+	requireCode(t, f.setRoles(t, f.admin, f.subspace, f.member, "member", "owner"), "VALIDATION")
+	require.Empty(t, f.roles(t, f.member, f.subspace))
+	require.Empty(t, f.setRoles(t, f.admin, f.subspace, f.member, "member").Errors)
+	require.Contains(t, f.roles(t, f.member, f.subspace), "member")
 }
 
 const directCandidatesQuery = `query Direct($resource: UUID!, $role: String!, $first: Int, $after: String) {
@@ -689,6 +694,10 @@ func TestCommunityRosterAndRolePoliciesServeTheClientsSelection(t *testing.T) {
 	require.Equal(t, 3, holders["member"])
 	refused := f.community(t, f.stranger, f.space)
 	require.NotEmpty(t, refused.Errors)
+	// Room roles are declared for a messaging parent only; a content room under a space has none.
+	room := f.community(t, f.admin, f.room)
+	require.Empty(t, room.Errors)
+	require.Empty(t, room.Data.RolePolicies)
 }
 
 // leave(resource, actor) removing another subject is authority over that subject, GRANT on it, as legacy's per-actor

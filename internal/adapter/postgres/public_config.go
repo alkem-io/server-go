@@ -82,7 +82,8 @@ func (s *Store) LoadPublicConfig(ctx context.Context) (app.ConfigDocument, error
 	document.Pointers = app.ConfigPointers{ForumSpace: platform.ForumSpace, ReleasesCategory: platform.ReleasesCategory,
 		GuidanceVirtualContributor: platform.GuidanceVirtualContributor, Licensing: entity.LicensingID}
 	slices.SortFunc(activity, func(a, b app.ConfigActivityKind) int { return cmp.Compare(a.Type, b.Type) })
-	document.ActivityKinds = activity
+	// a legacy kind several facts share (contribution and framing) is one activity type
+	document.ActivityKinds = slices.CompactFunc(activity, func(a, b app.ConfigActivityKind) bool { return a.Type == b.Type })
 	slices.SortFunc(notifications, func(a, b app.ConfigNotificationKind) int { return cmp.Compare(a.Type, b.Type) })
 	document.NotificationKinds = notifications
 	return document, nil

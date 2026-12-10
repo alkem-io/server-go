@@ -20,12 +20,16 @@ JOIN entity_type_config cfg ON cfg.entity_type=a.entity_type AND cfg.is_actor
 WHERE r.id=sqlc.arg(room_id)::uuid;
 
 -- name: GrantConversationRole :exec
-INSERT INTO credential(actor_id,resource_id,role,issued_by)
-VALUES (sqlc.arg(target)::uuid,sqlc.arg(room_id)::uuid,
-        sqlc.arg(role)::public.authz_relation::public.authz_credential_role,bound_actor())
-ON CONFLICT (actor_id,role,resource_id) DO UPDATE
-SET expires_at=NULL,issued_by=EXCLUDED.issued_by
-WHERE credential.expires_at<=now();
+WITH granted AS (
+  INSERT INTO credential(actor_id,resource_id,role,issued_by)
+  VALUES (sqlc.arg(target)::uuid,sqlc.arg(room_id)::uuid,
+          sqlc.arg(role)::public.authz_relation::public.authz_credential_role,bound_actor())
+  ON CONFLICT (actor_id,role,resource_id) DO UPDATE
+  SET expires_at=NULL,issued_by=EXCLUDED.issued_by
+  WHERE credential.expires_at<=now()
+  RETURNING actor_id, actor_type
+)
+SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted;
 
 -- name: ConversationMembershipChanged :exec
 UPDATE entity SET updated_at=now() WHERE id=sqlc.arg(room_id)::uuid;

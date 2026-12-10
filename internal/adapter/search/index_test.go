@@ -78,7 +78,7 @@ func TestSearchIndexErrorsCarryStatusAndTypeOnly(t *testing.T) {
 	})
 	_, err := index.Rank(t.Context(), app.SearchCriteria{Terms: []string{marker}})
 	require.EqualError(t, err, "elasticsearch answered 400 query_shard_exception")
-	require.Contains(t, (*seen)[0], "POST /test-entities-v1/_search ", "the index is asked directly, never with ignore_unavailable")
+	require.Contains(t, (*seen)[0], "POST /test-entities/_search ", "reads use the alias without ignore_unavailable")
 	missing, _ := fakeCluster(t, "", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = fmt.Fprint(w, `{"error":{"type":"index_not_found_exception"}}`)
@@ -108,9 +108,9 @@ func TestSearchQueryBodies(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"marker"}, matched[uuid.MustParse("00000000-0000-0000-0000-0000000000cc")])
 	golden := []string{
-		`{"_source":false,"query":{"bool":{"filter":[{"bool":{"minimum_should_match":1,"should":[{"bool":{"filter":[{"term":{"entity_type":"space"}},{"terms":{"kind":["space"]}}]}}]}},{"term":{"depth":0}}],"must":{"multi_match":{"fields":["display_name^3","tags^2","tagline","description","location"],"query":"` + marker + ` two","type":"most_fields"}}}},"size":1000,"sort":[{"_score":"desc"},{"id":"desc"}],"track_total_hits":false}`,
-		`{"_source":false,"query":{"bool":{"filter":[{"bool":{"minimum_should_match":1,"should":[{"bool":{"filter":[{"term":{"entity_type":"post"}},{"terms":{"kind":["text"]}},{"term":{"position":"response"}}]}},{"bool":{"filter":[{"term":{"entity_type":"document"}},{"term":{"position":"response"}}]}}]}},{"term":{"ancestors":"00000000-0000-0000-0000-0000000000aa"}},{"term":{"stage_id":"00000000-0000-0000-0000-0000000000bb"}}],"must":{"multi_match":{"fields":["display_name^3","tags^2","tagline","description","location"],"query":"t","type":"most_fields"}}}},"size":1000,"sort":[{"_score":"desc"},{"id":"desc"}],"track_total_hits":false}`,
-		`{"_source":false,"query":{"bool":{"filter":[{"bool":{"minimum_should_match":1,"should":[{"bool":{"filter":[{"term":{"entity_type":"space"}},{"terms":{"kind":["space"]}}]}}]}},{"range":{"depth":{"gte":1}}}],"must":{"multi_match":{"fields":["display_name^3","tags^2","tagline","description","location"],"query":"t","type":"most_fields"}}}},"size":1000,"sort":[{"_score":"desc"},{"id":"desc"}],"track_total_hits":false}`,
+		`{"_source":false,"query":{"bool":{"filter":[{"bool":{"minimum_should_match":1,"should":[{"bool":{"filter":[{"term":{"entity_type":"space"}},{"terms":{"kind":["space"]}}]}}]}},{"term":{"depth":0}}],"must":{"multi_match":{"fields":["display_name^3","tags^2","tagline","description","location","content","why","who"],"query":"` + marker + ` two","type":"most_fields"}}}},"size":1000,"sort":[{"_score":"desc"},{"id":"desc"}],"track_total_hits":false}`,
+		`{"_source":false,"query":{"bool":{"filter":[{"bool":{"minimum_should_match":1,"should":[{"bool":{"filter":[{"term":{"entity_type":"post"}},{"terms":{"kind":["text"]}},{"term":{"position":"response"}}]}},{"bool":{"filter":[{"term":{"entity_type":"document"}},{"term":{"position":"response"}}]}}]}},{"term":{"ancestors":"00000000-0000-0000-0000-0000000000aa"}},{"term":{"stage_id":"00000000-0000-0000-0000-0000000000bb"}}],"must":{"multi_match":{"fields":["display_name^3","tags^2","tagline","description","location","content","why","who"],"query":"t","type":"most_fields"}}}},"size":1000,"sort":[{"_score":"desc"},{"id":"desc"}],"track_total_hits":false}`,
+		`{"_source":false,"query":{"bool":{"filter":[{"bool":{"minimum_should_match":1,"should":[{"bool":{"filter":[{"term":{"entity_type":"space"}},{"terms":{"kind":["space"]}}]}}]}},{"range":{"depth":{"gte":1}}}],"must":{"multi_match":{"fields":["display_name^3","tags^2","tagline","description","location","content","why","who"],"query":"t","type":"most_fields"}}}},"size":1000,"sort":[{"_score":"desc"},{"id":"desc"}],"track_total_hits":false}`,
 	}
 	for i, want := range golden {
 		_, body, _ := strings.Cut((*seen)[i], "_search ")
@@ -125,6 +125,6 @@ func TestSearchQueryBodies(t *testing.T) {
 		}
 	}
 	require.NoError(t, json.Unmarshal([]byte(highlight), &asked))
-	require.Len(t, asked.Highlight.Fields, 5)
+	require.Len(t, asked.Highlight.Fields, 8)
 	require.Equal(t, []map[string]any{{"ids": map[string]any{"values": []any{scope.String()}}}}, asked.Query.Bool.Filter)
 }

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -22,10 +24,12 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/bootstrap"
 	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/devtoken"
 	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/logging"
 	"github.com/alkem-io/server-go/internal/reporting"
 	"github.com/alkem-io/server-go/internal/search"
+	"github.com/alkem-io/server-go/internal/secretbox"
 )
 
 type spacesServices struct {
@@ -54,11 +58,11 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 	}
 	vcStore := &postgres.VCInvocationStore{Store: store, OpenSecret: config.OpenPersonaSecret}
 	vcInvocations := app.VCInvocations{Repository: vcStore, Actor: coreActor}
+	issuer := hydra.NewClient(cfg.Identity.HydraAdminURL, cfg.Identity.OIDC.IssuerURL)
 	lifecycle := &app.ActorLifecycleConsumer{
-		CoreServiceActor: coreActor, Repository: store, Provider: provider,
-		Consents: hydra.NewClient(cfg.Identity.HydraAdminURL, cfg.Identity.OIDC.IssuerURL),
+		CoreServiceActor: coreActor, Repository: store, Provider: provider, Consents: issuer,
 	}
-	ops := &app.OpsService{Store: store, Access: store.Credentials(),
+	ops := &app.OpsService{Store: store, Access: store.Credentials(), GeocodingEnabled: geocoding.Find != nil,
 		LookupIdentityBinding: store.IdentityCaptureBinding, DeleteIdentity: lifecycle.DeleteProviderIdentity}
 	handlers := map[string]app.ConsumerHandler{
 		app.GeocodingCapability:        geocoding,
@@ -67,6 +71,7 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 		app.ActivityHandlerName:        app.NewActivityConsumer(store, coreActor, logger),
 		app.InvitationClaimHandlerName: &app.InvitationClaimConsumer{Repo: store, Actor: coreActor},
 		app.ActorLifecycleHandlerName:  lifecycle,
+		app.MatrixRevocationHandler:    &app.OIDCProvider{Hydra: issuer, Devices: store.DeviceGrants(), Logger: logger},
 		app.NotificationHandlerName: &app.NotificationConsumer{
 			Apply: store.MaterializeNotification, Actor: coreActor, Logger: logger, Origin: cfg.Identity.PublicBaseURL,
 		},
@@ -108,6 +113,9 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 	if err != nil {
 		return nil, logging.Diagnostic("initialize document services").Wrap(err)
 	}
+	attachments := &app.FileAttachService{Repository: store}
+	ops.AvatarRepairTarget, ops.AvatarAttachments = store.AvatarRepairTarget, attachments
+	ops.AvatarPicture, ops.AvatarFiles = provider.AvatarPicture, documents.Files
 	documents.Identities = provider
 	upload, err := uploadService(store, cfg)
 	if err != nil {
@@ -122,6 +130,12 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 	documents.Page = boot.DocumentPage // where a signing return lands
 	posts := &app.PostService{Repository: store, Boot: boot, Tx: store, Schemas: registry.Schemas, EditSchemas: editSchemas}
 	reader.Posts = posts
+	mac := hmac.New(sha256.New, devtoken.DecodeKey(cfg.Identity.Session.SigningKey))
+	_, _ = mac.Write([]byte("alkemio/notification-preview/continuation/v1"))
+	previewKey, err := secretbox.NewKey(app.MCPCursorKeyVersion, mac.Sum(nil))
+	if err != nil {
+		return nil, logging.Diagnostic("initialize notification preview continuation").Wrap(err)
+	}
 	services := &app.Services{
 		ConversationReset:        &app.ConversationResetService{Repository: store},
 		OrganizationVerification: &app.OrganizationVerification{Write: store.WithOrganizationVerification},
@@ -133,7 +147,7 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 		NeverAttachedFiles: &app.NeverAttachedFileService{Repository: store, Interval: cfg.Policy.Shared.FileCache.ReconcileInterval,
 			Logger: logger},
 		FileDelete:       &app.FileDeleteService{Repository: store},
-		FileAttach:       &app.FileAttachService{Repository: store},
+		FileAttach:       attachments,
 		FileStorage:      &app.FileStorageService{Repository: store},
 		CoreServiceActor: coreActor,
 		Subtree:          reader,
@@ -142,7 +156,7 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 		Boot:             boot,
 		Viewer:           viewer,
 		ActorAdmission:   &app.ActorResolver{Actors: store},
-		Notifications:    &app.NotificationService{Repo: store.Notifications()},
+		Notifications:    &app.NotificationService{Repo: store.Notifications(), Origin: cfg.Identity.PublicBaseURL, PreviewCursorKey: previewKey},
 		MatrixAccess:     matrixAccess,
 		SpaceCreate:      &app.Creation{Repo: store, Documents: documents, SealSecret: config.SealPersonaSecret},
 		ActorDirectory:   &app.ActorDirectory{Repo: store, Reader: store, MentionRooms: store},
@@ -167,6 +181,7 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 		Links:          &app.LinkService{Tx: store},
 		References:     &app.ReferenceService{Tx: store},
 		SpaceEvents:    &app.SpaceEvents{Repo: store, Reader: reader},
+		MyTasks:        &app.MyTasks{Repo: store, Reader: reader},
 	}
 	services.Actor = &app.ActorService{Repo: store.Actors(), Guard: services.Guard, Attributes: store}
 	ops.Guard = services.Guard
@@ -193,7 +208,7 @@ func (s *spacesServices) loadPublicConfig(ctx context.Context, store *postgres.S
 	}
 	publicConfig, err := app.NewPublicConfig(ctx, store, app.ConfigOptions{
 		Matrix:         matrix,
-		Authentication: app.ConfigAuthentication{KratosPublicURL: cfg.Public.KratosPublicBaseURL},
+		Authentication: app.ConfigAuthentication{KratosPublicURL: cfg.Public.KratosPublicBaseURL, Issuer: cfg.Identity.OIDC.IssuerURL},
 		AuthProviders:  cfg.Public.Boot.AuthProviders,
 		VAPIDPublicKey: cfg.Public.Boot.VAPIDPublicKey,
 		Links:          cfg.Public.Boot.Links,

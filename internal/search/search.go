@@ -22,12 +22,15 @@ type Deps struct {
 	Store         store
 	Declarations  app.SearchDeclarations
 	QueueBackfill func(context.Context) error
+	DocumentText  func(context.Context, postgres.SearchEntity) string
 }
 
 type store interface {
 	SearchEntities(context.Context, []uuid.UUID) ([]postgres.SearchEntity, error)
 	SearchDescendants(context.Context, []uuid.UUID, []string) ([]uuid.UUID, error)
 	SearchEntityIDsAfter(context.Context, []string, uuid.UUID, int32) ([]uuid.UUID, error)
+	SearchMessageIDsAfter(context.Context, uuid.UUID, int32) ([]uuid.UUID, error)
+	SearchMessages(context.Context, []uuid.UUID) ([]app.SearchMessage, error)
 }
 
 type Service struct {
@@ -41,6 +44,14 @@ func Keys(event app.OutboxMessage) ([]app.ReconcileTarget, error) {
 	switch event.Kind {
 	case "space.created.v1", "activity.subspace.created.v1", "post.published.v1", "post.response.created.v1":
 		return []app.ReconcileTarget{{ID: event.AggregateID, Subtree: true}}, nil
+	case "chat.message.changed.v1", app.NativeMessageTextChangedKind:
+		var message struct {
+			ID uuid.UUID `json:"message_id"`
+		}
+		if err := json.Unmarshal(event.Payload, &message); err != nil {
+			return nil, err
+		}
+		return []app.ReconcileTarget{{ID: message.ID, Message: true}}, nil
 	case app.EntityChangedKind:
 	default:
 		return []app.ReconcileTarget{{ID: event.AggregateID}}, nil
@@ -69,9 +80,31 @@ func (s *Service) Reconcile(ctx context.Context, targets []app.ReconcileTarget) 
 	if err := s.Prepare(ctx); err != nil {
 		return nil, err
 	}
-	plans, err := s.reconcile(ctx, targets)
-	if err != nil {
-		return nil, fmt.Errorf("read search projection: %w", err)
+	var entities []app.ReconcileTarget
+	var messageIDs []uuid.UUID
+	for _, target := range targets {
+		if target.Message {
+			messageIDs = append(messageIDs, target.ID)
+		} else {
+			entities = append(entities, target)
+		}
+	}
+	plans := make(map[uuid.UUID]projection, len(targets))
+	if len(entities) != 0 {
+		var err error
+		plans, err = s.reconcile(ctx, entities)
+		if err != nil {
+			return nil, fmt.Errorf("read search projection: %w", err)
+		}
+	}
+	if len(messageIDs) != 0 {
+		actions, err := s.messageActions(ctx, messageIDs)
+		if err != nil {
+			return nil, fmt.Errorf("read search messages: %w", err)
+		}
+		for _, action := range actions {
+			plans[action.ID] = projection{actions: []searchadapter.Action{action}}
+		}
 	}
 	failed := map[uuid.UUID]error{}
 	for _, target := range targets {
@@ -94,7 +127,7 @@ func (s *Service) Reconcile(ctx context.Context, targets []app.ReconcileTarget) 
 	return failed, nil
 }
 
-// Prepare ensures the mapping and queues a rebuild of an empty index before an incremental write can fill it.
+// Prepare queues a full pass until the compiled mapping has been published.
 func (s *Service) Prepare(ctx context.Context) error {
 	if s.prepared.Load() {
 		return nil
@@ -102,11 +135,18 @@ func (s *Service) Prepare(ctx context.Context) error {
 	if err := s.deps.Index.Ensure(ctx); err != nil {
 		return fmt.Errorf("ensure search index: %w", err)
 	}
+	if err := s.deps.Index.EnsureReadAlias(ctx); err != nil {
+		return fmt.Errorf("ensure search alias: %w", err)
+	}
+	current, err := s.deps.Index.ServesCurrent(ctx)
+	if err != nil {
+		return fmt.Errorf("read search alias: %w", err)
+	}
 	entries, err := s.deps.Index.Count(ctx)
 	if err != nil {
 		return fmt.Errorf("count search index: %w", err)
 	}
-	if entries == 0 {
+	if !current || entries == 0 {
 		if err := s.deps.QueueBackfill(ctx); err != nil {
 			return fmt.Errorf("enqueue search backfill: %w", err)
 		}

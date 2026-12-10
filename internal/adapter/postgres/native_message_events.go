@@ -39,7 +39,12 @@ func (s *BoundStore) recordNativeMessageChange(ctx context.Context, in nativeRoo
 	switch record.Kind {
 	case "text", "media":
 		return s.recordNativeMessageText(ctx, in, record)
+	case "replace":
+		return s.recordNativeTextChange(ctx, in, *in.target)
 	case "redaction":
+		if in.admission.ReplacementRoot != uuid.Nil {
+			return s.recordNativeTextChange(ctx, in, in.admission.ReplacementRoot)
+		}
 		removed, err := s.recordNativeRedaction(ctx, in.room, *in.target, record.ID)
 		if err != nil || !removed {
 			return err
@@ -48,6 +53,15 @@ func (s *BoundStore) recordNativeMessageChange(ctx context.Context, in nativeRoo
 	default:
 		return nil
 	}
+}
+
+func (s *BoundStore) recordNativeTextChange(ctx context.Context, in nativeRoomMessage, original uuid.UUID) error {
+	raw, _ := json.Marshal(struct {
+		RoomID    uuid.UUID `json:"room_id"`
+		MessageID uuid.UUID `json:"message_id"`
+	}{RoomID: in.room, MessageID: original})
+	tx := transaction{BoundStore: s}
+	return tx.enqueue(ctx, []kind.OutboxEvent{{Kind: app.NativeMessageTextChangedKind, AggregateID: in.room, Payload: raw}}, &in.admission.Authoring, nil)
 }
 
 func (s *BoundStore) recordNativeMessageText(ctx context.Context, in nativeRoomMessage, record app.MessageRecord) error {

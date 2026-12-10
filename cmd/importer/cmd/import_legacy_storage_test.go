@@ -209,6 +209,10 @@ func TestImporterLegacyVolumeObjectsMigrateAsStored(t *testing.T) {
 	require.EqualValues(t, 1, report["EXT02/legacy_cid_ignored"].Skipped)
 	require.Zero(t, report["EXT02/legacy_cid_named"].Read)
 	require.EqualValues(t, 1, report["EXT02/legacy_blobs_without_file_record"].Written)
+	unused := report["FIL02/unused"]
+	require.EqualValues(t, 2, unused.Read)
+	require.EqualValues(t, 2, unused.Skipped)
+	require.ElementsMatch(t, []uuid.UUID{namedFile, mismatchedFile}, unused.Refusals["no_admitted_owning_use_or_pointer"].IDs)
 	require.Equal(t, []string{mismatchedKey}, report["EXT02/legacy_volume_name_mismatch"].SourceObjectKeys)
 	require.EqualValues(t, 1, report["EXT02/legacy_volume_name_mismatch"].Written)
 	require.EqualValues(t, 3, report["EXT02/legacy_blobs"].Written)

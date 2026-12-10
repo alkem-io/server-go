@@ -218,7 +218,7 @@ func viewerSelection(operation *graphql.OperationContext, selections ast.Selecti
 
 // platformFields are the actor relation fields one statement serves for a root's actors (ReadActorPlatformFields);
 // each one's declaration decides where its verdict is evaluated.
-var platformFields = append([]string{"memberships", "organizations", "associates", "admins", "owners", "spacesLed", "spacesMemberOf", "associateCount"},
+var platformFields = append([]string{"memberships", "organizations", "associates", "admins", "owners", "spacesLed", "spacesMemberOf", "associateCount", "hosted"},
 	app.ActorDetailFields...)
 
 // platformSelection is what an actor face asks of its relation fields: their names, the relation fields asked of the actors
@@ -234,6 +234,10 @@ func platformSelection(operation *graphql.OperationContext, actor ast.SelectionS
 			selection = &app.PlatformSelection{Targets: app.SpaceSelection{Fields: []string{"id"}, Can: []string{}, ActorFields: []string{"id"}}}
 		}
 		selection.Fields = append(selection.Fields, app.DetailReadField(field.Name))
+		if hosted := hostedSelection(operation, ast.SelectionSet{field.Field}); hosted != nil { // the hosted rows' faces
+			selection.Targets = app.MergeSelections(selection.Targets, *hosted)
+			continue
+		}
 		listed := field.Selections // spacesLed, spacesMemberOf, associates, admins, owners list their faces directly
 		switch field.Name {
 		case "memberships":
@@ -273,7 +277,8 @@ func hostedSelection(operation *graphql.OperationContext, selections ast.Selecti
 			}
 		}
 		selection := spaceSelection(operation, spaces)
-		selection.ActorFields, selection.ActorFacets = actorFieldsAndFacets(operation, agents)
+		fields, facets := actorFieldsAndFacets(operation, agents) // beside the packs' and homepages' hosts
+		selection.ActorFields, selection.ActorFacets = append(selection.ActorFields, fields...), append(selection.ActorFacets, facets...)
 		return &selection
 	}
 	return nil
@@ -285,12 +290,8 @@ func (r *Resolver) AccountSummary() generated.AccountSummaryResolver {
 
 type accountSummaryResolver struct{ *Resolver }
 
-// Hosted is the account's hosted resources as its read listed them; an account read without them (only the page discovers
-// it, or no path before the page selected hosted) answers the marker instead, never a partial list.
+// Hosted is the account's hosted resources as its read listed them, read in full by every path that selects it.
 func (*accountSummaryResolver) Hosted(_ context.Context, obj *model.AccountSummary) (*model.HostedResources, error) {
-	if obj.Account != nil && obj.Account.HostedUnread {
-		return nil, &app.RemovedReadPathError{Site: "owner-hosted", Refusal: domain.ErrUnavailable}
-	}
 	return obj.Hosted, nil
 }
 

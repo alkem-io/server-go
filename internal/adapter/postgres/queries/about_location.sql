@@ -20,6 +20,13 @@ RETURNING old.location IS DISTINCT FROM new.location AS location_changed;
 SELECT p.location FROM profile p JOIN entity e ON e.id=p.entity_id
 WHERE p.entity_id=$1 AND e.entity_type NOT IN ('tombstone','parked_actor') AND p.location IS NOT NULL AND NOT (p.location ?& ARRAY['lat','lng']);
 
+-- name: GeocodeCandidates :many
+SELECT p.entity_id FROM profile p JOIN entity e ON e.id=p.entity_id
+WHERE p.entity_id>sqlc.arg(after_id)::uuid AND e.id>sqlc.arg(after_id)::uuid
+  AND e.entity_type NOT IN ('tombstone','parked_actor') AND NOT (p.location ?& ARRAY['lat','lng'])
+  AND p.location->>'country' ~ '[^[:space:]]'
+ORDER BY p.entity_id LIMIT sqlc.arg(page_size)::int;
+
 -- name: StoreAboutCoordinates :exec
 UPDATE profile SET location=location || jsonb_build_object('lat',sqlc.arg(lat)::double precision,'lng',sqlc.arg(lng)::double precision),
   updated_at=now()

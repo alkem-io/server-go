@@ -36,6 +36,10 @@ func TestSearchRowsReadEachIndexedTypeAsStored(t *testing.T) {
  SELECT $1,id,'true',$1 FROM attribute_type WHERE namespace='core' AND name='service_profile'`, f.user)
 	require.NoError(t, err)
 
+	_, err = f.pool.Exec(f.ctx, `INSERT INTO entity_attribute(entity_id,attribute_type_id,value,updated_by)
+ SELECT $1,id,'{"why":"Test reason","who":"Test people"}',$2 FROM attribute_type WHERE namespace='core' AND name='purpose'`, f.space, f.user)
+	require.NoError(t, err)
+
 	rows, err := f.store.SearchEntities(f.ctx, []uuid.UUID{f.space, f.callout, f.response, f.doc, deep, f.user, f.org, templatePost, entity.PlatformID, uuid.New()})
 	require.NoError(t, err)
 	byID := map[uuid.UUID]SearchEntity{}
@@ -50,6 +54,11 @@ func TestSearchRowsReadEachIndexedTypeAsStored(t *testing.T) {
 	require.JSONEq(t, `{"city":"Delft","country":"NL"}`, string(callout.Location))
 	require.ElementsMatch(t, []string{"Zebra", "Bee"}, callout.Tags)
 	require.Empty(t, byID[f.space].Tags)
+	require.Equal(t, "Test reason", byID[f.space].Why)
+	require.Equal(t, "Test people", byID[f.space].Who)
+	require.Empty(t, callout.Why)
+	require.Nil(t, byID[f.doc].ContentFile)
+	require.Empty(t, byID[f.doc].ContentHash)
 	require.Equal(t, []uuid.UUID{f.space, entity.PlatformID}, ids(callout.Ancestors))
 	require.Equal(t, "excalidraw", byID[f.doc].DocType)
 	require.Equal(t, "content", byID[f.doc].DocRole)

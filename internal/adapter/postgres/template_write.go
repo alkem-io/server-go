@@ -52,7 +52,7 @@ func (t *transaction) TemplateWrites() app.TemplateWriteRepository { return temp
 
 func (r templateWrites) TemplateCreateBody(ctx context.Context, scope uuid.UUID, kind app.AuthorizationEntityKind) (app.TemplateBodyShape, bool, error) {
 	row, err := r.q.TemplateCreateBody(ctx, sqlc.TemplateCreateBodyParams{Scope: scope, Kind: sqlc.AuthzEntityKind(kind)})
-	return app.TemplateBodyShape{Section: row.SectionName, ChoiceSet: row.ChoiceSetName}, row.Allowed, mapErr(err)
+	return app.TemplateBodyShape{Root: row.RootType, Section: row.SectionName, ChoiceSet: row.ChoiceSetName}, row.Allowed, mapErr(err)
 }
 
 // CaptureGate is createTemplate(source)'s one gate statement.
@@ -62,7 +62,8 @@ func (r templateWrites) CaptureGate(ctx context.Context, scope uuid.UUID, kind a
 		inputKind = new(string(kind))
 	}
 	row, err := r.q.TemplateCaptureGate(ctx, sqlc.TemplateCaptureGateParams{Scope: scope, Kind: inputKind, Source: source, Refresh: refresh})
-	return app.TemplateCapture{Kind: row.Kind, SourceType: row.SourceType, SourceParent: row.SourceParent, Allowed: row.Allowed, Level: row.Level, Bucket: row.Bucket}, mapErr(err)
+	return app.TemplateCapture{Kind: row.Kind, SourceType: row.SourceType, SourceParent: row.SourceParent, Source: row.SourceBody,
+		Allowed: row.Allowed, Level: row.Level, Bucket: row.Bucket, Catalogue: row.CatalogueCopy, Ready: row.Ready}, mapErr(err)
 }
 
 func (r templateWrites) CaptureStructure(ctx context.Context, entities, spaces []uuid.UUID) ([]app.CapturedRow, error) {
@@ -80,7 +81,7 @@ func (r templateWrites) SetTemplateSource(ctx context.Context, id, source uuid.U
 
 func (r templateWrites) TemplateUpdateBody(ctx context.Context, id uuid.UUID) (app.TemplateBodyShape, error) {
 	row, err := r.q.TemplateUpdateBody(ctx, id)
-	return app.TemplateBodyShape{Section: row.SectionName, ChoiceSet: row.ChoiceSetName}, mapErr(err)
+	return app.TemplateBodyShape{Root: row.RootType, Section: row.SectionName, ChoiceSet: row.ChoiceSetName}, mapErr(err)
 }
 
 func (r templateWrites) TemplateOwnedChoiceSet(ctx context.Context, owner uuid.UUID, name string) (uuid.UUID, json.RawMessage, error) {
@@ -228,4 +229,15 @@ func (r templateWrites) replaceTemplateSection(ctx context.Context, target, auth
 		}
 	}
 	return r.releaseOwnerFiles(ctx, target, released...)
+}
+
+func (r templateWrites) WireArtifactSources(ctx context.Context, scope uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]app.DocumentContentFile, uuid.UUID, error) {
+	rows, err := r.q.WireArtifactSources(ctx, sqlc.WireArtifactSourcesParams{Scope: scope, Files: ids})
+	files := make(map[uuid.UUID]app.DocumentContentFile, len(rows))
+	var bucket uuid.UUID
+	for _, row := range rows {
+		bucket = row.Bucket
+		files[row.ID] = app.DocumentContentFile{ID: row.ID, Hash: row.ContentHash, Size: row.Size, MIME: row.Mime, Name: row.Name, Metadata: row.ContentMetadata}
+	}
+	return files, bucket, mapErr(err)
 }

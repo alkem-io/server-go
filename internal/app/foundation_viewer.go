@@ -73,7 +73,7 @@ type ViewerService struct {
 	Reader   SubtreeRepository
 	Subtree  *SubtreeService
 	Accounts interface {
-		ReadActorAccounts(ctx context.Context, actors []uuid.UUID, hosted, details bool) (map[uuid.UUID]*ViewerAccount, error)
+		ReadActorAccounts(ctx context.Context, actors, hosted []uuid.UUID, details bool) (map[uuid.UUID]*ViewerAccount, error)
 		ReadViewerPlatform(ctx context.Context, actor uuid.UUID, face *NodeHeader, settingsSelected bool) (roles, privileges []string, err error)
 		userCredentialReader
 		BatchSpacePlanAssignments(context.Context, []uuid.UUID) (map[uuid.UUID][]SpacePlanAssignment, error)
@@ -157,7 +157,10 @@ func (s *ViewerService) readViewerPage(ctx context.Context, document *ViewerDocu
 		return nil, nil, err
 	}
 	document.Account = accounts.accounts[document.ID]
-	return headers, public[document.ID], accounts.place(ctx, s.Accounts, headers, query.Selection.OwnerAccounts)
+	err = accounts.place(ctx, s.Accounts, headers, query.Selection, func(ctx context.Context, late SubtreeQuery) (BootDocument, error) {
+		return readNamedFaces(ctx, s.Reader, late) // as the viewer reads its page
+	})
+	return headers, public[document.ID], err
 }
 
 func (s *ViewerService) viewerFacePage(ctx context.Context, document *ViewerDocument, query SubtreeQuery, recent *ViewerRecentSelection) (BootDocument, error) {

@@ -247,6 +247,7 @@ services:
       OIDC_SESSION_COOKIE_NAME: phoenix_local_session
       OIDC_WEB_REDIRECT_URI: http://localhost:${HTTP_PORT:-3400}/api/auth/oidc/callback
       HYDRA_ADMIN_URL: http://hydra:4445
+      HYDRA_PUBLIC_INTERNAL_URL: http://hydra:4444
       HYDRA_ISSUER_URL: http://localhost:${HTTP_PORT:-3400}/hydra/
       HYDRA_JWKS_URL: http://localhost:${HTTP_PORT:-3400}/hydra/.well-known/jwks.json
       OIDC_ISSUER: http://localhost:${HTTP_PORT:-3400}/hydra/

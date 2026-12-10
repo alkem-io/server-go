@@ -199,6 +199,17 @@ func TestAdminSpaceMovePreservesSpineAndHosting(t *testing.T) {
 	require.Contains(t, run(descendant), "VALIDATION")
 	require.Contains(t, run(sibling), "VALIDATION", "a move must fit its whole descendant tree")
 	require.NotEmpty(t, run(uuid.New()))
+	// The cross-root move reaches the deepest subspace through the one walk: its request and roles go.
+	var request uuid.UUID
+	var deepRoles int
+	require.NoError(t, f.pool.QueryRow(ctx, `WITH r AS (INSERT INTO membership_request(id,kind,actor_id,state,machine)
+	 VALUES(create_entity_with_profile('membership_request',$1,NULL,NULL,p_created_by=>$2),'membership_application',$2,'new',
+	  (authz_lifecycle_binding('membership_request','membership_application','state')).machine_kind) RETURNING id
+	 ), fact AS (INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+	  SELECT id,'membership_request','lifecycle_state',ROW('string',NULL,NULL,'new')::authz_scalar FROM r)
+	 SELECT id,(SELECT count(*) FROM credential c WHERE c.resource_id=$1 AND c.role::authz_relation IN ('member','lead','admin')) FROM r`,
+		descendant, f.member).Scan(&request, &deepRoles))
+	require.NotZero(t, deepRoles)
 	for _, statement := range []string{"SpaceMovePlacement", "ReparentSpace", "SpaceMovePendingRequests", "SpaceMoveRoleHolders", "RevokeCredentials", "PostDocumentFileMove", "AppendAuditEntry"} {
 		faults.fail.Store(&statement)
 		codes := run(target)
@@ -210,6 +221,12 @@ func TestAdminSpaceMovePreservesSpineAndHosting(t *testing.T) {
 	}
 	require.Empty(t, run(target))
 	require.Equal(t, child, result.MoveSpace.ID)
+	var requestState string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT r.state,(SELECT count(*) FROM credential c
+	 WHERE c.resource_id=$2 AND c.role::authz_relation IN ('member','lead','admin')) FROM membership_request r WHERE r.id=$1`,
+		request, descendant).Scan(&requestState, &deepRoles))
+	require.Equal(t, "rejected", requestState)
+	require.Zero(t, deepRoles)
 	require.Contains(t, result.MoveSpace.URL, "move-target")
 	var actualParent, grandchildParent uuid.UUID
 	var account *uuid.UUID

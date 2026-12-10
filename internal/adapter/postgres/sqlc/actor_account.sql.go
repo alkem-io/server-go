@@ -23,7 +23,7 @@ WITH extra AS MATERIALIZED (
  UNION SELECT e.id,f.name FROM extra e CROSS JOIN unnest($3::text[]) f(name)
 ), asked AS MATERIALIZED (
  SELECT s.id AS actor,s.name AS field,f.privilege,CASE WHEN f.field=ANY(c.platform_read_fields) THEN platform_id() ELSE s.id END AS gate,
-  COALESCE(r.privilege,'READ') AS target_privilege
+  CASE WHEN r.control IS DISTINCT FROM 'no_requirement' THEN COALESCE(r.privilege,'READ') END AS target_privilege
  FROM subjects s JOIN entity a ON a.id=s.id JOIN entity_type_config c ON c.entity_type=a.entity_type
  CROSS JOIN LATERAL unnest(c.read_field_privileges) f(field,privilege)
  LEFT JOIN LATERAL unnest(c.read_reference_privileges) r(field,control,privilege) ON r.field=f.field
@@ -47,10 +47,22 @@ WITH extra AS MATERIALIZED (
    AND c.role::public.authz_relation=CASE q.field WHEN 'admins' THEN 'admin'::public.authz_relation
     WHEN 'owners' THEN 'owner'::public.authz_relation ELSE 'associate'::public.authz_relation END OFFSET 0) h
  WHERE q.field IN ('associates','associateCount','admins','owners')
+ UNION ALL SELECT q.actor,q.field,h.id,h.kind,NULL::timestamptz FROM asked q
+ JOIN LATERAL (SELECT id FROM entity WHERE parent_id=q.actor AND entity_type='account' OFFSET 0) a ON q.field='hosted'
+ CROSS JOIN LATERAL (SELECT s.id,'space' AS kind FROM space s WHERE s.account_id=a.id
+  UNION ALL SELECT c.id,d.kind FROM entity c
+  CROSS JOIN LATERAL (SELECT 'agent' AS kind,discovery_scope FROM agent WHERE id=c.id
+   UNION ALL SELECT 'innovation_pack',discovery_scope FROM innovation_pack WHERE id=c.id
+   UNION ALL SELECT 'innovation_hub',discovery_scope FROM innovation_hub WHERE id=c.id OFFSET 0) d
+  WHERE c.parent_id=a.id AND (d.discovery_scope='public'
+   OR d.discovery_scope='own_organization' AND (q.actor=bound_actor() OR EXISTS(
+    SELECT FROM credential m WHERE m.actor_id=bound_actor() AND m.resource_id=q.actor AND m.resource_type='organization'
+     AND m.role::public.authz_relation IN ('associate','admin','owner') AND (m.expires_at IS NULL OR m.expires_at>now()))))) h
 ), verdict AS MATERIALIZED (
  SELECT v.target,v.privilege FROM public.authz_evaluate(ARRAY(
    SELECT ROW(q.gate,q.privilege)::public.authz_demand FROM asked q
-   UNION SELECT ROW(r.target,q.target_privilege)::public.authz_demand FROM rel r JOIN asked q USING (actor,field)),false)
+   UNION SELECT ROW(r.target,q.target_privilege)::public.authz_demand FROM rel r JOIN asked q USING (actor,field)
+   WHERE q.target_privilege IS NOT NULL),false)
   v(target,privilege,allowed,proofs) WHERE v.allowed
 ), vals AS MATERIALIZED (
  -- the organization detail fields: each asked one's stored value, and a choice set field's labels in their order
@@ -63,7 +75,7 @@ WITH extra AS MATERIALIZED (
  JOIN attribute_type t ON t.id=s.attribute_type_id AND t.namespace='core' AND t.kind='choice_set' AND t.name=q.field
 ), visible AS MATERIALIZED (
  SELECT r.actor, r.field, r.target, r.role, r.created_at FROM rel r JOIN asked q USING (actor,field)
- WHERE ((r.target,q.target_privilege) IN (SELECT v.target,v.privilege FROM verdict v)) IS TRUE
+ WHERE q.target_privilege IS NULL OR ((r.target,q.target_privilege) IN (SELECT v.target,v.privilege FROM verdict v)) IS TRUE
 ), listed AS (
  -- Lists need display order. An aggregate only needs the number of admitted targets.
  SELECT r.actor,r.field,r.target,r.role,r.created_at,NULL::text AS value,NULL::bigint AS count,0 AS ord,p.display_name
@@ -100,8 +112,11 @@ type ActorPlatformFieldRowsRow struct {
 // The relation fields of a root's actors: one row per asked (actor, field) with the field's
 // verdict, and one per (target, role) it lists, rows as stored. Each field's declared privilege is asked at the platform
 // when the type lists it in platform_read_fields, else on the actor; each target under
-// the field's declared reference privilege (READ when none is declared, the count's associates). target_fields ride the
-// same statement for the actors the organizations and associate lists name. A detail field lists its values, not targets.
+// the field's declared reference privilege (READ when none is declared, the count's associates; none when the declared
+// control is no_requirement, the targets' own faces answering). target_fields ride the same statement for the actors the
+// organizations and associate lists name. A detail field lists its values, not targets. hosted lists the
+// actor's account's root spaces, and its agents, packs and hubs inside the discovery scope: public,
+// or own_organization when the caller is the host or its associate, admin or owner (library_catalogue.sql).
 func (q *Queries) ActorPlatformFieldRows(ctx context.Context, arg ActorPlatformFieldRowsParams) ([]ActorPlatformFieldRowsRow, error) {
 	rows, err := q.db.Query(ctx, ActorPlatformFieldRows, arg.Fields, arg.Actors, arg.TargetFields)
 	if err != nil {
@@ -142,12 +157,12 @@ WITH accounts AS MATERIALIZED (
  WHERE e.id=ANY($1::uuid[])
 ), addressed_accounts AS MATERIALIZED (
  -- Multiple virtual contributors can share a host; read the account once.
- SELECT DISTINCT id,host FROM accounts
+ SELECT id,host,bool_or(actor=ANY($2::uuid[])) AS hosted FROM accounts GROUP BY id,host
 ), account_fields AS MATERIALIZED (
  SELECT r.field,r.privilege
  FROM (SELECT c.read_field_privileges FROM entity_type_config c WHERE c.entity_type='account' OFFSET 0) c
  CROSS JOIN LATERAL unnest(c.read_field_privileges) r(field,privilege)
- WHERE r.field='hosted' AND $2::boolean
+ WHERE r.field='hosted' AND cardinality($2::uuid[])>0
   OR r.field IN ('entitlements','planAssignments') AND $3::boolean
 ), licensing_configs AS MATERIALIZED (
  SELECT c.options->'entitlement' AS map,c.creation_rules
@@ -155,15 +170,15 @@ WITH accounts AS MATERIALIZED (
 
 ), granted AS MATERIALIZED (
  SELECT a.target,array_agg(a.privilege) AS privileges FROM authz_evaluate(ARRAY(
-   SELECT ROW(x.id,p.privilege)::authz_demand FROM addressed_accounts x CROSS JOIN (SELECT 'READ'::public.authz_privilege AS privilege
+   SELECT ROW(x.id,p.privilege)::authz_demand FROM addressed_accounts x CROSS JOIN LATERAL (SELECT 'READ'::public.authz_privilege AS privilege
     UNION SELECT (r.rule).privilege FROM (
      SELECT unnest(c.creation_rules) AS rule FROM licensing_configs c
     ) r WHERE (r.rule).parent_type='account'
-    UNION SELECT f.privilege FROM account_fields f
+    UNION SELECT f.privilege FROM account_fields f WHERE f.field<>'hosted' OR x.hosted
     UNION SELECT 'TRANSFER_RESOURCE_ACCEPT' WHERE $3::boolean) p),false) AS a(target,privilege,allowed,proofs)
  WHERE a.allowed GROUP BY a.target
 ), allowed AS MATERIALIZED (
- SELECT x.id,x.host,g.privileges FROM addressed_accounts x JOIN granted g ON g.target=x.id AND 'READ'=ANY(g.privileges)
+ SELECT x.id,x.host,x.hosted AS hosted_asked,g.privileges FROM addressed_accounts x JOIN granted g ON g.target=x.id AND 'READ'=ANY(g.privileges)
 ), licensing_subjects AS MATERIALIZED (
  SELECT id,privileges FROM allowed WHERE $3::boolean
 ), licensing_grants AS MATERIALIZED (
@@ -219,7 +234,7 @@ WITH accounts AS MATERIALIZED (
  FROM allowed x
  CROSS JOIN LATERAL (SELECT
   x.privileges&&(SELECT array_agg(f.privilege) FROM account_fields f WHERE field='entitlements') AS entitlements,
-  x.privileges&&(SELECT array_agg(f.privilege) FROM account_fields f WHERE field='hosted') AS hosted) v
+  x.hosted_asked AND x.privileges&&(SELECT array_agg(f.privilege) FROM account_fields f WHERE field='hosted') AS hosted) v
  LEFT JOIN entitlements e ON e.account=x.id
  LEFT JOIN LATERAL (SELECT true AS linked FROM plan_assignment p
   WHERE $3::boolean AND p.target_entity_id=x.id AND p.external_ref IS NOT NULL LIMIT 1) p ON true
@@ -246,7 +261,7 @@ ORDER BY a.actor,creation.kind,creation.name
 
 type ReadActorAccountsParams struct {
 	Actors  []uuid.UUID
-	Hosted  bool
+	Hosted  []uuid.UUID
 	Details bool
 }
 
@@ -277,8 +292,9 @@ type ReadActorAccountsRow struct {
 // row. canCreate uses the request actor's privileges on the account: READ and the
 // creation rules whose parent is an account (CREATE_SPACE for a space), read from the declarations; entitlements under
 // the account's declared field privilege for them (READ_LICENSE, ACCOUNT-LICENSE-READ), null without it; when asked,
-// hosted under its own (READ): the spaces it hosts (space.account_id) and its child agents, packs and hubs,
-// ids only, their rows read by the page statement. Row-shaped: the host is the
+// hosted under its own (READ) for the owners named in hosted only (a co-read owner that does not select it reads
+// none): the spaces it hosts (space.account_id) and its child agents, packs and hubs
+// (surface.graphql:120), ids only, their rows read by the page statement. Row-shaped: the host is the
 // account's parent, canAcceptTransfer the caller's TRANSFER_RESOURCE_ACCEPT on it, subscription_linked whether any of its
 // assignments carries an external reference; entitlements and hosted are scalar arrays, NULL without their verdict.
 // An id or host-only projection does not request the account's plan, creation or transfer details.

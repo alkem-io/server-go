@@ -83,6 +83,7 @@ type CreateDocumentInput struct {
 	Blueprint         json.RawMessage
 	Source, File      *uuid.UUID
 	InitialMarkdown   *string
+	plannedID         *uuid.UUID // a wire blueprint's local node identity
 	postSnapshot      *preparedPostDocumentCopy
 	stageSnapshot     *PostCopySnapshot
 	parentCreatedInTx bool
@@ -91,6 +92,7 @@ type CreateDocumentInput struct {
 // NewDocument is a document row createDocument writes.
 type NewDocument struct {
 	Parent, Author uuid.UUID
+	ID             *uuid.UUID
 	Name           string
 	Handle         *string
 	DocType, Role  string
@@ -217,7 +219,7 @@ func (s *DocumentService) create(ctx context.Context, tx Transaction, in CreateD
 		}
 		content.file = &blank
 	}
-	id, err := documents.CreateDocument(ctx, NewDocument{Parent: in.Parent, Author: ActorFrom(ctx).Effective, Name: *in.DisplayName,
+	id, err := documents.CreateDocument(ctx, NewDocument{Parent: in.Parent, Author: ActorFrom(ctx).Effective, ID: in.plannedID, Name: *in.DisplayName,
 		Handle: in.Handle, DocType: in.DocType, Role: in.Role, Draft: in.Draft, Settings: content.settings})
 	if err != nil {
 		return id, err
@@ -458,14 +460,8 @@ func (c documentCreationContent) apply(ctx context.Context, documents DocumentWr
 		if err != nil {
 			return err
 		}
-		if c.artifact != nil {
-			if err := c.artifact.verify(attached, docType); err != nil {
-				return err
-			}
-			if c.profile != nil && c.profile.Description != nil {
-				description := strings.ReplaceAll(*c.profile.Description, "blueprint-asset://"+c.artifact.Digest, "/api/files/"+attached.ID.String())
-				c.profile.Description = &description
-			}
+		if err := c.rebindProfile(attached, docType); err != nil {
+			return err
 		}
 	}
 	if c.profile == nil && c.policy == nil && c.settings == nil {
@@ -478,6 +474,28 @@ func (c documentCreationContent) apply(ctx context.Context, documents DocumentWr
 		return nil
 	}
 	return documents.UpdateDocument(ctx, id, c.profile, c.policy)
+}
+
+func (c documentCreationContent) rebindProfile(attached DocumentContentFile, docType string) error {
+	if c.artifact != nil && c.snapshot == nil {
+		if err := c.artifact.verify(attached, docType); err != nil {
+			return err
+		}
+	}
+	if c.profile == nil || c.profile.Description == nil {
+		return nil
+	}
+	description := *c.profile.Description
+	if c.artifact != nil {
+		description = strings.ReplaceAll(description, "blueprint-asset://"+c.artifact.Digest, "/api/files/"+attached.ID.String())
+	}
+	if c.snapshot != nil {
+		for source, target := range c.snapshot.assets {
+			description = strings.ReplaceAll(description, "blueprint-asset://"+hex.EncodeToString(c.snapshot.pins[source].Hash), "/api/files/"+target.String())
+		}
+	}
+	c.profile.Description = &description
+	return nil
 }
 
 func (c documentCreationContent) attachContent(ctx context.Context, documents DocumentWriteRepository, id, author uuid.UUID) (DocumentContentFile, error) {
@@ -504,18 +522,22 @@ type blueprintOfficeArtifact struct {
 }
 
 func (a blueprintOfficeArtifact) verify(file DocumentContentFile, docType string) error {
-	var format struct {
-		MIME    string  `json:"format"`
-		Version float64 `json:"format_version"`
-	}
-	if json.Unmarshal(file.Metadata, &format) != nil || a.Version != 1 || format.Version != a.Version ||
-		format.MIME != a.Format || officeTypeByMIME[file.MIME] != docType || file.MIME != a.Format {
+	if !a.matchesFormat(file) || officeTypeByMIME[file.MIME] != docType {
 		return &ValidationError{Message: "blueprint: the bound file does not match the document's artifact format", Cause: domain.ErrInvalid}
 	}
 	if float64(file.Size) != a.Size || file.Size == 0 || hex.EncodeToString(file.Hash) != a.Digest {
 		return &ValidationError{Message: "blueprint: the bound file does not match the artifact's digest and size", Cause: domain.ErrInvalid}
 	}
 	return nil
+}
+
+func (a blueprintOfficeArtifact) matchesFormat(file DocumentContentFile) bool {
+	var format struct {
+		MIME    string  `json:"format"`
+		Version float64 `json:"format_version"`
+	}
+	return json.Unmarshal(file.Metadata, &format) == nil && a.Version == 1 && format.Version == a.Version &&
+		format.MIME == a.Format && file.MIME == a.Format
 }
 
 type documentBlueprint struct {
@@ -533,6 +555,7 @@ type documentBlueprint struct {
 	} `json:"assets"`
 	Artifacts map[string]struct {
 		Asset   string   `json:"asset"`
+		Engine  string   `json:"engine"`
 		Format  string   `json:"format"`
 		Version float64  `json:"format_version"`
 		Assets  []string `json:"assets"`
@@ -549,7 +572,7 @@ func (b documentBlueprint) singleDocument() bool {
 	return b.Root != "" && len(b.Nodes) == 1 && b.Assets != nil && b.Artifacts != nil
 }
 
-func (b documentBlueprint) assetBindings(hasContent bool) (map[string]string, error) {
+func (b documentBlueprint) assetBindings(hasContent bool, embedded int) (map[string]string, error) {
 	var bindings struct {
 		Assets    map[string]string          `json:"assets"`
 		Documents map[string]json.RawMessage `json:"documents"`
@@ -559,7 +582,7 @@ func (b documentBlueprint) assetBindings(hasContent bool) (map[string]string, er
 	}
 	wantAssets := 0
 	if hasContent {
-		wantAssets = 1
+		wantAssets = 1 + embedded
 	}
 	if len(b.Assets) != wantAssets || len(bindings.Assets) != wantAssets {
 		return nil, &ValidationError{Message: "blueprint: expected no assets for a blank document or one native asset for a nonblank document", Cause: domain.ErrInvalid}
@@ -665,7 +688,12 @@ func blueprintContent(ctx context.Context, documents DocumentCreationRepository,
 	if err != nil {
 		return documentCreationContent{}, err
 	}
-	bindings, err := blueprint.assetBindings(content.copy)
+	artifact := blueprint.Artifacts[blueprint.Root]
+	embedded := 0
+	if in.postSnapshot != nil {
+		embedded = len(artifact.Assets)
+	}
+	bindings, err := blueprint.assetBindings(content.copy, embedded)
 	if err != nil {
 		return documentCreationContent{}, err
 	}
@@ -675,7 +703,6 @@ func blueprintContent(ctx context.Context, documents DocumentCreationRepository,
 	if !content.copy {
 		return content, nil
 	}
-	artifact := blueprint.Artifacts[blueprint.Root]
 	manifest := blueprint.Assets[artifact.Asset]
 	binding, local := strings.CutPrefix(bindings[artifact.Asset], "/api/files/")
 	file, err := uuid.Parse(binding)
@@ -685,7 +712,11 @@ func blueprintContent(ctx context.Context, documents DocumentCreationRepository,
 	if content.engine == engineWOPI && len(artifact.Assets) != 0 {
 		return documentCreationContent{}, &ValidationError{Message: "blueprint: Office content is one native file", Cause: domain.ErrInvalid}
 	}
-	content.file, content.checkRead = &file, true
 	content.artifact = &blueprintOfficeArtifact{Digest: manifest.Digest, Size: manifest.Size, Format: artifact.Format, Version: artifact.Version}
+	if in.postSnapshot != nil && content.engine == engineYjs && in.postSnapshot.source == file {
+		content.snapshot, content.file = in.postSnapshot, &in.postSnapshot.file
+		return content, nil
+	}
+	content.file, content.checkRead = &file, true
 	return content, nil
 }

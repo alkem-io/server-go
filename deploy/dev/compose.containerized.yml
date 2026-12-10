@@ -93,6 +93,7 @@ services:
       EMAIL_SMTP_HOST: swarmail
       EMAIL_SMTP_PORT: '1025'
       HYDRA_ADMIN_URL: http://hydra:4445
+      HYDRA_PUBLIC_INTERNAL_URL: http://hydra:4444
       AUTH_ORY_KRATOS_PUBLIC_BASE_URL_SERVER: http://kratos:4433
       AUTH_ORY_KRATOS_ADMIN_BASE_URL_SERVER: http://kratos:4434
       KRATOS_CAPTURE_DATABASE_URL: postgres://${DEV_DB_USER}:${DEV_DB_PASSWORD}@postgres:5432/kratos?sslmode=disable

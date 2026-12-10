@@ -70,8 +70,8 @@ func bootActorMemberships(header *app.NodeHeader, document app.BootDocument) []m
 }
 
 func (r *userResolver) Hosted(_ context.Context, obj *model.User) (*model.HostedResources, error) {
-	p := actorPublicFields(obj.Header)
-	return bootHosted(p.Hosted, obj.Document), nil
+	p, err := actorRelations(obj.Header)
+	return bootHosted(p.Hosted, obj.Document), err
 }
 func (r *Resolver) Organization() generated.OrganizationResolver { return &organizationResolver{r} }
 
@@ -125,8 +125,8 @@ func (r *organizationResolver) SpacesMemberOf(_ context.Context, obj *model.Orga
 	return bootSpaceFaces(p.SpacesMemberOf, obj.Document), err
 }
 func (r *organizationResolver) Hosted(_ context.Context, obj *model.Organization) (*model.HostedResources, error) {
-	p := actorPublicFields(obj.Header)
-	return bootHosted(p.Hosted, obj.Document), nil
+	p, err := actorRelations(obj.Header)
+	return bootHosted(p.Hosted, obj.Document), err
 }
 
 // Each source SQL filters its collection tier; mapping preserves the canonical metadata face.
@@ -160,7 +160,7 @@ func bootHosted(h *app.ViewerHosted, document app.BootDocument) *model.HostedRes
 	if h.Agents != nil {
 		result.Agents = make([]model.Agent, 0, len(h.Agents))
 		for _, id := range h.Agents {
-			if n := document.Actor(id); n != nil && n.Has("READ") {
+			if n := document.Actor(id); n.FaceVisible() {
 				agent, ok := bootActor(n, document).(*model.Agent)
 				if ok {
 					result.Agents = append(result.Agents, *agent)

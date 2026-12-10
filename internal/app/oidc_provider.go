@@ -200,9 +200,14 @@ type OIDCProvider struct {
 // ErrNotAdmitted is a refused registration (metadata matches no declared broker row).
 var ErrNotAdmitted = errors.New("client metadata not admitted")
 
+// ErrChallengeGone is a login or consent challenge the provider no longer has: unknown, already handled or expired.
+// HydraAdmin returns it beside domain.ErrNotFound; a new sign-in recovers from it. Logout challenges and provider data
+// that does not decode never carry it.
+var ErrChallengeGone = errors.New("provider challenge gone")
+
 // Login accepts a login challenge for the browser's live Kratos session (subject = identity, amr = its actual
-// authentication methods); without one the browser goes to the Kratos login flow and returns here. A remembered
-// (skip) login is accepted only for the same live identity.
+// authentication methods); without one the browser goes to the Kratos login flow, which asks for the second step when
+// the session still owes it, and returns here. A remembered (skip) login is accepted only for the same live identity.
 func (s *OIDCProvider) Login(ctx context.Context, challenge, cookieHeader string) (string, error) {
 	lr, err := s.Hydra.LoginRequest(ctx, challenge)
 	if err != nil {
@@ -222,7 +227,11 @@ func (s *OIDCProvider) Login(ctx context.Context, challenge, cookieHeader string
 	switch {
 	case errors.Is(err, domain.ErrNotFound) && !lr.Skip:
 		back := s.LoginURL + "?login_challenge=" + url.QueryEscape(challenge)
-		return s.KratosLoginURL + "?return_to=" + url.QueryEscape(back), nil
+		login := s.KratosLoginURL + "?return_to=" + url.QueryEscape(back)
+		if errors.Is(err, identity.ErrSecondFactorOwed) {
+			login += "&aal=aal2"
+		}
+		return login, nil
 	case errors.Is(err, domain.ErrNotFound):
 		return s.Hydra.RejectLogin(ctx, challenge, HydraReject{Error: "login_required", Description: "no live session"})
 	case err != nil:

@@ -27,7 +27,8 @@ func TestCanFieldsUseOnlyFinalSQLAnswers(t *testing.T) {
 		{"root dependent action", "space", "Space", "manageTemplates", new(true)},
 		{"actor read false", "user", "User", "read", new(false)},
 		{"actor update true", "user", "User", "update", new(true)},
-		{"parked actor can beyond the face", "guest", "User", "read", new(false)},
+		{"parked actor answers its SQL verdict", "guest", "User", "read", new(false)},
+		{"actor invite true", "user", "User", "invite", new(true)},
 		{"missing space answer", "space", "Space", "read", nil},
 		{"missing actor answer", "user", "User", "read", nil},
 		{"unselected absent answers", "user", "User", "", nil},
@@ -71,12 +72,6 @@ func TestCanFieldsUseOnlyFinalSQLAnswers(t *testing.T) {
 				Errors gqlerror.List
 			}
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
-			if header.Details.IsActor {
-				require.Len(t, result.Errors, 1, response.Body.String())
-				require.Contains(t, result.Errors[0].Message, "reader-2", "an actor face's can is beyond the face: removed read path reader-2")
-				require.Nil(t, result.Data.Node)
-				return
-			}
 			if test.answer == nil && test.field != "" {
 				require.Len(t, result.Errors, 1, response.Body.String())
 				require.Equal(t, domain.ErrUnavailable.Error(), result.Errors[0].Message)

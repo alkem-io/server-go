@@ -314,6 +314,7 @@ func collabRole(t *testing.T, public ed25519.PublicKey, token string) string {
 
 func documentTestConfig(t *testing.T) (*config.Config, error) {
 	t.Helper()
+	t.Setenv("ELASTICSEARCH_URL", "") // Search integration tests configure their own services.
 	for key, value := range map[string]string{
 		"IDENTITY_ENABLED": "true", "KRATOS_OIDC_ENABLED_PROVIDERS": "", "DB_TRANSACTION_TIMEOUT": "30s", "CAPABILITY_CONSUMER_BACKOFF": "1s",
 		"OIDC_HTTP_TIMEOUT": "5s", "OIDC_SESSION_COOKIE_IDLE_TTL_S": "60", "OIDC_SESSION_COOKIE_ABSOLUTE_TTL_S": "120",

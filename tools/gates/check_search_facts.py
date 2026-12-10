@@ -3,7 +3,7 @@
 
 A watched write is: INSERT INTO or DELETE FROM profile or label; an UPDATE (or ON CONFLICT DO UPDATE) whose SET names
 profile.display_name|tagline|description|location, entity.parent_id|entity_type, post.stage_id|content_kind or
-document.role|doc_type; and a call of an entity factory — create_entity_with_profile or a schema function whose body
+document.role|doc_type|content_file_id|content_version or file.content_hash; and a call of an entity factory — create_entity_with_profile or a schema function whose body
 calls one, derived from schema.sql. Writes are collected per sqlc query, per enclosing Go declaration of a production
 string literal, and per schema function body (the factories themselves excepted). Each needs one row of
 tools/gates/search-facts.tsv naming the consumed fact its intent enqueues and the test that proves it, or an exemption
@@ -31,7 +31,8 @@ QUERIES = 'internal/adapter/postgres/queries'
 LEDGER = 'tools/gates/search-facts.tsv'
 ROW_TABLES = ('profile', 'label')
 COLUMNS = {'profile': {'display_name', 'tagline', 'description', 'location'}, 'entity': {'parent_id', 'entity_type'},
-           'post': {'stage_id', 'content_kind'}, 'document': {'role', 'doc_type'}}
+           'post': {'stage_id', 'content_kind'}, 'document': {'role', 'doc_type', 'content_file_id', 'content_version'},
+           'file': {'content_hash'}}
 KINDS = {'entity.changed.v1', 'space.created.v1', 'activity.subspace.created.v1', 'post.published.v1',
          'post.response.created.v1', 'identity.registered.v1', 'document.deleted.v1'}
 REASONS = {'not-indexed-type', 'seed', 'database-internal', 'no-text-change'}

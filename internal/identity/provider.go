@@ -4,6 +4,7 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,7 +49,11 @@ type Session struct {
 	Methods         []string // e.g. "password", in authentication order
 }
 
+// ErrSecondFactorOwed is a live session that still owes its second step; a login redirect must ask for it or it loops.
+var ErrSecondFactorOwed = errors.New("session owes its second factor")
+
 // Sessions resolves the browser's identity-provider session cookies. No live session maps to
+// domain.ErrNotFound; a session that owes its second step maps to an error wrapping both ErrSecondFactorOwed and
 // domain.ErrNotFound.
 type Sessions interface {
 	Session(ctx context.Context, cookieHeader string) (*Session, error)

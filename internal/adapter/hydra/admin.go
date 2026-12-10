@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -34,7 +35,8 @@ func NewClient(adminBaseURL, publicBaseURL string) *Client {
 }
 
 // do sends one admin call; 404/410 (unknown or already handled challenge, unknown client) map to
-// domain.ErrNotFound, 409 to domain.ErrConflict. Any other non-2xx is an error.
+// domain.ErrNotFound, 409 to domain.ErrConflict. A login or consent challenge the provider no longer has is also
+// app.ErrChallengeGone (goneChallenge). Any other non-2xx is an error.
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	_, err := c.send(ctx, method, path, in, out)
 	return err
@@ -63,6 +65,8 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any) (ht
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-only body
 	switch {
+	case goneChallenge(path, resp):
+		return nil, fmt.Errorf("hydra %s %s: %w: %w", method, path, app.ErrChallengeGone, domain.ErrNotFound)
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
 		return nil, fmt.Errorf("hydra %s %s: %w", method, path, domain.ErrNotFound)
 	case resp.StatusCode == http.StatusConflict:
@@ -79,8 +83,27 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any) (ht
 	return resp.Header, nil
 }
 
+const challengeRequests = "/admin/oauth2/auth/requests/"
+
+// goneChallenge reports a login or consent challenge the provider no longer has: unknown (404), already handled (410),
+// or older than ttl.login_consent_request, 30 minutes by default, which Hydra answers 401 with error
+// request_unauthorized on get, accept and reject alike (measured on v26.2.0). Logout challenges are not classified,
+// and any other 401 stays an error.
+func goneChallenge(path string, resp *http.Response) bool {
+	flow, ok := strings.CutPrefix(path, challengeRequests)
+	if !ok || !strings.HasPrefix(flow, "login") && !strings.HasPrefix(flow, "consent") {
+		return false
+	}
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	return resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone ||
+		resp.StatusCode == http.StatusUnauthorized &&
+			json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&refusal) == nil && refusal.Error == "request_unauthorized"
+}
+
 func challengePath(flow, action, param, challenge string) string {
-	p := "/admin/oauth2/auth/requests/" + flow
+	p := challengeRequests + flow
 	if action != "" {
 		p += "/" + action
 	}

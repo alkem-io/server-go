@@ -1,6 +1,6 @@
 -- name: TemplateCreateBody :one
 -- Match the declared creation rule. The graph writer checks catalogue placement.
-SELECT COALESCE(k.section_name,'')::text AS section_name,COALESCE(k.choice_set_name,'')::text AS choice_set_name,EXISTS(
+SELECT COALESCE(k.body_root_type::text,'')::text AS root_type,COALESCE(k.section_name,'')::text AS section_name,COALESCE(k.choice_set_name,'')::text AS choice_set_name,EXISTS(
  SELECT FROM authz_evaluate(ARRAY(SELECT ROW(scope.id,rule.privilege)::authz_demand WHERE rule.privilege IS NOT NULL),false) a WHERE a.allowed
 )::boolean AS allowed
 FROM entity scope
@@ -16,7 +16,7 @@ LEFT JOIN LATERAL (
 WHERE scope.id=sqlc.arg(scope)::uuid;
 
 -- name: TemplateUpdateBody :one
-SELECT COALESCE(k.section_name,'')::text AS section_name,COALESCE(k.choice_set_name,'')::text AS choice_set_name
+SELECT COALESCE(k.body_root_type::text,'')::text AS root_type,COALESCE(k.section_name,'')::text AS section_name,COALESCE(k.choice_set_name,'')::text AS choice_set_name
 FROM template t JOIN template_kind k ON k.kind=t.kind WHERE t.id=sqlc.arg(id)::uuid;
 
 -- name: TemplateOwnedChoiceSet :one
@@ -109,7 +109,7 @@ RETURNING l.file_id;
 -- name: TemplateCaptureGate :one
 -- UPDATE on the source and the template creation rule's privilege on the
 -- named scope in one evaluator call, or UPDATE on the retained template for refresh. Both check a live source;
--- the level is the captured space's (legacy input.creator.service.ts:313); the scope's bucket stages its documents (B5).
+-- the level is the captured space's (legacy input.creator.service.ts:313); the scope's bucket stages its documents.
 WITH existing AS MATERIALIZED (
  SELECT t.kind FROM template t WHERE sqlc.arg(refresh)::boolean AND t.id=sqlc.arg(scope)::uuid
 ), create_rule AS MATERIALIZED (
@@ -121,25 +121,38 @@ WITH existing AS MATERIALIZED (
 ), rule AS MATERIALIZED (
  SELECT privilege FROM create_rule
  UNION ALL SELECT 'UPDATE'::public.authz_privilege FROM existing
+), origin AS MATERIALIZED (
+ SELECT e.id,e.entity_type,e.parent_id,e.authoring_scope_id,t.kind,t.settings,
+ CASE WHEN e.entity_type='template' AND NOT sqlc.arg(refresh)::boolean THEN 'READ' ELSE 'UPDATE' END::public.authz_privilege AS privilege
+ FROM entity e LEFT JOIN template t ON t.id=e.id WHERE e.id=sqlc.arg(source)::uuid
 ), answers AS MATERIALIZED (
  SELECT a.target,a.privilege FROM public.authz_evaluate(ARRAY(
-   SELECT ROW(sqlc.arg(source)::uuid,'UPDATE'::public.authz_privilege)::public.authz_demand
+   SELECT ROW(origin.id,origin.privilege)::public.authz_demand FROM origin
    UNION ALL SELECT ROW(sqlc.arg(scope)::uuid,r.privilege)::public.authz_demand FROM rule r WHERE r.privilege IS NOT NULL),false)
   AS a(target,privilege,allowed,proofs) WHERE a.allowed
 )
-SELECT src.entity_type::text AS source_type,src.parent_id AS source_parent,
+SELECT COALESCE(body.entity_type,src.entity_type)::text AS source_type,COALESCE(body.parent_id,src.parent_id)::uuid AS source_parent,
+ COALESCE(body.id,src.id)::uuid AS source_body,(src.privilege='READ')::boolean AS catalogue_copy,
+ CASE WHEN src.privilege='READ' THEN COALESCE(body.roots=1,false) AND template_ready(src.id) ELSE true END::boolean AS ready,
  COALESCE((SELECT t.kind::text FROM existing t),sqlc.narg(kind)::text,'')::text AS kind,
- (EXISTS(SELECT FROM answers a WHERE a.target=src.id AND a.privilege='UPDATE')
+ (EXISTS(SELECT FROM answers a WHERE a.target=src.id AND a.privilege=src.privilege)
   AND EXISTS(SELECT FROM answers a JOIN rule r ON a.privilege=r.privilege WHERE a.target=sqlc.arg(scope)::uuid)
-  AND src.authoring_scope_id IS NULL
-  AND EXISTS(SELECT FROM public.space_entitlements(public.entity_space(src.id)) x WHERE x.entitlement='space-flag-save-as-template'))::boolean AS allowed,
- (SELECT count(*) FROM public.entity_ancestors(src.id) a(id,entity_type,depth) WHERE a.entity_type='space' AND a.depth>0)::integer AS level,
+  AND (src.privilege='READ' OR (src.authoring_scope_id IS NULL
+   AND EXISTS(SELECT FROM public.space_entitlements(public.entity_space(src.id)) x WHERE x.entitlement='space-flag-save-as-template'))))::boolean AS allowed,
+ CASE WHEN src.privilege='READ' THEN COALESCE((src.settings->>'level')::integer,0)
+ ELSE (SELECT count(*) FROM public.entity_ancestors(src.id) a(id,entity_type,depth) WHERE a.entity_type='space' AND a.depth>0)::integer END AS level,
  COALESCE(public.entity_bucket(sqlc.arg(scope)::uuid),'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS bucket
-FROM entity src WHERE src.id=sqlc.arg(source)::uuid;
+FROM origin src LEFT JOIN template_kind k ON k.kind=src.kind
+LEFT JOIN LATERAL (
+ SELECT e.id,e.entity_type,e.parent_id,count(*) OVER() AS roots FROM entity e
+ WHERE src.privilege='READ' AND e.parent_id=src.id AND e.entity_type=k.body_root_type LIMIT 1
+) body ON true;
 
 -- name: SetTemplateSource :exec
 -- The captured template's source and capture instant.
-UPDATE template SET source_entity_id=sqlc.arg(source)::uuid,captured_at=now(),updated_at=now() WHERE id=sqlc.arg(id)::uuid;
+UPDATE template SET source_entity_id=NULLIF(sqlc.arg(source)::uuid,'00000000-0000-0000-0000-000000000000'::uuid),
+ captured_at=CASE WHEN sqlc.arg(source)::uuid<>'00000000-0000-0000-0000-000000000000'::uuid THEN now() END,
+ updated_at=now() WHERE id=sqlc.arg(id)::uuid;
 
 -- name: CaptureStructure :many
 -- A capture's structure as one phase sees it, compared between the observation and the end of the write: each
@@ -155,3 +168,12 @@ UNION ALL SELECT c.id,'space',md5(ROW(x.*)::text) FROM captured c JOIN space x O
 UNION ALL SELECT c.id,'post',md5(ROW(x.*)::text) FROM captured c JOIN post x ON x.id=c.id
 UNION ALL SELECT c.id,'profile',md5(ROW(x.*)::text) FROM captured c JOIN profile x ON x.entity_id=c.id
 ORDER BY 1,2,3;
+
+-- name: WireArtifactSources :many
+SELECT source.*, (SELECT COALESCE(entity_bucket(sqlc.arg(scope)::uuid),platform_id()))::uuid AS bucket
+FROM file_read_set(bound_actor(),sqlc.arg(files)::uuid[]) AS permitted(id,can_read)
+CROSS JOIN LATERAL (
+ SELECT f.id,f.content_hash,f.size,f.mime,f.name,f.content_metadata
+ FROM file f JOIN blob b ON b.content_hash=f.content_hash AND b.committed
+ WHERE f.id=permitted.id OFFSET 0
+) source WHERE permitted.can_read;

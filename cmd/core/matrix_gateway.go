@@ -10,12 +10,14 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
+	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
 )
 
 const matrixForwardAuthPath = "/internal/forward-auth/matrix"
 
 type matrixRuntime struct {
+	search       *app.MessageSearch
 	gateway      *matrixclient.Gateway
 	routes, peek func(chi.Router)
 	public       func(chi.Router)

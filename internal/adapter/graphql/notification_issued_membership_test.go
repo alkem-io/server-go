@@ -16,6 +16,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/secretbox"
 )
 
 const (
@@ -31,12 +32,14 @@ func enableIssuedNotificationGraph(t *testing.T, f *inviteFixture, posts *app.Po
 	if posts != nil {
 		posts.Boot = boot
 	}
-	svc := &app.Services{Boot: boot, Guard: guard, Viewer: &app.ViewerService{Reader: f.store, Subtree: read, Accounts: f.store},
+	key, err := secretbox.NewKey(app.MCPCursorKeyVersion, make([]byte, 32))
+	require.NoError(t, err)
+	svc := &app.Services{Boot: boot, Subtree: read, Guard: guard, Viewer: &app.ViewerService{Reader: f.store, Subtree: read, Accounts: f.store},
 		Membership: &app.MembershipService{Repository: f.store, Boot: boot, Repo: f.store, Guard: guard, Reader: f.store},
-		Post:       posts, Notifications: &app.NotificationService{Repo: f.store.Notifications()}}
+		Post:       posts, Notifications: &app.NotificationService{Repo: f.store.Notifications(), PreviewCursorKey: key}}
 	f.handler = graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
 		Resolvers: &resolver.Resolver{Svc: svc}, Directives: resolver.Directives(),
-	}), false, false)
+	}), true, false, f.store.WithQueryRead)
 }
 
 func issuedNoticePump(t *testing.T, f *inviteFixture, sources ...string) (context.Context, func(string, uuid.UUID, int64) int64) {

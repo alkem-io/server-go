@@ -173,6 +173,16 @@ func postActor(headers app.BootDocument, id *uuid.UUID) model.Actor {
 	return bootActor(header, headers)
 }
 
+func (r *mutationResolver) SetPostPublisher(ctx context.Context, id uuid.UUID, publishedBy *uuid.UUID, publishedAt *time.Time) (*model.Post, error) {
+	if err := mounted(r.Svc.Post); err != nil {
+		return nil, err
+	}
+	if err := r.Svc.Post.SetPublisher(ctx, id, publishedBy, publishedAt); err != nil {
+		return nil, err
+	}
+	return (&queryResolver{r.Resolver}).Post(ctx, id)
+}
+
 func (r *mutationResolver) SetPostStatus(ctx context.Context, id uuid.UUID, event string, notify *bool) (*model.Post, error) {
 	if err := mounted(r.Svc.Post); err != nil {
 		return nil, err

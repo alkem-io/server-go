@@ -1,6 +1,9 @@
 -- name: ReadActivityPage :many
 -- Authorize the scoped spaces in one evaluation before filtering the feed and cutting its keyset page.
-WITH roots AS (
+-- with_total reads the filtered rows once, cuts the page from them and counts them in the same READ batch;
+-- without it the page reads only the newest time windows it needs. The one total row drives the result, so an
+-- empty page still answers.
+WITH RECURSIVE roots AS (
  -- A direct space feed can use the space's READ gate. A role-filtered dashboard always starts from live credentials.
  SELECT s.id FROM space s WHERE s.id=sqlc.narg(space)::uuid AND sqlc.narg(roles)::text[] IS NULL
  UNION
@@ -11,26 +14,102 @@ WITH roots AS (
    AND (c.expires_at IS NULL OR c.expires_at>now())
    AND c.role::text=ANY(COALESCE(sqlc.narg(roles)::text[],ARRAY['member','lead','admin']))
 ), scopes AS (
- SELECT DISTINCT s.id FROM roots r CROSS JOIN LATERAL entity_subtree(r.id) s(id,entity_type,depth) WHERE s.entity_type='space'
-), candidates AS MATERIALIZED (
- SELECT a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.scope_id,a.payload,a.created_at
- FROM activity a JOIN scopes s ON s.id=a.scope_id
- WHERE a.visibility
+ -- The roots and their subspaces, walked down through space nodes only, never through the self-parented
+ -- platform. Activity is written only for live space content (no template or knowledge-base activity),
+ -- so no other descendant is a scope.
+ SELECT r.id FROM roots r
+ UNION
+ SELECT e.id FROM scopes s
+ CROSS JOIN LATERAL (SELECT id FROM entity WHERE entity_type='space' AND parent_id=s.id AND id<>parent_id OFFSET 0) e
+), scope_keys AS (
+ -- One array of the scope keys, so each activity partition's covering index is read in one pass; cap is the
+ -- most keys a window may give before each scope gives only its newest rows
+ SELECT k.ids,sqlc.arg(page_limit)::integer*cardinality(k.ids) AS cap FROM (SELECT ARRAY(SELECT id FROM scopes) AS ids) k
+), filtered AS MATERIALIZED (
+ -- A selected total reads the filtered keys once; the page is cut from them below and only its rows are
+ -- read from the table. Read in the scope index's order under a run-time limit (NULL: none), the partitions are merged
+ -- through their scope keys, so a small month is never read whole.
+ SELECT a.created_at,a.row_id,a.subject_id,a.scope_id FROM activity a
+ WHERE sqlc.arg(with_total)::boolean AND a.scope_id=ANY((SELECT ids FROM scope_keys)::uuid[]) AND a.visibility
   AND (sqlc.narg(mine)::boolean IS NULL OR (a.actor_id=bound_actor())=sqlc.narg(mine)::boolean)
   AND (sqlc.narg(types)::text[] IS NULL OR a.type=ANY(sqlc.narg(types)::text[]))
   AND (sqlc.narg(exclude_types)::text[] IS NULL OR NOT (a.type=ANY(sqlc.narg(exclude_types)::text[])))
-  AND (sqlc.narg(after_created)::timestamptz IS NULL OR
-    (a.created_at,a.row_id)<(sqlc.narg(after_created)::timestamptz,sqlc.narg(after_row)::bigint))
- ORDER BY a.created_at DESC,a.row_id DESC LIMIT sqlc.arg(page_limit)::integer
+ ORDER BY a.scope_id,a.created_at DESC,a.row_id DESC LIMIT (SELECT NULL::bigint)
+), windows(lo,span,c,r,n,created,rowid,subject,scope) AS (
+ -- Without the total, time windows back from the cursor's month, adding their keys, until the page is full:
+ -- the cursor's month on, then 1, 2, 4 ... months (the activity partitions are months), the rest after 512 months.
+ -- A window is read in one pass over the scope keys, at most cap+1 of them. A window holding more keys than cap gives
+ -- each scope's newest keys instead, read in index order, so a busy month costs the page, not the month. Both reads are
+ -- ordered as the scope keys, so even a small month is read through them, never by time. Months older
+ -- than the page needs are never read. The cursor rides in the rows, so each window is planned for its scope keys.
+ SELECT 'infinity'::timestamptz,1,sqlc.narg(after_created)::timestamptz,sqlc.narg(after_row)::bigint,0::bigint,
+  '{}'::timestamptz[],'{}'::bigint[],'{}'::uuid[],'{}'::uuid[]
+ WHERE NOT sqlc.arg(with_total)::boolean
+ UNION ALL
+ SELECT x.lo,CASE WHEN w.lo='infinity' THEN 1 ELSE w.span*2 END,w.c,w.r,w.n+COALESCE(cardinality(COALESCE(d.created,p.created)),0),
+  w.created||COALESCE(d.created,p.created),w.rowid||COALESCE(d.rowid,p.rowid),w.subject||COALESCE(d.subject,p.subject),
+  w.scope||COALESCE(d.scope,p.scope)
+ FROM windows w
+ CROSS JOIN LATERAL (SELECT CASE WHEN w.lo='infinity' THEN date_trunc('month',COALESCE(w.c,now()))
+  WHEN w.span>512 THEN '-infinity' ELSE w.lo-w.span*interval '1 month' END AS lo,
+  -- the window's upper keyset bound: the cursor in the first window, the previous window's start after it. Written first in
+  -- both reads, it is the index scan's start key, so no row at or after it is read; the time bounds after it prune months.
+  CASE WHEN w.lo='infinity' THEN COALESCE(w.c,'infinity') ELSE w.lo END AS hi,
+  CASE WHEN w.lo='infinity' THEN COALESCE(w.r,0) ELSE '-9223372036854775808'::bigint END AS hi_row) x
+ CROSS JOIN LATERAL (SELECT array_agg(pa.created_at) AS created,array_agg(pa.row_id) AS rowid,array_agg(pa.subject_id) AS subject,
+  array_agg(pa.scope_id) AS scope,count(*)>(SELECT cap FROM scope_keys) AS dense
+  FROM (SELECT a.created_at,a.row_id,a.subject_id,a.scope_id FROM activity a
+  WHERE a.scope_id=ANY((SELECT ids FROM scope_keys)::uuid[]) AND a.visibility
+  AND (a.created_at,a.row_id)<(x.hi,x.hi_row) AND a.created_at>=x.lo AND a.created_at<w.lo AND a.created_at<=COALESCE(w.c,'infinity')
+  AND (sqlc.narg(mine)::boolean IS NULL OR (a.actor_id=bound_actor())=sqlc.narg(mine)::boolean)
+  AND (sqlc.narg(types)::text[] IS NULL OR a.type=ANY(sqlc.narg(types)::text[]))
+  AND (sqlc.narg(exclude_types)::text[] IS NULL OR NOT (a.type=ANY(sqlc.narg(exclude_types)::text[])))
+  ORDER BY a.scope_id,a.created_at DESC,a.row_id DESC LIMIT (SELECT cap FROM scope_keys)+1) pa) p
+ CROSS JOIN LATERAL (SELECT array_agg(da.created_at) AS created,array_agg(da.row_id) AS rowid,array_agg(da.subject_id) AS subject,
+  array_agg(da.scope_id) AS scope FROM scopes s
+  CROSS JOIN LATERAL (SELECT a.created_at,a.row_id,a.subject_id,a.scope_id FROM activity a
+  WHERE a.scope_id=s.id AND a.visibility
+  AND (a.created_at,a.row_id)<(x.hi,x.hi_row) AND a.created_at>=x.lo AND a.created_at<w.lo AND a.created_at<=COALESCE(w.c,'infinity')
+  AND (sqlc.narg(mine)::boolean IS NULL OR (a.actor_id=bound_actor())=sqlc.narg(mine)::boolean)
+  AND (sqlc.narg(types)::text[] IS NULL OR a.type=ANY(sqlc.narg(types)::text[]))
+  AND (sqlc.narg(exclude_types)::text[] IS NULL OR NOT (a.type=ANY(sqlc.narg(exclude_types)::text[])))
+  ORDER BY a.created_at DESC,a.row_id DESC LIMIT sqlc.arg(page_limit)::integer-w.n) da
+  WHERE p.dense) d
+ WHERE w.n<sqlc.arg(page_limit)::integer AND w.lo>'-infinity'
+), candidates AS MATERIALIZED (
+ -- the deepest window holds every key read
+ (SELECT w.created[i]::timestamptz AS created_at,w.rowid[i]::bigint AS row_id,w.subject[i]::uuid AS subject_id,w.scope[i]::uuid AS scope_id
+ FROM (SELECT * FROM windows ORDER BY lo LIMIT 1) w CROSS JOIN LATERAL generate_subscripts(w.created,1) i
+ ORDER BY 1 DESC,2 DESC LIMIT sqlc.arg(page_limit)::integer)
+ UNION ALL
+ (SELECT f.created_at,f.row_id,f.subject_id,f.scope_id FROM filtered f
+ WHERE sqlc.narg(after_created)::timestamptz IS NULL OR
+    (f.created_at,f.row_id)<(sqlc.narg(after_created)::timestamptz,sqlc.narg(after_row)::bigint)
+ ORDER BY f.created_at DESC,f.row_id DESC LIMIT sqlc.arg(page_limit)::integer)
 ), readable AS MATERIALIZED (
- -- Batch both the containing space and the actual subject, bounded by the keyset page.
+ -- Batch both the containing space and the actual subject, bounded by the keyset page
+ -- and, when the total is selected, by the filtered rows (one batch for the page and the total).
  SELECT v.target AS id FROM public.authz_evaluate(ARRAY(
    SELECT ROW(s.id,'READ')::public.authz_demand FROM (
     SELECT scope_id AS id FROM candidates UNION SELECT subject_id FROM candidates
+    UNION SELECT scope_id FROM filtered UNION SELECT subject_id FROM filtered
    ) s
  ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
+), total AS (
+ SELECT count(*) AS n FROM filtered f JOIN readable scope ON scope.id=f.scope_id JOIN readable subject ON subject.id=f.subject_id
+), page AS (
+ -- only the page rows are read from the table, by their own scope, time and row keys within the months they lie in. Every
+ -- index that can serve this read is bound to those keys; the primary key, the one index led by time, by its time and row
+ -- pair. row_id is the table's identity, so the key arrays name only the candidates. Read in the scope index's order under
+ -- a run-time limit (NULL: none), as the total, so a month of a few rows is read through its keys too, never whole.
+ SELECT a.created_at,a.row_id,a.subject_id,a.scope_id,a.id,a.type,a.actor_id,a.payload FROM activity a
+ WHERE a.scope_id=ANY(ARRAY(SELECT scope_id FROM candidates)) AND a.visibility
+  AND a.created_at>=(SELECT min(created_at) FROM candidates) AND a.created_at<=(SELECT max(created_at) FROM candidates)
+  AND a.created_at=ANY(ARRAY(SELECT created_at FROM candidates)) AND a.row_id=ANY(ARRAY(SELECT row_id FROM candidates))
+ ORDER BY a.scope_id,a.created_at DESC,a.row_id DESC LIMIT (SELECT NULL::bigint)
 )
-SELECT a.row_id,a.id,a.type,a.actor_id,a.subject_id,a.scope_id,a.payload,a.created_at,
- (scope.id IS NOT NULL AND subject.id IS NOT NULL)::boolean AS visible
-FROM candidates a LEFT JOIN readable scope ON scope.id=a.scope_id LEFT JOIN readable subject ON subject.id=a.subject_id
-ORDER BY a.created_at DESC,a.row_id DESC;
+SELECT p.row_id,p.id,p.type,p.actor_id,p.subject_id,p.scope_id,p.payload,p.created_at,
+ (scope.id IS NOT NULL AND subject.id IS NOT NULL)::boolean AS visible,t.n AS total
+FROM total t LEFT JOIN page p ON true
+LEFT JOIN readable scope ON scope.id=p.scope_id LEFT JOIN readable subject ON subject.id=p.subject_id
+ORDER BY p.created_at DESC,p.row_id DESC;

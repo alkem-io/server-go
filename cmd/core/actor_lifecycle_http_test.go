@@ -249,8 +249,19 @@ func TestActorLifecycleKeptAndRestoreOverGraphQL(t *testing.T) {
 	_, err = f.pool.Exec(ctx, `INSERT INTO audit_entry(category,action,subject_id,initiator_id,effective_actor_id,payload)
  VALUES('email_change','witness',$1,$2,$2,'{"old_email":"Before@Example.test","new_email":"After@Example.test","reason":"retained"}')`, f.outsider, f.admin)
 	require.NoError(t, err)
+	avatar, digest := uuid.New(), sha256.Sum256([]byte("scrubbed avatar"))
+	_, err = f.pool.Exec(ctx, `WITH b AS (INSERT INTO blob(content_hash,name,size,committed) VALUES($2,encode($2,'hex'),1,true)),
+ f AS (INSERT INTO file(id,bucket_id,content_hash,mime,size,name,content_metadata,created_by,attachment_state,owner_entity_id)
+  VALUES($1,entity_bucket($3),$2,'image/png',1,'avatar.png','{"format":"image/png","format_version":1,"imageWidth":1,"imageHeight":1}',$3,'attached',$3)),
+ g AS (INSERT INTO gallery_item(owner_entity_id,file_id) VALUES($3,$1))
+UPDATE profile SET avatar_file_id=$1 WHERE entity_id=$3`, avatar, digest[:], f.outsider)
+	require.NoError(t, err)
 	require.Empty(t, f.call(t, f.admin, scrub, vars, &result))
 	require.Equal(t, "SCRUB", result.ParkActor.Mode)
+	var avatarErased bool
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM file WHERE id=$1)
+ AND EXISTS(SELECT FROM blob WHERE content_hash=$2 AND committed)`, avatar, digest[:]).Scan(&avatarErased))
+	require.True(t, avatarErased, "SCRUB deletes the actor's gallery items and file rows; the bytes stay")
 	var displayName string
 	var privateRemoved bool
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT display_name,tagline IS NULL AND description IS NULL AND location IS NULL
@@ -695,7 +706,7 @@ func TestActorLifecycleRequiresNewProviderAuthentication(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND kind IN ('identity.deactivate.v1','identity.reactivate.v1') AND published_at IS NULL`, f.outsider).Scan(&pending))
 	require.Equal(t, 2, pending)
 
-	request(http.MethodGet, issuedCode.String(), "", "", nil, http.StatusBadRequest)
+	require.Equal(t, "/login?app_signin=failed", request(http.MethodGet, issuedCode.String(), "", "", nil, http.StatusFound).Get("Location"))
 	for _, cookie := range jar.Cookies(first) {
 		require.NotEqual(t, cookies.CookieName, cookie.Name)
 	}
@@ -784,7 +795,7 @@ func TestActorLifecycleRequiresNewProviderAuthentication(t *testing.T) {
 	request(http.MethodGet, origin+gatewayAppAuth, "", "", nil, http.StatusUnauthorized)
 	admitBearer(renewed.AccessToken, http.StatusUnauthorized)
 	redeem(authenticated, http.StatusUnauthorized, http.StatusUnauthorized)
-	request(http.MethodGet, pendingCode.String(), "", "", nil, http.StatusBadRequest)
+	require.Equal(t, "/login?app_signin=failed", request(http.MethodGet, pendingCode.String(), "", "", nil, http.StatusFound).Get("Location"))
 	require.NotEmpty(t, renewed.RefreshToken)
 	refresh.Set("refresh_token", renewed.RefreshToken)
 	request(http.MethodPost, issuer+"/oauth2/token", refresh.Encode(), "application/x-www-form-urlencoded", nil, http.StatusForbidden)

@@ -77,6 +77,57 @@ func TestPlatformPromotionOverHTTP(t *testing.T) {
 			require.Equal(t, new(false), read(f.member))
 		})
 	}
+	// The promote field on the list page: stored true, stored false and the declared default on rows of one type, read with the
+	// default resolved once per type; a reader without the platform field reads null on every row.
+	var stored, unset uuid.UUID
+	for _, child := range []*uuid.UUID{&stored, &unset} {
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph($1,'promotion-'||gen_random_uuid(),'Promotion child',
+ '{"allow_subspaces":false,"allow_callouts":true,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}',
+ NULL,$2)`, space, f.admin).Scan(child))
+	}
+	_, err = f.pool.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+ VALUES($1,'space','promote',ROW('boolean',false,NULL,NULL)::authz_scalar),($2,'space','promote',ROW('boolean',true,NULL,NULL)::authz_scalar)
+ ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, stored, subspace)
+	require.NoError(t, err)
+	// a synthetic missing-fact fixture: creation and the importer both store the declared default
+	_, err = f.pool.Exec(ctx, `DELETE FROM entity_fact WHERE entity_id=$1 AND fact_id='promote'`, unset)
+	require.NoError(t, err)
+	list := func(actor uuid.UUID) map[uuid.UUID]*bool {
+		t.Helper()
+		var response struct {
+			Spaces struct {
+				Edges []struct {
+					Node struct {
+						ID      uuid.UUID
+						Promote *bool
+					}
+				}
+			}
+		}
+		require.Empty(t, f.call(t, actor, `query($id:UUID!){spaces(filter:{parent:$id}){edges{node{id promote}}}}`,
+			map[string]any{"id": space}, &response))
+		values := map[uuid.UUID]*bool{}
+		for _, edge := range response.Spaces.Edges {
+			values[edge.Node.ID] = edge.Node.Promote
+		}
+		return values
+	}
+	require.Equal(t, map[uuid.UUID]*bool{subspace: new(true), stored: new(false), unset: new(false)}, list(f.admin))
+	require.Equal(t, map[uuid.UUID]*bool{subspace: nil, stored: nil, unset: nil}, list(f.outsider))
+	// a declared default of true in this disposable database: the unset row takes it and the stored false still wins
+	_, err = f.pool.Exec(ctx, `UPDATE fact_type SET default_value=ROW('boolean',true,NULL,NULL)::authz_scalar
+ WHERE fact_id='promote' AND entity_type='space'`)
+	require.NoError(t, err)
+	require.Equal(t, map[uuid.UUID]*bool{subspace: new(true), stored: new(false), unset: new(true)}, list(f.admin))
+	node := func(id uuid.UUID) *bool {
+		t.Helper()
+		var response struct{ Node struct{ Promote *bool } }
+		require.Empty(t, f.call(t, f.admin, `query($id:UUID!){node(id:$id){... on Space{promote}}}`, map[string]any{"id": id}, &response))
+		return response.Node.Promote
+	}
+	require.Equal(t, new(true), node(unset), "the keyed face statement reads the same declared default")
+	require.Equal(t, new(false), node(stored), "and the same stored false over it")
+
 	var response map[string]any
 	require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.admin,
 		`mutation($id:UUID!){setPromotion(id:$id,promote:true){id}}`,

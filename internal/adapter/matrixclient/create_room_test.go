@@ -31,7 +31,7 @@ func TestCreateRoomUsesVerifiedActorAndReturnsOnlyRoomID(t *testing.T) {
 	})
 	h := &CreateRoomHandler{Conversations: creator, IDs: ids, Logger: auth.Logger, MaxRequestBytes: 1 << 16}
 	router := chi.NewRouter()
-	Mount(router, RouteGroup{Authenticate: auth.Middleware, Routes: h.Routes})
+	Mount(router, RouteGroup{Authenticate: testBearer(auth), Routes: h.Routes})
 	body := fmt.Sprintf(`{"is_direct":true,"invite":[%q],"invite_3pid":[],"power_level_content_override":{"users_default":100,"events":{"m.call.member":0,"org.matrix.msc3401.call.member":0}},"name":"ignored","topic":"ignored","preset":"trusted_private_chat","visibility":"private","initial_state":[{"type":"m.room.guest_access","state_key":"","content":{"guest_access":"can_join"}},{"type":"m.room.history_visibility","content":{"history_visibility":"invited"}},{"type":"m.room.avatar","content":{"url":%q}}]}`, ids.User(vc), ids.Media(avatar))
 	for _, tc := range []struct {
 		name, token   string

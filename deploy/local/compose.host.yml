@@ -7,7 +7,7 @@
 #   open http://localhost:3400
 #
 # Run `docker compose -f deploy/local/compose.yml down` before switching between this mode and the all-in-Docker one;
-# the data volumes are shared. Extra published ports, all on 127.0.0.1: Kratos public 54436, Hydra admin 54437,
+# the data volumes are shared. Extra published ports, all on 127.0.0.1: Kratos public 54436, Hydra public 54439, Hydra admin 54437,
 # NATS 54438, Redis 56380, Elasticsearch 59201,
 # SMTP 51026, file internal 58444.
 services:
@@ -33,7 +33,7 @@ services:
     environment:
       OAUTH2_TOKEN_HOOK_URL: http://host.docker.internal:${CORE_PORT:-8480}/api/oidc/hook
     extra_hosts: ['host.docker.internal:host-gateway']
-    ports: ['127.0.0.1:${HYDRA_ADMIN_PORT:-54437}:4445']
+    ports: ['127.0.0.1:${HYDRA_PUBLIC_PORT:-54439}:4444', '127.0.0.1:${HYDRA_ADMIN_PORT:-54437}:4445']
 
   nats:
     ports: ['127.0.0.1:${NATS_PORT:-54438}:4222']

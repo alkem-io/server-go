@@ -22,6 +22,12 @@ type searchIndexFixture struct {
 	asked   []SearchCriteria
 }
 
+func (*searchIndexFixture) ServesCurrent(context.Context) (bool, error) { return true, nil }
+
+func (*searchIndexFixture) RankMessages(context.Context, MessageSearchQuery, []uuid.UUID) ([]MessageSearchHit, error) {
+	return nil, nil
+}
+
 func (f *searchIndexFixture) Rank(_ context.Context, criteria SearchCriteria) ([]SearchRank, error) {
 	f.asked = append(f.asked, criteria)
 	return append([]SearchRank{}, f.ranks[criteria.Category]...), f.err
@@ -50,6 +56,10 @@ func (f *searchReadsFixture) SearchStageOwner(context.Context, uuid.UUID) (*uuid
 
 func (f *searchReadsFixture) SearchScopeMembers(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error) {
 	return f.members, f.err
+}
+
+func (f *searchReadsFixture) SearchTemplateCandidates(context.Context, []uuid.UUID, *uuid.UUID, []string) ([]MCPTemplateCandidate, error) {
+	return nil, f.err
 }
 
 type searchReadScope struct{ BootRepository }
@@ -111,6 +121,21 @@ func TestSearchDeclarationsDeriveTiersFromTheSeededRows(t *testing.T) {
 	require.ErrorContains(t, err, "broken")
 }
 
+func TestMCPContentOrdersSeededBucketsByTheirTuples(t *testing.T) {
+	s, _, _ := searchFixture(t)
+	for i := range s.Declarations.Categories {
+		s.Declarations.Categories[i].Name = fmt.Sprintf("category-%d", i)
+	}
+	terms, buckets, err := s.MCPContent(searchAs(uuid.New()), "one two three four five six", 0.5)
+	require.NoError(t, err)
+	require.Equal(t, []string{"one", "two", "three", "four", "five"}, terms)
+	names := make([]string, len(buckets))
+	for i, bucket := range buckets {
+		names[i] = bucket.Category
+	}
+	require.Equal(t, []string{"category-0", "category-1", "category-3", "category-2", "category-4"}, names)
+}
+
 func TestSearchValidatesBeforeReachingTheIndex(t *testing.T) {
 	s, index, _ := searchFixture(t)
 	ctx := searchAs(uuid.New())
@@ -120,7 +145,7 @@ func TestSearchValidatesBeforeReachingTheIndex(t *testing.T) {
 		{Terms: []string{"a", "b", "c", "d", "e", "f"}, Size: 1},
 		{Terms: []string{" "}, Size: 4},
 		{Terms: []string{long}, Size: 4},
-		{Terms: []string{"term"}, Types: []string{"POST"}, Size: 4},
+		{Terms: []string{"term"}, Types: []string{"INVALID"}, Size: 4},
 		{Terms: []string{"term"}, Categories: []string{"SPACES", "SPACES"}, Size: 4},
 		{Terms: []string{"term"}, Categories: []string{"ACTORS"}, Size: 4},
 		{Terms: []string{"term"}, Size: 9},

@@ -100,6 +100,15 @@ func (s *Store) ReplaceFileContent(ctx context.Context, replacement app.FileRepl
 			Size: replacement.Blob.Size, Metadata: metadata, File: replacement.File, Previous: replacement.Previous[:], ContentOnly: replacement.ContentOnly}); err != nil {
 			return app.UploadedFile{}, err
 		}
+		docs, err := bound.q.SearchFileDocuments(ctx, replacement.File)
+		if err != nil {
+			return app.UploadedFile{}, err
+		}
+		if len(docs) != 0 {
+			if err := app.EntityChanged(ctx, &transaction{BoundStore: bound}, docs[0], docs[1:]...); err != nil {
+				return app.UploadedFile{}, err
+			}
+		}
 		return app.UploadedFile{ID: replacement.File, Hash: hash, Size: replacement.Blob.Size, MIME: replacement.MIME}, nil
 	})
 	return result, mapErr(err)
@@ -280,12 +289,11 @@ func (s *BoundStore) replaceGrantedUpload(ctx context.Context, publication app.F
 		Saver: &upload.Effective, UnlockedDocument: &upload.Owner}); err != nil {
 		return app.UploadedFile{}, err
 	}
-	events := []kind.OutboxEvent{app.ContributionFact(ctx, kind.OfficeReplaced, upload.Owner, "")}
+	events := []kind.OutboxEvent{app.ContributionFact(ctx, kind.OfficeReplaced, upload.Owner, ""), app.EntityChangedEvent(upload.Owner, nil, nil)}
 	if rename {
 		if _, err := s.q.UpdateDocument(ctx, sqlc.UpdateDocumentParams{ID: upload.Owner, DisplayName: upload.DisplayName}); err != nil {
 			return app.UploadedFile{}, err
 		}
-		events = append(events, app.EntityChangedEvent(upload.Owner, nil, nil))
 	}
 	tx := transaction{BoundStore: s}
 	return file, tx.Enqueue(ctx, events)

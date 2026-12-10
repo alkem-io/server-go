@@ -15,7 +15,7 @@ import (
 type liveNoticeMail struct {
 	noticeCopy
 	Origin, ScopeType, ItemType, Role, Emoji string
-	EmailSubject                             string
+	EmailSubject, ResponseVisibility         string
 	Scope, Target, Item                      NotificationFace
 	Ancestors                                []NotificationFace
 	Spaces                                   []NotificationFace
@@ -108,6 +108,7 @@ var notificationSubjects = text.Must(text.New("legacy_subjects").Parse(`{{define
 {{define "admin_contribution"}}{{.Scope.DisplayName}}: New {{.ItemType}} contribution created by {{.Author.FirstName}}{{end}}
 {{define "contribution"}}{{template "admin_contribution" .}}, have a look!{{end}}
 {{define "form"}}{{.Scope.DisplayName}} - New Form response to "{{.Subject.DisplayName}}"{{end}}
+{{define "form_receipt"}}{{.Scope.DisplayName}} - Your response to "{{.Subject.DisplayName}}" was received{{end}}
 {{define "contribution_comment"}}{{.Scope.DisplayName}} - New comment received on the Post "{{.Item.DisplayName}}", have a look!{{end}}
 {{define "callout_comment"}}{{.Scope.DisplayName}} - New comment received on the {{.ItemType}} "{{.Subject.DisplayName}}" by {{.Author.FirstName}}, have a look!{{end}}
 {{define "publication"}}{{.Scope.DisplayName}} - New {{.ItemType}} is published "{{.Subject.DisplayName}}", have a look!{{end}}
@@ -218,6 +219,10 @@ Initiated by: {{.Author.DisplayName}}{{if .SelfInitiated}} (the user themselves)
 <p><b>{{.Author.FirstName}}</b> created a new {{.ItemType}} contribution: "<a href="{{.SubjectURL}}">{{.Item.DisplayName}}</a>".</p>{{template "live_action" .}}{{end}}
 {{define "form"}}{{template "live_greeting" .}}
 <p><b>{{.Author.DisplayName}}</b> responded to the Form "<a href="{{.SubjectURL}}">{{.Subject.DisplayName}}</a>" in {{.Scope.DisplayName}}.</p>{{template "live_action" .}}{{end}}
+{{define "form_receipt"}}{{template "live_greeting" .}}
+<p>We received your response to "<a href="{{.SubjectURL}}">{{.Subject.DisplayName}}</a>" in {{.Scope.DisplayName}} on {{.Date}}.</p>
+<p>{{if eq .ResponseVisibility "members"}}Members of {{.Scope.DisplayName}} can read your response{{else if eq .ResponseVisibility "admins"}}Only the admins of {{.Scope.DisplayName}} can read your response{{else}}This form is set to show responses to their authors{{end}}.</p>
+<p>You can view or withdraw your response at any time.</p>{{template "live_action" .}}{{end}}
 {{define "contribution_comment"}}{{template "live_greeting" .}}
 <p><b>{{.Author.FirstName}}</b> commented on the post titled: <a href="{{.SubjectURL}}">{{.Item.DisplayName}}</a>.</p>{{template "live_action" .}}{{end}}
 {{define "callout_comment"}}{{template "live_greeting" .}}

@@ -237,10 +237,14 @@ INSERT INTO entity_marker(name,entity_id) VALUES(sqlc.arg(name)::text,sqlc.arg(i
 UPDATE space SET current_stage_id=sqlc.arg(stage)::uuid,updated_at=now() WHERE id=sqlc.arg(space)::uuid;
 
 -- name: InsertGraphRoom :exec
-SELECT create_entity_with_profile('room',sqlc.arg(parent)::uuid,sqlc.narg(handle)::text,
- sqlc.narg(display_name)::text,sqlc.narg(tagline)::text,sqlc.narg(description)::text,
- p_created_by=>sqlc.arg(author)::uuid,p_id=>sqlc.arg(id)::uuid,
- p_detail=>jsonb_build_object('kind',sqlc.arg(kind)::public.authz_entity_kind));
+WITH created AS MATERIALIZED (
+ SELECT create_entity_with_profile('room',sqlc.arg(parent)::uuid,sqlc.narg(handle)::text,
+  sqlc.narg(display_name)::text,sqlc.narg(tagline)::text,sqlc.narg(description)::text,
+  p_created_by=>sqlc.arg(author)::uuid,p_id=>sqlc.arg(id)::uuid,
+  p_detail=>jsonb_build_object('kind',sqlc.arg(kind)::public.authz_entity_kind)) AS id
+)
+SELECT id, CASE WHEN NOT public.authoring(sqlc.arg(parent)::uuid)
+ THEN pg_notify('native_stream','') END FROM created;
 
 -- name: ReadBlueprintAsset :many
 -- A digest or size comparison is visible only after admission to read the bound source.

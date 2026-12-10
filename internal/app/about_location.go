@@ -6,10 +6,17 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 const AboutLocationChanged = "about.location.changed.v1"
 const GeocodingCapability = "geocoding"
+
+func AboutLocationFact(id uuid.UUID) kind.OutboxEvent {
+	payload, _ := json.Marshal(map[string]EntityChangeRefs{"refs": {Subjects: []uuid.UUID{id}}})
+	return kind.OutboxEvent{Kind: AboutLocationChanged, AggregateID: id, Payload: payload}
+}
 
 type Coordinates struct{ Latitude, Longitude float64 }
 

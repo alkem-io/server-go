@@ -1,12 +1,16 @@
 {
-  "name": "phoenix-search-v1",
+  "name": "phoenix-search-v3",
   "role_descriptors": {
     "phoenix_search": {
       "cluster": [],
       "indices": [
         {
-          "names": ["phoenix-entities-v1"],
-          "privileges": ["create_index", "index", "delete", "read", "view_index_metadata", "maintenance"]
+          "names": ["phoenix-entities", "phoenix-entities-v1", "phoenix-entities-v2"],
+          "privileges": ["read", "view_index_metadata", "manage"]
+        },
+        {
+          "names": ["phoenix-entities-v3"],
+          "privileges": ["create_index", "index", "delete", "read", "view_index_metadata", "maintenance", "manage"]
         }
       ]
     }

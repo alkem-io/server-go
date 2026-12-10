@@ -105,7 +105,7 @@ type notificationDraft struct {
 	app.NotificationDelivery
 }
 
-func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.OutboxEvent, origin string, occurredAt time.Time, fixedEmail bool) ([]sqlc.NotificationRecipientDecisionsRow, map[uuid.UUID]notificationPurposePlan, error) {
+func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.OutboxEvent, origin string, occurredAt time.Time, fixedEmail bool, purposeFilter string) ([]sqlc.NotificationRecipientDecisionsRow, map[uuid.UUID]notificationPurposePlan, error) {
 	purposes, err := s.q.NotificationEventPurposes(ctx, event.Kind)
 	if err != nil {
 		return nil, nil, err
@@ -115,6 +115,13 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 			return nil, nil, nil
 		}
 		return nil, nil, fmt.Errorf("notification source %q has no purposes: %w", event.Kind, domain.ErrKindUnbound)
+	}
+	// A filter must name one of the source's purposes, but every purpose is still resolved:
+	// another purpose's immediate notice can supersede the filtered digest.
+	if purposeFilter != "" && !slices.ContainsFunc(purposes, func(purpose sqlc.NotificationEventPurposesRow) bool {
+		return purpose.Name == purposeFilter
+	}) {
+		return nil, nil, domain.ErrInvalid
 	}
 	plans := make(map[uuid.UUID]notificationPurposePlan, len(purposes))
 	type selector struct {
@@ -161,6 +168,8 @@ func (s *BoundStore) notificationReads() kind.NotificationReads {
 	var membership kind.MembershipNotificationSource
 	var membershipErr error
 	contents := make(map[uuid.UUID]kind.ContentNotificationSource)
+	var faceIDs []uuid.UUID
+	var faces map[uuid.UUID]kind.NotificationFace
 	return kind.NotificationReads{SpaceAdmins: func(ctx context.Context, member uuid.UUID) ([]kind.NotificationSpaceAdmin, error) {
 		rows, err := s.q.NotificationSpaceAdmins(ctx, member)
 		admins := make([]kind.NotificationSpaceAdmin, len(rows))
@@ -190,21 +199,21 @@ func (s *BoundStore) notificationReads() kind.NotificationReads {
 		if cached, ok := contents[id]; ok {
 			return cached, nil
 		}
-		row, err := s.q.NotificationContentSource(ctx, id)
-		if err != nil {
-			return kind.ContentNotificationSource{}, mapErr(err)
+		source, err := s.notificationContentSource(ctx, id)
+		if err == nil {
+			contents[id] = source
 		}
-		source := kind.ContentNotificationSource{Parent: row.ParentID, ParentType: row.ParentType,
-			Creator: row.Creator, Publisher: row.Publisher, Voters: row.Voters, Kind: row.Kind, Space: row.SpaceID, Visibility: row.Visibility, ScopeType: row.ScopeType, DocumentType: row.DocumentType}
-		if row.Kind == "event" {
-			source.Calendar, err = notificationCalendar(id, row)
-			if err != nil {
-				return kind.ContentNotificationSource{}, err
-			}
+		return source, err
+	}, Faces: func(ctx context.Context, ids ...uuid.UUID) (map[uuid.UUID]kind.NotificationFace, error) {
+		if faces != nil && slices.Equal(faceIDs, ids) {
+			return faces, nil
 		}
-		contents[id] = source
-		return source, nil
-	}, Faces: s.notificationFaces, Chat: func(ctx context.Context, fact kind.ChatNotificationFact) (kind.ChatNotificationSource, error) {
+		current, err := s.notificationFaces(ctx, ids...)
+		if err == nil {
+			faceIDs, faces = slices.Clone(ids), current
+		}
+		return current, err
+	}, Chat: func(ctx context.Context, fact kind.ChatNotificationFact) (kind.ChatNotificationSource, error) {
 		if !chatLoaded {
 			row, err := s.q.NotificationChatSource(ctx, sqlc.NotificationChatSourceParams{
 				RoomID: fact.Room, MessageID: fact.Message, ReplyTo: fact.ReplyTo,
@@ -229,6 +238,22 @@ func (s *BoundStore) notificationReads() kind.NotificationReads {
 	}}
 }
 
+func (s *BoundStore) notificationContentSource(ctx context.Context, id uuid.UUID) (kind.ContentNotificationSource, error) {
+	row, err := s.q.NotificationContentSource(ctx, id)
+	if err != nil {
+		return kind.ContentNotificationSource{}, mapErr(err)
+	}
+	source := kind.ContentNotificationSource{Parent: row.ParentID, ParentType: row.ParentType,
+		Creator: row.Creator, Publisher: row.Publisher, Voters: row.Voters, Kind: row.Kind, Space: row.SpaceID, Visibility: row.Visibility, ScopeType: row.ScopeType, DocumentType: row.DocumentType}
+	if row.Kind == "event" {
+		source.Calendar, err = notificationCalendar(id, row)
+		if err != nil {
+			return kind.ContentNotificationSource{}, err
+		}
+	}
+	return source, nil
+}
+
 func (s *BoundStore) projectNotifications(ctx context.Context, source sqlc.BeginNotificationIntakeRow, origin string) error {
 	payload, err := s.q.RedactActivityPayload(ctx, source.Payload)
 	if err != nil {
@@ -236,7 +261,7 @@ func (s *BoundStore) projectNotifications(ctx context.Context, source sqlc.Begin
 	}
 	event := kind.OutboxEvent{Kind: source.Kind, AggregateID: source.AggregateID, Payload: payload}
 	route := kind.NotificationEmailForSource(event.Kind)
-	rows, plans, err := s.notificationDecisions(ctx, event, origin, source.CreatedAt, route != nil)
+	rows, plans, err := s.notificationDecisions(ctx, event, origin, source.CreatedAt, route != nil, "")
 	var fixed []kind.FixedEmailDraft
 	if err == nil && route != nil {
 		fixed, err = route(ctx, event, source.ID, source.CreatedAt, origin, s, s.notificationFaces)
@@ -252,11 +277,7 @@ func (s *BoundStore) projectNotifications(ctx context.Context, source sqlc.Begin
 	if err != nil {
 		return err
 	}
-	var targets []notificationTarget
-	for _, row := range rows {
-		targets = plans[row.PurposeID].appendTargets(targets, row)
-	}
-	targets = preferImmediateNotices(targets, plans)
+	targets := notificationTargets(rows, plans)
 	ready, err := s.scheduleNotifications(ctx, source.ID, targets, plans)
 	if err != nil {
 		return err
@@ -350,6 +371,14 @@ type notificationTarget struct {
 
 // A digest target gives way only when the same recipient has an immediate
 // target on the same channel, after the shared preference and admission checks.
+func notificationTargets(rows []sqlc.NotificationRecipientDecisionsRow, plans map[uuid.UUID]notificationPurposePlan) []notificationTarget {
+	var targets []notificationTarget
+	for _, row := range rows {
+		targets = plans[row.PurposeID].appendTargets(targets, row)
+	}
+	return preferImmediateNotices(targets, plans)
+}
+
 func preferImmediateNotices(targets []notificationTarget, plans map[uuid.UUID]notificationPurposePlan) []notificationTarget {
 	if !slices.ContainsFunc(targets, func(t notificationTarget) bool { return plans[t.row.PurposeID].supersededBy != "" }) {
 		return targets

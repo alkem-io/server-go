@@ -3,10 +3,11 @@ SELECT (options->'audit_categories'->sqlc.arg(category)::text)::jsonb AS policy
 FROM entity_type_config WHERE entity_type='platform';
 
 -- name: AppendAuditEntry :one
-INSERT INTO audit_entry (category, action, subject_id, initiator_id, effective_actor_id, initiator_role, outcome, correlation_id, payload)
-VALUES (sqlc.arg(category), sqlc.arg(action), sqlc.narg(subject_id)::uuid, sqlc.arg(initiator_id)::uuid,
+INSERT INTO audit_entry (id, category, action, subject_id, initiator_id, effective_actor_id, initiator_role, outcome, correlation_id, payload)
+VALUES (COALESCE(sqlc.narg(fixed_id)::uuid,uuidv7()),sqlc.arg(category), sqlc.arg(action), sqlc.narg(subject_id)::uuid, sqlc.arg(initiator_id)::uuid,
  sqlc.arg(effective_actor_id)::uuid, sqlc.narg(initiator_role)::text,
  sqlc.narg(outcome)::text, sqlc.narg(correlation_id)::uuid, sqlc.arg(payload)::jsonb)
+ON CONFLICT (id) DO NOTHING
 RETURNING id, category, action, subject_id, initiator_id, initiator_role, outcome, correlation_id, payload, created_at, effective_actor_id;
 
 -- name: BeginAuditIntent :one

@@ -20,37 +20,46 @@ CREATE TEMP TABLE import_rooms ON COMMIT DROP AS
    CASE WHEN id IS NULL OR created_at IS NULL THEN 'missing_source_room'
     WHEN parent_id IS NULL THEN 'unmapped_room_owner'
     WHEN kind IS NULL THEN 'unknown_room_type'
-    WHEN kind='direct' AND members_count<>2 OR kind='group' AND members_count<2 THEN 'room_member_cardinality'
+    WHEN kind IN ('direct','group') AND members_count=0 OR kind='direct' AND members_count=1 THEN 'room_member_cardinality'
+    WHEN kind='direct' AND members_count>2 THEN 'invalid_direct_pair'
     WHEN members_count<>resolved THEN 'unmapped_room_member'
-    WHEN kind='group' AND length(btrim(display_name)) NOT BETWEEN 1 AND 128 THEN 'group_title_shape'
+    WHEN kind='group' AND length(btrim(display_name))=0 THEN 'group_title_shape'
    END reason
   FROM source_rooms
+ ), checked AS (
+  SELECT *,CASE WHEN reason IS NOT NULL THEN reason
+   WHEN count(*) FILTER(WHERE reason IS NULL) OVER(PARTITION BY id)>1 THEN 'shared_room_owner'
+  END refusal
+  FROM pairs
  )
- SELECT *,CASE WHEN reason IS NOT NULL THEN reason
-  WHEN count(*) FILTER(WHERE reason IS NULL) OVER(PARTITION BY id)>1 THEN 'shared_room_owner'
-  WHEN pair_key IS NOT NULL AND count(*) FILTER(WHERE reason IS NULL) OVER(PARTITION BY pair_key)>1 THEN 'duplicate_direct_pair'
- END refusal
- FROM pairs;
+ -- The oldest admitted room keeps the canonical pair. Each source room still maps to it.
+ SELECT *,CASE WHEN pair_key IS NOT NULL AND refusal IS NULL THEN first_value(id) OVER pair ELSE id END target_id,
+  CASE WHEN pair_key IS NOT NULL AND refusal IS NULL THEN max(updated_at) OVER pair ELSE updated_at END target_updated_at
+ FROM checked
+ WINDOW pair AS (PARTITION BY pair_key,(refusal IS NULL) ORDER BY created_at,id
+  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING);
 
 UPDATE entity SET created_at=m.created_at,updated_at=m.updated_at
  FROM jsonb_to_record(NULLIF($1::jsonb->'messaging','null'::jsonb)) m(created_at timestamptz,updated_at timestamptz)
  WHERE entity_type='messaging' AND parent_id=platform_id() AND m.created_at IS NOT NULL;
 
 INSERT INTO entity(id,entity_type,parent_id,created_by,created_at,updated_at)
- SELECT r.id,'room',r.parent_id,m.entity_id,r.created_at,r.updated_at
- FROM import_rooms r CROSS JOIN entity_marker m WHERE r.refusal IS NULL AND m.name='legacy-unrecorded-creator';
-INSERT INTO room(id,kind,pair_key) SELECT id,kind,pair_key FROM import_rooms WHERE refusal IS NULL;
-INSERT INTO profile(entity_id,display_name,updated_at)
- SELECT id,display_name,updated_at FROM import_rooms WHERE refusal IS NULL AND kind='group' AND display_name IS NOT NULL;
+ SELECT r.id,'room',r.parent_id,m.entity_id,r.created_at,r.target_updated_at
+ FROM import_rooms r CROSS JOIN entity_marker m
+ WHERE r.refusal IS NULL AND r.id=r.target_id AND m.name='legacy-unrecorded-creator';
+INSERT INTO room(id,kind,pair_key)
+ SELECT id,kind,pair_key FROM import_rooms WHERE refusal IS NULL AND id=target_id;
 INSERT INTO credential(actor_id,resource_id,role,issued_by,created_at)
 -- Both participants of a direct room are its admins; a group room's
 -- creator, resolved from the same-capture m.room.create (history_write.sql), becomes admin while a participant; others stay members.
- SELECT m.actor_id,r.id,CASE r.kind WHEN 'direct' THEN 'admin' ELSE 'member' END::authz_credential_role,issuer.entity_id,m.created_at
+ SELECT m.actor_id,r.target_id,CASE r.kind WHEN 'direct' THEN 'admin' ELSE 'member' END::authz_credential_role,
+  issuer.entity_id,min(m.created_at)
  FROM import_rooms r CROSS JOIN LATERAL jsonb_to_recordset(r.members) m(actor_id uuid,created_at timestamptz)
- CROSS JOIN entity_marker issuer WHERE r.refusal IS NULL AND issuer.name='legacy-unrecorded-issuer';
+ CROSS JOIN entity_marker issuer WHERE r.refusal IS NULL AND issuer.name='legacy-unrecorded-issuer'
+ GROUP BY m.actor_id,r.target_id,r.kind,issuer.entity_id;
 
 INSERT INTO import_entity_ids(source_table,source_id,target_id,owner_id)
- SELECT 'room',id,id,parent_id FROM import_rooms WHERE refusal IS NULL
+ SELECT 'room',id,target_id,parent_id FROM import_rooms WHERE refusal IS NULL
  UNION ALL
  SELECT 'room',h.room_id,r.id,e.parent_id FROM import_comments_history h
  JOIN room r ON r.id=h.room_id JOIN entity e ON e.id=r.id WHERE h.has_history;
@@ -91,6 +100,8 @@ DECLARE import_rooms_report CURSOR FOR WITH totals AS (
  SELECT jsonb_build_object(
  'MSG02',jsonb_build_object('Read',n,'Written',written,'Skipped',refused,
   'Refusals',COALESCE((SELECT jsonb_object_agg(refusal,jsonb_build_object('Count',c,'IDs',ids)) FROM reasons),'{}')),
+ 'MSG02/merged_direct_rooms',(SELECT jsonb_build_object('Written',count(*),'AlteredIDs',array_agg(id ORDER BY id))
+  FROM import_rooms WHERE refusal IS NULL AND id<>target_id),
  'MSG03',(SELECT jsonb_build_object('Read',count(*),'Written',count(*) FILTER(WHERE refusal IS NULL),
   'Skipped',count(*) FILTER(WHERE refusal IS NOT NULL),'Refusals',COALESCE((
    SELECT jsonb_object_agg(refusal,jsonb_build_object('Count',c,'IDs',ids)) FROM (

@@ -106,7 +106,7 @@ func (r documentWrites) RenewDraft(ctx context.Context, id uuid.UUID) error {
 }
 
 func (r documentWrites) CreateDocument(ctx context.Context, document app.NewDocument) (uuid.UUID, error) {
-	params := sqlc.CreateDocumentParams{Parent: document.Parent, Handle: document.Handle, Name: document.Name,
+	params := sqlc.CreateDocumentParams{Parent: document.Parent, Handle: document.Handle, Name: document.Name, ID: document.ID,
 		Author: document.Author, DocType: sqlc.AuthzEntityKind(document.DocType), Role: document.Role, Settings: document.Settings}
 	if document.Draft {
 		params.DraftTtl = r.draftTTL()

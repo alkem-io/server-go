@@ -1,4 +1,4 @@
-enum SearchResultType { SPACE SUBSPACE }
+enum SearchResultType { SPACE SUBSPACE CALLOUT POST WHITEBOARD MEMO COLLABORA_DOCUMENT USER ORGANIZATION }
 
 input SearchInput {
   terms: [String!]!

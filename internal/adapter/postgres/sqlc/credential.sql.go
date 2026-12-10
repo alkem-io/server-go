@@ -63,10 +63,16 @@ func (q *Queries) DecideAccess(ctx context.Context, arg DecideAccessParams) ([]b
 }
 
 const GrantCredential = `-- name: GrantCredential :one
-INSERT INTO credential (actor_id, role, resource_id, issued_by, granted_via, expires_at)
-VALUES ($1::uuid, $2::public.authz_credential_role,
-        $3::uuid, $4::uuid, $5::uuid, $6::timestamptz)
-RETURNING id, actor_id, role::public.authz_relation AS role, resource_id, issued_by, expires_at, created_at
+WITH granted AS (
+ INSERT INTO credential (actor_id, role, resource_id, issued_by, granted_via, expires_at)
+ VALUES ($1::uuid, $2::public.authz_credential_role,
+         $3::uuid, $4::uuid, $5::uuid, $6::timestamptz)
+ RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, issued_by, expires_at, created_at
+), notified AS MATERIALIZED (
+ SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
+)
+SELECT id, actor_id, role, resource_id, issued_by, expires_at, created_at FROM granted
+OFFSET (SELECT count(*) * 0 FROM notified)
 `
 
 type GrantCredentialParams struct {

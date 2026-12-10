@@ -190,6 +190,18 @@ Only `mxc://` URIs of the configured server are accepted. A room's storage bucke
 
 Pagination tokens are opaque envelopes signed with an HMAC key (`MATRIX_SYNC_TOKEN_KEY`). A history token is bound to the actor and the room it was issued for and is rejected anywhere else. Every page is authorized again at read time; holding a token grants nothing.
 
+### Message search
+
+`POST /v3/search` searches message text (`internal/adapter/matrixclient/search.go`, `internal/app/native_message_search.go`). It needs a signed-in Matrix session; an anonymous peek cannot search.
+
+- **Request.** Only the `room_events` category is served, with `search_term`, `keys` limited to `content.body`, `order_by` absent or `recent`, a `filter` with `rooms`, `not_rooms` and `limit` (default 10, at most 100), and an optional `event_context` with `before_limit` and `after_limit` (default 5, at most 100 each) and `include_profile`. Any other field is refused.
+- **Rooms searched.** The rooms the caller has joined and can read, narrowed by `rooms` and `not_rooms`. Spaces are not searched.
+- **Matching.** The term is matched against the message entries of the Elasticsearch index (see [Events, notifications and search](events-notifications-search.md#search)), newest first. The index returns ids only.
+- **Admission.** Each candidate is read again from the database. It is returned only when its room is still one the caller may search, the message still exists unredacted, and the indexed text is that of its current revision. Events, context and sender profiles are rendered from the database; profiles are the senders' current ones.
+- **Answer.** `results`, `highlights`, an approximate `count`, and `next_batch` when more remain. The `next_batch` token is sealed and bound to the actor and the query.
+
+The index is kept current by the `search` consumer from `chat.message.changed.v1` (sent and removed messages) and `chat.message.text.changed.v1` (an edit, or the removal of one). When Elasticsearch is not configured, is unreachable, or the search alias does not yet point at the current index, the route answers `503` with `M_UNKNOWN`.
+
 ### Sync
 
 Two sync protocols are served from the same reads:
@@ -263,11 +275,12 @@ All paths are under `/_matrix/client` unless shown otherwise. Legacy `r0` paths 
 
 | Area | Endpoints |
 |---|---|
-| Discovery (no authentication) | `GET /.well-known/matrix/client`, `GET /versions`, `GET /v1/auth_metadata` (and its `unstable/org.matrix.msc2965` alias); `/v3/register` answers `M_UNRECOGNIZED` |
+| Discovery (no authentication) | `GET /.well-known/matrix/client`, `GET /versions`, `GET /v1/auth_metadata` (and its `unstable/org.matrix.msc2965` alias); `POST /v3/register` answers `M_FORBIDDEN` and any other method `M_UNRECOGNIZED` |
 | Login | `GET`/`POST /v3/login`, `GET /v3/login/sso/redirect`, `GET /v3/login/sso/callback`, `POST /v3/logout` |
-| Session | `GET /v3/account/whoami`, `GET /v3/capabilities`, `GET /v3/devices`, `GET /v3/pushers`, `GET /v3/pushrules/`, `GET /v3/thirdparty/protocols` |
+| Session | `GET /v3/account/whoami`, `GET /v3/capabilities`, `GET /v3/account/3pid` (always empty), `GET /v3/devices`, `GET /v3/pushers`, `GET /v3/pushrules/`, `GET /v3/thirdparty/protocols` |
 | Sync | `GET /v3/sync`, `POST /unstable/org.matrix.simplified_msc3575/sync`, `POST /v3/user/{userId}/filter`, `GET /v3/user/{userId}/filter/{filterId}` |
 | Timeline reads | `GET /v3/rooms/{roomId}/messages`, `…/event/{eventId}`, `…/context/{eventId}`, `GET /v1/rooms/{roomId}/relations/{eventId}[/{relType}[/{eventType}]]`, `GET /v1/rooms/{roomId}/threads` |
+| Message search | `POST /v3/search` |
 | Room state reads | `GET /v3/rooms/{roomId}/state[/{eventType}[/{stateKey}]]`, `…/members`, `…/joined_members`, `GET /v1/rooms/{roomId}/hierarchy` |
 | Sending | `PUT /v3/rooms/{roomId}/send/{eventType}/{txnId}` for `m.room.message` and `m.reaction`, `PUT /v3/rooms/{roomId}/redact/{eventId}/{txnId}` |
 | Read position and typing | `POST /v3/rooms/{roomId}/receipt/{receiptType}/{eventId}`, `POST …/read_markers`, `PUT …/typing/{userId}` |

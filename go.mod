@@ -19,6 +19,10 @@ require (
 	github.com/gen2brain/gav1d v0.4.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-chi/cors v1.2.2
+	github.com/go-fast-docs/go-fast-core v0.6.0
+	github.com/go-fast-docs/go-fast-odf v0.11.0
+	github.com/go-fast-docs/go-fast-ooxml v0.14.0
+	github.com/go-fast-docs/go-fast-rtf v0.11.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/golang-migrate/migrate/v4 v4.20.1

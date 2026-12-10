@@ -25,12 +25,13 @@ func (r *queryResolver) activityConnection(ctx context.Context, q app.ActivityQu
 	if err := mounted(r.Svc.ActivityRead); err != nil {
 		return nil, err
 	}
+	q.Total = selectsField(graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections, "totalCount")
 	page, err := r.Svc.ActivityRead.Page(ctx, q, activitySelection(ctx, connectionNodes(ctx)), firstOr(first), after)
 	if err != nil {
 		return nil, err
 	}
 	result := &model.ActivityConnection{Edges: []model.ActivityEdge{}, PageInfo: &model.PageInfo{HasNextPage: page.HasNext, HasPreviousPage: page.HasPrevious,
-		StartCursor: page.Start, EndCursor: page.End}}
+		StartCursor: page.Start, EndCursor: page.End}, TotalCount: page.Total}
 	for _, row := range page.Rows {
 		node, err := activityModel(row.ActivityRow, page.Headers)
 		if err != nil {

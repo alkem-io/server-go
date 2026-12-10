@@ -18,6 +18,7 @@ type Transaction interface {
 	InspectAccess(context.Context, uuid.UUID, uuid.UUID, AccessInspectionSelection) (*AccessInspection, error)
 	ReplayOutbox(context.Context, []int64, string) error
 	PruneNotificationInbox(context.Context) (InboxPruneResult, error)
+	GeocodeCandidates(context.Context, uuid.UUID, int32) ([]uuid.UUID, error)
 	Audit() audit.Repository
 	Posts() PostWriteRepository
 	MembershipRoles() MembershipRoleRepository

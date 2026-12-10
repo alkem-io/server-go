@@ -27,7 +27,8 @@ import (
 type Result struct {
 	SourceFiles, SourceReferences   int
 	FilesWritten, ReferencesWritten int
-	CopyIDs, PictureIDs, InlineIDs  []uuid.UUID
+	PictureIDs, InlineIDs           []uuid.UUID
+	copies                          []receipt.FileCopy
 	Counts                          receipt.Report
 	Losses                          map[string][]uuid.UUID
 }
@@ -49,7 +50,7 @@ const fileUseInputSQL = `
 
 type fileUse struct{ Owner, Bucket, ID uuid.UUID }
 
-func planFileUses(ctx context.Context, target pgx.Tx, originals []file) ([]file, error) {
+func planFileUses(ctx context.Context, target pgx.Tx, originals []file, report receipt.Report) ([]file, error) {
 	rows, err := target.Query(ctx, destinationUsesSQL)
 	if err != nil {
 		return nil, err
@@ -76,9 +77,17 @@ func planFileUses(ctx context.Context, target pgx.Tx, originals []file) ([]file,
 			}
 		}
 	}
-	return slices.DeleteFunc(originals, func(f file) bool {
-		return f.OwnerID == uuid.Nil && f.Refusal == "" && !f.StagedMedia
-	}), nil
+	var unused []uuid.UUID
+	originals = slices.DeleteFunc(originals, func(f file) bool {
+		if f.OwnerID != uuid.Nil || f.Refusal != "" || f.StagedMedia {
+			return false
+		}
+		unused = append(unused, f.ID)
+		return true
+	})
+	report["FIL02/unused"] = receipt.Count{Read: int64(len(unused))}
+	report.Refuse("FIL02/unused", "no_admitted_owning_use_or_pointer", unused...)
+	return originals, nil
 }
 
 // CheckOneOwner refuses a file claimed by two owners, then records each file's one owner.
@@ -160,7 +169,7 @@ func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStora
 			return result, err
 		}
 	}
-	originals, err := planFileUses(ctx, target, sourceRows.Files)
+	originals, err := planFileUses(ctx, target, sourceRows.Files, result.Counts)
 	if err != nil {
 		return result, err
 	}
@@ -172,7 +181,10 @@ func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStora
 			staged++
 		}
 		if f.SourceID != nil {
-			result.CopyIDs = append(result.CopyIDs, f.ID)
+			result.copies = append(result.copies, receipt.FileCopy{
+				SourceID: *f.SourceID, TargetID: f.ID,
+				OwnerID: f.OwnerID, Reason: "additional_owner",
+			})
 		}
 		if f.OwnerID != uuid.Nil {
 			source := f.ID
@@ -224,7 +236,14 @@ func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStora
 	if _, err = target.Exec(ctx, "CLOSE import_documents_report"); err != nil {
 		return result, err
 	}
-	originalsWritten := int64(result.FilesWritten - len(result.CopyIDs) - len(result.PictureIDs) - len(result.InlineIDs))
+	copyIDs := make([]uuid.UUID, len(result.copies))
+	for i, copy := range result.copies {
+		copyIDs[i] = copy.TargetID
+	}
+	result.Counts["import_created_file/copy"] = receipt.Count{
+		Written: int64(len(copyIDs)), AlteredIDs: copyIDs, FileCopies: result.copies,
+	}
+	originalsWritten := int64(result.FilesWritten - len(result.copies) - len(result.PictureIDs) - len(result.InlineIDs))
 	for _, area := range []string{"EXT02", "FIL02"} {
 		result.Counts[area] = receipt.Count{Read: int64(result.SourceFiles), Written: originalsWritten}
 		for _, f := range sourceRows.Files {
@@ -317,7 +336,10 @@ func copyReferences(ctx context.Context, store *importStorage, files []file, pla
 				}
 				original.OwnerID, original.SourceID, original.MediaKey = uuid.Nil, nil, nil
 				files = append(files, original)
-				result.CopyIDs = append(result.CopyIDs, original.ID)
+				result.copies = append(result.copies, receipt.FileCopy{
+					SourceID: *ref.File, TargetID: original.ID,
+					OwnerID: ref.Owner, CarrierID: &ref.ID, Reason: "distinct_gallery_entry",
+				})
 				galleryCopies = append(galleryCopies, original.ID)
 			}
 			ref.File = &original.ID

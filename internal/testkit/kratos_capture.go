@@ -46,20 +46,25 @@ func (f *KratosCaptureFixture) Install(ctx context.Context) error {
 
 func KratosCapture(t *testing.T) *KratosCaptureFixture {
 	t.Helper()
-	return kratosCapture(t, false, "")
+	return kratosCapture(t, false, "", false)
 }
 
 func KratosCaptureWithMail(t *testing.T) *KratosCaptureFixture {
 	t.Helper()
-	return kratosCapture(t, true, "")
+	return kratosCapture(t, true, "", false)
 }
 
 func KratosCaptureWithPasswordReset(t *testing.T, resetOrigin string) *KratosCaptureFixture {
 	t.Helper()
-	return kratosCapture(t, false, resetOrigin)
+	return kratosCapture(t, false, resetOrigin, false)
 }
 
-func kratosCapture(t *testing.T, withMail bool, resetOrigin string) *KratosCaptureFixture {
+func KratosCaptureWithFactorHook(t *testing.T, origin string) *KratosCaptureFixture {
+	t.Helper()
+	return kratosCapture(t, false, origin, true)
+}
+
+func kratosCapture(t *testing.T, withMail bool, hookOrigin string, withTOTP bool) *KratosCaptureFixture {
 	t.Helper()
 	ctx := t.Context()
 	cfg, err := pgx.ParseConfig(config.IntegrationDatabaseURL())
@@ -125,17 +130,22 @@ func kratosCapture(t *testing.T, withMail bool, resetOrigin string) *KratosCaptu
 	f.PublicURL = fmt.Sprintf("http://127.0.0.1:%d", publicPort)
 	settings := fmt.Sprintf(`{"version":"v26.2.0","serve":{"admin":{"host":"127.0.0.1","port":%d},"public":{"host":"127.0.0.1","port":%d,"base_url":%q}},"identity":{"default_schema_id":"default","schemas":[{"id":"default","url":"file:///etc/capture/identity.json"}]},"selfservice":{"default_browser_return_url":"http://localhost:3000/","methods":{"password":{"enabled":true},"link":{"enabled":true}},"flows":%s},"courier":{"smtp":{"connection_uri":%q}},"log":{"level":"error"}}`, adminPort, publicPort, "http://localhost:"+fmt.Sprint(publicPort), flows, smtp)
 
-	require.NoError(t, os.WriteFile(filepath.Join(settingsDirectory, "kratos.json"), []byte(settings), 0600))
-	if resetOrigin != "" {
-		payload, err := os.ReadFile(filepath.Join(root, "deploy/dev/kratos/login-backoff-after.jsonnet"))
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(filepath.Join(settingsDirectory, "login-backoff-after.jsonnet"), payload, 0600)) // #nosec G703 -- fixed filename in a private test fixture.
+	if withTOTP {
+		settings = strings.Replace(settings, `"methods":{`, `"methods":{"totp":{"enabled":true,"config":{"issuer":"Fixture"}},`, 1)
+	}
+	if hookOrigin != "" {
+		for _, template := range []string{"login-backoff-after.jsonnet", "second-factor-changed.jsonnet"} {
+			payload, err := os.ReadFile(filepath.Join(root, "deploy/dev/kratos", template))
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(settingsDirectory, template), payload, 0600)) // #nosec G703 -- fixed filename in a private test fixture.
+		}
 		hooks, err := os.ReadFile(filepath.Join(root, "deploy/dev/kratos/hooks.json"))
 		require.NoError(t, err)
-		config := strings.NewReplacer("http://core-internal:8443", resetOrigin, "/etc/config/kratos/", "/etc/capture/").Replace(string(hooks))
+		config := strings.NewReplacer("http://core-internal:8443", hookOrigin, "/etc/config/kratos/", "/etc/capture/").Replace(string(hooks))
 		require.NoError(t, os.WriteFile(filepath.Join(settingsDirectory, "login-hooks.json"), []byte(config), 0600)) // #nosec G703 -- fixed filename in a private test fixture.
 		serveArgs = append(serveArgs, "-c", "/etc/capture/login-hooks.json")
 	}
+	require.NoError(t, os.WriteFile(filepath.Join(settingsDirectory, "kratos.json"), []byte(settings), 0600))
 	providerArgs := []string{"--tmpfs", "/home/ory", "--tmpfs", "/var/lib/sqlite", "-e", "DSN=" + dsn.String(), shape.Image}
 	StartDockerFixture(t, container, settingsDirectory, "/etc/capture", slices.Concat(providerArgs, serveArgs)...)
 	require.Eventually(t, func() bool {

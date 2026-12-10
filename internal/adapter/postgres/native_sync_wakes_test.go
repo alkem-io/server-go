@@ -17,33 +17,48 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-// A committed-stream NOTIFY wakes every current sync waiter; the listener announces itself once LISTEN holds.
-func TestNativeStreamWakesFanOutNotifications(t *testing.T) {
+// Committed hints reach only an indexed actor/room, with a broadcast on connect or empty payload.
+func TestNativeStreamWakesRouteNotifications(t *testing.T) {
 	pool := testkit.RegistryDatabase(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	wakes := NewNativeStreamWakes(pgscope.New(pool), zap.NewNop())
-	a, cancelA := wakes.Subscribe()
+	actorA, actorB := uuid.New(), uuid.New()
+	roomA, roomB := uuid.New(), uuid.New()
+	a, watchA, cancelA := wakes.SubscribeActor(actorA)
 	defer cancelA()
-	b, cancelB := wakes.Subscribe()
+	b, watchB, cancelB := wakes.SubscribeActor(actorB)
+	defer cancelB()
+	watchA([]app.ConversationSyncRoom{{ID: roomA}})
+	watchB([]app.ConversationSyncRoom{{ID: roomB}})
 	go wakes.Run(ctx)
 
+	notify := func(payload string) {
+		t.Helper()
+		_, err := pool.Exec(ctx, "SELECT pg_notify('native_stream', $1)", payload)
+		require.NoError(t, err)
+	}
 	awaitWake(t, a, "connect broadcast")
 	awaitWake(t, b, "connect broadcast")
+	notify(roomA.String())
+	awaitWake(t, a, "room A notification")
+	require.Empty(t, b, "room B did not receive room A's hint")
+	notify(actorB.String())
+	awaitWake(t, b, "actor B notification")
+	require.Empty(t, a, "actor A did not receive actor B's hint")
+	watchB([]app.ConversationSyncRoom{{ID: roomA}})
+	notify(roomA.String())
+	awaitWake(t, a, "room A notification")
+	awaitWake(t, b, "changed room subscription")
+	notify("")
+	awaitWake(t, a, "empty payload")
+	awaitWake(t, b, "empty payload")
 	cancelB()
-	_, err := pool.Exec(ctx, "SELECT pg_notify('native_stream', '42')")
-	require.NoError(t, err)
-	awaitWake(t, a, "notification")
-	select {
-	case <-b:
-		t.Fatal("a cancelled waiter must not be woken")
-	case <-time.After(100 * time.Millisecond):
-	}
-
-	_, err = pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+	_, err := pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
  WHERE datname = current_database() AND query = 'LISTEN "native_stream"'`)
 	require.NoError(t, err)
 	awaitWake(t, a, "re-established after the listen connection dropped")
+	require.Empty(t, b, "a cancelled waiter must not be woken")
 }
 
 func awaitWake(t *testing.T, wake <-chan struct{}, what string) {

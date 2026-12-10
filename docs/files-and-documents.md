@@ -89,6 +89,7 @@ Internal routes (`cmd/file/legacy_routes.go`, `cmd/file/ingest.go`, `cmd/file/si
 | `POST /internal/file`, `POST /internal/file/copy` | Create or copy a file. |
 | `GET /internal/file/{id}/meta`, `GET /internal/file/{id}/content` | Read a file's metadata or bytes. |
 | `GET /internal/blob/{hash}/content` | Read a blob by content hash. |
+| `GET /internal/blob/{hash}/search-text?mime=` | The text of a stored PDF, CSV, RTF, OOXML or OpenDocument file, for the search index (`cmd/file/document_search_text.go`). `415` for another type, `413` for a source over 15 MiB. |
 | `PUT /internal/file/{id}/content`, `PATCH /internal/file/{id}`, `DELETE /internal/file/{id}` | Replace content, update, delete. |
 | `POST /internal/file/content-batch` | Read several files in one call, within a byte budget. |
 | `POST /internal/wopi/token`, `GET /internal/wopi/health` | Issue a WOPI token; WOPI readiness. |
@@ -145,7 +146,7 @@ The GraphQL mutation `requestUpload` (`internal/adapter/graphql/schema/files.gra
 | `REPLACE_CONTENT` | New content for an existing office document. | `UPDATE` |
 | `STAGE_MEDIA` | Chat media; issued only through the Matrix media path, never by `requestUpload`. | `FILE_UPLOAD` |
 
-An owner the caller cannot read answers not found; one the caller can read but not write answers forbidden. Anonymous callers are refused.
+An owner the caller can neither read nor write answers not found; one the caller can read but not write answers forbidden. Holding the checked privilege is enough without `READ`: an actor granted `FILE_UPLOAD` on the platform can upload there without being able to read it. Anonymous callers are refused.
 
 Core then computes the limits it will sign:
 
@@ -197,6 +198,8 @@ The response body is `{id, mime, size, reused}`.
 | `deleteFile` | The file's creator, or a holder of `FILE_DELETE` on the bucket's owner. A file the caller can neither read nor delete answers not found. A file carried by a document or an attestation answers not found; a chat attachment is refused. |
 
 The first attachment sets `file.attachment_state` to `attached`. A background pass in core removes file rows that were never attached once they are older than the platform's `file_staging_grace_seconds` (86400 in the seed). Their blobs stay.
+
+When the last use of a file by its owner ends — its slot is cleared or replaced and nothing else of the owner points at it — the file row is deleted together with its WOPI tokens. The blob stays.
 
 ## Reading a file
 
@@ -312,7 +315,7 @@ Whiteboard and memo PDFs need `COLLAB_INTERNAL_URL`; office PDFs need WOPI. With
 |---|---|
 | `GET /collab/{documentId}` | WebSocket, one document per connection, y-protocols sync and awareness. |
 | `GET /healthz`, `GET /metrics` | Liveness and Prometheus metrics. |
-| Private listener (`MEMO_MARKDOWN_ADDR`, default `127.0.0.1:4016`) | In-cluster reads and operations: a memo's saved Markdown, a whiteboard's PDF and scene, whiteboard edits, initial memo state, missing-preview requests. It must bind a private or loopback address and is not for public routing. |
+| Private listener (`MEMO_MARKDOWN_ADDR`, default `127.0.0.1:4016`) | In-cluster reads and operations: a memo's saved Markdown, a whiteboard's PDF, scene and searchable text, whiteboard edits, initial memo state, missing-preview requests. It must bind a private or loopback address and is not for public routing. |
 
 The service is built from ports and adapters, selected by environment (`cmd/collaboration/internal/config/config.go`):
 

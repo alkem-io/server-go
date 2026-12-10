@@ -184,7 +184,7 @@ func TestSearchReconcileExpandsThroughEntitiesWithoutAnEntry(t *testing.T) {
 // that type stop being admitted at the face tier.
 func TestSearchIndexedFieldsAreFaceFields(t *testing.T) {
 	pool := testkit.RegistryDatabase(t)
-	faceOf := map[string]string{"display_name": "about", "tagline": "about", "description": "about", "location": "about", "tags": "tags"}
+	faceOf := map[string]string{"display_name": "about", "tagline": "about", "description": "about", "location": "about", "tags": "tags", "why": "about", "who": "about"}
 	keys := []string{"id", "entity_type", "kind", "position", "depth", "ancestors", "stage_id"}
 	d := testDeclarations(t)
 	for _, typ := range []string{"space", "user", "organization"} {
@@ -193,6 +193,7 @@ func TestSearchIndexedFieldsAreFaceFields(t *testing.T) {
 		row := node(uuid.New(), typ, "Name", platform)
 		tagline, description := "Line", "About"
 		row.Tagline, row.Description, row.Location, row.Tags = &tagline, &description, []byte(`{"city":"Delft"}`), []string{"tag"}
+		row.Why, row.Who = "Why", "Who"
 		doc := document(d, row)
 		require.NotNil(t, doc, typ)
 		raw, err := json.Marshal(doc)

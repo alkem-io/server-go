@@ -21,6 +21,15 @@ WITH node AS MATERIALIZED (
  CASE WHEN $2::boolean THEN platform_id() ELSE e.id END AS gate_target,
  $2::boolean AND e.entity_type='parked_actor' AS parked_admin
  FROM entity e WHERE e.id=$3::uuid
+), last_holder_credentials AS MATERIALIZED (
+ SELECT k.kind,c.resource_id,c.resource_type,c.role,n.id AS actor,
+  ROW(c.resource_id,c.role,ROW('exact',n.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key AS demand
+ FROM delete_blocker_kind k JOIN node n ON k.kind='LAST_HOLDER'
+ JOIN credential c ON c.actor_id=n.id AND (c.expires_at IS NULL OR c.expires_at>now()) AND c.resource_type=ANY(k.resource_kinds)
+ WHERE actor_active(n.id)
+), holder_rules AS MATERIALIZED (
+ SELECT p.demand FROM authz_credential_role_selection(ARRAY(SELECT demand FROM last_holder_credentials),false) AS p(demand,policy,admits)
+ WHERE (p.policy).min_holders IS NOT NULL
 ), members AS MATERIALIZED (
  SELECT k.kind,e.id AS target,e.entity_type AS target_type FROM delete_blocker_kind k JOIN node n ON k.kind='CHILD_SPACES' AND n.entity_type='space'
  JOIN entity e ON e.parent_id=n.id AND e.id<>n.id AND e.entity_type=ANY(k.resource_kinds)
@@ -29,11 +38,10 @@ WITH node AS MATERIALIZED (
  JOIN entity e ON e.entity_type=ANY(k.resource_kinds) AND (e.parent_id=a.id OR EXISTS(SELECT FROM space s WHERE s.id=e.id AND s.account_id=a.id))
  -- each resource once where the live node holds a live role whose declared rule sets min_holders and no other live
  -- holder of that role exists
- UNION ALL SELECT DISTINCT k.kind,c.resource_id,c.resource_type FROM delete_blocker_kind k JOIN node n ON k.kind='LAST_HOLDER'
- JOIN credential c ON c.actor_id=n.id AND (c.expires_at IS NULL OR c.expires_at>now()) AND c.resource_type=ANY(k.resource_kinds)
- CROSS JOIN LATERAL credential_role_rule(c.resource_id,c.role,n.id) p
- WHERE p.min_holders IS NOT NULL AND actor_active(n.id) AND NOT EXISTS(SELECT FROM credential o WHERE o.resource_id=c.resource_id
-   AND o.role::text=c.role::text AND o.actor_id<>n.id AND (o.expires_at IS NULL OR o.expires_at>now()) AND actor_active(o.actor_id))
+ UNION ALL SELECT DISTINCT c.kind,c.resource_id,c.resource_type FROM last_holder_credentials c
+ JOIN holder_rules p USING(demand)
+ WHERE NOT EXISTS(SELECT FROM credential o WHERE o.resource_id=c.resource_id
+   AND o.role::text=c.role::text AND o.actor_id<>c.actor AND (o.expires_at IS NULL OR o.expires_at>now()) AND actor_active(o.actor_id))
  UNION ALL SELECT k.kind,g.id,g.entity_type FROM delete_blocker_kind k JOIN node n ON k.kind='KNOWLEDGE_USERS'
  JOIN agent g ON g.knowledge_kind='space' AND g.knowledge_entity_id=n.id AND g.entity_type=ANY(k.resource_kinds)
  JOIN lifecycle_state l ON l.kind=g.machine AND l.state=g.status AND l.principal

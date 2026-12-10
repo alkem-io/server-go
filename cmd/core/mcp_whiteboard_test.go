@@ -383,6 +383,7 @@ func TestMCPWhiteboardPublicRouteAndLostCollabReply(t *testing.T) {
 type mcpChoiceTrace struct {
 	fileFaults
 	acting, choice, samples, sampleWidth, contributions, pages, audits atomic.Int32
+	sampleAfter                                                        atomic.Pointer[uuid.UUID]
 }
 
 func (t *mcpChoiceTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -395,11 +396,12 @@ func (t *mcpChoiceTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	if strings.HasPrefix(data.SQL, "-- name: ListMCPWhiteboardCandidates ") {
 		t.samples.Add(1)
 		t.sampleWidth.Store(data.Args[3].(int32))
+		t.sampleAfter.Store(data.Args[1].(*uuid.UUID))
 	}
 	if strings.HasPrefix(data.SQL, "-- name: ListMCPContributionCandidates ") {
 		t.contributions.Add(1)
 	}
-	if strings.HasPrefix(data.SQL, "-- name: ReadSubtreePage ") {
+	if strings.HasPrefix(data.SQL, "-- name: ReadSubtreePage ") || strings.HasPrefix(data.SQL, "-- name: ReadKeyedFaces ") {
 		t.pages.Add(1)
 	}
 	if strings.HasPrefix(data.SQL, "-- name: AuditEntriesPage ") {

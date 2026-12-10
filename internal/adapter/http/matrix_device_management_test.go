@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
+	"github.com/alkem-io/server-go/internal/adapter/kratos"
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
@@ -255,6 +256,27 @@ func TestMatrixAccountDeviceRemovalConfirmsOnlyTheIntendedFamily(t *testing.T) {
 	require.Contains(t, post(cookie, http.StatusOK).Body.String(), "Device removal complete")
 	family := hex.EncodeToString(target.ConsentRequestID[:])
 	require.Equal(t, []string{family, family}, h.providerDeletes(), "an already-terminal retry never deletes again")
+}
+
+func TestMatrixAccountAsksForTheSecondStepWhenTheSessionOwesIt(t *testing.T) {
+	h := newMatrixAccountHarness(t)
+	actor, subject, cookie := h.browserUser("second-step@example.test")
+	h.grant(actor, subject, "OWN")
+	session := h.loginReturn(h.get(deviceAction(matrixDeviceDeleteAction, "OWN"), cookie, http.StatusFound), true).Query().Get("session")
+	h.svc.Sessions = kratos.NewClient(h.kratos.srv.URL, h.kratos.srv.URL)
+	h.kratos.fail = http.StatusForbidden
+	for _, path := range []string{matrixDeviceManagementPath, matrixDeviceManagementPath + "?session=" + url.QueryEscape(session)} {
+		h.kratos.raw = `{"error":{"id":"security_csrf_violation","code":403,"status":"Forbidden"}}`
+		response := h.get(path, cookie, http.StatusFound)
+		require.Equal(t, path, h.loginReturn(response, false).RequestURI())
+		require.NotContains(t, response.Header().Get("Location"), "aal=", "another 403 is no live session")
+		h.kratos.raw = kratosSecondStepOwed
+		response = h.get(path, cookie, http.StatusFound)
+		require.Equal(t, path, h.loginReturn(response, false).RequestURI())
+		require.Contains(t, response.Header().Get("Location"), "aal=aal2")
+	}
+	h.request(http.MethodPost, matrixDeviceManagementPath, matrixAccountTestCookie+"="+cookie,
+		url.Values{"session": {session}, "proof": {"x"}}, http.StatusNotFound)
 }
 
 type matrixUnavailableDirectory struct{}

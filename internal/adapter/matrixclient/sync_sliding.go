@@ -58,7 +58,7 @@ type slidingRoutes struct {
 }
 
 // Sliding serves the pinned Web Labs and Element X MSC4186 request and response.
-func (s *SyncRoutes) Sliding(r chi.Router, reader ConversationReader, wakes app.SyncWakes, typing app.SyncTyping) {
+func (s *SyncRoutes) Sliding(r chi.Router, reader ConversationReader, wakes app.StreamWakes, typing app.SyncTyping) {
 	sliding := slidingRoutes{conversationRoutes: conversationRoutes{SyncRoutes: s, reader: reader, wakes: wakes}, typing: typing}
 	r.Post(slidingSyncPath, sliding.sync)
 }
@@ -251,8 +251,11 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 ) (map[string]any, error) {
 	var ready, wakeTyping <-chan struct{}
 	if req.Since != nil && wait > 0 {
-		wake, cancel := s.wakes.Subscribe()
-		ready = wake
+		wake, watch, cancel := s.wakes.SubscribeActor(sess.ActorID)
+		ready, req.WatchRooms = wake, watch
+		if req.SnapshotOnly {
+			watch(nil)
+		}
 		defer cancel()
 		if selection.request.Extensions["typing"].Enabled {
 			wake, cancel := s.subscribeTyping()

@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/google/uuid"
@@ -65,6 +64,7 @@ type SpaceSelection struct {
 	HubCurated                               bool                       `json:",omitempty"` // InnovationHub.curated is separate from Space.curated.
 	ChildDepths                              map[string]int32           `json:",omitempty"` // the walk below a root of each type a node document's lists declare: a forum's categories 1 (their posts 2), a category's posts 1
 	OwnerAccounts                            map[string]*SpaceSelection // each actor field's Actor.account of the faces only the page names
+	HostedDepth                              int                        `json:",omitempty"` // how deep Account.hosted and AccountSummary.host nest under the accounts selected here: the rounds of late rows their placement reads
 	Total                                    bool                       // SpaceConnection.totalCount: exact for a PLATFORM_LIST_SPACES holder, else null
 	PostFields                               PostReadFields             `json:",omitzero"` // keyed post extras prepared from the request's selection
 	PostResponses                            []PostSelection            `json:"-"`
@@ -253,19 +253,16 @@ func (s *SubtreeService) ownerAccounts(ctx context.Context, headers BootDocument
 	if len(reads.requested)+len(reads.idOnly) == 0 && len(selection.OwnerAccounts) == 0 || s.Accounts == nil {
 		return nil // without an accounts reader a selected account answers the subtree-owners marker
 	}
-	if err := reads.place(ctx, s.Accounts, headers, selection.OwnerAccounts); err != nil {
-		return err
+	return reads.place(ctx, s.Accounts, headers, selection, s.lateFaces)
+}
+
+// lateFaces reads a page's late rows by id into their own document and loads them with the page's face loader.
+func (s *SubtreeService) lateFaces(ctx context.Context, query SubtreeQuery) (BootDocument, error) {
+	late := BootDocument{}
+	if err := s.readFaceQuery(ctx, late, query, nil); err != nil {
+		return nil, err
 	}
-	// A referenced actor's account can name a different host, disclosed by the same actor face read.
-	hosts := map[uuid.UUID]struct{}{}
-	for owner, requested := range reads.requested {
-		account := reads.accounts[owner]
-		if requested.host && account != nil && account.HostID != nil && headers.Actor(*account.HostID) == nil {
-			hosts[*account.HostID] = struct{}{}
-		}
-	}
-	return s.readFaceNodes(ctx, headers, SpaceSelection{ActorFields: selection.ActorFields, ActorFacets: selection.ActorFacets},
-		nil, slices.Collect(maps.Keys(hosts)))
+	return late, s.completeFaces(ctx, late, query.Selection, nil)
 }
 
 func (s *SubtreeService) page(ctx context.Context, query SubtreeQuery, first int, scope string, position *pageCursor, reads *accountReads) (*SubtreePage, error) {

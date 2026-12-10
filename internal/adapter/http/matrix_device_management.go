@@ -69,7 +69,7 @@ func (h *matrixDeviceManagement) serve(w http.ResponseWriter, r *http.Request) {
 		} else if q := r.URL.Query(); q.Has("action") {
 			back += "?" + url.Values{"action": {q.Get("action")}, "device_id": q["device_id"]}.Encode()
 		}
-		h.login(w, r, back, false)
+		h.login(w, r, back, false, errors.Is(err, identity.ErrSecondFactorOwed))
 		return
 	}
 	if err != nil {
@@ -118,7 +118,7 @@ func (h *matrixDeviceManagement) finish(w http.ResponseWriter, r *http.Request, 
 	fresh := authenticatedAt.After(in.intent.IssuedAt)
 	if r.Method == http.MethodGet {
 		if !fresh {
-			h.login(w, r, h.returnURL(in), true)
+			h.login(w, r, h.returnURL(in), true, false)
 			return
 		}
 		h.render(w, devicePage{Target: in.intent.DeviceID, Intent: in.session, Proof: h.tokens.DeviceConfirmation(in.session, cookie)})
@@ -171,7 +171,7 @@ func (h *matrixDeviceManagement) accountPage(w http.ResponseWriter, r *http.Requ
 		deviceManagementError(w, err)
 		return
 	}
-	h.login(w, r, h.returnURL(deviceRequest{intent: intent, session: session}), true)
+	h.login(w, r, h.returnURL(deviceRequest{intent: intent, session: session}), true, false)
 }
 
 func (h *matrixDeviceManagement) browser(r *http.Request) (context.Context, *identity.Session, string, error) {
@@ -192,10 +192,13 @@ func (h *matrixDeviceManagement) returnURL(in deviceRequest) string {
 	return h.account + "?" + url.Values{"session": {in.session}}.Encode()
 }
 
-func (h *matrixDeviceManagement) login(w http.ResponseWriter, r *http.Request, back string, refresh bool) {
+func (h *matrixDeviceManagement) login(w http.ResponseWriter, r *http.Request, back string, refresh, secondStep bool) {
 	params := url.Values{"return_to": {back}}
 	if refresh {
 		params.Set("refresh", "true")
+	}
+	if secondStep {
+		params.Set("aal", "aal2")
 	}
 	http.Redirect(w, r, h.deps.OIDCProvider.KratosLoginURL+"?"+params.Encode(), http.StatusFound) //nolint:gosec // configured login and return hosts
 }

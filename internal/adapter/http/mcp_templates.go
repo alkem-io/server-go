@@ -40,10 +40,7 @@ func callNavigateTemplates(w http.ResponseWriter, ctx context.Context, _ app.Whi
 		return mcpToolFailure(w, "VALIDATION", mcpArguments)
 	}
 	if input.Action == "search" {
-		if strings.TrimSpace(input.SearchQuery) == "" {
-			return mcpToolFailure(w, "VALIDATION", "Set query to the words you want to find.")
-		}
-		return mcpToolFailure(w, "UNAVAILABLE", "Template search is not available yet. List templates or open one by ID.")
+		return input.search(w, ctx, svc)
 	}
 	var result any
 	err := svc.Boot.Repository.WithReadScope(ctx, func(ctx context.Context) error {
@@ -58,6 +55,57 @@ func callNavigateTemplates(w http.ResponseWriter, ctx context.Context, _ app.Whi
 		return mcpToolFailure(w, "UNAVAILABLE", mcpReadRetry)
 	}
 	return mcpJSONResult(w, result, false, mcpReadRetry)
+}
+
+func (input templateNavigation) search(w http.ResponseWriter, ctx context.Context, svc app.MCPResourceService) *mcpResult {
+	kinds := make([]string, 0, len(mcpTemplateKinds))
+	for kind, wire := range mcpTemplateKinds {
+		if input.TemplateType == "" || input.TemplateType == wire {
+			kinds = append(kinds, kind)
+		}
+	}
+	page, err := svc.Search.MCPTemplates(ctx, input.SearchQuery, input.InnovationPackID, kinds, min(max(input.Limit, 1), 50))
+	if errors.Is(err, domain.ErrInvalid) {
+		return mcpToolFailure(w, "VALIDATION", "Set query to the words you want to find.")
+	}
+	if errors.Is(err, domain.ErrNotFound) {
+		return mcpToolFailure(w, "FORBIDDEN", mcpReadTarget)
+	}
+	if errors.Is(err, domain.ErrUnavailable) {
+		return mcpToolFailure(w, "UNAVAILABLE", "Template search is not available yet. List templates or open one by ID.")
+	}
+	if err != nil {
+		return mcpToolFailure(w, "UNAVAILABLE", mcpReadRetry)
+	}
+	items := make([]mcpTemplateItem, 0, len(page.Hits))
+	for _, hit := range page.Hits {
+		item := mcpTemplateMetadata(page.Faces[hit.NodeID], mcpTemplateKinds[hit.Kind])
+		pack := mcpTemplateMetadata(page.Faces[hit.PackID], "")
+		item.Pack = &mcpTemplatePackRef{ID: pack.ID, Name: pack.Name}
+		items = append(items, item)
+	}
+	result := map[string]any{"query": input.SearchQuery, "totalMatches": page.Total, "results": items}
+	if input.TemplateType != "" {
+		result["templateType"] = input.TemplateType
+	}
+	if input.OutputMode == "semantic" {
+		result["interpretation"] = templateSearchHints(input.SearchQuery, items)
+	}
+	return mcpJSONResult(w, result, false, mcpReadRetry)
+}
+
+func templateSearchHints(query string, items []mcpTemplateItem) []string {
+	if len(items) == 0 {
+		return []string{fmt.Sprintf(`No templates found matching "%s"`, query), `Try a broader search term or browse all templates with action="list"`}
+	}
+	kinds := []string{}
+	for _, item := range items {
+		if !slices.Contains(kinds, item.Kind) {
+			kinds = append(kinds, item.Kind)
+		}
+	}
+	return []string{fmt.Sprintf(`Found %d templates matching "%s"`, len(items), query),
+		"Template types: " + strings.Join(kinds, ", "), fmt.Sprintf("Best match: %s (%s)", items[0].Name, items[0].Kind)}
 }
 
 func (input templateNavigation) read(ctx context.Context, svc app.MCPResourceService) (any, error) {
@@ -99,25 +147,14 @@ func readMCPTemplatePacks(ctx context.Context, svc app.MCPResourceService, packI
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]uuid.UUID, 0, len(candidates)*2)
-	seen := make(map[uuid.UUID]bool)
-	for _, row := range candidates {
-		for _, id := range []uuid.UUID{row.PackID, row.NodeID} {
-			if !seen[id] {
-				ids = append(ids, id)
-				seen[id] = true
-			}
-		}
-	}
 	var packs []mcpTemplatePack
-	if len(ids) != 0 {
-		page, err := svc.Boot.Reader.Page(ctx, app.SubtreeQuery{IDs: ids,
-			Selection: app.SpaceSelection{Fields: []string{"id", "handle", "about", "displayName", "description", "tags"}}}, len(ids), nil)
+	if len(candidates) != 0 {
+		faces, err := svc.Boot.MCPTemplateFaces(ctx, candidates)
 		if err != nil {
 			return nil, err
 		}
 		for _, row := range candidates {
-			header := page.Headers[row.PackID]
+			header := faces[row.PackID]
 			if !header.Has("READ") {
 				continue
 			}
@@ -125,7 +162,7 @@ func readMCPTemplatePacks(ctx context.Context, svc app.MCPResourceService, packI
 				face := mcpTemplateMetadata(header, "")
 				packs = append(packs, mcpTemplatePack{Ref: mcpTemplatePackRef{ID: header.ID, Name: face.Name}, Handle: face.Handle, Description: face.Description})
 			}
-			if template := page.Headers[row.NodeID]; row.Kind != "" && template.Has("READ") {
+			if template := faces[row.NodeID]; row.Kind != "" && template.Has("READ") {
 				pack := &packs[len(packs)-1]
 				item := mcpTemplateMetadata(template, mcpTemplateKinds[row.Kind])
 				item.Pack = &pack.Ref

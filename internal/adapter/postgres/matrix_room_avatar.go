@@ -34,7 +34,9 @@ func (s *BoundStore) SetMatrixRoomAvatar(ctx context.Context, room uuid.UUID, lo
 		}
 		displaced, err = s.attachMatrixRoomAvatar(ctx, room, current)
 	} else if previous.File != nil {
-		displaced, err = s.q.SetProfileSlotFile(ctx, sqlc.SetProfileSlotFileParams{Owner: room, Slot: "avatar"})
+		var slot sqlc.SetProfileSlotFileRow
+		slot, err = s.q.SetProfileSlotFile(ctx, sqlc.SetProfileSlotFileParams{Owner: room, Slot: "avatar"})
+		displaced = slot.Displaced
 	}
 	if err != nil {
 		return uuid.Nil, err
@@ -76,7 +78,7 @@ func (s *BoundStore) attachMatrixRoomAvatar(ctx context.Context, room, locator u
 	if !ok {
 		return uuid.Nil, domain.ErrNotFound
 	}
-	displaced, err := s.q.SetProfileSlotFile(ctx, sqlc.SetProfileSlotFileParams{Owner: room, Slot: "avatar", File: &file})
+	slot, err := s.q.SetProfileSlotFile(ctx, sqlc.SetProfileSlotFileParams{Owner: room, Slot: "avatar", File: &file})
 	if err != nil {
 		return uuid.Nil, mapErr(err)
 	}
@@ -89,5 +91,5 @@ func (s *BoundStore) attachMatrixRoomAvatar(ctx context.Context, room, locator u
 	if err == nil && updated == 0 {
 		return uuid.Nil, domain.ErrNotFound
 	}
-	return displaced, err
+	return slot.Displaced, err
 }

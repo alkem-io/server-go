@@ -87,10 +87,9 @@ WITH granted AS (
          $3::uuid
   FROM unnest(ARRAY[bound_actor()] || $4::uuid[]) AS actor
   ON CONFLICT (actor_id, role, resource_id) DO NOTHING
-  RETURNING resource_id
+  RETURNING actor_id, actor_type
 ), notified AS MATERIALIZED (
-  SELECT pg_notify($5::text, $1::uuid::text)
-  WHERE EXISTS (SELECT 1 FROM granted)
+  SELECT pg_notify($5::text, CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
 )
 SELECT (SELECT count(*) FROM granted)::bigint AS granted FROM (SELECT count(*) FROM notified) wake
 `

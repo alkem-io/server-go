@@ -28,6 +28,7 @@ ELASTICSEARCH_URL=$elasticsearch_url
 OIDC_SESSION_COOKIE_NAME=phoenix_local_session
 OIDC_WEB_REDIRECT_URI=$origin/api/auth/oidc/callback
 HYDRA_ADMIN_URL=http://127.0.0.1:${HYDRA_ADMIN_PORT:-54437}
+HYDRA_PUBLIC_INTERNAL_URL=http://127.0.0.1:${HYDRA_PUBLIC_PORT:-54439}
 HYDRA_ISSUER_URL=$origin/hydra/
 HYDRA_JWKS_URL=$origin/hydra/.well-known/jwks.json
 OIDC_ISSUER=$origin/hydra/

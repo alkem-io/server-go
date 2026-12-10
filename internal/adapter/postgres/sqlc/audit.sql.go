@@ -13,14 +13,16 @@ import (
 )
 
 const AppendAuditEntry = `-- name: AppendAuditEntry :one
-INSERT INTO audit_entry (category, action, subject_id, initiator_id, effective_actor_id, initiator_role, outcome, correlation_id, payload)
-VALUES ($1, $2, $3::uuid, $4::uuid,
- $5::uuid, $6::text,
- $7::text, $8::uuid, $9::jsonb)
+INSERT INTO audit_entry (id, category, action, subject_id, initiator_id, effective_actor_id, initiator_role, outcome, correlation_id, payload)
+VALUES (COALESCE($1::uuid,uuidv7()),$2, $3, $4::uuid, $5::uuid,
+ $6::uuid, $7::text,
+ $8::text, $9::uuid, $10::jsonb)
+ON CONFLICT (id) DO NOTHING
 RETURNING id, category, action, subject_id, initiator_id, initiator_role, outcome, correlation_id, payload, created_at, effective_actor_id
 `
 
 type AppendAuditEntryParams struct {
+	FixedID          *uuid.UUID
 	Category         string
 	Action           string
 	SubjectID        *uuid.UUID
@@ -48,6 +50,7 @@ type AppendAuditEntryRow struct {
 
 func (q *Queries) AppendAuditEntry(ctx context.Context, arg AppendAuditEntryParams) (AppendAuditEntryRow, error) {
 	row := q.db.QueryRow(ctx, AppendAuditEntry,
+		arg.FixedID,
 		arg.Category,
 		arg.Action,
 		arg.SubjectID,

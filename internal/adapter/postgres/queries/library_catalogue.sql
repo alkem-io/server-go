@@ -65,31 +65,6 @@ SELECT COALESCE((SELECT allowed FROM gate),NOT sqlc.arg(admin)::boolean)::boolea
  ARRAY(SELECT p.created_at FROM page p ORDER BY p.unpromoted,p.created_at DESC,p.id DESC)::timestamptz[] AS created,
  ARRAY(SELECT p.unpromoted FROM page p ORDER BY p.unpromoted,p.created_at DESC,p.id DESC)::boolean[] AS unpromoted;
 
--- name: ReadCatalogueFaces :many
--- A page's packs' and hubs' host, discovery pair, subdomain and readable template count:
--- the host is the owner of the account the item is parented on (as a pack
--- template's provider); the pair and subdomain come from the table of each type the page holds, only when asked; the count
--- every template of the pack the caller may READ, classification included, in one verdict call over all
--- the packs' templates, made only when asked.
-WITH item AS MATERIALIZED (
- SELECT p.id,p.entity_type,a.parent_id AS host FROM entity p JOIN entity a ON a.id=p.parent_id AND a.entity_type='account'
- WHERE p.id=ANY(sqlc.arg(ids)::uuid[])
-), pair AS MATERIALIZED (
- SELECT k.id,k.listed,k.discovery_scope,NULL::text AS subdomain FROM innovation_pack k
- WHERE sqlc.arg(pair)::boolean AND EXISTS(SELECT FROM item i WHERE i.entity_type='innovation_pack') AND k.id=ANY(sqlc.arg(ids)::uuid[])
- UNION ALL SELECT k.id,k.listed,k.discovery_scope,k.subdomain FROM innovation_hub k
- WHERE sqlc.arg(pair)::boolean AND EXISTS(SELECT FROM item i WHERE i.entity_type='innovation_hub') AND k.id=ANY(sqlc.arg(ids)::uuid[])
-), template AS MATERIALIZED (
- SELECT t.id,t.parent_id AS pack FROM item p JOIN entity t ON t.parent_id=p.id AND t.entity_type='template'
- WHERE sqlc.arg(count)::boolean
-), readable AS MATERIALIZED (
- SELECT v.target FROM public.authz_evaluate(ARRAY(SELECT ROW(t.id,'READ')::public.authz_demand FROM template t),false)
-  v(target,privilege,allowed,proofs) WHERE v.allowed
-)
-SELECT p.id,p.host,k.listed,k.discovery_scope,k.subdomain,count(r.target)::integer AS templates
-FROM item p LEFT JOIN pair k ON k.id=p.id LEFT JOIN template t ON t.pack=p.id LEFT JOIN readable r ON r.target=t.id
-GROUP BY p.id,p.host,k.listed,k.discovery_scope,k.subdomain;
-
 -- name: ReadHubDetails :many
 -- Selection and ordered references for the hub faces admitted by the shared page. Neither arm runs on another type.
 WITH wanted AS MATERIALIZED (

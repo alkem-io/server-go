@@ -44,6 +44,9 @@ func TestPublicConfigRejectsMissingDeploymentSources(t *testing.T) {
 	options.AuthProviders = []string{""}
 	requireConfigFailure(t, store, options, "authProviders")
 	options = configTestOptions()
+	options.Authentication.Issuer = "https://credentials@example.test"
+	requireConfigFailure(t, store, options, "config authentication issuer: invalid public URL")
+	options = configTestOptions()
 	options.Links = nil
 	requireConfigFailure(t, store, options, "links")
 	_, err := pool.Exec(t.Context(), `UPDATE entity_attribute e SET value=e.value-'iframe_allowlist'

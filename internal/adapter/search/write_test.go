@@ -24,10 +24,10 @@ func TestSearchEnsureChecksAnExistingMapping(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"error":{"type":"resource_already_exists_exception"}}`)
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"test-entities-v1":%s}`, stored)
+		_, _ = fmt.Fprintf(w, `{"test-entities-v3":%s}`, stored)
 	})
 	require.NoError(t, index.Ensure(t.Context()))
-	require.Equal(t, "GET /test-entities-v1/_mapping ", (*seen)[1])
+	require.Equal(t, "GET /test-entities-v3/_mapping ", (*seen)[1])
 	stored = strings.Replace(mapping, `"depth":{"type":"byte"},`, "", 1)
 	require.EqualError(t, index.Ensure(t.Context()), "the search index holds another mapping")
 	refused, _ := fakeCluster(t, "", func(w http.ResponseWriter, _ *http.Request) {
@@ -75,7 +75,7 @@ func TestSearchBulkOutcomes(t *testing.T) {
 	rejected, err := index.Bulk(t.Context(), actions)
 	require.NoError(t, err)
 	require.Len(t, *seen, 3, "1,200 actions are three requests")
-	require.Contains(t, (*seen)[0], "/test-entities-v1/_bulk?filter_path=errors,items.*.status,items.*.error.type")
+	require.Contains(t, (*seen)[0], "/test-entities-v3/_bulk?filter_path=errors,items.*.status,items.*.error.type")
 	require.Equal(t, map[uuid.UUID]string{actions[7].ID: "400 strict_dynamic_mapping_exception", actions[507].ID: "400 strict_dynamic_mapping_exception",
 		actions[1007].ID: "400 strict_dynamic_mapping_exception"}, rejected, "a deleted id that was absent is deleted; another refusal is rejected")
 	throttled, _ := fakeCluster(t, "", func(w http.ResponseWriter, _ *http.Request) {
@@ -89,6 +89,25 @@ func TestSearchBulkOutcomes(t *testing.T) {
 
 // TestSearchIndexAgainstTheDisposableCluster runs the writes and the reads against the test environment's own cluster,
 // under an index of this test alone.
+func TestSearchBulkBoundsRequestBytes(t *testing.T) {
+	actions := make([]Action, 5)
+	for i := range actions {
+		actions[i] = Action{ID: uuid.New(), Document: &Document{ID: uuid.New(), Content: strings.Repeat("a", 6<<20)}}
+	}
+	var sizes []int
+	index, _ := fakeCluster(t, "", func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		sizes = append(sizes, len(body))
+		items := strings.Count(string(body), `{"index":{"_id"`)
+		_, _ = fmt.Fprint(w, `{"items":[`+strings.TrimSuffix(strings.Repeat(`{"index":{"status":201}},`, items), ",")+`]}`)
+	})
+	rejected, err := index.Bulk(t.Context(), actions)
+	require.NoError(t, err)
+	require.Empty(t, rejected)
+	require.Len(t, sizes, 2, "a request is sent once it holds bulkBytes")
+	require.Less(t, sizes[0], bulkBytes+7<<20)
+}
+
 func TestSearchIndexAgainstTheDisposableCluster(t *testing.T) {
 	endpoint := config.IntegrationElasticsearchURL()
 	require.NotEmpty(t, endpoint, "ELASTICSEARCH_URL required")

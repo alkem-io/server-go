@@ -143,6 +143,7 @@ func TestSpaceEventsWindowRollsUpDirectChildrenAndPagesAllowedEvents(t *testing.
 	require.False(t, more.PageInfo.HasNextPage)
 	require.Equal(t, []uuid.UUID{allDay, rootLast}, ids(read(f.member, f.space, map[string]any{"include": false})))
 	require.Equal(t, []uuid.UUID{childOnly, childRolls, grandchild}, ids(read(f.member, f.first, map[string]any{})))
+	require.Equal(t, []uuid.UUID{childOnly, childRolls, grandchild}, ids(read(f.member, f.first, map[string]any{"include": true})))
 	require.Equal(t, []uuid.UUID{childRolls}, ids(read(f.member, f.space, map[string]any{
 		"from": "2030-05-02T08:00:00Z", "to": "2030-05-03T08:00:00Z",
 	})))
@@ -192,6 +193,7 @@ func TestSpaceEventsWindowRollsUpDirectChildrenAndPagesAllowedEvents(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, []uuid.UUID{allDay, rootLast}, ids(read(f.member, f.space, map[string]any{})))
 	require.Equal(t, []uuid.UUID{childOnly, childRolls}, ids(read(f.member, f.first, map[string]any{})))
+	require.Equal(t, []uuid.UUID{childOnly, childRolls}, ids(read(f.member, f.first, map[string]any{"include": true})))
 	require.Empty(t, read(f.stranger, f.space, map[string]any{}).Edges)
 	require.Empty(t, read(uuid.Nil, f.space, map[string]any{}).Edges)
 	f.refused(t, f.do(t, f.member, query, map[string]any{"space": f.space, "first": 501}), "VALIDATION")

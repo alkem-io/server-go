@@ -24,7 +24,7 @@ func TestActivityEventFactSchemas(t *testing.T) {
 	registry, err := LoadRegistry(context.Background(), pgscope.New(pool), kind.GeneratedMirror(), consumers.Core(context.Background(), t, NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())))
 	require.NoError(t, err)
 	const id = "00000000-0000-0000-0000-000000000008"
-	for _, name := range []string{"post.published.v1", "post.response.created.v1", "member.joined.v1", "activity.whiteboard.created.v1", "activity.memo.created.v1", "activity.callout.link.added.v1", "activity.calendar.event.created.v1", "activity.subspace.created.v1"} {
+	for _, name := range []string{"post.published.v1", "post.response.created.v1", "member.joined.v1", "activity.whiteboard.created.v1", "activity.whiteboard.content.modified.v1", "activity.whiteboard.framing.content.modified.v1", "activity.memo.created.v1", "activity.callout.link.added.v1", "activity.calendar.event.created.v1", "activity.subspace.created.v1"} {
 		t.Run(name, func(t *testing.T) {
 			namespace, row, _ := strings.Cut(name, ".")
 			payload := map[string]any{"authoring": false, "occurred_at": "2026-10-24T00:00:00Z", "scope_id": id, "root_space_id": id,
@@ -82,7 +82,17 @@ func TestActivityEventFactSchemas(t *testing.T) {
 			require.Error(t, validate(), "facts remain closed")
 		})
 	}
-	require.Error(t, registry.Schemas.Validate("activity", "whiteboard.content.modified.v1", []byte(`{"authoring":false}`)))
+}
+
+// Two facts share one legacy activity type, which the public configuration lists once.
+func TestActivityKindsListASharedLegacyKindOnce(t *testing.T) {
+	config, err := NewStore(pgscope.New(testkit.RegistryDatabase(t)), deploymentconfig.DefaultCorePolicy()).LoadPublicConfig(t.Context())
+	require.NoError(t, err)
+	types := make([]string, 0, len(config.ActivityKinds))
+	for _, kind := range config.ActivityKinds {
+		types = append(types, kind.Type)
+	}
+	require.Equal(t, 1, strings.Count(strings.Join(types, ","), "whiteboard-content-modified"), types)
 }
 
 func TestActivityReferenceFoundations(t *testing.T) {

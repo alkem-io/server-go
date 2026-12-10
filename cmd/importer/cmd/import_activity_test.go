@@ -25,7 +25,7 @@ func TestImporterActivityPublicCommand(t *testing.T) {
  INSERT INTO profile(id,version,type,"displayName") VALUES($5,1,'contribution-link','Link title'); UPDATE link SET "profileId"=$5 WHERE id=$1;
  INSERT INTO callout_contribution(id,version,type,"calloutId","linkId","createdBy","sortOrder") VALUES($2,1,'link',$3,$1,$4,0)`,
 		link, linkResponse, callout, f.users[0].ID, uuid.New())
-	ids := make([]uuid.UUID, 6)
+	ids := make([]uuid.UUID, 7)
 	for i := range ids {
 		ids[i] = uuid.New()
 	}
@@ -36,10 +36,12 @@ func TestImporterActivityPublicCommand(t *testing.T) {
  ($3,3,$11,$8,true,'member-joined',NULL),
  ($4,4,$7,$12,true,'subspace-created',NULL),
  ($5,5,$7,$9,true,'whiteboard-content-modified',NULL),
- ($6,6,$7,$9,true,'discussion-comment','$event-without-native-message')) x(id,row_id,actor,resource,visible,type,message)
+ ($6,6,$7,$9,true,'discussion-comment','$event-without-native-message'),
+ ($14,7,$7,$9,false,'whiteboard-content-modified',NULL)) x(id,row_id,actor,resource,visible,type,message)
  CROSS JOIN (SELECT "collaborationId" FROM space WHERE id=$13) c`,
-		ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], f.users[0].ID, f.users[1].ID, callout, link, absent, uuid.New(), deep)
+		ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], f.users[0].ID, f.users[1].ID, callout, link, absent, uuid.New(), deep, ids[6])
 	f.bindDSNs(t)
+	t.Setenv("PGOPTIONS", "-c synchronous_commit=off")
 	output, err := f.run(t)
 	require.NoError(t, err, string(output))
 
@@ -70,10 +72,18 @@ func TestImporterActivityPublicCommand(t *testing.T) {
 	var parked bool
 	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT EXISTS(SELECT FROM parked_actor WHERE id=$1)`, absent).Scan(&parked))
 	require.True(t, parked, "an actor absent from the source is parked (RULE-NOTNULL)")
-	require.False(t, read(ids[4]).Visible, "whiteboard-content-modified history is invisible")
+	require.True(t, read(ids[4]).Visible, "visible whiteboard activity retains its source visibility")
+	require.False(t, read(ids[6]).Visible, "hidden whiteboard activity retains its source visibility")
 	var next int64
 	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT nextval(pg_get_serial_sequence('activity','row_id'))`).Scan(&next))
-	require.Equal(t, int64(7), next, "native rows continue after the imported row ids")
+	require.Equal(t, int64(8), next, "native rows continue after the imported row ids")
+
+	var pages, allVisible int64
+	require.NoError(t, f.target.QueryRow(t.Context(), `
+ SELECT sum(pg_relation_size(p.relid) / current_setting('block_size')::integer)::bigint, sum(c.relallvisible)
+ FROM pg_partition_tree('public.activity') p JOIN pg_class c ON c.oid=p.relid WHERE p.isleaf`).Scan(&pages, &allVisible))
+	require.Positive(t, pages)
+	require.Equal(t, pages, allVisible, "imported activity pages are all-visible when the command returns")
 
 	raw, err := os.ReadFile(f.output)
 	require.NoError(t, err)
@@ -82,6 +92,7 @@ func TestImporterActivityPublicCommand(t *testing.T) {
 	require.Equal(t, []uuid.UUID{ids[3]}, report.Counts["ACTV01"].Refusals["subject/subspace-created"].IDs)
 	require.Equal(t, []uuid.UUID{ids[5]}, report.Counts["ACTV01/message_ref_unmapped"].SkippedIDs)
 	require.EqualValues(t, 1, report.Counts["ACTV01/callout-published"].Written)
+	require.EqualValues(t, 2, report.Counts["ACTV01/whiteboard-content-modified"].Written)
 
 	// The root walk terminates from the platform and from a deep space.
 	walk, err := os.ReadFile(filepath.Join(f.root, "cmd/importer/activity/root.sql"))

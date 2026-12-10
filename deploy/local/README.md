@@ -140,6 +140,7 @@ every command.
 | 3401 | Vite (`CLIENT_PORT`) | host |
 | 54436 | Kratos public (`KRATOS_PUBLIC_PORT`) | host |
 | 54437 | Hydra admin (`HYDRA_ADMIN_PORT`) | host |
+| 54439 | Hydra public (`HYDRA_PUBLIC_PORT`) | host |
 | 54438 | NATS (`NATS_PORT`) | host |
 | 56380 | Redis (`REDIS_PORT`) | host |
 | 59201 | Elasticsearch, with `--profile search` (`ELASTICSEARCH_PORT`) | host |

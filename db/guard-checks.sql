@@ -369,7 +369,9 @@ BEGIN
   INSERT INTO entity(entity_type,parent_id,created_by) VALUES('room','00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000010')
     RETURNING id INTO group_;
   INSERT INTO room(id,kind) VALUES(group_,'group');
-  SELECT rule.parent_types INTO parent_types_ FROM public.credential_role_rule(group_,'member','00000000-0000-0000-0000-000000000010') rule;
+  SELECT (rule.policy).parent_types INTO parent_types_ FROM public.authz_credential_role_selection(ARRAY(
+    SELECT ROW(group_,'member',ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+    FROM entity a WHERE a.id='00000000-0000-0000-0000-000000000010'),false) rule;
   IF parent_types_ IS DISTINCT FROM ARRAY['messaging']::public.authz_entity_type[] THEN
     RAISE EXCEPTION 'room member parent-type declaration is missing';
   END IF;
@@ -798,8 +800,10 @@ BEGIN
       VALUES('document',doc_,r.role,ROW('exact','guest'::public.authz_entity_type)::public.authz_actor_selector,1,
         'immediate','none','never');
     actor_:=create_guest_graph(r.role::text,'mint-'||r.role::text,now()+interval '1 day');
-    IF NOT EXISTS(SELECT 1 FROM credential_role_rule(doc_,r.role,actor_) effective
-      WHERE effective.max_holders=1 AND effective.blocked_settings='{document_draft}') THEN
+    IF NOT EXISTS(SELECT FROM public.authz_credential_role_selection(ARRAY(
+      SELECT ROW(doc_,r.role,ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+      FROM entity a WHERE a.id=actor_),false) effective
+      WHERE (effective.policy).max_holders=1 AND (effective.policy).blocked_settings='{document_draft}') THEN
       RAISE EXCEPTION 'overlay replaced privacy floor or lost ordinary-column precedence';
     END IF;
     INSERT INTO credential(actor_id,resource_id,role,granted_via)
@@ -2226,7 +2230,8 @@ BEGIN
  RAISE NOTICE 'ok native_conversation_capacity_uses_typed_declaration';
  conversation_:=create_entity_with_profile('room','00000000-0000-0000-0000-000000000002',NULL,'Limit witness',p_created_by=>'00000000-0000-0000-0000-00000000000b');
  INSERT INTO room(id,kind) VALUES(conversation_,'group');
- SELECT * INTO rule_ FROM credential_role_rule_for_type(conversation_,'member',ROW('exact','user')::public.authz_actor_selector);
+ SELECT (r.policy).* INTO rule_ FROM public.authz_credential_role_selection(ARRAY[
+  ROW(conversation_,'member',ROW('exact','user')::public.authz_actor_selector)::public.authz_credential_role_key],false) r;
  IF rule_.max_holders IS NOT NULL OR rule_.count_scope IS DISTINCT FROM 'role'::public.authz_count_scope OR rule_.grant_privilege IS DISTINCT FROM 'GRANT'::public.authz_privilege THEN RAISE EXCEPTION 'member declaration not resolved'; END IF;
  RAISE NOTICE 'ok native_conversation_member_capacity_declaration';
  FOR i IN 1..100 LOOP
@@ -2381,7 +2386,7 @@ BEGIN
 END $$;
 -- Membership declarations: final-row identity claims, cumulative ancestry, immutable floors.
 DO $$ DECLARE g jsonb; u uuid; a uuid; root_ uuid; middle_ uuid; leaf_ uuid; other_ uuid;
- deepest uuid; parent_ uuid; request_ uuid;
+deepest uuid; parent_ uuid; request_ uuid; missing_ uuid:=uuidv7();
 BEGIN
  g:=create_user_graph(NULL,'membership-model@example.test','Member','Model','Member model');
  u:=(g->>'user_id')::uuid; a:=(g->>'account_id')::uuid;
@@ -2389,11 +2394,18 @@ BEGIN
  middle_:=create_space_graph(root_,NULL,'Membership middle','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"parent_rights_policy":"closed"}',NULL,platform_id()); -- switches and parent rights policy are space facts
  leaf_:=create_space_graph(middle_,NULL,'Membership leaf','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"parent_rights_policy":"closed"}',NULL,platform_id()); -- switches and parent rights policy are space facts
  other_:=create_space_graph(platform_id(),NULL,'Membership other','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"parent_rights_policy":"closed","visibility":"active"}',a,platform_id()); -- switches and parent rights policy are space facts
- IF (SELECT actor_type FROM credential_role_rule_for_type(root_,'member',ROW('exact','user')::public.authz_actor_selector)) IS DISTINCT FROM ROW('exact','user')::public.authz_actor_selector
- OR EXISTS(SELECT 1 FROM credential_role_rule(root_,'member',uuidv7())) THEN RAISE EXCEPTION 'typed role resolver failed'; END IF;
+ IF (SELECT (r.policy).actor_type FROM public.authz_credential_role_selection(ARRAY[
+  ROW(root_,'member',ROW('exact','user')::public.authz_actor_selector)::public.authz_credential_role_key],false) r)
+  IS DISTINCT FROM ROW('exact','user')::public.authz_actor_selector
+ OR EXISTS(SELECT FROM public.authz_credential_role_selection(ARRAY(
+  SELECT ROW(root_,'member',ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM entity a WHERE a.id=missing_),false)) THEN RAISE EXCEPTION 'typed role resolver failed'; END IF;
  INSERT INTO credential_allowed_role(resource_type,resource_id,role,actor_type,entry_modes,holder_floor,invitation_target_binding,direct_grant_new_holder)
  VALUES('space',root_,'member',ROW('exact','user')::public.authz_actor_selector,'{invite}','immediate','none','never');
- IF (SELECT entry_modes FROM credential_role_rule(root_,'member',u)) IS DISTINCT FROM ARRAY['invite']::public.authz_entry_mode[] THEN RAISE EXCEPTION 'typed role overlay ignored'; END IF;
+ IF (SELECT (r.policy).entry_modes FROM public.authz_credential_role_selection(ARRAY(
+  SELECT ROW(root_,'member',ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM entity a WHERE a.id=u),false) r) IS DISTINCT FROM ARRAY['invite']::public.authz_entry_mode[] THEN
+  RAISE EXCEPTION 'typed role overlay ignored'; END IF;
  DELETE FROM credential_allowed_role WHERE resource_id=root_;
  RAISE NOTICE 'ok membership_type_resolver_overlay';
  -- the generic check requires the
@@ -2570,21 +2582,91 @@ BEGIN
  RAISE NOTICE 'ok membership_role_usage_counts_accepted_reservation_once';
 END $$;
 
-DO $$ DECLARE resource_ uuid;
+DO $$ DECLARE resource_ uuid; org_ok boolean; service_ok boolean; user_ok boolean; pseudo_hit boolean; wildcard_hit boolean;
 BEGIN
  resource_:=create_entity_with_profile('space',platform_id(),NULL,'Typed role inspection',p_created_by=>'00000000-0000-0000-0000-00000000000b'); -- required creator
  INSERT INTO space(id,account_id) VALUES(resource_,(SELECT id FROM account ORDER BY id LIMIT 1)); -- switches are facts
- IF (SELECT principal_roles='{}'::public.authz_relation[] AND entry_modes='{invite}'::public.authz_entry_mode[] FROM credential_role_rule_for_type(resource_,'member',ROW('exact','organization')::public.authz_actor_selector)) IS NOT TRUE
- OR (SELECT entry_modes='{}'::public.authz_entry_mode[] FROM credential_role_rule_for_type(resource_,'member',ROW('exact','service_actor')::public.authz_actor_selector)) IS NOT TRUE
- OR (SELECT entry_modes='{join,apply,invite}'::public.authz_entry_mode[] FROM credential_role_rule_for_type(resource_,'member',ROW('exact','user')::public.authz_actor_selector)) IS NOT TRUE THEN
+ SELECT bool_and((r.policy).principal_roles='{}' AND (r.policy).entry_modes='{invite}') FILTER (WHERE ((r.demand).actor_type).entity_type='organization'),
+  bool_and((r.policy).entry_modes='{}') FILTER (WHERE ((r.demand).actor_type).entity_type='service_actor'),
+  bool_and((r.policy).entry_modes='{join,apply,invite}') FILTER (WHERE ((r.demand).actor_type).entity_type='user'),
+  count(*) FILTER (WHERE ((r.demand).actor_type).entity_type='anonymous')>0,
+  count(*) FILTER (WHERE ((r.demand).actor_type).mode='any')>0
+ INTO org_ok,service_ok,user_ok,pseudo_hit,wildcard_hit
+ FROM public.authz_credential_role_selection(ARRAY(
+  SELECT ROW(resource_,'member',s.selector)::public.authz_credential_role_key
+  FROM (VALUES (ROW('exact','organization')::public.authz_actor_selector),
+    (ROW('exact','service_actor')::public.authz_actor_selector),(ROW('exact','user')::public.authz_actor_selector),
+    (ROW('exact','anonymous')::public.authz_actor_selector),(ROW('any',NULL)::public.authz_actor_selector)) s(selector)),false) r;
+ IF org_ok IS NOT TRUE OR service_ok IS NOT TRUE OR user_ok IS NOT TRUE THEN
   RAISE EXCEPTION 'specific actor entry/agency overrides changed'; END IF;
  -- the pseudo actor is the anonymous type; the explicit audience viewer rule is gone with its credentials
- IF EXISTS(SELECT 1 FROM credential_role_rule_for_type(resource_,'member',ROW('exact','anonymous')::public.authz_actor_selector)) THEN
+ IF pseudo_hit THEN
   RAISE EXCEPTION 'pseudo actor wildcard admitted'; END IF;
- IF NOT EXISTS(SELECT 1 FROM credential_role_rule_for_type(resource_,'member',ROW('any',NULL)::public.authz_actor_selector)) THEN
+ IF NOT wildcard_hit THEN
   RAISE EXCEPTION 'wildcard policy inspection lost'; END IF;
  RAISE NOTICE 'ok membership_typed_actor_entry_and_agency_declarations';
 END $$;
+
+-- C33: the ordinary and agency modes share one selector, including its accumulated floor.
+DO $$ DECLARE resource_ uuid; selector_ public.authz_actor_selector; mode_ boolean;
+ member_key public.authz_credential_role_key; guest_key public.authz_credential_role_key;
+ ordinary_ public.credential_allowed_role; agency_ public.credential_allowed_role;
+BEGIN
+ resource_:=create_entity_with_profile('space',platform_id(),NULL,'Role agency witness',p_created_by=>'00000000-0000-0000-0000-00000000000b');
+ INSERT INTO space(id,account_id) VALUES(resource_,(SELECT id FROM account ORDER BY id LIMIT 1));
+ member_key:=ROW(resource_,'member',ROW('exact','user')::public.authz_actor_selector);
+ guest_key:=ROW(resource_,'guest-viewer',ROW('exact','user')::public.authz_actor_selector);
+ BEGIN
+  UPDATE entity_type_config SET credential_wildcard=false,authz_principal_roles='{member}' WHERE entity_type='user';
+  UPDATE credential_allowed_role SET grant_privilege='GRANT',blocked_settings='{document_draft}'
+  WHERE resource_type='space' AND resource_id IS NULL AND role::public.authz_relation='member'
+    AND actor_type=ROW('exact','user')::public.authz_actor_selector;
+  UPDATE credential_allowed_role SET principal_roles=NULL
+  WHERE resource_type='space' AND resource_id IS NULL AND role::public.authz_relation='guest-viewer' AND (actor_type).mode='any';
+  INSERT INTO credential_allowed_role(resource_type,resource_id,role,grant_privilege,blocked_settings,holder_floor,invitation_target_binding,direct_grant_new_holder)
+  VALUES('space',resource_,'member','ASSIGN','{private_response}','immediate','none','never');
+  SELECT (r.policy).* INTO STRICT ordinary_ FROM public.authz_credential_role_selection(ARRAY[member_key],false) r;
+  SELECT (r.policy).* INTO STRICT agency_ FROM public.authz_credential_role_selection(ARRAY[member_key],true) r;
+  IF ordinary_.grant_privilege IS DISTINCT FROM 'GRANT' OR ordinary_.blocked_settings IS DISTINCT FROM '{document_draft}'
+   OR ordinary_.principal_roles IS DISTINCT FROM '{}'
+   OR agency_.grant_privilege IS DISTINCT FROM 'ASSIGN' OR agency_.blocked_settings IS DISTINCT FROM '{document_draft,private_response}' THEN
+   RAISE EXCEPTION 'role selection changed wildcard precedence or the cumulative floor'; END IF;
+  IF EXISTS(SELECT FROM public.authz_credential_role_selection(ARRAY[guest_key],false))
+   OR (SELECT (r.policy).principal_roles FROM public.authz_credential_role_selection(ARRAY[guest_key],true) r) IS DISTINCT FROM '{member}' THEN
+   RAISE EXCEPTION 'role selection changed wildcard eligibility or inherited principal roles'; END IF;
+  UPDATE entity_type_config SET credential_wildcard=true WHERE entity_type='user';
+  SELECT (r.policy).* INTO STRICT ordinary_ FROM public.authz_credential_role_selection(ARRAY[member_key],false) r;
+  IF ordinary_ IS DISTINCT FROM agency_ OR NOT EXISTS(SELECT FROM public.authz_credential_role_selection(ARRAY[guest_key],false)) THEN
+   RAISE EXCEPTION 'ordinary role selection differs with wildcard eligibility enabled'; END IF;
+  RAISE EXCEPTION 'rollback fixture' USING ERRCODE='P0099';
+ EXCEPTION WHEN SQLSTATE 'P0099' THEN NULL; END;
+
+ FOREACH selector_ IN ARRAY ARRAY[NULL::public.authz_actor_selector,ROW(NULL,NULL)::public.authz_actor_selector,
+   ROW('any','user')::public.authz_actor_selector] LOOP
+  BEGIN
+   PERFORM FROM public.authz_credential_role_selection(ARRAY[ROW(resource_,'member',selector_)::public.authz_credential_role_key],true);
+   RAISE EXCEPTION 'invalid role selector accepted';
+  EXCEPTION WHEN SQLSTATE '22023' THEN NULL; END;
+ END LOOP;
+ FOREACH mode_ IN ARRAY ARRAY[false,true] LOOP
+  IF NOT EXISTS(SELECT FROM public.authz_credential_role_selection(ARRAY[
+   ROW(resource_,'member',ROW('any',NULL)::public.authz_actor_selector)::public.authz_credential_role_key],mode_) r
+   WHERE ((r.policy).actor_type).mode='any' AND (r.policy).entry_modes='{invite}') THEN
+   RAISE EXCEPTION 'wildcard-only lookup changed'; END IF;
+  IF EXISTS(SELECT FROM public.authz_credential_role_selection(ARRAY[
+   ROW(resource_,'member',ROW('exact','document')::public.authz_actor_selector)::public.authz_credential_role_key],mode_)) THEN
+   RAISE EXCEPTION 'role selection admitted a non-actor type'; END IF;
+ END LOOP;
+ BEGIN
+  PERFORM FROM public.authz_credential_role_selection(ARRAY[member_key],NULL);
+  RAISE EXCEPTION 'null role selection mode accepted';
+ EXCEPTION WHEN SQLSTATE '22023' THEN NULL; END;
+ IF (SELECT pronargs-pronargdefaults FROM pg_proc
+   WHERE oid='authz_credential_role_selection(authz_credential_role_key[],boolean,boolean)'::regprocedure) <> 2 THEN
+  RAISE EXCEPTION 'role selection agency mode must be explicit'; END IF;
+ RAISE NOTICE 'ok membership_role_selection_agency_and_invalid_input';
+END $$;
+
 DO $$ DECLARE effective_ uuid;
 BEGIN
  effective_:=(create_user_graph(NULL,'request-mask-effective@example.test','Effective','Actor','Effective actor')->>'user_id')::uuid;
@@ -2628,7 +2710,6 @@ BEGIN
   WHERE entity_id=s0;
  UPDATE file SET owner_entity_id=s0 WHERE id IN (SELECT file FROM slot_files);
  BEGIN
-  UPDATE file SET owner_entity_id=NULL WHERE id=(SELECT file FROM slot_files WHERE slot='avatar');
   DELETE FROM file WHERE id=(SELECT file FROM slot_files WHERE slot='avatar');
   RAISE EXCEPTION 'profile avatar did not protect its file';
  EXCEPTION WHEN restrict_violation THEN NULL; END;
@@ -2719,7 +2800,9 @@ BEGIN
  IF lo IS DISTINCT FROM '[true,false,1]'::jsonb THEN
   RAISE EXCEPTION 'file bytes must admit the other owner without admitting the selected occurrence, got %',lo; END IF;
  RAISE NOTICE 'ok file_bytes_any_owner_selected_occurrence_separate';
- UPDATE file SET owner_entity_id=NULL WHERE id=other_file_;
+ -- The release as deleteFile does it: the reference cleared, then the row deleted.
+ UPDATE link SET file_id=NULL WHERE file_id=other_file_;
+ DELETE FROM file WHERE id=other_file_;
  DELETE FROM entity WHERE id=other_owner_;
  RAISE NOTICE 'ok referencing_entity_delete_refused_until_unlinked';
  INSERT INTO entity_actor_attribute(entity_id,actor_id,attribute_type_id,value,authz_delegation_mask)
@@ -2800,7 +2883,10 @@ BEGIN
  FOREACH subject_ IN ARRAY ARRAY[u,o,vc,svc] LOOP
   made:=create_space_graph(platform_id(),NULL,'Creator roles','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"parent_rights_policy":"closed","visibility":"active"}',a,subject_); -- switches and parent rights policy are space facts
   IF ARRAY(SELECT role FROM credential WHERE resource_id=made AND actor_id=subject_ ORDER BY role) IS DISTINCT FROM
-   ARRAY(SELECT role FROM unnest(ARRAY['member','lead','admin']::public.authz_credential_role[]) role WHERE EXISTS(SELECT 1 FROM credential_role_rule(made,role,subject_)) ORDER BY role) THEN
+   ARRAY(SELECT (r.demand).role FROM public.authz_credential_role_selection(ARRAY(
+    SELECT ROW(made,role,ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+    FROM entity a CROSS JOIN unnest(ARRAY['member','lead','admin']::public.authz_credential_role[]) role
+    WHERE a.id=subject_),false,false) r ORDER BY (r.demand).role) THEN
    RAISE EXCEPTION 'factory did not grant the declared creator roles'; END IF;
  END LOOP;
  RAISE NOTICE 'ok creator_roles_actor_generic';
@@ -3497,8 +3583,7 @@ BEGIN
  RAISE NOTICE 'ok activity_publish_move_after_enqueue_preserves_facts';
  IF activity_selected('post.response.created.v1',fact_||'{"authoring":true}')
   OR activity_selected('post.response.created.v1',fact_||'{"parent_set_kind":"knowledge_base"}')
-  OR activity_selected('post.response.created.v1',fact_||'{"kind":"form_response"}')
-  OR activity_selected('activity.whiteboard.content.modified.v1',fact_) THEN RAISE EXCEPTION 'activity exclusion widened'; END IF;
+  OR activity_selected('post.response.created.v1',fact_||'{"kind":"form_response"}') THEN RAISE EXCEPTION 'activity exclusion widened'; END IF;
  RAISE NOTICE 'ok activity_authoring_context_and_private_kind_excluded';
  BEGIN
   PERFORM outbox_event_facts('post.response.created.v1',owner_,fact_);

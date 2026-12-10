@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/google/uuid"
 )
 
-// bulkLimit is the most actions one bulk request carries: a moved subtree can be large.
-const bulkLimit = 500
+// A moved subtree can be large, so one bulk request carries at most bulkLimit actions and is sent once it holds
+// bulkBytes: Elasticsearch refuses a request over 100 MB, which Office/PDF bodies would otherwise reach.
+const (
+	bulkLimit = 500
+	bulkBytes = 16 << 20
+)
 
 // Action writes Document under ID, or deletes ID when Document is nil. Writes carry no version: each re-reads current
 // state, so a duplicate is idempotent.
@@ -27,20 +30,23 @@ type StoredKeys struct {
 	StageID   *uuid.UUID  `json:"stage_id"`
 }
 
-// Bulk sends the actions in requests of at most bulkLimit. It returns the rejected items by id with their status and
+// Bulk sends the actions in bounded requests. It returns the rejected items by id with their status and
 // error type, or an error when a whole request failed; a 429 anywhere is the cluster pushing back, so the batch is retried.
 func (s *Index) Bulk(ctx context.Context, actions []Action) (map[uuid.UUID]string, error) {
 	rejected := map[uuid.UUID]string{}
-	for chunk := range slices.Chunk(actions, bulkLimit) {
-		var body bytes.Buffer
-		for _, a := range chunk {
-			if a.Document == nil {
-				fmt.Fprintf(&body, `{"delete":{"_id":"%s"}}`+"\n", a.ID)
-				continue
-			}
+	var body bytes.Buffer
+	first := 0
+	for i, a := range actions {
+		if a.Document == nil {
+			fmt.Fprintf(&body, `{"delete":{"_id":"%s"}}`+"\n", a.ID)
+		} else {
 			line, _ := json.Marshal(a.Document) // ids, numbers, strings and string lists always marshal
 			fmt.Fprintf(&body, `{"index":{"_id":"%s"}}`+"\n%s\n", a.ID, line)
 		}
+		if i+1 < len(actions) && i+1-first < bulkLimit && body.Len() < bulkBytes {
+			continue
+		}
+		chunk := actions[first : i+1]
 		var answer struct {
 			Items []map[string]struct {
 				Status int `json:"status"`
@@ -66,6 +72,7 @@ func (s *Index) Bulk(ctx context.Context, actions []Action) (map[uuid.UUID]strin
 				}
 			}
 		}
+		first, body = i+1, bytes.Buffer{}
 	}
 	return rejected, nil
 }

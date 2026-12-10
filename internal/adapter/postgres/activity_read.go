@@ -7,20 +7,27 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
-func (s *Store) ActivityPage(ctx context.Context, q app.ActivityQuery) ([]app.ActivityRow, error) {
-	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.ActivityRow, error) {
+// ActivityPage returns the page rows and, when q.Total, the cursor-free count of the readable filtered rows.
+func (s *Store) ActivityPage(ctx context.Context, q app.ActivityQuery) ([]app.ActivityRow, int, error) {
+	total := 0
+	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.ActivityRow, error) {
 		rows, err := bound.q.ReadActivityPage(ctx, sqlc.ReadActivityPageParams{
 			Space: q.Space, Roles: q.Roles, Mine: q.Mine, Types: q.Types, ExcludeTypes: q.ExcludeTypes,
-			AfterCreated: q.AfterCreated, AfterRow: q.AfterRow, PageLimit: q.Limit,
+			AfterCreated: q.AfterCreated, AfterRow: q.AfterRow, PageLimit: q.Limit, WithTotal: q.Total,
 		})
 		if err != nil {
 			return nil, mapErr(err)
 		}
-		result := make([]app.ActivityRow, len(rows))
-		for i, row := range rows {
-			result[i] = app.ActivityRow{RowID: row.RowID, ID: row.ID, Type: row.Type, ActorID: row.ActorID,
-				SubjectID: row.SubjectID, ScopeID: row.ScopeID, Payload: row.Payload, CreatedAt: row.CreatedAt, Visible: row.Visible}
+		result := make([]app.ActivityRow, 0, len(rows))
+		for _, row := range rows {
+			total = int(row.Total)
+			if row.RowID == nil { // the total row of an empty page
+				continue
+			}
+			result = append(result, app.ActivityRow{RowID: *row.RowID, ID: *row.ID, Type: *row.Type, ActorID: *row.ActorID,
+				SubjectID: *row.SubjectID, ScopeID: *row.ScopeID, Payload: row.Payload, CreatedAt: *row.CreatedAt, Visible: row.Visible})
 		}
 		return result, nil
 	})
+	return rows, total, err
 }

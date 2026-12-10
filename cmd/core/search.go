@@ -31,6 +31,9 @@ func searchServices(ctx context.Context, store *postgres.Store, cfg *config.Conf
 		logger.Info("search is off")
 		return query, nil, nil
 	}
+	if cfg.DocumentOpen.CollabEditURL == "" || cfg.DocumentOpen.FileInternalURL == "" {
+		return nil, nil, fmt.Errorf("search requires COLLAB_EDIT_URL and FILE_INTERNAL_URL")
+	}
 	index, err := searchadapter.New(searchadapter.Config{URL: cfg.Search.URL, APIKey: cfg.Search.APIKey, Prefix: "phoenix", CACert: cfg.Search.CACert})
 	if err != nil {
 		return nil, nil, err
@@ -43,7 +46,8 @@ func searchServices(ctx context.Context, store *postgres.Store, cfg *config.Conf
 	}
 	query.Index, query.CursorKey = index, key
 	return query, search.New(search.Deps{Index: index, Store: store, Declarations: declarations,
-		QueueBackfill: func(ctx context.Context) error { return enqueueSearchReindex(ctx, store) }}), nil
+		QueueBackfill: func(ctx context.Context) error { return enqueueSearchReindex(ctx, store) },
+		DocumentText:  search.DocumentTextReader(cfg.DocumentOpen.CollabEditURL, cfg.DocumentOpen.FileInternalURL, logger)}), nil
 }
 
 func enqueueSearchReindex(ctx context.Context, store app.Transactor) error {
@@ -78,6 +82,6 @@ func runSearchMaintenance(ctx context.Context, store app.Transactor, worker *sea
 		next = next.Add(24 * time.Hour)
 		return nil
 	}, func(cause any, panicked bool) {
-		logger.Error("enqueue scheduled search reindex", zap.Any("cause", cause), zap.Bool("panic", panicked))
+		logger.Error("search maintenance failed", zap.Any("cause", cause), zap.Bool("panic", panicked))
 	})
 }

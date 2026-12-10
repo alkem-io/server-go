@@ -27,15 +27,28 @@ SELECT s.id, s.parent_id, s.entity_type::text AS entity_type, s.authoring::boole
  COALESCE(p.display_name, '')::text AS display_name, p.tagline, p.description, p.location,
  COALESCE(po.content_kind::text,'')::text AS content_kind, po.stage_id,
  COALESCE(d.doc_type::text,'')::text AS doc_type, COALESCE(d.role,'')::text AS doc_role,
+ d.content_file_id, f.content_hash, COALESCE(f.size,0)::bigint AS content_size,
+ COALESCE(f.mime,'')::text AS content_mime,
+ COALESCE(purpose.value->>'why','')::text AS why, COALESCE(purpose.value->>'who','')::text AS who,
  (services.entity_id IS NOT NULL)::boolean AS service_profile,
- COALESCE(tags.values, '{}'::text[])::text[] AS tags
+ COALESCE(tags.values, '{}'::text[])::text[] AS tags,
+ COALESCE(t.kind::text,'')::text AS template_kind
 FROM spine s
 LEFT JOIN LATERAL (SELECT p.* FROM profile p WHERE p.entity_id=s.id AND s.id=ANY(sqlc.arg(ids)::uuid[])
  AND sqlc.arg(include_documents)::boolean OFFSET 0) p ON true
 LEFT JOIN LATERAL (SELECT p.content_kind, p.stage_id FROM post p
  WHERE p.id=s.id AND s.entity_type='post' AND sqlc.arg(include_documents)::boolean OFFSET 0) po ON true
-LEFT JOIN LATERAL (SELECT d.doc_type, d.role FROM document d WHERE d.id=s.id AND s.entity_type='document'
+LEFT JOIN LATERAL (SELECT d.doc_type, d.role, d.content_file_id FROM document d WHERE d.id=s.id AND s.entity_type='document'
  AND sqlc.arg(include_documents)::boolean OFFSET 0) d ON true
+LEFT JOIN LATERAL (SELECT f.content_hash, f.size, f.mime FROM file f WHERE f.id=d.content_file_id OFFSET 0) f ON true
+LEFT JOIN LATERAL (
+ SELECT a.value FROM entity_attribute a
+ WHERE s.entity_type='space' AND sqlc.arg(include_documents)::boolean
+ AND s.id=ANY(sqlc.arg(ids)::uuid[]) AND a.entity_id=s.id
+ AND a.attribute_type_id=(SELECT t.id FROM attribute_type t WHERE t.namespace='core' AND t.name='purpose') OFFSET 0
+) purpose ON true
+LEFT JOIN LATERAL (SELECT t.kind FROM template t WHERE t.id=s.id AND s.entity_type='template'
+ AND sqlc.arg(include_documents)::boolean AND s.id=ANY(sqlc.arg(ids)::uuid[]) OFFSET 0) t ON true
 LEFT JOIN tags ON tags.entity_id=s.id
 LEFT JOIN services ON services.entity_id=s.id;
 
@@ -89,3 +102,35 @@ WHERE cr.resource_id=sqlc.arg(scope)::uuid AND cr.actor_id=ANY(sqlc.arg(actors):
  AND (cr.expires_at IS NULL OR cr.expires_at>transaction_timestamp())
  AND cr.role::text=(SELECT t.membership_entry_role::text FROM entity_type_config t
   WHERE t.entity_type=(SELECT e.entity_type FROM entity e WHERE e.id=sqlc.arg(scope)::uuid));
+
+-- name: SearchFileDocuments :many
+-- Office/PDF publishes in the File transaction. Yjs publishes only on the committed Collaboration save.
+SELECT id FROM document
+WHERE content_file_id = sqlc.arg(file)::uuid AND role = 'content' AND doc_type NOT IN ('richtext', 'excalidraw')
+ORDER BY id;
+
+-- name: SearchTemplateCandidates :many
+-- Resolve ranked template keys and their current listed packs. A scoped pack is returned even without a match.
+WITH requested AS MATERIALIZED (
+ SELECT e.id, e.parent_id AS pack_id, t.kind, r.rank
+ FROM unnest(sqlc.arg(ids)::uuid[]) WITH ORDINALITY r(id,rank)
+ CROSS JOIN LATERAL (
+  SELECT id, parent_id FROM entity WHERE id=r.id AND entity_type='template'
+   AND (sqlc.narg(pack_id)::uuid IS NULL OR parent_id=sqlc.narg(pack_id)::uuid) OFFSET 0
+ ) e
+ CROSS JOIN LATERAL (
+  SELECT kind FROM template WHERE id=e.id AND kind=ANY(sqlc.arg(kinds)::text[]::authz_entity_kind[])
+   AND (kind<>'document' OR EXISTS (
+    SELECT FROM entity child JOIN document body ON body.id=child.id
+    WHERE child.parent_id=e.id AND child.entity_type='document' AND body.doc_type='excalidraw'
+   )) OFFSET 0
+ ) t
+), pack_ids AS (
+ SELECT requested.pack_id FROM requested
+ UNION SELECT sqlc.narg(pack_id)::uuid WHERE sqlc.narg(pack_id)::uuid IS NOT NULL
+)
+SELECT p.id AS pack_id, COALESCE(r.id,p.id)::uuid AS node_id, COALESCE(r.kind::text,'')::text AS kind
+FROM pack_ids i
+CROSS JOIN LATERAL (SELECT id FROM innovation_pack WHERE id=i.pack_id AND listed OFFSET 0) p
+LEFT JOIN requested r ON r.pack_id=p.id
+ORDER BY r.rank;

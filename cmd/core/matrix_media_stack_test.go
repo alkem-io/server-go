@@ -6,6 +6,8 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -263,15 +265,21 @@ func TestMatrixMediaUploadAttachesToOneRoomAndRedactionRetiresTheLastUse(t *test
 		}
 	})
 
+	// The replacement gave the first file a blob of its own; the forwarded copy shares the original upload's blob.
+	var firstBlob, sharedBlob []byte
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT (SELECT content_hash FROM file WHERE id=$1),(SELECT content_hash FROM file WHERE id=$2)`,
+		file, forwardedFile).Scan(&firstBlob, &sharedBlob))
+	require.NotEqual(t, firstBlob, sharedBlob)
 	stack.redact(t, room, first, "first")
 	stack.call(t, stack.file, http.MethodGet, download, "peer", "", nil, http.StatusNotFound)
 	require.Equal(t, pdf[:8], stack.call(t, stack.file, http.MethodGet, forwardedDownload, "outsider", "", nil, http.StatusPartialContent))
 	require.Equal(t, pdf[:8], stack.call(t, stack.file, http.MethodGet, secondDownload, "peer", "", nil, http.StatusPartialContent))
 	var retired bool
-	require.NoError(t, pool.QueryRow(t.Context(), `SELECT NOT EXISTS(SELECT FROM link WHERE id=$1)
- AND NOT EXISTS(SELECT FROM file WHERE id=$3 AND owner_entity_id=$2)
- AND NOT EXISTS(SELECT FROM message WHERE media_locator_id=$1 OR media_file_id=$3)`, locator, room, file).Scan(&retired))
-	require.True(t, retired, "redaction clears only the first occurrence")
+	retiredMedia := `SELECT NOT EXISTS(SELECT FROM link WHERE id=$1) AND NOT EXISTS(SELECT FROM file WHERE id=$2)
+ AND NOT EXISTS(SELECT FROM message WHERE media_locator_id=$1 OR media_file_id=$2)
+ AND EXISTS(SELECT FROM blob WHERE content_hash=$3 AND committed)`
+	require.NoError(t, pool.QueryRow(t.Context(), retiredMedia, locator, file, firstBlob).Scan(&retired))
+	require.True(t, retired, "redacting the first occurrence's last use deletes its locator and file row; its current blob stays")
 	// Imported room text can still share the second file with its Matrix message.
 	_, err = pool.Exec(t.Context(), `UPDATE profile SET description=$2 WHERE entity_id=$1`, room, "/api/files/"+secondFile.String())
 	require.NoError(t, err)
@@ -280,6 +288,17 @@ func TestMatrixMediaUploadAttachesToOneRoomAndRedactionRetiresTheLastUse(t *test
 	var retained bool
 	require.NoError(t, pool.QueryRow(t.Context(), `SELECT EXISTS(SELECT FROM file WHERE id=$2 AND owner_entity_id=$1)`, room, secondFile).Scan(&retained))
 	require.True(t, retained, "remaining room text retains its file reference")
+
+	// Two messages may use one media file, as an imported room's may: it stays until its last use is redacted.
+	var sharing uuid.UUID
+	require.NoError(t, pool.QueryRow(t.Context(), `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload,media_file_id,media_locator_id)
+ SELECT scope_id,(SELECT max(origin_server_ts)+1 FROM message WHERE scope_id=m.scope_id),kind_id,sender_id,payload,media_file_id,media_locator_id
+ FROM message m WHERE id=$1 RETURNING id`, forwardedID).Scan(&sharing))
+	stack.redact(t, otherRoom, forwarded, "forwarded")
+	require.Equal(t, forwardedFile, assertMatrixMediaOccurrence(t, pool, otherRoom, forwardedLocator), "the other message keeps the media")
+	stack.redact(t, otherRoom, matrixclient.Event(sharing), "sharing")
+	require.NoError(t, pool.QueryRow(t.Context(), retiredMedia, forwardedLocator, forwardedFile, sharedBlob).Scan(&retired))
+	require.True(t, retired, "redacting the last use deletes the locator and file row; the shared blob stays")
 }
 
 // TestCreatorReadsTheirOwnMediaAfterLeavingOverHTTP runs through the served Matrix media and file routes: after both
@@ -364,6 +383,91 @@ func TestMatrixEditRequiresCurrentContributionAndOriginalSender(t *testing.T) {
 	stack.send(t, room, "edit-without-contribute", edit, http.StatusForbidden)
 }
 
+func TestMatrixEditRedactionUsesTheExistingRoomAuthority(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	author, authorSub := convOtherActor(t, pool, "redaction-author", "Edit author")
+	peer, peerSub := convOtherActor(t, pool, "redaction-peer", "Ordinary member")
+	outsider, outsiderSub := convOtherActor(t, pool, "redaction-outsider", "Outsider")
+	room, otherRoom := convRoom(t, pool, author, peer, false), convRoom(t, pool, author, peer, false)
+	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
+		"uploader": {Subject: authorSub, RequesterID: author, EffectiveID: author, DeviceID: "AUTHOR"},
+		"peer":     {Subject: peerSub, RequesterID: peer, EffectiveID: peer, DeviceID: "PEER"},
+		"outsider": {Subject: outsiderSub, RequesterID: outsider, EffectiveID: outsider, DeviceID: "OUTSIDER"},
+	})
+	message := stack.send(t, room, "original-redaction-proof", []byte(`{"msgtype":"m.text","body":"original"}`), http.StatusOK)
+	edit := []byte(fmt.Sprintf(`{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":"edited"},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, message))
+	replacement := stack.send(t, room, "replacement-redaction-proof", edit, http.StatusOK)
+	redact := func(where uuid.UUID, token, event string, status int) {
+		t.Helper()
+		path := "/_matrix/client/v3/rooms/" + url.PathEscape(stack.ids.Room(where)) + "/redact/" + url.PathEscape(event) + "/proof"
+		stack.call(t, stack.core, http.MethodPut, path, token, "application/json", []byte(`{}`), status)
+	}
+	redact(room, "outsider", replacement, http.StatusForbidden)
+	redact(room, "peer", replacement, http.StatusForbidden)
+	redact(otherRoom, "uploader", replacement, http.StatusForbidden)
+	redact(room, "uploader", matrixclient.Event(uuid.New()), http.StatusForbidden)
+	for where, badEdit := range map[uuid.UUID][]byte{
+		otherRoom: edit,
+		room:      bytes.Replace(edit, []byte(message), []byte(matrixclient.Event(uuid.New())), 1),
+	} {
+		path := "/_matrix/client/v3/rooms/" + url.PathEscape(stack.ids.Room(where)) + "/send/m.room.message/invalid-root"
+		stack.call(t, stack.core, http.MethodPut, path, "uploader", "application/json", badEdit, http.StatusForbidden)
+	}
+
+	_, err := pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role,actor_type,resource_type)
+ VALUES($1,$2,'admin','user','room')`, peer, room)
+	require.NoError(t, err)
+	redact(room, "peer", replacement, http.StatusOK)
+	original, err := matrixclient.ParseEvent(message)
+	require.NoError(t, err)
+	var facts int
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM outbox
+ WHERE kind=$1 AND aggregate_id=$2 AND payload->>'message_id'=$3`,
+		app.NativeMessageTextChangedKind, room, original.String()).Scan(&facts))
+	require.Equal(t, 2, facts, "only the accepted edit and its removal signal the original")
+}
+
+func TestMatrixProfileShowsAnAvatarAttachedAfterImport(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	owner, subject := convOtherActor(t, pool, "avatar-owner", "Avatar owner")
+	viewer, viewerSubject := convOtherActor(t, pool, "avatar-viewer", "Avatar viewer")
+	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
+		"owner":  {Subject: subject, RequesterID: owner, EffectiveID: owner, DeviceID: "AVATAR-OWNER"},
+		"viewer": {Subject: viewerSubject, RequesterID: viewer, EffectiveID: viewer, DeviceID: "AVATAR-VIEWER"},
+	})
+	var pngBytes bytes.Buffer
+	require.NoError(t, png.Encode(&pngBytes, image.NewGray(image.Rect(0, 0, 400, 400))))
+	staged := stack.call(t, stack.file, http.MethodPost, "/_matrix/media/v3/upload?filename=avatar.png",
+		"owner", "image/png", pngBytes.Bytes(), http.StatusOK)
+	file, err := stack.ids.ParseMedia(mediaStackField(t, staged, "content_uri"))
+	require.NoError(t, err)
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})
+	attachments := app.FileAttachService{Repository: stack.ingest.Publisher.(*postgres.Store)}
+	attached, err := attachments.Attach(ctx, app.FileAttachment{Owner: owner, File: file, Destination: "avatar"})
+	require.NoError(t, err)
+
+	profile := "/_matrix/client/v3/profile/" + url.PathEscape(stack.ids.User(owner))
+	face := stack.call(t, stack.core, http.MethodGet, profile, "viewer", "", nil, http.StatusOK)
+	mxc := mediaStackField(t, face, "avatar_url")
+	locator, err := stack.ids.ParseMedia(mxc)
+	require.NoError(t, err)
+	download := "/_matrix/client/v1/media/download/" + stack.ids.Server + "/"
+	require.Equal(t, pngBytes.Bytes()[:8], stack.call(t, stack.file, http.MethodGet, download+locator.String(),
+		"viewer", "", nil, http.StatusPartialContent))
+
+	// Remove the fixture's public face grants while the avatar remains attached.
+	_, err = pool.Exec(t.Context(), `DELETE FROM grant_rule g USING criterion c WHERE g.criterion=c.id AND g.target_type='user'
+ AND c.audience IN ('anonymous','registered') AND g.privilege IN ('READ','READ_META')`)
+	require.NoError(t, err)
+	pool.Reset()
+	stack.call(t, stack.core, http.MethodGet, profile, "viewer", "", nil, http.StatusNotFound)
+	stack.call(t, stack.file, http.MethodGet, download+locator.String(), "viewer", "", nil, http.StatusNotFound)
+	require.NoError(t, attachments.Detach(ctx, owner, attached, "avatar"))
+	face = stack.call(t, stack.core, http.MethodGet, profile, "owner", "", nil, http.StatusOK)
+	require.NotContains(t, string(face), "avatar_url")
+	stack.call(t, stack.file, http.MethodGet, download+locator.String(), "viewer", "", nil, http.StatusNotFound)
+}
+
 type matrixMediaStack struct {
 	core, file, legacyFile http.Handler
 	ids                    matrixclient.MatrixIDs
@@ -400,14 +504,14 @@ func newMatrixMediaStack(t *testing.T, pool *pgxpool.Pool, principals matrixMedi
 	cfg := &config.Config{
 		Identity: config.Identity{PublicBaseURL: "https://platform.test"},
 		Matrix: config.Matrix{ServerName: "platform.test", PublicHomeserverURL: "https://platform.test",
-			MaxRequestBytes: 1 << 20, Sync: config.MatrixSync{TokenKey: strings.Repeat("ab", 32), MaxWait: time.Second}},
+			MaxRequestBytes: 1 << 20, Sync: config.MatrixSync{TokenKey: strings.Repeat("ab", 32), MaxWait: 30 * time.Second}},
 	}
 	authConfig := buildAuthConfig(ctx, cfg, store, auth)
 	logger := zap.NewNop()
 	publicKey := coreUploadKey(t)
 	uploads, err := uploadService(store, cfg)
 	require.NoError(t, err)
-	matrix, err := conversationMatrixRoutes(ctx, cfg, authConfig, store, source, redis, system, principals, logger)
+	matrix, err := conversationMatrixRoutes(ctx, cfg, authConfig, store, source, redis, system, principals, nil, logger)
 	require.NoError(t, err)
 	core := chi.NewRouter()
 	matrix.mountPublic(core)

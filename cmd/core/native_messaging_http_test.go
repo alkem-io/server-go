@@ -105,46 +105,49 @@ func TestConversationMatrixHTTP(t *testing.T) {
 	bearer := convHostedBearer{principal: app.MatrixPrincipal{
 		Subject: memberSub, RequesterID: member, EffectiveID: member,
 		ClientID: "element-web", DeviceID: "hosted-element-device", ConsentRequestID: uuid.New(),
+	}, outsider: app.MatrixPrincipal{
+		Subject: outsiderSub, RequesterID: outsider, EffectiveID: outsider,
+		ClientID: "element-web", DeviceID: "outsider-element-device", ConsentRequestID: uuid.New(),
 	}}
 	t.Run("startup requires session authority and signing configuration", func(t *testing.T) {
 		unbound := auth
 		unbound.Session = &middleware.SessionConfig{}
-		routes, err := conversationMatrixRoutes(ctx, cfg, unbound, store, source, redis, core, bearer, logger)
+		routes, err := conversationMatrixRoutes(ctx, cfg, unbound, store, source, redis, core, bearer, nil, logger)
 		require.ErrorContains(t, err, "does not admit Matrix client instances")
 		require.Nil(t, routes)
 
 		badOrigin := *cfg
 		badOrigin.Identity.PublicBaseURL += "/wrong"
-		routes, err = conversationMatrixRoutes(ctx, &badOrigin, auth, store, source, redis, core, bearer, logger)
+		routes, err = conversationMatrixRoutes(ctx, &badOrigin, auth, store, source, redis, core, bearer, nil, logger)
 		require.ErrorContains(t, err, "invalid Matrix session platform origin")
 		require.Nil(t, routes)
 
-		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, uuid.Nil, bearer, logger)
+		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, uuid.Nil, bearer, nil, logger)
 		require.ErrorContains(t, err, "core service actor unresolved")
 		require.Nil(t, routes)
 
 		badKey := *cfg
 		badKey.Matrix.Sync.TokenKey = "short"
-		routes, err = conversationMatrixRoutes(ctx, &badKey, auth, store, source, redis, core, bearer, logger)
+		routes, err = conversationMatrixRoutes(ctx, &badKey, auth, store, source, redis, core, bearer, nil, logger)
 		require.ErrorContains(t, err, "sync token key must be at least 32 bytes")
 		require.Nil(t, routes)
 
 		query := "LoadMatrixSessionPolicy"
 		faults.query.Store(&query)
 		defer faults.query.Store(nil)
-		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, logger)
+		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, logger)
 		require.NoError(t, err, "Matrix startup uses the loaded config")
 		require.NotNil(t, routes)
 
 		disabled := *cfg
 		disabled.Matrix.ServerName = ""
-		routes, err = conversationMatrixRoutes(ctx, &disabled, auth, store, source, redis, core, bearer, logger)
+		routes, err = conversationMatrixRoutes(ctx, &disabled, auth, store, source, redis, core, bearer, nil, logger)
 		require.NoError(t, err, "Matrix-disabled startup does not read the policy")
 		require.Nil(t, routes)
 
 		markersQuery := "MatrixReadMarkerKinds"
 		faults.query.Store(&markersQuery)
-		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, logger)
+		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, logger)
 		require.ErrorContains(t, err, "bind Matrix read markers")
 		require.Nil(t, routes)
 	})
@@ -160,7 +163,7 @@ func TestConversationMatrixHTTP(t *testing.T) {
 					_, err := pool.Exec(context.WithoutCancel(ctx), rename, hidden, kindName)
 					require.NoError(t, err)
 				})
-				routes, err := conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, logger)
+				routes, err := conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, logger)
 				require.ErrorIs(t, err, domain.ErrKindUnbound)
 				require.ErrorContains(t, err, "load Matrix sync policy")
 				require.Nil(t, routes)
@@ -171,7 +174,7 @@ func TestConversationMatrixHTTP(t *testing.T) {
 		Directives: resolver.Directives(), Resolvers: &resolver.Resolver{Svc: services.Services, Cfg: cfg},
 	})
 	private := middleware.Auth(auth, logger, gqladapter.NewServer(executable, false, false))
-	matrix, err := conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, logger)
+	matrix, err := conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, logger)
 	require.NoError(t, err)
 	router, err := buildRouter(ctx, routerDeps{cfg: cfg, pool: pool, rdb: redis,
 		sessionCfg: sc, private: private, logger: logger, identity: &identityRuntime{actor: app.ActorResolver{Actors: store}}, matrix: matrix.mountPublic})
@@ -184,6 +187,7 @@ func TestConversationMatrixHTTP(t *testing.T) {
 	require.Contains(t, invalidGateway.Body.String(), "invalid forwarded Matrix URI")
 	router.Handle("/_matrix/client/*", forwardMatrixTestRequests(privateMatrix, privateMatrix, false))
 	testMatrixHostedBearer(t, pool, router, bearer, room)
+	testMatrixSearch(t, pool, store, matrix, router, core, member, peer, outsider)
 
 	cookie := func(actor, sub uuid.UUID) *http.Cookie {
 		now := time.Now()
@@ -993,7 +997,7 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 	t.Run("calling state and timeline survive normal and disconnected hangup", func(t *testing.T) {
 		callConfig := *cfg
 		callConfig.Matrix.Calling.LiveKitServiceURL = "https://calls.test/livekit/jwt"
-		matrix, err := conversationMatrixRoutes(t.Context(), &callConfig, auth, store, source, redis, core, bearer, logger)
+		matrix, err := conversationMatrixRoutes(t.Context(), &callConfig, auth, store, source, redis, core, bearer, nil, logger)
 		require.NoError(t, err)
 		private := chi.NewRouter()
 		matrix.mount(private, logger)
@@ -1838,12 +1842,14 @@ func testMatrixHostedBearer(t *testing.T, pool *pgxpool.Pool, router http.Handle
 	ctx := t.Context()
 	t.Run("hosted Matrix discovers the homeserver and syncs with its durable bearer grant", func(t *testing.T) {
 		p := bearer.principal
-		_, err := pool.Exec(ctx, `INSERT INTO entity_actor_attribute(entity_id,actor_id,attribute_type_id,state_key,value)
+		for _, principal := range []app.MatrixPrincipal{p, bearer.outsider} {
+			_, err := pool.Exec(ctx, `INSERT INTO entity_actor_attribute(entity_id,actor_id,attribute_type_id,state_key,value)
  SELECT $1,$1,id,$2,jsonb_build_object('requester',$1::uuid,'provider_subject',$3::uuid,
  'consent_request_id',$4::uuid,'client_id',$5::text,'state','live','bound_at',now())
  FROM attribute_type WHERE namespace='core' AND name='matrix_device'`,
-			p.EffectiveID, p.DeviceID, p.Subject, p.ConsentRequestID, p.ClientID)
-		require.NoError(t, err)
+				principal.EffectiveID, principal.DeviceID, principal.Subject, principal.ConsentRequestID, principal.ClientID)
+			require.NoError(t, err)
+		}
 		var sample convRequestSample
 		request := func(method, path, authorization, body string, status int) *httptest.ResponseRecorder {
 			t.Helper()
@@ -1874,6 +1880,13 @@ func testMatrixHostedBearer(t *testing.T, pool *pgxpool.Pool, router http.Handle
 		request("OPTIONS", "/_matrix/client/v3/sync", "", "", http.StatusOK)
 		request("GET", "/_matrix/client/v3/account/whoami", "", "", http.StatusUnauthorized)
 		const token = "Bearer hosted-token"
+		request(http.MethodGet, "/_matrix/client/v3/account/3pid", "", "", http.StatusUnauthorized)
+		thirdParty := request(http.MethodGet, "/_matrix/client/v3/account/3pid", token, "", http.StatusOK)
+		require.JSONEq(t, `{"threepids":[]}`, thirdParty.Body.String())
+		for _, authorization := range []string{"", token} {
+			refusal := request(http.MethodPost, "/_matrix/client/v3/register", authorization, "{}", http.StatusForbidden)
+			require.Contains(t, refusal.Body.String(), "M_FORBIDDEN")
+		}
 		who := request("GET", "/_matrix/client/v3/account/whoami", token, "", http.StatusOK)
 		require.Contains(t, who.Body.String(), p.DeviceID)
 		protocols := request(http.MethodGet, "/_matrix/client/v3/thirdparty/protocols", token, "", http.StatusOK)
@@ -1954,7 +1967,7 @@ func testMatrixHostedBearer(t *testing.T, pool *pgxpool.Pool, router http.Handle
 		require.Contains(t, sync.Body.String(), "!"+forum.String()+":platform.test", "Element's default sync includes projected rooms")
 
 		organization := createRoomOrganization(t, pool, p.RequesterID)
-		_, err = pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin') ON CONFLICT DO NOTHING`, p.RequesterID, organization)
+		_, err := pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin') ON CONFLICT DO NOTHING`, p.RequesterID, organization)
 		require.NoError(t, err)
 		setCreateRoomContact(t, pool, p.RequesterID, "any_registered")
 		group := fmt.Sprintf(`{"onBehalfOf":%q,"invite":[%q]}`, organization, user)
@@ -1996,13 +2009,17 @@ func assertHostedConversationState(t *testing.T, body []byte, room, user string)
 	require.JSONEq(t, `{"membership":"join","displayname":"Runtime host"}`, string(state[[2]string{"m.room.member", user}]))
 }
 
-type convHostedBearer struct{ principal app.MatrixPrincipal }
+type convHostedBearer struct{ principal, outsider app.MatrixPrincipal }
 
 func (b convHostedBearer) Authenticate(_ context.Context, token string) (*app.MatrixPrincipal, error) {
-	if token != "hosted-token" {
+	switch token {
+	case "hosted-token":
+		return &b.principal, nil
+	case "outsider-token":
+		return &b.outsider, nil
+	default:
 		return nil, app.ErrUnauthenticated
 	}
-	return &b.principal, nil
 }
 
 // Calendar pages use the same room UUID as the event detail and native Matrix.

@@ -32,7 +32,7 @@ func TestMatrixDevicesUseTheAdmittedBearer(t *testing.T) {
 	directory := &matrixDeviceDirectoryWitness{ids: []string{"DEVICE", "OTHER"}}
 	devices := DeviceRoutes{Auth: auth, Directory: directory}
 	router := chi.NewRouter()
-	Mount(router, RouteGroup{Authenticate: auth.Middleware, Routes: devices.Mount})
+	Mount(router, RouteGroup{Authenticate: testBearer(auth), Routes: devices.Mount})
 	for _, read := range []struct{ path, wire string }{
 		{"/v3/devices", `{"devices":[{"device_id":"DEVICE"},{"device_id":"OTHER"}]}`},
 		{"/v3/pushers", `{"pushers":[]}`},

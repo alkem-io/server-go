@@ -82,7 +82,7 @@ func postFact(t *testing.T, name string, post uuid.UUID, postKind string) kind.O
 	if parent == uuid.Nil {
 		parent = sub
 	}
-	event, err := app.PostSubjectFact(name, member, post, parent, &l0, postKind, testNow, true)
+	event, err := app.PostSubjectFact(name, member, post, parent, &l0, postKind, "", testNow, true)
 	require.NoError(t, err)
 	return event
 }

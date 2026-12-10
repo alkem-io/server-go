@@ -423,8 +423,33 @@ func (s *Store) decodeSubtreePage(rows []sqlc.ReadSubtreePageRow, fields []strin
 		rows := values[header.ID]
 		s.foldPageFields(header, rows, listing.Headers)
 		s.foldBoardPage(header, rows, selection.PostFields)
+		foldCatalogue(header, rows, values, fields)
 	}
 	return listing, nil
+}
+
+// foldCatalogue sets a pack's or hub's catalogue fields from its carriers, the host from its account's, each only when
+// selected and admitted.
+func foldCatalogue(header *app.NodeHeader, own []metaValue, values map[uuid.UUID][]metaValue, selected []string) {
+	if header.Type != "innovation_pack" && header.Type != "innovation_hub" {
+		return
+	}
+	var face app.CatalogueFace
+	var account []metaValue
+	if header.ParentID != nil {
+		account = values[*header.ParentID]
+	}
+	for _, value := range slices.Concat(own, account) {
+		switch value.carrier {
+		case "catalogue_host":
+			face.Host = *value.item
+		case "catalogue":
+			face.DiscoveryScope, face.Subdomain, face.Listed = value.text, value.detail, &value.flags[0]
+		case "catalogue_templates":
+			face.Templates = int(*value.order)
+		}
+	}
+	face.Apply(header, selected)
 }
 
 // foldBoardPage uses the admitted child references and the same choice rows as ReadMeta.
@@ -603,8 +628,7 @@ func (s *Store) subtreePageParams(query app.SubtreeQuery, fields []string, after
 // Space.settings is the core.space_settings value where the tier allows it.
 func pageFacts(header *app.NodeHeader, row sqlc.ReadSubtreePageRow) error {
 	if allowed, asked := header.Details.ReadFieldVerdicts["can.saveAsTemplate"]; asked {
-		header.Details.ReadFieldVerdicts["can.saveAsTemplate"] = allowed && row.TemplateEntitled != nil && *row.TemplateEntitled &&
-			row.TemplateLive != nil && *row.TemplateLive
+		header.Details.ReadFieldVerdicts["can.saveAsTemplate"] = allowed && row.TemplateReady != nil && *row.TemplateReady
 	}
 	if allowed, asked := header.Details.ReadFieldVerdicts["can.createSubspace"]; asked {
 		header.Details.ReadFieldVerdicts["can.createSubspace"] = allowed && row.ChildAdmitted

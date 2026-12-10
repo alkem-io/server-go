@@ -23,3 +23,18 @@ DELETE FROM link l USING profile p
 WHERE p.entity_id=sqlc.arg(room)::uuid AND l.owner_entity_id=p.entity_id
   AND l.role=public.link_protocol_role('mxc_avatar') AND l.file_id IS DISTINCT FROM p.avatar_file_id
 RETURNING l.file_id::uuid AS file;
+
+
+-- name: SetProfileMatrixAvatarLocator :exec
+-- The ordinary slot writer calls this only for an owner projected in Matrix.
+WITH old_locator AS (
+ DELETE FROM link l WHERE l.owner_entity_id=sqlc.arg(owner)::uuid
+ AND l.role=public.link_protocol_role('mxc_avatar') AND l.file_id=sqlc.arg(previous)::uuid
+ AND l.file_id IS DISTINCT FROM sqlc.narg(file)::uuid
+), new_locator AS MATERIALIZED (
+ SELECT uuidv7() AS id WHERE sqlc.narg(file)::uuid IS NOT NULL
+)
+INSERT INTO link(id,owner_entity_id,role,uri,file_id,created_by)
+SELECT id,sqlc.arg(owner)::uuid,public.link_protocol_role('mxc_avatar'),'mxc://core/'||id,sqlc.narg(file)::uuid,bound_actor()
+FROM new_locator
+ON CONFLICT DO NOTHING;

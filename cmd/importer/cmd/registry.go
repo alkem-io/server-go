@@ -109,10 +109,9 @@ func registeredFamilies(inputs actors.Inputs, timezone string, inbox config.Inbo
 				}
 				maps.Copy(report, copied.Counts)
 				report["file"] = actors.Count{Read: int64(copied.SourceFiles),
-					Written: int64(copied.FilesWritten - len(copied.CopyIDs) - len(copied.PictureIDs) - len(copied.InlineIDs))}
+					Written: copied.Counts["FIL02"].Written}
 				report["canonical_file"] = actors.Count{Written: int64(copied.FilesWritten)}
 				report["file_ref"] = actors.Count{Read: int64(copied.SourceReferences), Written: int64(copied.ReferencesWritten)}
-				report["import_created_file/copy"] = actors.Count{Written: int64(len(copied.CopyIDs)), AlteredIDs: copied.CopyIDs}
 				report["import_created_file/picture"] = actors.Count{Written: int64(len(copied.PictureIDs)), AlteredIDs: copied.PictureIDs}
 				report["import_created_file/inline"] = actors.Count{Written: int64(len(copied.InlineIDs)), AlteredIDs: copied.InlineIDs}
 				for reason, ids := range copied.Losses {

@@ -153,6 +153,8 @@ type roomMember struct {
 	mode    model.CollaboratorMode
 	pending bool
 	bucket  *tokenBucket
+	// modified latches the member's first content change on this connection: the one activity it records
+	modified bool
 	// awarenessID is the member's y-protocols awareness client id, learned when
 	// it first sends an awareness frame; 0 means not yet seen.
 	awarenessID  ycrdt.Number
@@ -256,6 +258,8 @@ type Room struct {
 	// contributors is the set of actor ids that mutated the document in the
 	// current contribution window; flushed and reset on the window tick.
 	contributors map[uuid.UUID]struct{}
+	// edited holds the editor of each connection's first whiteboard change until a save attempt carries it
+	edited []uuid.UUID
 	// docUpdates counts the update events the doc observer has seen. The observer
 	// fires only when an apply added structs or deletions, so comparing it around
 	// an apply tells a real change from a no-op (the empty SyncStep2 handshake, a
@@ -2030,6 +2034,11 @@ func (r *Room) recordContribution(src connID) {
 	if !ok {
 		return
 	}
+	if m.actorID != nil && !m.modified && r.content == model.ContentTypeWhiteboard {
+		m.modified = true
+		r.members[src] = m
+		r.edited = append(r.edited, *m.actorID)
+	}
 	// Collect only when the feature is on — see contributionEnabled. An actor id
 	// recorded with the window disabled would never be emitted, only accumulated.
 	if m.actorID != nil && r.contributionEnabled() {
@@ -2230,6 +2239,10 @@ func (r *Room) persist(ctx context.Context) {
 	if !r.dirty {
 		return
 	}
+	// The save attempt consumes every pending edit when it starts: their activities commit with it or are lost with it,
+	// never carried again, so a retry after a failed or unacknowledged commit records none twice (at most once, as legacy).
+	editors := r.edited
+	r.edited = nil
 
 	snapshot, err := ycrdt.EncodeStateAsUpdateV2(r.doc, nil)
 	if err != nil {
@@ -2283,6 +2296,7 @@ func (r *Room) persist(ctx context.Context) {
 		ID:          r.id,
 		ContentType: r.content,
 		Version:     newVersion,
+		Editors:     editors,
 	}
 	if err := r.deps.Metadata.Save(ctx, meta); err != nil {
 		r.logger.Error("snapshot metadata save failed", zap.String("doc", string(r.id)), zap.Error(err))

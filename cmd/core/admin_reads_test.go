@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -993,8 +994,7 @@ func clientOperation(t *testing.T, document, name string) string {
 
 // TestCreditedNativeDocumentsInCore: the reads behind the
 // native pages, each client operation run verbatim through core's handler as the fixture entitled to it and once as a
-// caller without the privilege. The SpaceCommunityAdmin operation selects SpaceCan.privileges, the verdict-set
-// projection: blocked on its fold, it runs verbatim once that is on the collector.
+// caller without the privilege, SpaceCommunityAdmin's SpaceCan.privileges (the verdict-set projection) included.
 func TestCreditedNativeDocumentsInCore(t *testing.T) {
 	unsetDocumentOpen(t)
 	configureCollab(t)
@@ -1020,6 +1020,18 @@ func TestCreditedNativeDocumentsInCore(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("space community admin", func(t *testing.T) {
+		// SpaceCommunityAdmin: the admitted space admin holds INVITE, a member does not; both read
+		// the space's role policies under the space's READ
+		for name, caller := range map[string]uuid.UUID{"admin": f.admin, "member": f.member} {
+			data, codes := run(t, caller, clientSpaceCommunityAdmin, "SpaceCommunityAdmin", map[string]any{"space": f.space})
+			require.Empty(t, codes, name)
+			can := data["node"].(map[string]any)["can"].(map[string]any)
+			admitted := name == "admin"
+			require.Equal(t, admitted, can["invite"], name)
+			require.Equal(t, admitted, can["manageMembers"], name)
+			require.Equal(t, admitted, slices.Contains(can["privileges"].([]any), any("INVITE")), name)
+			require.NotEmpty(t, data["rolePolicies"], name)
+		}
 		_, codes := run(t, f.admin, clientSpaceCommunityAdmin, "SpaceCommunityMembers", map[string]any{"space": f.space, "first": 500})
 		require.Empty(t, codes)
 		_, codes = run(t, f.admin, clientSpaceCommunityAdmin, "SpaceCommunityInviteTarget", map[string]any{"space": f.space})

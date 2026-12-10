@@ -143,7 +143,10 @@ WITH facts AS (DELETE FROM entity_fact WHERE entity_id=ANY($1::uuid[])),
  attrs AS (DELETE FROM entity_attribute WHERE entity_id=ANY($1::uuid[])),
  permissions AS (DELETE FROM credential WHERE resource_id=ANY($1::uuid[])),
  refs AS (DELETE FROM entity_reference WHERE owner_entity_id=ANY($1::uuid[])),
- owned AS (UPDATE file SET owner_entity_id=NULL WHERE owner_entity_id=ANY($1::uuid[])),
+ owned AS (DELETE FROM file WHERE owner_entity_id=ANY($1::uuid[]) RETURNING id),
+ released AS MATERIALIZED (SELECT array_agg(id ORDER BY id) AS ids FROM owned),
+ tokens AS (DELETE FROM access_tokens t USING released r -- on the released key interval, as DetachFileReferences
+  WHERE t.file_id BETWEEN r.ids[1] AND r.ids[cardinality(r.ids)] AND t.file_id=ANY(r.ids)),
  images AS (DELETE FROM gallery_item WHERE owner_entity_id=ANY($1::uuid[])),
  labels AS (DELETE FROM label WHERE entity_id=ANY($1::uuid[])),
  profiles AS (DELETE FROM profile WHERE entity_id=ANY($1::uuid[])),
@@ -607,6 +610,27 @@ UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM changed)
 func (q *Queries) SetPostOrder(ctx context.Context, ids []uuid.UUID) error {
 	_, err := q.db.Exec(ctx, SetPostOrder, ids)
 	return err
+}
+
+const SetPostPublisher = `-- name: SetPostPublisher :execrows
+UPDATE post SET published_at=COALESCE($1::timestamptz,published_at),
+ published_by=COALESCE($2::uuid,published_by),updated_at=now()
+WHERE post.id=$3::uuid AND ($2::uuid IS NULL
+ OR EXISTS(SELECT 1 FROM entity WHERE entity.id=$2::uuid AND entity.entity_type='user'))
+`
+
+type SetPostPublisherParams struct {
+	PublishedAt *time.Time
+	Publisher   *uuid.UUID
+	ID          uuid.UUID
+}
+
+func (q *Queries) SetPostPublisher(ctx context.Context, arg SetPostPublisherParams) (int64, error) {
+	result, err := q.db.Exec(ctx, SetPostPublisher, arg.PublishedAt, arg.Publisher, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const SetTemplatePostKinds = `-- name: SetTemplatePostKinds :exec

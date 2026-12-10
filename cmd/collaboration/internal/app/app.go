@@ -115,6 +115,8 @@ func (a *App) startPreviewRecovery(ctx context.Context, deps service.Deps, logge
 // content.
 func buildMemoHandler(deps service.Deps, manager *service.Manager) *chi.Mux {
 	router := httpAdapter.NewMemoMarkdownRouter(service.NewMemoMarkdownReader(deps.Metadata, deps.PreviewCheckpoint))
+	httpAdapter.MountSavedText(router, "/internal/whiteboards/{id}/search-text", "text/plain; charset=utf-8",
+		service.NewWhiteboardTextReader(deps.Metadata, deps.PreviewCheckpoint))
 	httpAdapter.MountCurrentReads(router, manager.WhiteboardPDF, manager.MemoHTML)
 	return router
 }

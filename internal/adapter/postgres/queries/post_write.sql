@@ -65,6 +65,12 @@ UPDATE post SET
  published_by=CASE WHEN sqlc.arg(status)::text='published' THEN sqlc.arg(actor)::uuid ELSE published_by END,updated_at=now()
  WHERE id IN (SELECT entity_id FROM status);
 
+-- name: SetPostPublisher :execrows
+UPDATE post SET published_at=COALESCE(sqlc.narg(published_at)::timestamptz,published_at),
+ published_by=COALESCE(sqlc.narg(publisher)::uuid,published_by),updated_at=now()
+WHERE post.id=sqlc.arg(id)::uuid AND (sqlc.narg(publisher)::uuid IS NULL
+ OR EXISTS(SELECT 1 FROM entity WHERE entity.id=sqlc.narg(publisher)::uuid AND entity.entity_type='user'));
+
 -- name: SetEventSchedule :exec
 UPDATE post SET starts_at=sqlc.narg(starts_at)::timestamptz,ends_at=sqlc.narg(ends_at)::timestamptz,
  starts_on=sqlc.narg(starts_on)::text::date,ends_on=sqlc.narg(ends_on)::text::date,timezone=sqlc.narg(timezone)::text,
@@ -164,7 +170,10 @@ WITH facts AS (DELETE FROM entity_fact WHERE entity_id=ANY(sqlc.arg(ids)::uuid[]
  attrs AS (DELETE FROM entity_attribute WHERE entity_id=ANY(sqlc.arg(ids)::uuid[])),
  permissions AS (DELETE FROM credential WHERE resource_id=ANY(sqlc.arg(ids)::uuid[])),
  refs AS (DELETE FROM entity_reference WHERE owner_entity_id=ANY(sqlc.arg(ids)::uuid[])),
- owned AS (UPDATE file SET owner_entity_id=NULL WHERE owner_entity_id=ANY(sqlc.arg(ids)::uuid[])),
+ owned AS (DELETE FROM file WHERE owner_entity_id=ANY(sqlc.arg(ids)::uuid[]) RETURNING id),
+ released AS MATERIALIZED (SELECT array_agg(id ORDER BY id) AS ids FROM owned),
+ tokens AS (DELETE FROM access_tokens t USING released r -- on the released key interval, as DetachFileReferences
+  WHERE t.file_id BETWEEN r.ids[1] AND r.ids[cardinality(r.ids)] AND t.file_id=ANY(r.ids)),
  images AS (DELETE FROM gallery_item WHERE owner_entity_id=ANY(sqlc.arg(ids)::uuid[])),
  labels AS (DELETE FROM label WHERE entity_id=ANY(sqlc.arg(ids)::uuid[])),
  profiles AS (DELETE FROM profile WHERE entity_id=ANY(sqlc.arg(ids)::uuid[])),

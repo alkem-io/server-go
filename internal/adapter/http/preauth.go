@@ -10,11 +10,15 @@ import (
 
 // Pre-auth state: the login→callback hop carries
 // state/nonce/PKCE-verifier/returnTo in ONE HS256 JWS cookie — upstream
-// name, path-scoped to the OIDC endpoints, 10 minutes.
+// name, path-scoped to the OIDC endpoints. It lives 30 minutes, the same as
+// Hydra's default login/consent request (unset in every deployment). Core
+// issues the cookie first, and a sign-in still needs a valid provider flow.
+// Element Classic SSO signs its browser state for the same lifetime; the
+// native handoff's one-use code keeps its own 60 seconds.
 const (
 	preAuthCookieName = "alkemio_oidc_pre_auth"
 	preAuthPath       = "/api/auth/oidc"
-	preAuthTTL        = 600 * time.Second
+	preAuthTTL        = 30 * time.Minute
 )
 
 type preAuthState struct {

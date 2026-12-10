@@ -14,6 +14,7 @@ mutation tx ──► outbox row ──► relay ──► JetStream stream ALKE
                                                                           ├─ search-reindex → full index pass
                                                                           ├─ reporting      → Elasticsearch contribution index
                                                                           ├─ identity       → identity provider lifecycle
+                                                                          ├─ matrix-device-revocation → Matrix device grants
                                                                           └─ invitation_claim → membership invitations
 ```
 
@@ -66,11 +67,11 @@ The seed declares these families:
 
 | Family | Kinds |
 |---|---|
-| Activity | `activity.calendar.event.created.v1`, `activity.callout.link.added.v1`, `activity.discussion.comment.v1`, `activity.memo.created.v1`, `activity.post.comment.v1`, `activity.subspace.created.v1`, `activity.update.sent.v1`, `activity.whiteboard.created.v1`, `activity.whiteboard.content.modified.v1` |
+| Activity | `activity.calendar.event.created.v1`, `activity.callout.link.added.v1`, `activity.discussion.comment.v1`, `activity.memo.created.v1`, `activity.post.comment.v1`, `activity.subspace.created.v1`, `activity.update.sent.v1`, `activity.whiteboard.created.v1`, `activity.whiteboard.content.modified.v1`, `activity.whiteboard.framing.content.modified.v1` |
 | Content | `post.published.v1`, `post.response.created.v1`, `post.changed.v1`, `post.poll_voted.v1`, `post.poll_edited.v1`, `post.reaction_added.v1`, `forum.discussion.created.v1` |
 | Membership | `member.joined.v1`, `membership.requested.v1`, `membership.decided.v1` |
-| Messaging | `chat.message.changed.v1`, `contact.message.v1` |
-| Identity | `identity.registered.v1`, `identity.email_verified.v1`, `identity.email_changed.v1`, `identity.password_changed.v1`, `identity.second_factor_changed.v1`, `identity.user_profile_removed.v1`, `identity.deactivate.v1`, `identity.reactivate.v1`, `identity.delete.v1` |
+| Messaging | `chat.message.changed.v1`, `chat.message.text.changed.v1`, `contact.message.v1` |
+| Identity | `identity.registered.v1`, `identity.email_verified.v1`, `identity.email_changed.v1`, `identity.password_changed.v1`, `identity.second_factor_changed.v1`, `identity.user_profile_removed.v1`, `identity.deactivate.v1`, `identity.reactivate.v1`, `identity.delete.v1`, `identity.matrix_device.revoke.v1` |
 | Platform | `space.created.v1`, `platform.role.changed.v1`, `platform.settings.changed.v1`, `template.defaults_cleared.v1` |
 | Documents | `document.opened.v1`, `document.viewed.v1`, `document.edited.v1`, `document.deleted.v1`, `collab.seed.v1`, `collab.reset.v1`, `file.copy.v1` |
 | Search | `entity.changed.v1`, `search.reindex.v1` |
@@ -134,6 +135,7 @@ At startup `serveWithOutbox` groups the registry's bindings by capability and cr
 | `search-reindex` | `search-reindex` | A full pass over the index |
 | `reporting` | `reporting` | Documents in the contribution index |
 | `identity` | `identity.lifecycle` | Deactivate, reactivate and delete at the identity provider |
+| `matrix-device-revocation` | `matrix-device-revocation` | A Matrix device grant revoked after its token was revoked at the provider (see [Identity and sessions](identity-and-sessions.md#token-revocation)) |
 | `invitation_claim` | `membership.invitation_claim` | Pending invitations claimed by a newly registered or verified user |
 
 `reporting` is disabled when no reporting index is configured, and `search` and `search-reindex` are disabled when no Elasticsearch URL is configured. A disabled capability gets no consumer and is left out of retention accounting.
@@ -179,7 +181,9 @@ The `activity.materialize` handler re-reads the source outbox row, verifies that
 
 Kinds bound to `activity` include the `activity.*` family, `post.published.v1`, `post.response.created.v1` and `member.joined.v1`.
 
-The GraphQL queries `activity` and `spaceActivity` (`internal/adapter/graphql/schema/notifications.graphql`) page over the table with a cursor of `(created_at, row id)`. The read runs inside the caller's read scope and the database marks each candidate row visible or not for that caller; only visible rows are returned, and a page made entirely of hidden rows still advances the cursor.
+The two whiteboard content kinds are enqueued by the collaboration service's save, not by a GraphQL mutation. A live editing connection is noted the first time it changes a whiteboard; the next save records the document's new version and, in the same transaction, one fact per noted connection, attributed to that connection's editor (`SaveCollaborationDocument` in `internal/adapter/postgres/collaboration.go`). `activity.whiteboard.framing.content.modified.v1` is for a whiteboard that is a callout's content, `activity.whiteboard.content.modified.v1` for one that is a response. A save attempt carries its editors once, so a failed save records no activity for them.
+
+The GraphQL queries `activity` and `spaceActivity` (`internal/adapter/graphql/schema/notifications.graphql`) page over the table with a cursor of `(created_at, row id)`. The read runs inside the caller's read scope and the database marks each candidate row visible or not for that caller; only visible rows are returned, and a page made entirely of hidden rows still advances the cursor. When `totalCount` is selected, the same statement counts the rows the caller may see that match the filters, independent of the cursor.
 
 ## Notifications
 
@@ -216,6 +220,10 @@ The `notifications.intake` handler (`MaterializeNotification` in `internal/adapt
 6. **Render and store.** The renderer produces the per-channel payload. In-app rows go to `notification`; email and push rows go to `notification_delivery`. An `inbox` live signal is sent to each recipient after commit.
 
 If the source or its sender has been removed or erased by the time intake runs, the fact is suppressed and logged rather than failed. A fact that removes a chat message deletes the notification rows produced for that message.
+
+### Recipient preview
+
+`notificationRecipients(eventData: {sourceKind, purpose, entityId, triggeredBy, context}, first, after)` answers who would be notified by a fact without enqueuing it (`internal/app/notification_preview.go`, `internal/adapter/postgres/notification_preview.go`). It requires `PLATFORM_SETTINGS_ADMIN` on the platform and `READ` on `entityId`. `sourceKind` is an outbox kind, `entityId` its aggregate and `context` its payload, which must satisfy the kind's schema. The query runs the resolve, decide and channel-selection steps of intake against current state, writes nothing, and returns the recipients per channel (`emailRecipients`, `inAppRecipients`, `pushRecipients`) as id and display name, optionally narrowed to one `purpose`. Pages are ordered by recipient id and continue from a sealed cursor bound to the same arguments.
 
 ### In-app inbox
 
@@ -288,7 +296,16 @@ The search index holds nothing that is not derived from PostgreSQL. Every write 
 - index writes carry no version;
 - deleting the index loses nothing: a full pass rebuilds it from the database.
 
-Search is on when `ELASTICSEARCH_URL` is set. The client (`internal/adapter/search/index.go`) uses one index named `phoenix-entities-v<mapping version>`, an optional API key and an optional CA certificate as the only trust root. Every call has a 10-second timeout and client retries are disabled. Building the client contacts nothing, so core starts and serves while Elasticsearch is down.
+Search is on when `ELASTICSEARCH_URL` is set; core then also requires `COLLAB_EDIT_URL` and `FILE_INTERNAL_URL`, the private addresses it reads document text from, and refuses to start without them. The client (`internal/adapter/search/index.go`) uses an optional API key and an optional CA certificate as the only trust root. Every call has a 10-second timeout and client retries are disabled. Building the client contacts nothing, so core starts and serves while Elasticsearch is down.
+
+Writes and reads use different names (`internal/adapter/search/alias.go`):
+
+| Name | Use |
+|---|---|
+| `phoenix-entities-v<mapping version>` | The physical index for the compiled mapping. Every write, count and sweep goes to it. |
+| `phoenix-entities` | An alias with exactly one target. Every query reads through it. |
+
+On first use core creates the physical index and, when the alias does not exist, points it at `phoenix-entities-v1` if that index exists and at the compiled index otherwise. The alias moves to the compiled index only at the end of a full pass (see [Full pass and reconcile](#full-pass-and-reconcile)), so queries keep reading the previous index while a new one fills. `deploy/elasticsearch/search-api-key.json` is the API key definition: read and alias management on the alias and the earlier indices, and write access to the current one.
 
 ### What is indexed
 
@@ -302,6 +319,9 @@ The mapping (`internal/adapter/search/mapping.go`) is strict — unknown fields 
 | `ancestors` | keyword | Ids of every ancestor |
 | `stage_id` | keyword | The stage of the containing callout |
 | `display_name`, `tagline`, `description`, `location`, `tags` | text | Profile text, each truncated to 32 KiB |
+| `why`, `who` | text | A space's purpose texts, each truncated to 32 KiB |
+| `content` | text | The body of a document, or the text of a chat message |
+| `message_ts`, `message_revision` | long, keyword | For a chat message: its timestamp and the id of the revision whose text is indexed |
 
 Which entities are indexed is declared by the seeded `search_categories` choice set. Each category is a set of `(entity type, kinds, position)` tuples:
 
@@ -315,11 +335,29 @@ Which entities are indexed is declared by the seeded `search_categories` choice 
 
 An entity is not indexed when it is a tombstone, is template-authoring content, has a type excluded from search listing, or matches no tuple. For spaces and actors the indexed text fields are fields their public face discloses.
 
+Two kinds of entry are indexed outside the categories:
+
+- **Templates.** A template whose parent is an innovation pack gets an entry with its template kind, the pack as its only ancestor, and its name, description and tags. The GraphQL `search` query never returns these; the MCP template search reads them.
+- **Chat messages.** A text or media message of a room gets an entry of type `message` with the room as its only ancestor and the current text (the latest edit, when there is one) as `content`. A redacted message, a message without text and a message of a template-authoring room have none. Message search on the Matrix client API reads them.
+
+#### Document bodies
+
+The `content` of a document entry is read, at indexing time, from the service that owns the body (`internal/search/document_text.go`):
+
+| Document | Source | Limit |
+|---|---|---|
+| Memo (`richtext`) | Collaboration, `GET /internal/memos/{id}/markdown`: the saved memo as Markdown | 32 KiB |
+| Whiteboard (`excalidraw`) | Collaboration, `GET /internal/whiteboards/{id}/search-text`: the text elements of the saved scene, deleted ones left out (`cmd/collaboration/internal/domain/service/whiteboard_search_text.go`) | 32 KiB |
+| Office document or PDF | File, `GET /internal/blob/{hash}/search-text?mime=`: text extracted from the stored file (`cmd/file/document_search_text.go`) | 1,000,000 UTF-16 code units |
+
+File extracts text from PDF, CSV, RTF, Word, Excel, PowerPoint and OpenDocument text, spreadsheet and presentation files. A source file over 15 MiB or of another type has no body text. Each read has a 5-second timeout. A body that cannot be read is indexed as empty, with a warning in the log; the entry itself is still written.
+
 ### How facts keep the index current
 
-The `search` capability is bound to `entity.changed.v1`, `space.created.v1`, `activity.subspace.created.v1`, `post.published.v1`, `post.response.created.v1`, `identity.registered.v1` and `document.deleted.v1`. `search.Keys` turns a message into reconcile targets:
+The `search` capability is bound to `entity.changed.v1`, `space.created.v1`, `activity.subspace.created.v1`, `post.published.v1`, `post.response.created.v1`, `identity.registered.v1`, `document.deleted.v1`, `chat.message.changed.v1` and `chat.message.text.changed.v1`. `search.Keys` turns a message into reconcile targets:
 
 - creation facts name their aggregate **and its subtree**;
+- the two chat kinds name the message in their payload;
 - `entity.changed.v1` names the subjects in its payload, some flagged as subtrees;
 - any other bound kind names its aggregate.
 
@@ -329,38 +367,55 @@ The `search` capability is bound to `entity.changed.v1`, `space.created.v1`, `ac
 2. for a target that is gone or a tombstone, deletes its entry and every entry naming it as an ancestor;
 3. for a target that exists but is no longer indexable, deletes its entry, and sweeps its descendants if it had one;
 4. otherwise writes its entry and, for a subtree target, the entries of all its current descendants;
-5. sends writes and deletes through the bulk API in requests of at most 500 actions, checking every item.
+5. for a message target, writes the entry of its current text, or deletes the entry when the message has no searchable text left;
+6. sends writes and deletes through the bulk API in requests of at most 500 actions and about 16 MiB, checking every item.
+
+A document's entry follows its body: a committed collaboration save of a memo or whiteboard, and a new stored version of an office document or PDF, each enqueue `entity.changed.v1` for the document.
 
 A message is acknowledged only when every target it named succeeded. A rejected item, a failed request or a `429` fails the affected messages, which follow the normal retry and quarantine path.
 
-A build-time gate, `tools/gates/check_search_facts.py`, keeps the fact coverage complete. It finds every SQL write to a column the index holds (profile text, labels, an entity's parent or type, a post's stage or kind, a document's role or type) and requires a row in `tools/gates/search-facts.tsv` naming either the fact that write enqueues together with the test proving it, or a listed exemption reason.
+A build-time gate, `tools/gates/check_search_facts.py`, keeps the fact coverage complete. It finds every SQL write to a column the index holds (profile text, labels, an entity's parent or type, a post's stage or kind, a document's role, type, content file or content version, a file's content hash) and requires a row in `tools/gates/search-facts.tsv` naming either the fact that write enqueues together with the test proving it, or a listed exemption reason.
 
 ### Full pass and reconcile
 
 A full pass is the outbox command `search.reindex.v1`, handled by the `search-reindex` consumer with a 30-minute acknowledgement wait (`internal/search/pass.go`):
 
-1. page through every entity of an indexed type in the database, 500 ids at a time, and write the entry of each indexable one;
-2. page through every entry in the index, 1,000 at a time, and delete those whose entity is absent or no longer indexable.
+1. page through every entity of an indexed type and every template in the database, 500 ids at a time, and write the entry of each indexable one;
+2. page through every message, 500 ids at a time, and write the entry of each one that has searchable text;
+3. page through every entry in the index, 1,000 at a time, and delete those whose entity or message is absent or no longer indexable;
+4. publish: refresh the index and, when the alias `phoenix-entities` does not yet point at it, move the alias from the previous index to this one in one alias update.
 
 The pass runs beside the incremental consumer and is safe to repeat. It is enqueued from three places:
 
 | Trigger | Detail |
 |---|---|
-| Empty index | On first use, core ensures the index exists and, if it holds no entries, enqueues a pass |
+| Empty or unpublished index | On first use, core ensures the index and the alias exist and, if the index holds no entries or the alias does not point at it yet, enqueues a pass |
 | Schedule | Every day at 02:00 UTC (`runSearchMaintenance` in `cmd/core/search.go`) |
 | Operator | `ops(command: "reindex")`, which requires `PLATFORM_OPERATIONS_ADMIN` on the platform and writes its audit entry in the same transaction as the command |
 
-A changed mapping changes the index name, so a new mapping version starts from an empty index and fills itself by the same pass. An existing index whose stored mapping differs from the compiled one is not written to.
+A changed mapping changes the index name, so a new mapping version starts from an empty index and fills itself by the same pass, while queries are served from the previous index through the alias until the pass publishes. An existing index whose stored mapping differs from the compiled one is not written to.
 
 ### Querying
 
 `search(input: SearchInput!)` (`internal/adapter/graphql/schema/search.graphql`, `internal/app/search.go`) returns one bucket per requested category, in seeded order.
 
-- Input: 1 to 5 terms of at most 128 characters; optional `scope` (a space), `stage`, `categories`, `types` (`SPACE` or `SUBSPACE`); `size` times the number of categories at most 40.
-- Terms are matched as plain text with a `multi_match` over display name (weight 3), tags (weight 2), tagline, description and location. They are never parsed as a query language.
+- Input: 1 to 5 terms of at most 128 characters; optional `scope` (a space), `stage`, `categories`, `types`; `size` times the number of categories at most 40.
+- `types` takes `SearchResultType` values: `SPACE`, `SUBSPACE`, `CALLOUT`, `POST`, `WHITEBOARD`, `MEMO`, `COLLABORA_DOCUMENT`, `USER`, `ORGANIZATION` (`internal/app/search_types.go`). A type only narrows a category's declared tuples and never adds to them: `CALLOUT` and `POST` select posts by position, `WHITEBOARD` and `MEMO` select those document kinds, `COLLABORA_DOCUMENT` selects every other document kind, and `SPACE` and `SUBSPACE` select spaces by depth. A category that none of the given types applies to is left unrestricted.
+- Terms are matched as plain text with a `multi_match` over display name (weight 3), tags (weight 2), tagline, description, location, content and a space's purpose texts. They are never parsed as a query language.
 - Elasticsearch returns up to 1,000 ranked candidate ids per bucket and no content.
 - The database then judges every candidate as the requesting actor in one evaluation: `READ_META` on a space or actor candidate; for content, `READ` on the candidate and on each of its ancestors. Only admitted candidates are returned, and paging and totals count admitted candidates only. A `scope` or `stage` the caller cannot read answers as one with no matches.
 - Returned hits are rendered from the database, not from the index. A second index query supplies the matched terms.
 - Bucket cursors are sealed and bound to the request's terms, scope, stage, types and category.
 
 At most eight searches are evaluated at once per core process, and the index work of one request is bounded to five seconds. When search is off, the index is unreachable, or the deadline passes, the query fails as unavailable; it does not return a partial answer.
+
+### Search through MCP
+
+Two MCP tools read the same index (`internal/adapter/http/mcp_search.go`, `internal/adapter/http/mcp_templates.go`, `internal/app/search_mcp.go`):
+
+- `search_content(query, limit)` splits the query into at most five terms and runs the search above over every category as the calling actor. It returns one list of matches ordered by score, each with a type (`space`, `subspace`, `callout`, `post`, `memo`, `whiteboard`, `collabora_document`, `user`, `organization`), id, display name, the containing space and callout when the caller can see them, and a URL.
+- `navigate_templates` with `action: "search"` ranks templates by name, description and tags, optionally within one innovation pack or one template type. A hit is returned only when the caller has `READ` on both the template and its pack, and only templates of listed packs are returned. It answers as unavailable until the alias points at the compiled index.
+
+### Message search
+
+`POST /_matrix/client/v3/search` serves Matrix message search from the same index (`internal/adapter/matrixclient/search.go`, `internal/app/native_message_search.go`); see [Messaging and Matrix](messaging-and-matrix.md#message-search).

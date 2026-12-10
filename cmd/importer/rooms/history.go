@@ -32,8 +32,12 @@ var historyReadsSQL string
 // StageHistory resolves source file IDs before the byte inventory is read.
 func StageHistory(ctx context.Context, source, synapse, target pgx.Tx) error {
 	var rooms, staged, stagingKeys, payload, media []byte
-	if err := target.QueryRow(ctx, `SELECT COALESCE(jsonb_agg(source_id ORDER BY source_id),'[]')
- FROM import_entity_ids WHERE source_table='room'`).Scan(&rooms); err != nil {
+	if err := target.QueryRow(ctx, `SELECT COALESCE(jsonb_agg(jsonb_build_object('source_id',source_id,'target_id',target_id) ORDER BY source_id),'[]')
+ FROM (
+  SELECT source_id,target_id FROM import_entity_ids WHERE source_table='room'
+  UNION SELECT r.id,NULL FROM import_rooms r WHERE r.refusal='room_member_cardinality'
+    AND NOT EXISTS(SELECT FROM import_entity_ids e WHERE e.source_table='room' AND e.source_id=r.id)
+ ) rooms`).Scan(&rooms); err != nil {
 		return err
 	}
 	if err := source.QueryRow(ctx, `SELECT

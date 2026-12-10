@@ -64,11 +64,12 @@ All are registered in `internal/adapter/http/router.go`.
 
 | Endpoint | Caller | Behaviour |
 |---|---|---|
-| `GET /api/oidc/login` | Browser, redirected by Hydra | Reads the browser's Kratos session through Kratos's `sessions/whoami`. With a live session it accepts the login challenge with the Kratos identity as subject and the methods actually used as `amr`. Without one it redirects to the Kratos login flow, which returns here. |
+| `GET /api/oidc/login` | Browser, redirected by Hydra | Reads the browser's Kratos session through Kratos's `sessions/whoami`. With a live session it accepts the login challenge with the Kratos identity as subject and the methods actually used as `amr`. Without one it redirects to the Kratos login flow, which returns here. When Kratos answers that the session still owes its second factor, the redirect asks the login flow for the second step (`aal=aal2`); otherwise the second step is not requested. |
 | `GET /api/oidc/consent` | Browser, redirected by Hydra | Applies the client's declared rule: an undeclared client, scope or audience is rejected; otherwise the declared scopes, audience and claims are granted. There is no consent screen. |
 | `GET /api/oidc/logout` | Browser, redirected by Hydra | Accepts the logout challenge. |
 | `POST /api/oidc/register` | A stock client | Dynamic client registration limited to the broker rows. Metadata that exactly matches a declared row returns that row's fixed client id; anything else is refused. Unknown fields are refused. |
 | `POST /api/oidc/hook` | Hydra | Token hook, called on code exchange and on refresh. |
+| `POST /api/oidc/revoke` | An OAuth2 client, through the gateway | Token revocation (see [Token revocation](#token-revocation)). Mounted when `HYDRA_PUBLIC_INTERNAL_URL` is set. |
 | `GET /_matrix/client/v1/auth_metadata` | Matrix clients | OAuth2 discovery metadata for Matrix clients. |
 
 Login and consent for a client that receives `alkemio_actor_id` require the Kratos identity to be linked to an active actor (see [Linking an identity to a user](#linking-an-identity-to-a-user)).
@@ -76,6 +77,18 @@ Login and consent for a client that receives `alkemio_actor_id` require the Krat
 The token hook answers `204` to keep the token's claims, `200` with replacement claims, or `403` to deny the exchange. On refresh it rechecks that the Hydra client still matches its declaration, that the stored grant is still one the consent rule would give, and that the subject is still linked to an admitted actor. If the linked actor has changed it reissues the claims with the current actor id.
 
 The gateway does not route `/api/oidc/hook` from the public side. Hydra calls it directly on the private network.
+
+A login or consent challenge that Hydra no longer has — unknown, already handled or expired — redirects the browser to the sign-in screen (`/login?app_signin=failed`), where the person can start again (`internal/adapter/hydra/admin.go`, `internal/adapter/http/oidc_provider_handlers.go`). A logout challenge is not treated this way: an unknown one answers `400 invalid_challenge`. A provider failure answers `503`.
+
+### Token revocation
+
+The gateway sends `POST /hydra/oauth2/revoke` to core's `/api/oidc/revoke` instead of to Hydra (`deploy/dev/traefik.yml`, `internal/adapter/http/oidc_revocation.go`). Core forwards the request to Hydra's revocation endpoint at `HYDRA_PUBLIC_INTERNAL_URL`, with one exception. When Matrix is configured and the request is a public-client form request (`client_id` and `token`, no `Authorization` header) for a live access or refresh token of a Matrix device grant, core revokes the whole device instead (`internal/app/oidc_matrix_revocation.go`):
+
+1. It introspects the token and finds the device grant it belongs to.
+2. It enqueues `identity.matrix_device.revoke.v1` for the device's actor, so that the revocation is retried by the `matrix-device-revocation` consumer if the next step fails.
+3. It deletes the grant family at Hydra and, once that is confirmed, marks the device's grant revoked.
+
+A request that does not match — another client, an inactive token, a confidential client — is forwarded to Hydra unchanged. A failure in the Matrix path answers `503 temporarily_unavailable`.
 
 ## The platform session
 
@@ -93,14 +106,14 @@ A browser does not hold tokens. Core acts as a backend-for-frontend: it runs the
 | `GET /api/auth/oidc/app-handoff` | Redeems a native-app handoff code (see below). |
 | `POST /api/auth/offers/exchange` | Exchanges a share-link offer for a guest session. |
 
-`returnTo` accepts only a same-origin relative path (`internal/adapter/http/returnto.go`). An OIDC flow failure on the callback answers `400` with a plain page; a session store failure answers `503`.
+`returnTo` accepts only a same-origin relative path (`internal/adapter/http/returnto.go`). An OIDC flow failure on the callback redirects to the sign-in screen (`/login?app_signin=failed`), or to the app's callback scheme with an error for a native-app sign-in; a session store failure answers `503`.
 
 ### Cookies
 
 | Cookie | Content | Attributes |
 |---|---|---|
 | Session cookie, name from `OIDC_SESSION_COOKIE_NAME` (default `alkemio_session`) | `<session id>.<base64url HMAC-SHA256 of the id>`, keyed by `SESSION_SIGNING_KEY` | `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` and `Domain` from configuration |
-| `alkemio_oidc_pre_auth` | HS256-signed state, nonce, PKCE verifier and return path, keyed by `PRE_AUTH_COOKIE_SIGNING_KEY` | `HttpOnly`, `SameSite=Lax`, `Path=/api/auth/oidc`, 10 minutes |
+| `alkemio_oidc_pre_auth` | HS256-signed state, nonce, PKCE verifier and return path, keyed by `PRE_AUTH_COOKIE_SIGNING_KEY` | `HttpOnly`, `SameSite=Lax`, `Path=/api/auth/oidc`, 30 minutes |
 | Kratos session cookie, name from `KRATOS_SESSION_COOKIE_NAME` (default `ory_kratos_session`) | Owned by Kratos; core only forwards it to Kratos when answering a login challenge | Set by Kratos |
 
 The session cookie carries no claims. A value whose signature does not verify is treated as an invalid credential and the cookie is cleared.
@@ -266,6 +279,8 @@ Creation and linking each write an `identity_provisioning` audit entry.
 
 For an identity that already has a binding, core projects the verified email, verification state, accepted terms, password change time, credential types and linked providers onto the user. When Kratos reports the identity deleted, the binding is retired and the user actor is kept.
 
+Kratos also reports a changed second factor. Its settings flow calls `POST /internal/kratos/second-factor-changed?method=<totp|webauthn|lookup_secret>` on core's internal listener after a TOTP, WebAuthn or recovery-code change (`deploy/dev/kratos/hooks.json`, `internal/adapter/http/identity_second_factor.go`). For an identity bound to a user, core writes an `authentication` audit entry with action `second_factor_changed` and enqueues `identity.second_factor_changed.v1` in one transaction (`internal/app/identity_capture_factor.go`); the fact produces the `second_factor_changed` security notice to that user. The audit entry's id is derived from the hook's trigger id, so a repeated hook call writes nothing. A call for an identity without a live user binding is ignored.
+
 Core also writes to Kratos through its admin API (`internal/adapter/kratos/`): it deactivates and reactivates an identity when an actor is parked or restored, deletes it when an actor is scrubbed, changes the email, ends the identity's Kratos sessions, and removes second-factor credentials during a support reset.
 
 The operator command `core identity reconcile-unconfirmed [--confirm]` re-examines bindings in the `unconfirmed` state against Kratos.
@@ -323,9 +338,10 @@ Core refuses to start unless `IDENTITY_ENABLED` is `true`.
 | Variable | Default | Meaning |
 |---|---|---|
 | `PUBLIC_BASE_URL` | `http://localhost:3000` | Browser-facing origin of the platform. Fills the `public_origin` placeholder in client declarations. |
-| `HYDRA_ISSUER_URL` | `http://localhost:3000/` | Issuer, matched exactly, trailing slash included. |
+| `HYDRA_ISSUER_URL` | `http://localhost:3000/` | Issuer, matched exactly, trailing slash included. Served to clients as `config.authentication.issuer`. |
 | `HYDRA_JWKS_URL` | `http://localhost:3000/.well-known/jwks.json` | Signing keys for bearer verification. |
 | `HYDRA_ADMIN_URL` | `http://localhost:3000/hydra/admin` | Hydra admin API. |
+| `HYDRA_PUBLIC_INTERNAL_URL` | `http://localhost:4444` | Hydra's public API on the private network, used to forward token revocation. Must be plain HTTP and a different host and port from the issuer. |
 | `ALKEMIO_WEB_CLIENT_ID` | `alkemio-web-go` | The browser session client. Must be a declared client that receives the actor claim. |
 | `OIDC_WEB_REDIRECT_URI` | `http://localhost:3000/api/auth/oidc/callback` | Callback URL of the session flow. |
 | `BEARER_AUD_ALLOW_LIST` | `alkemio-web, synapse-client, element-client, ecosystem-analytics` | Audiences accepted on bearer tokens. |

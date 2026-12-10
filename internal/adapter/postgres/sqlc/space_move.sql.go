@@ -163,11 +163,15 @@ func (q *Queries) SetSpaceMoveAccount(ctx context.Context, arg SetSpaceMoveAccou
 }
 
 const SpaceMovePendingRequests = `-- name: SpaceMovePendingRequests :many
-SELECT r.id,r.kind::text AS kind,r.state::text AS state
-FROM entity_subtree($1::uuid) node(id,entity_type,depth)
-JOIN entity e ON e.parent_id=node.id JOIN membership_request r ON r.id=e.id
-WHERE node.entity_type='space' AND ($2::boolean OR node.depth=0)
- AND ((r.kind='membership_invitation' AND r.state IN ('invited','accepting'))
+WITH RECURSIVE moved AS (
+ SELECT $1::uuid AS id
+ UNION ALL
+ SELECT c.id FROM moved m CROSS JOIN LATERAL (SELECT id FROM entity WHERE entity_type='space' AND parent_id=m.id AND id<>parent_id OFFSET 0) c
+ WHERE $2::boolean
+)
+SELECT r.id,r.kind::text AS kind,r.state::text AS state FROM (SELECT id,kind,state FROM membership_request
+ WHERE id=ANY(ARRAY(SELECT id FROM entity WHERE entity_type='membership_request' AND parent_id=ANY(ARRAY(SELECT id FROM moved)))) OFFSET 0) r
+WHERE ((r.kind='membership_invitation' AND r.state IN ('invited','accepting'))
    OR (r.kind='membership_application' AND r.state IN ('new','approving')))
 `
 
@@ -182,6 +186,7 @@ type SpaceMovePendingRequestsRow struct {
 	State string
 }
 
+// the requests of the spaces walked as in SpaceMoveRoleHolders, read by their keys, then the open ones kept
 func (q *Queries) SpaceMovePendingRequests(ctx context.Context, arg SpaceMovePendingRequestsParams) ([]SpaceMovePendingRequestsRow, error) {
 	rows, err := q.db.Query(ctx, SpaceMovePendingRequests, arg.Space, arg.IncludeDescendants)
 	if err != nil {
@@ -203,22 +208,28 @@ func (q *Queries) SpaceMovePendingRequests(ctx context.Context, arg SpaceMovePen
 }
 
 const SpaceMovePlacement = `-- name: SpaceMovePlacement :one
-WITH origin AS MATERIALIZED (
+WITH RECURSIVE origin AS MATERIALIZED (
  SELECT a.id,a.depth FROM entity_ancestors($2::uuid) a(id,entity_type,depth) WHERE a.entity_type='space'
 ), target AS MATERIALIZED (
  SELECT a.id,a.depth FROM entity_ancestors($1::uuid) a(id,entity_type,depth) WHERE a.entity_type='space'
+), subtree AS (
+ -- the moved space and its subspaces through space nodes only, for the height check
+ SELECT e.id,0 AS depth FROM entity e WHERE e.id=$2::uuid AND e.entity_type='space'
+ UNION ALL
+ SELECT c.id,s.depth+1 FROM subtree s
+ CROSS JOIN LATERAL (SELECT id FROM entity WHERE entity_type='space' AND parent_id=s.id AND id<>parent_id OFFSET 0) c
 )
 SELECT item.parent_id AS current_parent, root.id AS source_root, root.account_id AS source_account,
  COALESCE((SELECT id FROM target ORDER BY depth DESC LIMIT 1),new_parent.id)::uuid AS destination_root,
  (SELECT max(depth) FROM origin)::integer AS old_depth,
  (SELECT count(*) FROM target)::integer AS new_depth,
- (SELECT max(a.depth) FROM entity_subtree(item.id) a(id,entity_type,depth) WHERE a.entity_type='space')::integer AS subtree_height,
+ (SELECT max(depth) FROM subtree)::integer AS subtree_height,
  (SELECT max_depth FROM entity_type_allowed_hierarchy WHERE parent_type='space' AND child_type='space') AS max_depth,
  COALESCE((visibility.value).string_value,'')::text AS source_visibility,
  EXISTS (SELECT 1 FROM target WHERE id=item.id)::boolean AS cyclic
 FROM entity item JOIN entity old_parent ON old_parent.id=item.parent_id AND old_parent.entity_type='space'
 JOIN entity new_parent ON new_parent.id=$1::uuid AND new_parent.entity_type IN ('space','platform')
-JOIN space root ON root.id=(SELECT id FROM origin ORDER BY depth DESC LIMIT 1)
+CROSS JOIN LATERAL (SELECT id,account_id FROM space WHERE id=(SELECT id FROM origin ORDER BY depth DESC LIMIT 1) OFFSET 0) root
 LEFT JOIN entity_fact visibility ON visibility.entity_id=root.id AND visibility.fact_id='visibility' AND new_parent.entity_type='platform'
 WHERE item.id=$2::uuid AND item.entity_type='space'
  AND item.authoring_scope_id IS NULL AND new_parent.authoring_scope_id IS NULL AND root.account_id IS NOT NULL
@@ -262,15 +273,24 @@ func (q *Queries) SpaceMovePlacement(ctx context.Context, arg SpaceMovePlacement
 }
 
 const SpaceMoveRoleHolders = `-- name: SpaceMoveRoleHolders :many
-SELECT c.id AS credential, c.actor_id AS actor,
- (c.actor_type='user' AND (c.expires_at IS NULL OR c.expires_at>now()) AND EXISTS (
-  SELECT 1 FROM credential target
-  WHERE target.actor_id=c.actor_id AND target.resource_id=$1::uuid AND target.role::public.authz_relation='member'
-   AND (target.expires_at IS NULL OR target.expires_at>now())
- ))::boolean AS destination_member
-FROM entity_subtree($2::uuid) node(id,entity_type,depth) JOIN credential c ON c.resource_id=node.id
-WHERE node.entity_type='space' AND ($3::boolean OR node.depth=0)
- AND (c.role::public.authz_relation IN ('member','lead') OR (NOT $4::boolean AND c.role::public.authz_relation='admin'))
+WITH RECURSIVE moved AS (
+ SELECT $2::uuid AS id
+ UNION ALL
+ SELECT c.id FROM moved m CROSS JOIN LATERAL (SELECT id FROM entity WHERE entity_type='space' AND parent_id=m.id AND id<>parent_id OFFSET 0) c
+ WHERE $3::boolean
+), holder AS MATERIALIZED (
+ SELECT c.id,c.actor_id,c.actor_type,c.expires_at FROM credential c
+ WHERE c.resource_id=ANY(ARRAY(SELECT id FROM moved))
+  AND (c.role::public.authz_relation IN ('member','lead') OR (NOT $4::boolean AND c.role::public.authz_relation='admin'))
+)
+SELECT h.id AS credential, h.actor_id AS actor,
+ (h.actor_type='user' AND (h.expires_at IS NULL OR h.expires_at>now()) AND h.actor_id=ANY(ARRAY(
+  -- the holders' memberships of the destination root, read once by their keys
+  SELECT target.actor_id FROM credential target
+  WHERE target.actor_id=ANY(ARRAY(SELECT actor_id FROM holder)) AND target.resource_id=$1::uuid
+   AND target.role::public.authz_relation='member' AND (target.expires_at IS NULL OR target.expires_at>now())
+ )))::boolean AS destination_member
+FROM holder h
 `
 
 type SpaceMoveRoleHoldersParams struct {
@@ -286,6 +306,8 @@ type SpaceMoveRoleHoldersRow struct {
 	DestinationMember bool
 }
 
+// the moved space and, across roots, its subspaces as they stand when this statement runs, through space nodes only
+// , so a subspace a concurrent move committed under it is cleaned too
 func (q *Queries) SpaceMoveRoleHolders(ctx context.Context, arg SpaceMoveRoleHoldersParams) ([]SpaceMoveRoleHoldersRow, error) {
 	rows, err := q.db.Query(ctx, SpaceMoveRoleHolders,
 		arg.DestinationRoot,

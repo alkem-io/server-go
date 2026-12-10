@@ -27,6 +27,14 @@ type URLChange struct {
 	NewHandle string    `json:"new_handle"`
 }
 
+type FileCopy struct {
+	SourceID  uuid.UUID  `json:"source_id"`
+	TargetID  uuid.UUID  `json:"target_id"`
+	OwnerID   uuid.UUID  `json:"owner_id"`
+	CarrierID *uuid.UUID `json:"carrier_id,omitempty"`
+	Reason    string     `json:"reason"`
+}
+
 type Count struct {
 	Read, Written, Skipped int64
 	SkippedIDs, AlteredIDs []uuid.UUID
@@ -35,6 +43,7 @@ type Count struct {
 	FailureReasons         map[uuid.UUID]string `json:",omitempty"`
 	Refusals               map[string]Refusal   `json:",omitempty"`
 	URLChanges             []URLChange          `json:",omitempty"`
+	FileCopies             []FileCopy           `json:",omitempty"`
 }
 
 type Report map[string]Count

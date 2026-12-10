@@ -139,24 +139,29 @@ func (s *SpaceWriteService) SetTemplateDefault(ctx context.Context, owner uuid.U
 		if err := requireDemands(ctx, repo, owner, privilegeUpdate); err != nil {
 			return err
 		}
-		rule, err := repo.TemplateSlot(ctx, owner, slot, stage)
-		if err != nil {
-			return err
-		}
-		if !rule.Owned {
-			return fmt.Errorf("slot %q is not declared for %s: %w", slot, owner, domain.ErrInvalid)
-		}
-		if template != nil {
-			state, err := readTemplateState(ctx, tx.TemplateUse(), VerdictActor(ctx), *template, rule.Kind)
-			if err == nil && rule.Level != nil && (state.Level == nil || *state.Level != *rule.Level) {
-				err = domain.ErrInvalid
-			}
-			if err != nil {
-				return &TemplateDefaultUnavailable{Slot: slot, Err: err}
-			}
-		}
-		return repo.BindTemplateDefault(ctx, owner, slot, stage, template)
+		return bindTemplateDefault(ctx, tx, owner, slot, stage, template)
 	})
+}
+
+func bindTemplateDefault(ctx context.Context, tx Transaction, owner uuid.UUID, slot string, stage, template *uuid.UUID) error {
+	repo := tx.SpaceWrites()
+	rule, err := repo.TemplateSlot(ctx, owner, slot, stage)
+	if err != nil {
+		return err
+	}
+	if !rule.Owned {
+		return fmt.Errorf("slot %q is not declared for %s: %w", slot, owner, domain.ErrInvalid)
+	}
+	if template != nil {
+		state, err := readTemplateState(ctx, tx.TemplateUse(), VerdictActor(ctx), *template, rule.Kind)
+		if err == nil && rule.Level != nil && (state.Level == nil || *state.Level != *rule.Level) {
+			err = domain.ErrInvalid
+		}
+		if err != nil {
+			return &TemplateDefaultUnavailable{Slot: slot, Err: err}
+		}
+	}
+	return repo.BindTemplateDefault(ctx, owner, slot, stage, template)
 }
 
 // SetSpaceAudience writes who may read a space, at every level, under UPDATE; the

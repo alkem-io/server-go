@@ -112,6 +112,52 @@ func TestNativeHandoffAcrossBrowserAndWebView(t *testing.T) {
 	startHandoff(t, routes, "invalid!", "")
 }
 
+func TestCallbackFailureLandsOnTheSignInScreen(t *testing.T) {
+	addr := config.IntegrationRedisAddr()
+	require.NotEmpty(t, addr, "REDIS_ADDR required")
+	client := goredis.NewClient(&goredis.Options{Addr: addr})
+	defer func() { require.NoError(t, client.Close()) }()
+	routes, sc := handoffRoutes(t, newStubOP(t), client, "https://sandbox-alkem.io", "")
+	digest := sha256.Sum256([]byte("app-webview-proof"))
+	challenge := base64.RawURLEncoding.EncodeToString(digest[:])
+	now := time.Now()
+	// The app challenge makes the row tell expiry apart from a later rejection: an accepted cookie would answer
+	// with the app scheme, not the web landing.
+	expired := &preAuthState{State: "expired-state", AppChallenge: challenge, RegisteredClaims: jwt.RegisteredClaims{
+		IssuedAt: jwt.NewNumericDate(now.Add(-31 * time.Minute)), ExpiresAt: jwt.NewNumericDate(now.Add(-time.Minute)),
+	}}
+	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, expired).SignedString(sc.Key)
+	require.NoError(t, err)
+	_, browser := startHandoff(t, routes, "invalid!", "")
+
+	for _, row := range []struct {
+		name, query string
+		preAuth     *http.Cookie
+	}{
+		{"missing pre-auth cookie", "state=x&code=y", nil},
+		{"expired pre-auth cookie", "state=expired-state&code=x", &http.Cookie{Name: preAuthCookieName, Value: signed, Path: preAuthPath, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode}},
+		{"provider refusal in browser mode", "error=access_denied", browser},
+		{"app challenge without a cookie", "error=access_denied&app_challenge=" + challenge, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/api/auth/oidc/callback?"+row.query, nil)
+			if row.preAuth != nil {
+				request.AddCookie(row.preAuth)
+			}
+			response := httptest.NewRecorder()
+			routes.ServeHTTP(response, request)
+			require.Equal(t, http.StatusFound, response.Code)
+			require.Equal(t, "/login?app_signin=failed", response.Header().Get("Location"))
+			var cleared bool
+			for _, cookie := range response.Result().Cookies() {
+				require.NotEqual(t, "web-session", cookie.Name)
+				cleared = cleared || cookie.Name == preAuthCookieName && cookie.MaxAge == -1
+			}
+			require.True(t, cleared, "pre-auth cookie must be cleared")
+		})
+	}
+}
+
 func handoffRoutes(t *testing.T, op *stubOP, client *goredis.Client, publicOrigin, cookieDomain string) (http.Handler, *middleware.SessionConfig) {
 	t.Helper()
 	signing := key32()

@@ -94,7 +94,8 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 	}
 
 	graph := graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
-		Resolvers:  &resolver.Resolver{Svc: &app.Services{Notifications: &app.NotificationService{Repo: store.Notifications()}, Viewer: &app.ViewerService{Reader: store, Accounts: store}}},
+		Resolvers: &resolver.Resolver{Svc: &app.Services{Notifications: &app.NotificationService{Repo: store.Notifications()},
+			Subtree: &app.SubtreeService{Repository: store, Faces: store, Accounts: store}, Viewer: &app.ViewerService{Reader: store, Accounts: store}}},
 		Directives: resolver.Directives(),
 	}), false, false)
 	inbox := func(actor uuid.UUID) []byte {
@@ -314,13 +315,13 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 	intake(articleComments)
 	require.NotContains(t, string(inbox(recipient)), `"type":"organization_mention"`)
 
-	verifyGroupChatMentions(t, ctx, pool, store, stack, sender, stranger, intake, inbox)
+	verifyGroupChatMentions(t, ctx, pool, store, stack, graph, sender, stranger, intake, inbox)
 
 	verifyContentRoomNotifications(t, ctx, pool, store, stack, article, space, recipient, intake, inbox)
 }
 
 func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Pool, store *postgres.Store,
-	stack matrixMediaStack, sender, stranger uuid.UUID, intake func(uuid.UUID), inbox func(uuid.UUID) []byte) {
+	stack matrixMediaStack, graph http.Handler, sender, stranger uuid.UUID, intake func(uuid.UUID), inbox func(uuid.UUID) []byte) {
 	t.Helper()
 	const purpose, origin = "user_conversation_message_group", "https://platform.test"
 	mentioned, _ := convOtherActor(t, pool, "group-mentioned", "Mentioned")
@@ -401,6 +402,7 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	expected[other.String()+" "+purpose+" email"] = ""
 	expected[other.String()+" "+purpose+" push"] = "1 new message"
 	require.Equal(t, expected, deliveries(id), "digest email reaches the peer with mention email off and the unmentioned peer")
+	assertDigestPreview(t, ctx, pool, graph, sender, room, id, purpose, []uuid.UUID{mixed, other}, []uuid.UUID{other})
 
 	stack.send(t, room, "q6-group-after-mention", []byte(`{"msgtype":"m.text","body":"ordinary group message"}`), http.StatusOK)
 	intake(room)
@@ -416,6 +418,43 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	intake(room)
 	require.NotContains(t, string(inbox(mentioned)), `"type":"mention"`)
 	require.NotContains(t, string(inbox(mixed)), `"type":"mention"`)
+}
+
+// A preview narrowed to the digest purpose lists only the recipients intake keeps on it.
+func assertDigestPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool, graph http.Handler, operator, room uuid.UUID,
+	outbox int64, purpose string, email, push []uuid.UUID) {
+	t.Helper()
+	_, err := pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'settings-admin')`, operator)
+	require.NoError(t, err)
+	var payload json.RawMessage
+	require.NoError(t, pool.QueryRow(ctx, `SELECT payload FROM outbox WHERE id=$1`, outbox).Scan(&payload))
+	body, err := json.Marshal(map[string]any{
+		"query": `query($event: NotificationRecipientsInput!) {
+ notificationRecipients(eventData:$event) { emailRecipients{id} inAppRecipients{id} pushRecipients{id} }
+}`,
+		"variables": map[string]any{"event": map[string]any{"sourceKind": kind.ChatNotificationSourceKind,
+			"entityId": room, "purpose": purpose, "context": payload}},
+	})
+	require.NoError(t, err)
+	request := httptest.NewRequestWithContext(app.WithActor(ctx, app.ActorContext{Requester: operator, Effective: operator}),
+		http.MethodPost, "/graphql", bytes.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	graph.ServeHTTP(response, request)
+	require.NotContains(t, response.Body.String(), `"errors"`)
+	var answer struct {
+		Data struct {
+			NotificationRecipients map[string][]struct{ ID uuid.UUID }
+		}
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &answer))
+	for field, want := range map[string][]uuid.UUID{"emailRecipients": email, "inAppRecipients": nil, "pushRecipients": push} {
+		var listed []uuid.UUID
+		for _, face := range answer.Data.NotificationRecipients[field] {
+			listed = append(listed, face.ID)
+		}
+		require.ElementsMatch(t, want, listed, field)
+	}
 }
 
 func verifyContentRoomNotifications(t *testing.T, ctx context.Context, pool *pgxpool.Pool, store *postgres.Store,

@@ -20,11 +20,15 @@ const MemoReadTimeout = 5 * time.Second
 // receives only a saved reader; it has no room or user authorization dependency.
 func NewMemoMarkdownRouter(read func(context.Context, model.DocumentID) (string, error)) *chi.Mux {
 	router := chi.NewRouter()
-	mountSavedRead(router, "/internal/memos/{id}/markdown", "text/markdown; charset=utf-8", func(ctx context.Context, id model.DocumentID) ([]byte, error) {
+	MountSavedText(router, "/internal/memos/{id}/markdown", "text/markdown; charset=utf-8", read)
+	return router
+}
+
+func MountSavedText(router *chi.Mux, path, contentType string, read func(context.Context, model.DocumentID) (string, error)) {
+	mountSavedRead(router, path, contentType, func(ctx context.Context, id model.DocumentID) ([]byte, error) {
 		body, err := read(ctx, id)
 		return []byte(body), err
 	})
-	return router
 }
 
 // MountCurrentReads serves, from each document's current content, a whiteboard as a one-page PDF and a memo as HTML on the private

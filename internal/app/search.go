@@ -21,6 +21,8 @@ import (
 // SearchRankLimit is how many candidates a bucket examines: nothing ranked lower is looked at.
 const SearchRankLimit = 1000
 
+const searchResultLimit = 40
+
 // searchDeadline bounds all the index work of one request: a person waits for it.
 var searchDeadline = 5 * time.Second
 
@@ -136,6 +138,7 @@ type SearchVerdict struct {
 }
 
 type SearchIndex interface {
+	MessageSearchIndex
 	Rank(context.Context, SearchCriteria) ([]SearchRank, error)
 	Match(context.Context, SearchCriteria, []uuid.UUID) (map[uuid.UUID][]string, error)
 }
@@ -144,6 +147,7 @@ type SearchReads interface {
 	SearchVisibility(ctx context.Context, face, content []uuid.UUID, scope *uuid.UUID) (map[uuid.UUID]SearchVerdict, error)
 	SearchStageOwner(ctx context.Context, stage uuid.UUID) (*uuid.UUID, error)
 	SearchScopeMembers(ctx context.Context, scope uuid.UUID, actors []uuid.UUID) ([]uuid.UUID, error)
+	SearchTemplateCandidates(context.Context, []uuid.UUID, *uuid.UUID, []string) ([]MCPTemplateCandidate, error)
 }
 
 type SearchService struct {
@@ -168,15 +172,11 @@ func (s *SearchService) Search(ctx context.Context, req SearchRequest) ([]Search
 	if err != nil {
 		return nil, err
 	}
-	if s.Index == nil {
-		return nil, domain.ErrUnavailable
+	release, err := s.acquireSearch(ctx)
+	if err != nil {
+		return nil, err
 	}
-	wait, stop := context.WithTimeout(ctx, searchDeadline)
-	defer stop()
-	if err := searchSlots.Acquire(wait, 1); err != nil {
-		return nil, fmt.Errorf("search slots: %w: %w", domain.ErrUnavailable, err)
-	}
-	defer searchSlots.Release(1)
+	defer release()
 	if req.Scope != nil || req.Stage != nil {
 		readable, err := s.readable(ctx, req.Scope, req.Stage)
 		if err != nil {
@@ -213,9 +213,9 @@ func (s *SearchService) Search(ctx context.Context, req SearchRequest) ([]Search
 }
 
 // query is the category's ranking: a scope by ancestry unless the set is selected by membership, the stage on content
-// only, the types on spaces only.
+// only, and restricts candidates to the selected types applicable to the bucket.
 func (c SearchCategory) query(req SearchRequest) SearchCriteria {
-	query := SearchCriteria{Terms: req.Terms, Category: c.Name, Tuples: c.Tuples}
+	query := SearchCriteria{Terms: req.Terms, Category: c.Name, Tuples: c.selectTypes(req.Types)}
 	if !c.Members {
 		query.Scope = req.Scope
 	}
@@ -223,7 +223,7 @@ func (c SearchCategory) query(req SearchRequest) SearchCriteria {
 		query.Stage = req.Stage
 	}
 	if c.Spaces {
-		query.Types = req.Types
+		query.Types = slices.DeleteFunc(slices.Clone(req.Types), func(typ string) bool { return typ != "SPACE" && typ != "SUBSPACE" })
 	}
 	return query
 }
@@ -231,7 +231,7 @@ func (c SearchCategory) query(req SearchRequest) SearchCriteria {
 // open validates the request and opens each cursor under the bucket it arrives for.
 func (s *SearchService) open(ctx context.Context, req *SearchRequest) ([]searchBucket, error) {
 	terms := searchTerms(req.Terms)
-	if terms == nil || slices.ContainsFunc(req.Types, func(typ string) bool { return typ != "SPACE" && typ != "SUBSPACE" }) {
+	if terms == nil || slices.ContainsFunc(req.Types, func(typ string) bool { _, ok := searchTypes[typ]; return !ok }) {
 		return nil, domain.ErrInvalid
 	}
 	req.Terms, req.Types = terms, slices.Compact(slices.Sorted(slices.Values(req.Types)))
@@ -242,7 +242,7 @@ func (s *SearchService) open(ctx context.Context, req *SearchRequest) ([]searchB
 			return nil, domain.ErrInvalid
 		}
 	}
-	if req.Size < 1 || req.Size > 40 || req.Size*len(requested) > 40 {
+	if req.Size < 1 || req.Size > searchResultLimit || req.Size*len(requested) > searchResultLimit {
 		return nil, domain.ErrInvalid
 	}
 	buckets, opened := make([]searchBucket, len(requested)), 0
@@ -400,6 +400,18 @@ func (b searchBucket) page(req SearchRequest, verdicts map[uuid.UUID]SearchVerdi
 		out.Cursor = b.position.encode()
 	}
 	return out
+}
+
+func (s *SearchService) acquireSearch(ctx context.Context) (func(), error) {
+	if s == nil || s.Index == nil {
+		return nil, domain.ErrUnavailable
+	}
+	wait, stop := context.WithTimeout(ctx, searchDeadline)
+	defer stop()
+	if err := searchSlots.Acquire(wait, 1); err != nil {
+		return nil, fmt.Errorf("search slots: %w: %w", domain.ErrUnavailable, err)
+	}
+	return func() { searchSlots.Release(1) }, nil
 }
 
 func emptySearch(buckets []searchBucket) []SearchBucket {

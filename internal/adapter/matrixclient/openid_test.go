@@ -24,7 +24,7 @@ func TestMatrixOpenIDUsesOnlyTheAuthenticatedUser(t *testing.T) {
 	calling := CallProtocol{Tokens: tokens, MatrixCalling: config.MatrixCalling{LiveKitServiceURL: "https://rtc.example.test/jwt"}}
 	router := chi.NewRouter()
 	calling.PublicRoutes(router, ids)
-	Mount(router, RouteGroup{Authenticate: auth.Middleware, Routes: calling.clientRoutes(ids)})
+	Mount(router, RouteGroup{Authenticate: testBearer(auth), Routes: calling.clientRoutes(ids)})
 	request := func(method, path string, authenticated bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, nil)
 		if authenticated {

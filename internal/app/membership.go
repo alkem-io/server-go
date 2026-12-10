@@ -20,18 +20,35 @@ type MembershipService struct {
 	Reader     SubtreeRepository
 }
 
-type MembershipGrantAdmission interface {
-	RoleCapacity(ctx context.Context, resource uuid.UUID, role string, actor, request uuid.UUID, mode string) (*int32, int64, error)
+type MembershipPlacement struct {
+	Resource uuid.UUID
+	Mode     string
 }
 
-// AdmitMembershipGrant checks declared placement and holder limits within the intent transaction.
-func AdmitMembershipGrant(ctx context.Context, tx MembershipGrantAdmission, resource, actor, excludeRequest uuid.UUID, role, mode string) error {
-	limit, usage, err := tx.RoleCapacity(ctx, resource, role, actor, excludeRequest, mode)
-	if errors.Is(err, domain.ErrNotFound) {
-		return domain.ErrForbidden
+type MembershipRoleUsage struct {
+	Limit   int32
+	Limited bool
+	Usage   int64
+}
+
+type MembershipGrantAdmission interface {
+	RoleCapacity(ctx context.Context, actor, request uuid.UUID, role string, placements []MembershipPlacement) (map[uuid.UUID]MembershipRoleUsage, error)
+}
+
+// AdmitMembershipGrants checks declared placements and holder limits inside the intent or preview transaction.
+func AdmitMembershipGrants(ctx context.Context, tx MembershipGrantAdmission, actor, excludeRequest uuid.UUID, role string, placements ...MembershipPlacement) error {
+	usage, err := tx.RoleCapacity(ctx, actor, excludeRequest, role, placements)
+	if err != nil {
+		return err
 	}
-	if err == nil && limit != nil && usage >= int64(*limit) {
-		return errors.Join(kind.ErrRoleCapacity, domain.ErrConflict)
+	for _, placement := range placements {
+		row, ok := usage[placement.Resource]
+		if !ok {
+			return domain.ErrForbidden
+		}
+		if row.Limited && row.Usage >= int64(row.Limit) {
+			return errors.Join(kind.ErrRoleCapacity, domain.ErrConflict)
+		}
 	}
-	return err
+	return nil
 }

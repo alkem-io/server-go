@@ -14,10 +14,18 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
-const maxText = 32 << 10
+const (
+	maxText = 32 << 10
+	// maxFileText admits File's Office/PDF text: 1,000,000 UTF-16 code units of at most three bytes each.
+	maxFileText = 3_000_000
+)
 
 // document builds the entry of an indexable entity, or returns nil when the entity is not indexable.
 func document(d app.SearchDeclarations, e postgres.SearchEntity) *searchadapter.Document {
+	if e.TemplateKind != "" && len(e.Ancestors) > 0 && e.Ancestors[0].Type == "innovation_pack" {
+		return &searchadapter.Document{ID: e.ID, EntityType: e.Type, Kind: e.TemplateKind, Ancestors: []uuid.UUID{e.Ancestors[0].ID},
+			DisplayName: text(e.DisplayName), Description: text(e.Description), Tags: e.Tags}
+	}
 	if e.Authoring {
 		return nil // template-authoring content
 	}
@@ -45,6 +53,7 @@ func document(d app.SearchDeclarations, e postgres.SearchEntity) *searchadapter.
 			}
 		}
 		doc.Depth = &depth
+		doc.Why, doc.Who = text(&e.Why), text(&e.Who)
 	}
 	var location struct{ City, Country string }
 	if json.Unmarshal(e.Location, &location) == nil {
@@ -101,11 +110,15 @@ func text(value *string) string {
 	if value == nil {
 		return ""
 	}
-	cut := min(len(*value), maxText)
-	for cut < len(*value) && cut > 0 && !utf8.RuneStart((*value)[cut]) {
+	return clip(*value, maxText)
+}
+
+func clip(value string, limit int) string {
+	cut := min(len(value), limit)
+	for cut < len(value) && cut > 0 && !utf8.RuneStart(value[cut]) {
 		cut--
 	}
-	return (*value)[:cut]
+	return value[:cut]
 }
 
 type projection struct {
@@ -140,7 +153,7 @@ func (s *Service) reconcile(ctx context.Context, targets []app.ReconcileTarget) 
 			plans[id] = plan
 			continue
 		}
-		doc := document(s.deps.Declarations, row)
+		doc := s.projectDocument(ctx, row)
 		plan.actions[0].Document = doc
 		if doc == nil {
 			unindexable = append(unindexable, id)
@@ -162,7 +175,7 @@ func (s *Service) reconcile(ctx context.Context, targets []app.ReconcileTarget) 
 		}
 	}
 
-	descendants, err := s.descendants(ctx, roots, rows, expand)
+	descendants, err := s.descendants(ctx, roots, rows, expand, plans)
 	for _, id := range roots {
 		plan := plans[id]
 		if plan.err == nil {
@@ -174,7 +187,7 @@ func (s *Service) reconcile(ctx context.Context, targets []app.ReconcileTarget) 
 	return plans, nil
 }
 
-func (s *Service) descendants(ctx context.Context, roots []uuid.UUID, targets []postgres.SearchEntity, expand map[uuid.UUID]bool) (map[uuid.UUID][]searchadapter.Action, error) {
+func (s *Service) descendants(ctx context.Context, roots []uuid.UUID, targets []postgres.SearchEntity, expand map[uuid.UUID]bool, plans map[uuid.UUID]projection) (map[uuid.UUID][]searchadapter.Action, error) {
 	if len(roots) == 0 {
 		return nil, nil
 	}
@@ -190,7 +203,13 @@ func (s *Service) descendants(ctx context.Context, roots []uuid.UUID, targets []
 	byRoot := make(map[uuid.UUID][]searchadapter.Action, len(roots))
 	attribute := func(rows []postgres.SearchEntity) {
 		for _, row := range rows {
-			action := searchadapter.Action{ID: row.ID, Document: document(s.deps.Declarations, row)}
+			var doc *searchadapter.Document
+			if existing, known := plans[row.ID]; known {
+				doc = existing.actions[0].Document
+			} else {
+				doc = s.projectDocument(ctx, row)
+			}
+			action := searchadapter.Action{ID: row.ID, Document: doc}
 			for _, parent := range row.Ancestors {
 				if expand[parent.ID] {
 					byRoot[parent.ID] = append(byRoot[parent.ID], action)
@@ -217,9 +236,17 @@ func (s *Service) documents(ctx context.Context, ids []uuid.UUID) ([]searchadapt
 	}
 	var actions []searchadapter.Action
 	for _, row := range rows {
-		if doc := document(s.deps.Declarations, row); doc != nil {
+		if doc := s.projectDocument(ctx, row); doc != nil {
 			actions = append(actions, searchadapter.Action{ID: row.ID, Document: doc})
 		}
 	}
 	return actions, nil
+}
+
+func (s *Service) projectDocument(ctx context.Context, row postgres.SearchEntity) *searchadapter.Document {
+	doc := document(s.deps.Declarations, row)
+	if doc != nil && row.Type == "document" && s.deps.DocumentText != nil {
+		doc.Content = s.deps.DocumentText(ctx, row)
+	}
+	return doc
 }

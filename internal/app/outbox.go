@@ -22,9 +22,12 @@ type OutboxMessage struct {
 	ExpiresAt     time.Time
 }
 
+const NativeMessageTextChangedKind = "chat.message.text.changed.v1"
+
 type ReconcileTarget struct {
 	ID      uuid.UUID
 	Subtree bool
+	Message bool
 }
 
 type OutboxPublisher interface {

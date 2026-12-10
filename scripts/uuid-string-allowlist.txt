@@ -83,6 +83,12 @@ internal/app/oidc_matrix_auth.go:HydraIntrospection.ClientID
 internal/app/oidc_matrix_auth.go:MatrixPrincipal.ClientID
 # Reason: Matrix C-S device_id is a client-chosen opaque protocol identifier retained in a verified grant.
 internal/app/oidc_matrix_auth.go:MatrixPrincipal.DeviceID
+# Reason: OAuth client_id is an opaque RFC 7009 form field used to match the verified grant.
+internal/app/oidc_matrix_revocation.go:OIDCProvider.MatrixRevocationGrant.clientID
+# Reason: The retry carries the admitted OAuth client_id, an opaque protocol identifier.
+internal/app/oidc_matrix_revocation.go:matrixRevocation.ClientID
+# Reason: The retry carries the admitted Matrix device_id, an opaque protocol identifier.
+internal/app/oidc_matrix_revocation.go:matrixRevocation.DeviceID
 
 # Reason: Matrix C-S transaction ID is a client-chosen opaque retry key, not an entity UUID.
 internal/app/native_message_write.go:AddReactionInput.TransactionID

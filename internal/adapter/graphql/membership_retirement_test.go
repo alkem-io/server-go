@@ -62,22 +62,76 @@ func TestJoinSpaceOverHTTP(t *testing.T) {
 	sub := f.subspace(t)
 	actor, _ := inviteUser(t, f.pool, "W6 direct member")
 	const doc = `mutation($actor:UUID!,$space:UUID!){joinSpace(actor:$actor,space:$space){node{id} viewer{actor{id}}}}`
+	const preview = `query($space:UUID!){node(id:$space){... on Space{membership{wouldJoin{displayName url}}}}}`
+	read := func(actor, space uuid.UUID) gqlAnswer {
+		return f.do(t, actor, preview, map[string]any{"space": space})
+	}
 	args := map[string]any{"actor": actor, "space": sub}
 	membershipSpaceFacts(t, f, sub, `{"membership_policy":"open"}`)
 	require.NotEmpty(t, f.do(t, actor, doc, args).Errors, "the private parent is missing")
+	blocked := read(actor, sub)
+	require.Empty(t, blocked.Errors)
+	require.JSONEq(t, `{"node":null}`, string(blocked.Data), "the private path is masked before the preview")
 	require.Equal(t, "FORBIDDEN", f.do(t, f.admin, doc, args).code(t))
 	membershipSpaceFacts(t, f, f.space, `{"parent_rights_policy":"inherit","subspace_invites":true}`)
 	f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{actor}})
 	args["space"] = f.space
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"open"}`)
 	require.Equal(t, "CONFLICT", f.do(t, actor, doc, args).code(t))
+	const requestPreview = `query($space:UUID!){node(id:$space){... on Space{membership{
+	 wouldJoin{displayName url} request{wouldJoin{displayName url}}}}}}`
+	openRequest := f.do(t, actor, requestPreview, map[string]any{"space": f.space})
+	require.Empty(t, openRequest.Errors)
+	var openData struct {
+		Node struct {
+			Membership struct {
+				WouldJoin json.RawMessage
+				Request   struct{ WouldJoin json.RawMessage }
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(openRequest.Data, &openData))
+	open := openData.Node.Membership
+	require.Contains(t, string(open.WouldJoin), "Invite space")
+	require.JSONEq(t, string(open.Request.WouldJoin), string(open.WouldJoin))
 	membershipSpaceFacts(t, f, sub, `{"parent_rights_policy":"inherit","subspace_invites":true}`)
 	var bottom uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,$2,'W6 leaf',$3::jsonb,NULL,$4)`,
 		sub, "sub-"+uuid.NewString(), inviteSpaceFacts, f.admin).Scan(&bottom))
-	membershipSpaceFacts(t, f, bottom, `{"membership_policy":"open"}`)
+	membershipSpaceFacts(t, f, bottom, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
 	actor, _ = inviteUser(t, f.pool, "W6 combined member")
 	args["actor"], args["space"] = actor, bottom
+	visible := f.do(t, actor, `query($space:UUID!){node(id:$space){id}}`, args)
+	require.Empty(t, visible.Errors)
+	require.JSONEq(t, fmt.Sprintf(`{"node":{"id":%q}}`, bottom), string(visible.Data))
+	denied := read(actor, bottom)
+	require.Equal(t, "NOT_FOUND", denied.code(t))
+	require.Equal(t, denied.code(t), f.do(t, actor, doc, args).code(t))
+	require.NotContains(t, string(denied.Data), "displayName")
+	membershipSpaceFacts(t, f, bottom, `{"membership_policy":"open"}`)
+	membershipSpaceFacts(t, f, sub, `{"subspace_invites":false}`)
+	require.NotEmpty(t, read(actor, bottom).Errors, "a readable target still refuses a blocked placement")
+	membershipSpaceFacts(t, f, sub, `{"subspace_invites":true}`)
+	proposed := read(actor, bottom)
+	require.Empty(t, proposed.Errors)
+	t.Logf("no-request preview: %d SQL reads + %d controls", proposed.Extensions.SQLQueries, proposed.Extensions.SQLControls)
+	var previewData struct {
+		Node struct {
+			Membership struct {
+				WouldJoin []struct{ DisplayName, URL string }
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(proposed.Data, &previewData))
+	require.Len(t, previewData.Node.Membership.WouldJoin, 3)
+	require.Equal(t, "W6 leaf", previewData.Node.Membership.WouldJoin[2].DisplayName)
+	require.Contains(t, previewData.Node.Membership.WouldJoin[2].URL, "/opportunities/")
+	var changes int
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT
+	 (SELECT count(*) FROM credential WHERE actor_id=$1 AND role::text='member') +
+	 (SELECT count(*) FROM membership_request WHERE actor_id=$1) +
+	 (SELECT count(*) FROM outbox WHERE kind='member.joined.v1' AND payload->'attribution'->>'member'=$1::text)`, actor).Scan(&changes))
+	require.Zero(t, changes)
 	start := time.Now()
 	first := f.do(t, actor, doc, args)
 	require.Empty(t, first.Errors, "%+v", first.Errors)
@@ -98,6 +152,9 @@ func TestJoinSpaceOverHTTP(t *testing.T) {
 		actor, []uuid.UUID{f.space, sub, bottom}).Scan(&roles, &facts))
 	require.Equal(t, 3, roles)
 	require.Equal(t, 3, facts)
+	member := read(actor, bottom)
+	require.Empty(t, member.Errors)
+	require.JSONEq(t, `{"node":{"membership":{"wouldJoin":[]}}}`, string(member.Data))
 }
 
 func TestTrustedOrganizationJoinUsesTheTargetVerdict(t *testing.T) {
@@ -328,7 +385,7 @@ func TestGrantAdmissionUsesAllDeclarations(t *testing.T) {
 			}
 			admit := func() error {
 				return f.store.WithMembership(ctx, func(ctx context.Context, tx app.MembershipTx) error {
-					return app.AdmitMembershipGrant(ctx, tx, tc.target, tc.actors[tc.maximum], uuid.Nil, tc.role, "")
+					return app.AdmitMembershipGrants(ctx, tx, tc.actors[tc.maximum], uuid.Nil, tc.role, app.MembershipPlacement{Resource: tc.target})
 				})
 			}
 			require.NoError(t, admit())
@@ -348,8 +405,8 @@ func TestOfferAdmissionUsesTheExactDocument(t *testing.T) {
 	  'excalidraw','standalone' RETURNING id`, f.space, f.admin).Scan(&document))
 	bound := app.WithActor(t.Context(), app.ActorContext{Requester: f.admin, Effective: f.admin})
 	require.NoError(t, f.store.WithMembership(bound, func(ctx context.Context, tx app.MembershipTx) error {
-		require.NoError(t, app.AdmitMembershipGrant(ctx, tx, document, guest, uuid.New(), "guest-contributor", "invite"))
-		require.ErrorIs(t, app.AdmitMembershipGrant(ctx, tx, document, guest, uuid.Nil, "guest-contributor", "join"), domain.ErrForbidden)
+		require.NoError(t, app.AdmitMembershipGrants(ctx, tx, guest, uuid.New(), "guest-contributor", app.MembershipPlacement{Resource: document, Mode: "invite"}))
+		require.ErrorIs(t, app.AdmitMembershipGrants(ctx, tx, guest, uuid.Nil, "guest-contributor", app.MembershipPlacement{Resource: document, Mode: "join"}), domain.ErrForbidden)
 		return nil
 	}))
 	var written int

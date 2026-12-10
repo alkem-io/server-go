@@ -143,7 +143,21 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // 1113: read the answer CTE as keyed batches instead of scanning it for each returned face.
 // 1201: batch rule operands, reference targets, type declarations and settings facts. Drop the nine subtree guard exceptions.
 // 1196: fold notification defaults from the startup registry and read only stored overrides.
-const sharedStatementPlanNodes = 1196
+// 1218: a page pack's or hub's catalogue fields (host, discovery pair, subdomain, readable template count) ride the face rows
+// as one keyed CTE over the output, the template READ demands joining the page's one verdict call and counted against it as
+// one hashed set; the separate ReadCatalogueFaces send is gone (+22).
+// 1219: the template READ demands leave the page's verdict call: one keyed (pack, template) workset after the tier, only for
+// packs whose templateCount is admitted, asked in its own evaluator call; each carrier read keyed to its type and its
+// admitted fields.
+// 1218: the catalogue facts travel as carriers of the meta stream the output already pairs by slot, so the final select
+// joins no catalogue relation and each catalogue CTE runs once for any batch size.
+// 1215: each catalogue carrier is one keyed read of one relation over the selected ids (accounts, packs, hubs, templates),
+// with no per-row lateral, so no pack or hub scan repeats on real statistics.
+// 1230: each carrier runs under a one-time filter on its own selected keys, so a page selecting no catalogue field
+// executes no catalogue scan (+15 gating Result and key nodes).
+// 1238: read the declared promote default once per admitted type by key and the stored value by key, not a per-row subplan.
+// 1234: test membership in the live, entitled source set for saveAsTemplate.
+const sharedStatementPlanNodes = 1234
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.

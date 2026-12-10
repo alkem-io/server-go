@@ -60,6 +60,10 @@ func TestSearchFoundationOverHTTP(t *testing.T) {
 	_, err = buildSpacesServices(ctx, pool, store, cfg, logger)
 	faults.fail.Store(nil)
 	require.ErrorContains(t, err, "search declarations", "core does not start without the search declarations")
+	_, err = buildSpacesServices(ctx, pool, store, cfg, logger)
+	require.ErrorContains(t, err, "COLLAB_EDIT_URL and FILE_INTERNAL_URL")
+	cfg.DocumentOpen.CollabEditURL = "http://collaboration.test"
+	cfg.DocumentOpen.FileInternalURL = "http://file.test"
 	services, err := buildSpacesServices(ctx, pool, store, cfg, logger)
 	require.NoError(t, err)
 	require.NotNil(t, services.outbox.search)
@@ -229,7 +233,8 @@ func TestSearchFoundationOverHTTP(t *testing.T) {
 // searchIndex is a disposable index of this test alone, written through the adapter as the push side writes it.
 type searchIndex struct {
 	*searchadapter.Index
-	raw func(ctx context.Context, method, route string)
+	raw      func(ctx context.Context, method, route string)
+	rawIndex func(ctx context.Context, method, name, route string)
 }
 
 func newSearchIndex(t *testing.T, endpoint, prefix string) *searchIndex {
@@ -237,10 +242,11 @@ func newSearchIndex(t *testing.T, endpoint, prefix string) *searchIndex {
 	index, err := searchadapter.New(searchadapter.Config{URL: endpoint, Prefix: prefix})
 	require.NoError(t, err)
 	require.NoError(t, index.Ensure(t.Context()))
+	require.NoError(t, index.EnsureReadAlias(t.Context()))
 	client, err := elasticsearch.New(elasticsearch.WithAddresses(endpoint))
 	require.NoError(t, err)
-	raw := func(ctx context.Context, method, route string) {
-		req, err := http.NewRequestWithContext(ctx, method, "/"+index.Name()+route, http.NoBody)
+	rawIndex := func(ctx context.Context, method, name, route string) {
+		req, err := http.NewRequestWithContext(ctx, method, "/"+name+route, http.NoBody)
 		require.NoError(t, err)
 		response, err := client.Perform(req)
 		require.NoError(t, err)
@@ -248,12 +254,13 @@ func newSearchIndex(t *testing.T, endpoint, prefix string) *searchIndex {
 		require.NoError(t, response.Body.Close())
 		require.Less(t, response.StatusCode, 300)
 	}
+	raw := func(ctx context.Context, method, route string) { rawIndex(ctx, method, index.Name(), route) }
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
 		defer cancel()
 		raw(ctx, http.MethodDelete, "")
 	})
-	return &searchIndex{Index: index, raw: raw}
+	return &searchIndex{Index: index, raw: raw, rawIndex: rawIndex}
 }
 
 // entry is an entity's document as the push side builds it, its ancestors and depth read from the database.

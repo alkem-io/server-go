@@ -20,6 +20,7 @@ type MembershipReadRepository interface {
 	MembershipRequestsPage(context.Context, RequestPageInput) (admitted bool, total int, page []uuid.UUID, err error)
 	PlatformFieldReader
 	ReadScope
+	WithMembershipRead(context.Context, func(context.Context, MembershipTx) error) error
 	ViewerPendingRequests(context.Context, uuid.UUID, *string) ([]*MembershipRequestRecord, error)
 	MembershipRequestDecisions(context.Context, []AuthorizationDemand) ([]AuthorizationDecision, error)
 	MembershipJoiningSpaces(context.Context, []uuid.UUID) (map[uuid.UUID][]JoiningSpace, error)

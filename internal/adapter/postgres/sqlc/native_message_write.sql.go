@@ -133,7 +133,8 @@ SELECT r.kind::text AS room_kind, parent.id AS owner_id, parent.entity_type::tex
   parent.parent_id AS container_id, COALESCE(container.entity_type::text,'')::text AS container_type,
   COALESCE(container.parent_id,parent.parent_id)::uuid AS next_id,
   (e.authoring_scope_id IS NOT NULL)::boolean AS authoring,
-  COALESCE(parent.handle,'') AS owner_handle,COALESCE(container.handle,'') AS container_handle
+  COALESCE(parent.handle,'') AS owner_handle,COALESCE(container.handle,'') AS container_handle,
+  COALESCE(CASE WHEN t.name='replace' THEN m.relation_id END,'00000000-0000-0000-0000-000000000000')::uuid AS replacement_root
   FROM room r JOIN entity e ON e.id = r.id JOIN entity parent ON parent.id = e.parent_id
   LEFT JOIN LATERAL (
     SELECT c.entity_type,c.parent_id,c.handle FROM entity c
@@ -166,7 +167,16 @@ SELECT r.kind::text AS room_kind, parent.id AS owner_id, parent.entity_type::tex
     AND ($1::uuid IS NULL OR (
       t.namespace = 'native' AND t.options->>'channel' = 'timeline'
       AND CASE $2::text
-        WHEN 'redaction' THEN t.name IN ('text', 'media', 'reaction')
+        WHEN 'redaction' THEN t.name IN ('text', 'media', 'reaction') OR (
+          t.name='replace' AND m.relation_kind='replace' AND EXISTS (
+            SELECT FROM LATERAL (
+              SELECT original.kind_id, original.sender_id, original.scope_id, original.owner_actor_id
+              FROM message original WHERE original.id=m.relation_id OFFSET 0
+            ) original JOIN attribute_type orig ON orig.id=original.kind_id
+            WHERE original.scope_id=r.id AND original.owner_actor_id IS NULL
+              AND original.sender_id=m.sender_id AND orig.namespace='native' AND orig.name='text'
+          )
+        )
         WHEN 'reaction' THEN NOT message_redacted(m.id)
         WHEN 'replace' THEN t.name = 'text' AND m.sender_id = bound_actor() AND NOT message_redacted(m.id)
         ELSE t.name IN ('text', 'media') AND m.payload ? 'body' AND NOT message_redacted(m.id)
@@ -201,6 +211,7 @@ type NativeMessageSendAllowedRow struct {
 	Authoring       bool
 	OwnerHandle     string
 	ContainerHandle string
+	ReplacementRoot uuid.UUID
 }
 
 func (q *Queries) NativeMessageSendAllowed(ctx context.Context, arg NativeMessageSendAllowedParams) (NativeMessageSendAllowedRow, error) {
@@ -222,6 +233,7 @@ func (q *Queries) NativeMessageSendAllowed(ctx context.Context, arg NativeMessag
 		&i.Authoring,
 		&i.OwnerHandle,
 		&i.ContainerHandle,
+		&i.ReplacementRoot,
 	)
 	return i, err
 }

@@ -17,8 +17,8 @@ type DeleteResult {
 
 # File is the byte descriptor. name is visible only to its uploader or FILE_DELETE on the bucket's owner, never an occurrence's
 # display name; uploadedBy and createdAt go to every actor who may READ the file, as legacy Document.createdBy did. folder is the
-# item the file was uploaded for, the owner entity of its bucket: the Storage tab lists the file under it while the file exists,
-# also after it lost every reference; it requires FILE_DELETE on the bucket's owner and READ_META on that item, null otherwise.
+# item the file was uploaded for, the owner entity of its bucket: the Storage tab lists the file under it while the file exists;
+# a file whose last use ended no longer exists; it requires FILE_DELETE on the bucket's owner and READ_META on that item, null otherwise.
 extend type File {
   name: String
   uploadedBy: Actor

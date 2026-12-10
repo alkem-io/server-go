@@ -1,0 +1,101 @@
+package app
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"maps"
+	"slices"
+
+	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/domain"
+)
+
+// prepareWireArtifacts observes the bound sources before File stages immutable collaborative copies.
+// The planner and file READ set check the original bindings again in the final transaction.
+func (s *TemplateWriteService) prepareWireArtifacts(ctx context.Context, gate VerifiedOperation, kind AuthorizationEntityKind, in TemplateMetadataUpdate) (map[string]*preparedPostDocumentCopy, error) {
+	var body documentBlueprint
+	if json.Unmarshal(in.Blueprint, &body) != nil {
+		return nil, nil
+	}
+	var bound postBlueprint
+	if err := json.Unmarshal(body.Bindings, &bound.Bindings); err != nil {
+		return nil, domain.ErrInvalid
+	}
+	all, _, err := postFileSources(bound)
+	if err != nil {
+		return nil, err
+	}
+	ids := map[string]uuid.UUID{}
+	for _, artifact := range body.Artifacts {
+		if artifact.Engine == engineYjs {
+			for _, key := range append(slices.Clone(artifact.Assets), artifact.Asset) {
+				ids[key] = all[key]
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	sources := slices.Collect(maps.Values(ids))
+	var files map[uuid.UUID]DocumentContentFile
+	var bucket uuid.UUID
+	err = s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+		var err error
+		if gate.Operation == "UPDATE" {
+			err = requireDemands(ctx, tx.TemplateWrites(), gate.Resource, privilegeUpdate)
+		} else {
+			_, err = admitTemplateCreation(ctx, tx, gate.Resource, kind, in)
+		}
+		if err == nil {
+			files, bucket, err = tx.TemplateWrites().WireArtifactSources(ctx, gate.Resource, sources)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(files) != len(sources) {
+		return nil, domain.ErrNotFound
+	}
+	slots, err := wireArtifactSlots(body, bound.Bindings.Assets, ids, files)
+	if err != nil {
+		return nil, err
+	}
+	prepared := make(map[string]*preparedPostDocumentCopy, len(slots))
+	for key, slot := range slots {
+		prepared[key], err = s.Documents.stageCaptured(ctx, slot, bucket)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return prepared, nil
+}
+
+func wireArtifactSlots(body documentBlueprint, bindings map[string]string, ids map[string]uuid.UUID, files map[uuid.UUID]DocumentContentFile) (map[string]CapturedSlot, error) {
+	for key, id := range ids {
+		file, manifest := files[id], body.Assets[key]
+		if bindings[key] != "/api/files/"+id.String() || manifest.Digest != key || hex.EncodeToString(file.Hash) != key || float64(file.Size) != manifest.Size {
+			return nil, invalidCarrier("wire artifact binding", domain.ErrInvalid)
+		}
+	}
+	slots := map[string]CapturedSlot{}
+	for key, artifact := range body.Artifacts {
+		if artifact.Engine != engineYjs {
+			continue
+		}
+		file := files[ids[artifact.Asset]]
+		manifest := blueprintOfficeArtifact{Format: artifact.Format, Version: artifact.Version}
+		if !manifest.matchesFormat(file) || artifact.Format != "application/octet-stream" || file.Size == 0 || slices.Contains(artifact.Assets, artifact.Asset) {
+			return nil, invalidCarrier("wire collaborative artifact format", domain.ErrInvalid)
+		}
+		slot := CapturedSlot{File: &file.ID, Hash: file.Hash, Size: file.Size, MIME: file.MIME, Name: file.Name, Yjs: true}
+		for _, key := range artifact.Assets {
+			asset := files[ids[key]]
+			slot.Assets = append(slot.Assets, CapturedAsset{ID: asset.ID, Hash: asset.Hash, Size: asset.Size})
+		}
+		slots[key] = slot
+	}
+	return slots, nil
+}

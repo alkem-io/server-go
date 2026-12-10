@@ -17,9 +17,17 @@ WITH requested AS (
  SELECT c.role::text AS label,c.id,(c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) AS unexpired,
   (c.resource_id<>platform_id() OR public.actor_active(c.actor_id) AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())) AS live
  FROM credential c WHERE c.actor_id=sqlc.arg(target)::uuid AND c.resource_id=sqlc.arg(resource)::uuid
-), labels AS (SELECT label FROM requested UNION SELECT label FROM held WHERE live)
+), labels AS MATERIALIZED (SELECT label FROM requested UNION SELECT label FROM held WHERE live), rules AS (
+ SELECT (k.demand).role AS requested_role,k.admits,(k.policy).grant_privilege AS grant_privilege,(k.policy).revoke_privilege AS revoke_privilege,
+  (k.policy).requires_entry_role AS requires_entry_role,(k.policy).count_scope AS count_scope,(k.policy).max_holders::integer AS max_holders,
+  (k.policy).holder_floor AS holder_floor,(k.policy).min_holders::integer AS min_holders,(k.policy).direct_grant_new_holder AS direct_grant_new_holder
+ FROM authz_credential_role_selection(ARRAY(
+  SELECT ROW(sqlc.arg(resource)::uuid,d.role,ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM labels l JOIN unnest(enum_range(NULL::public.authz_relation)) d(role) ON d.role::text=l.label
+  CROSS JOIN entity a WHERE a.id=sqlc.arg(target)::uuid),false) AS k(demand,policy,admits)
+)
 SELECT l.label::text AS role, COALESCE(h.live,false)::boolean AS held, COALESCE(h.unexpired,false)::boolean AS unexpired, h.id AS credential, q.position AS position,
- (k.role IS NOT NULL AND (k.parent_types IS NULL OR p.entity_type=ANY(k.parent_types)))::boolean AS declared,
+ (k.requested_role IS NOT NULL AND k.admits)::boolean AS declared,
  COALESCE(k.grant_privilege::text,'')::text AS grant_privilege,COALESCE(k.revoke_privilege::text,'')::text AS revoke_privilege,
  COALESCE(k.requires_entry_role::text,'')::text AS requires_entry_role,
  COALESCE(k.count_scope::text,'')::text AS count_scope, k.max_holders,
@@ -32,8 +40,7 @@ SELECT l.label::text AS role, COALESCE(h.live,false)::boolean AS held, COALESCE(
   AND d.role::text=l.label GROUP BY d.resource_id,d.parent_types
   HAVING bool_or(d.count_scope='role') AND count(DISTINCT ROW(d.count_scope,d.max_holders))>1),false)::boolean AS caps_agree
 FROM labels l LEFT JOIN held h USING(label) LEFT JOIN requested q USING(label)
-LEFT JOIN (SELECT DISTINCT d.role FROM credential_allowed_role d) e ON e.role::text=l.label
-LEFT JOIN LATERAL public.credential_role_rule(sqlc.arg(resource)::uuid,e.role,sqlc.arg(target)::uuid) k ON true
+LEFT JOIN rules k ON k.requested_role::text=l.label
 CROSS JOIN entity r JOIN entity p ON p.id=r.parent_id
 WHERE r.id=sqlc.arg(resource)::uuid
 ORDER BY q.position NULLS LAST,l.label;
@@ -49,6 +56,12 @@ ORDER BY c.id;
 -- Was trg_credential_entry_removal: once the target no longer holds an entry role (the resource
 -- type's revoke_dependents_roles) on the resource, its credentials on the same-type resources below go, and on the
 -- resource the roles that require that entry role. The deleted ids are the intent's receipt and audit.
+WITH dependents AS MATERIALIZED (
+ SELECT (k.demand).role AS role FROM authz_credential_role_selection(ARRAY(
+  SELECT ROW(c.resource_id,c.role,ROW('exact',c.actor_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM credential c WHERE c.actor_id=sqlc.arg(actor)::uuid AND c.resource_id=sqlc.arg(resource)::uuid
+ ),false) AS k(demand,policy,admits) WHERE (k.policy).requires_entry_role=sqlc.arg(role)::text::public.authz_relation
+)
 DELETE FROM credential c USING entity r JOIN entity_type_config cfg ON cfg.entity_type=r.entity_type,
  entity_subtree(sqlc.arg(resource)::uuid) subtree JOIN entity below ON below.id=subtree.id
 WHERE r.id=sqlc.arg(resource)::uuid
@@ -56,8 +69,7 @@ WHERE r.id=sqlc.arg(resource)::uuid
  AND NOT EXISTS(SELECT FROM credential h WHERE h.actor_id=sqlc.arg(actor)::uuid AND h.resource_id=r.id
   AND h.role::public.authz_relation=sqlc.arg(role)::text::public.authz_relation)
  AND c.actor_id=sqlc.arg(actor)::uuid AND c.resource_id=subtree.id AND below.entity_type=r.entity_type
- AND (subtree.depth>0 OR EXISTS(SELECT FROM public.credential_role_rule(c.resource_id,c.role,c.actor_id) rule
-  WHERE rule.requires_entry_role=sqlc.arg(role)::text::public.authz_relation))
+ AND (subtree.depth>0 OR c.role::public.authz_relation IN (SELECT role::public.authz_relation FROM dependents))
 RETURNING c.id;
 
 -- name: RoleChangeActorFacts :many
@@ -80,14 +92,18 @@ WITH resource AS MATERIALIZED (
  WHERE (sqlc.narg(actor_type)::text IS NULL OR a.entity_type::text=sqlc.narg(actor_type)::text)
    AND (sqlc.narg(terms)::text IS NULL OR p.display_name ILIKE '%'||sqlc.narg(terms)::text||'%')
 ), rules AS MATERIALIZED (
- SELECT t.entity_type,k.* FROM (SELECT DISTINCT entity_type FROM actors) t
- JOIN (SELECT DISTINCT d.role FROM credential_allowed_role d) e ON e.role::text=sqlc.arg(role)::text
- CROSS JOIN LATERAL public.credential_role_rule_for_type(sqlc.arg(resource)::uuid,e.role,ROW('exact',t.entity_type)::public.authz_actor_selector) k
+ SELECT ((k.demand).actor_type).entity_type AS entity_type,k.admits,(k.policy).grant_privilege AS grant_privilege,
+  (k.policy).direct_grant_new_holder AS direct_grant_new_holder,(k.policy).requires_entry_role AS requires_entry_role,
+  (k.policy).requires_same_role_in_parent AS requires_same_role_in_parent,(k.policy).role AS role
+ FROM authz_credential_role_selection(ARRAY(
+  SELECT DISTINCT ROW(sqlc.arg(resource)::uuid,d.role,ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM actors a CROSS JOIN (SELECT DISTINCT role FROM credential_allowed_role WHERE role::text=sqlc.arg(role)::text) d
+ ),false) AS k(demand,policy,admits)
 )
 SELECT a.id,a.display_name,k.grant_privilege::text AS grant_privilege,
  (NOT EXISTS(SELECT FROM entity_fact f WHERE f.entity_id=a.id AND f.fact_id='promote' AND (f.value).boolean_value))::boolean AS unpromoted,
  public.actor_active(a.id)::boolean AS active,
- (k.parent_types IS NULL OR pr.entity_type=ANY(k.parent_types))::boolean AS declared,
+ k.admits::boolean AS declared,
  (public.membership_direct_grant_placement_allowed(r.id,a.id,k.direct_grant_new_holder)
   OR EXISTS(SELECT FROM credential c JOIN entity_type_config rc ON rc.entity_type=re.entity_type
    WHERE c.actor_id=a.id AND c.resource_id=r.id AND c.role::text=rc.direct_grant_existing_role::text))::boolean AS placement,

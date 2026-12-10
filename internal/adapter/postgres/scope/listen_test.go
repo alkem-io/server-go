@@ -23,11 +23,11 @@ func TestListenRefusesBeforeConnecting(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	woke := false
-	err = scope.New(pool).Listen(ctx, "elsewhere", func() { woke = true })
+	err = scope.New(pool).Listen(ctx, "elsewhere", func(string) { woke = true })
 	require.ErrorIs(t, err, scope.ErrUndeclaredChannel)
 	require.ErrorIs(t, scope.New(pool).Listen(ctx, scope.NativeStreamChannel, nil), scope.ErrNilNotify)
 
-	err = scope.New(pool).Listen(ctx, scope.NativeStreamChannel, func() { woke = true })
+	err = scope.New(pool).Listen(ctx, scope.NativeStreamChannel, func(string) { woke = true })
 	require.Error(t, err, "a declared channel on an unreachable server returns the dial error")
 	assert.NotErrorIs(t, err, scope.ErrUndeclaredChannel)
 	assert.False(t, woke, "no wake without an established listen")
@@ -57,7 +57,7 @@ func TestListenWakesNobodyWhenListenFails(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	woke := false
-	err = scope.New(pool).Listen(ctx, scope.NativeStreamChannel, func() { woke = true })
+	err = scope.New(pool).Listen(ctx, scope.NativeStreamChannel, func(string) { woke = true })
 	require.ErrorIs(t, err, context.Canceled)
 	assert.False(t, woke)
 }
@@ -123,7 +123,7 @@ func listenUntilCleanup(t *testing.T, source *scope.Source) (<-chan struct{}, <-
 	})
 	go func(ctx context.Context) {
 		defer close(returned)
-		done <- source.Listen(ctx, scope.NativeStreamChannel, func() {
+		done <- source.Listen(ctx, scope.NativeStreamChannel, func(string) {
 			select {
 			case wakes <- struct{}{}:
 			default: // a pending wake already covers this one

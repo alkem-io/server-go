@@ -111,6 +111,23 @@ func TestSearchBucketsOverHTTP(t *testing.T) {
 		}
 		return out
 	}
+	filtered, replyByType := searchAs(f.admin, map[string]any{
+		"terms": []string{token}, "categories": []string{"FRAMINGS", "CONTRIBUTORS"}, "types": []string{"WHITEBOARD", "USER"},
+	})
+	require.Empty(t, replyByType.Errors)
+	require.Len(t, filtered, 2)
+	require.Equal(t, []uuid.UUID{framing}, ids(filtered[0]))
+	require.Equal(t, []uuid.UUID{user}, ids(filtered[1]))
+	require.Equal(t, new(1), filtered[0].Total)
+	require.Equal(t, new(1), filtered[1].Total)
+	memos, replyByType := searchAs(f.admin, map[string]any{
+		"terms": []string{token}, "categories": []string{"FRAMINGS"}, "types": []string{"MEMO"},
+	})
+	require.Empty(t, replyByType.Errors)
+	require.Len(t, memos, 1)
+	require.Empty(t, memos[0].Hits)
+	require.Equal(t, new(0), memos[0].Total)
+
 	for _, c := range []struct {
 		name  string
 		actor uuid.UUID

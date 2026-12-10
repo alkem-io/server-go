@@ -113,8 +113,9 @@ var mcpTools = []mcpTool{
 		json.RawMessage(`{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["list","search","details"]},"templateType":{"type":"string","enum":["space","callout","whiteboard","post","community-guidelines","classification"]},"searchQuery":{"type":"string"},"templateId":{"type":"string","format":"uuid"},"innovationPackId":{"type":"string","format":"uuid"},"outputMode":{"type":"string","enum":["summary","detailed","semantic"],"default":"summary"},"limit":{"type":"number","default":20,"maximum":50}}}`),
 		callNavigateTemplates, false, `{"type":"object","properties":{"message":{"type":"string"},"hint":{"type":"string"},"totalTemplates":{"type":"integer"},
 			"filter":{"type":["string","object"]},"summary":{"type":"object"},"innovationPacks":{"type":"array"},"templates":{"type":"array"},"stats":{"type":"object"},"interpretation":{"type":"array"},
-			"byType":{"type":"object"},"packs":{"type":"array"},"id":{"type":"string"},"nameID":{"type":"string"},"type":{"type":"string"},"displayName":{"type":"string"},"content":{"type":"object"},"usage":{"type":"string"}},
-			"anyOf":[{"required":["message","hint"]},{"required":["totalTemplates","innovationPacks","templates"]},{"required":["filter","summary","innovationPacks","templates"]},
+			"byType":{"type":"object"},"packs":{"type":"array"},"id":{"type":"string"},"nameID":{"type":"string"},"type":{"type":"string"},"displayName":{"type":"string"},"content":{"type":"object"},"usage":{"type":"string"},
+			"query":{"type":"string"},"templateType":{"type":"string"},"totalMatches":{"type":"integer"},"results":{"type":"array"}},
+			"anyOf":[{"required":["query","totalMatches","results"]},{"required":["message","hint"]},{"required":["totalTemplates","innovationPacks","templates"]},{"required":["filter","summary","innovationPacks","templates"]},
 			{"required":["stats","interpretation","byType","packs"]},{"required":["id","nameID","type","displayName","content","usage"]}]}`},
 	{"analyze_audit_log", "Summarize platform audit activity or read one user's audit history.",
 		json.RawMessage(`{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["summary","user_history"]},"subjectUserId":{"type":"string","format":"uuid"},"category":{"type":"string"},"windowDays":{"type":"number","default":30,"maximum":365},"limit":{"type":"number","default":50,"maximum":200},"includeDetails":{"type":"boolean","default":false}}}`),
@@ -130,16 +131,9 @@ var mcpTools = []mcpTool{
 		callCreateWhiteboardInSpace, true, mcpCreateOutput},
 	{"import_whiteboard_scene", "Append an exported Excalidraw scene and its readable images to a live board.", json.RawMessage(whiteboardImportSchema), callImportWhiteboard, true, mcpEditOutput},
 	{"search_content", "Find readable content by indexed text.", json.RawMessage(`{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"limit":{"type":"number"}}}`),
-		func(w http.ResponseWriter, _ context.Context, _ app.WhiteboardEditService, _ app.MCPResourceService, arguments json.RawMessage) *mcpResult {
-			var input struct {
-				Query string   `json:"query"`
-				Limit *float64 `json:"limit"`
-			}
-			if _, err := app.DecodeStrictJSON(arguments, &input, "query", "limit"); err != nil || strings.TrimSpace(input.Query) == "" {
-				return mcpToolFailure(w, "VALIDATION", "Set query to the words you want to find.")
-			}
-			return mcpToolFailure(w, "UNAVAILABLE", "Platform content search is unavailable. Use a tool that reads a known target.")
-		}, false, `{"type":"object","description":"Indexed content search is temporarily unavailable.","not":{}}`},
+		callSearchContent, false, `{"type":"object","required":["query","terms","totalMatches","matches","note"],
+			"properties":{"query":{"type":"string"},"terms":{"type":"array","items":{"type":"string"}},"totalMatches":{"type":"integer"},"note":{"type":"string"},
+			"matches":{"type":"array"}}}`},
 }
 
 func registerMCPTools(server *mcp.Server, p *mcpProtocol) {

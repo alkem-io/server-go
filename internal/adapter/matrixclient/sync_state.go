@@ -125,12 +125,7 @@ func memberEvents(ids MatrixIDs, m app.RoomMembership, profiles map[uuid.UUID]ap
 		prof := profiles[mem.ActorID]
 		content := map[string]any{"membership": mem.Membership}
 		if mem.Membership == "join" {
-			if prof.DisplayName != "" {
-				content["displayname"] = prof.DisplayName
-			}
-			if prof.AvatarLocatorID != nil {
-				content["avatar_url"] = ids.Media(*prof.AvatarLocatorID)
-			}
+			faceContent(ids, prof, content)
 		}
 		raw, err := json.Marshal(content)
 		if err != nil {
@@ -139,4 +134,14 @@ func memberEvents(ids MatrixIDs, m app.RoomMembership, profiles map[uuid.UUID]ap
 		out = append(out, app.SyncStateEvent{Type: "m.room.member", StateKey: ids.User(mem.ActorID), Ref: mem.ActorID, Content: raw})
 	}
 	return out, nil
+}
+
+// faceContent writes an actor face as Matrix profile fields.
+func faceContent(ids MatrixIDs, face app.SyncProfile, content map[string]any) {
+	if face.DisplayName != "" {
+		content["displayname"] = face.DisplayName
+	}
+	if face.AvatarLocatorID != nil {
+		content["avatar_url"] = ids.Media(*face.AvatarLocatorID)
+	}
 }

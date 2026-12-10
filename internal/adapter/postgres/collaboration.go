@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,14 +40,48 @@ func (s *Store) CollaborationDocument(ctx context.Context, id uuid.UUID) (Collab
 	})
 }
 
-func (s *Store) SaveCollaborationDocument(ctx context.Context, id uuid.UUID, version int64) error {
+// SaveCollaborationDocument records a saved version and, in the same transaction, the activity of each editor
+// connection it contains: the parent post's route whose aggregate is this document (none for another slot's board),
+// attributed to that editor.
+func (s *Store) SaveCollaborationDocument(ctx context.Context, id uuid.UUID, version int64, editors []uuid.UUID) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
-		updated, err := bound.q.SaveCollaborationDocument(ctx, sqlc.SaveCollaborationDocumentParams{ID: id, Version: version})
-		if err == nil && updated == 0 {
-			return domain.ErrNotFound
+		parent, err := bound.q.SaveCollaborationDocument(ctx, sqlc.SaveCollaborationDocumentParams{ID: id, Version: version})
+		if err != nil {
+			return err
 		}
-		return err
+		tx := &transaction{BoundStore: bound}
+		if err := app.EntityChanged(ctx, tx, id); err != nil || len(editors) == 0 {
+			return err
+		}
+		routes, err := tx.ProducerEvents(ctx, "whiteboardContentModified", parent)
+		if err != nil {
+			return err
+		}
+		var events []kind.OutboxEvent
+		for _, route := range slices.DeleteFunc(routes, func(e kind.OutboxEvent) bool { return e.AggregateID != id }) {
+			for _, editor := range editors {
+				event, err := editorEvent(route, editor)
+				if err != nil {
+					return err
+				}
+				events = append(events, event)
+			}
+		}
+		return tx.Enqueue(ctx, events)
 	})
+}
+
+// editorEvent attributes a route event to its editor, who is not the transaction's actor (one per transaction).
+func editorEvent(route kind.OutboxEvent, editor uuid.UUID) (kind.OutboxEvent, error) {
+	var payload map[string]any
+	err := json.Unmarshal(route.Payload, &payload)
+	if err != nil {
+		return route, err
+	}
+	payload["attribution"] = map[string]uuid.UUID{"effective": editor}
+	payload["refs"] = map[string][]uuid.UUID{"actors": {editor}, "subjects": {route.AggregateID}}
+	route.Payload, err = json.Marshal(payload)
+	return route, err
 }
 
 func (s *Store) AttachCollaborationContent(ctx context.Context, id, file uuid.UUID) error {

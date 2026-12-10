@@ -56,8 +56,8 @@ func (f failingMembershipTx) MissingAncestors(context.Context, uuid.UUID, uuid.U
 	return nil, f.failure("ancestors")
 }
 
-func (f failingMembershipTx) RoleCapacity(context.Context, uuid.UUID, string, uuid.UUID, uuid.UUID, string) (*int32, int64, error) {
-	return nil, 0, f.failure("capacity")
+func (f failingMembershipTx) RoleCapacity(_ context.Context, _, _ uuid.UUID, _ string, placements []MembershipPlacement) (map[uuid.UUID]MembershipRoleUsage, error) {
+	return map[uuid.UUID]MembershipRoleUsage{placements[0].Resource: {}}, f.failure("capacity")
 }
 
 func (f failingMembershipTx) ApplicationForm(context.Context, uuid.UUID, uuid.UUID) (ApplicationForm, error) {

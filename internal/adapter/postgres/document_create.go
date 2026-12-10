@@ -76,7 +76,7 @@ func (r *documentCreationRepository) CaptureDocumentSlots(ctx context.Context, p
 	for _, row := range rows {
 		if len(slots) == 0 || slots[len(slots)-1].Document != row.ID {
 			slot := app.CapturedSlot{Post: row.Post, Document: row.ID, DocType: row.DocType, ContentVersion: row.ContentVersion, Yjs: row.Yjs, Readable: row.Readable,
-				File: row.FileID, Hash: row.ContentHash}
+				File: row.FileID, Hash: row.ContentHash, Title: row.Title}
 			if row.FileID != nil {
 				slot.Size, slot.MIME, slot.Name = *row.Size, *row.Mime, *row.Name
 			}

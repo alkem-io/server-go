@@ -330,7 +330,7 @@ func (r *membershipResolver) Request(ctx context.Context, obj *model.Membership)
 }
 
 // WouldJoin previews an open request's joining spaces; a member joins nothing. Without a request the preview is
-// the join's (joinSpace), refused until that intent is built.
+// the admitted joinSpace placements for the current actor.
 func (r *membershipResolver) WouldJoin(ctx context.Context, obj *model.Membership) ([]model.JoiningSpace, error) {
 	if obj.Header != nil && obj.Header.Details.IsActor {
 		return []model.JoiningSpace{}, nil // an organization associate does not join any spaces
@@ -346,7 +346,8 @@ func (r *membershipResolver) WouldJoin(ctx context.Context, obj *model.Membershi
 	if view := views.Requests[id]; view != nil && view.WouldJoin != nil {
 		return joiningSpaces(view.WouldJoin), nil
 	}
-	return nil, fmt.Errorf("join preview awaits joinSpace: %w", domain.ErrUnavailable)
+	spaces, err := r.Svc.Membership.JoinPreview(ctx, obj.SpaceID)
+	return joiningSpaces(spaces), err
 }
 
 func joiningSpaces(spaces []app.JoiningSpace) []model.JoiningSpace {

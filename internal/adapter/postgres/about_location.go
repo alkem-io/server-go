@@ -12,6 +12,10 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
+func (t *transaction) GeocodeCandidates(ctx context.Context, after uuid.UUID, limit int32) ([]uuid.UUID, error) {
+	return t.q.GeocodeCandidates(ctx, sqlc.GeocodeCandidatesParams{AfterID: after, PageSize: limit})
+}
+
 func (s *Store) AboutLocationToGeocode(ctx context.Context, owner uuid.UUID) (json.RawMessage, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (json.RawMessage, error) {
 		location, err := bound.q.AboutLocationToGeocode(ctx, owner)
