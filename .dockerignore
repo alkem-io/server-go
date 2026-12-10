@@ -7,5 +7,7 @@ bench/
 coverage.out
 openapi.yaml
 .env*
+# Kratos provider profiles with real client secrets; Kratos reads them through its bind mount
+deploy/dev/kratos/oidc/*.local.json
 Dockerfile
 .dockerignore

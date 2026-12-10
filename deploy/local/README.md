@@ -98,6 +98,19 @@ Log in as `admin@alkem.io`. Its password is the `DEV_ACCOUNT_PASSWORD` entry in 
 
 Every outgoing email, including password recovery, arrives in the mail inbox at http://localhost:8405.
 
+Social sign-in with Microsoft, GitHub or LinkedIn needs that provider's client secret. Their profiles in
+`deploy/dev/kratos/oidc/` carry a placeholder instead, and the provider refuses it (Microsoft answers
+`AADSTS7000215: Invalid client secret`). Copy the profile to `<id>.local.json` beside it, for example
+`microsoft.local.json`, and set its `client_secret`. The Cleverbase profile holds working fixture credentials and needs
+no copy. Git and Docker builds ignore these files; Kratos reads them through its bind mount. Then rebuild and recreate
+Kratos. The rebuild matters the first time, because an image built before this change has an entrypoint that ignores
+the local profiles:
+
+```sh
+docker compose -f deploy/local/compose.yml up -d --no-deps --build --force-recreate kratos                                     # Docker mode
+docker compose -f deploy/local/compose.yml -f deploy/local/compose.host.yml up -d --no-deps --build --force-recreate kratos  # host mode
+```
+
 ## Test data on a fresh database
 
 A fresh database has no space `admin@alkem.io` can manage and no other users. After a first start, or after
