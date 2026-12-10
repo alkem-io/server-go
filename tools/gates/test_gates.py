@@ -203,14 +203,16 @@ class SQLObjectsProbes(Fixture):
 class AuthzSinglePathProbes(Fixture):
     LIST = 'tools/gates/authz-single-path.tsv'
     GUARD = 'internal/app/guard.go'
+    ENTRIES = ('path\treason\n'
+               f'{GUARD}\tthe guard\n'
+               f'{SCHEMA}\tthe evaluator entry points\n'
+               'integration/authz/native/\tthe evaluator itself\n')
 
     def setUp(self):
         super().setUp()
         self.write(self.GUARD, 'package app\n\nfunc (g Guard) check() { g.Access.Decide(ctx, s, t, p) }\n')
         self.write('integration/authz/native/kernel.c', 'Datum\nauthz_native_check(PG_FUNCTION_ARGS)\n')
-        self.write(self.LIST, 'path\treason\n'
-                              f'{self.GUARD}\tthe guard\n'
-                              'integration/authz/native/\tthe evaluator itself\n')
+        self.write(self.LIST, self.ENTRIES)
         self.commit('The guard and the evaluator')
         self.branch('t1.1-probe')
 
@@ -233,6 +235,35 @@ class AuthzSinglePathProbes(Fixture):
             self.assertIn('internal/app/shortcut.go:4: calls the authorization evaluator', out)
             self.assertIn('internal/adapter/postgres/queries/shortcut.sql:2: calls the authorization evaluator', out)
             self.assertIn('internal/adapter/postgres/queries/split.sql:3: calls the authorization evaluator', out)
+
+    def test_every_sql_entry_point_counts_in_any_file_type(self):
+        names = ('authz_evaluate', 'authz_evaluate_bound', 'authz_subtree_batch', 'authz_holders',
+                 'authz_file_access', 'matrix_media_access', 'authz_native_check')
+        self.write('internal/adapter/postgres/reads/shortcut.sql',
+                   '-- name: Shortcut :many\nSELECT a.allowed FROM authz_evaluate(ARRAY[d], false) AS a;\n')
+        self.write('scripts/shortcut.sh', ''.join(f'psql -c "SELECT {n}(x)"\n' for n in names))
+        self.git('add', '-A')
+        out = self.gates('authz-single-path', ok=False)
+        self.assertIn('internal/adapter/postgres/reads/shortcut.sql:2: calls the authorization evaluator', out)
+        for line in range(1, len(names) + 1):
+            self.assertIn(f'scripts/shortcut.sh:{line}: calls the authorization evaluator', out)
+        self.assertEqual(out.count('scripts/shortcut.sh:'), len(names))
+
+    def test_go_comments_and_strings_do_not_call(self):
+        self.write('internal/app/prose.go', 'package app\n\n'
+                   '// repo.Decide(ctx, a, t, p) and authz_evaluate(d, false) are for the guard.\n'
+                   '/* repo.Decide(ctx, a, t, p)\n   authz_holders(t, p) */\n'
+                   'var msg = "repo.Decide(ctx) // not a comment"\n'
+                   "var r = '\"'\n"
+                   'func f() string { return `.Decide(` }\n')
+        self.write('scripts/decide.sh', 'echo "repo.Decide(ctx, a, t, p)"\n')
+        self.git('add', '-A')
+        self.gates('authz-single-path', ok=True)
+        self.write('internal/adapter/postgres/shortcut.go', 'package postgres\n\n'
+                   'const q = `SELECT allowed\n  FROM authz_evaluate($1, false)`\n')
+        self.git('add', '-A')
+        self.assertIn('internal/adapter/postgres/shortcut.go:4: calls the authorization evaluator',
+                      self.gates('authz-single-path', ok=False))
 
     def test_untracked_files_are_out_of_scope(self):
         self.write('internal/app/scratch.go', 'package app\n\nfunc f() { repo.Decide(ctx, a, t, p) }\n')
@@ -261,7 +292,8 @@ class AuthzSinglePathProbes(Fixture):
             self.assertIn(f'{self.LIST}: added or widened entry internal/app/',
                           self.gates('authz-single-path', ok=False, snapshot=snapshot))
         (self.root / shortcut).unlink()
-        self.write(self.LIST, 'path\treason\nintegration/authz/native/kernel.c\tthe evaluator, narrowed\n')
+        self.write(self.LIST, f'path\treason\n{SCHEMA}\tthe evaluator entry points\n'
+                              'integration/authz/native/kernel.c\tthe evaluator, narrowed\n')
         self.write(self.GUARD, 'package app\n')
         self.git('add', '-A')
         for snapshot in ('worktree', 'index'):
@@ -272,9 +304,7 @@ class AuthzSinglePathProbes(Fixture):
         self.git('rm', '-q', self.LIST)
         self.git('commit', '-q', '-m', 'No list yet')
         self.branch('t1.2-probe')
-        self.write(self.LIST, 'path\treason\n'
-                              f'{self.GUARD}\tthe guard\n'
-                              'integration/authz/native/\tthe evaluator itself\n')
+        self.write(self.LIST, self.ENTRIES)
         self.git('add', '-A')
         self.gates('authz-single-path', ok=True)
         self.write('integration/authz/native/shortcut.c', 'Datum f() { return authz_native_check(a); }\n')

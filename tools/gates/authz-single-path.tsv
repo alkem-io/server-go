@@ -1,12 +1,11 @@
 path	reason
-internal/app/guard.go	The guard: the one Go path that asks for a verdict.
-internal/adapter/postgres/access_repo.go	The guard's repository: Decide runs the verdict query, HasPrivilege goes through it.
-internal/adapter/postgres/queries/access_inspection.sql	Access inspection reads the evaluator's proofs.
-internal/adapter/postgres/sqlc/access_inspection.sql.go	Generated from queries/access_inspection.sql.
-internal/adapter/postgres/queries/notification_chat.sql	Chat notification recipients are filtered by each recipient's own verdict.
-internal/adapter/postgres/sqlc/notification_chat.sql.go	Generated from queries/notification_chat.sql.
-internal/adapter/postgres/queries/notification_intake.sql	Notification intake keeps the recipients whose own verdict allows the event.
-internal/adapter/postgres/sqlc/notification_intake.sql.go	Generated from queries/notification_intake.sql.
-db/schema.sql	The evaluator's SQL entry points (authz_evaluate_bound, authz_public_read).
+internal/adapter/postgres/queries/	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/page_queries/	Templates of the generated page queries, which filter rows by the evaluator's verdict.
+internal/adapter/postgres/sqlc/	Generated from queries/ and page_queries/.
+internal/adapter/postgres/scope/authorization.go	The scope package's one batched verdict query.
+internal/app/guard.go	The guard: the one application path that asks for a verdict.
+internal/adapter/postgres/access_repo.go	The guard's repository: Decide runs the verdict query.
+db/schema.sql	Defines the evaluator's SQL entry points and the functions built on them.
+db/guard-checks.sql	The schema guard checks probe the evaluator.
 migrations/0001_initial.up.sql	Generated from db/schema.sql.
 integration/authz/native/	The evaluator itself.

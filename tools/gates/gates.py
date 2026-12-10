@@ -310,15 +310,32 @@ def gate_sql_plan_baseline(ctx):
 
 # Only the files listed here reach the authorization evaluator; everything else asks the guard (AGENTS.md rule 5).
 AUTHZ_SINGLE_PATH = 'tools/gates/authz-single-path.tsv'
-EVALUATOR_CALL = re.compile(r'\bauthz_native_check\s*\(|\.Decide\s*\(')
+# The SQL entry points count in any file type, Go strings included (sqlc output and the scope package hold their SQL
+# there); the Go entry point counts in Go code only.
+EVALUATOR_SQL = re.compile(r'\b(?:authz_evaluate|authz_evaluate_bound|authz_subtree_batch|authz_holders'
+                           r'|authz_file_access|matrix_media_access|authz_native_check)\s*\(')
+EVALUATOR_GO = re.compile(r'\.Decide\s*\(')
+GO_LITERAL = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|`[^`]*`?|"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])*\'?', re.S)
+
+
+def go_blanked(text):
+    """Two copies of Go source with every character but a newline blanked: (comments, comments and literals)."""
+    comments, literals = [], []
+    last = 0
+    for m in GO_LITERAL.finditer(text):
+        blank = re.sub(r'[^\n]', ' ', m.group())
+        comments += [text[last:m.start()], blank if m.group()[0] == '/' else m.group()]
+        literals += [text[last:m.start()], blank]
+        last = m.end()
+    return ''.join(comments + [text[last:]]), ''.join(literals + [text[last:]])
 
 
 def evaluator_calls(ref=None):
     """(path, line) of every evaluator call in the tracked files of the snapshot, or of ref, test files and Markdown
     aside. A call may span lines; it is reported on the line where it starts."""
     where = [ref] if ref else ['--cached'] if g.INDEX else []
-    r = subprocess.run(['git', '-C', str(g.ROOT), 'grep', '-l', '-z', '-I', '-F', '-e', 'authz_native_check',
-                        '-e', '.Decide', *where], capture_output=True, env=g.GIT_ENV)
+    r = subprocess.run(['git', '-C', str(g.ROOT), 'grep', '-l', '-z', '-I', '-F', '-e', 'authz_',
+                        '-e', 'matrix_media_access', '-e', '.Decide', *where], capture_output=True, env=g.GIT_ENV)
     if r.returncode not in (0, 1):
         raise g.GateError(f"git grep: {r.stderr.decode('utf-8', 'surrogateescape').strip()}")
     calls = []
@@ -328,7 +345,12 @@ def evaluator_calls(ref=None):
         if name.endswith(('_test.go', '.md')) or (name.startswith('test_') and name.endswith('.py')):
             continue
         text = g.base_text(ref, path) if ref else g.head_text(path)
-        calls += [(path, text.count('\n', 0, m.start()) + 1) for m in EVALUATOR_CALL.finditer(text)]
+        if name.endswith('.go'):
+            sql_text, go_text = go_blanked(text)
+            found = [*EVALUATOR_SQL.finditer(sql_text), *EVALUATOR_GO.finditer(go_text)]
+        else:
+            found = EVALUATOR_SQL.finditer(text)
+        calls += sorted((path, text.count('\n', 0, m.start()) + 1) for m in found)
     return calls
 
 
