@@ -281,7 +281,7 @@ For an identity that already has a binding, core projects the verified email, ve
 
 Kratos also reports a changed second factor. Its settings flow calls `POST /internal/kratos/second-factor-changed?method=<totp|webauthn|lookup_secret>` on core's internal listener after a TOTP, WebAuthn or recovery-code change (`deploy/dev/kratos/hooks.json`, `internal/adapter/http/identity_second_factor.go`). For an identity bound to a user, core writes an `authentication` audit entry with action `second_factor_changed` and enqueues `identity.second_factor_changed.v1` in one transaction (`internal/app/identity_capture_factor.go`); the fact produces the `second_factor_changed` security notice to that user. The audit entry's id is derived from the hook's trigger id, so a repeated hook call writes nothing. A call for an identity without a live user binding is ignored.
 
-Core also writes to Kratos through its admin API (`internal/adapter/kratos/`): it deactivates and reactivates an identity when an actor is parked or restored, deletes it when an actor is scrubbed, changes the email, ends the identity's Kratos sessions, and removes second-factor credentials during a support reset.
+Core also writes to Kratos through its admin API (`internal/adapter/kratos/`): it deletes an identity when its actor is parked, reactivates it when an actor is restored, changes the email, ends the identity's Kratos sessions, and removes second-factor credentials during a support reset.
 
 The operator command `core identity reconcile-unconfirmed [--confirm]` re-examines bindings in the `unconfirmed` state against Kratos.
 

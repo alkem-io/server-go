@@ -60,12 +60,13 @@ are in `db/seed/types/entity_type_allowed_hierarchy.tsv`:
 
 | Child type | Allowed parent types |
 |---|---|
-| `space` | `platform`, `space` (`max_depth` 2), `template` |
+| `space` | `platform`, `space` (`max_depth` 2), `template`, `tombstones` |
 | `post` | `space`, `post` (`max_depth` 1), `knowledge_base`, `forum_category`, `template` |
 | `document` | `space`, `post`, `room`, `account`, `user`, `organization`, `virtual_contributor`, `knowledge_base`, `innovation_pack`, `platform`, `template` |
 | `room` | `space`, `post`, `document`, `messaging` |
 | `template` | `platform`, `space`, `innovation_pack` |
-| `user`, `organization`, `guest`, `parked_actor`, `anonymous`, `service_actor` | `platform` |
+| `user`, `organization`, `guest`, `anonymous`, `service_actor` | `platform` |
+| `parked_actor` | `platform`, `user`, `organization`, `account` (a parked account or virtual contributor stays under its owner) |
 | `account` | `user`, `organization` |
 | `virtual_contributor`, `innovation_pack`, `innovation_hub` | `account` |
 | `knowledge_base` | `virtual_contributor` |
@@ -74,6 +75,7 @@ are in `db/seed/types/entity_type_allowed_hierarchy.tsv`:
 | `forum_category` | `forum` |
 | `messaging`, `ai_server`, `licensing` | `platform` |
 | `ai_persona` | `ai_server` |
+| `tombstones` | `platform` |
 | `tombstone` | most content and actor types |
 
 A few consequences of these rows:
@@ -132,13 +134,25 @@ The seeded types (`db/seed/types/entity_type_config.tsv`):
 | `ai_server` | no | no | none | none |
 | `licensing` | no | no | none | none |
 | `tombstone` | no | no | none | none |
+| `tombstones` | no | no | none | none |
 
 A type with no specialization table exists as `entity` rows only.
 
 An entity can change type in place: an actor that is parked becomes a `parked_actor`, and a removed entity can
-become a `tombstone`. The id stays the same. On such a change the trigger `entity_validate` removes the
+become a `tombstone`. The id stays the same. A deleted space is the exception: it keeps its `space` type and moves
+under the `tombstones` umbrella (see below). On such a change the trigger `entity_validate` removes the
 entity's `entity_fact` rows, and the composite foreign keys of `credential` follow the new type through `ON
 UPDATE CASCADE`.
+
+### The tombstones umbrella
+
+`tombstones` is a seeded entity (`db/seed/platform/entity.tsv`) that is a child of the platform and has no handle.
+Deleting a space re-parents it, with its whole subtree, under this node. The subtree keeps its types, ids, content
+and files, and the former parent and account are recorded in the audit entry, which is what moving the space back
+needs. No grant, inheritance or implication row names the umbrella, and the grant rules that reach a node through
+the `platform_child` path (see [Authorization](authorization.md)) do not apply under it, so nobody holds a
+privilege on anything below it. The one exception for now is a file's own uploader, who keeps reading what they
+uploaded.
 
 ## Kinds
 

@@ -273,23 +273,26 @@ Mutations that accept an `onBehalfOf` argument use this path, for example `sendC
 
 ## Deactivation and deletion
 
-Deleting or deactivating a user, organization or guest is called parking (`ActorLifecycle` in `internal/app/actor_lifecycle.go`). The entity id is kept for ever, so references from content and history stay valid. The entity's type changes to `parked_actor`, its handle is cleared, its specialization row is removed, and a `parked_actor` row records the original type, the mode, the time and who parked it.
+Deleting or deactivating a user, organization, guest, account or virtual contributor is called parking (`ActorLifecycle` in `internal/app/actor_lifecycle.go`). The entity id is kept for ever, so references from content and history stay valid. The entity's type changes to `parked_actor`, its handle is cleared, its specialization row is removed, and a `parked_actor` row records the original type, the mode, the time and who parked it. Parking a user or an organization parks the account it owns in the same transaction.
 
 | Mode | Available for | Effect | Reversible |
 |---|---|---|---|
-| `SCRUB` | user, organization, guest | Personal data is erased. | No |
-| `KEPT` | user, organization | The specialization row is saved in `parked_actor.retained`. | Yes |
+| `SCRUB` | user, organization, account, virtual contributor | Personal data is erased. | No |
+| `KEPT` | user, guest, organization, account, virtual contributor | The specialization row is saved in `parked_actor.retained`. | Not yet (see below) |
 
-Both modes remove the actor's credentials, API keys and the credentials others hold on it, and end its sessions. A parked actor is left out of search, directory, member and mention listings, and its privileges are capped at `READ_META`. Its public face is "Deleted user" or "Deleted organization".
+Only `KEPT` is available through GraphQL for now. `parkActor(id, SCRUB)` is refused with `SCRUB_NOT_AVAILABLE` and `restoreActor(id)` with `RESTORE_NOT_AVAILABLE`. The erase and restore code paths stay in the service and are covered by tests, so opening them later is a change to the resolvers. A guest can only be kept, so it cannot be restored either.
 
-`SCRUB` also resets the profile to that face, removes profile links, attributes and labels, clears message bodies the actor sent, clears email, answers and message on its membership requests, removes its notifications, and nulls the declared personal keys in audit entries about it.
+Both modes remove the actor's credentials, API keys and the credentials others hold on it, and end its sessions. A parked actor is left out of search, directory, member and mention listings, and its privileges are capped at `READ_META`. Its public face is "Deleted user", "Deleted organization", "Deleted account" or "Deleted virtual contributor". Open invitations and applications of the parked actor leave their actionable states through the declared transitions.
+
+`SCRUB` also resets the profile to that face, removes profile links, attributes, labels, gallery items and file rows (with their document-editing tokens; the stored bytes stay), clears message bodies the actor sent, clears email, answers and message on its membership requests, removes its notifications, and nulls the declared personal keys in audit entries about it.
 
 Authority:
 
-- `parkActor(id, SCRUB)` needs `PARK_ACTOR_SCRUB` on the actor. The seeded rules give it to a user for itself, to an organization's owner, to a guest for itself, and to the platform role `users-admin`. A user parking itself needs a fresh sign-in.
-- `parkActor(id, KEPT)` and `restoreActor(id)` need `PLATFORM_USERS_ADMIN` on the platform.
+- A live user, guest or organization is parked by whoever holds `PARK_ACTOR_SCRUB` on it. The seeded rules give it to a user for itself, to an organization's owner, to a guest for itself, and to the platform role `users-admin`. A user parking itself needs a fresh sign-in; without one the mutation fails with `SESSION_REFRESH_REQUIRED`.
+- A live account or virtual contributor is parked by whoever holds `DELETE` on it.
+- Changing an actor that is already parked needs the platform privilege declared for its original type: `PLATFORM_USERS_ADMIN` for users, guests and organizations, `PLATFORM_CONTENT_FULL_ACCESS` for accounts and virtual contributors. The same holds for `restoreActor(id)` once it is available.
 
-Parking is refused while a blocker exists. `deletePreflight(id)` returns the same decision in advance, with counts and samples per blocker (`internal/app/delete_preflight.go`). The query serves every deletable node, so the blocker kinds in `delete_blocker_kind` cover spaces too:
+Parking is refused with `ACCOUNT_DELETION_BLOCKED` while a blocker exists. `deletePreflight(id)` returns the same decision in advance, with counts and samples per blocker (`internal/app/delete_preflight.go`). The query serves every deletable node, so the blocker kinds in `delete_blocker_kind` cover spaces too:
 
 | Blocker | Applies to | Meaning |
 |---|---|---|
@@ -300,9 +303,9 @@ Parking is refused while a blocker exists. `deletePreflight(id)` returns the sam
 
 Restoring recreates the specialization row and the handle from the retained snapshot. It does not bring back roles or memberships; the actor has to join again.
 
-The identity provider is updated after the commit through the outbox: `SCRUB` deletes the provider identity, `KEPT` deactivates it, restore reactivates it (`ActorLifecycleConsumer`). In the other direction, an identity that is deactivated or reactivated at the provider parks or restores the actor.
+The identity provider is updated after the commit through the outbox: parking an actor from GraphQL deletes the provider identity and its browser sessions and consent grants, and restore reactivates it (`ActorLifecycleConsumer`). In the other direction, an identity that is deactivated at the provider parks the actor as `KEPT` and keeps the identity, inactive and still bound; its sessions and device grants are revoked in the same transaction. A later reactivation at the provider restores nothing. Signing up again with the same email waits until the provider has processed the deletion command.
 
-Virtual contributors and service actors do not park (`options.parking = "not_supported"`). An agent has its own states in `lifecycle_transition` (kind `agent`): `initializing`, `ready`, `failed`, `disabled`, with the events `enable`, `disable` and `reingest` under `UPDATE`.
+Virtual contributors are parked like other actors, and a space deletion parks the virtual contributors that use the space as their knowledge source (see [Deletion](spaces-and-content.md#deletion)). Service actors do not park. An agent has its own states in `lifecycle_transition` (kind `agent`): `initializing`, `ready`, `failed`, `disabled`, with the events `enable`, `disable` and `reingest` under `UPDATE`.
 
 ## Platform roles and administration
 
