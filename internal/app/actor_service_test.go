@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -108,7 +109,7 @@ func TestUpdateActorUnderAnUndeclaredWritePrivilegeKeepsTheVisibilityCheck(t *te
 			err := service.UpdateActor(context.Background(), UpdateActorInput{ID: id, Facets: []AttributeInput{{Namespace: "profile", Name: "x"}}})
 			require.ErrorIs(t, err, tc.want)
 			require.Equal(t, []credential.Privilege{credential.PrivilegeRead(), credential.PrivilegeUpdate()}, guard.asked)
-			if tc.want == domain.ErrForbidden {
+			if errors.Is(tc.want, domain.ErrForbidden) {
 				require.NotContains(t, err.Error(), id.String())
 				require.NotContains(t, err.Error(), label)
 			}
