@@ -318,8 +318,11 @@ EVALUATORS = ('authz_evaluate', 'authz_evaluate_bound', 'authz_subtree_batch', '
               'authz_file_access', 'matrix_media_access', 'authz_native_check')
 # Text the lexer can find a call in holds an entry point's name in some letter case, or a U& identifier.
 EVALUATOR_SPELLED = re.compile('|'.join(EVALUATORS) + '|u&', re.I)
-# Text the lexer cannot read (a C file, a shell script, a Go template) is matched on its spelling: a name in any letter
-# case, perhaps quoted, then comments or blanks, then '('.
+# SQL (a .sql file, its .sql.in and .sql.tmpl templates, a Go string constant) that holds such text but that the lexer
+# cannot read fails the gate outside the list: a call in it can be neither found nor ruled out. Any other text the
+# lexer cannot read (a C file, a shell script, a Python source) is matched on its spelling: a name in any letter case,
+# perhaps quoted, then comments or blanks, then '(' — and so is unreadable SQL, for the list's own entries.
+SQL_FILE = re.compile(r'\.sql(?:\.[^./]+)?$')
 EVALUATOR_TEXT = re.compile(r'\b(?:' + '|'.join(EVALUATORS) + r')"?(?:\s|/\*.*?\*/|--[^\n]*)*\(', re.I | re.S)
 EVALUATOR_GO = re.compile(r'\.\s*Decide\b')   # a selector, called or taken as a method value
 GO_TOKEN = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|`[^`]*`?|"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])*\'?', re.S)
@@ -329,13 +332,11 @@ GO_JOIN = re.compile(r'[\s()]*\+[\s()]*')
 
 def sql_calls(text, line=1):
     """Lines of the evaluator calls in text read as SQL. The contents of dollar quotes (function bodies), strings and
-    quoted identifiers (dynamic SQL, or SQL in another language's string) are read as SQL too."""
+    quoted identifiers (dynamic SQL, or SQL in another language's string) are read as SQL too. Raises SQLLexError when
+    the lexer cannot read text that names an entry point, here or in a string within it."""
     if not EVALUATOR_SPELLED.search(text):
         return []
-    try:
-        toks = sqlstmt.lex(text, line)
-    except sqlstmt.SQLLexError:
-        return [line + text.count('\n', 0, m.start()) for m in EVALUATOR_TEXT.finditer(text)]
+    toks = sqlstmt.lex(text, line)
     found = []
     for tok, nxt in zip(toks, toks[1:] + [None]):
         if tok.t == 'id' and tok.v in EVALUATORS and nxt is not None and nxt.t == 'op' and nxt.v == '(':
@@ -418,13 +419,21 @@ def snapshot_texts(ref):
 
 
 def evaluator_calls(ref=None):
-    """(path, line) of every evaluator call in the tracked files of the snapshot, or of ref, test files and Markdown
-    aside. A call may span lines; it is reported on the line where it starts."""
-    calls = []
+    """(calls, unreadable) of the tracked files of the snapshot, or of ref, test files and Markdown aside: (path, line)
+    of every evaluator call, reported on the line where it starts, and (path, lexer error) of every SQL or Go file
+    holding SQL that names an entry point but that the lexer cannot read."""
+    calls, unreadable = [], []
     for path, text in sorted(snapshot_texts(ref).items()):
-        found = go_calls(text) if path.endswith('.go') else sql_calls(text)
+        go = path.endswith('.go')
+        try:
+            found = go_calls(text) if go else sql_calls(text)
+        except sqlstmt.SQLLexError as e:
+            if go or SQL_FILE.search(path):
+                unreadable.append((path, str(e)))
+            spelled = [EVALUATOR_TEXT] + ([EVALUATOR_GO] if go else [])
+            found = [1 + text.count('\n', 0, m.start()) for p in spelled for m in p.finditer(text)]
         calls += sorted((path, line) for line in found)
-    return calls
+    return calls, unreadable
 
 
 def authz_single_path_entries(text):
@@ -446,10 +455,13 @@ def gate_authz_single_path(ctx):
     if text is None:
         raise g.GateError(f'{AUTHZ_SINGLE_PATH}: missing')
     listed = authz_single_path_entries(text)
-    calls = evaluator_calls()
-    fails = [f'{path}:{line}: calls the authorization evaluator directly; only the files in {AUTHZ_SINGLE_PATH} '
-             'may, everything else asks the guard (AGENTS.md rule 5)'
-             for path, line in calls if not any(covers(entry, path) for entry in listed)]
+    calls, unreadable = evaluator_calls()
+    fails = [f'{path}: SQL the lexer cannot read ({error}) names the authorization evaluator; a call in it can be '
+             f'neither found nor ruled out outside {AUTHZ_SINGLE_PATH}'
+             for path, error in unreadable if not any(covers(entry, path) for entry in listed)]
+    fails += [f'{path}:{line}: calls the authorization evaluator directly; only the files in {AUTHZ_SINGLE_PATH} '
+              'may, everything else asks the guard (AGENTS.md rule 5)'
+              for path, line in calls if not any(covers(entry, path) for entry in listed)]
     fails += [f'{AUTHZ_SINGLE_PATH}: {entry} no longer calls the evaluator; remove it from the list'
               for entry in listed if not any(covers(entry, path) for path, _ in calls)]
     before = g.base_text(ctx.mb, AUTHZ_SINGLE_PATH)
@@ -459,7 +471,7 @@ def gate_authz_single_path(ctx):
                         for entry in listed if not any(covers(old, entry) for old in base)]
     # The list's first appearance may cover only the callers the merge base already has.
     ctx.notes.append(f'BOOTSTRAP {AUTHZ_SINGLE_PATH}: absent at the merge base, checked against its callers')
-    base_callers = {path for path, _ in evaluator_calls(ctx.mb)}
+    base_callers = {path for path, _ in evaluator_calls(ctx.mb)[0]}
     fails += [f'{AUTHZ_SINGLE_PATH}: {entry} covers no caller at the merge base'
               for entry in listed if not any(covers(entry, path) for path in base_callers)]
     return fails + [f'{path}:{line}: a new caller of the authorization evaluator cannot enter with the list'

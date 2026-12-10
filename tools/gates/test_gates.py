@@ -282,6 +282,27 @@ class AuthzSinglePathProbes(Fixture):
                 self.assertIn(f'{sql}:{line}: calls the authorization evaluator', out)
             self.assertEqual(out.count(f'{sql}:'), 6)
 
+    def test_sql_the_lexer_cannot_read_fails(self):
+        """SQL naming an entry point, or holding a U& identifier, that the lexer cannot read is refused outside the
+        list: a call in it can be neither found nor ruled out."""
+        escaped = 'internal/adapter/postgres/reads/escaped.sql'
+        script = 'scripts/probe.sql'
+        go = 'internal/adapter/postgres/escaped.go'
+        self.write(escaped, '-- name: Escaped :one\nSELECT U&"!0061uthz_evaluate" UESCAPE \'!\'(d, false);\n')
+        self.write(script, '\\set ON_ERROR_STOP on\nSELECT U&"\\0061uthz_holders"(t, p);\n')
+        self.write(go, 'package postgres\n\nconst q = "SELECT U&\\"!0061uthz_evaluate\\" UESCAPE \'!\'($1)"\n')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            out = self.gates('authz-single-path', ok=False, snapshot=snapshot)
+            for path in (escaped, script, go):
+                self.assertIn(f'{path}: SQL the lexer cannot read', out)
+
+    def test_listed_sql_the_lexer_cannot_read_passes(self):
+        self.write(SCHEMA, '\\set ON_ERROR_STOP on\nSELECT authz_evaluate(d, false);\n')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            self.gates('authz-single-path', ok=True, snapshot=snapshot)
+
     def test_go_string_constants_are_decoded_and_joined(self):
         path = 'internal/adapter/postgres/spelled.go'
         self.write(path, 'package postgres\n\n'
