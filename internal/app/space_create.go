@@ -109,17 +109,23 @@ func (s Creation) prepareTemplateDocuments(ctx context.Context, parent, author u
 	if err != nil {
 		return nil, err
 	}
+	return s.Documents.stageSpaceTemplateSnapshots(ctx, snapshots)
+}
+
+func (s *DocumentService) stageSpaceTemplateSnapshots(ctx context.Context, snapshots []PostCopySnapshot) (map[uuid.UUID]*preparedPostDocumentCopy, error) {
 	prepared := make(map[uuid.UUID]*preparedPostDocumentCopy, len(snapshots))
 	for _, snapshot := range snapshots {
 		switch {
 		case !snapshot.Readable:
 			return nil, fmt.Errorf("READ on template document %s: %w", snapshot.Document, domain.ErrNotFound)
-		case s.Documents == nil:
+		case s == nil:
 			return nil, ErrYjsCopyUnavailable
 		}
-		if prepared[snapshot.Document], err = s.Documents.preparePostSnapshot(ctx, snapshot); err != nil {
+		staged, err := s.preparePostSnapshot(ctx, snapshot)
+		if err != nil {
 			return nil, err
 		}
+		prepared[snapshot.Document] = staged
 	}
 	return prepared, nil
 }

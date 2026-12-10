@@ -202,7 +202,7 @@
  SELECT o.target,o.privilege FROM operand o WHERE o.target IS NOT NULL AND o.privilege IS NOT NULL
   AND NOT (o.target=o.id AND o.privilege IN ('READ','READ_META'))
 {{template "demand_page_fields.sql.tmpl"}}
-{{template "demand_refs.sql.tmpl"}}
+{{template "demand_refs.sql.tmpl" "post-faces"}}
  UNION SELECT c.id,i.read_privilege FROM collection_child c CROSS JOIN input i
 {{template "demand_page_privileges.sql.tmpl"}}{{template "demand_ref_fields.sql.tmpl"}}
  UNION SELECT p.id,t.privilege FROM shown p JOIN meta_tier t ON t.entity_type=p.entity_type AND NOT t.actor
