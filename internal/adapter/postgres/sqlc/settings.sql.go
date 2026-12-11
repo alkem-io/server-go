@@ -81,17 +81,18 @@ func (q *Queries) GetSettingType(ctx context.Context, arg GetSettingTypeParams) 
 }
 
 const NotificationPreferencePurposes = `-- name: NotificationPreferencePurposes :many
-SELECT id,name,options FROM attribute_type WHERE namespace='core' AND kind='notification'
+SELECT id,name,kind::text AS kind,options FROM attribute_type WHERE namespace='core' AND name=ANY($1::text[])
 `
 
 type NotificationPreferencePurposesRow struct {
 	ID      uuid.UUID
 	Name    string
+	Kind    string
 	Options []byte
 }
 
-func (q *Queries) NotificationPreferencePurposes(ctx context.Context) ([]NotificationPreferencePurposesRow, error) {
-	rows, err := q.db.Query(ctx, NotificationPreferencePurposes)
+func (q *Queries) NotificationPreferencePurposes(ctx context.Context, names []string) ([]NotificationPreferencePurposesRow, error) {
+	rows, err := q.db.Query(ctx, NotificationPreferencePurposes, names)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +100,12 @@ func (q *Queries) NotificationPreferencePurposes(ctx context.Context) ([]Notific
 	var items []NotificationPreferencePurposesRow
 	for rows.Next() {
 		var i NotificationPreferencePurposesRow
-		if err := rows.Scan(&i.ID, &i.Name, &i.Options); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Kind,
+			&i.Options,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

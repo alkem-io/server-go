@@ -911,7 +911,7 @@ func (s *BoundStore) FactSettings(ctx context.Context, id uuid.UUID, namespace s
 	return values, nil
 }
 
-func (s *BoundStore) PatchNotificationPreferences(ctx context.Context, user uuid.UUID, selectPatch func([]app.NotificationPurpose) (map[uuid.UUID]app.NotificationPreferencePatch, error)) error {
+func (s *BoundStore) PatchNotificationPreferences(ctx context.Context, user uuid.UUID, names []string, selectPatch func([]app.NotificationPurpose) (map[uuid.UUID]app.NotificationPreferencePatch, error)) error {
 	etype, err := s.q.GetTargetEntityType(ctx, user)
 	if err != nil {
 		return err
@@ -919,16 +919,21 @@ func (s *BoundStore) PatchNotificationPreferences(ctx context.Context, user uuid
 	if etype != sqlc.AuthzEntityTypeUser {
 		return domain.ErrInvalid
 	}
-	rows, err := s.q.NotificationPreferencePurposes(ctx)
+	rows, err := s.q.NotificationPreferencePurposes(ctx, names)
 	if err != nil {
 		return err
 	}
-	purposes := make([]app.NotificationPurpose, len(rows))
-	for i, row := range rows {
-		if err := json.Unmarshal(row.Options, &purposes[i]); err != nil {
+	purposes := make([]app.NotificationPurpose, 0, len(rows))
+	for _, row := range rows {
+		if row.Kind != "notification" {
+			continue
+		}
+		var purpose app.NotificationPurpose
+		if err := json.Unmarshal(row.Options, &purpose); err != nil {
 			return err
 		}
-		purposes[i].ID, purposes[i].Name = row.ID, row.Name
+		purpose.ID, purpose.Name = row.ID, row.Name
+		purposes = append(purposes, purpose)
 	}
 	patch, err := selectPatch(purposes)
 	if err != nil || len(patch) == 0 {

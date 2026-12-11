@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -46,6 +47,10 @@ func TestNotificationSettingsPatchOverrides(t *testing.T) {
 	require.Equal(t, owner, id)
 	require.Equal(t, []preference{{"organization_message_sender", true, false, false}}, read())
 
+	_, err = set(owner, owner, `{"platform_settings":{"email":true}}`)
+	require.ErrorIs(t, err, domain.ErrInvalid)
+	require.Equal(t, []preference{{"organization_message_sender", true, false, false}}, read())
+
 	_, err = set(other, owner, `{}`)
 	require.ErrorIs(t, err, domain.ErrForbidden)
 	_, err = set(uuid.Nil, owner, `{}`)
@@ -70,4 +75,43 @@ func TestNotificationSettingsPatchOverrides(t *testing.T) {
 	_, err = set(owner, owner, `{"organization_message_sender":{"email":true,"push":true}}`)
 	require.NoError(t, err)
 	require.Empty(t, read())
+
+	rows, err := pool.Query(ctx, `SELECT name,options FROM attribute_type WHERE namespace='core' AND kind='notification' ORDER BY name`)
+	require.NoError(t, err)
+	declarations, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+		Name    string
+		Options json.RawMessage
+	}])
+	require.NoError(t, err)
+	require.Greater(t, len(declarations), 1)
+	all := make(map[string]map[string]bool, len(declarations))
+	var expected []preference
+	for _, declaration := range declarations {
+		var purpose app.NotificationPurpose
+		require.NoError(t, json.Unmarshal(declaration.Options, &purpose))
+		channels := make(map[string]bool, len(purpose.Channels))
+		hasOverride := false
+		for _, channel := range purpose.Channels {
+			channels[channel] = purpose.Defaults[channel]
+			if !slices.Contains(purpose.Locked, channel) {
+				channels[channel] = !channels[channel]
+				hasOverride = true
+			}
+		}
+		all[declaration.Name] = channels
+		if hasOverride {
+			expected = append(expected, preference{declaration.Name, channels["inapp"], channels["email"], channels["push"]})
+		}
+	}
+	fullPatch, err := json.Marshal(all)
+	require.NoError(t, err)
+	_, err = set(owner, owner, string(fullPatch))
+	require.NoError(t, err)
+	require.Equal(t, expected, read())
+
+	// Exercise the lookup after the column statistics make PostgreSQL prefer a heap scan.
+	_, err = pool.Exec(ctx, `ANALYZE attribute_type (namespace, kind)`)
+	require.NoError(t, err)
+	_, err = set(owner, owner, both)
+	require.NoError(t, err)
 }
