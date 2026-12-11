@@ -15,7 +15,7 @@ CI runs on every pull request and on pushes to `develop` and `main`. It runs the
 | `drift` | `make drift-checks`: generated code is current |
 | `schema` | `scripts/schema-check.sh`: the schema loads and the guard checks pass |
 | `lint` | Full build, `go vet` and golangci-lint over the whole module |
-| `test` | The test suite with the race detector, in parallel shards with live services |
+| `test` | The test suite with the race detector, in parallel shards with live services. A pull request runs the shards its change can affect; every shard runs nightly on `develop` |
 | `coverage` | The coverage ratchet against `coverage.baseline` |
 | `vips` | `make vips-check`: the libvips-tagged code |
 | `govulncheck` | Vulnerability scan of the builds |

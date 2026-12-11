@@ -359,16 +359,24 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `drift` | `make drift-checks`. |
 | `schema` | `scripts/schema-check.sh` against a PostgreSQL built with the native extension. |
 | `lint` | Full build, `go vet` and golangci-lint. |
-| `test` | The suite in six parallel shards (`importer-1`, `importer-2`, `core-1`, `core-2`, `postgres-graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. |
-| `coverage` | Merges the shard profiles and applies the `coverage.baseline` ratchet. |
+| `select` | Decides which test shards the run needs (`tools/gates/select_tests.py`). |
+| `test` | The suite in six parallel shards (`importer-1`, `importer-2`, `core-1`, `core-2`, `postgres-graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. A shard the run does not need does nothing. |
+| `coverage` | Merges the shard profiles, taking those of shards that did not run from the stored run, and applies the `coverage.baseline` ratchet. |
 | `sonarqube` | Static analysis scan using `sonar-project.properties`. Advisory. |
 | `vips` | Checks that the built File image uses the same Alpine release as the job, then runs `make vips-check`. |
 | `govulncheck` | Scans the CGO-free build and the libvips build of `cmd/file`. |
 | `trivy` | Scans the tree for dependency, secret and configuration findings. Advisory. |
 | `build-image` | Builds the `core`, `file` and `migration` images without pushing, when a pull request changes `Dockerfile`, `.dockerignore`, `go.mod` or `go.sum`. |
 
-`lint`, `test`, `vips` and `build-image` wait for `gates`, `schema` and `drift`. Draft pull requests skip
-`lint`, `test` and `vips`. The Go version comes from `go.mod` in every job.
+`lint`, `test` and `vips` start together with `gates`, `schema` and `drift`; `build-image` waits for the last three.
+Draft pull requests skip `lint`, `test` and `vips`. The Go version comes from `go.mod` in every job.
+
+A pull request into `develop` and a push to it run only the test shards the change can affect. The change is
+measured from the newest `develop` commit whose run passed and stored its coverage profiles (the `base-coverage`
+artifact); `tools/gates/select_tests.py` holds the rules, and anything it cannot classify runs every shard. The
+`coverage` job takes the profile of a shard that did not run from that stored run. Every night CI runs every shard
+on `develop`, which is the check on those rules: a rule that misses an input shows up there. A newer push cancels
+the run of an older one, on `develop` as on a pull request.
 
 ### Other workflows
 

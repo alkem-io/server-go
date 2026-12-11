@@ -92,9 +92,39 @@ class SelectTests(unittest.TestCase):
         self.assertIsNone(chunked("go.mod"))
         self.assertIsNone(chunked("cmd/core/post_cards_test.go", "cmd/core/untracked_test.go"))
 
-    def test_anything_but_a_pull_request_with_a_base_runs_everything(self):
-        for args in (["push", "0" * 40], ["pull_request", "develop"], ["pull_request"], []):
-            self.assertTrue(select_tests.main(args)["all"], args)
+    def test_a_package_runs_in_its_shards_and_any_other_in_rest(self):
+        def shards(*packages):
+            return select_tests.shards({"all": False, "packages": list(packages)})
+        self.assertEqual(shards(), [])
+        self.assertEqual(shards("internal/config"), ["rest"])
+        self.assertEqual(shards("cmd/core", "internal/adapter/graphql"), ["core-1", "core-2", "postgres-graphql"])
+        self.assertEqual(shards("cmd/importer/cmd", "cmd/file"), ["importer-1", "importer-2", "rest"])
+        self.assertEqual(select_tests.shards({"all": True, "packages": []}), list(select_tests.SHARDS))
+
+    def test_the_base_is_the_newest_stored_develop_run_the_change_descends_from(self):
+        def artifact(sha, created, branch="develop", repository=1, expired=False):
+            return {"created_at": created, "expired": expired, "workflow_run": {
+                "id": int(created[-2:]), "head_sha": sha, "head_branch": branch, "head_repository_id": repository,
+                "repository_id": 1}}
+        stored = [artifact("old", "2026-01-01"), artifact("new", "2026-01-03"), artifact("aside", "2026-01-04"),
+                  artifact("branch", "2026-01-05", branch="feature"), artifact("fork", "2026-01-06", repository=2),
+                  artifact("gone", "2026-01-07", expired=True)]
+        self.assertEqual(select_tests.find_base(stored, lambda sha: sha != "aside"), ("new", 3))
+        self.assertIsNone(select_tests.find_base(stored, lambda sha: False))
+        self.assertIsNone(select_tests.find_base([{"created_at": "2026-01-01", "expired": False}], lambda sha: True))
+
+    def test_only_a_pull_request_into_develop_or_a_push_to_it_is_narrowed(self):
+        for env in ({"GITHUB_EVENT_NAME": "schedule", "GITHUB_REF": "refs/heads/develop"},
+                    {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main"},
+                    {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "main"},
+                    {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "develop"},  # no repository: no stored run
+                    {}):
+            selected, base, run, _ = select_tests.ci(env)
+            self.assertEqual((selected, base, run), (list(select_tests.SHARDS), "", ""), env)
+
+    def test_a_base_that_is_not_a_commit_id_runs_everything(self):
+        for args in (["develop"], ["pull_request", "0" * 40]):
+            self.assertIn('"all": true', select_tests.main(args), args)
 
 
 if __name__ == "__main__":

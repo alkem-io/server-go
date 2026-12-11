@@ -115,14 +115,6 @@ jobs:
             /tmp/alkemio-go-mod
           key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
           restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
-      # Report only: every shard still runs. The step shows, on each pull request, what tools/gates/select_tests.py
-      # would run, so its rules can be checked against real changes before anything depends on them.
-      - name: Report the tests this change can affect (not enforced)
-        if: ${{ steps.docs.outputs.heavy == 'true' && github.event_name == 'pull_request' }}
-        continue-on-error: true
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 -B tools/gates/select_tests.py pull_request "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Install sqlc
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/check.sh sqlc
@@ -314,10 +306,37 @@ jobs:
   # The suite runs one package at a time against one database, so it is split across parallel jobs, each with its own
   # Postgres, NATS and Redis; `coverage` merges their profiles and applies the baseline. cmd/importer/cmd and cmd/core
   # are the two largest packages and are each split by test name.
+  # Decides which test shards this run needs: those whose tests the change can affect, measured from the newest run on
+  # develop that stored its results (tools/gates/select_tests.py). A shard left out still has a job, which does nothing,
+  # and the coverage job takes its profile from that stored run. The nightly run and any run without a stored run to
+  # start from select every shard.
+  select:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read  # the stored runs' artifacts
+    outputs:
+      shards: ${{ steps.select.outputs.shards }}
+      base_sha: ${{ steps.select.outputs.base_sha }}
+      base_run: ${{ steps.select.outputs.base_run }}
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version-file: go.mod, cache: false }
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/gates/select_tests.py >> "$GITHUB_OUTPUT" 2> >(tee -a "$GITHUB_STEP_SUMMARY" >&2)
+
   test:
     name: test (${{ matrix.shard }})
+    needs: [select]
     # Draft PRs skip the suite; marking the PR ready for review runs it.
-    if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -338,8 +357,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
       - run: git config --global --add safe.directory '*'
+      # heavy is false for a documentation-only pull request and for a shard this run does not need.
       - id: docs
-        run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+        env:
+          SELECTED: ${{ contains(fromJSON(needs.select.outputs.shards), matrix.shard) }}
+        run: |
+          decided=$(python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}")
+          printf '%s\n' "$decided" | sed "s/^heavy=true\$/heavy=$SELECTED/" >> "$GITHUB_OUTPUT"
       - run: bash scripts/ci/check.sh deps test "${{ matrix.shard }}"
         if: ${{ steps.docs.outputs.heavy == 'true' }}
       # Not a service container: the job would wait for its image and its start before the first step. It starts
@@ -438,9 +462,12 @@ jobs:
 
 
   coverage:
-    needs: [test]
-    if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
+    needs: [select, test]
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read  # the stored run's artifact
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
@@ -449,9 +476,33 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         with: { pattern: coverage-*, path: shards, merge-multiple: true }
+      - name: Download the profiles of the stored run
+        if: ${{ steps.docs.outputs.heavy == 'true' && needs.select.outputs.base_run != '' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: base-coverage
+          path: stored
+          run-id: ${{ needs.select.outputs.base_run }}
+          github-token: ${{ github.token }}
+      - name: Carry the profiles of the shards that did not run
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        env:
+          SHARDS: ${{ needs.select.outputs.shards }}
+          BASE_SHA: ${{ needs.select.outputs.base_sha }}
+        run: python3 -B tools/gates/coverage_carry.py shards "$SHARDS" ${BASE_SHA:+stored "$BASE_SHA"}
       - name: Check merged test coverage
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/check.sh coverage shards
+      # What later runs start from: they run only the shards a change since this commit can affect and carry the rest.
+      # Stored only here, after every selected test and the coverage check passed.
+      - name: Store the profiles for later runs
+        if: ${{ steps.docs.outputs.heavy == 'true' && github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: base-coverage
+          if-no-files-found: error
+          retention-days: 30
+          path: shards/*-cover.out
       - name: Upload the merged profile
         if: ${{ !cancelled() && steps.docs.outputs.heavy == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -1,6 +1,14 @@
-"""Tell CI which Go test packages a pull request can affect.
+"""Tell CI which Go test packages, and so which test shards, a change can affect.
 
-usage: select_tests.py <event name> <base sha>   (prints one JSON object; the reasons go to stderr)
+usage: select_tests.py              in CI: prints shards=, base_sha= and base_run= for $GITHUB_OUTPUT
+       select_tests.py <base sha>   prints the selection against that commit as one JSON object
+The reasons go to stderr.
+
+In CI the change is measured from the newest ancestor on develop whose run stored its coverage profiles (the
+`base-coverage` artifact). That run passed every test it selected and carried the results of the others forward, so
+the tests of a shard nothing has touched since are not run again and its stored profile stands in for them
+(scripts/coverage_carry.py). Without such a run, on any event but a pull request into develop or a push to it, and
+at night, every shard runs.
 
 A package's tests are selected when the change touches a package its test binary is built from (the import graph of
 `go list -test`), or an input that graph does not show: a file read by path, a binary a test builds, a file a
@@ -11,8 +19,7 @@ that selects the package and matches a chunk's `tests` or `inputs` glob selects 
 the package and matches no glob selects every chunk of it. The globs are declarations: nothing compares them with
 what a chunk executes.
 
-Everything fails closed. A path no rule names, a non-PR event, an unreadable diff or a failing `go list` selects
-every package. Adding a test that reads a file outside its package, or builds another package, needs a row here.
+Everything fails closed. A path no rule names, an unreadable diff or a failing `go list` selects every package. Adding a test that reads a file outside its package, or builds another package, needs a row here.
 """
 import fnmatch
 import json
@@ -31,6 +38,14 @@ NO_TESTS = (".claude/", ".agents/", ".codex/", ".github/", ".coderabbit.yaml", "
 RUN_ALL = ("go.mod", "go.sum", "Makefile", "coverage.baseline", ".golangci.yml", ".github/workflows/ci.yml",
            ".github/ci/", "scripts/", "tools/gates/", "integration/authz/native/")
 
+# The shards of scripts/ci/test-shard.sh: a package named here runs in these shards, any other package in `rest`.
+SHARDS = ("importer-1", "importer-2", "core-1", "core-2", "postgres-graphql", "rest")
+SHARD_OF = {
+    "cmd/importer/cmd": ("importer-1", "importer-2"),
+    "cmd/core": ("core-1", "core-2"),
+    "internal/adapter/postgres": ("postgres-graphql",),
+    "internal/adapter/graphql": ("postgres-graphql",),
+}
 # Sources of generated Go and of the migration; the generated file sits in the named package.
 GENERATED_INTO = (
     (("db/schema.sql", "db/seed/", "db/guard-checks.sql", "db/type-counts.json", "db/evaluator-pending.tsv",
@@ -51,14 +66,14 @@ PATH_READERS = (
     ("internal/adapter/imaging/testdata/", ("cmd/file",)),
     ("cmd/collaboration/internal/domain/service/testdata/", ("cmd/collaboration/test/e2e",)),
     ("cmd/importer/classify/testdata/", ("internal/testkit",)),
-    ("cmd/file/replication/db/migrations/", ("cmd/importer/files",)),
+    ("cmd/importer/files/testdata/", ("cmd/importer/cmd",)),
     ("cmd/tools/gen-migration/bootcatalog/testdata/", ("cmd/tools/gen-migration/seed",)),
 )
 
 # Binaries a test builds with `go build`: main package -> packages whose tests build it. The import graph does not
 # show these, so the tests get the binary's packages added to their own.
 BUILT_IN_TESTS = {
-    "cmd/file": ("cmd/core",),
+    "cmd/file": ("cmd/core", "cmd/collaboration/internal/app"),  # the second by `make test-collaboration`
     "cmd/kratos-capture": ("cmd/core", "cmd/kratos-capture", "internal/adapter/graphql", "internal/adapter/kratos",
                            "internal/adapter/postgres", "internal/config"),
     "cmd/importer/cmd": ("cmd/core", "cmd/importer/actors", "cmd/importer/cmd", "cmd/importer/files"),
@@ -183,7 +198,7 @@ def changed_paths(base):
 
 
 def load_graph():
-    out = subprocess.check_output(["go", "list", "-test", "-json=ImportPath,Deps", "./..."], text=True)
+    out = subprocess.check_output(["go", "list", "-test", "-tags=integration", "-json=ImportPath,Deps", "./..."], text=True)
     decoder, packages, position = json.JSONDecoder(), [], 0
     while position < len(out):
         if out[position].isspace():
@@ -194,12 +209,11 @@ def load_graph():
     return Graph(packages)
 
 
-def main(args):
-    if len(args) != 2 or args[0] != "pull_request" or not re.fullmatch(r"[0-9a-fA-F]{40}", args[1]):
-        return {"all": True, "packages": [], "why": "non-PR event or invalid base SHA"}
+def selection(base):
+    """The selection against the commit `base`, as the object this script prints."""
     try:
         graph = load_graph()
-        paths = changed_paths(args[1])
+        paths = changed_paths(base)
         selected, reasons = select(paths, graph)
         chunked = {}
         for package in sorted(selected or ()):
@@ -218,5 +232,60 @@ def main(args):
             "why": "selected by the changed paths"}
 
 
+def shards(result):
+    """The shards that run for a selection. Chunks are reported only: a shard runs whole."""
+    if result["all"]:
+        return list(SHARDS)
+    wanted = {shard for package in result["packages"] for shard in SHARD_OF.get(package, ("rest",))}
+    return [shard for shard in SHARDS if shard in wanted]
+
+
+def find_base(artifacts, is_ancestor):
+    """Returns (sha, run id) of the newest stored develop run that is an ancestor of HEAD, or None.
+
+    artifacts: the `base-coverage` entries of the artifacts API. One uploaded by a run of another branch or of a
+    fork is ignored, so a pull request cannot supply the results it is compared with.
+    """
+    for artifact in sorted(artifacts, key=lambda a: a["created_at"], reverse=True):
+        run = artifact.get("workflow_run") or {}
+        trusted = run.get("head_branch") == "develop" and run.get("head_repository_id") == run.get("repository_id")
+        if trusted and not artifact["expired"] and is_ancestor(run["head_sha"]):
+            return run["head_sha"], run["id"]
+    return None
+
+
+def ci(env):
+    """Returns (shards, base sha, base run id, why) for the CI run described by the GitHub environment."""
+    event = env.get("GITHUB_EVENT_NAME")
+    into_develop = (event == "pull_request" and env.get("GITHUB_BASE_REF") == "develop") or (
+        event == "push" and env.get("GITHUB_REF") == "refs/heads/develop")
+    if not into_develop:
+        return list(SHARDS), "", "", f"a {event} run that is not a pull request into develop or a push to it"
+    try:
+        listed = subprocess.check_output(
+            ["gh", "api", f"repos/{env['GITHUB_REPOSITORY']}/actions/artifacts?name=base-coverage&per_page=50"])
+        base = find_base(json.loads(listed)["artifacts"], lambda sha: subprocess.run(
+            ["git", "merge-base", "--is-ancestor", sha, "HEAD"], stderr=subprocess.DEVNULL).returncode == 0)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        return list(SHARDS), "", "", f"the stored runs could not be read: {error}"
+    if base is None:
+        return list(SHARDS), "", "", "no run on develop has stored results this change descends from"
+    result = selection(base[0])
+    if result["all"]:
+        return list(SHARDS), "", "", result["why"]
+    return shards(result), base[0], str(base[1]), f"{len(result['packages'])} of {result['of']} test packages"
+
+
+def main(args):
+    if not args:
+        selected, base, run, why = ci(os.environ)
+        print(f"test shards: {' '.join(selected) or 'none'} ({why}{', since ' + base[:9] if base else ''})",
+              file=sys.stderr)
+        return f"shards={json.dumps(selected)}\nbase_sha={base}\nbase_run={run}"
+    if len(args) != 1 or not re.fullmatch(r"[0-9a-fA-F]{40}", args[0]):
+        return json.dumps({"all": True, "packages": [], "why": "not one 40-digit base SHA"})
+    return json.dumps(selection(args[0]))
+
+
 if __name__ == "__main__":
-    print(json.dumps(main(sys.argv[1:])))
+    print(main(sys.argv[1:]))
