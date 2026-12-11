@@ -1,6 +1,6 @@
 slot	owner_type	kind	owner_root	level	inherit_slot	basis	note
 space_l0	platform	space	false	0	\N		
-subspace	platform	space	false	1	\N		
+subspace	platform	space	false	\N	\N	alkem-io/server@29f3090c8:src/domain/space/space.defaults/space.defaults.service.ts:194-218	Legacy uses the same platform default regardless of template level.
 subspace_default	space	space	true	1	subspace		
 tutorials	platform	space	false	\N	\N		
 vc_knowledge	platform	space	false	\N	\N		
