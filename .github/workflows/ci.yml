@@ -247,20 +247,29 @@ jobs:
       - run: apk add --no-cache bash git python3 tar
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
-      - run: bash scripts/ci/check.sh deps gates
       - run: git config --global --add safe.directory '*'
+      # A documentation-only pull request skips the gates: the one Markdown file they read is db/proofs.md, and
+      # docs_only.py never calls a change under db/ documentation.
+      - id: docs
+        run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+      - run: bash scripts/ci/check.sh deps gates
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
       - name: Log in to Docker Hub
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
         # Fork PRs get no secrets: pull anonymously then.
         run: if [ -n "$DOCKERHUB_USERNAME" ]; then printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin; fi
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
       - run: git fetch origin develop "$BASE_REF"
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
         env:
           BASE_REF: ${{ github.base_ref }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
         with: { go-version-file: go.mod, cache: false }
       - name: Restore the Go build and module cache
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -271,6 +280,7 @@ jobs:
           key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
           restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
       - name: Run gates on the published base and candidate
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: |
           git merge-base HEAD "$GATE_BASE"
           make check-gates
@@ -278,7 +288,7 @@ jobs:
           GATE_BASE: origin/${{ github.base_ref || 'develop' }}
           GATE_BRANCH: ${{ github.head_ref || github.ref_name }}
       - name: Save the Go build and module cache
-        if: ${{ always() && github.event_name == 'push' }}
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -311,19 +321,6 @@ jobs:
     services:
       redis:
         image: mirror.gcr.io/library/redis:7-alpine
-      elasticsearch:
-        image: ${{ !startsWith(matrix.shard, 'importer-') && 'docker.elastic.co/elasticsearch/elasticsearch:9.5.7@sha256:8aa3b18f6a26880f4c2fa1ffb37a48213e201b0b6a1a47412c66b1f5d533de91' || '' }}
-        env:
-          discovery.type: single-node
-          xpack.security.enabled: 'false'
-          node.store.allow_mmap: 'false'
-          cluster.routing.allocation.disk.threshold_enabled: 'false'
-          ES_JAVA_OPTS: -Xms512m -Xmx512m
-        options: >-
-          --memory 2g
-          --tmpfs /usr/share/elasticsearch/data:rw,size=512m,uid=1000,gid=0,mode=0770
-          --health-cmd curl${IFS}-fsS${IFS}http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow
-          --health-interval 3s --health-timeout 4s --health-retries 40
     steps:
       - run: apk add --no-cache bash git python3 tar
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -333,6 +330,11 @@ jobs:
         run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
       - run: bash scripts/ci/check.sh deps test "${{ matrix.shard }}"
         if: ${{ steps.docs.outputs.heavy == 'true' }}
+      # Not a service container: the job would wait for its image and its start before the first step. It starts
+      # here in the background and "Wait for Elasticsearch" below collects it.
+      - name: Start Elasticsearch in the background
+        if: ${{ steps.docs.outputs.heavy == 'true' && !startsWith(matrix.shard, 'importer-') }}
+        run: bash scripts/ci/check.sh elasticsearch start
       - run: bash .github/ci/free-disk.sh
         if: ${{ steps.docs.outputs.heavy == 'true' }}
       - name: Log in to Docker Hub
@@ -368,6 +370,9 @@ jobs:
           restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
       - run: bash scripts/ci/check.sh migrate
         if: ${{ steps.docs.outputs.heavy == 'true' }}
+      - name: Wait for Elasticsearch
+        if: ${{ steps.docs.outputs.heavy == 'true' && !startsWith(matrix.shard, 'importer-') }}
+        run: bash scripts/ci/check.sh elasticsearch wait
       - name: Select the shard
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/test-shard.sh "${{ matrix.shard }}" >> "$GITHUB_ENV"
@@ -382,6 +387,9 @@ jobs:
       - name: Stop native PostgreSQL
         if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/native-postgres.sh stop
+      - name: Report the disk room left
+        if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
+        run: bash .github/ci/free-disk.sh report
       - name: Summarize coverage failure
         if: ${{ failure() && steps.docs.outputs.heavy == 'true' }}
         run: python3 -B scripts/ci/coverage-diagnostics.py --coverage-outcome '${{ steps.coverage.outcome }}'
@@ -534,7 +542,7 @@ jobs:
           restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
       - run: bash scripts/ci/check.sh migrate
         if: ${{ steps.docs.outputs.heavy == 'true' }}
-      - name: Compare the built file image's Alpine with this job's
+      - name: Compare the file image's Alpine with this job's
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/check.sh vips-image
       - name: Install golangci-lint

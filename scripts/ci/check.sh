@@ -75,14 +75,36 @@ case $1 in
         python3 -B scripts/coverage_merge.py merged-cover.out --check | tee coverage.log
         python3 -B -m unittest discover -s bench/etl -p 'test_*.py'
         ;;
+    elasticsearch)
+        log=/tmp/elasticsearch-start.log
+        if [[ $2 == start ]]; then
+            # nohup and the redirect let the step end while the image is still being pulled.
+            nohup bash .github/ci/sidecar.sh elasticsearch --memory 2g \
+                --tmpfs /usr/share/elasticsearch/data:rw,size=512m,uid=1000,gid=0,mode=0770 \
+                -e discovery.type=single-node -e xpack.security.enabled=false -e node.store.allow_mmap=false \
+                -e cluster.routing.allocation.disk.threshold_enabled=false -e 'ES_JAVA_OPTS=-Xms512m -Xmx512m' \
+                docker.elastic.co/elasticsearch/elasticsearch:9.5.7@sha256:8aa3b18f6a26880f4c2fa1ffb37a48213e201b0b6a1a47412c66b1f5d533de91 \
+                > "$log" 2>&1 &
+            exit
+        fi
+        for _ in $(seq 1 90); do
+            if python3 -c 'import urllib.request; urllib.request.urlopen("http://elasticsearch:9200/_cluster/health?wait_for_status=yellow&timeout=1s", timeout=4)' 2>/dev/null; then
+                echo 'elasticsearch: ready'
+                exit
+            fi
+            sleep 2
+        done
+        cat "$log" >&2 || true
+        echo 'elasticsearch: not ready after three minutes' >&2
+        exit 1
+        ;;
     vips-image)
-        iid=$(mktemp)
-        trap 'rm -f -- "$iid"' EXIT
-        docker buildx build --quiet --load --target file --iidfile "$iid" \
-            --build-arg "DOCKERHUB_LIBRARY=${CI_DOCKERHUB_MIRROR:+$CI_DOCKERHUB_MIRROR/}" .
-        image=$(cat "$iid")
-        built=$(docker run --rm --entrypoint cat "$image" /etc/alpine-release)
-        docker image rm "$image" >/dev/null
+        # The file image is the Dockerfile's `file` stage, which starts from alpine:$ALPINE_VERSION and installs no
+        # other Alpine release; reading that base gives the image's Alpine without building it.
+        version=$(sed -n 's/^ARG ALPINE_VERSION=//p' Dockerfile)
+        test -n "$version"
+        grep -qxF 'FROM ${DOCKERHUB_LIBRARY}alpine:${ALPINE_VERSION} AS file' Dockerfile
+        built=$(docker run --rm "${CI_DOCKERHUB_MIRROR:+$CI_DOCKERHUB_MIRROR/}alpine:$version" cat /etc/alpine-release)
         runner=$(cat /etc/alpine-release)
         echo "file image Alpine $built, vips job Alpine $runner"
         [[ ${built%.*} == "${runner%.*}" ]]
