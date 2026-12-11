@@ -520,6 +520,35 @@ func (q *Queries) ReadCaptureLifecycleProof(ctx context.Context, arg ReadCapture
 	return i, err
 }
 
+const ReadPendingParkedIdentityDeletion = `-- name: ReadPendingParkedIdentityDeletion :one
+WITH latest AS (
+ SELECT id,category,outcome,payload FROM audit_entry
+ WHERE subject_id=$1::uuid AND category IN ('actor_parked','actor_restored')
+   AND action=category AND correlation_id IS NULL AND outcome IN ('requested','completed')
+ ORDER BY recorded_tx DESC,id DESC LIMIT 1
+)
+SELECT COALESCE(o.payload->>'external_id','')::text AS external_id
+FROM latest a JOIN outbox o ON o.aggregate_id=$1::uuid
+ AND o.kind='identity.delete.v1' AND o.payload->>'intent_audit_id'=a.id::text
+ AND o.payload#>'{refs,actors}' @> jsonb_build_array($1::uuid)
+WHERE a.category='actor_parked' AND a.outcome='requested' AND a.payload->>'mode'='kept'
+ AND NOT EXISTS (
+  SELECT FROM audit_entry completed
+  WHERE completed.subject_id=$1::uuid AND completed.category=a.category
+   AND completed.action=a.category AND completed.correlation_id=a.id AND completed.outcome='completed'
+ )
+ORDER BY o.id DESC LIMIT 1
+`
+
+// A kept park retires the binding before its provider command runs. On a scrub
+// upgrade, carry the provider ID of that intent if it still needs completion.
+func (q *Queries) ReadPendingParkedIdentityDeletion(ctx context.Context, actor uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, ReadPendingParkedIdentityDeletion, actor)
+	var external_id string
+	err := row.Scan(&external_id)
+	return external_id, err
+}
+
 const ReadRetainedParkingState = `-- name: ReadRetainedParkingState :many
 SELECT a.entity_id,a.actor_id,a.attribute_type_id,a.state_key,a.value,(t.options#>'{parking,patch}')::jsonb AS patch
 FROM entity_actor_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id

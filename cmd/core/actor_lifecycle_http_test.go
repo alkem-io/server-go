@@ -35,6 +35,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
 	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
+	"github.com/alkem-io/server-go/internal/adapter/hydra"
 	"github.com/alkem-io/server-go/internal/adapter/kratos"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
@@ -358,6 +359,91 @@ func TestActorLifecycleUserAndOrganizationParkingModes(t *testing.T) {
 	assertMode(adminOrg, "kept")
 	require.Empty(t, park(f.admin, adminOrg, "SCRUB"))
 	assertMode(adminOrg, "scrub")
+}
+
+func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
+	for _, order := range []struct {
+		name                string
+		deleteBeforeUpgrade bool
+	}{
+		{"consume_after_upgrade", false},
+		{"consume_before_upgrade", true},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			f := newParkingDocumentFixture(t)
+			ctx := t.Context()
+			external, consent := uuid.New(), uuid.New()
+			_, err := f.pool.Exec(ctx, `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at)
+ VALUES($1,'kratos',$2,'bound',now())`, f.outsider, external.String())
+			require.NoError(t, err)
+			_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, f.admin)
+			require.NoError(t, err)
+
+			var deletes, revocations atomic.Int32
+			const consentPath = "/admin/oauth2/auth/sessions/consent"
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodDelete && r.URL.Path == "/admin/identities/"+external.String():
+					deletes.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodGet && r.URL.Path == consentPath && r.URL.Query().Get("subject") == external.String():
+					_, _ = fmt.Fprintf(w, `[{"consent_request":{"consent_request_id":%q}}]`, consent)
+				case r.Method == http.MethodDelete && r.URL.Path == consentPath &&
+					r.URL.Query().Get("consent_request_id") == strings.ReplaceAll(consent.String(), "-", ""):
+					revocations.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(provider.Close)
+			consumer := app.ActorLifecycleConsumer{
+				CoreServiceActor: f.coreActor, Repository: f.store,
+				Provider: kratos.NewClient(provider.URL, provider.URL), Consents: hydra.NewClient(provider.URL, provider.URL),
+			}
+			park := func(mode string) {
+				t.Helper()
+				var result map[string]any
+				require.Empty(t, f.call(t, f.admin, parkActorWitness, map[string]any{"id": f.outsider, "mode": mode}, &result))
+			}
+			readCommands := func() []app.OutboxMessage {
+				t.Helper()
+				rows, err := f.pool.Query(ctx, `SELECT id,kind,payload FROM outbox
+ WHERE aggregate_id=$1 AND kind='identity.delete.v1' ORDER BY id`, f.outsider)
+				require.NoError(t, err)
+				commands, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (app.OutboxMessage, error) {
+					message := app.OutboxMessage{AggregateID: f.outsider}
+					err := row.Scan(&message.ID, &message.Kind, &message.Payload)
+					return message, err
+				})
+				require.NoError(t, err)
+				return commands
+			}
+
+			park("KEPT")
+			kept := readCommands()
+			require.Len(t, kept, 1)
+			if order.deleteBeforeUpgrade {
+				require.NoError(t, consumer.Handle(ctx, kept[0]))
+			}
+			park("SCRUB")
+			park("SCRUB")
+			commands := readCommands()
+			for _, command := range commands {
+				if order.deleteBeforeUpgrade && command.ID == kept[0].ID {
+					continue
+				}
+				require.NoError(t, consumer.Handle(ctx, command))
+			}
+			require.Equal(t, int32(1), deletes.Load())
+			require.Equal(t, int32(1), revocations.Load())
+			if order.deleteBeforeUpgrade {
+				require.Len(t, commands, 1, "completed provider deletion needs no replacement command")
+			} else {
+				require.Len(t, commands, 2, "the scrub intent carries exactly one pending deletion")
+			}
+		})
+	}
 }
 
 func TestActorLifecycleDoesNotWriteForHostedAccountsOrStaleSelf(t *testing.T) {
