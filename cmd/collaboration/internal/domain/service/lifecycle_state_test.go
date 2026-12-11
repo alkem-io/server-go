@@ -37,12 +37,17 @@ func TestLegalTransitionEdgeTable(t *testing.T) {
 // `released` bool and is what makes the single teardown sequence run once.
 func TestBeginTeardownIdempotentFromActive(t *testing.T) {
 	var l lifecycle
-	l.activate()
+	if !l.activate() {
+		t.Fatal("a materializing room must activate")
+	}
 	if !l.beginTeardown() {
 		t.Fatal("first beginTeardown should win")
 	}
 	if l.beginTeardown() {
 		t.Fatal("second beginTeardown must lose (teardown already started)")
+	}
+	if l.activate() {
+		t.Fatal("a draining room must not become active again")
 	}
 	if !l.is(stateDraining) {
 		t.Fatalf("state = %s, want Draining", l.get())
