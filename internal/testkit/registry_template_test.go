@@ -62,9 +62,10 @@ func TestRegistryTemplateBuild(t *testing.T) {
 		var counts string
 		require.NoError(t, pool.QueryRow(ctx, "SHOW track_counts").Scan(&counts))
 		require.Equal(t, "off", counts, "the migration must not report seed inserts to autoanalyze")
-		_, err := pool.Exec(ctx, "SELECT pg_sleep(2)")
-		require.NoError(t, err)
-		_, err = pool.Exec(ctx, "CREATE TABLE registry_template_marker(id integer)")
+		var changes int64
+		require.NoError(t, pool.QueryRow(ctx, "SELECT COALESCE(sum(n_mod_since_analyze),0) FROM pg_stat_user_tables").Scan(&changes))
+		require.Zero(t, changes, "the seed must leave no changes for autoanalyze to count")
+		_, err := pool.Exec(ctx, "CREATE TABLE registry_template_marker(id integer)")
 		require.NoError(t, err)
 	}))
 	t.Setenv("TESTKIT_REGISTRY_TEMPLATE", "")
