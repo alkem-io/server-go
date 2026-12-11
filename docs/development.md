@@ -273,11 +273,11 @@ with the native extension), `NATS_URL` (NATS with JetStream) and `REDIS_ADDR`, a
 them. Skipped tests count as failures, with the exception of a short list of latency tests that need dedicated
 fixtures. Some packages also use Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store.
 
-Most integration tests migrate a private database through `testkit.RegistryDatabase`. The `postgres-graphql`,
-`core-1` and `core-2` CI shards each provision one template during job setup and set
-`TESTKIT_REGISTRY_TEMPLATE` so their fixtures can copy it. The build sessions disable change counting to keep the seed rows below the autoanalyze
-threshold, verify that the application tables have no planner statistics, and close the database to ordinary
-connections before publishing its name. Autovacuum workers can override that connection flag.
+Most integration tests take a private database from `testkit.RegistryDatabase`. It is a copy of one migrated
+template named after the migration fingerprint, which the first fixture on a PostgreSQL server builds; no test
+runs the migration itself. The build sessions disable change counting to keep the seed rows below the
+autoanalyze threshold, verify that the application tables have no planner statistics, and close the database to
+connections before publishing its name.
 
 `scripts/dev-test.sh <go test arguments>` runs chosen packages without that setup, for example
 `scripts/dev-test.sh -run '^TestInvite' ./internal/app`. It starts the `postgres` and `nats` services of

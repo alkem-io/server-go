@@ -49,12 +49,6 @@ case $1 in
     migrate)
         go run ./cmd/tools/migrate -database 'postgres://x:x@postgres/alkemio_test?sslmode=disable' -timeout 5m
         ;;
-    registry-template)
-        DATABASE_URL='postgres://x:x@postgres/alkemio_test?sslmode=disable' \
-            TESTKIT_PROVISION_REGISTRY_TEMPLATE=registry_template \
-            go test -count=1 -run '^TestRegistryTemplateBuild$' ./internal/testkit
-        echo 'TESTKIT_REGISTRY_TEMPLATE=registry_template' >> "$GITHUB_ENV"
-        ;;
     test)
         id
         export DATABASE_URL='postgres://x:x@postgres/alkemio_test?sslmode=disable'

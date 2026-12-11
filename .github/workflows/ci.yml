@@ -364,8 +364,6 @@ jobs:
           restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
       - run: bash scripts/ci/check.sh migrate
         if: ${{ steps.docs.outputs.heavy == 'true' }}
-      - run: bash scripts/ci/check.sh registry-template
-        if: ${{ steps.docs.outputs.heavy == 'true' && (matrix.shard == 'postgres-graphql' || startsWith(matrix.shard, 'core-')) }}
       - name: Select the shard
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/test-shard.sh "${{ matrix.shard }}" >> "$GITHUB_ENV"

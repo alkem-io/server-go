@@ -2,7 +2,7 @@ package testkit
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -42,7 +42,8 @@ func Database(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// RegistryDatabase isolates transient declarations from other packages' startup checks.
+// RegistryDatabase isolates transient declarations from other packages' startup checks. It is a copy of one migrated
+// template, so a test never runs the migration.
 func RegistryDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	return fixtureDatabase(t.Context(), t, true)
@@ -83,14 +84,8 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 		require.NoError(t, err)
 	})
 	statement := "CREATE DATABASE " + quoted
-	template := ""
 	if initialized {
-		template = config.IntegrationRegistryTemplate()
-	}
-	if template != "" {
-		source, err := registryTemplate(ctx, admin, template)
-		require.NoError(t, err)
-		statement += " TEMPLATE " + source
+		statement += " TEMPLATE " + registryTemplate(ctx, t, admin, configuration)
 	}
 	_, err = admin.Exec(ctx, statement)
 	require.NoError(t, err)
@@ -99,9 +94,6 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	if initialized {
-		if template == "" {
-			require.NoError(t, migrations.Up(ctx, pool))
-		}
 		RequireSchema(t, ctx, pool)
 	}
 	if TestPoolProbe != nil {
@@ -116,15 +108,75 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 	return pool
 }
 
-func registryTemplate(ctx context.Context, admin *pgx.Conn, name string) (string, error) {
-	var allowsConnections bool
-	if err := admin.QueryRow(ctx, "SELECT datallowconn FROM pg_database WHERE datname=$1", name).Scan(&allowsConnections); err != nil {
-		return "", fmt.Errorf("read provisioned registry template %q: %w", name, err)
+const registryPlannerStats = `SELECT EXISTS (
+ SELECT FROM pg_class c LEFT JOIN pg_statistic s ON s.starelid=c.oid
+ WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p','m')
+ AND (c.reltuples<>-1 OR c.relpages<>0 OR s.starelid IS NOT NULL)
+) OR EXISTS (
+ SELECT FROM pg_statistic_ext e JOIN pg_statistic_ext_data d ON d.stxoid=e.oid
+ WHERE e.stxnamespace='public'::regnamespace
+)`
+
+// registryTemplate names the migrated database that every RegistryDatabase copies. The name carries the migration
+// fingerprint, so an edited migration gets a new template. Only fixtures that find no template wait for the lock.
+func registryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, cfg *pgxpool.Config) string {
+	t.Helper()
+	fingerprint, err := migrations.Fingerprint()
+	require.NoError(t, err)
+	name := "registry_template_" + fingerprint[:16]
+	published := func() (exists bool) {
+		require.NoError(t, admin.QueryRow(ctx, "SELECT EXISTS(SELECT FROM pg_database WHERE datname=$1)", name).Scan(&exists))
+		return exists
 	}
-	if allowsConnections {
-		return "", fmt.Errorf("registry template %q still allows connections", name)
+	if !published() {
+		_, err = admin.Exec(ctx, "SELECT pg_advisory_lock(hashtext($1))", name)
+		require.NoError(t, err)
+		if !published() {
+			require.NoError(t, buildRegistryTemplate(ctx, t, admin, cfg, name, nil))
+		}
+		_, err = admin.Exec(ctx, "SELECT pg_advisory_unlock(hashtext($1))", name)
+		require.NoError(t, err)
 	}
-	return pgx.Identifier{name}.Sanitize(), nil
+	return pgx.Identifier{name}.Sanitize()
+}
+
+// buildRegistryTemplate migrates a build database and publishes it under name only once it is closed to connections,
+// so a published name is always a complete template that no session can hold open.
+func buildRegistryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, cfg *pgxpool.Config, name string, afterMigration func(*pgxpool.Pool)) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	build := cfg.Copy()
+	build.ConnConfig.Database = "registry_build_" + uuid.NewString()
+	// Copies of an analysed template plan differently from a fresh database. The migration sessions therefore never
+	// report the seed inserts, which keeps autoanalyze away from the template.
+	build.ConnConfig.RuntimeParams["track_counts"] = "off"
+	building := pgx.Identifier{build.ConnConfig.Database}.Sanitize()
+	_, err := admin.Exec(ctx, "CREATE DATABASE "+building)
+	require.NoError(t, err)
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, err := admin.Exec(cleanup, "DROP DATABASE IF EXISTS "+building+" WITH (FORCE)")
+		require.NoError(t, err)
+	}()
+	pool, err := pgxpool.NewWithConfig(ctx, build)
+	require.NoError(t, err)
+	defer pool.Close()
+	require.NoError(t, migrations.Up(ctx, pool))
+	if afterMigration != nil {
+		afterMigration(pool)
+	}
+	var hasStats bool
+	require.NoError(t, pool.QueryRow(ctx, registryPlannerStats).Scan(&hasStats))
+	if hasStats {
+		return errors.New("registry template contains planner statistics")
+	}
+	pool.Close()
+	_, err = admin.Exec(ctx, "ALTER DATABASE "+building+" ALLOW_CONNECTIONS false")
+	require.NoError(t, err)
+	_, err = admin.Exec(ctx, "ALTER DATABASE "+building+" RENAME TO "+pgx.Identifier{name}.Sanitize())
+	return err
 }
 
 func closeFixtureConnection(ctx context.Context, t *testing.T, connection *pgx.Conn) {
