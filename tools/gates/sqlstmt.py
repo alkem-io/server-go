@@ -1,7 +1,7 @@
 """The one SQL lexer of the gates, and the top-level statements of a DDL file with 1-based line spans.
 
 The lexer follows PostgreSQL's lexical rules (standard_conforming_strings on): '…' and E'…'/U&'…'/B'…'/X'…'/N'…'
-strings, "…" and U&"…" identifiers, $tag$…$tag$ quotes, -- and nested /* */ comments, parameters, numbers and
+strings (E and U& values decoded), "…" and U&"…" identifiers, $tag$…$tag$ quotes, -- and nested /* */ comments, parameters, numbers and
 operators. Unquoted identifiers fold to lower case; quoted ones keep their exact text. Anything it does not model
 raises SQLLexError: a gate that cannot read a statement fails, it never absorbs it into a neighbour.
 """
@@ -10,7 +10,9 @@ from dataclasses import dataclass, field
 
 
 class SQLLexError(ValueError):
-    pass
+    def __init__(self, msg, line=None):
+        super().__init__(msg)
+        self.line = line   # where the lexer stopped, when it raised
 
 
 class Tok:
@@ -29,9 +31,23 @@ IDENT_REST = re.compile(r'[A-Za-z0-9_$\x80-\U0010ffff]*')
 NUMBER = re.compile(r'(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|0[xX][0-9A-Fa-f_]+|0[oO][0-7_]+|0[bB][01_]+')
 OPERATOR = re.compile(r'[-+*/<>=~!@#%^&|`?]+')
 PUNCT = '(),;[]'
+BLOCK_COMMENT_MARK = re.compile(r'/\*|\*/')
+# A line comment consumes the rest of its line before the required newline.
+STRING_CONTINUATION = re.compile(r"'[ \t\f\v]*(?:--[^\r\n]*)?[\r\n]"
+                                 r"(?:[ \t\f\v\r\n]|--[^\r\n]*[\r\n])*'")
 
 
-def unicode_escapes(body, where):
+def block_comment_end(text, start):
+    """Position after a possibly nested block comment, or None for an unterminated comment."""
+    depth = 1
+    for mark in BLOCK_COMMENT_MARK.finditer(text, start + 2):
+        depth += 1 if mark.group() == '/*' else -1
+        if depth == 0:
+            return mark.end()
+    return None
+
+
+def unicode_escapes(body, line):
     """Decode the default-escape-character forms of U&'…' and U&"…": \\XXXX, \\+XXXXXX and \\\\."""
     out, i = [], 0
     while i < len(body):
@@ -41,22 +57,59 @@ def unicode_escapes(body, where):
             out.append('\\'); i += 2; continue
         m = re.match(r'\\(?:\+([0-9A-Fa-f]{6})|([0-9A-Fa-f]{4}))', body[i:])
         if not m:
-            raise SQLLexError(f'{where}: invalid Unicode escape in U& literal')
-        out.append(chr(int(m.group(1) or m.group(2), 16))); i += m.end()
+            raise SQLLexError(f'line {line}: invalid Unicode escape in U& literal', line)
+        code = int(m.group(1) or m.group(2), 16)
+        if code > 0x10FFFF:
+            raise SQLLexError(f'line {line}: invalid Unicode escape in U& literal', line)
+        out.append(chr(code))
+        i += m.end()
     return ''.join(out)
+
+
+E_ESCAPE = re.compile(r"''|\\(?:([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(.))", re.S)
+
+
+def e_escapes(body, line):
+    """Decode one segment of E'…' to bytes. Continued segments can share a UTF-8 sequence."""
+    out, last = bytearray(), 0
+    escapes = iter(E_ESCAPE.finditer(body))
+    for m in escapes:
+        out += body[last:m.start()].encode('utf-8', 'surrogateescape')
+        last = m.end()
+        octal, hex_, u4, u8, other = m.groups()
+        if octal or hex_:
+            out.append(int(octal, 8) & 0xFF if octal else int(hex_, 16))
+        elif u4 or u8:
+            code = int(u4 or u8, 16)
+            if 0xD800 <= code <= 0xDBFF:
+                following = next(escapes, None)
+                low = (following and following.start() == last and (following[3] or following[4]))
+                if not low or not 0xDC00 <= int(low, 16) <= 0xDFFF:
+                    raise SQLLexError(f'line {line}: invalid Unicode surrogate pair in E literal', line)
+                code = 0x10000 + ((code - 0xD800) << 10) + int(low, 16) - 0xDC00
+                last = following.end()
+            if 0xDC00 <= code <= 0xDFFF or code > 0x10FFFF:
+                raise SQLLexError(f'line {line}: invalid Unicode escape in E literal', line)
+            out += chr(code).encode('utf-8')
+        else:
+            out += {'b': b'\b', 'f': b'\f', 'n': b'\n', 'r': b'\r', 't': b'\t'}.get(
+                other, (other or "'").encode('utf-8', 'surrogateescape'))
+    out += body[last:].encode('utf-8', 'surrogateescape')
+    return out
 
 
 def lex(text, line=1, psql=False):
     """Tokens of `text` (comments and whitespace dropped); `line` is the line number of text[0]. With psql=True a
     backslash outside quotes starts a psql meta-command, dropped to the end of its line (psql scripts)."""
     out, i, n = [], 0, len(text)
+    u_end = None   # where the last U& literal or identifier ends
 
     def emit(tok, start, stop):
         tok.pos, tok.end = start, stop
         out.append(tok)
 
     def err(msg):
-        raise SQLLexError(f'line {line}: {msg}: {text[i:i + 40]!r}')
+        raise SQLLexError(f'line {line}: {msg}: {text[i:i + 40]!r}', line)
 
     def quoted_string(j, backslash):
         """Index after the closing quote of a string whose opening quote is at j."""
@@ -85,15 +138,8 @@ def lex(text, line=1, psql=False):
             i = n if j < 0 else j
             continue
         if text.startswith('/*', i):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if text.startswith('/*', j):
-                    depth += 1; j += 2
-                elif text.startswith('*/', j):
-                    depth -= 1; j += 2
-                else:
-                    j += 1
-            if depth:
+            j = block_comment_end(text, i)
+            if j is None:
                 err('unterminated block comment')
             line += text.count('\n', i, j); i = j
             continue
@@ -111,26 +157,36 @@ def lex(text, line=1, psql=False):
                     j = text.find('"', j + 2)
                 if j < 0:
                     err('unterminated identifier')
-                emit(Tok('id', unicode_escapes(text[i + 3:j].replace('""', '"'), f'line {line}'), start_line, True),
+                emit(Tok('id', unicode_escapes(text[i + 3:j].replace('""', '"'), line), start_line, True),
                      i, j + 1)
-                line += text.count('\n', i, j + 1); i = j + 1
-                if re.match(r'\s*UESCAPE\b', text[i:], re.I):
-                    err('UESCAPE is not modelled')
+                line += text.count('\n', i, j + 1); i = u_end = j + 1
                 continue
             prefix = (m.group(1) or 'u').lower()
             q = i + (1 if m.group(1) else 2)
-            j = quoted_string(q, backslash=(prefix == 'e'))
-            body = text[q + 1:j - 1]
-            value = body if prefix == 'e' else body.replace("''", "'")
-            emit(Tok('str', unicode_escapes(value, f'line {line}') if prefix == 'u' else value, start_line), i, j)
+        else:
+            prefix, q = '', i if c == "'" else None
+        if q is not None:
+            parts = []
+            while True:
+                j = quoted_string(q, backslash=(prefix == 'e'))
+                body = text[q + 1:j - 1]
+                parts.append(e_escapes(body, line) if prefix == 'e' else body.replace("''", "'"))
+                continued = STRING_CONTINUATION.match(text, j - 1)
+                if not continued:
+                    break
+                q = continued.end() - 1
+            if prefix == 'e':
+                try:
+                    value = b''.join(parts).decode('utf-8')
+                except UnicodeDecodeError:
+                    raise SQLLexError(f'line {line}: invalid UTF-8 escape in E literal', line) from None
+            else:
+                value = ''.join(parts)
+                value = unicode_escapes(value, line) if prefix == 'u' else value
+            emit(Tok('str', value, start_line), i, j)
             line += text.count('\n', i, j); i = j
-            if prefix == 'u' and re.match(r'\s*UESCAPE\b', text[i:], re.I):
-                err('UESCAPE is not modelled')
-            continue
-        if c == "'":
-            j = quoted_string(i, backslash=False)
-            emit(Tok('str', text[i + 1:j - 1].replace("''", "'"), start_line), i, j)
-            line += text.count('\n', i, j); i = j
+            if prefix == 'u':
+                u_end = j
             continue
         if c == '"':
             j = text.find('"', i + 1)
@@ -159,7 +215,10 @@ def lex(text, line=1, psql=False):
             continue
         if IDENT_START.match(c):
             m = IDENT_REST.match(text, i + 1)
-            emit(Tok('id', text[i:m.end()].lower(), start_line), i, m.end()); i = m.end()
+            word = text[i:m.end()].lower()
+            if word == 'uescape' and out and out[-1].end == u_end:   # the next token, past blanks and comments
+                err('UESCAPE is not modelled')
+            emit(Tok('id', word, start_line), i, m.end()); i = m.end()
             continue
         m = NUMBER.match(text, i)
         if m and (c.isdigit() or (c == '.' and i + 1 < n and text[i + 1].isdigit())):

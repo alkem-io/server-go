@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Source gates: SQL object growth, kernel loops, query-plan exceptions.
+"""Source gates: SQL object growth, kernel loops, query-plan exceptions, direct evaluator calls.
 
-usage: gates.py [all|sql-objects|kernel-loops|sql-plan-baseline] ...   (exit 1 on any FAIL)
+usage: gates.py [all|sql-objects|kernel-loops|sql-plan-baseline|authz-single-path] ...   (exit 1 on any FAIL)
 Each gate prints 'PASS <gate>' or one 'FAIL <gate>: …' line per violation. Inputs and their provenance are
 described in gatelib.py.
 """
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -307,8 +308,223 @@ def gate_sql_plan_baseline(ctx):
             for line in sorted(after_rows - allowed)]
 
 
+# Only the files listed here reach the authorization evaluator; everything else asks the guard (AGENTS.md rule 5).
+AUTHZ_SINGLE_PATH = 'tools/gates/authz-single-path.tsv'
+# SQL is read by the gates' one PostgreSQL lexer (sqlstmt.lex), so a call counts in every spelling PostgreSQL resolves
+# to the entry point: any letter case, schema-qualified, quoted, U&-escaped, built in an E string, with comments before
+# its '('. SQL files (a .sql file, its .sql.in and .sql.tmpl templates) are read as SQL, and so is every Go string
+# constant (sqlc output and the scope package hold their SQL there): a literal, or literals joined by +, decoded as Go
+# decodes them. SQL the lexer cannot read that may hold a call is refused where it stands. The Go entry point counts in
+# Go code only.
+EVALUATORS = ('authz_evaluate', 'authz_evaluate_bound', 'authz_subtree_batch', 'authz_holders',
+              'authz_file_access', 'matrix_media_access', 'authz_native_check')
+EVALUATOR_NAME = re.compile('|'.join(EVALUATORS), re.I)
+# A U& literal holding an escape or followed by UESCAPE (blanks and comments may come between), or an E string holding
+# an escape, may spell any text.
+SQL_ENCODED = re.compile(r'''(?<![\w$])(?:u&(['"])(?:\1\1|(?!\1)[^\\])*\\|e'(?:''|[^'\\])*\\)|\buescape\b''', re.I)
+SQL_FILE = re.compile(r'\.sql(?:\.[^./]+)?$')
+SOURCE_SUFFIXES = ('.bash', '.c', '.cc', '.cjs', '.cpp', '.cxx', '.fish', '.go', '.h', '.hpp', '.js', '.jsx',
+                   '.ksh', '.lua', '.mjs', '.php', '.pl', '.ps1', '.py', '.rb', '.rs', '.sh', '.ts', '.tsx', '.zsh')
+# The gate parses no other language (a C file, a shell script, a Python source). There a call is matched on its
+# spelling, comments and prose included: a name in any letter case, then blanks, SQL comments, quotes or backslashes
+# (the host language's quoting), then '('; or a U& literal holding an escape or followed by UESCAPE (the same
+# separators may come between), as it may spell any name.
+EVALUATOR_TEXT = re.compile(r'(?P<name>\b(?:' + '|'.join(EVALUATORS) + r''')\b)'''
+                            r'''|(?<![\w$])u&\\*(?P<quote>['"])(?:(?P=quote)(?P=quote)|(?!(?P=quote))[^\\])*'''
+                            r'''(?:(?P<escape>\\)|(?P=quote))''', re.I | re.S)
+AFTER_NAME, AFTER_U_LITERAL = re.compile(r'\('), re.compile(r'uescape\b', re.I)
+TEXT_SEPARATOR = re.compile(r'''(?:\s|\\|["'`]|--[^\n]*\n)*''')
+EVALUATOR_GO = re.compile(r'\.\s*Decide\b')   # a selector, called or taken as a method value
+GO_TOKEN = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|`[^`]*`?|"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])*\'?', re.S)
+GO_ESCAPE = re.compile(r'\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[0-7]{3}|.)', re.S)
+GO_JOIN = re.compile(r'[\s()]*\+[\s()]*')
+
+
+def sql_calls(text, line=1):
+    """[(line, why)] of the evaluator calls in text read as SQL, why '' for a call and the lexer's error for text it
+    cannot read that names an entry point or holds an encoded literal. The values of dollar quotes (function bodies),
+    strings and quoted identifiers (dynamic SQL, or SQL in another language's string) are read as SQL too, each on its
+    own: one the lexer cannot read is refused on its line and the others are still read."""
+    if not (SQL_ENCODED.search(text) or sqlstmt.STRING_CONTINUATION.search(text)
+            or (EVALUATOR_NAME.search(text) and '(' in text)):
+        return []   # no call without a name and a '(', or literals that can spell them
+    try:
+        toks = sqlstmt.lex(text, line)
+    except sqlstmt.SQLLexError as e:
+        return [(e.line, str(e))]
+    found = []
+    for tok, nxt in zip(toks, toks[1:] + [None]):
+        if tok.t == 'id' and tok.v in EVALUATORS and nxt is not None and nxt.t == 'op' and nxt.v == '(':
+            found.append((tok.line, ''))
+        if tok.t in ('str', 'dstr') or (tok.t == 'id' and tok.quoted):
+            last = tok.line + text.count('\n', tok.pos, tok.end)   # an escaped newline adds no source line
+            found += [(min(n, last), why) for n, why in sql_calls(tok.v, tok.body_line or tok.line)]
+    return found
+
+
+def go_string(lit):
+    """The value of a Go string literal."""
+    if lit[0] == '`':
+        return lit[1:-1].replace('\r', '')
+
+    def escape(m):
+        e = m.group()[1:]
+        if e[0] in 'xuU' and len(e) > 1:
+            return chr(min(int(e[1:], 16), 0x10FFFF))
+        if e[0] in '01234567':
+            return chr(int(e, 8))
+        return {'a': '\a', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v'}.get(e, e)
+    return GO_ESCAPE.sub(escape, lit[1:-1])
+
+
+def go_calls(text):
+    """[(line, why)] of the evaluator calls in Go source: .Decide in code, and the SQL entry points in its string
+    constants (see sql_calls)."""
+    code, strings, last = [], [], 0
+    for m in GO_TOKEN.finditer(text):
+        code += [text[last:m.start()], re.sub(r'[^\n]', ' ', m.group())]
+        last = m.end()
+        if m.group()[0] in '"`':
+            strings.append(m)
+    code = ''.join(code + [text[last:]])
+    found = [(text.count('\n', 0, m.start()) + 1, '') for m in EVALUATOR_GO.finditer(code)]
+    runs = []   # literals joined by +, each [first literal, value, a lone raw literal, end of the last literal]
+    for m in strings:
+        if runs and GO_JOIN.fullmatch(code, runs[-1][3], m.start()):
+            runs[-1][1] += go_string(m.group())
+            runs[-1][2], runs[-1][3] = False, m.end()
+        else:
+            runs.append([m, go_string(m.group()), m.group()[0] == '`', m.end()])
+    for first, value, raw, _ in runs:
+        hits = sql_calls(value, 0)
+        if hits:
+            line = text.count('\n', 0, first.start()) + 1
+            # a lone raw literal keeps its source lines; any other run is reported on its first line
+            found += [(line + n if raw else line, why) for n, why in hits]
+    return found
+
+
+def snapshot_texts(ref):
+    """{path: text} of the tracked text files of ref, the index (GATE_SNAPSHOT=index) or the working tree, test files
+    and Markdown aside."""
+    entries = g.git('ls-tree', '-r', '-z', ref) if ref else g.git('ls-files', '-z', '--stage')
+    paths = {}
+    for entry in filter(None, entries.split('\0')):
+        metadata, path = entry.split('\t', 1)
+        if not path.endswith(('_test.go', '.md')) and not re.fullmatch(r'(?:.*/)?test_[^/]*\.py', path):
+            paths[path] = metadata.split()[0]
+    blobs = {}
+    links = set()
+    if ref or g.INDEX:
+        links = {p for p, mode in paths.items() if mode == '120000'}
+        spec = ''.join(f'{ref or ""}:{p}\n' for p in paths if '\n' not in p)
+        out = subprocess.run(['git', '-C', str(g.ROOT), 'cat-file', '--batch'], input=spec.encode(),
+                             capture_output=True, env=g.GIT_ENV, check=True).stdout
+        i = 0
+        for p in (p for p in paths if '\n' not in p):
+            head_end = out.index(b'\n', i)
+            head = out[i:head_end].split()
+            if head[-1] == b'missing':
+                i = head_end + 1
+                continue
+            size = int(head[2])
+            blobs[p] = out[head_end + 1:head_end + 1 + size] if head[1] == b'blob' else b''
+            i = head_end + 1 + size + 1
+        for p in (p for p in paths if '\n' in p):
+            blobs[p] = g.git('show', f'{ref or ""}:{p}', text=False)
+    else:
+        for p in paths:
+            f = g.ROOT / p
+            if f.is_symlink():
+                links.add(p)
+                blobs[p] = bytes(f.readlink())
+            elif f.is_file():
+                blobs[p] = f.read_bytes()
+    for p in sorted(links):
+        # This repository's skills directory is already scanned at its real paths.
+        if p == '.claude/skills' and blobs.pop(p) == b'../.agents/skills':
+            continue
+        raise g.GateError(f'{p}: cannot inspect a tracked symlink; use a regular source file')
+    for path, data in blobs.items():
+        if b'\0' in data:
+            name = path.lower()
+            if name.endswith(SOURCE_SUFFIXES) or SQL_FILE.search(name) or data.startswith(b'#!'):
+                raise g.GateError(f'{path}: source file contains a NUL byte')
+    return {p: b.decode('utf-8', 'surrogateescape') for p, b in blobs.items() if b'\0' not in b[:8000]}
+
+
+def evaluator_calls(ref=None):
+    """[(path, line, how)] of the tracked files of the snapshot, or of ref, test files and Markdown aside: every
+    evaluator call, reported on the line where it starts, and all SQL the lexer cannot read that may hold one; in a
+    file the gate does not parse, a call spelling or an encoded identifier."""
+    calls = []
+    for path, text in sorted(snapshot_texts(ref).items()):
+        if path.endswith('.go'):
+            found = go_calls(text)
+        elif SQL_FILE.search(path):
+            found = sql_calls(text)
+        else:
+            found = []
+            for candidate in EVALUATOR_TEXT.finditer(text):
+                if not candidate.group('escape'):   # a name needs a '(' after it, a plain U& literal a UESCAPE
+                    at = TEXT_SEPARATOR.match(text, candidate.end()).end()
+                    while text.startswith('/*', at):
+                        end = sqlstmt.block_comment_end(text, at)
+                        if end is None:
+                            break
+                        at = TEXT_SEPARATOR.match(text, end).end()
+                    follows = AFTER_NAME if candidate.group('name') else AFTER_U_LITERAL
+                    if not (text.startswith('/*', at) or follows.match(text, at)):
+                        continue
+                found.append((1 + text.count('\n', 0, candidate.start()), None))
+        lines = {}
+        for line, why in sorted(found, key=lambda f: (f[0], bool(f[1]))):
+            lines.setdefault(line, why)   # a call and unreadable SQL on one line count once, as the call
+        calls += [(path, line, 'calls the authorization evaluator directly' if why == '' else
+                   'calls the authorization evaluator in a file the gate does not parse' if why is None else
+                   f'calls the authorization evaluator in SQL the lexer cannot read ({why})')
+                  for line, why in sorted(lines.items())]
+    return calls
+
+
+def authz_single_path_entries(text):
+    listed = set()
+    for row in g.read_tsv(text, AUTHZ_SINGLE_PATH, ('path', 'reason')):
+        path = row['path'] or ''
+        if not path.strip() or path.endswith('/'):
+            raise g.GateError(f'{AUTHZ_SINGLE_PATH}: entry {path!r} must name one file')
+        if not (row['reason'] or '').strip():
+            raise g.GateError(f'{AUTHZ_SINGLE_PATH}: entry {path!r} without a reason')
+        listed.add(path)
+    return listed
+
+
+def gate_authz_single_path(ctx):
+    """Only the listed files call the evaluator, and the list may only shrink against the merge base."""
+    text = g.head_text(AUTHZ_SINGLE_PATH)
+    if text is None:
+        raise g.GateError(f'{AUTHZ_SINGLE_PATH}: missing')
+    listed = authz_single_path_entries(text)
+    calls = evaluator_calls()
+    callers = {path for path, _, _ in calls}
+    fails = [f'{path}:{line}: {how}; only the files in {AUTHZ_SINGLE_PATH} may, everything else asks the guard '
+             '(AGENTS.md rule 5)'
+             for path, line, how in calls if path not in listed]
+    fails += [f'{AUTHZ_SINGLE_PATH}: {entry} no longer calls the evaluator; remove it from the list'
+              for entry in sorted(listed - callers)]
+    before = g.base_text(ctx.mb, AUTHZ_SINGLE_PATH)
+    if before is not None:
+        base = authz_single_path_entries(before)
+        return fails + [f'{AUTHZ_SINGLE_PATH}: added entry {entry}' for entry in sorted(listed - base)]
+    # The list's first appearance may cover only the callers the merge base already has.
+    ctx.notes.append(f'BOOTSTRAP {AUTHZ_SINGLE_PATH}: absent at the merge base, checked against its callers')
+    base_callers = {path for path, _, _ in evaluator_calls(ctx.mb)}
+    return fails + [f'{AUTHZ_SINGLE_PATH}: {entry} was not a caller at the merge base'
+                    for entry in sorted(listed - base_callers)]
+
+
 GATES = {'sql-objects': gate_sql_objects, 'kernel-loops': gate_kernel_loops,
-         'sql-plan-baseline': gate_sql_plan_baseline}
+         'sql-plan-baseline': gate_sql_plan_baseline, 'authz-single-path': gate_authz_single_path}
 
 
 def gate_names(argv):
