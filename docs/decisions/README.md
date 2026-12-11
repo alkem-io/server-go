@@ -2,8 +2,10 @@
 
 One file per decision that is worth remembering and is not about how the server is built: what the product
 does, a policy, a scope cut, a way of working. Decisions about how the server is built go to the
-[architecture decision records](../adr/README.md). The
-[constitution](../../CONSTITUTION.md#5-decisions) says how to tell them apart.
+[architecture decision records](../adr/README.md).
+
+**Which one?** If undoing the choice means restructuring code or data, it is an architecture decision. If
+undoing it changes what a user gets or how we work, it belongs here. If both, write both and link them.
 
 ## Rules
 

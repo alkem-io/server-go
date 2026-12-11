@@ -16,7 +16,7 @@ These pages describe the Alkemio server as it is built. Each statement was check
 | [Identity and sessions](identity-and-sessions.md) | Kratos and Hydra, sessions and tokens, gateway admission, API keys and configuration |
 | [Development](development.md) | Toolchain, local stack, Makefile targets, generators, database lifecycle, quality gates and CI |
 
-Decisions are recorded in two places, described in the [constitution](../CONSTITUTION.md#5-decisions):
+Decisions are recorded in two separate places:
 
 | Registry | Holds |
 |---|---|

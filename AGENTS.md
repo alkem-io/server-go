@@ -5,8 +5,10 @@ directly; Claude Code imports it from `CLAUDE.md`. Put shared guidance here, not
 
 It is a short entry point. The details live in the documents it links:
 
-- [CONSTITUTION.md](CONSTITUTION.md): what the server is built for, the architecture as it is, the feedback-loop
-  budgets and where decisions are recorded. Draft, not yet ratified.
+- [docs/adr/](docs/adr/README.md): the architecture decision records. Read the first two before planning a
+  structural change: the database-first core in a hexagonal shell, and domain packages inside one Core process.
+- [docs/decisions/](docs/decisions/README.md): the decision registry for product, policy, scope and process
+  choices.
 - [docs/architecture.md](docs/architecture.md): processes, data stores, request flow, code layout, generators.
 - [docs/development.md](docs/development.md): toolchain, local stacks, Makefile targets, gates, CI, conventions.
 - [docs/authorization.md](docs/authorization.md) and [docs/data-model.md](docs/data-model.md): the two

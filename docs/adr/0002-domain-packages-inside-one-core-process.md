@@ -77,7 +77,7 @@ The generated query package and the generated GraphQL package may stay shared.
 
 - Each domain's tests become packages that can be sharded and run in parallel without naming tests.
 - A change to one domain no longer rebuilds the others, once the shared package is stable.
-- The split is mechanical but large, and has to be done in small steps (constitution, section 4).
+- The split is mechanical but large, and has to be done in small steps, each with its own measurement.
 - Shared types need an owner. A shared package that grows without limit would recreate the problem.
 - The `check-types` gate compares the number of Go domain packages with a baseline. That baseline moves,
   deliberately, each time a domain package is added.
@@ -88,7 +88,7 @@ The generated query package and the generated GraphQL package may stay shared.
 Expected, not yet measured:
 
 - The three packages that take about 11, 10 and 9 minutes can be divided across shards by package.
-- Package-level parallelism becomes useful once tests no longer share state (constitution, section 3.1).
+- Package-level parallelism becomes useful once tests no longer share state.
 - CI can select the packages a change can reach.
 
 The trial extraction in step 2 produces the first measurement. This record is accepted or revised on that

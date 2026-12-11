@@ -70,5 +70,5 @@ The three goals are about the running system. Their price is paid at delivery ti
   layer. The rest of its proof needs a database.
 - The cost of that proof depends on how cheaply a test gets a database. Today each test creates and migrates
   its own, at about 0.7 seconds; a clone of a prepared database takes about 0.08 seconds.
-- The constitution makes fast, deterministic feedback a mandatory goal as well. The two are reconciled by
-  making the database cheap to test against, not by moving the rules out of it.
+- Fast, deterministic feedback is a mandatory goal of this project as well. The two are reconciled by making
+  the database cheap to test against, not by moving the rules out of it.

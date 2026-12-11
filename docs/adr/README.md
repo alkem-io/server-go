@@ -1,7 +1,14 @@
 # Architecture decision records
 
-One file per decision about how this server is built. The [constitution](../../CONSTITUTION.md#5-decisions)
-says what belongs here and what belongs in the [decision registry](../decisions/README.md) instead.
+One file per decision about how this server is built: where a rule lives (database or Go), a layer boundary
+or an interface between layers, the shape of the data model, a technology or service adopted or dropped, a
+contract between processes, the test strategy and the feedback-loop budgets.
+
+Every other choice worth remembering goes to the [decision registry](../decisions/README.md).
+
+**Which one?** If undoing the choice means restructuring code or data, it is an architecture decision. If
+undoing it changes what a user gets or how we work, it belongs in the decision registry. If both, write both
+and link them.
 
 ## Rules
 
@@ -11,6 +18,8 @@ says what belongs here and what belongs in the [decision registry](../decisions/
 - An accepted record is not edited. To change a decision, write a new record that supersedes the old one,
   and set the old one's status to `superseded by NNNN`.
 - An agent may draft a record. A person accepts it.
+- A decision that binds other repositories is recorded in the Alkemio workspace's cross-repository registry;
+  this directory keeps a pointer to it.
 
 ## Template
 
