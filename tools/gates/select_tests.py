@@ -6,9 +6,15 @@ A package's tests are selected when the change touches a package its test binary
 `go list -test`), or an input that graph does not show: a file read by path, a binary a test builds, a file a
 generator turns into Go. Each such input is a row in RULES, PATH_READERS or BUILT_IN_TESTS below.
 
+A package may split its tests into chunks in `<package>/chunks.tsv` (rows of chunk, field, value). A changed path
+that selects the package and matches a chunk's `tests` or `inputs` glob selects those chunks; a path that selects
+the package and matches no glob selects every chunk of it. The globs are declarations: nothing compares them with
+what a chunk executes.
+
 Everything fails closed. A path no rule names, a non-PR event, an unreadable diff or a failing `go list` selects
 every package. Adding a test that reads a file outside its package, or builds another package, needs a row here.
 """
+import fnmatch
 import json
 import os
 import re
@@ -140,6 +146,33 @@ def select(paths, graph):
     return (None if everything else selected), reasons
 
 
+def read_chunks(lines):
+    """Returns {chunk: [globs of its tests and inputs]} from the rows of a chunks.tsv."""
+    chunks = {}
+    for line in lines:
+        if not line.strip() or line.startswith("#"):
+            continue
+        chunk, field, value = line.rstrip("\n").split("\t")
+        globs = chunks.setdefault(chunk, [])
+        if field in ("tests", "inputs"):
+            globs.append(value)
+    return chunks
+
+
+def select_chunks(package, paths, graph, chunks):
+    """Returns the chunks of `package` the paths select, or None for all of them."""
+    selected = set()
+    for path in paths:
+        packages = classify(path, graph)[1]
+        if packages is not None and package not in packages:
+            continue
+        matching = {chunk for chunk, globs in chunks.items() if any(fnmatch.fnmatchcase(path, g) for g in globs)}
+        if packages is None or not matching:
+            return None
+        selected |= matching
+    return selected
+
+
 def changed_paths(base):
     raw = subprocess.check_output(["git", "diff", "--name-only", "-z", "--no-renames", base + "...HEAD"],
                                   stderr=subprocess.DEVNULL)
@@ -166,14 +199,23 @@ def main(args):
         return {"all": True, "packages": [], "why": "non-PR event or invalid base SHA"}
     try:
         graph = load_graph()
-        selected, reasons = select(changed_paths(args[1]), graph)
+        paths = changed_paths(args[1])
+        selected, reasons = select(paths, graph)
+        chunked = {}
+        for package in sorted(selected or ()):
+            manifest = os.path.join(package, "chunks.tsv")
+            if os.path.exists(manifest):
+                with open(manifest, encoding="utf-8") as lines:
+                    chunks = select_chunks(package, paths, graph, read_chunks(lines))
+                chunked[package] = "all" if chunks is None else sorted(chunks)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         return {"all": True, "packages": [], "why": f"selection failed: {error}"}
     for reason, paths in sorted(reasons.items()):
         print(f"{reason}: {len(paths)} ({', '.join(paths[:3])}{', ...' if len(paths) > 3 else ''})", file=sys.stderr)
     if selected is None:
         return {"all": True, "packages": [], "why": "a changed path selects every package"}
-    return {"all": False, "packages": sorted(selected), "of": len(graph.tests), "why": "selected by the changed paths"}
+    return {"all": False, "packages": sorted(selected), "of": len(graph.tests), "chunks": chunked,
+            "why": "selected by the changed paths"}
 
 
 if __name__ == "__main__":

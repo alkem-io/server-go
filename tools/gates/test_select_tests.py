@@ -2,7 +2,7 @@
 import unittest
 
 import select_tests
-from select_tests import MODULE, Graph, classify, select
+from select_tests import MODULE, Graph, classify, read_chunks, select, select_chunks
 
 
 def package(name, *deps):
@@ -72,6 +72,25 @@ class SelectTests(unittest.TestCase):
     def test_one_unknown_path_makes_the_whole_change_run_everything(self):
         self.assertEqual(select(["docs/a.md", "internal/leaf/leaf.go"], GRAPH)[0], {"internal/leaf", "cmd/core"})
         self.assertIsNone(select(["docs/a.md", "newdir/file.txt"], GRAPH)[0])
+
+    def test_a_chunk_is_selected_by_its_globs_and_an_unnamed_path_selects_every_chunk(self):
+        chunks = read_chunks(["# comment\n", "\n", "wiring\ttests\tcmd/core/startup_test.go\n",
+                              "wiring\tinputs\tinternal/leaf/**\n", "wiring\tseconds\t5\n",
+                              "posts\ttests\tcmd/core/post_*_test.go\n",
+                              "posts\tinputs\tinternal/adapter/postgres/queries/post*.sql\n"])
+
+        def chunked(*paths):
+            return select_chunks("cmd/core", paths, GRAPH, chunks)
+
+        self.assertEqual(chunked("cmd/core/post_cards_test.go"), {"posts"})
+        self.assertEqual(chunked("internal/adapter/postgres/queries/posts.sql", "internal/leaf/leaf.go"),
+                         {"posts", "wiring"})
+        self.assertEqual(chunked("docs/a.md", "internal/config/config.go"), set())
+        self.assertIsNone(chunked("cmd/core/main.go"))
+        self.assertIsNone(chunked("internal/adapter/postgres/queries/space.sql"))
+        self.assertIsNone(chunked("db/schema.sql"))
+        self.assertIsNone(chunked("go.mod"))
+        self.assertIsNone(chunked("cmd/core/post_cards_test.go", "cmd/core/untracked_test.go"))
 
     def test_anything_but_a_pull_request_with_a_base_runs_everything(self):
         for args in (["push", "0" * 40], ["pull_request", "develop"], ["pull_request"], []):
