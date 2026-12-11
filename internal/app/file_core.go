@@ -9,8 +9,6 @@ import (
 
 type FileCore interface {
 	FileAccess(context.Context, uuid.UUID, FileAccessRequest, uuid.UUID) error
-	Snapshot(context.Context, uuid.UUID, string, int64, InteractiveDocumentSnapshotRequest) (DocumentSnapshotResult, error)
-	Rename(context.Context, uuid.UUID, string, *string, DocumentRenameRequest) (DocumentRenameResult, error)
 }
 
 type FileCoreFailure struct {

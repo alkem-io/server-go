@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -87,35 +86,6 @@ func (c *FileCoreClient) allowedAs(ctx context.Context, path string, input any) 
 		return false, fmt.Errorf("core check response: %w", err)
 	}
 	return result.Allowed, nil
-}
-
-func (c *FileCoreClient) Snapshot(ctx context.Context, document uuid.UUID, token string, version int64, input app.InteractiveDocumentSnapshotRequest) (app.DocumentSnapshotResult, error) {
-	headers := http.Header{"X-Alkemio-Document-Session": {token}, "If-Match": {strconv.FormatInt(version, 10)}}
-	body, err := c.call(ctx, http.MethodPut, "/internal/documents/"+document.String()+"/snapshot", headers, input)
-	if err != nil {
-		return app.DocumentSnapshotResult{}, err
-	}
-	var result app.DocumentSnapshotResult
-	if err := json.Unmarshal(body, &result); err != nil {
-		return result, fmt.Errorf("core snapshot response: %w", err)
-	}
-	return result, nil
-}
-
-func (c *FileCoreClient) Rename(ctx context.Context, document uuid.UUID, token string, lock *string, input app.DocumentRenameRequest) (app.DocumentRenameResult, error) {
-	headers := http.Header{"X-Alkemio-Document-Session": {token}}
-	if lock != nil {
-		headers.Set("X-WOPI-Lock", *lock)
-	}
-	body, err := c.call(ctx, http.MethodPost, "/internal/documents/"+document.String()+"/rename", headers, input)
-	if err != nil {
-		return app.DocumentRenameResult{}, err
-	}
-	var result app.DocumentRenameResult
-	if err := json.Unmarshal(body, &result); err != nil {
-		return result, fmt.Errorf("core rename response: %w", err)
-	}
-	return result, nil
 }
 
 func (c *FileCoreClient) call(ctx context.Context, method, path string, headers http.Header, input any) ([]byte, error) {
