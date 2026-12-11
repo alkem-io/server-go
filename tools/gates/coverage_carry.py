@@ -49,19 +49,22 @@ def complete(fresh, ran, stored, changed):
     unknown = set(ran) - set(SHARDS)
     if unknown:
         raise ValueError(f"unknown shards {sorted(unknown)}")
+    profiles = {}  # read every profile before writing one: a failure leaves the directory as it was
     for shard in SHARDS:
         path = os.path.join(fresh, f"{shard}-cover.out")
         if shard in ran:
-            write(path, read(path))
+            profiles[path] = read(path)
         elif os.path.exists(path):
             raise ValueError(f"{shard} was not selected but has a profile")
         elif stored is None:
             raise ValueError(f"{shard} did not run and there is no stored run to carry it from")
         else:
             blocks = read(os.path.join(stored, f"{shard}-cover.out"))
-            kept = carry(blocks, changed)
-            print(f"coverage: {shard} carried from the stored run ({len(blocks) - len(kept)} blocks of changed files left out)")
-            write(path, kept)
+            profiles[path] = carry(blocks, changed)
+            print(f"coverage: {shard} carried from the stored run "
+                  f"({len(blocks) - len(profiles[path])} blocks of changed files left out)")
+    for path, blocks in profiles.items():
+        write(path, blocks)
 
 
 def main(args):
