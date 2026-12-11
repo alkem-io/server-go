@@ -122,8 +122,8 @@ func (b *seed) assistant(ctx context.Context) error {
 }
 
 func (b *seed) templates(ctx context.Context) error {
-	var templates []app.NewTemplate
-	if err := json.Unmarshal(spaceTemplateData, &templates); err != nil {
+	templates, err := PlatformTemplates()
+	if err != nil {
 		return err
 	}
 	for _, spec := range templates {

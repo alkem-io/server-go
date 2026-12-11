@@ -835,3 +835,29 @@ func TestCreateSpaceTutorialsAppendOnlyBoundPostsOverHTTP(t *testing.T) {
 	require.Zero(t, f.count(t, `SELECT count(*) FROM space s JOIN entity e ON e.id=s.id
  WHERE e.parent_id=$1 AND s.origin_template_id=$2`, root, tutorial))
 }
+
+func TestCreateSpaceUsesBundledTutorialStagesOverHTTP(t *testing.T) {
+	f := newCreateSpaceFixture(t)
+	result := f.create(t, f.admin, map[string]any{
+		"account": f.account, "tutorials": true, "blueprint": blueprint("Bundled tutorials", nil),
+	})
+	require.Empty(t, result.Errors)
+	rows, err := f.pool.Query(t.Context(), `SELECT p.display_name, c.value
+ FROM template_default d JOIN post t ON t.origin_template_id=d.template_id
+ JOIN entity e ON e.id=t.id JOIN profile p ON p.entity_id=t.id JOIN choice c ON c.id=t.stage_id
+ WHERE d.owner_entity_id=platform_id() AND d.slot='tutorials' AND e.parent_id=$1`, result.Data.CreateSpace.Node.ID)
+	require.NoError(t, err)
+	defer rows.Close()
+	got := map[string]string{}
+	for rows.Next() {
+		var title, stage string
+		require.NoError(t, rows.Scan(&title, &stage))
+		got[title] = stage
+	}
+	require.NoError(t, rows.Err())
+	require.Equal(t, map[string]string{
+		"👋 Welcome to your space!": "Home", "⚙️ Set it up your way!": "Home",
+		"🧩 Collaboration tools": "Home", "🧹 Cleaning up": "Home", "🤝 Set up your Community": "Community",
+		"↪️ Subspaces": "Subspaces", "📚 The Knowledge Base": "Knowledge",
+	}, got)
+}

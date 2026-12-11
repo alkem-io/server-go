@@ -14,6 +14,7 @@ import (
 
 	"github.com/alkem-io/server-go/cmd/importer/actors"
 	"github.com/alkem-io/server-go/cmd/importer/spine"
+	"github.com/alkem-io/server-go/internal/bootstrap"
 )
 
 //go:embed profiles_write.sql
@@ -31,22 +32,29 @@ type profile struct {
 // a family registered in import_profile_source: the profile, its tags, purpose, classifications and links.
 func Import(ctx context.Context, source, target pgx.Tx, report actors.Report) error {
 	owners, kinds, repairs := map[uuid.UUID]uuid.UUID{}, map[uuid.UUID]string{}, map[uuid.UUID]string{}
+	tutorialPosts := map[uuid.UUID]bool{}
 	rows, err := target.Query(ctx, `SELECT o.entity_id,o.profile_id,e.entity_type::text,
- EXISTS(SELECT FROM import_entity_ids i WHERE i.target_id=o.entity_id AND i.source_table='template_content_space')
+ EXISTS(SELECT FROM import_entity_ids i WHERE i.target_id=o.entity_id AND i.source_table='template_content_space'),
+ e.entity_type='post' AND EXISTS(SELECT FROM template_default d
+   JOIN entity body ON body.parent_id=d.template_id AND body.entity_type='space'
+   WHERE d.owner_entity_id=platform_id() AND d.slot='tutorials' AND body.id=e.parent_id)
  FROM import_profile_source o JOIN entity e ON e.id=o.entity_id`)
 	if err != nil {
 		return err
 	}
 	var owner, id uuid.UUID
 	var kind string
-	var templateBody bool
-	if _, err = pgx.ForEachRow(rows, []any{&owner, &id, &kind, &templateBody}, func() error {
+	var templateBody, tutorialPost bool
+	if _, err = pgx.ForEachRow(rows, []any{&owner, &id, &kind, &templateBody, &tutorialPost}, func() error {
 		owners[owner], kinds[owner] = id, kind
 		switch {
 		case kind == "user":
 			repairs[owner] = userHandleAsDisplayName
 		case templateBody:
 			repairs[owner] = templateBodyHandleAsDisplayName
+		}
+		if tutorialPost {
+			tutorialPosts[owner] = true
 		}
 		return nil
 	}); err != nil {
@@ -63,12 +71,8 @@ func Import(ctx context.Context, source, target pgx.Tx, report actors.Report) er
 	if len(profiles) != len(owners) {
 		return fmt.Errorf("profile pass: %d registered entities, %d admitted source profiles", len(owners), len(profiles))
 	}
-	named, err := nameBlankProfiles(ctx, target, profiles, repairs)
-	if err != nil {
+	if err := repairProfiles(ctx, target, profiles, repairs, tutorialPosts, report); err != nil {
 		return err
-	}
-	for _, key := range []string{userHandleAsDisplayName, templateBodyHandleAsDisplayName} {
-		report[key] = actors.Count{Written: int64(len(named[key])), AlteredIDs: named[key]}
 	}
 	titles := report["title"]
 	byOwner := make(map[uuid.UUID]string, len(profiles))
@@ -100,6 +104,51 @@ func Import(ctx context.Context, source, target pgx.Tx, report actors.Report) er
 	report["PRO03/empty_tag_dropped"] = actors.Count{Skipped: int64(len(children.EmptyTags)), SkippedIDs: children.EmptyTags}
 	report["profile_tag_value"] = actors.Count{Read: int64(children.TagValuesRead), Written: int64(children.TagValuesWritten), Skipped: int64(len(children.DuplicateTags)), SkippedIDs: children.DuplicateTags}
 	return errors.Join(err, json.Unmarshal(children.ReferenceOutcomes, &report))
+}
+
+func repairProfiles(ctx context.Context, target pgx.Tx, profiles []profile, repairs map[uuid.UUID]string, tutorialPosts map[uuid.UUID]bool, report actors.Report) error {
+	named, err := nameBlankProfiles(ctx, target, profiles, repairs)
+	if err != nil {
+		return err
+	}
+	for _, key := range []string{userHandleAsDisplayName, templateBodyHandleAsDisplayName} {
+		report[key] = actors.Count{Written: int64(len(named[key])), AlteredIDs: named[key]}
+	}
+	return restoreTutorialMarkdown(profiles, tutorialPosts, report)
+}
+
+// Some legacy tutorial descriptions replaced every newline with a space. Restore the bundled Markdown only
+// when the title and the exact flattened description match a post in the bound platform tutorial template.
+func restoreTutorialMarkdown(profiles []profile, tutorialPosts map[uuid.UUID]bool, report actors.Report) error {
+	if len(tutorialPosts) == 0 {
+		return nil
+	}
+	templates, err := bootstrap.PlatformTemplates()
+	if err != nil {
+		return err
+	}
+	stock := map[string]*string{}
+	for _, spec := range templates {
+		if spec.Slot == "tutorials" {
+			for _, post := range spec.Body.Posts {
+				stock[post.Profile.Name] = post.Profile.Description
+			}
+		}
+	}
+	repaired := actors.Count{}
+	for i := range profiles {
+		p := &profiles[i]
+		if description := stock[p.Title]; tutorialPosts[p.Owner] && p.Description != nil && description != nil &&
+			*p.Description != *description && *p.Description == strings.ReplaceAll(*description, "\n", " ") {
+			p.Description = description
+			repaired.Written++
+			repaired.AlteredIDs = append(repaired.AlteredIDs, p.Owner)
+		}
+	}
+	if repaired.Written > 0 {
+		report["PRO06/tutorial_markdown"] = repaired
+	}
+	return nil
 }
 
 // The blank-title repairs, by the report key that counts them. Only users and template bodies (a space template's
