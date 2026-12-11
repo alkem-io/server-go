@@ -98,7 +98,7 @@ func TestLegacyLedgerCompletesTheInventory(t *testing.T) {
 	path := filepath.Join(replica, storage.BlobPath(held))
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	require.NoError(t, os.WriteFile(path, []byte("held"), 0o600))
-	ddl, err := os.ReadFile("../../file/replication/db/migrations/000001_ledger.up.sql")
+	ddl, err := os.ReadFile("testdata/legacy_ledger.up.sql")
 	require.NoError(t, err)
 	ledgerFile := func(t *testing.T, rows func(context.Context, func(string, ...any))) string {
 		t.Helper()

@@ -83,9 +83,7 @@ local directory, images are normalized through libvips, and a background loop re
 blobs to every target. A bounded local cache serves repeated reads and image variants.
 
 The WOPI service (`cmd/file/wopi-service`) and the trust gateway used for document signing
-(`cmd/file/trust-gateway`) run inside this binary as libraries. `cmd/file/file-service` and
-`cmd/file/replication` are separate Go modules with their own `go.mod`; the root module
-does not import them and the root `Dockerfile` does not build them. `cmd/file/IMPORTED.md`
+(`cmd/file/trust-gateway`) run inside this binary as libraries. `cmd/file/IMPORTED.md`
 records the origin of the imported code.
 
 ### Collaboration (`cmd/collaboration`)

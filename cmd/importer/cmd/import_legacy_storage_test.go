@@ -84,7 +84,7 @@ func (f *importFixture) writeLegacyStorage(t *testing.T, replicas []map[string]s
 func (f *importFixture) legacyLedger(t *testing.T, objects map[string]int, stored map[string][]string) string {
 	t.Helper()
 	ledger := testkit.EmptyDatabase(t)
-	ddl, err := os.ReadFile(filepath.Join(f.root, "cmd/file/replication/db/migrations/000001_ledger.up.sql")) // #nosec G304 -- repository root plus fixed tracked legacy DDL path.
+	ddl, err := os.ReadFile(filepath.Join(f.root, "cmd/importer/files/testdata/legacy_ledger.up.sql")) // #nosec G304 -- repository root plus fixed tracked legacy DDL path.
 	require.NoError(t, err)
 	_, err = ledger.Exec(t.Context(), string(ddl))
 	require.NoError(t, err)
