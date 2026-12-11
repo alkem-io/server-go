@@ -103,6 +103,31 @@ func (f *importFixture) legacyLedger(t *testing.T, objects map[string]int, store
 	return path
 }
 
+func TestImporterCorrectsLegacySVGLabel(t *testing.T) {
+	f := newImportFixture(t, "Article author")
+	author := f.users[0].ID
+	bucket := f.fileBucket(t, author)
+	svg := []byte(`<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="12" height="6"><rect width="12" height="6"/></svg>`)
+	key := f.legacyObject(t, svg)
+	id := uuid.New()
+	f.exec(t, `INSERT INTO file(id,version,"storageBucketId","externalID","displayName","mimeType",size,"createdBy",content_metadata)
+ VALUES($1,1,$2,$3,'Article illustration','image/png',$4,$5,
+ '{"format":"image/png","format_version":1,"_decodeFailed":true,"sourceFact":"retained"}')`, id, bucket, key, len(svg), author)
+	article := "![](/api/private/rest/storage/document/" + id.String() + ")"
+	f.textCallout(t, f.spaces[0], &author, "published", &article)
+	f.bindDSNs(t)
+	output, err := f.run(t)
+	require.NoError(t, err, string(output))
+
+	var mime, metadata, name string
+	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT mime,content_metadata::text,name FROM file WHERE id=$1`,
+		id).Scan(&mime, &metadata, &name))
+	require.Equal(t, "image/svg+xml", mime)
+	require.JSONEq(t, `{"format":"image/svg+xml","format_version":1,"sourceFact":"retained"}`, metadata)
+	require.Equal(t, "Article illustration", name)
+	f.migratedBlob(t, key, svg)
+}
+
 // Legacy migration: an object the volume lacks is restored from a legacy replica only after
 // its copy decodes (zstd here) and verifies against its SHA3 name.
 func TestImporterLegacyReplicaCopiesVerifyBeforeMigrating(t *testing.T) {
