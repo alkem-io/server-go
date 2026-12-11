@@ -765,7 +765,6 @@ func TestInlineWritesKeepEachNewFileUse(t *testing.T) {
 		var rows int
 		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM file WHERE content_hash=$1`, f.fileHash(t, source)).Scan(&rows))
 		require.Equal(t, 2, rows)
-
 	})
 	var count int
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM file WHERE content_hash=$1`, f.fileHash(t, source)).Scan(&count))
