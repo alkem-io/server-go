@@ -14,10 +14,8 @@ func (r *mutationResolver) ParkActor(ctx context.Context, id uuid.UUID, mode mod
 	if err := mounted(r.Svc.ActorLifecycle); err != nil {
 		return nil, err
 	}
-	if mode == model.ParkModeScrub {
-		return nil, &app.ParkingRefusal{Code: "SCRUB_NOT_AVAILABLE", Message: "Data removal is not available yet."}
-	}
-	if err := r.Svc.ActorLifecycle.Park(ctx, id, app.ParkMode(strings.ToLower(string(mode)))); err != nil {
+	request := app.ParkActorRequest{Mode: app.ParkMode(strings.ToLower(string(mode))), Public: true}
+	if err := r.Svc.ActorLifecycle.Park(ctx, id, request); err != nil {
 		return nil, err
 	}
 	return &model.ParkResult{ID: id, Mode: mode}, nil
