@@ -142,12 +142,13 @@ func TestKratosSupportResetUsesFiveSecondRequestDeadline(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	ctx := t.Context()
+	require.Equal(t, 5*time.Second, kratos.ShortenAdminDeadline(t, 300*time.Millisecond))
 	client := kratos.NewClient(server.URL, server.URL)
 	begin := time.Now()
 	removed, err := client.DeleteSecondFactor(ctx, uuid.New(), identity.SecondFactorTOTP)
 	require.ErrorContains(t, err, "context deadline exceeded")
 	require.False(t, removed)
-	require.InDelta(t, 5, time.Since(begin).Seconds(), 0.9)
+	require.InDelta(t, 0.3, time.Since(begin).Seconds(), 0.25)
 }
 
 func TestKratosSupportResetReportsProviderFailureAndConfirmedPasswordWrite(t *testing.T) {

@@ -104,12 +104,15 @@ func (s *importStorage) publishBytes(ctx context.Context, body []byte) (hash str
 	return blob.Hash, err
 }
 
+// pictureFetchTimeout bounds one legacy picture download. A variable so a test can shorten it.
+var pictureFetchTimeout = 10 * time.Second
+
 func fetchPicture(ctx context.Context, store app.BlobStorage, uri string) (app.StagedBlob, string, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
 	if err != nil {
 		return nil, "fetch_failed", nil
 	}
-	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	response, err := (&http.Client{Timeout: pictureFetchTimeout}).Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, "", ctx.Err()

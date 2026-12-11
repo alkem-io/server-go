@@ -97,7 +97,7 @@ func (c *Client) ReplaceResetPassword(ctx context.Context, id uuid.UUID) (bool, 
 }
 
 func (c *Client) resetAdmin(ctx context.Context, method, path string, body []byte) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, adminDeadline)
 	defer cancel()
 	raw, _, err := c.admin(ctx, method, path, body)
 	return raw, err

@@ -139,6 +139,10 @@ func saturateCommandBuffer(room *Room) {
 // saturated room blocks the signal phase for enqueueDeadline (30s); Close cannot return
 // within the 15s bound and the test goes RED.
 func TestManagerCloseSignalIsBoundedBySingleDeadline(t *testing.T) {
+	// The bound is the property; the production length of the grace (5 s) is not.
+	grace := shutdownDrainGrace
+	shutdownDrainGrace = 300 * time.Millisecond
+	t.Cleanup(func() { shutdownDrainGrace = grace })
 	m, deps := testManager(t, RoomConfig{
 		SendBuffer: 16, SaveDebounce: time.Hour, IdleTimeout: time.Hour, BackendTimeout: 200 * time.Millisecond,
 	})
@@ -152,12 +156,12 @@ func TestManagerCloseSignalIsBoundedBySingleDeadline(t *testing.T) {
 	closed := make(chan struct{})
 	go func() { m.Close(); close(closed) }()
 
-	// One shutdown deadline is BackendTimeout(200ms) + shutdownDrainGrace(5s) ≈ 5.2s;
-	// 15s leaves ample margin yet is well under a single enqueueDeadline (30s), so the
+	// One shutdown deadline is BackendTimeout(200ms) + shutdownDrainGrace(300ms) = 0.5s;
+	// 10s leaves ample margin yet is well under a single enqueueDeadline (30s), so the
 	// serial-signal regression cannot pass.
 	select {
 	case <-closed:
-	case <-time.After(15 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Manager.Close did not return within one shutdown deadline; the cmdClose signal is not bounded (serial unbounded enqueue blocks N×enqueueDeadline)")
 	}
 }

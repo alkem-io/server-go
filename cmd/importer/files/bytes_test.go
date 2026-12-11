@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -205,6 +206,10 @@ func TestLegacySourcesVolumeFirstAndOneBlobPerContent(t *testing.T) {
 }
 
 func TestFetchOnceAndTargetFailureIsNotSourceLoss(t *testing.T) {
+	// A stalled source must end as fetch_failed; the production length of the wait (10 s) is not the property.
+	timeout := pictureFetchTimeout
+	pictureFetchTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { pictureFetchTimeout = timeout })
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
