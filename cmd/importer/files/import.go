@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 
@@ -107,8 +106,13 @@ func CheckOneOwner(ctx context.Context, target pgx.Tx) error {
 }
 
 //nolint:gocyclo // one linear files pass: read, locate, copy, publish, write, count
-func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStoragePath string, hasHistory bool) (result Result, err error) {
-	locator, err := prepareLegacyLocator(ctx, target, legacyStoragePath)
+func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStoragePath string, prepared *PreparedStorage, hasHistory bool) (result Result, err error) {
+	var locator string
+	if prepared == nil {
+		locator, err = prepareLegacyLocator(ctx, target, legacyStoragePath)
+	} else {
+		locator, err = prepareLocator(ctx, target, prepared.config.LegacyOrigins)
+	}
 	if err != nil {
 		return result, err
 	}
@@ -138,13 +142,14 @@ func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStora
 	result.Counts = receipt.Report{}
 	result.Counts["FIL04/nameless_room_avatar"] = receipt.Count{Read: sourceRows.NamelessRoomAvatars, Skipped: sourceRows.NamelessRoomAvatars}
 	result.SourceFiles, result.SourceReferences, result.Losses = len(sourceRows.Files), len(sourceRows.References), map[string][]uuid.UUID{}
-	settings, err := os.ReadFile(storagePath) //nolint:gosec // offline operator configuration
-	if err != nil {
-		return result, err
-	}
 	var targets []app.FileStorageTarget
-	if err := json.Unmarshal(settings, &targets); err != nil {
-		return result, err
+	if prepared == nil {
+		targets, err = readStorageTargets(storagePath)
+		if err != nil {
+			return result, err
+		}
+	} else {
+		targets = prepared.targets
 	}
 	store, err := openStorage(ctx, targets)
 	if err != nil {
@@ -154,7 +159,12 @@ func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStora
 	for _, original := range sourceRows.Files {
 		recordKeys[original.Key] = true
 	}
-	if err := store.migrateLegacy(ctx, legacyStoragePath, recordKeys, result.Counts); err != nil {
+	if prepared == nil {
+		err = store.migrateLegacy(ctx, legacyStoragePath, recordKeys, result.Counts)
+	} else {
+		err = store.adoptPrepared(ctx, prepared, recordKeys, result.Counts)
+	}
+	if err != nil {
 		return result, err
 	}
 	if hasHistory {
