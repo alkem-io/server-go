@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,6 +79,7 @@ func fontOptions(items []savedElement) []aster.Option {
 	var opts []aster.Option
 	used := make(map[int]string)
 	chars := make(map[rune]bool)
+	hasEmoji := false
 	register := func(alias, name string) {
 		b, err := fontAssets.readFile("fonts/" + name)
 		must(err)
@@ -106,6 +106,7 @@ func fontOptions(items []savedElement) []aster.Option {
 			continue
 		}
 		for _, r := range caption {
+			hasEmoji = hasEmoji || unicode.Is(unicode.So, r) || r == '\ufe0f' || r == '\u20e3'
 			if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
 				chars[r] = true
 			}
@@ -113,28 +114,40 @@ func fontOptions(items []savedElement) []aster.Option {
 	}
 	var fallback []string
 	if len(chars) != 0 {
-		for i, row := range strings.Split(strings.TrimSpace(xiaolaiManifest), "\n") {
-			name, intervals, ok := strings.Cut(row, "\t")
-			if !ok {
-				panic("invalid pinned font manifest")
-			}
-			if coversAny(intervals, chars) {
-				if len(fallback) >= 40 {
-					panic("saved scene font work exceeds preview bound")
-				}
-				alias := fmt.Sprintf("Xiaolai %d", i)
-				register(alias, name)
-				fallback = append(fallback, alias)
-			}
-		}
-		register("Noto Sans CJK JP", "Noto/NotoSansCJKjp-Regular.otf")
-		fallback = append(fallback, "Noto Sans CJK JP")
+		fallback = registerCJKFonts(chars, register)
+	}
+	const colorEmoji = "Noto Color Emoji"
+	if hasEmoji {
+		register(colorEmoji, "Noto/Noto-COLRv1.ttf")
 	}
 	if len(fallback) > 0 {
-		fallback = slices.Concat(fallback, []string{"Liberation Sans", "Noto Emoji"})
-		opts = append(opts, aster.WithFontFallback(fallback...))
+		fallback = append(fallback, "Liberation Sans")
+		if hasEmoji {
+			fallback = append(fallback, colorEmoji)
+		}
+		opts = append(opts, aster.WithFontFallback(append(fallback, "Noto Emoji")...))
 	}
 	return opts
+}
+
+func registerCJKFonts(chars map[rune]bool, register func(string, string)) []string {
+	var fallback []string
+	for i, row := range strings.Split(strings.TrimSpace(xiaolaiManifest), "\n") {
+		name, intervals, ok := strings.Cut(row, "\t")
+		if !ok {
+			panic("invalid pinned font manifest")
+		}
+		if coversAny(intervals, chars) {
+			if len(fallback) >= 40 {
+				panic("saved scene font work exceeds preview bound")
+			}
+			alias := fmt.Sprintf("Xiaolai %d", i)
+			register(alias, name)
+			fallback = append(fallback, alias)
+		}
+	}
+	register("Noto Sans CJK JP", "Noto/NotoSansCJKjp-Regular.otf")
+	return append(fallback, "Noto Sans CJK JP")
 }
 
 func faceCSS(pack *zip.Reader, face face, register func(string, string)) string {

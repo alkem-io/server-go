@@ -188,7 +188,7 @@ ON CONFLICT(entity_id,attribute_type_id) DO UPDATE SET value=excluded.value`, na
 		t.Helper()
 		response, err := peer.Client().Post(peer.URL+"/internal/documents/"+native.board.String()+"/refresh-preview", "", nil)
 		require.NoError(t, err)
-		defer response.Body.Close()
+		require.NoError(t, response.Body.Close())
 		require.Equal(t, http.StatusNoContent, response.StatusCode)
 	}
 	var file uuid.UUID
@@ -214,9 +214,12 @@ ON CONFLICT(entity_id,attribute_type_id) DO UPDATE SET value=excluded.value`, na
 		update, err := ycrdt.EncodeStateAsUpdate(doc, nil)
 		require.NoError(t, err)
 		url := "ws" + strings.TrimPrefix(boardSocket.URL, "http") + "/collab/" + native.board.String() + "?type=whiteboard"
-		conn, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: http.Header{
+		conn, response, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: http.Header{
 			"X-Alkemio-Actor-Id": {native.actor.String()},
 		}})
+		if response != nil && response.Body != nil {
+			require.NoError(t, response.Body.Close())
+		}
 		require.NoError(t, err)
 		defer func() { _ = conn.CloseNow() }()
 		var before int
