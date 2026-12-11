@@ -64,3 +64,39 @@ func TestRequestTrace(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"correlationId", "http.request.method", "http.route", "http.response.status_code", "outcome"}, keys)
 }
+
+func TestTraceParentRoundTrip(t *testing.T) {
+	require.Nil(t, logging.TraceParent(t.Context()))
+	const value = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+	ctx := logging.WithTraceParent(t.Context(), value)
+	require.NotNil(t, logging.TraceParent(ctx))
+	require.Equal(t, value, *logging.TraceParent(ctx))
+	for _, invalid := range []string{"", "opaque", "00-00000000000000000000000000000000-b7ad6b7169203331-01"} {
+		require.Nil(t, logging.TraceParent(logging.WithTraceParent(t.Context(), invalid)))
+	}
+}
+
+// A reconciliation span links each distinct valid producer once and never the span already in ctx.
+func TestConsumerSpanLinksDistinctValidProducers(t *testing.T) {
+	spans := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans), sdktrace.WithSampler(sdktrace.AlwaysSample()))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		_ = provider.Shutdown(context.Background())
+		otel.SetTracerProvider(previous)
+	})
+	const first = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+	const second = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	ctx, ambient := provider.Tracer("test").Start(t.Context(), "ambient")
+	_, span := logging.ConsumerSpan(ctx, "reconcile", first, "", "opaque", second, first)
+	span.End()
+	ambient.End()
+	ended := spans.Ended()
+	require.Len(t, ended, 2)
+	linked := make([]string, 0, len(ended[0].Links()))
+	for _, link := range ended[0].Links() {
+		linked = append(linked, link.SpanContext.TraceID().String()+"-"+link.SpanContext.SpanID().String())
+	}
+	require.Equal(t, []string{"0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331", "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7"}, linked)
+}

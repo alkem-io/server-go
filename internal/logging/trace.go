@@ -28,16 +28,26 @@ var (
 	}, []string{"method", "route", "status", "outcome"})
 )
 
-func startSpan(ctx context.Context, name string, kind trace.SpanKind, attributes ...attribute.KeyValue) (context.Context, trace.Span) {
+func startSpan(ctx context.Context, name string, kind trace.SpanKind, links []trace.Link, attributes ...attribute.KeyValue) (context.Context, trace.Span) {
 	if id := CorrelationID(ctx); id != nil {
 		attributes = append(attributes, attribute.String("correlationId", id.String()))
 	}
-	return otel.Tracer("phoenix").Start(ctx, name, trace.WithSpanKind(kind), trace.WithAttributes(attributes...))
+	return otel.Tracer("phoenix").Start(ctx, name, trace.WithSpanKind(kind), trace.WithLinks(links...), trace.WithAttributes(attributes...))
 }
 
-// ConsumerSpan traces one delivered event. Its correlationId is the one on the request that produced the event.
-func ConsumerSpan(ctx context.Context, consumer string) (context.Context, trace.Span) {
-	return startSpan(ctx, "consume "+consumer, trace.SpanKindConsumer, attribute.String("messaging.system", "nats"))
+// ConsumerSpan traces one delivered event, or one reconciliation of a coalesced batch. Its correlationId is the one on
+// the request that produced the event. A reconciliation passes the traceparents of the events it covers: the span links
+// to each distinct valid one, so the work stays connected to every trace that triggered it.
+func ConsumerSpan(ctx context.Context, consumer string, producers ...string) (context.Context, trace.Span) {
+	var links []trace.Link
+	detached := trace.ContextWithSpanContext(ctx, trace.SpanContext{}) // an invalid traceparent must not name ctx's span
+	for _, value := range producers {
+		producer := trace.SpanContextFromContext(WithTraceParent(detached, value))
+		if producer.IsValid() && !slices.ContainsFunc(links, func(link trace.Link) bool { return link.SpanContext.Equal(producer) }) {
+			links = append(links, trace.Link{SpanContext: producer})
+		}
+	}
+	return startSpan(ctx, "consume "+consumer, trace.SpanKindConsumer, links, attribute.String("messaging.system", "nats"))
 }
 
 // SQLSpan traces a statement by its name inside a traced request or event.
@@ -69,7 +79,7 @@ func requestSpan(ctx context.Context, r *http.Request) (context.Context, trace.S
 	if probe(r.Method, r.URL.Path) || strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		return ctx, nil
 	}
-	return startSpan(traceContext.Extract(ctx, propagation.HeaderCarrier(r.Header)), "request", trace.SpanKindServer)
+	return startSpan(traceContext.Extract(ctx, propagation.HeaderCarrier(r.Header)), "request", trace.SpanKindServer, nil)
 }
 
 // traceField keeps the id of a trace the sampler dropped: the other services log the same one.
