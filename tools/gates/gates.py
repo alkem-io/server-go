@@ -326,10 +326,11 @@ SQL_FILE = re.compile(r'\.sql(?:\.[^./]+)?$')
 # The gate parses no other language (a C file, a shell script, a Python source). There a call is matched on its
 # spelling, comments and prose included: a name in any letter case, then blanks, SQL comments, quotes or backslashes
 # (the host language's quoting), then '('; or a U& literal holding an escape or followed by UESCAPE, as it may spell
-# any name. Each separator has one reading, so the scan stays linear on any text.
-EVALUATOR_TEXT = re.compile(r'\b(?:' + '|'.join(EVALUATORS) +
-                            r''')(?:\s|\\|["'`]|/\*(?:[^*]|\*(?!/))*\*/|--[^\n]*\n)*\('''
-                            r'''|(?<![\w$])u&\\*(['"])(?:\1\1|(?!\1)[^\\])*(?:\\|\1\s*uescape\b)''', re.I | re.S)
+# any name.
+EVALUATOR_TEXT = re.compile(r'(?P<name>\b(?:' + '|'.join(EVALUATORS) + r''')\b)'''
+                            r'''|(?<![\w$])u&\\*(?P<quote>['"])(?:(?P=quote)(?P=quote)|(?!(?P=quote))[^\\])*'''
+                            r'''(?:\\|(?P=quote)\s*uescape\b)''', re.I | re.S)
+TEXT_SEPARATOR = re.compile(r'''(?:\s|\\|["'`]|--[^\n]*\n)*''')
 EVALUATOR_GO = re.compile(r'\.\s*Decide\b')   # a selector, called or taken as a method value
 GO_TOKEN = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|`[^`]*`?|"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])*\'?', re.S)
 GO_ESCAPE = re.compile(r'\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[0-7]{3}|.)', re.S)
@@ -341,8 +342,9 @@ def sql_calls(text, line=1):
     cannot read that names an entry point or holds an encoded literal. The values of dollar quotes (function bodies),
     strings and quoted identifiers (dynamic SQL, or SQL in another language's string) are read as SQL too, each on its
     own: one the lexer cannot read is refused on its line and the others are still read."""
-    if not SQL_ENCODED.search(text) and not (EVALUATOR_NAME.search(text) and '(' in text):
-        return []   # no call without a name and a '(', or a literal that can spell them
+    if not (SQL_ENCODED.search(text) or sqlstmt.STRING_CONTINUATION.search(text)
+            or (EVALUATOR_NAME.search(text) and '(' in text)):
+        return []   # no call without a name and a '(', or literals that can spell them
     try:
         toks = sqlstmt.lex(text, line)
     except sqlstmt.SQLLexError as e:
@@ -402,11 +404,16 @@ def go_calls(text):
 def snapshot_texts(ref):
     """{path: text} of the tracked text files of ref, the index (GATE_SNAPSHOT=index) or the working tree, test files
     and Markdown aside."""
-    names = g.git('ls-tree', '-r', '-z', '--name-only', ref) if ref else g.git('ls-files', '-z', '--cached')
-    paths = [p for p in names.split('\0') if p and not p.endswith(('_test.go', '.md'))
-             and not re.fullmatch(r'(?:.*/)?test_[^/]*\.py', p)]
+    entries = g.git('ls-tree', '-r', '-z', ref) if ref else g.git('ls-files', '-z', '--stage')
+    paths = {}
+    for entry in filter(None, entries.split('\0')):
+        metadata, path = entry.split('\t', 1)
+        if not path.endswith(('_test.go', '.md')) and not re.fullmatch(r'(?:.*/)?test_[^/]*\.py', path):
+            paths[path] = metadata.split()[0]
     blobs = {}
+    links = set()
     if ref or g.INDEX:
+        links = {p for p, mode in paths.items() if mode == '120000'}
         spec = ''.join(f'{ref or ""}:{p}\n' for p in paths if '\n' not in p)
         out = subprocess.run(['git', '-C', str(g.ROOT), 'cat-file', '--batch'], input=spec.encode(),
                              capture_output=True, env=g.GIT_ENV, check=True).stdout
@@ -425,15 +432,23 @@ def snapshot_texts(ref):
     else:
         for p in paths:
             f = g.ROOT / p
-            if f.is_file() and not f.is_symlink():
+            if f.is_symlink():
+                links.add(p)
+                blobs[p] = bytes(f.readlink())
+            elif f.is_file():
                 blobs[p] = f.read_bytes()
+    for p in sorted(links):
+        # This repository's skills directory is already scanned at its real paths.
+        if p == '.claude/skills' and blobs.pop(p) == b'../.agents/skills':
+            continue
+        raise g.GateError(f'{p}: cannot inspect a tracked symlink; use a regular source file')
     return {p: b.decode('utf-8', 'surrogateescape') for p, b in blobs.items() if b'\0' not in b[:8000]}
 
 
 def evaluator_calls(ref=None):
     """[(path, line, how)] of the tracked files of the snapshot, or of ref, test files and Markdown aside: every
     evaluator call, reported on the line where it starts, and all SQL the lexer cannot read that may hold one; in a
-    file the gate does not parse, every match of EVALUATOR_TEXT."""
+    file the gate does not parse, a call spelling or an encoded identifier."""
     calls = []
     for path, text in sorted(snapshot_texts(ref).items()):
         if path.endswith('.go'):
@@ -441,7 +456,18 @@ def evaluator_calls(ref=None):
         elif SQL_FILE.search(path):
             found = sql_calls(text)
         else:
-            found = [(1 + text.count('\n', 0, m.start()), None) for m in EVALUATOR_TEXT.finditer(text)]
+            found = []
+            for candidate in EVALUATOR_TEXT.finditer(text):
+                if candidate.group('name'):
+                    at = TEXT_SEPARATOR.match(text, candidate.end()).end()
+                    while text.startswith('/*', at):
+                        end = sqlstmt.block_comment_end(text, at)
+                        if end is None:
+                            break
+                        at = TEXT_SEPARATOR.match(text, end).end()
+                    if not text.startswith(('(', '/*'), at):
+                        continue
+                found.append((1 + text.count('\n', 0, candidate.start()), None))
         lines = {}
         for line, why in sorted(found, key=lambda f: (f[0], bool(f[1]))):
             lines.setdefault(line, why)   # a call and unreadable SQL on one line count once, as the call
@@ -453,42 +479,39 @@ def evaluator_calls(ref=None):
 
 
 def authz_single_path_entries(text):
-    listed = []
+    listed = set()
     for row in g.read_tsv(text, AUTHZ_SINGLE_PATH, ('path', 'reason')):
-        if not (row['path'] or '').strip() or not (row['reason'] or '').strip():
-            raise g.GateError(f'{AUTHZ_SINGLE_PATH}: entry {row["path"]!r} without a reason')
-        listed.append(row['path'])
+        path = row['path'] or ''
+        if not path.strip() or path.endswith('/'):
+            raise g.GateError(f'{AUTHZ_SINGLE_PATH}: entry {path!r} must name one file')
+        if not (row['reason'] or '').strip():
+            raise g.GateError(f'{AUTHZ_SINGLE_PATH}: entry {path!r} without a reason')
+        listed.add(path)
     return listed
 
 
-def covers(entry, path):
-    return path == entry or (entry.endswith('/') and path.startswith(entry))
-
-
 def gate_authz_single_path(ctx):
-    """Only the listed files call the evaluator, and the list may only shrink or narrow against the merge base."""
+    """Only the listed files call the evaluator, and the list may only shrink against the merge base."""
     text = g.head_text(AUTHZ_SINGLE_PATH)
     if text is None:
         raise g.GateError(f'{AUTHZ_SINGLE_PATH}: missing')
     listed = authz_single_path_entries(text)
     calls = evaluator_calls()
+    callers = {path for path, _, _ in calls}
     fails = [f'{path}:{line}: {how}; only the files in {AUTHZ_SINGLE_PATH} may, everything else asks the guard '
              '(AGENTS.md rule 5)'
-             for path, line, how in calls if not any(covers(entry, path) for entry in listed)]
+             for path, line, how in calls if path not in listed]
     fails += [f'{AUTHZ_SINGLE_PATH}: {entry} no longer calls the evaluator; remove it from the list'
-              for entry in listed if not any(covers(entry, path) for path, _, _ in calls)]
+              for entry in sorted(listed - callers)]
     before = g.base_text(ctx.mb, AUTHZ_SINGLE_PATH)
     if before is not None:
         base = authz_single_path_entries(before)
-        return fails + [f'{AUTHZ_SINGLE_PATH}: added or widened entry {entry}'
-                        for entry in listed if not any(covers(old, entry) for old in base)]
+        return fails + [f'{AUTHZ_SINGLE_PATH}: added entry {entry}' for entry in sorted(listed - base)]
     # The list's first appearance may cover only the callers the merge base already has.
     ctx.notes.append(f'BOOTSTRAP {AUTHZ_SINGLE_PATH}: absent at the merge base, checked against its callers')
     base_callers = {path for path, _, _ in evaluator_calls(ctx.mb)}
-    fails += [f'{AUTHZ_SINGLE_PATH}: {entry} covers no caller at the merge base'
-              for entry in listed if not any(covers(entry, path) for path in base_callers)]
-    return fails + [f'{path}:{line}: a new caller of the authorization evaluator cannot enter with the list'
-                    for path, line, _ in calls if path not in base_callers and any(covers(e, path) for e in listed)]
+    return fails + [f'{AUTHZ_SINGLE_PATH}: {entry} was not a caller at the merge base'
+                    for entry in sorted(listed - base_callers)]
 
 
 GATES = {'sql-objects': gate_sql_objects, 'kernel-loops': gate_kernel_loops,

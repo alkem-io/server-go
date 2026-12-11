@@ -1,11 +1,127 @@
 path	reason
-internal/adapter/postgres/queries/	Hand-written sqlc queries: each read or write states its demands to the evaluator.
-internal/adapter/postgres/page_queries/	Templates of the generated page queries, which filter rows by the evaluator's verdict.
-internal/adapter/postgres/sqlc/	Generated from queries/ and page_queries/.
-internal/adapter/postgres/scope/authorization.go	The scope package's one batched verdict query.
-internal/app/guard.go	The guard: the one application path that asks for a verdict.
-internal/adapter/postgres/access_repo.go	The guard's repository: Decide runs the verdict query.
-db/schema.sql	Defines the evaluator's SQL entry points and the functions built on them.
 db/guard-checks.sql	The schema guard checks probe the evaluator.
+db/schema.sql	Defines the evaluator's SQL entry points and the functions built on them.
+integration/authz/native/authz_v01_native--0.1.sql	The evaluator itself.
+integration/authz/native/kernel.c	The evaluator itself.
+internal/adapter/postgres/access_repo.go	The guard's repository: Decide runs the verdict query.
+internal/adapter/postgres/page_queries/actor_account.sql.in	Templates of the generated page queries, which filter rows by the evaluator's verdict.
+internal/adapter/postgres/page_queries/keyed_faces.gen.sql.in	Templates of the generated page queries, which filter rows by the evaluator's verdict.
+internal/adapter/postgres/page_queries/keyed_input.sql.tmpl	Templates of the generated page queries, which filter rows by the evaluator's verdict.
+internal/adapter/postgres/page_queries/post_face.sql.in	Templates of the generated page queries, which filter rows by the evaluator's verdict.
+internal/adapter/postgres/page_queries/post_face.sql.tmpl	Templates of the generated page queries, which filter rows by the evaluator's verdict.
+internal/adapter/postgres/page_queries/post_read.sql.tmpl	Templates of the generated page queries, which filter rows by the evaluator's verdict.
+internal/adapter/postgres/page_queries/projection.sql.tmpl	Templates of the generated page queries, which filter rows by the evaluator's verdict.
+internal/adapter/postgres/page_queries/transfer.sql.in	Templates of the generated page queries, which filter rows by the evaluator's verdict.
+internal/adapter/postgres/page_queries/verdicts.sql.tmpl	Templates of the generated page queries, which filter rows by the evaluator's verdict.
+internal/adapter/postgres/page_queries/walk.sql.tmpl	Templates of the generated page queries, which filter rows by the evaluator's verdict.
+internal/adapter/postgres/page_queries/window.sql.tmpl	Templates of the generated page queries, which filter rows by the evaluator's verdict.
+internal/adapter/postgres/queries/access_inspection.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/activity_read.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/actor_account.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/actor_directory.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/actors.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/attestation.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/audit_read.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/contact_message.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/conversation_create.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/conversation_moderation.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/conversation_reset.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/create_graph.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/credential.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/delete_preflight.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/document_create.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/document_session.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/file.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/forum.gen.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/keyed_faces.gen.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/library_catalogue.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/matrix_media.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/matrix_read_marks.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/matrix_room_tags.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/mcp.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/membership_reads.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/membership_request.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/mention_candidates.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/native_conversation_leave.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/native_current_message.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/native_membership.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/native_message_write.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/native_projection.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/native_sync.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/navigation.gen.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/notification_chat.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/notification_inbox.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/notification_intake.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/post_create.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/post_face.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/post_read.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/post_write.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/settings.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/space_events.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/space_tags.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/subtree.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/task_mine.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/template_use.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/template_write.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/templates_read.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/transfer.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/upload_requests.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/vc_invocation.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/queries/viewer_face.gen.sql	Hand-written sqlc queries: each read or write states its demands to the evaluator.
+internal/adapter/postgres/scope/authorization.go	The scope package's one batched verdict query.
+internal/adapter/postgres/sqlc/access_inspection.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/activity_read.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/actor_account.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/actor_directory.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/actors.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/attestation.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/audit_read.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/contact_message.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/conversation_create.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/conversation_moderation.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/conversation_reset.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/create_graph.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/credential.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/delete_preflight.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/document_create.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/document_session.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/file.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/forum.gen.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/keyed_faces.gen.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/library_catalogue.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/matrix_media.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/matrix_read_marks.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/matrix_room_tags.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/mcp.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/membership_reads.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/membership_request.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/mention_candidates.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/native_conversation_leave.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/native_current_message.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/native_membership.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/native_message_write.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/native_projection.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/native_sync.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/navigation.gen.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/notification_chat.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/notification_inbox.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/notification_intake.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/post_create.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/post_face.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/post_read.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/post_write.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/settings.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/space_create.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/space_events.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/space_tags.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/subtree.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/task_mine.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/template_use.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/template_write.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/templates_read.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/transfer.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/upload_requests.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/vc_invocation.sql.go	Generated from queries/ and page_queries/.
+internal/adapter/postgres/sqlc/viewer_face.gen.sql.go	Generated from queries/ and page_queries/.
+internal/app/guard.go	The guard: the one application path that asks for a verdict.
 migrations/0001_initial.up.sql	Generated from db/schema.sql.
-integration/authz/native/	The evaluator itself.
