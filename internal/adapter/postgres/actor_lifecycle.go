@@ -54,7 +54,7 @@ func (t *transaction) ParkActor(ctx context.Context, id uuid.UUID, state app.Act
 }
 
 func (t *transaction) parkActor(ctx context.Context, id uuid.UUID, state app.ActorLifecycleState, mode app.ParkMode, contributor uuid.UUID, reason *string, retireIdentity bool) (*uuid.UUID, error) {
-	external, err := t.lifecycleIdentity(ctx, id)
+	external, err := t.lifecycleIdentity(ctx, id, state.Mode == app.ParkKept && mode == app.ParkScrub)
 	if err != nil {
 		return nil, err
 	}
@@ -411,7 +411,7 @@ func (t *transaction) restoreActor(ctx context.Context, id uuid.UUID, from app.A
 	if err := t.q.DeleteParkedActor(ctx, id); err != nil {
 		return nil, err
 	}
-	return t.lifecycleIdentity(ctx, id)
+	return t.lifecycleIdentity(ctx, id, false)
 }
 
 func (t *transaction) validateParkingSnapshot(from app.AuthorizationEntityType, retained []byte) error {
@@ -431,8 +431,11 @@ func (t *transaction) validateParkingSnapshot(from app.AuthorizationEntityType, 
 	return t.schemas.Validate("parking", string(from)+".retained", payload)
 }
 
-func (t *transaction) lifecycleIdentity(ctx context.Context, id uuid.UUID) (*uuid.UUID, error) {
+func (t *transaction) lifecycleIdentity(ctx context.Context, id uuid.UUID, carryPendingDeletion bool) (*uuid.UUID, error) {
 	external, err := t.q.ReadActorLifecycleIdentity(ctx, id)
+	if carryPendingDeletion && errors.Is(err, pgx.ErrNoRows) {
+		external, err = t.q.ReadPendingParkedIdentityDeletion(ctx, id)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
