@@ -23,7 +23,7 @@ func TestV01AccessCannotOverrideBoundEffectiveActor(t *testing.T) {
 		if _, err := repository.Decide(ctx, other, []uuid.UUID{target}, []credential.Privilege{credential.PrivilegeRead(), credential.PrivilegeUpdate()}); !errors.Is(err, app.ErrActorUnbound) {
 			t.Fatalf("decision accepted subject override: %v", err)
 		}
-		if _, err := repository.HasPrivilege(ctx, other, target, "READ"); !errors.Is(err, app.ErrActorUnbound) {
+		if _, err := repository.HasPrivilege(ctx, other, target, credential.PrivilegeRead()); !errors.Is(err, app.ErrActorUnbound) {
 			t.Fatalf("single demand accepted subject override: %v", err)
 		}
 	}

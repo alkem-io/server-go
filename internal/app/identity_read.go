@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/identity"
 )
@@ -36,7 +37,7 @@ type IdentityPage struct {
 
 type IdentityReadService struct {
 	Access interface {
-		HasPrivilege(ctx context.Context, actor, target uuid.UUID, privilege string) (bool, error)
+		HasPrivilege(ctx context.Context, actor, target uuid.UUID, privilege credential.Privilege) (bool, error)
 	}
 	Provider interface {
 		ListIdentities(ctx context.Context, token string) ([]identity.ProviderIdentity, string, error)
@@ -56,7 +57,7 @@ func (s *IdentityReadService) Identities(ctx context.Context, verification strin
 			return nil, domain.ErrInvalid
 		}
 	}
-	allowed, err := s.Access.HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, "PLATFORM_USERS_ADMIN")
+	allowed, err := s.Access.HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, credential.PrivilegePlatformUsersAdmin())
 	switch {
 	case err != nil:
 		return nil, err

@@ -33,7 +33,7 @@ func (c *countingAccess) Decide(ctx context.Context, actorID uuid.UUID, targets 
 	return allowed, nil
 }
 
-func (c *countingAccess) HasPrivilege(context.Context, uuid.UUID, uuid.UUID, string) (bool, error) {
+func (c *countingAccess) HasPrivilege(context.Context, uuid.UUID, uuid.UUID, credential.Privilege) (bool, error) {
 	return false, nil
 }
 

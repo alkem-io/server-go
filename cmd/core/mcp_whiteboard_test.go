@@ -155,7 +155,7 @@ func TestMCPWhiteboardAuthorizationAndForwarding(t *testing.T) {
 	require.Zero(t, access.calls)
 
 	reader := app.WithActor(t.Context(), app.ActorContext{Requester: f.member, Effective: f.member})
-	readAllowed, err := f.store.Credentials().HasPrivilege(reader, f.member, f.whiteboard, "READ")
+	readAllowed, err := f.store.Credentials().HasPrivilege(reader, f.member, f.whiteboard, credential.PrivilegeRead())
 	require.NoError(t, err)
 	require.True(t, readAllowed)
 	denied := request("Bearer reader", "", "tools/call", args)

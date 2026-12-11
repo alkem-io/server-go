@@ -24,7 +24,7 @@ type PromotionService struct {
 
 func (s *PromotionService) Set(ctx context.Context, id uuid.UUID, promote bool) error {
 	return s.Write(ctx, func(ctx context.Context, tx PromotionTx) error {
-		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, "PLATFORM_PROMOTE_MANAGE")
+		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, credential.PrivilegePlatformPromoteManage())
 		if err != nil {
 			return err
 		}

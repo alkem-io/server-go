@@ -38,10 +38,10 @@ type resetPrivileges struct {
 	fixture *resetFixture
 }
 
-func (r resetPrivileges) HasPrivilege(_ context.Context, actor, target uuid.UUID, privilege string) (bool, error) {
+func (r resetPrivileges) HasPrivilege(_ context.Context, actor, target uuid.UUID, privilege credential.Privilege) (bool, error) {
 	require.Equal(r.fixture.t, r.fixture.operator, actor)
 	require.Equal(r.fixture.t, entity.PlatformID, target)
-	require.Equal(r.fixture.t, "PLATFORM_SECOND_FACTOR_RESET", privilege)
+	require.Equal(r.fixture.t, credential.PrivilegePlatformSecondFactorReset(), privilege)
 	return r.fixture.allow, nil
 }
 

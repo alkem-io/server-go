@@ -185,6 +185,6 @@ type allowAll struct{}
 func (allowAll) Decide(_ context.Context, _ uuid.UUID, targets []uuid.UUID, privileges []credential.Privilege) ([]bool, error) {
 	return slices.Repeat([]bool{true}, len(targets)*len(privileges)), nil
 }
-func (allowAll) HasPrivilege(context.Context, uuid.UUID, uuid.UUID, string) (bool, error) {
+func (allowAll) HasPrivilege(context.Context, uuid.UUID, uuid.UUID, credential.Privilege) (bool, error) {
 	return true, nil
 }

@@ -19,8 +19,8 @@ func (r *credentialRepo) Decide(ctx context.Context, actorID uuid.UUID, targets 
 	return r.decide(ctx, actorID, targets, labels)
 }
 
-func (r *credentialRepo) HasPrivilege(ctx context.Context, actorID, targetID uuid.UUID, privilege string) (bool, error) {
-	allowed, err := r.decide(ctx, actorID, []uuid.UUID{targetID}, []string{privilege})
+func (r *credentialRepo) HasPrivilege(ctx context.Context, actorID, targetID uuid.UUID, privilege credential.Privilege) (bool, error) {
+	allowed, err := r.decide(ctx, actorID, []uuid.UUID{targetID}, []string{privilege.String()})
 	if err != nil {
 		return false, err
 	}

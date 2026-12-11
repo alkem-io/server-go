@@ -79,7 +79,7 @@ func (s *APIKeyService) Mint(ctx context.Context, input APIKeyInput) (APIKey, st
 	var key APIKey
 	err := s.Write(ctx, func(ctx context.Context, tx APIKeyTx) error {
 		if actor.Requester != input.Actor {
-			allowed, err := tx.Credentials().HasPrivilege(ctx, actor.Requester, input.Actor, "ACTOR_API_KEY_MINT")
+			allowed, err := tx.Credentials().HasPrivilege(ctx, actor.Requester, input.Actor, credential.PrivilegeActorAPIKeyMint())
 			if err != nil {
 				return err
 			}
@@ -138,7 +138,7 @@ func (s *APIKeyService) Revoke(ctx context.Context, id uuid.UUID) (APIKey, error
 			return err
 		}
 		if actor.Requester != key.Actor {
-			allowed, err := tx.Credentials().HasPrivilege(ctx, actor.Requester, key.Actor, "PLATFORM_USERS_ADMIN")
+			allowed, err := tx.Credentials().HasPrivilege(ctx, actor.Requester, key.Actor, credential.PrivilegePlatformUsersAdmin())
 			if err != nil {
 				return err
 			}

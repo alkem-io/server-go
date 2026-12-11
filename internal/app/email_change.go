@@ -15,6 +15,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/identity"
 )
@@ -201,7 +202,7 @@ func (s *EmailChangeService) invalidateAndRecord(ctx context.Context, command *e
 }
 
 func emailChangeIdentity(ctx context.Context, tx IdentityProjectionTx) (uuid.UUID, error) {
-	allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, "PLATFORM_USERS_ADMIN")
+	allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, credential.PrivilegePlatformUsersAdmin())
 	if err != nil {
 		return uuid.Nil, err
 	}

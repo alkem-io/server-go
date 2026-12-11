@@ -162,8 +162,9 @@ func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
 
 	admin := app.WithActor(ctx, actors[3].actor)
 	checkGuardBatchBudget(admin, t, guard, tracer, creator, deep)
-	// The guard takes only generated privileges; an undeclared label is refused where it is parsed, and the store's
-	// text form still answers it as a refusal.
+	undeclared, err := credential.ParsePrivilege("internal")
+	require.Error(t, err)
+	// A parse failure yields a zero privilege. The store still binds the actor and denies that question.
 	t.Run("unrecognized privilege has the same verdict as a refusal", func(t *testing.T) {
 		want, err := all(admin, private)
 		require.NoError(t, err)
@@ -181,9 +182,7 @@ func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
 		require.Equal(t, []bool{true, false}, got)
 		evals, _ := tracer.take()
 		require.Equal(t, 1, evals)
-		_, err = credential.ParsePrivilege("internal")
-		require.Error(t, err)
-		allowed, err := store.Credentials().HasPrivilege(admin, creator, private, "internal")
+		allowed, err := store.Credentials().HasPrivilege(admin, creator, private, undeclared)
 		require.NoError(t, err)
 		require.False(t, allowed)
 		// The entity check asks an undeclared label as a batch with no question: one bound evaluation, no answer.
@@ -238,7 +237,7 @@ func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, "42501", sqlState(err))
 	}
-	_, err = store.Credentials().HasPrivilege(delegated, org, private, "internal")
+	_, err = store.Credentials().HasPrivilege(delegated, org, private, undeclared)
 	require.Error(t, err)
 	require.Equal(t, "42501", sqlState(err))
 	t.Logf("users not live: %d allowed, %d refused at the binding", notLive, refusedBindings)
