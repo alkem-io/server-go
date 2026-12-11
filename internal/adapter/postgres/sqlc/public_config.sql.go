@@ -36,14 +36,12 @@ SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,
  CASE WHEN a.kind='notification' THEN a.name ELSE '' END,a.value_schema,
  CASE WHEN a.kind='notification' THEN a.options END,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0::bigint
 FROM attribute_type a
-WHERE a.kind IN ('outbox','notification') AND
- (a.kind='notification' OR a.options#>>'{activity,legacy_kind}' IS NOT NULL
-  AND (a.options->'bindings' ? 'activity' OR a.options->'pending_capabilities' ? 'activity'))
+WHERE a.public_event_kind=ANY($1::text[])
 UNION ALL
 SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,'','',NULL,NULL,vv.value,vv.description,vv.settings,v.name,vv.sort_order,NULL,NULL,0::bigint
 FROM choice_set v JOIN choice vv ON vv.choice_set_id=v.id
-JOIN attribute_type a ON a.id=v.attribute_type_id
-WHERE a.namespace='core' AND a.name='assistant_capabilities' AND a.kind='choice_set' AND v.owner_entity_id IS NULL
+WHERE v.owner_entity_id IS NULL AND v.attribute_type_id=(
+ SELECT a.id FROM attribute_type a WHERE a.namespace='core' AND a.name='assistant_capabilities' AND a.kind='choice_set')
 ORDER BY capability_set,capability_order,capability_value
 `
 
@@ -70,8 +68,8 @@ type LoadPublicConfigRow struct {
 }
 
 // Public catalogue pointers and the imported platform iframe allowlist.
-func (q *Queries) LoadPublicConfig(ctx context.Context) ([]LoadPublicConfigRow, error) {
-	rows, err := q.db.Query(ctx, LoadPublicConfig)
+func (q *Queries) LoadPublicConfig(ctx context.Context, eventKinds []string) ([]LoadPublicConfigRow, error) {
+	rows, err := q.db.Query(ctx, LoadPublicConfig, eventKinds)
 	if err != nil {
 		return nil, err
 	}
