@@ -426,6 +426,9 @@ func (in CreatePostInput) admit(ctx context.Context, r PostCreationRepository, c
 	if err != nil {
 		return nil, err
 	}
+	if err := checkMemoDefault(in.responseDefault, parent); err != nil {
+		return nil, err
+	}
 	return parent, in.board.admitParent(parent)
 }
 

@@ -31,6 +31,7 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 	const defaultText = "# Default text"
 	memoState := encodePostCopySnapshot(t, true, []string{"https://example.test/default.png"})
 	var encoded atomic.Int32
+	var duringEncode atomic.Pointer[func()]
 	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/internal/memos/initial-state" {
 			w.WriteHeader(http.StatusAccepted) // the preview of a document that has content
@@ -40,6 +41,9 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 		require.NoError(t, err)
 		require.Equal(t, defaultText, string(body))
 		encoded.Add(1)
+		if hook := duringEncode.Swap(nil); hook != nil {
+			(*hook)()
+		}
 		_, err = w.Write(memoState)
 		require.NoError(t, err)
 	}))
@@ -189,6 +193,18 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 	require.Equal(t, []string{"CONFLICT"}, codes)
 	require.Equal(t, uuid.Nil, response)
 	exec(`UPDATE document SET content_file_id=$2 WHERE id=$1`, boardDefault, defaultFile)
+
+	// The default description changes while the memo is being encoded: the memo and the response description would differ.
+	setText := func(text string) {
+		exec(`UPDATE post SET response_defaults=jsonb_set(response_defaults,'{description}',to_jsonb($2::text)) WHERE id=$1`, withDefaults, text)
+	}
+	edit := func() { setText("Changed text") }
+	duringEncode.Store(&edit)
+	response, codes = attempt(f.member, withDefaults, "Refused changed description", "richtext")
+	require.Equal(t, []string{"CONFLICT"}, codes)
+	require.Equal(t, uuid.Nil, response)
+	setText(defaultText)
+	respond(f.member, withDefaults, "Member memo after the refusal", "richtext")
 	respond(f.member, withDefaults, "Member board after the refusals", "excalidraw")
 }
 

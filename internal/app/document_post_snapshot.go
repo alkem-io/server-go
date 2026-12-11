@@ -23,6 +23,7 @@ type PostCopySnapshot struct {
 type preparedPostDocumentCopy struct {
 	source, file uuid.UUID
 	document     uuid.UUID // the document source was read from; nil for a memo's default text
+	text         string    // the default description a memo was encoded from; empty for a document default
 	docType      string
 	hash         [sha256.Size]byte
 	assets       map[uuid.UUID]uuid.UUID
@@ -224,6 +225,18 @@ func recheckResponseDefault(ctx context.Context, tx Transaction, parent uuid.UUI
 	return nil
 }
 
+// checkMemoDefault is part of the write's admission: it refuses a memo that was encoded from a default description the
+// parent no longer holds, so the memo and the response post's description start from the same text.
+func checkMemoDefault(staged map[string]*preparedPostDocumentCopy, parent *PostCreationParent) error {
+	for _, prepared := range staged {
+		var defaults struct{ Description string }
+		if prepared.text != "" && (json.Unmarshal(parent.ResponseDefaults, &defaults) != nil || defaults.Description != prepared.text) {
+			return domain.ErrConflict
+		}
+	}
+	return nil
+}
+
 func boardTemplateSnapshot(ctx context.Context, tx Transaction, template, destination uuid.UUID) (PostCopySnapshot, error) {
 	if _, err := readTemplateUseState(ctx, tx.TemplateUse(), VerdictActor(ctx), template, "document"); err != nil {
 		return PostCopySnapshot{}, err
@@ -318,7 +331,11 @@ func (s *DocumentService) prepareInitialMemo(ctx context.Context, destination Po
 	if err != nil {
 		return nil, err
 	}
-	return s.stageSnapshotBytes(ctx, destination, data)
+	prepared, err := s.stageSnapshotBytes(ctx, destination, data)
+	if prepared != nil {
+		prepared.text = markdown
+	}
+	return prepared, err
 }
 
 func (s *DocumentService) stageSnapshotBytes(ctx context.Context, source PostCopySnapshot, data []byte) (*preparedPostDocumentCopy, error) {
