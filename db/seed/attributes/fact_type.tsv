@@ -13,7 +13,7 @@ contents_visible	knowledge_base	(boolean,f,,)
 comments_enabled	post	(boolean,t,,)		
 discussion_privacy	post	(string,,,authenticated)		
 draft_filter	post	(string,,,published)	post	
-content_update	document	(string,,,admins)		
+content_update	document	(string,,,contributors)		
 lifecycle_state	membership_request			
 who_may_read	virtual_contributor	(string,,,host_community)		
 response_readers	post			

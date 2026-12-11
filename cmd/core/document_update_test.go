@@ -75,7 +75,7 @@ func TestUpdateDocumentIsServedUnderUpdate(t *testing.T) {
 	updated, codes := update(f.admin, f.office, map[string]any{"about": map[string]any{"displayName": "Quarterly plan", "tagline": "Q3",
 		"facets": []map[string]any{{"namespace": "core", "name": "preview_settings", "value": map[string]any{"mode": "fixed"}}}}})
 	require.Empty(t, codes)
-	require.Equal(t, updatedDocument{ID: f.office, DocType: "OFFICE_TEXT", Role: "CONTENT", UpdatePolicy: "ADMINS",
+	require.Equal(t, updatedDocument{ID: f.office, DocType: "OFFICE_TEXT", Role: "CONTENT", UpdatePolicy: "CONTRIBUTORS",
 		Can: struct{ Rename, Edit bool }{true, true}}, updated, "a post's content document answers no About of its own")
 	var name, title, preview string
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT f.name,p.display_name FROM file f,profile p WHERE f.id=$1 AND p.entity_id=$2`,
@@ -102,6 +102,9 @@ func TestUpdateDocumentIsServedUnderUpdate(t *testing.T) {
 		require.Equal(t, document, data.UpdateDocument.ID)
 		require.Equal(t, about, data.UpdateDocument.About, "a standalone document's own About; a content document has none")
 	}
+	updated, codes = update(f.admin, f.memo, map[string]any{"policy": "ADMINS"})
+	require.Empty(t, codes)
+	require.Equal(t, "ADMINS", updated.UpdatePolicy)
 	opened, codes := f.open(t, f.member, f.memo)
 	require.Empty(t, codes)
 	require.Equal(t, "view", collabRole(t, public, opened.Token), "the admins policy denies a member's edit")
