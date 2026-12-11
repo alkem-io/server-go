@@ -81,14 +81,17 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 		_, err = connection.Exec(cleanup, "DROP DATABASE IF EXISTS "+quoted+" WITH (FORCE)")
 		require.NoError(t, err)
 	})
-	_, err = admin.Exec(ctx, "CREATE DATABASE "+quoted)
+	statement := "CREATE DATABASE " + quoted
+	if initialized {
+		statement += " TEMPLATE " + registryTemplate(ctx, t, admin, configuration)
+	}
+	_, err = admin.Exec(ctx, statement)
 	require.NoError(t, err)
 	configuration.ConnConfig.Database = name
 	pool, err := pgxpool.NewWithConfig(ctx, configuration)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	if initialized {
-		require.NoError(t, migrations.Up(ctx, pool))
 		RequireSchema(t, ctx, pool)
 	}
 	if TestPoolProbe != nil {
@@ -101,6 +104,63 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 		t.Cleanup(pool.Close)
 	}
 	return pool
+}
+
+// registryTemplate names a migrated database that every initialized fixture on this PostgreSQL is copied from.
+// Applying the migration takes about half a second and copying its result a few hundredths. The name carries the
+// migration fingerprint, so a changed migration gets a template of its own, and the advisory lock lets test
+// binaries that start together build it once. Nothing connects to a template after it is made: PostgreSQL
+// refuses to copy a database that has sessions.
+func registryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, configuration *pgxpool.Config) string {
+	t.Helper()
+	fingerprint, err := migrations.Fingerprint()
+	require.NoError(t, err)
+	name := "registry_template_" + fingerprint[:16] // an identifier holds 63 bytes
+	quoted := pgx.Identifier{name}.Sanitize()
+	const lock = "SELECT pg_advisory_lock(hashtextextended('registry_template',0))"
+	_, err = admin.Exec(ctx, lock)
+	require.NoError(t, err)
+	defer func() {
+		_, err := admin.Exec(ctx, strings.Replace(lock, "pg_advisory_lock", "pg_advisory_unlock", 1))
+		require.NoError(t, err)
+	}()
+	var exists bool
+	require.NoError(t, admin.QueryRow(ctx, "SELECT EXISTS(SELECT FROM pg_database WHERE datname=$1)", name).Scan(&exists))
+	if exists {
+		return quoted
+	}
+	// Built under another name and renamed when complete, so an interrupted build is never taken for a template.
+	building := pgx.Identifier{name + "_building"}.Sanitize()
+	_, err = admin.Exec(ctx, "DROP DATABASE IF EXISTS "+building+" WITH (FORCE)")
+	require.NoError(t, err)
+	_, err = admin.Exec(ctx, "CREATE DATABASE "+building)
+	require.NoError(t, err)
+	own := configuration.Copy()
+	own.ConnConfig.Database = name + "_building"
+	pool, err := pgxpool.NewWithConfig(ctx, own)
+	require.NoError(t, err)
+	err = migrations.Up(ctx, pool)
+	pool.Close()
+	require.NoError(t, err)
+	// Autovacuum analyses a table once enough of its rows have changed, and the seed rows are enough. A copy would
+	// then carry planner statistics that a freshly migrated database lacks, and plans would depend on the age of
+	// the template. With the change counts back at zero, written once the migration's own session has reported
+	// its counts and gone, autovacuum has no reason to touch the template.
+	session, err := pgx.ConnectConfig(ctx, own.ConnConfig.Copy())
+	require.NoError(t, err)
+	_, err = session.Exec(ctx, `DO $$ BEGIN
+ WHILE EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()) LOOP
+  PERFORM pg_sleep(0.01); PERFORM pg_stat_clear_snapshot();
+ END LOOP;
+ PERFORM pg_stat_reset();
+END $$`)
+	closeFixtureConnection(ctx, t, session)
+	require.NoError(t, err)
+	_, err = admin.Exec(ctx, "ALTER DATABASE "+building+" RENAME TO "+quoted)
+	require.NoError(t, err)
+	_, err = admin.Exec(ctx, "ALTER DATABASE "+quoted+" ALLOW_CONNECTIONS false")
+	require.NoError(t, err)
+	return quoted
 }
 
 func closeFixtureConnection(ctx context.Context, t *testing.T, connection *pgx.Conn) {

@@ -27,3 +27,10 @@ func TestRegistryDatabaseFixturesAreStampedAndIsolated(t *testing.T) {
 	RequireSchema(t, t.Context(), first)
 	RequireSchema(t, t.Context(), second)
 }
+
+func TestRegistryDatabaseStartsWithoutPlannerStatistics(t *testing.T) {
+	var analysed int
+	require.NoError(t, RegistryDatabase(t).QueryRow(t.Context(), `SELECT (SELECT count(*) FROM pg_stats WHERE schemaname='public')
+ +(SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' AND reltuples<>-1)`).Scan(&analysed))
+	require.Zero(t, analysed, "a fixture must not inherit the statistics autovacuum gathered on the template")
+}

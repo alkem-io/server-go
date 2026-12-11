@@ -273,6 +273,14 @@ with the native extension), `NATS_URL` (NATS with JetStream) and `REDIS_ADDR`, a
 them. Skipped tests count as failures, with the exception of a short list of latency tests that need dedicated
 fixtures. Some packages also use Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store.
 
+Most integration tests work in a database of their own, from `testkit.RegistryDatabase`. The migration is
+applied once per PostgreSQL, to a template database named `registry_template_<migration fingerprint>`, and
+each test gets a copy of it, which takes a few hundredths of a second where applying the migration takes about
+half a second. The template is kept out of autovacuum's reach, so a copy has no planner statistics, as a
+freshly migrated database has none. The template is
+left in place when the run ends, and a changed migration gets a new one, so on a PostgreSQL that is kept
+between runs old templates can be dropped by hand with `DROP DATABASE`.
+
 `scripts/dev-test.sh <go test arguments>` runs chosen packages without that setup, for example
 `scripts/dev-test.sh -run '^TestInvite' ./internal/app`. It starts the `postgres` and `nats` services of
 `deploy/dev/compose.yml` when they are not running, creates and migrates a database for this run on that
