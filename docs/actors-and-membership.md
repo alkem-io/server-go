@@ -194,6 +194,16 @@ Seeded roles on the main resource types:
 
 Reads: `members(resource, ...)` pages the holders, `rolePolicies(resource)` returns the limits and current holder counts per role and actor type, and `candidates(resource, role, entry)` lists the actors a role could be given to directly (`DIRECT`) or invited to (`INVITE`).
 
+#### Organization role-limit errors
+
+Read the GraphQL error code from `extensions.code`. Each refusal also returns the lowercase role name in `extensions.role` and the numeric holder limit in `extensions.limit`. The table shows the default limits.
+
+| Code | `role` | `limit` | When it is returned |
+|---|---|---:|---|
+| `ORGANIZATION_ADMIN_LIMIT_REACHED` | `admin` | 6 | `setRoles` would add a seventh Admin. |
+| `ORGANIZATION_OWNER_LIMIT_REACHED` | `owner` | 3 | `setRoles` would add a fourth Owner. |
+| `ORGANIZATION_OWNER_REQUIRED` | `owner` | 1 | `setRoles` or `leave` would remove the last Owner. |
+
 ## Membership
 
 All membership flows use one table, `membership_request`. A request is an entity whose parent is the resource it targets. Its `kind` selects a lifecycle machine from `lifecycle_transition`.
