@@ -2111,25 +2111,21 @@ func TestCorePostWritesOwnDocumentSlotsOverHTTP(t *testing.T) {
 	var exists bool
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM file WHERE id=$1)`, file).Scan(&exists))
 	require.True(t, exists)
-}
-
-func TestCorePostCreatesBlankDocumentFromBlueprint(t *testing.T) {
-	unsetDocumentOpen(t)
-	f := newDocumentFixture(t)
-	postControlsStage(t, f)
-	blueprint := postControlsBlueprint("document", "Post with a new whiteboard", map[string]any{}, nil)
-	blueprint["nodes"] = append(blueprint["nodes"].([]any), map[string]any{
-		"key": "whiteboard", "parent": "post", "type": "document",
-		"profile": map[string]any{"display_name": "Whiteboard"}, "attributes": []any{},
-		"data": map[string]any{"doc_type": "excalidraw", "engine": "yjs", "role": "content", "has_content": false},
+	t.Run("a blueprint creates a blank document", func(t *testing.T) {
+		blueprint := postControlsBlueprint("document", "Post with a new whiteboard", map[string]any{}, nil)
+		blueprint["nodes"] = append(blueprint["nodes"].([]any), map[string]any{
+			"key": "whiteboard", "parent": "post", "type": "document",
+			"profile": map[string]any{"display_name": "Whiteboard"}, "attributes": []any{},
+			"data": map[string]any{"doc_type": "excalidraw", "engine": "yjs", "role": "content", "has_content": false},
+		})
+		post, codes := postControlsCreate(t, f, f.admin, f.space, blueprint)
+		require.Empty(t, codes)
+		var kind, role string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT d.doc_type,d.role FROM document d JOIN entity e USING(id)
+	WHERE e.parent_id=$1`, post).Scan(&kind, &role))
+		require.Equal(t, "excalidraw", kind)
+		require.Equal(t, "content", role)
 	})
-	post, codes := postControlsCreate(t, f, f.admin, f.space, blueprint)
-	require.Empty(t, codes)
-	var kind, role string
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT d.doc_type,d.role FROM document d JOIN entity e USING(id)
-WHERE e.parent_id=$1`, post).Scan(&kind, &role))
-	require.Equal(t, "excalidraw", kind)
-	require.Equal(t, "content", role)
 }
 
 func TestCorePostDocumentMoveAndDeleteOverHTTP(t *testing.T) {

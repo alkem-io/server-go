@@ -16,6 +16,29 @@ func TestCreateSpaceFromTemplateWithBlankDocumentsOverHTTP(t *testing.T) {
 	f := newDocumentFixture(t)
 	files.bind(t, f.pool)
 	files.outsideTx.Store(f.serving)
+	t.Run("the memo dialog reads its share URL", func(t *testing.T) {
+		var space, post, memo string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT s.handle,p.handle,d.handle FROM entity d
+	JOIN entity p ON p.id=d.parent_id JOIN entity s ON s.id=p.parent_id WHERE d.id=$1`,
+			f.memo).Scan(&space, &post, &memo))
+		const query = `query($id:UUID!){node(id:$id){id ... on Document{url about {displayName} can{edit rename delete sign}}}}`
+		var result struct {
+			Node struct {
+				ID  uuid.UUID
+				URL *string
+			}
+		}
+		require.Empty(t, f.call(t, f.admin, query, map[string]any{"id": f.memo}, &result))
+		require.Equal(t, f.memo, result.Node.ID)
+		require.NotNil(t, result.Node.URL)
+		require.Equal(t, "/"+space+"/collaboration/"+post+"/"+memo, *result.Node.URL)
+		var reopened struct {
+			Resolve struct{ Node struct{ ID uuid.UUID } }
+		}
+		require.Empty(t, f.call(t, f.admin, `query($url:String!){resolve(url:$url){node{id}}}`,
+			map[string]any{"url": *result.Node.URL}, &reopened))
+		require.Equal(t, f.memo, reopened.Resolve.Node.ID)
+	})
 	var template, body uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO template(id,kind)
  VALUES(create_entity_with_profile('template',$1,NULL,'Empty document template',p_created_by=>$2),'space') RETURNING id`,
@@ -66,30 +89,4 @@ WHERE p.parent_id=$1 AND d.content_file_id IS NULL`, space).Scan(&kinds))
  JOIN document d ON d.id=e.id WHERE p.parent_id=$1 AND d.doc_type='excalidraw' AND d.content_file_id IS NULL`, space).Scan(&blankBoards))
 		require.Equal(t, 2, blankBoards)
 	})
-}
-
-func TestMemoDialogReadsShareURLOverHTTP(t *testing.T) {
-	unsetDocumentOpen(t)
-	f := newDocumentFixture(t)
-	var space, post, memo string
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT s.handle,p.handle,d.handle FROM entity d
-JOIN entity p ON p.id=d.parent_id JOIN entity s ON s.id=p.parent_id WHERE d.id=$1`,
-		f.memo).Scan(&space, &post, &memo))
-	const query = `query($id:UUID!){node(id:$id){id ... on Document{url about {displayName} can{edit rename delete sign}}}}`
-	var result struct {
-		Node struct {
-			ID  uuid.UUID
-			URL *string
-		}
-	}
-	require.Empty(t, f.call(t, f.admin, query, map[string]any{"id": f.memo}, &result))
-	require.Equal(t, f.memo, result.Node.ID)
-	require.NotNil(t, result.Node.URL)
-	require.Equal(t, "/"+space+"/collaboration/"+post+"/"+memo, *result.Node.URL)
-	var reopened struct {
-		Resolve struct{ Node struct{ ID uuid.UUID } }
-	}
-	require.Empty(t, f.call(t, f.admin, `query($url:String!){resolve(url:$url){node{id}}}`,
-		map[string]any{"url": *result.Node.URL}, &reopened))
-	require.Equal(t, f.memo, reopened.Resolve.Node.ID)
 }

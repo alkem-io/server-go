@@ -48,23 +48,21 @@ func TestSetSpaceStatusOverHTTP(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM audit_entry WHERE category='platform_resource'
 	 AND action='visibility_changed' AND subject_id=$1 AND initiator_id=$2`, f.space, f.outsider).Scan(&audits))
 	require.Equal(t, 2, audits, "one audit per change, none for a refusal")
-}
-
-// Legacy platform.virtualAssistantAccess is ACCESS_VIRTUAL_ASSISTANT on the platform (platform.resolver.fields.ts:147-162),
-// held through the feature-virtual-assistant role: the client reads it from viewer.platformPrivileges.
-func TestPlatformAssistantAccessOverHTTP(t *testing.T) {
-	f := newDocumentFixture(t)
-	const viewer = `query{viewer{platformPrivileges}}`
-	access := func(actor uuid.UUID) bool {
-		t.Helper()
-		var result struct {
-			Viewer struct{ PlatformPrivileges []string }
+	// Legacy platform.virtualAssistantAccess is ACCESS_VIRTUAL_ASSISTANT on the platform (platform.resolver.fields.ts:147-162),
+	// held through the feature-virtual-assistant role: the client reads it from viewer.platformPrivileges.
+	t.Run("the feature role grants the platform assistant", func(t *testing.T) {
+		const viewer = `query{viewer{platformPrivileges}}`
+		access := func(actor uuid.UUID) bool {
+			t.Helper()
+			var result struct {
+				Viewer struct{ PlatformPrivileges []string }
+			}
+			require.Empty(t, f.call(t, actor, viewer, nil, &result))
+			return slices.Contains(result.Viewer.PlatformPrivileges, "ACCESS_VIRTUAL_ASSISTANT")
 		}
-		require.Empty(t, f.call(t, actor, viewer, nil, &result))
-		return slices.Contains(result.Viewer.PlatformPrivileges, "ACCESS_VIRTUAL_ASSISTANT")
-	}
-	require.False(t, access(f.member), "an ordinary user has no assistant")
-	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'feature-virtual-assistant')`, f.member)
-	require.NoError(t, err)
-	require.True(t, access(f.member), "the feature role grants it")
+		require.False(t, access(f.member), "an ordinary user has no assistant")
+		_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'feature-virtual-assistant')`, f.member)
+		require.NoError(t, err)
+		require.True(t, access(f.member), "the feature role grants it")
+	})
 }

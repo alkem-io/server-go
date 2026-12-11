@@ -132,6 +132,16 @@ func TestForumImagesUploadToThePlatformAndReachEveryReader(t *testing.T) {
 	s := newPlatformUploadStack(t)
 	f := s.f
 	platform := s.platform(t)
+	// TestPlatformUploadStillRefusesWithoutTheGrant keeps the refusals around the platform's FILE_UPLOAD grant: a signed-out
+	// caller holds no FILE_UPLOAD there, and a face slot needs UPDATE, which no registered user holds.
+	t.Run("the platform still refuses an upload without the grant", func(t *testing.T) {
+		_, codes := s.request(t, entity.AnonymousActorID, platform, "inline")
+		require.Equal(t, []string{"FORBIDDEN"}, codes, "signed out: no FILE_UPLOAD on the platform")
+		for _, destination := range []string{"avatar", "banner", "card"} {
+			_, codes := s.request(t, s.f.outsider, platform, destination)
+			require.Equal(t, []string{"NOT_FOUND"}, codes, destination+": no UPDATE and no READ keeps the platform hidden")
+		}
+	})
 	author, reader := f.outsider, f.member
 	help := forumCategory(t, f, "help")
 
@@ -179,19 +189,6 @@ func TestForumImagesUploadToThePlatformAndReachEveryReader(t *testing.T) {
 	require.NotEqual(t, added, after[1], "the edit's new image is copied onto the discussion")
 	for name, actor := range map[string]uuid.UUID{"author": author, "another user": reader, "signed out": entity.AnonymousActorID} {
 		require.True(t, s.reads(t, actor, after[1]), name)
-	}
-}
-
-// TestPlatformUploadStillRefusesWithoutTheGrant keeps the refusals around the platform's FILE_UPLOAD grant: a signed-out
-// caller holds no FILE_UPLOAD there, and a face slot needs UPDATE, which no registered user holds.
-func TestPlatformUploadStillRefusesWithoutTheGrant(t *testing.T) {
-	s := newPlatformUploadStack(t)
-	platform := s.platform(t)
-	_, codes := s.request(t, entity.AnonymousActorID, platform, "inline")
-	require.Equal(t, []string{"FORBIDDEN"}, codes, "signed out: no FILE_UPLOAD on the platform")
-	for _, destination := range []string{"avatar", "banner", "card"} {
-		_, codes := s.request(t, s.f.outsider, platform, destination)
-		require.Equal(t, []string{"NOT_FOUND"}, codes, destination+": no UPDATE and no READ keeps the platform hidden")
 	}
 }
 
