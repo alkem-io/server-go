@@ -97,6 +97,7 @@ func (t *transaction) enqueue(ctx context.Context, events []kind.OutboxEvent, au
 	}
 	if err := t.q.InsertOutbox(ctx, sqlc.InsertOutboxParams{
 		Kinds: kinds, Subjects: subjects, Payloads: stamped, CorrelationID: logging.CorrelationID(ctx),
+		TraceParent: logging.TraceParent(ctx),
 	}); err != nil {
 		return fmt.Errorf("enqueue outbox: %w", mapErr(err))
 	}
