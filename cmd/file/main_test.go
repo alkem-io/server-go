@@ -303,17 +303,22 @@ func get(url string) int {
 // process starts takes reserveAddress instead.
 func freeAddress(t *testing.T) string {
 	t.Helper()
+	listener := listenBelowEphemeral(t)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	return address
+}
+
+func listenBelowEphemeral(t *testing.T) net.Listener {
+	t.Helper()
 	for range 100 {
 		listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(20000+rand.IntN(12768)))) //nolint:gosec // a test port, not a secret
-		if err != nil {
-			continue
+		if err == nil {
+			return listener
 		}
-		address := listener.Addr().String()
-		require.NoError(t, listener.Close())
-		return address
 	}
 	t.Fatal("no free port below the ephemeral range")
-	return ""
+	return nil
 }
 
 // reserved holds the listeners tests bound ahead of the file server, by port. listen hands each one to the server that
@@ -342,17 +347,12 @@ func reserveAddress(t *testing.T) string {
 	_, port, err := net.SplitHostPort(address)
 	require.NoError(t, err)
 	reserved.Store(port, listener)
-	t.Cleanup(func() { releaseAddress(address) })
-	return address
-}
-
-// releaseAddress closes a reserved listener no server in this process took, for a file binary started as its own process.
-func releaseAddress(address string) {
-	if _, port, err := net.SplitHostPort(address); err == nil {
+	t.Cleanup(func() {
 		if listener, ok := reserved.LoadAndDelete(port); ok {
 			_ = listener.(net.Listener).Close()
 		}
-	}
+	})
+	return address
 }
 
 // startCore serves the core internal routes over plain h2c, as the in-cluster listener does.

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -119,7 +120,14 @@ func TestSigningJourneyAgainstTheReferenceMock(t *testing.T) {
 	pool := testkitPool(t)
 	ctx := t.Context()
 	root := t.TempDir()
-	port := fileContainerEnv(t, pool, root, t.TempDir())
+	port := fileProcessEnv(t, pool, root, t.TempDir())
+	for _, address := range []string{net.JoinHostPort("127.0.0.1", port), os.Getenv("FILE_INTERNAL_ADDRESS")} {
+		_, listenPort, err := net.SplitHostPort(address)
+		require.NoError(t, err)
+		number, err := strconv.Atoi(listenPort)
+		require.NoError(t, err)
+		require.Less(t, number, 32768, "the subprocess listener must be below the ephemeral range")
+	}
 	for key, value := range devTrust {
 		t.Setenv(key, value)
 	}
@@ -130,8 +138,6 @@ func TestSigningJourneyAgainstTheReferenceMock(t *testing.T) {
 	t.Setenv("TRUST_GATEWAY_RETURN_URL", "http://core.invalid/")
 	// process starts the built cmd/file binary with the environment set so far: its own listeners, the one database.
 	process := func(port string) {
-		releaseAddress(net.JoinHostPort("127.0.0.1", port)) // the binary binds its own listeners
-		releaseAddress(os.Getenv("FILE_INTERNAL_ADDRESS"))
 		file := exec.CommandContext(ctx, binary) //nolint:gosec // the binary under test
 		file.Env, file.Stdout, file.Stderr = os.Environ(), os.Stdout, os.Stderr
 		require.NoError(t, file.Start())
