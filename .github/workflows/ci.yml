@@ -20,7 +20,9 @@ concurrency:
 permissions:
   contents: read
 env:
-  GOFLAGS: -count=1 -p=1
+  # No -p=1 here: it would compile one package at a time in every job. scripts/ci/check.sh adds it where tests
+  # share services.
+  GOFLAGS: -count=1
   CGO_ENABLED: "1"
   PGOPTIONS: -c jit=off
   CAPABILITY_CONSUMER_BACKOFF: 1s,5s,30s,2m,10m
@@ -51,8 +53,10 @@ jobs:
             ~/go/pkg/mod
             /tmp/alkemio-go-build
             /tmp/alkemio-go-mod
-          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
-          restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
+          # No CGO_ENABLED in this key: it is 0 on a push and 1 on a pull request, so a pull request never found the
+          # cache develop saved.
+          key: go-lint-${{ github.sha }}
+          restore-keys: go-lint-
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         with: { version: v2.15.0, install-only: true }
@@ -68,7 +72,7 @@ jobs:
             ~/go/pkg/mod
             /tmp/alkemio-go-build
             /tmp/alkemio-go-mod
-          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+          key: go-lint-${{ github.sha }}
 
 
   # make drift-checks is the one definition of the generator checks; the self-hosted runner image has no make,

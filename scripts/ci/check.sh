@@ -55,6 +55,9 @@ case $1 in
         export NATS_URL='nats://nats:4222' REDIS_ADDR=redis:6379
         export FILE_TEST_MINIO_URL=http://minio:9000 FILE_TEST_MINIO_ACCESS=replication-test FILE_TEST_MINIO_SECRET=replication-test-only
         if [[ $2 != importer-* ]]; then export ELASTICSEARCH_URL=http://elasticsearch:9200; fi
+        # The packages of a shard share one PostgreSQL, NATS and Redis: one package at a time. coverage.sh compiles in
+        # parallel first.
+        export GOFLAGS="${GOFLAGS:-} -p=1"
         bash scripts/coverage.sh
         if [[ $2 == rest ]]; then make test-collaboration; fi
         ;;
