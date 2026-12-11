@@ -203,6 +203,15 @@ class SQLObjectsProbes(Fixture):
 
 
 class SQLLexerProbes(unittest.TestCase):
+    def test_long_line_comment_after_string_is_scanned(self):
+        source = "SELECT 'x' -- " + '-' * 100_000 + '\nFROM t;'
+        check = ("import sys\n"
+                 "from sqlstmt import lex\n"
+                 "assert [token.v for token in lex(sys.stdin.read())] == ['select', 'x', 'from', 't', ';']\n")
+        run = subprocess.run([sys.executable, '-B', '-c', check], input=source, cwd=HERE,
+                             text=True, capture_output=True, timeout=5)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
     def test_escape_string_unicode_surrogate_pairs(self):
         for spelling in (r"E'\uD83D\uDE00'", r"E'\U0000D83D\uDE00'", r"E'\U0001F600'"):
             with self.subTest(spelling=spelling):

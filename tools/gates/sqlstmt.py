@@ -32,7 +32,9 @@ NUMBER = re.compile(r'(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|0[xX][0-9A-Fa-f_]
 OPERATOR = re.compile(r'[-+*/<>=~!@#%^&|`?]+')
 PUNCT = '(),;[]'
 BLOCK_COMMENT_MARK = re.compile(r'/\*|\*/')
-STRING_CONTINUATION = re.compile(r"'(?:[ \t\f\v]|--[^\r\n]*)*[\r\n](?:[ \t\f\v\r\n]|--[^\r\n]*[\r\n])*'")
+# A line comment consumes the rest of its line before the required newline.
+STRING_CONTINUATION = re.compile(r"'[ \t\f\v]*(?:--[^\r\n]*)?[\r\n]"
+                                 r"(?:[ \t\f\v\r\n]|--[^\r\n]*[\r\n])*'")
 
 
 def block_comment_end(text, start):
