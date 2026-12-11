@@ -5,6 +5,8 @@ directly; Claude Code imports it from `CLAUDE.md`. Put shared guidance here, not
 
 It is a short entry point. The details live in the documents it links:
 
+- [CONSTITUTION.md](CONSTITUTION.md): what the server is built for, the architecture as it is, the feedback-loop
+  budgets and where decisions are recorded. Draft, not yet ratified.
 - [docs/architecture.md](docs/architecture.md): processes, data stores, request flow, code layout, generators.
 - [docs/development.md](docs/development.md): toolchain, local stacks, Makefile targets, gates, CI, conventions.
 - [docs/authorization.md](docs/authorization.md) and [docs/data-model.md](docs/data-model.md): the two
