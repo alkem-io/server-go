@@ -20,6 +20,53 @@ import (
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
+func TestIssuedMemberJoinedExcludesActingAdmin(t *testing.T) {
+	for _, path := range []string{"ApproveApplication", "DirectAdd"} {
+		t.Run(path, func(t *testing.T) {
+			f := newInviteFixture(t)
+			enableIssuedNotificationGraph(t, f, nil)
+			member, _ := inviteUser(t, f.pool, "Joining member")
+			observer, _ := inviteUser(t, f.pool, "Other admin")
+			f.grant(t, observer, f.space, "member", "admin")
+			ctx, pump := issuedNoticePump(t, f, joinedNoticeFact)
+
+			scope := f.space
+			if path == "DirectAdd" {
+				scope = f.subspace(t)
+				f.grant(t, member, f.space, "member")
+				f.grant(t, observer, scope, "member", "admin")
+				require.Empty(t, f.do(t, f.admin, setRolesMutation, map[string]any{
+					"resource": scope, "actor": member, "roles": []string{"member"},
+				}).Errors)
+			} else {
+				membershipSpaceFacts(t, f, scope, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
+				const apply = `mutation($actor:UUID!,$target:UUID!){apply(actor:$actor,target:$target,answers:[]){request{id}}}`
+				require.Empty(t, f.do(t, member, apply, map[string]any{"actor": member, "target": scope}).Errors)
+				request := pendingOutcomeRequest(t, f, member, scope)
+				require.Equal(t, "APPROVED", f.respond(t, f.admin, request, "approve").RespondToRequest.Request.State)
+			}
+			event := pump(joinedNoticeFact, scope, 0)
+			all := []string{"inapp", "email", "push"}
+			for _, want := range []struct {
+				recipient uuid.UUID
+				purpose   string
+				channels  []string
+			}{
+				{observer, "member_joined", all},
+				{member, "user_membership_space_community_joined", all},
+				{f.admin, "member_joined", nil},
+			} {
+				var channels []string
+				require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(
+ SELECT d.channel FROM notification_delivery d WHERE d.outbox_id=$1 AND d.recipient_id=$2 AND d.purpose=$3
+ UNION ALL SELECT 'inapp' FROM notification n JOIN attribute_type a ON a.id=n.type_id
+ WHERE n.outbox_id=$1 AND n.recipient_id=$2 AND a.name=$3)`, event, want.recipient, want.purpose).Scan(&channels))
+				require.ElementsMatch(t, want.channels, channels, "%s for %s", want.purpose, want.recipient)
+			}
+		})
+	}
+}
+
 func TestIssuedMembershipOutcomes(t *testing.T) {
 	f := newInviteFixture(t)
 	enableIssuedNotificationGraph(t, f, nil)
