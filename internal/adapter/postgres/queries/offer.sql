@@ -11,7 +11,10 @@ WITH offered_role AS (
  GROUP BY e.id
  HAVING count(DISTINCT r.grant_privilege)=1
 )
-SELECT offered_role.privilege,offered_role.target_type,offered_role.guest_only FROM offered_role
+SELECT offered_role.privilege,offered_role.target_type,offered_role.guest_only,
+ COALESCE((SELECT t.membership_entry_role::text FROM entity_type_config t
+  WHERE t.entity_type::text=offered_role.target_type),'')::text AS entry_role
+FROM offered_role
 WHERE NOT guest_only OR COALESCE((
  SELECT (f.value).boolean_value FROM entity_ancestors(offered_role.id) a
  JOIN entity_fact f ON f.entity_id=a.id AND f.fact_id='allow_guests'
@@ -47,7 +50,7 @@ ORDER BY r.id LIMIT 1;
 -- Re-read the offer after guest session issuance, before a new grant is written.
 SELECT count(c.id) FILTER (WHERE c.actor_id=sqlc.arg(actor)::uuid
  AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()))>0 AS held,
- COALESCE(r.use_limit<=count(c.id),false)::boolean AS used_up
+ COALESCE(r.use_limit<=count(DISTINCT c.actor_id),false)::boolean AS used_up
 FROM membership_request r LEFT JOIN credential c ON c.granted_via=r.id
 WHERE r.id=sqlc.arg(offer)::uuid AND r.state='open'
  AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp())

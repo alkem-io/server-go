@@ -7,12 +7,14 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/credential"
+	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/session"
 )
 
@@ -35,6 +37,7 @@ type OfferAdmission struct {
 	Privilege  AuthorizationPrivilege
 	TargetType string
 	GuestOnly  bool
+	EntryRole  credential.Role // the target's membership entry role, empty where it has none
 }
 
 type OfferTransaction interface {
@@ -45,6 +48,9 @@ type OfferTransaction interface {
 	FindOffer(context.Context, OfferLookup) (Offer, error)
 	ListLiveOffers(context.Context, uuid.UUID) ([]Offer, error)
 	OfferGrantState(context.Context, uuid.UUID, uuid.UUID) (held, usedUp bool, err error)
+	HeldRoles(ctx context.Context, actor, target uuid.UUID) ([]string, error)
+	// OffererCanInvite is whether the link's issuer still holds INVITE on the target.
+	OffererCanInvite(ctx context.Context, target, offerer uuid.UUID) (bool, error)
 	InsertOfferGuest(context.Context, time.Time) (uuid.UUID, error)
 	LinkOfferGuestSession(context.Context, uuid.UUID, string) error
 	Credentials() credential.Repository
@@ -133,7 +139,7 @@ func (s OfferService) Exchange(ctx context.Context, token string, whiteboard uui
 			// D12 lets the admitted bearer hold this already-offerable guest role.
 			mode = ""
 		}
-		return grantOffer(ctx, tx, offer, result.Actor, mode)
+		return grantOffer(ctx, tx, offer, result.Actor, mode, admission.EntryRole)
 	})
 	if err != nil {
 		if result.NewSession != "" {
@@ -159,7 +165,10 @@ func (s OfferService) issueGuest(ctx context.Context, tx OfferTransaction, resul
 	return tx.LinkOfferGuestSession(ctx, result.Actor, result.NewSession)
 }
 
-func grantOffer(ctx context.Context, tx OfferTransaction, offer Offer, actor uuid.UUID, mode string) error {
+// grantOffer gives the bearer what a link offers, as an accepted invitation does: a role beyond the target's entry role
+// comes with the entry role, and only while the link's issuer still holds INVITE on the target; otherwise, or when the
+// role's maximum is reached, the bearer gets the entry role alone.
+func grantOffer(ctx context.Context, tx OfferTransaction, offer Offer, actor uuid.UUID, mode string, entry credential.Role) error {
 	held, usedUp, err := tx.OfferGrantState(ctx, actor, offer.ID)
 	if err != nil || held {
 		return err
@@ -167,11 +176,33 @@ func grantOffer(ctx context.Context, tx OfferTransaction, offer Offer, actor uui
 	if usedUp {
 		return domain.ErrNotFound
 	}
-	if err := AdmitMembershipGrants(ctx, tx, actor, offer.ID, string(offer.Role), MembershipPlacement{offer.Target, mode}); err != nil {
+	if entry == "" || entry == offer.Role {
+		return grantOfferRole(ctx, tx, offer, actor, mode, offer.Role)
+	}
+	roles, err := tx.HeldRoles(ctx, actor, offer.Target)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(roles, string(entry)) {
+		if err := grantOfferRole(ctx, tx, offer, actor, mode, entry); err != nil {
+			return err
+		}
+	}
+	if can, err := tx.OffererCanInvite(ctx, offer.Target, offer.Issuer); err != nil || !can {
+		return err
+	}
+	if err = grantOfferRole(ctx, tx, offer, actor, mode, offer.Role); errors.Is(err, kind.ErrRoleCapacity) {
+		return nil
+	}
+	return err
+}
+
+func grantOfferRole(ctx context.Context, tx OfferTransaction, offer Offer, actor uuid.UUID, mode string, role credential.Role) error {
+	if err := AdmitMembershipGrants(ctx, tx, actor, offer.ID, string(role), MembershipPlacement{offer.Target, mode}); err != nil {
 		return err
 	}
 	return tx.Credentials().Grant(ctx, &credential.Credential{ActorID: actor, ResourceID: offer.Target,
-		Role: offer.Role, GrantedVia: &offer.ID, ExpiresAt: offer.ExpiresAt, IssuedBy: &offer.Issuer})
+		Role: role, GrantedVia: &offer.ID, ExpiresAt: offer.ExpiresAt, IssuedBy: &offer.Issuer})
 }
 
 func (s OfferService) List(ctx context.Context, target uuid.UUID) ([]Offer, error) {
