@@ -333,6 +333,21 @@
           "description": "🔍 A journey of discovery! Gather insights through research and observation.",
           "sort_order": 0,
           "settings": {}
+        },
+        {
+          "value": "Community",
+          "sort_order": 1,
+          "settings": {}
+        },
+        {
+          "value": "Subspaces",
+          "sort_order": 2,
+          "settings": {}
+        },
+        {
+          "value": "Knowledge",
+          "sort_order": 3,
+          "settings": {}
         }
       ],
       "Posts": [
@@ -387,7 +402,7 @@
         {
           "Handle": "community-setup",
           "Kind": "text",
-          "Stage": "Home",
+          "Stage": "Community",
           "Profile": {
             "Name": "🤝 Set up your Community",
             "Description": "In this tour, you'll discover how to define permissions, create guidelines, set up an application process, and send out invitations. Let's get started! \n<div style='position: relative; padding-bottom: calc(40% + 41px); height: 0; width: 100%;'><iframe src='https://demo.arcade.software/guBQToL8DWsnjCE7GLve?embed&show_copy_link=true'title='🏘️ Set up your Community' frameborder='0' loading='lazy' webkitallowfullscreen mozallowfullscreen allowfullscreen allow='clipboard-write' style='position: absolute; top: 0; left: 0; width: 100%; height: 100%;color-scheme: light;'></iframe></div>"
@@ -399,7 +414,7 @@
         {
           "Handle": "about-subspaces",
           "Kind": "text",
-          "Stage": "Home",
+          "Stage": "Subspaces",
           "Profile": {
             "Name": "↪️ Subspaces",
             "Description": "Below, we'll explore the concept of Subspaces. You will learn more about what to use these Subspaces for, what functionality is available, and how you can guide the process using an Innovation Flow. \n<div style='position: relative; padding-bottom: calc(40% + 41px); height: 0; width: 100%;'><iframe src='https://demo.arcade.software/gekGPsfEADYWHGaB0QKW?embed&show_copy_link=true' title='Subspaces' frameborder='0' loading='lazy' webkitallowfullscreen mozallowfullscreen allowfullscreen allow='clipboard-write' style='position: absolute; top: 0; left: 0; width: 100%; height: 100%;color-scheme: light;'></iframe></div>\n"
@@ -411,7 +426,7 @@
         {
           "Handle": "about-knowledge-base",
           "Kind": "text",
-          "Stage": "Home",
+          "Stage": "Knowledge",
           "Profile": {
             "Name": "📚 The Knowledge Base",
             "Description": "Welcome to your knowledge base! This page serves as a central repository for valuable information and references that are relevant for the entire community.\n<div style='position: relative; padding-bottom: calc(40% + 41px); height: 0; width: 100%;'><iframe src='https://demo.arcade.software/pSXpCpds3Mcdibk8LhBE?embed&show_copy_link=true' title='Knowledge Base' frameborder='0' loading='lazy' webkitallowfullscreen mozallowfullscreen allowfullscreen allow='clipboard-write' style='position: absolute; top: 0; left: 0; width: 100%; height: 100%;color-scheme: light;'></iframe></div>\n"
