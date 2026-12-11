@@ -371,6 +371,13 @@ func TestDocumentCreatorIsServedOnStandaloneAndPostDocument(t *testing.T) {
 		require.NotNil(t, got.CreatedBy.About)
 		require.Equal(t, "Doc Opener", got.CreatedBy.About.DisplayName)
 	}
+	// System-created documents can name the platform, which has no Actor face.
+	_, err := f.pool.Exec(t.Context(), `UPDATE entity SET created_by=platform_id() WHERE id=$1`, f.whiteboard)
+	require.NoError(t, err)
+	var unowned struct{ Node *document }
+	require.Empty(t, f.call(t, f.member, tests[0].query, map[string]any{"id": f.whiteboard}, &unowned))
+	require.NotNil(t, unowned.Node)
+	require.Nil(t, unowned.Node.CreatedBy)
 }
 
 func TestDocumentPreviewSettingsRefreshAfterCommit(t *testing.T) {

@@ -126,6 +126,82 @@ func TestPreviewWorkerCoalescesBoundsAndInvalidates(t *testing.T) {
 	}
 }
 
+func TestPreviewWorkerKeepsRefreshAfterSavedOffer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := previewTestCandidate("board", "before settings change")
+		refresh := previewCandidate{id: old.id, kind: old.kind, refresh: true}
+		saved := previewTestCandidate(old.id, "after settings change")
+		release := make(chan struct{})
+		var started []previewCandidate
+		worker := newPreviewWorker(context.Background(), 1, func(ctx context.Context, candidate previewCandidate) {
+			started = append(started, candidate)
+			if candidate == old {
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+		})
+		defer worker.close()
+		if !worker.offer(old) {
+			t.Fatal("initial save refused")
+		}
+		synctest.Wait()
+		if !worker.offer(refresh) || !worker.offer(saved) {
+			t.Fatal("refresh or subsequent save refused")
+		}
+		synctest.Wait()
+		if !slices.Equal(started, []previewCandidate{old}) {
+			t.Fatalf("the refresh must wait for the in-flight write: %+v", started)
+		}
+		close(release)
+		synctest.Wait()
+		if !slices.Equal(started, []previewCandidate{old, refresh}) {
+			t.Fatalf("a save displaced the pending refresh: %+v", started)
+		}
+	})
+}
+
+func TestFinalPreviewOrdersSameDocumentWithoutHoldingOtherDocuments(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := previewTestCandidate("board", "active")
+		refresh := previewCandidate{id: old.id, kind: old.kind, refresh: true, completed: make(chan struct{})}
+		other := previewTestCandidate("other board", "saved")
+		release := make(chan struct{})
+		var started []previewCandidate
+		worker := newPreviewWorker(context.Background(), 2, func(ctx context.Context, candidate previewCandidate) {
+			started = append(started, candidate)
+			if candidate == old {
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+		})
+		defer worker.close()
+		if !worker.offer(old) {
+			t.Fatal("initial save refused")
+		}
+		synctest.Wait()
+		prior := worker.reserveFinal(old.id)
+		if prior == nil || !worker.offer(refresh) || !worker.offer(other) {
+			t.Fatal("closing the room lost a pending refresh or an unrelated save")
+		}
+		close(release)
+		<-prior
+		synctest.Wait()
+		if !slices.Equal(started, []previewCandidate{old, other}) {
+			t.Fatalf("the final render must only hold its own document: %+v", started)
+		}
+		worker.finishFinal(old.id)
+		<-refresh.completed
+		synctest.Wait()
+		if !slices.Equal(started, []previewCandidate{old, other, refresh}) {
+			t.Fatalf("the refresh did not run after the final render: %+v", started)
+		}
+	})
+}
+
 func TestPreviewWorkerNewRevisionCancelsAnOlderRender(t *testing.T) {
 	cancelled := make(chan struct{})
 	started := make(chan previewCandidate, 2)

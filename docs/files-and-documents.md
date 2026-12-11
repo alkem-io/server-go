@@ -342,7 +342,7 @@ Clients do not upload previews of whiteboards or memos. The collaboration servic
 
 The first changed, successful save opens a five-second window; at its end the worker renders the latest saved state. Releasing the room also renders a final state that has not been published yet. The preview file is created once in the document's bucket and recorded in `document.preview_file_id`; later previews replace its content at the same file id. Images embedded in a whiteboard are read only when they are files in the document's own bucket. A failed render or write does not block editing, saving or closing.
 
-Whiteboard previews default to the full scene. Saving preview settings publishes from the latest saved checkpoint. Custom previews keep the chosen crop as the board changes. Fixed previews keep the resulting image until the settings change again. A crop outside the saved export bounds falls back to the full scene.
+Whiteboard previews default to the full scene. Saving preview settings publishes from the latest saved checkpoint. Custom previews keep the chosen crop as the board changes. Fixed previews keep the resulting image until the settings change again. A crop outside the saved export bounds falls back to the full scene. If preview publication fails, the settings are already saved and can be submitted again to retry publication.
 
 A preview is read like any other file, through `GET /api/files/{file}?owner=<document>&slot=preview`.
 

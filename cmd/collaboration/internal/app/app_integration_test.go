@@ -138,9 +138,10 @@ func TestNativeCollaborationRoundTrip(t *testing.T) {
 	t.Run("live rooms", checkNativeLiveRooms)
 	t.Run("startup preview recovery", checkNativeStartupPreviews)
 	t.Run("initial previews", checkNativeInitialPreviews)
+	t.Run("manual whiteboard preview", checkNativeWhiteboardPreviewRefresh)
 }
 
-func TestNativeWhiteboardPreviewRefresh(t *testing.T) {
+func checkNativeWhiteboardPreviewRefresh(t *testing.T) {
 	native := newNativeCollaborationFixture(t)
 	ctx := t.Context()
 	mounted, err := New(ctx, native.cfg, zap.NewNop())

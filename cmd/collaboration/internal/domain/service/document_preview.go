@@ -27,6 +27,7 @@ type previewCandidate struct {
 	kind        model.ContentType
 	fingerprint [sha256.Size]byte
 	published   *atomic.Bool
+	completed   chan struct{}
 	final       bool
 	missing     bool
 	refresh     bool
@@ -36,6 +37,17 @@ type previewCandidate struct {
 
 func (c previewCandidate) wasPublished() bool {
 	return c.published != nil && c.published.Load()
+}
+
+// A settings refresh lets the current publication finish and must finish in turn.
+func (c previewCandidate) supersedes(active previewCandidate) bool {
+	return c.id == active.id && c != active && !c.refresh && !active.refresh
+}
+
+func (c previewCandidate) complete() {
+	if c.completed != nil {
+		close(c.completed)
+	}
 }
 
 const previewSaveWindow = 5 * time.Second
@@ -79,25 +91,26 @@ func (c previewCandidate) documentUUID() (uuid.UUID, bool) {
 }
 
 // previewWorker owns one render goroutine and a short FIFO of compact saved
-// candidates. Active rooms offer candidates without waiting. A closing room
-// renders its final preview directly while it still owns the document.
+// candidates. A closing room reserves its document until its final render and cleanup finish.
 type previewWorker struct {
-	render func(context.Context, previewCandidate)
-	ctx    context.Context //nolint:containedctx // The preview worker owns cancellable publication.
-	stop   context.CancelFunc
-	wake   chan struct{}
-	done   chan struct{}
-	mu     sync.Mutex
-	queue  []previewCandidate
-	active previewCandidate
-	cancel context.CancelFunc
+	render     func(context.Context, previewCandidate)
+	ctx        context.Context //nolint:containedctx // The preview worker owns cancellable publication.
+	stop       context.CancelFunc
+	wake       chan struct{}
+	done       chan struct{}
+	mu         sync.Mutex
+	queue      []previewCandidate
+	active     previewCandidate
+	activeDone chan struct{}
+	cancel     context.CancelFunc
+	finalizing map[model.DocumentID]bool
 }
 
 func newPreviewWorker(parent context.Context, capacity int, render func(context.Context, previewCandidate)) *previewWorker {
 	ctx, cancel := context.WithCancel(parent)
 	w := &previewWorker{
 		ctx: ctx, stop: cancel, render: render, wake: make(chan struct{}, 1), done: make(chan struct{}),
-		queue: make([]previewCandidate, 0, capacity),
+		queue: make([]previewCandidate, 0, capacity), finalizing: make(map[model.DocumentID]bool),
 	}
 	go w.run(render)
 	return w
@@ -127,38 +140,73 @@ func (w *previewWorker) offer(c previewCandidate) bool {
 	if slot < 0 && len(w.queue) == cap(w.queue) {
 		return false
 	}
-	if w.cancel != nil && w.active.id == c.id && !sameActive {
+	if slot >= 0 && w.queue[slot].refresh && !c.refresh {
+		return true // The refresh loads the latest saved checkpoint.
+	}
+	if w.cancel != nil && c.supersedes(w.active) {
 		w.cancel()
 	}
 	if slot >= 0 {
+		w.queue[slot].complete()
 		w.queue[slot] = c
 		return true
 	}
 	w.queue = append(w.queue, c)
+	w.notify()
+	return true
+}
+
+func (w *previewWorker) notify() {
 	select {
 	case w.wake <- struct{}{}:
 	default: // the one wake-up already covers all pending candidates
 	}
-	return true
 }
 
 func (w *previewWorker) invalidate(id model.DocumentID) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.queue = slices.DeleteFunc(w.queue, func(c previewCandidate) bool { return c.id == id })
+	w.queue = slices.DeleteFunc(w.queue, func(c previewCandidate) bool {
+		if c.id != id {
+			return false
+		}
+		c.complete()
+		return true
+	})
 	if w.cancel != nil && w.active.id == id {
 		w.cancel()
 	}
 }
 
+// reserveFinal keeps refreshes for this document behind its closing room's cleanup.
+func (w *previewWorker) reserveFinal(id model.DocumentID) <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.finalizing[id] = true
+	w.queue = slices.DeleteFunc(w.queue, func(c previewCandidate) bool { return c.id == id && !c.refresh })
+	if w.active.id != id {
+		return nil
+	}
+	return w.activeDone
+}
+
+func (w *previewWorker) finishFinal(id model.DocumentID) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.finalizing, id)
+	w.notify()
+}
+
 func (w *previewWorker) next() (previewCandidate, context.Context, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.ctx.Err() != nil || len(w.queue) == 0 {
+	slot := slices.IndexFunc(w.queue, func(c previewCandidate) bool { return !w.finalizing[c.id] })
+	if w.ctx.Err() != nil || slot < 0 {
 		return previewCandidate{}, nil, false
 	}
-	w.active = w.queue[0]
-	w.queue = slices.Delete(w.queue, 0, 1)
+	w.active = w.queue[slot]
+	w.activeDone = make(chan struct{})
+	w.queue = slices.Delete(w.queue, slot, slot+1)
 	ctx, cancel := context.WithCancel(w.ctx)
 	w.cancel = cancel
 	return w.active, ctx, true
@@ -185,6 +233,8 @@ func (w *previewWorker) run(render func(context.Context, previewCandidate)) {
 				w.cancel()
 				w.cancel = nil
 				w.active = previewCandidate{}
+				close(w.activeDone)
+				candidate.complete()
 				w.mu.Unlock()
 			}
 		}

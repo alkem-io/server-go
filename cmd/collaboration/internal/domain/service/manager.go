@@ -233,33 +233,61 @@ func (m *Manager) RefreshWhiteboardPreview(ctx context.Context, id uuid.UUID) er
 	if meta.ContentType != model.ContentTypeWhiteboard || meta.ContentPointer == "" {
 		return nil // The first saved checkpoint publishes the initial preview.
 	}
-	preview := documentPreviewFor(m.deps, m.logger)
-	if !preview.publish(ctx, previewCandidate{id: document, kind: meta.ContentType, refresh: true}) {
+	candidate := previewCandidate{id: document, kind: meta.ContentType, refresh: true, published: new(atomic.Bool), completed: make(chan struct{})}
+	if !m.queuePreview(candidate) {
 		return ErrSavedContent
 	}
-	return nil
+	select {
+	case <-candidate.completed:
+		if candidate.wasPublished() {
+			return nil
+		}
+		return ErrSavedContent
+	case <-m.previews.done:
+		return ErrSavedContent
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *Manager) previewRetired(id model.DocumentID) bool {
+	return m.closed || time.Now().Before(m.deleteTombstones[id])
+}
+
+func (m *Manager) queuePreview(candidate previewCandidate) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return !m.previewRetired(candidate.id) && m.previews.offer(candidate)
 }
 
 func (m *Manager) offerPreview(candidate previewCandidate) {
-	// Order saved preview offers against the existing owner-deletion marker.
-	// The manager releases its lock before any final rendering or storage.
-	m.mu.Lock()
-	if m.closed || time.Now().Before(m.deleteTombstones[candidate.id]) {
-		m.mu.Unlock()
-		return
-	}
 	if candidate.final && m.deps.PreviewMetadata != nil {
-		m.previews.invalidate(candidate.id)
-		m.mu.Unlock()
-		// The idle room owns the document until this returns. A reopened room therefore
-		// cannot attach a file while cleanup is still using the closing room's keep list.
-		m.previews.render(m.previews.ctx, candidate)
+		m.finalPreview(candidate)
 		return
 	}
-	accepted := m.previews.offer(candidate)
+	if !m.queuePreview(candidate) {
+		m.logger.Warn("document preview", zap.String("stage", "queue"), zap.String("outcome", "not-admitted"))
+	}
+}
+
+func (m *Manager) finalPreview(candidate previewCandidate) {
+	m.mu.Lock()
+	if m.previewRetired(candidate.id) {
+		m.mu.Unlock()
+		return
+	}
+	prior := m.previews.reserveFinal(candidate.id)
 	m.mu.Unlock()
-	if !accepted {
-		m.logger.Warn("document preview", zap.String("stage", "queue"), zap.String("outcome", "full"))
+	defer m.previews.finishFinal(candidate.id)
+	if prior != nil {
+		<-prior
+	}
+	m.mu.Lock()
+	retired := m.previewRetired(candidate.id)
+	m.mu.Unlock()
+	if !retired {
+		// The idle room keeps ownership until cleanup returns, including its live checkpoint.
+		m.previews.render(m.previews.ctx, candidate)
 	}
 }
 
