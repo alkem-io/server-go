@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,6 +31,8 @@ type DocumentFace struct {
 	StoredRole                          string     `json:"-"`
 	Parent                              *uuid.UUID `json:"-"`
 	Handle                              *string    `json:"-"`
+	CreatedBy                           *uuid.UUID
+	PreviewSettings                     json.RawMessage
 	UpdatedAt                           time.Time
 	ContentVersion                      int64
 	ContentFile, Preview                *DocumentFileFace

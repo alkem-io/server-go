@@ -469,6 +469,7 @@ type ComplexityRoot struct {
 		Can                  func(childComplexity int) int
 		ContentFile          func(childComplexity int) int
 		ContentVersion       func(childComplexity int) int
+		CreatedBy            func(childComplexity int) int
 		DocType              func(childComplexity int) int
 		DraftExpiresAt       func(childComplexity int) int
 		Engine               func(childComplexity int) int
@@ -476,6 +477,7 @@ type ComplexityRoot struct {
 		ID                   func(childComplexity int) int
 		Offers               func(childComplexity int) int
 		Preview              func(childComplexity int) int
+		PreviewSettings      func(childComplexity int) int
 		Role                 func(childComplexity int) int
 		SaveServiceAvailable func(childComplexity int) int
 		URL                  func(childComplexity int) int
@@ -3419,6 +3421,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Document.ContentVersion(childComplexity), true
+	case "Document.createdBy":
+		if e.ComplexityRoot.Document.CreatedBy == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Document.CreatedBy(childComplexity), true
 	case "Document.docType":
 		if e.ComplexityRoot.Document.DocType == nil {
 			break
@@ -3461,6 +3469,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Document.Preview(childComplexity), true
+	case "Document.previewSettings":
+		if e.ComplexityRoot.Document.PreviewSettings == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Document.PreviewSettings(childComplexity), true
 	case "Document.role":
 		if e.ComplexityRoot.Document.Role == nil {
 			break
@@ -9448,6 +9462,8 @@ type Document implements Node {
   engine: String! @documentField
   role: DocRole! @documentField
   about: About @documentField
+  createdBy: Actor @documentField
+  previewSettings: JSON @documentField
   contentVersion: Int! @documentField
   contentFile: File @documentField
   preview: File @documentField
@@ -10928,6 +10944,10 @@ func (ec *executionContext) childFields_Document(ctx context.Context, field grap
 		return ec.fieldContext_Document_role(ctx, field)
 	case "about":
 		return ec.fieldContext_Document_about(ctx, field)
+	case "createdBy":
+		return ec.fieldContext_Document_createdBy(ctx, field)
+	case "previewSettings":
+		return ec.fieldContext_Document_previewSettings(ctx, field)
 	case "contentVersion":
 		return ec.fieldContext_Document_contentVersion(ctx, field)
 	case "contentFile":
@@ -24087,6 +24107,87 @@ func (ec *executionContext) fieldContext_Document_about(_ context.Context, field
 		},
 	}
 	return fc, nil
+}
+
+func (ec *executionContext) _Document_createdBy(ctx context.Context, field graphql.CollectedField, obj *model.Document) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Document_createdBy(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.CreatedBy, nil
+		},
+		func(ctx context.Context, next graphql.Resolver) graphql.Resolver {
+			directive0 := next
+
+			directive1 := func(ctx context.Context) (any, error) {
+				if ec.Directives.DocumentField == nil {
+					var zeroVal model.Actor
+					return zeroVal, errors.New("directive documentField is not implemented")
+				}
+				return ec.Directives.DocumentField(ctx, obj, directive0)
+			}
+
+			next = directive1
+			return next
+		},
+		func(ctx context.Context, selections ast.SelectionSet, v model.Actor) graphql.Marshaler {
+			return ec.marshalOActor2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐActor(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Document_createdBy(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Document",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("FieldContext.Child cannot be called on type INTERFACE")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Document_previewSettings(ctx context.Context, field graphql.CollectedField, obj *model.Document) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Document_previewSettings(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.PreviewSettings, nil
+		},
+		func(ctx context.Context, next graphql.Resolver) graphql.Resolver {
+			directive0 := next
+
+			directive1 := func(ctx context.Context) (any, error) {
+				if ec.Directives.DocumentField == nil {
+					var zeroVal any
+					return zeroVal, errors.New("directive documentField is not implemented")
+				}
+				return ec.Directives.DocumentField(ctx, obj, directive0)
+			}
+
+			next = directive1
+			return next
+		},
+		func(ctx context.Context, selections ast.SelectionSet, v any) graphql.Marshaler {
+			return ec.marshalOJSON2interface(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Document_previewSettings(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Document", field, false, false, "JSON")
 }
 
 func (ec *executionContext) _Document_contentVersion(ctx context.Context, field graphql.CollectedField, obj *model.Document) (ret graphql.Marshaler) {
@@ -55550,6 +55651,16 @@ func (ec *executionContext) _Document(ctx context.Context, sel ast.SelectionSet,
 			}
 		case "about":
 			out.Values[i] = ec._Document_about(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "createdBy":
+			out.Values[i] = ec._Document_createdBy(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "previewSettings":
+			out.Values[i] = ec._Document_previewSettings(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
 				atomic.AddUint32(&out.Invalids, 1)
 			}

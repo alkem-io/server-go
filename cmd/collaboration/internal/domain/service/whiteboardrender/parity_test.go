@@ -78,7 +78,7 @@ func TestPackagedRendererMatchesSavedBrowserCorpus(t *testing.T) {
 			defer cancel()
 			// Only the full-board output is shipped; ignore the historical card oracle.
 			expected := f.Outputs[0]
-			img, err := render(ctx, doc, load, expected.Width, expected.Height)
+			img, err := render(ctx, doc, nil, load, expected.Width, expected.Height)
 			if f.Mode == "missing-index" {
 				if err == nil || img != nil {
 					t.Fatal("missing index must fail closed")

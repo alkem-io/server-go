@@ -54,7 +54,7 @@ func TestCollaborationDocumentStorage(t *testing.T) {
 	}
 	require.NoError(t, store.AttachCollaborationContent(ctx, doc, content))
 	require.NoError(t, store.SaveCollaborationDocument(ctx, doc, 1, nil))
-	require.NoError(t, store.AttachCollaborationPreview(ctx, doc, preview, content, 1, sha256.Sum256(content[:])))
+	require.NoError(t, store.AttachCollaborationPreview(ctx, doc, preview, content, 1, sha256.Sum256(content[:]), row.PreviewSettings))
 	row, err = store.CollaborationDocument(ctx, doc)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), row.Version)

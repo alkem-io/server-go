@@ -250,6 +250,8 @@ func (s *Store) DocumentFaces(ctx context.Context, rows []app.PostFaceRow, read 
 		if row.Handle != "" {
 			face.Handle = &row.Handle
 		}
+		face.CreatedBy = documentCreator(row.CreatedBy)
+		face.PreviewSettings = row.PreviewSettings
 		face.DocType = faceField(row.Allowed, "docType", row.DocType)
 		face.Role = faceField(row.Allowed, "role", row.Role)
 		if slices.Contains(row.Allowed, "about") {
@@ -275,6 +277,13 @@ func (s *Store) DocumentFaces(ctx context.Context, rows []app.PostFaceRow, read 
 		faces[row.ID] = face
 	}
 	return faces, nil
+}
+
+func documentCreator(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
 }
 
 type documentFaceRead struct {

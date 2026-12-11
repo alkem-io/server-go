@@ -14,6 +14,12 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
+func TestDocumentCreatorOmitsMissingID(t *testing.T) {
+	require.Nil(t, documentCreator(uuid.Nil))
+	id := uuid.New()
+	require.Equal(t, &id, documentCreator(id))
+}
+
 func TestDocumentReadsRequireTheRequesterAndReuseTheBoundStore(t *testing.T) {
 	pool := testkit.RegistryDatabase(t)
 	base := context.Background()

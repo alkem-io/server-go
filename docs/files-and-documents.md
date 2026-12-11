@@ -315,7 +315,7 @@ Whiteboard and memo PDFs need `COLLAB_INTERNAL_URL`; office PDFs need WOPI. With
 |---|---|
 | `GET /collab/{documentId}` | WebSocket, one document per connection, y-protocols sync and awareness. |
 | `GET /healthz`, `GET /metrics` | Liveness and Prometheus metrics. |
-| Private listener (`MEMO_MARKDOWN_ADDR`, default `127.0.0.1:4016`) | In-cluster reads and operations: a memo's saved Markdown, a whiteboard's PDF, scene and searchable text, whiteboard edits, initial memo state, missing-preview requests. It must bind a private or loopback address and is not for public routing. |
+| Private listener (`MEMO_MARKDOWN_ADDR`, default `127.0.0.1:4016`) | In-cluster reads and operations: a memo's saved Markdown, a whiteboard's PDF, scene and searchable text, whiteboard edits, initial memo state, and preview requests. It must bind a private or loopback address and is not for public routing. |
 
 The service is built from ports and adapters, selected by environment (`cmd/collaboration/internal/config/config.go`):
 
@@ -337,10 +337,12 @@ The durable configuration is a single instance: `HUB_MODE=inmemory`, `CHECKPOINT
 
 Clients do not upload previews of whiteboards or memos. The collaboration service produces them from saved state (`cmd/collaboration/internal/domain/service/document_preview.go`):
 
-- a whiteboard preview is one 1800 x 720 PNG of the complete saved scene, drawn by the Go renderer in `cmd/collaboration/internal/domain/service/whiteboardrender`;
+- a whiteboard preview is one 1800 x 720 PNG drawn from the saved scene by the Go renderer in `cmd/collaboration/internal/domain/service/whiteboardrender`;
 - a memo preview is one Markdown text file.
 
 The first changed, successful save opens a five-second window; at its end the worker renders the latest saved state. Releasing the room also renders a final state that has not been published yet. The preview file is created once in the document's bucket and recorded in `document.preview_file_id`; later previews replace its content at the same file id. Images embedded in a whiteboard are read only when they are files in the document's own bucket. A failed render or write does not block editing, saving or closing.
+
+Whiteboard previews default to the full scene. Saving preview settings publishes from the latest saved checkpoint. Custom previews keep the chosen crop as the board changes. Fixed previews keep the resulting image until the settings change again. A crop outside the saved export bounds falls back to the full scene. If preview publication fails, the settings are already saved and can be submitted again to retry publication.
 
 A preview is read like any other file, through `GET /api/files/{file}?owner=<document>&slot=preview`.
 

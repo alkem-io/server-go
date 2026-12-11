@@ -336,6 +336,92 @@ func unsetDocumentOpen(t *testing.T) {
 // stated actor with its name and language (legacy collaboraEditorUrl), each container refusal keeps its meaning, a collab
 // document's session is core's signed token with the reader's role, and a reader without READ gets NOT_FOUND.
 // Covers WOPI and collab availability without minting a session.
+func TestDocumentCreatorIsServedOnStandaloneAndPostDocument(t *testing.T) {
+	f := newDocumentFixture(t)
+	type document struct {
+		CreatedBy *struct {
+			ID    uuid.UUID
+			About *struct{ DisplayName string }
+		}
+	}
+	tests := []struct {
+		id    uuid.UUID
+		query string
+	}{
+		{f.whiteboard, `query($id:UUID!){node(id:$id){... on Document{createdBy{id about{displayName}}}}}`},
+		{f.memoPost, `query($id:UUID!){node(id:$id){... on Post{content{... on DocumentContent{document{createdBy{id about{displayName}}}}}}}}`},
+	}
+	for i, c := range tests {
+		var data struct {
+			Node *struct {
+				document
+				Content *struct{ Document *document }
+			}
+		}
+		require.Empty(t, f.call(t, f.member, c.query, map[string]any{"id": c.id}, &data))
+		require.NotNil(t, data.Node)
+		got := data.Node.document
+		if i == 1 {
+			require.NotNil(t, data.Node.Content)
+			require.NotNil(t, data.Node.Content.Document)
+			got = *data.Node.Content.Document
+		}
+		require.NotNil(t, got.CreatedBy)
+		require.Equal(t, f.admin, got.CreatedBy.ID)
+		require.NotNil(t, got.CreatedBy.About)
+		require.Equal(t, "Doc Opener", got.CreatedBy.About.DisplayName)
+	}
+	// System-created documents can name the platform, which has no Actor face.
+	_, err := f.pool.Exec(t.Context(), `UPDATE entity SET created_by=platform_id() WHERE id=$1`, f.whiteboard)
+	require.NoError(t, err)
+	var unowned struct{ Node *document }
+	require.Empty(t, f.call(t, f.member, tests[0].query, map[string]any{"id": f.whiteboard}, &unowned))
+	require.NotNil(t, unowned.Node)
+	require.Nil(t, unowned.Node.CreatedBy)
+}
+
+func TestDocumentPreviewSettingsRefreshAfterCommit(t *testing.T) {
+	var pool *pgxpool.Pool
+	observed := make(chan string, 1)
+	service := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, err := uuid.Parse(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/internal/documents/"), "/refresh-preview"))
+		if err != nil || r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var mode string
+		err = pool.QueryRow(r.Context(), `SELECT value->>'mode' FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+WHERE a.entity_id=$1 AND t.namespace='core' AND t.name='preview_settings'`, id).Scan(&mode)
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		observed <- mode
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	service.Config.Protocols = new(http.Protocols)
+	service.Config.Protocols.SetUnencryptedHTTP2(true)
+	service.Start()
+	t.Cleanup(service.Close)
+	t.Setenv("COLLAB_EDIT_URL", service.URL)
+	f := newDocumentFixture(t)
+	pool = f.pool
+
+	const update = `mutation($id:UUID!,$settings:JSON!){updateDocument(id:$id,settings:$settings){previewSettings}}`
+	var data struct {
+		UpdateDocument struct{ PreviewSettings json.RawMessage }
+	}
+	settings := map[string]any{"id": f.whiteboard, "settings": map[string]any{"previewSettings": map[string]any{
+		"mode": "fixed", "coordinates": map[string]int{"x": 10, "y": 20, "width": 150, "height": 60},
+	}}}
+	require.NotEmpty(t, f.call(t, f.outsider, update, settings, &data))
+	require.Empty(t, observed)
+	require.Empty(t, f.call(t, f.admin, update, settings, &data))
+	require.Len(t, observed, 1)
+	require.Equal(t, "fixed", <-observed)
+	require.JSONEq(t, `{"mode":"fixed","coordinates":{"x":10,"y":20,"width":150,"height":60}}`, string(data.UpdateDocument.PreviewSettings))
+}
+
 func TestOpenDocumentIsServedForWOPIAndCollabDocuments(t *testing.T) {
 	unsetDocumentOpen(t)
 	container := &fakeFileContainer{status: http.StatusOK, healthy: true}

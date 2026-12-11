@@ -44,7 +44,7 @@ func (s Store) Load(ctx context.Context, id model.DocumentID) (model.Metadata, e
 	meta := model.Metadata{
 		ID: id, ContentType: content, Version: int(row.Version), Migrated: true, IsMultiUser: &row.MultiUser,
 		StorageBucketID: row.Bucket, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
-		PreviewMode: row.PreviewMode, PreviewFileID: row.Preview,
+		PreviewMode: row.PreviewMode, PreviewFileID: row.Preview, PreviewSettings: row.PreviewSettings,
 	}
 	if row.Content != nil {
 		meta.ContentPointer = row.Content.String()
@@ -72,7 +72,7 @@ func (s Store) AttachPreview(ctx context.Context, id, file uuid.UUID, observed m
 	if err != nil {
 		return err
 	}
-	return s.DB.AttachCollaborationPreview(s.system(ctx), id, file, content, int64(observed.Version), hash)
+	return s.DB.AttachCollaborationPreview(s.system(ctx), id, file, content, int64(observed.Version), hash, observed.PreviewSettings)
 }
 
 func (s Store) RetireFiles(ctx context.Context, id uuid.UUID, files []uuid.UUID) error {

@@ -14,6 +14,8 @@ type Document implements Node {
   engine: String! @documentField
   role: DocRole! @documentField
   about: About @documentField
+  createdBy: Actor @documentField
+  previewSettings: JSON @documentField
   contentVersion: Int! @documentField
   contentFile: File @documentField
   preview: File @documentField

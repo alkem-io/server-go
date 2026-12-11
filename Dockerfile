@@ -39,6 +39,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM ${DOCKERHUB_LIBRARY}alpine:${ALPINE_VERSION} AS collaboration
 
 COPY --from=collaboration-builder /out/alkemio-collaboration /bin/alkemio-collaboration
+COPY --from=source /src/cmd/collaboration/internal/domain/service/whiteboardrender/notices/ /usr/share/licenses/alkemio-collaboration/
 USER 65532:65532
 EXPOSE 4006
 ENTRYPOINT ["/bin/alkemio-collaboration"]

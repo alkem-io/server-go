@@ -22,6 +22,7 @@ type CollaborationDocument struct {
 	CreatedAt, UpdatedAt time.Time
 	MultiUser            bool
 	PreviewMode          string
+	PreviewSettings      json.RawMessage
 }
 
 func (s *Store) MissingCollaborationPreviews(ctx context.Context) ([]uuid.UUID, error) {
@@ -33,10 +34,20 @@ func (s *Store) MissingCollaborationPreviews(ctx context.Context) ([]uuid.UUID, 
 func (s *Store) CollaborationDocument(ctx context.Context, id uuid.UUID) (CollaborationDocument, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (CollaborationDocument, error) {
 		row, err := bound.q.CollaborationDocument(ctx, id)
+		if err != nil {
+			return CollaborationDocument{}, mapErr(err)
+		}
+		settings := struct{ Mode string }{Mode: "auto"}
+		if len(row.PreviewSettings) != 0 {
+			if err := json.Unmarshal(row.PreviewSettings, &settings); err != nil {
+				return CollaborationDocument{}, err
+			}
+		}
 		return CollaborationDocument{
 			Type: row.DocType, Version: row.ContentVersion, Content: row.ContentFileID, Preview: row.PreviewFileID,
-			Bucket: row.Bucket, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, MultiUser: row.MultiUser, PreviewMode: row.PreviewMode,
-		}, mapErr(err)
+			Bucket: row.Bucket, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, MultiUser: row.MultiUser, PreviewMode: settings.Mode,
+			PreviewSettings: row.PreviewSettings,
+		}, nil
 	})
 }
 
@@ -91,10 +102,10 @@ func (s *Store) AttachCollaborationContent(ctx context.Context, id, file uuid.UU
 	})
 }
 
-func (s *Store) AttachCollaborationPreview(ctx context.Context, id, file, content uuid.UUID, version int64, hash [32]byte) error {
+func (s *Store) AttachCollaborationPreview(ctx context.Context, id, file, content uuid.UUID, version int64, hash [32]byte, previewSettings json.RawMessage) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
 		updated, err := bound.q.SetCollaborationPreview(ctx, sqlc.SetCollaborationPreviewParams{
-			ID: id, File: file, Source: content, Version: version, SourceHash: hash[:],
+			ID: id, File: file, Source: content, Version: version, SourceHash: hash[:], PreviewSettings: previewSettings,
 		})
 		if err != nil {
 			return err

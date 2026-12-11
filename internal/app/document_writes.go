@@ -14,6 +14,7 @@ type DocumentService struct {
 	CollabContent interface {
 		EncodeMemo(context.Context, string) ([]byte, error)
 		PublishMissingPreview(context.Context, uuid.UUID) error
+		RefreshPreview(context.Context, uuid.UUID) error
 	}
 	// Preview schedules the File process after a successfully committed Office creation.
 	Preview func(context.Context, uuid.UUID)
