@@ -17,6 +17,7 @@ type OutboxMessage struct {
 	Kind          string
 	AggregateID   uuid.UUID
 	CorrelationID *uuid.UUID
+	TraceParent   string // W3C traceparent of the span that enqueued the event; empty for background work
 	Payload       json.RawMessage
 	CreatedAt     time.Time
 	ExpiresAt     time.Time
