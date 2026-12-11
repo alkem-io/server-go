@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-ARG GO_VERSION=1.26
+ARG GO_VERSION=1.27.5
 # The one Alpine release of every image, at the current stable release; the CI vips job runs on the same release and
 # fails when the built file image reports another.
 ARG ALPINE_VERSION=3.24
