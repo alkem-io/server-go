@@ -14,9 +14,15 @@ on:
   push:
     branches: [develop, main]
     paths: ['**', '!.github/workflows/**', '.github/workflows/ci.yml', '!.coderabbit.yaml']
+  # The nightly run of everything on develop, whatever the day's changes selected. It is the check on the rules that
+  # decide which tests a change runs: a rule that misses an input shows up here.
+  schedule:
+    - cron: '17 2 * * *'
+# A newer commit cancels the run of an older one, on a pull request and on develop or main alike: merges do not queue
+# behind each other. The nightly run has a group of its own and is never cancelled by a push.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 permissions:
   contents: read
 env:
@@ -30,7 +36,6 @@ env:
   DOCKER_BUILD_SUMMARY: 'false'
 jobs:
   lint:
-    needs: [gates, schema, drift]
     if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     env:
@@ -311,7 +316,6 @@ jobs:
   # are the two largest packages and are each split by test name.
   test:
     name: test (${{ matrix.shard }})
-    needs: [gates, schema, drift]
     # Draft PRs skip the suite; marking the PR ready for review runs it.
     if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
@@ -504,7 +508,6 @@ jobs:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
 
   vips:
-    needs: [gates, schema, drift]
     if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     container:

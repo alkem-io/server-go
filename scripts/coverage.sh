@@ -29,13 +29,11 @@ python3 -B tools/gates/evaluator_pending.py go "$EVENTS" \
   || { echo "coverage: tests failed — see $EVENTS and ${OUT%.out}.err"; exit 1; }
 python3 - "$EVENTS" <<'PY' || exit 1
 import sys, json
-# Dedicated-fixture gates select themselves with LATENCY_CREDENTIALS and run in their own CI step;
-# every other skipped test means a suite did not run.
-DEDICATED_GATES = {"TestBootLatency", "TestBootTemplateLatency", "TestBootHeavyLatency", "TestNotificationActivityLatency", "TestMembershipListLatency"}
+# A skipped test means a suite did not run.
 skipped = set()
 for line in open(sys.argv[1]):
     e = json.loads(line)
-    if e["Action"] == "skip" and e.get("Test") and e["Test"].split("/")[0] not in DEDICATED_GATES:
+    if e["Action"] == "skip" and e.get("Test"):
         skipped.add(f'{e["Package"]} {e["Test"]}')
 if skipped:
     print("coverage: skipped tests are not measurable —", *sorted(skipped), sep="\n  "); sys.exit(1)

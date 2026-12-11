@@ -20,7 +20,8 @@ CI runs on every pull request and on pushes to `develop` and `main`. It runs the
 | `vips` | `make vips-check`: the libvips-tagged code |
 | `govulncheck` | Vulnerability scan of the builds |
 
-`lint`, `test` and `vips` start only after `gates`, `schema` and `drift` pass. Draft pull requests skip them.
+`lint`, `test` and `vips` start together with `gates`, `schema` and `drift`, not after them; a pull request is green
+only when every job passes. Draft pull requests skip `lint`, `test` and `vips`.
 The `sonarqube` and `trivy` jobs are advisory. A pull request that changes `Dockerfile`, `.dockerignore`,
 `go.mod` or `go.sum` also builds the images.
 
