@@ -160,6 +160,8 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 		exec(`INSERT INTO entity_fact(entity_id,entity_type,fact_id,value) VALUES($1,'post','draft_filter',ROW('string',NULL,NULL,$2::text)::authz_scalar)
  ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=excluded.value`, post, state)
 	}
+	// The unreadable default is also refused by the content file's own READ check, which follows the same document; the other
+	// two fail without the recheck.
 	for _, c := range []struct {
 		name, code string
 		change     func()
@@ -190,7 +192,8 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 	respond(f.member, withDefaults, "Member board after the refusals", "excalidraw")
 }
 
-// beforeSourceRead runs the hook once, just ahead of the next read of a source document.
+// beforeSourceRead runs the hook once, just ahead of the next read of a source document. The hook runs inside the tracer on
+// the connection of an open transaction, so it must write through a pool of its own, never the serving one.
 type beforeSourceRead struct{ hook *atomic.Pointer[func()] }
 
 func (b beforeSourceRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
