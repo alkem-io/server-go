@@ -58,7 +58,11 @@ def unicode_escapes(body, line):
         m = re.match(r'\\(?:\+([0-9A-Fa-f]{6})|([0-9A-Fa-f]{4}))', body[i:])
         if not m:
             raise SQLLexError(f'line {line}: invalid Unicode escape in U& literal', line)
-        out.append(chr(int(m.group(1) or m.group(2), 16))); i += m.end()
+        code = int(m.group(1) or m.group(2), 16)
+        if code > 0x10FFFF:
+            raise SQLLexError(f'line {line}: invalid Unicode escape in U& literal', line)
+        out.append(chr(code))
+        i += m.end()
     return ''.join(out)
 
 

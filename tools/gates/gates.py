@@ -323,6 +323,8 @@ EVALUATOR_NAME = re.compile('|'.join(EVALUATORS), re.I)
 SQL_ENCODED = re.compile(r'''(?<![\w$])(?:u&(['"])(?:\1\1|(?!\1)[^\\])*(?:\\|\1\s*uescape\b)'''
                          r'''|e'(?:''|[^'\\])*\\)''', re.I)
 SQL_FILE = re.compile(r'\.sql(?:\.[^./]+)?$')
+SOURCE_SUFFIXES = ('.bash', '.c', '.cc', '.cjs', '.cpp', '.cxx', '.fish', '.go', '.h', '.hpp', '.js', '.jsx',
+                   '.ksh', '.lua', '.mjs', '.php', '.pl', '.ps1', '.py', '.rb', '.rs', '.sh', '.ts', '.tsx', '.zsh')
 # The gate parses no other language (a C file, a shell script, a Python source). There a call is matched on its
 # spelling, comments and prose included: a name in any letter case, then blanks, SQL comments, quotes or backslashes
 # (the host language's quoting), then '('; or a U& literal holding an escape or followed by UESCAPE, as it may spell
@@ -442,6 +444,11 @@ def snapshot_texts(ref):
         if p == '.claude/skills' and blobs.pop(p) == b'../.agents/skills':
             continue
         raise g.GateError(f'{p}: cannot inspect a tracked symlink; use a regular source file')
+    for path, data in blobs.items():
+        if b'\0' in data:
+            name = path.lower()
+            if name.endswith(SOURCE_SUFFIXES) or SQL_FILE.search(name) or data.startswith(b'#!'):
+                raise g.GateError(f'{path}: source file contains a NUL byte')
     return {p: b.decode('utf-8', 'surrogateescape') for p, b in blobs.items() if b'\0' not in b[:8000]}
 
 

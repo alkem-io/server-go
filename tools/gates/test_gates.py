@@ -203,6 +203,14 @@ class SQLObjectsProbes(Fixture):
 
 
 class SQLLexerProbes(unittest.TestCase):
+    def test_out_of_range_unicode_escape_has_a_source_line(self):
+        self.assertEqual(lex(r"U&'\+10FFFF'")[0].v, '\U0010ffff')
+        for spelling in (r"U&'\+110000'", r'U&"\+110000"'):
+            with self.subTest(spelling=spelling):
+                with self.assertRaisesRegex(SQLLexError, r'line 8: invalid Unicode escape') as raised:
+                    lex('SELECT 1;\nSELECT ' + spelling, line=7)
+                self.assertEqual(raised.exception.line, 8)
+
     def test_long_line_comment_after_string_is_scanned(self):
         source = "SELECT 'x' -- " + '-' * 100_000 + '\nFROM t;'
         check = ("import sys\n"
@@ -268,6 +276,26 @@ class AuthzSinglePathProbes(Fixture):
         self.git('rm', '-q', path)
         self.write(self.LIST, self.ENTRIES)
         self.assertIn(f'{path}: cannot inspect a tracked symlink', self.gates('authz-single-path', ok=False))
+
+    def test_nul_in_source_fails_but_binary_asset_is_skipped(self):
+        asset = 'assets/sample.bin'
+        self.write(asset, '\0binary asset')
+        self.git('add', asset)
+        for snapshot in ('worktree', 'index'):
+            self.gates('authz-single-path', ok=True, snapshot=snapshot)
+        for path, content in (('queries/utf16.sql.tmpl', 'SELECT 1;'.encode('utf-16')),
+                              ('internal/app/nul.go', b'package app\n\0'),
+                              ('scripts/late.sh', b'#' + b' ' * 8500 + b'\n\0echo ready\n'),
+                              ('scripts/probe', b'#!/bin/sh\n\0echo ready\n')):
+            with self.subTest(path=path):
+                self.write(path, '')
+                (self.root / path).write_bytes(content)
+                self.git('add', path)
+                for snapshot in ('worktree', 'index'):
+                    self.assertIn(f'{path}: source file contains a NUL byte',
+                                  self.gates('authz-single-path', ok=False, snapshot=snapshot))
+                (self.root / path).unlink()
+                self.git('add', path)
 
     def test_new_file_calling_the_evaluator_fails(self):
         self.write('internal/app/shortcut.go', 'package app\n\n\nfunc f() { repo.Decide(ctx, a, t, p) }\n')
