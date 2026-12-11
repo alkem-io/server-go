@@ -674,7 +674,11 @@ func blueprintDocumentData(raw json.RawMessage, in *CreateDocumentInput) (docume
 	if len(data.Settings) != 0 {
 		settings = fields["settings"]
 	}
-	return documentCreationContent{engine: data.Engine, copy: *data.HasContent, settings: settings, policy: data.UpdatePolicy}, nil
+	content := documentCreationContent{engine: data.Engine, copy: *data.HasContent, settings: settings, policy: data.UpdatePolicy}
+	if !content.copy && in.postSnapshot != nil { // a response's blank document starts from its post's response default
+		content.file, content.snapshot = &in.postSnapshot.file, in.postSnapshot
+	}
+	return content, nil
 }
 
 // blueprintContent parses a single document and its native artifact. Creation admits

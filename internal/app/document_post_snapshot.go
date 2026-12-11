@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"regexp"
 
 	"github.com/google/uuid"
@@ -105,6 +106,95 @@ func postCopySnapshots(ctx context.Context, tx Transaction, input CreatePostInpu
 		err = domain.ErrNotFound
 	}
 	return snapshots, err
+}
+
+// prepareResponseDefault stages what a response's new, blank whiteboard or memo starts from: the parent post's
+// response-default document of its type (legacy callout.service.ts:1145-1161 createContributionOnCallout), else for a memo
+// the default description, which the legacy client sent as the memo's markdown (CreateContributionButtonMemo.tsx:45).
+// Nothing is staged without a default, and the document starts blank.
+func (s *PostService) prepareResponseDefault(ctx context.Context, input CreatePostInput, documents *DocumentService) (map[string]*preparedPostDocumentCopy, error) {
+	var blueprint struct {
+		Nodes []struct {
+			Key, Type string
+			Adopt     json.RawMessage
+			Data      struct {
+				DocType    string `json:"doc_type"`
+				Role       PostDocumentRole
+				HasContent bool `json:"has_content"`
+			}
+		}
+	}
+	if input.Template != nil || input.board != nil || documents == nil || json.Unmarshal(input.Blueprint, &blueprint) != nil {
+		return nil, nil // the write refuses a malformed blueprint
+	}
+	for _, node := range blueprint.Nodes {
+		blank := node.Type == "document" && node.Adopt == nil && node.Data.Role == PostDocumentContent && !node.Data.HasContent
+		if !blank || node.Data.DocType != "excalidraw" && node.Data.DocType != "richtext" {
+			continue
+		}
+		var pending PostCopySnapshot
+		var markdown string
+		err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) (err error) {
+			pending, markdown, err = responseDefaultContent(ctx, tx, input, node.Data.DocType)
+			return err
+		})
+		if err != nil || pending.DocType == "" {
+			return nil, err
+		}
+		var prepared *preparedPostDocumentCopy
+		if pending.Document == uuid.Nil {
+			prepared, err = documents.prepareInitialMemo(ctx, pending, markdown)
+		} else {
+			prepared, err = documents.preparePostSnapshot(ctx, pending)
+		}
+		return map[string]*preparedPostDocumentCopy{node.Key: prepared}, err
+	}
+	return nil, nil
+}
+
+// responseDefaultContent admits the response as its write does, then reads the parent post's default for a document of
+// docType: the saved response-default document the actor can read, or a memo's default description as markdown.
+func responseDefaultContent(ctx context.Context, tx Transaction, input CreatePostInput, docType string) (PostCopySnapshot, string, error) {
+	var none PostCopySnapshot
+	if err := writer(ctx); err != nil {
+		return none, "", err
+	}
+	data, acknowledged, err := postCreationInput(&input)
+	if err != nil {
+		return none, "", err
+	}
+	parent, err := input.admit(ctx, tx.PostCreation(), data.Kind, acknowledged, false)
+	if err != nil || parent.Type != "post" {
+		return none, "", err
+	}
+	creation := tx.DocumentCreation()
+	state, err := creation.State(ctx, VerdictActor(ctx), input.Parent, docType, string(PostDocumentContent)) // for the parent's bucket
+	if err != nil {
+		return none, "", err
+	}
+	slots, err := tx.Documents().PostDocumentSlots(ctx, input.Parent, PostDocumentResponseDefault)
+	if err != nil {
+		return none, "", err
+	}
+	for _, slot := range slots {
+		if slot.DocType != docType || !slot.Staged {
+			continue
+		}
+		source, err := readableDocumentSource(ctx, creation, slot.ID)
+		if err == nil {
+			err = documentCreationContent{file: source.Content, checkRead: true}.admitSourceRead(ctx, tx.Documents())
+		}
+		return PostCopySnapshot{Document: slot.ID, Bucket: state.Bucket, File: source.Snapshot, DocType: docType}, "", err
+	}
+	var defaults struct{ Description string }
+	if docType != "richtext" || len(parent.ResponseDefaults) == 0 {
+		return none, "", nil
+	}
+	if err := json.Unmarshal(parent.ResponseDefaults, &defaults); err != nil || defaults.Description == "" {
+		return none, "", err
+	}
+	return PostCopySnapshot{Bucket: state.Bucket, DocType: docType,
+		File: DocumentContentFile{Name: "snapshot.ybin", MIME: "application/octet-stream"}}, defaults.Description, nil
 }
 
 func boardTemplateSnapshot(ctx context.Context, tx Transaction, template, destination uuid.UUID) (PostCopySnapshot, error) {
