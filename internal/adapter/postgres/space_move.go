@@ -10,6 +10,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 func (r spaceWrites) SpaceMovePlacement(ctx context.Context, space, parent uuid.UUID) (app.SpaceMovePlacement, error) {
@@ -56,7 +57,15 @@ func (r spaceWrites) SetSpaceVisibility(ctx context.Context, space uuid.UUID, vi
 
 func (r spaceWrites) SpaceStatusEdge(ctx context.Context, space uuid.UUID, event string) (app.SpaceStatusEdge, error) {
 	row, err := r.q.SpaceStatusEdge(ctx, sqlc.SpaceStatusEdgeParams{ID: space, Event: event})
-	return app.SpaceStatusEdge{Root: row.Root, Next: row.NextState, Privilege: row.Privilege}, mapErr(err)
+	edge := app.SpaceStatusEdge{Root: row.Root, Next: row.NextState}
+	if err != nil || edge.Next == "" {
+		return edge, mapErr(err)
+	}
+	edge.Privilege, err = credential.ParsePrivilege(row.Privilege)
+	if err != nil {
+		return edge, domain.ErrForbidden
+	}
+	return edge, nil
 }
 
 func (r spaceWrites) ReparentSpace(ctx context.Context, space, expectedParent, parent uuid.UUID) error {

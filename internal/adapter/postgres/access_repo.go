@@ -8,9 +8,26 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
-func (r *credentialRepo) Decide(ctx context.Context, actorID uuid.UUID, targets []uuid.UUID, privileges []string) ([]bool, error) {
+func (r *credentialRepo) Decide(ctx context.Context, actorID uuid.UUID, targets []uuid.UUID, privileges []credential.Privilege) ([]bool, error) {
+	labels := make([]string, len(privileges))
+	for i, privilege := range privileges {
+		labels[i] = privilege.String()
+	}
+	return r.decide(ctx, actorID, targets, labels)
+}
+
+func (r *credentialRepo) HasPrivilege(ctx context.Context, actorID, targetID uuid.UUID, privilege credential.Privilege) (bool, error) {
+	allowed, err := r.decide(ctx, actorID, []uuid.UUID{targetID}, []string{privilege.String()})
+	if err != nil {
+		return false, err
+	}
+	return allowed[0], nil
+}
+
+func (r *credentialRepo) decide(ctx context.Context, actorID uuid.UUID, targets []uuid.UUID, privileges []string) ([]bool, error) {
 	if actorID == uuid.Nil || actorID != app.ActorFrom(ctx).Effective {
 		return nil, app.ErrActorUnbound
 	}
@@ -24,12 +41,4 @@ func (r *credentialRepo) Decide(ctx context.Context, actorID uuid.UUID, targets 
 		}
 		return answers, nil
 	})
-}
-
-func (r *credentialRepo) HasPrivilege(ctx context.Context, actorID, targetID uuid.UUID, privilege string) (bool, error) {
-	allowed, err := r.Decide(ctx, actorID, []uuid.UUID{targetID}, []string{privilege})
-	if err != nil {
-		return false, err
-	}
-	return allowed[0], nil
 }

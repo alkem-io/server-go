@@ -9,20 +9,32 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
 type agentConfigPolicy struct {
 	Paths     []string
-	Privilege string
+	Privilege credential.Privilege
 	Schema    json.RawMessage `json:"value_schema"`
 }
 
 func (persona AgentPersona) configuration() (agentConfigPolicy, map[string]any, error) {
-	var policy agentConfigPolicy
+	var declaration struct {
+		agentConfigPolicy
+		Privilege string
+	}
 	var saved map[string]any
-	if json.Unmarshal(persona.Policy, &policy) != nil || json.Unmarshal(persona.Config, &saved) != nil || saved == nil {
-		return policy, nil, domain.ErrUnavailable
+	if json.Unmarshal(persona.Policy, &declaration) != nil || json.Unmarshal(persona.Config, &saved) != nil || saved == nil {
+		return agentConfigPolicy{}, nil, domain.ErrUnavailable
+	}
+	policy := declaration.agentConfigPolicy
+	if declaration.Privilege != "" {
+		var err error
+		policy.Privilege, err = credential.ParsePrivilege(declaration.Privilege)
+		if err != nil {
+			return agentConfigPolicy{}, nil, domain.ErrUnavailable
+		}
 	}
 	return policy, saved, nil
 }
@@ -135,7 +147,7 @@ func (s *BootService) contributorConfig(ctx context.Context, id uuid.UUID) (any,
 		return nil, err
 	}
 	policy, stored, err := persona.configuration()
-	if err != nil || policy.Privilege == "" {
+	if err != nil || policy.Privilege == (credential.Privilege{}) {
 		return nil, domain.ErrUnavailable
 	}
 	allowed, err := s.Repository.Credentials().HasPrivilege(ctx, VerdictActor(ctx), id, policy.Privilege)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
 )
@@ -103,7 +104,7 @@ func (s *SettingsService) SetWellKnownVirtualContributor(ctx context.Context, ma
 	}
 	var mappings []WellKnownVirtualContributor
 	err := s.Tx.WithSettings(ctx, func(ctx context.Context, tx SettingsTx) error {
-		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, "PLATFORM_SETTINGS_ADMIN")
+		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, credential.PrivilegePlatformSettingsAdmin())
 		if err != nil {
 			return err
 		}

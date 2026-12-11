@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
@@ -61,7 +62,7 @@ func TestSpaceVCConversion(t *testing.T) {
 	  SELECT $1,id,'admin' FROM entity WHERE parent_id=$1 AND entity_type='account' ON CONFLICT DO NOTHING`, f.admin)
 	require.NoError(t, err)
 	readContext := app.WithActor(ctx, app.ActorContext{Requester: f.admin, Effective: f.admin})
-	readable, err := f.store.Credentials().HasPrivilege(readContext, f.admin, agent, "READ")
+	readable, err := f.store.Credentials().HasPrivilege(readContext, f.admin, agent, credential.PrivilegeRead())
 	require.NoError(t, err)
 	require.True(t, readable, "the native knowledge field requires READ")
 	type knowledgeFace struct {

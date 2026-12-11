@@ -41,7 +41,7 @@ type OpsService struct {
 	DeleteIdentity        func(context.Context, uuid.UUID) error
 }
 
-func (s *OpsService) platformOperation(ctx context.Context, privilege string) error {
+func (s *OpsService) platformOperation(ctx context.Context, privilege credential.Privilege) error {
 	allowed, err := s.Access.HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, privilege)
 	if err != nil {
 		return err
@@ -53,7 +53,7 @@ func (s *OpsService) platformOperation(ctx context.Context, privilege string) er
 }
 
 func (s *OpsService) deleteProviderIdentity(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
-	if err := s.platformOperation(ctx, "PLATFORM_USERS_ADMIN"); err != nil {
+	if err := s.platformOperation(ctx, credential.PrivilegePlatformUsersAdmin()); err != nil {
 		return uuid.Nil, err
 	}
 	// A bound actor's provider identity is deleted by parking the actor (parkActor), so an existing binding refuses this command.
@@ -104,7 +104,7 @@ func (s *OpsService) Run(ctx context.Context, command string, args json.RawMessa
 }
 
 func (s *OpsService) refreshAvatar(ctx context.Context, profile uuid.UUID) (uuid.UUID, json.RawMessage, error) {
-	if err := s.platformOperation(ctx, "PLATFORM_OPERATIONS_ADMIN"); err != nil {
+	if err := s.platformOperation(ctx, credential.PrivilegePlatformOperationsAdmin()); err != nil {
 		return uuid.Nil, nil, err
 	}
 	target, err := s.AvatarRepairTarget(ctx, profile)
@@ -152,7 +152,7 @@ func (s *OpsService) refreshAvatar(ctx context.Context, profile uuid.UUID) (uuid
 }
 
 func (s *OpsService) refreshGeo(ctx context.Context, args json.RawMessage) (uuid.UUID, json.RawMessage, error) {
-	if err := s.platformOperation(ctx, "PLATFORM_OPERATIONS_ADMIN"); err != nil {
+	if err := s.platformOperation(ctx, credential.PrivilegePlatformOperationsAdmin()); err != nil {
 		return uuid.Nil, nil, err
 	}
 	var params map[string]json.RawMessage
@@ -202,7 +202,7 @@ func SearchReindexCommand(auditID *uuid.UUID) kind.OutboxEvent {
 
 // RequestReindex commits the operator's audit and the search command together.
 func (s *OpsService) RequestReindex(ctx context.Context) (bool, uuid.UUID, error) {
-	allowed, err := s.Guard.CheckPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, "PLATFORM_OPERATIONS_ADMIN")
+	allowed, err := s.Guard.CheckPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, credential.PrivilegePlatformOperationsAdmin())
 	if err != nil {
 		return false, uuid.Nil, err
 	}
@@ -239,7 +239,7 @@ func (s *OpsService) pruneNotifications(ctx context.Context, args json.RawMessag
 	entry := &audit.Write{Category: "platform_operations", Action: "prune-notifications",
 		InitiatorRole: audit.InitiatorPlatformAdmin, Outcome: audit.OutcomeCompleted}
 	err := s.Store.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
-		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, "PLATFORM_OPERATIONS_ADMIN")
+		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, credential.PrivilegePlatformOperationsAdmin())
 		if err != nil {
 			return err
 		}

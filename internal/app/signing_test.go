@@ -18,6 +18,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 // signingFakes stand in for the store, cmd/file and Kratos where the signing paths need no database.
@@ -181,9 +182,9 @@ func TestOneReadingOfAPendingAttempt(t *testing.T) {
 
 type allowAll struct{}
 
-func (allowAll) Decide(_ context.Context, _ uuid.UUID, targets []uuid.UUID, privileges []string) ([]bool, error) {
+func (allowAll) Decide(_ context.Context, _ uuid.UUID, targets []uuid.UUID, privileges []credential.Privilege) ([]bool, error) {
 	return slices.Repeat([]bool{true}, len(targets)*len(privileges)), nil
 }
-func (allowAll) HasPrivilege(context.Context, uuid.UUID, uuid.UUID, string) (bool, error) {
+func (allowAll) HasPrivilege(context.Context, uuid.UUID, uuid.UUID, credential.Privilege) (bool, error) {
 	return true, nil
 }

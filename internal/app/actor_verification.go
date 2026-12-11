@@ -11,10 +11,11 @@ import (
 )
 
 type VerificationEdge struct {
-	Current, Next, Privilege string
-	At                       time.Time
-	RequestedAt, VerifiedAt  *time.Time
-	VerifiedBy               *uuid.UUID
+	Current, Next           string
+	Privilege               credential.Privilege
+	At                      time.Time
+	RequestedAt, VerifiedAt *time.Time
+	VerifiedBy              *uuid.UUID
 }
 
 type OrganizationVerificationTx interface {
@@ -33,7 +34,7 @@ func (s *OrganizationVerification) Apply(ctx context.Context, id uuid.UUID, even
 		if err != nil {
 			return err
 		}
-		if edge.Privilege == "" {
+		if edge.Privilege == (credential.Privilege{}) {
 			return domain.ErrInvalid
 		}
 		actor := VerdictActor(ctx)

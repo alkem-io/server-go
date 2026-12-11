@@ -20,6 +20,7 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	deploymentconfig "github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
@@ -96,12 +97,14 @@ func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
 	defer runtime.Close()
 	store := NewStore(pgscope.New(runtime), deploymentconfig.DefaultCorePolicy())
 	guard := &app.AuthzGuard{Access: store.Credentials(), Logger: zap.NewNop()}
-	var privileges []string
+	var privileges []credential.Privilege
 	rows, err := owner.Query(ctx, `SELECT unnest(enum_range(NULL::public.authz_privilege))::text`)
 	require.NoError(t, err)
 	for rows.Next() {
-		var p string
-		require.NoError(t, rows.Scan(&p))
+		var label string
+		require.NoError(t, rows.Scan(&label))
+		p, err := credential.ParsePrivilege(label)
+		require.NoError(t, err, "every label of the live enum has a generated privilege")
 		privileges = append(privileges, p)
 	}
 	rows.Close()
@@ -110,7 +113,7 @@ func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
 		distinct := privileges[:len(privileges)-1]
 		demands := make([]app.AuthorizationDemand, len(distinct))
 		for i, p := range distinct {
-			demands[i] = app.AuthorizationDemand{Target: target, Privilege: app.AuthorizationPrivilege(p)}
+			demands[i] = app.AuthorizationDemand{Target: target, Privilege: app.AuthorizationPrivilege(p.String())}
 		}
 		decisions, err := readValue(ctx, store, func(ctx context.Context, bound *BoundStore) ([]app.AuthorizationDecision, error) {
 			return bound.EvaluateAuthorization(ctx, demands, false)
@@ -138,7 +141,7 @@ func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
 	unknown := uuid.New()
 	targets := []uuid.UUID{deep, unknown, entity.PlatformID, public, org, private, deep}
 	slices.Reverse(privileges)
-	privileges = append(privileges, "READ")
+	privileges = append(privileges, credential.PrivilegeRead())
 	compare := func(round string) (allowed, denied, refusedBindings int) {
 		for _, a := range actors {
 			t.Run(round+"/"+a.name, func(t *testing.T) {
@@ -159,26 +162,36 @@ func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
 
 	admin := app.WithActor(ctx, actors[3].actor)
 	checkGuardBatchBudget(admin, t, guard, tracer, creator, deep)
+	undeclared, err := credential.ParsePrivilege("internal")
+	require.Error(t, err)
+	// A parse failure yields a zero privilege. The store still binds the actor and denies that question.
 	t.Run("unrecognized privilege has the same verdict as a refusal", func(t *testing.T) {
 		want, err := all(admin, private)
 		require.NoError(t, err)
-		var deniedPrivilege string
+		var deniedPrivilege credential.Privilege
 		for _, privilege := range privileges {
-			if !want[privilege] {
+			if !want[privilege.String()] {
 				deniedPrivilege = privilege
 				break
 			}
 		}
-		require.NotEmpty(t, deniedPrivilege)
+		require.NotEmpty(t, deniedPrivilege.String())
 		tracer.take()
-		got, err := guard.CheckPrivileges(admin, creator, []uuid.UUID{private}, []string{"READ", deniedPrivilege, "internal"})
+		got, err := guard.CheckPrivileges(admin, creator, []uuid.UUID{private}, []credential.Privilege{credential.PrivilegeRead(), deniedPrivilege})
 		require.NoError(t, err)
-		require.Equal(t, []bool{true, false, false}, got)
+		require.Equal(t, []bool{true, false}, got)
 		evals, _ := tracer.take()
 		require.Equal(t, 1, evals)
-		allowed, err := guard.CheckPrivilege(admin, creator, private, "internal")
+		allowed, err := store.Credentials().HasPrivilege(admin, creator, private, undeclared)
 		require.NoError(t, err)
 		require.False(t, allowed)
+		// The entity check asks an undeclared label as a batch with no question: one bound evaluation, no answer.
+		tracer.take()
+		got, err = guard.CheckPrivileges(admin, creator, []uuid.UUID{private}, nil)
+		require.NoError(t, err)
+		require.Empty(t, got)
+		evals, _ = tracer.take()
+		require.Equal(t, 1, evals)
 	})
 	outsider := app.WithActor(ctx, actors[1].actor)
 	// the plan catalogue's one gate is READ on the licensing node, which registered users hold (grant 206),
@@ -205,6 +218,16 @@ func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
 		require.ErrorIs(t, err, domain.ErrNotFound)
 		require.Equal(t, uuid.Nil, id)
 	})
+	t.Run("undeclared setting privilege keeps the visibility mask", func(t *testing.T) {
+		_, err := owner.Exec(ctx, `INSERT INTO attribute_type(namespace,name,kind,options)
+ VALUES('core','fixture_bad_privilege','setting','{"privileges":{"write":"update-content"}}')`)
+		require.NoError(t, err)
+		settings := &app.SettingsService{Tx: store}
+		_, err = settings.SetSetting(admin, private, "core", "fixture_bad_privilege", nil)
+		require.ErrorIs(t, err, domain.ErrForbidden)
+		_, err = settings.SetSetting(outsider, private, "core", "fixture_bad_privilege", nil)
+		require.ErrorIs(t, err, domain.ErrNotFound)
+	})
 
 	mutate, err := owner.Begin(ctx)
 	require.NoError(t, err)
@@ -219,11 +242,14 @@ func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
 	require.Less(t, notLive, allowed, "held credentials of users who are not live stop counting")
 	require.Positive(t, refusedBindings, "a user who is not live can no longer act for the organization")
 	delegated := app.WithActor(ctx, actors[4].actor)
-	for _, asked := range [][]string{{"internal"}, {}} {
+	for _, asked := range [][]credential.Privilege{{credential.PrivilegeRead()}, {}} {
 		_, err := guard.CheckPrivileges(delegated, org, []uuid.UUID{private}, asked)
 		require.Error(t, err)
 		require.Equal(t, "42501", sqlState(err))
 	}
+	_, err = store.Credentials().HasPrivilege(delegated, org, private, undeclared)
+	require.Error(t, err)
+	require.Equal(t, "42501", sqlState(err))
 	t.Logf("users not live: %d allowed, %d refused at the binding", notLive, refusedBindings)
 }
 
@@ -232,7 +258,7 @@ func checkGuardBatchBudget(ctx context.Context, t *testing.T, guard *app.AuthzGu
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	for _, target := range []uuid.UUID{deep, entity.PlatformID} {
-		_, err := guard.CheckPrivilege(bounded, creator, target, "READ")
+		_, err := guard.CheckPrivilege(bounded, creator, target, credential.PrivilegeRead())
 		require.NoError(t, err, "bounded point query on %s", target)
 	}
 	for _, size := range []int{1, 20, 200} {
@@ -241,7 +267,7 @@ func checkGuardBatchBudget(ctx context.Context, t *testing.T, guard *app.AuthzGu
 			targets = append(targets, uuid.New())
 		}
 		tracer.take()
-		answers, err := guard.CheckPrivileges(bounded, creator, targets, []string{"READ", "READ_META"})
+		answers, err := guard.CheckPrivileges(bounded, creator, targets, []credential.Privilege{credential.PrivilegeRead(), credential.PrivilegeReadMeta()})
 		require.NoError(t, err)
 		require.Len(t, answers, 2*size)
 		evals, demands := tracer.take()
@@ -251,7 +277,7 @@ func checkGuardBatchBudget(ctx context.Context, t *testing.T, guard *app.AuthzGu
 }
 
 func compareGuardDecisions(ctx context.Context, t *testing.T, guard *app.AuthzGuard,
-	tracer *demandTracer, targets []uuid.UUID, privileges []string,
+	tracer *demandTracer, targets []uuid.UUID, privileges []credential.Privilege,
 	fullSet func(context.Context, uuid.UUID) (map[string]bool, error),
 ) (allowed, denied, refusedBindings int) {
 	t.Helper()
@@ -269,7 +295,7 @@ func compareGuardDecisions(ctx context.Context, t *testing.T, guard *app.AuthzGu
 			byTarget[target] = want
 		}
 		for _, privilege := range privileges {
-			expected = append(expected, want[privilege])
+			expected = append(expected, want[privilege.String()])
 		}
 	}
 
@@ -279,7 +305,7 @@ func compareGuardDecisions(ctx context.Context, t *testing.T, guard *app.AuthzGu
 		require.Error(t, err)
 		require.Equal(t, sqlState(refused), sqlState(err))
 		for _, target := range targets {
-			_, err := guard.CheckPrivilege(ctx, subject, target, "READ")
+			_, err := guard.CheckPrivilege(ctx, subject, target, credential.PrivilegeRead())
 			require.Error(t, err)
 			require.Equal(t, sqlState(refused), sqlState(err))
 		}

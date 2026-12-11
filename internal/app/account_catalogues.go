@@ -10,11 +10,12 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
 type CatalogueCreation struct {
-	Privilege      string
+	Privilege      credential.Privilege
 	Available      bool
 	Listed         bool
 	DiscoveryScope string
@@ -93,7 +94,7 @@ func admitCatalogueCreation(ctx context.Context, tx CreationTx, node NewEntity) 
 		return policy, nil
 	}
 	// The licence manager has a capacity exception after CREATE is established.
-	override, err := grants.HasPrivilege(ctx, node.Author, node.Parent, "ACCOUNT_LICENSE_MANAGE")
+	override, err := grants.HasPrivilege(ctx, node.Author, node.Parent, credential.PrivilegeAccountLicenseManage())
 	if err == nil && !override {
 		err = domain.ErrEntitlement
 	}
@@ -145,7 +146,7 @@ func (s Creation) UpdateCatalogue(ctx context.Context, in CatalogueUpdate) error
 		if err != nil {
 			return err
 		}
-		allowed, err := tx.Credentials().HasPrivilege(ctx, actor, in.ID, privilegeUpdate)
+		allowed, err := tx.Credentials().HasPrivilege(ctx, actor, in.ID, credential.PrivilegeUpdate())
 		if err != nil {
 			return err
 		}
@@ -229,7 +230,7 @@ func (s Creation) RetireCatalogue(ctx context.Context, id uuid.UUID, template bo
 
 // Legacy records a platform resource audit for the operator's CFA path.
 func auditCatalogueRetirement(ctx context.Context, tx Transaction, root *entity.Entity) error {
-	platform, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, "PLATFORM_CONTENT_FULL_ACCESS")
+	platform, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, credential.PrivilegePlatformContentFullAccess())
 	if err != nil || !platform {
 		return err
 	}

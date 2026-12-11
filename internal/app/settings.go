@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,7 +19,8 @@ import (
 
 type SettingType struct {
 	ID             uuid.UUID
-	WritePrivilege string
+	WritePrivilege credential.Privilege
+	InternalOnly   bool
 	Etype          []AuthorizationEntityType
 	HasSchema      bool
 }
@@ -65,14 +67,17 @@ func (s *SettingsService) SetSetting(ctx context.Context, id uuid.UUID, namespac
 func admitDeclaredSetting(ctx context.Context, tx SettingsTx, id uuid.UUID, namespace, name string, requireVisibility bool) (SettingType, error) {
 	st, ok, err := tx.GetSettingType(ctx, namespace, name)
 	if err != nil {
+		// Keep the target's visibility mask on a declaration error.
+		if ok && requireVisibility {
+			return st, cmp.Or(requireDemands(ctx, tx, id), err)
+		}
 		return st, err
 	}
 	author := VerdictActor(ctx)
-	internalOnly := st.WritePrivilege == "internal"
 	// Mask invisible targets even for unknown or internal-only settings.
 	switch {
-	case !ok, st.WritePrivilege == "", internalOnly:
-		if id != author || internalOnly {
+	case !ok, st.WritePrivilege == (credential.Privilege{}), st.InternalOnly:
+		if id != author || st.InternalOnly {
 			if err := requireDemands(ctx, tx, id); err != nil {
 				return st, err
 			}
@@ -84,12 +89,12 @@ func admitDeclaredSetting(ctx context.Context, tx SettingsTx, id uuid.UUID, name
 	case !requireVisibility:
 		// The platform is a known singleton. Settings administration does not imply platform READ.
 		allowed, err := tx.Credentials().HasPrivilege(ctx, author, id, st.WritePrivilege)
-		if err == nil && !allowed {
-			err = domain.ErrForbidden
+		if !allowed {
+			return st, cmp.Or(err, domain.ErrForbidden)
 		}
 		return st, err
 	default:
-		if err := requireDemands(ctx, tx, id, st.WritePrivilege); err != nil {
+		if err := requireDemands(ctx, tx, id, st.WritePrivilege.String()); err != nil {
 			return st, err
 		}
 	}

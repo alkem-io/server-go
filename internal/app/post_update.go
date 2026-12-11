@@ -14,6 +14,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -65,7 +66,7 @@ type PostWriteRepository interface {
 
 func (s *PostService) SetPublisher(ctx context.Context, id uuid.UUID, publisher *uuid.UUID, at *time.Time) error {
 	return s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
-		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), id, "UPDATE_CALLOUT_PUBLISHER")
+		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), id, credential.PrivilegeUpdateCalloutPublisher())
 		if err != nil {
 			return err
 		}

@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
@@ -56,7 +57,7 @@ func (s *SpaceWriteService) MoveSpace(ctx context.Context, id, parent uuid.UUID,
 }
 
 func requirePlatformResourceOffer(ctx context.Context, tx Transaction) error {
-	allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, "TRANSFER_RESOURCE_OFFER")
+	allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, credential.PrivilegeTransferResourceOffer())
 	if err != nil {
 		return err
 	}
@@ -99,7 +100,7 @@ func admitSpaceHost(ctx context.Context, tx Transaction, account uuid.UUID) (uui
 	if len(plans) == 0 {
 		return uuid.Nil, domain.ErrEntitlement
 	}
-	allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), account, "ACCOUNT_LICENSE_MANAGE")
+	allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), account, credential.PrivilegeAccountLicenseManage())
 	if err != nil {
 		return uuid.Nil, err
 	}

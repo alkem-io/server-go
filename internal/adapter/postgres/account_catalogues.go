@@ -11,15 +11,23 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 func (t *graphCreationTx) CatalogueCreation(ctx context.Context, account uuid.UUID, kind app.AuthorizationEntityType) (app.CatalogueCreation, error) {
 	row, err := t.q.ReadCatalogueCreation(ctx, sqlc.ReadCatalogueCreationParams{
 		EntityType: sqlc.AuthzEntityType(kind), Account: account,
 	})
+	if err != nil {
+		return app.CatalogueCreation{}, mapErr(err)
+	}
+	privilege, err := credential.ParsePrivilege(row.Privilege)
+	if err != nil {
+		return app.CatalogueCreation{}, domain.ErrForbidden
+	}
 	return app.CatalogueCreation{
-		Privilege: row.Privilege, Available: row.Available, Listed: row.Listed, DiscoveryScope: row.DiscoveryScope,
-	}, mapErr(err)
+		Privilege: privilege, Available: row.Available, Listed: row.Listed, DiscoveryScope: row.DiscoveryScope,
+	}, nil
 }
 
 func (t *graphCreationTx) Hub(ctx context.Context, in app.NewEntity, subdomain string, policy app.CatalogueCreation) error {

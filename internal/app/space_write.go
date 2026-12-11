@@ -184,8 +184,9 @@ func (s *SpaceWriteService) SetSpaceAudience(ctx context.Context, id uuid.UUID, 
 // SpaceStatusEdge is the declared space lifecycle edge an event takes from a space's stored status: its next status and
 // privilege, both empty when the event is undeclared there; Root is false for a subspace.
 type SpaceStatusEdge struct {
-	Root            bool
-	Next, Privilege string
+	Root      bool
+	Next      string
+	Privilege credential.Privilege
 }
 
 // SetSpaceStatus (legacy adminUpdateSpaceVisibility, space.resolver.mutations.ts:197-240): a declared event moves
@@ -235,7 +236,7 @@ func writer(ctx context.Context) error {
 // is forbidden.
 func requireDemands(ctx context.Context, auth BoundAuthorization, target uuid.UUID, privileges ...string) error {
 	demands := make([]AuthorizationDemand, 0, 1+len(privileges))
-	demands = append(demands, AuthorizationDemand{target, AuthorizationPrivilege(credential.PrivilegeRead)})
+	demands = append(demands, AuthorizationDemand{target, AuthorizationPrivilege(credential.PrivilegeRead().String())})
 	for _, p := range privileges {
 		demands = append(demands, AuthorizationDemand{target, AuthorizationPrivilege(p)})
 	}

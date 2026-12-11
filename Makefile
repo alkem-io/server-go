@@ -8,7 +8,7 @@ ifneq ($(GO),)
 export PATH := $(dir $(GO)):$(shell $(GO) env GOPATH)/bin:$(PATH)
 endif
 
-.PHONY: test-coverage check-coverage build run test lint migrate-up migrate-down migrate-down-all migrate-version migrate-create sqlc docker gqlgen gen-connections gen-registry gen-migration check-gates check-types check-uuid-types schema-check generate
+.PHONY: test-coverage check-coverage build run test lint migrate-up migrate-down migrate-down-all migrate-version migrate-create sqlc docker gqlgen gen-connections gen-registry gen-privileges gen-migration check-gates check-types check-uuid-types schema-check generate
 
 build:
 	go build ./...
@@ -43,12 +43,13 @@ lint:
 	@LINT_FULL="$(LINT_FULL)" GOLANGCI_LINT_CACHE="$(CURDIR)/.cache/golangci-lint" python3 scripts/lint-go.py "$(LINT_BASE)"
 
 # All generators, in dependency order.
-generate: gen-migration gen-registry gen-connections sqlc gqlgen
+generate: gen-migration gen-registry gen-privileges gen-connections sqlc gqlgen
 
 # Generated code must be fresh (CI drift job).
 .PHONY: drift-checks
 drift-checks:
 	go run ./cmd/tools/gen-migration -check
+	go run ./cmd/tools/gen-privileges -check
 	go run ./cmd/tools/gen-connections
 	git diff --exit-code internal/adapter/graphql/schema/connections.gen.graphql
 	$(MAKE) sqlc && git diff --exit-code -- internal/adapter/postgres/sqlc/ internal/adapter/postgres/queries/
@@ -92,6 +93,10 @@ check-coverage:
 # Registry mirror (internal/kind/registry.gen.go) from the domain-model seeds.
 gen-registry:
 	go run ./cmd/tools/gen-registry
+
+# Privilege values (internal/domain/credential/privilege.gen.go) from the authz_privilege enum in db/schema.sql.
+gen-privileges:
+	go run ./cmd/tools/gen-privileges
 
 # The initial migration is a generated copy of db/schema.sql.
 gen-migration:

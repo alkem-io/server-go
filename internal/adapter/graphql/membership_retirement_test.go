@@ -19,6 +19,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
@@ -518,7 +519,7 @@ func TestRawCapabilitySetsOverHTTP(t *testing.T) {
 	org := inviteOrganization(t, f.pool, uuid.Nil, "W6 capability organization")
 	membershipSpaceFacts(t, f, f.space, `{"parent_rights_policy":"inherit","membership_policy":"open"}`)
 	const doc = `query($id:UUID!){node(id:$id){... on Space{can{privileges}} ... on Organization{can{privileges}}}}`
-	privileges := []string{"READ", "APPLY", "ASSIGN", "ASSIGN_VC_FROM_ACCOUNT"}
+	privileges := []credential.Privilege{credential.PrivilegeRead(), credential.PrivilegeApply(), credential.PrivilegeAssign(), credential.PrivilegeAssignVcFromAccount()}
 	for _, pair := range [][2]uuid.UUID{{f.admin, f.space}, {actor, f.space}, {actor, org}} {
 		ctx := app.WithActor(t.Context(), app.ActorContext{Requester: pair[0], Effective: pair[0]})
 		verdicts, err := f.store.Credentials().Decide(ctx, pair[0], []uuid.UUID{pair[1]}, privileges)
@@ -537,9 +538,9 @@ func TestRawCapabilitySetsOverHTTP(t *testing.T) {
 		require.Contains(t, result.Node.Can.Privileges, "READ")
 		for i, privilege := range privileges {
 			if verdicts[i] {
-				require.Contains(t, result.Node.Can.Privileges, privilege)
+				require.Contains(t, result.Node.Can.Privileges, privilege.String())
 			} else {
-				require.NotContains(t, result.Node.Can.Privileges, privilege)
+				require.NotContains(t, result.Node.Can.Privileges, privilege.String())
 			}
 		}
 	}
