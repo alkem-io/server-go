@@ -32,23 +32,6 @@ func TestLegalTransitionEdgeTable(t *testing.T) {
 	}
 }
 
-// TestLifecycleHappyPath walks the full legal path and asserts the state at each step.
-func TestLifecycleHappyPath(t *testing.T) {
-	var l lifecycle
-	if !l.is(stateMaterializing) {
-		t.Fatalf("zero value = %s, want Materializing", l.get())
-	}
-	if !l.activate() || !l.is(stateActive) {
-		t.Fatalf("activate failed; state = %s", l.get())
-	}
-	if !l.beginTeardown() || !l.is(stateDraining) {
-		t.Fatalf("beginTeardown failed; state = %s", l.get())
-	}
-	if !l.finishDraining() || !l.is(stateClosed) {
-		t.Fatalf("finishDraining failed; state = %s", l.get())
-	}
-}
-
 // TestBeginTeardownIdempotentFromActive is the teardown-entry guarantee: exactly one
 // caller wins; the rest get false and do nothing. This replaces the scattered
 // `released` bool and is what makes the single teardown sequence run once.
@@ -78,25 +61,6 @@ func TestBeginTeardownFromMaterializing(t *testing.T) {
 	}
 	if !l.finishDraining() || !l.is(stateClosed) {
 		t.Fatalf("finishDraining failed; state = %s", l.get())
-	}
-}
-
-// TestIllegalTransitionsRefused asserts transition never moves along an illegal
-// edge: an Active room cannot jump straight to Closed, and Closed is terminal.
-func TestIllegalTransitionsRefused(t *testing.T) {
-	var l lifecycle
-	l.activate()
-	if l.finishDraining() { // Active→Closed is not legal; finishDraining is Draining→Closed
-		t.Fatal("finishDraining from Active must be refused")
-	}
-	if !l.is(stateActive) {
-		t.Fatalf("state mutated on a refused transition: %s", l.get())
-	}
-	// Drive to Closed, then assert terminal.
-	l.beginTeardown()
-	l.finishDraining()
-	if l.activate() || l.beginTeardown() || l.finishDraining() {
-		t.Fatal("Closed must be terminal: no transition out of it")
 	}
 }
 

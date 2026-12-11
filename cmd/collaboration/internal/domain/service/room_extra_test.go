@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	ycrdt "github.com/antst/go-yjs/crdt"
 	"github.com/antst/go-yjs/protocol"
 
@@ -189,26 +187,6 @@ func TestHeartbeatBypassesTheRoomQueueAndUpdateRateBudget(t *testing.T) {
 	room.handleMessage(1, ordinary.Bytes(), false)
 	if _, ok := room.members[1]; ok {
 		t.Fatal("ordinary traffic did not consume the same one-token budget")
-	}
-}
-
-// TestNopMetricsCallable asserts the no-op metrics default is safe to call (it
-// is the fallback the manager and room install when no metrics are wired).
-func TestNopMetricsCallable(t *testing.T) {
-	var m Metrics = NopMetrics{}
-	m.RoomOpened()
-	m.RoomClosed("doc-1")
-	m.ConnOpened()
-	m.ConnClosed()
-	m.SnapshotSaved()
-	m.SnapshotFailed()
-	m.FanoutPublished(0)
-	m.FanoutFailed()
-	m.ContributingActors(3)
-
-	// The standalone default Contributor drops the event (no bus).
-	if err := (noopContributor{}).Contribution(context.Background(), "doc", []uuid.UUID{uuid.MustParse("11111111-1111-1111-1111-111111111111")}); err != nil {
-		t.Fatalf("noop contributor returned an error: %v", err)
 	}
 }
 

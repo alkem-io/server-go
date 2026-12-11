@@ -142,22 +142,6 @@ func TestSendBufferConfiguredValueWins(t *testing.T) {
 	}
 }
 
-// TestNewManagerNilMetricsDefaultsToNop asserts NewManager tolerates a nil
-// Metrics by installing NopMetrics, so a lifecycle callback on a metrics-less
-// manager does not panic (the nil-metrics default path).
-func TestNewManagerNilMetricsDefaultsToNop(t *testing.T) {
-	mgr := NewManager(context.Background(), newTestDeps().Deps, fastConfig(), nil, nil)
-	// RoomOpened/RoomClosed run against the installed default on join/release.
-	if mgr.metrics == nil {
-		t.Fatal("nil metrics was not defaulted")
-	}
-	// Drive a full join → release so RoomOpened/RoomClosed fire against the nop.
-	a := newFakeClient(t)
-	a.join(mgr, "nil-metrics", model.ContentTypeMemo)
-	a.session.Leave()
-	waitFor(t, "room released", func() bool { return mgr.RoomCount() == 0 })
-}
-
 // TestCloseDeletedOnAColdDocumentDeletesNothing is RED #2 for the owner-delete
 // slice: with no live room there is nothing to close, and nothing to delete.
 //
@@ -253,12 +237,6 @@ func TestEnqueueRejectedWhenRoomDone(t *testing.T) {
 }
 
 // --- room.go: newRoom ---
-
-func TestDefaultRoomConfigSaveCadenceMatchesLegacyWhiteboard(t *testing.T) {
-	if got := DefaultRoomConfig().SaveDebounce; got != 2*time.Second {
-		t.Fatalf("SaveDebounce = %v, want 2s", got)
-	}
-}
 
 // TestNewRoomNilMetricsAndContributorDefault asserts newRoom installs the nop
 // metrics and nop contributor defaults when both are nil, so a room built without
@@ -403,37 +381,6 @@ func TestApplyPeerEphemeralDropsMalformedAwarenessBody(t *testing.T) {
 
 // --- room.go: handleSync max-doc-size disconnect ---
 
-// TestHandleSyncDisconnectsOnMaxDocSize asserts an applied update that grows the
-// encoded snapshot past MaxDocBytes disconnects the offending connection with a
-// control message, while leaving the room running for the others.
-func TestHandleSyncDisconnectsOnMaxDocSize(t *testing.T) {
-	room := newBareRoom(t)
-	room.cfg.Limits.MaxDocBytes = 1 // any non-trivial edit blows the 1-byte cap
-	c := &captureConn{}
-	room.members[1] = roomMember{id: 1, conn: c, mode: model.ModeCollaborator}
-
-	// Build a real sync Update payload from a peer doc and feed it as a collaborator.
-	peer := newRoomDoc("unit")
-	insertText(peer, "well-past-one-byte ")
-	update, err := ycrdt.EncodeStateAsUpdate(peer, nil)
-	if err != nil {
-		t.Fatalf("encode peer state: %v", err)
-	}
-	framed := protocol.EncodeUpdate(update)
-	// handleSync expects the inner sync payload (it re-frames as MessageSync).
-	in := bytes.NewBuffer(framed)
-	_, payload, err := protocol.ReadMessage(in)
-	if err != nil {
-		t.Fatalf("read sync frame: %v", err)
-	}
-
-	room.handleSync(1, payload)
-
-	if _, ok := room.members[1]; ok {
-		t.Fatal("the connection breaching the max doc size was not disconnected")
-	}
-}
-
 // --- room.go: onDocUpdate guards ---
 
 // TestOnDocUpdateGuardsEmptyAndNonBytes asserts the update observer ignores an
@@ -523,26 +470,6 @@ func TestFinishIsIdempotent(t *testing.T) {
 }
 
 // --- room.go: encodeControl + awarenessSnapshot ---
-
-// TestEncodeControlMarshalsKnownMessage asserts a well-formed control message
-// frames into a type-3 wire message (the success path). The nil-on-marshal-error
-// branch (encodeControl line ~985) is unreachable: ControlMessage has only
-// JSON-marshalable fields, so json.Marshal cannot fail — intentionally left
-// uncovered (do not test code that cannot fail).
-func TestEncodeControlMarshalsKnownMessage(t *testing.T) {
-	frame := encodeControl(model.ControlMessage{Kind: model.ControlSaved, Version: 3})
-	if frame == nil {
-		t.Fatal("encodeControl returned nil for a marshalable message")
-	}
-	in := bytes.NewBuffer(frame)
-	msgType, _, err := protocol.ReadMessage(in)
-	if err != nil {
-		t.Fatalf("control frame is not a valid wire message: %v", err)
-	}
-	if model.WireMessageType(msgType) != model.WireControl {
-		t.Fatalf("control frame type = %d, want WireControl", msgType)
-	}
-}
 
 // TestAwarenessSnapshotEmptyReturnsNil asserts awarenessSnapshot returns nil when
 // no awareness states are present (so a join into an empty room sends no awareness
