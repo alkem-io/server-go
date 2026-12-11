@@ -336,6 +336,43 @@ func unsetDocumentOpen(t *testing.T) {
 // stated actor with its name and language (legacy collaboraEditorUrl), each container refusal keeps its meaning, a collab
 // document's session is core's signed token with the reader's role, and a reader without READ gets NOT_FOUND.
 // Covers WOPI and collab availability without minting a session.
+func TestDocumentCreatorIsServedOnStandaloneAndPostDocument(t *testing.T) {
+	f := newDocumentFixture(t)
+	type document struct {
+		CreatedBy *struct {
+			ID    uuid.UUID
+			About *struct{ DisplayName string }
+		}
+	}
+	tests := []struct {
+		id    uuid.UUID
+		query string
+	}{
+		{f.whiteboard, `query($id:UUID!){node(id:$id){... on Document{createdBy{id about{displayName}}}}}`},
+		{f.memoPost, `query($id:UUID!){node(id:$id){... on Post{content{... on DocumentContent{document{createdBy{id about{displayName}}}}}}}}`},
+	}
+	for i, c := range tests {
+		var data struct {
+			Node *struct {
+				document
+				Content *struct{ Document *document }
+			}
+		}
+		require.Empty(t, f.call(t, f.member, c.query, map[string]any{"id": c.id}, &data))
+		require.NotNil(t, data.Node)
+		got := data.Node.document
+		if i == 1 {
+			require.NotNil(t, data.Node.Content)
+			require.NotNil(t, data.Node.Content.Document)
+			got = *data.Node.Content.Document
+		}
+		require.NotNil(t, got.CreatedBy)
+		require.Equal(t, f.admin, got.CreatedBy.ID)
+		require.NotNil(t, got.CreatedBy.About)
+		require.Equal(t, "Doc Opener", got.CreatedBy.About.DisplayName)
+	}
+}
+
 func TestOpenDocumentIsServedForWOPIAndCollabDocuments(t *testing.T) {
 	unsetDocumentOpen(t)
 	container := &fakeFileContainer{status: http.StatusOK, healthy: true}

@@ -519,6 +519,8 @@ type Document struct {
 	Engine               string              `json:"engine"`
 	Role                 DocRole             `json:"role"`
 	About                *About              `json:"about,omitempty"`
+	CreatedBy            Actor               `json:"createdBy,omitempty"`
+	PreviewSettings      any                 `json:"previewSettings,omitempty"`
 	ContentVersion       int                 `json:"contentVersion"`
 	ContentFile          *File               `json:"contentFile,omitempty"`
 	Preview              *File               `json:"preview,omitempty"`

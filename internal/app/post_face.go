@@ -50,7 +50,7 @@ var (
 	postFaceFields = []string{"responseKind", "responsePolicy", "responseDefaults", "commentsEnabled", "links", "parentPost",
 		"status", "publishedAt", "updatedAt", "availableEvents", "responseCount", "content", "reactions", "contributors", "counts", "selectedIds"}
 	documentFaceFields = []string{"docType", "role", "about", "preview", "contentFile", "engine", "updatePolicy",
-		"updatedAt", "contentVersion", "draftExpiresAt", "versions", "can", "attestations"} // about: a document serves it only when standalone, a face value
+		"updatedAt", "contentVersion", "draftExpiresAt", "versions", "can", "attestations", "createdBy", "previewSettings"} // about: a document serves it only when standalone, a face value
 )
 
 // FieldsWithFaceDependencies adds the engine needed by saveServiceAvailable. The original selection still binds the cursor.
@@ -168,9 +168,8 @@ func (s *SubtreeService) readPostFaceReferences(ctx context.Context, headers Boo
 			return err
 		}
 	}
-	if selection.Issuers || selection.PostFields.Issuers {
-		actors = attestationIssuers(headers, actors)
-	}
+	actors = documentActors(headers, actors, slices.Contains(selection.Fields, "createdBy") ||
+		slices.Contains(selection.PostFields.DocumentFields, "createdBy"), selection.Issuers || selection.PostFields.Issuers)
 	query := SubtreeQuery{IDs: nodes, Actors: actors, Selection: selection}
 	var public map[uuid.UUID]*PublicActor
 	if len(contributors) > 0 {
@@ -248,15 +247,26 @@ func (s *SubtreeService) applyFaces(ctx context.Context, headers BootDocument, s
 	return nil
 }
 
-// attestationIssuers adds the read documents' attestation issuers the page has yet to admit.
-func attestationIssuers(headers BootDocument, actors []uuid.UUID) []uuid.UUID {
+// documentActors adds selected actor references the page has yet to admit.
+func documentActors(headers BootDocument, actors []uuid.UUID, creators, issuers bool) []uuid.UUID {
+	if !creators && !issuers {
+		return actors
+	}
+	add := func(id *uuid.UUID) {
+		if id != nil && headers.Actor(*id) == nil && !slices.Contains(actors, *id) {
+			actors = append(actors, *id)
+		}
+	}
 	for _, header := range headers {
 		if header.Document == nil {
 			continue
 		}
-		for _, a := range header.Document.Attestations {
-			if a.Issuer != nil && headers.Actor(*a.Issuer) == nil && !slices.Contains(actors, *a.Issuer) {
-				actors = append(actors, *a.Issuer)
+		if creators {
+			add(header.Document.CreatedBy)
+		}
+		if issuers {
+			for _, a := range header.Document.Attestations {
+				add(a.Issuer)
 			}
 		}
 	}
