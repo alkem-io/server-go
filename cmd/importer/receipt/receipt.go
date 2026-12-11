@@ -35,6 +35,18 @@ type FileCopy struct {
 	Reason    string     `json:"reason"`
 }
 
+type IDMapping struct {
+	SourceID uuid.UUID `json:"source_id"`
+	TargetID uuid.UUID `json:"target_id"`
+}
+
+type ReferenceFailure struct {
+	SourceID    uuid.UUID  `json:"source_id"`
+	Family      string     `json:"family"`
+	ReferenceID *uuid.UUID `json:"reference_id,omitempty"`
+	EventKey    string     `json:"event_key,omitempty"`
+}
+
 type Count struct {
 	Read, Written, Skipped int64
 	SkippedIDs, AlteredIDs []uuid.UUID
@@ -44,6 +56,8 @@ type Count struct {
 	Refusals               map[string]Refusal   `json:",omitempty"`
 	URLChanges             []URLChange          `json:",omitempty"`
 	FileCopies             []FileCopy           `json:",omitempty"`
+	Mappings               []IDMapping          `json:",omitempty"`
+	ReferenceFailures      []ReferenceFailure   `json:",omitempty"`
 }
 
 type Report map[string]Count

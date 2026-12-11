@@ -139,7 +139,8 @@ DECLARE import_history_report CURSOR FOR WITH event_counts AS (
    SELECT jsonb_object_agg(refusal,jsonb_build_object('Count',n))
     FROM (SELECT refusal,count(*) n FROM import_favourites WHERE refusal IS NOT NULL GROUP BY refusal) f),'{}'))
    FROM import_favourites),
-  'EXT01/unmapped_rooms',jsonb_build_object('Skipped',jsonb_array_length($1::jsonb->'unknown_rooms'),'SkippedIDs',$1::jsonb->'unknown_rooms'),
+  'EXT01/unmapped_rooms',jsonb_build_object('Skipped',jsonb_array_length($1::jsonb->'unknown_rooms'),
+   'SkippedIDs',$1::jsonb->'unknown_rooms','FailureReasons',$1::jsonb->'unknown_room_reasons'),
   'MSG01/read_state/source_consumed',(SELECT jsonb_build_object('Read',count(*)) FROM read_outcomes WHERE consumed),
   'MSG01/read_state/reanchored',(SELECT jsonb_build_object('Written',count(*),'SourceEventKeys',array_agg(source_key ORDER BY source_key))
    FROM import_read_marker_writes WHERE reanchored),

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/cmd/importer/actors"
+	importreceipt "github.com/alkem-io/server-go/cmd/importer/receipt"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -20,6 +21,7 @@ func TestImporterDirectRoomIdentityAndMembers(t *testing.T) {
 	ctx := t.Context()
 	messaging, keeper, shared, other := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	group, singleDirect, emptyGroup, emptyDirect := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	missingAlias, ambiguousAlias, sharedHistory := uuid.New(), uuid.New(), uuid.New()
 	peer, member := f.users[0].ID, f.users[1].ID
 	longTitle := strings.Repeat("é", 129)
 	f.exec(t, `
@@ -32,7 +34,10 @@ func TestImporterDirectRoomIdentityAndMembers(t *testing.T) {
   ($5,'conversation_group',$11,'2015-02-03T04:05:06Z','2015-02-03T04:05:06Z',ARRAY[$9::uuid]),
   ($6,'conversation_direct',NULL,'2015-02-03T04:05:06Z','2015-02-03T04:05:06Z',ARRAY[$9::uuid]),
   ($7,'conversation_group','Empty','2015-02-03T04:05:06Z','2015-02-03T04:05:06Z','{}'),
-  ($8,'conversation_direct',NULL,'2015-02-03T04:05:06Z','2015-02-03T04:05:06Z','{}')
+  ($8,'conversation_direct',NULL,'2015-02-03T04:05:06Z','2015-02-03T04:05:06Z','{}'),
+  ($12,'conversation_group','Missing alias','2015-02-03T04:05:06Z','2015-02-03T04:05:06Z',ARRAY[$9::uuid]),
+  ($13,'conversation_group','Ambiguous alias','2015-02-03T04:05:06Z','2015-02-03T04:05:06Z',ARRAY[$9::uuid]),
+  ($14,'conversation_group','Shared history','2015-02-03T04:05:06Z','2015-02-03T04:05:06Z',ARRAY[$9::uuid])
  ), rooms AS (
   INSERT INTO room(id,version,"createdDate","updatedDate","messagesCount",type,"displayName")
   SELECT id,1,created_at,updated_at,0,kind,COALESCE(title,'') FROM input RETURNING id
@@ -42,17 +47,22 @@ func TestImporterDirectRoomIdentityAndMembers(t *testing.T) {
  )
  INSERT INTO conversation_membership("conversationId","actorId","createdAt")
  SELECT id,actor,'2015-02-03T04:05:06Z' FROM input JOIN conversations USING(id),unnest(participants) a(actor)`,
-		messaging, keeper, shared, other, group, singleDirect, emptyGroup, emptyDirect, peer, member, longTitle)
+		messaging, keeper, shared, other, group, singleDirect, emptyGroup, emptyDirect, peer, member, longTitle, missingAlias, ambiguousAlias, sharedHistory)
 	f.bindDSNs(t)
 	snapshot := testkit.EmptyDatabase(t)
 	_, err := snapshot.Exec(ctx, chatImportSnapshotSchema+`
- INSERT INTO rooms VALUES('!original:fixture.internal'),('!other:fixture.internal'),('!group:fixture.internal');
+ INSERT INTO rooms VALUES('!original:fixture.internal'),('!other:fixture.internal'),('!group:fixture.internal'),
+  ('!ambiguous:example.test'),('!alternate:example.test'),('!shared:example.test');
  INSERT INTO room_aliases VALUES
   ('#'||$1::uuid::text||':fixture.internal','!original:fixture.internal'),
   ('#'||$2::uuid::text||':fixture.internal','!original:fixture.internal'),
   ('#'||$3::uuid::text||':fixture.internal','!other:fixture.internal'),
   ('#'||$4::uuid::text||':fixture.internal','!group:fixture.internal'),
-  ('#'||$6::uuid::text||':fixture.internal','!original:fixture.internal');
+  ('#'||$6::uuid::text||':fixture.internal','!original:fixture.internal'),
+  ('#'||$8::uuid::text||':example.test','!ambiguous:example.test'),
+  ('#'||$8::uuid::text||':example.test','!alternate:example.test'),
+  ('#'||$9::uuid::text||':example.test','!shared:example.test'),
+  ('#'||$10::uuid::text||':example.test','!shared:example.test');
  WITH fixture(id,physical,ts,stream,reply) AS (VALUES
   ('$first','!original:fixture.internal',10,1,NULL::text),
   ('$other-first','!other:fixture.internal',20,2,NULL),
@@ -77,7 +87,7 @@ func TestImporterDirectRoomIdentityAndMembers(t *testing.T) {
  INSERT INTO room_tags VALUES
   ('@'||$5::uuid::text||':fixture.internal','!original:fixture.internal','m.favourite','{"order":0.5}'),
   ('@'||$5::uuid::text||':fixture.internal','!other:fixture.internal','m.favourite','{"order":0.25}')`,
-		pgx.QueryExecModeSimpleProtocol, keeper, shared, other, group, peer, singleDirect, member)
+		pgx.QueryExecModeSimpleProtocol, keeper, shared, other, group, peer, singleDirect, member, ambiguousAlias, sharedHistory, uuid.New())
 	require.NoError(t, err)
 	synapseDSN := filepath.Join(f.dir, "synapse.dsn")
 	writeFixtureDSN(t, synapseDSN, snapshot)
@@ -130,12 +140,21 @@ func TestImporterDirectRoomIdentityAndMembers(t *testing.T) {
 	require.NoError(t, err)
 	var result struct{ Counts actors.Report }
 	require.NoError(t, json.Unmarshal(raw, &result))
-	require.EqualValues(t, 4, result.Counts["MSG02"].Written)
+	require.EqualValues(t, 7, result.Counts["MSG02"].Written)
 	require.ElementsMatch(t, []uuid.UUID{singleDirect, emptyGroup, emptyDirect}, result.Counts["MSG02"].Refusals["room_member_cardinality"].IDs)
 	require.ElementsMatch(t, []uuid.UUID{shared, other}, result.Counts["MSG02/merged_direct_rooms"].AlteredIDs)
+	t.Run("merged room mappings", func(t *testing.T) {
+		require.ElementsMatch(t, []importreceipt.IDMapping{{SourceID: shared, TargetID: keeper}, {SourceID: other, TargetID: keeper}},
+			result.Counts["MSG02/merged_direct_rooms"].Mappings)
+	})
 	require.Equal(t, []uuid.UUID{group}, result.Counts["MSG02/shortened_group_titles"].AlteredIDs)
 	require.EqualValues(t, 7, result.Counts["MSG01"].Written)
-	require.Zero(t, result.Counts["EXT01/unmapped_rooms"].Skipped)
+	t.Run("alias refusal reasons", func(t *testing.T) {
+		require.EqualValues(t, 3, result.Counts["EXT01/unmapped_rooms"].Skipped)
+		require.Equal(t, map[uuid.UUID]string{
+			missingAlias: "missing_synapse_alias", ambiguousAlias: "ambiguous_synapse_alias", sharedHistory: "shared_synapse_history",
+		}, result.Counts["EXT01/unmapped_rooms"].FailureReasons)
+	})
 	markers := result.Counts["MSG01/read_state"]
 	require.EqualValues(t, 3, markers.Read)
 	require.EqualValues(t, 1, markers.Written)

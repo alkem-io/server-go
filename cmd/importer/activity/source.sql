@@ -6,8 +6,10 @@ WITH owners AS (
 )
 SELECT jsonb_build_object('rows',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',a.id,'row_id',a."rowId",'type',a.type,
  'actor',a."triggeredBy",'absent',NOT EXISTS(SELECT FROM public.actor x WHERE x.id=a."triggeredBy"),'subject',CASE a.type WHEN 'callout-link-added' THEN r.id ELSE a."resourceID" END,
- 'scope',o.owner,'message',a."messageID",'visibility',a.visibility,
+ 'source_subject',a."resourceID",'scope',o.owner,'collaboration',a."collaborationID",
+ 'message',a."messageID",'visibility',a.visibility,
  'created_at',a."createdDate") ORDER BY a."rowId")
  FROM admitted.activity a LEFT JOIN owners o ON o.collaboration=a."collaborationID"
  LEFT JOIN admitted.callout_contribution r ON a.type='callout-link-added' AND r."linkId"=a."resourceID"),'[]'),
- 'orphaned',ARRAY(SELECT id FROM import_classification.activity WHERE class='orphaned' ORDER BY id));
+ 'orphaned',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',a.id,'collaboration',a."collaborationID") ORDER BY a.id)
+ FROM import_classification.activity c JOIN public.activity a USING(id) WHERE c.class='orphaned'),'[]'));

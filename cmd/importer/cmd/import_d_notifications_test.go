@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/cmd/importer/actors"
+	importreceipt "github.com/alkem-io/server-go/cmd/importer/receipt"
 	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
@@ -89,6 +90,7 @@ func TestImporterInboxHistoryAndRefusals(t *testing.T) {
 	ctx := t.Context()
 	recipient, actor := f.users[1].ID, f.users[0].ID
 	recent, pruned, unmapped, leads := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	missingReference, missingRoom := uuid.New(), uuid.New()
 	_, err := f.source.Exec(ctx, `INSERT INTO in_app_notification
  (id,version,"rowId",type,state,category,"triggeredAt","receiverID","triggeredByID",payload)
  VALUES($1,1,1,'USER_MESSAGE','read','messages',now() AT TIME ZONE 'UTC',$4,$5,'{"discard":"old frozen display"}'),
@@ -97,11 +99,19 @@ func TestImporterInboxHistoryAndRefusals(t *testing.T) {
  ($6,1,4,'SPACE_LEAD_COMMUNICATION_MESSAGE','unread','space',now() AT TIME ZONE 'UTC',$4,$5,'{}')`,
 		recent, pruned, unmapped, recipient, actor, leads)
 	require.NoError(t, err)
+	body := "Callout comments"
+	callout := f.textCallout(t, f.spaces[0], &actor, "published", &body)
+	f.exec(t, `INSERT INTO room(id,version,"messagesCount",type,"displayName") VALUES($1,1,0,'callout','Empty comments room');
+ UPDATE callout SET "commentsId"=$1 WHERE id=$2;
+ INSERT INTO in_app_notification
+ (id,version,"rowId",type,state,category,"triggeredAt","receiverID","triggeredByID","roomID",payload)
+ VALUES($3,1,5,'USER_MESSAGE','unread','messages',now() AT TIME ZONE 'UTC',$4,$5,$1,'{}')`,
+		missingRoom, callout, missingReference, recipient, actor)
 	configPath := filepath.Join(t.TempDir(), "alkemio.yml")
 	require.NoError(t, os.WriteFile(configPath, []byte("core: {notifications: {inbox: {days: 2, cap: 1}}}\n"), 0o600))
 	t.Setenv("ALKEMIO_CONFIG_PATH", configPath)
 	f.bindDSNs(t)
-	output, err := f.run(t)
+	output, err := f.run(t, f.synapseCapture(t, map[uuid.UUID]bool{missingRoom: false})...)
 	require.NoError(t, err, string(output))
 
 	var id uuid.UUID
@@ -121,11 +131,13 @@ func TestImporterInboxHistoryAndRefusals(t *testing.T) {
 	require.NoError(t, err)
 	var receipt struct{ Counts actors.Report }
 	require.NoError(t, json.Unmarshal(raw, &receipt))
-	require.EqualValues(t, 4, receipt.Counts["NOT04"].Read)
+	require.EqualValues(t, 5, receipt.Counts["NOT04"].Read)
 	require.EqualValues(t, 2, receipt.Counts["NOT04"].Written)
 	require.Equal(t, []uuid.UUID{unmapped}, receipt.Counts["NOT04"].Refusals["unmapped_purpose"].IDs)
 	require.Equal(t, []uuid.UUID{leads}, receipt.Counts["NOT04"].Refusals["space_lead_message_dropped"].IDs)
 	require.Equal(t, []uuid.UUID{pruned}, receipt.Counts["notification/pruned"].AlteredIDs)
+	require.Equal(t, []importreceipt.ReferenceFailure{{SourceID: missingReference, Family: "room", ReferenceID: &missingRoom}},
+		receipt.Counts["NOT04"].ReferenceFailures)
 }
 
 func TestImporterWebPushRefusesUndeclaredStatus(t *testing.T) {
