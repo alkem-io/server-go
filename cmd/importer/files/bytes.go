@@ -31,6 +31,7 @@ type storedBlob struct {
 	Hash string
 	Name string
 	Size int64
+	svg  bool
 }
 
 func openStorage(ctx context.Context, targets []app.FileStorageTarget) (*importStorage, error) {

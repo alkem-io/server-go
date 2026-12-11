@@ -50,7 +50,9 @@ type setRolesResponse struct {
 	Errors []struct {
 		Message    string `json:"message"`
 		Extensions struct {
-			Code string `json:"code"`
+			Code  string `json:"code"`
+			Role  string `json:"role"`
+			Limit int    `json:"limit"`
 		} `json:"extensions"`
 	} `json:"errors"`
 }
@@ -202,7 +204,11 @@ func TestSetRolesTopLevelSpaceRefusesDirectMembership(t *testing.T) {
 // only owner cannot drop the role.
 func TestSetRolesKeepsTheRoleFloor(t *testing.T) {
 	f := newSetRolesFixture(t)
-	requireCode(t, f.setRoles(t, f.oowner, f.org, f.oowner, "associate"), "VALIDATION")
+	refusal := f.setRoles(t, f.oowner, f.org, f.oowner, "associate")
+	requireCode(t, refusal, "ORGANIZATION_OWNER_REQUIRED")
+	require.Equal(t, "owner", refusal.Errors[0].Extensions.Role)
+	require.Equal(t, 1, refusal.Errors[0].Extensions.Limit)
+	require.Equal(t, `the minimum for organization role "owner" is 1`, refusal.Errors[0].Message)
 	require.Contains(t, f.roles(t, f.oowner, f.org), "owner")
 }
 
@@ -466,14 +472,14 @@ func TestOrganizationDisassociatePreservesStewardsAndAccountRoles(t *testing.T) 
 		return result
 	}
 	require.NotEmpty(t, leave(f.stranger, f.org, &f.oowner, "associate").Errors)
-	requireCode(t, leave(f.oowner, f.org, nil, "owner"), "VALIDATION")
+	requireCode(t, leave(f.oowner, f.org, nil, "owner"), "ORGANIZATION_OWNER_REQUIRED")
 	requireCode(t, leave(f.admin, f.space, nil, "associate"), "VALIDATION")
 	require.Equal(t, roleIDs, f.roles(t, f.oowner, f.org))
 	require.Empty(t, leave(f.oowner, f.org, nil, "associate").Errors)
 	delete(roleIDs, "associate")
 	require.Equal(t, roleIDs, f.roles(t, f.oowner, f.org))
 	require.Equal(t, accountIDs, f.roles(t, f.oowner, f.orgAccount))
-	requireCode(t, leave(f.oowner, f.org, nil, "owner"), "VALIDATION")
+	requireCode(t, leave(f.oowner, f.org, nil, "owner"), "ORGANIZATION_OWNER_REQUIRED")
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM audit_entry WHERE action='leave' AND subject_id=$1
 	  AND payload->'removed'='["associate"]'::jsonb AND jsonb_array_length(payload->'revoked')=1`, f.oowner))
 }

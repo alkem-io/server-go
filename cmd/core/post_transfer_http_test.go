@@ -16,6 +16,29 @@ import (
 
 const transferPost = `mutation($id:UUID!,$space:UUID!){movePost(id:$id,parent:$space){post{id} to{id}}}`
 
+func TestTaskCreationAppearsInSpaceActivityOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	board, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("task_board", "Tasks", map[string]any{}, nil))
+	require.Empty(t, codes)
+	task, codes := postControlsCreate(t, f, f.member, board, postControlsBlueprint("task", "Prepare meeting", map[string]any{}, nil))
+	require.Empty(t, codes)
+	var fact app.OutboxMessage
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT id,kind,aggregate_id,payload,created_at,redelivery FROM outbox
+ WHERE aggregate_id=$1 AND kind='post.response.created.v1'`, task).Scan(&fact.ID, &fact.Kind, &fact.AggregateID, &fact.Payload, &fact.CreatedAt, &fact.Redelivery))
+	worker := app.WithActor(t.Context(), app.ActorContext{Requester: f.coreActor, Effective: f.coreActor})
+	outcome, err := f.store.MaterializeActivity(worker, fact)
+	require.NoError(t, err)
+	require.Equal(t, "applied", outcome)
+	const feed = `query($space:UUID!){spaceActivity(space:$space,types:["post-created"]){edges{node{type subject{id}}}}}`
+	var data map[string]any
+	require.Empty(t, f.call(t, f.admin, feed, map[string]any{"space": f.space}, &data))
+	encoded, err := json.Marshal(data)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"spaceActivity":{"edges":[{"node":{"type":"post-created","subject":{"id":"`+task.String()+`"}}}]}}`, string(encoded))
+}
+
 func TestCorePendingCalloutActivityFollowsTransferOverHTTP(t *testing.T) {
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)

@@ -335,7 +335,13 @@ func (c *spaceCopier) write(ctx context.Context, node *sourceNode, parent uuid.U
 	if level == 0 {
 		placed = c.plans
 	}
-	if _, err := writeSpaceBody(ctx, c.tx, entity, account, c.origin, node.Body, roles, placed, c.copyPost); err != nil {
+	body := node.Body
+	if c.origin != nil && account == nil {
+		if _, err := body.prepareSubspaceSidebar(); err != nil {
+			return err
+		}
+	}
+	if _, err := writeSpaceBody(ctx, c.tx, entity, account, c.origin, body, roles, placed, c.copyPost); err != nil {
 		return err
 	}
 	if err := c.tx.SpaceCopy(ctx, node.Target, parent, node.Body.Profile.Description); err != nil {
@@ -357,6 +363,49 @@ func (c *spaceCopier) write(ctx context.Context, node *sourceNode, parent uuid.U
 		}
 	}
 	return nil
+}
+
+// Subspace phases inherit the template's sidebar or receive the generic stage default. A
+// template without a space-wide sidebar uses the first phase's list for the shared sidebar.
+func (body *SpaceBody) prepareSubspaceSidebar() (json.RawMessage, error) {
+	body.Stages = slices.Clone(body.Stages)
+	var first json.RawMessage
+	for i, stage := range body.Stages {
+		var settings map[string]json.RawMessage
+		if err := json.Unmarshal(stage.Settings, &settings); err != nil {
+			return nil, err
+		}
+		sidebar := settings["sidebar"]
+		if sidebar == nil || string(sidebar) == "null" {
+			sidebar = json.RawMessage(genericStageSidebar)
+			if settings == nil {
+				settings = make(map[string]json.RawMessage)
+			}
+			settings["sidebar"] = sidebar
+			encoded, err := json.Marshal(settings)
+			if err != nil {
+				return nil, err
+			}
+			body.Stages[i].Settings = encoded
+		}
+		if i == 0 {
+			first = sidebar
+		}
+	}
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(body.Settings, &settings); err != nil {
+		return nil, err
+	}
+	if sidebar, explicit := settings["subspace_sidebar"]; explicit || first == nil {
+		return sidebar, nil
+	}
+	if settings == nil {
+		settings = make(map[string]json.RawMessage)
+	}
+	settings["subspace_sidebar"] = first
+	var err error
+	body.Settings, err = json.Marshal(settings)
+	return first, err
 }
 
 // visit calls fn on node and on every descendant write copies: admitted and readable.

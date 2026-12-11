@@ -82,7 +82,7 @@
     "template_slot",
     "user"
   ],
-  "graphql_types": 242,
+  "graphql_types": 243,
   "graphql_type_names": [
     "About",
     "AboutFacet",
@@ -221,6 +221,7 @@
     "NotificationDebounce",
     "NotificationEdge",
     "NotificationKindInfo",
+    "NotificationMessageMediaKind",
     "NotificationRecipientFace",
     "NotificationRecipientResult",
     "NotificationRecipientsInput",

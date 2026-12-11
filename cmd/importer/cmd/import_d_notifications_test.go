@@ -1,16 +1,29 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/cmd/importer/actors"
+	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
+	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
+	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
+	"github.com/alkem-io/server-go/internal/adapter/postgres"
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/testkit"
 )
 
 func TestImporterOtherHistoricalAuditCategories(t *testing.T) {
@@ -139,4 +152,112 @@ func TestImporterWebPushRefusesUndeclaredStatus(t *testing.T) {
 	require.EqualValues(t, 2, receipt.Counts["NOT02"].Read)
 	require.EqualValues(t, 1, receipt.Counts["NOT02"].Written)
 	require.Equal(t, []uuid.UUID{invalid}, receipt.Counts["NOT02"].Refusals["unknown_status"].IDs)
+}
+
+func TestImporterSpaceUpdateInboxText(t *testing.T) {
+	f := newImportFixture(t, "Update author", "Inbox recipient")
+	ctx := t.Context()
+	author, recipient := f.users[0].ID, f.users[1].ID
+	room, communication, refused := uuid.New(), uuid.New(), uuid.New()
+	f.exec(t, `INSERT INTO room(id,version,"messagesCount",type,"displayName") VALUES($1,1,1,'updates','Fixture updates');
+ INSERT INTO communication(id,version,"spaceID","displayName","updatesId") VALUES($2,1,$3,'Fixture updates',$1);
+ UPDATE community SET "communicationId"=$2 WHERE id=(SELECT "communityId" FROM space WHERE id=$3::uuid);
+ INSERT INTO in_app_notification(id,version,"rowId",type,state,category,"triggeredAt","receiverID","triggeredByID",payload,"spaceID","messageID")
+ VALUES($4,1,1,'SPACE_COMMUNICATION_UPDATE','read','space',now() AT TIME ZONE 'UTC',$5,$6,'{}',$3::uuid,'$update'),
+ ($7,1,2,'SPACE_COMMUNICATION_UPDATE','read','space',now() AT TIME ZONE 'UTC',$5,$6,'{}',$8,'$update')`,
+		room, communication, f.spaces[0], uuid.New(), recipient, author, refused, f.spaces[1])
+	snapshot := testkit.EmptyDatabase(t)
+	_, err := snapshot.Exec(ctx, chatImportSnapshotSchema+`
+ INSERT INTO rooms VALUES('!updates:fixture.internal');
+ INSERT INTO room_aliases VALUES('#'||$1::uuid::text||':fixture.internal','!updates:fixture.internal');
+ INSERT INTO events VALUES('$update','!updates:fixture.internal','m.room.message',1712345678000,1,'@'||$2::uuid::text||':fixture.internal',NULL,NULL,true,false);
+ INSERT INTO event_json VALUES('$update','!updates:fixture.internal','{"type":"m.room.message","content":{"msgtype":"m.text","body":"Fixture update text"}}','{}');`,
+		pgx.QueryExecModeSimpleProtocol, room, author)
+	require.NoError(t, err)
+	f.bindDSNs(t)
+	synapseDSN := filepath.Join(f.dir, "synapse.dsn")
+	writeFixtureDSN(t, synapseDSN, snapshot)
+	output, err := f.run(t, "--synapse-dsn-file", synapseDSN)
+	require.NoError(t, err, string(output))
+
+	space := f.importedSpaceID(t, f.spaces[0])
+	_, err = f.target.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role,issued_by)
+ VALUES($1,$2,'member',$1) ON CONFLICT DO NOTHING`, recipient, space)
+	require.NoError(t, err)
+	store := postgres.NewStore(pgscope.New(f.target), config.DefaultCorePolicy())
+	api := graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
+		Resolvers:  &resolver.Resolver{Svc: &app.Services{Notifications: &app.NotificationService{Repo: store.Notifications()}}},
+		Directives: resolver.Directives(),
+	}), false, false)
+	request := httptest.NewRequestWithContext(app.WithActor(ctx, app.ActorContext{Requester: recipient, Effective: recipient}),
+		http.MethodPost, "/graphql", bytes.NewBufferString(`{"query":"{notifications{edges{node{payload messageText}}}}"}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	api.ServeHTTP(response, request)
+	var message uuid.UUID
+	require.NoError(t, f.target.QueryRow(ctx, `SELECT id FROM message WHERE scope_id=$1`, room).Scan(&message))
+	var result struct {
+		Data   map[string]json.RawMessage
+		Errors []json.RawMessage
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+	require.Empty(t, result.Errors)
+	require.JSONEq(t, fmt.Sprintf(`{"edges":[{"node":{"messageText":"Fixture update text",
+ "payload":{"refs":{"actors":[%q],"spaces":[%q],"rooms":[%q],"messages":[%q]}}}}]}`, author, space, room, message), string(result.Data["notifications"]))
+	raw, err := os.ReadFile(f.output)
+	require.NoError(t, err)
+	var report struct{ Counts actors.Report }
+	require.NoError(t, json.Unmarshal(raw, &report))
+	require.Equal(t, []uuid.UUID{refused}, report.Counts["NOT04"].Refusals["missing_updates_room"].IDs)
+}
+
+func TestImporterInboxOutcomesAndActorOrder(t *testing.T) {
+	f := newImportFixture(t, "Performer", "Subject")
+	performer, subject := f.users[0].ID, f.users[1].ID
+	if performer.String() < subject.String() {
+		performer, subject = subject, performer
+	}
+	f.exec(t, `INSERT INTO in_app_notification
+ (id,version,"rowId",type,state,category,"triggeredAt","receiverID","triggeredByID",payload,"userID","contributorActorId")
+ SELECT uuid_generate_v4(),1,position,event,'read','space',
+ (now()+position*interval '1 second') AT TIME ZONE 'UTC',$1,$2,'{}',$1,$2
+ FROM unnest(ARRAY['ORGANIZATION_ADMIN_ASSOCIATE_INVITATION_ACCEPTED','ORGANIZATION_ADMIN_ASSOCIATE_INVITATION_DECLINED',
+ 'SPACE_ADMIN_USER_COMMUNITY_INVITATION_ACCEPTED','SPACE_ADMIN_USER_COMMUNITY_INVITATION_DECLINED',
+ 'SPACE_ADMIN_VIRTUAL_COMMUNITY_INVITATION_DECLINED','USER_SPACE_COMMUNITY_APPLICATION_DECLINED',
+ 'USER_SPACE_COMMUNITY_JOINED','USER_ORGANIZATION_ASSOCIATE_APPLICATION_APPROVED',
+ 'USER_ORGANIZATION_ASSOCIATE_APPLICATION_DECLINED']) WITH ORDINALITY AS event(event,position)`, subject, performer)
+	f.bindDSNs(t)
+	output, err := f.run(t)
+	require.NoError(t, err, string(output))
+
+	rows, err := f.target.Query(t.Context(), `SELECT t.name,n.payload FROM notification n
+ JOIN attribute_type t ON t.id=n.type_id WHERE n.recipient_id=$1 ORDER BY n.created_at`, subject)
+	require.NoError(t, err)
+	defer rows.Close()
+	for _, expected := range []struct{ purpose, outcome string }{
+		{"organization_admin_associate_invitation_response", "accepted"},
+		{"organization_admin_associate_invitation_response", "declined"},
+		{"space_admin_community_invitation_response", "accepted"},
+		{"space_admin_community_invitation_response", "declined"},
+		{"space_admin_community_invitation_response", "declined"},
+		{"user_membership_space_community_joined", "declined"},
+		{"user_membership_space_community_joined", ""},
+		{"user_membership_organization_associate_application_decided", "accepted"},
+		{"user_membership_organization_associate_application_decided", "declined"},
+	} {
+		require.True(t, rows.Next(), expected.purpose)
+		var purpose string
+		var payload []byte
+		require.NoError(t, rows.Scan(&purpose, &payload))
+		require.Equal(t, expected.purpose, purpose)
+		want := map[string]any{"refs": map[string]any{"actors": []uuid.UUID{performer, subject}}}
+		if expected.outcome != "" {
+			want["outcome"] = expected.outcome
+		}
+		wire, err := json.Marshal(want)
+		require.NoError(t, err)
+		assert.JSONEq(t, string(wire), string(payload), "%s with outcome %q", expected.purpose, expected.outcome)
+	}
+	require.False(t, rows.Next())
+	require.NoError(t, rows.Err())
 }

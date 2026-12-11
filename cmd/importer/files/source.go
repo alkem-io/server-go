@@ -32,6 +32,8 @@ type file struct {
 	Size          int64
 	MediaKey      *string
 	Refusal       string
+
+	CorrectedSVGMIME bool
 }
 
 type reference struct {

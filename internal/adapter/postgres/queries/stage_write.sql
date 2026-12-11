@@ -21,6 +21,12 @@ VALUES(sqlc.arg(id)::uuid,sqlc.arg(set_id)::uuid,sqlc.arg(value)::text,sqlc.narg
 UPDATE choice SET value=sqlc.arg(value)::text,description=sqlc.narg(description)::text,
  settings=sqlc.arg(settings)::jsonb WHERE id=sqlc.arg(id)::uuid;
 
+-- name: PatchWriteStage :exec
+UPDATE choice SET value=COALESCE(sqlc.narg(name)::text,value),description=COALESCE(sqlc.narg(description)::text,description),
+ settings=((CASE WHEN sqlc.arg(clear_sidebar)::boolean THEN settings-'sidebar' ELSE settings END)||sqlc.arg(settings)::jsonb)
+          -ARRAY(SELECT key FROM jsonb_each(sqlc.arg(settings)::jsonb) WHERE value='null'::jsonb)
+WHERE id=sqlc.arg(id)::uuid;
+
 -- name: DeleteWriteChoices :exec
 DELETE FROM choice WHERE choice_set_id=sqlc.arg(set_id)::uuid AND id=ANY(sqlc.arg(ids)::uuid[]);
 

@@ -1,21 +1,30 @@
 CREATE TEMP TABLE import_inbox_resolved ON COMMIT DROP AS
  SELECT n.id,n.state,n.created_at,n.recipient,n.purpose,n.type_id,
-  jsonb_build_object('refs',mapped.refs||CASE WHEN m.message_id IS NULL THEN '{}' ELSE
-    jsonb_build_object('messages',jsonb_build_array(m.message_id)) END) payload,
+  jsonb_build_object('refs',mapped.refs
+   ||CASE WHEN m.message_id IS NULL THEN '{}' ELSE jsonb_build_object('messages',jsonb_build_array(m.message_id)) END
+   ||CASE WHEN updates.target_id IS NULL THEN '{}' ELSE jsonb_build_object('rooms',jsonb_build_array(updates.target_id)) END)
+   ||CASE WHEN n.outcome IS NULL THEN '{}' ELSE jsonb_build_object('outcome',n.outcome) END payload,
   CASE WHEN n.refusal IS NOT NULL THEN n.refusal
    WHEN NULLIF(n.message_event,'') IS NOT NULL AND m.message_id IS NULL THEN 'unmapped_message'
-   WHEN mapped.missing THEN 'unmapped_reference' END refusal
+   WHEN mapped.missing THEN 'unmapped_reference'
+   WHEN n.purpose='space_communication_updates' AND updates.target_id IS NULL THEN 'missing_updates_room' END refusal
  FROM import_inbox n LEFT JOIN import_message_ids m ON m.event_id=NULLIF(n.message_event,'')
  CROSS JOIN LATERAL (
   SELECT COALESCE(jsonb_object_agg(kind,ids),'{}') refs,COALESCE(bool_or(missing),false) missing
   FROM (
-   SELECT r.kind,jsonb_agg(DISTINCT e.id ORDER BY e.id) FILTER(WHERE e.id IS NOT NULL) ids,bool_or(e.id IS NULL) missing
-   FROM jsonb_to_recordset(n.refs) r(kind text,family text,id uuid)
-   LEFT JOIN import_entity_ids b ON b.source_table=CASE WHEN r.kind='actors' THEN 'space' ELSE r.family END AND b.source_id=r.id
-   LEFT JOIN entity e ON e.id=CASE WHEN r.kind IN ('actors','organizations') THEN COALESCE(b.target_id,r.id) ELSE b.target_id END
-   GROUP BY r.kind
+   SELECT kind,jsonb_agg(id ORDER BY CASE WHEN kind='actors' THEN first_position END,id) FILTER(WHERE id IS NOT NULL) ids,
+    bool_or(id IS NULL) missing
+   FROM (
+    SELECT r.kind,e.id,min(r.position) first_position
+    FROM ROWS FROM (jsonb_to_recordset(n.refs) AS (kind text,family text,id uuid)) WITH ORDINALITY AS r(kind,family,id,position)
+    LEFT JOIN import_entity_ids b ON b.source_table=CASE WHEN r.kind='actors' THEN 'space' ELSE r.family END AND b.source_id=r.id
+    LEFT JOIN entity e ON e.id=CASE WHEN r.kind IN ('actors','organizations') THEN COALESCE(b.target_id,r.id) ELSE b.target_id END
+    GROUP BY r.kind,e.id
+   ) refs GROUP BY kind
   ) groups
- ) mapped;
+ ) mapped
+ LEFT JOIN import_rooms updates ON n.purpose='space_communication_updates'
+  AND updates.parent_id=(mapped.refs#>>'{spaces,0}')::uuid AND updates.kind='updates' AND updates.refusal IS NULL;
 
 -- FC3: allocate an event number and a version-5 identity without an outbox or delivery row.
 CREATE TEMP TABLE import_inbox_written ON COMMIT DROP AS

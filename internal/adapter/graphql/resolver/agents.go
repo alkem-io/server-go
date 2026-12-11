@@ -20,8 +20,8 @@ func (r *mutationResolver) CreateAgent(ctx context.Context, account uuid.UUID, b
 	return r.blueprintResult(ctx, result)
 }
 
-func (r *mutationResolver) UpdateAgent(ctx context.Context, id uuid.UUID, config any, knowledge *uuid.UUID, listed *bool, visibility *model.SearchVisibility) (*model.Agent, error) {
-	input := app.AgentWrite{ID: id, Knowledge: knowledge, Listed: listed}
+func (r *mutationResolver) UpdateAgent(ctx context.Context, id uuid.UUID, config any, knowledge *uuid.UUID, listed *bool, visibility *model.SearchVisibility, knowledgeContentsVisible *bool) (*model.Agent, error) {
+	input := app.AgentWrite{ID: id, Knowledge: knowledge, Listed: listed, KnowledgeContentsVisible: knowledgeContentsVisible}
 	if config != nil {
 		input.Config, _ = json.Marshal(config)
 	}
@@ -47,4 +47,8 @@ func (r *mutationResolver) UpdateAgent(ctx context.Context, id uuid.UUID, config
 
 func (r *agentResolver) Config(ctx context.Context, obj *model.Agent) (any, error) {
 	return r.Svc.Boot.ContributorConfig(ctx, obj.Header)
+}
+
+func (r *agentResolver) KnowledgeContentsVisible(ctx context.Context, obj *model.Agent) (*bool, error) {
+	return r.Svc.Boot.ContributorKnowledgeContentsVisible(ctx, obj.Header)
 }

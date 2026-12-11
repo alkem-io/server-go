@@ -1807,7 +1807,7 @@ func TestImporterNotificationPreferencesPublicCommand(t *testing.T) {
 		SourceKinds         []string            `json:"source_kinds"`
 	}
 	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT jsonb_object_agg(name,options) FROM attribute_type WHERE namespace='core' AND kind='notification'`).Scan(&purposes))
-	require.Len(t, purposes, 49)
+	require.Len(t, purposes, 50)
 	for _, entry := range f.catalog {
 		o := purposes[strings.TrimPrefix(entry[1], "core.")]
 		require.Equal(t, entry[2], o.Category)

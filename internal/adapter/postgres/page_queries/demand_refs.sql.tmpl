@@ -1,3 +1,5 @@
- UNION SELECT r.id,unnest(CASE WHEN r.ref='actor' AND 'privileges'=ANY(sqlc.narg(actor_fields)::text[])
+ UNION SELECT r.id,unnest(CASE WHEN r.ref='actor' AND 'privileges'=ANY(sqlc.narg(actor_fields)::text[]){{if eq . "post-faces"}}
+  OR r.entity_type='post' AND 'post.can.privileges'=ANY(sqlc.arg(can)::text[]){{end}}
   THEN enum_range(NULL::public.authz_privilege) ELSE '{READ,READ_META}'::public.authz_privilege[] END)
- FROM refs r WHERE r.ref NOT IN ('child','room_ref')
+ FROM refs r WHERE r.ref NOT IN ('child','room_ref'){{if eq . "post-faces"}}
+  OR r.entity_type='post' AND 'post.can.privileges'=ANY(sqlc.arg(can)::text[]){{end}}

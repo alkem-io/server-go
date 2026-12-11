@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/url"
 	"strings"
@@ -98,7 +99,7 @@ func validatePushRegistration(transport PushTransport, input PushRegistration) e
 			return domain.ErrInvalid
 		}
 		var keys WebPushKeys
-		if json.Unmarshal(input.Keys, &keys) != nil || keys.Auth == "" || keys.P256DH == "" {
+		if json.Unmarshal(input.Keys, &keys) != nil || !validWebPushKey(keys.P256DH, 65) || !validWebPushKey(keys.Auth, 16) {
 			return domain.ErrInvalid
 		}
 	case pushNative:
@@ -109,6 +110,18 @@ func validatePushRegistration(transport PushTransport, input PushRegistration) e
 		return domain.ErrInvalid
 	}
 	return nil
+}
+
+func validWebPushKey(key string, size int) bool {
+	encoding := base64.RawURLEncoding
+	if strings.HasSuffix(key, "=") {
+		encoding = base64.URLEncoding
+	}
+	if len(key) != encoding.EncodedLen(size) {
+		return false
+	}
+	decoded, err := encoding.Strict().DecodeString(key)
+	return err == nil && len(decoded) == size
 }
 
 func (s *NotificationService) ResetPushBadgeCount(ctx context.Context) error {

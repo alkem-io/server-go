@@ -372,13 +372,17 @@ func TestEntityChangedActors(t *testing.T) {
 	organization := organizations[0]
 	_, err := p.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, p.admin)
 	require.NoError(t, err)
-	park := func() error { return p.svc.ActorLifecycle.Park(p.as(p.admin), organization, app.ParkKept) }
+	park := func() error {
+		return p.svc.ActorLifecycle.Park(p.as(p.admin), organization, app.ParkActorRequest{Mode: app.ParkKept})
+	}
 	p.failsWhole(t, probeType, organization, park)
 	require.Equal(t, changed(organization), p.facts(t, park), "a parked actor leaves the index")
 	restore := func() error { return p.svc.ActorLifecycle.Restore(p.as(p.admin), organization) }
 	p.failsWhole(t, probeType, organization, restore)
 	require.Equal(t, changed(organization), p.facts(t, restore), "a restored actor returns to it")
-	scrub := func() error { return p.svc.ActorLifecycle.Park(p.as(p.admin), organizations[1], app.ParkScrub) }
+	scrub := func() error {
+		return p.svc.ActorLifecycle.Park(p.as(p.admin), organizations[1], app.ParkActorRequest{Mode: app.ParkScrub})
+	}
 	p.failsWhole(t, probeName, organizations[1], scrub)
 	require.Equal(t, changed(organizations[1]), p.facts(t, scrub), "a scrubbed actor's profile and labels are erased")
 }

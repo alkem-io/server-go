@@ -138,6 +138,41 @@ func TestIssuedInvitationEmail(t *testing.T) {
 	require.Equal(t, before, after)
 }
 
+func TestIssuedOrganizationInvitationEmail(t *testing.T) {
+	f := newInviteFixture(t)
+	org := inviteOrganization(t, f.pool, f.admin, "Invite organization")
+	ctx, pump := issuedNoticePump(t, f, requestNoticeFact)
+	const address = "unregistered@example.test"
+	answer := f.do(t, f.admin, inviteMutation, map[string]any{"resource": org, "input": map[string]any{
+		"emails": []string{address}, "roles": []string{"associate"}, "message": "Hello <team>",
+	}})
+	require.Empty(t, answer.Errors)
+	var result struct {
+		Invite []struct{ Request struct{ ID uuid.UUID } }
+	}
+	require.NoError(t, json.Unmarshal(answer.Data, &result))
+	require.Len(t, result.Invite, 1)
+	request := result.Invite[0].Request.ID
+	require.NotEqual(t, uuid.Nil, request)
+	first := pump(requestNoticeFact, org, 0)
+	const resend = `mutation($id:UUID!){resendInvitation(id:$id){id}}`
+	require.Empty(t, f.do(t, f.admin, resend, map[string]any{"id": request}).Errors)
+	second := pump(requestNoticeFact, org, first)
+	for _, id := range []int64{first, second} {
+		var purpose, destination string
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT purpose,destination_selector FROM notification_delivery WHERE outbox_id=$1 AND channel='email'`, id).Scan(&purpose, &destination))
+		require.Equal(t, "organization_associate_invitation_user_platform", purpose)
+		target, payload, err := kind.NotificationAttemptForKey(destination)(ctx, id, issuedOrigin, f.store)
+		require.NoError(t, err)
+		require.Equal(t, address, target)
+		subject, body := issuedEmailText(t, payload)
+		require.Equal(t, "Invitation to associate with Invite organization", subject)
+		for _, part := range []string{"Ada Admin", "associate", "Hello &lt;team&gt;", issuedOrigin + "/home?dialog=invitations"} {
+			require.Contains(t, body, part)
+		}
+	}
+}
+
 func issuedNotificationIntake(t *testing.T, ctx context.Context, worker *app.NotificationConsumer, store *postgres.Store, sources ...string) func(app.OutboxMessage) {
 	t.Helper()
 	url := config.IntegrationNATSURL()

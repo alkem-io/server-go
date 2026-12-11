@@ -48,7 +48,7 @@ type DocumentFaceRead struct {
 // postFaceFields and documentFaceFields are the selected fields the Post statement answers (posts.graphql Post, Document).
 var (
 	postFaceFields = []string{"responseKind", "responsePolicy", "responseDefaults", "commentsEnabled", "links", "parentPost",
-		"status", "publishedAt", "updatedAt", "availableEvents", "responseCount", "content", "reactions", "contributors", "counts"}
+		"status", "publishedAt", "updatedAt", "availableEvents", "responseCount", "content", "reactions", "contributors", "counts", "selectedIds"}
 	documentFaceFields = []string{"docType", "role", "about", "preview", "contentFile", "engine", "updatePolicy",
 		"updatedAt", "contentVersion", "draftExpiresAt", "versions", "can", "attestations"} // about: a document serves it only when standalone, a face value
 )
@@ -73,6 +73,26 @@ func (s *SubtreeService) LoadFaces(ctx context.Context, headers BootDocument, se
 func (s *SubtreeService) completeFaces(ctx context.Context, headers BootDocument, selection SpaceSelection, hub *hubPageDetails) error {
 	if err := s.loadFaces(ctx, headers, selection, hub); err != nil {
 		return err
+	}
+	if slices.Contains(selection.Fields, "planAssignments") {
+		var spaces []uuid.UUID
+		for id, header := range headers {
+			if header.Type == "space" && header.CanReadField("planAssignments") {
+				spaces = append(spaces, id)
+			}
+		}
+		if len(spaces) != 0 {
+			if s.Accounts == nil {
+				return domain.ErrUnavailable
+			}
+			plans, err := s.Accounts.BatchSpacePlanAssignments(ctx, spaces)
+			if err != nil {
+				return err
+			}
+			for id, assignments := range plans {
+				headers[id].SpacePlanAssignments = assignments
+			}
+		}
 	}
 	if s.Posts != nil {
 		return s.Posts.decodeCardColumns(headers)
@@ -276,6 +296,10 @@ func postHasDocument(post *NodeHeader) bool {
 
 func selectedFaceFields(selection SpaceSelection) []string {
 	fields := faceFields(selection.FieldsWithFaceDependencies())
+	post := selection.PostFields
+	if slices.Contains(post.Selected, "selectedIds") || slices.Contains(post.TaskSelected, "selectedIds") || slices.Contains(post.ParentSelected, "selectedIds") {
+		fields = append(fields, "selectedIds")
+	}
 	if slices.Contains(fields, "reactions") {
 		if selection.PostFields.Reactors {
 			fields = append(fields, "reactors")
@@ -313,11 +337,7 @@ func faceRows(headers BootDocument, fields []string, selection PostReadFields, d
 		row := PostFaceRow{ID: id, Allowed: []string{}, Meta: header.Details.Meta, ContributorRefsOnly: selection.ContributorRefsOnly,
 			ContributorTypes: selection.ContributorTypes}
 		parent := distinguishParents && header.Post == nil
-		for _, field := range fields {
-			if selection.selectsFaceField(header, field, parent) && header.CanReadField(field) {
-				row.Allowed = append(row.Allowed, field)
-			}
-		}
+		row.selectFields(header, fields, selection, parent)
 		if header.Type == "document" {
 			documents = append(documents, row)
 			continue
@@ -332,6 +352,18 @@ func faceRows(headers BootDocument, fields []string, selection PostReadFields, d
 		}
 	}
 	return posts, documents
+}
+
+func (row *PostFaceRow) selectFields(header *NodeHeader, fields []string, selection PostReadFields, parent bool) {
+	for _, field := range fields {
+		tier := field
+		if field == "selectedIds" {
+			tier = "content"
+		}
+		if selection.selectsFaceField(header, field, parent) && header.CanReadField(tier) {
+			row.Allowed = append(row.Allowed, field)
+		}
+	}
 }
 
 func faceContentKind(header *NodeHeader) string {

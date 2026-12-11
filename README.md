@@ -1,6 +1,7 @@
 # Alkemio Server (Go)
 
 [![CI](https://github.com/alkem-io/server-go/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/alkem-io/server-go/actions/workflows/ci.yml?query=branch%3Adevelop)
+[![Nightly API tests](https://github.com/alkem-io/test-suites/actions/workflows/nightly-build-trigger.yml/badge.svg?branch=develop&event=schedule)](https://github.com/alkem-io/test-suites/actions/workflows/nightly-build-trigger.yml?query=branch%3Adevelop+event%3Aschedule)
 
 The backend of the [Alkemio](https://github.com/alkem-io) platform, written in Go.
 

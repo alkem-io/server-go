@@ -42,7 +42,7 @@ type membershipRender func(membershipNoticeSource, string, map[uuid.UUID]Notific
 func init() {
 	registerMembership("membership_requested", onMembership("space", "", "inbound", "", membershipAdmins), requestCopy("membership_requested", "admin", "New application for {scope}", "A new application has been submitted"))
 	registerMembership("member_joined", onMembership("space", "", "", "direct", func(s membershipNoticeSource) NotificationAudience {
-		return recipientsAt(s.Scope, "admin").users().exceptPush(s.Target)
+		return recipientsAt(s.Scope, "admin").users().except(s.Attribution.Effective).exceptPush(s.Target)
 	}), requestCopy("member_joined", "admin", "New member in {scope}", "{target} joined your space"))
 	registerMembership("organization_associate_application", onMembership("organization", "", "inbound", "", associateAdmins),
 		requestCopy("organization_associate_application", "admin", "{target} applied to associate", "{target} applied to associate with your organisation"))
@@ -226,7 +226,7 @@ func spaceMembershipCopy(s membershipNoticeSource, origin string, faces map[uuid
 }
 
 func spaceInvitationAdmins(s membershipNoticeSource) NotificationAudience {
-	return membershipAdmins(s).when(s.ResourceType == "space" && s.State != "" &&
+	return recipientsAt(s.Scope, "admin").users().except(s.Attribution.Effective).when(s.ResourceType == "space" && s.State != "" &&
 		s.membershipNoticeFact.RequestKind == "membership_invitation" &&
 		(s.TargetType == "user" || s.TargetType == "organization" || s.TargetType == "virtual_contributor" && s.State == "rejected"))
 }
@@ -256,6 +256,16 @@ func decisionCopy(email, suffix string) membershipRender {
 		path := scope.Path + suffix
 		content := liveNoticeMail{noticeCopy: noticeCopy{Subject: scope, Author: author, Action: outcome,
 			SubjectURL: origin + path, AuthorURL: origin + author.Path}, Scope: scope, Target: recipient}
+		switch {
+		case fact.RequestKind == "membership_invitation", fact.RequestKind == "membership_application":
+			content.Outcome = outcome
+			if outcome == "approved" {
+				content.Outcome = "accepted"
+			}
+		case fact.Origin == "direct" && source.RequestKind == "membership_application" && source.RequestState == "approved":
+			// Joining via an approved application also publishes a membership entry fact.
+			content.Outcome = "accepted"
+		}
 		for _, role := range fact.Withheld {
 			content.Withheld = append(content.Withheld, titleCase(role.Role))
 		}

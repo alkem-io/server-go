@@ -35,6 +35,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
 	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
+	"github.com/alkem-io/server-go/internal/adapter/hydra"
 	"github.com/alkem-io/server-go/internal/adapter/kratos"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
@@ -58,7 +59,7 @@ func newParkingDocumentFixture(t *testing.T) *documentFixture {
 func scrubActorForTest(t *testing.T, store *postgres.Store, caller, id uuid.UUID) {
 	t.Helper()
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: caller, Effective: caller})
-	require.NoError(t, (&app.ActorLifecycle{Repository: store}).Park(ctx, id, app.ParkScrub))
+	require.NoError(t, (&app.ActorLifecycle{Repository: store}).Park(ctx, id, app.ParkActorRequest{Mode: app.ParkScrub}))
 }
 
 func restoreActorForTest(t *testing.T, store *postgres.Store, caller, id uuid.UUID) error {
@@ -71,7 +72,7 @@ func TestActorLifecycleKeepsGuests(t *testing.T) {
 	f := newParkingDocumentFixture(t)
 	var guest uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_guest_graph('Guest witness','guest-witness',now()+interval '1 hour')`).Scan(&guest))
-	parkAsSelf(t, f, guest, false) // a guest session has no provider sign-in to refresh
+	require.Empty(t, parkAsSelf(t, f, guest, "KEPT", false).Errors) // a guest session has no provider sign-in to refresh
 	var retained string
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT retained->>'session_ref' FROM parked_actor
  WHERE id=$1 AND parked_from='guest' AND mode='kept'`, guest).Scan(&retained))
@@ -90,7 +91,7 @@ func TestActorLifecycleKeepsTheDecisionOnAnArchivedApplication(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,'rejected')::authz_scalar WHERE entity_id=$1 AND fact_id='lifecycle_state'`, application)
 	require.NoError(t, err)
-	parkAsSelf(t, f, f.outsider, true)
+	require.Empty(t, parkAsSelf(t, f, f.outsider, "SCRUB", true).Errors)
 	var state string
 	var decidedBy uuid.UUID
 	var at time.Time
@@ -100,7 +101,7 @@ func TestActorLifecycleKeepsTheDecisionOnAnArchivedApplication(t *testing.T) {
 	require.True(t, decidedAt.Equal(at), "archiving keeps when it was rejected")
 }
 
-func TestActorLifecycleSelfParksThenSignsUpAgain(t *testing.T) {
+func TestActorLifecycleKeptUserSignsUpAgain(t *testing.T) {
 	f := newParkingDocumentFixture(t)
 	capture := testkit.KratosCaptureWithMail(t)
 	ctx := t.Context()
@@ -172,7 +173,8 @@ func TestActorLifecycleSelfParksThenSignsUpAgain(t *testing.T) {
 		Resolvers: &resolver.Resolver{Svc: svc.Services, Cfg: cfg}, Directives: resolver.Directives(),
 	}), false, false)
 
-	parkAsSelf(t, f, f.outsider, true)
+	var parked map[string]any
+	require.Empty(t, f.call(t, f.admin, parkActorWitness, map[string]any{"id": f.outsider, "mode": "KEPT"}, &parked))
 	const restore = `mutation($id:UUID!){restoreActor(id:$id){id}}`
 	vars := map[string]any{"id": f.outsider}
 	require.Equal(t, []string{"RESTORE_NOT_AVAILABLE"}, f.call(t, f.admin, restore, vars, nil))
@@ -244,9 +246,9 @@ UPDATE profile SET avatar_file_id=$1 WHERE entity_id=$3`, avatar, digest[:], f.o
 	require.True(t, erased)
 }
 
-func parkAsSelf(t *testing.T, f *documentFixture, id uuid.UUID, fresh bool) {
+func parkAsSelf(t *testing.T, f *documentFixture, id uuid.UUID, mode string, fresh bool) fileAnswer {
 	t.Helper()
-	payload, err := json.Marshal(map[string]any{"query": parkActorWitness, "variables": map[string]any{"id": id, "mode": "KEPT"}})
+	payload, err := json.Marshal(map[string]any{"query": parkActorWitness, "variables": map[string]any{"id": id, "mode": mode}})
 	require.NoError(t, err)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: id, Effective: id, Authentication: app.SessionInfo{Fresh: fresh}})
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/graphql", bytes.NewReader(payload))
@@ -255,8 +257,7 @@ func parkAsSelf(t *testing.T, f *documentFixture, id uuid.UUID, fresh bool) {
 	f.served.ServeHTTP(response, request)
 	var result fileAnswer
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
-	require.Empty(t, result.Errors)
-	require.Contains(t, string(result.Data), id.String())
+	return result
 }
 
 func registerParkingEmail(t *testing.T, public, email string) uuid.UUID {
@@ -283,6 +284,168 @@ func registerParkingEmail(t *testing.T, public, email string) uuid.UUID {
 	return registered.Identity.ID
 }
 
+func TestActorLifecycleUserAndOrganizationParkingModes(t *testing.T) {
+	f := newParkingDocumentFixture(t)
+	ctx := t.Context()
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
+ VALUES($1,platform_id(),'users-admin'),($2,platform_id(),'users-admin')`, f.admin, f.outsider)
+	require.NoError(t, err)
+
+	org := uuid.New()
+	_, err = f.pool.Exec(ctx, `SELECT create_organization(NULL,'Owner parking fixture',
+	 p_created_by=>$1,p_id=>$2,p_account_id=>$3,p_creator_roles=>true)`, f.member, org, uuid.New())
+	require.NoError(t, err)
+	// The creation path gives its caller the associate and admin roles. Exercise the distinct organization owner grant.
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'owner')`, f.member, org)
+	require.NoError(t, err)
+
+	adminOrg := uuid.New()
+	_, err = f.pool.Exec(ctx, `SELECT create_organization(NULL,'Admin parking fixture',
+	 p_created_by=>$1,p_id=>$2,p_account_id=>$3,p_creator_roles=>false)`, f.member, adminOrg, uuid.New())
+	require.NoError(t, err)
+
+	// The organization profile can offer parking through the direct actor read.
+	const profile = `query($id:UUID!){node(id:$id){... on Organization{can{privileges}}}}`
+	for _, caller := range []uuid.UUID{f.member, f.admin} {
+		var result struct {
+			Node struct {
+				Can struct{ Privileges []string }
+			}
+		}
+		require.Empty(t, f.call(t, caller, profile, map[string]any{"id": org}, &result))
+		require.Contains(t, result.Node.Can.Privileges, "PARK_ACTOR_SCRUB")
+	}
+
+	park := func(caller, target uuid.UUID, mode string) []string {
+		t.Helper()
+		var result map[string]any
+		return f.call(t, caller, parkActorWitness, map[string]any{"id": target, "mode": mode}, &result)
+	}
+	assertMode := func(id uuid.UUID, mode string) {
+		t.Helper()
+		var actual string
+		var retained bool
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT mode,retained<>'{}'::jsonb FROM parked_actor WHERE id=$1`, id).
+			Scan(&actual, &retained))
+		require.Equal(t, mode, actual)
+		require.Equal(t, mode == "kept", retained)
+	}
+	assertLive := func(id uuid.UUID) {
+		t.Helper()
+		var live bool
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT actor_active($1)`, id).Scan(&live))
+		require.True(t, live)
+	}
+
+	// Self-service always scrubs, even when the user can administer other users.
+	require.Equal(t, []string{"FORBIDDEN"}, parkAsSelf(t, f, f.outsider, "KEPT", true).codes())
+	assertLive(f.outsider)
+	self := parkAsSelf(t, f, f.outsider, "SCRUB", true)
+	require.Empty(t, self.Errors)
+	require.Contains(t, string(self.Data), `"mode":"SCRUB"`)
+	assertMode(f.outsider, "scrub")
+
+	require.Equal(t, []string{"FORBIDDEN"}, park(f.member, org, "KEPT"))
+	assertLive(org)
+	require.Empty(t, park(f.member, org, "SCRUB"))
+	assertMode(org, "scrub")
+
+	require.Empty(t, park(f.admin, f.member, "KEPT"))
+	assertMode(f.member, "kept")
+	require.Empty(t, park(f.admin, f.member, "SCRUB"))
+	assertMode(f.member, "scrub")
+
+	require.Empty(t, park(f.admin, adminOrg, "KEPT"))
+	assertMode(adminOrg, "kept")
+	require.Empty(t, park(f.admin, adminOrg, "SCRUB"))
+	assertMode(adminOrg, "scrub")
+}
+
+func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
+	for _, order := range []struct {
+		name                string
+		deleteBeforeUpgrade bool
+	}{
+		{"consume_after_upgrade", false},
+		{"consume_before_upgrade", true},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			f := newParkingDocumentFixture(t)
+			ctx := t.Context()
+			external, consent := uuid.New(), uuid.New()
+			_, err := f.pool.Exec(ctx, `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at)
+ VALUES($1,'kratos',$2,'bound',now())`, f.outsider, external.String())
+			require.NoError(t, err)
+			_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, f.admin)
+			require.NoError(t, err)
+
+			var deletes, revocations atomic.Int32
+			const consentPath = "/admin/oauth2/auth/sessions/consent"
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodDelete && r.URL.Path == "/admin/identities/"+external.String():
+					deletes.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodGet && r.URL.Path == consentPath && r.URL.Query().Get("subject") == external.String():
+					_, _ = fmt.Fprintf(w, `[{"consent_request":{"consent_request_id":%q}}]`, consent)
+				case r.Method == http.MethodDelete && r.URL.Path == consentPath &&
+					r.URL.Query().Get("consent_request_id") == strings.ReplaceAll(consent.String(), "-", ""):
+					revocations.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(provider.Close)
+			consumer := app.ActorLifecycleConsumer{
+				CoreServiceActor: f.coreActor, Repository: f.store,
+				Provider: kratos.NewClient(provider.URL, provider.URL), Consents: hydra.NewClient(provider.URL, provider.URL),
+			}
+			park := func(mode string) {
+				t.Helper()
+				var result map[string]any
+				require.Empty(t, f.call(t, f.admin, parkActorWitness, map[string]any{"id": f.outsider, "mode": mode}, &result))
+			}
+			readCommands := func() []app.OutboxMessage {
+				t.Helper()
+				rows, err := f.pool.Query(ctx, `SELECT id,kind,payload FROM outbox
+ WHERE aggregate_id=$1 AND kind='identity.delete.v1' ORDER BY id`, f.outsider)
+				require.NoError(t, err)
+				commands, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (app.OutboxMessage, error) {
+					message := app.OutboxMessage{AggregateID: f.outsider}
+					err := row.Scan(&message.ID, &message.Kind, &message.Payload)
+					return message, err
+				})
+				require.NoError(t, err)
+				return commands
+			}
+
+			park("KEPT")
+			kept := readCommands()
+			require.Len(t, kept, 1)
+			if order.deleteBeforeUpgrade {
+				require.NoError(t, consumer.Handle(ctx, kept[0]))
+			}
+			park("SCRUB")
+			park("SCRUB")
+			commands := readCommands()
+			for _, command := range commands {
+				if order.deleteBeforeUpgrade && command.ID == kept[0].ID {
+					continue
+				}
+				require.NoError(t, consumer.Handle(ctx, command))
+			}
+			require.Equal(t, int32(1), deletes.Load())
+			require.Equal(t, int32(1), revocations.Load())
+			if order.deleteBeforeUpgrade {
+				require.Len(t, commands, 1, "completed provider deletion needs no replacement command")
+			} else {
+				require.Len(t, commands, 2, "the scrub intent carries exactly one pending deletion")
+			}
+		})
+	}
+}
+
 func TestActorLifecycleDoesNotWriteForHostedAccountsOrStaleSelf(t *testing.T) {
 	f := newParkingDocumentFixture(t)
 	ctx := t.Context()
@@ -302,7 +465,7 @@ func TestActorLifecycleDoesNotWriteForHostedAccountsOrStaleSelf(t *testing.T) {
 	require.Equal(t, "user", kindBefore)
 	require.False(t, parkedBefore)
 	require.Nil(t, cutoffBefore)
-	require.Equal(t, []string{"SESSION_REFRESH_REQUIRED"}, f.call(t, f.outsider, park, map[string]any{"id": f.outsider}, nil))
+	require.Equal(t, []string{"SESSION_REFRESH_REQUIRED"}, f.call(t, f.outsider, parkActorWitness, map[string]any{"id": f.outsider, "mode": "SCRUB"}, nil))
 	kindAfter, parkedAfter, cutoffAfter := lifecycle()
 	require.Equal(t, kindBefore, kindAfter)
 	require.Equal(t, parkedBefore, parkedAfter)
@@ -356,8 +519,8 @@ func TestActorLifecycleEmitsOneProfileRemovalFact(t *testing.T) {
 			require.Empty(t, call(f.admin, test.subject, test.mode))
 			require.Empty(t, call(f.admin, test.subject, test.mode))
 		}
-		scrubActorForTest(t, f.store, f.admin, test.subject)
-		scrubActorForTest(t, f.store, f.admin, test.subject)
+		require.Empty(t, call(f.admin, test.subject, "SCRUB"))
+		require.Empty(t, call(f.admin, test.subject, "SCRUB"))
 		rows, err := f.pool.Query(ctx, removalFacts, test.subject.String())
 		require.NoError(t, err)
 		require.True(t, rows.Next())

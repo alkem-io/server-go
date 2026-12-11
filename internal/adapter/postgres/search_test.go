@@ -82,6 +82,9 @@ func TestSearchRowsReadEachIndexedTypeAsStored(t *testing.T) {
 
 func TestSearchRowsDeclarationsAndKeysetWalk(t *testing.T) {
 	f := newSearchFixture(t)
+	// With real statistics PostgreSQL can choose a sequential scan for the small startup catalogue.
+	_, err := f.pool.Exec(f.ctx, "ANALYZE entity_type_allowed_hierarchy")
+	require.NoError(t, err)
 	declarations, err := f.store.SearchDeclarations(f.ctx)
 	require.NoError(t, err)
 	names := make([]string, len(declarations.Categories))

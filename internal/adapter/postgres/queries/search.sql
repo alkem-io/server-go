@@ -83,10 +83,9 @@ SELECT c.entity_type::text AS entity_type, ('search'=ANY(c.listing_exclusions)):
 FROM entity_type_config c;
 
 -- name: SearchHierarchyRows :many
--- The declared parent and child types; Go derives which types the hierarchy can place under a space.
+-- The complete hierarchy catalogue at startup; Go derives which types can live under a space.
 SELECT h.parent_type::text AS parent_type, h.child_type::text AS child_type
-FROM entity_type_allowed_hierarchy h
-WHERE h.parent_type>=(SELECT enum_first(NULL::public.authz_entity_type));
+FROM entity_type_allowed_hierarchy h;
 
 -- name: SearchStageOwner :many
 -- The entity owning the choice set a core/stage choice belongs to; no row when the id is no stage.

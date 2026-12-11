@@ -30,15 +30,17 @@ func (s *TemplateWriteService) ApplyTemplate(ctx context.Context, target, templa
 		return nil, domain.ErrInvalid
 	}
 	result := &CopyResult{Root: target}
+	var staged map[uuid.UUID]*preparedPostDocumentCopy
+	if addCallouts && s.Documents != nil {
+		var err error
+		staged, err = s.prepareAppliedTemplateDocuments(ctx, target, template)
+		if err != nil {
+			return result, err
+		}
+	}
 	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
 		result.Omissions = nil
-		if err := writer(ctx); err != nil {
-			return err
-		}
-		if err := requireDemands(ctx, tx.TemplateWrites(), target, privilegeUpdate); err != nil {
-			return err
-		}
-		state, err := readTemplateState(ctx, tx.TemplateUse(), VerdictActor(ctx), template, "")
+		state, err := admitTemplateApplication(ctx, tx, target, template)
 		if err != nil {
 			return err
 		}
@@ -49,10 +51,48 @@ func (s *TemplateWriteService) ApplyTemplate(ctx context.Context, target, templa
 		if handler == nil {
 			return domain.ErrInvalid
 		}
-		return handler(templateApplication{tx: tx, documents: s.Documents, result: result, template: template,
+		return handler(templateApplication{tx: tx, documents: s.Documents, result: result, template: template, staged: staged,
 			ready: state.Ready, add: addCallouts, retire: deleteExistingCallouts}, ctx)
 	})
 	return result, err
+}
+
+func admitTemplateApplication(ctx context.Context, tx Transaction, target, template uuid.UUID) (TemplateUseState, error) {
+	if err := writer(ctx); err != nil {
+		return TemplateUseState{}, err
+	}
+	if err := requireDemands(ctx, tx.TemplateWrites(), target, privilegeUpdate); err != nil {
+		return TemplateUseState{}, err
+	}
+	return readTemplateState(ctx, tx.TemplateUse(), VerdictActor(ctx), template, "")
+}
+
+func (s *TemplateWriteService) prepareAppliedTemplateDocuments(ctx context.Context, target, template uuid.UUID) (map[uuid.UUID]*preparedPostDocumentCopy, error) {
+	var snapshots []PostCopySnapshot
+	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+		state, err := admitTemplateApplication(ctx, tx, target, template)
+		if err != nil || state.Kind != "space" || !state.Ready {
+			return err
+		}
+		bodies, err := tx.Graph().SpaceBodies(ctx, template, nil, false, true)
+		if err != nil || len(bodies) != 1 || len(bodies[0].Body.Stages) == 0 || len(bodies[0].Body.Posts) == 0 {
+			return err
+		}
+		set, err := tx.Stages().StageSet(ctx, &target, nil)
+		if err != nil || set.OwnerType != "space" {
+			return err
+		}
+		posts := make([]uuid.UUID, 0, len(bodies[0].Body.Posts))
+		for _, post := range bodies[0].Body.Posts {
+			posts = append(posts, post.Source)
+		}
+		snapshots, err = tx.DocumentCreation().PostCopySnapshots(ctx, posts, target, nil)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.Documents.stageSpaceTemplateSnapshots(ctx, snapshots)
 }
 
 type templateApplication struct {
@@ -60,6 +100,7 @@ type templateApplication struct {
 	documents          *DocumentService
 	result             *CopyResult
 	template           uuid.UUID
+	staged             map[uuid.UUID]*preparedPostDocumentCopy
 	ready, add, retire bool
 }
 
@@ -128,7 +169,7 @@ func (a templateApplication) flow(ctx context.Context) error {
 	subjects = append(subjects, flow.reflowed...)
 	subtrees := flow.reflowed
 	if a.add {
-		copied, err := appendSpaceTemplatePosts(ctx, graph, VerdictActor(ctx), a.template, body, flow.destinations, flow.order[0], a.result, a.documents, nil)
+		copied, err := appendSpaceTemplatePosts(ctx, graph, VerdictActor(ctx), a.template, body, flow.destinations, flow.order[0], a.result, a.documents, a.staged)
 		if err != nil {
 			return err
 		}
@@ -159,6 +200,14 @@ type templateFlow struct {
 
 func (f *templateFlow) write(ctx context.Context, tx Transaction, set StageWriteSet, policy StagePolicy, current []ChoiceWriteValue, source SourceSpace) error {
 	schemas := tx.Attributes().Schemas()
+	var sidebar json.RawMessage
+	if set.Subspace {
+		var err error
+		sidebar, err = source.Body.prepareSubspaceSidebar()
+		if err != nil {
+			return err
+		}
+	}
 	incoming := source.Body.Stages
 	f.destinations = make(map[string]uuid.UUID, len(incoming))
 	var changes stageChoicePatch
@@ -238,14 +287,5 @@ func (f *templateFlow) write(ctx context.Context, tx Transaction, set StageWrite
 		return err
 	}
 	f.reflowed = changes.reflowed
-	if set.Subspace {
-		var stored struct {
-			Sidebar json.RawMessage `json:"subspace_sidebar"`
-		}
-		if err := json.Unmarshal(source.Body.Settings, &stored); err != nil {
-			return err
-		}
-		return writeStageSidebar(ctx, tx, set.Owner, stored.Sidebar)
-	}
-	return repo.Touch(ctx, set.Owner)
+	return writeStageSidebar(ctx, tx, set.Owner, sidebar)
 }

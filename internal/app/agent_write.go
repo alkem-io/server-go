@@ -17,11 +17,12 @@ type AgentPersona struct {
 }
 
 type AgentWrite struct {
-	ID        uuid.UUID
-	Config    json.RawMessage
-	Knowledge *uuid.UUID
-	Listed    *bool
-	Discovery *string
+	ID                       uuid.UUID
+	Config                   json.RawMessage
+	Knowledge                *uuid.UUID
+	Listed                   *bool
+	Discovery                *string
+	KnowledgeContentsVisible *bool
 }
 
 type AgentSecretPath struct{ Input, Reference string }

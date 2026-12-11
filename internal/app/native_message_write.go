@@ -18,6 +18,7 @@ type SendMessageAttachment struct {
 	LocatorID  uuid.UUID
 	ContentURI func(uuid.UUID) string
 	MediaType  string
+	Filename   *string
 	Info       MessageMediaAssertions
 }
 

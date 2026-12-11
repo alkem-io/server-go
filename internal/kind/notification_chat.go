@@ -107,17 +107,13 @@ func chatNoticeFor(recipients chatRecipients, needsPost bool, render chatRendere
 
 func chatParticipants(roomKind string) chatRecipients {
 	return func(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
-		audience := recipientsAt(fact.Room, "member", "admin").users().except(room.Author).
+		return recipientsAt(fact.Room, "member", "admin").users().except(room.Author).
 			when(room.Kind == roomKind && room.AuthorType != "virtual_contributor" && room.AuthorType != "agent")
-		if room.Kind == roomKind && roomKind == "group" && len(fact.Mentioned) > 0 {
-			audience.SupersededBy = ChatMentionPurpose
-		}
-		return audience
 	}
 }
 
 func mentionedUsers(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
-	return recipientsNamed(fact.Mentioned...).users().except(room.Author).when(room.Kind != "direct")
+	return recipientsNamed(fact.Mentioned...).users().except(room.Author).when(room.Kind != "direct" && room.Kind != "group")
 }
 
 func replyRecipient(_ ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
@@ -134,10 +130,6 @@ func updateRecipients(_ ChatNotificationFact, room ChatNotificationSource, _ Con
 func chatCopy(route string, spec chatNotice) chatRenderer {
 	return func(ctx context.Context, read NotificationFaces, origin string, fact ChatNotificationFact, source ChatNotificationSource, _ ContentNotificationSource) (NotificationRenderer, error) {
 		subjectID := source.Parent
-		groupMention := route == ChatMentionPurpose && source.Kind == "group"
-		if groupMention {
-			subjectID = fact.Room
-		}
 		faces, err := read(ctx, source.Author, subjectID)
 		author, subject := faces[source.Author], faces[subjectID]
 		refs := map[string][]uuid.UUID{"actors": {source.Author}, "rooms": {fact.Room}, "messages": {fact.Message}}
@@ -147,33 +139,18 @@ func chatCopy(route string, spec chatNotice) chatRenderer {
 		case "post":
 			refs["posts"] = []uuid.UUID{source.Parent}
 		}
-		action := spec.action
-		if groupMention {
-			subject.Path = "/?chat=" + fact.Room.String()
-			if subject.DisplayName == "" || unnamedGroup.MatchString(subject.DisplayName) {
-				subject.DisplayName = "a group chat"
-			}
-			action = "mentioned you in"
-		}
 		path := subject.Path
 		title, body, emailSubject, replyTo := spec.title, author.DisplayName+" "+spec.action, spec.mailSubject, ""
 		switch route {
 		case ChatMentionPurpose:
 			body, emailSubject, replyTo = author.DisplayName+" mentioned you", author.DisplayName+spec.mailSubject, author.Email
-			if groupMention {
-				emailSubject = author.DisplayName + " mentioned you in a group chat on Alkemio"
-			}
 		case "updates":
 			path += "/updates"
 			title, body, emailSubject = spec.title+subject.DisplayName, spec.text+subject.DisplayName, subject.DisplayName+spec.mailSubject
 		}
-		content := liveNoticeMail{noticeCopy: noticeCopy{Author: author, Subject: subject, Action: action, ReplyTo: replyTo,
+		content := liveNoticeMail{noticeCopy: noticeCopy{Author: author, Subject: subject, Action: spec.action, ReplyTo: replyTo,
 			Message: source.Body, SubjectURL: origin + path}, EmailSubject: emailSubject, NoPreferencesLink: true}
-		mail := "chat_message"
-		if groupMention {
-			mail = "chat_group_mention" // a nudge to the platform; the chat itself opens from the bell or messages there
-		}
-		return renderLiveNotice(origin, liveNotice{title, body, path, mail}, content, refs), err
+		return renderLiveNotice(origin, liveNotice{title, body, path, "chat_message"}, content, refs), err
 	}
 }
 

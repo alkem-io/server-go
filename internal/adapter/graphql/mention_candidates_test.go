@@ -114,6 +114,45 @@ func TestRoomMentionCandidatesOverHTTP(t *testing.T) {
 	})
 }
 
+func TestCommentMentionsUseTheNearestPrivateCommunityOverHTTP(t *testing.T) {
+	f := newSpaceWritesFixture(t)
+	ctx := t.Context()
+	var post, room uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind)
+ VALUES(create_entity_with_profile('post',$1,NULL,'Commented post',p_created_by=>$2),'text') RETURNING id`, f.first, f.admin).Scan(&post))
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO room(id,kind)
+ VALUES(create_entity_with_profile('room',$1,NULL,'Comments',p_created_by=>$2),'comments') RETURNING id`, post, f.admin).Scan(&room))
+	_, err := f.pool.Exec(ctx, `DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2 AND role::text='member'`, f.admin, f.space)
+	require.NoError(t, err)
+	setOpen := func(space uuid.UUID) {
+		t.Helper()
+		_, err := f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,'inherit')::authz_scalar
+ WHERE entity_id=$1 AND fact_id='parent_rights_policy'`, space)
+		require.NoError(t, err)
+	}
+	setOpen(f.first)
+
+	directory := &app.ActorDirectory{Repo: f.store, Reader: f.store, MentionRooms: f.store}
+	handler := graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
+		Resolvers: &resolver.Resolver{Svc: &app.Services{ActorDirectory: directory}}, Directives: resolver.Directives(),
+	}), true, false)
+	lookup := func(prefix string) []uuid.UUID {
+		t.Helper()
+		reply := requestMentionPage(t, handler, f.member, room, prefix, 10, nil)
+		require.Empty(t, reply.Errors)
+		ids := make([]uuid.UUID, 0, len(reply.Data.MentionCandidates.Edges))
+		for _, edge := range reply.Data.MentionCandidates.Edges {
+			ids = append(ids, edge.Node.ID)
+		}
+		return ids
+	}
+	require.Equal(t, []uuid.UUID{f.member}, lookup("member"))
+	require.Empty(t, lookup("admin"), "a reader with an admin role but no member role is outside the private community")
+	setOpen(f.space)
+	require.Equal(t, []uuid.UUID{f.admin}, lookup("admin"))
+	require.Equal(t, []uuid.UUID{f.stranger}, lookup("stranger"))
+}
+
 func testMentionActorKinds(t *testing.T, f *spaceWritesFixture, guest uuid.UUID) {
 	t.Helper()
 	source := pgscope.New(f.pool)

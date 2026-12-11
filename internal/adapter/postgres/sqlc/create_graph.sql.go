@@ -460,25 +460,33 @@ func (q *Queries) InsertGraphAttribute(ctx context.Context, arg InsertGraphAttri
 	return result.RowsAffected(), nil
 }
 
-const InsertGraphBodyPost = `-- name: InsertGraphBodyPost :exec
+const InsertGraphBodyPost = `-- name: InsertGraphBodyPost :execrows
 SELECT create_entity_with_profile('post',$1::uuid,$2::text,
  $3::text,$4::text,$5::text,
  p_created_by=>$6::uuid,p_id=>$7::uuid,p_detail=>$8::jsonb)
+WHERE $9::bigint IS NULL OR (
+ SELECT count(*) FROM (
+  SELECT 1 FROM entity e JOIN post p ON p.id=e.id
+  WHERE e.entity_type='post' AND e.parent_id=$1::uuid AND e.created_by=$6::uuid
+  LIMIT $9::bigint
+ ) existing
+)<$9::bigint
 `
 
 type InsertGraphBodyPostParams struct {
-	Parent      uuid.UUID
-	Handle      *string
-	DisplayName *string
-	Tagline     *string
-	Description *string
-	Author      uuid.UUID
-	ID          uuid.UUID
-	Detail      []byte
+	Parent        uuid.UUID
+	Handle        *string
+	DisplayName   *string
+	Tagline       *string
+	Description   *string
+	Author        uuid.UUID
+	ID            uuid.UUID
+	Detail        []byte
+	ResponseLimit *int64
 }
 
-func (q *Queries) InsertGraphBodyPost(ctx context.Context, arg InsertGraphBodyPostParams) error {
-	_, err := q.db.Exec(ctx, InsertGraphBodyPost,
+func (q *Queries) InsertGraphBodyPost(ctx context.Context, arg InsertGraphBodyPostParams) (int64, error) {
+	result, err := q.db.Exec(ctx, InsertGraphBodyPost,
 		arg.Parent,
 		arg.Handle,
 		arg.DisplayName,
@@ -487,8 +495,12 @@ func (q *Queries) InsertGraphBodyPost(ctx context.Context, arg InsertGraphBodyPo
 		arg.Author,
 		arg.ID,
 		arg.Detail,
+		arg.ResponseLimit,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const InsertGraphChoiceSet = `-- name: InsertGraphChoiceSet :one

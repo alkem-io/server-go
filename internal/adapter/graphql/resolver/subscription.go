@@ -28,14 +28,16 @@ func (r *Resolver) Subscription() generated.SubscriptionResolver { return &subsc
 type subscriptionResolver struct{ *Resolver }
 
 func (r *subscriptionResolver) ActivityCreated(ctx context.Context, scope uuid.UUID, types []string) (<-chan *model.Activity, error) {
-	selection := activitySelection(ctx, graphql.GetFieldContext(ctx).Field.Selections)
+	fields := graphql.GetFieldContext(ctx).Field.Selections
+	selection := activitySelection(ctx, fields)
+	messageText := selectsField(graphql.GetOperationContext(ctx), fields, "messageText")
 	var last uuid.UUID
 	return live(ctx, r, scope, r.created(scope), func(ctx context.Context, payload json.RawMessage) (*model.Activity, bool, error) {
 		var created app.LiveCreation
 		if err := json.Unmarshal(payload, &created); err != nil || created.Kind != "activity" {
 			return nil, false, err
 		}
-		page, err := r.Svc.ActivityRead.Page(ctx, app.ActivityQuery{Space: &scope, Types: types}, selection, 1, nil)
+		page, err := r.Svc.ActivityRead.Page(ctx, app.ActivityQuery{Space: &scope, Types: types, MessageText: messageText}, selection, 1, nil)
 		if err != nil || len(page.Rows) == 0 || page.Rows[0].ID == last {
 			return nil, false, err
 		}

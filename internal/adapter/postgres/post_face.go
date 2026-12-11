@@ -333,7 +333,7 @@ func assemblePostContent(row *sqlc.ReadPostFaceRow, source app.PostFaceRow, item
 	case kind.ContentContributors:
 		return faceContributors(row, source), nil
 	case kind.ContentSpaces:
-		return faceSpaces(row.PostSettings, items["space"]), nil
+		return faceSpaces(row.PostSettings, row.SelectedIds, items["space"]), nil
 	case kind.ContentForm:
 		return faceForm(row.ResponseDefaults, items["response"], kind.PostFixedResponse(row.ContentKind))
 	case kind.ContentFormAnswers:
@@ -354,7 +354,7 @@ func assemblePostContent(row *sqlc.ReadPostFaceRow, source app.PostFaceRow, item
 }
 
 func faceContributors(row *sqlc.ReadPostFaceRow, source app.PostFaceRow) app.PostContributorsContent {
-	content := app.PostContributorsContent{Settings: row.PostSettings, ReferencesOnly: source.ContributorRefsOnly}
+	content := app.PostContributorsContent{Settings: row.PostSettings, SelectedIDs: row.SelectedIds, ReferencesOnly: source.ContributorRefsOnly}
 	if slices.Contains(source.Allowed, "contributors") {
 		content.Entries = make([]app.PostContributor, len(row.ContributorIds))
 		for i, id := range row.ContributorIds {
@@ -478,9 +478,9 @@ func faceGallery(items []*sqlc.ReadPostFaceRow) []app.PostGalleryItem {
 	return gallery
 }
 
-func faceSpaces(settings json.RawMessage, items []*sqlc.ReadPostFaceRow) app.PostSpacesContent {
+func faceSpaces(settings json.RawMessage, selectedIDs []uuid.UUID, items []*sqlc.ReadPostFaceRow) app.PostSpacesContent {
 	slices.SortFunc(items, func(a, b *sqlc.ReadPostFaceRow) int { return cmp.Compare(*a.ItemSortOrder, *b.ItemSortOrder) })
-	content := app.PostSpacesContent{Settings: settings, Spaces: []uuid.UUID{}}
+	content := app.PostSpacesContent{Settings: settings, SelectedIDs: selectedIDs, Spaces: []uuid.UUID{}}
 	for _, item := range items {
 		if item.ItemReadable {
 			content.Spaces = append(content.Spaces, *item.ItemID)
