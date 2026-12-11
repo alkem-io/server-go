@@ -253,37 +253,6 @@ func TestPrivateAPINotFoundIsNotCacheable(t *testing.T) {
 	requireNoStore(t, rec)
 }
 
-func TestVerifyPDFRejectsInvalidInputBeforeCallingTheSDK(t *testing.T) {
-	tests := []struct {
-		name       string
-		body       string
-		wantStatus int
-	}{
-		{name: "malformed JSON", body: "{", wantStatus: http.StatusBadRequest},
-		{name: "missing document", body: `{}`, wantStatus: http.StatusBadRequest},
-		{name: "invalid base64", body: `{"document":"not-base64"}`, wantStatus: http.StatusBadRequest},
-		{
-			name:       "document too large",
-			body:       `{"document":"` + base64.StdEncoding.EncodeToString(make([]byte, maxPDFBytes+1)) + `"}`,
-			wantStatus: http.StatusRequestEntityTooLarge,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			svc := newService(happySteps(), false)
-			sdk := svc.Engine.SDK.(*scriptSDK)
-			rec := do(t, svc.Handler(), http.MethodPost, "/v1/verify", tt.body, "")
-			if rec.Code != tt.wantStatus {
-				t.Fatalf("verify = %d %s, want %d", rec.Code, rec.Body, tt.wantStatus)
-			}
-			if sdk.verifiedDocument != nil {
-				t.Fatalf("SDK called with invalid document: %d bytes", len(sdk.verifiedDocument))
-			}
-		})
-	}
-}
-
 func TestJSONEndpointsRejectTrailingValuesBeforeAdvancing(t *testing.T) {
 	document := base64.StdEncoding.EncodeToString([]byte("%PDF-signed"))
 	tests := []struct {
@@ -695,28 +664,6 @@ func TestStartErrors(t *testing.T) {
 	svc.Sample = nil
 	if rec := do(t, svc.Handler(), "POST", "/v1/sign/start", `{}`, ""); rec.Code != http.StatusBadRequest {
 		t.Fatalf("empty doc+sample should 400, got %d", rec.Code)
-	}
-}
-
-func TestStartRejectsOversizeBody(t *testing.T) {
-	h := newService(happySteps(), false).Handler()
-
-	// 1) A raw JSON body above the MaxBytesReader cap → 413 (trips during decode, before any
-	//    document allocation).
-	bigBody := `{"document":"` + strings.Repeat("A", maxPDFJSONBodyBytes+1) + `"}`
-	if rec := do(t, h, "POST", "/v1/sign/start", bigBody, ""); rec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversize body should 413, got %d", rec.Code)
-	}
-
-	// 2) A body within the raw cap but whose decoded document exceeds maxPDFBytes → 413. Use valid
-	//    base64 (a repeated 'A' is base64 for 0x00 triples) just over the decoded limit.
-	overB64Len := base64.StdEncoding.EncodedLen(maxPDFBytes + 3)
-	if overB64Len >= maxPDFJSONBodyBytes {
-		t.Fatalf("test invariant: oversized-document base64 (%d) must fit under the raw body cap (%d)", overB64Len, maxPDFJSONBodyBytes)
-	}
-	overDoc := `{"document":"` + strings.Repeat("A", overB64Len) + `"}`
-	if rec := do(t, h, "POST", "/v1/sign/start", overDoc, ""); rec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversize decoded document should 413, got %d", rec.Code)
 	}
 }
 

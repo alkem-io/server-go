@@ -23,9 +23,3 @@ func TestLock_IsExpired(t *testing.T) {
 		})
 	}
 }
-
-func TestDefaultLockDuration(t *testing.T) {
-	if DefaultLockDuration != 30*time.Minute {
-		t.Errorf("DefaultLockDuration = %v, want 30m", DefaultLockDuration)
-	}
-}

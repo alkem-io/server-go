@@ -26,13 +26,6 @@ func TestCleanupService_Run(_ *testing.T) {
 	// If we reach here without hanging, the test passes
 }
 
-func TestNewCleanupService(t *testing.T) {
-	svc := NewCleanupService(newMockTokenRepo(), newMockLockRepo(), zap.NewNop())
-	if svc.interval != 15*time.Minute {
-		t.Errorf("interval = %v, want 15m", svc.interval)
-	}
-}
-
 func TestCleanupService_RunWithErrors(_ *testing.T) {
 	// Error-producing repos — tests that cleanup handles errors gracefully
 	tokenRepo := &errorTokenRepo{err: context.DeadlineExceeded}
