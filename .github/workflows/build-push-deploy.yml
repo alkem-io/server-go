@@ -9,10 +9,12 @@
 #
 # The import replaces the dev databases and stored files. It runs when the migration, the native extension, the
 # importer or its source preparation changed since the last import on dev; a manual run can force or skip it.
-# It is a job created from the CronJob `import` that dev-orchestration keeps in the cluster, run by the deploy job
-# below; the run's summary says whether it ran or was skipped. One run at a time holds an environment, from the
-# ruling to the started services, so two imports never run together and a waiting run rules on the cluster as the
-# previous run left it.
+# It loads a copy beside the running services (the CronJobs `import-stage` and `import-swap` that dev-orchestration keeps
+# in the cluster); the services stop only to swap the finished copy in. The run's summary says whether it ran.
+#
+# One run at a time holds an environment. On dev a newer run, once its images are built, cancels the older one that
+# holds it, unless that one is swapping an import in or is staging the import the newer run needs. Then it waits for
+# the environment, cleans up what the older run left and rules on the import. scripts/ci/deploy.sh has the steps.
 name: Build, Push & Deploy
 
 on:
@@ -100,35 +102,66 @@ jobs:
       - name: Fingerprint the import inputs
         id: inputs
         run: |
-          # The Git trees of what an import depends on: the migrations, the native extension, the importer and its source
-          # preparation. Kept in the cluster (configmap import-state) after each import.
-          fingerprint=$(for path in migrations integration/authz/native cmd/importer deploy/import; do
-            git rev-parse "HEAD:$path"
-          done | sha256sum | cut -d' ' -f1)
+          # The Git blobs of what an import depends on: the migrations, the native extension, the importer and its source
+          # preparation, without their tests. Kept in the cluster (configmap import-state) after each import;
+          # dev-orchestration's phoenix/overlays/*/deploy.sh computes the same one.
+          fingerprint=$(git ls-tree -r --full-tree HEAD -- migrations integration/authz/native cmd/importer deploy/import |
+            grep -vE '_test\.go$|/testdata/|/offline/' | sha256sum | cut -d' ' -f1)
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
           # Match the develop push paths that publish a PostgreSQL tag.
           postgres_tag=$(git log --first-parent -1 --format=%H -- integration/authz/native .github/workflows/build-push-postgres.yml)
           test -n "$postgres_tag"
           echo "postgres_tag=$postgres_tag" >> "$GITHUB_OUTPUT"
 
+  # Outside the concurrency group, which would make it wait for the very run it may cancel. After the builds, so a commit
+  # that does not build cancels nothing.
+  preempt:
+    needs: [push, import-inputs]
+    if: (inputs.environment || 'dev') == 'dev'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write # cancels the older run
+    # A run that cannot be cancelled is waited for.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up the cluster's kubeconfig
+        env:
+          KUBECONFIG_DEV: ${{ secrets.KUBECONFIG_SECRET_HETZNER_DEV }}
+        run: |
+          [ -n "$KUBECONFIG_DEV" ] || { echo "::error::no kubeconfig secret for dev"; exit 1; }
+          mkdir -p "$HOME/.kube"
+          printf '%s\n' "$KUBECONFIG_DEV" > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+          kubectl config set-context --current --namespace=default
+      - name: Cancel the older run that holds dev, if it may be
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMPORT: ${{ inputs.import || 'on-change' }}
+          FINGERPRINT: ${{ needs.import-inputs.outputs.fingerprint }}
+        run: scripts/ci/deploy.sh preempt
+
   # Rules on the import, runs it when due and moves the services to this commit, as one job: GitHub keeps one waiting
   # job per concurrency group and cancels the older one, so a newer run replaces a waiting run whole, and the ruling
-  # reads the cluster only after the previous run's import has finished.
+  # reads the cluster only after the previous run has ended.
   deploy:
-    needs: [push, import-inputs]
+    needs: [push, import-inputs, preempt]
+    if: ${{ !cancelled() && needs.push.result == 'success' && needs.import-inputs.result == 'success' }}
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-${{ inputs.environment || 'dev' }}
       cancel-in-progress: false
     env:
       REGISTRY: ${{ secrets.REGISTRY_LOGIN_SERVER }}
+      ENVIRONMENT: ${{ inputs.environment || 'dev' }}
       IMPORT: ${{ inputs.import || 'on-change' }}
       FINGERPRINT: ${{ needs.import-inputs.outputs.fingerprint }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Set up the cluster's kubeconfig
         # Only the chosen environment's secret reaches the job; a missing one stops it and never falls back to dev.
         env:
-          ENVIRONMENT: ${{ inputs.environment || 'dev' }}
           KUBECONFIG_DEV: ${{ (inputs.environment || 'dev') == 'dev' && secrets.KUBECONFIG_SECRET_HETZNER_DEV || '' }}
           KUBECONFIG_TEST: ${{ inputs.environment == 'test' && secrets.KUBECONFIG_SECRET_HETZNER_TEST || '' }}
           KUBECONFIG_SANDBOX: ${{ inputs.environment == 'sandbox' && secrets.KUBECONFIG_SECRET_HETZNER_SANDBOX || '' }}
@@ -139,83 +172,29 @@ jobs:
           printf '%s\n' "$kubeconfig" > "$HOME/.kube/config"
           chmod 600 "$HOME/.kube/config"
           kubectl config set-context --current --namespace=default
+      - name: Take the environment
+        id: lock
+        run: scripts/ci/deploy.sh lock
       - name: Decide whether to import
         id: decide
-        run: |
-          # import-state holds a fingerprint only after a finished import; a cancelled run leaves its import Job running.
-          deployed=$(kubectl get configmap import-state -o jsonpath='{.data.fingerprint}' 2>/dev/null || true)
-          running=
-          if conditions=$(kubectl get job import -o jsonpath='{.status.conditions[?(@.status=="True")].type}' 2>/dev/null); then
-            case $conditions in *Complete*|*Failed*) ;; *) running=true ;; esac
-          fi
-          case $IMPORT in
-            always) due=true ;;
-            never) due=false ;;
-            *) [ "$deployed" = "$FINGERPRINT" ] && [ -z "$running" ] && due=false || due=true ;;
-          esac
-          echo "import $IMPORT: due=$due (inputs ${deployed:-none} -> $FINGERPRINT${running:+, an import Job is running})"
-          # With the import skipped, the services would start on databases that Job is replacing.
-          [ "$due" = true ] || [ -z "$running" ] || { echo "::error::an import Job is running; rerun with import always"; exit 1; }
-          echo "due=$due" >> "$GITHUB_OUTPUT"
-          if [ "$due" = true ]; then
-            echo "**Import: runs.** Mode \`$IMPORT\`; the ${{ inputs.environment || 'dev' }} databases and files are replaced." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "**Import: skipped.** Mode \`$IMPORT\`; its inputs are unchanged since the last import." >> "$GITHUB_STEP_SUMMARY"
-          fi
-      # Everything that reads or writes the databases or the file storage, Kratos and the client included.
-      - name: Stop the services
+        if: steps.lock.outputs.proceed == 'true'
+        run: scripts/ci/deploy.sh decide
+      # Cancelled here, the environment still serves what it served before.
+      - name: Stage the import
         if: steps.decide.outputs.due == 'true'
-        run: |
-          kubectl get cronjob/import -o name
-          kubectl scale deployment core file collaboration kratos alkemio-web-deployment --replicas=0
-          kubectl wait --for=delete pod -l 'app in (core, file, collaboration, alkemio-web)' --timeout=120s || true
-          kubectl wait --for=delete pod -l app.kubernetes.io/instance=kratos --timeout=120s || true
-      - name: Match the PostgreSQL image to the import
-        if: ${{ steps.decide.outputs.due == 'true' && github.ref == 'refs/heads/develop' && ((inputs.environment || 'dev') == 'dev' || inputs.environment == 'sandbox') }}
         env:
-          POSTGRES_TAG: ${{ needs.import-inputs.outputs.postgres_tag }}
-        run: |
-          postgres="$REGISTRY/alkemio-phoenix-postgres:$POSTGRES_TAG"
-          kubectl set image statefulset/postgres "postgres=$postgres"
-          kubectl rollout status statefulset/postgres --timeout=10m
-          kubectl set image cronjob/import "prepare=$postgres" "kratos-restore=$postgres"
-      # Replaces the databases and stored files with the legacy data; the services start again below.
-      - name: Run the import
+          # The PostgreSQL image the import needs: develop's, on the environments that follow develop.
+          POSTGRES_TAG: ${{ github.ref == 'refs/heads/develop' && ((inputs.environment || 'dev') == 'dev' || inputs.environment == 'sandbox') && needs.import-inputs.outputs.postgres_tag || '' }}
+        run: scripts/ci/deploy.sh stage
+      - name: Enter the swap
+        id: begin
         if: steps.decide.outputs.due == 'true'
-        run: |
-          importer="$REGISTRY/alkemio-phoenix-importer:$GITHUB_SHA"
-          kubectl set image cronjob/import "scripts=$importer" "import=$importer"
-          # Until this import finishes, the next run rules it due: the databases are no longer the last import's.
-          kubectl delete configmap import-state --ignore-not-found
-          # Foreground: the old Job's pod, a cancelled run's importer included, is gone before the new one starts.
-          kubectl delete job import --ignore-not-found --cascade=foreground --wait --timeout=5m
-          kubectl create job --from=cronjob/import import
-          # kubectl wait takes one condition: wait for either end.
-          kubectl wait --for=condition=complete job/import --timeout=4h &
-          kubectl wait --for=condition=failed job/import --timeout=4h && exit 1 &
-          if ! wait -n; then
-            kubectl describe job/import || true
-            kubectl get pods -l job-name=import || true
-            for pod in $(kubectl get pods -l job-name=import -o name || true); do
-              containers=$(kubectl get "$pod" -o jsonpath='{.spec.initContainers[*].name} {.spec.containers[*].name}' || true)
-              for container in $containers; do
-                kubectl logs "$pod" -c "$container" --prefix --tail=80 || true
-              done
-            done
-            exit 1
-          fi
-          kubectl create configmap import-state --from-literal=fingerprint="$FINGERPRINT" \
-            --from-literal=phoenix="$GITHUB_SHA" --dry-run=client -o yaml | kubectl apply -f -
-      - name: Set the images
-        run: |
-          image() { echo "$REGISTRY/alkemio-phoenix-$1:$GITHUB_SHA"; }
-          kubectl set image deployment/core "core=$(image core)" "migrate=$(image migration)"
-          kubectl set image deployment/file "file=$(image file)"
-          kubectl set image deployment/collaboration "collaboration=$(image collaboration)"
+        run: scripts/ci/deploy.sh begin-swap
+      # From here on a cancelled run still finishes: it would leave the services stopped. always() keeps a step going.
+      - name: Swap the import in
+        id: swap
+        if: always() && steps.begin.outcome == 'success'
+        run: scripts/ci/deploy.sh swap
       - name: Start the services
-        run: |
-          # Kratos first: after an import its init containers install the capture Core requires.
-          kubectl scale deployment kratos --replicas=1
-          kubectl rollout status deployment kratos --timeout=10m
-          kubectl scale deployment core file collaboration alkemio-web-deployment --replicas=1
-          for name in core file collaboration alkemio-web-deployment; do kubectl rollout status deployment "$name" --timeout=10m; done
+        if: always() && (steps.swap.outcome == 'success' || (!cancelled() && steps.decide.outputs.due == 'false'))
+        run: scripts/ci/deploy.sh start
