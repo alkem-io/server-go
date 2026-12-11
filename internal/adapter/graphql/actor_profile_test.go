@@ -91,6 +91,7 @@ type profileAnswer struct {
 	Extensions struct {
 		SQL int `json:"sqlQueries"`
 	}
+	accountReads int64
 }
 
 // relationTrace counts the relation statement beside the request's statement count.
@@ -198,7 +199,7 @@ func (f *profileFixture) hold(t *testing.T, actor, resource uuid.UUID, role stri
 }
 
 // ask runs a document as the viewer (nil is anonymous) after one warm-up, so the counts exclude a cold connection's codec
-// load, and returns the answer with the relation statements it ran.
+// load, and returns the answer and statement counts for the measured request.
 func (f *profileFixture) ask(t *testing.T, viewer *uuid.UUID, document string, variables map[string]any) (profileAnswer, int64) {
 	t.Helper()
 	actor := app.ActorContext{Anonymous: true}
@@ -213,10 +214,10 @@ func (f *profileFixture) ask(t *testing.T, viewer *uuid.UUID, document string, v
 		request := httptest.NewRequestWithContext(app.WithActor(t.Context(), actor), http.MethodPost, "/api/private/graphql", bytes.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
-		before := f.trace.relations.Load()
+		beforeRelations, beforeAccounts := f.trace.relations.Load(), f.trace.accountReads.Load()
 		f.server.ServeHTTP(response, request)
-		relations = f.trace.relations.Load() - before
-		result = profileAnswer{}
+		relations = f.trace.relations.Load() - beforeRelations
+		result = profileAnswer{accountReads: f.trace.accountReads.Load() - beforeAccounts}
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result), response.Body.String())
 	}
 	return result, relations
@@ -339,6 +340,42 @@ func TestOrganizationProfileOverHTTP(t *testing.T) {
 		require.EqualValues(t, 1, relations, "the detail values ride the relation statement")
 		require.JSONEq(t, `{"node":{`+c.want+`,"capabilities":["research","consulting"]}}`, string(answer.Data), name)
 	}
+}
+
+func TestContributorKnowledgeBaseChildPrivilegesOverHTTP(t *testing.T) {
+	f := newProfileFixture(t)
+	var agent, knowledgeBase uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (graph->>'agent_id')::uuid,(graph->>'knowledge_base_id')::uuid
+	 FROM create_agent_graph($1,NULL,'Contributor with a knowledge base','generic','{}','owned',p_created_by=>$2) graph`,
+		f.account, f.admin).Scan(&agent, &knowledgeBase))
+	const document = `query($root:UUID!){
+		subtree(root:$root,maxDepth:1,types:["knowledge_base"],first:1){
+			edges{node{id ... on GenericNode{privileges}}}
+		}
+	}`
+	read := func(viewer *uuid.UUID) profileAnswer {
+		t.Helper()
+		answer, _ := f.ask(t, viewer, document, map[string]any{"root": agent})
+		require.Empty(t, answer.Errors)
+		return answer
+	}
+	host := read(&f.admin)
+	var page struct {
+		Subtree struct {
+			Edges []struct {
+				Node struct {
+					ID         uuid.UUID
+					Privileges []string
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(host.Data, &page))
+	require.Len(t, page.Subtree.Edges, 1)
+	child := page.Subtree.Edges[0].Node
+	require.Equal(t, knowledgeBase, child.ID)
+	require.Contains(t, child.Privileges, "CREATE_CALLOUT")
+	require.JSONEq(t, `{"subtree":{"edges":[]}}`, string(read(&f.outsider).Data))
 }
 
 // User.hosted and Organization.hosted ride the relation statement under (hosted,READ) on

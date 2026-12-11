@@ -5,7 +5,7 @@
 -- (none: no walk, an empty page) and locator_depth the handles it consumed. An actor face (a listed actor,
 -- a page's lead or host, an explicit actors id) reads actor_fields with its bound settings, notification overrides and selected
 -- reference (settings.home_space.id), whose space reads like a parent; the viewer and the Matrix profiles read here.
-{{template "page_input.sql.tmpl"}}{{template "window.sql.tmpl"}}{{template "projection.sql.tmpl"}}
+{{template "page_input.sql.tmpl"}}{{template "window.sql.tmpl"}}{{template "projection.sql.tmpl" "subtree"}}
 
 -- name: HubHostID :one
 -- The ordinary node read applies the hub's face verdict to this route identity.

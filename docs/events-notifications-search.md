@@ -209,7 +209,13 @@ For example, `post.published.v1` produces `post_published`, `member.joined.v1` p
 
 Most purposes are `immediate` on every channel. The two conversation-message purposes are `digest` on push and email, and the reaction purpose is `leading` on email.
 
-Four purposes declare `source_privilege: READ_META`: `invitation_received`, `organization_invited_to_space`, `vc_invited` and `user_membership_space_community_joined` (which also carries the declined-application notice). They are addressed to actors outside the space: an invitee, the admins of an invited organization or virtual contributor, a declined applicant. Such an actor holds `READ_META` on the space, the card they are shown, but not `READ`: on a top-level space (`parent_rights_policy` `closed`) the invitee role grants `READ` only under `inherit`, and an applicant holds no role. `READ_META` lapses with the space as `READ` does, so an archived or deleted space reaches no one. Organization applications, associate joins and invitation outcomes addressed to organization admins require `GRANT` on the organization. Support fallback for applications still routes to the configured email destination.
+Five purposes declare `source_privilege: READ_META`. Four are membership notices (`invitation_received`, `organization_invited_to_space`, `vc_invited` and `user_membership_space_community_joined`, which also carries the declined-application notice). They reach invitees, admins of an invited organization or virtual contributor, and declined applicants who can see the space card. For a top-level space, the invitee role grants `READ` only when the space inherits rights. A declined application grants no role.
+
+The fifth purpose, `platform_admin_space_created`, reaches platform Support and License Managers who can see the new space's metadata, including when the space is private.
+
+Organization applications, associate joins and invitation outcomes addressed to organization admins require `GRANT` on the organization. Support fallback for applications still routes to the configured email destination.
+
+When an administrator approves a space application or adds a member directly, the member-joined notice goes to the other space admins on their enabled channels. The new member still gets their own welcome according to their notification preferences.
 
 ### Intake
 
@@ -280,6 +286,8 @@ Core refuses to start when a purpose bound to an active fact uses email and SMTP
 ### Push devices
 
 `push_subscription` holds a user's devices: a declared transport, a unique endpoint, the Web Push key pair for browser subscriptions, a status (`active`, `disabled`, `expired`) and a last-active time. Clients manage them with `subscribePush`, `unsubscribePush`, `enablePush` and `viewer.pushSubscriptions`.
+
+Browser subscriptions require base64url keys that decode to a 65-byte `p256dh` public key and a 16-byte `auth` secret. Invalid keys return `VALIDATION` before the subscription is saved. [RFC 8291](https://www.rfc-editor.org/rfc/rfc8291.html)
 
 A push delivery is sent to every active device of the recipient and counts as delivered when at least one device accepts it. A device whose endpoint reports gone is marked accordingly. Push to one recipient is limited per minute (10 in the seed); digest pushes are not counted against the limit. Browser devices that are expired or inactive for the configured period (30 days) are removed by the sweep. iOS pushes carry a badge count of pushes sent since the user last called `resetPushBadgeCount`.
 

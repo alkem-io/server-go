@@ -83,10 +83,10 @@ WITH RECURSIVE route AS MATERIALIZED (
  FROM input i JOIN entity_type_config cfg ON cfg.entity_type='space' LEFT JOIN parent_verdicts p ON p.id=COALESCE(i.root,i.account_of)
  WHERE i.list AND (i.root IS NULL OR p.id IS NOT NULL)
 ), participation AS MATERIALIZED (
- -- the actor's own latest activity in each space (legacy activity.service.ts:320-380), read only for the recent
- -- list: the bound comes from the parameter alone, so any other request prunes every activity partition at executor start
+ -- Prune dated partitions and gate the scan itself, including the default partition.
  SELECT a.scope_id AS id,max(a.created_at)::timestamptz AS last FROM input i JOIN activity a ON a.actor_id=i.actor
   AND a.created_at>=CASE WHEN sqlc.arg(recent)::boolean THEN '-infinity'::timestamptz END
+ WHERE sqlc.arg(recent)::boolean
  GROUP BY a.scope_id
 ), child_scopes AS MATERIALIZED (
  -- Direct children share one candidate path, including the admitted anchor scopes.
@@ -284,8 +284,9 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
 ), base AS MATERIALIZED (
  SELECT p.* FROM page_carrier p JOIN page_declaration cfg ON cfg.entity_type=p.entity_type
  WHERE cfg.read_meta_fields IS NOT NULL OR (SELECT meta_only FROM input) AND NOT cfg.is_actor
-  -- The selected GenericNode.privileges face adds only the addressed non-actor root.
-  OR NOT cfg.is_actor AND p.id=sqlc.narg(root)::uuid
+  -- The selected GenericNode.privileges face adds only the addressed non-actor root or its direct knowledge-base child.
+  OR NOT cfg.is_actor AND (
+    p.id=sqlc.narg(root)::uuid OR (p.entity_type='knowledge_base' AND p.link=sqlc.narg(root)::uuid))
     AND 'privileges'=ANY(sqlc.arg(fields)::text[]) AND 'can.privileges'=ANY(sqlc.arg(can)::text[])
 ), lead AS MATERIALIZED (
  -- the page spaces' live lead credentials, read once for the lead references and each card's lead ids

@@ -1,6 +1,6 @@
 CREATE TEMP TABLE import_files ON COMMIT DROP AS
  SELECT * FROM jsonb_to_recordset($1::jsonb->'Files') f(
- "ID" uuid,"Bucket" uuid,"OwnerID" uuid,"Creator" uuid,"CreatorAbsent" boolean,"Name" text,"MIME" text,"CreatedAt" timestamptz,"Metadata" jsonb,"Hash" text,"Size" bigint,"MediaKey" text,"SourceID" uuid,"StagedMedia" boolean);
+ "ID" uuid,"Bucket" uuid,"OwnerID" uuid,"Creator" uuid,"CreatorAbsent" boolean,"Name" text,"MIME" text,"CreatedAt" timestamptz,"Metadata" jsonb,"Hash" text,"Size" bigint,"MediaKey" text,"SourceID" uuid,"StagedMedia" boolean,"CorrectedSVGMIME" boolean);
 CREATE TEMP TABLE import_file_refs ON COMMIT DROP AS
  SELECT * FROM jsonb_to_recordset($1::jsonb->'References') r(
  "ID" uuid,"Owner" uuid,"File" uuid,"Slot" text,"Alt" text,"Order" integer,"CreatedAt" timestamptz,"Creator" uuid,"Aspect" numeric);
@@ -27,8 +27,11 @@ INSERT INTO blob_replica(content_hash,target,state)
 CREATE TEMP TABLE import_file_facts ON COMMIT DROP AS
  SELECT "ID" id,"Bucket" bucket_id,decode("Hash",'hex') content_hash,
  "MIME" mime,"Size" size,"Name" name,
- COALESCE("Metadata",'{}')||CASE WHEN COALESCE("Metadata",'{}') ?| ARRAY['format','format_version'] THEN '{}'::jsonb
- ELSE jsonb_build_object('format',lower("MIME"),'format_version',1) END content_metadata,
+ CASE WHEN "CorrectedSVGMIME" THEN
+  (CASE WHEN jsonb_typeof("Metadata")='object' THEN "Metadata"-'_decodeFailed' ELSE '{}'::jsonb END)
+   ||jsonb_build_object('format',lower("MIME"),'format_version',1)
+ ELSE COALESCE("Metadata",'{}')||CASE WHEN COALESCE("Metadata",'{}') ?| ARRAY['format','format_version'] THEN '{}'::jsonb
+ ELSE jsonb_build_object('format',lower("MIME"),'format_version',1) END END content_metadata,
  COALESCE("Creator",m.entity_id) created_by,"CreatedAt" created_at,"StagedMedia" staged_media
  FROM import_files CROSS JOIN entity_marker m WHERE m.name='legacy-unrecorded-creator';
 -- Every ordinary legacy file was uploaded into its owner's storage.

@@ -33,6 +33,8 @@ type Result struct {
 	Losses                          map[string][]uuid.UUID
 }
 
+const svgMIME = "image/svg+xml"
+
 //go:embed files_write.sql
 var writeSQL string
 
@@ -271,17 +273,11 @@ func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStora
 
 func readOriginals(store *importStorage, originals []file, result *Result) ([]file, map[uuid.UUID]string) {
 	lost := map[uuid.UUID]string{}
-	blobs := map[string]file{}
 	files := []file{}
 	for _, original := range originals {
 		if original.Refusal != "" {
 			lost[original.ID] = original.Refusal
 			result.Losses[original.Refusal+"/files"] = append(result.Losses[original.Refusal+"/files"], original.ID)
-			continue
-		}
-		if blob, found := blobs[original.Key]; found {
-			original.Hash, original.Size = blob.Hash, blob.Size
-			files = append(files, original)
 			continue
 		}
 		object, found := store.blob(original.Key)
@@ -292,7 +288,9 @@ func readOriginals(store *importStorage, originals []file, result *Result) ([]fi
 			continue
 		}
 		original.Hash, original.Size = object.Hash, object.Size
-		blobs[original.Key] = original
+		if object.svg && app.NormalizeMIME(original.MIME) != svgMIME {
+			original.MIME, original.CorrectedSVGMIME = svgMIME, true
+		}
 		files = append(files, original)
 	}
 	return files, lost

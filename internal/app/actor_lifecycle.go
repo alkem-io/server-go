@@ -25,6 +25,11 @@ const (
 	lifecycleReactivate = "identity.reactivate.v1"
 )
 
+type ParkActorRequest struct {
+	Mode   ParkMode
+	Public bool
+}
+
 type ParkingRefusal struct {
 	Code, Message string
 }
@@ -40,6 +45,26 @@ type ActorLifecycleState struct {
 	AdminPrivilege           AuthorizationPrivilege
 	LiveAccount              *uuid.UUID
 	PairedAccount            uuid.UUID
+}
+
+func (s ActorLifecycleState) isUserOrOrganization() bool {
+	return s.From == "user" || s.From == "organization"
+}
+
+func (s ActorLifecycleState) validateParkingRequest(id uuid.UUID, actor ActorContext, request ParkActorRequest) error {
+	self := actor.Requester == id
+	switch {
+	case self && s.From != "guest" && !actor.Authentication.Fresh: // a guest has no provider sign-in to refresh
+		return &ParkingRefusal{Code: "SESSION_REFRESH_REQUIRED", Message: "refresh your session before deleting your account"}
+	case self && request.Mode == ParkKept && s.isUserOrOrganization():
+		return domain.ErrForbidden
+	case request.Public && request.Mode == ParkScrub && !s.isUserOrOrganization():
+		return &ParkingRefusal{Code: "SCRUB_NOT_AVAILABLE", Message: "Data removal is not available for this actor type."}
+	case !s.AllowsMode || s.Mode == ParkScrub && request.Mode == ParkKept:
+		return domain.ErrInvalid
+	default:
+		return nil
+	}
 }
 
 type ActorLifecycleTx interface {
@@ -60,23 +85,20 @@ type ActorLifecycle struct {
 	}
 }
 
-func (s *ActorLifecycle) Park(ctx context.Context, id uuid.UUID, mode ParkMode) error {
-	actor := ActorFrom(ctx)
+func (s *ActorLifecycle) Park(ctx context.Context, id uuid.UUID, request ParkActorRequest) error {
+	actor, mode := ActorFrom(ctx), request.Mode
 	return s.Repository.WithActorLifecycle(ctx, func(ctx context.Context, tx ActorLifecycleTx) error {
 		state, err := tx.LifecycleState(ctx, id, mode)
 		if err != nil {
 			return err
 		}
-		admin := state.Mode != ""
+		admin := state.Mode != "" || state.isUserOrOrganization() && mode == ParkKept
 		preflight, err := checkedDeleteBlockers(tx.ParkingBlockers(ctx, id, admin))
 		if err != nil {
 			return err
 		}
-		if actor.Requester == id && state.From != "guest" && !actor.Authentication.Fresh { // a guest has no provider sign-in to refresh
-			return &ParkingRefusal{Code: "SESSION_REFRESH_REQUIRED", Message: "refresh your session before deleting your account"}
-		}
-		if !state.AllowsMode || state.Mode == ParkScrub && mode == ParkKept {
-			return domain.ErrInvalid
+		if err := state.validateParkingRequest(id, actor, request); err != nil {
+			return err
 		}
 		if !preflight.Allowed {
 			return &ParkingRefusal{Code: "ACCOUNT_DELETION_BLOCKED", Message: "actor deletion is blocked"}

@@ -180,11 +180,10 @@ func TestCatalogueHostAccountByIDOverHTTP(t *testing.T) {
 	f.hold(t, usersAdmin, entity.PlatformID, "users-admin")
 	read := func(viewer uuid.UUID, host string) (string, int, int64) {
 		t.Helper()
-		before := f.trace.accountReads.Load()
 		answer, _ := f.ask(t, &viewer, `query($id:UUID!){deletePreflight(id:$id){blockers{samples{node{id
  ... on InnovationPack{host{`+host+`}} ... on InnovationHub{host{`+host+`}}}}}}}`, map[string]any{"id": f.org})
 		require.Empty(t, answer.Errors, "%+v", answer.Errors)
-		return string(answer.Data), answer.Extensions.SQL, (f.trace.accountReads.Load() - before) / 2 // ask runs it twice
+		return string(answer.Data), answer.Extensions.SQL, answer.accountReads
 	}
 	data, sends, accounts := read(f.operator, "id account{id}")
 	require.Equal(t, 2, strings.Count(data, `"host":{"id":"`+f.org.String()+`","account":{"id":"`+f.account.String()+`"}}`), data)
@@ -227,11 +226,10 @@ func TestLateCatalogueHostAccountOverHTTP(t *testing.T) {
 	require.NoError(t, err)
 	read := func(viewer uuid.UUID, host string) (string, int, int64) {
 		t.Helper()
-		before := f.trace.accountReads.Load()
 		answer, _ := f.ask(t, &viewer, `query($id:UUID!){node(id:$id){... on InnovationHub{curated{node{
  ... on Agent{account{id hosted{packs{id host{`+host+`}}}}}}}}}}`, map[string]any{"id": hub})
 		require.Empty(t, answer.Errors, "%+v", answer.Errors)
-		return string(answer.Data), answer.Extensions.SQL, (f.trace.accountReads.Load() - before) / 2 // ask runs it twice
+		return string(answer.Data), answer.Extensions.SQL, answer.accountReads
 	}
 	packOf := func(host string) string {
 		return `"packs":[{"id":"` + pack.String() + `","host":{"id":"` + f.org.String() + `"` + host + `}}]`
@@ -581,14 +579,13 @@ func TestAccountSelectionPathsOverHTTP(t *testing.T) {
 			`{viewer{account{id canAcceptTransfer} ...Host}} fragment Host on Viewer { account { host { id about{displayName} } } }`,
 			f.admin, nil, 3, 1, []string{`"id":"` + adminAccount + `","canAcceptTransfer":`, adminHost}},
 	} {
-		before := f.trace.accountReads.Load()
 		answer, _ := f.ask(t, &c.viewer, c.document, c.vars)
 		require.Empty(t, answer.Errors, c.name)
 		for _, value := range c.served {
 			require.Contains(t, string(answer.Data), value, c.name)
 		}
 		require.Equal(t, c.sql, answer.Extensions.SQL, "%s: statements", c.name)
-		require.Equal(t, int64(2*c.accounts), f.trace.accountReads.Load()-before, "%s: account statements (ask runs it twice)", c.name)
+		require.Equal(t, int64(c.accounts), answer.accountReads, "%s: account statements", c.name)
 	}
 
 	// late hosted items answer every selected leaf as on the page, the catalogue leaves included, through the root's own face
@@ -670,12 +667,11 @@ func TestAccountSelectionPathsOverHTTP(t *testing.T) {
  SELECT ROW(p.field,CASE WHEN p.field='account' THEN 'READ' ELSE p.privilege END)::authz_read_field_privilege FROM unnest(read_field_privileges) p)
  WHERE entity_type='user'`)
 	require.NoError(t, err)
-	before := f.trace.accountReads.Load()
 	refused, _ := f.ask(t, &f.hidden, `{node(id:"`+post.String()+`"){... on Post{author{id ... on User{account{id canAcceptTransfer}}}}}}`, nil)
 	require.Empty(t, refused.Errors)
 	require.Contains(t, string(refused.Data), `"author":{"id":"`+subject+`","account":{"id":"`+subjectAccount+`","canAcceptTransfer":false}}`)
 	require.Equal(t, 3, refused.Extensions.SQL)
-	require.Equal(t, int64(2), f.trace.accountReads.Load()-before, "one account statement (ask runs it twice)")
+	require.Equal(t, int64(1), refused.accountReads, "one account statement")
 }
 
 // The account demand stays with the relation field that selected it: of an
@@ -773,7 +769,7 @@ func TestAccountStepOverRootsOverHTTP(t *testing.T) {
 	// the page's lookahead: of a first:1 page over two organizations whose accounts the viewer may read, only the
 	// returned row's account is read, never the first+1 lookahead's
 	f.organization(t, "Lookahead organization")
-	pageOf := func(first int) []uuid.UUID {
+	pageOf := func(first int) ([]uuid.UUID, int64) {
 		answer, _ := f.ask(t, &f.admin, fmt.Sprintf(`{subtree(root:"%s",maxDepth:1,types:["organization"],first:%d){edges{node{... on Organization{id account{id}}}}}}`, entity.PlatformID, first), nil)
 		require.Empty(t, answer.Errors)
 		var page struct {
@@ -786,17 +782,17 @@ func TestAccountStepOverRootsOverHTTP(t *testing.T) {
 		for _, edge := range page.Subtree.Edges {
 			ids = append(ids, edge.Node.ID)
 		}
-		return ids
+		return ids, answer.accountReads
 	}
-	two := pageOf(2)
+	two, _ := pageOf(2)
 	require.Len(t, two, 2)
 	for _, org := range two { // the admin already holds one of them
 		_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin') ON CONFLICT DO NOTHING`, f.admin, org)
 		require.NoError(t, err)
 	}
-	before := f.trace.accountReads.Load()
-	require.Equal(t, two[:1], pageOf(1))
-	require.Equal(t, int64(2), f.trace.accountReads.Load()-before, "one account statement (ask runs it twice)")
+	one, accounts := pageOf(1)
+	require.Equal(t, two[:1], one)
+	require.Equal(t, int64(1), accounts, "one account statement")
 	require.Equal(t, two[:1], *f.trace.accountOwners.Load(), "the lookahead row reads no account")
 }
 

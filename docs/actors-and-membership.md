@@ -194,6 +194,16 @@ Seeded roles on the main resource types:
 
 Reads: `members(resource, ...)` pages the holders, `rolePolicies(resource)` returns the limits and current holder counts per role and actor type, and `candidates(resource, role, entry)` lists the actors a role could be given to directly (`DIRECT`) or invited to (`INVITE`).
 
+#### Organization role-limit errors
+
+Read the GraphQL error code from `extensions.code`. Each refusal also returns the lowercase role name in `extensions.role` and the numeric holder limit in `extensions.limit`. The table shows the default limits.
+
+| Code | `role` | `limit` | When it is returned |
+|---|---|---:|---|
+| `ORGANIZATION_ADMIN_LIMIT_REACHED` | `admin` | 6 | `setRoles` would add a seventh Admin. |
+| `ORGANIZATION_OWNER_LIMIT_REACHED` | `owner` | 3 | `setRoles` would add a fourth Owner. |
+| `ORGANIZATION_OWNER_REQUIRED` | `owner` | 1 | `setRoles` or `leave` would remove the last Owner. |
+
 ## Membership
 
 All membership flows use one table, `membership_request`. A request is an entity whose parent is the resource it targets. Its `kind` selects a lifecycle machine from `lifecycle_transition`.
@@ -283,10 +293,10 @@ Deleting or deactivating a user, organization, guest, account or virtual contrib
 
 | Mode | Available for | Effect | Reversible |
 |---|---|---|---|
-| `SCRUB` | user, organization, account, virtual contributor | Personal data is erased. | No |
+| `SCRUB` | user, organization | Personal data is erased. | No |
 | `KEPT` | user, guest, organization, account, virtual contributor | The specialization row is saved in `parked_actor.retained`. | Not yet (see below) |
 
-Only `KEPT` is available through GraphQL for now. `parkActor(id, SCRUB)` is refused with `SCRUB_NOT_AVAILABLE` and `restoreActor(id)` with `RESTORE_NOT_AVAILABLE`. The erase and restore code paths stay in the service and are covered by tests, so opening erase later is a change to the resolvers; restoring an actor whose provider identity was deleted needs more than that (see below). A guest can only be kept, so it cannot be restored either.
+GraphQL exposes both modes for users and organizations. Guests, accounts and virtual contributors expose `KEPT` only. `restoreActor(id)` still answers `RESTORE_NOT_AVAILABLE`.
 
 Both modes remove the actor's credentials, API keys and the credentials others hold on it, and end its sessions. A parked actor is left out of search, directory, member and mention listings, and its privileges are capped at `READ_META`. Its public face is "Deleted user", "Deleted organization", "Deleted account" or "Deleted virtual contributor". Open invitations and applications of the parked actor leave their actionable states through the declared transitions.
 
@@ -294,8 +304,9 @@ Both modes remove the actor's credentials, API keys and the credentials others h
 
 Authority:
 
-- A live user, guest or organization is parked by whoever holds `PARK_ACTOR_SCRUB` on it. The seeded rules give it to a user for itself, to an organization's owner, to a guest for itself, and to the platform role `users-admin`. A user parking itself needs a fresh sign-in; without one the mutation fails with `SESSION_REFRESH_REQUIRED`.
-- A live account or virtual contributor is parked by whoever holds `DELETE` on it.
+- A live user or organization is scrubbed by whoever holds `PARK_ACTOR_SCRUB` on it. The rules give it to the user for itself, to an organization's owner, and to the platform role `users-admin`. A user deleting their own account must choose `SCRUB` and needs a fresh sign-in.
+- Parking another user or an organization in `KEPT` mode requires `PLATFORM_USERS_ADMIN` on the platform.
+- A live guest is parked by whoever holds `PARK_ACTOR_SCRUB` on it. A live account or virtual contributor is parked by whoever holds `DELETE` on it.
 - Changing an actor that is already parked needs the platform privilege declared for its original type: `PLATFORM_USERS_ADMIN` for users, guests and organizations, `PLATFORM_CONTENT_FULL_ACCESS` for accounts and virtual contributors. The same holds for `restoreActor(id)` once it is available.
 
 Parking is refused with `ACCOUNT_DELETION_BLOCKED` while a blocker exists. `deletePreflight(id)` returns the same decision in advance, with counts and samples per blocker (`internal/app/delete_preflight.go`). It can be stricter than `parkActor` for a guest, who may hold the self-parking privilege without `READ`: `parkActor` treats that privilege as enough to read the guest for the check, the preview does not. The query serves every deletable node, so the blocker kinds in `delete_blocker_kind` cover spaces too:

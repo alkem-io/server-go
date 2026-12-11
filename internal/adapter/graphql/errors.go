@@ -144,6 +144,19 @@ func presentTypedError(err error, gqlErr *gqlerror.Error, code string) string {
 		gqlErr.Message, gqlErr.Extensions["code"] = parking.Message, parking.Code
 		return parking.Code
 	}
+	var roleLimit *app.OrganizationRoleLimitError
+	if errors.As(err, &roleLimit) {
+		code := "ORGANIZATION_OWNER_LIMIT_REACHED"
+		switch {
+		case roleLimit.Minimum:
+			code = "ORGANIZATION_OWNER_REQUIRED"
+		case roleLimit.Role == "admin":
+			code = "ORGANIZATION_ADMIN_LIMIT_REACHED"
+		}
+		gqlErr.Message, gqlErr.Extensions["code"] = roleLimit.Error(), code
+		gqlErr.Extensions["role"], gqlErr.Extensions["limit"] = roleLimit.Role, roleLimit.Limit
+		return code
+	}
 	var validation *app.ValidationError
 	if code == "VALIDATION" && gqlErr.Message == domain.ErrInvalid.Error() && errors.As(err, &validation) {
 		gqlErr.Message = validation.Message

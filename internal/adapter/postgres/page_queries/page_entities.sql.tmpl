@@ -19,8 +19,10 @@
 ), base AS MATERIALIZED (
  SELECT p.* FROM page_carrier p JOIN page_declaration cfg ON cfg.entity_type=p.entity_type
  WHERE cfg.read_meta_fields IS NOT NULL OR (SELECT meta_only FROM input) AND NOT cfg.is_actor
-  -- The selected GenericNode.privileges face adds only the addressed non-actor root.
-  OR NOT cfg.is_actor AND p.id=sqlc.narg(root)::uuid
+  -- The selected GenericNode.privileges face adds only the addressed non-actor root{{if eq . "subtree"}} or its direct knowledge-base child{{end}}.
+  OR NOT cfg.is_actor AND {{if eq . "subtree"}}(
+    p.id=sqlc.narg(root)::uuid OR (p.entity_type='knowledge_base' AND p.link=sqlc.narg(root)::uuid))
+  {{- else}}p.id=sqlc.narg(root)::uuid{{end}}
     AND 'privileges'=ANY(sqlc.arg(fields)::text[]) AND 'can.privileges'=ANY(sqlc.arg(can)::text[])
 ), lead AS MATERIALIZED (
 {{if eq . "navigation"}} SELECT l.* FROM lead_candidates l

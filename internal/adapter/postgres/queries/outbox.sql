@@ -1,12 +1,13 @@
 -- name: InsertOutbox :exec
-INSERT INTO outbox(kind, aggregate_id, payload, correlation_id)
+INSERT INTO outbox(kind, aggregate_id, payload, correlation_id, trace_parent)
 SELECT (sqlc.arg(kinds)::text[])[event.position::int],event.aggregate_id,
-       (sqlc.arg(payloads)::jsonb[])[event.position::int],sqlc.narg(correlation_id)::uuid
+       (sqlc.arg(payloads)::jsonb[])[event.position::int],sqlc.narg(correlation_id)::uuid,
+       sqlc.narg(trace_parent)::text
 FROM unnest(sqlc.arg(subjects)::uuid[]) WITH ORDINALITY AS event(aggregate_id,position)
 ORDER BY event.position;
 
 -- name: PendingOutbox :many
-SELECT id, redelivery, kind, aggregate_id, payload, created_at, correlation_id
+SELECT id, redelivery, kind, aggregate_id, payload, created_at, correlation_id, trace_parent
 FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT $1;
 
 -- name: MarkOutboxPublished :execrows
@@ -25,10 +26,10 @@ WITH due AS MATERIALIZED (
 ), deleted AS (
     DELETE FROM outbox o USING due d
     WHERE o.id=d.id AND o.redelivery=d.redelivery AND o.published_at IS NOT NULL
-    RETURNING o.id,o.redelivery,o.kind,o.aggregate_id,o.payload,o.created_at,o.correlation_id,
+    RETURNING o.id,o.redelivery,o.kind,o.aggregate_id,o.payload,o.created_at,o.correlation_id,o.trace_parent,
               (d.notification_intake AND NOT o.notification_intake_complete) OR d.unverified AS abandoned
 )
-SELECT id,redelivery,kind,aggregate_id,payload,created_at,correlation_id FROM deleted
+SELECT id,redelivery,kind,aggregate_id,payload,created_at,correlation_id,trace_parent FROM deleted
 WHERE abandoned;
 
 -- name: StampOutboxAuthoring :many

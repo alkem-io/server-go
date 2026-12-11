@@ -40,6 +40,9 @@ func (s *Store) PublishBatch(ctx context.Context, limit int32, publish func(cont
 		}
 		message := app.OutboxMessage{ID: row.ID, Redelivery: row.Redelivery, Kind: row.Kind,
 			AggregateID: row.AggregateID, Payload: row.Payload, CreatedAt: row.CreatedAt, CorrelationID: row.CorrelationID}
+		if row.TraceParent != nil {
+			message.TraceParent = *row.TraceParent
+		}
 		if expiry := s.registry.outboxRetention[row.Kind].maxAge; expiry > 0 {
 			message.ExpiresAt = row.CreatedAt.Add(expiry)
 		}
