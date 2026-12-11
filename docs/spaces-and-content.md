@@ -112,7 +112,7 @@ A stage is the unit that divides a page: a tab of a top-level space, a phase of 
 
 The bounds come from `stage_settings` in the type's options (`db/seed/types/entity_type_config.tsv`) and can be overridden per set in `choice_set.settings` (`min`, `max`, `protected_first`). A set that already exceeds its maximum stays editable and can shrink.
 
-Each stage has a name (unique within its set), a description, a sort order and settings validated by the `core.stage` schema: `visible`, `description_display_mode`, `show_publish_details`, `sidebar`, `allow_new_posts` and the system-owned `protected` flag. A stage with `allow_new_posts: false` refuses new posts. For a subspace, the sidebar is stored once on the space as `subspace_sidebar` rather than per stage.
+Each stage has a name (unique within its set), a description, a sort order and settings validated by the `core.stage` schema: `visible`, `description_display_mode`, `show_publish_details`, `sidebar`, `allow_new_posts` and the system-owned `protected` flag. A stage with `allow_new_posts: false` refuses new posts. The shared subspace sidebar is stored on the space as `subspace_sidebar`. Subspace phases also store their own `sidebar` lists, with the generic widgets as the default for new phases.
 
 Mutations (`internal/app/stage_write.go`): `upsertStage`, `deleteStage`, `reorderStages`, `setCurrentStage`. Deleting a stage first moves its posts to the first remaining stage; a protected stage cannot be deleted. A stage may also carry a default post template (see Template defaults).
 
