@@ -23,6 +23,8 @@ import (
 func TestCollaborationSaveRecordsItsEditors(t *testing.T) {
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
+	_, err := pool.Exec(ctx, "ANALYZE public.attribute_type")
+	require.NoError(t, err)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	registry, err := postgres.LoadRegistryDeclarations(ctx, pgscope.New(pool), kind.GeneratedMirror())
 	require.NoError(t, err)
