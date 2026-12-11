@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,11 +35,13 @@ func TestChunksCoverEveryTestFile(t *testing.T) {
 			chunks[filepath.Base(file)] = append(chunks[filepath.Base(file)], row[0])
 		}
 	}
-	files, err := filepath.Glob("*_test.go")
+	// read through a file system rooted at the package, so no path built from a variable reaches os
+	directory := os.DirFS(".")
+	files, err := fs.Glob(directory, "*_test.go")
 	require.NoError(t, err)
 	declaresTest := regexp.MustCompile(`(?m)^func Test\w*\(\w+ \*testing\.T\)`)
 	for _, file := range files {
-		source, err := os.ReadFile(file)
+		source, err := fs.ReadFile(directory, file)
 		require.NoError(t, err)
 		if declaresTest.Match(source) {
 			require.Len(t, chunks[file], 1, "%s must be in exactly one chunk of chunks.tsv", file)
