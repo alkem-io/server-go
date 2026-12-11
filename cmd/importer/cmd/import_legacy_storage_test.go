@@ -261,31 +261,14 @@ func (f *importFixture) requireNothingCommitted(t *testing.T) {
 // An unreadable legacy storage file, an unreachable replica or a denied or incomplete inventory fails the run
 // before anything commits.
 func TestImporterLegacyStorageRefusalsRollBackParentWrites(t *testing.T) {
-	name := legacyName([]byte("an object the inventory names"))
+	// The other legacy storage refusals are proven on the real file system in cmd/importer/files
+	// (TestLegacyStorageSettingsAreExplicit, TestLegacyInventoryRefusesWhatItCannotList,
+	// TestLegacyLedgerCompletesTheInventory). This case has no twin there and proves the roll back.
 	for _, c := range []struct {
 		failure string
 		prepare func(t *testing.T, f *importFixture)
 		want    string
 	}{
-		{"legacy-storage-file-missing", func(t *testing.T, f *importFixture) {
-			require.NoError(t, os.Remove(filepath.Join(f.dir, "legacy-storage.json")))
-		}, "legacy-storage.json: no such file or directory"},
-		{"replica-endpoint-missing", func(t *testing.T, f *importFixture) {
-			ledger := f.legacyLedger(t, nil, nil)
-			f.writeLegacyStorage(t, []map[string]string{{"name": "legacy-fs", "kind": "fs", "endpoint": filepath.Join(f.dir, "absent")}}, ledger)
-		}, `open legacy replica "legacy-fs"`},
-		{"replicas-without-ledger", func(t *testing.T, f *importFixture) {
-			f.writeLegacyStorage(t, []map[string]string{{"name": "legacy-fs", "kind": "fs", "endpoint": t.TempDir()}}, "")
-		}, "a replica ledger DSN file is required exactly when replicas are listed"},
-		{"ledger-names-unlisted-target", func(t *testing.T, f *importFixture) {
-			ledger := f.legacyLedger(t, map[string]int{name: 1}, map[string][]string{name: {"retired-target"}})
-			f.writeLegacyStorage(t, []map[string]string{{"name": "legacy-fs", "kind": "fs", "endpoint": t.TempDir()}}, ledger)
-		}, `the legacy replica ledger names target "retired-target" that the legacy storage file does not list`},
-		{"replica-object-outside-layout", func(t *testing.T, f *importFixture) {
-			replica := t.TempDir()
-			writeReplicaObject(t, replica, name, []byte("an object at a flat key, not at aa/bb/<name>"))
-			f.writeLegacyStorage(t, []map[string]string{{"name": "legacy-fs", "kind": "fs", "endpoint": replica}}, f.legacyLedger(t, nil, nil))
-		}, `legacy replica "legacy-fs" holds 1 objects outside the blob layout`},
 		{"volume-entry-not-a-name", func(t *testing.T, f *importFixture) {
 			require.NoError(t, os.WriteFile(filepath.Join(f.dir, "blobs", "fixture-media"), []byte("a non-hex key"), 0o600))
 			require.NoError(t, os.Mkdir(filepath.Join(f.dir, "blobs", "_parked"), 0o700))
