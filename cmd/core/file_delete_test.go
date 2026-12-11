@@ -27,9 +27,9 @@ import (
 // gate, with core's composition: a space administrator deletes a member's file and gets the space back as the parent Node;
 // a caller who cannot read the file gets the masked NOT_FOUND and the file stays.
 func TestDeleteFileIsServedWithItsParent(t *testing.T) {
-	coreUploadKey(t)
 	pool := testkit.RegistryDatabase(t)
 	cfg := &config.Config{}
+	coreUploadKey(t, cfg)
 	cfg.Public.KratosPublicBaseURL = "https://example.test/ory/kratos/public"
 	cfg.Public.Boot.AuthProviders = []string{}
 	cfg.Public.Boot.Links = []byte(`[{"key":"terms","url":"https://example.test/terms"},{"key":"privacy","url":"https://example.test/privacy"},{"key":"support","url":"https://example.test/support"},{"key":"documentation","url":"https://example.test/docs"},{"key":"domain","url":"https://example.test"}]`)

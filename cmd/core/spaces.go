@@ -268,7 +268,7 @@ func documentService(store *postgres.Store, settings config.DocumentOpen, logger
 
 // uploadService signs requestUpload's tokens with the dedicated upload key; core does not start without it.
 func uploadService(store *postgres.Store, cfg *config.Config) (*app.UploadService, error) {
-	kid, key, err := config.UploadSigningKey()
+	kid, key, err := cfg.Upload.Key()
 	if err != nil {
 		return nil, err
 	}

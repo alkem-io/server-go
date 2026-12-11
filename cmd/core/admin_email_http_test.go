@@ -271,7 +271,7 @@ func verifyConfirmedNotificationReceipts(t *testing.T, ctx context.Context, f *d
 		}
 	}
 	require.Len(t, bindings, 1)
-	outbox := coreOutbox{bindings: bindings, handlers: map[string]app.ConsumerHandler{app.NotificationHandlerName: handler},
+	outbox := coreOutbox{poll: fixtureOutboxPoll, bindings: bindings, handlers: map[string]app.ConsumerHandler{app.NotificationHandlerName: handler},
 		deadLetters: store, backoff: []time.Duration{time.Second}}
 	type receiptKey struct {
 		purpose string
@@ -430,7 +430,7 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 	}
 	require.Len(t, bindings, 1)
 	handler := &app.NotificationConsumer{Apply: store.MaterializeNotification, Actor: core, Logger: logger, Origin: origin}
-	outbox := coreOutbox{bindings: bindings, handlers: map[string]app.ConsumerHandler{app.NotificationHandlerName: handler},
+	outbox := coreOutbox{poll: fixtureOutboxPoll, bindings: bindings, handlers: map[string]app.ConsumerHandler{app.NotificationHandlerName: handler},
 		deadLetters: store, backoff: []time.Duration{time.Second}}
 	worker, err := notificationDeliveryWorker(ctx, store, bindings, cfg.Notifications, cfg.Public.Boot.VAPIDPublicKey, origin, emptyTestEmailBlacklist)
 	require.NoError(t, err)

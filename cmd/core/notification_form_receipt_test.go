@@ -50,7 +50,7 @@ func TestCommittedFormResponseReceiptThroughSMTP(t *testing.T) {
 	require.NoError(t, err)
 	worker.Policy = fixtureDeliveryPolicy
 	consumer := &app.NotificationConsumer{Apply: f.store.MaterializeNotification, Actor: f.coreActor, Logger: zap.NewNop(), Origin: origin}
-	outbox := coreOutbox{bindings: bindings, handlers: map[string]app.ConsumerHandler{app.NotificationHandlerName: consumer},
+	outbox := coreOutbox{poll: fixtureOutboxPoll, bindings: bindings, handlers: map[string]app.ConsumerHandler{app.NotificationHandlerName: consumer},
 		deadLetters: f.store, backoff: []time.Duration{time.Second}}
 	broker := testBroker(t, runtimeStartupNATS(t))
 	audiences := []struct{ policy, acknowledgment, copy string }{

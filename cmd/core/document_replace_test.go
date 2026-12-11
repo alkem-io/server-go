@@ -118,7 +118,7 @@ func TestReplaceDocumentKeepsTheOfficeFile(t *testing.T) {
 	grant, codes := request(f.admin, f.office, odtMIME, len(replacement), &title)
 	require.Empty(t, codes)
 	var keys map[string]ed25519.PublicKey
-	require.NoError(t, json.Unmarshal([]byte(coreUploadPublicKeys(t)), &keys))
+	require.NoError(t, json.Unmarshal([]byte(coreUploadPublicKeys(t, f.upload)), &keys))
 	verifier, err := httpadapter.NewUploadTokenVerifier(keys)
 	require.NoError(t, err)
 	claims, err := verifier.VerifyUpload(t.Context(), grant, time.Now())

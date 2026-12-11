@@ -42,7 +42,7 @@ func TestOperatorReplaysADeadLetterThroughHTTP(t *testing.T) {
 	require.NoError(t, err)
 	logger := zap.NewNop()
 	worker := &app.NotificationConsumer{Apply: store.MaterializeNotification, Actor: core, Origin: "https://example.test", Logger: logger}
-	outbox := coreOutbox{handlers: map[string]app.ConsumerHandler{app.NotificationHandlerName: worker},
+	outbox := coreOutbox{poll: fixtureOutboxPoll, handlers: map[string]app.ConsumerHandler{app.NotificationHandlerName: worker},
 		deadLetters: store, backoff: []time.Duration{80 * time.Millisecond}}
 	for _, binding := range registry.Bindings {
 		if binding.Kind == sourceKind {

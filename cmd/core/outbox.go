@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,6 +31,8 @@ type coreOutbox struct {
 	backoff      []time.Duration
 	vcCompletion func(context.Context, app.VCCompletion) error
 	search       *search.Service
+	// poll is how often the relay looks for unpublished rows; zero means outboxPollInterval.
+	poll time.Duration
 }
 
 // connectBroker connects the one NATS client the outbox relay, its consumers and the live subscriptions share; the caller
@@ -101,7 +104,7 @@ func serveWithOutbox(ctx context.Context, store app.RelayStore, outbox coreOutbo
 		})
 	}
 	group.Go(func() error {
-		runOutboxRelay(running, &app.RelayService{Store: store, Publisher: broker}, logger)
+		runOutboxRelay(running, &app.RelayService{Store: store, Publisher: broker}, cmp.Or(outbox.poll, outboxPollInterval), logger)
 		return nil
 	})
 	serveErr := serve(running)
@@ -161,8 +164,8 @@ func retryBrokerStartup[T any](ctx context.Context, operation string, logger *za
 	return zero, ctx.Err()
 }
 
-func runOutboxRelay(ctx context.Context, relay *app.RelayService, logger *zap.Logger) {
-	ticker := time.NewTicker(outboxPollInterval)
+func runOutboxRelay(ctx context.Context, relay *app.RelayService, poll time.Duration, logger *zap.Logger) {
+	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		batch, cancel := context.WithTimeout(ctx, outboxBatchTimeout)

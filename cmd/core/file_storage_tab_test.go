@@ -65,6 +65,7 @@ func listedIDs(tab storageTab) []uuid.UUID {
 // the sender of a chat attachment has can.delete false; a deleted file and a document's content are not listed; a subspace's
 // files only when asked; pages follow upload order with opaque cursors and a stable total; an outsider sees the space absent.
 func TestStorageTabListsFilesUnderTheirItems(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	var sub, room uuid.UUID
 	require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {

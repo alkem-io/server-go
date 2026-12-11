@@ -132,7 +132,7 @@ func TestImportedSpacesAndConfigHTTPMatrix(t *testing.T) {
 	source := pgscope.New(d.pool)
 	store := postgres.NewStore(source, config.DefaultCorePolicy())
 	configureCoreNotificationFixture(t, d.cfg, "")
-	coreUploadKey(t)
+	coreUploadKey(t, d.cfg)
 	services, err := buildSpacesServices(t.Context(), d.pool, store, d.cfg, zap.NewNop())
 	require.NoError(t, err)
 	require.NoError(t, services.loadPublicConfig(t.Context(), store, d.cfg))

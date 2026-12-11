@@ -34,6 +34,7 @@ func (f *fileFixture) doAnonymous(t *testing.T, query string, variables map[stri
 }
 
 func TestDashboardActivityPreferenceOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	const save = `mutation V2DashboardSaveUserSettings($id: UUID!, $value: JSON!) {
 		setSettings(id: $id, namespace: "core", name: "user_settings", value: $value) { id settings }
@@ -81,6 +82,7 @@ func TestDashboardActivityPreferenceOverHTTP(t *testing.T) {
 }
 
 func TestSecondFactorSettingsAndAuditOverHTTP(t *testing.T) {
+	t.Parallel()
 	var services *app.Services
 	var store *postgres.Store
 	f := newFileFixture(t, func(svc *app.Services, db *postgres.Store) { services, store = svc, db })
@@ -320,6 +322,7 @@ func TestDeclaredConsentSettingsFlipContactVerdictOverHTTP(t *testing.T) {
 // The chat contact (legacy allowOtherUsersToSendMessages) is core/user_contact, carried by the user's contact fact,
 // the one copy: legacy updateUserSettings grants UPDATE on the user (user.resolver.mutations.ts:111-116).
 func TestUserContactSettingWritesTheContactFactOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	ctx := t.Context()
 	const save = `mutation($id:UUID!,$value:JSON!){
@@ -366,6 +369,7 @@ func TestUserContactSettingWritesTheContactFactOverHTTP(t *testing.T) {
 // written back splits each key to its own setting (schema, privilege, fact) in one transaction; an unchanged key asks
 // nothing, a changed one asks its own setting's privilege.
 func TestWholeUserSettingsWriteSplitsFactSettingsOverHTTP(t *testing.T) {
+	t.Parallel()
 	var store *postgres.Store
 	f := newFileFixture(t, func(_ *app.Services, db *postgres.Store) { store = db })
 	ctx := t.Context()
@@ -457,6 +461,7 @@ func TestWholeUserSettingsWriteSplitsFactSettingsOverHTTP(t *testing.T) {
 }
 
 func TestImportedSecuritySettingsSurviveActorSettingsWritesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	ctx := t.Context()
 	var org uuid.UUID
@@ -563,6 +568,7 @@ func TestImportedSecuritySettingsSurviveActorSettingsWritesOverHTTP(t *testing.T
 }
 
 func TestApplyUsesAndFreezesTheCurrentFormOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	audience := f.do(t, f.admin, `mutation($id:UUID!){setSpaceAudience(id:$id,audience:PUBLIC){id}}`, map[string]any{"id": f.space})
 	require.Empty(t, audience.Errors)
@@ -625,6 +631,7 @@ func TestApplyUsesAndFreezesTheCurrentFormOverHTTP(t *testing.T) {
 }
 
 func TestSpaceLinksWriteThroughTheModelOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	const upsert = `mutation($owner:UUID!,$id:UUID,$role:String!,$uri:String!,$title:String,$file:UUID){
 		upsertLink(owner:$owner,id:$id,role:$role,uri:$uri,title:$title,file:$file){id entityType}
@@ -689,6 +696,7 @@ func TestSpaceLinksWriteThroughTheModelOverHTTP(t *testing.T) {
 }
 
 func TestLinkedFileUsesStayWithTheirOwnerOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	configureFileApplication(t, f, "Why?")
 	application, _ := submitFileApplication(t, f, "First application")
@@ -756,6 +764,7 @@ func TestLinkedFileUsesStayWithTheirOwnerOverHTTP(t *testing.T) {
 }
 
 func TestMembershipAnswersKeepTheirOwnFileUsesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	configureFileApplication(t, f, "Why?")
 	store := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy())
@@ -826,6 +835,7 @@ func TestMembershipAnswersKeepTheirOwnFileUsesOverHTTP(t *testing.T) {
 }
 
 func TestMembershipAnswerFilesIgnoreTheQuestionTextOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	source := f.upload(t, f.space, f.admin, "image/png", 400, 400)
 	require.Empty(t, f.attach(t, f.admin, f.space, source, "attachment", nil))

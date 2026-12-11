@@ -9,6 +9,7 @@ import (
 )
 
 func TestOperatorPrunesNotificationInboxAndReceivesAuditIDOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `

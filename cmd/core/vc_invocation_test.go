@@ -269,7 +269,7 @@ func testVCInvocationWorkers(t *testing.T, pool *pgxpool.Pool, ids matrixclient.
 	ready := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- serveWithOutbox(workerCtx, store, coreOutbox{bindings: bindings, deadLetters: store, backoff: []time.Duration{time.Second},
+		done <- serveWithOutbox(workerCtx, store, coreOutbox{poll: fixtureOutboxPoll, bindings: bindings, deadLetters: store, backoff: []time.Duration{time.Second},
 			handlers: map[string]app.ConsumerHandler{app.VCInvocationHandler: service}, vcCompletion: service.Complete,
 		}, broker, zap.NewNop(), func(ctx context.Context) error {
 			close(ready)

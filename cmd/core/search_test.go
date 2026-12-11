@@ -37,12 +37,12 @@ func TestSearchFoundationOverHTTP(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	logger := zaptest.NewLogger(t)
-	coreUploadKey(t)
 	store := postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	endpoint := config.IntegrationElasticsearchURL()
 	require.NotEmpty(t, endpoint, "ELASTICSEARCH_URL required")
 	prefix := "search-core-" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	cfg := &config.Config{Search: &config.Search{URL: endpoint}}
+	coreUploadKey(t, cfg)
 	cfg.Bootstrap.DefaultFlowStates = []string{"Backlog", "Done"}
 	cfg.Public.KratosPublicBaseURL = "https://example.test/ory/kratos/public"
 	cfg.Public.Boot.AuthProviders = []string{}

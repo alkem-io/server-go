@@ -271,7 +271,9 @@ func TestCoreSubscriptionsPushTheSubscribersOwnRead(t *testing.T) {
 		}
 		require.Empty(t, f.call(t, f.member, `query($id:UUID!){post(id:$id){parentPost{id}}}`, map[string]any{"id": response}, &read))
 		require.Equal(t, callout, read.Post.ParentPost.ID, "the plain post read answers its parent too")
-		member.quiet(t, "deeper") // the responses sit two levels below the space: no direct child of it
+		// the responses sit two levels below the space: the first push for its direct children is the post created after them
+		direct := create(f.admin, f.space, postControlsBlueprint("text", "Live sibling", map[string]any{}, nil))
+		require.Equal(t, direct, pushedID(t, member.next(t, "deeper"), "responseCreated", f.member))
 		discussion := create(f.member, category, postControlsBlueprint("text", "Live topic "+uuid.NewString(), map[string]any{}, nil))
 		require.Equal(t, discussion, pushedID(t, member.next(t, "forum"), "forumDiscussionCreated", f.member))
 		call(f.outsider, `mutation($id:UUID!){updatePost(id:$id,about:{displayName:"Live topic, edited"}){node{id}}}`, map[string]any{"id": discussion})
@@ -280,7 +282,9 @@ func TestCoreSubscriptionsPushTheSubscribersOwnRead(t *testing.T) {
 		}
 		_, err = f.pool.Exec(t.Context(), `SELECT create_entity_with_profile('forum_category',$1,'live-category','Live',NULL,NULL,$2)`, forum, f.admin)
 		require.NoError(t, err)
-		member.quiet(t, "forum") // a new category, the posts above, an edit and a restore are no new discussion
+		// a new category, the posts above, an edit and a restore are no new discussion: the next push is the next discussion
+		second := create(f.member, category, postControlsBlueprint("text", "Live topic "+uuid.NewString(), map[string]any{}, nil))
+		require.Equal(t, second, pushedID(t, member.next(t, "forum"), "forumDiscussionCreated", f.member))
 		call(f.member, `mutation($ids:[UUID!]){markNotifications(ids:$ids,state:READ){__typename}}`, map[string]any{"ids": notices[:1]})
 		var unread struct {
 			Data struct{ NotificationsUnreadCount int }

@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"regexp"
 	"testing"
 	"time"
@@ -41,10 +40,10 @@ func newPlatformUploadStack(t *testing.T) *platformUploadStack {
 	t.Helper()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
-	private, err := base64.StdEncoding.DecodeString(os.Getenv("UPLOAD_PRIVATE_KEY"))
+	private, err := base64.StdEncoding.DecodeString(f.upload.Private)
 	require.NoError(t, err)
 	verifier, err := httpadapter.NewUploadTokenVerifier(map[string]ed25519.PublicKey{
-		os.Getenv("UPLOAD_KEY_ID"): ed25519.PrivateKey(private).Public().(ed25519.PublicKey)})
+		f.upload.Name: ed25519.PrivateKey(private).Public().(ed25519.PublicKey)})
 	require.NoError(t, err)
 	_, err = f.pool.Exec(t.Context(), `INSERT INTO storage_target(name,kind,endpoint,priority) VALUES('platform-upload','fs','/p',10)
  ON CONFLICT DO NOTHING`)

@@ -38,6 +38,7 @@ import (
 // fileFixture is core's composition serving GraphQL (with its SQL statistics) over a private space with an administrator, a
 // member and an outsider, and a gallery post in the space.
 type fileFixture struct {
+	uploadKey               config.UploadSigning
 	pool                    *pgxpool.Pool
 	served                  http.Handler
 	faults                  *fileFaults
@@ -85,7 +86,6 @@ func (a fileAnswer) codes() []string {
 
 func newFileFixture(t *testing.T, mount ...func(*app.Services, *postgres.Store)) *fileFixture {
 	t.Helper()
-	coreUploadKey(t)
 	pool := testkit.RegistryDatabase(t)
 	configuration := pool.Config().Copy()
 	faults := &fileFaults{}
@@ -94,6 +94,7 @@ func newFileFixture(t *testing.T, mount ...func(*app.Services, *postgres.Store))
 	require.NoError(t, err)
 	t.Cleanup(serving.Close)
 	cfg := &config.Config{}
+	coreUploadKey(t, cfg)
 	cfg.Bootstrap.DefaultFlowStates = []string{"Backlog", "Done"}
 	cfg.Public.KratosPublicBaseURL = "https://example.test/ory/kratos/public"
 	cfg.Public.Boot.AuthProviders = []string{}
@@ -103,11 +104,12 @@ func newFileFixture(t *testing.T, mount ...func(*app.Services, *postgres.Store))
 	store := postgres.NewStore(pgscope.New(serving), config.DefaultCorePolicy())
 	services, err := buildSpacesServices(t.Context(), serving, store, cfg, zap.NewNop())
 	require.NoError(t, err)
+	services.outbox.poll = fixtureOutboxPoll
 	require.NoError(t, services.bootstrap(t.Context(), store, cfg, zap.NewNop()))
 	for _, configure := range mount {
 		configure(services.Services, store)
 	}
-	f := &fileFixture{pool: pool, faults: faults, served: graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
+	f := &fileFixture{pool: pool, faults: faults, uploadKey: cfg.Upload, served: graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
 		Resolvers: &resolver.Resolver{Svc: services.Services, Cfg: cfg}, Directives: resolver.Directives()}), true, false)}
 	users := make([]uuid.UUID, 3)
 	require.NoError(t, pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
@@ -271,6 +273,7 @@ func (f *fileFixture) attachment(t *testing.T, file uuid.UUID) string {
 // the image's or the given one within the slot's range. A member without UPDATE, an unreadable file or an out-of-range ratio
 // is refused. Replacing or detaching the last use removes the file row and keeps its blob.
 func TestAttachFileWritesTheSlotAndTheOwnerRow(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	avatar := f.upload(t, f.space, f.admin, "image/png", 400, 400)
 	require.Equal(t, []string{"FORBIDDEN"}, f.attach(t, f.member, f.space, avatar, "avatar", nil), "changing an image needs UPDATE on its owner")
@@ -358,6 +361,7 @@ func TestAttachFileWritesTheSlotAndTheOwnerRow(t *testing.T) {
 }
 
 func TestAttachFileGivesEachNewUseItsOwnID(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	imageFile := f.upload(t, f.space, f.admin, "image/png", 400, 250)
 	require.Empty(t, f.attach(t, f.admin, f.space, imageFile, "avatar", map[string]any{"ratio": 1.0}))
@@ -439,6 +443,7 @@ func (f *fileFixture) fileHash(t *testing.T, id uuid.UUID) []byte {
 }
 
 func TestConcurrentAttachmentsReleaseTheFileActuallyDisplaced(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	original := f.upload(t, f.space, f.admin, "image/png", 400, 400)
 	require.Empty(t, f.attach(t, f.admin, f.space, original, "avatar", nil))
@@ -481,6 +486,7 @@ func TestConcurrentAttachmentsReleaseTheFileActuallyDisplaced(t *testing.T) {
 }
 
 func TestRemovingASharedSlotKeepsAnImportedInlineUseReadable(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	store := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy())
 	router := chi.NewRouter()
@@ -526,6 +532,7 @@ func TestRemovingASharedSlotKeepsAnImportedInlineUseReadable(t *testing.T) {
 }
 
 func TestRemovingASharedLinkKeepsAnImportedInlineUseReadable(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	store := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy())
 	router := chi.NewRouter()
@@ -575,6 +582,7 @@ func saveFileUseSpaceDescription(t *testing.T, f *fileFixture, description strin
 }
 
 func TestTextUsesCopyAnOwnersSlotButKeepABareReference(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	avatar := f.upload(t, f.space, f.admin, "image/png", 400, 400)
 	require.Empty(t, f.attach(t, f.admin, f.space, avatar, "avatar", nil))
@@ -615,6 +623,7 @@ func TestTextUsesCopyAnOwnersSlotButKeepABareReference(t *testing.T) {
 }
 
 func TestEscapedFacetTextRewritesOnlyItsCanonicalFileAddresses(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO attribute_type(namespace,name,kind,allowed_entity_types)
  VALUES ('fixture','file_text','section','{space}')`)
@@ -638,6 +647,7 @@ func TestEscapedFacetTextRewritesOnlyItsCanonicalFileAddresses(t *testing.T) {
 }
 
 func TestTextSavesLeaveExternalAndNonFilePathsAlone(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t, func(services *app.Services, store *postgres.Store) {
 		services.Post = &app.PostService{Repository: store, Tx: store, Boot: services.Boot, Schemas: store.Schemas()}
 	})
@@ -745,6 +755,7 @@ func TestInlineWritesKeepEachNewFileUse(t *testing.T) {
 }
 
 func TestSpaceCreationCopiesEachDistinctTextSource(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	source := f.upload(t, f.space, f.admin, "application/pdf", 0, 0)
 	second := f.upload(t, f.space, f.admin, "application/pdf", 0, 0)
@@ -800,6 +811,7 @@ func TestSpaceCreationCopiesEachDistinctTextSource(t *testing.T) {
 }
 
 func TestPostBlueprintGivesEachVisualItsOwnFileID(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	postControlsStage(t, &documentFixture{pool: f.pool, space: f.space, admin: f.admin})
 	source := f.upload(t, f.space, f.admin, "image/png", 400, 400)
@@ -861,6 +873,7 @@ func TestPostBlueprintGivesEachVisualItsOwnFileID(t *testing.T) {
 }
 
 func TestSpaceTemplateCopiesLegacySharedVisualsAndPreservesExternalLinks(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	var template, body, bucket uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO template(id,kind)
@@ -950,6 +963,7 @@ func TestSpaceTemplateCopiesLegacySharedVisualsAndPreservesExternalLinks(t *test
 }
 
 func TestPostResponseDefaultsKeepAnOwnedFileUse(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	postControlsStage(t, &documentFixture{pool: f.pool, space: f.space, admin: f.admin})
 	definition := map[string]any{"title": "Form", "questions": []any{
@@ -994,6 +1008,7 @@ func TestPostResponseDefaultsKeepAnOwnedFileUse(t *testing.T) {
 }
 
 func TestAttachFileOrdersAGalleryAndAttachesPlainFiles(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	images := []uuid.UUID{f.upload(t, f.post, f.admin, "image/png", 800, 400), f.upload(t, f.post, f.admin, "image/jpeg", 400, 400),
 		f.upload(t, f.post, f.admin, "image/webp", 300, 600)}
@@ -1099,6 +1114,7 @@ func TestAttachFileOrdersAGalleryAndAttachesPlainFiles(t *testing.T) {
 // an error rather than a partial page; a malformed slot declaration fails loudly; an image slot needs a profile and an
 // undeclared destination is refused before anything is read.
 func TestFileWritesLeaveNothingOnAFailedStatement(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	failing := func(statement string) func() {
 		f.faults.fail.Store(&statement)
@@ -1154,6 +1170,7 @@ func TestFileWritesLeaveNothingOnAFailedStatement(t *testing.T) {
 // serves the images in that order, each item keeps its stored name, which the editor never reads (attachFile:
 // alt, sortOrder and aspectRatio change in place), and a reorder needs UPDATE on the post.
 func TestGalleryReorderKeepsEachItemsName(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	images := []uuid.UUID{f.upload(t, f.post, f.admin, "image/png", 800, 400), f.upload(t, f.post, f.admin, "image/jpeg", 400, 400),
 		f.upload(t, f.post, f.admin, "image/webp", 300, 600)}

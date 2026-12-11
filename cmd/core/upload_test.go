@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
@@ -30,21 +29,20 @@ import (
 )
 
 // coreUploadKey gives core the dedicated upload signing key requestUpload needs.
-func coreUploadKey(t *testing.T) ed25519.PublicKey {
+func coreUploadKey(t *testing.T, cfg *config.Config) ed25519.PublicKey {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	t.Setenv("UPLOAD_KEY_ID", "core-upload-test")
-	t.Setenv("UPLOAD_PRIVATE_KEY", base64.StdEncoding.EncodeToString(private))
+	cfg.Upload = config.UploadSigning{Name: "core-upload-test", Private: base64.StdEncoding.EncodeToString(private)}
 	return public
 }
 
 // coreUploadPublicKeys is the file container's UPLOAD_PUBLIC_KEYS for the key coreUploadKey gave core.
-func coreUploadPublicKeys(t *testing.T) string {
+func coreUploadPublicKeys(t *testing.T, upload config.UploadSigning) string {
 	t.Helper()
-	private, err := base64.StdEncoding.DecodeString(os.Getenv("UPLOAD_PRIVATE_KEY"))
+	private, err := base64.StdEncoding.DecodeString(upload.Private)
 	require.NoError(t, err)
-	keys, err := json.Marshal(map[string]string{os.Getenv("UPLOAD_KEY_ID"): base64.StdEncoding.EncodeToString(ed25519.PrivateKey(private).Public().(ed25519.PublicKey))})
+	keys, err := json.Marshal(map[string]string{upload.Name: base64.StdEncoding.EncodeToString(ed25519.PrivateKey(private).Public().(ed25519.PublicKey))})
 	require.NoError(t, err)
 	return string(keys)
 }
@@ -53,9 +51,9 @@ func coreUploadPublicKeys(t *testing.T) string {
 // admitted-selection gate, with core's composition: the token verifies with the published key, names the owner's bucket and
 // the caller, and points at the file container's PUT; the admission refusals follow through the resolver.
 func TestRequestUploadSignsATokenTheFileContainerAccepts(t *testing.T) {
-	public := coreUploadKey(t)
 	pool := testkit.RegistryDatabase(t)
 	cfg := &config.Config{}
+	public := coreUploadKey(t, cfg)
 	cfg.Public.KratosPublicBaseURL = "https://example.test/ory/kratos/public"
 	cfg.Public.Boot.AuthProviders = []string{}
 	cfg.Public.Boot.Links = []byte(`[{"key":"terms","url":"https://example.test/terms"},{"key":"privacy","url":"https://example.test/privacy"},{"key":"support","url":"https://example.test/support"},{"key":"documentation","url":"https://example.test/docs"},{"key":"domain","url":"https://example.test"}]`)

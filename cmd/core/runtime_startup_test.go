@@ -120,7 +120,7 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 		"DB_TRANSACTION_TIMEOUT": "30s", "CAPABILITY_CONSUMER_BACKOFF": "1s,5s,30s,2m,10m", "PORT": strings.TrimPrefix(address, "http://localhost:"),
 		"CORE_INTERNAL_ADDRESS": internal, "KRATOS_OIDC_ENABLED_PROVIDERS": "", "IDENTITY_ENABLED": "true", "ENVIRONMENT": "test", "ENABLE_NON_INTERACTIVE_LOGIN": "false",
 		"SESSION_SIGNING_KEY": strings.Repeat("ab", 32), "PRE_AUTH_COOKIE_SIGNING_KEY": strings.Repeat("cd", 32),
-		"OIDC_HTTP_TIMEOUT": "5s", "OIDC_SESSION_COOKIE_SECURE": "false",
+		"OIDC_HTTP_TIMEOUT": "2s", "OIDC_SESSION_COOKIE_SECURE": "false",
 		"OIDC_SESSION_COOKIE_IDLE_TTL_S": "3600", "OIDC_SESSION_COOKIE_ABSOLUTE_TTL_S": "10800",
 		"TRUSTED_PROXY_CIDRS": "", "TRUSTED_PROXY_MAX_HOPS": "", "PUBLIC_BASE_URL": address,
 		"HYDRA_ADMIN_URL": admin, "HYDRA_ISSUER_URL": issuer + "/", "HYDRA_JWKS_URL": issuer + "/.well-known/jwks.json",
@@ -144,7 +144,10 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 		t.Setenv("ALKEMIO_CONFIG_PATH", path)
 		require.NoError(t, os.Unsetenv("DB_TRANSACTION_TIMEOUT"))
 	}
-	coreUploadKey(t)
+	var upload config.Config
+	coreUploadKey(t, &upload)
+	t.Setenv("UPLOAD_KEY_ID", upload.Upload.Name)
+	t.Setenv("UPLOAD_PRIVATE_KEY", upload.Upload.Private)
 	t.Setenv("LOG_FORMAT", "json")
 	t.Setenv("LOG_LEVEL", "info")
 	output := captureCoreStartupOutput(t)
@@ -967,7 +970,7 @@ func runtimeStartupFileAccess(t *testing.T, owner *pgxpool.Pool, runtimeURL, add
 	server := exec.CommandContext(ctx, binary) // #nosec G204 -- the binary built above.
 	server.Env = append(os.Environ(), "DATABASE_URL="+runtimeURL, "DB_TRANSACTION_TIMEOUT=30s", "CORE_INTERNAL_URL=http://"+internal,
 		"FILE_CACHE_DIR="+t.TempDir(), "FILE_CACHE_BYTES=1048576", "FILE_PORT="+strconv.Itoa(filePort), "FILE_STORAGE_CREDENTIALS=",
-		"UPLOAD_PUBLIC_KEYS="+coreUploadPublicKeys(t), "FILE_REPLICA_INTERVAL=10s", "FILE_INTERNAL_ADDRESS=127.0.0.1:"+strconv.Itoa(runtimeStartupPort(t)))
+		"UPLOAD_PUBLIC_KEYS="+coreUploadPublicKeys(t, config.UploadSigning{Name: os.Getenv("UPLOAD_KEY_ID"), Private: os.Getenv("UPLOAD_PRIVATE_KEY")}), "FILE_REPLICA_INTERVAL=10s", "FILE_INTERNAL_ADDRESS=127.0.0.1:"+strconv.Itoa(runtimeStartupPort(t)))
 	var serverLog strings.Builder
 	server.Stdout, server.Stderr = &serverLog, &serverLog
 	require.NoError(t, server.Start())

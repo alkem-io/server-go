@@ -1162,6 +1162,7 @@ func TestCreditedNativeDocumentsInCore(t *testing.T) {
 		cfg.Public.Boot.Links = []byte(`[{"key":"terms","url":"https://example.test/terms"},{"key":"privacy","url":"https://example.test/privacy"},{"key":"support","url":"https://example.test/support"},{"key":"documentation","url":"https://example.test/docs"},{"key":"domain","url":"https://example.test"}]`)
 		cfg.Public.Boot.Storage.MaxFileSize = 1 << 20
 		configureCoreNotificationFixture(t, cfg, "")
+		coreUploadKey(t, cfg)
 		store := postgres.NewStore(pgscope.New(f.serving), config.DefaultCorePolicy())
 		services, err := buildSpacesServices(ctx, f.serving, store, cfg, zap.NewNop())
 		require.NoError(t, err)

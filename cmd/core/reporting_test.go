@@ -109,7 +109,7 @@ func (f reportingCore) outbox(t *testing.T, url string) coreOutbox {
 	if cfg == nil {
 		registry.DisableOutboxBindings(reporting.Capability)
 	}
-	return coreOutbox{bindings: registry.Bindings, deadLetters: f.store,
+	return coreOutbox{poll: fixtureOutboxPoll, bindings: registry.Bindings, deadLetters: f.store,
 		handlers: map[string]app.ConsumerHandler{reporting.Capability: handler}, backoff: []time.Duration{50 * time.Millisecond}}
 }
 
