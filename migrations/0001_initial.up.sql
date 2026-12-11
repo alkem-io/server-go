@@ -967,6 +967,17 @@ CREATE TABLE attribute_type (
 -- IdentityCaptureFact needs an exact dotted event key. ActivityOutboxSpec also uses it.
 CREATE INDEX idx_attribute_type_outbox_key ON attribute_type ((namespace||'.'||name)) WHERE kind='outbox';
 
+-- Route and public config lookups use the same event declarations by their selected keys.
+ALTER TABLE public.attribute_type
+ ADD COLUMN activity_producer_intent text GENERATED ALWAYS AS
+  (CASE WHEN kind='outbox' THEN options#>>'{producer,route,intent}' END) STORED,
+ ADD COLUMN public_event_kind text GENERATED ALWAYS AS
+  (CASE WHEN kind='notification' THEN kind::text WHEN kind='outbox'
+   AND options#>>'{activity,legacy_kind}' IS NOT NULL
+   AND (options->'bindings' ? 'activity' OR options->'pending_capabilities' ? 'activity') THEN kind::text END) STORED;
+CREATE INDEX idx_attribute_type_activity_intent ON public.attribute_type(activity_producer_intent) WHERE activity_producer_intent IS NOT NULL;
+CREATE INDEX idx_attribute_type_public_event_kind ON public.attribute_type(public_event_kind) WHERE public_event_kind IS NOT NULL;
+
 CREATE FUNCTION public.link_protocol_role(p_key public.link_role_key) RETURNS uuid
 LANGUAGE plpgsql STABLE SET search_path=pg_catalog,public AS $$
 DECLARE id_ uuid;
@@ -1073,6 +1084,7 @@ CREATE TABLE choice_set (
 CREATE UNIQUE INDEX uq_choice_set_owner ON choice_set(attribute_type_id, COALESCE(owner_entity_id,'00000000-0000-0000-0000-000000000000'), name);
 -- an owner's choice sets: file texts, retirement, the entity delete cascade
 CREATE INDEX idx_choice_set_owner_entity ON choice_set(owner_entity_id);
+CREATE INDEX idx_choice_set_global_type ON choice_set(attribute_type_id) WHERE owner_entity_id IS NULL;
 
 -- A fixed instance name plus uq_choice_set_owner makes canonical choice sets singletons.
 CREATE OR REPLACE FUNCTION trg_choice_set_instance() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -1098,6 +1110,8 @@ CREATE TABLE choice (
   UNIQUE (choice_set_id, value)
 );
 CREATE INDEX idx_choice_order ON choice(choice_set_id, sort_order);
+CREATE INDEX idx_choice_by_set ON choice(choice_set_id);
+CREATE INDEX idx_choice_read_by_set ON choice(choice_set_id) WHERE settings->>'kind'='READ';
 
 -- a label: entity ∈ value; actor_id set for per-actor choice sets (votes, reactions)
 CREATE TABLE label (
@@ -4739,7 +4753,7 @@ RETURNS TABLE(kind text,aggregate_id uuid,payload jsonb) LANGUAGE sql STABLE AS 
   WHERE e.id=p_subject
  ), routes AS (
   SELECT t.namespace||'.'||t.name AS kind,t.options#>'{producer,route}' AS route FROM attribute_type t
-  WHERE t.kind='outbox' AND t.options#>>'{producer,route,intent}'=p_intent
+  WHERE t.activity_producer_intent=p_intent
  ), matched AS (
   SELECT r.kind,CASE r.route->>'aggregate' WHEN 'self' THEN c.id WHEN 'document' THEN c.document_id END AS id
   FROM candidates c CROSS JOIN routes r WHERE c.facts @> (r.route->'match')
