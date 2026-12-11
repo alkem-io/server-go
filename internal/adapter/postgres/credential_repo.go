@@ -82,17 +82,25 @@ func (r *credentialRepo) Grant(ctx context.Context, c *credential.Credential) er
 		}
 		c.ID = row.ID
 		c.CreatedAt = row.CreatedAt
-
-		return nil
+		changes := adminChanges{}
+		changes.add(c.ActorID, row.ParentSpace, string(c.Role))
+		return changes.follow(ctx, bound.q)
 	})
 }
 
 func (r *credentialRepo) Revoke(ctx context.Context, ids []uuid.UUID, grantedVia *uuid.UUID) ([]uuid.UUID, error) {
 	var revoked []uuid.UUID
 	err := writeOnly(ctx, r.s, func(ctx context.Context, bound *BoundStore) error {
-		var err error
-		revoked, err = bound.q.RevokeCredentials(ctx, sqlc.RevokeCredentialsParams{Ids: ids, GrantedVia: grantedVia})
-		return mapErr(err)
+		rows, err := bound.q.RevokeCredentials(ctx, sqlc.RevokeCredentialsParams{Ids: ids, GrantedVia: grantedVia})
+		if err != nil {
+			return mapErr(err)
+		}
+		var changes adminChanges
+		for _, row := range rows {
+			revoked = append(revoked, row.ID)
+			changes.add(row.ActorID, row.ParentSpace, row.Role)
+		}
+		return changes.follow(ctx, bound.q)
 	})
 	return revoked, err
 }

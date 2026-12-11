@@ -21,10 +21,11 @@ import (
 type Role string
 
 const (
-	RoleMember Role = "member"
-	RoleLead   Role = "lead"
-	RoleAdmin  Role = "admin"
-	RoleOwner  Role = "owner"
+	RoleMember  Role = "member"
+	RoleLead    Role = "lead"
+	RoleAdmin   Role = "admin"
+	RoleOwner   Role = "owner"
+	RoleInviter Role = "inviter" // on a parent space: the actor administers one of its subspaces
 	// Read-only audience roles (004-R1 §12): the face-vs-contents pair.
 	RoleViewer     Role = "viewer"      // READ (contents) ⇒ READ_META (face)
 	RoleMetaViewer Role = "meta-viewer" // READ_META only (the card; non-cascading)

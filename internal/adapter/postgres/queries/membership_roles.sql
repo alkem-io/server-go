@@ -70,7 +70,9 @@ WHERE r.id=sqlc.arg(resource)::uuid
   AND h.role::public.authz_relation=sqlc.arg(role)::text::public.authz_relation)
  AND c.actor_id=sqlc.arg(actor)::uuid AND c.resource_id=subtree.id AND below.entity_type=r.entity_type
  AND (subtree.depth>0 OR c.role::public.authz_relation IN (SELECT role::public.authz_relation FROM dependents))
-RETURNING c.id;
+RETURNING c.id,c.actor_id,c.resource_id,c.role::text AS role,
+ COALESCE((SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
+  WHERE e.id=c.resource_id AND e.entity_type='space'),'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space;
 
 -- name: OffererCanInvite :one
 -- The offer's standing on an organization: the offering actor still holds INVITE on it (legacy role.set.service.ts:2582-2643).

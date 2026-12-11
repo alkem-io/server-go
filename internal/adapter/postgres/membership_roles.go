@@ -85,8 +85,17 @@ func (r membershipRoles) Usage(ctx context.Context, resource uuid.UUID, actorTyp
 }
 
 func (r membershipRoles) RevokeEntryDependents(ctx context.Context, actor, resource uuid.UUID, role string) ([]uuid.UUID, error) {
-	deleted, err := r.q.RevokeEntryDependents(ctx, sqlc.RevokeEntryDependentsParams{Actor: actor, Resource: resource, Role: role})
-	return deleted, mapErr(err)
+	rows, err := r.q.RevokeEntryDependents(ctx, sqlc.RevokeEntryDependentsParams{Actor: actor, Resource: resource, Role: role})
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	var changes adminChanges
+	deleted := make([]uuid.UUID, len(rows))
+	for i, row := range rows {
+		deleted[i] = row.ID
+		changes.add(row.ActorID, row.ParentSpace, row.Role)
+	}
+	return deleted, mapErr(changes.follow(ctx, r.q))
 }
 
 func (r membershipRoles) OffererCanInvite(ctx context.Context, resource, offerer uuid.UUID) (bool, error) {

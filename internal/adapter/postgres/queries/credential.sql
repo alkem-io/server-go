@@ -53,11 +53,37 @@ WITH granted AS (
 ), notified AS MATERIALIZED (
  SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
 )
-SELECT id, actor_id, role, resource_id, issued_by, expires_at, created_at FROM granted
+SELECT id, actor_id, role, resource_id, issued_by, expires_at, created_at,
+ COALESCE((SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
+  WHERE e.id=granted.resource_id AND e.entity_type='space'),'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space -- a subspace's parent space, else the nil UUID
+FROM granted
 OFFSET (SELECT count(*) * 0 FROM notified);
 
 -- name: RevokeCredentials :many
-DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[]) OR granted_via=sqlc.narg(granted_via)::uuid RETURNING id;
+DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[]) OR granted_via=sqlc.narg(granted_via)::uuid
+RETURNING id,actor_id,resource_id,role::text AS role,
+ COALESCE((SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
+  WHERE e.id=credential.resource_id AND e.entity_type='space'),'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space;
+
+-- name: SubspaceAdminParents :many
+-- The admins of a space that sits under a space, with that parent: the pairs a move leaves behind.
+SELECT c.actor_id::uuid AS actor_id,s.parent_id::uuid AS parent_id
+FROM credential c JOIN entity s ON s.id=c.resource_id AND s.entity_type='space'
+JOIN entity p ON p.id=s.parent_id AND p.entity_type='space'
+WHERE c.resource_id=sqlc.arg(space)::uuid AND c.role::public.authz_relation='admin';
+
+-- name: SubspaceInviterChanges :many
+-- For each (actor, parent space): the inviter credential the actor holds on the parent, and whether the actor is admin of a
+-- child space of it, with that admin credential's issuer, expiry and source for a new inviter credential.
+SELECT a.actor_id::uuid AS actor_id,p.parent_id::uuid AS parent_id,inv.id AS inviter,(adm.actor_id IS NOT NULL)::boolean AS admin,
+ adm.issued_by,adm.expires_at,adm.granted_via
+FROM unnest(sqlc.arg(actors)::uuid[]) WITH ORDINALITY AS a(actor_id,n) JOIN unnest(sqlc.arg(parents)::uuid[]) WITH ORDINALITY AS p(parent_id,n) USING(n)
+LEFT JOIN LATERAL (
+ SELECT c.actor_id,c.issued_by,c.expires_at,c.granted_via FROM credential c JOIN entity child ON child.id=c.resource_id
+ WHERE c.actor_id=a.actor_id AND c.role::public.authz_relation='admin' AND c.resource_type='space' AND child.parent_id=p.parent_id
+ ORDER BY c.created_at,c.id LIMIT 1
+) adm ON true
+LEFT JOIN credential inv ON inv.actor_id=a.actor_id AND inv.resource_id=p.parent_id AND inv.role::public.authz_relation='inviter';
 
 -- name: DecideAccess :many
 -- The checked evaluator admits the binding even when no question uses a declared privilege.

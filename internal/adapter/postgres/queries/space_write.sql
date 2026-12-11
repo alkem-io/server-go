@@ -101,6 +101,12 @@ WITH moved AS (
  UPDATE space SET account_id=NULL,updated_at=now() WHERE space.id=sqlc.arg(space)::uuid
 ), host AS (
  DELETE FROM entity_reference WHERE owner_entity_id=sqlc.arg(space)::uuid AND role='host'
+), inviters AS ( -- the space's admins keep inviter on its parent only through another child of it
+ DELETE FROM credential i USING entity s
+ WHERE s.id=sqlc.arg(space)::uuid AND i.resource_id=s.parent_id AND i.resource_type='space' AND i.role::public.authz_relation='inviter'
+  AND EXISTS(SELECT FROM credential a WHERE a.resource_id=s.id AND a.actor_id=i.actor_id AND a.role::public.authz_relation='admin')
+  AND NOT EXISTS(SELECT FROM credential a JOIN entity c ON c.id=a.resource_id
+   WHERE a.actor_id=i.actor_id AND a.role::public.authz_relation='admin' AND c.parent_id=s.parent_id AND c.id<>s.id)
 ), permissions AS (
  DELETE FROM credential WHERE resource_id=ANY(sqlc.arg(ids)::uuid[]) OR actor_id=ANY(sqlc.arg(ids)::uuid[])
 ), closed AS (

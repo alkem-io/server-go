@@ -71,7 +71,10 @@ WITH granted AS (
 ), notified AS MATERIALIZED (
  SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
 )
-SELECT id, actor_id, role, resource_id, issued_by, expires_at, created_at FROM granted
+SELECT id, actor_id, role, resource_id, issued_by, expires_at, created_at,
+ COALESCE((SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
+  WHERE e.id=granted.resource_id AND e.entity_type='space'),'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space -- a subspace's parent space, else the nil UUID
+FROM granted
 OFFSET (SELECT count(*) * 0 FROM notified)
 `
 
@@ -85,13 +88,14 @@ type GrantCredentialParams struct {
 }
 
 type GrantCredentialRow struct {
-	ID         uuid.UUID
-	ActorID    uuid.UUID
-	Role       AuthzRelation
-	ResourceID uuid.UUID
-	IssuedBy   *uuid.UUID
-	ExpiresAt  *time.Time
-	CreatedAt  time.Time
+	ID          uuid.UUID
+	ActorID     uuid.UUID
+	Role        AuthzRelation
+	ResourceID  uuid.UUID
+	IssuedBy    *uuid.UUID
+	ExpiresAt   *time.Time
+	CreatedAt   time.Time
+	ParentSpace uuid.UUID
 }
 
 func (q *Queries) GrantCredential(ctx context.Context, arg GrantCredentialParams) (GrantCredentialRow, error) {
@@ -112,6 +116,7 @@ func (q *Queries) GrantCredential(ctx context.Context, arg GrantCredentialParams
 		&i.IssuedBy,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.ParentSpace,
 	)
 	return i, err
 }
@@ -214,7 +219,10 @@ func (q *Queries) ReadActorAdmission(ctx context.Context, arg ReadActorAdmission
 }
 
 const RevokeCredentials = `-- name: RevokeCredentials :many
-DELETE FROM credential WHERE id=ANY($1::uuid[]) OR granted_via=$2::uuid RETURNING id
+DELETE FROM credential WHERE id=ANY($1::uuid[]) OR granted_via=$2::uuid
+RETURNING id,actor_id,resource_id,role::text AS role,
+ COALESCE((SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
+  WHERE e.id=credential.resource_id AND e.entity_type='space'),'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space
 `
 
 type RevokeCredentialsParams struct {
@@ -222,19 +230,123 @@ type RevokeCredentialsParams struct {
 	GrantedVia *uuid.UUID
 }
 
-func (q *Queries) RevokeCredentials(ctx context.Context, arg RevokeCredentialsParams) ([]uuid.UUID, error) {
+type RevokeCredentialsRow struct {
+	ID          uuid.UUID
+	ActorID     uuid.UUID
+	ResourceID  uuid.UUID
+	Role        string
+	ParentSpace uuid.UUID
+}
+
+func (q *Queries) RevokeCredentials(ctx context.Context, arg RevokeCredentialsParams) ([]RevokeCredentialsRow, error) {
 	rows, err := q.db.Query(ctx, RevokeCredentials, arg.Ids, arg.GrantedVia)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []RevokeCredentialsRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i RevokeCredentialsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ActorID,
+			&i.ResourceID,
+			&i.Role,
+			&i.ParentSpace,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const SubspaceAdminParents = `-- name: SubspaceAdminParents :many
+SELECT c.actor_id::uuid AS actor_id,s.parent_id::uuid AS parent_id
+FROM credential c JOIN entity s ON s.id=c.resource_id AND s.entity_type='space'
+JOIN entity p ON p.id=s.parent_id AND p.entity_type='space'
+WHERE c.resource_id=$1::uuid AND c.role::public.authz_relation='admin'
+`
+
+type SubspaceAdminParentsRow struct {
+	ActorID  uuid.UUID
+	ParentID uuid.UUID
+}
+
+// The admins of a space that sits under a space, with that parent: the pairs a move leaves behind.
+func (q *Queries) SubspaceAdminParents(ctx context.Context, space uuid.UUID) ([]SubspaceAdminParentsRow, error) {
+	rows, err := q.db.Query(ctx, SubspaceAdminParents, space)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SubspaceAdminParentsRow
+	for rows.Next() {
+		var i SubspaceAdminParentsRow
+		if err := rows.Scan(&i.ActorID, &i.ParentID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const SubspaceInviterChanges = `-- name: SubspaceInviterChanges :many
+SELECT a.actor_id::uuid AS actor_id,p.parent_id::uuid AS parent_id,inv.id AS inviter,(adm.actor_id IS NOT NULL)::boolean AS admin,
+ adm.issued_by,adm.expires_at,adm.granted_via
+FROM unnest($1::uuid[]) WITH ORDINALITY AS a(actor_id,n) JOIN unnest($2::uuid[]) WITH ORDINALITY AS p(parent_id,n) USING(n)
+LEFT JOIN LATERAL (
+ SELECT c.actor_id,c.issued_by,c.expires_at,c.granted_via FROM credential c JOIN entity child ON child.id=c.resource_id
+ WHERE c.actor_id=a.actor_id AND c.role::public.authz_relation='admin' AND c.resource_type='space' AND child.parent_id=p.parent_id
+ ORDER BY c.created_at,c.id LIMIT 1
+) adm ON true
+LEFT JOIN credential inv ON inv.actor_id=a.actor_id AND inv.resource_id=p.parent_id AND inv.role::public.authz_relation='inviter'
+`
+
+type SubspaceInviterChangesParams struct {
+	Actors  []uuid.UUID
+	Parents []uuid.UUID
+}
+
+type SubspaceInviterChangesRow struct {
+	ActorID    uuid.UUID
+	ParentID   uuid.UUID
+	Inviter    *uuid.UUID
+	Admin      bool
+	IssuedBy   *uuid.UUID
+	ExpiresAt  *time.Time
+	GrantedVia *uuid.UUID
+}
+
+// For each (actor, parent space): the inviter credential the actor holds on the parent, and whether the actor is admin of a
+// child space of it, with that admin credential's issuer, expiry and source for a new inviter credential.
+func (q *Queries) SubspaceInviterChanges(ctx context.Context, arg SubspaceInviterChangesParams) ([]SubspaceInviterChangesRow, error) {
+	rows, err := q.db.Query(ctx, SubspaceInviterChanges, arg.Actors, arg.Parents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SubspaceInviterChangesRow
+	for rows.Next() {
+		var i SubspaceInviterChangesRow
+		if err := rows.Scan(
+			&i.ActorID,
+			&i.ParentID,
+			&i.Inviter,
+			&i.Admin,
+			&i.IssuedBy,
+			&i.ExpiresAt,
+			&i.GrantedVia,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

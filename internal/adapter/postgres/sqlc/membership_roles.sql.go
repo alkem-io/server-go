@@ -141,7 +141,9 @@ WHERE r.id=$1::uuid
   AND h.role::public.authz_relation=$2::text::public.authz_relation)
  AND c.actor_id=$3::uuid AND c.resource_id=subtree.id AND below.entity_type=r.entity_type
  AND (subtree.depth>0 OR c.role::public.authz_relation IN (SELECT role::public.authz_relation FROM dependents))
-RETURNING c.id
+RETURNING c.id,c.actor_id,c.resource_id,c.role::text AS role,
+ COALESCE((SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
+  WHERE e.id=c.resource_id AND e.entity_type='space'),'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space
 `
 
 type RevokeEntryDependentsParams struct {
@@ -150,22 +152,36 @@ type RevokeEntryDependentsParams struct {
 	Actor    uuid.UUID
 }
 
+type RevokeEntryDependentsRow struct {
+	ID          uuid.UUID
+	ActorID     uuid.UUID
+	ResourceID  uuid.UUID
+	Role        string
+	ParentSpace uuid.UUID
+}
+
 // Was trg_credential_entry_removal: once the target no longer holds an entry role (the resource
 // type's revoke_dependents_roles) on the resource, its credentials on the same-type resources below go, and on the
 // resource the roles that require that entry role. The deleted ids are the intent's receipt and audit.
-func (q *Queries) RevokeEntryDependents(ctx context.Context, arg RevokeEntryDependentsParams) ([]uuid.UUID, error) {
+func (q *Queries) RevokeEntryDependents(ctx context.Context, arg RevokeEntryDependentsParams) ([]RevokeEntryDependentsRow, error) {
 	rows, err := q.db.Query(ctx, RevokeEntryDependents, arg.Resource, arg.Role, arg.Actor)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []RevokeEntryDependentsRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i RevokeEntryDependentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ActorID,
+			&i.ResourceID,
+			&i.Role,
+			&i.ParentSpace,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
