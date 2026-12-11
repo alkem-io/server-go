@@ -17,7 +17,7 @@ type Privilege struct{ name string }
 func (p Privilege) String() string { return p.name }
 
 // ParsePrivilege decodes a label held as data (a request field, a declaration row) and refuses one the schema does not
-// declare. Its zero result on error can be used to retain a bound denial for an undeclared label.
+// declare.
 func ParsePrivilege(label string) (Privilege, error) {
 	p, ok := privileges[label]
 	if !ok {

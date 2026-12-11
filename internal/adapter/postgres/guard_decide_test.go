@@ -218,6 +218,16 @@ func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
 		require.ErrorIs(t, err, domain.ErrNotFound)
 		require.Equal(t, uuid.Nil, id)
 	})
+	t.Run("undeclared setting privilege keeps the visibility mask", func(t *testing.T) {
+		_, err := owner.Exec(ctx, `INSERT INTO attribute_type(namespace,name,kind,options)
+ VALUES('core','fixture_bad_privilege','setting','{"privileges":{"write":"update-content"}}')`)
+		require.NoError(t, err)
+		settings := &app.SettingsService{Tx: store}
+		_, err = settings.SetSetting(admin, private, "core", "fixture_bad_privilege", nil)
+		require.ErrorIs(t, err, domain.ErrForbidden)
+		_, err = settings.SetSetting(outsider, private, "core", "fixture_bad_privilege", nil)
+		require.ErrorIs(t, err, domain.ErrNotFound)
+	})
 
 	mutate, err := owner.Begin(ctx)
 	require.NoError(t, err)
