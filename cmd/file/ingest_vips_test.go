@@ -119,7 +119,7 @@ func TestFileImageDownscaleUsesTheOrdinaryReadAndCache(t *testing.T) {
 	actor := uploadingUser(t, pool)
 	root, cache := t.TempDir(), t.TempDir()
 	port := fileContainerEnv(t, pool, root, cache)
-	internalListen := freeAddress(t)
+	internalListen := reserveAddress(t)
 	t.Setenv("FILE_INTERNAL_ADDRESS", internalListen)
 	var denied atomic.Bool
 	core := startCore(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
