@@ -48,3 +48,4 @@ What this does to test time, determinism and the services a test needs, in numbe
 | Number | Title | Status |
 |---|---|---|
 | [0001](0001-database-first-core-in-a-hexagonal-shell.md) | Database-first core in a hexagonal shell | Proposed, retroactive |
+| [0002](0002-domain-packages-inside-one-core-process.md) | Domain packages inside one Core process | Proposed |

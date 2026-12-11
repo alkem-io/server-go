@@ -71,6 +71,23 @@ Those reasons are about the running system. The price is paid at delivery time.
   at all.
 - Moving a rule from one side to the other is an architecture decision (section 5.1).
 
+### 2.5 Modules follow domains
+
+The package is the unit the toolchain compiles, caches, shards and runs in parallel. Package boundaries are
+therefore part of the feedback loop, not only a matter of tidiness.
+
+- **A domain is a vertical slice.** Its application logic, its PostgreSQL adapter code and its tests share
+  one boundary. Its tests form their own packages and start only the services that domain needs.
+- **Domains do not depend on each other.** They depend on a small shared package of common types. Where one
+  domain needs another, it declares the interface it needs. There are no cycles.
+- **A package has a size budget**, set by the time its tests take (section 3.2). A package over budget is
+  split, or its tests are made cheaper.
+- **Over-budget packages do not gain subjects.** A new subject gets its own package.
+- **A module boundary is not a process boundary.** Core stays one process, which the small-footprint goal
+  asks for. Splitting a process is a separate architecture decision.
+
+[ADR 0002](docs/adr/0002-domain-packages-inside-one-core-process.md) proposes the first split.
+
 ## 3. Feedback loops
 
 ### 3.1 Deterministic
@@ -90,6 +107,7 @@ Each loop has a budget.
 | Tests that need no service, whole module, on a developer machine | 60 seconds | Not yet measured as one run; the application layer's own tests take under 1 second |
 | Verdict on a pull request, median | 10 minutes | 31 minutes |
 | Verdict on a pull request, nine runs in ten | 15 minutes | 42 minutes |
+| Tests of any one package, run alone in CI | 2 minutes | About 11, 10 and 9 minutes for the three slowest |
 | Tests known to fail without a code change | 0 | 4 suspected, none confirmed |
 
 - A loop over its budget is a defect in the pipeline and is handled like a failing test.
@@ -179,6 +197,9 @@ Baseline of 2026-12-11 at commit `6af39e6`. A gap leaves this list when a measur
 | Shared fixtures in `cmd/core` set environment variables | None of its 311 tests can run in parallel | 3.1 |
 | Elasticsearch starts in two test jobs | About a dozen tests use it; one of the two jobs appears to have none | 3.4 |
 | Tests in the PostgreSQL adapter suite fail on unrelated changes | 4 suspected, none confirmed | 3.1 |
+| Four packages hold most of the server | `internal/app` is one package of 33,100 lines covering about 40 subjects; the tests of the three slowest packages take about 30 minutes of serial time | 2.5 |
+| Subjects in the application layer reference each other in both directions | 34 of the 66 pairs among the twelve largest subjects, by a name-based estimate | 2.5 |
+| One transaction interface exposes every subject's repositories | 13 repositories behind `app.Transaction` | 2.5 |
 | Nothing automated enforces the import boundary | It holds today | 1 |
 | Two boundary exceptions | `internal/search` imports two adapters; the HTTP and Matrix adapters import each other | 2.1 |
 | The database-first design had no decision record | ADR 0001 is retroactive and not yet accepted | 5.3 |
