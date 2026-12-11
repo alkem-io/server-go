@@ -35,8 +35,9 @@ func enableIssuedNotificationGraph(t *testing.T, f *inviteFixture, posts *app.Po
 	key, err := secretbox.NewKey(app.MCPCursorKeyVersion, make([]byte, 32))
 	require.NoError(t, err)
 	svc := &app.Services{Boot: boot, Subtree: read, Guard: guard, Viewer: &app.ViewerService{Reader: f.store, Subtree: read, Accounts: f.store},
-		Membership: &app.MembershipService{Repository: f.store, Boot: boot, Repo: f.store, Guard: guard, Reader: f.store},
-		Post:       posts, Notifications: &app.NotificationService{Repo: f.store.Notifications(), PreviewCursorKey: key}}
+		Membership:      &app.MembershipService{Repository: f.store, Boot: boot, Repo: f.store, Guard: guard, Reader: f.store},
+		MembershipRoles: &app.MembershipRoleService{Tx: f.store, Reader: f.store},
+		Post:            posts, Notifications: &app.NotificationService{Repo: f.store.Notifications(), PreviewCursorKey: key}}
 	f.handler = graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
 		Resolvers: &resolver.Resolver{Svc: svc}, Directives: resolver.Directives(),
 	}), true, false, f.store.WithQueryRead)

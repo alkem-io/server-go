@@ -42,7 +42,7 @@ type membershipRender func(membershipNoticeSource, string, map[uuid.UUID]Notific
 func init() {
 	registerMembership("membership_requested", onMembership("space", "", "inbound", "", membershipAdmins), requestCopy("membership_requested", "admin", "New application for {scope}", "A new application has been submitted"))
 	registerMembership("member_joined", onMembership("space", "", "", "direct", func(s membershipNoticeSource) NotificationAudience {
-		return recipientsAt(s.Scope, "admin").users().exceptPush(s.Target)
+		return recipientsAt(s.Scope, "admin").users().except(s.Attribution.Effective).exceptPush(s.Target)
 	}), requestCopy("member_joined", "admin", "New member in {scope}", "{target} joined your space"))
 	registerMembership("organization_associate_application", onMembership("organization", "", "inbound", "", associateAdmins),
 		requestCopy("organization_associate_application", "admin", "{target} applied to associate", "{target} applied to associate with your organisation"))
