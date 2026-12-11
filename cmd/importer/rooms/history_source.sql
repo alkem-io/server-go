@@ -46,11 +46,11 @@ WITH wanted AS (
   AND NOT COALESCE((j.internal_metadata::jsonb->>'soft_failed')::boolean,false)
 ), reads AS (
  SELECT r.room_id,l.event_id,l.receipt_type kind,substring(l.user_id FROM '^@([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):')::uuid actor_id,
-   l.user_id source_actor,l.thread_id,(l.data::jsonb->>'ts')::bigint read_ms,l.stream_id
+   l.user_id source_actor,l.thread_id,(l.data::jsonb->>'ts')::bigint read_ms,l.stream_id,r.external_id
  FROM unique_rooms r JOIN receipts_linearized l ON l.room_id=r.external_id
  UNION ALL
  SELECT r.room_id,d.content::jsonb->>'event_id','m.fully_read',substring(d.user_id FROM '^@([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):')::uuid,
-   d.user_id,NULL,NULL,d.stream_id
+   d.user_id,NULL,NULL,d.stream_id,r.external_id
  FROM unique_rooms r JOIN room_account_data d ON d.room_id=r.external_id
  WHERE d.account_data_type='m.fully_read'
 )
@@ -64,9 +64,9 @@ SELECT jsonb_build_object(
    substring(e.sender FROM '^@([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):')::uuid))
   FROM unique_rooms u JOIN events e ON e.room_id=u.external_id
   WHERE e.type='m.room.create' AND NOT e.outlier AND e.rejection_reason IS NULL),'[]'),
- 'reads',COALESCE((SELECT jsonb_agg(to_jsonb(r)||jsonb_build_object('marked_ordering',mark.stream_ordering))
-  FROM reads r JOIN unique_rooms u USING(room_id)
-  LEFT JOIN events mark ON (mark.event_id,mark.room_id)=(r.event_id,u.external_id)),'[]'),
+ 'reads',COALESCE((SELECT jsonb_agg((to_jsonb(r)-'external_id')||jsonb_build_object('marked_ordering',mark.stream_ordering))
+  -- A second join to unique_rooms here is quadratic in the rooms: the planner expects one.
+  FROM reads r LEFT JOIN events mark ON (mark.event_id,mark.room_id)=(r.event_id,r.external_id)),'[]'),
  'favourites',COALESCE((SELECT jsonb_agg(jsonb_build_object('room_id',r.room_id,'actor_id',
    substring(t.user_id FROM '^@([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):')::uuid,
    'order',CASE WHEN jsonb_typeof(t.content::jsonb->'order')='number' THEN t.content::jsonb->'order' END))

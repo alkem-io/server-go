@@ -154,7 +154,7 @@ For each message the consumer (`internal/adapter/nats/consumer.go`):
 2. Reads the current `redelivery` of the source row from the database.
    - If the row's generation is newer than the message's, the message is superseded and acknowledged.
    - If it is older, the message is invalid and quarantined.
-   - If the row is gone, the message is quarantined, unless the binding's policy is `destination_receipt` and the handler confirms the effect was already applied, in which case it is acknowledged.
+   - If the row is gone, the message is quarantined, unless the binding's policy is `destination_receipt` and the handler confirms the effect was already applied, in which case it is acknowledged. The activity handler acknowledges a missing retained source immediately, since the event has no remaining payload to materialize.
    - If the database read fails, the message is negatively acknowledged with the backoff delay.
 3. Calls the handler. Success is double-acknowledged.
 4. On failure, negatively acknowledges with the delay for that delivery number. A message gets five delivery attempts; on the fifth failure, or any later delivery, it is quarantined.
@@ -179,7 +179,7 @@ The `activity` table is an append-only event log, range-partitioned by `created_
 
 The `activity.materialize` handler re-reads the source outbox row, verifies that the message matches it, redacts erased actor facts from the payload, and inserts one row whose `id`, `type`, `actor_id`, `subject_id`, `scope_id` (containing space) and `root_id` (top-level space) come from the SQL function `activity_projection`. The insert is skipped when the row already exists, when a referenced entity is gone, or when the kind's activity retention has passed. The handler reports the outcome as `applied`, `duplicate`, `invalid`, `not_selected` or `activation_age_exceeded`. After commit a `created` live signal goes to the spaces above the scope.
 
-Kinds bound to `activity` include the `activity.*` family, `post.published.v1`, `post.response.created.v1` and `member.joined.v1`.
+Kinds bound to `activity` include the `activity.*` family, `post.published.v1`, `post.response.created.v1` and `member.joined.v1`. Creating a text response or task under a published post in a space records `post-created` activity.
 
 The two whiteboard content kinds are enqueued by the collaboration service's save, not by a GraphQL mutation. A live editing connection is noted the first time it changes a whiteboard; the next save records the document's new version and, in the same transaction, one fact per noted connection, attributed to that connection's editor (`SaveCollaborationDocument` in `internal/adapter/postgres/collaboration.go`). `activity.whiteboard.framing.content.modified.v1` is for a whiteboard that is a callout's content, `activity.whiteboard.content.modified.v1` for one that is a response. A save attempt carries its editors once, so a failed save records no activity for them.
 
@@ -189,7 +189,7 @@ The GraphQL queries `activity` and `spaceActivity` (`internal/adapter/graphql/sc
 
 ### Purposes
 
-A notification purpose is an `attribute_type` row with `kind = 'notification'`. The seed declares 48. Each declares:
+A notification purpose is an `attribute_type` row with `kind = 'notification'`. Each declares:
 
 | Option | Meaning |
 |---|---|
@@ -201,6 +201,7 @@ A notification purpose is an `attribute_type` row with `kind = 'notification'`. 
 | `debounce` | Per channel: `mode` (`immediate`, `leading` or `digest`) with `quiet` and `max` in seconds |
 | `channels_by_actor_kind` | Channel restrictions by recipient type; guests receive none |
 | `support_fallback` | Whether an email may go to the platform support address when there is no other destination |
+| `source_privilege` | The privilege a recipient must hold on the fact's aggregate and the source of an inbox notice. The default is `READ`. |
 
 `db/notification-catalog.tsv` lists the user-facing purposes with their category, channels and defaults, and is read by the test fixtures in `internal/testkit`. Clients read the live registry through the `notificationKinds` query.
 
@@ -208,13 +209,21 @@ For example, `post.published.v1` produces `post_published`, `member.joined.v1` p
 
 Most purposes are `immediate` on every channel. The two conversation-message purposes are `digest` on push and email, and the reaction purpose is `leading` on email.
 
+Five purposes declare `source_privilege: READ_META`. Four are membership notices (`invitation_received`, `organization_invited_to_space`, `vc_invited` and `user_membership_space_community_joined`, which also carries the declined-application notice). They reach invitees, admins of an invited organization or virtual contributor, and declined applicants who can see the space card. For a top-level space, the invitee role grants `READ` only when the space inherits rights. A declined application grants no role.
+
+The fifth purpose, `platform_admin_space_created`, reaches platform Support and License Managers who can see the new space's metadata, including when the space is private.
+
+Organization applications, associate joins and invitation outcomes addressed to organization admins require `GRANT` on the organization. Support fallback for applications still routes to the configured email destination.
+
+When an administrator approves a space application or adds a member directly, the member-joined notice goes to the other space admins on their enabled channels. The new member still gets their own welcome according to their notification preferences.
+
 ### Intake
 
 The `notifications.intake` handler (`MaterializeNotification` in `internal/adapter/postgres/notification_repo.go`) turns one fact into inbox rows and delivery rows in one transaction:
 
 1. **Claim.** It sets `notification_intake_complete` on the outbox row. If the flag was already set, the message is a duplicate and nothing happens. If the fact is older than the platform's activation window (24 hours in the seed), intake is skipped.
 2. **Resolve.** For each purpose whose `source_kinds` contains the fact's kind, the purpose's Go handler (`internal/kind/notification*.go`, registered with `RegisterNotification`) reads current state and returns an audience and a renderer. An audience is a set of named recipients, the holders of given roles on a resource, or a declared audience, minus exclusions such as the acting user.
-3. **Decide.** One SQL statement (`NotificationRecipientDecisions`) expands the audiences into recipients. It keeps only actors that are not parked and for whom the authorization check grants `read` on the fact's aggregate, evaluated as that recipient. It joins each recipient's stored preferences and remaining push allowance.
+3. **Decide.** One SQL statement (`NotificationRecipientDecisions`) expands the audiences into recipients. It keeps only actors that are not parked and for whom the authorization check grants the purpose's `source_privilege` (`READ` by default) on the fact's aggregate, evaluated as that recipient and decided per purpose, so one recipient can be kept for one purpose of a fact and withheld from another. It joins each recipient's stored preferences and remaining push allowance.
 4. **Select channels.** A channel is used when the purpose offers it, the recipient's preference (or the default) enables it, the recipient's actor kind allows it, and — for email — the recipient has an address.
 5. **Schedule.** `immediate` channels proceed. `leading` and `digest` channels go through a per-recipient window state that decides whether they proceed now; a digest that falls due is rendered later by the delivery worker.
 6. **Render and store.** The renderer produces the per-channel payload. In-app rows go to `notification`; email and push rows go to `notification_delivery`. An `inbox` live signal is sent to each recipient after commit.
@@ -232,6 +241,8 @@ If the source or its sender has been removed or erased by the time intake runs, 
 - The id is deterministic: a UUIDv5 of the recipient and `<outbox id>:<purpose>`. `created_at` is the event time. Redelivering or replaying a fact therefore writes the same rows.
 - `payload` is frozen at intake (names, titles, references).
 - `state` is `unread`, `read` or `archived`; marks are the recipient's own data.
+
+A notice is listed only while its reader still holds the purpose's source privilege on each referenced space and room. A purpose that declares its source privilege uses organization references when the payload has no space reference. A contact-message notice also requires `READ` on the message's scope. Losing the privilege hides the notice without deleting it.
 
 Clients use `notifications` (paged, filterable by category, archived rows hidden), `viewer.unread`, `markNotifications`, and the `notificationsUnreadCount` subscription. The inbox is the caller's own; an anonymous caller gets an empty page.
 
@@ -275,6 +286,8 @@ Core refuses to start when a purpose bound to an active fact uses email and SMTP
 ### Push devices
 
 `push_subscription` holds a user's devices: a declared transport, a unique endpoint, the Web Push key pair for browser subscriptions, a status (`active`, `disabled`, `expired`) and a last-active time. Clients manage them with `subscribePush`, `unsubscribePush`, `enablePush` and `viewer.pushSubscriptions`.
+
+Browser subscriptions require base64url keys that decode to a 65-byte `p256dh` public key and a 16-byte `auth` secret. Invalid keys return `VALIDATION` before the subscription is saved. [RFC 8291](https://www.rfc-editor.org/rfc/rfc8291.html)
 
 A push delivery is sent to every active device of the recipient and counts as delivered when at least one device accepts it. A device whose endpoint reports gone is marked accordingly. Push to one recipient is limited per minute (10 in the seed); digest pushes are not counted against the limit. Browser devices that are expired or inactive for the configured period (30 days) are removed by the sweep. iOS pushes carry a badge count of pushes sent since the user last called `resetPushBadgeCount`.
 

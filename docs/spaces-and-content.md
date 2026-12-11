@@ -112,9 +112,11 @@ A stage is the unit that divides a page: a tab of a top-level space, a phase of 
 
 The bounds come from `stage_settings` in the type's options (`db/seed/types/entity_type_config.tsv`) and can be overridden per set in `choice_set.settings` (`min`, `max`, `protected_first`). A set that already exceeds its maximum stays editable and can shrink.
 
-Each stage has a name (unique within its set), a description, a sort order and settings validated by the `core.stage` schema: `visible`, `description_display_mode`, `show_publish_details`, `sidebar`, `allow_new_posts` and the system-owned `protected` flag. A stage with `allow_new_posts: false` refuses new posts. For a subspace, the sidebar is stored once on the space as `subspace_sidebar` rather than per stage.
+Each stage has a name (unique within its set), a description, a sort order and settings validated by the `core.stage` schema: `visible`, `description_display_mode`, `show_publish_details`, `sidebar`, `allow_new_posts` and the system-owned `protected` flag. A stage with `allow_new_posts: false` refuses new posts. The shared subspace sidebar is stored on the space as `subspace_sidebar`. A new subspace phase stores the generic list in its own settings when the request omits `sidebar`. Supplying `sidebar` when adding or updating a subspace phase writes the shared list and clears the phase's own list.
 
 Mutations (`internal/app/stage_write.go`): `upsertStage`, `deleteStage`, `reorderStages`, `setCurrentStage`. Deleting a stage first moves its posts to the first remaining stage; a protected stage cannot be deleted. A stage may also carry a default post template (see Template defaults).
+
+On update, omitted stage settings retain their stored values. An explicit JSON null removes a supplied setting, including the shared sidebar on a subspace.
 
 ## Posts
 
@@ -155,6 +157,8 @@ Kinds are rows of `post_kind` (`db/seed/types/post_kind.tsv`). `role` says wheth
 
 Kind-specific behaviour lives only in `internal/kind/`: each kind registers a `PostHandler` (`Validate`, `BeforeCreate`, `SideEffects`, `Export`, `Upgrade`, `Resolve`), and kinds without one use the default handler. The app layer looks the handler up by kind rather than branching on it. Kind metadata is also served to clients through `Config.postKinds`, including each kind's blueprint and settings schemas.
 
+A readable post's reaction totals are available separately from the reactor identities, which require platform `READ_USERS`.
+
 ### Creating a post
 
 `createPost(input: {parent, stage, handle, blueprint, template, publish, notify})` returns a `BlueprintResult` (`internal/app/content_create.go`). The blueprint is a versioned JSON envelope with one root node of type `post`; it is the same format a template uses to transport a post.
@@ -169,6 +173,8 @@ Which privilege is needed on the parent is declared per child kind in the post t
 | any kind | forum category, template | `CREATE` |
 
 A parent the caller cannot read answers as not found; a readable parent without the privilege answers as forbidden. A response is also checked against its parent: the kind must equal the parent's `response_kind`, `accept_new` must not be false, `who: admins` additionally needs `UPDATE` on the parent, and the contributor's count must be below `max_per_contributor` (or the kind's default).
+
+Response creation checks the count and inserts in one statement. Concurrent statements can still both see unfilled capacity before either commits.
 
 A new post is placed first in its stage. A post in a space takes the selected stage or the first one, except an event. A comments room is created when the kind declares one. With `publish: false` the post starts as a draft.
 
@@ -240,7 +246,7 @@ Because the body is real rows, the same editors and intents work on it as on liv
 - A row cannot be moved across the boundary between live and template content; the transition is always a copy.
 - Search indexing and the candidate scans behind space lists skip rows whose `authoring_scope_id` is set.
 
-A template is ready when its body root exists and no document under it is still waiting for its first content (`template_ready` in `db/schema.sql`). `Template.ready` serves this, and using an unready template fails with `TEMPLATE_NOT_READY`.
+A template is ready when its body root exists and its required documents have their first content (`template_ready` in `db/schema.sql`). A space template can copy a post's whiteboard or memo slot as an empty document when that slot has no saved content. `Template.ready` serves this, and using an unready template fails with `TEMPLATE_NOT_READY`.
 
 ### Creating and editing
 

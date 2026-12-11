@@ -24,7 +24,7 @@ type liveNoticeMail struct {
 	OldEmail, NewEmail, MaskedEmail, Reason  string
 	Approver                                 *emailNoticeApprover
 	SelfInitiated, NoPreferencesLink         bool
-	PushTag                                  string
+	PushTag, Outcome                         string
 	RoleChanges                              *notificationRoleChanges
 	Support                                  bool
 }
@@ -51,7 +51,8 @@ func renderLiveNotice(origin string, notice liveNotice, content liveNoticeMail, 
 				Refs        map[string][]uuid.UUID   `json:"refs"`
 				Emoji       string                   `json:"emoji,omitempty"`
 				RoleChanges *notificationRoleChanges `json:"role_changes,omitempty"`
-			}{refs, content.Emoji, content.RoleChanges})
+				Outcome     string                   `json:"outcome,omitempty"`
+			}{refs, content.Emoji, content.RoleChanges, content.Outcome})
 		case "push":
 			push := map[string]string{"title": notice.title, "body": notice.body, "url": notice.path}
 			if content.PushTag != "" {

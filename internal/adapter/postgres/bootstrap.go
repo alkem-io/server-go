@@ -61,6 +61,16 @@ func (s *Store) EntityByHandle(ctx context.Context, kind app.AuthorizationEntity
 	})
 }
 
+func (s *Store) RepairSDGChoices(ctx context.Context, template uuid.UUID, choices []app.ChoiceInput) error {
+	data, err := json.Marshal(choices)
+	if err != nil {
+		return err
+	}
+	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
+		return bound.q.RepairSeedSDGChoices(ctx, sqlc.RepairSeedSDGChoicesParams{Template: template, Choices: data})
+	})
+}
+
 func (s *Store) OwnerAccount(ctx context.Context, owner uuid.UUID) (uuid.UUID, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (uuid.UUID, error) {
 		return bound.q.SeedOwnerAccount(ctx, owner)

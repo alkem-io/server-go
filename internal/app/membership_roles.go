@@ -59,6 +59,27 @@ type RoleDeclaration struct {
 	Credential                                                           *uuid.UUID // stored credential, including an explicitly requested expired role
 }
 
+// OrganizationRoleLimitError identifies a refused change to an organization's Admin or Owner count.
+type OrganizationRoleLimitError struct {
+	Role    string
+	Limit   int32
+	Minimum bool
+}
+
+func (e *OrganizationRoleLimitError) Error() string {
+	if e.Minimum {
+		return fmt.Sprintf("the minimum for organization role %q is %d", e.Role, e.Limit)
+	}
+	return fmt.Sprintf("the maximum for organization role %q is %d", e.Role, e.Limit)
+}
+
+func (e *OrganizationRoleLimitError) Unwrap() []error {
+	if e.Minimum {
+		return []error{domain.ErrInvalid}
+	}
+	return []error{ErrMembershipRoleLimit, domain.ErrConflict}
+}
+
 type HeldCredential struct {
 	ID    uuid.UUID `json:"id"`
 	Actor uuid.UUID `json:"actor"`
@@ -383,7 +404,7 @@ func (c *roleChange) floor(ctx context.Context) error {
 	}
 	for i, n := range holders {
 		if n < int64(minima[i]) {
-			return fmt.Errorf("at least %d holder(s) of %s required: %w", minima[i], floored[i], domain.ErrInvalid)
+			return c.roleLimitError(floored[i], minima[i], true)
 		}
 	}
 	return nil
@@ -420,10 +441,20 @@ func (c *roleChange) place(ctx context.Context) error {
 	}
 	for i, n := range holders {
 		if n >= int64(maxima[i]) {
-			return fmt.Errorf("%s: %w: %w", capped[i], ErrMembershipRoleLimit, domain.ErrConflict)
+			return c.roleLimitError(capped[i], maxima[i], false)
 		}
 	}
 	return nil
+}
+
+func (c *roleChange) roleLimitError(role string, limit int32, minimum bool) error {
+	if c.subject.ResourceType == "organization" && (role == "owner" || role == "admin" && !minimum) {
+		return &OrganizationRoleLimitError{Role: role, Limit: limit, Minimum: minimum}
+	}
+	if minimum {
+		return fmt.Errorf("at least %d holder(s) of %s required: %w", limit, role, domain.ErrInvalid)
+	}
+	return fmt.Errorf("%s: %w: %w", role, ErrMembershipRoleLimit, domain.ErrConflict)
 }
 
 // apply writes the difference, keeps the organisation's account admin aligned with its admins

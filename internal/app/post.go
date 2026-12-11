@@ -232,7 +232,7 @@ func (f PostReadFields) selectsFaceField(header *NodeHeader, field string, paren
 	if parent {
 		return slices.Contains(f.ParentSelected, field)
 	}
-	if !slices.Contains([]string{"reactions", "content", "contributors", "counts"}, field) {
+	if !slices.Contains([]string{"reactions", "content", "contributors", "counts", "selectedIds"}, field) {
 		return true
 	}
 	post := cmp.Or(header.Post, header.PostExtras)

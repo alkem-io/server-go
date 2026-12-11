@@ -365,6 +365,55 @@ INSERT INTO virtual_contributor(id,"rowId",settings,"platformSettings","aiPerson
 	}
 }
 
+func TestImporterTemplateRootSidebar(t *testing.T) {
+	f := newImportFixture(t, "Template sidebar owner")
+	set, manager := uuid.New(), uuid.New()
+	f.exec(t, `INSERT INTO templates_set(id,version) VALUES($1,1);
+ INSERT INTO templates_manager(id,version,"templatesSetId") VALUES($2,1,$1);
+ UPDATE platform SET "templatesManagerId"=$2`, set, manager)
+	tests := []struct {
+		name     string
+		level    int
+		first    string
+		want     string
+		template uuid.UUID
+	}{
+		{name: "root-l0", level: 0, first: `{"sidebar":["about"]}`, template: uuid.New()},
+		{name: "root-l1", level: 1, first: `{"sidebar":["community","about"]}`, want: `["community","about"]`, template: uuid.New()},
+		{name: "root-l2", level: 2, first: `{"sidebar":[]}`, want: `[]`, template: uuid.New()},
+		{name: "unset-l1", level: 1, first: `{}`, template: uuid.New()},
+	}
+	for i, tt := range tests {
+		f.exec(t, `INSERT INTO profile(id,version,"displayName",type) VALUES ($1,1,$11,'template'),($2,1,$11,'space');
+ INSERT INTO space_about(id,version,"profileId") VALUES($3,1,$2);
+ INSERT INTO innovation_flow(id,version,settings) VALUES($4,1,'{}');
+ INSERT INTO collaboration(id,version,"innovationFlowId") VALUES($5,1,$4);
+ INSERT INTO template_content_space(id,version,"rowId",settings,level,"aboutId","createdDate","collaborationId")
+ SELECT $6,1,$12,settings,$10,$3,'2012-03-04T05:06:07Z',$5 FROM space WHERE id=$9;
+ INSERT INTO template(id,version,"nameID",type,"profileId","templatesSetId","contentSpaceId","rowId")
+ VALUES($7,1,$11,'space',$1,$8,$6,$12);
+ INSERT INTO innovation_flow_state(id,version,"displayName",settings,"sortOrder","innovationFlowId")
+ VALUES(uuid_generate_v4(),1,'Later','{"sidebar":["activity"]}',5,$4),
+       (uuid_generate_v4(),1,'First',$13,0,$4)`,
+			uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), tt.template, set, f.spaces[0], tt.level, tt.name, 700+i, tt.first)
+	}
+	f.bindDSNs(t)
+	out, err := f.run(t)
+	require.NoError(t, err, string(out))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sidebar string
+			require.NoError(t, f.target.QueryRow(t.Context(), `SELECT coalesce(s.settings->>'subspace_sidebar','')
+ FROM entity e JOIN space s ON s.id=e.id WHERE e.parent_id=$1 AND e.authoring_scope_id=$1`, tt.template).Scan(&sidebar))
+			if tt.want == "" {
+				require.Empty(t, sidebar)
+			} else {
+				require.JSONEq(t, tt.want, sidebar)
+			}
+		})
+	}
+}
+
 // A template body whose legacy About title was cleared keeps its body: the template's nameID becomes its handle and
 // the handle its title, so the template stays ready as a subspace default.
 func TestImporterBlankTemplateBodyTitle(t *testing.T) {

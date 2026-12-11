@@ -96,6 +96,7 @@ var completeSetReads = map[string]string{
 	"ReadPublicAIEngines": "ai_engine",
 	"FileStorageTargets":  "storage_target",
 	"SearchTypeRows":      "entity_type_config",
+	"SearchHierarchyRows": "entity_type_allowed_hierarchy",
 }
 
 func (n planNode) returnsDeclaredSet(name string, generic bool) bool {
@@ -138,11 +139,17 @@ func (n planNode) cataloguePath(relation string) bool {
 	case "Seq Scan", "Index Scan", "Index Only Scan":
 		return len(n.Children) == 0 && (relation != "storage_target" || n.Index == enabledIndex)
 	case "Bitmap Heap Scan":
-		if relation != "storage_target" || n.RecheckCond != n.Alias+".enabled" || len(n.Children) != 1 {
+		if len(n.Children) != 1 {
 			return false
 		}
 		index := n.Children[0]
-		return index.Kind == "Bitmap Index Scan" && index.Index == enabledIndex && index.IndexCond == "" && len(index.Children) == 0
+		if index.Kind != "Bitmap Index Scan" || index.IndexCond != "" || len(index.Children) != 0 {
+			return false
+		}
+		if relation == "storage_target" {
+			return n.RecheckCond == n.Alias+".enabled" && index.Index == enabledIndex
+		}
+		return n.RecheckCond == ""
 	default:
 		return false
 	}
@@ -524,6 +531,16 @@ func TestSQLPlanStartupException(t *testing.T) {
 
 func TestSQLPlanDeclaredSetReads(t *testing.T) {
 	types := planNode{Kind: "Seq Scan", Schema: "public", Relation: "entity_type_config", Loops: planLoops(1), Rows: 25}
+	hierarchy := planNode{Kind: "Seq Scan", Schema: "public", Relation: "entity_type_allowed_hierarchy", Loops: planLoops(1), Rows: 68}
+	genericHierarchy, filteredHierarchy, repeatedHierarchy := hierarchy, hierarchy, hierarchy
+	genericHierarchy.Kind = "Index Only Scan"
+	filteredHierarchy.Filter = "h.parent_type >= (InitPlan 1).col1"
+	repeatedHierarchy.Loops = planLoops(2)
+	bitmapHierarchy := hierarchy
+	bitmapHierarchy.Kind = "Bitmap Heap Scan"
+	bitmapHierarchy.Children = []planNode{{Kind: "Bitmap Index Scan", Index: "entity_type_allowed_hierarchy_pkey"}}
+	recheckedHierarchy := bitmapHierarchy
+	recheckedHierarchy.RecheckCond = "h.parent_type = 'space'::authz_entity_type"
 	engine := planNode{Kind: "Seq Scan", Schema: "public", Relation: "ai_engine", Loops: planLoops(1), Rows: 3}
 	targets := planNode{Kind: "Seq Scan", Schema: "public", Relation: "storage_target", Alias: "storage_target",
 		Loops: planLoops(1), Rows: 2, Discarded: 1, Filter: "storage_target.enabled"}
@@ -543,6 +560,12 @@ func TestSQLPlanDeclaredSetReads(t *testing.T) {
 		{"complete engine set", "ReadPublicAIEngines", engine, false, true},
 		{"complete search type set", "SearchTypeRows", types, false, true},
 		{"generic complete search type set", "SearchTypeRows", types, true, true},
+		{"complete search hierarchy", "SearchHierarchyRows", hierarchy, false, true},
+		{"generic complete search hierarchy", "SearchHierarchyRows", genericHierarchy, true, true},
+		{"generic bitmap search hierarchy", "SearchHierarchyRows", bitmapHierarchy, true, true},
+		{"partial bitmap search hierarchy", "SearchHierarchyRows", recheckedHierarchy, true, false},
+		{"filtered search hierarchy", "SearchHierarchyRows", filteredHierarchy, true, false},
+		{"repeated search hierarchy", "SearchHierarchyRows", repeatedHierarchy, false, false},
 		{"unnamed type read", "SearchNearby", types, false, false},
 		{"complete active target set", "FileStorageTargets", targets, false, true},
 		{"enabled target generic index", "FileStorageTargets", partial, true, true},

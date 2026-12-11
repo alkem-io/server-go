@@ -291,14 +291,14 @@ func (fx *membershipEffects) grant(ctx context.Context, req kind.MembershipReque
 	return nil
 }
 
-// joinedFacts writes member.joined.v1 for every resource whose entry role the actor gained:
-// origin invitation with the request for an accepted invitation, direct for an approved application.
+// joinedFacts writes member.joined.v1 for each entry-role gain. Only the invited space replaces its
+// general join notice with an invitation response. Any ancestors joined as a prerequisite announce a direct join.
 func (fx *membershipEffects) joinedFacts(ctx context.Context, request *MembershipRequestRecord) error {
-	origin := "direct"
-	if request.Kind == "membership_invitation" {
-		origin = "invitation"
-	}
 	for _, resource := range fx.order {
+		origin := "direct"
+		if request.Kind == "membership_invitation" && resource == request.Resource {
+			origin = "invitation"
+		}
 		roles := fx.joined[resource]
 		if !slices.Contains(roles, fx.entryRole) {
 			continue

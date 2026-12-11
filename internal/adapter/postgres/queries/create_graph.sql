@@ -96,10 +96,17 @@ SELECT create_space_graph(sqlc.arg(parent)::uuid,sqlc.narg(handle)::text,sqlc.ar
 UPDATE entity_fact SET value=ROW('boolean',sqlc.arg(enabled)::boolean,NULL,NULL)::public.authz_scalar
 WHERE entity_id=sqlc.arg(id)::uuid AND fact_id='comments_enabled';
 
--- name: InsertGraphBodyPost :exec
+-- name: InsertGraphBodyPost :execrows
 SELECT create_entity_with_profile('post',sqlc.arg(parent)::uuid,sqlc.narg(handle)::text,
  sqlc.narg(display_name)::text,sqlc.narg(tagline)::text,sqlc.narg(description)::text,
- p_created_by=>sqlc.arg(author)::uuid,p_id=>sqlc.arg(id)::uuid,p_detail=>sqlc.arg(detail)::jsonb);
+ p_created_by=>sqlc.arg(author)::uuid,p_id=>sqlc.arg(id)::uuid,p_detail=>sqlc.arg(detail)::jsonb)
+WHERE sqlc.narg(response_limit)::bigint IS NULL OR (
+ SELECT count(*) FROM (
+  SELECT 1 FROM entity e JOIN post p ON p.id=e.id
+  WHERE e.entity_type='post' AND e.parent_id=sqlc.arg(parent)::uuid AND e.created_by=sqlc.arg(author)::uuid
+  LIMIT sqlc.narg(response_limit)::bigint
+ ) existing
+)<sqlc.narg(response_limit)::bigint;
 
 -- name: GraphSpaceBodies :many
 -- One source statement for the template tree and its local flow, facts, tags and post placement;

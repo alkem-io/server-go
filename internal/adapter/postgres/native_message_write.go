@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
+	"unicode/utf16"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -26,6 +28,10 @@ type nativeMessageWriter struct {
 func (s *Store) NativeMessageWriter(renderer app.NativeEventRenderer) app.NativeMessageWriteRepository {
 	return &nativeMessageWriter{store: s, renderer: renderer}
 }
+
+const maxCommentLength = 2000
+
+var commentMentionMarkup = regexp.MustCompile(`\[(@[^\]]+)\]\([^)]+\)`)
 
 type nativeRoomMessage struct {
 	room              uuid.UUID
@@ -143,6 +149,9 @@ func nativeMessageFingerprint(in nativeRoomMessage, payload, key []byte) sqlc.Na
 	}
 	if in.attachment != nil {
 		encoded = append(encoded, in.attachment.MediaType...)
+		if in.attachment.Filename != nil {
+			encoded = append(append(encoded, 0), (*in.attachment.Filename)...)
+		}
 	}
 	sum := sha256.Sum256(encoded)
 	return sqlc.NativeMessageRetryParams{RetryKey: key, RequestHash: sum[:]}
@@ -204,6 +213,13 @@ func (s *BoundStore) insertNativeMessage(ctx context.Context, in nativeRoomMessa
 	if err != nil {
 		return app.MessageWriteResult{}, err
 	}
+	if admission.RoomKind == "comments" && in.invocation == nil && len(in.intent.Body) > maxCommentLength {
+		// Match the composer: count the displayed mention label and use UTF-16 code units.
+		body := commentMentionMarkup.ReplaceAllString(in.intent.Body, "$1")
+		if len(utf16.Encode([]rune(body))) > maxCommentLength {
+			return app.MessageWriteResult{}, domain.ErrInvalid
+		}
+	}
 	in.admission = admission
 	reactionRetry, err := s.checkDuplicateReaction(ctx, in, retryParams)
 	if err != nil {
@@ -239,6 +255,7 @@ func (s *BoundStore) commitNativeMessage(ctx context.Context, in nativeRoomMessa
 		}
 		media = &admitted
 		in.intent.FileID, in.intent.LocatorID, in.intent.MediaType = &media.FileID, &media.LocatorID, in.attachment.MediaType
+		in.intent.Filename = in.attachment.Filename
 		_, params.Payload, err = kind.PrepareNativeMessage(in.intent)
 		if err != nil {
 			return app.MessageWriteResult{}, err

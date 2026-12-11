@@ -188,6 +188,7 @@ type SpaceBodyPost struct {
 	Settings            json.RawMessage
 	ResponseKind        *string
 	ResponsePolicy      json.RawMessage
+	ResponseLimit       *int64
 	CommentsEnabled     *bool
 	ResponseDefaults    json.RawMessage
 	Schedule            EventWrite

@@ -1705,7 +1705,7 @@ func testMatrixProjectedRoomWrites(t *testing.T, pool *pgxpool.Pool, space, memb
 	t.Run("projected room writes use current room privileges", func(t *testing.T) {
 		var post, comments, updates uuid.UUID
 		require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin') ON CONFLICT DO NOTHING`, member, space); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin'),($1,$2,'member') ON CONFLICT DO NOTHING`, member, space); err != nil {
 				return err
 			}
 			if err := tx.QueryRow(ctx, `INSERT INTO post(id,content_kind)
@@ -1773,6 +1773,22 @@ func testMatrixProjectedRoomWrites(t *testing.T, pool *pgxpool.Pool, space, memb
 		readerUpdates := request(t, http.MethodGet, "/v3/sync?"+readerSelection.Encode(), "", outsiderCookie, http.StatusOK)
 		require.Contains(t, string(readerUpdates["rooms"]), update)
 		comment := convJSONString(t, send(comments, "comment", message, memberCookie, http.StatusOK)["event_id"])
+		t.Run("comment length uses displayed characters", func(t *testing.T) {
+			send := func(room uuid.UUID, txn, body string, status int) map[string]json.RawMessage {
+				return request(t, "PUT", path(room)+"/send/m.room.message/"+txn, body, memberCookie, status)
+			}
+			wrappedMention := "[@Ada](https://example.test/user/ada)"
+			atLimit := strings.Repeat("😀", 998) + wrappedMention
+			tooLong := atLimit + "!"
+			boundary := fmt.Sprintf(`{"msgtype":"m.text","body":%q}`, atLimit)
+			send(comments, "at-comment-limit", boundary, http.StatusOK)
+			over := fmt.Sprintf(`{"msgtype":"m.text","body":%q}`, tooLong)
+			result := send(comments, "over-comment-limit", over, http.StatusBadRequest)
+			require.Equal(t, "M_INVALID_PARAM", convJSONString(t, result["errcode"]))
+			edit := fmt.Sprintf(`{"msgtype":"m.text","body":"* edit","m.new_content":{"msgtype":"m.text","body":%q},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, tooLong, comment)
+			send(comments, "over-edit-limit", edit, http.StatusBadRequest)
+			send(updates, "long-update", over, http.StatusOK)
+		})
 		reply := fmt.Sprintf(`{"msgtype":"m.text","body":"reply","m.relates_to":{"m.in_reply_to":{"event_id":%q}}}`, comment)
 		replyID := convJSONString(t, send(comments, "reply", reply, memberCookie, http.StatusOK)["event_id"])
 		reaction := fmt.Sprintf(`{"m.relates_to":{"event_id":%q,"rel_type":"m.annotation","key":"+1"}}`, comment)

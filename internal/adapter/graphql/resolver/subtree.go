@@ -402,6 +402,8 @@ func (c *spaceSelectionCollector) collectCan(fields *[]string, field graphql.Col
 		case actor:
 		case name == "privileges" && field.Definition.Type.Name() == "ForumCan":
 			c.selection.Can = appendSelectionField(c.selection.Can, app.ForumPrivilegeSet)
+		case name == "privileges" && field.Definition.Type.Name() == "PostCan":
+			c.selection.Can = appendSelectionField(c.selection.Can, app.PostPrivilegeSet)
 		case name == "privileges" && field.Definition.Type.Name() == "SpaceCan":
 			c.selection.Can = appendSelectionField(c.selection.Can, app.PagePrivilegeSet)
 		default:
@@ -511,6 +513,13 @@ func contentArmSelection(operation *graphql.OperationContext, selections ast.Sel
 // nodeSelection is a node(id) read's selection: a space's, and an actor face's fields should the node be an actor.
 func nodeSelection(operation *graphql.OperationContext, selections ast.SelectionSet) app.SpaceSelection {
 	selection := spaceSelection(operation, selections)
+	selection.Parents = selection.Parents || slices.Contains(selection.Fields, "space")
+	for _, field := range graphql.CollectFields(operation, selections, []string{"Document", "Post"}) {
+		if field.Name == "url" {
+			selection.Parents = true
+			break
+		}
+	}
 	selectActorFace(operation, selections, &selection)
 	selectPageMembership(operation, selections, &selection)
 	return selection

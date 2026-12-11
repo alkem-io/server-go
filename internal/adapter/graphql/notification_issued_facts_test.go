@@ -148,8 +148,8 @@ func testIssuedSpaceNotification(t *testing.T) {
 	require.NoError(t, err)
 	ctx = app.WithActor(ctx, app.ActorContext{Requester: core, Effective: core})
 	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
-		VALUES($1,platform_id(),'support'),($2,platform_id(),'license-manager'),($3,platform_id(),'support')`,
-		f.eco1Admin, f.outsider, f.admin)
+		VALUES($1,platform_id(),'support'),($2,platform_id(),'license-manager'),($3,platform_id(),'support'),
+		      ($4,platform_id(),'spaces-reader')`, f.eco1Admin, f.outsider, f.admin, f.member)
 	require.NoError(t, err)
 	_, err = f.pool.Exec(ctx, `SELECT setval(pg_get_serial_sequence('outbox','id'), ('x'||substr(md5($1),1,12))::bit(48)::bigint * 1000 + 1, false)`, f.account.String())
 	require.NoError(t, err)
@@ -157,14 +157,14 @@ func testIssuedSpaceNotification(t *testing.T) {
 	require.Empty(t, top.Errors)
 	require.NotNil(t, top.Data.CreateSpace)
 	node := top.Data.CreateSpace.Node.ID
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM entity_fact
+WHERE entity_id=$1 AND fact_id='parent_rights_policy' AND (value).string_value='closed'`, node))
 	var event = app.OutboxMessage{Kind: source, AggregateID: node}
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT id,payload,created_at FROM outbox WHERE kind=$1 AND aggregate_id=$2`, source, node).
 		Scan(&event.ID, &event.Payload, &event.CreatedAt))
-	creation := app.Creation{Repo: store}
-	require.NoError(t, creation.AssignRole(ctx, core, f.eco1Admin, node, "member"))
 	_, err = f.pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
-SELECT u.id,t.id,u.id=$1,true,true FROM unnest(ARRAY[$1::uuid,$2::uuid]) u(id)
-CROSS JOIN attribute_type t WHERE t.namespace='core' AND t.name='platform_admin_space_created'`, f.eco1Admin, f.admin)
+SELECT u.id,t.id,u.id<>$2,true,u.id IN ($1,$2) FROM unnest(ARRAY[$1::uuid,$2::uuid,$3::uuid,$4::uuid]) u(id)
+CROSS JOIN attribute_type t WHERE t.namespace='core' AND t.name='platform_admin_space_created'`, f.eco1Admin, f.admin, f.outsider, f.member)
 	require.NoError(t, err)
 	logCore, logs := observer.New(zap.InfoLevel)
 	consumer := &app.NotificationConsumer{Apply: store.MaterializeNotification, Actor: core, Logger: zap.New(logCore), Origin: issuedOrigin}
@@ -184,7 +184,18 @@ CROSS JOIN attribute_type t WHERE t.namespace='core' AND t.name='platform_admin_
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM notification_delivery WHERE outbox_id=$1 AND recipient_id=$2 AND channel='push'`, event.ID, f.eco1Admin))
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM notification_delivery WHERE outbox_id=$1 AND recipient_id=$2 AND channel='email'`, event.ID, f.admin))
 	require.Zero(t, f.count(t, `SELECT count(*) FROM notification_delivery WHERE outbox_id=$1 AND recipient_id=$2 AND channel='push'`, event.ID, f.admin))
-	require.Zero(t, f.count(t, `SELECT count(*) FROM notification_delivery WHERE outbox_id=$1 AND recipient_id=$2`, event.ID, f.outsider))
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM notification_delivery WHERE outbox_id=$1 AND recipient_id=$2 AND channel='email'`, event.ID, f.outsider))
+	require.Zero(t, f.count(t, `SELECT (SELECT count(*) FROM notification WHERE outbox_id=$1 AND recipient_id=$2) +
+ (SELECT count(*) FROM notification_delivery WHERE outbox_id=$1 AND recipient_id=$2)`, event.ID, f.member))
+	inbox := app.NotificationService{Repo: store.Notifications()}
+	for _, recipient := range []uuid.UUID{f.eco1Admin, f.outsider} {
+		viewer := app.WithActor(ctx, app.ActorContext{Requester: recipient, Effective: recipient})
+		page, err := inbox.Notifications(viewer, 10, nil, app.NotificationInboxQuery{Payload: true})
+		require.NoError(t, err)
+		require.Len(t, page.Rows, 1)
+		require.Equal(t, "platform_admin_space_created", page.Rows[0].Type)
+		require.Contains(t, string(page.Rows[0].Payload), node.String())
+	}
 	child := f.create(t, f.member, map[string]any{"parent": f.eco1.String(), "blueprint": blueprint("Subspace notice fixture", nil)})
 	require.Empty(t, child.Errors)
 	require.NotNil(t, child.Data.CreateSpace)
@@ -195,7 +206,6 @@ CROSS JOIN attribute_type t WHERE t.namespace='core' AND t.name='platform_admin_
 	require.NotNil(t, second.Data.CreateSpace)
 	secondEvent := app.OutboxMessage{Kind: source, AggregateID: second.Data.CreateSpace.Node.ID}
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT id FROM outbox WHERE kind=$1 AND aggregate_id=$2`, source, secondEvent.AggregateID).Scan(&secondEvent.ID))
-	require.NoError(t, creation.AssignRole(ctx, core, f.eco1Admin, secondEvent.AggregateID, "member"))
 	_, err = f.pool.Exec(ctx, `ALTER TABLE profile RENAME TO notification_profile_unavailable`)
 	require.NoError(t, err)
 	require.Error(t, consumer.Handle(ctx, secondEvent))

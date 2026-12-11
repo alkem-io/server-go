@@ -91,6 +91,7 @@ type PostCreationParent struct {
 	KindOptions        json.RawMessage
 	ResponsePolicy     json.RawMessage
 	ResponseDefaults   json.RawMessage
+	responseLimit      *int64
 }
 
 type PostCreationKind struct {
@@ -324,6 +325,7 @@ func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, sou
 	if err != nil {
 		return nil, err
 	}
+	post.ResponseLimit = parent.responseLimit
 	profile, err := postCreationProfile(parent, body, post.Kind)
 	if err != nil {
 		return nil, err
@@ -652,7 +654,7 @@ func admitResponse(ctx context.Context, r PostCreationRepository, parentID uuid.
 			return err
 		}
 	}
-	return responseCapacity(ctx, r, parentID, author, policy.Max, parent.KindOptions)
+	return responseCapacity(ctx, r, parentID, author, policy.Max, parent, moving)
 }
 
 func admitFormVisibility(parent *PostCreationParent, acknowledged string) error {
@@ -665,12 +667,13 @@ func admitFormVisibility(parent *PostCreationParent, acknowledged string) error 
 	return nil
 }
 
-func responseCapacity(ctx context.Context, r PostCreationRepository, parentID, author uuid.UUID, maximum, options json.RawMessage) error {
+func responseCapacity(ctx context.Context, r PostCreationRepository, parentID, author uuid.UUID, maximum json.RawMessage,
+	parent *PostCreationParent, moving bool) error {
 	if maximum == nil {
 		var defaults struct {
 			Max json.RawMessage `json:"max_per_contributor_default"`
 		}
-		if err := json.Unmarshal(options, &defaults); err != nil {
+		if err := json.Unmarshal(parent.KindOptions, &defaults); err != nil {
 			return err
 		}
 		maximum = defaults.Max
@@ -682,6 +685,10 @@ func responseCapacity(ctx context.Context, r PostCreationRepository, parentID, a
 		}
 	}
 	if limit == nil {
+		return nil
+	}
+	if !moving {
+		parent.responseLimit = limit
 		return nil
 	}
 	count, err := r.CountActorResponses(ctx, parentID, author)

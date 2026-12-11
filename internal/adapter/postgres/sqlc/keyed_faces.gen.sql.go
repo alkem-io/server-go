@@ -450,16 +450,19 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  UNION SELECT CASE WHEN f.platform_scoped THEN i.platform ELSE p.id END,f.privilege
  FROM shown p JOIN read_field_type f ON f.entity_type=p.entity_type AND f.page CROSS JOIN input i
  UNION SELECT r.id,unnest(CASE WHEN r.ref='actor' AND 'privileges'=ANY($17::text[])
+  OR r.entity_type='post' AND 'post.can.privileges'=ANY($16::text[])
   THEN enum_range(NULL::public.authz_privilege) ELSE '{READ,READ_META}'::public.authz_privilege[] END)
  FROM refs r WHERE r.ref NOT IN ('child','room_ref')
+  OR r.entity_type='post' AND 'post.can.privileges'=ANY($16::text[])
 
  UNION SELECT c.id,i.read_privilege FROM collection_child c CROSS JOIN input i
  -- a row read by id holds no walk's privileges: its own READ and READ_META are decided here
- -- 010 R42-R46: ForumCan asks for the forum and category privilege sets, never for those of their posts.
+ -- Each concrete can selection asks for the privilege sets of its own type.
  UNION SELECT p.id,unnest(CASE WHEN requested.full_set THEN (SELECT enum_range(NULL::public.authz_privilege))
   ELSE '{READ,READ_META}'::public.authz_privilege[] END)
  FROM shown p CROSS JOIN LATERAL (SELECT 'can.privileges'=ANY($16::text[]) OR
-  ('forum.can.privileges'=ANY($16::text[]) AND p.entity_type IN ('forum','forum_category')) AS full_set) requested
+  ('forum.can.privileges'=ANY($16::text[]) AND p.entity_type IN ('forum','forum_category')) OR
+  ('post.can.privileges'=ANY($16::text[]) AND p.entity_type='post') AS full_set) requested
  WHERE p.held IS NULL OR requested.full_set
  UNION SELECT CASE WHEN f.platform_scoped THEN i.platform ELSE r.id END,f.privilege
  FROM refs r JOIN read_field_type f ON f.entity_type=r.entity_type AND f.actor=(r.ref='actor') AND f.reference CROSS JOIN input i
@@ -890,7 +893,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   ) END::boolean AS template_ready,
   -- the page-read extras above, each only where the row's tier allows the field; an absent value or an unrequested
   -- extra is decided before the tier is looked at, so a card that requested none scans no field list
-  (CASE WHEN h.x_kind IS NOT NULL AND 'kind'=ANY(a.allowed_fields) THEN h.x_kind END)::text AS template_kind,
+  (CASE WHEN h.x_kind IS NOT NULL AND a.allowed_fields&&ARRAY['kind','body'] THEN h.x_kind END)::text AS template_kind,
   (CASE WHEN h.x_body_id IS NOT NULL AND 'body'=ANY(a.allowed_fields) THEN h.x_body_id END)::uuid AS body_id,
   (CASE WHEN h.x_provider_id IS NOT NULL AND 'provider'=ANY(a.allowed_fields) THEN h.x_provider_id END)::uuid AS provider_id,
   (CASE WHEN h.x_content_kind IS NOT NULL AND 'contentKind'=ANY(a.allowed_fields) THEN h.x_content_kind END)::text AS content_kind,
@@ -1044,8 +1047,10 @@ SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,
  l.undeclared_fields::text[] AS undeclared_fields,l.masked_leaves::text[] AS masked_leaves,
  l.handle_policy,l.template_ready,l.meta_flags,l.home_id,l.avatar_locator,
  l.first_name,l.last_name,l.email,l.phone,
- -- whether the ('space','space') max_depth admits a child below this space (NULL unlimited; no row none)
- (COALESCE(space_child.max_depth IS NULL OR l.depth<space_child.max_depth,false) AND space_child.found IS TRUE)::boolean AS child_admitted,
+ -- An unlimited limit sorts above any depth. A missing limit row yields false.
+ COALESCE((false,l.depth)<(SELECT t.max_depth IS NULL,t.max_depth FROM entity_type_allowed_hierarchy t
+  WHERE t.parent_type='space' AND t.child_type='space'
+   AND (SELECT 'createSubspace'=ANY(i.can) FROM input i)),false)::boolean AS child_admitted,
  l.template_kind,l.body_id,l.provider_id,l.content_kind,l.stage_id,l.stage_name,
  l.activity_score,l.entitlements::text[] AS entitlements,l.video_call_room,l.video_call_base,
  l.allow_callouts,l.allow_guests,l.allow_platform_support_as_admin,l.allow_subspaces,l.inherit_membership,l.membership_policy,
@@ -1056,8 +1061,6 @@ SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,
  l.meta_file_id,l.meta_file_mime,l.meta_file_size,COALESCE(r.kind::text,'')::text AS room_kind,
  COALESCE(r.message_count,0)::integer AS room_message_count,r.last_message_at AS room_last_message_at,l.promote,labels.tags,labels.profile_names,labels.profile_values
 FROM input i LEFT JOIN status s ON true LEFT JOIN total t ON true LEFT JOIN output l ON true
- LEFT JOIN (SELECT t.max_depth,true AS found FROM entity_type_allowed_hierarchy t
-  WHERE t.parent_type='space' AND t.child_type='space' OFFSET 0) space_child ON true
  LEFT JOIN face_labels labels ON labels.entity_id=l.id
  LEFT JOIN participation pa ON pa.id=l.id AND l.ref='page'
  LEFT JOIN banner_metadata bm ON bm.id=l.banner_file_id

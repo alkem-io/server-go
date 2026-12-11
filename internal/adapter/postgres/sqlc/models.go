@@ -1510,6 +1510,7 @@ const (
 	AuthzReadFieldKeywords                                               AuthzReadField = "keywords"
 	AuthzReadFieldKind                                                   AuthzReadField = "kind"
 	AuthzReadFieldKnowledge                                              AuthzReadField = "knowledge"
+	AuthzReadFieldKnowledgeContentsVisible                               AuthzReadField = "knowledgeContentsVisible"
 	AuthzReadFieldKnowledgeDescription                                   AuthzReadField = "knowledgeDescription"
 	AuthzReadFieldKnowledgeKind                                          AuthzReadField = "knowledgeKind"
 	AuthzReadFieldLastName                                               AuthzReadField = "lastName"
@@ -3520,6 +3521,7 @@ type Outbox struct {
 	Kind                       string
 	AggregateID                uuid.UUID
 	CorrelationID              *uuid.UUID
+	TraceParent                *string
 	Payload                    []byte
 	CreatedAt                  time.Time
 	Redelivery                 int16

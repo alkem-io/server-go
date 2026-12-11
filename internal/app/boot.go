@@ -23,8 +23,11 @@ var ErrUnsupportedNodeType = errors.New("unsupported node type")
 // PagePrivilegeSet selects the shared page evaluator’s affirmative verdict set.
 const PagePrivilegeSet = "can.privileges"
 
-// ForumPrivilegeSet selects the full verdict set for ForumCan, which posts do not expose.
+// ForumPrivilegeSet selects the full verdict set for forums and categories.
 const ForumPrivilegeSet = "forum.can.privileges"
+
+// PostPrivilegeSet selects the full verdict set for post cards.
+const PostPrivilegeSet = "post.can.privileges"
 
 type BootDocument map[uuid.UUID]*NodeHeader
 
@@ -746,7 +749,7 @@ type BootResolution struct {
 // Actor.account reads the account itself; the viewer's memberships are read under their own verdict.
 var ActorFaceFields = []string{"id", "entityType", "actorType", "handle", "url", "about", "displayName", "tagline", "description", "facets", "tags", "settings", "notificationPrefs", "account", "apiKeys", "firstName", "lastName", "email", "phone", "location", "memberships", "skills", "keywords", "listed", "searchVisibility",
 	"privileges", "join", "apply", "message", "read", "update", "delete", "invite", "membership", "membership.status", "applicationForm", "promote", "knowledgeKind", "knowledge",
-	"engine", "knowledgeDescription", "modelCard", "config",
+	"engine", "knowledgeContentsVisible", "knowledgeDescription", "modelCard", "config",
 	// the relation fields, each read by its root's one relation statement
 	"organizations", "associateCount", "associates", "admins", "owners", "spacesLed", "spacesMemberOf", "hosted",
 	"legalName", "domain", "website", "contactEmail", "verification", "capabilities", "assistantCapabilities"}

@@ -97,6 +97,32 @@ func (q *Queries) InsertWriteChoice(ctx context.Context, arg InsertWriteChoicePa
 	return err
 }
 
+const PatchWriteStage = `-- name: PatchWriteStage :exec
+UPDATE choice SET value=COALESCE($1::text,value),description=COALESCE($2::text,description),
+ settings=((CASE WHEN $3::boolean THEN settings-'sidebar' ELSE settings END)||$4::jsonb)
+          -ARRAY(SELECT key FROM jsonb_each($4::jsonb) WHERE value='null'::jsonb)
+WHERE id=$5::uuid
+`
+
+type PatchWriteStageParams struct {
+	Name         *string
+	Description  *string
+	ClearSidebar bool
+	Settings     []byte
+	ID           uuid.UUID
+}
+
+func (q *Queries) PatchWriteStage(ctx context.Context, arg PatchWriteStageParams) error {
+	_, err := q.db.Exec(ctx, PatchWriteStage,
+		arg.Name,
+		arg.Description,
+		arg.ClearSidebar,
+		arg.Settings,
+		arg.ID,
+	)
+	return err
+}
+
 const PollWriteSet = `-- name: PollWriteSet :one
 SELECT cs.id,cs.settings FROM choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id
 JOIN post p ON p.id=cs.owner_entity_id AND p.content_kind='poll'

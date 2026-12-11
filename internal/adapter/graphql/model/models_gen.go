@@ -66,6 +66,8 @@ type Activity struct {
 	Space     *Space    `json:"space,omitempty"`
 	Payload   any       `json:"payload"`
 	CreatedAt time.Time `json:"createdAt"`
+	// The current comment or space update text, if available.
+	MessageText *string `json:"messageText,omitempty"`
 }
 
 type ActivityConnection struct {
@@ -140,31 +142,32 @@ type AdminResetUserSecondFactorResult struct {
 }
 
 type Agent struct {
-	Settings             any               `json:"settings,omitempty"`
-	NotificationPrefs    any               `json:"notificationPrefs,omitempty"`
-	EntityType           string            `json:"entityType"`
-	ID                   uuid.UUID         `json:"id"`
-	ActorType            string            `json:"actorType"`
-	About                *About            `json:"about"`
-	URL                  *string           `json:"url,omitempty"`
-	Handle               string            `json:"handle"`
-	Kind                 AgentKind         `json:"kind"`
-	Promote              *bool             `json:"promote,omitempty"`
-	Listed               bool              `json:"listed"`
-	SearchVisibility     SearchVisibility  `json:"searchVisibility"`
-	Keywords             []string          `json:"keywords"`
-	Links                []Link            `json:"links"`
-	Account              *AccountSummary   `json:"account,omitempty"`
-	Engine               *AiEngine         `json:"engine,omitempty"`
-	KnowledgeKind        *string           `json:"knowledgeKind,omitempty"`
-	KnowledgeDescription *string           `json:"knowledgeDescription,omitempty"`
-	Config               any               `json:"config,omitempty"`
-	Knowledge            *Space            `json:"knowledge,omitempty"`
-	ModelCard            *AgentModelCard   `json:"modelCard,omitempty"`
-	Memberships          []SpaceMembership `json:"memberships"`
-	Can                  *ActorCan         `json:"can"`
-	Document             app.BootDocument  `json:"-"`
-	Header               *app.NodeHeader   `json:"-"`
+	Settings                 any               `json:"settings,omitempty"`
+	NotificationPrefs        any               `json:"notificationPrefs,omitempty"`
+	EntityType               string            `json:"entityType"`
+	ID                       uuid.UUID         `json:"id"`
+	ActorType                string            `json:"actorType"`
+	About                    *About            `json:"about"`
+	URL                      *string           `json:"url,omitempty"`
+	Handle                   string            `json:"handle"`
+	Kind                     AgentKind         `json:"kind"`
+	Promote                  *bool             `json:"promote,omitempty"`
+	Listed                   bool              `json:"listed"`
+	SearchVisibility         SearchVisibility  `json:"searchVisibility"`
+	Keywords                 []string          `json:"keywords"`
+	Links                    []Link            `json:"links"`
+	Account                  *AccountSummary   `json:"account,omitempty"`
+	Engine                   *AiEngine         `json:"engine,omitempty"`
+	KnowledgeKind            *string           `json:"knowledgeKind,omitempty"`
+	KnowledgeDescription     *string           `json:"knowledgeDescription,omitempty"`
+	KnowledgeContentsVisible *bool             `json:"knowledgeContentsVisible,omitempty"`
+	Config                   any               `json:"config,omitempty"`
+	Knowledge                *Space            `json:"knowledge,omitempty"`
+	ModelCard                *AgentModelCard   `json:"modelCard,omitempty"`
+	Memberships              []SpaceMembership `json:"memberships"`
+	Can                      *ActorCan         `json:"can"`
+	Document                 app.BootDocument  `json:"-"`
+	Header                   *app.NodeHeader   `json:"-"`
 }
 
 func (Agent) IsNode() {}
@@ -425,6 +428,7 @@ type ContributorDetail struct {
 
 type ContributorsContent struct {
 	Settings           any                 `json:"settings,omitempty"`
+	SelectedIds        []uuid.UUID         `json:"selectedIds,omitempty"`
 	Contributors       []Actor             `json:"contributors,omitempty"`
 	Counts             []TypeCount         `json:"counts,omitempty"`
 	ContributorDetails []ContributorDetail `json:"contributorDetails,omitempty"`
@@ -929,6 +933,10 @@ type Notification struct {
 	State     NotificationState    `json:"state"`
 	CreatedAt time.Time            `json:"createdAt"`
 	ReadAt    *time.Time           `json:"readAt,omitempty"`
+	// The current comment or space update text, if available.
+	MessageText *string `json:"messageText,omitempty"`
+	// The attachment kind for a message that carries media.
+	MessageMediaKind *NotificationMessageMediaKind `json:"messageMediaKind,omitempty"`
 }
 
 type NotificationConnection struct {
@@ -1467,9 +1475,10 @@ type SpaceMembership struct {
 }
 
 type SpacesContent struct {
-	Settings        any     `json:"settings,omitempty"`
-	Spaces          []Space `json:"spaces"`
-	HasHiddenSpaces bool    `json:"hasHiddenSpaces"`
+	Settings        any         `json:"settings,omitempty"`
+	SelectedIds     []uuid.UUID `json:"selectedIds,omitempty"`
+	Spaces          []Space     `json:"spaces"`
+	HasHiddenSpaces bool        `json:"hasHiddenSpaces"`
 }
 
 func (SpacesContent) IsPostContent() {}
@@ -1487,7 +1496,7 @@ type Stage struct {
 
 type StageInput struct {
 	ID          *uuid.UUID `json:"id,omitempty"`
-	Name        string     `json:"name"`
+	Name        *string    `json:"name,omitempty"`
 	Description *string    `json:"description,omitempty"`
 	Settings    any        `json:"settings,omitempty"`
 }
@@ -3021,6 +3030,61 @@ func (e *NotificationCategory) UnmarshalJSON(b []byte) error {
 }
 
 func (e NotificationCategory) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type NotificationMessageMediaKind string
+
+const (
+	NotificationMessageMediaKindImage NotificationMessageMediaKind = "IMAGE"
+	NotificationMessageMediaKindFile  NotificationMessageMediaKind = "FILE"
+)
+
+var AllNotificationMessageMediaKind = []NotificationMessageMediaKind{
+	NotificationMessageMediaKindImage,
+	NotificationMessageMediaKindFile,
+}
+
+func (e NotificationMessageMediaKind) IsValid() bool {
+	switch e {
+	case NotificationMessageMediaKindImage, NotificationMessageMediaKindFile:
+		return true
+	}
+	return false
+}
+
+func (e NotificationMessageMediaKind) String() string {
+	return string(e)
+}
+
+func (e *NotificationMessageMediaKind) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = NotificationMessageMediaKind(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid NotificationMessageMediaKind", str)
+	}
+	return nil
+}
+
+func (e NotificationMessageMediaKind) MarshalGQL(w io.Writer) {
+	_, _ = fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *NotificationMessageMediaKind) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e NotificationMessageMediaKind) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
 	e.MarshalGQL(&buf)
 	return buf.Bytes(), nil

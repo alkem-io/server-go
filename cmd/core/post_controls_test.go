@@ -505,6 +505,32 @@ WHERE s.owner_entity_id=$1 AND c.value='Second'`, poll).Scan(&second))
 FROM post p JOIN entity_attribute a ON a.entity_id=$2 WHERE p.id=$1`, form, response).Scan(&title, &answer))
 	require.Equal(t, "Feedback", title)
 	require.Equal(t, "How was it?", answer)
+	t.Run("Form moderation flags agree on the post and card", func(t *testing.T) {
+		const query = `query($id:UUID!){
+ post(id:$id){can{readAllResponses moderateResponses}}
+ node(id:$id){... on Post{can{readAllResponses moderateResponses}}}
+}`
+		type capabilities struct {
+			Can struct{ ReadAllResponses, ModerateResponses bool }
+		}
+		for _, sample := range []struct {
+			actor    uuid.UUID
+			moderate bool
+		}{{f.admin, true}, {f.member, false}} {
+			var values struct{ Post, Node capabilities }
+			require.Empty(t, f.call(t, sample.actor, query, formID, &values))
+			require.True(t, values.Post.Can.ReadAllResponses)
+			require.Equal(t, sample.moderate, values.Post.Can.ModerateResponses)
+			require.Equal(t, values.Node, values.Post)
+		}
+	})
+	t.Run("Form response URL without other selections", func(t *testing.T) {
+		const query = `query($id:UUID!){post(id:$id){url} node(id:$id){... on Post{url}}}`
+		var values struct{ Post, Node struct{ URL string } }
+		require.Empty(t, f.call(t, f.member, query, map[string]any{"id": response}, &values))
+		require.NotEmpty(t, values.Post.URL)
+		require.Equal(t, values.Post.URL, values.Node.URL)
+	})
 	editForm := `mutation($id:UUID!,$defaults:JSON!){updatePost(id:$id,responseDefaults:$defaults){node{id}}}`
 	definition["questions"].([]any)[0].(map[string]any)["prompt"] = "  Updated prompt  "
 	definition["default_collapsed"] = true
@@ -567,6 +593,36 @@ FROM post p JOIN entity_attribute a ON a.entity_id=$2 WHERE p.id=$1`, form, resp
 	require.Empty(t, f.call(t, f.member, deletePost, withdrawInput, &data))
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT entity_type FROM entity WHERE id=$1`, response).Scan(&tombstoned))
 	require.Equal(t, "tombstone", tombstoned)
+}
+
+func TestFormResponseCapacityIsCheckedAtInsertOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t, postPageTracer{})
+	postControlsStage(t, f)
+	question := uuid.New()
+	form := postControlsBlueprint("form", "Limited form", map[string]any{
+		"response_defaults": map[string]any{"title": "Feedback", "questions": []any{
+			map[string]any{"id": question, "prompt": "How was it?", "type": "short_text", "required": true},
+		}},
+		"response_policy": map[string]any{"read": "all", "max_per_contributor": 2},
+	}, nil)
+	parent, codes := postControlsCreate(t, f, f.admin, f.space, form)
+	require.Empty(t, codes)
+	answer := postControlsBlueprint("form_response", "", map[string]any{"acknowledged_visibility": "members"}, nil)
+	node := answer["nodes"].([]any)[0].(map[string]any)
+	delete(node, "profile")
+	node["attributes"] = []any{map[string]any{"type": "core.form_answers", "value": []any{map[string]any{"questionID": question, "text": "Good"}}}}
+	for range 2 {
+		trace := f.tracePostMutation(t, postControlsCreateMutation, map[string]any{
+			"in": map[string]any{"parent": parent, "blueprint": answer},
+		}, nil)
+		require.NotContains(t, trace.statements, "PostCreationResponseCount")
+		require.Equal(t, 1, trace.statements["InsertGraphBodyPost"].Calls)
+	}
+	_, codes = postControlsCreate(t, f, f.admin, parent, answer)
+	require.Equal(t, []string{"FORBIDDEN"}, codes)
+	_, codes = postControlsCreate(t, f, f.member, parent, answer)
+	require.Empty(t, codes)
 }
 
 func TestCorePostLifecycleAndSharedFileEviction(t *testing.T) {
@@ -669,6 +725,12 @@ FROM public.authz_evaluate(ARRAY[ROW($1::uuid,'MOVE_TASK')::authz_demand,ROW($2:
 func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
+	var subspace uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,'sidebar-child','Sidebar child',
+ '{"allow_callouts":true,"parent_rights_policy":"closed","visibility":"active"}',NULL,$2)`, f.space, f.admin).Scan(&subspace))
+	child := *f
+	child.space = subspace
+	childStage := postControlsStage(t, &child)
 	type stageView struct {
 		Name     string
 		Settings struct {
@@ -676,17 +738,25 @@ func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 			AllowNewPosts bool `json:"allow_new_posts"`
 		}
 	}
-	const create = `mutation($owner:UUID!,$input:StageInput!){
+	const upsert = `mutation($owner:UUID!,$input:StageInput!){
  upsertStage(owner:$owner,input:$input){... on Space{stages{name settings}}}
 }`
+	const sharedSidebar = `["events","about"]`
+	require.Empty(t, f.call(t, f.admin, upsert, map[string]any{
+		"owner": subspace,
+		"input": map[string]any{"id": childStage, "settings": map[string]any{"sidebar": json.RawMessage(sharedSidebar)}},
+	}, new(any)))
+	wantGeneric := []string{"intent", "createPost", "applicationButton", "search", "index"}
 	for _, tc := range []struct {
 		name     string
+		owner    uuid.UUID
 		settings map[string]any
 		want     []string
 	}{
-		{"omitted", map[string]any{"allow_new_posts": true}, []string{"intent", "createPost", "applicationButton", "search", "index"}},
-		{"empty", map[string]any{"allow_new_posts": true, "sidebar": []string{}}, []string{}},
-		{"custom", map[string]any{"allow_new_posts": true, "sidebar": []string{"events", "about"}}, []string{"events", "about"}},
+		{"omitted", f.space, map[string]any{"allow_new_posts": true}, wantGeneric},
+		{"empty", f.space, map[string]any{"allow_new_posts": true, "sidebar": []string{}}, []string{}},
+		{"custom", f.space, map[string]any{"allow_new_posts": true, "sidebar": []string{"events", "about"}}, []string{"events", "about"}},
+		{"subspace", subspace, map[string]any{"allow_new_posts": true}, wantGeneric},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var data struct {
@@ -694,8 +764,8 @@ func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 					Stages []stageView
 				}
 			}
-			require.Empty(t, f.call(t, f.admin, create, map[string]any{
-				"owner": f.space, "input": map[string]any{"name": tc.name, "settings": tc.settings},
+			require.Empty(t, f.call(t, f.admin, upsert, map[string]any{
+				"owner": tc.owner, "input": map[string]any{"name": tc.name, "settings": tc.settings},
 			}, &data))
 			stages := data.UpsertStage.Stages
 			i := slices.IndexFunc(stages, func(stage stageView) bool { return stage.Name == tc.name })
@@ -704,6 +774,70 @@ func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 			require.Equal(t, tc.want, stages[i].Settings.Sidebar)
 		})
 	}
+	var sidebar json.RawMessage
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, subspace).Scan(&sidebar))
+	require.JSONEq(t, sharedSidebar, string(sidebar))
+}
+
+func TestCoreStageUpdatesKeepOmittedFields(t *testing.T) {
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	const save = `mutation($owner:UUID!,$input:StageInput!){upsertStage(owner:$owner,input:$input){id}}`
+	update := func(input map[string]any) []string {
+		var result json.RawMessage
+		return f.call(t, f.admin, save, map[string]any{"owner": f.space, "input": input}, &result)
+	}
+	require.Empty(t, update(map[string]any{"name": "Original tab", "description": "Keep this", "settings": map[string]any{"allow_new_posts": true}}))
+	var id uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT c.id FROM choice c JOIN choice_set s ON s.id=c.choice_set_id
+ WHERE s.owner_entity_id=$1 AND c.value='Original tab'`, f.space).Scan(&id))
+	var renameErrors, sidebarErrors []string
+	var edits sync.WaitGroup
+	edits.Go(func() { renameErrors = update(map[string]any{"id": id, "name": "Renamed tab"}) })
+	edits.Go(func() {
+		sidebarErrors = update(map[string]any{"id": id, "settings": map[string]any{"sidebar": []string{"about"}}})
+	})
+	edits.Wait()
+	require.Empty(t, renameErrors)
+	require.Empty(t, sidebarErrors)
+	var name, description string
+	var settings json.RawMessage
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT value,description,settings FROM choice WHERE id=$1`, id).Scan(&name, &description, &settings))
+	require.Equal(t, "Renamed tab", name)
+	require.Equal(t, "Keep this", description)
+	require.JSONEq(t, `{"allow_new_posts":true,"sidebar":["about"]}`, string(settings))
+	require.Empty(t, update(map[string]any{"id": id, "settings": map[string]any{"allow_new_posts": nil}}))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings FROM choice WHERE id=$1`, id).Scan(&settings))
+	require.JSONEq(t, `{"sidebar":["about"]}`, string(settings))
+	require.Empty(t, update(map[string]any{"id": id, "description": ""}))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT description FROM choice WHERE id=$1`, id).Scan(&description))
+	require.Empty(t, description)
+	require.Equal(t, []string{"VALIDATION"}, update(map[string]any{"settings": map[string]any{"sidebar": []string{"about"}}}))
+}
+
+func TestCoreSubspaceStageUpdatesClearSharedSidebar(t *testing.T) {
+	f := newDocumentFixture(t)
+	var child uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,'sidebar-clear','Sidebar clear',
+ '{"allow_callouts":true,"parent_rights_policy":"closed","visibility":"active"}',NULL,$2)`, f.space, f.admin).Scan(&child))
+	f.space = child
+	stage := postControlsStage(t, f)
+	const save = `mutation($owner:UUID!,$input:StageInput!){upsertStage(owner:$owner,input:$input){id}}`
+	update := func(settings map[string]any) {
+		t.Helper()
+		var result json.RawMessage
+		require.Empty(t, f.call(t, f.admin, save, map[string]any{
+			"owner": child, "input": map[string]any{"id": stage, "settings": settings},
+		}, &result))
+	}
+	update(map[string]any{"sidebar": []string{"about"}})
+	update(map[string]any{"allow_new_posts": true})
+	var sidebar json.RawMessage
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child).Scan(&sidebar))
+	require.JSONEq(t, `["about"]`, string(sidebar))
+	update(map[string]any{"sidebar": nil})
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child).Scan(&sidebar))
+	require.Nil(t, sidebar)
 }
 
 func TestCoreStageWritesUseDeclaredOwnerPolicy(t *testing.T) {
@@ -757,6 +891,36 @@ JOIN attribute_type a ON a.id=s.attribute_type_id WHERE s.owner_entity_id=$1 AND
 		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT EXISTS(SELECT FROM choice WHERE id=$1)`, first).Scan(&retained))
 		require.True(t, retained)
 	})
+}
+
+func TestTaskCardServesItsFullPrivilegeSetOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	board, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("task_board", "Board", map[string]any{}, nil))
+	require.Empty(t, codes)
+	var task uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,stage_id)
+SELECT create_entity_with_profile('post',$1,NULL,'Task',NULL,NULL,$2),'task',c.id
+FROM choice c JOIN choice_set s ON s.id=c.choice_set_id
+WHERE s.owner_entity_id=$1 ORDER BY c.sort_order LIMIT 1 RETURNING id`, board, f.member).Scan(&task))
+	type taskCard struct {
+		ID  uuid.UUID
+		Can struct{ Privileges []string }
+	}
+	var nested struct {
+		Node struct{ Content struct{ Tasks []taskCard } }
+	}
+	const query = `query($id:UUID!){node(id:$id){... on Post{content{... on TaskBoardContent{tasks{id can{privileges}}}}}}}`
+	require.Empty(t, f.call(t, f.member, query, map[string]any{"id": board}, &nested))
+	require.Len(t, nested.Node.Content.Tasks, 1)
+	var direct struct{ Node taskCard }
+	const directQuery = `query($id:UUID!){node(id:$id){... on Post{id can{privileges}}}}`
+	require.Empty(t, f.call(t, f.member, directQuery, map[string]any{"id": task}, &direct))
+	require.Subset(t, direct.Node.Can.Privileges, []string{"READ", "UPDATE", "DELETE"})
+	child := nested.Node.Content.Tasks[0]
+	require.Equal(t, task, child.ID)
+	require.ElementsMatch(t, direct.Node.Can.Privileges, child.Can.Privileges)
 }
 
 func TestCorePostPageBatchesTaskBoards(t *testing.T) {
@@ -1331,6 +1495,29 @@ SELECT $1,id,'[]',$2 FROM attribute_type WHERE namespace='core' AND name='form_a
 	}
 }
 
+func assertContributorCardWebsites(t *testing.T, f *documentFixture, org uuid.UUID, readWebsite func() *string) {
+	t.Helper()
+	for _, website := range []struct{ raw, trimmed string }{
+		{"  HTTPS://example.test/contributor  ", "HTTPS://example.test/contributor"},
+		{"www.example.test", ""},
+		{"javascript:void(0)", ""},
+	} {
+		_, err := f.pool.Exec(t.Context(), `UPDATE organization SET website=$2 WHERE id=$1`, org, website.raw)
+		require.NoError(t, err)
+		card := readWebsite()
+		if website.trimmed == "" {
+			require.Nil(t, card)
+		} else {
+			require.Equal(t, &website.trimmed, card)
+		}
+		var raw struct{ Node struct{ Website string } }
+		require.Empty(t, f.call(t, f.member, `query($id:UUID!){node(id:$id){... on Organization{website}}}`, map[string]any{"id": org}, &raw))
+		require.Equal(t, website.raw, raw.Node.Website)
+	}
+	_, err := f.pool.Exec(t.Context(), `UPDATE organization SET website='https://example.test/contributor' WHERE id=$1`, org)
+	require.NoError(t, err)
+}
+
 func TestContributorsContentOverHTTP(t *testing.T) {
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
@@ -1381,6 +1568,7 @@ ON CONFLICT DO NOTHING`, []any{f.member, org, vc, host, f.outsider}},
 			Typename  string `json:"__typename"`
 			About     struct{ DisplayName string }
 		}
+		SelectedIDs         []uuid.UUID
 		ContributorDetails  []contributorDetail
 		OrganizationDetails []contributorDetail
 		UserDetails         []contributorDetail
@@ -1415,6 +1603,11 @@ ON CONFLICT DO NOTHING`, []any{f.member, org, vc, host, f.outsider}},
 	require.Equal(t, 2, *auto.ContributorDetails[0].Actor.AssociateCount, "the creator and the added associate")
 	require.NotNil(t, auto.ContributorDetails[0].Actor.Website)
 	require.Equal(t, "https://example.test/contributor", *auto.ContributorDetails[0].Actor.Website)
+	assertContributorCardWebsites(t, f, org, func() *string {
+		card, _ := read(f.member, post, `content{... on ContributorsContent{contributorDetails(actorType:"organization"){actor{... on Organization{website}}}}}`)
+		require.Len(t, card.ContributorDetails, 1)
+		return card.ContributorDetails[0].Actor.Website
+	})
 	for i, entry := range auto.ContributorDetails {
 		require.Equal(t, auto.Contributors[i].ID, entry.Actor.ID)
 		switch entry.Actor.ID {
@@ -1526,6 +1719,16 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 	require.Len(t, custom.Contributors, 1)
 	require.Equal(t, vc, custom.Contributors[0].ID)
 	require.Equal(t, []count{{"user", 0}, {"organization", 0}, {"virtual_contributor", 1}}, custom.Counts)
+	const selection = `content{... on ContributorsContent{selectedIds}}`
+	editor, _ := read(f.admin, post, selection)
+	require.ElementsMatch(t, []uuid.UUID{vc, f.outsider}, editor.SelectedIDs, "the former member remains in the editable selection")
+	viewer, _ := read(f.member, post, selection)
+	require.Nil(t, viewer.SelectedIDs)
+	var removed json.RawMessage
+	require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!,$targets:[UUID!]!){setReferences(owner:$id,role:"item",targets:$targets){id}}`,
+		map[string]any{"id": post, "targets": []uuid.UUID{vc}}, &removed))
+	editor, _ = read(f.admin, post, selection)
+	require.Equal(t, []uuid.UUID{vc}, editor.SelectedIDs)
 	_, err = f.pool.Exec(t.Context(), `UPDATE post SET settings=jsonb_set(settings,'{types}','["user"]') WHERE id=$1`, post)
 	require.NoError(t, err)
 	deselected, _ := read(f.member, post, selected)
@@ -2257,6 +2460,7 @@ SELECT create_entity_with_profile('post',$1,'c-'||left(gen_random_uuid()::text,8
 	type content struct {
 		Settings        json.RawMessage
 		HasHiddenSpaces bool
+		SelectedIDs     []uuid.UUID
 		Spaces          []struct {
 			ID     uuid.UUID
 			Pinned bool
@@ -2304,6 +2508,11 @@ SELECT create_entity_with_profile('post',$1,'c-'||left(gen_random_uuid()::text,8
 	_, err = f.pool.Exec(t.Context(), `INSERT INTO entity_reference(owner_entity_id,target_entity_id,role,sort_order)
 VALUES($1,$2,'item',0),($1,$3,'item',1),($1,$4,'item',2),($1,$5,'item',3)`, post, other, f.space, alpha, beta)
 	require.NoError(t, err)
+	const selection = `content{... on SpacesContent{selectedIds}}`
+	editor, _ := read(f.admin, post, selection)
+	require.Equal(t, []uuid.UUID{other, f.space, alpha, beta}, editor.SelectedIDs, "the unavailable out-of-account target is editable")
+	viewer, _ := read(f.outsider, post, selection)
+	require.Nil(t, viewer.SelectedIDs)
 	for _, reader := range []struct {
 		name   string
 		actor  uuid.UUID
