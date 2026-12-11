@@ -189,7 +189,7 @@ func TestReplicationRestartsAfterProcessExit(t *testing.T) {
 	owner := uploadingUser(t, pool)
 	signer := fileEnv(t)
 	t.Setenv("FILE_REPLICA_INTERVAL", "20ms")
-	port := fileContainerEnv(t, pool, t.TempDir(), t.TempDir())
+	port := fileProcessEnv(t, pool, t.TempDir(), t.TempDir())
 	staging, _, err := storage.OpenStages(t.Context(), t.TempDir())
 	require.NoError(t, err)
 	s3, proxyURL, network := replicaMinIO(t, endpoint, staging)
