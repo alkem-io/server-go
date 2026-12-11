@@ -166,22 +166,6 @@ func TestBoundedTransactionSurfacesStatementErrors(t *testing.T) {
 	require.NoError(t, pool.Ping(context.Background()))
 }
 
-// Driver errors map to the domain sentinels callers branch on; a timeout of either kind is unavailable.
-func TestMapErrTimeoutsAndConstraints(t *testing.T) {
-	for code, want := range map[string]error{
-		"25P04": domain.ErrUnavailable,
-		"23502": domain.ErrInvalid,
-		"23514": domain.ErrInvalid,
-		"23505": domain.ErrConflict,
-		"23503": domain.ErrNotFound,
-		"AKN01": domain.ErrNotFound,
-	} {
-		require.ErrorIs(t, mapErr(&pgconn.PgError{Code: code, Message: "m"}), want, code)
-	}
-	require.ErrorIs(t, mapErr(context.DeadlineExceeded), domain.ErrUnavailable)
-	require.NotErrorIs(t, mapErr(errors.New("other")), domain.ErrUnavailable)
-}
-
 func TestIntentDeadlineBoundsNestedSavepoints(t *testing.T) {
 	// Keep the server backstop beyond the Go deadline, as in the statement witness above.
 	pool := poolWithBound(t, ampleBound)

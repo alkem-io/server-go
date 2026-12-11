@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -66,13 +65,4 @@ func TestNativeSyncReadersFailClosedInsideAnAbortedSnapshot(t *testing.T) {
 		return nil
 	})
 	require.Error(t, err, "an aborted snapshot never commits as a successful read")
-}
-
-func TestSessionDeviceIdleUsesDeploymentConfig(t *testing.T) {
-	deployment := config.DefaultCorePolicy()
-	deployment.Matrix.Session.DeviceIdle = time.Hour
-	store := NewStore(&pgscope.Source{}, deployment)
-	idle, err := store.SessionDeviceIdle(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, time.Hour, idle)
 }

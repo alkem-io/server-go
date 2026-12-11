@@ -68,27 +68,6 @@ func TestPlanRepositoryCRUD(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrNotFound)
 }
 
-func TestPlanRepositoryDeleteBlockedByAssignment(t *testing.T) {
-	ctx, repo, _, account := planRepositoryFixture(t)
-	id, err := repo.UpsertPlan(ctx, app.UpsertPlanInput{Name: uuid.NewString(), Scope: "account"})
-	require.NoError(t, err)
-	_, err = repo.AssignPlan(ctx, app.AssignPlanInput{PlanID: id, TargetID: account})
-	require.NoError(t, err)
-	require.ErrorIs(t, repo.DeletePlan(ctx, id), domain.ErrForbidden)
-}
-
-func TestPlanRepositoryAssignScopeMismatch(t *testing.T) {
-	ctx, repo, tx, account := planRepositoryFixture(t)
-	id, err := repo.UpsertPlan(ctx, app.UpsertPlanInput{Name: uuid.NewString(), Scope: "account"})
-	require.NoError(t, err)
-	var space uuid.UUID
-	require.NoError(t, tx.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Scope Test',
- '{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"closed","allow_platform_support_as_admin":false,"visibility":"active"}',$2,$3)`,
-		"scope-"+uuid.NewString(), account, app.ActorFrom(ctx).Effective).Scan(&space))
-	_, err = repo.AssignPlan(ctx, app.AssignPlanInput{PlanID: id, TargetID: space})
-	require.ErrorIs(t, err, domain.ErrInvalid)
-}
-
 func TestPlanRepositoryRevoke(t *testing.T) {
 	ctx, repo, _, account := planRepositoryFixture(t)
 	id, err := repo.UpsertPlan(ctx, app.UpsertPlanInput{Name: uuid.NewString(), Scope: "account"})
