@@ -21,6 +21,8 @@ import (
 // that is what this pins. On give-up, Purge falls through to the direct durable
 // purge, so the cascade still completes.
 func TestInvLifecycleBounded(t *testing.T) {
+	// The backstop is the property; its production length (30 s) is not.
+	enqueueDeadlineForTest(t, 200*time.Millisecond)
 	m, deps := testManager(t, RoomConfig{SendBuffer: 16, SaveDebounce: time.Hour, IdleTimeout: time.Hour, BackendTimeout: 5 * time.Second})
 	id := model.DocumentID("doc-lifecycle-bounded")
 	room := wedgeRoom(t, m, deps, id) // registered, no run loop → its command buffer is never drained
