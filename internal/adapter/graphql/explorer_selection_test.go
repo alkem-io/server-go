@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
@@ -103,8 +104,17 @@ func TestDesignedNodeRootHTTPReachesReaderAndPreservesRefusal(t *testing.T) {
 	require.Equal(t, "FORBIDDEN", result.Errors[0].Extensions["code"])
 }
 
-func TestRegistrationLegalLinksDoNotLoadUnservedServices(t *testing.T) {
-	configuration, err := app.NewPublicConfig(t.Context(), postgres.NewStore(pgscope.New(testkit.RegistryDatabase(t)), deploymentconfig.DefaultCorePolicy()), configTestOptions())
+// The public configuration is read-only, so its four documents share one database.
+func TestPublicConfigOverHTTP(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	t.Run("registration legal links do not load unserved services", func(t *testing.T) { publicConfigLegalLinks(t, pool) })
+	t.Run("assistant choices", func(t *testing.T) { publicConfigAssistantChoices(t, pool) })
+	t.Run("declared AI engines", func(t *testing.T) { publicConfigAIEngines(t, pool) })
+	t.Run("notification catalogue", func(t *testing.T) { publicConfigNotificationCatalogue(t, pool) })
+}
+
+func publicConfigLegalLinks(t *testing.T, pool *pgxpool.Pool) {
+	configuration, err := app.NewPublicConfig(t.Context(), postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()), configTestOptions())
 	require.NoError(t, err)
 	services := &app.Services{Config: configuration}
 	executable := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{Svc: services}, Directives: resolver.Directives()})
@@ -118,8 +128,7 @@ func TestRegistrationLegalLinksDoNotLoadUnservedServices(t *testing.T) {
 	require.JSONEq(t, `{"data":{"legal":{"items":[{"name":"terms","href":"https://example.test/terms"},{"name":"privacy","href":"https://example.test/privacy"},{"name":"support","href":"https://example.test/support"},{"name":"documentation","href":"https://example.test/docs"},{"name":"domain","href":"https://example.test"}]}}}`, response.Body.String())
 }
 
-func TestPublicConfigServesAssistantChoices(t *testing.T) {
-	pool := testkit.RegistryDatabase(t)
+func publicConfigAssistantChoices(t *testing.T, pool *pgxpool.Pool) {
 	ctx := t.Context()
 	configuration, err := app.NewPublicConfig(ctx, postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()), configTestOptions())
 	require.NoError(t, err)
@@ -151,8 +160,7 @@ func TestPublicConfigServesAssistantChoices(t *testing.T) {
 	require.JSONEq(t, `{"data":{"config":{"assistantCapabilities":`+string(expected)+`}}}`, response.Body.String())
 }
 
-func TestPublicConfigServesDeclaredAIEngines(t *testing.T) {
-	pool := testkit.RegistryDatabase(t)
+func publicConfigAIEngines(t *testing.T, pool *pgxpool.Pool) {
 	configuration, err := app.NewPublicConfig(t.Context(), postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()), configTestOptions())
 	require.NoError(t, err)
 	executable := generated.NewExecutableSchema(generated.Config{
