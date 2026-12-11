@@ -723,6 +723,50 @@ func TestInlineWritesKeepEachNewFileUse(t *testing.T) {
 			require.Equal(t, owned, read(), "saving an existing link keeps its ID")
 		})
 	}
+	// the same pipeline for a carrier that is a JSON value on the post: its form's response defaults
+	t.Run("response defaults", func(t *testing.T) {
+		postControlsStage(t, &documentFixture{pool: f.pool, space: f.space, admin: f.admin})
+		definition := map[string]any{"title": "Form", "questions": []any{
+			map[string]any{"id": uuid.New(), "prompt": "Question", "type": "short_text", "required": true},
+		}}
+		blueprint := postControlsBlueprint("form", "Form", map[string]any{
+			"response_defaults": definition, "response_policy": map[string]any{"read": "all", "who": "members", "accept_new": true},
+		}, nil)
+		answer := f.do(t, f.admin, postControlsCreateMutation, map[string]any{"in": map[string]any{"parent": f.space, "blueprint": blueprint}})
+		require.Empty(t, answer.Errors)
+		var created struct {
+			CreatePost struct{ Node struct{ ID uuid.UUID } }
+		}
+		require.NoError(t, json.Unmarshal(answer.Data, &created))
+		owner := created.CreatePost.Node.ID
+		source := f.upload(t, f.space, f.admin, "application/pdf", 0, 0)
+		original := "/api/files/" + source.String()
+		definition["description"] = original
+		edit := func() fileAnswer {
+			return f.do(t, f.admin, `mutation($id:UUID!,$defaults:JSON!){updatePost(id:$id,responseDefaults:$defaults){node{id}}}`,
+				map[string]any{"id": owner, "defaults": definition})
+		}
+		_, err := f.pool.Exec(t.Context(), `UPDATE storage_bucket SET quota_bytes=0 WHERE entity_id=entity_bucket($1)`, owner)
+		require.NoError(t, err)
+		require.Equal(t, []string{"VALIDATION"}, edit().codes())
+		_, err = f.pool.Exec(t.Context(), `UPDATE storage_bucket SET quota_bytes=NULL WHERE entity_id=entity_bucket($1)`, owner)
+		require.NoError(t, err)
+		require.Empty(t, edit().Errors)
+		var saved string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT response_defaults->>'description' FROM post WHERE id=$1`, owner).Scan(&saved))
+		require.NotEqual(t, original, saved)
+		file, err := uuid.Parse(strings.TrimPrefix(saved, "/api/files/"))
+		require.NoError(t, err)
+		require.Equal(t, f.fileHash(t, source), f.fileHash(t, file))
+		present, _ := f.ownerRow(t, owner, file)
+		require.True(t, present)
+		definition["description"] = saved
+		require.Empty(t, edit().Errors)
+		var rows int
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM file WHERE content_hash=$1`, f.fileHash(t, source)).Scan(&rows))
+		require.Equal(t, 2, rows)
+
+	})
 	var count int
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM file WHERE content_hash=$1`, f.fileHash(t, source)).Scan(&count))
 	require.Equal(t, 6, count, "five uses made five rows, and re-saves made none")
@@ -934,51 +978,6 @@ func TestSpaceTemplateCopiesLegacySharedVisualsAndPreservesExternalLinks(t *test
 	var count int
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM file WHERE bucket_id=entity_bucket($1)`, owner).Scan(&count))
 	require.Equal(t, 4, count, "two visual uses and two link sources, each charged as one file row")
-}
-
-func TestPostResponseDefaultsKeepAnOwnedFileUse(t *testing.T) {
-	t.Parallel()
-	f := newFileFixture(t)
-	postControlsStage(t, &documentFixture{pool: f.pool, space: f.space, admin: f.admin})
-	definition := map[string]any{"title": "Form", "questions": []any{
-		map[string]any{"id": uuid.New(), "prompt": "Question", "type": "short_text", "required": true},
-	}}
-	blueprint := postControlsBlueprint("form", "Form", map[string]any{
-		"response_defaults": definition, "response_policy": map[string]any{"read": "all", "who": "members", "accept_new": true},
-	}, nil)
-	answer := f.do(t, f.admin, postControlsCreateMutation, map[string]any{"in": map[string]any{"parent": f.space, "blueprint": blueprint}})
-	require.Empty(t, answer.Errors)
-	var created struct {
-		CreatePost struct{ Node struct{ ID uuid.UUID } }
-	}
-	require.NoError(t, json.Unmarshal(answer.Data, &created))
-	owner := created.CreatePost.Node.ID
-	source := f.upload(t, f.space, f.admin, "application/pdf", 0, 0)
-	original := "/api/files/" + source.String()
-	definition["description"] = original
-	edit := func() fileAnswer {
-		return f.do(t, f.admin, `mutation($id:UUID!,$defaults:JSON!){updatePost(id:$id,responseDefaults:$defaults){node{id}}}`,
-			map[string]any{"id": owner, "defaults": definition})
-	}
-	_, err := f.pool.Exec(t.Context(), `UPDATE storage_bucket SET quota_bytes=0 WHERE entity_id=entity_bucket($1)`, owner)
-	require.NoError(t, err)
-	require.Equal(t, []string{"VALIDATION"}, edit().codes())
-	_, err = f.pool.Exec(t.Context(), `UPDATE storage_bucket SET quota_bytes=NULL WHERE entity_id=entity_bucket($1)`, owner)
-	require.NoError(t, err)
-	require.Empty(t, edit().Errors)
-	var saved string
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT response_defaults->>'description' FROM post WHERE id=$1`, owner).Scan(&saved))
-	require.NotEqual(t, original, saved)
-	file, err := uuid.Parse(strings.TrimPrefix(saved, "/api/files/"))
-	require.NoError(t, err)
-	require.Equal(t, f.fileHash(t, source), f.fileHash(t, file))
-	present, _ := f.ownerRow(t, owner, file)
-	require.True(t, present)
-	definition["description"] = saved
-	require.Empty(t, edit().Errors)
-	var rows int
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM file WHERE content_hash=$1`, f.fileHash(t, source)).Scan(&rows))
-	require.Equal(t, 2, rows)
 }
 
 func TestAttachFileOrdersAGalleryAndAttachesPlainFiles(t *testing.T) {
