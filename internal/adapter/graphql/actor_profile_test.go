@@ -375,7 +375,7 @@ func TestContributorKnowledgeBaseChildPrivilegesOverHTTP(t *testing.T) {
 	child := page.Subtree.Edges[0].Node
 	require.Equal(t, knowledgeBase, child.ID)
 	require.Contains(t, child.Privileges, "CREATE_CALLOUT")
-	require.NotContains(t, string(read(&f.outsider).Data), "CREATE_CALLOUT")
+	require.JSONEq(t, `{"subtree":{"edges":[]}}`, string(read(&f.outsider).Data))
 }
 
 // User.hosted and Organization.hosted ride the relation statement under (hosted,READ) on
