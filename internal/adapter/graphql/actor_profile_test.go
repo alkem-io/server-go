@@ -342,6 +342,42 @@ func TestOrganizationProfileOverHTTP(t *testing.T) {
 	}
 }
 
+func TestContributorKnowledgeBaseChildPrivilegesOverHTTP(t *testing.T) {
+	f := newProfileFixture(t)
+	var agent, knowledgeBase uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (graph->>'agent_id')::uuid,(graph->>'knowledge_base_id')::uuid
+	 FROM create_agent_graph($1,NULL,'Contributor with a knowledge base','generic','{}','owned',p_created_by=>$2) graph`,
+		f.account, f.admin).Scan(&agent, &knowledgeBase))
+	const document = `query($root:UUID!){
+		subtree(root:$root,maxDepth:1,types:["knowledge_base"],first:1){
+			edges{node{id ... on GenericNode{privileges}}}
+		}
+	}`
+	read := func(viewer *uuid.UUID) profileAnswer {
+		t.Helper()
+		answer, _ := f.ask(t, viewer, document, map[string]any{"root": agent})
+		require.Empty(t, answer.Errors)
+		return answer
+	}
+	host := read(&f.admin)
+	var page struct {
+		Subtree struct {
+			Edges []struct {
+				Node struct {
+					ID         uuid.UUID
+					Privileges []string
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(host.Data, &page))
+	require.Len(t, page.Subtree.Edges, 1)
+	child := page.Subtree.Edges[0].Node
+	require.Equal(t, knowledgeBase, child.ID)
+	require.Contains(t, child.Privileges, "CREATE_CALLOUT")
+	require.NotContains(t, string(read(&f.outsider).Data), "CREATE_CALLOUT")
+}
+
 // User.hosted and Organization.hosted ride the relation statement under (hosted,READ) on
 // the actor: the account's spaces at their faces, its VCs, packs and hubs at their faces inside the discovery scope
 // (public, or own_organization for the host and its associates, admins and owners),

@@ -117,10 +117,12 @@ func contentCopy(ctx context.Context, route, origin string, post, author uuid.UU
 	scope, actor, item := faces[source.Space], faces[author], faces[post]
 	title, body, emailPath := subject.DisplayName+" published", "New callout in "+scope.DisplayName, subject.Path
 	itemType := source.noticeType()
+	refPost := post
 	switch route {
 	case "calendar":
 		title, body = "New calendar event", actor.DisplayName+" created a calendar event in "+scope.DisplayName
 	case "form":
+		refPost = subjectID
 		title, body = "New Form response in "+scope.DisplayName, actor.DisplayName+" responded to "+subject.DisplayName
 	case "contribution", "admin_contribution":
 		title, body = "New contribution in "+subject.DisplayName, actor.DisplayName+" added a contribution in "+scope.DisplayName
@@ -129,7 +131,7 @@ func contentCopy(ctx context.Context, route, origin string, post, author uuid.UU
 			emailPath = item.Path
 		}
 	}
-	refs := map[string][]uuid.UUID{"actors": {author}, "spaces": {source.Space}, "posts": {post}}
+	refs := map[string][]uuid.UUID{"actors": {author}, "spaces": {source.Space}, "posts": {refPost}}
 	mailContent := liveNoticeMail{noticeCopy: noticeCopy{Subject: subject, Author: actor, AuthorURL: origin + actor.Path, SubjectURL: origin + emailPath},
 		Scope: scope, Item: item, ItemType: itemType, ScopeType: source.ScopeType, Calendar: source.Calendar}
 	if route == "form_receipt" {

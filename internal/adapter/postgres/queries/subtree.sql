@@ -284,8 +284,9 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
 ), base AS MATERIALIZED (
  SELECT p.* FROM page_carrier p JOIN page_declaration cfg ON cfg.entity_type=p.entity_type
  WHERE cfg.read_meta_fields IS NOT NULL OR (SELECT meta_only FROM input) AND NOT cfg.is_actor
-  -- The selected GenericNode.privileges face adds only the addressed non-actor root.
-  OR NOT cfg.is_actor AND p.id=sqlc.narg(root)::uuid
+  -- The selected GenericNode.privileges face adds only the addressed non-actor root or its direct knowledge-base child.
+  OR NOT cfg.is_actor AND (
+    p.id=sqlc.narg(root)::uuid OR (p.entity_type='knowledge_base' AND p.link=sqlc.narg(root)::uuid))
     AND 'privileges'=ANY(sqlc.arg(fields)::text[]) AND 'can.privileges'=ANY(sqlc.arg(can)::text[])
 ), lead AS MATERIALIZED (
  -- the page spaces' live lead credentials, read once for the lead references and each card's lead ids

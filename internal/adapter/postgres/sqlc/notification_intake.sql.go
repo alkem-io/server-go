@@ -268,7 +268,11 @@ func (q *Queries) NotificationFaceValues(ctx context.Context, ids []uuid.UUID) (
 
 const NotificationMembershipSource = `-- name: NotificationMembershipSource :one
 SELECT resource.entity_type::text AS resource_type, target.entity_type::text AS target_type,
-       COALESCE(request.message,'')::text AS message, target.parent_id AS target_parent,
+       -- The organization application dialog submits its free-text note as a single answer at order zero.
+       COALESCE(NULLIF(request.message,''),CASE
+           WHEN resource.entity_type='organization' AND request.kind='membership_application'
+             AND request.answers->1 IS NULL AND request.answers#>'{0,sort_order}'='0'::jsonb
+           THEN request.answers#>>'{0,value}' END,'')::text AS message, target.parent_id AS target_parent,
        COALESCE(request.invited_to_parent,false)::boolean AS invited_to_parent,
        COALESCE(request.expires_at<=statement_timestamp(),false)::boolean AS request_expired,
        CASE WHEN parent.entity_type='space' THEN 'Subspace' ELSE 'Space' END::text AS scope_type,

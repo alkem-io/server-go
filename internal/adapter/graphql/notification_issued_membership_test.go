@@ -109,10 +109,13 @@ func TestIssuedMembershipNotifications(t *testing.T) {
 		require.Equal(t, "SENT", result.Invite[0].Outcome)
 		return result.Invite[0].Request.ID
 	}
-	apply := func(scope, actor uuid.UUID) {
+	apply := func(scope, actor uuid.UUID, answers ...map[string]any) {
 		t.Helper()
 		const doc = `mutation($actor:UUID!,$target:UUID!,$answers:JSON!){apply(actor:$actor,target:$target,answers:$answers){request{id}}}`
-		require.Empty(t, f.do(t, actor, doc, map[string]any{"actor": actor, "target": scope, "answers": []any{}}).Errors)
+		if answers == nil {
+			answers = []map[string]any{}
+		}
+		require.Empty(t, f.do(t, actor, doc, map[string]any{"actor": actor, "target": scope, "answers": answers}).Errors)
 	}
 	applicant := makeUser("Applicant")
 	apply(f.space, applicant)
@@ -197,10 +200,11 @@ func TestIssuedMembershipNotifications(t *testing.T) {
 	_, err = f.pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
 		SELECT $1,id,false,false,false FROM attribute_type WHERE kind='notification' AND name='organization_associate_application'`, otherAdmin)
 	require.NoError(t, err)
-	apply(org, applicant)
+	const applicationNote = "I can help with <research> & testing."
+	apply(org, applicant, map[string]any{"question": "Note", "sort_order": 0, "value": applicationNote})
 	orgApplication = pump(requestNoticeFact, org, associateInvite)
 	assertIssuedNotice(t, ctx, f, orgApplication, "organization_associate_application", orgAdmin,
-		"Applicant applied to associate with Partner organization", "applied to associate")
+		"Applicant applied to associate with Partner organization", "applied to associate", applicationNote)
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
 		WHERE outbox_id=$1 AND (recipient_id=$2 OR destination_key=$3)`,
 		orgApplication, otherAdmin, kind.PlatformSupportDestination).Scan(&count))

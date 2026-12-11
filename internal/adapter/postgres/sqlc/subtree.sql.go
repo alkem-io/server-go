@@ -335,8 +335,9 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
 ), base AS MATERIALIZED (
  SELECT p.o, p.id, p.link, p.out_link, p.held, p.entity_type, p.handle, p.created_at, p.sp_c, p.pinned, p.sort_order, p.settings, p.pr_c, p.stored_profile, p.vis, p.created_by FROM page_carrier p JOIN page_declaration cfg ON cfg.entity_type=p.entity_type
  WHERE cfg.read_meta_fields IS NOT NULL OR (SELECT meta_only FROM input) AND NOT cfg.is_actor
-  -- The selected GenericNode.privileges face adds only the addressed non-actor root.
-  OR NOT cfg.is_actor AND p.id=$3::uuid
+  -- The selected GenericNode.privileges face adds only the addressed non-actor root or its direct knowledge-base child.
+  OR NOT cfg.is_actor AND (
+    p.id=$3::uuid OR (p.entity_type='knowledge_base' AND p.link=$3::uuid))
     AND 'privileges'=ANY($15::text[]) AND 'can.privileges'=ANY($16::text[])
 ), lead AS MATERIALIZED (
  -- the page spaces' live lead credentials, read once for the lead references and each card's lead ids

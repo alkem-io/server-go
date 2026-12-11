@@ -1,4 +1,4 @@
-{{template "page_entities.sql.tmpl"}}), base_keys AS MATERIALIZED (
+{{template "page_entities.sql.tmpl" .}}), base_keys AS MATERIALIZED (
  SELECT jsonb_object_agg(b.id,true) AS present FROM base b
 ), reference_roles AS MATERIALIZED (
  -- Keep the requested role keys and policy together for all owners.
