@@ -649,6 +649,23 @@ jobs:
           # repository's 10 GB.
           cache-from: type=gha,scope=${{ matrix.target }}
 
+  # Publishes the CI PostgreSQL image for the current integration/authz/native tree, once per tree: every job that
+  # starts PostgreSQL pulls it instead of building it (scripts/ci/native-postgres.sh). Only develop publishes, so a
+  # pull request cannot replace the image other runs pull.
+  postgres-image:
+    if: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Log in to the GitHub container registry
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: bash scripts/ci/native-postgres.sh publish
+
   # develop writes one Go cache per job and commit; PRs only restore the newest. This keeps that newest entry per job and
   # deletes the older ones, so the 10 GB repository cache holds the current set instead of evicting it.
   cache-prune:
