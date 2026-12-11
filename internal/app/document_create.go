@@ -435,6 +435,9 @@ func (c documentCreationContent) validateFormat(blueprint bool, engine string) e
 func (c documentCreationContent) admitSourceRead(ctx context.Context, documents DocumentWriteRepository) error {
 	var sources []uuid.UUID
 	if c.checkRead {
+		if c.file == nil { // the source's content was cleared after it was selected
+			return domain.ErrConflict
+		}
 		sources = append(sources, *c.file)
 	}
 	if c.snapshot != nil {

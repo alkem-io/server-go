@@ -233,6 +233,9 @@ func (s *PostService) CreatePost(ctx context.Context, input CreatePostInput) (*C
 		if err != nil {
 			return err
 		}
+		if err := recheckResponseDefault(ctx, tx, in.Parent, in.responseDefault); err != nil {
+			return err
+		}
 		if source != nil {
 			source.documentCopies = prepared
 		}

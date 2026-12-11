@@ -2,15 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/internal/app"
@@ -44,7 +48,8 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 	peer.Start()
 	t.Cleanup(peer.Close)
 	t.Setenv("COLLAB_EDIT_URL", peer.URL)
-	f := newDocumentFixture(t)
+	var beforeSource atomic.Pointer[func()]
+	f := newDocumentFixture(t, beforeSourceRead{&beforeSource})
 	files.bind(t, f.pool)
 	files.outsideTx.Store(f.serving)
 	postControlsStage(t, f)
@@ -78,7 +83,7 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 	withoutDefaults := callout("Callout without defaults", map[string]any{})
 
 	// The web client's documentResponseBlueprint: the response post and its content document, new or an adopted draft.
-	respond := func(actor, parent uuid.UUID, name string, document any) (response, content uuid.UUID) {
+	attempt := func(actor, parent uuid.UUID, name string, document any) (uuid.UUID, []string) {
 		node := map[string]any{"key": "d", "parent": "p", "type": "document"}
 		if draft, adopts := document.(uuid.UUID); adopts {
 			node["role"], node["adopt"] = "CONTENT", draft
@@ -91,7 +96,10 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 				"data": map[string]any{"content_kind": "document"}, "attributes": []any{}}, node},
 			"choiceSets": []any{}, "labels": []any{}, "references": []any{}, "links": []any{}, "defaults": []any{}, "files": []any{},
 			"assets": map[string]any{}, "artifacts": map[string]any{}, "bindings": map[string]any{"assets": map[string]any{}, "documents": map[string]any{}}}
-		response, codes := postControlsCreate(t, f, actor, parent, blueprint)
+		return postControlsCreate(t, f, actor, parent, blueprint)
+	}
+	respond := func(actor, parent uuid.UUID, name string, document any) (response, content uuid.UUID) {
+		response, codes := attempt(actor, parent, name, document)
 		require.Empty(t, codes, name)
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT d.id FROM document d JOIN entity e USING(id)
  WHERE e.parent_id=$1 AND d.role='content'`, response).Scan(&content))
@@ -141,4 +149,57 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 	_, adopted := respond(f.admin, withDefaults, "Adopted board", draft)
 	require.Equal(t, draft, adopted)
 	require.True(t, blank(adopted), "an adopted draft keeps its own content")
+
+	// The default changes after the response was prepared: the write rechecks it and refuses the copy.
+	exec := func(query string, args ...any) {
+		_, err := f.pool.Exec(ctx, query, args...)
+		assert.NoError(t, err)
+	}
+	move := func(parent uuid.UUID) { exec(`UPDATE entity SET parent_id=$2 WHERE id=$1`, boardDefault, parent) }
+	setDraft := func(post uuid.UUID, state string) {
+		exec(`INSERT INTO entity_fact(entity_id,entity_type,fact_id,value) VALUES($1,'post','draft_filter',ROW('string',NULL,NULL,$2::text)::authz_scalar)
+ ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=excluded.value`, post, state)
+	}
+	for _, c := range []struct {
+		name, code string
+		change     func()
+	}{
+		{"unreadable", "NOT_FOUND", func() { setDraft(withoutDefaults, "draft"); move(withoutDefaults) }},
+		{"left the slot", "CONFLICT", func() { move(withoutDefaults) }},
+		{"other content file", "CONFLICT", func() {
+			exec(`UPDATE document SET content_file_id=$2 WHERE id=$1`, boardDefault, boardFile)
+		}},
+	} {
+		files.beforeCreate.Store(&c.change)
+		response, codes := attempt(f.member, withDefaults, "Refused "+c.name, "excalidraw")
+		files.beforeCreate.Store(nil)
+		require.Equal(t, []string{c.code}, codes, c.name)
+		require.Equal(t, uuid.Nil, response, c.name)
+		setDraft(withoutDefaults, "published")
+		move(withDefaults)
+		exec(`UPDATE document SET content_file_id=$2 WHERE id=$1`, boardDefault, defaultFile)
+	}
+
+	// The default's content is cleared between the slot read and the source read of the preparation.
+	clearContent := func() { exec(`UPDATE document SET content_file_id=NULL WHERE id=$1`, boardDefault) }
+	beforeSource.Store(&clearContent)
+	response, codes := attempt(f.member, withDefaults, "Refused cleared content", "excalidraw")
+	require.Equal(t, []string{"CONFLICT"}, codes)
+	require.Equal(t, uuid.Nil, response)
+	exec(`UPDATE document SET content_file_id=$2 WHERE id=$1`, boardDefault, defaultFile)
+	respond(f.member, withDefaults, "Member board after the refusals", "excalidraw")
 }
+
+// beforeSourceRead runs the hook once, just ahead of the next read of a source document.
+type beforeSourceRead struct{ hook *atomic.Pointer[func()] }
+
+func (b beforeSourceRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(q.SQL, "-- name: DocumentCopySource ") {
+		if hook := b.hook.Swap(nil); hook != nil {
+			(*hook)()
+		}
+	}
+	return ctx
+}
+
+func (beforeSourceRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
