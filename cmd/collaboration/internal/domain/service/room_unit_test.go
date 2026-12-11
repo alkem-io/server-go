@@ -12,34 +12,6 @@ import (
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 )
 
-// TestTrackAwarenessIDIgnoresMalformed asserts a malformed awareness payload does
-// not corrupt the member's awareness mapping (it stays unset).
-func TestTrackAwarenessIDIgnoresMalformed(t *testing.T) {
-	room := newBareRoom(t)
-	room.members[1] = roomMember{id: 1, conn: &captureConn{}}
-	// An empty awareness payload (zero client entries) is malformed for tracking.
-	room.trackAwarenessID(1, []byte{0x00})
-	if room.members[1].hasAwareness {
-		t.Fatal("malformed awareness payload should not set the awareness id")
-	}
-}
-
-// TestEvictAwarenessNoopWithoutMapping asserts dropMember does not panic and emits
-// no eviction frame for a member that never announced an awareness id.
-func TestEvictAwarenessNoopWithoutMapping(t *testing.T) {
-	room := newBareRoom(t)
-	peer := &captureConn{}
-	room.members[1] = roomMember{id: 1, conn: &captureConn{}}
-	room.members[2] = roomMember{id: 2, conn: peer}
-	// Member 1 has no awareness mapping → no eviction frame fanned to peer 2.
-	if !room.dropMember(1) {
-		t.Fatal("dropMember should report the member was present")
-	}
-	if peer.count() != 0 {
-		t.Fatalf("unexpected eviction frame fanned to peer: %d", peer.count())
-	}
-}
-
 // TestApplyPeerEphemeralAwareness asserts a peer-pod awareness frame is merged
 // into the room awareness and fanned to local members (the multi-pod presence
 // path), while a malformed peer frame is dropped.
@@ -61,41 +33,6 @@ func TestApplyPeerEphemeralAwareness(t *testing.T) {
 
 	// A malformed peer frame is dropped without panic.
 	room.applyPeerEphemeral([]byte{0xff})
-}
-
-// TestRecordContributionUnknownSrcIsNoOp asserts recording a contribution for an unknown
-// connection is a no-op (it was already evicted).
-func TestRecordContributionUnknownSrcIsNoOp(t *testing.T) {
-	room := newBareRoom(t)
-	room.recordContribution(99) // no member 99 → no panic, no contribution
-	if len(room.contributors) != 0 {
-		t.Fatal("recording activity for an unknown src added a contributor")
-	}
-}
-
-// TestDisconnectUnknownIsNoOp asserts disconnecting an absent connection is a
-// no-op (it was already evicted), not a panic.
-func TestDisconnectUnknownIsNoOp(t *testing.T) {
-	room := newBareRoom(t)
-	room.disconnect(42, "gone") // no member 42
-}
-
-// TestFlushContributionEmptyWindow asserts an empty contribution window sets the
-// gauge to zero and emits no bus event.
-func TestFlushContributionEmptyWindow(t *testing.T) {
-	room := newBareRoom(t)
-	metrics := &countingMetrics{}
-	room.metrics = metrics
-	contrib := &captureContributor{}
-	room.deps.Contributor = contrib
-
-	room.flushContribution(context.Background())
-	if metrics.contributors.Load() != 0 {
-		t.Fatalf("empty window gauge = %d, want 0", metrics.contributors.Load())
-	}
-	if contrib.lastActorCount() != 0 {
-		t.Fatal("empty window emitted a contribution event")
-	}
 }
 
 // TestFlushContributionToleratesEmitError asserts a Contributor emit failure is

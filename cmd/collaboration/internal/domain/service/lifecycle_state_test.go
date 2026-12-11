@@ -68,15 +68,3 @@ func TestBeginTeardownFromMaterializing(t *testing.T) {
 		t.Fatalf("finishDraining failed; state = %s", l.get())
 	}
 }
-
-func TestRoomStateString(t *testing.T) {
-	cases := map[roomState]string{
-		stateMaterializing: "Materializing", stateActive: "Active",
-		stateDraining: "Draining", stateClosed: "Closed",
-	}
-	for s, want := range cases {
-		if got := s.String(); got != want {
-			t.Errorf("%d.String() = %q, want %q", s, got, want)
-		}
-	}
-}

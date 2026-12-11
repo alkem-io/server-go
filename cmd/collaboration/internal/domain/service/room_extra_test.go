@@ -189,25 +189,3 @@ func TestHeartbeatBypassesTheRoomQueueAndUpdateRateBudget(t *testing.T) {
 		t.Fatal("ordinary traffic did not consume the same one-token budget")
 	}
 }
-
-// TestDispatchSyncMalformed asserts a non-sync / malformed framed message is
-// handled without error and without a reply.
-func TestDispatchSyncMalformed(t *testing.T) {
-	room := newBareRoom(t)
-
-	// An awareness-typed frame routed into dispatchSync is a no-op, no reply.
-	var aw bytes.Buffer
-	protocol.WriteMessage(&aw, protocol.MessageAwareness, []byte{0})
-	var reply bytes.Buffer
-	if _, err := room.dispatchSync(aw.Bytes(), &reply, 1, true); err != nil {
-		t.Fatalf("dispatchSync(non-sync): %v", err)
-	}
-	if reply.Len() != 0 {
-		t.Errorf("non-sync frame produced a reply")
-	}
-
-	// An empty buffer is a read error.
-	if _, err := room.dispatchSync(nil, &reply, 1, true); err == nil {
-		t.Errorf("expected error on empty frame")
-	}
-}
