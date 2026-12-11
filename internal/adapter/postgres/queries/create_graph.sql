@@ -44,10 +44,11 @@ FROM attribute_type a WHERE namespace='core' AND name=sqlc.arg(attribute)::text;
 -- core.assistant_capabilities is the catalogue's READ choices, in catalogue order; an absent capability is disabled.
 INSERT INTO label(entity_id,value_id,sort_order)
 SELECT sqlc.arg(id)::uuid,c.id,(row_number() OVER (ORDER BY c.sort_order,c.value))::integer-1
-FROM choice c JOIN choice_set s ON s.id=c.choice_set_id AND s.owner_entity_id IS NULL
-JOIN attribute_type a ON a.id=s.attribute_type_id AND a.namespace='core' AND a.name='assistant_capabilities'
- AND a.kind='choice_set'
-WHERE c.settings->>'kind'='READ';
+FROM choice c
+WHERE c.choice_set_id=ANY(ARRAY(
+ SELECT s.id FROM choice_set s WHERE s.owner_entity_id IS NULL AND s.attribute_type_id=(
+  SELECT a.id FROM attribute_type a WHERE a.namespace='core' AND a.name='assistant_capabilities' AND a.kind='choice_set')
+)) AND c.settings->>'kind'='READ';
 
 -- name: InsertGraphTemplate :exec
 SELECT create_entity_with_profile('template',sqlc.arg(parent)::uuid,sqlc.narg(handle)::text,

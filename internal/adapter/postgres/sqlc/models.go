@@ -2942,23 +2942,25 @@ type Attestation struct {
 }
 
 type AttributeType struct {
-	ID                 uuid.UUID
-	Namespace          string
-	Name               string
-	Kind               interface{}
-	LinkRoleKey        NullLinkRoleKey
-	LinkBehavior       *string
-	Description        *string
-	AllowedEntityTypes []AuthzEntityType
-	ValueSchema        []byte
-	Governs            string
-	ReadPrivilege      NullAuthzPrivilege
-	Options            []byte
-	AuthzFactName      NullAuthzFactName
-	AuthzFactDomain    []string
-	ActorOnly          bool
-	AuthzMasksActing   bool
-	AllowedPostKinds   []AuthzEntityKind
+	ID                     uuid.UUID
+	Namespace              string
+	Name                   string
+	Kind                   interface{}
+	LinkRoleKey            NullLinkRoleKey
+	LinkBehavior           *string
+	Description            *string
+	AllowedEntityTypes     []AuthzEntityType
+	ValueSchema            []byte
+	Governs                string
+	ReadPrivilege          NullAuthzPrivilege
+	Options                []byte
+	AuthzFactName          NullAuthzFactName
+	AuthzFactDomain        []string
+	ActorOnly              bool
+	AuthzMasksActing       bool
+	AllowedPostKinds       []AuthzEntityKind
+	ActivityProducerIntent *string
+	PublicEventKind        *string
 }
 
 type AuditEntry struct {
@@ -3521,6 +3523,7 @@ type Outbox struct {
 	Kind                       string
 	AggregateID                uuid.UUID
 	CorrelationID              *uuid.UUID
+	TraceParent                *string
 	Payload                    []byte
 	CreatedAt                  time.Time
 	Redelivery                 int16

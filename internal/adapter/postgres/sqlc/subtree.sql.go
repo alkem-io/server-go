@@ -134,10 +134,10 @@ WITH RECURSIVE route AS MATERIALIZED (
  FROM input i JOIN entity_type_config cfg ON cfg.entity_type='space' LEFT JOIN parent_verdicts p ON p.id=COALESCE(i.root,i.account_of)
  WHERE i.list AND (i.root IS NULL OR p.id IS NOT NULL)
 ), participation AS MATERIALIZED (
- -- the actor's own latest activity in each space (legacy activity.service.ts:320-380), read only for the recent
- -- list: the bound comes from the parameter alone, so any other request prunes every activity partition at executor start
+ -- Prune dated partitions and gate the scan itself, including the default partition.
  SELECT a.scope_id AS id,max(a.created_at)::timestamptz AS last FROM input i JOIN activity a ON a.actor_id=i.actor
   AND a.created_at>=CASE WHEN $30::boolean THEN '-infinity'::timestamptz END
+ WHERE $30::boolean
  GROUP BY a.scope_id
 ), child_scopes AS MATERIALIZED (
  -- Direct children share one candidate path, including the admitted anchor scopes.
