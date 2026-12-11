@@ -2692,8 +2692,7 @@ LANGUAGE sql STABLE AS $$
         CROSS JOIN LATERAL (SELECT id FROM space WHERE id=a.id AND account_id IS NOT NULL OFFSET 0) root
         WHERE requested.id=p_space AND a.entity_type='space' ORDER BY a.depth LIMIT 1)
         AND (pa.expires_at IS NULL OR pa.expires_at>now())))),
-  active_plans AS MATERIALIZED (
-    SELECT array_agg(id) AS ids FROM assigned_plans WHERE scope='space' AND enabled)
+  active_plans AS MATERIALIZED (SELECT array_agg(id) AS ids FROM assigned_plans WHERE scope='space' AND enabled)
   SELECT DISTINCT pe.entitlement,NULL::integer FROM active_plans p
   CROSS JOIN LATERAL (SELECT pe.entitlement FROM plan_entitlement pe
     WHERE p.ids IS NOT NULL AND pe.plan_id=ANY(p.ids) OFFSET 0) pe
