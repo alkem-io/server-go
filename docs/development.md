@@ -273,9 +273,9 @@ with the native extension), `NATS_URL` (NATS with JetStream) and `REDIS_ADDR`, a
 them. Skipped tests count as failures, with the exception of a short list of latency tests that need dedicated
 fixtures. Some packages also use Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store.
 
-Most integration tests migrate a private database through `testkit.RegistryDatabase`. The PostgreSQL and
-GraphQL CI shard provisions one template during job setup and sets `TESTKIT_REGISTRY_TEMPLATE` so its
-fixtures can copy it. The build sessions disable change counting to keep the seed rows below the autoanalyze
+Most integration tests migrate a private database through `testkit.RegistryDatabase`. The `postgres-graphql`,
+`core-1` and `core-2` CI shards each provision one template during job setup and set
+`TESTKIT_REGISTRY_TEMPLATE` so their fixtures can copy it. The build sessions disable change counting to keep the seed rows below the autoanalyze
 threshold, verify that the application tables have no planner statistics, and close the database to ordinary
 connections before publishing its name. Autovacuum workers can override that connection flag.
 
@@ -359,7 +359,7 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `drift` | `make drift-checks`. |
 | `schema` | `scripts/schema-check.sh` against a PostgreSQL built with the native extension. |
 | `lint` | Full build, `go vet` and golangci-lint. |
-| `test` | The suite in four parallel shards (`importer-1`, `importer-2`, `postgres-graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. |
+| `test` | The suite in six parallel shards (`importer-1`, `importer-2`, `core-1`, `core-2`, `postgres-graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. |
 | `coverage` | Merges the shard profiles and applies the `coverage.baseline` ratchet. |
 | `sonarqube` | Static analysis scan using `sonar-project.properties`. Advisory. |
 | `vips` | Checks that the built File image uses the same Alpine release as the job, then runs `make vips-check`. |

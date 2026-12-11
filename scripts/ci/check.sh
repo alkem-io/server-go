@@ -60,13 +60,13 @@ case $1 in
         export DATABASE_URL='postgres://x:x@postgres/alkemio_test?sslmode=disable'
         export NATS_URL='nats://nats:4222' REDIS_ADDR=redis:6379
         export FILE_TEST_MINIO_URL=http://minio:9000 FILE_TEST_MINIO_ACCESS=replication-test FILE_TEST_MINIO_SECRET=replication-test-only
-        if [[ $2 == rest || $2 == postgres-graphql ]]; then export ELASTICSEARCH_URL=http://elasticsearch:9200; fi
+        if [[ $2 != importer-* ]]; then export ELASTICSEARCH_URL=http://elasticsearch:9200; fi
         bash scripts/coverage.sh
         if [[ $2 == rest ]]; then make test-collaboration; fi
         ;;
     coverage)
         profiles=()
-        for shard in importer-1 importer-2 postgres-graphql rest; do
+        for shard in importer-1 importer-2 core-1 core-2 postgres-graphql rest; do
             mapfile -t found < <(find "$2" -type f -name "$shard-cover.out")
             if ((${#found[@]} != 1)); then
                 echo "expected one coverage profile for $shard, got ${#found[@]}" >&2

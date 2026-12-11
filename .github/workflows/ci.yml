@@ -285,8 +285,8 @@ jobs:
           key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
 
   # The suite runs one package at a time against one database, so it is split across parallel jobs, each with its own
-  # Postgres, NATS and Redis; `coverage` merges their profiles and applies the baseline. cmd/importer/cmd alone takes
-  # half the suite and is split by test name.
+  # Postgres, NATS and Redis; `coverage` merges their profiles and applies the baseline. cmd/importer/cmd and cmd/core
+  # are the two largest packages and are each split by test name.
   test:
     name: test (${{ matrix.shard }})
     needs: [gates, schema, drift]
@@ -296,7 +296,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [importer-1, importer-2, postgres-graphql, rest]
+        shard: [importer-1, importer-2, core-1, core-2, postgres-graphql, rest]
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     env:
@@ -308,7 +308,7 @@ jobs:
       redis:
         image: mirror.gcr.io/library/redis:7-alpine
       elasticsearch:
-        image: ${{ (matrix.shard == 'postgres-graphql' || matrix.shard == 'rest') && 'docker.elastic.co/elasticsearch/elasticsearch:9.5.7@sha256:8aa3b18f6a26880f4c2fa1ffb37a48213e201b0b6a1a47412c66b1f5d533de91' || '' }}
+        image: ${{ !startsWith(matrix.shard, 'importer-') && 'docker.elastic.co/elasticsearch/elasticsearch:9.5.7@sha256:8aa3b18f6a26880f4c2fa1ffb37a48213e201b0b6a1a47412c66b1f5d533de91' || '' }}
         env:
           discovery.type: single-node
           xpack.security.enabled: 'false'
@@ -365,7 +365,7 @@ jobs:
       - run: bash scripts/ci/check.sh migrate
         if: ${{ steps.docs.outputs.heavy == 'true' }}
       - run: bash scripts/ci/check.sh registry-template
-        if: ${{ steps.docs.outputs.heavy == 'true' && matrix.shard == 'postgres-graphql' }}
+        if: ${{ steps.docs.outputs.heavy == 'true' && (matrix.shard == 'postgres-graphql' || startsWith(matrix.shard, 'core-')) }}
       - name: Select the shard
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/test-shard.sh "${{ matrix.shard }}" >> "$GITHUB_ENV"
