@@ -200,6 +200,7 @@ Baseline of 2026-12-11 at commit `6af39e6`. A gap leaves this list when a measur
 | Four packages hold most of the server | `internal/app` is one package of 33,100 lines covering about 40 subjects; the tests of the three slowest packages take about 30 minutes of serial time | 2.5 |
 | Subjects in the application layer reference each other in both directions | 34 of the 66 pairs among the twelve largest subjects, by a name-based estimate | 2.5 |
 | One transaction interface exposes every subject's repositories | 13 repositories behind `app.Transaction` | 2.5 |
+| Each database operation is written four times: the query, generated Go, a hand-off function in the adapter, and an interface method | 664 queries; 36,500 generated lines; 19,300 adapter lines in about 1,000 functions, roughly 29 per query; 583 interface methods in the application layer | 2.3 |
 | Nothing automated enforces the import boundary | It holds today | 1 |
 | Two boundary exceptions | `internal/search` imports two adapters; the HTTP and Matrix adapters import each other | 2.1 |
 | The database-first design had no decision record | ADR 0001 is retroactive and not yet accepted | 5.3 |
