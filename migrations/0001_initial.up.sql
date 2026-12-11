@@ -2263,6 +2263,7 @@ CREATE TABLE plan_entitlement (
 );
 -- Space creation starts from the entitlement flags for the requested kind.
 CREATE INDEX idx_plan_entitlement_flag ON plan_entitlement(entitlement,plan_id);
+-- Batch entitlement reads bind just the plan key and can use this covering index.
 CREATE INDEX idx_plan_entitlement_plan ON plan_entitlement(plan_id) INCLUDE (entitlement,quantity);
 
 CREATE TABLE plan_assignment (
@@ -2684,13 +2685,15 @@ $$;
 CREATE FUNCTION space_entitlements(p_space uuid) RETURNS TABLE(entitlement text, quantity integer)
 LANGUAGE sql STABLE AS $$
   -- the root is the one ancestor space carrying account_id (AKS01); its plans are read by its key
-  WITH active_plans AS MATERIALIZED (
-    SELECT array_agg(lp.id) AS ids FROM license_plan lp WHERE lp.scope='space' AND lp.enabled AND lp.id=ANY(ARRAY(
-    SELECT pa.plan_id FROM plan_assignment pa WHERE pa.target_entity_id=(
-      SELECT root.id FROM space requested CROSS JOIN LATERAL entity_ancestors(requested.id) a
-      CROSS JOIN LATERAL (SELECT id FROM space WHERE id=a.id AND account_id IS NOT NULL OFFSET 0) root
-      WHERE requested.id=p_space AND a.entity_type='space' ORDER BY a.depth LIMIT 1)
-      AND (pa.expires_at IS NULL OR pa.expires_at>now()))))
+  WITH assigned_plans AS MATERIALIZED (
+    SELECT lp.id,lp.scope,lp.enabled FROM license_plan lp WHERE lp.id=ANY(ARRAY(
+      SELECT pa.plan_id FROM plan_assignment pa WHERE pa.target_entity_id=(
+        SELECT root.id FROM space requested CROSS JOIN LATERAL entity_ancestors(requested.id) a
+        CROSS JOIN LATERAL (SELECT id FROM space WHERE id=a.id AND account_id IS NOT NULL OFFSET 0) root
+        WHERE requested.id=p_space AND a.entity_type='space' ORDER BY a.depth LIMIT 1)
+        AND (pa.expires_at IS NULL OR pa.expires_at>now())))),
+  active_plans AS MATERIALIZED (
+    SELECT array_agg(id) AS ids FROM assigned_plans WHERE scope='space' AND enabled)
   SELECT DISTINCT pe.entitlement,NULL::integer FROM active_plans p
   CROSS JOIN LATERAL (SELECT pe.entitlement FROM plan_entitlement pe
     WHERE p.ids IS NOT NULL AND pe.plan_id=ANY(p.ids) OFFSET 0) pe
