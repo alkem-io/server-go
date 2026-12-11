@@ -730,7 +730,7 @@ func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
  '{"allow_callouts":true,"parent_rights_policy":"closed","visibility":"active"}',NULL,$2)`, f.space, f.admin).Scan(&subspace))
 	child := *f
 	child.space = subspace
-	postControlsStage(t, &child)
+	childStage := postControlsStage(t, &child)
 	type stageView struct {
 		Name     string
 		Settings struct {
@@ -738,19 +738,25 @@ func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 			AllowNewPosts bool `json:"allow_new_posts"`
 		}
 	}
-	const create = `mutation($owner:UUID!,$input:StageInput!){
+	const upsert = `mutation($owner:UUID!,$input:StageInput!){
  upsertStage(owner:$owner,input:$input){... on Space{stages{name settings}}}
 }`
+	const sharedSidebar = `["events","about"]`
+	require.Empty(t, f.call(t, f.admin, upsert, map[string]any{
+		"owner": subspace,
+		"input": map[string]any{"id": childStage, "settings": map[string]any{"sidebar": json.RawMessage(sharedSidebar)}},
+	}, new(any)))
+	wantGeneric := []string{"intent", "createPost", "applicationButton", "search", "index"}
 	for _, tc := range []struct {
 		name     string
 		owner    uuid.UUID
 		settings map[string]any
 		want     []string
 	}{
-		{"omitted", f.space, map[string]any{"allow_new_posts": true}, []string{"intent", "createPost", "applicationButton", "search", "index"}},
+		{"omitted", f.space, map[string]any{"allow_new_posts": true}, wantGeneric},
 		{"empty", f.space, map[string]any{"allow_new_posts": true, "sidebar": []string{}}, []string{}},
 		{"custom", f.space, map[string]any{"allow_new_posts": true, "sidebar": []string{"events", "about"}}, []string{"events", "about"}},
-		{"subspace", subspace, map[string]any{"allow_new_posts": true}, nil},
+		{"subspace", subspace, map[string]any{"allow_new_posts": true}, wantGeneric},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var data struct {
@@ -758,7 +764,7 @@ func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 					Stages []stageView
 				}
 			}
-			require.Empty(t, f.call(t, f.admin, create, map[string]any{
+			require.Empty(t, f.call(t, f.admin, upsert, map[string]any{
 				"owner": tc.owner, "input": map[string]any{"name": tc.name, "settings": tc.settings},
 			}, &data))
 			stages := data.UpsertStage.Stages
@@ -768,6 +774,9 @@ func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 			require.Equal(t, tc.want, stages[i].Settings.Sidebar)
 		})
 	}
+	var sidebar json.RawMessage
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, subspace).Scan(&sidebar))
+	require.JSONEq(t, sharedSidebar, string(sidebar))
 }
 
 func TestCoreStageUpdatesKeepOmittedFields(t *testing.T) {

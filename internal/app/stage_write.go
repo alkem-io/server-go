@@ -247,7 +247,7 @@ func stageWriteValue(schemas *kind.Schemas, set StageWriteSet, stages []ChoiceWr
 		if err := checkStageCapacity(policy, len(stages), len(stages)+1); err != nil {
 			return stage, nil, err
 		}
-		if set.OwnerType == "space" && !set.Subspace {
+		if set.OwnerType == "space" {
 			previous["sidebar"] = json.RawMessage(genericStageSidebar)
 		}
 		stage.ID = uuid.Must(uuid.NewV7())
