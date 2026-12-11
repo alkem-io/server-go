@@ -1,0 +1,19 @@
+name: Kubeconfig
+description: Points kubectl at one environment's cluster.
+inputs:
+  kubeconfig:
+    description: The chosen environment's kubeconfig secret; an empty one stops the job.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Set up the cluster's kubeconfig
+      shell: bash
+      env:
+        KUBECONFIG_CONTENT: ${{ inputs.kubeconfig }}
+      run: |
+        [ -n "$KUBECONFIG_CONTENT" ] || { echo "::error::no kubeconfig secret for this environment"; exit 1; }
+        mkdir -p "$HOME/.kube"
+        printf '%s\n' "$KUBECONFIG_CONTENT" > "$HOME/.kube/config"
+        chmod 600 "$HOME/.kube/config"
+        kubectl config set-context --current --namespace=default

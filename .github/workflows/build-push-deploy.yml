@@ -126,15 +126,9 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Set up the cluster's kubeconfig
-        env:
-          KUBECONFIG_DEV: ${{ secrets.KUBECONFIG_SECRET_HETZNER_DEV }}
-        run: |
-          [ -n "$KUBECONFIG_DEV" ] || { echo "::error::no kubeconfig secret for dev"; exit 1; }
-          mkdir -p "$HOME/.kube"
-          printf '%s\n' "$KUBECONFIG_DEV" > "$HOME/.kube/config"
-          chmod 600 "$HOME/.kube/config"
-          kubectl config set-context --current --namespace=default
+      - uses: ./.github/actions/kubeconfig
+        with:
+          kubeconfig: ${{ secrets.KUBECONFIG_SECRET_HETZNER_DEV }}
       - name: Cancel the older run that holds dev, if it may be
         env:
           GH_TOKEN: ${{ github.token }}
@@ -142,59 +136,21 @@ jobs:
           FINGERPRINT: ${{ needs.import-inputs.outputs.fingerprint }}
         run: scripts/ci/deploy.sh preempt
 
-  # Rules on the import, runs it when due and moves the services to this commit, as one job: GitHub keeps one waiting
-  # job per concurrency group and cancels the older one, so a newer run replaces a waiting run whole, and the ruling
-  # reads the cluster only after the previous run has ended.
+  # Rules on the import, runs it when due and moves the services to this commit. The lock is on this job, which covers
+  # every job of the called workflow: one run at a time holds an environment from the ruling to the started services.
+  # GitHub keeps one waiting job per concurrency group and cancels the older one, so a newer run replaces a waiting run
+  # whole, and the ruling reads the cluster only after the previous run has ended.
   deploy:
     needs: [push, import-inputs, preempt]
     if: ${{ !cancelled() && needs.push.result == 'success' && needs.import-inputs.result == 'success' }}
-    runs-on: ubuntu-latest
     concurrency:
       group: deploy-${{ inputs.environment || 'dev' }}
       cancel-in-progress: false
-    env:
-      REGISTRY: ${{ secrets.REGISTRY_LOGIN_SERVER }}
-      ENVIRONMENT: ${{ inputs.environment || 'dev' }}
-      IMPORT: ${{ inputs.import || 'on-change' }}
-      FINGERPRINT: ${{ needs.import-inputs.outputs.fingerprint }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Set up the cluster's kubeconfig
-        # Only the chosen environment's secret reaches the job; a missing one stops it and never falls back to dev.
-        env:
-          KUBECONFIG_DEV: ${{ (inputs.environment || 'dev') == 'dev' && secrets.KUBECONFIG_SECRET_HETZNER_DEV || '' }}
-          KUBECONFIG_TEST: ${{ inputs.environment == 'test' && secrets.KUBECONFIG_SECRET_HETZNER_TEST || '' }}
-          KUBECONFIG_SANDBOX: ${{ inputs.environment == 'sandbox' && secrets.KUBECONFIG_SECRET_HETZNER_SANDBOX || '' }}
-        run: |
-          kubeconfig="$KUBECONFIG_DEV$KUBECONFIG_TEST$KUBECONFIG_SANDBOX"
-          [ -n "$kubeconfig" ] || { echo "::error::no kubeconfig secret for $ENVIRONMENT"; exit 1; }
-          mkdir -p "$HOME/.kube"
-          printf '%s\n' "$kubeconfig" > "$HOME/.kube/config"
-          chmod 600 "$HOME/.kube/config"
-          kubectl config set-context --current --namespace=default
-      - name: Take the environment
-        id: lock
-        run: scripts/ci/deploy.sh lock
-      - name: Decide whether to import
-        id: decide
-        if: steps.lock.outputs.proceed == 'true'
-        run: scripts/ci/deploy.sh decide
-      # Cancelled here, the environment still serves what it served before.
-      - name: Stage the import
-        if: steps.decide.outputs.due == 'true'
-        env:
-          # The PostgreSQL image the import needs: develop's, on the environments that follow develop.
-          POSTGRES_TAG: ${{ github.ref == 'refs/heads/develop' && ((inputs.environment || 'dev') == 'dev' || inputs.environment == 'sandbox') && needs.import-inputs.outputs.postgres_tag || '' }}
-        run: scripts/ci/deploy.sh stage
-      - name: Enter the swap
-        id: begin
-        if: steps.decide.outputs.due == 'true'
-        run: scripts/ci/deploy.sh begin-swap
-      # From here on a cancelled run still finishes: it would leave the services stopped. always() keeps a step going.
-      - name: Swap the import in
-        id: swap
-        if: always() && steps.begin.outcome == 'success'
-        run: scripts/ci/deploy.sh swap
-      - name: Start the services
-        if: always() && (steps.swap.outcome == 'success' || (!cancelled() && steps.decide.outputs.due == 'false'))
-        run: scripts/ci/deploy.sh start
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit
+    with:
+      environment: ${{ inputs.environment || 'dev' }}
+      import: ${{ inputs.import || 'on-change' }}
+      fingerprint: ${{ needs.import-inputs.outputs.fingerprint }}
+      # The PostgreSQL image the import needs: develop's, on the environments that follow develop.
+      postgres_tag: ${{ github.ref == 'refs/heads/develop' && ((inputs.environment || 'dev') == 'dev' || inputs.environment == 'sandbox') && needs.import-inputs.outputs.postgres_tag || '' }}
