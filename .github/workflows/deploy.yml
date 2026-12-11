@@ -1,0 +1,92 @@
+# The deploy of build-push-deploy.yml, a job per phase so that the run's graph shows whether an import ran. The caller
+# holds the environment's lock over all of them. scripts/ci/deploy.sh has the steps.
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      import:
+        type: string
+        required: true
+      fingerprint:
+        type: string
+        required: true
+      postgres_tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  ENVIRONMENT: ${{ inputs.environment }}
+  IMPORT: ${{ inputs.import }}
+  FINGERPRINT: ${{ inputs.fingerprint }}
+
+jobs:
+  decide:
+    name: Decide whether to import
+    runs-on: ubuntu-latest
+    outputs:
+      due: ${{ steps.decide.outputs.due }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Only the chosen environment's secret reaches the job; a missing one stops it and never falls back to another.
+      - uses: ./.github/actions/kubeconfig
+        with:
+          kubeconfig: ${{ inputs.environment == 'dev' && secrets.KUBECONFIG_SECRET_HETZNER_DEV || inputs.environment == 'test' && secrets.KUBECONFIG_SECRET_HETZNER_TEST || inputs.environment == 'sandbox' && secrets.KUBECONFIG_SECRET_HETZNER_SANDBOX || '' }}
+      - name: Take the environment
+        id: lock
+        run: scripts/ci/deploy.sh lock
+      - name: Decide whether to import
+        id: decide
+        if: steps.lock.outputs.proceed == 'true'
+        run: scripts/ci/deploy.sh decide
+
+  # Cancelled here, the environment still serves what it served before.
+  import:
+    name: Import
+    needs: decide
+    if: needs.decide.outputs.due == 'true'
+    runs-on: ubuntu-latest
+    env:
+      REGISTRY: ${{ secrets.REGISTRY_LOGIN_SERVER }}
+      POSTGRES_TAG: ${{ inputs.postgres_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Only the chosen environment's secret reaches the job; a missing one stops it and never falls back to another.
+      - uses: ./.github/actions/kubeconfig
+        with:
+          kubeconfig: ${{ inputs.environment == 'dev' && secrets.KUBECONFIG_SECRET_HETZNER_DEV || inputs.environment == 'test' && secrets.KUBECONFIG_SECRET_HETZNER_TEST || inputs.environment == 'sandbox' && secrets.KUBECONFIG_SECRET_HETZNER_SANDBOX || '' }}
+      - name: Stage the import
+        run: scripts/ci/deploy.sh stage
+
+  # One job: between the swap and the started services the environment is down.
+  start:
+    name: Swap and start
+    needs: [decide, import]
+    if: ${{ !cancelled() && (needs.import.result == 'success' || needs.decide.outputs.due == 'false') }}
+    runs-on: ubuntu-latest
+    env:
+      REGISTRY: ${{ secrets.REGISTRY_LOGIN_SERVER }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Only the chosen environment's secret reaches the job; a missing one stops it and never falls back to another.
+      - uses: ./.github/actions/kubeconfig
+        with:
+          kubeconfig: ${{ inputs.environment == 'dev' && secrets.KUBECONFIG_SECRET_HETZNER_DEV || inputs.environment == 'test' && secrets.KUBECONFIG_SECRET_HETZNER_TEST || inputs.environment == 'sandbox' && secrets.KUBECONFIG_SECRET_HETZNER_SANDBOX || '' }}
+      - name: Enter the swap
+        id: begin
+        if: needs.decide.outputs.due == 'true'
+        run: scripts/ci/deploy.sh begin-swap
+      # From here on a cancelled run still finishes: it would leave the services stopped. always() keeps a step going.
+      - name: Swap the import in
+        id: swap
+        if: always() && steps.begin.outcome == 'success'
+        run: scripts/ci/deploy.sh swap
+      - name: Start the services
+        if: always() && (steps.swap.outcome == 'success' || (success() && needs.decide.outputs.due == 'false'))
+        run: scripts/ci/deploy.sh start
