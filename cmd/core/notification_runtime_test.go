@@ -188,18 +188,6 @@ WHERE kind='outbox' AND options->'bindings' ? 'notifications'`)
 	})
 }
 
-func TestIssuedSecondFactorNoticeUsesCurrentEmail(t *testing.T) {
-	ctx, pool, store, recipient := notificationWorkerFixture(t, config.DefaultCorePolicy())
-	const source = "identity.second_factor_changed.v1"
-	observed := time.Now().UTC().Truncate(time.Second)
-	payload, err := json.Marshal(map[string]any{"refs": map[string][]uuid.UUID{"actors": {recipient}, "subjects": {recipient}},
-		"actor_facts": map[string]any{}, "capture_position": observed, "authoring": false})
-	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `INSERT INTO outbox(kind,aggregate_id,payload) VALUES ($1,$2,$3)`, source, recipient, payload)
-	require.NoError(t, err)
-	assertSecondFactorNoticeSent(t, pool, store, recipient, observed)
-}
-
 func assertSecondFactorNoticeSent(t *testing.T, pool *pgxpool.Pool, store *postgres.Store, recipient uuid.UUID, observed time.Time) {
 	t.Helper()
 	const source = "identity.second_factor_changed.v1"

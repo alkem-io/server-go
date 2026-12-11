@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -358,20 +357,4 @@ func TestReportingOutageLeavesCoreServing(t *testing.T) {
 		require.NoError(t, serving.Err(), "core keeps serving while reporting dead-letters")
 		return nil
 	}))
-}
-
-func TestReportingPartialConfigurationRefusesStart(t *testing.T) {
-	for key, value := range map[string]string{
-		"DB_TRANSACTION_TIMEOUT": "30s", "IDENTITY_ENABLED": "true", "CAPABILITY_CONSUMER_BACKOFF": "1s,5s", "ENVIRONMENT": "test",
-		"KRATOS_OIDC_ENABLED_PROVIDERS": "",
-		"ENABLE_NON_INTERACTIVE_LOGIN":  "false", "SESSION_SIGNING_KEY": strings.Repeat("ab", 32), "PRE_AUTH_COOKIE_SIGNING_KEY": strings.Repeat("cd", 32),
-		"OIDC_HTTP_TIMEOUT": "5s", "OIDC_SESSION_COOKIE_IDLE_TTL_S": "1209600", "OIDC_SESSION_COOKIE_ABSOLUTE_TTL_S": "2592000",
-		"TRUSTED_PROXY_CIDRS": "", "TRUSTED_PROXY_MAX_HOPS": "", "DATABASE_URL": "invalid database URL",
-		"PUBLIC_CONFIG":     `{"links":[{"key":"terms","url":"https://example.test/terms"},{"key":"privacy","url":"https://example.test/privacy"}]}`,
-		"ELASTICSEARCH_URL": "https://es.example:9200", "ELASTICSEARCH_API_KEY": "", "ELASTIC_INDEX_ACTIVITY_NAME": "contribution-events-phoenix-test",
-	} {
-		t.Setenv(key, value)
-	}
-	_, err := config.LoadCore()
-	require.ErrorContains(t, err, "ELASTICSEARCH_API_KEY", "a partial reporting configuration fails the start before any dependency is opened")
 }

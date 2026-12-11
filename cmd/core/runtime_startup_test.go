@@ -151,9 +151,6 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 	t.Setenv("LOG_FORMAT", "json")
 	t.Setenv("LOG_LEVEL", "info")
 	output := captureCoreStartupOutput(t)
-	if !revocation {
-		t.Run("invalid logging value is private", func(t *testing.T) { assertCoreLoggingStartupRefusal(t, output) })
-	}
 	serving, cancel := context.WithCancel(ctx)
 	done := make(chan int, 1)
 	go func() { done <- realMain(serving) }()

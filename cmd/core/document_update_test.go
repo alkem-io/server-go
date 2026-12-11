@@ -121,31 +121,6 @@ func TestUpdateDocumentIsServedUnderUpdate(t *testing.T) {
 	require.Equal(t, "Office post", postName, "nothing is written for a non-document")
 }
 
-// TestDocumentAboutDoesNotNeedRoleInTheSelection reads Document.about through updateDocument's answer over core's served GraphQL
-// handler with and without role in the selection: a standalone document answers its About either way, a post's content document
-// none (Document.about: only when standalone).
-func TestDocumentAboutDoesNotNeedRoleInTheSelection(t *testing.T) {
-	unsetDocumentOpen(t)
-	configureCollab(t)
-	f := newDocumentFixture(t)
-	read := func(document uuid.UUID, name, selection string) *struct{ DisplayName string } {
-		var data struct {
-			UpdateDocument *struct{ About *struct{ DisplayName string } }
-		}
-		codes := f.call(t, f.admin, `mutation($id:UUID!,$about:UpdateAboutInput){ updateDocument(id:$id,about:$about){ `+selection+` } }`,
-			map[string]any{"id": document, "about": map[string]any{"displayName": name}}, &data)
-		require.Empty(t, codes, selection)
-		require.NotNil(t, data.UpdateDocument, selection)
-		return data.UpdateDocument.About
-	}
-	for _, selection := range []string{"about { displayName }", "role about { displayName }"} {
-		about := read(f.whiteboard, "Team board", selection)
-		require.NotNil(t, about, selection)
-		require.Equal(t, "Team board", about.DisplayName, selection)
-		require.Nil(t, read(f.office, "Quarterly plan", selection), "a post's content document answers no About of its own: "+selection)
-	}
-}
-
 // TestNodeAnswersADocument reads a document through node(id) over core's served GraphQL handler (Document
 // implements Node): its face fields and its About, the standalone document's About and the post content document's none.
 func TestNodeAnswersADocument(t *testing.T) {

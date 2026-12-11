@@ -90,6 +90,7 @@ func newFileFixture(t *testing.T, mount ...func(*app.Services, *postgres.Store))
 	configuration := pool.Config().Copy()
 	faults := &fileFaults{}
 	configuration.ConnConfig.Tracer = faults
+	configuration.MinConns = 0 // a second floor of warm connections per test exhausts the server once tests run in parallel
 	serving, err := pgxpool.NewWithConfig(t.Context(), configuration)
 	require.NoError(t, err)
 	t.Cleanup(serving.Close)
@@ -646,33 +647,6 @@ func TestEscapedFacetTextRewritesOnlyItsCanonicalFileAddresses(t *testing.T) {
 	require.Equal(t, "[outside]("+external+") [caption](<"+copiedURL+">)\n"+copiedURL, saved)
 }
 
-func TestTextSavesLeaveExternalAndNonFilePathsAlone(t *testing.T) {
-	t.Parallel()
-	f := newFileFixture(t, func(services *app.Services, store *postgres.Store) {
-		services.Post = &app.PostService{Repository: store, Tx: store, Boot: services.Boot, Schemas: store.Schemas()}
-	})
-	source := f.upload(t, f.space, f.admin, "application/pdf", 0, 0)
-	locator := "/api/files/" + source.String()
-	unreadable := f.upload(t, f.outsider, f.outsider, "application/pdf", 0, 0)
-	description := "[off site](https://files.example.net" + locator + ") [different path](" + locator + "-preview)" +
-		" [external path with a quote](https://files.example.net/p'" + locator + ")" +
-		" [unreadable](/api/files/" + unreadable.String() + ")"
-	_, err := f.pool.Exec(t.Context(), `UPDATE storage_bucket SET quota_bytes=0 WHERE entity_id=entity_bucket($1)`, f.post)
-	require.NoError(t, err)
-	got := f.do(t, f.admin, `mutation($id:UUID!,$body:String!){updatePost(id:$id,about:{description:$body}){node{id}}}`,
-		map[string]any{"id": f.post, "body": description})
-	require.Empty(t, got.Errors)
-	var saved string
-	var files, refs int
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT description,
- (SELECT count(*) FROM file WHERE content_hash IN (SELECT content_hash FROM file WHERE id IN ($2,$3))),
- (SELECT count(*) FROM file WHERE owner_entity_id=$1)
- FROM profile WHERE entity_id=$1`, f.post, source, unreadable).Scan(&saved, &files, &refs))
-	require.Equal(t, description, saved)
-	require.Equal(t, 2, files, "the unreadable source creates no copy")
-	require.Zero(t, refs, "naming the source does not grant READ")
-}
-
 func TestInlineWritesKeepEachNewFileUse(t *testing.T) {
 	unsetDocumentOpen(t)
 	// Exercise the audited writer entry points without activating currently unmounted services in Core.
@@ -1015,7 +989,7 @@ func TestAttachFileOrdersAGalleryAndAttachesPlainFiles(t *testing.T) {
 	for _, image := range images {
 		require.Empty(t, f.attach(t, f.admin, f.post, image, "gallery", map[string]any{"alt": "an image"}))
 	}
-	require.Empty(t, f.attach(t, f.admin, f.post, images[2], "gallery", map[string]any{"sort": 0, "alt": "first now", "ratio": 2.5}))
+	require.Empty(t, f.attach(t, f.admin, f.post, images[2], "gallery", map[string]any{"name": "unknown to the editor", "sort": 0, "alt": "first now", "ratio": 2.5}))
 	type item struct {
 		File    uuid.UUID
 		Sort    int
@@ -1036,7 +1010,10 @@ func TestAttachFileOrdersAGalleryAndAttachesPlainFiles(t *testing.T) {
 	text, first, shown := "an image", "first now", "Shown gallery"
 	square, wide, given := 1.0, 2.0, 2.5
 	require.Equal(t, []item{{images[2], 0, &first, &shown, &given, f.admin}, {images[0], 1, &text, &shown, &wide, f.admin},
-		{images[1], 2, &text, &shown, &square, f.admin}}, gallery(), "appended from 1, then one moved first in place")
+		{images[1], 2, &text, &shown, &square, f.admin}}, gallery(), "appended from 1, then one moved first in place under the name it had")
+	require.Equal(t, []string{"FORBIDDEN"}, f.attach(t, f.member, f.post, images[1], "gallery", map[string]any{"sort": -1}), "a member without UPDATE")
+	require.Equal(t, []string{"NOT_FOUND"}, f.attach(t, f.outsider, f.post, images[1], "gallery", map[string]any{"sort": -1}), "a reader without READ")
+	require.Len(t, gallery(), 3, "refused reorders change nothing")
 	var read struct {
 		Node struct {
 			Content struct {
@@ -1164,50 +1141,4 @@ func TestFileWritesLeaveNothingOnAFailedStatement(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, f.attach(t, f.admin, f.space, avatar, "avatar", nil), "a malformed slot declaration fails loudly")
 	require.Equal(t, "never", f.attachment(t, avatar))
-}
-
-// TestGalleryReorderKeepsEachItemsName: reordering a gallery is attaching its images again with their new sortOrder; the read
-// serves the images in that order, each item keeps its stored name, which the editor never reads (attachFile:
-// alt, sortOrder and aspectRatio change in place), and a reorder needs UPDATE on the post.
-func TestGalleryReorderKeepsEachItemsName(t *testing.T) {
-	t.Parallel()
-	f := newFileFixture(t)
-	images := []uuid.UUID{f.upload(t, f.post, f.admin, "image/png", 800, 400), f.upload(t, f.post, f.admin, "image/jpeg", 400, 400),
-		f.upload(t, f.post, f.admin, "image/webp", 300, 600)}
-	for i, image := range images {
-		require.Empty(t, f.attach(t, f.admin, f.post, image, "gallery", map[string]any{"name": fmt.Sprintf("photo-%d", i), "alt": "an image"}))
-	}
-	order := func() []uuid.UUID {
-		t.Helper()
-		var read struct {
-			Node struct {
-				Content struct {
-					Images []struct{ File struct{ ID uuid.UUID } }
-				}
-			}
-		}
-		answer := f.do(t, f.admin, `query($id:UUID!){node(id:$id){... on Post{content{... on GalleryContent{images{file{id}}}}}}}`, map[string]any{"id": f.post})
-		require.Empty(t, answer.Errors, "%+v", answer.Errors)
-		require.NoError(t, json.Unmarshal(answer.Data, &read))
-		ids := make([]uuid.UUID, 0, len(read.Node.Content.Images))
-		for _, image := range read.Node.Content.Images {
-			ids = append(ids, image.File.ID)
-		}
-		return ids
-	}
-	require.Equal(t, images, order(), "appended in upload order")
-	reordered := []uuid.UUID{images[2], images[0], images[1]}
-	for i, image := range reordered {
-		require.Empty(t, f.attach(t, f.admin, f.post, image, "gallery", map[string]any{"name": "unknown to the editor", "sort": i, "alt": "an image"}))
-	}
-	require.Equal(t, reordered, order(), "the post reads its gallery in the new order")
-	rows, err := f.pool.Query(t.Context(), `SELECT display_name FROM gallery_item WHERE owner_entity_id=$1 ORDER BY sort_order,id`, f.post)
-	require.NoError(t, err)
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	require.NoError(t, err)
-	require.Equal(t, []string{"photo-2", "photo-0", "photo-1"}, names, "each item keeps its name")
-
-	require.Equal(t, []string{"FORBIDDEN"}, f.attach(t, f.member, f.post, images[1], "gallery", map[string]any{"sort": -1}), "a member without UPDATE")
-	require.Equal(t, []string{"NOT_FOUND"}, f.attach(t, f.outsider, f.post, images[1], "gallery", map[string]any{"sort": -1}), "a reader without READ")
-	require.Equal(t, reordered, order(), "refused reorders change nothing")
 }

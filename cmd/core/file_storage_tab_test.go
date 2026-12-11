@@ -83,7 +83,21 @@ func TestStorageTabListsFilesUnderTheirItems(t *testing.T) {
 	staged := f.upload(t, f.post, f.admin, "image/png", 400, 400)
 	deleted := f.upload(t, f.space, f.member, "application/pdf", 0, 0)
 	require.Empty(t, f.attach(t, f.member, f.space, deleted, "attachment", nil))
-	require.Empty(t, f.do(t, f.member, `mutation($id:UUID!){deleteFile(id:$id){deletedId}}`, map[string]any{"id": deleted}).Errors)
+	const deleteFile = `mutation($id:UUID!){deleteFile(id:$id){deletedId parent{id}}}`
+	require.Equal(t, []string{"NOT_FOUND"}, f.do(t, f.outsider, deleteFile, map[string]any{"id": deleted}).codes(), "a reader without READ")
+	removed := f.do(t, f.member, deleteFile, map[string]any{"id": deleted})
+	require.Empty(t, removed.Errors)
+	var deletion struct {
+		DeleteFile struct {
+			DeletedID uuid.UUID `json:"deletedId"`
+			Parent    *struct{ ID uuid.UUID }
+		}
+	}
+	require.NoError(t, json.Unmarshal(removed.Data, &deletion))
+	require.Equal(t, deleted, deletion.DeleteFile.DeletedID)
+	require.NotNil(t, deletion.DeleteFile.Parent)
+	require.Equal(t, f.space, deletion.DeleteFile.Parent.ID, "the item the file was listed under")
+	require.Equal(t, []string{"NOT_FOUND"}, f.do(t, f.member, deleteFile, map[string]any{"id": deleted}).codes(), "a deleted file is closed to its creator too")
 	content := f.upload(t, f.space, f.admin, "application/pdf", 0, 0)
 	inSubspace := f.upload(t, sub, f.admin, "application/pdf", 0, 0)
 	require.Empty(t, f.attach(t, f.admin, sub, inSubspace, "attachment", nil))
