@@ -554,8 +554,7 @@ jobs:
             .cache/golangci-lint
           key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
 
-  # Go vulnerabilities the code actually reaches, blocking. It runs on the latest Go 1.26 patch, the toolchain the
-  # Dockerfile builds the images with, not go.mod's minimum.
+  # Go vulnerabilities the code actually reaches, blocking. Use the same Go patch release as the image builders.
   govulncheck:
     runs-on: ubuntu-latest
     steps:

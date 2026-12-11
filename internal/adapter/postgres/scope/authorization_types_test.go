@@ -295,7 +295,10 @@ func TestPrepareConnectionPlansHotStatementsWithoutExecuting(t *testing.T) {
 	}
 	before := plans()
 	for _, name := range []string{"ReadRouteResolution", "ReadKeyedFaces", "ReadForumPage", "ReadSpaceNavigation", "ReadSpaceEventWindow",
-		"ReadManualPostFeed", "ReadPlainPostFace", "ReadViewerFace", "ReadSubtreePage", "ReadActorAccounts", "GraphSpacePlans", "GraphSpaceBodies", "MembershipInviteDirectory"} {
+		"ReadManualPostFeed", "ReadPlainPostFace", "ReadViewerFace", "ReadSubtreePage", "ReadActorAccounts",
+		"ReadActorSettingFacts", "ReadActorAdmission", "NotificationInbox", "MembershipRequestRows", "MembershipTransitions",
+		"MembershipJoiningSpaces", "ViewerOpenRequests", "GraphSpacePlans", "GraphSpaceBodies", "ReadSpaceStages",
+		"ReadUploadAuthorization", "MembershipInviteDirectory"} {
 		require.Contains(t, before, name, "prepared on connect")
 		require.Positive(t, before[name][0], "%s holds its generic plan", name)
 		require.Zero(t, before[name][1], "%s planned no custom plan", name)

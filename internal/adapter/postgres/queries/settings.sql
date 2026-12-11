@@ -102,6 +102,10 @@ WITH actors AS MATERIALIZED (
  FROM (SELECT r.id,array_agg(DISTINCT r.fact_id) AS facts FROM requested r GROUP BY r.id) k
  CROSS JOIN LATERAL (SELECT f.fact_id,f.value FROM entity_fact f
   WHERE f.entity_id=k.id AND f.fact_id=ANY(k.facts) OFFSET 0) f
+), platform AS MATERIALIZED (
+ -- Resolve the shared target once for roles and the privilege demands.
+ SELECT p.actor,platform_id() AS id
+ FROM (SELECT sqlc.narg(platform_actor)::uuid AS actor) p WHERE p.actor IS NOT NULL
 )
 SELECT e.id AS owner,e.path::text[] AS path,e.value_kind,
  COALESCE((f.value).kind::text,'')::text AS stored_kind,
@@ -117,11 +121,11 @@ FROM requested e LEFT JOIN stored f ON f.id=e.id AND f.fact_id=e.fact_id
 UNION ALL
 -- A Viewer selecting platform access already reads this row.
 SELECT p.actor,'{}'::text[],'string'::public.authz_value_kind,'',false,'','','',false,'','',
- ARRAY(SELECT c.role::text FROM credential c WHERE c.actor_id=p.actor AND c.resource_id=platform_id()
+ ARRAY(SELECT c.role::text FROM credential c WHERE c.actor_id=p.actor AND c.resource_id=p.id
   AND (c.expires_at IS NULL OR c.expires_at>now()) ORDER BY 1)::text[],
- ARRAY(SELECT v.privilege::text FROM authz_evaluate(ARRAY(SELECT ROW(platform_id(),r)::public.authz_demand
+ ARRAY(SELECT v.privilege::text FROM authz_evaluate(ARRAY(SELECT ROW(p.id,r)::public.authz_demand
   FROM unnest(enum_range(NULL::public.authz_privilege)) r),false) v(target,privilege,allowed,proofs) WHERE v.allowed ORDER BY 1)::text[]
-FROM (SELECT sqlc.narg(platform_actor)::uuid AS actor) p WHERE p.actor IS NOT NULL;
+FROM platform p;
 
 -- name: NotificationPreferencePurposes :many
 SELECT id,name,options FROM attribute_type WHERE namespace='core' AND kind='notification';
