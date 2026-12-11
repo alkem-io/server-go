@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/credential"
@@ -219,10 +218,6 @@ func runEffect(ctx context.Context, tx MembershipTx, request *MembershipRequestR
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(withheld, func(w kind.WithheldRole) bool { return w.Reason == kind.StandingUnverified }) {
-		RequestLogger(ctx).Warn("placeholder hit", zap.String("marker", "placeholder"), zap.String("site", "authz_holders"),
-			zap.String("detail", "standing_lost unverified"), zap.String("requestID", request.ID.String()))
-	}
 	if err := settle(ctx, tx, request, handler.State(), completion.To, withheld); err != nil {
 		return err
 	}
@@ -270,6 +265,10 @@ func (fx *membershipEffects) Grant(ctx context.Context, req kind.MembershipReque
 		return err
 	}
 	return fx.grant(ctx, req, req.Resource, role, "")
+}
+
+func (fx *membershipEffects) OffererCanInvite(ctx context.Context, resource, offerer uuid.UUID) (bool, error) {
+	return fx.tx.MembershipRoles().OffererCanInvite(ctx, resource, offerer)
 }
 
 func (fx *membershipEffects) grant(ctx context.Context, req kind.MembershipRequest, resource uuid.UUID, role, mode string) error {

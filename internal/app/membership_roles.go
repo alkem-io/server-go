@@ -30,6 +30,8 @@ type MembershipRoleRepository interface {
 	// RevokeEntryDependents removes what a removed entry role takes with it (the subtree below, the roles requiring it)
 	// and returns the deleted credentials.
 	RevokeEntryDependents(ctx context.Context, actor, resource uuid.UUID, role string) ([]uuid.UUID, error)
+	// OffererCanInvite is whether the offering actor still holds INVITE on the resource.
+	OffererCanInvite(ctx context.Context, resource, offerer uuid.UUID) (bool, error)
 	ActorFacts(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]ActorFact, error)
 	ServiceRoleEligible(context.Context, uuid.UUID) (bool, error)
 	ReadAccountProgramPlan(context.Context, uuid.UUID, string) (AccountProgramPlan, error)

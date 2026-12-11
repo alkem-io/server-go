@@ -72,6 +72,13 @@ WHERE r.id=sqlc.arg(resource)::uuid
  AND (subtree.depth>0 OR c.role::public.authz_relation IN (SELECT role::public.authz_relation FROM dependents))
 RETURNING c.id;
 
+-- name: OffererCanInvite :one
+-- The offer's standing on an organization: the offering actor still holds INVITE on it (legacy role.set.service.ts:2582-2643).
+SELECT EXISTS(
+  SELECT FROM public.authz_holders(ARRAY[sqlc.arg(resource)::uuid],
+         ARRAY['INVITE']::public.authz_privilege[],ARRAY['held']::public.authz_subject_match[],ARRAY[sqlc.arg(offerer)::uuid])
+)::boolean AS can_invite;
+
 -- name: RoleChangeActorFacts :many
 SELECT e.id, e.entity_type::text AS actor_type, p.display_name, e.handle
 FROM entity e JOIN profile p ON p.entity_id=e.id
