@@ -47,6 +47,8 @@ type planNode struct {
 	Discarded    float64    `json:"Rows Removed by Filter"`
 	Rechecked    float64    `json:"Rows Removed by Index Recheck"`
 	Children     []planNode `json:"Plans"`
+	SharedHit    int64      `json:"Shared Hit Blocks"`
+	SharedRead   int64      `json:"Shared Read Blocks"`
 	coveredRead  bool
 }
 
