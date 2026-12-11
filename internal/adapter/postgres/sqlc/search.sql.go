@@ -144,7 +144,6 @@ func (q *Queries) SearchFileDocuments(ctx context.Context, file uuid.UUID) ([]uu
 const SearchHierarchyRows = `-- name: SearchHierarchyRows :many
 SELECT h.parent_type::text AS parent_type, h.child_type::text AS child_type
 FROM entity_type_allowed_hierarchy h
-WHERE h.parent_type>=(SELECT enum_first(NULL::public.authz_entity_type))
 `
 
 type SearchHierarchyRowsRow struct {
@@ -152,7 +151,7 @@ type SearchHierarchyRowsRow struct {
 	ChildType  string
 }
 
-// The declared parent and child types; Go derives which types the hierarchy can place under a space.
+// The complete hierarchy catalogue at startup; Go derives which types can live under a space.
 func (q *Queries) SearchHierarchyRows(ctx context.Context) ([]SearchHierarchyRowsRow, error) {
 	rows, err := q.db.Query(ctx, SearchHierarchyRows)
 	if err != nil {
