@@ -35,7 +35,9 @@ func planRepositoryFixture(t *testing.T) (context.Context, app.PlanRepository, *
 }
 
 func TestPlanRepositoryCRUD(t *testing.T) {
-	ctx, repo, _, _ := planRepositoryFixture(t)
+	ctx, repo, tx, _ := planRepositoryFixture(t)
+	_, err := tx.Exec(ctx, "ANALYZE public.license_plan, public.plan_entitlement")
+	require.NoError(t, err)
 	name := "plan-" + uuid.NewString()
 	ents, err := json.Marshal([]map[string]any{{"entitlement": "account-space-free", "quantity": nil}, {"entitlement": "account-space-plus", "quantity": 10}})
 	require.NoError(t, err)

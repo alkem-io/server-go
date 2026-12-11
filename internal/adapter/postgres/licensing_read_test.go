@@ -36,6 +36,8 @@ func TestLicensingReadsRefuseIncompleteIdentity(t *testing.T) {
 
 func TestLicensingReadsReuseRootTransaction(t *testing.T) {
 	base, _, actor, account, _ := licensingAdmissionFixture(t)
+	_, err := base.Exec(t.Context(), "ANALYZE public.license_plan, public.plan_entitlement")
+	require.NoError(t, err)
 	cfg := base.Config().Copy()
 	cfg.ConnConfig.Tracer = SQLTracer{}
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)

@@ -75,18 +75,20 @@ func (s *Store) BatchSpacePlanAssignments(ctx context.Context, ids []uuid.UUID) 
 		  SELECT pa.* FROM unnest($1::uuid[]) AS u(id)
 		  CROSS JOIN LATERAL (SELECT * FROM plan_assignment WHERE target_entity_id=u.id OFFSET 0) pa
 		 ), plans AS MATERIALIZED (
-		  SELECT lp.*,pe.names,pe.quantities FROM (SELECT DISTINCT plan_id FROM assignments) p
-		  CROSS JOIN LATERAL (SELECT * FROM license_plan WHERE id=p.plan_id OFFSET 0) lp
-		  CROSS JOIN LATERAL (
-		   SELECT array_agg(entitlement ORDER BY entitlement) AS names,
-		          array_agg(quantity ORDER BY entitlement) AS quantities
-		   FROM plan_entitlement WHERE plan_id=p.plan_id
-		  ) pe
+		  SELECT lp.* FROM license_plan lp
+		  WHERE lp.id=ANY(ARRAY(SELECT DISTINCT plan_id FROM assignments))
+		 ), entitlement_rows AS MATERIALIZED (
+		  SELECT plan_id,entitlement,quantity FROM plan_entitlement WHERE plan_id=ANY(ARRAY(SELECT id FROM plans))
+		 ), entitlements AS MATERIALIZED (
+		  SELECT plan_id,array_agg(entitlement ORDER BY entitlement) AS names,
+		         array_agg(quantity ORDER BY entitlement) AS quantities
+		  FROM entitlement_rows GROUP BY plan_id
 		 )
 		 SELECT pa.target_entity_id,pa.id,pa.assigned_at,pa.expires_at,pa.external_ref,
 		        lp.id,lp.name,lp.scope,lp.tier,lp.sort_order,lp.enabled,lp.requires_contact,lp.auto_assign_to,lp.pricing,
-		        lp.names,lp.quantities
+		        pe.names,pe.quantities
 		 FROM assignments pa JOIN plans lp ON lp.id=pa.plan_id
+		 LEFT JOIN entitlements pe ON pe.plan_id=lp.id
 		 ORDER BY pa.target_entity_id,pa.assigned_at,pa.id`,
 			ids)
 		if err != nil {
