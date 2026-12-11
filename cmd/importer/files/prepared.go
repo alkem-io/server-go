@@ -28,24 +28,27 @@ const preparedMappingSQL = `COPY (SELECT legacy_key,status,encode(sha256,'hex'),
 
 const copyNull = `\N`
 
+// captureLabel is the name assigned to a legacy database capture.
+type captureLabel string
+
 type preparedConfig struct {
-	ManifestFile   string   `json:"manifest_file"`
-	MappingDSNFile string   `json:"mapping_dsn_file"`
-	CaptureID      string   `json:"capture_id"`
-	LegacyOrigins  []string `json:"legacy_origins"`
+	ManifestFile   string       `json:"manifest_file"`
+	MappingDSNFile string       `json:"mapping_dsn_file"`
+	CaptureLabel   captureLabel `json:"capture_id"`
+	LegacyOrigins  []string     `json:"legacy_origins"`
 }
 
 type preparedManifest struct {
 	Version       int                     `json:"version"`
-	CaptureID     string                  `json:"capture_id"`
+	CaptureLabel  captureLabel            `json:"capture_id"`
 	MappingSHA256 string                  `json:"mapping_sha256"`
 	Targets       []app.FileStorageTarget `json:"targets"`
 	Ready         *int64                  `json:"ready"`
 	Missing       *int64                  `json:"missing"`
 }
 
-func (m preparedManifest) validate(captureID string) error {
-	if m.Version != 1 || m.CaptureID != captureID {
+func (m preparedManifest) validate(expected captureLabel) error {
+	if m.Version != 1 || m.CaptureLabel != expected {
 		return errors.New("unsupported pre-migrated storage manifest version or capture mismatch")
 	}
 	if storage.ValidateBlobName(m.MappingSHA256) != nil || m.Ready == nil || m.Missing == nil || *m.Ready < 0 || *m.Missing < 0 {
@@ -79,14 +82,14 @@ func ReadPreparedStorage(path, storagePath string) (*PreparedStorage, error) {
 	if err := readStorageJSON(path, &p.config); err != nil {
 		return nil, fmt.Errorf("pre-migrated storage config: %w", err)
 	}
-	if p.config.ManifestFile == "" || p.config.MappingDSNFile == "" || p.config.CaptureID == "" {
+	if p.config.ManifestFile == "" || p.config.MappingDSNFile == "" || p.config.CaptureLabel == "" {
 		return nil, errors.New("pre-migrated storage requires manifest_file, mapping_dsn_file and capture_id")
 	}
 	if err := readStorageJSON(configFile(path, p.config.ManifestFile), &p.manifest); err != nil {
 		return nil, fmt.Errorf("pre-migrated storage manifest: %w", err)
 	}
 	p.config.MappingDSNFile = configFile(path, p.config.MappingDSNFile)
-	if err := p.manifest.validate(p.config.CaptureID); err != nil {
+	if err := p.manifest.validate(p.config.CaptureLabel); err != nil {
 		return nil, err
 	}
 	targets, err := readStorageTargets(storagePath)

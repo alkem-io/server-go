@@ -260,10 +260,10 @@ The importer normalizes images the same way the File service does, so it is buil
 ### Import using pre-migrated storage
 
 Use `--pre-migrated-storage-config` in place of `--legacy-storage-file`. Supply the native targets through
-`--file-storage-config` in either mode. The operator config has `manifest_file`, `mapping_dsn_file`, `capture_id`
-from the final legacy Core restore, and optional `legacy_origins` for resolving links. The manifest and DSN file
-paths are relative to the operator config when given as relative paths. The auxiliary database grants the
-importer read access to `file_migration.name_map`.
+`--file-storage-config` in either mode. The operator config has `manifest_file`, `mapping_dsn_file`, `capture_id`,
+and optional `legacy_origins` for resolving links. Set `capture_id` to the final legacy Core capture's exact name,
+such as `acceptance-20260101T000000Z`. Relative manifest and DSN file paths are resolved from the operator config.
+The auxiliary database grants the importer read access to `file_migration.name_map`.
 
 The manifest is JSON with `version: 1`, `capture_id`, `mapping_sha256`, the `ready` and `missing` row counts,
 and `targets` in the same format as the existing target list. Copy the bulk data ahead of cutover, then reconcile

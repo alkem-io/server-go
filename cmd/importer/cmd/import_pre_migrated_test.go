@@ -24,6 +24,8 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
+const preparedCaptureLabel = "acceptance-20260101T000000Z"
+
 func TestImporterPreMigratedStorage(t *testing.T) {
 	f := newImportFixture(t, "Prepared file owner")
 	ctx := t.Context()
@@ -199,7 +201,7 @@ func TestImporterRefusesIncompletePreMigratedStorage(t *testing.T) {
 	f.bindDSNs(t)
 	wrongCapture := filepath.Join(f.dir, "wrong-capture.json")
 	writePreparedFixtureJSON(t, wrongCapture, map[string]string{
-		"manifest_file": "manifest.json", "mapping_dsn_file": "mapping.dsn", "capture_id": "other-capture",
+		"manifest_file": "manifest.json", "mapping_dsn_file": "mapping.dsn", "capture_id": "acceptance-20260102T000000Z",
 	})
 	_, err := f.run(t, "--legacy-storage-file=", "--pre-migrated-storage-config", wrongCapture)
 	require.ErrorContains(t, err, "capture mismatch")
@@ -255,12 +257,12 @@ func sealStorageFixture(t *testing.T, f *importFixture, ledger *pgxpool.Pool, ta
  FROM file_migration.name_map ORDER BY legacy_key COLLATE "C") TO STDOUT WITH (FORMAT text)`)
 	require.NoError(t, err)
 	writePreparedFixtureJSON(t, filepath.Join(f.dir, "manifest.json"), map[string]any{
-		"version": 1, "capture_id": "same-fixture", "mapping_sha256": hex.EncodeToString(digest.Sum(nil)),
+		"version": 1, "capture_id": preparedCaptureLabel, "mapping_sha256": hex.EncodeToString(digest.Sum(nil)),
 		"targets": targets, "ready": ready, "missing": missing,
 	})
 	path := filepath.Join(f.dir, "prepared-storage.json")
 	writePreparedFixtureJSON(t, path, map[string]string{
-		"manifest_file": "manifest.json", "mapping_dsn_file": "mapping.dsn", "capture_id": "same-fixture",
+		"manifest_file": "manifest.json", "mapping_dsn_file": "mapping.dsn", "capture_id": preparedCaptureLabel,
 	})
 	return path
 }
