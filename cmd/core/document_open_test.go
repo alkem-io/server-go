@@ -373,6 +373,48 @@ func TestDocumentCreatorIsServedOnStandaloneAndPostDocument(t *testing.T) {
 	}
 }
 
+func TestDocumentPreviewSettingsRefreshAfterCommit(t *testing.T) {
+	var pool *pgxpool.Pool
+	observed := make(chan string, 1)
+	service := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, err := uuid.Parse(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/internal/documents/"), "/refresh-preview"))
+		if err != nil || r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var mode string
+		err = pool.QueryRow(r.Context(), `SELECT value->>'mode' FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+WHERE a.entity_id=$1 AND t.namespace='core' AND t.name='preview_settings'`, id).Scan(&mode)
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		observed <- mode
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	service.Config.Protocols = new(http.Protocols)
+	service.Config.Protocols.SetUnencryptedHTTP2(true)
+	service.Start()
+	t.Cleanup(service.Close)
+	t.Setenv("COLLAB_EDIT_URL", service.URL)
+	f := newDocumentFixture(t)
+	pool = f.pool
+
+	const update = `mutation($id:UUID!,$settings:JSON!){updateDocument(id:$id,settings:$settings){previewSettings}}`
+	var data struct {
+		UpdateDocument struct{ PreviewSettings json.RawMessage }
+	}
+	settings := map[string]any{"id": f.whiteboard, "settings": map[string]any{"previewSettings": map[string]any{
+		"mode": "fixed", "coordinates": map[string]int{"x": 10, "y": 20, "width": 150, "height": 60},
+	}}}
+	require.NotEmpty(t, f.call(t, f.outsider, update, settings, &data))
+	require.Empty(t, observed)
+	require.Empty(t, f.call(t, f.admin, update, settings, &data))
+	require.Len(t, observed, 1)
+	require.Equal(t, "fixed", <-observed)
+	require.JSONEq(t, `{"mode":"fixed","coordinates":{"x":10,"y":20,"width":150,"height":60}}`, string(data.UpdateDocument.PreviewSettings))
+}
+
 func TestOpenDocumentIsServedForWOPIAndCollabDocuments(t *testing.T) {
 	unsetDocumentOpen(t)
 	container := &fakeFileContainer{status: http.StatusOK, healthy: true}

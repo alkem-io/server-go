@@ -250,9 +250,7 @@ func (s *Store) DocumentFaces(ctx context.Context, rows []app.PostFaceRow, read 
 		if row.Handle != "" {
 			face.Handle = &row.Handle
 		}
-		if row.CreatedBy != uuid.Nil {
-			face.CreatedBy = &row.CreatedBy
-		}
+		face.CreatedBy = faceField(row.Allowed, "createdBy", &row.CreatedBy)
 		face.PreviewSettings = row.PreviewSettings
 		face.DocType = faceField(row.Allowed, "docType", row.DocType)
 		face.Role = faceField(row.Allowed, "role", row.Role)

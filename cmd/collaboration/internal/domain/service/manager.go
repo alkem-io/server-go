@@ -214,6 +214,32 @@ func (m *Manager) OfferMissingPreview(id uuid.UUID) {
 	}
 }
 
+// RefreshWhiteboardPreview publishes from the saved checkpoint even if no editing
+// save has changed it. A Fixed preview is otherwise kept once it exists.
+func (m *Manager) RefreshWhiteboardPreview(ctx context.Context, id uuid.UUID) error {
+	if m.previews == nil {
+		return ErrSavedContent
+	}
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	document := model.DocumentID(id.String())
+	meta, err := m.deps.Metadata.Load(ctx, document)
+	if errors.Is(err, model.ErrNotFound) {
+		return nil // Office documents do not use collaboration previews.
+	}
+	if err != nil {
+		return err
+	}
+	if meta.ContentType != model.ContentTypeWhiteboard || meta.ContentPointer == "" {
+		return nil // The first saved checkpoint publishes the initial preview.
+	}
+	preview := documentPreviewFor(m.deps, m.logger)
+	if !preview.publish(ctx, previewCandidate{id: document, kind: meta.ContentType, refresh: true}) {
+		return ErrSavedContent
+	}
+	return nil
+}
+
 func (m *Manager) offerPreview(candidate previewCandidate) {
 	// Order saved preview offers against the existing owner-deletion marker.
 	// The manager releases its lock before any final rendering or storage.

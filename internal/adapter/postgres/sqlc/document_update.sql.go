@@ -13,7 +13,7 @@ import (
 
 const UpdateDocument = `-- name: UpdateDocument :one
 WITH doc AS MATERIALIZED (
- SELECT d.id,d.content_file_id,public.document_engine(d.doc_type)='wopi' AS wopi,
+ SELECT d.id,d.doc_type,d.content_file_id,public.document_engine(d.doc_type)='wopi' AS wopi,
   cfg.options#>>ARRAY['document_types',d.doc_type::text,'extensions_by_mime',f.mime] AS extension
  FROM document d CROSS JOIN entity_type_config cfg LEFT JOIN file f ON f.id=d.content_file_id
  WHERE d.id=$1::uuid AND cfg.entity_type='document'
@@ -39,9 +39,9 @@ WITH doc AS MATERIALIZED (
 ), entity_touched AS (
  UPDATE entity e SET updated_at=now() FROM doc WHERE e.id=doc.id RETURNING e.id
 )
-SELECT count(*)::bigint FROM doc
+SELECT COALESCE((SELECT doc_type::text FROM doc
  WHERE (SELECT count(*) FROM profiled)+(SELECT count(*) FROM renamed)+(SELECT count(*) FROM policy)
-  +(SELECT count(*) FROM touched)+(SELECT count(*) FROM entity_touched)>=0
+  +(SELECT count(*) FROM touched)+(SELECT count(*) FROM entity_touched)>=0),'')::text AS doc_type
 `
 
 type UpdateDocumentParams struct {
@@ -55,8 +55,8 @@ type UpdateDocumentParams struct {
 
 // updateDocument: the About text; for a WOPI document also its content file's name with the type's extension, as legacy
 // renamed both (collabora.document.service.ts:499-513), the name the moved wopi-service reports; the content update policy
-// fact; the document's updated_at. Counts the document, 0 when id is not one.
-func (q *Queries) UpdateDocument(ctx context.Context, arg UpdateDocumentParams) (int64, error) {
+// fact; the document's updated_at. Answers its type, or the empty string for a missing document.
+func (q *Queries) UpdateDocument(ctx context.Context, arg UpdateDocumentParams) (string, error) {
 	row := q.db.QueryRow(ctx, UpdateDocument,
 		arg.ID,
 		arg.DisplayName,
@@ -65,7 +65,7 @@ func (q *Queries) UpdateDocument(ctx context.Context, arg UpdateDocumentParams) 
 		arg.Location,
 		arg.Policy,
 	)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
+	var doc_type string
+	err := row.Scan(&doc_type)
+	return doc_type, err
 }

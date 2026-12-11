@@ -17,22 +17,22 @@ SELECT d.doc_type::text AS doc_type,d.content_version,d.content_file_id,d.previe
  entity_bucket(d.id)::uuid AS bucket, e.created_at,d.updated_at,
  EXISTS(SELECT FROM space_entitlements(entity_space(d.id)) se
   WHERE se.entitlement=cfg.options#>>ARRAY['document_types',d.doc_type::text,'multi_user_entitlement'])::boolean AS multi_user,
- COALESCE((SELECT a.value->>'mode' FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
-  WHERE a.entity_id=d.id AND t.namespace='core' AND t.name='preview_settings'),'auto')::text AS preview_mode
+ (SELECT a.value FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+  WHERE a.entity_id=d.id AND t.namespace='core' AND t.name='preview_settings')::jsonb AS preview_settings
 FROM document d JOIN entity e ON e.id=d.id CROSS JOIN entity_type_config cfg
 WHERE d.id=$1::uuid AND public.document_engine(d.doc_type)='yjs' AND cfg.entity_type='document'
 `
 
 type CollaborationDocumentRow struct {
-	DocType        string
-	ContentVersion int64
-	ContentFileID  *uuid.UUID
-	PreviewFileID  *uuid.UUID
-	Bucket         uuid.UUID
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	MultiUser      bool
-	PreviewMode    string
+	DocType         string
+	ContentVersion  int64
+	ContentFileID   *uuid.UUID
+	PreviewFileID   *uuid.UUID
+	Bucket          uuid.UUID
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	MultiUser       bool
+	PreviewSettings []byte
 }
 
 func (q *Queries) CollaborationDocument(ctx context.Context, id uuid.UUID) (CollaborationDocumentRow, error) {
@@ -47,7 +47,7 @@ func (q *Queries) CollaborationDocument(ctx context.Context, id uuid.UUID) (Coll
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.MultiUser,
-		&i.PreviewMode,
+		&i.PreviewSettings,
 	)
 	return i, err
 }
@@ -128,19 +128,20 @@ WITH saved AS (
  WHERE d.id=$2::uuid AND d.preview_file_id IS NULL AND d.content_file_id=$3::uuid
   AND d.content_version=$4::bigint
   AND EXISTS(SELECT FROM file f WHERE f.id=d.content_file_id AND f.content_hash=$5::bytea)
-  AND COALESCE((SELECT a.value->>'mode' FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
-   WHERE a.entity_id=d.id AND t.namespace='core' AND t.name='preview_settings'),'auto')='auto'
+  AND (SELECT a.value FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+   WHERE a.entity_id=d.id AND t.namespace='core' AND t.name='preview_settings') IS NOT DISTINCT FROM $6::jsonb
  RETURNING id
 )
 UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM saved)
 `
 
 type SetCollaborationPreviewParams struct {
-	File       uuid.UUID
-	ID         uuid.UUID
-	Source     uuid.UUID
-	Version    int64
-	SourceHash []byte
+	File            uuid.UUID
+	ID              uuid.UUID
+	Source          uuid.UUID
+	Version         int64
+	SourceHash      []byte
+	PreviewSettings []byte
 }
 
 func (q *Queries) SetCollaborationPreview(ctx context.Context, arg SetCollaborationPreviewParams) (int64, error) {
@@ -150,6 +151,7 @@ func (q *Queries) SetCollaborationPreview(ctx context.Context, arg SetCollaborat
 		arg.Source,
 		arg.Version,
 		arg.SourceHash,
+		arg.PreviewSettings,
 	)
 	if err != nil {
 		return 0, err

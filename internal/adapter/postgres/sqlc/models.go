@@ -1642,6 +1642,7 @@ const (
 	AuthzReadFieldDocType                                                AuthzReadField = "docType"
 	AuthzReadFieldContentVersion                                         AuthzReadField = "contentVersion"
 	AuthzReadFieldContentFile                                            AuthzReadField = "contentFile"
+	AuthzReadFieldPreviewSettings                                        AuthzReadField = "previewSettings"
 	AuthzReadFieldPreview                                                AuthzReadField = "preview"
 	AuthzReadFieldVersions                                               AuthzReadField = "versions"
 	AuthzReadFieldUpdatePolicy                                           AuthzReadField = "updatePolicy"

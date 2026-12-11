@@ -71,7 +71,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 
 	private := buildMemoHandler(deps, manager)
 	httpAdapter.MountWhiteboardEdit(private, manager)
-	httpAdapter.MountMemoInitialization(private, manager.OfferMissingPreview)
+	httpAdapter.MountMemoInitialization(private, manager.OfferMissingPreview, manager.RefreshWhiteboardPreview)
 	a := &App{Handler: handler, MemoHandler: private, Manager: manager}
 	// Order matters on Close: stop the lifecycle consumer, then release rooms
 	// (Manager.Close), then close the durable backends. We append in that reverse

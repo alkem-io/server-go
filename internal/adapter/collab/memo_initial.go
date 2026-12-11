@@ -21,6 +21,11 @@ func (c *WhiteboardEditor) PublishMissingPreview(ctx context.Context, document u
 	return err
 }
 
+func (c *WhiteboardEditor) RefreshPreview(ctx context.Context, document uuid.UUID) error {
+	_, err := c.initialize(ctx, "/internal/documents/"+document.String()+"/refresh-preview", "", http.StatusNoContent)
+	return err
+}
+
 func (c *WhiteboardEditor) initialize(ctx context.Context, path, body string, status int) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+path, strings.NewReader(body))
 	if err != nil {

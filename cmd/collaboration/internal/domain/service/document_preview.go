@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
@@ -27,6 +29,7 @@ type previewCandidate struct {
 	published   *atomic.Bool
 	final       bool
 	missing     bool
+	refresh     bool
 	live        *ycrdt.Doc // used synchronously by the closing room
 	savedBytes  int
 }
@@ -220,8 +223,8 @@ type documentPreview struct {
 	logger   *zap.Logger
 }
 
-func renderBoardPreview(ctx context.Context, doc *ycrdt.Doc, src previewFileSource) ([]byte, error) {
-	return whiteboardrender.Render(ctx, doc, func(ctx context.Context, locator string, limit int64) (string, []byte, error) {
+func renderBoardPreview(ctx context.Context, doc *ycrdt.Doc, src previewFileSource, crop *whiteboardrender.Crop) ([]byte, error) {
+	return whiteboardrender.RenderCrop(ctx, doc, crop, func(ctx context.Context, locator string, limit int64) (string, []byte, error) {
 		if src.collect != nil {
 			src.collect(locator)
 		}
@@ -271,7 +274,13 @@ func (p documentPreview) render(ctx context.Context, id uuid.UUID, c previewCand
 		}
 		src.verifyOwner = true
 	}
-	rendered, err := renderBoardPreview(ctx, doc, src)
+	var settings struct{ Coordinates *whiteboardrender.Crop }
+	if meta.PreviewMode != "auto" && len(meta.PreviewSettings) != 0 {
+		if err := json.Unmarshal(meta.PreviewSettings, &settings); err != nil {
+			return nil, nil, err
+		}
+	}
+	rendered, err := renderBoardPreview(ctx, doc, src, settings.Coordinates)
 	return rendered, keep, err
 }
 
@@ -305,13 +314,13 @@ func (p documentPreview) publish(ctx context.Context, c previewCandidate) bool {
 		}
 		return false
 	}
-	if c.missing {
-		if meta.PreviewFileID != nil {
-			return false
-		}
+	if c.missing && meta.PreviewFileID != nil {
+		return false
+	}
+	if c.missing || c.refresh {
 		c.kind, c.fingerprint = meta.ContentType, sha256.Sum256(body)
 	}
-	publish := meta.PreviewMode == "auto" && !c.wasPublished() && c.savedBytes <= PreviewSnapshotLimit
+	publish := c.shouldPublish(meta)
 	if !publish && (!c.final || p.metadata == nil) {
 		return false
 	}
@@ -328,7 +337,7 @@ func (p documentPreview) publish(ctx context.Context, c previewCandidate) bool {
 func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c previewCandidate, meta model.Metadata, keep []uuid.UUID, content []byte) bool {
 	canonical, _, err := p.currentSource(ctx, c)
 	if err != nil || canonical.ContentPointer != meta.ContentPointer ||
-		canonical.StorageBucketID != meta.StorageBucketID {
+		canonical.StorageBucketID != meta.StorageBucketID || canonical.Version != meta.Version {
 		switch {
 		case c.missing:
 			p.logger.Error("verify collaboration preview source", zap.Stringer("document_id", id),
@@ -349,7 +358,7 @@ func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c pre
 			p.logger.Error("retire unused collaboration files", zap.Stringer("document_id", id), logging.ErrorDetails(err))
 		}
 	}
-	if canonical.PreviewMode != "auto" || meta.PreviewMode != "auto" || c.wasPublished() || c.savedBytes > PreviewSnapshotLimit {
+	if !c.shouldPublish(canonical) || !bytes.Equal(canonical.PreviewSettings, meta.PreviewSettings) {
 		return false
 	}
 	variant := previewFull
@@ -374,6 +383,17 @@ func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c pre
 	return err == nil
 }
 
+func (c previewCandidate) shouldPublish(meta model.Metadata) bool {
+	if c.wasPublished() || c.savedBytes > PreviewSnapshotLimit {
+		return false
+	}
+	if meta.PreviewMode == "auto" {
+		return true
+	}
+	return meta.ContentType == model.ContentTypeWhiteboard &&
+		(meta.PreviewMode == "custom" || meta.PreviewMode == "fixed" && (c.refresh || meta.PreviewFileID == nil))
+}
+
 func (p documentPreview) currentSource(ctx context.Context, c previewCandidate) (model.Metadata, []byte, error) {
 	if c.live != nil {
 		// The last persisted document stays in this room until close finishes.
@@ -381,7 +401,7 @@ func (p documentPreview) currentSource(ctx context.Context, c previewCandidate) 
 		return meta, nil, err
 	}
 	meta, body, err := p.saved.load(ctx, c.id, c.kind)
-	if err == nil && (!c.missing || c.fingerprint != [sha256.Size]byte{}) && sha256.Sum256(body) != c.fingerprint {
+	if err == nil && (!c.missing && !c.refresh || c.fingerprint != [sha256.Size]byte{}) && sha256.Sum256(body) != c.fingerprint {
 		err = ErrSavedContent
 	}
 	return meta, body, err
