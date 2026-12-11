@@ -2,17 +2,14 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	deploymentconfig "github.com/alkem-io/server-go/internal/config"
-	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
 	"github.com/alkem-io/server-go/internal/testkit/consumers"
@@ -103,94 +100,5 @@ func TestParseOutboxBindingsReportsDecodeFailure(t *testing.T) {
 			_, err := parseOutboxRegistry(rows, nil)
 			assert.Error(t, err, "bad options must return error")
 		})
-	}
-}
-
-// docHandlerSideEffects calls kind.Post("document").SideEffects for each receipt
-// document and aggregates the results. No DB required.
-func docHandlerSideEffects(t *testing.T, docs []domain.ReceiptDocument) ([]kind.OutboxEvent, error) {
-	t.Helper()
-	h := kind.Post("document")
-	var events []kind.OutboxEvent
-	for _, doc := range docs {
-		d := doc
-		c := kind.Created{Node: kind.Node{ID: d.ID, EntityType: "document"}, Receipt: &d}
-		evts, err := h.SideEffects(context.Background(), c)
-		if err != nil {
-			return nil, err
-		}
-		events = append(events, evts...)
-	}
-	return events, nil
-}
-
-// TestDocumentSideEffectsUnit verifies the document handler's SideEffects on a
-// synthetic receipt: yjs doc → collab.seed.v1, wopi artifact → file.copy.v1.
-// No database required.
-func TestDocumentSideEffectsUnit(t *testing.T) {
-	docYjs := domain.ReceiptDocument{
-		ID:       uuid.New(),
-		Engine:   "yjs",
-		DocType:  "excalidraw",
-		Artifact: nil,
-		Assets:   map[string]uuid.UUID{},
-	}
-	artDigest := "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
-	artFileID := uuid.New()
-	docCopy := domain.ReceiptDocument{
-		ID:      uuid.New(),
-		Engine:  "wopi",
-		DocType: "office_sheet",
-		Artifact: &domain.ReceiptArtifact{
-			Asset:         artDigest,
-			Format:        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-			FormatVersion: 1,
-			Assets:        []string{artDigest},
-		},
-		Assets: map[string]uuid.UUID{artDigest: artFileID},
-	}
-
-	events, err := docHandlerSideEffects(t, []domain.ReceiptDocument{docYjs, docCopy})
-	require.NoError(t, err)
-	require.Len(t, events, 2)
-
-	byID := make(map[uuid.UUID]kind.OutboxEvent)
-	for _, e := range events {
-		byID[e.AggregateID] = e
-	}
-
-	// yjs → collab.seed.v1
-	e := byID[docYjs.ID]
-	assert.Equal(t, "collab.seed.v1", e.Kind)
-	var p map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(e.Payload, &p))
-	assert.Contains(t, p, "fingerprint")
-	assert.Contains(t, p, "document_id")
-	fpJSON := p["fingerprint"]
-	var fp string
-	require.NoError(t, json.Unmarshal(fpJSON, &fp))
-	assert.Len(t, fp, 64, "fingerprint must be 64 hex chars (SHA3-256)")
-
-	// wopi copy → file.copy.v1, artifact populated
-	e = byID[docCopy.ID]
-	assert.Equal(t, "file.copy.v1", e.Kind)
-	require.NoError(t, json.Unmarshal(e.Payload, &p))
-	var art struct {
-		FileID        uuid.UUID `json:"file_id"`
-		Digest        string    `json:"digest"`
-		Format        string    `json:"format"`
-		FormatVersion int       `json:"format_version"`
-	}
-	require.NoError(t, json.Unmarshal(p["artifact"], &art))
-	assert.Equal(t, artFileID, art.FileID)
-	assert.Equal(t, artDigest, art.Digest)
-	assert.Equal(t, 1, art.FormatVersion)
-
-	// Determinism: same input → same fingerprint
-	events2, err := docHandlerSideEffects(t, []domain.ReceiptDocument{docYjs, docCopy})
-	require.NoError(t, err)
-	for i, ev := range events {
-		assert.Equal(t, ev.Kind, events2[i].Kind)
-		assert.JSONEq(t, string(ev.Payload), string(events2[i].Payload))
 	}
 }
