@@ -319,6 +319,20 @@ below the number in `coverage.baseline`. The baseline is raised as coverage impr
 
 The three `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`.
 
+`python3 tools/gates/authz_classify.py [--base <ref>]` is not a gate: it prints, as JSON, which authorization
+changes the committed diff from the merge base to `HEAD` carries — privilege checks (lines inside a call of a named
+evaluator entry point, or holding an `authz_privilege` value in a file under the two query directories or in a file
+that calls an entry point), rule rows, enum and guard lines, kernel files, evaluator functions in `db/schema.sql`, the
+actor binding, and other changed code. The `.go`, `.sql`, `.in` and `.tmpl` extension filter applies to ordinary code.
+Rule rows under `db/seed/rules/` and files under `integration/authz/native/` are classified by path, including rule
+TSVs and `kernel.c`. Generated files (sqlc and gqlgen output, `*.gen.*`, `migrations/`) are excluded from every list.
+The report deliberately over-reports to support future checks and route changes to the evaluator's code owner.
+SQL, including SQL in Go strings and in dollar-quoted function bodies, is read with the gates' lexer (`sqlstmt`).
+A changed `.sql`, `.in` or `.tmpl` source it cannot read fails the run, and so does a `db/schema.sql` it cannot read;
+`db/guard-checks.sql` is listed by hunk without being read. A Go string or dollar-quoted body it cannot read does
+not: it is skipped, unless it names an entry point, in which case its lines are reported as checks (a Go string's
+through the end of the file).
+
 ### Schema check
 
 `make schema-check` (`scripts/schema-check.sh`) needs Docker, or `LEDGER_DB` set to `psql` arguments for an
