@@ -377,6 +377,22 @@ class AuthzSinglePathProbes(Fixture):
             for path, line in ((escaped, 2), (script, 1), (go, 3)):
                 self.assertIn(f'{path}:{line}: calls the authorization evaluator in SQL the lexer cannot read', out)
 
+    def test_uescape_after_a_comment_is_refused(self):
+        """PostgreSQL takes UESCAPE from the token after a U& literal, past blanks and comments."""
+        sql = 'internal/adapter/postgres/reads/escaped.sql'
+        go = 'internal/adapter/postgres/escaped.go'
+        shell = 'scripts/escaped.sh'
+        self.write(sql, '-- name: Escaped :one\nSELECT U&"!0061uthz_evaluate" -- the escape\n  UESCAPE \'!\' (d);\n')
+        self.write(go, 'package postgres\n\nconst q = `SELECT U&"!0061uthz_evaluate"\n  /* ! */ UESCAPE \'!\'($1)`\n')
+        self.write(shell, "psql -c 'SELECT U&\"!0061uthz_evaluate\" /* ! */ UESCAPE ''!''(d)'\n")
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            out = self.gates('authz-single-path', ok=False, snapshot=snapshot)
+            for path, line in ((sql, 3), (go, 4)):
+                self.assertIn(f'{path}:{line}: calls the authorization evaluator in SQL the lexer cannot read', out)
+            self.assertIn(f'{shell}:1: calls the authorization evaluator in a file the gate does not parse', out)
+            self.assertEqual(out.count(f'{sql}:') + out.count(f'{go}:') + out.count(f'{shell}:'), 3)
+
     def test_listed_sql_the_lexer_cannot_read_passes(self):
         self.write(SCHEMA, '\\set ON_ERROR_STOP on\nSELECT authz_evaluate(d, false);\n')
         self.git('add', '-A')

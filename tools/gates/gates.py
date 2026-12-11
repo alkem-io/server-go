@@ -319,17 +319,18 @@ AUTHZ_SINGLE_PATH = 'tools/gates/authz-single-path.tsv'
 EVALUATORS = ('authz_evaluate', 'authz_evaluate_bound', 'authz_subtree_batch', 'authz_holders',
               'authz_file_access', 'matrix_media_access', 'authz_native_check')
 EVALUATOR_NAME = re.compile('|'.join(EVALUATORS), re.I)
-# A U& literal holding an escape or followed by UESCAPE, or an E string holding an escape, may spell any text.
-SQL_ENCODED = re.compile(r'''(?<![\w$])(?:u&(['"])(?:\1\1|(?!\1)[^\\])*(?:\\|\1\s*uescape\b)'''
-                         r'''|e'(?:''|[^'\\])*\\)''', re.I)
+# A U& literal holding an escape or followed by UESCAPE (blanks and comments may come between), or an E string holding
+# an escape, may spell any text.
+SQL_ENCODED = re.compile(r'''(?<![\w$])(?:u&(['"])(?:\1\1|(?!\1)[^\\])*\\|e'(?:''|[^'\\])*\\)|\buescape\b''', re.I)
 SQL_FILE = re.compile(r'\.sql(?:\.[^./]+)?$')
 # The gate parses no other language (a C file, a shell script, a Python source). There a call is matched on its
 # spelling, comments and prose included: a name in any letter case, then blanks, SQL comments, quotes or backslashes
-# (the host language's quoting), then '('; or a U& literal holding an escape or followed by UESCAPE, as it may spell
-# any name.
+# (the host language's quoting), then '('; or a U& literal holding an escape or followed by UESCAPE (the same
+# separators may come between), as it may spell any name.
 EVALUATOR_TEXT = re.compile(r'(?P<name>\b(?:' + '|'.join(EVALUATORS) + r''')\b)'''
                             r'''|(?<![\w$])u&\\*(?P<quote>['"])(?:(?P=quote)(?P=quote)|(?!(?P=quote))[^\\])*'''
-                            r'''(?:\\|(?P=quote)\s*uescape\b)''', re.I | re.S)
+                            r'''(?:(?P<escape>\\)|(?P=quote))''', re.I | re.S)
+AFTER_NAME, AFTER_U_LITERAL = re.compile(r'\('), re.compile(r'uescape\b', re.I)
 TEXT_SEPARATOR = re.compile(r'''(?:\s|\\|["'`]|--[^\n]*\n)*''')
 EVALUATOR_GO = re.compile(r'\.\s*Decide\b')   # a selector, called or taken as a method value
 GO_TOKEN = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|`[^`]*`?|"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])*\'?', re.S)
@@ -458,14 +459,15 @@ def evaluator_calls(ref=None):
         else:
             found = []
             for candidate in EVALUATOR_TEXT.finditer(text):
-                if candidate.group('name'):
+                if not candidate.group('escape'):   # a name needs a '(' after it, a plain U& literal a UESCAPE
                     at = TEXT_SEPARATOR.match(text, candidate.end()).end()
                     while text.startswith('/*', at):
                         end = sqlstmt.block_comment_end(text, at)
                         if end is None:
                             break
                         at = TEXT_SEPARATOR.match(text, end).end()
-                    if not text.startswith(('(', '/*'), at):
+                    follows = AFTER_NAME if candidate.group('name') else AFTER_U_LITERAL
+                    if not (text.startswith('/*', at) or follows.match(text, at)):
                         continue
                 found.append((1 + text.count('\n', 0, candidate.start()), None))
         lines = {}
