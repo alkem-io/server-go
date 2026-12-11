@@ -3,7 +3,6 @@ package testkit
 import (
 	"context"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -86,7 +85,7 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 	statement := "CREATE DATABASE " + quoted
 	template := ""
 	if initialized {
-		template = os.Getenv("TESTKIT_REGISTRY_TEMPLATE")
+		template = config.IntegrationRegistryTemplate()
 	}
 	if template != "" {
 		source, err := registryTemplate(ctx, admin, template)

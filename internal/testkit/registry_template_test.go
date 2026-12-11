@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"os"
 	"testing"
 	"time"
 
@@ -48,7 +47,7 @@ const registryPlannerStats = `SELECT EXISTS (
 // CI invokes this test in job setup to provision a template before starting package tests.
 func TestRegistryTemplateBuild(t *testing.T) {
 	cfg, admin := registryTemplateAdmin(t)
-	if name := os.Getenv("TESTKIT_PROVISION_REGISTRY_TEMPLATE"); name != "" {
+	if name := config.IntegrationProvisionRegistryTemplate(); name != "" {
 		require.NoError(t, buildRegistryTemplate(t, admin, cfg, name, nil))
 		return
 	}

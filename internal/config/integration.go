@@ -17,6 +17,13 @@ func IntegrationLatencyReportOnly() bool       { return os.Getenv("LATENCY_REPOR
 func IntegrationLatencyCredentials() string    { return os.Getenv("LATENCY_CREDENTIALS") }
 func IntegrationBootEvidenceDirectory() string { return os.Getenv("BOOT_EVIDENCE_DIR") }
 
+// IntegrationRegistryTemplate names the migrated template a job provisioned for testkit.RegistryDatabase to copy.
+// IntegrationProvisionRegistryTemplate names the template that job setup asks TestRegistryTemplateBuild to build.
+func IntegrationRegistryTemplate() string { return os.Getenv("TESTKIT_REGISTRY_TEMPLATE") }
+func IntegrationProvisionRegistryTemplate() string {
+	return os.Getenv("TESTKIT_PROVISION_REGISTRY_TEMPLATE")
+}
+
 // IntegrationDB is the database configuration of the live-database tests.
 func IntegrationDB() DB {
 	return DB{URL: IntegrationDatabaseURL(), TransactionTimeout: integrationTransactionTimeout}
