@@ -110,6 +110,14 @@ jobs:
             /tmp/alkemio-go-mod
           key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
           restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
+      # Report only: every shard still runs. The step shows, on each pull request, what tools/gates/select_tests.py
+      # would run, so its rules can be checked against real changes before anything depends on them.
+      - name: Report the tests this change can affect (not enforced)
+        if: ${{ steps.docs.outputs.heavy == 'true' && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 -B tools/gates/select_tests.py pull_request "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Install sqlc
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/check.sh sqlc
@@ -643,6 +651,23 @@ jobs:
   cache-prune:
     if: ${{ always() && github.event_name == 'push' }}
     needs: [lint, drift, schema, gate-selftests, gates, test, vips]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key go- --limit 1000 --sort created_at --order desc --json key \
+            | jq -r 'group_by(.key | sub("-[0-9a-f]{40}$"; "")) | .[] | .[1:][] | .key' \
+            | while read -r key; do gh cache delete "$key" -R "$GITHUB_REPOSITORY"; done
+
+  # The same pruning as soon as the first jobs have saved their caches. Waiting for the test shards left two
+  # generations of every cache in the repository for most of an hour, and GitHub then evicted by last use: the
+  # freshly saved gates, drift and schema caches went first.
+  cache-prune-early:
+    if: ${{ always() && github.event_name == 'push' }}
+    needs: [drift, schema, gate-selftests, gates]
     runs-on: ubuntu-latest
     permissions:
       actions: write
