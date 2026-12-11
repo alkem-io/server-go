@@ -37,7 +37,7 @@ docker run --detach --rm --name "$container" --network "$network" --network-alia
   --env POSTGRES_USER=x --env POSTGRES_PASSWORD=x --env "POSTGRES_DB=$database" \
   --health-cmd 'pg_isready -h 127.0.0.1 -U x' --health-interval 5s --health-timeout 5s --health-retries 10 \
   "$image" postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
-    -c log_min_duration_statement=1000
+    -c log_min_duration_statement=1000 -c max_connections=500
 for _ in $(seq 1 60); do
   health=$(docker inspect --format '{{.State.Health.Status}}' "$container")
   if [ "$health" = healthy ]; then
