@@ -54,14 +54,14 @@ func PrepareConnection(ctx context.Context, conn *pgx.Conn) error {
 	return prepareHotStatements(ctx, conn)
 }
 
-// Register by SQL text so pgx reuses the plan in both Query and SendBatch. EXPLAIN plans without running the read.
+// Register by SQL text so pgx reuses the plan in both Query and SendBatch.
 func prepareHotStatements(ctx context.Context, conn *pgx.Conn) error {
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
 	}
 	defer rollback(ctx, tx)
-	// Selectivity estimation can call STABLE bound_actor(). Give planning an identity only in this transaction.
+	// Planning and priming use the seeded visitor only within this transaction.
 	ctx = app.WithActor(ctx, app.ActorContext{Anonymous: true})
 	actor := app.VerdictActor(ctx)
 	if err := SetActorContext(ctx, tx, app.ActingIdentity{Requester: actor, Effective: actor}); err != nil {
@@ -71,6 +71,9 @@ func prepareHotStatements(ctx context.Context, conn *pgx.Conn) error {
 		description, err := conn.Prepare(ctx, sql, sql)
 		if err != nil {
 			return fmt.Errorf("prepare %s: %w", StatementName(sql), err)
+		}
+		if sql == sqlc.ReadActorSettingFacts {
+			continue // The bounded read below plans and runs this statement.
 		}
 		explain := "EXPLAIN EXECUTE " + pgx.Identifier{description.Name}.Sanitize()
 		if len(description.ParamOIDs) > 0 {
@@ -89,6 +92,16 @@ func prepareHotStatements(ctx context.Context, conn *pgx.Conn) error {
 			return fmt.Errorf("plan %s: %w", StatementName(sql), err)
 		}
 	}
+	// Prime enum-to-text conversions even for labels the visitor won't receive.
+	if _, err := tx.Exec(ctx, `SELECT enum_range(NULL::public.authz_privilege)::text[],
+ enum_range(NULL::public.authz_relation)::text[]`); err != nil {
+		return fmt.Errorf("prime authorization labels: %w", err)
+	}
+	// Plan the nested authorization SQL and initialize the native rule program
+	// once per connection. No account or actor settings projection is requested.
+	if _, err := sqlc.New(tx).ReadActorSettingFacts(ctx, sqlc.ReadActorSettingFactsParams{PlatformActor: &actor}); err != nil {
+		return fmt.Errorf("prime viewer platform access: %w", err)
+	}
 	return tx.Commit(ctx)
 }
 
@@ -104,8 +117,18 @@ var hotStatements = []string{
 	sqlc.ReadViewerFace,
 	sqlc.ReadSubtreePage,
 	sqlc.ReadActorAccounts,
+	sqlc.ReadActorSettingFacts,
+	sqlc.ReadActorAdmission,
+	sqlc.NotificationInbox,
+	sqlc.MembershipRequestRows,
+	sqlc.MembershipTransitions,
+	sqlc.MembershipJoiningSpaces,
+	sqlc.ViewerOpenRequests,
+	evaluateAuthorization,
 	sqlc.GraphSpacePlans,
 	sqlc.GraphSpaceBodies,
+	sqlc.ReadSpaceStages,
+	sqlc.ReadUploadAuthorization,
 	sqlc.MembershipInviteDirectory,
 }
 
@@ -144,9 +167,11 @@ func readAuthorizationTypes(ctx context.Context, conn *pgx.Conn) ([]*pgtype.Type
 	return types, nil
 }
 
+const evaluateAuthorization = `SELECT target,privilege,allowed,proofs
+FROM public.authz_evaluate($1::public.authz_demand[],$2::boolean)`
+
 func (v *View) EvaluateAuthorization(ctx context.Context, demands []app.AuthorizationDemand, proofs bool) ([]app.AuthorizationDecision, error) {
-	rows, err := v.Query(ctx, `SELECT target,privilege,allowed,proofs
-FROM public.authz_evaluate($1::public.authz_demand[],$2::boolean)`, demands, proofs)
+	rows, err := v.Query(ctx, evaluateAuthorization, demands, proofs)
 	if err != nil {
 		return nil, err
 	}
