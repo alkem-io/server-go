@@ -429,7 +429,8 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `build-push-deploy.yml` | push to `develop`, or manual | Builds and pushes six images tagged with the commit SHA to the Scaleway registry, runs the legacy import in the target environment when one is due, then moves Core, File and Collaboration to the new images. The import loads a copy beside the running services, which stop only while it is swapped in. On dev a newer run cancels an older one unless that one is swapping or is staging the same import (`scripts/ci/deploy.sh`). A manual run selects the environment (`dev`, `test` or `sandbox`) and the import mode. |
 | `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension to the Scaleway registry. |
 | `authz-approval.yml` | a pull request opened or updated, or a review submitted or dismissed | Fails a pull request that changes `db/seed/rules/` or `integration/authz/native/` until the maintainer has approved its current head commit. A pull request the maintainer opened passes. Runs from the base branch and checks out no code. |
-| `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration). |
+| `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration, importer, kratos-capture). |
+| `build-release-postgres-docker-hub.yml` | manual, with a tag such as `18.6-1` | Builds PostgreSQL with the native extension from the chosen branch or tag and pushes it to Docker Hub as `alkemio/server-go-postgres:<tag>`. Refuses a tag that exists. |
 
 ## Container images and releases
 
@@ -456,11 +457,16 @@ Release flow:
    to the Scaleway registry, tagged with the commit SHA, and deploys them to
    the development environment. These are temporary build images.
 2. Publishing a GitHub release with a tag of the form `vX.Y.Z` builds the
-   `core`, `file`, `migration` and `collaboration` images for `linux/amd64`,
+   `core`, `file`, `migration`, `collaboration`, `importer` and `kratos-capture`
+   images for `linux/amd64`,
    pushes them to the public Docker Hub as `alkemio/server-go-<image>` and
    tags them `vX.Y.Z`, `vX.Y`, `vX` and `latest`. A pre-release
    (`vX.Y.Z-suffix`) gets only its full tag. A tag that is not semver fails
    the workflow. Releases do not deploy.
+3. PostgreSQL with the native extension is not part of a release: a new tag of it restarts the database of
+   whoever takes it. Run `build-release-postgres-docker-hub.yml` by hand with a tag such as `18.6-1` when
+   `integration/authz/native/` changed since the last one; it pushes `alkemio/server-go-postgres:<tag>` and no
+   `latest`.
 
 ## Go conventions
 
