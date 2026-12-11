@@ -109,6 +109,10 @@ func logRefusal(ctx context.Context, err error, code string) uuid.UUID {
 }
 
 func presentTypedError(err error, gqlErr *gqlerror.Error, code string) string {
+	if errors.Is(err, app.ErrDuplicatePollOption) {
+		gqlErr.Message, gqlErr.Extensions["code"] = app.ErrDuplicatePollOption.Error(), "DUPLICATE_POLL_OPTION"
+		return "DUPLICATE_POLL_OPTION"
+	}
 	if errors.Is(err, app.ErrOfficeDocumentsNotAllowed) {
 		gqlErr.Message, gqlErr.Extensions["code"] = app.ErrOfficeDocumentsNotAllowed.Error(), "OFFICE_DOCUMENTS_NOT_ALLOWED"
 		return "OFFICE_DOCUMENTS_NOT_ALLOWED"
