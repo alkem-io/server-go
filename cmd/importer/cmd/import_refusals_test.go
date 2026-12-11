@@ -200,11 +200,15 @@ func TestImporterOperatorOperandsPublicCommand(t *testing.T) {
 		_, err := f.run(t, c.args...)
 		require.ErrorContains(t, err, c.want)
 	}
+	require.NoError(t, os.WriteFile(ring, []byte(`{"2":"malformed-fixture-key"}`), 0o600))
+	output, err := f.run(t, "--target-secretbox-key-file", ring)
+	require.ErrorContains(t, err, "SECRETBOX_KEYS requires base64-encoded keys")
+	require.NotContains(t, string(output), "malformed-fixture-key")
 	var untouched bool
 	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT to_regclass('public.entity') IS NULL`).Scan(&untouched))
 	require.True(t, untouched)
 	f.output = filepath.Join(missing, "import.json")
-	_, err := f.run(t)
+	_, err = f.run(t)
 	require.ErrorContains(t, err, "no such file or directory")
 	var committed bool
 	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT EXISTS(SELECT FROM entity WHERE entity_type='space')`).Scan(&committed))
