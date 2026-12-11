@@ -209,7 +209,11 @@ For example, `post.published.v1` produces `post_published`, `member.joined.v1` p
 
 Most purposes are `immediate` on every channel. The two conversation-message purposes are `digest` on push and email, and the reaction purpose is `leading` on email.
 
-Four purposes declare `source_privilege: READ_META`: `invitation_received`, `organization_invited_to_space`, `vc_invited` and `user_membership_space_community_joined` (which also carries the declined-application notice). They are addressed to actors outside the space: an invitee, the admins of an invited organization or virtual contributor, a declined applicant. Such an actor holds `READ_META` on the space, the card they are shown, but not `READ`: on a top-level space (`parent_rights_policy` `closed`) the invitee role grants `READ` only under `inherit`, and an applicant holds no role. `READ_META` lapses with the space as `READ` does, so an archived or deleted space reaches no one. Organization applications, associate joins and invitation outcomes addressed to organization admins require `GRANT` on the organization. Support fallback for applications still routes to the configured email destination.
+Five purposes declare `source_privilege: READ_META`. Four are membership notices (`invitation_received`, `organization_invited_to_space`, `vc_invited` and `user_membership_space_community_joined`, which also carries the declined-application notice). They reach invitees, admins of an invited organization or virtual contributor, and declined applicants who can see the space card. For a top-level space, the invitee role grants `READ` only when the space inherits rights. A declined application grants no role.
+
+The fifth purpose, `platform_admin_space_created`, reaches platform Support and License Managers who can see the new space's metadata, including when the space is private.
+
+Organization applications, associate joins and invitation outcomes addressed to organization admins require `GRANT` on the organization. Support fallback for applications still routes to the configured email destination.
 
 ### Intake
 
