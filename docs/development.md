@@ -323,9 +323,10 @@ The three `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_
 changes the committed diff from the merge base to `HEAD` carries — privilege checks (lines inside a call of a named
 evaluator entry point, or holding an `authz_privilege` value in a file under the two query directories or in a file
 that calls an entry point), rule rows, enum and guard lines, kernel files, evaluator functions in `db/schema.sql`, the
-actor binding, and every other changed `.go`, `.sql`, `.in` or `.tmpl` file. Generated files (sqlc and gqlgen output,
-`*.gen.*`, `migrations/`) are left out of every list, and so are other file types. Nothing consumes the output yet;
-it is meant for a later gate and for routing a change to the evaluator's code owner, so it over-reports on purpose.
+actor binding, and other changed code. The `.go`, `.sql`, `.in` and `.tmpl` extension filter applies to ordinary code.
+Rule rows under `db/seed/rules/` and files under `integration/authz/native/` are classified by path, including rule
+TSVs and `kernel.c`. Generated files (sqlc and gqlgen output, `*.gen.*`, `migrations/`) are excluded from every list.
+The report deliberately over-reports to support future checks and route changes to the evaluator's code owner.
 SQL, including SQL in Go strings and in dollar-quoted function bodies, is read with the gates' lexer (`sqlstmt`).
 A changed `.sql`, `.in` or `.tmpl` source it cannot read fails the run, and so does a `db/schema.sql` it cannot read;
 `db/guard-checks.sql` is listed by hunk without being read. A Go string or dollar-quoted body it cannot read does
