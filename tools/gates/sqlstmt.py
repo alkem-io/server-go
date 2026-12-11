@@ -102,6 +102,7 @@ def lex(text, line=1, psql=False):
     """Tokens of `text` (comments and whitespace dropped); `line` is the line number of text[0]. With psql=True a
     backslash outside quotes starts a psql meta-command, dropped to the end of its line (psql scripts)."""
     out, i, n = [], 0, len(text)
+    u_end = None   # where the last U& literal or identifier ends
 
     def emit(tok, start, stop):
         tok.pos, tok.end = start, stop
@@ -158,9 +159,7 @@ def lex(text, line=1, psql=False):
                     err('unterminated identifier')
                 emit(Tok('id', unicode_escapes(text[i + 3:j].replace('""', '"'), line), start_line, True),
                      i, j + 1)
-                line += text.count('\n', i, j + 1); i = j + 1
-                if re.match(r'\s*UESCAPE\b', text[i:], re.I):
-                    err('UESCAPE is not modelled')
+                line += text.count('\n', i, j + 1); i = u_end = j + 1
                 continue
             prefix = (m.group(1) or 'u').lower()
             q = i + (1 if m.group(1) else 2)
@@ -186,8 +185,8 @@ def lex(text, line=1, psql=False):
                 value = unicode_escapes(value, line) if prefix == 'u' else value
             emit(Tok('str', value, start_line), i, j)
             line += text.count('\n', i, j); i = j
-            if prefix == 'u' and re.match(r'\s*UESCAPE\b', text[i:], re.I):
-                err('UESCAPE is not modelled')
+            if prefix == 'u':
+                u_end = j
             continue
         if c == '"':
             j = text.find('"', i + 1)
@@ -216,7 +215,10 @@ def lex(text, line=1, psql=False):
             continue
         if IDENT_START.match(c):
             m = IDENT_REST.match(text, i + 1)
-            emit(Tok('id', text[i:m.end()].lower(), start_line), i, m.end()); i = m.end()
+            word = text[i:m.end()].lower()
+            if word == 'uescape' and out and out[-1].end == u_end:   # the next token, past blanks and comments
+                err('UESCAPE is not modelled')
+            emit(Tok('id', word, start_line), i, m.end()); i = m.end()
             continue
         m = NUMBER.match(text, i)
         if m and (c.isdigit() or (c == '.' and i + 1 < n and text[i + 1].isdigit())):
