@@ -240,9 +240,9 @@ rejects that list in production mode.
 offline tool: Core never imports or runs it.
 
 The source is a disposable PostgreSQL restore of a legacy database, prepared with the scripts in
-`deploy/import`. The target is a database that has had only the migration applied. The single subcommand is
-`importer import`; its flags name files that hold the source and target connection strings, the file storage
-configuration and the encryption keys (see `cmd/importer/actors/command.go`).
+`deploy/import`. `importer import` takes an empty target database and runs its migration. Flags name files
+holding the source and target connection strings, storage configuration and encryption keys (see
+`cmd/importer/actors/command.go`).
 
 The import runs as an ordered list of families defined in `cmd/importer/cmd/registry.go`: actors, spaces,
 catalogues, templates, accounts, membership, credentials, posts, rooms, audit entries, profiles, files, room
@@ -256,6 +256,64 @@ room is kept, every source room maps to it, and their histories are merged in ti
 or redaction never placed before the message it refers to. Merged rooms are listed in the report.
 
 The importer normalizes images the same way the File service does, so it is built with the `vips` tag.
+
+### Import using pre-migrated storage
+
+Use `--pre-migrated-storage-config` in place of `--legacy-storage-file`. Supply the native targets through
+`--file-storage-config` in either mode. The operator config has `manifest_file`, `mapping_dsn_file`, `capture_id`,
+and optional `legacy_origins` for resolving links. Set `capture_id` to the final legacy Core capture's exact name,
+such as `acceptance-20260101T000000Z`. Relative manifest and DSN file paths are resolved from the operator config.
+The auxiliary database grants the importer read access to `file_migration.name_map`.
+
+The manifest is JSON with `version: 1`, `capture_id`, `mapping_sha256`, the `ready` and `missing` row counts,
+and `targets` in the same format as the existing target list. Copy the bulk data ahead of cutover, then reconcile
+the final delta against the legacy database capture being imported. Publish the manifest once every target is
+complete. Keep the seal and the prepared objects immutable across import retries. The importer compares the
+destination names, adapter kinds, roots/endpoints and buckets with the manifest. Reads use the configured target order.
+
+`file_migration.name_map` has the following columns.
+
+| Column | Meaning |
+| --- | --- |
+| `legacy_key text PRIMARY KEY` | Exact legacy SHA3-256 name or CIDv0 key. Include legacy objects covered by the current import inventory, even without a file row, and explicitly account for final capture file keys with no bytes. |
+| `status text NOT NULL` | `ready` after every target is verified. `missing` after complete legacy inventories establish absence. |
+| `sha256 bytea` | The 32-byte digest of the stored bytes. The object lives at `aa/bb/<sha256-hex>` on each target. |
+| `size_bytes bigint` | Byte count of the stored data. |
+| `is_svg boolean` | Apply the importer's existing SVG sniff to the first 3072 bytes of the data stored on the target. |
+| `legacy_sha3_matches boolean` | For SHA3 names, record whether the old name matched the data. A mismatch is admissible for a volume object. Use null for CIDv0 objects. |
+
+Copy volume objects as stored and use verified plaintext from legacy replicas. For `missing`, leave the digest,
+size, SVG result and SHA3 observation null. The manifest hash is the lowercase SHA-256 of exactly this PostgreSQL
+COPY text stream, which encodes the binary digest as lowercase hex for transport.
+
+```sql
+COPY (
+  SELECT legacy_key,status,encode(sha256,'hex'),size_bytes,is_svg,legacy_sha3_matches
+  FROM file_migration.name_map ORDER BY legacy_key COLLATE "C"
+) TO STDOUT WITH (FORMAT text);
+```
+
+The importer registers the ready blobs and marks their replicas present in the file import transaction. The bulk
+path uses the mapping without downloading, hashing or copying ready objects. Confirmed missing objects follow
+the existing missing-bytes disposition. A missing map entry for a SHA3 or CIDv0 key used in the import, a seal
+mismatch, or an invalid ready row fails the run. The report counts prepared keys in the existing legacy inventory
+categories and counts distinct reused blobs under `EXT02/pre_migrated_unique_blobs`.
+
+Use the prepared replicas for the offline whiteboard and memo step too. Run the existing Node preparer from
+`cmd/importer/offline/wb-rehome` after installing its locked dependencies. The staging command reads and verifies
+only source document bodies and writes them under their legacy keys in a new private directory.
+
+```sh
+importer stage-document-snapshots --source-dsn-file source.dsn \
+  --file-storage-config targets.json --pre-migrated-storage-config prepared.json --out-dir snapshot-bodies
+node rehome.cjs source.dsn source.dsn snapshot-bodies prepared.json
+importer import --source-dsn-file source.dsn --target-dsn-file target.dsn \
+  --file-storage-config targets.json --pre-migrated-storage-config prepared.json --out receipt.json
+```
+
+Pass the usual capture-specific Synapse and encryption inputs when needed. A ready snapshot that cannot be
+read or verified stops staging. The importer still writes any new bytes it generates, including rewritten bodies.
+A retry takes fresh database restores and a new staging directory and can reuse the same sealed handoff.
 
 ## Quality gates
 
