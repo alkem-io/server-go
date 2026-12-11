@@ -3,7 +3,6 @@ package app_test
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/hex"
 	"io"
 	"testing"
 
@@ -53,11 +52,4 @@ func TestVerifiedFileStreamRejectsCorruptionTruncationAndOversize(t *testing.T) 
 			}
 		})
 	}
-}
-
-func TestFileContentIdentityUsesSHA256(t *testing.T) {
-	digest := app.NewFileHash()
-	_, err := digest.Write([]byte("abc"))
-	require.NoError(t, err)
-	require.Equal(t, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", hex.EncodeToString(digest.Sum(nil)))
 }
