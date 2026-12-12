@@ -66,7 +66,7 @@ PATH_READERS = (
     ("internal/adapter/imaging/testdata/", ("cmd/file",)),
     ("cmd/collaboration/internal/domain/service/testdata/", ("cmd/collaboration/test/e2e",)),
     ("cmd/importer/classify/testdata/", ("internal/testkit",)),
-    ("cmd/importer/files/testdata/", ("cmd/importer/cmd",)),
+    ("cmd/file/replication/db/migrations/", ("cmd/importer/files", "cmd/importer/cmd")),
     ("cmd/tools/gen-migration/bootcatalog/testdata/", ("cmd/tools/gen-migration/seed",)),
 )
 
