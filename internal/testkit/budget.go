@@ -27,11 +27,19 @@ import (
 	"github.com/alkem-io/server-go/internal/config"
 )
 
-const (
-	budgetFile         = "db/budgets.tsv"
-	BudgetWarmups      = 5
-	BudgetMeasurements = 50
-)
+const budgetFile = "db/budgets.tsv"
+
+// BudgetWarmups and BudgetMeasurements are how many requests a budget test sends. A wall-time gate needs five
+// warm-ups and fifty measurements for its p95. Where wall time is only reported (LATENCY_REPORT_ONLY, a -race
+// build) one of each is enough: the SQL count is asserted on every sample, cold and warm.
+var BudgetWarmups, BudgetMeasurements = budgetSampleCounts(config.IntegrationLatencyReportOnly() || raceEnabled)
+
+func budgetSampleCounts(reportOnly bool) (warmups, measurements int) {
+	if reportOnly {
+		return 1, 1
+	}
+	return 5, 50
+}
 
 type QueryBudget struct {
 	MaxSQL int
@@ -153,7 +161,7 @@ func AnalyzeBeforeBudget(t testing.TB, pool *pgxpool.Pool) {
 }
 
 // AssertBudget checks every request's SQL count and nearest-rank p95 of the
-// measured requests. Samples contain five warmups followed by fifty measurements;
+// measured requests. Samples contain BudgetWarmups warmups followed by BudgetMeasurements measurements;
 // callers time the real HTTP operation through reading its response body. Declared
 // controls make wall time report-only when their observed p95 leaves the baseline
 // range, as LATENCY_REPORT_ONLY and a -race build do; SQL counts remain enforced. Otherwise the usual wall-time gate.

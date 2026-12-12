@@ -125,9 +125,9 @@ func TestDeletePreflightOverHTTP(t *testing.T) {
 		for range 30 {
 			space(parent, nil)
 		}
-		samples := make([]testkit.BudgetSample, 0, 55)
+		samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
 		var result deletePreflightResult
-		for range 55 {
+		for range testkit.BudgetWarmups + testkit.BudgetMeasurements {
 			start := time.Now()
 			result = ask(admin, parent)
 			samples = append(samples, testkit.BudgetSample{SQLQueries: result.Extensions.SQL, Elapsed: time.Since(start)})
