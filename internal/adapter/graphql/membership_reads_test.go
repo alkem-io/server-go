@@ -136,8 +136,8 @@ func TestMembersPage500OverHTTP(t *testing.T) {
 	defaulted := ask(t, f.eco1Admin, page, map[string]any{"space": space})
 	require.Len(t, defaulted.Data.Members.Edges, 500, "first omitted takes the default 500")
 	require.NotEmpty(t, ask(t, f.outsider, page, map[string]any{"space": space, "first": 500}).Errors, "an outsider is refused the private roster")
-	samples := make([]testkit.BudgetSample, 0, 55)
-	for range 55 {
+	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
+	for range testkit.BudgetWarmups + testkit.BudgetMeasurements {
 		start := time.Now()
 		result := ask(t, f.eco1Admin, spaceCommunityMembersDocument, map[string]any{"space": space, "first": 500})
 		require.Empty(t, result.Errors)
@@ -154,11 +154,11 @@ func TestRosterAndRequestsWalkComplete(t *testing.T) {
 	f := newInviteFixture(t)
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role)
  SELECT (create_user_graph(NULL,'walk-'||g||'-'||gen_random_uuid()||'@test.invalid','Walk','Member','Walk Member '||g)->>'user_id')::uuid,$1,'member'
- FROM generate_series(1,1200) g`, f.space)
+ FROM generate_series(1,501) g`, f.space)
 	require.NoError(t, err)
-	invitees := make([]uuid.UUID, 0, 600)
+	invitees := make([]uuid.UUID, 0, 501)
 	rows, err := f.pool.Query(t.Context(), `SELECT (create_user_graph(NULL,'invitee-'||g||'-'||gen_random_uuid()||'@test.invalid',
- 'Walk','Invitee','Walk Invitee '||g)->>'user_id')::uuid FROM generate_series(1,600) g`)
+ 'Walk','Invitee','Walk Invitee '||g)->>'user_id')::uuid FROM generate_series(1,501) g`)
 	require.NoError(t, err)
 	for rows.Next() {
 		var id uuid.UUID
@@ -198,7 +198,7 @@ func TestRosterAndRequestsWalkComplete(t *testing.T) {
 	emailsShown := func(t *testing.T, viewer uuid.UUID) (ids map[uuid.UUID]bool, shown int) {
 		t.Helper()
 		rows, pages := walk(t, viewer, members, "members")
-		require.Equal(t, 4, pages)
+		require.Equal(t, 3, pages)
 		ids = map[uuid.UUID]bool{}
 		for _, raw := range rows {
 			var node struct {
@@ -217,12 +217,13 @@ func TestRosterAndRequestsWalkComplete(t *testing.T) {
 		return ids, shown
 	}
 	roster, shown := emailsShown(t, f.admin)
-	// members lists every role holder: the 1,200 members, the space's admin and the 600 invitees (their invitee role)
-	require.Len(t, roster, 1801)
-	require.Equal(t, 1201, shown, "the seeded READ_USER_PII gives the space admin its members' emails, not the invitees'")
+	// members lists every role holder: the 501 members, the space's admin and the 501 invitees (their invitee role).
+	// One more than a page of each is the least that crosses a page boundary inside both groups.
+	require.Len(t, roster, 1003)
+	require.Equal(t, 502, shown, "the seeded READ_USER_PII gives the space admin its members' emails, not the invitees'")
 	f.grant(t, f.admin, entity.PlatformID, "users-admin")
 	_, shown = emailsShown(t, f.admin)
-	require.Equal(t, 1801, shown, "READ_USER_PII through the users admin role shows every email")
+	require.Equal(t, 1003, shown, "READ_USER_PII through the users admin role shows every email")
 
 	requests, pages := walk(t, f.admin, `query($resource:UUID,$first:Int,$after:String){requests(resource:$resource,first:$first,after:$after){
  edges{node{id email}} pageInfo{hasNextPage endCursor}}}`, "requests")
@@ -234,5 +235,5 @@ func TestRosterAndRequestsWalkComplete(t *testing.T) {
 		require.False(t, seen[node.ID], "each request once")
 		seen[node.ID] = true
 	}
-	require.Len(t, seen, 600)
+	require.Len(t, seen, 501)
 }
