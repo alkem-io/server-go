@@ -251,13 +251,23 @@ func TestSetSubspaceDefaultTemplateOverHTTP(t *testing.T) {
 	}())
 	f.refused(t, set(f.admin, f.space, f.foreign), "DEFAULT_UNAVAILABLE") // unreadable to the caller
 	require.EqualValues(t, 0, bound())
-	// the bind itself (its HTTP answer: TestSetSubspaceDefaultTemplateAnswersTheBoundTemplateOverHTTP)
-	require.NoError(t, f.writes.SetTemplateDefault(f.as(f.admin), f.space, "subspace_default", nil, &f.template))
+	// the bind itself, and its answer
+	response := set(f.admin, f.space, f.template)
+	require.Empty(t, response.Errors)
+	require.JSONEq(t, `[{"slot":"subspace_default","template":{"id":"`+f.template.String()+`","about":{"displayName":"Subspace template"}}}]`,
+		string(response.Data["setTemplateDefault"]))
 	require.EqualValues(t, 1, bound())
 	require.EqualValues(t, f.template.String(), f.value(t, `SELECT template_id::text FROM template_default WHERE owner_entity_id=$1 AND slot='subspace_default'`, f.space))
 	stage := f.do(t, f.admin, `mutation($scope: UUID!, $stage: UUID!, $template: UUID!) { setTemplateDefault(scope: $scope, slot: "stage", stage: $stage, template: $template) { slot } }`,
 		map[string]any{"scope": f.space, "stage": uuid.New(), "template": f.template})
 	f.refused(t, stage, "VALIDATION") // the stage default's shape is undecided
+	// clearing with null
+	cleared := f.do(t, f.admin, `mutation($scope: UUID!) { setTemplateDefault(scope: $scope, slot: "subspace_default", template: null) { slot template { id } } }`,
+		map[string]any{"scope": f.space})
+	require.Empty(t, cleared.Errors)
+	require.EqualValues(t, 0, bound(), "clearing deletes the row, the slot inherits again")
+	f.refused(t, f.do(t, f.admin, `mutation($scope: UUID!) { setTemplateDefault(scope: $scope, slot: "no_such_slot", template: null) { slot } }`,
+		map[string]any{"scope": f.space}), "VALIDATION")
 }
 
 func TestUpdateSpaceSettingsSplitsFactsAndCoreKeysOverHTTP(t *testing.T) {
@@ -325,18 +335,6 @@ func TestUpdateSpaceAboutRenamesContentRoomsOverHTTP(t *testing.T) {
 	require.EqualValues(t, 2, f.value(t, `SELECT count(*) FROM label l JOIN choice c ON c.id=l.value_id WHERE l.entity_id=$1 AND c.value IN ('alpha','beta')`, f.space))
 }
 
-func TestSetTemplateDefaultClearsWithNullOverHTTP(t *testing.T) {
-	f := newSpaceWritesFixture(t)
-	require.NoError(t, f.writes.SetTemplateDefault(f.as(f.admin), f.space, "subspace_default", nil, &f.template))
-	cleared := f.do(t, f.admin, `mutation($scope: UUID!) { setTemplateDefault(scope: $scope, slot: "subspace_default", template: null) { slot template { id } } }`,
-		map[string]any{"scope": f.space})
-	require.Empty(t, cleared.Errors)
-	require.EqualValues(t, 0, f.value(t, `SELECT count(*) FROM template_default WHERE owner_entity_id=$1 AND slot='subspace_default'`, f.space),
-		"clearing deletes the row, the slot inherits again")
-	f.refused(t, f.do(t, f.admin, `mutation($scope: UUID!) { setTemplateDefault(scope: $scope, slot: "no_such_slot", template: null) { slot } }`,
-		map[string]any{"scope": f.space}), "VALIDATION")
-}
-
 func TestUpdateSpaceRefusalsAndWholeAttributesOverHTTP(t *testing.T) {
 	f := newSpaceWritesFixture(t)
 	update := func(caller uuid.UUID, arguments string, variables map[string]any) spaceWriteResponse {
@@ -386,14 +384,6 @@ func TestUpdateSpaceRefusalsAndWholeAttributesOverHTTP(t *testing.T) {
 }
 
 // The client's setTemplateDefault answers the bound template through the templates read (template read_meta_fields).
-func TestSetSubspaceDefaultTemplateAnswersTheBoundTemplateOverHTTP(t *testing.T) {
-	f := newSpaceWritesFixture(t)
-	response := f.do(t, f.admin, setSubspaceDefaultDocument, map[string]any{"scope": f.space, "template": f.template})
-	require.Empty(t, response.Errors)
-	require.JSONEq(t, `[{"slot":"subspace_default","template":{"id":"`+f.template.String()+`","about":{"displayName":"Subspace template"}}}]`,
-		string(response.Data["setTemplateDefault"]))
-}
-
 // The client's space page shell (client-web SpacePageShell.v2.graphql, verbatim): the settings tab mounts on it, so it
 // must pass the preflight whole, with the banner's aspect ratio (FileRef.aspectRatio) and the host's
 // account (Space.host, Actor.account).
