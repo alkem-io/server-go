@@ -3,16 +3,17 @@
 # opened passes: GitHub lets nobody approve their own. Evaluator functions in db/schema.sql are not covered: the check
 # goes by path.
 #
-# The decision is made only on pull_request_target, which runs this file as it is on the base branch and checks out no
-# code, so a pull request cannot edit the job it is judged by. `edited` is listed because a change of base branch
-# changes the diff. A review runs the workflow from the pull request's own merge commit, so that event decides nothing:
-# it only asks for the decision to be made again.
+# The decision is made only on pull_request, which checks out no code. GitHub refuses to start pull_request_target on a
+# public repository unless an Actions policy allows it, so this file runs as it is in the pull request: a pull request
+# that edits this file changes the job it is judged by, and that edit shows in its diff. `edited` is listed because a
+# change of base branch changes the diff. A review decides nothing: it only asks for the decision to be made again.
 #
 # This is a check, not a lock. It blocks a merge only where branch protection requires it, and whoever can push a
-# workflow can publish a check of the same name. Requiring this file through an organization ruleset closes that.
+# workflow can publish a check of the same name. Requiring this file through an organization ruleset closes both that
+# and the edit above.
 name: Authorization approval
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited]
   pull_request_review:
     types: [submitted, dismissed]
@@ -23,7 +24,7 @@ env:
   PR: ${{ github.event.pull_request.number }}
 jobs:
   authz-approval:
-    if: ${{ github.event_name == 'pull_request_target' }}
+    if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
@@ -69,8 +70,8 @@ jobs:
           echo "$touched"
           exit 1
 
-  # Runs the decision above again after a review, from the run that was started on the base branch. On a pull request
-  # from a fork the token cannot do this: re-run the authz-approval job by hand after the approval.
+  # Runs the decision above again after a review, from the run that the pull request's last push started. On a pull
+  # request from a fork the token cannot do this: re-run the authz-approval job by hand after the approval.
   rerun-after-review:
     if: ${{ github.event_name == 'pull_request_review' }}
     runs-on: ubuntu-latest
@@ -82,10 +83,10 @@ jobs:
       - name: Re-run the approval check of the head commit
         run: |
           set -euo pipefail
-          run=$(gh run list --repo "$REPO" --workflow authz-approval.yml --event pull_request_target --commit "$HEAD" \
+          run=$(gh run list --repo "$REPO" --workflow authz-approval.yml --event pull_request --commit "$HEAD" \
             --limit 1 --json databaseId --jq '.[0].databaseId // empty')
           if [[ -z $run ]]; then
-            # Nothing to re-run: the check starts with the next push, or this workflow is not on the base branch yet.
+            # Nothing to re-run: the check starts with the next push.
             echo "::notice::No approval check has run for $HEAD yet."
             exit 0
           fi
