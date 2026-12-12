@@ -143,6 +143,7 @@ Run `make <target>` from the repository root.
 | `test` | The full test suite with the race detector, then the Python tests under `bench/etl`. Requires live services (see [Tests](#tests)). |
 | `test-coverage`, `check-coverage` | The suite with a coverage profile; `check-coverage` also applies the ratchet. |
 | `test-collaboration` | Builds the File binary and runs the Collaboration round-trip integration test against it. |
+| `test-collaboration-e2e` | Installs the JavaScript client's packages and runs the `e2e`-tagged Collaboration tests; fails when one is skipped. Needs Node. |
 | `lint` | `go vet` and golangci-lint through `scripts/lint-go.py`. |
 | `generate` | All generators in dependency order: `gen-migration`, `gen-registry`, `gen-connections`, `sqlc`, `gqlgen`. |
 | `drift-checks` | Fails when any generated file differs from what its generator produces. |

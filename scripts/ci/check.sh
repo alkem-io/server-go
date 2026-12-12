@@ -59,7 +59,7 @@ case $1 in
         # parallel first.
         export GOFLAGS="${GOFLAGS:-} -p=1"
         bash scripts/coverage.sh
-        if [[ $2 == rest ]]; then make test-collaboration; fi
+        if [[ $2 == rest ]]; then make test-collaboration test-collaboration-e2e; fi
         ;;
     coverage)
         profiles=()

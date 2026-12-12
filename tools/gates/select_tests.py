@@ -198,7 +198,7 @@ def changed_paths(base):
 
 
 def load_graph():
-    out = subprocess.check_output(["go", "list", "-test", "-tags=integration", "-json=ImportPath,Deps", "./..."], text=True)
+    out = subprocess.check_output(["go", "list", "-test", "-tags=integration,e2e", "-json=ImportPath,Deps", "./..."], text=True)
     decoder, packages, position = json.JSONDecoder(), [], 0
     while position < len(out):
         if out[position].isspace():
