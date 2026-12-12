@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/alkem-io/server-go/cmd/importer/actors"
+	"github.com/alkem-io/server-go/cmd/importer/files"
 	"github.com/alkem-io/server-go/internal/config"
 )
 
@@ -26,7 +27,7 @@ func main() {
 
 func run(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: importer import [flags]")
+		return fmt.Errorf("usage: importer import|stage-document-snapshots [flags]")
 	}
 	switch args[0] {
 	case "import":
@@ -41,7 +42,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return actors.Command(ctx, args[1:], out, func(dependencies actors.Inputs) []actors.Family {
 			return registeredFamilies(dependencies, inputs.Shared.PlatformTimezone, inbox)
 		})
+	case "stage-document-snapshots":
+		return files.StageSnapshotsCommand(ctx, args[1:], out)
 	default:
-		return fmt.Errorf("unknown subcommand %q (usage: importer import [flags])", args[0])
+		return fmt.Errorf("unknown subcommand %q (usage: importer import|stage-document-snapshots [flags])", args[0])
 	}
 }

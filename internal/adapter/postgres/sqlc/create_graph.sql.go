@@ -684,10 +684,11 @@ func (q *Queries) InsertGraphPack(ctx context.Context, arg InsertGraphPackParams
 const InsertGraphReadAssistantCapabilities = `-- name: InsertGraphReadAssistantCapabilities :execrows
 INSERT INTO label(entity_id,value_id,sort_order)
 SELECT $1::uuid,c.id,(row_number() OVER (ORDER BY c.sort_order,c.value))::integer-1
-FROM choice c JOIN choice_set s ON s.id=c.choice_set_id AND s.owner_entity_id IS NULL
-JOIN attribute_type a ON a.id=s.attribute_type_id AND a.namespace='core' AND a.name='assistant_capabilities'
- AND a.kind='choice_set'
-WHERE c.settings->>'kind'='READ'
+FROM choice c
+WHERE c.choice_set_id=ANY(ARRAY(
+ SELECT s.id FROM choice_set s WHERE s.owner_entity_id IS NULL AND s.attribute_type_id=(
+  SELECT a.id FROM attribute_type a WHERE a.namespace='core' AND a.name='assistant_capabilities' AND a.kind='choice_set')
+)) AND c.settings->>'kind'='READ'
 `
 
 // A new user's assistant may use every READ capability (legacy S:user.service.ts:504-510): the user's selection over

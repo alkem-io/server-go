@@ -50,7 +50,7 @@ func (u Unbound) FileStorageTargets(ctx context.Context) ([]sqlc.StorageTarget, 
 	return u.q.FileStorageTargets(ctx, false)
 }
 func (u Unbound) LoadPublicConfig(ctx context.Context) ([]sqlc.LoadPublicConfigRow, error) {
-	return u.q.LoadPublicConfig(ctx)
+	return u.q.LoadPublicConfig(ctx, []string{"outbox", "notification"})
 }
 
 func (u Unbound) ReadPublicAIEngines(ctx context.Context) ([]sqlc.ReadPublicAIEnginesRow, error) {
