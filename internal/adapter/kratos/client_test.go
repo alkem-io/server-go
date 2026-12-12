@@ -187,11 +187,10 @@ func TestSecondFactorWaysReadsOnlyKeyMetadataAndKeepsCountBounded(t *testing.T) 
 		<-r.Context().Done()
 	}))
 	t.Cleanup(server.Close)
-	require.Equal(t, 5*time.Second, kratos.ShortenAdminDeadline(t, 300*time.Millisecond))
 	start := time.Now()
 	_, err := kratos.NewClient(server.URL, server.URL).SecondFactorWays(t.Context(), id)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.InDelta(t, 0.3, time.Since(start).Seconds(), 0.25)
+	require.InDelta(t, 5, time.Since(start).Seconds(), 1)
 }
 
 // certificate is a synthetic signing certificate whose subject carries serial, if any.
