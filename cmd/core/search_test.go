@@ -220,8 +220,8 @@ func TestSearchFoundationOverHTTP(t *testing.T) {
 	require.Equal(t, parent, roots.Hits[0].Node.ID)
 	params["types"] = []string{"SUBSPACE"}
 
-	samples := make([]testkit.BudgetSample, 0, 55)
-	for range 55 {
+	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
+	for range testkit.BudgetWarmups + testkit.BudgetMeasurements {
 		start := time.Now()
 		_, reply := open(ctx, outsider, params)
 		require.Empty(t, reply.Errors)
