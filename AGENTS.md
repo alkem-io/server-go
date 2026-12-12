@@ -20,7 +20,7 @@ builds six binaries: Core (`cmd/core`: GraphQL, sessions, Matrix client-server r
 File (`cmd/file`), Collaboration (`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`), the
 importer (`cmd/importer/cmd`) and `cmd/kratos-capture`.
 
-`cmd/collaboration` and the two directories under `cmd/file` are imported code with their own layout. Each
+`cmd/collaboration` and the four directories under `cmd/file` are imported code with their own layout. Each
 of the two trees has an `AGENTS.md`; read it before working there.
 
 **Stack**: Go (version from `go.mod`), chi, gqlgen (GraphQL), pgx/v5 with sqlc (PostgreSQL 18 plus the native

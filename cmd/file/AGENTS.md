@@ -10,17 +10,20 @@ Read the root [AGENTS.md](../../AGENTS.md) first; its rules apply here. This pag
 | `*.go` here | root | it is the binary (`/bin/alkemio-file`) | root `make lint`, `make test`, `make vips-check` |
 | `wopi-service/` | root | yes, mounted when `WOPI_COLLABORA_URL` is set | the same |
 | `trust-gateway/` | root | yes, with the `vips` tag and a `TRUST_GATEWAY_*` setting | the same; `trust-gateway/e2e/` is excluded from the root test runs |
+| `file-service/` | its own `go.mod` | no, kept as source | its own `Makefile`, run from that directory |
+| `replication/` | its own `go.mod` | no, kept as source | its own `Makefile`, run from that directory |
 | `memo-fonts/` | — | fonts for memo PDFs | — |
 
 ## What differs from the rest of the repository
 
 - **Imported code is adapted, not rewritten.** In `wopi-service` and `trust-gateway` the protocol and
   transport code is the import; the adapters behind it use this repository's `file` and `blob` tables and ask
-  Core for authorization. Keep changes small and in the style of the file you are in. Neither
-  directory is a template for new packages.
-- **Blob replication is this binary's own.** The File binary replicates blobs itself
-  (`internal/app/file_replication.go`). The upstream `file-service` and `replication` trees are no longer
-  kept here; [IMPORTED.md](IMPORTED.md) names the commits they came from.
+  Core for authorization. Keep changes small and in the style of the file you are in. None of the four
+  directories is a template for new packages.
+- **Check which module you are in.** The root `go build ./...`, tests, coverage and CI do not cover
+  `file-service/` and `replication/`. A change there is built and tested from inside that directory, and a
+  green root build says nothing about it. The File binary does its own blob replication
+  (`internal/app/file_replication.go`); it does not use the `replication` module.
 - **libvips.** The File binary needs CGO and the `vips` build tag. Without them `go build ./...` compiles the
   untagged files only, so code behind the tag is not checked. Run `make vips-check` from the repository root
   after changing this directory.

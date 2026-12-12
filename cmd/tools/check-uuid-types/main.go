@@ -27,7 +27,7 @@ var uuidMapValue = regexp.MustCompile(`(?i)\b(?:uuid|uuids?|ids?)\b`)
 
 func main() {
 	flag.Parse()
-	os.Exit(run(".", os.Stdout, os.Stderr, "cmd/file/wopi-service",
+	os.Exit(run(".", os.Stdout, os.Stderr, "cmd/file/file-service", "cmd/file/wopi-service", "cmd/file/replication",
 		"cmd/file/trust-gateway/internal", "cmd/file/trust-gateway/e2e"))
 }
 

@@ -94,7 +94,8 @@ RUN set -eu; arch=$(case "$TARGETARCH" in arm64) echo aarch64;; amd64) echo x86_
     done; \
     mkdir -p /storage
 
-# ── File builder: CGO against the target's libvips (the imaging pipeline) and the SDK's bundled musl signer library. Core stays CGO-free. On a build host of the target's architecture
+# ── File builder: CGO against the target's libvips (the imaging pipeline; the legacy file-service build,
+# cmd/file/file-service/Dockerfile) and the SDK's bundled musl signer library. Core stays CGO-free. On a build host of the target's architecture
 # the link is native; arm64 on an amd64 host is the spike's cross-link: clang and LLD against the aarch64 sysroot, PIE as Alpine's
 # clang links (receipts/link-spike.md).
 FROM --platform=$BUILDPLATFORM ${DOCKERHUB_LIBRARY}golang:${GO_VERSION}-alpine${ALPINE_VERSION} AS file-builder
