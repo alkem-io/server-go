@@ -173,17 +173,18 @@ var importerBuild struct {
 
 // importerBinary builds cmd/importer/cmd once per test process. Every fixture names the binary and few tests start
 // it, so a build per fixture was most of a fixture's cost. The file lives at one path per checkout, replaced by
-// rename, so a second test process finds a whole binary and no run leaves another copy behind.
+// rename, so a second test process finds a whole binary and no run leaves another copy behind. The importer is built
+// with the test binary's own vips tag: without it the importer has no image processor and imports no picture.
 func importerBinary(t *testing.T, root string) string {
 	t.Helper()
 	importerBuild.once.Do(func() {
 		checkout := sha256.Sum256([]byte(root))
-		dir := filepath.Join(os.TempDir(), fmt.Sprintf("alkemio-importer-test-%x", checkout[:8]))
+		dir := filepath.Join(os.TempDir(), fmt.Sprintf("alkemio-importer-test-%x%s", checkout[:8], importerBuildTags))
 		if importerBuild.err = os.MkdirAll(dir, 0o700); importerBuild.err != nil {
 			return
 		}
 		built := filepath.Join(dir, fmt.Sprintf("importer.%d", os.Getpid()))
-		build := exec.Command("go", "build", "-o", built, "./cmd/importer/cmd") // #nosec G204 -- fixed source package; output under the temporary directory.
+		build := exec.Command("go", "build", "-tags", importerBuildTags, "-o", built, "./cmd/importer/cmd") // #nosec G204 -- fixed source package; output under the temporary directory.
 		build.Dir = root
 		if importerBuild.output, importerBuild.err = build.CombinedOutput(); importerBuild.err != nil {
 			return
