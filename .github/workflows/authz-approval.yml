@@ -90,4 +90,13 @@ jobs:
             echo "::notice::No approval check has run for $HEAD yet."
             exit 0
           fi
-          gh run rerun "$run" --repo "$REPO"
+          # A run that another review just restarted refuses a re-run while it is going, and it may have read the
+          # reviews before this one arrived. Wait for it to finish, then ask again.
+          for _ in 1 2 3 4 5; do
+            if gh run rerun "$run" --repo "$REPO"; then
+              exit 0
+            fi
+            gh run watch "$run" --repo "$REPO" >/dev/null || true
+          done
+          echo "::error::The approval check $run could not be re-run. Re-run its authz-approval job by hand."
+          exit 1
