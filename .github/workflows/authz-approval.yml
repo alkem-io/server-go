@@ -28,8 +28,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
+    # One group for each head commit: a re-run for an earlier commit cannot cancel the check of the current one.
     concurrency:
-      group: authz-approval-${{ github.event.pull_request.number }}
+      group: authz-approval-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
       cancel-in-progress: true
     env:
       MAINTAINER: antst
@@ -79,15 +80,22 @@ jobs:
       actions: write
     env:
       HEAD: ${{ github.event.pull_request.head.sha }}
+      BASE: ${{ github.event.pull_request.base.ref }}
     steps:
       - name: Re-run the approval check of the head commit
         run: |
           set -euo pipefail
-          run=$(gh run list --repo "$REPO" --workflow authz-approval.yml --event pull_request --commit "$HEAD" \
-            --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          # Two pull requests can share a head commit, and the decision reads the files and reviews of the pull request
+          # its run was started for. Take the newest run started for this pull request and this base branch.
+          runs="repos/$REPO/actions/workflows/authz-approval.yml/runs"
+          # shellcheck disable=SC2016  # $ENV is read by jq, not by the shell
+          mine='select(any(.pull_requests[]; .number == ($ENV.PR | tonumber) and .base.ref == $ENV.BASE))'
+          run=$(gh api "$runs?event=pull_request&head_sha=$HEAD&per_page=100" \
+            --jq "[.workflow_runs[] | $mine] | .[0].id // empty")
           if [[ -z $run ]]; then
-            # Nothing to re-run: the check starts with the next push.
-            echo "::notice::No approval check has run for $HEAD yet."
+            # Nothing to re-run: the check starts with the next push. A run for a pull request from a fork does not
+            # name its pull request, so it is not found either.
+            echo "::notice::No approval check has run for pull request $PR at $HEAD yet."
             exit 0
           fi
           # A run that another review just restarted refuses a re-run while it is going, and it may have read the
