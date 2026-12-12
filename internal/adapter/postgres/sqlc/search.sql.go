@@ -215,13 +215,21 @@ WITH RECURSIVE spine AS (
  SELECT p.id, p.parent_id, p.entity_type, (p.authoring_scope_id IS NOT NULL)
  FROM spine s
  CROSS JOIN LATERAL (SELECT id, entity_type, parent_id, handle, authoring_scope_id, created_by, created_at, updated_at FROM entity p WHERE p.id=s.parent_id AND p.id<>s.id OFFSET 0) p
-), tags AS (
- SELECT l.entity_id, array_agg(c.value ORDER BY l.sort_order, c.value)::text[] AS values
+), tag_labels AS MATERIALIZED (
+ SELECT l.entity_id,l.value_id,l.sort_order
  FROM unnest($1::uuid[]) i(id)
  CROSS JOIN LATERAL (SELECT l.entity_id, l.value_id, l.actor_id, l.sort_order, l.created_at FROM label l
   WHERE $2::boolean AND l.entity_id=i.id AND l.actor_id IS NULL OFFSET 0) l
- CROSS JOIN LATERAL (SELECT c.id, c.choice_set_id, c.value, c.description, c.sort_order, c.settings, c.created_by FROM choice c WHERE c.id=l.value_id OFFSET 0) c
- CROSS JOIN LATERAL (SELECT s.attribute_type_id FROM choice_set s WHERE s.id=c.choice_set_id OFFSET 0) cs
+), tag_values AS MATERIALIZED (
+ SELECT c.id,c.value,c.choice_set_id FROM choice c
+ WHERE c.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_labels l))
+), tag_sets AS MATERIALIZED (
+ SELECT s.id,s.attribute_type_id FROM choice_set s
+ WHERE s.id=ANY(ARRAY(SELECT DISTINCT v.choice_set_id FROM tag_values v))
+), tags AS (
+ SELECT l.entity_id, array_agg(c.value ORDER BY l.sort_order, c.value)::text[] AS values
+ FROM tag_labels l JOIN tag_values c ON c.id=l.value_id
+ JOIN tag_sets cs ON cs.id=c.choice_set_id
  WHERE cs.attribute_type_id=(SELECT t.id FROM attribute_type t WHERE t.namespace='core' AND t.name='tags')
  GROUP BY l.entity_id
 ), services AS (
@@ -333,10 +341,9 @@ func (q *Queries) SearchSpineRows(ctx context.Context, arg SearchSpineRowsParams
 }
 
 const SearchStageOwner = `-- name: SearchStageOwner :many
-SELECT s.owner_entity_id FROM choice c
-JOIN choice_set s ON s.id=c.choice_set_id
-JOIN attribute_type t ON t.id=s.attribute_type_id AND t.namespace='core' AND t.name='stage'
-WHERE c.id=$1::uuid
+SELECT s.owner_entity_id FROM choice_set s
+WHERE s.id=(SELECT c.choice_set_id FROM choice c WHERE c.id=$1::uuid)
+ AND s.attribute_type_id=(SELECT t.id FROM attribute_type t WHERE t.namespace='core' AND t.name='stage')
 `
 
 // The entity owning the choice set a core/stage choice belongs to; no row when the id is no stage.

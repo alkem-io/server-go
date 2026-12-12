@@ -449,7 +449,8 @@ func (n planNode) provesKey(keys indexKeyLookup) bool {
 
 func (n planNode) matchingScans(id scanIdentity) []planNode {
 	var matches []planNode
-	if id == (scanIdentity{n.Schema, n.Relation, n.Alias}) {
+	// ModifyTable names the target as well as its child scan. Only the child reads it.
+	if strings.HasSuffix(n.Kind, " Scan") && id == (scanIdentity{n.Schema, n.Relation, n.Alias}) {
 		matches = append(matches, n)
 	}
 	for _, child := range n.Children {
@@ -971,6 +972,7 @@ func TestSQLPlanStructuralKeyProof(t *testing.T) {
 	const tenant = "(w.tenant_id = $1)"
 	const event = "(w.event_name = $2)"
 	keyed := planNode{Kind: "Index Scan", Schema: "public", Relation: "widget", Alias: "w", Index: "widgets_tenant", IndexCond: tenant}
+	write := planNode{Kind: "ModifyTable", Schema: keyed.Schema, Relation: keyed.Relation, Alias: keyed.Alias, Children: []planNode{keyed}}
 	residual, composite, unique, array, broad, constant, outer := keyed, keyed, keyed, keyed, keyed, keyed, keyed
 	residual.Filter = event
 	composite.Index, composite.IndexCond = "widgets_tenant_event", "("+tenant+" AND "+event+")"
@@ -1034,6 +1036,7 @@ func TestSQLPlanStructuralKeyProof(t *testing.T) {
 		{"AND with unbounded sibling", and, false}, {"single keyed bitmap leaf", single, true}, {"trailing composite key only", trailing, false},
 		{"composite range with trailing equality", compositeRange, false},
 		{"GetPlans scope range", getPlans, true}, {"CheckConversationCreation bitmap", conversation, true}, {"MaterializeActivity bitmap", activity, true},
+		{"write with one keyed scan", write, true},
 		{"ambiguous scan identity", planNode{Children: []planNode{keyed, keyed}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
