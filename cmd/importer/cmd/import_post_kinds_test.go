@@ -199,7 +199,8 @@ func TestImporterPostKindsPublicCommand(t *testing.T) {
 	var previewFile uuid.UUID
 	q(`SELECT preview_file_id FROM document WHERE id=$1`, []any{memo}, &previewFile)
 	require.Equal(t, preview, previewFile)
-	require.Equal(t, doc{officeResponse, "office_sheet", "content", "admins", json.RawMessage(`{"original_mime": "text/csv"}`)}, readDoc(office))
+	require.Equal(t, doc{officeResponse, "office_sheet", "content", "contributors", json.RawMessage(`{"original_mime": "text/csv"}`)}, readDoc(office),
+		"an office document has no legacy policy and takes the type default, contributors, as legacy let contributors edit it")
 	var startingCreator uuid.UUID
 	q(`SELECT e.created_by FROM document d JOIN entity e ON e.id=d.id WHERE e.parent_id=$1 AND d.role='response_default' AND d.doc_type='excalidraw'`,
 		[]any{board}, &startingCreator)

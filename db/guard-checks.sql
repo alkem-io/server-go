@@ -362,7 +362,7 @@ INSERT INTO credential(actor_id,resource_id,role) VALUES('00000000-0000-0000-000
 SELECT create_entity_with_profile('document','00000000-0000-0000-0000-000000000040',
   'guard-document-061','Guard document',p_doc_type=>'excalidraw',
   p_id=>'00000000-0000-0000-0000-000000000061',p_created_by=>'00000000-0000-0000-0000-00000000000b');
--- update_policy is the content_update fact; the factory wrote its type default admins.
+-- update_policy is the content_update fact; the factory wrote its type default contributors.
 INSERT INTO document (id, doc_type)
 VALUES ('00000000-0000-0000-0000-000000000061','excalidraw');
 -- Historical INSERT and prospective admission are distinct; reparent keeps its physical parent check.
