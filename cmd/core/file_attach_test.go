@@ -38,7 +38,6 @@ import (
 // fileFixture is core's composition serving GraphQL (with its SQL statistics) over a private space with an administrator, a
 // member and an outsider, and a gallery post in the space.
 type fileFixture struct {
-	uploadKey               config.UploadSigning
 	pool                    *pgxpool.Pool
 	served                  http.Handler
 	faults                  *fileFaults
@@ -95,7 +94,6 @@ func newFileFixture(t *testing.T, mount ...func(*app.Services, *postgres.Store))
 	require.NoError(t, err)
 	t.Cleanup(serving.Close)
 	cfg := &config.Config{}
-	coreUploadKey(t, cfg)
 	cfg.Bootstrap.DefaultFlowStates = []string{"Backlog", "Done"}
 	cfg.Public.KratosPublicBaseURL = "https://example.test/ory/kratos/public"
 	cfg.Public.Boot.AuthProviders = []string{}
@@ -105,12 +103,11 @@ func newFileFixture(t *testing.T, mount ...func(*app.Services, *postgres.Store))
 	store := postgres.NewStore(pgscope.New(serving), config.DefaultCorePolicy())
 	services, err := buildSpacesServices(t.Context(), serving, store, cfg, zap.NewNop())
 	require.NoError(t, err)
-	services.outbox.poll = fixtureOutboxPoll
 	require.NoError(t, services.bootstrap(t.Context(), store, cfg, zap.NewNop()))
 	for _, configure := range mount {
 		configure(services.Services, store)
 	}
-	f := &fileFixture{pool: pool, faults: faults, uploadKey: cfg.Upload, served: graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
+	f := &fileFixture{pool: pool, faults: faults, served: graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
 		Resolvers: &resolver.Resolver{Svc: services.Services, Cfg: cfg}, Directives: resolver.Directives()}), true, false)}
 	users := make([]uuid.UUID, 3)
 	require.NoError(t, pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {

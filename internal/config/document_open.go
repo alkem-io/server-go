@@ -3,7 +3,6 @@ package config
 import (
 	"crypto/ed25519"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -50,7 +49,7 @@ func loadDocumentOpen(inputs *Inputs) (DocumentOpen, error) {
 	if collab.TTL, err = parseSessionDuration("COLLAB_SESSION_TTL", ttl); err != nil {
 		return result, err
 	}
-	if collab.KeyID, collab.PrivateKey, err = fileSigningKey("COLLAB_SESSION_KEY_ID", "COLLAB_SESSION_SIGNING_KEY", keyID, os.Getenv("COLLAB_SESSION_SIGNING_KEY")); err != nil {
+	if collab.KeyID, collab.PrivateKey, err = fileSigningKey("COLLAB_SESSION_KEY_ID", "COLLAB_SESSION_SIGNING_KEY", keyID); err != nil {
 		return result, err
 	}
 	result.Collab = collab

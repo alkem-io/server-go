@@ -19,10 +19,14 @@ func TestUploadSigningKeyRefusesMissingMalformedAndInconsistentPrivateKeys(t *te
 		{"upload", base64.StdEncoding.EncodeToString(private[:32])},
 		{"upload", base64.StdEncoding.EncodeToString(inconsistent)},
 	} {
-		_, _, err := UploadSigning{Name: tc.kid, Private: tc.key}.Key()
+		t.Setenv("UPLOAD_KEY_ID", tc.kid)
+		t.Setenv("UPLOAD_PRIVATE_KEY", tc.key)
+		_, _, err := UploadSigningKey()
 		require.Error(t, err)
 	}
-	kid, key, err := UploadSigning{Name: "upload", Private: base64.StdEncoding.EncodeToString(private)}.Key()
+	t.Setenv("UPLOAD_KEY_ID", "upload")
+	t.Setenv("UPLOAD_PRIVATE_KEY", base64.StdEncoding.EncodeToString(private))
+	kid, key, err := UploadSigningKey()
 	require.NoError(t, err)
 	require.Equal(t, "upload", kid)
 	require.Equal(t, private, key)

@@ -463,7 +463,7 @@ func mountAvatarRepairFile(t *testing.T, f *fileFixture, store *postgres.Store, 
 	command.Env = append(os.Environ(), "DATABASE_URL="+runtimeStartupDatabase(t, f.pool), "CORE_INTERNAL_URL="+access.URL,
 		"FILE_PORT="+strconv.Itoa(port), "FILE_INTERNAL_ADDRESS="+private, "FILE_CACHE_DIR="+t.TempDir(),
 		"FILE_CACHE_BYTES=1048576", "FILE_STORAGE_CREDENTIALS=", "FILE_REPLICA_INTERVAL=10s",
-		"DB_TRANSACTION_TIMEOUT=30s", "UPLOAD_PUBLIC_KEYS="+coreUploadPublicKeys(t, f.uploadKey))
+		"DB_TRANSACTION_TIMEOUT=30s", "UPLOAD_PUBLIC_KEYS="+coreUploadPublicKeys(t))
 	log, err := os.Create(filepath.Join(t.TempDir(), "file.log"))
 	require.NoError(t, err)
 	command.Stdout, command.Stderr = log, log

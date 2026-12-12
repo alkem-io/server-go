@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -28,21 +29,38 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
+// TestMain gives the test process an upload signing key before any test runs. Core reads the key from the environment,
+// and a test that sets the environment itself cannot run in parallel; the tests built on the file fixture use this key
+// and can. A test that needs a key of its own still sets one with coreUploadKey, which restores this one when it ends.
+func TestMain(m *testing.M) {
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	for name, value := range map[string]string{"UPLOAD_KEY_ID": "core-upload-test", "UPLOAD_PRIVATE_KEY": base64.StdEncoding.EncodeToString(private)} {
+		if err := os.Setenv(name, value); err != nil {
+			panic(err)
+		}
+	}
+	os.Exit(m.Run())
+}
+
 // coreUploadKey gives core the dedicated upload signing key requestUpload needs.
-func coreUploadKey(t *testing.T, cfg *config.Config) ed25519.PublicKey {
+func coreUploadKey(t *testing.T) ed25519.PublicKey {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	cfg.Upload = config.UploadSigning{Name: "core-upload-test", Private: base64.StdEncoding.EncodeToString(private)}
+	t.Setenv("UPLOAD_KEY_ID", "core-upload-test")
+	t.Setenv("UPLOAD_PRIVATE_KEY", base64.StdEncoding.EncodeToString(private))
 	return public
 }
 
 // coreUploadPublicKeys is the file container's UPLOAD_PUBLIC_KEYS for the key coreUploadKey gave core.
-func coreUploadPublicKeys(t *testing.T, upload config.UploadSigning) string {
+func coreUploadPublicKeys(t *testing.T) string {
 	t.Helper()
-	private, err := base64.StdEncoding.DecodeString(upload.Private)
+	private, err := base64.StdEncoding.DecodeString(os.Getenv("UPLOAD_PRIVATE_KEY"))
 	require.NoError(t, err)
-	keys, err := json.Marshal(map[string]string{upload.Name: base64.StdEncoding.EncodeToString(ed25519.PrivateKey(private).Public().(ed25519.PublicKey))})
+	keys, err := json.Marshal(map[string]string{os.Getenv("UPLOAD_KEY_ID"): base64.StdEncoding.EncodeToString(ed25519.PrivateKey(private).Public().(ed25519.PublicKey))})
 	require.NoError(t, err)
 	return string(keys)
 }
@@ -53,7 +71,7 @@ func coreUploadPublicKeys(t *testing.T, upload config.UploadSigning) string {
 func TestRequestUploadSignsATokenTheFileContainerAccepts(t *testing.T) {
 	pool := testkit.RegistryDatabase(t)
 	cfg := &config.Config{}
-	public := coreUploadKey(t, cfg)
+	public := coreUploadKey(t)
 	cfg.Public.KratosPublicBaseURL = "https://example.test/ory/kratos/public"
 	cfg.Public.Boot.AuthProviders = []string{}
 	cfg.Public.Boot.Links = []byte(`[{"key":"terms","url":"https://example.test/terms"},{"key":"privacy","url":"https://example.test/privacy"},{"key":"support","url":"https://example.test/support"},{"key":"documentation","url":"https://example.test/docs"},{"key":"domain","url":"https://example.test"}]`)

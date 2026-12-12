@@ -104,7 +104,7 @@ WHERE kind='outbox' AND options->'bindings' ? 'notifications'`)
 	require.NoError(t, err)
 	publicKey := "fixture-public-vapid-key"
 	var cfg config.Config
-	coreUploadKey(t, &cfg)
+	coreUploadKey(t)
 	cfg.Public.KratosPublicBaseURL = "https://identity.example.test"
 	cfg.Public.Boot.AuthProviders = []string{}
 	cfg.Public.Boot.VAPIDPublicKey = &publicKey
@@ -218,7 +218,7 @@ func assertSecondFactorNoticeSent(t *testing.T, pool *pgxpool.Pool, store *postg
 	require.NoError(t, err)
 	worker.Policy = fixtureDeliveryPolicy
 	consumer := &app.NotificationConsumer{Apply: store.MaterializeNotification, Actor: core, Logger: zap.NewNop(), Origin: origin}
-	outbox := coreOutbox{poll: fixtureOutboxPoll, bindings: bindings, handlers: map[string]app.ConsumerHandler{app.NotificationHandlerName: consumer},
+	outbox := coreOutbox{bindings: bindings, handlers: map[string]app.ConsumerHandler{app.NotificationHandlerName: consumer},
 		deadLetters: store, backoff: []time.Duration{time.Second}}
 
 	_, err = pool.Exec(ctx, `UPDATE "user" SET email=$2 WHERE id=$1`, recipient, currentEmail)
@@ -357,7 +357,7 @@ func TestNotificationStartupBacklogDeliversContact(t *testing.T) {
 		mail <- receiveMountedNotification(listener, from, to, uuid.NewSHA1(uuid.NameSpaceOID, []byte(key)),
 			"Startup Sender sent you a message!", body, origin+"/user/"+handle+"/settings/notifications")
 	}()
-	outbox := coreOutbox{poll: fixtureOutboxPoll, bindings: bindings, handlers: handlers, deadLetters: store, backoff: []time.Duration{time.Second}}
+	outbox := coreOutbox{bindings: bindings, handlers: handlers, deadLetters: store, backoff: []time.Duration{time.Second}}
 	require.NoError(t, serveWithOutbox(ctx, store, outbox, testBroker(t, runtimeStartupNATS(t)), logger, func(ctx context.Context) error {
 		return withNotificationRuntime(ctx, store, delivery, time.Hour, logger, func(ctx context.Context) error {
 			require.EventuallyWithT(t, func(c *assert.CollectT) {

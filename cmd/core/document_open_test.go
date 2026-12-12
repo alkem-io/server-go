@@ -121,7 +121,6 @@ type documentFixture struct {
 	publicBoard, memo, space                                 uuid.UUID
 	store                                                    *postgres.Store
 	services                                                 *spacesServices
-	upload                                                   config.UploadSigning
 }
 
 type openedSession struct {
@@ -141,6 +140,7 @@ func documentFixtureWithSQLStats(t *testing.T, stats bool, tracers ...pgx.QueryT
 
 func documentFixtureWithPool(t *testing.T, pool *pgxpool.Pool, stats bool, tracers ...pgx.QueryTracer) *documentFixture {
 	t.Helper()
+	coreUploadKey(t)
 	serving := pool
 	if stats || len(tracers) > 0 {
 		cfg := pool.Config().Copy()
@@ -164,9 +164,8 @@ func documentFixtureWithPool(t *testing.T, pool *pgxpool.Pool, stats bool, trace
 	store := postgres.NewStore(pgscope.New(serving), cfg.Policy)
 	services, err := buildSpacesServices(t.Context(), serving, store, cfg, zap.NewNop())
 	require.NoError(t, err)
-	services.outbox.poll = fixtureOutboxPoll
 	f := &documentFixture{pool: pool, serving: serving, documents: services.Document, coreActor: services.CoreServiceActor, content: uuid.New(),
-		store: store, services: services, upload: cfg.Upload}
+		store: store, services: services}
 	users := make([]uuid.UUID, 3)
 	var space, public uuid.UUID
 	hash := sha256.Sum256([]byte("opened office document " + uuid.NewString()))
@@ -323,11 +322,7 @@ func documentTestConfig(t *testing.T) (*config.Config, error) {
 	} {
 		t.Setenv(key, value)
 	}
-	cfg, err := config.LoadCore()
-	if err == nil {
-		coreUploadKey(t, cfg)
-	}
-	return cfg, err
+	return config.LoadCore()
 }
 
 func unsetDocumentOpen(t *testing.T) {

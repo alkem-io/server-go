@@ -144,10 +144,7 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 		t.Setenv("ALKEMIO_CONFIG_PATH", path)
 		require.NoError(t, os.Unsetenv("DB_TRANSACTION_TIMEOUT"))
 	}
-	var upload config.Config
-	coreUploadKey(t, &upload)
-	t.Setenv("UPLOAD_KEY_ID", upload.Upload.Name)
-	t.Setenv("UPLOAD_PRIVATE_KEY", upload.Upload.Private)
+	coreUploadKey(t)
 	t.Setenv("LOG_FORMAT", "json")
 	t.Setenv("LOG_LEVEL", "info")
 	output := captureCoreStartupOutput(t)
@@ -967,7 +964,7 @@ func runtimeStartupFileAccess(t *testing.T, owner *pgxpool.Pool, runtimeURL, add
 	server := exec.CommandContext(ctx, binary) // #nosec G204 -- the binary built above.
 	server.Env = append(os.Environ(), "DATABASE_URL="+runtimeURL, "DB_TRANSACTION_TIMEOUT=30s", "CORE_INTERNAL_URL=http://"+internal,
 		"FILE_CACHE_DIR="+t.TempDir(), "FILE_CACHE_BYTES=1048576", "FILE_PORT="+strconv.Itoa(filePort), "FILE_STORAGE_CREDENTIALS=",
-		"UPLOAD_PUBLIC_KEYS="+coreUploadPublicKeys(t, config.UploadSigning{Name: os.Getenv("UPLOAD_KEY_ID"), Private: os.Getenv("UPLOAD_PRIVATE_KEY")}), "FILE_REPLICA_INTERVAL=10s", "FILE_INTERNAL_ADDRESS=127.0.0.1:"+strconv.Itoa(runtimeStartupPort(t)))
+		"UPLOAD_PUBLIC_KEYS="+coreUploadPublicKeys(t), "FILE_REPLICA_INTERVAL=10s", "FILE_INTERNAL_ADDRESS=127.0.0.1:"+strconv.Itoa(runtimeStartupPort(t)))
 	var serverLog strings.Builder
 	server.Stdout, server.Stderr = &serverLog, &serverLog
 	require.NoError(t, server.Start())
