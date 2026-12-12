@@ -39,11 +39,12 @@ func dialPair(t *testing.T) (server, client *websocket.Conn) {
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
 	}
-	t.Cleanup(func() { _ = cl.Close(websocket.StatusNormalClosure, "") })
+	// CloseNow: a closing handshake waits five seconds for a peer that no longer reads.
+	t.Cleanup(func() { _ = cl.CloseNow() })
 
 	select {
 	case s := <-accepted:
-		t.Cleanup(func() { _ = s.Close(websocket.StatusNormalClosure, "") })
+		t.Cleanup(func() { _ = s.CloseNow() })
 		return s, cl
 	case <-time.After(2 * time.Second):
 		t.Fatal("server never accepted")

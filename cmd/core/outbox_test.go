@@ -164,6 +164,9 @@ func TestCoreRemainsUnreadyUntilLateNATSRegisters(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// fixtureOutboxPoll is the relay interval of tests that wait for an outbox effect and assert nothing about its cadence.
+const fixtureOutboxPoll = 50 * time.Millisecond
+
 // testBroker is the one NATS client run() connects before building the store, closed when the test ends.
 func testBroker(t *testing.T, url string) *natsadapter.Client {
 	t.Helper()

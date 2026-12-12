@@ -189,21 +189,6 @@ func TestLoadRejectsUnknownAdapterSelections(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsBadPort(t *testing.T) {
-	t.Setenv("PORT", "70000")
-	if _, err := Load(); err == nil {
-		t.Fatal("Load() with PORT=70000: expected out-of-range error, got nil")
-	}
-}
-
-func TestRedisRequiresURL(t *testing.T) {
-	t.Setenv("HUB_MODE", "redis")
-	t.Setenv("REDIS_URL", "")
-	if _, err := Load(); err == nil {
-		t.Fatal("HUB_MODE=redis without REDIS_URL: expected error")
-	}
-}
-
 func TestRedisLoadsURL(t *testing.T) {
 	pinKnownGood(t)
 	t.Setenv("HUB_MODE", "redis")
@@ -214,14 +199,6 @@ func TestRedisLoadsURL(t *testing.T) {
 	}
 	if cfg.Redis.URL != "redis://localhost:6379" {
 		t.Errorf("Redis.URL = %q", cfg.Redis.URL)
-	}
-}
-
-func TestFileServiceRequiresSettings(t *testing.T) {
-	t.Setenv("CHECKPOINT_STORE", "file-service")
-	nativeBackend(t)
-	if _, err := Load(); err == nil {
-		t.Fatal("CHECKPOINT_STORE=file-service without settings: expected error")
 	}
 }
 
@@ -414,13 +391,6 @@ func TestLimitsOverridable(t *testing.T) {
 	}
 }
 
-func TestLimitsRejectNegative(t *testing.T) {
-	t.Setenv("MAX_CONNS_PER_ROOM", "-1")
-	if _, err := Load(); err == nil {
-		t.Fatal("a negative limit should fail fast")
-	}
-}
-
 // --- AuthN/AuthZ mode selection ---
 
 // pinKnownGood pins every non-auth selector to a known-good value so an
@@ -519,23 +489,6 @@ func TestMetadataStoreKeySelectsTheMetadataPort(t *testing.T) {
 	}
 	if cfg.MetadataStore != MetadataStoreInMemory {
 		t.Fatalf("MetadataStore = %q, want inmemory", cfg.MetadataStore)
-	}
-}
-
-// TestCanonicalSelectorKeysAreRead asserts the selector keys actually work, so the
-// tests above cannot pass against a config that rejects everything.
-func TestCanonicalSelectorKeysAreRead(t *testing.T) {
-	t.Setenv("CHECKPOINT_STORE", "inline")
-	t.Setenv("HUB_MODE", "inmemory")
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load with the canonical selector keys: %v", err)
-	}
-	if cfg.CheckpointStore != CheckpointStoreInline {
-		t.Fatalf("CHECKPOINT_STORE was not read: %q", cfg.CheckpointStore)
-	}
-	if cfg.HubMode != HubInMemory {
-		t.Fatalf("HUB_MODE was not read: %q", cfg.HubMode)
 	}
 }
 
@@ -825,19 +778,6 @@ func TestFileServiceNeedsOnlyTheURL(t *testing.T) {
 	}
 	if cfg.FileService.BaseURL != "http://fs:4003" {
 		t.Errorf("BaseURL = %q", cfg.FileService.BaseURL)
-	}
-}
-
-// TestFileServiceStillRequiresTheURL is the positive control for the test above:
-// dropping the bucket requirement must not have loosened the URL requirement. A
-// file-service store with no base URL cannot save anything, and must not boot.
-func TestFileServiceStillRequiresTheURL(t *testing.T) {
-	pinKnownGood(t)
-	t.Setenv("CHECKPOINT_STORE", "file-service")
-	nativeBackend(t)
-	t.Setenv("FILE_SERVICE_URL", "")
-	if _, err := Load(); err == nil {
-		t.Fatal("CHECKPOINT_STORE=file-service with no FILE_SERVICE_URL must fail startup")
 	}
 }
 

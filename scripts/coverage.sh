@@ -12,19 +12,28 @@ cd "$(dirname "$0")/.."
 : "${REDIS_ADDR:?coverage: REDIS_ADDR must point at a live Redis (no skips)}"
 OUT=${COVERAGE_OUT:-.cache/cover.out}; mkdir -p "$(dirname "$OUT")"
 EVENTS="${OUT%.out}.json"
+PACKAGES=${COVERAGE_PACKAGES:-$(go list ./... | grep -v '/cmd/file/trust-gateway/e2e$')}
+# go vet runs in lint (make lint, the CI lint job), not once more per test binary.
+# shellcheck disable=SC2054 # the commas belong to -coverpkg
+BUILD=(-count=1 -race -vet=off -coverpkg=./internal/...,./cmd/...,./migrations/...)
+# CI runs one package at a time (-p=1 in GOFLAGS), which would also compile one package at a time. Build the test
+# binaries with every CPU first, running none (-exec true); the run below finds them in the build cache.
+case " ${GOFLAGS:-} " in *" -p=1 "*)
+  # shellcheck disable=SC2086 # PACKAGES is a list of package paths
+  GOFLAGS=$(printf '%s' " $GOFLAGS " | sed 's/ -p=1 / /') go test "${BUILD[@]}" -cover -exec true $PACKAGES >/dev/null \
+    || echo 'coverage: the parallel build failed; the run below reports why' >&2 ;;
+esac
+# shellcheck disable=SC2086 # PACKAGES is a list of package paths
 python3 -B tools/gates/evaluator_pending.py go "$EVENTS" \
-  go test -count=1 -race -timeout=30m -json -coverprofile="$OUT" -coverpkg=./internal/...,./cmd/...,./migrations/... \
-  ${COVERAGE_RUN:+-run "$COVERAGE_RUN"} ${COVERAGE_PACKAGES:-$(go list ./... | grep -v '/cmd/file/trust-gateway/e2e$')} \
+  go test "${BUILD[@]}" -timeout=30m -json -coverprofile="$OUT" ${COVERAGE_RUN:+-run "$COVERAGE_RUN"} $PACKAGES \
   || { echo "coverage: tests failed — see $EVENTS and ${OUT%.out}.err"; exit 1; }
 python3 - "$EVENTS" <<'PY' || exit 1
 import sys, json
-# Dedicated-fixture gates select themselves with LATENCY_CREDENTIALS and run in their own CI step;
-# every other skipped test means a suite did not run.
-DEDICATED_GATES = {"TestBootLatency", "TestBootTemplateLatency", "TestBootHeavyLatency", "TestNotificationActivityLatency", "TestMembershipListLatency"}
+# A skipped test means a suite did not run.
 skipped = set()
 for line in open(sys.argv[1]):
     e = json.loads(line)
-    if e["Action"] == "skip" and e.get("Test") and e["Test"].split("/")[0] not in DEDICATED_GATES:
+    if e["Action"] == "skip" and e.get("Test"):
         skipped.add(f'{e["Package"]} {e["Test"]}')
 if skipped:
     print("coverage: skipped tests are not measurable —", *sorted(skipped), sep="\n  "); sys.exit(1)

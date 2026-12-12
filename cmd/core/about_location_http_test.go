@@ -74,7 +74,7 @@ func TestAboutLocationReconcilesThroughCoreOutbox(t *testing.T) {
 	handlers[app.GeocodingCapability] = handler
 	registry, err := postgres.LoadRegistry(t.Context(), pgscope.New(f.pool), kind.GeneratedMirror(), handlers)
 	require.NoError(t, err)
-	outbox := coreOutbox{handlers: handlers, deadLetters: store, backoff: []time.Duration{time.Second}}
+	outbox := coreOutbox{poll: fixtureOutboxPoll, handlers: handlers, deadLetters: store, backoff: []time.Duration{time.Second}}
 	for _, binding := range registry.Bindings {
 		if binding.Capability == app.GeocodingCapability {
 			outbox.bindings = append(outbox.bindings, binding)

@@ -103,6 +103,7 @@ SELECT (SELECT count(*) FROM audit_entry WHERE category='platform_configuration'
 }
 
 func TestGenericSettingsCannotWritePlatformSettingsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	ctx := t.Context()
 	// Exercise the actor-target check after both privilege checks pass.

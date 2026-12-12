@@ -30,6 +30,7 @@ func w7cContributor(t *testing.T, f *fileFixture, owner uuid.UUID, source uuid.U
 }
 
 func TestActorLifecycleParksHostedVCOverHTTP(t *testing.T) {
+	t.Parallel()
 	var store *postgres.Store
 	f := newFileFixture(t, func(_ *app.Services, st *postgres.Store) { store = st })
 	ctx := t.Context()
@@ -100,6 +101,7 @@ func w7cAssertVCScrub(t *testing.T, f *fileFixture, vc, knowledge, persona uuid.
 }
 
 func TestActorLifecycleBoundVCScrubIsAtomicAndBatched(t *testing.T) {
+	t.Parallel()
 	var store *postgres.Store
 	f := newFileFixture(t, func(_ *app.Services, s *postgres.Store) { store = s })
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.admin, Effective: f.admin})
@@ -158,6 +160,7 @@ func (s parkingSourceSwitch) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q
 func (parkingSourceSwitch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestActorLifecycleBoundVCScrubRejectsConcurrentSourceChange(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.admin, Effective: f.admin})
 	vc, knowledge, persona := w7cContributor(t, f, f.member, f.space)

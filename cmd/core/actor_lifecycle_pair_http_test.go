@@ -131,6 +131,7 @@ func TestActorLifecyclePairedKeepBudget(t *testing.T) {
 
 // A KEPT request that reaches an actor already parked KEPT (an inactive provider observation, a retry) keeps its retained data.
 func TestActorLifecycleKeptRequestOfAKeptActorKeepsItsData(t *testing.T) {
+	t.Parallel()
 	var store *postgres.Store
 	f := newFileFixture(t, func(_ *app.Services, st *postgres.Store) { store = st })
 	ctx := t.Context()

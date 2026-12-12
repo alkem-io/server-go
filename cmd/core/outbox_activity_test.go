@@ -28,11 +28,11 @@ func TestCoreMaterializesSubspaceActivityFromGraphQLThroughJetStream(t *testing.
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	logger := zaptest.NewLogger(t)
-	coreUploadKey(t)
 	source := pgscope.New(pool)
 	store := postgres.NewStore(source, config.DefaultCorePolicy())
 	const outboxKind, activityKind = "activity.subspace.created.v1", "subspace-created"
 	cfg := &config.Config{CapabilityConsumerBackoff: []time.Duration{30 * time.Second}}
+	coreUploadKey(t, cfg)
 	cfg.Bootstrap.DefaultFlowStates = []string{"Backlog", "Done"}
 	cfg.Public.KratosPublicBaseURL = "https://example.test/ory/kratos/public"
 	cfg.Public.Boot.AuthProviders = []string{}

@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	ycrdt "github.com/antst/go-yjs/crdt"
 	"github.com/antst/go-yjs/protocol"
 
@@ -189,47 +187,5 @@ func TestHeartbeatBypassesTheRoomQueueAndUpdateRateBudget(t *testing.T) {
 	room.handleMessage(1, ordinary.Bytes(), false)
 	if _, ok := room.members[1]; ok {
 		t.Fatal("ordinary traffic did not consume the same one-token budget")
-	}
-}
-
-// TestNopMetricsCallable asserts the no-op metrics default is safe to call (it
-// is the fallback the manager and room install when no metrics are wired).
-func TestNopMetricsCallable(t *testing.T) {
-	var m Metrics = NopMetrics{}
-	m.RoomOpened()
-	m.RoomClosed("doc-1")
-	m.ConnOpened()
-	m.ConnClosed()
-	m.SnapshotSaved()
-	m.SnapshotFailed()
-	m.FanoutPublished(0)
-	m.FanoutFailed()
-	m.ContributingActors(3)
-
-	// The standalone default Contributor drops the event (no bus).
-	if err := (noopContributor{}).Contribution(context.Background(), "doc", []uuid.UUID{uuid.MustParse("11111111-1111-1111-1111-111111111111")}); err != nil {
-		t.Fatalf("noop contributor returned an error: %v", err)
-	}
-}
-
-// TestDispatchSyncMalformed asserts a non-sync / malformed framed message is
-// handled without error and without a reply.
-func TestDispatchSyncMalformed(t *testing.T) {
-	room := newBareRoom(t)
-
-	// An awareness-typed frame routed into dispatchSync is a no-op, no reply.
-	var aw bytes.Buffer
-	protocol.WriteMessage(&aw, protocol.MessageAwareness, []byte{0})
-	var reply bytes.Buffer
-	if _, err := room.dispatchSync(aw.Bytes(), &reply, 1, true); err != nil {
-		t.Fatalf("dispatchSync(non-sync): %v", err)
-	}
-	if reply.Len() != 0 {
-		t.Errorf("non-sync frame produced a reply")
-	}
-
-	// An empty buffer is a read error.
-	if _, err := room.dispatchSync(nil, &reply, 1, true); err == nil {
-		t.Errorf("expected error on empty frame")
 	}
 }

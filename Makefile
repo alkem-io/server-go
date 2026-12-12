@@ -29,6 +29,15 @@ test-collaboration:
 	CGO_ENABLED=0 go build -o "$$dir/file" ./cmd/file; \
 	COLLAB_TEST_FILE_BINARY="$$dir/file" go test -race -tags integration ./cmd/collaboration/internal/app -run '^TestNativeCollaborationRoundTrip$$'
 
+# The e2e-tagged collaboration tests: two authorization tests and three against the JavaScript client. The JavaScript
+# ones skip without node_modules, so the target installs them and refuses a skip.
+.PHONY: test-collaboration-e2e
+test-collaboration-e2e:
+	npm ci --prefix cmd/collaboration/test/e2e/jsinterop
+	@set -eu; out=$$(go test -race -tags e2e -count=1 -v -run '^(TestJSInterop|TestAuthz)' ./cmd/collaboration/test/e2e 2>&1) || { echo "$$out"; exit 1; }; \
+	echo "$$out" | grep -E '^(--- |ok|FAIL)'; \
+	case "$$out" in *'--- SKIP'*) echo 'test-collaboration-e2e: a test was skipped' >&2; exit 1 ;; esac
+
 run:
 	ALKEMIO_CONFIG_PATH="$(ALKEMIO_CONFIG_PATH)" go run ./cmd/core
 
@@ -197,8 +206,9 @@ vips-check:
 	CGO_ENABLED=1 go build -tags "$(VIPS_TAGS)" ./...
 	CGO_ENABLED=1 go vet -tags "$(VIPS_TAGS)" ./...
 	CGO_ENABLED=1 GOLANGCI_LINT_CACHE=$(CURDIR)/.cache/golangci-lint golangci-lint run --build-tags="$(VIPS_TAGS)"
-	CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 ./internal/adapter/imaging/...
-	CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 $$(go list -tags "$(VIPS_TAGS)" ./cmd/file/trust-gateway/... | grep -v '/e2e$$')
+	CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 -p=1 ./internal/adapter/imaging/...
+	CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 -p=1 $$(go list -tags "$(VIPS_TAGS)" ./cmd/file/trust-gateway/... | grep -v '/e2e$$')
 	@set -eu; dir=$$(mktemp -d); trap 'rm -rf -- "$$dir"' EXIT; \
 	CGO_ENABLED=1 go build -tags "$(VIPS_TAGS)" -o "$$dir/file" ./cmd/file; \
-	FILE_TEST_BINARY="$$dir/file" CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 -run 'TestUploadNormalizesImagesThroughTheMountedRoute|TestRequestUploadThenPublishANormalizedImage|TestFileServiceRepairsLegacyImageDimensions|TestFileImageDownscaleUsesTheOrdinaryReadAndCache|TestWithNoTrustSettingTheFileContainerServesFilesAndNoTrustRoute|TestATaggedFileContainerServesTheGatewayWithItsSettings|TestMemoImageTurnsUprightByItsEXIF|TestMemoPDFEmbedsItsOwnImagesThroughLibvips|TestDocumentDownloadServesEachKindsOnePath|TestSigningJourneyAgainstTheReferenceMock' ./cmd/file/
+	FILE_TEST_BINARY="$$dir/file" CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 -p=1 -run 'TestUploadNormalizesImagesThroughTheMountedRoute|TestRequestUploadThenPublishANormalizedImage|TestFileServiceRepairsLegacyImageDimensions|TestFileImageDownscaleUsesTheOrdinaryReadAndCache|TestWithNoTrustSettingTheFileContainerServesFilesAndNoTrustRoute|TestATaggedFileContainerServesTheGatewayWithItsSettings|TestMemoImageTurnsUprightByItsEXIF|TestMemoPDFEmbedsItsOwnImagesThroughLibvips|TestDocumentDownloadServesEachKindsOnePath|TestSigningJourneyAgainstTheReferenceMock|TestTrustedVerbatimImageKeepsBytesAndMeasuresDimensions' ./cmd/file/
+	CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 -p=1 -run '^(TestImporterExternalPicturesFetchOnceWithNativeDimensions|TestImporterFetchedPicturesUseCanonicalBucketAndVisualName)$$' ./cmd/importer/cmd

@@ -18,8 +18,8 @@ import (
 )
 
 func TestStartupResolvesOnlyDeclaredActiveCoreServiceActor(t *testing.T) {
-	coreUploadKey(t)
 	cfg := &config.Config{}
+	coreUploadKey(t, cfg)
 	cfg.Public.KratosPublicBaseURL = "https://example.test/ory/kratos/public"
 	cfg.Public.Boot.AuthProviders = []string{}
 	cfg.Public.Boot.Links = []byte(`[{"key":"terms","url":"https://example.test/terms"},{"key":"privacy","url":"https://example.test/privacy"},{"key":"support","url":"https://example.test/support"},{"key":"documentation","url":"https://example.test/docs"},{"key":"domain","url":"https://example.test"}]`)
@@ -54,8 +54,9 @@ func TestStartupResolvesOnlyDeclaredActiveCoreServiceActor(t *testing.T) {
 	}
 	t.Run("no upload signing key", func(t *testing.T) {
 		pool := testkit.RegistryDatabase(t)
-		t.Setenv("UPLOAD_PRIVATE_KEY", "")
-		services, err := buildSpacesServices(t.Context(), pool, postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy()), cfg, zap.NewNop())
+		unsigned := *cfg
+		unsigned.Upload.Private = ""
+		services, err := buildSpacesServices(t.Context(), pool, postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy()), &unsigned, zap.NewNop())
 		require.Nil(t, services)
 		require.ErrorContains(t, err, "UPLOAD_PRIVATE_KEY")
 	})

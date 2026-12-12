@@ -128,6 +128,7 @@ func TestMatrixRoomActivityThroughOutbox(t *testing.T) {
 	consumerFixture := f
 	consumerFixture.store = deliveryStore
 	outbox := consumerFixture.outbox(t, es.URL)
+	outbox.poll = outboxPollInterval // the read counts below are those of the relay's production cadence
 	for _, binding := range registry.Bindings {
 		if binding.Handler == app.ActivityHandlerName {
 			outbox.bindings = append(outbox.bindings, binding)

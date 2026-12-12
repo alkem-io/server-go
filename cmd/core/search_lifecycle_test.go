@@ -157,7 +157,7 @@ func explorerSearchOutbox(t *testing.T, ctx context.Context, store *postgres.Sto
 	require.NoError(t, err)
 	worker := search.New(search.Deps{Index: index, Store: store, Declarations: declarations,
 		QueueBackfill: func(ctx context.Context) error { return enqueueSearchReindex(ctx, store) }})
-	return coreOutbox{bindings: bindings, deadLetters: store, backoff: []time.Duration{time.Second}, search: worker,
+	return coreOutbox{poll: fixtureOutboxPoll, bindings: bindings, deadLetters: store, backoff: []time.Duration{time.Second}, search: worker,
 		handlers: map[string]app.ConsumerHandler{search.ReindexCapability: worker}}
 }
 

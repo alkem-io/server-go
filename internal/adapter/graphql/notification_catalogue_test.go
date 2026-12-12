@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
@@ -17,11 +18,10 @@ import (
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	deploymentconfig "github.com/alkem-io/server-go/internal/config"
-	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-func TestNotificationCatalogueOverHTTP(t *testing.T) {
-	store := postgres.NewStore(pgscope.New(testkit.RegistryDatabase(t)), deploymentconfig.DefaultCorePolicy())
+func publicConfigNotificationCatalogue(t *testing.T, pool *pgxpool.Pool) {
+	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	options := configTestOptions()
 	publicKey := "fixture-vapid-public-key"
 	options.VAPIDPublicKey = &publicKey

@@ -1238,7 +1238,8 @@ func TestImporterExternalImageRequiresImagingArtifact(t *testing.T) {
 }
 
 func TestImporterFileOperatorFailuresRollbackParentWrites(t *testing.T) {
-	for _, failure := range []string{"missing-storage-config", "invalid-storage-config", "no-target", "missing-storage-root", "invalid-storage-root"} {
+	// No target and a missing destination are proven by files.TestStorageTargetConfigurationFailsBeforeReading.
+	for _, failure := range []string{"missing-storage-config", "invalid-storage-config", "invalid-storage-root"} {
 		t.Run(failure, func(t *testing.T) {
 			f := newImportFixture(t, "Failed file invocation parent")
 			f.bindDSNs(t)
@@ -1247,10 +1248,6 @@ func TestImporterFileOperatorFailuresRollbackParentWrites(t *testing.T) {
 				require.NoError(t, os.Remove(filepath.Join(f.dir, "storage.json")))
 			case "invalid-storage-config":
 				require.NoError(t, os.WriteFile(filepath.Join(f.dir, "storage.json"), []byte("not JSON"), 0o600))
-			case "no-target":
-				require.NoError(t, os.WriteFile(filepath.Join(f.dir, "storage.json"), []byte("[]"), 0o600))
-			case "missing-storage-root":
-				require.NoError(t, os.Remove(filepath.Join(f.dir, "targets", "fixture")))
 			case "invalid-storage-root":
 				require.NoError(t, os.Remove(filepath.Join(f.dir, "targets", "fixture")))
 				require.NoError(t, os.WriteFile(filepath.Join(f.dir, "targets", "fixture"), []byte("not a directory"), 0o600))
@@ -1259,9 +1256,6 @@ func TestImporterFileOperatorFailuresRollbackParentWrites(t *testing.T) {
 			require.Error(t, err)
 			require.NotContains(t, string(output), "import complete")
 			f.requireNothingCommitted(t)
-			if failure == "missing-storage-root" {
-				require.NoDirExists(t, filepath.Join(f.dir, "targets", "fixture"), "a missing destination is refused, never created")
-			}
 		})
 	}
 }

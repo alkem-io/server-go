@@ -508,7 +508,7 @@ func newMatrixMediaStack(t *testing.T, pool *pgxpool.Pool, principals matrixMedi
 	}
 	authConfig := buildAuthConfig(ctx, cfg, store, auth)
 	logger := zap.NewNop()
-	publicKey := coreUploadKey(t)
+	publicKey := coreUploadKey(t, cfg)
 	uploads, err := uploadService(store, cfg)
 	require.NoError(t, err)
 	matrix, err := conversationMatrixRoutes(ctx, cfg, authConfig, store, source, redis, system, principals, nil, logger)

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -58,6 +59,7 @@ func TestReadBoundaryPreservesDeviceBindingRefusal(t *testing.T) {
 func TestMappedErrorsRetainTheirOriginalChain(t *testing.T) {
 	for code, sentinel := range map[string]error{
 		"22003": domain.ErrInvalid,
+		"25P04": domain.ErrUnavailable,
 		"23502": domain.ErrInvalid,
 		"23514": domain.ErrInvalid,
 		"23505": domain.ErrConflict,
@@ -96,6 +98,8 @@ func TestMappedErrorsRetainTheirOriginalChain(t *testing.T) {
 			}
 		})
 	}
+	require.ErrorIs(t, mapErr(context.DeadlineExceeded), domain.ErrUnavailable)
+	require.NotErrorIs(t, mapErr(errors.New("other")), domain.ErrUnavailable)
 	original := fmt.Errorf("lookup context: %w", pgx.ErrNoRows)
 	mapped := mapErr(original)
 	require.ErrorIs(t, mapped, domain.ErrNotFound)

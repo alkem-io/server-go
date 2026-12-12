@@ -58,8 +58,8 @@ var ErrForbidden = errors.New("collaboration access denied")
 // shutdownDrainGrace is the headroom Manager.Close waits on top of one
 // BackendTimeout for live rooms to flush their final snapshot on shutdown before
 // giving up — a backstop so a room whose run loop is wedged off the backend-call
-// path cannot hang process exit.
-const shutdownDrainGrace = 5 * time.Second
+// path cannot hang process exit. A variable so a test can shorten it, as enqueueDeadline is.
+var shutdownDrainGrace = 5 * time.Second
 
 // deleteTombstoneTTL bridges the deliberately short interval between the
 // server's confirmed pre-delete publish and its owner-row deletion. Five minutes

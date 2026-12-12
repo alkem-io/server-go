@@ -2,6 +2,7 @@ package testkit
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -158,12 +160,40 @@ func NewPublicImportFixture(t *testing.T, titles ...string) *PublicImportFixture
 	legacy, err := json.Marshal(map[string]any{"volume": filepath.Join(f.Dir, "blobs"), "replicas": []any{}, "ledger_dsn_file": ""})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(f.Dir, "legacy-storage.json"), legacy, 0o600))
-	f.Binary, f.Output = filepath.Join(f.Dir, "importer"), filepath.Join(f.Dir, "import.json")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", f.Binary, "./cmd/importer/cmd") // #nosec G204 -- executable output is inside t.TempDir; source package is fixed.
-	build.Dir = f.Root
-	data, err := build.CombinedOutput()
-	require.NoError(t, err, string(data))
+	f.Binary, f.Output = importerBinary(t, root), filepath.Join(f.Dir, "import.json")
 	return f
+}
+
+var importerBuild struct {
+	once   sync.Once
+	path   string
+	output []byte
+	err    error
+}
+
+// importerBinary builds cmd/importer/cmd once per test process. Every fixture names the binary and few tests start
+// it, so a build per fixture was most of a fixture's cost. The file lives at one path per checkout, replaced by
+// rename, so a second test process finds a whole binary and no run leaves another copy behind. The importer is built
+// with the test binary's own vips tag: without it the importer has no image processor and imports no picture.
+func importerBinary(t *testing.T, root string) string {
+	t.Helper()
+	importerBuild.once.Do(func() {
+		checkout := sha256.Sum256([]byte(root))
+		dir := filepath.Join(os.TempDir(), fmt.Sprintf("alkemio-importer-test-%x%s", checkout[:8], importerBuildTags))
+		if importerBuild.err = os.MkdirAll(dir, 0o700); importerBuild.err != nil {
+			return
+		}
+		built := filepath.Join(dir, fmt.Sprintf("importer.%d", os.Getpid()))
+		build := exec.Command("go", "build", "-tags", importerBuildTags, "-o", built, "./cmd/importer/cmd") // #nosec G204 -- fixed source package; output under the temporary directory.
+		build.Dir = root
+		if importerBuild.output, importerBuild.err = build.CombinedOutput(); importerBuild.err != nil {
+			return
+		}
+		importerBuild.path = filepath.Join(dir, "importer")
+		importerBuild.err = os.Rename(built, importerBuild.path)
+	})
+	require.NoError(t, importerBuild.err, string(importerBuild.output))
+	return importerBuild.path
 }
 
 func WriteImportFixtureDSN(t *testing.T, path string, pool *pgxpool.Pool) {

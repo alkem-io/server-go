@@ -26,6 +26,41 @@ import (
 // document plus its type's signing entitlement in its space, on every document kind.
 func TestCanSignIsContributeAndTheTypesSigningEntitlement(t *testing.T) {
 	f := newDocumentFixture(t)
+	t.Run("can serves the selected flags", func(t *testing.T) {
+		const direct = `query($id:UUID!){node(id:$id){... on Document{%s}}}`
+		const nested = `query($id:UUID!){post(id:$id){content{... on DocumentContent{document{%s}}}}}`
+		type flags struct{ Read, Edit, Rename, Delete, Share, Sign bool }
+		type document struct {
+			Can       flags
+			ReadSide  flags
+			WriteSide flags
+		}
+		read := func(actor uuid.UUID, format, fields string, id uuid.UUID) document {
+			t.Helper()
+			var data struct {
+				Node document
+				Post struct{ Content struct{ Document document } }
+			}
+			require.Empty(t, f.call(t, actor, fmt.Sprintf(format, fields), map[string]any{"id": id}, &data))
+			if format == direct {
+				return data.Node
+			}
+			return data.Post.Content.Document
+		}
+		for _, actor := range []uuid.UUID{f.admin, f.member} {
+			for _, root := range []struct {
+				format string
+				id     uuid.UUID
+			}{{direct, f.memo}, {nested, f.memoPost}} {
+				full := read(actor, root.format, "can{privileges read edit rename delete share sign}", root.id)
+				require.True(t, full.Can.Read)
+				narrow := read(actor, root.format, "contentVersion readSide:can{read share} writeSide:can{... on DocumentCan{edit rename delete sign}}", root.id)
+				got := narrow.WriteSide
+				got.Read, got.Share = narrow.ReadSide.Read, narrow.ReadSide.Share
+				require.Equal(t, full.Can, got)
+			}
+		}
+	})
 	documents := map[string]uuid.UUID{}
 	for _, kind := range []string{"richtext", "excalidraw", "office_text", "office_sheet", "office_slides", "office_drawing", "pdf"} {
 		var id uuid.UUID
@@ -65,43 +100,6 @@ func TestCanSignIsContributeAndTheTypesSigningEntitlement(t *testing.T) {
 		privileges, sign := can(f.member, document)
 		require.NotContains(t, privileges, "CONTRIBUTE")
 		require.False(t, sign, "%s: a reader without CONTRIBUTE does not sign", kind)
-	}
-}
-
-func TestDocumentCanSelectedFlagsOverHTTP(t *testing.T) {
-	f := newDocumentFixture(t)
-	const direct = `query($id:UUID!){node(id:$id){... on Document{%s}}}`
-	const nested = `query($id:UUID!){post(id:$id){content{... on DocumentContent{document{%s}}}}}`
-	type flags struct{ Read, Edit, Rename, Delete, Share, Sign bool }
-	type document struct {
-		Can       flags
-		ReadSide  flags
-		WriteSide flags
-	}
-	read := func(actor uuid.UUID, format, fields string, id uuid.UUID) document {
-		t.Helper()
-		var data struct {
-			Node document
-			Post struct{ Content struct{ Document document } }
-		}
-		require.Empty(t, f.call(t, actor, fmt.Sprintf(format, fields), map[string]any{"id": id}, &data))
-		if format == direct {
-			return data.Node
-		}
-		return data.Post.Content.Document
-	}
-	for _, actor := range []uuid.UUID{f.admin, f.member} {
-		for _, root := range []struct {
-			format string
-			id     uuid.UUID
-		}{{direct, f.memo}, {nested, f.memoPost}} {
-			full := read(actor, root.format, "can{privileges read edit rename delete share sign}", root.id)
-			require.True(t, full.Can.Read)
-			narrow := read(actor, root.format, "contentVersion readSide:can{read share} writeSide:can{... on DocumentCan{edit rename delete sign}}", root.id)
-			got := narrow.WriteSide
-			got.Read, got.Share = narrow.ReadSide.Read, narrow.ReadSide.Share
-			require.Equal(t, full.Can, got)
-		}
 	}
 }
 

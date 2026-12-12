@@ -47,6 +47,7 @@ type opsResult struct {
 const opsDocument = `mutation($c:String!){ops(command:$c){command ok auditEntryId}}`
 
 func TestOpsReindexCommitsAuditAndOutboxCommand(t *testing.T) {
+	t.Parallel()
 	var ops *app.OpsService
 	f := newFileFixture(t, func(s *app.Services, _ *postgres.Store) { ops = s.Ops })
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'operations-admin')`, f.outsider)
@@ -462,7 +463,7 @@ func mountAvatarRepairFile(t *testing.T, f *fileFixture, store *postgres.Store, 
 	command.Env = append(os.Environ(), "DATABASE_URL="+runtimeStartupDatabase(t, f.pool), "CORE_INTERNAL_URL="+access.URL,
 		"FILE_PORT="+strconv.Itoa(port), "FILE_INTERNAL_ADDRESS="+private, "FILE_CACHE_DIR="+t.TempDir(),
 		"FILE_CACHE_BYTES=1048576", "FILE_STORAGE_CREDENTIALS=", "FILE_REPLICA_INTERVAL=10s",
-		"DB_TRANSACTION_TIMEOUT=30s", "UPLOAD_PUBLIC_KEYS="+coreUploadPublicKeys(t))
+		"DB_TRANSACTION_TIMEOUT=30s", "UPLOAD_PUBLIC_KEYS="+coreUploadPublicKeys(t, f.uploadKey))
 	log, err := os.Create(filepath.Join(t.TempDir(), "file.log"))
 	require.NoError(t, err)
 	command.Stdout, command.Stderr = log, log

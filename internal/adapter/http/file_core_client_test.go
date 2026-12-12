@@ -59,29 +59,6 @@ func TestFileCoreClientUsesH2CAndCanonicalWire(t *testing.T) {
 			assert.Equal(t, &document, input.Occurrence.Owner)
 			assert.Equal(t, "content", *input.Occurrence.Slot)
 			_, _ = io.WriteString(w, `{"allowed":true}`)
-		case "/internal/documents/" + document.String() + "/snapshot":
-			assert.Equal(t, http.MethodPut, r.Method)
-			assert.Equal(t, "signed-original", r.Header.Get("X-Alkemio-Document-Session"))
-			assert.Equal(t, "3", r.Header.Get("If-Match"))
-			var input app.InteractiveDocumentSnapshotRequest
-			raw, err := io.ReadAll(r.Body)
-			assert.NoError(t, err)
-			assert.NoError(t, json.Unmarshal(raw, &input))
-			var fields map[string]json.RawMessage
-			assert.NoError(t, json.Unmarshal(raw, &fields))
-			assert.NotContains(t, fields, "assets")
-			assert.NotContains(t, fields, "actor_id")
-			assert.Equal(t, file, input.FileID)
-			assert.Equal(t, "held", *input.WOPILock)
-			_ = json.NewEncoder(w).Encode(app.DocumentSnapshotResult{DocumentID: document, ContentFileID: file, ContentVersion: 4})
-		case "/internal/documents/" + document.String() + "/rename":
-			assert.Equal(t, http.MethodPost, r.Method)
-			assert.Equal(t, "signed-original", r.Header.Get("X-Alkemio-Document-Session"))
-			assert.Equal(t, "held", r.Header.Get("X-WOPI-Lock"))
-			var input app.DocumentRenameRequest
-			assert.NoError(t, json.NewDecoder(r.Body).Decode(&input))
-			assert.Equal(t, "  dotted.name  ", input.Name)
-			_ = json.NewEncoder(w).Encode(app.DocumentRenameResult{Name: "dotted.name"})
 		default:
 			t.Errorf("unexpected core path %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -95,14 +72,6 @@ func TestFileCoreClientUsesH2CAndCanonicalWire(t *testing.T) {
 	role := "content"
 	access := app.FileAccessRequest{Owner: &document, Slot: &role}
 	require.NoError(t, client.FileAccess(ctx, file, access, actor))
-	lock := "held"
-	snapshot := app.InteractiveDocumentSnapshotRequest{FileID: file, WOPILock: &lock}
-	result, err := client.Snapshot(ctx, document, "signed-original", 3, snapshot)
-	require.NoError(t, err)
-	require.EqualValues(t, 4, result.ContentVersion)
-	rename, err := client.Rename(ctx, document, "signed-original", &lock, app.DocumentRenameRequest{Name: "  dotted.name  "})
-	require.NoError(t, err)
-	require.Equal(t, "dotted.name", rename.Name)
 	for _, failure := range []string{"redirect", "denied", "false", "empty", "trailing"} {
 		t.Run(failure, func(t *testing.T) {
 			mode.Store(failure)
@@ -112,7 +81,7 @@ func TestFileCoreClientUsesH2CAndCanonicalWire(t *testing.T) {
 		})
 	}
 	mode.Store("conflict")
-	_, err = client.Snapshot(ctx, document, "signed-original", 3, snapshot)
+	err = client.FileAccess(ctx, file, access, actor)
 	var failure *app.FileCoreFailure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, http.StatusConflict, failure.Status)

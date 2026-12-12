@@ -59,9 +59,9 @@ The `locks` table enforces this: `UNIQUE (file_id)` — at most one lock row per
 
 ## 3. Lock lifecycle & the self-heal path
 
-**Read filtering is the key mechanism.** `FindLockByFileID` is
-`WHERE file_id = $1 AND expires_at > now()`
-(`internal/adapter/outbound/postgres/generated/locks.sql.go:46`). Expired locks are
+**Read filtering is the key mechanism.** `FindByFileID` reads the lock only
+`WHERE ... wopi_lock_expires_at > now()`
+(`internal/adapter/outbound/postgres/document_lock_repository.go`). Expired locks are
 invisible to the read path. Consequences:
 
 - An orphaned lock (session crashed without Unlock) **stops blocking new opens the

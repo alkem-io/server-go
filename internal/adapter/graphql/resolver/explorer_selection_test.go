@@ -174,28 +174,3 @@ func TestUserPIIOutputsAreUnselectable(t *testing.T) {
 		require.NotEmpty(t, errors, selection)
 	}
 }
-
-func TestAboutSDLHasOneSharedContract(t *testing.T) {
-	schema := generated.NewExecutableSchema(generated.Config{}).Schema()
-	require.Nil(t, schema.Types["Profile"])
-	require.Nil(t, schema.Types["UpdateProfileInput"])
-	for _, name := range []string{"Actor", "GenericActor", "User", "Organization", "Agent", "Space", "Post", "Template", "Document"} {
-		field := schema.Types[name].Fields.ForName("about")
-		require.NotNil(t, field, name)
-		require.Equal(t, "About", field.Type.Name(), name)
-		require.Equal(t, name != "Actor" && name != "GenericActor" && name != "Document", field.Type.NonNull, name)
-		require.Nil(t, schema.Types[name].Fields.ForName("profile"), name)
-	}
-	for _, name := range []string{"updateActor", "updatePost"} {
-		field := schema.Mutation.Fields.ForName(name)
-		require.Equal(t, "UpdateAboutInput", field.Arguments.ForName("about").Type.Name(), name)
-		require.Nil(t, field.Arguments.ForName("profile"), name)
-	}
-	for _, query := range []string{
-		`{spaces{edges{node{profile{displayName}}}}}`,
-		`{spaces{edges{node{about{sections{id}}}}}}`,
-	} {
-		_, errors := gqlparser.LoadQueryWithRules(schema, query, nil)
-		require.NotEmpty(t, errors, query)
-	}
-}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/kratos"
 	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -94,4 +95,13 @@ func TestActorLifecycleKeepsTheIdentityOfAProviderDeactivation(t *testing.T) {
 	require.Zero(t, restored)
 	stopResumed()
 	require.ErrorIs(t, <-worker, context.Canceled)
+
+	// the provider's own commands: the reactivation reads back, and a deletion is final and repeatable
+	observed, err = provider.Identity(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, "active", observed.State)
+	require.NoError(t, provider.DeleteIdentity(ctx, id))
+	_, err = provider.Identity(ctx, id)
+	require.ErrorIs(t, err, domain.ErrNotFound)
+	require.NoError(t, provider.DeleteIdentity(ctx, id))
 }

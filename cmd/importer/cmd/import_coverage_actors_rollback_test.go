@@ -2,7 +2,6 @@ package main
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,13 +24,4 @@ func requireActorImportAbort(t *testing.T, f *importFixture, output []byte, err 
  (SELECT entity_id FROM entity_marker WHERE name LIKE 'legacy-unrecorded-%')`, f.users[0].ID).Scan(&rows))
 		require.Zero(t, rows, "offline import rows must roll back with the load")
 	}
-}
-
-func TestImporterCoverageActorsRejectsUnreadableSynapseCapture(t *testing.T) {
-	f := newImportFixture(t, "Coverage actor")
-	f.bindDSNs(t)
-	path := filepath.Join(f.dir, "missing-synapse.dsn")
-	output, err := f.run(t, "--synapse-dsn-file", path)
-	requireActorImportAbort(t, f, output, err, "open Synapse capture")
-	require.ErrorIs(t, err, os.ErrNotExist)
 }

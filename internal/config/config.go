@@ -5,6 +5,7 @@ package config
 import (
 	"encoding/json"
 	"math"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ type Config struct {
 	Server          Server
 	DB              DB
 	DocumentOpen    DocumentOpen
+	Upload          UploadSigning
 	IdentityCapture IdentityCapture
 	NonInteractive  NonInteractive
 	Bootstrap       Bootstrap
@@ -304,6 +306,7 @@ func loadConfig(inputs *Inputs) (*Config, error) {
 	if origin, configured := inputs.Lookup("ELEMENT_WEB_PUBLIC_URL"); configured {
 		c.Identity.OIDCPlaceholders["element_web_origin"] = origin
 	}
+	c.Upload = UploadSigning{Name: os.Getenv("UPLOAD_KEY_ID"), Private: os.Getenv("UPLOAD_PRIVATE_KEY")}
 	c.DocumentOpen, err = loadDocumentOpen(inputs)
 	if err != nil {
 		return nil, err

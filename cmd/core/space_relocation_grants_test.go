@@ -53,6 +53,10 @@ func TestDeletedSpaceGrantsNothingBelowIt(t *testing.T) {
 	id(`INSERT INTO post(id,content_kind,stage_id,sort_order) VALUES(create_entity_with_profile('post',$1,NULL,'Task',
  p_created_by=>$2),'task',$3,1) RETURNING id`, board, author, stage)
 
+	// one row written by a member, so the creator rules are asked for an author who is not the space's administrator
+	id(`INSERT INTO post(id,content_kind) VALUES(create_entity_with_profile('post',$1,NULL,'Member post',p_created_by=>$2),'text') RETURNING id`,
+		r.space, r.actors["member"])
+
 	var subtree []uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT array_agg(id) FROM entity_subtree($1)`, r.space).Scan(&subtree))
 	// granted lists "type privilege" for every privilege the actor holds on the subtree
@@ -79,6 +83,7 @@ func TestDeletedSpaceGrantsNothingBelowIt(t *testing.T) {
 		require.Contains(t, platform, grant, "the platform roles hold it on the live space")
 	}
 	require.Contains(t, granted(author), "post READ", "the author reads what they wrote while the space lives")
+	require.Contains(t, granted(r.actors["member"]), "post READ", "and so does the member")
 
 	r.delete(t)
 	var remaining int

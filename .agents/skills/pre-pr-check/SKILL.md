@@ -5,8 +5,8 @@ description: Run the checks CI runs on the Alkemio Go server before pushing or o
 
 # Check a change before the pull request
 
-CI starts `lint`, `test` and `vips` only after `gates`, `schema` and `drift` pass. Run them locally in the same
-order, so the cheap refusals come first.
+CI runs `gates`, `schema` and `drift` beside `lint`, `test` and `vips`. Run them locally in this order, so the cheap
+refusals come first.
 
 ## The run
 

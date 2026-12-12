@@ -36,6 +36,10 @@ func TestInitializationFingerprintRetainsTheBlueprintWireContract(t *testing.T) 
 			var command domain.DocumentInitialization
 			require.NoError(t, json.Unmarshal(events[0].Payload, &command))
 			require.Equal(t, fixture.fingerprint, command.Fingerprint)
+			if fixture.artifact != nil {
+				require.Equal(t, receipt.Assets[artifactDigest], command.Artifact.FileID, "the artifact names the file the receipt stored")
+				require.Equal(t, artifactDigest, command.Artifact.Digest)
+			}
 			recomputed, err := command.SemanticFingerprint(events[0].Kind)
 			require.NoError(t, err)
 			require.Equal(t, fixture.fingerprint, recomputed, "the receiving core shares the producer's exact semantic fingerprint")

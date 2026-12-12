@@ -899,7 +899,9 @@ func TestExplorerRootTextCardBudget(t *testing.T) {
 			t.Cleanup(server.Close)
 			payload, err := json.Marshal(map[string]any{"query": explorerNativeQuery, "variables": map[string]any{"first": 500, "after": nil}})
 			require.NoError(t, err)
-			for range testkit.BudgetWarmups + testkit.BudgetMeasurements {
+			// Once cold and once warm: the SQL count is the assertion here and the wall time is only logged, so the
+			// 55 samples of a latency budget proved nothing more.
+			for range 2 {
 				start := time.Now()
 				response, err := server.Client().Post(server.URL, "application/json", bytes.NewReader(payload))
 				require.NoError(t, err)

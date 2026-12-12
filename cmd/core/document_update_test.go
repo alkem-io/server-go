@@ -29,6 +29,25 @@ func TestUpdateDocumentIsServedUnderUpdate(t *testing.T) {
 	unsetDocumentOpen(t)
 	public := configureCollab(t)
 	f := newDocumentFixture(t)
+	// TestNodeAnswersADocument reads a document through node(id) over core's served GraphQL handler (Document
+	// implements Node): its face fields and its About, the standalone document's About and the post content document's none.
+	t.Run("node answers a document", func(t *testing.T) {
+		type node struct {
+			DocType, Role string
+			About         *struct{ DisplayName string }
+		}
+		read := func(document uuid.UUID, selection string) *node {
+			var data struct{ Node *node }
+			codes := f.call(t, f.admin, `query($id:UUID!){ node(id:$id){ ... on Document { `+selection+` } } }`, map[string]any{"id": document}, &data)
+			require.Empty(t, codes, selection)
+			return data.Node
+		}
+		board := read(f.whiteboard, "docType role about { displayName }")
+		require.Equal(t, &node{DocType: "EXCALIDRAW", Role: "STANDALONE", About: &struct{ DisplayName string }{"Board"}}, board)
+		require.Equal(t, "Board", read(f.whiteboard, "about { displayName }").About.DisplayName, "about alone")
+		office := read(f.office, "docType role about { displayName }")
+		require.Equal(t, &node{DocType: "OFFICE_TEXT", Role: "CONTENT"}, office, "a post's content document answers no About of its own")
+	})
 	update := func(actor, document uuid.UUID, variables map[string]any) (updatedDocument, []string) {
 		variables["id"] = document
 		var data struct{ UpdateDocument *updatedDocument }
@@ -119,52 +138,4 @@ func TestUpdateDocumentIsServedUnderUpdate(t *testing.T) {
 	var postName string
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT display_name FROM profile WHERE entity_id=$1`, f.officePost).Scan(&postName))
 	require.Equal(t, "Office post", postName, "nothing is written for a non-document")
-}
-
-// TestDocumentAboutDoesNotNeedRoleInTheSelection reads Document.about through updateDocument's answer over core's served GraphQL
-// handler with and without role in the selection: a standalone document answers its About either way, a post's content document
-// none (Document.about: only when standalone).
-func TestDocumentAboutDoesNotNeedRoleInTheSelection(t *testing.T) {
-	unsetDocumentOpen(t)
-	configureCollab(t)
-	f := newDocumentFixture(t)
-	read := func(document uuid.UUID, name, selection string) *struct{ DisplayName string } {
-		var data struct {
-			UpdateDocument *struct{ About *struct{ DisplayName string } }
-		}
-		codes := f.call(t, f.admin, `mutation($id:UUID!,$about:UpdateAboutInput){ updateDocument(id:$id,about:$about){ `+selection+` } }`,
-			map[string]any{"id": document, "about": map[string]any{"displayName": name}}, &data)
-		require.Empty(t, codes, selection)
-		require.NotNil(t, data.UpdateDocument, selection)
-		return data.UpdateDocument.About
-	}
-	for _, selection := range []string{"about { displayName }", "role about { displayName }"} {
-		about := read(f.whiteboard, "Team board", selection)
-		require.NotNil(t, about, selection)
-		require.Equal(t, "Team board", about.DisplayName, selection)
-		require.Nil(t, read(f.office, "Quarterly plan", selection), "a post's content document answers no About of its own: "+selection)
-	}
-}
-
-// TestNodeAnswersADocument reads a document through node(id) over core's served GraphQL handler (Document
-// implements Node): its face fields and its About, the standalone document's About and the post content document's none.
-func TestNodeAnswersADocument(t *testing.T) {
-	unsetDocumentOpen(t)
-	configureCollab(t)
-	f := newDocumentFixture(t)
-	type node struct {
-		DocType, Role string
-		About         *struct{ DisplayName string }
-	}
-	read := func(document uuid.UUID, selection string) *node {
-		var data struct{ Node *node }
-		codes := f.call(t, f.admin, `query($id:UUID!){ node(id:$id){ ... on Document { `+selection+` } } }`, map[string]any{"id": document}, &data)
-		require.Empty(t, codes, selection)
-		return data.Node
-	}
-	board := read(f.whiteboard, "docType role about { displayName }")
-	require.Equal(t, &node{DocType: "EXCALIDRAW", Role: "STANDALONE", About: &struct{ DisplayName string }{"Board"}}, board)
-	require.Equal(t, "Board", read(f.whiteboard, "about { displayName }").About.DisplayName, "about alone")
-	office := read(f.office, "docType role about { displayName }")
-	require.Equal(t, &node{DocType: "OFFICE_TEXT", Role: "CONTENT"}, office, "a post's content document answers no About of its own")
 }

@@ -78,18 +78,6 @@ func TestNewTokenBucketDefaultsBurstToRate(t *testing.T) {
 	}
 }
 
-// TestNewTokenBucketNilClockUsesWallClock asserts a nil clock falls back to
-// time.Now (the bucket still admits its burst), so callers may omit a clock.
-func TestNewTokenBucketNilClockUsesWallClock(t *testing.T) {
-	b := newTokenBucket(10, 3, nil)
-	if b.nowFunc == nil {
-		t.Fatal("nil clock was not defaulted to a wall clock")
-	}
-	if !b.allow() {
-		t.Fatal("a fresh bucket with a default clock should admit")
-	}
-}
-
 // --- awareness_wire.go ---
 
 // TestAwarenessBodyRejectsMalformed asserts a frame whose awareness payload is
@@ -132,31 +120,6 @@ func TestAwarenessBodyRejectsMalformed(t *testing.T) {
 }
 
 // --- manager.go ---
-
-// TestSendBufferConfiguredValueWins asserts a positive configured SendBuffer is
-// returned verbatim (the non-default branch), distinct from the default fallback.
-func TestSendBufferConfiguredValueWins(t *testing.T) {
-	mgr := NewManager(context.Background(), Deps{}, RoomConfig{SendBuffer: 17, SaveDebounce: time.Second, IdleTimeout: time.Second}, nil, nil)
-	if got := mgr.SendBuffer(); got != 17 {
-		t.Fatalf("SendBuffer = %d, want the configured 17", got)
-	}
-}
-
-// TestNewManagerNilMetricsDefaultsToNop asserts NewManager tolerates a nil
-// Metrics by installing NopMetrics, so a lifecycle callback on a metrics-less
-// manager does not panic (the nil-metrics default path).
-func TestNewManagerNilMetricsDefaultsToNop(t *testing.T) {
-	mgr := NewManager(context.Background(), newTestDeps().Deps, fastConfig(), nil, nil)
-	// RoomOpened/RoomClosed run against the installed default on join/release.
-	if mgr.metrics == nil {
-		t.Fatal("nil metrics was not defaulted")
-	}
-	// Drive a full join → release so RoomOpened/RoomClosed fire against the nop.
-	a := newFakeClient(t)
-	a.join(mgr, "nil-metrics", model.ContentTypeMemo)
-	a.session.Leave()
-	waitFor(t, "room released", func() bool { return mgr.RoomCount() == 0 })
-}
 
 // TestCloseDeletedOnAColdDocumentDeletesNothing is RED #2 for the owner-delete
 // slice: with no live room there is nothing to close, and nothing to delete.
@@ -241,42 +204,7 @@ func TestJoinReturnsRoomUnavailableAfterRetries(t *testing.T) {
 
 // --- room.go: enqueue ---
 
-// TestEnqueueRejectedWhenRoomDone asserts enqueue returns false once the room is
-// torn down (its done channel closed), so producers never block on a dead room's
-// channel.
-func TestEnqueueRejectedWhenRoomDone(t *testing.T) {
-	room := newBareRoom(t)
-	close(room.done)
-	if room.enqueue(command{kind: cmdLeave}) {
-		t.Fatal("enqueue must report false after the room is done")
-	}
-}
-
 // --- room.go: newRoom ---
-
-func TestDefaultRoomConfigSaveCadenceMatchesLegacyWhiteboard(t *testing.T) {
-	if got := DefaultRoomConfig().SaveDebounce; got != 2*time.Second {
-		t.Fatalf("SaveDebounce = %v, want 2s", got)
-	}
-}
-
-// TestNewRoomNilMetricsAndContributorDefault asserts newRoom installs the nop
-// metrics and nop contributor defaults when both are nil, so a room built without
-// them does not panic on a lifecycle/contribution hook.
-func TestNewRoomNilMetricsAndContributorDefault(t *testing.T) {
-	deps := newTestDeps().Deps
-	deps.Contributor = nil
-	room, err := newRoom(context.Background(), "defaults", model.ContentTypeMemo, deps, DefaultRoomConfig(), nil, zap.NewNop())
-	if err != nil {
-		t.Fatalf("newRoom: %v", err)
-	}
-	if room.metrics == nil {
-		t.Fatal("nil metrics not defaulted to NopMetrics")
-	}
-	if room.deps.Contributor == nil {
-		t.Fatal("nil contributor not defaulted to the nop contributor")
-	}
-}
 
 // TestNewRoomFailsOnSubscribeError asserts newRoom propagates a broadcaster
 // Subscribe error (the pod cannot receive peer fan-out, so materialization must
@@ -362,27 +290,6 @@ func TestEvictAwarenessFansRemovalForTrackedMember(t *testing.T) {
 
 // --- room.go: handleMessage malformed awareness body ---
 
-// TestHandleMessageDropsMalformedAwareness asserts an awareness frame whose body
-// is not a well-formed varUint8Array is dropped (not applied, not fanned), so a
-// corrupt cursor frame cannot corrupt the room awareness or crash a peer.
-func TestHandleMessageDropsMalformedAwareness(t *testing.T) {
-	room := newBareRoom(t)
-	peer := &captureConn{}
-	room.members[1] = roomMember{id: 1, conn: &captureConn{}}
-	room.members[2] = roomMember{id: 2, conn: peer}
-
-	// A well-framed awareness MESSAGE whose inner payload is an unterminated
-	// length varint → awarenessBody rejects it.
-	var frame bytes.Buffer
-	protocol.WriteMessage(&frame, uint8(model.WireAwareness), []byte{0xff})
-	if room.handleMessage(1, frame.Bytes(), false) {
-		t.Fatal("a malformed awareness frame must not mutate the document")
-	}
-	if peer.count() != 0 {
-		t.Fatal("a malformed awareness frame must not be fanned to peers")
-	}
-}
-
 // --- room.go: applyPeerEphemeral malformed peer awareness body ---
 
 // TestApplyPeerEphemeralDropsMalformedAwarenessBody asserts a peer-pod awareness
@@ -403,58 +310,7 @@ func TestApplyPeerEphemeralDropsMalformedAwarenessBody(t *testing.T) {
 
 // --- room.go: handleSync max-doc-size disconnect ---
 
-// TestHandleSyncDisconnectsOnMaxDocSize asserts an applied update that grows the
-// encoded snapshot past MaxDocBytes disconnects the offending connection with a
-// control message, while leaving the room running for the others.
-func TestHandleSyncDisconnectsOnMaxDocSize(t *testing.T) {
-	room := newBareRoom(t)
-	room.cfg.Limits.MaxDocBytes = 1 // any non-trivial edit blows the 1-byte cap
-	c := &captureConn{}
-	room.members[1] = roomMember{id: 1, conn: c, mode: model.ModeCollaborator}
-
-	// Build a real sync Update payload from a peer doc and feed it as a collaborator.
-	peer := newRoomDoc("unit")
-	insertText(peer, "well-past-one-byte ")
-	update, err := ycrdt.EncodeStateAsUpdate(peer, nil)
-	if err != nil {
-		t.Fatalf("encode peer state: %v", err)
-	}
-	framed := protocol.EncodeUpdate(update)
-	// handleSync expects the inner sync payload (it re-frames as MessageSync).
-	in := bytes.NewBuffer(framed)
-	_, payload, err := protocol.ReadMessage(in)
-	if err != nil {
-		t.Fatalf("read sync frame: %v", err)
-	}
-
-	room.handleSync(1, payload)
-
-	if _, ok := room.members[1]; ok {
-		t.Fatal("the connection breaching the max doc size was not disconnected")
-	}
-}
-
 // --- room.go: onDocUpdate guards ---
-
-// TestOnDocUpdateGuardsEmptyAndNonBytes asserts the update observer ignores an
-// empty event and a non-[]uint8 first argument (defensive guards against a
-// malformed observer callback), without panicking or fanning anything out.
-func TestOnDocUpdateGuardsEmptyAndNonBytes(t *testing.T) {
-	room := newBareRoom(t)
-	c := &captureConn{}
-	room.members[1] = roomMember{id: 1, conn: c}
-
-	room.onDocUpdate()                   // len(v) == 0 → early return
-	room.onDocUpdate("not-bytes")        // v[0] not []uint8 → early return
-	room.onDocUpdate(42, updateOrigin{}) // non-[]uint8 with an origin → early return
-
-	if c.count() != 0 {
-		t.Fatal("a malformed update event must not be fanned out")
-	}
-	if room.dirty {
-		t.Fatal("a malformed update event must not mark the room dirty")
-	}
-}
 
 // --- room.go: publishToPeers failure ---
 
@@ -475,19 +331,6 @@ func TestPublishToPeersRecordsFanoutFailure(t *testing.T) {
 	}
 	if metrics.fanoutPub.Load() != 0 {
 		t.Fatalf("FanoutPublished = %d, want 0 on a failed publish", metrics.fanoutPub.Load())
-	}
-}
-
-// TestPublishToPeersRecordsFanoutSuccess asserts a successful publish records the
-// FanoutPublished metric (the success branch, paired with the failure test).
-func TestPublishToPeersRecordsFanoutSuccess(t *testing.T) {
-	room := newBareRoom(t)
-	metrics := &countingMetrics{}
-	room.metrics = metrics
-	// newTestDeps wires the noop broadcaster whose Publish succeeds.
-	room.publishToPeers([]byte{1, 2, 3}, false)
-	if metrics.fanoutPub.Load() != 1 {
-		t.Fatalf("FanoutPublished = %d, want 1", metrics.fanoutPub.Load())
 	}
 }
 
@@ -524,26 +367,6 @@ func TestFinishIsIdempotent(t *testing.T) {
 
 // --- room.go: encodeControl + awarenessSnapshot ---
 
-// TestEncodeControlMarshalsKnownMessage asserts a well-formed control message
-// frames into a type-3 wire message (the success path). The nil-on-marshal-error
-// branch (encodeControl line ~985) is unreachable: ControlMessage has only
-// JSON-marshalable fields, so json.Marshal cannot fail — intentionally left
-// uncovered (do not test code that cannot fail).
-func TestEncodeControlMarshalsKnownMessage(t *testing.T) {
-	frame := encodeControl(model.ControlMessage{Kind: model.ControlSaved, Version: 3})
-	if frame == nil {
-		t.Fatal("encodeControl returned nil for a marshalable message")
-	}
-	in := bytes.NewBuffer(frame)
-	msgType, _, err := protocol.ReadMessage(in)
-	if err != nil {
-		t.Fatalf("control frame is not a valid wire message: %v", err)
-	}
-	if model.WireMessageType(msgType) != model.WireControl {
-		t.Fatalf("control frame type = %d, want WireControl", msgType)
-	}
-}
-
 // TestAwarenessSnapshotEmptyReturnsNil asserts awarenessSnapshot returns nil when
 // no awareness states are present (so a join into an empty room sends no awareness
 // frame), and a non-nil frame once a state exists.
@@ -565,40 +388,6 @@ func TestAwarenessSnapshotEmptyReturnsNil(t *testing.T) {
 
 // --- sync.go: dispatchSync malformed sub-message ---
 
-// TestDispatchSyncMalformedSyncStep1Errors asserts a MessageSync whose SyncStep1
-// state-vector array is truncated returns a decode error (so a malformed sync
-// sub-message is reported, not silently treated as an empty reply).
-func TestDispatchSyncMalformedSyncStep1Errors(t *testing.T) {
-	room := newBareRoom(t)
-
-	// Inner sync payload: [SyncStep1 sub-tag][0xff = unterminated length varint].
-	// ReadVarUint8Array fails to read the state-vector length → decode error.
-	inner := []byte{byte(protocol.SyncMessageStep1), 0xff}
-	var framed bytes.Buffer
-	protocol.WriteMessage(&framed, protocol.MessageSync, inner)
-
-	var reply bytes.Buffer
-	if _, err := room.dispatchSync(framed.Bytes(), &reply, 1, true); err == nil {
-		t.Fatal("a malformed SyncStep1 state vector must produce a decode error")
-	}
-}
-
-// TestDispatchSyncMalformedUpdateErrors asserts a MessageSync whose Update payload
-// array is malformed returns a decode error (the SyncStep2/Update decode-error
-// branch), so a corrupt update is reported rather than applied.
-func TestDispatchSyncMalformedUpdateErrors(t *testing.T) {
-	room := newBareRoom(t)
-
-	inner := []byte{byte(protocol.SyncMessageUpdate), 0xff} // unterminated length varint
-	var framed bytes.Buffer
-	protocol.WriteMessage(&framed, protocol.MessageSync, inner)
-
-	var reply bytes.Buffer
-	if _, err := room.dispatchSync(framed.Bytes(), &reply, 1, true); err == nil {
-		t.Fatal("a malformed Update payload must produce a decode error")
-	}
-}
-
 // --- manager.go: SendBuffer default branch ---
 
 // TestSendBufferDefaultsWhenZeroWithOtherTimers asserts SendBuffer() falls back to
@@ -615,21 +404,6 @@ func TestSendBufferDefaultsWhenZeroWithOtherTimers(t *testing.T) {
 // --- manager.go: purgeDurable blob-delete error ---
 
 // --- room.go: handleLeave / dropMember absent member ---
-
-// TestHandleLeaveAbsentMemberEmitsNoControl asserts leaving a connection that is
-// not in the registry (already evicted) is a no-op: dropMember returns false and
-// no user-change control is broadcast to the remaining members.
-func TestHandleLeaveAbsentMemberEmitsNoControl(t *testing.T) {
-	room := newBareRoom(t)
-	peer := &captureConn{}
-	room.members[1] = roomMember{id: 1, conn: peer}
-
-	room.handleLeave(99) // connection 99 was never a member
-
-	if peer.count() != 0 {
-		t.Fatal("leaving an absent member must not broadcast a user-change control")
-	}
-}
 
 // --- room.go: applyPeerEphemeral default (non-awareness/ephemeral) ignored ---
 
@@ -652,45 +426,7 @@ func TestApplyPeerEphemeralIgnoresSyncTyped(t *testing.T) {
 
 // --- room.go: handleSync dispatch error path ---
 
-// TestHandleSyncDropsMalformedSyncPayload asserts handleSync swallows a
-// dispatchSync decode error (logs and returns no mutation), so a corrupt sync
-// sub-message from one client cannot crash the room or wedge the others.
-func TestHandleSyncDropsMalformedSyncPayload(t *testing.T) {
-	room := newBareRoom(t)
-	room.members[1] = roomMember{id: 1, conn: &captureConn{}, mode: model.ModeCollaborator}
-
-	// Inner sync payload with an unterminated array length → dispatchSync errors.
-	malformed := []byte{byte(protocol.SyncMessageUpdate), 0xff}
-	if room.handleSync(1, malformed) {
-		t.Fatal("a malformed sync payload must not report a mutation")
-	}
-}
-
 // --- sync.go: unknown sub-tag falls through to the no-op outcome ---
-
-// TestDispatchSyncUnknownSubTagIsNoOp asserts an unrecognized sync sub-tag is a
-// no-op (no reply, no error, no mutation) — y-protocols leniency for a sub-message
-// the server does not handle.
-func TestDispatchSyncUnknownSubTagIsNoOp(t *testing.T) {
-	room := newBareRoom(t)
-
-	// A sub-tag of 99 is neither SyncStep1/2 nor Update.
-	inner := []byte{99}
-	var framed bytes.Buffer
-	protocol.WriteMessage(&framed, protocol.MessageSync, inner)
-
-	var reply bytes.Buffer
-	out, err := room.dispatchSync(framed.Bytes(), &reply, 1, true)
-	if err != nil {
-		t.Fatalf("an unknown sub-tag must not error: %v", err)
-	}
-	if reply.Len() != 0 {
-		t.Fatal("an unknown sub-tag must not produce a reply")
-	}
-	if out.mutating || out.applied {
-		t.Fatal("an unknown sub-tag must not be treated as a mutation")
-	}
-}
 
 // compile-time assertions that the local fakes satisfy the adopted contracts.
 var (

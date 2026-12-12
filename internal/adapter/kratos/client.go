@@ -357,10 +357,14 @@ func (c *Client) Session(ctx context.Context, cookieHeader string) (*identity.Se
 	return s, nil
 }
 
+// adminDeadline bounds the second-factor reads and the support reset, so a stalled provider cannot hold a
+// request. A variable so a test can shorten it.
+var adminDeadline = 5 * time.Second
+
 // SecondFactorWays requests WebAuthn public key metadata only. The other
 // credential types are counted from their presence without fetching secrets.
 func (c *Client) SecondFactorWays(ctx context.Context, id uuid.UUID) (int, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, adminDeadline)
 	defer cancel()
 	raw, _, err := c.admin(ctx, http.MethodGet, "/"+id.String()+"?include_credential=webauthn", nil)
 	if err != nil {

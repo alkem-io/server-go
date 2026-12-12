@@ -349,8 +349,8 @@ func assertSearchBudget(t *testing.T, f *fileFixture, index *searchIndex, store 
 			index.entry(t, ctx, store, under, "hidden"+token, "text", "response"), index.entry(t, ctx, store, doc, "hidden"+token, "excalidraw", "callout"))
 	}
 	index.put(t, hidden...)
-	samples := make([]testkit.BudgetSample, 0, 55)
-	for range 55 {
+	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
+	for range testkit.BudgetWarmups + testkit.BudgetMeasurements {
 		start := time.Now()
 		answer := f.doAnonymous(t, bucketsDocument, map[string]any{"input": map[string]any{"terms": []string{"hidden" + token}, "size": 8}})
 		require.Empty(t, answer.Errors)

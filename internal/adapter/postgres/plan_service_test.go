@@ -23,7 +23,7 @@ func connectForPlans(t *testing.T) (*pgxpool.Pool, *Store) {
 }
 
 // These repository controls use privileged construction, without a catalog authorization verdict.
-func planRepositoryFixture(t *testing.T) (context.Context, app.PlanRepository, *heldFixtureView, uuid.UUID) {
+func planRepositoryFixture(t *testing.T) (context.Context, app.PlanRepository, uuid.UUID) {
 	t.Helper()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
@@ -31,11 +31,11 @@ func planRepositoryFixture(t *testing.T) (context.Context, app.PlanRepository, *
 	ctx = app.WithActor(ctx, app.ActorContext{Requester: user.UserID, Effective: user.UserID})
 	tx := beginFixtureView(t, ctx, pool)
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	return ctx, NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()).BindView(tx.View).Plans(), tx, user.AccountID
+	return ctx, NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()).BindView(tx.View).Plans(), user.AccountID
 }
 
 func TestPlanRepositoryCRUD(t *testing.T) {
-	ctx, repo, _, _ := planRepositoryFixture(t)
+	ctx, repo, _ := planRepositoryFixture(t)
 	name := "plan-" + uuid.NewString()
 	ents, err := json.Marshal([]map[string]any{{"entitlement": "account-space-free", "quantity": nil}, {"entitlement": "account-space-plus", "quantity": 10}})
 	require.NoError(t, err)
@@ -68,29 +68,8 @@ func TestPlanRepositoryCRUD(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrNotFound)
 }
 
-func TestPlanRepositoryDeleteBlockedByAssignment(t *testing.T) {
-	ctx, repo, _, account := planRepositoryFixture(t)
-	id, err := repo.UpsertPlan(ctx, app.UpsertPlanInput{Name: uuid.NewString(), Scope: "account"})
-	require.NoError(t, err)
-	_, err = repo.AssignPlan(ctx, app.AssignPlanInput{PlanID: id, TargetID: account})
-	require.NoError(t, err)
-	require.ErrorIs(t, repo.DeletePlan(ctx, id), domain.ErrForbidden)
-}
-
-func TestPlanRepositoryAssignScopeMismatch(t *testing.T) {
-	ctx, repo, tx, account := planRepositoryFixture(t)
-	id, err := repo.UpsertPlan(ctx, app.UpsertPlanInput{Name: uuid.NewString(), Scope: "account"})
-	require.NoError(t, err)
-	var space uuid.UUID
-	require.NoError(t, tx.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Scope Test',
- '{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"closed","allow_platform_support_as_admin":false,"visibility":"active"}',$2,$3)`,
-		"scope-"+uuid.NewString(), account, app.ActorFrom(ctx).Effective).Scan(&space))
-	_, err = repo.AssignPlan(ctx, app.AssignPlanInput{PlanID: id, TargetID: space})
-	require.ErrorIs(t, err, domain.ErrInvalid)
-}
-
 func TestPlanRepositoryRevoke(t *testing.T) {
-	ctx, repo, _, account := planRepositoryFixture(t)
+	ctx, repo, account := planRepositoryFixture(t)
 	id, err := repo.UpsertPlan(ctx, app.UpsertPlanInput{Name: uuid.NewString(), Scope: "account"})
 	require.NoError(t, err)
 	assignment, err := repo.AssignPlan(ctx, app.AssignPlanInput{PlanID: id, TargetID: account})

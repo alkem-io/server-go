@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"regexp"
 	"testing"
 	"time"
@@ -41,10 +40,10 @@ func newPlatformUploadStack(t *testing.T) *platformUploadStack {
 	t.Helper()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
-	private, err := base64.StdEncoding.DecodeString(os.Getenv("UPLOAD_PRIVATE_KEY"))
+	private, err := base64.StdEncoding.DecodeString(f.upload.Private)
 	require.NoError(t, err)
 	verifier, err := httpadapter.NewUploadTokenVerifier(map[string]ed25519.PublicKey{
-		os.Getenv("UPLOAD_KEY_ID"): ed25519.PrivateKey(private).Public().(ed25519.PublicKey)})
+		f.upload.Name: ed25519.PrivateKey(private).Public().(ed25519.PublicKey)})
 	require.NoError(t, err)
 	_, err = f.pool.Exec(t.Context(), `INSERT INTO storage_target(name,kind,endpoint,priority) VALUES('platform-upload','fs','/p',10)
  ON CONFLICT DO NOTHING`)
@@ -133,6 +132,16 @@ func TestForumImagesUploadToThePlatformAndReachEveryReader(t *testing.T) {
 	s := newPlatformUploadStack(t)
 	f := s.f
 	platform := s.platform(t)
+	// TestPlatformUploadStillRefusesWithoutTheGrant keeps the refusals around the platform's FILE_UPLOAD grant: a signed-out
+	// caller holds no FILE_UPLOAD there, and a face slot needs UPDATE, which no registered user holds.
+	t.Run("the platform still refuses an upload without the grant", func(t *testing.T) {
+		_, codes := s.request(t, entity.AnonymousActorID, platform, "inline")
+		require.Equal(t, []string{"FORBIDDEN"}, codes, "signed out: no FILE_UPLOAD on the platform")
+		for _, destination := range []string{"avatar", "banner", "card"} {
+			_, codes := s.request(t, s.f.outsider, platform, destination)
+			require.Equal(t, []string{"NOT_FOUND"}, codes, destination+": no UPDATE and no READ keeps the platform hidden")
+		}
+	})
 	author, reader := f.outsider, f.member
 	help := forumCategory(t, f, "help")
 
@@ -180,19 +189,6 @@ func TestForumImagesUploadToThePlatformAndReachEveryReader(t *testing.T) {
 	require.NotEqual(t, added, after[1], "the edit's new image is copied onto the discussion")
 	for name, actor := range map[string]uuid.UUID{"author": author, "another user": reader, "signed out": entity.AnonymousActorID} {
 		require.True(t, s.reads(t, actor, after[1]), name)
-	}
-}
-
-// TestPlatformUploadStillRefusesWithoutTheGrant keeps the refusals around the platform's FILE_UPLOAD grant: a signed-out
-// caller holds no FILE_UPLOAD there, and a face slot needs UPDATE, which no registered user holds.
-func TestPlatformUploadStillRefusesWithoutTheGrant(t *testing.T) {
-	s := newPlatformUploadStack(t)
-	platform := s.platform(t)
-	_, codes := s.request(t, entity.AnonymousActorID, platform, "inline")
-	require.Equal(t, []string{"FORBIDDEN"}, codes, "signed out: no FILE_UPLOAD on the platform")
-	for _, destination := range []string{"avatar", "banner", "card"} {
-		_, codes := s.request(t, s.f.outsider, platform, destination)
-		require.Equal(t, []string{"NOT_FOUND"}, codes, destination+": no UPDATE and no READ keeps the platform hidden")
 	}
 }
 

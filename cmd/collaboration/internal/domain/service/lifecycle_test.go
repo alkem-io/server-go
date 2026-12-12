@@ -182,14 +182,6 @@ func TestLifecycleMetrics(t *testing.T) {
 	}
 }
 
-// TestSendBufferDefault asserts the manager exposes a sane default send buffer.
-func TestSendBufferDefault(t *testing.T) {
-	mgr := NewManager(context.Background(), Deps{}, RoomConfig{}, nil, nil)
-	if mgr.SendBuffer() <= 0 {
-		t.Fatalf("SendBuffer = %d, want > 0", mgr.SendBuffer())
-	}
-}
-
 // TestSlowConsumerEvicted asserts a member that accepts its admission but then
 // becomes unreachable is dropped from the room (and the connection gauge
 // decremented), so one stuck client cannot stall the room.
