@@ -170,10 +170,6 @@ func (f *spaceWritesFixture) do(t *testing.T, caller uuid.UUID, document string,
 	return result
 }
 
-func (f *spaceWritesFixture) as(actor uuid.UUID) context.Context {
-	return app.WithActor(context.Background(), app.ActorContext{Requester: actor, Effective: actor})
-}
-
 func (f *spaceWritesFixture) refused(t *testing.T, response spaceWriteResponse, code string) {
 	t.Helper()
 	require.Len(t, response.Errors, 1, "%+v", response)

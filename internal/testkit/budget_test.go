@@ -148,18 +148,18 @@ func TestReportOnlyBudgetStillRejectsWorkRegression(t *testing.T) {
 	}
 }
 
-func TestReportOnlyRunSendsOneWarmupAndOneMeasurementAndKeepsTheSQLCount(t *testing.T) {
+func TestReportOnlyRunSendsFiveRequestsAndKeepsTheSQLCount(t *testing.T) {
 	warmups, measurements := budgetSampleCounts(true)
-	if warmups != 1 || measurements != 1 {
-		t.Fatalf("report-only run sends %d warm-ups and %d measurements, want one of each", warmups, measurements)
+	if warmups+measurements != 5 {
+		t.Fatalf("report-only run sends %d warm-ups and %d measurements, want five requests", warmups, measurements)
 	}
 	BudgetWarmups, BudgetMeasurements = warmups, measurements
 	t.Cleanup(func() { BudgetWarmups, BudgetMeasurements = budgetSampleCounts(false) })
 	limit := QueryBudget{MaxSQL: 1, MaxMS: 1}
-	for regressed := range 2 {
+	for regressed := range warmups + measurements {
 		samples := budgetSamples()
 		if _, err := evaluateBudget(limit, samples, nil, true); err != nil {
-			t.Fatalf("two samples within the SQL budget: %v", err)
+			t.Fatalf("five samples within the SQL budget: %v", err)
 		}
 		samples[regressed].SQLQueries = 2
 		if _, err := evaluateBudget(limit, samples, nil, true); err == nil {
@@ -167,7 +167,7 @@ func TestReportOnlyRunSendsOneWarmupAndOneMeasurementAndKeepsTheSQLCount(t *test
 		}
 	}
 	if _, err := evaluateBudget(limit, make([]BudgetSample, 55), nil, true); err == nil {
-		t.Fatal("a run with the gate's 55 samples must be refused where two are expected")
+		t.Fatal("a run with the gate's 55 samples must be refused where five are expected")
 	}
 }
 

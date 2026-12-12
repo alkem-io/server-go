@@ -31,12 +31,14 @@ const budgetFile = "db/budgets.tsv"
 
 // BudgetWarmups and BudgetMeasurements are how many requests a budget test sends. A wall-time gate needs five
 // warm-ups and fifty measurements for its p95. Where wall time is only reported (LATENCY_REPORT_ONLY, a -race
-// build) one of each is enough: the SQL count is asserted on every sample, cold and warm.
+// build) five requests are enough: the SQL count is asserted on every sample, cold and warm. Five and not two
+// because the callers were written against 55: some lead with up to four samples from earlier steps of the test,
+// and one alternates between two states and reads the first one back, which needs an odd count.
 var BudgetWarmups, BudgetMeasurements = budgetSampleCounts(config.IntegrationLatencyReportOnly() || raceEnabled)
 
 func budgetSampleCounts(reportOnly bool) (warmups, measurements int) {
 	if reportOnly {
-		return 1, 1
+		return 1, 4
 	}
 	return 5, 50
 }
