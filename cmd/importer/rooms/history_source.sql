@@ -2,12 +2,12 @@
 WITH wanted AS (
  SELECT source_id,target_id FROM jsonb_to_recordset($1::jsonb) w(source_id uuid,target_id uuid)
 ), source_aliases AS (
- SELECT w.source_id,w.target_id,min(r.room_id) external_id,min(substring(a.room_alias FROM 39)) homeserver
+ SELECT w.source_id,w.target_id,min(r.room_id) external_id,min(substring(a.room_alias FROM 39)) homeserver,
+  count(DISTINCT r.room_id)=1 AND count(DISTINCT substring(a.room_alias FROM 39))=1 unambiguous
  FROM wanted w JOIN room_aliases a ON split_part(a.room_alias,':',1)='#'||w.source_id::text
  JOIN rooms r ON r.room_id=a.room_id
  WHERE w.target_id IS NOT NULL
  GROUP BY w.source_id,w.target_id
- HAVING count(DISTINCT r.room_id)=1 AND count(DISTINCT substring(a.room_alias FROM 39))=1
 ), alias_counts AS (
  -- Known membership exclusions do not claim a history. Every other Core alias must resolve to the same admitted room.
  SELECT a.room_id external_id,count(DISTINCT split_part(a.room_alias,':',1)) aliases
@@ -16,9 +16,15 @@ WITH wanted AS (
  GROUP BY a.room_id
 ), unique_rooms AS (
  SELECT min(a.source_id::text)::uuid room_id,a.external_id,min(a.homeserver) homeserver
- FROM source_aliases a JOIN alias_counts c USING(external_id)
+ FROM source_aliases a JOIN alias_counts c USING(external_id) WHERE a.unambiguous
  GROUP BY a.external_id,c.aliases
  HAVING count(DISTINCT a.target_id)=1 AND count(DISTINCT a.homeserver)=1 AND count(*)=c.aliases
+), unmapped_rooms AS (
+ SELECT w.source_id,CASE WHEN a.source_id IS NULL THEN 'missing_synapse_alias'
+  WHEN NOT a.unambiguous THEN 'ambiguous_synapse_alias' ELSE 'shared_synapse_history' END reason
+ FROM wanted w LEFT JOIN source_aliases a USING(source_id)
+ LEFT JOIN unique_rooms r ON a.unambiguous AND a.external_id=r.external_id
+ WHERE w.target_id IS NOT NULL AND r.room_id IS NULL
 ), timeline AS (
  SELECT r.room_id,e.event_id,e.type,e.origin_server_ts ts,e.stream_ordering ordering,
    -- polls stay available as raw read-marker positions only.
@@ -55,8 +61,8 @@ WITH wanted AS (
  WHERE d.account_data_type='m.fully_read'
 )
 SELECT jsonb_build_object(
- 'unknown_rooms',ARRAY(SELECT w.source_id FROM wanted w LEFT JOIN source_aliases a USING(source_id)
-  LEFT JOIN unique_rooms r USING(external_id) WHERE w.target_id IS NOT NULL AND r.room_id IS NULL),
+ 'unknown_rooms',ARRAY(SELECT source_id FROM unmapped_rooms ORDER BY source_id),
+ 'unknown_room_reasons',(SELECT jsonb_object_agg(source_id,reason) FROM unmapped_rooms),
  'events',COALESCE((SELECT jsonb_agg(to_jsonb(t)-'omitted_poll') FROM timeline t WHERE NOT t.omitted_poll),'[]'),
  'polls_omitted',(SELECT count(*) FROM timeline WHERE omitted_poll),
  -- R2-IMP-CONVERSATION-ADMIN: each room's creator, the sender of its m.room.create

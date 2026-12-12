@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/cmd/importer/actors"
+	importreceipt "github.com/alkem-io/server-go/cmd/importer/receipt"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
@@ -20,6 +21,7 @@ func TestImporterActivityPublicCommand(t *testing.T) {
 	deep := f.spaces[2] // level 2 under spaces[1] under the top-level spaces[0]
 	callout := f.textCallout(t, deep, &f.users[0].ID, "published", &body)
 	link, linkResponse, absent := uuid.New(), uuid.New(), uuid.New()
+	missingSubject := uuid.New()
 	f.exec(t, `INSERT INTO link(id,version,uri) VALUES($1,1,'https://example.test/a');
  UPDATE callout SET settings=jsonb_set(settings,'{contribution,allowedTypes}','["link"]') WHERE id=$3;
  INSERT INTO profile(id,version,type,"displayName") VALUES($5,1,'contribution-link','Link title'); UPDATE link SET "profileId"=$5 WHERE id=$1;
@@ -39,7 +41,7 @@ func TestImporterActivityPublicCommand(t *testing.T) {
  ($6,6,$7,$9,true,'discussion-comment','$event-without-native-message'),
  ($14,7,$7,$9,false,'whiteboard-content-modified',NULL)) x(id,row_id,actor,resource,visible,type,message)
  CROSS JOIN (SELECT "collaborationId" FROM space WHERE id=$13) c`,
-		ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], f.users[0].ID, f.users[1].ID, callout, link, absent, uuid.New(), deep, ids[6])
+		ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], f.users[0].ID, f.users[1].ID, callout, link, absent, missingSubject, deep, ids[6])
 	f.bindDSNs(t)
 	t.Setenv("PGOPTIONS", "-c synchronous_commit=off")
 	output, err := f.run(t)
@@ -90,7 +92,10 @@ func TestImporterActivityPublicCommand(t *testing.T) {
 	var report struct{ Counts actors.Report }
 	require.NoError(t, json.Unmarshal(raw, &report))
 	require.Equal(t, []uuid.UUID{ids[3]}, report.Counts["ACTV01"].Refusals["subject/subspace-created"].IDs)
+	require.Equal(t, []importreceipt.ReferenceFailure{{SourceID: ids[3], Family: "subject", ReferenceID: &missingSubject}}, report.Counts["ACTV01"].ReferenceFailures)
 	require.Equal(t, []uuid.UUID{ids[5]}, report.Counts["ACTV01/message_ref_unmapped"].SkippedIDs)
+	require.Equal(t, []importreceipt.ReferenceFailure{{SourceID: ids[5], Family: "message", EventKey: "$event-without-native-message"}},
+		report.Counts["ACTV01/message_ref_unmapped"].ReferenceFailures)
 	require.EqualValues(t, 1, report.Counts["ACTV01/callout-published"].Written)
 	require.EqualValues(t, 2, report.Counts["ACTV01/whiteboard-content-modified"].Written)
 

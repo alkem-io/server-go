@@ -100,7 +100,8 @@ DECLARE import_rooms_report CURSOR FOR WITH totals AS (
  SELECT jsonb_build_object(
  'MSG02',jsonb_build_object('Read',n,'Written',written,'Skipped',refused,
   'Refusals',COALESCE((SELECT jsonb_object_agg(refusal,jsonb_build_object('Count',c,'IDs',ids)) FROM reasons),'{}')),
- 'MSG02/merged_direct_rooms',(SELECT jsonb_build_object('Written',count(*),'AlteredIDs',array_agg(id ORDER BY id))
+ 'MSG02/merged_direct_rooms',(SELECT jsonb_build_object('Written',count(*),'AlteredIDs',array_agg(id ORDER BY id),
+  'Mappings',jsonb_agg(jsonb_build_object('source_id',id,'target_id',target_id) ORDER BY id))
   FROM import_rooms WHERE refusal IS NULL AND id<>target_id),
  'MSG03',(SELECT jsonb_build_object('Read',count(*),'Written',count(*) FILTER(WHERE refusal IS NULL),
   'Skipped',count(*) FILTER(WHERE refusal IS NOT NULL),'Refusals',COALESCE((
