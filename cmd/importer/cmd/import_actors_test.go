@@ -43,6 +43,7 @@ func TestImporterPreservesUsersWithCaseDuplicateEmails(t *testing.T) {
 	f.exec(t, `UPDATE "user" SET "authenticationID"=$2 WHERE id=$1`, f.users[7].ID, primaryIdentity)
 	f.exec(t, `UPDATE "user" SET "authenticationID"=$2 WHERE id=$1`, f.users[8].ID, otherIdentity)
 	f.exec(t, `INSERT INTO credential(id,version,type,"resourceID","actorId") VALUES($1,1,'platform-resource-admin','',$2)`, role, f.users[1].ID)
+	f.bindDSNs(t)
 	output, err := f.run(t)
 	require.NoError(t, err, string(output))
 
@@ -51,7 +52,7 @@ func TestImporterPreservesUsersWithCaseDuplicateEmails(t *testing.T) {
 		var binding *string
 		var accountRole bool
 		require.NoError(t, f.target.QueryRow(t.Context(), `SELECT u.email,p.display_name,b.external_id,
- EXISTS(SELECT FROM credential c WHERE c.actor_id=u.id AND c.resource_id=$2 AND c.role='admin')
+ EXISTS(SELECT FROM credential c WHERE c.actor_id=u.id AND c.resource_id=$2 AND c.role::text='admin')
  FROM "user" u JOIN profile p ON p.entity_id=u.id
  LEFT JOIN identity_binding b ON b.actor_id=u.id AND b.provider='kratos' WHERE u.id=$1`,
 			user.ID, user.AccountID).Scan(&email, &title, &binding, &accountRole))
