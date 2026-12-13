@@ -65,12 +65,14 @@ func globalRoleNotice(ctx context.Context, event OutboxEvent, origin string, rea
 	changes := make([]string, 0, len(fact.Added)+len(fact.Removed))
 	actions := make([]string, 0, cap(changes))
 	for _, role := range fact.Added {
-		changes = append(changes, "added - "+role)
-		actions = append(actions, "assigned the "+role+" role")
+		label := legacyPlatformRoleLabel(role)
+		changes = append(changes, "added - "+label)
+		actions = append(actions, "assigned the "+label+" role")
 	}
 	for _, role := range fact.Removed {
-		changes = append(changes, "removed - "+role)
-		actions = append(actions, "removed the "+role+" role")
+		label := legacyPlatformRoleLabel(role)
+		changes = append(changes, "removed - "+label)
+		actions = append(actions, "removed the "+label+" role")
 	}
 	author := faces[fact.Actor]
 	audience := recipientsAt(entity.PlatformID, "roles-admin").users().except(fact.Actor)
@@ -79,6 +81,21 @@ func globalRoleNotice(ctx context.Context, event OutboxEvent, origin string, rea
 	notice := liveNotice{title: "Platform role changed", body: author.DisplayName + " " + strings.Join(actions, ", ") + " for " + subject.DisplayName,
 		path: "/", email: "global_role"}
 	return audience, renderLiveNotice(origin, notice, content, map[string][]uuid.UUID{"actors": {fact.Actor, event.AggregateID}}), nil
+}
+
+func legacyPlatformRoleLabel(role string) string {
+	switch role {
+	case "operations-admin", "roles-admin", "content-full-access", "resource-admin", "settings-admin", "users-admin",
+		"support", "license-manager", "spaces-reader", "audit-reader":
+		role = "platform-" + role
+	case "feature-vc-campaign":
+		return "Feature VC Campaign"
+	}
+	words := strings.FieldsFunc(role, func(r rune) bool { return r == '-' })
+	for i, word := range words {
+		words[i] = titleCase(word)
+	}
+	return strings.Join(words, " ")
 }
 
 func registerPostOutcome(purpose, route string, recipients func(notificationOutcomeFact, ContentNotificationSource, uuid.UUID) NotificationAudience) {
@@ -131,12 +148,14 @@ func renderPostOutcome(origin, route string, id uuid.UUID, fact notificationOutc
 	case "reaction":
 		notice.title, notice.body = subject.DisplayName, author.DisplayName+" reacted to your post with "+glyph
 		tag = "SPACE_COLLABORATION_CALLOUT_REACTION:" + id.String()
-	case "poll_owner_vote", "poll_other_vote":
-		notice.title, notice.body = "New poll vote", author.DisplayName+" voted on "+subject.DisplayName
+	case "poll_owner_vote":
+		notice.title, notice.body = "New vote on your poll", `Someone voted on "`+subject.DisplayName+`" in `+scope.DisplayName
+	case "poll_other_vote":
+		notice.title, notice.body = "New vote on a poll you voted on", `Someone else voted on "`+subject.DisplayName+`" in `+scope.DisplayName
 	case "poll_edited":
-		notice.title, notice.body = "Poll updated", subject.DisplayName
+		notice.title, notice.body = "Poll updated", `"`+subject.DisplayName+`" in `+scope.DisplayName+" has been modified"
 	case "poll_affected":
-		notice.title, notice.body = "Your vote was affected", subject.DisplayName
+		notice.title, notice.body = "Your vote was affected", `An option change in "`+subject.DisplayName+`" in `+scope.DisplayName+" affected your vote"
 	}
 	refs := map[string][]uuid.UUID{"actors": {fact.Actor}, "posts": {id}}
 	if post.Space != uuid.Nil {
@@ -275,8 +294,6 @@ func spaceAdminEmailChangeNotice(ctx context.Context, event OutboxEvent, origin 
 	}, nil
 }
 
-const profileRemovedSubject = "User profile deleted from the Alkemio platform"
-
 func profileRemovedNotice(_ context.Context, event OutboxEvent, origin string, _ NotificationReads) (NotificationAudience, NotificationRenderer, error) {
 	var fact struct {
 		RemovedUserID uuid.UUID `json:"removed_user_id"`
@@ -286,7 +303,7 @@ func profileRemovedNotice(_ context.Context, event OutboxEvent, origin string, _
 		return NotificationAudience{}, nil, err
 	}
 	detail := "user profile has been removed from the platform. User ID: " + fact.RemovedUserID.String() + "."
-	notice := liveNotice{title: profileRemovedSubject, body: "A " + detail, path: "/", email: "profile_removed"}
+	notice := liveNotice{title: "User profile removed", body: "A user profile has been removed from the platform", path: "/", email: "profile_removed"}
 	content := liveNoticeMail{noticeCopy: noticeCopy{Message: "a " + detail}}
 	render := renderLiveNotice(origin, notice, content, nil)
 	audience := recipientsAt(entity.PlatformID, "users-admin").users().except(fact.OperatorID)
