@@ -1742,6 +1742,7 @@ CREATE TABLE credential (
 CREATE INDEX credential_holders_typed ON credential(resource_id, role, actor_type, actor_id);
 -- an actor's credentials of a role on resources of one type
 CREATE INDEX credential_held_typed ON credential(actor_id, role, resource_type, resource_id);
+CREATE INDEX credential_granted_via ON credential(granted_via) WHERE granted_via IS NOT NULL;
 
 -- type-level defaults; resource_id NOT NULL = per-resource overlay (custom roles per space), read via COALESCE in the verdict
 CREATE TABLE credential_allowed_role (
