@@ -210,28 +210,38 @@ func (q *Queries) OfferAdmission(ctx context.Context, arg OfferAdmissionParams) 
 const OfferBearersGrantState = `-- name: OfferBearersGrantState :one
 SELECT count(c.id) FILTER (WHERE c.actor_id=$1::uuid
  AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()))>0 AS held,
- COALESCE(r.use_limit<=count(DISTINCT c.actor_id),false)::boolean AS used_up
+ COALESCE(r.use_limit<=count(DISTINCT c.actor_id),false)::boolean AS used_up,
+ EXISTS(SELECT FROM credential h WHERE h.actor_id=$1::uuid AND h.resource_id=$2::uuid
+   AND h.role::public.authz_relation=$3::text::public.authz_relation)::boolean AS entry_held
 FROM membership_request r LEFT JOIN credential c ON c.granted_via=r.id
-WHERE r.id=$2::uuid AND r.state='open'
+WHERE r.id=$4::uuid AND r.state='open'
  AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp())
 GROUP BY r.id
 `
 
 type OfferBearersGrantStateParams struct {
-	Actor uuid.UUID
-	Offer uuid.UUID
+	Actor     uuid.UUID
+	Target    uuid.UUID
+	EntryRole string
+	Offer     uuid.UUID
 }
 
 type OfferBearersGrantStateRow struct {
-	Held   bool
-	UsedUp bool
+	Held      bool
+	UsedUp    bool
+	EntryHeld bool
 }
 
-// The same read for an offer whose bearer receives two credentials, the entry role and the offered role: a use is a bearer.
+// A use is a bearer. Read their entry credential by key alongside counts from the offer.
 func (q *Queries) OfferBearersGrantState(ctx context.Context, arg OfferBearersGrantStateParams) (OfferBearersGrantStateRow, error) {
-	row := q.db.QueryRow(ctx, OfferBearersGrantState, arg.Actor, arg.Offer)
+	row := q.db.QueryRow(ctx, OfferBearersGrantState,
+		arg.Actor,
+		arg.Target,
+		arg.EntryRole,
+		arg.Offer,
+	)
 	var i OfferBearersGrantStateRow
-	err := row.Scan(&i.Held, &i.UsedUp)
+	err := row.Scan(&i.Held, &i.UsedUp, &i.EntryHeld)
 	return i, err
 }
 
@@ -260,6 +270,63 @@ func (q *Queries) OfferGrantState(ctx context.Context, arg OfferGrantStateParams
 	row := q.db.QueryRow(ctx, OfferGrantState, arg.Actor, arg.Offer)
 	var i OfferGrantStateRow
 	err := row.Scan(&i.Held, &i.UsedUp)
+	return i, err
+}
+
+const OfferedRoleAdmission = `-- name: OfferedRoleAdmission :one
+WITH standing AS MATERIALIZED (
+ SELECT EXISTS(SELECT FROM public.authz_holders(ARRAY[$2::uuid],
+  ARRAY['INVITE']::public.authz_privilege[],ARRAY['held']::public.authz_subject_match[],ARRAY[$5::uuid])) AS can_invite
+)
+SELECT standing.can_invite::boolean AS can_invite,COALESCE(r.declared,false)::boolean AS declared,
+ COALESCE(r.max_holders,0)::integer AS max_holders,(r.max_holders IS NOT NULL)::boolean AS limited,
+ COALESCE(r.usage,0)::bigint AS usage
+FROM standing LEFT JOIN LATERAL (
+ SELECT true AS declared,(k.policy).max_holders,
+  CASE WHEN (k.policy).max_holders IS NOT NULL THEN membership_role_usage((k.demand).resource,
+   (k.demand).role,((k.demand).actor_type).entity_type,(k.policy).count_scope,true,NULL,$1::uuid) END AS usage
+ FROM public.authz_credential_role_selection(ARRAY(
+  SELECT ROW($2::uuid,$3::text::public.authz_credential_role,
+   ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM entity a WHERE standing.can_invite AND a.id=$4::uuid AND actor_active(a.id)
+ ),false,false) k
+ WHERE k.admits AND 'invite'=ANY((k.policy).entry_modes)
+) r ON standing.can_invite
+`
+
+type OfferedRoleAdmissionParams struct {
+	Offer  uuid.UUID
+	Target uuid.UUID
+	Role   string
+	Actor  uuid.UUID
+	Issuer uuid.UUID
+}
+
+type OfferedRoleAdmissionRow struct {
+	CanInvite  bool
+	Declared   bool
+	MaxHolders int32
+	Limited    bool
+	Usage      int64
+}
+
+// After the entry grant, check the issuer's current INVITE and the bearer-specific role admission in one snapshot.
+func (q *Queries) OfferedRoleAdmission(ctx context.Context, arg OfferedRoleAdmissionParams) (OfferedRoleAdmissionRow, error) {
+	row := q.db.QueryRow(ctx, OfferedRoleAdmission,
+		arg.Offer,
+		arg.Target,
+		arg.Role,
+		arg.Actor,
+		arg.Issuer,
+	)
+	var i OfferedRoleAdmissionRow
+	err := row.Scan(
+		&i.CanInvite,
+		&i.Declared,
+		&i.MaxHolders,
+		&i.Limited,
+		&i.Usage,
+	)
 	return i, err
 }
 
