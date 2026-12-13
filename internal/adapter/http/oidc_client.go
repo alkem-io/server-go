@@ -22,7 +22,7 @@ type oidcClient struct {
 	oauth             oauth2.Config
 	verifier          *oidc.IDTokenVerifier
 	httpClient        *http.Client
-	endSession        string
+	endSession        *url.URL
 	revocation        string
 	postLogoutDefault string
 }
@@ -41,6 +41,14 @@ func newOIDCClient(ctx context.Context, cfg config.OIDC) (*oidcClient, error) {
 	if err := provider.Claims(&meta); err != nil || meta.EndSessionEndpoint == "" {
 		return nil, fmt.Errorf("issuer %s exposes no end_session_endpoint", cfg.IssuerURL)
 	}
+	issuer, err := url.Parse(cfg.IssuerURL)
+	if err != nil || issuer.Host == "" {
+		return nil, errors.New("invalid OIDC issuer URL")
+	}
+	endSession := oidcRedirectTarget(meta.EndSessionEndpoint, issuer.Host)
+	if endSession == nil {
+		return nil, errors.New("invalid OIDC end_session_endpoint")
+	}
 	if meta.RevocationEndpoint == "" {
 		return nil, fmt.Errorf("issuer %s exposes no revocation_endpoint", cfg.IssuerURL)
 	}
@@ -57,7 +65,7 @@ func newOIDCClient(ctx context.Context, cfg config.OIDC) (*oidcClient, error) {
 		},
 		verifier:          provider.Verifier(&oidc.Config{ClientID: cfg.ClientID}),
 		httpClient:        httpClient,
-		endSession:        meta.EndSessionEndpoint,
+		endSession:        endSession,
 		revocation:        meta.RevocationEndpoint,
 		postLogoutDefault: pld,
 	}, nil
@@ -191,20 +199,14 @@ func (c *oidcClient) revokeRefreshToken(ctx context.Context, refreshToken string
 
 // endSessionURL builds the Hydra logout redirect (contract §5). Hydra
 // validates post_logout_redirect_uri against the client registration.
-func (c *oidcClient) endSessionURL(idTokenHint, postLogoutRedirect string) string {
-	q := url.Values{}
-	if idTokenHint != "" {
-		q.Set("id_token_hint", idTokenHint)
+func (c *oidcClient) endSessionURL(params url.Values) string {
+	target := *c.endSession
+	query := target.Query()
+	for key, values := range params {
+		query[key] = values
 	}
-	if postLogoutRedirect == "" {
-		postLogoutRedirect = c.postLogoutDefault
-	}
-	q.Set("post_logout_redirect_uri", postLogoutRedirect)
-	sep := "?"
-	if strings.Contains(c.endSession, "?") {
-		sep = "&"
-	}
-	return c.endSession + sep + q.Encode()
+	target.RawQuery = query.Encode()
+	return target.String()
 }
 
 // classifyRefreshError returns (errorCode, terminal): the
