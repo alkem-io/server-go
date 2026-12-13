@@ -24,6 +24,43 @@ updated_receipt=
 trap 'rm -rf -- "$scratch"; if [[ -n $updated_receipt ]]; then rm -f -- "$updated_receipt"; fi' EXIT
 updated_receipt=$(mktemp -- "$receipt.XXXXXX")
 
+# Keep the pending record beside the receipt so a retry can recover a committed transaction.
+export KRATOS_RECEIPT_JOURNAL="$receipt.kratos-pending"
+publish_receipt() {
+  local summary identities first last total bound_by_id kept_by_email ambiguous_email removed
+  summary=$(sed -n '3p' -- "$KRATOS_RECEIPT_JOURNAL")
+  if [[ $(tail -n 1 -- "$KRATOS_RECEIPT_JOURNAL") != kratos-receipt-complete ||
+        ! $summary =~ ^[0-9]+(\|[0-9]+){7}$ ]]; then
+    echo 'The pending Kratos receipt is incomplete' >&2
+    return 1
+  fi
+  sed -n '2p' -- "$KRATOS_RECEIPT_JOURNAL" >"$updated_receipt"
+  mv -f -- "$updated_receipt" "$receipt"
+  sync -f -- "$receipt"
+  rm -f -- "$KRATOS_RECEIPT_JOURNAL"
+  IFS='|' read -r identities first last total bound_by_id kept_by_email ambiguous_email removed <<<"$summary"
+  printf '{"identities":%s,"first":%s,"last":%s,"kratos_identities":{"read":%s,"bound_by_id":%s,"kept_by_email":%s,"ambiguous_email":%s,"no_legacy_user":%s}}\n' \
+    "$identities" "$first" "$last" "$total" "$bound_by_id" "$kept_by_email" "$ambiguous_email" "$removed"
+}
+
+if [[ -e $KRATOS_RECEIPT_JOURNAL ]]; then
+  # The journal must be durable before COMMIT. Never publish one for a rolled-back transaction.
+  if IFS= read -r xid <"$KRATOS_RECEIPT_JOURNAL" && [[ $xid =~ ^[0-9]+$ ]]; then
+    if ! status=$(psql -XqAt --set ON_ERROR_STOP=1 --set "xid=$xid" --file=- 2>/dev/null <<'SQL'
+SELECT pg_xact_status(:'xid'::xid8);
+SQL
+    ); then
+      echo 'Could not verify the pending Kratos receipt' >&2
+      exit 1
+    fi
+    case $status in
+      committed) publish_receipt; exit ;;
+      aborted) ;;
+      *) echo 'The pending Kratos cleanup transaction has no confirmed outcome' >&2; exit 1 ;;
+    esac
+  fi
+fi
+
 if ! psql -XqAt --set ON_ERROR_STOP=1 --dbname="$legacy_database" >"$scratch/users" 2>/dev/null <<'SQL'
 COPY (
   SELECT u."authenticationID",NULLIF(lower(btrim(u.email)),'')
@@ -37,7 +74,7 @@ fi
 
 # Restore, cleanup, and receipt validation share one transaction.
 if ! {
-  printf 'BEGIN;\n'
+  printf "BEGIN;\nSET LOCAL synchronous_commit = 'on';\n"
   if [[ -n $archive ]]; then
     cat <<'SQL'
 DO $restore$
@@ -167,6 +204,8 @@ SELECT CASE WHEN r.data->'Counts' ? 'kratos_identities' THEN r.data
   'kratos_identities/kept_by_email',jsonb_build_object('Read',c.kept_by_email,'Written',c.kept_by_email,'Skipped',0),
   'kratos_identities/ambiguous_email',jsonb_build_object('Read',c.ambiguous_email,'Written',c.ambiguous_email,'Skipped',0))) END AS data
 FROM import_kratos_receipt r CROSS JOIN import_kratos_counts c;
+\o :journal
+SELECT pg_current_xact_id();
 SELECT data FROM import_kratos_receipt_final;
 SELECT t.fitted,t.first,t.last,r.data#>>'{Counts,kratos_identities,Read}',
   r.data#>>'{Counts,kratos_identities/bound_by_id,Written}',
@@ -174,16 +213,17 @@ SELECT t.fitted,t.first,t.last,r.data#>>'{Counts,kratos_identities,Read}',
   r.data#>>'{Counts,kratos_identities/ambiguous_email,Written}',
   r.data#>>'{Counts,kratos_identities,Skipped}'
 FROM import_kratos_totals t CROSS JOIN import_kratos_receipt_final r;
+SELECT 'kratos-receipt-complete';
+\o
+\! test "$(wc -l < "$KRATOS_RECEIPT_JOURNAL")" -eq 4 && test "$(tail -n 1 -- "$KRATOS_RECEIPT_JOURNAL")" = kratos-receipt-complete && sync -f -- "$KRATOS_RECEIPT_JOURNAL"
+\if :SHELL_ERROR
+DO $$ BEGIN RAISE EXCEPTION 'could not persist the pending Kratos receipt'; END $$;
+\endif
 COMMIT;
 SQL
-} 2>/dev/null | psql -XqAt --set ON_ERROR_STOP=1 --file=- >"$scratch/result" 2>/dev/null; then
+} 2>/dev/null | psql -XqAt --set ON_ERROR_STOP=1 --set "journal=$KRATOS_RECEIPT_JOURNAL" --file=- >/dev/null 2>/dev/null; then
   echo 'Offline Kratos identity cleanup failed' >&2
   exit 1
 fi
 
-# The final two records are the updated private receipt and the counts-only log record.
-tail -n 2 "$scratch/result" | sed '$d' >"$updated_receipt"
-mv -f -- "$updated_receipt" "$receipt"
-IFS='|' read -r identities first last total bound_by_id kept_by_email ambiguous_email removed <<<"$(tail -n 1 "$scratch/result")"
-printf '{"identities":%s,"first":%s,"last":%s,"kratos_identities":{"read":%s,"bound_by_id":%s,"kept_by_email":%s,"ambiguous_email":%s,"no_legacy_user":%s}}\n' \
-  "$identities" "$first" "$last" "$total" "$bound_by_id" "$kept_by_email" "$ambiguous_email" "$removed"
+publish_receipt
