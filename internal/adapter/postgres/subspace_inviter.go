@@ -51,11 +51,11 @@ func followSubspaceAdmins(ctx context.Context, q *sqlc.Queries, pairs []sqlc.Sub
 	var revoke []uuid.UUID
 	for _, row := range rows {
 		switch {
-		case row.Admin && row.Inviter == nil:
+		case row.Admin && row.Inviter == uuid.Nil:
 			_, err = q.GrantCredential(ctx, sqlc.GrantCredentialParams{ActorID: row.ActorID, Role: sqlc.AuthzRelation(credential.RoleInviter),
 				ResourceID: row.ParentID, IssuedBy: row.IssuedBy, GrantedVia: row.GrantedVia, ExpiresAt: row.ExpiresAt})
-		case !row.Admin && row.Inviter != nil:
-			revoke = append(revoke, *row.Inviter)
+		case !row.Admin && row.Inviter != uuid.Nil:
+			revoke = append(revoke, row.Inviter)
 		}
 		if err != nil {
 			return err

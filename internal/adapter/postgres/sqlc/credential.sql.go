@@ -298,7 +298,9 @@ func (q *Queries) SubspaceAdminParents(ctx context.Context, space uuid.UUID) ([]
 }
 
 const SubspaceInviterChanges = `-- name: SubspaceInviterChanges :many
-SELECT a.actor_id::uuid AS actor_id,p.parent_id::uuid AS parent_id,inv.id AS inviter,(adm.actor_id IS NOT NULL)::boolean AS admin,
+SELECT a.actor_id::uuid AS actor_id,p.parent_id::uuid AS parent_id,
+ COALESCE(inv.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS inviter, -- the nil UUID when none is held
+ (adm.actor_id IS NOT NULL)::boolean AS admin,
  adm.issued_by,adm.expires_at,adm.granted_via
 FROM unnest($1::uuid[]) WITH ORDINALITY AS a(actor_id,n) JOIN unnest($2::uuid[]) WITH ORDINALITY AS p(parent_id,n) USING(n)
 LEFT JOIN LATERAL (
@@ -306,7 +308,10 @@ LEFT JOIN LATERAL (
  WHERE c.actor_id=a.actor_id AND c.role::public.authz_relation='admin' AND c.resource_type='space' AND child.parent_id=p.parent_id
  ORDER BY c.created_at,c.id LIMIT 1
 ) adm ON true
-LEFT JOIN credential inv ON inv.actor_id=a.actor_id AND inv.resource_id=p.parent_id AND inv.role::public.authz_relation='inviter'
+LEFT JOIN LATERAL (
+ SELECT i.id FROM credential i WHERE i.actor_id=a.actor_id AND i.role::public.authz_relation='inviter'
+  AND i.resource_type='space' AND i.resource_id=p.parent_id LIMIT 1
+) inv ON true
 `
 
 type SubspaceInviterChangesParams struct {
@@ -317,7 +322,7 @@ type SubspaceInviterChangesParams struct {
 type SubspaceInviterChangesRow struct {
 	ActorID    uuid.UUID
 	ParentID   uuid.UUID
-	Inviter    *uuid.UUID
+	Inviter    uuid.UUID
 	Admin      bool
 	IssuedBy   *uuid.UUID
 	ExpiresAt  *time.Time

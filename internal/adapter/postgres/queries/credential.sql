@@ -75,7 +75,9 @@ WHERE c.resource_id=sqlc.arg(space)::uuid AND c.role::public.authz_relation='adm
 -- name: SubspaceInviterChanges :many
 -- For each (actor, parent space): the inviter credential the actor holds on the parent, and whether the actor is admin of a
 -- child space of it, with that admin credential's issuer, expiry and source for a new inviter credential.
-SELECT a.actor_id::uuid AS actor_id,p.parent_id::uuid AS parent_id,inv.id AS inviter,(adm.actor_id IS NOT NULL)::boolean AS admin,
+SELECT a.actor_id::uuid AS actor_id,p.parent_id::uuid AS parent_id,
+ COALESCE(inv.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS inviter, -- the nil UUID when none is held
+ (adm.actor_id IS NOT NULL)::boolean AS admin,
  adm.issued_by,adm.expires_at,adm.granted_via
 FROM unnest(sqlc.arg(actors)::uuid[]) WITH ORDINALITY AS a(actor_id,n) JOIN unnest(sqlc.arg(parents)::uuid[]) WITH ORDINALITY AS p(parent_id,n) USING(n)
 LEFT JOIN LATERAL (
@@ -83,7 +85,10 @@ LEFT JOIN LATERAL (
  WHERE c.actor_id=a.actor_id AND c.role::public.authz_relation='admin' AND c.resource_type='space' AND child.parent_id=p.parent_id
  ORDER BY c.created_at,c.id LIMIT 1
 ) adm ON true
-LEFT JOIN credential inv ON inv.actor_id=a.actor_id AND inv.resource_id=p.parent_id AND inv.role::public.authz_relation='inviter';
+LEFT JOIN LATERAL (
+ SELECT i.id FROM credential i WHERE i.actor_id=a.actor_id AND i.role::public.authz_relation='inviter'
+  AND i.resource_type='space' AND i.resource_id=p.parent_id LIMIT 1
+) inv ON true;
 
 -- name: DecideAccess :many
 -- The checked evaluator admits the binding even when no question uses a declared privilege.
