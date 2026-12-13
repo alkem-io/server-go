@@ -3,6 +3,7 @@ package graphql_test
 import (
 	"crypto/sha256"
 	"fmt"
+	"strings"
 	"testing"
 
 	yjs "github.com/antst/go-yjs/crdt"
@@ -69,6 +70,44 @@ func TestTemplateResidueDuplicateAndWhiteboard(t *testing.T) {
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM entity e JOIN document d USING(id)
 WHERE e.parent_id=$1 AND d.content_version=0 AND d.draft_expires_at IS NULL`, blank.ID))
 	require.Equal(t, "false", f.text(t, `SELECT template_ready($1)::text`, blank.ID))
+}
+
+func TestCreateTemplateFromMemoOverHTTP(t *testing.T) {
+	f := newCaptureFixture(t)
+	ctx := t.Context()
+	memo := f.document(t, f.space, "Source memo", "richtext", "standalone")
+	var bucket uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT entity_bucket($1)`, memo).Scan(&bucket))
+	image, err := f.files.store(ctx, bucket, f.admin, &memo, "memo-image.png", "image/png", []byte("memo image"))
+	require.NoError(t, err)
+
+	source := yjs.NewDoc("source memo")
+	defer source.Destroy()
+	text := yjs.NewYXmlText()
+	text.Insert(0, "Original memo text", yjs.Object{})
+	picture := yjs.NewYXmlElement("image")
+	picture.SetAttribute("src", "/api/files/"+image.String())
+	source.GetXMLFragment("default").Push(yjs.ArrayAny{text, picture})
+	data, err := yjs.EncodeStateAsUpdateV2(source, nil)
+	require.NoError(t, err)
+	checkpoint := f.content(t, memo, "memo.yjs", "application/octet-stream", data)
+
+	result := f.capture(t, f.admin, map[string]any{"scope": f.space, "kind": "DOCUMENT",
+		"init": map[string]any{"document": map[string]any{"docType": "RICHTEXT", "sourceDocument": memo}}})
+	require.Empty(t, result.Codes, result.Messages)
+	require.Empty(t, result.Omissions)
+
+	document, copiedCheckpoint, hash := f.bodyDocument(t, result.ID, "Captured template")
+	require.NotEqual(t, checkpoint, copiedCheckpoint)
+	body := f.boardSnapshot(t, hash).GetXMLFragment("default")
+	require.Equal(t, "Original memo text", body.Get(0).(*yjs.YXmlText).ToDelta(nil, nil, nil)[0].InsertText)
+	copiedSrc := body.Get(1).(*yjs.YXmlElement).GetAttribute("src").(string)
+	require.Contains(t, copiedSrc, "/api/files/")
+	copiedImage, err := uuid.Parse(strings.TrimPrefix(copiedSrc, "/api/files/"))
+	require.NoError(t, err)
+	require.NotEqual(t, image, copiedImage)
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM file f JOIN file src ON src.id=$1 AND f.content_hash=src.content_hash
+WHERE f.id=$2 AND f.owner_entity_id=$3 AND src.owner_entity_id=$4`, image, copiedImage, document, memo))
 }
 
 func (f *captureFixture) contentfulStandaloneBoard(t *testing.T) (uuid.UUID, uuid.UUID) {
