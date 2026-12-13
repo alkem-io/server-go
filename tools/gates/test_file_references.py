@@ -33,6 +33,7 @@ var multiline = regexp.MustCompile(
     `/api/files/[^/]+`,
 )
 var file = regexp.MustCompile(`/api/files/[^/]+`)
+var concatenated = regexp.MustCompile("/api/files/" + "[^/]+")
 var id = regexp.MustCompile(`[0-9a-fA-F-]{36}`)
 var nested = s.HasPrefix(s.TrimSpace(raw), "/api/files/")
 func (r writer) BeforeClosure() { r.db.WriteSettings(ctx, raw) }
@@ -42,4 +43,4 @@ var callback = func() { ownTexts(ctx, r, owner, raw) }
             self.assertEqual({'internal/adapter/postgres/writer.go:Save:WriteSettings',
                               'internal/adapter/postgres/writer.go:CommentOnly:WriteSettings',
                               'internal/adapter/postgres/writer.go:BeforeClosure:WriteSettings'}, findings)
-            self.assertEqual(4, sum('file locators must be identified' in error for error in errors))
+            self.assertEqual(5, sum('file locators must be identified' in error for error in errors))

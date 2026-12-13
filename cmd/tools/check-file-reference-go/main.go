@@ -110,7 +110,7 @@ func findsLocator(call *ast.CallExpr, imports map[string]string) bool {
 		ast.Inspect(arg, func(node ast.Node) bool {
 			if lit, ok := node.(*ast.BasicLit); ok && lit.Kind == token.STRING {
 				value, _ := strconv.Unquote(lit.Value)
-				found = strings.Contains(value, "/api/files/") || strings.Contains(value, "/api/private/rest/storage/document/") || uuidPattern.MatchString(value)
+				found = found || strings.Contains(value, "/api/files/") || strings.Contains(value, "/api/private/rest/storage/document/") || uuidPattern.MatchString(value)
 			}
 			return !found
 		})
