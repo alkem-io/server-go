@@ -28,7 +28,7 @@ type previewCandidate struct {
 	final       bool
 	missing     bool
 	live        *ycrdt.Doc // used synchronously by the closing room
-	savedBytes  int
+	oversized   bool
 }
 
 func (c previewCandidate) wasPublished() bool {
@@ -64,7 +64,8 @@ func (r *Room) offerSavedPreview(final bool) {
 		candidate := r.previewOffer
 		candidate.final = final
 		if final && r.deps.PreviewMetadata != nil {
-			candidate.live, candidate.savedBytes = r.doc, r.docBytes
+			candidate.live = r.doc
+			candidate.oversized = !withinDocBytes(r.docBytes, r.cfg.Limits.MaxDocBytes)
 		}
 		r.deps.offerPreview(candidate)
 	}
@@ -188,21 +189,23 @@ func (w *previewWorker) run(render func(context.Context, previewCandidate)) {
 	}
 }
 
-func newDocumentPreviewWorker(ctx context.Context, deps Deps, maxBytes int, logger *zap.Logger) *previewWorker {
-	return newPreviewWorker(ctx, 4, documentPreviewFor(deps, maxBytes, logger).run)
+// PreviewSnapshotLimit leaves the configured byte limit to the checkpoint store.
+const PreviewSnapshotLimit = 0
+
+func newDocumentPreviewWorker(ctx context.Context, deps Deps, logger *zap.Logger) *previewWorker {
+	return newPreviewWorker(ctx, 4, documentPreviewFor(deps, logger).run)
 }
 
-// maxBytes is the editing ceiling (MAX_DOC_BYTES): every saved document an editor can open is derived.
-func documentPreviewFor(deps Deps, maxBytes int, logger *zap.Logger) documentPreview {
+func documentPreviewFor(deps Deps, logger *zap.Logger) documentPreview {
 	return documentPreview{
-		saved: savedProjection{metadata: deps.Metadata, checkpoints: deps.PreviewCheckpoint, maxBytes: maxBytes},
+		saved: savedProjection{metadata: deps.Metadata, checkpoints: deps.PreviewCheckpoint, maxBytes: PreviewSnapshotLimit},
 		files: deps.PreviewFiles, metadata: deps.PreviewMetadata, logger: logger,
 	}
 }
 
 // RecoverPreviews publishes missing saved derivatives once in document order.
-func RecoverPreviews(ctx context.Context, deps Deps, maxBytes int, documents []uuid.UUID, logger *zap.Logger) {
-	preview := documentPreviewFor(deps, maxBytes, logger)
+func RecoverPreviews(ctx context.Context, deps Deps, documents []uuid.UUID, logger *zap.Logger) {
+	preview := documentPreviewFor(deps, logger)
 	for _, id := range documents {
 		if ctx.Err() != nil {
 			return
@@ -255,7 +258,7 @@ func (p documentPreview) render(ctx context.Context, id uuid.UUID, c previewCand
 		}
 	}
 	if c.kind == model.ContentTypeMemo {
-		md, err := renderSavedMemo(ctx, doc, p.saved.maxBytes, src.collect)
+		md, err := renderSavedMemo(ctx, doc, src.collect)
 		if err != nil {
 			return nil, nil, logging.Diagnostic("project memo Markdown").Wrap(err)
 		}
@@ -313,7 +316,7 @@ func (p documentPreview) publish(ctx context.Context, c previewCandidate) bool {
 		}
 		c.kind, c.fingerprint = meta.ContentType, sha256.Sum256(body)
 	}
-	publish := c.draws(meta, p.saved.maxBytes)
+	publish := c.draws(meta)
 	if !publish && (!c.final || p.metadata == nil) {
 		return false
 	}
@@ -351,7 +354,7 @@ func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c pre
 			p.logger.Error("retire unused collaboration files", zap.Stringer("document_id", id), logging.ErrorDetails(err))
 		}
 	}
-	if !c.draws(canonical, p.saved.maxBytes) || canonical.PreviewMode != meta.PreviewMode || canonical.PreviewCrop != meta.PreviewCrop {
+	if !c.draws(canonical) || canonical.PreviewMode != meta.PreviewMode || canonical.PreviewCrop != meta.PreviewCrop {
 		return false
 	}
 	variant := previewFull
@@ -378,8 +381,8 @@ func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c pre
 
 // draws: auto and custom previews follow every save; a fixed one is drawn only when none exists. A settings change
 // clears the preview, so every render path (offer, save, final render, recovery) then draws it again.
-func (c previewCandidate) draws(meta model.Metadata, maxBytes int) bool {
-	return !c.wasPublished() && withinDocBytes(c.savedBytes, maxBytes) && (meta.PreviewMode != "fixed" || meta.PreviewFileID == nil)
+func (c previewCandidate) draws(meta model.Metadata) bool {
+	return !c.wasPublished() && !c.oversized && (meta.PreviewMode != "fixed" || meta.PreviewFileID == nil)
 }
 
 func (p documentPreview) currentSource(ctx context.Context, c previewCandidate) (model.Metadata, []byte, error) {

@@ -22,7 +22,7 @@ func TestEncodeMemoMarkdown(t *testing.T) {
 	require.True(t, ok)
 	require.EqualValues(t, 1, paragraph.GetLength())
 	require.IsType(t, &ycrdt.YXmlText{}, paragraph.Get(0))
-	md, err := renderSavedMemo(t.Context(), doc, defaultMaxDocBytes)
+	md, err := renderSavedMemo(t.Context(), doc)
 	require.NoError(t, err)
 	for _, present := range []string{"# Heading", "**Bold**", "_italic_", "~~strike~~", "`tick`", "> Quoted",
 		"first", "nested", "third", "println(1)", "[Docs](https://example.test/docs)",
@@ -38,10 +38,10 @@ func TestEncodeMemoMarkdown(t *testing.T) {
 	defer parts.Destroy()
 	require.NoError(t, ycrdt.ApplyUpdateV2(parts, update, nil))
 	require.EqualValues(t, 3, parts.GetXMLFragment(memoRoot).GetLength())
-	md, err = renderSavedMemo(t.Context(), parts, defaultMaxDocBytes)
+	md, err = renderSavedMemo(t.Context(), parts)
 	require.NoError(t, err)
 	require.Contains(t, md, "Before")
 	require.Contains(t, md, "After")
-	_, err = EncodeMemoMarkdown(t.Context(), strings.Repeat("x", defaultMaxDocBytes+1), defaultMaxDocBytes)
+	_, err = EncodeMemoMarkdown(t.Context(), strings.Repeat("x", 65), 64)
 	require.ErrorIs(t, err, ErrInitialMarkdown)
 }

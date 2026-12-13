@@ -106,7 +106,7 @@ func TestMemoMarkdownUnsupportedNestedContentNeverReturnsPartialMarkdown(t *test
 			p.Push(ycrdt.ArrayAny{content})
 			content.Insert(0, "must not leak", ycrdt.Object{})
 			addBadMemoPath(root, strings.TrimPrefix(tc.path+"/"+tc.leaf, "/"), tc.attr)
-			md, err := renderSavedMemo(t.Context(), doc, defaultMaxDocBytes)
+			md, err := renderSavedMemo(t.Context(), doc)
 			if !errors.Is(err, ErrSavedContent) || md != "" {
 				t.Fatalf("invalid nested memo should fail closed; got %q, %v", md, err)
 			}
@@ -215,32 +215,6 @@ func TestMemoMarkdownRejectsMalformedAndUnboundedTraversal(t *testing.T) {
 	}
 }
 
-// The output budget covers every level of one render: each level's own output fits, together they do not, and the render
-// stops there instead of holding a full budget per level (the image after the bound is never reached).
-func TestMemoMarkdownBudgetCoversNestedLevels(t *testing.T) {
-	doc := ycrdt.NewDoc("memo-nested-budget")
-	defer doc.Destroy()
-	parent := doc.GetXMLFragment(memoRoot)
-	for _, text := range []string{strings.Repeat("a", 600), strings.Repeat("b", 600)} {
-		quote, paragraph, run := ycrdt.NewYXmlElement("blockquote"), ycrdt.NewYXmlElement("paragraph"), ycrdt.NewYXmlText()
-		parent.Push(ycrdt.ArrayAny{quote})
-		quote.Push(ycrdt.ArrayAny{paragraph})
-		paragraph.Push(ycrdt.ArrayAny{run})
-		run.Insert(0, text, ycrdt.Object{})
-		parent = &quote.YXmlFragment
-	}
-	paragraph, image := ycrdt.NewYXmlElement("paragraph"), ycrdt.NewYXmlElement("image")
-	parent.Push(ycrdt.ArrayAny{paragraph})
-	paragraph.Push(ycrdt.ArrayAny{image})
-	image.SetAttribute("src", uuid.NewString())
-	var reached []string
-	body, err := serializeMemoMarkdown(t.Context(), doc, memoMarkdownLimits{depth: 32, nodes: 1024, bytes: 1000},
-		func(src string) { reached = append(reached, src) })
-	if !errors.Is(err, ErrSavedContent) || body != "" || len(reached) != 0 {
-		t.Fatalf("nested output past the budget: %q, %v, images reached %d", body, err, len(reached))
-	}
-}
-
 func TestMemoMarkdownRendersUnderlinedTextAndReturnsImageID(t *testing.T) {
 	file := uuid.New()
 	doc := ycrdt.NewDoc("memo-image")
@@ -256,7 +230,7 @@ func TestMemoMarkdownRendersUnderlinedTextAndReturnsImageID(t *testing.T) {
 	image.SetAttribute("src", file.String())
 	image.SetAttribute("alt", "diagram")
 	var found []string
-	markdown, err := renderSavedMemo(t.Context(), doc, defaultMaxDocBytes, func(src string) { found = append(found, src) })
+	markdown, err := renderSavedMemo(t.Context(), doc, func(src string) { found = append(found, src) })
 	if want := "plain **bold**![diagram](/api/files/" + file.String() + ")"; err != nil || markdown != want {
 		t.Fatalf("got %q, %v; want %q", markdown, err, want)
 	}

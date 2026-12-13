@@ -66,7 +66,6 @@ func (s savedProjection) load(ctx context.Context, id model.DocumentID, kind mod
 	return meta, snapshot.Update, nil
 }
 
-// withinDocBytes applies MAX_DOC_BYTES as the room does: zero disables it.
 func withinDocBytes(n, limit int) bool { return limit <= 0 || n <= limit }
 
 func decodeProjection(ctx context.Context, id model.DocumentID, update []byte) (*ycrdt.Doc, error) {
@@ -87,7 +86,7 @@ func decodeProjection(ctx context.Context, id model.DocumentID, update []byte) (
 // current is a document's content as its editors see it: an open room's state, else the saved checkpoint. It never opens a room,
 // whose lifecycle (save loop, eviction) a read would start for nothing.
 func (m *Manager) current(ctx context.Context, id model.DocumentID, kind model.ContentType) (model.Metadata, []byte, error) {
-	saved := savedProjection{metadata: m.deps.Metadata, checkpoints: m.deps.PreviewCheckpoint, maxBytes: m.cfg.Limits.MaxDocBytes}
+	saved := savedProjection{metadata: m.deps.Metadata, checkpoints: m.deps.PreviewCheckpoint, maxBytes: PreviewSnapshotLimit}
 	m.mu.Lock()
 	room := m.rooms[id]
 	m.mu.Unlock()

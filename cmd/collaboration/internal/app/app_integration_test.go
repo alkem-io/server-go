@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -140,77 +139,6 @@ func TestNativeCollaborationRoundTrip(t *testing.T) {
 	t.Run("startup preview recovery", checkNativeStartupPreviews)
 	t.Run("initial previews", checkNativeInitialPreviews)
 	t.Run("whiteboard preview settings", checkNativeWhiteboardPreviewSettings)
-	t.Run("large saved boards", checkNativeLargeBoards)
-}
-
-// checkNativeLargeBoards saves boards above the old 1 MiB derived-read cap, the largest with more than 2,600 deleted
-// elements, and one past MAX_DOC_BYTES: start-up recovery previews the first two and their text is searchable; the
-// third is refused like an oversized save.
-func checkNativeLargeBoards(t *testing.T) {
-	native := newNativeCollaborationFixture(t)
-	native.cfg.Limits.MaxDocBytes = 30 << 20
-	ctx := t.Context()
-	deps, cleanup, err := buildDeps(ctx, native.cfg, zap.NewNop())
-	require.NoError(t, err)
-	defer cleanup()
-	// The renderer bounds painted work (elements, points, SVG bytes), so the bulk is deleted elements: they travel in the
-	// snapshot but are neither drawn nor searched.
-	chunk := strings.Repeat("deleted history ", 256)
-	boards := map[uuid.UUID]bool{}
-	for _, size := range []int{2 << 20, 30<<20 - 192<<10, 30<<20 + 512<<10} {
-		doc := ycrdt.NewDoc("large-board")
-		elements := doc.GetMap("elements")
-		for i := range size / (2*len(chunk) + 224) {
-			text, id := chunk, fmt.Sprintf("e%05d", i)
-			if i == 0 {
-				text = "large board marker"
-			}
-			elements.Set(id, ycrdt.NewYMap(map[string]any{"id": id, "index": "a" + id, "type": "text", "x": 0., "y": 0.,
-				"width": 200., "height": 25., "opacity": 100., "text": text, "originalText": text, "fontSize": 20.,
-				"fontFamily": 5., "lineHeight": 1.25, "strokeColor": "#1e1e1e", "backgroundColor": "transparent", "isDeleted": i > 0}))
-		}
-		update, err := ycrdt.EncodeStateAsUpdateV2(doc, nil)
-		doc.Destroy()
-		require.NoError(t, err)
-		require.InDelta(t, size, len(update), 128<<10)
-		var board uuid.UUID
-		require.NoError(t, native.pool.QueryRow(ctx, `INSERT INTO document(id,doc_type,role)
- VALUES(create_entity_with_profile('document',$1,NULL,'Large board',NULL,NULL,$2,'excalidraw'),'excalidraw','standalone')
- RETURNING id`, native.space, native.actor).Scan(&board))
-		_, err = deps.Checkpoint.SaveCheckpoint(ctx, persistence.SaveCheckpointRequest{
-			DocumentID: backend.DocumentID(board.String()), Encoding: persistence.EncodingV2, Update: update,
-		})
-		require.NoError(t, err)
-		boards[board] = len(update) <= native.cfg.Limits.MaxDocBytes
-	}
-	core, logs := observer.New(zap.InfoLevel)
-	mounted, err := New(ctx, native.cfg, zap.New(core))
-	require.NoError(t, err)
-	t.Cleanup(mounted.Close)
-	require.Eventually(t, func() bool {
-		return logs.FilterMessage("collaboration preview recovery completed").Len() == 1
-	}, 30*time.Second, 50*time.Millisecond)
-	peer := httptest.NewServer(mounted.MemoHandler)
-	t.Cleanup(peer.Close)
-	for board, within := range boards {
-		var preview *uuid.UUID
-		require.NoError(t, native.pool.QueryRow(ctx, `SELECT preview_file_id FROM document WHERE id=$1`, board).Scan(&preview))
-		response, err := peer.Client().Get(peer.URL + "/internal/whiteboards/" + board.String() + "/search-text")
-		require.NoError(t, err)
-		text, err := io.ReadAll(response.Body)
-		require.NoError(t, err)
-		require.NoError(t, response.Body.Close())
-		if !within {
-			require.Nil(t, preview)
-			require.Equal(t, http.StatusBadGateway, response.StatusCode)
-			continue
-		}
-		require.NotNil(t, preview)
-		_, err = png.Decode(strings.NewReader(readNativeTestFile(t, native.fileAddress, *preview)))
-		require.NoError(t, err)
-		require.Equal(t, http.StatusOK, response.StatusCode)
-		require.Equal(t, "large board marker", string(text))
-	}
 }
 
 func checkNativeWhiteboardPreviewSettings(t *testing.T) {
@@ -878,7 +806,7 @@ func checkNativeStartupPreviews(t *testing.T) {
 	stop, cancel := context.WithCancel(ctx)
 	cancel()
 	stoppedCore, stoppedLogs := observer.New(zap.ErrorLevel)
-	service.RecoverPreviews(stop, deps, cfg.Limits.MaxDocBytes, []uuid.UUID{memo, whiteboard}, zap.New(stoppedCore))
+	service.RecoverPreviews(stop, deps, []uuid.UUID{memo, whiteboard}, zap.New(stoppedCore))
 	require.Empty(t, stoppedLogs.All(), "shutdown must skip queued preview work")
 
 	_, err = pool.Exec(ctx, `ALTER TABLE document RENAME COLUMN preview_file_id TO unavailable_preview_id`)

@@ -69,7 +69,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 
 	handler, manager := buildRouter(ctx, cfg, deps, logger)
 
-	private := buildMemoHandler(deps, manager, cfg.Limits.MaxDocBytes)
+	private := buildMemoHandler(deps, manager)
 	httpAdapter.MountWhiteboardEdit(private, manager)
 	httpAdapter.MountMemoInitialization(private, manager.OfferMissingPreview, cfg.Limits.MaxDocBytes)
 	a := &App{Handler: handler, MemoHandler: private, Manager: manager}
@@ -83,11 +83,11 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 		a.Close()
 		return nil, err
 	}
-	a.startPreviewRecovery(ctx, deps, cfg.Limits.MaxDocBytes, logger)
+	a.startPreviewRecovery(ctx, deps, logger)
 	return a, nil
 }
 
-func (a *App) startPreviewRecovery(ctx context.Context, deps service.Deps, maxBytes int, logger *zap.Logger) {
+func (a *App) startPreviewRecovery(ctx context.Context, deps service.Deps, logger *zap.Logger) {
 	metadata, ok := deps.PreviewMetadata.(metapostgres.Store)
 	if !ok {
 		return
@@ -104,7 +104,7 @@ func (a *App) startPreviewRecovery(ctx context.Context, deps service.Deps, maxBy
 			}
 			return
 		}
-		service.RecoverPreviews(recovery, deps, maxBytes, documents, logger)
+		service.RecoverPreviews(recovery, deps, documents, logger)
 		if recovery.Err() == nil {
 			logger.Info("collaboration preview recovery completed", zap.Int("candidates", len(documents)))
 		}
@@ -113,10 +113,10 @@ func (a *App) startPreviewRecovery(ctx context.Context, deps service.Deps, maxBy
 
 // buildMemoHandler serves the private reads: a memo's saved Markdown, and a whiteboard's PDF and a memo's HTML from their current
 // content.
-func buildMemoHandler(deps service.Deps, manager *service.Manager, maxBytes int) *chi.Mux {
-	router := httpAdapter.NewMemoMarkdownRouter(service.NewMemoMarkdownReader(deps.Metadata, deps.PreviewCheckpoint, maxBytes))
+func buildMemoHandler(deps service.Deps, manager *service.Manager) *chi.Mux {
+	router := httpAdapter.NewMemoMarkdownRouter(service.NewMemoMarkdownReader(deps.Metadata, deps.PreviewCheckpoint))
 	httpAdapter.MountSavedText(router, "/internal/whiteboards/{id}/search-text", "text/plain; charset=utf-8",
-		service.NewWhiteboardTextReader(deps.Metadata, deps.PreviewCheckpoint, maxBytes))
+		service.NewWhiteboardTextReader(deps.Metadata, deps.PreviewCheckpoint))
 	httpAdapter.MountCurrentReads(router, manager.WhiteboardPDF, manager.MemoHTML)
 	return router
 }
@@ -183,9 +183,7 @@ func buildDeps(ctx context.Context, cfg *config.Config, logger *zap.Logger) (ser
 	}
 	if cfg.CheckpointStore == config.CheckpointStoreFileService {
 		bounded := *cfg
-		if n, limit := bounded.FileService.MaxUploadSize, int64(cfg.Limits.MaxDocBytes); n <= 0 || n > limit {
-			bounded.FileService.MaxUploadSize = limit
-		}
+		bounded.FileService.MaxUploadSize = int64(cfg.Limits.MaxDocBytes)
 		deps.PreviewCheckpoint, err = buildCheckpoint(&bounded, metadata)
 		if err != nil {
 			cleanup()
@@ -298,7 +296,9 @@ func buildCheckpoint(cfg *config.Config, metadata port.MetadataStore) (persisten
 	if cfg.CheckpointStore == config.CheckpointStoreFileService {
 		return persistfileservice.New(collaborationFileConfig(cfg, metadata), metapointer.New(metadata))
 	}
-	return persistinprocess.New(), nil
+	store := persistinprocess.New()
+	store.MaxReadBytes = cfg.Limits.MaxDocBytes
+	return store, nil
 }
 
 func collaborationFileConfig(cfg *config.Config, metadata port.MetadataStore) persistfileservice.Config {

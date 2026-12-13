@@ -34,6 +34,8 @@ type Store struct {
 	encodings map[backend.DocumentID]persistence.CheckpointEncoding
 	revisions map[backend.DocumentID]persistence.Revision
 	revision  persistence.Revision
+
+	MaxReadBytes int // Set before use. Zero leaves reads unlimited.
 }
 
 // New constructs an empty store. It is UNFENCED, like the file-service store:
@@ -121,6 +123,9 @@ func (s *Store) LoadCheckpoint(ctx context.Context, id backend.DocumentID) (pers
 	blob, ok := s.blobs[id]
 	if !ok {
 		return persistence.Checkpoint{}, persistence.ErrNotFound
+	}
+	if s.MaxReadBytes > 0 && len(blob) > s.MaxReadBytes {
+		return persistence.Checkpoint{}, fmt.Errorf("%w: checkpoint exceeds the configured byte limit", persistence.ErrCorrupt)
 	}
 	// The vector is RETURNED AS STORED, never re-derived. Deriving it means
 	// choosing a decoder, and picking the wrong one is not an error:

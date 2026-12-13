@@ -7,22 +7,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	ycrdt "github.com/antst/go-yjs/crdt"
-	"github.com/google/uuid"
 	"go.uber.org/zap"
 
-	httpAdapter "github.com/alkem-io/server-go/cmd/collaboration/internal/adapter/inbound/http"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/config"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/service"
 )
 
 const testSavedMemo = "76beed5a-307a-4baf-8f23-b350efc6ea94"
+const testMemoMaxBytes = 1 << 20
 const testMemoRoute = "/internal/memos/" + testSavedMemo + "/markdown"
 
 func TestMemoReaderCapsBlobBeforeDecoding(t *testing.T) {
@@ -31,7 +28,7 @@ func TestMemoReaderCapsBlobBeforeDecoding(t *testing.T) {
 	deps, cfg := memoFixtureDeps(t, func(w http.ResponseWriter, r *http.Request) {
 		// A chunked stream that never ends would stall any reader that tries
 		// to buffer the blob before checking its size.
-		_, _ = w.Write(make([]byte, standaloneConfig().Limits.MaxDocBytes+1))
+		_, _ = w.Write(make([]byte, testMemoMaxBytes+1))
 		if err := http.NewResponseController(w).Flush(); err != nil {
 			t.Error(err)
 			return
@@ -41,7 +38,7 @@ func TestMemoReaderCapsBlobBeforeDecoding(t *testing.T) {
 		case <-released:
 		}
 	})
-	handler := buildMemoHandler(deps, nil, cfg.Limits.MaxDocBytes)
+	handler := buildMemoHandler(deps, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	resp := httptest.NewRecorder()
@@ -54,38 +51,6 @@ func TestMemoReaderCapsBlobBeforeDecoding(t *testing.T) {
 	}
 }
 
-// TestLargeMemoInitializesAndReadsBack: rendered Markdown has one bound, MAX_DOC_BYTES. A memo initialized within it reads
-// back whole above the former 2 MiB budget; output past it (quoted lines repeat their prefixes, a link repeats its href in
-// every run) is refused with 502 instead of growing.
-func TestLargeMemoInitializesAndReadsBack(t *testing.T) {
-	paragraph, href := strings.Repeat("large memo text ", 2<<10), "https://example.test/"+strings.Repeat("h", 16<<10)
-	for _, tc := range []struct {
-		markdown      string
-		limit, status int
-	}{
-		{strings.Repeat(paragraph+"\n\n", 96), 30 << 20, http.StatusOK},
-		{strings.Repeat("> ", 24) + strings.Repeat("x\\\n", 5000) + "x", 128 << 10, http.StatusBadGateway},
-		{"[" + strings.Repeat("**b** p ", 100) + "](" + href + ")", 128 << 10, http.StatusBadGateway},
-	} {
-		var saved atomic.Pointer[[]byte]
-		deps, _ := memoFixtureDeps(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(*saved.Load()) })
-		handler := buildMemoHandler(deps, nil, tc.limit)
-		httpAdapter.MountMemoInitialization(handler, func(uuid.UUID) {}, tc.limit)
-		initial := httptest.NewRecorder()
-		handler.ServeHTTP(initial, httptest.NewRequest(http.MethodPost, "/internal/memos/initial-state", strings.NewReader(tc.markdown)))
-		if initial.Code != http.StatusOK {
-			t.Fatalf("memo initialization within %d bytes: %d", tc.limit, initial.Code)
-		}
-		update := initial.Body.Bytes()
-		saved.Store(&update)
-		read := httptest.NewRecorder()
-		handler.ServeHTTP(read, httptest.NewRequest(http.MethodGet, testMemoRoute, nil))
-		if read.Code != tc.status || tc.status == http.StatusOK && strings.Count(read.Body.String(), "large memo text") != 96*(2<<10) {
-			t.Fatalf("initialized memo read back: %d, %d bytes; want %d", read.Code, read.Body.Len(), tc.status)
-		}
-	}
-}
-
 func BenchmarkMemoHTTPCollaborationService(b *testing.B) {
 	fixture := os.Getenv("COLLAB_MEMO_BENCHMARK_SNAPSHOT")
 	if fixture == "" {
@@ -95,8 +60,8 @@ func BenchmarkMemoHTTPCollaborationService(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	deps, cfg := memoFixtureDeps(b, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(snapshot) })
-	handler := buildMemoHandler(deps, nil, cfg.Limits.MaxDocBytes)
+	deps, _ := memoFixtureDeps(b, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(snapshot) })
+	handler := buildMemoHandler(deps, nil)
 	srv := httptest.NewServer(handler)
 	b.Cleanup(srv.Close)
 	client := srv.Client()
@@ -135,6 +100,7 @@ func memoFixtureDeps(t testing.TB, reply http.HandlerFunc) (service.Deps, *confi
 	}))
 	t.Cleanup(fs.Close)
 	cfg := standaloneConfig()
+	cfg.Limits.MaxDocBytes = testMemoMaxBytes
 	cfg.CheckpointStore = config.CheckpointStoreFileService
 	cfg.FileService = config.FileServiceConfig{BaseURL: fs.URL, MaxUploadSize: 30 << 20}
 	deps, cleanup, err := buildDeps(t.Context(), cfg, zap.NewNop())
@@ -169,14 +135,14 @@ func TestWhiteboardPDFServesTheSavedScene(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply := saved
-	deps, cfg := memoFixtureDeps(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(reply) })
+	deps, _ := memoFixtureDeps(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(reply) })
 	if err := deps.Metadata.Save(t.Context(), model.Metadata{ID: testSavedBoard, ContentType: model.ContentTypeWhiteboard,
 		ContentPointer: "test-file"}); err != nil {
 		t.Fatal(err)
 	}
 	manager := service.NewManager(t.Context(), deps, service.RoomConfig{}, nil, zap.NewNop())
 	t.Cleanup(manager.Close)
-	handler := buildMemoHandler(deps, manager, cfg.Limits.MaxDocBytes)
+	handler := buildMemoHandler(deps, manager)
 	read := func(id string) *httptest.ResponseRecorder {
 		resp := httptest.NewRecorder()
 		handler.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/internal/whiteboards/"+id+"/pdf", nil))

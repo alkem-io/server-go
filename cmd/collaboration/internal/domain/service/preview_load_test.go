@@ -121,7 +121,6 @@ func TestBlockedPreviewAndFullQueueDoNotDelayAnotherBoardDurability(t *testing.T
 			<-resume.Done()
 			return persistence.Checkpoint{Update: savedMemo, Encoding: persistence.EncodingV2}, nil
 		}},
-		defaultMaxDocBytes,
 	)
 	for range 2 {
 		wg.Go(func() {
