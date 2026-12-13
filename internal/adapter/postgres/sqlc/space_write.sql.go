@@ -92,7 +92,8 @@ WITH moved AS (
  WHERE s.id=$1::uuid AND i.resource_id=s.parent_id AND i.resource_type='space' AND i.role::public.authz_relation='inviter'
   AND EXISTS(SELECT FROM credential a WHERE a.resource_id=s.id AND a.actor_id=i.actor_id AND a.role::public.authz_relation='admin')
   AND NOT EXISTS(SELECT FROM credential a JOIN entity c ON c.id=a.resource_id
-   WHERE a.actor_id=i.actor_id AND a.role::public.authz_relation='admin' AND c.parent_id=s.parent_id AND c.id<>s.id)
+   WHERE a.actor_id=i.actor_id AND a.role::public.authz_relation='admin' AND c.parent_id=s.parent_id AND c.id<>s.id
+    AND (a.expires_at IS NULL OR a.expires_at>now()))
 ), permissions AS (
  DELETE FROM credential WHERE resource_id=ANY($2::uuid[]) OR actor_id=ANY($2::uuid[])
 ), closed AS (

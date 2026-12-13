@@ -89,19 +89,28 @@ WITH pairs AS MATERIALIZED (
  SELECT DISTINCT ON (c.actor_id,child.parent_id) c.actor_id,child.parent_id,c.issued_by,c.expires_at,c.granted_via
  FROM credential c JOIN entity child ON child.id=c.resource_id JOIN entity pe ON pe.id=child.parent_id AND pe.entity_type='space'
  WHERE c.actor_id=ANY(sqlc.arg(actors)::uuid[]) AND c.role::public.authz_relation='admin' AND c.resource_type='space'
-  AND child.parent_id=ANY(sqlc.arg(parents)::uuid[])
- ORDER BY c.actor_id,child.parent_id,c.created_at,c.id
+  AND child.parent_id=ANY(sqlc.arg(parents)::uuid[]) AND (c.expires_at IS NULL OR c.expires_at>now())
+ ORDER BY c.actor_id,child.parent_id,c.expires_at DESC NULLS FIRST,c.created_at,c.id
 ), held AS MATERIALIZED (
- SELECT i.actor_id,i.resource_id,i.id
+ SELECT i.actor_id,i.resource_id,i.id,i.expires_at
  FROM credential i
  WHERE i.actor_id=ANY(sqlc.arg(actors)::uuid[]) AND i.role::public.authz_relation='inviter' AND i.resource_type='space'
   AND i.resource_id=ANY(sqlc.arg(parents)::uuid[])
 )
 SELECT pairs.actor_id::uuid AS actor_id,pairs.parent_id::uuid AS parent_id,
  COALESCE(held.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS inviter, -- the nil UUID when none is held
- (admins.actor_id IS NOT NULL)::boolean AS admin,admins.issued_by,admins.expires_at,admins.granted_via
+ (admins.actor_id IS NOT NULL)::boolean AS admin,admins.issued_by,admins.expires_at,admins.granted_via,
+ (held.id IS NOT NULL AND held.expires_at IS DISTINCT FROM admins.expires_at)::boolean AS refresh
 FROM pairs LEFT JOIN admins ON admins.actor_id=pairs.actor_id AND admins.parent_id=pairs.parent_id
 LEFT JOIN held ON held.actor_id=pairs.actor_id AND held.resource_id=pairs.parent_id;
+
+-- name: RefreshSubspaceInviter :exec
+WITH refreshed AS (
+ UPDATE credential SET issued_by=sqlc.narg(issued_by)::uuid,granted_via=sqlc.narg(granted_via)::uuid,
+  expires_at=sqlc.narg(expires_at)::timestamptz
+ WHERE id=sqlc.arg(id)::uuid RETURNING actor_id,actor_type
+)
+SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM refreshed;
 
 -- name: DecideAccess :many
 -- The checked evaluator admits the binding even when no question uses a declared privilege.

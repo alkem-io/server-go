@@ -215,6 +215,32 @@ func (q *Queries) ReadActorAdmission(ctx context.Context, arg ReadActorAdmission
 	return items, nil
 }
 
+const RefreshSubspaceInviter = `-- name: RefreshSubspaceInviter :exec
+WITH refreshed AS (
+ UPDATE credential SET issued_by=$1::uuid,granted_via=$2::uuid,
+  expires_at=$3::timestamptz
+ WHERE id=$4::uuid RETURNING actor_id,actor_type
+)
+SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM refreshed
+`
+
+type RefreshSubspaceInviterParams struct {
+	IssuedBy   *uuid.UUID
+	GrantedVia *uuid.UUID
+	ExpiresAt  *time.Time
+	ID         uuid.UUID
+}
+
+func (q *Queries) RefreshSubspaceInviter(ctx context.Context, arg RefreshSubspaceInviterParams) error {
+	_, err := q.db.Exec(ctx, RefreshSubspaceInviter,
+		arg.IssuedBy,
+		arg.GrantedVia,
+		arg.ExpiresAt,
+		arg.ID,
+	)
+	return err
+}
+
 const RevokeCredentials = `-- name: RevokeCredentials :many
 DELETE FROM credential WHERE id=ANY($1::uuid[]) OR granted_via=$2::uuid
 RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role
@@ -310,17 +336,18 @@ WITH pairs AS MATERIALIZED (
  SELECT DISTINCT ON (c.actor_id,child.parent_id) c.actor_id,child.parent_id,c.issued_by,c.expires_at,c.granted_via
  FROM credential c JOIN entity child ON child.id=c.resource_id JOIN entity pe ON pe.id=child.parent_id AND pe.entity_type='space'
  WHERE c.actor_id=ANY($1::uuid[]) AND c.role::public.authz_relation='admin' AND c.resource_type='space'
-  AND child.parent_id=ANY($2::uuid[])
- ORDER BY c.actor_id,child.parent_id,c.created_at,c.id
+  AND child.parent_id=ANY($2::uuid[]) AND (c.expires_at IS NULL OR c.expires_at>now())
+ ORDER BY c.actor_id,child.parent_id,c.expires_at DESC NULLS FIRST,c.created_at,c.id
 ), held AS MATERIALIZED (
- SELECT i.actor_id,i.resource_id,i.id
+ SELECT i.actor_id,i.resource_id,i.id,i.expires_at
  FROM credential i
  WHERE i.actor_id=ANY($1::uuid[]) AND i.role::public.authz_relation='inviter' AND i.resource_type='space'
   AND i.resource_id=ANY($2::uuid[])
 )
 SELECT pairs.actor_id::uuid AS actor_id,pairs.parent_id::uuid AS parent_id,
  COALESCE(held.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS inviter, -- the nil UUID when none is held
- (admins.actor_id IS NOT NULL)::boolean AS admin,admins.issued_by,admins.expires_at,admins.granted_via
+ (admins.actor_id IS NOT NULL)::boolean AS admin,admins.issued_by,admins.expires_at,admins.granted_via,
+ (held.id IS NOT NULL AND held.expires_at IS DISTINCT FROM admins.expires_at)::boolean AS refresh
 FROM pairs LEFT JOIN admins ON admins.actor_id=pairs.actor_id AND admins.parent_id=pairs.parent_id
 LEFT JOIN held ON held.actor_id=pairs.actor_id AND held.resource_id=pairs.parent_id
 `
@@ -338,6 +365,7 @@ type SubspaceInviterChangesRow struct {
 	IssuedBy   *uuid.UUID
 	ExpiresAt  *time.Time
 	GrantedVia *uuid.UUID
+	Refresh    bool
 }
 
 // For each (actor, parent space): the inviter credential the actor holds on the parent, and whether the actor is admin of a
@@ -361,6 +389,7 @@ func (q *Queries) SubspaceInviterChanges(ctx context.Context, arg SubspaceInvite
 			&i.IssuedBy,
 			&i.ExpiresAt,
 			&i.GrantedVia,
+			&i.Refresh,
 		); err != nil {
 			return nil, err
 		}
