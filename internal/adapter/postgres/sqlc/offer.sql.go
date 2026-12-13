@@ -212,7 +212,7 @@ SELECT count(c.id) FILTER (WHERE c.actor_id=$1::uuid
  AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()))>0 AS held,
  COALESCE(r.use_limit<=count(DISTINCT c.actor_id),false)::boolean AS used_up,
  EXISTS(SELECT FROM credential h WHERE h.actor_id=$1::uuid AND h.resource_id=$2::uuid
-   AND h.role=$3::text::public.authz_credential_role)::boolean AS entry_held
+   AND h.role::public.authz_relation=$3::text::public.authz_relation)::boolean AS entry_held
 FROM membership_request r LEFT JOIN credential c ON c.granted_via=$4::uuid
 WHERE r.id=$4::uuid AND r.state='open'
  AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp())
