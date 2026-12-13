@@ -134,12 +134,13 @@ func (s OfferService) Exchange(ctx context.Context, token string, whiteboard uui
 				return err
 			}
 		}
-		mode := "invite"
+		mode, entry := "invite", admission.EntryRole
 		if admission.GuestOnly {
-			// D12 lets the admitted bearer hold this already-offerable guest role.
-			mode = ""
+			// D12 lets the admitted bearer hold this already-offerable guest role: a guest link is no invitation, so it gives
+			// no entry role and has no standing to check.
+			mode, entry = "", ""
 		}
-		return grantOffer(ctx, tx, offer, result.Actor, mode, admission.EntryRole)
+		return grantOffer(ctx, tx, offer, result.Actor, mode, entry)
 	})
 	if err != nil {
 		if result.NewSession != "" {

@@ -110,4 +110,24 @@ func TestOfferLinkGrantsTheEntryRoleWithTheOfferedRoleOverHTTP(t *testing.T) {
 	spaceBearer := newUser("link-space-bearer")
 	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, spaceBearer, f.space) // a subspace takes the parent's members
 	require.Equal(t, []string{"lead", "member"}, open(spaceBearer, created.CreateOffer.OfferToken, subspace))
+
+	// A link that offers a guest role on a space is no invitation to membership: its anonymous guest and its signed-in bearer
+	// hold the guest role alone, with no entry role and no standing of the issuer to check.
+	exec(`INSERT INTO entity_fact(entity_id,entity_type,fact_id,value) VALUES($1,'space','allow_guests',ROW('boolean',true,NULL,NULL)::authz_scalar)
+ ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, f.space)
+	for _, role := range []credential.Role{"guest-viewer", "guest-contributor"} {
+		token := link(f.space, f.admin, role, nil)
+		answer, guest := postOffer(t, handler, `{"token":"`+token+`"}`, nil)
+		require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
+		for _, cookie := range answer.Result().Cookies() {
+			if handle, ok := middleware.VerifySessionCookie(cookie.Value, sc.Key); ok {
+				t.Cleanup(func() { _ = sc.Store.Destroy(ctx, handle, "test_end") })
+			}
+		}
+		var held []string
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT COALESCE(array_agg(role::text ORDER BY role::text),'{}') FROM credential
+ WHERE actor_id=$1 AND resource_id=$2`, guest.Actor, f.space).Scan(&held))
+		require.Equal(t, []string{string(role)}, held, "the anonymous guest of a %s link", role)
+		require.Equal(t, []string{string(role)}, open(newUser("link-guest-bearer"), token, f.space), "the signed-in bearer of a %s link", role)
+	}
 }

@@ -13,7 +13,7 @@ WITH offered_role AS (
 )
 SELECT offered_role.privilege,offered_role.target_type,offered_role.guest_only,
  COALESCE((SELECT t.membership_entry_role::text FROM entity_type_config t
-  WHERE t.entity_type::text=offered_role.target_type),'')::text AS entry_role
+  WHERE t.entity_type=offered_role.target_type::public.authz_entity_type),'')::text AS entry_role
 FROM offered_role
 WHERE NOT guest_only OR COALESCE((
  SELECT (f.value).boolean_value FROM entity_ancestors(offered_role.id) a
