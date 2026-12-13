@@ -241,9 +241,9 @@ rejects that list in production mode.
 offline tool: Core never imports or runs it.
 
 The source is a disposable PostgreSQL restore of a legacy database, prepared with the scripts in
-`deploy/import`. The target is a database that has had only the migration applied. The single subcommand is
-`importer import`; its flags name files that hold the source and target connection strings, the file storage
-configuration and the encryption keys (see `cmd/importer/actors/command.go`).
+`deploy/import`. `importer import` takes an empty target database and runs its migration. Flags name files
+holding the source and target connection strings, storage configuration and encryption keys (see
+`cmd/importer/actors/command.go`).
 
 The import runs as an ordered list of families defined in `cmd/importer/cmd/registry.go`: actors, spaces,
 catalogues, templates, accounts, membership, credentials, posts, rooms, audit entries, profiles, files, room
@@ -257,6 +257,64 @@ room is kept, every source room maps to it, and their histories are merged in ti
 or redaction never placed before the message it refers to. Merged rooms are listed in the report.
 
 The importer normalizes images the same way the File service does, so it is built with the `vips` tag.
+
+### Import using pre-migrated storage
+
+Use `--pre-migrated-storage-config` in place of `--legacy-storage-file`. Supply the native targets through
+`--file-storage-config` in either mode. The operator config has `manifest_file`, `mapping_dsn_file`, `capture_id`,
+and optional `legacy_origins` for resolving links. Set `capture_id` to the final legacy Core capture's exact name,
+such as `acceptance-20260101T000000Z`. Relative manifest and DSN file paths are resolved from the operator config.
+The auxiliary database grants the importer read access to `file_migration.name_map`.
+
+The manifest is JSON with `version: 1`, `capture_id`, `mapping_sha256`, the `ready` and `missing` row counts,
+and `targets` in the same format as the existing target list. Copy the bulk data ahead of cutover, then reconcile
+the final delta against the legacy database capture being imported. Publish the manifest once every target is
+complete. Keep the seal and the prepared objects immutable across import retries. The importer compares the
+destination names, adapter kinds, roots/endpoints and buckets with the manifest. Reads use the configured target order.
+
+`file_migration.name_map` has the following columns.
+
+| Column | Meaning |
+| --- | --- |
+| `legacy_key text PRIMARY KEY` | Exact legacy SHA3-256 name or CIDv0 key. Include legacy objects covered by the current import inventory, even without a file row, and explicitly account for final capture file keys with no bytes. |
+| `status text NOT NULL` | `ready` after every target is verified. `missing` after complete legacy inventories establish absence. |
+| `sha256 bytea` | The 32-byte digest of the stored bytes. The object lives at `aa/bb/<sha256-hex>` on each target. |
+| `size_bytes bigint` | Byte count of the stored data. |
+| `is_svg boolean` | Apply the importer's existing SVG sniff to the first 3072 bytes of the data stored on the target. |
+| `legacy_sha3_matches boolean` | For SHA3 names, record whether the old name matched the data. A mismatch is admissible for a volume object. Use null for CIDv0 objects. |
+
+Copy volume objects as stored and use verified plaintext from legacy replicas. For `missing`, leave the digest,
+size, SVG result and SHA3 observation null. The manifest hash is the lowercase SHA-256 of exactly this PostgreSQL
+COPY text stream, which encodes the binary digest as lowercase hex for transport.
+
+```sql
+COPY (
+  SELECT legacy_key,status,encode(sha256,'hex'),size_bytes,is_svg,legacy_sha3_matches
+  FROM file_migration.name_map ORDER BY legacy_key COLLATE "C"
+) TO STDOUT WITH (FORMAT text);
+```
+
+The importer registers the ready blobs and marks their replicas present in the file import transaction. The bulk
+path uses the mapping without downloading, hashing or copying ready objects. Confirmed missing objects follow
+the existing missing-bytes disposition. A missing map entry for a SHA3 or CIDv0 key used in the import, a seal
+mismatch, or an invalid ready row fails the run. The report counts prepared keys in the existing legacy inventory
+categories and counts distinct reused blobs under `EXT02/pre_migrated_unique_blobs`.
+
+Use the prepared replicas for the offline whiteboard and memo step too. Run the existing Node preparer from
+`cmd/importer/offline/wb-rehome` after installing its locked dependencies. The staging command reads and verifies
+only source document bodies and writes them under their legacy keys in a new private directory.
+
+```sh
+importer stage-document-snapshots --source-dsn-file source.dsn \
+  --file-storage-config targets.json --pre-migrated-storage-config prepared.json --out-dir snapshot-bodies
+node rehome.cjs source.dsn source.dsn snapshot-bodies prepared.json
+importer import --source-dsn-file source.dsn --target-dsn-file target.dsn \
+  --file-storage-config targets.json --pre-migrated-storage-config prepared.json --out receipt.json
+```
+
+Pass the usual capture-specific Synapse and encryption inputs when needed. A ready snapshot that cannot be
+read or verified stops staging. The importer still writes any new bytes it generates, including rewritten bodies.
+A retry takes fresh database restores and a new staging directory and can reuse the same sealed handoff.
 
 ## Quality gates
 
@@ -317,8 +375,9 @@ below the number in `coverage.baseline`. The baseline is raised as coverage impr
 | `sql-objects` | `tools/gates/gates.py` | The number of SQL functions and triggers and the total function body lines may not grow compared with the merge base. |
 | `kernel-loops` | `tools/gates/gates.py` | Every loop in `integration/authz/native/kernel.c` uses one of the pinned loop macros, so data-dependent loops check for query cancellation on each iteration. |
 | `sql-plan-baseline` | `tools/gates/gates.py` | `internal/adapter/postgres/sql-plan-baseline.tsv`, an optional list of query-plan exceptions, may not gain or widen entries compared with the merge base. The file does not exist today, so there are no exceptions. |
+| `authz-single-path` | `tools/gates/gates.py` | Only the files in `tools/gates/authz-single-path.tsv` (a path or a directory ending in `/`, each with a reason) may call the authorization evaluator directly: in any file type through one of its SQL entry points `authz_evaluate`, `authz_evaluate_bound`, `authz_subtree_batch`, `authz_holders`, `authz_file_access`, `matrix_media_access` or `authz_native_check`, and in Go code through `.Decide(`. SQL names are matched case-insensitively and a call may span lines; comments never count, and Go string contents count only for the SQL entry points, which sqlc output and the scope package hold in strings. Tracked files only, test files and Markdown aside. A listed file or prefix that no longer has a call fails, and the list can only shrink or narrow against the merge base. |
 
-The three `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`.
+The `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`.
 
 ### Schema check
 
@@ -372,7 +431,8 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `build-push-deploy.yml` | push to `develop`, or manual | Builds and pushes six images tagged with the commit SHA to the Scaleway registry, runs the legacy import in the target environment when one is due, then moves Core, File and Collaboration to the new images. The import loads a copy beside the running services, which stop only while it is swapped in. On dev a newer run cancels an older one unless that one is swapping or is staging the same import (`scripts/ci/deploy.sh`). A manual run selects the environment (`dev`, `test` or `sandbox`) and the import mode. |
 | `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension to the Scaleway registry. |
 | `authz-approval.yml` | a pull request opened or updated, or a review submitted or dismissed | Fails a pull request that changes `db/seed/rules/` or `integration/authz/native/` until the maintainer has approved its current head commit. A pull request the maintainer opened passes. Runs from the base branch and checks out no code. |
-| `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration). |
+| `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration, importer, kratos-capture). |
+| `build-release-postgres-docker-hub.yml` | manual, with a tag such as `18.6-1` | Builds PostgreSQL with the native extension from the chosen branch or tag and pushes it to Docker Hub as `alkemio/server-go-postgres:<tag>`. Refuses a tag that exists. |
 
 ## Container images and releases
 
@@ -399,11 +459,16 @@ Release flow:
    to the Scaleway registry, tagged with the commit SHA, and deploys them to
    the development environment. These are temporary build images.
 2. Publishing a GitHub release with a tag of the form `vX.Y.Z` builds the
-   `core`, `file`, `migration` and `collaboration` images for `linux/amd64`,
+   `core`, `file`, `migration`, `collaboration`, `importer` and `kratos-capture`
+   images for `linux/amd64`,
    pushes them to the public Docker Hub as `alkemio/server-go-<image>` and
    tags them `vX.Y.Z`, `vX.Y`, `vX` and `latest`. A pre-release
    (`vX.Y.Z-suffix`) gets only its full tag. A tag that is not semver fails
    the workflow. Releases do not deploy.
+3. PostgreSQL with the native extension is not part of a release: a new tag of it restarts the database of
+   whoever takes it. Run `build-release-postgres-docker-hub.yml` by hand with a tag such as `18.6-1` when
+   `integration/authz/native/` changed since the last one; it pushes `alkemio/server-go-postgres:<tag>` and no
+   `latest`.
 
 ## Go conventions
 

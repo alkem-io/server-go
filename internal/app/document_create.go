@@ -435,6 +435,9 @@ func (c documentCreationContent) validateFormat(blueprint bool, engine string) e
 func (c documentCreationContent) admitSourceRead(ctx context.Context, documents DocumentWriteRepository) error {
 	var sources []uuid.UUID
 	if c.checkRead {
+		if c.file == nil { // the source's content was cleared after it was selected
+			return domain.ErrConflict
+		}
 		sources = append(sources, *c.file)
 	}
 	if c.snapshot != nil {
@@ -674,7 +677,11 @@ func blueprintDocumentData(raw json.RawMessage, in *CreateDocumentInput) (docume
 	if len(data.Settings) != 0 {
 		settings = fields["settings"]
 	}
-	return documentCreationContent{engine: data.Engine, copy: *data.HasContent, settings: settings, policy: data.UpdatePolicy}, nil
+	content := documentCreationContent{engine: data.Engine, copy: *data.HasContent, settings: settings, policy: data.UpdatePolicy}
+	if !content.copy && in.postSnapshot != nil { // a response's blank document starts from its post's response default
+		content.file, content.snapshot = &in.postSnapshot.file, in.postSnapshot
+	}
+	return content, nil
 }
 
 // blueprintContent parses a single document and its native artifact. Creation admits

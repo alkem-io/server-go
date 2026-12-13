@@ -1,7 +1,8 @@
 'use strict';
 
-// Run npm ci and npm test, then node rehome.cjs SOURCE_DSN_FILE MIGRATION_DSN_FILE CAPTURE_FILE_TREE [LEGACY_STORAGE_JSON].
-// The file tree must come from the same capture and expose each legacy file locator as a relative path.
+// Run npm ci and npm test, then node rehome.cjs SOURCE_DSN_FILE MIGRATION_DSN_FILE CAPTURE_FILE_TREE [STORAGE_CONFIG_JSON].
+// The file tree must expose snapshot bodies under their legacy keys. For prepared storage, supply the directory from
+// importer stage-document-snapshots and the prepared storage config to resolve legacy URI origins.
 // The Go importer reads import_preparation.document_rewrite from the disposable migration database.
 
 const { randomUUID } = require('node:crypto');

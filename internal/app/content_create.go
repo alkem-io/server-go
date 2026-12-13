@@ -47,6 +47,7 @@ type CreatePostInput struct {
 	Publish, Notify *bool
 	board           *whiteboardPost
 	templatePlan    *CopyPlan
+	responseDefault map[string]*preparedPostDocumentCopy // blueprint document key → what its blank document starts from
 }
 
 type whiteboardPost struct {
@@ -219,6 +220,9 @@ func (s *PostService) CreatePost(ctx context.Context, input CreatePostInput) (*C
 	if err != nil {
 		return nil, err
 	}
+	if input.responseDefault, err = s.prepareResponseDefault(ctx, input, documents); err != nil {
+		return nil, err
+	}
 	var result *CopyResult
 	err = s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
 		if err := writer(ctx); err != nil {
@@ -227,6 +231,9 @@ func (s *PostService) CreatePost(ctx context.Context, input CreatePostInput) (*C
 		in := input
 		source, err := templatePostInput(ctx, tx, &in)
 		if err != nil {
+			return err
+		}
+		if err := recheckResponseDefault(ctx, tx, in.Parent, in.responseDefault); err != nil {
 			return err
 		}
 		if source != nil {
@@ -419,6 +426,9 @@ func (in CreatePostInput) admit(ctx context.Context, r PostCreationRepository, c
 	if err != nil {
 		return nil, err
 	}
+	if err := checkMemoDefault(in.responseDefault, parent); err != nil {
+		return nil, err
+	}
 	return parent, in.board.admitParent(parent)
 }
 
@@ -476,6 +486,7 @@ func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePo
 		if err != nil {
 			return body, plan, decl, err
 		}
+		plan.staged = in.responseDefault
 	} else {
 		plan = *cmp.Or(in.templatePlan, &CopyPlan{Mode: CopyModeCreate, Nodes: []CopyPlanNode{{ID: uuid.Must(uuid.NewV7())}}})
 		plan.Blueprint = normalized.Blueprint
@@ -1050,6 +1061,8 @@ func validateBlueprintLink(ctx context.Context, r PostCreationRepository, role s
 	return nil
 }
 
+var ErrDuplicatePollOption = errors.New("poll options must be unique")
+
 func validatePollBlueprint(schemas *kind.Schemas, set postBlueprintChoiceSet) error {
 	normalized, err := schemas.Normalize("attribute_type_settings", "core/poll_option", set.Settings)
 	if err != nil {
@@ -1061,6 +1074,13 @@ func validatePollBlueprint(schemas *kind.Schemas, set postBlueprintChoiceSet) er
 	}
 	if settings.Max != 0 && settings.Max < settings.Min {
 		return domain.ErrInvalid
+	}
+	options := make(map[string]bool, len(set.Values))
+	for _, option := range set.Values {
+		if options[option.Value] {
+			return ErrDuplicatePollOption
+		}
+		options[option.Value] = true
 	}
 	return nil
 }

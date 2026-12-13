@@ -75,8 +75,12 @@ func prepareLegacyLocator(ctx context.Context, target pgx.Tx, settingsPath strin
 	if err != nil {
 		return "", err
 	}
+	return prepareLocator(ctx, target, settings.LegacyOrigins)
+}
+
+func prepareLocator(ctx context.Context, target pgx.Tx, legacyOrigins []string) (string, error) {
 	var origins []string
-	for _, origin := range settings.LegacyOrigins {
+	for _, origin := range legacyOrigins {
 		u, err := url.Parse(origin)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
 			u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || strings.ContainsRune(origin, '#') {
@@ -90,7 +94,7 @@ func prepareLegacyLocator(ctx context.Context, target pgx.Tx, settingsPath strin
 	}
 	locator := `(?<![^[:space:]"'<(\[{])((?:` + prefix + `/api/private/rest/storage/document/|/api/files/)` +
 		`([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}))(?=$|[[:space:]/?#"'>)\]}])`
-	_, err = target.Exec(ctx, `CREATE TEMP TABLE import_legacy_locator ON COMMIT DROP AS SELECT $1::text pattern`, locator)
+	_, err := target.Exec(ctx, `CREATE TEMP TABLE import_legacy_locator ON COMMIT DROP AS SELECT $1::text pattern`, locator)
 	return locator, err
 }
 

@@ -1,0 +1,58 @@
+# Started by hand: pushes PostgreSQL 18.6 with the native authorization extension to the public Docker Hub as
+# alkemio/server-go-postgres:<tag>, built from the branch or tag the run is started on. It is not part of a release
+# of the services (build-release-docker-hub.yml) and has no latest: a new tag of this image restarts the database of
+# whoever takes it, so one is made only when the extension changed. A tag that exists is not replaced. No deployment.
+name: Release PostgreSQL to Docker Hub
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the image, for example 18.6-1 (PostgreSQL version, then the build of the extension)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# No Docker build summary and no .dockerbuild artifact.
+env:
+  DOCKER_BUILD_SUMMARY: 'false'
+  IMAGE: alkemio/server-go-postgres
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a plain tag
+        run: |
+          [[ $TAG =~ ^[0-9]+\.[0-9]+-[0-9A-Za-z.]+$ ]] ||
+            { echo "::error::tag $TAG is not <postgres version>-<build>, for example 18.6-1"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Login to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      # A released tag names one image for good.
+      - name: Refuse a tag that exists
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "::error::$IMAGE:$TAG exists; choose another tag"; exit 1
+          fi
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: integration/authz/native/Dockerfile
+          # The base build-push-postgres.yml builds on: keep the two equal.
+          build-contexts: postgres:18.6@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6=docker-image://postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.TAG }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.TAG }}
+          cache-from: type=gha,scope=postgres
