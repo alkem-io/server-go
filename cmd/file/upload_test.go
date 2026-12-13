@@ -108,6 +108,8 @@ func TestUploadNameDecodesTheClientsFilename(t *testing.T) {
 		`attachment; filename=report.pdf`:                                                 "report.pdf",
 		`attachment; filename="fallback.png"; filename*=UTF-8''real%20(2).png`:            "real (2).png",
 		`attachment; filename*=UTF-8''real.png; filename="fallback.png"`:                  "real.png",
+		`attachment; Filename* = UTF-8''image%20(1).png`:                                  "image (1).png",
+		`attachment; filename="notes; filename*=draft \"1\".txt"`:                         `notes; filename*=draft "1".txt`,
 		`attachment`: "",
 		"":           "",
 	} {
@@ -117,6 +119,7 @@ func TestUploadNameDecodesTheClientsFilename(t *testing.T) {
 	}
 	for _, disposition := range []string{
 		`attachment; filename*=UTF-8''%ZZ.png`,
+		`attachment; FILENAME*=UTF-8''%ZZ.png`,
 		`attachment; filename*=UTF-8''%FF.png`,
 		`attachment; filename*=UTF-8''a%00b.png`,
 		`attachment; filename*=ISO-8859-1''a.png`,

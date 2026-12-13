@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -108,6 +109,9 @@ func (h *uploadHandler) fail(w http.ResponseWriter, err error) {
 	}
 }
 
+// dispositionParam is one Content-Disposition parameter: its name, and its value, quoted (holding ; or =) or not.
+var dispositionParam = regexp.MustCompile(`;\s*([^\s=;]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)`)
+
 // uploadName is the Content-Disposition filename; a name no text column can hold is refused before any byte is staged
 // (file-service validateStorableText). The filename* value is decoded here, not by mime: clients build it with
 // encodeURIComponent, which leaves ( and ) raw, and mime refuses those and drops an undecodable value silently.
@@ -115,9 +119,14 @@ func uploadName(disposition string) (string, error) {
 	if disposition == "" {
 		return "", nil
 	}
-	head, extended, found := strings.Cut(disposition, "filename*=")
-	value, _, _ := strings.Cut(extended, ";")
-	_, params, err := mime.ParseMediaType(strings.TrimRight(head, "; ") + extended[len(value):])
+	head, value, found := disposition, "", false
+	for _, m := range dispositionParam.FindAllStringSubmatchIndex(disposition, -1) {
+		if strings.EqualFold(disposition[m[2]:m[3]], "filename*") {
+			head, value, found = disposition[:m[0]]+disposition[m[1]:], disposition[m[4]:m[5]], true
+			break
+		}
+	}
+	_, params, err := mime.ParseMediaType(head)
 	if err != nil {
 		return "", err
 	}
