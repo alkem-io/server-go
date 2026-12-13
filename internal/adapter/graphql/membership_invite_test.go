@@ -1034,29 +1034,31 @@ func TestFailedAcceptanceLeavesNoPartialChange(t *testing.T) {
 	require.Zero(t, joined)
 }
 
-// An existing holder is refused (ALREADY_MEMBER), on a space and as an organization associate. An extra role is
-// invitable only when its (role, actor) row admits the invite entry mode; the
-// organization admin row does not admit it yet, so an organization invitation offering admin is NOT_ALLOWED.
+// An existing holder is refused on a space and as an organization associate. An organization admin can
+// invite a new user as an associate or offer admin or owner alongside the entry role.
 func TestInviteExistingHolderAndOrganizationExtraRole(t *testing.T) {
 	f := newInviteFixture(t)
 	self := f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{f.admin}, "roles": []string{"lead"}})
 	require.Equal(t, "ALREADY_MEMBER", self[0].Outcome)
 	orgAdmin, _ := inviteUser(t, f.pool, "Oona Orgadmin")
 	org := inviteOrganization(t, f.pool, orgAdmin, "Associates org")
-	inviteOrg := func(actor uuid.UUID, input map[string]any) []inviteOutcome {
-		answer := f.do(t, actor, inviteMutation, map[string]any{"resource": org, "input": input})
+	inviteOrg := func(input map[string]any) inviteOutcome {
+		t.Helper()
+		answer := f.do(t, orgAdmin, inviteMutation, map[string]any{"resource": org, "input": input})
 		require.Empty(t, answer.Errors, "%+v", answer.Errors)
 		var data struct{ Invite []inviteOutcome }
 		require.NoError(t, json.Unmarshal(answer.Data, &data))
-		return data.Invite
+		require.Len(t, data.Invite, 1)
+		return data.Invite[0]
 	}
-	require.Equal(t, "ALREADY_MEMBER", inviteOrg(orgAdmin, map[string]any{"actors": []uuid.UUID{orgAdmin}})[0].Outcome)
-	associate, _ := inviteUser(t, f.pool, "Asa Associate")
-	extra := inviteOrg(orgAdmin, map[string]any{"actors": []uuid.UUID{associate}, "roles": []string{"admin"}})
-	require.Equal(t, "NOT_ALLOWED", extra[0].Outcome)
-	sent := inviteOrg(orgAdmin, map[string]any{"actors": []uuid.UUID{associate}})
-	require.Equal(t, "SENT", sent[0].Outcome)
-	require.Equal(t, []string{"associate"}, sent[0].Request.Roles)
+	require.Equal(t, "ALREADY_MEMBER", inviteOrg(map[string]any{"actors": []uuid.UUID{orgAdmin}}).Outcome)
+	for _, roles := range [][]string{{"associate"}, {"associate", "admin"}, {"associate", "owner"}} {
+		invitee, _ := inviteUser(t, f.pool, "Asa Invitee")
+		sent := inviteOrg(map[string]any{"actors": []uuid.UUID{invitee}, "roles": roles[1:]})
+		require.Equal(t, "SENT", sent.Outcome)
+		require.NotNil(t, sent.Request)
+		require.Equal(t, roles, sent.Request.Roles)
+	}
 }
 
 // An application to a subspace whose applicant lacks the parent membership is refused at commit (AKR04) until seed
