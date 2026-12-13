@@ -26,7 +26,7 @@ func (s *Store) ReadPosts(ctx context.Context, _ uuid.UUID, requests []app.PostR
 	batch := make([]any, len(requests))
 	params := sqlc.ReadPostsParams{
 		Requests: batch, IncludeTasks: fields.Tasks, IncludeTaskDetails: fields.TasksNeedHeaders(),
-		IncludeColumns: fields.Columns, IncludeContent: fields.Content,
+		IncludeColumns: fields.Columns, IncludeContent: fields.Content, IncludeBoardFraming: fields.BoardFraming,
 		IncludeEvents: fields.Selects("availableEvents"), IncludeLinks: fields.Selects("links"),
 		IncludeResponseCount:    fields.Selects("responseCount"),
 		IncludePrivileges:       slices.Contains(fields.PostCan, "privileges"),

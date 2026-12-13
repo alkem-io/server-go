@@ -106,4 +106,4 @@ type TypeCount { type: String!, count: Int! }
 type SpacesContent { settings: JSON, selectedIds: [UUID!], spaces: [Space!]!, hasHiddenSpaces: Boolean! } # CUSTOM: current-account selected targets denied READ; never stale/deleted/out-of-account
 type FormResponseContent { answers: JSON! } # immutable core.form_answers submission snapshot; missing section is an error
 type FormContent { questions: JSON!, responseCount: Int!, myResponseCount: Int! }
-type TaskBoardContent { columns: [Stage!]!, tasks: [Post!]! } # content_kind task_board; columns are the board's own Post.columns, tasks its complete authorized task list, each by its own READ, no board connection
+type TaskBoardContent { columns: [Stage!]!, tasks: [Post!]!, framing: Document } # content_kind task_board; columns are the board's own Post.columns, tasks its complete authorized task list, each by its own READ, no board connection; framing is the board's optional framing document (role content), null when absent or unreadable

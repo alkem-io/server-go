@@ -1446,6 +1446,7 @@ type ComplexityRoot struct {
 
 	TaskBoardContent struct {
 		Columns func(childComplexity int) int
+		Framing func(childComplexity int) int
 		Tasks   func(childComplexity int) int
 	}
 
@@ -8227,6 +8228,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.TaskBoardContent.Columns(childComplexity), true
+	case "TaskBoardContent.framing":
+		if e.ComplexityRoot.TaskBoardContent.Framing == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TaskBoardContent.Framing(childComplexity), true
 	case "TaskBoardContent.tasks":
 		if e.ComplexityRoot.TaskBoardContent.Tasks == nil {
 			break
@@ -10001,7 +10008,7 @@ type TypeCount { type: String!, count: Int! }
 type SpacesContent { settings: JSON, selectedIds: [UUID!], spaces: [Space!]!, hasHiddenSpaces: Boolean! } # CUSTOM: current-account selected targets denied READ; never stale/deleted/out-of-account
 type FormResponseContent { answers: JSON! } # immutable core.form_answers submission snapshot; missing section is an error
 type FormContent { questions: JSON!, responseCount: Int!, myResponseCount: Int! }
-type TaskBoardContent { columns: [Stage!]!, tasks: [Post!]! } # content_kind task_board; columns are the board's own Post.columns, tasks its complete authorized task list, each by its own READ, no board connection
+type TaskBoardContent { columns: [Stage!]!, tasks: [Post!]!, framing: Document } # content_kind task_board; columns are the board's own Post.columns, tasks its complete authorized task list, each by its own READ, no board connection; framing is the board's optional framing document (role content), null when absent or unreadable
 `, BuiltIn: false},
 	{Name: "../schema/public.graphql", Input: `extend type Query { config: Config! }
 
@@ -46689,6 +46696,38 @@ func (ec *executionContext) fieldContext_TaskBoardContent_tasks(_ context.Contex
 	return fc, nil
 }
 
+func (ec *executionContext) _TaskBoardContent_framing(ctx context.Context, field graphql.CollectedField, obj *model.TaskBoardContent) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TaskBoardContent_framing(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Framing, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.Document) graphql.Marshaler {
+			return ec.marshalODocument2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐDocument(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_TaskBoardContent_framing(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TaskBoardContent",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_Document(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Template_handle(ctx context.Context, field graphql.CollectedField, obj *model.Template) (ret graphql.Marshaler) {
 	if ec.plainScalars && obj != nil {
 		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
@@ -62354,6 +62393,11 @@ func (ec *executionContext) _TaskBoardContent(ctx context.Context, sel ast.Selec
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "framing":
+			out.Values[i] = ec._TaskBoardContent_framing(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -66872,6 +66916,13 @@ func (ec *executionContext) marshalODocRole2ᚖgithubᚗcomᚋalkemᚑioᚋserve
 		return graphql.Null
 	}
 	return v
+}
+
+func (ec *executionContext) marshalODocument2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐDocument(ctx context.Context, sel ast.SelectionSet, v *model.Document) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return ec._Document(ctx, sel, v)
 }
 
 func (ec *executionContext) unmarshalOEditDeniedReason2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐEditDeniedReason(ctx context.Context, v any) (*model.EditDeniedReason, error) {

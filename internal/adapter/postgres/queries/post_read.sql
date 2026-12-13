@@ -157,7 +157,7 @@ LEFT JOIN board_sets sets ON sets.owner_entity_id=p.id
 LEFT JOIN LATERAL (
  SELECT e.id FROM entity e JOIN document d ON d.id=e.id AND d.role='content'
  WHERE e.parent_id=p.id AND e.id<>p.id ORDER BY e.id LIMIT 1
-) doc ON sqlc.arg(include_content)::boolean AND p.content_kind='document'
+) doc ON sqlc.arg(include_content)::boolean AND (p.content_kind='document' OR p.content_kind='task_board' AND sqlc.arg(include_board_framing)::boolean)
 LEFT JOIN served_state state ON state.id=p.id
 CROSS JOIN LATERAL (
  SELECT 'base'::text AS kind,NULL::uuid AS id,NULL::text AS value,NULL::text AS uri,NULL::text AS title,NULL::text AS description,NULL::integer AS sort_order,NULL::jsonb AS settings

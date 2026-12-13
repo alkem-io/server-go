@@ -1547,8 +1547,9 @@ type TagCount struct {
 }
 
 type TaskBoardContent struct {
-	Columns []Stage `json:"columns"`
-	Tasks   []Post  `json:"tasks"`
+	Columns []Stage   `json:"columns"`
+	Tasks   []Post    `json:"tasks"`
+	Framing *Document `json:"framing,omitempty"`
 }
 
 func (TaskBoardContent) IsPostContent() {}

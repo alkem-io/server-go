@@ -844,7 +844,7 @@ func collectPostReadFields(op *graphql.OperationContext, selections ast.Selectio
 		Payloads: slices.Contains(fields["Attestation"], "payloadFile"),
 		Content:  contains("content"), Rooms: contains("room"), Reactions: contains("reactions"),
 		Columns: contains("columns") || contains("columnPolicy") || slices.Contains(board, "columns"),
-		Tasks:   slices.Contains(board, "tasks"), Reactors: slices.Contains(react, "reactors"), ReactionFields: react,
+		Tasks:   slices.Contains(board, "tasks"), BoardFraming: slices.Contains(board, "framing"), Reactors: slices.Contains(react, "reactors"), ReactionFields: react,
 		Spaces: slices.Contains(fields["SpacesContent"], "spaces"), SpacesStatus: selectsField(op, selectedChildren(op, spaces, "membership"), "status"),
 		PollVotes: slices.Contains(poll, "totalVotes") || slices.Contains(poll, "myVotes") ||
 			slices.ContainsFunc(options, func(name string) bool {
@@ -936,6 +936,10 @@ func (r *postResolver) Content(ctx context.Context, post *model.Post) (model.Pos
 				if node != nil {
 					board.Tasks = append(board.Tasks, *node)
 				}
+			}
+		case "framing":
+			if framing, ok := post.Content.(*model.DocumentContent); ok {
+				board.Framing = framing.Document
 			}
 		}
 	}

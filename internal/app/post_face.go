@@ -301,7 +301,7 @@ func postHasDocument(post *NodeHeader) bool {
 	if post.Post != nil {
 		name = &post.Post.ContentKind
 	}
-	return name != nil && kind.PostContentProjection(*name) == kind.ContentDocument
+	return name != nil && kind.PostServesContentDocument(*name)
 }
 
 func selectedFaceFields(selection SpaceSelection) []string {
@@ -357,7 +357,7 @@ func faceRows(headers BootDocument, fields []string, selection PostReadFields, d
 		}
 		row.ContentKind = faceContentKind(header)
 		posts = append(posts, row)
-		if slices.Contains(row.Allowed, "content") && postHasDocument(header) {
+		if slices.Contains(row.Allowed, "content") && postHasDocument(header) && (selection.BoardFraming || !kind.PostOwnsColumns(row.ContentKind)) {
 			documents = append(documents, PostFaceRow{ID: id, Allowed: contentFields, ContentDocument: true})
 		}
 	}

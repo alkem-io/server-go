@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/99designs/gqlgen/graphql"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/vektah/gqlparser/v2"
 
+	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
@@ -67,4 +70,21 @@ func TestPostContentMapsEachArm(t *testing.T) {
 	}
 	_, err = postContent(app.PostFormResponseContent{}, nil)
 	require.ErrorIs(t, err, domain.ErrUnavailable, "a submission without its answers is an error")
+	// a task board answers its content document, when one was read, as its framing
+	schema := generated.NewExecutableSchema(generated.Config{}).Schema()
+	query, errs := gqlparser.LoadQueryWithRules(schema, `{node(id:"00000000-0000-0000-0000-000000000001"){... on Post{content{... on TaskBoardContent{framing{id}}}}}}`, nil)
+	require.Empty(t, errs)
+	operation := &graphql.OperationContext{Doc: query, Operation: query.Operations[0]}
+	node := graphql.CollectFields(operation, operation.Operation.SelectionSet, nil)[0]
+	content := graphql.CollectFields(operation, node.Selections, []string{"Post"})[0]
+	ctx := graphql.WithFieldContext(graphql.WithOperationContext(t.Context(), operation), &graphql.FieldContext{Field: content})
+	framing := &model.Document{ID: doc}
+	for _, test := range []struct {
+		content model.PostContent
+		want    *model.Document
+	}{{&model.DocumentContent{Document: framing}, framing}, {nil, nil}} {
+		got, err = (&postResolver{}).Content(ctx, &model.Post{ContentKind: "task_board", Content: test.content})
+		require.NoError(t, err)
+		require.Equal(t, test.want, got.(*model.TaskBoardContent).Framing)
+	}
 }
