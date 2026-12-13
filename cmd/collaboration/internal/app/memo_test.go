@@ -54,26 +54,35 @@ func TestMemoReaderCapsBlobBeforeDecoding(t *testing.T) {
 	}
 }
 
-// TestLargeMemoInitializesAndReadsBack: a memo initialized above the former 2 MiB Markdown budget, within MAX_DOC_BYTES,
-// reads back whole.
+// TestLargeMemoInitializesAndReadsBack: rendered Markdown has one bound, MAX_DOC_BYTES. A memo initialized within it reads
+// back whole above the former 2 MiB budget; output past it (quoted lines repeat their prefixes, a link repeats its href in
+// every run) is refused with 502 instead of growing.
 func TestLargeMemoInitializesAndReadsBack(t *testing.T) {
-	var saved atomic.Pointer[[]byte]
-	deps, cfg := memoFixtureDeps(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(*saved.Load()) })
-	handler := buildMemoHandler(deps, nil, cfg.Limits.MaxDocBytes)
-	httpAdapter.MountMemoInitialization(handler, func(uuid.UUID) {}, cfg.Limits.MaxDocBytes)
-	paragraph := strings.Repeat("large memo text ", 2<<10)
-	initial := httptest.NewRecorder()
-	handler.ServeHTTP(initial, httptest.NewRequest(http.MethodPost, "/internal/memos/initial-state",
-		strings.NewReader(strings.Repeat(paragraph+"\n\n", 96))))
-	if initial.Code != http.StatusOK {
-		t.Fatalf("3 MiB memo initialization: %d", initial.Code)
-	}
-	update := initial.Body.Bytes()
-	saved.Store(&update)
-	read := httptest.NewRecorder()
-	handler.ServeHTTP(read, httptest.NewRequest(http.MethodGet, testMemoRoute, nil))
-	if read.Code != http.StatusOK || strings.Count(read.Body.String(), "large memo text") != 96*(2<<10) {
-		t.Fatalf("initialized memo read back: %d, %d bytes", read.Code, read.Body.Len())
+	paragraph, href := strings.Repeat("large memo text ", 2<<10), "https://example.test/"+strings.Repeat("h", 16<<10)
+	for _, tc := range []struct {
+		markdown      string
+		limit, status int
+	}{
+		{strings.Repeat(paragraph+"\n\n", 96), 30 << 20, http.StatusOK},
+		{strings.Repeat("> ", 24) + strings.Repeat("x\\\n", 5000) + "x", 128 << 10, http.StatusBadGateway},
+		{"[" + strings.Repeat("**b** p ", 100) + "](" + href + ")", 128 << 10, http.StatusBadGateway},
+	} {
+		var saved atomic.Pointer[[]byte]
+		deps, _ := memoFixtureDeps(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(*saved.Load()) })
+		handler := buildMemoHandler(deps, nil, tc.limit)
+		httpAdapter.MountMemoInitialization(handler, func(uuid.UUID) {}, tc.limit)
+		initial := httptest.NewRecorder()
+		handler.ServeHTTP(initial, httptest.NewRequest(http.MethodPost, "/internal/memos/initial-state", strings.NewReader(tc.markdown)))
+		if initial.Code != http.StatusOK {
+			t.Fatalf("memo initialization within %d bytes: %d", tc.limit, initial.Code)
+		}
+		update := initial.Body.Bytes()
+		saved.Store(&update)
+		read := httptest.NewRecorder()
+		handler.ServeHTTP(read, httptest.NewRequest(http.MethodGet, testMemoRoute, nil))
+		if read.Code != tc.status || tc.status == http.StatusOK && strings.Count(read.Body.String(), "large memo text") != 96*(2<<10) {
+			t.Fatalf("initialized memo read back: %d, %d bytes; want %d", read.Code, read.Body.Len(), tc.status)
+		}
 	}
 }
 
