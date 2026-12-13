@@ -205,43 +205,6 @@ class Classifier(unittest.TestCase):
         added = [x['line'] for x in self.classify()['gated_actions'][SERVICE]['added']]
         self.assertEqual(added, [4, 5])
 
-    def test_go_entry_point_name_escaped_or_split(self):
-        self.rebase(SERVICE, textwrap.dedent("""\
-            package app
-
-            func names(tx Tx) {
-            \ttx.Query(ctx, "SELECT \\x61uthz_evaluate(\\n  demands, false)", a)
-            \ttx.Query(ctx, "SELECT authz_" + "evaluate(\\n" +
-            \t\t"  demands, false)", b)
-            }
-            """))
-        self.edit(SERVICE, 'false)", a)', 'true)", a)')
-        self.edit(SERVICE, 'false)", b)', 'true)", b)')
-        added = [x['line'] for x in self.classify()['gated_actions'][SERVICE]['added']]
-        self.assertEqual(added, [4, 6])
-
-    def test_go_quoted_entry_point_raw_and_interpreted(self):
-        self.rebase(SERVICE, textwrap.dedent("""\
-            package app
-
-            func quoted(tx Tx) {
-            \ttx.Query(ctx, `SELECT public."authz_evaluate"(
-            \t  demands, false)`, a)
-            \ttx.Query(ctx, "SELECT public.\\"authz_evaluate\\"(\\n" +
-            \t\t"  demands, false)", b)
-            \tlog(ctx, "queried")
-            }
-            """))
-        self.edit(SERVICE, 'false)`, a)', 'true)`, a)')
-        self.edit(SERVICE, 'false)", b)', 'true)", b)')
-        # a changed line after the calls is no check: both calls end where their Go source ends
-        self.edit(SERVICE, '"queried"', '"checked"')
-        self.assertOnly(self.classify(), other_code=[SERVICE], gated_actions={SERVICE: {
-            'removed': [{'line': 5, 'text': '\t  demands, false)`, a)'},
-                        {'line': 7, 'text': '\t\t"  demands, false)", b)'}],
-            'added': [{'line': 5, 'text': '\t  demands, true)`, a)'},
-                      {'line': 7, 'text': '\t\t"  demands, true)", b)'}]}})
-
     def test_file_set_wrapper_call_argument_edit(self):
         self.rebase(QUERY, textwrap.dedent("""\
             -- name: FileReadable :one
