@@ -112,6 +112,7 @@ services:
     volumes:
       - '../dev/kratos:/etc/config/kratos:ro'
       - '../dev/kratos/hooks.json:/etc/config/kratos-capture/hooks.json:ro'
+      - '../../cmd/oidc-service/legacy/configs/kratos/alkemio-claims.jsonnet:/etc/config/kratos/alkemio-claims.jsonnet:ro'
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:4434/health/ready']
       interval: 2s
@@ -133,10 +134,10 @@ services:
       URLS_SELF_ISSUER: http://localhost:${HTTP_PORT:-3400}/hydra/
       URLS_SELF_PUBLIC: http://localhost:${HTTP_PORT:-3400}/hydra/
       URLS_SELF_ADMIN: http://hydra:4445/
-      URLS_LOGIN: http://localhost:${HTTP_PORT:-3400}/api/oidc/login
-      URLS_CONSENT: http://localhost:${HTTP_PORT:-3400}/api/oidc/consent
-      URLS_LOGOUT: http://localhost:${HTTP_PORT:-3400}/api/oidc/logout
-      OAUTH2_TOKEN_HOOK_URL: http://traefik:8080/api/oidc/hook
+      URLS_LOGIN: http://localhost:${HTTP_PORT:-3400}/oidc/login
+      URLS_CONSENT: http://localhost:${HTTP_PORT:-3400}/oidc/consent
+      URLS_LOGOUT: http://localhost:${HTTP_PORT:-3400}/oidc/logout
+      OAUTH2_TOKEN_HOOK_URL: http://oidc-service:8080/oidc/token-hook
       OAUTH2_ALLOWED_TOP_LEVEL_CLAIMS: email,email_verified,given_name,family_name,alkemio_actor_id
       # Every registered client is public; a code without an S256 challenge is refused.
       OAUTH2_PKCE_ENFORCED_FOR_PUBLIC_CLIENTS: 'true'
@@ -145,6 +146,29 @@ services:
     command: [serve, all, --dev]
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:4445/health/ready']
+      interval: 2s
+      retries: 30
+
+  oidc-service:
+    image: phoenix-local/oidc-service
+    build: { context: ../.., target: oidc-service }
+    depends_on:
+      core-migrate: { condition: service_completed_successfully }
+      hydra: { condition: service_healthy }
+      kratos: { condition: service_healthy }
+    environment:
+      ALKEMIO_CONFIG_PATH: /etc/alkemio.yml
+      DATABASE_URL: postgres://alkemio@postgres:5432/alkemio?sslmode=disable
+      PUBLIC_BASE_URL: http://localhost:${HTTP_PORT:-3400}
+      OIDC_BROWSER_BASE_URL: http://localhost:${HTTP_PORT:-3400}
+      HYDRA_ISSUER_URL: http://localhost:${HTTP_PORT:-3400}/hydra/
+      HYDRA_ADMIN_URL: http://hydra:4445
+      KRATOS_PUBLIC_BASE_URL: http://localhost:${HTTP_PORT:-3400}/ory/kratos/public
+      AUTH_ORY_KRATOS_PUBLIC_BASE_URL_SERVER: http://kratos:4433
+      AUTH_ORY_KRATOS_ADMIN_BASE_URL_SERVER: http://kratos:4434
+    configs: [{ source: alkemio, target: /etc/alkemio.yml }]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/health/ready']
       interval: 2s
       retries: 30
 
@@ -226,8 +250,7 @@ services:
       traefik: { condition: service_healthy, restart: true }
       core-migrate: { condition: service_completed_successfully }
       core-config: { condition: service_completed_successfully }
-      hydra: { condition: service_healthy }
-      kratos: { condition: service_healthy }
+      oidc-service: { condition: service_healthy }
       nats: { condition: service_healthy }
       redis: { condition: service_healthy }
       swarmail: { condition: service_started }

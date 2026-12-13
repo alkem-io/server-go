@@ -119,6 +119,7 @@ services:
       context: ../..
       target: oidc-service
     environment:
+      ALKEMIO_CONFIG_PATH: /etc/alkemio.yml
       DATABASE_URL: postgres://${DEV_DB_USER}:${DEV_DB_PASSWORD}@postgres:5432/alkemio?sslmode=disable
       DB_TRANSACTION_TIMEOUT:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}
@@ -132,6 +133,8 @@ services:
       SYNAPSE_PUBLIC_URL:
       SYNAPSE_OIDC_CLIENT_SECRET:
       ELEMENT_WEB_PUBLIC_URL:
+    configs:
+      - {source: dev-config, target: /etc/alkemio.yml}
     healthcheck:
       test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/health/ready']
       interval: 2s

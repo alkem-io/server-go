@@ -30,9 +30,6 @@ services:
     ports: ['127.0.0.1:${KRATOS_ADMIN_PORT:-54435}:4434', '127.0.0.1:${KRATOS_PUBLIC_PORT:-54436}:4433']
 
   hydra:
-    environment:
-      OAUTH2_TOKEN_HOOK_URL: http://host.docker.internal:${CORE_PORT:-8480}/api/oidc/hook
-    extra_hosts: ['host.docker.internal:host-gateway']
     ports: ['127.0.0.1:${HYDRA_PUBLIC_PORT:-54439}:4444', '127.0.0.1:${HYDRA_ADMIN_PORT:-54437}:4445']
 
   nats:

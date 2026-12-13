@@ -52,7 +52,7 @@ deploy/local/run-client.sh    # terminal 2: client-web with Vite on :3401
 Open http://localhost:3400. The gateway routes to Core and Vite on the host, so the browser uses one origin
 in both modes.
 
-`run-core.sh` builds Core and starts it. Once Core serves, the script starts the file service and registers
+`run-core.sh` waits for the OIDC container, then builds and starts Core. Once Core serves, the script starts the file service and registers
 `admin@alkem.io`. The file service needs the actors Core seeds, so on a fresh database the first command reports
 that `file` exited; `run-core.sh` then starts it.
 
@@ -185,6 +185,7 @@ every command.
 | `file` | file storage, previews and WOPI |
 | `client` | client-web, branch `develop` |
 | `kratos`, `hydra` | identities and passwords; OAuth/OIDC tokens |
+| `oidc-service` | Hydra challenge callbacks and private Hydra and Kratos hooks; runs in Docker in both modes |
 | `postgres` | PostgreSQL 18 with the native authorization extension; databases `alkemio`, `kratos`, `hydra` |
 | `nats`, `redis` | event stream from the outbox; sessions and shared state |
 | `swarmail` | catches every outgoing email: Kratos's and Core's notifications |

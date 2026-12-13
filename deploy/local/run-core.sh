@@ -67,6 +67,8 @@ if [[ ${1:-} == --print-env ]]; then
   exit
 fi
 
+# The gateway and Hydra use the same OIDC container in both local modes.
+docker compose -f deploy/local/compose.yml -f deploy/local/compose.host.yml up -d --wait oidc-service
 go build -o "$state/core" ./cmd/core
 "$state/core" &
 core=$!
