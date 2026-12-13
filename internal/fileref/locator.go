@@ -19,7 +19,10 @@ type Locator struct {
 	ID          uuid.UUID
 	source      string
 	start, stop int
+	occurrences []sourceSpan
 }
+
+type sourceSpan struct{ start, stop int }
 
 // Parse recognizes the served file address. Absolute addresses must belong to origin.
 func Parse(value, origin string) (Locator, bool) {
@@ -46,10 +49,52 @@ func parse(value, origin string, markdown bool) (Locator, bool) {
 	}
 	stop = escapedOffset(decoded, end, len(address.Path)-stop)
 	start = escapedOffset(decoded, end, len(address.Path)-start)
+	return Locator{ID: id, source: value, start: sourceOffset(positions, start), stop: sourceOffset(positions, stop),
+		occurrences: occurrenceSelectors(decoded, positions, end)}, true
+}
+
+func sourceOffset(positions []int, index int) int {
 	if positions != nil {
-		start, stop = positions[start], positions[stop]
+		return positions[index]
 	}
-	return Locator{ID: id, source: value, start: start, stop: stop}, true
+	return index
+}
+
+// A copied ID names its own file row. Its source occurrence selectors no longer apply.
+func occurrenceSelectors(decoded string, positions []int, query int) []sourceSpan {
+	if query == len(decoded) || decoded[query] != '?' {
+		return nil
+	}
+	text, _, _ := strings.Cut(decoded[query+1:], "#")
+	end := query + 1 + len(text)
+	var spans []sourceSpan
+	var kept bool
+	for start := query + 1; start <= end; {
+		part, _, _ := strings.Cut(decoded[start:end], "&")
+		stop := start + len(part)
+		if isOccurrenceSelector(part) {
+			span := sourceSpan{start, stop}
+			if kept {
+				span.start--
+			} else if stop < end {
+				span.stop++
+			}
+			spans = append(spans, sourceSpan{sourceOffset(positions, span.start), sourceOffset(positions, span.stop)})
+		} else {
+			kept = true
+		}
+		start = stop + 1
+	}
+	if !kept && len(spans) > 0 {
+		return []sourceSpan{{sourceOffset(positions, query), sourceOffset(positions, end)}}
+	}
+	return spans
+}
+
+func isOccurrenceSelector(part string) bool {
+	name, _, _ := strings.Cut(part, "=")
+	name, err := url.QueryUnescape(name)
+	return err == nil && (name == "owner" || name == "slot")
 }
 
 func pathID(value string) (uuid.UUID, bool) {
@@ -160,7 +205,19 @@ func (l Locator) Replace(id uuid.UUID) string {
 	if id == l.ID {
 		return l.source
 	}
-	return l.source[:l.start] + id.String() + l.source[l.stop:]
+	if len(l.occurrences) == 0 {
+		return l.source[:l.start] + id.String() + l.source[l.stop:]
+	}
+	var result strings.Builder
+	result.WriteString(l.source[:l.start])
+	result.WriteString(id.String())
+	next := l.stop
+	for _, span := range l.occurrences {
+		result.WriteString(l.source[next:span.start])
+		next = span.stop
+	}
+	result.WriteString(l.source[next:])
+	return result.String()
 }
 
 func port(address *url.URL) string {
