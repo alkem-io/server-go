@@ -51,11 +51,6 @@ func (s *TemplateWriteService) prepareWireArtifacts(ctx context.Context, gate Ve
 	if err != nil {
 		return nil, err
 	}
-	for _, id := range sources {
-		if _, ok := files[id]; !ok {
-			return nil, &fileref.UnavailableReference{ID: id}
-		}
-	}
 	slots, err := wireArtifactSlots(body, ids, files)
 	if err != nil {
 		return nil, err
@@ -87,7 +82,15 @@ func (s *TemplateWriteService) readWireArtifactSources(ctx context.Context, gate
 		}
 		return err
 	})
-	return files, bucket, err
+	if err != nil {
+		return nil, uuid.Nil, err
+	}
+	for _, id := range sources {
+		if _, ok := files[id]; !ok {
+			return nil, uuid.Nil, &fileref.UnavailableReference{ID: id}
+		}
+	}
+	return files, bucket, nil
 }
 
 func wireArtifactSlots(body documentBlueprint, ids map[string]uuid.UUID, files map[uuid.UUID]DocumentContentFile) (map[string]CapturedSlot, error) {
