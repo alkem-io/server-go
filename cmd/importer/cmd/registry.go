@@ -95,7 +95,7 @@ func registeredFamilies(inputs actors.Inputs, timezone string, inbox config.Inbo
 	for _, family := range registry {
 		switch family.name {
 		case "virtualcontributors":
-			family.load = inputs.PersonaKeys.Import
+			family.load = inputs.PersonaKey.Import
 		case "files":
 			family.load = func(ctx context.Context, source, target pgx.Tx, report actors.Report) error {
 				if inputs.Synapse != nil {

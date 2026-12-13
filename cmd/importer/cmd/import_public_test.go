@@ -1131,7 +1131,6 @@ func TestImporterFilesPreserveFactsCopiesAndSourceLoss(t *testing.T) {
 func TestImporterResealsPersonaSecretPublicCommand(t *testing.T) {
 	f := newImportFixture(t, "Encrypted persona")
 	legacyKey := bytes.Repeat([]byte{0x19}, 32)
-	targetKey := bytes.Repeat([]byte{0x42}, 32)
 	plaintext := "fixture-secret"
 	block, err := aes.NewCipher(legacyKey)
 	require.NoError(t, err)
@@ -1153,22 +1152,15 @@ func TestImporterResealsPersonaSecretPublicCommand(t *testing.T) {
 	require.NoError(t, err)
 	f.bindDSNs(t)
 
-	legacyPath, targetPath := filepath.Join(f.dir, "legacy.key"), filepath.Join(f.dir, "target.keys")
+	legacyPath := filepath.Join(f.dir, "legacy.key")
 	require.NoError(t, os.WriteFile(legacyPath, legacyKey, 0o600))
-	encodedTarget := base64.StdEncoding.EncodeToString(targetKey)
-	keyring, err := json.Marshal(map[string]string{"2": encodedTarget})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(targetPath, keyring, 0o600))
-	t.Setenv("SECRETBOX_ACTIVE_VERSION", "2")
 	_, err = f.run(t)
 	require.ErrorContains(t, err, "--legacy-encryption-key-file is required")
-	_, err = f.run(t, "--legacy-encryption-key-file", legacyPath)
-	require.ErrorContains(t, err, "--target-secretbox-key-file is required")
-	args := []string{"--legacy-encryption-key-file", legacyPath, "--target-secretbox-key-file", targetPath}
-	require.NoError(t, os.Chmod(targetPath, 0o644)) // #nosec G302 -- the refused group-readable key file is the case under test.
+	args := []string{"--legacy-encryption-key-file", legacyPath}
+	require.NoError(t, os.Chmod(legacyPath, 0o644)) // #nosec G302 -- the refused group-readable key file is the case under test.
 	_, err = f.run(t, args...)
-	require.ErrorContains(t, err, "--target-secretbox-key-file requires a regular file with mode 0600")
-	require.NoError(t, os.Chmod(targetPath, 0o600))
+	require.ErrorContains(t, err, "--legacy-encryption-key-file requires a regular file with mode 0600")
+	require.NoError(t, os.Chmod(legacyPath, 0o600))
 	_, err = os.Stat(f.output)
 	require.ErrorIs(t, err, os.ErrNotExist)
 	var uninitialized bool
@@ -1183,14 +1175,14 @@ func TestImporterResealsPersonaSecretPublicCommand(t *testing.T) {
 	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT s.id,s.ciphertext,p.config::text
  FROM ai_persona p JOIN secret s ON s.owner_entity_id=p.id AND s.id=(p.config#>>'{external,secret_id}')::uuid
  WHERE p.id=$1 AND s.kind='api_key'`, personaID).Scan(&secretID, &sealed, &storedConfig))
-	key, err := secretbox.NewKey(2, targetKey)
+	key, err := secretbox.NewKey(1, legacyKey)
 	require.NoError(t, err)
-	opened, err := secretbox.Open(map[byte]secretbox.Key{2: key}, secretID, sealed)
+	opened, err := secretbox.Open(map[byte]secretbox.Key{1: key}, secretID, sealed)
 	require.NoError(t, err)
 	require.Equal(t, plaintext, string(opened))
 	receipt, err := os.ReadFile(f.output)
 	require.NoError(t, err)
-	for _, value := range []string{plaintext, encoded, encodedTarget, base64.StdEncoding.EncodeToString(legacyKey)} {
+	for _, value := range []string{plaintext, encoded, base64.StdEncoding.EncodeToString(legacyKey)} {
 		require.NotContains(t, string(output), value)
 		require.NotContains(t, string(receipt), value)
 		require.NotContains(t, storedConfig, value)

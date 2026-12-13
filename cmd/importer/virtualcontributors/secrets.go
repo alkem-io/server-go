@@ -10,14 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"unicode/utf8"
-
-	"github.com/alkem-io/server-go/internal/secretbox"
 )
 
-type Keys struct {
-	Legacy []byte
-	Target *secretbox.Key
-}
+type LegacyKey []byte
 
 var errLegacySecret = errors.New("invalid legacy secret envelope")
 

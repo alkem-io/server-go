@@ -254,11 +254,9 @@ another capture; the importer's classification refuses a flow-state tag that nam
 (`classify/rules/tagset.sql`).
 
 Virtual contributors can carry encrypted settings: an assistant id or an API key. When any does, pass
-`--legacy-encryption-key-file` and, for API keys, `--target-secretbox-key-file`; the import refuses to start without
-them. The legacy key file holds 32 raw bytes: the legacy server's `ENCRYPTION_KEY`, or, where that was never set,
-the default `security.encryption_key` of its `alkemio.yml`, base64-decoded. The target key file holds Core's
-`SECRETBOX_KEYS` JSON, with `SECRETBOX_ACTIVE_VERSION` set in the environment. Do not strip these settings from the
-source instead: the contributors would then arrive without their credentials.
+`--legacy-encryption-key-file` with mode `0600`. The file holds the 32 raw bytes obtained by base64-decoding
+legacy's `ENCRYPTION_KEY` or the default `security.encryption_key` from its `alkemio.yml`. The importer reseals
+API keys with those same bytes. Set Core's `ENCRYPTION_KEY` to the same base64 value that legacy used.
 
 Kratos identities keep their legacy ids, which the imported users bind to. Restore the legacy Kratos archive into an
 empty database with `restore-kratos.sh` (in the importer image under `/import`; it shortens names longer than
