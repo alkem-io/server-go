@@ -52,7 +52,9 @@ func Command(ctx context.Context, args []string, out io.Writer, kratosURL string
 	legacyStorage := flags.String("legacy-storage-file", "", "legacy storage JSON: the legacy volume, the legacy replicas (empty for none) and their ledger DSN file")
 	preparedStorage := flags.String("pre-migrated-storage-config", "", "operator config for sealed native storage and the read-only mapping database")
 	synapseFile := flags.String("synapse-dsn-file", "", "read-only same-capture Synapse database DSN file")
-	kratosDatabase := flags.String("kratos-database", kratosURL, "required DSN of the migrated Kratos database this environment will serve (or KRATOS_DATABASE_URL)")
+	kratosDatabase := flags.String("kratos-database", "", "required DSN of the migrated Kratos database this environment will serve (or KRATOS_DATABASE_URL)")
+	// Apply the configured value without including credentials in flag usage.
+	*kratosDatabase = kratosURL
 	legacyKeyFile := flags.String("legacy-encryption-key-file", "", "private 0600 file containing the raw 32-byte legacy encryption key")
 	census := flags.Bool("census", false, "exclude classified source refusals and their dependents for a trial run")
 	preparer := flags.String("document-preparer", "/opt/wb-rehome/rehome.cjs", "offline whiteboard and memo preparer, run with node when the source has no preparation table")
