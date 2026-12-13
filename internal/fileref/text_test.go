@@ -38,6 +38,8 @@ func TestTextKeepsExternalURLSpansAndFindsAdjacentMarkdown(t *testing.T) {
 		{"keep the original size parameter", path + "?owner=" + id.String() + "&amp;size=small&amp;slot=avatar#keep", copied + "?size=small#keep"},
 		{"keep the original query bytes", path + "?size=small&%6fwner=" + id.String() + "&slot=avatar&copy=1", copied + "?size=small&copy=1"},
 		{"literal query and fragment", path + "?download=1&copy=1#" + id.String(), copied + "?download=1&copy=1#" + id.String()},
+		{"ambiguous browser authority", `<a href="///external.example/..` + path + `">file</a>`, `<a href="///external.example/..` + path + `">file</a>`},
+		{"same-origin authority", "//local.example" + path, "//local.example" + copied},
 		{"external dot segments", "https://external.example/api/files/../files/" + id.String(), "https://external.example/api/files/../files/" + id.String()},
 		{"adjacent Markdown links", "[external](" + external + ")" + link, "[external](" + external + ")" + rewritten},
 	} {

@@ -35,6 +35,9 @@ func parse(value, origin string, markdown bool) (Locator, bool) {
 	if err != nil || address.Opaque != "" || address.User != nil {
 		return Locator{}, false
 	}
+	if address.Host == "" && strings.HasPrefix(decoded, "//") {
+		return Locator{}, false // browsers can see an authority where net/url sees a path
+	}
 	if (address.IsAbs() || address.Host != "") && !matchesOrigin(address, origin) {
 		return Locator{}, false
 	}
