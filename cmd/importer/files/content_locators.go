@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -16,9 +18,14 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
-var managedFileURL = regexp.MustCompile(`(?i)(?:https?://[^/\s?#<>"'()]+)?/(?:api/files|api/private/rest/storage/document|document)/[^/\s?#<>"'().,;!\x60\[\]{}]+(?:[?#][^\s<>"'()\x60]*)?`)
+const urlSpace = `\s\v\p{Z}\x{85}`
 
-var absoluteTextURLStart = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*:|//)`)
+var managedFileURL = regexp.MustCompile(`(?i)(?:https?://[^/` + urlSpace +
+	`?#<>"'()]+)?/(?:api/files|api/private/rest/storage/document|document)/[^/` + urlSpace +
+	`?#<>"'().,;!\x60\[\]{}]+(?:[?#][^` + urlSpace + `<>"'()\x60]*)?`)
+
+// Require an authority separator or a known opaque URI scheme to avoid treating prose labels as URLs.
+var absoluteTextURLStart = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|//|(?:mailto|tel|data|urn):)`)
 
 var missingMarkdownLink = regexp.MustCompile(`!?\[([^\[\]\r\n]*)\]\(<?$`)
 var markdownLinkEnd = regexp.MustCompile(`^>?(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\)`)
@@ -58,8 +65,14 @@ func mapContentText(value string, typed bool, origins []string, mapID func(uuid.
 	end := 0
 	for _, span := range contentLocatorSpans(value) {
 		start := span[0]
-		if start < end || (start > 0 && !strings.ContainsRune(" \t\r\n<>\"'([{=\x60", rune(value[start-1]))) {
+		if start < end {
 			continue
+		}
+		if start > 0 {
+			before, _ := utf8.DecodeLastRuneInString(value[:start])
+			if !unicode.IsSpace(before) && !strings.ContainsRune("<>\"'([{=\x60", before) {
+				continue
+			}
 		}
 		locator := value[start:span[1]]
 		id, ok := managedFileID(locator, false, origins)
@@ -117,8 +130,11 @@ func contentLocatorSpans(value string) [][]int {
 func textURLLength(value string) int {
 	depth := 0
 	for i, r := range value {
+		if unicode.IsSpace(r) {
+			return i
+		}
 		switch r {
-		case ' ', '\t', '\r', '\n', '<', '>', '"', '\'', '\x60':
+		case '<', '>', '"', '\'', '\x60':
 			return i
 		case '(':
 			depth++
