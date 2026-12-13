@@ -27,7 +27,7 @@ func TestMemoReaderCapsBlobBeforeDecoding(t *testing.T) {
 	deps, cfg := memoFixtureDeps(t, func(w http.ResponseWriter, r *http.Request) {
 		// A chunked stream that never ends would stall any reader that tries
 		// to buffer the blob before checking its size.
-		_, _ = w.Write(make([]byte, service.PreviewSnapshotLimit+1))
+		_, _ = w.Write(make([]byte, standaloneConfig().Limits.MaxDocBytes+1))
 		if err := http.NewResponseController(w).Flush(); err != nil {
 			t.Error(err)
 			return
@@ -37,7 +37,7 @@ func TestMemoReaderCapsBlobBeforeDecoding(t *testing.T) {
 		case <-released:
 		}
 	})
-	handler := buildMemoHandler(deps, nil)
+	handler := buildMemoHandler(deps, nil, cfg.Limits.MaxDocBytes)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	resp := httptest.NewRecorder()
@@ -59,8 +59,8 @@ func BenchmarkMemoHTTPCollaborationService(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	deps, _ := memoFixtureDeps(b, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(snapshot) })
-	handler := buildMemoHandler(deps, nil)
+	deps, cfg := memoFixtureDeps(b, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(snapshot) })
+	handler := buildMemoHandler(deps, nil, cfg.Limits.MaxDocBytes)
 	srv := httptest.NewServer(handler)
 	b.Cleanup(srv.Close)
 	client := srv.Client()
@@ -133,14 +133,14 @@ func TestWhiteboardPDFServesTheSavedScene(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply := saved
-	deps, _ := memoFixtureDeps(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(reply) })
+	deps, cfg := memoFixtureDeps(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(reply) })
 	if err := deps.Metadata.Save(t.Context(), model.Metadata{ID: testSavedBoard, ContentType: model.ContentTypeWhiteboard,
 		ContentPointer: "test-file"}); err != nil {
 		t.Fatal(err)
 	}
 	manager := service.NewManager(t.Context(), deps, service.RoomConfig{}, nil, zap.NewNop())
 	t.Cleanup(manager.Close)
-	handler := buildMemoHandler(deps, manager)
+	handler := buildMemoHandler(deps, manager, cfg.Limits.MaxDocBytes)
 	read := func(id string) *httptest.ResponseRecorder {
 		resp := httptest.NewRecorder()
 		handler.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/internal/whiteboards/"+id+"/pdf", nil))

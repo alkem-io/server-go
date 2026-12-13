@@ -188,23 +188,21 @@ func (w *previewWorker) run(render func(context.Context, previewCandidate)) {
 	}
 }
 
-// PreviewSnapshotLimit bounds saved derivative reads without changing editing or persistence capacity.
-const PreviewSnapshotLimit = 1 << 20
-
-func newDocumentPreviewWorker(ctx context.Context, deps Deps, logger *zap.Logger) *previewWorker {
-	return newPreviewWorker(ctx, 4, documentPreviewFor(deps, logger).run)
+func newDocumentPreviewWorker(ctx context.Context, deps Deps, maxBytes int, logger *zap.Logger) *previewWorker {
+	return newPreviewWorker(ctx, 4, documentPreviewFor(deps, maxBytes, logger).run)
 }
 
-func documentPreviewFor(deps Deps, logger *zap.Logger) documentPreview {
+// maxBytes is the editing ceiling (MAX_DOC_BYTES): every saved document an editor can open is derived.
+func documentPreviewFor(deps Deps, maxBytes int, logger *zap.Logger) documentPreview {
 	return documentPreview{
-		saved: savedProjection{metadata: deps.Metadata, checkpoints: deps.PreviewCheckpoint, maxBytes: PreviewSnapshotLimit},
+		saved: savedProjection{metadata: deps.Metadata, checkpoints: deps.PreviewCheckpoint, maxBytes: maxBytes},
 		files: deps.PreviewFiles, metadata: deps.PreviewMetadata, logger: logger,
 	}
 }
 
 // RecoverPreviews publishes missing saved derivatives once in document order.
-func RecoverPreviews(ctx context.Context, deps Deps, documents []uuid.UUID, logger *zap.Logger) {
-	preview := documentPreviewFor(deps, logger)
+func RecoverPreviews(ctx context.Context, deps Deps, maxBytes int, documents []uuid.UUID, logger *zap.Logger) {
+	preview := documentPreviewFor(deps, maxBytes, logger)
 	for _, id := range documents {
 		if ctx.Err() != nil {
 			return
@@ -311,7 +309,7 @@ func (p documentPreview) publish(ctx context.Context, c previewCandidate) bool {
 		}
 		c.kind, c.fingerprint = meta.ContentType, sha256.Sum256(body)
 	}
-	publish := meta.PreviewMode == "auto" && !c.wasPublished() && c.savedBytes <= PreviewSnapshotLimit
+	publish := meta.PreviewMode == "auto" && !c.wasPublished() && withinDocBytes(c.savedBytes, p.saved.maxBytes)
 	if !publish && (!c.final || p.metadata == nil) {
 		return false
 	}
@@ -349,7 +347,7 @@ func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c pre
 			p.logger.Error("retire unused collaboration files", zap.Stringer("document_id", id), logging.ErrorDetails(err))
 		}
 	}
-	if canonical.PreviewMode != "auto" || meta.PreviewMode != "auto" || c.wasPublished() || c.savedBytes > PreviewSnapshotLimit {
+	if canonical.PreviewMode != "auto" || meta.PreviewMode != "auto" || c.wasPublished() || !withinDocBytes(c.savedBytes, p.saved.maxBytes) {
 		return false
 	}
 	variant := previewFull

@@ -340,7 +340,7 @@ Clients do not upload previews of whiteboards or memos. The collaboration servic
 - a whiteboard preview is one 1800 x 720 PNG of the complete saved scene, drawn by the Go renderer in `cmd/collaboration/internal/domain/service/whiteboardrender`;
 - a memo preview is one Markdown text file.
 
-The first changed, successful save opens a five-second window; at its end the worker renders the latest saved state. Releasing the room also renders a final state that has not been published yet. The preview file is created once in the document's bucket and recorded in `document.preview_file_id`; later previews replace its content at the same file id. Images embedded in a whiteboard are read only when they are files in the document's own bucket. A failed render or write does not block editing, saving or closing.
+The first changed, successful save opens a five-second window; at its end the worker renders the latest saved state. Releasing the room also renders a final state that has not been published yet. The preview file is created once in the document's bucket and recorded in `document.preview_file_id`; later previews replace its content at the same file id. Images embedded in a whiteboard are read only when they are files in the document's own bucket. A failed render or write does not block editing, saving or closing. Previews and the searchable text read any saved document up to `MAX_DOC_BYTES`; the renderer ignores deleted elements and refuses a scene with more than 10,000 live ones.
 
 A preview is read like any other file, through `GET /api/files/{file}?owner=<document>&slot=preview`.
 

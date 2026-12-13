@@ -17,8 +17,8 @@ import (
 )
 
 // NewMemoMarkdownReader constructs a saved-content read, independent of rooms.
-func NewMemoMarkdownReader(metadata port.MetadataStore, checkpoints persistence.CheckpointStore) func(context.Context, model.DocumentID) (string, error) {
-	source := savedProjection{metadata: metadata, checkpoints: checkpoints, maxBytes: PreviewSnapshotLimit}
+func NewMemoMarkdownReader(metadata port.MetadataStore, checkpoints persistence.CheckpointStore, maxBytes int) func(context.Context, model.DocumentID) (string, error) {
+	source := savedProjection{metadata: metadata, checkpoints: checkpoints, maxBytes: maxBytes}
 	return func(ctx context.Context, id model.DocumentID) (string, error) {
 		doc, err := source.open(ctx, id, model.ContentTypeMemo)
 		if err != nil {

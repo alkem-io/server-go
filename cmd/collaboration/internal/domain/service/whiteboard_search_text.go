@@ -13,8 +13,8 @@ import (
 )
 
 // NewWhiteboardTextReader projects the committed checkpoint, independent of the live room.
-func NewWhiteboardTextReader(metadata port.MetadataStore, checkpoints persistence.CheckpointStore) func(context.Context, model.DocumentID) (string, error) {
-	source := savedProjection{metadata: metadata, checkpoints: checkpoints, maxBytes: PreviewSnapshotLimit}
+func NewWhiteboardTextReader(metadata port.MetadataStore, checkpoints persistence.CheckpointStore, maxBytes int) func(context.Context, model.DocumentID) (string, error) {
+	source := savedProjection{metadata: metadata, checkpoints: checkpoints, maxBytes: maxBytes}
 	return func(ctx context.Context, id model.DocumentID) (string, error) {
 		doc, err := source.open(ctx, id, model.ContentTypeWhiteboard)
 		if err != nil {

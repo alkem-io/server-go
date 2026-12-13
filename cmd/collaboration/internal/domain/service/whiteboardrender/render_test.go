@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -20,6 +21,25 @@ func addRenderElement(doc *yjs.Doc, props map[string]any) {
 	doc.GetMap("elements").Set(props["id"].(string), node)
 	for key, val := range props {
 		node.Set(key, val)
+	}
+}
+
+// Deleted elements are history and count against no bound; live elements past it refuse the scene.
+func TestLiveElementBound(t *testing.T) {
+	for _, tc := range []struct{ live, deleted int }{{3, 3000}, {2700, 0}, {maxLiveElements + 1, 0}} {
+		doc := yjs.NewDoc("bound")
+		for i := range tc.live + tc.deleted {
+			id := fmt.Sprintf("e%05d", i)
+			addRenderElement(doc, map[string]any{"id": id, "index": "a" + id, "type": "rectangle", "x": float64(i % 100 * 20),
+				"y": float64(i / 100 * 20), "width": 10., "height": 10., "opacity": 100., "strokeWidth": 1., "roughness": 0.,
+				"strokeStyle": "solid", "fillStyle": "solid", "strokeColor": "#000000", "backgroundColor": "transparent",
+				"isDeleted": i >= tc.live})
+		}
+		_, err := render(t.Context(), doc, nil, sceneWidth, sceneHeight) // the bound, without Render's deadline
+		doc.Destroy()
+		if (err == nil) != (tc.live <= maxLiveElements) {
+			t.Fatalf("%d live and %d deleted elements: %v", tc.live, tc.deleted, err)
+		}
 	}
 }
 

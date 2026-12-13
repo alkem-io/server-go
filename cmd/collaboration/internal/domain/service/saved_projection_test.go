@@ -134,7 +134,7 @@ func TestSavedProjectionDistinguishesMissingCorruptAndEmpty(t *testing.T) {
 func TestMemoMarkdownReaderCanceledBeforeLookup(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	reader := NewMemoMarkdownReader(projectionIndex{}, projectionCheckpoint{})
+	reader := NewMemoMarkdownReader(projectionIndex{}, projectionCheckpoint{}, defaultMaxDocBytes)
 	if body, err := reader(ctx, "not-reached"); !errors.Is(err, context.Canceled) || body != "" {
 		t.Fatalf("canceled request returned %q, %v", body, err)
 	}

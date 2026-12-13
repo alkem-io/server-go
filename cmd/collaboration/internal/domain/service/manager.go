@@ -202,7 +202,7 @@ func NewManager(ctx context.Context, deps Deps, cfg RoomConfig, metrics Metrics,
 		deleteTombstones: make(map[model.DocumentID]time.Time),
 	}
 	if deps.PreviewFiles != nil && deps.PreviewCheckpoint != nil {
-		manager.previews = newDocumentPreviewWorker(ctx, deps, logger.Named("preview"))
+		manager.previews = newDocumentPreviewWorker(ctx, deps, cfg.Limits.MaxDocBytes, logger.Named("preview"))
 		manager.deps.offerPreview = manager.offerPreview
 	}
 	return manager

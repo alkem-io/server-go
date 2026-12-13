@@ -30,6 +30,9 @@ const (
 	maxAssetSide    = 2048
 	maxAssetPixels  = 3 << 20
 	maxPaintBytes   = 8 << 20
+	// Deleted elements are history and never drawn. Each live one is decoded before the deadline applies: four
+	// parallel renders of 15,000 measured above the collaboration pod's 1 GiB, 10,000 about 750 MB.
+	maxLiveElements = 10000
 )
 
 // AssetLoader reads one saved opaque locator under the current remaining byte budget.

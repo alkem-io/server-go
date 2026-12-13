@@ -311,7 +311,7 @@ func TestMemoPublicationRefusesMisidentifiedSourceAndMalformedTree(t *testing.T)
 					checkpoints: projectionCheckpoint{load: func(context.Context, backend.DocumentID) (persistence.Checkpoint, error) {
 						return persistence.Checkpoint{Update: state, Encoding: persistence.EncodingV2}, nil
 					}},
-					maxBytes: PreviewSnapshotLimit,
+					maxBytes: defaultMaxDocBytes,
 				},
 			}
 			// Both mutating methods on files deliberately panic if reached.
@@ -351,7 +351,7 @@ func TestPreviewLogsTypedDocumentAndClassifiedFailure(t *testing.T) {
 					checkpoints: projectionCheckpoint{load: func(context.Context, backend.DocumentID) (persistence.Checkpoint, error) {
 						return persistence.Checkpoint{Encoding: persistence.EncodingV2, Update: update}, tc.cause
 					}},
-					maxBytes: PreviewSnapshotLimit,
+					maxBytes: defaultMaxDocBytes,
 				},
 			}
 			if preview.publish(t.Context(), previewCandidate{id: meta.ID, missing: true}) {

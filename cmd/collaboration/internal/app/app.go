@@ -69,9 +69,9 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 
 	handler, manager := buildRouter(ctx, cfg, deps, logger)
 
-	private := buildMemoHandler(deps, manager)
+	private := buildMemoHandler(deps, manager, cfg.Limits.MaxDocBytes)
 	httpAdapter.MountWhiteboardEdit(private, manager)
-	httpAdapter.MountMemoInitialization(private, manager.OfferMissingPreview)
+	httpAdapter.MountMemoInitialization(private, manager.OfferMissingPreview, cfg.Limits.MaxDocBytes)
 	a := &App{Handler: handler, MemoHandler: private, Manager: manager}
 	// Order matters on Close: stop the lifecycle consumer, then release rooms
 	// (Manager.Close), then close the durable backends. We append in that reverse
@@ -83,11 +83,11 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 		a.Close()
 		return nil, err
 	}
-	a.startPreviewRecovery(ctx, deps, logger)
+	a.startPreviewRecovery(ctx, deps, cfg.Limits.MaxDocBytes, logger)
 	return a, nil
 }
 
-func (a *App) startPreviewRecovery(ctx context.Context, deps service.Deps, logger *zap.Logger) {
+func (a *App) startPreviewRecovery(ctx context.Context, deps service.Deps, maxBytes int, logger *zap.Logger) {
 	metadata, ok := deps.PreviewMetadata.(metapostgres.Store)
 	if !ok {
 		return
@@ -104,7 +104,7 @@ func (a *App) startPreviewRecovery(ctx context.Context, deps service.Deps, logge
 			}
 			return
 		}
-		service.RecoverPreviews(recovery, deps, documents, logger)
+		service.RecoverPreviews(recovery, deps, maxBytes, documents, logger)
 		if recovery.Err() == nil {
 			logger.Info("collaboration preview recovery completed", zap.Int("candidates", len(documents)))
 		}
@@ -113,10 +113,10 @@ func (a *App) startPreviewRecovery(ctx context.Context, deps service.Deps, logge
 
 // buildMemoHandler serves the private reads: a memo's saved Markdown, and a whiteboard's PDF and a memo's HTML from their current
 // content.
-func buildMemoHandler(deps service.Deps, manager *service.Manager) *chi.Mux {
-	router := httpAdapter.NewMemoMarkdownRouter(service.NewMemoMarkdownReader(deps.Metadata, deps.PreviewCheckpoint))
+func buildMemoHandler(deps service.Deps, manager *service.Manager, maxBytes int) *chi.Mux {
+	router := httpAdapter.NewMemoMarkdownRouter(service.NewMemoMarkdownReader(deps.Metadata, deps.PreviewCheckpoint, maxBytes))
 	httpAdapter.MountSavedText(router, "/internal/whiteboards/{id}/search-text", "text/plain; charset=utf-8",
-		service.NewWhiteboardTextReader(deps.Metadata, deps.PreviewCheckpoint))
+		service.NewWhiteboardTextReader(deps.Metadata, deps.PreviewCheckpoint, maxBytes))
 	httpAdapter.MountCurrentReads(router, manager.WhiteboardPDF, manager.MemoHTML)
 	return router
 }
@@ -183,8 +183,8 @@ func buildDeps(ctx context.Context, cfg *config.Config, logger *zap.Logger) (ser
 	}
 	if cfg.CheckpointStore == config.CheckpointStoreFileService {
 		bounded := *cfg
-		if n := bounded.FileService.MaxUploadSize; n <= 0 || n > service.PreviewSnapshotLimit {
-			bounded.FileService.MaxUploadSize = service.PreviewSnapshotLimit
+		if n, limit := bounded.FileService.MaxUploadSize, int64(cfg.Limits.MaxDocBytes); n <= 0 || n > limit {
+			bounded.FileService.MaxUploadSize = limit
 		}
 		deps.PreviewCheckpoint, err = buildCheckpoint(&bounded, metadata)
 		if err != nil {
