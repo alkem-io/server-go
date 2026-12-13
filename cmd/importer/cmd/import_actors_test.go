@@ -443,10 +443,11 @@ func TestImporterCourtesyOffersPublicCommand(t *testing.T) {
 func TestImporterNativeDeviceTokensPublicCommand(t *testing.T) {
 	f := newImportFixture(t, "Token holder")
 	ios, android, unknown := uuid.New(), uuid.New(), uuid.New()
+	iosEndpoint, androidEndpoint, unknownEndpoint := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	f.exec(t, `INSERT INTO device_push_token(id,version,token,platform,"userId","createdDate","updatedDate") VALUES
- ($1,1,'fixture-apns-token','ios',$4,'2026-01-02T03:04:05Z','2026-02-03T04:05:06Z'),
- ($2,1,'fixture-fcm-token','android',$4,'2026-01-02T03:04:05Z','2026-02-03T04:05:06Z'),
- ($3,1,'fixture-other-token','web',$4,'2026-01-02T03:04:05Z','2026-02-03T04:05:06Z')`, ios, android, unknown, f.users[0].ID)
+ ($1,1,$5,'ios',$4,'2026-01-02T03:04:05Z','2026-02-03T04:05:06Z'),
+ ($2,1,$6,'android',$4,'2026-01-02T03:04:05Z','2026-02-03T04:05:06Z'),
+ ($3,1,$7,'web',$4,'2026-01-02T03:04:05Z','2026-02-03T04:05:06Z')`, ios, android, unknown, f.users[0].ID, iosEndpoint, androidEndpoint, unknownEndpoint)
 	f.bindDSNs(t)
 	output, err := f.run(t)
 	require.NoError(t, err, string(output))
@@ -472,8 +473,8 @@ func TestImporterNativeDeviceTokensPublicCommand(t *testing.T) {
 	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	require.Len(t, devices, 2)
 	for i, want := range []device{
-		{id: ios, transport: "transport.apns", token: "fixture-apns-token"},
-		{id: android, transport: "transport.fcm", token: "fixture-fcm-token"},
+		{id: ios, transport: "transport.apns", token: iosEndpoint},
+		{id: android, transport: "transport.fcm", token: androidEndpoint},
 	} {
 		got := devices[i]
 		require.Equal(t, want.id, got.id)

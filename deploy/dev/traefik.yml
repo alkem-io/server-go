@@ -8,6 +8,10 @@ http:
       rule: '(PathPrefix(`/api/private/`) || PathPrefix(`/api/public/`) || PathPrefix(`/api/auth/`) || PathPrefix(`/api/oidc/`) || Path(`/healthz`)) && !Path(`/api/private/graphql`) && !Path(`/api/oidc/hook`) && !Path(`/api/private/rest/storage/file/by-reference`) && !PathPrefix(`/api/private/rest/storage/document/`) && !PathPrefix(`/api/private/rest/document/`)'
       middlewares: [clear-correlation]
       service: core
+    oidc-end-session:
+      rule: 'Method(`GET`) && (Path(`/oidc/end_session`) || Path(`/v1/oidc/end_session`))'
+      middlewares: [clear-correlation]
+      service: core
     mcp:
       rule: 'Path(`/rest/mcp`)'
       middlewares: [clear-correlation]
