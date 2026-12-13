@@ -11,14 +11,18 @@ import (
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/service"
 )
 
-func MountMemoInitialization(router *chi.Mux, publish func(uuid.UUID)) {
+func MountMemoInitialization(router *chi.Mux, publish func(uuid.UUID), maxBytes int) {
 	router.Post("/internal/memos/initial-state", func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, service.PreviewSnapshotLimit))
+		source := r.Body
+		if maxBytes > 0 {
+			source = http.MaxBytesReader(w, r.Body, int64(maxBytes))
+		}
+		body, err := io.ReadAll(source)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		update, err := service.EncodeMemoMarkdown(r.Context(), string(body))
+		update, err := service.EncodeMemoMarkdown(r.Context(), string(body), maxBytes)
 		switch {
 		case errors.Is(err, service.ErrInitialMarkdown):
 			w.WriteHeader(http.StatusBadRequest)

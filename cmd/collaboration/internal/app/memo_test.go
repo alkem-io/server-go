@@ -19,6 +19,7 @@ import (
 )
 
 const testSavedMemo = "76beed5a-307a-4baf-8f23-b350efc6ea94"
+const testMemoMaxBytes = 1 << 20
 const testMemoRoute = "/internal/memos/" + testSavedMemo + "/markdown"
 
 func TestMemoReaderCapsBlobBeforeDecoding(t *testing.T) {
@@ -27,7 +28,7 @@ func TestMemoReaderCapsBlobBeforeDecoding(t *testing.T) {
 	deps, cfg := memoFixtureDeps(t, func(w http.ResponseWriter, r *http.Request) {
 		// A chunked stream that never ends would stall any reader that tries
 		// to buffer the blob before checking its size.
-		_, _ = w.Write(make([]byte, service.PreviewSnapshotLimit+1))
+		_, _ = w.Write(make([]byte, testMemoMaxBytes+1))
 		if err := http.NewResponseController(w).Flush(); err != nil {
 			t.Error(err)
 			return
@@ -99,6 +100,7 @@ func memoFixtureDeps(t testing.TB, reply http.HandlerFunc) (service.Deps, *confi
 	}))
 	t.Cleanup(fs.Close)
 	cfg := standaloneConfig()
+	cfg.Limits.MaxDocBytes = testMemoMaxBytes
 	cfg.CheckpointStore = config.CheckpointStoreFileService
 	cfg.FileService = config.FileServiceConfig{BaseURL: fs.URL, MaxUploadSize: 30 << 20}
 	deps, cleanup, err := buildDeps(t.Context(), cfg, zap.NewNop())

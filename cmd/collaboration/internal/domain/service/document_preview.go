@@ -28,7 +28,7 @@ type previewCandidate struct {
 	final       bool
 	missing     bool
 	live        *ycrdt.Doc // used synchronously by the closing room
-	savedBytes  int
+	oversized   bool
 }
 
 func (c previewCandidate) wasPublished() bool {
@@ -64,7 +64,8 @@ func (r *Room) offerSavedPreview(final bool) {
 		candidate := r.previewOffer
 		candidate.final = final
 		if final && r.deps.PreviewMetadata != nil {
-			candidate.live, candidate.savedBytes = r.doc, r.docBytes
+			candidate.live = r.doc
+			candidate.oversized = !withinDocBytes(r.docBytes, r.cfg.Limits.MaxDocBytes)
 		}
 		r.deps.offerPreview(candidate)
 	}
@@ -188,8 +189,8 @@ func (w *previewWorker) run(render func(context.Context, previewCandidate)) {
 	}
 }
 
-// PreviewSnapshotLimit bounds saved derivative reads without changing editing or persistence capacity.
-const PreviewSnapshotLimit = 1 << 20
+// PreviewSnapshotLimit leaves the configured byte limit to the checkpoint store.
+const PreviewSnapshotLimit = 0
 
 func newDocumentPreviewWorker(ctx context.Context, deps Deps, logger *zap.Logger) *previewWorker {
 	return newPreviewWorker(ctx, 4, documentPreviewFor(deps, logger).run)
@@ -381,7 +382,7 @@ func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c pre
 // draws: auto and custom previews follow every save; a fixed one is drawn only when none exists. A settings change
 // clears the preview, so every render path (offer, save, final render, recovery) then draws it again.
 func (c previewCandidate) draws(meta model.Metadata) bool {
-	return !c.wasPublished() && c.savedBytes <= PreviewSnapshotLimit && (meta.PreviewMode != "fixed" || meta.PreviewFileID == nil)
+	return !c.wasPublished() && !c.oversized && (meta.PreviewMode != "fixed" || meta.PreviewFileID == nil)
 }
 
 func (p documentPreview) currentSource(ctx context.Context, c previewCandidate) (model.Metadata, []byte, error) {
