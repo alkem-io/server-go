@@ -98,6 +98,10 @@ func (r *credentialRepo) Revoke(ctx context.Context, ids []uuid.UUID, grantedVia
 		var changes adminChanges
 		for _, row := range rows {
 			revoked = append(revoked, row.ID)
+			if grantedVia != nil && row.Role == string(credential.RoleInviter) && row.ResourceType == "space" {
+				changes.pair(row.ActorID, row.ResourceID)
+				continue
+			}
 			changes.write(ctx, row.ActorID, row.ResourceID, row.Role, row.ResourceType)
 		}
 		return changes.follow(ctx, bound.q)
