@@ -223,6 +223,10 @@ func (s *TemplateWriteService) CreateTemplate(ctx context.Context, scope uuid.UU
 	if err != nil {
 		return nil, err
 	}
+	snapshot, err := s.prepareTemplateDocumentCopy(ctx, scope, kind, in)
+	if err != nil {
+		return nil, err
+	}
 	var result *CopyResult
 	err = s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
 		result = &CopyResult{Root: id}
@@ -240,7 +244,11 @@ func (s *TemplateWriteService) CreateTemplate(ctx context.Context, scope uuid.UU
 		case in.Init.Document != nil:
 			doc := *in.Init.Document
 			doc.Parent, doc.DisplayName = id, cmp.Or(doc.DisplayName, &profile.Name)
+			doc.postSnapshot = snapshot
 			_, err = s.Documents.CreateInTx(ctx, tx, doc)
+			if snapshot != nil {
+				recordFileOmissions(result, snapshot.removed)
+			}
 		case in.Init.Section != nil:
 			err = writeTemplateSection(ctx, tx, in, shape.Section, false)
 		default:

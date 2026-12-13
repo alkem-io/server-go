@@ -13,6 +13,45 @@ import (
 	"github.com/alkem-io/server-go/internal/fileref"
 )
 
+// prepareTemplateDocumentCopy admits the destination and source before staging a checkpoint in File.
+// The final document write rechecks the source and attaches the checkpoint and its images.
+func (s *TemplateWriteService) prepareTemplateDocumentCopy(ctx context.Context, scope uuid.UUID, kind AuthorizationEntityKind, in TemplateMetadataUpdate) (*preparedPostDocumentCopy, error) {
+	if in.Init == nil || in.Init.Document == nil || in.Init.Document.Source == nil {
+		return nil, nil
+	}
+	doc := in.Init.Document
+	if doc.File != nil || doc.Blueprint != nil {
+		return nil, nil // the document writer validates mutually exclusive inputs
+	}
+	var pending PostCopySnapshot
+	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+		if _, err := admitTemplateCreation(ctx, tx, scope, kind, in); err != nil {
+			return err
+		}
+		source, err := readableDocumentSource(ctx, tx.DocumentCreation(), *doc.Source)
+		if err != nil || source.Engine != engineYjs || source.Content == nil {
+			return err
+		}
+		files, bucket, err := tx.TemplateWrites().WireArtifactSources(ctx, scope, []uuid.UUID{*source.Content})
+		if err != nil {
+			return err
+		}
+		file, ok := files[*source.Content]
+		if !ok {
+			return domain.ErrNotFound
+		}
+		pending = PostCopySnapshot{Document: *doc.Source, Bucket: bucket, File: file, DocType: source.DocType}
+		return nil
+	})
+	if err != nil || pending.Document == uuid.Nil {
+		return nil, err
+	}
+	if s.Documents == nil {
+		return nil, ErrYjsCopyUnavailable
+	}
+	return s.Documents.preparePostSnapshot(ctx, pending)
+}
+
 // prepareWireArtifacts observes the bound sources before File stages immutable collaborative copies.
 // The planner and file READ set check the original bindings again in the final transaction.
 func (s *TemplateWriteService) prepareWireArtifacts(ctx context.Context, gate VerifiedOperation, kind AuthorizationEntityKind, in TemplateMetadataUpdate) (map[string]*preparedPostDocumentCopy, error) {
