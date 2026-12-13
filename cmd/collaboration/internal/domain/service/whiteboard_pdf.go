@@ -23,7 +23,7 @@ func (m *Manager) WhiteboardPDF(ctx context.Context, id model.DocumentID) ([]byt
 	}
 	defer doc.Destroy()
 	checkpoint, _ := uuid.Parse(meta.ContentPointer)
-	png, err := renderBoardPreview(ctx, doc, previewFileSource{files: m.deps.PreviewFiles, bucket: meta.StorageBucketID, checkpoint: checkpoint})
+	png, err := renderBoardPreview(ctx, doc, previewFileSource{files: m.deps.PreviewFiles, bucket: meta.StorageBucketID, checkpoint: checkpoint}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSavedContent, err)
 	}

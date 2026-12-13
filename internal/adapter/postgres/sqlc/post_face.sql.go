@@ -74,6 +74,9 @@ WITH input AS MATERIALIZED (
  SELECT options FROM entity_type_config WHERE entity_type='document'
 )
 SELECT d.id::uuid AS id,d.parent,COALESCE(CASE WHEN 'url'=ANY(d.allowed) THEN d.handle END,'')::text AS handle,d.doc_type::text AS doc_type,d.role,d.updated_at,d.content_version,d.draft_expires_at,d.allowed::text[] AS allowed,
+ COALESCE((SELECT e.created_by FROM entity e WHERE e.id=d.id AND 'createdBy'=ANY(d.allowed)),'00000000-0000-0000-0000-000000000000')::uuid AS created_by,
+ (SELECT a.value FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+  WHERE a.entity_id=d.id AND t.namespace='core' AND t.name='preview_settings' AND 'previewSettings'=ANY(d.allowed))::jsonb AS preview_settings,
  -- Reuse the same registry row for the engine; an undeclared type still raises AKP03.
  CASE WHEN 'engine'=ANY(d.allowed) THEN
   COALESCE(cfg.options#>>ARRAY['document_types',d.doc_type::text,'engine'],public.document_engine(d.doc_type))
@@ -113,6 +116,8 @@ type ReadDocumentFacesRow struct {
 	ContentVersion  int64
 	DraftExpiresAt  *time.Time
 	Allowed         []string
+	CreatedBy       uuid.UUID
+	PreviewSettings []byte
 	Engine          string
 	UpdatePolicy    string
 	Writable        bool
@@ -154,6 +159,8 @@ func (q *Queries) ReadDocumentFaces(ctx context.Context, arg ReadDocumentFacesPa
 			&i.ContentVersion,
 			&i.DraftExpiresAt,
 			&i.Allowed,
+			&i.CreatedBy,
+			&i.PreviewSettings,
 			&i.Engine,
 			&i.UpdatePolicy,
 			&i.Writable,

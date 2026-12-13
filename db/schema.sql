@@ -350,7 +350,7 @@ CREATE TYPE public.authz_read_field AS ENUM (
   'applicationForm','stagePolicy','stages','currentStage','storage','originTemplate','listed','searchVisibility',
   'availableEvents','stage','columnPolicy','columns','labels','publishedAt','updatedAt','contentKind','content',
   'responseKind','responsePolicy','responseDefaults','responses','responseCount','commentsEnabled','room',
-  'reactions','myReaction','parentPost','saveServiceAvailable','docType','contentVersion','contentFile',
+  'reactions','myReaction','parentPost','saveServiceAvailable','docType','contentVersion','contentFile','previewSettings',
   'preview','versions','updatePolicy','draftExpiresAt','editDeniedReason','attestations','scope',
   'provider','source','body','capturedAt','ready','documents','serviceProfile','isContactable','apiKeys',
   'credentialTypes','oidcProviders','admins','owners','config','knowledgeIngestedAt','pendingInvitations',

@@ -337,10 +337,12 @@ The durable configuration is a single instance: `HUB_MODE=inmemory`, `CHECKPOINT
 
 Clients do not upload previews of whiteboards or memos. The collaboration service produces them from saved state (`cmd/collaboration/internal/domain/service/document_preview.go`):
 
-- a whiteboard preview is one 1800 x 720 PNG of the complete saved scene, drawn by the Go renderer in `cmd/collaboration/internal/domain/service/whiteboardrender`;
+- a whiteboard preview is one 1800 x 720 PNG drawn from the saved scene by the Go renderer in `cmd/collaboration/internal/domain/service/whiteboardrender`;
 - a memo preview is one Markdown text file.
 
-The first changed, successful save opens a five-second window; at its end the worker renders the latest saved state. Releasing the room also renders a final state that has not been published yet. The preview file is created once in the document's bucket and recorded in `document.preview_file_id`; later previews replace its content at the same file id. Images embedded in a whiteboard are read only when they are files in the document's own bucket. A failed render or write does not block editing, saving or closing.
+The first changed, successful save opens a five-second window; at its end the worker renders the latest saved state. Releasing the room also renders a final state that has not been published yet. The preview file is created once in the document's bucket and recorded in `document.preview_file_id`; later previews replace its content at the same file id. The preview keeps its file id except when its settings change. Images embedded in a whiteboard are read only when they are files in the document's own bucket. A failed render or write does not block editing, saving or closing.
+
+Every whiteboard preview render reads the stored preview settings (`updateDocument(settings: {previewSettings})`). Auto, the default, draws the full scene. Custom draws the stored coordinates on every preview render. Fixed draws them only when no preview exists, so content saves keep its image. A crop outside the saved export bounds falls back to the full scene. A settings change detaches the preview in the same transaction, and Core then offers a render through the missing-preview request without waiting for it. If that offer is lost, the next save or the startup recovery draws the preview. Until then the document has no preview.
 
 A preview is read like any other file, through `GET /api/files/{file}?owner=<document>&slot=preview`.
 

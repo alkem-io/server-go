@@ -41,14 +41,22 @@ const errInvalidScene = logging.Diagnostic("saved whiteboard cannot be rendered"
 // loader receives only references from the saved files root; it remains the
 // caller's job to enforce storage ownership and never resolve arbitrary URLs.
 func Render(ctx context.Context, doc *yjs.Doc, load AssetLoader) ([]byte, error) {
+	return RenderCrop(ctx, doc, nil, load)
+}
+
+// Crop uses pixels from the editor's padded Excalidraw export.
+type Crop struct{ X, Y, Width, Height float64 }
+
+// RenderCrop applies a valid manual crop or fits the whole board when it is outside the saved export.
+func RenderCrop(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	return render(ctx, doc, load, sceneWidth, sceneHeight)
+	return render(ctx, doc, crop, load, sceneWidth, sceneHeight)
 }
 
 const sceneWidth, sceneHeight = 1800, 720
 
-func render(ctx context.Context, doc *yjs.Doc, load AssetLoader, width, height int) (out []byte, err error) {
+func render(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader, width, height int) (out []byte, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			// Refuse malformed projected geometry and guard the service against
@@ -69,10 +77,10 @@ func render(ctx context.Context, doc *yjs.Doc, load AssetLoader, width, height i
 		return nil, err
 	}
 	defer func() { _ = engine.Close() }()
-	return rasterizeScene(ctx, doc, items, engine, load, width, height)
+	return rasterizeScene(ctx, doc, items, engine, crop, load, width, height)
 }
 
-func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, engine *aster.Converter, load AssetLoader, width, height int) ([]byte, error) {
+func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, engine *aster.Converter, crop *Crop, load AssetLoader, width, height int) ([]byte, error) {
 	frames, labels := structuralElements(items)
 	ids := make(map[string]bool, len(items))
 	for _, e := range items {
@@ -92,12 +100,22 @@ func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, eng
 		background: background, frames: frames, labels: labels, ids: ids,
 		assets: assetImages{locations: doc.GetMap("files"), engine: engine, load: load, pngs: make(map[string][]byte)},
 	}
+	x, y, viewportWidth, viewportHeight := left, top, float64(w), float64(h)
+	cropped, ok := cropViewport(crop, left, top, w, h)
+	if ok {
+		x, y, viewportWidth, viewportHeight = cropped.X, cropped.Y, cropped.Width, cropped.Height
+		fmt.Fprintf(&p.svg, `<rect x="%g" y="%g" width="%g" height="%g" fill="#ffffff"/>`, x, y, viewportWidth, viewportHeight)
+		fmt.Fprintf(&p.svg, `<clipPath id="export"><rect x="%g" y="%g" width="%d" height="%d"/></clipPath><g clip-path="url(#export)">`, left, top, w, h)
+	}
 	fmt.Fprintf(&p.svg, `<rect x="%g" y="%g" width="%d" height="%d" fill="%s"/>`, left, top, w, h, background)
 	if err := p.paint(ctx, items); err != nil {
 		return nil, err
 	}
-	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%g %g %d %d">%s</svg>`,
-		width, height, left, top, w, h, p.svg.String())
+	if ok {
+		p.svg.WriteString("</g>")
+	}
+	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%g %g %g %g">%s</svg>`,
+		width, height, x, y, viewportWidth, viewportHeight, p.svg.String())
 	return engine.SVGToPNG(svg, aster.WithContext(ctx))
 }
 

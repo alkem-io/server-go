@@ -299,7 +299,7 @@ func TestFrameOnlyCJKTitlesRenderDifferentGlyphs(t *testing.T) {
 		// this checks glyph selection, not the production request deadline.
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 		defer cancel()
-		out, err := render(ctx, doc, nil, 500, 200)
+		out, err := render(ctx, doc, nil, nil, 500, 200)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"time"
 
@@ -244,12 +245,16 @@ func (s *Store) DocumentFaces(ctx context.Context, rows []app.PostFaceRow, read 
 		return nil, err
 	}
 	faces := make(map[uuid.UUID]*app.DocumentFace, len(result.faces))
+	var invalid error // a stored preview setting that does not parse
 	for _, row := range result.faces {
 		face := &app.DocumentFace{StoredRole: row.Role, Engine: row.Engine, Parent: row.Parent,
 			UpdatePolicy: row.UpdatePolicy, Writable: row.Writable, SigningEntitled: row.SigningEntitled, Privileges: row.Privileges}
 		if row.Handle != "" {
 			face.Handle = &row.Handle
 		}
+		face.CreatedBy = documentCreator(row.CreatedBy)
+		settings, err := previewSettings(row.PreviewSettings)
+		face.PreviewSettings, invalid = faceField(row.Allowed, "previewSettings", &settings), errors.Join(invalid, err)
 		face.DocType = faceField(row.Allowed, "docType", row.DocType)
 		face.Role = faceField(row.Allowed, "role", row.Role)
 		if slices.Contains(row.Allowed, "about") {
@@ -274,7 +279,14 @@ func (s *Store) DocumentFaces(ctx context.Context, rows []app.PostFaceRow, read 
 		slices.Sort(face.Privileges)
 		faces[row.ID] = face
 	}
-	return faces, nil
+	return faces, invalid
+}
+
+func documentCreator(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
 }
 
 type documentFaceRead struct {

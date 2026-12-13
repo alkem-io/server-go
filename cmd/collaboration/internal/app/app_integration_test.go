@@ -138,6 +138,138 @@ func TestNativeCollaborationRoundTrip(t *testing.T) {
 	t.Run("live rooms", checkNativeLiveRooms)
 	t.Run("startup preview recovery", checkNativeStartupPreviews)
 	t.Run("initial previews", checkNativeInitialPreviews)
+	t.Run("whiteboard preview settings", checkNativeWhiteboardPreviewSettings)
+}
+
+func checkNativeWhiteboardPreviewSettings(t *testing.T) {
+	native := newNativeCollaborationFixture(t)
+	ctx := t.Context()
+	core, logs := observer.New(zap.InfoLevel)
+	mounted, err := New(ctx, native.cfg, zap.New(core))
+	require.NoError(t, err)
+	t.Cleanup(mounted.Close)
+	require.Eventually(t, func() bool { // startup recovery must not attach a preview of its own during the test
+		return logs.FilterMessage("collaboration preview recovery completed").Len() == 1
+	}, 5*time.Second, 20*time.Millisecond)
+	peer := httptest.NewServer(mounted.MemoHandler)
+	t.Cleanup(peer.Close)
+	deps, cleanup, err := buildDeps(ctx, native.cfg, zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	doc := ycrdt.NewDoc("colored-board")
+	defer doc.Destroy()
+	for i, c := range []struct {
+		id, color string
+		x         float64
+	}{{"left", "#ff0000", 0}, {"right", "#0000ff", 300}} {
+		elem := ycrdt.NewYMap(nil)
+		doc.GetMap("elements").Set(c.id, elem)
+		for key, value := range map[string]any{
+			"id": c.id, "index": []string{"a0", "a1"}[i], "type": "rectangle", "x": c.x, "y": 0.,
+			"width": 200., "height": 200., "opacity": 100., "strokeWidth": 1., "strokeStyle": "solid",
+			"fillStyle": "solid", "strokeColor": c.color, "backgroundColor": c.color,
+		} {
+			elem.Set(key, value)
+		}
+	}
+	save := func() {
+		t.Helper()
+		content, err := ycrdt.EncodeStateAsUpdateV2(doc, nil)
+		require.NoError(t, err)
+		_, err = deps.Checkpoint.SaveCheckpoint(ctx, persistence.SaveCheckpointRequest{
+			DocumentID: backend.DocumentID(native.board.String()), Encoding: persistence.EncodingV2, Update: content,
+		})
+		require.NoError(t, err)
+	}
+	var file, previous uuid.UUID
+	set := func(settings string) { // as Core's updateDocument: store the settings and detach the preview
+		t.Helper()
+		_, err := native.pool.Exec(ctx, `INSERT INTO entity_attribute(entity_id,attribute_type_id,value,updated_by)
+SELECT $1,id,$2,$3 FROM attribute_type WHERE namespace='core' AND name='preview_settings'
+ON CONFLICT(entity_id,attribute_type_id) DO UPDATE SET value=excluded.value`, native.board, settings, native.actor)
+		require.NoError(t, err)
+		_, err = native.pool.Exec(ctx, `UPDATE document SET preview_file_id=NULL WHERE id=$1`, native.board)
+		require.NoError(t, err)
+		previous, file = file, uuid.Nil
+	}
+	offer := func() { // Core's settings-change offer
+		t.Helper()
+		response, err := peer.Client().Post(peer.URL+"/internal/documents/"+native.board.String()+"/missing-preview", "", nil)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+		require.Equal(t, http.StatusAccepted, response.StatusCode)
+	}
+	center := func() color.NRGBA {
+		t.Helper()
+		var current *uuid.UUID
+		require.NoError(t, native.pool.QueryRow(ctx, `SELECT preview_file_id FROM document WHERE id=$1`, native.board).Scan(&current))
+		if current == nil {
+			return color.NRGBA{}
+		}
+		if file != uuid.Nil {
+			require.Equal(t, file, *current, "content saves keep the preview's file id")
+		} else {
+			require.NotEqual(t, previous, *current, "a settings change draws a new preview file")
+		}
+		file = *current
+		img, err := png.Decode(strings.NewReader(readNativeTestFile(t, native.fileAddress, file)))
+		require.NoError(t, err)
+		return color.NRGBAModel.Convert(img.At(900, 360)).(color.NRGBA)
+	}
+	shows := func(want color.NRGBA) {
+		t.Helper()
+		require.Eventually(t, func() bool { return center() == want }, 5*time.Second, 25*time.Millisecond)
+	}
+	boardSocket := httptest.NewServer(mounted.Handler)
+	t.Cleanup(boardSocket.Close)
+	edit := func(element, nextColor string) {
+		t.Helper()
+		elem := doc.GetMap("elements").Get(element).(*ycrdt.YMap)
+		elem.Set("backgroundColor", nextColor)
+		elem.Set("strokeColor", nextColor)
+		update, err := ycrdt.EncodeStateAsUpdate(doc, nil)
+		require.NoError(t, err)
+		url := "ws" + strings.TrimPrefix(boardSocket.URL, "http") + "/collab/" + native.board.String() + "?type=whiteboard"
+		conn, response, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: http.Header{
+			"X-Alkemio-Actor-Id": {native.actor.String()},
+		}})
+		if response != nil && response.Body != nil {
+			require.NoError(t, response.Body.Close())
+		}
+		require.NoError(t, err)
+		defer func() { _ = conn.CloseNow() }()
+		var before int
+		require.NoError(t, native.pool.QueryRow(ctx, `SELECT content_version FROM document WHERE id=$1`, native.board).Scan(&before))
+		require.NoError(t, conn.Write(ctx, websocket.MessageBinary, protocol.EncodeUpdate(update)))
+		require.Eventually(t, func() bool {
+			var version int
+			return native.pool.QueryRow(ctx, `SELECT content_version FROM document WHERE id=$1`, native.board).Scan(&version) == nil && version > before
+		}, 5*time.Second, 25*time.Millisecond)
+		require.NoError(t, conn.Close(websocket.StatusNormalClosure, ""))
+		require.Eventually(t, func() bool { return mounted.Manager.RoomCount() == 0 }, 5*time.Second, 25*time.Millisecond)
+	}
+
+	red, green, blue, magenta := color.NRGBA{R: 255, A: 255}, color.NRGBA{G: 255, A: 255}, color.NRGBA{B: 255, A: 255}, color.NRGBA{R: 255, B: 255, A: 255}
+	save()
+	// Custom crops the left square, on the settings offer and on every save.
+	set(`{"mode":"custom","coordinates":{"x":35,"y":30,"width":150,"height":60}}`)
+	offer()
+	shows(red)
+	edit("left", "#00ff00")
+	require.Equal(t, green, center())
+
+	// Fixed draws the right square on the settings change, then keeps its image across content saves.
+	set(`{"mode":"fixed","coordinates":{"x":350,"y":30,"width":150,"height":60}}`)
+	offer()
+	shows(blue)
+	edit("right", "#ffff00")
+	require.Equal(t, blue, center())
+
+	// A lost offer: the next save draws the fixed preview, because none exists.
+	set(`{"mode":"fixed","coordinates":{"x":35,"y":30,"width":150,"height":60}}`)
+	edit("left", "#ff00ff")
+	require.Equal(t, magenta, center())
 }
 
 func checkNativeInitialPreviews(t *testing.T) {
