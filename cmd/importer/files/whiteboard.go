@@ -126,21 +126,18 @@ func publishDocumentRewrites(ctx context.Context, target pgx.Tx, store *importSt
 	if err != nil {
 		return err
 	}
-	defer rewrites.Close()
 	var applied, invalid []uuid.UUID
-	var unavailable, unused []int32
+	// Keep native counts. The pgx int4 codec range-checks each integer[] operand.
+	var unavailable, unused []int
 	var ownerFiles, fileIDs []uuid.UUID
-	for rewrites.Next() {
-		var owner uuid.UUID
-		var family string
-		var snapshot []byte
-		var sources, locators []uuid.UUID
-		if err := rewrites.Scan(&owner, &family, &snapshot, &sources, &locators); err != nil {
-			return err
-		}
+	var owner uuid.UUID
+	var family string
+	var snapshot []byte
+	var sources, locators []uuid.UUID
+	_, err = pgx.ForEachRow(rewrites, []any{&owner, &family, &snapshot, &sources, &locators}, func() error {
 		body, ok := positions[bodies[owner]]
 		if !ok {
-			continue
+			return nil
 		}
 		destinations := make(map[uuid.UUID]uuid.UUID, len(sources))
 		for i, source := range sources {
@@ -154,15 +151,16 @@ func publishDocumentRewrites(ctx context.Context, target pgx.Tx, store *importSt
 		}
 		if !valid {
 			invalid = append(invalid, owner)
-			continue
+			return nil
 		}
 		applied = append(applied, owner)
-		unavailable, unused = append(unavailable, int32(result.unavailable)), append(unused, int32(result.unused))
+		unavailable, unused = append(unavailable, result.unavailable), append(unused, result.unused)
 		for _, id := range result.files {
 			ownerFiles, fileIDs = append(ownerFiles, owner), append(fileIDs, id)
 		}
-	}
-	if err := rewrites.Err(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	if _, err := target.Exec(ctx, `

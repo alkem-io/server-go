@@ -45,6 +45,8 @@ func TestRewriteImportedFilesForTwoOwnersSharingABucket(t *testing.T) {
  UPDATE profile SET updated_at='2020-01-01T00:00:00Z',description=description||
  ' ![verified](https://legacy.fixture/api/private/rest/storage/document/'||$1::uuid::text||')'||
  ' ![external](https://external.fixture/api/private/rest/storage/document/'||$1::uuid::text||')'||
+ ' [redirect](https://external.fixture/?next=/api/files/'||$1::uuid::text||')'||
+ ' [protocol-relative](//external.fixture/#next=/api/files/'||$1::uuid::text||')'||
  ' ![earliest](/api/private/rest/storage/document/'||$6::uuid::text||')' WHERE entity_id=$5;
  INSERT INTO link(id,owner_entity_id,role,uri,created_by,description) VALUES
  ($3,platform_id(),(SELECT id FROM attribute_type WHERE namespace='core.link_role' AND name='cta' AND kind='link_role'),'/api/private/rest/storage/document/'||$1::uuid::text,platform_id(),NULL),
@@ -91,6 +93,8 @@ func TestRewriteImportedFilesForTwoOwnersSharingABucket(t *testing.T) {
 	require.Contains(t, text, "![image](/api/files/"+copied.ID.String()+")")
 	require.Contains(t, text, "![verified](/api/files/"+copied.ID.String()+")")
 	require.Contains(t, text, "![external](https://external.fixture/api/private/rest/storage/document/"+original.String()+")")
+	require.Contains(t, text, "[redirect](https://external.fixture/?next=/api/files/"+original.String()+")")
+	require.Contains(t, text, "[protocol-relative](//external.fixture/#next=/api/files/"+original.String()+")")
 	require.Contains(t, text, "[pointer](/api/files/"+copied.ID.String()+")")
 	require.Contains(t, text, "missing")
 	require.NotContains(t, text, absent.String())

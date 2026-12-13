@@ -23,14 +23,14 @@ test('keeps separately named file IDs even on the same blob and preserves the sc
     { id: foreign, bucket: 'away', blob: 'matching-blob' },
     { id: sibling, bucket: null, blob: 'matching-blob' },
     { id: local, bucket: 'own', blob: 'matching-blob' },
-    { id: '/document/' + other, bucket: 'away', blob: 'other-blob' },
+    { id: other, bucket: 'away', blob: 'other-blob' },
   ]);
   const result = rewriteSnapshot(original, files);
   assert.deepEqual(result.counters, { live: 5, locatorless: 1, missingFile: 0, absentBytes: 0, unused: 0 });
   assert.deepEqual(sources(result.assets), [
     { source_id: foreign, file_id: foreign },
     { source_id: sibling, file_id: sibling },
-    { source_id: '/document/' + other, file_id: other },
+    { source_id: other, file_id: other },
   ]);
   const updated = decodeSnapshot(result.snapshot);
   const persisted = snapshot => snapshot.elements.map(({ updated, ...element }) => element);

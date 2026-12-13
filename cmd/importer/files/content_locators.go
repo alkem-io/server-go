@@ -18,6 +18,8 @@ import (
 
 var managedFileURL = regexp.MustCompile(`(?i)(?:https?://[^/\s?#<>"'()]+)?/(?:api/files|api/private/rest/storage/document|document)/[^/\s?#<>"'().,;!\x60\[\]{}]+(?:[?#][^\s<>"'()\x60]*)?`)
 
+var absoluteTextURLStart = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*:|//)`)
+
 var missingMarkdownLink = regexp.MustCompile(`!?\[([^\[\]\r\n]*)\]\(<?$`)
 var markdownLinkEnd = regexp.MustCompile(`^>?(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\)`)
 
@@ -54,7 +56,7 @@ func mapContentText(value string, typed bool, origins []string, mapID func(uuid.
 	}
 	var out strings.Builder
 	end := 0
-	for _, span := range managedFileURL.FindAllStringIndex(value, -1) {
+	for _, span := range contentLocatorSpans(value) {
 		start := span[0]
 		if start < end || (start > 0 && !strings.ContainsRune(" \t\r\n<>\"'([{=\x60", rune(value[start-1]))) {
 			continue
@@ -85,6 +87,49 @@ func mapContentText(value string, typed bool, origins []string, mapID func(uuid.
 	}
 	out.WriteString(value[end:])
 	return out.String()
+}
+
+// A local-looking path inside an absolute URL's query or fragment belongs to that URL.
+func contentLocatorSpans(value string) [][]int {
+	spans := managedFileURL.FindAllStringIndex(value, -1)
+	if len(spans) == 0 {
+		return nil
+	}
+	urlStarts := absoluteTextURLStart.FindAllStringIndex(value, -1)
+	absoluteEnd := 0
+	kept := spans[:0]
+	for _, span := range spans {
+		for len(urlStarts) > 0 && urlStarts[0][0] < span[0] {
+			prefix := urlStarts[0]
+			urlStarts = urlStarts[1:]
+			if prefix[0] >= absoluteEnd {
+				absoluteEnd = prefix[1] + textURLLength(value[prefix[1]:])
+			}
+		}
+		if span[0] >= absoluteEnd {
+			kept = append(kept, span)
+		}
+	}
+	return kept
+}
+
+// A closing parenthesis ends a Markdown destination unless it balances one inside the URL.
+func textURLLength(value string) int {
+	depth := 0
+	for i, r := range value {
+		switch r {
+		case ' ', '\t', '\r', '\n', '<', '>', '"', '\'', '\x60':
+			return i
+		case '(':
+			depth++
+		case ')':
+			if depth == 0 {
+				return i
+			}
+			depth--
+		}
+	}
+	return len(value)
 }
 
 func rehomeTextLocator(locator string, file uuid.UUID) string {
