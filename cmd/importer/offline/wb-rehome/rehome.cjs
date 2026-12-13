@@ -7,7 +7,6 @@
 // import writes it. A reference to a file with no legacy record, or with such a key, is removed: it can never be served.
 // The Go importer reads import_preparation.document_rewrite from the disposable migration database.
 
-const { randomUUID } = require('node:crypto');
 const { readFile, realpath } = require('node:fs/promises');
 const path = require('node:path');
 const { inflateSync } = require('node:zlib');
@@ -37,11 +36,9 @@ function indexFiles(files) {
   return new Map(files.map(file => [file.id, file.blob]));
 }
 
-function placeAssets(bytes, locators, files, origins, absent) {
-  const counters = { live: locators.size, locatorless: 0, missingFile: 0, absentBytes: 0 };
-  const replacements = Object.create(null);
+function placeAssets(locators, files, origins, absent) {
+  const counters = { live: locators.size, locatorless: 0, missingFile: 0, absentBytes: 0, unused: 0 };
   const assets = new Map();
-  const admitted = [];
   const removed = [];
   for (const [key, locator] of locators) {
     const source = documentId(locator, origins);
@@ -55,45 +52,31 @@ function placeAssets(bytes, locators, files, origins, absent) {
       removed.push(key);
       continue;
     }
-    // S30 plans the file actually named. Equal bytes do not identify a signed historical save-bug copy.
-    let asset = assets.get(source);
-    if (!asset) {
-      asset = { source_id: source, file_id: source };
-      assets.set(source, asset);
-    }
-    const canonical = `/api/files/${source}`;
-    const normalised = locator === source || locator === canonical || locator.startsWith(canonical + '?') ||
-      locator.startsWith(canonical + '#');
-    const position = bytes.indexOf(source);
-    // A repeated UUID may appear in an external URL, another CRDT field or history.
-    // Isolate the admitted locators before the owner-specific byte substitution.
-    if (!asset.staging_id && (!normalised || position < 0 || position !== bytes.lastIndexOf(source))) {
-      do { asset.staging_id = randomUUID(); } while (bytes.includes(asset.staging_id));
-    }
-    admitted.push([key, normalised ? locator : source, asset]);
+    assets.set(source, { source_id: source, file_id: source });
   }
-  for (const [key, locator, asset] of admitted) {
-    if (asset.staging_id) replacements[key] = locator.replace(asset.file_id, asset.staging_id);
-  }
-  return { replacements, removed, assets: [...assets.values()], counters };
+  return { removed, assets: [...assets.values()], counters };
 }
 
 function rewriteSnapshot(bytes, files, origins = [], absent = null) {
   const scene = headless.decodeSnapshot(bytes);
   const locators = new Map(scene.elements.filter(e => e.type === 'image' && !e.isDeleted && e.fileId)
     .map(e => [e.fileId, scene.assets[e.fileId]]));
-  const { replacements, removed, assets, counters } = placeAssets(Buffer.from(bytes), locators, files, origins, absent);
-  if (assets.length === 0 && removed.length === 0) return { snapshot: null, assets, counters };
-  if (Object.keys(replacements).length === 0 && removed.length === 0) return { snapshot: Buffer.from(bytes), assets, counters };
-
-  // Patch the locator map in the original CRDT, preserving every other root and its history. An image element whose
-  // locator is removed stays: Excalidraw draws its placeholder and requests nothing, and bound arrows keep their target.
+  const { removed, assets, counters } = placeAssets(locators, files, origins, absent);
   const doc = new Y.Doc();
   try {
     Y.applyUpdateV2(doc, bytes);
+    const assetMap = doc.getMap(headless.FILES);
+    for (const [key, locator] of assetMap) {
+      if (!locators.has(key) && documentId(locator, origins)) {
+        removed.push(key);
+        counters.unused++;
+      }
+    }
+    if (assets.length === 0 && removed.length === 0) return { snapshot: null, assets, counters };
+    if (removed.length === 0) return { snapshot: Buffer.from(bytes), assets, counters };
+
+    // Remove only locator map entries. Image elements keep their placeholders and arrow bindings.
     doc.transact(() => {
-      const assetMap = doc.getMap(headless.FILES);
-      headless.writeAssetLocators(assetMap, replacements);
       for (const key of removed) assetMap.delete(key);
     });
     return { snapshot: Buffer.from(Y.encodeStateAsUpdateV2(doc)), assets, counters };
@@ -108,11 +91,10 @@ function rewriteMemo(bytes, files, origins = [], absent = null) {
     Y.applyUpdateV2(doc, bytes);
     const images = doc.getXmlFragment('default').querySelectorAll('image');
     const locators = new Map(images.map((image, i) => [i, image.getAttribute('src')]));
-    const { replacements, removed, assets, counters } = placeAssets(Buffer.from(bytes), locators, files, origins, absent);
+    const { removed, assets, counters } = placeAssets(locators, files, origins, absent);
     if (assets.length === 0 && removed.length === 0) return { snapshot: null, assets, counters };
-    if (Object.keys(replacements).length === 0 && removed.length === 0) return { snapshot: Buffer.from(bytes), assets, counters };
+    if (removed.length === 0) return { snapshot: Buffer.from(bytes), assets, counters };
     doc.transact(() => {
-      for (const [i, locator] of Object.entries(replacements)) images[i].setAttribute('src', locator);
       // A removed image becomes its alt text, plain, in the same (inline) position.
       for (const i of removed) {
         const image = images[i];
@@ -145,7 +127,7 @@ async function readSnapshot(root, key) {
 async function main() {
   let stage = 'arguments';
   const counts = { whiteboards: 0, memos: 0, starting_boards: 0, rewritten: 0, missing_snapshot: 0, unreadable_snapshot: 0, invalid_snapshot: 0,
-    live: 0, locatorless: 0, missingFile: 0, absentBytes: 0 };
+    live: 0, locatorless: 0, missingFile: 0, absentBytes: 0, unused: 0 };
   const [sourceFile, migrationFile, storageRoot, legacyStorage, absentFile] = process.argv.slice(2);
   let source, migration;
   try {

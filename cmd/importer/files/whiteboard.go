@@ -1,7 +1,6 @@
 package files
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -12,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	yjs "github.com/antst/go-yjs/crdt"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -76,7 +76,7 @@ func PrepareDocuments(ctx context.Context, source *pgxpool.Pool, sourceFile, leg
 func readDocumentAssets(ctx context.Context, source, target pgx.Tx) error {
 	if _, err := target.Exec(ctx, `
  CREATE TEMP TABLE import_document_rewrites(source_table text,source_id uuid,document_id uuid UNIQUE,snapshot bytea,
-  assets jsonb NOT NULL,counts jsonb NOT NULL,refusal text,applied boolean NOT NULL DEFAULT false,
+  assets jsonb NOT NULL,counts jsonb NOT NULL,refusal text,applied boolean NOT NULL DEFAULT false,owner_file_unavailable integer NOT NULL DEFAULT 0,unused_managed_locator integer NOT NULL DEFAULT 0,
   PRIMARY KEY(source_table,source_id)) ON COMMIT DROP`); err != nil {
 		return err
 	}
@@ -106,7 +106,7 @@ func readDocumentAssets(ctx context.Context, source, target pgx.Tx) error {
 	return err
 }
 
-func publishDocumentRewrites(ctx context.Context, target pgx.Tx, store *importStorage, rows []file, refs []reference, placed map[[2]uuid.UUID]int) error {
+func publishDocumentRewrites(ctx context.Context, target pgx.Tx, store *importStorage, rows []file, refs []reference, placed map[[2]uuid.UUID]int, origins []string) error {
 	positions := make(map[uuid.UUID]int, len(rows))
 	for i, f := range rows {
 		positions[f.ID] = i
@@ -118,56 +118,242 @@ func publishDocumentRewrites(ctx context.Context, target pgx.Tx, store *importSt
 		}
 	}
 	rewrites, err := target.Query(ctx, `
- SELECT w.document_id,w.snapshot,
+ SELECT w.document_id,w.source_table,w.snapshot,
   ARRAY(SELECT (a->>'source_id')::uuid FROM jsonb_array_elements(w.assets) a),
-  ARRAY(SELECT (a->>'file_id')::uuid FROM jsonb_array_elements(w.assets) a),
   ARRAY(SELECT COALESCE(a->>'staging_id',a->>'file_id')::uuid FROM jsonb_array_elements(w.assets) a)
  FROM import_document_rewrites w JOIN document d ON d.id=w.document_id
- WHERE w.refusal IS NULL AND w.snapshot IS NOT NULL`)
+ WHERE w.refusal IS NULL`)
 	if err != nil {
 		return err
 	}
 	defer rewrites.Close()
-	var applied []uuid.UUID
+	var applied, invalid []uuid.UUID
+	var unavailable, unused []int32
+	var ownerFiles, fileIDs []uuid.UUID
 	for rewrites.Next() {
 		var owner uuid.UUID
+		var family string
 		var snapshot []byte
-		var sources, originals, locators []uuid.UUID
-		if err := rewrites.Scan(&owner, &snapshot, &sources, &originals, &locators); err != nil {
+		var sources, locators []uuid.UUID
+		if err := rewrites.Scan(&owner, &family, &snapshot, &sources, &locators); err != nil {
 			return err
 		}
 		body, ok := positions[bodies[owner]]
 		if !ok {
 			continue
 		}
-		resolved := len(sources) == 0
+		destinations := make(map[uuid.UUID]uuid.UUID, len(sources))
 		for i, source := range sources {
-			destination := originals[i]
 			if index, present := placed[[2]uuid.UUID{source, owner}]; present {
-				destination = rows[index].ID
-				resolved = true
-			}
-			if destination != locators[i] {
-				snapshot = bytes.ReplaceAll(snapshot, []byte(locators[i].String()), []byte(destination.String()))
+				destinations[locators[i]] = rows[index].ID
 			}
 		}
-		if !resolved {
-			continue
-		}
-		size := int64(len(snapshot))
-		hash, err := store.publishBytes(ctx, snapshot)
+		result, valid, err := applyDocumentRewrite(ctx, store, &rows[body], snapshot, family == "memo", destinations, origins)
 		if err != nil {
 			return err
 		}
-		rows[body].Hash, rows[body].Size = hash, size
+		if !valid {
+			invalid = append(invalid, owner)
+			continue
+		}
 		applied = append(applied, owner)
+		unavailable, unused = append(unavailable, int32(result.unavailable)), append(unused, int32(result.unused))
+		for _, id := range result.files {
+			ownerFiles, fileIDs = append(ownerFiles, owner), append(fileIDs, id)
+		}
 	}
 	if err := rewrites.Err(); err != nil {
 		return err
 	}
+	if _, err := target.Exec(ctx, `
+ UPDATE import_document_rewrites w SET applied=true,owner_file_unavailable=r.unavailable,unused_managed_locator=r.unused
+ FROM unnest($1::uuid[],$2::integer[],$3::integer[]) r(id,unavailable,unused) WHERE w.document_id=r.id`, applied, unavailable, unused); err != nil {
+		return err
+	}
+	if _, err := target.Exec(ctx, `
+ INSERT INTO import_decoded_file_uses(owner_id,file_id)
+ SELECT * FROM unnest($1::uuid[],$2::uuid[]) ON CONFLICT DO NOTHING`, ownerFiles, fileIDs); err != nil {
+		return err
+	}
 	_, err = target.Exec(ctx, `
- UPDATE import_document_rewrites w SET applied=w.document_id=ANY(COALESCE($1::uuid[],'{}')),
-  refusal=CASE WHEN w.document_id=ANY(COALESCE($1::uuid[],'{}')) THEN NULL ELSE 'unavailable_rewritten_snapshot_operand' END
- WHERE w.refusal IS NULL AND w.snapshot IS NOT NULL AND EXISTS(SELECT FROM document d WHERE d.id=w.document_id)`, applied)
+ UPDATE import_document_rewrites w SET refusal=CASE WHEN w.document_id=ANY(COALESCE($1::uuid[],'{}'))
+  THEN 'invalid_snapshot' ELSE 'unavailable_rewritten_snapshot_operand' END
+ WHERE w.refusal IS NULL AND NOT w.applied AND w.document_id IS NOT NULL`, invalid)
 	return err
+}
+
+type documentRewrite struct {
+	unavailable, unused int
+	files               []uuid.UUID
+}
+
+// A successful preparation with a NULL snapshot is a no-op candidate. Check the actual backing body before marking
+// it applied, including whiteboard map entries outside the set of live image elements inspected by older preparers.
+func applyDocumentRewrite(
+	ctx context.Context, store *importStorage, body *file, snapshot []byte, memo bool, destinations map[uuid.UUID]uuid.UUID, origins []string,
+) (result documentRewrite, valid bool, err error) {
+	prepared := snapshot != nil
+	if !prepared {
+		snapshot, err = store.readPublishedBytes(ctx, body.Hash)
+		if err != nil {
+			return result, false, err
+		}
+	}
+	rewritten, result, err := remapDocumentImages(snapshot, memo, destinations, origins)
+	if err != nil {
+		return result, false, nil
+	}
+	if rewritten != nil {
+		snapshot = rewritten
+	}
+	result.files, err = verifyDocumentImages(snapshot, memo, destinations, origins)
+	if err != nil {
+		return result, false, err
+	}
+	if prepared || rewritten != nil {
+		body.Hash, err = store.publishBytes(ctx, snapshot)
+		if err != nil {
+			return result, false, err
+		}
+		body.Size = int64(len(snapshot))
+	}
+	return result, true, nil
+}
+
+func remapDocumentImages(snapshot []byte, memo bool, destinations map[uuid.UUID]uuid.UUID, origins []string) ([]byte, documentRewrite, error) {
+	var result documentRewrite
+	doc := yjs.NewDoc("import-checkpoint")
+	defer doc.Destroy()
+	if err := yjs.ApplyUpdateV2(doc, snapshot, nil); err != nil {
+		return nil, result, err
+	}
+	locate := func(value any) (string, bool) {
+		locator, _ := value.(string)
+		id, managed := managedFileID(locator, true, origins)
+		if !managed {
+			return "", false
+		}
+		destination := destinations[id]
+		if destination == uuid.Nil {
+			return "", true
+		}
+		replacement := destination.String()
+		if strings.HasPrefix(locator, "/api/files/") {
+			replacement = rehomeTextLocator(locator, destination)
+		}
+		return replacement, replacement != locator
+	}
+	changed := false
+	doc.Transact(func(*yjs.Transaction) {
+		if memo {
+			changed, result.unavailable = remapMemoImages(doc.GetXMLFragment("default"), locate)
+			return
+		}
+		live := liveBoardImageKeys(doc)
+		files := doc.GetMap("files")
+		for key, original := range files.Entries() {
+			locator, _ := original.(string)
+			if _, managed := managedFileID(locator, true, origins); managed && !live[key] {
+				files.Delete(key)
+				changed = true
+				result.unused++
+				continue
+			}
+			if value, edit := locate(original); edit {
+				changed = true
+				if value == "" {
+					files.Delete(key)
+					result.unavailable++
+				} else {
+					files.Set(key, value)
+				}
+			}
+		}
+	}, nil)
+	if !changed {
+		return nil, result, nil
+	}
+	encoded, err := yjs.EncodeStateAsUpdateV2(doc, nil)
+	return encoded, result, err
+}
+
+func liveBoardImageKeys(doc *yjs.Doc) map[string]bool {
+	live := make(map[string]bool)
+	for _, value := range doc.GetMap("elements").Entries() {
+		if element, ok := value.(*yjs.YMap); ok && element.Get("type") == "image" {
+			deleted, _ := element.Get("isDeleted").(bool)
+			key, _ := element.Get("fileId").(string)
+			if !deleted && key != "" {
+				live[key] = true
+			}
+		}
+	}
+	return live
+}
+
+func verifyDocumentImages(snapshot []byte, memo bool, destinations map[uuid.UUID]uuid.UUID, origins []string) ([]uuid.UUID, error) {
+	doc := yjs.NewDoc("verify-import-checkpoint")
+	defer doc.Destroy()
+	if err := yjs.ApplyUpdateV2(doc, snapshot, nil); err != nil {
+		return nil, fmt.Errorf("decode remapped checkpoint: %w", err)
+	}
+	owned := make(map[uuid.UUID]bool, len(destinations))
+	for _, id := range destinations {
+		owned[id] = true
+	}
+	files := make(map[uuid.UUID]bool)
+	bad := false
+	check := func(value any) {
+		locator, _ := value.(string)
+		if id, managed := managedFileID(locator, true, origins); managed {
+			bad = bad || !owned[id]
+			files[id] = true
+		}
+	}
+	if memo {
+		for _, node := range doc.GetXMLFragment("default").QuerySelectorAll("image") {
+			if image, ok := node.(*yjs.YXmlElement); ok {
+				check(image.GetAttribute("src"))
+			}
+		}
+	} else {
+		for _, locator := range doc.GetMap("files").Entries() {
+			check(locator)
+		}
+	}
+	if bad {
+		return nil, fmt.Errorf("a remapped checkpoint still names a file without an owner placement")
+	}
+	return slices.Collect(maps.Keys(files)), nil
+}
+
+func remapMemoImages(parent *yjs.YXmlFragment, locate func(any) (string, bool)) (changed bool, removed int) {
+	children := parent.ToArray()
+	for i := len(children) - 1; i >= 0; i-- {
+		child, ok := children[i].(*yjs.YXmlElement)
+		if !ok {
+			continue
+		}
+		if child.NodeName != "image" {
+			edited, count := remapMemoImages(&child.YXmlFragment, locate)
+			changed, removed = changed || edited, removed+count
+			continue
+		}
+		if value, managed := locate(child.GetAttribute("src")); managed {
+			changed = true
+			if value != "" {
+				child.SetAttribute("src", value)
+				continue
+			}
+			alt, _ := child.GetAttribute("alt").(string)
+			parent.Delete(i, 1)
+			if alt != "" {
+				text := yjs.NewYXmlText()
+				text.Insert(0, alt, yjs.Object{})
+				parent.Insert(i, yjs.ArrayAny{text})
+			}
+			removed++
+		}
+	}
+	return changed, removed
 }

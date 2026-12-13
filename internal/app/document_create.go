@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -595,11 +594,7 @@ var blueprintFilePath = regexp.MustCompile(`/api/files/([^/\s?#<>"'\x60).,;!]+)`
 // hasBlueprintFileLocator takes each path through its URL or prose delimiter, then uses the download route's UUID parser.
 func hasBlueprintFileLocator(description string) bool {
 	for _, match := range blueprintFilePath.FindAllStringSubmatch(description, -1) {
-		segment, err := url.PathUnescape(match[1])
-		if err != nil {
-			continue
-		}
-		if _, err := uuid.Parse(segment); err == nil {
+		if _, err := domain.ParseFilePathID(match[1]); err == nil {
 			return true
 		}
 	}

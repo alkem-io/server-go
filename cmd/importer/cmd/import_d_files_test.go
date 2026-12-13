@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	ycrdt "github.com/antst/go-yjs/crdt"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
@@ -21,10 +22,18 @@ func TestImporterMappedFilesAndInlineDocumentVersion(t *testing.T) {
 	spaceAggregator, accountAggregator := uuid.New(), uuid.New()
 	boardProfile, boardBucket, bodyFile, asset, startingAsset := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	body, snapshot, image := []byte("original physical bytes"), []byte("old snapshot"), []byte("image bytes")
-	rewrite := []byte("prepared snapshot")
+	scene := ycrdt.NewDoc("fixture-import")
+	defer scene.Destroy()
+	scene.GetMap("elements").Set("image", ycrdt.NewYMap(map[string]any{"type": "image", "fileId": "asset"}))
+	scene.GetMap("files").Set("asset", asset.String())
+	rewrite, err := ycrdt.EncodeStateAsUpdateV2(scene, nil)
+	require.NoError(t, err)
+	scene.GetMap("files").Set("asset", startingAsset.String())
+	rewriteStarting, err := ycrdt.EncodeStateAsUpdateV2(scene, nil)
+	require.NoError(t, err)
 	key, snapshotKey, assetKey := f.legacyObject(t, body), f.legacyObject(t, snapshot), f.legacyObject(t, image)
 	original := uuid.New()
-	_, err := f.source.Exec(ctx, `INSERT INTO file(id,version,"storageBucketId","externalID","displayName","mimeType",size,"createdBy")
+	_, err = f.source.Exec(ctx, `INSERT INTO file(id,version,"storageBucketId","externalID","displayName","mimeType",size,"createdBy")
  VALUES($1,1,$2,$3,'Fixture file','application/octet-stream',$4,$5)`, original, bucket, key, len(body), user)
 	require.NoError(t, err)
 	visual := f.fileVisual(t, user, "avatar", "/api/private/rest/storage/document/"+original.String(), nil)
@@ -56,8 +65,8 @@ func TestImporterMappedFilesAndInlineDocumentVersion(t *testing.T) {
 	f.exec(t, `UPDATE whiteboard SET "profileId"=$2,"contentPointer"=$3::uuid::text,"contentVersion"=4 WHERE id=$1;
  INSERT INTO import_preparation.document_rewrite VALUES
  ('whiteboard',$1,$4,jsonb_build_array(jsonb_build_object('source_id',$5::uuid,'file_id',$5::uuid)),'{"live":1,"reused":1}',NULL),
- ('callout_contribution_defaults',$6,$4,jsonb_build_array(jsonb_build_object('source_id',$5::uuid,'file_id',$7::uuid)),'{"live":1,"minted":1}',NULL)`,
-		whiteboard, boardProfile, bodyFile, rewrite, asset, defaultID, startingAsset)
+ ('callout_contribution_defaults',$6,$8,jsonb_build_array(jsonb_build_object('source_id',$5::uuid,'file_id',$7::uuid)),'{"live":1,"minted":1}',NULL)`,
+		whiteboard, boardProfile, bodyFile, rewrite, asset, defaultID, startingAsset, rewriteStarting)
 	f.bindDSNs(t)
 	log, err := f.run(t)
 	require.NoError(t, err, string(log))
@@ -72,15 +81,18 @@ func TestImporterMappedFilesAndInlineDocumentVersion(t *testing.T) {
 	require.Equal(t, 1.5, ratio)
 	var version int
 	var copiedAsset uuid.UUID
+	var checkpoint string
 	require.NoError(t, f.target.QueryRow(ctx, `
- SELECT f.content_hash,d.content_version,asset.id FROM document d JOIN file f ON f.id=d.content_file_id
+ SELECT b.name,d.content_version,asset.id FROM document d JOIN file f ON f.id=d.content_file_id JOIN blob b USING(content_hash)
  JOIN entity e ON e.id=d.id
  JOIN file asset ON asset.owner_entity_id=d.id AND asset.id<>f.id AND asset.content_hash=(SELECT content_hash FROM file WHERE id=$3)
- WHERE e.parent_id=$1 AND d.role='response_default' AND f.owner_entity_id=d.id AND f.bucket_id=d.id AND f.created_by=$2`, callout, user, asset).Scan(&digest, &version, &copiedAsset))
+ WHERE e.parent_id=$1 AND d.role='response_default' AND f.owner_entity_id=d.id AND f.bucket_id=d.id AND f.created_by=$2`, callout, user, asset).Scan(&checkpoint, &version, &copiedAsset))
 	require.NotEqual(t, asset, copiedAsset)
 	require.Equal(t, uuid.Version(7), copiedAsset.Version())
-	want = sha256.Sum256(rewrite)
-	require.Equal(t, want[:], digest)
+	saved := ycrdt.NewDoc("saved-import")
+	defer saved.Destroy()
+	require.NoError(t, ycrdt.ApplyUpdateV2(saved, f.storedObject(t, checkpoint), nil))
+	require.Equal(t, copiedAsset.String(), saved.GetMap("files").Get("asset"))
 	require.Equal(t, 1, version)
 	require.NoError(t, f.target.QueryRow(ctx, `SELECT f.content_hash,d.content_version
  FROM document d JOIN file f ON f.id=d.content_file_id

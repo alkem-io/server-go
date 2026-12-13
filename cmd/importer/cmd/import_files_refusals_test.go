@@ -113,11 +113,7 @@ func TestImporterOneFilePerOwner(t *testing.T) {
 		read := ycrdt.NewDoc("read-saved-board")
 		require.NoError(t, ycrdt.ApplyUpdateV2(read, f.storedObject(t, saved), nil))
 		require.Equal(t, file.String(), read.GetMap("files").Get("asset"))
-		if actualPreparation { // the capture holds no bytes for it, so the real preparer removes its locator
-			require.Nil(t, read.GetMap("files").Get("missing"))
-		} else {
-			require.Equal(t, missing.String(), read.GetMap("files").Get("missing"))
-		}
+		require.Nil(t, read.GetMap("files").Get("missing"), "a missing placement cannot leave the original ID")
 		require.Equal(t, external, read.GetMap("files").Get("external"))
 		require.Equal(t, asset.String(), read.GetMap("notes").Get("legacy-id"))
 		read.Destroy()
