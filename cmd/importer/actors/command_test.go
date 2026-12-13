@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"flag"
 	"io"
+	"net/url"
 	"os"
 	"testing"
 
@@ -27,7 +28,7 @@ func TestImporterHelpOmitsConfiguredKratosCredentials(t *testing.T) {
 		require.NoError(t, stderr.Close())
 	})
 
-	const kratosURL = "postgres://test:fixture-password@example.test/kratos"
+	kratosURL := (&url.URL{Scheme: "postgres", User: url.UserPassword("test", "fixture-password"), Host: "example.test", Path: "/kratos"}).String()
 	require.ErrorIs(t, actors.Command(t.Context(), []string{"--help"}, io.Discard, kratosURL, nil), flag.ErrHelp)
 	usage, err := os.ReadFile(stderr.Name())
 	require.NoError(t, err)
