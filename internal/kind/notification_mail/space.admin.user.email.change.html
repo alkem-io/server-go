@@ -1,0 +1,10 @@
+{{define "email_changed_space_admin_single"}}{{template "email_open" .}}Hi{{if .FirstName}} {{.FirstName}}{{end}},<br><br>
+        You're an admin or lead of the {{(index .Spaces 0).Type}} <a style="color:#1d384a; text-decoration: none;" href="{{.Origin}}{{(index .Spaces 0).Path}}">{{(index .Spaces 0).DisplayName}}</a>. The login email of <b>{{.Subject.DisplayName}}</b>, a member there, was changed on Alkemio.
+        <br><br>
+        User: {{.Subject.DisplayName}}<br>
+        Previous email: {{.OldEmail}}<br>
+        New email: {{.NewEmail}}<br>
+        Changed on: {{.Date}}<br>
+        Initiated by: {{.Author.DisplayName}}{{if .SelfInitiated}} (the user themselves){{else}} (a platform administrator){{end}}
+        <br><br>
+        {{template "email_footer" .}}{{end}}

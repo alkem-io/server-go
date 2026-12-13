@@ -63,14 +63,14 @@ var notificationAttempts = map[string]NotificationAttempt{
 			return "", nil, err
 		}
 		resource, author := faces[invite.Resource], faces[invite.Author]
-		name, subject := "invitation", "Invitation to join "+resource.DisplayName
+		name := "invitation"
 		if invite.Type == "organization" {
-			name, subject = "organization_email_invitation", "Invitation to associate with "+resource.DisplayName
+			name = "organization_email_invitation"
 		}
-		payload, err := emailNotice(name, subject, noticeCopy{
+		payload, err := renderNotificationEmail(name, "", liveNoticeMail{Origin: origin, noticeCopy: noticeCopy{
 			Subject: resource, Author: author, Message: invite.Message, Roles: strings.Join(invite.Roles, ", "),
 			SubjectURL: origin + "/home?dialog=invitations", AuthorURL: origin + author.Path,
-		})
+		}})
 		return invite.Address, payload, err
 	},
 }

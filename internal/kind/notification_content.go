@@ -123,7 +123,7 @@ func contentCopy(ctx context.Context, route, origin string, post, author uuid.UU
 		title, body = "New calendar event", actor.DisplayName+" created a calendar event in "+scope.DisplayName
 	case "form":
 		refPost = subjectID
-		title, body = "New Form response in "+scope.DisplayName, actor.DisplayName+" responded to "+subject.DisplayName
+		title, body = "New Form response in "+scope.DisplayName, actor.DisplayName+` responded to "`+subject.DisplayName+`"`
 	case "contribution", "admin_contribution":
 		title, body = "New contribution in "+subject.DisplayName, actor.DisplayName+" added a contribution in "+scope.DisplayName
 		itemType = strings.ToLower(itemType)
@@ -137,7 +137,6 @@ func contentCopy(ctx context.Context, route, origin string, post, author uuid.UU
 	if route == "form_receipt" {
 		mailContent.Date = fact.OccurredAt.UTC().Format("2 January 2006, 15:04 UTC")
 		mailContent.ResponseVisibility = fact.ResponseVisibility
-		mailContent.NoPreferencesLink = true
 	}
 	return renderLiveNotice(origin, liveNotice{title, body, subject.Path, route}, mailContent, refs), nil
 }

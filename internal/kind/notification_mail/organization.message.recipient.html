@@ -1,0 +1,11 @@
+{{define "organization_contact"}}{{template "email_open" .}}Hi {{.FirstName}},<br><br>
+
+          <b>{{.Author.DisplayName}}</b> sent a message to {{.Subject.DisplayName}}:
+          <br>
+          <pre><i>{{.Message}}</i></pre>
+          <br>
+          You can reply to this email to respond directly to {{.Author.FirstName}}.
+          Please keep in mind that this way, your email address will become visible.
+          If you prefer to communicate through Alkemio, click on the envelope icon on {{.Author.DisplayName}}'s profile.<br><br>
+
+        {{template "email_footer" .}}{{end}}

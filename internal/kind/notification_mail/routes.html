@@ -1,0 +1,55 @@
+{{define "invitation"}}{{template "invitation_received" .}}{{end}}
+{{define "email_changed_space_admin"}}{{if eq (len .Spaces) 1}}{{template "email_changed_space_admin_single" .}}{{else}}{{template "email_changed_space_admin_multiple" .}}{{end}}{{end}}
+{{define "associate_application_decided"}}{{if eq .Action "declined"}}{{template "associate_application_declined" .}}{{else}}{{template "associate_application_approved" .}}{{end}}{{end}}
+{{define "associate_invitation_decided"}}{{if eq .Action "declined"}}{{template "associate_invitation_declined" .}}{{else}}{{template "associate_invitation_accepted" .}}{{end}}{{end}}
+{{define "user_invitation_decided"}}{{if eq .Action "declined"}}{{template "user_invitation_declined" .}}{{else}}{{template "user_invitation_accepted" .}}{{end}}{{end}}
+{{define "organization_invitation_decided"}}{{if eq .Action "declined"}}{{template "organization_invitation_declined" .}}{{else}}{{template "organization_invitation_accepted" .}}{{end}}{{end}}
+
+{{define "second_factor"}}{{template "email_open" .}}
+<p>Hi{{if .FirstName}} {{.FirstName}}{{end}},</p>
+<p>Two-step verification on your Alkemio account was changed on {{.Date}}.</p>
+<p>If you did this, or asked Alkemio support to, there's nothing else you need to do.</p>
+<p>If your password no longer works, use "Forgot your password?" on the sign-in page.</p>
+<p>If you did not do this, your account may be compromised: please contact Alkemio support.</p>{{template "email_footer" .}}{{end}}
+{{define "profile_removed"}}{{template "email_open" .}}` + profileRemovedSubject + `{{end}}
+{{define "space_joined"}}{{.Scope.DisplayName}} - Welcome to the Community!{{end}}
+{{define "space_application_declined"}}{{.Author.DisplayName}} declined your application for {{.Scope.DisplayName}}{{end}}
+{{define "associate_application_decided"}}Your application to associate with {{.Scope.DisplayName}} was {{.Action}}{{end}}
+{{define "associate_invitation_decided"}}{{.Target.DisplayName}} {{.Action}} the invitation to associate with {{.Scope.DisplayName}}{{end}}
+{{define "user_invitation_decided"}}{{.Target.DisplayName}} {{.Action}} the invitation to {{.Scope.DisplayName}}{{end}}
+{{define "organization_invitation_decided"}}{{template "user_invitation_decided" .}}{{end}}
+{{define "vc_invitation_declined"}}{{.Author.DisplayName}} declined your invitation{{end}}
+{{define "global_role"}}Global role change on Alkemio: {{.Subject.DisplayName}} - {{.Action}}{{end}}
+{{define "forum_created"}}New discussion created: {{.Subject.DisplayName}}{{end}}
+{{define "reaction"}}{{.Author.DisplayName}} reacted {{.Action}} to your Post "{{.Subject.DisplayName}}" in {{.Scope.DisplayName}}{{end}}
+{{define "poll_owner_vote"}}{{.Scope.DisplayName}}: {{.Author.DisplayName}} voted on your poll{{end}}
+{{define "poll_other_vote"}}{{.Scope.DisplayName}}: {{.Author.DisplayName}} also voted on "{{.Subject.DisplayName}}"{{end}}
+{{define "poll_edited"}}{{.Scope.DisplayName}}: A poll you voted on was updated{{end}}
+{{define "poll_affected"}}{{.Scope.DisplayName}}: Your vote on "{{.Subject.DisplayName}}" was affected{{end}}
+{{define "organization_mention"}}{{.Author.DisplayName}} mentioned {{.Target.DisplayName}} in a comment on Alkemio{{end}}
+{{define "organization_invited_to_space"}}Invitation for {{.Target.DisplayName}} to join {{.Scope.DisplayName}}{{end}}
+{{define "organization_joined_space"}}{{.Target.DisplayName}} has joined {{.Scope.DisplayName}}{{end}}
+{{define "organization_associate_application"}}{{.Target.DisplayName}} applied to associate with {{.Scope.DisplayName}}{{end}}
+{{define "organization_admin_associate_joined"}}{{.Target.DisplayName}} has joined {{.Scope.DisplayName}}{{end}}
+{{define "forum_comment"}}New comment on discussion: {{.Subject.DisplayName}}{{end}}
+{{define "membership_requested"}}{{.Scope.DisplayName}}: Application from {{.Target.FirstName}}{{end}}
+{{define "member_joined"}}{{.ItemType}} "{{.Target.DisplayName}}" joined {{.Scope.DisplayName}}{{end}}
+{{define "admin_contribution"}}{{.Scope.DisplayName}}: New {{.ItemType}} contribution created by {{.Author.FirstName}}{{end}}
+{{define "contribution"}}{{template "admin_contribution" .}}, have a look!{{end}}
+{{define "form"}}{{.Scope.DisplayName}} - New Form response to "{{.Subject.DisplayName}}"{{end}}
+{{define "form_receipt"}}{{.Scope.DisplayName}} - Your response to "{{.Subject.DisplayName}}" was received{{end}}
+{{define "contribution_comment"}}{{.Scope.DisplayName}} - New comment received on the Post "{{.Item.DisplayName}}", have a look!{{end}}
+{{define "callout_comment"}}{{.Scope.DisplayName}} - New comment received on the {{.ItemType}} "{{.Subject.DisplayName}}" by {{.Author.FirstName}}, have a look!{{end}}
+{{define "publication"}}{{.Scope.DisplayName}} - New {{.ItemType}} is published "{{.Subject.DisplayName}}", have a look!{{end}}
+{{define "calendar"}}New {{.Calendar.Type}} scheduled in {{.Scope.DisplayName}}{{end}}
+{{define "calendar_comment"}}New comment on {{.Calendar.Type}}: {{.Subject.DisplayName}}{{end}}
+{{define "invitation_received"}}Invitation to join {{.Scope.DisplayName}}{{end}}
+{{define "user_membership_organization_associate_invitation_received"}}You are invited to associate with {{.Scope.DisplayName}}{{end}}
+{{define "vc_invited"}}Invitation for Virtual Contributor to join {{.Scope.DisplayName}}{{end}}
+`))
+
+// Register the named bodies in the existing MIME encoder's template set and reuse its footer.
+var _ = html.Must(emailTemplates.Parse(`{{define "live_greeting"}}{{if .FirstName}}<p>Hi {{.FirstName}},</p>{{else}}<p>Hello,</p>{{end}}{{end}}
+{{define "live_action"}}<p><a href="{{.SubjectURL}}">HAVE A LOOK!</a></p>{{template "email_footer" .}}{{end}}
+{{define "email_changed_space_admin_multiple"}}{{template "email_open" .}}<p>Hello,</p>{{end}}{{end}}
+{{define "live_action"}}<p><a href="{{.SubjectURL}}">HAVE A LOOK!</a></p>{{template "email_footer" .}}{{end}}

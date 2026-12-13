@@ -1,0 +1,10 @@
+{{define "email_changed_old"}}{{template "email_open" .}}Hi{{if .FirstName}} {{.FirstName}}{{end}},<br><br>
+        The login email address for your Alkemio account was changed on {{.Date}}.
+        <br><br>
+        This change was made by {{if .SelfInitiated}}you{{else}}a platform administrator{{end}}.
+        <br><br>
+        The new login email address is {{.MaskedEmail}}.
+        <br><br>
+        If you did not expect this change, please contact Alkemio support straight away so we can help you secure your account.
+        <br><br>
+        {{template "email_footer" .}}{{end}}

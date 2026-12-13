@@ -167,6 +167,9 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 	html, err := io.ReadAll(quotedprintable.NewReader(digest.Body))
 	require.NoError(t, err)
 	require.Contains(t, string(html), origin+"/?chat="+direct.String())
+	require.Contains(t, string(html), "https://welcome.alkemio.io/email/alkemio-logo.png")
+	require.Contains(t, string(html), "<!--[if mso]>")
+	require.Contains(t, string(html), "<b>Q6 sender</b> — 1")
 	require.NotContains(t, string(html), "synthetic text")
 
 	read := stack.send(t, direct, "q6-direct-then-read", body, http.StatusOK)

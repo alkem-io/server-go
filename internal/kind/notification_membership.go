@@ -54,7 +54,7 @@ func init() {
 		requestCopy("user_membership_organization_associate_invitation_received", "", "Invitation to associate with {scope}", "You have been invited to associate with an organisation"))
 	registerMembership("vc_invited", onMembership("space", "virtual_contributor", "outbound", "", func(s membershipNoticeSource) NotificationAudience {
 		return recipientsAt(s.TargetParent, "admin").users().exceptPush(s.Attribution.Effective)
-	}), requestCopy("vc_invited", "", "Invitation to {scope}", "{target} has been invited to join a space"))
+	}), requestCopy("vc_invited", "", "New VC invitation", "A virtual contributor has been invited to {scope}"))
 	registerMembership("organization_invited_to_space", invitedOrganization, organizationInvitationCopy)
 	registerMembership("user_membership_space_community_joined", spaceMembershipRecipient, spaceMembershipCopy)
 	registerMembership("user_membership_organization_associate_application_decided",
@@ -273,13 +273,24 @@ func decisionCopy(email, suffix string) membershipRender {
 		if fact.Request != nil {
 			refs["requests"] = []uuid.UUID{*fact.Request}
 		}
-		title := "Membership update"
-		if outcome != "" {
-			title = "Membership " + outcome
+		title, body := "Membership update", scope.DisplayName
+		switch email {
+		case "space_joined":
+			title, body = "Welcome to "+scope.DisplayName, "You are now a member of "+scope.DisplayName
+		case "space_application_declined":
+			title, body = "Application declined", "Your application was declined"
+		case "associate_application_decided":
+			title = "Your application to " + scope.DisplayName + " was " + outcome
+			body = "Your application to associate with " + scope.DisplayName + " was " + outcome
+		case "associate_invitation_decided":
+			title = recipient.DisplayName + " " + outcome + " the invitation to associate"
+			body = recipient.DisplayName + " " + outcome + " an invitation to associate with your organisation"
+		case "user_invitation_decided", "organization_invitation_decided":
+			title = "Invitation " + outcome
+			body = recipient.DisplayName + " " + outcome + " the invitation to join " + scope.DisplayName
+		case "vc_invitation_declined":
+			title, body = "Invitation declined", "A virtual contributor invitation was declined in "+scope.DisplayName
 		}
-		if email == "space_joined" {
-			title = "Welcome to " + scope.DisplayName
-		}
-		return renderLiveNotice(origin, liveNotice{title, scope.DisplayName, path, email}, content, refs), nil
+		return renderLiveNotice(origin, liveNotice{title, body, path, email}, content, refs), nil
 	}
 }
