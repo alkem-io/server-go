@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+
+	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
 func TestSetRolesAdminMakesAMemberLeadAndAdminKeepingTheMemberCredential(t *testing.T) {
@@ -78,4 +81,42 @@ func TestSetRolesOrganizationAdminAndOwnerMaximum(t *testing.T) {
 			require.Empty(t, f.roles(t, f.stranger, f.orgAccount))
 		})
 	}
+}
+
+func TestSetRolesSupportManagesOnlyExistingUserAssociates(t *testing.T) {
+	f := newSetRolesFixture(t)
+	f.grant(t, f.admin, entity.PlatformID, "support")
+	for _, actor := range []uuid.UUID{f.admin, f.member, f.outsider} {
+		f.grant(t, actor, f.org, "associate")
+	}
+	otherOrg := inviteOrganization(t, f.pool, f.oowner, "Associated organization")
+	f.grant(t, otherOrg, f.org, "associate")
+	picker := f.candidates(t, f.admin, f.org, "admin", 20, nil)
+	require.Empty(t, picker.Errors)
+	candidates := make([]uuid.UUID, 0, len(picker.Data.Candidates.Edges))
+	for _, edge := range picker.Data.Candidates.Edges {
+		candidates = append(candidates, edge.Node.ID)
+	}
+	require.Contains(t, candidates, f.member)
+	require.NotContains(t, candidates, otherOrg)
+	require.NotContains(t, candidates, f.stranger)
+	requireCode(t, f.setRoles(t, f.admin, f.org, f.stranger, "associate"), "FORBIDDEN")
+	requireCode(t, f.setRoles(t, f.admin, f.org, otherOrg), "FORBIDDEN")
+	for _, role := range []string{"admin", "owner"} {
+		requireCode(t, f.setRoles(t, f.admin, f.org, f.admin, "associate", role), "FORBIDDEN")
+		requireCode(t, f.setRoles(t, f.admin, f.org, otherOrg, "associate", role), "FORBIDDEN")
+		require.Empty(t, f.setRoles(t, f.admin, f.org, f.member, "associate", role).Errors)
+		require.Contains(t, f.roles(t, f.member, f.org), role)
+		require.Empty(t, f.setRoles(t, f.admin, f.org, f.member, "associate").Errors)
+		require.NotContains(t, f.roles(t, f.member, f.org), role)
+	}
+	require.Empty(t, f.setRoles(t, f.admin, f.org, f.member).Errors)
+	require.Empty(t, f.roles(t, f.member, f.org))
+	require.Empty(t, f.setRoles(t, f.oowner, f.org, f.outsider, "associate", "admin").Errors)
+	f.grant(t, f.member, f.org, "associate")
+	require.Empty(t, f.setRoles(t, f.outsider, f.org, f.member, "associate", "admin").Errors)
+	require.Empty(t, f.setRoles(t, f.outsider, f.org, f.member).Errors)
+	require.Empty(t, f.roles(t, f.member, f.org))
+	require.Empty(t, f.setRoles(t, f.outsider, f.org, f.outsider, "associate", "admin", "owner").Errors)
+	require.Contains(t, f.roles(t, f.outsider, f.org), "owner")
 }

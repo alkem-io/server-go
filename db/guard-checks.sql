@@ -4595,7 +4595,14 @@ BEGIN
            WHEN resource_type='document' AND actor_type=ROW('exact','guest')::authz_actor_selector
             AND role::text IN ('guest-contributor','guest-viewer') AND 'invite'=ANY(entry_modes)
            THEN 'PUBLIC_SHARE'::authz_privilege
+           WHEN resource_type='organization' AND actor_type=ROW('exact','user')::authz_actor_selector
+            AND role::text IN ('admin','associate','owner')
+           THEN 'PLATFORM_SUPPORT_ORG_MEMBERSHIP'::authz_privilege
            ELSE 'GRANT'::authz_privilege END)
+  OR (SELECT count(*) FROM credential_allowed_role WHERE resource_type='organization'
+      AND actor_type=ROW('exact','user')::authz_actor_selector AND role::text IN ('admin','associate','owner')
+      AND grant_privilege=CASE WHEN role::text='associate' THEN 'ASSIGN'::authz_privilege
+                              ELSE 'PLATFORM_SUPPORT_ORG_MEMBERSHIP'::authz_privilege END)<>3
   OR (SELECT count(*) FROM credential_allowed_role WHERE resource_type='platform' AND revoke_privilege='PLATFORM_ROLES_ASSIGN')<>30
   OR (SELECT count(*) FROM credential_allowed_role WHERE resource_type='platform' AND revoke_privilege='FEATURE_ROLE_ASSIGN')<>12
  THEN RAISE EXCEPTION 'revoke privilege declarations diverged from their role contract'; END IF;
