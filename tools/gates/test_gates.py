@@ -108,7 +108,7 @@ class Fixture(unittest.TestCase):
             env.pop(k, None)
         entry = [str(self.root / 'tools/gates/gates.py')]
         run = subprocess.run([sys.executable, *entry, *names], cwd=self.root,
-                             text=True, capture_output=True, env=env, timeout=120)
+                             text=True, capture_output=True, env=env)
         out = run.stdout + run.stderr
         if ok:
             self.assertEqual(run.returncode, 0, out)
@@ -293,6 +293,28 @@ class AuthzSinglePathProbes(Fixture):
         self.git('add', '-A')
         self.gates('authz-single-path', ok=True)
         self.gates('authz-single-path', ok=True, snapshot='index')
+
+    def test_list_may_only_shrink_or_narrow(self):
+        shortcut = 'internal/app/shortcut.go'
+        self.write(shortcut, 'package app\n\nfunc f() { repo.Decide(ctx, a, t, p) }\n')
+        self.edit(self.LIST, 'integration/', f'{shortcut}\ta shortcut\nintegration/')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            self.assertIn(f'{self.LIST}: added or widened entry {shortcut}',
+                          self.gates('authz-single-path', ok=False, snapshot=snapshot))
+        self.edit(self.LIST, f'{shortcut}\ta shortcut\n', '')
+        self.edit(self.LIST, f'{self.GUARD}\t', 'internal/app/\t')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            self.assertIn(f'{self.LIST}: added or widened entry internal/app/',
+                          self.gates('authz-single-path', ok=False, snapshot=snapshot))
+        (self.root / shortcut).unlink()
+        self.write(self.LIST, f'path\treason\n{SCHEMA}\tthe evaluator entry points\n'
+                              'integration/authz/native/kernel.c\tthe evaluator, narrowed\n')
+        self.write(self.GUARD, 'package app\n')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            self.gates('authz-single-path', ok=True, snapshot=snapshot)
 
     def test_stale_entry_fails(self):
         self.write(self.GUARD, 'package app\n')

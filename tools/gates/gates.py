@@ -366,8 +366,8 @@ def covers(entry, path):
     return path == entry or (entry.endswith('/') and path.startswith(entry))
 
 
-def gate_authz_single_path(_ctx):
-    """Only the listed paths call the evaluator, and every entry still covers a caller."""
+def gate_authz_single_path(ctx):
+    """Only the listed paths call the evaluator, and the list can shrink or narrow."""
     text = g.head_text(AUTHZ_SINGLE_PATH)
     if text is None:
         raise g.GateError(f'{AUTHZ_SINGLE_PATH}: missing')
@@ -378,6 +378,11 @@ def gate_authz_single_path(_ctx):
              for path, line in calls if not any(covers(entry, path) for entry in listed)]
     fails += [f'{AUTHZ_SINGLE_PATH}: {entry} no longer calls the evaluator; remove it from the list'
               for entry in listed if not any(covers(entry, path) for path, _ in calls)]
+    before = g.base_text(ctx.mb, AUTHZ_SINGLE_PATH)
+    if before is not None:
+        base = authz_single_path_entries(before)
+        fails += [f'{AUTHZ_SINGLE_PATH}: added or widened entry {entry}'
+                  for entry in listed if not any(covers(old, entry) for old in base)]
     return fails
 
 GATES = {'sql-objects': gate_sql_objects, 'kernel-loops': gate_kernel_loops,
