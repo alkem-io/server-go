@@ -57,11 +57,18 @@ SELECT id, actor_id, role, resource_id, resource_type, issued_by, expires_at, cr
 OFFSET (SELECT count(*) * 0 FROM notified);
 
 -- name: RevokeCredentials :many
-DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[]) OR granted_via=sqlc.narg(granted_via)::uuid
-RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role;
+WITH by_id AS (
+ DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[])
+ RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role
+), by_source AS (
+ DELETE FROM credential
+ WHERE granted_via=sqlc.narg(granted_via)::uuid AND NOT COALESCE(id=ANY(sqlc.arg(ids)::uuid[]),false)
+ RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role
+)
+SELECT * FROM by_id UNION ALL SELECT * FROM by_source;
 
 -- name: RevokeCredentialsByID :exec
--- A delete of known credentials by key: RevokeCredentials also matches a source, which reads the whole table.
+-- Delete known credential IDs without looking up a grant source.
 DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: SubspaceParents :many
