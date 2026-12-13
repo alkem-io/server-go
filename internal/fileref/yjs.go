@@ -55,7 +55,10 @@ func boardFiles(doc *yjs.Doc, origin string, visit func(uuid.UUID) uuid.UUID) {
 	elements := doc.GetMap("elements")
 	for key, raw := range elements.Entries() {
 		element, ok := raw.(*yjs.YMap)
-		if !ok || element.Get("isDeleted") == true {
+		if !ok {
+			continue
+		}
+		if deleted, _ := element.Get("isDeleted").(bool); deleted {
 			continue
 		}
 		if fileKey, _ := element.Get("fileId").(string); slices.Contains(removed, fileKey) {
@@ -79,7 +82,7 @@ func memoFiles(folder *yjs.YXmlFragment, origin string, visit func(uuid.UUID) uu
 				value, changed := assetText(node.GetAttribute("src"), origin, visit)
 				switch {
 				case changed && value == "":
-					folder.Delete(yjs.Number(index), 1)
+					folder.Delete(index, 1)
 					continue
 				case changed:
 					node.SetAttribute("src", value)
@@ -117,10 +120,10 @@ func memoTextFiles(node *yjs.YXmlText, origin string, visit func(uuid.UUID) uuid
 			}
 		}
 		if changedAttrs || updated != value {
-			node.Delete(index, yjs.Number(len(utf16.Encode([]rune(value)))))
+			node.Delete(index, len(utf16.Encode([]rune(value))))
 			node.Insert(index, updated, attrs)
 		}
-		index += yjs.Number(len(utf16.Encode([]rune(updated))))
+		index += len(utf16.Encode([]rune(updated)))
 	}
 }
 
