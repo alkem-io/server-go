@@ -59,10 +59,18 @@ func TestCreateDocumentMakesCollaborativeDocuments(t *testing.T) {
 	read(id)
 	require.True(t, row.Draft, "a draft expires after documents/draft_ttl (P7D)")
 
-	id, codes = create(f.admin, map[string]any{"parent": f.officePost, "displayName": "Post memo", "docType": "RICHTEXT", "role": "CONTENT"})
+	_, codes = create(f.admin, map[string]any{"parent": f.officePost, "displayName": "Post memo", "docType": "RICHTEXT", "role": "CONTENT"})
+	require.Equal(t, []string{"CONFLICT"}, codes, "a post's content slot already holding a document takes no second one")
+	var post uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind)
+ SELECT create_entity_with_profile('post',$1,NULL,'Vacant post',NULL,NULL,$2),'document' RETURNING id`, f.space, f.admin).Scan(&post))
+	memo := map[string]any{"parent": post, "displayName": "Post memo", "docType": "RICHTEXT", "role": "CONTENT"}
+	id, codes = create(f.admin, memo)
 	require.Empty(t, codes)
 	read(id)
-	require.Equal(t, []any{"richtext", "content", f.officePost}, []any{row.DocType, row.Role, row.Parent})
+	require.Equal(t, []any{"richtext", "content", post}, []any{row.DocType, row.Role, row.Parent})
+	_, codes = create(f.admin, memo)
+	require.Equal(t, []string{"CONFLICT"}, codes, "the post keeps one content document")
 }
 
 func TestTemplateDraftUsesOwnerCreationOverHTTP(t *testing.T) {

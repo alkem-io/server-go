@@ -86,6 +86,7 @@ type CreateDocumentInput struct {
 	postSnapshot      *preparedPostDocumentCopy
 	stageSnapshot     *PostCopySnapshot
 	parentCreatedInTx bool
+	standalone        bool // createDocument: a post slot must be vacant; ReplacePostDocument fills an occupied one
 }
 
 // NewDocument is a document row createDocument writes.
@@ -138,7 +139,7 @@ var officeTypeByMIME = map[string]string{
 func (s *DocumentService) Create(ctx context.Context, in CreateDocumentInput) (uuid.UUID, error) {
 	var id uuid.UUID
 	var pending PostCopySnapshot
-	in.stageSnapshot = &pending
+	in.stageSnapshot, in.standalone = &pending, true
 	write := func(ctx context.Context, tx Transaction) (err error) {
 		pending = PostCopySnapshot{}
 		if id, err = s.CreateInTx(ctx, tx, in); err != nil || id == uuid.Nil { // a staged first write creates nothing yet
@@ -347,7 +348,7 @@ func creationState(ctx context.Context, documents DocumentCreationRepository, in
 	case requireVacancy && state.ParentType != "post":
 		return state, invalidPostDocument()
 	case state.ParentType == "post" && PostDocumentRole(in.Role).valid():
-		return state, state.Post.admit(PostDocumentRole(in.Role), in.DocType, requireVacancy)
+		return state, state.Post.admit(PostDocumentRole(in.Role), in.DocType, requireVacancy || in.standalone)
 	}
 	return state, nil
 }
