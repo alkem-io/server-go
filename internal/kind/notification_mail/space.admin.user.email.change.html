@@ -8,3 +8,10 @@
         Initiated by: {{.Author.DisplayName}}{{if .SelfInitiated}} (the user themselves){{else}} (a platform administrator){{end}}
         <br><br>
         {{template "email_footer" .}}{{end}}
+
+{{define "email_changed_space_admin_multiple"}}{{template "email_open" .}}
+<p>{{if .FirstName}}Hi {{.FirstName}},{{else}}Hello,{{end}}</p>
+<p>The login email of <b>{{.Subject.DisplayName}}</b>, a member of the following spaces where you're an admin or lead, was changed on Alkemio.</p>
+<ul>{{range .Spaces}}<li><a href="{{$.Origin}}{{.Path}}">{{.DisplayName}}</a></li>{{end}}</ul>
+<p>User: {{.Subject.DisplayName}}<br>Previous email: {{.OldEmail}}<br>New email: {{.NewEmail}}<br>Changed on: {{.Date}}<br>
+Initiated by: {{.Author.DisplayName}}{{if .SelfInitiated}} (the user themselves){{else}} (a platform administrator){{end}}</p>{{template "email_footer" .}}{{end}}

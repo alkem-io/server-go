@@ -1,6 +1,7 @@
 package kind
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -242,6 +243,11 @@ func spaceInvitationOutcomeCopy(s membershipNoticeSource, origin string, faces m
 	}
 }
 
+var membershipDecisionLabels = map[string]struct{ action, outcome string }{
+	"rejected": {action: "declined", outcome: "declined"},
+	"approved": {action: "approved", outcome: "accepted"},
+}
+
 func decisionCopy(email, suffix string) membershipRender {
 	return func(s membershipNoticeSource, origin string, faces map[uuid.UUID]NotificationFace) (NotificationRenderer, error) {
 		resource, target, fact, source := s.Scope, s.Target, s.membershipNoticeFact, s.MembershipNotificationSource
@@ -249,19 +255,14 @@ func decisionCopy(email, suffix string) membershipRender {
 		if scope.DisplayName == "" || recipient.DisplayName == "" {
 			return nil, ErrNotificationSourceRemoved
 		}
-		outcome := fact.State
-		if outcome == "rejected" {
-			outcome = "declined"
-		}
+		labels := membershipDecisionLabels[fact.State]
+		outcome := cmp.Or(labels.action, fact.State)
 		path := scope.Path + suffix
 		content := liveNoticeMail{noticeCopy: noticeCopy{Subject: scope, Author: author, Action: outcome,
 			SubjectURL: origin + path, AuthorURL: origin + author.Path}, Scope: scope, Target: recipient}
 		switch {
 		case fact.RequestKind == "membership_invitation", fact.RequestKind == "membership_application":
-			content.Outcome = outcome
-			if outcome == "approved" {
-				content.Outcome = "accepted"
-			}
+			content.Outcome = cmp.Or(labels.outcome, outcome)
 		case fact.Origin == "direct" && source.RequestKind == "membership_application" && source.RequestState == "approved":
 			// Joining via an approved application also publishes a membership entry fact.
 			content.Outcome = "accepted"

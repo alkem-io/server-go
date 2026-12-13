@@ -100,10 +100,12 @@ func registerNotice(purpose string, recipients func(OutboxEvent, noticeFact) Not
 				}
 				content := noticeCopy{Subject: subject, Author: author, SubjectURL: origin + subject.Path, ActorID: fact.Attribution.Effective}
 				timestamp := fact.CapturePosition
+				dateLayout := "02/01/2006, 15:04:05 UTC"
 				if spec.space {
 					timestamp = fact.OccurredAt
+					dateLayout = "02/01/2006, 15:04:05" // The legacy space template appends UTC.
 				}
-				content.Date = timestamp.UTC().Format("02/01/2006, 15:04:05 UTC")
+				content.Date = timestamp.UTC().Format(dateLayout)
 				render = renderNotice(event, spec, content, origin)
 			}
 			return render(ctx, input)

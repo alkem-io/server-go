@@ -4,8 +4,8 @@
           <br>
           <pre><i>{{.Message}}</i></pre>
           <br>
-          You can reply to this email to respond directly to {{.Author.FirstName}}.
+          {{if .ReplyTo}}You can reply to this email to respond directly to {{.Author.FirstName}}.
           Please keep in mind that this way, your email address will become visible.
-          If you prefer to communicate through Alkemio, click on the envelope icon on {{.Author.DisplayName}}'s profile.<br><br>
+          If you prefer to communicate through Alkemio, click on the envelope icon on {{.Author.DisplayName}}'s profile.<br><br>{{end}}
 
         {{template "email_footer" .}}{{end}}
