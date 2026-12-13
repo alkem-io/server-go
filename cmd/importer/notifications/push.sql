@@ -10,11 +10,13 @@ INSERT INTO push_subscription(id,user_id,transport_id,endpoint,keys,user_agent,s
  SELECT id,user_id,(SELECT id FROM attribute_type WHERE namespace='push' AND name='transport.webpush'),
   endpoint,keys,user_agent,status,last_active_at,created_at
  FROM import_webpush WHERE refusal IS NULL;
+-- No owner check: the classifier keeps a token out of admitted.device_push_token unless its user is admitted
+-- (rule device-push-token-user-missing), and the user family writes every admitted user. A missing owner would be an
+-- importer defect, which the user_id foreign key reports by failing the import.
 CREATE TEMP TABLE import_native ON COMMIT DROP AS
- SELECT t.*,CASE WHEN u.id IS NULL THEN 'missing_user' WHEN t.platform NOT IN ('ios','android') THEN 'unknown_platform' END refusal
+ SELECT t.*,CASE WHEN t.platform NOT IN ('ios','android') THEN 'unknown_platform' END refusal
  FROM jsonb_to_recordset($1::jsonb->'native') AS t(id uuid,user_id uuid,token text,platform text,
-  last_active_at timestamptz,created_at timestamptz)
- LEFT JOIN "user" u ON u.id=t.user_id;
+  last_active_at timestamptz,created_at timestamptz);
 INSERT INTO push_subscription(id,user_id,transport_id,endpoint,status,last_active_at,created_at)
  SELECT n.id,n.user_id,a.id,n.token,'active',n.last_active_at,n.created_at
  FROM import_native n JOIN attribute_type a ON a.namespace='push'
