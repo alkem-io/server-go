@@ -39,7 +39,7 @@ import (
 // free internal listener address.
 func fileEnv(t *testing.T) *httpadapter.UploadTokenCodec {
 	t.Helper()
-	t.Setenv("FILE_INTERNAL_ADDRESS", reserveAddress(t))
+	t.Setenv("FILE_INTERNAL_ADDRESS", freeAddress(t))
 	t.Setenv("FILE_REPLICA_INTERVAL", "10s")
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
@@ -123,7 +123,7 @@ func TestUploadStoresTheTicketFileOnce(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"allowed":true}`))
 	}))
-	_, port, err := net.SplitHostPort(reserveAddress(t))
+	_, port, err := net.SplitHostPort(freeAddress(t))
 	require.NoError(t, err)
 	databaseURL, err := url.Parse(pool.Config().ConnString())
 	require.NoError(t, err)
@@ -313,10 +313,11 @@ func serveFileTestContainerLogged(t *testing.T, port string, logger *zap.Logger)
 	return base
 }
 
-// fileContainerEnv reserves the public port for an in-process server until it takes over the listener.
+// fileContainerEnv points a file container at the test database, one fs target, a stub core and the cache directory; it
+// returns the public port.
 func fileContainerEnv(t *testing.T, pool *pgxpool.Pool, storageRoot, cacheDirectory string) string {
 	t.Helper()
-	return configureFileContainer(t, pool, storageRoot, cacheDirectory, reserveAddress(t))
+	return configureFileContainer(t, pool, storageRoot, cacheDirectory, freeAddress(t))
 }
 
 // fileProcessEnv selects two distinct ports below the ephemeral range. The child binds both after the probes close.

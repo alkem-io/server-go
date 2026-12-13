@@ -6210,7 +6210,7 @@ INSERT INTO public.fact_type (fact_id,entity_type,default_value,machine,value_ki
  ('comments_enabled','post','(boolean,t,,)',DEFAULT,'boolean'),
  ('discussion_privacy','post','(string,,,authenticated)',DEFAULT,'string'),
  ('draft_filter','post','(string,,,published)','post','string'),
- ('content_update','document','(string,,,admins)',DEFAULT,'string'),
+ ('content_update','document','(string,,,contributors)',DEFAULT,'string'),
  ('lifecycle_state','membership_request',DEFAULT,DEFAULT,'string'),
  ('who_may_read','virtual_contributor','(string,,,host_community)',DEFAULT,'string'),
  ('response_readers','post',DEFAULT,DEFAULT,'string'),
@@ -6250,7 +6250,7 @@ INSERT INTO public.template_kind (kind,body_root_type,section_name,choice_set_na
 -- template_slot: types/template_slot.tsv (5 rows)
 INSERT INTO public.template_slot (slot,owner_type,kind,owner_root,level,inherit_slot) VALUES
  ('space_l0','platform','space','false','0',NULL),
- ('subspace','platform','space','false','1',NULL),
+ ('subspace','platform','space','false',NULL,NULL),
  ('subspace_default','space','space','true','1','subspace'),
  ('tutorials','platform','space','false',NULL,NULL),
  ('vc_knowledge','platform','space','false',NULL,NULL);

@@ -89,6 +89,11 @@ func (r membershipRoles) RevokeEntryDependents(ctx context.Context, actor, resou
 	return deleted, mapErr(err)
 }
 
+func (r membershipRoles) OffererCanInvite(ctx context.Context, resource, offerer uuid.UUID) (bool, error) {
+	can, err := r.q.OffererCanInvite(ctx, sqlc.OffererCanInviteParams{Resource: resource, Offerer: offerer})
+	return can, mapErr(err)
+}
+
 func (r membershipRoles) ActorFacts(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]app.ActorFact, error) {
 	rows, err := r.q.RoleChangeActorFacts(ctx, ids)
 	if err != nil {

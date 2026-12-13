@@ -233,9 +233,6 @@ func (s *PostService) CreatePost(ctx context.Context, input CreatePostInput) (*C
 		if err != nil {
 			return err
 		}
-		if err := recheckResponseDefault(ctx, tx, in.Parent, in.responseDefault); err != nil {
-			return err
-		}
 		if source != nil {
 			source.documentCopies = prepared
 		}
@@ -424,9 +421,6 @@ func postCreationInput(in *CreatePostInput) (creationPostData, string, error) {
 func (in CreatePostInput) admit(ctx context.Context, r PostCreationRepository, child, acknowledged string, embedded bool) (*PostCreationParent, error) {
 	parent, err := authorizePostCreation(ctx, r, in.Parent, child, acknowledged, embedded)
 	if err != nil {
-		return nil, err
-	}
-	if err := checkMemoDefault(in.responseDefault, parent); err != nil {
 		return nil, err
 	}
 	return parent, in.board.admitParent(parent)
@@ -1061,6 +1055,8 @@ func validateBlueprintLink(ctx context.Context, r PostCreationRepository, role s
 	return nil
 }
 
+var ErrDuplicatePollOption = errors.New("poll options must be unique")
+
 func validatePollBlueprint(schemas *kind.Schemas, set postBlueprintChoiceSet) error {
 	normalized, err := schemas.Normalize("attribute_type_settings", "core/poll_option", set.Settings)
 	if err != nil {
@@ -1072,6 +1068,13 @@ func validatePollBlueprint(schemas *kind.Schemas, set postBlueprintChoiceSet) er
 	}
 	if settings.Max != 0 && settings.Max < settings.Min {
 		return domain.ErrInvalid
+	}
+	options := make(map[string]bool, len(set.Values))
+	for _, option := range set.Values {
+		if options[option.Value] {
+			return ErrDuplicatePollOption
+		}
+		options[option.Value] = true
 	}
 	return nil
 }

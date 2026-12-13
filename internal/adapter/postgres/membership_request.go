@@ -515,7 +515,7 @@ func pageMembershipRows(ctx context.Context, bound *BoundStore, query app.Subtre
 		}
 	}
 	if scope.MembershipRequestFields != nil {
-		params.SummaryPrivilege = sqlc.NullAuthzPrivilege{AuthzPrivilege: credential.PrivilegeRead, Valid: true}
+		params.SummaryPrivilege = sqlc.NullAuthzPrivilege{AuthzPrivilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()), Valid: true}
 	}
 	open, err := readViewerOpenRequests(ctx, bound.q, params)
 	if err != nil {

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Source gates: SQL object growth, kernel loops, query-plan exceptions.
+"""Source gates: SQL object growth, kernel loops, query-plan exceptions, direct evaluator calls.
 
-usage: gates.py [all|sql-objects|kernel-loops|sql-plan-baseline] ...   (exit 1 on any FAIL)
+usage: gates.py [all|sql-objects|kernel-loops|sql-plan-baseline|authz-single-path] ...   (exit 1 on any FAIL)
 Each gate prints 'PASS <gate>' or one 'FAIL <gate>: …' line per violation. Inputs and their provenance are
 described in gatelib.py.
 """
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -307,8 +308,85 @@ def gate_sql_plan_baseline(ctx):
             for line in sorted(after_rows - allowed)]
 
 
+# Only the files listed here reach the authorization evaluator; everything else asks the guard (AGENTS.md rule 5).
+AUTHZ_SINGLE_PATH = 'tools/gates/authz-single-path.tsv'
+# The SQL entry points count in any file type, Go strings included (sqlc output and the scope package hold their SQL
+# there); the Go entry point counts in Go code only.
+EVALUATOR_SQL = re.compile(r'\b(?:authz_evaluate|authz_evaluate_bound|authz_subtree_batch|authz_holders'
+                           r'|authz_file_access|matrix_media_access|authz_native_check)\s*\(', re.I)
+EVALUATOR_GO = re.compile(r'\.Decide\s*\(')
+SQL_COMMENT = re.compile(r'--[^\n]*|/\*.*?(?:\*/|\Z)', re.S)
+GO_LITERAL = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|`[^`]*`?|"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])*\'?', re.S)
+
+
+def go_blanked(text):
+    """Two copies of Go source with every character but a newline blanked: (comments, comments and literals)."""
+    comments, literals = [], []
+    last = 0
+    for m in GO_LITERAL.finditer(text):
+        blank = re.sub(r'[^\n]', ' ', m.group())
+        comments += [text[last:m.start()], blank if m.group()[0] == '/' else m.group()]
+        literals += [text[last:m.start()], blank]
+        last = m.end()
+    return ''.join(comments + [text[last:]]), ''.join(literals + [text[last:]])
+
+
+def evaluator_calls():
+    """Find evaluator calls in the tracked snapshot, apart from tests and Markdown."""
+    where = ['--cached'] if g.INDEX else []
+    r = subprocess.run(['git', '-C', str(g.ROOT), 'grep', '-l', '-z', '-I', '-i', '-F', '-e', 'authz_',
+                        '-e', 'matrix_media_access', '-e', '.Decide', *where], capture_output=True, env=g.GIT_ENV)
+    if r.returncode not in (0, 1):
+        raise g.GateError(f"git grep: {r.stderr.decode('utf-8', 'surrogateescape').strip()}")
+    calls = []
+    for path in filter(None, r.stdout.decode('utf-8', 'surrogateescape').split('\0')):
+        name = path.rsplit('/', 1)[-1]
+        if name.endswith(('_test.go', '.md')) or (name.startswith('test_') and name.endswith('.py')):
+            continue
+        text = g.head_text(path)
+        sql_text, code = go_blanked(text) if name.endswith(('.go', '.c', '.h')) else (text, text)
+        sql_text = SQL_COMMENT.sub(lambda comment: re.sub(r'[^\n]', ' ', comment.group()), sql_text)
+        found = list(EVALUATOR_SQL.finditer(sql_text))
+        if name.endswith('.go'):
+            found.extend(EVALUATOR_GO.finditer(code))
+        calls += sorted((path, text.count('\n', 0, m.start()) + 1) for m in found)
+    return calls
+
+
+def authz_single_path_entries(text):
+    listed = []
+    for row in g.read_tsv(text, AUTHZ_SINGLE_PATH, ('path', 'reason')):
+        if not (row['path'] or '').strip() or not (row['reason'] or '').strip():
+            raise g.GateError(f'{AUTHZ_SINGLE_PATH}: entry {row["path"]!r} without a reason')
+        listed.append(row['path'])
+    return listed
+
+
+def covers(entry, path):
+    return path == entry or (entry.endswith('/') and path.startswith(entry))
+
+
+def gate_authz_single_path(ctx):
+    """Only the listed paths call the evaluator, and the list can shrink or narrow."""
+    text = g.head_text(AUTHZ_SINGLE_PATH)
+    if text is None:
+        raise g.GateError(f'{AUTHZ_SINGLE_PATH}: missing')
+    listed = authz_single_path_entries(text)
+    calls = evaluator_calls()
+    fails = [f'{path}:{line}: calls the authorization evaluator directly; only the files in {AUTHZ_SINGLE_PATH} '
+             'may, everything else asks the guard (AGENTS.md rule 5)'
+             for path, line in calls if not any(covers(entry, path) for entry in listed)]
+    fails += [f'{AUTHZ_SINGLE_PATH}: {entry} no longer calls the evaluator; remove it from the list'
+              for entry in listed if not any(covers(entry, path) for path, _ in calls)]
+    before = g.base_text(ctx.mb, AUTHZ_SINGLE_PATH)
+    if before is not None:
+        base = authz_single_path_entries(before)
+        fails += [f'{AUTHZ_SINGLE_PATH}: added or widened entry {entry}'
+                  for entry in listed if not any(covers(old, entry) for old in base)]
+    return fails
+
 GATES = {'sql-objects': gate_sql_objects, 'kernel-loops': gate_kernel_loops,
-         'sql-plan-baseline': gate_sql_plan_baseline}
+         'sql-plan-baseline': gate_sql_plan_baseline, 'authz-single-path': gate_authz_single_path}
 
 
 def gate_names(argv):
