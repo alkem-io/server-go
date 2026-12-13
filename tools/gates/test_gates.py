@@ -225,10 +225,12 @@ class AuthzSinglePathProbes(Fixture):
 
     def test_new_query_inside_a_listed_prefix_passes(self):
         queries = 'internal/adapter/postgres/queries/'
+        self.git('checkout', '-q', 'develop')
         self.edit(self.LIST, 'integration/', f'{queries}\tauthorized queries\nintegration/')
         self.write(queries + 'first.sql', 'SELECT authz_evaluate(demands, false);\n')
         self.git('add', '-A')
         self.commit('Allow the query directory')
+        self.branch('t1.2-probe')
         self.write(queries + 'next.sql', 'SELECT authz_evaluate(demands, false);\n')
         self.git('add', '-A')
         for snapshot in ('worktree', 'index'):
