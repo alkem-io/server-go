@@ -106,7 +106,7 @@ func TestMemoMarkdownUnsupportedNestedContentNeverReturnsPartialMarkdown(t *test
 			p.Push(ycrdt.ArrayAny{content})
 			content.Insert(0, "must not leak", ycrdt.Object{})
 			addBadMemoPath(root, strings.TrimPrefix(tc.path+"/"+tc.leaf, "/"), tc.attr)
-			md, err := renderSavedMemo(t.Context(), doc)
+			md, err := renderSavedMemo(t.Context(), doc, defaultMaxDocBytes)
 			if !errors.Is(err, ErrSavedContent) || md != "" {
 				t.Fatalf("invalid nested memo should fail closed; got %q, %v", md, err)
 			}
@@ -230,7 +230,7 @@ func TestMemoMarkdownRendersUnderlinedTextAndReturnsImageID(t *testing.T) {
 	image.SetAttribute("src", file.String())
 	image.SetAttribute("alt", "diagram")
 	var found []string
-	markdown, err := renderSavedMemo(t.Context(), doc, func(src string) { found = append(found, src) })
+	markdown, err := renderSavedMemo(t.Context(), doc, defaultMaxDocBytes, func(src string) { found = append(found, src) })
 	if want := "plain **bold**![diagram](/api/files/" + file.String() + ")"; err != nil || markdown != want {
 		t.Fatalf("got %q, %v; want %q", markdown, err, want)
 	}

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -25,19 +26,24 @@ func NewMemoMarkdownReader(metadata port.MetadataStore, checkpoints persistence.
 			return "", err
 		}
 		defer doc.Destroy()
-		return renderSavedMemo(ctx, doc)
+		return renderSavedMemo(ctx, doc, maxBytes)
 	}
 }
 
-func renderSavedMemo(ctx context.Context, doc *ycrdt.Doc, collect ...func(string)) (string, error) {
-	return serializeMemoMarkdown(ctx, doc, memoRenderLimits, collect...)
+// renderSavedMemo bounds the Markdown by MAX_DOC_BYTES, the size a memo can be initialized and edited to.
+func renderSavedMemo(ctx context.Context, doc *ycrdt.Doc, maxBytes int, collect ...func(string)) (string, error) {
+	limits := memoRenderLimits
+	if limits.bytes = maxBytes; maxBytes <= 0 {
+		limits.bytes = math.MaxInt
+	}
+	return serializeMemoMarkdown(ctx, doc, limits, collect...)
 }
 
 const memoBlankLine = "\u00a0"
 
 type memoMarkdownLimits struct{ depth, nodes, bytes int }
 
-var memoRenderLimits = memoMarkdownLimits{depth: 32, nodes: 16 << 10, bytes: 2 << 20}
+var memoRenderLimits = memoMarkdownLimits{depth: 32, nodes: 16 << 10}
 
 type memoMarkdown struct {
 	ctx     context.Context //nolint:containedctx // Lifetime is one bounded renderer traversal.

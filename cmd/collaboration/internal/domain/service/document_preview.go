@@ -255,7 +255,7 @@ func (p documentPreview) render(ctx context.Context, id uuid.UUID, c previewCand
 		}
 	}
 	if c.kind == model.ContentTypeMemo {
-		md, err := renderSavedMemo(ctx, doc, src.collect)
+		md, err := renderSavedMemo(ctx, doc, p.saved.maxBytes, src.collect)
 		if err != nil {
 			return nil, nil, logging.Diagnostic("project memo Markdown").Wrap(err)
 		}

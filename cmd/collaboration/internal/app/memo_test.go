@@ -7,12 +7,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	ycrdt "github.com/antst/go-yjs/crdt"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	httpAdapter "github.com/alkem-io/server-go/cmd/collaboration/internal/adapter/inbound/http"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/config"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/service"
@@ -47,6 +51,29 @@ func TestMemoReaderCapsBlobBeforeDecoding(t *testing.T) {
 	}
 	if cfg.FileService.MaxUploadSize != 30<<20 {
 		t.Fatal("memo reader changed the room checkpoint configuration")
+	}
+}
+
+// TestLargeMemoInitializesAndReadsBack: a memo initialized above the former 2 MiB Markdown budget, within MAX_DOC_BYTES,
+// reads back whole.
+func TestLargeMemoInitializesAndReadsBack(t *testing.T) {
+	var saved atomic.Pointer[[]byte]
+	deps, cfg := memoFixtureDeps(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(*saved.Load()) })
+	handler := buildMemoHandler(deps, nil, cfg.Limits.MaxDocBytes)
+	httpAdapter.MountMemoInitialization(handler, func(uuid.UUID) {}, cfg.Limits.MaxDocBytes)
+	paragraph := strings.Repeat("large memo text ", 2<<10)
+	initial := httptest.NewRecorder()
+	handler.ServeHTTP(initial, httptest.NewRequest(http.MethodPost, "/internal/memos/initial-state",
+		strings.NewReader(strings.Repeat(paragraph+"\n\n", 96))))
+	if initial.Code != http.StatusOK {
+		t.Fatalf("3 MiB memo initialization: %d", initial.Code)
+	}
+	update := initial.Body.Bytes()
+	saved.Store(&update)
+	read := httptest.NewRecorder()
+	handler.ServeHTTP(read, httptest.NewRequest(http.MethodGet, testMemoRoute, nil))
+	if read.Code != http.StatusOK || strings.Count(read.Body.String(), "large memo text") != 96*(2<<10) {
+		t.Fatalf("initialized memo read back: %d, %d bytes", read.Code, read.Body.Len())
 	}
 }
 
