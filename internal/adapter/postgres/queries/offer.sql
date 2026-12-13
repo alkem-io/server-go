@@ -61,8 +61,8 @@ SELECT count(c.id) FILTER (WHERE c.actor_id=sqlc.arg(actor)::uuid
  AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()))>0 AS held,
  COALESCE(r.use_limit<=count(DISTINCT c.actor_id),false)::boolean AS used_up,
  EXISTS(SELECT FROM credential h WHERE h.actor_id=sqlc.arg(actor)::uuid AND h.resource_id=sqlc.arg(target)::uuid
-   AND h.role::public.authz_relation=sqlc.arg(entry_role)::text::public.authz_relation)::boolean AS entry_held
-FROM membership_request r LEFT JOIN credential c ON c.granted_via=r.id
+   AND h.role=sqlc.arg(entry_role)::text::public.authz_credential_role)::boolean AS entry_held
+FROM membership_request r LEFT JOIN credential c ON c.granted_via=sqlc.arg(offer)::uuid
 WHERE r.id=sqlc.arg(offer)::uuid AND r.state='open'
  AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp())
 GROUP BY r.id;

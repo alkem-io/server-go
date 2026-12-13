@@ -242,8 +242,15 @@ func (q *Queries) RefreshSubspaceInviter(ctx context.Context, arg RefreshSubspac
 }
 
 const RevokeCredentials = `-- name: RevokeCredentials :many
-DELETE FROM credential WHERE id=ANY($1::uuid[]) OR granted_via=$2::uuid
-RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role
+WITH by_id AS (
+ DELETE FROM credential WHERE id=ANY($1::uuid[])
+ RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role
+), by_source AS (
+ DELETE FROM credential
+ WHERE granted_via=$2::uuid AND NOT COALESCE(id=ANY($1::uuid[]),false)
+ RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role
+)
+SELECT id, actor_id, resource_id, resource_type, role FROM by_id UNION ALL SELECT id, actor_id, resource_id, resource_type, role FROM by_source
 `
 
 type RevokeCredentialsParams struct {
@@ -289,7 +296,7 @@ const RevokeCredentialsByID = `-- name: RevokeCredentialsByID :exec
 DELETE FROM credential WHERE id=ANY($1::uuid[])
 `
 
-// A delete of known credentials by key: RevokeCredentials also matches a source, which reads the whole table.
+// Delete known credential IDs without looking up a grant source.
 func (q *Queries) RevokeCredentialsByID(ctx context.Context, ids []uuid.UUID) error {
 	_, err := q.db.Exec(ctx, RevokeCredentialsByID, ids)
 	return err
