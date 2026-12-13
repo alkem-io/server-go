@@ -6210,7 +6210,7 @@ INSERT INTO public.fact_type (fact_id,entity_type,default_value,machine,value_ki
  ('comments_enabled','post','(boolean,t,,)',DEFAULT,'boolean'),
  ('discussion_privacy','post','(string,,,authenticated)',DEFAULT,'string'),
  ('draft_filter','post','(string,,,published)','post','string'),
- ('content_update','document','(string,,,admins)',DEFAULT,'string'),
+ ('content_update','document','(string,,,contributors)',DEFAULT,'string'),
  ('lifecycle_state','membership_request',DEFAULT,DEFAULT,'string'),
  ('who_may_read','virtual_contributor','(string,,,host_community)',DEFAULT,'string'),
  ('response_readers','post',DEFAULT,DEFAULT,'string'),
