@@ -71,7 +71,7 @@ func TestImportedSpacesAndConfigHTTPMatrix(t *testing.T) {
 		testkit.WriteImportFixtureDSN(t, filepath.Join(f.Dir, name), pool)
 	}
 	command := exec.CommandContext(t.Context(), f.Binary, "import", "--source-dsn-file", filepath.Join(f.Dir, "source.dsn"),
-		"--target-dsn-file", filepath.Join(f.Dir, "target.dsn"), "--out", f.Output,
+		"--target-dsn-file", filepath.Join(f.Dir, "target.dsn"), "--kratos-database", f.KratosDSN, "--out", f.Output,
 		"--file-storage-config", filepath.Join(f.Dir, "storage.json"), "--legacy-storage-file", filepath.Join(f.Dir, "legacy-storage.json")) // #nosec G204 -- built repository importer with isolated synthetic source and empty target.
 	output, err := command.CombinedOutput()
 	require.NoError(t, err, string(output))

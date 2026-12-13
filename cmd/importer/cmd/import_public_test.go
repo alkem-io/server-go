@@ -43,7 +43,7 @@ import (
 )
 
 type importFixture struct {
-	source, target            *pgxpool.Pool
+	source, target, kratos    *pgxpool.Pool
 	root, dir, binary, output string
 	users                     []importUser
 	spaces                    []uuid.UUID
@@ -686,7 +686,8 @@ func (f *importFixture) addOrganization(t *testing.T, title, handle, settings, m
 func newImportFixture(t *testing.T, titles ...string) *importFixture {
 	t.Helper()
 	shared := testkit.NewPublicImportFixture(t, titles...)
-	f := &importFixture{source: shared.Source, target: shared.Target, root: shared.Root,
+	t.Setenv("KRATOS_DATABASE_URL", shared.KratosDSN)
+	f := &importFixture{source: shared.Source, target: shared.Target, kratos: shared.Kratos, root: shared.Root,
 		dir: shared.Dir, binary: shared.Binary, output: shared.Output, users: shared.Users, spaces: shared.Spaces, catalog: shared.Catalog}
 	return f
 }
@@ -2769,7 +2770,7 @@ func TestImporterOpensSynapseCaptureReadOnly(t *testing.T) {
 
 		"--file-storage-config", filepath.Join(f.dir, "storage.json"), "--legacy-storage-file", filepath.Join(f.dir, "legacy-storage.json"),
 		"--synapse-dsn-file", captureDSN,
-	}, &stdout, func(inputs actors.Inputs) []actors.Family {
+	}, &stdout, os.Getenv("KRATOS_DATABASE_URL"), func(inputs actors.Inputs) []actors.Family {
 		return []actors.Family{func(ctx context.Context, _, _ pgx.Tx, _ actors.Report) error {
 			return inputs.Synapse.QueryRow(ctx, `SHOW transaction_read_only`).Scan(&readOnly)
 		}}

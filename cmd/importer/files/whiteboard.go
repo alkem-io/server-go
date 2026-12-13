@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/alkem-io/server-go/cmd/importer/receipt"
+	"github.com/alkem-io/server-go/internal/fileref"
 )
 
 // PrepareDocuments runs the offline whiteboard and memo preparer (cmd/importer/offline/wb-rehome) with node when the
@@ -227,17 +228,17 @@ func remapDocumentImages(snapshot []byte, memo bool, destinations map[uuid.UUID]
 	}
 	locate := func(value any) (string, bool) {
 		locator, _ := value.(string)
-		id, managed := managedFileID(locator, true, origins)
+		ref, managed := fileref.ParseLegacyAsset(locator, origins)
 		if !managed {
 			return "", false
 		}
-		destination := destinations[id]
+		destination := destinations[ref.ID]
 		if destination == uuid.Nil {
 			return "", true
 		}
 		replacement := destination.String()
-		if strings.HasPrefix(locator, "/api/files/") {
-			replacement = rehomeTextLocator(locator, destination)
+		if strings.HasPrefix(locator, fileref.Prefix) {
+			replacement = ref.Canonical(destination)
 		}
 		return replacement, replacement != locator
 	}
@@ -251,7 +252,7 @@ func remapDocumentImages(snapshot []byte, memo bool, destinations map[uuid.UUID]
 		files := doc.GetMap("files")
 		for key, original := range files.Entries() {
 			locator, _ := original.(string)
-			if _, managed := managedFileID(locator, true, origins); managed && !live[key] {
+			if _, managed := fileref.ParseLegacyAsset(locator, origins); managed && !live[key] {
 				files.Delete(key)
 				changed = true
 				result.unused++
@@ -303,9 +304,9 @@ func verifyDocumentImages(snapshot []byte, memo bool, destinations map[uuid.UUID
 	bad := false
 	check := func(value any) {
 		locator, _ := value.(string)
-		if id, managed := managedFileID(locator, true, origins); managed {
-			bad = bad || !owned[id]
-			files[id] = true
+		if ref, managed := fileref.ParseLegacyAsset(locator, origins); managed {
+			bad = bad || !owned[ref.ID]
+			files[ref.ID] = true
 		}
 	}
 	if memo {
