@@ -43,7 +43,7 @@ func (s *OIDCProvider) Register(ctx context.Context, m *ClientRegistration) (*Re
 	}
 	for i := range rows {
 		if rows[i].Broker && rows[i].admits(m) {
-			hc, err := s.ensure(ctx, &rows[i], false)
+			hc, err := s.ensure(ctx, &rows[i])
 			if err != nil {
 				return nil, err
 			}
@@ -61,8 +61,7 @@ func (r *OIDCClientRow) admits(m *ClientRegistration) bool {
 		m.ClientURI == c.ClientURI && m.LogoURI == c.LogoURI && m.TosURI == c.TosURI && m.PolicyURI == c.PolicyURI
 }
 
-// EnsureProvisioned creates missing non-broker clients. The Analytics declarations also replace mismatched
-// registrations for their fixed IDs when Core takes over a legacy Hydra database.
+// EnsureProvisioned reconciles Hydra registrations for the non-broker declarations.
 func (s *OIDCProvider) EnsureProvisioned(ctx context.Context) error {
 	rows, err := s.Clients.OIDCClients(ctx)
 	if err != nil {
@@ -72,17 +71,15 @@ func (s *OIDCProvider) EnsureProvisioned(ctx context.Context) error {
 		if rows[i].Broker {
 			continue
 		}
-		id := rows[i].Client.ClientID
-		reconcile := id == "ecosystem-analytics" || id == "ecosystem-analytics-local"
-		if _, err := s.ensure(ctx, &rows[i], reconcile); err != nil {
-			return fmt.Errorf("provision %s: %w", id, err)
+		if _, err := s.ensure(ctx, &rows[i]); err != nil {
+			return fmt.Errorf("provision %s: %w", rows[i].Client.ClientID, err)
 		}
 	}
 	return nil
 }
 
 // ensure reads the fixed client ID again to settle a create conflict or an unknown create outcome.
-func (s *OIDCProvider) ensure(ctx context.Context, row *OIDCClientRow, reconcile bool) (*HydraClient, error) {
+func (s *OIDCProvider) ensure(ctx context.Context, row *OIDCClientRow) (*HydraClient, error) {
 	got, err := s.Hydra.Client(ctx, row.Client.ClientID)
 	if errors.Is(err, domain.ErrNotFound) {
 		created, cerr := s.Hydra.CreateClient(ctx, row.providerClient())
@@ -98,16 +95,14 @@ func (s *OIDCProvider) ensure(ctx context.Context, row *OIDCClientRow, reconcile
 	if sameClient(row, got) {
 		return got, nil
 	}
-	if reconcile {
-		updated, err := s.Hydra.UpdateClient(ctx, row.providerClient())
-		if err != nil {
-			return nil, err
-		}
-		if sameClient(row, updated) {
-			return updated, nil
-		}
+	updated, err := s.Hydra.UpdateClient(ctx, row.providerClient())
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("provider client %s differs from its declaration: %w", row.Client.ClientID, domain.ErrConflict)
+	if !sameClient(row, updated) {
+		return nil, fmt.Errorf("provider client %s differs from its declaration: %w", row.Client.ClientID, domain.ErrConflict)
+	}
+	return updated, nil
 }
 
 func (r *OIDCClientRow) providerClient() *HydraClient {

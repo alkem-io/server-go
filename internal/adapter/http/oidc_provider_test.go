@@ -943,11 +943,12 @@ func TestMountedOIDCBrokerOneClientPerRowAndRefusesMismatches(t *testing.T) {
 	require.Equal(t, "element-x-android@26.10.0", h.storedClient("element-x-android").Metadata[policyMeta])
 	h.hydra.clients["element-x-android"]["redirect_uris"] = []any{"https://evil.test/"}
 	result := h.do(http.MethodPost, "/api/oidc/register", "", elementXRegistration())
-	require.Equal(t, http.StatusInternalServerError, result.status, "a differing provider client is never adopted")
-	require.Contains(t, string(result.body), "server_error")
+	require.Equal(t, http.StatusCreated, result.status)
+	require.Equal(t, elementXRegistration().RedirectURIs, h.storedClient("element-x-android").RedirectURIs)
+	require.Equal(t, 1, h.hydra.updates, "broker registration updates the existing client")
 }
 
-func TestOIDCProvisioningIsTheOneProvisionerAndFailsClosedOnMismatch(t *testing.T) {
+func TestOIDCProvisioningReusesAndReconcilesClients(t *testing.T) {
 	h := newOIDCHarness(t)
 	ctx := context.Background()
 	h.hydra.precreate = true
@@ -968,10 +969,12 @@ func TestOIDCProvisioningIsTheOneProvisionerAndFailsClosedOnMismatch(t *testing.
 
 	require.Equal(t, "10m0s", h.hydra.clients["alkemio-web-go"]["refresh_token_grant_access_token_lifespan"])
 	h.hydra.clients["alkemio-web-go"]["refresh_token_grant_refresh_token_lifespan"] = "720h0m0s"
-	require.ErrorIs(t, h.svc.EnsureProvisioned(ctx), domain.ErrConflict, "a provider-side lifespan change is refused")
-	h.hydra.clients["alkemio-web-go"]["refresh_token_grant_refresh_token_lifespan"] = "336h0m0s"
+	require.NoError(t, h.svc.EnsureProvisioned(ctx))
+	require.Equal(t, "336h", h.storedClient("alkemio-web-go").RefreshRefreshTokenLifespan)
 	h.hydra.clients["alkemio-web-go"]["metadata"] = map[string]any{}
-	require.Error(t, h.svc.EnsureProvisioned(ctx), "a client without core provenance is refused, not adopted")
+	require.NoError(t, h.svc.EnsureProvisioned(ctx))
+	require.Equal(t, "alkemio-web-go@1", h.storedClient("alkemio-web-go").Metadata[policyMeta])
+	require.Equal(t, 2, h.hydra.updates)
 
 	require.Equal(t, "https://hydra.test/logout/accept?O1", h.do(http.MethodGet, "/api/oidc/logout?logout_challenge=O1", "", nil).header.Get("Location"))
 }

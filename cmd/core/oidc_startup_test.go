@@ -18,14 +18,18 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit/consumers"
 )
 
-func TestStartupRefusesAProviderClientThatDiffersFromItsDeclaration(t *testing.T) {
+func TestStartupFailsWhenHydraRejectsClientReconciliation(t *testing.T) {
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	store := postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	registry, err := postgres.LoadRegistry(ctx, pgscope.New(pool), kind.GeneratedMirror(), consumers.Core(ctx, t, postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())))
 	require.NoError(t, err)
 	store.SetRegistry(registry)
-	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		_, _ = io.WriteString(w, `{"client_id":"alkemio-web-go","client_name":"Alkemio Web (Go BFF)","redirect_uris":["https://elsewhere.test/cb"]}`)
 	}))
 	defer hydra.Close()
@@ -37,5 +41,5 @@ func TestStartupRefusesAProviderClientThatDiffersFromItsDeclaration(t *testing.T
 	cfg.Identity.OIDCPlaceholders = map[string]string{"public_origin": "http://core.test", "synapse_public_url": "http://synapse.test",
 		"synapse_client_secret": "s3cret", "element_web_origin": "http://element.test"}
 	_, err = buildIdentityRuntime(ctx, cfg, store, postgres.NewIdentityLookups(pgscope.NewIdentityQueries(pgscope.New(pool)), store), zap.NewNop())
-	require.ErrorContains(t, err, "differs from its declaration", "a client core did not provision is never adopted")
+	require.ErrorContains(t, err, "hydra PUT /admin/clients/alkemio-web-go: unexpected status 502")
 }

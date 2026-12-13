@@ -56,7 +56,7 @@ Core does not accept arbitrary OAuth2 clients. Every client is a declared row: a
 | `element-classic-android` | Provisioned at startup | Matrix SSO login bridge for Element Classic | none |
 | `element-web-hosted`, `element-x-android` | Registration broker | Stock Element clients that register themselves | none |
 
-At startup Core creates missing clients in Hydra and checks existing clients against their declarations. Core updates mismatched Ecosystem Analytics registrations in place, including the policy metadata, when reusing a Hydra database. A mismatch on another declared client stops startup (`internal/app/oidc_clients.go`).
+Core uses the same provisioning path at startup and when accepting a broker registration. It creates missing Hydra clients, reuses matching clients and updates mismatched clients in place to match their declarations and policy metadata (`internal/app/oidc_clients.go`).
 
 For hosted Ecosystem Analytics, pass the app's client secret to Core as `ECOSYSTEM_ANALYTICS_OIDC_CLIENT_SECRET`. Core uses `ECOSYSTEM_ANALYTICS_PUBLIC_URL` (default `https://ecosystem-analytics.alkem.io`) for the callback and logout URLs.
 
