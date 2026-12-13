@@ -158,6 +158,16 @@ WHERE kind='outbox' AND options->'bindings' ? 'notifications'`)
 		require.NoError(t, active.loadPublicConfig(ctx, store, &cfg))
 		require.NotNil(t, active.notificationDelivery)
 		require.Equal(t, fixtureDeliveryPolicy, active.notificationDelivery.Policy)
+		// NOTIFICATIONS_DISABLED removes the intake binding and with it the worker.
+		off := cfg
+		off.Notifications.Disabled = true
+		disabled, err := buildSpacesServices(ctx, pool, store, &off, zap.NewNop())
+		require.NoError(t, err)
+		intake := func(b kind.Binding) bool { return b.Capability == app.NotificationCapability }
+		require.True(t, slices.ContainsFunc(active.outbox.bindings, intake))
+		require.False(t, slices.ContainsFunc(disabled.outbox.bindings, intake))
+		require.NoError(t, disabled.loadPublicConfig(ctx, store, &off))
+		require.Nil(t, disabled.notificationDelivery)
 		var to string
 		require.NoError(t, pool.QueryRow(ctx, `SELECT email FROM "user" WHERE id=$1`, recipient).Scan(&to))
 		_, err = pool.Exec(ctx, `SELECT setval(pg_get_serial_sequence('outbox','id'),('x'||substr(md5($1),1,12))::bit(48)::bigint * 1000 + 1,false)`, recipient.String())

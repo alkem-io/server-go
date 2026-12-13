@@ -281,7 +281,7 @@ Transports are configured per deployment (`cmd/core/notification_transports.go`)
 | Push (iOS) | APNs | `internal/adapter/push/apns.go` |
 | Push (Android) | FCM | `internal/adapter/push/fcm.go` |
 
-Core refuses to start when a purpose bound to an active fact uses email and SMTP is not configured, or uses push and no push sender is configured. An email address on the block list is suppressed rather than sent.
+Core refuses to start when a purpose bound to an active fact uses email and SMTP is not configured, or uses push and no push sender is configured. An email address on the block list is suppressed rather than sent. Setting `NOTIFICATIONS_DISABLED=true` (default `false`) stops notification creation: the intake consumer and the delivery worker do not start, and the outbox keeps feeding every other consumer.
 
 ### Push devices
 
