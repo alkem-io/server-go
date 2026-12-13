@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/alkem-io/server-go/cmd/importer/classify"
+	"github.com/alkem-io/server-go/cmd/importer/files"
 	"github.com/alkem-io/server-go/cmd/importer/idmap"
 	"github.com/alkem-io/server-go/cmd/importer/receipt"
 	"github.com/alkem-io/server-go/cmd/importer/virtualcontributors"
@@ -31,10 +32,11 @@ func ImportJSON(ctx context.Context, source, target pgx.Tx, report Report, sourc
 var spaceSourcePreparation string
 
 type Inputs struct {
-	FileStorage   string
-	LegacyStorage string
-	Synapse       pgx.Tx
-	PersonaKeys   virtualcontributors.Keys
+	FileStorage     string
+	LegacyStorage   string
+	PreparedStorage *files.PreparedStorage
+	Synapse         pgx.Tx
+	PersonaKeys     virtualcontributors.Keys
 }
 
 //nolint:gocyclo // one linear operator command: flags, inputs, empty-target refusal, source preparation, migration
@@ -44,8 +46,9 @@ func Command(ctx context.Context, args []string, out io.Writer, registry func(In
 	targetFile := flags.String("target-dsn-file", "", "empty target database DSN file")
 	sourceFile := flags.String("source-dsn-file", "", "fresh disposable f155 restore DSN file")
 	output := flags.String("out", "", "private counts, skipped/altered IDs and whole run time")
-	fileStorage := flags.String("file-storage-config", "", "native file storage targets JSON: every migrated and new blob is written to each")
+	fileStorage := flags.String("file-storage-config", "", "native file storage targets JSON: all configured targets carry every published blob")
 	legacyStorage := flags.String("legacy-storage-file", "", "legacy storage JSON: the legacy volume, the legacy replicas (empty for none) and their ledger DSN file")
+	preparedStorage := flags.String("pre-migrated-storage-config", "", "operator config for sealed native storage and the read-only mapping database")
 	synapseFile := flags.String("synapse-dsn-file", "", "read-only same-capture Synapse database DSN file")
 	legacyKeyFile := flags.String("legacy-encryption-key-file", "", "private 0600 file containing the raw 32-byte legacy encryption key")
 	targetKeyFile := flags.String("target-secretbox-key-file", "", "private 0600 file containing SECRETBOX_KEYS JSON for SECRETBOX_ACTIVE_VERSION")
@@ -53,9 +56,22 @@ func Command(ctx context.Context, args []string, out io.Writer, registry func(In
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	for name, value := range map[string]string{"source-dsn-file": *sourceFile, "target-dsn-file": *targetFile, "out": *output, "file-storage-config": *fileStorage, "legacy-storage-file": *legacyStorage} {
+	for name, value := range map[string]string{"source-dsn-file": *sourceFile, "target-dsn-file": *targetFile, "out": *output, "file-storage-config": *fileStorage} {
 		if value == "" {
 			return fmt.Errorf("import: -%s is required", name)
+		}
+	}
+	if *preparedStorage == "" && *legacyStorage == "" {
+		return fmt.Errorf("import: -legacy-storage-file is required without -pre-migrated-storage-config")
+	}
+	if *preparedStorage != "" && *legacyStorage != "" {
+		return fmt.Errorf("import: choose one of -legacy-storage-file and -pre-migrated-storage-config")
+	}
+	inputs := Inputs{FileStorage: *fileStorage, LegacyStorage: *legacyStorage}
+	if *preparedStorage != "" {
+		inputs.PreparedStorage, err = files.ReadPreparedStorage(*preparedStorage, *fileStorage)
+		if err != nil {
+			return err
 		}
 	}
 	keys, err := readPersonaKeys(*legacyKeyFile, *targetKeyFile)
@@ -68,7 +84,7 @@ func Command(ctx context.Context, args []string, out io.Writer, registry func(In
 		return err
 	}
 	defer source.Close()
-	inputs := Inputs{FileStorage: *fileStorage, LegacyStorage: *legacyStorage, PersonaKeys: keys}
+	inputs.PersonaKeys = keys
 	if *synapseFile != "" {
 		synapse, err := importConnection(ctx, *synapseFile)
 		if err != nil {

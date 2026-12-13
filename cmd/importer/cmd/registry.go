@@ -103,7 +103,7 @@ func registeredFamilies(inputs actors.Inputs, timezone string, inbox config.Inbo
 						return err
 					}
 				}
-				copied, err := files.Import(ctx, source, target, inputs.FileStorage, inputs.LegacyStorage, inputs.Synapse != nil)
+				copied, err := files.Import(ctx, source, target, inputs.FileStorage, inputs.LegacyStorage, inputs.PreparedStorage, inputs.Synapse != nil)
 				if err != nil {
 					return err
 				}

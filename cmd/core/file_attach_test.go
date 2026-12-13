@@ -890,6 +890,10 @@ func TestSpaceTemplateCopiesLegacySharedVisualsAndPreservesExternalLinks(t *test
  SELECT $1,a.id,$2,$3,$4 FROM attribute_type a WHERE a.namespace='core.link_role' AND a.name='website'`, body, external, description, f.admin)
 		return err
 	}))
+	sourceLocator := uuid.New()
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO link(id,owner_entity_id,role,uri,file_id,created_by)
+ VALUES($1,$2,link_protocol_role('mxc_avatar'),'mxc://core/'||$1::uuid,$3,$4)`, sourceLocator, body, source, f.admin)
+	require.NoError(t, err)
 	blueprint := map[string]any{"v": 1, "root": "space", "nodes": []any{map[string]any{
 		"key": "space", "parent": nil, "type": "space", "profile": map[string]any{"display_name": "Clone shared template visuals"},
 	}}}
@@ -897,7 +901,7 @@ func TestSpaceTemplateCopiesLegacySharedVisualsAndPreservesExternalLinks(t *test
 		return f.do(t, f.admin, `mutation($input:CreateSpaceInput!){createSpace(input:$input){node{id}}}`,
 			map[string]any{"input": map[string]any{"parent": f.space, "template": template, "blueprint": blueprint}})
 	}
-	_, err := f.pool.Exec(t.Context(), `ALTER TABLE storage_bucket ALTER COLUMN quota_bytes SET DEFAULT 3`)
+	_, err = f.pool.Exec(t.Context(), `ALTER TABLE storage_bucket ALTER COLUMN quota_bytes SET DEFAULT 3`)
 	require.NoError(t, err)
 	refused := create()
 	require.Equal(t, []string{"VALIDATION"}, refused.codes(), "%+v", refused.Errors)
@@ -944,6 +948,11 @@ func TestSpaceTemplateCopiesLegacySharedVisualsAndPreservesExternalLinks(t *test
 		present, _ := f.ownerRow(t, owner, file)
 		require.True(t, present)
 	}
+	var locator, locatorFile uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT id,file_id FROM link
+ WHERE owner_entity_id=$1 AND role=link_protocol_role('mxc_avatar')`, owner).Scan(&locator, &locatorFile))
+	require.NotEqual(t, sourceLocator, locator)
+	require.Equal(t, avatar, locatorFile)
 	var count int
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM file WHERE bucket_id=entity_bucket($1)`, owner).Scan(&count))
 	require.Equal(t, 4, count, "two visual uses and two link sources, each charged as one file row")

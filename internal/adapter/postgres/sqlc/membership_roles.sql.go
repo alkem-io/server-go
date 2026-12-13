@@ -106,6 +106,26 @@ func (q *Queries) DirectCandidates(ctx context.Context, arg DirectCandidatesPara
 	return items, nil
 }
 
+const OffererCanInvite = `-- name: OffererCanInvite :one
+SELECT EXISTS(
+  SELECT FROM public.authz_holders(ARRAY[$1::uuid],
+         ARRAY['INVITE']::public.authz_privilege[],ARRAY['held']::public.authz_subject_match[],ARRAY[$2::uuid])
+)::boolean AS can_invite
+`
+
+type OffererCanInviteParams struct {
+	Resource uuid.UUID
+	Offerer  uuid.UUID
+}
+
+// The offer's standing on an organization: the offering actor still holds INVITE on it (legacy role.set.service.ts:2582-2643).
+func (q *Queries) OffererCanInvite(ctx context.Context, arg OffererCanInviteParams) (bool, error) {
+	row := q.db.QueryRow(ctx, OffererCanInvite, arg.Resource, arg.Offerer)
+	var can_invite bool
+	err := row.Scan(&can_invite)
+	return can_invite, err
+}
+
 const RevokeEntryDependents = `-- name: RevokeEntryDependents :many
 WITH dependents AS MATERIALIZED (
  SELECT (k.demand).role AS role FROM authz_credential_role_selection(ARRAY(
