@@ -62,6 +62,14 @@ For hosted Ecosystem Analytics, pass the app's client secret to Core as `ECOSYST
 
 The Matrix clients share the `matrix-device` consent rule: a grant must contain the Matrix API scope and exactly one device scope, and the device is recorded as a grant family that can be listed and revoked.
 
+#### Cut over existing Analytics registrations
+
+When reusing a Hydra database with legacy Analytics clients, complete these steps before starting Core with the new declarations.
+
+1. Keep the hosted app's client secret in the deployment secret store and pass it to Core.
+2. Retire the legacy Hydra Maester `OAuth2Client` resources for `ecosystem-analytics` and `ecosystem-analytics-local`. Let the controller finish its cleanup. If either legacy registration remains, remove that exact ID through Hydra's private admin API with `DELETE /admin/clients/{id}`. Verify the retired IDs return `404` from `GET /admin/clients/{id}`.
+3. Start Core so it can provision the clients with its policy metadata. Verify the hosted and local sign-ins for the clients configured on that deployment. Existing Analytics users may need to sign in again.
+
 ### Core's OIDC endpoints
 
 All are registered in `internal/adapter/http/router.go`.
