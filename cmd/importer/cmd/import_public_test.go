@@ -2494,7 +2494,10 @@ func TestImporterHistoricalAuditPublicCommand(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), f.binary, "import", "--source-dsn-file", filepath.Join(f.dir, "source.dsn"), "--target-dsn-file", filepath.Join(f.dir, "target.dsn"), "--out", f.output, "--file-storage-config", filepath.Join(f.dir, "storage.json"), "--legacy-storage-file", filepath.Join(f.dir, "legacy-storage.json")) // #nosec G204 -- built importer and private synthetic fixture paths.
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
-	require.Equal(t, "import complete\n", string(output))
+	// The log carries each area's counts and no identifier; the private receipt keeps the identifiers.
+	require.True(t, strings.HasSuffix(string(output), "\nimport complete\n"), string(output))
+	require.Contains(t, string(output), "\nFIL02/unused read=")
+	require.NotRegexp(t, `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`, string(output))
 	require.NoError(t, f.source.QueryRow(t.Context(), snapshot).Scan(&after))
 	require.Equal(t, before, after)
 	// No audit payload-schema row; the exact payload is pinned below.

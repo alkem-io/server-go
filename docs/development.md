@@ -84,7 +84,7 @@ containers. In host mode, add `-f deploy/local/compose.host.yml` and start Core 
 `deploy/local/update.sh` pulls, migrates and restarts the stack. Elasticsearch is opt-in through the Compose
 profile `search`.
 
-`deploy/import` holds the SQL and restore script that prepare a legacy database as importer input, and
+`deploy/import` holds the restore of the sealed f155 legacy archive with its replay and curation SQL, and
 `deploy/elasticsearch` the API key definition for the search alias and its indices.
 
 ## Configuration
@@ -240,15 +240,50 @@ rejects that list in production mode.
 `cmd/importer` copies data from the legacy Alkemio platform into an empty database of this server. It is an
 offline tool: Core never imports or runs it.
 
-The source is a disposable PostgreSQL restore of a legacy database, prepared with the scripts in
-`deploy/import`. `importer import` takes an empty target database and runs its migration. Flags name files
-holding the source and target connection strings, storage configuration and encryption keys (see
-`cmd/importer/actors/command.go`).
+The source is a PostgreSQL copy of a legacy Core database at 144 or more TypeORM migrations. It can be a restore of
+a capture or of a distilled capture; the dev and acceptance imports use a distilled one, whose dropped rows never
+reach the receipt. The import writes to its source (the space preparation, the whiteboard and memo preparation and
+the migration map), so give each run a copy of its own. `importer import` takes an empty target database and runs
+its migration. Flags name files holding the source and target connection strings, storage configuration and
+encryption keys (see `cmd/importer/actors/command.go`).
+
+The scripts in `deploy/import` fit one source only. `restore-f155.sh` restores the sealed acceptance archive and
+brings it from 140 to 144 migrations with `f155-replay.sql`. `post-details-source-preparation.sql` then curates
+that archive's phase names: it checks that archive's exact counts and stops on any other source. Do not run it on
+another capture; the importer's classification refuses a flow-state tag that names no state of its flow
+(`classify/rules/tagset.sql`).
+
+Virtual contributors can carry encrypted settings: an assistant id or an API key. When any does, pass
+`--legacy-encryption-key-file` and, for API keys, `--target-secretbox-key-file`; the import refuses to start without
+them. The legacy key file holds 32 raw bytes: the legacy server's `ENCRYPTION_KEY`, or, where that was never set,
+the default `security.encryption_key` of its `alkemio.yml`, base64-decoded. The target key file holds Core's
+`SECRETBOX_KEYS` JSON, with `SECRETBOX_ACTIVE_VERSION` set in the environment. Do not strip these settings from the
+source instead: the contributors would then arrive without their credentials.
+
+Kratos identities keep their legacy ids, which the imported users bind to. Restore the legacy Kratos archive into an
+empty database with `restore-kratos.sh` (in the importer image under `/import`; it shortens names longer than
+Kratos allows), or keep Kratos on the legacy Kratos database in place, as acceptance does.
 
 The import runs as an ordered list of families defined in `cmd/importer/cmd/registry.go`: actors, spaces,
 catalogues, templates, accounts, membership, credentials, posts, rooms, audit entries, profiles, files, room
 history, notifications, API keys and final content rewrites. Each family has its own package under
-`cmd/importer/`. The run writes a report with counts and the identifiers of skipped or altered rows.
+`cmd/importer/`. The run writes a private report (`--out`) with counts and the identifiers of skipped or altered
+rows, and prints each area's counts and refusal counts, without identifiers, to standard output for the job log.
+
+Before the families, `importer import` runs the whiteboard and memo preparation when the source has no
+`import_preparation.document_rewrite` table: it runs `node` on `cmd/importer/offline/wb-rehome/rehome.cjs`, which
+reads every whiteboard and memo body under its legacy key and records the embedded images each document uses.
+Without that record, every embedded image would be dropped as unused. The preparer also removes each reference to a
+file that can never exist: one whose legacy file record is absent, or whose object the complete volume and replica
+inventories (or the pre-migrated mapping's `missing` status) prove absent. The import gives the preparer the list of
+those keys; an incomplete inventory or a read error fails the import as before. A whiteboard keeps the image element,
+which Excalidraw draws as its missing-image placeholder; a memo image becomes its alt text; external URLs are kept.
+`FIL03/<kind>_removed_image_refs` counts the removed references by reason, and the private receipt names the documents.
+
+`--document-preparer` names the script; the default is `/opt/wb-rehome/rehome.cjs`, where the importer image carries
+it with Node. To run from a checkout, run `npm ci` in that directory and pass
+`--document-preparer cmd/importer/offline/wb-rehome/rehome.cjs`. If Node or the script is missing or the preparer
+fails, the import stops before it touches the target. A preparation table that already exists is used as it is.
 
 Chats are imported as far as they are valid (`cmd/importer/rooms/`). A group chat is kept while it has at
 least one member and a non-empty title; a title that is too long is shortened and reported. When the legacy
@@ -300,17 +335,18 @@ the existing missing-bytes disposition. A missing map entry for a SHA3 or CIDv0 
 mismatch, or an invalid ready row fails the run. The report counts prepared keys in the existing legacy inventory
 categories and counts distinct reused blobs under `EXT02/pre_migrated_unique_blobs`.
 
-Use the prepared replicas for the offline whiteboard and memo step too. Run the existing Node preparer from
-`cmd/importer/offline/wb-rehome` after installing its locked dependencies. The staging command reads and verifies
-only source document bodies and writes them under their legacy keys in a new private directory.
+With prepared storage, the import first stages the document bodies from the prepared replicas into a private
+temporary directory for the preparer. The import is one command:
 
 ```sh
-importer stage-document-snapshots --source-dsn-file source.dsn \
-  --file-storage-config targets.json --pre-migrated-storage-config prepared.json --out-dir snapshot-bodies
-node rehome.cjs source.dsn source.dsn snapshot-bodies prepared.json
 importer import --source-dsn-file source.dsn --target-dsn-file target.dsn \
   --file-storage-config targets.json --pre-migrated-storage-config prepared.json --out receipt.json
 ```
+
+The separate steps remain valid as a manual alternative: `importer stage-document-snapshots` with the same source DSN,
+storage targets and prepared config and `--out-dir snapshot-bodies`, then `node rehome.cjs source.dsn source.dsn
+snapshot-bodies prepared.json`, then the import above. Run by hand without the key list, the preparer removes
+only references to files with no legacy record.
 
 Pass the usual capture-specific Synapse and encryption inputs when needed. A ready snapshot that cannot be
 read or verified stops staging. The importer still writes any new bytes it generates, including rewritten bodies.
@@ -459,7 +495,7 @@ user `65532`.
 | `file` | `/bin/alkemio-file` | Linked dynamically against libvips, which the runtime layer carries. Port 4003. |
 | `collaboration` | `/bin/alkemio-collaboration` | CGO-free. Port 4006. |
 | `migration` | `/bin/alkemio-migrate` | Built `FROM scratch` with CA certificates. |
-| `importer` | `/bin/alkemio-importer` | libvips runtime, plus the import SQL and the Kratos restore script under `/import`. |
+| `importer` | `/bin/alkemio-importer` | libvips and Node runtime, the import SQL and the Kratos restore script under `/import`, and the whiteboard and memo preparer with its locked dependencies under `/opt/wb-rehome`. |
 | `kratos-capture` | `/bin/kratos-capture` | Distroless static runtime. |
 
 The CGO-free binaries are cross-compiled on the build platform. The File and importer binaries are

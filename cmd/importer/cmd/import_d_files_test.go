@@ -54,8 +54,6 @@ func TestImporterMappedFilesAndInlineDocumentVersion(t *testing.T) {
  settings=jsonb_set(settings,'{contribution,allowedTypes}','["whiteboard"]') WHERE id=$5`,
 		whiteboard, user, defaultID, startingBoard(t, inline), callout)
 	f.exec(t, `UPDATE whiteboard SET "profileId"=$2,"contentPointer"=$3::uuid::text,"contentVersion"=4 WHERE id=$1;
- CREATE SCHEMA import_preparation;
- CREATE TABLE import_preparation.document_rewrite(source_table text,source_id uuid,snapshot bytea,assets jsonb,counts jsonb,refusal text);
  INSERT INTO import_preparation.document_rewrite VALUES
  ('whiteboard',$1,$4,jsonb_build_array(jsonb_build_object('source_id',$5::uuid,'file_id',$5::uuid)),'{"live":1,"reused":1}',NULL),
  ('callout_contribution_defaults',$6,$4,jsonb_build_array(jsonb_build_object('source_id',$5::uuid,'file_id',$7::uuid)),'{"live":1,"minted":1}',NULL)`,

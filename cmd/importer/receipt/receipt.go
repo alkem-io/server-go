@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -110,7 +114,9 @@ func (r Report) Refuse(area, reason string, ids ...uuid.UUID) {
 	r[area] = entry
 }
 
-func Write(path string, report Report, elapsed time.Duration, census map[string]map[string]int64, trial bool) error {
+// Write writes the private receipt to path, then each area's counts and refusal counts, without identifiers, to out:
+// the job log shows what the import dropped.
+func Write(path string, out io.Writer, report Report, elapsed time.Duration, census map[string]map[string]int64, trial bool) error {
 	data, err := json.MarshalIndent(struct {
 		Counts      Report
 		WallSeconds float64
@@ -129,7 +135,20 @@ func Write(path string, report Report, elapsed time.Duration, census map[string]
 	if err = errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	if err := os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	var summary strings.Builder
+	for _, area := range slices.Sorted(maps.Keys(report)) {
+		count := report[area]
+		fmt.Fprintf(&summary, "%s read=%d written=%d skipped=%d", area, count.Read, count.Written, count.Skipped)
+		for _, reason := range slices.Sorted(maps.Keys(count.Refusals)) {
+			fmt.Fprintf(&summary, " %s=%d", reason, count.Refusals[reason].Count)
+		}
+		summary.WriteByte('\n')
+	}
+	_, err = io.WriteString(out, summary.String())
+	return err
 }
 
 func ImportJSON(ctx context.Context, source, target pgx.Tx, report Report, sourceSQL, writeSQL, reportCursor string, sourceArgs ...any) error {

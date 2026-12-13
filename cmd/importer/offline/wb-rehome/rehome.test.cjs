@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { encodeSnapshot, decodeSnapshot } = require('@excalidraw-yjs/excalidraw/headless');
 const Y = require('yjs');
-const { documentId, indexFiles, rewriteSnapshot, rewriteMemo } = require('./rehome.cjs');
+const { documentId, indexFiles, readSnapshot, rewriteSnapshot, rewriteMemo } = require('./rehome.cjs');
 
 const sources = assets => assets.map(({ source_id, file_id }) => ({ source_id, file_id }));
 
@@ -33,7 +33,7 @@ test('keeps separately named file IDs even on the same blob and preserves the sc
     { id: other, bucket: 'away', blob: 'other-blob' },
   ]);
   const result = rewriteSnapshot(original, files);
-  assert.deepEqual(result.counters, { live: 5, locatorless: 1, missingFile: 0 });
+  assert.deepEqual(result.counters, { live: 5, locatorless: 1, missingFile: 0, absentBytes: 0 });
   assert.deepEqual(sources(result.assets), [
     { source_id: foreign, file_id: foreign },
     { source_id: sibling, file_id: sibling },
@@ -127,4 +127,78 @@ test('scopes owner substitutions and missing-file fallback to the admitted white
   assert.equal(prepared.external, external);
   assert.deepEqual({ ...decodeSnapshot(publish(staged, { [original]: copied })).assets },
     { local: copied, external, missing });
+});
+
+test('removes a whiteboard locator whose file has no bytes or no row and keeps its element and the present image', () => {
+  const kept = '11111111-1111-4111-8111-111111111111';
+  const lost = '22222222-2222-4222-8222-222222222222';
+  const unknown = '33333333-3333-4333-8333-333333333333';
+  const external = 'https://external.fixture/picture.png';
+  const locators = { kept, lost: '/api/files/' + lost, unknown, external };
+  const elements = Object.keys(locators).map((fileId, i) => (
+    { id: 'element-' + fileId, type: 'image', fileId, index: 'a' + i, isDeleted: false }
+  ));
+  elements.push({ id: 'arrow', type: 'arrow', index: 'a9', isDeleted: false, endBinding: { elementId: 'element-lost' } });
+  const original = encodeSnapshot({ elements, assets: locators, appState: {} });
+  const files = indexFiles([{ id: kept, blob: 'kept-blob' }, { id: lost, blob: 'lost-blob' }]);
+  const result = rewriteSnapshot(original, files, [], new Set(['lost-blob']));
+  assert.deepEqual(result.counters, { live: 4, locatorless: 1, missingFile: 1, absentBytes: 1 });
+  assert.deepEqual(sources(result.assets), [{ source_id: kept, file_id: kept }]);
+  const saved = decodeSnapshot(publish(result));
+  assert.deepEqual({ ...saved.assets }, { kept, external });
+  assert.deepEqual(saved.elements.map(e => e.id), elements.map(e => e.id), 'every element stays, the arrow bound to it too');
+});
+
+test('replaces a memo image whose file has no bytes by its alt text and keeps the present image', () => {
+  const kept = '11111111-1111-4111-8111-111111111111';
+  const lost = '22222222-2222-4222-8222-222222222222';
+  const doc = new Y.Doc();
+  const saved = new Y.Doc();
+  try {
+    const paragraph = new Y.XmlElement('paragraph');
+    doc.getXmlFragment('default').push([paragraph]);
+    const text = new Y.XmlText();
+    const present = new Y.XmlElement('image');
+    const missing = new Y.XmlElement('image');
+    const silent = new Y.XmlElement('image');
+    paragraph.push([text, present, missing, silent]);
+    text.insert(0, 'before ');
+    present.setAttribute('src', '/api/files/' + kept);
+    missing.setAttribute('src', '/api/files/' + lost);
+    missing.setAttribute('alt', 'lost caption');
+    silent.setAttribute('src', lost);
+    const files = indexFiles([{ id: kept, blob: 'kept-blob' }, { id: lost, blob: 'lost-blob' }]);
+    const result = rewriteMemo(Y.encodeStateAsUpdateV2(doc), files, [], new Set(['lost-blob']));
+    assert.deepEqual(result.counters, { live: 3, locatorless: 0, missingFile: 0, absentBytes: 2 });
+    assert.deepEqual(sources(result.assets), [{ source_id: kept, file_id: kept }]);
+    Y.applyUpdateV2(saved, publish(result));
+    const images = saved.getXmlFragment('default').querySelectorAll('image');
+    assert.deepEqual(images.map(image => image.getAttribute('src')), ['/api/files/' + kept]);
+    assert.equal(saved.getXmlFragment('default').get(0).toString(),
+      '<paragraph>before <image src="/api/files/' + kept + '"></image>lost caption</paragraph>');
+  } finally {
+    saved.destroy();
+    doc.destroy();
+  }
+});
+
+test('an absent body is counted, but a present body that cannot be read fails the preparation', async () => {
+  const fs = require('node:fs/promises');
+  const os = require('node:os');
+  const path = require('node:path');
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'rehome-tree-')));
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'rehome-outside-'));
+  try {
+    await fs.writeFile(path.join(root, 'present'), 'body');
+    await fs.mkdir(path.join(root, 'unreadable'));
+    await fs.writeFile(path.join(outside, 'secret'), 'outside');
+    await fs.symlink(path.join(outside, 'secret'), path.join(root, 'escape'));
+    assert.deepEqual(await readSnapshot(root, 'present'), Buffer.from('body'));
+    assert.equal(await readSnapshot(root, 'absent'), null);
+    await assert.rejects(readSnapshot(root, 'unreadable'), { code: 'EISDIR' });
+    await assert.rejects(readSnapshot(root, 'escape'), /outside the file tree/);
+  } finally {
+    await fs.rm(root, { recursive: true });
+    await fs.rm(outside, { recursive: true });
+  }
 });
