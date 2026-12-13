@@ -31,7 +31,7 @@ const (
 	maxAssetPixels  = 3 << 20
 	maxPaintBytes   = 8 << 20
 	// Deleted elements are history and never drawn. Each live one is decoded before the deadline applies: four
-	// parallel renders of 15,000 measured above the collaboration pod's 1 GiB, 10,000 about 750 MB.
+	// parallel renders of 15,000 live elements measured 0.80-1.07 GB, of 10,000 0.55-0.75 GB.
 	maxLiveElements = 10000
 )
 
