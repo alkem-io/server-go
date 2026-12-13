@@ -5,18 +5,24 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"regexp"
+	"slices"
+	"strings"
 
+	yjs "github.com/antst/go-yjs/crdt"
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
 type PostCopySnapshot struct {
-	Document, Bucket uuid.UUID
-	File             DocumentContentFile
-	DocType          string
-	Readable         bool
+	Document, Bucket  uuid.UUID
+	File              DocumentContentFile
+	DocType           string
+	Readable          bool
+	rehomeBoardAssets bool
 }
 
 type preparedPostDocumentCopy struct {
@@ -296,37 +302,90 @@ func (s *DocumentService) prepareInitialMemo(ctx context.Context, destination Po
 
 func (s *DocumentService) stageSnapshotBytes(ctx context.Context, source PostCopySnapshot, data []byte) (*preparedPostDocumentCopy, error) {
 	prepared := &preparedPostDocumentCopy{source: source.File.ID, file: source.File.ID, docType: source.DocType}
-	prefix := ""
-	if source.File.ID == uuid.Nil {
-		prefix = "/api/files/"
-	}
-	ids := snapshotFileCandidates(data, prefix)
-	var readable []uuid.UUID
-	if len(ids) != 0 {
-		if err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) (err error) {
-			readable, err = tx.Documents().ReadableFileSources(ctx, ids)
-			return err
-		}); err != nil {
-			return nil, err
+	var err error
+	if source.rehomeBoardAssets {
+		data, prepared.assets, err = s.rehomeBoardSnapshotAssets(ctx, data)
+	} else {
+		prefix := ""
+		if source.File.ID == uuid.Nil {
+			prefix = "/api/files/"
 		}
-	}
-	if len(readable) != 0 {
-		// Equal-length ASCII UUID substitutions preserve native Yjs string lengths.
-		prepared.assets = make(map[uuid.UUID]uuid.UUID, len(readable))
-		for _, old := range readable {
-			id := uuid.Must(uuid.NewV7())
-			prepared.assets[old] = id
+		prepared.assets, err = s.reserveSnapshotFiles(ctx, snapshotFileCandidates(data, prefix))
+		for old, id := range prepared.assets {
+			// Equal-length ASCII UUID substitutions preserve native Yjs string lengths.
 			data = bytes.ReplaceAll(data, []byte(prefix+old.String()), []byte(prefix+id.String()))
 		}
 	}
+	if err != nil {
+		return nil, err
+	}
 	prepared.hash = sha256.Sum256(data)
-	if prepared.source != uuid.Nil && len(readable) == 0 {
+	if prepared.source != uuid.Nil && len(prepared.assets) == 0 {
 		return prepared, nil
 	}
 	file, err := s.Files.Ingest(ctx, InternalFileCreate{Bucket: source.Bucket, Creator: ActorFrom(ctx).Effective,
 		Name: source.File.Name, MIME: source.File.MIME, Temporary: true}, data)
 	prepared.file = file
 	return prepared, err
+}
+
+// Re-home the file locators in the source Yjs document, as in legacy. The scene's logical asset keys stay in place.
+func (s *DocumentService) rehomeBoardSnapshotAssets(ctx context.Context, data []byte) ([]byte, map[uuid.UUID]uuid.UUID, error) {
+	doc := yjs.NewDoc("whiteboard-template")
+	defer doc.Destroy()
+	if err := yjs.ApplyUpdateV2(doc, data, nil); err != nil {
+		return nil, nil, fmt.Errorf("read whiteboard snapshot: %w", err)
+	}
+	files := doc.GetMap("files")
+	if files == nil {
+		return nil, nil, domain.ErrInvalid
+	}
+	locators := map[string]uuid.UUID{}
+	sources := map[uuid.UUID]struct{}{}
+	for key, value := range files.Entries() {
+		locator, _ := value.(string)
+		if relative, found := strings.CutPrefix(locator, "/api/files/"); found {
+			locator = relative
+			if suffix := strings.IndexAny(locator, "?#"); suffix >= 0 {
+				locator = locator[:suffix]
+			}
+		}
+		if id, err := uuid.Parse(locator); len(locator) == 36 && err == nil && id != uuid.Nil {
+			locators[key] = id
+			sources[id] = struct{}{}
+		}
+	}
+	copies, err := s.reserveSnapshotFiles(ctx, slices.Collect(maps.Keys(sources)))
+	if len(copies) == 0 || err != nil {
+		return data, nil, err
+	}
+	doc.Transact(func(*yjs.Transaction) {
+		for key, source := range locators {
+			if id, found := copies[source]; found {
+				files.Set(key, id.String())
+			}
+		}
+	}, nil)
+	rewritten, err := yjs.EncodeStateAsUpdateV2(doc, nil)
+	return rewritten, copies, err
+}
+
+func (s *DocumentService) reserveSnapshotFiles(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var readable []uuid.UUID
+	if err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) (err error) {
+		readable, err = tx.Documents().ReadableFileSources(ctx, ids)
+		return err
+	}); err != nil || len(readable) == 0 {
+		return nil, err
+	}
+	copies := make(map[uuid.UUID]uuid.UUID, len(readable))
+	for _, id := range readable {
+		copies[id] = uuid.Must(uuid.NewV7())
+	}
+	return copies, nil
 }
 
 var snapshotFileUUID = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
