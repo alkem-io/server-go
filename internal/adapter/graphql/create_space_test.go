@@ -577,6 +577,46 @@ func TestCreateSubspaceDefaultTemplateInheritanceOverHTTP(t *testing.T) {
 	f.refused(t, f.outsider, input, "FORBIDDEN") // the gate is told before the slot
 }
 
+func TestCreateSubspaceFromPlatformL2DefaultOverHTTP(t *testing.T) {
+	f := newCreateSpaceFixture(t)
+	ctx := t.Context()
+	_, err := f.pool.Exec(ctx, `DELETE FROM template_default WHERE owner_entity_id=platform_id() AND slot='subspace'`)
+	require.NoError(t, err)
+	store := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy())
+	core, err := store.ServiceActor(ctx, "core")
+	require.NoError(t, err)
+	bound := app.WithActor(ctx, app.ActorContext{Requester: core, Effective: core})
+	names := []string{"Discover", "Discuss", "Decide", "Deliver"}
+	stages := make([]app.ChoiceInput, 0, len(names))
+	for i, name := range names {
+		stages = append(stages, app.ChoiceInput{Key: name, Value: name, SortOrder: int32(i), Settings: []byte(`{}`)})
+	}
+	root, err := (app.Creation{Repo: store}).CreateTemplate(bound, entity.PlatformID, core, app.NewTemplate{
+		Profile: app.CreationProfile{Name: "Custom subspace template"}, Kind: "space", Slot: "subspace", Level: 2,
+		Body: app.SpaceBody{Profile: app.CreationProfile{Name: "Custom body"},
+			Settings: []byte(`{}`), Flow: []byte(`{"min":1,"max":8}`), Stages: stages,
+			Facts: map[string]any{"allow_subspaces": true, "allow_callouts": true, "inherit_membership": true, "parent_rights_policy": "inherit", "membership_policy": "open"}},
+	})
+	require.NoError(t, err)
+	parent := f.eco1
+	for _, depth := range []int{1, 2} {
+		created := f.create(t, f.eco1Admin, map[string]any{"parent": parent, "blueprint": blueprint("Use the custom default", nil)})
+		require.Empty(t, created.Errors)
+		require.NotNil(t, created.Data.CreateSpace)
+		node := created.Data.CreateSpace.Node
+		require.Equal(t, depth, node.Depth)
+		var origin uuid.UUID
+		var copied []string
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT s.origin_template_id,array_agg(c.value ORDER BY c.sort_order,c.id)
+ FROM space s JOIN choice_set cs ON cs.owner_entity_id=s.id JOIN choice c ON c.choice_set_id=cs.id
+ JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+ WHERE s.id=$1 GROUP BY s.origin_template_id`, node.ID).Scan(&origin, &copied))
+		require.Equal(t, root, origin)
+		require.Equal(t, names, copied)
+		parent = node.ID
+	}
+}
+
 // unreadyTemplate is a space template without its body under owner.
 func (f *createSpaceFixture) unreadyTemplate(t *testing.T, owner uuid.UUID, settings string) (id uuid.UUID) {
 	t.Helper()

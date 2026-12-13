@@ -6252,7 +6252,7 @@ INSERT INTO public.template_kind (kind,body_root_type,section_name,choice_set_na
 -- template_slot: types/template_slot.tsv (5 rows)
 INSERT INTO public.template_slot (slot,owner_type,kind,owner_root,level,inherit_slot) VALUES
  ('space_l0','platform','space','false','0',NULL),
- ('subspace','platform','space','false','1',NULL),
+ ('subspace','platform','space','false',NULL,NULL),
  ('subspace_default','space','space','true','1','subspace'),
  ('tutorials','platform','space','false',NULL,NULL),
  ('vc_knowledge','platform','space','false',NULL,NULL);
