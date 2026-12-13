@@ -50,8 +50,8 @@ func ErrorPresenter(ctx context.Context, err error) *gqlerror.Error {
 		code, message = "CONFLICT", domain.ErrConflict.Error()
 	case errors.Is(err, app.ErrFileQuota):
 		code, message = "VALIDATION", "QUOTA_EXCEEDED"
-	case errors.Is(err, app.ErrApplicationAnswerRequired):
-		code, message = "APPLICATION_ANSWER_REQUIRED", app.ErrApplicationAnswerRequired.Error()
+	case errors.Is(err, app.ErrFormAnswerRequired):
+		code, message = "FORM_ANSWER_REQUIRED", app.ErrFormAnswerRequired.Error()
 	case errors.Is(err, app.ErrValidation), errors.Is(err, domain.ErrInvalid),
 		errcode.GetErrorKind(gqlerror.List{gqlErr}) == errcode.KindProtocol:
 		code, message = "VALIDATION", domain.ErrInvalid.Error()

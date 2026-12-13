@@ -27,9 +27,9 @@ func TestPrivateSpaceApplicationFormAndRequiredAnswerOverHTTP(t *testing.T) {
 
 	const apply = `mutation($actor:UUID!,$space:UUID!,$answers:JSON!){apply(actor:$actor,target:$space,answers:$answers){request{state answers}}}`
 	args := map[string]any{"actor": actor, "space": f.space, "answers": []any{}}
-	require.Equal(t, "APPLICATION_ANSWER_REQUIRED", f.do(t, actor, apply, args).code(t))
+	require.Equal(t, "FORM_ANSWER_REQUIRED", f.do(t, actor, apply, args).code(t))
 	args["answers"] = []any{map[string]any{"question": "Goal", "sort_order": 0, "value": " "}}
-	require.Equal(t, "APPLICATION_ANSWER_REQUIRED", f.do(t, actor, apply, args).code(t))
+	require.Equal(t, "FORM_ANSWER_REQUIRED", f.do(t, actor, apply, args).code(t))
 	args["answers"] = []any{map[string]any{"question": "Goal", "sort_order": 0, "value": "Example"}}
 	application := f.do(t, actor, apply, args)
 	require.Empty(t, application.Errors)

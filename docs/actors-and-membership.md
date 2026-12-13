@@ -227,7 +227,7 @@ A request stores the roles it is for (the entry role first), a welcome message o
 
 `apply(actor, target, answers)` needs `APPLY` on the target; the seeded rules give it on a space whose `membership_policy` is `applications`. The answers are validated against the target's current application form (attribute `core.application_form`) and stored on the request as a frozen copy, so later edits of the form do not change the history. An actor that is already a member, or already has an open application or invitation, is refused.
 
-On spaces, the application form and membership preview use `READ_META`, the legacy About visibility tier. The join preview also checks `JOIN` before returning placements for a new direct join. An omitted or blank required application answer returns `APPLICATION_ANSWER_REQUIRED`.
+On spaces, the application form and membership preview use `READ_META`, the legacy About visibility tier. The join preview also checks `JOIN` before returning placements for a new direct join. An omitted or blank required application answer returns `FORM_ANSWER_REQUIRED`.
 
 `respondToRequest(id, event)` then runs one transition:
 
