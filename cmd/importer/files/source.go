@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/alkem-io/server-go/internal/domain/entity"
+	"github.com/alkem-io/server-go/internal/fileref"
 )
 
 type file struct {
@@ -99,10 +100,10 @@ func read(ctx context.Context, source, target pgx.Tx, origins []string) (project
 	gallery := make(map[[2]uuid.UUID]bool)
 	for i := range result.References {
 		ref := &result.References[i]
-		if id, ok := managedFileID(ref.URI, true, origins); ok {
-			ref.File = &id
+		if locator, ok := fileref.ParseLegacyAsset(ref.URI, origins); ok {
+			ref.File = &locator.ID
 			if ref.Slot == "gallery" {
-				key := [2]uuid.UUID{ref.Owner, id}
+				key := [2]uuid.UUID{ref.Owner, locator.ID}
 				ref.AdditionalGalleryUpload = gallery[key]
 				gallery[key] = true
 			}
