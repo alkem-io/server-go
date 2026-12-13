@@ -143,3 +143,4 @@ design:forum discussion moderator MOVE	post			PLATFORM_FORUM_MANAGE	MOVE	auth_so
 design:S30-CONTRIBUTORS-MODE-UPDATE-EDITS	document			UPDATE	UPDATE_CONTENT	self.content_update in (contributors)		
 design:WP-C8 preserve user account link disclosure	user			READ_USER_PII	READ_ACTOR_ACCOUNT			
 design:WP-C8 preserve organization account link disclosure	organization			UPDATE	READ_ACTOR_ACCOUNT			
+design:Support cancels organization email invitations	membership_request	platform_invitation		PLATFORM_SUPPORT_ORG_MEMBERSHIP	DELETE	auth_source.entity_type in (organization) & self.lifecycle_state in (invited)		

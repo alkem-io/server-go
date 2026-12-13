@@ -330,12 +330,14 @@ func TestInviteRejectAndCancelRetireTheInvitation(t *testing.T) {
 	twice := f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{cancelled}})
 	require.Equal(t, "ALREADY_INVITED", twice[0].Outcome)
 
+	answer := f.do(t, f.admin, respondMutation, map[string]any{"id": outcomes[0].Request.ID, "event": "reject"})
+	require.Equal(t, "FORBIDDEN", answer.code(t))
 	rejected := f.respond(t, rejecting, outcomes[0].Request.ID, "reject")
 	require.Equal(t, "REJECTED", rejected.RespondToRequest.Request.State)
 	require.Empty(t, f.roles(t, rejecting))
 	require.False(t, f.canRead(t, rejecting, f.room))
 
-	answer := f.do(t, cancelled, respondMutation, map[string]any{"id": outcomes[1].Request.ID, "event": "cancel"})
+	answer = f.do(t, cancelled, respondMutation, map[string]any{"id": outcomes[1].Request.ID, "event": "cancel"})
 	require.Contains(t, []string{"FORBIDDEN", "NOT_FOUND"}, answer.code(t))
 	revoked := f.respond(t, f.admin, outcomes[1].Request.ID, "cancel")
 	require.Equal(t, "CANCELLED", revoked.RespondToRequest.Request.State)
@@ -554,6 +556,36 @@ func TestInviteByEmail(t *testing.T) {
 	var requests int
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM membership_request WHERE email='other@example.test'`).Scan(&requests))
 	require.Zero(t, requests)
+}
+
+func TestSupportCancelsOnlyOrganizationEmailInvitations(t *testing.T) {
+	f := newInviteFixture(t)
+	support, _ := inviteUser(t, f.pool, "Support User")
+	stranger, _ := inviteUser(t, f.pool, "Ordinary User")
+	orgAdmin, _ := inviteUser(t, f.pool, "Org Admin")
+	org := inviteOrganization(t, f.pool, orgAdmin, "Email invitations")
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,role,resource_id) VALUES($1,'support',$2)`, support, entity.PlatformID)
+	require.NoError(t, err)
+
+	answer := f.do(t, orgAdmin, inviteMutation, map[string]any{"resource": org, "input": map[string]any{"emails": []string{"associate@example.test"}}})
+	require.Empty(t, answer.Errors)
+	var sent struct{ Invite []inviteOutcome }
+	require.NoError(t, json.Unmarshal(answer.Data, &sent))
+	require.Equal(t, "SENT", sent.Invite[0].Outcome)
+	organizationRequest := sent.Invite[0].Request.ID
+	spaceRequest := f.invite(t, f.admin, map[string]any{"emails": []string{"member@example.test"}})[0].Request.ID
+
+	for _, denied := range []struct{ actor, request uuid.UUID }{
+		{stranger, organizationRequest},
+		{support, spaceRequest},
+	} {
+		answer := f.do(t, denied.actor, respondMutation, map[string]any{"id": denied.request, "event": "cancel"})
+		require.Contains(t, []string{"FORBIDDEN", "NOT_FOUND"}, answer.code(t))
+		var state string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT state FROM membership_request WHERE id=$1`, denied.request).Scan(&state))
+		require.Equal(t, "invited", state)
+	}
+	require.Equal(t, "CANCELLED", f.respond(t, support, organizationRequest, "cancel").RespondToRequest.Request.State)
 }
 
 func (f *inviteFixture) subspace(t *testing.T) uuid.UUID {
