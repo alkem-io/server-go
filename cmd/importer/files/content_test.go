@@ -29,8 +29,14 @@ func TestImportedContentCanonicalizesSharedFileLocators(t *testing.T) {
 	require.Equal(t, source.String(), mapContentText(source.String(), false, origins, replace))
 	require.Equal(t, "/api/files/"+copyID.String()+"?download=1#preview",
 		mapContentText(legacy+"?owner="+source.String()+"&download=1#preview", true, origins, replace))
-	require.Equal(t, "caption", mapContentText("![caption]("+legacy+")", false, origins,
-		func(uuid.UUID) uuid.UUID { return uuid.Nil }))
+	remove := func(uuid.UUID) uuid.UUID { return uuid.Nil }
+	for _, image := range []string{
+		"![caption](" + legacy + ")",
+		"![caption]( " + legacy + " )",
+		"![caption](\n <" + legacy + ">\n \"title\" \t)",
+	} {
+		require.Equal(t, "caption", mapContentText(image, false, origins, remove))
+	}
 }
 
 func TestRewriteImportedFilesForTwoOwnersSharingABucket(t *testing.T) {

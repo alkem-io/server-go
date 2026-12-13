@@ -132,8 +132,8 @@ func plainText(value string, origins []string, legacy bool, rewrite func(Locator
 	return finishText(&result, value, written)
 }
 
-var inlineCaption = regexp.MustCompile(`!?\[([^\[\]\r\n]*)\]\(<?$`)
-var inlineClose = regexp.MustCompile(`^>?(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\)`)
+var inlineCaption = regexp.MustCompile(`!?\[([^\[\]\r\n]*)\]\([ \t\r\n]*<?$`)
+var inlineClose = regexp.MustCompile(`^>?(?:[ \t\r\n]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?[ \t\r\n]*\)`)
 
 // Keep the caption of an inline link or image whose parsed destination was refused.
 func preserveMissingCaption(value string, written, start, end int) (int, int, string) {
