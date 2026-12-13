@@ -2275,8 +2275,6 @@ CREATE TABLE plan_entitlement (
 );
 -- Space creation starts from the entitlement flags for the requested kind.
 CREATE INDEX idx_plan_entitlement_flag ON plan_entitlement(entitlement,plan_id);
--- Batch entitlement reads bind just the plan key and can use this covering index.
-CREATE INDEX idx_plan_entitlement_plan ON plan_entitlement(plan_id) INCLUDE (entitlement,quantity);
 
 CREATE TABLE plan_assignment (
   id               uuid PRIMARY KEY DEFAULT uuidv7(),
