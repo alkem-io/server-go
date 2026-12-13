@@ -10,7 +10,7 @@ CREATE TEMP TABLE import_removed_message_media ON COMMIT DROP AS
  WHERE h.locator_id IS NOT NULL AND (f.id IS NULL OR r.id IS NOT NULL);
 UPDATE import_history_admitted h
  SET kind='text',file_id=NULL,locator_id=NULL,
-  content=CASE WHEN h.content->>'body' IS NULL THEN h.content||'{"body":""}'::jsonb ELSE h.content END
+  content=(h.content-'format'-'formatted_body')||jsonb_build_object('body',COALESCE(h.content->>'body',''))
  FROM import_removed_message_media removed WHERE h.id=removed.id;
 
 UPDATE import_history_admitted h SET file_id=d.file_id
