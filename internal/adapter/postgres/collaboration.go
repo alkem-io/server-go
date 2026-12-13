@@ -22,6 +22,17 @@ type CollaborationDocument struct {
 	CreatedAt, UpdatedAt time.Time
 	MultiUser            bool
 	PreviewMode          string
+	PreviewCrop          *struct{ X, Y, Width, Height float64 }
+}
+
+// previewSettings reads a stored core.preview_settings value; a document without one is auto.
+func previewSettings(stored []byte) (app.PreviewSettings, error) {
+	settings := app.PreviewSettings{Mode: "auto"}
+	if stored == nil {
+		return settings, nil
+	}
+	err := json.Unmarshal(stored, &settings)
+	return settings, err
 }
 
 func (s *Store) MissingCollaborationPreviews(ctx context.Context) ([]uuid.UUID, error) {
@@ -33,10 +44,15 @@ func (s *Store) MissingCollaborationPreviews(ctx context.Context) ([]uuid.UUID, 
 func (s *Store) CollaborationDocument(ctx context.Context, id uuid.UUID) (CollaborationDocument, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (CollaborationDocument, error) {
 		row, err := bound.q.CollaborationDocument(ctx, id)
+		if err != nil {
+			return CollaborationDocument{}, mapErr(err)
+		}
+		settings, err := previewSettings(row.PreviewSettings)
 		return CollaborationDocument{
 			Type: row.DocType, Version: row.ContentVersion, Content: row.ContentFileID, Preview: row.PreviewFileID,
-			Bucket: row.Bucket, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, MultiUser: row.MultiUser, PreviewMode: row.PreviewMode,
-		}, mapErr(err)
+			Bucket: row.Bucket, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, MultiUser: row.MultiUser,
+			PreviewMode: settings.Mode, PreviewCrop: settings.Coordinates,
+		}, err
 	})
 }
 

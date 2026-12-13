@@ -35,7 +35,7 @@ func TestLiveElementBound(t *testing.T) {
 				"strokeStyle": "solid", "fillStyle": "solid", "strokeColor": "#000000", "backgroundColor": "transparent",
 				"isDeleted": i >= tc.live})
 		}
-		_, err := render(t.Context(), doc, nil, sceneWidth, sceneHeight) // the bound, without Render's deadline
+		_, err := render(t.Context(), doc, nil, nil, sceneWidth, sceneHeight) // the bound, without Render's deadline
 		doc.Destroy()
 		if (err == nil) != (tc.live <= maxLiveElements) {
 			t.Fatalf("%d live and %d deleted elements: %v", tc.live, tc.deleted, err)
@@ -319,7 +319,7 @@ func TestFrameOnlyCJKTitlesRenderDifferentGlyphs(t *testing.T) {
 		// this checks glyph selection, not the production request deadline.
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 		defer cancel()
-		out, err := render(ctx, doc, nil, 500, 200)
+		out, err := render(ctx, doc, nil, nil, 500, 200)
 		if err != nil {
 			t.Fatal(err)
 		}

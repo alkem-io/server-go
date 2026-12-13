@@ -404,10 +404,10 @@ func planIdentifier(ident string) string {
 	return ident
 }
 
-func (n planNode) bindsLeadingRequest(alias, key string) bool {
+func (n planNode) bindsLeadingRequest(alias, key string, allowRange bool) bool {
 	for _, cond := range planConjuncts(n.IndexCond) {
 		column, op, value := indexComparison(cond, alias)
-		if column == key && slices.Contains([]string{"=", "<", "<=", ">", ">="}, op) && hasRequestOperand(value, alias) {
+		if column == key && (op == "=" || allowRange && slices.Contains([]string{"<", "<=", ">", ">="}, op)) && hasRequestOperand(value, alias) {
 			return true
 		}
 	}
@@ -415,7 +415,8 @@ func (n planNode) bindsLeadingRequest(alias, key string) bool {
 }
 
 // A bounded proof uses a plain B-tree index scan or one bitmap index leaf.
-// An unfiltered scan must bind the index's sole key with a request comparison.
+// An unfiltered scan may bind the leading key with request equality or ANY.
+// Range comparisons still require a single-key index.
 // A unique probe may retain a filter when equality or ANY binds every key,
 // including the leading one. All other shapes are offenders by design.
 func (n planNode) provesKey(keys indexKeyLookup) bool {
@@ -443,7 +444,7 @@ func (n planNode) provesKey(keys indexKeyLookup) bool {
 	if len(info.columns) == 0 {
 		return false
 	}
-	if len(info.columns) == 1 && n.Filter == "" && index.bindsLeadingRequest(n.Alias, info.columns[0]) {
+	if n.Filter == "" && index.bindsLeadingRequest(n.Alias, info.columns[0], len(info.columns) == 1) {
 		return true
 	}
 	return info.unique && index.bindsUniqueKeys(n.Alias, info.columns)
@@ -451,7 +452,8 @@ func (n planNode) provesKey(keys indexKeyLookup) bool {
 
 func (n planNode) matchingScans(id scanIdentity) []planNode {
 	var matches []planNode
-	if id == (scanIdentity{n.Schema, n.Relation, n.Alias}) {
+	// ModifyTable names the target as well as its child scan. Only the child reads it.
+	if strings.HasSuffix(n.Kind, " Scan") && id == (scanIdentity{n.Schema, n.Relation, n.Alias}) {
 		matches = append(matches, n)
 	}
 	for _, child := range n.Children {
@@ -973,10 +975,14 @@ func TestSQLPlanStructuralKeyProof(t *testing.T) {
 	const tenant = "(w.tenant_id = $1)"
 	const event = "(w.event_name = $2)"
 	keyed := planNode{Kind: "Index Scan", Schema: "public", Relation: "widget", Alias: "w", Index: "widgets_tenant", IndexCond: tenant}
+	write := planNode{Kind: "ModifyTable", Schema: keyed.Schema, Relation: keyed.Relation, Alias: keyed.Alias, Children: []planNode{keyed}}
 	residual, composite, unique, array, broad, constant, outer := keyed, keyed, keyed, keyed, keyed, keyed, keyed
 	residual.Filter = event
 	composite.Index, composite.IndexCond = "widgets_tenant_event", "("+tenant+" AND "+event+")"
-	trailing, compositeRange := composite, composite
+	leading, leadingSet, trailing, compositeRange := composite, composite, composite, composite
+	leading.IndexCond, leadingSet.IndexCond = tenant, "(w.tenant_id = ANY ($1))"
+	leadingResidual := leading
+	leadingResidual.Filter = event
 	trailing.IndexCond = event
 	compositeRange.IndexCond = "((w.tenant_id >= $1) AND " + event + ")"
 	unique.Index, unique.IndexCond, unique.Filter = "widgets_pkey", "(w.id = $1)", event
@@ -1034,8 +1040,11 @@ func TestSQLPlanStructuralKeyProof(t *testing.T) {
 		{"constant-only nonunique", constant, false}, {"audit singleton literal", audit, true}, {"outer value", outer, true},
 		{"some OR leaves keyed", bitmap, false}, {"nested OR leaf unkeyed", or, false}, {"all OR leaves keyed", allOr, false},
 		{"AND with unbounded sibling", and, false}, {"single keyed bitmap leaf", single, true}, {"trailing composite key only", trailing, false},
+		{"leading composite equality", leading, true}, {"leading composite set", leadingSet, true},
+		{"leading composite key with residual filter", leadingResidual, false},
 		{"composite range with trailing equality", compositeRange, false},
 		{"GetPlans scope range", getPlans, true}, {"CheckConversationCreation bitmap", conversation, true}, {"MaterializeActivity bitmap", activity, true},
+		{"write with one keyed scan", write, true},
 		{"ambiguous scan identity", planNode{Children: []planNode{keyed, keyed}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1103,9 +1112,12 @@ func TestSQLPlanStructuralKeyOverPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.want, plan.provesKey(keys), "%s: index=%q filter=%q", tc.query, plan.Index, plan.Filter)
 	}
-	_, err = c.Exec(ctx, `CREATE UNIQUE INDEX ON guard_key_fixture (tenant,event)`)
+	_, err = c.Exec(ctx, `DROP INDEX guard_key_fixture_tenant_idx; CREATE UNIQUE INDEX ON guard_key_fixture (tenant,event)`)
 	require.NoError(t, err)
 	plan, err := explainGeneric(ctx, c.Conn(), query)
+	require.NoError(t, err)
+	require.True(t, plan.provesKey(keys))
+	plan, err = explainGeneric(ctx, c.Conn(), `SELECT * FROM guard_key_fixture w WHERE tenant=ANY($1)`)
 	require.NoError(t, err)
 	require.True(t, plan.provesKey(keys))
 }

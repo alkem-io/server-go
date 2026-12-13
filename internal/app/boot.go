@@ -701,8 +701,13 @@ func (n *NodeHeader) actorReferences(field string) []uuid.UUID {
 	if id != nil {
 		return []uuid.UUID{*id}
 	}
-	if field == "createdBy" && d.PageMembership != nil && d.PageMembership.Request != nil {
-		return []uuid.UUID{d.PageMembership.Request.CreatedBy}
+	if field == "createdBy" {
+		if n.Document != nil && n.Document.CreatedBy != nil {
+			return []uuid.UUID{*n.Document.CreatedBy}
+		}
+		if d.PageMembership != nil && d.PageMembership.Request != nil {
+			return []uuid.UUID{d.PageMembership.Request.CreatedBy}
+		}
 	}
 	if field == "leads" {
 		return d.LeadIDs

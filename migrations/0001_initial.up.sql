@@ -352,7 +352,7 @@ CREATE TYPE public.authz_read_field AS ENUM (
   'applicationForm','stagePolicy','stages','currentStage','storage','originTemplate','listed','searchVisibility',
   'availableEvents','stage','columnPolicy','columns','labels','publishedAt','updatedAt','contentKind','content',
   'responseKind','responsePolicy','responseDefaults','responses','responseCount','commentsEnabled','room',
-  'reactions','myReaction','parentPost','saveServiceAvailable','docType','contentVersion','contentFile',
+  'reactions','myReaction','parentPost','saveServiceAvailable','docType','contentVersion','contentFile','previewSettings',
   'preview','versions','updatePolicy','draftExpiresAt','editDeniedReason','attestations','scope',
   'provider','source','body','capturedAt','ready','documents','serviceProfile','isContactable','apiKeys',
   'credentialTypes','oidcProviders','admins','owners','config','knowledgeIngestedAt','pendingInvitations',
@@ -2698,13 +2698,13 @@ CREATE FUNCTION space_entitlements(p_space uuid) RETURNS TABLE(entitlement text,
 LANGUAGE sql STABLE AS $$
   -- the root is the one ancestor space carrying account_id (AKS01); its plans are read by its key
   WITH active_plans AS MATERIALIZED (
-    SELECT array_agg(lp.id) AS ids FROM plan_assignment pa
-    JOIN license_plan lp ON lp.id=pa.plan_id AND lp.scope='space' AND lp.enabled
-    WHERE pa.target_entity_id=(
-      SELECT root.id FROM space requested CROSS JOIN LATERAL entity_ancestors(requested.id) a
-      CROSS JOIN LATERAL (SELECT id FROM space WHERE id=a.id AND account_id IS NOT NULL OFFSET 0) root
-      WHERE requested.id=p_space AND a.entity_type='space' ORDER BY a.depth LIMIT 1)
-      AND (pa.expires_at IS NULL OR pa.expires_at>now()))
+    SELECT array_agg(lp.id) FILTER (WHERE lp.scope='space' AND lp.enabled) AS ids
+    FROM license_plan lp WHERE lp.id=ANY(ARRAY(
+      SELECT pa.plan_id FROM plan_assignment pa WHERE pa.target_entity_id=(
+        SELECT root.id FROM space requested CROSS JOIN LATERAL entity_ancestors(requested.id) a
+        CROSS JOIN LATERAL (SELECT id FROM space WHERE id=a.id AND account_id IS NOT NULL OFFSET 0) root
+        WHERE requested.id=p_space AND a.entity_type='space' ORDER BY a.depth LIMIT 1)
+        AND (pa.expires_at IS NULL OR pa.expires_at>now()))))
   SELECT DISTINCT pe.entitlement,NULL::integer FROM active_plans p
   CROSS JOIN LATERAL (SELECT pe.entitlement FROM plan_entitlement pe
     WHERE p.ids IS NOT NULL AND pe.plan_id=ANY(p.ids) OFFSET 0) pe
