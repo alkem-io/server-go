@@ -37,7 +37,7 @@ type OfferAdmission struct {
 	Privilege  AuthorizationPrivilege
 	TargetType string
 	GuestOnly  bool
-	EntryRole  credential.Role // the target's membership entry role, empty where it has none
+	EntryRole  credential.Role // the entry role the offered role requires, empty where it requires none
 }
 
 type OfferTransaction interface {
@@ -47,7 +47,9 @@ type OfferTransaction interface {
 	InsertOffer(context.Context, Offer) error
 	FindOffer(context.Context, OfferLookup) (Offer, error)
 	ListLiveOffers(context.Context, uuid.UUID) ([]Offer, error)
-	OfferGrantState(context.Context, uuid.UUID, uuid.UUID) (held, usedUp bool, err error)
+	// OfferGrantState is whether the actor holds the offer's grant and whether its uses are spent; perBearer counts a use per bearer,
+	// for an offer that gives the entry role together with the offered role, and per credential otherwise.
+	OfferGrantState(ctx context.Context, actor, offer uuid.UUID, perBearer bool) (held, usedUp bool, err error)
 	HeldRoles(ctx context.Context, actor, target uuid.UUID) ([]string, error)
 	// OffererCanInvite is whether the link's issuer still holds INVITE on the target.
 	OffererCanInvite(ctx context.Context, target, offerer uuid.UUID) (bool, error)
@@ -166,19 +168,20 @@ func (s OfferService) issueGuest(ctx context.Context, tx OfferTransaction, resul
 	return tx.LinkOfferGuestSession(ctx, result.Actor, result.NewSession)
 }
 
-// grantOffer gives the bearer what a link offers, as an accepted invitation does: a role beyond the target's entry role
+// grantOffer gives the bearer what a link offers, as an accepted invitation does: a role that requires the target's entry role
 // comes with the entry role, and only while the link's issuer still holds INVITE on the target; otherwise, or when the
 // role's maximum is reached, the bearer gets the entry role alone. So does the issuer redeeming their own link, as an invitation
 // an actor makes to itself withholds its extra roles.
 func grantOffer(ctx context.Context, tx OfferTransaction, offer Offer, actor uuid.UUID, mode string, entry credential.Role) error {
-	held, usedUp, err := tx.OfferGrantState(ctx, actor, offer.ID)
+	extra := entry != "" && entry != offer.Role
+	held, usedUp, err := tx.OfferGrantState(ctx, actor, offer.ID, extra)
 	if err != nil || held {
 		return err
 	}
 	if usedUp {
 		return domain.ErrNotFound
 	}
-	if entry == "" || entry == offer.Role {
+	if !extra {
 		return grantOfferRole(ctx, tx, offer, actor, mode, offer.Role)
 	}
 	roles, err := tx.HeldRoles(ctx, actor, offer.Target)

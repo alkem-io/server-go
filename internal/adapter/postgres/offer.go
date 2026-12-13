@@ -68,7 +68,11 @@ func (t *offerTransaction) FindOffer(ctx context.Context, key app.OfferLookup) (
 		ExpiresAt: row.ExpiresAt}, mapErr(err)
 }
 
-func (t *offerTransaction) OfferGrantState(ctx context.Context, actor, offer uuid.UUID) (bool, bool, error) {
+func (t *offerTransaction) OfferGrantState(ctx context.Context, actor, offer uuid.UUID, perBearer bool) (bool, bool, error) {
+	if perBearer {
+		row, err := t.q.OfferBearersGrantState(ctx, sqlc.OfferBearersGrantStateParams{Actor: actor, Offer: offer})
+		return row.Held, row.UsedUp, mapErr(err)
+	}
 	row, err := t.q.OfferGrantState(ctx, sqlc.OfferGrantStateParams{Actor: actor, Offer: offer})
 	return row.Held, row.UsedUp, mapErr(err)
 }
