@@ -149,6 +149,11 @@ func NewPublicImportFixture(t *testing.T, titles ...string) *PublicImportFixture
 		f.Users = append(f.Users, u)
 	}
 	f.addSignedPreparation(t)
+	// The whiteboard and memo preparation already ran and found no document; a test of the import's own run drops it.
+	_, err = f.Source.Exec(t.Context(), `CREATE SCHEMA import_preparation;
+ CREATE TABLE import_preparation.document_rewrite(source_table text,source_id uuid,snapshot bytea,assets jsonb NOT NULL,
+  counts jsonb NOT NULL,refusal text,PRIMARY KEY(source_table,source_id))`)
+	require.NoError(t, err)
 	// <Dir>/blobs is the legacy volume (flat <name> files); <Dir>/targets/fixture is the one empty destination target.
 	require.NoError(t, os.Mkdir(filepath.Join(f.Dir, "blobs"), 0o700))
 	require.NoError(t, os.MkdirAll(filepath.Join(f.Dir, "targets", "fixture"), 0o700))

@@ -3,10 +3,50 @@ package files
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// PrepareDocuments runs the offline whiteboard and memo preparer (cmd/importer/offline/wb-rehome) with node when the
+// source holds no import_preparation.document_rewrite yet: without it no embedded document image keeps a file.
+func PrepareDocuments(ctx context.Context, source *pgxpool.Pool, sourceFile, legacyFile, preparedFile string, prepared *PreparedStorage, preparer string, out io.Writer) error {
+	var present bool
+	if err := source.QueryRow(ctx, "SELECT to_regclass('import_preparation.document_rewrite') IS NOT NULL").Scan(&present); err != nil || present {
+		return err
+	}
+	// The preparer reads each snapshot body under its legacy key: the legacy volume, or the bodies staged from prepared storage.
+	tree, config := "", legacyFile
+	if prepared == nil {
+		settings, err := readLegacySettings(legacyFile)
+		if err != nil {
+			return err
+		}
+		tree = settings.Volume
+	} else {
+		temporary, err := os.MkdirTemp("", "document-snapshots-")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = os.RemoveAll(temporary) }()
+		tree, config = filepath.Join(temporary, "bodies"), preparedFile
+		if _, _, err := prepared.stageSnapshots(ctx, sourceFile, tree); err != nil {
+			return err
+		}
+	}
+	command := exec.CommandContext(ctx, "node", preparer, sourceFile, sourceFile, tree, config) // #nosec G204 -- operator flags and the image's preparer
+	command.Stdout, command.Stderr = out, os.Stderr
+	if err := command.Run(); err != nil {
+		return fmt.Errorf("whiteboard and memo preparation (node %s): %w", preparer, err)
+	}
+	return nil
+}
 
 func readDocumentAssets(ctx context.Context, source, target pgx.Tx) error {
 	if _, err := target.Exec(ctx, `
@@ -15,23 +55,17 @@ func readDocumentAssets(ctx context.Context, source, target pgx.Tx) error {
   PRIMARY KEY(source_table,source_id)) ON COMMIT DROP`); err != nil {
 		return err
 	}
-	var prepared bool
-	if err := source.QueryRow(ctx, "SELECT to_regclass('import_preparation.document_rewrite') IS NOT NULL").Scan(&prepared); err != nil {
+	staged, err := source.Query(ctx, `SELECT source_table,source_id,snapshot,assets,counts,refusal FROM import_preparation.document_rewrite`)
+	if err != nil {
 		return err
 	}
-	if prepared {
-		staged, err := source.Query(ctx, `SELECT source_table,source_id,snapshot,assets,counts,refusal FROM import_preparation.document_rewrite`)
-		if err != nil {
-			return err
-		}
-		_, err = target.CopyFrom(ctx, pgx.Identifier{"import_document_rewrites"},
-			[]string{"source_table", "source_id", "snapshot", "assets", "counts", "refusal"}, staged)
-		staged.Close()
-		if err != nil {
-			return err
-		}
+	_, err = target.CopyFrom(ctx, pgx.Identifier{"import_document_rewrites"},
+		[]string{"source_table", "source_id", "snapshot", "assets", "counts", "refusal"}, staged)
+	staged.Close()
+	if err != nil {
+		return err
 	}
-	_, err := target.Exec(ctx, `
+	_, err = target.Exec(ctx, `
  INSERT INTO import_document_rewrites(source_table,source_id,document_id,assets,counts,refusal)
  SELECT m.source_table,m.source_id,d.id,'[]','{}',
   CASE WHEN m.source_table='whiteboard' THEN 'missing_whiteboard_preparation' ELSE 'missing_document_preparation' END
