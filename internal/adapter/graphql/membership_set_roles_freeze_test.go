@@ -89,22 +89,35 @@ func TestSetRolesSupportManagesOnlyExistingUserAssociates(t *testing.T) {
 	for _, actor := range []uuid.UUID{f.admin, f.member, f.outsider} {
 		f.grant(t, actor, f.org, "associate")
 	}
-	otherOrg := inviteOrganization(t, f.pool, f.oowner, "Associated organization")
-	f.grant(t, otherOrg, f.org, "associate")
-	picker := f.candidates(t, f.admin, f.org, "admin", 20, nil)
-	require.Empty(t, picker.Errors)
-	candidates := make([]uuid.UUID, 0, len(picker.Data.Candidates.Edges))
-	for _, edge := range picker.Data.Candidates.Edges {
-		candidates = append(candidates, edge.Node.ID)
+	otherOrg := inviteOrganization(t, f.pool, f.oowner, "Other organization")
+	organizationType := "organization"
+	for _, caller := range []uuid.UUID{f.admin, f.oowner} {
+		// Support lacks ASSIGN. For the owner, direct placement refuses the new
+		// holder before the zero cap is checked.
+		requireCode(t, f.setRoles(t, caller, f.org, otherOrg, "associate"), "FORBIDDEN")
+		requireCode(t, f.setRoles(t, caller, f.org, otherOrg, "associate", "admin"), "FORBIDDEN")
+
+		picker := f.candidates(t, caller, f.org, "admin", 20, nil, nil)
+		require.Empty(t, picker.Errors)
+		require.NotNil(t, picker.Data)
+		candidates := make([]uuid.UUID, 0, len(picker.Data.Candidates.Edges))
+		for _, edge := range picker.Data.Candidates.Edges {
+			require.Equal(t, "user", edge.Node.ActorType)
+			candidates = append(candidates, edge.Node.ID)
+		}
+		require.Contains(t, candidates, f.member)
+		require.NotContains(t, candidates, otherOrg)
+		require.NotContains(t, candidates, f.stranger)
+
+		filtered := f.candidates(t, caller, f.org, "admin", 20, nil, &organizationType)
+		require.Empty(t, filtered.Errors)
+		require.NotNil(t, filtered.Data)
+		require.Empty(t, filtered.Data.Candidates.Edges)
 	}
-	require.Contains(t, candidates, f.member)
-	require.NotContains(t, candidates, otherOrg)
-	require.NotContains(t, candidates, f.stranger)
+	require.Empty(t, f.roles(t, otherOrg, f.org))
 	requireCode(t, f.setRoles(t, f.admin, f.org, f.stranger, "associate"), "FORBIDDEN")
-	requireCode(t, f.setRoles(t, f.admin, f.org, otherOrg), "FORBIDDEN")
 	for _, role := range []string{"admin", "owner"} {
 		requireCode(t, f.setRoles(t, f.admin, f.org, f.admin, "associate", role), "FORBIDDEN")
-		requireCode(t, f.setRoles(t, f.admin, f.org, otherOrg, "associate", role), "FORBIDDEN")
 		require.Empty(t, f.setRoles(t, f.admin, f.org, f.member, "associate", role).Errors)
 		require.Contains(t, f.roles(t, f.member, f.org), role)
 		require.Empty(t, f.setRoles(t, f.admin, f.org, f.member, "associate").Errors)
