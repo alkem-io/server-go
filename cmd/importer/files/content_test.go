@@ -25,7 +25,7 @@ func TestRewriteImportedFilesForTwoOwnersSharingABucket(t *testing.T) {
 	require.NoError(t, tx.QueryRow(ctx, `SELECT id,entity_bucket(id) FROM entity WHERE entity_type='forum_category' ORDER BY id LIMIT 1`).Scan(&child, &bucket))
 	require.Equal(t, entity.PlatformID, bucket)
 	original, absent, withoutBucket := uuid.New(), uuid.New(), uuid.New()
-	uploadLink, foreignLink := uuid.New(), uuid.New()
+	uploadLink, foreignLink, absentLink := uuid.New(), uuid.New(), uuid.New()
 	_, err = tx.Exec(ctx, `
  ALTER TABLE profile DISABLE TRIGGER USER;
  ALTER TABLE file DISABLE TRIGGER USER;
@@ -53,8 +53,10 @@ func TestRewriteImportedFilesForTwoOwnersSharingABucket(t *testing.T) {
  INSERT INTO link(id,owner_entity_id,role,uri,created_by,description) VALUES
  ($3,platform_id(),(SELECT id FROM attribute_type WHERE namespace='core.link_role' AND name='cta' AND kind='link_role'),'/api/private/rest/storage/document/'||$1::uuid::text,platform_id(),NULL),
  ($4,$5,(SELECT id FROM attribute_type WHERE namespace='core.link_role' AND name='cta' AND kind='link_role'),'/api/private/rest/storage/document/'||$1::uuid::text,platform_id(),
-  '![caption](/api/private/rest/storage/document/'||$1::uuid::text||')')`,
-		pgx.QueryExecModeSimpleProtocol, original, absent, uploadLink, foreignLink, child, withoutBucket)
+  '![caption](/api/private/rest/storage/document/'||$1::uuid::text||')'),
+ ($7,$5,(SELECT id FROM attribute_type WHERE namespace='core.link_role' AND name='cta' AND kind='link_role'),
+  '/api/files/'||$2::uuid::text,platform_id(),NULL)`,
+		pgx.QueryExecModeSimpleProtocol, original, absent, uploadLink, foreignLink, child, withoutBucket, absentLink)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, fileUseInputSQL)
 	require.NoError(t, err)
@@ -112,6 +114,11 @@ func TestRewriteImportedFilesForTwoOwnersSharingABucket(t *testing.T) {
  AND NOT EXISTS(SELECT FROM file WHERE id=$3 AND owner_entity_id=$4)`,
 		uploadLink, foreignLink, original, child, copied.ID).Scan(&matches))
 	require.True(t, matches)
+	var absentLinkCount int
+	require.NoError(t, tx.QueryRow(ctx, "SELECT count(*) FROM link WHERE id=$1", absentLink).Scan(&absentLinkCount))
+	require.Zero(t, absentLinkCount)
+	require.EqualValues(t, 3, report["FIL02/link_uploads"].Read)
+	require.EqualValues(t, 1, report["FIL02/link_removed_refs"].Refusals["source_record_unavailable"].Count)
 	require.EqualValues(t, 2, report["FIL02/link_uploads"].Written)
 	require.EqualValues(t, 2, report["FIL02/profile_removed_refs"].Refusals["source_record_unavailable"].Count)
 	_, err = tx.Exec(ctx, `INSERT INTO import_file_owners(owner_id,file_id) VALUES($1,$2)`, child, original)

@@ -15,7 +15,10 @@ UPDATE membership_request m SET answers=(
  WHERE a.request_id=m.id)
 WHERE EXISTS(SELECT FROM import_uri_values r WHERE r.family IN ('membership_request','membership_question') AND r.owner=m.id);
 UPDATE ai_persona a SET config=r.value::jsonb FROM import_uri_values r WHERE r.family='ai_persona' AND r.id=a.id;
-UPDATE link l SET uri=r.value FROM import_uri_values r WHERE r.family='link' AND r.id=l.id;
+DELETE FROM link l USING import_uri_values r
+ WHERE r.family='link' AND r.id=l.id AND r.value=''
+  AND NOT EXISTS(SELECT FROM message m WHERE m.media_locator_id=l.id);
+UPDATE link l SET uri=r.value FROM import_uri_values r WHERE r.family='link' AND r.id=l.id AND r.value<>'';
 UPDATE link l SET title=r.value FROM import_uri_values r WHERE r.family='link_title' AND r.id=l.id;
 UPDATE link l SET description=r.value FROM import_uri_values r WHERE r.family='link_description' AND r.id=l.id;
 UPDATE link l SET file_id=c.file_id FROM import_uri_matches c
@@ -40,14 +43,16 @@ DECLARE import_uri_report CURSOR FOR SELECT jsonb_build_object('FIL02/content_re
    +COALESCE((counts->>'absentBytes')::bigint,0)),0)+COALESCE(sum(w.owner_file_unavailable),0))
   FROM import_document_rewrites w WHERE w.document_id IS NOT NULL AND w.source_table='whiteboard'),
  'FIL02/link_uploads',(SELECT jsonb_build_object('Read',count(*),'Written',count(l.file_id),
-   'Skipped',count(*)-count(l.file_id)) FROM import_uri_matches c JOIN link l ON l.id=c.id WHERE c.family='link'),
+   'Skipped',count(*)-count(l.file_id)) FROM import_uri_matches c LEFT JOIN link l ON l.id=c.id WHERE c.family='link'),
  'FIL02/content_copies',jsonb_build_object('Written',count(DISTINCT c.file_id) FILTER(WHERE c.file_id<>c.source_id),
   'AlteredIDs',ARRAY(SELECT DISTINCT file_id FROM import_uri_matches WHERE file_id<>source_id ORDER BY file_id)))
  || COALESCE((SELECT jsonb_object_agg('FIL02/'||f.family||'_removed_refs',
   jsonb_build_object('Read',f.n,'Written',f.n,'Refusals',f.reasons))
   FROM (SELECT family,sum(n) n,jsonb_object_agg(reason,jsonb_build_object('Count',n,'IDs',ids)) reasons
    FROM (SELECT family,refusal reason,count(*) n,jsonb_agg(DISTINCT owner) ids
-    FROM import_uri_matches WHERE refusal IS NOT NULL GROUP BY family,refusal) missing GROUP BY family) f),'{}')
+    FROM import_uri_matches m WHERE refusal IS NOT NULL
+     AND (family<>'link' OR NOT EXISTS(SELECT FROM link l WHERE l.id=m.id))
+    GROUP BY family,refusal) missing GROUP BY family) f),'{}')
  || (SELECT jsonb_object_agg('FIL03/'||f.label||'_rehome',jsonb_build_object(
   'Read',r.n,'Written',r.written,'Skipped',r.skipped,'Refusals',r.refusals))
   FROM (VALUES ('whiteboard','whiteboard'),('memo','memo'),('callout_contribution_defaults','starting_board')) f(source_table,label)
