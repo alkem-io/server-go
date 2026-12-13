@@ -59,7 +59,8 @@ DECLARE import_uri_report CURSOR FOR SELECT jsonb_build_object('FIL02/content_re
   'Refusals',jsonb_build_object('unavailable_file',jsonb_build_object('Count',count(*)-count(c.file_id),
    'IDs',COALESCE(jsonb_agg(DISTINCT c.source_id) FILTER(WHERE c.file_id IS NULL),'[]')))),
  'FIL03/whiteboard_locators',(SELECT jsonb_build_object('Read',COALESCE(sum((counts->>'live')::bigint),0),
-  'Skipped',COALESCE(sum((counts->>'locatorless')::bigint+ (counts->>'missingFile')::bigint),0))
+  'Skipped',COALESCE(sum((counts->>'locatorless')::bigint+(counts->>'missingFile')::bigint
+   +COALESCE((counts->>'absentBytes')::bigint,0)),0))
   FROM import_document_rewrites w WHERE w.document_id IS NOT NULL AND w.source_table='whiteboard'),
  'FIL02/link_uploads',(SELECT jsonb_build_object('Read',count(*),'Written',count(l.file_id),
    'Skipped',count(*)-count(l.file_id)) FROM import_uri_matches c JOIN link l ON l.id=c.id WHERE c.family='link' AND c.owns_file),
@@ -76,4 +77,20 @@ DECLARE import_uri_report CURSOR FOR SELECT jsonb_build_object('FIL02/content_re
       AND x.refusal IS NOT NULL GROUP BY x.refusal) errors),'{}') refusals
    FROM import_document_rewrites w WHERE w.source_table=f.source_table AND w.document_id IS NOT NULL
   ) r)
+ -- References the preparer removed because their file can never exist, by reason; the IDs are the documents altered.
+ -- Skipped references stay in a snapshot that was not published (SkippedIDs).
+ || (SELECT jsonb_object_agg('FIL03/'||f.label||'_removed_image_refs',jsonb_build_object(
+  'Read',r.n,'Written',r.written,'Skipped',r.n-r.written,'SkippedIDs',r.skipped,'Refusals',jsonb_build_object(
+   'source_record_absent',jsonb_build_object('Count',r.records,'IDs',r.record_ids),
+   'source_bytes_absent',jsonb_build_object('Count',r.bytes,'IDs',r.bytes_ids))))
+  FROM (VALUES ('whiteboard','whiteboard'),('memo','memo'),('callout_contribution_defaults','starting_board')) f(source_table,label)
+  CROSS JOIN LATERAL (SELECT COALESCE(sum(x.records+x.bytes),0) n,COALESCE(sum(x.records+x.bytes) FILTER(WHERE x.applied),0) written,
+   COALESCE(sum(x.records),0) records,COALESCE(sum(x.bytes),0) bytes,
+   COALESCE(jsonb_agg(x.document_id ORDER BY x.document_id) FILTER(WHERE NOT x.applied),'[]') skipped,
+   COALESCE(jsonb_agg(x.document_id ORDER BY x.document_id) FILTER(WHERE x.records>0),'[]') record_ids,
+   COALESCE(jsonb_agg(x.document_id ORDER BY x.document_id) FILTER(WHERE x.bytes>0),'[]') bytes_ids
+   FROM (SELECT w.document_id,w.applied,COALESCE((w.counts->>'missingFile')::bigint,0) records,
+     COALESCE((w.counts->>'absentBytes')::bigint,0) bytes
+    FROM import_document_rewrites w WHERE w.source_table=f.source_table AND w.document_id IS NOT NULL) x
+   WHERE x.records+x.bytes>0) r)
 FROM import_uri_matches c;

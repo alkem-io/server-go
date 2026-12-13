@@ -273,11 +273,17 @@ rows, and prints each area's counts and refusal counts, without identifiers, to 
 Before the families, `importer import` runs the whiteboard and memo preparation when the source has no
 `import_preparation.document_rewrite` table: it runs `node` on `cmd/importer/offline/wb-rehome/rehome.cjs`, which
 reads every whiteboard and memo body under its legacy key and records the embedded images each document uses.
-Without that record, every embedded image would be dropped as unused. `--document-preparer` names the script; the
-default is `/opt/wb-rehome/rehome.cjs`, where the importer image carries it with Node. To run from a checkout, run
-`npm ci` in that directory and pass `--document-preparer cmd/importer/offline/wb-rehome/rehome.cjs`. If Node or the
-script is missing or the preparer fails, the import stops before it touches the target. A preparation table that
-already exists is used as it is.
+Without that record, every embedded image would be dropped as unused. The preparer also removes each reference to a
+file that can never exist: one whose legacy file record is absent, or whose object the complete volume and replica
+inventories (or the pre-migrated mapping's `missing` status) prove absent. The import gives the preparer the list of
+those keys; an incomplete inventory or a read error fails the import as before. A whiteboard keeps the image element,
+which Excalidraw draws as its missing-image placeholder; a memo image becomes its alt text; external URLs are kept.
+`FIL03/<kind>_removed_image_refs` counts the removed references by reason, and the private receipt names the documents.
+
+`--document-preparer` names the script; the default is `/opt/wb-rehome/rehome.cjs`, where the importer image carries
+it with Node. To run from a checkout, run `npm ci` in that directory and pass
+`--document-preparer cmd/importer/offline/wb-rehome/rehome.cjs`. If Node or the script is missing or the preparer
+fails, the import stops before it touches the target. A preparation table that already exists is used as it is.
 
 Chats are imported as far as they are valid (`cmd/importer/rooms/`). A group chat is kept while it has at
 least one member and a non-empty title; a title that is too long is shortened and reported. When the legacy
@@ -339,7 +345,8 @@ importer import --source-dsn-file source.dsn --target-dsn-file target.dsn \
 
 The separate steps remain valid as a manual alternative: `importer stage-document-snapshots` with the same source DSN,
 storage targets and prepared config and `--out-dir snapshot-bodies`, then `node rehome.cjs source.dsn source.dsn
-snapshot-bodies prepared.json`, then the import above.
+snapshot-bodies prepared.json`, then the import above. Run by hand without the key list, the preparer removes
+only references to files with no legacy record.
 
 Pass the usual capture-specific Synapse and encryption inputs when needed. A ready snapshot that cannot be
 read or verified stops staging. The importer still writes any new bytes it generates, including rewritten bodies.

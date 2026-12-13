@@ -5,42 +5,67 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/alkem-io/server-go/cmd/importer/receipt"
 )
 
 // PrepareDocuments runs the offline whiteboard and memo preparer (cmd/importer/offline/wb-rehome) with node when the
 // source holds no import_preparation.document_rewrite yet: without it no embedded document image keeps a file.
 func PrepareDocuments(ctx context.Context, source *pgxpool.Pool, sourceFile, legacyFile, preparedFile string, prepared *PreparedStorage, preparer string, out io.Writer) error {
-	var present bool
-	if err := source.QueryRow(ctx, "SELECT to_regclass('import_preparation.document_rewrite') IS NOT NULL").Scan(&present); err != nil || present {
+	var exists bool
+	if err := source.QueryRow(ctx, "SELECT to_regclass('import_preparation.document_rewrite') IS NOT NULL").Scan(&exists); err != nil || exists {
 		return err
 	}
-	// The preparer reads each snapshot body under its legacy key: the legacy volume, or the bodies staged from prepared storage.
-	tree, config := "", legacyFile
+	temporary, err := os.MkdirTemp("", "document-preparation-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(temporary) }()
+	// The preparer reads each snapshot body under its legacy key (the legacy volume, or the bodies staged from prepared
+	// storage) and removes every reference to a file whose object the complete inventories prove absent: absent lists
+	// those keys. An incomplete inventory fails here or in the import, as before.
+	tree, config, absent := filepath.Join(temporary, "bodies"), preparedFile, map[string]bool{}
 	if prepared == nil {
 		settings, err := readLegacySettings(legacyFile)
 		if err != nil {
 			return err
 		}
-		tree = settings.Volume
-	} else {
-		temporary, err := os.MkdirTemp("", "document-snapshots-")
+		sources, cids, err := openLegacySources(ctx, settings, receipt.Report{})
 		if err != nil {
 			return err
 		}
-		defer func() { _ = os.RemoveAll(temporary) }()
-		tree, config = filepath.Join(temporary, "bodies"), preparedFile
-		if _, _, err := prepared.stageSnapshots(ctx, sourceFile, tree); err != nil {
+		rows, err := source.Query(ctx, `SELECT DISTINCT "externalID" FROM file WHERE "externalID"<>''`)
+		if err != nil {
 			return err
 		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			if !slices.Contains(cids, key) && !slices.ContainsFunc(sources, func(s legacySource) bool { return s.listed[key] }) {
+				absent[key] = true
+			}
+		}
+		tree, config = settings.Volume, legacyFile
+	} else if _, _, absent, err = prepared.stageSnapshots(ctx, sourceFile, tree); err != nil {
+		return err
 	}
-	command := exec.CommandContext(ctx, "node", preparer, sourceFile, sourceFile, tree, config) // #nosec G204 -- operator flags and the image's preparer
+	keys := filepath.Join(temporary, "absent-keys")
+	if err := os.WriteFile(keys, []byte(strings.Join(slices.Sorted(maps.Keys(absent)), "\n")), 0o600); err != nil {
+		return err
+	}
+	command := exec.CommandContext(ctx, "node", preparer, sourceFile, sourceFile, tree, config, keys) // #nosec G204 -- operator flags and the image's preparer
 	command.Stdout, command.Stderr = out, os.Stderr
 	if err := command.Run(); err != nil {
 		return fmt.Errorf("whiteboard and memo preparation (node %s): %w", preparer, err)
