@@ -126,7 +126,7 @@ func TestPreviewWorkerCoalescesBoundsAndInvalidates(t *testing.T) {
 	}
 }
 
-func TestPreviewWorkerSaveKeepsAPendingOffer(t *testing.T) {
+func TestPreviewWorkerSaveCarriesAPendingOffer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		other := previewTestCandidate("other board", "saved")
 		running := previewCandidate{id: "running", missing: true, offered: true, published: new(atomic.Bool)}
@@ -143,21 +143,41 @@ func TestPreviewWorkerSaveKeepsAPendingOffer(t *testing.T) {
 			}
 		})
 		defer worker.close()
-		// An offer is rendering and another waits behind unrelated work; a save of each board follows its offer.
+		// An offer is rendering and another waits behind unrelated work; a save of each board follows its offer. A save
+		// makes the running offer's source stale, so each save must carry the offer to draw a fixed preview.
 		if !worker.offer(running) {
 			t.Fatal("offer refused")
 		}
 		synctest.Wait()
-		runningSave := previewTestCandidate(running.id, "edited after the settings change")
-		if !worker.offer(runningSave) || !worker.offer(other) || !worker.offer(queued) || !worker.offer(previewTestCandidate(queued.id, "edited")) {
+		runningSave, queuedSave := previewTestCandidate(running.id, "edited"), previewTestCandidate(queued.id, "edited")
+		if !worker.offer(runningSave) || !worker.offer(other) || !worker.offer(queued) || !worker.offer(queuedSave) {
 			t.Fatal("work refused")
 		}
 		close(release)
 		synctest.Wait()
-		if cancelled != 0 || !slices.Equal(started, []previewCandidate{running, runningSave, other, queued}) {
-			t.Fatalf("a save displaced an offer: cancelled %d, started %+v", cancelled, started)
+		runningSave.offered, queuedSave.offered = true, true
+		if cancelled != 0 || !slices.Equal(started, []previewCandidate{running, runningSave, other, queuedSave}) {
+			t.Fatalf("a save cancelled an offer or dropped it: cancelled %d, started %+v", cancelled, started)
 		}
 	})
+}
+
+func TestFixedPreviewDrawsOnlyNewOrOffered(t *testing.T) {
+	exists := uuid.New()
+	for _, tc := range []struct {
+		name    string
+		c       previewCandidate
+		preview *uuid.UUID
+		want    bool
+	}{
+		{"save keeps the image", previewCandidate{}, &exists, false},
+		{"first preview", previewCandidate{}, nil, true},
+		{"offer", previewCandidate{offered: true}, &exists, true},
+	} {
+		if got := tc.c.draws(model.Metadata{PreviewMode: "fixed", PreviewFileID: tc.preview}); got != tc.want {
+			t.Errorf("%s: draws = %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }
 
 func TestPreviewWorkerNewRevisionCancelsAnOlderRender(t *testing.T) {

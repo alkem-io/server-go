@@ -75,11 +75,14 @@ func (s *DocumentService) Update(ctx context.Context, in UpdateDocumentInput) er
 			return fmt.Errorf("update document %s: %w", in.ID, err)
 		}
 		if s.CollabContent != nil && slices.ContainsFunc(in.Facets, func(f AttributeInput) bool { return f.Namespace == "core" && f.Name == "preview_settings" }) {
-			// The collaboration service redraws the preview with the committed settings, like any preview offer.
+			// The collaboration service redraws the preview with the committed settings. The response does not wait for the
+			// offer; the collaboration client's timeout bounds it, and a failed offer is only logged.
 			tx.DocumentCreation().AfterCommit(func(ctx context.Context) {
-				if err := s.CollabContent.PublishMissingPreview(context.WithoutCancel(ctx), in.ID); err != nil {
-					RequestLogger(ctx).Error("offer collaboration preview", zap.Stringer("document_id", in.ID), zap.Error(err))
-				}
+				go func(ctx context.Context) {
+					if err := s.CollabContent.PublishMissingPreview(ctx, in.ID); err != nil {
+						RequestLogger(ctx).Error("offer collaboration preview", zap.Stringer("document_id", in.ID), zap.Error(err))
+					}
+				}(context.WithoutCancel(ctx))
 			})
 		}
 		if err := tx.Attributes().WriteAttributes(ctx, in.ID, ActorFrom(ctx).Effective, admitted); err != nil || in.Profile == nil {

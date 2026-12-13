@@ -125,13 +125,19 @@ func (w *previewWorker) offer(c previewCandidate) bool {
 	if slot < 0 && len(w.queue) == cap(w.queue) {
 		return false
 	}
-	if w.cancel != nil && w.active.id == c.id && !sameActive && !c.yields(w.active) {
-		w.cancel()
+	// Work behind a pending offer carries it, and a running offer is never cancelled: a user who sets a fixed area and
+	// keeps editing within seconds would otherwise keep the old preview until their next settings change, because the
+	// offer finds its source stale once a save lands and only a carried offer draws a fixed preview.
+	if w.cancel != nil && w.active.id == c.id && !sameActive {
+		if w.active.offered {
+			c.offered = true
+		} else {
+			w.cancel()
+		}
 	}
 	if slot >= 0 {
-		if !c.yields(w.queue[slot]) {
-			w.queue[slot] = c
-		}
+		c.offered = c.offered || w.queue[slot].offered
+		w.queue[slot] = c
 		return true
 	}
 	w.queue = append(w.queue, c)
@@ -140,12 +146,6 @@ func (w *previewWorker) offer(c previewCandidate) bool {
 	default: // the one wake-up already covers all pending candidates
 	}
 	return true
-}
-
-// yields: a save never replaces or cancels a pending offer. A user who sets a fixed area and keeps editing within
-// seconds would otherwise keep the old preview until their next settings change. The offer reads the current content.
-func (c previewCandidate) yields(pending previewCandidate) bool {
-	return pending.missing && !c.missing
 }
 
 func (w *previewWorker) invalidate(id model.DocumentID) {
