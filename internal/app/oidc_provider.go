@@ -138,6 +138,9 @@ const (
 	ClaimEmailVerified   = "email_verified"
 	ClaimGivenName       = "given_name"
 	ClaimFamilyName      = "family_name"
+	claimDisplayName     = "display_name"
+	claimAcceptedTerms   = "accepted_terms"
+	claimIdentityID      = "identity_id"
 	ClaimAuthenticatedAt = "alkemio_authenticated_at"
 	ClaimACR             = "acr"
 	// ClaimConsentRequestID is stamped into every device-bound grant's access-token ext at consent accept: the grant
@@ -418,13 +421,18 @@ func (s *OIDCProvider) Consent(ctx context.Context, challenge string) (string, e
 }
 
 // Hydra adds flow ACR to the ID token. Only the access token needs it stamped into its consent claims.
-func tokenClaims(id map[string]any, acr string, device *DeviceGrant) HydraSessionIn {
-	access := id
-	if id[ClaimActorID] == nil {
+func tokenClaims(claims map[string]any, acr string, device *DeviceGrant) HydraSessionIn {
+	id, access := claims, claims
+	if claims[ClaimActorID] == nil {
 		acr = ""
 	}
-	if acr != "" || device != nil {
-		access = maps.Clone(id)
+	if acr != "" || device != nil || claims[claimAcceptedTerms] != nil {
+		access = maps.Clone(claims)
+		delete(access, claimAcceptedTerms)
+	}
+	if claims[claimIdentityID] != nil {
+		id = maps.Clone(claims)
+		delete(id, claimIdentityID)
 	}
 	if acr != "" {
 		access[ClaimACR] = acr
@@ -558,6 +566,7 @@ func (s *OIDCProvider) claims(ctx context.Context, row *OIDCClientRow, consent *
 		switch c {
 		case ClaimEmail:
 			out[c] = idn.Email
+			legacyProfileClaims(out, subject, idn)
 		case ClaimEmailVerified:
 			out[c] = idn.EmailVerified
 		case ClaimGivenName:
@@ -569,6 +578,16 @@ func (s *OIDCProvider) claims(ctx context.Context, row *OIDCClientRow, consent *
 		}
 	}
 	return out, nil
+}
+
+// legacyProfileClaims augments the existing identity profile grant.
+func legacyProfileClaims(out map[string]any, subject uuid.UUID, idn *identity.Identity) {
+	name := strings.TrimSpace(strings.TrimSpace(idn.FirstName) + " " + strings.TrimSpace(idn.LastName))
+	out[claimDisplayName] = cmp.Or(strings.TrimSpace(idn.DisplayName), name)
+	out[claimIdentityID] = subject
+	if idn.AcceptedTerms != nil {
+		out[claimAcceptedTerms] = *idn.AcceptedTerms
+	}
 }
 
 // sameClient compares the provider-held client with its declaration, including the core-written policy reference.

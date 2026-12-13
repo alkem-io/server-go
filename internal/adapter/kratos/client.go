@@ -254,10 +254,11 @@ type kratosIdentity struct {
 		Passkey *struct{} `json:"passkey"`
 	} `json:"credentials"`
 	Traits struct {
-		Email   string `json:"email"`
-		Picture string `json:"picture"`
-		Terms   bool   `json:"accepted_terms"`
-		Name    struct {
+		Email       string `json:"email"`
+		Picture     string `json:"picture"`
+		DisplayName any    `json:"display_name"`
+		Terms       any    `json:"accepted_terms"`
+		Name        struct {
 			First string `json:"first"`
 			Last  string `json:"last"`
 		} `json:"name"`
@@ -270,7 +271,10 @@ type kratosIdentity struct {
 }
 
 func (k *kratosIdentity) toIdentity(providers []string) *identity.Identity {
-	idn := &identity.Identity{ID: k.ID, Email: k.Traits.Email, FirstName: k.Traits.Name.First, LastName: k.Traits.Name.Last, Terms: k.Traits.Terms, State: k.State, UpdatedAt: k.UpdatedAt}
+	terms, _ := k.Traits.Terms.(bool)
+	displayName, _ := k.Traits.DisplayName.(string)
+	idn := &identity.Identity{ID: k.ID, Email: k.Traits.Email, FirstName: k.Traits.Name.First, LastName: k.Traits.Name.Last,
+		DisplayName: displayName, Terms: terms, AcceptedTerms: acceptedTerms(k.Traits.Terms), State: k.State, UpdatedAt: k.UpdatedAt}
 	if k.Credentials.OIDC != nil {
 		idn.CredentialTypes = append(idn.CredentialTypes, "oidc")
 		idn.OIDCProviders = oidcProviderNames(k.Credentials.OIDC.Identifiers, providers)
@@ -288,6 +292,21 @@ func (k *kratosIdentity) toIdentity(providers []string) *identity.Identity {
 		}
 	}
 	return idn
+}
+
+func acceptedTerms(value any) *bool {
+	if v, ok := value.(bool); ok {
+		return &v
+	}
+	v, _ := value.(string)
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "1", "yes":
+		return new(true)
+	case "false", "0", "no":
+		return new(false)
+	default:
+		return nil
+	}
 }
 
 func oidcProviderNames(identifiers, known []string) []string {

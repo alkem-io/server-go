@@ -74,6 +74,8 @@ func Routes(ctx context.Context, r chi.Router, d Deps) error {
 	r.Get("/api/auth/oidc/callback", bff.callback)
 	r.Get("/api/auth/oidc/refresh", bff.refresh)
 	r.Get("/api/auth/oidc/logout", bff.logout)
+	r.Get("/oidc/end_session", bff.endSession)
+	r.Get("/v1/oidc/end_session", bff.endSession)
 	r.Get("/api/auth/oidc/id-token-hint", bff.idTokenHint)
 	r.Get("/api/auth/oidc/app-handoff", bff.redeemAppHandoff)
 

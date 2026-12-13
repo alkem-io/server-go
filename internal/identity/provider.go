@@ -16,6 +16,7 @@ type Identity struct {
 	ID                          uuid.UUID
 	Email                       string
 	Terms                       bool
+	AcceptedTerms               *bool
 	State                       string
 	UpdatedAt                   time.Time
 	PasswordCredentialUpdatedAt *time.Time
@@ -24,6 +25,7 @@ type Identity struct {
 	EmailVerified               bool
 	FirstName                   string
 	LastName                    string
+	DisplayName                 string
 }
 
 // Provider resolves a Kratos identity id to its traits. Unknown ids map to
