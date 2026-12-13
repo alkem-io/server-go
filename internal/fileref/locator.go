@@ -20,7 +20,8 @@ type Locator struct {
 	ID          uuid.UUID
 	source      string
 	start, stop int
-	suffix      int
+	pathEnd     int
+	legacy      bool
 	occurrences []sourceSpan
 }
 
@@ -31,7 +32,7 @@ func Parse(value, origin string) (Locator, bool) {
 	return parse(value, []string{origin}, false, false)
 }
 
-func parse(value string, origins []string, markdown, legacy bool) (Locator, bool) {
+func parse(value string, origins []string, markdown, allowLegacyDocumentPath bool) (Locator, bool) {
 	decoded, positions := decodeReference(value, markdown)
 	end := strings.IndexAny(decoded, "?#")
 	if end < 0 {
@@ -49,7 +50,7 @@ func parse(value string, origins []string, markdown, legacy bool) (Locator, bool
 		!slices.ContainsFunc(origins, func(origin string) bool { return matchesOrigin(address, origin) }) {
 		return Locator{}, false
 	}
-	id, ok := pathID(address.Path, legacy)
+	id, legacy, ok := pathID(address.Path, allowLegacyDocumentPath)
 	if !ok {
 		return Locator{}, false
 	}
@@ -57,7 +58,7 @@ func parse(value string, origins []string, markdown, legacy bool) (Locator, bool
 	stop = escapedOffset(decoded, end, len(address.Path)-stop)
 	start = escapedOffset(decoded, end, len(address.Path)-start)
 	return Locator{ID: id, source: value, start: sourceOffset(positions, start), stop: sourceOffset(positions, stop),
-		suffix: sourceOffset(positions, end), occurrences: occurrenceSelectors(decoded, positions, end)}, true
+		pathEnd: sourceOffset(positions, end), legacy: legacy, occurrences: occurrenceSelectors(decoded, positions, end)}, true
 }
 
 func sourceOffset(positions []int, index int) int {
@@ -104,23 +105,24 @@ func isOccurrenceSelector(part string) bool {
 	return err == nil && (name == "owner" || name == "slot")
 }
 
-func pathID(value string, legacy bool) (uuid.UUID, bool) {
+func pathID(value string, allowLegacyDocumentPath bool) (uuid.UUID, bool, bool) {
 	if !strings.HasPrefix(value, "/") {
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	cleaned := path.Clean(value)
-	suffix, ok := strings.CutPrefix(cleaned, Prefix)
-	if !ok {
+	suffix, modern := strings.CutPrefix(cleaned, Prefix)
+	ok := modern
+	if !modern {
 		suffix, ok = strings.CutPrefix(cleaned, "/api/private/rest/storage/document/")
 	}
-	if !ok && legacy {
+	if !ok && allowLegacyDocumentPath {
 		suffix, ok = strings.CutPrefix(cleaned, "/document/")
 	}
 	if !ok {
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	id, err := uuid.Parse(suffix)
-	return id, err == nil && id != uuid.Nil
+	return id, !modern, err == nil && id != uuid.Nil
 }
 
 // lastPathSegment finds the source position of the final surviving segment after dot-segment resolution.
@@ -208,7 +210,7 @@ func ParseLegacyAsset(value string, origins []string) (Locator, bool) {
 func parseAsset(value string, origins []string, legacy bool) (Locator, bool) {
 	if legacy || len(value) == 36 {
 		if id, err := uuid.Parse(value); err == nil && id != uuid.Nil {
-			return Locator{ID: id, source: value, stop: len(value), suffix: len(value)}, true
+			return Locator{ID: id, source: value, stop: len(value), pathEnd: len(value)}, true
 		}
 	}
 	return parse(value, origins, false, legacy)
@@ -224,12 +226,20 @@ func (l Locator) Replace(id uuid.UUID) string {
 	return l.source[:l.start] + id.String() + l.tail(id, l.stop)
 }
 
+// Link writes a legacy occurrence directly on the current serving route.
+func (l Locator) Link(id uuid.UUID) string {
+	if l.legacy {
+		return l.Canonical(id)
+	}
+	return l.Replace(id)
+}
+
 // Canonical addresses the destination through the current root-relative file route.
 func (l Locator) Canonical(id uuid.UUID) string {
 	if id == uuid.Nil {
 		return ""
 	}
-	return Prefix + id.String() + l.tail(id, l.suffix)
+	return Prefix + id.String() + l.tail(id, l.pathEnd)
 }
 
 func (l Locator) tail(id uuid.UUID, start int) string {

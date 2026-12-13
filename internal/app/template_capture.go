@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -12,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 )
 
 // CaptureInput is createTemplate with a source: a live space or subspace into a SPACE template,
@@ -104,22 +104,25 @@ func (s *TemplateWriteService) CaptureTemplate(ctx context.Context, in CaptureIn
 		if slot.File == nil {
 			continue // no content yet: copied as an empty document
 		}
-		prepared, err := s.Documents.stageCaptured(ctx, slot, observed.gate.Bucket)
+		prepared, err := s.Documents.stageCaptured(ctx, slot, observed.gate.Bucket, true)
 		if err != nil {
 			return nil, err
 		}
 		staged[slot.Document] = prepared
 	}
 	var result *CopyResult
-	if err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+	var removed int
+	if err := s.Tx.WithTx(fileref.Automated(ctx, &removed), func(ctx context.Context, tx Transaction) error {
 		result = &CopyResult{Root: in.Scope}
 		if !in.Refresh {
 			result.Root = uuid.Must(uuid.NewV7()) // fresh, like the staged clone, per attempt: WithTx may retry
 		}
+		removed = 0
 		return s.writeObserved(ctx, tx, in, observed, maps.Clone(staged), result, profile)
 	}); err != nil {
 		return nil, err
 	}
+	recordFileOmissions(result, removed+stagedFileOmissions(staged))
 	return result, nil
 }
 
@@ -129,7 +132,7 @@ func (s *TemplateWriteService) writeObserved(ctx context.Context, tx Transaction
 	staged map[uuid.UUID]*preparedPostDocumentCopy, result *CopyResult, profile CreationProfile) error {
 	current, err := observeCapture(ctx, tx, in, observed)
 	if err == nil {
-		err = current.keeps(observed)
+		err = current.keeps(observed, staged)
 	}
 	if err == nil {
 		err = s.writeCapture(ctx, tx, in, current, staged, result, profile)
@@ -202,7 +205,7 @@ func observeDocumentSlots(ctx context.Context, documents DocumentCreationReposit
 		return nil, err
 	}
 	for _, slot := range slots { // a required artifact
-		if !slot.Readable || slices.ContainsFunc(slot.Assets, func(a CapturedAsset) bool { return !a.Readable }) {
+		if !slot.Readable {
 			return nil, fmt.Errorf("READ on captured document %s: %w", slot.Document, domain.ErrNotFound)
 		}
 	}
@@ -231,9 +234,8 @@ func observeSources(ctx context.Context, tx Transaction, catalogue *uuid.UUID, r
 	return sources, nil
 }
 
-// keeps fails unless the write finds the observed slots: one gone, or a bound asset no longer its document's (a final close
-// can release one), is NOT_FOUND; one the observation did not see, whose content it never pinned, is a CONFLICT.
-func (c *captured) keeps(observed *captured) error {
+// keeps rechecks the observed documents and the bound assets that the staged copies still reference.
+func (c *captured) keeps(observed *captured, staged map[uuid.UUID]*preparedPostDocumentCopy) error {
 	if c.gate.Source != observed.gate.Source {
 		return domain.ErrConflict
 	}
@@ -249,8 +251,9 @@ func (c *captured) keeps(observed *captured) error {
 			return fmt.Errorf("captured document %s is gone: %w", slot.Document, domain.ErrNotFound)
 		}
 		delete(slots, slot.Document)
+		prepared := staged[slot.Document]
 		for _, asset := range slot.Assets {
-			if owned[asset.ID] != slot.Document {
+			if prepared != nil && prepared.assets[asset.ID] != uuid.Nil && owned[asset.ID] != slot.Document {
 				return fmt.Errorf("a bound asset of captured document %s was released: %w", slot.Document, domain.ErrNotFound)
 			}
 		}
@@ -377,18 +380,12 @@ func retireTemplateBody(ctx context.Context, tx Transaction, template uuid.UUID)
 	return retireContentInTx(ctx, tx, slices.DeleteFunc(tree, func(node PostRetirementNode) bool { return node.Depth == 0 }), SupersedeTemplateDocument)
 }
 
-// stageCaptured pins one observed slot: every file it copies stays on its observed blob; a Yjs slot's observed bytes
-// get its bound assets' new ids by equal-length substitution (no other text changes) and are staged as a
-// temporary file in the scope's bucket.
-func (s *DocumentService) stageCaptured(ctx context.Context, slot CapturedSlot, bucket uuid.UUID) (*preparedPostDocumentCopy, error) {
+// stageCaptured keeps the observed content and asset digests pinned while replacing live locators.
+func (s *DocumentService) stageCaptured(ctx context.Context, slot CapturedSlot, bucket uuid.UUID, automated bool) (*preparedPostDocumentCopy, error) {
 	prepared := &preparedPostDocumentCopy{source: *slot.File, file: *slot.File, docType: slot.DocType,
-		assets: make(map[uuid.UUID]uuid.UUID, len(slot.Assets)), pins: make(map[uuid.UUID]FilePin, len(slot.Assets)+1)}
+		assets: map[uuid.UUID]uuid.UUID{}, pins: map[uuid.UUID]FilePin{*slot.File: {Hash: slot.Hash, Size: slot.Size}}}
 	copy(prepared.hash[:], slot.Hash)
-	for _, asset := range slot.Assets {
-		prepared.assets[asset.ID], prepared.pins[asset.ID] = uuid.Must(uuid.NewV7()), FilePin{Hash: asset.Hash, Size: asset.Size}
-	}
-	if len(prepared.assets) == 0 || !slot.Yjs {
-		prepared.pins[*slot.File] = FilePin{Hash: slot.Hash, Size: slot.Size}
+	if !slot.Yjs {
 		return prepared, nil
 	}
 	if s == nil || s.Files == nil || len(slot.Hash) != sha256.Size {
@@ -398,14 +395,65 @@ func (s *DocumentService) stageCaptured(ctx context.Context, slot CapturedSlot, 
 	if err != nil {
 		return nil, err
 	}
-	for old, id := range prepared.assets {
-		data = bytes.ReplaceAll(data, []byte(old.String()), []byte(id.String()))
-	}
-	prepared.hash = sha256.Sum256(data)
-	if prepared.file, err = s.Files.Ingest(ctx, InternalFileCreate{Bucket: bucket, Creator: ActorFrom(ctx).Effective,
-		Name: slot.Name, MIME: slot.MIME, Temporary: true}, data); err != nil {
+	snapshot, err := fileref.OpenSnapshot(data, slot.DocType, s.FileOrigin)
+	if err != nil {
 		return nil, err
 	}
+	defer snapshot.Close()
+	copies, err := s.pinCapturedFiles(ctx, slot, bucket, automated, prepared, snapshot.Files())
+	if err != nil || len(copies) == 0 {
+		return prepared, err
+	}
+	data, err = snapshot.Rewrite(copies)
+	if err != nil {
+		return nil, err
+	}
+	prepared.hash = sha256.Sum256(data)
+	prepared.file, err = s.Files.Ingest(ctx, InternalFileCreate{Bucket: bucket, Creator: ActorFrom(ctx).Effective,
+		Name: slot.Name, MIME: slot.MIME, Temporary: true}, data)
+	delete(prepared.pins, prepared.source)
 	prepared.pins[prepared.file] = FilePin{Hash: prepared.hash[:], Size: int64(len(data))}
-	return prepared, nil
+	return prepared, err
+}
+
+func (s *DocumentService) pinCapturedFiles(ctx context.Context, slot CapturedSlot, bucket uuid.UUID, automated bool,
+	prepared *preparedPostDocumentCopy, ids []uuid.UUID,
+) (map[uuid.UUID]uuid.UUID, error) {
+	pinned := make(map[uuid.UUID]CapturedAsset, len(slot.Assets))
+	for _, asset := range slot.Assets {
+		pinned[asset.ID] = asset
+		if !automated && !slices.Contains(ids, asset.ID) {
+			ids = append(ids, asset.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var files map[uuid.UUID]DocumentContentFile
+	if err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) (err error) {
+		files, _, err = tx.TemplateWrites().WireArtifactSources(ctx, bucket, ids)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	copies := make(map[uuid.UUID]uuid.UUID, len(ids))
+	for _, id := range ids {
+		file, ok := files[id]
+		if !ok {
+			if !automated {
+				return nil, &fileref.UnavailableReference{ID: id}
+			}
+			copies[id] = uuid.Nil
+			prepared.removed++
+			continue
+		}
+		pin, known := pinned[id]
+		if !known {
+			pin = CapturedAsset{Hash: file.Hash, Size: file.Size}
+		}
+		target := uuid.Must(uuid.NewV7())
+		copies[id], prepared.assets[id] = target, target
+		prepared.pins[id] = FilePin{Hash: pin.Hash, Size: pin.Size}
+	}
+	return copies, nil
 }

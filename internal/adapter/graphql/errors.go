@@ -17,6 +17,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
@@ -161,11 +162,22 @@ func presentTypedError(err error, gqlErr *gqlerror.Error, code string) string {
 		gqlErr.Extensions["role"], gqlErr.Extensions["limit"] = roleLimit.Role, roleLimit.Limit
 		return code
 	}
-	var validation *app.ValidationError
-	if code == "VALIDATION" && gqlErr.Message == domain.ErrInvalid.Error() && errors.As(err, &validation) {
-		gqlErr.Message = validation.Message
+	if code == "VALIDATION" {
+		presentValidationError(err, gqlErr)
 	}
 	return code
+}
+
+func presentValidationError(err error, gqlErr *gqlerror.Error) {
+	var reference *fileref.UnavailableReference
+	if errors.As(err, &reference) {
+		gqlErr.Message = reference.Error()
+		return
+	}
+	var validation *app.ValidationError
+	if gqlErr.Message == domain.ErrInvalid.Error() && errors.As(err, &validation) {
+		gqlErr.Message = validation.Message
+	}
 }
 
 func operationFields(op *ast.OperationDefinition) []zap.Field {

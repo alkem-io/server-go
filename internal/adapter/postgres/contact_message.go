@@ -45,7 +45,11 @@ func (t contactMessageTx) ActorFacts(ctx context.Context, ids []uuid.UUID) (map[
 // InsertContactMessage refuses the sender's send past legacy's allowance of 20 per rolling 60 minutes
 // (S:domain/communication/communication/message.send.allowance.service.ts:5-6), counted from its own rows.
 func (t contactMessageTx) InsertContactMessage(ctx context.Context, recipient, sender uuid.UUID, payload json.RawMessage) (uuid.UUID, error) {
-	id, err := t.q.InsertContactMessage(ctx, sqlc.InsertContactMessageParams{Recipient: recipient, Sender: sender, Payload: payload,
+	owned, err := ownTexts(ctx, t.BoundStore, recipient, payload)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	id, err := t.q.InsertContactMessage(ctx, sqlc.InsertContactMessageParams{Recipient: recipient, Sender: sender, Payload: owned[0],
 		WindowMinutes: 60, SendLimit: 20})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return id, app.ErrMessageSendLimit

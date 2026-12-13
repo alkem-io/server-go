@@ -484,6 +484,7 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 	source := pgscope.New(pool)
 	store := postgres.NewStore(source, cfg.Policy)
 	store.SetLive(broker)
+	store.SetFileOrigin(cfg.Identity.PublicBaseURL)
 	lookups := postgres.NewIdentityLookups(pgscope.NewIdentityQueries(source), store)
 	svc, err := buildSpacesServices(ctx, pool, store, cfg, logger)
 	if err != nil {
@@ -604,6 +605,7 @@ func internalRouter(store *postgres.Store, logger *zap.Logger) chi.Router {
 	httpadapter.AuthzCheckRoutes(router, files, func(next http.Handler) http.Handler {
 		return middleware.RequestID(logger, next)
 	})
+	httpadapter.CollaborationFileRoutes(router, store.PlaceCollaborationFiles)
 	httpadapter.EntityCheckRoutes(router, &app.EntityAuthzCheckService{Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: logger}})
 	return router
 }

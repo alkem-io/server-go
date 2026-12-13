@@ -32,3 +32,6 @@ SELECT id AS file_id FROM file WHERE owner_entity_id=sqlc.arg(id)::uuid;
 SELECT id FROM document
 WHERE public.document_engine(doc_type)='yjs' AND content_file_id IS NOT NULL AND preview_file_id IS NULL
 ORDER BY id;
+
+-- name: CollaborativeFileOwner :one
+SELECT d.id FROM document d WHERE d.content_file_id=sqlc.arg(file)::uuid AND public.document_engine(d.doc_type)='yjs';

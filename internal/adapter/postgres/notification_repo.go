@@ -874,9 +874,6 @@ func (r *notificationRepo) SetEntitySetting(ctx context.Context, entity, attrTyp
 		if !result.Written {
 			return domain.ErrInvalid
 		}
-		if result.Attribute {
-			return bound.referenceMentionedFiles(ctx, entity, string(owned[0]))
-		}
 		return nil
 	})
 }

@@ -56,6 +56,16 @@ func loadDocumentOpen(inputs *Inputs) (DocumentOpen, error) {
 	return result, nil
 }
 
+// ValidatePublicOrigin checks the browser address used to identify managed file URLs.
+func ValidatePublicOrigin(value string) error {
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" ||
+		parsed.Fragment != "" || strings.Trim(parsed.Path, "/") != "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return logging.Diagnostic("PUBLIC_BASE_URL must be an absolute HTTP origin")
+	}
+	return nil
+}
+
 func internalOrigin(key, origin string) (string, error) {
 	if origin == "" {
 		return "", nil

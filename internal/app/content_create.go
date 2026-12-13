@@ -15,11 +15,13 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
 // PostFactoryTx is implemented by both bound transaction views used to construct posts.
 type PostFactoryTx interface {
+	FileOrigin() string
 	Graph() CreationTx
 	PostCreation() PostCreationRepository
 	Stages() StageWriteRepository
@@ -148,7 +150,7 @@ type PostCreationRepository interface {
 	TemplateRows(ctx context.Context, owners []uuid.UUID, post, references bool) (map[uuid.UUID]any, error)
 	// CopyTemplateRows copies a source's rows; a nil template (a capture) records no template use.
 	CopyTemplateRows(ctx context.Context, source PostTemplateSource, template *uuid.UUID, destination NewEntity) error
-	// CopyFiles requires a readable copy of every source.
+	// CopyFiles owns the source placements for a post. Automated copies omit unavailable assets.
 	CopyFiles(ctx context.Context, owner uuid.UUID, sources []uuid.UUID) (map[uuid.UUID]uuid.UUID, error)
 	Location(ctx context.Context, owner uuid.UUID, location json.RawMessage) error
 	Schemas() *kind.Schemas
@@ -291,12 +293,15 @@ func CreateSpaceBodyPostInTx(ctx context.Context, tx Transaction, in SpaceBodyPo
 }
 
 func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, source *PostTemplateSource, embedded *SpaceBodyPostInput, documents *DocumentService) (*CopyResult, error) {
-	data, acknowledged, err := postCreationInput(&in)
-	if err != nil {
-		return nil, err
+	var removed int
+	copying := source != nil && embedded == nil
+	if copying {
+		removed = stagedFileOmissions(source.documentCopies)
+		ctx = fileref.Automated(ctx, &removed)
 	}
 	r := tx.PostCreation()
-	if in.Blueprint, err = resolveBlueprintLinkRoles(ctx, r, in.Blueprint); err != nil {
+	data, acknowledged, err := preparePostInput(ctx, r, &in)
+	if err != nil {
 		return nil, err
 	}
 	parent, err := in.admit(ctx, r, data.Kind, acknowledged, embedded != nil)
@@ -307,23 +312,9 @@ func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, sou
 	if err != nil {
 		return nil, err
 	}
-	// A space's posts take a flow state, except its calendar events: legacy kept events on the space's calendar, never in
-	// an innovation flow state (calendar.service.ts:128-169), and the importer gives them none.
-	stage, err := stageForPost(ctx, tx, in.Parent, in.Stage, postNeedsStage(parent.Type, data.Kind), embedded == nil)
+	stage, author, order, err := placeCreatedPost(ctx, tx, in, parent.Type, data.Kind, embedded)
 	if err != nil {
 		return nil, err
-	}
-	var author uuid.UUID
-	var order int32
-	if embedded != nil {
-		author, order = embedded.Author, embedded.Body.SortOrder
-	} else {
-		author = VerdictActor(ctx)
-		first, err := r.FirstOrder(ctx, in.Parent, stage)
-		if err != nil {
-			return nil, err
-		}
-		order = first - 1
 	}
 	post, audience, err := newPost(r.Schemas(), in.Publish, parent, body, data, order)
 	if err != nil {
@@ -348,7 +339,34 @@ func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, sou
 	if err := finishPostCreation(ctx, tx, in, entity, post, parent, body, plan, source, audience, embedded); err != nil {
 		return nil, err
 	}
-	return &CopyResult{Root: entity.ID, Documents: docs}, nil
+	result := &CopyResult{Root: entity.ID, Documents: docs}
+	if in.board != nil {
+		removed += stagedFileOmissions(in.board.staged)
+	}
+	recordFileOmissions(result, removed+stagedFileOmissions(in.responseDefault))
+	return result, nil
+}
+
+func preparePostInput(ctx context.Context, r PostCreationRepository, in *CreatePostInput) (creationPostData, string, error) {
+	data, acknowledged, err := postCreationInput(in)
+	if err != nil {
+		return data, acknowledged, err
+	}
+	in.Blueprint, err = resolveBlueprintLinkRoles(ctx, r, in.Blueprint)
+	return data, acknowledged, err
+}
+
+func placeCreatedPost(ctx context.Context, tx Transaction, in CreatePostInput, parentType, kind string, embedded *SpaceBodyPostInput) (*uuid.UUID, uuid.UUID, int32, error) {
+	// Calendar events sit outside innovation flow stages, as they do on the space calendar.
+	stage, err := stageForPost(ctx, tx, in.Parent, in.Stage, postNeedsStage(parentType, kind), embedded == nil)
+	if err != nil {
+		return nil, uuid.Nil, 0, err
+	}
+	if embedded != nil {
+		return stage, embedded.Author, embedded.Body.SortOrder, nil
+	}
+	first, err := tx.PostCreation().FirstOrder(ctx, in.Parent, stage)
+	return stage, VerdictActor(ctx), first - 1, err
 }
 
 func spaceBodyPostBlueprint(post SpaceBodyPost) (json.RawMessage, error) {
@@ -771,7 +789,7 @@ func persistPostBody(ctx context.Context, tx PostFactoryTx, entity NewEntity, pl
 	if err := persistPostChoices(ctx, tx, entity, plan, body.ChoiceSets); err != nil {
 		return err
 	}
-	if err := persistPostFiles(ctx, r, entity.ID, body, plan.Mode == CopyModeCreate, !plan.templateWire); err != nil {
+	if err := persistPostFiles(ctx, r, entity.ID, body, tx.FileOrigin(), plan.Mode == CopyModeCreate, !plan.templateWire); err != nil {
 		return err
 	}
 	return persistPostReferences(ctx, tx, entity.ID, plan.Mode, body)
@@ -807,8 +825,8 @@ func persistPostChoices(ctx context.Context, tx PostFactoryTx, entity NewEntity,
 	return tx.PostCreation().Labels(ctx, entity.ID, ids)
 }
 
-func persistPostFiles(ctx context.Context, r PostCreationRepository, owner uuid.UUID, body postBlueprint, reportGallery, copyLinks bool) error {
-	assets, occurrences, err := postFileSources(body)
+func persistPostFiles(ctx context.Context, r PostCreationRepository, owner uuid.UUID, body postBlueprint, origin string, reportGallery, copyLinks bool) error {
+	assets, occurrences, err := postFileSources(body, origin)
 	if err != nil {
 		return err
 	}
@@ -823,6 +841,9 @@ func persistPostFiles(ctx context.Context, r PostCreationRepository, owner uuid.
 		var file *uuid.UUID
 		if link.Asset != "" {
 			id := copies[assets[link.Asset]]
+			if id == uuid.Nil {
+				continue
+			}
 			file = &id
 			if link.URI == body.Bindings.Assets[link.Asset] || link.URI == "blueprint-asset://"+link.Asset {
 				link.URI = "/api/files/" + id.String()
@@ -899,14 +920,14 @@ func createTaskColumns(ctx context.Context, tx CreationTx, node NewEntity) error
 }
 
 // postFileSources separates explicit occurrences from assets with a use in the rest of the post.
-func postFileSources(body postBlueprint) (map[string]uuid.UUID, []uuid.UUID, error) {
+func postFileSources(body postBlueprint, origin string) (map[string]uuid.UUID, []uuid.UUID, error) {
 	assets := make(map[string]uuid.UUID, len(body.Bindings.Assets))
 	for key, address := range body.Bindings.Assets {
-		id, err := uuid.Parse(strings.TrimPrefix(address, "/api/files/"))
-		if err != nil {
+		locator, ok := fileref.Parse(address, origin)
+		if !ok {
 			return nil, nil, domain.ErrInvalid
 		}
-		assets[key] = id
+		assets[key] = locator.ID
 	}
 	files := make([]uuid.UUID, len(body.Files))
 	onlyOccurrences := make(map[string]bool, len(body.Files))

@@ -213,6 +213,7 @@ services:
     ports: ['127.0.0.1:${DEV_COLLAB_PRIVATE_PORT:-4016}:4016']
     environment:
       PORT: '4006'
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}
       HUB_MODE: inmemory
       METADATA_STORE: postgres
       CHECKPOINT_STORE: file-service

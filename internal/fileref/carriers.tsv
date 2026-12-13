@@ -1,0 +1,11 @@
+profile	description
+entity_attribute	value
+space	settings
+template	settings
+document	settings
+post	settings,response_defaults
+choice_set	settings
+choice	value,description,settings
+link	uri,title,description,file_id
+membership_request	message,answers
+message	payload

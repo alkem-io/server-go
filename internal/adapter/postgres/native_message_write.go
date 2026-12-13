@@ -17,6 +17,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -262,7 +263,7 @@ func (s *BoundStore) commitNativeMessage(ctx context.Context, in nativeRoomMessa
 		}
 		params.MediaFile, params.MediaLocator = &media.FileID, &media.LocatorID
 	}
-	result, origin, err := s.persistNativeEvent(ctx, params)
+	result, origin, err := s.persistNativeEvent(ctx, &params)
 	if err != nil || result.Outcome == app.MessageReplayed {
 		return result, err
 	}
@@ -283,8 +284,15 @@ func (s *BoundStore) commitNativeMessage(ctx context.Context, in nativeRoomMessa
 	return result, nil
 }
 
-func (s *BoundStore) persistNativeEvent(ctx context.Context, params sqlc.InsertNativeMessageParams) (app.MessageWriteResult, int64, error) {
-	event, err := s.q.InsertNativeMessage(ctx, params)
+func (s *BoundStore) persistNativeEvent(ctx context.Context, params *sqlc.InsertNativeMessageParams) (app.MessageWriteResult, int64, error) {
+	// The retry fingerprint remains that of the request. The stored event uses room-owned files.
+	ids := fileref.IDs(func(visit func(uuid.UUID) uuid.UUID) { fileref.Message(params.Payload, s.fileOrigin, visit) })
+	copies, err := s.copyTextFiles(ctx, params.Room, ids)
+	if err != nil {
+		return app.MessageWriteResult{}, 0, err
+	}
+	params.Payload = fileref.Message(params.Payload, s.fileOrigin, fileref.Mapped(copies))
+	event, err := s.q.InsertNativeMessage(ctx, *params)
 	if err == nil && event.InvocationStale {
 		err = pgx.ErrNoRows
 	}
@@ -299,7 +307,7 @@ func (s *BoundStore) persistNativeEvent(ctx context.Context, params sqlc.InsertN
 		if event.InvocationStale && retry.EventID == uuid.Nil {
 			return app.MessageWriteResult{}, 0, pgx.ErrNoRows
 		}
-		if params.MediaFile != nil && retry.EventID != uuid.Nil {
+		if (params.MediaFile != nil || len(copies) != 0) && retry.EventID != uuid.Nil {
 			// Roll back the losing copy and locator before replaying the stored event.
 			return app.MessageWriteResult{}, 0, errMatrixMediaRetry
 		}

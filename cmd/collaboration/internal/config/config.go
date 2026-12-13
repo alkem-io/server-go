@@ -82,8 +82,9 @@ const (
 // Config is the complete runtime configuration of the service, assembled from
 // environment variables by Load.
 type Config struct {
-	Logging logging.Settings
-	Shared  coreconfig.Shared
+	Logging    logging.Settings
+	FileOrigin string
+	Shared     coreconfig.Shared
 	// Port is the HTTP/WS listen port.
 	Port int
 	// MemoMarkdownAddr is the always-on private memo listener's bind address.
@@ -235,6 +236,7 @@ func Load() (*Config, error) {
 
 	cfg := &Config{
 		Logging:          inputs.Logging(),
+		FileOrigin:       inputs.Get("PUBLIC_BASE_URL"),
 		Shared:           inputs.Shared,
 		Port:             port,
 		MemoMarkdownAddr: memoAddr,
@@ -363,6 +365,11 @@ func loadAdapterConfig(inputs *coreconfig.Inputs, cfg *Config) error {
 	// about a pair that is individually well-formed and jointly broken.
 	if err := rejectEphemeralIndexBehindDurableBlobs(cfg); err != nil {
 		return err
+	}
+	if cfg.CheckpointStore == CheckpointStoreFileService {
+		if err := coreconfig.ValidatePublicOrigin(cfg.FileOrigin); err != nil {
+			return err
+		}
 	}
 	return loadAuthConfig(inputs, cfg)
 }

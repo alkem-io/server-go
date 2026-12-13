@@ -1,33 +1,29 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"regexp"
-	"slices"
-	"strings"
 
-	yjs "github.com/antst/go-yjs/crdt"
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 )
 
 type PostCopySnapshot struct {
-	Document, Bucket  uuid.UUID
-	File              DocumentContentFile
-	DocType           string
-	Readable          bool
-	rehomeBoardAssets bool
+	Document, Bucket uuid.UUID
+	File             DocumentContentFile
+	DocType          string
+	Readable         bool
+	artifact         *CapturedSlot
 }
 
 type preparedPostDocumentCopy struct {
 	source, file uuid.UUID
 	docType      string
+	removed      int
 	hash         [sha256.Size]byte
 	assets       map[uuid.UUID]uuid.UUID
 	pins         map[uuid.UUID]FilePin // a capture's observed blobs, every file it copies; nil otherwise
@@ -149,7 +145,7 @@ func (s *PostService) prepareResponseDefault(ctx context.Context, input CreatePo
 		}
 		var prepared *preparedPostDocumentCopy
 		if pending.Document == uuid.Nil {
-			prepared, err = documents.prepareInitialMemo(ctx, pending, markdown)
+			prepared, err = documents.prepareInitialMemo(ctx, pending, markdown, true)
 		} else {
 			prepared, err = documents.preparePostSnapshot(ctx, pending)
 		}
@@ -289,85 +285,65 @@ func (s *DocumentService) preparePostSnapshot(ctx context.Context, source PostCo
 	return s.stageSnapshotBytes(ctx, source, data)
 }
 
-func (s *DocumentService) prepareInitialMemo(ctx context.Context, destination PostCopySnapshot, markdown string) (*preparedPostDocumentCopy, error) {
+func (s *DocumentService) prepareInitialMemo(ctx context.Context, destination PostCopySnapshot, markdown string, automated bool) (*preparedPostDocumentCopy, error) {
 	if s.Files == nil || s.CollabContent == nil {
 		return nil, domain.ErrUnavailable
 	}
-	data, err := s.CollabContent.EncodeMemo(ctx, markdown)
+	var removed int
+	if automated {
+		ctx = fileref.Automated(ctx, &removed)
+	}
+	ids := fileref.IDs(func(visit func(uuid.UUID) uuid.UUID) { fileref.Text(markdown, s.FileOrigin, visit) })
+	assets, err := s.reserveSnapshotFiles(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	return s.stageSnapshotBytes(ctx, destination, data)
+	data, err := s.CollabContent.EncodeMemo(ctx, fileref.Text(markdown, s.FileOrigin, fileref.Mapped(assets)))
+	if err != nil {
+		return nil, err
+	}
+	for id, target := range assets {
+		if target == uuid.Nil {
+			delete(assets, id)
+		}
+	}
+	return s.stagePreparedSnapshot(ctx, destination, data, assets, true, removed)
 }
 
 func (s *DocumentService) stageSnapshotBytes(ctx context.Context, source PostCopySnapshot, data []byte) (*preparedPostDocumentCopy, error) {
-	prepared := &preparedPostDocumentCopy{source: source.File.ID, file: source.File.ID, docType: source.DocType}
-	var err error
-	if source.rehomeBoardAssets {
-		data, prepared.assets, err = s.rehomeBoardSnapshotAssets(ctx, data)
-	} else {
-		prefix := ""
-		if source.File.ID == uuid.Nil {
-			prefix = "/api/files/"
-		}
-		prepared.assets, err = s.reserveSnapshotFiles(ctx, snapshotFileCandidates(data, prefix))
-		for old, id := range prepared.assets {
-			// Equal-length ASCII UUID substitutions preserve native Yjs string lengths.
-			data = bytes.ReplaceAll(data, []byte(prefix+old.String()), []byte(prefix+id.String()))
-		}
-	}
+	snapshot, err := fileref.OpenSnapshot(data, source.DocType, s.FileOrigin)
 	if err != nil {
 		return nil, err
 	}
-	prepared.hash = sha256.Sum256(data)
-	if prepared.source != uuid.Nil && len(prepared.assets) == 0 {
+	defer snapshot.Close()
+	var removed int
+	assets, err := s.reserveSnapshotFiles(fileref.Automated(ctx, &removed), snapshot.Files())
+	if err != nil {
+		return nil, err
+	}
+	data, err = snapshot.Rewrite(assets)
+	if err != nil {
+		return nil, err
+	}
+	changed := len(assets) != 0
+	for id, target := range assets {
+		if target == uuid.Nil {
+			delete(assets, id)
+		}
+	}
+	return s.stagePreparedSnapshot(ctx, source, data, assets, changed, removed)
+}
+
+func (s *DocumentService) stagePreparedSnapshot(ctx context.Context, source PostCopySnapshot, data []byte, assets map[uuid.UUID]uuid.UUID, changed bool, removed int) (*preparedPostDocumentCopy, error) {
+	prepared := &preparedPostDocumentCopy{source: source.File.ID, file: source.File.ID, docType: source.DocType,
+		assets: assets, removed: removed, hash: sha256.Sum256(data)}
+	if prepared.source != uuid.Nil && !changed {
 		return prepared, nil
 	}
 	file, err := s.Files.Ingest(ctx, InternalFileCreate{Bucket: source.Bucket, Creator: ActorFrom(ctx).Effective,
 		Name: source.File.Name, MIME: source.File.MIME, Temporary: true}, data)
 	prepared.file = file
 	return prepared, err
-}
-
-// Re-home the file locators in the source Yjs document, as in legacy. The scene's logical asset keys stay in place.
-func (s *DocumentService) rehomeBoardSnapshotAssets(ctx context.Context, data []byte) ([]byte, map[uuid.UUID]uuid.UUID, error) {
-	doc := yjs.NewDoc("whiteboard-template")
-	defer doc.Destroy()
-	if err := yjs.ApplyUpdateV2(doc, data, nil); err != nil {
-		return nil, nil, fmt.Errorf("read whiteboard snapshot: %w", err)
-	}
-	files := doc.GetMap("files")
-	if files == nil {
-		return nil, nil, domain.ErrInvalid
-	}
-	locators := map[string]uuid.UUID{}
-	sources := map[uuid.UUID]struct{}{}
-	for key, value := range files.Entries() {
-		locator, _ := value.(string)
-		if relative, found := strings.CutPrefix(locator, "/api/files/"); found {
-			locator = relative
-			if suffix := strings.IndexAny(locator, "?#"); suffix >= 0 {
-				locator = locator[:suffix]
-			}
-		}
-		if id, err := uuid.Parse(locator); len(locator) == 36 && err == nil && id != uuid.Nil {
-			locators[key] = id
-			sources[id] = struct{}{}
-		}
-	}
-	copies, err := s.reserveSnapshotFiles(ctx, slices.Collect(maps.Keys(sources)))
-	if len(copies) == 0 || err != nil {
-		return data, nil, err
-	}
-	doc.Transact(func(*yjs.Transaction) {
-		for key, source := range locators {
-			if id, found := copies[source]; found {
-				files.Set(key, id.String())
-			}
-		}
-	}, nil)
-	rewritten, err := yjs.EncodeStateAsUpdateV2(doc, nil)
-	return rewritten, copies, err
 }
 
 func (s *DocumentService) reserveSnapshotFiles(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
@@ -378,30 +354,34 @@ func (s *DocumentService) reserveSnapshotFiles(ctx context.Context, ids []uuid.U
 	if err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) (err error) {
 		readable, err = tx.Documents().ReadableFileSources(ctx, ids)
 		return err
-	}); err != nil || len(readable) == 0 {
+	}); err != nil {
 		return nil, err
 	}
-	copies := make(map[uuid.UUID]uuid.UUID, len(readable))
+	assets := make(map[uuid.UUID]uuid.UUID, len(readable))
 	for _, id := range readable {
-		copies[id] = uuid.Must(uuid.NewV7())
+		assets[id] = uuid.Must(uuid.NewV7())
 	}
-	return copies, nil
+	for _, id := range ids {
+		if _, ok := assets[id]; !ok {
+			if err := fileref.Reject(ctx, id); err != nil {
+				return nil, err
+			}
+			assets[id] = uuid.Nil
+		}
+	}
+	return assets, nil
 }
 
-var snapshotFileUUID = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
-
-func snapshotFileCandidates(data []byte, prefix string) []uuid.UUID {
-	seen := map[uuid.UUID]bool{}
-	var ids []uuid.UUID
-	for _, match := range snapshotFileUUID.FindAllIndex(data, -1) {
-		if !bytes.HasSuffix(data[:match[0]], []byte(prefix)) {
-			continue
-		}
-		id := uuid.MustParse(string(data[match[0]:match[1]]))
-		if !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
+func stagedFileOmissions[K comparable](staged map[K]*preparedPostDocumentCopy) int {
+	var removed int
+	for _, snapshot := range staged {
+		removed += snapshot.removed
 	}
-	return ids
+	return removed
+}
+
+func recordFileOmissions(result *CopyResult, removed int) {
+	for index := range removed {
+		result.Omissions = append(result.Omissions, Omission{Path: fmt.Sprintf("files[%d]", index), Code: "REFERENCE_UNAVAILABLE"})
+	}
 }

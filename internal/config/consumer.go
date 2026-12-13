@@ -17,6 +17,9 @@ func LoadCore() (*Config, error) {
 	if err != nil {
 		return nil, logging.Diagnostic("validate Core settings").Annotate(err)
 	}
+	if err := ValidatePublicOrigin(cfg.Identity.PublicBaseURL); err != nil {
+		return nil, err
+	}
 	if err := validateIdentity(cfg); err != nil {
 		return nil, err
 	}

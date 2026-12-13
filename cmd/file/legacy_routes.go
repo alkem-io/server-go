@@ -29,6 +29,7 @@ import (
 // listener, as the one system actor, over the canonical services. Requests, limits and error bodies
 // are file-service's (internal/adapter/inbound/http document_handler.go, content_batch_handler.go, response.go at e1f7f37).
 type legacyHandler struct {
+	fileOrigin    string
 	store         *postgres.Store
 	ingest        *app.FileIngestService
 	stall         time.Duration
