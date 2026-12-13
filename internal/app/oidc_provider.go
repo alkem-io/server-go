@@ -585,8 +585,8 @@ func legacyProfileClaims(out map[string]any, subject uuid.UUID, idn *identity.Id
 	name := strings.TrimSpace(strings.TrimSpace(idn.FirstName) + " " + strings.TrimSpace(idn.LastName))
 	out[claimDisplayName] = cmp.Or(strings.TrimSpace(idn.DisplayName), name)
 	out[claimIdentityID] = subject
-	if idn.AcceptedTerms != nil {
-		out[claimAcceptedTerms] = *idn.AcceptedTerms
+	if idn.Terms != nil {
+		out[claimAcceptedTerms] = *idn.Terms
 	}
 }
 

@@ -299,7 +299,7 @@ func (h *bffHandlers) logout(w http.ResponseWriter, r *http.Request) {
 	redirectOIDC(w, r, h.oidc.endSessionURL(params))
 }
 
-// endSession hands RP-initiated logout to Hydra to validate the token and client redirect.
+// endSession hands provider logout to Hydra. The platform browser ends its Core session at /api/auth/oidc/logout.
 func (h *bffHandlers) endSession(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	hint := strings.TrimSpace(query.Get("id_token_hint"))

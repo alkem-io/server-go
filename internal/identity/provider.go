@@ -15,8 +15,7 @@ import (
 type Identity struct {
 	ID                          uuid.UUID
 	Email                       string
-	Terms                       bool
-	AcceptedTerms               *bool
+	Terms                       *bool // nil when the provider did not report a recognized value
 	State                       string
 	UpdatedAt                   time.Time
 	PasswordCredentialUpdatedAt *time.Time

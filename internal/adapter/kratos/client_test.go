@@ -44,7 +44,7 @@ func TestIdentityReadsLegacyOIDCTraits(t *testing.T) {
 			observed, err := kratos.NewClient(server.URL, server.URL).Identity(t.Context(), id)
 			require.NoError(t, err)
 			require.Equal(t, "Ada", observed.DisplayName)
-			require.Equal(t, tt.want, observed.AcceptedTerms)
+			require.Equal(t, tt.want, observed.Terms)
 		})
 	}
 }
@@ -69,7 +69,7 @@ func TestIdentityReadsRedactedCredentialMetadata(t *testing.T) {
 	require.Equal(t, "First", observed.FirstName)
 	require.Equal(t, "Last", observed.LastName)
 	require.Equal(t, "active", observed.State)
-	require.True(t, observed.Terms)
+	require.Equal(t, new(true), observed.Terms)
 	require.False(t, observed.EmailVerified)
 	require.Equal(t, time.Date(2026, 10, 22, 9, 0, 0, 0, time.UTC), *observed.PasswordCredentialUpdatedAt)
 	require.Equal(t, time.Date(2026, 10, 22, 10, 0, 0, 0, time.UTC), observed.UpdatedAt)

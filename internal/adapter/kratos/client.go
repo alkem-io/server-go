@@ -271,10 +271,9 @@ type kratosIdentity struct {
 }
 
 func (k *kratosIdentity) toIdentity(providers []string) *identity.Identity {
-	terms, _ := k.Traits.Terms.(bool)
 	displayName, _ := k.Traits.DisplayName.(string)
 	idn := &identity.Identity{ID: k.ID, Email: k.Traits.Email, FirstName: k.Traits.Name.First, LastName: k.Traits.Name.Last,
-		DisplayName: displayName, Terms: terms, AcceptedTerms: acceptedTerms(k.Traits.Terms), State: k.State, UpdatedAt: k.UpdatedAt}
+		DisplayName: displayName, Terms: acceptedTerms(k.Traits.Terms), State: k.State, UpdatedAt: k.UpdatedAt}
 	if k.Credentials.OIDC != nil {
 		idn.CredentialTypes = append(idn.CredentialTypes, "oidc")
 		idn.OIDCProviders = oidcProviderNames(k.Credentials.OIDC.Identifiers, providers)
