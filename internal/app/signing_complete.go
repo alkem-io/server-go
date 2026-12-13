@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 // SigningEnd is how an attempt ends: the end, and the journey and deadline it was decided on, which must still hold.
@@ -63,7 +64,7 @@ func (s *DocumentService) CompleteSignature(ctx context.Context, id uuid.UUID) (
 	if err != nil {
 		return nil, err
 	}
-	if contribute, err := s.Guard.CheckPrivilege(ctx, actor, attempt.Subject, "CONTRIBUTE"); err != nil || !contribute {
+	if contribute, err := s.Guard.CheckPrivilege(ctx, actor, attempt.Subject, credential.PrivilegeContribute()); err != nil || !contribute {
 		return nil, cmp.Or(err, domain.ErrForbidden)
 	}
 	if end, over := attempt.signingEnd(); over {
@@ -71,7 +72,7 @@ func (s *DocumentService) CompleteSignature(ctx context.Context, id uuid.UUID) (
 			return nil, err
 		}
 	}
-	if readable, err := s.Guard.CheckPrivilege(ctx, actor, attempt.Subject, "READ"); err != nil || !readable {
+	if readable, err := s.Guard.CheckPrivilege(ctx, actor, attempt.Subject, credential.PrivilegeRead()); err != nil || !readable {
 		return nil, err
 	}
 	if attempt, err = s.Signing.Attestation(ctx, id); err != nil {
