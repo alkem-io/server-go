@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"regexp"
-	"slices"
 
 	"github.com/google/uuid"
 
@@ -22,8 +21,6 @@ type PostCopySnapshot struct {
 
 type preparedPostDocumentCopy struct {
 	source, file uuid.UUID
-	document     uuid.UUID // the document source was read from; nil for a memo's default text
-	text         string    // the default description a memo was encoded from; empty for a document default
 	docType      string
 	hash         [sha256.Size]byte
 	assets       map[uuid.UUID]uuid.UUID
@@ -200,43 +197,6 @@ func responseDefaultContent(ctx context.Context, tx Transaction, input CreatePos
 		File: DocumentContentFile{Name: "snapshot.ybin", MIME: "application/octet-stream"}}, defaults.Description, nil
 }
 
-// recheckResponseDefault is the write's own check, inside its transaction: the default document that was staged must still be
-// readable by the actor, still hold the staged content file and still occupy the parent's response-default slot.
-func recheckResponseDefault(ctx context.Context, tx Transaction, parent uuid.UUID, staged map[string]*preparedPostDocumentCopy) error {
-	for _, prepared := range staged {
-		if prepared.document == uuid.Nil {
-			continue
-		}
-		source, err := readableDocumentSource(ctx, tx.DocumentCreation(), prepared.document)
-		if err != nil {
-			return err
-		}
-		if source.Content == nil || *source.Content != prepared.source || source.DocType != prepared.docType {
-			return domain.ErrConflict
-		}
-		slots, err := tx.Documents().PostDocumentSlots(ctx, parent, PostDocumentResponseDefault)
-		if err != nil {
-			return err
-		}
-		if !slices.ContainsFunc(slots, func(slot PostDocumentSlot) bool { return slot.ID == prepared.document && slot.Staged }) {
-			return domain.ErrConflict
-		}
-	}
-	return nil
-}
-
-// checkMemoDefault is part of the write's admission: it refuses a memo that was encoded from a default description the
-// parent no longer holds, so the memo and the response post's description start from the same text.
-func checkMemoDefault(staged map[string]*preparedPostDocumentCopy, parent *PostCreationParent) error {
-	for _, prepared := range staged {
-		var defaults struct{ Description string }
-		if prepared.text != "" && (json.Unmarshal(parent.ResponseDefaults, &defaults) != nil || defaults.Description != prepared.text) {
-			return domain.ErrConflict
-		}
-	}
-	return nil
-}
-
 func boardTemplateSnapshot(ctx context.Context, tx Transaction, template, destination uuid.UUID) (PostCopySnapshot, error) {
 	if _, err := readTemplateUseState(ctx, tx.TemplateUse(), VerdictActor(ctx), template, "document"); err != nil {
 		return PostCopySnapshot{}, err
@@ -331,15 +291,11 @@ func (s *DocumentService) prepareInitialMemo(ctx context.Context, destination Po
 	if err != nil {
 		return nil, err
 	}
-	prepared, err := s.stageSnapshotBytes(ctx, destination, data)
-	if prepared != nil {
-		prepared.text = markdown
-	}
-	return prepared, err
+	return s.stageSnapshotBytes(ctx, destination, data)
 }
 
 func (s *DocumentService) stageSnapshotBytes(ctx context.Context, source PostCopySnapshot, data []byte) (*preparedPostDocumentCopy, error) {
-	prepared := &preparedPostDocumentCopy{source: source.File.ID, file: source.File.ID, document: source.Document, docType: source.DocType}
+	prepared := &preparedPostDocumentCopy{source: source.File.ID, file: source.File.ID, docType: source.DocType}
 	prefix := ""
 	if source.File.ID == uuid.Nil {
 		prefix = "/api/files/"

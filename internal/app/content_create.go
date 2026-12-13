@@ -233,9 +233,6 @@ func (s *PostService) CreatePost(ctx context.Context, input CreatePostInput) (*C
 		if err != nil {
 			return err
 		}
-		if err := recheckResponseDefault(ctx, tx, in.Parent, in.responseDefault); err != nil {
-			return err
-		}
 		if source != nil {
 			source.documentCopies = prepared
 		}
@@ -424,9 +421,6 @@ func postCreationInput(in *CreatePostInput) (creationPostData, string, error) {
 func (in CreatePostInput) admit(ctx context.Context, r PostCreationRepository, child, acknowledged string, embedded bool) (*PostCreationParent, error) {
 	parent, err := authorizePostCreation(ctx, r, in.Parent, child, acknowledged, embedded)
 	if err != nil {
-		return nil, err
-	}
-	if err := checkMemoDefault(in.responseDefault, parent); err != nil {
 		return nil, err
 	}
 	return parent, in.board.admitParent(parent)
