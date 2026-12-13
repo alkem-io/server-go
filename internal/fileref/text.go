@@ -5,17 +5,18 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/yuin/goldmark/v2/ast"
-	"github.com/yuin/goldmark/v2/extension"
 	"github.com/yuin/goldmark/v2/parser"
 	"github.com/yuin/goldmark/v2/text"
 )
 
 var (
 	jsonString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
-	textURL    = regexp.MustCompile(`(?i)(?:https?://|/|%2f)[^\s<>"\x60]*`)
+	textURL    = regexp.MustCompile(`(?i)(?:https?://|/|%2f|&(?:#0*47|#x0*2f|sol);)[^\s\v\p{Z}\x{0085}<>"\x60]*`)
 )
 
 // Message applies the text walker to the two text-bearing fields of a native message.
@@ -45,7 +46,7 @@ func Message(raw []byte, origin string, visit func(uuid.UUID) uuid.UUID) []byte 
 // Text walks Markdown destinations, URLs in prose and values in JSON text.
 // JSON key strings are structural and are never file references.
 func Text(value, origin string, visit func(uuid.UUID) uuid.UUID) string {
-	if !strings.Contains(value, "/") && !strings.ContainsAny(value, "%\\") {
+	if !strings.Contains(value, "/") && !strings.ContainsAny(value, "%\\&") {
 		return value
 	}
 	if !json.Valid([]byte(value)) {
@@ -87,7 +88,7 @@ func plainText(value, origin string, visit func(uuid.UUID) uuid.UUID) string {
 		if _, markdown := destinations[start]; !markdown && startsURL(value, start) {
 			stop := start + len(strings.TrimRight(value[start:end], ".,;:!?)]}'"))
 			if stop > start {
-				destinations[start] = stop
+				destinations[start] = textDestination{stop: stop}
 				starts = append(starts, start)
 			}
 		}
@@ -98,11 +99,12 @@ func plainText(value, origin string, visit func(uuid.UUID) uuid.UUID) string {
 	var result strings.Builder
 	var written int
 	for _, start := range starts {
-		end := destinations[start]
+		destination := destinations[start]
+		end := destination.stop
 		if start < written || !startsURL(value, start) {
 			continue
 		}
-		if locator, ok := Parse(value[start:end], origin); ok {
+		if locator, ok := parse(value[start:end], origin, destination.markdown); ok {
 			if id := visit(locator.ID); id != locator.ID {
 				result.WriteString(value[written:start])
 				result.WriteString(locator.Replace(id))
@@ -122,26 +124,60 @@ func finishText(result *strings.Builder, value string, written int) string {
 }
 
 func startsURL(value string, start int) bool {
-	if start == 0 || strings.ContainsRune(" \t\r\n", rune(value[start-1])) {
+	before := value[:start]
+	previous, _ := utf8.DecodeLastRuneInString(before)
+	if start == 0 || unicode.IsSpace(previous) {
 		return true
 	}
-	if !strings.ContainsRune("\"'<([{=", rune(value[start-1])) {
+	if !strings.ContainsRune("\"'<([{=", previous) {
 		return false
 	}
-	word := value[strings.LastIndexAny(value[:start], " \t\r\n")+1 : start]
-	if strings.HasSuffix(word, "](") || strings.HasSuffix(word, "](<") {
-		return !strings.Contains(word, "://") || strings.Contains(word, ")[")
+	if strings.HasSuffix(before, "](") || strings.HasSuffix(before, "](<") {
+		prefix := lastToken(beforeMarkdownLabel(before))
+		outside := strings.TrimSuffix(prefix, ",")
+		url := strings.ToLower(strings.TrimLeft(outside, "\"'<([{"))
+		absolute := strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "//")
+		return !absolute || strings.HasSuffix(prefix, ",") && !strings.ContainsAny(outside, "?#")
 	}
-	return !strings.ContainsAny(word, "/:")
+	return !strings.ContainsAny(lastToken(before), "/:")
 }
 
-// Goldmark's source indices let copies rewrite only the URL bytes, even when adjacent links have different origins.
-func markdownDestinations(value string) map[int]int {
-	if !strings.Contains(value, "](") && !strings.Contains(value, "]:") {
-		return map[int]int{}
+func lastToken(value string) string {
+	if boundary := strings.LastIndexFunc(value, unicode.IsSpace); boundary >= 0 {
+		_, size := utf8.DecodeRuneInString(value[boundary:])
+		return value[boundary+size:]
 	}
-	destinations := map[int]int{}
-	_ = ast.Walk(parser.New(parser.WithExtensions(extension.NewLinkifyParser())).Parse([]byte(value)), func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+	return value
+}
+
+func beforeMarkdownLabel(value string) string {
+	depth := 0
+	for i := strings.LastIndexByte(value, ']'); i >= 0; i-- {
+		switch value[i] {
+		case ']':
+			depth++
+		case '[':
+			depth--
+			if depth == 0 {
+				return strings.TrimSuffix(value[:i], "!")
+			}
+		}
+	}
+	return value
+}
+
+type textDestination struct {
+	stop     int
+	markdown bool
+}
+
+// Goldmark supplies source indices for Markdown destinations and their escapes.
+func markdownDestinations(value string) map[int]textDestination {
+	if !strings.Contains(value, "](") && !strings.Contains(value, "]:") {
+		return map[int]textDestination{}
+	}
+	destinations := map[int]textDestination{}
+	_ = ast.Walk(parser.New().Parse([]byte(value)), func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if entering {
 			var destination text.SingleLineValue
 			switch link := node.(type) {
@@ -152,7 +188,7 @@ func markdownDestinations(value string) map[int]int {
 			}
 			if !destination.IsOwned() {
 				index := destination.Index()
-				destinations[index.Start] = index.Stop
+				destinations[index.Start] = textDestination{stop: index.Stop, markdown: true}
 			}
 		}
 		return ast.WalkContinue, nil

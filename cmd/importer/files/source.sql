@@ -47,32 +47,23 @@ WITH selected AS MATERIALIZED (
   WHEN 'bannerWide' THEN 'banner_wide' WHEN 'mediaGalleryImage' THEN 'gallery' WHEN 'mediaGalleryVideo' THEN 'gallery'
   ELSE v.name END "Slot",v.name "Name",v."alternativeText" "Alt",
   v."sortOrder" "Order",v."createdDate" "CreatedAt",v."aspectRatio" "Aspect",NULL::uuid "Creator",
-  (regexp_match(v.uri,'^'||$2))[2]::uuid "File",
   CASE WHEN p.owner_type IN ('user','organization','space') THEN 'FIL01' ELSE 'FIL02/references' END "Area"
  FROM profiles p JOIN admitted.visual v ON v."profileId"=p.profile WHERE NULLIF(v.uri,'') IS NOT NULL
  UNION ALL
  SELECT v.id,g.owner,g.bucket,v.uri,'gallery',v.name,v."alternativeText",v."sortOrder",v."createdDate",v."aspectRatio",g.creator,
-  (regexp_match(v.uri,'^'||$2))[2]::uuid,'FIL04'
+  'FIL04'
  FROM galleries g JOIN admitted.visual v ON v."mediaGalleryId"=g.id WHERE NULLIF(v.uri,'') IS NOT NULL
  UNION ALL
  SELECT r.id,r.owner,r.bucket,r."avatarUrl",'avatar','avatar',NULL,NULL,r."createdDate",NULL,NULL,
-  (regexp_match(r."avatarUrl",'^'||$2))[2]::uuid,'FIL04'
+  'FIL04'
  FROM room_avatars r WHERE NOT r.nameless
-), linked_uploads AS MATERIALIZED (
- SELECT DISTINCT marker[2]::uuid id
- FROM (SELECT uri FROM admitted.link UNION ALL SELECT uri FROM admitted.reference) links
- CROSS JOIN LATERAL regexp_match(links.uri,'^'||$2) marker
 ), selected_files AS (
  SELECT f.id "ID",b.bucket "Bucket",b.owner "BucketOwner",f."createdBy" "Creator",NOT EXISTS(SELECT FROM public.actor a WHERE a.id=f."createdBy") "CreatorAbsent",
   f."externalID" "Key",f."displayName" "Name",f."mimeType" "MIME",f."createdDate" "CreatedAt",f.content_metadata "Metadata",
   NULLIF(f."externalReference",'') "MediaKey",m.staged_media "StagedMedia",
   CASE WHEN m.staged_media THEN NULL WHEN b.candidates>1 THEN 'ambiguous_source_bucket'
    WHEN b.bucket IS NULL THEN 'unmapped_source_bucket'
-   WHEN f."temporaryLocation" AND NOT EXISTS(SELECT FROM visuals v WHERE v."File"=f.id) AND
-    NOT EXISTS(SELECT FROM linked_uploads l WHERE l.id=f.id) AND
-    NOT EXISTS(SELECT FROM admitted.whiteboard d WHERE d."contentPointer"=f.id::text) AND
-    NOT EXISTS(SELECT FROM admitted.memo d WHERE d."contentPointer"=f.id::text) AND
-    NOT EXISTS(SELECT FROM admitted.collabora_document d WHERE d."documentId"=f.id) THEN 'unattached_temporary' END "Refusal"
+   WHEN f."temporaryLocation" THEN 'unattached_temporary' END "Refusal"
  FROM admitted.file f LEFT JOIN bucket_map b ON b.id=f."storageBucketId"
  -- 004:94–95 retires the staging bucket. D2 places its sent media in the actual room during history import.
  CROSS JOIN LATERAL (SELECT f."storageBucketId"='00000000-0000-4000-8000-000000000013'
@@ -80,11 +71,6 @@ WITH selected AS MATERIALIZED (
 )
 SELECT jsonb_build_object('Files',COALESCE((SELECT jsonb_agg(f ORDER BY "ID") FROM selected_files f),'[]'),
  'NamelessRoomAvatars',(SELECT count(*) FROM room_avatars WHERE nameless),
- 'References',COALESCE((SELECT jsonb_agg(t ORDER BY "ID") FROM (
- SELECT v.*,v."File" IS NOT NULL AND NOT EXISTS(SELECT FROM public.file f WHERE f.id=v."File") "Missing",
-  -- The first visual in the source sequence keeps the original gallery file.
-  v."Slot"='gallery' AND v."File" IS NOT NULL AND row_number() OVER (
-   PARTITION BY v."Owner",v."Slot",v."File" ORDER BY v."Order" NULLS LAST,v."ID")>1 "AdditionalGalleryUpload"
- FROM visuals v)t),'[]'),
+ 'References',COALESCE((SELECT jsonb_agg(v ORDER BY v."Owner",v."Order" NULLS LAST,v."ID") FROM visuals v),'[]'),
  'Buckets',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',b.id,'target',m.bucket,'mime',string_to_array(b."allowedMimeTypes",','),
   'size',b."maxFileSize")) FROM bucket_map m JOIN admitted.storage_bucket b ON b.id=m.id WHERE m.candidates=1),'[]'));

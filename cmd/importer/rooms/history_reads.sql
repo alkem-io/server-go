@@ -119,8 +119,13 @@ DECLARE import_history_report CURSOR FOR WITH event_counts AS (
   'MSG01/polls_not_imported_by_design',jsonb_build_object('Read',$1::jsonb->'polls_omitted','Skipped',$1::jsonb->'polls_omitted'),
   'MSG01/parked_sender',(SELECT jsonb_build_object('Written',count(*),'AlteredIDs',array_agg(id ORDER BY id))
    FROM parked_actor WHERE reason='legacy message sender absent'),
-  'FIL04/message_media',(SELECT jsonb_build_object('Read',count(*),'Written',count(m.message_id),
-  'Skipped',count(*)-count(m.message_id)) FROM import_history h LEFT JOIN import_message_ids m USING(event_id) WHERE h.kind='media'),
+  'FIL04/message_media',(SELECT jsonb_build_object(
+   'Read',count(*),'Written',count(m.message_id) FILTER(WHERE removed.id IS NULL),
+   'Skipped',count(*)-count(m.message_id) FILTER(WHERE removed.id IS NULL),
+   'Refusals',jsonb_build_object('unavailable_locator',jsonb_build_object(
+    'Count',count(removed.id),'SourceEventKeys',array_agg(removed.event_id ORDER BY removed.event_id) FILTER(WHERE removed.id IS NOT NULL))))
+   FROM import_history h LEFT JOIN import_message_ids m USING(event_id)
+   LEFT JOIN import_removed_message_media removed ON removed.id=m.message_id WHERE h.kind='media'),
  'FIL04/message_copies',(SELECT jsonb_build_object('Written',count(DISTINCT h.file_id),
   'AlteredIDs',array_agg(DISTINCT h.file_id ORDER BY h.file_id))
   FROM import_history_admitted h JOIN import_history_media m USING(event_id)

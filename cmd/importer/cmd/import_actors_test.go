@@ -23,6 +23,63 @@ func (f *importFixture) report(t *testing.T) actors.Report {
 	return report.Counts
 }
 
+func TestImporterPreservesUsersWithCaseDuplicateEmails(t *testing.T) {
+	f := newImportFixture(t, "Original identity holder", "Membership primary", "Third account",
+		"Earlier account", "Later tied account", "Standalone account", "Existing alias holder",
+		"Primary with its own identity", "Duplicate with another identity")
+	incoming := []string{"Team@Example.Test", "TEAM@example.test", "team@EXAMPLE.TEST",
+		"PAIR@example.test", "pair@Example.Test", "Only@Example.Test", "Duplicated_1_PAIR@example.test",
+		"Distinct@Example.Test", "distinct@EXAMPLE.TEST"}
+	wanted := []string{"duplicated_1_team@example.test", "team@example.test", "duplicated_2_team@example.test",
+		"pair@example.test", "duplicated_2_pair@example.test", "only@example.test", "duplicated_1_pair@example.test",
+		"distinct@example.test", "duplicated_1_distinct@example.test"}
+	years := []int{2017, 2021, 2019, 2018, 2019, 2020, 2020, 2018, 2019}
+	for i, user := range f.users {
+		f.exec(t, `UPDATE "user" SET email=$2 WHERE id=$1`, user.ID, incoming[i])
+		f.exec(t, `UPDATE actor SET "createdDate"=make_timestamptz($2,1,1,0,0,0,'UTC') WHERE id=$1`, user.ID, years[i])
+	}
+	pairIdentity, primaryIdentity, otherIdentity, role := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	f.exec(t, `UPDATE "user" SET "authenticationID"=$2 WHERE id=$1`, f.users[4].ID, pairIdentity)
+	f.exec(t, `UPDATE "user" SET "authenticationID"=$2 WHERE id=$1`, f.users[7].ID, primaryIdentity)
+	f.exec(t, `UPDATE "user" SET "authenticationID"=$2 WHERE id=$1`, f.users[8].ID, otherIdentity)
+	f.exec(t, `INSERT INTO credential(id,version,type,"resourceID","actorId") VALUES($1,1,'platform-resource-admin','',$2)`, role, f.users[1].ID)
+	f.bindDSNs(t)
+	output, err := f.run(t)
+	require.NoError(t, err, string(output))
+
+	for i, user := range f.users {
+		var email, title string
+		var binding *string
+		var accountRole bool
+		require.NoError(t, f.target.QueryRow(t.Context(), `SELECT u.email,p.display_name,b.external_id,
+ EXISTS(SELECT FROM credential c WHERE c.actor_id=u.id AND c.resource_id=$2 AND c.role::text='admin')
+ FROM "user" u JOIN profile p ON p.entity_id=u.id
+ LEFT JOIN identity_binding b ON b.actor_id=u.id AND b.provider='kratos' WHERE u.id=$1`,
+			user.ID, user.AccountID).Scan(&email, &title, &binding, &accountRole))
+		require.Equal(t, wanted[i], email)
+		require.Equal(t, user.Title, title)
+		require.True(t, accountRole, "the account role remains with the original user")
+		switch i {
+		case 1:
+			require.Equal(t, new(f.users[0].AuthID.String()), binding)
+		case 3:
+			require.Equal(t, new(pairIdentity.String()), binding)
+		case 7:
+			require.Equal(t, new(primaryIdentity.String()), binding)
+		default:
+			require.Nil(t, binding)
+		}
+		require.NotContains(t, string(output), user.ID.String())
+	}
+	counts := f.report(t)
+	require.EqualValues(t, 3, counts["user/duplicate_email_groups"].Written)
+	require.ElementsMatch(t, []uuid.UUID{f.users[1].ID, f.users[3].ID, f.users[7].ID}, counts["user/duplicate_email_groups"].AlteredIDs)
+	require.EqualValues(t, 4, counts["user/duplicate_email_users"].Written)
+	require.ElementsMatch(t, []uuid.UUID{f.users[0].ID, f.users[2].ID, f.users[4].ID, f.users[8].ID}, counts["user/duplicate_email_users"].AlteredIDs)
+	require.Equal(t, actors.Count{Read: 1, Skipped: 1, SkippedIDs: []uuid.UUID{f.users[8].ID}},
+		counts["user/duplicate_email_unbound_identity"])
+}
+
 // Every legacy verification machine state lands as its same-named declared state, a missing
 // machine state as the legacy initial not_verified; only manually_verified carries the unrecorded verifier.
 func TestImporterOrganizationVerificationStatesPublicCommand(t *testing.T) {

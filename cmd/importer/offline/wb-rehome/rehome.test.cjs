@@ -8,13 +8,6 @@ const { documentId, indexFiles, readSnapshot, rewriteSnapshot, rewriteMemo } = r
 
 const sources = assets => assets.map(({ source_id, file_id }) => ({ source_id, file_id }));
 
-function publish({ snapshot, assets }, destinations = {}) {
-  const bytes = assets.reduce((value, asset) =>
-    value.replaceAll(asset.staging_id ?? asset.file_id, destinations[asset.source_id] ?? asset.file_id),
-  snapshot.toString('latin1'));
-  return Buffer.from(bytes, 'latin1');
-}
-
 test('keeps separately named file IDs even on the same blob and preserves the scene', () => {
   const foreign = '11111111-1111-4111-8111-111111111111';
   const sibling = '22222222-2222-4222-8222-222222222222';
@@ -33,18 +26,18 @@ test('keeps separately named file IDs even on the same blob and preserves the sc
     { id: other, bucket: 'away', blob: 'other-blob' },
   ]);
   const result = rewriteSnapshot(original, files);
-  assert.deepEqual(result.counters, { live: 5, locatorless: 1, missingFile: 0, absentBytes: 0 });
+  assert.deepEqual(result.counters, { live: 5, locatorless: 1, missingFile: 0, absentBytes: 0, unused: 0 });
   assert.deepEqual(sources(result.assets), [
     { source_id: foreign, file_id: foreign },
     { source_id: sibling, file_id: sibling },
     { source_id: other, file_id: other },
   ]);
-  const updated = decodeSnapshot(publish(result));
+  const updated = decodeSnapshot(result.snapshot);
   const persisted = snapshot => snapshot.elements.map(({ updated, ...element }) => element);
   assert.deepEqual(persisted(updated), persisted(decodeSnapshot(original)));
   assert.deepEqual(updated.appState, decodeSnapshot(original).appState);
   assert.deepEqual({ ...updated.assets }, {
-    a: foreign, b: sibling, c: other, d: other,
+    a: foreign, b: sibling, c: other, d: '/document/' + other,
   });
   const native = encodeSnapshot({ elements: [elements[0]], assets: { a: foreign }, appState: {} });
   assert.deepEqual(rewriteSnapshot(native, files).snapshot, Buffer.from(native));
@@ -83,11 +76,10 @@ test('rehomes memo images and preserves distinct file identities, attributes and
       { source_id: source, file_id: source },
       ...shared.map(id => ({ source_id: id, file_id: id })),
     ]);
-    const copied = '55555555-5555-4555-8555-555555555555';
-    Y.applyUpdateV2(saved, publish(result, { [source]: copied }));
+    Y.applyUpdateV2(saved, result.snapshot);
     const [replaced, first, second, externalSaved] = saved.getXmlFragment('default').querySelectorAll('image');
     assert.deepEqual([first, second].map(image => image.getAttribute('src')), shared);
-    assert.equal(replaced.getAttribute('src'), copied);
+    assert.equal(replaced.getAttribute('src'), '/api/private/rest/storage/document/' + source);
     assert.equal(externalSaved.getAttribute('src'), externalURL);
     assert.equal(replaced.getAttribute('alt'), 'fixture caption');
     assert.equal(saved.getXmlFragment('default').get(0).get(0).toString(), 'fixture memo ' + source);
@@ -110,23 +102,19 @@ test('an external origin cannot name a local file by matching its storage path',
   }
 });
 
-test('scopes owner substitutions and missing-file fallback to the admitted whiteboard locators', () => {
+test('keeps external locators and prunes unused managed locators', () => {
   const original = '11111111-1111-4111-8111-111111111111';
   const missing = '22222222-2222-4222-8222-222222222222';
-  const copied = '33333333-3333-4333-8333-333333333333';
   const external = 'https://external.fixture/api/private/rest/storage/document/' + original;
   const locators = { local: original, external, missing: '/api/private/rest/storage/document/' + missing };
   const elements = Object.keys(locators).map((fileId, i) => (
     { id: 'element-' + i, type: 'image', fileId, index: 'a' + i, isDeleted: false }
   ));
   const files = indexFiles([original, missing].map(id => ({ id, blob: id })));
-  const staged = rewriteSnapshot(encodeSnapshot({ elements, assets: locators, appState: {} }), files);
+  const staged = rewriteSnapshot(encodeSnapshot({ elements, assets: { ...locators, unused: original }, appState: {} }), files);
   const prepared = decodeSnapshot(staged.snapshot).assets;
-  assert.notEqual(prepared.local, original);
-  assert.notEqual(prepared.missing, missing);
-  assert.equal(prepared.external, external);
-  assert.deepEqual({ ...decodeSnapshot(publish(staged, { [original]: copied })).assets },
-    { local: copied, external, missing });
+  assert.deepEqual({ ...prepared }, locators);
+  assert.equal(staged.counters.unused, 1);
 });
 
 test('removes a whiteboard locator whose file has no bytes or no row and keeps its element and the present image', () => {
@@ -142,9 +130,9 @@ test('removes a whiteboard locator whose file has no bytes or no row and keeps i
   const original = encodeSnapshot({ elements, assets: locators, appState: {} });
   const files = indexFiles([{ id: kept, blob: 'kept-blob' }, { id: lost, blob: 'lost-blob' }]);
   const result = rewriteSnapshot(original, files, [], new Set(['lost-blob']));
-  assert.deepEqual(result.counters, { live: 4, locatorless: 1, missingFile: 1, absentBytes: 1 });
+  assert.deepEqual(result.counters, { live: 4, locatorless: 1, missingFile: 1, absentBytes: 1, unused: 0 });
   assert.deepEqual(sources(result.assets), [{ source_id: kept, file_id: kept }]);
-  const saved = decodeSnapshot(publish(result));
+  const saved = decodeSnapshot(result.snapshot);
   assert.deepEqual({ ...saved.assets }, { kept, external });
   assert.deepEqual(saved.elements.map(e => e.id), elements.map(e => e.id), 'every element stays, the arrow bound to it too');
 });
@@ -169,9 +157,9 @@ test('replaces a memo image whose file has no bytes by its alt text and keeps th
     silent.setAttribute('src', lost);
     const files = indexFiles([{ id: kept, blob: 'kept-blob' }, { id: lost, blob: 'lost-blob' }]);
     const result = rewriteMemo(Y.encodeStateAsUpdateV2(doc), files, [], new Set(['lost-blob']));
-    assert.deepEqual(result.counters, { live: 3, locatorless: 0, missingFile: 0, absentBytes: 2 });
+    assert.deepEqual(result.counters, { live: 3, locatorless: 0, missingFile: 0, absentBytes: 2, unused: 0 });
     assert.deepEqual(sources(result.assets), [{ source_id: kept, file_id: kept }]);
-    Y.applyUpdateV2(saved, publish(result));
+    Y.applyUpdateV2(saved, result.snapshot);
     const images = saved.getXmlFragment('default').querySelectorAll('image');
     assert.deepEqual(images.map(image => image.getAttribute('src')), ['/api/files/' + kept]);
     assert.equal(saved.getXmlFragment('default').get(0).toString(),

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	ycrdt "github.com/antst/go-yjs/crdt"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -98,12 +100,18 @@ func TestImporterRunsDocumentPreparationWhenTheSourceHasNone(t *testing.T) {
 	require.ErrorContains(t, err, "exit status 1", string(output))
 	empty()
 
+	scene := ycrdt.NewDoc("fixture-prepared")
+	defer scene.Destroy()
+	scene.GetMap("elements").Set("image", ycrdt.NewYMap(map[string]any{"type": "image", "fileId": "asset"}))
+	scene.GetMap("files").Set("asset", image.String())
+	snapshot, err := ycrdt.EncodeStateAsUpdateV2(scene, nil)
+	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(preparer, fmt.Appendf(nil, `CREATE SCHEMA import_preparation;
  CREATE TABLE import_preparation.document_rewrite(source_table text,source_id uuid,snapshot bytea,assets jsonb NOT NULL,
   counts jsonb NOT NULL,refusal text,PRIMARY KEY(source_table,source_id));
- INSERT INTO import_preparation.document_rewrite VALUES('whiteboard','%s','rewritten','[{"source_id":"%s","file_id":"%s"}]',
+ INSERT INTO import_preparation.document_rewrite VALUES('whiteboard','%s',decode('%s','hex'),'[{"source_id":"%s","file_id":"%s"}]',
   '{"live":2,"absentBytes":1}',NULL)`,
-		board, image, image), 0o600))
+		board, hex.EncodeToString(snapshot), image, image), 0o600))
 	output, err = f.run(t, "--document-preparer", preparer)
 	require.NoError(t, err, string(output))
 	arguments, err := os.ReadFile(preparer + ".args") // #nosec G304 -- the test's own record.

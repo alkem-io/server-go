@@ -91,6 +91,19 @@ func (s *importStorage) store(ctx context.Context, stage app.StagedBlob) (stored
 	return blob, nil
 }
 
+func (s *importStorage) readPublishedBytes(ctx context.Context, hash string) ([]byte, error) {
+	blob, ok := s.blobs[hash]
+	if !ok {
+		return nil, fmt.Errorf("document backing blob was not published")
+	}
+	reader, err := s.stager.Open(ctx, blob.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = reader.Close() }()
+	return io.ReadAll(reader)
+}
+
 func (s *importStorage) publishBytes(ctx context.Context, body []byte) (hash string, err error) {
 	stage, err := s.stager.Stage(ctx)
 	if err != nil {
