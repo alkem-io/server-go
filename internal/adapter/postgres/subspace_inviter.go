@@ -11,8 +11,9 @@ import (
 
 // An admin of a subspace holds inviter on its parent space, as the importer writes it for legacy admins. The inviter
 // credential follows the admin credentials in the transaction that changes them: it is granted while the actor administers a
-// child of the parent and revoked when they administer none. Every admin grant and revoke passes through credentialRepo,
-// the cascades of a lost entry role and the move of a space through their own statements, and the delete of a space inside its own
+// child of the parent and revoked when they administer none. Every admin grant and revoke passes through credentialRepo. Four
+// statements remove or write admin credentials without it and call the same step: the creator roles a SQL function writes for
+// a new subspace, the cascade of a lost entry role and the move of a space. The delete of a space does it inside its own
 // statement.
 
 // adminChanges keeps the (admin, parent space) pairs of the admin credentials among the changed ones that sit on a subspace.

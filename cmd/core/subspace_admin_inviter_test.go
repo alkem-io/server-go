@@ -126,4 +126,43 @@ func TestSubspaceAdminHoldsInviterOnTheParentSpaceOverHTTP(t *testing.T) {
 		map[string]any{"id": moved, "parent": first}, new(any)))
 	require.Zero(t, inviters(mover, root), "the former parent no longer has this admin as inviter")
 	require.Equal(t, 1, inviters(mover, first), fmt.Sprintf("the new parent %s has", first))
+
+	// Moving the subspace to another root removes its admin credentials, and the inviter with them.
+	var otherRoot uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Inviter other root',$2,
+ (SELECT id FROM entity WHERE parent_id=$3 AND entity_type='account'),$3)`, "inviter-"+uuid.NewString()[:8], facts, f.admin).Scan(&otherRoot))
+	crossing, crosser := subspace(root), user("crosser", root)
+	setRoles(crossing, crosser, "member", "admin")
+	require.Equal(t, 1, inviters(crosser, root))
+	require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!,$parent:UUID!){moveSpace(id:$id,parent:$parent){id}}`,
+		map[string]any{"id": crossing, "parent": otherRoot}, new(any)))
+	require.Zero(t, inviters(crosser, root))
+	require.Zero(t, inviters(crosser, otherRoot))
+
+	// A subspace's creator administers it, through the creator roles the creation writes, and holds inviter on its parent.
+	maker := user("maker", root)
+	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin')`, maker, root)
+	require.Zero(t, inviters(maker, root))
+	var template, templateBody uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO template(id,kind)
+ VALUES(create_entity_with_profile('template',$1,NULL,'Inviter subspace template',p_created_by=>$2),'space') RETURNING id`, root, f.admin).Scan(&template))
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph($1,'inviter-template-body','Inviter template body',$2,NULL,$3)`,
+		template, facts, f.admin).Scan(&templateBody))
+	postControlsStage(t, &documentFixture{pool: f.pool, space: templateBody, admin: f.admin})
+	var created struct {
+		CreateSpace struct{ Node struct{ ID uuid.UUID } }
+	}
+	require.Empty(t, f.call(t, maker, `mutation($input:CreateSpaceInput!){createSpace(input:$input){node{id}}}`, map[string]any{"input": map[string]any{
+		"parent": root, "template": template, "blueprint": map[string]any{"v": 1, "root": "s", "nodes": []any{map[string]any{
+			"key": "s", "parent": nil, "type": "space", "profile": map[string]any{"display_name": "Created subspace"}}}},
+	}}, &created))
+	require.NotEqual(t, uuid.Nil, created.CreateSpace.Node.ID)
+	require.Equal(t, 1, inviters(maker, root))
+
+	// An imported inviter credential is left alone by a change that is not its holder's admin credential.
+	imported := user("imported", root)
+	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'inviter')`, imported, root)
+	setRoles(first, imported, "member")
+	setRoles(first, imported)
+	require.Equal(t, 1, inviters(imported, root))
 }

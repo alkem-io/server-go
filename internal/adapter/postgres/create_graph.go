@@ -236,6 +236,15 @@ func (t *graphCreationTx) Space(ctx context.Context, in app.NewEntity, account, 
 	}); err != nil {
 		return err
 	}
+	if creatorRoles && account == nil { // the creator of a subspace administers it, so it holds inviter on its parent
+		pairs, err := spaceAdminPairs(ctx, t.q, in.ID)
+		if err != nil {
+			return err
+		}
+		if err := followSubspaceAdmins(ctx, t.q, pairs); err != nil {
+			return err
+		}
+	}
 	return t.referenceCreatedFiles(ctx, in.ID, string(body.Settings))
 }
 
