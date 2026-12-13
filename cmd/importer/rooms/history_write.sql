@@ -1,3 +1,18 @@
+-- An admitted event can still lack an owner-specific media placement. Publish its caption as
+-- text and leave the unavailable locator unreferenced before inserting the append-only message.
+CREATE TEMP TABLE import_removed_message_media ON COMMIT DROP AS
+ SELECT h.id,h.event_id
+ FROM import_history_admitted h
+ LEFT JOIN import_file_destinations d ON (d.source_id,d.owner_id)=(h.file_id,h.scope_id)
+ LEFT JOIN file f ON f.id=d.file_id
+ LEFT JOIN import_uri_values r
+  ON r.family='link' AND (r.owner,r.id)=(h.scope_id,h.locator_id) AND r.value=''
+ WHERE h.locator_id IS NOT NULL AND (f.id IS NULL OR r.id IS NOT NULL);
+UPDATE import_history_admitted h
+ SET kind='text',file_id=NULL,locator_id=NULL,
+  content=CASE WHEN h.content->>'body' IS NULL THEN h.content||'{"body":""}'::jsonb ELSE h.content END
+ FROM import_removed_message_media removed WHERE h.id=removed.id;
+
 UPDATE import_history_admitted h SET file_id=d.file_id
  FROM import_file_destinations d WHERE h.locator_id IS NOT NULL
  AND (d.source_id,d.owner_id)=(h.file_id,h.scope_id);
