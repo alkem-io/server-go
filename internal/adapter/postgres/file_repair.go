@@ -180,17 +180,7 @@ func (p fileRepairPlan) save(ctx context.Context, b *BoundStore, row fileRepairR
 			continue
 		}
 		column := pgx.Identifier{name}.Sanitize()
-		cast := "text"
-		switch name {
-		case "file_id":
-			cast = "uuid"
-		case "value":
-			if p.carrier.Table == "entity_attribute" {
-				cast = "jsonb"
-			}
-		case "settings", "response_defaults", "answers":
-			cast = "jsonb"
-		}
+		cast := repairColumnType(p.carrier.Table, name)
 		sets = append(sets, fmt.Sprintf("%s=$%d::text::%s", column, len(args)+1, cast))
 		condition += fmt.Sprintf(" AND c.%s::text IS NOT DISTINCT FROM $%d::text", column, len(args)+2)
 		args = append(args, after, before)
@@ -209,6 +199,20 @@ func (p fileRepairPlan) save(ctx context.Context, b *BoundStore, row fileRepairR
 		err = app.EntityChanged(ctx, &transaction{BoundStore: b}, row.owner)
 	}
 	return true, err
+}
+
+func repairColumnType(table, column string) string {
+	switch column {
+	case "file_id":
+		return "uuid"
+	case "value":
+		if table == "entity_attribute" {
+			return "jsonb"
+		}
+	case "settings", "response_defaults", "answers":
+		return "jsonb"
+	}
+	return "text"
 }
 
 func (s *Store) RepairFileReferences(ctx context.Context, files app.InternalFileIngest) (map[string]app.FileReferenceRepairCount, error) {
@@ -286,14 +290,14 @@ func (s *Store) repairSnapshots(ctx context.Context, files app.InternalFileInges
 	}
 }
 
-func (b *BoundStore) repairSnapshot(ctx context.Context, files app.InternalFileIngest, row sqlc.FileRepairSnapshotsRow, raw []byte) (app.FileReferenceRepairCount, error) {
+func (s *BoundStore) repairSnapshot(ctx context.Context, files app.InternalFileIngest, row sqlc.FileRepairSnapshotsRow, raw []byte) (app.FileReferenceRepairCount, error) {
 	var count app.FileReferenceRepairCount
-	snapshot, err := fileref.OpenSnapshot(raw, row.Kind, b.fileOrigin)
+	snapshot, err := fileref.OpenSnapshot(raw, row.Kind, s.fileOrigin)
 	if err != nil {
 		return count, err
 	}
 	defer snapshot.Close()
-	copies, err := b.copyTextFiles(fileref.Automated(ctx, &count.ReferencesRemoved), row.Owner, snapshot.Files())
+	copies, err := s.copyTextFiles(fileref.Automated(ctx, &count.ReferencesRemoved), row.Owner, snapshot.Files())
 	if err != nil {
 		return count, err
 	}
@@ -311,20 +315,20 @@ func (b *BoundStore) repairSnapshot(ctx context.Context, files app.InternalFileI
 	if err != nil {
 		return count, err
 	}
-	stored, err := b.q.LegacyFileByID(ctx, stage)
+	stored, err := s.q.LegacyFileByID(ctx, stage)
 	if err != nil {
 		return count, err
 	}
-	if err := b.replaceFileContent(ctx, sqlc.ReplaceFileContentParams{Hash: stored.ContentHash, Mime: stored.Mime,
+	if err := s.replaceFileContent(ctx, sqlc.ReplaceFileContentParams{Hash: stored.ContentHash, Mime: stored.Mime,
 		Size: stored.Size, Metadata: stored.ContentMetadata, File: row.File, Previous: row.Hash, ContentOnly: true}); err != nil {
 		return count, err
 	}
-	if _, err := b.q.SaveCollaborationDocument(ctx, sqlc.SaveCollaborationDocumentParams{ID: row.Owner, Version: row.ContentVersion + 1}); err != nil {
+	if _, err := s.q.SaveCollaborationDocument(ctx, sqlc.SaveCollaborationDocumentParams{ID: row.Owner, Version: row.ContentVersion + 1}); err != nil {
 		return count, err
 	}
-	if err := b.q.ClearCollaborationPreview(ctx, row.Owner); err != nil {
+	if err := s.q.ClearCollaborationPreview(ctx, row.Owner); err != nil {
 		return count, err
 	}
 	count.CarriersChanged++
-	return count, app.EntityChanged(ctx, &transaction{BoundStore: b}, row.Owner)
+	return count, app.EntityChanged(ctx, &transaction{BoundStore: s}, row.Owner)
 }

@@ -245,15 +245,15 @@ func (s *BoundStore) placeContentFiles(ctx context.Context, owner uuid.UUID, sou
 	}
 	var placed []uuid.UUID
 	for _, id := range sources {
-		copy := newCopies[id]
+		destination := newCopies[id]
 		switch {
-		case copy == uuid.Nil:
+		case destination == uuid.Nil:
 			if err := fileref.Reject(ctx, id); err != nil {
 				return nil, err
 			}
 			newCopies[id] = uuid.Nil
-		case copy != id:
-			placed = append(placed, copy)
+		case destination != id:
+			placed = append(placed, destination)
 		}
 	}
 	if len(placed) != 0 {

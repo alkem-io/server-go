@@ -76,19 +76,23 @@ func (s Creation) CreateSpaceIntent(ctx context.Context, in CreateSpaceInput) (*
 				return err
 			}
 		}
-		if in.Account == nil {
-			return nil
-		}
-		events, err := tx.ProducerEvents(ctx, "createSpace", result.Root) // space.created.v1
-		if err != nil {
-			return err
-		}
-		return enqueueCreation(ctx, tx, result.Root, events)
+		return recordSpaceCreation(ctx, tx, result.Root, in.Account)
 	})
 	if err == nil {
 		recordFileOmissions(result, removed+stagedFileOmissions(input.staged))
 	}
 	return result, err
+}
+
+func recordSpaceCreation(ctx context.Context, tx CreationTx, space uuid.UUID, account *uuid.UUID) error {
+	if account == nil {
+		return nil
+	}
+	events, err := tx.ProducerEvents(ctx, "createSpace", space)
+	if err != nil {
+		return err
+	}
+	return enqueueCreation(ctx, tx, space, events)
 }
 
 // prepareTemplateDocuments stages a ready template's Yjs slots before the creation transaction, through the template-to-post

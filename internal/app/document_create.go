@@ -735,6 +735,13 @@ func blueprintContent(ctx context.Context, documents DocumentCreationRepository,
 	if !content.copy {
 		return content, nil
 	}
+	return bindBlueprintArtifact(blueprint, bindings, content, in.postSnapshot)
+}
+
+func bindBlueprintArtifact(blueprint documentBlueprint, bindings map[string]string, content documentCreationContent,
+	snapshot *preparedPostDocumentCopy,
+) (documentCreationContent, error) {
+	artifact := blueprint.Artifacts[blueprint.Root]
 	manifest := blueprint.Assets[artifact.Asset]
 	binding, local := fileref.Parse(bindings[artifact.Asset], "")
 	file := binding.ID
@@ -745,8 +752,8 @@ func blueprintContent(ctx context.Context, documents DocumentCreationRepository,
 		return documentCreationContent{}, &ValidationError{Message: "blueprint: Office content is one native file", Cause: domain.ErrInvalid}
 	}
 	content.artifact = &blueprintOfficeArtifact{Digest: manifest.Digest, Size: manifest.Size, Format: artifact.Format, Version: artifact.Version}
-	if in.postSnapshot != nil && content.engine == engineYjs && in.postSnapshot.source == file {
-		content.snapshot, content.file = in.postSnapshot, &in.postSnapshot.file
+	if snapshot != nil && content.engine == engineYjs && snapshot.source == file {
+		content.snapshot, content.file = snapshot, &snapshot.file
 		return content, nil
 	}
 	content.file, content.checkRead = &file, true

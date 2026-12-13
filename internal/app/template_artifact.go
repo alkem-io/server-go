@@ -40,20 +40,7 @@ func (s *TemplateWriteService) prepareWireArtifacts(ctx context.Context, gate Ve
 		return nil, nil
 	}
 	sources := slices.Collect(maps.Values(ids))
-	var files map[uuid.UUID]DocumentContentFile
-	var bucket uuid.UUID
-	err = s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
-		var err error
-		if gate.Operation == "UPDATE" {
-			err = requireDemands(ctx, tx.TemplateWrites(), gate.Resource, privilegeUpdate)
-		} else {
-			_, err = admitTemplateCreation(ctx, tx, gate.Resource, kind, in)
-		}
-		if err == nil {
-			files, bucket, err = tx.TemplateWrites().WireArtifactSources(ctx, gate.Resource, sources)
-		}
-		return err
-	})
+	files, bucket, err := s.readWireArtifactSources(ctx, gate, kind, in, sources)
 	if err != nil {
 		return nil, err
 	}
@@ -74,6 +61,26 @@ func (s *TemplateWriteService) prepareWireArtifacts(ctx context.Context, gate Ve
 		}
 	}
 	return prepared, nil
+}
+
+func (s *TemplateWriteService) readWireArtifactSources(ctx context.Context, gate VerifiedOperation, kind AuthorizationEntityKind,
+	in TemplateMetadataUpdate, sources []uuid.UUID,
+) (map[uuid.UUID]DocumentContentFile, uuid.UUID, error) {
+	var files map[uuid.UUID]DocumentContentFile
+	var bucket uuid.UUID
+	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+		var err error
+		if gate.Operation == "UPDATE" {
+			err = requireDemands(ctx, tx.TemplateWrites(), gate.Resource, privilegeUpdate)
+		} else {
+			_, err = admitTemplateCreation(ctx, tx, gate.Resource, kind, in)
+		}
+		if err == nil {
+			files, bucket, err = tx.TemplateWrites().WireArtifactSources(ctx, gate.Resource, sources)
+		}
+		return err
+	})
+	return files, bucket, err
 }
 
 func wireArtifactSlots(body documentBlueprint, bindings map[string]string, ids map[string]uuid.UUID, files map[uuid.UUID]DocumentContentFile) (map[string]CapturedSlot, error) {

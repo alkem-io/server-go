@@ -10,7 +10,7 @@ import (
 
 func TestSnapshotCopiesOnlyLiveLocatorFieldsInBothCodecs(t *testing.T) {
 	id := uuid.MustParse("35f06d3a-3bfe-4ee0-918c-fbbec44e97a1")
-	copy := uuid.MustParse("7ccaf09a-33d9-4add-8890-bda796772f0f")
+	destination := uuid.MustParse("7ccaf09a-33d9-4add-8890-bda796772f0f")
 	for _, codec := range []struct {
 		name   string
 		encode func(*yjs.Doc, []byte) ([]byte, error)
@@ -36,7 +36,7 @@ func TestSnapshotCopiesOnlyLiveLocatorFieldsInBothCodecs(t *testing.T) {
 			if ids := snapshot.Files(); !slices.Equal(ids, []uuid.UUID{id}) {
 				t.Fatalf("managed files = %v", ids)
 			}
-			result, err := snapshot.Rewrite(map[uuid.UUID]uuid.UUID{id: copy})
+			result, err := snapshot.Rewrite(map[uuid.UUID]uuid.UUID{id: destination})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -45,7 +45,7 @@ func TestSnapshotCopiesOnlyLiveLocatorFieldsInBothCodecs(t *testing.T) {
 			if err := codec.decode(saved, result, nil); err != nil {
 				t.Fatal(err)
 			}
-			if got := saved.GetMap("files").Get("image"); got != copy.String() {
+			if got := saved.GetMap("files").Get("image"); got != destination.String() {
 				t.Fatalf("saved reference = %v", got)
 			}
 			if got := saved.GetMap("elements").Get("label").(*yjs.YMap).Get("text"); got != id.String() {

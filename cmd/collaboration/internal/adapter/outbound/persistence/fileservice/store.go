@@ -189,6 +189,10 @@ func (s *Store) SaveCheckpoint(ctx context.Context, req persistence.SaveCheckpoi
 		return 0, fmt.Errorf("resolving file pointer: %w", err)
 	}
 
+	return s.saveInitialCheckpoint(ctx, req, bucket)
+}
+
+func (s *Store) saveInitialCheckpoint(ctx context.Context, req persistence.SaveCheckpointRequest, bucket string) (persistence.Revision, error) {
 	// NO FALLBACK BUCKET, and deliberately so. An empty bucket here is not a
 	// configuration gap to paper over: the resolver REACHED the index, found the
 	// document's row, and that row named no owning bucket. The only thing a

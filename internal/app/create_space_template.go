@@ -357,14 +357,18 @@ func (c *spaceCopier) write(ctx context.Context, node *sourceNode, parent uuid.U
 	if err := c.content(ctx, node.ID, node.Target, node.Body.Tags); err != nil {
 		return err
 	}
+	return c.writeChildren(ctx, node, level+1)
+}
+
+func (c *spaceCopier) writeChildren(ctx context.Context, node *sourceNode, level int) error {
 	for _, child := range node.Children {
 		switch {
-		case !c.admitted(level + 1):
+		case !c.admitted(level):
 			c.result.Omissions = append(c.result.Omissions, Omission{Path: child.Key, Code: "DEPTH_EXCEEDED"})
 		case c.unreadable[child.ID]:
 			c.result.Omissions = append(c.result.Omissions, Omission{Path: child.Key, Code: "SUBSPACE_UNAVAILABLE"})
 		default:
-			if err := c.write(ctx, child, node.Target, nil, nil, level+1); err != nil {
+			if err := c.write(ctx, child, node.Target, nil, nil, level); err != nil {
 				return err
 			}
 		}

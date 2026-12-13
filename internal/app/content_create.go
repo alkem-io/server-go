@@ -293,15 +293,14 @@ func CreateSpaceBodyPostInTx(ctx context.Context, tx Transaction, in SpaceBodyPo
 
 func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, source *PostTemplateSource, embedded *SpaceBodyPostInput, documents *DocumentService) (*CopyResult, error) {
 	var removed int
-	if source != nil && embedded == nil {
+	copying := source != nil && embedded == nil
+	if copying {
+		removed = stagedFileOmissions(source.documentCopies)
 		ctx = fileref.Automated(ctx, &removed)
 	}
-	data, acknowledged, err := postCreationInput(&in)
-	if err != nil {
-		return nil, err
-	}
 	r := tx.PostCreation()
-	if in.Blueprint, err = resolveBlueprintLinkRoles(ctx, r, in.Blueprint); err != nil {
+	data, acknowledged, err := preparePostInput(ctx, r, &in)
+	if err != nil {
 		return nil, err
 	}
 	parent, err := in.admit(ctx, r, data.Kind, acknowledged, embedded != nil)
@@ -312,23 +311,9 @@ func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, sou
 	if err != nil {
 		return nil, err
 	}
-	// A space's posts take a flow state, except its calendar events: legacy kept events on the space's calendar, never in
-	// an innovation flow state (calendar.service.ts:128-169), and the importer gives them none.
-	stage, err := stageForPost(ctx, tx, in.Parent, in.Stage, postNeedsStage(parent.Type, data.Kind), embedded == nil)
+	stage, author, order, err := placeCreatedPost(ctx, tx, in, parent.Type, data.Kind, embedded)
 	if err != nil {
 		return nil, err
-	}
-	var author uuid.UUID
-	var order int32
-	if embedded != nil {
-		author, order = embedded.Author, embedded.Body.SortOrder
-	} else {
-		author = VerdictActor(ctx)
-		first, err := r.FirstOrder(ctx, in.Parent, stage)
-		if err != nil {
-			return nil, err
-		}
-		order = first - 1
 	}
 	post, audience, err := newPost(r.Schemas(), in.Publish, parent, body, data, order)
 	if err != nil {
@@ -354,14 +339,33 @@ func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, sou
 		return nil, err
 	}
 	result := &CopyResult{Root: entity.ID, Documents: docs}
-	if source != nil && embedded == nil {
-		removed += stagedFileOmissions(source.documentCopies)
-	}
 	if in.board != nil {
 		removed += stagedFileOmissions(in.board.staged)
 	}
 	recordFileOmissions(result, removed)
 	return result, nil
+}
+
+func preparePostInput(ctx context.Context, r PostCreationRepository, in *CreatePostInput) (creationPostData, string, error) {
+	data, acknowledged, err := postCreationInput(in)
+	if err != nil {
+		return data, acknowledged, err
+	}
+	in.Blueprint, err = resolveBlueprintLinkRoles(ctx, r, in.Blueprint)
+	return data, acknowledged, err
+}
+
+func placeCreatedPost(ctx context.Context, tx Transaction, in CreatePostInput, parentType, kind string, embedded *SpaceBodyPostInput) (*uuid.UUID, uuid.UUID, int32, error) {
+	// Calendar events sit outside innovation flow stages, as they do on the space calendar.
+	stage, err := stageForPost(ctx, tx, in.Parent, in.Stage, postNeedsStage(parentType, kind), embedded == nil)
+	if err != nil {
+		return nil, uuid.Nil, 0, err
+	}
+	if embedded != nil {
+		return stage, embedded.Author, embedded.Body.SortOrder, nil
+	}
+	first, err := tx.PostCreation().FirstOrder(ctx, in.Parent, stage)
+	return stage, VerdictActor(ctx), first - 1, err
 }
 
 func spaceBodyPostBlueprint(post SpaceBodyPost) (json.RawMessage, error) {
