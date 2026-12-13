@@ -49,6 +49,9 @@ func (s Store) Load(ctx context.Context, id model.DocumentID) (model.Metadata, e
 	if row.Content != nil {
 		meta.ContentPointer = row.Content.String()
 	}
+	if row.PreviewCrop != nil {
+		meta.PreviewCrop = *row.PreviewCrop
+	}
 	return meta, nil
 }
 

@@ -23,8 +23,15 @@ func (r spaceWrites) DeleteSpacePlan(ctx context.Context, id uuid.UUID) (app.Del
 }
 
 func (r spaceWrites) RelocateDeletedSpace(ctx context.Context, space uuid.UUID, subtree []uuid.UUID, actor uuid.UUID) (*uuid.UUID, error) {
-	account, err := r.q.RelocateDeletedSpace(ctx, sqlc.RelocateDeletedSpaceParams{Space: space, Ids: subtree, Actor: actor})
-	return account, mapErr(err)
+	row, err := r.q.RelocateDeletedSpace(ctx, sqlc.RelocateDeletedSpaceParams{Space: space, Ids: subtree, Actor: actor})
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	var changes adminChanges
+	for _, admin := range row.Admins {
+		changes.pair(admin, row.ParentID)
+	}
+	return row.AccountID, mapErr(changes.follow(ctx, r.q))
 }
 
 func (r spaceWrites) Subspace(ctx context.Context, id uuid.UUID) (*uuid.UUID, error) {

@@ -71,7 +71,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 
 	private := buildMemoHandler(deps, manager)
 	httpAdapter.MountWhiteboardEdit(private, manager)
-	httpAdapter.MountMemoInitialization(private, manager.OfferMissingPreview)
+	httpAdapter.MountMemoInitialization(private, manager.OfferMissingPreview, cfg.Limits.MaxDocBytes)
 	a := &App{Handler: handler, MemoHandler: private, Manager: manager}
 	// Order matters on Close: stop the lifecycle consumer, then release rooms
 	// (Manager.Close), then close the durable backends. We append in that reverse
@@ -183,9 +183,7 @@ func buildDeps(ctx context.Context, cfg *config.Config, logger *zap.Logger) (ser
 	}
 	if cfg.CheckpointStore == config.CheckpointStoreFileService {
 		bounded := *cfg
-		if n := bounded.FileService.MaxUploadSize; n <= 0 || n > service.PreviewSnapshotLimit {
-			bounded.FileService.MaxUploadSize = service.PreviewSnapshotLimit
-		}
+		bounded.FileService.MaxUploadSize = int64(cfg.Limits.MaxDocBytes)
 		deps.PreviewCheckpoint, err = buildCheckpoint(&bounded, metadata)
 		if err != nil {
 			cleanup()
@@ -298,7 +296,9 @@ func buildCheckpoint(cfg *config.Config, metadata port.MetadataStore) (persisten
 	if cfg.CheckpointStore == config.CheckpointStoreFileService {
 		return persistfileservice.New(collaborationFileConfig(cfg, metadata), metapointer.New(metadata))
 	}
-	return persistinprocess.New(), nil
+	store := persistinprocess.New()
+	store.MaxReadBytes = cfg.Limits.MaxDocBytes
+	return store, nil
 }
 
 func collaborationFileConfig(cfg *config.Config, metadata port.MetadataStore) persistfileservice.Config {

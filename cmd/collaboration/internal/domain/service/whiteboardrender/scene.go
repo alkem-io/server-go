@@ -26,7 +26,6 @@ type savedElement struct {
 	SimulatePressure, Elbowed                                                     bool
 	FontFamily                                                                    int
 	FontSize, LineHeight                                                          float64
-	IsDeleted                                                                     bool
 	Roundness                                                                     *roundness
 }
 
@@ -108,9 +107,6 @@ func ElementBounds(node *yjs.YMap) (bounds [4]float64, err error) {
 func savedElements(doc *yjs.Doc) []savedElement {
 	var out []savedElement
 	scene := doc.GetMap("elements")
-	if scene.GetSize() > 2600 {
-		panic(logging.Diagnostic("saved scene exceeds the 2,600-element bound"))
-	}
 	pointCount := 0
 	roughWork := 0.0
 	for _, val := range scene.Entries() {
@@ -118,22 +114,26 @@ func savedElements(doc *yjs.Doc) []savedElement {
 		if !ok {
 			panic(logging.Diagnostic("expected nested saved element map"))
 		}
+		if deleted, _ := node.Get("isDeleted").(bool); deleted {
+			continue
+		}
 		e, err := decodeSceneElement(node)
 		must(err)
-		if !e.IsDeleted {
-			if e.Index == "" || !validPlane(e) {
-				panic(logging.Diagnostic("invalid saved geometry or index"))
-			}
-			pointCount += len(e.Points) + len(e.Pressures)
-			if pointCount > 160000 {
-				panic(logging.Diagnostic("saved scene exceeds the points/pressure bound"))
-			}
-			roughWork += roughWorkEstimate(e)
-			if roughWork > 600000 {
-				panic(logging.Diagnostic("saved scene exceeds the pattern work bound"))
-			}
-			out = append(out, e)
+		if e.Index == "" || !validPlane(e) {
+			panic(logging.Diagnostic("invalid saved geometry or index"))
 		}
+		if len(out) == maxLiveElements {
+			panic(logging.Diagnostic("saved scene exceeds the 10,000-live-element bound"))
+		}
+		pointCount += len(e.Points) + len(e.Pressures)
+		if pointCount > 160000 {
+			panic(logging.Diagnostic("saved scene exceeds the points/pressure bound"))
+		}
+		roughWork += roughWorkEstimate(e)
+		if roughWork > 600000 {
+			panic(logging.Diagnostic("saved scene exceeds the pattern work bound"))
+		}
+		out = append(out, e)
 	}
 	slices.SortFunc(out, func(a, b savedElement) int {
 		if order := cmp.Compare(a.Index, b.Index); order != 0 {

@@ -3,6 +3,7 @@ package actors
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -36,7 +37,7 @@ type Inputs struct {
 	LegacyStorage   string
 	PreparedStorage *files.PreparedStorage
 	Synapse         pgx.Tx
-	PersonaKeys     virtualcontributors.Keys
+	PersonaKey      virtualcontributors.LegacyKey
 }
 
 //nolint:gocyclo // one linear operator command: flags, inputs, empty-target refusal, source preparation, migration
@@ -51,8 +52,8 @@ func Command(ctx context.Context, args []string, out io.Writer, registry func(In
 	preparedStorage := flags.String("pre-migrated-storage-config", "", "operator config for sealed native storage and the read-only mapping database")
 	synapseFile := flags.String("synapse-dsn-file", "", "read-only same-capture Synapse database DSN file")
 	legacyKeyFile := flags.String("legacy-encryption-key-file", "", "private 0600 file containing the raw 32-byte legacy encryption key")
-	targetKeyFile := flags.String("target-secretbox-key-file", "", "private 0600 file containing SECRETBOX_KEYS JSON for SECRETBOX_ACTIVE_VERSION")
 	census := flags.Bool("census", false, "exclude classified source refusals and their dependents for a trial run")
+	preparer := flags.String("document-preparer", "/opt/wb-rehome/rehome.cjs", "offline whiteboard and memo preparer, run with node when the source has no preparation table")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -74,17 +75,17 @@ func Command(ctx context.Context, args []string, out io.Writer, registry func(In
 			return err
 		}
 	}
-	keys, err := readPersonaKeys(*legacyKeyFile, *targetKeyFile)
+	key, err := readPersonaKey(*legacyKeyFile)
 	if err != nil {
 		return err
 	}
-	defer clear(keys.Legacy)
+	defer clear(key)
 	source, err := importConnection(ctx, *sourceFile)
 	if err != nil {
 		return err
 	}
 	defer source.Close()
-	inputs.PersonaKeys = keys
+	inputs.PersonaKey = key
 	if *synapseFile != "" {
 		synapse, err := importConnection(ctx, *synapseFile)
 		if err != nil {
@@ -109,6 +110,9 @@ func Command(ctx context.Context, args []string, out io.Writer, registry func(In
 	if populated {
 		return fmt.Errorf("import requires an empty target database")
 	}
+	if err := files.PrepareDocuments(ctx, source, *sourceFile, *legacyStorage, *preparedStorage, inputs.PreparedStorage, *preparer, out); err != nil {
+		return err
+	}
 	preparation, err := source.Begin(ctx)
 	if err != nil {
 		return err
@@ -130,7 +134,7 @@ func Command(ctx context.Context, args []string, out io.Writer, registry func(In
 	if err != nil {
 		return err
 	}
-	if err := keys.Preflight(ctx, preparation); err != nil {
+	if err := key.Preflight(ctx, preparation); err != nil {
 		return err
 	}
 	initialization, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -231,12 +235,14 @@ FROM keys k LEFT JOIN admitted a ON a.demand=k.key`).Scan(&credentials, &refused
 	if err = write.Commit(ctx); err != nil {
 		return err
 	}
-	if err = receipt.Write(output, report, time.Since(started), classification.Census, census); err != nil {
-		return err
-	}
+	// The import is committed: a failed receipt or summary write still lets the activity vacuum run.
+	written := receipt.Write(output, out, report, time.Since(started), classification.Census, census)
 	// Mark the imported partitions all-visible for index-only activity reads.
 	if _, err = target.Exec(ctx, `VACUUM (ANALYZE) public.activity`); err != nil {
-		return fmt.Errorf("vacuum activity after the import committed and the receipt was written: %w", err)
+		return errors.Join(written, fmt.Errorf("vacuum activity after the import committed: %w", err))
+	}
+	if written != nil {
+		return written
 	}
 	if census {
 		_, err = fmt.Fprintln(out, "census complete; not an import result")

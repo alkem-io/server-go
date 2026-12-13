@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -103,18 +102,20 @@ func TestImporterPreMigratedStorage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, snapshot, staged)
 	require.NoFileExists(t, filepath.Join(stage, assetKey), "only document bodies are read at preparation time")
+	// Set IMPORTER_WB_REHOME=1 after npm ci to have the import stage the bodies and run the real offline preparation.
 	if os.Getenv("IMPORTER_WB_REHOME") == "1" {
-		preparation := filepath.Join(f.root, "cmd", "importer", "offline", "wb-rehome", "rehome.cjs")
-		output, err := exec.CommandContext(ctx, "node", preparation, sourceFile, sourceFile, stage, preparedConfig).CombinedOutput() // #nosec G204 -- private fixture and checked-in preparer.
-		require.NoError(t, err, string(output))
+		f.exec(t, `DROP SCHEMA import_preparation CASCADE`)
+	}
+
+	require.NoError(t, os.Remove(filepath.Join(f.dir, "legacy-storage.json")))
+	output, err := f.run(t, "--legacy-storage-file=", "--pre-migrated-storage-config", preparedConfig,
+		"--document-preparer", filepath.Join(f.root, "cmd", "importer", "offline", "wb-rehome", "rehome.cjs"))
+	require.NoError(t, err, string(output))
+	if os.Getenv("IMPORTER_WB_REHOME") == "1" {
 		var assets int
 		require.NoError(t, f.source.QueryRow(ctx, `SELECT jsonb_array_length(assets) FROM import_preparation.document_rewrite WHERE source_id=$1`, board).Scan(&assets))
 		require.Equal(t, 1, assets)
 	}
-
-	require.NoError(t, os.Remove(filepath.Join(f.dir, "legacy-storage.json")))
-	output, err := f.run(t, "--legacy-storage-file=", "--pre-migrated-storage-config", preparedConfig)
-	require.NoError(t, err, string(output))
 	var mime, name string
 	var size int64
 	require.NoError(t, f.target.QueryRow(ctx, `SELECT f.mime,b.name,f.size FROM file f JOIN blob b USING(content_hash)

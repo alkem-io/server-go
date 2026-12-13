@@ -1,8 +1,10 @@
 'use strict';
 
-// Run npm ci and npm test, then node rehome.cjs SOURCE_DSN_FILE MIGRATION_DSN_FILE CAPTURE_FILE_TREE [STORAGE_CONFIG_JSON].
-// The file tree must expose snapshot bodies under their legacy keys. For prepared storage, supply the directory from
-// importer stage-document-snapshots and the prepared storage config to resolve legacy URI origins.
+// Run npm ci and npm test, then node rehome.cjs SOURCE_DSN_FILE MIGRATION_DSN_FILE CAPTURE_FILE_TREE [STORAGE_CONFIG_JSON
+// [ABSENT_KEYS_FILE]]. The file tree must expose snapshot bodies under their legacy keys. For prepared storage, supply
+// the directory from importer stage-document-snapshots and the prepared storage config to resolve legacy URI origins.
+// ABSENT_KEYS_FILE lists, one per line, the legacy keys whose objects the complete inventories prove absent; importer
+// import writes it. A reference to a file with no legacy record, or with such a key, is removed: it can never be served.
 // The Go importer reads import_preparation.document_rewrite from the disposable migration database.
 
 const { randomUUID } = require('node:crypto');
@@ -35,19 +37,22 @@ function indexFiles(files) {
   return new Map(files.map(file => [file.id, file.blob]));
 }
 
-function placeAssets(bytes, locators, files, origins) {
-  const counters = { live: locators.size, locatorless: 0, missingFile: 0 };
+function placeAssets(bytes, locators, files, origins, absent) {
+  const counters = { live: locators.size, locatorless: 0, missingFile: 0, absentBytes: 0 };
   const replacements = Object.create(null);
   const assets = new Map();
   const admitted = [];
+  const removed = [];
   for (const [key, locator] of locators) {
     const source = documentId(locator, origins);
     if (!source) {
       counters.locatorless++;
       continue;
     }
-    if (!files.get(source)) {
-      counters.missingFile++;
+    const blob = files.get(source);
+    if (!blob || absent?.has(blob)) {
+      counters[blob ? 'absentBytes' : 'missingFile']++;
+      removed.push(key);
       continue;
     }
     // S30 plans the file actually named. Equal bytes do not identify a signed historical save-bug copy.
@@ -70,39 +75,26 @@ function placeAssets(bytes, locators, files, origins) {
   for (const [key, locator, asset] of admitted) {
     if (asset.staging_id) replacements[key] = locator.replace(asset.file_id, asset.staging_id);
   }
-  return { replacements, assets: [...assets.values()], counters };
+  return { replacements, removed, assets: [...assets.values()], counters };
 }
 
-function rewriteSnapshot(bytes, files, origins = []) {
+function rewriteSnapshot(bytes, files, origins = [], absent = null) {
   const scene = headless.decodeSnapshot(bytes);
   const locators = new Map(scene.elements.filter(e => e.type === 'image' && !e.isDeleted && e.fileId)
     .map(e => [e.fileId, scene.assets[e.fileId]]));
-  const { replacements, assets, counters } = placeAssets(Buffer.from(bytes), locators, files, origins);
-  if (assets.length === 0) return { snapshot: null, assets, counters };
-  if (Object.keys(replacements).length === 0) return { snapshot: Buffer.from(bytes), assets, counters };
+  const { replacements, removed, assets, counters } = placeAssets(Buffer.from(bytes), locators, files, origins, absent);
+  if (assets.length === 0 && removed.length === 0) return { snapshot: null, assets, counters };
+  if (Object.keys(replacements).length === 0 && removed.length === 0) return { snapshot: Buffer.from(bytes), assets, counters };
 
-  // Patch the locator map in the original CRDT, preserving every other root and its history.
+  // Patch the locator map in the original CRDT, preserving every other root and its history. An image element whose
+  // locator is removed stays: Excalidraw draws its placeholder and requests nothing, and bound arrows keep their target.
   const doc = new Y.Doc();
   try {
     Y.applyUpdateV2(doc, bytes);
-    doc.transact(() => headless.writeAssetLocators(doc.getMap(headless.FILES), replacements));
-    return { snapshot: Buffer.from(Y.encodeStateAsUpdateV2(doc)), assets, counters };
-  } finally {
-    doc.destroy();
-  }
-}
-
-function rewriteMemo(bytes, files, origins = []) {
-  const doc = new Y.Doc();
-  try {
-    Y.applyUpdateV2(doc, bytes);
-    const images = doc.getXmlFragment('default').querySelectorAll('image');
-    const locators = new Map(images.map((image, i) => [i, image.getAttribute('src')]));
-    const { replacements, assets, counters } = placeAssets(Buffer.from(bytes), locators, files, origins);
-    if (assets.length === 0) return { snapshot: null, assets, counters };
-    if (Object.keys(replacements).length === 0) return { snapshot: Buffer.from(bytes), assets, counters };
     doc.transact(() => {
-      for (const [i, locator] of Object.entries(replacements)) images[i].setAttribute('src', locator);
+      const assetMap = doc.getMap(headless.FILES);
+      headless.writeAssetLocators(assetMap, replacements);
+      for (const key of removed) assetMap.delete(key);
     });
     return { snapshot: Buffer.from(Y.encodeStateAsUpdateV2(doc)), assets, counters };
   } finally {
@@ -110,14 +102,55 @@ function rewriteMemo(bytes, files, origins = []) {
   }
 }
 
+function rewriteMemo(bytes, files, origins = [], absent = null) {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdateV2(doc, bytes);
+    const images = doc.getXmlFragment('default').querySelectorAll('image');
+    const locators = new Map(images.map((image, i) => [i, image.getAttribute('src')]));
+    const { replacements, removed, assets, counters } = placeAssets(Buffer.from(bytes), locators, files, origins, absent);
+    if (assets.length === 0 && removed.length === 0) return { snapshot: null, assets, counters };
+    if (Object.keys(replacements).length === 0 && removed.length === 0) return { snapshot: Buffer.from(bytes), assets, counters };
+    doc.transact(() => {
+      for (const [i, locator] of Object.entries(replacements)) images[i].setAttribute('src', locator);
+      // A removed image becomes its alt text, plain, in the same (inline) position.
+      for (const i of removed) {
+        const image = images[i];
+        const parent = image.parent;
+        const at = parent.toArray().indexOf(image);
+        const alt = image.getAttribute('alt');
+        parent.delete(at, 1);
+        if (typeof alt === 'string' && alt !== '') parent.insert(at, [new Y.XmlText(alt)]);
+      }
+    });
+    return { snapshot: Buffer.from(Y.encodeStateAsUpdateV2(doc)), assets, counters };
+  } finally {
+    doc.destroy();
+  }
+}
+
+// readSnapshot returns a body's bytes, or null when the file tree has none: that body is counted and not rewritten. Any
+// other read failure, or a name outside the tree, throws, so the preparation fails before it commits.
+async function readSnapshot(root, key) {
+  try {
+    const filename = await realpath(path.resolve(root, key));
+    if (!filename.startsWith(root + path.sep)) throw new Error('snapshot outside the file tree');
+    return await readFile(filename);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 async function main() {
   let stage = 'arguments';
   const counts = { whiteboards: 0, memos: 0, starting_boards: 0, rewritten: 0, missing_snapshot: 0, unreadable_snapshot: 0, invalid_snapshot: 0,
-    live: 0, locatorless: 0, missingFile: 0 };
-  const [sourceFile, migrationFile, storageRoot, legacyStorage] = process.argv.slice(2);
+    live: 0, locatorless: 0, missingFile: 0, absentBytes: 0 };
+  const [sourceFile, migrationFile, storageRoot, legacyStorage, absentFile] = process.argv.slice(2);
   let source, migration;
   try {
-    if (process.argv.length < 5 || process.argv.length > 6) throw new Error();
+    if (process.argv.length < 5 || process.argv.length > 7) throw new Error();
+    const absent = absentFile ? new Set((await readFile(absentFile, 'utf8')).split('\n').filter(Boolean)) : null;
     const config = legacyStorage ? JSON.parse(await readFile(legacyStorage, 'utf8')) : {};
     const origins = (config.legacy_origins ?? []).map(value => {
       const url = new URL(value);
@@ -171,17 +204,12 @@ async function main() {
       } else if (!document.snapshot_key) {
         refusal = 'missing_snapshot';
       } else {
-        try {
-          const filename = await realpath(path.resolve(root, document.snapshot_key));
-          if (!filename.startsWith(root + path.sep)) throw new Error();
-          bytes = await readFile(filename);
-        } catch {
-          refusal = 'unreadable_snapshot';
-        }
+        bytes = await readSnapshot(root, document.snapshot_key);
+        if (!bytes) refusal = 'unreadable_snapshot';
       }
       if (!refusal) {
         try {
-          row = document.family === 'memo' ? rewriteMemo(bytes, files, origins) : rewriteSnapshot(bytes, files, origins);
+          row = document.family === 'memo' ? rewriteMemo(bytes, files, origins, absent) : rewriteSnapshot(bytes, files, origins, absent);
         } catch { refusal = 'invalid_snapshot'; }
       }
       if (refusal) counts[refusal]++;
@@ -214,4 +242,4 @@ if (require.main === module) {
   void main();
 }
 
-module.exports = { documentId, indexFiles, rewriteSnapshot, rewriteMemo };
+module.exports = { documentId, indexFiles, readSnapshot, rewriteSnapshot, rewriteMemo };

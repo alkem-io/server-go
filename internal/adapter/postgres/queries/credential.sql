@@ -49,15 +49,68 @@ WITH granted AS (
  INSERT INTO credential (actor_id, role, resource_id, issued_by, granted_via, expires_at)
  VALUES (sqlc.arg(actor_id)::uuid, sqlc.arg(role)::public.authz_credential_role,
          sqlc.arg(resource_id)::uuid, sqlc.narg(issued_by)::uuid, sqlc.narg(granted_via)::uuid, sqlc.narg(expires_at)::timestamptz)
- RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, issued_by, expires_at, created_at
+ RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, resource_type::text AS resource_type, issued_by, expires_at, created_at
 ), notified AS MATERIALIZED (
  SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
 )
-SELECT id, actor_id, role, resource_id, issued_by, expires_at, created_at FROM granted
+SELECT id, actor_id, role, resource_id, resource_type, issued_by, expires_at, created_at FROM granted
 OFFSET (SELECT count(*) * 0 FROM notified);
 
 -- name: RevokeCredentials :many
-DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[]) OR granted_via=sqlc.narg(granted_via)::uuid RETURNING id;
+DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[]) OR granted_via=sqlc.narg(granted_via)::uuid
+RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role;
+
+-- name: RevokeCredentialsByID :exec
+-- A delete of known credentials by key: RevokeCredentials also matches a source, which reads the whole table.
+DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: SubspaceParents :many
+-- The parent of each of the given spaces: where an admin credential was written or removed on a space whose parent the caller
+-- has not read, the inviter step reads it here, for admin credentials only.
+SELECT e.id::uuid AS id,e.parent_id::uuid AS parent_id FROM entity e
+WHERE e.id=ANY(sqlc.arg(ids)::uuid[]) AND e.entity_type='space';
+
+-- name: SubspaceAdminParents :many
+-- The admins of a space that sits under a space, with that parent: the pairs a move leaves behind.
+SELECT c.actor_id::uuid AS actor_id,s.parent_id::uuid AS parent_id
+FROM credential c JOIN entity s ON s.id=c.resource_id AND s.entity_type='space'
+JOIN entity p ON p.id=s.parent_id AND p.entity_type='space'
+WHERE c.resource_id=sqlc.arg(space)::uuid AND c.role::public.authz_relation='admin';
+
+-- name: SubspaceInviterChanges :many
+-- For each (actor, parent space): the inviter credential the actor holds on the parent, and whether the actor is admin of a
+-- child space of it, with that admin credential's issuer, expiry and source for a new inviter credential. The admin and inviter
+-- credentials are read as keyed sets, once, for all the distinct pairs a creation or a change collected; an admin of a child
+-- counts only where the parent is a space.
+WITH pairs AS MATERIALIZED (
+ SELECT a.actor_id,p.parent_id
+ FROM unnest(sqlc.arg(actors)::uuid[]) WITH ORDINALITY AS a(actor_id,n) JOIN unnest(sqlc.arg(parents)::uuid[]) WITH ORDINALITY AS p(parent_id,n) USING(n)
+), admins AS MATERIALIZED (
+ SELECT DISTINCT ON (c.actor_id,child.parent_id) c.actor_id,child.parent_id,c.issued_by,c.expires_at,c.granted_via
+ FROM credential c JOIN entity child ON child.id=c.resource_id JOIN entity pe ON pe.id=child.parent_id AND pe.entity_type='space'
+ WHERE c.actor_id=ANY(sqlc.arg(actors)::uuid[]) AND c.role::public.authz_relation='admin' AND c.resource_type='space'
+  AND child.parent_id=ANY(sqlc.arg(parents)::uuid[]) AND (c.expires_at IS NULL OR c.expires_at>now())
+ ORDER BY c.actor_id,child.parent_id,c.expires_at DESC NULLS FIRST,c.created_at,c.id
+), held AS MATERIALIZED (
+ SELECT i.actor_id,i.resource_id,i.id,i.expires_at
+ FROM credential i
+ WHERE i.actor_id=ANY(sqlc.arg(actors)::uuid[]) AND i.role::public.authz_relation='inviter' AND i.resource_type='space'
+  AND i.resource_id=ANY(sqlc.arg(parents)::uuid[])
+)
+SELECT pairs.actor_id::uuid AS actor_id,pairs.parent_id::uuid AS parent_id,
+ COALESCE(held.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS inviter, -- the nil UUID when none is held
+ (admins.actor_id IS NOT NULL)::boolean AS admin,admins.issued_by,admins.expires_at,admins.granted_via,
+ (held.id IS NOT NULL AND held.expires_at IS DISTINCT FROM admins.expires_at)::boolean AS refresh
+FROM pairs LEFT JOIN admins ON admins.actor_id=pairs.actor_id AND admins.parent_id=pairs.parent_id
+LEFT JOIN held ON held.actor_id=pairs.actor_id AND held.resource_id=pairs.parent_id;
+
+-- name: RefreshSubspaceInviter :exec
+WITH refreshed AS (
+ UPDATE credential SET issued_by=sqlc.narg(issued_by)::uuid,granted_via=sqlc.narg(granted_via)::uuid,
+  expires_at=sqlc.narg(expires_at)::timestamptz
+ WHERE id=sqlc.arg(id)::uuid RETURNING actor_id,actor_type
+)
+SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM refreshed;
 
 -- name: DecideAccess :many
 -- The checked evaluator admits the binding even when no question uses a declared privilege.

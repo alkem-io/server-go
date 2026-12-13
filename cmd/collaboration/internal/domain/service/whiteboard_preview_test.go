@@ -126,6 +126,19 @@ func TestPreviewWorkerCoalescesBoundsAndInvalidates(t *testing.T) {
 	}
 }
 
+func TestPreviewDrawsFixedOnlyWithoutAPreview(t *testing.T) {
+	exists := uuid.New()
+	for _, tc := range []struct {
+		mode    string
+		preview *uuid.UUID
+		want    bool
+	}{{"fixed", &exists, false}, {"fixed", nil, true}, {"custom", &exists, true}, {"auto", &exists, true}} {
+		if got := (previewCandidate{}).draws(model.Metadata{PreviewMode: tc.mode, PreviewFileID: tc.preview}); got != tc.want {
+			t.Errorf("%s with preview %v: draws = %v, want %v", tc.mode, tc.preview != nil, got, tc.want)
+		}
+	}
+}
+
 func TestPreviewWorkerNewRevisionCancelsAnOlderRender(t *testing.T) {
 	cancelled := make(chan struct{})
 	started := make(chan previewCandidate, 2)

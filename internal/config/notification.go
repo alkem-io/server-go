@@ -9,6 +9,7 @@ import (
 )
 
 type NotificationProviders struct {
+	Disabled     bool // NOTIFICATIONS_DISABLED: no notification is created or delivered
 	SupportEmail string
 
 	SMTP struct {
@@ -27,6 +28,7 @@ type NotificationProviders struct {
 
 func loadNotificationProviders(inputs *Inputs) (NotificationProviders, error) {
 	var providers NotificationProviders
+	providers.Disabled = inputs.Bool("NOTIFICATIONS_DISABLED")
 	if host := inputs.Get("EMAIL_SMTP_HOST"); host != "" {
 		port, err := strconv.ParseUint(inputs.Get("EMAIL_SMTP_PORT"), 10, 16)
 		if err != nil || port == 0 || inputs.Get("EMAIL_FROM") == "" {

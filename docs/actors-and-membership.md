@@ -169,7 +169,7 @@ Seeded roles on the main resource types:
 | space | `member` | Entry role. Users may join, apply or be invited; other actor types are invited. In a subspace the holder must also be a member of the parent. Grant `ASSIGN`, revoke `GRANT`. |
 | space | `lead` | Requires `member`. Maximum 2 users, 1 virtual contributor, and 2 organizations at top level or 9 in a subspace. |
 | space | `admin` | Requires `member`. |
-| space | `invitee`, `inviter` | `invitee` is given with an open invitation. |
+| space | `invitee`, `inviter` | `invitee` is given with an open invitation. `inviter` is given to an admin of a subspace on its parent space, with the first admin credential on a child of that parent, and removed with the last. The parent's `subspace_invites` setting decides whether it lets the holder invite. |
 | space, post, document | `guest-viewer`, `guest-contributor` | Guest actors only. |
 | organization | `associate` | Entry role. Users apply or are invited. |
 | organization | `admin` | Requires `associate`. Maximum 6. |

@@ -11,6 +11,18 @@ import (
 	"github.com/google/uuid"
 )
 
+const ClearCollaborationPreview = `-- name: ClearCollaborationPreview :exec
+UPDATE document SET preview_file_id=NULL,updated_at=now()
+WHERE id=$1::uuid AND preview_file_id IS NOT NULL AND public.document_engine(doc_type)='yjs'
+`
+
+// A preview settings change detaches a whiteboard or memo preview. The offer after commit draws it again as a new file;
+// the closing room's cleanup releases the old one.
+func (q *Queries) ClearCollaborationPreview(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, ClearCollaborationPreview, id)
+	return err
+}
+
 const UpdateDocument = `-- name: UpdateDocument :one
 WITH doc AS MATERIALIZED (
  SELECT d.id,d.content_file_id,public.document_engine(d.doc_type)='wopi' AS wopi,

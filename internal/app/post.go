@@ -464,9 +464,7 @@ func (r *PostReadResult) rememberPost(post *PostDocument) *PostDocument {
 
 func (s *PostService) loadHeaders(ctx context.Context, result *PostReadResult, fields PostReadFields) error {
 	ids := postHeaderIDs(result)
-	if fields.Issuers {
-		ids = attestationIssuers(result.Headers, ids)
-	}
+	ids = documentActors(result.Headers, ids, slices.Contains(fields.DocumentFields, "createdBy"), fields.Issuers)
 	if len(ids) > 0 {
 		headers, err := s.postHeaders(ctx, ids, fields)
 		if err != nil {
@@ -509,7 +507,7 @@ func (s *PostService) postHeaders(ctx context.Context, ids []uuid.UUID, fields P
 	selection.PostFields = fields
 	selection.PostFields.Tasks, selection.PostFields.Columns = false, false // already served by ReadPosts
 	query := SubtreeQuery{IDs: ids, Selection: selection}
-	if fields.Reactors || fields.Issuers {
+	if fields.Reactors || fields.Issuers || slices.Contains(fields.DocumentFields, "createdBy") {
 		query.Actors = ids
 	}
 	page, err := s.Boot.Reader.Repository.ReadSubtreePage(ctx, query, nil, nil, len(ids))

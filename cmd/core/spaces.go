@@ -93,6 +93,9 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 	if cfg.Reporting == nil {
 		disabled = append(disabled, reporting.Capability)
 	}
+	if cfg.Notifications.Disabled {
+		disabled = append(disabled, app.NotificationCapability)
+	}
 	if indexing == nil {
 		disabled = append(disabled, search.ProjectionCapability, search.ReindexCapability)
 	}

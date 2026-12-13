@@ -18,7 +18,7 @@ import (
 
 func TestPersonaLegacySecrets(t *testing.T) {
 	legacyKey := make([]byte, 32)
-	target, err := secretbox.NewKey(2, make([]byte, 32))
+	key, err := secretbox.NewKey(1, legacyKey)
 	require.NoError(t, err)
 	block, err := aes.NewCipher(legacyKey)
 	require.NoError(t, err)
@@ -46,13 +46,13 @@ func TestPersonaLegacySecrets(t *testing.T) {
 	require.NoError(t, err)
 	var p persona
 	require.NoError(t, json.Unmarshal(encodedInput, &p))
-	require.NoError(t, p.prepare(Keys{Legacy: legacyKey, Target: &target}))
+	require.NoError(t, p.prepare(legacyKey))
 	require.Empty(t, p.Refusal)
 	require.NotNil(t, p.SecretID)
 	require.EqualValues(t, 7, p.SecretID.Version())
 	ciphertext, err := hex.DecodeString(p.Ciphertext)
 	require.NoError(t, err)
-	resealed, err := secretbox.Open(map[byte]secretbox.Key{2: target}, *p.SecretID, ciphertext)
+	resealed, err := secretbox.Open(map[byte]secretbox.Key{1: key}, *p.SecretID, ciphertext)
 	require.NoError(t, err)
 	require.Equal(t, plain, resealed)
 	require.Nil(t, p.External)

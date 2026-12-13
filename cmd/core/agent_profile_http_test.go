@@ -87,8 +87,7 @@ func TestContributorProfileDetailsOverHTTP(t *testing.T) {
 
 func contributorWriteFixture(t *testing.T, seats int) (*documentFixture, uuid.UUID) {
 	t.Helper()
-	t.Setenv("SECRETBOX_ACTIVE_VERSION", "1")
-	t.Setenv("SECRETBOX_KEYS", `{"1":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	t.Setenv("ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	var account uuid.UUID

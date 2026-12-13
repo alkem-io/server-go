@@ -28,7 +28,7 @@ type previewCandidate struct {
 	final       bool
 	missing     bool
 	live        *ycrdt.Doc // used synchronously by the closing room
-	savedBytes  int
+	oversized   bool
 }
 
 func (c previewCandidate) wasPublished() bool {
@@ -64,7 +64,8 @@ func (r *Room) offerSavedPreview(final bool) {
 		candidate := r.previewOffer
 		candidate.final = final
 		if final && r.deps.PreviewMetadata != nil {
-			candidate.live, candidate.savedBytes = r.doc, r.docBytes
+			candidate.live = r.doc
+			candidate.oversized = !withinDocBytes(r.docBytes, r.cfg.Limits.MaxDocBytes)
 		}
 		r.deps.offerPreview(candidate)
 	}
@@ -188,8 +189,8 @@ func (w *previewWorker) run(render func(context.Context, previewCandidate)) {
 	}
 }
 
-// PreviewSnapshotLimit bounds saved derivative reads without changing editing or persistence capacity.
-const PreviewSnapshotLimit = 1 << 20
+// PreviewSnapshotLimit leaves the configured byte limit to the checkpoint store.
+const PreviewSnapshotLimit = 0
 
 func newDocumentPreviewWorker(ctx context.Context, deps Deps, logger *zap.Logger) *previewWorker {
 	return newPreviewWorker(ctx, 4, documentPreviewFor(deps, logger).run)
@@ -220,8 +221,8 @@ type documentPreview struct {
 	logger   *zap.Logger
 }
 
-func renderBoardPreview(ctx context.Context, doc *ycrdt.Doc, src previewFileSource) ([]byte, error) {
-	return whiteboardrender.Render(ctx, doc, func(ctx context.Context, locator string, limit int64) (string, []byte, error) {
+func renderBoardPreview(ctx context.Context, doc *ycrdt.Doc, src previewFileSource, crop *whiteboardrender.Crop) ([]byte, error) {
+	return whiteboardrender.RenderCrop(ctx, doc, crop, func(ctx context.Context, locator string, limit int64) (string, []byte, error) {
 		if src.collect != nil {
 			src.collect(locator)
 		}
@@ -271,7 +272,11 @@ func (p documentPreview) render(ctx context.Context, id uuid.UUID, c previewCand
 		}
 		src.verifyOwner = true
 	}
-	rendered, err := renderBoardPreview(ctx, doc, src)
+	var crop *whiteboardrender.Crop
+	if meta.PreviewMode != "auto" {
+		crop = (*whiteboardrender.Crop)(&meta.PreviewCrop)
+	}
+	rendered, err := renderBoardPreview(ctx, doc, src, crop)
 	return rendered, keep, err
 }
 
@@ -311,7 +316,7 @@ func (p documentPreview) publish(ctx context.Context, c previewCandidate) bool {
 		}
 		c.kind, c.fingerprint = meta.ContentType, sha256.Sum256(body)
 	}
-	publish := meta.PreviewMode == "auto" && !c.wasPublished() && c.savedBytes <= PreviewSnapshotLimit
+	publish := c.draws(meta)
 	if !publish && (!c.final || p.metadata == nil) {
 		return false
 	}
@@ -349,7 +354,7 @@ func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c pre
 			p.logger.Error("retire unused collaboration files", zap.Stringer("document_id", id), logging.ErrorDetails(err))
 		}
 	}
-	if canonical.PreviewMode != "auto" || meta.PreviewMode != "auto" || c.wasPublished() || c.savedBytes > PreviewSnapshotLimit {
+	if !c.draws(canonical) || canonical.PreviewMode != meta.PreviewMode || canonical.PreviewCrop != meta.PreviewCrop {
 		return false
 	}
 	variant := previewFull
@@ -372,6 +377,12 @@ func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c pre
 		p.logger.Warn("publish collaboration preview", zap.Stringer("document_id", id), logging.ErrorDetails(err))
 	}
 	return err == nil
+}
+
+// draws: auto and custom previews follow every save; a fixed one is drawn only when none exists. A settings change
+// clears the preview, so every render path (offer, save, final render, recovery) then draws it again.
+func (c previewCandidate) draws(meta model.Metadata) bool {
+	return !c.wasPublished() && !c.oversized && (meta.PreviewMode != "fixed" || meta.PreviewFileID == nil)
 }
 
 func (p documentPreview) currentSource(ctx context.Context, c previewCandidate) (model.Metadata, []byte, error) {

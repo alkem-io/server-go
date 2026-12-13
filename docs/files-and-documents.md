@@ -337,10 +337,12 @@ The durable configuration is a single instance: `HUB_MODE=inmemory`, `CHECKPOINT
 
 Clients do not upload previews of whiteboards or memos. The collaboration service produces them from saved state (`cmd/collaboration/internal/domain/service/document_preview.go`):
 
-- a whiteboard preview is one 1800 x 720 PNG of the complete saved scene, drawn by the Go renderer in `cmd/collaboration/internal/domain/service/whiteboardrender`;
+- a whiteboard preview is one 1800 x 720 PNG drawn from the saved scene by the Go renderer in `cmd/collaboration/internal/domain/service/whiteboardrender`;
 - a memo preview is one Markdown text file.
 
-The first changed, successful save opens a five-second window; at its end the worker renders the latest saved state. Releasing the room also renders a final state that has not been published yet. The preview file is created once in the document's bucket and recorded in `document.preview_file_id`; later previews replace its content at the same file id. Images embedded in a whiteboard are read only when they are files in the document's own bucket. A failed render or write does not block editing, saving or closing.
+The first changed, successful save opens a five-second window; at its end the worker renders the latest saved state. Releasing the room also renders a final state that has not been published yet. The preview file is created once in the document's bucket and recorded in `document.preview_file_id`; later previews replace its content at the same file id. The preview keeps its file id except when its settings change. Images embedded in a whiteboard are read only when they are files in the document's own bucket. A failed render or write does not block editing, saving or closing.
+
+Every whiteboard preview render reads the stored preview settings (`updateDocument(settings: {previewSettings})`). Auto, the default, draws the full scene. Custom draws the stored coordinates on every preview render. Fixed draws them only when no preview exists, so content saves keep its image. A crop outside the saved export bounds falls back to the full scene. A settings change detaches the preview in the same transaction, and Core then offers a render through the missing-preview request without waiting for it. If that offer is lost, the next save or the startup recovery draws the preview. Until then the document has no preview.
 
 A preview is read like any other file, through `GET /api/files/{file}?owner=<document>&slot=preview`.
 
@@ -351,7 +353,7 @@ A user can sign a document with a qualified signature from an external provider.
 1. **Request.** `requestSignature(subject)` in core (`internal/app/signing.go`) checks, in order: the document exists and is signable, the caller has `CONTRIBUTE` on it, it is not a template's body, the space holds the signing entitlement, and the caller has a linked signer identity at the provider. A refusal writes nothing.
 2. **Attempt.** Core records an `attestation` row with status `pending`, kind `trust.content_signature` and format `pades`, then calls `POST /internal/document/{id}/signature` on the file container.
 3. **Preview.** The file container renders the document's PDF by the same per-type path as the PDF download (at most 20 MiB), stores it as a file and starts the provider journey on exactly those bytes, naming the expected signer. Core returns the preview file and the provider's consent URL to the browser.
-4. **Journey.** The user consents at the provider, which returns to the gateway's callback on the public listener. The journey's state is stored in `attestation.session`, so any instance of the file container can resume it. The provider SDK's session handle is encrypted at rest with the keys in `SECRETBOX_KEYS`.
+4. **Journey.** The user consents at the provider, which returns to the gateway's callback on the public listener. The journey's state is stored in `attestation.session`, so any instance of the file container can resume it. The provider SDK's session handle is encrypted at rest with the key in `ENCRYPTION_KEY`.
 5. **Result.** On completion the gateway stores the signed PDF as a file in the same transaction that records the completed journey, and, when a return URL is configured, redirects the browser to the document's page with `?signingAttemptId=<attestation>`.
 6. **Completion.** `completeSignature(attestation)` (`internal/app/signing_complete.go`) is callable by the attempt's issuer with `CONTRIBUTE` on the document. It ends the attempt according to the journey:
 

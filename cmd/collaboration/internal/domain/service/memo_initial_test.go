@@ -13,7 +13,7 @@ func TestEncodeMemoMarkdown(t *testing.T) {
 		"> Quoted\n\n- first\n  - nested\n\n3. third\n\n```go\nprintln(1)\n```\n\n" +
 		"[Docs](https://example.test/docs) ![_alt_](https://example.test/image.png)\n\n" +
 		"| A | B |\n| --- | --- |\n| <br> | value |"
-	update, err := EncodeMemoMarkdown(t.Context(), input)
+	update, err := EncodeMemoMarkdown(t.Context(), input, defaultMaxDocBytes)
 	require.NoError(t, err)
 	doc := ycrdt.NewDoc("")
 	defer doc.Destroy()
@@ -32,7 +32,7 @@ func TestEncodeMemoMarkdown(t *testing.T) {
 	require.Contains(t, md, "**Bold** _italic_ ~~strike~~ and `tick`.")
 	require.NotContains(t, md, "<br>")
 
-	update, err = EncodeMemoMarkdown(t.Context(), "Before<br>After")
+	update, err = EncodeMemoMarkdown(t.Context(), "Before<br>After", defaultMaxDocBytes)
 	require.NoError(t, err)
 	parts := ycrdt.NewDoc("")
 	defer parts.Destroy()
@@ -42,6 +42,6 @@ func TestEncodeMemoMarkdown(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, md, "Before")
 	require.Contains(t, md, "After")
-	_, err = EncodeMemoMarkdown(t.Context(), strings.Repeat("x", PreviewSnapshotLimit+1))
+	_, err = EncodeMemoMarkdown(t.Context(), strings.Repeat("x", 65), 64)
 	require.ErrorIs(t, err, ErrInitialMarkdown)
 }

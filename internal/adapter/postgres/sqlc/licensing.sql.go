@@ -223,11 +223,14 @@ WITH plans AS MATERIALIZED (
     SELECT lp.id, lp.name, lp.scope, lp.tier, lp.sort_order, lp.enabled, lp.requires_contact, lp.auto_assign_to, lp.pricing FROM license_plan lp
     WHERE lp.scope BETWEEN COALESCE($1::public.authz_entity_type, enum_first(NULL::public.authz_entity_type))
                        AND COALESCE($1::public.authz_entity_type, enum_last(NULL::public.authz_entity_type))
+), entitlements AS MATERIALIZED (
+    SELECT pe.plan_id,pe.entitlement,pe.quantity FROM plan_entitlement pe
+    WHERE pe.plan_id=ANY(ARRAY(SELECT p.id FROM plans p))
 )
 SELECT lp.id, lp.name, lp.scope, lp.tier, lp.sort_order, lp.enabled, lp.requires_contact, lp.auto_assign_to, lp.pricing, COALESCE(pe.entitlement, '')::text AS entitlement, pe.quantity,
        (pe.plan_id IS NOT NULL)::boolean AS has_entitlement
 FROM plans lp
-LEFT JOIN plan_entitlement pe ON pe.plan_id = lp.id AND pe.plan_id = ANY(ARRAY(SELECT p.id FROM plans p))
+FULL JOIN entitlements pe ON pe.plan_id=lp.id
 ORDER BY lp.sort_order, lp.name, pe.entitlement
 `
 
@@ -241,6 +244,7 @@ type GetPlansRow struct {
 // Plan catalogue, assignment and entitlement queries.
 // Privilege enforcement is in the app service; these queries are data-only.
 // A scope is one index range. With no scope, the enum bounds include the whole catalogue.
+// The entitlement set is already limited to these plans. A full join preserves empty plans and combines the sets once.
 func (q *Queries) GetPlans(ctx context.Context, scope NullAuthzEntityType) ([]GetPlansRow, error) {
 	rows, err := q.db.Query(ctx, GetPlans, scope)
 	if err != nil {

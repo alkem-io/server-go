@@ -233,8 +233,7 @@ func testVCInvocationAgent(t *testing.T, pool *pgxpool.Pool, user, room uuid.UUI
 
 func testVCInvocationPersona(t *testing.T, pool *pgxpool.Pool, user uuid.UUID) uuid.UUID {
 	t.Helper()
-	t.Setenv("SECRETBOX_ACTIVE_VERSION", "1")
-	t.Setenv("SECRETBOX_KEYS", `{"1":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	t.Setenv("ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 	ctx := t.Context()
 	var agent, persona uuid.UUID
 	key := uuid.New()

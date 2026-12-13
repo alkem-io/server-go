@@ -47,6 +47,7 @@ type AccountProgramPlan struct {
 
 type RoleChangeSubject struct {
 	ResourceType, TargetType, Shortcut, EntryRole string
+	Parent                                        uuid.UUID // the resource's parent entity
 	TargetActive                                  bool
 	Accounts                                      []uuid.UUID
 	AccountPlans                                  map[string]string
@@ -462,6 +463,7 @@ func (c *roleChange) roleLimitError(role string, limit int32, minimum bool) erro
 // apply writes the difference, keeps the organisation's account admin aligned with its admins
 // and owners, and records the committed receipt, the audit and the member fact in the same transaction.
 func (c *roleChange) apply(ctx context.Context) error {
+	ctx = credential.WithResourceParent(ctx, c.resource, c.subject.Parent) // an admin credential on a subspace then needs no lookup
 	issuer := ActorFrom(ctx).Effective
 	removed, added := roleNames(c.plan.removes), roleNames(c.plan.adds)
 	ids := make([]uuid.UUID, len(c.plan.removes))

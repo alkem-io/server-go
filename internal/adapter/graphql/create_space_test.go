@@ -459,8 +459,10 @@ func TestCreateSpaceFromTemplateTreeOverHTTP(t *testing.T) {
  JOIN profile pp ON pp.entity_id=p.id JOIN entity b ON b.id=r.target_entity_id JOIN profile bp ON bp.entity_id=b.id
  WHERE p.parent_id=$1 AND pp.display_name='Tree post' AND bp.display_name='Child B' AND b.parent_id=$1`,
 		top.Data.CreateSpace.Node.ID), "the post's local reference points at the copied B")
-	for _, child := range []string{"Child A", "Grandchild A1", "Child B"} {
-		require.Equal(t, []string{"admin", "lead", "member"}, f.roles(t, f.admin, uuid.MustParse(f.idByName(t, child, top.Data.CreateSpace.Node.ID))),
+	for child, want := range map[string][]string{ // Child A also holds the inviter of its admin's subspace A1
+		"Child A": {"admin", "inviter", "lead", "member"}, "Grandchild A1": {"admin", "lead", "member"}, "Child B": {"admin", "lead", "member"},
+	} {
+		require.Equal(t, want, f.roles(t, f.admin, uuid.MustParse(f.idByName(t, child, top.Data.CreateSpace.Node.ID))),
 			"a top-level create gives the creator roles on every copied child")
 	}
 	// A1 now holds a pending document: the template is not ready,
