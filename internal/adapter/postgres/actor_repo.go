@@ -324,23 +324,72 @@ func (s *BoundStore) admitLinkedFiles(ctx context.Context, owner uuid.UUID, link
 		}
 		values = append(values, texts(link.Title, link.Description)...)
 	}
+	linked := ids
 	ids = append(ids, s.mentionedFiles(values...)...)
-	copies, err := s.copyTextFiles(ctx, owner, ids)
+	copies, err := s.admitContentFiles(ctx, owner, ids, linked)
 	if err != nil {
+		return err
+	}
+	if err := s.placeRepeatedLinkUses(ctx, owner, links, copies); err != nil {
 		return err
 	}
 	for i := range links {
 		link := &links[i]
-		if locator, ok := fileref.Parse(link.URI, s.fileOrigin); ok && copies[locator.ID] != locator.ID {
-			link.URI = locator.Replace(copies[locator.ID])
-		}
-		if link.File != nil {
-			link.File = nilID(copies[*link.File])
-		}
 		link.Title = s.rewriteTextPointer(owner, link.Title)
 		link.Description = s.rewriteTextPointer(owner, link.Description)
 	}
 	return nil
+}
+
+// A repeated foreign attachment has an independently addressable link occurrence.
+func (s *BoundStore) placeRepeatedLinkUses(ctx context.Context, owner uuid.UUID, links []app.LinkInput, copies map[uuid.UUID]uuid.UUID) error {
+	seen := make(map[uuid.UUID]bool)
+	destinations := make([]uuid.UUID, len(links))
+	var repeated []uuid.UUID
+	var positions []int
+	for i, link := range links {
+		if link.File == nil {
+			continue
+		}
+		source := *link.File
+		destinations[i] = copies[source]
+		if copies[source] != uuid.Nil && copies[source] != source && seen[source] {
+			repeated = append(repeated, source)
+			positions = append(positions, i)
+		}
+		seen[source] = true
+	}
+	if len(repeated) != 0 {
+		if err := s.copyRepeatedLinkUses(ctx, owner, repeated, positions, destinations); err != nil {
+			return err
+		}
+	}
+	for i := range links {
+		link := &links[i]
+		if link.File != nil {
+			if locator, ok := fileref.Parse(link.URI, s.fileOrigin); ok && destinations[i] != locator.ID {
+				link.URI = locator.Replace(destinations[i])
+			}
+			link.File = nilID(destinations[i])
+		}
+	}
+	return nil
+}
+
+func (s *BoundStore) copyRepeatedLinkUses(ctx context.Context, owner uuid.UUID, sources []uuid.UUID, positions []int, destinations []uuid.UUID) error {
+	author := app.VerdictActor(ctx)
+	rows, err := s.copyFileRows(ctx, sqlc.CopyFilesParams{Owner: &owner, Sources: sources, Creator: &author, ForLinks: true})
+	if err != nil {
+		return err
+	}
+	if len(rows) != len(sources) {
+		return domain.ErrNotFound
+	}
+	files := make([]uuid.UUID, len(rows))
+	for _, row := range rows {
+		destinations[positions[row.Position-1]], files[row.Position-1] = row.Copy, row.Copy
+	}
+	return ownFiles(ctx, s.q, sqlc.ReferenceAdmittedFilesParams{Owner: owner, Files: files})
 }
 
 func nilID(id uuid.UUID) *uuid.UUID {

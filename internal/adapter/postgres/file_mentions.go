@@ -177,6 +177,10 @@ type textFileCopyKey struct {
 
 // copyTextFiles prepares one file use per owner and source. Fields authored in the same transaction share their copy.
 func (s *BoundStore) copyTextFiles(ctx context.Context, owner uuid.UUID, files []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+	return s.admitContentFiles(ctx, owner, files, nil)
+}
+
+func (s *BoundStore) admitContentFiles(ctx context.Context, owner uuid.UUID, files, linked []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
 	if len(files) == 0 {
 		return nil, nil
 	}
@@ -201,7 +205,7 @@ func (s *BoundStore) copyTextFiles(ctx context.Context, owner uuid.UUID, files [
 	if len(sources) == 0 {
 		return copies, nil
 	}
-	newCopies, err := s.placeContentFiles(ctx, owner, sources)
+	newCopies, err := s.placeContentFiles(ctx, owner, sources, linked)
 	if err != nil {
 		return nil, err
 	}
@@ -221,10 +225,18 @@ func (s *BoundStore) copyTextFiles(ctx context.Context, owner uuid.UUID, files [
 	return copies, nil
 }
 
-func (s *BoundStore) placeContentFiles(ctx context.Context, owner uuid.UUID, sources []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+func (s *BoundStore) placeContentFiles(ctx context.Context, owner uuid.UUID, sources, linked []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
 	held, err := s.q.OwnerFileSources(ctx, sqlc.OwnerFileSourcesParams{Owner: owner, Files: sources})
 	if err != nil {
 		return nil, mapErr(err)
+	}
+	inline := slices.DeleteFunc(slices.Clone(held), func(id uuid.UUID) bool { return slices.Contains(linked, id) })
+	if len(inline) != 0 {
+		named, err := s.filesUsedOnlyInNamedCarriers(ctx, owner, inline)
+		if err != nil {
+			return nil, err
+		}
+		held = slices.DeleteFunc(held, func(id uuid.UUID) bool { return slices.Contains(named, id) })
 	}
 	holds := make(map[uuid.UUID]bool, len(held))
 	for _, id := range held {
