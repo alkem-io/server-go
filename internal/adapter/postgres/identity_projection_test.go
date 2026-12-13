@@ -105,11 +105,20 @@ func TestIdentityProjectionSuppressesHistoricalFacts(t *testing.T) {
 }
 
 func TestIdentityProjectionPreservesLegacyTerms(t *testing.T) {
-	ctx, pool, store, binding, email := captureFixture(t)
-	for _, traits := range []string{`" YeS "`, `"unknown"`} {
-		t.Run(traits, func(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		traits      string
+		storedTerms bool
+	}{
+		{name: "accepted string", traits: `" YeS "`},
+		{name: "unknown value", traits: `"unknown"`, storedTerms: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, pool, store, binding, email := captureFixture(t)
+			_, err := pool.Exec(ctx, `UPDATE "user" SET terms=$1 WHERE id=$2`, tt.storedTerms, binding.ActorID)
+			require.NoError(t, err)
 			kratosServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = fmt.Fprintf(w, `{"id":%q,"traits":{"email":%q,"accepted_terms":%s}}`, binding.IdentityID, email, traits)
+				_, _ = fmt.Fprintf(w, `{"id":%q,"traits":{"email":%q,"accepted_terms":%s}}`, binding.IdentityID, email, tt.traits)
 			}))
 			defer kratosServer.Close()
 			provider := kratos.NewClient(kratosServer.URL, kratosServer.URL)
