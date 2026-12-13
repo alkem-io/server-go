@@ -163,7 +163,8 @@ func (q *Queries) ListLiveOffers(ctx context.Context, target uuid.UUID) ([]ListL
 const OfferAdmission = `-- name: OfferAdmission :one
 WITH offered_role AS (
  SELECT e.id,min(r.grant_privilege::text)::text AS privilege,e.entity_type::text AS target_type,
-  COALESCE(bool_and((r.actor_type).entity_type IS NOT DISTINCT FROM 'guest'),false)::boolean AS guest_only
+  COALESCE(bool_and((r.actor_type).entity_type IS NOT DISTINCT FROM 'guest'),false)::boolean AS guest_only,
+  COALESCE(max(r.requires_entry_role::text),'')::text AS entry_role -- the entry role the offered role requires, as declared on its rows
  FROM entity e JOIN entity p ON p.id=e.parent_id
  JOIN credential_allowed_role r ON r.resource_type=e.entity_type AND r.resource_id IS NULL
  WHERE e.id=$1::uuid AND r.role::text=$2::text AND 'invite'=ANY(r.entry_modes)
@@ -173,7 +174,8 @@ WITH offered_role AS (
  GROUP BY e.id
  HAVING count(DISTINCT r.grant_privilege)=1
 )
-SELECT offered_role.privilege,offered_role.target_type,offered_role.guest_only FROM offered_role
+SELECT offered_role.privilege,offered_role.target_type,offered_role.guest_only,offered_role.entry_role
+FROM offered_role
 WHERE NOT guest_only OR COALESCE((
  SELECT (f.value).boolean_value FROM entity_ancestors(offered_role.id) a
  JOIN entity_fact f ON f.entity_id=a.id AND f.fact_id='allow_guests'
@@ -190,12 +192,46 @@ type OfferAdmissionRow struct {
 	Privilege  string
 	TargetType string
 	GuestOnly  bool
+	EntryRole  string
 }
 
 func (q *Queries) OfferAdmission(ctx context.Context, arg OfferAdmissionParams) (OfferAdmissionRow, error) {
 	row := q.db.QueryRow(ctx, OfferAdmission, arg.Target, arg.Role)
 	var i OfferAdmissionRow
-	err := row.Scan(&i.Privilege, &i.TargetType, &i.GuestOnly)
+	err := row.Scan(
+		&i.Privilege,
+		&i.TargetType,
+		&i.GuestOnly,
+		&i.EntryRole,
+	)
+	return i, err
+}
+
+const OfferBearersGrantState = `-- name: OfferBearersGrantState :one
+SELECT count(c.id) FILTER (WHERE c.actor_id=$1::uuid
+ AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()))>0 AS held,
+ COALESCE(r.use_limit<=count(DISTINCT c.actor_id),false)::boolean AS used_up
+FROM membership_request r LEFT JOIN credential c ON c.granted_via=r.id
+WHERE r.id=$2::uuid AND r.state='open'
+ AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp())
+GROUP BY r.id
+`
+
+type OfferBearersGrantStateParams struct {
+	Actor uuid.UUID
+	Offer uuid.UUID
+}
+
+type OfferBearersGrantStateRow struct {
+	Held   bool
+	UsedUp bool
+}
+
+// The same read for an offer whose bearer receives two credentials, the entry role and the offered role: a use is a bearer.
+func (q *Queries) OfferBearersGrantState(ctx context.Context, arg OfferBearersGrantStateParams) (OfferBearersGrantStateRow, error) {
+	row := q.db.QueryRow(ctx, OfferBearersGrantState, arg.Actor, arg.Offer)
+	var i OfferBearersGrantStateRow
+	err := row.Scan(&i.Held, &i.UsedUp)
 	return i, err
 }
 

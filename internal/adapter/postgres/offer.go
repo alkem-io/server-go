@@ -35,7 +35,22 @@ func (s *Store) WithOfferExchange(ctx context.Context, fn func(context.Context, 
 func (t *offerTransaction) OfferAdmission(ctx context.Context, target uuid.UUID, role credential.Role) (app.OfferAdmission, error) {
 	row, err := t.q.OfferAdmission(ctx, sqlc.OfferAdmissionParams{Target: target, Role: string(role)})
 	return app.OfferAdmission{Privilege: app.AuthorizationPrivilege(row.Privilege), TargetType: row.TargetType,
-		GuestOnly: row.GuestOnly}, mapErr(err)
+		GuestOnly: row.GuestOnly, EntryRole: credential.Role(row.EntryRole)}, mapErr(err)
+}
+
+// OffererCanInvite decides the issuer's standing as the issuer: the exchange runs for the platform, without an acting
+// user, and the holders function needs a bound identity.
+func (t *offerTransaction) OffererCanInvite(ctx context.Context, target, offerer uuid.UUID) (bool, error) {
+	if err := pgscope.SetActorContext(ctx, t.db, app.ActingIdentity{Requester: offerer, Effective: offerer}); err != nil {
+		return false, mapErr(err)
+	}
+	can, err := t.q.OffererCanInvite(ctx, sqlc.OffererCanInviteParams{Resource: target, Offerer: offerer})
+	return can, mapErr(err)
+}
+
+func (t *offerTransaction) HeldRoles(ctx context.Context, actor, target uuid.UUID) ([]string, error) {
+	roles, err := t.q.HeldRoles(ctx, sqlc.HeldRolesParams{Actor: actor, Resource: target})
+	return roles, mapErr(err)
 }
 
 func (t *offerTransaction) InsertOffer(ctx context.Context, offer app.Offer) error {
@@ -53,7 +68,11 @@ func (t *offerTransaction) FindOffer(ctx context.Context, key app.OfferLookup) (
 		ExpiresAt: row.ExpiresAt}, mapErr(err)
 }
 
-func (t *offerTransaction) OfferGrantState(ctx context.Context, actor, offer uuid.UUID) (bool, bool, error) {
+func (t *offerTransaction) OfferGrantState(ctx context.Context, actor, offer uuid.UUID, perBearer bool) (bool, bool, error) {
+	if perBearer {
+		row, err := t.q.OfferBearersGrantState(ctx, sqlc.OfferBearersGrantStateParams{Actor: actor, Offer: offer})
+		return row.Held, row.UsedUp, mapErr(err)
+	}
 	row, err := t.q.OfferGrantState(ctx, sqlc.OfferGrantStateParams{Actor: actor, Offer: offer})
 	return row.Held, row.UsedUp, mapErr(err)
 }
