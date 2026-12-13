@@ -52,6 +52,7 @@ type fakeHydra struct {
 	refused   map[string]string // a challenge answered 401 with this body on get, accept and reject
 	clients   map[string]map[string]any
 	creates   int
+	updates   int
 	loseReply bool                      // the next create succeeds but its reply is lost (500)
 	precreate bool                      // another replica creates the client between our read and our create (409)
 	tokens    map[string]map[string]any // introspection documents by token
@@ -135,6 +136,24 @@ func newFakeHydra(t *testing.T) *fakeHydra {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		_ = json.NewEncoder(w).Encode(c)
+	})
+	mux.HandleFunc("PUT /admin/clients/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		id := r.PathValue("id")
+		if _, ok := f.clients[id]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var c map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&c); err != nil || c["client_id"] != id {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		delete(c, "client_secret")
+		f.clients[id] = c
+		f.updates++
 		_ = json.NewEncoder(w).Encode(c)
 	})
 	mux.HandleFunc("POST /admin/clients", func(w http.ResponseWriter, r *http.Request) {
@@ -955,6 +974,34 @@ func TestOIDCProvisioningIsTheOneProvisionerAndFailsClosedOnMismatch(t *testing.
 	require.Error(t, h.svc.EnsureProvisioned(ctx), "a client without core provenance is refused, not adopted")
 
 	require.Equal(t, "https://hydra.test/logout/accept?O1", h.do(http.MethodGet, "/api/oidc/logout?logout_challenge=O1", "", nil).header.Get("Location"))
+}
+
+func TestOIDCProvisioningReconcilesLegacyAnalyticsClients(t *testing.T) {
+	h := newOIDCHarness(t)
+	ctx := t.Context()
+	h.svc.Clients = h.store.OIDCClients(map[string]string{
+		"public_origin":                     "http://core.test",
+		"ecosystem_analytics_origin":        "https://analytics.test",
+		"ecosystem_analytics_client_secret": "fixture-secret",
+	})
+	clients := map[string]string{
+		"ecosystem-analytics":       "https://analytics.test",
+		"ecosystem-analytics-local": "http://localhost:5173",
+	}
+	for id := range clients {
+		h.hydra.clients[id] = map[string]any{"client_id": id, "redirect_uris": []string{"https://legacy.test/callback"}}
+	}
+	require.NoError(t, h.svc.EnsureProvisioned(ctx))
+	for id, origin := range clients {
+		client := h.storedClient(id)
+		require.Equal(t, []string{origin + "/api/auth/oidc/callback"}, client.RedirectURIs)
+		require.Equal(t, id+"@1", client.Metadata[policyMeta])
+	}
+	require.Equal(t, "client_secret_basic", h.storedClient("ecosystem-analytics").TokenEndpointAuthMethod)
+	require.Equal(t, "none", h.storedClient("ecosystem-analytics-local").TokenEndpointAuthMethod)
+	require.Equal(t, 2, h.hydra.updates)
+	require.NoError(t, h.svc.EnsureProvisioned(ctx))
+	require.Equal(t, 2, h.hydra.updates)
 }
 
 func TestOIDCMalformedDeclarationFailsClosed(t *testing.T) {

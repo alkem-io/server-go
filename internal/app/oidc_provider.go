@@ -34,6 +34,7 @@ type HydraAdmin interface {
 	AcceptLogout(ctx context.Context, challenge string) (string, error)
 	Client(ctx context.Context, id string) (*HydraClient, error)
 	CreateClient(ctx context.Context, c *HydraClient) (*HydraClient, error)
+	UpdateClient(ctx context.Context, c *HydraClient) (*HydraClient, error)
 	Introspect(ctx context.Context, token string) (*HydraIntrospection, error)
 	DeleteConsentSession(ctx context.Context, consentRequestID uuid.UUID) error
 	ConsentSessions(ctx context.Context, subject uuid.UUID) ([]uuid.UUID, error)

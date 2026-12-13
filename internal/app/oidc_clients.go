@@ -43,7 +43,7 @@ func (s *OIDCProvider) Register(ctx context.Context, m *ClientRegistration) (*Re
 	}
 	for i := range rows {
 		if rows[i].Broker && rows[i].admits(m) {
-			hc, err := s.ensure(ctx, &rows[i])
+			hc, err := s.ensure(ctx, &rows[i], false)
 			if err != nil {
 				return nil, err
 			}
@@ -61,8 +61,8 @@ func (r *OIDCClientRow) admits(m *ClientRegistration) bool {
 		m.ClientURI == c.ClientURI && m.LogoURI == c.LogoURI && m.TosURI == c.TosURI && m.PolicyURI == c.PolicyURI
 }
 
-// EnsureProvisioned creates every declared non-broker client that is absent; core is the one provisioner
-// (DESIGN-A 3). A provider client that differs from its declaration fails closed — it is never adopted.
+// EnsureProvisioned creates missing non-broker clients. The Analytics declarations also replace mismatched
+// registrations for their fixed IDs when Core takes over a legacy Hydra database.
 func (s *OIDCProvider) EnsureProvisioned(ctx context.Context) error {
 	rows, err := s.Clients.OIDCClients(ctx)
 	if err != nil {
@@ -72,22 +72,20 @@ func (s *OIDCProvider) EnsureProvisioned(ctx context.Context) error {
 		if rows[i].Broker {
 			continue
 		}
-		if _, err := s.ensure(ctx, &rows[i]); err != nil {
-			return fmt.Errorf("provision %s: %w", rows[i].Client.ClientID, err)
+		id := rows[i].Client.ClientID
+		reconcile := id == "ecosystem-analytics" || id == "ecosystem-analytics-local"
+		if _, err := s.ensure(ctx, &rows[i], reconcile); err != nil {
+			return fmt.Errorf("provision %s: %w", id, err)
 		}
 	}
 	return nil
 }
 
-// ensure resolves the row's fixed client id first and creates it only when absent; a conflict or an unknown
-// create outcome is settled by reading that id again and comparing (probe §2: Hydra answers 409 to both an
-// identical and a mismatched repeat).
-func (s *OIDCProvider) ensure(ctx context.Context, row *OIDCClientRow) (*HydraClient, error) {
+// ensure reads the fixed client ID again to settle a create conflict or an unknown create outcome.
+func (s *OIDCProvider) ensure(ctx context.Context, row *OIDCClientRow, reconcile bool) (*HydraClient, error) {
 	got, err := s.Hydra.Client(ctx, row.Client.ClientID)
 	if errors.Is(err, domain.ErrNotFound) {
-		want := row.Client
-		want.Metadata = map[string]any{oidcPolicyKey: row.PolicyRef}
-		created, cerr := s.Hydra.CreateClient(ctx, &want)
+		created, cerr := s.Hydra.CreateClient(ctx, row.providerClient())
 		if cerr == nil {
 			s.Logger.Info("oidc client provisioned", zap.String("clientID", created.ClientID))
 			return created, nil
@@ -97,10 +95,25 @@ func (s *OIDCProvider) ensure(ctx context.Context, row *OIDCClientRow) (*HydraCl
 	if err != nil {
 		return nil, err
 	}
-	if !sameClient(row, got) {
-		return nil, fmt.Errorf("provider client %s differs from its declaration: %w", row.Client.ClientID, domain.ErrConflict)
+	if sameClient(row, got) {
+		return got, nil
 	}
-	return got, nil
+	if reconcile {
+		updated, err := s.Hydra.UpdateClient(ctx, row.providerClient())
+		if err != nil {
+			return nil, err
+		}
+		if sameClient(row, updated) {
+			return updated, nil
+		}
+	}
+	return nil, fmt.Errorf("provider client %s differs from its declaration: %w", row.Client.ClientID, domain.ErrConflict)
+}
+
+func (r *OIDCClientRow) providerClient() *HydraClient {
+	want := r.Client
+	want.Metadata = map[string]any{oidcPolicyKey: r.PolicyRef}
+	return &want
 }
 
 // HydraHookRequest is the v26.2.0 token-hook payload (probe §6): request.* (the stored grant is populated on

@@ -56,19 +56,11 @@ Core does not accept arbitrary OAuth2 clients. Every client is a declared row: a
 | `element-classic-android` | Provisioned at startup | Matrix SSO login bridge for Element Classic | none |
 | `element-web-hosted`, `element-x-android` | Registration broker | Stock Element clients that register themselves | none |
 
-At startup core creates each provisioned client in Hydra when it is missing and compares it with its declaration when it exists. A client in Hydra that differs from its declaration stops startup; it is never adopted (`internal/app/oidc_clients.go`).
+At startup Core creates missing clients in Hydra and checks existing clients against their declarations. Core updates mismatched Ecosystem Analytics registrations in place, including the policy metadata, when reusing a Hydra database. A mismatch on another declared client stops startup (`internal/app/oidc_clients.go`).
 
 For hosted Ecosystem Analytics, pass the app's client secret to Core as `ECOSYSTEM_ANALYTICS_OIDC_CLIENT_SECRET`. Core uses `ECOSYSTEM_ANALYTICS_PUBLIC_URL` (default `https://ecosystem-analytics.alkem.io`) for the callback and logout URLs.
 
 The Matrix clients share the `matrix-device` consent rule: a grant must contain the Matrix API scope and exactly one device scope, and the device is recorded as a grant family that can be listed and revoked.
-
-#### Cut over existing Analytics registrations
-
-When reusing a Hydra database with legacy Analytics clients, complete these steps before starting Core with the new declarations.
-
-1. Keep the hosted app's client secret in the deployment secret store and pass it to Core.
-2. Retire the legacy Hydra Maester `OAuth2Client` resources for `ecosystem-analytics` and `ecosystem-analytics-local`. Let the controller finish its cleanup. If either legacy registration remains, remove that exact ID through Hydra's private admin API with `DELETE /admin/clients/{id}`. Verify the retired IDs return `404` from `GET /admin/clients/{id}`.
-3. Start Core so it can provision the clients with its policy metadata. Verify the hosted and local sign-ins for the clients configured on that deployment. Existing Analytics users may need to sign in again.
 
 ### Core's OIDC endpoints
 

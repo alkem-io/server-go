@@ -190,6 +190,11 @@ func (c *Client) CreateClient(ctx context.Context, in *app.HydraClient) (*app.Hy
 	return &hc, c.do(ctx, http.MethodPost, "/admin/clients", in, &hc)
 }
 
+func (c *Client) UpdateClient(ctx context.Context, in *app.HydraClient) (*app.HydraClient, error) {
+	var hc app.HydraClient
+	return &hc, c.do(ctx, http.MethodPut, "/admin/clients/"+url.PathEscape(in.ClientID), in, &hc)
+}
+
 // Introspect asks the admin API whether a token is live (a revoked JWT still verifies offline, probe §7).
 func (c *Client) Introspect(ctx context.Context, token string) (*app.HydraIntrospection, error) {
 	var in app.HydraIntrospection
