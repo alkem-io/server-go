@@ -49,6 +49,7 @@ type memoMarkdown struct {
 	ctx     context.Context //nolint:containedctx // Lifetime is one bounded renderer traversal.
 	limits  memoMarkdownLimits
 	seen    int
+	live    int // bytes held by this render's builders, bounded by limits.bytes
 	collect func(string)
 }
 
@@ -85,18 +86,24 @@ func (m *memoMarkdown) visit(depth, children int) error {
 	return nil
 }
 
+// append bounds the output held across the whole traversal: a level keeps its builder while it recurses.
 func (m *memoMarkdown) append(out *strings.Builder, parts ...string) error {
 	for _, part := range parts {
-		if len(part) > m.limits.bytes-out.Len() {
+		if len(part) > m.limits.bytes-m.live {
 			return ErrSavedContent
 		}
+		m.live += len(part)
 		out.WriteString(part)
 	}
 	return nil
 }
 
+// release returns a finished builder's bytes; the caller counts them again as it appends the result.
+func (m *memoMarkdown) release(out *strings.Builder) { m.live -= out.Len() }
+
 func (m *memoMarkdown) blocks(children ycrdt.ArrayAny, depth int, sep string, root bool) (string, error) {
 	var out strings.Builder
+	defer m.release(&out)
 	for i, child := range children {
 		block, ok := child.(*ycrdt.YXmlElement)
 		if !ok {
@@ -138,6 +145,7 @@ func (m *memoMarkdown) block(node *ycrdt.YXmlElement, depth int, root bool) (str
 			return "", err
 		}
 		var out strings.Builder
+		defer m.release(&out)
 		// TipTap prefixes every line, including blank lines in a quote.
 		for line := range strings.SplitSeq(trimECMAScript(body), "\n") {
 			if err := m.append(&out, "\n> ", line); err != nil {
@@ -181,6 +189,7 @@ func (m *memoMarkdown) textBlock(kind string, children ycrdt.ArrayAny, attrs ycr
 
 func (m *memoMarkdown) inline(children ycrdt.ArrayAny, depth int, code bool) (string, bool, error) {
 	var out strings.Builder
+	defer m.release(&out)
 	placeholder := false
 	for _, child := range children {
 		if err := m.visit(depth, 0); err != nil {
@@ -309,6 +318,7 @@ func (m *memoMarkdown) list(items ycrdt.ArrayAny, ordered, custom bool, indent s
 		return "", ErrSavedContent
 	}
 	var out strings.Builder
+	defer m.release(&out)
 	if !custom {
 		out.WriteByte('\n')
 	}
@@ -358,6 +368,7 @@ func memoListMarker(index int, ordered, custom bool) string {
 
 func (m *memoMarkdown) listItem(children ycrdt.ArrayAny, indent, marker string, depth int) (string, error) {
 	var out strings.Builder
+	defer m.release(&out)
 	if err := m.append(&out, indent, marker); err != nil {
 		return "", err
 	}
@@ -424,6 +435,7 @@ func (m *memoMarkdown) table(rows ycrdt.ArrayAny, depth int, root bool) (string,
 		return "", ErrSavedContent
 	}
 	var out strings.Builder
+	defer m.release(&out)
 	if !root {
 		out.WriteByte('\n')
 	}
@@ -483,6 +495,7 @@ func (m *memoMarkdown) cell(children ycrdt.ArrayAny, depth int, root bool) (stri
 		return trimECMAScript(text), err
 	}
 	var out strings.Builder
+	defer m.release(&out)
 	for _, child := range children {
 		paragraph, ok := child.(*ycrdt.YXmlElement)
 		if !ok {
@@ -517,6 +530,7 @@ func (m *memoMarkdown) cell(children ycrdt.ArrayAny, depth int, root bool) (stri
 func (m *memoMarkdown) iframe(attrs ycrdt.Object) (string, error) {
 	const wrapper = `<div class="iframe-wrapper" style="position: relative; height: 442px; width: 100%;"><iframe`
 	var out strings.Builder
+	defer m.release(&out)
 	if err := m.append(&out, wrapper); err != nil {
 		return "", err
 	}
