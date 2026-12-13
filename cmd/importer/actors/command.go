@@ -3,6 +3,7 @@ package actors
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -235,12 +236,14 @@ FROM keys k LEFT JOIN admitted a ON a.demand=k.key`).Scan(&credentials, &refused
 	if err = write.Commit(ctx); err != nil {
 		return err
 	}
-	if err = receipt.Write(output, out, report, time.Since(started), classification.Census, census); err != nil {
-		return err
-	}
+	// The import is committed: a failed receipt or summary write still lets the activity vacuum run.
+	written := receipt.Write(output, out, report, time.Since(started), classification.Census, census)
 	// Mark the imported partitions all-visible for index-only activity reads.
 	if _, err = target.Exec(ctx, `VACUUM (ANALYZE) public.activity`); err != nil {
-		return fmt.Errorf("vacuum activity after the import committed and the receipt was written: %w", err)
+		return errors.Join(written, fmt.Errorf("vacuum activity after the import committed: %w", err))
+	}
+	if written != nil {
+		return written
 	}
 	if census {
 		_, err = fmt.Fprintln(out, "census complete; not an import result")

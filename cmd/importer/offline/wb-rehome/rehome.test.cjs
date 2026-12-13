@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { encodeSnapshot, decodeSnapshot } = require('@excalidraw-yjs/excalidraw/headless');
 const Y = require('yjs');
-const { documentId, indexFiles, rewriteSnapshot, rewriteMemo } = require('./rehome.cjs');
+const { documentId, indexFiles, readSnapshot, rewriteSnapshot, rewriteMemo } = require('./rehome.cjs');
 
 const sources = assets => assets.map(({ source_id, file_id }) => ({ source_id, file_id }));
 
@@ -179,5 +179,26 @@ test('replaces a memo image whose file has no bytes by its alt text and keeps th
   } finally {
     saved.destroy();
     doc.destroy();
+  }
+});
+
+test('an absent body is counted, but a present body that cannot be read fails the preparation', async () => {
+  const fs = require('node:fs/promises');
+  const os = require('node:os');
+  const path = require('node:path');
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'rehome-tree-')));
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'rehome-outside-'));
+  try {
+    await fs.writeFile(path.join(root, 'present'), 'body');
+    await fs.mkdir(path.join(root, 'unreadable'));
+    await fs.writeFile(path.join(outside, 'secret'), 'outside');
+    await fs.symlink(path.join(outside, 'secret'), path.join(root, 'escape'));
+    assert.deepEqual(await readSnapshot(root, 'present'), Buffer.from('body'));
+    assert.equal(await readSnapshot(root, 'absent'), null);
+    await assert.rejects(readSnapshot(root, 'unreadable'), { code: 'EISDIR' });
+    await assert.rejects(readSnapshot(root, 'escape'), /outside the file tree/);
+  } finally {
+    await fs.rm(root, { recursive: true });
+    await fs.rm(outside, { recursive: true });
   }
 });

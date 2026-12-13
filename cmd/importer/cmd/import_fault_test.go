@@ -240,7 +240,8 @@ func TestImporterFailsClosedAtEveryStatement(t *testing.T) {
 			_, statErr := os.Stat(output)
 			switch {
 			case strings.HasSuffix(site, " -> VACUUM (ANALYZE) public.activity"):
-				require.ErrorContains(t, err, "vacuum activity after the import committed and the receipt was written")
+				require.ErrorContains(t, err, "vacuum activity after the import committed")
+				require.NoError(t, statErr, "the receipt is written before the vacuum")
 			case err == nil:
 				require.True(t, strings.HasSuffix(site, "-> rollback"), "failure at %q must fail the run", site)
 			default:

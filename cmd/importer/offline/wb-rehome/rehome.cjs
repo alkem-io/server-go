@@ -129,6 +129,19 @@ function rewriteMemo(bytes, files, origins = [], absent = null) {
   }
 }
 
+// readSnapshot returns a body's bytes, or null when the file tree has none: that body is counted and not rewritten. Any
+// other read failure, or a name outside the tree, throws, so the preparation fails before it commits.
+async function readSnapshot(root, key) {
+  try {
+    const filename = await realpath(path.resolve(root, key));
+    if (!filename.startsWith(root + path.sep)) throw new Error('snapshot outside the file tree');
+    return await readFile(filename);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 async function main() {
   let stage = 'arguments';
   const counts = { whiteboards: 0, memos: 0, starting_boards: 0, rewritten: 0, missing_snapshot: 0, unreadable_snapshot: 0, invalid_snapshot: 0,
@@ -191,13 +204,8 @@ async function main() {
       } else if (!document.snapshot_key) {
         refusal = 'missing_snapshot';
       } else {
-        try {
-          const filename = await realpath(path.resolve(root, document.snapshot_key));
-          if (!filename.startsWith(root + path.sep)) throw new Error();
-          bytes = await readFile(filename);
-        } catch {
-          refusal = 'unreadable_snapshot';
-        }
+        bytes = await readSnapshot(root, document.snapshot_key);
+        if (!bytes) refusal = 'unreadable_snapshot';
       }
       if (!refusal) {
         try {
@@ -234,4 +242,4 @@ if (require.main === module) {
   void main();
 }
 
-module.exports = { documentId, indexFiles, rewriteSnapshot, rewriteMemo };
+module.exports = { documentId, indexFiles, readSnapshot, rewriteSnapshot, rewriteMemo };
