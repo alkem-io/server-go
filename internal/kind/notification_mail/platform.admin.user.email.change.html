@@ -1,0 +1,12 @@
+{{define "email_changed_admin"}}{{template "email_open" .}}Hi{{if .FirstName}} {{.FirstName}}{{end}},<br><br>
+        {{if eq .Outcome "DRIFT_DETECTED"}}A user's login email address was changed, but a data drift was detected during the change. This change requires reconciliation — please review the affected account.{{else}}A user's login email address was changed on Alkemio.{{end}}
+        <br><br>
+        User: {{.Subject.DisplayName}}<br>
+        Previous email: {{.OldEmail}}<br>
+        New email: {{.NewEmail}}<br>
+        Changed on: {{.Date}}<br>
+        Initiated by: {{.Author.DisplayName}}{{if .SelfInitiated}} (the user themselves){{end}}<br>
+        {{if .Approver}}Authorized by: {{.Approver.Name}} ({{.Approver.Role}}{{if .Approver.Organization}}, {{.Approver.Organization}}{{end}})<br>{{end}}
+        {{if .Reason}}Reason: {{.Reason}}<br>{{end}}
+        <br>
+        {{template "email_footer" .}}{{end}}

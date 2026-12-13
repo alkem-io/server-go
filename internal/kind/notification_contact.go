@@ -55,19 +55,19 @@ func resolveContactNotice(recipientType string, confirmation bool, recipients fu
 func contactNotice(fact ContactNotificationFact, source ContactNotificationSource, origin string, confirmation bool) NotificationRenderer {
 	author, subject := source.Author, source.Subject
 	title, body := "New direct message", author.DisplayName+" sent you a message"
-	emailSubject, template, replyTo := author.DisplayName+" sent you a message!", "user_contact", author.Email
+	template, replyTo := "user_contact", author.Email
 	if source.RecipientType == "organization" {
 		title, body = "New organization message", "Your organization received a new message"
-		emailSubject, template = author.DisplayName+" sent a message to your organization", "organization_contact"
+		template = "organization_contact"
 	}
 	if confirmation {
 		title, body = "Message sent", "Your message to the organization was sent"
-		emailSubject, template, replyTo = "You have sent a message to "+subject.DisplayName+"!", "contact_confirmation", ""
+		template, replyTo = "contact_confirmation", ""
 	}
 	refs := map[string][]uuid.UUID{"actors": {source.Sender}, "messages": {fact.Message}}
 	if source.RecipientType == "organization" {
 		refs["organizations"] = []uuid.UUID{fact.Recipient}
 	}
-	data := liveNoticeMail{noticeCopy: noticeCopy{Author: author, Subject: subject, Message: source.Body, ReplyTo: replyTo}, EmailSubject: emailSubject}
+	data := liveNoticeMail{noticeCopy: noticeCopy{Author: author, Subject: subject, Message: source.Body, ReplyTo: replyTo}}
 	return renderLiveNotice(origin, liveNotice{title, body, "/", template}, data, refs)
 }
