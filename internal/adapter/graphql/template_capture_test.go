@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	yjs "github.com/antst/go-yjs/crdt"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -114,6 +115,7 @@ type captureFixture struct {
 	files                    *memoryFiles
 	space, sub, post, board  uuid.UUID
 	asset, office, unrelated uuid.UUID
+	boardHash                [sha256.Size]byte
 }
 
 func newCaptureFixture(t *testing.T) *captureFixture {
@@ -146,7 +148,15 @@ func newCaptureFixture(t *testing.T) *captureFixture {
 	f.asset, err = f.files.store(ctx, bucket, f.admin, &f.board, "image.png", "image/png", []byte("png bytes"))
 	require.NoError(t, err)
 	f.unrelated = uuid.New()
-	f.content(t, f.board, "board.yjs", "application/octet-stream", []byte("board "+f.asset.String()+" "+f.unrelated.String()))
+	board := yjs.NewDoc("source board")
+	defer board.Destroy()
+	board.GetMap("files").Set("image", f.asset.String())
+	board.GetMap("elements").Set("image", yjs.NewYMap(map[string]any{"type": "image", "fileId": "image"}))
+	board.GetMap("elements").Set("label", yjs.NewYMap(map[string]any{"type": "text", "text": f.unrelated.String()}))
+	snapshot, err := yjs.EncodeStateAsUpdateV2(board, nil)
+	require.NoError(t, err)
+	f.boardHash = sha256.Sum256(snapshot)
+	f.content(t, f.board, "board.yjs", "application/octet-stream", snapshot)
 	f.office = f.document(t, f.post, "Memo", "office_text", "response_default")
 	f.content(t, f.office, "memo.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", []byte("docx bytes"))
 	return f
@@ -220,6 +230,18 @@ func (f *captureFixture) content(t *testing.T, document uuid.UUID, name, mime st
 	_, err = f.pool.Exec(t.Context(), `UPDATE document SET content_file_id=$2 WHERE id=$1`, document, file)
 	require.NoError(t, err)
 	return file
+}
+
+func (f *captureFixture) boardSnapshot(t *testing.T, hash []byte) *yjs.Doc {
+	t.Helper()
+	f.files.mu.Lock()
+	data := f.files.blobs[[sha256.Size]byte(hash)]
+	f.files.mu.Unlock()
+	require.NotEmpty(t, data)
+	snapshot := yjs.NewDoc("captured board")
+	t.Cleanup(snapshot.Destroy)
+	require.NoError(t, yjs.ApplyUpdateV2(snapshot, data, nil))
+	return snapshot
 }
 
 type captureResult struct {
@@ -411,13 +433,12 @@ func TestTemplateCaptureAdmission(t *testing.T) {
 	require.JSONEq(t, `{"level":0}`, settings)
 	require.Equal(t, 2, f.count(t, `SELECT count(*) FROM entity_subtree($1) x JOIN entity e ON e.id=x.id WHERE e.entity_type='space'`, captured.ID), "the body and the subspace")
 	board, boardFile, boardHash := f.bodyDocument(t, captured.ID, "Board")
-	f.files.mu.Lock()
-	text := string(f.files.blobs[[sha256.Size]byte(boardHash)])
-	f.files.mu.Unlock()
+	snapshot := f.boardSnapshot(t, boardHash)
 	var copiedAsset uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT id FROM file WHERE owner_entity_id=$1 AND id<>$2`, board, boardFile).Scan(&copiedAsset))
 	require.NotEqual(t, f.asset, copiedAsset)
-	require.Equal(t, "board "+copiedAsset.String()+" "+f.unrelated.String(), text, "only the bound asset is rebound")
+	require.Equal(t, copiedAsset.String(), snapshot.GetMap("files").Get("image"), "the bound asset is rebound")
+	require.Equal(t, f.unrelated.String(), snapshot.GetMap("elements").Get("label").(*yjs.YMap).Get("text"), "unrelated text is preserved")
 	_, _, officeHash := f.bodyDocument(t, captured.ID, "Memo")
 	require.Equal(t, sha256.Sum256([]byte("docx bytes")), [sha256.Size]byte(officeHash), "the Office response default on its observed blob")
 
@@ -470,10 +491,8 @@ func TestTemplateCaptureAdmission(t *testing.T) {
 	_, _, editedOffice := f.bodyDocument(t, edited.ID, "Memo")
 	require.Equal(t, sha256.Sum256([]byte("docx bytes")), [sha256.Size]byte(editedOffice), "the observed Office version")
 	editedBoard, editedFile, editedHash := f.bodyDocument(t, edited.ID, "Board")
-	f.files.mu.Lock()
-	editedText := string(f.files.blobs[[sha256.Size]byte(editedHash)])
-	f.files.mu.Unlock()
-	require.True(t, strings.HasPrefix(editedText, "board "), "the observed Yjs version, rebound")
+	editedSnapshot := f.boardSnapshot(t, editedHash)
+	require.Equal(t, f.unrelated.String(), editedSnapshot.GetMap("elements").Get("label").(*yjs.YMap).Get("text"), "the observed Yjs version")
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM file WHERE owner_entity_id=$1 AND id<>$2`, editedBoard, editedFile), "the bound asset only, no preview")
 
 	// between the phases: a released bound asset fails, a structural edit (an edit of a captured space, a post added to
@@ -699,7 +718,7 @@ func TestTemplateCaptureReadDenied(t *testing.T) {
 		f.files.mu.Lock()
 		defer f.files.mu.Unlock()
 		require.False(t, f.files.read[sha256.Sum256([]byte("child board bytes"))], "no byte of the subspace is read")
-		require.True(t, f.files.read[sha256.Sum256([]byte("board "+f.asset.String()+" "+f.unrelated.String()))], "the root's board is staged")
+		require.True(t, f.files.read[f.boardHash], "the root's board is staged")
 	})
 	t.Run("a template document its creator cannot READ fails createSpace NOT_FOUND", func(t *testing.T) {
 		f := newCaptureFixture(t)
@@ -771,14 +790,13 @@ func TestTemplateCaptureDocumentRechecks(t *testing.T) {
  attachment_state='attached' WHERE id=$2) UPDATE document SET content_file_id=$2 WHERE id=$1`, empty, late)
 
 	// a blob the File container cannot read fails the capture at its staging
-	board := sha256.Sum256([]byte("board " + f.asset.String() + " " + f.unrelated.String()))
 	f.files.mu.Lock()
-	content := f.files.blobs[board]
-	delete(f.files.blobs, board)
+	content := f.files.blobs[f.boardHash]
+	delete(f.files.blobs, f.boardHash)
 	f.files.mu.Unlock()
 	f.refusedCapture(t, f.admin, space, "NOT_FOUND")
 	f.files.mu.Lock()
-	f.files.blobs[board] = content
+	f.files.blobs[f.boardHash] = content
 	f.files.mu.Unlock()
 
 	// a subspace document post with a response default but no content document: its copy is not ready, so the capture
