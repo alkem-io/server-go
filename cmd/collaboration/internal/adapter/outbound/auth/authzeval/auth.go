@@ -52,3 +52,7 @@ func (a *Adapter) Evaluate(ctx context.Context, identity model.Identity, id mode
 	})
 	return model.AuthDecision{Allowed: allowed}, err
 }
+
+func (a *Adapter) PlaceFiles(ctx context.Context, document, actor uuid.UUID, files []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+	return a.core.PlaceCollaborationFiles(ctx, document, actor, files)
+}

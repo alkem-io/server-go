@@ -47,6 +47,14 @@ Spaces, posts, users and documents are *entities*: rows of the `entity` table wi
 | `media` | `message.media_file_id` (chat attachment) |
 | `payload` | `attestation.payload_file_id` (signed PDF) |
 
+### File links in saved content
+
+When a save includes a managed file URL, the server checks that the author can read the source and gives the content holder its own file reference. References the holder already owns keep their IDs. New saves report the file ID when a reference cannot be attached. Template and document copies omit unavailable file references and count the omissions.
+
+Run `ops(command: "repair-file-references")` as a platform operations administrator to repair existing content. Run it while collaboration editors are closed. It reports changed carriers, placed files and removed references by kind. The message counts report foreign file references by channel. Historical message payloads are append-only.
+
+Set `PUBLIC_BASE_URL` to the same browser origin for Core and collaboration so both recognize absolute managed links.
+
 Moving a post or a space re-buckets the files of the moved subtree in the same transaction. File ids and URLs stay valid; quota follows the new bucket.
 
 ### Blobs and content-hash reuse

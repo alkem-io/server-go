@@ -18,6 +18,7 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	deploymentconfig "github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -112,26 +113,34 @@ func (f *mentionFixture) query(t *testing.T, sql string, args ...any) []string {
 	return values
 }
 
-func TestPreparedTextReferencesOnlyAdmittedFiles(t *testing.T) {
+func TestSaveRefusesUnavailableFilesAndCopyRemovesThem(t *testing.T) {
 	f := newMentionFixture(t)
 	owner := f.query(t, `SELECT platform_id()::text`)[0]
 	platform := uuid.MustParse(owner)
 	own, deleted := f.plant(t, platform, "own", &f.writer), uuid.New()
 	unreadable, foreign := f.plant(t, platform, "unreadable", nil), f.plant(t, f.writer, "foreign", &f.writer)
 	text := "/api/files/" + own.String() + " /api/files/" + foreign.String() + " /api/files/" + deleted.String() + " /api/files/" + unreadable.String()
+	var refused *fileref.UnavailableReference
+	err := writeOnly(f.bound(t.Context()), f.store, func(ctx context.Context, b *BoundStore) error {
+		_, err := b.ownFileTexts(ctx, platform, []string{text})
+		return err
+	})
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, deleted, refused.ID)
 	var saved []uuid.UUID
+	var removed int
 	require.NoError(t, writeOnly(f.bound(t.Context()), f.store, func(ctx context.Context, b *BoundStore) error {
-		owned, err := b.ownFileTexts(ctx, platform, []string{text})
+		owned, err := b.ownFileTexts(fileref.Automated(ctx, &removed), platform, []string{text})
 		if err != nil {
 			return err
 		}
 		saved = mentionedFiles(owned...)
-		return b.referenceMentionedFiles(ctx, platform, owned...)
+		return nil
 	}))
-	require.Len(t, saved, 4)
+	require.Len(t, saved, 2)
+	require.Equal(t, 2, removed)
 	require.NotEqual(t, own, saved[0])
 	require.NotEqual(t, foreign, saved[1])
-	require.Equal(t, []uuid.UUID{deleted, unreadable}, saved[2:])
 	require.ElementsMatch(t, []string{saved[0].String(), saved[1].String()}, f.query(t, `SELECT id::text FROM file
  WHERE owner_entity_id=$1 AND id=ANY($2)`, platform, saved))
 	require.Equal(t, []string{"never", "never", "never"}, f.query(t, `SELECT attachment_state FROM file WHERE id=ANY($1)`,
@@ -173,7 +182,7 @@ func TestCopyFilesKeepsAnOwnedSourceAndCopiesWithoutAnActor(t *testing.T) {
 			return err
 		}
 		owned = mentionedFiles(values...)[0]
-		return b.referenceMentionedFiles(ctx, post, values...)
+		return nil
 	}))
 	_, err := f.pool.Exec(t.Context(), `UPDATE file SET mime='application/octet-stream',content_metadata='{"format":"yjs","format_version":1}' WHERE id=$1`, unreadable)
 	require.NoError(t, err)

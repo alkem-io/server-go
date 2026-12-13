@@ -17,6 +17,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
@@ -159,6 +160,11 @@ func presentTypedError(err error, gqlErr *gqlerror.Error, code string) string {
 		}
 		gqlErr.Message, gqlErr.Extensions["code"] = roleLimit.Error(), code
 		gqlErr.Extensions["role"], gqlErr.Extensions["limit"] = roleLimit.Role, roleLimit.Limit
+		return code
+	}
+	var reference *fileref.UnavailableReference
+	if code == "VALIDATION" && errors.As(err, &reference) {
+		gqlErr.Message = reference.Error()
 		return code
 	}
 	var validation *app.ValidationError

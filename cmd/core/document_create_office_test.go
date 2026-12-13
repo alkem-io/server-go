@@ -534,8 +534,11 @@ func TestCreateDocumentFromAnUploadASourceOrABlueprint(t *testing.T) {
 	for _, id := range []string{canonicalID, strings.ReplaceAll(canonicalID, "-", ""), "urn:uuid:" + canonicalID, "%7B" + canonicalID + "%7D"} {
 		rawLocator := blueprint("office_text", &with, digest, canonicalID)
 		rawLocator["nodes"].([]any)[0].(map[string]any)["profile"].(map[string]any)["description"] = "[Source](/api/files/" + id + ")then continue."
-		_, codes = f.createDocument(t, f.admin, map[string]any{"parent": f.space, "docType": "OFFICE_TEXT", "blueprint": rawLocator})
-		require.Equal(t, []string{"VALIDATION"}, codes, "raw file locator: %s", id)
+		created, codes := f.createDocument(t, f.admin, map[string]any{"parent": f.space, "docType": "OFFICE_TEXT", "blueprint": rawLocator})
+		require.Empty(t, codes, "raw file locator: %s", id)
+		var description string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT description FROM profile WHERE entity_id=$1`, created).Scan(&description))
+		require.NotContains(t, description, id)
 	}
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM file`).Scan(&copies))
 	for _, missing := range []map[string]any{blueprint("office_text", &with, digest, uuid.NewString()), blueprint("office_text", &with, digest, theirs.String())} {
@@ -546,7 +549,7 @@ func TestCreateDocumentFromAnUploadASourceOrABlueprint(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM file`).Scan(&filesAfterRefusal))
 	require.Equal(t, copies, filesAfterRefusal, "the refused blueprint writes no file row")
 	_, codes = f.createDocument(t, f.admin, map[string]any{"parent": f.space, "docType": "EXCALIDRAW", "blueprint": blueprint("excalidraw", &with, digest, f.content.String())})
-	require.Equal(t, []string{"UNAVAILABLE"}, codes, "a whiteboard from content needs the live collaboration room")
+	require.Equal(t, []string{"VALIDATION"}, codes, "an Office file is not a valid whiteboard snapshot")
 	portable := blueprint("office_text", &with, digest, f.content.String())
 	root := portable["nodes"].([]any)[0].(map[string]any)
 	root["profile"].(map[string]any)["tagline"] = "Portable tagline"

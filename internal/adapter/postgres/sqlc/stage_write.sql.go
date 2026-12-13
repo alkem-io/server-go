@@ -41,6 +41,28 @@ func (q *Queries) AddActorChoices(ctx context.Context, arg AddActorChoicesParams
 	return result.RowsAffected(), nil
 }
 
+const ChoiceOwner = `-- name: ChoiceOwner :one
+SELECT s.owner_entity_id FROM choice c JOIN choice_set s ON s.id=c.choice_set_id WHERE c.id=$1::uuid
+`
+
+func (q *Queries) ChoiceOwner(ctx context.Context, id uuid.UUID) (*uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, ChoiceOwner, id)
+	var owner_entity_id *uuid.UUID
+	err := row.Scan(&owner_entity_id)
+	return owner_entity_id, err
+}
+
+const ChoiceSetOwner = `-- name: ChoiceSetOwner :one
+SELECT owner_entity_id FROM choice_set WHERE id=$1::uuid
+`
+
+func (q *Queries) ChoiceSetOwner(ctx context.Context, id uuid.UUID) (*uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, ChoiceSetOwner, id)
+	var owner_entity_id *uuid.UUID
+	err := row.Scan(&owner_entity_id)
+	return owner_entity_id, err
+}
+
 const ClearChoiceVotes = `-- name: ClearChoiceVotes :one
 WITH deleted AS (
  DELETE FROM label WHERE value_id=ANY($1::uuid[]) AND actor_id IS NOT NULL

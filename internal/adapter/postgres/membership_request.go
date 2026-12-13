@@ -202,42 +202,25 @@ func (t *membershipTx) CreateRequest(ctx context.Context, in app.NewMembershipRe
 		Answers: in.Answers, Language: in.Language, Author: author, InvitedToParent: in.InvitedToParent}); err != nil {
 		return mapErr(err)
 	}
-	return t.referenceAnswerFiles(ctx, in.ID, in.Answers)
+	return t.referenceRequestFiles(ctx, in.ID, in.Message, in.Answers)
 }
 
-func (t *membershipTx) referenceAnswerFiles(ctx context.Context, request uuid.UUID, snapshot json.RawMessage) error {
-	if len(snapshot) == 0 {
-		return nil
-	}
-	var answers []struct {
-		Question  json.RawMessage `json:"question"`
-		SortOrder json.RawMessage `json:"sort_order"`
-		Value     string          `json:"value"`
-	}
-	if err := json.Unmarshal(snapshot, &answers); err != nil {
+func (t *membershipTx) referenceRequestFiles(ctx context.Context, request uuid.UUID, message *string, snapshot json.RawMessage) error {
+	original := append([]string{string(snapshot)}, texts(message)...)
+	owned, err := t.ownFileTexts(ctx, request, original)
+	if err != nil || slices.Equal(original, owned) {
 		return err
 	}
-	values := make([]string, len(answers))
-	for i, answer := range answers {
-		values[i] = answer.Value
+	var answer json.RawMessage
+	if snapshot != nil {
+		answer = json.RawMessage(owned[0])
 	}
-	owned, err := t.ownFileTexts(ctx, request, values)
-	if err != nil {
-		return err
+	if message != nil {
+		message = &owned[1]
 	}
-	if !slices.Equal(values, owned) {
-		for i, value := range owned {
-			answers[i].Value = value
-		}
-		updated, err := json.Marshal(answers)
-		if err == nil {
-			err = t.q.SaveMembershipAnswerFiles(ctx, sqlc.SaveMembershipAnswerFilesParams{Request: request, Answers: updated})
-		}
-		if err != nil {
-			return mapErr(err)
-		}
-	}
-	return t.referenceMentionedFiles(ctx, request, owned...)
+	return mapErr(t.q.SaveMembershipRequestText(ctx, sqlc.SaveMembershipRequestTextParams{
+		Request: request, Answers: answer, Message: message,
+	}))
 }
 
 func (t *membershipTx) Request(ctx context.Context, id uuid.UUID) (*app.MembershipRequestRecord, error) {

@@ -11,6 +11,7 @@ import (
 	"golang.org/x/text/cases"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -30,6 +31,7 @@ func (s *TemplateWriteService) ApplyTemplate(ctx context.Context, target, templa
 		return nil, domain.ErrInvalid
 	}
 	result := &CopyResult{Root: target}
+	var removed int
 	var staged map[uuid.UUID]*preparedPostDocumentCopy
 	if addCallouts && s.Documents != nil {
 		var err error
@@ -40,6 +42,7 @@ func (s *TemplateWriteService) ApplyTemplate(ctx context.Context, target, templa
 	}
 	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
 		result.Omissions = nil
+		removed = 0
 		state, err := admitTemplateApplication(ctx, tx, target, template)
 		if err != nil {
 			return err
@@ -52,8 +55,11 @@ func (s *TemplateWriteService) ApplyTemplate(ctx context.Context, target, templa
 			return domain.ErrInvalid
 		}
 		return handler(templateApplication{tx: tx, documents: s.Documents, result: result, template: template, staged: staged,
-			ready: state.Ready, add: addCallouts, retire: deleteExistingCallouts}, ctx)
+			ready: state.Ready, add: addCallouts, retire: deleteExistingCallouts}, fileref.Automated(ctx, &removed))
 	})
+	if err == nil {
+		recordFileOmissions(result, removed+stagedFileOmissions(staged))
+	}
 	return result, err
 }
 

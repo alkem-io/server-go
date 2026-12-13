@@ -13,6 +13,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/credential"
+	"github.com/alkem-io/server-go/internal/fileref"
 )
 
 func (s Creation) CreateTemplate(ctx context.Context, owner, author uuid.UUID, input NewTemplate) (uuid.UUID, error) {
@@ -78,7 +79,7 @@ func createSpace(ctx context.Context, tx CreationTx, parent, author uuid.UUID, i
 	}
 	copier := spaceCopier{tx: tx, documents: documents, author: author, origin: &admitted.template, admission: admitted.admission,
 		result: &CopyResult{Root: root.Target}, public: input.Public, topLevel: input.Account != nil, explicit: input.Template != nil,
-		keys: root.keys, copies: map[uuid.UUID]uuid.UUID{}, staged: input.staged}
+		strictRootDescription: input.Profile.Description != nil, keys: root.keys, copies: map[uuid.UUID]uuid.UUID{}, staged: input.staged}
 	if input.Account != nil {
 		copier.plans = func(ctx context.Context) error { return tx.AssignSpacePlans(ctx, root.Target, author, admitted.plan) }
 	}
@@ -312,6 +313,7 @@ type spaceCopier struct {
 	origin                     *uuid.UUID // the template copied; nil for a capture, whose source is live
 	admission                  SpaceAdmission
 	public, topLevel, explicit bool
+	strictRootDescription      bool
 	result                     *CopyResult
 	keys                       map[uuid.UUID]string
 	copies                     map[uuid.UUID]uuid.UUID                 // source entity → its copy
@@ -328,6 +330,7 @@ func (c *spaceCopier) admitted(level int) bool {
 // write copies one source space and its admitted children in source order; a child past max_depth is an omission,
 // as is a capture's unreadable subspace. Documents copy from their prepared entries.
 func (c *spaceCopier) write(ctx context.Context, node *sourceNode, parent uuid.UUID, handle *string, account *uuid.UUID, level int) error {
+	ctx = fileref.AsCopy(ctx)
 	entity := NewEntity{node.Target, parent, c.author, "space", handle, node.Body.Profile}
 	// Every created space of a top-level create; a subspace's root only, when its creator is a parent member
 	roles := c.public && (c.topLevel || level == 0 && c.admission.Member)
@@ -344,7 +347,11 @@ func (c *spaceCopier) write(ctx context.Context, node *sourceNode, parent uuid.U
 	if _, err := writeSpaceBody(ctx, c.tx, entity, account, c.origin, body, roles, placed, c.copyPost); err != nil {
 		return err
 	}
-	if err := c.tx.SpaceCopy(ctx, node.Target, parent, node.Body.Profile.Description); err != nil {
+	descriptionCtx := ctx
+	if level == 0 && c.strictRootDescription {
+		descriptionCtx = fileref.Strict(ctx)
+	}
+	if err := c.tx.SpaceCopy(descriptionCtx, node.Target, parent, node.Body.Profile.Description); err != nil {
 		return err
 	}
 	if err := c.content(ctx, node.ID, node.Target, node.Body.Tags); err != nil {

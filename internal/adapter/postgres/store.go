@@ -27,6 +27,7 @@ import (
 
 // Store wires one pgx pool to all repository implementations.
 type Store struct {
+	fileOrigin          string
 	deployment          config.CorePolicy
 	source              *pgscope.Source
 	view                *pgscope.View
@@ -45,6 +46,8 @@ type Store struct {
 func NewStore(source *pgscope.Source, deployment config.CorePolicy) *Store {
 	return &Store{source: source, transactionBound: source.TransactionBound(), deployment: deployment}
 }
+
+func (s *Store) SetFileOrigin(origin string) { s.fileOrigin = origin }
 
 func (s *Store) Entities() entity.Repository        { return &entityRepo{s} }
 func (s *Store) Profiles() profile.Repository       { return &profileRepo{s} }

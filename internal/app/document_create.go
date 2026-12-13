@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -18,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -152,9 +151,12 @@ func (s *DocumentService) Create(ctx context.Context, in CreateDocumentInput) (u
 	}
 	var snapshot *preparedPostDocumentCopy
 	var err error
-	if pending.Document == uuid.Nil {
-		snapshot, err = s.prepareInitialMemo(ctx, pending, *in.InitialMarkdown)
-	} else {
+	switch {
+	case pending.artifact != nil:
+		snapshot, err = s.stageCaptured(ctx, *pending.artifact, pending.Bucket, false)
+	case pending.File.ID == uuid.Nil:
+		snapshot, err = s.prepareInitialMemo(ctx, pending, *in.InitialMarkdown, false)
+	default:
 		snapshot, err = s.preparePostSnapshot(ctx, pending)
 	}
 	if err != nil {
@@ -162,6 +164,9 @@ func (s *DocumentService) Create(ctx context.Context, in CreateDocumentInput) (u
 	}
 	in.stageSnapshot, in.postSnapshot = nil, snapshot
 	err = s.Tx.WithTx(ctx, write)
+	if err == nil && snapshot.removed > 0 {
+		RequestLogger(ctx).Info("copied document with unavailable file references removed", zap.Int("references_removed", snapshot.removed))
+	}
 	return id, err
 }
 
@@ -259,6 +264,9 @@ func stageDocumentContent(ctx context.Context, tx Transaction, in CreateDocument
 			File: DocumentContentFile{Name: "snapshot.ybin", MIME: "application/octet-stream"}}
 		return true, nil
 	}
+	if in.Blueprint != nil && content.file != nil {
+		return stageDocumentBlueprint(ctx, tx, in, state.Bucket)
+	}
 	if in.Source == nil || content.file == nil {
 		return false, nil
 	}
@@ -267,6 +275,45 @@ func stageDocumentContent(ctx context.Context, tx Transaction, in CreateDocument
 		return false, err
 	}
 	*in.stageSnapshot = PostCopySnapshot{Document: *in.Source, Bucket: state.Bucket, File: content.sourceFile, DocType: in.DocType}
+	return true, nil
+}
+
+func stageDocumentBlueprint(ctx context.Context, tx Transaction, in CreateDocumentInput, bucket uuid.UUID) (bool, error) {
+	var body documentBlueprint
+	if err := json.Unmarshal(in.Blueprint, &body); err != nil {
+		return false, err
+	}
+	var bindings struct{ Assets map[string]string }
+	if err := json.Unmarshal(body.Bindings, &bindings); err != nil {
+		return false, err
+	}
+	ids := make(map[string]uuid.UUID, len(bindings.Assets))
+	for key, address := range bindings.Assets {
+		locator, managed := fileref.Parse(address, "")
+		if !managed {
+			return false, domain.ErrInvalid
+		}
+		ids[key] = locator.ID
+	}
+	files, _, err := tx.TemplateWrites().WireArtifactSources(ctx, in.Parent, slices.Collect(maps.Values(ids)))
+	if err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		if _, ok := files[id]; !ok {
+			return false, &fileref.UnavailableReference{ID: id}
+		}
+	}
+	slots, err := wireArtifactSlots(body, bindings.Assets, ids, files)
+	if err != nil {
+		return false, err
+	}
+	slot, found := slots[body.Root]
+	if !found {
+		return false, domain.ErrInvalid
+	}
+	slot.DocType = in.DocType
+	*in.stageSnapshot = PostCopySnapshot{Bucket: bucket, DocType: in.DocType, artifact: &slot}
 	return true, nil
 }
 
@@ -590,22 +637,6 @@ func (b documentBlueprint) assetBindings(hasContent bool, embedded int) (map[str
 	return bindings.Assets, nil
 }
 
-var blueprintFilePath = regexp.MustCompile(`/api/files/([^/\s?#<>"'\x60).,;!]+)`)
-
-// hasBlueprintFileLocator takes each path through its URL or prose delimiter, then uses the download route's UUID parser.
-func hasBlueprintFileLocator(description string) bool {
-	for _, match := range blueprintFilePath.FindAllStringSubmatch(description, -1) {
-		segment, err := url.PathUnescape(match[1])
-		if err != nil {
-			continue
-		}
-		if _, err := uuid.Parse(segment); err == nil {
-			return true
-		}
-	}
-	return false
-}
-
 func blueprintDocumentNode(raw json.RawMessage, root string, in *CreateDocumentInput) (documentCreationContent, error) {
 	var node struct {
 		Key        string            `json:"key"`
@@ -636,9 +667,6 @@ func blueprintDocumentProfile(raw json.RawMessage, in *CreateDocumentInput) (*Pr
 	}
 	if _, err := DecodeStrictJSON(raw, &profile, "display_name", "tagline", "description", "location"); err != nil {
 		return nil, &ValidationError{Message: "blueprint: invalid document profile", Cause: domain.ErrInvalid}
-	}
-	if profile.Description != nil && hasBlueprintFileLocator(*profile.Description) {
-		return nil, &ValidationError{Message: "blueprint: a document description needs asset keys instead of file URLs", Cause: domain.ErrInvalid}
 	}
 	in.DisplayName = cmp.Or(profile.DisplayName, in.DisplayName)
 	if profile.Tagline == nil && profile.Description == nil && profile.Location == nil {
@@ -694,7 +722,7 @@ func blueprintContent(ctx context.Context, documents DocumentCreationRepository,
 	}
 	artifact := blueprint.Artifacts[blueprint.Root]
 	embedded := 0
-	if in.postSnapshot != nil {
+	if in.postSnapshot != nil || in.stageSnapshot != nil && content.engine == engineYjs {
 		embedded = len(artifact.Assets)
 	}
 	bindings, err := blueprint.assetBindings(content.copy, embedded)
@@ -708,9 +736,9 @@ func blueprintContent(ctx context.Context, documents DocumentCreationRepository,
 		return content, nil
 	}
 	manifest := blueprint.Assets[artifact.Asset]
-	binding, local := strings.CutPrefix(bindings[artifact.Asset], "/api/files/")
-	file, err := uuid.Parse(binding)
-	if !local || err != nil {
+	binding, local := fileref.Parse(bindings[artifact.Asset], "")
+	file := binding.ID
+	if !local {
 		return documentCreationContent{}, &ValidationError{Message: "blueprint: the document's asset needs a file binding", Cause: domain.ErrInvalid}
 	}
 	if content.engine == engineWOPI && len(artifact.Assets) != 0 {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/entity"
+	"github.com/alkem-io/server-go/internal/fileref"
 )
 
 type OrganizationDetails struct {
@@ -202,9 +203,9 @@ func (b profileBlueprint[Details]) bindAssets(ctx context.Context, tx CreationTx
 	}
 	assets := make(map[string]uuid.UUID, len(b.Assets))
 	for key, manifest := range b.Assets {
-		address, found := strings.CutPrefix(b.Bindings.Assets[key], "/api/files/")
-		id, err := uuid.Parse(address)
-		if !found || err != nil || manifest.Digest != key || id == uuid.Nil {
+		locator, found := fileref.Parse(b.Bindings.Assets[key], "")
+		id := locator.ID
+		if !found || manifest.Digest != key {
 			return nil, domain.ErrInvalid
 		}
 		if err := tx.BlueprintAsset(ctx, id, manifest.Digest, manifest.Size); err != nil {

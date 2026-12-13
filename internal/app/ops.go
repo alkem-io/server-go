@@ -28,6 +28,7 @@ type AvatarRepairTarget struct {
 }
 
 type OpsService struct {
+	RepairFileReferences  func(context.Context) (map[string]FileReferenceRepairCount, error)
 	AvatarRepairTarget    func(context.Context, uuid.UUID) (AvatarRepairTarget, error)
 	AvatarPicture         func(context.Context, uuid.UUID, int64) ([]byte, error)
 	AvatarAttachments     *FileAttachService
@@ -94,6 +95,8 @@ func (s *OpsService) Run(ctx context.Context, command string, args json.RawMessa
 		return s.refreshAvatar(ctx, params["profileId"])
 	case "refresh-geo":
 		return s.refreshGeo(ctx, args)
+	case "repair-file-references":
+		return s.repairFileReferences(ctx, args)
 	case "outbox-replay":
 		return s.replayOutbox(ctx, args)
 	case "prune-notifications":

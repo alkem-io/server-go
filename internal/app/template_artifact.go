@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 )
 
 // prepareWireArtifacts observes the bound sources before File stages immutable collaborative copies.
@@ -56,8 +57,10 @@ func (s *TemplateWriteService) prepareWireArtifacts(ctx context.Context, gate Ve
 	if err != nil {
 		return nil, err
 	}
-	if len(files) != len(sources) {
-		return nil, domain.ErrNotFound
+	for _, id := range sources {
+		if _, ok := files[id]; !ok {
+			return nil, &fileref.UnavailableReference{ID: id}
+		}
 	}
 	slots, err := wireArtifactSlots(body, bound.Bindings.Assets, ids, files)
 	if err != nil {
@@ -65,7 +68,7 @@ func (s *TemplateWriteService) prepareWireArtifacts(ctx context.Context, gate Ve
 	}
 	prepared := make(map[string]*preparedPostDocumentCopy, len(slots))
 	for key, slot := range slots {
-		prepared[key], err = s.Documents.stageCaptured(ctx, slot, bucket)
+		prepared[key], err = s.Documents.stageCaptured(ctx, slot, bucket, false)
 		if err != nil {
 			return nil, err
 		}
@@ -76,7 +79,8 @@ func (s *TemplateWriteService) prepareWireArtifacts(ctx context.Context, gate Ve
 func wireArtifactSlots(body documentBlueprint, bindings map[string]string, ids map[string]uuid.UUID, files map[uuid.UUID]DocumentContentFile) (map[string]CapturedSlot, error) {
 	for key, id := range ids {
 		file, manifest := files[id], body.Assets[key]
-		if bindings[key] != "/api/files/"+id.String() || manifest.Digest != key || hex.EncodeToString(file.Hash) != key || float64(file.Size) != manifest.Size {
+		locator, managed := fileref.Parse(bindings[key], "")
+		if !managed || locator.ID != id || manifest.Digest != key || hex.EncodeToString(file.Hash) != key || float64(file.Size) != manifest.Size {
 			return nil, invalidCarrier("wire artifact binding", domain.ErrInvalid)
 		}
 	}

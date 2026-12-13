@@ -236,36 +236,44 @@ func (body postBlueprint) rebindTemplateText(enabled bool) error {
 	}
 	var invalid bool
 	rebind := func(text string) string {
-		invalid = invalid || hasBlueprintFileLocator(text)
 		return templateAssetURI.ReplaceAllStringFunc(text, func(token string) string {
 			uri, bound := body.Bindings.Assets[token[len("blueprint-asset://"):]]
 			invalid = invalid || !bound
 			return uri
 		})
 	}
-	root := &body.Nodes[0]
-	if root.Profile.Description != nil {
-		root.Profile.Description = new(rebind(*root.Profile.Description))
-	}
-	if root.Data.ResponseDefaults != nil {
-		root.Data.ResponseDefaults = json.RawMessage(rebind(string(root.Data.ResponseDefaults)))
-	}
-	for i := range root.Attributes {
-		value := &root.Attributes[i].Value
+	rebindRaw := func(value *json.RawMessage) {
 		*value = json.RawMessage(rebind(string(*value)))
 	}
-	for _, set := range body.ChoiceSets {
-		if set.Type != "core.stage" {
-			continue
-		}
-		for i, value := range set.Values {
-			if value.Description != nil {
-				set.Values[i].Description = new(rebind(*value.Description))
-			}
+	rebindOptional := func(value **string) {
+		if *value != nil {
+			*value = new(rebind(**value))
 		}
 	}
+	root := &body.Nodes[0]
+	rebindOptional(&root.Profile.Description)
+	rebindRaw(&root.Data.Settings)
+	rebindRaw(&root.Data.ResponseDefaults)
+	for i := range root.Attributes {
+		rebindRaw(&root.Attributes[i].Value)
+	}
+	for i := range body.ChoiceSets {
+		set := &body.ChoiceSets[i]
+		rebindRaw(&set.Settings)
+		for j := range set.Values {
+			value := &set.Values[j]
+			rebindOptional(&value.Description)
+			rebindRaw(&value.Settings)
+		}
+	}
+	for i := range body.Links {
+		link := &body.Links[i]
+		link.URI = rebind(link.URI)
+		rebindOptional(&link.Title)
+		rebindOptional(&link.Description)
+	}
 	if invalid {
-		return invalidCarrier("raw or unbound file locator in blueprint text", domain.ErrInvalid)
+		return invalidCarrier("unbound file locator in blueprint text", domain.ErrInvalid)
 	}
 	return nil
 }

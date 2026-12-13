@@ -15,6 +15,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -148,7 +149,7 @@ type PostCreationRepository interface {
 	TemplateRows(ctx context.Context, owners []uuid.UUID, post, references bool) (map[uuid.UUID]any, error)
 	// CopyTemplateRows copies a source's rows; a nil template (a capture) records no template use.
 	CopyTemplateRows(ctx context.Context, source PostTemplateSource, template *uuid.UUID, destination NewEntity) error
-	// CopyFiles requires a readable copy of every source.
+	// CopyFiles owns the source placements for a post. Automated copies omit unavailable assets.
 	CopyFiles(ctx context.Context, owner uuid.UUID, sources []uuid.UUID) (map[uuid.UUID]uuid.UUID, error)
 	Location(ctx context.Context, owner uuid.UUID, location json.RawMessage) error
 	Schemas() *kind.Schemas
@@ -291,6 +292,10 @@ func CreateSpaceBodyPostInTx(ctx context.Context, tx Transaction, in SpaceBodyPo
 }
 
 func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, source *PostTemplateSource, embedded *SpaceBodyPostInput, documents *DocumentService) (*CopyResult, error) {
+	var removed int
+	if source != nil && embedded == nil {
+		ctx = fileref.Automated(ctx, &removed)
+	}
 	data, acknowledged, err := postCreationInput(&in)
 	if err != nil {
 		return nil, err
@@ -348,7 +353,15 @@ func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, sou
 	if err := finishPostCreation(ctx, tx, in, entity, post, parent, body, plan, source, audience, embedded); err != nil {
 		return nil, err
 	}
-	return &CopyResult{Root: entity.ID, Documents: docs}, nil
+	result := &CopyResult{Root: entity.ID, Documents: docs}
+	if source != nil && embedded == nil {
+		removed += stagedFileOmissions(source.documentCopies)
+	}
+	if in.board != nil {
+		removed += stagedFileOmissions(in.board.staged)
+	}
+	recordFileOmissions(result, removed)
+	return result, nil
 }
 
 func spaceBodyPostBlueprint(post SpaceBodyPost) (json.RawMessage, error) {
@@ -823,6 +836,9 @@ func persistPostFiles(ctx context.Context, r PostCreationRepository, owner uuid.
 		var file *uuid.UUID
 		if link.Asset != "" {
 			id := copies[assets[link.Asset]]
+			if id == uuid.Nil {
+				continue
+			}
 			file = &id
 			if link.URI == body.Bindings.Assets[link.Asset] || link.URI == "blueprint-asset://"+link.Asset {
 				link.URI = "/api/files/" + id.String()
@@ -902,11 +918,11 @@ func createTaskColumns(ctx context.Context, tx CreationTx, node NewEntity) error
 func postFileSources(body postBlueprint) (map[string]uuid.UUID, []uuid.UUID, error) {
 	assets := make(map[string]uuid.UUID, len(body.Bindings.Assets))
 	for key, address := range body.Bindings.Assets {
-		id, err := uuid.Parse(strings.TrimPrefix(address, "/api/files/"))
-		if err != nil {
+		locator, ok := fileref.Parse(address, "")
+		if !ok {
 			return nil, nil, domain.ErrInvalid
 		}
-		assets[key] = id
+		assets[key] = locator.ID
 	}
 	files := make([]uuid.UUID, len(body.Files))
 	onlyOccurrences := make(map[string]bool, len(body.Files))

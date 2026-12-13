@@ -6,6 +6,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/antst/go-yjs/backend"
+
+	"github.com/alkem-io/server-go/internal/fileref"
+
 	"github.com/antst/go-yjs/backend/hub"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -178,8 +182,12 @@ func buildDeps(ctx context.Context, cfg *config.Config, logger *zap.Logger) (ser
 		Checkpoint:        checkpoint,
 		Auth:              auth,
 		AuthZ:             authz,
+		FileOrigin:        cfg.FileOrigin,
 		Contributor:       contributor,
 		PreviewCheckpoint: checkpoint,
+	}
+	if core, ok := authz.(*authzeval.Adapter); ok {
+		deps.PlaceFiles = core.PlaceFiles
 	}
 	if cfg.CheckpointStore == config.CheckpointStoreFileService {
 		bounded := *cfg
@@ -307,6 +315,17 @@ func collaborationFileConfig(cfg *config.Config, metadata port.MetadataStore) pe
 		protocols := new(http.Protocols)
 		protocols.SetUnencryptedHTTP2(true)
 		files.Actor = durable.Actor
+		files.CheckInitialReferences = func(ctx context.Context, id backend.DocumentID, data []byte) error {
+			document, err := uuid.Parse(string(id))
+			if err != nil {
+				return err
+			}
+			owned, err := durable.FileIDs(ctx, document)
+			if err != nil {
+				return err
+			}
+			return fileref.ValidateSnapshot(data, "", cfg.FileOrigin, owned)
+		}
 		files.HTTPClient = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Protocols: protocols},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}

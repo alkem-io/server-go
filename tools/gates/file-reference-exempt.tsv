@@ -1,0 +1,26 @@
+# Go caller and SQL query	Reason it has no free-form file admission
+internal/adapter/postgres/actor_lifecycle.go:scrubActorMessageBodies:ScrubActorMessageBody	Removes message body and leaves typed refs.
+internal/adapter/postgres/actor_lifecycle.go:scrubParkedActors:ClearActorInvitationDetails	Clears the invitation message and answers.
+internal/adapter/postgres/actor_lifecycle.go:scrubParkedActors:ScrubParkedActorProfile	Clears the profile description.
+internal/adapter/postgres/attestation.go:EndSigningAttempt:DetachFileReferences	Clears typed file references.
+internal/adapter/postgres/bootstrap.go:RepairSDGChoices:RepairSeedSDGChoices	Replaces fixed seed labels with their declared values.
+internal/adapter/postgres/conversation_create.go:createConversationRoom:InsertConversationRoom	Creates an empty room profile.
+internal/adapter/postgres/create_graph.go:User:InsertGraphUser	Creates an empty user description.
+internal/adapter/postgres/document_update.go:DeleteDocuments:DetachFileReferences	Removes references to files being deleted with the document.
+internal/adapter/postgres/file_attach.go:writeProfileSlot:SetProfileMatrixAvatarLocator	Writes a generated MXC locator for an admitted avatar.
+internal/adapter/postgres/file_delete.go:RetireUnreferencedItemFiles:DetachFileReferences	Clears typed file references after the owner's carrier scan.
+internal/adapter/postgres/file_delete.go:evictFile:DetachFileReferences	Clears typed file references to the deleted file.
+internal/adapter/postgres/file_publication.go:replaceGrantedUpload:UpdateDocument	This caller passes only a display name.
+internal/adapter/postgres/matrix_media.go:CompleteMatrixUpload:StageMatrixMediaLocator	Writes a generated MXC upload locator against the bound uploader's staging row.
+internal/adapter/postgres/matrix_media.go:associateMatrixMedia:AssociateMatrixMedia	Uses the typed read and room ownership admission.
+internal/adapter/postgres/matrix_media.go:associateMatrixMedia:InsertMatrixMediaOccurrence	Writes a generated MXC locator for the admitted room-owned file.
+internal/adapter/postgres/matrix_read_marks.go:writeMatrixReadMarker:WriteMatrixReadMarker	Writes typed marker operands only.
+internal/adapter/postgres/matrix_room_avatar.go:attachMatrixRoomAvatar:AdoptMatrixRoomAvatar	Uses the typed avatar admission and a generated MXC locator.
+internal/adapter/postgres/membership_request.go:SeedInvitationLanguage:SeedInvitationLanguage	Writes language preferences from validated locale values.
+internal/adapter/postgres/native_conversation_leave.go:recordConversationMembership:RecordNativeConversationDeparture	Writes server-produced membership state.
+internal/adapter/postgres/offer.go:InsertOffer:InsertOffer	Creates an offer with an empty profile.
+internal/adapter/postgres/offer.go:InsertOfferGuest:InsertOfferGuest	Creates a guest with an empty profile.
+internal/adapter/postgres/post_write.go:ClearPostCarriers:ClearPostCarriers	Removes settings keys.
+internal/adapter/postgres/post_write.go:removeRetiredPostFiles:DetachFileReferences	Clears typed file references.
+internal/adapter/postgres/scope/unbound.go:CompleteIdentityCaptureBootstrap:IdentityCaptureCompleteBootstrap	Writes a bootstrap timestamp.
+internal/adapter/postgres/template_write.go:VacateTemplateChoiceValues:VacateTemplateChoiceValues	Writes scratch labels derived from the choice's own ID.

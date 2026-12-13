@@ -76,6 +76,17 @@ func (q *Queries) CollaborationReferencedFiles(ctx context.Context, id uuid.UUID
 	return items, nil
 }
 
+const CollaborativeFileOwner = `-- name: CollaborativeFileOwner :one
+SELECT d.id FROM document d WHERE d.content_file_id=$1::uuid AND public.document_engine(d.doc_type)='yjs'
+`
+
+func (q *Queries) CollaborativeFileOwner(ctx context.Context, file uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, CollaborativeFileOwner, file)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const MissingCollaborationPreviews = `-- name: MissingCollaborationPreviews :many
 SELECT id FROM document
 WHERE public.document_engine(doc_type)='yjs' AND content_file_id IS NOT NULL AND preview_file_id IS NULL

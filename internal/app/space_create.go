@@ -12,6 +12,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/entity"
+	"github.com/alkem-io/server-go/internal/fileref"
 )
 
 // CreateSpaceInput is createSpace's input: a top-level space on an account or a child of a parent space.
@@ -63,8 +64,11 @@ func (s Creation) CreateSpaceIntent(ctx context.Context, in CreateSpaceInput) (*
 		return nil, err
 	}
 	var result *CopyResult
+	var removed int
 	err = s.Repo.WithCreation(ctx, func(ctx context.Context, tx CreationTx) error {
 		var err error
+		removed = 0
+		ctx = fileref.Automated(ctx, &removed)
 		if result, err = createSpace(ctx, tx, parent, actor.Effective, input, s.Documents); err != nil {
 			return err
 		}
@@ -82,6 +86,9 @@ func (s Creation) CreateSpaceIntent(ctx context.Context, in CreateSpaceInput) (*
 		}
 		return enqueueCreation(ctx, tx, result.Root, events)
 	})
+	if err == nil {
+		recordFileOmissions(result, removed+stagedFileOmissions(input.staged))
+	}
 	return result, err
 }
 
