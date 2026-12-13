@@ -203,6 +203,66 @@ func TestCorePostCopiesCollaborativeSnapshotsOverHTTP(t *testing.T) {
 	}
 }
 
+func TestCoreSubspaceTemplateCopiesWhiteboardImages(t *testing.T) {
+	unsetDocumentOpen(t)
+	files := &ingestingFileContainer{}
+	t.Setenv("FILE_INTERNAL_URL", files.serve(t))
+	f := newDocumentFixture(t)
+	files.bind(t, f.pool)
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.admin, Effective: f.admin})
+	_, err := f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('boolean',true,NULL,NULL)::authz_scalar
+WHERE entity_id=$1 AND fact_id='allow_subspaces'`, f.space)
+	require.NoError(t, err)
+	var template, body uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_entity_with_profile('template',$1,'board-template','Board Template',
+NULL,NULL,$2,p_detail=>'{"kind":"space","captured_at":"2026-11-01T12:00:00Z","settings":{"level":1}}')`, f.space, f.admin).Scan(&template))
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph($1,'board-template-body','Template Body',
+'{"allow_callouts":true,"parent_rights_policy":"inherit"}',NULL,$2)`, template, f.admin).Scan(&body))
+	stage := postControlsStage(t, &documentFixture{pool: f.pool, space: body, admin: f.admin})
+	post := seedDocumentPost(t, f, body, `{}`)
+	_, err = f.pool.Exec(ctx, `UPDATE post SET stage_id=$2 WHERE id=$1`, post, stage)
+	require.NoError(t, err)
+	board, codes := f.createDocument(t, f.admin, map[string]any{"parent": post, "role": "CONTENT", "docType": "EXCALIDRAW", "displayName": "Board"})
+	require.Empty(t, codes)
+	var imageBytes bytes.Buffer
+	require.NoError(t, png.Encode(&imageBytes, image.NewRGBA(image.Rect(0, 0, 1, 1))))
+	imageID, err := f.documents.Files.Ingest(ctx, app.InternalFileCreate{Bucket: board, Creator: f.admin,
+		Name: "source.png", MIME: "image/png"}, imageBytes.Bytes())
+	require.NoError(t, err)
+	_, err = f.pool.Exec(ctx, `UPDATE file SET owner_entity_id=$1 WHERE id=$2`, board, imageID)
+	require.NoError(t, err)
+	external := "https://example.test/api/files/" + imageID.String()
+	snapshot := encodePostCopySnapshot(t, false, []string{strings.ToUpper(imageID.String()), imageID.String(), external})
+	storePostCopySnapshot(t, f, ctx, board, snapshot)
+	const create = `mutation($input:CreateSpaceInput!){createSpace(input:$input){node{id}}}`
+	var result struct {
+		CreateSpace struct{ Node struct{ ID uuid.UUID } }
+	}
+	blueprint := map[string]any{"v": 1, "root": "space", "nodes": []any{map[string]any{
+		"key": "space", "parent": nil, "type": "space", "profile": map[string]any{"display_name": "Copied board subspace"},
+	}}}
+	require.Empty(t, f.call(t, f.admin, create, map[string]any{"input": map[string]any{
+		"parent": f.space, "template": template, "blueprint": blueprint,
+	}}, &result))
+	var copied uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT d.id FROM document d JOIN entity child ON child.id=d.id
+JOIN entity p ON p.id=child.parent_id WHERE p.parent_id=$1 AND d.role='content'`, result.CreateSpace.Node.ID).Scan(&copied))
+	_, content := readPostCopySnapshot(t, f, ctx, copied)
+	locators := decodePostCopySnapshot(t, false, content, 3)
+	newImage, err := uuid.Parse(locators[0])
+	require.NoError(t, err)
+	require.NotEqual(t, imageID, newImage)
+	require.Equal(t, []string{newImage.String(), newImage.String(), external}, locators)
+	var owner uuid.UUID
+	var sameBlob bool
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT n.owner_entity_id,n.content_hash=s.content_hash
+FROM file n CROSS JOIN file s WHERE n.id=$1 AND s.id=$2`, newImage, imageID).Scan(&owner, &sameBlob))
+	require.Equal(t, copied, owner)
+	require.True(t, sameBlob)
+	_, unchanged := readPostCopySnapshot(t, f, ctx, board)
+	require.Equal(t, snapshot, unchanged)
+}
+
 func TestCoreCreateDocumentCopiesSavedWhiteboardOverHTTP(t *testing.T) {
 	unsetDocumentOpen(t)
 	files := &ingestingFileContainer{}
