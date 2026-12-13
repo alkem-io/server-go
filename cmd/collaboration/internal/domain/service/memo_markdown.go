@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -25,18 +26,22 @@ func NewMemoMarkdownReader(metadata port.MetadataStore, checkpoints persistence.
 			return "", err
 		}
 		defer doc.Destroy()
-		return renderSavedMemo(ctx, doc)
+		return renderSavedMemo(ctx, doc, maxBytes)
 	}
 }
 
-// renderSavedMemo never refuses by output size: MAX_DOC_BYTES bounds the stored document, the one size check.
-func renderSavedMemo(ctx context.Context, doc *ycrdt.Doc, collect ...func(string)) (string, error) {
-	return serializeMemoMarkdown(ctx, doc, memoRenderLimits, collect...)
+// renderSavedMemo bounds the Markdown by MAX_DOC_BYTES, the size a memo can be initialized and edited to.
+func renderSavedMemo(ctx context.Context, doc *ycrdt.Doc, maxBytes int, collect ...func(string)) (string, error) {
+	limits := memoRenderLimits
+	if limits.bytes = maxBytes; maxBytes <= 0 {
+		limits.bytes = math.MaxInt
+	}
+	return serializeMemoMarkdown(ctx, doc, limits, collect...)
 }
 
 const memoBlankLine = "\u00a0"
 
-type memoMarkdownLimits struct{ depth, nodes int }
+type memoMarkdownLimits struct{ depth, nodes, bytes int }
 
 var memoRenderLimits = memoMarkdownLimits{depth: 32, nodes: 16 << 10}
 
@@ -80,10 +85,14 @@ func (m *memoMarkdown) visit(depth, children int) error {
 	return nil
 }
 
-func writeMemo(out *strings.Builder, parts ...string) {
+func (m *memoMarkdown) append(out *strings.Builder, parts ...string) error {
 	for _, part := range parts {
+		if len(part) > m.limits.bytes-out.Len() {
+			return ErrSavedContent
+		}
 		out.WriteString(part)
 	}
+	return nil
 }
 
 func (m *memoMarkdown) blocks(children ycrdt.ArrayAny, depth int, sep string, root bool) (string, error) {
@@ -98,9 +107,13 @@ func (m *memoMarkdown) blocks(children ycrdt.ArrayAny, depth int, sep string, ro
 			return "", err
 		}
 		if i > 0 {
-			writeMemo(&out, sep)
+			if err := m.append(&out, sep); err != nil {
+				return "", err
+			}
 		}
-		writeMemo(&out, text)
+		if err := m.append(&out, text); err != nil {
+			return "", err
+		}
 	}
 	return out.String(), nil
 }
@@ -127,7 +140,9 @@ func (m *memoMarkdown) block(node *ycrdt.YXmlElement, depth int, root bool) (str
 		var out strings.Builder
 		// TipTap prefixes every line, including blank lines in a quote.
 		for line := range strings.SplitSeq(trimECMAScript(body), "\n") {
-			writeMemo(&out, "\n> ", line)
+			if err := m.append(&out, "\n> ", line); err != nil {
+				return "", err
+			}
 		}
 		return out.String(), nil
 	case "horizontalRule":
@@ -202,15 +217,13 @@ func (m *memoMarkdown) textRun(out *strings.Builder, depth int, code bool, op yc
 		return ErrSavedContent
 	}
 	if code || !op.HasAttributes() {
-		writeMemo(out, op.InsertText)
-		return nil
+		return m.append(out, op.InsertText)
 	}
 	text, err := memoMarks(op.InsertText, op.Attributes, m.collect)
 	if err != nil {
 		return err
 	}
-	writeMemo(out, text)
-	return nil
+	return m.append(out, text)
 }
 
 func (m *memoMarkdown) inlineElement(out *strings.Builder, node *ycrdt.YXmlElement) error {
@@ -219,8 +232,7 @@ func (m *memoMarkdown) inlineElement(out *strings.Builder, node *ycrdt.YXmlEleme
 	}
 	switch node.NodeName {
 	case "hardBreak":
-		writeMemo(out, "\n")
-		return nil
+		return m.append(out, "\n")
 	case "image":
 		a := node.GetAttributes()
 		src := memoAttribute(a, "src", "null")
@@ -230,8 +242,7 @@ func (m *memoMarkdown) inlineElement(out *strings.Builder, node *ycrdt.YXmlEleme
 		if id, err := uuid.Parse(src); err == nil && id != uuid.Nil {
 			src = "/api/files/" + id.String()
 		}
-		writeMemo(out, "![", memoAttribute(a, "alt", "null"), "](", src, ")")
-		return nil
+		return m.append(out, "![", memoAttribute(a, "alt", "null"), "](", src, ")")
 	default:
 		return ErrSavedContent
 	}
@@ -319,14 +330,18 @@ func (m *memoMarkdown) list(items ycrdt.ArrayAny, ordered, custom bool, indent s
 			if i > 0 {
 				sep = "\n"
 			}
-			writeMemo(&out, sep, body)
+			if err := m.append(&out, sep, body); err != nil {
+				return "", err
+			}
 			continue
 		}
 		body, err := m.blocks(item.ToArray(), depth+1, "", false)
 		if err != nil {
 			return "", err
 		}
-		writeMemo(&out, marker, " ", trimECMAScript(body), "\n")
+		if err := m.append(&out, marker, " ", trimECMAScript(body), "\n"); err != nil {
+			return "", err
+		}
 	}
 	return out.String(), nil
 }
@@ -343,7 +358,9 @@ func memoListMarker(index int, ordered, custom bool) string {
 
 func (m *memoMarkdown) listItem(children ycrdt.ArrayAny, indent, marker string, depth int) (string, error) {
 	var out strings.Builder
-	writeMemo(&out, indent, marker)
+	if err := m.append(&out, indent, marker); err != nil {
+		return "", err
+	}
 	continuation := indent + strings.Repeat(" ", len(marker)+1)
 	for i, child := range children {
 		node, ok := child.(*ycrdt.YXmlElement)
@@ -351,20 +368,26 @@ func (m *memoMarkdown) listItem(children ycrdt.ArrayAny, indent, marker string, 
 			return "", ErrSavedContent
 		}
 		if i != 0 {
-			writeMemo(&out, "\n\n")
+			if err := m.append(&out, "\n\n"); err != nil {
+				return "", err
+			}
 		}
 		if node.NodeName == "orderedList" || node.NodeName == "bulletList" {
 			if err := m.visit(depth, node.GetLength()); err != nil {
 				return "", err
 			}
 			if i == 0 {
-				writeMemo(&out, "\n")
+				if err := m.append(&out, "\n"); err != nil {
+					return "", err
+				}
 			}
 			body, err := m.list(node.ToArray(), node.NodeName == "orderedList", true, continuation, depth+1)
 			if err != nil {
 				return "", err
 			}
-			writeMemo(&out, body)
+			if err := m.append(&out, body); err != nil {
+				return "", err
+			}
 			continue
 		}
 		if err := m.listItemBlock(&out, node, depth, continuation, i == 0); err != nil {
@@ -388,7 +411,9 @@ func (m *memoMarkdown) listItemBlock(out *strings.Builder, node *ycrdt.YXmlEleme
 		prefix = " "
 	}
 	for line := range strings.SplitSeq(body, "\n") {
-		writeMemo(out, prefix, line)
+		if err := m.append(out, prefix, line); err != nil {
+			return err
+		}
 		prefix = "\n" + continuation
 	}
 	return nil
@@ -415,7 +440,9 @@ func (m *memoMarkdown) table(rows ycrdt.ArrayAny, depth int, root bool) (string,
 			if root {
 				divider = " ---- |"
 			}
-			writeMemo(&out, "|", strings.Repeat(divider, row.GetLength()), "\n")
+			if err := m.append(&out, "|", strings.Repeat(divider, row.GetLength()), "\n"); err != nil {
+				return "", err
+			}
 		}
 	}
 	if root {
@@ -428,7 +455,9 @@ func (m *memoMarkdown) tableRow(out *strings.Builder, row *ycrdt.YXmlElement, de
 	if err := m.visit(depth, row.GetLength()); err != nil {
 		return err
 	}
-	writeMemo(out, "|")
+	if err := m.append(out, "|"); err != nil {
+		return err
+	}
 	for _, child := range row.ToArray() {
 		cell, ok := child.(*ycrdt.YXmlElement)
 		if !ok || (cell.NodeName != "tableCell" && cell.NodeName != "tableHeader") {
@@ -441,10 +470,11 @@ func (m *memoMarkdown) tableRow(out *strings.Builder, row *ycrdt.YXmlElement, de
 		if err != nil {
 			return err
 		}
-		writeMemo(out, " ", body, " |")
+		if err := m.append(out, " ", body, " |"); err != nil {
+			return err
+		}
 	}
-	writeMemo(out, "\n")
-	return nil
+	return m.append(out, "\n")
 }
 
 func (m *memoMarkdown) cell(children ycrdt.ArrayAny, depth int, root bool) (string, error) {
@@ -473,7 +503,9 @@ func (m *memoMarkdown) cell(children ycrdt.ArrayAny, depth int, root bool) (stri
 			return "", err
 		}
 		if !placeholder {
-			writeMemo(&out, trimECMAScript(text))
+			if err := m.append(&out, trimECMAScript(text)); err != nil {
+				return "", err
+			}
 		}
 	}
 	if out.Len() == 0 {
@@ -485,7 +517,9 @@ func (m *memoMarkdown) cell(children ycrdt.ArrayAny, depth int, root bool) (stri
 func (m *memoMarkdown) iframe(attrs ycrdt.Object) (string, error) {
 	const wrapper = `<div class="iframe-wrapper" style="position: relative; height: 442px; width: 100%;"><iframe`
 	var out strings.Builder
-	writeMemo(&out, wrapper)
+	if err := m.append(&out, wrapper); err != nil {
+		return "", err
+	}
 	for _, a := range []struct {
 		key      string
 		fallback any
@@ -513,8 +547,12 @@ func (m *memoMarkdown) iframe(attrs ycrdt.Object) (string, error) {
 		default:
 			return "", ErrSavedContent
 		}
-		writeMemo(&out, " ", a.key, "=", text)
+		if err := m.append(&out, " ", a.key, "=", text); err != nil {
+			return "", err
+		}
 	}
-	writeMemo(&out, `/></div>`)
+	if err := m.append(&out, `/></div>`); err != nil {
+		return "", err
+	}
 	return out.String(), nil
 }
