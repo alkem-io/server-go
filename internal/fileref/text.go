@@ -88,7 +88,7 @@ func plainText(value, origin string, visit func(uuid.UUID) uuid.UUID) string {
 		if _, markdown := destinations[start]; !markdown && startsURL(value, start) {
 			stop := start + len(strings.TrimRight(value[start:end], ".,;:!?)]}'"))
 			if stop > start {
-				destinations[start] = stop
+				destinations[start] = textDestination{stop: stop}
 				starts = append(starts, start)
 			}
 		}
@@ -99,11 +99,12 @@ func plainText(value, origin string, visit func(uuid.UUID) uuid.UUID) string {
 	var result strings.Builder
 	var written int
 	for _, start := range starts {
-		end := destinations[start]
+		destination := destinations[start]
+		end := destination.stop
 		if start < written || !startsURL(value, start) {
 			continue
 		}
-		if locator, ok := Parse(value[start:end], origin); ok {
+		if locator, ok := parse(value[start:end], origin, destination.markdown); ok {
 			if id := visit(locator.ID); id != locator.ID {
 				result.WriteString(value[written:start])
 				result.WriteString(locator.Replace(id))
@@ -165,12 +166,17 @@ func beforeMarkdownLabel(value string) string {
 	return value
 }
 
-// Goldmark's source indices let copies rewrite only the URL bytes, even when adjacent links have different origins.
-func markdownDestinations(value string) map[int]int {
+type textDestination struct {
+	stop     int
+	markdown bool
+}
+
+// Goldmark supplies source indices for Markdown destinations and their escapes.
+func markdownDestinations(value string) map[int]textDestination {
 	if !strings.Contains(value, "](") && !strings.Contains(value, "]:") {
-		return map[int]int{}
+		return map[int]textDestination{}
 	}
-	destinations := map[int]int{}
+	destinations := map[int]textDestination{}
 	_ = ast.Walk(parser.New().Parse([]byte(value)), func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if entering {
 			var destination text.SingleLineValue
@@ -182,7 +188,7 @@ func markdownDestinations(value string) map[int]int {
 			}
 			if !destination.IsOwned() {
 				index := destination.Index()
-				destinations[index.Start] = index.Stop
+				destinations[index.Start] = textDestination{stop: index.Stop, markdown: true}
 			}
 		}
 		return ast.WalkContinue, nil

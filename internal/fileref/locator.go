@@ -5,41 +5,130 @@ import (
 	"html"
 	"net/url"
 	"path"
+	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/yuin/goldmark/v2/util"
 )
 
 const Prefix = "/api/files/"
 
-// Locator is a managed file address in a supported carrier.
+// Locator holds the source bytes and the span of their file ID.
 type Locator struct {
-	ID      uuid.UUID
-	address *url.URL
+	ID          uuid.UUID
+	source      string
+	start, stop int
 }
 
 // Parse recognizes the served file address. Absolute addresses must belong to origin.
 func Parse(value, origin string) (Locator, bool) {
-	address, err := url.Parse(html.UnescapeString(value))
+	return parse(value, origin, false)
+}
+
+func parse(value, origin string, markdown bool) (Locator, bool) {
+	decoded, positions := decodeReference(value, markdown)
+	address, err := url.Parse(decoded)
 	if err != nil || address.Opaque != "" || address.User != nil {
 		return Locator{}, false
 	}
 	if (address.IsAbs() || address.Host != "") && !matchesOrigin(address, origin) {
 		return Locator{}, false
 	}
-	if !strings.HasPrefix(address.Path, "/") {
+	id, ok := pathID(address.Path)
+	if !ok {
 		return Locator{}, false
 	}
-	cleaned := path.Clean(address.Path)
+	start, stop := lastPathSegment(address.Path)
+	end := strings.IndexAny(decoded, "?#")
+	if end < 0 {
+		end = len(decoded)
+	}
+	stop = escapedOffset(decoded, end, len(address.Path)-stop)
+	start = escapedOffset(decoded, end, len(address.Path)-start)
+	if positions != nil {
+		start, stop = positions[start], positions[stop]
+	}
+	return Locator{ID: id, source: value, start: start, stop: stop}, true
+}
+
+func pathID(value string) (uuid.UUID, bool) {
+	if !strings.HasPrefix(value, "/") {
+		return uuid.Nil, false
+	}
+	cleaned := path.Clean(value)
 	suffix, ok := strings.CutPrefix(cleaned, Prefix)
 	if !ok {
 		suffix, ok = strings.CutPrefix(cleaned, "/api/private/rest/storage/document/")
 	}
 	if !ok {
-		return Locator{}, false
+		return uuid.Nil, false
 	}
 	id, err := uuid.Parse(suffix)
-	return Locator{ID: id, address: address}, err == nil && id != uuid.Nil
+	return id, err == nil && id != uuid.Nil
+}
+
+// lastPathSegment finds the source position of the final surviving segment after dot-segment resolution.
+func lastPathSegment(value string) (start, stop int) {
+	var omitted int
+	for stop = len(value); stop > 0; stop = start - 1 {
+		start = strings.LastIndexByte(value[:stop], '/') + 1
+		switch value[start:stop] {
+		case "", ".":
+		case "..":
+			omitted++
+		default:
+			if omitted == 0 {
+				return start, stop
+			}
+			omitted--
+		}
+	}
+	return 0, 0
+}
+
+// escapedOffset walks backwards from the end of the validated path to account for percent escapes.
+func escapedOffset(value string, end, back int) int {
+	for range back {
+		if end >= 3 && value[end-3] == '%' {
+			end -= 3
+		} else {
+			end--
+		}
+	}
+	return end
+}
+
+var characterReference = regexp.MustCompile(`^&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]+);`)
+
+// decodeReference maps each recognized byte back to its source position. The decoded text is never written.
+func decodeReference(value string, markdown bool) (string, []int) {
+	if !strings.Contains(value, "&") && (!markdown || !strings.Contains(value, `\`)) {
+		return value, nil
+	}
+	var decoded strings.Builder
+	positions := make([]int, 0, len(value)+1)
+	for i := 0; i < len(value); {
+		part, size := referenceByte(value[i:], markdown)
+		decoded.WriteString(part)
+		for range len(part) {
+			positions = append(positions, i)
+		}
+		i += size
+	}
+	return decoded.String(), append(positions, len(value))
+}
+
+func referenceByte(value string, markdown bool) (string, int) {
+	if markdown && value[0] == '\\' && len(value) > 1 && util.IsPunct(value[1]) {
+		return value[1:2], 2
+	}
+	if value[0] == '&' {
+		if entity := characterReference.FindString(value); entity != "" {
+			return html.UnescapeString(entity), len(entity)
+		}
+	}
+	return value[:1], 1
 }
 
 func matchesOrigin(address *url.URL, origin string) bool {
@@ -58,7 +147,7 @@ func matchesOrigin(address *url.URL, origin string) bool {
 func ParseAsset(value, origin string) (Locator, bool) {
 	if len(value) == 36 {
 		if id, err := uuid.Parse(value); err == nil && id != uuid.Nil {
-			return Locator{ID: id}, true
+			return Locator{ID: id, source: value, stop: len(value)}, true
 		}
 	}
 	return Parse(value, origin)
@@ -68,12 +157,10 @@ func (l Locator) Replace(id uuid.UUID) string {
 	if id == uuid.Nil {
 		return ""
 	}
-	if l.address == nil {
-		return id.String()
+	if id == l.ID {
+		return l.source
 	}
-	address := *l.address
-	address.Path, address.RawPath = Prefix+id.String(), ""
-	return address.String()
+	return l.source[:l.start] + id.String() + l.source[l.stop:]
 }
 
 func port(address *url.URL) string {

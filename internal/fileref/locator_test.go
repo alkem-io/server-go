@@ -20,7 +20,7 @@ func TestTextReferencesUseTheServingOrigin(t *testing.T) {
 	if !slices.Equal(ids, []uuid.UUID{id}) {
 		t.Fatalf("managed files = %v", ids)
 	}
-	want := origin + Prefix + destination.String() + "?download=1#view " + foreign + " " + id.String()
+	want := origin + "/%61pi/files/" + destination.String() + "?download=1#view " + foreign + " " + id.String()
 	if got := Text(source, origin, Mapped(map[uuid.UUID]uuid.UUID{id: destination})); got != want {
 		t.Fatalf("rewritten text = %q, want %q", got, want)
 	}
