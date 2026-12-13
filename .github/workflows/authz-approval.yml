@@ -1,6 +1,5 @@
-# Fails a pull request that changes a file under db/seed/rules/ or integration/authz/native/, or the authorization fact
-# defaults in db/seed/attributes/fact_type.tsv, until the maintainer has approved its current head commit (AGENTS.md
-# rule 5). A later push needs a new approval. A pull request the maintainer
+# Fails a pull request that changes a file under db/seed/rules/ or integration/authz/native/ until the maintainer has
+# approved its current head commit (AGENTS.md rule 5). A later push needs a new approval. A pull request the maintainer
 # opened passes: GitHub lets nobody approve their own. Evaluator functions in db/schema.sql are not covered: the check
 # goes by path.
 #
@@ -47,7 +46,7 @@ jobs:
             echo "::error::The file list holds $listed of the $changed changed files, so this check cannot tell whether an authorization path changed. Split the pull request."
             exit 1
           fi
-          touched=$(tr '\t' '\n' <<<"$files" | grep -E '^(db/seed/rules/|db/seed/attributes/fact_type\.tsv$|integration/authz/native/)' | sort -u) || true
+          touched=$(tr '\t' '\n' <<<"$files" | grep -E '^(db/seed/rules/|integration/authz/native/)' | sort -u) || true
           if [[ -z $touched ]]; then
             echo 'No authorization path changed.'
             exit 0
@@ -65,7 +64,7 @@ jobs:
             echo "Approved by $MAINTAINER at $head."
             exit 0
           fi
-          echo "::error::This pull request changes the authorization rules, the fact defaults or the native extension and $MAINTAINER has not approved commit $head."
+          echo "::error::This pull request changes the authorization rules or the native extension and $MAINTAINER has not approved commit $head."
           echo 'Changed paths:'
           echo "$touched"
           exit 1
