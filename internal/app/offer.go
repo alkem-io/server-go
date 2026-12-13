@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,6 +39,15 @@ type OfferAdmission struct {
 	EntryRole  credential.Role // the entry role the offered role requires, empty where it requires none
 }
 
+type OfferGrantState struct {
+	Held, UsedUp, EntryHeld bool
+}
+
+type OfferedRoleAdmission struct {
+	CanInvite, Declared bool
+	Usage               MembershipRoleUsage
+}
+
 type OfferTransaction interface {
 	BoundAuthorization
 	MembershipGrantAdmission
@@ -47,12 +55,9 @@ type OfferTransaction interface {
 	InsertOffer(context.Context, Offer) error
 	FindOffer(context.Context, OfferLookup) (Offer, error)
 	ListLiveOffers(context.Context, uuid.UUID) ([]Offer, error)
-	// OfferGrantState is whether the actor holds the offer's grant and whether its uses are spent; perBearer counts a use per bearer,
-	// for an offer that gives the entry role together with the offered role, and per credential otherwise.
-	OfferGrantState(ctx context.Context, actor, offer uuid.UUID, perBearer bool) (held, usedUp bool, err error)
-	HeldRoles(ctx context.Context, actor, target uuid.UUID) ([]string, error)
-	// OffererCanInvite is whether the link's issuer still holds INVITE on the target.
-	OffererCanInvite(ctx context.Context, target, offerer uuid.UUID) (bool, error)
+	// With an entry role, count uses per bearer and read whether this bearer already holds that role.
+	OfferGrantState(ctx context.Context, actor uuid.UUID, offer Offer, entry credential.Role) (OfferGrantState, error)
+	OfferedRoleAdmission(ctx context.Context, actor uuid.UUID, offer Offer) (OfferedRoleAdmission, error)
 	InsertOfferGuest(context.Context, time.Time) (uuid.UUID, error)
 	LinkOfferGuestSession(context.Context, uuid.UUID, string) error
 	Credentials() credential.Repository
@@ -173,22 +178,20 @@ func (s OfferService) issueGuest(ctx context.Context, tx OfferTransaction, resul
 // role's maximum is reached, the bearer gets the entry role alone. So does the issuer redeeming their own link, as an invitation
 // an actor makes to itself withholds its extra roles.
 func grantOffer(ctx context.Context, tx OfferTransaction, offer Offer, actor uuid.UUID, mode string, entry credential.Role) error {
-	extra := entry != "" && entry != offer.Role
-	held, usedUp, err := tx.OfferGrantState(ctx, actor, offer.ID, extra)
-	if err != nil || held {
+	if entry == offer.Role {
+		entry = ""
+	}
+	state, err := tx.OfferGrantState(ctx, actor, offer, entry)
+	if err != nil || state.Held {
 		return err
 	}
-	if usedUp {
+	if state.UsedUp {
 		return domain.ErrNotFound
 	}
-	if !extra {
+	if entry == "" {
 		return grantOfferRole(ctx, tx, offer, actor, mode, offer.Role)
 	}
-	roles, err := tx.HeldRoles(ctx, actor, offer.Target)
-	if err != nil {
-		return err
-	}
-	if !slices.Contains(roles, string(entry)) {
+	if !state.EntryHeld {
 		if err := grantOfferRole(ctx, tx, offer, actor, mode, entry); err != nil {
 			return err
 		}
@@ -196,10 +199,18 @@ func grantOffer(ctx context.Context, tx OfferTransaction, offer Offer, actor uui
 	if actor == offer.Issuer {
 		return nil
 	}
-	if can, err := tx.OffererCanInvite(ctx, offer.Target, offer.Issuer); err != nil || !can {
+	admission, err := tx.OfferedRoleAdmission(ctx, actor, offer)
+	if err != nil || !admission.CanInvite {
 		return err
 	}
-	if err = grantOfferRole(ctx, tx, offer, actor, mode, offer.Role); errors.Is(err, kind.ErrRoleCapacity) {
+	if !admission.Declared {
+		return domain.ErrForbidden
+	}
+	if admission.Usage.Limited && admission.Usage.Usage >= int64(admission.Usage.Limit) {
+		return nil
+	}
+	err = writeOfferRole(ctx, tx, offer, actor, offer.Role)
+	if errors.Is(err, kind.ErrRoleCapacity) {
 		return nil
 	}
 	return err
@@ -209,6 +220,10 @@ func grantOfferRole(ctx context.Context, tx OfferTransaction, offer Offer, actor
 	if err := AdmitMembershipGrants(ctx, tx, actor, offer.ID, string(role), MembershipPlacement{offer.Target, mode}); err != nil {
 		return err
 	}
+	return writeOfferRole(ctx, tx, offer, actor, role)
+}
+
+func writeOfferRole(ctx context.Context, tx OfferTransaction, offer Offer, actor uuid.UUID, role credential.Role) error {
 	return tx.Credentials().Grant(ctx, &credential.Credential{ActorID: actor, ResourceID: offer.Target,
 		Role: role, GrantedVia: &offer.ID, ExpiresAt: offer.ExpiresAt, IssuedBy: &offer.Issuer})
 }

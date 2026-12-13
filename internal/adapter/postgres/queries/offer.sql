@@ -56,14 +56,37 @@ WHERE r.id=sqlc.arg(offer)::uuid AND r.state='open'
 GROUP BY r.id;
 
 -- name: OfferBearersGrantState :one
--- The same read for an offer whose bearer receives two credentials, the entry role and the offered role: a use is a bearer.
+-- A use is a bearer. Read their entry credential by key alongside counts from the offer.
 SELECT count(c.id) FILTER (WHERE c.actor_id=sqlc.arg(actor)::uuid
  AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()))>0 AS held,
- COALESCE(r.use_limit<=count(DISTINCT c.actor_id),false)::boolean AS used_up
+ COALESCE(r.use_limit<=count(DISTINCT c.actor_id),false)::boolean AS used_up,
+ EXISTS(SELECT FROM credential h WHERE h.actor_id=sqlc.arg(actor)::uuid AND h.resource_id=sqlc.arg(target)::uuid
+   AND h.role::public.authz_relation=sqlc.arg(entry_role)::text::public.authz_relation)::boolean AS entry_held
 FROM membership_request r LEFT JOIN credential c ON c.granted_via=r.id
 WHERE r.id=sqlc.arg(offer)::uuid AND r.state='open'
  AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp())
 GROUP BY r.id;
+
+-- name: OfferedRoleAdmission :one
+-- After the entry grant, check the issuer's current INVITE and the bearer-specific role admission in one snapshot.
+WITH standing AS MATERIALIZED (
+ SELECT EXISTS(SELECT FROM public.authz_holders(ARRAY[sqlc.arg(target)::uuid],
+  ARRAY['INVITE']::public.authz_privilege[],ARRAY['held']::public.authz_subject_match[],ARRAY[sqlc.arg(issuer)::uuid])) AS can_invite
+)
+SELECT standing.can_invite::boolean AS can_invite,COALESCE(r.declared,false)::boolean AS declared,
+ COALESCE(r.max_holders,0)::integer AS max_holders,(r.max_holders IS NOT NULL)::boolean AS limited,
+ COALESCE(r.usage,0)::bigint AS usage
+FROM standing LEFT JOIN LATERAL (
+ SELECT true AS declared,(k.policy).max_holders,
+  CASE WHEN (k.policy).max_holders IS NOT NULL THEN membership_role_usage((k.demand).resource,
+   (k.demand).role,((k.demand).actor_type).entity_type,(k.policy).count_scope,true,NULL,sqlc.arg(offer)::uuid) END AS usage
+ FROM public.authz_credential_role_selection(ARRAY(
+  SELECT ROW(sqlc.arg(target)::uuid,sqlc.arg(role)::text::public.authz_credential_role,
+   ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM entity a WHERE standing.can_invite AND a.id=sqlc.arg(actor)::uuid AND actor_active(a.id)
+ ),false,false) k
+ WHERE k.admits AND 'invite'=ANY((k.policy).entry_modes)
+) r ON standing.can_invite;
 
 -- name: InsertOfferGuest :one
 SELECT create_guest_graph('Guest','',sqlc.arg(deadline)::timestamptz)::uuid AS id;
