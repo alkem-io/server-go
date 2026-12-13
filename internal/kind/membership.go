@@ -32,6 +32,8 @@ type MembershipEffects interface {
 	JoinAncestors(ctx context.Context, req MembershipRequest) error
 	// Grant gives the actor one role on the request's resource; ErrRoleCapacity when its maximum is reached.
 	Grant(ctx context.Context, req MembershipRequest, role string) error
+	// OffererCanInvite is whether the offering actor still holds INVITE on the resource.
+	OffererCanInvite(ctx context.Context, resource, offerer uuid.UUID) (bool, error)
 }
 
 // MembershipHandler is a request kind's effect: State is the intermediate state it runs in, Completion
@@ -55,10 +57,9 @@ func Membership(kind string) (MembershipHandler, bool) {
 
 // invitationAccept follows legacy acceptInvitationToRoleSet (role.set.service.ts:894-954, 2299-2516): the entry role,
 // the ancestors when invited to the parent, then each offered extra role, a refused one withheld with its reason.
-// The offer's standing is checked first, in legacy's order (S:2570-2613): an offerer gone withholds every extra role;
-// on an organization the offerer's grant standing needs another actor's verdict, which no decision function answers
-// yet, so every extra role is withheld as standing_lost (the authz_holders placeholder); an
-// offerer offering itself withholds them as self_offer.
+// The offer's standing is checked first, in legacy's order (S:2570-2613): an offerer gone withholds every extra role; on an
+// organization the extra roles are granted only while the offerer still holds INVITE on it, as its admins and owners and Support do
+// (S:2582-2643), and withheld as standing_lost otherwise; an offerer offering itself withholds them as self_offer.
 type invitationAccept struct{}
 
 func (invitationAccept) State() string      { return "accepting" }
@@ -74,7 +75,10 @@ func (invitationAccept) Effect(ctx context.Context, fx MembershipEffects, req Me
 		return nil, fmt.Errorf("entry role %s: %w", req.EntryRole, err)
 	}
 	withheld := []WithheldRole{}
-	standing := offerStanding(req)
+	standing, err := offerStanding(ctx, fx, req)
+	if err != nil {
+		return nil, err
+	}
 	for _, role := range req.Roles {
 		switch {
 		case role == req.EntryRole:
@@ -92,19 +96,24 @@ func (invitationAccept) Effect(ctx context.Context, fx MembershipEffects, req Me
 	return withheld, nil
 }
 
-// StandingUnverified is the withholding reason whose verdict is not built yet (the authz_holders placeholder).
-const StandingUnverified = "standing_lost"
-
-func offerStanding(req MembershipRequest) string {
-	switch {
-	case req.Offerer == nil:
-		return "offerer_deleted"
-	case req.ResourceType == "organization":
-		return StandingUnverified
-	case *req.Offerer == req.Actor:
-		return "self_offer"
+// offerStanding is the reason every extra role of the offer is withheld, or empty when the offer stands.
+func offerStanding(ctx context.Context, fx MembershipEffects, req MembershipRequest) (string, error) {
+	if req.Offerer == nil {
+		return "offerer_deleted", nil
 	}
-	return ""
+	if req.ResourceType == "organization" {
+		can, err := fx.OffererCanInvite(ctx, req.Resource, *req.Offerer)
+		if err != nil {
+			return "", err
+		}
+		if !can {
+			return "standing_lost", nil
+		}
+	}
+	if *req.Offerer == req.Actor {
+		return "self_offer", nil
+	}
+	return "", nil
 }
 
 // applicationApprove grants the applied entry role; missing ancestors are joined by the app's declared

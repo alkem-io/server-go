@@ -8,9 +8,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type grantLog struct{ roles []string }
+type grantLog struct {
+	roles     []string
+	canInvite bool
+}
 
 func (g *grantLog) JoinAncestors(context.Context, MembershipRequest) error { return nil }
+func (g *grantLog) OffererCanInvite(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return g.canInvite, nil
+}
+
 func (g *grantLog) Grant(_ context.Context, _ MembershipRequest, role string) error {
 	g.roles = append(g.roles, role)
 	return nil
@@ -23,14 +30,18 @@ func TestInvitationAcceptWithholdsExtraRolesByOfferStanding(t *testing.T) {
 	for _, tc := range []struct {
 		name, resourceType, reason string
 		offerer                    *uuid.UUID
+		canInvite                  bool
 	}{
-		{"offerer gone", "space", "offerer_deleted", nil},
-		{"organization standing has no verdict yet", "organization", "standing_lost", &offerer},
-		{"self offer", "space", "self_offer", &invitee},
-		{"standing offer", "space", "", &offerer},
+		{"offerer gone", "space", "offerer_deleted", nil, false},
+		{"offerer gone from an organization", "organization", "offerer_deleted", nil, true},
+		{"organization offerer lost its standing", "organization", "standing_lost", &offerer, false},
+		{"organization offerer still invites", "organization", "", &offerer, true},
+		{"organization self offer", "organization", "self_offer", &invitee, true},
+		{"self offer", "space", "self_offer", &invitee, false},
+		{"standing offer", "space", "", &offerer, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fx := &grantLog{}
+			fx := &grantLog{canInvite: tc.canInvite}
 			withheld, err := invitationAccept{}.Effect(t.Context(), fx, MembershipRequest{Actor: invitee, ResourceType: tc.resourceType,
 				EntryRole: "member", Roles: []string{"member", "lead"}, Offerer: tc.offerer})
 			require.NoError(t, err)
