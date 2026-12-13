@@ -258,7 +258,7 @@ func TestApplicationOverHTTP(t *testing.T) {
 		org, `{"description":"About you","questions":[{"question":"Goal","explanation":"","required":true,"max_length":4,"sort_order":0}]}`, f.admin)
 	require.NoError(t, err)
 	args["target"] = org
-	require.Contains(t, f.do(t, actor, doc, args).Errors[0].Message, "applicationForm.questions[0]")
+	require.Equal(t, "APPLICATION_ANSWER_REQUIRED", f.do(t, actor, doc, args).code(t))
 	answer := map[string]any{"question": "Goal", "sort_order": 0, "value": "Testing"}
 	args["answers"] = []any{answer}
 	require.Contains(t, f.do(t, actor, doc, args).Errors[0].Message, "answers[0].value")
