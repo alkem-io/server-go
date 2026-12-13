@@ -8,8 +8,8 @@ import (
 
 func TestTextKeepsExternalURLSpansAndFindsAdjacentMarkdown(t *testing.T) {
 	id := uuid.MustParse("11111111-1111-4111-8111-111111111111")
-	copy := uuid.MustParse("22222222-2222-4222-8222-222222222222")
-	path, copied := Prefix+id.String(), Prefix+copy.String()
+	destination := uuid.MustParse("22222222-2222-4222-8222-222222222222")
+	path, copied := Prefix+id.String(), Prefix+destination.String()
 	link, rewritten := "[file]("+path+")", "[file]("+copied+")"
 	const external = "https://external.example/page"
 
@@ -25,7 +25,7 @@ func TestTextKeepsExternalURLSpansAndFindsAdjacentMarkdown(t *testing.T) {
 		{"adjacent Markdown links", "[external](" + external + ")" + link, "[external](" + external + ")" + rewritten},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := Text(tc.input, "https://local.example", Mapped(map[uuid.UUID]uuid.UUID{id: copy}))
+			got := Text(tc.input, "https://local.example", Mapped(map[uuid.UUID]uuid.UUID{id: destination}))
 			if got != tc.want {
 				t.Fatalf("rewritten text = %q, want %q", got, tc.want)
 			}

@@ -22,15 +22,8 @@ func Parse(value, origin string) (Locator, bool) {
 	if err != nil || address.Opaque != "" || address.User != nil {
 		return Locator{}, false
 	}
-	if address.IsAbs() || address.Host != "" {
-		local, err := url.Parse(origin)
-		if err == nil && address.Host != "" && address.Scheme == "" {
-			address.Scheme = local.Scheme
-		}
-		if err != nil || local.Host == "" || !strings.EqualFold(address.Scheme, local.Scheme) ||
-			!strings.EqualFold(address.Hostname(), local.Hostname()) || port(address) != port(local) {
-			return Locator{}, false
-		}
+	if (address.IsAbs() || address.Host != "") && !matchesOrigin(address, origin) {
+		return Locator{}, false
 	}
 	path, ok := strings.CutPrefix(address.Path, Prefix)
 	if !ok {
@@ -41,6 +34,18 @@ func Parse(value, origin string) (Locator, bool) {
 	}
 	id, err := uuid.Parse(path)
 	return Locator{ID: id, address: address}, err == nil && id != uuid.Nil
+}
+
+func matchesOrigin(address *url.URL, origin string) bool {
+	local, err := url.Parse(origin)
+	if err != nil || local.Host == "" {
+		return false
+	}
+	if address.Host != "" && address.Scheme == "" {
+		address.Scheme = local.Scheme
+	}
+	return strings.EqualFold(address.Scheme, local.Scheme) &&
+		strings.EqualFold(address.Hostname(), local.Hostname()) && port(address) == port(local)
 }
 
 // ParseAsset also accepts a bare file UUID in a field declared to hold an asset.
@@ -92,8 +97,8 @@ func IDs(visit func(func(uuid.UUID) uuid.UUID)) []uuid.UUID {
 // Mapped rewrites admitted locators and removes explicitly rejected copies.
 func Mapped(copies map[uuid.UUID]uuid.UUID) func(uuid.UUID) uuid.UUID {
 	return func(id uuid.UUID) uuid.UUID {
-		if copy, ok := copies[id]; ok {
-			return copy
+		if destination, ok := copies[id]; ok {
+			return destination
 		}
 		return id
 	}
