@@ -43,7 +43,7 @@ import (
 )
 
 type importFixture struct {
-	source, target            *pgxpool.Pool
+	source, target, kratos    *pgxpool.Pool
 	root, dir, binary, output string
 	users                     []importUser
 	spaces                    []uuid.UUID
@@ -686,7 +686,8 @@ func (f *importFixture) addOrganization(t *testing.T, title, handle, settings, m
 func newImportFixture(t *testing.T, titles ...string) *importFixture {
 	t.Helper()
 	shared := testkit.NewPublicImportFixture(t, titles...)
-	f := &importFixture{source: shared.Source, target: shared.Target, root: shared.Root,
+	t.Setenv("KRATOS_DATABASE_URL", shared.KratosDSN)
+	f := &importFixture{source: shared.Source, target: shared.Target, kratos: shared.Kratos, root: shared.Root,
 		dir: shared.Dir, binary: shared.Binary, output: shared.Output, users: shared.Users, spaces: shared.Spaces, catalog: shared.Catalog}
 	return f
 }
@@ -1131,7 +1132,6 @@ func TestImporterFilesPreserveFactsCopiesAndSourceLoss(t *testing.T) {
 func TestImporterResealsPersonaSecretPublicCommand(t *testing.T) {
 	f := newImportFixture(t, "Encrypted persona")
 	legacyKey := bytes.Repeat([]byte{0x19}, 32)
-	targetKey := bytes.Repeat([]byte{0x42}, 32)
 	plaintext := "fixture-secret"
 	block, err := aes.NewCipher(legacyKey)
 	require.NoError(t, err)
@@ -1153,22 +1153,15 @@ func TestImporterResealsPersonaSecretPublicCommand(t *testing.T) {
 	require.NoError(t, err)
 	f.bindDSNs(t)
 
-	legacyPath, targetPath := filepath.Join(f.dir, "legacy.key"), filepath.Join(f.dir, "target.keys")
+	legacyPath := filepath.Join(f.dir, "legacy.key")
 	require.NoError(t, os.WriteFile(legacyPath, legacyKey, 0o600))
-	encodedTarget := base64.StdEncoding.EncodeToString(targetKey)
-	keyring, err := json.Marshal(map[string]string{"2": encodedTarget})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(targetPath, keyring, 0o600))
-	t.Setenv("SECRETBOX_ACTIVE_VERSION", "2")
 	_, err = f.run(t)
 	require.ErrorContains(t, err, "--legacy-encryption-key-file is required")
-	_, err = f.run(t, "--legacy-encryption-key-file", legacyPath)
-	require.ErrorContains(t, err, "--target-secretbox-key-file is required")
-	args := []string{"--legacy-encryption-key-file", legacyPath, "--target-secretbox-key-file", targetPath}
-	require.NoError(t, os.Chmod(targetPath, 0o644)) // #nosec G302 -- the refused group-readable key file is the case under test.
+	args := []string{"--legacy-encryption-key-file", legacyPath}
+	require.NoError(t, os.Chmod(legacyPath, 0o644)) // #nosec G302 -- the refused group-readable key file is the case under test.
 	_, err = f.run(t, args...)
-	require.ErrorContains(t, err, "--target-secretbox-key-file requires a regular file with mode 0600")
-	require.NoError(t, os.Chmod(targetPath, 0o600))
+	require.ErrorContains(t, err, "--legacy-encryption-key-file requires a regular file with mode 0600")
+	require.NoError(t, os.Chmod(legacyPath, 0o600))
 	_, err = os.Stat(f.output)
 	require.ErrorIs(t, err, os.ErrNotExist)
 	var uninitialized bool
@@ -1183,14 +1176,14 @@ func TestImporterResealsPersonaSecretPublicCommand(t *testing.T) {
 	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT s.id,s.ciphertext,p.config::text
  FROM ai_persona p JOIN secret s ON s.owner_entity_id=p.id AND s.id=(p.config#>>'{external,secret_id}')::uuid
  WHERE p.id=$1 AND s.kind='api_key'`, personaID).Scan(&secretID, &sealed, &storedConfig))
-	key, err := secretbox.NewKey(2, targetKey)
+	key, err := secretbox.NewKey(1, legacyKey)
 	require.NoError(t, err)
-	opened, err := secretbox.Open(map[byte]secretbox.Key{2: key}, secretID, sealed)
+	opened, err := secretbox.Open(map[byte]secretbox.Key{1: key}, secretID, sealed)
 	require.NoError(t, err)
 	require.Equal(t, plaintext, string(opened))
 	receipt, err := os.ReadFile(f.output)
 	require.NoError(t, err)
-	for _, value := range []string{plaintext, encoded, encodedTarget, base64.StdEncoding.EncodeToString(legacyKey)} {
+	for _, value := range []string{plaintext, encoded, base64.StdEncoding.EncodeToString(legacyKey)} {
 		require.NotContains(t, string(output), value)
 		require.NotContains(t, string(receipt), value)
 		require.NotContains(t, storedConfig, value)
@@ -2494,7 +2487,10 @@ func TestImporterHistoricalAuditPublicCommand(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), f.binary, "import", "--source-dsn-file", filepath.Join(f.dir, "source.dsn"), "--target-dsn-file", filepath.Join(f.dir, "target.dsn"), "--out", f.output, "--file-storage-config", filepath.Join(f.dir, "storage.json"), "--legacy-storage-file", filepath.Join(f.dir, "legacy-storage.json")) // #nosec G204 -- built importer and private synthetic fixture paths.
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
-	require.Equal(t, "import complete\n", string(output))
+	// The log carries each area's counts and no identifier; the private receipt keeps the identifiers.
+	require.True(t, strings.HasSuffix(string(output), "\nimport complete\n"), string(output))
+	require.Contains(t, string(output), "\nFIL02/unused read=")
+	require.NotRegexp(t, `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`, string(output))
 	require.NoError(t, f.source.QueryRow(t.Context(), snapshot).Scan(&after))
 	require.Equal(t, before, after)
 	// No audit payload-schema row; the exact payload is pinned below.
@@ -2774,7 +2770,7 @@ func TestImporterOpensSynapseCaptureReadOnly(t *testing.T) {
 
 		"--file-storage-config", filepath.Join(f.dir, "storage.json"), "--legacy-storage-file", filepath.Join(f.dir, "legacy-storage.json"),
 		"--synapse-dsn-file", captureDSN,
-	}, &stdout, func(inputs actors.Inputs) []actors.Family {
+	}, &stdout, os.Getenv("KRATOS_DATABASE_URL"), func(inputs actors.Inputs) []actors.Family {
 		return []actors.Family{func(ctx context.Context, _, _ pgx.Tx, _ actors.Report) error {
 			return inputs.Synapse.QueryRow(ctx, `SHOW transaction_read_only`).Scan(&readOnly)
 		}}

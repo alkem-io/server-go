@@ -11,6 +11,7 @@
 package credential
 
 import (
+	"context"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,10 +22,11 @@ import (
 type Role string
 
 const (
-	RoleMember Role = "member"
-	RoleLead   Role = "lead"
-	RoleAdmin  Role = "admin"
-	RoleOwner  Role = "owner"
+	RoleMember  Role = "member"
+	RoleLead    Role = "lead"
+	RoleAdmin   Role = "admin"
+	RoleOwner   Role = "owner"
+	RoleInviter Role = "inviter" // on a parent space: the actor administers one of its subspaces
 	// Read-only audience roles (004-R1 §12): the face-vs-contents pair.
 	RoleViewer     Role = "viewer"      // READ (contents) ⇒ READ_META (face)
 	RoleMetaViewer Role = "meta-viewer" // READ_META only (the card; non-cascading)
@@ -43,4 +45,20 @@ type Credential struct {
 	ExpiresAt    *time.Time
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+}
+
+type resourceParentKey struct{}
+
+type resourceParent struct{ resource, parent uuid.UUID }
+
+// WithResourceParent tells the credential repository the parent of a resource the caller has already read, so that writing an
+// admin credential on that resource needs no lookup of its parent.
+func WithResourceParent(ctx context.Context, resource, parent uuid.UUID) context.Context {
+	return context.WithValue(ctx, resourceParentKey{}, resourceParent{resource, parent})
+}
+
+// ResourceParent is the parent the caller read for the resource, when it did.
+func ResourceParent(ctx context.Context, resource uuid.UUID) (uuid.UUID, bool) {
+	known, ok := ctx.Value(resourceParentKey{}).(resourceParent)
+	return known.parent, ok && known.resource == resource
 }

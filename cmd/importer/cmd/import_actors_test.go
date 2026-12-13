@@ -23,6 +23,63 @@ func (f *importFixture) report(t *testing.T) actors.Report {
 	return report.Counts
 }
 
+func TestImporterPreservesUsersWithCaseDuplicateEmails(t *testing.T) {
+	f := newImportFixture(t, "Original identity holder", "Membership primary", "Third account",
+		"Earlier account", "Later tied account", "Standalone account", "Existing alias holder",
+		"Primary with its own identity", "Duplicate with another identity")
+	incoming := []string{"Team@Example.Test", "TEAM@example.test", "team@EXAMPLE.TEST",
+		"PAIR@example.test", "pair@Example.Test", "Only@Example.Test", "Duplicated_1_PAIR@example.test",
+		"Distinct@Example.Test", "distinct@EXAMPLE.TEST"}
+	wanted := []string{"duplicated_1_team@example.test", "team@example.test", "duplicated_2_team@example.test",
+		"pair@example.test", "duplicated_2_pair@example.test", "only@example.test", "duplicated_1_pair@example.test",
+		"distinct@example.test", "duplicated_1_distinct@example.test"}
+	years := []int{2017, 2021, 2019, 2018, 2019, 2020, 2020, 2018, 2019}
+	for i, user := range f.users {
+		f.exec(t, `UPDATE "user" SET email=$2 WHERE id=$1`, user.ID, incoming[i])
+		f.exec(t, `UPDATE actor SET "createdDate"=make_timestamptz($2,1,1,0,0,0,'UTC') WHERE id=$1`, user.ID, years[i])
+	}
+	pairIdentity, primaryIdentity, otherIdentity, role := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	f.exec(t, `UPDATE "user" SET "authenticationID"=$2 WHERE id=$1`, f.users[4].ID, pairIdentity)
+	f.exec(t, `UPDATE "user" SET "authenticationID"=$2 WHERE id=$1`, f.users[7].ID, primaryIdentity)
+	f.exec(t, `UPDATE "user" SET "authenticationID"=$2 WHERE id=$1`, f.users[8].ID, otherIdentity)
+	f.exec(t, `INSERT INTO credential(id,version,type,"resourceID","actorId") VALUES($1,1,'platform-resource-admin','',$2)`, role, f.users[1].ID)
+	f.bindDSNs(t)
+	output, err := f.run(t)
+	require.NoError(t, err, string(output))
+
+	for i, user := range f.users {
+		var email, title string
+		var binding *string
+		var accountRole bool
+		require.NoError(t, f.target.QueryRow(t.Context(), `SELECT u.email,p.display_name,b.external_id,
+ EXISTS(SELECT FROM credential c WHERE c.actor_id=u.id AND c.resource_id=$2 AND c.role::text='admin')
+ FROM "user" u JOIN profile p ON p.entity_id=u.id
+ LEFT JOIN identity_binding b ON b.actor_id=u.id AND b.provider='kratos' WHERE u.id=$1`,
+			user.ID, user.AccountID).Scan(&email, &title, &binding, &accountRole))
+		require.Equal(t, wanted[i], email)
+		require.Equal(t, user.Title, title)
+		require.True(t, accountRole, "the account role remains with the original user")
+		switch i {
+		case 1:
+			require.Equal(t, new(f.users[0].AuthID.String()), binding)
+		case 3:
+			require.Equal(t, new(pairIdentity.String()), binding)
+		case 7:
+			require.Equal(t, new(primaryIdentity.String()), binding)
+		default:
+			require.Nil(t, binding)
+		}
+		require.NotContains(t, string(output), user.ID.String())
+	}
+	counts := f.report(t)
+	require.EqualValues(t, 3, counts["user/duplicate_email_groups"].Written)
+	require.ElementsMatch(t, []uuid.UUID{f.users[1].ID, f.users[3].ID, f.users[7].ID}, counts["user/duplicate_email_groups"].AlteredIDs)
+	require.EqualValues(t, 4, counts["user/duplicate_email_users"].Written)
+	require.ElementsMatch(t, []uuid.UUID{f.users[0].ID, f.users[2].ID, f.users[4].ID, f.users[8].ID}, counts["user/duplicate_email_users"].AlteredIDs)
+	require.Equal(t, actors.Count{Read: 1, Skipped: 1, SkippedIDs: []uuid.UUID{f.users[8].ID}},
+		counts["user/duplicate_email_unbound_identity"])
+}
+
 // Every legacy verification machine state lands as its same-named declared state, a missing
 // machine state as the legacy initial not_verified; only manually_verified carries the unrecorded verifier.
 func TestImporterOrganizationVerificationStatesPublicCommand(t *testing.T) {
@@ -381,17 +438,56 @@ func TestImporterCourtesyOffersPublicCommand(t *testing.T) {
 	require.Equal(t, actors.Count{Written: 1, AlteredIDs: []uuid.UUID{guestBoard}}, counts["import_created_offer/courtesy"])
 }
 
-// NOT03 (zero rows in both sources): native device tokens have no lowerer; every
-// row is counted as skipped in the receipt so none is silent.
-func TestImporterNativeDeviceTokensCountedPublicCommand(t *testing.T) {
+// NOT03: the store apps' device tokens become push devices on their platform's transport, so a user is reached after
+// the switch without opening the app first. A token of a platform Core has no transport for is refused, not guessed.
+func TestImporterNativeDeviceTokensPublicCommand(t *testing.T) {
 	f := newImportFixture(t, "Token holder")
-	token := uuid.New()
-	f.exec(t, `INSERT INTO device_push_token(id,version,token,platform,"userId") VALUES($1,1,'synthetic-token','ios',$2)`, token, f.users[0].ID)
+	ios, android, unknown := uuid.New(), uuid.New(), uuid.New()
+	f.exec(t, `INSERT INTO device_push_token(id,version,token,platform,"userId","createdDate","updatedDate") VALUES
+ ($1,1,'fixture-apns-token','ios',$4,'2026-01-02T03:04:05Z','2026-02-03T04:05:06Z'),
+ ($2,1,'fixture-fcm-token','android',$4,'2026-01-02T03:04:05Z','2026-02-03T04:05:06Z'),
+ ($3,1,'fixture-other-token','web',$4,'2026-01-02T03:04:05Z','2026-02-03T04:05:06Z')`, ios, android, unknown, f.users[0].ID)
 	f.bindDSNs(t)
 	output, err := f.run(t)
 	require.NoError(t, err, string(output))
+	rows, err := f.target.Query(t.Context(), `SELECT p.id,t.name,p.endpoint,p.user_id,p.status,p.keys IS NULL,p.last_active_at,p.created_at
+ FROM push_subscription p JOIN attribute_type t ON t.id=p.transport_id WHERE t.options->>'class'='native' ORDER BY t.name`)
+	require.NoError(t, err)
+	type device struct {
+		id               uuid.UUID
+		transport, token string
+		user             uuid.UUID
+		status           string
+		noKeys           bool
+		active, created  time.Time
+	}
+	var devices []device
+	for rows.Next() {
+		var d device
+		require.NoError(t, rows.Scan(&d.id, &d.transport, &d.token, &d.user, &d.status, &d.noKeys, &d.active, &d.created))
+		devices = append(devices, d)
+	}
+	require.NoError(t, rows.Err())
+	active := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	require.Len(t, devices, 2)
+	for i, want := range []device{
+		{id: ios, transport: "transport.apns", token: "fixture-apns-token"},
+		{id: android, transport: "transport.fcm", token: "fixture-fcm-token"},
+	} {
+		got := devices[i]
+		require.Equal(t, want.id, got.id)
+		require.Equal(t, want.transport, got.transport)
+		require.Equal(t, want.token, got.token)
+		require.Equal(t, f.users[0].ID, got.user)
+		require.Equal(t, "active", got.status)
+		require.True(t, got.noKeys)
+		require.True(t, active.Equal(got.active), got.active)
+		require.True(t, created.Equal(got.created), got.created)
+	}
 	counts := f.report(t)["NOT03"]
-	require.EqualValues(t, 1, counts.Read)
-	require.Zero(t, counts.Written)
-	require.Equal(t, []uuid.UUID{token}, counts.Refusals["native_token_no_lowerer"].IDs)
+	require.EqualValues(t, 3, counts.Read)
+	require.EqualValues(t, 2, counts.Written)
+	require.EqualValues(t, 1, counts.Skipped)
+	require.Equal(t, []uuid.UUID{unknown}, counts.Refusals["unknown_platform"].IDs)
 }

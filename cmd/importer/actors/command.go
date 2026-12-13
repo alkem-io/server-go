@@ -3,6 +3,7 @@ package actors
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -36,11 +37,12 @@ type Inputs struct {
 	LegacyStorage   string
 	PreparedStorage *files.PreparedStorage
 	Synapse         pgx.Tx
-	PersonaKeys     virtualcontributors.Keys
+	PersonaKey      virtualcontributors.LegacyKey
+	kratos          *kratosImport
 }
 
 //nolint:gocyclo // one linear operator command: flags, inputs, empty-target refusal, source preparation, migration
-func Command(ctx context.Context, args []string, out io.Writer, registry func(Inputs) []Family) (err error) {
+func Command(ctx context.Context, args []string, out io.Writer, kratosURL string, registry func(Inputs) []Family) (err error) {
 	started := time.Now()
 	flags := flag.NewFlagSet("import", flag.ContinueOnError)
 	targetFile := flags.String("target-dsn-file", "", "empty target database DSN file")
@@ -50,11 +52,17 @@ func Command(ctx context.Context, args []string, out io.Writer, registry func(In
 	legacyStorage := flags.String("legacy-storage-file", "", "legacy storage JSON: the legacy volume, the legacy replicas (empty for none) and their ledger DSN file")
 	preparedStorage := flags.String("pre-migrated-storage-config", "", "operator config for sealed native storage and the read-only mapping database")
 	synapseFile := flags.String("synapse-dsn-file", "", "read-only same-capture Synapse database DSN file")
+	kratosDatabase := flags.String("kratos-database", "", "required DSN of the migrated Kratos database this environment will serve (or KRATOS_DATABASE_URL)")
+	// Apply the configured value without including credentials in flag usage.
+	*kratosDatabase = kratosURL
 	legacyKeyFile := flags.String("legacy-encryption-key-file", "", "private 0600 file containing the raw 32-byte legacy encryption key")
-	targetKeyFile := flags.String("target-secretbox-key-file", "", "private 0600 file containing SECRETBOX_KEYS JSON for SECRETBOX_ACTIVE_VERSION")
 	census := flags.Bool("census", false, "exclude classified source refusals and their dependents for a trial run")
+	preparer := flags.String("document-preparer", "/opt/wb-rehome/rehome.cjs", "offline whiteboard and memo preparer, run with node when the source has no preparation table")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if strings.TrimSpace(*kratosDatabase) == "" {
+		return fmt.Errorf("import: -kratos-database or KRATOS_DATABASE_URL is required")
 	}
 	for name, value := range map[string]string{"source-dsn-file": *sourceFile, "target-dsn-file": *targetFile, "out": *output, "file-storage-config": *fileStorage} {
 		if value == "" {
@@ -74,17 +82,17 @@ func Command(ctx context.Context, args []string, out io.Writer, registry func(In
 			return err
 		}
 	}
-	keys, err := readPersonaKeys(*legacyKeyFile, *targetKeyFile)
+	key, err := readPersonaKey(*legacyKeyFile)
 	if err != nil {
 		return err
 	}
-	defer clear(keys.Legacy)
+	defer clear(key)
 	source, err := importConnection(ctx, *sourceFile)
 	if err != nil {
 		return err
 	}
 	defer source.Close()
-	inputs.PersonaKeys = keys
+	inputs.PersonaKey = key
 	if *synapseFile != "" {
 		synapse, err := importConnection(ctx, *synapseFile)
 		if err != nil {
@@ -109,6 +117,9 @@ func Command(ctx context.Context, args []string, out io.Writer, registry func(In
 	if populated {
 		return fmt.Errorf("import requires an empty target database")
 	}
+	if err := files.PrepareDocuments(ctx, source, *sourceFile, *legacyStorage, *preparedStorage, inputs.PreparedStorage, *preparer, out); err != nil {
+		return err
+	}
 	preparation, err := source.Begin(ctx)
 	if err != nil {
 		return err
@@ -130,7 +141,7 @@ func Command(ctx context.Context, args []string, out io.Writer, registry func(In
 	if err != nil {
 		return err
 	}
-	if err := keys.Preflight(ctx, preparation); err != nil {
+	if err := key.Preflight(ctx, preparation); err != nil {
 		return err
 	}
 	initialization, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -141,11 +152,24 @@ func Command(ctx context.Context, args []string, out io.Writer, registry func(In
 	if err = preparation.Commit(ctx); err != nil {
 		return err
 	}
-	return executeImport(ctx, source, target, report, classification, *output, started, registry(inputs), out, *census)
+	if !*census {
+		kratos, err := pgx.Connect(ctx, *kratosDatabase)
+		if err != nil {
+			return fmt.Errorf("open Kratos database: %w", err)
+		}
+		defer func() { _ = kratos.Close(context.WithoutCancel(ctx)) }()
+		tx, err := kratos.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("begin Kratos cleanup: %w", err)
+		}
+		inputs.kratos = &kratosImport{Tx: tx}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	}
+	return executeImport(ctx, source, target, inputs.kratos, report, classification, *output, started, registry(inputs), out, *census)
 }
 
 //nolint:gocyclo // one linear import transaction: families, constraints, migration map, receipt
-func executeImport(ctx context.Context, source, target *pgxpool.Pool, report Report, classification classify.Result, output string, started time.Time, families []Family, out io.Writer, census bool) error {
+func executeImport(ctx context.Context, source, target *pgxpool.Pool, kratos *kratosImport, report Report, classification classify.Result, output string, started time.Time, families []Family, out io.Writer, census bool) error {
 	for table, rows := range classification.Tables {
 		count := Count{Read: rows.Total, Skipped: int64(rows.Orphaned.Len() + rows.Refused.Len()),
 			SkippedIDs: append(rows.Orphaned.UUIDs, rows.Refused.UUIDs...),
@@ -228,15 +252,27 @@ FROM keys k LEFT JOIN admitted a ON a.demand=k.key`).Scan(&credentials, &refused
 	if err = mapping.Commit(ctx); err != nil {
 		return fmt.Errorf("commit migration ID map: %w", err)
 	}
+	if kratos != nil {
+		if err := kratos.deleteOrphans(ctx, report); err != nil {
+			return fmt.Errorf("delete unmatched Kratos identities: %w", err)
+		}
+	}
 	if err = write.Commit(ctx); err != nil {
 		return err
 	}
-	if err = receipt.Write(output, report, time.Since(started), classification.Census, census); err != nil {
-		return err
+	if kratos != nil {
+		if err := kratos.Commit(ctx); err != nil {
+			return fmt.Errorf("commit Kratos cleanup: %w", err)
+		}
 	}
+	// The import is committed: a failed receipt or summary write still lets the activity vacuum run.
+	written := receipt.Write(output, out, report, time.Since(started), classification.Census, census)
 	// Mark the imported partitions all-visible for index-only activity reads.
 	if _, err = target.Exec(ctx, `VACUUM (ANALYZE) public.activity`); err != nil {
-		return fmt.Errorf("vacuum activity after the import committed and the receipt was written: %w", err)
+		return errors.Join(written, fmt.Errorf("vacuum activity after the import committed: %w", err))
+	}
+	if written != nil {
+		return written
 	}
 	if census {
 		_, err = fmt.Fprintln(out, "census complete; not an import result")

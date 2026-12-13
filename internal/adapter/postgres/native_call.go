@@ -65,7 +65,7 @@ func (s *BoundStore) writeCallEvent(ctx context.Context, event app.CallEvent) (u
 		hash := sha256.Sum256(payload)
 		input.RetryKey, input.RequestHash = key[:], hash[:]
 	}
-	result, _, err := s.persistNativeEvent(ctx, input)
+	result, _, err := s.persistNativeEvent(ctx, &input)
 	if err != nil {
 		return uuid.Nil, err
 	}

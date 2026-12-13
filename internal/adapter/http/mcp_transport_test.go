@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
@@ -28,7 +29,7 @@ func (mcpPanicRepository) ReadMCPChoice(context.Context, []string) (string, []st
 	return "user", nil, nil
 }
 
-func (mcpPanicRepository) CheckPrivilege(context.Context, uuid.UUID, uuid.UUID, string) (bool, error) {
+func (mcpPanicRepository) CheckPrivilege(context.Context, uuid.UUID, uuid.UUID, credential.Privilege) (bool, error) {
 	panic("private fixture panic value")
 }
 

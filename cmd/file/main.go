@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -207,7 +206,7 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 	internalRoutes(internal, documents)
 	imaging, _ := upload.ingest.Images.(memoImaging) // libvips in the vips build; none otherwise
 	pdfs := documentPDFs(cfg, store, download, documents, imaging, logger)
-	files := &legacyHandler{store: store, ingest: upload.ingest, stall: cfg.UploadStallTimeout, maxUploadSize: cfg.InternalUploadLimit, deletes: deletes,
+	files := &legacyHandler{fileOrigin: cfg.PublicFileOrigin, store: store, ingest: upload.ingest, stall: cfg.UploadStallTimeout, maxUploadSize: cfg.InternalUploadLimit, deletes: deletes,
 		download: download, system: actor, logger: logger, metrics: metrics}
 	legacyRoutes(internal, files)
 	signatureRoutes(internal, files, pdfs, signer)
@@ -391,7 +390,7 @@ func documentPDFs(cfg config.File, store *postgres.Store, download *app.FileDown
 			if err != nil {
 				return nil, err
 			}
-			page, images, err := memoPage(ctx, body, owned, download.OpenInternalFile, imaging)
+			page, images, err := memoPage(ctx, body, owned, download.OpenInternalFile, imaging, cfg.PublicFileOrigin)
 			if err != nil {
 				return nil, err
 			}
@@ -506,19 +505,11 @@ func serveAll(ctx context.Context, logger *zap.Logger, servers ...*http.Server) 
 	return first
 }
 
-// listen binds a server's address. Tests replace it to hand over a listener they bound first, so the port they chose
-// stays theirs until the server owns it.
-var listen = func(address string) (net.Listener, error) { return net.Listen("tcp", address) }
-
 func serve(ctx context.Context, server *http.Server, logger *zap.Logger) error {
-	listener, err := listen(server.Addr)
-	if err != nil {
-		return err
-	}
 	result := make(chan error, 1)
 	go func() {
 		logger.Info("file server listening", zap.String("address", server.Addr))
-		result <- server.Serve(listener)
+		result <- server.ListenAndServe()
 	}()
 	select {
 	case err := <-result:

@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -41,11 +40,10 @@ func TestImporterOneFilePerOwner(t *testing.T) {
  SELECT uuid_generate_v4(),1,"profileId",'Copied reference','/api/private/rest/storage/document/'||$2::uuid::text FROM actor WHERE id=$1
  UNION ALL SELECT uuid_generate_v4(),1,"profileId",'Sole use','/api/files/'||$3::uuid::text FROM actor WHERE id=$1`, linkOwner, answerImage, linkOnly)
 
-	// Set IMPORTER_WB_REHOME=1 after npm ci to mount the real offline preparation.
+	// Set IMPORTER_WB_REHOME=1 after npm ci to have the import run the real offline preparation.
 	actualPreparation := os.Getenv("IMPORTER_WB_REHOME") == "1"
-	if !actualPreparation {
-		f.exec(t, `CREATE SCHEMA import_preparation;
- CREATE TABLE import_preparation.document_rewrite(source_table text,source_id uuid,snapshot bytea,assets jsonb,counts jsonb,refusal text)`)
+	if actualPreparation {
+		f.exec(t, `DROP SCHEMA import_preparation CASCADE`)
 	}
 
 	doc := ycrdt.NewDoc("imported-board")
@@ -94,14 +92,7 @@ func TestImporterOneFilePerOwner(t *testing.T) {
 	}
 
 	f.bindDSNs(t)
-	if actualPreparation {
-		dsn := filepath.Join(f.dir, "source.dsn")
-		preparation := filepath.Join(f.root, "cmd", "importer", "offline", "wb-rehome", "rehome.cjs")
-		prep := exec.CommandContext(t.Context(), "node", preparation, dsn, dsn, filepath.Join(f.dir, "blobs")) // #nosec G204 -- opt-in test fixture.
-		prepOutput, prepErr := prep.CombinedOutput()
-		require.NoError(t, prepErr, string(prepOutput))
-	}
-	output, err := f.run(t)
+	output, err := f.run(t, "--document-preparer", filepath.Join(f.root, "cmd", "importer", "offline", "wb-rehome", "rehome.cjs"))
 	require.NoError(t, err, string(output))
 	ctx := t.Context()
 	hash := sha256.Sum256(data)
@@ -122,7 +113,7 @@ func TestImporterOneFilePerOwner(t *testing.T) {
 		read := ycrdt.NewDoc("read-saved-board")
 		require.NoError(t, ycrdt.ApplyUpdateV2(read, f.storedObject(t, saved), nil))
 		require.Equal(t, file.String(), read.GetMap("files").Get("asset"))
-		require.Equal(t, missing.String(), read.GetMap("files").Get("missing"))
+		require.Nil(t, read.GetMap("files").Get("missing"), "a missing placement cannot leave the original ID")
 		require.Equal(t, external, read.GetMap("files").Get("external"))
 		require.Equal(t, asset.String(), read.GetMap("notes").Get("legacy-id"))
 		read.Destroy()
@@ -141,11 +132,12 @@ func TestImporterOneFilePerOwner(t *testing.T) {
 		linkOwner, answerImage, unused, temporary, user, linkOnly, missing, proper).Scan(&ok))
 	require.True(t, ok)
 	var question string
-	require.NoError(t, f.target.QueryRow(ctx, `SELECT m.answers->0->>'question',
+	var copiedID uuid.UUID
+	require.NoError(t, f.target.QueryRow(ctx, `SELECT m.answers->0->>'question', copied.id,
  m.answers->0->>'value'='![answer](/api/files/'||copied.id::text||')' AND (m.answers->0->>'sort_order')::integer=-2
  FROM membership_request m JOIN file copied ON copied.owner_entity_id=m.id
- JOIN file original ON original.id=$2 AND original.content_hash=copied.content_hash WHERE m.id=$1`, request.ID, answerImage).Scan(&question, &ok))
-	require.Equal(t, answer, question)
+ JOIN file original ON original.id=$2 AND original.content_hash=copied.content_hash WHERE m.id=$1`, request.ID, answerImage).Scan(&question, &copiedID, &ok))
+	require.Equal(t, "![answer](/api/files/"+copiedID.String()+")", question)
 	require.True(t, ok)
 	var report struct{ Counts receipt.Report }
 	raw, err := os.ReadFile(f.output)

@@ -1,0 +1,7 @@
+{{define "invitation_received"}}{{template "email_open" .}}Hi {{.FirstName}},<br>
+          <a href="{{.AuthorURL}}">{{.Author.FirstName}}</a> has invited you to join {{.Subject.DisplayName}}.
+          <br>
+          <pre><i>{{.Message}}</i></pre>
+          <br>
+          <a class="action-button" href="{{.SubjectURL}}">click here to accept or decline</a><br><br>
+        {{template "email_footer" .}}{{end}}

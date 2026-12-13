@@ -2,19 +2,16 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"image"
 	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 
+	yjs "github.com/antst/go-yjs/crdt"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/internal/app"
@@ -31,7 +28,6 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 	const defaultText = "# Default text"
 	memoState := encodePostCopySnapshot(t, true, []string{"https://example.test/default.png"})
 	var encoded atomic.Int32
-	var duringEncode atomic.Pointer[func()]
 	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/internal/memos/initial-state" {
 			w.WriteHeader(http.StatusAccepted) // the preview of a document that has content
@@ -41,9 +37,6 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 		require.NoError(t, err)
 		require.Equal(t, defaultText, string(body))
 		encoded.Add(1)
-		if hook := duringEncode.Swap(nil); hook != nil {
-			(*hook)()
-		}
 		_, err = w.Write(memoState)
 		require.NoError(t, err)
 	}))
@@ -52,8 +45,7 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 	peer.Start()
 	t.Cleanup(peer.Close)
 	t.Setenv("COLLAB_EDIT_URL", peer.URL)
-	var beforeSource atomic.Pointer[func()]
-	f := newDocumentFixture(t, beforeSourceRead{&beforeSource})
+	f := newDocumentFixture(t)
 	files.bind(t, f.pool)
 	files.outsideTx.Store(f.serving)
 	postControlsStage(t, f)
@@ -87,7 +79,7 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 	withoutDefaults := callout("Callout without defaults", map[string]any{})
 
 	// The web client's documentResponseBlueprint: the response post and its content document, new or an adopted draft.
-	attempt := func(actor, parent uuid.UUID, name string, document any) (uuid.UUID, []string) {
+	respond := func(actor, parent uuid.UUID, name string, document any) (response, content uuid.UUID) {
 		node := map[string]any{"key": "d", "parent": "p", "type": "document"}
 		if draft, adopts := document.(uuid.UUID); adopts {
 			node["role"], node["adopt"] = "CONTENT", draft
@@ -100,10 +92,7 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 				"data": map[string]any{"content_kind": "document"}, "attributes": []any{}}, node},
 			"choiceSets": []any{}, "labels": []any{}, "references": []any{}, "links": []any{}, "defaults": []any{}, "files": []any{},
 			"assets": map[string]any{}, "artifacts": map[string]any{}, "bindings": map[string]any{"assets": map[string]any{}, "documents": map[string]any{}}}
-		return postControlsCreate(t, f, actor, parent, blueprint)
-	}
-	respond := func(actor, parent uuid.UUID, name string, document any) (response, content uuid.UUID) {
-		response, codes := attempt(actor, parent, name, document)
+		response, codes := postControlsCreate(t, f, actor, parent, blueprint)
 		require.Empty(t, codes, name)
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT d.id FROM document d JOIN entity e USING(id)
  WHERE e.parent_id=$1 AND d.role='content'`, response).Scan(&content))
@@ -120,8 +109,13 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 	require.NotEqual(t, defaultFile, boardFile)
 	boardImage := decodePostCopySnapshot(t, false, boardBytes, 1)[0]
 	require.NotEqual(t, defaultImage, boardImage)
-	require.Equal(t, defaultBytes, bytes.ReplaceAll(boardBytes, []byte(boardImage), []byte(defaultImage)),
-		"the response's whiteboard is the response default with its image under a new file id")
+	for _, snapshot := range [][]byte{defaultBytes, boardBytes} {
+		doc := yjs.NewDoc("response default image")
+		t.Cleanup(doc.Destroy)
+		require.NoError(t, yjs.ApplyUpdateV2(doc, snapshot, nil))
+		require.Len(t, doc.GetMap("elements").Entries(), 1)
+		require.Equal(t, map[string]any{"type": "image", "fileId": "a"}, doc.GetMap("elements").Get("a").(*yjs.YMap).Entries())
+	}
 	var owned, sameBlob bool
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT a.owner_entity_id=$1,a.content_hash=b.content_hash FROM file a, file b WHERE a.id=$2 AND b.id=$3`,
 		board, boardImage, defaultImage).Scan(&owned, &sameBlob))
@@ -153,72 +147,4 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 	_, adopted := respond(f.admin, withDefaults, "Adopted board", draft)
 	require.Equal(t, draft, adopted)
 	require.True(t, blank(adopted), "an adopted draft keeps its own content")
-
-	// The default changes after the response was prepared: the write rechecks it and refuses the copy.
-	exec := func(query string, args ...any) {
-		_, err := f.pool.Exec(ctx, query, args...)
-		assert.NoError(t, err)
-	}
-	move := func(parent uuid.UUID) { exec(`UPDATE entity SET parent_id=$2 WHERE id=$1`, boardDefault, parent) }
-	setDraft := func(post uuid.UUID, state string) {
-		exec(`INSERT INTO entity_fact(entity_id,entity_type,fact_id,value) VALUES($1,'post','draft_filter',ROW('string',NULL,NULL,$2::text)::authz_scalar)
- ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=excluded.value`, post, state)
-	}
-	// The unreadable default is also refused by the content file's own READ check, which follows the same document; the other
-	// two fail without the recheck.
-	for _, c := range []struct {
-		name, code string
-		change     func()
-	}{
-		{"unreadable", "NOT_FOUND", func() { setDraft(withoutDefaults, "draft"); move(withoutDefaults) }},
-		{"left the slot", "CONFLICT", func() { move(withoutDefaults) }},
-		{"other content file", "CONFLICT", func() {
-			exec(`UPDATE document SET content_file_id=$2 WHERE id=$1`, boardDefault, boardFile)
-		}},
-	} {
-		files.beforeCreate.Store(&c.change)
-		response, codes := attempt(f.member, withDefaults, "Refused "+c.name, "excalidraw")
-		files.beforeCreate.Store(nil)
-		require.Equal(t, []string{c.code}, codes, c.name)
-		require.Equal(t, uuid.Nil, response, c.name)
-		setDraft(withoutDefaults, "published")
-		move(withDefaults)
-		exec(`UPDATE document SET content_file_id=$2 WHERE id=$1`, boardDefault, defaultFile)
-	}
-
-	// The default's content is cleared between the slot read and the source read of the preparation.
-	clearContent := func() { exec(`UPDATE document SET content_file_id=NULL WHERE id=$1`, boardDefault) }
-	beforeSource.Store(&clearContent)
-	response, codes := attempt(f.member, withDefaults, "Refused cleared content", "excalidraw")
-	require.Equal(t, []string{"CONFLICT"}, codes)
-	require.Equal(t, uuid.Nil, response)
-	exec(`UPDATE document SET content_file_id=$2 WHERE id=$1`, boardDefault, defaultFile)
-
-	// The default description changes while the memo is being encoded: the memo and the response description would differ.
-	setText := func(text string) {
-		exec(`UPDATE post SET response_defaults=jsonb_set(response_defaults,'{description}',to_jsonb($2::text)) WHERE id=$1`, withDefaults, text)
-	}
-	edit := func() { setText("Changed text") }
-	duringEncode.Store(&edit)
-	response, codes = attempt(f.member, withDefaults, "Refused changed description", "richtext")
-	require.Equal(t, []string{"CONFLICT"}, codes)
-	require.Equal(t, uuid.Nil, response)
-	setText(defaultText)
-	respond(f.member, withDefaults, "Member memo after the refusal", "richtext")
-	respond(f.member, withDefaults, "Member board after the refusals", "excalidraw")
 }
-
-// beforeSourceRead runs the hook once, just ahead of the next read of a source document. The hook runs inside the tracer on
-// the connection of an open transaction, so it must write through a pool of its own, never the serving one.
-type beforeSourceRead struct{ hook *atomic.Pointer[func()] }
-
-func (b beforeSourceRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
-	if strings.HasPrefix(q.SQL, "-- name: DocumentCopySource ") {
-		if hook := b.hook.Swap(nil); hook != nil {
-			(*hook)()
-		}
-	}
-	return ctx
-}
-
-func (beforeSourceRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}

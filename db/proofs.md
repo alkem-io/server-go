@@ -765,8 +765,7 @@ table. Scopes are the `api_key.scopes` array. `key_hash` is the SHA-256 of the k
 An entity-owned encrypted secret: `owner_entity_id`, `kind`, `ciphertext` and rotation time. The ciphertext is
 one key-version byte, a 12-byte nonce and the AES-256-GCM ciphertext with tag. The additional data is the
 secret row's UUID, which binds the value to its row. The key never reaches PostgreSQL. `internal/secretbox` is
-the one codec. Keys are configured by `SECRETBOX_KEYS` and `SECRETBOX_ACTIVE_VERSION`: earlier versions stay
-readable and new writes use the active version.
+the one codec. `ENCRYPTION_KEY` supplies one base64-encoded 32-byte key, recorded as version 1 in the envelope.
 
 ### Organization settings
 

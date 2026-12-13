@@ -169,7 +169,7 @@ Seeded roles on the main resource types:
 | space | `member` | Entry role. Users may join, apply or be invited; other actor types are invited. In a subspace the holder must also be a member of the parent. Grant `ASSIGN`, revoke `GRANT`. |
 | space | `lead` | Requires `member`. Maximum 2 users, 1 virtual contributor, and 2 organizations at top level or 9 in a subspace. |
 | space | `admin` | Requires `member`. |
-| space | `invitee`, `inviter` | `invitee` is given with an open invitation. |
+| space | `invitee`, `inviter` | `invitee` is given with an open invitation. `inviter` is given to an admin of a subspace on its parent space, with the first admin credential on a child of that parent, and removed with the last. The parent's `subspace_invites` setting decides whether it lets the holder invite. |
 | space, post, document | `guest-viewer`, `guest-contributor` | Guest actors only. |
 | organization | `associate` | Entry role. Users apply or are invited. |
 | organization | `admin` | Requires `associate`. Maximum 6. |
@@ -258,7 +258,7 @@ A request stores the roles it is for (the entry role first), a welcome message o
 | `invited`, `accepting` | `CANCEL` | `cancelled` | `DELETE` |
 | `rejected` | `ARCHIVE` | `archived` | `UPDATE` |
 
-Acceptance grants the entry role, then each extra role. An extra role that cannot be granted is recorded in `withheld_roles` with a reason (`role_limits`, `standing_lost`, `self_offer`, `offerer_deleted`) and the acceptance still succeeds. The seeded rules give the accept privilege to the admins of the invited actor's account: a user for itself, an organization's admins and owners for the organization.
+Acceptance grants the entry role, then each extra role. An extra role that cannot be granted is recorded in `withheld_roles` with a reason (`role_limits`, `standing_lost`, `self_offer`, `offerer_deleted`) and the acceptance still succeeds. On an organization the offered extra roles are granted only while the offering actor still holds `INVITE` on it (its admins and owners, and Support); otherwise they are withheld as `standing_lost`. The seeded rules give the accept privilege to the admins of the invited actor's account: a user for itself, an organization's admins and owners for the organization.
 
 `resendInvitation(id)` sends a pending email invitation again, under `INVITE` and a per recipient rate limit. `requests(resource | actor, state)` pages requests, and `Viewer.pendingInvitations` and `Viewer.pendingApplications` list the caller's own open ones, including invitations to actors the caller acts for.
 
@@ -268,7 +268,7 @@ An applicant may withdraw a new application through `respondToRequest(id, "cance
 
 ### Offers
 
-An offer is a bearer invitation (`OfferService` in `internal/app/offer.go`). `createOffer(target, role, expiresAt, useLimit)` returns a token once; only its SHA-256 hash is stored. Whoever presents the token receives the role on the target, with the offer's expiry and within its use limit. An anonymous bearer first gets a `guest` actor and a guest session. When that visitor later signs in, the guest's grants move to the user. `revokeOffer(id)` cancels the offer under `DELETE` on it.
+An offer is a bearer invitation (`OfferService` in `internal/app/offer.go`). `createOffer(target, role, expiresAt, useLimit)` returns a token once; only its SHA-256 hash is stored. Whoever presents the token receives the role on the target, with the offer's expiry and within its use limit. A role that requires the target's entry role (an admin, lead or owner) comes with it, as in an accepted invitation, and only while the offer's issuer still holds `INVITE` on the target; otherwise, when the role's maximum is reached, or when the bearer is the issuer, the bearer gets the entry role alone. A bearer's roles from one offer count as one use. An anonymous bearer first gets a `guest` actor and a guest session. When that visitor later signs in, the guest's grants move to the user. `revokeOffer(id)` cancels the offer under `DELETE` on it.
 
 ### A space as a member of another space
 

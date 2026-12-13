@@ -1,0 +1,9 @@
+{{define "user_contact"}}{{template "email_open" .}}Hi {{.FirstName}},<br><br>
+          {{.Author.DisplayName}} has sent you a message:
+          <br>
+          <pre><i>{{.Message}}</i></pre>
+          <br>
+          {{if .ReplyTo}}You can reply to this email to communicate directly with {{.Author.FirstName}}. Please note that your email address will become visible to the recipient.
+          <br><br>{{end}}
+
+        {{template "email_footer" .}}{{end}}

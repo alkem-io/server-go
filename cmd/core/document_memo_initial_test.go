@@ -22,7 +22,6 @@ func TestCreateMemoWithInitialMarkdownOverHTTP(t *testing.T) {
 	files := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", files.serve(t))
 	var fixture atomic.Pointer[documentFixture]
-	var source atomic.Pointer[[]byte]
 	var encoded, previewed atomic.Int32
 	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, 2, r.ProtoMajor)
@@ -32,7 +31,10 @@ func TestCreateMemoWithInitialMarkdownOverHTTP(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, string(body), "# Initial text")
 			encoded.Add(1)
-			_, err = w.Write(*source.Load())
+			_, destinations, _ := strings.Cut(string(body), "![](")
+			locator, _, _ := strings.Cut(destinations, ")")
+			require.True(t, strings.HasPrefix(locator, "/api/files/"))
+			_, err = w.Write(encodePostCopySnapshot(t, true, []string{locator, "https://example.test/asset"}))
 			require.NoError(t, err)
 		default:
 			id := uuid.MustParse(strings.Split(r.URL.Path, "/")[3])
@@ -67,10 +69,8 @@ func TestCreateMemoWithInitialMarkdownOverHTTP(t *testing.T) {
 	require.NoError(t, err)
 	link := "/api/files/" + imageID.String()
 	missing := "/api/files/" + uuid.NewString()
-	external := "https://example.test/asset/" + imageID.String()
+	external := "https://example.test/asset"
 	private := "/api/files/" + privateID.String()
-	snapshot := encodePostCopySnapshot(t, true, []string{link, missing, external, private})
-	source.Store(&snapshot)
 	input := map[string]any{"parent": f.space, "docType": "RICHTEXT", "displayName": "Initial memo", "draft": true, "draftPurpose": "CALLOUT_DRAFT",
 		"initialMarkdown": "# Initial text\n![](" + link + ") ![](" + missing + ") ![](" + external + ") ![](" + private + ")"}
 	_, codes := f.createDocument(t, f.outsider, input)
@@ -79,6 +79,10 @@ func TestCreateMemoWithInitialMarkdownOverHTTP(t *testing.T) {
 	require.Zero(t, previewed.Load())
 	require.EqualValues(t, 2, files.creates.Load())
 
+	_, codes = f.createDocument(t, f.admin, input)
+	require.Equal(t, []string{"VALIDATION"}, codes)
+	require.Zero(t, encoded.Load(), "unavailable file references are refused before encoding")
+	input["initialMarkdown"] = "# Initial text\n![](" + link + ") ![](" + external + ")"
 	files.refuse.Store(http.StatusServiceUnavailable)
 	_, codes = f.createDocument(t, f.admin, input)
 	require.Equal(t, []string{"UNAVAILABLE"}, codes)
@@ -97,8 +101,8 @@ func TestCreateMemoWithInitialMarkdownOverHTTP(t *testing.T) {
 	require.EqualValues(t, 2, encoded.Load())
 	require.EqualValues(t, 1, previewed.Load())
 	_, persisted := readPostCopySnapshot(t, f, ctx, memo)
-	images := decodePostCopySnapshot(t, true, persisted, 4)
-	require.Equal(t, []string{missing, external, private}, images[1:])
+	images := decodePostCopySnapshot(t, true, persisted, 2)
+	require.Equal(t, []string{external}, images[1:])
 	managed := uuid.MustParse(strings.TrimPrefix(images[0], "/api/files/"))
 	require.NotEqual(t, imageID, managed)
 	var owned bool

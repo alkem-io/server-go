@@ -469,6 +469,7 @@ type ComplexityRoot struct {
 		Can                  func(childComplexity int) int
 		ContentFile          func(childComplexity int) int
 		ContentVersion       func(childComplexity int) int
+		CreatedBy            func(childComplexity int) int
 		DocType              func(childComplexity int) int
 		DraftExpiresAt       func(childComplexity int) int
 		Engine               func(childComplexity int) int
@@ -476,6 +477,7 @@ type ComplexityRoot struct {
 		ID                   func(childComplexity int) int
 		Offers               func(childComplexity int) int
 		Preview              func(childComplexity int) int
+		PreviewSettings      func(childComplexity int) int
 		Role                 func(childComplexity int) int
 		SaveServiceAvailable func(childComplexity int) int
 		URL                  func(childComplexity int) int
@@ -1125,6 +1127,18 @@ type ComplexityRoot struct {
 		Role            func(childComplexity int) int
 		SettingsSchema  func(childComplexity int) int
 		Templatable     func(childComplexity int) int
+	}
+
+	PreviewCoordinates struct {
+		Height func(childComplexity int) int
+		Width  func(childComplexity int) int
+		X      func(childComplexity int) int
+		Y      func(childComplexity int) int
+	}
+
+	PreviewSettings struct {
+		Coordinates func(childComplexity int) int
+		Mode        func(childComplexity int) int
 	}
 
 	PromoteResult struct {
@@ -3419,6 +3433,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Document.ContentVersion(childComplexity), true
+	case "Document.createdBy":
+		if e.ComplexityRoot.Document.CreatedBy == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Document.CreatedBy(childComplexity), true
 	case "Document.docType":
 		if e.ComplexityRoot.Document.DocType == nil {
 			break
@@ -3461,6 +3481,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Document.Preview(childComplexity), true
+	case "Document.previewSettings":
+		if e.ComplexityRoot.Document.PreviewSettings == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Document.PreviewSettings(childComplexity), true
 	case "Document.role":
 		if e.ComplexityRoot.Document.Role == nil {
 			break
@@ -6724,6 +6750,44 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.ComplexityRoot.PostKindInfo.Templatable(childComplexity), true
 
+	case "PreviewCoordinates.height":
+		if e.ComplexityRoot.PreviewCoordinates.Height == nil {
+			break
+		}
+
+		return e.ComplexityRoot.PreviewCoordinates.Height(childComplexity), true
+	case "PreviewCoordinates.width":
+		if e.ComplexityRoot.PreviewCoordinates.Width == nil {
+			break
+		}
+
+		return e.ComplexityRoot.PreviewCoordinates.Width(childComplexity), true
+	case "PreviewCoordinates.x":
+		if e.ComplexityRoot.PreviewCoordinates.X == nil {
+			break
+		}
+
+		return e.ComplexityRoot.PreviewCoordinates.X(childComplexity), true
+	case "PreviewCoordinates.y":
+		if e.ComplexityRoot.PreviewCoordinates.Y == nil {
+			break
+		}
+
+		return e.ComplexityRoot.PreviewCoordinates.Y(childComplexity), true
+
+	case "PreviewSettings.coordinates":
+		if e.ComplexityRoot.PreviewSettings.Coordinates == nil {
+			break
+		}
+
+		return e.ComplexityRoot.PreviewSettings.Coordinates(childComplexity), true
+	case "PreviewSettings.mode":
+		if e.ComplexityRoot.PreviewSettings.Mode == nil {
+			break
+		}
+
+		return e.ComplexityRoot.PreviewSettings.Mode(childComplexity), true
+
 	case "PromoteResult.id":
 		if e.ComplexityRoot.PromoteResult.ID == nil {
 			break
@@ -9448,6 +9512,8 @@ type Document implements Node {
   engine: String! @documentField
   role: DocRole! @documentField
   about: About @documentField
+  createdBy: Actor @documentField
+  previewSettings: PreviewSettings @documentField
   contentVersion: Int! @documentField
   contentFile: File @documentField
   preview: File @documentField
@@ -9462,6 +9528,11 @@ type Document implements Node {
   # the valid ones and the caller's own attempts in any status, newest issuedAt first; payloadFile.url names the payload occurrence
   attestations: [Attestation!]! @documentField
 }
+
+# Whiteboard preview settings (legacy WhiteboardPreviewSettings): default mode AUTO without coordinates; written under UPDATE on the document.
+enum PreviewMode { AUTO, CUSTOM, FIXED }
+type PreviewCoordinates { x: Float!, y: Float!, width: Float!, height: Float! }
+type PreviewSettings { mode: PreviewMode!, coordinates: PreviewCoordinates }
 
 type DocumentCan {
   privileges: [String!]!
@@ -10928,6 +10999,10 @@ func (ec *executionContext) childFields_Document(ctx context.Context, field grap
 		return ec.fieldContext_Document_role(ctx, field)
 	case "about":
 		return ec.fieldContext_Document_about(ctx, field)
+	case "createdBy":
+		return ec.fieldContext_Document_createdBy(ctx, field)
+	case "previewSettings":
+		return ec.fieldContext_Document_previewSettings(ctx, field)
 	case "contentVersion":
 		return ec.fieldContext_Document_contentVersion(ctx, field)
 	case "contentFile":
@@ -11894,6 +11969,30 @@ func (ec *executionContext) childFields_PostKindInfo(ctx context.Context, field 
 		return ec.fieldContext_PostKindInfo_settingsSchema(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type PostKindInfo", field.Name)
+}
+
+func (ec *executionContext) childFields_PreviewCoordinates(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "x":
+		return ec.fieldContext_PreviewCoordinates_x(ctx, field)
+	case "y":
+		return ec.fieldContext_PreviewCoordinates_y(ctx, field)
+	case "width":
+		return ec.fieldContext_PreviewCoordinates_width(ctx, field)
+	case "height":
+		return ec.fieldContext_PreviewCoordinates_height(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type PreviewCoordinates", field.Name)
+}
+
+func (ec *executionContext) childFields_PreviewSettings(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "mode":
+		return ec.fieldContext_PreviewSettings_mode(ctx, field)
+	case "coordinates":
+		return ec.fieldContext_PreviewSettings_coordinates(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type PreviewSettings", field.Name)
 }
 
 func (ec *executionContext) childFields_PromoteResult(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -24084,6 +24183,96 @@ func (ec *executionContext) fieldContext_Document_about(_ context.Context, field
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return ec.childFields_About(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Document_createdBy(ctx context.Context, field graphql.CollectedField, obj *model.Document) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Document_createdBy(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.CreatedBy, nil
+		},
+		func(ctx context.Context, next graphql.Resolver) graphql.Resolver {
+			directive0 := next
+
+			directive1 := func(ctx context.Context) (any, error) {
+				if ec.Directives.DocumentField == nil {
+					var zeroVal model.Actor
+					return zeroVal, errors.New("directive documentField is not implemented")
+				}
+				return ec.Directives.DocumentField(ctx, obj, directive0)
+			}
+
+			next = directive1
+			return next
+		},
+		func(ctx context.Context, selections ast.SelectionSet, v model.Actor) graphql.Marshaler {
+			return ec.marshalOActor2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐActor(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Document_createdBy(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Document",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("FieldContext.Child cannot be called on type INTERFACE")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Document_previewSettings(ctx context.Context, field graphql.CollectedField, obj *model.Document) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Document_previewSettings(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.PreviewSettings, nil
+		},
+		func(ctx context.Context, next graphql.Resolver) graphql.Resolver {
+			directive0 := next
+
+			directive1 := func(ctx context.Context) (any, error) {
+				if ec.Directives.DocumentField == nil {
+					var zeroVal *model.PreviewSettings
+					return zeroVal, errors.New("directive documentField is not implemented")
+				}
+				return ec.Directives.DocumentField(ctx, obj, directive0)
+			}
+
+			next = directive1
+			return next
+		},
+		func(ctx context.Context, selections ast.SelectionSet, v *model.PreviewSettings) graphql.Marshaler {
+			return ec.marshalOPreviewSettings2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewSettings(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Document_previewSettings(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Document",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_PreviewSettings(ctx, field)
 		},
 	}
 	return fc, nil
@@ -39162,6 +39351,160 @@ func (ec *executionContext) _PostKindInfo_settingsSchema(ctx context.Context, fi
 }
 func (ec *executionContext) fieldContext_PostKindInfo_settingsSchema(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("PostKindInfo", field, false, false, "JSON")
+}
+
+func (ec *executionContext) _PreviewCoordinates_x(ctx context.Context, field graphql.CollectedField, obj *model.PreviewCoordinates) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_PreviewCoordinates_x(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.X, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v float64) graphql.Marshaler {
+			return ec.marshalNFloat2float64(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_PreviewCoordinates_x(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("PreviewCoordinates", field, false, false, "Float")
+}
+
+func (ec *executionContext) _PreviewCoordinates_y(ctx context.Context, field graphql.CollectedField, obj *model.PreviewCoordinates) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_PreviewCoordinates_y(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Y, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v float64) graphql.Marshaler {
+			return ec.marshalNFloat2float64(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_PreviewCoordinates_y(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("PreviewCoordinates", field, false, false, "Float")
+}
+
+func (ec *executionContext) _PreviewCoordinates_width(ctx context.Context, field graphql.CollectedField, obj *model.PreviewCoordinates) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_PreviewCoordinates_width(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Width, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v float64) graphql.Marshaler {
+			return ec.marshalNFloat2float64(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_PreviewCoordinates_width(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("PreviewCoordinates", field, false, false, "Float")
+}
+
+func (ec *executionContext) _PreviewCoordinates_height(ctx context.Context, field graphql.CollectedField, obj *model.PreviewCoordinates) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_PreviewCoordinates_height(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Height, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v float64) graphql.Marshaler {
+			return ec.marshalNFloat2float64(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_PreviewCoordinates_height(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("PreviewCoordinates", field, false, false, "Float")
+}
+
+func (ec *executionContext) _PreviewSettings_mode(ctx context.Context, field graphql.CollectedField, obj *model.PreviewSettings) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalNPreviewMode2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewMode(nil, field.Selections, obj.Mode)
+		if scalar != nil && scalar != graphql.Null {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_PreviewSettings_mode(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Mode, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v model.PreviewMode) graphql.Marshaler {
+			return ec.marshalNPreviewMode2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewMode(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_PreviewSettings_mode(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("PreviewSettings", field, false, false, "PreviewMode")
+}
+
+func (ec *executionContext) _PreviewSettings_coordinates(ctx context.Context, field graphql.CollectedField, obj *model.PreviewSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_PreviewSettings_coordinates(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Coordinates, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.PreviewCoordinates) graphql.Marshaler {
+			return ec.marshalOPreviewCoordinates2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewCoordinates(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_PreviewSettings_coordinates(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PreviewSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_PreviewCoordinates(ctx, field)
+		},
+	}
+	return fc, nil
 }
 
 func (ec *executionContext) _PromoteResult_id(ctx context.Context, field graphql.CollectedField, obj *model.PromoteResult) (ret graphql.Marshaler) {
@@ -55553,6 +55896,16 @@ func (ec *executionContext) _Document(ctx context.Context, sel ast.SelectionSet,
 			if out.Values[i] == graphql.RequiredNull {
 				atomic.AddUint32(&out.Invalids, 1)
 			}
+		case "createdBy":
+			out.Values[i] = ec._Document_createdBy(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "previewSettings":
+			out.Values[i] = ec._Document_previewSettings(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
 		case "contentVersion":
 			out.Values[i] = ec._Document_contentVersion(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -59898,6 +60251,92 @@ func (ec *executionContext) _PostKindInfo(ctx context.Context, sel ast.Selection
 			}
 		case "settingsSchema":
 			out.Values[i] = ec._PostKindInfo_settingsSchema(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
+var previewCoordinatesImplementors = []string{"PreviewCoordinates"}
+
+func (ec *executionContext) _PreviewCoordinates(ctx context.Context, sel ast.SelectionSet, obj *model.PreviewCoordinates) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, previewCoordinatesImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("PreviewCoordinates")
+		case "x":
+			out.Values[i] = ec._PreviewCoordinates_x(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "y":
+			out.Values[i] = ec._PreviewCoordinates_y(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "width":
+			out.Values[i] = ec._PreviewCoordinates_width(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "height":
+			out.Values[i] = ec._PreviewCoordinates_height(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
+var previewSettingsImplementors = []string{"PreviewSettings"}
+
+func (ec *executionContext) _PreviewSettings(ctx context.Context, sel ast.SelectionSet, obj *model.PreviewSettings) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, previewSettingsImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("PreviewSettings")
+		case "mode":
+			out.Values[i] = ec._PreviewSettings_mode(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "coordinates":
+			out.Values[i] = ec._PreviewSettings_coordinates(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
@@ -65068,6 +65507,16 @@ func (ec *executionContext) marshalNPostStatus2githubᚗcomᚋalkemᚑioᚋserve
 	return v
 }
 
+func (ec *executionContext) unmarshalNPreviewMode2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewMode(ctx context.Context, v any) (model.PreviewMode, error) {
+	var res model.PreviewMode
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNPreviewMode2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewMode(ctx context.Context, sel ast.SelectionSet, v model.PreviewMode) graphql.Marshaler {
+	return v
+}
+
 func (ec *executionContext) marshalNPromoteResult2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPromoteResult(ctx context.Context, sel ast.SelectionSet, v *model.PromoteResult) graphql.Marshaler {
 	if v == nil {
 		if ctx != nil {
@@ -66870,6 +67319,20 @@ func (ec *executionContext) marshalOPostOrder2ᚖgithubᚗcomᚋalkemᚑioᚋser
 		return graphql.Null
 	}
 	return v
+}
+
+func (ec *executionContext) marshalOPreviewCoordinates2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewCoordinates(ctx context.Context, sel ast.SelectionSet, v *model.PreviewCoordinates) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return ec._PreviewCoordinates(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalOPreviewSettings2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewSettings(ctx context.Context, sel ast.SelectionSet, v *model.PreviewSettings) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return ec._PreviewSettings(ctx, sel, v)
 }
 
 func (ec *executionContext) marshalOReactor2ᚕgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐReactorᚄ(ctx context.Context, sel ast.SelectionSet, v []model.Reactor) graphql.Marshaler {

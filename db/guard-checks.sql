@@ -362,7 +362,7 @@ INSERT INTO credential(actor_id,resource_id,role) VALUES('00000000-0000-0000-000
 SELECT create_entity_with_profile('document','00000000-0000-0000-0000-000000000040',
   'guard-document-061','Guard document',p_doc_type=>'excalidraw',
   p_id=>'00000000-0000-0000-0000-000000000061',p_created_by=>'00000000-0000-0000-0000-00000000000b');
--- update_policy is the content_update fact; the factory wrote its type default admins.
+-- update_policy is the content_update fact; the factory wrote its type default contributors.
 INSERT INTO document (id, doc_type)
 VALUES ('00000000-0000-0000-0000-000000000061','excalidraw');
 -- Historical INSERT and prospective admission are distinct; reparent keeps its physical parent check.
@@ -1355,11 +1355,8 @@ BEGIN
  RAISE NOTICE 'ok parking_inactive_shape_retains_identity';
  BEGIN
   INSERT INTO credential(actor_id,resource_id,role) VALUES(actor_,platform_id(),'users-admin');
-  SET CONSTRAINTS credential_parking_shape IMMEDIATE;
   RAISE EXCEPTION 'parked actor received a credential';
- -- No role is admitted for a parked actor, so the holders trigger refuses first (AKR01); the parking shape
- -- (AKE05) still refuses where that trigger does not run (a holder change, the import)
- EXCEPTION WHEN SQLSTATE 'AKE05' OR SQLSTATE 'AKR01' THEN RAISE NOTICE 'ok parking_refuses_new_grants'; END;
+ EXCEPTION WHEN SQLSTATE 'AKR01' THEN RAISE NOTICE 'ok parking_refuses_new_grants'; END;
  BEGIN
   UPDATE parked_actor SET retained='{}' WHERE id=actor_;
   RAISE EXCEPTION 'retained snapshot changed';

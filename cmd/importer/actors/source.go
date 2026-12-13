@@ -31,6 +31,7 @@ type User struct {
 	SourceProfileID             uuid.UUID  `json:"-"`
 	AccountProfileID            *uuid.UUID `json:"-"`
 	UpdatedAt, AccountUpdatedAt time.Time
+	RoleCredentials             int64 `json:"-"`
 }
 
 // ReadUsers prepares admitted identities without creating target graphs or bindings.

@@ -157,7 +157,7 @@ func TestIdentityCaptureBootstrapRequiresItsDependencies(t *testing.T) {
 func TestIdentityCaptureBootstrapUsesOneWriteTransactionAndNoHistoricalFacts(t *testing.T) {
 	service, repo, provider, source := newBootstrap(t)
 	fresh := *provider.observed[0]
-	fresh.EmailVerified, fresh.Terms = true, true
+	fresh.EmailVerified, fresh.Terms = true, new(true)
 	cursor := source.generations[0].Add(time.Hour)
 	fresh.PasswordCredentialUpdatedAt = &cursor
 	provider.observed = []*identity.Identity{&fresh}

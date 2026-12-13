@@ -24,6 +24,31 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
+func TestIdentityReadsLegacyOIDCTraits(t *testing.T) {
+	for _, tt := range []struct {
+		json string
+		want *bool
+	}{
+		{`" YeS "`, new(true)},
+		{`"0"`, new(false)},
+		{`false`, new(false)},
+		{`1`, nil},
+		{`null`, nil},
+	} {
+		t.Run(tt.json, func(t *testing.T) {
+			id := uuid.New()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"id":%q,"traits":{"display_name":"Ada","accepted_terms":%s}}`, id, tt.json)
+			}))
+			defer server.Close()
+			observed, err := kratos.NewClient(server.URL, server.URL).Identity(t.Context(), id)
+			require.NoError(t, err)
+			require.Equal(t, "Ada", observed.DisplayName)
+			require.Equal(t, tt.want, observed.Terms)
+		})
+	}
+}
+
 func TestIdentityReadsRedactedCredentialMetadata(t *testing.T) {
 	id := uuid.New()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -44,7 +69,7 @@ func TestIdentityReadsRedactedCredentialMetadata(t *testing.T) {
 	require.Equal(t, "First", observed.FirstName)
 	require.Equal(t, "Last", observed.LastName)
 	require.Equal(t, "active", observed.State)
-	require.True(t, observed.Terms)
+	require.Equal(t, new(true), observed.Terms)
 	require.False(t, observed.EmailVerified)
 	require.Equal(t, time.Date(2026, 10, 22, 9, 0, 0, 0, time.UTC), *observed.PasswordCredentialUpdatedAt)
 	require.Equal(t, time.Date(2026, 10, 22, 10, 0, 0, 0, time.UTC), observed.UpdatedAt)

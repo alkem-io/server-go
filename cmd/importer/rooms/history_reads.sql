@@ -119,8 +119,13 @@ DECLARE import_history_report CURSOR FOR WITH event_counts AS (
   'MSG01/polls_not_imported_by_design',jsonb_build_object('Read',$1::jsonb->'polls_omitted','Skipped',$1::jsonb->'polls_omitted'),
   'MSG01/parked_sender',(SELECT jsonb_build_object('Written',count(*),'AlteredIDs',array_agg(id ORDER BY id))
    FROM parked_actor WHERE reason='legacy message sender absent'),
-  'FIL04/message_media',(SELECT jsonb_build_object('Read',count(*),'Written',count(m.message_id),
-  'Skipped',count(*)-count(m.message_id)) FROM import_history h LEFT JOIN import_message_ids m USING(event_id) WHERE h.kind='media'),
+  'FIL04/message_media',(SELECT jsonb_build_object(
+   'Read',count(*),'Written',count(m.message_id) FILTER(WHERE removed.id IS NULL),
+   'Skipped',count(*)-count(m.message_id) FILTER(WHERE removed.id IS NULL),
+   'Refusals',jsonb_build_object('unavailable_locator',jsonb_build_object(
+    'Count',count(removed.id),'SourceEventKeys',array_agg(removed.event_id ORDER BY removed.event_id) FILTER(WHERE removed.id IS NOT NULL))))
+   FROM import_history h LEFT JOIN import_message_ids m USING(event_id)
+   LEFT JOIN import_removed_message_media removed ON removed.id=m.message_id WHERE h.kind='media'),
  'FIL04/message_copies',(SELECT jsonb_build_object('Written',count(DISTINCT h.file_id),
   'AlteredIDs',array_agg(DISTINCT h.file_id ORDER BY h.file_id))
   FROM import_history_admitted h JOIN import_history_media m USING(event_id)
@@ -139,7 +144,8 @@ DECLARE import_history_report CURSOR FOR WITH event_counts AS (
    SELECT jsonb_object_agg(refusal,jsonb_build_object('Count',n))
     FROM (SELECT refusal,count(*) n FROM import_favourites WHERE refusal IS NOT NULL GROUP BY refusal) f),'{}'))
    FROM import_favourites),
-  'EXT01/unmapped_rooms',jsonb_build_object('Skipped',jsonb_array_length($1::jsonb->'unknown_rooms'),'SkippedIDs',$1::jsonb->'unknown_rooms'),
+  'EXT01/unmapped_rooms',jsonb_build_object('Skipped',jsonb_array_length($1::jsonb->'unknown_rooms'),
+   'SkippedIDs',$1::jsonb->'unknown_rooms','FailureReasons',$1::jsonb->'unknown_room_reasons'),
   'MSG01/read_state/source_consumed',(SELECT jsonb_build_object('Read',count(*)) FROM read_outcomes WHERE consumed),
   'MSG01/read_state/reanchored',(SELECT jsonb_build_object('Written',count(*),'SourceEventKeys',array_agg(source_key ORDER BY source_key))
    FROM import_read_marker_writes WHERE reanchored),

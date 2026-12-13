@@ -1,0 +1,15 @@
+{{define "footer"}}
+{{if .Preferences}}
+  <span style="padding: 15px 0; color: #a9a9a9;">
+  Would you like to change your notification preferences? Change the settings <a
+  style="
+    color: #a9a9a9;
+    text-decoration: underline;
+  "
+  href="{{.Preferences}}"
+  alt="Notification settings"
+  >here</a>.
+  </span>
+{{end}}
+{{end}}
+{{define "digest_rows"}}{{range .UnreadRooms}}<div style="padding: 4px 0;"><a style="color: #1d384a; text-decoration: underline;" href="{{$.SubjectURL}}/?chat={{.ID}}"><b>{{.Name}}</b> — {{.Count}}</a></div>{{end}}{{end}}

@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -71,7 +72,7 @@ func decodeAuthzCheck[T any](w http.ResponseWriter, r *http.Request, request *T)
 
 func answerAuthzCheck(w http.ResponseWriter, allowed bool, err error) {
 	switch {
-	case err == nil && !allowed:
+	case (err == nil && !allowed) || errors.Is(err, domain.ErrForbidden):
 		writeJSON(w, http.StatusForbidden, app.FileCoreError{Code: "FORBIDDEN"})
 	case err == nil:
 		writeJSON(w, http.StatusOK, app.FileAccessResult{Allowed: true})
@@ -82,4 +83,28 @@ func answerAuthzCheck(w http.ResponseWriter, allowed bool, err error) {
 	default:
 		writeJSON(w, http.StatusServiceUnavailable, app.FileCoreError{Code: "UNAVAILABLE"})
 	}
+}
+
+// CollaborationFileRoutes is served only on Core's private listener. The collaboration service
+// supplies the gateway-authenticated actor; admission rechecks their document write and file reads.
+func CollaborationFileRoutes(r chi.Router, place func(context.Context, app.CollaborationFilePlacement) (map[uuid.UUID]uuid.UUID, error)) {
+	r.Post("/internal/collaboration/file-references", func(w http.ResponseWriter, r *http.Request) {
+		var request app.CollaborationFilePlacement
+		if !decodeAuthzCheck(w, r, &request) {
+			return
+		}
+		if forwardsCredential(r) {
+			writeJSON(w, http.StatusBadRequest, app.FileCoreError{Code: "INVALID"})
+			return
+		}
+		files, err := place(r.Context(), request)
+		switch {
+		case err == nil:
+			writeJSON(w, http.StatusOK, files)
+		case errors.Is(err, domain.ErrInvalid):
+			writeJSON(w, http.StatusBadRequest, app.FileCoreError{Code: "INVALID", Message: err.Error()})
+		default:
+			answerAuthzCheck(w, false, err)
+		}
+	})
 }

@@ -39,7 +39,7 @@ import (
 // free internal listener address.
 func fileEnv(t *testing.T) *httpadapter.UploadTokenCodec {
 	t.Helper()
-	t.Setenv("FILE_INTERNAL_ADDRESS", reserveAddress(t))
+	t.Setenv("FILE_INTERNAL_ADDRESS", freeAddress(t))
 	t.Setenv("FILE_REPLICA_INTERVAL", "10s")
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
@@ -97,6 +97,40 @@ func putNamedFile(t *testing.T, target, token, mime, disposition string, content
 	return reply
 }
 
+// TestUploadNameDecodesTheClientsFilename covers the filename* that encodeURIComponent builds, with the characters it leaves
+// raw, and the plain form; an undecodable or unstorable name is refused.
+func TestUploadNameDecodesTheClientsFilename(t *testing.T) {
+	for disposition, want := range map[string]string{
+		`attachment; filename*=UTF-8''image%20(1).png`:                                    "image (1).png",
+		`attachment; filename*=UTF-8''a!~*'()b.png`:                                       "a!~*'()b.png",
+		`attachment; filename*=utf-8'de'M%C3%BCller%20%D0%BE%D1%82%D1%87%D1%91%D1%82.pdf`: "Müller отчёт.pdf",
+		`attachment; filename="image (1).png"`:                                            "image (1).png",
+		`attachment; filename=report.pdf`:                                                 "report.pdf",
+		`attachment; filename="fallback.png"; filename*=UTF-8''real%20(2).png`:            "real (2).png",
+		`attachment; filename*=UTF-8''real.png; filename="fallback.png"`:                  "real.png",
+		`attachment; Filename* = UTF-8''image%20(1).png`:                                  "image (1).png",
+		`attachment; filename="notes; filename*=draft \"1\".txt"`:                         `notes; filename*=draft "1".txt`,
+		`attachment`: "",
+		"":           "",
+	} {
+		name, err := uploadName(disposition)
+		require.NoError(t, err, disposition)
+		require.Equal(t, want, name, disposition)
+	}
+	for _, disposition := range []string{
+		`attachment; filename*=UTF-8''%ZZ.png`,
+		`attachment; FILENAME*=UTF-8''%ZZ.png`,
+		`attachment; filename*=UTF-8''%FF.png`,
+		`attachment; filename*=UTF-8''a%00b.png`,
+		`attachment; filename*=ISO-8859-1''a.png`,
+		`attachment; filename*=`,
+		`attachment; filename=`,
+	} {
+		_, err := uploadName(disposition)
+		require.Error(t, err, disposition)
+	}
+}
+
 // TestUploadStoresTheTicketFileOnce runs core's requestUpload against the shared database, then the browser's PUT through
 // the running file container: the bytes land on a storage target at aa/bb/<blob name>, a retry answers the same file, and an unfinished
 // request leaves no file row.
@@ -123,7 +157,7 @@ func TestUploadStoresTheTicketFileOnce(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"allowed":true}`))
 	}))
-	_, port, err := net.SplitHostPort(reserveAddress(t))
+	_, port, err := net.SplitHostPort(freeAddress(t))
 	require.NoError(t, err)
 	databaseURL, err := url.Parse(pool.Config().ConnString())
 	require.NoError(t, err)
@@ -216,9 +250,12 @@ func TestUploadStoresTheTicketFileOnce(t *testing.T) {
 	var used int64
 	require.NoError(t, pool.QueryRow(t.Context(), `SELECT sum(size) FROM file WHERE bucket_id=$1`, owner).Scan(&used))
 	require.EqualValues(t, len(content), used, "the repeated ticket charges quota once")
-	independent := putFile(t, target, second.Token, "application/pdf", content)
+	independent := putNamedFile(t, target, second.Token, "application/pdf", `attachment; filename*=UTF-8''image%20(1).png`, content)
 	require.Equal(t, http.StatusCreated, independent.status, independent.body)
 	require.Equal(t, secondClaims.FileID.String(), independent.body["id"])
+	var storedName string
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT name FROM file WHERE id=$1`, secondClaims.FileID).Scan(&storedName))
+	require.Equal(t, "image (1).png", storedName, "the browser's encodeURIComponent name is stored as chosen")
 	_, err = pool.Exec(t.Context(), `DELETE FROM file WHERE id=$1`, claims.FileID)
 	require.NoError(t, err)
 	recreated := putFile(t, target, requested.Token, "application/pdf", content)
@@ -313,10 +350,11 @@ func serveFileTestContainerLogged(t *testing.T, port string, logger *zap.Logger)
 	return base
 }
 
-// fileContainerEnv reserves the public port for an in-process server until it takes over the listener.
+// fileContainerEnv points a file container at the test database, one fs target, a stub core and the cache directory; it
+// returns the public port.
 func fileContainerEnv(t *testing.T, pool *pgxpool.Pool, storageRoot, cacheDirectory string) string {
 	t.Helper()
-	return configureFileContainer(t, pool, storageRoot, cacheDirectory, reserveAddress(t))
+	return configureFileContainer(t, pool, storageRoot, cacheDirectory, freeAddress(t))
 }
 
 // fileProcessEnv selects two distinct ports below the ephemeral range. The child binds both after the probes close.

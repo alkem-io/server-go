@@ -2,44 +2,32 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
-	"net/url"
-	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/google/uuid"
-	"github.com/yuin/goldmark/v2/ast"
-	"github.com/yuin/goldmark/v2/extension"
-	"github.com/yuin/goldmark/v2/parser"
-	"github.com/yuin/goldmark/v2/text"
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 )
 
-const filePrefix = "/api/files/"
-
-// fileLink is a file's served address (/api/files/<id>) inside text or JSON.
-var fileLink = regexp.MustCompile(filePrefix + `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
-var jsonTextString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
-
-// mentionedFiles is each file the texts name by its address, once, in order of first mention.
+// mentionedFiles keeps the relative-address classifier available to repository tests.
 func mentionedFiles(texts ...string) []uuid.UUID {
-	seen := map[uuid.UUID]bool{}
-	var files []uuid.UUID
-	for _, text := range texts {
-		mapFileText(text, func(file uuid.UUID) uuid.UUID {
-			if !seen[file] {
-				seen[file] = true
-				files = append(files, file)
-			}
-			return file
-		})
-	}
-	return files
+	return textFileIDs("", texts...)
+}
+
+func (s *BoundStore) mentionedFiles(texts ...string) []uuid.UUID {
+	return textFileIDs(s.fileOrigin, texts...)
+}
+
+func textFileIDs(origin string, texts ...string) []uuid.UUID {
+	return fileref.IDs(func(visit func(uuid.UUID) uuid.UUID) {
+		for _, value := range texts {
+			fileref.Text(value, origin, visit)
+		}
+	})
 }
 
 // CopyFiles maps existing sources to the owner's existing use or a new row on the same blob.
@@ -150,107 +138,6 @@ func admitFileCopies(rows []sqlc.CopyFilesRow) error {
 	return nil
 }
 
-// mapFileText visits canonical File addresses in prose, Markdown and decoded JSON strings.
-func mapFileText(value string, mapFile func(uuid.UUID) uuid.UUID) string {
-	if !strings.Contains(value, filePrefix) && !strings.ContainsRune(value, '\\') {
-		return value
-	}
-	if !json.Valid([]byte(value)) {
-		return mapPlainFileText(value, mapFile)
-	}
-	var result strings.Builder
-	var written int
-	for _, token := range jsonTextString.FindAllStringIndex(value, -1) {
-		var decoded string
-		_ = json.Unmarshal([]byte(value[token[0]:token[1]]), &decoded) // The valid JSON above supplies a complete string token.
-		updated := mapPlainFileText(decoded, mapFile)
-		if updated == decoded {
-			continue
-		}
-		encoded, _ := json.Marshal(updated) // A string can always be encoded.
-		result.WriteString(value[written:token[0]])
-		result.Write(encoded)
-		written = token[1]
-	}
-	if written == 0 {
-		return value
-	}
-	result.WriteString(value[written:])
-	return result.String()
-}
-
-func mapPlainFileText(value string, mapFile func(uuid.UUID) uuid.UUID) string {
-	positions := fileLink.FindAllStringIndex(value, -1)
-	if len(positions) == 0 {
-		return value
-	}
-	destinations := markdownDestinations(value)
-	var result strings.Builder
-	var written int
-	for _, position := range positions {
-		start, end := position[0], position[1]
-		if stop, destination := destinations[start]; destination {
-			if end > stop || (end < stop && !strings.ContainsRune("?#", rune(value[end]))) {
-				continue
-			}
-		} else if !startsFileLink(value, start) || (end < len(value) && !strings.ContainsRune(" \t\r\n\"'>)]}?#", rune(value[end]))) {
-			continue
-		}
-		id, _ := uuid.Parse(value[start+len(filePrefix) : end])
-		if mapped := mapFile(id); mapped != id {
-			result.WriteString(value[written:start])
-			result.WriteString(filePrefix + mapped.String())
-			written = end
-		}
-	}
-	if written == 0 {
-		return value
-	}
-	result.WriteString(value[written:])
-	return result.String()
-}
-
-// Goldmark's source indices let copies rewrite only the URL bytes, even when adjacent links have different origins.
-func markdownDestinations(value string) map[int]int {
-	if !strings.Contains(value, "](") && !strings.Contains(value, "]:") {
-		return nil
-	}
-	destinations := map[int]int{}
-	_ = ast.Walk(parser.New(parser.WithExtensions(extension.NewLinkifyParser())).Parse([]byte(value)), func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if entering {
-			var destination text.SingleLineValue
-			switch link := node.(type) {
-			case *ast.Link:
-				destination = link.Destination
-			case *ast.Image:
-				destination = link.Destination
-			}
-			if !destination.IsOwned() {
-				index := destination.Index()
-				destinations[index.Start] = index.Stop
-			}
-		}
-		return ast.WalkContinue, nil
-	})
-	return destinations
-}
-
-func startsFileLink(value string, start int) bool {
-	if start == 0 || strings.ContainsRune(" \t\r\n", rune(value[start-1])) {
-		return true
-	}
-	if !strings.ContainsRune("\"'<(", rune(value[start-1])) {
-		return false
-	}
-	prefix := value[:start]
-	word := prefix[strings.LastIndexAny(prefix, " \t\r\n")+1:]
-	if strings.ContainsRune(word, '/') {
-		return false
-	}
-	parsed, err := url.Parse(strings.TrimLeft(word, "![({<\"'"))
-	return err != nil || parsed.Scheme == ""
-}
-
 // ReadableFileSources returns the admitted inputs in request order. A user-facing
 // write can reuse the same decision when a file appears in multiple carriers.
 func (s *BoundStore) ReadableFileSources(ctx context.Context, files []uuid.UUID) ([]uuid.UUID, error) {
@@ -290,28 +177,35 @@ type textFileCopyKey struct {
 
 // copyTextFiles prepares one file use per owner and source. Fields authored in the same transaction share their copy.
 func (s *BoundStore) copyTextFiles(ctx context.Context, owner uuid.UUID, files []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+	return s.admitContentFiles(ctx, owner, files, nil)
+}
+
+func (s *BoundStore) admitContentFiles(ctx context.Context, owner uuid.UUID, files, linked []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
 	if len(files) == 0 {
 		return nil, nil
 	}
 	var sources []uuid.UUID
+	seen := make(map[uuid.UUID]bool, len(files))
 	copies := make(map[uuid.UUID]uuid.UUID, len(files))
 	for _, file := range files {
+		if seen[file] {
+			continue
+		}
+		seen[file] = true
 		id, checked := s.textFileCopies[textFileCopyKey{owner, file}]
 		if !checked {
 			sources = append(sources, file)
-		} else if id != uuid.Nil {
-			copies[file] = id
+			continue
 		}
+		if id == uuid.Nil && !fileref.IsAutomated(ctx) {
+			return nil, fileref.Reject(ctx, file)
+		}
+		copies[file] = id
 	}
 	if len(sources) == 0 {
 		return copies, nil
 	}
-	admitted, err := s.ReadableFileSources(ctx, sources)
-	if err != nil {
-		return nil, err
-	}
-	creator := app.VerdictActor(ctx)
-	newCopies, err := s.copyFiles(ctx, owner, admitted, &creator)
+	newCopies, err := s.placeContentFiles(ctx, owner, sources, linked)
 	if err != nil {
 		return nil, err
 	}
@@ -323,14 +217,70 @@ func (s *BoundStore) copyTextFiles(ctx context.Context, owner uuid.UUID, files [
 	}
 	for _, copied := range newCopies {
 		// A later field may already contain the rewritten locator, before the first text is stored.
-		s.textFileCopies[textFileCopyKey{owner, copied}] = copied
+		if copied != uuid.Nil {
+			s.textFileCopies[textFileCopyKey{owner, copied}] = copied
+		}
 	}
 	maps.Copy(copies, newCopies)
 	return copies, nil
 }
 
+func (s *BoundStore) placeContentFiles(ctx context.Context, owner uuid.UUID, sources, linked []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+	held, err := s.q.OwnerFileSources(ctx, sqlc.OwnerFileSourcesParams{Owner: owner, Files: sources})
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	inline := slices.DeleteFunc(slices.Clone(held), func(id uuid.UUID) bool { return slices.Contains(linked, id) })
+	if len(inline) != 0 {
+		named, err := s.filesUsedOnlyInNamedCarriers(ctx, owner, inline)
+		if err != nil {
+			return nil, err
+		}
+		held = slices.DeleteFunc(held, func(id uuid.UUID) bool { return slices.Contains(named, id) })
+	}
+	holds := make(map[uuid.UUID]bool, len(held))
+	for _, id := range held {
+		holds[id] = true
+	}
+	foreign := slices.DeleteFunc(slices.Clone(sources), func(id uuid.UUID) bool { return holds[id] })
+	admitted, err := s.ReadableFileSources(ctx, foreign)
+	if err != nil {
+		return nil, err
+	}
+	creator := app.VerdictActor(ctx)
+	newCopies := make(map[uuid.UUID]uuid.UUID, len(sources))
+	if len(admitted) != 0 {
+		newCopies, err = s.copyFiles(ctx, owner, admitted, &creator)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range held {
+		newCopies[id] = id
+	}
+	var placed []uuid.UUID
+	for _, id := range sources {
+		destination := newCopies[id]
+		switch {
+		case destination == uuid.Nil:
+			if err := fileref.Reject(ctx, id); err != nil {
+				return nil, err
+			}
+			newCopies[id] = uuid.Nil
+		case destination != id:
+			placed = append(placed, destination)
+		}
+	}
+	if len(placed) != 0 {
+		if err := ownFiles(ctx, s.q, sqlc.ReferenceAdmittedFilesParams{Owner: owner, Files: placed}); err != nil {
+			return nil, err
+		}
+	}
+	return newCopies, nil
+}
+
 func (s *BoundStore) ownFileTexts(ctx context.Context, owner uuid.UUID, values []string) ([]string, error) {
-	if _, err := s.copyTextFiles(ctx, owner, mentionedFiles(values...)); err != nil {
+	if _, err := s.copyTextFiles(ctx, owner, s.mentionedFiles(values...)); err != nil {
 		return nil, err
 	}
 	if len(s.textFileCopies) == 0 {
@@ -344,12 +294,19 @@ func (s *BoundStore) ownFileTexts(ctx context.Context, owner uuid.UUID, values [
 }
 
 func (s *BoundStore) rewriteFileText(owner uuid.UUID, value string) string {
-	return mapFileText(value, func(file uuid.UUID) uuid.UUID {
-		if id := s.textFileCopies[textFileCopyKey{owner, file}]; id != uuid.Nil {
+	return fileref.Text(value, s.fileOrigin, func(file uuid.UUID) uuid.UUID {
+		if id, ok := s.textFileCopies[textFileCopyKey{owner, file}]; ok {
 			return id
 		}
 		return file
 	})
+}
+
+func (s *BoundStore) rewriteTextPointer(owner uuid.UUID, value *string) *string {
+	if value == nil {
+		return nil
+	}
+	return new(s.rewriteFileText(owner, *value))
 }
 
 func (s *BoundStore) ownProfileDescription(ctx context.Context, owner uuid.UUID, description *string) (*string, error) {
@@ -375,14 +332,17 @@ func ownTexts[T ~string | ~[]byte](ctx context.Context, s *BoundStore, owner uui
 	}
 	result := make([]T, len(owned))
 	for i, body := range owned {
-		result[i] = T(body)
+		result[i] = values[i]
+		if body != bodies[i] {
+			result[i] = T(body)
+		}
 	}
 	return result, nil
 }
 
 // referenceCreatedFiles rewrites a new owner's saved fields once its bucket exists, then admits the resulting references.
 func (s *BoundStore) referenceCreatedFiles(ctx context.Context, owner uuid.UUID, texts ...string) error {
-	if len(mentionedFiles(texts...)) == 0 {
+	if len(s.mentionedFiles(texts...)) == 0 {
 		return nil
 	}
 	rows, err := s.q.OwnerTexts(ctx, sqlc.OwnerTextsParams{Owner: owner})
@@ -414,21 +374,7 @@ func (s *BoundStore) referenceNewFileTexts(ctx context.Context, owner uuid.UUID,
 			return mapErr(err)
 		}
 	}
-	return s.referenceMentionedFiles(ctx, owner, owned...)
-}
-
-// referenceMentionedFiles records the admitted uses of text already prepared by this transaction.
-func (s *BoundStore) referenceMentionedFiles(ctx context.Context, owner uuid.UUID, texts ...string) error {
-	var files []uuid.UUID
-	for _, file := range mentionedFiles(texts...) {
-		if id := s.textFileCopies[textFileCopyKey{owner, file}]; id != uuid.Nil {
-			files = append(files, id)
-		}
-	}
-	if len(files) == 0 {
-		return nil
-	}
-	return ownFiles(ctx, s.q, sqlc.ReferenceAdmittedFilesParams{Owner: owner, Files: files, SameBucketOnly: true})
+	return nil
 }
 
 func texts(values ...*string) []string {

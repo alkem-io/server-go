@@ -63,8 +63,9 @@ type Conn interface {
 // local members but MUST NOT be re-published to the bus, or pods would ping-pong
 // the same update forever.
 type updateOrigin struct {
-	src  connID
-	peer bool
+	src   connID
+	peer  bool
+	actor uuid.UUID
 }
 
 // command is a unit of work serialized onto the room's single run-loop
@@ -187,9 +188,10 @@ type roomMember struct {
 // to the others, throttles snapshot persistence, and is released — persisting a
 // final snapshot — when the last client leaves or after an idle timeout.
 type Room struct {
-	id      model.DocumentID
-	content model.ContentType
-	doc     *ycrdt.Doc
+	fileRefusal error
+	id          model.DocumentID
+	content     model.ContentType
+	doc         *ycrdt.Doc
 	// shadow is a candidate document kept in lockstep with doc, used to validate an
 	// update BEFORE the live document is mutated. Nil for content types with no
 	// assets-root contract (memos), where there is nothing to validate and the
@@ -1776,6 +1778,7 @@ const (
 // and accepting it to preserve convergence would converge every pod on an unusable
 // document.
 func (r *Room) applyUpdate(update []byte, origin updateOrigin) applyResult {
+	r.fileRefusal = nil
 	if r.applyWouldExceedMaxDocBytes(update) {
 		if !origin.peer {
 			return applyRejectedTooLarge
@@ -1801,6 +1804,20 @@ func (r *Room) applyUpdate(update []byte, origin updateOrigin) applyResult {
 			// The shadow now holds the poison. Rebuild from the still-clean live doc.
 			r.rebuildShadow("after a schema rejection")
 			return applyRejectedSchema
+		}
+		placed, err := r.placeCandidateFiles(origin)
+		if err != nil {
+			r.fileRefusal = err
+			r.rebuildShadow("after a file admission refusal")
+			return applyRejectedSchema
+		}
+		if placed != nil {
+			if r.applyWouldExceedMaxDocBytes(placed) {
+				r.rebuildShadow("after file locator placement exceeded the document size limit")
+				return applyRejectedTooLarge
+			}
+			update = placed
+			origin.src = 0 // the author also receives the authoritative locator
 		}
 	}
 
@@ -1990,9 +2007,13 @@ func (r *Room) handleSync(src connID, payload []byte) (mutated bool) {
 		//
 		r.poisonDurability(src)
 		r.failMemberBarrier(src, "the update this request covered was rejected")
+		message := "update rejected: file locators must be references, not inline data"
+		if r.fileRefusal != nil {
+			message = r.fileRefusal.Error()
+		}
 		if ctrl := encodeControl(model.ControlMessage{
 			Kind:  model.ControlUpdateRejected,
-			Error: "update rejected: file locators must be references, not inline data",
+			Error: message,
 		}); ctrl != nil {
 			r.sendTo(src, ctrl)
 		}

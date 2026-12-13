@@ -58,7 +58,7 @@ func testIssuedIdentityNotifications(t *testing.T) {
 	require.NoError(t, err)
 	now := time.Now().UTC().Truncate(time.Second)
 	observed := identity.Identity{ID: uuid.New(), Email: uuid.NewString() + "@example.test", State: "active",
-		FirstName: "New", LastName: "Registrant", Terms: true, UpdatedAt: now, PasswordCredentialUpdatedAt: &now}
+		FirstName: "New", LastName: "Registrant", Terms: new(true), UpdatedAt: now, PasswordCredentialUpdatedAt: &now}
 	_, err = pool.Exec(ctx, `SELECT setval(pg_get_serial_sequence('outbox','id'), ('x'||substr(md5($1),1,12))::bit(48)::bigint * 1000 + 1, false)`, observed.ID.String())
 	require.NoError(t, err)
 	provision := app.IdentityProvisioner{Repository: store, Provider: issuedIdentityProvider{observed: &observed}, Timeout: 5 * time.Second, CoreServiceActor: core}

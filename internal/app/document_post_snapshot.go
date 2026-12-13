@@ -1,16 +1,15 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"regexp"
-	"slices"
+	"fmt"
 
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 )
 
 type PostCopySnapshot struct {
@@ -18,13 +17,13 @@ type PostCopySnapshot struct {
 	File             DocumentContentFile
 	DocType          string
 	Readable         bool
+	artifact         *CapturedSlot
 }
 
 type preparedPostDocumentCopy struct {
 	source, file uuid.UUID
-	document     uuid.UUID // the document source was read from; nil for a memo's default text
-	text         string    // the default description a memo was encoded from; empty for a document default
 	docType      string
+	removed      int
 	hash         [sha256.Size]byte
 	assets       map[uuid.UUID]uuid.UUID
 	pins         map[uuid.UUID]FilePin // a capture's observed blobs, every file it copies; nil otherwise
@@ -146,7 +145,7 @@ func (s *PostService) prepareResponseDefault(ctx context.Context, input CreatePo
 		}
 		var prepared *preparedPostDocumentCopy
 		if pending.Document == uuid.Nil {
-			prepared, err = documents.prepareInitialMemo(ctx, pending, markdown)
+			prepared, err = documents.prepareInitialMemo(ctx, pending, markdown, true)
 		} else {
 			prepared, err = documents.preparePostSnapshot(ctx, pending)
 		}
@@ -198,43 +197,6 @@ func responseDefaultContent(ctx context.Context, tx Transaction, input CreatePos
 	}
 	return PostCopySnapshot{Bucket: state.Bucket, DocType: docType,
 		File: DocumentContentFile{Name: "snapshot.ybin", MIME: "application/octet-stream"}}, defaults.Description, nil
-}
-
-// recheckResponseDefault is the write's own check, inside its transaction: the default document that was staged must still be
-// readable by the actor, still hold the staged content file and still occupy the parent's response-default slot.
-func recheckResponseDefault(ctx context.Context, tx Transaction, parent uuid.UUID, staged map[string]*preparedPostDocumentCopy) error {
-	for _, prepared := range staged {
-		if prepared.document == uuid.Nil {
-			continue
-		}
-		source, err := readableDocumentSource(ctx, tx.DocumentCreation(), prepared.document)
-		if err != nil {
-			return err
-		}
-		if source.Content == nil || *source.Content != prepared.source || source.DocType != prepared.docType {
-			return domain.ErrConflict
-		}
-		slots, err := tx.Documents().PostDocumentSlots(ctx, parent, PostDocumentResponseDefault)
-		if err != nil {
-			return err
-		}
-		if !slices.ContainsFunc(slots, func(slot PostDocumentSlot) bool { return slot.ID == prepared.document && slot.Staged }) {
-			return domain.ErrConflict
-		}
-	}
-	return nil
-}
-
-// checkMemoDefault is part of the write's admission: it refuses a memo that was encoded from a default description the
-// parent no longer holds, so the memo and the response post's description start from the same text.
-func checkMemoDefault(staged map[string]*preparedPostDocumentCopy, parent *PostCreationParent) error {
-	for _, prepared := range staged {
-		var defaults struct{ Description string }
-		if prepared.text != "" && (json.Unmarshal(parent.ResponseDefaults, &defaults) != nil || defaults.Description != prepared.text) {
-			return domain.ErrConflict
-		}
-	}
-	return nil
 }
 
 func boardTemplateSnapshot(ctx context.Context, tx Transaction, template, destination uuid.UUID) (PostCopySnapshot, error) {
@@ -323,48 +285,59 @@ func (s *DocumentService) preparePostSnapshot(ctx context.Context, source PostCo
 	return s.stageSnapshotBytes(ctx, source, data)
 }
 
-func (s *DocumentService) prepareInitialMemo(ctx context.Context, destination PostCopySnapshot, markdown string) (*preparedPostDocumentCopy, error) {
+func (s *DocumentService) prepareInitialMemo(ctx context.Context, destination PostCopySnapshot, markdown string, automated bool) (*preparedPostDocumentCopy, error) {
 	if s.Files == nil || s.CollabContent == nil {
 		return nil, domain.ErrUnavailable
 	}
-	data, err := s.CollabContent.EncodeMemo(ctx, markdown)
+	var removed int
+	if automated {
+		ctx = fileref.Automated(ctx, &removed)
+	}
+	ids := fileref.IDs(func(visit func(uuid.UUID) uuid.UUID) { fileref.Text(markdown, s.FileOrigin, visit) })
+	assets, err := s.reserveSnapshotFiles(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	prepared, err := s.stageSnapshotBytes(ctx, destination, data)
-	if prepared != nil {
-		prepared.text = markdown
+	data, err := s.CollabContent.EncodeMemo(ctx, fileref.Text(markdown, s.FileOrigin, fileref.Mapped(assets)))
+	if err != nil {
+		return nil, err
 	}
-	return prepared, err
+	for id, target := range assets {
+		if target == uuid.Nil {
+			delete(assets, id)
+		}
+	}
+	return s.stagePreparedSnapshot(ctx, destination, data, assets, true, removed)
 }
 
 func (s *DocumentService) stageSnapshotBytes(ctx context.Context, source PostCopySnapshot, data []byte) (*preparedPostDocumentCopy, error) {
-	prepared := &preparedPostDocumentCopy{source: source.File.ID, file: source.File.ID, document: source.Document, docType: source.DocType}
-	prefix := ""
-	if source.File.ID == uuid.Nil {
-		prefix = "/api/files/"
+	snapshot, err := fileref.OpenSnapshot(data, source.DocType, s.FileOrigin)
+	if err != nil {
+		return nil, err
 	}
-	ids := snapshotFileCandidates(data, prefix)
-	var readable []uuid.UUID
-	if len(ids) != 0 {
-		if err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) (err error) {
-			readable, err = tx.Documents().ReadableFileSources(ctx, ids)
-			return err
-		}); err != nil {
-			return nil, err
+	defer snapshot.Close()
+	var removed int
+	assets, err := s.reserveSnapshotFiles(fileref.Automated(ctx, &removed), snapshot.Files())
+	if err != nil {
+		return nil, err
+	}
+	data, err = snapshot.Rewrite(assets)
+	if err != nil {
+		return nil, err
+	}
+	changed := len(assets) != 0
+	for id, target := range assets {
+		if target == uuid.Nil {
+			delete(assets, id)
 		}
 	}
-	if len(readable) != 0 {
-		// Equal-length ASCII UUID substitutions preserve native Yjs string lengths.
-		prepared.assets = make(map[uuid.UUID]uuid.UUID, len(readable))
-		for _, old := range readable {
-			id := uuid.Must(uuid.NewV7())
-			prepared.assets[old] = id
-			data = bytes.ReplaceAll(data, []byte(prefix+old.String()), []byte(prefix+id.String()))
-		}
-	}
-	prepared.hash = sha256.Sum256(data)
-	if prepared.source != uuid.Nil && len(readable) == 0 {
+	return s.stagePreparedSnapshot(ctx, source, data, assets, changed, removed)
+}
+
+func (s *DocumentService) stagePreparedSnapshot(ctx context.Context, source PostCopySnapshot, data []byte, assets map[uuid.UUID]uuid.UUID, changed bool, removed int) (*preparedPostDocumentCopy, error) {
+	prepared := &preparedPostDocumentCopy{source: source.File.ID, file: source.File.ID, docType: source.DocType,
+		assets: assets, removed: removed, hash: sha256.Sum256(data)}
+	if prepared.source != uuid.Nil && !changed {
 		return prepared, nil
 	}
 	file, err := s.Files.Ingest(ctx, InternalFileCreate{Bucket: source.Bucket, Creator: ActorFrom(ctx).Effective,
@@ -373,20 +346,42 @@ func (s *DocumentService) stageSnapshotBytes(ctx context.Context, source PostCop
 	return prepared, err
 }
 
-var snapshotFileUUID = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
-
-func snapshotFileCandidates(data []byte, prefix string) []uuid.UUID {
-	seen := map[uuid.UUID]bool{}
-	var ids []uuid.UUID
-	for _, match := range snapshotFileUUID.FindAllIndex(data, -1) {
-		if !bytes.HasSuffix(data[:match[0]], []byte(prefix)) {
-			continue
-		}
-		id := uuid.MustParse(string(data[match[0]:match[1]]))
-		if !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
+func (s *DocumentService) reserveSnapshotFiles(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var readable []uuid.UUID
+	if err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) (err error) {
+		readable, err = tx.Documents().ReadableFileSources(ctx, ids)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	assets := make(map[uuid.UUID]uuid.UUID, len(readable))
+	for _, id := range readable {
+		assets[id] = uuid.Must(uuid.NewV7())
+	}
+	for _, id := range ids {
+		if _, ok := assets[id]; !ok {
+			if err := fileref.Reject(ctx, id); err != nil {
+				return nil, err
+			}
+			assets[id] = uuid.Nil
 		}
 	}
-	return ids
+	return assets, nil
+}
+
+func stagedFileOmissions[K comparable](staged map[K]*preparedPostDocumentCopy) int {
+	var removed int
+	for _, snapshot := range staged {
+		removed += snapshot.removed
+	}
+	return removed
+}
+
+func recordFileOmissions(result *CopyResult, removed int) {
+	for index := range removed {
+		result.Omissions = append(result.Omissions, Omission{Path: fmt.Sprintf("files[%d]", index), Code: "REFERENCE_UNAVAILABLE"})
+	}
 }

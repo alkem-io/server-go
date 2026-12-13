@@ -1,0 +1,9 @@
+{{define "updates"}}{{template "email_open" .}}Hi {{.FirstName}},<br><br>
+
+          <b>{{.Author.FirstName}}</b> shared a new update in <a style="color:#1d384a; text-decoration: none;" href="{{.Origin}}{{.Subject.Path}}">{{.Subject.DisplayName}}</a>.
+          <div>{{.Message}}</div>
+          <div>
+            <a class="action-button" href="{{.Origin}}{{.Subject.Path}}">HAVE A LOOK!</a>
+          </div>
+          <em style="font-size: 13px;">Some content may not display fully in this email. Click above to see everything.</em>
+        {{template "email_footer" .}}{{end}}

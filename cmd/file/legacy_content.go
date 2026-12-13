@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/alkem-io/server-go/internal/fileref"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -147,7 +150,34 @@ func (h *legacyHandler) replaceContent(w http.ResponseWriter, r *http.Request) {
 	}
 	body := newProgressReader(w, r.Body, h.maxUploadSize, h.stall)
 	defer func() { _ = body.Close() }()
-	file, err := h.ingest.ReplaceTrustedContent(h.asSystem(r), id, body)
+	ctx := h.asSystem(r)
+	var input io.Reader = body
+	owner, err := h.store.CollaborativeFileOwner(ctx, id)
+	if err != nil {
+		h.ingestError(w, err)
+		return
+	}
+	if owner != uuid.Nil {
+		raw, err := io.ReadAll(body)
+		if err == nil {
+			var owned []uuid.UUID
+			owned, err = h.store.CollaborationFileIDs(ctx, owner)
+			if err == nil {
+				err = fileref.ValidateSnapshot(raw, "", h.fileOrigin, owned)
+			}
+		}
+		var invalid *fileref.UnavailableReference
+		if errors.As(err, &invalid) {
+			writeLegacyRejection(w, "UNAVAILABLE_FILE_REFERENCE", invalid, nil)
+			return
+		}
+		if err != nil {
+			h.ingestError(w, err)
+			return
+		}
+		input = bytes.NewReader(raw)
+	}
+	file, err := h.ingest.ReplaceTrustedContent(ctx, id, input)
 	var mismatch *app.FileMIMEMismatch
 	switch {
 	case err == nil:

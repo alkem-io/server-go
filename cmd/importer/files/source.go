@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/alkem-io/server-go/internal/domain/entity"
+	"github.com/alkem-io/server-go/internal/fileref"
 )
 
 type file struct {
@@ -70,35 +70,18 @@ var ownerSourceSQL string
 //go:embed matrix_uses.sql
 var matrixUsesSQL string
 
-func prepareLegacyLocator(ctx context.Context, target pgx.Tx, settingsPath string) (string, error) {
-	settings, err := readLegacySettings(settingsPath)
-	if err != nil {
-		return "", err
-	}
-	return prepareLocator(ctx, target, settings.LegacyOrigins)
-}
-
-func prepareLocator(ctx context.Context, target pgx.Tx, legacyOrigins []string) (string, error) {
-	var origins []string
-	for _, origin := range legacyOrigins {
+func validateLegacyOrigins(origins []string) error {
+	for _, origin := range origins {
 		u, err := url.Parse(origin)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
 			u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || strings.ContainsRune(origin, '#') {
-			return "", errors.New("legacy_origins requires exact HTTP(S) origins without paths, credentials, queries or fragments")
+			return errors.New("legacy_origins requires exact HTTP(S) origins without paths, credentials, queries or fragments")
 		}
-		origins = append(origins, regexp.QuoteMeta(origin))
 	}
-	prefix := ""
-	if len(origins) > 0 {
-		prefix = "(?:" + strings.Join(origins, "|") + ")?"
-	}
-	locator := `(?<![^[:space:]"'<(\[{])((?:` + prefix + `/api/private/rest/storage/document/|/api/files/)` +
-		`([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}))(?=$|[[:space:]/?#"'>)\]}])`
-	_, err := target.Exec(ctx, `CREATE TEMP TABLE import_legacy_locator ON COMMIT DROP AS SELECT $1::text pattern`, locator)
-	return locator, err
+	return nil
 }
 
-func read(ctx context.Context, source, target pgx.Tx, locator string) (projection, error) {
+func read(ctx context.Context, source, target pgx.Tx, origins []string) (projection, error) {
 	var result projection
 	var platform uuid.UUID
 	if err := source.QueryRow(ctx, "SELECT id FROM admitted.platform").Scan(&platform); err != nil {
@@ -111,11 +94,25 @@ func read(ctx context.Context, source, target pgx.Tx, locator string) (projectio
 	if err := target.QueryRow(ctx, ownerSourceSQL, platform, entity.PlatformID).Scan(&owners); err != nil {
 		return result, err
 	}
-	err := source.QueryRow(ctx, sourceSQL, string(owners), locator).Scan(&result)
-	return result, err
+	if err := source.QueryRow(ctx, sourceSQL, string(owners)).Scan(&result); err != nil {
+		return result, err
+	}
+	gallery := make(map[[2]uuid.UUID]bool)
+	for i := range result.References {
+		ref := &result.References[i]
+		if locator, ok := fileref.ParseLegacyAsset(ref.URI, origins); ok {
+			ref.File = &locator.ID
+			if ref.Slot == "gallery" {
+				key := [2]uuid.UUID{ref.Owner, locator.ID}
+				ref.AdditionalGalleryUpload = gallery[key]
+				gallery[key] = true
+			}
+		}
+	}
+	return result, nil
 }
 
-func deriveCarrierUses(ctx context.Context, target pgx.Tx, rows projection) error {
+func deriveCarrierUses(ctx context.Context, target pgx.Tx, rows projection, origins []string, hasHistory bool) error {
 	_, err := target.Exec(ctx, `CREATE TEMP TABLE import_legacy_files(
  source_id uuid PRIMARY KEY, bucket_owner uuid) ON COMMIT DROP`)
 	if err != nil {
@@ -154,15 +151,15 @@ func deriveCarrierUses(ctx context.Context, target pgx.Tx, rows projection) erro
 	if err != nil {
 		return err
 	}
-	_, err = target.Exec(ctx, contentSourceSQL)
-	return err
+	return readContentUses(ctx, target, origins, hasHistory)
 }
 
 // Owning references and candidate Matrix media can name a file outside the legacy bucket census.
 func readNamedFiles(ctx context.Context, source, target pgx.Tx, hasHistory bool) ([]file, error) {
 	candidates := `SELECT source_id FROM import_file_uses WHERE owns_file`
 	if hasHistory {
-		candidates += ` UNION ALL SELECT file_id FROM import_history WHERE locator_id IS NOT NULL AND rejected IS NULL`
+		candidates += ` UNION ALL SELECT source_id FROM import_uri_carriers WHERE family IN ('matrix_body','matrix_html')
+  UNION ALL SELECT file_id FROM import_history WHERE locator_id IS NOT NULL AND rejected IS NULL`
 	}
 	rows, err := target.Query(ctx, `SELECT DISTINCT u.source_id FROM (`+candidates+`) u
  WHERE NOT EXISTS (SELECT FROM import_legacy_files f WHERE f.source_id=u.source_id)`)

@@ -246,11 +246,7 @@ func (c *Consumer) reconcile(ctx context.Context, pending []delivery) (map[uuid.
 	}
 	positions := map[uuid.UUID]int{}
 	var targets []app.ReconcileTarget
-	var producers []string
 	for _, d := range pending {
-		if len(d.targets) != 0 {
-			producers = append(producers, d.event.TraceParent)
-		}
 		for _, target := range d.targets {
 			if i, exists := positions[target.ID]; exists {
 				targets[i].Subtree = targets[i].Subtree || target.Subtree
@@ -263,7 +259,7 @@ func (c *Consumer) reconcile(ctx context.Context, pending []delivery) (map[uuid.
 	if len(targets) == 0 {
 		return nil, nil
 	}
-	ctx, span := logging.ConsumerSpan(ctx, c.capability, producers...)
+	ctx, span := logging.ConsumerSpan(ctx, c.capability)
 	defer span.End()
 	return c.coalescing.Reconcile(ctx, targets)
 }

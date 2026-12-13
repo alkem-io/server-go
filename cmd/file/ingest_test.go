@@ -217,7 +217,7 @@ func TestTrustedFileServiceCreateCopyAndReplace(t *testing.T) {
 			return err
 		}
 		_, err := tx.Exec(t.Context(), `INSERT INTO document(id,doc_type,content_file_id,content_version,draft_expires_at)
- VALUES($1,'excalidraw',$2,41,now()+interval '1 hour')`, documentID, ticketFile)
+ VALUES($1,'pdf',$2,41,now()+interval '1 hour')`, documentID, ticketFile)
 		return err
 	}))
 	var draftBefore, draftAfter time.Time
