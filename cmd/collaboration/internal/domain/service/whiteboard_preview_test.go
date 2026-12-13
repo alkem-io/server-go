@@ -126,78 +126,36 @@ func TestPreviewWorkerCoalescesBoundsAndInvalidates(t *testing.T) {
 	}
 }
 
-func TestPreviewWorkerKeepsRefreshAfterSavedOffer(t *testing.T) {
+func TestPreviewWorkerSaveKeepsAPendingOffer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		old := previewTestCandidate("board", "before settings change")
-		refresh := previewCandidate{id: old.id, kind: old.kind, refresh: true}
-		saved := previewTestCandidate(old.id, "after settings change")
-		release := make(chan struct{})
-		var started []previewCandidate
-		worker := newPreviewWorker(context.Background(), 1, func(ctx context.Context, candidate previewCandidate) {
-			started = append(started, candidate)
-			if candidate == old {
-				select {
-				case <-release:
-				case <-ctx.Done():
-				}
-			}
-		})
-		defer worker.close()
-		if !worker.offer(old) {
-			t.Fatal("initial save refused")
-		}
-		synctest.Wait()
-		if !worker.offer(refresh) || !worker.offer(saved) {
-			t.Fatal("refresh or subsequent save refused")
-		}
-		synctest.Wait()
-		if !slices.Equal(started, []previewCandidate{old}) {
-			t.Fatalf("the refresh must wait for the in-flight write: %+v", started)
-		}
-		close(release)
-		synctest.Wait()
-		if !slices.Equal(started, []previewCandidate{old, refresh}) {
-			t.Fatalf("a save displaced the pending refresh: %+v", started)
-		}
-	})
-}
-
-func TestFinalPreviewOrdersSameDocumentWithoutHoldingOtherDocuments(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		old := previewTestCandidate("board", "active")
-		refresh := previewCandidate{id: old.id, kind: old.kind, refresh: true, completed: make(chan struct{})}
 		other := previewTestCandidate("other board", "saved")
+		running := previewCandidate{id: "running", missing: true, offered: true, published: new(atomic.Bool)}
+		queued := previewCandidate{id: "queued", missing: true, offered: true, published: new(atomic.Bool)}
 		release := make(chan struct{})
 		var started []previewCandidate
-		worker := newPreviewWorker(context.Background(), 2, func(ctx context.Context, candidate previewCandidate) {
+		cancelled := 0
+		worker := newPreviewWorker(context.Background(), 3, func(ctx context.Context, candidate previewCandidate) {
 			started = append(started, candidate)
-			if candidate == old {
-				select {
-				case <-release:
-				case <-ctx.Done():
-				}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				cancelled++
 			}
 		})
 		defer worker.close()
-		if !worker.offer(old) {
-			t.Fatal("initial save refused")
+		// An offer is rendering and another waits behind unrelated work; a save of each board follows its offer.
+		if !worker.offer(running) {
+			t.Fatal("offer refused")
 		}
 		synctest.Wait()
-		prior := worker.reserveFinal(old.id)
-		if prior == nil || !worker.offer(refresh) || !worker.offer(other) {
-			t.Fatal("closing the room lost a pending refresh or an unrelated save")
+		runningSave := previewTestCandidate(running.id, "edited after the settings change")
+		if !worker.offer(runningSave) || !worker.offer(other) || !worker.offer(queued) || !worker.offer(previewTestCandidate(queued.id, "edited")) {
+			t.Fatal("work refused")
 		}
 		close(release)
-		<-prior
 		synctest.Wait()
-		if !slices.Equal(started, []previewCandidate{old, other}) {
-			t.Fatalf("the final render must only hold its own document: %+v", started)
-		}
-		worker.finishFinal(old.id)
-		<-refresh.completed
-		synctest.Wait()
-		if !slices.Equal(started, []previewCandidate{old, other, refresh}) {
-			t.Fatalf("the refresh did not run after the final render: %+v", started)
+		if cancelled != 0 || !slices.Equal(started, []previewCandidate{running, runningSave, other, queued}) {
+			t.Fatalf("a save displaced an offer: cancelled %d, started %+v", cancelled, started)
 		}
 	})
 }

@@ -21,8 +21,6 @@ WITH saved AS (
  WHERE d.id=sqlc.arg(id)::uuid AND d.preview_file_id IS NULL AND d.content_file_id=sqlc.arg(source)::uuid
   AND d.content_version=sqlc.arg(version)::bigint
   AND EXISTS(SELECT FROM file f WHERE f.id=d.content_file_id AND f.content_hash=sqlc.arg(source_hash)::bytea)
-  AND (SELECT a.value FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
-   WHERE a.entity_id=d.id AND t.namespace='core' AND t.name='preview_settings') IS NOT DISTINCT FROM sqlc.narg(preview_settings)::jsonb
  RETURNING id
 )
 UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM saved);

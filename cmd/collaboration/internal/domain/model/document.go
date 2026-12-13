@@ -11,7 +11,6 @@
 package model
 
 import (
-	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -60,7 +59,7 @@ type Metadata struct {
 	StorageBucketID uuid.UUID
 	PreviewFileID   *uuid.UUID
 	PreviewMode     string
-	PreviewSettings json.RawMessage
+	PreviewCrop     struct{ X, Y, Width, Height float64 } // the custom or fixed coordinates; zero when none are stored
 	// Editors are the editors of the whiteboard connections whose first change this save is the first to contain, one
 	// per connection: the save's transaction records their whiteboard activities.
 	Editors   []uuid.UUID

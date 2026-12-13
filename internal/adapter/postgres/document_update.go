@@ -21,24 +21,24 @@ type documentWrites struct{ *transaction }
 
 func (t *transaction) Documents() app.DocumentWriteRepository { return documentWrites{t} }
 
-func (r documentWrites) UpdateDocument(ctx context.Context, id uuid.UUID, profile *app.ProfilePatch, policy *string) (string, error) {
+func (r documentWrites) UpdateDocument(ctx context.Context, id uuid.UUID, profile *app.ProfilePatch, policy *string) error {
 	params := sqlc.UpdateDocumentParams{ID: id, Policy: policy}
 	if profile != nil {
 		description, err := r.ownProfileDescription(ctx, id, profile.Description)
 		if err != nil {
-			return "", err
+			return err
 		}
 		params.DisplayName, params.Tagline, params.Description = profile.DisplayName, profile.Tagline, description
 		params.Location = profile.Location
 	}
-	docType, err := r.q.UpdateDocument(ctx, params)
+	found, err := r.q.UpdateDocument(ctx, params)
 	if err != nil {
-		return "", mapErr(err)
+		return mapErr(err)
 	}
-	if docType == "" {
-		return "", domain.ErrNotFound
+	if found == 0 {
+		return domain.ErrNotFound
 	}
-	return docType, r.referenceMentionedFiles(ctx, id, texts(params.Description)...)
+	return r.referenceMentionedFiles(ctx, id, texts(params.Description)...)
 }
 
 func (r documentWrites) DeleteDocuments(ctx context.Context, ids []uuid.UUID, mode app.DocumentRemoval) ([]uuid.UUID, error) {

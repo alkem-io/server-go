@@ -128,20 +128,17 @@ WITH saved AS (
  WHERE d.id=$2::uuid AND d.preview_file_id IS NULL AND d.content_file_id=$3::uuid
   AND d.content_version=$4::bigint
   AND EXISTS(SELECT FROM file f WHERE f.id=d.content_file_id AND f.content_hash=$5::bytea)
-  AND (SELECT a.value FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
-   WHERE a.entity_id=d.id AND t.namespace='core' AND t.name='preview_settings') IS NOT DISTINCT FROM $6::jsonb
  RETURNING id
 )
 UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM saved)
 `
 
 type SetCollaborationPreviewParams struct {
-	File            uuid.UUID
-	ID              uuid.UUID
-	Source          uuid.UUID
-	Version         int64
-	SourceHash      []byte
-	PreviewSettings []byte
+	File       uuid.UUID
+	ID         uuid.UUID
+	Source     uuid.UUID
+	Version    int64
+	SourceHash []byte
 }
 
 func (q *Queries) SetCollaborationPreview(ctx context.Context, arg SetCollaborationPreviewParams) (int64, error) {
@@ -151,7 +148,6 @@ func (q *Queries) SetCollaborationPreview(ctx context.Context, arg SetCollaborat
 		arg.Source,
 		arg.Version,
 		arg.SourceHash,
-		arg.PreviewSettings,
 	)
 	if err != nil {
 		return 0, err

@@ -138,15 +138,19 @@ func TestNativeCollaborationRoundTrip(t *testing.T) {
 	t.Run("live rooms", checkNativeLiveRooms)
 	t.Run("startup preview recovery", checkNativeStartupPreviews)
 	t.Run("initial previews", checkNativeInitialPreviews)
-	t.Run("manual whiteboard preview", checkNativeWhiteboardPreviewRefresh)
+	t.Run("whiteboard preview settings", checkNativeWhiteboardPreviewSettings)
 }
 
-func checkNativeWhiteboardPreviewRefresh(t *testing.T) {
+func checkNativeWhiteboardPreviewSettings(t *testing.T) {
 	native := newNativeCollaborationFixture(t)
 	ctx := t.Context()
-	mounted, err := New(ctx, native.cfg, zap.NewNop())
+	core, logs := observer.New(zap.InfoLevel)
+	mounted, err := New(ctx, native.cfg, zap.New(core))
 	require.NoError(t, err)
 	t.Cleanup(mounted.Close)
+	require.Eventually(t, func() bool { // startup recovery must not attach a preview of its own during the test
+		return logs.FilterMessage("collaboration preview recovery completed").Len() == 1
+	}, 5*time.Second, 20*time.Millisecond)
 	peer := httptest.NewServer(mounted.MemoHandler)
 	t.Cleanup(peer.Close)
 	deps, cleanup, err := buildDeps(ctx, native.cfg, zap.NewNop())
@@ -185,25 +189,32 @@ SELECT $1,id,$2,$3 FROM attribute_type WHERE namespace='core' AND name='preview_
 ON CONFLICT(entity_id,attribute_type_id) DO UPDATE SET value=excluded.value`, native.board, settings, native.actor)
 		require.NoError(t, err)
 	}
-	refresh := func() {
+	offer := func() { // Core's settings-change offer
 		t.Helper()
-		response, err := peer.Client().Post(peer.URL+"/internal/documents/"+native.board.String()+"/refresh-preview", "", nil)
+		response, err := peer.Client().Post(peer.URL+"/internal/documents/"+native.board.String()+"/missing-preview", "", nil)
 		require.NoError(t, err)
 		require.NoError(t, response.Body.Close())
-		require.Equal(t, http.StatusNoContent, response.StatusCode)
+		require.Equal(t, http.StatusAccepted, response.StatusCode)
 	}
 	var file uuid.UUID
 	center := func() color.NRGBA {
 		t.Helper()
-		var current uuid.UUID
+		var current *uuid.UUID
 		require.NoError(t, native.pool.QueryRow(ctx, `SELECT preview_file_id FROM document WHERE id=$1`, native.board).Scan(&current))
-		if file != uuid.Nil {
-			require.Equal(t, file, current)
+		if current == nil {
+			return color.NRGBA{}
 		}
-		file = current
+		if file != uuid.Nil {
+			require.Equal(t, file, *current, "the preview keeps its file id")
+		}
+		file = *current
 		img, err := png.Decode(strings.NewReader(readNativeTestFile(t, native.fileAddress, file)))
 		require.NoError(t, err)
 		return color.NRGBAModel.Convert(img.At(900, 360)).(color.NRGBA)
+	}
+	shows := func(want color.NRGBA) {
+		t.Helper()
+		require.Eventually(t, func() bool { return center() == want }, 5*time.Second, 25*time.Millisecond)
 	}
 	boardSocket := httptest.NewServer(mounted.Handler)
 	t.Cleanup(boardSocket.Close)
@@ -234,19 +245,23 @@ ON CONFLICT(entity_id,attribute_type_id) DO UPDATE SET value=excluded.value`, na
 		require.Eventually(t, func() bool { return mounted.Manager.RoomCount() == 0 }, 5*time.Second, 25*time.Millisecond)
 	}
 
+	red, green, blue, yellow := color.NRGBA{R: 255, A: 255}, color.NRGBA{G: 255, A: 255}, color.NRGBA{B: 255, A: 255}, color.NRGBA{R: 255, G: 255, A: 255}
 	save()
+	// Custom crops the left square, on the settings offer and on every save.
 	set(`{"mode":"custom","coordinates":{"x":35,"y":30,"width":150,"height":60}}`)
-	refresh()
-	require.Equal(t, color.NRGBA{R: 255, A: 255}, center())
+	offer()
+	shows(red)
 	edit("left", "#00ff00")
-	require.Equal(t, color.NRGBA{G: 255, A: 255}, center())
+	require.Equal(t, green, center())
 
+	// Fixed draws the right square on the settings change, then keeps its image across content saves.
 	set(`{"mode":"fixed","coordinates":{"x":350,"y":30,"width":150,"height":60}}`)
-	refresh()
-	fixed := color.NRGBA{B: 255, A: 255}
-	require.Equal(t, fixed, center())
+	offer()
+	shows(blue)
 	edit("right", "#ffff00")
-	require.Equal(t, fixed, center())
+	require.Equal(t, blue, center())
+	offer() // another settings change redraws it from the saved board
+	shows(yellow)
 }
 
 func checkNativeInitialPreviews(t *testing.T) {

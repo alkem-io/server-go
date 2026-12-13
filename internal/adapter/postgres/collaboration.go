@@ -22,7 +22,17 @@ type CollaborationDocument struct {
 	CreatedAt, UpdatedAt time.Time
 	MultiUser            bool
 	PreviewMode          string
-	PreviewSettings      json.RawMessage
+	PreviewCrop          *struct{ X, Y, Width, Height float64 }
+}
+
+// previewSettings reads a stored core.preview_settings value; a document without one is auto.
+func previewSettings(stored []byte) (app.PreviewSettings, error) {
+	settings := app.PreviewSettings{Mode: "auto"}
+	if stored == nil {
+		return settings, nil
+	}
+	err := json.Unmarshal(stored, &settings)
+	return settings, err
 }
 
 func (s *Store) MissingCollaborationPreviews(ctx context.Context) ([]uuid.UUID, error) {
@@ -37,17 +47,12 @@ func (s *Store) CollaborationDocument(ctx context.Context, id uuid.UUID) (Collab
 		if err != nil {
 			return CollaborationDocument{}, mapErr(err)
 		}
-		settings := struct{ Mode string }{Mode: "auto"}
-		if len(row.PreviewSettings) != 0 {
-			if err := json.Unmarshal(row.PreviewSettings, &settings); err != nil {
-				return CollaborationDocument{}, err
-			}
-		}
+		settings, err := previewSettings(row.PreviewSettings)
 		return CollaborationDocument{
 			Type: row.DocType, Version: row.ContentVersion, Content: row.ContentFileID, Preview: row.PreviewFileID,
-			Bucket: row.Bucket, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, MultiUser: row.MultiUser, PreviewMode: settings.Mode,
-			PreviewSettings: row.PreviewSettings,
-		}, nil
+			Bucket: row.Bucket, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, MultiUser: row.MultiUser,
+			PreviewMode: settings.Mode, PreviewCrop: settings.Coordinates,
+		}, err
 	})
 }
 
@@ -102,10 +107,10 @@ func (s *Store) AttachCollaborationContent(ctx context.Context, id, file uuid.UU
 	})
 }
 
-func (s *Store) AttachCollaborationPreview(ctx context.Context, id, file, content uuid.UUID, version int64, hash [32]byte, previewSettings json.RawMessage) error {
+func (s *Store) AttachCollaborationPreview(ctx context.Context, id, file, content uuid.UUID, version int64, hash [32]byte) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
 		updated, err := bound.q.SetCollaborationPreview(ctx, sqlc.SetCollaborationPreviewParams{
-			ID: id, File: file, Source: content, Version: version, SourceHash: hash[:], PreviewSettings: previewSettings,
+			ID: id, File: file, Source: content, Version: version, SourceHash: hash[:],
 		})
 		if err != nil {
 			return err

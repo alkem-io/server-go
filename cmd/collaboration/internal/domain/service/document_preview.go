@@ -1,10 +1,8 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
@@ -27,27 +25,15 @@ type previewCandidate struct {
 	kind        model.ContentType
 	fingerprint [sha256.Size]byte
 	published   *atomic.Bool
-	completed   chan struct{}
 	final       bool
 	missing     bool
-	refresh     bool
+	offered     bool       // Core's offer (creation, settings change): draws the latest saved checkpoint even over an existing preview
 	live        *ycrdt.Doc // used synchronously by the closing room
 	savedBytes  int
 }
 
 func (c previewCandidate) wasPublished() bool {
 	return c.published != nil && c.published.Load()
-}
-
-// A settings refresh lets the current publication finish and must finish in turn.
-func (c previewCandidate) supersedes(active previewCandidate) bool {
-	return c.id == active.id && c != active && !c.refresh && !active.refresh
-}
-
-func (c previewCandidate) complete() {
-	if c.completed != nil {
-		close(c.completed)
-	}
 }
 
 const previewSaveWindow = 5 * time.Second
@@ -91,26 +77,25 @@ func (c previewCandidate) documentUUID() (uuid.UUID, bool) {
 }
 
 // previewWorker owns one render goroutine and a short FIFO of compact saved
-// candidates. A closing room reserves its document until its final render and cleanup finish.
+// candidates. Active rooms offer candidates without waiting. A closing room
+// renders its final preview directly while it still owns the document.
 type previewWorker struct {
-	render     func(context.Context, previewCandidate)
-	ctx        context.Context //nolint:containedctx // The preview worker owns cancellable publication.
-	stop       context.CancelFunc
-	wake       chan struct{}
-	done       chan struct{}
-	mu         sync.Mutex
-	queue      []previewCandidate
-	active     previewCandidate
-	activeDone chan struct{}
-	cancel     context.CancelFunc
-	finalizing map[model.DocumentID]bool
+	render func(context.Context, previewCandidate)
+	ctx    context.Context //nolint:containedctx // The preview worker owns cancellable publication.
+	stop   context.CancelFunc
+	wake   chan struct{}
+	done   chan struct{}
+	mu     sync.Mutex
+	queue  []previewCandidate
+	active previewCandidate
+	cancel context.CancelFunc
 }
 
 func newPreviewWorker(parent context.Context, capacity int, render func(context.Context, previewCandidate)) *previewWorker {
 	ctx, cancel := context.WithCancel(parent)
 	w := &previewWorker{
 		ctx: ctx, stop: cancel, render: render, wake: make(chan struct{}, 1), done: make(chan struct{}),
-		queue: make([]previewCandidate, 0, capacity), finalizing: make(map[model.DocumentID]bool),
+		queue: make([]previewCandidate, 0, capacity),
 	}
 	go w.run(render)
 	return w
@@ -140,73 +125,46 @@ func (w *previewWorker) offer(c previewCandidate) bool {
 	if slot < 0 && len(w.queue) == cap(w.queue) {
 		return false
 	}
-	if slot >= 0 && w.queue[slot].refresh && !c.refresh {
-		return true // The refresh loads the latest saved checkpoint.
-	}
-	if w.cancel != nil && c.supersedes(w.active) {
+	if w.cancel != nil && w.active.id == c.id && !sameActive && !c.yields(w.active) {
 		w.cancel()
 	}
 	if slot >= 0 {
-		w.queue[slot].complete()
-		w.queue[slot] = c
+		if !c.yields(w.queue[slot]) {
+			w.queue[slot] = c
+		}
 		return true
 	}
 	w.queue = append(w.queue, c)
-	w.notify()
-	return true
-}
-
-func (w *previewWorker) notify() {
 	select {
 	case w.wake <- struct{}{}:
 	default: // the one wake-up already covers all pending candidates
 	}
+	return true
+}
+
+// yields: a save never replaces or cancels a pending offer. A user who sets a fixed area and keeps editing within
+// seconds would otherwise keep the old preview until their next settings change. The offer reads the current content.
+func (c previewCandidate) yields(pending previewCandidate) bool {
+	return pending.missing && !c.missing
 }
 
 func (w *previewWorker) invalidate(id model.DocumentID) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.queue = slices.DeleteFunc(w.queue, func(c previewCandidate) bool {
-		if c.id != id {
-			return false
-		}
-		c.complete()
-		return true
-	})
+	w.queue = slices.DeleteFunc(w.queue, func(c previewCandidate) bool { return c.id == id })
 	if w.cancel != nil && w.active.id == id {
 		w.cancel()
 	}
 }
 
-// reserveFinal keeps refreshes for this document behind its closing room's cleanup.
-func (w *previewWorker) reserveFinal(id model.DocumentID) <-chan struct{} {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.finalizing[id] = true
-	w.queue = slices.DeleteFunc(w.queue, func(c previewCandidate) bool { return c.id == id && !c.refresh })
-	if w.active.id != id {
-		return nil
-	}
-	return w.activeDone
-}
-
-func (w *previewWorker) finishFinal(id model.DocumentID) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	delete(w.finalizing, id)
-	w.notify()
-}
-
 func (w *previewWorker) next() (previewCandidate, context.Context, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	slot := slices.IndexFunc(w.queue, func(c previewCandidate) bool { return !w.finalizing[c.id] })
-	if w.ctx.Err() != nil || slot < 0 {
+	if w.ctx.Err() != nil || len(w.queue) == 0 {
 		return previewCandidate{}, nil, false
 	}
-	w.active = w.queue[slot]
-	w.activeDone = make(chan struct{})
-	w.queue = slices.Delete(w.queue, slot, slot+1)
+	w.active = w.queue[0]
+	w.queue = slices.Delete(w.queue, 0, 1)
 	ctx, cancel := context.WithCancel(w.ctx)
 	w.cancel = cancel
 	return w.active, ctx, true
@@ -233,8 +191,6 @@ func (w *previewWorker) run(render func(context.Context, previewCandidate)) {
 				w.cancel()
 				w.cancel = nil
 				w.active = previewCandidate{}
-				close(w.activeDone)
-				candidate.complete()
 				w.mu.Unlock()
 			}
 		}
@@ -324,13 +280,11 @@ func (p documentPreview) render(ctx context.Context, id uuid.UUID, c previewCand
 		}
 		src.verifyOwner = true
 	}
-	var settings struct{ Coordinates *whiteboardrender.Crop }
-	if meta.PreviewMode != "auto" && len(meta.PreviewSettings) != 0 {
-		if err := json.Unmarshal(meta.PreviewSettings, &settings); err != nil {
-			return nil, nil, err
-		}
+	var crop *whiteboardrender.Crop
+	if meta.PreviewMode != "auto" {
+		crop = (*whiteboardrender.Crop)(&meta.PreviewCrop)
 	}
-	rendered, err := renderBoardPreview(ctx, doc, src, settings.Coordinates)
+	rendered, err := renderBoardPreview(ctx, doc, src, crop)
 	return rendered, keep, err
 }
 
@@ -364,13 +318,13 @@ func (p documentPreview) publish(ctx context.Context, c previewCandidate) bool {
 		}
 		return false
 	}
-	if c.missing && meta.PreviewFileID != nil {
-		return false
-	}
-	if c.missing || c.refresh {
+	if c.missing {
+		if meta.PreviewFileID != nil && !c.offered {
+			return false
+		}
 		c.kind, c.fingerprint = meta.ContentType, sha256.Sum256(body)
 	}
-	publish := c.shouldPublish(meta)
+	publish := c.draws(meta)
 	if !publish && (!c.final || p.metadata == nil) {
 		return false
 	}
@@ -387,7 +341,7 @@ func (p documentPreview) publish(ctx context.Context, c previewCandidate) bool {
 func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c previewCandidate, meta model.Metadata, keep []uuid.UUID, content []byte) bool {
 	canonical, _, err := p.currentSource(ctx, c)
 	if err != nil || canonical.ContentPointer != meta.ContentPointer ||
-		canonical.StorageBucketID != meta.StorageBucketID || canonical.Version != meta.Version {
+		canonical.StorageBucketID != meta.StorageBucketID {
 		switch {
 		case c.missing:
 			p.logger.Error("verify collaboration preview source", zap.Stringer("document_id", id),
@@ -400,7 +354,7 @@ func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c pre
 		}
 		return false
 	}
-	if c.missing && canonical.PreviewFileID != nil {
+	if c.missing && !c.offered && canonical.PreviewFileID != nil {
 		return false
 	}
 	if keep != nil {
@@ -408,7 +362,7 @@ func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c pre
 			p.logger.Error("retire unused collaboration files", zap.Stringer("document_id", id), logging.ErrorDetails(err))
 		}
 	}
-	if !c.shouldPublish(canonical) || !bytes.Equal(canonical.PreviewSettings, meta.PreviewSettings) {
+	if !c.draws(canonical) || canonical.PreviewMode != meta.PreviewMode || canonical.PreviewCrop != meta.PreviewCrop {
 		return false
 	}
 	variant := previewFull
@@ -433,15 +387,10 @@ func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c pre
 	return err == nil
 }
 
-func (c previewCandidate) shouldPublish(meta model.Metadata) bool {
-	if c.wasPublished() || c.savedBytes > PreviewSnapshotLimit {
-		return false
-	}
-	if meta.PreviewMode == "auto" {
-		return true
-	}
-	return meta.ContentType == model.ContentTypeWhiteboard &&
-		(meta.PreviewMode == "custom" || meta.PreviewMode == "fixed" && (c.refresh || meta.PreviewFileID == nil))
+// draws: auto and custom previews follow every save; a fixed one is drawn when none exists or on an offer.
+func (c previewCandidate) draws(meta model.Metadata) bool {
+	return !c.wasPublished() && c.savedBytes <= PreviewSnapshotLimit &&
+		(meta.PreviewMode != "fixed" || c.offered || meta.PreviewFileID == nil)
 }
 
 func (p documentPreview) currentSource(ctx context.Context, c previewCandidate) (model.Metadata, []byte, error) {
@@ -451,7 +400,7 @@ func (p documentPreview) currentSource(ctx context.Context, c previewCandidate) 
 		return meta, nil, err
 	}
 	meta, body, err := p.saved.load(ctx, c.id, c.kind)
-	if err == nil && (!c.missing && !c.refresh || c.fingerprint != [sha256.Size]byte{}) && sha256.Sum256(body) != c.fingerprint {
+	if err == nil && (!c.missing || c.fingerprint != [sha256.Size]byte{}) && sha256.Sum256(body) != c.fingerprint {
 		err = ErrSavedContent
 	}
 	return meta, body, err

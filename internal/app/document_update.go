@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
 )
@@ -31,8 +32,9 @@ const (
 
 type DocumentWriteRepository interface {
 	BoundAuthorization
-	// UpdateDocument writes the About text, a WOPI document's content file name and the policy fact, and returns the document type.
-	UpdateDocument(ctx context.Context, id uuid.UUID, profile *ProfilePatch, policy *string) (string, error)
+	// UpdateDocument writes the About text, a WOPI document's content file name and the policy fact; ErrNotFound when id is
+	// not a document.
+	UpdateDocument(ctx context.Context, id uuid.UUID, profile *ProfilePatch, policy *string) error
 	// DeleteDocuments tombstones the documents and answers their parents in input order. In sweep mode ErrDraftNotExpired rolls back a
 	// removal when the draft is gone or its expiry and inactivity predicates no longer hold.
 	DeleteDocuments(ctx context.Context, ids []uuid.UUID, mode DocumentRemoval) ([]uuid.UUID, error)
@@ -60,8 +62,7 @@ type DocumentWriteRepository interface {
 // Update edits a document under UPDATE for every document kind (legacy updateWhiteboard), each
 // facet also under its declared write privilege, in one transaction.
 func (s *DocumentService) Update(ctx context.Context, in UpdateDocumentInput) error {
-	var docType string
-	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+	return s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
 		admitted, declared, err := admitAttributes(ctx, tx.Attributes(), in.ID, in.Facets)
 		if err != nil {
 			return err
@@ -70,21 +71,20 @@ func (s *DocumentService) Update(ctx context.Context, in UpdateDocumentInput) er
 		if err := requireDemands(ctx, documents, in.ID, append([]string{privilegeUpdate}, declared...)...); err != nil {
 			return err
 		}
-		if docType, err = documents.UpdateDocument(ctx, in.ID, in.Profile, in.UpdatePolicy); err != nil {
+		if err := documents.UpdateDocument(ctx, in.ID, in.Profile, in.UpdatePolicy); err != nil {
 			return fmt.Errorf("update document %s: %w", in.ID, err)
+		}
+		if s.CollabContent != nil && slices.ContainsFunc(in.Facets, func(f AttributeInput) bool { return f.Namespace == "core" && f.Name == "preview_settings" }) {
+			// The collaboration service redraws the preview with the committed settings, like any preview offer.
+			tx.DocumentCreation().AfterCommit(func(ctx context.Context) {
+				if err := s.CollabContent.PublishMissingPreview(context.WithoutCancel(ctx), in.ID); err != nil {
+					RequestLogger(ctx).Error("offer collaboration preview", zap.Stringer("document_id", in.ID), zap.Error(err))
+				}
+			})
 		}
 		if err := tx.Attributes().WriteAttributes(ctx, in.ID, ActorFrom(ctx).Effective, admitted); err != nil || in.Profile == nil {
 			return err
 		}
 		return EntityChanged(ctx, tx, in.ID)
 	})
-	if err != nil || docType != "excalidraw" || s.CollabContent == nil {
-		return err
-	}
-	if slices.ContainsFunc(in.Facets, func(input AttributeInput) bool {
-		return input.Namespace == "core" && input.Name == "preview_settings"
-	}) {
-		return s.CollabContent.RefreshPreview(ctx, in.ID)
-	}
-	return nil
 }

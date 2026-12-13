@@ -520,7 +520,7 @@ type Document struct {
 	Role                 DocRole             `json:"role"`
 	About                *About              `json:"about,omitempty"`
 	CreatedBy            Actor               `json:"createdBy,omitempty"`
-	PreviewSettings      any                 `json:"previewSettings,omitempty"`
+	PreviewSettings      *PreviewSettings    `json:"previewSettings,omitempty"`
 	ContentVersion       int                 `json:"contentVersion"`
 	ContentFile          *File               `json:"contentFile,omitempty"`
 	Preview              *File               `json:"preview,omitempty"`
@@ -1206,6 +1206,18 @@ type PostKindInfo struct {
 	Computed        bool   `json:"computed"`
 	BlueprintSchema any    `json:"blueprintSchema,omitempty"`
 	SettingsSchema  any    `json:"settingsSchema,omitempty"`
+}
+
+type PreviewCoordinates struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
+type PreviewSettings struct {
+	Mode        PreviewMode         `json:"mode"`
+	Coordinates *PreviewCoordinates `json:"coordinates,omitempty"`
 }
 
 type PromoteResult struct {
@@ -3425,6 +3437,63 @@ func (e *PostStatus) UnmarshalJSON(b []byte) error {
 }
 
 func (e PostStatus) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	e.MarshalGQL(&buf)
+	return buf.Bytes(), nil
+}
+
+type PreviewMode string
+
+const (
+	PreviewModeAuto   PreviewMode = "AUTO"
+	PreviewModeCustom PreviewMode = "CUSTOM"
+	PreviewModeFixed  PreviewMode = "FIXED"
+)
+
+var AllPreviewMode = []PreviewMode{
+	PreviewModeAuto,
+	PreviewModeCustom,
+	PreviewModeFixed,
+}
+
+func (e PreviewMode) IsValid() bool {
+	switch e {
+	case PreviewModeAuto, PreviewModeCustom, PreviewModeFixed:
+		return true
+	}
+	return false
+}
+
+func (e PreviewMode) String() string {
+	return string(e)
+}
+
+func (e *PreviewMode) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("enums must be strings")
+	}
+
+	*e = PreviewMode(str)
+	if !e.IsValid() {
+		return fmt.Errorf("%s is not a valid PreviewMode", str)
+	}
+	return nil
+}
+
+func (e PreviewMode) MarshalGQL(w io.Writer) {
+	_, _ = fmt.Fprint(w, strconv.Quote(e.String()))
+}
+
+func (e *PreviewMode) UnmarshalJSON(b []byte) error {
+	s, err := strconv.Unquote(string(b))
+	if err != nil {
+		return err
+	}
+	return e.UnmarshalGQL(s)
+}
+
+func (e PreviewMode) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
 	e.MarshalGQL(&buf)
 	return buf.Bytes(), nil

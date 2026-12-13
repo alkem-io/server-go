@@ -1,7 +1,6 @@
 package http
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -12,7 +11,7 @@ import (
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/service"
 )
 
-func MountMemoInitialization(router *chi.Mux, publish func(uuid.UUID), refresh func(context.Context, uuid.UUID) error) {
+func MountMemoInitialization(router *chi.Mux, publish func(uuid.UUID)) {
 	router.Post("/internal/memos/initial-state", func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, service.PreviewSnapshotLimit))
 		if err != nil {
@@ -38,17 +37,5 @@ func MountMemoInitialization(router *chi.Mux, publish func(uuid.UUID), refresh f
 		}
 		publish(id)
 		w.WriteHeader(http.StatusAccepted)
-	})
-	router.Post("/internal/documents/{id}/refresh-preview", func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(chi.URLParam(r, "id"))
-		if err != nil || id == uuid.Nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if err := refresh(r.Context(), id); err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
 	})
 }

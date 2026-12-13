@@ -476,8 +476,7 @@ func (c documentCreationContent) apply(ctx context.Context, documents DocumentWr
 	if c.profile == nil && c.policy == nil {
 		return nil
 	}
-	_, err := documents.UpdateDocument(ctx, id, c.profile, c.policy)
-	return err
+	return documents.UpdateDocument(ctx, id, c.profile, c.policy)
 }
 
 func (c documentCreationContent) rebindProfile(attached DocumentContentFile, docType string) error {

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,7 +31,7 @@ type DocumentFace struct {
 	Parent                              *uuid.UUID `json:"-"`
 	Handle                              *string    `json:"-"`
 	CreatedBy                           *uuid.UUID
-	PreviewSettings                     json.RawMessage
+	PreviewSettings                     *PreviewSettings
 	UpdatedAt                           time.Time
 	ContentVersion                      int64
 	ContentFile, Preview                *DocumentFileFace
@@ -50,4 +49,10 @@ type DocumentFileFace struct {
 	MIME string
 	Size int64
 	Alt  *string
+}
+
+// PreviewSettings is a document's stored core.preview_settings: mode auto, custom or fixed, and the crop coordinates.
+type PreviewSettings struct {
+	Mode        string
+	Coordinates *struct{ X, Y, Width, Height float64 }
 }
