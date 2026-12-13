@@ -5,158 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
-	"regexp"
-	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 )
-
-const urlSpace = `\s\v\p{Z}\x{85}`
-
-var managedFileURL = regexp.MustCompile(`(?i)(?:https?://[^/` + urlSpace +
-	`?#<>"'()]+)?/(?:api/files|api/private/rest/storage/document|document)/[^/` + urlSpace +
-	`?#<>"'().,;!\x60\[\]{}]+(?:[?#][^` + urlSpace + `<>"'()\x60]*)?`)
-
-// Require an authority separator or a known opaque URI scheme to avoid treating prose labels as URLs.
-var absoluteTextURLStart = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|//|(?:mailto|tel|data|urn):)`)
-
-var missingMarkdownLink = regexp.MustCompile(`!?\[([^\[\]\r\n]*)\]\(<?$`)
-var markdownLinkEnd = regexp.MustCompile(`^>?(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\)`)
-
-// A file locator is a local route (or one of the configured legacy origins). Bare identifiers only have
-// meaning inside a typed file carrier. A foreign URL with the same path remains an external link.
-func managedFileID(value string, bare bool, origins []string) (uuid.UUID, bool) {
-	if bare {
-		if id, err := uuid.Parse(value); err == nil {
-			return id, true
-		}
-	}
-	u, err := url.Parse(value)
-	if err != nil {
-		return uuid.Nil, false
-	}
-	local := strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "//")
-	if !local && (u.Host == "" || u.User != nil || !slices.Contains(origins, u.Scheme+"://"+u.Host)) {
-		return uuid.Nil, false
-	}
-	for _, prefix := range []string{"/api/files/", "/api/private/rest/storage/document/", "/document/"} {
-		if segment, ok := strings.CutPrefix(u.EscapedPath(), prefix); ok {
-			id, err := domain.ParseFilePathID(segment)
-			return id, err == nil
-		}
-	}
-	return uuid.Nil, false
-}
 
 func mapContentText(value string, typed bool, origins []string, mapID func(uuid.UUID) uuid.UUID) string {
 	if typed {
-		if id, ok := managedFileID(value, true, origins); ok {
-			return rehomeTextLocator(value, mapID(id))
+		if locator, ok := fileref.ParseLegacyAsset(value, origins); ok {
+			return locator.Canonical(mapID(locator.ID))
 		}
 	}
-	var out strings.Builder
-	end := 0
-	for _, span := range contentLocatorSpans(value) {
-		start := span[0]
-		if start < end {
-			continue
-		}
-		if start > 0 {
-			before, _ := utf8.DecodeLastRuneInString(value[:start])
-			if !unicode.IsSpace(before) && !strings.ContainsRune("<>\"'([{=\x60", before) {
-				continue
-			}
-		}
-		locator := value[start:span[1]]
-		id, ok := managedFileID(locator, false, origins)
-		if !ok {
-			continue
-		}
-		destination := mapID(id)
-		replacement := rehomeTextLocator(locator, destination)
-		stop := span[1]
-		if destination == uuid.Nil {
-			before := missingMarkdownLink.FindStringSubmatchIndex(value[end:start])
-			after := markdownLinkEnd.FindStringIndex(value[stop:])
-			if before != nil && after != nil {
-				replacement = value[end+before[2] : end+before[3]]
-				start = end + before[0]
-				stop += after[1]
-			}
-		}
-		out.WriteString(value[end:start])
-		out.WriteString(replacement)
-		end = stop
-	}
-	if end == 0 {
-		return value
-	}
-	out.WriteString(value[end:])
-	return out.String()
-}
-
-// A local-looking path inside an absolute URL's query or fragment belongs to that URL.
-func contentLocatorSpans(value string) [][]int {
-	spans := managedFileURL.FindAllStringIndex(value, -1)
-	if len(spans) == 0 {
-		return nil
-	}
-	urlStarts := absoluteTextURLStart.FindAllStringIndex(value, -1)
-	absoluteEnd := 0
-	kept := spans[:0]
-	for _, span := range spans {
-		for len(urlStarts) > 0 && urlStarts[0][0] < span[0] {
-			prefix := urlStarts[0]
-			urlStarts = urlStarts[1:]
-			if prefix[0] >= absoluteEnd {
-				absoluteEnd = prefix[1] + textURLLength(value[prefix[1]:])
-			}
-		}
-		if span[0] >= absoluteEnd {
-			kept = append(kept, span)
-		}
-	}
-	return kept
-}
-
-// A closing parenthesis ends a Markdown destination unless it balances one inside the URL.
-func textURLLength(value string) int {
-	depth := 0
-	for i, r := range value {
-		if unicode.IsSpace(r) {
-			return i
-		}
-		switch r {
-		case '<', '>', '"', '\'', '\x60':
-			return i
-		case '(':
-			depth++
-		case ')':
-			if depth == 0 {
-				return i
-			}
-			depth--
-		}
-	}
-	return len(value)
-}
-
-func rehomeTextLocator(locator string, file uuid.UUID) string {
-	if file == uuid.Nil {
-		return ""
-	}
-	suffix := ""
-	if at := strings.IndexAny(locator, "?#"); at >= 0 {
-		suffix = locator[at:]
-	}
-	return "/api/files/" + file.String() + suffix
+	return fileref.RewriteLegacyText(value, origins, mapID)
 }
 
 type uriInput struct {

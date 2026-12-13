@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ type Locator struct {
 	ID          uuid.UUID
 	source      string
 	start, stop int
+	suffix      int
 	occurrences []sourceSpan
 }
 
@@ -26,10 +28,10 @@ type sourceSpan struct{ start, stop int }
 
 // Parse recognizes the served file address. Absolute addresses must belong to origin.
 func Parse(value, origin string) (Locator, bool) {
-	return parse(value, origin, false)
+	return parse(value, []string{origin}, false, false)
 }
 
-func parse(value, origin string, markdown bool) (Locator, bool) {
+func parse(value string, origins []string, markdown, legacy bool) (Locator, bool) {
 	decoded, positions := decodeReference(value, markdown)
 	end := strings.IndexAny(decoded, "?#")
 	if end < 0 {
@@ -43,10 +45,11 @@ func parse(value, origin string, markdown bool) (Locator, bool) {
 	if err != nil || address.Opaque != "" || address.User != nil {
 		return Locator{}, false
 	}
-	if (address.IsAbs() || address.Host != "") && !matchesOrigin(address, origin) {
+	if (address.IsAbs() || address.Host != "") &&
+		!slices.ContainsFunc(origins, func(origin string) bool { return matchesOrigin(address, origin) }) {
 		return Locator{}, false
 	}
-	id, ok := pathID(address.Path)
+	id, ok := pathID(address.Path, legacy)
 	if !ok {
 		return Locator{}, false
 	}
@@ -54,7 +57,7 @@ func parse(value, origin string, markdown bool) (Locator, bool) {
 	stop = escapedOffset(decoded, end, len(address.Path)-stop)
 	start = escapedOffset(decoded, end, len(address.Path)-start)
 	return Locator{ID: id, source: value, start: sourceOffset(positions, start), stop: sourceOffset(positions, stop),
-		occurrences: occurrenceSelectors(decoded, positions, end)}, true
+		suffix: sourceOffset(positions, end), occurrences: occurrenceSelectors(decoded, positions, end)}, true
 }
 
 func sourceOffset(positions []int, index int) int {
@@ -101,7 +104,7 @@ func isOccurrenceSelector(part string) bool {
 	return err == nil && (name == "owner" || name == "slot")
 }
 
-func pathID(value string) (uuid.UUID, bool) {
+func pathID(value string, legacy bool) (uuid.UUID, bool) {
 	if !strings.HasPrefix(value, "/") {
 		return uuid.Nil, false
 	}
@@ -109,6 +112,9 @@ func pathID(value string) (uuid.UUID, bool) {
 	suffix, ok := strings.CutPrefix(cleaned, Prefix)
 	if !ok {
 		suffix, ok = strings.CutPrefix(cleaned, "/api/private/rest/storage/document/")
+	}
+	if !ok && legacy {
+		suffix, ok = strings.CutPrefix(cleaned, "/document/")
 	}
 	if !ok {
 		return uuid.Nil, false
@@ -191,12 +197,21 @@ func matchesOrigin(address *url.URL, origin string) bool {
 
 // ParseAsset also accepts a bare file UUID in a field declared to hold an asset.
 func ParseAsset(value, origin string) (Locator, bool) {
-	if len(value) == 36 {
+	return parseAsset(value, []string{origin}, false)
+}
+
+// ParseLegacyAsset parses a declared asset field from an import source.
+func ParseLegacyAsset(value string, origins []string) (Locator, bool) {
+	return parseAsset(value, origins, true)
+}
+
+func parseAsset(value string, origins []string, legacy bool) (Locator, bool) {
+	if legacy || len(value) == 36 {
 		if id, err := uuid.Parse(value); err == nil && id != uuid.Nil {
-			return Locator{ID: id, source: value, stop: len(value)}, true
+			return Locator{ID: id, source: value, stop: len(value), suffix: len(value)}, true
 		}
 	}
-	return Parse(value, origin)
+	return parse(value, origins, false, legacy)
 }
 
 func (l Locator) Replace(id uuid.UUID) string {
@@ -206,13 +221,23 @@ func (l Locator) Replace(id uuid.UUID) string {
 	if id == l.ID {
 		return l.source
 	}
-	if len(l.occurrences) == 0 {
-		return l.source[:l.start] + id.String() + l.source[l.stop:]
+	return l.source[:l.start] + id.String() + l.tail(id, l.stop)
+}
+
+// Canonical addresses the destination through the current root-relative file route.
+func (l Locator) Canonical(id uuid.UUID) string {
+	if id == uuid.Nil {
+		return ""
+	}
+	return Prefix + id.String() + l.tail(id, l.suffix)
+}
+
+func (l Locator) tail(id uuid.UUID, start int) string {
+	if id == l.ID || len(l.occurrences) == 0 {
+		return l.source[start:]
 	}
 	var result strings.Builder
-	result.WriteString(l.source[:l.start])
-	result.WriteString(id.String())
-	next := l.stop
+	next := start
 	for _, span := range l.occurrences {
 		result.WriteString(l.source[next:span.start])
 		next = span.stop
