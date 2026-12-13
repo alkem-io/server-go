@@ -138,9 +138,9 @@ var inlineClose = regexp.MustCompile(`^>?(?:[ \t\r\n]+(?:"[^"\r\n]*"|'[^'\r\n]*'
 // Keep the caption of an inline link or image whose parsed destination was refused.
 func preserveMissingCaption(value string, written, start, end int) (int, int, string) {
 	caption := inlineCaption.FindStringSubmatchIndex(value[written:start])
-	close := inlineClose.FindStringIndex(value[end:])
-	if caption != nil && close != nil {
-		return written + caption[0], end + close[1], value[written+caption[2] : written+caption[3]]
+	closing := inlineClose.FindStringIndex(value[end:])
+	if caption != nil && closing != nil {
+		return written + caption[0], end + closing[1], value[written+caption[2] : written+caption[3]]
 	}
 	return start, end, ""
 }

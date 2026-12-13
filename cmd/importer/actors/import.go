@@ -51,18 +51,26 @@ INSERT INTO import_entity_ids(source_table,source_id,target_id,owner_id)
  UNION ALL SELECT 'account',"AccountID","AccountID","ID" FROM import_users
  UNION ALL SELECT 'account',"AccountID","AccountID","ID" FROM import_organizations;`
 
-// PlanActors imports users and organizations with their accounts; it is the first family and also materializes the
-// unrecorded-attribution actors every later family references.
-func (inputs Inputs) PlanActors(ctx context.Context, source, target pgx.Tx, report Report) error {
+func (inputs Inputs) planUsers(ctx context.Context, source pgx.Tx, report Report) ([]User, error) {
 	users, err := ReadUsers(ctx, source)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	prepareUserEmails(users, report)
 	if inputs.kratos != nil {
 		if err := inputs.kratos.matchUsers(ctx, users, report); err != nil {
-			return fmt.Errorf("prepare Kratos identities: %w", err)
+			return nil, fmt.Errorf("prepare Kratos identities: %w", err)
 		}
+	}
+	return users, nil
+}
+
+// PlanActors imports users and organizations with their accounts; it is the first family and also materializes the
+// unrecorded-attribution actors every later family references.
+func (inputs Inputs) PlanActors(ctx context.Context, source, target pgx.Tx, report Report) error {
+	users, err := inputs.planUsers(ctx, source, report)
+	if err != nil {
+		return err
 	}
 	organizations, err := readOrganizations(ctx, source, report)
 	if err != nil {

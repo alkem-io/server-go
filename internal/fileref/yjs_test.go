@@ -73,8 +73,11 @@ func TestMemoLinkRewritePreservesTextItems(t *testing.T) {
 		t.Fatalf("original text item moved: %+v", absolute)
 	}
 	delta := node.ToDelta(nil, nil, nil)
-	if len(delta) != 1 || delta[0].InsertText != "hello" || delta[0].Attributes.GetOr("bold") != true {
-		t.Fatalf("text or unrelated formatting changed: %+v", delta)
+	if len(delta) != 1 || delta[0].InsertText != "hello" {
+		t.Fatalf("text changed: %+v", delta)
+	}
+	if bold, _ := delta[0].Attributes.GetOr("bold").(bool); !bold {
+		t.Fatalf("bold formatting changed: %+v", delta)
 	}
 	if got := delta[0].Attributes.GetOr("link").(yjs.Object).GetOr("href"); got != Prefix+destination.String() {
 		t.Fatalf("link href = %v", got)
