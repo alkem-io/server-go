@@ -98,7 +98,7 @@ func (r *credentialRepo) Revoke(ctx context.Context, ids []uuid.UUID, grantedVia
 		var changes adminChanges
 		for _, row := range rows {
 			revoked = append(revoked, row.ID)
-			changes.remove(ctx, row.ActorID, row.ResourceID, row.Role, row.ResourceType)
+			changes.write(ctx, row.ActorID, row.ResourceID, row.Role, row.ResourceType)
 		}
 		return changes.follow(ctx, bound.q)
 	})

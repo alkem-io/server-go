@@ -34,16 +34,8 @@ func (c *adminChanges) pair(actor, parent uuid.UUID) {
 	}
 }
 
-// remove also revisits a deleted inviter's pair so a remaining child admin can supply its replacement.
-func (c *adminChanges) remove(ctx context.Context, actor, resource uuid.UUID, role, resourceType string) {
-	if role == string(credential.RoleInviter) && resourceType == "space" {
-		c.pair(actor, resource)
-		return
-	}
-	c.write(ctx, actor, resource, role, resourceType)
-}
-
-// write records an admin credential on a space. The caller may already know its parent; otherwise follow reads it.
+// write records a credential written or removed. Only an admin credential on a space can change an inviter; its space's parent
+// is the one the caller read, or is read once for all such credentials in follow.
 func (c *adminChanges) write(ctx context.Context, actor, resource uuid.UUID, role, resourceType string) {
 	if role != string(credential.RoleAdmin) || resourceType != "space" {
 		return

@@ -93,7 +93,7 @@ func (r membershipRoles) RevokeEntryDependents(ctx context.Context, actor, resou
 	deleted := make([]uuid.UUID, len(rows))
 	for i, row := range rows {
 		deleted[i] = row.ID
-		changes.remove(ctx, row.ActorID, row.ResourceID, row.Role, row.ResourceType)
+		changes.write(ctx, row.ActorID, row.ResourceID, row.Role, row.ResourceType)
 	}
 	return deleted, mapErr(changes.follow(ctx, r.q))
 }
