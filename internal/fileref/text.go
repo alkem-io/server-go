@@ -131,19 +131,38 @@ func startsURL(value string, start int) bool {
 	if !strings.ContainsRune("\"'<([{=", previous) {
 		return false
 	}
-	if boundary := strings.LastIndexFunc(before, unicode.IsSpace); boundary >= 0 {
-		_, size := utf8.DecodeRuneInString(before[boundary:])
-		before = before[boundary+size:]
-	}
 	if strings.HasSuffix(before, "](") || strings.HasSuffix(before, "](<") {
-		absolute := strings.Contains(before, "://") || strings.HasPrefix(strings.TrimLeft(before, "\"'<([{"), "//")
-		if !absolute || strings.Contains(before, ")[") {
-			return true
-		}
-		prefix, _, adjacent := strings.Cut(before, ",[")
-		return adjacent && !strings.ContainsAny(prefix, "?#")
+		prefix := lastToken(beforeMarkdownLabel(before))
+		outside := strings.TrimSuffix(prefix, ",")
+		url := strings.ToLower(strings.TrimLeft(outside, "\"'<([{"))
+		absolute := strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "//")
+		return !absolute || strings.HasSuffix(prefix, ",") && !strings.ContainsAny(outside, "?#")
 	}
-	return !strings.ContainsAny(before, "/:")
+	return !strings.ContainsAny(lastToken(before), "/:")
+}
+
+func lastToken(value string) string {
+	if boundary := strings.LastIndexFunc(value, unicode.IsSpace); boundary >= 0 {
+		_, size := utf8.DecodeRuneInString(value[boundary:])
+		return value[boundary+size:]
+	}
+	return value
+}
+
+func beforeMarkdownLabel(value string) string {
+	depth := 0
+	for i := strings.LastIndexByte(value, ']'); i >= 0; i-- {
+		switch value[i] {
+		case ']':
+			depth++
+		case '[':
+			depth--
+			if depth == 0 {
+				return strings.TrimSuffix(value[:i], "!")
+			}
+		}
+	}
+	return value
 }
 
 // Goldmark's source indices let copies rewrite only the URL bytes, even when adjacent links have different origins.
