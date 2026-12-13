@@ -1,10 +1,12 @@
 package actors
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -54,6 +56,9 @@ INSERT INTO import_entity_ids(source_table,source_id,target_id,owner_id)
 func PlanActors(ctx context.Context, source, target pgx.Tx, report Report) error {
 	users, err := ReadUsers(ctx, source)
 	if err != nil {
+		return err
+	}
+	if err := prepareUserEmails(users, report); err != nil {
 		return err
 	}
 	organizations, err := readOrganizations(ctx, source, report)
@@ -134,6 +139,51 @@ func PlanActors(ctx context.Context, source, target pgx.Tx, report Report) error
 	leads.Read = leads.Skipped
 	report["notification_prefs/space_lead_message_dropped"] = leads
 	return RegisterProfiles(ctx, target, profiles)
+}
+
+// prepareUserEmails assigns the single Kratos identity without moving any of the users' data.
+func prepareUserEmails(users []User, report Report) error {
+	groups := make(map[string][]int, len(users))
+	for i, user := range users {
+		groups[user.Email] = append(groups[user.Email], i)
+	}
+	var primaries, duplicates []uuid.UUID
+	for _, email := range slices.Sorted(maps.Keys(groups)) {
+		members := groups[email]
+		if len(members) < 2 {
+			continue
+		}
+		var identity *uuid.UUID
+		for _, member := range members {
+			id := users[member].AuthenticationID
+			if id == nil {
+				continue
+			}
+			if identity != nil && *identity != *id {
+				return fmt.Errorf("case-duplicate legacy users have conflicting Kratos identities")
+			}
+			identity = id
+		}
+		slices.SortFunc(members, func(a, b int) int {
+			return cmp.Or(cmp.Compare(users[b].RoleCredentials, users[a].RoleCredentials),
+				users[a].CreatedAt.Compare(users[b].CreatedAt), slices.Compare(users[a].ID[:], users[b].ID[:]))
+		})
+		primary := &users[members[0]]
+		primary.AuthenticationID = identity
+		primaries = append(primaries, primary.ID)
+		for i, member := range members[1:] {
+			alias := fmt.Sprintf("duplicated_%d_%s", i+1, email)
+			if _, exists := groups[alias]; exists {
+				return fmt.Errorf("generated duplicate email conflicts with an existing legacy email")
+			}
+			user := &users[member]
+			user.Email, user.AuthenticationID = alias, nil
+			duplicates = append(duplicates, user.ID)
+		}
+	}
+	report["user/duplicate_email_groups"] = Count{Read: int64(len(primaries)), Written: int64(len(primaries)), AlteredIDs: primaries}
+	report["user/duplicate_email_users"] = Count{Read: int64(len(duplicates)), Written: int64(len(duplicates)), AlteredIDs: duplicates}
+	return nil
 }
 
 func projectActorSettings(ctx context.Context, target pgx.Tx, report Report, users []User, organizations []organization) error {
