@@ -27,7 +27,7 @@ func TestImportDisablesGuardTriggersOnlyWhileFamiliesWrite(t *testing.T) {
 	family := func(ctx context.Context, _, write pgx.Tx, _ Report) error {
 		return write.QueryRow(ctx, disabled).Scan(&during, &bucketDuring)
 	}
-	require.NoError(t, executeImport(t.Context(), source, target, Report{}, classify.Result{},
+	require.NoError(t, executeImport(t.Context(), source, target, nil, Report{}, classify.Result{},
 		filepath.Join(t.TempDir(), "receipt.json"), time.Now(), []Family{family}, io.Discard, false))
 	require.Positive(t, during)
 	require.Equal(t, 1, bucketDuring)
@@ -50,7 +50,7 @@ func TestImportRefusesUndeclaredCredentialRolesWithCount(t *testing.T) {
 		return err
 	}
 	report := Report{}
-	err := executeImport(t.Context(), source, target, report, classify.Result{},
+	err := executeImport(t.Context(), source, target, nil, report, classify.Result{},
 		filepath.Join(t.TempDir(), "receipt.json"), time.Now(), []Family{family}, io.Discard, false)
 	require.ErrorContains(t, err, "1 imported credentials carry a role no declaration admits")
 	require.Equal(t, int64(1), report["credential_role_admission"].Skipped)

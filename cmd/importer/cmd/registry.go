@@ -28,7 +28,7 @@ var registry = []struct {
 	name string
 	load actors.Family
 }{
-	{"actors", actors.PlanActors},
+	{"actors", nil},
 	{"spaces", spaces.Import},
 	{"catalogues", catalogues.Import},
 	{"templates", templates.Import},
@@ -94,6 +94,8 @@ func registeredFamilies(inputs actors.Inputs, timezone string, inbox config.Inbo
 	families := make([]actors.Family, 0, len(registry))
 	for _, family := range registry {
 		switch family.name {
+		case "actors":
+			family.load = inputs.PlanActors
 		case "virtualcontributors":
 			family.load = inputs.PersonaKey.Import
 		case "files":
