@@ -258,9 +258,10 @@ Virtual contributors can carry encrypted settings: an assistant id or an API key
 legacy's `ENCRYPTION_KEY` or the default `security.encryption_key` from its `alkemio.yml`. The importer reseals
 API keys with those same bytes. Set Core's `ENCRYPTION_KEY` to the same base64 value that legacy used.
 
-Kratos identities keep their legacy ids, which the imported users bind to. Restore the legacy Kratos archive into an
-empty database with `restore-kratos.sh` (in the importer image under `/import`; it shortens names longer than
-Kratos allows), or keep Kratos on the legacy Kratos database in place, as acceptance does.
+Pass `--kratos-database` or set `KRATOS_DATABASE_URL` to the migrated Kratos database the environment will serve.
+If the run restores a Kratos archive, restore and run Kratos migrations before `importer import`. The importer keeps
+imported authentication-ID bindings, otherwise links the newest matching identity by lowercased email, and deletes the
+remaining identities. Production uses the same invocation and points it at that migration's Kratos database.
 
 The import runs as an ordered list of families defined in `cmd/importer/cmd/registry.go`: actors, spaces,
 catalogues, templates, accounts, membership, credentials, posts, rooms, audit entries, profiles, files, room
@@ -338,6 +339,7 @@ temporary directory for the preparer. The import is one command:
 
 ```sh
 importer import --source-dsn-file source.dsn --target-dsn-file target.dsn \
+  --kratos-database "$KRATOS_DATABASE_URL" \
   --file-storage-config targets.json --pre-migrated-storage-config prepared.json --out receipt.json
 ```
 

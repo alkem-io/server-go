@@ -53,12 +53,17 @@ INSERT INTO import_entity_ids(source_table,source_id,target_id,owner_id)
 
 // PlanActors imports users and organizations with their accounts; it is the first family and also materializes the
 // unrecorded-attribution actors every later family references.
-func PlanActors(ctx context.Context, source, target pgx.Tx, report Report) error {
+func (inputs Inputs) PlanActors(ctx context.Context, source, target pgx.Tx, report Report) error {
 	users, err := ReadUsers(ctx, source)
 	if err != nil {
 		return err
 	}
 	prepareUserEmails(users, report)
+	if inputs.kratos != nil {
+		if err := inputs.kratos.matchUsers(ctx, users, report); err != nil {
+			return fmt.Errorf("prepare Kratos identities: %w", err)
+		}
+	}
 	organizations, err := readOrganizations(ctx, source, report)
 	if err != nil {
 		return err
