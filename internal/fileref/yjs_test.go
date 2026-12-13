@@ -28,12 +28,15 @@ func TestSnapshotCopiesOnlyLiveLocatorFieldsInBothCodecs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := Snapshot(raw, "excalidraw", "", func(ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
-				if !slices.Equal(ids, []uuid.UUID{id}) {
-					t.Fatalf("managed files = %v", ids)
-				}
-				return map[uuid.UUID]uuid.UUID{id: copy}, nil
-			})
+			snapshot, err := OpenSnapshot(raw, "excalidraw", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer snapshot.Close()
+			if ids := snapshot.Files(); !slices.Equal(ids, []uuid.UUID{id}) {
+				t.Fatalf("managed files = %v", ids)
+			}
+			result, err := snapshot.Rewrite(map[uuid.UUID]uuid.UUID{id: copy})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -311,19 +311,21 @@ func (s *DocumentService) prepareInitialMemo(ctx context.Context, destination Po
 }
 
 func (s *DocumentService) stageSnapshotBytes(ctx context.Context, source PostCopySnapshot, data []byte) (*preparedPostDocumentCopy, error) {
-	var removed int
-	ctx = fileref.Automated(ctx, &removed)
-	var assets map[uuid.UUID]uuid.UUID
-	var changed bool
-	data, err := fileref.Snapshot(data, source.DocType, s.FileOrigin, func(ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
-		var err error
-		assets, err = s.reserveSnapshotFiles(ctx, ids)
-		changed = len(assets) != 0
-		return assets, err
-	})
+	snapshot, err := fileref.OpenSnapshot(data, source.DocType, s.FileOrigin)
 	if err != nil {
 		return nil, err
 	}
+	defer snapshot.Close()
+	var removed int
+	assets, err := s.reserveSnapshotFiles(fileref.Automated(ctx, &removed), snapshot.Files())
+	if err != nil {
+		return nil, err
+	}
+	data, err = snapshot.Rewrite(assets)
+	if err != nil {
+		return nil, err
+	}
+	changed := len(assets) != 0
 	for id, target := range assets {
 		if target == uuid.Nil {
 			delete(assets, id)

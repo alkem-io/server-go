@@ -29,24 +29,25 @@ type fileRepairRow struct {
 }
 
 type fileRepairPlan struct {
-	carrier                             fileref.Carrier
-	id, secondary, owner, join, channel string
+	carrier                                 fileref.Carrier
+	keyColumn, secondaryColumn, ownerColumn string
+	joinSQL, channelSQL                     string
 }
 
 func repairPlan(carrier fileref.Carrier) fileRepairPlan {
-	plan := fileRepairPlan{carrier: carrier, id: "c.id", secondary: "'00000000-0000-0000-0000-000000000000'::uuid", owner: "c.id", channel: "''"}
+	plan := fileRepairPlan{carrier: carrier, keyColumn: "c.id", secondaryColumn: "'00000000-0000-0000-0000-000000000000'::uuid", ownerColumn: "c.id", channelSQL: "''"}
 	switch carrier.Table {
 	case "entity_attribute":
-		plan.id, plan.owner, plan.secondary = "c.entity_id", "c.entity_id", "c.attribute_type_id"
+		plan.keyColumn, plan.ownerColumn, plan.secondaryColumn = "c.entity_id", "c.entity_id", "c.attribute_type_id"
 	case "profile":
-		plan.id, plan.owner = "c.entity_id", "c.entity_id"
+		plan.keyColumn, plan.ownerColumn = "c.entity_id", "c.entity_id"
 	case "choice":
-		plan.owner, plan.join = "s.owner_entity_id", " JOIN choice_set s ON s.id=c.choice_set_id"
+		plan.ownerColumn, plan.joinSQL = "s.owner_entity_id", " JOIN choice_set s ON s.id=c.choice_set_id"
 	case "choice_set", "link":
-		plan.owner = "c.owner_entity_id"
+		plan.ownerColumn = "c.owner_entity_id"
 	case "message":
-		plan.owner, plan.channel = "c.scope_id", "COALESCE(t.options->>'channel',t.name)"
-		plan.join = " JOIN attribute_type t ON t.id=c.kind_id"
+		plan.ownerColumn, plan.channelSQL = "c.scope_id", "COALESCE(t.options->>'channel',t.name)"
+		plan.joinSQL = " JOIN attribute_type t ON t.id=c.kind_id"
 	}
 	return plan
 }
@@ -56,17 +57,17 @@ func (p fileRepairPlan) page(ctx context.Context, b *BoundStore, after fileRepai
 	for _, name := range p.carrier.Columns {
 		values = append(values, "'"+name+"',c."+pgx.Identifier{name}.Sanitize()+"::text")
 	}
-	rangeKey := p.id
+	rangeKey := p.keyColumn
 	afterKey := "$1::uuid"
-	order := p.id
+	order := p.keyColumn
 	args := []any{after.id}
 	if p.carrier.Table == "entity_attribute" {
-		rangeKey, afterKey, order = "("+p.id+","+p.secondary+")", "($1::uuid,$2::uuid)", p.id+","+p.secondary
+		rangeKey, afterKey, order = "("+p.keyColumn+","+p.secondaryColumn+")", "($1::uuid,$2::uuid)", p.keyColumn+","+p.secondaryColumn
 		args = append(args, after.secondary)
 	}
-	query := "SELECT " + p.id + "," + p.secondary + ",COALESCE(" + p.owner + ",platform_id()),jsonb_build_object(" +
-		strings.Join(values, ",") + ")," + p.channel + " FROM " + pgx.Identifier{p.carrier.Table}.Sanitize() + " c" +
-		p.join + " WHERE " + rangeKey + ">" + afterKey + " ORDER BY " + order + " LIMIT 100"
+	query := "SELECT " + p.keyColumn + "," + p.secondaryColumn + ",COALESCE(" + p.ownerColumn + ",platform_id()),jsonb_build_object(" +
+		strings.Join(values, ",") + ")," + p.channelSQL + " FROM " + pgx.Identifier{p.carrier.Table}.Sanitize() + " c" +
+		p.joinSQL + " WHERE " + rangeKey + ">" + afterKey + " ORDER BY " + order + " LIMIT 100"
 	rows, err := b.db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -168,7 +169,7 @@ func repairLinkFiles(ctx context.Context, b *BoundStore, row fileRepairRow, upda
 func (p fileRepairPlan) save(ctx context.Context, b *BoundStore, row fileRepairRow, updated map[string]*string) (bool, error) {
 	sets := make([]string, 0, len(p.carrier.Columns))
 	args := []any{row.id}
-	condition := p.id + "=$1::uuid"
+	condition := p.keyColumn + "=$1::uuid"
 	if p.carrier.Table == "entity_attribute" {
 		args = append(args, row.secondary)
 		condition += " AND c.attribute_type_id=$2::uuid"
@@ -287,16 +288,21 @@ func (s *Store) repairSnapshots(ctx context.Context, files app.InternalFileInges
 
 func (b *BoundStore) repairSnapshot(ctx context.Context, files app.InternalFileIngest, row sqlc.FileRepairSnapshotsRow, raw []byte) (app.FileReferenceRepairCount, error) {
 	var count app.FileReferenceRepairCount
-	ctx = fileref.Automated(ctx, &count.ReferencesRemoved)
-	data, err := fileref.Snapshot(raw, row.Kind, b.fileOrigin, func(ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
-		copies, err := b.copyTextFiles(ctx, row.Owner, ids)
-		for source, dest := range copies {
-			if dest != uuid.Nil && dest != source {
-				count.FilesPlaced++
-			}
+	snapshot, err := fileref.OpenSnapshot(raw, row.Kind, b.fileOrigin)
+	if err != nil {
+		return count, err
+	}
+	defer snapshot.Close()
+	copies, err := b.copyTextFiles(fileref.Automated(ctx, &count.ReferencesRemoved), row.Owner, snapshot.Files())
+	if err != nil {
+		return count, err
+	}
+	for source, dest := range copies {
+		if dest != uuid.Nil && dest != source {
+			count.FilesPlaced++
 		}
-		return copies, err
-	})
+	}
+	data, err := snapshot.Rewrite(copies)
 	if err != nil || bytes.Equal(data, raw) {
 		return count, err
 	}

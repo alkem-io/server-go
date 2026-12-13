@@ -65,10 +65,9 @@ func (s Creation) CreateSpaceIntent(ctx context.Context, in CreateSpaceInput) (*
 	}
 	var result *CopyResult
 	var removed int
-	err = s.Repo.WithCreation(ctx, func(ctx context.Context, tx CreationTx) error {
+	err = s.Repo.WithCreation(fileref.Automated(ctx, &removed), func(ctx context.Context, tx CreationTx) error {
 		var err error
 		removed = 0
-		ctx = fileref.Automated(ctx, &removed)
 		if result, err = createSpace(ctx, tx, parent, actor.Effective, input, s.Documents); err != nil {
 			return err
 		}

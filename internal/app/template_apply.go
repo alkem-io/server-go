@@ -40,7 +40,7 @@ func (s *TemplateWriteService) ApplyTemplate(ctx context.Context, target, templa
 			return result, err
 		}
 	}
-	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+	err := s.Tx.WithTx(fileref.Automated(ctx, &removed), func(ctx context.Context, tx Transaction) error {
 		result.Omissions = nil
 		removed = 0
 		state, err := admitTemplateApplication(ctx, tx, target, template)
@@ -55,7 +55,7 @@ func (s *TemplateWriteService) ApplyTemplate(ctx context.Context, target, templa
 			return domain.ErrInvalid
 		}
 		return handler(templateApplication{tx: tx, documents: s.Documents, result: result, template: template, staged: staged,
-			ready: state.Ready, add: addCallouts, retire: deleteExistingCallouts}, fileref.Automated(ctx, &removed))
+			ready: state.Ready, add: addCallouts, retire: deleteExistingCallouts}, ctx)
 	})
 	if err == nil {
 		recordFileOmissions(result, removed+stagedFileOmissions(staged))

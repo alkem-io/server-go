@@ -112,13 +112,13 @@ func (s *TemplateWriteService) CaptureTemplate(ctx context.Context, in CaptureIn
 	}
 	var result *CopyResult
 	var removed int
-	if err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+	if err := s.Tx.WithTx(fileref.Automated(ctx, &removed), func(ctx context.Context, tx Transaction) error {
 		result = &CopyResult{Root: in.Scope}
 		if !in.Refresh {
 			result.Root = uuid.Must(uuid.NewV7()) // fresh, like the staged clone, per attempt: WithTx may retry
 		}
 		removed = 0
-		return s.writeObserved(fileref.Automated(ctx, &removed), tx, in, observed, maps.Clone(staged), result, profile)
+		return s.writeObserved(ctx, tx, in, observed, maps.Clone(staged), result, profile)
 	}); err != nil {
 		return nil, err
 	}
@@ -395,53 +395,18 @@ func (s *DocumentService) stageCaptured(ctx context.Context, slot CapturedSlot, 
 	if err != nil {
 		return nil, err
 	}
-	pinned := make(map[uuid.UUID]CapturedAsset, len(slot.Assets))
-	for _, asset := range slot.Assets {
-		pinned[asset.ID] = asset
+	snapshot, err := fileref.OpenSnapshot(data, slot.DocType, s.FileOrigin)
+	if err != nil {
+		return nil, err
 	}
-	var changed bool
-	data, err = fileref.Snapshot(data, slot.DocType, s.FileOrigin, func(ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
-		if !automated {
-			for id := range pinned {
-				if !slices.Contains(ids, id) {
-					ids = append(ids, id)
-				}
-			}
-		}
-		if len(ids) == 0 {
-			return nil, nil
-		}
-		var files map[uuid.UUID]DocumentContentFile
-		if err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) (err error) {
-			files, _, err = tx.TemplateWrites().WireArtifactSources(ctx, bucket, ids)
-			return err
-		}); err != nil {
-			return nil, err
-		}
-		copies := make(map[uuid.UUID]uuid.UUID, len(ids))
-		for _, id := range ids {
-			file, ok := files[id]
-			if !ok {
-				if !automated {
-					return nil, &fileref.UnavailableReference{ID: id}
-				}
-				copies[id] = uuid.Nil
-				prepared.removed++
-				continue
-			}
-			pin, known := pinned[id]
-			if !known {
-				pin = CapturedAsset{Hash: file.Hash, Size: file.Size}
-			}
-			target := uuid.Must(uuid.NewV7())
-			copies[id], prepared.assets[id] = target, target
-			prepared.pins[id] = FilePin{Hash: pin.Hash, Size: pin.Size}
-		}
-		changed = true
-		return copies, nil
-	})
-	if err != nil || !changed {
+	defer snapshot.Close()
+	copies, err := s.pinCapturedFiles(ctx, slot, bucket, automated, prepared, snapshot.Files())
+	if err != nil || len(copies) == 0 {
 		return prepared, err
+	}
+	data, err = snapshot.Rewrite(copies)
+	if err != nil {
+		return nil, err
 	}
 	prepared.hash = sha256.Sum256(data)
 	prepared.file, err = s.Files.Ingest(ctx, InternalFileCreate{Bucket: bucket, Creator: ActorFrom(ctx).Effective,
@@ -449,4 +414,46 @@ func (s *DocumentService) stageCaptured(ctx context.Context, slot CapturedSlot, 
 	delete(prepared.pins, prepared.source)
 	prepared.pins[prepared.file] = FilePin{Hash: prepared.hash[:], Size: int64(len(data))}
 	return prepared, err
+}
+
+func (s *DocumentService) pinCapturedFiles(ctx context.Context, slot CapturedSlot, bucket uuid.UUID, automated bool,
+	prepared *preparedPostDocumentCopy, ids []uuid.UUID,
+) (map[uuid.UUID]uuid.UUID, error) {
+	pinned := make(map[uuid.UUID]CapturedAsset, len(slot.Assets))
+	for _, asset := range slot.Assets {
+		pinned[asset.ID] = asset
+		if !automated && !slices.Contains(ids, asset.ID) {
+			ids = append(ids, asset.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var files map[uuid.UUID]DocumentContentFile
+	if err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) (err error) {
+		files, _, err = tx.TemplateWrites().WireArtifactSources(ctx, bucket, ids)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	copies := make(map[uuid.UUID]uuid.UUID, len(ids))
+	for _, id := range ids {
+		file, ok := files[id]
+		if !ok {
+			if !automated {
+				return nil, &fileref.UnavailableReference{ID: id}
+			}
+			copies[id] = uuid.Nil
+			prepared.removed++
+			continue
+		}
+		pin, known := pinned[id]
+		if !known {
+			pin = CapturedAsset{Hash: file.Hash, Size: file.Size}
+		}
+		target := uuid.Must(uuid.NewV7())
+		copies[id], prepared.assets[id] = target, target
+		prepared.pins[id] = FilePin{Hash: pin.Hash, Size: pin.Size}
+	}
+	return copies, nil
 }

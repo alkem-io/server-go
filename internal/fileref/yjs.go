@@ -124,49 +124,64 @@ func memoTextFiles(node *yjs.YXmlText, origin string, visit func(uuid.UUID) uuid
 	}
 }
 
-// Snapshot reads either checkpoint codec, then rewrites only the visited values.
-// When the locators stay the same the exact saved bytes are kept.
-func Snapshot(data []byte, kind, origin string, place func([]uuid.UUID) (map[uuid.UUID]uuid.UUID, error)) ([]byte, error) {
+// Snapshot separates decoding and rewriting from the caller's file admission.
+type Snapshot struct {
+	data         []byte
+	doc          *yjs.Doc
+	kind, origin string
+	v2           bool
+}
+
+func OpenSnapshot(data []byte, kind, origin string) (*Snapshot, error) {
 	doc := yjs.NewDoc("file-references")
-	defer func() { doc.Destroy() }()
-	encode := yjs.EncodeStateAsUpdateV2
 	if v2 := yjs.ApplyUpdateV2(doc, data, nil); v2 != nil {
 		doc.Destroy()
 		doc = yjs.NewDoc("file-references")
 		if v1 := yjs.ApplyUpdate(doc, data, nil); v1 != nil {
+			doc.Destroy()
 			return nil, errors.Join(v2, v1)
 		}
-		encode = yjs.EncodeStateAsUpdate
+		return &Snapshot{data: data, doc: doc, kind: kind, origin: origin}, nil
 	}
-	ids := IDs(func(visit func(uuid.UUID) uuid.UUID) { Yjs(doc, kind, origin, visit) })
-	copies, err := place(ids)
-	if err != nil {
-		return nil, err
-	}
-	changed := false
+	return &Snapshot{data: data, doc: doc, kind: kind, origin: origin, v2: true}, nil
+}
+
+func (s *Snapshot) Close() { s.doc.Destroy() }
+
+func (s *Snapshot) Files() []uuid.UUID {
+	return IDs(func(visit func(uuid.UUID) uuid.UUID) { Yjs(s.doc, s.kind, s.origin, visit) })
+}
+
+// Rewrite keeps the original bytes when no locator has changed.
+func (s *Snapshot) Rewrite(copies map[uuid.UUID]uuid.UUID) ([]byte, error) {
 	for old, placed := range copies {
-		changed = changed || old != placed
+		if old == placed {
+			continue
+		}
+		Yjs(s.doc, s.kind, s.origin, Mapped(copies))
+		if s.v2 {
+			return yjs.EncodeStateAsUpdateV2(s.doc, nil)
+		}
+		return yjs.EncodeStateAsUpdate(s.doc, nil)
 	}
-	if !changed {
-		return data, nil
-	}
-	Yjs(doc, kind, origin, Mapped(copies))
-	return encode(doc, nil)
+	return s.data, nil
 }
 
 // ValidateSnapshot checks a trusted checkpoint without granting a service actor source READ.
 func ValidateSnapshot(data []byte, kind, origin string, owned []uuid.UUID) error {
+	snapshot, err := OpenSnapshot(data, kind, origin)
+	if err != nil {
+		return err
+	}
+	defer snapshot.Close()
 	holds := make(map[uuid.UUID]bool, len(owned))
 	for _, id := range owned {
 		holds[id] = true
 	}
-	_, err := Snapshot(data, kind, origin, func(ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
-		for _, id := range ids {
-			if !holds[id] {
-				return nil, &UnavailableReference{ID: id}
-			}
+	for _, id := range snapshot.Files() {
+		if !holds[id] {
+			return &UnavailableReference{ID: id}
 		}
-		return nil, nil
-	})
-	return err
+	}
+	return nil
 }
