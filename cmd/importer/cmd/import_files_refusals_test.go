@@ -113,11 +113,7 @@ func TestImporterOneFilePerOwner(t *testing.T) {
 		read := ycrdt.NewDoc("read-saved-board")
 		require.NoError(t, ycrdt.ApplyUpdateV2(read, f.storedObject(t, saved), nil))
 		require.Equal(t, file.String(), read.GetMap("files").Get("asset"))
-		if actualPreparation { // the capture holds no bytes for it, so the real preparer removes its locator
-			require.Nil(t, read.GetMap("files").Get("missing"))
-		} else {
-			require.Equal(t, missing.String(), read.GetMap("files").Get("missing"))
-		}
+		require.Nil(t, read.GetMap("files").Get("missing"), "a missing placement cannot leave the original ID")
 		require.Equal(t, external, read.GetMap("files").Get("external"))
 		require.Equal(t, asset.String(), read.GetMap("notes").Get("legacy-id"))
 		read.Destroy()
@@ -136,11 +132,12 @@ func TestImporterOneFilePerOwner(t *testing.T) {
 		linkOwner, answerImage, unused, temporary, user, linkOnly, missing, proper).Scan(&ok))
 	require.True(t, ok)
 	var question string
-	require.NoError(t, f.target.QueryRow(ctx, `SELECT m.answers->0->>'question',
+	var copiedID uuid.UUID
+	require.NoError(t, f.target.QueryRow(ctx, `SELECT m.answers->0->>'question', copied.id,
  m.answers->0->>'value'='![answer](/api/files/'||copied.id::text||')' AND (m.answers->0->>'sort_order')::integer=-2
  FROM membership_request m JOIN file copied ON copied.owner_entity_id=m.id
- JOIN file original ON original.id=$2 AND original.content_hash=copied.content_hash WHERE m.id=$1`, request.ID, answerImage).Scan(&question, &ok))
-	require.Equal(t, answer, question)
+ JOIN file original ON original.id=$2 AND original.content_hash=copied.content_hash WHERE m.id=$1`, request.ID, answerImage).Scan(&question, &copiedID, &ok))
+	require.Equal(t, "![answer](/api/files/"+copiedID.String()+")", question)
 	require.True(t, ok)
 	var report struct{ Counts receipt.Report }
 	raw, err := os.ReadFile(f.output)
