@@ -37,7 +37,7 @@ func (r membershipRoles) Subject(ctx context.Context, resource, target uuid.UUID
 		return app.RoleChangeSubject{}, mapErr(err)
 	}
 	subject := app.RoleChangeSubject{ResourceType: row.ResourceType, TargetType: row.TargetType, Shortcut: row.Shortcut,
-		EntryRole: row.EntryRole, TargetActive: row.TargetActive, Accounts: row.Accounts}
+		EntryRole: row.EntryRole, TargetActive: row.TargetActive, Accounts: row.Accounts, Parent: row.ParentID}
 	if len(row.AccountPlans) == 0 {
 		return subject, nil
 	}
@@ -93,7 +93,7 @@ func (r membershipRoles) RevokeEntryDependents(ctx context.Context, actor, resou
 	deleted := make([]uuid.UUID, len(rows))
 	for i, row := range rows {
 		deleted[i] = row.ID
-		changes.add(row.ActorID, row.ParentSpace, row.Role)
+		changes.write(ctx, row.ActorID, row.ResourceID, row.Role, row.ResourceType)
 	}
 	return deleted, mapErr(changes.follow(ctx, r.q))
 }

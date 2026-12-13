@@ -141,9 +141,7 @@ WHERE r.id=$1::uuid
   AND h.role::public.authz_relation=$2::text::public.authz_relation)
  AND c.actor_id=$3::uuid AND c.resource_id=subtree.id AND below.entity_type=r.entity_type
  AND (subtree.depth>0 OR c.role::public.authz_relation IN (SELECT role::public.authz_relation FROM dependents))
-RETURNING c.id,c.actor_id,c.resource_id,c.role::text AS role,
- COALESCE(CASE WHEN c.role::public.authz_relation='admin' THEN (SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
-  WHERE e.id=c.resource_id AND e.entity_type='space') END,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space
+RETURNING c.id,c.actor_id,c.resource_id,c.resource_type::text AS resource_type,c.role::text AS role
 `
 
 type RevokeEntryDependentsParams struct {
@@ -153,11 +151,11 @@ type RevokeEntryDependentsParams struct {
 }
 
 type RevokeEntryDependentsRow struct {
-	ID          uuid.UUID
-	ActorID     uuid.UUID
-	ResourceID  uuid.UUID
-	Role        string
-	ParentSpace uuid.UUID
+	ID           uuid.UUID
+	ActorID      uuid.UUID
+	ResourceID   uuid.UUID
+	ResourceType string
+	Role         string
 }
 
 // Was trg_credential_entry_removal: once the target no longer holds an entry role (the resource
@@ -176,8 +174,8 @@ func (q *Queries) RevokeEntryDependents(ctx context.Context, arg RevokeEntryDepe
 			&i.ID,
 			&i.ActorID,
 			&i.ResourceID,
+			&i.ResourceType,
 			&i.Role,
-			&i.ParentSpace,
 		); err != nil {
 			return nil, err
 		}
@@ -367,7 +365,8 @@ SELECT r.entity_type::text AS resource_type, t.entity_type::text AS target_type,
  COALESCE(rc.direct_grant_existing_role::text,'')::text AS shortcut,
  COALESCE(rc.membership_entry_role::text,'')::text AS entry_role,
  ARRAY(SELECT a.id FROM entity a WHERE a.parent_id=r.id AND a.entity_type='account' AND r.entity_type='organization')::uuid[] AS accounts,
- (CASE WHEN r.entity_type='platform' THEN tc.options->'account_plan_by_platform_role' END)::jsonb AS account_plans
+ (CASE WHEN r.entity_type='platform' THEN tc.options->'account_plan_by_platform_role' END)::jsonb AS account_plans,
+ r.parent_id::uuid AS parent_id
 FROM entity r JOIN entity_type_config rc ON rc.entity_type=r.entity_type
 CROSS JOIN entity t JOIN entity_type_config tc ON tc.entity_type=t.entity_type
 WHERE r.id=$1::uuid AND t.id=$2::uuid
@@ -386,6 +385,7 @@ type RoleChangeSubjectRow struct {
 	EntryRole    string
 	Accounts     []uuid.UUID
 	AccountPlans []byte
+	ParentID     uuid.UUID
 }
 
 func (q *Queries) RoleChangeSubject(ctx context.Context, arg RoleChangeSubjectParams) (RoleChangeSubjectRow, error) {
@@ -399,6 +399,7 @@ func (q *Queries) RoleChangeSubject(ctx context.Context, arg RoleChangeSubjectPa
 		&i.EntryRole,
 		&i.Accounts,
 		&i.AccountPlans,
+		&i.ParentID,
 	)
 	return i, err
 }

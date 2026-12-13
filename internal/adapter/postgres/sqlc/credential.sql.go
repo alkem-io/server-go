@@ -67,14 +67,11 @@ WITH granted AS (
  INSERT INTO credential (actor_id, role, resource_id, issued_by, granted_via, expires_at)
  VALUES ($1::uuid, $2::public.authz_credential_role,
          $3::uuid, $4::uuid, $5::uuid, $6::timestamptz)
- RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, issued_by, expires_at, created_at
+ RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, resource_type::text AS resource_type, issued_by, expires_at, created_at
 ), notified AS MATERIALIZED (
  SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
 )
-SELECT id, actor_id, role, resource_id, issued_by, expires_at, created_at,
- COALESCE(CASE WHEN granted.role='admin' THEN (SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
-  WHERE e.id=granted.resource_id AND e.entity_type='space') END,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space -- the parent space of a subspace's admin credential, else the nil UUID
-FROM granted
+SELECT id, actor_id, role, resource_id, resource_type, issued_by, expires_at, created_at FROM granted
 OFFSET (SELECT count(*) * 0 FROM notified)
 `
 
@@ -88,14 +85,14 @@ type GrantCredentialParams struct {
 }
 
 type GrantCredentialRow struct {
-	ID          uuid.UUID
-	ActorID     uuid.UUID
-	Role        AuthzRelation
-	ResourceID  uuid.UUID
-	IssuedBy    *uuid.UUID
-	ExpiresAt   *time.Time
-	CreatedAt   time.Time
-	ParentSpace uuid.UUID
+	ID           uuid.UUID
+	ActorID      uuid.UUID
+	Role         AuthzRelation
+	ResourceID   uuid.UUID
+	ResourceType string
+	IssuedBy     *uuid.UUID
+	ExpiresAt    *time.Time
+	CreatedAt    time.Time
 }
 
 func (q *Queries) GrantCredential(ctx context.Context, arg GrantCredentialParams) (GrantCredentialRow, error) {
@@ -113,10 +110,10 @@ func (q *Queries) GrantCredential(ctx context.Context, arg GrantCredentialParams
 		&i.ActorID,
 		&i.Role,
 		&i.ResourceID,
+		&i.ResourceType,
 		&i.IssuedBy,
 		&i.ExpiresAt,
 		&i.CreatedAt,
-		&i.ParentSpace,
 	)
 	return i, err
 }
@@ -220,9 +217,7 @@ func (q *Queries) ReadActorAdmission(ctx context.Context, arg ReadActorAdmission
 
 const RevokeCredentials = `-- name: RevokeCredentials :many
 DELETE FROM credential WHERE id=ANY($1::uuid[]) OR granted_via=$2::uuid
-RETURNING id,actor_id,resource_id,role::text AS role,
- COALESCE(CASE WHEN credential.role::public.authz_relation='admin' THEN (SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
-  WHERE e.id=credential.resource_id AND e.entity_type='space') END,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space
+RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role
 `
 
 type RevokeCredentialsParams struct {
@@ -231,11 +226,11 @@ type RevokeCredentialsParams struct {
 }
 
 type RevokeCredentialsRow struct {
-	ID          uuid.UUID
-	ActorID     uuid.UUID
-	ResourceID  uuid.UUID
-	Role        string
-	ParentSpace uuid.UUID
+	ID           uuid.UUID
+	ActorID      uuid.UUID
+	ResourceID   uuid.UUID
+	ResourceType string
+	Role         string
 }
 
 func (q *Queries) RevokeCredentials(ctx context.Context, arg RevokeCredentialsParams) ([]RevokeCredentialsRow, error) {
@@ -251,8 +246,8 @@ func (q *Queries) RevokeCredentials(ctx context.Context, arg RevokeCredentialsPa
 			&i.ID,
 			&i.ActorID,
 			&i.ResourceID,
+			&i.ResourceType,
 			&i.Role,
-			&i.ParentSpace,
 		); err != nil {
 			return nil, err
 		}
@@ -367,6 +362,38 @@ func (q *Queries) SubspaceInviterChanges(ctx context.Context, arg SubspaceInvite
 			&i.ExpiresAt,
 			&i.GrantedVia,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const SubspaceParents = `-- name: SubspaceParents :many
+SELECT e.id::uuid AS id,e.parent_id::uuid AS parent_id FROM entity e
+WHERE e.id=ANY($1::uuid[]) AND e.entity_type='space'
+`
+
+type SubspaceParentsRow struct {
+	ID       uuid.UUID
+	ParentID uuid.UUID
+}
+
+// The parent of each of the given spaces: where an admin credential was written or removed on a space whose parent the caller
+// has not read, the inviter step reads it here, for admin credentials only.
+func (q *Queries) SubspaceParents(ctx context.Context, ids []uuid.UUID) ([]SubspaceParentsRow, error) {
+	rows, err := q.db.Query(ctx, SubspaceParents, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SubspaceParentsRow
+	for rows.Next() {
+		var i SubspaceParentsRow
+		if err := rows.Scan(&i.ID, &i.ParentID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

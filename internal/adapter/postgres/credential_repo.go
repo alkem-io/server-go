@@ -82,8 +82,8 @@ func (r *credentialRepo) Grant(ctx context.Context, c *credential.Credential) er
 		}
 		c.ID = row.ID
 		c.CreatedAt = row.CreatedAt
-		changes := adminChanges{}
-		changes.add(c.ActorID, row.ParentSpace, string(c.Role))
+		var changes adminChanges
+		changes.write(ctx, c.ActorID, c.ResourceID, string(c.Role), row.ResourceType)
 		return changes.follow(ctx, bound.q)
 	})
 }
@@ -98,7 +98,7 @@ func (r *credentialRepo) Revoke(ctx context.Context, ids []uuid.UUID, grantedVia
 		var changes adminChanges
 		for _, row := range rows {
 			revoked = append(revoked, row.ID)
-			changes.add(row.ActorID, row.ParentSpace, row.Role)
+			changes.write(ctx, row.ActorID, row.ResourceID, row.Role, row.ResourceType)
 		}
 		return changes.follow(ctx, bound.q)
 	})

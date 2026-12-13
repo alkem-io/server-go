@@ -49,25 +49,26 @@ WITH granted AS (
  INSERT INTO credential (actor_id, role, resource_id, issued_by, granted_via, expires_at)
  VALUES (sqlc.arg(actor_id)::uuid, sqlc.arg(role)::public.authz_credential_role,
          sqlc.arg(resource_id)::uuid, sqlc.narg(issued_by)::uuid, sqlc.narg(granted_via)::uuid, sqlc.narg(expires_at)::timestamptz)
- RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, issued_by, expires_at, created_at
+ RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, resource_type::text AS resource_type, issued_by, expires_at, created_at
 ), notified AS MATERIALIZED (
  SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
 )
-SELECT id, actor_id, role, resource_id, issued_by, expires_at, created_at,
- COALESCE(CASE WHEN granted.role='admin' THEN (SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
-  WHERE e.id=granted.resource_id AND e.entity_type='space') END,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space -- the parent space of a subspace's admin credential, else the nil UUID
-FROM granted
+SELECT id, actor_id, role, resource_id, resource_type, issued_by, expires_at, created_at FROM granted
 OFFSET (SELECT count(*) * 0 FROM notified);
 
 -- name: RevokeCredentials :many
 DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[]) OR granted_via=sqlc.narg(granted_via)::uuid
-RETURNING id,actor_id,resource_id,role::text AS role,
- COALESCE(CASE WHEN credential.role::public.authz_relation='admin' THEN (SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
-  WHERE e.id=credential.resource_id AND e.entity_type='space') END,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space;
+RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role;
 
 -- name: RevokeCredentialsByID :exec
 -- A delete of known credentials by key: RevokeCredentials also matches a source, which reads the whole table.
 DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: SubspaceParents :many
+-- The parent of each of the given spaces: where an admin credential was written or removed on a space whose parent the caller
+-- has not read, the inviter step reads it here, for admin credentials only.
+SELECT e.id::uuid AS id,e.parent_id::uuid AS parent_id FROM entity e
+WHERE e.id=ANY(sqlc.arg(ids)::uuid[]) AND e.entity_type='space';
 
 -- name: SubspaceAdminParents :many
 -- The admins of a space that sits under a space, with that parent: the pairs a move leaves behind.

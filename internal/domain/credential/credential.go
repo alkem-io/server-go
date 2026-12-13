@@ -11,6 +11,7 @@
 package credential
 
 import (
+	"context"
 	"time"
 
 	"github.com/google/uuid"
@@ -44,4 +45,20 @@ type Credential struct {
 	ExpiresAt    *time.Time
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+}
+
+type resourceParentKey struct{}
+
+type resourceParent struct{ resource, parent uuid.UUID }
+
+// WithResourceParent tells the credential repository the parent of a resource the caller has already read, so that writing an
+// admin credential on that resource needs no lookup of its parent.
+func WithResourceParent(ctx context.Context, resource, parent uuid.UUID) context.Context {
+	return context.WithValue(ctx, resourceParentKey{}, resourceParent{resource, parent})
+}
+
+// ResourceParent is the parent the caller read for the resource, when it did.
+func ResourceParent(ctx context.Context, resource uuid.UUID) (uuid.UUID, bool) {
+	known, ok := ctx.Value(resourceParentKey{}).(resourceParent)
+	return known.parent, ok && known.resource == resource
 }

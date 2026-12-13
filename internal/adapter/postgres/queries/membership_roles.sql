@@ -4,7 +4,8 @@ SELECT r.entity_type::text AS resource_type, t.entity_type::text AS target_type,
  COALESCE(rc.direct_grant_existing_role::text,'')::text AS shortcut,
  COALESCE(rc.membership_entry_role::text,'')::text AS entry_role,
  ARRAY(SELECT a.id FROM entity a WHERE a.parent_id=r.id AND a.entity_type='account' AND r.entity_type='organization')::uuid[] AS accounts,
- (CASE WHEN r.entity_type='platform' THEN tc.options->'account_plan_by_platform_role' END)::jsonb AS account_plans
+ (CASE WHEN r.entity_type='platform' THEN tc.options->'account_plan_by_platform_role' END)::jsonb AS account_plans,
+ r.parent_id::uuid AS parent_id
 FROM entity r JOIN entity_type_config rc ON rc.entity_type=r.entity_type
 CROSS JOIN entity t JOIN entity_type_config tc ON tc.entity_type=t.entity_type
 WHERE r.id=sqlc.arg(resource)::uuid AND t.id=sqlc.arg(target)::uuid;
@@ -70,9 +71,7 @@ WHERE r.id=sqlc.arg(resource)::uuid
   AND h.role::public.authz_relation=sqlc.arg(role)::text::public.authz_relation)
  AND c.actor_id=sqlc.arg(actor)::uuid AND c.resource_id=subtree.id AND below.entity_type=r.entity_type
  AND (subtree.depth>0 OR c.role::public.authz_relation IN (SELECT role::public.authz_relation FROM dependents))
-RETURNING c.id,c.actor_id,c.resource_id,c.role::text AS role,
- COALESCE(CASE WHEN c.role::public.authz_relation='admin' THEN (SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
-  WHERE e.id=c.resource_id AND e.entity_type='space') END,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space;
+RETURNING c.id,c.actor_id,c.resource_id,c.resource_type::text AS resource_type,c.role::text AS role;
 
 -- name: OffererCanInvite :one
 -- The offer's standing on an organization: the offering actor still holds INVITE on it (legacy role.set.service.ts:2582-2643).

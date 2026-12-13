@@ -240,7 +240,7 @@ func (t *graphCreationTx) Space(ctx context.Context, in app.NewEntity, account, 
 		return err
 	}
 	if creatorRoles && account == nil { // the creator of a subspace administers it, so it holds inviter on its parent
-		t.subspaceAdmins.add(in.Author, in.Parent, string(credential.RoleAdmin))
+		t.subspaceAdmins.pair(in.Author, in.Parent)
 	}
 	return t.referenceCreatedFiles(ctx, in.ID, string(body.Settings))
 }
