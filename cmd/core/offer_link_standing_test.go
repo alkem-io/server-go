@@ -101,6 +101,13 @@ func TestOfferLinkGrantsTheEntryRoleWithTheOfferedRoleOverHTTP(t *testing.T) {
 	exec(`DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2 AND role::text='admin'`, demoted, org)
 	require.Equal(t, []string{"associate"}, open(newUser("link-org-bearer"), token, org))
 
+	// An issuer who holds INVITE without the offered role and redeems their own link gets the entry role alone: the link is no way
+	// to give oneself a role, as an invitation to oneself is not.
+	selfIssuer := newUser("link-org-self")
+	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'associate'),($1,$2,'owner')`, selfIssuer, org)
+	token = link(org, selfIssuer, "admin", nil)
+	require.Equal(t, []string{"associate", "owner"}, open(selfIssuer, token, org))
+
 	// A space lead link, which the mutation accepts today, gives member and lead to a bearer who was not a member.
 	var subspace uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph($1,'link-subspace','Link subspace',

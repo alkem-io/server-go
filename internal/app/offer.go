@@ -168,7 +168,8 @@ func (s OfferService) issueGuest(ctx context.Context, tx OfferTransaction, resul
 
 // grantOffer gives the bearer what a link offers, as an accepted invitation does: a role beyond the target's entry role
 // comes with the entry role, and only while the link's issuer still holds INVITE on the target; otherwise, or when the
-// role's maximum is reached, the bearer gets the entry role alone.
+// role's maximum is reached, the bearer gets the entry role alone. So does the issuer redeeming their own link, as an invitation
+// an actor makes to itself withholds its extra roles.
 func grantOffer(ctx context.Context, tx OfferTransaction, offer Offer, actor uuid.UUID, mode string, entry credential.Role) error {
 	held, usedUp, err := tx.OfferGrantState(ctx, actor, offer.ID)
 	if err != nil || held {
@@ -188,6 +189,9 @@ func grantOffer(ctx context.Context, tx OfferTransaction, offer Offer, actor uui
 		if err := grantOfferRole(ctx, tx, offer, actor, mode, entry); err != nil {
 			return err
 		}
+	}
+	if actor == offer.Issuer {
+		return nil
 	}
 	if can, err := tx.OffererCanInvite(ctx, offer.Target, offer.Issuer); err != nil || !can {
 		return err
