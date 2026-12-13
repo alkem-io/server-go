@@ -438,17 +438,56 @@ func TestImporterCourtesyOffersPublicCommand(t *testing.T) {
 	require.Equal(t, actors.Count{Written: 1, AlteredIDs: []uuid.UUID{guestBoard}}, counts["import_created_offer/courtesy"])
 }
 
-// NOT03 (zero rows in both sources): native device tokens have no lowerer; every
-// row is counted as skipped in the receipt so none is silent.
-func TestImporterNativeDeviceTokensCountedPublicCommand(t *testing.T) {
+// NOT03: the store apps' device tokens become push devices on their platform's transport, so a user is reached after
+// the switch without opening the app first. A token of a platform Core has no transport for is refused, not guessed.
+func TestImporterNativeDeviceTokensPublicCommand(t *testing.T) {
 	f := newImportFixture(t, "Token holder")
-	token := uuid.New()
-	f.exec(t, `INSERT INTO device_push_token(id,version,token,platform,"userId") VALUES($1,1,'synthetic-token','ios',$2)`, token, f.users[0].ID)
+	ios, android, unknown := uuid.New(), uuid.New(), uuid.New()
+	f.exec(t, `INSERT INTO device_push_token(id,version,token,platform,"userId","createdDate","updatedDate") VALUES
+ ($1,1,'fixture-apns-token','ios',$4,'2026-01-02T03:04:05Z','2026-02-03T04:05:06Z'),
+ ($2,1,'fixture-fcm-token','android',$4,'2026-01-02T03:04:05Z','2026-02-03T04:05:06Z'),
+ ($3,1,'fixture-other-token','web',$4,'2026-01-02T03:04:05Z','2026-02-03T04:05:06Z')`, ios, android, unknown, f.users[0].ID)
 	f.bindDSNs(t)
 	output, err := f.run(t)
 	require.NoError(t, err, string(output))
+	rows, err := f.target.Query(t.Context(), `SELECT p.id,t.name,p.endpoint,p.user_id,p.status,p.keys IS NULL,p.last_active_at,p.created_at
+ FROM push_subscription p JOIN attribute_type t ON t.id=p.transport_id WHERE t.options->>'class'='native' ORDER BY t.name`)
+	require.NoError(t, err)
+	type device struct {
+		id               uuid.UUID
+		transport, token string
+		user             uuid.UUID
+		status           string
+		noKeys           bool
+		active, created  time.Time
+	}
+	var devices []device
+	for rows.Next() {
+		var d device
+		require.NoError(t, rows.Scan(&d.id, &d.transport, &d.token, &d.user, &d.status, &d.noKeys, &d.active, &d.created))
+		devices = append(devices, d)
+	}
+	require.NoError(t, rows.Err())
+	active := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	require.Len(t, devices, 2)
+	for i, want := range []device{
+		{id: ios, transport: "transport.apns", token: "fixture-apns-token"},
+		{id: android, transport: "transport.fcm", token: "fixture-fcm-token"},
+	} {
+		got := devices[i]
+		require.Equal(t, want.id, got.id)
+		require.Equal(t, want.transport, got.transport)
+		require.Equal(t, want.token, got.token)
+		require.Equal(t, f.users[0].ID, got.user)
+		require.Equal(t, "active", got.status)
+		require.True(t, got.noKeys)
+		require.True(t, active.Equal(got.active), got.active)
+		require.True(t, created.Equal(got.created), got.created)
+	}
 	counts := f.report(t)["NOT03"]
-	require.EqualValues(t, 1, counts.Read)
-	require.Zero(t, counts.Written)
-	require.Equal(t, []uuid.UUID{token}, counts.Refusals["native_token_no_lowerer"].IDs)
+	require.EqualValues(t, 3, counts.Read)
+	require.EqualValues(t, 2, counts.Written)
+	require.EqualValues(t, 1, counts.Skipped)
+	require.Equal(t, []uuid.UUID{unknown}, counts.Refusals["unknown_platform"].IDs)
 }
