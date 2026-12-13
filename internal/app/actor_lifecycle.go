@@ -10,7 +10,6 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
-	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
 )
@@ -43,7 +42,7 @@ type ActorLifecycleState struct {
 	From                     AuthorizationEntityType
 	Mode                     ParkMode
 	AllowsMode, ParkedParent bool
-	AdminPrivilege           credential.Privilege
+	AdminPrivilege           AuthorizationPrivilege
 	LiveAccount              *uuid.UUID
 	PairedAccount            uuid.UUID
 }
@@ -71,7 +70,7 @@ func (s ActorLifecycleState) validateParkingRequest(id uuid.UUID, actor ActorCon
 type ActorLifecycleTx interface {
 	LifecycleState(context.Context, uuid.UUID, ParkMode) (ActorLifecycleState, error)
 	ParkingBlockers(context.Context, uuid.UUID, bool) (DeleteBlockerRows, error)
-	CanRestoreActor(context.Context, credential.Privilege) (bool, error)
+	CanRestoreActor(context.Context, AuthorizationPrivilege) (bool, error)
 	ParkVirtualContributors(context.Context, []uuid.UUID, *uuid.UUID) error
 	ScrubVirtualContributors(context.Context, []uuid.UUID, *uuid.UUID) error
 	ParkActor(context.Context, uuid.UUID, ActorLifecycleState, ParkMode, uuid.UUID, *string) (*uuid.UUID, error)

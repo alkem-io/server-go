@@ -15,26 +15,15 @@ import (
 
 type agentConfigPolicy struct {
 	Paths     []string
-	Privilege credential.Privilege
+	Privilege string
 	Schema    json.RawMessage `json:"value_schema"`
 }
 
 func (persona AgentPersona) configuration() (agentConfigPolicy, map[string]any, error) {
-	var declaration struct {
-		agentConfigPolicy
-		Privilege string
-	}
+	var policy agentConfigPolicy
 	var saved map[string]any
-	if json.Unmarshal(persona.Policy, &declaration) != nil || json.Unmarshal(persona.Config, &saved) != nil || saved == nil {
-		return agentConfigPolicy{}, nil, domain.ErrUnavailable
-	}
-	policy := declaration.agentConfigPolicy
-	if declaration.Privilege != "" {
-		var err error
-		policy.Privilege, err = credential.ParsePrivilege(declaration.Privilege)
-		if err != nil {
-			return agentConfigPolicy{}, nil, domain.ErrUnavailable
-		}
+	if json.Unmarshal(persona.Policy, &policy) != nil || json.Unmarshal(persona.Config, &saved) != nil || saved == nil {
+		return policy, nil, domain.ErrUnavailable
 	}
 	return policy, saved, nil
 }
@@ -147,10 +136,11 @@ func (s *BootService) contributorConfig(ctx context.Context, id uuid.UUID) (any,
 		return nil, err
 	}
 	policy, stored, err := persona.configuration()
-	if err != nil || policy.Privilege == (credential.Privilege{}) {
+	if err != nil || policy.Privilege == "" {
 		return nil, domain.ErrUnavailable
 	}
-	allowed, err := s.Repository.Credentials().HasPrivilege(ctx, VerdictActor(ctx), id, policy.Privilege)
+	privilege, _ := credential.ParsePrivilege(policy.Privilege)
+	allowed, err := s.Repository.Credentials().HasPrivilege(ctx, VerdictActor(ctx), id, privilege)
 	if err != nil || !allowed {
 		return nil, err
 	}

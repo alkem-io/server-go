@@ -15,7 +15,7 @@ import (
 )
 
 type CatalogueCreation struct {
-	Privilege      credential.Privilege
+	Privilege      string
 	Available      bool
 	Listed         bool
 	DiscoveryScope string
@@ -83,7 +83,8 @@ func admitCatalogueCreation(ctx context.Context, tx CreationTx, node NewEntity) 
 		return policy, err
 	}
 	grants := tx.Credentials()
-	allowed, err := grants.HasPrivilege(ctx, node.Author, node.Parent, policy.Privilege)
+	privilege, _ := credential.ParsePrivilege(policy.Privilege)
+	allowed, err := grants.HasPrivilege(ctx, node.Author, node.Parent, privilege)
 	if err != nil {
 		return policy, err
 	}

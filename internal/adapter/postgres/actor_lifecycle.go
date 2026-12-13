@@ -32,30 +32,23 @@ func (s *Store) WithActorLifecycle(ctx context.Context, work func(context.Contex
 
 func (t *transaction) LifecycleState(ctx context.Context, id uuid.UUID, mode app.ParkMode) (app.ActorLifecycleState, error) {
 	state, err := t.q.ReadActorLifecycleState(ctx, sqlc.ReadActorLifecycleStateParams{Actor: id, Mode: string(mode)})
-	result := app.ActorLifecycleState{
+	return app.ActorLifecycleState{
 		From: app.AuthorizationEntityType(state.ParkedFrom), Mode: app.ParkMode(state.Mode), AllowsMode: state.AllowsMode,
-		ParkedParent: state.ParkedParent,
-		LiveAccount:  state.LiveAccount, PairedAccount: state.PairedAccount,
-	}
-	if err != nil || state.AdminPrivilege == "" {
-		return result, mapErr(err)
-	}
-	result.AdminPrivilege, err = credential.ParsePrivilege(state.AdminPrivilege)
-	if err != nil {
-		return result, domain.ErrForbidden
-	}
-	return result, nil
+		AdminPrivilege: app.AuthorizationPrivilege(state.AdminPrivilege), ParkedParent: state.ParkedParent,
+		LiveAccount: state.LiveAccount, PairedAccount: state.PairedAccount,
+	}, mapErr(err)
 }
 
 func (t *transaction) ParkingBlockers(ctx context.Context, id uuid.UUID, platformAdmin bool) (app.DeleteBlockerRows, error) {
 	return t.readDeleteBlockers(ctx, sqlc.DeletePreflightRowsParams{Node: id, PlatformParkingAdmin: platformAdmin, ParkIntent: true})
 }
 
-func (t *transaction) CanRestoreActor(ctx context.Context, privilege credential.Privilege) (bool, error) {
-	if privilege == (credential.Privilege{}) {
+func (t *transaction) CanRestoreActor(ctx context.Context, privilege app.AuthorizationPrivilege) (bool, error) {
+	if privilege == "" {
 		return false, nil
 	}
-	return t.Credentials().HasPrivilege(ctx, app.VerdictActor(ctx), entity.PlatformID, privilege)
+	declared, _ := credential.ParsePrivilege(string(privilege))
+	return t.Credentials().HasPrivilege(ctx, app.VerdictActor(ctx), entity.PlatformID, declared)
 }
 
 func (t *transaction) ParkActor(ctx context.Context, id uuid.UUID, state app.ActorLifecycleState, mode app.ParkMode, contributor uuid.UUID, reason *string) (*uuid.UUID, error) {

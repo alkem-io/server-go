@@ -837,14 +837,6 @@ func (r *notificationRepo) GetSettingType(ctx context.Context, namespace, name s
 			if err != nil {
 				return app.SettingType{}, false, mapErr(err)
 			}
-			internalOnly := row.WritePrivilege == "internal"
-			var privilege credential.Privilege
-			if row.WritePrivilege != "" && !internalOnly {
-				privilege, err = credential.ParsePrivilege(row.WritePrivilege)
-				if err != nil {
-					return app.SettingType{}, true, domain.ErrForbidden
-				}
-			}
 			var entityTypes []app.AuthorizationEntityType
 			if row.Etype != nil {
 				entityTypes = make([]app.AuthorizationEntityType, len(row.Etype))
@@ -852,8 +844,7 @@ func (r *notificationRepo) GetSettingType(ctx context.Context, namespace, name s
 					entityTypes[i] = app.AuthorizationEntityType(entityType)
 				}
 			}
-			return app.SettingType{ID: row.ID, WritePrivilege: privilege, InternalOnly: internalOnly,
-				Etype: entityTypes, HasSchema: row.HasSchema}, true, nil
+			return app.SettingType{ID: row.ID, WritePrivilege: row.WritePrivilege, Etype: entityTypes, HasSchema: row.HasSchema}, true, nil
 		}(ctx)
 		return result2
 	})

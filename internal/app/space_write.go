@@ -184,9 +184,8 @@ func (s *SpaceWriteService) SetSpaceAudience(ctx context.Context, id uuid.UUID, 
 // SpaceStatusEdge is the declared space lifecycle edge an event takes from a space's stored status: its next status and
 // privilege, both empty when the event is undeclared there; Root is false for a subspace.
 type SpaceStatusEdge struct {
-	Root      bool
-	Next      string
-	Privilege credential.Privilege
+	Root            bool
+	Next, Privilege string
 }
 
 // SetSpaceStatus (legacy adminUpdateSpaceVisibility, space.resolver.mutations.ts:197-240): a declared event moves
@@ -206,7 +205,8 @@ func (s *SpaceWriteService) SetSpaceStatus(ctx context.Context, id uuid.UUID, ev
 		if !edge.Root || edge.Next == "" {
 			return domain.ErrInvalid
 		}
-		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), id, edge.Privilege)
+		privilege, _ := credential.ParsePrivilege(edge.Privilege)
+		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), id, privilege)
 		if err != nil {
 			return err
 		}
