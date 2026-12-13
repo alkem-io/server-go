@@ -224,7 +224,7 @@ func (s *DocumentService) create(ctx context.Context, tx Transaction, in CreateD
 	if err != nil {
 		return id, err
 	}
-	if err := content.settle(ctx, documents, id, AttributedActor(ctx), in.DocType); err != nil {
+	if err := content.apply(ctx, documents, id, AttributedActor(ctx), in.DocType); err != nil {
 		return id, err
 	}
 	s.scheduleDocumentPreview(creation, id, state.Engine, content.file != nil)
@@ -454,23 +454,6 @@ func (c documentCreationContent) admitSourceRead(ctx context.Context, documents 
 		return fmt.Errorf("READ on document files: %w", domain.ErrNotFound)
 	}
 	return err
-}
-
-// createdDocumentPolicy is the content update policy a created document starts under when its creator chose none: the
-// legacy server created whiteboards and memos for everyone who contributes. The content_update fact default stays
-// admins, which is what imported content without a policy of its own receives.
-const createdDocumentPolicy = "contributors"
-
-// settle starts a created document under createdDocumentPolicy unless its content carries a policy, then applies the
-// content. The starting policy is the creation's own default, not an update by the creator, so it demands no UPDATE.
-func (c documentCreationContent) settle(ctx context.Context, documents DocumentWriteRepository, id, author uuid.UUID, docType string) error {
-	if c.policy == nil {
-		policy := createdDocumentPolicy
-		if err := documents.UpdateDocument(ctx, id, nil, &policy); err != nil {
-			return err
-		}
-	}
-	return c.apply(ctx, documents, id, author, docType)
 }
 
 // apply verifies the native artifact after the authorized copy and applies portable fields in the same transaction.

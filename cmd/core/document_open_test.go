@@ -349,6 +349,9 @@ func TestOpenDocumentIsServedForWOPIAndCollabDocuments(t *testing.T) {
 	_, codes = f.open(t, f.admin, f.empty)
 	require.Equal(t, []string{"NOT_FOUND"}, codes, "a WOPI document without content has nothing to edit")
 
+	_, err := f.pool.Exec(t.Context(), `UPDATE entity_fact SET value=ROW('string',NULL,NULL,'admins')::public.authz_scalar
+ WHERE entity_id=$1 AND fact_id='content_update'`, f.office)
+	require.NoError(t, err, "the office document is restricted to admins, so the member reads it without editing")
 	opened, codes := f.open(t, f.member, f.office)
 	require.Empty(t, codes)
 	require.Equal(t, openedSession{Kind: "WOPI", EditorURL: "https://office.example/edit?WOPISrc=x", Token: "wopi-token",
