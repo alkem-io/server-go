@@ -105,7 +105,7 @@ func memoTextFiles(node *yjs.YXmlText, origin string, visit func(uuid.UUID) uuid
 		value := op.InsertText
 		updated := Text(value, origin, visit)
 		attrs := op.Attributes
-		changedAttrs := false
+		var changes yjs.Object
 		for _, key := range attrs.Keys() {
 			if key != "link" && !strings.HasPrefix(key, "link--") {
 				continue
@@ -113,17 +113,24 @@ func memoTextFiles(node *yjs.YXmlText, origin string, visit func(uuid.UUID) uuid
 			link, _ := attrs.GetOr(key).(yjs.Object)
 			href, _ := link.GetOr("href").(string)
 			if next := Text(href, origin, visit); next != href {
-				attrs, link = attrs.ShallowClone(), link.ShallowClone()
+				link = link.ShallowClone()
 				link.Set("href", next)
-				attrs.Set(key, link)
-				changedAttrs = true
+				changes.Set(key, link)
 			}
 		}
-		if changedAttrs || updated != value {
-			node.Delete(index, len(utf16.Encode([]rune(value))))
+		width := len(utf16.Encode([]rune(value)))
+		if updated != value {
+			attrs = attrs.ShallowClone()
+			for _, key := range changes.Keys() {
+				attrs.Set(key, changes.GetOr(key))
+			}
+			node.Delete(index, width)
 			node.Insert(index, updated, attrs)
+			width = len(utf16.Encode([]rune(updated)))
+		} else if len(changes.Keys()) != 0 {
+			node.Format(index, width, changes)
 		}
-		index += len(utf16.Encode([]rune(updated)))
+		index += width
 	}
 }
 

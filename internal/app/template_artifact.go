@@ -20,24 +20,31 @@ func (s *TemplateWriteService) prepareWireArtifacts(ctx context.Context, gate Ve
 	if json.Unmarshal(in.Blueprint, &body) != nil {
 		return nil, nil
 	}
+	keys := map[string]bool{}
+	for _, artifact := range body.Artifacts {
+		if artifact.Engine == engineYjs {
+			for _, key := range append(slices.Clone(artifact.Assets), artifact.Asset) {
+				keys[key] = true
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	if s.Documents == nil {
+		return nil, ErrYjsCopyUnavailable
+	}
 	var bound postBlueprint
 	if err := json.Unmarshal(body.Bindings, &bound.Bindings); err != nil {
 		return nil, domain.ErrInvalid
 	}
-	all, _, err := postFileSources(bound)
+	all, _, err := postFileSources(bound, s.Documents.FileOrigin)
 	if err != nil {
 		return nil, err
 	}
-	ids := map[string]uuid.UUID{}
-	for _, artifact := range body.Artifacts {
-		if artifact.Engine == engineYjs {
-			for _, key := range append(slices.Clone(artifact.Assets), artifact.Asset) {
-				ids[key] = all[key]
-			}
-		}
-	}
-	if len(ids) == 0 {
-		return nil, nil
+	ids := make(map[string]uuid.UUID, len(keys))
+	for key := range keys {
+		ids[key] = all[key]
 	}
 	sources := slices.Collect(maps.Values(ids))
 	files, bucket, err := s.readWireArtifactSources(ctx, gate, kind, in, sources)
@@ -49,7 +56,7 @@ func (s *TemplateWriteService) prepareWireArtifacts(ctx context.Context, gate Ve
 			return nil, &fileref.UnavailableReference{ID: id}
 		}
 	}
-	slots, err := wireArtifactSlots(body, bound.Bindings.Assets, ids, files)
+	slots, err := wireArtifactSlots(body, ids, files)
 	if err != nil {
 		return nil, err
 	}
@@ -83,11 +90,10 @@ func (s *TemplateWriteService) readWireArtifactSources(ctx context.Context, gate
 	return files, bucket, err
 }
 
-func wireArtifactSlots(body documentBlueprint, bindings map[string]string, ids map[string]uuid.UUID, files map[uuid.UUID]DocumentContentFile) (map[string]CapturedSlot, error) {
+func wireArtifactSlots(body documentBlueprint, ids map[string]uuid.UUID, files map[uuid.UUID]DocumentContentFile) (map[string]CapturedSlot, error) {
 	for key, id := range ids {
 		file, manifest := files[id], body.Assets[key]
-		locator, managed := fileref.Parse(bindings[key], "")
-		if !managed || locator.ID != id || manifest.Digest != key || hex.EncodeToString(file.Hash) != key || float64(file.Size) != manifest.Size {
+		if manifest.Digest != key || hex.EncodeToString(file.Hash) != key || float64(file.Size) != manifest.Size {
 			return nil, invalidCarrier("wire artifact binding", domain.ErrInvalid)
 		}
 	}

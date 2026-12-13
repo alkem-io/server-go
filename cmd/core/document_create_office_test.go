@@ -366,6 +366,8 @@ func (f *documentFixture) displayName(t *testing.T, document uuid.UUID) string {
 // declared blank; a whiteboard from content needs the collaboration room; at most one content case is given.
 func TestCreateDocumentFromAnUploadASourceOrABlueprint(t *testing.T) {
 	unsetDocumentOpen(t)
+	const publicOrigin = "https://files.example.test"
+	t.Setenv("PUBLIC_BASE_URL", publicOrigin)
 	container := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", container.serve(t))
 	f := newDocumentFixture(t)
@@ -550,7 +552,26 @@ func TestCreateDocumentFromAnUploadASourceOrABlueprint(t *testing.T) {
 	require.Equal(t, copies, filesAfterRefusal, "the refused blueprint writes no file row")
 	_, codes = f.createDocument(t, f.admin, map[string]any{"parent": f.space, "docType": "EXCALIDRAW", "blueprint": blueprint("excalidraw", &with, digest, f.content.String())})
 	require.Equal(t, []string{"VALIDATION"}, codes, "an Office file is not a valid whiteboard snapshot")
+	snapshot := encodePostCopySnapshot(t, false, nil)
+	actor := app.WithActor(t.Context(), app.ActorContext{Requester: f.admin, Effective: f.admin})
+	snapshotFile := storePostCopySnapshot(t, f, actor, f.whiteboard, snapshot)
+	snapshotHash := sha256.Sum256(snapshot)
+	snapshotAsset := hex.EncodeToString(snapshotHash[:])
+	board := blueprint("excalidraw", &with, snapshotAsset, snapshotFile.String())
+	board["bindings"].(map[string]any)["assets"].(map[string]string)[snapshotAsset] = publicOrigin + "/api/files/" + snapshotFile.String()
+	board["assets"].(map[string]any)[snapshotAsset].(map[string]any)["size"] = len(snapshot)
+	board["artifacts"].(map[string]any)["doc"].(map[string]any)["format"] = "application/octet-stream"
+	copiedBoard, codes := f.createDocument(t, f.admin, map[string]any{"parent": f.space, "docType": "EXCALIDRAW", "blueprint": board})
+	require.Empty(t, codes)
+	_, copiedSnapshot := readPostCopySnapshot(t, f, actor, copiedBoard)
+	require.Equal(t, snapshot, copiedSnapshot)
+
+	foreign := blueprint("office_text", &with, digest, f.content.String())
+	foreign["bindings"].(map[string]any)["assets"].(map[string]string)[digest] = "https://foreign.example.test/api/files/" + f.content.String()
+	_, codes = f.createDocument(t, f.admin, map[string]any{"parent": f.space, "docType": "OFFICE_TEXT", "blueprint": foreign})
+	require.Equal(t, []string{"VALIDATION"}, codes)
 	portable := blueprint("office_text", &with, digest, f.content.String())
+	portable["bindings"].(map[string]any)["assets"].(map[string]string)[digest] = publicOrigin + "/api/files/" + f.content.String()
 	root := portable["nodes"].([]any)[0].(map[string]any)
 	root["profile"].(map[string]any)["tagline"] = "Portable tagline"
 	const prose = " Examples in prose: /api/files/catalog and /api/files/%"

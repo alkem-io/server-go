@@ -76,7 +76,7 @@ func (r *postCreationRepository) EvaluateAuthorization(ctx context.Context, dema
 
 func (r *postCreationRepository) Plan(ctx context.Context, parent uuid.UUID, mode app.CopyMode, gate app.VerifiedOperation, blueprint json.RawMessage) (app.CopyPlan, error) {
 	plan, err := r.t.q.PlanCopy(ctx, sqlc.PlanCopyParams{Parent: parent, Mode: mode,
-		Operation: sqlc.AuthzPrivilege(gate.Operation), OperationResource: gate.Resource, Blueprint: blueprint})
+		Operation: sqlc.AuthzPrivilege(gate.Operation), OperationResource: gate.Resource, Blueprint: fileref.BlueprintForStorage(blueprint, r.t.fileOrigin)})
 	var state interface{ SQLState() string }
 	if errors.As(err, &state) && state.SQLState() == "AKB02" {
 		return plan, app.ErrInvalidDraftAdoption

@@ -19,6 +19,10 @@ class FileReferenceGate(unittest.TestCase):
             source = root / 'internal/adapter/postgres/writer.go'
             source.parent.mkdir(parents=True)
             source.write_text('''package postgres
+import (
+    "regexp"
+    s "strings"
+)
 func (r writer) Save() { r.db.WriteSettings(ctx, raw) }
 func (r writer) Check() { ownTexts(ctx, r, owner, raw); r.q.WriteSettings(ctx, raw) }
 func (r writer) CommentOnly() {
@@ -30,8 +34,12 @@ var multiline = regexp.MustCompile(
 )
 var file = regexp.MustCompile(`/api/files/[^/]+`)
 var id = regexp.MustCompile(`[0-9a-fA-F-]{36}`)
+var nested = s.HasPrefix(s.TrimSpace(raw), "/api/files/")
+func (r writer) BeforeClosure() { r.db.WriteSettings(ctx, raw) }
+var callback = func() { ownTexts(ctx, r, owner, raw) }
 ''')
             findings, errors = go_writers(root, {'WriteSettings'})
             self.assertEqual({'internal/adapter/postgres/writer.go:Save:WriteSettings',
-                              'internal/adapter/postgres/writer.go:CommentOnly:WriteSettings'}, findings)
-            self.assertEqual(3, sum('file locators must be identified' in error for error in errors))
+                              'internal/adapter/postgres/writer.go:CommentOnly:WriteSettings',
+                              'internal/adapter/postgres/writer.go:BeforeClosure:WriteSettings'}, findings)
+            self.assertEqual(4, sum('file locators must be identified' in error for error in errors))

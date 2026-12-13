@@ -199,7 +199,7 @@ func (s *DocumentService) createInTx(ctx context.Context, tx Transaction, in Cre
 
 func (s *DocumentService) create(ctx context.Context, tx Transaction, in CreateDocumentInput, requireVacancy bool) (uuid.UUID, error) {
 	creation := tx.DocumentCreation()
-	content, err := documentContent(ctx, creation, &in)
+	content, err := documentContent(ctx, creation, &in, s.FileOrigin)
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -210,7 +210,7 @@ func (s *DocumentService) create(ctx context.Context, tx Transaction, in CreateD
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if staged, err := stageDocumentContent(ctx, tx, in, state, content); staged || err != nil {
+	if staged, err := stageDocumentContent(ctx, tx, in, state, content, s.FileOrigin); staged || err != nil {
 		return uuid.Nil, err
 	}
 	if err := content.validateFormat(in.Blueprint != nil, state.Engine); err != nil {
@@ -255,7 +255,7 @@ func recordOfficeCreation(ctx context.Context, tx Transaction, in CreateDocument
 	return nil
 }
 
-func stageDocumentContent(ctx context.Context, tx Transaction, in CreateDocumentInput, state DocumentCreationState, content documentCreationContent) (bool, error) {
+func stageDocumentContent(ctx context.Context, tx Transaction, in CreateDocumentInput, state DocumentCreationState, content documentCreationContent, origin string) (bool, error) {
 	if in.stageSnapshot == nil || state.Engine != engineYjs {
 		return false, nil
 	}
@@ -265,7 +265,7 @@ func stageDocumentContent(ctx context.Context, tx Transaction, in CreateDocument
 		return true, nil
 	}
 	if in.Blueprint != nil && content.file != nil {
-		return stageDocumentBlueprint(ctx, tx, in, state.Bucket)
+		return stageDocumentBlueprint(ctx, tx, in, state.Bucket, origin)
 	}
 	if in.Source == nil || content.file == nil {
 		return false, nil
@@ -278,7 +278,7 @@ func stageDocumentContent(ctx context.Context, tx Transaction, in CreateDocument
 	return true, nil
 }
 
-func stageDocumentBlueprint(ctx context.Context, tx Transaction, in CreateDocumentInput, bucket uuid.UUID) (bool, error) {
+func stageDocumentBlueprint(ctx context.Context, tx Transaction, in CreateDocumentInput, bucket uuid.UUID, origin string) (bool, error) {
 	var body documentBlueprint
 	if err := json.Unmarshal(in.Blueprint, &body); err != nil {
 		return false, err
@@ -289,7 +289,7 @@ func stageDocumentBlueprint(ctx context.Context, tx Transaction, in CreateDocume
 	}
 	ids := make(map[string]uuid.UUID, len(bindings.Assets))
 	for key, address := range bindings.Assets {
-		locator, managed := fileref.Parse(address, "")
+		locator, managed := fileref.Parse(address, origin)
 		if !managed {
 			return false, domain.ErrInvalid
 		}
@@ -304,7 +304,7 @@ func stageDocumentBlueprint(ctx context.Context, tx Transaction, in CreateDocume
 			return false, &fileref.UnavailableReference{ID: id}
 		}
 	}
-	slots, err := wireArtifactSlots(body, bindings.Assets, ids, files)
+	slots, err := wireArtifactSlots(body, ids, files)
 	if err != nil {
 		return false, err
 	}
@@ -380,7 +380,7 @@ func (s *DocumentService) ingestBlank(ctx context.Context, state DocumentCreatio
 // (legacy createCollaboraDocument): an upload is the actor's own never-attached file in the parent's bucket of a supported office type,
 // which gives the type, and its file name without the extension the default name; a source document needs READ and gives its
 // type and name; a blueprint's document of the requested type follows the source rules.
-func documentContent(ctx context.Context, documents DocumentCreationRepository, in *CreateDocumentInput) (documentCreationContent, error) {
+func documentContent(ctx context.Context, documents DocumentCreationRepository, in *CreateDocumentInput, origin string) (documentCreationContent, error) {
 	switch {
 	case in.InitialMarkdown != nil && *in.InitialMarkdown != "" && in.stageSnapshot == nil:
 		if in.postSnapshot == nil {
@@ -412,7 +412,7 @@ func documentContent(ctx context.Context, documents DocumentCreationRepository, 
 		}
 		return documentCreationContent{file: in.File, copy: true, checkRead: true}, nil
 	case in.Blueprint != nil:
-		return blueprintContent(ctx, documents, in)
+		return blueprintContent(ctx, documents, in, origin)
 	}
 	return documentCreationContent{}, nil
 }
@@ -711,7 +711,7 @@ func blueprintDocumentData(raw json.RawMessage, in *CreateDocumentInput) (docume
 
 // blueprintContent parses a single document and its native artifact. Creation admits
 // file READ before copying and comparing the stored artifact's digest, size and format.
-func blueprintContent(ctx context.Context, documents DocumentCreationRepository, in *CreateDocumentInput) (documentCreationContent, error) {
+func blueprintContent(ctx context.Context, documents DocumentCreationRepository, in *CreateDocumentInput, origin string) (documentCreationContent, error) {
 	var blueprint documentBlueprint
 	if _, err := DecodeStrictJSON(in.Blueprint, &blueprint, "v", "root", "nodes", "choiceSets", "labels", "references", "links", "defaults", "files", "assets", "artifacts", "bindings"); err != nil || !blueprint.singleDocument() {
 		return documentCreationContent{}, &ValidationError{Message: "blueprint: expected the complete envelope for a single document", Cause: domain.ErrInvalid}
@@ -729,21 +729,21 @@ func blueprintContent(ctx context.Context, documents DocumentCreationRepository,
 	if err != nil {
 		return documentCreationContent{}, err
 	}
-	if err := documents.ValidateBlueprint(ctx, in.Blueprint); err != nil {
+	if err := documents.ValidateBlueprint(ctx, fileref.BlueprintForStorage(in.Blueprint, origin)); err != nil {
 		return documentCreationContent{}, err
 	}
 	if !content.copy {
 		return content, nil
 	}
-	return bindBlueprintArtifact(blueprint, bindings, content, in.postSnapshot)
+	return bindBlueprintArtifact(blueprint, bindings, content, in.postSnapshot, origin)
 }
 
 func bindBlueprintArtifact(blueprint documentBlueprint, bindings map[string]string, content documentCreationContent,
-	snapshot *preparedPostDocumentCopy,
+	snapshot *preparedPostDocumentCopy, origin string,
 ) (documentCreationContent, error) {
 	artifact := blueprint.Artifacts[blueprint.Root]
 	manifest := blueprint.Assets[artifact.Asset]
-	binding, local := fileref.Parse(bindings[artifact.Asset], "")
+	binding, local := fileref.Parse(bindings[artifact.Asset], origin)
 	file := binding.ID
 	if !local {
 		return documentCreationContent{}, &ValidationError{Message: "blueprint: the document's asset needs a file binding", Cause: domain.ErrInvalid}

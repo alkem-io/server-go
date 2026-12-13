@@ -19,6 +19,8 @@ type Locator struct {
 	ID          uuid.UUID
 	source      string
 	start, stop int
+	pathEnd     int
+	legacy      bool
 	occurrences []sourceSpan
 }
 
@@ -46,7 +48,7 @@ func parse(value, origin string, markdown bool) (Locator, bool) {
 	if (address.IsAbs() || address.Host != "") && !matchesOrigin(address, origin) {
 		return Locator{}, false
 	}
-	id, ok := pathID(address.Path)
+	id, legacy, ok := pathID(address.Path)
 	if !ok {
 		return Locator{}, false
 	}
@@ -54,7 +56,7 @@ func parse(value, origin string, markdown bool) (Locator, bool) {
 	stop = escapedOffset(decoded, end, len(address.Path)-stop)
 	start = escapedOffset(decoded, end, len(address.Path)-start)
 	return Locator{ID: id, source: value, start: sourceOffset(positions, start), stop: sourceOffset(positions, stop),
-		occurrences: occurrenceSelectors(decoded, positions, end)}, true
+		pathEnd: sourceOffset(positions, end), legacy: legacy, occurrences: occurrenceSelectors(decoded, positions, end)}, true
 }
 
 func sourceOffset(positions []int, index int) int {
@@ -101,20 +103,21 @@ func isOccurrenceSelector(part string) bool {
 	return err == nil && (name == "owner" || name == "slot")
 }
 
-func pathID(value string) (uuid.UUID, bool) {
+func pathID(value string) (uuid.UUID, bool, bool) {
 	if !strings.HasPrefix(value, "/") {
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	cleaned := path.Clean(value)
-	suffix, ok := strings.CutPrefix(cleaned, Prefix)
-	if !ok {
+	suffix, modern := strings.CutPrefix(cleaned, Prefix)
+	ok := modern
+	if !modern {
 		suffix, ok = strings.CutPrefix(cleaned, "/api/private/rest/storage/document/")
 	}
 	if !ok {
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	id, err := uuid.Parse(suffix)
-	return id, err == nil && id != uuid.Nil
+	return id, !modern, err == nil && id != uuid.Nil
 }
 
 // lastPathSegment finds the source position of the final surviving segment after dot-segment resolution.
@@ -206,13 +209,26 @@ func (l Locator) Replace(id uuid.UUID) string {
 	if id == l.ID {
 		return l.source
 	}
+	return l.source[:l.start] + id.String() + l.suffix(l.stop)
+}
+
+// Link writes a legacy occurrence directly on the current serving route.
+func (l Locator) Link(id uuid.UUID) string {
+	if !l.legacy || id == uuid.Nil {
+		return l.Replace(id)
+	}
+	if id == l.ID {
+		return Prefix + id.String() + l.source[l.pathEnd:]
+	}
+	return Prefix + id.String() + l.suffix(l.pathEnd)
+}
+
+func (l Locator) suffix(start int) string {
 	if len(l.occurrences) == 0 {
-		return l.source[:l.start] + id.String() + l.source[l.stop:]
+		return l.source[start:]
 	}
 	var result strings.Builder
-	result.WriteString(l.source[:l.start])
-	result.WriteString(id.String())
-	next := l.stop
+	next := start
 	for _, span := range l.occurrences {
 		result.WriteString(l.source[next:span.start])
 		next = span.stop

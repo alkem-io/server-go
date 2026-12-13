@@ -333,7 +333,7 @@ func writeTemplateSection(ctx context.Context, tx Transaction, in TemplateMetada
 	}
 	for _, link := range input.Links {
 		address, err := url.ParseRequestURI(link.URI)
-		_, managed := fileref.Parse(link.URI, "")
+		_, managed := fileref.Parse(link.URI, tx.FileOrigin())
 		if err != nil || address.Scheme == "" && !managed {
 			return fmt.Errorf("template section link needs a URI: %w", domain.ErrInvalid)
 		}

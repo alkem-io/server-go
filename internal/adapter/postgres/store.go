@@ -48,6 +48,7 @@ func NewStore(source *pgscope.Source, deployment config.CorePolicy) *Store {
 }
 
 func (s *Store) SetFileOrigin(origin string) { s.fileOrigin = origin }
+func (s *Store) FileOrigin() string          { return s.fileOrigin }
 
 func (s *Store) Entities() entity.Repository        { return &entityRepo{s} }
 func (s *Store) Profiles() profile.Repository       { return &profileRepo{s} }

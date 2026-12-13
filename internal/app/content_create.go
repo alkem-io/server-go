@@ -21,6 +21,7 @@ import (
 
 // PostFactoryTx is implemented by both bound transaction views used to construct posts.
 type PostFactoryTx interface {
+	FileOrigin() string
 	Graph() CreationTx
 	PostCreation() PostCreationRepository
 	Stages() StageWriteRepository
@@ -788,7 +789,7 @@ func persistPostBody(ctx context.Context, tx PostFactoryTx, entity NewEntity, pl
 	if err := persistPostChoices(ctx, tx, entity, plan, body.ChoiceSets); err != nil {
 		return err
 	}
-	if err := persistPostFiles(ctx, r, entity.ID, body, plan.Mode == CopyModeCreate, !plan.templateWire); err != nil {
+	if err := persistPostFiles(ctx, r, entity.ID, body, tx.FileOrigin(), plan.Mode == CopyModeCreate, !plan.templateWire); err != nil {
 		return err
 	}
 	return persistPostReferences(ctx, tx, entity.ID, plan.Mode, body)
@@ -824,8 +825,8 @@ func persistPostChoices(ctx context.Context, tx PostFactoryTx, entity NewEntity,
 	return tx.PostCreation().Labels(ctx, entity.ID, ids)
 }
 
-func persistPostFiles(ctx context.Context, r PostCreationRepository, owner uuid.UUID, body postBlueprint, reportGallery, copyLinks bool) error {
-	assets, occurrences, err := postFileSources(body)
+func persistPostFiles(ctx context.Context, r PostCreationRepository, owner uuid.UUID, body postBlueprint, origin string, reportGallery, copyLinks bool) error {
+	assets, occurrences, err := postFileSources(body, origin)
 	if err != nil {
 		return err
 	}
@@ -919,10 +920,10 @@ func createTaskColumns(ctx context.Context, tx CreationTx, node NewEntity) error
 }
 
 // postFileSources separates explicit occurrences from assets with a use in the rest of the post.
-func postFileSources(body postBlueprint) (map[string]uuid.UUID, []uuid.UUID, error) {
+func postFileSources(body postBlueprint, origin string) (map[string]uuid.UUID, []uuid.UUID, error) {
 	assets := make(map[string]uuid.UUID, len(body.Bindings.Assets))
 	for key, address := range body.Bindings.Assets {
-		locator, ok := fileref.Parse(address, "")
+		locator, ok := fileref.Parse(address, origin)
 		if !ok {
 			return nil, nil, domain.ErrInvalid
 		}

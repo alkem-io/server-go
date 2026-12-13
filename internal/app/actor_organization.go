@@ -203,7 +203,7 @@ func (b profileBlueprint[Details]) bindAssets(ctx context.Context, tx CreationTx
 	}
 	assets := make(map[string]uuid.UUID, len(b.Assets))
 	for key, manifest := range b.Assets {
-		locator, found := fileref.Parse(b.Bindings.Assets[key], "")
+		locator, found := fileref.Parse(b.Bindings.Assets[key], tx.FileOrigin())
 		id := locator.ID
 		if !found || manifest.Digest != key {
 			return nil, domain.ErrInvalid

@@ -730,7 +730,7 @@ func TestLinkedFileUsesStayWithTheirOwnerOverHTTP(t *testing.T) {
 	legacyURI := "/api/private/rest/storage/document/" + secondSource.String() + "?download=1#proof"
 	require.Empty(t, write(&link, "Changed link", nil, legacyURI).Errors)
 	_, replacement, uri := checkLink("Changed link")
-	require.Equal(t, "/api/private/rest/storage/document/"+replacement.String()+"?download=1#proof", uri)
+	require.Equal(t, "/api/files/"+replacement.String()+"?download=1#proof", uri)
 	require.NotEqual(t, secondSource, replacement)
 	require.Equal(t, f.fileHash(t, secondSource), f.fileHash(t, replacement))
 	assertOnlyFileOwner(t, f, secondSource, f.space)

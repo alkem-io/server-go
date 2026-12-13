@@ -54,3 +54,29 @@ func TestSnapshotCopiesOnlyLiveLocatorFieldsInBothCodecs(t *testing.T) {
 		})
 	}
 }
+
+func TestMemoLinkRewritePreservesTextItems(t *testing.T) {
+	source, destination := uuid.New(), uuid.New()
+	doc := yjs.NewDoc("memo")
+	defer doc.Destroy()
+	node := yjs.NewYXmlText()
+	doc.GetXMLFragment("default").Push(yjs.ArrayAny{node})
+	var attrs, link yjs.Object
+	link.Set("href", Prefix+source.String())
+	attrs.Set("link", link)
+	attrs.Set("bold", true)
+	node.Insert(0, "hello", attrs)
+	position := yjs.NewRelativePositionFromTypeIndex(node, 2, 0)
+	memoTextFiles(node, "", Mapped(map[uuid.UUID]uuid.UUID{source: destination}))
+	absolute := yjs.CreateAbsolutePositionFromRelativePosition(position, doc)
+	if absolute == nil || absolute.Index != 2 {
+		t.Fatalf("original text item moved: %+v", absolute)
+	}
+	delta := node.ToDelta(nil, nil, nil)
+	if len(delta) != 1 || delta[0].InsertText != "hello" || delta[0].Attributes.GetOr("bold") != true {
+		t.Fatalf("text or unrelated formatting changed: %+v", delta)
+	}
+	if got := delta[0].Attributes.GetOr("link").(yjs.Object).GetOr("href"); got != Prefix+destination.String() {
+		t.Fatalf("link href = %v", got)
+	}
+}

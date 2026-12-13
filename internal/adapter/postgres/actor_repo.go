@@ -367,8 +367,8 @@ func (s *BoundStore) placeRepeatedLinkUses(ctx context.Context, owner uuid.UUID,
 	for i := range links {
 		link := &links[i]
 		if link.File != nil {
-			if locator, ok := fileref.Parse(link.URI, s.fileOrigin); ok && destinations[i] != locator.ID {
-				link.URI = locator.Replace(destinations[i])
+			if locator, ok := fileref.Parse(link.URI, s.fileOrigin); ok {
+				link.URI = locator.Link(destinations[i])
 			}
 			link.File = nilID(destinations[i])
 		}

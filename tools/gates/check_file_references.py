@@ -2,11 +2,12 @@
 """Check that saved carriers have a file-admission path and locator parsing is shared."""
 
 from pathlib import Path
+import json
 import re
+import subprocess
 import sys
 
 import sqlstmt
-from gates import go_blanked
 from check_search_facts import calls, factory_set, functions
 from check_timestamps import assignments, update_arms
 
@@ -14,15 +15,6 @@ ROOT = Path(__file__).resolve().parents[2]
 CARRIERS = 'internal/fileref/carriers.tsv'
 EXEMPT = 'tools/gates/file-reference-exempt.tsv'
 QUERY = re.compile(r'^-- name: (\w+)\s*:\w+\s*$', re.M)
-FUNCTION = re.compile(r'^func\s+(?:\([^\n]*?\)\s*)?(\w+)(?=\s*[\[(])', re.M)
-QUERY_USE = re.compile(r'\.\s*(\w+)\b')
-ADMIT = re.compile(r'\b(?:referenceCreatedFiles|referenceRequestFiles|ownProfileDescription|'
-                   r'ownFileTexts|ownTexts|copyTextFiles|admitLinkedFiles?|admitChoiceText)\(')
-FIND_URL = re.compile(r'\b(?:regexp\.(?:MustCompile|Compile)|strings\.(?:CutPrefix|TrimPrefix|HasPrefix|Contains|Index)'
-                      r'|bytes\.(?:Index|Contains|HasPrefix))\s*\([^()]*?'
-                      r'["`][^"`\n]*(?:/api/files/|/api/private/rest/storage/document/|\{8\}.*\{12\})')
-SCAN_UUID = re.compile(r'\bregexp\.(?:MustCompile|Compile)\s*\(\s*["`][^"`\n]*'
-                       r'(?:\[[0-9a-fA-F-]+\]\{36\}|\{8\}.*\{12\})')
 
 
 def query_writes(source, columns, factories):
@@ -59,30 +51,27 @@ def writers(root):
 
 
 def go_writers(root, queries):
-    seen = set()
-    failures = []
-    unadmitted = set()
+    paths = []
     for directory in ('internal', 'cmd'):
         for path in sorted((root / directory).rglob('*.go')):
             relative = path.relative_to(root)
             if (path.name.endswith(('_test.go', '.gen.go', '_gen.go'))
                     or {'sqlc', 'generated', 'testkit', 'importer', 'fileref', 'tools'} & set(relative.parts)):
                 continue
-            literals, body = go_blanked(path.read_text())
-            for match in [*FIND_URL.finditer(literals), *SCAN_UUID.finditer(literals)]:
-                if body[match.start()].isspace():
-                    continue
-                line = literals.count('\n', 0, match.start()) + 1
-                failures.append(f'{relative}:{line}: file locators must be identified by internal/fileref')
-            items = list(FUNCTION.finditer(body))
-            for i, func in enumerate(items):
-                end = items[i + 1].start() if i + 1 < len(items) else len(body)
-                unit = body[func.end():end]
-                called = queries & set(QUERY_USE.findall(unit)) if "internal/adapter/postgres" in str(relative) else set()
-                seen |= called
-                if ADMIT.search(unit):
-                    continue
-                unadmitted.update(f'{relative}:{func.group(1)}:{name}' for name in called)
+            paths.append(str(path))
+    result = subprocess.run(['go', 'run', './cmd/tools/check-file-reference-go'], cwd=ROOT, check=True,
+                            input=json.dumps({'Paths': paths, 'Queries': sorted(queries)}),
+                            stdout=subprocess.PIPE, text=True)
+    seen, unadmitted = set(), set()
+    failures = []
+    for item in json.loads(result.stdout):
+        path = Path(item['Path']).relative_to(root)
+        if item['Line']:
+            failures.append(f"{path}:{item['Line']}: file locators must be identified by internal/fileref")
+        else:
+            seen.add(item['Query'])
+            if not item['Admitted']:
+                unadmitted.add(f"{path}:{item['Function']}:{item['Query']}")
     failures.extend(f'{name}: no Go caller for file carrier write' for name in sorted(queries - seen))
     return unadmitted, failures
 

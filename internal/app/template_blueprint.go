@@ -148,7 +148,7 @@ func (s *TemplateWriteService) materializeTemplateWire(ctx context.Context, tx T
 }
 
 func (w templateWire) bindLinks(ctx context.Context, tx Transaction, plan CopyPlan) error {
-	assets, _, err := postFileSources(postBlueprint{Bindings: struct{ Assets map[string]string }{w.Bindings.Assets}})
+	assets, _, err := postFileSources(postBlueprint{Bindings: struct{ Assets map[string]string }{w.Bindings.Assets}}, tx.FileOrigin())
 	if err != nil {
 		return err
 	}

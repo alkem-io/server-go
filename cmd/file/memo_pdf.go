@@ -110,16 +110,13 @@ type memoPrep struct {
 
 // memoPage is legacy's preparation of the HTML (memo.pdf.render.core.ts:88-215).
 func memoPage(ctx context.Context, body []byte, owned []uuid.UUID, open func(context.Context, uuid.UUID) (app.FileDownload, app.BlobReader, error),
-	imaging memoImaging, origin ...string) (string, memoImageSet, error) {
+	imaging memoImaging, origin string) (string, memoImageSet, error) {
 	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
 	nodes, err := html.ParseFragment(bytes.NewReader(body), root)
 	for _, node := range nodes {
 		root.AppendChild(node)
 	}
-	prep := &memoPrep{owned: owned, open: open, imaging: imaging, images: memoImageSet{}}
-	if len(origin) != 0 {
-		prep.origin = origin[0]
-	}
+	prep := &memoPrep{owned: owned, open: open, imaging: imaging, images: memoImageSet{}, origin: origin}
 	if err == nil {
 		err = prep.walk(ctx, root, false)
 	}
