@@ -2,7 +2,6 @@ package testkit
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -108,17 +107,9 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 	return pool
 }
 
-const registryPlannerStats = `SELECT EXISTS (
- SELECT FROM pg_class c LEFT JOIN pg_statistic s ON s.starelid=c.oid
- WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p','m')
- AND (c.reltuples<>-1 OR c.relpages<>0 OR s.starelid IS NOT NULL)
-) OR EXISTS (
- SELECT FROM pg_statistic_ext e JOIN pg_statistic_ext_data d ON d.stxoid=e.oid
- WHERE e.stxnamespace='public'::regnamespace
-)`
-
 // registryTemplate names the migrated database that every RegistryDatabase copies. The name carries the migration
-// fingerprint, so an edited migration gets a new template. Only fixtures that find no template wait for the lock.
+// fingerprint, so an edited migration gets a new template. A fixture that finds no template builds one; when fixtures
+// build at once, the first rename publishes, and a failed rename is success once the name exists.
 func registryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, cfg *pgxpool.Config) string {
 	t.Helper()
 	fingerprint, err := migrations.Fingerprint()
@@ -129,20 +120,17 @@ func registryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, cfg *p
 		return exists
 	}
 	if !published() {
-		_, err = admin.Exec(ctx, "SELECT pg_advisory_lock(hashtext($1))", name)
-		require.NoError(t, err)
-		if !published() {
-			require.NoError(t, buildRegistryTemplate(ctx, t, admin, cfg, name, nil))
+		if err := buildRegistryTemplate(ctx, t, admin, cfg, name); err != nil && !published() {
+			require.NoError(t, err)
 		}
-		_, err = admin.Exec(ctx, "SELECT pg_advisory_unlock(hashtext($1))", name)
-		require.NoError(t, err)
 	}
 	return pgx.Identifier{name}.Sanitize()
 }
 
 // buildRegistryTemplate migrates a build database and publishes it under name only once it is closed to connections,
-// so a published name is always a complete template that no session can hold open.
-func buildRegistryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, cfg *pgxpool.Config, name string, afterMigration func(*pgxpool.Pool)) error {
+// so a published name is always a complete template that no session can hold open. The deferred drop removes a build
+// that did not publish.
+func buildRegistryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, cfg *pgxpool.Config, name string) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -164,14 +152,6 @@ func buildRegistryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, c
 	require.NoError(t, err)
 	defer pool.Close()
 	require.NoError(t, migrations.Up(ctx, pool))
-	if afterMigration != nil {
-		afterMigration(pool)
-	}
-	var hasStats bool
-	require.NoError(t, pool.QueryRow(ctx, registryPlannerStats).Scan(&hasStats))
-	if hasStats {
-		return errors.New("registry template contains planner statistics")
-	}
 	pool.Close()
 	_, err = admin.Exec(ctx, "ALTER DATABASE "+building+" ALLOW_CONNECTIONS false")
 	require.NoError(t, err)

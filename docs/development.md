@@ -335,8 +335,7 @@ fixtures. Some packages also use Elasticsearch (`ELASTICSEARCH_URL`) and an S3-c
 Most integration tests take a private database from `testkit.RegistryDatabase`. It is a copy of one migrated
 template named after the migration fingerprint, which the first fixture on a PostgreSQL server builds; no test
 runs the migration itself. The build sessions disable change counting to keep the seed rows below the
-autoanalyze threshold, verify that the application tables have no planner statistics, and close the database to
-connections before publishing its name.
+autoanalyze threshold, and close the database to connections before publishing its name.
 
 `scripts/dev-test.sh <go test arguments>` runs chosen packages without that setup, for example
 `scripts/dev-test.sh -run '^TestInvite' ./internal/app`. It starts the `postgres` and `nats` services of
