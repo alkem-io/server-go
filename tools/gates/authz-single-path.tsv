@@ -4,7 +4,6 @@ internal/adapter/postgres/page_queries/	Templates of the generated page queries,
 internal/adapter/postgres/sqlc/	Generated from queries/ and page_queries/.
 internal/adapter/postgres/scope/authorization.go	The scope package's one batched verdict query.
 internal/app/guard.go	The guard: the one application path that asks for a verdict.
-internal/adapter/postgres/access_repo.go	The guard's repository: Decide runs the verdict query.
 db/schema.sql	Defines the evaluator's SQL entry points and the functions built on them.
 db/guard-checks.sql	The schema guard checks probe the evaluator.
 migrations/0001_initial.up.sql	Generated from db/schema.sql.

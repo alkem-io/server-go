@@ -144,7 +144,7 @@ func TestServeReportsABusyPortAndStopsOnCancel(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.NoError(t, serve(ctx, &http.Server{Addr: reserveAddress(t), ReadHeaderTimeout: time.Second}, zap.NewNop()))
+	require.NoError(t, serve(ctx, &http.Server{Addr: freeAddress(t), ReadHeaderTimeout: time.Second}, zap.NewNop()))
 }
 
 // TestRunServesThroughCoreVerdict starts the binary against a real database: a file request is answered
@@ -191,7 +191,7 @@ func TestRunServesThroughCoreVerdict(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"code":"FORBIDDEN"}`))
 	}))
-	port := reserveAddress(t)
+	port := freeAddress(t)
 	_, portNumber, err := net.SplitHostPort(port)
 	require.NoError(t, err)
 	databaseURL, err := url.Parse(pool.Config().ConnString())
@@ -296,11 +296,10 @@ func get(url string) int {
 	return response.StatusCode
 }
 
-// freeAddress returns a loopback address nothing in this process listens on: a database nobody serves, or a port another
-// process binds. The port comes from below the ephemeral range (32768+ on Linux, 49152+ on macOS and Windows): a port the
-// kernel hands out for ":0" is also the pool of outgoing connections' source ports, so one of the test's own database
-// connections could take it between this check and the other process's bind ("address already in use"). A server this
-// process starts takes reserveAddress instead.
+// freeAddress returns a loopback address nothing listens on, for a server the test starts later. The port comes
+// from below the ephemeral range (32768+ on Linux, 49152+ on macOS and Windows): a port the kernel hands out for
+// ":0" is also the pool of outgoing connections' source ports, so one of the test's own database connections could
+// take it between this check and the server's bind ("address already in use").
 func freeAddress(t *testing.T) string {
 	t.Helper()
 	listener := listenBelowEphemeral(t)
@@ -309,50 +308,24 @@ func freeAddress(t *testing.T) string {
 	return address
 }
 
+// handedOut holds every port listenBelowEphemeral returned. A test closes its probe and its server binds the port
+// later, so another probe in between must not pick the same port.
+var handedOut sync.Map
+
 func listenBelowEphemeral(t *testing.T) net.Listener {
 	t.Helper()
 	for range 100 {
-		listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(20000+rand.IntN(12768)))) //nolint:gosec // a test port, not a secret
+		port := 20000 + rand.IntN(12768) //nolint:gosec // a test port, not a secret
+		if _, taken := handedOut.LoadOrStore(port, true); taken {
+			continue
+		}
+		listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 		if err == nil {
 			return listener
 		}
 	}
 	t.Fatal("no free port below the ephemeral range")
 	return nil
-}
-
-// reserved holds the listeners tests bound ahead of the file server, by port. listen hands each one to the server that
-// asks for its port, so nothing else can take the port between the test's choice and the server's start.
-var reserved sync.Map
-
-func init() {
-	bind := listen
-	listen = func(address string) (net.Listener, error) {
-		if _, port, err := net.SplitHostPort(address); err == nil {
-			if listener, ok := reserved.LoadAndDelete(port); ok {
-				return listener.(net.Listener), nil
-			}
-		}
-		return bind(address)
-	}
-}
-
-// reserveAddress binds a loopback listener on a kernel-chosen port and holds it until the file server under test takes
-// it over through listen, as startCore owns its listener; the test's cleanup closes one no server took.
-func reserveAddress(t *testing.T) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	address := listener.Addr().String()
-	_, port, err := net.SplitHostPort(address)
-	require.NoError(t, err)
-	reserved.Store(port, listener)
-	t.Cleanup(func() {
-		if listener, ok := reserved.LoadAndDelete(port); ok {
-			_ = listener.(net.Listener).Close()
-		}
-	})
-	return address
 }
 
 // startCore serves the core internal routes over plain h2c, as the in-cluster listener does.
@@ -408,7 +381,7 @@ func TestRunRefusesAnUnusableDeployment(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = busy.Close() }()
 	t.Setenv("FILE_INTERNAL_ADDRESS", busy.Addr().String())
-	_, port, err := net.SplitHostPort(reserveAddress(t))
+	_, port, err := net.SplitHostPort(freeAddress(t))
 	require.NoError(t, err)
 	t.Setenv("FILE_PORT", port)
 	require.ErrorContains(t, run(t.Context(), zap.NewNop()), "address already in use", "a busy internal listener stops the container")
@@ -427,7 +400,7 @@ func TestRealMainServesUntilTerminated(t *testing.T) {
 	databaseURL, err := url.Parse(pool.Config().ConnString())
 	require.NoError(t, err)
 	databaseURL.Path = "/" + pool.Config().ConnConfig.Database
-	_, portNumber, err := net.SplitHostPort(reserveAddress(t))
+	_, portNumber, err := net.SplitHostPort(freeAddress(t))
 	require.NoError(t, err)
 	t.Setenv("DATABASE_URL", databaseURL.String())
 	t.Setenv("DB_TRANSACTION_TIMEOUT", "30s")
