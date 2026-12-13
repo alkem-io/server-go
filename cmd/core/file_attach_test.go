@@ -645,13 +645,16 @@ func TestTextSavesLeaveExternalAndNonFilePathsAlone(t *testing.T) {
 	locator := "/api/files/" + source.String()
 	unreadable := f.upload(t, f.outsider, f.outsider, "application/pdf", 0, 0)
 	description := "[off site](https://files.example.net" + locator + ") [different path](" + locator + "-preview)" +
-		" [external path with a quote](https://files.example.net/p'" + locator + ")" +
-		" [unreadable](/api/files/" + unreadable.String() + ")"
+		" [external path with a quote](https://files.example.net/p'" + locator + ")"
 	_, err := f.pool.Exec(t.Context(), `UPDATE storage_bucket SET quota_bytes=0 WHERE entity_id=entity_bucket($1)`, f.post)
 	require.NoError(t, err)
 	got := f.do(t, f.admin, `mutation($id:UUID!,$body:String!){updatePost(id:$id,about:{description:$body}){node{id}}}`,
 		map[string]any{"id": f.post, "body": description})
 	require.Empty(t, got.Errors)
+	refused := f.do(t, f.admin, `mutation($id:UUID!,$body:String!){updatePost(id:$id,about:{description:$body}){node{id}}}`,
+		map[string]any{"id": f.post, "body": " [unreadable](/api/files/" + unreadable.String() + ")"})
+	require.Len(t, refused.Errors, 1)
+	require.Contains(t, refused.Errors[0].Message, unreadable.String())
 	var saved string
 	var files, refs int
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT description,

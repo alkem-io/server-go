@@ -218,6 +218,14 @@ func (s *OIDCProvider) refreshGrant(ctx context.Context, row *OIDCClientRow, in 
 			claims[c] = v
 		}
 	}
+	if slices.Contains(row.Claims, ClaimEmail) {
+		subject := in.Session.IDToken.Subject
+		idn, err := s.Identities.Identity(ctx, subject)
+		if err != nil {
+			return nil, err
+		}
+		legacyProfileClaims(claims, subject, idn)
+	}
 	claims[ClaimActorID] = actor
 	if proof, ok := in.Session.Extra[ClaimAuthenticatedAt]; ok {
 		claims[ClaimAuthenticatedAt] = proof

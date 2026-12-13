@@ -411,7 +411,7 @@ WHERE l.owner_entity_id=$1`, owner, source, f.space).Scan(&copied, &uri, &ownCop
 	}
 	require.Empty(t, edit(map[string]any{"title": "New title"}))
 	require.Equal(t, responseFile, check(response, source, ""))
-	require.Equal(t, []string{"NOT_FOUND"}, edit(map[string]any{"uri": "/api/files/" + uuid.NewString()}))
+	require.Equal(t, []string{"VALIDATION"}, edit(map[string]any{"uri": "/api/files/" + uuid.NewString()}))
 	require.Equal(t, responseFile, check(response, source, ""))
 	replacement := attach("Replacement image")
 	// The attachment was opened in Collabora: its WOPI token goes with its row.

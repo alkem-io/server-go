@@ -82,7 +82,8 @@ var ErrNoPointer = errors.New("fileservice: document has no file pointer yet")
 
 // Config carries the per-deployment file-service settings.
 type Config struct {
-	Actor uuid.UUID
+	CheckInitialReferences func(context.Context, backend.DocumentID, []byte) error
+	Actor                  uuid.UUID
 	// BaseURL is the file-service root, e.g. http://file-service:4003.
 	BaseURL string
 	// MaxUploadSize caps a snapshot in bytes. It MUST stay below file-service's
@@ -188,6 +189,10 @@ func (s *Store) SaveCheckpoint(ctx context.Context, req persistence.SaveCheckpoi
 		return 0, fmt.Errorf("resolving file pointer: %w", err)
 	}
 
+	return s.saveInitialCheckpoint(ctx, req, bucket)
+}
+
+func (s *Store) saveInitialCheckpoint(ctx context.Context, req persistence.SaveCheckpointRequest, bucket string) (persistence.Revision, error) {
 	// NO FALLBACK BUCKET, and deliberately so. An empty bucket here is not a
 	// configuration gap to paper over: the resolver REACHED the index, found the
 	// document's row, and that row named no owning bucket. The only thing a
@@ -215,6 +220,11 @@ func (s *Store) SaveCheckpoint(ctx context.Context, req persistence.SaveCheckpoi
 		return 0, fmt.Errorf(
 			"%w: document %q has an index row but no owning storage bucket; refusing to create its first snapshot",
 			persistence.ErrCorrupt, req.DocumentID)
+	}
+	if s.cfg.CheckInitialReferences != nil {
+		if err := s.cfg.CheckInitialReferences(ctx, req.DocumentID, req.Update); err != nil {
+			return 0, err
+		}
 	}
 	created, err := s.create(ctx, bucket, req.Update)
 	if err != nil {

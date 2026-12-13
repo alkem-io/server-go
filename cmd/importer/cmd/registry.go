@@ -126,26 +126,30 @@ func registeredFamilies(inputs actors.Inputs, timezone string, inbox config.Inbo
 		case "notification_inbox":
 			family.load = notifications.Inbox(inbox)
 		case "room_history":
-			family.load = func(ctx context.Context, _, target pgx.Tx, report actors.Report) error {
-				if inputs.Synapse != nil {
-					return rooms.History(ctx, target, report)
-				}
-				rows, err := target.Query(ctx, `SELECT source_id FROM import_entity_ids WHERE source_table='room' ORDER BY source_id`)
-				if err != nil {
-					return err
-				}
-				ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-				if err != nil {
-					return err
-				}
-				report["EXT01/capture"] = actors.Count{Read: int64(len(ids))}
-				report.Refuse("EXT01/capture", "missing_synapse_capture", ids...)
-				return nil
-			}
+			family.load = importRoomHistory(inputs.Synapse != nil)
 		}
 		if family.load != nil {
 			families = append(families, family.load)
 		}
 	}
 	return families
+}
+
+func importRoomHistory(hasCapture bool) actors.Family {
+	return func(ctx context.Context, _, target pgx.Tx, report actors.Report) error {
+		if hasCapture {
+			return rooms.History(ctx, target, report)
+		}
+		rows, err := target.Query(ctx, `SELECT source_id FROM import_entity_ids WHERE source_table='room' ORDER BY source_id`)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		report["EXT01/capture"] = actors.Count{Read: int64(len(ids))}
+		report.Refuse("EXT01/capture", "missing_synapse_capture", ids...)
+		return nil
+	}
 }

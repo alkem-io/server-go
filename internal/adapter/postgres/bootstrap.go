@@ -44,7 +44,10 @@ func (s *Store) CreateAssistant(ctx context.Context, assistant bootstrap.Assista
 		if err == nil && int(n) != len(assistant.Capabilities) {
 			return fmt.Errorf("assistant capability declaration: %w", domain.ErrNotFound)
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return bound.referenceCreatedFiles(ctx, in.ID, texts(in.Profile.Description)...)
 	})
 }
 

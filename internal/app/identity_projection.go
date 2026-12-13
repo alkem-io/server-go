@@ -59,7 +59,10 @@ func (IdentityProjector) ProjectLocked(ctx context.Context, tx identityProjectio
 		return fmt.Errorf("identity authority mismatch: %w", domain.ErrInvalid)
 	}
 	next := current
-	next.Email, next.EmailVerified, next.Terms = observed.Email, observed.EmailVerified, observed.Terms
+	next.Email, next.EmailVerified = observed.Email, observed.EmailVerified
+	if observed.Terms != nil {
+		next.Terms = *observed.Terms
+	}
 	changed := next.Email != current.Email || next.EmailVerified != current.EmailVerified || next.Terms != current.Terms
 	advanced := observed.PasswordCredentialUpdatedAt != nil && (current.PasswordCredentialUpdatedAt == nil || observed.PasswordCredentialUpdatedAt.After(*current.PasswordCredentialUpdatedAt))
 	if advanced {

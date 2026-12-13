@@ -137,7 +137,7 @@ func TestCoreTemplatePostEditsAreAtomicOverHTTP(t *testing.T) {
 			"content": map[string]any{"templateBody": gallery(second)}}, nil)
 		require.Equal(t, 1, trace.statements["CreateUserLink"].Calls)
 		require.Equal(t, 1, trace.statements["SetGalleryItem"].Calls)
-		require.Equal(t, 2, trace.statements["ReferenceAdmittedFiles"].Calls, "once for references and once for the gallery")
+		require.Equal(t, 3, trace.statements["ReferenceAdmittedFiles"].Calls, "the two distinct link occurrences and the gallery own their files")
 		inspect(body, "Edited title", "gallery")
 		var ordered []string
 		var readers bool

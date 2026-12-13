@@ -165,7 +165,8 @@ func TestCreateCatalogueThroughPublicGraphQL(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT bucket_id=$2 AND content_hash=$3 FROM file WHERE id=$1`,
 		inline, node.ID, digest[:]).Scan(&persisted))
 	require.True(t, persisted)
-	assertSends(trace, 22)
+	assertSends(trace, 23)
+	require.Equal(t, 1, trace["OwnerFileSources"].Calls)
 	require.Equal(t, 1, trace["DecideAccess"].Calls)
 	require.Zero(t, trace["SetProfileMatrixAvatarLocator"].Calls, "packs have no Matrix avatar projection")
 	_, full, fullTrace := create(t, f.admin, input("innovation_pack", "Pack beyond capacity"))
@@ -376,7 +377,8 @@ func TestUpdateCatalogueThroughPublicGraphQL(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT bucket_id=$2 AND content_hash=$3 AND owner_entity_id=$2 FROM file WHERE id=$1`,
 		copyID, publicHub, digest[:]).Scan(&stored))
 	require.True(t, stored)
-	require.Equal(t, 13, catalogueSQLSends(trace), "%v", trace)
+	require.Equal(t, 14, catalogueSQLSends(trace), "%v", trace)
+	require.Equal(t, 1, trace["OwnerFileSources"].Calls)
 
 	_, err = f.pool.Exec(ctx, `UPDATE entity_attribute a SET value='{}' FROM attribute_type t
  WHERE a.entity_id=$1 AND a.attribute_type_id=t.id AND t.namespace='core' AND t.name='innovation_hub_settings'`, publicHub)

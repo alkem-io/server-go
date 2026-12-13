@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	yjs "github.com/antst/go-yjs/crdt"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
@@ -108,8 +109,13 @@ func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T
 	require.NotEqual(t, defaultFile, boardFile)
 	boardImage := decodePostCopySnapshot(t, false, boardBytes, 1)[0]
 	require.NotEqual(t, defaultImage, boardImage)
-	require.Equal(t, defaultBytes, bytes.ReplaceAll(boardBytes, []byte(boardImage), []byte(defaultImage)),
-		"the response's whiteboard is the response default with its image under a new file id")
+	for _, snapshot := range [][]byte{defaultBytes, boardBytes} {
+		doc := yjs.NewDoc("response default image")
+		t.Cleanup(doc.Destroy)
+		require.NoError(t, yjs.ApplyUpdateV2(doc, snapshot, nil))
+		require.Len(t, doc.GetMap("elements").Entries(), 1)
+		require.Equal(t, map[string]any{"type": "image", "fileId": "a"}, doc.GetMap("elements").Get("a").(*yjs.YMap).Entries())
+	}
 	var owned, sameBlob bool
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT a.owner_entity_id=$1,a.content_hash=b.content_hash FROM file a, file b WHERE a.id=$2 AND b.id=$3`,
 		board, boardImage, defaultImage).Scan(&owned, &sameBlob))

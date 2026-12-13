@@ -17,6 +17,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -111,8 +112,8 @@ func writeProfilePatch(ctx context.Context, b *BoundStore, id uuid.UUID, p *app.
 	if err != nil {
 		return nil, err
 	}
-	if err := b.referenceMentionedFiles(ctx, id, texts(description)...); err != nil || !changed {
-		return nil, err
+	if !changed {
+		return nil, nil
 	}
 	return []kind.OutboxEvent{app.AboutLocationFact(id)}, nil
 }
@@ -292,32 +293,9 @@ func (s *BoundStore) updateUserLink(ctx context.Context, in app.LinkInput) error
 	return s.releaseReplacedLinkFile(ctx, in.Owner, link.FileID, in.File)
 }
 
-func managedLinkURI(uri string) (string, *uuid.UUID) {
-	path, suffix := uri, ""
-	if i := strings.IndexAny(path, "?#"); i >= 0 {
-		path, suffix = path[:i], path[i:]
-	}
-	id, managed := strings.CutPrefix(path, filePrefix)
-	if !managed {
-		id, managed = strings.CutPrefix(path, "/api/private/rest/storage/document/")
-	}
-	if managed {
-		if file, err := uuid.Parse(id); err == nil {
-			return filePrefix + file.String() + suffix, &file
-		}
-	}
-	return uri, nil
-}
-
 func (s *BoundStore) admitLinkedFile(ctx context.Context, in *app.LinkInput, previousURI string, previous *uuid.UUID) error {
-	if in.File == nil {
-		in.URI, in.File = managedLinkURI(in.URI)
-	}
 	if in.File == nil && in.URI == previousURI {
 		in.File = previous
-	}
-	if in.File == nil || previous != nil && *in.File == *previous {
-		return nil
 	}
 	input := []app.LinkInput{*in}
 	if err := s.admitLinkedFiles(ctx, in.Owner, input); err != nil {
@@ -327,51 +305,98 @@ func (s *BoundStore) admitLinkedFile(ctx context.Context, in *app.LinkInput, pre
 	return nil
 }
 
-// A link reference is a copy: a managed URI follows the explicit file's admission.
+// Admit the URI, any typed attachment and the link text as one owner-bound set.
 func (s *BoundStore) admitLinkedFiles(ctx context.Context, owner uuid.UUID, links []app.LinkInput) error {
-	var sources []uuid.UUID
-	var positions []int
+	var ids []uuid.UUID
+	var values []string
 	for i := range links {
-		in := &links[i]
-		if in.File == nil {
-			in.URI, in.File = managedLinkURI(in.URI)
+		link := &links[i]
+		if locator, ok := fileref.Parse(link.URI, s.fileOrigin); ok {
+			if link.File != nil && *link.File != locator.ID {
+				if err := fileref.Reject(ctx, locator.ID); err != nil {
+					return err
+				}
+			}
+			link.File = &locator.ID
 		}
-		if in.File != nil {
-			sources, positions = append(sources, *in.File), append(positions, i)
+		if link.File != nil {
+			ids = append(ids, *link.File)
+		}
+		values = append(values, texts(link.Title, link.Description)...)
+	}
+	linked := ids
+	ids = append(ids, s.mentionedFiles(values...)...)
+	copies, err := s.admitContentFiles(ctx, owner, ids, linked)
+	if err != nil {
+		return err
+	}
+	if err := s.placeRepeatedLinkUses(ctx, owner, links, copies); err != nil {
+		return err
+	}
+	for i := range links {
+		link := &links[i]
+		link.Title = s.rewriteTextPointer(owner, link.Title)
+		link.Description = s.rewriteTextPointer(owner, link.Description)
+	}
+	return nil
+}
+
+// A repeated foreign attachment has an independently addressable link occurrence.
+func (s *BoundStore) placeRepeatedLinkUses(ctx context.Context, owner uuid.UUID, links []app.LinkInput, copies map[uuid.UUID]uuid.UUID) error {
+	seen := make(map[uuid.UUID]bool)
+	destinations := make([]uuid.UUID, len(links))
+	var repeated []uuid.UUID
+	var positions []int
+	for i, link := range links {
+		if link.File == nil {
+			continue
+		}
+		source := *link.File
+		destinations[i] = copies[source]
+		if copies[source] != uuid.Nil && copies[source] != source && seen[source] {
+			repeated = append(repeated, source)
+			positions = append(positions, i)
+		}
+		seen[source] = true
+	}
+	if len(repeated) != 0 {
+		if err := s.copyRepeatedLinkUses(ctx, owner, repeated, positions, destinations); err != nil {
+			return err
 		}
 	}
-	if len(sources) == 0 {
+	for i := range links {
+		link := &links[i]
+		if link.File != nil {
+			if locator, ok := fileref.Parse(link.URI, s.fileOrigin); ok {
+				link.URI = locator.Link(destinations[i])
+			}
+			link.File = nilID(destinations[i])
+		}
+	}
+	return nil
+}
+
+func (s *BoundStore) copyRepeatedLinkUses(ctx context.Context, owner uuid.UUID, sources []uuid.UUID, positions []int, destinations []uuid.UUID) error {
+	author := app.VerdictActor(ctx)
+	rows, err := s.copyFileRows(ctx, sqlc.CopyFilesParams{Owner: &owner, Sources: sources, Creator: &author, ForLinks: true})
+	if err != nil {
+		return err
+	}
+	if len(rows) != len(sources) {
+		return domain.ErrNotFound
+	}
+	files := make([]uuid.UUID, len(rows))
+	for _, row := range rows {
+		destinations[positions[row.Position-1]], files[row.Position-1] = row.Copy, row.Copy
+	}
+	return ownFiles(ctx, s.q, sqlc.ReferenceAdmittedFilesParams{Owner: owner, Files: files})
+}
+
+func nilID(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
 		return nil
 	}
-	readable, err := s.ReadableFileSources(ctx, sources)
-	if err != nil {
-		return err
-	}
-	if len(readable) != len(sources) {
-		return domain.ErrNotFound
-	}
-	author := app.VerdictActor(ctx)
-	copies, err := s.copyFileRows(ctx, sqlc.CopyFilesParams{Owner: &owner, Sources: sources, Creator: &author, ForLinks: true})
-	if err != nil {
-		return err
-	}
-	if len(copies) != len(sources) {
-		return domain.ErrNotFound
-	}
-	owned := make([]uuid.UUID, len(copies))
-	for i, copy := range copies {
-		in := &links[positions[copy.Position-1]]
-		in.File, owned[i] = &copy.Copy, copy.Copy
-		if copy.Copied {
-			in.URI = mapFileText(in.URI, func(id uuid.UUID) uuid.UUID {
-				if id == copy.Source {
-					return copy.Copy
-				}
-				return id
-			})
-		}
-	}
-	return ownFiles(ctx, s.q, sqlc.ReferenceAdmittedFilesParams{Owner: owner, Files: owned})
+	return &id
 }
 
 func (s *BoundStore) releaseReplacedLinkFile(ctx context.Context, owner uuid.UUID, previous, next *uuid.UUID) error {

@@ -199,7 +199,7 @@ func newDocumentPreviewWorker(ctx context.Context, deps Deps, logger *zap.Logger
 func documentPreviewFor(deps Deps, logger *zap.Logger) documentPreview {
 	return documentPreview{
 		saved: savedProjection{metadata: deps.Metadata, checkpoints: deps.PreviewCheckpoint, maxBytes: PreviewSnapshotLimit},
-		files: deps.PreviewFiles, metadata: deps.PreviewMetadata, logger: logger,
+		files: deps.PreviewFiles, metadata: deps.PreviewMetadata, logger: logger, origin: deps.FileOrigin,
 	}
 }
 
@@ -219,13 +219,11 @@ type documentPreview struct {
 	files    port.PreviewFiles
 	metadata port.PreviewMetadata
 	logger   *zap.Logger
+	origin   string
 }
 
 func renderBoardPreview(ctx context.Context, doc *ycrdt.Doc, src previewFileSource, crop *whiteboardrender.Crop) ([]byte, error) {
 	return whiteboardrender.RenderCrop(ctx, doc, crop, func(ctx context.Context, locator string, limit int64) (string, []byte, error) {
-		if src.collect != nil {
-			src.collect(locator)
-		}
 		asset, err := src.asset(ctx, locator, limit)
 		return asset.mime, asset.bytes, err
 	})
@@ -247,18 +245,13 @@ func (p documentPreview) render(ctx context.Context, id uuid.UUID, c previewCand
 		doc = decoded
 	}
 	checkpoint, _ := uuid.Parse(meta.ContentPointer)
-	src := previewFileSource{files: p.files, bucket: meta.StorageBucketID, checkpoint: checkpoint}
+	src := previewFileSource{files: p.files, bucket: meta.StorageBucketID, checkpoint: checkpoint, origin: p.origin}
 	var keep []uuid.UUID
 	if c.final && p.metadata != nil {
-		keep = []uuid.UUID{}
-		src.collect = func(locator string) {
-			if file := previewFileID(locator); file != uuid.Nil {
-				keep = append(keep, file)
-			}
-		}
+		keep = append([]uuid.UUID{}, collaborationRefs(doc, referenceKind(c.kind), p.origin)...)
 	}
 	if c.kind == model.ContentTypeMemo {
-		md, err := renderSavedMemo(ctx, doc, src.collect)
+		md, err := renderSavedMemo(ctx, doc)
 		if err != nil {
 			return nil, nil, logging.Diagnostic("project memo Markdown").Wrap(err)
 		}

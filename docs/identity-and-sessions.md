@@ -103,6 +103,7 @@ A browser does not hold tokens. Core acts as a backend-for-frontend: it runs the
 | `GET /api/auth/oidc/refresh` | Rotates the Hydra tokens of the current session. Returns `204` on success. |
 | `GET /api/auth/oidc/id-token-hint` | Returns the session's ID token and whether a second factor is currently required. The web client uses the status code as its signed-in probe. An expected unauthenticated 401 has a request completion record without a failure log. Service errors still produce failure logs. |
 | `GET /api/auth/oidc/logout` | Destroys the session, clears the cookie, revokes the refresh token at Hydra and redirects to Hydra's end-session endpoint. |
+| `GET /oidc/end_session`, `GET /v1/oidc/end_session` | Requires an ID-token hint and delegates provider logout to Hydra. The platform web client must use `/api/auth/oidc/logout` on the application origin to end its Core session. |
 | `GET /api/auth/oidc/app-handoff` | Redeems a native-app handoff code (see below). |
 | `POST /api/auth/offers/exchange` | Exchanges a share-link offer for a guest session. |
 

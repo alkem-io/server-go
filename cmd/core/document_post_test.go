@@ -130,9 +130,21 @@ func TestCorePostCopiesCollaborativeSnapshotsOverHTTP(t *testing.T) {
  WHERE e.parent_id=$1 AND d.role=$2`, post, source.role).Scan(&copied))
 		content, snapshot := readPostCopySnapshot(t, f, ctx, copied)
 		require.NotEqual(t, source.contentFile, content)
-		values := decodePostCopySnapshot(t, source.memo, snapshot, len(source.values))
-		require.Equal(t, source.values[2:4], values[2:4], "unknown and unreadable UUIDs remain unchanged")
-		require.Equal(t, values[0], values[4], "a repeated source keeps one new asset identity")
+		doc := yjs.NewDoc("copied assets")
+		require.NoError(t, yjs.ApplyUpdateV2(doc, snapshot, nil))
+		var values []string
+		if source.memo {
+			require.Len(t, doc.GetXMLFragment("default").ToArray(), 3)
+			values = decodePostCopySnapshot(t, true, snapshot, 3)
+		} else {
+			files := doc.GetMap("files")
+			require.Len(t, files.Entries(), 3)
+			require.Nil(t, files.Get("c"))
+			require.Nil(t, files.Get("d"))
+			values = []string{files.Get("a").(string), files.Get("b").(string), files.Get("e").(string)}
+		}
+		doc.Destroy()
+		require.Equal(t, values[0], values[2], "a repeated source keeps one new asset identity")
 		legacy, present := strings.CutPrefix(values[1], "/api/files/")
 		require.True(t, present)
 		legacy, present = strings.CutSuffix(legacy, "?old=1")
@@ -190,17 +202,23 @@ func TestCorePostCopiesCollaborativeSnapshotsOverHTTP(t *testing.T) {
  WHERE e.parent_id=$1 AND e.entity_type='post' AND p.display_name='Native copy'`, f.space).Scan(&postCount))
 	require.Equal(t, 1, postCount)
 
-	plainFile := storePostCopySnapshot(t, f, ctx, board, encodePostCopySnapshot(t, false, []string{unknown.String()}))
+	storePostCopySnapshot(t, f, ctx, board, encodePostCopySnapshot(t, false, []string{unknown.String()}))
 	emptyFile := storePostCopySnapshot(t, f, ctx, memo, encodePostCopySnapshot(t, true, nil))
 	creates = files.creates.Load()
 	require.Empty(t, f.call(t, f.admin, postControlsCreateMutation, input, &result))
-	require.EqualValues(t, creates, files.creates.Load(), "snapshots without readable file IDs use a plain link to the committed blob")
-	for role, file := range map[string]uuid.UUID{"content": plainFile, "response_default": emptyFile} {
-		var copied uuid.UUID
-		require.NoError(t, f.pool.QueryRow(ctx, `SELECT d.id FROM document d JOIN entity e USING(id)
- WHERE e.parent_id=$1 AND d.role=$2`, createdPostID(t, result), role).Scan(&copied))
-		require.True(t, f.sameBytes(t, copied, file))
-	}
+	require.EqualValues(t, creates+1, files.creates.Load(), "only the board with an unavailable file needs a rewritten snapshot")
+	var copiedBoard, copiedMemo uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT
+ (SELECT d.id FROM document d JOIN entity e USING(id) WHERE e.parent_id=$1 AND d.role='content'),
+ (SELECT d.id FROM document d JOIN entity e USING(id) WHERE e.parent_id=$1 AND d.role='response_default')`,
+		createdPostID(t, result)).Scan(&copiedBoard, &copiedMemo))
+	_, copiedBytes := readPostCopySnapshot(t, f, ctx, copiedBoard)
+	decoded := yjs.NewDoc("board without missing assets")
+	t.Cleanup(decoded.Destroy)
+	require.NoError(t, yjs.ApplyUpdateV2(decoded, copiedBytes, nil))
+	require.Empty(t, decoded.GetMap("files").Entries())
+	require.Empty(t, decoded.GetMap("elements").Entries())
+	require.True(t, f.sameBytes(t, copiedMemo, emptyFile))
 }
 
 func TestCoreSubspaceTemplateCopiesWhiteboardImages(t *testing.T) {

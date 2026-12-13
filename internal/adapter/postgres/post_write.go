@@ -77,13 +77,16 @@ func (r *postWriteRepository) Update(ctx context.Context, id uuid.UUID, input ap
 			return err
 		}
 	}
-	defaults := input.StoredDefaults
-	if defaults != nil {
-		owned, err := ownTexts(ctx, r.t.BoundStore, id, defaults)
-		if err != nil {
-			return err
-		}
-		defaults = owned[0]
+	prepared, err := ownTexts(ctx, r.t.BoundStore, id, settings, []byte(input.StoredDefaults))
+	if err != nil {
+		return err
+	}
+	settings, defaults := prepared[0], prepared[1]
+	if input.Settings == nil {
+		settings = nil
+	}
+	if input.StoredDefaults == nil {
+		defaults = nil
 	}
 	// PostgreSQL fires column-specific triggers based on the SET list, even when the value stays the same.
 	if input.ContentKind != "" || input.ChangeResponseKind {
@@ -103,11 +106,6 @@ func (r *postWriteRepository) Update(ctx context.Context, id uuid.UUID, input ap
 	}
 	if p := input.Profile; p != nil {
 		if err := r.updateProfile(ctx, id, *p); err != nil {
-			return err
-		}
-	}
-	if defaults != nil {
-		if err := r.t.referenceMentionedFiles(ctx, id, string(defaults)); err != nil {
 			return err
 		}
 	}
@@ -133,7 +131,7 @@ func (r *postWriteRepository) updateProfile(ctx context.Context, id uuid.UUID, p
 			return mapErr(err)
 		}
 	}
-	return r.t.referenceMentionedFiles(ctx, id, texts(description)...)
+	return nil
 }
 
 func (r *postWriteRepository) SetPublisher(ctx context.Context, id uuid.UUID, publisher *uuid.UUID, at *time.Time) error {
@@ -309,28 +307,28 @@ func (r *postWriteRepository) EditContent(ctx context.Context, owner uuid.UUID, 
 		return mapErr(err)
 	}
 	params := sqlc.ApplyPostContentLinkParams{ID: link.ID}
-	if uri, ok := content["uri"].(string); ok {
-		in := app.LinkInput{Owner: owner, URI: uri}
-		if err := r.t.admitLinkedFile(ctx, &in, link.Uri, link.FileID); err != nil {
-			return err
-		}
-		params.Uri, params.File, params.PreviousFile = &in.URI, in.File, link.FileID
+	in := app.LinkInput{Owner: owner, URI: link.Uri, File: link.FileID}
+	uri, uriPresent := content["uri"].(string)
+	if uriPresent {
+		in.URI, in.File = uri, nil
 	}
 	if title, present := content["title"]; present {
 		params.TitleSet = true
 		if value, ok := title.(string); ok {
-			params.Title = &value
+			in.Title = &value
 		}
 	}
+	if err := r.t.admitLinkedFile(ctx, &in, link.Uri, link.FileID); err != nil {
+		return err
+	}
+	params.Title = in.Title
+	params.Uri, params.File, params.PreviousFile = &in.URI, in.File, link.FileID
 	rows, err := r.t.q.ApplyPostContentLink(ctx, params)
 	if err != nil {
 		return mapErr(err)
 	}
 	if rows == 0 {
 		return domain.ErrConflict
-	}
-	if params.Uri == nil {
-		return nil
 	}
 	return r.t.releaseReplacedLinkFile(ctx, owner, link.FileID, params.File)
 }

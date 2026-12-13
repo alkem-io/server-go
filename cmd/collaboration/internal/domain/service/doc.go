@@ -42,7 +42,9 @@ type Deps struct {
 	// Auth resolves the handshake identity (Alkemio token / open).
 	Auth port.Auth
 	// AuthZ evaluates per-document grants (auth-evaluation-service / open).
-	AuthZ port.AuthZ
+	AuthZ      port.AuthZ
+	FileOrigin string
+	PlaceFiles func(context.Context, uuid.UUID, uuid.UUID, []uuid.UUID) (map[uuid.UUID]uuid.UUID, error)
 	// Contributor emits the north-star contribution event in Alkemio mode
 	// (rabbitmq); nil defaults to a no-op so a no-bus run pays nothing.
 	Contributor port.Contributor

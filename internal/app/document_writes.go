@@ -8,6 +8,7 @@ import (
 
 type DocumentService struct {
 	Tx            Transactor
+	FileOrigin    string
 	Sessions      DocumentSessionReader
 	WOPI          WOPIEditor
 	Collab        CollabSessions

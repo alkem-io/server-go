@@ -207,3 +207,8 @@ vips-check:
 	@set -eu; dir=$$(mktemp -d); trap 'rm -rf -- "$$dir"' EXIT; \
 	CGO_ENABLED=1 go build -tags "$(VIPS_TAGS)" -o "$$dir/file" ./cmd/file; \
 	FILE_TEST_BINARY="$$dir/file" CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 -run 'TestUploadNormalizesImagesThroughTheMountedRoute|TestRequestUploadThenPublishANormalizedImage|TestFileServiceRepairsLegacyImageDimensions|TestFileImageDownscaleUsesTheOrdinaryReadAndCache|TestWithNoTrustSettingTheFileContainerServesFilesAndNoTrustRoute|TestATaggedFileContainerServesTheGatewayWithItsSettings|TestMemoImageTurnsUprightByItsEXIF|TestMemoPDFEmbedsItsOwnImagesThroughLibvips|TestDocumentDownloadServesEachKindsOnePath|TestSigningJourneyAgainstTheReferenceMock' ./cmd/file/
+
+.PHONY: check-file-references
+check-file-references:
+	python3 tools/gates/check_file_references.py
+check-gates: check-file-references

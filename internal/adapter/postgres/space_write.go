@@ -106,7 +106,11 @@ func (r spaceWrites) Update(ctx context.Context, id uuid.UUID, u app.SpaceUpdate
 		func(ctx context.Context) error { return replaceTags(ctx, r.db, id, u.Tags) },
 		func(ctx context.Context) error { return r.facts(ctx, id, u.Facts) },
 		func(ctx context.Context) error {
-			return r.q.TouchSpace(ctx, sqlc.TouchSpaceParams{ID: id, Settings: u.Core})
+			owned, err := ownTexts(ctx, r.BoundStore, id, u.Core)
+			if err != nil {
+				return err
+			}
+			return r.q.TouchSpace(ctx, sqlc.TouchSpaceParams{ID: id, Settings: owned[0]})
 		},
 	}
 	if u.Profile != nil && u.Profile.DisplayName != nil {

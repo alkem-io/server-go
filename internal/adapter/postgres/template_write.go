@@ -13,6 +13,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 )
 
 func (s *Store) ReadTemplateFaces(ctx context.Context, ids []uuid.UUID, selection app.TemplateFaceSelection) (map[uuid.UUID]*app.TemplateFace, error) {
@@ -127,13 +128,29 @@ func (r templateWrites) Classification(ctx context.Context, id uuid.UUID) (app.C
 }
 
 func (r templateWrites) CopyClassification(ctx context.Context, source, target, author uuid.UUID, name string, settings json.RawMessage) error {
+	values, err := (stageWrites{r.BoundStore}).Choices(ctx, source)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(append([]app.ChoiceWriteValue{}, values...))
+	if err != nil {
+		return err
+	}
+	owned, err := ownTexts(fileref.AsCopy(ctx), r.BoundStore, target, settings, json.RawMessage(raw))
+	if err != nil {
+		return err
+	}
 	rows, err := r.q.CopySpaceClassification(ctx, sqlc.CopySpaceClassificationParams{
-		Source: source, Owner: target, Author: author, Name: name, Settings: settings,
+		Source: source, Owner: target, Author: author, Name: name, Settings: owned[0], Choices: owned[1],
 	})
 	return classificationWriteResult(rows, err)
 }
 
 func (r templateWrites) UpdateClassification(ctx context.Context, id uuid.UUID, name string, settings json.RawMessage, values []uuid.UUID) error {
+	_, _, settings, err := (stageWrites{r.BoundStore}).admitChoiceText(ctx, r.q.ChoiceSetOwner, id, nil, nil, settings)
+	if err != nil {
+		return err
+	}
 	if values == nil {
 		values = []uuid.UUID{}
 	}
@@ -159,7 +176,11 @@ func classificationWriteResult(rows int64, err error) error {
 }
 
 func (r templateWrites) UpdateTemplateMetadata(ctx context.Context, in app.TemplateMetadataUpdate) error {
-	n, err := r.q.UpdateTemplateMetadata(ctx, sqlc.UpdateTemplateMetadataParams{ID: in.ID, Settings: in.Settings})
+	owned, err := ownTexts(ctx, r.BoundStore, in.ID, in.Settings)
+	if err != nil {
+		return err
+	}
+	n, err := r.q.UpdateTemplateMetadata(ctx, sqlc.UpdateTemplateMetadataParams{ID: in.ID, Settings: owned[0]})
 	if err != nil {
 		return mapErr(err)
 	}

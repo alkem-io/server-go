@@ -3,8 +3,13 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/alkem-io/server-go/internal/domain/entity"
 
 	"github.com/google/uuid"
 
@@ -156,5 +161,37 @@ func (s *Store) CollaborationFileIDs(ctx context.Context, id uuid.UUID) ([]uuid.
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]uuid.UUID, error) {
 		files, err := bound.q.CollaborationReferencedFiles(ctx, id)
 		return files, mapErr(err)
+	})
+}
+
+// PlaceCollaborationFiles uses the same content admission as the other save paths.
+func (s *Store) PlaceCollaborationFiles(ctx context.Context, request app.CollaborationFilePlacement) (map[uuid.UUID]uuid.UUID, error) {
+	if request.Actor == uuid.Nil || request.Actor == entity.AnonymousActorID || request.Document == uuid.Nil {
+		return nil, domain.ErrForbidden
+	}
+	ctx = app.WithActor(ctx, app.ActorContext{Requester: request.Actor, Effective: request.Actor})
+	var files map[uuid.UUID]uuid.UUID
+	err := writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) (err error) {
+		allowed, err := bound.Credentials().HasPrivilege(ctx, request.Actor, request.Document, "UPDATE_CONTENT")
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return domain.ErrForbidden
+		}
+		files, err = bound.copyTextFiles(ctx, request.Document, request.Files)
+		return err
+	})
+	return files, err
+}
+
+// CollaborativeFileOwner returns the document holding a mutable Yjs checkpoint.
+func (s *Store) CollaborativeFileOwner(ctx context.Context, file uuid.UUID) (uuid.UUID, error) {
+	return readValue(ctx, s, func(ctx context.Context, b *BoundStore) (uuid.UUID, error) {
+		owner, err := b.q.CollaborativeFileOwner(ctx, file)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, nil
+		}
+		return owner, err
 	})
 }

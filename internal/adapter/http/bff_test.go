@@ -358,6 +358,48 @@ func newBFFClient() *http.Client {
 	}
 }
 
+func TestOIDCEndSessionRoutes(t *testing.T) {
+	h := newBFFHarness(t)
+	for _, path := range []string{"/oidc/end_session", "/v1/oidc/end_session"} {
+		t.Run(path, func(t *testing.T) {
+			missing := h.get(path + "?id_token_hint=+")
+			require.Equal(t, http.StatusBadRequest, missing.status)
+			require.Contains(t, missing.body, "missing_id_token_hint")
+			require.Empty(t, missing.header.Get("Location"))
+
+			params := url.Values{"id_token_hint": {"token"}, "post_logout_redirect_uri": {"https://rp.example/logout?a=1"}, "state": {"opaque & state"}}
+			r := h.get(path + "?" + params.Encode())
+			require.Equal(t, http.StatusFound, r.status)
+			location, err := url.Parse(r.header.Get("Location"))
+			require.NoError(t, err)
+			require.Equal(t, h.op.srv.URL+"/oauth2/sessions/logout", location.Scheme+"://"+location.Host+location.Path)
+			require.Equal(t, params, location.Query())
+
+			r = h.get(path + "?id_token_hint=+token+&redirect_to=https://other.example")
+			require.Equal(t, h.op.srv.URL+"/oauth2/sessions/logout?id_token_hint=token", r.header.Get("Location"))
+		})
+	}
+}
+
+func TestOIDCRedirectGuard(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/api/oidc/login", nil)
+	for _, target := range []string{" ", "javascript:alert(1)", "//other.example", "///other.example", "/\\other.example", "https:other.example", "https://[bad"} {
+		w := httptest.NewRecorder()
+		redirectOIDC(w, r, target)
+		require.Equal(t, http.StatusBadGateway, w.Code, target)
+		require.Empty(t, w.Header().Get("Location"))
+	}
+	for _, target := range []string{"/relative", "https://hydra.example/login"} {
+		w := httptest.NewRecorder()
+		redirectOIDC(w, r, " "+target+" ")
+		require.Equal(t, http.StatusFound, w.Code)
+		require.Equal(t, target, w.Header().Get("Location"))
+	}
+	require.NotNil(t, oidcRedirectTarget("https://hydra.example/logout", "HYDRA.example"))
+	require.Nil(t, oidcRedirectTarget("https://other.example/logout", "hydra.example"))
+	require.Nil(t, oidcRedirectTarget("/logout", "hydra.example"))
+}
+
 func mustDecode(hexKey string) []byte {
 	b, _ := hex.DecodeString(hexKey)
 	return b

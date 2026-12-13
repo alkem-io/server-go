@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -75,7 +76,7 @@ func (h *bffHandlers) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, cookie)
-	http.Redirect(w, r, h.oidc.authURL(state, nonce, verifier), http.StatusFound)
+	redirectOIDC(w, r, h.oidc.authURL(state, nonce, verifier))
 }
 
 // callback — contract §2. OIDC-flow failures → the sign-in landing
@@ -291,7 +292,28 @@ func (h *bffHandlers) logout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.logger.Info("session ended", zap.String("sub", sess.Sub.String()))
-	http.Redirect(w, r, h.oidc.endSessionURL(sess.IDToken, postLogout), http.StatusFound)
+	params := url.Values{"post_logout_redirect_uri": {cmp.Or(postLogout, h.oidc.postLogoutDefault)}}
+	if sess.IDToken != "" {
+		params.Set("id_token_hint", sess.IDToken)
+	}
+	redirectOIDC(w, r, h.oidc.endSessionURL(params))
+}
+
+// endSession hands provider logout to Hydra. The platform browser ends its Core session at /api/auth/oidc/logout.
+func (h *bffHandlers) endSession(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	hint := strings.TrimSpace(query.Get("id_token_hint"))
+	if hint == "" {
+		writeError(w, http.StatusBadRequest, "missing_id_token_hint")
+		return
+	}
+	params := url.Values{"id_token_hint": {hint}}
+	for _, key := range []string{"post_logout_redirect_uri", "state"} {
+		if value := query.Get(key); value != "" {
+			params.Set(key, value)
+		}
+	}
+	redirectOIDC(w, r, h.oidc.endSessionURL(params))
 }
 
 // refreshOutcome is the singleflight-shared result (contract §3).
