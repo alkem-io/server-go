@@ -21,7 +21,10 @@ func (t *graphCreationTx) ActorWrites() app.ActorGraphWrites { return t.Actors()
 
 func (s *Store) WithCreation(ctx context.Context, fn func(context.Context, app.CreationTx) error) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
-		return fn(ctx, &graphCreationTx{&transaction{BoundStore: bound}})
+		if err := fn(ctx, &graphCreationTx{&transaction{BoundStore: bound}}); err != nil {
+			return err
+		}
+		return mapErr(bound.subspaceAdmins.follow(ctx, bound.q))
 	})
 }
 
@@ -237,13 +240,7 @@ func (t *graphCreationTx) Space(ctx context.Context, in app.NewEntity, account, 
 		return err
 	}
 	if creatorRoles && account == nil { // the creator of a subspace administers it, so it holds inviter on its parent
-		pairs, err := spaceAdminPairs(ctx, t.q, in.ID)
-		if err != nil {
-			return err
-		}
-		if err := followSubspaceAdmins(ctx, t.q, pairs); err != nil {
-			return err
-		}
+		t.subspaceAdmins.add(in.Author, in.Parent, string(credential.RoleAdmin))
 	}
 	return t.referenceCreatedFiles(ctx, in.ID, string(body.Settings))
 }

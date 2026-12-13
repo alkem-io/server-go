@@ -39,6 +39,7 @@ type BoundStore struct {
 	q              *sqlc.Queries
 	sourceRead     map[uuid.UUID]bool
 	textFileCopies map[textFileCopyKey]uuid.UUID
+	subspaceAdmins adminChanges // the creators of the subspaces a creation wrote: their inviter credentials follow once, at its end
 }
 
 func (s *Store) BindView(view *pgscope.View) *BoundStore {

@@ -54,16 +54,20 @@ WITH granted AS (
  SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
 )
 SELECT id, actor_id, role, resource_id, issued_by, expires_at, created_at,
- COALESCE((SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
-  WHERE e.id=granted.resource_id AND e.entity_type='space'),'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space -- a subspace's parent space, else the nil UUID
+ COALESCE(CASE WHEN granted.role='admin' THEN (SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
+  WHERE e.id=granted.resource_id AND e.entity_type='space') END,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space -- the parent space of a subspace's admin credential, else the nil UUID
 FROM granted
 OFFSET (SELECT count(*) * 0 FROM notified);
 
 -- name: RevokeCredentials :many
 DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[]) OR granted_via=sqlc.narg(granted_via)::uuid
 RETURNING id,actor_id,resource_id,role::text AS role,
- COALESCE((SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
-  WHERE e.id=credential.resource_id AND e.entity_type='space'),'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space;
+ COALESCE(CASE WHEN credential.role::public.authz_relation='admin' THEN (SELECT p.id FROM entity e JOIN entity p ON p.id=e.parent_id AND p.entity_type='space'
+  WHERE e.id=credential.resource_id AND e.entity_type='space') END,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS parent_space;
+
+-- name: RevokeCredentialsByID :exec
+-- A delete of known credentials by key: RevokeCredentials also matches a source, which reads the whole table.
+DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: SubspaceAdminParents :many
 -- The admins of a space that sits under a space, with that parent: the pairs a move leaves behind.
@@ -75,13 +79,14 @@ WHERE c.resource_id=sqlc.arg(space)::uuid AND c.role::public.authz_relation='adm
 -- name: SubspaceInviterChanges :many
 -- For each (actor, parent space): the inviter credential the actor holds on the parent, and whether the actor is admin of a
 -- child space of it, with that admin credential's issuer, expiry and source for a new inviter credential. The admin and inviter
--- credentials are read as keyed sets, once.
+-- credentials are read as keyed sets, once, for all the distinct pairs a creation or a change collected; an admin of a child
+-- counts only where the parent is a space.
 WITH pairs AS MATERIALIZED (
  SELECT a.actor_id,p.parent_id
  FROM unnest(sqlc.arg(actors)::uuid[]) WITH ORDINALITY AS a(actor_id,n) JOIN unnest(sqlc.arg(parents)::uuid[]) WITH ORDINALITY AS p(parent_id,n) USING(n)
 ), admins AS MATERIALIZED (
  SELECT DISTINCT ON (c.actor_id,child.parent_id) c.actor_id,child.parent_id,c.issued_by,c.expires_at,c.granted_via
- FROM credential c JOIN entity child ON child.id=c.resource_id
+ FROM credential c JOIN entity child ON child.id=c.resource_id JOIN entity pe ON pe.id=child.parent_id AND pe.entity_type='space'
  WHERE c.actor_id=ANY(sqlc.arg(actors)::uuid[]) AND c.role::public.authz_relation='admin' AND c.resource_type='space'
   AND child.parent_id=ANY(sqlc.arg(parents)::uuid[])
  ORDER BY c.actor_id,child.parent_id,c.created_at,c.id
