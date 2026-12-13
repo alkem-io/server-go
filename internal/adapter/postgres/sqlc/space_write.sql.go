@@ -87,15 +87,9 @@ WITH moved AS (
  UPDATE space SET account_id=NULL,updated_at=now() WHERE space.id=$1::uuid
 ), host AS (
  DELETE FROM entity_reference WHERE owner_entity_id=$1::uuid AND role='host'
-), inviters AS ( -- the space's admins keep inviter on its parent only through another child of it
- DELETE FROM credential i USING entity s
- WHERE s.id=$1::uuid AND i.resource_id=s.parent_id AND i.resource_type='space' AND i.role::public.authz_relation='inviter'
-  AND EXISTS(SELECT FROM credential a WHERE a.resource_id=s.id AND a.actor_id=i.actor_id AND a.role::public.authz_relation='admin')
-  AND NOT EXISTS(SELECT FROM credential a JOIN entity c ON c.id=a.resource_id
-   WHERE a.actor_id=i.actor_id AND a.role::public.authz_relation='admin' AND c.parent_id=s.parent_id AND c.id<>s.id
-    AND (a.expires_at IS NULL OR a.expires_at>now()))
 ), permissions AS (
  DELETE FROM credential WHERE resource_id=ANY($2::uuid[]) OR actor_id=ANY($2::uuid[])
+ RETURNING actor_id,resource_id,role
 ), closed AS (
  UPDATE membership_request SET state=CASE kind WHEN 'membership_application' THEN 'rejected' ELSE 'cancelled' END,
   decided_by=$3::uuid,decided_at=transaction_timestamp()
@@ -107,7 +101,12 @@ WITH moved AS (
 ), touched AS (
  UPDATE entity SET updated_at=now() WHERE entity.id IN (SELECT entity_id FROM facts)
 )
-SELECT account_id FROM space WHERE space.id=$1::uuid
+SELECT space.account_id,s.parent_id::uuid AS parent_id, ARRAY(
+ SELECT d.actor_id FROM permissions d JOIN credential i ON i.actor_id=d.actor_id
+ WHERE d.resource_id=s.id AND d.role::public.authz_relation='admin'
+  AND i.resource_id=s.parent_id AND i.resource_type='space' AND i.role::public.authz_relation='inviter'
+)::uuid[] AS admins
+FROM space JOIN entity s ON s.id=space.id WHERE space.id=$1::uuid
 `
 
 type RelocateDeletedSpaceParams struct {
@@ -116,13 +115,20 @@ type RelocateDeletedSpaceParams struct {
 	Actor uuid.UUID
 }
 
+type RelocateDeletedSpaceRow struct {
+	AccountID *uuid.UUID
+	ParentID  uuid.UUID
+	Admins    []uuid.UUID
+}
+
 // The space moves under the tombstones node with its content. Its handle and host leave it,
 // every credential held by or on its subtree goes, and the subtree's open membership requests close with their facts.
-func (q *Queries) RelocateDeletedSpace(ctx context.Context, arg RelocateDeletedSpaceParams) (*uuid.UUID, error) {
+// The statement's snapshot supplies the former account and parent, and only inviter rows already held there.
+func (q *Queries) RelocateDeletedSpace(ctx context.Context, arg RelocateDeletedSpaceParams) (RelocateDeletedSpaceRow, error) {
 	row := q.db.QueryRow(ctx, RelocateDeletedSpace, arg.Space, arg.Ids, arg.Actor)
-	var account_id *uuid.UUID
-	err := row.Scan(&account_id)
-	return account_id, err
+	var i RelocateDeletedSpaceRow
+	err := row.Scan(&i.AccountID, &i.ParentID, &i.Admins)
+	return i, err
 }
 
 const RenameContentRooms = `-- name: RenameContentRooms :exec
