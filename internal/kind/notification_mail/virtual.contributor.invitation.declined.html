@@ -1,0 +1,5 @@
+{{define "vc_invitation_declined"}}{{template "email_open" .}}Hi {{.FirstName}},<br>
+          <a href="{{.AuthorURL}}">{{.Author.FirstName}}</a> declined your invitation of their Virtual Contributor <a href="{{.Origin}}{{.Target.Path}}">{{.Target.DisplayName}}</a> to join <a style="color:#1d384a; text-decoration: none;" href="{{.Origin}}{{.Scope.Path}}">{{.Scope.DisplayName}}</a>.
+          <br><br>
+          <a class="action-button" href="{{.SubjectURL}}">Have a look</a><br><br>
+        {{template "email_footer" .}}{{end}}

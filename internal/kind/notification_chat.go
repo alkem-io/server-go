@@ -57,7 +57,7 @@ func NotificationRemovedMessage(event OutboxEvent) (*uuid.UUID, error) {
 }
 
 type chatNotice struct {
-	title, action, mailSubject, text string
+	title, action, text string
 }
 
 type chatRecipients func(ChatNotificationFact, ChatNotificationSource, ContentNotificationSource) NotificationAudience
@@ -69,11 +69,11 @@ func init() {
 	RegisterNotification("space_collaboration_callout_post_contribution_comment", NotificationHandler{Resolve: roomNotice("contribution", true, contributionCommentRecipients)})
 	RegisterNotification("space_collaboration_callout_comment", NotificationHandler{Resolve: roomNotice("callout", true, calloutCommentRecipients)})
 	RegisterNotification(ChatMentionPurpose, NotificationHandler{Resolve: chatNoticeFor(mentionedUsers, false, chatCopy(ChatMentionPurpose,
-		chatNotice{"You were mentioned", "mentioned you in a comment on", " mentioned you in a comment on Alkemio", ""}))})
+		chatNotice{"You were mentioned", "mentioned you in a comment on", ""}))})
 	RegisterNotification("comment_reply", NotificationHandler{Resolve: chatNoticeFor(replyRecipient, false, chatCopy("reply",
-		chatNotice{"Reply to your comment", "replied to your comment", "You have a new reply on your comment, have a look!", ""}))})
+		chatNotice{"Reply to your comment", "replied to your comment", ""}))})
 	RegisterNotification("space_communication_updates", NotificationHandler{Resolve: chatNoticeFor(updateRecipients, false, chatCopy("updates",
-		chatNotice{"Update in ", "shared a new update in", " - New update, have a look!", "New update posted in "}))})
+		chatNotice{"Update in ", "shared a new update in", "New update posted in "}))})
 	for _, roomKind := range []string{"direct", "group"} {
 		purpose := "user_conversation_message_" + roomKind
 		RegisterNotification(purpose, NotificationHandler{Resolve: chatNoticeFor(chatParticipants(roomKind), false, nil), Due: chatDigest(roomKind, purpose)})
@@ -140,17 +140,17 @@ func chatCopy(route string, spec chatNotice) chatRenderer {
 			refs["posts"] = []uuid.UUID{source.Parent}
 		}
 		path := subject.Path
-		title, body, emailSubject, replyTo := spec.title, author.DisplayName+" "+spec.action, spec.mailSubject, ""
+		title, body, replyTo := spec.title, author.DisplayName+" "+spec.action, ""
 		switch route {
 		case ChatMentionPurpose:
-			body, emailSubject, replyTo = author.DisplayName+" mentioned you", author.DisplayName+spec.mailSubject, author.Email
+			body, replyTo = author.DisplayName+" mentioned you", author.Email
 		case "updates":
 			path += "/updates"
-			title, body, emailSubject = spec.title+subject.DisplayName, spec.text+subject.DisplayName, subject.DisplayName+spec.mailSubject
+			title, body = spec.title+subject.DisplayName, spec.text+subject.DisplayName
 		}
 		content := liveNoticeMail{noticeCopy: noticeCopy{Author: author, Subject: subject, Action: spec.action, ReplyTo: replyTo,
-			Message: source.Body, SubjectURL: origin + path}, EmailSubject: emailSubject, NoPreferencesLink: true}
-		return renderLiveNotice(origin, liveNotice{title, body, path, "chat_message"}, content, refs), err
+			Message: source.Body, SubjectURL: origin + path}}
+		return renderLiveNotice(origin, liveNotice{title, body, path, route}, content, refs), err
 	}
 }
 
@@ -198,8 +198,8 @@ func chatDigest(roomKind, purpose string) NotificationDue {
 		if input.Channel == "push" {
 			return json.Marshal(map[string]string{"title": title, "body": body, "url": path, "tag": "messaging-digest-" + roomKind})
 		}
-		return emailNotice("chat_digest", subject, noticeCopy{Subject: NotificationFace{DisplayName: subject},
-			FirstName: firstName, SubjectURL: origin, UnreadRooms: rooms})
+		return renderNotificationEmail(purpose, "", noticeCopy{Subject: NotificationFace{DisplayName: subject},
+			FirstName: firstName, SubjectURL: origin, UnreadRooms: rooms, Preferences: origin + "/user/me/settings/notifications"})
 	}
 }
 

@@ -1,0 +1,6 @@
+{{define "global_role"}}{{template "email_open" .}}Hi {{.FirstName}},<br><br>
+        {{.Subject.DisplayName}} - {{.Action}}.
+        <br><br>
+        Action carried out by: {{.Author.DisplayName}}.
+        <br><br>
+        {{template "email_footer" .}}{{end}}

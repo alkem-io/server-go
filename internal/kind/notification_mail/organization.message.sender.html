@@ -1,0 +1,8 @@
+{{define "contact_confirmation"}}{{template "email_open" .}}Hi {{.FirstName}},<br><br>
+
+          You have sent the following message to <b>{{.Subject.DisplayName}}</b>:
+          <br>
+          <pre><i>{{.Message}}</i></pre>
+          <br>
+
+        {{template "email_footer" .}}{{end}}

@@ -1,0 +1,18 @@
+{{define "calendar"}}{{template "email_open" .}}Hi {{.FirstName}},<br>
+          <a href="{{.AuthorURL}}">{{.Author.DisplayName}}</a> scheduled a new {{.Calendar.Type}} in the <a style="color:#1d384a; text-decoration: none;" href="{{.Origin}}{{.Scope.Path}}">{{.Scope.DisplayName}}</a> calendar:
+          <br><br>
+          <b>{{.Subject.DisplayName}}</b>
+          <br><br>
+          <b>When:</b> {{.Calendar.When}}{{if .Calendar.End}} - {{.Calendar.End}}{{end}}<br>
+
+          {{if .Calendar.Location}}<b>Where:</b> {{.Calendar.Location}}<br>{{end}}
+          <a class="action-button" href="{{.SubjectURL}}">Have a look</a><br><br>
+
+          <div style="border-top: 1px solid #ddd;">
+            <p style="white-space: normal;">Add to your calendar:
+              <b style="margin-right: 10px;"><a href="{{.Origin}}{{.Calendar.ICS}}">Apple Calendar and Others (iCal File)</a></b> |
+              <b style="margin: 0 10px;"><a href="{{.Calendar.Google}}">Google Calendar</a></b> |
+              <b style="margin-left: 10px;"><a href="{{.Calendar.Outlook}}">Outlook</a></b>
+            </p>
+          </div>
+        {{template "email_footer" .}}{{end}}
