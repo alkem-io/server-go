@@ -206,7 +206,7 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 	internalRoutes(internal, documents)
 	imaging, _ := upload.ingest.Images.(memoImaging) // libvips in the vips build; none otherwise
 	pdfs := documentPDFs(cfg, store, download, documents, imaging, logger)
-	files := &legacyHandler{fileOrigin: cfg.WOPI.BaseURL, store: store, ingest: upload.ingest, stall: cfg.UploadStallTimeout, maxUploadSize: cfg.InternalUploadLimit, deletes: deletes,
+	files := &legacyHandler{fileOrigin: cfg.PublicFileOrigin, store: store, ingest: upload.ingest, stall: cfg.UploadStallTimeout, maxUploadSize: cfg.InternalUploadLimit, deletes: deletes,
 		download: download, system: actor, logger: logger, metrics: metrics}
 	legacyRoutes(internal, files)
 	signatureRoutes(internal, files, pdfs, signer)

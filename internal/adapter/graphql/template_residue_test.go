@@ -222,6 +222,7 @@ func TestTemplateResidueSpaceBlueprint(t *testing.T) {
 	blueprint["stage_defaults"] = []any{map[string]any{"stage": "child-stage", "target": defaultPost.ID.String()}}
 	child := blueprint["nodes"].([]any)[1].(map[string]any)
 	child["profile"].(map[string]any)["description"] = "![Hero](blueprint-asset://" + imageDigest + ")"
+	child["data"].(map[string]any)["settings"] = map[string]any{"form": map[string]any{"instructions": "blueprint-asset://" + imageDigest}}
 	args := map[string]any{"scope": f.space, "kind": "SPACE", "blueprint": blueprint}
 	missing := f.writeTemplate(t, f.admin, residueCreate, args)
 	require.Equal(t, []string{"VALIDATION"}, missing.Codes, missing.Messages)
@@ -246,8 +247,9 @@ func TestTemplateResidueSpaceBlueprint(t *testing.T) {
  JOIN entity child ON child.id=cs.owner_entity_id JOIN entity root ON root.id=child.parent_id
  WHERE root.parent_id=$1 AND c.value='Child phase' AND td.template_id=$2`, created.ID, defaultPost.ID))
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM entity child JOIN entity root ON root.id=child.parent_id
- JOIN profile p ON p.entity_id=child.id JOIN file file ON file.owner_entity_id=child.id
- WHERE root.parent_id=$1 AND file.id<>$2 AND p.description='![Hero](/api/files/'||file.id::text||')'`, created.ID, image))
+ JOIN space s ON s.id=child.id JOIN profile p ON p.entity_id=child.id JOIN file file ON file.owner_entity_id=child.id
+ WHERE root.parent_id=$1 AND file.id<>$2 AND p.description='![Hero](/api/files/'||file.id::text||')'
+ AND s.settings#>>'{form,instructions}'='/api/files/'||file.id::text`, created.ID, image))
 	newBoard, _, copiedDigest := f.bodyDocument(t, created.ID, "Wire body")
 	copied, err := f.files.ReadBlob(t.Context(), [sha256.Size]byte(copiedDigest), 0)
 	require.NoError(t, err)

@@ -191,9 +191,12 @@ func (s *BoundStore) copyTextFiles(ctx context.Context, owner uuid.UUID, files [
 		id, checked := s.textFileCopies[textFileCopyKey{owner, file}]
 		if !checked {
 			sources = append(sources, file)
-		} else {
-			copies[file] = id
+			continue
 		}
+		if id == uuid.Nil && !fileref.IsAutomated(ctx) {
+			return nil, fileref.Reject(ctx, file)
+		}
+		copies[file] = id
 	}
 	if len(sources) == 0 {
 		return copies, nil

@@ -6,6 +6,7 @@ import re
 import sys
 
 import sqlstmt
+from gates import go_blanked
 from check_search_facts import calls, factory_set, functions
 from check_timestamps import assignments, update_arms
 
@@ -18,9 +19,9 @@ QUERY_USE = re.compile(r'\.\s*(\w+)\b')
 ADMIT = re.compile(r'\b(?:referenceCreatedFiles|referenceRequestFiles|ownProfileDescription|'
                    r'ownFileTexts|ownTexts|copyTextFiles|admitLinkedFiles?|admitChoiceText)\(')
 FIND_URL = re.compile(r'\b(?:regexp\.(?:MustCompile|Compile)|strings\.(?:CutPrefix|TrimPrefix|HasPrefix|Contains|Index)'
-                      r'|bytes\.(?:Index|Contains|HasPrefix))\([^\n]*'
+                      r'|bytes\.(?:Index|Contains|HasPrefix))\s*\([^()]*?'
                       r'["`][^"`\n]*(?:/api/files/|/api/private/rest/storage/document/|\{8\}.*\{12\})')
-SCAN_UUID = re.compile(r'\bregexp\.(?:MustCompile|Compile)\([^\n]*["`][^"`\n]*'
+SCAN_UUID = re.compile(r'\bregexp\.(?:MustCompile|Compile)\s*\(\s*["`][^"`\n]*'
                        r'(?:\[[0-9a-fA-F-]+\]\{36\}|\{8\}.*\{12\})')
 
 
@@ -67,9 +68,11 @@ def go_writers(root, queries):
             if (path.name.endswith(('_test.go', '.gen.go', '_gen.go'))
                     or {'sqlc', 'generated', 'testkit', 'importer', 'fileref', 'tools'} & set(relative.parts)):
                 continue
-            body = path.read_text()
-            for match in [*FIND_URL.finditer(body), *SCAN_UUID.finditer(body)]:
-                line = body.count('\n', 0, match.start()) + 1
+            literals, body = go_blanked(path.read_text())
+            for match in [*FIND_URL.finditer(literals), *SCAN_UUID.finditer(literals)]:
+                if body[match.start()].isspace():
+                    continue
+                line = literals.count('\n', 0, match.start()) + 1
                 failures.append(f'{relative}:{line}: file locators must be identified by internal/fileref')
             items = list(FUNCTION.finditer(body))
             for i, func in enumerate(items):

@@ -41,6 +41,20 @@ func TestMentionedFilesAreEachLinkOnceInOrder(t *testing.T) {
 	require.Equal(t, []string{"", "a"}, texts(nil, &empty, &value), "absent texts are skipped")
 }
 
+func TestCachedUnavailableFileRejectsStrictSave(t *testing.T) {
+	owner, file := uuid.New(), uuid.New()
+	s := &BoundStore{textFileCopies: map[textFileCopyKey]uuid.UUID{{owner, file}: uuid.Nil}}
+	omitted := 1 // already counted when the automated copy cached the result
+	ctx := fileref.Automated(t.Context(), &omitted)
+	copies, err := s.copyTextFiles(ctx, owner, []uuid.UUID{file})
+	require.NoError(t, err)
+	require.Equal(t, map[uuid.UUID]uuid.UUID{file: uuid.Nil}, copies)
+	require.Equal(t, 1, omitted)
+	_, err = s.copyTextFiles(fileref.Strict(ctx), owner, []uuid.UUID{file})
+	require.ErrorIs(t, err, domain.ErrInvalid)
+	require.ErrorContains(t, err, file.String())
+}
+
 type mentionFixture struct {
 	pool   *pgxpool.Pool
 	store  *Store

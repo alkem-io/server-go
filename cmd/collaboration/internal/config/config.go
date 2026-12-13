@@ -367,7 +367,9 @@ func loadAdapterConfig(inputs *coreconfig.Inputs, cfg *Config) error {
 		return err
 	}
 	if cfg.CheckpointStore == CheckpointStoreFileService {
-		return coreconfig.ValidatePublicOrigin(cfg.FileOrigin)
+		if err := coreconfig.ValidatePublicOrigin(cfg.FileOrigin); err != nil {
+			return err
+		}
 	}
 	return loadAuthConfig(inputs, cfg)
 }

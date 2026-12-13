@@ -312,7 +312,6 @@ func (w templateWire) part(plan CopyPlan, index int, children []int) CopyPlan {
 }
 
 type wireSpaceData struct {
-	Settings           json.RawMessage
 	CurrentStage       string `json:"current_stage"`
 	ParentRightsPolicy string `json:"parent_rights_policy"`
 	Pinned             *bool
@@ -334,7 +333,7 @@ func (s *TemplateWriteService) writeWireSpace(ctx context.Context, tx Transactio
 		return invalidCarrier("space profile display name", domain.ErrInvalid)
 	}
 	space := SpaceBody{Profile: CreationProfile{Name: *profile.Name, Tagline: profile.Tagline, Description: profile.Description},
-		Settings: data.Settings, Facts: map[string]any{"parent_rights_policy": data.ParentRightsPolicy}}
+		Settings: body.Nodes[0].Data.Settings, Facts: map[string]any{"parent_rights_policy": data.ParentRightsPolicy}}
 	choices := make(map[string]string)
 	body.ChoiceSets = slices.DeleteFunc(body.ChoiceSets, func(set postBlueprintChoiceSet) bool {
 		if set.Type != "core.stage" {

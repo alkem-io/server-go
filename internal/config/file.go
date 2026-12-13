@@ -82,11 +82,14 @@ func LoadFile() (File, error) {
 
 func loadFileCollaboration(inputs *Inputs, fallback string) (internal, public string, err error) {
 	internal, err = internalOrigin("COLLAB_INTERNAL_URL", inputs.Get("COLLAB_INTERNAL_URL"))
-	if err != nil || internal == "" {
-		return internal, "", err
+	if err != nil {
+		return "", "", err
 	}
 	public = inputs.String("PUBLIC_BASE_URL", fallback)
-	return internal, public, ValidatePublicOrigin(public)
+	if internal != "" || public != "" {
+		err = ValidatePublicOrigin(public)
+	}
+	return internal, public, err
 }
 
 func positiveFileDuration(inputs *Inputs, name, fallback string) (time.Duration, error) {

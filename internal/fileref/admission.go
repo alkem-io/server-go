@@ -33,9 +33,15 @@ func Reject(ctx context.Context, id uuid.UUID) error {
 	return &UnavailableReference{ID: id}
 }
 
+// IsAutomated reports whether an unavailable reference can be omitted.
+func IsAutomated(ctx context.Context) bool {
+	_, ok := ctx.Value(copyMode{}).(*int)
+	return ok
+}
+
 // AsCopy applies the copy policy while preserving any caller's removal counter.
 func AsCopy(ctx context.Context) context.Context {
-	if _, ok := ctx.Value(copyMode{}).(*int); ok {
+	if IsAutomated(ctx) {
 		return ctx
 	}
 	return Automated(ctx, nil)

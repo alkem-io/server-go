@@ -247,6 +247,9 @@ func TestFileServiceLoadsSettings(t *testing.T) {
 	if cfg.FileService.BaseURL != "http://fs:4003" || cfg.FileService.MaxUploadSize != 1048576 {
 		t.Errorf("FileService = %+v", cfg.FileService)
 	}
+	if cfg.AuthZEval.ServiceURL != "http://core:8443" {
+		t.Errorf("authorization service URL = %q", cfg.AuthZEval.ServiceURL)
+	}
 }
 
 // TestMaxUploadSizeRejectsNegative asserts a negative MAX_UPLOAD_SIZE fails fast
