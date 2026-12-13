@@ -26,7 +26,6 @@ import (
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	deploymentconfig "github.com/alkem-io/server-go/internal/config"
-	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
@@ -231,7 +230,7 @@ func (f *inviteFixture) roles(t *testing.T, actor uuid.UUID) []string {
 func (f *inviteFixture) canRead(t *testing.T, actor, target uuid.UUID) bool {
 	t.Helper()
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor})
-	allowed, err := f.store.Credentials().HasPrivilege(ctx, actor, target, credential.PrivilegeRead())
+	allowed, err := f.store.Credentials().HasPrivilege(ctx, actor, target, "READ")
 	require.NoError(t, err)
 	return allowed
 }

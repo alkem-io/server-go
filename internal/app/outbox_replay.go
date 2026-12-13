@@ -10,7 +10,6 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
-	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
@@ -43,7 +42,7 @@ func (s *OpsService) replayOutbox(ctx context.Context, args json.RawMessage) (uu
 	entry := &audit.Write{Category: "platform_operations", Action: "outbox-replay", Outcome: audit.OutcomeCompleted,
 		InitiatorRole: audit.InitiatorPlatformAdmin, Payload: payload}
 	err = s.Store.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
-		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, credential.PrivilegePlatformOperationsAdmin())
+		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, "PLATFORM_OPERATIONS_ADMIN")
 		if err != nil {
 			return err
 		}

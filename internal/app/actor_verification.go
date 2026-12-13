@@ -37,8 +37,7 @@ func (s *OrganizationVerification) Apply(ctx context.Context, id uuid.UUID, even
 			return domain.ErrInvalid
 		}
 		actor := VerdictActor(ctx)
-		privilege, _ := credential.ParsePrivilege(edge.Privilege)
-		allowed, err := tx.Credentials().HasPrivilege(ctx, actor, id, privilege)
+		allowed, err := tx.Credentials().HasPrivilege(ctx, actor, id, edge.Privilege)
 		if err != nil {
 			return err
 		}

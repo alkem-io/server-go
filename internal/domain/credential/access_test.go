@@ -1,17 +1,10 @@
 package credential
 
 import (
-	"context"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
-
-func TestHasPrivilegeTakesDeclaredPrivilege(t *testing.T) {
-	var want func(AccessReader, context.Context, uuid.UUID, uuid.UUID, Privilege) (bool, error)
-	require.IsType(t, want, AccessReader.HasPrivilege)
-}
 
 // A label held as data becomes a Privilege only when the schema declares it; anything else is refused at the decode.
 func TestParsePrivilegeAcceptsOnlyDeclaredLabels(t *testing.T) {

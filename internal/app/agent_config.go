@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
-	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -139,8 +138,7 @@ func (s *BootService) contributorConfig(ctx context.Context, id uuid.UUID) (any,
 	if err != nil || policy.Privilege == "" {
 		return nil, domain.ErrUnavailable
 	}
-	privilege, _ := credential.ParsePrivilege(policy.Privilege)
-	allowed, err := s.Repository.Credentials().HasPrivilege(ctx, VerdictActor(ctx), id, privilege)
+	allowed, err := s.Repository.Credentials().HasPrivilege(ctx, VerdictActor(ctx), id, policy.Privilege)
 	if err != nil || !allowed {
 		return nil, err
 	}

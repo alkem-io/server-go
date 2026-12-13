@@ -205,8 +205,7 @@ func (s *SpaceWriteService) SetSpaceStatus(ctx context.Context, id uuid.UUID, ev
 		if !edge.Root || edge.Next == "" {
 			return domain.ErrInvalid
 		}
-		privilege, _ := credential.ParsePrivilege(edge.Privilege)
-		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), id, privilege)
+		allowed, err := tx.Credentials().HasPrivilege(ctx, VerdictActor(ctx), id, edge.Privilege)
 		if err != nil {
 			return err
 		}

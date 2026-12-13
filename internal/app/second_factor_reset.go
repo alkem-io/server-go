@@ -12,7 +12,6 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
-	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/identity"
 	"github.com/alkem-io/server-go/internal/kind"
@@ -47,7 +46,7 @@ func (s *SecondFactorResetService) Reset(ctx context.Context, subject uuid.UUID,
 		SubjectID: &subject, InitiatorRole: audit.InitiatorPlatformAdmin}
 	err := s.Repository.WithIdentityWrite(ctx, subject, func(ctx context.Context, tx IdentityProjectionTx) error {
 		actor := ActorFrom(ctx)
-		allowed, err := tx.Credentials().HasPrivilege(ctx, actor.Effective, entity.PlatformID, credential.PrivilegePlatformSecondFactorReset())
+		allowed, err := tx.Credentials().HasPrivilege(ctx, actor.Effective, entity.PlatformID, "PLATFORM_SECOND_FACTOR_RESET")
 		if err != nil {
 			return err
 		}

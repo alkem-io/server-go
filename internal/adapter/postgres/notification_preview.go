@@ -14,7 +14,6 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
-	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
 )
@@ -22,7 +21,7 @@ import (
 func (r *notificationRepo) NotificationPreview(ctx context.Context, event kind.OutboxEvent, origin, purpose string, after uuid.UUID, limit int) ([]app.NotificationPreviewRecipient, error) {
 	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) ([]app.NotificationPreviewRecipient, error) {
 		actor := app.VerdictActor(ctx)
-		allowed, err := bound.Credentials().HasPrivilege(ctx, actor, entity.PlatformID, credential.PrivilegePlatformSettingsAdmin())
+		allowed, err := bound.Credentials().HasPrivilege(ctx, actor, entity.PlatformID, "PLATFORM_SETTINGS_ADMIN")
 		if err != nil {
 			return nil, err
 		}
@@ -33,7 +32,7 @@ func (r *notificationRepo) NotificationPreview(ctx context.Context, event kind.O
 		if !ok || event.AggregateID == uuid.Nil || bound.schemas.Validate(namespace, name, event.Payload) != nil {
 			return nil, domain.ErrInvalid
 		}
-		allowed, err = bound.Credentials().HasPrivilege(ctx, actor, event.AggregateID, credential.PrivilegeRead())
+		allowed, err = bound.Credentials().HasPrivilege(ctx, actor, event.AggregateID, "READ")
 		if err != nil {
 			return nil, err
 		}

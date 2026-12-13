@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
-	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
@@ -144,7 +143,7 @@ func (b profileBlueprint[Details]) omissions() ([]Omission, error) {
 }
 
 func (b organizationBlueprint) write(ctx context.Context, tx CreationTx, node NewEntity, account uuid.UUID) error {
-	allowed, err := tx.Credentials().HasPrivilege(ctx, node.Author, entity.PlatformID, credential.PrivilegeCreateOrganization())
+	allowed, err := tx.Credentials().HasPrivilege(ctx, node.Author, entity.PlatformID, "CREATE_ORGANIZATION")
 	if err != nil {
 		return err
 	}

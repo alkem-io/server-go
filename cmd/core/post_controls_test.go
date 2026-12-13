@@ -17,7 +17,6 @@ import (
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
-	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
@@ -1307,12 +1306,10 @@ func TestSpaceStageFeedDoesNotExposeMetaOnlyDraft(t *testing.T) {
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.member, Effective: f.member})
 	for _, want := range []struct {
 		id        uuid.UUID
-		privilege credential.Privilege
+		privilege string
 		allowed   bool
 	}{
-		{f.space, credential.PrivilegeRead(), true},
-		{f.officePost, credential.PrivilegeReadMeta(), true},
-		{f.officePost, credential.PrivilegeRead(), false},
+		{f.space, "READ", true}, {f.officePost, "READ_META", true}, {f.officePost, "READ", false},
 	} {
 		got, err := f.store.Credentials().HasPrivilege(ctx, f.member, want.id, want.privilege)
 		require.NoError(t, err)

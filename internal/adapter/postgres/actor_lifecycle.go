@@ -20,7 +20,6 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
-	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
@@ -47,8 +46,7 @@ func (t *transaction) CanRestoreActor(ctx context.Context, privilege app.Authori
 	if privilege == "" {
 		return false, nil
 	}
-	declared, _ := credential.ParsePrivilege(string(privilege))
-	return t.Credentials().HasPrivilege(ctx, app.VerdictActor(ctx), entity.PlatformID, declared)
+	return t.Credentials().HasPrivilege(ctx, app.VerdictActor(ctx), entity.PlatformID, string(privilege))
 }
 
 func (t *transaction) ParkActor(ctx context.Context, id uuid.UUID, state app.ActorLifecycleState, mode app.ParkMode, contributor uuid.UUID, reason *string) (*uuid.UUID, error) {

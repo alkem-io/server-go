@@ -83,8 +83,7 @@ func admitDeclaredSetting(ctx context.Context, tx SettingsTx, id uuid.UUID, name
 		}
 	case !requireVisibility:
 		// The platform is a known singleton. Settings administration does not imply platform READ.
-		privilege, _ := credential.ParsePrivilege(st.WritePrivilege)
-		allowed, err := tx.Credentials().HasPrivilege(ctx, author, id, privilege)
+		allowed, err := tx.Credentials().HasPrivilege(ctx, author, id, st.WritePrivilege)
 		if err == nil && !allowed {
 			err = domain.ErrForbidden
 		}
