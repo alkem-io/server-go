@@ -150,7 +150,7 @@ COPY --from=core-runtime-data /etc/ssl /etc/ssl
 COPY --from=core-runtime-data /usr/share/ca-certificates /usr/share/ca-certificates
 COPY --from=core-runtime-data /usr/share/zoneinfo /usr/share/zoneinfo
 COPY --from=file-builder /out/alkemio-importer /bin/alkemio-importer
-COPY deploy/import/f155-replay.sql deploy/import/post-details-source-preparation.sql cmd/importer/restore-kratos.sh /import/
+COPY deploy/import/f155-replay.sql deploy/import/post-details-source-preparation.sql cmd/importer/restore-kratos.sh cmd/importer/prune-kratos-orphans.sh /import/
 COPY --from=wb-rehome /opt/wb-rehome /opt/wb-rehome
 
 USER nonroot:nonroot
