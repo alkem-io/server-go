@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -383,6 +384,7 @@ func TestDocumentCreatorIsServedOnStandaloneAndPostDocument(t *testing.T) {
 func TestDocumentPreviewSettingsOfferARenderAfterCommit(t *testing.T) {
 	var pool *pgxpool.Pool
 	observed, release := make(chan string, 1), make(chan struct{})
+	defer close(release)
 	service := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, err := uuid.Parse(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/internal/documents/"), "/missing-preview"))
 		if err != nil || r.Method != http.MethodPost {
@@ -390,13 +392,15 @@ func TestDocumentPreviewSettingsOfferARenderAfterCommit(t *testing.T) {
 			return
 		}
 		var mode string
-		err = pool.QueryRow(r.Context(), `SELECT value->>'mode' FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
-WHERE a.entity_id=$1 AND t.namespace='core' AND t.name='preview_settings'`, id).Scan(&mode)
+		var cleared bool
+		err = pool.QueryRow(r.Context(), `SELECT value->>'mode',(SELECT preview_file_id IS NULL FROM document WHERE id=$1)
+FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+WHERE a.entity_id=$1 AND t.namespace='core' AND t.name='preview_settings'`, id).Scan(&mode, &cleared)
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		observed <- mode
+		observed <- fmt.Sprintf("%s cleared=%t", mode, cleared)
 		<-release // a slow collaboration service: updateDocument must not wait for it
 		w.WriteHeader(http.StatusAccepted)
 	}))
@@ -426,18 +430,23 @@ WHERE a.entity_id=$1 AND t.namespace='core' AND t.name='preview_settings'`, id).
 	settings := map[string]any{"id": f.whiteboard, "settings": map[string]any{"previewSettings": map[string]any{
 		"mode": "fixed", "coordinates": map[string]float64{"x": 10, "y": 20, "width": 150, "height": 60.5},
 	}}}
+	drawn, err := f.pool.Exec(t.Context(), `UPDATE document SET preview_file_id=(SELECT id FROM file ORDER BY id LIMIT 1) WHERE id=$1`, f.whiteboard)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, drawn.RowsAffected()) // a drawn preview
 	require.NotEmpty(t, f.call(t, f.outsider, update, settings, &data))
 	require.Empty(t, observed)
+	var kept bool
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT preview_file_id IS NOT NULL FROM document WHERE id=$1`, f.whiteboard).Scan(&kept))
+	require.True(t, kept, "a refused settings change keeps the preview")
 	started := time.Now()
 	require.Empty(t, f.call(t, f.admin, update, settings, &data))
 	require.Less(t, time.Since(started), 6*time.Second, "updateDocument waited for the held offer (client timeout 12s)")
 	select {
-	case mode := <-observed:
-		require.Equal(t, "fixed", mode) // offered after the settings committed
+	case got := <-observed:
+		require.Equal(t, "fixed cleared=true", got) // offered after the settings and the detached preview committed
 	case <-time.After(5 * time.Second):
 		t.Fatal("no preview offer after the settings change")
 	}
-	close(release)
 	want := previewSettings{Mode: "FIXED", Coordinates: &struct{ X, Y, Width, Height float64 }{10, 20, 150, 60.5}}
 	require.Equal(t, want, data.UpdateDocument.PreviewSettings)
 	require.Empty(t, f.call(t, f.member, query, map[string]any{"id": f.whiteboard}, &read))

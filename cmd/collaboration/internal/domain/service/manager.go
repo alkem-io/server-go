@@ -211,7 +211,7 @@ func NewManager(ctx context.Context, deps Deps, cfg RoomConfig, metrics Metrics,
 func (m *Manager) OfferMissingPreview(id uuid.UUID) {
 	if m.previews != nil {
 		// Each offer is its own work: a settings change during a render must draw again.
-		m.offerPreview(previewCandidate{id: model.DocumentID(id.String()), missing: true, offered: true, published: new(atomic.Bool)})
+		m.offerPreview(previewCandidate{id: model.DocumentID(id.String()), missing: true, published: new(atomic.Bool)})
 	}
 }
 

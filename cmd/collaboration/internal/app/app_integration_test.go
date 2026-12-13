@@ -182,12 +182,16 @@ func checkNativeWhiteboardPreviewSettings(t *testing.T) {
 		})
 		require.NoError(t, err)
 	}
-	set := func(settings string) {
+	var file, previous uuid.UUID
+	set := func(settings string) { // as Core's updateDocument: store the settings and detach the preview
 		t.Helper()
 		_, err := native.pool.Exec(ctx, `INSERT INTO entity_attribute(entity_id,attribute_type_id,value,updated_by)
 SELECT $1,id,$2,$3 FROM attribute_type WHERE namespace='core' AND name='preview_settings'
 ON CONFLICT(entity_id,attribute_type_id) DO UPDATE SET value=excluded.value`, native.board, settings, native.actor)
 		require.NoError(t, err)
+		_, err = native.pool.Exec(ctx, `UPDATE document SET preview_file_id=NULL WHERE id=$1`, native.board)
+		require.NoError(t, err)
+		previous, file = file, uuid.Nil
 	}
 	offer := func() { // Core's settings-change offer
 		t.Helper()
@@ -196,7 +200,6 @@ ON CONFLICT(entity_id,attribute_type_id) DO UPDATE SET value=excluded.value`, na
 		require.NoError(t, response.Body.Close())
 		require.Equal(t, http.StatusAccepted, response.StatusCode)
 	}
-	var file uuid.UUID
 	center := func() color.NRGBA {
 		t.Helper()
 		var current *uuid.UUID
@@ -205,7 +208,9 @@ ON CONFLICT(entity_id,attribute_type_id) DO UPDATE SET value=excluded.value`, na
 			return color.NRGBA{}
 		}
 		if file != uuid.Nil {
-			require.Equal(t, file, *current, "the preview keeps its file id")
+			require.Equal(t, file, *current, "content saves keep the preview's file id")
+		} else {
+			require.NotEqual(t, previous, *current, "a settings change draws a new preview file")
 		}
 		file = *current
 		img, err := png.Decode(strings.NewReader(readNativeTestFile(t, native.fileAddress, file)))
@@ -245,7 +250,7 @@ ON CONFLICT(entity_id,attribute_type_id) DO UPDATE SET value=excluded.value`, na
 		require.Eventually(t, func() bool { return mounted.Manager.RoomCount() == 0 }, 5*time.Second, 25*time.Millisecond)
 	}
 
-	red, green, blue, yellow := color.NRGBA{R: 255, A: 255}, color.NRGBA{G: 255, A: 255}, color.NRGBA{B: 255, A: 255}, color.NRGBA{R: 255, G: 255, A: 255}
+	red, green, blue, magenta := color.NRGBA{R: 255, A: 255}, color.NRGBA{G: 255, A: 255}, color.NRGBA{B: 255, A: 255}, color.NRGBA{R: 255, B: 255, A: 255}
 	save()
 	// Custom crops the left square, on the settings offer and on every save.
 	set(`{"mode":"custom","coordinates":{"x":35,"y":30,"width":150,"height":60}}`)
@@ -260,8 +265,11 @@ ON CONFLICT(entity_id,attribute_type_id) DO UPDATE SET value=excluded.value`, na
 	shows(blue)
 	edit("right", "#ffff00")
 	require.Equal(t, blue, center())
-	offer() // another settings change redraws it from the saved board
-	shows(yellow)
+
+	// A lost offer: the next save draws the fixed preview, because none exists.
+	set(`{"mode":"fixed","coordinates":{"x":35,"y":30,"width":150,"height":60}}`)
+	edit("left", "#ff00ff")
+	require.Equal(t, magenta, center())
 }
 
 func checkNativeInitialPreviews(t *testing.T) {

@@ -27,7 +27,6 @@ type previewCandidate struct {
 	published   *atomic.Bool
 	final       bool
 	missing     bool
-	offered     bool       // Core's offer (creation, settings change): draws the latest saved checkpoint even over an existing preview
 	live        *ycrdt.Doc // used synchronously by the closing room
 	savedBytes  int
 }
@@ -125,18 +124,10 @@ func (w *previewWorker) offer(c previewCandidate) bool {
 	if slot < 0 && len(w.queue) == cap(w.queue) {
 		return false
 	}
-	// Work behind a pending offer carries it, and a running offer is never cancelled: a user who sets a fixed area and
-	// keeps editing within seconds would otherwise keep the old preview until their next settings change, because the
-	// offer finds its source stale once a save lands and only a carried offer draws a fixed preview.
 	if w.cancel != nil && w.active.id == c.id && !sameActive {
-		if w.active.offered {
-			c.offered = true
-		} else {
-			w.cancel()
-		}
+		w.cancel()
 	}
 	if slot >= 0 {
-		c.offered = c.offered || w.queue[slot].offered
 		w.queue[slot] = c
 		return true
 	}
@@ -319,7 +310,7 @@ func (p documentPreview) publish(ctx context.Context, c previewCandidate) bool {
 		return false
 	}
 	if c.missing {
-		if meta.PreviewFileID != nil && !c.offered {
+		if meta.PreviewFileID != nil {
 			return false
 		}
 		c.kind, c.fingerprint = meta.ContentType, sha256.Sum256(body)
@@ -354,7 +345,7 @@ func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c pre
 		}
 		return false
 	}
-	if c.missing && !c.offered && canonical.PreviewFileID != nil {
+	if c.missing && canonical.PreviewFileID != nil {
 		return false
 	}
 	if keep != nil {
@@ -387,10 +378,10 @@ func (p documentPreview) publishCurrent(ctx context.Context, id uuid.UUID, c pre
 	return err == nil
 }
 
-// draws: auto and custom previews follow every save; a fixed one is drawn when none exists or on an offer.
+// draws: auto and custom previews follow every save; a fixed one is drawn only when none exists. A settings change
+// clears the preview, so every render path (offer, save, final render, recovery) then draws it again.
 func (c previewCandidate) draws(meta model.Metadata) bool {
-	return !c.wasPublished() && c.savedBytes <= PreviewSnapshotLimit &&
-		(meta.PreviewMode != "fixed" || c.offered || meta.PreviewFileID == nil)
+	return !c.wasPublished() && c.savedBytes <= PreviewSnapshotLimit && (meta.PreviewMode != "fixed" || meta.PreviewFileID == nil)
 }
 
 func (p documentPreview) currentSource(ctx context.Context, c previewCandidate) (model.Metadata, []byte, error) {

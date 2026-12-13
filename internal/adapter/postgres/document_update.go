@@ -101,6 +101,10 @@ func documentRemovalError(err error, expiredOnly bool) error {
 	return mapErr(err)
 }
 
+func (r documentWrites) ClearCollaborationPreview(ctx context.Context, id uuid.UUID) error {
+	return mapErr(r.q.ClearCollaborationPreview(ctx, id))
+}
+
 func (r documentWrites) RenewDraft(ctx context.Context, id uuid.UUID) error {
 	return mapErr(r.q.RenewDocumentDraft(ctx, sqlc.RenewDocumentDraftParams{ID: id, DraftTtl: r.draftTTL()}))
 }
