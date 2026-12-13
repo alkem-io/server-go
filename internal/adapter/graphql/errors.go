@@ -24,7 +24,7 @@ import (
 // ErrorPresenter exposes only classified client text; diagnostics stay in the request log.
 func ErrorPresenter(ctx context.Context, err error) *gqlerror.Error {
 	gqlErr := graphql.DefaultErrorPresenter(ctx, err)
-	code, message := "INTERNAL", "internal error"
+	var code, message string
 	switch {
 	case errors.Is(err, app.ErrDelegationUnsupported):
 		code, message = "DELEGATION_UNSUPPORTED", app.ErrDelegationUnsupported.Error()
@@ -52,17 +52,26 @@ func ErrorPresenter(ctx context.Context, err error) *gqlerror.Error {
 		code, message = "VALIDATION", "QUOTA_EXCEEDED"
 	case errors.Is(err, app.ErrFormAnswerRequired):
 		code, message = "FORM_ANSWER_REQUIRED", app.ErrFormAnswerRequired.Error()
-	case errors.Is(err, app.ErrValidation), errors.Is(err, domain.ErrInvalid),
-		errcode.GetErrorKind(gqlerror.List{gqlErr}) == errcode.KindProtocol:
-		code, message = "VALIDATION", domain.ErrInvalid.Error()
-	case errors.Is(err, domain.ErrUnavailable):
-		code, message = "UNAVAILABLE", domain.ErrUnavailable.Error()
+	default:
+		code, message = fallbackError(err, gqlErr)
 	}
 	gqlErr = &gqlerror.Error{Message: message, Path: gqlErr.Path, Locations: gqlErr.Locations,
 		Extensions: map[string]any{"code": code}}
 	code = presentTypedError(err, gqlErr, code)
 	gqlErr.Extensions["errorId"] = logRefusal(ctx, err, code)
 	return gqlErr
+}
+
+func fallbackError(err error, gqlErr *gqlerror.Error) (code, message string) {
+	switch {
+	case errors.Is(err, app.ErrValidation), errors.Is(err, domain.ErrInvalid),
+		errcode.GetErrorKind(gqlerror.List{gqlErr}) == errcode.KindProtocol:
+		return "VALIDATION", domain.ErrInvalid.Error()
+	case errors.Is(err, domain.ErrUnavailable):
+		return "UNAVAILABLE", domain.ErrUnavailable.Error()
+	default:
+		return "INTERNAL", "internal error"
+	}
 }
 
 // Field contexts provide schema names even when the response path uses aliases.
