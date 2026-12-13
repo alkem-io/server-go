@@ -103,6 +103,7 @@ WITH moved AS (
  DELETE FROM entity_reference WHERE owner_entity_id=sqlc.arg(space)::uuid AND role='host'
 ), permissions AS (
  DELETE FROM credential WHERE resource_id=ANY(sqlc.arg(ids)::uuid[]) OR actor_id=ANY(sqlc.arg(ids)::uuid[])
+ RETURNING actor_id,resource_id,role
 ), closed AS (
  UPDATE membership_request SET state=CASE kind WHEN 'membership_application' THEN 'rejected' ELSE 'cancelled' END,
   decided_by=sqlc.arg(actor)::uuid,decided_at=transaction_timestamp()
@@ -114,4 +115,10 @@ WITH moved AS (
 ), touched AS (
  UPDATE entity SET updated_at=now() WHERE entity.id IN (SELECT entity_id FROM facts)
 )
-SELECT account_id FROM space WHERE space.id=sqlc.arg(space)::uuid; -- the statement's snapshot: the former account
+-- The statement's snapshot supplies the former account and parent, and only inviter rows already held there.
+SELECT space.account_id,s.parent_id::uuid AS parent_id, ARRAY(
+ SELECT d.actor_id FROM permissions d JOIN credential i ON i.actor_id=d.actor_id
+ WHERE d.resource_id=s.id AND d.role::public.authz_relation='admin'
+  AND i.resource_id=s.parent_id AND i.resource_type='space' AND i.role::public.authz_relation='inviter'
+)::uuid[] AS admins
+FROM space JOIN entity s ON s.id=space.id WHERE space.id=sqlc.arg(space)::uuid;
