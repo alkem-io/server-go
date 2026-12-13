@@ -934,7 +934,11 @@ func TestOIDCProvisioningIsTheOneProvisionerAndFailsClosedOnMismatch(t *testing.
 	h.hydra.precreate = true
 	require.NoError(t, h.svc.EnsureProvisioned(ctx), "a replica that loses the create race adopts the identical client")
 	require.NoError(t, h.svc.EnsureProvisioned(ctx), "idempotent")
-	require.Equal(t, 3, h.hydra.creates, "BFF, self-hosted Element Web and Classic provision once")
+	require.Equal(t, 4, h.hydra.creates, "BFF, self-hosted Element Web, Classic and local Analytics provision once")
+	require.NotContains(t, h.hydra.clients, "ecosystem-analytics", "hosted Analytics needs its client secret")
+	localAnalytics := h.storedClient("ecosystem-analytics-local")
+	require.Equal(t, "none", localAnalytics.TokenEndpointAuthMethod)
+	require.Equal(t, []string{"http://localhost:5173/api/auth/oidc/callback"}, localAnalytics.RedirectURIs)
 	require.NotContains(t, h.hydra.clients, "element-web-hosted")
 	require.NotContains(t, h.hydra.clients, "element-x-android")
 	classic := h.storedClient(classicClient)
@@ -988,7 +992,7 @@ func TestOIDCMalformedDeclarationFailsClosed(t *testing.T) {
 	require.ErrorIs(t, h.svc.EnsureProvisioned(ctx), domain.ErrInvalid, "invalid grammar")
 	mutate("oidc.consent", "matrix-device", `$1::jsonb`, rule)
 	require.NoError(t, h.svc.EnsureProvisioned(ctx))
-	require.Equal(t, 3, h.hydra.creates, "only the valid BFF, Element Web and Classic declarations are provisioned")
+	require.Equal(t, 4, h.hydra.creates, "the valid declarations still provision once")
 }
 
 func TestOIDCFailsClosedWhenKratosFails(t *testing.T) {

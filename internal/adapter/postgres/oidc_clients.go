@@ -76,8 +76,15 @@ func (r *OIDCClientRepo) OIDCClient(ctx context.Context, clientID string) (*app.
 }
 
 func (r *OIDCClientRepo) configured(name string) bool {
-	_, staticElement := r.values["element_web_origin"]
-	return name != "element-web" || staticElement
+	switch name {
+	case "element-web":
+		_, configured := r.values["element_web_origin"]
+		return configured
+	case "ecosystem-analytics":
+		return r.values["ecosystem_analytics_client_secret"] != ""
+	default:
+		return true
+	}
 }
 
 func (r *OIDCClientRepo) client(row sqlc.OIDCClientDeclarationsRow) (*app.OIDCClientRow, error) {

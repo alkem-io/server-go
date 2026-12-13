@@ -50,11 +50,15 @@ Core does not accept arbitrary OAuth2 clients. Every client is a declared row: a
 | Client | Admission | Purpose | Claims |
 |---|---|---|---|
 | `alkemio-web-go` | Provisioned at startup | The browser session client core itself uses | `alkemio_actor_id`, `email`, `email_verified` |
+| `ecosystem-analytics` | Provisioned at startup when its client secret is configured | Hosted Ecosystem Analytics | `alkemio_actor_id`, `email`, `email_verified`, `given_name`, `family_name` |
+| `ecosystem-analytics-local` | Provisioned at startup | Local Ecosystem Analytics with PKCE | `alkemio_actor_id`, `email`, `email_verified`, `given_name`, `family_name` |
 | `element-web` | Provisioned at startup, only when `ELEMENT_WEB_PUBLIC_URL` is set | A self-hosted Element Web | none |
 | `element-classic-android` | Provisioned at startup | Matrix SSO login bridge for Element Classic | none |
 | `element-web-hosted`, `element-x-android` | Registration broker | Stock Element clients that register themselves | none |
 
 At startup core creates each provisioned client in Hydra when it is missing and compares it with its declaration when it exists. A client in Hydra that differs from its declaration stops startup; it is never adopted (`internal/app/oidc_clients.go`).
+
+For hosted Ecosystem Analytics, pass the app's client secret to Core as `ECOSYSTEM_ANALYTICS_OIDC_CLIENT_SECRET`. Core uses `ECOSYSTEM_ANALYTICS_PUBLIC_URL` (default `https://ecosystem-analytics.alkem.io`) for the callback and logout URLs.
 
 The Matrix clients share the `matrix-device` consent rule: a grant must contain the Matrix API scope and exactly one device scope, and the device is recorded as a grant family that can be listed and revoked.
 
