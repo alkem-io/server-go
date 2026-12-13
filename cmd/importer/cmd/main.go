@@ -39,7 +39,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return actors.Command(ctx, args[1:], out, func(dependencies actors.Inputs) []actors.Family {
+		return actors.Command(ctx, args[1:], out, inputs.String("KRATOS_DATABASE_URL", ""), func(dependencies actors.Inputs) []actors.Family {
 			return registeredFamilies(dependencies, inputs.Shared.PlatformTimezone, inbox)
 		})
 	case "stage-document-snapshots":
