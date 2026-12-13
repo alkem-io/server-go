@@ -97,6 +97,7 @@ services:
     volumes:
       - './kratos:/etc/config/kratos:ro'
       - './kratos/hooks.json:/etc/config/kratos-capture/hooks.json:ro'
+      - '../../cmd/oidc-service/legacy/configs/kratos/alkemio-claims.jsonnet:/etc/config/kratos/alkemio-claims.jsonnet:ro'
     healthcheck:
       test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:4434/health/ready']
       interval: 2s
@@ -110,6 +111,31 @@ services:
     ports:
       - '127.0.0.1:${DEV_MAIL_UI_PORT}:8025'
       - '127.0.0.1:${DEV_SMTP_PORT}:1025'
+
+  oidc-service:
+    image: alkemio-go-dev/oidc-service
+    profiles: ['core']
+    build:
+      context: ../..
+      target: oidc-service
+    environment:
+      DATABASE_URL: postgres://${DEV_DB_USER}:${DEV_DB_PASSWORD}@postgres:5432/alkemio?sslmode=disable
+      DB_TRANSACTION_TIMEOUT:
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}
+      OIDC_BROWSER_BASE_URL: ${OIDC_BROWSER_BASE_URL:-${PUBLIC_BASE_URL}}
+      HYDRA_ISSUER_URL: ${HYDRA_ISSUER_URL}
+      HYDRA_ADMIN_URL: http://hydra:4445
+      KRATOS_PUBLIC_BASE_URL: ${KRATOS_PUBLIC_BASE_URL}
+      KRATOS_SESSION_COOKIE_NAME: ${KRATOS_SESSION_COOKIE_NAME:-ory_kratos_session}
+      AUTH_ORY_KRATOS_PUBLIC_BASE_URL_SERVER: http://kratos:4433
+      AUTH_ORY_KRATOS_ADMIN_BASE_URL_SERVER: http://kratos:4434
+      SYNAPSE_PUBLIC_URL:
+      SYNAPSE_OIDC_CLIENT_SECRET:
+      ELEMENT_WEB_PUBLIC_URL:
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/health/ready']
+      interval: 2s
+      retries: 30
 
   hydra-migrate:
     image: oryd/hydra:v26.2.0@sha256:ff67c7fb5f95074fa53374d41151713554960504b340cd3f95b09e65deaea2a9
@@ -127,11 +153,10 @@ services:
       URLS_SELF_ISSUER: ${HYDRA_ISSUER_URL}
       URLS_SELF_PUBLIC: ${HYDRA_ISSUER_URL}
       URLS_SELF_ADMIN: http://localhost:${DEV_HYDRA_ADMIN_PORT}/
-      # Core serves login, consent and logout, and the token hook on its own address (core runs on the host).
-      URLS_LOGIN: ${PUBLIC_BASE_URL}/api/oidc/login
-      URLS_CONSENT: ${PUBLIC_BASE_URL}/api/oidc/consent
-      URLS_LOGOUT: ${PUBLIC_BASE_URL}/api/oidc/logout
-      OAUTH2_TOKEN_HOOK_URL: http://host.docker.internal:${PORT}/api/oidc/hook
+      URLS_LOGIN: ${OIDC_BROWSER_BASE_URL:-${PUBLIC_BASE_URL}}/oidc/login
+      URLS_CONSENT: ${OIDC_BROWSER_BASE_URL:-${PUBLIC_BASE_URL}}/oidc/consent
+      URLS_LOGOUT: ${OIDC_BROWSER_BASE_URL:-${PUBLIC_BASE_URL}}/oidc/logout
+      OAUTH2_TOKEN_HOOK_URL: http://oidc-service:8080/oidc/token-hook
       OAUTH2_ALLOWED_TOP_LEVEL_CLAIMS: email,email_verified,given_name,family_name,alkemio_actor_id
       # Every registered client is public; a code without an S256 challenge is refused.
       OAUTH2_PKCE_ENFORCED_FOR_PUBLIC_CLIENTS: 'true'

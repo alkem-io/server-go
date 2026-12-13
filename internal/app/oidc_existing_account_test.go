@@ -51,7 +51,6 @@ type existingOIDCProbe struct {
 	consentAccepted *app.HydraConsentAccept
 	rejected        *app.HydraReject
 	created         bool
-	loggedOut       string
 	identityReads   int
 }
 
@@ -112,11 +111,6 @@ func (p *existingOIDCProbe) RejectConsent(_ context.Context, _ string, in app.Hy
 	return "rejected", nil
 }
 
-func (p *existingOIDCProbe) AcceptLogout(_ context.Context, challenge string) (string, error) {
-	p.loggedOut = challenge
-	return "issuer-logout", nil
-}
-
 func existingOIDC(t *testing.T) (*app.OIDCProvider, *existingOIDCProbe, *existingIdentityLookup) {
 	t.Helper()
 	p := &existingOIDCProbe{}
@@ -142,7 +136,7 @@ func TestClaimlessNonDeviceIssuanceKeepsItsOwnAdmission(t *testing.T) {
 	s, p, lookups := existingOIDC(t)
 	p.row.Claims = nil
 	lookups.err = domain.ErrNotFound
-	redirect, err := s.Login(t.Context(), "challenge", "session-cookie")
+	redirect, err := prepareTestLogin(s, t.Context(), "challenge", "session-cookie")
 	require.NoError(t, err)
 	require.Equal(t, "accepted", redirect)
 	for _, grant := range []string{"authorization_code", "refresh_token"} {
@@ -163,7 +157,7 @@ func TestExistingAccountOIDCLogin(t *testing.T) {
 		t.Run(map[bool]string{false: "fresh", true: "remembered"}[skip], func(t *testing.T) {
 			s, p, lookups := existingOIDC(t)
 			p.login.Skip, p.login.Subject = skip, &p.session.IdentityID
-			redirect, err := s.Login(t.Context(), "challenge", "session-cookie")
+			redirect, err := prepareTestLogin(s, t.Context(), "challenge", "session-cookie")
 			require.NoError(t, err)
 			require.Equal(t, "accepted", redirect)
 			require.Equal(t, p.session.IdentityID, p.loginAccepted.Subject)
@@ -203,7 +197,7 @@ func TestExistingAccountOIDCLogin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, p, l := existingOIDC(t)
 			tc.change(s, p, l)
-			redirect, err := s.Login(t.Context(), "challenge", "session-cookie")
+			redirect, err := prepareTestLogin(s, t.Context(), "challenge", "session-cookie")
 			require.NoError(t, err)
 			require.Equal(t, "rejected", redirect)
 			require.Equal(t, tc.code, p.rejected.Error)
@@ -215,14 +209,14 @@ func TestExistingAccountOIDCLogin(t *testing.T) {
 		s, p, l := existingOIDC(t)
 		fault := errors.New("identity store unavailable")
 		l.err = fault
-		_, err := s.Login(t.Context(), "challenge", "cookie")
+		_, err := prepareTestLogin(s, t.Context(), "challenge", "cookie")
 		require.ErrorIs(t, err, fault)
 		require.Nil(t, p.loginAccepted)
 	})
 	t.Run("fresh login without session still verifies declaration", func(t *testing.T) {
 		s, p, _ := existingOIDC(t)
 		p.sessionErr = domain.ErrNotFound
-		redirect, err := s.Login(t.Context(), "challenge", "")
+		redirect, err := prepareTestLogin(s, t.Context(), "challenge", "")
 		require.NoError(t, err)
 		require.Contains(t, redirect, "https://identity.test/login?return_to=")
 		require.Nil(t, p.loginAccepted)
@@ -231,7 +225,7 @@ func TestExistingAccountOIDCLogin(t *testing.T) {
 
 func TestExistingAccountOIDCConsentAndRefresh(t *testing.T) {
 	s, p, l := existingOIDC(t)
-	redirect, err := s.Consent(t.Context(), "consent")
+	redirect, err := prepareTestConsent(s, t.Context(), "consent")
 	require.NoError(t, err)
 	require.Equal(t, "consented", redirect)
 	require.Equal(t, l.actor, p.consentAccepted.Session.AccessToken[app.ClaimActorID])
@@ -241,7 +235,7 @@ func TestExistingAccountOIDCConsentAndRefresh(t *testing.T) {
 
 	l.err = domain.ErrNotFound
 	p.consentAccepted = nil
-	redirect, err = s.Consent(t.Context(), "unbound")
+	redirect, err = prepareTestConsent(s, t.Context(), "unbound")
 	require.NoError(t, err)
 	require.Equal(t, "rejected", redirect)
 	require.Nil(t, p.consentAccepted)
@@ -282,11 +276,11 @@ func TestExistingAccountOIDCDeviceClientsRefuseMissingDependencies(t *testing.T)
 				s.Devices = device
 				s.Identity = nil
 			}
-			redirect, err := s.Login(t.Context(), "login", "cookie")
+			redirect, err := prepareTestLogin(s, t.Context(), "login", "cookie")
 			require.NoError(t, err)
 			require.Equal(t, "rejected", redirect)
 			require.Nil(t, p.loginAccepted)
-			redirect, err = s.Consent(t.Context(), "consent")
+			redirect, err = prepareTestConsent(s, t.Context(), "consent")
 			require.NoError(t, err)
 			require.Equal(t, "rejected", redirect)
 			require.Nil(t, p.consentAccepted)
@@ -336,7 +330,7 @@ func TestExistingAccountOIDCDeviceLoginRetainsRequiredRevocation(t *testing.T) {
 				RequesterID: l.actor, EffectiveID: l.actor, Subject: p.session.IdentityID, DeviceID: "old-device"}
 			d.listed = tc.listed
 			p.HydraAdmin, s.Devices = d, d
-			redirect, err := s.Login(t.Context(), "login", "cookie")
+			redirect, err := prepareTestLogin(s, t.Context(), "login", "cookie")
 			if tc.listed || tc.listErr != nil {
 				require.Error(t, err)
 				require.Nil(t, p.loginAccepted)
@@ -363,18 +357,14 @@ func TestExistingAccountOIDCVerifyAndLogout(t *testing.T) {
 	p.row.Consent.DevicePrefix = "device:"
 	require.ErrorIs(t, s.VerifyBrowserClient(t.Context(), "web"), domain.ErrInvalid)
 	require.False(t, p.created)
-	redirect, err := s.Logout(t.Context(), "real-logout-challenge")
-	require.NoError(t, err)
-	require.Equal(t, "real-logout-challenge", p.loggedOut)
-	require.Equal(t, "issuer-logout", redirect)
 }
 
 func TestExistingAccountOIDCBindingFailsClosed(t *testing.T) {
 	s, p, _ := existingOIDC(t)
 	s.Identity = nil
-	_, err := s.Login(t.Context(), "login", "cookie")
+	_, err := prepareTestLogin(s, t.Context(), "login", "cookie")
 	require.ErrorIs(t, err, domain.ErrInvalid)
-	_, err = s.Consent(t.Context(), "consent")
+	_, err = prepareTestConsent(s, t.Context(), "consent")
 	require.ErrorIs(t, err, domain.ErrInvalid)
 	in := &app.HydraHookRequest{}
 	in.Request.ClientID, in.Request.GrantTypes = "web", []string{"refresh_token"}
@@ -429,4 +419,34 @@ func TestExistingAccountOIDCRegisteredClientEquality(t *testing.T) {
 		require.ErrorIs(t, service.VerifyBrowserClient(t.Context(), "web"), domain.ErrConflict)
 		require.False(t, probe.created)
 	})
+}
+
+// Feed prepared payloads to the fake issuer so these tests can inspect the policy output.
+func prepareTestLogin(s *app.OIDCProvider, ctx context.Context, challenge, cookie string) (string, error) {
+	prepared, err := s.PrepareLogin(ctx, challenge, cookie)
+	if err != nil {
+		return "", err
+	}
+	if prepared.Redirect != "" {
+		return prepared.Redirect, nil
+	}
+	return s.Hydra.AcceptLogin(ctx, challenge, prepared.Accept)
+}
+
+func prepareTestConsent(s *app.OIDCProvider, ctx context.Context, challenge string) (string, error) {
+	prepared, err := s.PrepareConsent(ctx, challenge)
+	if err != nil {
+		return "", err
+	}
+	if prepared.Redirect != "" {
+		return prepared.Redirect, nil
+	}
+	redirect, err := s.Hydra.AcceptConsent(ctx, challenge, prepared.Accept)
+	if err != nil {
+		return "", err
+	}
+	if err := s.PromoteAccepted(ctx, prepared.Device); err != nil {
+		return "", err
+	}
+	return redirect, nil
 }

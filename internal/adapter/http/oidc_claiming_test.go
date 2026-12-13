@@ -21,8 +21,8 @@ func (h *oidcHarness) claimAfterLostConsentReply(ctx context.Context, challenge,
 	h.hydra.mu.Lock()
 	h.hydra.loseConsentReply = true
 	h.hydra.mu.Unlock()
-	res := h.do(http.MethodGet, "/api/oidc/consent?consent_challenge="+challenge, "", nil)
-	require.Equal(h.t, http.StatusServiceUnavailable, res.status)
+	res := h.do(http.MethodGet, "/oidc/consent?consent_challenge="+challenge, "", nil)
+	require.Equal(h.t, http.StatusInternalServerError, res.status)
 	require.Contains(h.t, h.hydra.accepted, challenge, "Hydra accepted, but core received no successful reply")
 	actor, err := h.svc.Identity.Linked(ctx, subject)
 	require.NoError(h.t, err)
@@ -58,10 +58,10 @@ func TestOIDCFreshLoginRetiresOnlyItsSubjectsClaimingClientFamiliesBeforeAccept(
 	otherUser := h.claimAfterLostConsentReply(ctx, "other-subject", "element-web", otherSubject, "OTHER_SUBJECT")
 
 	h.hydra.logins["no-session"] = app.HydraLoginRequest{Client: client}
-	require.Equal(t, http.StatusFound, h.do(http.MethodGet, "/api/oidc/login?login_challenge=no-session", "", nil).status)
+	require.Equal(t, http.StatusFound, h.do(http.MethodGet, "/oidc/login?login_challenge=no-session", "", nil).status)
 	require.NotContains(t, h.hydra.accepted, "no-session")
 	h.hydra.logins["remembered"] = app.HydraLoginRequest{Skip: true, Subject: &subject, Client: client}
-	require.Equal(t, http.StatusFound, h.do(http.MethodGet, "/api/oidc/login?login_challenge=remembered", cookie, nil).status)
+	require.Equal(t, http.StatusFound, h.do(http.MethodGet, "/oidc/login?login_challenge=remembered", cookie, nil).status)
 	require.Empty(t, h.hydra.deleted, "an unauthenticated attempt or remembered login retires nothing")
 
 	var atAccept []app.DeviceGrantState
@@ -79,7 +79,7 @@ func TestOIDCFreshLoginRetiresOnlyItsSubjectsClaimingClientFamiliesBeforeAccept(
 	}
 	h.hydra.mu.Unlock()
 	h.hydra.logins["fresh"] = app.HydraLoginRequest{Client: client}
-	require.Equal(t, http.StatusFound, h.do(http.MethodGet, "/api/oidc/login?login_challenge=fresh", cookie, nil).status)
+	require.Equal(t, http.StatusFound, h.do(http.MethodGet, "/oidc/login?login_challenge=fresh", cookie, nil).status)
 	h.hydra.mu.Lock()
 	states := append([]app.DeviceGrantState(nil), atAccept...)
 	deleted := append([]string(nil), h.hydra.deleted...)
@@ -137,7 +137,7 @@ func TestOIDCFreshLoginRefusesUnconfirmedClaimingRetirementAndRetries(t *testing
 			case "missing client":
 				h.hydra.logins["fresh"] = app.HydraLoginRequest{}
 			}
-			res := h.do(http.MethodGet, "/api/oidc/login?login_challenge=fresh", cookie, nil)
+			res := h.do(http.MethodGet, "/oidc/login?login_challenge=fresh", cookie, nil)
 			if failure == "missing client" {
 				require.Equal(t, http.StatusFound, res.status)
 				require.Equal(t, "https://hydra.test/login/reject?fresh", res.header.Get("Location"))
@@ -158,7 +158,7 @@ func TestOIDCFreshLoginRefusesUnconfirmedClaimingRetirementAndRetries(t *testing
 			h.hydra.deleteErr, h.hydra.stuck, h.hydra.listErr = false, false, false
 			h.svc.Devices = h.store.DeviceGrants()
 			h.hydra.logins["fresh"] = app.HydraLoginRequest{Client: client}
-			require.Equal(t, http.StatusFound, h.do(http.MethodGet, "/api/oidc/login?login_challenge=fresh", cookie, nil).status)
+			require.Equal(t, http.StatusFound, h.do(http.MethodGet, "/oidc/login?login_challenge=fresh", cookie, nil).status)
 			row, err = h.store.DeviceGrants().DeviceGrant(h.deviceContext(ctx), grant.EffectiveID, grant.DeviceID)
 			require.NoError(t, err)
 			require.Equal(t, app.DeviceGrantRevoked, row.State)
@@ -177,7 +177,7 @@ func TestOIDCFreshLoginRefusesMissingIdentityServiceBeforeRetirement(t *testing.
 	_, cookie := h.user("missing-identity-service@example.test")
 	h.hydra.logins["fresh"] = app.HydraLoginRequest{Client: h.storedClient("element-web")}
 	h.svc.Identity = nil
-	response := h.do(http.MethodGet, "/api/oidc/login?login_challenge=fresh", cookie, nil)
+	response := h.do(http.MethodGet, "/oidc/login?login_challenge=fresh", cookie, nil)
 	require.Equal(t, http.StatusFound, response.status)
 	require.Equal(t, "https://hydra.test/login/reject?fresh", response.header.Get("Location"))
 	require.Equal(t, "access_denied", h.hydra.rejected["fresh"].Error)

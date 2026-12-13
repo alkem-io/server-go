@@ -173,13 +173,6 @@ func (c *Client) RejectConsent(ctx context.Context, challenge string, r app.Hydr
 	return c.put(ctx, challengePath("consent", "reject", "consent_challenge", challenge), r)
 }
 
-func (c *Client) AcceptLogout(ctx context.Context, challenge string) (string, error) {
-	if err := c.do(ctx, http.MethodGet, challengePath("logout", "", "logout_challenge", challenge), nil, nil); err != nil {
-		return "", err
-	}
-	return c.put(ctx, challengePath("logout", "accept", "logout_challenge", challenge), nil)
-}
-
 func (c *Client) Client(ctx context.Context, id string) (*app.HydraClient, error) {
 	var hc app.HydraClient
 	return &hc, c.do(ctx, http.MethodGet, "/admin/clients/"+url.PathEscape(id), nil, &hc)

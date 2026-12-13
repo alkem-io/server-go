@@ -1,0 +1,185 @@
+{
+  "generatedAt": "2026-01-08T23:46:08.910881Z",
+  "overallCoverage": 96.38,
+  "documentedExports": 213,
+  "totalExports": 221,
+  "threshold": 80,
+  "packages": [
+    {
+      "path": "cmd/docstringcov",
+      "coverage": 100,
+      "documented": 1,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "cmd/server",
+      "coverage": 100,
+      "documented": 1,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "internal/alkemio",
+      "coverage": 100,
+      "documented": 20,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "internal/alkemio/queries",
+      "coverage": 0,
+      "documented": 0,
+      "undocumented": 8,
+      "missingSymbols": [
+        {
+          "symbol": "DBTX",
+          "kind": "type",
+          "file": "internal/alkemio/queries/db.go",
+          "line": 14,
+          "reason": "missing"
+        },
+        {
+          "symbol": "GetUserByAuthenticationID",
+          "kind": "method",
+          "file": "internal/alkemio/queries/queries.sql.go",
+          "line": 25,
+          "reason": "missing"
+        },
+        {
+          "symbol": "GetUserByAuthenticationIDRow",
+          "kind": "type",
+          "file": "internal/alkemio/queries/queries.sql.go",
+          "line": 20,
+          "reason": "missing"
+        },
+        {
+          "symbol": "New",
+          "kind": "func",
+          "file": "internal/alkemio/queries/db.go",
+          "line": 20,
+          "reason": "missing"
+        },
+        {
+          "symbol": "Queries",
+          "kind": "type",
+          "file": "internal/alkemio/queries/db.go",
+          "line": 24,
+          "reason": "missing"
+        },
+        {
+          "symbol": "User",
+          "kind": "type",
+          "file": "internal/alkemio/queries/models.go",
+          "line": 11,
+          "reason": "missing"
+        },
+        {
+          "symbol": "WithTx",
+          "kind": "method",
+          "file": "internal/alkemio/queries/db.go",
+          "line": 28,
+          "reason": "missing"
+        },
+        {
+          "symbol": "queries",
+          "kind": "package",
+          "file": "internal/alkemio/queries/db.go",
+          "line": 1,
+          "reason": "missing"
+        }
+      ]
+    },
+    {
+      "path": "internal/app",
+      "coverage": 100,
+      "documented": 6,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "internal/challenge",
+      "coverage": 100,
+      "documented": 84,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "internal/config",
+      "coverage": 100,
+      "documented": 8,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "internal/docstringcov/analyzer",
+      "coverage": 100,
+      "documented": 6,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "internal/docstringcov/formatter",
+      "coverage": 100,
+      "documented": 2,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "internal/hydra",
+      "coverage": 100,
+      "documented": 5,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "internal/kratos",
+      "coverage": 100,
+      "documented": 9,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "internal/maintenance",
+      "coverage": 100,
+      "documented": 5,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "internal/middleware",
+      "coverage": 100,
+      "documented": 10,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "internal/server",
+      "coverage": 100,
+      "documented": 11,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "internal/webhook",
+      "coverage": 100,
+      "documented": 21,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "pkg/telemetry",
+      "coverage": 100,
+      "documented": 2,
+      "undocumented": 0,
+      "missingSymbols": []
+    },
+    {
+      "path": "test/support",
+      "coverage": 100,
+      "documented": 22,
+      "undocumented": 0,
+      "missingSymbols": []
+    }
+  ]
+}

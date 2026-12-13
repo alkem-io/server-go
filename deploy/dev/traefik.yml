@@ -5,7 +5,7 @@ http:
       middlewares: [clear-correlation, graphql-clear-context, graphql-identity, graphql-upstream-path]
       service: core-private
     core:
-      rule: '(PathPrefix(`/api/private/`) || PathPrefix(`/api/public/`) || PathPrefix(`/api/auth/`) || PathPrefix(`/api/oidc/`) || Path(`/healthz`)) && !Path(`/api/private/graphql`) && !Path(`/api/oidc/hook`) && !Path(`/api/private/rest/storage/file/by-reference`) && !PathPrefix(`/api/private/rest/storage/document/`) && !PathPrefix(`/api/private/rest/document/`)'
+      rule: '(PathPrefix(`/api/private/`) || PathPrefix(`/api/public/`) || PathPrefix(`/api/auth/`) || PathPrefix(`/api/oidc/`) || Path(`/healthz`)) && !Path(`/api/private/graphql`) && !Path(`/api/private/rest/storage/file/by-reference`) && !PathPrefix(`/api/private/rest/storage/document/`) && !PathPrefix(`/api/private/rest/document/`)'
       middlewares: [clear-correlation]
       service: core
     mcp:
@@ -63,6 +63,10 @@ http:
         accessLogs: false
       middlewares: [clear-correlation, hydra-revocation-path]
       service: core
+    oidc-service:
+      rule: '(PathPrefix(`/oidc/`) || PathPrefix(`/v1/oidc/`)) && !Path(`/oidc/token-hook`) && !Path(`/v1/oidc/token-hook`)'
+      middlewares: [clear-correlation]
+      service: oidc-service
     hydra:
       rule: 'PathPrefix(`/hydra/`)'
       middlewares: [hydra-prefix]
@@ -193,6 +197,9 @@ http:
         addAuthCookiesToResponse: ['{{ env "OIDC_SESSION_COOKIE_NAME" }}']
 
   services:
+    oidc-service:
+      loadBalancer:
+        servers: [{url: 'http://oidc-service:8080'}]
     core:
       loadBalancer:
         servers:

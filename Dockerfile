@@ -14,6 +14,7 @@ WORKDIR /src
 
 # Cache module downloads separately from source changes
 COPY go.mod go.sum ./
+COPY cmd/oidc-service/legacy/go.mod cmd/oidc-service/legacy/go.sum ./cmd/oidc-service/legacy/
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 COPY . .
@@ -74,6 +75,23 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 COPY --from=kratos-capture-builder /out/kratos-capture /bin/kratos-capture
 ENTRYPOINT ["/bin/kratos-capture"]
 
+FROM source AS oidc-service-builder
+
+ARG TARGETOS TARGETARCH
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags "-s -w" -o /out/alkemio-oidc-service ./cmd/oidc-service
+
+FROM ${DOCKERHUB_LIBRARY}alpine:${ALPINE_VERSION} AS oidc-service
+
+COPY --from=oidc-service-builder /out/alkemio-oidc-service /bin/alkemio-oidc-service
+COPY --from=source /src/cmd/oidc-service/legacy/LICENSE /usr/share/licenses/alkemio-oidc-service/LICENSE
+COPY --from=source /src/cmd/oidc-service/legacy/configs/kratos/alkemio-claims.jsonnet /etc/oidc-service/
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/bin/alkemio-oidc-service"]
+
 # ── Core runtime data ─────────────────────────────────────────────────────────
 FROM --platform=$BUILDPLATFORM ${DOCKERHUB_LIBRARY}alpine:${ALPINE_VERSION} AS core-runtime-data
 
@@ -107,6 +125,7 @@ ENV GOTOOLCHAIN=auto
 RUN apk add --no-cache build-base pkgconf vips-dev clang lld
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY cmd/oidc-service/legacy/go.mod cmd/oidc-service/legacy/go.sum ./cmd/oidc-service/legacy/
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
 COPY --from=file-target /sysroot /sysroot

@@ -32,6 +32,7 @@ compose up "$build" --detach --wait --remove-orphans
 
 echo '── 2/5 migration'
 make migrate-up MIGRATE_TIMEOUT=5m DATABASE_URL="$DATABASE_URL"
+compose up "$build" --detach --wait --no-deps oidc-service
 
 echo '── 3/5 core'
 go build -o bin/alkemio-server ./cmd/core

@@ -291,18 +291,11 @@ func loadConfig(inputs *Inputs) (*Config, error) {
 			KratosSessionCookieName: inputs.String("KRATOS_SESSION_COOKIE_NAME", "ory_kratos_session"),
 			HydraAdminURL:           inputs.String("HYDRA_ADMIN_URL", "http://localhost:3000/hydra/admin"),
 			HydraPublicInternalURL:  inputs.String("HYDRA_PUBLIC_INTERNAL_URL", "http://localhost:4444"),
-			OIDCPlaceholders: map[string]string{
-				"public_origin":         inputs.String("PUBLIC_BASE_URL", "http://localhost:3000"),
-				"synapse_public_url":    inputs.Get("SYNAPSE_PUBLIC_URL"),
-				"synapse_client_secret": inputs.Get("SYNAPSE_OIDC_CLIENT_SECRET"),
-			},
+			OIDCPlaceholders:        oidcPlaceholders(inputs),
 			CORSAllowedOrigins: inputs.List("CORS_ALLOWED_ORIGINS",
 				[]string{"http://localhost:3000", "http://localhost:3001"}),
 			PublicBaseURL: inputs.String("PUBLIC_BASE_URL", "http://localhost:3000"),
 		},
-	}
-	if origin, configured := inputs.Lookup("ELEMENT_WEB_PUBLIC_URL"); configured {
-		c.Identity.OIDCPlaceholders["element_web_origin"] = origin
 	}
 	c.DocumentOpen, err = loadDocumentOpen(inputs)
 	if err != nil {

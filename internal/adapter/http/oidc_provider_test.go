@@ -29,6 +29,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/adapter/hydra"
 	"github.com/alkem-io/server-go/internal/adapter/kratos"
+	"github.com/alkem-io/server-go/internal/adapter/oidcruntime"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
@@ -190,6 +191,7 @@ func newFakeHydra(t *testing.T) *fakeHydra {
 // refusing answers a refused challenge before the admin API sees it.
 func (f *fakeHydra) refusing(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		q := r.URL.Query()
 		f.mu.Lock()
 		body, ok := f.refused[q.Get("login_challenge")+q.Get("consent_challenge")+q.Get("logout_challenge")]
@@ -310,15 +312,16 @@ type fakeKratos struct {
 	sessions  map[string]uuid.UUID // cookie value → identity
 	assurance string
 	email     map[uuid.UUID]string
+	patches   chan []map[string]any
 	fail      int    // non-zero: every endpoint answers this status, with raw as its body
 	raw       string // non-empty: every endpoint answers with this body (200 unless fail is set)
 }
 
 func newFakeKratos(t *testing.T) *fakeKratos {
-	k := &fakeKratos{sessions: map[string]uuid.UUID{}, email: map[uuid.UUID]string{}}
+	k := &fakeKratos{sessions: map[string]uuid.UUID{}, email: map[uuid.UUID]string{}, patches: make(chan []map[string]any, 1)}
 	identityJSON := func(id uuid.UUID) map[string]any {
-		return map[string]any{"id": id, "traits": map[string]any{"email": k.email[id], "name": map[string]string{"first": "Ada", "last": "Lovelace"}},
-			"verifiable_addresses": []map[string]any{{"value": k.email[id], "verified": true}}}
+		return map[string]any{"id": id, "schema_id": "default", "schema_url": "https://kratos.test/schemas/default", "traits": map[string]any{"email": k.email[id], "name": map[string]string{"first": "Ada", "last": "Lovelace"}},
+			"verifiable_addresses": []map[string]any{{"value": k.email[id], "verified": true, "status": "completed", "via": "email"}}}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /sessions/whoami", func(w http.ResponseWriter, r *http.Request) {
@@ -344,7 +347,22 @@ func newFakeKratos(t *testing.T) *fakeKratos {
 		}
 		_ = json.NewEncoder(w).Encode(identityJSON(id))
 	})
+	mux.HandleFunc("PATCH /admin/identities/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, _ := uuid.Parse(r.PathValue("id"))
+		if _, ok := k.email[id]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var patches []map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&patches); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		k.patches <- patches
+		_ = json.NewEncoder(w).Encode(identityJSON(id))
+	})
 	k.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case k.fail != 0:
 			w.WriteHeader(k.fail)
@@ -399,7 +417,7 @@ func newOIDCHarness(t *testing.T) *oidcHarness {
 	h := &oidcHarness{identity: identitySvc, coreActor: coreActor, t: t, hydra: fh, kratos: fk, pool: pool, store: store, lookups: lookups, client: newBFFClient()}
 	logger := zaptest.NewLogger(t)
 	svc := &app.OIDCProvider{Hydra: hydra.NewClient(fh.srv.URL, fh.srv.URL), Sessions: kc, Identities: kc, Identity: identitySvc, Admission: store, Clients: store.OIDCClients(oidcPlaceholders), Devices: store.DeviceGrants(),
-		KratosLoginURL: "http://kratos.test/self-service/login/browser", LoginURL: "http://core.test/api/oidc/login", Logger: logger}
+		KratosLoginURL: "http://kratos.test/self-service/login/browser", LoginURL: "http://core.test/oidc/login", Logger: logger}
 	op := newStubOP(t)
 	r := chi.NewRouter()
 	r.Use(middleware.NewClientIP(config.Proxy{}).Middleware) // as in production: the first middleware derives the client address
@@ -411,6 +429,14 @@ func newOIDCHarness(t *testing.T) *oidcHarness {
 		Matrix:  config.Matrix{ServerName: "alkemio.example", PublicHomeserverURL: "https://alkemio.example", MaxRequestBytes: 65536},
 		Session: &middleware.SessionConfig{Store: newMemStore(), CookieName: "alkemio_session", Key: mustDecode(key32()), IdleTTL: time.Hour},
 	}))
+	folded, err := oidcruntime.Routes(config.OIDCService{
+		HydraAdminURL: fh.srv.URL, KratosAdminURL: fk.srv.URL, KratosPublicURL: fk.srv.URL,
+		BrowserBaseURL: "http://core.test", KratosBrowserURL: "http://kratos.test", PlatformBaseURL: "http://core.test",
+	}, svc, logger, io.Discard)
+	require.NoError(t, err)
+	r.Handle("/oidc/*", folded)
+	r.Handle("/v1/oidc/*", folded)
+	r.Handle("/webhooks/kratos/post-login", folded)
 	h.svc, h.srv = svc, newServerForRouter(t, r)
 	return h
 }
@@ -482,14 +508,14 @@ func TestOIDCLoginAcceptsTheLiveSessionWithItsAuthenticationMethods(t *testing.T
 	h.hydra.logins["L1"] = app.HydraLoginRequest{Client: client}
 	h.kratos.assurance = "aal2"
 
-	res := h.do(http.MethodGet, "/api/oidc/login?login_challenge=L1", "", nil)
+	res := h.do(http.MethodGet, "/oidc/login?login_challenge=L1", "", nil)
 	require.Equal(t, http.StatusFound, res.status)
 	loc, _ := url.Parse(res.header.Get("Location"))
 	require.Equal(t, "http://kratos.test/self-service/login/browser", loc.Scheme+"://"+loc.Host+loc.Path)
-	require.Equal(t, "http://core.test/api/oidc/login?login_challenge=L1", loc.Query().Get("return_to"))
+	require.Equal(t, "http://core.test/oidc/login?login_challenge=L1", loc.Query().Get("return_to"))
 	require.NotContains(t, h.hydra.accepted, "L1")
 
-	res = h.do(http.MethodGet, "/api/oidc/login?login_challenge=L1", cookie, nil)
+	res = h.do(http.MethodGet, "/oidc/login?login_challenge=L1", cookie, nil)
 	require.Equal(t, "https://hydra.test/login/accept?L1", res.header.Get("Location"))
 	require.Equal(t, id.String(), h.hydra.accepted["L1"]["subject"])
 	require.Equal(t, []any{"password"}, h.hydra.accepted["L1"]["amr"])
@@ -497,14 +523,34 @@ func TestOIDCLoginAcceptsTheLiveSessionWithItsAuthenticationMethods(t *testing.T
 
 	_, other := h.user("eve@example.test")
 	h.hydra.logins["L2"] = app.HydraLoginRequest{Skip: true, Subject: &id, Client: client}
-	h.do(http.MethodGet, "/api/oidc/login?login_challenge=L2", other, nil)
+	h.do(http.MethodGet, "/oidc/login?login_challenge=L2", other, nil)
 	require.Equal(t, "login_required", h.hydra.rejected["L2"].Error, "a remembered login needs the same live identity")
 	h.hydra.logins["L3"] = app.HydraLoginRequest{Skip: true, Subject: &id, Client: client}
-	h.do(http.MethodGet, "/api/oidc/login?login_challenge=L3", "", nil)
+	h.do(http.MethodGet, "/oidc/login?login_challenge=L3", "", nil)
 	require.Equal(t, "login_required", h.hydra.rejected["L3"].Error)
 
-	res = h.do(http.MethodGet, "/api/oidc/login?login_challenge=unknown", cookie, nil)
-	require.Equal(t, "/login?app_signin=failed", res.header.Get("Location"))
+	res = h.do(http.MethodGet, "/oidc/login?login_challenge=unknown", cookie, nil)
+	require.Equal(t, "http://core.test/login?app_signin=failed", res.header.Get("Location"))
+}
+
+func TestOIDCKratosClaimsWebhookReadsTheNativeBinding(t *testing.T) {
+	h := newOIDCHarness(t)
+	subject, _ := h.user("native-binding@example.test")
+	actor, err := h.identity.Linked(t.Context(), subject)
+	require.NoError(t, err)
+	path := "/webhooks/kratos/post-login"
+	require.Equal(t, http.StatusOK, h.do(http.MethodPost, path, "", map[string]any{"identity_id": subject}).status)
+	select {
+	case patches := <-h.kratos.patches:
+		require.Equal(t, []map[string]any{{
+			"op": "add", "path": "/metadata_public",
+			"value": map[string]any{"alkemio_actor_id": actor.String(), "alkemio_user_id": actor.String()},
+		}}, patches)
+	default:
+		t.Fatal("successful webhook sent no Kratos patch")
+	}
+	require.Equal(t, http.StatusNotFound, h.do(http.MethodPost, path, "", map[string]any{"identity_id": uuid.New()}).status)
+	require.Empty(t, h.kratos.patches)
 }
 
 // kratosSecondStepOwed is the whoami answer of Kratos v26.2.0 for a session that passed only its first step.
@@ -519,14 +565,14 @@ func TestOIDCLoginAsksForTheSecondStepWhenTheSessionOwesIt(t *testing.T) {
 	h.hydra.logins["L2"] = app.HydraLoginRequest{Skip: true, Subject: &id, Client: client}
 	toKratos := func(cookie string) url.Values {
 		t.Helper()
-		res := h.do(http.MethodGet, "/api/oidc/login?login_challenge=L1", cookie, nil)
+		res := h.do(http.MethodGet, "/oidc/login?login_challenge=L1", cookie, nil)
 		require.Equal(t, http.StatusFound, res.status)
 		loc, err := url.Parse(res.header.Get("Location"))
 		require.NoError(t, err)
 		require.Equal(t, "http://kratos.test/self-service/login/browser", loc.Scheme+"://"+loc.Host+loc.Path)
 		return loc.Query()
 	}
-	back := "http://core.test/api/oidc/login?login_challenge=L1"
+	back := "http://core.test/oidc/login?login_challenge=L1"
 	require.Equal(t, url.Values{"return_to": {back}}, toKratos("stale"), "no live session: the plain login")
 	h.kratos.fail = http.StatusForbidden
 	for _, body := range []string{"", "<html>", `{"error":{"id":"security_csrf_violation","code":403,"status":"Forbidden"}}`} {
@@ -535,7 +581,7 @@ func TestOIDCLoginAsksForTheSecondStepWhenTheSessionOwesIt(t *testing.T) {
 	}
 	h.kratos.raw = kratosSecondStepOwed
 	require.Equal(t, url.Values{"return_to": {back}, "aal": {"aal2"}}, toKratos("owed"), "the login asks for the owed second step")
-	h.do(http.MethodGet, "/api/oidc/login?login_challenge=L2", "owed", nil)
+	h.do(http.MethodGet, "/oidc/login?login_challenge=L2", "owed", nil)
 	require.Equal(t, "login_required", h.hydra.rejected["L2"].Error, "a remembered login is never redirected")
 	require.NotContains(t, h.hydra.accepted, "L1")
 }
@@ -555,25 +601,25 @@ func TestOIDCChallengeTheProviderNoLongerHasLandsOnTheSignInScreen(t *testing.T)
 		require.Equal(t, status, res.status, "%s: %s", path, why)
 		require.Equal(t, location, res.header.Get("Location"), "%s: %s", path, why)
 	}
-	const landing = "/login?app_signin=failed"
+	const landing = "http://core.test/login?app_signin=failed"
 	h.hydra.refused["expired"] = hydraExpiredChallenge
 	for _, path := range []string{
-		"/api/oidc/login?login_challenge=expired", "/api/oidc/login?login_challenge=unknown",
-		"/api/oidc/consent?consent_challenge=expired", "/api/oidc/consent?consent_challenge=unknown",
+		"/oidc/login?login_challenge=expired", "/oidc/login?login_challenge=unknown",
+		"/oidc/consent?consent_challenge=expired", "/oidc/consent?consent_challenge=unknown",
 	} {
 		answered(path, http.StatusFound, landing, "a new sign-in recovers a challenge the provider no longer has")
 	}
 
-	answered("/api/oidc/logout?logout_challenge=", http.StatusBadRequest, "", "an unknown logout challenge keeps its answer")
-	answered("/api/oidc/logout?logout_challenge=used", http.StatusFound, "https://hydra.test/logout/accept?used", "the first use is accepted")
-	answered("/api/oidc/logout?logout_challenge=used", http.StatusBadRequest, "", "a used logout challenge (410) keeps its answer")
-	answered("/api/oidc/logout?logout_challenge=expired", http.StatusServiceUnavailable, "", "a logout challenge is never classified as expired")
+	answered("/oidc/logout?logout_challenge=", http.StatusBadRequest, "", "an unknown logout challenge keeps its answer")
+	answered("/oidc/logout?logout_challenge=used", http.StatusFound, "https://hydra.test/logout/accept?used", "the first use is accepted")
+	answered("/oidc/logout?logout_challenge=used", http.StatusNotFound, "", "a used logout challenge (410) keeps its answer")
+	answered("/oidc/logout?logout_challenge=expired", http.StatusInternalServerError, "", "a logout challenge is never classified as expired")
 	h.hydra.consents["malformed"] = map[string]any{"subject": "not-a-uuid", "client": h.storedClient("alkemio-web-go"), "requested_scope": []string{"openid"}}
-	answered("/api/oidc/consent?consent_challenge=malformed", http.StatusBadRequest, "", "provider data that does not decode is not a gone challenge")
+	answered("/oidc/consent?consent_challenge=malformed", http.StatusBadRequest, "", "provider data that does not decode is not a gone challenge")
 
 	for _, body := range []string{"", "<html>", `{"error":"unauthorized"}`, `{"error":{"code":401,"status":"Unauthorized"}}`} {
 		h.hydra.refused["refused"] = body
-		for _, path := range []string{"/api/oidc/login?login_challenge=refused", "/api/oidc/consent?consent_challenge=refused"} {
+		for _, path := range []string{"/oidc/login?login_challenge=refused", "/oidc/consent?consent_challenge=refused"} {
 			answered(path, http.StatusServiceUnavailable, "", "another 401 is a provider failure: "+body)
 		}
 	}
@@ -592,7 +638,7 @@ func (h *oidcHarness) consent(ch string, cr app.HydraConsentRequest) {
 		cr.ConsentRequestID = uuid.New()
 	}
 	h.hydra.consents[ch] = cr
-	require.Equal(h.t, http.StatusFound, h.do(http.MethodGet, "/api/oidc/consent?consent_challenge="+ch, "", nil).status)
+	require.Equal(h.t, http.StatusFound, h.do(http.MethodGet, "/oidc/consent?consent_challenge="+ch, "", nil).status)
 }
 
 func TestOIDCConsentGrantsTheDeclaredSetWithOnlyIntendedClaims(t *testing.T) {
@@ -648,7 +694,7 @@ func TestOIDCMatrixConsentPolicyOnEveryPath(t *testing.T) {
 	require.Equal(t, map[string]any{"access_token": map[string]any{app.ClaimConsentRequestID: family.String()}}, acc["session"],
 		"the grant family's consent request id is stamped into the access token only")
 	h.hydra.consents["M0"] = app.HydraConsentRequest{Subject: id, Client: element, RequestedScope: []string{apiScope, dev}}
-	require.Equal(t, http.StatusServiceUnavailable, h.do(http.MethodGet, "/api/oidc/consent?consent_challenge=M0", "", nil).status,
+	require.Equal(t, http.StatusServiceUnavailable, h.do(http.MethodGet, "/oidc/consent?consent_challenge=M0", "", nil).status,
 		"a device grant Hydra gave no consent request id is never accepted")
 	require.NotContains(t, h.hydra.accepted, "M0")
 	require.Equal(t, []any{matrixAud}, acc["grant_access_token_audience"])
@@ -659,8 +705,9 @@ func TestOIDCMatrixConsentPolicyOnEveryPath(t *testing.T) {
 		"consent claimed the device's family before accepting it and promoted it after")
 	h.consent("M2", app.HydraConsentRequest{Subject: id, Client: element, RequestedScope: []string{apiScope, dev}})
 	require.Equal(t, "access_denied", h.hydra.rejected["M2"].Error, "a device bound to one family refuses another: a fresh sign-in is a fresh device")
-	require.Equal(t, "/login?app_signin=failed", h.do(http.MethodGet, "/api/oidc/consent?consent_challenge=M1", "", nil).header.Get("Location"),
-		"replaying the handled challenge fails at the provider")
+	replay := h.do(http.MethodGet, "/oidc/consent?consent_challenge=M1", "", nil)
+	require.Equal(t, http.StatusNotFound, replay.status, "replaying a handled challenge fails at the provider")
+	require.Contains(t, string(replay.body), "invalid_challenge")
 	row, err = h.store.DeviceGrants().DeviceGrant(h.deviceContext(ctx), bob, "EARPxF4gtM")
 	require.NoError(t, err)
 	require.Equal(t, app.DeviceGrantLive, row.State, "and leaves the live family as it was")
@@ -704,7 +751,7 @@ func TestOIDCMatrixConsentPolicyOnEveryPath(t *testing.T) {
 	h.pool.Close()
 	h.hydra.consents["M5"] = app.HydraConsentRequest{ConsentRequestID: uuid.New(), Subject: id, Client: element,
 		RequestedScope: []string{apiScope, devPrefix + "FRESH"}}
-	require.Equal(t, http.StatusServiceUnavailable, h.do(http.MethodGet, "/api/oidc/consent?consent_challenge=M5", "", nil).status,
+	require.Equal(t, http.StatusServiceUnavailable, h.do(http.MethodGet, "/oidc/consent?consent_challenge=M5", "", nil).status,
 		"an unreadable actor link or device row is a provider failure, never an accepted device")
 	require.NotContains(t, h.hydra.accepted, "M5")
 }
@@ -715,7 +762,7 @@ func (h *oidcHarness) hook(client, grant string, subject uuid.UUID, actor *uuid.
 	if actor != nil {
 		extra["alkemio_actor_id"] = *actor
 	}
-	return h.do(http.MethodPost, "/api/oidc/hook", "", map[string]any{
+	return h.do(http.MethodPost, "/oidc/token-hook", "", map[string]any{
 		"session": map[string]any{"extra": extra,
 			"id_token": map[string]any{"subject": subject, "id_token_claims": map[string]any{"amr": nil}, "headers": map[string]any{}}},
 		"request": map[string]any{"client_id": client, "grant_types": []string{grant}, "granted_scopes": scopes, "granted_audience": aud}})
@@ -764,7 +811,7 @@ func TestOIDCTokenHookNeverEchoesTheSessionAndReappliesTheRuleOnRefresh(t *testi
 	require.Equal(t, http.StatusNoContent, h.hook("alkemio-web-go", "authorization_code", id, &actor, nil, nil).status,
 		"code exchange keeps the consent-time claims")
 	require.Equal(t, http.StatusNoContent, refresh(scopes, aud, id, actor))
-	changed := h.do(http.MethodPost, "/api/oidc/hook", "", map[string]any{
+	changed := h.do(http.MethodPost, "/oidc/token-hook", "", map[string]any{
 		"session": map[string]any{"extra": map[string]any{app.ClaimActorID: uuid.New(), "email": "ada@example.test", app.ClaimACR: "aal2"},
 			"id_token": map[string]any{"subject": id}},
 		"request": map[string]any{"client_id": "alkemio-web-go", "grant_types": []string{"refresh_token"},
@@ -822,7 +869,7 @@ func TestOIDCIssuanceReadsCurrentBinding(t *testing.T) {
 			t.Run(state+"/"+profile.client, func(t *testing.T) {
 				challenge := state + "-" + profile.client
 				h.hydra.logins[challenge] = app.HydraLoginRequest{Client: h.storedClient(profile.client), Skip: true, Subject: &subject}
-				require.Equal(t, http.StatusFound, h.do(http.MethodGet, "/api/oidc/login?login_challenge="+challenge, cookie, nil).status)
+				require.Equal(t, http.StatusFound, h.do(http.MethodGet, "/oidc/login?login_challenge="+challenge, cookie, nil).status)
 				status := http.StatusNoContent
 				if state == "retired" || state == "missing" {
 					status = http.StatusForbidden
@@ -855,7 +902,7 @@ func TestOIDCDeviceIssuanceBindingUnavailable(t *testing.T) {
 	subject, cookie := h.user("oidc-unavailable@example.test")
 	h.svc.Identity = app.NewLinkedIdentityService(unavailableOIDCBinding{})
 	h.hydra.logins["unavailable-link"] = app.HydraLoginRequest{Client: h.storedClient("element-web")}
-	login := h.do(http.MethodGet, "/api/oidc/login?login_challenge=unavailable-link", cookie, nil)
+	login := h.do(http.MethodGet, "/oidc/login?login_challenge=unavailable-link", cookie, nil)
 	require.Equal(t, http.StatusServiceUnavailable, login.status)
 	require.NotContains(t, h.hydra.accepted, "unavailable-link")
 	require.NotContains(t, h.hydra.rejected, "unavailable-link")
@@ -950,7 +997,7 @@ func TestOIDCProvisioningIsTheOneProvisionerAndFailsClosedOnMismatch(t *testing.
 	h.hydra.clients["alkemio-web-go"]["metadata"] = map[string]any{}
 	require.Error(t, h.svc.EnsureProvisioned(ctx), "a client without core provenance is refused, not adopted")
 
-	require.Equal(t, "https://hydra.test/logout/accept?O1", h.do(http.MethodGet, "/api/oidc/logout?logout_challenge=O1", "", nil).header.Get("Location"))
+	require.Equal(t, "https://hydra.test/logout/accept?O1", h.do(http.MethodGet, "/oidc/logout?logout_challenge=O1", "", nil).header.Get("Location"))
 }
 
 func TestOIDCMalformedDeclarationFailsClosed(t *testing.T) {
@@ -998,7 +1045,7 @@ func TestOIDCFailsClosedWhenKratosFails(t *testing.T) {
 	web := h.storedClient("alkemio-web-go")
 	h.hydra.logins["L"] = app.HydraLoginRequest{Client: web}
 	toKratos := func(cookie string) bool {
-		return strings.HasPrefix(h.do(http.MethodGet, "/api/oidc/login?login_challenge=L", cookie, nil).header.Get("Location"), "http://kratos.test/")
+		return strings.HasPrefix(h.do(http.MethodGet, "/oidc/login?login_challenge=L", cookie, nil).header.Get("Location"), "http://kratos.test/")
 	}
 	require.True(t, toKratos("stale"), "an unknown session cookie means log in again")
 	h.kratos.raw = `{"active":false,"identity":{"id":"` + uuid.NewString() + `"}}`
@@ -1024,15 +1071,15 @@ func TestOIDCFailsClosedWhenKratosFails(t *testing.T) {
 	h.kratos.raw = "<html>"
 	h.hydra.consents["G3"] = app.HydraConsentRequest{Subject: id, Client: web, RequestedScope: []string{"openid"}}
 	h.hydra.consents["G4"] = map[string]any{"subject": "not-a-uuid", "client": web, "requested_scope": []string{"openid"}}
-	for _, path := range []string{"/api/oidc/login?login_challenge=L", "/api/oidc/consent?consent_challenge=G3"} {
+	for _, path := range []string{"/oidc/login?login_challenge=L", "/oidc/consent?consent_challenge=G3"} {
 		unavailable(path)
 	}
-	require.Equal(t, http.StatusBadRequest, h.do(http.MethodGet, "/api/oidc/consent?consent_challenge=G4", "", nil).status,
+	require.Equal(t, http.StatusBadRequest, h.do(http.MethodGet, "/oidc/consent?consent_challenge=G4", "", nil).status,
 		"a consent subject that is not an identity is refused at decode")
 	h.kratos.raw, h.kratos.fail = "", http.StatusBadGateway
-	unavailable("/api/oidc/login?login_challenge=L")
+	unavailable("/oidc/login?login_challenge=L")
 	h.kratos.srv.Close()
-	unavailable("/api/oidc/login?login_challenge=L")
+	unavailable("/oidc/login?login_challenge=L")
 	require.NotContains(t, h.hydra.accepted, "L")
 	require.NotContains(t, h.hydra.accepted, "G3")
 	require.NotContains(t, h.hydra.accepted, "G4")
@@ -1044,43 +1091,42 @@ func TestOIDCFailsClosedOnMalformedInputAndUnavailableDependencies(t *testing.T)
 	require.NoError(t, h.svc.EnsureProvisioned(ctx))
 	id, _ := h.user("ada@example.test")
 	refreshHook := func(idToken map[string]any) int {
-		return h.do(http.MethodPost, "/api/oidc/hook", "", map[string]any{"session": map[string]any{"id_token": idToken},
+		return h.do(http.MethodPost, "/oidc/token-hook", "", map[string]any{"session": map[string]any{"id_token": idToken},
 			"request": map[string]any{"client_id": "alkemio-web-go", "grant_types": []string{"refresh_token"},
 				"granted_scopes": []string{"openid"}, "granted_audience": []string{"alkemio-web"}}}).status
 	}
 	require.Equal(t, http.StatusBadRequest, refreshHook(map[string]any{"subject": "not-a-uuid"}), "a hook subject that is not an identity is refused at decode")
 	require.Equal(t, http.StatusForbidden, refreshHook(map[string]any{}), "a refresh without a subject is denied")
-	require.Equal(t, http.StatusBadRequest, h.do(http.MethodPost, "/api/oidc/hook", "", "not an object").status)
+	require.Equal(t, http.StatusBadRequest, h.do(http.MethodPost, "/oidc/token-hook", "", "not an object").status)
 	for name, extra := range map[string]any{
 		"claims must be an object": []any{"email"},
 		"actor must be a UUID":     map[string]any{app.ClaimActorID: "not-a-uuid"},
 		"unrepresentable number":   map[string]any{"auth_time": json.RawMessage(`1e1000`)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			res := h.do(http.MethodPost, "/api/oidc/hook", "", map[string]any{
+			res := h.do(http.MethodPost, "/oidc/token-hook", "", map[string]any{
 				"session": map[string]any{"extra": extra, "id_token": map[string]any{"subject": id}},
 				"request": map[string]any{"client_id": "alkemio-web-go", "grant_types": []string{"authorization_code"}},
 			})
 			require.Equal(t, http.StatusBadRequest, res.status, "malformed stored claims cannot pass through a code exchange")
 		})
 	}
-	require.Equal(t, "/login?app_signin=failed", h.do(http.MethodGet, "/api/oidc/consent?consent_challenge=unknown", "", nil).header.Get("Location"))
+	require.Equal(t, "http://core.test/login?app_signin=failed", h.do(http.MethodGet, "/oidc/consent?consent_challenge=unknown", "", nil).header.Get("Location"))
 
 	_, err := h.pool.Exec(ctx, `UPDATE attribute_type SET options = jsonb_set(options, '{claims}', '["email","phone_number"]')
 		WHERE namespace = 'oidc.client' AND name = 'alkemio-web-go'`) // the Synapse client is gone
 	require.NoError(t, err)
 	h.hydra.consents["U1"] = app.HydraConsentRequest{Subject: id, Client: h.storedClient("alkemio-web-go"), RequestedScope: []string{"openid"}}
-	require.Equal(t, http.StatusServiceUnavailable, h.do(http.MethodGet, "/api/oidc/consent?consent_challenge=U1", "", nil).status,
+	require.Equal(t, http.StatusServiceUnavailable, h.do(http.MethodGet, "/oidc/consent?consent_challenge=U1", "", nil).status,
 		"an undeclarable claim is never silently dropped")
 
 	garbage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<html>") }))
 	t.Cleanup(garbage.Close)
 	h.svc.Hydra = hydra.NewClient(garbage.URL, garbage.URL)
-	for _, path := range []string{"/api/oidc/login?login_challenge=L1", "/api/oidc/logout?logout_challenge=O1"} {
-		require.Equal(t, http.StatusServiceUnavailable, h.do(http.MethodGet, path, "", nil).status, path)
-	}
+	require.Equal(t, http.StatusServiceUnavailable, h.do(http.MethodGet, "/oidc/login?login_challenge=L1", "", nil).status)
+	h.hydra.refused["O1"] = "<html>"
+	require.Equal(t, http.StatusInternalServerError, h.do(http.MethodGet, "/oidc/logout?logout_challenge=O1", "", nil).status)
 	garbage.Close()
-	require.Equal(t, http.StatusServiceUnavailable, h.do(http.MethodGet, "/api/oidc/logout?logout_challenge=O1", "", nil).status)
 	_, registerErr := h.svc.Register(ctx, elementXRegistration())
 	require.Error(t, registerErr)
 	require.Error(t, h.svc.EnsureProvisioned(ctx), "an unreachable provider stops startup")
@@ -1088,7 +1134,7 @@ func TestOIDCFailsClosedOnMalformedInputAndUnavailableDependencies(t *testing.T)
 
 	h.pool.Close()
 	h.hydra.consents["D1"] = app.HydraConsentRequest{Subject: id, Client: h.storedClient("alkemio-web-go"), RequestedScope: []string{"openid"}}
-	require.Equal(t, http.StatusServiceUnavailable, h.do(http.MethodGet, "/api/oidc/consent?consent_challenge=D1", "", nil).status)
+	require.Equal(t, http.StatusServiceUnavailable, h.do(http.MethodGet, "/oidc/consent?consent_challenge=D1", "", nil).status)
 	require.Equal(t, http.StatusInternalServerError, refreshHook(map[string]any{"subject": id}), "the registry is unreadable: no claims decision")
 	_, registerErr = h.svc.Register(ctx, elementXRegistration())
 	require.Error(t, registerErr)

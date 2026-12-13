@@ -31,6 +31,7 @@ jobs:
           # built from packages the services share, so it changes with them.
           - { image: importer, target: importer }
           - { image: kratos-capture, target: kratos-capture }
+          - { image: oidc-service, target: oidc-service }
     steps:
       # Any other tag would push latest alone (a full release) or nothing at all (a pre-release).
       - name: Require a semver tag

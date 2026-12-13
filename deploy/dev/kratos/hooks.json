@@ -41,12 +41,69 @@
           }
         }
       },
+      "recovery": {
+        "after": {
+          "hooks": [
+            {
+              "hook": "web_hook",
+              "config": {
+                "url": "http://oidc-service:8080/webhooks/kratos/post-login",
+                "method": "POST",
+                "body": "file:///etc/config/kratos/alkemio-claims.jsonnet",
+                "response": { "ignore": false, "parse": true }
+              }
+            }
+          ]
+        }
+      },
+      "verification": {
+        "after": {
+          "hooks": [
+            {
+              "hook": "web_hook",
+              "config": {
+                "url": "http://oidc-service:8080/webhooks/kratos/post-login",
+                "method": "POST",
+                "body": "file:///etc/config/kratos/alkemio-claims.jsonnet",
+                "response": { "ignore": false, "parse": false }
+              }
+            }
+          ]
+        }
+      },
+      "registration": {
+        "after": {
+          "oidc": {
+            "hooks": [
+              {
+                "hook": "web_hook",
+                "config": {
+                  "url": "http://oidc-service:8080/webhooks/kratos/post-login",
+                  "method": "POST",
+                  "body": "file:///etc/config/kratos/alkemio-claims.jsonnet",
+                  "response": { "ignore": false, "parse": false }
+                }
+              },
+              { "hook": "session" }
+            ]
+          }
+        }
+      },
       "login": {
         "after": {
           "password": {
             "hooks": [
               {
                 "hook": "require_verified_address"
+              },
+              {
+                "hook": "web_hook",
+                "config": {
+                  "url": "http://oidc-service:8080/webhooks/kratos/post-login",
+                  "method": "POST",
+                  "body": "file:///etc/config/kratos/alkemio-claims.jsonnet",
+                  "response": { "ignore": false, "parse": true }
+                }
               },
               {
                 "hook": "web_hook",
@@ -60,7 +117,31 @@
             ]
           },
           "passkey": {
-            "hooks": [{ "hook": "require_verified_address" }]
+            "hooks": [
+              { "hook": "require_verified_address" },
+              {
+                "hook": "web_hook",
+                "config": {
+                  "url": "http://oidc-service:8080/webhooks/kratos/post-login",
+                  "method": "POST",
+                  "body": "file:///etc/config/kratos/alkemio-claims.jsonnet",
+                  "response": { "ignore": false, "parse": true }
+                }
+              }
+            ]
+          },
+          "oidc": {
+            "hooks": [
+              {
+                "hook": "web_hook",
+                "config": {
+                  "url": "http://oidc-service:8080/webhooks/kratos/post-login",
+                  "method": "POST",
+                  "body": "file:///etc/config/kratos/alkemio-claims.jsonnet",
+                  "response": { "ignore": false, "parse": true }
+                }
+              }
+            ]
           }
         }
       }

@@ -94,14 +94,12 @@ func buildIdentityRuntime(ctx context.Context, cfg *config.Config, store *postgr
 	oidcProvider := &app.OIDCProvider{
 		BFFClientID: app.OAuthClientID(cfg.Identity.OIDC.ClientID),
 		Hydra:       hydra.NewClient(cfg.Identity.HydraAdminURL, cfg.Identity.OIDC.IssuerURL), Sessions: kc, Identities: kc, Identity: identitySvc,
-		Admission:      store,
-		Clients:        store.OIDCClients(cfg.Identity.OIDCPlaceholders),
-		Devices:        store.DeviceGrants(),
-		KratosLoginURL: strings.TrimRight(cfg.Public.KratosPublicBaseURL, "/") + "/self-service/login/browser",
-		LoginURL:       strings.TrimRight(cfg.Identity.PublicBaseURL, "/") + "/api/oidc/login",
-		RegisterURL:    strings.TrimRight(cfg.Identity.PublicBaseURL, "/") + "/api/oidc/register",
-		Issuer:         cfg.Identity.OIDC.IssuerURL,
-		Logger:         logger,
+		Admission:   store,
+		Clients:     store.OIDCClients(cfg.Identity.OIDCPlaceholders),
+		Devices:     store.DeviceGrants(),
+		RegisterURL: strings.TrimRight(cfg.Identity.PublicBaseURL, "/") + "/api/oidc/register",
+		Issuer:      cfg.Identity.OIDC.IssuerURL,
+		Logger:      logger,
 	}
 	if err := oidcProvider.EnsureProvisioned(ctx); err != nil {
 		return nil, logging.Diagnostic("oidc clients").Wrap(err)

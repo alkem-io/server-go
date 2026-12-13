@@ -12,54 +12,11 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
-// oidcProviderHandlers are Hydra's login/consent/logout challenge URLs and its token hook.
-// Parsing only; app.OIDCProvider decides.
+// oidcProviderHandlers serve native client registration and Matrix discovery.
 type oidcProviderHandlers struct {
 	svc           *app.OIDCProvider
 	logger        *zap.Logger
 	matrixAccount string
-}
-
-// failed answers a browser navigation that cannot proceed. A login or consent challenge the provider no longer has
-// lands on the sign-in screen, where the person can start again; anything else is a
-// plain-text error page.
-func (h *oidcProviderHandlers) failed(w http.ResponseWriter, r *http.Request, err error) bool {
-	switch {
-	case err == nil:
-		return false
-	case errors.Is(err, app.ErrChallengeGone):
-		h.logger.Info("oidc challenge gone, redirected to sign-in")
-		http.Redirect(w, r, appSignInFailed, http.StatusFound)
-	case errors.Is(err, domain.ErrNotFound):
-		http.Error(w, "invalid_challenge", http.StatusBadRequest)
-	default:
-		h.logger.Error("oidc challenge failed", zap.String("path", r.URL.Path), zap.Error(err))
-		http.Error(w, "temporarily_unavailable", http.StatusServiceUnavailable)
-	}
-	return true
-}
-
-// login, consent and logout redirect to Hydra's own redirect_to or the configured Kratos login URL, and login and
-// consent to the fixed sign-in landing — never to a request-chosen host.
-func (h *oidcProviderHandlers) login(w http.ResponseWriter, r *http.Request) {
-	to, err := h.svc.Login(r.Context(), r.URL.Query().Get("login_challenge"), r.Header.Get("Cookie"))
-	if !h.failed(w, r, err) {
-		http.Redirect(w, r, to, http.StatusFound) //nolint:gosec // provider- or config-chosen target, see above
-	}
-}
-
-func (h *oidcProviderHandlers) consent(w http.ResponseWriter, r *http.Request) {
-	to, err := h.svc.Consent(r.Context(), r.URL.Query().Get("consent_challenge"))
-	if !h.failed(w, r, err) {
-		http.Redirect(w, r, to, http.StatusFound) //nolint:gosec // provider-chosen target, see above
-	}
-}
-
-func (h *oidcProviderHandlers) logout(w http.ResponseWriter, r *http.Request) {
-	to, err := h.svc.Logout(r.Context(), r.URL.Query().Get("logout_challenge"))
-	if !h.failed(w, r, err) {
-		http.Redirect(w, r, to, http.StatusFound) //nolint:gosec // provider-chosen target, see above
-	}
 }
 
 const maxRegistrationBytes = 64 << 10
@@ -103,30 +60,4 @@ func (h *oidcProviderHandlers) authMetadata(w http.ResponseWriter, r *http.Reque
 		metadata["account_management_actions_supported"] = []string{matrixDeviceListAction, matrixDeviceViewAction, matrixDeviceDeleteAction}
 	}
 	writeJSON(w, http.StatusOK, metadata)
-}
-
-// hook answers 204 (keep the session's claims), 200 with updated claims, or 403 to deny the exchange
-// (Hydra then refuses it without rotating).
-func (h *oidcProviderHandlers) hook(w http.ResponseWriter, r *http.Request) {
-	var in app.HydraHookRequest
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request")
-		return
-	}
-	out, err := h.svc.Hook(app.WithServiceCaller(r.Context()), &in)
-	switch {
-	case err == nil && out == nil:
-		w.WriteHeader(http.StatusNoContent)
-	case err == nil:
-		writeJSON(w, http.StatusOK, hookSession{Session: out})
-	case errors.Is(err, app.ErrTokenDenied):
-		writeError(w, http.StatusForbidden, "access_denied")
-	default:
-		h.logger.Error("token hook failed", zap.Error(err))
-		writeError(w, http.StatusInternalServerError, "server_error")
-	}
-}
-
-type hookSession struct {
-	Session *app.HydraSessionIn `json:"session"`
 }
