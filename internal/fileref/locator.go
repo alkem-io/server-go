@@ -31,12 +31,17 @@ func Parse(value, origin string) (Locator, bool) {
 
 func parse(value, origin string, markdown bool) (Locator, bool) {
 	decoded, positions := decodeReference(value, markdown)
+	end := strings.IndexAny(decoded, "?#")
+	if end < 0 {
+		end = len(decoded)
+	}
+	// Network paths and raw backslashes can change browser authority before path resolution.
+	if strings.HasPrefix(decoded[:end], "//") || strings.ContainsRune(decoded[:end], '\\') {
+		return Locator{}, false
+	}
 	address, err := url.Parse(decoded)
 	if err != nil || address.Opaque != "" || address.User != nil {
 		return Locator{}, false
-	}
-	if address.Host == "" && strings.HasPrefix(decoded, "//") {
-		return Locator{}, false // browsers can see an authority where net/url sees a path
 	}
 	if (address.IsAbs() || address.Host != "") && !matchesOrigin(address, origin) {
 		return Locator{}, false
@@ -46,10 +51,6 @@ func parse(value, origin string, markdown bool) (Locator, bool) {
 		return Locator{}, false
 	}
 	start, stop := lastPathSegment(address.Path)
-	end := strings.IndexAny(decoded, "?#")
-	if end < 0 {
-		end = len(decoded)
-	}
 	stop = escapedOffset(decoded, end, len(address.Path)-stop)
 	start = escapedOffset(decoded, end, len(address.Path)-start)
 	return Locator{ID: id, source: value, start: sourceOffset(positions, start), stop: sourceOffset(positions, stop),
@@ -183,9 +184,6 @@ func matchesOrigin(address *url.URL, origin string) bool {
 	local, err := url.Parse(origin)
 	if err != nil || local.Host == "" {
 		return false
-	}
-	if address.Host != "" && address.Scheme == "" {
-		address.Scheme = local.Scheme
 	}
 	return strings.EqualFold(address.Scheme, local.Scheme) &&
 		strings.EqualFold(address.Hostname(), local.Hostname()) && port(address) == port(local)
