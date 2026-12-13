@@ -1,0 +1,6 @@
+{{define "user_conversation_message_group"}}{{template "email_open" .}}Hi {{.FirstName}},<br><br>
+          {{.Subject.DisplayName}} on Alkemio.
+          <br><br>
+          {{template "digest_rows" .}}
+          <br><br>
+        {{template "email_footer" .}}{{end}}

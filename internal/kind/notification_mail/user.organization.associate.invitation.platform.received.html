@@ -1,0 +1,7 @@
+{{define "organization_email_invitation"}}{{template "email_open" .}}{{if .FirstName}}Hi {{.FirstName}},{{else}}Hello,{{end}}<br>
+          <a href="{{.AuthorURL}}">{{.Author.DisplayName}}</a> has invited you to join <a href="{{.Origin}}{{.Subject.Path}}">{{.Subject.DisplayName}}</a> on Alkemio as {{.Roles}}.
+          <br>
+          <pre><i>{{.Message}}</i></pre>
+          <br>
+          <a class="action-button" href="{{.SubjectURL}}">Sign up to respond</a><br><br>
+        {{template "email_footer" .}}{{end}}

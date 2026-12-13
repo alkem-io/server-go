@@ -121,6 +121,7 @@ func (s *DocumentService) stageSpaceTemplateSnapshots(ctx context.Context, snaps
 		case s == nil:
 			return nil, ErrYjsCopyUnavailable
 		}
+		snapshot.rehomeBoardAssets = snapshot.DocType == "excalidraw"
 		staged, err := s.preparePostSnapshot(ctx, snapshot)
 		if err != nil {
 			return nil, err

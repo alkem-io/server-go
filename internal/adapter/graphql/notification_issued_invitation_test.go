@@ -166,7 +166,7 @@ func TestIssuedOrganizationInvitationEmail(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, address, target)
 		subject, body := issuedEmailText(t, payload)
-		require.Equal(t, "Invitation to associate with Invite organization", subject)
+		require.Equal(t, "You are invited to join Invite organization on Alkemio", subject)
 		for _, part := range []string{"Ada Admin", "associate", "Hello &lt;team&gt;", issuedOrigin + "/home?dialog=invitations"} {
 			require.Contains(t, body, part)
 		}

@@ -1355,11 +1355,8 @@ BEGIN
  RAISE NOTICE 'ok parking_inactive_shape_retains_identity';
  BEGIN
   INSERT INTO credential(actor_id,resource_id,role) VALUES(actor_,platform_id(),'users-admin');
-  SET CONSTRAINTS credential_parking_shape IMMEDIATE;
   RAISE EXCEPTION 'parked actor received a credential';
- -- No role is admitted for a parked actor, so the holders trigger refuses first (AKR01); the parking shape
- -- (AKE05) still refuses where that trigger does not run (a holder change, the import)
- EXCEPTION WHEN SQLSTATE 'AKE05' OR SQLSTATE 'AKR01' THEN RAISE NOTICE 'ok parking_refuses_new_grants'; END;
+ EXCEPTION WHEN SQLSTATE 'AKR01' THEN RAISE NOTICE 'ok parking_refuses_new_grants'; END;
  BEGIN
   UPDATE parked_actor SET retained='{}' WHERE id=actor_;
   RAISE EXCEPTION 'retained snapshot changed';
