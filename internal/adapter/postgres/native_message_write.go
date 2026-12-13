@@ -307,7 +307,7 @@ func (s *BoundStore) persistNativeEvent(ctx context.Context, params *sqlc.Insert
 		if event.InvocationStale && retry.EventID == uuid.Nil {
 			return app.MessageWriteResult{}, 0, pgx.ErrNoRows
 		}
-		if params.MediaFile != nil && retry.EventID != uuid.Nil {
+		if (params.MediaFile != nil || len(copies) != 0) && retry.EventID != uuid.Nil {
 			// Roll back the losing copy and locator before replaying the stored event.
 			return app.MessageWriteResult{}, 0, errMatrixMediaRetry
 		}

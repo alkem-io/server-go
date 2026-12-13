@@ -22,5 +22,6 @@ internal/adapter/postgres/offer.go:InsertOffer:InsertOffer	Creates an offer with
 internal/adapter/postgres/offer.go:InsertOfferGuest:InsertOfferGuest	Creates a guest with an empty profile.
 internal/adapter/postgres/post_write.go:ClearPostCarriers:ClearPostCarriers	Removes settings keys.
 internal/adapter/postgres/post_write.go:removeRetiredPostFiles:DetachFileReferences	Clears typed file references.
+internal/adapter/postgres/scope/file_deletion.go:DetachFileReferences:DetachFileReferences	Clears typed file references through the trusted deletion capability.
 internal/adapter/postgres/scope/unbound.go:CompleteIdentityCaptureBootstrap:IdentityCaptureCompleteBootstrap	Writes a bootstrap timestamp.
 internal/adapter/postgres/template_write.go:VacateTemplateChoiceValues:VacateTemplateChoiceValues	Writes scratch labels derived from the choice's own ID.

@@ -1812,10 +1812,13 @@ func (r *Room) applyUpdate(update []byte, origin updateOrigin) applyResult {
 			return applyRejectedSchema
 		}
 		if placed != nil {
+			if r.applyWouldExceedMaxDocBytes(placed) {
+				r.rebuildShadow("after file locator placement exceeded the document size limit")
+				return applyRejectedTooLarge
+			}
 			update = placed
 			origin.src = 0 // the author also receives the authoritative locator
 		}
-
 	}
 
 	if err := ycrdt.ApplyUpdate(r.doc, update, origin); err != nil {

@@ -132,7 +132,7 @@ func (s *TemplateWriteService) writeObserved(ctx context.Context, tx Transaction
 	staged map[uuid.UUID]*preparedPostDocumentCopy, result *CopyResult, profile CreationProfile) error {
 	current, err := observeCapture(ctx, tx, in, observed)
 	if err == nil {
-		err = current.keeps(observed)
+		err = current.keeps(observed, staged)
 	}
 	if err == nil {
 		err = s.writeCapture(ctx, tx, in, current, staged, result, profile)
@@ -234,9 +234,8 @@ func observeSources(ctx context.Context, tx Transaction, catalogue *uuid.UUID, r
 	return sources, nil
 }
 
-// keeps fails unless the write finds the observed slots: one gone, or a bound asset no longer its document's (a final close
-// can release one), is NOT_FOUND; one the observation did not see, whose content it never pinned, is a CONFLICT.
-func (c *captured) keeps(observed *captured) error {
+// keeps rechecks the observed documents and the bound assets that the staged copies still reference.
+func (c *captured) keeps(observed *captured, staged map[uuid.UUID]*preparedPostDocumentCopy) error {
 	if c.gate.Source != observed.gate.Source {
 		return domain.ErrConflict
 	}
@@ -252,8 +251,9 @@ func (c *captured) keeps(observed *captured) error {
 			return fmt.Errorf("captured document %s is gone: %w", slot.Document, domain.ErrNotFound)
 		}
 		delete(slots, slot.Document)
+		prepared := staged[slot.Document]
 		for _, asset := range slot.Assets {
-			if owned[asset.ID] != slot.Document {
+			if prepared != nil && prepared.assets[asset.ID] != uuid.Nil && owned[asset.ID] != slot.Document {
 				return fmt.Errorf("a bound asset of captured document %s was released: %w", slot.Document, domain.ErrNotFound)
 			}
 		}

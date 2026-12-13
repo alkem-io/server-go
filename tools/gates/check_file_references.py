@@ -14,14 +14,14 @@ CARRIERS = 'internal/fileref/carriers.tsv'
 EXEMPT = 'tools/gates/file-reference-exempt.tsv'
 QUERY = re.compile(r'^-- name: (\w+)\s*:\w+\s*$', re.M)
 FUNCTION = re.compile(r'^func\s+(?:\([^\n]*?\)\s*)?(\w+)(?=\s*[\[(])', re.M)
-QUERY_USE = re.compile(r'\b(?:q|Queries|queries)\s*\.\s*(\w+)\b')
+QUERY_USE = re.compile(r'\.\s*(\w+)\b')
 ADMIT = re.compile(r'\b(?:referenceCreatedFiles|referenceRequestFiles|ownProfileDescription|'
                    r'ownFileTexts|ownTexts|copyTextFiles|admitLinkedFiles?|admitChoiceText)\(')
 FIND_URL = re.compile(r'\b(?:regexp\.(?:MustCompile|Compile)|strings\.(?:CutPrefix|TrimPrefix|HasPrefix|Contains|Index)'
                       r'|bytes\.(?:Index|Contains|HasPrefix))\([^\n]*'
                       r'["`][^"`\n]*(?:/api/files/|/api/private/rest/storage/document/|\{8\}.*\{12\})')
 SCAN_UUID = re.compile(r'\bregexp\.(?:MustCompile|Compile)\([^\n]*["`][^"`\n]*'
-                       r'(?:\[0-9a-fA-F-]+\]\{36\}|\{8\}.*\{12\})')
+                       r'(?:\[[0-9a-fA-F-]+\]\{36\}|\{8\}.*\{12\})')
 
 
 def query_writes(source, columns, factories):

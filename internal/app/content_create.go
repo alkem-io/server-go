@@ -342,7 +342,7 @@ func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, sou
 	if in.board != nil {
 		removed += stagedFileOmissions(in.board.staged)
 	}
-	recordFileOmissions(result, removed)
+	recordFileOmissions(result, removed+stagedFileOmissions(in.responseDefault))
 	return result, nil
 }
 

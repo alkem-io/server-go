@@ -243,7 +243,9 @@ func (body postBlueprint) rebindTemplateText(enabled bool) error {
 		})
 	}
 	rebindRaw := func(value *json.RawMessage) {
-		*value = json.RawMessage(rebind(string(*value)))
+		if *value != nil {
+			*value = json.RawMessage(rebind(string(*value)))
+		}
 	}
 	rebindOptional := func(value **string) {
 		if *value != nil {

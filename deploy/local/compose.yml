@@ -355,6 +355,7 @@ services:
       HUB_MODE: inmemory
       METADATA_STORE: postgres
       CHECKPOINT_STORE: file-service
+      PUBLIC_BASE_URL: http://localhost:${HTTP_PORT:-3400}
       AUTH_MODE: header
       AUTH_TOKEN_HEADER: X-Alkemio-Actor-Id
       AUTH_SERVICE_URL: http://core-internal:8443

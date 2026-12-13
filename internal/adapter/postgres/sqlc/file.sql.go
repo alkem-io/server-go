@@ -1185,11 +1185,10 @@ UNION ALL SELECT 'reference','00000000-0000-0000-0000-000000000000'::uuid,extra.
  UNION ALL SELECT text.body FROM link l
  CROSS JOIN LATERAL unnest(ARRAY[l.uri,l.title,l.description]) AS text(body)
  WHERE l.owner_entity_id=$2::uuid AND text.body IS NOT NULL
- UNION ALL SELECT body FROM membership_request r CROSS JOIN LATERAL unnest(ARRAY[r.message,r.answers::text]) AS item(body)
- WHERE r.id=$2::uuid AND body IS NOT NULL
- UNION ALL SELECT text.body FROM message m
- CROSS JOIN LATERAL unnest(ARRAY[m.payload->>'body',m.payload->>'formatted_body']) AS text(body)
- WHERE m.scope_id=$2::uuid AND text.body IS NOT NULL
+ UNION ALL SELECT jsonb_build_object('message',r.message,'answers',r.answers)::text FROM membership_request r
+ WHERE r.id=$2::uuid AND (r.message IS NOT NULL OR r.answers IS NOT NULL)
+ UNION ALL SELECT jsonb_build_object('body',m.payload->>'body','formatted_body',m.payload->>'formatted_body')::text FROM message m
+ WHERE m.scope_id=$2::uuid AND (m.payload->>'body' IS NOT NULL OR m.payload->>'formatted_body' IS NOT NULL)
 ) extra WHERE $1::boolean
 `
 

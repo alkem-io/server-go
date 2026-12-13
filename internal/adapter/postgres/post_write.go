@@ -322,18 +322,13 @@ func (r *postWriteRepository) EditContent(ctx context.Context, owner uuid.UUID, 
 		return err
 	}
 	params.Title = in.Title
-	if uriPresent {
-		params.Uri, params.File, params.PreviousFile = &in.URI, in.File, link.FileID
-	}
+	params.Uri, params.File, params.PreviousFile = &in.URI, in.File, link.FileID
 	rows, err := r.t.q.ApplyPostContentLink(ctx, params)
 	if err != nil {
 		return mapErr(err)
 	}
 	if rows == 0 {
 		return domain.ErrConflict
-	}
-	if params.Uri == nil {
-		return nil
 	}
 	return r.t.releaseReplacedLinkFile(ctx, owner, link.FileID, params.File)
 }

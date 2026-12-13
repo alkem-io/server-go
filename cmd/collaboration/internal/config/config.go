@@ -366,6 +366,9 @@ func loadAdapterConfig(inputs *coreconfig.Inputs, cfg *Config) error {
 	if err := rejectEphemeralIndexBehindDurableBlobs(cfg); err != nil {
 		return err
 	}
+	if cfg.CheckpointStore == CheckpointStoreFileService {
+		return coreconfig.ValidatePublicOrigin(cfg.FileOrigin)
+	}
 	return loadAuthConfig(inputs, cfg)
 }
 

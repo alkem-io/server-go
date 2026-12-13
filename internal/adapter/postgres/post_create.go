@@ -371,6 +371,9 @@ func (r *postCreationRepository) copyTemplateLinkRows(ctx context.Context, desti
 	}
 	for i, link := range links {
 		in := inputs[i]
+		if in.URI == "" {
+			continue
+		}
 		if err := r.t.q.InsertTemplateCopiedLink(ctx, sqlc.InsertTemplateCopiedLinkParams{
 			Owner: destination, Author: author, Role: link.Role, Uri: in.URI, Title: in.Title,
 			Description: in.Description, SortOrder: link.SortOrder, FileID: in.File,

@@ -19,10 +19,11 @@ class FileReferenceGate(unittest.TestCase):
             source = root / 'internal/adapter/postgres/writer.go'
             source.parent.mkdir(parents=True)
             source.write_text('''package postgres
-func (r writer) Save() { r.q.WriteSettings(ctx, raw) }
+func (r writer) Save() { r.db.WriteSettings(ctx, raw) }
 func (r writer) Check() { ownTexts(ctx, r, owner, raw); r.q.WriteSettings(ctx, raw) }
-var id = regexp.MustCompile(`/api/files/[a-f0-9-]{36}`)
+var file = regexp.MustCompile(`/api/files/[^/]+`)
+var id = regexp.MustCompile(`[0-9a-fA-F-]{36}`)
 ''')
             findings, errors = go_writers(root, {'WriteSettings'})
             self.assertEqual({'internal/adapter/postgres/writer.go:Save:WriteSettings'}, findings)
-            self.assertTrue(any('file locators must be identified' in error for error in errors))
+            self.assertEqual(2, sum('file locators must be identified' in error for error in errors))

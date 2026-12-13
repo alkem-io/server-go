@@ -479,14 +479,18 @@ func TestTemplateCaptureAdmission(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.pool.Exec(ctx, `UPDATE document SET preview_file_id=$2 WHERE id=$1`, f.board, preview)
 	require.NoError(t, err)
-	newBlob := sha256.Sum256([]byte("edited in place"))
+	changed := f.boardSnapshot(t, f.boardHash[:])
+	changed.GetMap("elements").Set("added", yjs.NewYMap(map[string]any{"type": "text", "text": "edited in place"}))
+	changedBytes, err := yjs.EncodeStateAsUpdateV2(changed, nil)
+	require.NoError(t, err)
+	newBlob := sha256.Sum256(changedBytes)
 	f.files.mu.Lock()
-	f.files.blobs[newBlob] = []byte("edited in place")
+	f.files.blobs[newBlob] = changedBytes
 	f.files.mu.Unlock()
 	edited := f.betweenPhases(t, space, `WITH b AS (INSERT INTO blob(content_hash,name,size,committed)
- VALUES($2,replace(gen_random_uuid()::text,'-','')||replace(gen_random_uuid()::text,'-',''),15,true) ON CONFLICT DO NOTHING),
- f AS (UPDATE file SET content_hash=$2,size=15 WHERE id IN ((SELECT content_file_id FROM document WHERE id=$1),(SELECT content_file_id FROM document WHERE id=$3)))
- UPDATE document SET preview_file_id=NULL WHERE id=$1`, f.board, newBlob[:], f.office)
+ VALUES($2,replace(gen_random_uuid()::text,'-','')||replace(gen_random_uuid()::text,'-',''),$4,true) ON CONFLICT DO NOTHING),
+ f AS (UPDATE file SET content_hash=$2,size=$4 WHERE id IN ((SELECT content_file_id FROM document WHERE id=$1),(SELECT content_file_id FROM document WHERE id=$3)))
+ UPDATE document SET preview_file_id=NULL WHERE id=$1`, f.board, newBlob[:], f.office, len(changedBytes))
 	require.Empty(t, edited.Codes, edited.Messages)
 	_, _, editedOffice := f.bodyDocument(t, edited.ID, "Memo")
 	require.Equal(t, sha256.Sum256([]byte("docx bytes")), [sha256.Size]byte(editedOffice), "the observed Office version")
@@ -495,15 +499,18 @@ func TestTemplateCaptureAdmission(t *testing.T) {
 	require.Equal(t, f.unrelated.String(), editedSnapshot.GetMap("elements").Get("label").(*yjs.YMap).Get("text"), "the observed Yjs version")
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM file WHERE owner_entity_id=$1 AND id<>$2`, editedBoard, editedFile), "the bound asset only, no preview")
 
-	// between the phases: a released bound asset fails, a structural edit (an edit of a captured space, a post added to
-	// it) is a CONFLICT; nothing is written
-	templates := f.count(t, `SELECT count(*) FROM template`)
+	// A released asset is omitted. Structural edits during capture still refuse the write.
 	var asset string
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT to_jsonb(f) FROM file f WHERE id=$1`, f.asset).Scan(&asset))
 	released := f.betweenPhases(t, space, `DELETE FROM file WHERE id=$1`, f.asset)
-	require.Equal(t, []string{"NOT_FOUND"}, released.Codes)
+	require.Empty(t, released.Codes, released.Messages)
+	require.Len(t, released.Omissions, 1)
+	require.Equal(t, "REFERENCE_UNAVAILABLE", released.Omissions[0].Code)
+	_, _, releasedHash := f.bodyDocument(t, released.ID, "Board")
+	require.Nil(t, f.boardSnapshot(t, releasedHash).GetMap("files").Get("image"))
 	_, err = f.pool.Exec(ctx, `INSERT INTO file SELECT * FROM jsonb_populate_record(NULL::file,$1::jsonb)`, asset)
 	require.NoError(t, err)
+	templates := f.count(t, `SELECT count(*) FROM template`)
 	renamed := f.betweenPhases(t, space, `UPDATE profile SET display_name='Renamed child' WHERE entity_id=$1`, f.sub)
 	require.Equal(t, []string{"CONFLICT"}, renamed.Codes)
 	added := f.betweenPhases(t, space, `INSERT INTO post(id,stage_id,content_kind,sort_order,settings,response_policy)
@@ -784,7 +791,7 @@ func TestTemplateCaptureDocumentRechecks(t *testing.T) {
 	f.refusedCapture(t, f.admin, map[string]any{"scope": f.space, "kind": "SPACE", "source": f.space, "handle": "captured-once"}, "CONFLICT")
 	var bucket uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT entity_bucket($1)`, empty).Scan(&bucket))
-	late, err := f.files.store(t.Context(), bucket, f.admin, nil, "late.yjs", "application/octet-stream", []byte("late board bytes"))
+	late, err := f.files.store(t.Context(), bucket, f.admin, nil, "late.yjs", "application/octet-stream", f.files.blobs[f.boardHash])
 	require.NoError(t, err)
 	refusedBetween("content saved into an observed-empty Yjs document", "NOT_FOUND", 0, `WITH attached AS (UPDATE file SET owner_entity_id=$1,
  attachment_state='attached' WHERE id=$2) UPDATE document SET content_file_id=$2 WHERE id=$1`, empty, late)

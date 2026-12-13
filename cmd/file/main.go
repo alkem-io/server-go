@@ -390,7 +390,7 @@ func documentPDFs(cfg config.File, store *postgres.Store, download *app.FileDown
 			if err != nil {
 				return nil, err
 			}
-			page, images, err := memoPage(ctx, body, owned, download.OpenInternalFile, imaging, cfg.WOPI.BaseURL)
+			page, images, err := memoPage(ctx, body, owned, download.OpenInternalFile, imaging, cfg.PublicFileOrigin)
 			if err != nil {
 				return nil, err
 			}
