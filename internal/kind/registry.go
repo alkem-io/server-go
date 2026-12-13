@@ -206,3 +206,6 @@ const PollMinOptions = 2
 
 // PostOwnsColumns identifies a post that owns the stage choice set for its children.
 func PostOwnsColumns(name string) bool { return name == "task_board" }
+
+// PostServesContentDocument identifies a post that holds a content document: a document post's required document or a task board's optional framing.
+func PostServesContentDocument(name string) bool { return name == "document" || name == "task_board" }

@@ -14,3 +14,13 @@ func TestDefaultsForUnhandledKinds(t *testing.T) {
 		t.Error("unknown kind must fall back to Default")
 	}
 }
+
+// TestPostServesContentDocument pins the two post kinds that hold a content document.
+func TestPostServesContentDocument(t *testing.T) {
+	for _, pk := range PostKinds {
+		want := pk.Kind == "document" || pk.Kind == "task_board"
+		if got := PostServesContentDocument(pk.Kind); got != want {
+			t.Errorf("PostServesContentDocument(%q) = %v, want %v", pk.Kind, got, want)
+		}
+	}
+}
