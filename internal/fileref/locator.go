@@ -2,7 +2,9 @@
 package fileref
 
 import (
+	"html"
 	"net/url"
+	"path"
 	"strings"
 
 	"github.com/google/uuid"
@@ -18,21 +20,25 @@ type Locator struct {
 
 // Parse recognizes the served file address. Absolute addresses must belong to origin.
 func Parse(value, origin string) (Locator, bool) {
-	address, err := url.Parse(value)
+	address, err := url.Parse(html.UnescapeString(value))
 	if err != nil || address.Opaque != "" || address.User != nil {
 		return Locator{}, false
 	}
 	if (address.IsAbs() || address.Host != "") && !matchesOrigin(address, origin) {
 		return Locator{}, false
 	}
-	path, ok := strings.CutPrefix(address.Path, Prefix)
+	if !strings.HasPrefix(address.Path, "/") {
+		return Locator{}, false
+	}
+	cleaned := path.Clean(address.Path)
+	suffix, ok := strings.CutPrefix(cleaned, Prefix)
 	if !ok {
-		path, ok = strings.CutPrefix(address.Path, "/api/private/rest/storage/document/")
+		suffix, ok = strings.CutPrefix(cleaned, "/api/private/rest/storage/document/")
 	}
 	if !ok {
 		return Locator{}, false
 	}
-	id, err := uuid.Parse(path)
+	id, err := uuid.Parse(suffix)
 	return Locator{ID: id, address: address}, err == nil && id != uuid.Nil
 }
 

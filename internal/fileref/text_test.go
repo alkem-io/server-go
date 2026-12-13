@@ -22,6 +22,11 @@ func TestTextKeepsExternalURLSpansAndFindsAdjacentMarkdown(t *testing.T) {
 		{"query containing Markdown", external + "?next=a," + link, external + "?next=a," + link},
 		{"fragment containing Markdown", external + "#next=a," + link, external + "#next=a," + link},
 		{"apostrophe inside external URL", external + "'" + link, external + "'" + link},
+		{"dot segments", "[file](/api/files/../files/" + id.String() + ")", rewritten},
+		{"encoded dot segments", "[file](/api/files/%2e%2e/files/" + id.String() + ")", rewritten},
+		{"Markdown entities", "[file](&#47;api&#x2f;files&sol;" + id.String() + ")", rewritten},
+		{"HTML entities", `<img src="&#47;api&#47;files&#47;` + id.String() + `">`, `<img src="` + copied + `">`},
+		{"external dot segments", "https://external.example/api/files/../files/" + id.String(), "https://external.example/api/files/../files/" + id.String()},
 		{"adjacent Markdown links", "[external](" + external + ")" + link, "[external](" + external + ")" + rewritten},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

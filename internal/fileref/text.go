@@ -16,7 +16,7 @@ import (
 
 var (
 	jsonString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
-	textURL    = regexp.MustCompile(`(?i)(?:https?://|/|%2f)[^\s\v\p{Z}\x{0085}<>"\x60]*`)
+	textURL    = regexp.MustCompile(`(?i)(?:https?://|/|%2f|&(?:#0*47|#x0*2f|sol);)[^\s\v\p{Z}\x{0085}<>"\x60]*`)
 )
 
 // Message applies the text walker to the two text-bearing fields of a native message.
@@ -46,7 +46,7 @@ func Message(raw []byte, origin string, visit func(uuid.UUID) uuid.UUID) []byte 
 // Text walks Markdown destinations, URLs in prose and values in JSON text.
 // JSON key strings are structural and are never file references.
 func Text(value, origin string, visit func(uuid.UUID) uuid.UUID) string {
-	if !strings.Contains(value, "/") && !strings.ContainsAny(value, "%\\") {
+	if !strings.Contains(value, "/") && !strings.ContainsAny(value, "%\\&") {
 		return value
 	}
 	if !json.Valid([]byte(value)) {
