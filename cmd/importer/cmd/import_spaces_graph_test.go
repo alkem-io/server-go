@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/cmd/importer/receipt"
+	"github.com/alkem-io/server-go/internal/bootstrap"
 )
 
 func TestImporterAttachesParentlessL1ToRecordedRoot(t *testing.T) {
@@ -412,6 +413,59 @@ func TestImporterTemplateRootSidebar(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestImporterRestoresBundledTutorialMarkdown(t *testing.T) {
+	f := newImportFixture(t, "Tutorial template host")
+	specs, err := bootstrap.PlatformTemplates()
+	require.NoError(t, err)
+	var title, original string
+	for _, spec := range specs {
+		if spec.Slot != "tutorials" {
+			continue
+		}
+		for _, post := range spec.Body.Posts {
+			if post.Handle == "cleaning-up" {
+				title, original = post.Profile.Name, *post.Profile.Description
+			}
+		}
+	}
+	require.Contains(t, original, "\n\n")
+	flattened := strings.ReplaceAll(original, "\n", " ")
+	custom := flattened + " Local instructions."
+	stockPost := f.textCallout(t, f.spaces[0], &f.users[0].ID, "published", &flattened)
+	customPost := f.textCallout(t, f.spaces[0], &f.users[0].ID, "published", &custom)
+	spacePost := f.textCallout(t, f.spaces[0], &f.users[0].ID, "published", &flattened)
+	set, manager, body, collab, posts, template := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	f.exec(t, `INSERT INTO profile(id,version,"displayName",type) VALUES ($1,1,'Tutorials','template'),($2,1,'Tutorial body','space');
+ INSERT INTO space_about(id,version,"profileId") VALUES($3,1,$2);
+ INSERT INTO templates_set(id,version) VALUES($4,1);
+ INSERT INTO templates_manager(id,version,"templatesSetId") VALUES($5,1,$4);
+ UPDATE platform SET "templatesManagerId"=$5;
+ INSERT INTO callouts_set(id,version,type) VALUES($6,1,'collaboration');
+ INSERT INTO collaboration(id,version,"calloutsSetId") VALUES($7,1,$6);
+ INSERT INTO template_content_space(id,version,"rowId",settings,level,"aboutId","createdDate","collaborationId")
+ SELECT $8,1,710,settings,0,$3,'2012-03-04T05:06:07Z',$7 FROM space WHERE id=$9;
+ INSERT INTO template(id,version,"nameID",type,"profileId","templatesSetId","contentSpaceId","rowId")
+ VALUES($10,1,'fixture-tutorials','space',$1,$4,$8,711);
+ INSERT INTO template_default(id,version,type,"allowedTemplateType","templatesManagerId","templateId")
+ VALUES(uuid_generate_v4(),1,'platform-space-tutorials','space',$5,$10);
+ UPDATE callout SET "calloutsSetId"=$6 WHERE id IN ($11,$12);
+ UPDATE profile SET "displayName"=$14 WHERE id IN (
+   SELECT f."profileId" FROM callout c JOIN callout_framing f ON f.id=c."framingId" WHERE c.id IN ($11,$12,$13));`,
+		uuid.New(), uuid.New(), uuid.New(), set, manager, posts, collab, body, f.spaces[0],
+		template, stockPost, customPost, spacePost, title)
+	f.bindDSNs(t)
+	out, err := f.run(t)
+	require.NoError(t, err, string(out))
+	for id, expected := range map[uuid.UUID]string{stockPost: original, customPost: custom, spacePost: flattened} {
+		var got string
+		require.NoError(t, f.target.QueryRow(t.Context(), `SELECT description FROM profile WHERE entity_id=$1`, id).Scan(&got))
+		require.Equal(t, expected, got)
+	}
+	repaired := f.report(t)["PRO06/tutorial_markdown"]
+	require.EqualValues(t, 1, repaired.Written)
+	require.Equal(t, []uuid.UUID{stockPost}, repaired.AlteredIDs)
 }
 
 // A template body whose legacy About title was cleared keeps its body: the template's nameID becomes its handle and
