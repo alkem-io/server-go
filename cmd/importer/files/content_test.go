@@ -15,6 +15,24 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
+func TestImportedContentCanonicalizesSharedFileLocators(t *testing.T) {
+	source, copyID := uuid.New(), uuid.New()
+	origins := []string{"https://first.fixture", "https://second.fixture"}
+	legacy := "https://second.fixture/document/" + source.String()
+	external := "https://external.fixture/document/" + source.String()
+	content := "[legacy](" + legacy + "?download=1#preview) [external](" + external + ")"
+	sameID := func(id uuid.UUID) uuid.UUID { return id }
+	require.Equal(t, "[legacy](/api/files/"+source.String()+"?download=1#preview) [external]("+external+")",
+		mapContentText(content, false, origins, sameID))
+	replace := func(uuid.UUID) uuid.UUID { return copyID }
+	require.Equal(t, "/api/files/"+copyID.String(), mapContentText(source.String(), true, origins, replace))
+	require.Equal(t, source.String(), mapContentText(source.String(), false, origins, replace))
+	require.Equal(t, "/api/files/"+copyID.String()+"?download=1#preview",
+		mapContentText(legacy+"?owner="+source.String()+"&download=1#preview", true, origins, replace))
+	require.Equal(t, "caption", mapContentText("![caption]("+legacy+")", false, origins,
+		func(uuid.UUID) uuid.UUID { return uuid.Nil }))
+}
+
 func TestRewriteImportedFilesForTwoOwnersSharingABucket(t *testing.T) {
 	ctx := t.Context()
 	db := testkit.RegistryDatabase(t)

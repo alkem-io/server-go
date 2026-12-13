@@ -25,13 +25,14 @@ func Message(raw []byte, origin string, visit func(uuid.UUID) uuid.UUID) []byte 
 	if json.Unmarshal(raw, &fields) != nil {
 		return raw
 	}
+	rewrite := func(locator Locator) string { return locator.Replace(visit(locator.ID)) }
 	changed := false
 	for _, name := range []string{"body", "formatted_body"} {
 		var value string
 		if json.Unmarshal(fields[name], &value) != nil {
 			continue
 		}
-		if updated := plainText(value, origin, visit); updated != value {
+		if updated := plainText(value, []string{origin}, false, rewrite); updated != value {
 			fields[name], _ = json.Marshal(updated)
 			changed = true
 		}
@@ -46,11 +47,24 @@ func Message(raw []byte, origin string, visit func(uuid.UUID) uuid.UUID) []byte 
 // Text walks Markdown destinations, URLs in prose and values in JSON text.
 // JSON key strings are structural and are never file references.
 func Text(value, origin string, visit func(uuid.UUID) uuid.UUID) string {
+	return rewriteText(value, []string{origin}, false, func(locator Locator) string {
+		return locator.Replace(visit(locator.ID))
+	})
+}
+
+// RewriteLegacyText canonicalizes managed URLs from an import source.
+func RewriteLegacyText(value string, origins []string, visit func(uuid.UUID) uuid.UUID) string {
+	return rewriteText(value, origins, true, func(locator Locator) string {
+		return locator.Canonical(visit(locator.ID))
+	})
+}
+
+func rewriteText(value string, origins []string, legacy bool, rewrite func(Locator) string) string {
 	if !strings.Contains(value, "/") && !strings.ContainsAny(value, "%\\&") {
 		return value
 	}
 	if !json.Valid([]byte(value)) {
-		return plainText(value, origin, visit)
+		return plainText(value, origins, legacy, rewrite)
 	}
 	var result strings.Builder
 	var written int
@@ -61,7 +75,7 @@ func Text(value, origin string, visit func(uuid.UUID) uuid.UUID) string {
 		}
 		var decoded string
 		_ = json.Unmarshal([]byte(value[token[0]:token[1]]), &decoded)
-		updated := plainText(decoded, origin, visit)
+		updated := plainText(decoded, origins, legacy, rewrite)
 		if updated != decoded {
 			encoded, _ := json.Marshal(updated)
 			result.WriteString(value[written:token[0]])
@@ -72,7 +86,7 @@ func Text(value, origin string, visit func(uuid.UUID) uuid.UUID) string {
 	return finishText(&result, value, written)
 }
 
-func plainText(value, origin string, visit func(uuid.UUID) uuid.UUID) string {
+func plainText(value string, origins []string, legacy bool, rewrite func(Locator) string) string {
 	destinations := markdownDestinations(value)
 	starts := make([]int, 0, len(destinations))
 	for start := range destinations {
@@ -104,15 +118,31 @@ func plainText(value, origin string, visit func(uuid.UUID) uuid.UUID) string {
 		if start < written || !startsURL(value, start) {
 			continue
 		}
-		if locator, ok := parse(value[start:end], origin, destination.markdown); ok {
-			if id := visit(locator.ID); id != locator.ID {
+		if locator, ok := parse(value[start:end], origins, destination.markdown, legacy); ok {
+			if updated := rewrite(locator); updated != value[start:end] {
+				if legacy && updated == "" && destination.markdown {
+					start, end, updated = preserveMissingCaption(value, written, start, end)
+				}
 				result.WriteString(value[written:start])
-				result.WriteString(locator.Replace(id))
+				result.WriteString(updated)
 				written = end
 			}
 		}
 	}
 	return finishText(&result, value, written)
+}
+
+var inlineCaption = regexp.MustCompile(`!?\[([^\[\]\r\n]*)\]\(<?$`)
+var inlineClose = regexp.MustCompile(`^>?(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\)`)
+
+// Keep the caption of an inline link or image whose parsed destination was refused.
+func preserveMissingCaption(value string, written, start, end int) (int, int, string) {
+	caption := inlineCaption.FindStringSubmatchIndex(value[written:start])
+	close := inlineClose.FindStringIndex(value[end:])
+	if caption != nil && close != nil {
+		return written + caption[0], end + close[1], value[written+caption[2] : written+caption[3]]
+	}
+	return start, end, ""
 }
 
 func finishText(result *strings.Builder, value string, written int) string {
