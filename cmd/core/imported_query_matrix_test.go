@@ -140,6 +140,7 @@ func TestImportedSpacesAndConfigHTTPMatrix(t *testing.T) {
 	require.NoError(t, services.loadPublicConfig(t.Context(), store, d.cfg))
 	actor := app.ActorContext{Requester: services.CoreServiceActor, Effective: services.CoreServiceActor}
 	lookups := postgres.NewIdentityLookups(pgscope.NewIdentityQueries(source), store)
+	d.identity.provider.Identity = app.NewLinkedIdentityService(lookups)
 	d.rdb, d.sessionCfg, err = identityInfra(app.WithActor(t.Context(), actor), d.cfg, lookups, zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, d.rdb.Close()) })
