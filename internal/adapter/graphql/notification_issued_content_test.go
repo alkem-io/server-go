@@ -18,6 +18,7 @@ import (
 )
 
 func TestIssuedContentNotifications(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newInviteFixture(t)
 	registry, err := postgres.LoadRegistryDeclarations(t.Context(), pgscope.New(f.pool), kind.GeneratedMirror())
 	require.NoError(t, err)

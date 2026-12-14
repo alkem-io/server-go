@@ -173,6 +173,7 @@ type nodeAboutReadRepository struct {
 }
 
 func TestQueryRootSQLFailureDoesNotAbortSibling(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	source := pgscope.New(f.runtime)
 	reader := &app.SubtreeService{Repository: f.store, Faces: f.store}
@@ -302,6 +303,7 @@ func (f *nodeAboutFixture) request(t *testing.T, actor app.ActorContext, id uuid
 	return result
 }
 func TestNodeAboutRestrictedRuntimePublicData(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	for _, role := range []struct {
 		name  string
@@ -340,6 +342,7 @@ func TestNodeAboutRestrictedRuntimePublicData(t *testing.T) {
 }
 
 func TestNodeAboutRestrictedRuntimePrivateDescriptionMask(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, true)
 	for _, test := range []struct {
 		name        string
@@ -373,6 +376,7 @@ func TestNodeAboutRestrictedRuntimePrivateDescriptionMask(t *testing.T) {
 }
 
 func TestSubtreeRestrictedRuntimePopulatedDepthOne(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	tx, err := f.owner.Begin(t.Context())
 	require.NoError(t, err)
@@ -517,6 +521,7 @@ func (r subtreeResponse) refused(t *testing.T) string {
 }
 
 func TestSpaceNavigationKeepsTheRankedCursor(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var ids []uuid.UUID
 	f.write(t, func(ctx context.Context, tx pgx.Tx) {
@@ -544,6 +549,7 @@ func TestSpaceNavigationKeepsTheRankedCursor(t *testing.T) {
 }
 
 func TestPlatformSpaceNavigationStopsAtTombstones(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var child, deleted uuid.UUID
 	f.write(t, func(ctx context.Context, tx pgx.Tx) {
@@ -586,6 +592,7 @@ func TestPlatformSpaceNavigationStopsAtTombstones(t *testing.T) {
 }
 
 func TestSpaceChildHierarchyRunsOnlyWhenSelected(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var child uuid.UUID
 	f.write(t, func(ctx context.Context, tx pgx.Tx) {
@@ -650,6 +657,7 @@ func TestSpaceChildHierarchyRunsOnlyWhenSelected(t *testing.T) {
 // A cursor is bound to its actor, request and order and names a listed row: once the viewer may no longer see that
 // row it is refused, never resumed elsewhere; and a level-2 node answers its whole parent chain in one statement.
 func TestSubtreeRestrictedRuntimeCursorBindingAndParentChain(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var children []uuid.UUID
 	var grandchild uuid.UUID
@@ -732,6 +740,7 @@ func TestSubtreeRestrictedRuntimeCursorBindingAndParentChain(t *testing.T) {
 // creation order; one statement walks past hidden runs before and after a listed row, and a walk that spends its visit
 // budget before first+1 listed rows is refused explicitly, never cut short.
 func TestSubtreeRestrictedRuntimePreorderRefillAndBudget(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	prefix := uuid.New()
 	id := func(branch, n byte) *uuid.UUID {
@@ -794,6 +803,7 @@ func TestSubtreeRestrictedRuntimePreorderRefillAndBudget(t *testing.T) {
 // With a kinds filter and a cursor, F2's admission-only batch of 0 decides the root and the cursor first; the cursor
 // row's kind is read after it: a row outside the kinds is refused with nothing walked, a row inside them walks on.
 func TestSubtreeRestrictedRuntimeCursorOutsideKinds(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	prefix := uuid.New()
 	id := func(n byte) *uuid.UUID {
@@ -832,6 +842,7 @@ func TestSubtreeRestrictedRuntimeCursorOutsideKinds(t *testing.T) {
 // Legacy exposes membership on About (space.about.resolver.fields.ts:107-117).
 // The visitor sees the About fields and their own empty role list, while memberCount requires READ.
 func TestNodeRestrictedRuntimeSeedFaceMasks(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var child uuid.UUID
 	f.write(t, func(ctx context.Context, tx pgx.Tx) { child = f.addSpace(t, ctx, tx, &f.root, nil, "closed") })
@@ -874,6 +885,7 @@ func TestNodeRestrictedRuntimeSeedFaceMasks(t *testing.T) {
 // anonymous grants on levels 2 and 3 below an undisclosed level 1, the visitor's chain stops at level 1: level 2 has no
 // parent and no url, level 3 keeps its disclosed parent but gets neither url nor root banner.
 func TestNodeRestrictedRuntimeDeeperNestingRootBannerAndUndisclosedParent(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var chain []uuid.UUID
 	var banner uuid.UUID
@@ -1000,6 +1012,7 @@ func TestNodeRestrictedRuntimeDeeperNestingRootBannerAndUndisclosedParent(t *tes
 // Each row's images by its own tiers (ReadMeta's image ids): a parent's image beside the child's answers the parent's own,
 // and an unset configured slot on the parent is null.
 func TestNodeRestrictedRuntimeImageLeavesStayOnTheirOwner(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var root, child, avatar uuid.UUID
 	f.write(t, func(ctx context.Context, tx pgx.Tx) {
@@ -1040,6 +1053,7 @@ func TestNodeRestrictedRuntimeImageLeavesStayOnTheirOwner(t *testing.T) {
 // post at its face since the seed declares post read_meta_fields '{}'); a space under a hidden top is
 // null for the visitor, and the hidden top's subtree is a disclosed empty page.
 func TestNodeRestrictedRuntimeMixedTypesAndHiddenContext(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var organization, post, top, hidden uuid.UUID
 	f.write(t, func(ctx context.Context, tx pgx.Tx) {
@@ -1093,6 +1107,7 @@ func TestNodeRestrictedRuntimeMixedTypesAndHiddenContext(t *testing.T) {
 // sibling the request did not ask for cannot fail the read; without the filter a Post is served at its face
 // (post read_meta_fields '{}').
 func TestSubtreeRestrictedRuntimeTypeFilterBeforeFaults(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	tx, err := f.owner.Begin(t.Context())
 	require.NoError(t, err)
@@ -1177,6 +1192,7 @@ func TestSubtreeRestrictedRuntimeTypeFilterBeforeFaults(t *testing.T) {
 // A private top-level space shows the visitor its face (the face tier, as legacy's explorer shows a private space's
 // card), never what lies under it; a member reads its private ones. Every other root keeps the hidden-and-unknown null.
 func TestSubtreeFromThePlatformRootListsTheReadableSpacesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, true)
 	var publicChild, privateChild, privateRootChild uuid.UUID
 	f.write(t, func(ctx context.Context, tx pgx.Tx) {
@@ -1233,6 +1249,7 @@ func TestSubtreeFromThePlatformRootListsTheReadableSpacesOverHTTP(t *testing.T) 
 // with stopAt: ["space"] a space's subtree answers its own posts and each child space as its
 // face row, never a child space's posts; without stopAt the same read enters the child space.
 func TestSubtreeStopAtListsAChildSpaceAsItsFaceAndNeverItsContents(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	prefix := uuid.New()
 	id := func(last byte) *uuid.UUID {
@@ -1276,6 +1293,7 @@ func TestSubtreeStopAtListsAChildSpaceAsItsFaceAndNeverItsContents(t *testing.T)
 }
 
 func TestWelcomeWalkSkipsIntermediaryAndKeepsItsOwnCursor(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	prefix := uuid.New()
 	id := func(last byte) *uuid.UUID {

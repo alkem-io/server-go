@@ -21,6 +21,7 @@ import (
 )
 
 func TestIssuedMemberJoinedExcludesActingAdmin(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{"ApproveApplication", "DirectAdd"} {
 		t.Run(path, func(t *testing.T) {
 			f := newInviteFixture(t)
@@ -68,6 +69,7 @@ func TestIssuedMemberJoinedExcludesActingAdmin(t *testing.T) {
 }
 
 func TestIssuedMembershipOutcomes(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	enableIssuedNotificationGraph(t, f, nil)
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
@@ -175,6 +177,7 @@ func assertApplicationOutcome(t *testing.T, f *inviteFixture, recipient uuid.UUI
 }
 
 func TestIssuedOrganizationMembershipOutcomes(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	enableIssuedNotificationGraph(t, f, nil)
 	admin, _ := inviteUser(t, f.pool, "Organization decision admin")
@@ -227,6 +230,7 @@ func pendingOutcomeRequest(t *testing.T, f *inviteFixture, actor, resource uuid.
 }
 
 func TestIssuedPlatformRoleNotifications(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	operator, _ := inviteUser(t, f.pool, "Roles observer")
 	target, _ := inviteUser(t, f.pool, "Role recipient")
@@ -278,6 +282,7 @@ func TestIssuedPlatformRoleNotifications(t *testing.T) {
 }
 
 func TestPostReactorIdentitiesUsePlatformReadUsers(t *testing.T) {
+	t.Parallel()
 	f := newOutcomePostFixture(t)
 	member, _ := inviteUser(t, f.pool, "Reactor")
 	f.grant(t, member, f.space, "member")
@@ -304,6 +309,7 @@ func TestPostReactorIdentitiesUsePlatformReadUsers(t *testing.T) {
 }
 
 func TestIssuedForumAndReactionNotifications(t *testing.T) {
+	t.Parallel()
 	f := newOutcomePostFixture(t)
 	member, _ := inviteUser(t, f.pool, "Reaction member")
 	f.grant(t, member, f.space, "member")
@@ -398,6 +404,7 @@ func assertOutcomeRetriedAfterFaceReadFailure(t *testing.T, ctx context.Context,
 }
 
 func TestIssuedPollNotifications(t *testing.T) {
+	t.Parallel()
 	f := newOutcomePostFixture(t)
 	first, _ := inviteUser(t, f.pool, "First voter")
 	second, _ := inviteUser(t, f.pool, "Second voter")

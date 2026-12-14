@@ -16,6 +16,7 @@ import (
 // The forum read: node(forumSpace) answers the Forum with every readable category in
 // fixed-id order, each with its readable posts, in one page (SET + 1).
 func TestForumTreeOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	var forum uuid.UUID
@@ -149,6 +150,7 @@ func TestForumTreeOverHTTP(t *testing.T) {
 
 // A category's posts are complete past the public page size: the forum lists are unpaginated.
 func TestForumCategoryListsPastPageSize(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	var category uuid.UUID
@@ -195,6 +197,7 @@ func assertForumPageProjection(t *testing.T, f *profileFixture, forum uuid.UUID)
 // A forum list walks only below a root of its declaring type: a Forum fragment on a space node reads the space alone,
 // while the same depth declared for the space's own type walks its children (the control).
 func TestForumListsWalkOnlyBelowAForum(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	var child uuid.UUID

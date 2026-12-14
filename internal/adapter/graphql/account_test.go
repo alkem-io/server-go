@@ -16,6 +16,7 @@ import (
 )
 
 func TestHostedVCAccountTabOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	var account, agent uuid.UUID
@@ -74,6 +75,7 @@ fragment AccountTabSummary on AccountSummary {
 }
 
 func TestAccountHostedCatalogueTypesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	var personal, pack, hub, unrelatedPack uuid.UUID
@@ -169,6 +171,7 @@ fragment HostedCatalogues on HostedResources {
 // is one statement after the page, only when selected and readable; a caller who may preflight the organization
 // but not read its account gets null and no account statement.
 func TestCatalogueHostAccountByIDOverHTTP(t *testing.T) {
+	// Serial: its account statement count came out short in 1 of 33 parallel runs.
 	f := newProfileFixture(t)
 	for kind, detail := range map[string]string{"innovation_pack": `{"listed":true,"discovery_scope":"public"}`,
 		"innovation_hub": `{"subdomain":"host-hub","listed":true,"discovery_scope":"public"}`} {
@@ -203,6 +206,7 @@ func TestCatalogueHostAccountByIDOverHTTP(t *testing.T) {
 // account as the page's packs do: the late rows and their hosts are faced before the accounts are placed.
 // The organization's associate reads the agent's account but not the organization's: null, no error, no statement for it.
 func TestLateCatalogueHostAccountOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	var hub, pack, aiServer uuid.UUID // the hub on its admin's own account: the pack's host is on no page but the late one
@@ -272,6 +276,7 @@ func TestLateCatalogueHostAccountOverHTTP(t *testing.T) {
 // A hosted row's actor field demands an account whose hosted rows the next round faces, however deep the selection nests:
 // a lead's account hosts a space led by an organization whose account hosts another.
 func TestHostedChainAccountsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	spaceOn := func(owner uuid.UUID, name string) (id uuid.UUID) {
 		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph(platform_id(),$1,$2,$3::jsonb,a.id,$4)
@@ -297,6 +302,7 @@ func TestHostedChainAccountsOverHTTP(t *testing.T) {
 // hosted: a lead's account read for its hosted, then the same organization as its hosted space's host selecting
 // canAcceptTransfer, for a viewer who may read that account but not the root space's host's.
 func TestLateAccountDetailsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	viewer, _ := inviteUser(t, f.pool, "Lead organization admin")
 	lead := f.organization(t, "Leading organization")
@@ -321,6 +327,7 @@ func TestLateAccountDetailsOverHTTP(t *testing.T) {
 // it, hosted and externalSubscriptionLinked on every account face, read by the root's one account statement however many
 // faces select it (the per-face read is gone).
 func TestAccountFacesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	hosted := f.space(t, "Hosted by the organization", "public")
@@ -430,6 +437,7 @@ func TestAccountFacesOverHTTP(t *testing.T) {
 // The viewer's own account through both shapes: Viewer.account.host is the viewer's own face,
 // and Viewer.actor.account is the same account, read by the viewer's one account statement.
 func TestViewerAccountShapesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	answer, _ := f.ask(t, &f.admin, `{viewer{account{id host{id}}}}`, nil)
 	require.Empty(t, answer.Errors)
@@ -462,6 +470,7 @@ func TestViewerAccountShapesOverHTTP(t *testing.T) {
 // and its account statements (one wherever an account is read), so no later head regresses a proven case; a space's
 // host or lead has its account read after the page, under the account's own verdict.
 func TestAccountSelectionPathsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	hosted := f.space(t, "Hosted by the organization", "public")
 	second := f.space(t, "Second hosted space", "public") // absent from a page that faces only the first
@@ -677,6 +686,7 @@ func TestAccountSelectionPathsOverHTTP(t *testing.T) {
 // The account demand stays with the relation field that selected it: of an
 // organization's admin and owner, only the admin's account is read when only admins selects account.
 func TestAccountOwnersByRelationOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	org := f.organization(t, "KISS disjoint relation paths")
 	f.hold(t, f.subject, org, "admin")
@@ -694,6 +704,7 @@ func TestAccountOwnersByRelationOverHTTP(t *testing.T) {
 // after-page statement for a viewer holding User.account's verdict on the creator (READ_USER_PII,
 // here through users-admin), and null with no account statement for the invitee who does not hold it.
 func TestRequestCreatorAccountOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	child := f.subspace(t)
 	invitee, _ := inviteUser(t, f.pool, "Creator Invitee")
@@ -741,6 +752,7 @@ func TestRequestCreatorAccountOverHTTP(t *testing.T) {
 // account, found only by the page, is served through node, subtree, resolve and a relation; the root's own account
 // through actors and viewer.
 func TestAccountStepOverRootsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	hosted := f.space(t, "Hosted root witness", "public")
 	var handle string
@@ -800,6 +812,7 @@ func TestAccountStepOverRootsOverHTTP(t *testing.T) {
 // account-ai-assistant-tokens-month entitlement has no declared usage source, so its usage is null, and the viewer is
 // served with it (the usages array carrying that NULL once answered INTERNAL at viewer).
 func TestViewerAccountEntitlementWithoutUsageOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	var own, plan uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'`, f.admin).Scan(&own))
@@ -816,6 +829,7 @@ func TestViewerAccountEntitlementWithoutUsageOverHTTP(t *testing.T) {
 // admitted pack's three templates are one keyed workset counted in one evaluator call; a pack whose templateCount is masked
 // reads no template row and asks nothing, its face otherwise served, in the same one statement.
 func TestCatalogueTemplateCountAfterTheTierOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	var pack uuid.UUID
@@ -868,6 +882,7 @@ func TestCatalogueTemplateCountAfterTheTierOverHTTP(t *testing.T) {
 // hub, account-host, template or count scan, in the custom and the generic plan alike; a page selecting them runs each
 // selected scan once, and the host's account read stays idle while host is not selected.
 func TestCatalogueCarriersRunOnlyForSelectedKeysOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	f.space(t, "Hosted catalogue", "public")
@@ -950,6 +965,7 @@ func catalogueScans(t *testing.T, f *profileFixture, generic bool) []string {
 // A pack on the viewer's own account answers its host's account in `viewer.account.hosted`: the agents' actor fields add to the
 // packs' and homepages' hosts instead of replacing them (viewer.go hostedSelection).
 func TestViewerHostedPackHostAccountOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	var pack, account uuid.UUID

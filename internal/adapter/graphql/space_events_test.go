@@ -38,6 +38,7 @@ const spaceEventsWidgetDocument = `query SpaceEventsWidget($space: UUID!, $from:
 }`
 
 func TestSpaceEventsWindowRollsUpDirectChildrenAndPagesAllowedEvents(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	event := func(owner uuid.UUID, name, schedule string, allDay, rollsUp bool) uuid.UUID {

@@ -15,6 +15,7 @@ import (
 )
 
 func TestSubtreeRestrictedRuntimeUsesAuthorizedConnection(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, true)
 	query := `query($root:UUID!,$depth:Int!,$include:Boolean!,$first:Int!){
   subtree(root:$root,maxDepth:$depth,includeRoot:$include,first:$first){

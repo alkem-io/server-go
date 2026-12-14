@@ -222,6 +222,7 @@ func (f *templatesFixture) within(t *testing.T, document string, result template
 }
 
 func TestTemplateDefaultsReturnsAllSlotsAndMasksUnreadableStageTargetsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	ctx := t.Context()
 	var hiddenPost uuid.UUID
@@ -264,6 +265,7 @@ func TestTemplateDefaultsReturnsAllSlotsAndMasksUnreadableStageTargetsOverHTTP(t
 
 // The create-subspace dialog preselects its root's subspace default; a default its caller may not read is template: null.
 func TestTemplateDefaultsPreselectAndMaskOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var defaults []struct {
 		Slot     string
@@ -289,6 +291,7 @@ func TestTemplateDefaultsPreselectAndMaskOverHTTP(t *testing.T) {
 
 // These five only read what the fixture seeded, so they share one fixture: it is the most expensive in the package.
 func TestTemplateReadsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	t.Run("mounted space kind and body banner", func(t *testing.T) { templatesMountedSpaceKindAndBodyBanner(t, f) })
 	t.Run("library picker sources and continuation", func(t *testing.T) { templatesLibraryPickerSourcesAndContinuation(t, f) })
@@ -443,6 +446,7 @@ func templatesContentPreview(t *testing.T, f *templatesFixture) {
 
 // The settings picker includes the captured post and response-default documents in the rooted walk.
 func TestPostTemplateContentPreviewOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var body, responseDefault uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,response_kind,response_policy,response_defaults)
@@ -534,6 +538,7 @@ func templatesRootsServeOnlySelectedScopeFields(t *testing.T, f *templatesFixtur
 }
 
 func TestTemplateSettingsAndReadinessOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	query := `query($id: UUID!) { node(id: $id) { ... on Template { settings ready documents { id } } } }`
 	params := map[string]any{"id": f.spaceTemplate}
@@ -569,6 +574,7 @@ func TestTemplateSettingsAndReadinessOverHTTP(t *testing.T) {
 }
 
 func TestTemplateDocumentsSingleRootOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	addDocument := func(parent, creator uuid.UUID) (id uuid.UUID) {
 		t.Helper()
@@ -670,6 +676,7 @@ func TestTemplateDocumentsSingleRootOverHTTP(t *testing.T) {
 }
 
 func TestStageDefaultsBindClearAndRejectForeignChoicesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var stage uuid.UUID
 	err := f.pool.QueryRow(t.Context(), `WITH set AS (
@@ -732,6 +739,7 @@ func templatesCanUsesSeededNodeRules(t *testing.T, f *templatesFixture) {
 }
 
 func TestTemplateCanUseKeepsDestinationCreateGateOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var template uuid.UUID
 	db := f.pool
@@ -767,6 +775,7 @@ func TestTemplateCanUseKeepsDestinationCreateGateOverHTTP(t *testing.T) {
 }
 
 func TestClassificationCopyRenameSelectRemoveOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var template, sourceChoice uuid.UUID
 	err := f.pool.QueryRow(t.Context(), `WITH e AS (
@@ -840,6 +849,7 @@ SELECT cs.owner_entity_id,c.id FROM cs CROSS JOIN c`, f.root, f.owner.Effective)
 // A CLASSIFICATION template's body is its one choice set with its ordered values and settings, the cardinality the
 // pickers need, and nothing selected; a caller without READ gets no template.
 func TestClassificationTemplateBodyOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var template, set, value uuid.UUID
 	err := f.pool.QueryRow(t.Context(), `WITH e AS (
@@ -899,6 +909,7 @@ SELECT cs.owner_entity_id,cs.id,c.id FROM cs CROSS JOIN c`, f.privateRoot, f.str
 }
 
 func TestClassificationReadUsesFoldedChoicesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var first, second uuid.UUID
 	err := f.pool.QueryRow(t.Context(), `WITH set AS (
@@ -932,6 +943,7 @@ SELECT a.id,b.id FROM choices a CROSS JOIN choices b WHERE a.sort_order=0 AND b.
 }
 
 func TestTemplateMetadataOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	const mutation = `mutation($id: UUID!) {
  updateTemplate(input:{id:$id, about:{displayName:"Edited template"}, tags:["layout"], settings:{level:1}}) {
@@ -989,6 +1001,7 @@ func (trace *templateApplyTrace) drain() []string {
 }
 
 func TestSpaceTemplateApplyModesOverHTTP(t *testing.T) {
+	t.Parallel()
 	const mutation = `mutation SpaceApplyFlowTemplate($space: UUID!, $template: UUID!, $mode: String!) {
   applyTemplate(target: $space, template: $template, mode: $mode) {
     node {
@@ -1005,6 +1018,7 @@ func TestSpaceTemplateApplyModesOverHTTP(t *testing.T) {
 		{"flow", false, false}, {"add", true, false}, {"replace", true, true}, {"delete", false, true},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
 			tracer := &templateApplyTrace{}
 			f := newTemplatesFixture(t, tracer)
 			var match, removed, oldPost uuid.UUID
@@ -1115,6 +1129,7 @@ func TestSpaceTemplateApplyModesOverHTTP(t *testing.T) {
 }
 
 func TestApplyTemplateFlowDefaultsMissingSubspacePhaseSidebarOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var child uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,NULL,'Subspace sidebar',
@@ -1135,6 +1150,7 @@ func TestApplyTemplateFlowDefaultsMissingSubspacePhaseSidebarOverHTTP(t *testing
 }
 
 func TestTemplateGuidelinesApplyRehomesFilesAndOmitsMissingOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	ctx := t.Context()
 	var template uuid.UUID
@@ -1217,6 +1233,7 @@ func TestTemplateGuidelinesApplyRehomesFilesAndOmitsMissingOverHTTP(t *testing.T
 }
 
 func TestTemplateDeclaredBodiesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	const create = `mutation($scope:UUID!,$kind:TemplateKind!,$init:TemplateInitInput,$facets:[AboutFacetInput!]) {
  createTemplate(scope:$scope,kind:$kind,about:{displayName:"Authored template",facets:$facets},init:$init){node{id}}
@@ -1368,6 +1385,7 @@ func TestTemplateDeclaredBodiesOverHTTP(t *testing.T) {
 // The space-scoped create-dialog picker serves each template's scope, the space, whatever the page holds: an id reached as
 // several references takes its root, and so its status, from the parent chain (subtree.sql node).
 func TestSpaceScopedPickerServesTheScopeOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var older uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `WITH e AS (SELECT create_entity_with_profile('template',$1,$2,'Older',NULL,NULL,$3) AS id)

@@ -19,6 +19,7 @@ const residueCreate = `mutation($scope:UUID!,$kind:TemplateKind!,$source:UUID,$b
  }}`
 
 func TestTemplateResidueDuplicateAndWhiteboard(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	board, originalImage := f.contentfulStandaloneBoard(t)
 	officePost := f.documentPost(t, f.space)
@@ -73,6 +74,7 @@ WHERE e.parent_id=$1 AND d.content_version=0 AND d.draft_expires_at IS NULL`, bl
 }
 
 func TestCreateTemplateFromMemoOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	ctx := t.Context()
 	memo := f.document(t, f.space, "Source memo", "richtext", "standalone")
@@ -133,6 +135,7 @@ func residueBlueprint(kind string, data map[string]any) map[string]any {
 }
 
 func TestTemplateResidueBlueprint(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newCaptureFixture(t)
 	desc := residueBlueprint("post", map[string]any{"content_kind": "text", "settings": map[string]any{}, "response_policy": map[string]any{}})
 	imageDigest := fmt.Sprintf("%x", sha256.Sum256([]byte("png bytes")))
@@ -200,6 +203,7 @@ JOIN file src ON src.id=$2 AND src.content_hash=cp.content_hash WHERE e.parent_i
 }
 
 func TestTemplateResidueOfficeBlueprint(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	const office = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 	bytes := []byte("Blueprint Office bytes")
@@ -222,6 +226,7 @@ func TestTemplateResidueOfficeBlueprint(t *testing.T) {
 }
 
 func TestTemplateResidueSpaceBlueprint(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	board, image := f.contentfulStandaloneBoard(t)
 	var snapshot uuid.UUID

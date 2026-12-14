@@ -257,6 +257,7 @@ func (f *inviteFixture) facts(t *testing.T) []outboxFact {
 
 // An admin invites a user as member and lead; the user accepts and holds both roles and the space's room.
 func TestInviteThenAcceptGrantsMembershipAndRoom(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invitee, _ := inviteUser(t, f.pool, "Ivy Invitee")
 	require.False(t, f.canRead(t, invitee, f.room))
@@ -318,6 +319,7 @@ func TestInviteThenAcceptGrantsMembershipAndRoom(t *testing.T) {
 
 // A refusal and a cancellation both retire the invitee credential and grant nothing.
 func TestInviteRejectAndCancelRetireTheInvitation(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	rejecting, _ := inviteUser(t, f.pool, "Rex Rejecting")
 	cancelled, _ := inviteUser(t, f.pool, "Cal Cancelled")
@@ -353,6 +355,7 @@ func TestInviteRejectAndCancelRetireTheInvitation(t *testing.T) {
 // binding, is a RequestState value, so they never answer a state the API cannot name nor filter. Offers are not served
 // (TestRequestsNeverListAnOffer), so their machine is not.
 func TestRequestStatesAreRequestStateValues(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	rows, err := pool.Query(t.Context(), `SELECT (b).entity_kind::text,s.state FROM entity_type_config c
 	 CROSS JOIN unnest(c.lifecycle_bindings) b JOIN lifecycle_state s ON s.kind=(b).machine_kind
@@ -377,6 +380,7 @@ func TestRequestStatesAreRequestStateValues(t *testing.T) {
 // requests never lists an offer, a role-carrying one on the space included: no screen lists offers, as legacy,
 // while the space's invitation beside it is listed.
 func TestRequestsNeverListAnOffer(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invitee, _ := inviteUser(t, f.pool, "Ian Invitee")
 	sent := f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{invitee}})
@@ -414,6 +418,7 @@ func TestRequestsNeverListAnOffer(t *testing.T) {
 // createdBy as its actor face, with no UNAVAILABLE, in exactly two page statements (the second reads only the ids named
 // both ways), in one page statement for every invitation.
 func TestRequestNamingOneIDAsResourceAndActorAnswersBothFaces(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invitee, _ := inviteUser(t, f.pool, "Ike Invitee")
 	orgAdmin, _ := inviteUser(t, f.pool, "Orla Orgadmin")
@@ -469,6 +474,7 @@ func TestRequestNamingOneIDAsResourceAndActorAnswersBothFaces(t *testing.T) {
 // is no client event: an invitation whose machine declares one is still answered,
 // lists only its privileged events, and refuses the system edge as an event.
 func TestSystemEdgeIsNoClientEvent(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invitee, _ := inviteUser(t, f.pool, "Sid System")
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO lifecycle_transition(kind,from_state,event,to_state,privilege,control)
@@ -498,6 +504,7 @@ func TestSystemEdgeIsNoClientEvent(t *testing.T) {
 // Without INVITE nothing is written; an undeclared role and a malformed e-mail are refused; another actor
 // cannot answer an invitation addressed to someone else.
 func TestInviteRefusals(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	outsider, _ := inviteUser(t, f.pool, "Otto Outsider")
 	invitee, _ := inviteUser(t, f.pool, "Ivy Invitee")
@@ -523,6 +530,7 @@ func TestInviteRefusals(t *testing.T) {
 // E-mail targets: a registered user's address becomes an actor invitation, an unknown one a platform invitation
 // charged to both hourly invitation budgets.
 func TestInviteByEmail(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	known, _ := inviteUser(t, f.pool, "Kim Known")
 	var address string
@@ -575,6 +583,7 @@ func (f *inviteFixture) grant(t *testing.T, actor, resource uuid.UUID, roles ...
 // A subspace invitation by an admin of the parent joins the missing parent on acceptance (invited_to_parent,
 // f155 role.set.service.ts:2352-2422); an admin of the subspace alone cannot invite a non-member of the parent.
 func TestInviteToSubspaceJoinsTheParentChain(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	sub := f.subspace(t)
 	invitee, _ := inviteUser(t, f.pool, "Sue Subspace")
@@ -611,6 +620,7 @@ func TestInviteToSubspaceJoinsTheParentChain(t *testing.T) {
 // Organization outcomes: an organization that refuses space invitations, the lead-organization maximum and the
 // no-administrator advisory; an organization's invitation is answered by its administrator acting for it.
 func TestInviteOrganizations(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	orgAdmin, _ := inviteUser(t, f.pool, "Olga Orgadmin")
 	organization := func(name string) uuid.UUID { return inviteOrganization(t, f.pool, orgAdmin, name) }
@@ -658,6 +668,7 @@ func TestInviteOrganizations(t *testing.T) {
 // The lead maximum (two users, the creating admin holding one) refuses an invitation beyond it, pending ones counted;
 // an extra role whose maximum filled while the invitation waited is withheld on acceptance with role_limits.
 func TestInviteRoleLimits(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	first, _ := inviteUser(t, f.pool, "First Lead")
 	second, _ := inviteUser(t, f.pool, "Second Lead")
@@ -678,6 +689,7 @@ func TestInviteRoleLimits(t *testing.T) {
 // grants the entry role with member.joined.v1 origin direct; reject, reopen (membership.requested.v1 inbound) and
 // archive follow the declared machine; the applicant cannot approve itself.
 func TestApplicantCanWithdrawAndReapply(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
 	applicant, _ := inviteUser(t, f.pool, "Applicant")
@@ -700,6 +712,7 @@ func TestApplicantCanWithdrawAndReapply(t *testing.T) {
 }
 
 func TestApplicationEvents(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	application := func(applicant uuid.UUID) uuid.UUID {
 		id := uuid.Must(uuid.NewV7())
@@ -738,6 +751,7 @@ func TestApplicationEvents(t *testing.T) {
 // The invitee finds its invitation (and the joining preview) on the viewer, the admin sees the resource's requests;
 // an outsider sees neither.
 func TestPendingInvitationsAndRequests(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	sub := f.subspace(t)
 	invitee, _ := inviteUser(t, f.pool, "Pia Pending")
@@ -855,6 +869,7 @@ func TestPendingInvitationsAndRequests(t *testing.T) {
 // requests reads one gate, one listing, one view batch (records, the machine, the decisions) and one face batch,
 // whatever the page size.
 func TestRequestsBudget(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newInviteFixture(t)
 	actors := make([]uuid.UUID, 0, 12)
 	for i := range 12 {
@@ -882,6 +897,7 @@ func TestRequestsBudget(t *testing.T) {
 // The invite dialog's picker lists, by name, exactly the actors an invitation would be sent to: not members, not
 // already invited, faces visible; an actor without INVITE gets no picker.
 func TestInviteCandidates(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invited, _ := inviteUser(t, f.pool, "Candidate Invited")
 	open, _ := inviteUser(t, f.pool, "Candidate Open")
@@ -913,6 +929,7 @@ func TestInviteCandidates(t *testing.T) {
 // Promoted virtual contributors are listed first, then every candidate by name as before (legacy
 // library.service.ts:65-72 at 77fb57b60); a page of one crosses from the promoted to the unpromoted group exactly.
 func TestInviteCandidatesListPromotedFirst(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	_, account := inviteUser(t, f.pool, "P248 Mia")
 	amy, bob, zed := p248VirtualContributor(t, f.pool, account, f.admin, "P248 Amy"), p248VirtualContributor(t, f.pool, account, f.admin, "P248 Bob"),
@@ -973,6 +990,7 @@ func p248Promote(t *testing.T, pool *pgxpool.Pool, id uuid.UUID, promote bool) {
 // An acceptance that fails before commit (here the cumulative membership guard, the parent not joined)
 // leaves the request, its invitee credential and the outbox exactly as they were.
 func TestFailedAcceptanceLeavesNoPartialChange(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	sub := f.subspace(t)
 	invitee, _ := inviteUser(t, f.pool, "Fay Failed")
@@ -1006,6 +1024,7 @@ func TestFailedAcceptanceLeavesNoPartialChange(t *testing.T) {
 // invitable only when its (role, actor) row admits the invite entry mode; the
 // organization admin row does not admit it yet, so an organization invitation offering admin is NOT_ALLOWED.
 func TestInviteExistingHolderAndOrganizationExtraRole(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	self := f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{f.admin}, "roles": []string{"lead"}})
 	require.Equal(t, "ALREADY_MEMBER", self[0].Outcome)
@@ -1030,6 +1049,7 @@ func TestInviteExistingHolderAndOrganizationExtraRole(t *testing.T) {
 // An application to a subspace whose applicant lacks the parent membership is refused at commit (AKR04) until seed
 // lands combined_application_grant_allowed; nothing is applied.
 func TestSubspaceApplicationWithoutParentIsRefusedAtomically(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	sub := f.subspace(t)
 	applicant, _ := inviteUser(t, f.pool, "Pat Parentless")
@@ -1052,6 +1072,7 @@ func TestSubspaceApplicationWithoutParentIsRefusedAtomically(t *testing.T) {
 // Space.membership answers the viewer's standing from one read per operation: INVITED with the invitation and its
 // joining preview, MEMBER after accepting, APPLIED for an open application, NONE otherwise.
 func TestSpaceMembershipStatus(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invitee, _ := inviteUser(t, f.pool, "Sid Status")
 	applicant, _ := inviteUser(t, f.pool, "Abe Applicant")
@@ -1099,6 +1120,7 @@ func TestSpaceMembershipStatus(t *testing.T) {
 // An e-mail invitation resends immediately, a second resend inside 300 s is refused and charges nothing,
 // an actor invitation is no resend target, and an actor without INVITE cannot resend.
 func TestResendInvitation(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	outsider, _ := inviteUser(t, f.pool, "Otto Outsider")
 	invitee, _ := inviteUser(t, f.pool, "Ivy Invitee")

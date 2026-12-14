@@ -24,6 +24,7 @@ import (
 )
 
 func TestExplorerHTTPWholeOperationRefusal(t *testing.T) {
+	t.Parallel()
 	executable := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{}, Directives: resolver.Directives()})
 	server := graphadapter.NewServer(executable, false, false)
 	actor := uuid.New()
@@ -74,6 +75,7 @@ func (r *mountedReadRepository) ReadSubtreePage(ctx context.Context, query app.S
 }
 
 func TestDesignedNodeRootHTTPReachesReaderAndPreservesRefusal(t *testing.T) {
+	t.Parallel()
 	actor, target := uuid.New(), uuid.New()
 	repository := &mountedReadRepository{}
 	executable := generated.NewExecutableSchema(generated.Config{
@@ -106,6 +108,7 @@ func TestDesignedNodeRootHTTPReachesReaderAndPreservesRefusal(t *testing.T) {
 
 // The public configuration is read-only, so its four documents share one database.
 func TestPublicConfigOverHTTP(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	t.Run("registration legal links do not load unserved services", func(t *testing.T) { publicConfigLegalLinks(t, pool) })
 	t.Run("assistant choices", func(t *testing.T) { publicConfigAssistantChoices(t, pool) })

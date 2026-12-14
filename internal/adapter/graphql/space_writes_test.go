@@ -183,6 +183,7 @@ func (f *spaceWritesFixture) value(t *testing.T, query string, args ...any) (v a
 }
 
 func TestPinSubspaceNeedsUpdateOnTheParentOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	pin := func(caller, id uuid.UUID, pinned bool) spaceWriteResponse {
 		return f.do(t, caller, pinSubspaceDocument, map[string]any{"id": id, "pinned": pinned})
@@ -200,6 +201,7 @@ func TestPinSubspaceNeedsUpdateOnTheParentOverHTTP(t *testing.T) {
 }
 
 func TestReorderSubspacesNumbersAsLegacyOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	reorder := func(caller uuid.UUID, ids ...uuid.UUID) spaceWriteResponse {
 		return f.do(t, caller, reorderSubspacesDocument, map[string]any{"parent": f.space, "ids": ids})
@@ -231,6 +233,7 @@ func TestReorderSubspacesNumbersAsLegacyOverHTTP(t *testing.T) {
 }
 
 func TestSetSubspaceDefaultTemplateOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	set := func(caller, scope, template uuid.UUID) spaceWriteResponse {
 		return f.do(t, caller, setSubspaceDefaultDocument, map[string]any{"scope": scope, "template": template})
@@ -267,6 +270,7 @@ func TestSetSubspaceDefaultTemplateOverHTTP(t *testing.T) {
 }
 
 func TestUpdateSpaceSettingsSplitsFactsAndCoreKeysOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	update := func(caller uuid.UUID, settings map[string]any) spaceWriteResponse {
 		return f.do(t, caller, updateSettingsDocument, map[string]any{"id": f.space, "settings": settings})
@@ -311,6 +315,7 @@ func TestUpdateSpaceSettingsSplitsFactsAndCoreKeysOverHTTP(t *testing.T) {
 }
 
 func TestUpdateSpaceAboutRenamesContentRoomsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	update := func(caller uuid.UUID, about map[string]any, tags []string) spaceWriteResponse {
 		return f.do(t, caller, updateAboutDocument, map[string]any{"id": f.space, "about": about, "tags": tags})
@@ -332,6 +337,7 @@ func TestUpdateSpaceAboutRenamesContentRoomsOverHTTP(t *testing.T) {
 }
 
 func TestUpdateSpaceRefusalsAndWholeAttributesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	update := func(caller uuid.UUID, arguments string, variables map[string]any) spaceWriteResponse {
 		declared := `$id: UUID!`
@@ -412,6 +418,7 @@ const spacePageShellDocument = `query SpacePageShell($id: UUID!) {
 }`
 
 func TestSpacePageShellServesTheClientsDocumentOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	hash := sha256.Sum256([]byte("banner " + uuid.NewString()))
@@ -478,6 +485,7 @@ func TestSpacePageShellServesTheClientsDocumentOverHTTP(t *testing.T) {
 
 // Dashboard role filters constrain the roots before the reader expands their descendants.
 func TestDashboardActivityFiltersSelectedSpaceByRole(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,role,resource_id,issued_by)
  VALUES($1,'member',$2,$1)`, f.member, f.first)

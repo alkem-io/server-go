@@ -72,6 +72,7 @@ type membersPageResult struct {
 // members: 500 per request through its own limit, totalCount from the members
 // statement beside its admission row on every page, empty continuations included, and 501 or 0 refused.
 func TestMembersPage500OverHTTP(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newCreateSpaceFixture(t)
 	configuration := f.pool.Config().Copy()
 	configuration.ConnConfig.Tracer = postgres.SQLTracer{}
@@ -151,6 +152,7 @@ func TestMembersPage500OverHTTP(t *testing.T) {
 // The complete authorized lists behind the community export: a 1,200-member
 // roster and 600 requests walked to the end at their limits, each row once; User.email only under READ_USER_PII.
 func TestRosterAndRequestsWalkComplete(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role)
  SELECT (create_user_graph(NULL,'walk-'||g||'-'||gen_random_uuid()||'@test.invalid','Walk','Member','Walk Member '||g)->>'user_id')::uuid,$1,'member'
