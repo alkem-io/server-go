@@ -21,7 +21,9 @@ case $1 in
     graphql) echo "COVERAGE_PACKAGES=$graphql" ;;
     rest)
         excluded=$(printf '%s\n' "$core" "$postgres" "$graphql" ./cmd/file/trust-gateway/e2e)
-        packages=$(bash scripts/go-packages.sh | grep -vxF "$excluded" | paste -sd' ')
-        echo "COVERAGE_PACKAGES=$packages" ;;
+        packages=$(bash scripts/go-packages.sh | grep -vxF "$excluded" | paste -sd' ' -)
+        echo "COVERAGE_PACKAGES=$packages"
+        # shellcheck disable=SC2086 # a list of package paths
+        echo "COVERAGE_PARALLEL=$(python3 -B tools/gates/service_free.py $packages)" ;;
     *) echo "test-shard: unknown shard $1" >&2; exit 2 ;;
 esac
