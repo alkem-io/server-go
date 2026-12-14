@@ -17,9 +17,7 @@ func IntegrationLatencyReportOnly() bool       { return os.Getenv("LATENCY_REPOR
 func IntegrationLatencyCredentials() string    { return os.Getenv("LATENCY_CREDENTIALS") }
 func IntegrationBootEvidenceDirectory() string { return os.Getenv("BOOT_EVIDENCE_DIR") }
 
-// IntegrationDB is the database configuration of the live-database tests. A test pool opens one connection up front,
-// not the sixteen a serving Core keeps warm: every test has its own database, so the floor multiplies by the tests
-// that run at once.
+// IntegrationDB is the database configuration of the live-database tests.
 func IntegrationDB() DB {
-	return DB{URL: IntegrationDatabaseURL(), TransactionTimeout: integrationTransactionTimeout, PoolMin: 1}
+	return DB{URL: IntegrationDatabaseURL(), TransactionTimeout: integrationTransactionTimeout}
 }

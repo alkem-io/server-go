@@ -23,8 +23,18 @@ import (
 var TestPoolProbe func(*testing.T, *pgxpool.Config, bool)
 var TestDatabaseSetup func(context.Context, *pgx.Conn, string) error
 
-func PoolConfig(t *testing.T) (*pgxpool.Config, error) {
+// integrationPool is the pool of a test database. It opens one connection up front, not the sixteen a serving Core
+// keeps warm: every test has its own database, so the floor multiplies by the tests that run at once.
+func integrationPool() (*pgxpool.Config, error) {
 	cfg, err := config.IntegrationDB().PoolConfig()
+	if err == nil {
+		cfg.MinConns = 1
+	}
+	return cfg, err
+}
+
+func PoolConfig(t *testing.T) (*pgxpool.Config, error) {
+	cfg, err := integrationPool()
 	if err == nil && TestPoolProbe != nil {
 		TestPoolProbe(t, cfg, false)
 	}
@@ -64,7 +74,7 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 	t.Helper()
 	url := config.IntegrationDatabaseURL()
 	require.NotEmpty(t, url, "DATABASE_URL required")
-	configuration, err := config.IntegrationDB().PoolConfig()
+	configuration, err := integrationPool()
 	require.NoError(t, err)
 	maintenance := configuration.ConnConfig.Copy()
 	maintenance.Database = "postgres"
