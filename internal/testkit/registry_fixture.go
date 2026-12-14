@@ -2,6 +2,7 @@ package testkit
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
@@ -62,8 +64,6 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 	t.Helper()
 	url := config.IntegrationDatabaseURL()
 	require.NotEmpty(t, url, "DATABASE_URL required")
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	configuration, err := config.IntegrationDB().PoolConfig()
 	require.NoError(t, err)
 	maintenance := configuration.ConnConfig.Copy()
@@ -71,6 +71,13 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 	admin, err := pgx.ConnectConfig(ctx, maintenance)
 	require.NoError(t, err)
 	defer closeFixtureConnection(ctx, t, admin)
+	template := ""
+	if initialized {
+		// A fixture that has to build the template does so outside the budget of its own copy.
+		template = registryTemplate(ctx, t, admin, configuration)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	name := "registry_fixture_" + uuid.New().String()
 	quoted := pgx.Identifier{name}.Sanitize()
 	t.Cleanup(func() {
@@ -84,7 +91,7 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 	})
 	statement := "CREATE DATABASE " + quoted
 	if initialized {
-		statement += " TEMPLATE " + registryTemplate(ctx, t, admin, configuration)
+		statement += " TEMPLATE " + template
 	}
 	_, err = admin.Exec(ctx, statement)
 	require.NoError(t, err)
@@ -112,6 +119,8 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 // build at once, the first rename publishes, and a failed rename is success once the name exists.
 func registryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, cfg *pgxpool.Config) string {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 	fingerprint, err := migrations.Fingerprint()
 	require.NoError(t, err)
 	name := "registry_template_" + fingerprint[:16]
@@ -120,11 +129,33 @@ func registryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, cfg *p
 		return exists
 	}
 	if !published() {
-		if err := buildRegistryTemplate(ctx, t, admin, cfg, name); err != nil && !published() {
+		err := buildRegistryTemplate(ctx, t, admin, cfg, name)
+		if err == nil {
+			dropStaleRegistryTemplates(ctx, t, admin, name)
+		} else if !published() {
 			require.NoError(t, err)
 		}
 	}
 	return pgx.Identifier{name}.Sanitize()
+}
+
+// dropStaleRegistryTemplates removes the templates of earlier migrations and the build databases that interrupted
+// builds left, which otherwise pile up on a long-lived server. One that a session still uses is left for the next build.
+func dropStaleRegistryTemplates(ctx context.Context, t *testing.T, admin *pgx.Conn, current string) {
+	t.Helper()
+	rows, err := admin.Query(ctx, `SELECT datname FROM pg_database
+ WHERE (datname LIKE 'registry\_template\_%' OR datname LIKE 'registry\_build\_%') AND datname<>$1`, current)
+	require.NoError(t, err)
+	stale, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	for _, name := range stale {
+		_, err := admin.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize())
+		var refused *pgconn.PgError
+		if errors.As(err, &refused) && refused.Code == "55006" {
+			continue
+		}
+		require.NoError(t, err)
+	}
 }
 
 // buildRegistryTemplate migrates a build database and publishes it under name only once it is closed to connections,
