@@ -3,7 +3,7 @@
 # Requires DATABASE_URL (migration-loaded PG18), NATS_URL and REDIS_ADDR — a skipped suite is not coverage.
 # Usage: scripts/coverage.sh [--check]   (--check fails below coverage.baseline; target 95%)
 # COVERAGE_BINARY_DIRS optionally adds native Go binary coverage from real process witnesses.
-# COVERAGE_PACKAGES and COVERAGE_RUN narrow the run to one CI shard (default: active packages except the
+# COVERAGE_PACKAGES with COVERAGE_RUN or COVERAGE_SKIP narrow the run to one CI shard (default: active packages except the
 # trust-gateway e2e).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -26,7 +26,8 @@ case " ${GOFLAGS:-} " in *" -p=1 "*)
 esac
 # shellcheck disable=SC2086 # PACKAGES is a list of package paths
 python3 -B tools/gates/evaluator_pending.py go "$EVENTS" \
-  go test "${BUILD[@]}" -timeout=30m -json -coverprofile="$OUT" ${COVERAGE_RUN:+-run "$COVERAGE_RUN"} $PACKAGES \
+  go test "${BUILD[@]}" -timeout=30m -json -coverprofile="$OUT" ${COVERAGE_RUN:+-run "$COVERAGE_RUN"} \
+  ${COVERAGE_SKIP:+-skip "$COVERAGE_SKIP"} $PACKAGES \
   || { echo "coverage: tests failed — see $EVENTS and ${OUT%.out}.err"; exit 1; }
 python3 - "$EVENTS" <<'PY' || exit 1
 import sys, json

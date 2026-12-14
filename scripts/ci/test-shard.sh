@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 # Prints COVERAGE_PACKAGES and COVERAGE_RUN (for $GITHUB_ENV) selecting one shard of scripts/coverage.sh.
-# The tests of cmd/core are dealt alternately by name into two shards; `rest` is every active package not named by
-# another shard.
+# Prints COVERAGE_SKIP in place of COVERAGE_RUN for core-2. core-1 runs every other test of cmd/core by name and
+# core-2 skips exactly those, so a test the name pattern does not see still runs, in core-2. `rest` is every active
+# package not named by another shard.
 set -euo pipefail
 core=./cmd/core
 heavy=(./internal/adapter/postgres ./internal/adapter/graphql)
+# The names of every other test of the package $1, joined for a go test pattern.
 half() {
     local names
-    names=$(sed -nE 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' "$1"/*_test.go | sort | awk -v i="$2" 'NR % 2 == i' | paste -sd'|')
+    names=$(sed -nE 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' "$1"/*_test.go | sort | awk 'NR % 2 == 1' | paste -sd'|' -)
     test -n "$names"
-    echo "COVERAGE_PACKAGES=$1"
-    echo "COVERAGE_RUN=^($names)\$"
+    echo "$names"
 }
 case $1 in
-    core-1) half "$core" 1 ;;
-    core-2) half "$core" 0 ;;
+    core-1) printf 'COVERAGE_PACKAGES=%s\nCOVERAGE_RUN=^(%s)$\n' "$core" "$(half "$core")" ;;
+    core-2) printf 'COVERAGE_PACKAGES=%s\nCOVERAGE_SKIP=^(%s)$\n' "$core" "$(half "$core")" ;;
     postgres-graphql) echo "COVERAGE_PACKAGES=${heavy[*]}" ;;
     rest)
         excluded=$(printf '%s\n' "$core" "${heavy[@]}" ./cmd/file/trust-gateway/e2e)
