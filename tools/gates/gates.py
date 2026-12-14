@@ -391,7 +391,7 @@ def gate_released_migrations(ctx):
     release = next((tag for tag in tags if re.fullmatch(r'v\d+\.\d+\.\d+', tag)), None)
     if release is None:
         raise g.GateError('no stable release tag in the base history; fetch the release tags')
-    pattern = re.compile(r'migrations/(\d+)_[^/]+\.(?:up|down)\.sql')
+    pattern = re.compile(r'migrations/([0-9]+)_[^/]*\.(?:up|down)\.sql')
     released = g.git('ls-tree', '-r', '-z', '--name-only', release, '--', 'migrations').split('\0')
     last = max(int(match[1]) for path in released if (match := pattern.fullmatch(path)))
     changes = g.git('diff', *g.cached(), '--name-only', '--no-renames', '-z', release, '--', 'migrations').split('\0')

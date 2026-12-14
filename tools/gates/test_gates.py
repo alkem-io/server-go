@@ -130,7 +130,7 @@ class ReleasedMigrationProbes(Fixture):
         self.gates('released-migrations', ok=True)
         self.write(first, 'SELECT 1;\r\n')
         (self.root / down).unlink()
-        reused = 'migrations/0001_replacement.up.sql'
+        reused = 'migrations/0001_.up.sql'
         self.write(reused, 'SELECT 3;\n')
         result = self.gates('released-migrations', ok=False)
         for path in (first, down, reused):

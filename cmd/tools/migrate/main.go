@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,7 +18,17 @@ import (
 func main() {
 	database := flag.String("database", "", "database connection URL")
 	timeout := flag.Duration("timeout", 0, "initialization deadline")
+	fingerprints := flag.Bool("fingerprints", false, "print the embedded migration fingerprints in version order")
 	flag.Parse()
+	if *fingerprints {
+		stamps, err := migrations.Fingerprints()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(strings.Join(stamps, "\n"))
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, config.DB{URL: *database, TransactionTimeout: *timeout})
 	stop()

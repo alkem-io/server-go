@@ -24,11 +24,24 @@ import (
 )
 
 func Fingerprint() (string, error) {
-	chain, err := stamps(FS)
+	fingerprints, err := Fingerprints()
 	if err != nil {
 		return "", err
 	}
-	return chain[len(chain)-1].digest, nil
+	return fingerprints[len(fingerprints)-1], nil
+}
+
+// Fingerprints lists the embedded chain prefixes in migration order.
+func Fingerprints() ([]string, error) {
+	chain, err := stamps(FS)
+	if err != nil {
+		return nil, err
+	}
+	fingerprints := make([]string, len(chain))
+	for i, stamp := range chain {
+		fingerprints[i] = stamp.digest
+	}
+	return fingerprints, nil
 }
 
 type SchemaReader interface {
