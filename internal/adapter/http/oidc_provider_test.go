@@ -626,6 +626,66 @@ func TestOIDCConsentGrantsTheDeclaredSetWithOnlyIntendedClaims(t *testing.T) {
 	require.Equal(t, "access_denied", h.hydra.rejected["C3"].Error, "a requested audience is never mirrored")
 }
 
+func TestOIDCHydraManagedClientUsesTheLegacyGrant(t *testing.T) {
+	h := newOIDCHarness(t)
+	require.NoError(t, h.svc.EnsureProvisioned(t.Context()))
+	subject, cookie := h.user("external-client@example.test")
+	actor, err := h.identity.Linked(t.Context(), subject)
+	require.NoError(t, err)
+	const id = "deployment-managed-client"
+	h.hydra.clients[id] = map[string]any{
+		"client_id": id, "scope": "openid profile email offline_access alkemio",
+		"audience": []string{"external-api", "also-allowed"}, "token_endpoint_auth_method": "client_secret_basic",
+	}
+	client := h.storedClient(id)
+	creates := h.hydra.creates
+	h.hydra.logins["external"] = app.HydraLoginRequest{Client: client}
+	result := h.do(http.MethodGet, "/api/oidc/login?login_challenge=external", cookie, nil)
+	require.Equal(t, "https://hydra.test/login/accept?external", result.header.Get("Location"))
+	require.Equal(t, subject.String(), h.hydra.accepted["external"]["subject"])
+
+	scopes, aud := []string{"openid", "email", "alkemio"}, []string{"external-api"}
+	h.consent("external-consent", app.HydraConsentRequest{Subject: subject, Client: client,
+		RequestedScope: scopes, RequestedAudience: aud, ACR: "aal2"})
+	accepted := h.hydra.accepted["external-consent"]
+	require.Equal(t, []any{"openid", "email", "alkemio"}, accepted["grant_scope"])
+	require.Equal(t, []any{"external-api"}, accepted["grant_access_token_audience"])
+	session := accepted["session"].(map[string]any)
+	idToken := session["id_token"].(map[string]any)
+	access := session["access_token"].(map[string]any)
+	require.Equal(t, "external-client@example.test", idToken["email"])
+	require.Equal(t, "Ada Lovelace", idToken["display_name"])
+	require.Equal(t, "Ada", idToken["given_name"])
+	require.Equal(t, true, idToken["email_verified"])
+	require.Equal(t, actor.String(), idToken[app.ClaimActorID])
+	require.Equal(t, actor.String(), access[app.ClaimActorID])
+	require.Equal(t, subject.String(), access["identity_id"])
+	require.Equal(t, "aal2", access[app.ClaimACR])
+	require.NotContains(t, access, "email_verified")
+	require.Equal(t, "external-client@example.test", access["traits"].(map[string]any)["email"])
+	require.Equal(t, http.StatusNoContent, h.hook(id, "authorization_code", subject, &actor, nil, nil).status)
+	require.Equal(t, http.StatusNoContent, h.hook(id, "refresh_token", subject, &actor, scopes, aud).status)
+
+	require.Equal(t, http.StatusForbidden, h.hook(id, "refresh_token", uuid.New(), nil, scopes, aud).status)
+	rebound := uuid.New()
+	result = h.hook(id, "refresh_token", subject, &rebound, scopes, aud)
+	require.Equal(t, http.StatusOK, result.status, string(result.body))
+	var updated struct{ Session app.HydraSessionIn }
+	require.NoError(t, json.Unmarshal(result.body, &updated))
+	require.Equal(t, actor.String(), updated.Session.AccessToken[app.ClaimActorID])
+	require.Equal(t, actor.String(), updated.Session.IDToken[app.ClaimActorID])
+
+	h.consent("profile-only", app.HydraConsentRequest{Subject: subject, Client: client, RequestedScope: []string{"openid"}})
+	profile := h.hydra.accepted["profile-only"]["session"].(map[string]any)
+	require.NotContains(t, profile["id_token"], app.ClaimActorID)
+	require.NotContains(t, profile["access_token"], app.ClaimActorID)
+	require.Equal(t, http.StatusNoContent, h.hook(id, "refresh_token", subject, nil, []string{"openid"}, nil).status)
+	require.Equal(t, creates, h.hydra.creates, "Core does not provision the deployment's client")
+
+	delete(h.hydra.clients, id)
+	require.Equal(t, http.StatusForbidden, h.hook(id, "refresh_token", subject, &actor, scopes, aud).status)
+}
+
 // The device grammar under test is the seeded matrix-device row's device_pattern (generated 0001 loaded by
 // testkit.RegistryDatabase, read by core's declaration reader) — not a literal in this file.
 func TestOIDCMatrixConsentPolicyOnEveryPath(t *testing.T) {
