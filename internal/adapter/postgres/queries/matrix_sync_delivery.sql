@@ -41,6 +41,23 @@ WHERE stored.entity_id = expired.entity_id AND stored.actor_id = expired.entity_
   AND stored.attribute_type_id = sqlc.arg(purpose)::uuid AND stored.state_key = expired.state_key
   AND stored.updated_at = expired.updated_at;
 
+-- name: NotifyMatrixPresence :exec
+-- A waiting sync re-reads presence only when it wakes. Hint the actor's own syncs and each conversation it is a
+-- member of: a peer's sync is subscribed to every conversation room it shares with the actor.
+SELECT pg_notify('native_stream', hint.id::text)
+FROM (
+  SELECT bound_actor() AS id
+  UNION
+  SELECT c.resource_id
+  FROM credential c
+  JOIN room r ON r.id = c.resource_id AND r.kind IN ('direct', 'group')
+  JOIN entity e ON e.id = r.id
+  JOIN entity parent ON parent.id = e.parent_id AND parent.entity_type = 'messaging'
+  WHERE c.actor_id = bound_actor() AND c.resource_type = 'room'
+    AND c.role::text IN ('member', 'admin')
+    AND (c.expires_at IS NULL OR c.expires_at > now())
+) hint;
+
 -- name: NativeMatrixPeerPresence :many
 WITH recent AS MATERIALIZED (
     SELECT a.actor_id, a.value, a.updated_at
