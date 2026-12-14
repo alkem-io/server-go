@@ -624,6 +624,9 @@ func TestRetireCatalogueAndTemplatesThroughPublicGraphQL(t *testing.T) {
 			// Retire POST first so its default bindings in both spaces are still live when it goes.
 			for _, kind := range []string{"post", "space", "document", "response_default", "guidelines", "classification"} {
 				t.Run("deleteTemplate/"+kind, func(t *testing.T) {
+					require.Equal(t, []string{"FORBIDDEN"}, f.deleteNode(t, f.outsider, templates[kind], "deleteTemplate"))
+					require.Equal(t, []string{"FORBIDDEN"}, f.deleteNode(t, entity.AnonymousActorID, templates[kind], "deleteTemplate"))
+					require.Equal(t, "template", kindOf(templates[kind]), "a refused delete leaves the template")
 					require.Empty(t, f.deleteNode(t, f.admin, templates[kind], "deleteTemplate"))
 					for _, id := range owned[kind] {
 						require.Equal(t, "tombstone", kindOf(id))
