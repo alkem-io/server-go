@@ -102,6 +102,11 @@ func TestReplaceDocumentKeepsTheOfficeFile(t *testing.T) {
 	var ignored any
 	require.Equal(t, []string{"UNAVAILABLE"}, f.call(t, f.admin, `mutation($id:UUID!){
  replaceDocument(id:$id,sourceDocument:$id){id}}`, map[string]any{"id": f.whiteboard}, &ignored))
+	// The admin's UNAVAILABLE shows the gate was passed, so these two codes can only come from the gate.
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.member, `mutation($id:UUID!){
+ replaceDocument(id:$id,sourceDocument:$id){id}}`, map[string]any{"id": f.whiteboard}, &ignored), "a reader without UPDATE")
+	require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.outsider, `mutation($id:UUID!){
+ replaceDocument(id:$id,sourceDocument:$id){id}}`, map[string]any{"id": f.whiteboard}, &ignored), "a caller without READ")
 	require.Equal(t, []string{"VALIDATION"}, f.call(t, f.admin, `mutation($id:UUID!){
  replaceDocument(id:$id,sourceDocument:$id){id}}`, map[string]any{"id": f.office}, &ignored))
 	require.Equal(t, []string{"VALIDATION"}, f.call(t, f.admin, `mutation($id:UUID!){
