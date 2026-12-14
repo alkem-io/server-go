@@ -13,12 +13,14 @@ VALUES (bound_actor(), bound_actor(), sqlc.arg(kind)::uuid, sqlc.arg(key)::uuid:
 ON CONFLICT (entity_id, actor_id, attribute_type_id, state_key) DO NOTHING;
 
 -- name: UpdateMatrixDelivery :execrows
+-- The compare-and-set guards what a sync delivered, not the presence mode: a sync's set_presence and a presence
+-- PUT on the same device both write that mode, and the later writer wins without superseding the other request.
 UPDATE entity_actor_attribute
 SET value = COALESCE(sqlc.narg(value)::jsonb, value), updated_at = now()
 WHERE entity_id = bound_actor() AND actor_id = bound_actor()
   AND attribute_type_id = sqlc.arg(purpose)::uuid
   AND state_key = sqlc.arg(delivery_key)::uuid::text
-  AND value = sqlc.arg(previous)::jsonb
+  AND value - 'presence' = sqlc.arg(previous)::jsonb - 'presence'
   AND COALESCE(to_timestamp((value->>'expires_at_unix')::double precision),
         updated_at + make_interval(secs => sqlc.arg(idle_seconds)::double precision)) > statement_timestamp();
 
@@ -40,6 +42,23 @@ USING expired
 WHERE stored.entity_id = expired.entity_id AND stored.actor_id = expired.entity_id
   AND stored.attribute_type_id = sqlc.arg(purpose)::uuid AND stored.state_key = expired.state_key
   AND stored.updated_at = expired.updated_at;
+
+-- name: NotifyMatrixPresence :exec
+-- A waiting sync re-reads presence only when it wakes. Hint the actor's own syncs and each conversation it is a
+-- member of: a peer's sync is subscribed to every conversation room it shares with the actor.
+SELECT pg_notify('native_stream', hint.id::text)
+FROM (
+  SELECT bound_actor() AS id
+  UNION
+  SELECT c.resource_id
+  FROM credential c
+  JOIN room r ON r.id = c.resource_id AND r.kind IN ('direct', 'group')
+  JOIN entity e ON e.id = r.id
+  JOIN entity parent ON parent.id = e.parent_id AND parent.entity_type = 'messaging'
+  WHERE c.actor_id = bound_actor() AND c.resource_type = 'room'
+    AND c.role::text IN ('member', 'admin')
+    AND (c.expires_at IS NULL OR c.expires_at > now())
+) hint;
 
 -- name: NativeMatrixPeerPresence :many
 WITH recent AS MATERIALIZED (
