@@ -148,11 +148,11 @@ Run `make <target>` from the repository root.
 | `drift-checks` | Fails when any generated file differs from what its generator produces. |
 | `check-gates` | All source gates that need no database. |
 | `check-gate-selftests` | Unit tests of the gate scripts in `tools/gates`. |
-| `schema-check` | Loads the schema into a throwaway PostgreSQL and runs the guard checks. |
+| `schema-check` | Compares the applied migrations with the schema and seed rows in a disposable database, then runs the guards. |
 | `vips-check` | Builds, vets, lints and tests the `vips`-tagged code with CGO. |
-| `migrate-up` | Applies the embedded migration. Requires `MIGRATE_TIMEOUT` (for example `30s`) and uses `DATABASE_URL`. |
+| `migrate-up` | Applies pending embedded migrations. Requires `MIGRATE_TIMEOUT` (for example `30s`) and uses `DATABASE_URL`. |
 | `migrate-version` | Prints the version and dirty flag from `schema_migrations`. |
-| `migrate-down`, `migrate-down-all`, `migrate-create` | Refused with an explanation: the schema is one generated migration. |
+| `migrate-down`, `migrate-down-all`, `migrate-create` | Refused. Write the next numbered up SQL file by hand. |
 | `docker`, `docker-collaboration`, `build-collaboration` | Build the Core image, the Collaboration image and the Collaboration binary. |
 | `dev-up`, `dev-down` and variants | The development stack, described above. |
 | `poc-seed`, `poc-fixtures` | Load the proof-of-concept seed and client fixtures from `bench/etl` and `bench/fixtures`. |
@@ -163,15 +163,15 @@ Generated files are never edited by hand. Change the source, run the generator, 
 
 | Generator | Source of truth | Output |
 |---|---|---|
-| `make gen-migration` (`cmd/tools/gen-migration`) | `db/schema.sql`, the TSV row files under `db/seed/`, `db/seed/platform/bootstrap/` | the seed section inside `db/schema.sql`, `migrations/0001_initial.up.sql`, `migrations/0001_initial.down.sql`, `internal/bootstrap/catalog.gen.go` |
+| `make gen-migration` (`cmd/tools/gen-migration`) | `db/schema.sql`, the TSV row files under `db/seed/`, `db/seed/platform/bootstrap/` | the seed section inside `db/schema.sql` and `internal/bootstrap/catalog.gen.go` |
 | `make gen-registry` (`cmd/tools/gen-registry`) | row files under `db/seed/` (post kinds, attribute types, entity types) | `internal/kind/registry.gen.go` |
 | `make gen-privileges` (`cmd/tools/gen-privileges`) | the `authz_privilege` enum in `db/schema.sql` | `internal/domain/credential/privilege.gen.go` (one `credential.Privilege` accessor function per label) |
 | `make gen-connections` (`cmd/tools/gen-connections`) | `cmd/tools/gen-connections/manifest.txt`, one paginated type name per line | `internal/adapter/graphql/schema/connections.gen.graphql` (Relay connection and edge types) |
 | `make sqlc` | `internal/adapter/postgres/page_queries/*.sql.in` and `*.sql.tmpl` (rendered first by `cmd/tools/gen-page-reads` into `queries/`), `internal/adapter/postgres/queries/*.sql`, the schema in `migrations/` | `internal/adapter/postgres/sqlc/` |
 | `make gqlgen` (`tools/gqlgen`, configured by `gqlgen.yml`) | `internal/adapter/graphql/schema/*.graphql` | `internal/adapter/graphql/generated/generated.go`, `internal/adapter/graphql/model/models_gen.go` |
 
-The order in `make generate` matters: sqlc reads its schema from `migrations/`, so the migration must be
-regenerated before sqlc runs, and gqlgen reads the generated connection types.
+Add the migration SQL before running `make generate`. sqlc reads the migration files and gqlgen reads the
+generated connection types.
 
 ### Drift check
 
@@ -181,16 +181,16 @@ CI runs the same target.
 
 ## Database lifecycle
 
-### One generated migration
+### Append-only migrations
 
 `db/schema.sql` is the canonical schema. It holds the DDL (tables, types, functions, triggers, the native
 extension) and a generated seed section between the markers `-- BEGIN GENERATED SEED` and `-- END GENERATED
 SEED`.
 
-`make gen-migration` renders the seed section from the row files in `db/seed/` and writes the whole file as
-the single migration `migrations/0001_initial.up.sql`. The down migration drops and recreates the `public`
-schema. To change the schema, edit `db/schema.sql` or a row file and run `make gen-migration`; never edit the
-files in `migrations/`.
+`make gen-migration` renders the seed section from the row files in `db/seed/` and refreshes the bootstrap
+catalogue. For a structural or declaration change, update those sources and add the next numbered
+`migrations/NNNN_description.up.sql` file. Keep released migrations byte-for-byte unchanged. Put a new enum
+label and the first SQL that uses it in two successive migrations so PostgreSQL can commit the label first.
 
 ### Seed tables in `db/seed`
 
@@ -216,11 +216,10 @@ make migrate-up DATABASE_URL='postgres://…' MIGRATE_TIMEOUT=30s
 This runs `cmd/tools/migrate`, which applies the migrations embedded in the `migrations` package through
 golang-migrate. The same binary is shipped as the `migration` image.
 
-Each applied version leaves a stamp in the comment of the `public` schema: a SHA-256 digest over every
-migration body up to that version (`migrations/ledger.go`). Core does not migrate. At startup it compares the
-stamp with the fingerprint of its own embedded migrations and refuses to start on a mismatch
-(`migrations.Check`, called from `cmd/core/boot.go`). Because the initial migration is regenerated in place
-when the schema changes, a database created from an older schema fails this check and has to be recreated.
+Each version commits its SQL, clean version row and cumulative SHA-256 fingerprint in one transaction
+(`migrations/runner.go`). A failed version leaves the last committed version intact so the migrator can be
+retried. Run migrations before starting the new Core. Core verifies the fingerprint in the `public` schema
+comment against its embedded chain and refuses to start on a mismatch.
 
 ### The Go seed in Core
 
@@ -431,12 +430,11 @@ through the end of the file).
 
 ### Schema check
 
-`make schema-check` (`scripts/schema-check.sh`) needs Docker, or `LEDGER_DB` set to `psql` arguments for an
-existing server. It:
+`make schema-check` (`scripts/schema-check.sh`) uses Docker or a disposable PostgreSQL database URL supplied
+in `LEDGER_DB`. It recreates the `public` schema during the comparison.
 
-1. verifies the migration is current (`gen-migration -check`);
-2. starts a throwaway PostgreSQL with the native extension and loads
-   `db/schema.sql` in a single transaction;
+1. verifies generated declarations are current with `gen-migration -check`;
+2. compares schema dumps from `db/schema.sql` and from applying the full embedded migration chain;
 3. checks that every seeded table equals its row file and every instance table
    is empty, then runs the assertions in `db/guard-checks.sql`;
 4. reruns the guard file with one assertion flipped to false and requires that
@@ -539,5 +537,5 @@ sub-services keep their own `config` packages under `cmd/`.
 
 **Generated code is never edited.** Files under `internal/adapter/postgres/sqlc/`,
 `internal/adapter/graphql/generated/`, `internal/adapter/graphql/model/models_gen.go`, `*.gen.go`,
-`connections.gen.graphql` and `migrations/0001_initial.*.sql` are generator output. The drift check fails any
+`connections.gen.graphql` are generator output. The drift check fails any
 change that does not come from their sources.

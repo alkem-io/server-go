@@ -61,6 +61,8 @@ if name == 'psql':
     query = args[args.index('-c') + 1] if '-c' in args else sys.stdin.read()
     if 'current_database()' in query:
         print('fixture')
+    elif 'link_protocol_role(' in query:
+        print('00000000-0000-0000-0000-000000000001|00000000-0000-0000-0000-000000000002|00000000-0000-0000-0000-000000000003')
     elif 'false AND' in query:
         if not control.get('false_guard_passes'):
             print('ERROR: assertion failed: fixture', file=sys.stderr)
@@ -92,7 +94,7 @@ class CandidateTreeChecks(unittest.TestCase):
             dest = self.root / path
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO / path, dest)
-        for tool in ('go', 'sqlc', 'psql'):
+        for tool in ('go', 'sqlc', 'psql', 'pg_dump'):
             self.write('bin/' + tool, COMMAND)
             (self.root / 'bin' / tool).chmod(0o755)
         self.env['PATH'] = str(self.root / 'bin') + os.pathsep + self.env['PATH']

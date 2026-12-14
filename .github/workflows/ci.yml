@@ -161,7 +161,7 @@ jobs:
             /tmp/alkemio-go-mod
           key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
           restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
-      - run: LEDGER_DB="-h postgres -U x -d schema_check" PGPASSWORD=x bash scripts/schema-check.sh
+      - run: LEDGER_DB="postgres://x:x@postgres/schema_check?sslmode=disable" bash scripts/schema-check.sh
         if: ${{ steps.docs.outputs.heavy == 'true' }}
       - name: Stop native PostgreSQL
         if: ${{ always() && steps.docs.outputs.heavy == 'true' }}

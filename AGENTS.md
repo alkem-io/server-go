@@ -75,10 +75,11 @@ tests. A new root query also gets a row in `db/budgets.tsv`; tests assert it wit
 Most of these are enforced by a gate or the linter. Follow them from the start instead of meeting the gate.
 
 1. **Never edit generated files.** That covers `internal/adapter/postgres/sqlc/`,
-   `internal/adapter/graphql/generated/`, `model/models_gen.go`, `*.gen.go`, `connections.gen.graphql` and
-   everything in `migrations/`. Change the source and run the generator.
-2. **One generated migration.** The schema source is `db/schema.sql` with the row files in `db/seed/`.
-   `make migrate-create`, `migrate-down` and `migrate-down-all` are refused by design.
+   `internal/adapter/graphql/generated/`, `model/models_gen.go`, `*.gen.go` and `connections.gen.graphql`.
+   Change the source and run the generator.
+2. **Append-only migrations.** Update `db/schema.sql` or the row files in `db/seed/` and add a numbered
+   up migration for each schema or declaration change. Released files are immutable. Each version commits its
+   SQL, fingerprint and version row in one transaction. `make migrate-down` and `migrate-down-all` are refused.
 3. **Layer boundaries.** `internal/app/` imports no adapter. `internal/domain/` and `internal/kind/` import
    neither adapters nor `internal/app/`. The generated `sqlc` package is imported only inside
    `internal/adapter/postgres/`.

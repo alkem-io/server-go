@@ -117,6 +117,26 @@ class Fixture(unittest.TestCase):
         return out
 
 
+class ReleasedMigrationProbes(Fixture):
+    def test_release_files_may_only_be_extended(self):
+        first = 'migrations/0001_initial.up.sql'
+        down = 'migrations/0001_initial.down.sql'
+        self.write(first, 'SELECT 1;\n')
+        self.write(down, 'SELECT 0;\n')
+        self.commit('release')
+        self.git('tag', 'v1.2.0')
+        self.branch('candidate')
+        self.write('migrations/0002_next.up.sql', 'SELECT 2;\n')
+        self.gates('released-migrations', ok=True)
+        self.write(first, 'SELECT 1;\r\n')
+        (self.root / down).unlink()
+        reused = 'migrations/0001_replacement.up.sql'
+        self.write(reused, 'SELECT 3;\n')
+        result = self.gates('released-migrations', ok=False)
+        for path in (first, down, reused):
+            self.assertIn(path, result)
+
+
 class SQLPlanBaselineProbes(Fixture):
     def test_existing_baseline_may_only_shrink(self):
         baseline = 'internal/adapter/postgres/sql-plan-baseline.tsv'

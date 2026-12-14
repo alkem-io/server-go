@@ -163,7 +163,7 @@ func migrationDriver(ctx context.Context, pool *pgxpool.Pool, timeout time.Durat
 		return nil, nil, errors.Join(err, closeFailed())
 	}
 	// golang-migrate uses background contexts for metadata queries; its backend must be canceled too.
-	driver, err := migrationpgx.WithInstance(db, &migrationpgx.Config{StatementTimeout: timeout, MultiStatementEnabled: false})
+	driver, err := migrationpgx.WithInstance(db, &migrationpgx.Config{SchemaName: "public", StatementTimeout: timeout})
 	if err != nil {
 		return nil, nil, errors.Join(err, closeFailed())
 	}
@@ -172,10 +172,8 @@ func migrationDriver(ctx context.Context, pool *pgxpool.Pool, timeout time.Durat
 
 var errOpenTransaction = errors.New("the body left its transaction open")
 
-// sealedDriver judges what a body leaves on the session. The version runs in one explicit block, so a failed body leaves the
-// session aborted: it is rolled back here so the unlock and repair that follow a failure can run, and the failure stays the
-// body's own. A body that returned without error but left a block open is refused, never committed on a stamp that was
-// not.
+// sealedDriver rolls back an aborted transaction so the session can release the migration lock.
+// A body that leaves a transaction open without an error is also refused.
 type sealedDriver struct {
 	database.Driver
 	status func() byte
@@ -214,9 +212,7 @@ const (
 	sealEnd   = "COMMIT;\n"
 )
 
-// ReadUp wraps the body in one explicit transaction with its seal and its stamp, sent as one simple-protocol query so the
-// body, the stamp and the commit succeed or fail together. The block is explicit so a body can use SAVEPOINT; a failed
-// block leaves the session aborted, which sealedDriver rolls back before the unlock and repair that follow a failure.
+// ReadUp sends one explicit transaction per version: body, stamp and clean version row commit together.
 func (s *stampedSource) ReadUp(version uint) (io.ReadCloser, string, error) {
 	reader, identifier, err := s.Driver.ReadUp(version)
 	if err != nil {
@@ -226,6 +222,8 @@ func (s *stampedSource) ReadUp(version uint) (io.ReadCloser, string, error) {
 	if !ok {
 		return nil, "", errors.Join(fmt.Errorf("migration %d has no stamp", version), reader.Close())
 	}
-	body := io.MultiReader(strings.NewReader(sealOpen), reader, strings.NewReader(sealClose+"COMMENT ON SCHEMA public IS '"+digest+"';\n"+sealEnd))
+	record := fmt.Sprintf("COMMENT ON SCHEMA public IS '%s';\n"+
+		"DELETE FROM public.schema_migrations;\nINSERT INTO public.schema_migrations(version, dirty) VALUES (%d, false);\n", digest, version)
+	body := io.MultiReader(strings.NewReader(sealOpen), reader, strings.NewReader(sealClose+record+sealEnd))
 	return &stampedReader{Reader: body, Closer: reader}, identifier, nil
 }

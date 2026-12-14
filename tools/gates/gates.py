@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Source gates: SQL object growth, kernel loops, query-plan exceptions, direct evaluator calls.
+"""Source gates: migration history, SQL object growth, kernel loops, query-plan exceptions, direct evaluator calls.
 
-usage: gates.py [all|sql-objects|kernel-loops|sql-plan-baseline|authz-single-path] ...   (exit 1 on any FAIL)
+usage: gates.py [all|released-migrations|sql-objects|kernel-loops|sql-plan-baseline|authz-single-path] ...
 Each gate prints 'PASS <gate>' or one 'FAIL <gate>: …' line per violation. Inputs and their provenance are
 described in gatelib.py.
 """
@@ -385,7 +385,23 @@ def gate_authz_single_path(ctx):
                   for entry in listed if not any(covers(old, entry) for old in base)]
     return fails
 
-GATES = {'sql-objects': gate_sql_objects, 'kernel-loops': gate_kernel_loops,
+def gate_released_migrations(ctx):
+    """A stable release freezes its migration bytes and version numbers."""
+    tags = g.git('tag', '--merged', ctx.mb, '--sort=-version:refname', '--list', 'v[0-9]*').splitlines()
+    release = next((tag for tag in tags if re.fullmatch(r'v\d+\.\d+\.\d+', tag)), None)
+    if release is None:
+        raise g.GateError('no stable release tag in the base history; fetch the release tags')
+    pattern = re.compile(r'migrations/(\d+)_[^/]+\.(?:up|down)\.sql')
+    released = g.git('ls-tree', '-r', '-z', '--name-only', release, '--', 'migrations').split('\0')
+    last = max(int(match[1]) for path in released if (match := pattern.fullmatch(path)))
+    changes = g.git('diff', *g.cached(), '--name-only', '--no-renames', '-z', release, '--', 'migrations').split('\0')
+    return [f'{path}: cannot change migration history through version {last} ({release})'
+            for path in sorted(set(changes) | set(g.untracked()))
+            if (match := pattern.fullmatch(path)) and int(match[1]) <= last]
+
+
+GATES = {'released-migrations': gate_released_migrations,
+         'sql-objects': gate_sql_objects, 'kernel-loops': gate_kernel_loops,
          'sql-plan-baseline': gate_sql_plan_baseline, 'authz-single-path': gate_authz_single_path}
 
 

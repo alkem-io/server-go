@@ -1,5 +1,5 @@
 // Package migrations embeds all SQL migration files so they can be
-// applied at application startup without external file access.
+// applied by the migration command without external file access.
 package migrations
 
 import "embed"

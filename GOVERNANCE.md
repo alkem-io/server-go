@@ -46,12 +46,12 @@ See [Code generators](docs/development.md#code-generators).
 
 ## Schema and migrations
 
-- `db/schema.sql` and the row files under `db/seed/` are the source of the schema. `make gen-migration` writes
-  the single migration in `migrations/` from them.
-- Do not edit the files in `migrations/`. `make migrate-create`, `make migrate-down` and `make migrate-down-all`
-  are refused.
-- `make schema-check` loads the schema into a throwaway PostgreSQL, compares every seeded table with its row
-  file and runs the assertions in `db/guard-checks.sql`.
+- `db/schema.sql` and `db/seed/` describe the resulting schema and declarations. `make gen-migration` refreshes
+  their generated seed and bootstrap catalogue.
+- Add numbered up migrations for schema and declaration changes. The released-migrations gate protects
+  released files. The runner commits each version's SQL, fingerprint and version row together.
+- `make schema-check` applies the migration chain to disposable PostgreSQL, compares the result with
+  `db/schema.sql` and `db/seed/`, and runs `db/guard-checks.sql`.
 
 See [Database lifecycle](docs/development.md#database-lifecycle).
 
