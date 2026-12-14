@@ -162,6 +162,22 @@ class ReleasedMigrationProbes(Fixture):
                 for name in files:
                     (self.root / 'migrations' / name).unlink()
 
+    def test_existing_unreleased_up_migration_cannot_be_renumbered(self):
+        self.write('migrations/0001_initial.up.sql', 'SELECT 1;\n')
+        self.commit('release')
+        self.git('tag', 'v1.2.0')
+        second = 'migrations/0002_next.up.sql'
+        third = 'migrations/0003_after.up.sql'
+        self.write(second, 'SELECT 2;\n')
+        self.commit('unreleased migration')
+        self.branch('candidate')
+        self.git('mv', second, third)
+        out = self.gates('released-migrations', ok=False, snapshot='index')
+        self.assertIn(f'{second}: cannot remove an existing up migration', out)
+        self.git('mv', third, second)
+        self.write(third, 'SELECT 3;\n')
+        self.gates('released-migrations', ok=True)
+
 
 class SQLPlanBaselineProbes(Fixture):
     def test_existing_baseline_may_only_shrink(self):

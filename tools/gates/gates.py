@@ -410,16 +410,22 @@ def gate_released_migrations(ctx):
 
 def new_migration_faults(merge_base):
     # Identify the PR's additions from its fork point, but number them against the current target branch.
-    added = g.git('diff', *g.cached(), '--diff-filter=A', '--no-renames', '--name-only', '-z',
-                  merge_base, '--', 'migrations').split('\0')
-    paths = sorted(path for path in set(added) | set(g.untracked())
+    entries = g.git('diff', *g.cached(), '--diff-filter=AD', '--no-renames', '--name-status', '-z',
+                    merge_base, '--', 'migrations').split('\0')[:-1]
+    changes = dict(zip(entries[1::2], entries[::2], strict=True))
+    # Preserving the base's up migrations also prevents a rename from punching a hole in the chain.
+    faults = [f'{path}: cannot remove an existing up migration'
+              for path, status in changes.items()
+              if status == 'D' and path.endswith('.up.sql') and MIGRATION_FILE.fullmatch(path)]
+    added = {path for path, status in changes.items() if status == 'A'}
+    paths = sorted(path for path in added | set(g.untracked())
                    if path.startswith('migrations/') and path.endswith('.sql'))
     if not paths:
-        return []
+        return faults
     base = g.base_ref()
     versions = migration_versions(base)
     last = max(versions, default=0)
-    expected, seen, faults = last + 1, set(), []
+    expected, seen = last + 1, set()
     for path in paths:
         name = Path(path).stem.removesuffix('.up')
         match = NEW_UP_MIGRATION.fullmatch(path)
