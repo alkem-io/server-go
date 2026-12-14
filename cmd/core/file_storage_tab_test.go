@@ -156,6 +156,8 @@ func TestStorageTabListsFilesUnderTheirItems(t *testing.T) {
 	require.Equal(t, []uuid.UUID{notes, chat, reattached}, listedIDs(tab))
 	require.Nil(t, tab.Files.Edges[2].Node.Name, "another's upload name is masked")
 	require.False(t, tab.Files.Edges[2].Node.Can.Delete)
+	require.Equal(t, []string{"FORBIDDEN"}, f.do(t, f.member, deleteFile, map[string]any{"id": reattached}).codes(),
+		"a reader who neither uploaded the file nor holds FILE_DELETE")
 
 	_, answer = f.storageTab(t, f.outsider, map[string]any{"resource": f.space})
 	require.Equal(t, []string{"NOT_FOUND"}, answer.codes())
