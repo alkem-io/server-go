@@ -19,7 +19,7 @@ SELECT e.entity_type, public.document_engine(sqlc.arg(doc_type)::public.authz_en
  containing.id AS post_space,p.content_kind AS post_content_kind,p.response_kind AS post_response_kind,
  (p.response_policy->'allowed_document_types')::jsonb AS post_response_document_types,
  EXISTS(SELECT FROM entity child JOIN document slot ON slot.id=child.id
-  WHERE child.parent_id=p.id AND slot.role=sqlc.arg(role)::public.authz_creation_context::text)::boolean AS post_slot_occupied
+  WHERE child.entity_type='document' AND child.parent_id=p.id AND slot.role=sqlc.arg(role)::public.authz_creation_context::text)::boolean AS post_slot_occupied
 FROM entity e LEFT JOIN post p ON p.id=e.id LEFT JOIN entity containing ON p.id IS NOT NULL AND containing.id=entity_space(e.id)
 CROSS JOIN entity_type_config cfg CROSS JOIN required
 WHERE e.id=sqlc.arg(parent)::uuid AND cfg.entity_type='document'

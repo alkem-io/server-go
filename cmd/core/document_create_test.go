@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -71,6 +74,25 @@ func TestCreateDocumentMakesCollaborativeDocuments(t *testing.T) {
 	require.Equal(t, []any{"richtext", "content", post}, []any{row.DocType, row.Role, row.Parent})
 	_, codes = create(f.admin, memo)
 	require.Equal(t, []string{"CONFLICT"}, codes, "the post keeps one content document")
+
+	name := "Replacement memo"
+	input := app.CreateDocumentInput{Parent: post, Role: string(app.PostDocumentContent), DocType: "richtext", DisplayName: &name}
+	require.ErrorIs(t, writePostDocuments(t, f, f.admin, func(ctx context.Context, tx app.Transaction) error {
+		_, err := f.documents.CreateInTx(ctx, tx, input)
+		return err
+	}), domain.ErrConflict)
+
+	var replacement uuid.UUID
+	require.NoError(t, writePostDocuments(t, f, f.admin, func(ctx context.Context, tx app.Transaction) error {
+		var err error
+		replacement, err = f.documents.ReplacePostDocument(ctx, tx, post, app.PostDocumentContent, &input, nil)
+		return err
+	}))
+	require.NotEqual(t, id, replacement)
+	var replaced bool
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*)=1 AND bool_and(d.id=$2)
+ FROM document d JOIN entity e USING(id) WHERE e.parent_id=$1 AND d.role='content'`, post, replacement).Scan(&replaced))
+	require.True(t, replaced, "the replacement is the only content document")
 }
 
 func TestTemplateDraftUsesOwnerCreationOverHTTP(t *testing.T) {
