@@ -39,7 +39,10 @@ jobs:
     if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     env:
-      CGO_ENABLED: ${{ github.event_name == 'push' && '0' || '1' }}
+      # The same on a pull request and on develop, which saves the cache: with 1 here a pull request compiled
+      # everything again for vet and golangci-lint. No file outside the vips tag needs cgo, and the vips job lints
+      # that tag with cgo on.
+      CGO_ENABLED: '0'
       LINT_FULL: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -58,8 +61,6 @@ jobs:
             ~/go/pkg/mod
             /tmp/alkemio-go-build
             /tmp/alkemio-go-mod
-          # No CGO_ENABLED in this key: it is 0 on a push and 1 on a pull request, so a pull request never found the
-          # cache develop saved.
           key: go-lint-${{ github.sha }}
           restore-keys: go-lint-
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9

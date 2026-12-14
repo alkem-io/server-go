@@ -22,10 +22,6 @@ case $1 in
         if [[ ${LINT_FULL:-1} == 1 ]]; then
             build_packages=$(CGO_ENABLED=0 bash scripts/go-packages.sh -f '{{if or .GoFiles .CgoFiles}}{{.ImportPath}}{{end}}')
             CGO_ENABLED=0 go build $build_packages
-            if [[ ${CGO_ENABLED:-1} != 0 ]]; then
-                packages=$(CGO_ENABLED=0 bash scripts/go-packages.sh)
-                CGO_ENABLED=0 go vet $packages
-            fi
         fi
         python3 -B scripts/lint-go.py "${LINT_BASE:-origin/develop}"
         ;;
