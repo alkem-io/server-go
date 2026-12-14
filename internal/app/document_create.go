@@ -347,7 +347,7 @@ func creationState(ctx context.Context, documents DocumentCreationRepository, in
 		return state, domain.ErrEntitlement
 	case requirePost && state.ParentType != "post":
 		return state, invalidPostDocument()
-	case state.ParentType == "post":
+	case state.ParentType == "post" && PostDocumentRole(in.Role).valid():
 		return state, state.Post.admit(PostDocumentRole(in.Role), in.DocType, !in.replacesSlot)
 	}
 	return state, nil
