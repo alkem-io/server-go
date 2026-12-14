@@ -195,6 +195,8 @@ func TestAttachInlineImageCopiesReadableSourceForDocument(t *testing.T) {
 	require.Empty(t, f.attach(t, f.admin, f.space, source, "avatar", nil))
 	hidden := f.upload(t, f.space, f.outsider, "image/png", 400, 400)
 	require.Equal(t, []string{"NOT_FOUND"}, f.do(t, f.admin, mutation, map[string]any{"owner": owner, "file": hidden}).codes())
+	require.Equal(t, []string{"NOT_FOUND"}, f.do(t, f.outsider, mutation, map[string]any{"owner": owner, "file": hidden}).codes(),
+		"an owner the caller cannot read is absent, also for a file the caller uploaded")
 	answer := f.do(t, f.admin, mutation, map[string]any{"owner": owner, "file": source})
 	require.Empty(t, answer.Errors)
 	var admitted struct{ AttachInlineImage uuid.UUID }
