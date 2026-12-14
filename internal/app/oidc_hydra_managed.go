@@ -16,15 +16,15 @@ const alkemioOIDCScope = "alkemio"
 
 // Hydra's private registry is the authority for deployment-managed clients.
 // An old Core-managed registration cannot take this path after its policy is removed.
-func (s *OIDCProvider) hydraManagedClient(ctx context.Context, id string) error {
+func (s *OIDCProvider) hydraManagedClient(ctx context.Context, id OAuthClientID) error {
 	if id == "" {
 		return domain.ErrNotFound
 	}
-	client, err := s.Hydra.Client(ctx, id)
+	client, err := s.Hydra.Client(ctx, string(id))
 	if err != nil {
 		return err
 	}
-	if client == nil || client.ClientID != id {
+	if client == nil || OAuthClientID(client.ClientID) != id {
 		return domain.ErrNotFound
 	}
 	if _, coreManaged := client.Metadata[oidcPolicyKey]; coreManaged {
@@ -36,7 +36,7 @@ func (s *OIDCProvider) hydraManagedClient(ctx context.Context, id string) error 
 // The deployed oidc-service's consent mirrors Hydra's validated scopes and audience.
 func (s *OIDCProvider) hydraManagedConsent(ctx context.Context, challenge string, req *HydraConsentRequest,
 	reject func(context.Context, string) (string, error)) (string, error) {
-	if err := s.hydraManagedClient(ctx, req.Client.ClientID); errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrConflict) {
+	if err := s.hydraManagedClient(ctx, OAuthClientID(req.Client.ClientID)); errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrConflict) {
 		return reject(ctx, "client registration is unavailable")
 	} else if err != nil {
 		return "", err
@@ -98,7 +98,7 @@ func (s *OIDCProvider) hydraManagedClaims(ctx context.Context, subject, actor uu
 // A successful empty hook response keeps Hydra's consent-time claims. Refresh
 // resolves the live binding only for grants carrying the Alkemio scope.
 func (s *OIDCProvider) hydraManagedHook(ctx context.Context, in *HydraHookRequest) (*HydraSessionIn, error) {
-	id := in.Request.ClientID
+	id := OAuthClientID(in.Request.ClientID)
 	if err := s.hydraManagedClient(ctx, id); errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrConflict) {
 		return nil, fmt.Errorf("client %q unavailable: %w", id, ErrTokenDenied)
 	} else if err != nil {

@@ -216,7 +216,7 @@ func (s *OIDCProvider) Login(ctx context.Context, challenge, cookieHeader string
 	if err != nil {
 		return "", fmt.Errorf("login %s: %w", challenge, err)
 	}
-	row, err := s.loginRow(ctx, lr.Client.ClientID)
+	row, err := s.loginRow(ctx, OAuthClientID(lr.Client.ClientID))
 	if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrConflict) {
 		return s.Hydra.RejectLogin(ctx, challenge, HydraReject{Error: "access_denied", Description: "client registration is unavailable"})
 	} else if err != nil {
@@ -357,8 +357,8 @@ func (s *OIDCProvider) registeredRow(ctx context.Context, clientID string) (*OID
 	return row, nil
 }
 
-func (s *OIDCProvider) loginRow(ctx context.Context, clientID string) (*OIDCClientRow, error) {
-	row, err := s.registeredRow(ctx, clientID)
+func (s *OIDCProvider) loginRow(ctx context.Context, clientID OAuthClientID) (*OIDCClientRow, error) {
+	row, err := s.registeredRow(ctx, string(clientID))
 	if row == nil && errors.Is(err, domain.ErrNotFound) {
 		return nil, s.hydraManagedClient(ctx, clientID)
 	}
