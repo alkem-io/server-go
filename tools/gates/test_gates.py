@@ -117,6 +117,68 @@ class Fixture(unittest.TestCase):
         return out
 
 
+class ReleasedMigrationProbes(Fixture):
+    def test_release_files_may_only_be_extended(self):
+        first = 'migrations/0001_initial.up.sql'
+        down = 'migrations/0001_initial.down.sql'
+        self.write(first, 'SELECT 1;\n')
+        self.write(down, 'SELECT 0;\n')
+        self.commit('release')
+        self.git('tag', 'v1.2.0')
+        self.branch('candidate')
+        self.write('migrations/0002_next.up.sql', 'SELECT 2;\n')
+        self.gates('released-migrations', ok=True)
+        self.write(first, 'SELECT 1;\r\n')
+        (self.root / down).unlink()
+        reused = 'migrations/0001_.up.sql'
+        self.write(reused, 'SELECT 3;\n')
+        result = self.gates('released-migrations', ok=False)
+        for path in (first, down, reused):
+            self.assertIn(path, result)
+
+    def test_new_versions_are_consecutive_and_use_the_current_target(self):
+        self.write('migrations/0001_initial.up.sql', 'SELECT 1;\n')
+        self.commit('release')
+        self.git('tag', 'v1.2.0')
+        self.branch('candidate')
+        self.git('checkout', '-q', 'develop')
+        self.write('migrations/0002_moved_base.up.sql', 'SELECT 2;\n')
+        self.commit('base advanced')
+        self.git('checkout', '-q', 'candidate')
+        for files, failure in (
+                (('0003_next.up.sql',), ''),
+                (('0003_next.up.sql', '0004_following.up.sql'), ''),
+                (('0003_a.up.sql', '0003_b.up.sql'), 'duplicates version 0003'),
+                (('0004_gap.up.sql',), 'leaves a gap: expected 0003'),
+                (('0002_collision.up.sql',), 'migration 0002_collision collides: develop already has 0002; renumber to 0003'),
+                (('0001_old.up.sql',), 'migration 0001_old collides'),
+                (('3_bad.up.sql',), 'new migration files must use NNNN_name.up.sql'),
+                (('0003_bad.down.sql',), 'new migration files must use NNNN_name.up.sql')):
+            with self.subTest(files=files):
+                for name in files:
+                    self.write(f'migrations/{name}', 'SELECT 1;\n')
+                out = self.gates('released-migrations', ok=not failure)
+                self.assertIn(failure or 'PASS released-migrations', out)
+                for name in files:
+                    (self.root / 'migrations' / name).unlink()
+
+    def test_existing_unreleased_up_migration_cannot_be_renumbered(self):
+        self.write('migrations/0001_initial.up.sql', 'SELECT 1;\n')
+        self.commit('release')
+        self.git('tag', 'v1.2.0')
+        second = 'migrations/0002_next.up.sql'
+        third = 'migrations/0003_after.up.sql'
+        self.write(second, 'SELECT 2;\n')
+        self.commit('unreleased migration')
+        self.branch('candidate')
+        self.git('mv', second, third)
+        out = self.gates('released-migrations', ok=False, snapshot='index')
+        self.assertIn(f'{second}: cannot remove an existing up migration', out)
+        self.git('mv', third, second)
+        self.write(third, 'SELECT 3;\n')
+        self.gates('released-migrations', ok=True)
+
+
 class SQLPlanBaselineProbes(Fixture):
     def test_existing_baseline_may_only_shrink(self):
         baseline = 'internal/adapter/postgres/sql-plan-baseline.tsv'

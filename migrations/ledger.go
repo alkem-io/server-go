@@ -98,23 +98,18 @@ func (l ledger) interrupted(dirty uint, proven int) bool {
 	return false
 }
 
-// apply runs the pending versions. A failed version, or the dirty state a killed run left, is settled to the version the
-// stamp proves; a settled killed run is retried once.
+// apply repairs a dirty row from the old runner once. New runs never persist a dirty row.
 func (l ledger) apply(runner *migrate.Migrate) error {
 	for retried := false; ; retried = true {
 		err := runner.Up()
 		if err == nil || errors.Is(err, migrate.ErrNoChange) {
 			return nil
 		}
-		if sealFailure(err) {
-			version, _, versionErr := runner.Version()
-			err = errors.Join(fmt.Errorf("migration %d body contains transaction control", version), err, versionErr)
+		if retried || !errors.As(err, new(migrate.ErrDirty)) {
+			return err
 		}
 		if settled := l.settle(runner); settled != nil {
 			return errors.Join(err, settled)
-		}
-		if retried || !errors.As(err, new(migrate.ErrDirty)) {
-			return err
 		}
 	}
 }
@@ -148,22 +143,55 @@ func (l ledger) settle(runner *migrate.Migrate) error {
 	return runner.Force(proven)
 }
 
-// provenDriver lets bookkeeping claim a clean version only when the stamp, read under golang-migrate's lock, proves it:
-// neither a repair nor a concurrent run's late commit can leave the table naming a version the schema is not at.
+// provenDriver tracks the pending version in memory. An ordinary run writes its only version row in ReadUp's
+// transaction. SetVersion can persist a row only when repairing an interrupted run of the previous runner.
 type provenDriver struct {
 	database.Driver
 	versions ledger
+	target   int
+}
+
+func (d *provenDriver) Run(body io.Reader) error {
+	err := d.Driver.Run(body)
+	if sealFailure(err) {
+		return fmt.Errorf("migration %d body contains transaction control: %w", d.target, err)
+	}
+	return err
+}
+
+func (d *provenDriver) Version() (int, bool, error) {
+	version, dirty, err := d.Driver.Version()
+	if err == nil && !dirty {
+		err = d.requireStamp(version)
+	}
+	return version, dirty, err
 }
 
 func (d *provenDriver) SetVersion(version int, dirty bool) error {
-	if !dirty {
-		proven, err := d.versions.proven()
-		if err == nil && proven != version {
-			err = fmt.Errorf("refusing clean version %d: the schema stamp proves %d", version, proven)
-		}
-		if err != nil {
-			return err
-		}
+	if dirty {
+		d.target = version
+		return nil
 	}
-	return d.Driver.SetVersion(version, dirty)
+	if err := d.requireStamp(version); err != nil {
+		return err
+	}
+	current, wasDirty, err := d.Driver.Version()
+	if err != nil {
+		return err
+	}
+	if wasDirty && d.versions.interrupted(uint(current), version) {
+		return d.Driver.SetVersion(version, false)
+	}
+	if wasDirty || current != version {
+		return fmt.Errorf("migration bookkeeping is %d (dirty=%t), expected %d clean", current, wasDirty, version)
+	}
+	return nil
+}
+
+func (d *provenDriver) requireStamp(version int) error {
+	proven, err := d.versions.proven()
+	if err == nil && proven != version {
+		err = fmt.Errorf("refusing clean version %d: the schema stamp proves %d", version, proven)
+	}
+	return err
 }

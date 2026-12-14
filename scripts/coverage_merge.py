@@ -2,7 +2,7 @@
 """Union native binary-witness coverage into the unit profile, fail closed on foreign blocks.
 
 Invariant: a witness must be built from the gated source/tags, so every block it reports
-exists in the unit profile. The unit profile (`go test -coverpkg=./internal/...,./cmd/...,./migrations/...`)
+exists in the unit profile. The unit profile instruments the active packages under `internal/`, `cmd/` and `migrations/`. It
 lists every block its test binaries link, including 0-count blocks. A block outside that
 profile has a (file, range) the gated tree never produced; merging it would count statements
 that are not in the tree, so it is rejected instead.
