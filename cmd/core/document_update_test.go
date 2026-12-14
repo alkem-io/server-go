@@ -47,6 +47,7 @@ func TestUpdateDocumentIsServedUnderUpdate(t *testing.T) {
 		require.Equal(t, "Board", read(f.whiteboard, "about { displayName }").About.DisplayName, "about alone")
 		office := read(f.office, "docType role about { displayName }")
 		require.Equal(t, &node{DocType: "OFFICE_TEXT", Role: "CONTENT"}, office, "a post's content document answers no About of its own")
+		require.Nil(t, read(f.office, "about { displayName }").About, "nor with about alone: the answer does not depend on role being selected")
 	})
 	update := func(actor, document uuid.UUID, variables map[string]any) (updatedDocument, []string) {
 		variables["id"] = document
