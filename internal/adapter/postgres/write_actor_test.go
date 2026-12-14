@@ -26,6 +26,7 @@ func beginWriteActorTx(t *testing.T, begin func() (pgx.Tx, error)) pgx.Tx {
 }
 
 func TestWriteActorRejectsWrongIsolationAndInvalidIdentity(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	for _, tc := range []struct {

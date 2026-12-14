@@ -16,6 +16,7 @@ import (
 // walk of the repository and of the schema function terminate at the platform, from the platform and from a deep
 // entity.
 func TestUpwardWalksStopAtThePlatform(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	platform := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 	deep := uuid.MustParse("00000000-0000-0000-0000-000000000035") // a forum category: category -> forum -> platform

@@ -17,6 +17,7 @@ import (
 )
 
 func TestVCTransitionRollsBackWhenKnownInvocationDisappears(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	system, err := store.ServiceActor(t.Context(), "core")

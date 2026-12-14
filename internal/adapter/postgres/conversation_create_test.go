@@ -20,6 +20,7 @@ import (
 )
 
 func TestConversationCreationCommitsCanonicalPairAndRoles(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	conversations := &app.ConversationService{Rooms: store}
@@ -84,6 +85,7 @@ func TestConversationCreationCommitsCanonicalPairAndRoles(t *testing.T) {
 }
 
 func TestConversationCreationFactoryStillRequiresUserProfile(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	creator, _, _ := creationTestActors(t, pool)
 	err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
@@ -98,6 +100,7 @@ func TestConversationCreationFactoryStillRequiresUserProfile(t *testing.T) {
 }
 
 func TestConversationCreationAllowsOneDirectRoomPerPair(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	conversations := &app.ConversationService{Rooms: store}
@@ -137,6 +140,7 @@ func TestConversationCreationAllowsOneDirectRoomPerPair(t *testing.T) {
 }
 
 func TestConversationCreationDenialLeavesNoRoom(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	conversations := &app.ConversationService{Rooms: store}

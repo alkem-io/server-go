@@ -17,6 +17,7 @@ import (
 )
 
 func TestMessageIndependentRoomCommitAndSnapshotVisibility(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	firstRoom, firstAuthor, _ := modelRoom(t, pool)
 	secondRoom, secondAuthor, _ := modelRoom(t, pool)
@@ -152,6 +153,7 @@ func stageModelMessage(ctx context.Context, tx pgx.Tx, in modelMessageWrite) (uu
 }
 
 func TestMessageRelationOwnershipAndRetainedHeaders(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	room, author, other := modelRoom(t, pool)
@@ -190,6 +192,7 @@ func TestMessageRelationOwnershipAndRetainedHeaders(t *testing.T) {
 }
 
 func TestMessageTerminalRedactionPreservesStructuralIntegrity(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	room, author, _ := modelRoom(t, pool)
@@ -216,6 +219,7 @@ func TestMessageTerminalRedactionPreservesStructuralIntegrity(t *testing.T) {
 }
 
 func TestMessageBodiesRefuseDirectOverwriteAndScrub(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	room, author, _ := modelRoom(t, pool)
@@ -233,6 +237,7 @@ func TestMessageBodiesRefuseDirectOverwriteAndScrub(t *testing.T) {
 }
 
 func TestReadProgressTargetsTimelineOnly(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	room, author, other := modelRoom(t, pool)
 	original, err := writeModelMessage(pool, modelMessageWrite{actor: author, scope: room, kind: "text", body: `{"body":"original","refs":{"actors":[],"subjects":[]}}`, txn: "original"})
@@ -252,6 +257,7 @@ func TestReadProgressTargetsTimelineOnly(t *testing.T) {
 }
 
 func TestMessageThreadRootAndRichTargetAreIndependent(t *testing.T) {
+	t.Parallel()
 	// relation_id+reply is the optional rich target, reply_root_id the explicit m.thread root.
 	pool := testkit.RegistryDatabase(t)
 	room, author, other := modelRoom(t, pool)

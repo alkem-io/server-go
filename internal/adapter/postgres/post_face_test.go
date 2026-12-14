@@ -16,6 +16,7 @@ import (
 )
 
 func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
+	// Serial: testing.AllocsPerRun refuses to run during a parallel test.
 	for _, sample := range []struct {
 		statement string
 		name      string
@@ -164,6 +165,7 @@ const sharedStatementPlanNodes = 1234
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.
 func TestPostStatementReadsByKeyAndLeavesTheSharedPlan(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	owner := testkit.RegistryDatabase(t)
 	tx, err := owner.Begin(ctx)
@@ -204,6 +206,7 @@ func TestPostStatementReadsByKeyAndLeavesTheSharedPlan(t *testing.T) {
 }
 
 func TestRegistryRefusesUnsupportedPageReferenceSource(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	_, err := pool.Exec(ctx, `UPDATE entity_type_config SET options=jsonb_set(options,'{reference_sources}',
@@ -215,6 +218,7 @@ func TestRegistryRefusesUnsupportedPageReferenceSource(t *testing.T) {
 }
 
 func TestPageSelectedReferencesFromStoredForeignKeys(t *testing.T) {
+	t.Parallel()
 	f, ctx := newActorFactsFixture(t)
 	owner, outsider := f.actors[0], f.actors[1]
 	_, err := f.pool.Exec(ctx, `UPDATE entity_type_config c SET

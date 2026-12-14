@@ -19,6 +19,7 @@ import (
 )
 
 func TestMatrixPublicKeysPersistOnlyForTheVerifiedDevice(t *testing.T) {
+	t.Parallel()
 	f := newNativeIdentityFixture(t)
 	other, _ := modelUser(t, f.pool)
 	reader := f.withBearer(t, other)

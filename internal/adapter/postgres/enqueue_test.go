@@ -19,6 +19,7 @@ import (
 )
 
 func TestEnqueueRejectsUnboundKind(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 
 	s := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
@@ -47,6 +48,7 @@ func TestEnqueueRejectsUnboundKind(t *testing.T) {
 }
 
 func TestProducerAdmissionIsIndependentOfConsumerBindings(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := testkit.RegistryDatabase(t)
 	mirror := testkit.DeclareOutbox(t, ctx, pool, "fixture", "immutable_fact", false, "fixture.producer.v1")

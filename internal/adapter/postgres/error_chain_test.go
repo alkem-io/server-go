@@ -17,6 +17,7 @@ import (
 )
 
 func TestWriteBoundaryPreservesDeviceBindingRefusal(t *testing.T) {
+	t.Parallel()
 	pool := poolWithBound(t, ampleBound)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	for _, wrapped := range []bool{false, true} {
@@ -41,6 +42,7 @@ func TestWriteBoundaryPreservesDeviceBindingRefusal(t *testing.T) {
 }
 
 func TestReadBoundaryPreservesDeviceBindingRefusal(t *testing.T) {
+	t.Parallel()
 	store := NewStore(pgscope.New(poolWithBound(t, ampleBound)), deploymentconfig.DefaultCorePolicy())
 	var original *pgconn.PgError
 	err := store.WithReadTransactionOptions(app.WithActor(context.Background(), app.ActorContext{Anonymous: true}), pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, scoped *BoundStore) error {
@@ -57,6 +59,7 @@ func TestReadBoundaryPreservesDeviceBindingRefusal(t *testing.T) {
 }
 
 func TestMappedErrorsRetainTheirOriginalChain(t *testing.T) {
+	t.Parallel()
 	for code, sentinel := range map[string]error{
 		"22003": domain.ErrInvalid,
 		"25P04": domain.ErrUnavailable,

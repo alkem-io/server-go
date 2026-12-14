@@ -15,6 +15,7 @@ import (
 )
 
 func TestLicensingReadsRefuseIncompleteIdentity(t *testing.T) {
+	t.Parallel()
 	store := NewStore(pgscope.New(testkit.RegistryDatabase(t)), deploymentconfig.DefaultCorePolicy())
 	repo := store.Plans()
 	id := uuid.New()
@@ -35,6 +36,7 @@ func TestLicensingReadsRefuseIncompleteIdentity(t *testing.T) {
 }
 
 func TestLicensingReadsReuseRootTransaction(t *testing.T) {
+	t.Parallel()
 	base, _, actor, account, _ := licensingAdmissionFixture(t)
 	_, err := base.Exec(t.Context(), "ANALYZE public.license_plan, public.plan_entitlement")
 	require.NoError(t, err)

@@ -17,6 +17,7 @@ import (
 // declares itself listable with another specialization table would list without its own columns, so the registry and the
 // query are pinned to each other here.
 func TestEveryListableActorKindHasATableTheListingJoins(t *testing.T) {
+	t.Parallel()
 	cfg, err := testkit.PoolConfig(t)
 	require.NoError(t, err)
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)

@@ -12,6 +12,7 @@ import (
 )
 
 func TestAccountPlanScopeChangeRejectsExistingAssignments(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	var account, plan uuid.UUID
@@ -35,6 +36,7 @@ func TestAccountPlanScopeChangeRejectsExistingAssignments(t *testing.T) {
 }
 
 func TestPlanScopeUsesEntityTypeAndKeepsTargetGuards(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	var actor, account uuid.UUID

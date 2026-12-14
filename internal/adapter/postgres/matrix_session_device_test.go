@@ -11,6 +11,7 @@ import (
 )
 
 func TestMatrixSessionPolicyUsesDeploymentConfig(t *testing.T) {
+	t.Parallel()
 	store := NewStore(&pgscope.Source{}, config.DefaultCorePolicy())
 	ctx := t.Context()
 	policy, err := store.MatrixSessionPolicy(ctx)

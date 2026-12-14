@@ -23,6 +23,7 @@ import (
 )
 
 func TestPublicConfigRestrictedRuntimeAndAnonymousHTTP(t *testing.T) {
+	t.Parallel()
 	ctx, owner, _, binding, email := captureFixture(t)
 	// One database role: the server runs on the owner's connection.
 	configuration := owner.Config().Copy()

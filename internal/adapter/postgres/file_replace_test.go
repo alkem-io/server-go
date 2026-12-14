@@ -24,6 +24,7 @@ import (
 // TestReplaceFileContentRepointsTheFileInPlace: a WOPI save keeps the file's id and format, re-points it to the new blob, bumps
 // its document's content version, renews it when it is a draft and retains the previous blob. A stale replacement fails with a conflict.
 func TestReplaceFileContentRepointsTheFileInPlace(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	registry, err := postgres.LoadRegistryDeclarations(t.Context(), pgscope.New(pool), kind.GeneratedMirror())
@@ -157,6 +158,7 @@ func TestReplaceFileContentRepointsTheFileInPlace(t *testing.T) {
 // TestRenameContentDocumentNamesTheOneDocumentAndItsFile: both names change together, only for the one document whose content
 // the file is.
 func TestRenameContentDocumentNamesTheOneDocumentAndItsFile(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	registry, err := postgres.LoadRegistryDeclarations(t.Context(), pgscope.New(pool), kind.GeneratedMirror())
@@ -217,6 +219,7 @@ func TestRenameContentDocumentNamesTheOneDocumentAndItsFile(t *testing.T) {
 }
 
 func TestOfficePreviewPublicationLeavesTheLastPreviewOnRefusal(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	owner := publicationUsers(t, pool, 1)[0]

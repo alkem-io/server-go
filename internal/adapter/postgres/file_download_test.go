@@ -22,6 +22,7 @@ import (
 // extension and an attestation subject's name with .pdf; a document whose profile is missing is still the occurrence core
 // counts, with no name; two matching carriers are ambiguous, none is absent; no occurrence serves bytes with no name.
 func TestDownloadNamesComeOnlyFromTheOccurrenceCarrier(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

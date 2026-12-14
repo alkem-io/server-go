@@ -35,6 +35,7 @@ func planRepositoryFixture(t *testing.T) (context.Context, app.PlanRepository, *
 }
 
 func TestPlanRepositoryCRUD(t *testing.T) {
+	t.Parallel()
 	ctx, repo, tx, _ := planRepositoryFixture(t)
 	_, err := tx.Exec(ctx, "ANALYZE public.license_plan, public.plan_entitlement")
 	require.NoError(t, err)
@@ -71,6 +72,7 @@ func TestPlanRepositoryCRUD(t *testing.T) {
 }
 
 func TestPlanRepositoryRevoke(t *testing.T) {
+	t.Parallel()
 	ctx, repo, _, account := planRepositoryFixture(t)
 	id, err := repo.UpsertPlan(ctx, app.UpsertPlanInput{Name: uuid.NewString(), Scope: "account"})
 	require.NoError(t, err)
@@ -82,6 +84,7 @@ func TestPlanRepositoryRevoke(t *testing.T) {
 }
 
 func TestAccountBasePlanAutoAssignedOnCreation(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	sfx := uuid.NewString()[:8]

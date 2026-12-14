@@ -26,6 +26,7 @@ import (
 )
 
 func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool)).WithNativeRoster(ReadNativeRosterHolders)
@@ -257,6 +258,7 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 }
 
 func TestMatrixGroupInviteCountsAllLiveCredentialHoldersAtLimit(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
@@ -304,6 +306,7 @@ func TestMatrixGroupInviteCountsAllLiveCredentialHoldersAtLimit(t *testing.T) {
 }
 
 func TestMatrixModerationRollsBackStateAndCredentialsOnPersistenceFailure(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool)).WithNativeRoster(ReadNativeRosterHolders)

@@ -26,6 +26,7 @@ import (
 // same facts for a post listed under its space. The witness reads the statement through the store. PostCan.comment's seeded rule is Post-context and no listed row is
 // a post, so its operand is witnessed by a test-only Space-context rule (comments, CREATE_MESSAGE).
 func TestReadSubtreePageCanOperandsAndTemplateCapture(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	owner := testkit.RegistryDatabase(t)
 	tx, err := owner.Begin(ctx)
@@ -206,6 +207,7 @@ func TestReadSubtreePageCanOperandsAndTemplateCapture(t *testing.T) {
 // The statement is the shipped text sqlc generated; the padding rows are planted with triggers off in this
 // test's own database.
 func TestReadSubtreePageGenericPlanReadsEntitiesByKey(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	owner := testkit.RegistryDatabase(t)
 	tx, err := owner.Begin(ctx)
@@ -257,6 +259,7 @@ func TestReadSubtreePageGenericPlanReadsEntitiesByKey(t *testing.T) {
 // generic plan the core serves, the policy row's window prunes the partitions while executing: an old month stays
 // unread in the statement's own transaction counters, the window's month is read, and the score counts its events.
 func TestReadSubtreePageActivityScoreReadsOnlyTheWindowPartitions(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	owner := testkit.RegistryDatabase(t)
 	tx, err := owner.Begin(ctx)

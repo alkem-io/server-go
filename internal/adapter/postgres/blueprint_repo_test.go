@@ -16,6 +16,7 @@ import (
 )
 
 func TestRegistryLoaderOutboxBindings(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	data, err := LoadRegistry(ctx, pgscope.New(pool), kind.GeneratedMirror(), consumers.Core(ctx, t, NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())))
@@ -34,6 +35,7 @@ func TestRegistryLoaderOutboxBindings(t *testing.T) {
 // synthetic test-only binding that has a non-empty bindings map. This validates
 // owner-based validation and conversion from a capability to a kind.Binding.
 func TestParseOutboxBindings(t *testing.T) {
+	t.Parallel()
 	rows := []sqlc.LoadRegistryOutboxKindsRow{
 		{
 			Kind: "collab.seed.v1",
@@ -88,6 +90,7 @@ func TestParseOutboxBindings(t *testing.T) {
 }
 
 func TestParseOutboxBindingsReportsDecodeFailure(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		options []byte

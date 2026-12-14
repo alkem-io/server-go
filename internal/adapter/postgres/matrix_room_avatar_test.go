@@ -26,6 +26,7 @@ import (
 )
 
 func TestMatrixCreateRoomAdoptsOnlyItsCreatorsStagedImage(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())

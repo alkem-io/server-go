@@ -13,6 +13,7 @@ import (
 // re-scans nor re-emits a child, so a page of two over a parent with two children is the same page with the type
 // listed once or twice.
 func TestSubtreeBatchTypesAreASet(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)

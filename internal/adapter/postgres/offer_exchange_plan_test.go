@@ -18,6 +18,7 @@ import (
 // TestOfferExchangeReadsTheEntryRoleAndTheIssuerStanding runs the statements an exchange of a link to an organization's Admin
 // uses for admission, entry-role holding, issuer standing and capacity, so the plan guard audits them.
 func TestOfferExchangeReadsTheEntryRoleAndTheIssuerStanding(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	ctx := t.Context()

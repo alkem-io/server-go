@@ -68,6 +68,7 @@ func entityExists(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) bool {
 // A transaction held past DB_TRANSACTION_TIMEOUT is ended by the server (SQLSTATE 25P04) and surfaces as unavailable;
 // nothing it wrote is admitted.
 func TestServerEndsATransactionHeldPastTheBound(t *testing.T) {
+	// Serial: it asserts on elapsed wall time.
 	pool := boundedPool(t)
 	ctx := context.Background()
 	var tx pgx.Tx
@@ -108,6 +109,7 @@ func requireTimeoutEnded(t *testing.T, err error) {
 // from one value, and either ending the unit of work is unavailable with nothing admitted; the server side has its own
 // witness above).
 func TestIntentDeadlineBoundsEveryStatementOfATransaction(t *testing.T) {
+	// Serial: it asserts on elapsed wall time.
 	pool := poolWithBound(t, ampleBound)
 	require.NoError(t, pool.Ping(context.Background()))
 	store := NewStore(pgscope.New(pool), config.DefaultCorePolicy())
@@ -133,6 +135,7 @@ func TestIntentDeadlineBoundsEveryStatementOfATransaction(t *testing.T) {
 
 // A unit of work inside the bound commits normally: the deadline is a ceiling, not a tax.
 func TestTransactionInsideTheBoundCommits(t *testing.T) {
+	t.Parallel()
 	pool := poolWithBound(t, ampleBound)
 	store := NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	var id uuid.UUID
@@ -144,6 +147,7 @@ func TestTransactionInsideTheBoundCommits(t *testing.T) {
 
 // Every component that opens transactions on the pool takes the one bound the pool enforces on the server.
 func TestEveryTransactionOpenerTakesThePoolBound(t *testing.T) {
+	t.Parallel()
 	pool := poolWithBound(t, witnessBound)
 	store := NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	require.Equal(t, witnessBound, store.transactionBound)
@@ -153,6 +157,7 @@ func TestEveryTransactionOpenerTakesThePoolBound(t *testing.T) {
 // A failing statement inside a bounded transaction surfaces its own error and releases the deadline; the unit of work
 // is rolled back and the pool stays usable.
 func TestBoundedTransactionSurfacesStatementErrors(t *testing.T) {
+	t.Parallel()
 	pool := poolWithBound(t, ampleBound)
 	store := NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	err := store.WithTx(sweeperServiceContext(t, pool), func(ctx context.Context, tx app.Transaction) error {
@@ -167,6 +172,7 @@ func TestBoundedTransactionSurfacesStatementErrors(t *testing.T) {
 }
 
 func TestIntentDeadlineBoundsNestedSavepoints(t *testing.T) {
+	// Serial: it asserts on elapsed wall time.
 	// Keep the server backstop beyond the Go deadline, as in the statement witness above.
 	pool := poolWithBound(t, ampleBound)
 	store := NewStore(pgscope.New(pool), config.DefaultCorePolicy())
