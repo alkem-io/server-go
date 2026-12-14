@@ -1,5 +1,7 @@
 """The selection fails closed and follows the import graph and the inputs it does not show."""
+import subprocess
 import unittest
+from unittest import mock
 
 import select_tests
 from select_tests import MODULE, Graph, classify, select
@@ -96,14 +98,77 @@ class SelectTests(unittest.TestCase):
         self.assertIsNone(select_tests.find_base(stored, lambda sha: False))
         self.assertIsNone(select_tests.find_base([{"created_at": "2026-01-01", "expired": False}], lambda sha: True))
 
-    def test_only_a_pull_request_into_develop_or_a_push_to_it_is_narrowed(self):
+    def ci(self, env, result=None, artifacts=None):
+        """select_tests.ci with a stored develop run at commit "base" (run 7) and `result` as the selection."""
+        stored = [{"created_at": "2026-01-01", "expired": False, "workflow_run": {
+            "id": 7, "head_sha": "base", "head_branch": "develop", "head_repository_id": 1, "repository_id": 1}}]
+        narrowed = {"all": False, "packages": ["internal/config"], "of": 9, "why": "selected by the changed paths"}
+        with mock.patch.object(select_tests, "stored_artifacts", artifacts or (lambda repository: stored)), \
+                mock.patch.object(select_tests, "is_ancestor", lambda sha: True), \
+                mock.patch.object(select_tests, "selection", lambda base: result or narrowed) as _:
+            return select_tests.ci(env)[:3]
+
+    PULL_REQUEST = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "develop", "GITHUB_REPOSITORY": "o/r"}
+    PUSH = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/develop", "GITHUB_REPOSITORY": "o/r"}
+    EVERYTHING = (list(select_tests.SHARDS), "", "")
+
+    def test_a_pull_request_into_develop_and_a_push_to_it_run_the_selected_shards_from_the_stored_run(self):
+        for env in (self.PULL_REQUEST, self.PUSH):
+            self.assertEqual(self.ci(env), (["rest"], "base", "7"), env)
+        nothing = {"all": False, "packages": [], "of": 9, "why": "selected by the changed paths"}
+        self.assertEqual(self.ci(self.PULL_REQUEST, nothing), ([], "base", "7"))
+
+    def test_any_other_run_takes_every_shard_though_a_stored_run_and_a_narrow_selection_exist(self):
         for env in ({"GITHUB_EVENT_NAME": "schedule", "GITHUB_REF": "refs/heads/develop"},
                     {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main"},
                     {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "main"},
-                    {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "develop"},  # no repository: no stored run
-                    {}):
-            selected, base, run, _ = select_tests.ci(env)
-            self.assertEqual((selected, base, run), (list(select_tests.SHARDS), "", ""), env)
+                    {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/develop"}, {}):
+            self.assertEqual(self.ci(dict(env, GITHUB_REPOSITORY="o/r")), self.EVERYTHING, env)
+
+    def test_a_selection_of_everything_carries_nothing_from_the_stored_run(self):
+        everything = {"all": True, "packages": [], "why": "a changed path selects every package"}
+        self.assertEqual(self.ci(self.PULL_REQUEST, everything), self.EVERYTHING)
+
+    def test_stored_runs_that_cannot_be_read_run_every_shard(self):
+        def fails(error):
+            def stored_artifacts(repository):
+                raise error
+            return stored_artifacts
+        for error in (OSError("no gh"), ValueError("not JSON"), KeyError("artifacts"),
+                      subprocess.CalledProcessError(1, "gh")):
+            self.assertEqual(self.ci(self.PULL_REQUEST, artifacts=fails(error)), self.EVERYTHING, error)
+        self.assertEqual(self.ci(self.PULL_REQUEST, artifacts=lambda repository: []), self.EVERYTHING)
+        no_repository = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "develop"}
+        self.assertEqual(self.ci(no_repository), self.EVERYTHING)
+
+    def test_a_selection_that_fails_selects_every_package(self):
+        for failing in ("load_graph", "changed_paths"):
+            for error in (OSError("no go"), ValueError("malformed"), subprocess.CalledProcessError(1, "go")):
+                with mock.patch.object(select_tests, "load_graph", lambda: GRAPH), \
+                        mock.patch.object(select_tests, "changed_paths", lambda base: ["internal/leaf/leaf.go"]), \
+                        mock.patch.object(select_tests, failing, mock.Mock(side_effect=error)):
+                    result = select_tests.selection("0" * 40)
+                self.assertEqual((result["all"], result["packages"]), (True, []), (failing, error))
+                self.assertEqual(select_tests.shards(result), list(select_tests.SHARDS))
+
+    def test_a_selection_names_the_packages_and_an_unknown_path_selects_all(self):
+        def selection(*paths):
+            with mock.patch.object(select_tests, "load_graph", lambda: GRAPH), \
+                    mock.patch.object(select_tests, "changed_paths", lambda base: list(paths)):
+                return select_tests.selection("0" * 40)
+        self.assertEqual(selection("internal/leaf/leaf.go")["packages"], ["cmd/core", "internal/leaf"])
+        self.assertFalse(selection("internal/leaf/leaf.go")["all"])
+        self.assertEqual(select_tests.shards(selection("internal/leaf/leaf.go")), ["core-1", "core-2", "rest"])
+        self.assertTrue(selection("internal/leaf/leaf.go", "newdir/file.txt")["all"])
+
+    def test_a_diff_that_is_empty_or_not_NUL_terminated_is_refused(self):
+        def changed(raw):
+            with mock.patch.object(subprocess, "check_output", lambda *args, **kwargs: raw):
+                return select_tests.changed_paths("0" * 40)
+        self.assertEqual(changed(b"a.go\0dir/b.go\0"), ["a.go", "dir/b.go"])
+        for raw in (b"", b"a.go", b"a.go\0b.go", b"a.go\0\0b.go\0", b"\0"):
+            with self.assertRaises(ValueError, msg=raw):
+                changed(raw)
 
     def test_a_base_that_is_not_a_commit_id_runs_everything(self):
         for args in (["develop"], ["pull_request", "0" * 40]):

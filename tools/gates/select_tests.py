@@ -216,6 +216,18 @@ def find_base(artifacts, is_ancestor):
     return None
 
 
+def stored_artifacts(repository):
+    """The `base-coverage` entries of the repository's artifacts API, newest runs included."""
+    listed = subprocess.check_output(
+        ["gh", "api", f"repos/{repository}/actions/artifacts?name=base-coverage&per_page=50"])
+    return json.loads(listed)["artifacts"]
+
+
+def is_ancestor(sha):
+    return subprocess.run(["git", "merge-base", "--is-ancestor", sha, "HEAD"],
+                          stderr=subprocess.DEVNULL).returncode == 0
+
+
 def ci(env):
     """Returns (shards, base sha, base run id, why) for the CI run described by the GitHub environment."""
     event = env.get("GITHUB_EVENT_NAME")
@@ -224,10 +236,7 @@ def ci(env):
     if not into_develop:
         return list(SHARDS), "", "", f"a {event} run that is not a pull request into develop or a push to it"
     try:
-        listed = subprocess.check_output(
-            ["gh", "api", f"repos/{env['GITHUB_REPOSITORY']}/actions/artifacts?name=base-coverage&per_page=50"])
-        base = find_base(json.loads(listed)["artifacts"], lambda sha: subprocess.run(
-            ["git", "merge-base", "--is-ancestor", sha, "HEAD"], stderr=subprocess.DEVNULL).returncode == 0)
+        base = find_base(stored_artifacts(env["GITHUB_REPOSITORY"]), is_ancestor)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         return list(SHARDS), "", "", f"the stored runs could not be read: {error}"
     if base is None:

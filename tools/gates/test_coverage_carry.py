@@ -1,7 +1,9 @@
 import os
 import sys
 import tempfile
+import subprocess
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -38,9 +40,32 @@ class CoverageCarry(unittest.TestCase):
 
     def test_a_block_measured_by_several_binaries_is_one_line_covered_when_any_covers_it(self):
         for shard in SHARDS:
-            profile(self.fresh, shard, "internal/a/a.go:1.1,2.2 3 0", "internal/a/a.go:1.1,2.2 3 5")
+            profile(self.fresh, shard, "internal/a/a.go:1.1,2.2 3 0", "internal/a/a.go:1.1,2.2 3 5",
+                    "internal/b/b.go:1.1,2.2 2 4", "internal/b/b.go:1.1,2.2 2 0")
         coverage_carry.complete(self.fresh, list(SHARDS), None, set())
-        self.assertEqual(self.lines("rest"), ["mode: atomic", MODULE + "internal/a/a.go:1.1,2.2 3 5"])
+        self.assertEqual(self.lines("rest"), ["mode: atomic", MODULE + "internal/a/a.go:1.1,2.2 3 5",
+                                              MODULE + "internal/b/b.go:1.1,2.2 2 4"])
+
+    def test_the_command_leaves_out_the_files_git_reports_changed_since_the_base(self):
+        profile(self.fresh, "rest", "internal/a/a.go:1.1,9.9 4 1")
+        asked = []
+
+        def diff(command, **kwargs):
+            asked.append(command)
+            return b"internal/a/a.go\0docs/x.md\0"
+        with mock.patch.object(subprocess, "check_output", diff):
+            self.assertEqual(coverage_carry.main([self.fresh, '["rest"]', self.stored, "0" * 40]), 0)
+        self.assertEqual(asked, [["git", "diff", "--name-only", "-z", "--no-renames", "0" * 40, "HEAD"]])
+        self.assertEqual(self.lines("core-1"), ["mode: atomic", MODULE + "internal/b/b.go:1.1,2.2 2 1"])
+        self.assertEqual(self.lines("rest"), ["mode: atomic", MODULE + "internal/a/a.go:1.1,9.9 4 1"])
+
+    def test_the_command_fails_without_writing_when_the_diff_or_a_profile_cannot_be_read(self):
+        profile(self.fresh, "rest", "internal/a/a.go:1.1,9.9 4 1")
+        with mock.patch.object(subprocess, "check_output", mock.Mock(side_effect=subprocess.CalledProcessError(1, "git"))):
+            self.assertEqual(coverage_carry.main([self.fresh, '["rest"]', self.stored, "0" * 40]), 1)
+        self.assertEqual(coverage_carry.main([self.fresh, '["rest"]']), 1)  # three shards did not run, nothing stored
+        self.assertEqual(coverage_carry.main([self.fresh]), 2)
+        self.assertEqual(os.listdir(self.fresh), ["rest-cover.out"])
 
     def test_a_missing_or_unexpected_result_fails(self):
         with self.assertRaisesRegex(OSError, "rest-cover.out"):  # selected, no profile
