@@ -37,7 +37,7 @@ func TestActorProfileSaveOverHTTP(t *testing.T) {
 		}
 		return codes
 	}
-	require.NotEmpty(t, save(f.member, f.outsider, "Unauthorized rename"))
+	require.Equal(t, []string{"FORBIDDEN"}, save(f.member, f.outsider, "Unauthorized rename"))
 	require.Empty(t, save(f.admin, f.admin, "Shared profile name"))
 	require.Empty(t, save(f.member, f.member, "Shared profile name"))
 	t.Run("user reads and clears a saved phone", func(t *testing.T) {
@@ -285,7 +285,7 @@ func TestCreateOrganizationThroughPublicGraphQL(t *testing.T) {
 		variables := map[string]any{"id": org, "about": about, "fields": fields}
 		var ignored any
 		require.Equal(t, []string{"CONFLICT"}, f.call(t, f.admin, update, variables, &ignored))
-		require.NotEmpty(t, f.call(t, f.outsider, update, variables, &ignored))
+		require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, update, variables, &ignored))
 		var unchanged bool
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT p.display_name='Native Organization' AND p.tagline='The tagline' AND o.contact_email='contact@example.test'
  FROM profile p JOIN organization o ON o.id=p.entity_id WHERE o.id=$1`, org).Scan(&unchanged))

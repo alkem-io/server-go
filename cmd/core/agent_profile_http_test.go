@@ -130,7 +130,7 @@ func TestCreateAndUpdateAgentOverHTTP(t *testing.T) {
 	external := vars("External contributor", map[string]any{"engine": "openai-assistant", "knowledge_source": "none", "config": map[string]any{
 		"external": map[string]any{"assistant_id": "fixture-assistant", "api_key": "synthetic-first"},
 	}})
-	require.NotEmpty(t, f.call(t, f.outsider, create, external, &result))
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, create, external, &result))
 	require.Empty(t, f.call(t, f.admin, create, external, &result))
 	id := result.CreateAgent.Node.ID
 	require.NotEqual(t, uuid.Nil, id)
@@ -163,7 +163,7 @@ func TestCreateAndUpdateAgentOverHTTP(t *testing.T) {
 			Knowledge     struct{ ID uuid.UUID }
 		}
 	}
-	require.NotEmpty(t, f.call(t, f.outsider, update, changes, &updated))
+	require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.outsider, update, changes, &updated))
 	require.Empty(t, f.call(t, f.admin, update, changes, &updated))
 	require.False(t, updated.UpdateAgent.Listed)
 	require.Equal(t, f.space, updated.UpdateAgent.Knowledge.ID)
@@ -212,7 +212,7 @@ func TestCreateAndUpdateAgentOverHTTP(t *testing.T) {
 		var result struct {
 			UpdateAgent struct{ KnowledgeContentsVisible *bool }
 		}
-		require.NotEmpty(t, f.call(t, f.outsider, changeVisible, input, &result))
+		require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.outsider, changeVisible, input, &result))
 		require.Empty(t, f.call(t, f.admin, changeVisible, input, &result))
 		require.Equal(t, &value, result.UpdateAgent.KnowledgeContentsVisible)
 		require.Equal(t, &value, readVisibility(f.admin, ownedID))
