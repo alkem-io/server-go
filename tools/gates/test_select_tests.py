@@ -112,7 +112,7 @@ class SelectTests(unittest.TestCase):
         self.assertIsNone(select_tests.find_base(stored, lambda sha: False))
         self.assertIsNone(select_tests.find_base([{"created_at": "2026-01-01", "expired": False}], lambda sha: True))
 
-    def ci(self, env, result=None, artifacts=None):
+    def ci(self, env, result=None, artifacts=None, whole=False):
         """select_tests.ci with a stored develop run at commit "base" (run 7) and `result` as the selection."""
         stored = [{"created_at": "2026-01-01", "expired": False, "workflow_run": {
             "id": 7, "head_sha": "base", "head_branch": "develop", "head_repository_id": 1, "repository_id": 1}}]
@@ -120,7 +120,7 @@ class SelectTests(unittest.TestCase):
         with mock.patch.object(select_tests, "stored_artifacts", artifacts or (lambda repository: stored)), \
                 mock.patch.object(select_tests, "is_ancestor", lambda sha: True), \
                 mock.patch.object(select_tests, "selection", lambda base: result or narrowed) as _:
-            return select_tests.ci(env)[:3]
+            return select_tests.ci(env)[:3] if not whole else select_tests.ci(env)
 
     PULL_REQUEST = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "develop", "GITHUB_REPOSITORY": "o/r"}
     PUSH = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/develop", "GITHUB_REPOSITORY": "o/r"}
@@ -155,6 +155,23 @@ class SelectTests(unittest.TestCase):
         no_repository = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "develop"}
         self.assertEqual(self.ci(no_repository), self.EVERYTHING)
 
+    def test_a_run_that_should_be_narrowed_and_is_not_says_so(self):
+        def fell_back(env, **given):
+            return self.ci(env, whole=True, **given)[4]
+        failed = {"all": True, "packages": [], "failed": True, "why": "selection failed: no go"}
+        everything = {"all": True, "packages": [], "why": "a changed path selects every package"}
+        self.assertTrue(fell_back(self.PULL_REQUEST, artifacts=lambda repository: []))
+        self.assertTrue(fell_back(self.PULL_REQUEST, artifacts=mock.Mock(side_effect=OSError("no gh"))))
+        self.assertTrue(fell_back(self.PULL_REQUEST, result=failed))
+        self.assertFalse(fell_back(self.PULL_REQUEST, result=everything))  # go.mod changed: nothing to narrow
+        self.assertFalse(fell_back(self.PULL_REQUEST))
+        self.assertFalse(fell_back({"GITHUB_EVENT_NAME": "schedule", "GITHUB_REPOSITORY": "o/r"}))
+        with mock.patch.object(select_tests, "ci", lambda env: (["rest"], "", "", "why", True)), \
+                mock.patch("sys.stderr") as stderr:
+            self.assertEqual(select_tests.main([]), 'shards=["rest"]\nbase_sha=\nbase_run=')
+        self.assertIn("::warning title=Test selection::every test shard runs: why",
+                      "".join(call.args[0] for call in stderr.write.call_args_list))
+
     def test_a_selection_that_fails_selects_every_package(self):
         for failing in ("load_graph", "changed_paths"):
             for error in (OSError("no go"), ValueError("malformed"), subprocess.CalledProcessError(1, "go")):
@@ -162,7 +179,8 @@ class SelectTests(unittest.TestCase):
                         mock.patch.object(select_tests, "changed_paths", lambda base: ["internal/leaf/leaf.go"]), \
                         mock.patch.object(select_tests, failing, mock.Mock(side_effect=error)):
                     result = select_tests.selection("0" * 40)
-                self.assertEqual((result["all"], result["packages"]), (True, []), (failing, error))
+                self.assertEqual((result["all"], result["packages"], result["failed"]), (True, [], True),
+                                 (failing, error))
                 self.assertEqual(select_tests.shards(result), list(select_tests.SHARDS))
 
     def test_a_selection_names_the_packages_and_an_unknown_path_selects_all(self):

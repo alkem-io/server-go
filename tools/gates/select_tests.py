@@ -185,7 +185,7 @@ def selection(base):
         paths = changed_paths(base)
         selected, reasons = select(paths, graph)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        return {"all": True, "packages": [], "why": f"selection failed: {error}"}
+        return {"all": True, "packages": [], "failed": True, "why": f"selection failed: {error}"}
     for reason, paths in sorted(reasons.items()):
         print(f"{reason}: {len(paths)} ({', '.join(paths[:3])}{', ...' if len(paths) > 3 else ''})", file=sys.stderr)
     if selected is None:
@@ -229,27 +229,32 @@ def is_ancestor(sha):
 
 
 def ci(env):
-    """Returns (shards, base sha, base run id, why) for the CI run described by the GitHub environment."""
+    """Returns (shards, base sha, base run id, why, fell back) for the CI run described by the GitHub environment.
+
+    It fell back when the run should have been narrowed and every shard runs because that could not be worked out.
+    """
     event = env.get("GITHUB_EVENT_NAME")
     into_develop = (event == "pull_request" and env.get("GITHUB_BASE_REF") == "develop") or (
         event == "push" and env.get("GITHUB_REF") == "refs/heads/develop")
     if not into_develop:
-        return list(SHARDS), "", "", f"a {event} run that is not a pull request into develop or a push to it"
+        return list(SHARDS), "", "", f"a {event} run that is not a pull request into develop or a push to it", False
     try:
         base = find_base(stored_artifacts(env["GITHUB_REPOSITORY"]), is_ancestor)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
-        return list(SHARDS), "", "", f"the stored runs could not be read: {error}"
+        return list(SHARDS), "", "", f"the stored runs could not be read: {error}", True
     if base is None:
-        return list(SHARDS), "", "", "no run on develop has stored results this change descends from"
+        return list(SHARDS), "", "", "no run on develop has stored results this change descends from", True
     result = selection(base[0])
     if result["all"]:
-        return list(SHARDS), "", "", result["why"]
-    return shards(result), base[0], str(base[1]), f"{len(result['packages'])} of {result['of']} test packages"
+        return list(SHARDS), "", "", result["why"], result.get("failed", False)
+    return shards(result), base[0], str(base[1]), f"{len(result['packages'])} of {result['of']} test packages", False
 
 
 def main(args):
     if not args:
-        selected, base, run, why = ci(os.environ)
+        selected, base, run, why, fell_back = ci(os.environ)
+        if fell_back:  # a workflow command: GitHub shows it on the run's page
+            print(f"::warning title=Test selection::every test shard runs: {why}", file=sys.stderr)
         print(f"test shards: {' '.join(selected) or 'none'} ({why}{', since ' + base[:9] if base else ''})",
               file=sys.stderr)
         return f"shards={json.dumps(selected)}\nbase_sha={base}\nbase_run={run}"

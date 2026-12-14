@@ -47,11 +47,11 @@ test -n "$network"
 docker version --format 'native-postgres: docker-server={{.Server.Version}}'
 container="native-postgres-$(cat /proc/sys/kernel/random/uuid)"
 if ! docker image inspect "$image_tag" >/dev/null 2>&1; then
-  if docker pull --quiet "$published" >/dev/null 2>&1; then
+  if pull_error=$(docker pull --quiet "$published" 2>&1 >/dev/null); then
     docker tag "$published" "$image_tag"
     echo "native-postgres: pulled $published"
   else
-    echo "native-postgres: $published is not available, building"
+    echo "native-postgres: $published could not be pulled, building: $pull_error"
     build
   fi
 fi

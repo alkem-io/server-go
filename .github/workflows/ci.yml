@@ -38,6 +38,7 @@ jobs:
   lint:
     if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       # The same on a pull request and on develop, which saves the cache: with 1 here a pull request compiled
       # everything again for vet and golangci-lint. No file outside the vips tag needs cgo, and the vips job lints
@@ -85,6 +86,7 @@ jobs:
   # so drift runs on GitHub-hosted runners.
   drift:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       images: ${{ steps.images.outputs.changed }}
     env:
@@ -136,6 +138,7 @@ jobs:
 
   schema:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     steps:
@@ -196,6 +199,7 @@ jobs:
 
   gate-selftests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     steps:
@@ -250,6 +254,7 @@ jobs:
     needs: [gate-selftests]
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     steps:
@@ -320,6 +325,7 @@ jobs:
   select:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read  # the stored runs' artifacts
@@ -345,6 +351,7 @@ jobs:
     # Draft PRs skip the suite; marking the PR ready for review runs it.
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -472,6 +479,7 @@ jobs:
     needs: [select, test]
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read  # the stored run's artifact
@@ -526,6 +534,7 @@ jobs:
   sonarqube:
     needs: [coverage]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: write  # the PR comment
@@ -568,6 +577,7 @@ jobs:
   vips:
     if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     services:
@@ -638,6 +648,7 @@ jobs:
   # Go vulnerabilities the code actually reaches, blocking. Use the same Go patch release as the image builders.
   govulncheck:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
@@ -661,6 +672,7 @@ jobs:
   # govulncheck is the blocking check for Go and Renovate opens the fixes.
   trivy:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
@@ -680,6 +692,7 @@ jobs:
     needs: [gates, schema, drift]
     if: ${{ needs.drift.outputs.images == 'true' && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -716,6 +729,7 @@ jobs:
   postgres-image:
     if: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -733,6 +747,7 @@ jobs:
     if: ${{ always() && github.event_name == 'push' }}
     needs: [lint, drift, schema, gate-selftests, gates, test, vips]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       actions: write
     steps:
@@ -750,6 +765,7 @@ jobs:
     if: ${{ always() && github.event_name == 'push' }}
     needs: [drift, schema, gate-selftests, gates]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       actions: write
     steps:
@@ -759,3 +775,45 @@ jobs:
           gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key go- --limit 1000 --sort created_at --order desc --json key \
             | jq -r 'group_by(.key | sub("-[0-9a-f]{40}$"; "")) | .[] | .[1:][] | .key' \
             | while read -r key; do gh cache delete "$key" -R "$GITHUB_REPOSITORY"; done
+
+  # One result for the whole run, so branch protection can require a single check and a job added later is covered
+  # by it. It fails when any job above failed or was cancelled. A skipped job passes: a draft pull request skips the
+  # tests, and build-image and postgres-image run only when their inputs or the branch call for them. A job skipped
+  # because one it needs failed is caught by that failure. sonarqube is advisory and the cache jobs are housekeeping.
+  ci-ok:
+    if: ${{ always() }}
+    needs: [lint, drift, schema, gate-selftests, gates, select, test, coverage, vips, govulncheck, trivy, build-image, postgres-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          printf '%s' "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          printf '%s' "$RESULTS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' > /dev/null
+
+  # A failed nightly run has no pull request to show it on: it goes to one issue, opened on the first failure and
+  # commented on while it stays open.
+  nightly-issue:
+    needs: [ci-ok]
+    if: ${{ always() && github.event_name == 'schedule' && needs.ci-ok.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title='The nightly CI run on develop failed'
+          body="The nightly run of every test shard failed at ${GITHUB_SHA}: ${RUN_URL}
+
+          It runs all tests whatever the day's changes selected, so a failure here that no pull request showed means a rule in tools/gates/select_tests.py misses an input of the failing test, or the test is flaky."
+          number=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          if [ -n "$number" ]; then
+            gh issue comment "$number" -R "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi
