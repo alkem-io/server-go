@@ -828,9 +828,9 @@ func TestSubtreeRestrictedRuntimeCursorOutsideKinds(t *testing.T) {
 	}
 }
 
-// The seed's own Space tiers (entity_type_config space row, no override): the visitor's face of a private subspace
-// keeps the READ_META fields, leads among them (the space face set, one face privilege READ_META),
-// and answers null for the READ-only memberCount and membership roles its creator reads.
+// The anonymous viewer can read the public parent and has READ_META on its private child.
+// Legacy exposes membership on About (space.about.resolver.fields.ts:107-117).
+// The visitor sees the About fields and their own empty role list, while memberCount requires READ.
 func TestNodeRestrictedRuntimeSeedFaceMasks(t *testing.T) {
 	f := newNodeAboutFixture(t, false)
 	var child uuid.UUID
@@ -860,10 +860,10 @@ func TestNodeRestrictedRuntimeSeedFaceMasks(t *testing.T) {
 	}
 	require.Equal(t, false, face["can"].(map[string]any)["read"], "the face holds READ_META, not READ")
 	require.Equal(t, true, full["can"].(map[string]any)["read"])
-	for _, field := range []string{"memberCount", "membership"} {
-		require.Nil(t, face[field], "%s is READ-only in the seed", field)
-		require.NotNil(t, full[field], "%s is read by the creator", field)
-	}
+	require.Nil(t, face["memberCount"], "memberCount requires READ")
+	require.NotNil(t, full["memberCount"], "the creator can read memberCount")
+	require.Equal(t, map[string]any{"roles": []any{}}, face["membership"])
+	require.NotNil(t, full["membership"])
 	require.Equal(t, full["leads"], face["leads"], "leads sit at the face privilege READ_META")
 	require.NotEmpty(t, face["leads"])
 }

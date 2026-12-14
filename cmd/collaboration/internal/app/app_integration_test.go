@@ -30,6 +30,7 @@ import (
 	ycrdt "github.com/antst/go-yjs/crdt"
 	"github.com/antst/go-yjs/protocol"
 	"github.com/coder/websocket"
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
@@ -42,7 +43,10 @@ import (
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/config"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/service"
+	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	natsadapter "github.com/alkem-io/server-go/internal/adapter/nats"
+	"github.com/alkem-io/server-go/internal/adapter/postgres"
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	coreconfig "github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/testkit"
@@ -83,16 +87,20 @@ func newNativeCollaborationFixture(t *testing.T) nativeCollaborationFixture {
 	_, err = pool.Exec(ctx, `INSERT INTO storage_target(name,kind,endpoint) VALUES('fixture','fs',$1)`, t.TempDir())
 	require.NoError(t, err)
 
-	core := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	coreRoutes := chi.NewRouter()
+	coreRoutes.Post("/internal/authz/entity", func(w http.ResponseWriter, r *http.Request) {
 		var check app.EntityAuthzCheckRequest
 		if err := json.NewDecoder(r.Body).Decode(&check); err != nil || (check.Entity != document && check.Entity != board) || check.Actor != actor ||
-			(check.Privilege != "READ" && check.Privilege != "UPDATE_CONTENT") || r.URL.Path != "/internal/authz/entity" {
+			(check.Privilege != "READ" && check.Privilege != "UPDATE_CONTENT") {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = io.WriteString(w, `{"code":"FORBIDDEN"}`)
 			return
 		}
 		_, _ = io.WriteString(w, `{"allowed":true}`)
-	}))
+	})
+	store := postgres.NewStore(pgscope.New(pool), coreconfig.DefaultCorePolicy())
+	httpadapter.CollaborationFileRoutes(coreRoutes, store.PlaceCollaborationFiles)
+	core := httptest.NewUnstartedServer(coreRoutes)
 	core.Config.Protocols = new(http.Protocols)
 	core.Config.Protocols.SetUnencryptedHTTP2(true)
 	core.Start()
@@ -128,6 +136,7 @@ func newNativeCollaborationFixture(t *testing.T) nativeCollaborationFixture {
 	cfg.DB = coreconfig.DB{URL: dbURL, TransactionTimeout: 10 * time.Second}
 	cfg.NATSURL = brokerURL
 	cfg.FileService.BaseURL = "http://" + fileAddress
+	cfg.FileOrigin = "https://old.fixture"
 	cfg.AuthMode, cfg.AuthZMode, cfg.Auth.ActorIDHeader = config.AuthModeHeader, config.AuthZModeEval, "X-Alkemio-Actor-Id"
 	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: core.URL, BreakerFailureThreshold: 3, BreakerTimeoutSeconds: 5, BreakerHalfOpenMaxReqs: 1}
 	cfg.Limits.SaveDebounceMillis, cfg.Limits.IdleReleaseSeconds = 20, 0
@@ -385,7 +394,7 @@ func checkNativeLiveRooms(t *testing.T) {
 		require.NoError(t, err)
 		assets[owner] = asset
 	}
-	oldImageURL := "https://old.fixture/api/private/rest/storage/document/" + assets[document].String()
+	oldImageURL := cfg.FileOrigin + "/api/private/rest/storage/document/" + assets[document].String()
 
 	var content, preview uuid.UUID
 	for i, input := range []string{"first memo", "second edit"} {
@@ -450,6 +459,7 @@ func checkNativeLiveRooms(t *testing.T) {
 	for i := range 2 {
 		if i == 1 {
 			element.Set("isDeleted", true)
+			scene.GetMap("files").Delete("asset")
 		}
 		socket, _, err := websocket.Dial(ctx, boardURL, &websocket.DialOptions{HTTPHeader: header})
 		require.NoError(t, err)

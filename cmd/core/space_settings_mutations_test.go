@@ -594,11 +594,14 @@ func TestApplyUsesAndFreezesTheCurrentFormOverHTTP(t *testing.T) {
 	require.Equal(t, []string{"FORBIDDEN"}, f.doAnonymous(t, apply, map[string]any{
 		"actor": f.outsider, "target": f.space, "answers": []map[string]any{answer("Why?", "Yes", 2)},
 	}).codes())
+	// Legacy uses FORM_ANSWER_REQUIRED for missing answers (callout.form.response.service.spec.ts:259-266).
+	missing := submit(f.outsider, f.outsider)
+	require.Equal(t, []string{"FORM_ANSWER_REQUIRED"}, missing.codes())
+	require.NotContains(t, missing.Errors[0].Message, "applicationForm.questions")
 	for _, tc := range []struct {
 		path    string
 		answers []map[string]any
 	}{
-		{"applicationForm.questions[0]", nil},
 		{"answers[0].value", []map[string]any{answer("Why?", "Too long", 2)}},
 		{"answers[1].question", []map[string]any{answer("Why?", "Yes", 2), answer("Why?", "Yes", 2)}},
 		{"answers[1].question", []map[string]any{answer("Why?", "Yes", 2), answer("Why?", "Yes", 1)}},
