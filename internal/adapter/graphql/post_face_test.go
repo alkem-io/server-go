@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -397,4 +398,127 @@ func TestPostStatementRunsOncePerReadOnlyWhenSelected(t *testing.T) {
 		"the shared page admits the body, and one Post statement reads its extra fields")
 	template("counted-template-b")
 	require.Equal(t, one, statements(templates, map[string]any{"scope": f.space}), "a second post template costs no statement")
+}
+
+// A poll names its voters only where its results show them: full detail, to a reader the visibility setting lets see
+// results and who holds platform READ_USERS. Counts and percentages never widen that.
+func TestPollNamesItsVotersOnlyUnderFullDetail(t *testing.T) {
+	f := newSpaceWritesFixture(t)
+	ctx := t.Context()
+	var space, poll, set, yes, no uuid.UUID
+	// a space anyone may read, so that an anonymous reader, who holds no platform READ_USERS, reaches the poll
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Open polls',$2::jsonb,$3,$4)`, "open-"+uuid.NewString()[:12],
+		strings.Replace(spaceWriteFacts, `"parent_rights_policy":"closed"`, `"parent_rights_policy":"inherit"`, 1), f.hostAccount, f.admin).Scan(&space))
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind) SELECT create_entity_with_profile('post',$1,'voters-poll','Voters poll',NULL,NULL,$2),'poll' RETURNING id`,
+		space, f.admin).Scan(&poll))
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO choice_set(attribute_type_id,owner_entity_id,name,settings)
+	 SELECT a.id,$1,'default','{"question":"Which?"}' FROM attribute_type a WHERE a.namespace='core' AND a.name='poll_option' RETURNING id`, poll).Scan(&set))
+	for _, o := range []struct {
+		value  string
+		order  int
+		id     *uuid.UUID
+		voters []uuid.UUID
+	}{{"Yes", 0, &yes, []uuid.UUID{f.admin, f.member}}, {"No", 1, &no, nil}} {
+		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO choice(choice_set_id,value,sort_order,created_by) SELECT $1,$2,$3,$4 RETURNING id`,
+			set, o.value, o.order, f.admin).Scan(o.id))
+		for _, voter := range o.voters {
+			_, err := f.pool.Exec(ctx, `INSERT INTO label(entity_id,value_id,actor_id) VALUES($1,$2,$3)`, poll, *o.id, voter)
+			require.NoError(t, err)
+		}
+	}
+	type option struct {
+		Value      string
+		Votes      *int
+		Percentage *int
+		Voters     []struct {
+			ID    uuid.UUID
+			About struct{ DisplayName string }
+		}
+	}
+	const options = `content { ... on PollContent { options { value votes percentage voters { id about { displayName } } } } }`
+	decode := func(raw json.RawMessage) []option {
+		var post struct {
+			Content struct{ Options []option }
+		}
+		require.NoError(t, json.Unmarshal(raw, &post))
+		require.Len(t, post.Content.Options, 2)
+		return post.Content.Options
+	}
+	node := func(caller uuid.UUID) []option {
+		r := f.do(t, caller, `query($id: UUID!) { node(id: $id) { id ... on Post { `+options+` } } }`, map[string]any{"id": poll})
+		require.Empty(t, r.Errors)
+		return decode(r.Data["node"])
+	}
+	post := func(caller uuid.UUID) []option {
+		r := f.do(t, caller, `query($id: UUID!) { post(id: $id) { id `+options+` } }`, map[string]any{"id": poll})
+		require.Empty(t, r.Errors)
+		return decode(r.Data["post"])
+	}
+	tree := func(caller uuid.UUID) []option {
+		r := f.do(t, caller, `query($root: UUID!) { subtree(root: $root, maxDepth: 1, types: ["post"]) { edges { node { id ... on Post { `+options+` } } } } }`,
+			map[string]any{"root": space})
+		require.Empty(t, r.Errors)
+		var page struct {
+			Edges []struct{ Node json.RawMessage }
+		}
+		require.NoError(t, json.Unmarshal(r.Data["subtree"], &page))
+		for _, edge := range page.Edges {
+			var id struct{ ID uuid.UUID }
+			require.NoError(t, json.Unmarshal(edge.Node, &id))
+			if id.ID == poll {
+				return decode(edge.Node)
+			}
+		}
+		require.Fail(t, "the poll is not in the space's subtree")
+		return nil
+	}
+	settings := func(visibility, detail string) {
+		_, err := f.pool.Exec(ctx, `UPDATE choice_set SET settings=jsonb_build_object('question','Which?','results_visibility',$2::text,'results_detail',$3::text) WHERE id=$1`,
+			set, visibility, detail)
+		require.NoError(t, err)
+	}
+	named := func(o option) []uuid.UUID {
+		ids := make([]uuid.UUID, 0, len(o.Voters))
+		for _, voter := range o.Voters {
+			ids = append(ids, voter.ID)
+		}
+		return ids
+	}
+	for name, read := range map[string]func(uuid.UUID) []option{"node": node, "post": post, "subtree": tree} {
+		// the declared defaults are visible results in full detail: the poll a client creates with voter avatars on
+		_, err := f.pool.Exec(ctx, `UPDATE choice_set SET settings='{"question":"Which?"}' WHERE id=$1`, set)
+		require.NoError(t, err)
+		shown := read(f.subAdmin)
+		require.ElementsMatch(t, []uuid.UUID{f.admin, f.member}, named(shown[0]), name)
+		require.ElementsMatch(t, []string{"admin", "member"}, []string{shown[0].Voters[0].About.DisplayName, shown[0].Voters[1].About.DisplayName},
+			"%s: a voter comes with the face fields selected under it", name)
+		require.NotNil(t, shown[1].Voters, name)
+		require.Empty(t, shown[1].Voters, name)
+		require.Equal(t, 2, *shown[0].Votes, name)
+
+		for _, detail := range []string{"count", "percentage"} {
+			settings("visible", detail)
+			for _, o := range read(f.admin) {
+				require.Nil(t, o.Voters, "%s: %s detail names no voter, to a voter and the post's author either", name, detail)
+			}
+			require.Equal(t, detail == "count", read(f.admin)[0].Votes != nil, name)
+			require.Equal(t, detail == "percentage", read(f.admin)[0].Percentage != nil, name)
+		}
+
+		for _, visibility := range []string{"hidden", "total-only"} {
+			settings(visibility, "full")
+			for _, o := range read(f.subAdmin) {
+				require.Nil(t, o.Voters, "%s: %s results name no voter before the reader votes", name, visibility)
+				require.Nil(t, o.Votes, name)
+			}
+			require.ElementsMatch(t, []uuid.UUID{f.admin, f.member}, named(read(f.member)[0]), "%s: %s results show once the reader voted", name, visibility)
+		}
+
+		settings("visible", "full")
+		anonymous := read(uuid.Nil)
+		require.Equal(t, 2, *anonymous[0].Votes, "%s: an anonymous reader still sees the tally", name)
+		for _, o := range anonymous {
+			require.Nil(t, o.Voters, "%s: a reader without platform READ_USERS is told no voter", name)
+		}
+	}
 }

@@ -458,11 +458,18 @@ func facePoll(set *app.MetaChoiceSetRef, votes []*sqlc.ReadPostFaceRow) app.Poll
 	poll := app.PollDocument{Settings: set.Settings, Options: make([]app.PollChoice, 0, len(set.Values)), MyVotes: []uuid.UUID{}}
 	tallies := make(map[uuid.UUID]int, len(set.Values))
 	voters := make(map[uuid.UUID]struct{})
+	var named map[uuid.UUID][]uuid.UUID // an option's voters, when the reader may name them
 	for _, vote := range votes {
 		id := faceValue(vote.ItemID)
 		tallies[id]++
 		if vote.ItemActor != nil {
 			voters[*vote.ItemActor] = struct{}{}
+			if vote.ItemReadable {
+				if named == nil {
+					named = make(map[uuid.UUID][]uuid.UUID, len(set.Values))
+				}
+				named[id] = append(named[id], *vote.ItemActor)
+			}
 		}
 		if vote.ItemMine {
 			poll.MyVotes = append(poll.MyVotes, id)
@@ -470,8 +477,12 @@ func facePoll(set *app.MetaChoiceSetRef, votes []*sqlc.ReadPostFaceRow) app.Poll
 	}
 	for _, choice := range set.Values {
 		id := faceValue(choice.ID)
-		poll.Options = append(poll.Options, app.PollChoice{ID: id, Value: faceValue(choice.Value),
-			SortOrder: faceValue(choice.SortOrder), Votes: tallies[id]})
+		option := app.PollChoice{ID: id, Value: faceValue(choice.Value), SortOrder: faceValue(choice.SortOrder), Votes: tallies[id]}
+		if named != nil {
+			option.VoterIDs = append([]uuid.UUID{}, named[id]...)
+			slices.SortFunc(option.VoterIDs, compareFaceIDs)
+		}
+		poll.Options = append(poll.Options, option)
 	}
 	poll.Voters = len(voters)
 	slices.SortFunc(poll.MyVotes, compareFaceIDs)

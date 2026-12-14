@@ -194,7 +194,7 @@ WITH input AS MATERIALIZED (
 ), want AS MATERIALIZED (
  SELECT ARRAY['responseKind','responsePolicy','responseDefaults','commentsEnabled','links','parentPost','status','publishedAt',
    'updatedAt','availableEvents','responseCount','reactions']&&f AS post,
-  'reactors'=ANY(f) AS reactors,'reactionAllowed'=ANY(f) AS reaction_allowed,ARRAY['content']&&f AS content,
+  'reactors'=ANY(f) AS reactors,'pollVoters'=ANY(f) AS poll_voters,'reactionAllowed'=ANY(f) AS reaction_allowed,ARRAY['content']&&f AS content,
   ARRAY['responseCount','content']&&f AS responses,ARRAY['availableEvents']&&f AS events
  FROM (SELECT $2::text[] AS f) x
 ), row AS MATERIALIZED (
@@ -214,7 +214,8 @@ WITH input AS MATERIALIZED (
 ), platform_read_users AS MATERIALIZED (
  SELECT COALESCE((SELECT v.allowed FROM public.authz_evaluate(
   ARRAY[ROW(platform_id(),'READ_USERS')::public.authz_demand],false) v),false) AS allowed
- WHERE EXISTS(SELECT FROM row r CROSS JOIN want w WHERE w.reactors AND 'reactions'=ANY(r.allowed))
+ WHERE EXISTS(SELECT FROM row r CROSS JOIN want w WHERE (w.reactors AND 'reactions'=ANY(r.allowed))
+  OR (w.poll_voters AND 'content'=ANY(r.allowed) AND cardinality(r.poll_options)>0))
 ), gallery_item_read AS MATERIALIZED (
  SELECT g.id,g.owner_entity_id,g.file_id,g.alt,g.sort_order
  FROM row r
@@ -307,7 +308,10 @@ WITH input AS MATERIALIZED (
  SELECT g.owner_entity_id,'gallery',x.id,g.id,x.mime,g.alt,g.sort_order,x.size,false,false,NULL,NULL,NULL
  FROM gallery_item_read g JOIN gallery_file_read x ON x.id=g.file_id
  UNION ALL
- SELECT r.id,'poll_vote',l.value_id,l.actor_id,NULL,NULL,NULL,NULL,false,COALESCE(l.actor_id=bound_actor(),false),NULL,NULL,NULL
+ -- Every vote counts; readable marks the ones whose voter may be named: voters selected and platform READ_USERS held.
+ SELECT r.id,'poll_vote',l.value_id,l.actor_id,NULL,NULL,NULL,NULL,
+  (SELECT w.poll_voters FROM want w) AND COALESCE((SELECT allowed FROM platform_read_users),false),
+  COALESCE(l.actor_id=bound_actor(),false),NULL,NULL,NULL
  FROM row r CROSS JOIN LATERAL (SELECT l.value_id,l.actor_id FROM label l
   WHERE l.entity_id=r.id AND l.value_id=ANY(r.poll_options) AND 'content'=ANY(r.allowed) OFFSET 0) l
  UNION ALL
@@ -475,7 +479,7 @@ WITH input AS MATERIALIZED (
 ), want AS MATERIALIZED (
  SELECT ARRAY['responseKind','responsePolicy','responseDefaults','commentsEnabled','links','parentPost','status','publishedAt',
    'updatedAt','availableEvents','responseCount','reactions']&&f AS post,
-  'reactors'=ANY(f) AS reactors,'reactionAllowed'=ANY(f) AS reaction_allowed,ARRAY['content']&&f AS content,
+  'reactors'=ANY(f) AS reactors,'pollVoters'=ANY(f) AS poll_voters,'reactionAllowed'=ANY(f) AS reaction_allowed,ARRAY['content']&&f AS content,
   ARRAY['responseCount','content']&&f AS responses,ARRAY['availableEvents']&&f AS events
  FROM (SELECT $2::text[] AS f) x
 ), row AS MATERIALIZED (
@@ -495,7 +499,8 @@ WITH input AS MATERIALIZED (
 ), platform_read_users AS MATERIALIZED (
  SELECT COALESCE((SELECT v.allowed FROM public.authz_evaluate(
   ARRAY[ROW(platform_id(),'READ_USERS')::public.authz_demand],false) v),false) AS allowed
- WHERE EXISTS(SELECT FROM row r CROSS JOIN want w WHERE w.reactors AND 'reactions'=ANY(r.allowed))
+ WHERE EXISTS(SELECT FROM row r CROSS JOIN want w WHERE (w.reactors AND 'reactions'=ANY(r.allowed))
+  OR (w.poll_voters AND 'content'=ANY(r.allowed) AND cardinality(r.poll_options)>0))
 ), gallery_item_read AS MATERIALIZED (
  SELECT g.id,g.owner_entity_id,g.file_id,g.alt,g.sort_order
  FROM row r
@@ -706,7 +711,10 @@ WITH input AS MATERIALIZED (
  FROM spaces_item s CROSS JOIN LATERAL (SELECT NOT s.custom OR (s.id IN (SELECT v.target FROM verdict v
   WHERE v.privilege='READ' AND v.allowed)) IS TRUE AS readable) v
  UNION ALL
- SELECT r.id,'poll_vote',l.value_id,l.actor_id,NULL,NULL,NULL,NULL,false,COALESCE(l.actor_id=bound_actor(),false),NULL,NULL,NULL
+ -- Every vote counts; readable marks the ones whose voter may be named: voters selected and platform READ_USERS held.
+ SELECT r.id,'poll_vote',l.value_id,l.actor_id,NULL,NULL,NULL,NULL,
+  (SELECT w.poll_voters FROM want w) AND COALESCE((SELECT allowed FROM platform_read_users),false),
+  COALESCE(l.actor_id=bound_actor(),false),NULL,NULL,NULL
  FROM row r CROSS JOIN LATERAL (SELECT l.value_id,l.actor_id FROM label l
   WHERE l.entity_id=r.id AND l.value_id=ANY(r.poll_options) AND 'content'=ANY(r.allowed) OFFSET 0) l
  UNION ALL

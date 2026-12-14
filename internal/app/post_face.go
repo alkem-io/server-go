@@ -321,6 +321,9 @@ func selectedFaceFields(selection SpaceSelection) []string {
 	if selection.PostFields.PollVotes {
 		fields = append(fields, "pollVotes")
 	}
+	if selection.PostFields.PollVoters {
+		fields = append(fields, "pollVoters")
+	}
 	return fields
 }
 
@@ -420,10 +423,8 @@ func faceReferences(headers BootDocument, rows []PostFaceRow, relations, spaces 
 		for _, id := range selectedSpaces(d.Content, spaces) {
 			nodes = add(nodes, &id)
 		}
-		if post := cmp.Or(headers[row.ID].Post, headers[row.ID].PostExtras); post != nil {
-			for _, reactor := range post.Reactions.Actors {
-				addActor(reactor.Actor)
-			}
+		for _, id := range namedActors(headers[row.ID]) {
+			addActor(id)
 		}
 		if content, ok := d.Content.(PostContributorsContent); ok && !content.ReferencesOnly {
 			for _, entry := range content.Entries {
@@ -436,6 +437,23 @@ func faceReferences(headers BootDocument, rows []PostFaceRow, relations, spaces 
 		}
 	}
 	return nodes, actors, contributors
+}
+
+// namedActors are the actors a post's face names beyond its references: its reactors and the voters its poll's results
+// show the reader.
+func namedActors(header *NodeHeader) (actors []uuid.UUID) {
+	if post := cmp.Or(header.Post, header.PostExtras); post != nil {
+		for _, reactor := range post.Reactions.Actors {
+			actors = append(actors, reactor.Actor)
+		}
+	}
+	if poll, ok := header.Details.Content.(PollDocument); ok {
+		_, options := PollResults(poll)
+		for _, option := range options {
+			actors = append(actors, option.Voters...)
+		}
+	}
+	return actors
 }
 
 // selectedSpaces is a spaces post's spaces when the page selects them.

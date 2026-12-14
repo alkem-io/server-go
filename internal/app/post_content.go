@@ -84,7 +84,7 @@ type PollChoice struct {
 	Value     string      `json:"value"`
 	SortOrder int         `json:"sort_order"`
 	Votes     int         `json:"votes"`
-	VoterIDs  []uuid.UUID `json:"voter_ids"`
+	VoterIDs  []uuid.UUID `json:"voter_ids"` // nil unless the reader may name voters
 }
 
 // PollOptionResult is one option as the reading actor may see it; nil means hidden.
