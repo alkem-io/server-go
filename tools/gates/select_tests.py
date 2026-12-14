@@ -14,7 +14,10 @@ A package's tests are selected when the change touches a package its test binary
 `go list -test`), or an input that graph does not show: a file read by path, a binary a test builds, a file a
 generator turns into Go. Each such input is a row in RULES, PATH_READERS or BUILT_IN_TESTS below.
 
-Everything fails closed. A path no rule names, an unreadable diff or a failing `go list` selects every package. Adding a test that reads a file outside its package, or builds another package, needs a row here.
+A path no rule names, an unreadable diff or a failing `go list` selects every package. Two rules name paths by kind
+and not one by one, so they do not fail closed: documentation (Markdown outside db/, and docs/) and NO_TESTS select
+nothing. A row in PATH_READERS wins over both. Adding a test that reads a file outside its package, or builds another
+package, needs a row here; the nightly run of every shard is what finds a missing one.
 """
 import json
 import os
@@ -53,8 +56,8 @@ PATH_READERS = (
     ("db/notification-catalog.tsv", ("internal/testkit",)),
     ("db/proofs.md", ()),
     ("deploy/dev/traefik.yml", ("cmd/core",)),
+    ("deploy/dev/kratos/", ("internal/testkit",)),  # the Kratos fixture reads the schema, hooks and templates
     ("deploy/poc/kratos-entrypoint.sh", ("cmd/kratos-capture",)),
-    ("deploy/", ()),
     ("alkemio.yml", ("internal/config",)),
     ("internal/adapter/imaging/testdata/", ("cmd/file",)),
     ("cmd/collaboration/internal/domain/service/testdata/", ("cmd/collaboration/test/e2e",)),
@@ -114,11 +117,6 @@ def classify(path, graph):
     """Returns (reason, selected test packages); None in place of the set means every package."""
     if path.startswith("/") or ".." in path.split("/"):
         return "unreadable path", None
-    documentation = path.lower().endswith(".md") or path.startswith("docs/")
-    if documentation and not path.startswith("db/"):
-        return "documentation", set()
-    if path.startswith(RUN_ALL):
-        return "how the tests run", None
     selected, matched = set(), False
     for sources, package in GENERATED_INTO:
         if path.startswith(sources):
@@ -129,6 +127,11 @@ def classify(path, graph):
             for reader in readers:  # read through a testkit helper: every test that uses the testkit
                 selected |= graph.built_from(reader) if reader == "internal/testkit" else {reader} & set(graph.tests)
             matched = True
+    documentation = path.lower().endswith(".md") or path.startswith("docs/")
+    if documentation and not matched and not path.startswith("db/"):
+        return "documentation", set()
+    if path.startswith(RUN_ALL):
+        return "how the tests run", None
     owner = graph.owner(path)
     if owner is not None:
         if path.endswith("_test.go") or "/testdata/" in path:

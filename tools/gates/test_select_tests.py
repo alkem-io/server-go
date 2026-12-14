@@ -56,7 +56,9 @@ class SelectTests(unittest.TestCase):
     def test_files_read_by_path_select_their_readers(self):
         self.assertEqual(self.selected("db/budgets.tsv"), {"internal/testkit", "internal/adapter/postgres", "cmd/core"})
         self.assertEqual(self.selected("deploy/dev/traefik.yml"), {"cmd/core"})
-        self.assertEqual(self.selected("deploy/dev/compose.yml"), set())
+        self.assertEqual(self.selected("deploy/dev/kratos/hooks.json"),
+                         {"internal/testkit", "internal/adapter/postgres", "cmd/core"})
+        self.assertIsNone(self.selected("deploy/dev/compose.yml"))  # no row: not known to be unread
         self.assertEqual(self.selected("alkemio.yml"), {"internal/config"})
 
     def test_the_test_machinery_and_unknown_paths_select_everything(self):
