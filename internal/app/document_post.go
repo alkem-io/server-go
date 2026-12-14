@@ -43,7 +43,7 @@ type PostDocumentPolicy struct {
 
 func (p PostDocumentPolicy) admit(role PostDocumentRole, docType string, requireVacancy bool) error {
 	switch {
-	case role == PostDocumentContent && !kind.PostServesContentDocument(p.ContentKind):
+	case role == PostDocumentContent && kind.PostContentDocumentSlot(p.ContentKind) == kind.NoContentDocument:
 		return invalidPostDocument()
 	case role == PostDocumentResponseDefault && (p.ResponseKind != "document" || !slices.Contains(p.ResponseDocumentTypes, docType)):
 		return invalidPostDocument()

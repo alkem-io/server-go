@@ -132,7 +132,7 @@ func (s *PostService) Update(ctx context.Context, id uuid.UUID, input UpdatePost
 			}
 		}
 		for _, slot := range slots {
-			if slot.input == nil && slot.role == PostDocumentContent && kind.PostContentProjection(state.Kind) == kind.ContentDocument {
+			if slot.input == nil && slot.role == PostDocumentContent && kind.PostContentDocumentSlot(state.Kind) == kind.RequiredContentDocument {
 				return invalidCarrier("document post requires a content document", domain.ErrInvalid)
 			}
 		}

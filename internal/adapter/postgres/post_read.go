@@ -15,6 +15,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 )
 
 func (s *Store) ReadPosts(ctx context.Context, _ uuid.UUID, requests []app.PostReadRequest) ([]app.PostPage, error) {
@@ -26,7 +27,7 @@ func (s *Store) ReadPosts(ctx context.Context, _ uuid.UUID, requests []app.PostR
 	batch := make([]any, len(requests))
 	params := sqlc.ReadPostsParams{
 		Requests: batch, IncludeTasks: fields.Tasks, IncludeTaskDetails: fields.TasksNeedHeaders(),
-		IncludeColumns: fields.Columns, IncludeContent: fields.Content, IncludeBoardFraming: fields.BoardFraming,
+		IncludeColumns: fields.Columns, IncludeContent: fields.Content,
 		IncludeEvents: fields.Selects("availableEvents"), IncludeLinks: fields.Selects("links"),
 		IncludeResponseCount:    fields.Selects("responseCount"),
 		IncludePrivileges:       slices.Contains(fields.PostCan, "privileges"),
@@ -34,6 +35,11 @@ func (s *Store) ReadPosts(ctx context.Context, _ uuid.UUID, requests []app.PostR
 		CanPrivileges:           postCanOperands(fields.PostCan),
 		TaskPrivileges:          postCanOperands(fields.TaskCan),
 		IncludeTaskEvents:       fields.SelectsTask("availableEvents"),
+	}
+	if fields.Content {
+		for _, name := range kind.PostContentDocumentKinds(fields.BoardFraming) {
+			params.DocumentKinds = append(params.DocumentKinds, sqlc.AuthzEntityKind(name))
+		}
 	}
 	for i, r := range requests {
 		var kinds, responseKinds []string

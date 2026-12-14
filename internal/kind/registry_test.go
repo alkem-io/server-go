@@ -15,12 +15,11 @@ func TestDefaultsForUnhandledKinds(t *testing.T) {
 	}
 }
 
-// TestPostServesContentDocument pins the two post kinds that hold a content document.
-func TestPostServesContentDocument(t *testing.T) {
+func TestPostContentDocumentSlot(t *testing.T) {
+	cardinality := map[string]ContentDocumentSlot{"document": RequiredContentDocument, "task_board": OptionalContentDocument}
 	for _, pk := range PostKinds {
-		want := pk.Kind == "document" || pk.Kind == "task_board"
-		if got := PostServesContentDocument(pk.Kind); got != want {
-			t.Errorf("PostServesContentDocument(%q) = %v, want %v", pk.Kind, got, want)
+		if got, want := PostContentDocumentSlot(pk.Kind), cardinality[pk.Kind]; got != want {
+			t.Errorf("PostContentDocumentSlot(%q) = %v, want %v", pk.Kind, got, want)
 		}
 	}
 }

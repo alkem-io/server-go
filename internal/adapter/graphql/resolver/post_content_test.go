@@ -78,13 +78,18 @@ func TestPostContentMapsEachArm(t *testing.T) {
 	node := graphql.CollectFields(operation, operation.Operation.SelectionSet, nil)[0]
 	content := graphql.CollectFields(operation, node.Selections, []string{"Post"})[0]
 	ctx := graphql.WithFieldContext(graphql.WithOperationContext(t.Context(), operation), &graphql.FieldContext{Field: content})
-	framing := &model.Document{ID: doc}
-	for _, test := range []struct {
-		content model.PostContent
-		want    *model.Document
-	}{{&model.DocumentContent{Document: framing}, framing}, {nil, nil}} {
-		got, err = (&postResolver{}).Content(ctx, &model.Post{ContentKind: "task_board", Content: test.content})
-		require.NoError(t, err)
-		require.Equal(t, test.want, got.(*model.TaskBoardContent).Framing)
+	board := uuid.New()
+	headers := app.BootDocument{
+		board: {ID: board, Post: &app.PostDocument{BoardFraming: doc}},
+		doc:   {ID: doc, Privileges: []string{"READ"}},
 	}
+	post := &model.Post{ID: board, ContentKind: "task_board", Document: headers}
+	got, err = (&postResolver{}).Content(ctx, post)
+	require.NoError(t, err)
+	require.NotNil(t, got.(*model.TaskBoardContent).Framing)
+	require.Equal(t, doc, got.(*model.TaskBoardContent).Framing.ID)
+	headers[doc].Privileges = nil
+	got, err = (&postResolver{}).Content(ctx, post)
+	require.NoError(t, err)
+	require.Nil(t, got.(*model.TaskBoardContent).Framing)
 }

@@ -938,8 +938,16 @@ func (r *postResolver) Content(ctx context.Context, post *model.Post) (model.Pos
 				}
 			}
 		case "framing":
-			if framing, ok := post.Content.(*model.DocumentContent); ok {
-				board.Framing = framing.Document
+			details := postReadDetails(post)
+			if details != nil {
+				header := post.Document[details.BoardFraming]
+				if header.Has("READ") {
+					var err error
+					board.Framing, err = bootDocument(header, post.Document)
+					if err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
 	}

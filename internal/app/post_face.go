@@ -287,21 +287,24 @@ func attachDocumentFace(headers BootDocument, id uuid.UUID, face *DocumentFace) 
 		face.Attestations[i] = attestation.asRead()
 	}
 	document.Document = face
-	if document.ParentID == nil || face.StoredRole != "content" {
+	if face.Parent == nil {
 		return
 	}
-	parent := headers[*document.ParentID]
-	if parent != nil && parent.CanReadField("content") && postHasDocument(parent) {
+	parent := headers[*face.Parent]
+	if parent == nil || !parent.CanReadField("content") {
+		return
+	}
+	switch kind.PostContentDocumentSlot(faceContentKind(parent)) {
+	case kind.RequiredContentDocument:
 		parent.Details.Content = PostContentDocument(document.ID)
+	case kind.OptionalContentDocument:
+		post := cmp.Or(parent.Post, parent.PostExtras)
+		if post == nil {
+			post = &PostDocument{ID: parent.ID}
+			parent.PostExtras = post
+		}
+		post.BoardFraming = document.ID
 	}
-}
-
-func postHasDocument(post *NodeHeader) bool {
-	name := post.Details.ContentKind
-	if post.Post != nil {
-		name = &post.Post.ContentKind
-	}
-	return name != nil && kind.PostServesContentDocument(*name)
 }
 
 func selectedFaceFields(selection SpaceSelection) []string {
@@ -357,7 +360,8 @@ func faceRows(headers BootDocument, fields []string, selection PostReadFields, d
 		}
 		row.ContentKind = faceContentKind(header)
 		posts = append(posts, row)
-		if slices.Contains(row.Allowed, "content") && postHasDocument(header) && (selection.BoardFraming || !kind.PostOwnsColumns(row.ContentKind)) {
+		slot := kind.PostContentDocumentSlot(row.ContentKind)
+		if slices.Contains(row.Allowed, "content") && (slot == kind.RequiredContentDocument || slot == kind.OptionalContentDocument && selection.BoardFraming) {
 			documents = append(documents, PostFaceRow{ID: id, Allowed: contentFields, ContentDocument: true})
 		}
 	}
@@ -377,7 +381,7 @@ func (row *PostFaceRow) selectFields(header *NodeHeader, fields []string, select
 }
 
 func faceContentKind(header *NodeHeader) string {
-	if post := cmp.Or(header.Post, header.PostExtras); post != nil {
+	if post := cmp.Or(header.Post, header.PostExtras); post != nil && post.ContentKind != "" {
 		return post.ContentKind
 	}
 	if header.Details.ContentKind != nil {

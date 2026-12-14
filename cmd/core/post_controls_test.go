@@ -3114,12 +3114,16 @@ VALUES($1,'To Do',0,$2),($1,'In Progress',1,$2),($1,'Done',2,$2)`, set, f.admin)
 	require.NoError(t, err)
 	plain, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("task_board", "Plain board", map[string]any{}, nil))
 	require.Empty(t, codes)
-	framings := map[uuid.UUID]*uuid.UUID{plain: nil}
-	for _, board := range []uuid.UUID{created, imported} {
-		ids := boardFramings(t, f, board)
-		require.Len(t, ids, 1)
-		framings[board] = &ids[0]
-	}
+	// Two concurrent creates can leave two content documents. All read paths choose the lowest ID.
+	_, err = f.pool.Exec(ctx, `INSERT INTO document(id,doc_type,role)
+ SELECT create_entity_with_profile('document',$1,NULL,'Second framing',NULL,NULL,$2,'excalidraw'),'excalidraw','content'`,
+		imported, f.admin)
+	require.NoError(t, err)
+	createdFraming := boardFramings(t, f, created)
+	importedFramings := boardFramings(t, f, imported)
+	require.Len(t, createdFraming, 1)
+	require.Len(t, importedFramings, 2)
+	framings := map[uuid.UUID]*uuid.UUID{plain: nil, created: &createdFraming[0], imported: &importedFramings[0]}
 
 	type board struct {
 		ID      uuid.UUID
@@ -3217,6 +3221,25 @@ VALUES($1,'To Do',0,$2),($1,'In Progress',1,$2),($1,'Done',2,$2)`, set, f.admin)
 			boards, trace := page(name, unselected)
 			require.Len(t, boards[imported].Content.Columns, 3, name)
 			require.NotContains(t, trace.statements, "ReadDocumentFaces", name)
+		}
+	})
+	t.Run("reader without document READ", func(t *testing.T) {
+		// In this isolated fixture the post stays readable, but documents no longer inherit READ.
+		_, err := f.pool.Exec(ctx, `UPDATE inheritance SET excluded=array_append(excluded,'READ')
+ WHERE target_type='document' AND edge='auth_source'`)
+		require.NoError(t, err)
+		f.serving.Reset()
+		for name, serve := range singles {
+			answer, _ := serve(imported, selected)
+			require.Equal(t, imported, answer.ID, name)
+			require.Len(t, answer.Content.Columns, 3, name)
+			require.Nil(t, answer.Content.Framing, name)
+		}
+		for name := range pages {
+			boards, _ := page(name, selected)
+			require.Contains(t, boards, imported, name)
+			require.Len(t, boards[imported].Content.Columns, 3, name)
+			require.Nil(t, boards[imported].Content.Framing, name)
 		}
 	})
 }

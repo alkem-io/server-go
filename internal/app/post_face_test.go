@@ -52,15 +52,6 @@ func TestFacesReadNothingWithoutAFaceFieldOrAFacedRow(t *testing.T) {
 // A task board's framing document is read and attached only when TaskBoardContent.framing is selected; a document
 // post's content document is read either way.
 func TestBoardFramingReadsOnlyWhenSelected(t *testing.T) {
-	name := func(value string) *string { return &value }
-	for _, contentKind := range []string{"task_board", "document"} {
-		require.True(t, postHasDocument(&NodeHeader{Post: &PostDocument{ContentKind: contentKind}}), contentKind)
-		require.True(t, postHasDocument(&NodeHeader{Details: NodeDetails{ContentKind: name(contentKind)}}), contentKind)
-	}
-	require.False(t, postHasDocument(&NodeHeader{Post: &PostDocument{ContentKind: "text"}}))
-	require.False(t, postHasDocument(&NodeHeader{Details: NodeDetails{ContentKind: name("text")}}))
-	require.False(t, postHasDocument(&NodeHeader{}))
-
 	contentRows := func(kind string, framing bool) []PostFaceRow {
 		id := uuid.New()
 		headers := BootDocument{id: {ID: id, Type: "post", Privileges: []string{"READ"}, Post: &PostDocument{ID: id, ContentKind: kind},
