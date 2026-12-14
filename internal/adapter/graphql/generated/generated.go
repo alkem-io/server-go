@@ -100,6 +100,7 @@ type ComplexityRoot struct {
 		CreatedAt   func(childComplexity int) int
 		ID          func(childComplexity int) int
 		MessageText func(childComplexity int) int
+		ParentPost  func(childComplexity int) int
 		Payload     func(childComplexity int) int
 		Space       func(childComplexity int) int
 		Subject     func(childComplexity int) int
@@ -2013,6 +2014,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Activity.MessageText(childComplexity), true
+	case "Activity.parentPost":
+		if e.ComplexityRoot.Activity.ParentPost == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Activity.ParentPost(childComplexity), true
 	case "Activity.payload":
 		if e.ComplexityRoot.Activity.Payload == nil {
 			break
@@ -9812,6 +9819,9 @@ type Activity {
   createdAt: DateTime!
   """The current comment or space update text, if available."""
   messageText: String
+  """For an activity whose subject is a document directly held by a post (a contribution's whiteboard or memo): that
+  post, when the reader may read it. Its parentPost is the collection. Null for any other subject."""
+  parentPost: Post
 }
 
 type PushSubscription { id: UUID!, transport: String!, status: String!, userAgent: String }
@@ -10279,6 +10289,8 @@ func (ec *executionContext) childFields_Activity(ctx context.Context, field grap
 		return ec.fieldContext_Activity_createdAt(ctx, field)
 	case "messageText":
 		return ec.fieldContext_Activity_messageText(ctx, field)
+	case "parentPost":
+		return ec.fieldContext_Activity_parentPost(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type Activity", field.Name)
 }
@@ -17439,6 +17451,38 @@ func (ec *executionContext) _Activity_messageText(ctx context.Context, field gra
 }
 func (ec *executionContext) fieldContext_Activity_messageText(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("Activity", field, false, false, "String")
+}
+
+func (ec *executionContext) _Activity_parentPost(ctx context.Context, field graphql.CollectedField, obj *model.Activity) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Activity_parentPost(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.ParentPost, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.Post) graphql.Marshaler {
+			return ec.marshalOPost2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPost(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Activity_parentPost(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Activity",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_Post(ctx, field)
+		},
+	}
+	return fc, nil
 }
 
 func (ec *executionContext) _ActivityConnection_edges(ctx context.Context, field graphql.CollectedField, obj *model.ActivityConnection) (ret graphql.Marshaler) {
@@ -53430,6 +53474,11 @@ func (ec *executionContext) _Activity(ctx context.Context, sel ast.SelectionSet,
 			}
 		case "messageText":
 			out.Values[i] = ec._Activity_messageText(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "parentPost":
+			out.Values[i] = ec._Activity_parentPost(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
