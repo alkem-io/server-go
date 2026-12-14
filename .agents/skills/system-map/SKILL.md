@@ -35,8 +35,8 @@ The other `cmd/tools/*` mains are build-time generators and gates run by the Mak
 
 ## Data stores
 
-- **PostgreSQL 18** with the native extension `authz_v01_native` (`integration/authz/native/`). One generated
-  migration from `db/schema.sql`. Core refuses an unmigrated database and runs with JIT off and
+- **PostgreSQL 18** with the native extension `authz_v01_native` (`integration/authz/native/`). Numbered
+  migrations lead to the state in `db/schema.sql`. Core refuses an unmigrated database and runs with JIT off and
   `plan_cache_mode=force_generic_plan`. When running verdict SQL by hand, prefix `PGOPTIONS='-c jit=off'`.
 - **Authorization rules** are rows seeded from `db/seed/rules/` and evaluated in the database. See
   `docs/authorization.md`.

@@ -6,5 +6,5 @@ internal/adapter/postgres/scope/authorization.go	The scope package's one batched
 internal/app/guard.go	The guard: the one application path that asks for a verdict.
 db/schema.sql	Defines the evaluator's SQL entry points and the functions built on them.
 db/guard-checks.sql	The schema guard checks probe the evaluator.
-migrations/0001_initial.up.sql	Generated from db/schema.sql.
+migrations/0001_initial.up.sql	Frozen initial schema from the release.
 integration/authz/native/	The evaluator itself.
