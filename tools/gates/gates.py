@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Source gates: SQL object growth, kernel loops, query-plan exceptions, direct evaluator calls.
+"""Source gates: migration history, SQL object growth, kernel loops, query-plan exceptions, direct evaluator calls.
 
-usage: gates.py [all|sql-objects|kernel-loops|sql-plan-baseline|authz-single-path] ...   (exit 1 on any FAIL)
+usage: gates.py [all|released-migrations|sql-objects|kernel-loops|sql-plan-baseline|authz-single-path] ...
 Each gate prints 'PASS <gate>' or one 'FAIL <gate>: …' line per violation. Inputs and their provenance are
 described in gatelib.py.
 """
@@ -385,7 +385,70 @@ def gate_authz_single_path(ctx):
                   for entry in listed if not any(covers(old, entry) for old in base)]
     return fails
 
-GATES = {'sql-objects': gate_sql_objects, 'kernel-loops': gate_kernel_loops,
+MIGRATION_FILE = re.compile(r'migrations/([0-9]+)_[^/]*\.(?:up|down)\.sql')
+NEW_UP_MIGRATION = re.compile(r'migrations/([0-9]{4})_[^/\r\n]+\.up\.sql')
+
+
+def migration_versions(ref):
+    files = g.git('ls-tree', '-r', '-z', '--name-only', ref, '--', 'migrations').split('\0')
+    return {int(match[1]) for path in files if (match := MIGRATION_FILE.fullmatch(path))}
+
+
+def gate_released_migrations(ctx):
+    """A stable release freezes its migration bytes and version numbers."""
+    tags = g.git('tag', '--merged', ctx.mb, '--sort=-version:refname', '--list', 'v[0-9]*').splitlines()
+    release = next((tag for tag in tags if re.fullmatch(r'v\d+\.\d+\.\d+', tag)), None)
+    if release is None:
+        raise g.GateError('no stable release tag in the base history; fetch the release tags')
+    last = max(migration_versions(release))
+    changes = g.git('diff', *g.cached(), '--name-only', '--no-renames', '-z', release, '--', 'migrations').split('\0')
+    faults = [f'{path}: cannot change migration history through version {last} ({release})'
+              for path in sorted(set(changes) | set(g.untracked()))
+              if (match := MIGRATION_FILE.fullmatch(path)) and int(match[1]) <= last]
+    return faults + new_migration_faults(ctx.mb)
+
+
+def new_migration_faults(merge_base):
+    # Identify the PR's additions from its fork point, but number them against the current target branch.
+    entries = g.git('diff', *g.cached(), '--diff-filter=AD', '--no-renames', '--name-status', '-z',
+                    merge_base, '--', 'migrations').split('\0')[:-1]
+    changes = dict(zip(entries[1::2], entries[::2], strict=True))
+    # Preserving the base's up migrations also prevents a rename from punching a hole in the chain.
+    faults = [f'{path}: cannot remove an existing up migration'
+              for path, status in changes.items()
+              if status == 'D' and path.endswith('.up.sql') and MIGRATION_FILE.fullmatch(path)]
+    added = {path for path, status in changes.items() if status == 'A'}
+    paths = sorted(path for path in added | set(g.untracked())
+                   if path.startswith('migrations/') and path.endswith('.sql'))
+    if not paths:
+        return faults
+    base = g.base_ref()
+    versions = migration_versions(base)
+    last = max(versions, default=0)
+    expected, seen = last + 1, set()
+    for path in paths:
+        name = Path(path).stem.removesuffix('.up')
+        match = NEW_UP_MIGRATION.fullmatch(path)
+        if not match:
+            faults.append(f'{path}: new migration files must use NNNN_name.up.sql')
+            continue
+        version = int(match[1])
+        if version <= last:
+            branch = base.rsplit('/', 1)[-1]
+            head = f'{branch} already has {version:04}' if version in versions else f'{branch} is already at {last:04}'
+            faults.append(f'migration {name} collides: {head}; renumber to {last + 1:04}')
+        elif version in seen:
+            faults.append(f'migration {name} duplicates version {version:04}')
+        else:
+            if version != expected:
+                faults.append(f'migration {name} leaves a gap: expected {expected:04}')
+            expected = version + 1
+            seen.add(version)
+    return faults
+
+
+GATES = {'released-migrations': gate_released_migrations,
+         'sql-objects': gate_sql_objects, 'kernel-loops': gate_kernel_loops,
          'sql-plan-baseline': gate_sql_plan_baseline, 'authz-single-path': gate_authz_single_path}
 
 

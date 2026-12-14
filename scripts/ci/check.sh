@@ -20,8 +20,12 @@ case $1 in
         ;;
     lint)
         if [[ ${LINT_FULL:-1} == 1 ]]; then
-            CGO_ENABLED=0 go build ./...
-            if [[ ${CGO_ENABLED:-1} != 0 ]]; then CGO_ENABLED=0 go vet ./...; fi
+            build_packages=$(CGO_ENABLED=0 bash scripts/go-packages.sh -f '{{if or .GoFiles .CgoFiles}}{{.ImportPath}}{{end}}')
+            CGO_ENABLED=0 go build $build_packages
+            if [[ ${CGO_ENABLED:-1} != 0 ]]; then
+                packages=$(CGO_ENABLED=0 bash scripts/go-packages.sh)
+                CGO_ENABLED=0 go vet $packages
+            fi
         fi
         python3 -B scripts/lint-go.py "${LINT_BASE:-origin/develop}"
         ;;
@@ -54,7 +58,7 @@ case $1 in
         export DATABASE_URL='postgres://x:x@postgres/alkemio_test?sslmode=disable'
         export NATS_URL='nats://nats:4222' REDIS_ADDR=redis:6379
         export FILE_TEST_MINIO_URL=http://minio:9000 FILE_TEST_MINIO_ACCESS=replication-test FILE_TEST_MINIO_SECRET=replication-test-only
-        if [[ $2 != importer-* ]]; then export ELASTICSEARCH_URL=http://elasticsearch:9200; fi
+        export ELASTICSEARCH_URL=http://elasticsearch:9200
         # The packages of a shard share one PostgreSQL, NATS and Redis: one package at a time. coverage.sh compiles in
         # parallel first.
         export GOFLAGS="${GOFLAGS:-} -p=1"
@@ -63,7 +67,7 @@ case $1 in
         ;;
     coverage)
         profiles=()
-        for shard in importer-1 importer-2 core-1 core-2 postgres-graphql rest; do
+        for shard in core-1 core-2 postgres-graphql rest; do
             mapfile -t found < <(find "$2" -type f -name "$shard-cover.out")
             if ((${#found[@]} != 1)); then
                 echo "expected one coverage profile for $shard, got ${#found[@]}" >&2

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Prints COVERAGE_PACKAGES and COVERAGE_RUN (for $GITHUB_ENV) selecting one shard of scripts/coverage.sh.
-# The tests of cmd/importer/cmd and of cmd/core are each dealt alternately by name into two shards; `rest` is every package
-# not named by another shard.
+# The tests of cmd/core are dealt alternately by name into two shards; `rest` is every active package not named by
+# another shard.
 set -euo pipefail
-importer=./cmd/importer/cmd
 core=./cmd/core
 heavy=(./internal/adapter/postgres ./internal/adapter/graphql)
 half() {
@@ -14,14 +13,12 @@ half() {
     echo "COVERAGE_RUN=^($names)\$"
 }
 case $1 in
-    importer-1) half "$importer" 1 ;;
-    importer-2) half "$importer" 0 ;;
     core-1) half "$core" 1 ;;
     core-2) half "$core" 0 ;;
     postgres-graphql) echo "COVERAGE_PACKAGES=${heavy[*]}" ;;
     rest)
-        module=$(go list -m)
-        excluded=$(printf '%s\n' "$importer" "$core" "${heavy[@]}" ./cmd/file/trust-gateway/e2e | sed "s@^\.@$module@")
-        echo "COVERAGE_PACKAGES=$(go list ./... | grep -vxF "$excluded" | paste -sd' ')" ;;
+        excluded=$(printf '%s\n' "$core" "${heavy[@]}" ./cmd/file/trust-gateway/e2e)
+        packages=$(bash scripts/go-packages.sh | grep -vxF "$excluded" | paste -sd' ')
+        echo "COVERAGE_PACKAGES=$packages" ;;
     *) echo "test-shard: unknown shard $1" >&2; exit 2 ;;
 esac

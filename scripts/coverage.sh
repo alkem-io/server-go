@@ -3,8 +3,8 @@
 # Requires DATABASE_URL (migration-loaded PG18), NATS_URL and REDIS_ADDR — a skipped suite is not coverage.
 # Usage: scripts/coverage.sh [--check]   (--check fails below coverage.baseline; target 95%)
 # COVERAGE_BINARY_DIRS optionally adds native Go binary coverage from real process witnesses.
-# COVERAGE_PACKAGES and COVERAGE_RUN narrow the run to one CI shard (default: every package but the imported
-# trust-gateway black-box e2e, which targets the standalone gateway image and is not run here; cmd/file/IMPORTED.md).
+# COVERAGE_PACKAGES and COVERAGE_RUN narrow the run to one CI shard (default: active packages except the
+# trust-gateway e2e).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${DATABASE_URL:?coverage: DATABASE_URL must point at a migration-loaded database (no skips)}"
@@ -12,10 +12,11 @@ cd "$(dirname "$0")/.."
 : "${REDIS_ADDR:?coverage: REDIS_ADDR must point at a live Redis (no skips)}"
 OUT=${COVERAGE_OUT:-.cache/cover.out}; mkdir -p "$(dirname "$OUT")"
 EVENTS="${OUT%.out}.json"
-PACKAGES=${COVERAGE_PACKAGES:-$(go list ./... | grep -v '/cmd/file/trust-gateway/e2e$')}
+packages=$(bash scripts/go-packages.sh)
+cover_packages=$(printf '%s\n' "$packages" | grep -E '^\./(internal|cmd|migrations)(/|$)' | paste -sd, -)
+PACKAGES=${COVERAGE_PACKAGES:-$(printf '%s\n' "$packages" | grep -v '/cmd/file/trust-gateway/e2e$')}
 # go vet runs in lint (make lint, the CI lint job), not once more per test binary.
-# shellcheck disable=SC2054 # the commas belong to -coverpkg
-BUILD=(-count=1 -race -vet=off -coverpkg=./internal/...,./cmd/...,./migrations/...)
+BUILD=(-count=1 -race -vet=off -coverpkg="$cover_packages")
 # CI runs one package at a time (-p=1 in GOFLAGS), which would also compile one package at a time. Build the test
 # binaries with every CPU first, running none (-exec true); the run below finds them in the build cache.
 case " ${GOFLAGS:-} " in *" -p=1 "*)

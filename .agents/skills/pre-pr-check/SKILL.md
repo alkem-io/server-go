@@ -17,12 +17,11 @@ make lint                              # go vet and golangci-lint on packages ch
 scripts/dev-test.sh <packages touched> # for example ./internal/app/... ./internal/adapter/graphql/...
 ```
 
-Add `make vips-check` when the change touches `cmd/file`, `internal/adapter/imaging` or the importer; it needs
+Add `make vips-check` when the change touches `cmd/file` or `internal/adapter/imaging`; it needs
 libvips and CGO. It builds, vets and lints the tagged code, then tests the imaging adapter, the trust gateway
 (without its `e2e` package) and a named list of `cmd/file` tests against a freshly built File binary; the
-`vips-check` recipe in the `Makefile` has the list. It runs no importer test, and an untagged run leaves the
-importer's tagged tests out too, so for an importer change also run
-`CGO_ENABLED=1 scripts/dev-test.sh -tags vips ./cmd/importer/cmd`. Add `make check-gate-selftests` when it touches `tools/gates/`.
+`vips-check` recipe in the `Makefile` has the list. Add `make check-gate-selftests` when the change touches
+`tools/gates/`.
 
 `make lint` compares with `origin/develop`: fetch first. CI lints the whole module (`LINT_FULL=1`), so a
 finding in a package you did not touch appears only there.

@@ -98,7 +98,7 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(shards(), [])
         self.assertEqual(shards("internal/config"), ["rest"])
         self.assertEqual(shards("cmd/core", "internal/adapter/graphql"), ["core-1", "core-2", "postgres-graphql"])
-        self.assertEqual(shards("cmd/importer/cmd", "cmd/file"), ["importer-1", "importer-2", "rest"])
+        self.assertEqual(shards("cmd/importer/cmd", "cmd/file"), ["rest"])
         self.assertEqual(select_tests.shards({"all": True, "packages": []}), list(select_tests.SHARDS))
 
     def test_the_base_is_the_newest_stored_develop_run_the_change_descends_from(self):

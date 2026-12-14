@@ -39,9 +39,8 @@ RUN_ALL = ("go.mod", "go.sum", "Makefile", "coverage.baseline", ".golangci.yml",
            ".github/ci/", "scripts/", "tools/gates/", "integration/authz/native/")
 
 # The shards of scripts/ci/test-shard.sh: a package named here runs in these shards, any other package in `rest`.
-SHARDS = ("importer-1", "importer-2", "core-1", "core-2", "postgres-graphql", "rest")
+SHARDS = ("core-1", "core-2", "postgres-graphql", "rest")
 SHARD_OF = {
-    "cmd/importer/cmd": ("importer-1", "importer-2"),
     "cmd/core": ("core-1", "core-2"),
     "internal/adapter/postgres": ("postgres-graphql",),
     "internal/adapter/graphql": ("postgres-graphql",),

@@ -2,19 +2,10 @@
 # tagged with the commit sha, then moves the services on the dev cluster (core, file, collaboration) to that commit, as the legacy
 # service repositories do. Run by hand, it does the same for the environment chosen (dev, test or sandbox), from the
 # branch the run is started on: a feature branch can be tried on an environment before it merges, and the next merge to
-# develop moves dev back to develop. The environment itself (manifests, configuration, routes, Kratos, PostgreSQL, the import
-# job) is set up from alkem-io/dev-orchestration, phoenix/; nothing of it is read or applied here.
-# PostgreSQL has its own build workflow (build-push-postgres.yml). Before a develop import on dev or sandbox, roll
-# out that build so the migration uses the matching native extension.
+# develop moves dev back to develop. The environment is set up from alkem-io/dev-orchestration, phoenix/.
+# PostgreSQL has its own build workflow (build-push-postgres.yml).
 #
-# The import replaces the dev databases and stored files. It runs when the migration, the native extension, the
-# importer or its source preparation changed since the last import on dev; a manual run can force or skip it.
-# It loads a copy beside the running services (the CronJobs `import-stage` and `import-swap` that dev-orchestration keeps
-# in the cluster); the services stop only to swap the finished copy in. The run's summary says whether it ran.
-#
-# One run at a time holds an environment. On dev a newer run, once its images are built, cancels the older one that
-# holds it, unless that one is swapping an import in or is staging the import the newer run needs. Then it waits for
-# the environment, cleans up what the older run left and rules on the import. scripts/ci/deploy.sh has the steps.
+# One run at a time holds an environment. On dev a newer run can cancel the older one once its images are built.
 name: Build, Push & Deploy
 
 on:
@@ -25,11 +16,6 @@ on:
         type: choice
         default: dev
         options: [dev, test, sandbox]
-      import:
-        description: Import the legacy data (replaces the environment's databases and files)
-        type: choice
-        default: on-change
-        options: [on-change, always, never]
   push:
     branches: [develop]
 
@@ -52,7 +38,6 @@ jobs:
           - { image: file, target: file }
           - { image: migration, target: migration }
           - { image: collaboration, target: collaboration }
-          - { image: importer, target: importer }
           - { image: kratos-capture, target: kratos-capture }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -62,9 +47,7 @@ jobs:
           registry: ${{ secrets.REGISTRY_LOGIN_SERVER }}
           username: ${{ secrets.REGISTRY_USERNAME }}
           password: ${{ secrets.REGISTRY_PASSWORD }}
-      # The tag is the commit sha, so an image already in the registry is this commit's build: the test nightly and
-      # manual runs redeploy a develop commit its push run already built. Rebuilding it cold, once the GHA cache
-      # evicted its layers, cost ~6 minutes on the importer alone.
+      # The tag is the commit SHA. A manual run can reuse the images already built for that commit.
       - name: Check whether this commit's image is already pushed
         id: pushed
         env:
@@ -89,34 +72,10 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
-  # Runs beside the builds: what an import of this commit loads. Whether it runs is ruled in deploy.
-  import-inputs:
-    runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/develop' || github.event_name == 'workflow_dispatch'
-    outputs:
-      fingerprint: ${{ steps.inputs.outputs.fingerprint }}
-      postgres_tag: ${{ steps.inputs.outputs.postgres_tag }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with: { fetch-depth: 0 }
-      - name: Fingerprint the import inputs
-        id: inputs
-        run: |
-          # The Git blobs of what an import depends on: the migrations, the native extension, the importer and its source
-          # preparation, without their tests. Kept in the cluster (configmap import-state) after each import;
-          # dev-orchestration's phoenix/overlays/*/deploy.sh computes the same one.
-          fingerprint=$(git ls-tree -r --full-tree HEAD -- migrations integration/authz/native cmd/importer deploy/import |
-            grep -vE '_test\.go$|/testdata/|/offline/' | sha256sum | cut -d' ' -f1)
-          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
-          # Match the develop push paths that publish a PostgreSQL tag.
-          postgres_tag=$(git log --first-parent -1 --format=%H -- integration/authz/native .github/workflows/build-push-postgres.yml)
-          test -n "$postgres_tag"
-          echo "postgres_tag=$postgres_tag" >> "$GITHUB_OUTPUT"
-
   # Outside the concurrency group, which would make it wait for the very run it may cancel. After the builds, so a commit
   # that does not build cancels nothing.
   preempt:
-    needs: [push, import-inputs]
+    needs: push
     if: (inputs.environment || 'dev') == 'dev'
     runs-on: ubuntu-latest
     permissions:
@@ -138,16 +97,12 @@ jobs:
       - name: Cancel the older run that holds dev, if it may be
         env:
           GH_TOKEN: ${{ github.token }}
-          IMPORT: ${{ inputs.import || 'on-change' }}
-          FINGERPRINT: ${{ needs.import-inputs.outputs.fingerprint }}
         run: scripts/ci/deploy.sh preempt
 
-  # Rules on the import, runs it when due and moves the services to this commit, as one job: GitHub keeps one waiting
-  # job per concurrency group and cancels the older one, so a newer run replaces a waiting run whole, and the ruling
-  # reads the cluster only after the previous run has ended.
+  # Serialize service rollouts in each environment.
   deploy:
-    needs: [push, import-inputs, preempt]
-    if: ${{ !cancelled() && needs.push.result == 'success' && needs.import-inputs.result == 'success' }}
+    needs: [push, preempt]
+    if: ${{ !cancelled() && needs.push.result == 'success' }}
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-${{ inputs.environment || 'dev' }}
@@ -155,8 +110,6 @@ jobs:
     env:
       REGISTRY: ${{ secrets.REGISTRY_LOGIN_SERVER }}
       ENVIRONMENT: ${{ inputs.environment || 'dev' }}
-      IMPORT: ${{ inputs.import || 'on-change' }}
-      FINGERPRINT: ${{ needs.import-inputs.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Set up the cluster's kubeconfig
@@ -175,26 +128,6 @@ jobs:
       - name: Take the environment
         id: lock
         run: scripts/ci/deploy.sh lock
-      - name: Decide whether to import
-        id: decide
-        if: steps.lock.outputs.proceed == 'true'
-        run: scripts/ci/deploy.sh decide
-      # Cancelled here, the environment still serves what it served before.
-      - name: Stage the import
-        if: steps.decide.outputs.due == 'true'
-        env:
-          # The PostgreSQL image the import needs: develop's, on the environments that follow develop.
-          POSTGRES_TAG: ${{ github.ref == 'refs/heads/develop' && ((inputs.environment || 'dev') == 'dev' || inputs.environment == 'sandbox') && needs.import-inputs.outputs.postgres_tag || '' }}
-        run: scripts/ci/deploy.sh stage
-      - name: Enter the swap
-        id: begin
-        if: steps.decide.outputs.due == 'true'
-        run: scripts/ci/deploy.sh begin-swap
-      # From here on a cancelled run still finishes: it would leave the services stopped. always() keeps a step going.
-      - name: Swap the import in
-        id: swap
-        if: always() && steps.begin.outcome == 'success'
-        run: scripts/ci/deploy.sh swap
       - name: Start the services
-        if: always() && (steps.swap.outcome == 'success' || (!cancelled() && steps.decide.outputs.due == 'false'))
+        if: steps.lock.outputs.proceed == 'true'
         run: scripts/ci/deploy.sh start
