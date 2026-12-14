@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -41,6 +42,23 @@ type conversationCursor struct {
 	DeliveryHash string    `json:"delivery_hash,omitempty"`
 	RoomScope    string    `json:"room_scope,omitempty"`
 	PresenceHash string    `json:"presence_hash,omitempty"`
+	// PreferencesHash is the global account data the response delivered, so a waiting sync can tell a changed
+	// preference from an unrelated wake.
+	PreferencesHash string `json:"preferences_hash,omitempty"`
+}
+
+func preferencesHash(preferences map[string]json.RawMessage) string {
+	if len(preferences) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(preferences)) {
+		_, _ = h.Write([]byte(name))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(preferences[name])
+		_, _ = h.Write([]byte{0})
+	}
+	return b64.EncodeToString(h.Sum(nil))
 }
 
 func (s *SyncRoutes) ConversationStrictRoutes(reader ConversationReader, wakes app.StreamWakes) func(chi.Router) {
@@ -149,7 +167,7 @@ func (c *conversationRoutes) sync(w http.ResponseWriter, r *http.Request) {
 		}
 		wait = min(time.Duration(ms)*time.Millisecond, c.MaxTimeout)
 	}
-	page, err := c.poll(r.Context(), req, sess, wait, delivery, position.PresenceHash)
+	page, err := c.poll(r.Context(), req, sess, wait, delivery, position)
 	if err != nil {
 		if r.Context().Err() == nil {
 			c.fail(w, "read conversation sync", err)
@@ -183,7 +201,7 @@ func (c *conversationRoutes) classicDelivery(ctx context.Context, sess Session, 
 }
 
 func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncRead, sess Session,
-	wait time.Duration, delivery *syncDelivery, priorPresence string,
+	wait time.Duration, delivery *syncDelivery, prior conversationCursor,
 ) (app.ConversationSyncPage, error) {
 	if req.Since == nil || wait <= 0 {
 		return c.readClassicPage(ctx, req)
@@ -201,7 +219,7 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 		if err != nil || wait == 0 || !page.Next.SameCluster(req.Since) || len(page.Left) != 0 || slices.ContainsFunc(page.Rooms, hasConversationEvents) {
 			return page, err
 		}
-		if presenceHash(page.RoomFacts) != priorPresence {
+		if presenceHash(page.RoomFacts) != prior.PresenceHash || preferencesHash(page.Preferences) != prior.PreferencesHash {
 			return page, nil
 		}
 		changed, err := c.hasClassicChanges(sess.ActorID, page, delivery)
@@ -275,7 +293,8 @@ func (c *conversationRoutes) writeSync(w http.ResponseWriter, r *http.Request, s
 	version := presenceHash(page.RoomFacts)
 	events := c.presenceEvents(page.RoomFacts, refresh || version != priorPresence)
 	next, err := delivery.seal(r.Context(), c.Tokens, tokenConversationSnapshot,
-		conversationCursor{ConversationSnapshot: page.Next, RoomScope: roomScope, PresenceHash: version})
+		conversationCursor{ConversationSnapshot: page.Next, RoomScope: roomScope, PresenceHash: version,
+			PreferencesHash: preferencesHash(page.Preferences)})
 	if err != nil {
 		c.fail(w, "seal conversation snapshot", err)
 		return
