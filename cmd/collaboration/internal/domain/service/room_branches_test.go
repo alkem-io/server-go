@@ -312,7 +312,23 @@ func TestApplyPeerEphemeralDropsMalformedAwarenessBody(t *testing.T) {
 
 // --- room.go: onDocUpdate guards ---
 
-// --- room.go: publishToPeers failure ---
+// --- room.go: publishToPeers success and failure ---
+
+// TestPublishToPeersRecordsFanoutSuccess asserts a successful publish records the
+// FanoutPublished metric (the success branch, paired with the failure test).
+func TestPublishToPeersRecordsFanoutSuccess(t *testing.T) {
+	room := newBareRoom(t)
+	metrics := &countingMetrics{}
+	room.metrics = metrics
+	// newTestDeps wires the noop broadcaster whose Publish succeeds.
+	room.publishToPeers([]byte{1, 2, 3}, false)
+	if metrics.fanoutPub.Load() != 1 {
+		t.Fatalf("FanoutPublished = %d, want 1", metrics.fanoutPub.Load())
+	}
+	if metrics.fanoutFailed.Load() != 0 {
+		t.Fatalf("FanoutFailed = %d, want 0 on a successful publish", metrics.fanoutFailed.Load())
+	}
+}
 
 // TestPublishToPeersRecordsFanoutFailure asserts a broadcaster Publish error is
 // swallowed (the room keeps serving) but recorded on the FanoutFailed metric, so
