@@ -66,7 +66,7 @@ func TestChangeEmailUsesSharedIdentityProtocolAndVerification(t *testing.T) {
 			require.Equal(t, "new@example.test", updated.Email)
 			require.Equal(t, "Ann", updated.FirstName)
 			require.Equal(t, []string{"partner-SSO"}, updated.OIDCProviders)
-			require.True(t, updated.Terms)
+			require.Equal(t, new(true), updated.Terms)
 			require.Equal(t, stamp, updated.UpdatedAt)
 			require.False(t, updated.EmailVerified, "the returned observation does not invent verification after a best-effort write")
 			if verification == "confirmed" {

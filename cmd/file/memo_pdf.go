@@ -28,6 +28,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 )
 
 // A memo's PDF of collab's HTML of its current content, legacy's memo PDF (S:29f3090c8 memo.pdf.render.core.ts,
@@ -104,17 +105,18 @@ type memoPrep struct {
 	imaging     memoImaging
 	images      memoImageSet
 	count, size int
+	origin      string
 }
 
 // memoPage is legacy's preparation of the HTML (memo.pdf.render.core.ts:88-215).
 func memoPage(ctx context.Context, body []byte, owned []uuid.UUID, open func(context.Context, uuid.UUID) (app.FileDownload, app.BlobReader, error),
-	imaging memoImaging) (string, memoImageSet, error) {
+	imaging memoImaging, origin string) (string, memoImageSet, error) {
 	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
 	nodes, err := html.ParseFragment(bytes.NewReader(body), root)
 	for _, node := range nodes {
 		root.AppendChild(node)
 	}
-	prep := &memoPrep{owned: owned, open: open, imaging: imaging, images: memoImageSet{}}
+	prep := &memoPrep{owned: owned, open: open, imaging: imaging, images: memoImageSet{}, origin: origin}
 	if err == nil {
 		err = prep.walk(ctx, root, false)
 	}
@@ -171,7 +173,8 @@ func (p *memoPrep) element(ctx context.Context, c *html.Node) (string, error) {
 // image reads an image of the memo's own within legacy's limits, and labels any other (memo.pdf.image.resolver.ts:41-91).
 func (p *memoPrep) image(ctx context.Context, c *html.Node) (string, error) {
 	source := memoAttr(c, "src")
-	id := memoFileID(source)
+	locator, _ := fileref.ParseAsset(source, p.origin)
+	id := locator.ID
 	p.count++
 	switch {
 	case p.count > memoImages:
@@ -192,22 +195,6 @@ func (p *memoPrep) image(ctx context.Context, c *html.Node) (string, error) {
 	}
 	p.images["/api/files/"+id.String()] = data
 	return "", err
-}
-
-// memoFileID is the file a managed image names: a File download URL, also the full URL of legacy's uploader, as collab's preview reads
-// it (preview_files.go previewFileID); anything else is no managed file.
-func memoFileID(source string) uuid.UUID {
-	address, err := url.Parse(source)
-	if err != nil {
-		return uuid.Nil
-	}
-	for _, prefix := range []string{"/api/files/", "/api/private/rest/storage/document/"} {
-		if raw, ok := strings.CutPrefix(address.Path, prefix); ok {
-			id, _ := uuid.Parse(raw)
-			return id
-		}
-	}
-	return uuid.Nil
 }
 
 // memoImaging is the imaging adapter's libvips, legacy's sharp for a memo's images: a header read of an image's size, and its one

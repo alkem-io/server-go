@@ -39,6 +39,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM ${DOCKERHUB_LIBRARY}alpine:${ALPINE_VERSION} AS collaboration
 
 COPY --from=collaboration-builder /out/alkemio-collaboration /bin/alkemio-collaboration
+COPY --from=source /src/cmd/collaboration/internal/domain/service/whiteboardrender/notices/ /usr/share/licenses/alkemio-collaboration/
 USER 65532:65532
 EXPOSE 4006
 ENTRYPOINT ["/bin/alkemio-collaboration"]
@@ -121,18 +122,36 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     # The importer normalizes images like the file container, so it takes the same libvips build.
     go build $mode -tags vips,musl -trimpath -ldflags "-s -w" -o /out/alkemio-importer ./cmd/importer/cmd
 
+# ── The importer's runtime: the file container's libvips plus Node for the offline whiteboard and memo preparer.
+FROM file-target AS importer-target
+
+ARG TARGETARCH
+RUN set -eu; arch=$(case "$TARGETARCH" in arm64) echo aarch64;; amd64) echo x86_64;; esac); \
+    apk add --quiet --root /runtime --arch "$arch" --no-scripts --keys-dir "/usr/share/apk/keys/$arch" \
+      --repositories-file /etc/apk/repositories nodejs
+
+# ── The preparer with its locked dependencies, pure JavaScript installed on the build host.
+FROM --platform=$BUILDPLATFORM ${DOCKERHUB_LIBRARY}alpine:${ALPINE_VERSION} AS wb-rehome
+
+RUN apk add --no-cache npm
+WORKDIR /opt/wb-rehome
+COPY cmd/importer/offline/wb-rehome/package.json cmd/importer/offline/wb-rehome/package-lock.json cmd/importer/offline/wb-rehome/rehome.cjs ./
+RUN npm ci --omit=dev
+
 # ── Importer (target: importer). The single-use legacy importer with its source-preparation SQL and the Kratos
 # archive restore. The restore steps themselves need pg_restore 18, so a deployment runs them from the
-# PostgreSQL image and takes the scripts from /import here.
+# PostgreSQL image and takes the scripts from /import here. `importer import` runs the whiteboard and memo preparer
+# from /opt/wb-rehome, outside /import, which the import jobs copy into a memory volume.
 FROM ${DOCKERHUB_LIBRARY}alpine:${ALPINE_VERSION} AS importer
 
-COPY --from=file-target /runtime/ /
+COPY --from=importer-target /runtime/ /
 COPY --from=core-runtime-data /etc/passwd /etc/group /etc/shadow /etc/
 COPY --from=core-runtime-data /etc/ssl /etc/ssl
 COPY --from=core-runtime-data /usr/share/ca-certificates /usr/share/ca-certificates
 COPY --from=core-runtime-data /usr/share/zoneinfo /usr/share/zoneinfo
 COPY --from=file-builder /out/alkemio-importer /bin/alkemio-importer
 COPY deploy/import/f155-replay.sql deploy/import/post-details-source-preparation.sql cmd/importer/restore-kratos.sh /import/
+COPY --from=wb-rehome /opt/wb-rehome /opt/wb-rehome
 
 USER nonroot:nonroot
 ENTRYPOINT ["/bin/alkemio-importer"]

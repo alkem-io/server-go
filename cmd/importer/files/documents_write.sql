@@ -14,7 +14,10 @@ INSERT INTO entity_attribute(entity_id,attribute_type_id,value,updated_by)
 UPDATE document d SET draft_expires_at=s.draft FROM import_documents s
  WHERE s.document_id=d.id AND s.draft IS NOT NULL;
 UPDATE document d SET content_file_id=r."File",content_version=r."Order"
- FROM import_file_refs r JOIN file f ON f.id=r."File" WHERE r."Owner"=d.id AND r."Slot"='version';
+ FROM import_file_refs r JOIN file f ON f.id=r."File"
+ WHERE r."Owner"=d.id AND r."Slot"='version'
+  AND (document_engine(d.doc_type)<>'yjs' OR EXISTS(
+   SELECT FROM import_document_rewrites w WHERE w.document_id=d.id AND w.applied));
 UPDATE document d SET preview_file_id=v.file_id FROM import_file_slots v WHERE v.owner=d.id AND v.slot='preview';
 
 UPDATE import_signing s SET refusal='unavailable_signed_pdf'
@@ -30,16 +33,20 @@ DECLARE import_documents_report CURSOR FOR WITH all_bodies AS (
    WHEN d.locator IS NULL AND d.policy IS NULL THEN 'missing_office_backing_file'
    WHEN d.file_id IS NULL THEN 'invalid_snapshot_locator'
    WHEN d.version<0 THEN 'invalid_snapshot_version'
-   WHEN n.content_file_id IS NULL THEN 'unavailable_snapshot' END refusal
+   WHEN n.content_file_id IS NULL THEN COALESCE(w.refusal,'unavailable_snapshot') END refusal
  FROM import_documents d LEFT JOIN document n ON n.id=d.document_id
+ LEFT JOIN import_document_rewrites w ON w.document_id=d.document_id
 ), all_rows AS (
  SELECT id,refusal FROM all_bodies UNION ALL SELECT id,refusal FROM import_signing
+ UNION ALL SELECT s.document_id,CASE WHEN n.content_file_id IS NULL THEN COALESCE(w.refusal,'unavailable_snapshot') END
+  FROM import_document_bytes s JOIN document n ON n.id=s.document_id
+  LEFT JOIN import_document_rewrites w ON w.document_id=s.document_id
 ), reasons AS (
  SELECT refusal,count(*) n,jsonb_agg(id ORDER BY id) ids FROM all_rows WHERE refusal IS NOT NULL GROUP BY refusal
 )
  SELECT jsonb_build_object('FIL03',jsonb_build_object(
-   'Read',(SELECT count(*) FROM all_rows)+(SELECT count(*) FROM import_document_bytes),
-   'Written',(SELECT count(*) FROM all_rows WHERE refusal IS NULL)+(SELECT count(*) FROM import_document_bytes),
+   'Read',(SELECT count(*) FROM all_rows),
+   'Written',(SELECT count(*) FROM all_rows WHERE refusal IS NULL),
    'Skipped',(SELECT count(*) FROM all_rows WHERE refusal IS NOT NULL),
    'Refusals',COALESCE((SELECT jsonb_object_agg(refusal,jsonb_build_object('Count',n,'IDs',ids)) FROM reasons),'{}')),
   'FIL02/bucket_limits',jsonb_build_object('Read',(SELECT count(*) FROM import_bucket_norm),

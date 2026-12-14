@@ -170,3 +170,26 @@ func TestResponseDefaultSeedsACalloutDraft(t *testing.T) {
  WHERE d.id=$1`, draft).Scan(&parent, &expires))
 	require.Equal(t, []any{f.space, true}, []any{parent, expires}, "a callout draft under the space")
 }
+
+// TestCreatedDocumentIsEditableByContributors drives createDocument and openDocument over core's served GraphQL handler: a
+// post's whiteboard or memo created without an update policy starts under the contributors policy, as the legacy server
+// created them, so a member who contributes in the space edits it and is not held to a viewer session.
+func TestCreatedDocumentIsEditableByContributors(t *testing.T) {
+	unsetDocumentOpen(t)
+	public := configureCollab(t)
+	f := newDocumentFixture(t)
+	for _, docType := range []string{"EXCALIDRAW", "RICHTEXT"} {
+		var post uuid.UUID
+		require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind)
+ SELECT create_entity_with_profile('post',$1,NULL,'Members post',NULL,NULL,$2),'document' RETURNING id`, f.space, f.admin).Scan(&post))
+		id, codes := f.createDocument(t, f.admin, map[string]any{"parent": post, "displayName": "Members " + docType, "docType": docType, "role": "CONTENT"})
+		require.Empty(t, codes)
+		var policy string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (value).string_value FROM entity_fact WHERE entity_id=$1 AND fact_id='content_update'`,
+			id).Scan(&policy))
+		require.Equal(t, "contributors", policy, docType)
+		opened, codes := f.open(t, f.member, id)
+		require.Empty(t, codes)
+		require.Equal(t, "edit", collabRole(t, public, opened.Token), "a contributing member edits the %s", docType)
+	}
+}

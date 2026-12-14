@@ -5,6 +5,8 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -107,17 +109,37 @@ func (h *uploadHandler) fail(w http.ResponseWriter, err error) {
 	}
 }
 
+// dispositionParam is one Content-Disposition parameter: its name, and its value, quoted (holding ; or =) or not.
+var dispositionParam = regexp.MustCompile(`;\s*([^\s=;]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)`)
+
 // uploadName is the Content-Disposition filename; a name no text column can hold is refused before any byte is staged
-// (file-service validateStorableText).
+// (file-service validateStorableText). The filename* value is decoded here, not by mime: clients build it with
+// encodeURIComponent, which leaves ( and ) raw, and mime refuses those and drops an undecodable value silently.
 func uploadName(disposition string) (string, error) {
 	if disposition == "" {
 		return "", nil
 	}
-	_, params, err := mime.ParseMediaType(disposition)
+	head, value, found := disposition, "", false
+	for _, m := range dispositionParam.FindAllStringSubmatchIndex(disposition, -1) {
+		if strings.EqualFold(disposition[m[2]:m[3]], "filename*") {
+			head, value, found = disposition[:m[0]]+disposition[m[1]:], disposition[m[4]:m[5]], true
+			break
+		}
+	}
+	_, params, err := mime.ParseMediaType(head)
 	if err != nil {
 		return "", err
 	}
 	name := params["filename"]
+	if found {
+		parts := strings.SplitN(strings.TrimSpace(value), "'", 3)
+		if len(parts) != 3 || !strings.EqualFold(parts[0], "UTF-8") {
+			return "", errors.New("filename* must be UTF-8''<percent-encoded name>")
+		}
+		if name, err = url.PathUnescape(parts[2]); err != nil {
+			return "", err
+		}
+	}
 	if !utf8.ValidString(name) || strings.ContainsRune(name, 0) {
 		return "", errors.New("filename must be valid UTF-8 without NUL")
 	}

@@ -118,6 +118,21 @@ func (c *FileCoreClient) Rename(ctx context.Context, document uuid.UUID, token s
 	return result, nil
 }
 
+func (c *FileCoreClient) PlaceCollaborationFiles(ctx context.Context, document, actor uuid.UUID, files []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+	body, err := c.call(ctx, http.MethodPost, "/internal/collaboration/file-references", http.Header{},
+		app.CollaborationFilePlacement{Document: document, Actor: actor, Files: files})
+	var failure *app.FileCoreFailure
+	if errors.As(err, &failure) && failure.Detail.Message != "" {
+		return nil, fmt.Errorf("%s: %w", failure.Detail.Message, domain.ErrInvalid)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var placed map[uuid.UUID]uuid.UUID
+	err = json.Unmarshal(body, &placed)
+	return placed, err
+}
+
 func (c *FileCoreClient) call(ctx context.Context, method, path string, headers http.Header, input any) ([]byte, error) {
 	body, _, status, err := c.exchange(ctx, method, path, headers, input)
 	if err != nil {

@@ -317,7 +317,7 @@ type fakeKratos struct {
 func newFakeKratos(t *testing.T) *fakeKratos {
 	k := &fakeKratos{sessions: map[string]uuid.UUID{}, email: map[uuid.UUID]string{}}
 	identityJSON := func(id uuid.UUID) map[string]any {
-		return map[string]any{"id": id, "traits": map[string]any{"email": k.email[id], "name": map[string]string{"first": "Ada", "last": "Lovelace"}},
+		return map[string]any{"id": id, "traits": map[string]any{"email": k.email[id], "name": map[string]string{"first": "Ada", "last": "Lovelace"}, "accepted_terms": false},
 			"verifiable_addresses": []map[string]any{{"value": k.email[id], "verified": true}}}
 	}
 	mux := http.NewServeMux()
@@ -609,9 +609,12 @@ func TestOIDCConsentGrantsTheDeclaredSetWithOnlyIntendedClaims(t *testing.T) {
 	require.Equal(t, []any{"alkemio-web"}, acc["grant_access_token_audience"])
 	u, err := h.lookups.FindByKratosID(ctx, id)
 	require.NoError(t, err, "consent uses the already bound actor")
-	want := map[string]any{"alkemio_actor_id": u.ID.String(), "email": "ada@example.test", "email_verified": true}
+	want := map[string]any{"alkemio_actor_id": u.ID.String(), "email": "ada@example.test", "email_verified": true, "display_name": "Ada Lovelace"}
 	session := acc["session"].(map[string]any)
+	want["accepted_terms"] = false
 	require.Equal(t, want, session["id_token"], "only the intended claims: no session wrapper")
+	delete(want, "accepted_terms")
+	want["identity_id"] = id.String()
 	want[app.ClaimACR] = "aal2"
 	require.Equal(t, want, session["access_token"])
 
@@ -772,7 +775,9 @@ func TestOIDCTokenHookNeverEchoesTheSessionAndReappliesTheRuleOnRefresh(t *testi
 	require.Equal(t, http.StatusOK, changed.status)
 	var out map[string]map[string]map[string]any
 	require.NoError(t, json.Unmarshal(changed.body, &out))
-	require.Equal(t, map[string]any{"alkemio_actor_id": actor.String(), "email": "ada@example.test"}, out["session"]["id_token"])
+	require.Equal(t, map[string]any{"alkemio_actor_id": actor.String(), "email": "ada@example.test", "display_name": "Ada Lovelace", "accepted_terms": false}, out["session"]["id_token"])
+	require.Equal(t, id.String(), out["session"]["access_token"]["identity_id"])
+	require.NotContains(t, out["session"]["access_token"], "accepted_terms")
 	require.Equal(t, "aal2", out["session"]["access_token"][app.ClaimACR])
 	require.Equal(t, http.StatusForbidden, refresh(scopes, aud, uuid.New(), actor), "an unlinked subject cannot refresh")
 	require.Equal(t, http.StatusForbidden, refresh(append(slices.Clone(scopes), "admin"), aud, id, actor),

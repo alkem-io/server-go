@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 // FileAuthzCheckRequest is /internal/authz/file: the file verdict and nothing else (files are not entities; one
@@ -54,5 +55,13 @@ func (s *EntityAuthzCheckService) Check(ctx context.Context, request EntityAuthz
 	if request.Entity == uuid.Nil || request.Privilege == "" || request.Actor == uuid.Nil {
 		return false, domain.ErrInvalid
 	}
-	return s.Guard.CheckPrivilege(WithActor(ctx, ActorContext{Requester: request.Actor, Effective: request.Actor}), request.Actor, request.Entity, request.Privilege)
+	ctx = WithActor(ctx, ActorContext{Requester: request.Actor, Effective: request.Actor})
+	privilege, err := credential.ParsePrivilege(request.Privilege)
+	if err != nil {
+		// No one holds a privilege the schema does not declare. The verdict still binds the stated actor, asked with no
+		// declared question, so the denial comes from the same evaluation as any other.
+		_, err = s.Guard.CheckPrivileges(ctx, request.Actor, []uuid.UUID{request.Entity}, nil)
+		return false, err
+	}
+	return s.Guard.CheckPrivilege(ctx, request.Actor, request.Entity, privilege)
 }

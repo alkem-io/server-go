@@ -30,6 +30,8 @@ type MembershipRoleRepository interface {
 	// RevokeEntryDependents removes what a removed entry role takes with it (the subtree below, the roles requiring it)
 	// and returns the deleted credentials.
 	RevokeEntryDependents(ctx context.Context, actor, resource uuid.UUID, role string) ([]uuid.UUID, error)
+	// OffererCanInvite is whether the offering actor still holds INVITE on the resource.
+	OffererCanInvite(ctx context.Context, resource, offerer uuid.UUID) (bool, error)
 	ActorFacts(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]ActorFact, error)
 	ServiceRoleEligible(context.Context, uuid.UUID) (bool, error)
 	ReadAccountProgramPlan(context.Context, uuid.UUID, string) (AccountProgramPlan, error)
@@ -45,6 +47,7 @@ type AccountProgramPlan struct {
 
 type RoleChangeSubject struct {
 	ResourceType, TargetType, Shortcut, EntryRole string
+	Parent                                        uuid.UUID // the resource's parent entity
 	TargetActive                                  bool
 	Accounts                                      []uuid.UUID
 	AccountPlans                                  map[string]string
@@ -316,14 +319,14 @@ func planRoleChange(declarations []RoleDeclaration) (roleChangePlan, error) {
 func (c *roleChange) authorize(ctx context.Context) error {
 	var demands []AuthorizationDemand
 	if c.subject.ResourceType != "platform" {
-		demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(credential.PrivilegeRead)})
+		demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(credential.PrivilegeRead().String())})
 	}
 	switch {
 	case c.action == "leave" && c.target != ActorFrom(ctx).Effective:
 		if c.removeRole != "" && c.subject.ResourceType != "organization" {
 			return domain.ErrForbidden
 		}
-		demands = []AuthorizationDemand{{c.target, AuthorizationPrivilege(credential.PrivilegeRead)}, {c.target, "GRANT"}}
+		demands = []AuthorizationDemand{{c.target, AuthorizationPrivilege(credential.PrivilegeRead().String())}, {c.target, "GRANT"}}
 	case c.action == "leave":
 		demands = append(demands, AuthorizationDemand{c.resource, "SELF_LEAVE"})
 	case c.singleRoleHeld != nil:
@@ -460,6 +463,7 @@ func (c *roleChange) roleLimitError(role string, limit int32, minimum bool) erro
 // apply writes the difference, keeps the organisation's account admin aligned with its admins
 // and owners, and records the committed receipt, the audit and the member fact in the same transaction.
 func (c *roleChange) apply(ctx context.Context) error {
+	ctx = credential.WithResourceParent(ctx, c.resource, c.subject.Parent) // an admin credential on a subspace then needs no lookup
 	issuer := ActorFrom(ctx).Effective
 	removed, added := roleNames(c.plan.removes), roleNames(c.plan.adds)
 	ids := make([]uuid.UUID, len(c.plan.removes))

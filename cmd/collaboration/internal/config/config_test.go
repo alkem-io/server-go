@@ -224,6 +224,9 @@ func TestFileServiceLoadsSettings(t *testing.T) {
 	if cfg.FileService.BaseURL != "http://fs:4003" || cfg.FileService.MaxUploadSize != 1048576 {
 		t.Errorf("FileService = %+v", cfg.FileService)
 	}
+	if cfg.AuthZEval.ServiceURL != "http://core:8443" {
+		t.Errorf("authorization service URL = %q", cfg.AuthZEval.ServiceURL)
+	}
 }
 
 // TestMaxUploadSizeRejectsNegative asserts a negative MAX_UPLOAD_SIZE fails fast
@@ -767,23 +770,21 @@ func TestOpenModeNeedsNoTokenHeader(t *testing.T) {
 //
 // Non-vacuity: restore `|| cfg.FileService.StorageBucketID == ""` to the
 // requirement and this fails — Load rejects a valid file-service deployment.
-func TestFileServiceNeedsOnlyTheURL(t *testing.T) {
+func TestFileServiceRequiresPublicOrigin(t *testing.T) {
 	pinKnownGood(t)
 	t.Setenv("CHECKPOINT_STORE", "file-service")
 	nativeBackend(t)
 	t.Setenv("FILE_SERVICE_URL", "http://fs:4003")
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("file-service with only FILE_SERVICE_URL must boot: %v", err)
-	}
-	if cfg.FileService.BaseURL != "http://fs:4003" {
-		t.Errorf("BaseURL = %q", cfg.FileService.BaseURL)
+	t.Setenv("PUBLIC_BASE_URL", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "PUBLIC_BASE_URL") {
+		t.Fatalf("Load with no public origin: %v", err)
 	}
 }
 
 func nativeBackend(t *testing.T) {
 	t.Helper()
 	t.Setenv("METADATA_STORE", "postgres")
+	t.Setenv("PUBLIC_BASE_URL", "http://localhost:3000")
 	t.Setenv("DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("DB_TRANSACTION_TIMEOUT", "3s")
 	t.Setenv("NATS_URL", "nats://localhost:4222")

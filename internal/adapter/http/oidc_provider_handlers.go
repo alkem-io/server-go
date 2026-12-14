@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"go.uber.org/zap"
 
@@ -44,22 +46,46 @@ func (h *oidcProviderHandlers) failed(w http.ResponseWriter, r *http.Request, er
 func (h *oidcProviderHandlers) login(w http.ResponseWriter, r *http.Request) {
 	to, err := h.svc.Login(r.Context(), r.URL.Query().Get("login_challenge"), r.Header.Get("Cookie"))
 	if !h.failed(w, r, err) {
-		http.Redirect(w, r, to, http.StatusFound) //nolint:gosec // provider- or config-chosen target, see above
+		redirectOIDC(w, r, to)
 	}
 }
 
 func (h *oidcProviderHandlers) consent(w http.ResponseWriter, r *http.Request) {
 	to, err := h.svc.Consent(r.Context(), r.URL.Query().Get("consent_challenge"))
 	if !h.failed(w, r, err) {
-		http.Redirect(w, r, to, http.StatusFound) //nolint:gosec // provider-chosen target, see above
+		redirectOIDC(w, r, to)
 	}
 }
 
 func (h *oidcProviderHandlers) logout(w http.ResponseWriter, r *http.Request) {
 	to, err := h.svc.Logout(r.Context(), r.URL.Query().Get("logout_challenge"))
 	if !h.failed(w, r, err) {
-		http.Redirect(w, r, to, http.StatusFound) //nolint:gosec // provider-chosen target, see above
+		redirectOIDC(w, r, to)
 	}
+}
+
+func redirectOIDC(w http.ResponseWriter, r *http.Request, target string) {
+	target = strings.TrimSpace(target)
+	if oidcRedirectTarget(target, "") == nil {
+		http.Error(w, "invalid redirect target", http.StatusBadGateway)
+		return
+	}
+	http.Redirect(w, r, target, http.StatusFound) //nolint:gosec // validated provider or config target
+}
+
+func oidcRedirectTarget(target, host string) *url.URL {
+	target = strings.TrimSpace(target)
+	u, err := url.Parse(target)
+	if err != nil || target == "" || strings.HasPrefix(target, "//") || strings.Contains(target, `\`) {
+		return nil
+	}
+	if u.Scheme == "" && u.Host == "" && host == "" {
+		return u
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || (host != "" && !strings.EqualFold(u.Host, host)) {
+		return nil
+	}
+	return u
 }
 
 const maxRegistrationBytes = 64 << 10

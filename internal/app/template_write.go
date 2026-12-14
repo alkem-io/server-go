@@ -17,6 +17,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -222,6 +223,10 @@ func (s *TemplateWriteService) CreateTemplate(ctx context.Context, scope uuid.UU
 	if err != nil {
 		return nil, err
 	}
+	snapshot, err := s.prepareTemplateDocumentCopy(ctx, scope, kind, in)
+	if err != nil {
+		return nil, err
+	}
 	var result *CopyResult
 	err = s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
 		result = &CopyResult{Root: id}
@@ -239,7 +244,11 @@ func (s *TemplateWriteService) CreateTemplate(ctx context.Context, scope uuid.UU
 		case in.Init.Document != nil:
 			doc := *in.Init.Document
 			doc.Parent, doc.DisplayName = id, cmp.Or(doc.DisplayName, &profile.Name)
+			doc.postSnapshot = snapshot
 			_, err = s.Documents.CreateInTx(ctx, tx, doc)
+			if snapshot != nil {
+				recordFileOmissions(result, snapshot.removed)
+			}
 		case in.Init.Section != nil:
 			err = writeTemplateSection(ctx, tx, in, shape.Section, false)
 		default:
@@ -332,7 +341,8 @@ func writeTemplateSection(ctx context.Context, tx Transaction, in TemplateMetada
 	}
 	for _, link := range input.Links {
 		address, err := url.ParseRequestURI(link.URI)
-		if err != nil || address.Scheme == "" && !strings.HasPrefix(address.Path, "/api/files/") {
+		_, managed := fileref.Parse(link.URI, tx.FileOrigin())
+		if err != nil || address.Scheme == "" && !managed {
 			return fmt.Errorf("template section link needs a URI: %w", domain.ErrInvalid)
 		}
 	}

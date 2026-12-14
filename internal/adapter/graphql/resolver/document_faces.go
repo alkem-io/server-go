@@ -24,6 +24,10 @@ func bootDocument(n *app.NodeHeader, headers app.BootDocument) (*model.Document,
 		return result, nil
 	}
 	result.Face = face
+	result.CreatedBy = postActor(headers, face.CreatedBy)
+	if s := face.PreviewSettings; s != nil {
+		result.PreviewSettings = &model.PreviewSettings{Mode: model.PreviewMode(strings.ToUpper(s.Mode)), Coordinates: (*model.PreviewCoordinates)(s.Coordinates)}
+	}
 	has := func(field string) bool { return slices.Contains(face.Privileges, app.DocumentCanPrivilege(field)) }
 	result.Can = &model.DocumentCan{Privileges: face.Privileges, Read: has("read"), Edit: has("edit") && face.Writable,
 		Rename: has("rename"), Delete: has("delete"), Share: has("share"), Sign: has("sign") && face.SigningEntitled}

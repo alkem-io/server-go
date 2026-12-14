@@ -1,0 +1,14 @@
+{{define "invitation"}}{{template "invitation_received" .}}{{end}}
+{{define "email_changed_space_admin"}}{{if eq (len .Spaces) 1}}{{template "email_changed_space_admin_single" .}}{{else}}{{template "email_changed_space_admin_multiple" .}}{{end}}{{end}}
+{{define "associate_application_decided"}}{{if eq .Action "declined"}}{{template "associate_application_declined" .}}{{else}}{{template "associate_application_approved" .}}{{end}}{{end}}
+{{define "associate_invitation_decided"}}{{if eq .Action "declined"}}{{template "associate_invitation_declined" .}}{{else}}{{template "associate_invitation_accepted" .}}{{end}}{{end}}
+{{define "user_invitation_decided"}}{{if eq .Action "declined"}}{{template "user_invitation_declined" .}}{{else}}{{template "user_invitation_accepted" .}}{{end}}{{end}}
+{{define "organization_invitation_decided"}}{{if eq .Action "declined"}}{{template "organization_invitation_declined" .}}{{else}}{{template "organization_invitation_accepted" .}}{{end}}{{end}}
+
+{{define "second_factor"}}{{template "email_open" .}}
+<p>Hi{{if .FirstName}} {{.FirstName}}{{end}},</p>
+<p>Two-step verification on your Alkemio account was changed on {{.Date}}.</p>
+<p>If you did this, or asked Alkemio support to, there's nothing else you need to do.</p>
+<p>If your password no longer works, use "Forgot your password?" on the sign-in page.</p>
+<p>If you did not do this, your account may be compromised: please contact Alkemio support.</p>{{template "email_footer" .}}{{end}}
+{{define "profile_removed"}}{{template "email_open" .}}<p>Hi{{if .FirstName}} {{.FirstName}}{{end}}, {{.Message}}</p>{{template "email_footer" .}}{{end}}

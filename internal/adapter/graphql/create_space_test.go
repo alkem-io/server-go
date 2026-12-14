@@ -459,8 +459,10 @@ func TestCreateSpaceFromTemplateTreeOverHTTP(t *testing.T) {
  JOIN profile pp ON pp.entity_id=p.id JOIN entity b ON b.id=r.target_entity_id JOIN profile bp ON bp.entity_id=b.id
  WHERE p.parent_id=$1 AND pp.display_name='Tree post' AND bp.display_name='Child B' AND b.parent_id=$1`,
 		top.Data.CreateSpace.Node.ID), "the post's local reference points at the copied B")
-	for _, child := range []string{"Child A", "Grandchild A1", "Child B"} {
-		require.Equal(t, []string{"admin", "lead", "member"}, f.roles(t, f.admin, uuid.MustParse(f.idByName(t, child, top.Data.CreateSpace.Node.ID))),
+	for child, want := range map[string][]string{ // Child A also holds the inviter of its admin's subspace A1
+		"Child A": {"admin", "inviter", "lead", "member"}, "Grandchild A1": {"admin", "lead", "member"}, "Child B": {"admin", "lead", "member"},
+	} {
+		require.Equal(t, want, f.roles(t, f.admin, uuid.MustParse(f.idByName(t, child, top.Data.CreateSpace.Node.ID))),
 			"a top-level create gives the creator roles on every copied child")
 	}
 	// A1 now holds a pending document: the template is not ready,
@@ -575,6 +577,46 @@ func TestCreateSubspaceDefaultTemplateInheritanceOverHTTP(t *testing.T) {
 	require.Equal(t, "subspace_default", f.refused(t, f.admin, input, "DEFAULT_UNAVAILABLE").Errors[0].Extensions.Slot,
 		"no binding resolves")
 	f.refused(t, f.outsider, input, "FORBIDDEN") // the gate is told before the slot
+}
+
+func TestCreateSubspaceFromPlatformL2DefaultOverHTTP(t *testing.T) {
+	f := newCreateSpaceFixture(t)
+	ctx := t.Context()
+	_, err := f.pool.Exec(ctx, `DELETE FROM template_default WHERE owner_entity_id=platform_id() AND slot='subspace'`)
+	require.NoError(t, err)
+	store := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy())
+	core, err := store.ServiceActor(ctx, "core")
+	require.NoError(t, err)
+	bound := app.WithActor(ctx, app.ActorContext{Requester: core, Effective: core})
+	names := []string{"Discover", "Discuss", "Decide", "Deliver"}
+	stages := make([]app.ChoiceInput, 0, len(names))
+	for i, name := range names {
+		stages = append(stages, app.ChoiceInput{Key: name, Value: name, SortOrder: int32(i), Settings: []byte(`{}`)})
+	}
+	root, err := (app.Creation{Repo: store}).CreateTemplate(bound, entity.PlatformID, core, app.NewTemplate{
+		Profile: app.CreationProfile{Name: "Custom subspace template"}, Kind: "space", Slot: "subspace", Level: 2,
+		Body: app.SpaceBody{Profile: app.CreationProfile{Name: "Custom body"},
+			Settings: []byte(`{}`), Flow: []byte(`{"min":1,"max":8}`), Stages: stages,
+			Facts: map[string]any{"allow_subspaces": true, "allow_callouts": true, "inherit_membership": true, "parent_rights_policy": "inherit", "membership_policy": "open"}},
+	})
+	require.NoError(t, err)
+	parent := f.eco1
+	for _, depth := range []int{1, 2} {
+		created := f.create(t, f.eco1Admin, map[string]any{"parent": parent, "blueprint": blueprint("Use the custom default", nil)})
+		require.Empty(t, created.Errors)
+		require.NotNil(t, created.Data.CreateSpace)
+		node := created.Data.CreateSpace.Node
+		require.Equal(t, depth, node.Depth)
+		var origin uuid.UUID
+		var copied []string
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT s.origin_template_id,array_agg(c.value ORDER BY c.sort_order,c.id)
+ FROM space s JOIN choice_set cs ON cs.owner_entity_id=s.id JOIN choice c ON c.choice_set_id=cs.id
+ JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+ WHERE s.id=$1 GROUP BY s.origin_template_id`, node.ID).Scan(&origin, &copied))
+		require.Equal(t, root, origin)
+		require.Equal(t, names, copied)
+		parent = node.ID
+	}
 }
 
 // unreadyTemplate is a space template without its body under owner.
@@ -834,4 +876,30 @@ func TestCreateSpaceTutorialsAppendOnlyBoundPostsOverHTTP(t *testing.T) {
 	require.NotEmpty(t, stage)
 	require.Zero(t, f.count(t, `SELECT count(*) FROM space s JOIN entity e ON e.id=s.id
  WHERE e.parent_id=$1 AND s.origin_template_id=$2`, root, tutorial))
+}
+
+func TestCreateSpaceUsesBundledTutorialStagesOverHTTP(t *testing.T) {
+	f := newCreateSpaceFixture(t)
+	result := f.create(t, f.admin, map[string]any{
+		"account": f.account, "tutorials": true, "blueprint": blueprint("Bundled tutorials", nil),
+	})
+	require.Empty(t, result.Errors)
+	rows, err := f.pool.Query(t.Context(), `SELECT p.display_name, c.value
+ FROM template_default d JOIN post t ON t.origin_template_id=d.template_id
+ JOIN entity e ON e.id=t.id JOIN profile p ON p.entity_id=t.id JOIN choice c ON c.id=t.stage_id
+ WHERE d.owner_entity_id=platform_id() AND d.slot='tutorials' AND e.parent_id=$1`, result.Data.CreateSpace.Node.ID)
+	require.NoError(t, err)
+	defer rows.Close()
+	got := map[string]string{}
+	for rows.Next() {
+		var title, stage string
+		require.NoError(t, rows.Scan(&title, &stage))
+		got[title] = stage
+	}
+	require.NoError(t, rows.Err())
+	require.Equal(t, map[string]string{
+		"👋 Welcome to your space!": "Home", "⚙️ Set it up your way!": "Home",
+		"🧩 Collaboration tools": "Home", "🧹 Cleaning up": "Home", "🤝 Set up your Community": "Community",
+		"↪️ Subspaces": "Subspaces", "📚 The Knowledge Base": "Knowledge",
+	}, got)
 }

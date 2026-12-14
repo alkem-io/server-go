@@ -6,40 +6,10 @@ import (
 	"os"
 
 	"github.com/alkem-io/server-go/cmd/importer/virtualcontributors"
-	"github.com/alkem-io/server-go/internal/config"
 )
 
-func readPersonaKeys(legacyFile, targetFile string) (keys virtualcontributors.Keys, err error) {
-	keys.Legacy, err = readPersonaKeyFile(legacyFile, "legacy-encryption-key-file")
-	if err != nil {
-		return keys, err
-	}
-	defer func() {
-		if err != nil {
-			clear(keys.Legacy)
-		}
-	}()
-	if legacyFile != "" && len(keys.Legacy) != 32 {
-		return keys, fmt.Errorf("import: --legacy-encryption-key-file must contain exactly 32 raw bytes")
-	}
-	if targetFile == "" {
-		return keys, nil
-	}
-	keyring, err := readPersonaKeyFile(targetFile, "target-secretbox-key-file")
-	if err != nil {
-		return keys, err
-	}
-	defer clear(keyring)
-	settings, err := config.LoadSecretBoxKeys(keyring)
-	if err != nil {
-		return keys, fmt.Errorf("import: --target-secretbox-key-file: %w", err)
-	}
-	active := settings.Keys[settings.ActiveVersion]
-	keys.Target = &active
-	return keys, nil
-}
-
-func readPersonaKeyFile(path, flag string) ([]byte, error) {
+func readPersonaKey(path string) (virtualcontributors.LegacyKey, error) {
+	const flag = "legacy-encryption-key-file"
 	if path == "" {
 		return nil, nil
 	}
@@ -59,6 +29,10 @@ func readPersonaKeyFile(path, flag string) ([]byte, error) {
 	if err != nil {
 		clear(data)
 		return nil, fmt.Errorf("import: --%s: %w", flag, err)
+	}
+	if len(data) != 32 {
+		clear(data)
+		return nil, fmt.Errorf("import: --%s must contain exactly 32 raw bytes", flag)
 	}
 	return data, nil
 }

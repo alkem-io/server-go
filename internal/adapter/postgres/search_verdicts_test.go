@@ -135,6 +135,8 @@ func TestSearchStageOwnerIsTheStageSetsOwner(t *testing.T) {
 		return id
 	}
 	publicStage, tag := stage(f.publicCallout, "stage"), stage(f.privateCallout, "tags")
+	_, err := f.pool.Exec(f.ctx, "ANALYZE public.choice, public.choice_set")
+	require.NoError(t, err)
 	owner, err := f.store.SearchStageOwner(f.as(f.stranger), publicStage)
 	require.NoError(t, err)
 	require.Equal(t, &f.publicCallout, owner)

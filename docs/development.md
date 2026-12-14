@@ -84,7 +84,7 @@ containers. In host mode, add `-f deploy/local/compose.host.yml` and start Core 
 `deploy/local/update.sh` pulls, migrates and restarts the stack. Elasticsearch is opt-in through the Compose
 profile `search`.
 
-`deploy/import` holds the SQL and restore script that prepare a legacy database as importer input, and
+`deploy/import` holds the restore of the sealed f155 legacy archive with its replay and curation SQL, and
 `deploy/elasticsearch` the API key definition for the search alias and its indices.
 
 ## Configuration
@@ -145,7 +145,7 @@ Run `make <target>` from the repository root.
 | `test-collaboration` | Builds the File binary and runs the Collaboration round-trip integration test against it. |
 | `test-collaboration-e2e` | Installs the JavaScript client's packages and runs the `e2e`-tagged Collaboration tests; fails when one is skipped. Needs Node. |
 | `lint` | `go vet` and golangci-lint through `scripts/lint-go.py`. |
-| `generate` | All generators in dependency order: `gen-migration`, `gen-registry`, `gen-connections`, `sqlc`, `gqlgen`. |
+| `generate` | All generators in dependency order: `gen-migration`, `gen-registry`, `gen-privileges`, `gen-connections`, `sqlc`, `gqlgen`. |
 | `drift-checks` | Fails when any generated file differs from what its generator produces. |
 | `check-gates` | All source gates that need no database. |
 | `check-gate-selftests` | Unit tests of the gate scripts in `tools/gates`. |
@@ -166,6 +166,7 @@ Generated files are never edited by hand. Change the source, run the generator, 
 |---|---|---|
 | `make gen-migration` (`cmd/tools/gen-migration`) | `db/schema.sql`, the TSV row files under `db/seed/`, `db/seed/platform/bootstrap/` | the seed section inside `db/schema.sql`, `migrations/0001_initial.up.sql`, `migrations/0001_initial.down.sql`, `internal/bootstrap/catalog.gen.go` |
 | `make gen-registry` (`cmd/tools/gen-registry`) | row files under `db/seed/` (post kinds, attribute types, entity types) | `internal/kind/registry.gen.go` |
+| `make gen-privileges` (`cmd/tools/gen-privileges`) | the `authz_privilege` enum in `db/schema.sql` | `internal/domain/credential/privilege.gen.go` (one `credential.Privilege` accessor function per label) |
 | `make gen-connections` (`cmd/tools/gen-connections`) | `cmd/tools/gen-connections/manifest.txt`, one paginated type name per line | `internal/adapter/graphql/schema/connections.gen.graphql` (Relay connection and edge types) |
 | `make sqlc` | `internal/adapter/postgres/page_queries/*.sql.in` and `*.sql.tmpl` (rendered first by `cmd/tools/gen-page-reads` into `queries/`), `internal/adapter/postgres/queries/*.sql`, the schema in `migrations/` | `internal/adapter/postgres/sqlc/` |
 | `make gqlgen` (`tools/gqlgen`, configured by `gqlgen.yml`) | `internal/adapter/graphql/schema/*.graphql` | `internal/adapter/graphql/generated/generated.go`, `internal/adapter/graphql/model/models_gen.go` |
@@ -175,8 +176,8 @@ regenerated before sqlc runs, and gqlgen reads the generated connection types.
 
 ### Drift check
 
-`make drift-checks` proves that generated code is current. It runs `gen-migration -check`, regenerates the
-connection schema, the sqlc output and the gqlgen output, and fails on any `git diff` in the generated paths.
+`make drift-checks` proves that generated code is current. It runs `gen-migration -check` and `gen-privileges -check`,
+regenerates the connection schema, the sqlc output and the gqlgen output, and fails on any `git diff` in the generated paths.
 CI runs the same target.
 
 ## Database lifecycle
@@ -240,15 +241,49 @@ rejects that list in production mode.
 `cmd/importer` copies data from the legacy Alkemio platform into an empty database of this server. It is an
 offline tool: Core never imports or runs it.
 
-The source is a disposable PostgreSQL restore of a legacy database, prepared with the scripts in
-`deploy/import`. `importer import` takes an empty target database and runs its migration. Flags name files
-holding the source and target connection strings, storage configuration and encryption keys (see
-`cmd/importer/actors/command.go`).
+The source is a PostgreSQL copy of a legacy Core database at 144 or more TypeORM migrations. It can be a restore of
+a capture or of a distilled capture; the dev and acceptance imports use a distilled one, whose dropped rows never
+reach the receipt. The import writes to its source (the space preparation, the whiteboard and memo preparation and
+the migration map), so give each run a copy of its own. `importer import` takes an empty target database and runs
+its migration. Flags name files holding the source and target connection strings, storage configuration and
+encryption keys (see `cmd/importer/actors/command.go`).
+
+The scripts in `deploy/import` fit one source only. `restore-f155.sh` restores the sealed acceptance archive and
+brings it from 140 to 144 migrations with `f155-replay.sql`. `post-details-source-preparation.sql` then curates
+that archive's phase names: it checks that archive's exact counts and stops on any other source. Do not run it on
+another capture; the importer's classification refuses a flow-state tag that names no state of its flow
+(`classify/rules/tagset.sql`).
+
+Virtual contributors can carry encrypted settings: an assistant id or an API key. When any does, pass
+`--legacy-encryption-key-file` with mode `0600`. The file holds the 32 raw bytes obtained by base64-decoding
+legacy's `ENCRYPTION_KEY` or the default `security.encryption_key` from its `alkemio.yml`. The importer reseals
+API keys with those same bytes. Set Core's `ENCRYPTION_KEY` to the same base64 value that legacy used.
+
+Pass `--kratos-database` or set `KRATOS_DATABASE_URL` to the migrated Kratos database the environment will serve.
+If the run restores a Kratos archive, restore and run Kratos migrations before `importer import`. The importer keeps
+imported authentication-ID bindings, otherwise links the newest matching identity by lowercased email, and deletes the
+remaining identities. Production uses the same invocation and points it at that migration's Kratos database.
 
 The import runs as an ordered list of families defined in `cmd/importer/cmd/registry.go`: actors, spaces,
 catalogues, templates, accounts, membership, credentials, posts, rooms, audit entries, profiles, files, room
 history, notifications, API keys and final content rewrites. Each family has its own package under
-`cmd/importer/`. The run writes a report with counts and the identifiers of skipped or altered rows.
+`cmd/importer/`. The run writes a private report (`--out`) with counts and the identifiers of skipped or altered
+rows, and prints each area's counts and refusal counts, without identifiers, to standard output for the job log.
+
+Before the families, `importer import` runs the whiteboard and memo preparation when the source has no
+`import_preparation.document_rewrite` table: it runs `node` on `cmd/importer/offline/wb-rehome/rehome.cjs`, which
+reads every whiteboard and memo body under its legacy key and records the embedded images each document uses.
+Without that record, every embedded image would be dropped as unused. The preparer also removes each reference to a
+file that can never exist: one whose legacy file record is absent, or whose object the complete volume and replica
+inventories (or the pre-migrated mapping's `missing` status) prove absent. The import gives the preparer the list of
+those keys; an incomplete inventory or a read error fails the import as before. A whiteboard keeps the image element,
+which Excalidraw draws as its missing-image placeholder; a memo image becomes its alt text; external URLs are kept.
+`FIL03/<kind>_removed_image_refs` counts the removed references by reason, and the private receipt names the documents.
+
+`--document-preparer` names the script; the default is `/opt/wb-rehome/rehome.cjs`, where the importer image carries
+it with Node. To run from a checkout, run `npm ci` in that directory and pass
+`--document-preparer cmd/importer/offline/wb-rehome/rehome.cjs`. If Node or the script is missing or the preparer
+fails, the import stops before it touches the target. A preparation table that already exists is used as it is.
 
 Chats are imported as far as they are valid (`cmd/importer/rooms/`). A group chat is kept while it has at
 least one member and a non-empty title; a title that is too long is shortened and reported. When the legacy
@@ -300,17 +335,19 @@ the existing missing-bytes disposition. A missing map entry for a SHA3 or CIDv0 
 mismatch, or an invalid ready row fails the run. The report counts prepared keys in the existing legacy inventory
 categories and counts distinct reused blobs under `EXT02/pre_migrated_unique_blobs`.
 
-Use the prepared replicas for the offline whiteboard and memo step too. Run the existing Node preparer from
-`cmd/importer/offline/wb-rehome` after installing its locked dependencies. The staging command reads and verifies
-only source document bodies and writes them under their legacy keys in a new private directory.
+With prepared storage, the import first stages the document bodies from the prepared replicas into a private
+temporary directory for the preparer. The import is one command:
 
 ```sh
-importer stage-document-snapshots --source-dsn-file source.dsn \
-  --file-storage-config targets.json --pre-migrated-storage-config prepared.json --out-dir snapshot-bodies
-node rehome.cjs source.dsn source.dsn snapshot-bodies prepared.json
 importer import --source-dsn-file source.dsn --target-dsn-file target.dsn \
+  --kratos-database "$KRATOS_DATABASE_URL" \
   --file-storage-config targets.json --pre-migrated-storage-config prepared.json --out receipt.json
 ```
+
+The separate steps remain valid as a manual alternative: `importer stage-document-snapshots` with the same source DSN,
+storage targets and prepared config and `--out-dir snapshot-bodies`, then `node rehome.cjs source.dsn source.dsn
+snapshot-bodies prepared.json`, then the import above. Run by hand without the key list, the preparer removes
+only references to files with no legacy record.
 
 Pass the usual capture-specific Synapse and encryption inputs when needed. A ready snapshot that cannot be
 read or verified stops staging. The importer still writes any new bytes it generates, including rewritten bodies.
@@ -380,8 +417,23 @@ below the number in `coverage.baseline`. The baseline is raised as coverage impr
 | `sql-objects` | `tools/gates/gates.py` | The number of SQL functions and triggers and the total function body lines may not grow compared with the merge base. |
 | `kernel-loops` | `tools/gates/gates.py` | Every loop in `integration/authz/native/kernel.c` uses one of the pinned loop macros, so data-dependent loops check for query cancellation on each iteration. |
 | `sql-plan-baseline` | `tools/gates/gates.py` | `internal/adapter/postgres/sql-plan-baseline.tsv`, an optional list of query-plan exceptions, may not gain or widen entries compared with the merge base. The file does not exist today, so there are no exceptions. |
+| `authz-single-path` | `tools/gates/gates.py` | Only the files in `tools/gates/authz-single-path.tsv` (a path or a directory ending in `/`, each with a reason) may call the authorization evaluator directly: in any file type through one of its SQL entry points `authz_evaluate`, `authz_evaluate_bound`, `authz_subtree_batch`, `authz_holders`, `authz_file_access`, `matrix_media_access` or `authz_native_check`, and in Go code through `.Decide(`. SQL names are matched case-insensitively and a call may span lines; comments never count, and Go string contents count only for the SQL entry points, which sqlc output and the scope package hold in strings. Tracked files only, test files and Markdown aside. A listed file or prefix that no longer has a call fails, and the list can only shrink or narrow against the merge base. |
 
-The three `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`.
+The `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`.
+
+`python3 tools/gates/authz_classify.py [--base <ref>]` is not a gate: it prints, as JSON, which authorization
+changes the committed diff from the merge base to `HEAD` carries — privilege checks (lines inside a call of a named
+evaluator entry point, or holding an `authz_privilege` value in a file under the two query directories or in a file
+that calls an entry point), rule rows, enum and guard lines, kernel files, evaluator functions in `db/schema.sql`, the
+actor binding, and other changed code. The `.go`, `.sql`, `.in` and `.tmpl` extension filter applies to ordinary code.
+Rule rows under `db/seed/rules/` and files under `integration/authz/native/` are classified by path, including rule
+TSVs and `kernel.c`. Generated files (sqlc and gqlgen output, `*.gen.*`, `migrations/`) are excluded from every list.
+The report deliberately over-reports to support future checks and route changes to the evaluator's code owner.
+SQL, including SQL in Go strings and in dollar-quoted function bodies, is read with the gates' lexer (`sqlstmt`).
+A changed `.sql`, `.in` or `.tmpl` source it cannot read fails the run, and so does a `db/schema.sql` it cannot read;
+`db/guard-checks.sql` is listed by hunk without being read. A Go string or dollar-quoted body it cannot read does
+not: it is skipped, unless it names an entry point, in which case its lines are reported as checks (a Go string's
+through the end of the file).
 
 ### Schema check
 
@@ -442,7 +494,7 @@ the run of an older one, on `develop` as on a pull request.
 |---|---|---|
 | `build-push-deploy.yml` | push to `develop`, or manual | Builds and pushes six images tagged with the commit SHA to the Scaleway registry, runs the legacy import in the target environment when one is due, then moves Core, File and Collaboration to the new images. The import loads a copy beside the running services, which stop only while it is swapped in. On dev a newer run cancels an older one unless that one is swapping or is staging the same import (`scripts/ci/deploy.sh`). A manual run selects the environment (`dev`, `test` or `sandbox`) and the import mode. |
 | `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension to the Scaleway registry. |
-| `authz-approval.yml` | a pull request opened or updated, or a review submitted or dismissed | Fails a pull request that changes `db/seed/rules/` or `integration/authz/native/` until the maintainer has approved its current head commit. A pull request the maintainer opened passes. Runs from the base branch and checks out no code. |
+| `authz-approval.yml` | a pull request opened or updated, or a review submitted or dismissed | Fails a pull request that changes `db/seed/rules/` or `integration/authz/native/` until the maintainer has approved its current head commit. A pull request the maintainer opened passes. Runs the workflow file as it is in the pull request and checks out no code. |
 | `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration, importer, kratos-capture). |
 | `build-release-postgres-docker-hub.yml` | manual, with a tag such as `18.6-1` | Builds PostgreSQL with the native extension from the chosen branch or tag and pushes it to Docker Hub as `alkemio/server-go-postgres:<tag>`. Refuses a tag that exists. |
 
@@ -457,7 +509,7 @@ user `65532`.
 | `file` | `/bin/alkemio-file` | Linked dynamically against libvips, which the runtime layer carries. Port 4003. |
 | `collaboration` | `/bin/alkemio-collaboration` | CGO-free. Port 4006. |
 | `migration` | `/bin/alkemio-migrate` | Built `FROM scratch` with CA certificates. |
-| `importer` | `/bin/alkemio-importer` | libvips runtime, plus the import SQL and the Kratos restore script under `/import`. |
+| `importer` | `/bin/alkemio-importer` | libvips and Node runtime, the import SQL and the Kratos restore script under `/import`, and the whiteboard and memo preparer with its locked dependencies under `/opt/wb-rehome`. |
 | `kratos-capture` | `/bin/kratos-capture` | Distroless static runtime. |
 
 The CGO-free binaries are cross-compiled on the build platform. The File and importer binaries are

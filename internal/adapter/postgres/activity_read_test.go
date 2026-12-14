@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
@@ -238,7 +240,9 @@ func activityShapeReads(t *testing.T, rows string, past bool) (out [3][2][2][2][
 		}
 		newest = *feed[0].CreatedAt
 	}
-	out[0] = activityMatrixStage(t, pool, user.UserID, &space, cursors)
+	reader, measured := activityPlanReader(t, pool)
+	defer func() { require.NoError(t, reader.Close(context.WithoutCancel(ctx))) }()
+	out[0] = activityMatrixStage(t, reader, measured, user.UserID, &space, cursors)
 	_, err = pool.Exec(ctx, `WITH g AS MATERIALIZED (SELECT array_agg(create_space_graph(platform_id(),NULL,'Unrelated',$2::jsonb,$3::uuid,$1::uuid,
   p_creator_roles=>false)) AS ids FROM generate_series(1,20)),
  ts AS MATERIALIZED (SELECT DISTINCT created_at FROM activity WHERE scope_id=ANY($4::uuid[]) ORDER BY created_at DESC LIMIT 100)
@@ -249,7 +253,7 @@ func activityShapeReads(t *testing.T, rows string, past bool) (out [3][2][2][2][
 		user.UserID, activityFacts, user.AccountID, []uuid.UUID{space, sub, other})
 	require.NoError(t, err)
 	activityVacuum(t, pool)
-	out[1] = activityMatrixStage(t, pool, user.UserID, &space, cursors)
+	out[1] = activityMatrixStage(t, reader, measured, user.UserID, &space, cursors)
 	later := *cursors[0].CreatedAt
 	if cursors[1].CreatedAt.After(later) {
 		later = *cursors[1].CreatedAt
@@ -259,12 +263,49 @@ func activityShapeReads(t *testing.T, rows string, past bool) (out [3][2][2][2][
 		user.UserID, space, []time.Time{newest, later})
 	require.NoError(t, err)
 	activityVacuum(t, pool)
-	out[2] = activityMatrixStage(t, pool, user.UserID, &space, cursors)
+	out[2] = activityMatrixStage(t, reader, measured, user.UserID, &space, cursors)
 	return out
 }
 
+// Read buffers from the executed activity scans. Transaction counters can also
+// include activity relation I/O while the backend rebuilds its caches.
+func activityPlanReader(t *testing.T, pool *pgxpool.Pool) (*pgx.Conn, *planNode) {
+	t.Helper()
+	cfg := pool.Config().ConnConfig
+	cfg.RuntimeParams["auto_explain.log_buffers"] = "on"
+	var measured planNode
+	notice := cfg.OnNotice
+	cfg.OnNotice = func(c *pgconn.PgConn, n *pgconn.Notice) {
+		if notice != nil {
+			notice(c, n)
+		}
+		header, body, ok := strings.Cut(n.Message, "\n")
+		if !ok || !strings.HasSuffix(header, "plan:") {
+			return
+		}
+		var observed planNotice
+		if json.Unmarshal([]byte(body), &observed) == nil && pgscope.StatementName(observed.Query) == "ReadActivityPage" {
+			measured = observed.Plan
+		}
+	}
+	conn, err := pgx.ConnectConfig(t.Context(), cfg)
+	require.NoError(t, err)
+	return conn, &measured
+}
+
+func activityScanBuffers(n planNode) int64 {
+	if n.Schema == "public" && (n.Relation == "activity" || strings.HasPrefix(n.Relation, "activity_")) {
+		return n.SharedHit + n.SharedRead
+	}
+	var total int64
+	for _, child := range n.Children {
+		total += activityScanBuffers(child)
+	}
+	return total
+}
+
 // activityMatrixStage reads the 16 cells of one shape at one stage: feed f, page p, total w and plan k.
-func activityMatrixStage(t *testing.T, pool *pgxpool.Pool, viewer uuid.UUID, space *uuid.UUID,
+func activityMatrixStage(t *testing.T, reader *pgx.Conn, measured *planNode, viewer uuid.UUID, space *uuid.UUID,
 	cursors [2]sqlc.ReadActivityPageRow) (out [2][2][2][2]activityRead) {
 	t.Helper()
 	for c := range 16 {
@@ -273,23 +314,23 @@ func activityMatrixStage(t *testing.T, pool *pgxpool.Pool, viewer uuid.UUID, spa
 		if p == 1 {
 			params.AfterCreated, params.AfterRow = cursors[f].CreatedAt, cursors[f].RowID
 		}
-		out[f][p][w][k] = activityCellRead(t, pool, viewer, []string{"force_generic_plan", "force_custom_plan"}[k], params, int64(2+f))
+		out[f][p][w][k] = activityCellRead(t, reader, measured, viewer, []string{"force_generic_plan", "force_custom_plan"}[k], params, int64(2+f))
 	}
 	return out
 }
 
-// activityCellRead reads one page twice in one transaction under plan, so the second read, the one measured, pays no
-// planning of a fresh connection, and checks that a cursor page starts after its cursor.
-func activityCellRead(t *testing.T, pool *pgxpool.Pool, viewer uuid.UUID, plan string, params sqlc.ReadActivityPageParams,
-	scopes int64) activityRead {
+// activityCellRead warms the connection, measures a second read, and checks ordering past the cursor.
+func activityCellRead(t *testing.T, reader *pgx.Conn, measured *planNode, viewer uuid.UUID, plan string,
+	params sqlc.ReadActivityPageParams, scopes int64) activityRead {
 	t.Helper()
 	ctx := t.Context()
-	tx := activityViewerTx(t, pool, viewer, plan)
+	tx := activityViewerTx(t, reader, viewer, plan)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	_, err := sqlc.New(tx).ReadActivityPage(ctx, params)
 	require.NoError(t, err)
 	var rows []sqlc.ReadActivityPageRow
 	steps, keys, probes := activitySteps(t, tx, func() {
+		*measured = planNode{}
 		rows, err = sqlc.New(tx).ReadActivityPage(ctx, params)
 		require.NoError(t, err)
 		require.Len(t, rows, activityL)
@@ -298,20 +339,21 @@ func activityCellRead(t *testing.T, pool *pgxpool.Pool, viewer uuid.UUID, plan s
 		at, row := *rows[0].CreatedAt, *rows[0].RowID
 		require.True(t, at.Before(*params.AfterCreated) || at.Equal(*params.AfterCreated) && row < *params.AfterRow, "the page starts after its cursor")
 	}
-	r := activityRead{keys: keys, probes: probes, seq: steps["heap"][1], pkey: steps["activity_pkey"][0], bound: 2*scopes*activityL + 2*activityL}
+	require.NotEmpty(t, measured.Kind, "the measured activity read must report its execution plan")
+	r := activityRead{keys: keys, probes: probes, seq: steps["heap"][1], pkey: steps["activity_pkey"][0],
+		bound: 2*scopes*activityL + 2*activityL, buffers: activityScanBuffers(*measured)}
 	if params.WithTotal {
 		r.bound = rows[0].Total + activityL
-	}
-	for _, s := range steps {
-		r.buffers += s[2]
 	}
 	return r
 }
 
 // activityViewerTx opens a transaction acting as viewer under plan_cache_mode plan; the caller rolls it back.
-func activityViewerTx(t *testing.T, pool *pgxpool.Pool, viewer uuid.UUID, plan string) pgx.Tx {
+func activityViewerTx(t *testing.T, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, viewer uuid.UUID, plan string) pgx.Tx {
 	t.Helper()
-	tx, err := pool.Begin(t.Context())
+	tx, err := db.Begin(t.Context())
 	require.NoError(t, err)
 	_, err = tx.Exec(t.Context(), `SELECT set_config('app.requester',$1,true),set_config('app.actor',$1,true),set_config('plan_cache_mode',$2,true)`,
 		viewer.String(), plan)
@@ -353,21 +395,21 @@ func activityBackground(t *testing.T, pool *pgxpool.Pool, user userAccount) {
 
 // activitySteps runs read in tx and returns what it read per activity index (named by its parent index) and for the
 // partitions' heaps ("heap"): entries returned (heap: rows a sequential scan read), scans started (heap: sequential
-// scans) and buffers read or hit; and the entries and scans of all activity indexes together.
-func activitySteps(t *testing.T, tx pgx.Tx, read func()) (steps map[string][3]int64, keys, probes int64) {
+// scans); and the entries and scans of all activity indexes together.
+func activitySteps(t *testing.T, tx pgx.Tx, read func()) (steps map[string][2]int64, keys, probes int64) {
 	t.Helper()
-	count := func() map[string][3]int64 {
+	count := func() map[string][2]int64 {
 		rows, err := tx.Query(t.Context(), `SELECT s.n,sum(pg_stat_get_xact_tuples_returned(s.o))::bigint,
- sum(pg_stat_get_xact_numscans(s.o))::bigint,sum(pg_stat_get_xact_blocks_fetched(s.o))::bigint
+ sum(pg_stat_get_xact_numscans(s.o))::bigint
  FROM (SELECT 'heap' AS n,p.inhrelid AS o FROM pg_inherits p WHERE p.inhparent='activity'::regclass
  UNION ALL SELECT x.inhparent::regclass::text,i.indexrelid FROM pg_inherits p JOIN pg_index i ON i.indrelid=p.inhrelid
  JOIN pg_inherits x ON x.inhrelid=i.indexrelid WHERE p.inhparent='activity'::regclass) s GROUP BY s.n`)
 		require.NoError(t, err)
-		out := map[string][3]int64{}
+		out := map[string][2]int64{}
 		for rows.Next() {
 			var n string
-			var v [3]int64
-			require.NoError(t, rows.Scan(&n, &v[0], &v[1], &v[2]))
+			var v [2]int64
+			require.NoError(t, rows.Scan(&n, &v[0], &v[1]))
 			out[n] = v
 		}
 		require.NoError(t, rows.Err())
@@ -377,7 +419,7 @@ func activitySteps(t *testing.T, tx pgx.Tx, read func()) (steps map[string][3]in
 	read()
 	steps = count()
 	for n, v := range steps {
-		steps[n] = [3]int64{v[0] - before[n][0], v[1] - before[n][1], v[2] - before[n][2]}
+		steps[n] = [2]int64{v[0] - before[n][0], v[1] - before[n][1]}
 		if n != "heap" {
 			keys, probes = keys+steps[n][0], probes+steps[n][1]
 		}

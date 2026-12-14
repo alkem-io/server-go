@@ -31,7 +31,7 @@ func StageSnapshotsCommand(ctx context.Context, args []string, out io.Writer) er
 	if err != nil {
 		return err
 	}
-	preparedCount, missingCount, err := prepared.stageSnapshots(ctx, *sourceFile, *output)
+	preparedCount, missingCount, _, err := prepared.stageSnapshots(ctx, *sourceFile, *output)
 	if err != nil {
 		return err
 	}
@@ -66,14 +66,19 @@ func readDocumentSnapshotKeys(ctx context.Context, sourceFile string) (map[strin
 	return needed, nil
 }
 
-func (p *PreparedStorage) stageSnapshots(ctx context.Context, sourceFile, directory string) (int, int, error) {
+// stageSnapshots also returns the legacy keys the mapping confirms missing.
+func (p *PreparedStorage) stageSnapshots(ctx context.Context, sourceFile, directory string) (int, int, map[string]bool, error) {
 	needed, err := readDocumentSnapshotKeys(ctx, sourceFile)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	var snapshots []preparedEntry
 	var missing int
+	absent := map[string]bool{}
 	if err := p.forEach(ctx, func(entry preparedEntry) error {
+		if entry.blob.Name == "" {
+			absent[entry.legacyName] = true
+		}
 		if needed[entry.legacyName] {
 			delete(needed, entry.legacyName)
 			if entry.blob.Name == "" {
@@ -84,35 +89,35 @@ func (p *PreparedStorage) stageSnapshots(ctx context.Context, sourceFile, direct
 		}
 		return nil
 	}); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	if len(needed) != 0 {
-		return 0, 0, fmt.Errorf("pre-migrated mapping is missing %d document snapshot keys", len(needed))
+		return 0, 0, nil, fmt.Errorf("pre-migrated mapping is missing %d document snapshot keys", len(needed))
 	}
 	store, err := openStorage(ctx, p.targets)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	if _, err := os.Lstat(directory); !errors.Is(err, os.ErrNotExist) {
 		if err == nil {
 			err = os.ErrExist
 		}
-		return 0, 0, fmt.Errorf("stage document snapshots in %s: %w", directory, err)
+		return 0, 0, nil, fmt.Errorf("stage document snapshots in %s: %w", directory, err)
 	}
 	temporary, err := os.MkdirTemp(filepath.Dir(directory), ".prepared-snapshots-")
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	defer func() { _ = os.RemoveAll(temporary) }()
 	for _, entry := range snapshots {
 		if err := stageSnapshot(ctx, temporary, entry, store.stager); err != nil {
-			return 0, 0, err
+			return 0, 0, nil, err
 		}
 	}
 	if err := os.Rename(temporary, directory); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
-	return len(snapshots), missing, nil
+	return len(snapshots), missing, absent, nil
 }
 
 func stageSnapshot(ctx context.Context, directory string, entry preparedEntry, source app.BlobStorage) (err error) {

@@ -23,7 +23,7 @@ func connectForPlans(t *testing.T) (*pgxpool.Pool, *Store) {
 }
 
 // These repository controls use privileged construction, without a catalog authorization verdict.
-func planRepositoryFixture(t *testing.T) (context.Context, app.PlanRepository, uuid.UUID) {
+func planRepositoryFixture(t *testing.T) (context.Context, app.PlanRepository, *heldFixtureView, uuid.UUID) {
 	t.Helper()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
@@ -31,11 +31,13 @@ func planRepositoryFixture(t *testing.T) (context.Context, app.PlanRepository, u
 	ctx = app.WithActor(ctx, app.ActorContext{Requester: user.UserID, Effective: user.UserID})
 	tx := beginFixtureView(t, ctx, pool)
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	return ctx, NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()).BindView(tx.View).Plans(), user.AccountID
+	return ctx, NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()).BindView(tx.View).Plans(), tx, user.AccountID
 }
 
 func TestPlanRepositoryCRUD(t *testing.T) {
-	ctx, repo, _ := planRepositoryFixture(t)
+	ctx, repo, tx, _ := planRepositoryFixture(t)
+	_, err := tx.Exec(ctx, "ANALYZE public.license_plan, public.plan_entitlement")
+	require.NoError(t, err)
 	name := "plan-" + uuid.NewString()
 	ents, err := json.Marshal([]map[string]any{{"entitlement": "account-space-free", "quantity": nil}, {"entitlement": "account-space-plus", "quantity": 10}})
 	require.NoError(t, err)
@@ -69,7 +71,7 @@ func TestPlanRepositoryCRUD(t *testing.T) {
 }
 
 func TestPlanRepositoryRevoke(t *testing.T) {
-	ctx, repo, account := planRepositoryFixture(t)
+	ctx, repo, _, account := planRepositoryFixture(t)
 	id, err := repo.UpsertPlan(ctx, app.UpsertPlanInput{Name: uuid.NewString(), Scope: "account"})
 	require.NoError(t, err)
 	assignment, err := repo.AssignPlan(ctx, app.AssignPlanInput{PlanID: id, TargetID: account})

@@ -411,7 +411,7 @@ WHERE l.owner_entity_id=$1`, owner, source, f.space).Scan(&copied, &uri, &ownCop
 	}
 	require.Empty(t, edit(map[string]any{"title": "New title"}))
 	require.Equal(t, responseFile, check(response, source, ""))
-	require.Equal(t, []string{"NOT_FOUND"}, edit(map[string]any{"uri": "/api/files/" + uuid.NewString()}))
+	require.Equal(t, []string{"VALIDATION"}, edit(map[string]any{"uri": "/api/files/" + uuid.NewString()}))
 	require.Equal(t, responseFile, check(response, source, ""))
 	replacement := attach("Replacement image")
 	// The attachment was opened in Collabora: its WOPI token goes with its row.
@@ -442,6 +442,12 @@ func TestCorePostPollAndFormControls(t *testing.T) {
 	}}
 	_, createdPoll := createPostAcrossCohorts(t, f, "create poll", f.space,
 		postControlsBlueprint("poll", "Meeting poll", map[string]any{}, choiceSet), "")
+	options := choiceSet[0].(map[string]any)["values"].([]any)
+	options[1].(map[string]any)["value"] = "First"
+	duplicate, duplicateCodes := postControlsCreate(t, f, f.admin, f.space,
+		postControlsBlueprint("poll", "Duplicate poll answers", map[string]any{}, choiceSet))
+	require.Equal(t, []string{"DUPLICATE_POLL_OPTION"}, duplicateCodes)
+	require.Equal(t, uuid.Nil, duplicate)
 	poll := createdPostID(t, createdPoll)
 	var option uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT c.id FROM choice c JOIN choice_set s ON s.id=c.choice_set_id

@@ -1,0 +1,5 @@
+{{define "forum_comment"}}{{template "email_open" .}}Hi {{.FirstName}},<br><br>
+          A new comment has been added to <a style="color:#1d384a; text-decoration: none;" href="{{.SubjectURL}}">{{.Subject.DisplayName}}</a>, the discussion you created in the Alkemio Forum
+          <br><br>
+          <a class="action-button" href="{{.SubjectURL}}">HAVE A LOOK!</a><br><br>
+        {{template "email_footer" .}}{{end}}

@@ -23,8 +23,15 @@ func (r spaceWrites) DeleteSpacePlan(ctx context.Context, id uuid.UUID) (app.Del
 }
 
 func (r spaceWrites) RelocateDeletedSpace(ctx context.Context, space uuid.UUID, subtree []uuid.UUID, actor uuid.UUID) (*uuid.UUID, error) {
-	account, err := r.q.RelocateDeletedSpace(ctx, sqlc.RelocateDeletedSpaceParams{Space: space, Ids: subtree, Actor: actor})
-	return account, mapErr(err)
+	row, err := r.q.RelocateDeletedSpace(ctx, sqlc.RelocateDeletedSpaceParams{Space: space, Ids: subtree, Actor: actor})
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	var changes adminChanges
+	for _, admin := range row.Admins {
+		changes.pair(admin, row.ParentID)
+	}
+	return row.AccountID, mapErr(changes.follow(ctx, r.q))
 }
 
 func (r spaceWrites) Subspace(ctx context.Context, id uuid.UUID) (*uuid.UUID, error) {
@@ -99,7 +106,11 @@ func (r spaceWrites) Update(ctx context.Context, id uuid.UUID, u app.SpaceUpdate
 		func(ctx context.Context) error { return replaceTags(ctx, r.db, id, u.Tags) },
 		func(ctx context.Context) error { return r.facts(ctx, id, u.Facts) },
 		func(ctx context.Context) error {
-			return r.q.TouchSpace(ctx, sqlc.TouchSpaceParams{ID: id, Settings: u.Core})
+			owned, err := ownTexts(ctx, r.BoundStore, id, u.Core)
+			if err != nil {
+				return err
+			}
+			return r.q.TouchSpace(ctx, sqlc.TouchSpaceParams{ID: id, Settings: owned[0]})
 		},
 	}
 	if u.Profile != nil && u.Profile.DisplayName != nil {

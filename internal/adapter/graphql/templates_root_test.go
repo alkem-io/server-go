@@ -994,6 +994,7 @@ func TestSpaceTemplateApplyModesOverHTTP(t *testing.T) {
     node {
       id
     }
+    omissions { code }
   }
 }
 `
@@ -1045,25 +1046,22 @@ func TestSpaceTemplateApplyModesOverHTTP(t *testing.T) {
 			var eventsBefore, eventsAfter int
 			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM outbox`).Scan(&eventsBefore))
 			if mode.add && mode.delete {
-				var link uuid.UUID
-				require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO link(owner_entity_id,role,uri,created_by)
- SELECT $1,id,$2,$3 FROM attribute_type WHERE namespace='core.link_role' AND name='reference' RETURNING id`,
-					f.post, "/api/files/"+uuid.NewString(), f.owner.Effective).Scan(&link))
-				failed := f.request(t, f.owner, mutation, params)
-				require.Len(t, failed.Errors, 1)
-				require.Equal(t, "FORBIDDEN", failed.Errors[0].Extensions.Code)
-				var stillCurrent, stillPlaced uuid.UUID
-				require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT s.current_stage_id,p.stage_id
- FROM space s CROSS JOIN post p WHERE s.id=$1 AND p.id=$2`, f.root, oldPost).Scan(&stillCurrent, &stillPlaced))
-				require.Equal(t, removed, stillCurrent)
-				require.Equal(t, removed, stillPlaced)
-				_, err := f.pool.Exec(t.Context(), `DELETE FROM link WHERE id=$1`, link)
+				_, err := f.pool.Exec(t.Context(), `INSERT INTO link(owner_entity_id,role,uri,created_by)
+ SELECT $1,id,$2,$3 FROM attribute_type WHERE namespace='core.link_role' AND name='reference'`,
+					f.post, "/api/files/"+uuid.NewString(), f.owner.Effective)
 				require.NoError(t, err)
 			}
 			tracer.drain()
 			result := f.request(t, f.owner, mutation, params)
 			require.Empty(t, result.Errors)
 			require.Contains(t, string(result.Data["applyTemplate"]), f.root.String())
+			if mode.add && mode.delete {
+				require.Contains(t, string(result.Data["applyTemplate"]), `"code":"REFERENCE_UNAVAILABLE"`)
+				var links int
+				require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM link l
+ JOIN post p ON p.id=l.owner_entity_id JOIN entity e ON e.id=p.id WHERE e.parent_id=$1 AND l.uri=''`, f.root).Scan(&links))
+				require.Zero(t, links, "a missing managed destination leaves no empty link")
+			}
 			statements := tracer.drain()
 			retire, writeFlow, add := slices.Index(statements, "TombstoneRetiredPosts"), slices.Index(statements, "InsertWriteChoice"), slices.Index(statements, "InsertGraphBodyPost")
 			require.NotEqual(t, -1, writeFlow)
@@ -1136,7 +1134,7 @@ func TestApplyTemplateFlowDefaultsMissingSubspacePhaseSidebarOverHTTP(t *testing
 	require.Equal(t, shared, first)
 }
 
-func TestTemplateGuidelinesApplyRehomesFilesAtomicallyOverHTTP(t *testing.T) {
+func TestTemplateGuidelinesApplyRehomesFilesAndOmitsMissingOverHTTP(t *testing.T) {
 	f := newTemplatesFixture(t)
 	ctx := t.Context()
 	var template uuid.UUID
@@ -1163,7 +1161,7 @@ func TestTemplateGuidelinesApplyRehomesFilesAtomicallyOverHTTP(t *testing.T) {
 	exec(`UPDATE storage_bucket b SET quota_bytes=(SELECT COALESCE(sum(size),0) FROM file WHERE bucket_id=b.entity_id)
  +(SELECT size FROM file WHERE id=$2) WHERE b.entity_id=entity_bucket($1)`, f.root, source)
 	const apply = `mutation($target:UUID!,$template:UUID!) {
- applyTemplate(target:$target,template:$template,mode:"replace") { node { ... on Space { guidelines } } }
+ applyTemplate(target:$target,template:$template,mode:"replace") { node { ... on Space { guidelines } } omissions { code } }
 }`
 	params := map[string]any{"target": f.root, "template": template}
 	for _, actor := range []app.ActorContext{{Anonymous: true}, f.stranger, f.member} {
@@ -1200,16 +1198,16 @@ func TestTemplateGuidelinesApplyRehomesFilesAtomicallyOverHTTP(t *testing.T) {
 	exec(`UPDATE entity_attribute SET value=$2::jsonb WHERE entity_id=$1`, template,
 		fmt.Sprintf(`{"text":"Missing /api/files/%s"}`, uuid.New()))
 	exec(`UPDATE link SET uri='https://example.test/uncommitted',file_id=NULL WHERE owner_entity_id=$1`, template)
-	failed := f.request(t, f.owner, apply, params)
-	require.NotEmpty(t, failed.Errors)
-	require.Equal(t, "FORBIDDEN", failed.Errors[0].Extensions.Code)
-	require.Equal(t, []string{"https://example.test/new"}, links())
+	exec(`UPDATE profile SET description=$2 WHERE entity_id=$1`, f.root, "/api/files/"+copied.String())
+	repaired := f.request(t, f.owner, apply, params)
+	require.Empty(t, repaired.Errors)
+	require.Contains(t, string(repaired.Data["applyTemplate"]), `"code":"REFERENCE_UNAVAILABLE"`)
+	require.Equal(t, []string{"https://example.test/uncommitted"}, links())
 	var text string
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT v.value->>'text' FROM entity_attribute v JOIN attribute_type a ON a.id=v.attribute_type_id
  WHERE v.entity_id=$1 AND a.namespace='core' AND a.name='guidelines'`, f.root).Scan(&text))
-	require.Equal(t, guideline.Node.Guidelines.Text, text)
+	require.Equal(t, "Missing", strings.TrimSpace(text))
 
-	exec(`UPDATE profile SET description=$2 WHERE entity_id=$1`, f.root, "/api/files/"+copied.String())
 	exec(`UPDATE entity_attribute SET value='{"text":"New guidelines"}'::jsonb WHERE entity_id=$1`, template)
 	require.Empty(t, f.request(t, f.owner, apply, params).Errors)
 	require.Equal(t, []string{"https://example.test/uncommitted"}, links())
@@ -1255,13 +1253,14 @@ func TestTemplateDeclaredBodiesOverHTTP(t *testing.T) {
 		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM entity WHERE parent_id=$1 AND entity_type='template'`, subspace).Scan(&children))
 		require.Zero(t, children)
 	})
+	missingFile := uuid.New()
 	for _, tc := range []struct {
 		kind                   string
 		init, updated, invalid map[string]any
 		want                   string
 	}{
 		{"GUIDELINES", section(map[string]string{"displayName": "Code of conduct", "description": "Guideline " + f.cards[0]}, map[string]any{"uri": f.cards[0], "file": strings.TrimPrefix(f.cards[0], "/api/files/"), "title": "Handbook"}),
-			section(map[string]string{"displayName": "Updated conduct", "description": "Revised guideline"}, map[string]any{"uri": "https://example.test/guide"}), section("Fail /api/files/" + uuid.NewString()), "Revised guideline"},
+			section(map[string]string{"displayName": "Updated conduct", "description": "Revised guideline"}, map[string]any{"uri": "https://example.test/guide"}), section("Fail /api/files/" + missingFile.String()), "Revised guideline"},
 		{"RESPONSE_DEFAULT", section("Default reply"), section("Revised reply"), choices(choice("foreign", "Wrong body")), "Revised reply"},
 		{"CLASSIFICATION", choices(choice("first", "Alpha"), choice("second", "Beta")),
 			choices(choice("second", "Alpha"), choice("first", "Beta"), choice("third", "Gamma")),
@@ -1329,11 +1328,11 @@ func TestTemplateDeclaredBodiesOverHTTP(t *testing.T) {
 			for _, caller := range []app.ActorContext{{Anonymous: true}, f.stranger, f.member} {
 				expectError(f.request(t, caller, update, params), "FORBIDDEN")
 			}
-			refusal := "VALIDATION"
+			invalid := f.request(t, f.owner, update, map[string]any{"id": id, "init": tc.invalid})
+			expectError(invalid, "VALIDATION")
 			if tc.kind == "GUIDELINES" {
-				refusal = "FORBIDDEN"
+				require.Contains(t, invalid.Errors[0].Message, missingFile.String())
 			}
-			expectError(f.request(t, f.owner, update, map[string]any{"id": id, "init": tc.invalid}), refusal)
 			require.JSONEq(t, before, readBody(), "a refused edit keeps the entire body")
 			changed := f.request(t, f.owner, update, params)
 			require.Empty(t, changed.Errors)

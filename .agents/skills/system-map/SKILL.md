@@ -74,7 +74,8 @@ only `internal/config` reads the environment.
 
 ## Generate, gate, test
 
-- `make generate` runs `gen-migration`, `gen-registry`, `gen-connections`, `sqlc`, `gqlgen` in that order.
+- `make generate` runs `gen-migration`, `gen-registry`, `gen-privileges`, `gen-connections`, `sqlc`, `gqlgen` in that
+  order.
   The order matters: sqlc reads its schema from `migrations/`, gqlgen reads the generated connection types.
 - `make drift-checks` regenerates and fails on any diff in generated paths.
 - `make check-gates` runs the source gates under `cmd/tools/check-*`, `scripts/check-*.py` and

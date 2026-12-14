@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -336,6 +337,122 @@ func unsetDocumentOpen(t *testing.T) {
 // stated actor with its name and language (legacy collaboraEditorUrl), each container refusal keeps its meaning, a collab
 // document's session is core's signed token with the reader's role, and a reader without READ gets NOT_FOUND.
 // Covers WOPI and collab availability without minting a session.
+func TestDocumentCreatorIsServedOnStandaloneAndPostDocument(t *testing.T) {
+	f := newDocumentFixture(t)
+	type document struct {
+		CreatedBy *struct {
+			ID    uuid.UUID
+			About *struct{ DisplayName string }
+		}
+	}
+	tests := []struct {
+		id    uuid.UUID
+		query string
+	}{
+		{f.whiteboard, `query($id:UUID!){node(id:$id){... on Document{createdBy{id about{displayName}}}}}`},
+		{f.memoPost, `query($id:UUID!){node(id:$id){... on Post{content{... on DocumentContent{document{createdBy{id about{displayName}}}}}}}}`},
+	}
+	for i, c := range tests {
+		var data struct {
+			Node *struct {
+				document
+				Content *struct{ Document *document }
+			}
+		}
+		require.Empty(t, f.call(t, f.member, c.query, map[string]any{"id": c.id}, &data))
+		require.NotNil(t, data.Node)
+		got := data.Node.document
+		if i == 1 {
+			require.NotNil(t, data.Node.Content)
+			require.NotNil(t, data.Node.Content.Document)
+			got = *data.Node.Content.Document
+		}
+		require.NotNil(t, got.CreatedBy)
+		require.Equal(t, f.admin, got.CreatedBy.ID)
+		require.NotNil(t, got.CreatedBy.About)
+		require.Equal(t, "Doc Opener", got.CreatedBy.About.DisplayName)
+	}
+	// System-created documents can name the platform, which has no Actor face.
+	_, err := f.pool.Exec(t.Context(), `UPDATE entity SET created_by=platform_id() WHERE id=$1`, f.whiteboard)
+	require.NoError(t, err)
+	var unowned struct{ Node *document }
+	require.Empty(t, f.call(t, f.member, tests[0].query, map[string]any{"id": f.whiteboard}, &unowned))
+	require.NotNil(t, unowned.Node)
+	require.Nil(t, unowned.Node.CreatedBy)
+}
+
+func TestDocumentPreviewSettingsOfferARenderAfterCommit(t *testing.T) {
+	var pool *pgxpool.Pool
+	observed, release := make(chan string, 1), make(chan struct{})
+	defer close(release)
+	service := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, err := uuid.Parse(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/internal/documents/"), "/missing-preview"))
+		if err != nil || r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var mode string
+		var cleared bool
+		err = pool.QueryRow(r.Context(), `SELECT value->>'mode',(SELECT preview_file_id IS NULL FROM document WHERE id=$1)
+FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+WHERE a.entity_id=$1 AND t.namespace='core' AND t.name='preview_settings'`, id).Scan(&mode, &cleared)
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		observed <- fmt.Sprintf("%s cleared=%t", mode, cleared)
+		<-release // a slow collaboration service: updateDocument must not wait for it
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	service.Config.Protocols = new(http.Protocols)
+	service.Config.Protocols.SetUnencryptedHTTP2(true)
+	service.Start()
+	t.Cleanup(service.Close)
+	t.Setenv("COLLAB_EDIT_URL", service.URL)
+	f := newDocumentFixture(t)
+	pool = f.pool
+
+	type previewSettings struct {
+		Mode        string
+		Coordinates *struct{ X, Y, Width, Height float64 }
+	}
+	var read struct {
+		Node struct{ PreviewSettings previewSettings }
+	}
+	const query = `query($id:UUID!){node(id:$id){... on Document{previewSettings{mode coordinates{x y width height}}}}}`
+	require.Empty(t, f.call(t, f.member, query, map[string]any{"id": f.whiteboard}, &read))
+	require.Equal(t, previewSettings{Mode: "AUTO"}, read.Node.PreviewSettings)
+
+	const update = `mutation($id:UUID!,$settings:JSON!){updateDocument(id:$id,settings:$settings){previewSettings{mode coordinates{x y width height}}}}`
+	var data struct {
+		UpdateDocument struct{ PreviewSettings previewSettings }
+	}
+	settings := map[string]any{"id": f.whiteboard, "settings": map[string]any{"previewSettings": map[string]any{
+		"mode": "fixed", "coordinates": map[string]float64{"x": 10, "y": 20, "width": 150, "height": 60.5},
+	}}}
+	drawn, err := f.pool.Exec(t.Context(), `UPDATE document SET preview_file_id=(SELECT id FROM file ORDER BY id LIMIT 1) WHERE id=$1`, f.whiteboard)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, drawn.RowsAffected()) // a drawn preview
+	require.NotEmpty(t, f.call(t, f.outsider, update, settings, &data))
+	require.Empty(t, observed)
+	var kept bool
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT preview_file_id IS NOT NULL FROM document WHERE id=$1`, f.whiteboard).Scan(&kept))
+	require.True(t, kept, "a refused settings change keeps the preview")
+	started := time.Now()
+	require.Empty(t, f.call(t, f.admin, update, settings, &data))
+	require.Less(t, time.Since(started), 6*time.Second, "updateDocument waited for the held offer (client timeout 12s)")
+	select {
+	case got := <-observed:
+		require.Equal(t, "fixed cleared=true", got) // offered after the settings and the detached preview committed
+	case <-time.After(5 * time.Second):
+		t.Fatal("no preview offer after the settings change")
+	}
+	want := previewSettings{Mode: "FIXED", Coordinates: &struct{ X, Y, Width, Height float64 }{10, 20, 150, 60.5}}
+	require.Equal(t, want, data.UpdateDocument.PreviewSettings)
+	require.Empty(t, f.call(t, f.member, query, map[string]any{"id": f.whiteboard}, &read))
+	require.Equal(t, want, read.Node.PreviewSettings)
+}
+
 func TestOpenDocumentIsServedForWOPIAndCollabDocuments(t *testing.T) {
 	unsetDocumentOpen(t)
 	container := &fakeFileContainer{status: http.StatusOK, healthy: true}
@@ -349,6 +466,9 @@ func TestOpenDocumentIsServedForWOPIAndCollabDocuments(t *testing.T) {
 	_, codes = f.open(t, f.admin, f.empty)
 	require.Equal(t, []string{"NOT_FOUND"}, codes, "a WOPI document without content has nothing to edit")
 
+	_, err := f.pool.Exec(t.Context(), `UPDATE entity_fact SET value=ROW('string',NULL,NULL,'admins')::public.authz_scalar
+ WHERE entity_id=$1 AND fact_id='content_update'`, f.office)
+	require.NoError(t, err, "the office document is restricted to admins, so the member reads it without editing")
 	opened, codes := f.open(t, f.member, f.office)
 	require.Empty(t, codes)
 	require.Equal(t, openedSession{Kind: "WOPI", EditorURL: "https://office.example/edit?WOPISrc=x", Token: "wopi-token",

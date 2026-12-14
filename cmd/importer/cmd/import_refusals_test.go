@@ -60,14 +60,10 @@ func TestImporterPersonaEnvelopesPublicCommand(t *testing.T) {
 		f.exec(t, `INSERT INTO ai_persona(id,version,engine,prompt,"externalConfig","promptGraph")
  VALUES($1,1,'generic-openai',$2,nullif($3,''),$4::jsonb)`, ids[name], p.prompt, p.external, p.graph)
 	}
-	legacyPath, targetPath := filepath.Join(f.dir, "legacy.key"), filepath.Join(f.dir, "target.keys")
+	legacyPath := filepath.Join(f.dir, "legacy.key")
 	require.NoError(t, os.WriteFile(legacyPath, legacyKey, 0o600))
-	keyring, err := json.Marshal(map[string]string{"2": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x42}, 32))})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(targetPath, keyring, 0o600))
-	t.Setenv("SECRETBOX_ACTIVE_VERSION", "2")
 	f.bindDSNs(t)
-	output, err := f.run(t, "--legacy-encryption-key-file", legacyPath, "--target-secretbox-key-file", targetPath)
+	output, err := f.run(t, "--legacy-encryption-key-file", legacyPath)
 	require.NoError(t, err, "%s", output)
 
 	configs := map[uuid.UUID]map[string]any{}
@@ -183,32 +179,25 @@ func TestImporterPostServedURLChangePublicCommand(t *testing.T) {
 func TestImporterOperatorOperandsPublicCommand(t *testing.T) {
 	f := newImportFixture(t, "Operand author")
 	f.bindDSNs(t)
-	short, ring, missing := filepath.Join(f.dir, "short.key"), filepath.Join(f.dir, "ring.keys"), filepath.Join(f.dir, "absent")
+	short, missing := filepath.Join(f.dir, "short.key"), filepath.Join(f.dir, "absent")
 	require.NoError(t, os.WriteFile(short, make([]byte, 31), 0o600))
-	require.NoError(t, os.WriteFile(ring, []byte("not a keyring"), 0o600))
-	t.Setenv("SECRETBOX_ACTIVE_VERSION", "2")
 	for _, c := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"--legacy-encryption-key-file", missing}, "--legacy-encryption-key-file: open"},
 		{[]string{"--legacy-encryption-key-file", short}, "exactly 32 raw bytes"},
-		{[]string{"--target-secretbox-key-file", ring}, "--target-secretbox-key-file: SECRETBOX_KEYS must contain"},
 		{[]string{"--synapse-dsn-file", missing}, "open Synapse capture"},
 		{[]string{"--legacy-storage-file="}, "import: -legacy-storage-file is required"},
 	} {
 		_, err := f.run(t, c.args...)
 		require.ErrorContains(t, err, c.want)
 	}
-	require.NoError(t, os.WriteFile(ring, []byte(`{"2":"malformed-fixture-key"}`), 0o600))
-	output, err := f.run(t, "--target-secretbox-key-file", ring)
-	require.ErrorContains(t, err, "SECRETBOX_KEYS requires base64-encoded keys")
-	require.NotContains(t, string(output), "malformed-fixture-key")
 	var untouched bool
 	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT to_regclass('public.entity') IS NULL`).Scan(&untouched))
 	require.True(t, untouched)
 	f.output = filepath.Join(missing, "import.json")
-	_, err = f.run(t)
+	_, err := f.run(t)
 	require.ErrorContains(t, err, "no such file or directory")
 	var committed bool
 	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT EXISTS(SELECT FROM entity WHERE entity_type='space')`).Scan(&committed))

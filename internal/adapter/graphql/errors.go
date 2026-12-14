@@ -17,13 +17,14 @@ import (
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
 // ErrorPresenter exposes only classified client text; diagnostics stay in the request log.
 func ErrorPresenter(ctx context.Context, err error) *gqlerror.Error {
 	gqlErr := graphql.DefaultErrorPresenter(ctx, err)
-	code, message := "INTERNAL", "internal error"
+	var code, message string
 	switch {
 	case errors.Is(err, app.ErrDelegationUnsupported):
 		code, message = "DELEGATION_UNSUPPORTED", app.ErrDelegationUnsupported.Error()
@@ -49,17 +50,28 @@ func ErrorPresenter(ctx context.Context, err error) *gqlerror.Error {
 		code, message = "CONFLICT", domain.ErrConflict.Error()
 	case errors.Is(err, app.ErrFileQuota):
 		code, message = "VALIDATION", "QUOTA_EXCEEDED"
-	case errors.Is(err, app.ErrValidation), errors.Is(err, domain.ErrInvalid),
-		errcode.GetErrorKind(gqlerror.List{gqlErr}) == errcode.KindProtocol:
-		code, message = "VALIDATION", domain.ErrInvalid.Error()
-	case errors.Is(err, domain.ErrUnavailable):
-		code, message = "UNAVAILABLE", domain.ErrUnavailable.Error()
+	case errors.Is(err, app.ErrFormAnswerRequired):
+		code, message = "FORM_ANSWER_REQUIRED", app.ErrFormAnswerRequired.Error()
+	default:
+		code, message = fallbackError(err, gqlErr)
 	}
 	gqlErr = &gqlerror.Error{Message: message, Path: gqlErr.Path, Locations: gqlErr.Locations,
 		Extensions: map[string]any{"code": code}}
 	code = presentTypedError(err, gqlErr, code)
 	gqlErr.Extensions["errorId"] = logRefusal(ctx, err, code)
 	return gqlErr
+}
+
+func fallbackError(err error, gqlErr *gqlerror.Error) (code, message string) {
+	switch {
+	case errors.Is(err, app.ErrValidation), errors.Is(err, domain.ErrInvalid),
+		errcode.GetErrorKind(gqlerror.List{gqlErr}) == errcode.KindProtocol:
+		return "VALIDATION", domain.ErrInvalid.Error()
+	case errors.Is(err, domain.ErrUnavailable):
+		return "UNAVAILABLE", domain.ErrUnavailable.Error()
+	default:
+		return "INTERNAL", "internal error"
+	}
 }
 
 // Field contexts provide schema names even when the response path uses aliases.
@@ -109,6 +121,10 @@ func logRefusal(ctx context.Context, err error, code string) uuid.UUID {
 }
 
 func presentTypedError(err error, gqlErr *gqlerror.Error, code string) string {
+	if errors.Is(err, app.ErrDuplicatePollOption) {
+		gqlErr.Message, gqlErr.Extensions["code"] = app.ErrDuplicatePollOption.Error(), "DUPLICATE_POLL_OPTION"
+		return "DUPLICATE_POLL_OPTION"
+	}
 	if errors.Is(err, app.ErrOfficeDocumentsNotAllowed) {
 		gqlErr.Message, gqlErr.Extensions["code"] = app.ErrOfficeDocumentsNotAllowed.Error(), "OFFICE_DOCUMENTS_NOT_ALLOWED"
 		return "OFFICE_DOCUMENTS_NOT_ALLOWED"
@@ -157,11 +173,22 @@ func presentTypedError(err error, gqlErr *gqlerror.Error, code string) string {
 		gqlErr.Extensions["role"], gqlErr.Extensions["limit"] = roleLimit.Role, roleLimit.Limit
 		return code
 	}
-	var validation *app.ValidationError
-	if code == "VALIDATION" && gqlErr.Message == domain.ErrInvalid.Error() && errors.As(err, &validation) {
-		gqlErr.Message = validation.Message
+	if code == "VALIDATION" {
+		presentValidationError(err, gqlErr)
 	}
 	return code
+}
+
+func presentValidationError(err error, gqlErr *gqlerror.Error) {
+	var reference *fileref.UnavailableReference
+	if errors.As(err, &reference) {
+		gqlErr.Message = reference.Error()
+		return
+	}
+	var validation *app.ValidationError
+	if gqlErr.Message == domain.ErrInvalid.Error() && errors.As(err, &validation) {
+		gqlErr.Message = validation.Message
+	}
 }
 
 func operationFields(op *ast.OperationDefinition) []zap.Field {

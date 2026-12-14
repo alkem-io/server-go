@@ -44,6 +44,12 @@ type DocumentRenameResult struct {
 	Name string `json:"name"`
 }
 
+type CollaborationFilePlacement struct {
+	Document uuid.UUID   `json:"document"`
+	Actor    uuid.UUID   `json:"actor"`
+	Files    []uuid.UUID `json:"files"`
+}
+
 type FileCoreError struct {
 	Code           string  `json:"code"`
 	CurrentVersion *int64  `json:"current_version,omitempty"`

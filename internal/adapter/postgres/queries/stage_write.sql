@@ -97,3 +97,9 @@ UPDATE choice_set SET settings=sqlc.arg(settings)::jsonb WHERE id=sqlc.arg(id)::
 
 -- name: ActingUser :one
 SELECT EXISTS(SELECT FROM entity e WHERE e.id=bound_actor() AND e.entity_type='user')::boolean;
+
+-- name: ChoiceSetOwner :one
+SELECT owner_entity_id FROM choice_set WHERE id=sqlc.arg(id)::uuid;
+
+-- name: ChoiceOwner :one
+SELECT s.owner_entity_id FROM choice c JOIN choice_set s ON s.id=c.choice_set_id WHERE c.id=sqlc.arg(id)::uuid;

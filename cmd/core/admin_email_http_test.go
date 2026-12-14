@@ -500,7 +500,7 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 		var push map[string]string
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload FROM notification_delivery
  WHERE outbox_id=$1 AND recipient_id=$2 AND channel='push'`, outboxID, recipient).Scan(&push))
-		require.Equal(t, map[string]string{"title": title, "body": "A " + detail, "url": "/"}, push)
+		require.Equal(t, map[string]string{"title": "User profile removed", "body": "A user profile has been removed from the platform", "url": "/"}, push)
 		return worker.Drain(ctx)
 	}))
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery

@@ -8,14 +8,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 type whiteboardProbeGuard struct {
 	Guard
-	check func(context.Context, uuid.UUID, uuid.UUID, string) (bool, error)
+	check func(context.Context, uuid.UUID, uuid.UUID, credential.Privilege) (bool, error)
 }
 
-func (g whiteboardProbeGuard) CheckPrivilege(ctx context.Context, subject, target uuid.UUID, privilege string) (bool, error) {
+func (g whiteboardProbeGuard) CheckPrivilege(ctx context.Context, subject, target uuid.UUID, privilege credential.Privilege) (bool, error) {
 	return g.check(ctx, subject, target, privilege)
 }
 
@@ -34,12 +35,12 @@ func TestWhiteboardEditUsesTheAdmittedEffectiveActor(t *testing.T) {
 	shape := "rectangle"
 	operations := []WhiteboardOperation{{Op: "addShape", Shape: &shape}}
 	svc := WhiteboardEditService{
-		Guard: whiteboardProbeGuard{check: func(ctx context.Context, subject, target uuid.UUID, privilege string) (bool, error) {
+		Guard: whiteboardProbeGuard{check: func(ctx context.Context, subject, target uuid.UUID, privilege credential.Privilege) (bool, error) {
 			gotVerdicts++
 			require.Equal(t, effective, subject)
 			require.Equal(t, effective, ActorFrom(ctx).Effective)
 			require.Equal(t, board, target)
-			require.Equal(t, "UPDATE_CONTENT", privilege)
+			require.Equal(t, credential.PrivilegeUpdateContent(), privilege)
 			return true, nil
 		}},
 		Editor: whiteboardEditorFunc(func(_ context.Context, target uuid.UUID, edit WhiteboardEdit) (WhiteboardEditResult, error) {
@@ -56,7 +57,7 @@ func TestWhiteboardEditUsesTheAdmittedEffectiveActor(t *testing.T) {
 	require.Equal(t, 1, gotVerdicts)
 	require.Equal(t, 1, gotEdits)
 
-	svc.Guard = whiteboardProbeGuard{check: func(context.Context, uuid.UUID, uuid.UUID, string) (bool, error) {
+	svc.Guard = whiteboardProbeGuard{check: func(context.Context, uuid.UUID, uuid.UUID, credential.Privilege) (bool, error) {
 		return false, domain.ErrUnavailable
 	}}
 	_, err = svc.Edit(ctx, board, operations)

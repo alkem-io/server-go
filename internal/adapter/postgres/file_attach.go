@@ -203,7 +203,7 @@ func (s *BoundStore) ownerTextFiles(ctx context.Context, owner uuid.UUID) ([]uui
 	for i, text := range texts {
 		bodies[i] = text.Body
 	}
-	return mentionedFiles(bodies...), nil
+	return s.mentionedFiles(bodies...), nil
 }
 
 // DetachFile is detachFile's one transaction: the subject read, decide, then the destination's own reference cleared and the file's

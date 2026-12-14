@@ -1,10 +1,12 @@
 package actors
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -49,10 +51,24 @@ INSERT INTO import_entity_ids(source_table,source_id,target_id,owner_id)
  UNION ALL SELECT 'account',"AccountID","AccountID","ID" FROM import_users
  UNION ALL SELECT 'account',"AccountID","AccountID","ID" FROM import_organizations;`
 
+func (inputs Inputs) planUsers(ctx context.Context, source pgx.Tx, report Report) ([]User, error) {
+	users, err := ReadUsers(ctx, source)
+	if err != nil {
+		return nil, err
+	}
+	prepareUserEmails(users, report)
+	if inputs.kratos != nil {
+		if err := inputs.kratos.matchUsers(ctx, users, report); err != nil {
+			return nil, fmt.Errorf("prepare Kratos identities: %w", err)
+		}
+	}
+	return users, nil
+}
+
 // PlanActors imports users and organizations with their accounts; it is the first family and also materializes the
 // unrecorded-attribution actors every later family references.
-func PlanActors(ctx context.Context, source, target pgx.Tx, report Report) error {
-	users, err := ReadUsers(ctx, source)
+func (inputs Inputs) PlanActors(ctx context.Context, source, target pgx.Tx, report Report) error {
+	users, err := inputs.planUsers(ctx, source, report)
 	if err != nil {
 		return err
 	}
@@ -119,21 +135,89 @@ func PlanActors(ctx context.Context, source, target pgx.Tx, report Report) error
 		"account_profile/source_absent": {Read: int64(len(unprofiled)), Skipped: int64(len(unprofiled)), SkippedIDs: unprofiled},
 		"user_settings/design_version":  {Read: int64(len(designVersions)), Skipped: int64(len(designVersions)), SkippedIDs: designVersions},
 	})
+	if err := reportUserPreferences(ctx, target, report); err != nil {
+		return err
+	}
+	return RegisterProfiles(ctx, target, profiles)
+}
+
+func reportUserPreferences(ctx context.Context, target pgx.Tx, report Report) error {
 	var capabilities Count
-	if err = target.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE choice_id IS NULL),
+	if err := target.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE choice_id IS NULL),
  COALESCE(array_agg(DISTINCT "ID") FILTER (WHERE choice_id IS NULL),'{}') FROM import_user_capabilities`).Scan(&capabilities.Read, &capabilities.Skipped, &capabilities.SkippedIDs); err != nil {
 		return err
 	}
 	capabilities.Written = capabilities.Read - capabilities.Skipped
 	report["user_settings/assistant_capability"] = capabilities
 	var leads Count // the stored leads-message preference has no purpose left
-	if err = target.QueryRow(ctx, `SELECT count(*),COALESCE(array_agg("ID" ORDER BY "ID"),'{}') FROM import_users
+	if err := target.QueryRow(ctx, `SELECT count(*),COALESCE(array_agg("ID" ORDER BY "ID"),'{}') FROM import_users
  WHERE "Notification" #> '{space,admin,communicationMessageReceived}' IS NOT NULL`).Scan(&leads.Skipped, &leads.SkippedIDs); err != nil {
 		return err
 	}
 	leads.Read = leads.Skipped
 	report["notification_prefs/space_lead_message_dropped"] = leads
-	return RegisterProfiles(ctx, target, profiles)
+	return nil
+}
+
+// prepareUserEmails preserves every legacy user and gives each email group at most one binding.
+func prepareUserEmails(users []User, report Report) {
+	groups := make(map[string][]int, len(users))
+	for i, user := range users {
+		groups[user.Email] = append(groups[user.Email], i)
+	}
+	var primaries, duplicates, unboundIdentities []uuid.UUID
+	for _, email := range slices.Sorted(maps.Keys(groups)) {
+		members := groups[email]
+		if len(members) < 2 {
+			continue
+		}
+		slices.SortFunc(members, func(a, b int) int {
+			return cmp.Or(cmp.Compare(users[b].RoleCredentials, users[a].RoleCredentials),
+				users[a].CreatedAt.Compare(users[b].CreatedAt), slices.Compare(users[a].ID[:], users[b].ID[:]))
+		})
+		primary := &users[members[0]]
+		primary.AuthenticationID = primaryAuthenticationID(users, members)
+		primaries = append(primaries, primary.ID)
+		next := 1
+		for _, member := range members[1:] {
+			var alias string
+			for {
+				alias = fmt.Sprintf("duplicated_%d_%s", next, email)
+				next++
+				if _, exists := groups[alias]; !exists {
+					break
+				}
+			}
+			user := &users[member]
+			if id := user.AuthenticationID; id != nil && (primary.AuthenticationID == nil || *id != *primary.AuthenticationID) {
+				unboundIdentities = append(unboundIdentities, user.ID)
+			}
+			user.Email, user.AuthenticationID = alias, nil
+			duplicates = append(duplicates, user.ID)
+		}
+	}
+	report["user/duplicate_email_groups"] = Count{Read: int64(len(primaries)), Written: int64(len(primaries)), AlteredIDs: primaries}
+	report["user/duplicate_email_users"] = Count{Read: int64(len(duplicates)), Written: int64(len(duplicates)), AlteredIDs: duplicates}
+	report["user/duplicate_email_unbound_identity"] = Count{Read: int64(len(unboundIdentities)), Skipped: int64(len(unboundIdentities)), SkippedIDs: unboundIdentities}
+}
+
+// Keep the primary's binding. If it has none, transfer a binding only when the group has a single distinct identity.
+func primaryAuthenticationID(users []User, rankedMembers []int) *uuid.UUID {
+	if id := users[rankedMembers[0]].AuthenticationID; id != nil {
+		return id
+	}
+	var identity *uuid.UUID
+	for _, member := range rankedMembers[1:] {
+		id := users[member].AuthenticationID
+		if id == nil {
+			continue
+		}
+		if identity != nil && *identity != *id {
+			return nil
+		}
+		identity = id
+	}
+	return identity
 }
 
 func projectActorSettings(ctx context.Context, target pgx.Tx, report Report, users []User, organizations []organization) error {

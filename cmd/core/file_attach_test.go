@@ -644,6 +644,36 @@ func TestEscapedFacetTextRewritesOnlyItsCanonicalFileAddresses(t *testing.T) {
 	require.Equal(t, "[outside]("+external+") [caption](<"+copiedURL+">)\n"+copiedURL, saved)
 }
 
+func TestTextSavesLeaveExternalAndNonFilePathsAlone(t *testing.T) {
+	t.Parallel()
+	f := newFileFixture(t, func(services *app.Services, store *postgres.Store) {
+		services.Post = &app.PostService{Repository: store, Tx: store, Boot: services.Boot, Schemas: store.Schemas()}
+	})
+	source := f.upload(t, f.space, f.admin, "application/pdf", 0, 0)
+	locator := "/api/files/" + source.String()
+	unreadable := f.upload(t, f.outsider, f.outsider, "application/pdf", 0, 0)
+	description := "[off site](https://files.example.net" + locator + ") [different path](" + locator + "-preview)" +
+		" [external path with a quote](https://files.example.net/p'" + locator + ")"
+	_, err := f.pool.Exec(t.Context(), `UPDATE storage_bucket SET quota_bytes=0 WHERE entity_id=entity_bucket($1)`, f.post)
+	require.NoError(t, err)
+	got := f.do(t, f.admin, `mutation($id:UUID!,$body:String!){updatePost(id:$id,about:{description:$body}){node{id}}}`,
+		map[string]any{"id": f.post, "body": description})
+	require.Empty(t, got.Errors)
+	refused := f.do(t, f.admin, `mutation($id:UUID!,$body:String!){updatePost(id:$id,about:{description:$body}){node{id}}}`,
+		map[string]any{"id": f.post, "body": " [unreadable](/api/files/" + unreadable.String() + ")"})
+	require.Len(t, refused.Errors, 1)
+	require.Contains(t, refused.Errors[0].Message, unreadable.String())
+	var saved string
+	var files, refs int
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT description,
+ (SELECT count(*) FROM file WHERE content_hash IN (SELECT content_hash FROM file WHERE id IN ($2,$3))),
+ (SELECT count(*) FROM file WHERE owner_entity_id=$1)
+ FROM profile WHERE entity_id=$1`, f.post, source, unreadable).Scan(&saved, &files, &refs))
+	require.Equal(t, description, saved)
+	require.Equal(t, 2, files, "the unreadable source creates no copy")
+	require.Zero(t, refs, "naming the source does not grant READ")
+}
+
 func TestInlineWritesKeepEachNewFileUse(t *testing.T) {
 	unsetDocumentOpen(t)
 	// Exercise the audited writer entry points without activating currently unmounted services in Core.
@@ -917,6 +947,10 @@ func TestSpaceTemplateCopiesLegacySharedVisualsAndPreservesExternalLinks(t *test
  SELECT $1,a.id,$2,$3,$4 FROM attribute_type a WHERE a.namespace='core.link_role' AND a.name='website'`, body, external, description, f.admin)
 		return err
 	}))
+	sourceLocator := uuid.New()
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO link(id,owner_entity_id,role,uri,file_id,created_by)
+ VALUES($1,$2,link_protocol_role('mxc_avatar'),'mxc://core/'||$1::uuid,$3,$4)`, sourceLocator, body, source, f.admin)
+	require.NoError(t, err)
 	blueprint := map[string]any{"v": 1, "root": "space", "nodes": []any{map[string]any{
 		"key": "space", "parent": nil, "type": "space", "profile": map[string]any{"display_name": "Clone shared template visuals"},
 	}}}
@@ -924,7 +958,7 @@ func TestSpaceTemplateCopiesLegacySharedVisualsAndPreservesExternalLinks(t *test
 		return f.do(t, f.admin, `mutation($input:CreateSpaceInput!){createSpace(input:$input){node{id}}}`,
 			map[string]any{"input": map[string]any{"parent": f.space, "template": template, "blueprint": blueprint}})
 	}
-	_, err := f.pool.Exec(t.Context(), `ALTER TABLE storage_bucket ALTER COLUMN quota_bytes SET DEFAULT 3`)
+	_, err = f.pool.Exec(t.Context(), `ALTER TABLE storage_bucket ALTER COLUMN quota_bytes SET DEFAULT 3`)
 	require.NoError(t, err)
 	refused := create()
 	require.Equal(t, []string{"VALIDATION"}, refused.codes(), "%+v", refused.Errors)
@@ -971,6 +1005,11 @@ func TestSpaceTemplateCopiesLegacySharedVisualsAndPreservesExternalLinks(t *test
 		present, _ := f.ownerRow(t, owner, file)
 		require.True(t, present)
 	}
+	var locator, locatorFile uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT id,file_id FROM link
+ WHERE owner_entity_id=$1 AND role=link_protocol_role('mxc_avatar')`, owner).Scan(&locator, &locatorFile))
+	require.NotEqual(t, sourceLocator, locator)
+	require.Equal(t, avatar, locatorFile)
 	var count int
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM file WHERE bucket_id=entity_bucket($1)`, owner).Scan(&count))
 	require.Equal(t, 4, count, "two visual uses and two link sources, each charged as one file row")

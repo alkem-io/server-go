@@ -44,7 +44,7 @@ var devTrust = map[string]string{"TRUST_GATEWAY_MODE": "fixtures", "TRUST_GATEWA
 	"TRUST_GATEWAY_BASE_URL": "http://cleverbase-refmock:9000", "TRUST_GATEWAY_PUBLIC_BASE_URL": "http://localhost:9000",
 	"TRUST_GATEWAY_TSA_URL": "http://cleverbase-refmock:9000/tsr", "TRUST_GATEWAY_AUTH_DISABLED": "true",
 	// a development-only key to seal the sessions with
-	"SECRETBOX_ACTIVE_VERSION": "1", "SECRETBOX_KEYS": `{"1":"` + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)) + `"}`}
+	"ENCRYPTION_KEY": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))}
 
 // TestATaggedFileContainerServesTheGatewayWithItsSettings is the mount witness: the public listener carries the
 // provider callback, neither listener the gateway's other routes; core's client has the linked SDK check a file's own bytes;
