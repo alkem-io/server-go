@@ -20,6 +20,7 @@ import (
 func TestNonInteractiveBearerSessionAndRejectionMatrix(t *testing.T) {
 	const key = "0000000000000000000000000000000000000000000000000000000000000000"
 	actor := uuid.New()
+	subject := uuid.New()
 	issued := time.Now().Add(-time.Minute).Unix()
 	for _, tc := range []struct {
 		name      string
@@ -28,6 +29,9 @@ func TestNonInteractiveBearerSessionAndRejectionMatrix(t *testing.T) {
 		hasIssued bool
 	}{
 		{"valid", func(jwt.MapClaims) {}, true, true},
+		{"Kratos subject", func(c jwt.MapClaims) { c["sub"] = subject.String() }, true, true},
+		{"development tool subject", func(c jwt.MapClaims) { c["sub"] = actor.String() }, true, true},
+		{"invalid subject", func(c jwt.MapClaims) { c["sub"] = "bad" }, false, false},
 		{"no issued claim", func(c jwt.MapClaims) { delete(c, "iat") }, true, false},
 		{"invalid issued claim", func(c jwt.MapClaims) { c["iat"] = "yesterday" }, false, false},
 		{"missing marker", func(c jwt.MapClaims) { delete(c, claimMarker) }, false, false},
@@ -59,6 +63,11 @@ func TestNonInteractiveBearerSessionAndRejectionMatrix(t *testing.T) {
 			}
 			require.Equal(t, http.StatusOK, response.Code)
 			require.Equal(t, actor, got.Effective)
+			if claims["sub"] == subject.String() {
+				require.Equal(t, subject, got.KratosID)
+			} else {
+				require.Equal(t, uuid.Nil, got.KratosID)
+			}
 			require.True(t, got.Authentication.Authenticated)
 			require.False(t, got.Authentication.Fresh)
 			require.Equal(t, []string{"bearer"}, got.Authentication.AuthMethods)

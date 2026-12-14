@@ -171,6 +171,16 @@ func verifyNonInteractive(raw string, key []byte) (BearerIdentity, error) {
 		return BearerIdentity{}, err
 	}
 	identity := BearerIdentity{ActorID: id}
+	subject, err := claims.GetSubject()
+	if err != nil {
+		return BearerIdentity{}, err
+	}
+	if subject != "" && subject != id.String() {
+		identity.KratosID, err = uuid.Parse(subject)
+		if err != nil || identity.KratosID == uuid.Nil {
+			return BearerIdentity{}, jwt.ErrTokenInvalidClaims
+		}
+	}
 	if iat != nil {
 		issued := iat.Time
 		identity.IssuedAt = &issued
