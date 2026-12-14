@@ -60,16 +60,20 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-            /tmp/alkemio-go-build
-            /tmp/alkemio-go-mod
+            ~/.cache/golangci-lint
           key: go-lint-${{ github.sha }}
           restore-keys: go-lint-
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         if: ${{ steps.docs.outputs.heavy == 'true' }}
-        with: { version: v2.15.0, install-only: true }
+        # skip-cache: the action's own cache was saved once, nearly empty, and never again; golangci-lint's cache is
+        # in the cache above instead, which develop saves on every push.
+        with: { version: v2.15.0, install-only: true, skip-cache: true }
       - name: Lint the Go module
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/check.sh lint
+      - name: Drop the cache entries this run did not use
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
         if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -77,8 +81,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-            /tmp/alkemio-go-build
-            /tmp/alkemio-go-mod
+            ~/.cache/golangci-lint
           key: go-lint-${{ github.sha }}
 
 
@@ -124,6 +127,9 @@ jobs:
       - name: Generated code is fresh (make drift-checks)
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: make drift-checks
+      - name: Drop the cache entries this run did not use
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
         if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -142,7 +148,8 @@ jobs:
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     steps:
-      - run: apk add --no-cache bash git python3 tar
+      # zstd: without the binary actions/cache packs and unpacks its archives with single-threaded gzip.
+      - run: apk add --no-cache bash git python3 tar zstd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
       - run: git config --global --add safe.directory '*'
@@ -185,6 +192,9 @@ jobs:
       - name: Stop native PostgreSQL
         if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/native-postgres.sh stop
+      - name: Drop the cache entries this run did not use
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
         if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -203,7 +213,8 @@ jobs:
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     steps:
-      - run: apk add --no-cache bash git python3 tar
+      # zstd: without the binary actions/cache packs and unpacks its archives with single-threaded gzip.
+      - run: apk add --no-cache bash git python3 tar zstd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
       - run: git config --global --add safe.directory '*'
@@ -238,6 +249,9 @@ jobs:
         env:
           GATE_BASE: origin/${{ github.base_ref || 'develop' }}
           GATE_BRANCH: ${{ github.head_ref || github.ref_name }}
+      - name: Drop the cache entries this run did not use
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.gate_selftests == 'true' }}
+        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
         if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.gate_selftests == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -261,7 +275,8 @@ jobs:
       - name: Require gate self-tests
         if: ${{ needs.gate-selftests.result != 'success' }}
         run: exit 1
-      - run: apk add --no-cache bash git python3 tar
+      # zstd: without the binary actions/cache packs and unpacks its archives with single-threaded gzip.
+      - run: apk add --no-cache bash git python3 tar zstd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
       - run: git config --global --add safe.directory '*'
@@ -304,6 +319,9 @@ jobs:
         env:
           GATE_BASE: origin/${{ github.base_ref || 'develop' }}
           GATE_BRANCH: ${{ github.head_ref || github.ref_name }}
+      - name: Drop the cache entries this run did not use
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
         if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -356,6 +374,14 @@ jobs:
       fail-fast: false
       matrix:
         shard: [core-1, core-2, postgres, graphql, rest]
+        # The shards that build the same packages share one Go cache, saved by one of them: both halves of cmd/core
+        # build one test binary, and the graphql shard's binary contains the postgres package.
+        include:
+          - { shard: core-1, cache: core, saves: true }
+          - { shard: core-2, cache: core, saves: false }
+          - { shard: postgres, cache: database, saves: false }
+          - { shard: graphql, cache: database, saves: true }
+          - { shard: rest, cache: rest, saves: true }
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     env:
@@ -367,7 +393,8 @@ jobs:
       redis:
         image: mirror.gcr.io/library/redis:7-alpine
     steps:
-      - run: apk add --no-cache bash git python3 tar
+      # zstd: without the binary actions/cache packs and unpacks its archives with single-threaded gzip.
+      - run: apk add --no-cache bash git python3 tar zstd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
       - run: git config --global --add safe.directory '*'
@@ -416,8 +443,8 @@ jobs:
             ~/go/pkg/mod
             /tmp/alkemio-go-build
             /tmp/alkemio-go-mod
-          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
-          restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
+          key: go-test-${{ matrix.cache }}-${{ github.sha }}
+          restore-keys: go-test-${{ matrix.cache }}-
       - run: bash scripts/ci/check.sh migrate
         if: ${{ steps.docs.outputs.heavy == 'true' }}
       - name: Wait for Elasticsearch
@@ -475,8 +502,11 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           path: .cache/${{ matrix.shard }}-cover.out
+      - name: Drop the cache entries this run did not use
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' && matrix.saves }}
+        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' && matrix.saves }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -484,7 +514,7 @@ jobs:
             ~/go/pkg/mod
             /tmp/alkemio-go-build
             /tmp/alkemio-go-mod
-          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+          key: go-test-${{ matrix.cache }}-${{ github.sha }}
 
 
   coverage:
@@ -596,7 +626,8 @@ jobs:
       refmock:
         image: ghcr.io/alkem-io/cleverbase-refmock@sha256:271f70ee82e8114c0fc03f45788512d5d8f54a9a4fb3c3d7b33057781233fee2
     steps:
-      - run: apk add --no-cache bash git python3 tar
+      # zstd: without the binary actions/cache packs and unpacks its archives with single-threaded gzip.
+      - run: apk add --no-cache bash git python3 tar zstd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
       - run: git config --global --add safe.directory '*'
@@ -645,6 +676,9 @@ jobs:
       - name: Stop native PostgreSQL
         if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/native-postgres.sh stop
+      - name: Drop the cache entries this run did not use
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
         if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
