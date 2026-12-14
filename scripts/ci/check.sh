@@ -61,6 +61,22 @@ case $1 in
         bash scripts/coverage.sh
         if [[ $2 == rest ]]; then make test-collaboration test-collaboration-e2e; fi
         ;;
+    test-times)
+        # One row per test and per package that ended: package, test, result, seconds. The whole event stream is
+        # uploaded only for a failed run; this is what shows where a green run spent its time.
+        python3 -B - .cache/*-cover.json > ".cache/$2-test-times.tsv" <<'PY'
+import json, sys
+for path in sys.argv[1:]:
+    for line in open(path, encoding="utf-8"):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("Action") in ("pass", "fail", "skip") and "Package" in event:
+            print(event["Package"], event.get("Test", ""), event["Action"], event.get("Elapsed", ""), sep="\t")
+PY
+        wc -l ".cache/$2-test-times.tsv"
+        ;;
     coverage)
         profiles=()
         for shard in core-1 core-2 postgres graphql rest; do

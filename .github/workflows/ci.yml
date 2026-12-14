@@ -455,6 +455,18 @@ jobs:
             .cache/*-cover.err
             .cache/failed-test-names.txt
             .cache/coverage-diagnostics.md
+      - name: List the time of every test
+        if: ${{ !cancelled() && steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/check.sh test-times "${{ matrix.shard }}"
+      - name: Upload the test times
+        if: ${{ !cancelled() && steps.docs.outputs.heavy == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-times-${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+          path: .cache/${{ matrix.shard }}-test-times.tsv
       - name: Upload coverage profile
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
