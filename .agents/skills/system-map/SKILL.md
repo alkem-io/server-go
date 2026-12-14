@@ -16,7 +16,6 @@ this page is the short index. When the code and this map disagree, the code wins
 | `file` | `/bin/alkemio-file` | `cmd/file` | port 4003; CGO and libvips (`vips` tag); WOPI and the signing trust gateway inside |
 | `collaboration` | `/bin/alkemio-collaboration` | `cmd/collaboration/cmd/server` | port 4006; Yjs co-editing of whiteboards and memos |
 | `migration` | `/bin/alkemio-migrate` | `cmd/tools/migrate` | the only path that applies migrations; Core only checks them |
-| `importer` | `/bin/alkemio-importer` | `cmd/importer/cmd` | offline load from the previous platform; CGO and libvips |
 | `kratos-capture` | `/bin/kratos-capture` | `cmd/kratos-capture` | installs and verifies the identity-change capture in the Kratos database |
 
 The other `cmd/tools/*` mains are build-time generators and gates run by the Makefile.

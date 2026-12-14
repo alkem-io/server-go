@@ -21,14 +21,13 @@ three are run-to-completion tools.
 | `file` | `alkemio-file` | `cmd/file` | File: blob upload and download, image normalization, previews, PDF rendering, WOPI, the signing trust gateway |
 | `collaboration` | `alkemio-collaboration` | `cmd/collaboration/cmd/server` | Collaboration: Yjs co-editing of whiteboards and memos over WebSocket |
 | `migration` | `alkemio-migrate` | `cmd/tools/migrate` | Applies the embedded database migrations |
-| `importer` | `alkemio-importer` | `cmd/importer/cmd` | Offline, single-use load of data from the previous Alkemio platform |
 | `kratos-capture` | `kratos-capture` | `cmd/kratos-capture` | Installs and verifies the identity-change capture in the Kratos database |
 
 Build properties that matter when changing the Dockerfile:
 
 - Core, Collaboration, the migrator and `kratos-capture` are pure Go (`CGO_ENABLED=0`) and
   are cross-compiled on the build host.
-- File and the importer are built with CGO and the `vips,musl` build tags because they link
+- File is built with CGO and the `vips,musl` build tags because it links
   libvips for image processing. Their runtime image carries the libvips packages. A build
   without the `vips` tag compiles (`internal/adapter/imaging/stub.go`) and stores images as
   received.

@@ -285,9 +285,8 @@ services:
     # the internal h2c listener (FILE_INTERNAL_ADDRESS :8443) for a host-run core's openDocument and saveServiceAvailable
     ports: ['127.0.0.1:${DEV_FILE_INTERNAL_PORT}:8443']
     tmpfs: ['/cache:uid=65532,gid=65532,mode=0700,size=1g']
-    # Set DEV_FILE_STORAGE_SOURCE to the restored store path to serve imported files; uploads are written to it.
     volumes:
-      - '${DEV_FILE_STORAGE_SOURCE:-storage}:/storage'
+      - storage:/storage
     configs:
       - {source: dev-config, target: /etc/alkemio.yml}
     healthcheck:

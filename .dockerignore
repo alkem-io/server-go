@@ -2,6 +2,8 @@
 .github
 bin/
 bench/
+cmd/importer/
+deploy/import/
 *.md
 !README.md
 coverage.out

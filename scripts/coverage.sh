@@ -3,8 +3,7 @@
 # Requires DATABASE_URL (migration-loaded PG18), NATS_URL and REDIS_ADDR — a skipped suite is not coverage.
 # Usage: scripts/coverage.sh [--check]   (--check fails below coverage.baseline; target 95%)
 # COVERAGE_BINARY_DIRS optionally adds native Go binary coverage from real process witnesses.
-# COVERAGE_PACKAGES and COVERAGE_RUN narrow the run to one CI shard (default: every package but the imported
-# trust-gateway black-box e2e, which targets the standalone gateway image and is not run here; cmd/file/IMPORTED.md).
+# COVERAGE_PACKAGES narrows the run to one CI shard (default: active packages except the trust-gateway e2e).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${DATABASE_URL:?coverage: DATABASE_URL must point at a migration-loaded database (no skips)}"
@@ -12,9 +11,12 @@ cd "$(dirname "$0")/.."
 : "${REDIS_ADDR:?coverage: REDIS_ADDR must point at a live Redis (no skips)}"
 OUT=${COVERAGE_OUT:-.cache/cover.out}; mkdir -p "$(dirname "$OUT")"
 EVENTS="${OUT%.out}.json"
+packages=$(bash scripts/go-packages.sh)
+cover_packages=$(printf '%s\n' "$packages" | grep -E '^\./(internal|cmd|migrations)(/|$)' | paste -sd, -)
+test_packages=${COVERAGE_PACKAGES:-$(printf '%s\n' "$packages" | grep -v '/cmd/file/trust-gateway/e2e$')}
 python3 -B tools/gates/evaluator_pending.py go "$EVENTS" \
-  go test -count=1 -race -timeout=30m -json -coverprofile="$OUT" -coverpkg=./internal/...,./cmd/...,./migrations/... \
-  ${COVERAGE_RUN:+-run "$COVERAGE_RUN"} ${COVERAGE_PACKAGES:-$(go list ./... | grep -v '/cmd/file/trust-gateway/e2e$')} \
+  go test -count=1 -race -timeout=30m -json -coverprofile="$OUT" -coverpkg="$cover_packages" \
+  $test_packages \
   || { echo "coverage: tests failed — see $EVENTS and ${OUT%.out}.err"; exit 1; }
 python3 - "$EVENTS" <<'PY' || exit 1
 import sys, json

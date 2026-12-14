@@ -11,7 +11,7 @@ endif
 .PHONY: test-coverage check-coverage build run test lint migrate-up migrate-down migrate-down-all migrate-version migrate-create sqlc docker gqlgen gen-connections gen-registry gen-privileges gen-migration check-gates check-types check-uuid-types schema-check generate
 
 build:
-	go build ./...
+	packages=$$(bash scripts/go-packages.sh -f '{{if or .GoFiles .CgoFiles}}{{.ImportPath}}{{end}}') && go build $$packages
 
 docker:
 	docker build -t alkemio/server-go:latest .
@@ -34,7 +34,8 @@ run:
 
 test:
 	@test -n "$$DATABASE_URL" -a -n "$$NATS_URL" -a -n "$$REDIS_ADDR" || { echo "make test: DATABASE_URL, NATS_URL and REDIS_ADDR must be set in the environment — a skipped suite is not a pass"; exit 1; }
-	python3 -B tools/gates/evaluator_pending.py go .cache/default-test.json go test -race -count=1 -timeout=30m -json $$(go list ./... | grep -v '/cmd/file/trust-gateway/e2e$$')
+	packages=$$(bash scripts/go-packages.sh) && \
+	python3 -B tools/gates/evaluator_pending.py go .cache/default-test.json go test -race -count=1 -timeout=30m -json $$(printf '%s\n' "$$packages" | grep -v '/cmd/file/trust-gateway/e2e$$')
 	python3 -B -m unittest discover -s bench/etl -p 'test_*.py'
 
 LINT_BASE ?= origin/develop
@@ -194,14 +195,15 @@ dev-down-containerized:
 dev-qa-up dev-qa-core dev-qa-down:
 	bash deploy/dev/qa-host.sh $(@:dev-qa-%=%)
 
-# Main-module vips-tagged code (cmd/file, the imaging adapter, the importer's vips build) is built, vetted, linted and its
-# pure tests run with CGO and libvips; the CI vips job runs this target.
+# Build and check the active module with CGO and libvips. The CI vips job runs this target.
 VIPS_TAGS ?= vips
 .PHONY: vips-check
 vips-check:
-	CGO_ENABLED=1 go build -tags "$(VIPS_TAGS)" ./...
-	CGO_ENABLED=1 go vet -tags "$(VIPS_TAGS)" ./...
-	CGO_ENABLED=1 GOLANGCI_LINT_CACHE=$(CURDIR)/.cache/golangci-lint golangci-lint run --build-tags="$(VIPS_TAGS)"
+	@set -eu; export CGO_ENABLED=1; packages=$$(bash scripts/go-packages.sh -tags "$(VIPS_TAGS)"); \
+	build_packages=$$(bash scripts/go-packages.sh -tags "$(VIPS_TAGS)" -f '{{if or .GoFiles .CgoFiles}}{{.ImportPath}}{{end}}'); \
+	go build -tags "$(VIPS_TAGS)" $$build_packages; \
+	go vet -tags "$(VIPS_TAGS)" $$packages; \
+	GOLANGCI_LINT_CACHE=$(CURDIR)/.cache/golangci-lint golangci-lint run --build-tags="$(VIPS_TAGS)" $$packages
 	CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 ./internal/adapter/imaging/...
 	CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 $$(go list -tags "$(VIPS_TAGS)" ./cmd/file/trust-gateway/... | grep -v '/e2e$$')
 	@set -eu; dir=$$(mktemp -d); trap 'rm -rf -- "$$dir"' EXIT; \
