@@ -385,19 +385,60 @@ def gate_authz_single_path(ctx):
                   for entry in listed if not any(covers(old, entry) for old in base)]
     return fails
 
+MIGRATION_FILE = re.compile(r'migrations/([0-9]+)_[^/]*\.(?:up|down)\.sql')
+NEW_UP_MIGRATION = re.compile(r'migrations/([0-9]{4})_[^/\r\n]+\.up\.sql')
+
+
+def migration_versions(ref):
+    files = g.git('ls-tree', '-r', '-z', '--name-only', ref, '--', 'migrations').split('\0')
+    return {int(match[1]) for path in files if (match := MIGRATION_FILE.fullmatch(path))}
+
+
 def gate_released_migrations(ctx):
     """A stable release freezes its migration bytes and version numbers."""
     tags = g.git('tag', '--merged', ctx.mb, '--sort=-version:refname', '--list', 'v[0-9]*').splitlines()
     release = next((tag for tag in tags if re.fullmatch(r'v\d+\.\d+\.\d+', tag)), None)
     if release is None:
         raise g.GateError('no stable release tag in the base history; fetch the release tags')
-    pattern = re.compile(r'migrations/([0-9]+)_[^/]*\.(?:up|down)\.sql')
-    released = g.git('ls-tree', '-r', '-z', '--name-only', release, '--', 'migrations').split('\0')
-    last = max(int(match[1]) for path in released if (match := pattern.fullmatch(path)))
+    last = max(migration_versions(release))
     changes = g.git('diff', *g.cached(), '--name-only', '--no-renames', '-z', release, '--', 'migrations').split('\0')
-    return [f'{path}: cannot change migration history through version {last} ({release})'
-            for path in sorted(set(changes) | set(g.untracked()))
-            if (match := pattern.fullmatch(path)) and int(match[1]) <= last]
+    faults = [f'{path}: cannot change migration history through version {last} ({release})'
+              for path in sorted(set(changes) | set(g.untracked()))
+              if (match := MIGRATION_FILE.fullmatch(path)) and int(match[1]) <= last]
+    return faults + new_migration_faults(ctx.mb)
+
+
+def new_migration_faults(merge_base):
+    # Identify the PR's additions from its fork point, but number them against the current target branch.
+    added = g.git('diff', *g.cached(), '--diff-filter=A', '--no-renames', '--name-only', '-z',
+                  merge_base, '--', 'migrations').split('\0')
+    paths = sorted(path for path in set(added) | set(g.untracked())
+                   if path.startswith('migrations/') and path.endswith('.sql'))
+    if not paths:
+        return []
+    base = g.base_ref()
+    versions = migration_versions(base)
+    last = max(versions, default=0)
+    expected, seen, faults = last + 1, set(), []
+    for path in paths:
+        name = Path(path).stem.removesuffix('.up')
+        match = NEW_UP_MIGRATION.fullmatch(path)
+        if not match:
+            faults.append(f'{path}: new migration files must use NNNN_name.up.sql')
+            continue
+        version = int(match[1])
+        if version <= last:
+            branch = base.rsplit('/', 1)[-1]
+            head = f'{branch} already has {version:04}' if version in versions else f'{branch} is already at {last:04}'
+            faults.append(f'migration {name} collides: {head}; renumber to {last + 1:04}')
+        elif version in seen:
+            faults.append(f'migration {name} duplicates version {version:04}')
+        else:
+            if version != expected:
+                faults.append(f'migration {name} leaves a gap: expected {expected:04}')
+            expected = version + 1
+            seen.add(version)
+    return faults
 
 
 GATES = {'released-migrations': gate_released_migrations,
