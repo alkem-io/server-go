@@ -21,7 +21,7 @@ import (
 
 // Core's OIDC component: Hydra's login-accept, consent, logout and token hook, plus the
 // allowlisted client provisioner/registration broker.
-// Every client is a declared row; consent never mirrors a request.
+// Core-managed clients have a declared policy. Hydra is the registry for deployment-managed clients.
 
 // HydraAdmin is the provider's admin API as this service uses it.
 type HydraAdmin interface {
@@ -216,9 +216,9 @@ func (s *OIDCProvider) Login(ctx context.Context, challenge, cookieHeader string
 	if err != nil {
 		return "", fmt.Errorf("login %s: %w", challenge, err)
 	}
-	row, err := s.registeredRow(ctx, lr.Client.ClientID)
+	row, err := s.loginRow(ctx, lr.Client.ClientID)
 	if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrConflict) {
-		return s.Hydra.RejectLogin(ctx, challenge, HydraReject{Error: "access_denied", Description: "client not declared or registered as declared"})
+		return s.Hydra.RejectLogin(ctx, challenge, HydraReject{Error: "access_denied", Description: "client registration is unavailable"})
 	} else if err != nil {
 		return "", fmt.Errorf("login %s: client: %w", challenge, err)
 	}
@@ -242,6 +242,9 @@ func (s *OIDCProvider) Login(ctx context.Context, challenge, cookieHeader string
 	case lr.Skip && (lr.Subject == nil || *lr.Subject != sess.IdentityID):
 		return s.Hydra.RejectLogin(ctx, challenge, HydraReject{Error: "login_required", Description: "session changed"})
 	}
+	if row == nil {
+		return s.acceptIdentityLogin(ctx, challenge, sess, loginProof(sess))
+	}
 	return s.acceptLiveLogin(ctx, challenge, lr, row, sess)
 }
 
@@ -262,10 +265,7 @@ func (s *OIDCProvider) acceptLiveLogin(ctx context.Context, challenge string, lr
 		actor = linked
 	}
 	if actorClaim {
-		proof = &HydraLoginContext{}
-		if !sess.AuthenticatedAt.IsZero() {
-			proof.AuthenticatedAt = sess.AuthenticatedAt.Unix()
-		}
+		proof = loginProof(sess)
 		if err := s.admitProviderAuthentication(ctx, actor, sess.IdentityID, proof.AuthenticatedAt, OAuthClientID(lr.Client.ClientID)); errors.Is(err, domain.ErrNotFound) {
 			if !lr.Skip {
 				back := s.LoginURL + "?login_challenge=" + url.QueryEscape(challenge)
@@ -281,9 +281,21 @@ func (s *OIDCProvider) acceptLiveLogin(ctx context.Context, challenge string, lr
 			return "", fmt.Errorf("login %s: %w", challenge, err)
 		}
 	}
+	return s.acceptIdentityLogin(ctx, challenge, sess, proof)
+}
+
+func (s *OIDCProvider) acceptIdentityLogin(ctx context.Context, challenge string, sess *identity.Session, proof *HydraLoginContext) (string, error) {
 	return s.Hydra.AcceptLogin(ctx, challenge, HydraLoginAccept{
 		Subject: sess.IdentityID, AMR: sess.Methods, ACR: sess.Assurance, Remember: true, RememberFor: rememberFor, Context: proof,
 	})
+}
+
+func loginProof(sess *identity.Session) *HydraLoginContext {
+	proof := &HydraLoginContext{}
+	if !sess.AuthenticatedAt.IsZero() {
+		proof.AuthenticatedAt = sess.AuthenticatedAt.Unix()
+	}
+	return proof
 }
 
 func (s *OIDCProvider) admitProviderAuthentication(ctx context.Context, actor, subject uuid.UUID, seconds int64, clientID OAuthClientID) error {
@@ -337,16 +349,24 @@ func (s *OIDCProvider) registeredRow(ctx context.Context, clientID string) (*OID
 	}
 	got, err := s.Hydra.Client(ctx, clientID)
 	if err != nil {
-		return nil, err
+		return row, err
 	}
 	if !sameClient(row, got) {
-		return nil, fmt.Errorf("provider client %s differs from its declaration: %w", clientID, domain.ErrConflict)
+		return row, fmt.Errorf("provider client %s differs from its declaration: %w", clientID, domain.ErrConflict)
 	}
 	return row, nil
 }
 
+func (s *OIDCProvider) loginRow(ctx context.Context, clientID string) (*OIDCClientRow, error) {
+	row, err := s.registeredRow(ctx, clientID)
+	if row == nil && errors.Is(err, domain.ErrNotFound) {
+		return nil, s.hydraManagedClient(ctx, clientID)
+	}
+	return row, err
+}
+
 func (s *OIDCProvider) deviceClientUnavailable(row *OIDCClientRow) bool {
-	return row.Consent.DevicePrefix != "" && (s.Identity == nil || s.Devices == nil)
+	return row != nil && row.Consent.DevicePrefix != "" && (s.Identity == nil || s.Devices == nil)
 }
 
 // VerifyBrowserClient checks the existing BFF client without provisioning it.
@@ -361,8 +381,7 @@ func (s *OIDCProvider) VerifyBrowserClient(ctx context.Context, clientID string)
 	return nil
 }
 
-// Consent applies the client's declared rule on EVERY path (normal and remembered skip): unknown client or
-// provenance, undeclared scope/audience → reject; otherwise the declared grant and claims, never a mirror.
+// Consent applies Core's policy for its clients, or the grant Hydra approved for a deployment-managed client.
 func (s *OIDCProvider) Consent(ctx context.Context, challenge string) (string, error) {
 	cr, err := s.Hydra.ConsentRequest(ctx, challenge)
 	if err != nil {
@@ -374,7 +393,7 @@ func (s *OIDCProvider) Consent(ctx context.Context, challenge string) (string, e
 	}
 	row, err := s.row(ctx, cr.Client.ClientID)
 	if errors.Is(err, domain.ErrNotFound) {
-		return reject(ctx, "client not declared")
+		return s.hydraManagedConsent(ctx, challenge, cr, reject)
 	} else if err != nil {
 		return "", fmt.Errorf("consent %s: %w", challenge, err)
 	}

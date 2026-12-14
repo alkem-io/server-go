@@ -152,7 +152,15 @@ func (c *Client) Identity(ctx context.Context, id uuid.UUID) (*identity.Identity
 	if body.ID != id {
 		return nil, fmt.Errorf("kratos identity mismatch: %w", domain.ErrInvalid)
 	}
-	return body.toIdentity(c.providers), nil
+	var profile struct {
+		Traits map[string]any `json:"traits"`
+	}
+	if err := json.Unmarshal(raw, &profile); err != nil {
+		return nil, fmt.Errorf("kratos identity %s: decode traits: %w", id, err)
+	}
+	result := body.toIdentity(c.providers)
+	result.Traits = profile.Traits
+	return result, nil
 }
 
 func (c *Client) DeleteIdentity(ctx context.Context, id uuid.UUID) error {
