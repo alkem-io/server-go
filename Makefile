@@ -98,7 +98,7 @@ gen-registry:
 gen-privileges:
 	go run ./cmd/tools/gen-privileges
 
-# The initial migration is a generated copy of db/schema.sql.
+# Refresh the current schema's seed section and the bootstrap catalogue.
 gen-migration:
 	go run ./cmd/tools/gen-migration
 
@@ -135,14 +135,14 @@ migrate-up:
 	go run ./cmd/tools/migrate -database "$(DATABASE_URL)" -timeout "$(MIGRATE_TIMEOUT)"
 
 migrate-down migrate-down-all:
-	@echo '$@ is unsupported for the generated initial migration; recreate the disposable database and run migrate-up' >&2
+	@echo '$@ is unsupported; ship a new up migration to make a correction' >&2
 	@exit 1
 
 migrate-version:
 	psql "$(DATABASE_URL)" -X -v ON_ERROR_STOP=1 -At -c 'SELECT version, dirty FROM public.schema_migrations'
 
 migrate-create:
-	@echo 'migrate-create is unsupported; make gen-migration generates the initial migration from the canonical model' >&2
+	@echo 'migrate-create is unsupported; add the next numbered up SQL file in migrations/' >&2
 	@exit 1
 
 # ── sqlc ─────────────────────────────────────────────────────────────────────

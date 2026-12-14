@@ -37,11 +37,13 @@ cd "$bundle"
 jq -e '.format == 2 and .dataset == "qa-acceptance"' manifest.json >/dev/null || fail 'not a full QA snapshot bundle'
 jq -r '.files | to_entries[] | "\(.value)  \(.key)"' manifest.json | sha256sum -c --quiet ||
   fail 'snapshot files do not match the manifest (run git lfs pull)'
-migration=$(jq -r .migration_sha256 manifest.json)
-echo "$migration  $root/migrations/0001_initial.up.sql" | sha256sum -c --quiet ||
-  fail 'this checkout has a different schema migration than the snapshot'
+migration=$(jq -er .migration_sha256 manifest.json)
+[[ $migration =~ ^[a-f0-9]{64}$ ]] || fail 'snapshot migration fingerprint is invalid'
 jq -r --arg d "$root/integration/authz/native" '.native_sources | to_entries[] | "\(.value)  \($d)/\(.key)"' manifest.json |
   sha256sum -c --quiet || fail 'this checkout has a different native PostgreSQL build than the snapshot'
+dc build core-migrate
+fingerprints=$(dc run -T --rm --no-deps core-migrate -fingerprints)
+grep -Fxq -- "$migration" <<< "$fingerprints" || fail 'snapshot fingerprint is outside the embedded migration chain'
 
 echo 'restore-acc: replacing the databases'
 dc up -d --wait postgres
@@ -65,6 +67,7 @@ restore --use-list=/tmp/core.toc --dbname=alkemio /tmp/core.dump
 SH
 [[ $(sql -d alkemio -c "SELECT obj_description('public'::regnamespace, 'pg_namespace')") == "$migration" ]] ||
   fail 'restored schema fingerprint differs from the snapshot'
+dc run -T --rm --no-deps core-migrate
 # Files are served from this stack's storage volume.
 sql -d alkemio <<'SQL'
 DO $$ BEGIN

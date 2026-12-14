@@ -1,0 +1,37 @@
+-- Allow previewing applications and membership status on private space cards.
+UPDATE public.entity_type_config
+SET read_field_privileges = ARRAY[
+    ROW('actorType', 'READ_META')::public.authz_read_field_privilege,
+    ROW('applicationForm', 'READ_META')::public.authz_read_field_privilege,
+    ROW('ancestors', 'READ_META')::public.authz_read_field_privilege,
+    ROW('avatar', 'READ_META')::public.authz_read_field_privilege,
+    ROW('avatar.alt', 'READ_META')::public.authz_read_field_privilege,
+    ROW('avatar.file.id', 'READ_META')::public.authz_read_field_privilege,
+    ROW('avatar.file.url', 'READ_META')::public.authz_read_field_privilege,
+    ROW('banner', 'READ_META')::public.authz_read_field_privilege,
+    ROW('banner.alt', 'READ_META')::public.authz_read_field_privilege,
+    ROW('banner.file.id', 'READ_META')::public.authz_read_field_privilege,
+    ROW('banner.file.url', 'READ_META')::public.authz_read_field_privilege,
+    ROW('card', 'READ_META')::public.authz_read_field_privilege,
+    ROW('card.alt', 'READ_META')::public.authz_read_field_privilege,
+    ROW('card.file.id', 'READ_META')::public.authz_read_field_privilege,
+    ROW('card.file.url', 'READ_META')::public.authz_read_field_privilege,
+    ROW('closestReadable', 'READ_META')::public.authz_read_field_privilege,
+    ROW('description', 'READ_META')::public.authz_read_field_privilege,
+    ROW('displayName', 'READ_META')::public.authz_read_field_privilege,
+    ROW('entitlements', 'READ_LICENSE')::public.authz_read_field_privilege,
+    ROW('facets', 'READ_META')::public.authz_read_field_privilege,
+    ROW('homepage', 'READ_META')::public.authz_read_field_privilege,
+    ROW('host', 'READ_META')::public.authz_read_field_privilege,
+    ROW('leads', 'READ_META')::public.authz_read_field_privilege,
+    ROW('links', 'READ_META')::public.authz_read_field_privilege,
+    ROW('location', 'READ_META')::public.authz_read_field_privilege,
+    ROW('membership', 'READ_META')::public.authz_read_field_privilege,
+    ROW('membership.status', 'READ_META')::public.authz_read_field_privilege,
+    ROW('parent', 'READ_META')::public.authz_read_field_privilege,
+    ROW('planAssignments', 'READ_LICENSE')::public.authz_read_field_privilege,
+    ROW('space', 'READ_META')::public.authz_read_field_privilege,
+    ROW('tagline', 'READ_META')::public.authz_read_field_privilege,
+    ROW('promote', 'PLATFORM_PROMOTE_MANAGE')::public.authz_read_field_privilege
+]
+WHERE entity_type = 'space';

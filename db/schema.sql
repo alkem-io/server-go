@@ -1,6 +1,6 @@
 -- ============================================================================
 -- Alkemio core — unified domain schema (design draft v1)
--- PostgreSQL 18.6; canonical source for the green-field initial migration.
+-- PostgreSQL 18.6; the resulting schema and declarations after applying all migrations.
 --
 -- Derived from the usage-first model.
 -- Decisions assumed: user vocabulary (space/stage/post/room),

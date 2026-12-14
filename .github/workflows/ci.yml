@@ -135,6 +135,12 @@ jobs:
       - run: git config --global --add safe.directory '*'
       - id: docs
         run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+      - name: Check migration history
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        env:
+          GATE_BASE: origin/${{ github.base_ref || github.ref_name }}
+          GATE_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: python3 -B tools/gates/gates.py released-migrations
       - run: bash scripts/ci/check.sh deps schema
         if: ${{ steps.docs.outputs.heavy == 'true' }}
       - name: Log in to Docker Hub
@@ -161,7 +167,7 @@ jobs:
             /tmp/alkemio-go-mod
           key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
           restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
-      - run: LEDGER_DB="-h postgres -U x -d schema_check" PGPASSWORD=x bash scripts/schema-check.sh
+      - run: LEDGER_DB="postgres://x:x@postgres/schema_check?sslmode=disable" bash scripts/schema-check.sh
         if: ${{ steps.docs.outputs.heavy == 'true' }}
       - name: Stop native PostgreSQL
         if: ${{ always() && steps.docs.outputs.heavy == 'true' }}

@@ -25,6 +25,8 @@ fi
 state_dir="${XDG_CACHE_HOME:-$HOME/.cache}/alkemio/acc-db/host-instances"
 active="$state_dir/$instance"
 if [[ $action == up ]]; then
+  QA_MIGRATION_FINGERPRINTS=$(go run ./cmd/tools/migrate -fingerprints)
+  export QA_MIGRATION_FINGERPRINTS
   prepared=$(python3 "$ACC_DB_ROOT/snapshot-prepare.py" "${SNAPSHOT:-acc}" "$PWD/migrations/0001_initial.up.sql")
   mkdir -p "$state_dir"
   state_tmp=$(mktemp "$state_dir/$instance.XXXXXX")
@@ -70,7 +72,7 @@ case $action in
       if ! docker image inspect "$DEV_POSTGRES_IMAGE" >/dev/null 2>&1; then
         compose build postgres
       fi
-      compose build kratos file collaboration dev-accounts
+      compose build core-upgrade kratos file collaboration dev-accounts
     fi
     compose up --no-build --detach --wait
     compose run -T --rm --no-deps dev-accounts

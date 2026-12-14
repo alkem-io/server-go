@@ -363,7 +363,7 @@ when an `UPDATE` of a table with a retained `updated_at` does not set it.
 |---|---|
 | `db/schema.sql` | The canonical schema: types, tables, indexes, functions, triggers, and a generated seed section. Edited by hand, except the seed section. |
 | `db/seed/` | Tab-separated row files for the declaration tables and the fixed root rows, plus `vocab-*.tsv` files listing the labels of each enum. |
-| `migrations/0001_initial.up.sql` | The one migration: a generated copy of `db/schema.sql`. Never edited. |
+| `migrations/*.up.sql` | The frozen initial release schema followed by numbered migrations. |
 | `db/guard-checks.sql` | Assertions run against a freshly loaded schema. |
 | `db/type-counts.json` | Baseline of tables, GraphQL types and domain packages for `check-types`. |
 | `db/proofs.md` | The written argument for each table beyond the baseline. |
@@ -383,10 +383,10 @@ the grouping, filtering, sorting and JSON assembly.
 1. It renders the row files under `db/seed/` into `INSERT` statements and writes them into `db/schema.sql`
    between the markers `-- BEGIN GENERATED SEED` and `-- END GENERATED SEED`. To change a seeded row, edit the
    row file and rerun the generator.
-2. It writes `db/schema.sql` out as `migrations/0001_initial.up.sql`. The down file drops and recreates the
-   `public` schema.
+2. It refreshes the Go bootstrap catalogue from `db/seed/platform/bootstrap/`.
 
-`go run ./cmd/tools/gen-migration -check` fails when either copy is stale; it is part of `make drift-checks`.
+`go run ./cmd/tools/gen-migration -check` fails when either output is stale. Put schema and declaration
+changes in a new numbered up migration and keep the released files unchanged.
 
 The migration contains the schema and the declarations: entity types and their configuration, the hierarchy,
 the attribute registry, the authorization rule rows, the other declaration tables, and the fixed root rows
@@ -395,8 +395,8 @@ listed above. It contains no user data.
 A database is initialized with `make migrate-up DATABASE_URL=... MIGRATE_TIMEOUT=30s`, which runs the embedded
 golang-migrate runner in `migrations/` (`cmd/tools/migrate`). The runner records a SHA-256 stamp of the
 applied migration bodies as the comment on the `public` schema and checks it against the embedded files.
-`migrate-down` and `migrate-create` are refused: the schema is one generated migration, and a disposable
-database is recreated rather than rolled back.
+The SQL, fingerprint and version row commit in one transaction per migration. Use a new up migration
+for corrections.
 
 Initial data beyond the declarations is created by Go code in `internal/bootstrap`, which the core binary runs
 at start (`cmd/core`).
@@ -406,8 +406,8 @@ at start (`cmd/core`).
 `make schema-check` runs `scripts/schema-check.sh`. It needs Docker (a throwaway PostgreSQL container) or a
 database given in `LEDGER_DB`. The script:
 
-1. verifies the generated migration is current;
-2. loads `db/schema.sql` in a single transaction;
+1. verifies the generated declarations are current;
+2. compares normalized schema dumps from loading `db/schema.sql` and applying the full migration chain;
 3. compares every seeded table and enum with its row file under `db/seed/`;
 4. runs `db/guard-checks.sql`, in which each named check goes through `assert_ok(name, condition)` and a false
    or `NULL` condition aborts the run;
