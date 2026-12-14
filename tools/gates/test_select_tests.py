@@ -86,7 +86,7 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(shards("internal/config"), ["rest"])
         self.assertEqual(shards("cmd/core", "internal/adapter/graphql"), ["core-1", "core-2", "graphql"])
         self.assertEqual(shards("internal/adapter/postgres"), ["postgres"])
-        self.assertEqual(shards("cmd/importer/cmd", "cmd/file"), ["rest"])
+        self.assertEqual(shards("cmd/collaboration/internal/app", "cmd/file"), ["rest"])
         self.assertEqual(select_tests.shards({"all": True, "packages": []}), list(select_tests.SHARDS))
 
     def test_the_workflow_and_the_scripts_name_the_same_shards(self):

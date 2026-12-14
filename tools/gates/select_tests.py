@@ -61,8 +61,6 @@ PATH_READERS = (
     ("alkemio.yml", ("internal/config",)),
     ("internal/adapter/imaging/testdata/", ("cmd/file",)),
     ("cmd/collaboration/internal/domain/service/testdata/", ("cmd/collaboration/test/e2e",)),
-    ("cmd/importer/classify/testdata/", ("internal/testkit",)),
-    ("cmd/file/replication/db/migrations/", ("cmd/importer/files", "cmd/importer/cmd")),
     ("cmd/tools/gen-migration/bootcatalog/testdata/", ("cmd/tools/gen-migration/seed",)),
 )
 
@@ -72,7 +70,6 @@ BUILT_IN_TESTS = {
     "cmd/file": ("cmd/core", "cmd/collaboration/internal/app"),  # the second by `make test-collaboration`
     "cmd/kratos-capture": ("cmd/core", "cmd/kratos-capture", "internal/adapter/graphql", "internal/adapter/kratos",
                            "internal/adapter/postgres", "internal/config"),
-    "cmd/importer/cmd": ("cmd/core", "cmd/importer/actors", "cmd/importer/cmd", "cmd/importer/files"),
     "cmd/tools/gen-migration": ("cmd/tools/gen-migration/seed",),
     "cmd/tools/migrate": ("cmd/tools/migrate",),
 }
