@@ -10,7 +10,7 @@
 - [ ] `make lint`
 - [ ] `make schema-check` (the schema or the rows under `db/seed/` changed)
 - [ ] Tests of the packages touched: <!-- the command, for example scripts/dev-test.sh ./internal/app/... -->
-- [ ] `make vips-check` (`cmd/file`, the imaging adapter or the importer changed)
+- [ ] `make vips-check` (`cmd/file` or the imaging adapter changed)
 
 ## Needs a maintainer's eye
 

@@ -5,9 +5,8 @@ This page describes how to build, run, test and ship the Alkemio Go server (modu
 code generators, the database lifecycle, the legacy importer, the quality gates, CI, the container images and
 the Go conventions the checks enforce.
 
-One module builds six binaries: Core (`cmd/core`, the API server), File (`cmd/file`), Collaboration
-(`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`), the legacy importer (`cmd/importer/cmd`)
-and the Kratos capture installer (`cmd/kratos-capture`).
+One module ships five binaries: Core (`cmd/core`, the API server), File (`cmd/file`), Collaboration
+(`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`) and the Kratos capture installer (`cmd/kratos-capture`).
 
 ## Prerequisites and toolchain
 
@@ -20,13 +19,13 @@ and the Kratos capture installer (`cmd/kratos-capture`).
 | sqlc | pinned in `scripts/ci/check.sh` (`sqlc` case) | `make sqlc` |
 | gqlgen | pinned in `go.mod`, run through `tools/gqlgen` | `make gqlgen` |
 | golangci-lint v2 | pinned in `scripts/ci/check.sh` and `.github/workflows/ci.yml` | `make lint`, `make vips-check` |
-| libvips with HEIF, JPEG XL and Poppler support, `pkg-config`, a C compiler | — | building or testing `cmd/file`, `internal/adapter/imaging` and the importer with the `vips` build tag |
+| libvips with HEIF, JPEG XL and Poppler support, `pkg-config`, a C compiler | — | building or testing `cmd/file` and `internal/adapter/imaging` with the `vips` build tag |
 
 gqlgen needs no separate installation: `make gqlgen` runs it with `go run`. sqlc and golangci-lint must be on
 `PATH`.
 
 Core, Collaboration and the migrator build with `CGO_ENABLED=0`. Code that needs libvips is behind the `vips`
-build tag, so `go build ./...` works without libvips installed. To build the tagged code, set `CGO_ENABLED=1`
+build tag, so `make build` works without libvips installed. To build the tagged code, set `CGO_ENABLED=1`
 and pass `-tags vips` (on Alpine also `musl`, as in the `Dockerfile`).
 
 The database is PostgreSQL 18 with a native authorization extension, `authz_v01_native`, whose sources live in
@@ -237,8 +236,7 @@ rejects that list in production mode.
 
 ## Legacy data importer
 
-`cmd/importer` copies data from the legacy Alkemio platform into an empty database of this server. It is an
-offline tool: Core never imports or runs it.
+The legacy importer (`cmd/importer`) was retired after the production migration and is kept for historical reference.
 
 The source is a PostgreSQL copy of a legacy Core database at 144 or more TypeORM migrations. It can be a restore of
 a capture or of a distilled capture; the dev and acceptance imports use a distilled one, whose dropped rows never
@@ -463,7 +461,7 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `drift` | `make drift-checks`. |
 | `schema` | `scripts/schema-check.sh` against a PostgreSQL built with the native extension. |
 | `lint` | Full build, `go vet` and golangci-lint. |
-| `test` | The suite in four parallel shards (`importer-1`, `importer-2`, `postgres-graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. |
+| `test` | The suite in two parallel shards (`postgres-graphql` and `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. |
 | `coverage` | Merges the shard profiles and applies the `coverage.baseline` ratchet. |
 | `sonarqube` | Static analysis scan using `sonar-project.properties`. Advisory. |
 | `vips` | Checks that the built File image uses the same Alpine release as the job, then runs `make vips-check`. |
@@ -478,10 +476,10 @@ Runs on pull requests and on pushes to `develop` and `main`.
 
 | Workflow | Trigger | Effect |
 |---|---|---|
-| `build-push-deploy.yml` | push to `develop`, or manual | Builds and pushes six images tagged with the commit SHA to the Scaleway registry, runs the legacy import in the target environment when one is due, then moves Core, File and Collaboration to the new images. The import loads a copy beside the running services, which stop only while it is swapped in. On dev a newer run cancels an older one unless that one is swapping or is staging the same import (`scripts/ci/deploy.sh`). A manual run selects the environment (`dev`, `test` or `sandbox`) and the import mode. |
+| `build-push-deploy.yml` | push to `develop`, or manual | Pushes five images tagged with the commit SHA to the Scaleway registry and rolls out Core, File and Collaboration. Manual runs select dev, test or sandbox. |
 | `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension to the Scaleway registry. |
 | `authz-approval.yml` | a pull request opened or updated, or a review submitted or dismissed | Fails a pull request that changes `db/seed/rules/` or `integration/authz/native/` until the maintainer has approved its current head commit. A pull request the maintainer opened passes. Runs the workflow file as it is in the pull request and checks out no code. |
-| `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration, importer, kratos-capture). |
+| `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration, kratos-capture). |
 | `build-release-postgres-docker-hub.yml` | manual, with a tag such as `18.6-1` | Builds PostgreSQL with the native extension from the chosen branch or tag and pushes it to Docker Hub as `alkemio/server-go-postgres:<tag>`. Refuses a tag that exists. |
 
 ## Container images and releases
@@ -495,10 +493,9 @@ user `65532`.
 | `file` | `/bin/alkemio-file` | Linked dynamically against libvips, which the runtime layer carries. Port 4003. |
 | `collaboration` | `/bin/alkemio-collaboration` | CGO-free. Port 4006. |
 | `migration` | `/bin/alkemio-migrate` | Built `FROM scratch` with CA certificates. |
-| `importer` | `/bin/alkemio-importer` | libvips and Node runtime, the import SQL and the Kratos restore script under `/import`, and the whiteboard and memo preparer with its locked dependencies under `/opt/wb-rehome`. |
 | `kratos-capture` | `/bin/kratos-capture` | Distroless static runtime. |
 
-The CGO-free binaries are cross-compiled on the build platform. The File and importer binaries are
+The CGO-free binaries are cross-compiled on the build platform. The File binary is
 cross-linked against a target sysroot when host and target architecture differ, so no emulation is needed.
 
 PostgreSQL with the native extension is a separate image, built from `integration/authz/native/Dockerfile`.
@@ -509,7 +506,7 @@ Release flow:
    to the Scaleway registry, tagged with the commit SHA, and deploys them to
    the development environment. These are temporary build images.
 2. Publishing a GitHub release with a tag of the form `vX.Y.Z` builds the
-   `core`, `file`, `migration`, `collaboration`, `importer` and `kratos-capture`
+   `core`, `file`, `migration`, `collaboration` and `kratos-capture`
    images for `linux/amd64`,
    pushes them to the public Docker Hub as `alkemio/server-go-<image>` and
    tags them `vX.Y.Z`, `vX.Y`, `vX` and `latest`. A pre-release

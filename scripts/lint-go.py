@@ -44,8 +44,9 @@ def vet_changed(packages, files):
 
 
 def lint_full():
-    subprocess.run(["go", "vet", "./..."], check=True)
-    return subprocess.call(["golangci-lint", "run"])
+    packages = subprocess.check_output(["bash", "scripts/go-packages.sh"], text=True).splitlines()
+    subprocess.run(["go", "vet", *packages], check=True)
+    return subprocess.call(["golangci-lint", "run", *packages])
 
 
 def main():
@@ -54,7 +55,7 @@ def main():
     base = git("merge-base", "HEAD", sys.argv[1]).strip()
     changed = set(git("diff", "--name-only", "-z", "--no-renames", base).split("\0"))
     changed.update(git("ls-files", "-z", "--others", "--exclude-standard").split("\0"))
-    inputs = {".golangci.yml", "go.mod", "go.sum", "scripts/lint-go.py"}
+    inputs = {".golangci.yml", "go.mod", "go.sum", "scripts/lint-go.py", "scripts/go-packages.sh"}
     full = bool(changed & inputs)
     for name in sorted(changed & {"Makefile", ".github/workflows/ci.yml"}):
         previous = subprocess.run(["git", "show", f"{base}:{name}"], stdout=subprocess.PIPE,
@@ -66,7 +67,7 @@ def main():
         print("Go lint inputs changed; checking the full module.", flush=True)
         return lint_full()
 
-    files = {Path(name) for name in changed if name.endswith(".go")}
+    files = {Path(name) for name in changed if name.endswith(".go") and not name.startswith("cmd/importer/")}
     directories = {file.parent for file in files if file.parent.is_dir()}
     # The full target works on the main module. Imported nested modules retain their own tooling.
     paths = sorted(f"./{directory}" for directory in directories
