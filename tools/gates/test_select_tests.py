@@ -1,4 +1,6 @@
 """The selection fails closed and follows the import graph and the inputs it does not show."""
+import os
+import re
 import subprocess
 import unittest
 from unittest import mock
@@ -82,9 +84,21 @@ class SelectTests(unittest.TestCase):
             return select_tests.shards({"all": False, "packages": list(packages)})
         self.assertEqual(shards(), [])
         self.assertEqual(shards("internal/config"), ["rest"])
-        self.assertEqual(shards("cmd/core", "internal/adapter/graphql"), ["core-1", "core-2", "postgres-graphql"])
+        self.assertEqual(shards("cmd/core", "internal/adapter/graphql"), ["core-1", "core-2", "graphql"])
+        self.assertEqual(shards("internal/adapter/postgres"), ["postgres"])
         self.assertEqual(shards("cmd/importer/cmd", "cmd/file"), ["rest"])
         self.assertEqual(select_tests.shards({"all": True, "packages": []}), list(select_tests.SHARDS))
+
+    def test_the_workflow_and_the_scripts_name_the_same_shards(self):
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+
+        def named(path, pattern):
+            with open(os.path.join(root, path), encoding="utf-8") as source:
+                return re.findall(r"[a-z0-9-]+", re.search(pattern, source.read()).group(1))
+        self.assertEqual(named(".github/workflows/ci.yml", r"shard: \[(.*)\]"), list(select_tests.SHARDS))
+        self.assertEqual(named("scripts/ci/check.sh", r"for shard in (.*); do"), list(select_tests.SHARDS))
+        with open(os.path.join(root, "scripts/ci/test-shard.sh"), encoding="utf-8") as source:
+            self.assertEqual(re.findall(r"(?m)^    ([a-z0-9-]+)\)", source.read()), list(select_tests.SHARDS))
 
     def test_the_base_is_the_newest_stored_develop_run_the_change_descends_from(self):
         def artifact(sha, created, branch="develop", repository=1, expired=False):

@@ -466,7 +466,7 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `schema` | `scripts/schema-check.sh` against a PostgreSQL built with the native extension. |
 | `lint` | Full build, `go vet` and golangci-lint. |
 | `select` | Decides which test shards the run needs (`tools/gates/select_tests.py`). |
-| `test` | The suite in four parallel shards (`core-1`, `core-2`, `postgres-graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. A shard the run does not need does nothing. |
+| `test` | The suite in five parallel shards (`core-1`, `core-2`, `postgres`, `graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. A shard the run does not need does nothing. |
 | `coverage` | Merges the shard profiles, taking those of shards that did not run from the stored run, and applies the `coverage.baseline` ratchet. |
 | `sonarqube` | Static analysis scan using `sonar-project.properties`. Advisory. |
 | `vips` | Checks that the built File image uses the same Alpine release as the job, then runs `make vips-check`. |

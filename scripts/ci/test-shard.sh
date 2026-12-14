@@ -5,7 +5,8 @@
 # package not named by another shard.
 set -euo pipefail
 core=./cmd/core
-heavy=(./internal/adapter/postgres ./internal/adapter/graphql)
+postgres=./internal/adapter/postgres
+graphql=./internal/adapter/graphql
 # The names of every other test of the package $1, joined for a go test pattern.
 half() {
     local names
@@ -16,9 +17,10 @@ half() {
 case $1 in
     core-1) printf 'COVERAGE_PACKAGES=%s\nCOVERAGE_RUN=^(%s)$\n' "$core" "$(half "$core")" ;;
     core-2) printf 'COVERAGE_PACKAGES=%s\nCOVERAGE_SKIP=^(%s)$\n' "$core" "$(half "$core")" ;;
-    postgres-graphql) echo "COVERAGE_PACKAGES=${heavy[*]}" ;;
+    postgres) echo "COVERAGE_PACKAGES=$postgres" ;;
+    graphql) echo "COVERAGE_PACKAGES=$graphql" ;;
     rest)
-        excluded=$(printf '%s\n' "$core" "${heavy[@]}" ./cmd/file/trust-gateway/e2e)
+        excluded=$(printf '%s\n' "$core" "$postgres" "$graphql" ./cmd/file/trust-gateway/e2e)
         packages=$(bash scripts/go-packages.sh | grep -vxF "$excluded" | paste -sd' ')
         echo "COVERAGE_PACKAGES=$packages" ;;
     *) echo "test-shard: unknown shard $1" >&2; exit 2 ;;

@@ -67,7 +67,7 @@ case $1 in
         ;;
     coverage)
         profiles=()
-        for shard in core-1 core-2 postgres-graphql rest; do
+        for shard in core-1 core-2 postgres graphql rest; do
             mapfile -t found < <(find "$2" -type f -name "$shard-cover.out")
             if ((${#found[@]} != 1)); then
                 echo "expected one coverage profile for $shard, got ${#found[@]}" >&2

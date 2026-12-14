@@ -347,7 +347,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [core-1, core-2, postgres-graphql, rest]
+        shard: [core-1, core-2, postgres, graphql, rest]
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     env:

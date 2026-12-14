@@ -36,11 +36,11 @@ RUN_ALL = ("go.mod", "go.sum", "Makefile", "coverage.baseline", ".golangci.yml",
            ".github/ci/", "scripts/", "tools/gates/", "integration/authz/native/")
 
 # The shards of scripts/ci/test-shard.sh: a package named here runs in these shards, any other package in `rest`.
-SHARDS = ("core-1", "core-2", "postgres-graphql", "rest")
+SHARDS = ("core-1", "core-2", "postgres", "graphql", "rest")
 SHARD_OF = {
     "cmd/core": ("core-1", "core-2"),
-    "internal/adapter/postgres": ("postgres-graphql",),
-    "internal/adapter/graphql": ("postgres-graphql",),
+    "internal/adapter/postgres": ("postgres",),
+    "internal/adapter/graphql": ("graphql",),
 }
 # Sources of generated Go and of the migration; the generated file sits in the named package.
 GENERATED_INTO = (
