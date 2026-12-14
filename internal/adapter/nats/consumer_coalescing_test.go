@@ -20,6 +20,7 @@ import (
 )
 
 func TestConsumerCoalescesCurrentState(t *testing.T) {
+	t.Parallel()
 	for _, sample := range []struct {
 		name        string
 		facts, keys int
@@ -31,6 +32,7 @@ func TestConsumerCoalescesCurrentState(t *testing.T) {
 		{"event history", 100, 1, false, 100},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
+			t.Parallel()
 			var calls atomic.Int32
 			cells := make(chan uuid.UUID, sample.facts)
 			observe := func(id uuid.UUID) {
@@ -61,6 +63,7 @@ func TestConsumerCoalescesCurrentState(t *testing.T) {
 		})
 	}
 	t.Run("subtree obligation", func(t *testing.T) {
+		t.Parallel()
 		var received atomic.Int32
 		windows := make(chan []app.ReconcileTarget, 3)
 		options := adapter.ConsumerOptions{Coalescing: &adapter.Coalescing{
@@ -84,6 +87,7 @@ func TestConsumerCoalescesCurrentState(t *testing.T) {
 }
 
 func TestConsumerCoalescesLateArrival(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	options := aggregateWindow(func(context.Context, uuid.UUID) error {
 		calls.Add(1)
@@ -105,6 +109,7 @@ func TestConsumerCoalescesLateArrival(t *testing.T) {
 }
 
 func TestCoalescedHandlerFailureRedeliversEveryFact(t *testing.T) {
+	t.Parallel()
 	const facts = 12
 	var calls atomic.Int32
 	retried, release := make(chan struct{}), make(chan struct{})
@@ -138,6 +143,7 @@ func TestCoalescedHandlerFailureRedeliversEveryFact(t *testing.T) {
 }
 
 func TestCoalescedFactWaitsForEveryTarget(t *testing.T) {
+	t.Parallel()
 	first, second := uuid.New(), uuid.New()
 	var firstCalls, secondCalls atomic.Int32
 	retried, release := make(chan struct{}), make(chan struct{})
@@ -179,6 +185,7 @@ func TestCoalescedFactWaitsForEveryTarget(t *testing.T) {
 }
 
 func TestCoalescedBatchAcknowledgesDisjointSuccess(t *testing.T) {
+	t.Parallel()
 	options := aggregateWindow(nil)
 	var failed uuid.UUID
 	retried, release := make(chan []app.ReconcileTarget, 1), make(chan struct{})
@@ -212,6 +219,7 @@ func TestCoalescedBatchAcknowledgesDisjointSuccess(t *testing.T) {
 }
 
 func TestConsumerAckWaitKeepsConfiguredRetryDelay(t *testing.T) {
+	t.Parallel()
 	var attempts atomic.Int32
 	handler := handlerFunc(func(context.Context, app.OutboxMessage) error {
 		if attempts.Add(1) == 1 {

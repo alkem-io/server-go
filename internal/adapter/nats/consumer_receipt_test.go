@@ -55,6 +55,7 @@ func receiptDelivery(ctx context.Context, t *testing.T, consumer *adapter.Consum
 // This probe defends transport dispatch; the destination handler owns the exact
 // document/version/fingerprint inspection proof.
 func TestMissingSourceReceiptNeverExecutesTheCommand(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name                         string
 		policy                       kind.MissingSourcePolicy
@@ -77,6 +78,7 @@ func TestMissingSourceReceiptNeverExecutesTheCommand(t *testing.T) {
 		{"audit_failure", kind.MissingSourceDestinationReceipt, false, 0, false, nil, 6, 0, 6, 1, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			ctx, pool, _, js := infrastructure(t)
 			logs, observed := observer.New(zap.InfoLevel)
 			client, err := adapter.Connect(ctx, config.IntegrationNATSURL(), zap.New(logs))
@@ -167,6 +169,7 @@ CREATE TRIGGER refuse_receipt_dlq BEFORE INSERT ON audit_entry FOR EACH ROW WHEN
 }
 
 func TestMissingSourceLookupFailureNeverInspectsAReceipt(t *testing.T) {
+	t.Parallel()
 	ctx, pool, client, js := infrastructure(t)
 	store := postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	capability := "receipt-read-failure-" + uuid.NewString()
@@ -196,6 +199,7 @@ func TestMissingSourceLookupFailureNeverInspectsAReceipt(t *testing.T) {
 }
 
 func TestReceiptPolicyRequiresSupportedHandlerBeforeConsumerCreation(t *testing.T) {
+	t.Parallel()
 	ctx, _, client, js := infrastructure(t)
 	for _, test := range []struct {
 		policy  kind.MissingSourcePolicy
