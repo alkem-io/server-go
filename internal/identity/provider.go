@@ -25,6 +25,7 @@ type Identity struct {
 	FirstName                   string
 	LastName                    string
 	DisplayName                 string
+	Traits                      map[string]any // Kratos profile traits for legacy OAuth claims
 }
 
 // Provider resolves a Kratos identity id to its traits. Unknown ids map to
