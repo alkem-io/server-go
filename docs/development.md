@@ -466,13 +466,15 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `schema` | `scripts/schema-check.sh` against a PostgreSQL built with the native extension. |
 | `lint` | Full build, `go vet` and golangci-lint. |
 | `select` | Decides which test shards the run needs (`tools/gates/select_tests.py`). |
-| `test` | The suite in five parallel shards (`core-1`, `core-2`, `postgres`, `graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. A shard the run does not need does nothing. |
+| `test` | The suite in five parallel shards (`core-1`, `core-2`, `postgres`, `graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. A shard the run does not need does nothing. In `rest`, the packages `tools/gates/service_free.py` proves to use no shared service run beside each other; all others run one at a time. Each shard uploads the time of every test (`test-times-<shard>`). |
 | `coverage` | Merges the shard profiles, taking those of shards that did not run from the stored run, and applies the `coverage.baseline` ratchet. |
 | `sonarqube` | Static analysis scan using `sonar-project.properties`. Advisory. |
 | `vips` | Checks that the built File image uses the same Alpine release as the job, then runs `make vips-check`. |
 | `govulncheck` | Scans the CGO-free build and the libvips build of `cmd/file`. |
 | `trivy` | Scans the tree for dependency, secret and configuration findings. Advisory. |
 | `build-image` | Builds the `core`, `file` and `migration` images without pushing, when a pull request changes `Dockerfile`, `.dockerignore`, `go.mod` or `go.sum`. |
+| `ci-ok` | Fails when any job above, the advisory `sonarqube` aside, failed or was cancelled. The one check to require in branch protection. |
+| `nightly-issue` | After a failed nightly run, opens the issue "The nightly CI run on develop failed" or comments on it while it is open. |
 
 `lint`, `test` and `vips` start together with `gates`, `schema` and `drift`; `build-image` waits for the last three.
 Draft pull requests skip `lint`, `test` and `vips`. The Go version comes from `go.mod` in every job.
@@ -482,7 +484,9 @@ measured from the newest `develop` commit whose run passed and stored its covera
 artifact); `tools/gates/select_tests.py` holds the rules, and anything it cannot classify runs every shard. The
 `coverage` job takes the profile of a shard that did not run from that stored run. Every night CI runs every shard
 on `develop`, which is the check on those rules: a rule that misses an input shows up there. A newer push cancels
-the run of an older one, on `develop` as on a pull request.
+the run of an older one, on `develop` as on a pull request. When a run that should be narrowed runs every shard
+because the stored runs or the selection could not be read, the `select` job puts a warning on the run's page.
+Every job has a time limit.
 
 ### Other workflows
 

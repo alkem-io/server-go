@@ -19,6 +19,7 @@ CI runs on every pull request and on pushes to `develop` and `main`. It runs the
 | `coverage` | The coverage ratchet against `coverage.baseline` |
 | `vips` | `make vips-check`: the libvips-tagged code |
 | `govulncheck` | Vulnerability scan of the builds |
+| `ci-ok` | One result for the run: it fails when any job failed or was cancelled |
 
 `lint`, `test` and `vips` start together with `gates`, `schema` and `drift`, not after them; a pull request is green
 only when every job passes. Draft pull requests skip `lint`, `test` and `vips`.
