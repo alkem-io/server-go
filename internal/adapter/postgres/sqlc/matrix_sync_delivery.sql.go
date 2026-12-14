@@ -232,7 +232,7 @@ SET value = COALESCE($1::jsonb, value), updated_at = now()
 WHERE entity_id = bound_actor() AND actor_id = bound_actor()
   AND attribute_type_id = $2::uuid
   AND state_key = $3::uuid::text
-  AND value = $4::jsonb
+  AND value - 'presence' = $4::jsonb - 'presence'
   AND COALESCE(to_timestamp((value->>'expires_at_unix')::double precision),
         updated_at + make_interval(secs => $5::double precision)) > statement_timestamp()
 `
@@ -245,6 +245,8 @@ type UpdateMatrixDeliveryParams struct {
 	IdleSeconds float64
 }
 
+// The compare-and-set guards what a sync delivered, not the presence mode: a sync's set_presence and a presence
+// PUT on the same device both write that mode, and the later writer wins without superseding the other request.
 func (q *Queries) UpdateMatrixDelivery(ctx context.Context, arg UpdateMatrixDeliveryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, UpdateMatrixDelivery,
 		arg.Value,

@@ -13,12 +13,14 @@ VALUES (bound_actor(), bound_actor(), sqlc.arg(kind)::uuid, sqlc.arg(key)::uuid:
 ON CONFLICT (entity_id, actor_id, attribute_type_id, state_key) DO NOTHING;
 
 -- name: UpdateMatrixDelivery :execrows
+-- The compare-and-set guards what a sync delivered, not the presence mode: a sync's set_presence and a presence
+-- PUT on the same device both write that mode, and the later writer wins without superseding the other request.
 UPDATE entity_actor_attribute
 SET value = COALESCE(sqlc.narg(value)::jsonb, value), updated_at = now()
 WHERE entity_id = bound_actor() AND actor_id = bound_actor()
   AND attribute_type_id = sqlc.arg(purpose)::uuid
   AND state_key = sqlc.arg(delivery_key)::uuid::text
-  AND value = sqlc.arg(previous)::jsonb
+  AND value - 'presence' = sqlc.arg(previous)::jsonb - 'presence'
   AND COALESCE(to_timestamp((value->>'expires_at_unix')::double precision),
         updated_at + make_interval(secs => sqlc.arg(idle_seconds)::double precision)) > statement_timestamp();
 
