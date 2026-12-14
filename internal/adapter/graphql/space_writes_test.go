@@ -373,10 +373,11 @@ func TestUpdateSpaceRefusalsAndWholeAttributesOverHTTP(t *testing.T) {
 	guided := f.do(t, f.member, `query($id: UUID!) { node(id: $id) { id ... on Space { guidelines } } }`, map[string]any{"id": f.space})
 	require.Empty(t, guided.Errors)
 	require.JSONEq(t, `{"id":"`+f.space.String()+`","guidelines":{"text":"Be kind"}}`, string(guided.Data["node"]))
-	hidden := f.do(t, f.stranger, readFormDocument, map[string]any{"id": f.space})
-	require.Empty(t, hidden.Errors)
-	require.JSONEq(t, `{"id":"`+f.space.String()+`","entityType":"space","applicationForm":null}`, string(hidden.Data["node"]),
-		"READ_META shows the card; the form needs READ")
+	// Legacy puts applicationForm under About.membership (space.about.membership.resolver.fields.ts:65-74).
+	preview := f.do(t, f.stranger, readFormDocument, map[string]any{"id": f.space})
+	require.Empty(t, preview.Errors)
+	require.JSONEq(t, `{"id":"`+f.space.String()+`","entityType":"space","applicationForm":`+string(raw)+`}`, string(preview.Data["node"]),
+		"the READ_META audience can read the application form")
 	attribute := func(name string) string {
 		return f.value(t, `SELECT a.value::text FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
 		 WHERE a.entity_id=$1 AND t.namespace='core' AND t.name=$2`, f.space, name).(string)
