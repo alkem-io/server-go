@@ -583,6 +583,7 @@ spaces	tests	cmd/core/platform_configuration*_test.go
 spaces	tests	cmd/core/platform_role*_test.go
 spaces	tests	cmd/core/admin_reads*_test.go
 spaces	tests	cmd/core/admin_conversions*_test.go
+spaces	tests	cmd/core/subspace_admin*_test.go
 spaces	inputs	cmd/core/platform_configuration.go
 spaces	inputs	internal/adapter/geoapify/client.go
 spaces	inputs	internal/adapter/graphql/resolver/actors_admin.go
