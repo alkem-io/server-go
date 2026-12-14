@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io/fs"
 	"testing"
 
 	"github.com/google/uuid"
@@ -16,7 +17,7 @@ const formResponsePageQuery = `query($id:UUID!,$first:Int!,$after:String){post(i
  content{__typename ... on FormResponseContent{answers}}}} pageInfo{hasNextPage endCursor} totalCount}}}`
 
 // The legacy importer left imported form responses without a handle, and the responses page of their form then
-// failed for every reader with INTERNAL at post.responses (alkem-io/alkemio#2265). Migration 0003 mints the missing
+// failed for every reader with INTERNAL at post.responses (alkem-io/alkemio#2265). The migration mints the missing
 // handles; after it the page loads.
 func TestImportedFormResponsesLoadOnceTheirHandlesAreMinted(t *testing.T) {
 	unsetDocumentOpen(t)
@@ -41,7 +42,10 @@ func TestImportedFormResponsesLoadOnceTheirHandlesAreMinted(t *testing.T) {
 	// As the importer wrote them: no handle.
 	_, err := f.pool.Exec(t.Context(), `UPDATE entity SET handle=NULL,updated_at=updated_at WHERE parent_id=$1 AND entity_type='post'`, form)
 	require.NoError(t, err)
-	mint, err := migrations.FS.ReadFile("0003_mint_missing_post_handles.up.sql")
+	names, err := fs.Glob(migrations.FS, "*_mint_missing_post_handles.up.sql")
+	require.NoError(t, err)
+	require.Len(t, names, 1)
+	mint, err := migrations.FS.ReadFile(names[0])
 	require.NoError(t, err)
 	_, err = f.pool.Exec(t.Context(), string(mint))
 	require.NoError(t, err)

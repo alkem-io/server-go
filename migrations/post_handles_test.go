@@ -2,6 +2,7 @@ package migrations_test
 
 import (
 	"context"
+	"io/fs"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -19,7 +20,11 @@ func TestUpgradeMintsTheHandlesImportedPostsLack(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	released := fstest.MapFS{}
-	for _, name := range []string{"0001_initial.up.sql", "0002_private_space_preview.up.sql"} {
+	for _, pattern := range []string{"0001_initial.up.sql", "*_private_space_preview.up.sql"} {
+		names, err := fs.Glob(migrations.FS, pattern)
+		require.NoError(t, err)
+		require.Len(t, names, 1)
+		name := names[0]
 		body, err := migrations.FS.ReadFile(name)
 		require.NoError(t, err)
 		released[name] = &fstest.MapFile{Data: body}

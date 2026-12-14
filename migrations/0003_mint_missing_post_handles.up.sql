@@ -8,6 +8,6 @@ BEGIN
   FOR r IN SELECT e.id,e.parent_id,p.display_name FROM entity e LEFT JOIN profile p ON p.entity_id=e.id
     WHERE e.entity_type='post' AND e.handle IS NULL ORDER BY e.parent_id,e.created_at,e.id
   LOOP
-    UPDATE entity SET handle=mint_handle('post',r.parent_id,r.display_name),updated_at=updated_at WHERE id=r.id;
+    UPDATE entity SET handle=public.mint_entity_handle('post',r.parent_id,r.display_name),updated_at=updated_at WHERE id=r.id;
   END LOOP;
 END $$;
