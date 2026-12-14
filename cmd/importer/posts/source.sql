@@ -78,8 +78,8 @@ WITH owner_sets AS (
  LEFT JOIN payloads x ON x.id=COALESCE(r."whiteboardId",r."memoId",r."collaboraDocumentId")
  LEFT JOIN admitted.profile xp ON xp.id=x.profile
  WHERE r.type IN ('link','whiteboard','memo','collabora_document')
- UNION ALL -- form responses (no legacy profile, handle or room)
- SELECT fr.id,c.id,NULL,NULL,fr."createdBy",NULL,fr."createdDate",fr."updatedDate",NULL,NULL,'published','form_response','form_response',
+ UNION ALL -- form responses (no legacy profile, handle or room): the handle is minted from the generated name 'Response'
+ SELECT fr.id,c.id,NULL,NULL,fr."createdBy",NULL,fr."createdDate",fr."updatedDate",NULL,'Response','published','form_response','form_response',
  '[]',NULL,'{}',NULL,NULL,0,'{}',NULL,NULL,NULL,false,NULL,NULL,true
  FROM admitted.callout_form_response fr JOIN admitted.callout_form fm ON fm.id=fr."formId" JOIN callouts c ON c.framing=fm."framingId"
  UNION ALL -- calendar events of every collaboration owner
