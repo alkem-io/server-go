@@ -113,7 +113,8 @@ func (s *SubtreeService) loadPostFaces(ctx context.Context, headers BootDocument
 	faces := *selection.PostFields.HeaderSelection
 	faces.PostFields.Tasks, faces.PostFields.Columns = false, false
 	faces.PostFields.Spaces, faces.PostFields.SpacesStatus = selection.PostFields.Spaces, selection.PostFields.SpacesStatus
-	return s.readPostFaceReferences(ctx, headers, faces, posts, nil)
+	_, err := s.readPostFaceReferences(ctx, headers, faces, posts, nil)
+	return err
 }
 
 func (s *SubtreeService) loadFaces(ctx context.Context, headers BootDocument, selection SpaceSelection, hub *hubPageDetails) error {
@@ -146,17 +147,22 @@ func (s *SubtreeService) loadFaces(ctx context.Context, headers BootDocument, se
 	lookup.PostFields.Content = slices.Contains(selection.PostFields.ParentSelected, "content")
 	lookup.PostFields.Reactions = slices.Contains(selection.PostFields.ParentSelected, "reactions")
 	added := map[uuid.UUID]bool{}
-	if err := s.readPostFaceReferences(ctx, headers, lookup, posts, added); err != nil {
+	requested, err := s.readPostFaceReferences(ctx, headers, lookup, posts, added)
+	if err != nil {
 		return err
 	}
 	if len(added) == 0 {
 		return nil
 	}
 	posts, documents = faceRows(headers, fields, selection.PostFields, true, added)
-	return s.applyFaces(ctx, headers, selection, posts, documents, fields)
+	if err := s.applyFaces(ctx, headers, selection, posts, documents, fields); err != nil {
+		return err
+	}
+	actors := unreadPostActors(headers, posts, requested)
+	return s.readFaceQuery(ctx, headers, actorFaceQuery(selection, actors), nil)
 }
 
-func (s *SubtreeService) readPostFaceReferences(ctx context.Context, headers BootDocument, selection SpaceSelection, posts []PostFaceRow, added map[uuid.UUID]bool) error {
+func (s *SubtreeService) readPostFaceReferences(ctx context.Context, headers BootDocument, selection SpaceSelection, posts []PostFaceRow, added map[uuid.UUID]bool) ([]uuid.UUID, error) {
 	relations := selection.PostFields.ContributorRelations
 	nodes, actors, contributors := faceReferences(headers, posts, relations != nil, selection.PostFields.Spaces)
 	// a spaces post's selected membership status: the operation's one read of the viewer's open requests runs here, in the
@@ -165,7 +171,7 @@ func (s *SubtreeService) readPostFaceReferences(ctx context.Context, headers Boo
 		return len(selectedSpaces(headers[row.ID].Details.Content, true)) > 0
 	}) {
 		if _, err := viewerOpenRequests(ctx, s.Faces); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	actors = documentActors(headers, actors, slices.Contains(selection.Fields, "createdBy") ||
@@ -174,27 +180,30 @@ func (s *SubtreeService) readPostFaceReferences(ctx context.Context, headers Boo
 	var public map[uuid.UUID]*PublicActor
 	if len(contributors) > 0 {
 		if s.Accounts == nil {
-			return domain.ErrUnavailable
+			return nil, domain.ErrUnavailable
 		}
 		// A card's relation fields use the existing D0 batch for the authorized contributor set.
 		query.Actors = contributors
 		var err error
 		public, _, err = relationQuery(ctx, s.Accounts, &query, relations)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		query.Actors = append(actors, query.Actors[len(contributors):]...)
 	}
 	if selection.PostFields.PollVoters && len(nodes) == 0 && len(contributors) == 0 {
-		// If only late actor keys remain, reuse the keyed face read without page or post fields.
-		query.Keyed = true
-		query.Selection = SpaceSelection{ActorFields: selection.ActorFields, ActorFacets: selection.ActorFacets}
+		query = actorFaceQuery(selection, actors)
 	}
 	if err := s.readFaceQuery(ctx, headers, query, added); err != nil {
-		return err
+		return nil, err
 	}
 	placeRelations(headers, public)
-	return nil
+	return query.Actors, nil
+}
+
+func actorFaceQuery(selection SpaceSelection, actors []uuid.UUID) SubtreeQuery {
+	return SubtreeQuery{Keyed: true, Actors: actors,
+		Selection: SpaceSelection{ActorFields: selection.ActorFields, ActorFacets: selection.ActorFacets}}
 }
 
 // readFaceNodes reads the referenced nodes and actor faces the document does not hold yet in one shared read by id.
@@ -456,6 +465,27 @@ func namedActors(header *NodeHeader) (actors []uuid.UUID) {
 		_, options := PollResults(poll)
 		for _, option := range options {
 			actors = append(actors, option.Voters...)
+		}
+	}
+	return actors
+}
+
+// unreadPostActors batches the voters and reactors discovered after reading parent faces.
+// Skip actors the previous read already checked, including those it refused.
+func unreadPostActors(headers BootDocument, rows []PostFaceRow, requested []uuid.UUID) (actors []uuid.UUID) {
+	if len(rows) == 0 {
+		return nil
+	}
+	seen := make(map[uuid.UUID]bool, len(requested))
+	for _, id := range requested {
+		seen[id] = true
+	}
+	for _, row := range rows {
+		for _, id := range namedActors(headers[row.ID]) {
+			if !seen[id] && headers.Actor(id) == nil {
+				seen[id] = true
+				actors = append(actors, id)
+			}
 		}
 	}
 	return actors
