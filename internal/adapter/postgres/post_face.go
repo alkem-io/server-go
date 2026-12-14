@@ -340,7 +340,7 @@ func assemblePostContent(row *sqlc.ReadPostFaceRow, source app.PostFaceRow, item
 		return faceGallery(items["gallery"]), nil
 	case kind.ContentPoll:
 		if set := pollOptionSet(meta); set != nil {
-			return facePoll(set, items["poll_vote"]).WithSettings()
+			return facePoll(set, items["poll_vote"], row.PollVoterActors).WithSettings()
 		}
 	case kind.ContentContributors:
 		return faceContributors(row, source), nil
@@ -454,20 +454,17 @@ func pollOptionSet(meta *app.Meta) *app.MetaChoiceSetRef {
 	return nil
 }
 
-func facePoll(set *app.MetaChoiceSetRef, votes []*sqlc.ReadPostFaceRow) app.PollDocument {
+func facePoll(set *app.MetaChoiceSetRef, votes []*sqlc.ReadPostFaceRow, mayNameVoters bool) app.PollDocument {
 	poll := app.PollDocument{Settings: set.Settings, Options: make([]app.PollChoice, 0, len(set.Values)), MyVotes: []uuid.UUID{}}
 	tallies := make(map[uuid.UUID]int, len(set.Values))
 	voters := make(map[uuid.UUID]struct{})
-	var named map[uuid.UUID][]uuid.UUID // an option's voters, when the reader may name them
+	named := make(map[uuid.UUID][]uuid.UUID)
 	for _, vote := range votes {
 		id := faceValue(vote.ItemID)
 		tallies[id]++
 		if vote.ItemActor != nil {
 			voters[*vote.ItemActor] = struct{}{}
-			if vote.ItemReadable {
-				if named == nil {
-					named = make(map[uuid.UUID][]uuid.UUID, len(set.Values))
-				}
+			if mayNameVoters {
 				named[id] = append(named[id], *vote.ItemActor)
 			}
 		}
@@ -478,7 +475,7 @@ func facePoll(set *app.MetaChoiceSetRef, votes []*sqlc.ReadPostFaceRow) app.Poll
 	for _, choice := range set.Values {
 		id := faceValue(choice.ID)
 		option := app.PollChoice{ID: id, Value: faceValue(choice.Value), SortOrder: faceValue(choice.SortOrder), Votes: tallies[id]}
-		if named != nil {
+		if mayNameVoters {
 			option.VoterIDs = append([]uuid.UUID{}, named[id]...)
 			slices.SortFunc(option.VoterIDs, compareFaceIDs)
 		}

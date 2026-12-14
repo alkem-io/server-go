@@ -185,6 +185,11 @@ func (s *SubtreeService) readPostFaceReferences(ctx context.Context, headers Boo
 		}
 		query.Actors = append(actors, query.Actors[len(contributors):]...)
 	}
+	if selection.PostFields.PollVoters && len(nodes) == 0 && len(contributors) == 0 {
+		// If only late actor keys remain, reuse the keyed face read without page or post fields.
+		query.Keyed = true
+		query.Selection = SpaceSelection{ActorFields: selection.ActorFields, ActorFacets: selection.ActorFacets}
+	}
 	if err := s.readFaceQuery(ctx, headers, query, added); err != nil {
 		return err
 	}

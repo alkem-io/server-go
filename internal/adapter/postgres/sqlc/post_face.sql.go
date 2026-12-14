@@ -215,7 +215,7 @@ WITH input AS MATERIALIZED (
  SELECT COALESCE((SELECT v.allowed FROM public.authz_evaluate(
   ARRAY[ROW(platform_id(),'READ_USERS')::public.authz_demand],false) v),false) AS allowed
  WHERE EXISTS(SELECT FROM row r CROSS JOIN want w WHERE (w.reactors AND 'reactions'=ANY(r.allowed))
-  OR (w.poll_voters AND 'content'=ANY(r.allowed) AND cardinality(r.poll_options)>0))
+  OR (w.poll_voters AND r.content_kind='poll' AND 'content'=ANY(r.allowed) AND cardinality(r.poll_options)>0))
 ), gallery_item_read AS MATERIALIZED (
  SELECT g.id,g.owner_entity_id,g.file_id,g.alt,g.sort_order
  FROM row r
@@ -261,7 +261,9 @@ WITH input AS MATERIALIZED (
   NULL::uuid[] AS contributor_ids,NULL::text[] AS contributor_actor_types,NULL::boolean[] AS contributor_leads,
   NULL::date[] AS contributor_joined,NULL::text[] AS count_types,NULL::bigint[] AS contributor_totals,
   w.post AND r.post_id IS NOT NULL AS has_post,
-  w.reactors AND 'reactions'=ANY(r.allowed) AND COALESCE((SELECT allowed FROM platform_read_users),false) AS reaction_actors
+  w.reactors AND 'reactions'=ANY(r.allowed) AND COALESCE((SELECT allowed FROM platform_read_users),false) AS reaction_actors,
+  COALESCE(w.poll_voters AND r.content_kind='poll' AND 'content'=ANY(r.allowed)
+   AND (SELECT allowed FROM platform_read_users),false) AS poll_voter_actors
  FROM want w CROSS JOIN row r
  LEFT JOIN form_readers fr ON fr.entity_id=r.id
  LEFT JOIN LATERAL (SELECT p.display_name,p.description FROM profile p
@@ -308,10 +310,7 @@ WITH input AS MATERIALIZED (
  SELECT g.owner_entity_id,'gallery',x.id,g.id,x.mime,g.alt,g.sort_order,x.size,false,false,NULL,NULL,NULL
  FROM gallery_item_read g JOIN gallery_file_read x ON x.id=g.file_id
  UNION ALL
- -- Every vote counts; readable marks the ones whose voter may be named: voters selected and platform READ_USERS held.
- SELECT r.id,'poll_vote',l.value_id,l.actor_id,NULL,NULL,NULL,NULL,
-  (SELECT w.poll_voters FROM want w) AND COALESCE((SELECT allowed FROM platform_read_users),false),
-  COALESCE(l.actor_id=bound_actor(),false),NULL,NULL,NULL
+ SELECT r.id,'poll_vote',l.value_id,l.actor_id,NULL,NULL,NULL,NULL,false,COALESCE(l.actor_id=bound_actor(),false),NULL,NULL,NULL
  FROM row r CROSS JOIN LATERAL (SELECT l.value_id,l.actor_id FROM label l
   WHERE l.entity_id=r.id AND l.value_id=ANY(r.poll_options) AND 'content'=ANY(r.allowed) OFFSET 0) l
  UNION ALL
@@ -350,7 +349,7 @@ SELECT r.id::uuid AS id,r.has_post::boolean AS has_post,COALESCE(r.content_kind:
  CASE WHEN item.kind='base' THEN r.contributor_joined END::date[] AS contributor_joined,
  CASE WHEN item.kind='base' THEN r.count_types END::text[] AS contributor_types,
  CASE WHEN item.kind='base' THEN r.contributor_totals END::bigint[] AS contributor_totals,
- r.reaction_actors::boolean AS reaction_actors
+ r.reaction_actors::boolean AS reaction_actors,r.poll_voter_actors::boolean AS poll_voter_actors
 FROM post_base r JOIN item ON item.owner=r.id
 `
 
@@ -402,6 +401,7 @@ type ReadPlainPostFaceRow struct {
 	ContributorTypes      []string
 	ContributorTotals     []int64
 	ReactionActors        bool
+	PollVoterActors       bool
 }
 
 // The post faces of rows already admitted by the page, with the field verdicts the page stamped.
@@ -458,6 +458,7 @@ func (q *Queries) ReadPlainPostFace(ctx context.Context, arg ReadPlainPostFacePa
 			&i.ContributorTypes,
 			&i.ContributorTotals,
 			&i.ReactionActors,
+			&i.PollVoterActors,
 		); err != nil {
 			return nil, err
 		}
@@ -500,7 +501,7 @@ WITH input AS MATERIALIZED (
  SELECT COALESCE((SELECT v.allowed FROM public.authz_evaluate(
   ARRAY[ROW(platform_id(),'READ_USERS')::public.authz_demand],false) v),false) AS allowed
  WHERE EXISTS(SELECT FROM row r CROSS JOIN want w WHERE (w.reactors AND 'reactions'=ANY(r.allowed))
-  OR (w.poll_voters AND 'content'=ANY(r.allowed) AND cardinality(r.poll_options)>0))
+  OR (w.poll_voters AND r.content_kind='poll' AND 'content'=ANY(r.allowed) AND cardinality(r.poll_options)>0))
 ), gallery_item_read AS MATERIALIZED (
  SELECT g.id,g.owner_entity_id,g.file_id,g.alt,g.sort_order
  FROM row r
@@ -657,7 +658,9 @@ WITH input AS MATERIALIZED (
   cf.ids AS contributor_ids,cf.actor_types AS contributor_actor_types,cf.leads AS contributor_leads,
   cf.joined AS contributor_joined,cc.types AS count_types,cc.totals AS contributor_totals,
   w.post AND r.post_id IS NOT NULL AS has_post,
-  w.reactors AND 'reactions'=ANY(r.allowed) AND COALESCE((SELECT allowed FROM platform_read_users),false) AS reaction_actors
+  w.reactors AND 'reactions'=ANY(r.allowed) AND COALESCE((SELECT allowed FROM platform_read_users),false) AS reaction_actors,
+  COALESCE(w.poll_voters AND r.content_kind='poll' AND 'content'=ANY(r.allowed)
+   AND (SELECT allowed FROM platform_read_users),false) AS poll_voter_actors
  FROM want w CROSS JOIN row r
  LEFT JOIN form_readers fr ON fr.entity_id=r.id
  LEFT JOIN contributor_faces cf ON cf.post=r.id
@@ -711,10 +714,7 @@ WITH input AS MATERIALIZED (
  FROM spaces_item s CROSS JOIN LATERAL (SELECT NOT s.custom OR (s.id IN (SELECT v.target FROM verdict v
   WHERE v.privilege='READ' AND v.allowed)) IS TRUE AS readable) v
  UNION ALL
- -- Every vote counts; readable marks the ones whose voter may be named: voters selected and platform READ_USERS held.
- SELECT r.id,'poll_vote',l.value_id,l.actor_id,NULL,NULL,NULL,NULL,
-  (SELECT w.poll_voters FROM want w) AND COALESCE((SELECT allowed FROM platform_read_users),false),
-  COALESCE(l.actor_id=bound_actor(),false),NULL,NULL,NULL
+ SELECT r.id,'poll_vote',l.value_id,l.actor_id,NULL,NULL,NULL,NULL,false,COALESCE(l.actor_id=bound_actor(),false),NULL,NULL,NULL
  FROM row r CROSS JOIN LATERAL (SELECT l.value_id,l.actor_id FROM label l
   WHERE l.entity_id=r.id AND l.value_id=ANY(r.poll_options) AND 'content'=ANY(r.allowed) OFFSET 0) l
  UNION ALL
@@ -753,7 +753,7 @@ SELECT r.id::uuid AS id,r.has_post::boolean AS has_post,COALESCE(r.content_kind:
  CASE WHEN item.kind='base' THEN r.contributor_joined END::date[] AS contributor_joined,
  CASE WHEN item.kind='base' THEN r.count_types END::text[] AS contributor_types,
  CASE WHEN item.kind='base' THEN r.contributor_totals END::bigint[] AS contributor_totals,
- r.reaction_actors::boolean AS reaction_actors
+ r.reaction_actors::boolean AS reaction_actors,r.poll_voter_actors::boolean AS poll_voter_actors
 FROM post_base r JOIN item ON item.owner=r.id LEFT JOIN editable_selection es ON es.id=r.id
 `
 
@@ -805,6 +805,7 @@ type ReadPostFaceRow struct {
 	ContributorTypes      []string
 	ContributorTotals     []int64
 	ReactionActors        bool
+	PollVoterActors       bool
 }
 
 // Code generated by cmd/tools/gen-page-reads. DO NOT EDIT.
@@ -862,6 +863,7 @@ func (q *Queries) ReadPostFace(ctx context.Context, arg ReadPostFaceParams) ([]R
 			&i.ContributorTypes,
 			&i.ContributorTotals,
 			&i.ReactionActors,
+			&i.PollVoterActors,
 		); err != nil {
 			return nil, err
 		}

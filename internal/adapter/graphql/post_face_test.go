@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -23,6 +24,7 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	deploymentconfig "github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/testkit"
 )
 
 // The seed rows are staged only in this test database until the paired fold.
@@ -521,4 +523,138 @@ func TestPollNamesItsVotersOnlyUnderFullDetail(t *testing.T) {
 			require.Nil(t, o.Voters, "%s: a reader without platform READ_USERS is told no voter", name)
 		}
 	}
+
+	_, err := f.pool.Exec(ctx, `DELETE FROM label WHERE entity_id=$1 AND value_id=$2`, poll, yes)
+	require.NoError(t, err)
+	for _, o := range node(f.subAdmin) {
+		require.NotNil(t, o.Voters, "an allowed poll with no votes has an empty list for each option")
+		require.Empty(t, o.Voters)
+	}
+	assertPollVoterBudget(t, f, poll, yes)
+}
+
+func assertPollVoterBudget(t *testing.T, f *spaceWritesFixture, poll, option uuid.UUID) {
+	t.Helper()
+	ctx := t.Context()
+	trace := &pollFaceTrace{}
+	cfg := f.pool.Config().Copy()
+	cfg.ConnConfig.Tracer = trace
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	source := pgscope.New(pool)
+	store := postgres.NewStore(source, deploymentconfig.DefaultCorePolicy())
+	registry, err := postgres.LoadRegistryDeclarations(ctx, source, kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
+	reader := &app.SubtreeService{Repository: store, Faces: store}
+	boot := &app.BootService{Repository: store, Reader: reader}
+	f.handler = graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(),
+		Resolvers: &resolver.Resolver{Svc: &app.Services{Boot: boot, Subtree: reader}}}), true, false)
+
+	const document = `query($id:UUID!,$voters:Boolean!){node(id:$id){... on Post{
+	  contentKind author{id about{displayName}}
+	  content{... on PollContent{options{votes voters @include(if:$voters){id about{displayName}}}}}
+	}}}`
+	request := func(voters bool) spaceWriteResponse {
+		trace.statements = nil
+		answer := f.do(t, f.subAdmin, document, map[string]any{"id": poll, "voters": voters})
+		require.Empty(t, answer.Errors)
+		return answer
+	}
+	addVote := func(voter uuid.UUID) {
+		_, err := f.pool.Exec(ctx, `INSERT INTO label(entity_id,value_id,actor_id) VALUES($1,$2,$3)`, poll, option, voter)
+		require.NoError(t, err)
+	}
+
+	addVote(f.admin) // author already on the post's page
+	request(false)   // warm the connection's codecs before pinning statement counts
+	without := request(false)
+	baseline := trace.demands(t, f.pool, f.subAdmin)
+	known := request(true)
+	require.Contains(t, string(known.Data["node"]), `"voters":[{"id":"`+f.admin.String())
+	require.Equal(t, 3, without.Extensions.SQLQueries)
+	require.Equal(t, without.Extensions.SQLQueries, known.Extensions.SQLQueries)
+	require.NotContains(t, baseline, "ReadKeyedFaces")
+	require.Contains(t, baseline, "ReadPlainPostFace")
+	require.Zero(t, baseline["ReadPlainPostFace"])
+	baseline["ReadPlainPostFace"]++ // the shared platform READ_USERS demand
+	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
+
+	addVote(f.member) // a voter the page did not already read
+	late := request(true)
+	require.Contains(t, string(late.Data["node"]), f.member.String())
+	require.Equal(t, without.Extensions.SQLQueries+1, late.Extensions.SQLQueries)
+	baseline["ReadKeyedFaces"] = 1 // only the missing voter's READ_META
+	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
+	testkit.AnalyzeBeforeBudget(t, f.pool)
+	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
+	for range cap(samples) {
+		start := time.Now()
+		timed := request(true)
+		require.Equal(t, late.Extensions.SQLQueries, timed.Extensions.SQLQueries)
+		samples = append(samples, testkit.BudgetSample{SQLQueries: timed.Extensions.SQLQueries,
+			SQLControls: timed.Extensions.SQLControls, Elapsed: time.Since(start)})
+	}
+	testkit.AssertBudget(t, document, "poll voter faces with one voter already on the page", samples)
+}
+
+type pollFaceTrace struct {
+	postgres.SQLTracer
+	statements []pgx.TraceQueryStartData
+}
+
+func (p *pollFaceTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	p.capture(data)
+	return p.SQLTracer.TraceQueryStart(ctx, conn, data)
+}
+
+func (p *pollFaceTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	p.capture(pgx.TraceQueryStartData{SQL: data.SQL, Args: data.Args})
+	p.SQLTracer.TraceBatchQuery(ctx, conn, data)
+}
+
+func (p *pollFaceTrace) capture(data pgx.TraceQueryStartData) {
+	switch pgscope.StatementName(data.SQL) {
+	case "ReadSubtreePage", "ReadPlainPostFace", "ReadPostFace", "ReadKeyedFaces":
+		p.statements = append(p.statements, data)
+	}
+}
+
+type pollDemandPlan struct {
+	Function string           `json:"Function Name"`
+	Rows     float64          `json:"Actual Rows"`
+	Filtered float64          `json:"Rows Removed by Filter"`
+	Loops    float64          `json:"Actual Loops"`
+	Children []pollDemandPlan `json:"Plans"`
+}
+
+func (p pollDemandPlan) demands() float64 {
+	var count float64
+	switch p.Function {
+	case "authz_evaluate", "authz_evaluate_bound", "authz_native_check":
+		count = (p.Rows + p.Filtered) * p.Loops
+	}
+	for _, child := range p.Children {
+		count += child.demands()
+	}
+	return count
+}
+
+func (p *pollFaceTrace) demands(t *testing.T, pool *pgxpool.Pool, actor uuid.UUID) map[string]float64 {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `SELECT set_config('app.requester',$1,true),set_config('app.actor',$1,true)`, actor.String())
+	require.NoError(t, err)
+	values := map[string]float64{}
+	for _, stmt := range p.statements {
+		var plans []struct{ Plan pollDemandPlan }
+		require.NoError(t, tx.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) "+stmt.SQL, stmt.Args...).Scan(&plans))
+		require.Len(t, plans, 1)
+		values[pgscope.StatementName(stmt.SQL)] += plans[0].Plan.demands()
+	}
+	return values
 }
