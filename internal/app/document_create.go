@@ -86,6 +86,7 @@ type CreateDocumentInput struct {
 	postSnapshot      *preparedPostDocumentCopy
 	stageSnapshot     *PostCopySnapshot
 	parentCreatedInTx bool
+	replacesSlot      bool // ReplacePostDocument retires the previous document in the same transaction.
 }
 
 // NewDocument is a document row createDocument writes.
@@ -175,7 +176,7 @@ func (s *DocumentService) CreateInTx(ctx context.Context, tx Transaction, in Cre
 	return s.createInTx(ctx, tx, in, false)
 }
 
-func (s *DocumentService) createInTx(ctx context.Context, tx Transaction, in CreateDocumentInput, requireVacancy bool) (uuid.UUID, error) {
+func (s *DocumentService) createInTx(ctx context.Context, tx Transaction, in CreateDocumentInput, requirePost bool) (uuid.UUID, error) {
 	if in.Draft != (in.DraftPurpose != "") || in.Draft && in.DraftPurpose != "callout_draft" && in.DraftPurpose != "template_draft" {
 		return uuid.Nil, &ValidationError{Message: "draft and draftPurpose must be supplied together", Cause: domain.ErrInvalid}
 	}
@@ -194,10 +195,10 @@ func (s *DocumentService) createInTx(ctx context.Context, tx Transaction, in Cre
 	if given > 1 {
 		return uuid.Nil, &ValidationError{Message: "input: at most one of blueprint, sourceDocument, file and initialMarkdown", Cause: domain.ErrInvalid}
 	}
-	return s.create(ctx, tx, in, requireVacancy)
+	return s.create(ctx, tx, in, requirePost)
 }
 
-func (s *DocumentService) create(ctx context.Context, tx Transaction, in CreateDocumentInput, requireVacancy bool) (uuid.UUID, error) {
+func (s *DocumentService) create(ctx context.Context, tx Transaction, in CreateDocumentInput, requirePost bool) (uuid.UUID, error) {
 	creation := tx.DocumentCreation()
 	content, err := documentContent(ctx, creation, &in, s.FileOrigin)
 	if err != nil {
@@ -206,7 +207,7 @@ func (s *DocumentService) create(ctx context.Context, tx Transaction, in CreateD
 	if in.DisplayName == nil {
 		return uuid.Nil, &ValidationError{Message: "input.displayName: required", Cause: domain.ErrInvalid}
 	}
-	state, err := creationState(ctx, creation, in, requireVacancy)
+	state, err := creationState(ctx, creation, in, requirePost)
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -332,7 +333,7 @@ func (s *DocumentService) scheduleDocumentPreview(creation DocumentCreationRepos
 
 // creationState is the creation rule's verdicts on the parent: READ (else NOT_FOUND), the role's or the draft purpose's
 // privilege, and the engine's introduction entitlement.
-func creationState(ctx context.Context, documents DocumentCreationRepository, in CreateDocumentInput, requireVacancy bool) (DocumentCreationState, error) {
+func creationState(ctx context.Context, documents DocumentCreationRepository, in CreateDocumentInput, requirePost bool) (DocumentCreationState, error) {
 	actor := ActorFrom(ctx).Effective
 	state, err := documents.State(ctx, actor, in.Parent, in.DocType, cmp.Or(in.DraftPurpose, in.Role))
 	switch {
@@ -344,10 +345,10 @@ func creationState(ctx context.Context, documents DocumentCreationRepository, in
 		return state, fmt.Errorf("%s on %s: %w", state.Operation, in.Parent, domain.ErrForbidden)
 	case !state.Entitled:
 		return state, domain.ErrEntitlement
-	case requireVacancy && state.ParentType != "post":
+	case requirePost && state.ParentType != "post":
 		return state, invalidPostDocument()
 	case state.ParentType == "post" && PostDocumentRole(in.Role).valid():
-		return state, state.Post.admit(PostDocumentRole(in.Role), in.DocType, requireVacancy)
+		return state, state.Post.admit(PostDocumentRole(in.Role), in.DocType, !in.replacesSlot)
 	}
 	return state, nil
 }
