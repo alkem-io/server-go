@@ -1624,7 +1624,6 @@ CREATE TABLE document (
   role               text NOT NULL DEFAULT 'content' CHECK (role IN ('content','response_default','standalone')), -- slot in a post, or standalone in a container
   content_file_id    uuid REFERENCES file(id) ON DELETE RESTRICT, -- current snapshot as a quota-counted file in the owner's bucket (yjs and wopi alike); NULL until first save; a referenced snapshot is never swept (RESTRICT surfaces any race as an error, not a null)
   preview_file_id    uuid REFERENCES file(id) ON DELETE RESTRICT,
-  preview_retry_at   timestamptz,                    -- NULL = eligible, infinity = refused until a new revision
   content_version    bigint NOT NULL DEFAULT 0,      -- 0 = body not yet seeded (editor waits; openDocument re-enqueues the seed); snapshot PUT is a compare-and-set on this value (If-Match → 409 + current)
   snapshot_version   bigint NOT NULL DEFAULT 0,
   settings           jsonb NOT NULL DEFAULT '{}',    -- {preview:{mode auto|custom|fixed, x,y,w,h}, original_mime}
@@ -1635,9 +1634,10 @@ CREATE TABLE document (
   wopi_lock_expires_at timestamptz,
   wopi_lock_acquired_at timestamptz,                -- when the current WOPI lock was first taken (the imported locks.created_at; MaxLockLifetime takeover)
   updated_at         timestamptz NOT NULL DEFAULT now(),
+  entity_type public.authz_entity_type NOT NULL DEFAULT 'document' CHECK (entity_type='document'),
+  preview_retry_at   timestamptz,                    -- NULL = eligible, infinity = refused until a new revision
   CONSTRAINT document_doc_type_check CHECK (
   doc_type IN ('excalidraw','richtext','office_text','office_sheet','office_slides','office_drawing','pdf')),
-  entity_type public.authz_entity_type NOT NULL DEFAULT 'document' CHECK (entity_type='document'),
   FOREIGN KEY (id,entity_type) REFERENCES entity(id,entity_type) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX idx_document_draft ON document(draft_expires_at) WHERE draft_expires_at IS NOT NULL;
