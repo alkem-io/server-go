@@ -3,7 +3,7 @@
  -- and ballots before collecting actor keys, using the same rows for the tally.
  SELECT b.id FROM base b JOIN stored_posts p ON p.id=b.id
  JOIN reference_declaration d ON d.entity_type=b.entity_type
- WHERE sqlc.arg(poll_voters)::boolean AND p.content_kind='poll' AND 'READ'=ANY(b.held)
+ WHERE p.content_kind='poll' AND 'READ'=ANY(b.held)
   AND NOT EXISTS(SELECT FROM unnest(d.read_field_privileges) f
    WHERE f.field='content' AND NOT f.privilege=ANY(b.held))
 ), poll_set AS MATERIALIZED (

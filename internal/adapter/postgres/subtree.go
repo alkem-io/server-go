@@ -55,14 +55,22 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 			return nil, err
 		}
 		var rows []sqlc.ReadSubtreePageRow
-		if query.Keyed {
+		switch {
+		case query.Keyed:
 			var keyed []sqlc.ReadKeyedFacesRow
 			keyed, err = bound.q.ReadKeyedFaces(ctx, sqlc.ReadKeyedFacesParams(params))
 			rows = make([]sqlc.ReadSubtreePageRow, len(keyed))
 			for i, row := range keyed {
 				rows[i] = sqlc.ReadSubtreePageRow(row)
 			}
-		} else {
+		case query.Root != uuid.Nil && query.Selection.PostFields.PollVoters && query.Selection.PostFields.Content:
+			var polls []sqlc.ReadPollPageRow
+			polls, err = bound.q.ReadPollPage(ctx, sqlc.ReadPollPageParams(params))
+			rows = make([]sqlc.ReadSubtreePageRow, len(polls))
+			for i, row := range polls {
+				rows[i] = sqlc.ReadSubtreePageRow(row)
+			}
+		default:
 			rows, err = bound.q.ReadSubtreePage(ctx, params)
 		}
 		if err != nil {
@@ -128,7 +136,6 @@ func (s *Store) fullPageParams(query *app.SubtreeQuery, after *uuid.UUID, order 
 	params.RoomSummary = roomSummary
 	postFields := query.Selection.PostFields
 	params.SpacesContent = postFields.Spaces
-	params.PollVoters = postFields.PollVoters && postFields.Content
 	if postFields.Tasks {
 		params.ChildOwnerKinds = []string{"task_board"}
 		params.ChildFaces = postFields.TasksNeedHeaders()

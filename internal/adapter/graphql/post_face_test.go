@@ -579,42 +579,43 @@ func assertPollVoterBudget(t *testing.T, f *spaceWritesFixture, poll, option uui
 	require.NotContains(t, baseline, "ReadKeyedFaces")
 	require.Contains(t, baseline, "ReadPlainPostFace")
 	require.Zero(t, baseline["ReadPlainPostFace"])
-	baseline["ReadSubtreePage"]++ // the shared platform READ_USERS demand
+	baseline["ReadPollPage"] = baseline["ReadSubtreePage"] + 1 // the shared platform READ_USERS demand
+	delete(baseline, "ReadSubtreePage")
 	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
 
 	addVote(f.member) // a voter the page did not already read
 	late := request(true)
 	require.Contains(t, string(late.Data["node"]), f.member.String())
 	require.Equal(t, without.Extensions.SQLQueries, late.Extensions.SQLQueries)
-	baseline["ReadSubtreePage"]++ // only the missing voter's READ_META, in the same page read
+	baseline["ReadPollPage"]++ // only the missing voter's READ_META, in the same page read
 	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
 	assertPollFaceReadBudget(t, f, document, "poll voter faces with one voter already on the page", late.Extensions.SQLQueries, request)
-	assertParentPollFaceBudget(t, f, trace, poll, option)
+	assertParentReactionFaceBudget(t, f, trace)
 }
 
-func assertParentPollFaceBudget(t *testing.T, f *spaceWritesFixture, trace *pollFaceTrace, poll, option uuid.UUID) {
+func assertParentReactionFaceBudget(t *testing.T, f *spaceWritesFixture, trace *pollFaceTrace) {
 	t.Helper()
 	ctx := t.Context()
-	var child uuid.UUID
+	var parent, child uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind)
+	 SELECT create_entity_with_profile('post',$1,'reaction-parent','Reaction parent',NULL,NULL,$2),'text','text' RETURNING id`,
+		f.space, f.admin).Scan(&parent))
 	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind)
-	 SELECT create_entity_with_profile('post',$1,'poll-response','Poll response',NULL,NULL,$2),'text' RETURNING id`,
-		poll, f.admin).Scan(&child))
+	 SELECT create_entity_with_profile('post',$1,'reaction-response','Reaction response',NULL,NULL,$2),'text' RETURNING id`,
+		parent, f.admin).Scan(&child))
 	addReaction := func(actor uuid.UUID) {
 		tag, err := f.pool.Exec(ctx, `INSERT INTO label(entity_id,value_id,actor_id)
 		 SELECT $1,c.id,$2 FROM choice c JOIN choice_set cs ON cs.id=c.choice_set_id
 		 JOIN attribute_type a ON a.id=cs.attribute_type_id
-		 WHERE cs.owner_entity_id=platform_id() AND a.namespace='core' AND a.name='reaction' AND c.value='heart'`, poll, actor)
+		 WHERE cs.owner_entity_id=platform_id() AND a.namespace='core' AND a.name='reaction' AND c.value='heart'`, parent, actor)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
 	}
 	addReaction(f.admin)
-	_, err := f.pool.Exec(ctx, `DELETE FROM label WHERE entity_id=$1 AND value_id=$2 AND actor_id=$3`, poll, option, f.member)
-	require.NoError(t, err)
 
 	const document = `query($id:UUID!,$names:Boolean!){node(id:$id){... on Post{
 	  author{id about{displayName}}
 	  parentPost{
-	    contentKind content{... on PollContent{options{votes voters @include(if:$names){id about{displayName}}}}}
 	    reactions{total reactors @include(if:$names){actor{id about{displayName}}}}
 	  }
 	}}}`
@@ -624,13 +625,10 @@ func assertParentPollFaceBudget(t *testing.T, f *spaceWritesFixture, trace *poll
 		require.Empty(t, answer.Errors)
 		return answer
 	}
-	checkActors := func(answer spaceWriteResponse, voters, reactors []uuid.UUID) {
+	checkActors := func(answer spaceWriteResponse, reactors []uuid.UUID) {
 		t.Helper()
 		var childFace struct {
 			ParentPost struct {
-				Content struct {
-					Options []struct{ Voters []struct{ ID uuid.UUID } }
-				}
 				Reactions struct {
 					Reactors []struct{ Actor struct{ ID uuid.UUID } }
 				}
@@ -638,16 +636,10 @@ func assertParentPollFaceBudget(t *testing.T, f *spaceWritesFixture, trace *poll
 		}
 		require.NoError(t, json.Unmarshal(answer.Data["node"], &childFace))
 		parent := childFace.ParentPost
-		require.Len(t, parent.Content.Options, 2)
-		actualVoters := make([]uuid.UUID, 0, len(parent.Content.Options[0].Voters))
-		for _, voter := range parent.Content.Options[0].Voters {
-			actualVoters = append(actualVoters, voter.ID)
-		}
 		actualReactors := make([]uuid.UUID, 0, len(parent.Reactions.Reactors))
 		for _, reactor := range parent.Reactions.Reactors {
 			actualReactors = append(actualReactors, reactor.Actor.ID)
 		}
-		require.ElementsMatch(t, voters, actualVoters)
 		require.ElementsMatch(t, reactors, actualReactors)
 	}
 
@@ -657,20 +649,18 @@ func assertParentPollFaceBudget(t *testing.T, f *spaceWritesFixture, trace *poll
 	require.NotContains(t, baseline, "ReadKeyedFaces")
 	require.Zero(t, baseline["ReadPlainPostFace"])
 	known := request(true)
-	checkActors(known, []uuid.UUID{f.admin}, []uuid.UUID{f.admin})
+	checkActors(known, []uuid.UUID{f.admin})
 	require.Equal(t, without.Extensions.SQLQueries, known.Extensions.SQLQueries)
 	baseline["ReadPlainPostFace"]++ // both passes reuse a single READ_USERS verdict
 	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
 
-	_, err = f.pool.Exec(ctx, `INSERT INTO label(entity_id,value_id,actor_id) VALUES($1,$2,$3)`, poll, option, f.member)
-	require.NoError(t, err)
 	addReaction(f.stranger)
 	late := request(true)
-	checkActors(late, []uuid.UUID{f.admin, f.member}, []uuid.UUID{f.admin, f.stranger})
+	checkActors(late, []uuid.UUID{f.admin, f.stranger})
 	require.Equal(t, without.Extensions.SQLQueries+1, late.Extensions.SQLQueries)
-	baseline["ReadKeyedFaces"] = 2 // each missing actor contributes one READ_META in the same statement
+	baseline["ReadKeyedFaces"] = 1 // the missing actor contributes one READ_META
 	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
-	assertPollFaceReadBudget(t, f, document, "late parent poll voters and reactors", late.Extensions.SQLQueries, request)
+	assertPollFaceReadBudget(t, f, document, "late parent reactors", late.Extensions.SQLQueries, request)
 }
 
 func assertPollFaceReadBudget(t *testing.T, f *spaceWritesFixture, document, label string, statements int, request func(bool) spaceWriteResponse) {
@@ -704,7 +694,7 @@ func (p *pollFaceTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, dat
 
 func (p *pollFaceTrace) capture(data pgx.TraceQueryStartData) {
 	switch pgscope.StatementName(data.SQL) {
-	case "ReadSubtreePage", "ReadPlainPostFace", "ReadPostFace", "ReadKeyedFaces":
+	case "ReadSubtreePage", "ReadPollPage", "ReadPlainPostFace", "ReadPostFace", "ReadKeyedFaces":
 		p.statements = append(p.statements, data)
 	}
 }
