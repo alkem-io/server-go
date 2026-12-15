@@ -194,9 +194,9 @@ func (s *PlanService) RevokePlan(ctx context.Context, id uuid.UUID) error {
 	return s.Repo.RevokePlan(ctx, id)
 }
 
-// The target's READ verdict masks its existence. GRANT on licensing authorizes the write.
+// The target's READ_META verdict masks its existence. GRANT on licensing authorizes the write.
 func (s *PlanService) assignmentAuthority(ctx context.Context, target uuid.UUID) error {
-	answers, err := s.Guard.CheckPrivileges(ctx, VerdictActor(ctx), []uuid.UUID{target}, []credential.Privilege{credential.PrivilegeRead()})
+	answers, err := s.Guard.CheckPrivileges(ctx, VerdictActor(ctx), []uuid.UUID{target}, []credential.Privilege{credential.PrivilegeReadMeta()})
 	if err != nil {
 		return err
 	}
