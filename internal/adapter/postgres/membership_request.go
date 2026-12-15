@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
@@ -20,12 +19,6 @@ type membershipTx struct{ *transaction }
 
 func (s *Store) WithMembership(ctx context.Context, fn func(context.Context, app.MembershipTx) error) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
-		return fn(ctx, &membershipTx{&transaction{BoundStore: bound}})
-	})
-}
-
-func (s *Store) WithMembershipRead(ctx context.Context, fn func(context.Context, app.MembershipTx) error) error {
-	return s.WithReadTransactionOptions(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, bound *BoundStore) error {
 		return fn(ctx, &membershipTx{&transaction{BoundStore: bound}})
 	})
 }
@@ -312,15 +305,22 @@ func (t *membershipTx) MissingAncestors(ctx context.Context, resource, actor uui
 	return ids, mapErr(err)
 }
 
-func (t *membershipTx) MembershipJoinPath(ctx context.Context, resource, actor uuid.UUID, entryRole string) ([]app.MembershipJoinStep, error) {
-	rows, err := t.q.MembershipMissingAncestors(ctx, sqlc.MembershipMissingAncestorsParams{
-		Resource: resource, Actor: actor, EntryRole: entryRole, IncludePath: true,
+func (s *Store) MembershipJoinPreview(ctx context.Context, resource, actor uuid.UUID) ([]app.MembershipJoinStep, error) {
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.MembershipJoinStep, error) {
+		rows, err := bound.q.MembershipJoinPreview(ctx, sqlc.MembershipJoinPreviewParams{Resource: resource, Actor: actor})
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		path := make([]app.MembershipJoinStep, len(rows))
+		for i, row := range rows {
+			path[i] = app.MembershipJoinStep{
+				Handle: row.Handle, DisplayName: row.DisplayName, Placement: row.Placement, Open: row.Open,
+				Invited: row.Invited, Admits: row.Admits,
+				Capacity: app.MembershipRoleUsage{Limit: row.MaxHolders, Limited: row.Limited, Usage: row.Usage},
+			}
+		}
+		return path, nil
 	})
-	path := make([]app.MembershipJoinStep, len(rows))
-	for i, row := range rows {
-		path[i] = app.MembershipJoinStep{ID: row.ID, Handle: row.Handle, DisplayName: row.DisplayName, Missing: row.Missing, Open: row.Open}
-	}
-	return path, mapErr(err)
 }
 
 func (t *transaction) RoleCapacity(ctx context.Context, actor, request uuid.UUID, role string, placements []app.MembershipPlacement) (map[uuid.UUID]app.MembershipRoleUsage, error) {
