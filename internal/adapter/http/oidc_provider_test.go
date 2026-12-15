@@ -615,6 +615,8 @@ func (h *oidcHarness) confirmConsent(ch string, cr app.HydraConsentRequest, deci
 	require.Contains(h.t, string(page.body), "Continue to "+cr.Client.ClientName+"?")
 	require.Equal(h.t, "no-store", page.header.Get("Cache-Control"))
 	require.Contains(h.t, page.header.Get("Content-Security-Policy"), "frame-ancestors 'none'")
+	require.Contains(h.t, string(page.body), "Only continue if you started this sign-in and recognise this site.")
+	require.NotContains(h.t, page.header.Get("Content-Security-Policy"), "form-action", "the sign-in must be able to end at the client's own redirect")
 	require.NotContains(h.t, h.hydra.accepted, ch, "nothing is granted before the user decides")
 	token := regexp.MustCompile(`name="csrf" value="([0-9a-f]+)"`).FindStringSubmatch(string(page.body))
 	require.Len(h.t, token, 2)
@@ -622,7 +624,7 @@ func (h *oidcHarness) confirmConsent(ch string, cr app.HydraConsentRequest, deci
 	req, err := http.NewRequest(http.MethodPost, h.srv.URL+"/api/oidc/consent", strings.NewReader(form.Encode()))
 	require.NoError(h.t, err)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Cookie", signinConsentCookie+"="+token[1])
+	req.Header.Set("Cookie", signinConsentCookieName(token[1])+"="+token[1])
 	resp, err := h.client.Do(req)
 	require.NoError(h.t, err)
 	defer func() { _ = resp.Body.Close() }()
@@ -683,7 +685,7 @@ func TestOIDCClientWebSignInShowsNoConsentPage(t *testing.T) {
 	require.NotEmpty(t, res.header.Get("Location"))
 	require.NotContains(t, string(res.body), "Continue to")
 	for _, c := range res.header.Values("Set-Cookie") {
-		require.NotContains(t, c, signinConsentCookie+"=", "no consent form, so no CSRF cookie")
+		require.NotContains(t, c, signinConsentCookie, "no consent form, so no CSRF cookie")
 	}
 	acc := h.hydra.accepted["web"]
 	require.Equal(t, true, acc["remember"], "client-web's consent stays remembered as before")
@@ -693,7 +695,8 @@ func TestOIDCClientWebSignInShowsNoConsentPage(t *testing.T) {
 }
 
 // Two consent pages open in one browser share its one consent token, so the earlier page can still be answered.
-func TestOIDCConsentPagesInOneBrowserShareItsToken(t *testing.T) {
+// Two consent pages open in one browser each carry their own token and cookie, so both can be answered.
+func TestOIDCConsentPagesOpenTogetherKeepTheirOwnTokens(t *testing.T) {
 	h := newOIDCHarness(t)
 	require.NoError(t, h.svc.EnsureProvisioned(context.Background()))
 	reg := h.do(http.MethodPost, "/api/oidc/register", "", stockRegistrations()["Element X iOS"])
@@ -702,40 +705,39 @@ func TestOIDCConsentPagesInOneBrowserShareItsToken(t *testing.T) {
 	require.NoError(t, json.Unmarshal(reg.body, &client))
 	subject, _ := h.user("two-pages@example.test")
 	csrf := regexp.MustCompile(`name="csrf" value="([0-9a-f]+)"`)
-	page := func(ch, cookie string) (string, *http.Response) {
+	var jar []*http.Cookie
+	page := func(ch string) string {
 		h.hydra.consents[ch] = app.HydraConsentRequest{ConsentRequestID: uuid.New(), Subject: subject, Client: h.storedClient(client.ClientID),
 			RequestedScope: []string{apiScope, devPrefix + strings.ToUpper(ch)}}
-		req, err := http.NewRequest(http.MethodGet, h.srv.URL+"/api/oidc/consent?consent_challenge="+ch, nil)
-		require.NoError(t, err)
-		if cookie != "" {
-			req.Header.Set("Cookie", signinConsentCookie+"="+cookie)
-		}
-		resp, err := h.client.Do(req)
+		resp, err := h.client.Get(h.srv.URL + "/api/oidc/consent?consent_challenge=" + ch)
 		require.NoError(t, err)
 		defer func() { _ = resp.Body.Close() }()
 		raw, _ := io.ReadAll(resp.Body)
 		require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+		require.Len(t, resp.Cookies(), 1)
+		require.False(t, resp.Cookies()[0].Secure, "the harness origin is not HTTPS: Secure follows the session cookie setting")
+		require.Zero(t, resp.Cookies()[0].MaxAge, "a session cookie: no expiry of its own")
+		jar = append(jar, resp.Cookies()...)
 		m := csrf.FindStringSubmatch(string(raw))
 		require.Len(t, m, 2)
-		return m[1], resp
+		return m[1]
 	}
-	first, resp := page("pagea", "") //nolint:bodyclose // closed inside page
-	require.Len(t, resp.Cookies(), 1)
-	require.Equal(t, first, resp.Cookies()[0].Value)
-	require.False(t, resp.Cookies()[0].Secure, "the harness origin is not HTTPS: Secure follows the session cookie setting")
-	require.Zero(t, resp.Cookies()[0].MaxAge, "a session cookie: no expiry of its own")
-	second, _ := page("pageb", first) //nolint:bodyclose // closed inside page
-	require.Equal(t, first, second, "the second page reuses the browser's token")
-	form := url.Values{"consent_challenge": {"pagea"}, "csrf": {first}, "decision": {"continue"}}
-	req, err := http.NewRequest(http.MethodPost, h.srv.URL+"/api/oidc/consent", strings.NewReader(form.Encode()))
-	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Cookie", signinConsentCookie+"="+first)
-	done, err := h.client.Do(req)
-	require.NoError(t, err)
-	_ = done.Body.Close()
-	require.Equal(t, http.StatusFound, done.StatusCode, "the earlier page is still answered")
-	require.Contains(t, h.hydra.accepted, "pagea")
+	first, second := page("pagea"), page("pageb")
+	require.NotEqual(t, first, second, "each page has its own token")
+	for ch, token := range map[string]string{"pagea": first, "pageb": second} {
+		form := url.Values{"consent_challenge": {ch}, "csrf": {token}, "decision": {"continue"}}
+		req, err := http.NewRequest(http.MethodPost, h.srv.URL+"/api/oidc/consent", strings.NewReader(form.Encode()))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for _, c := range jar {
+			req.AddCookie(c)
+		}
+		done, err := h.client.Do(req)
+		require.NoError(t, err)
+		_ = done.Body.Close()
+		require.Equal(t, http.StatusFound, done.StatusCode, ch)
+		require.Contains(t, h.hydra.accepted, ch)
+	}
 }
 
 func TestOIDCHydraManagedClientUsesTheLegacyGrant(t *testing.T) {

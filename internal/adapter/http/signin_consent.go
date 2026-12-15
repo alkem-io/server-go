@@ -25,39 +25,58 @@ var signinConsentTemplate = template.Must(template.New("signin-consent").Parse(`
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Allow access</title><body><main>
 <h1>{{.Heading}}</h1>{{if .Text}}<p>{{.Text}}</p>{{end}}{{if .Return}}<p>You will be returned to {{.Return}}.</p>{{end}}
+{{if not .Done}}<p>Only continue if you started this sign-in and recognise this site.</p>{{end}}
 {{if not .Done}}<form method="post" action="{{.Action}}">{{range $k, $v := .Fields}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <button type="submit" name="decision" value="continue">Continue</button>
 <button type="submit" name="decision" value="cancel">Cancel</button></form>{{end}}
 </main></body></html>`))
 
-// renderSigninConsent shows the page with the browser's CSRF token, a session cookie scoped to the form's action path.
-// The token is minted once per browser session and reused, so every consent page the browser has open stays valid.
-func renderSigninConsent(w http.ResponseWriter, r *http.Request, view signinConsentView, secure bool) {
-	devicePageHeaders(w)
+// renderSigninConsent shows the page with a CSRF token of its own: each page view mints a token and sets it in a cookie
+// named after it, so consent pages loaded at the same time never overwrite each other's token.
+func renderSigninConsent(w http.ResponseWriter, view signinConsentView, secure bool) {
+	signinPageHeaders(w)
 	if !view.Done {
-		token := ""
-		if c, err := r.Cookie(signinConsentCookie); err == nil && len(c.Value) == 64 && isHex(c.Value) {
-			token = c.Value
-		} else if token, err = randomHex(); err != nil {
+		token, err := randomHex()
+		if err != nil {
 			http.Error(w, "temporarily_unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		view.CSRF = token
-		http.SetCookie(w, &http.Cookie{Name: signinConsentCookie, Value: token, Path: view.Action, //nolint:gosec // HTTPS in deployments; HTTP in local development.
+		http.SetCookie(w, &http.Cookie{Name: signinConsentCookieName(token), Value: token, Path: view.Action, //nolint:gosec // HTTPS in deployments; HTTP in local development.
 			Secure: secure, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	}
 	_ = signinConsentTemplate.Execute(w, view)
 }
 
-// signinDecision reads a posted decision: "continue" or "cancel" from the browser holding the page's CSRF cookie;
-// anything else is "". The cookie stays, so the browser's other open consent pages can still be answered.
-func signinDecision(r *http.Request) string {
-	cookie, err := r.Cookie(signinConsentCookie)
-	if err != nil || r.ParseForm() != nil || len(r.PostForm["csrf"]) != 1 ||
-		subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(r.PostForm.Get("csrf"))) != 1 {
+// signinPageHeaders are the device page's headers without form-action: browsers apply form-action to every redirect
+// after the form is posted, and the sign-in must end at the client's own redirect URI (another origin or app scheme).
+func signinPageHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+}
+
+// signinConsentCookieName is the cookie that carries one page's token.
+func signinConsentCookieName(token string) string { return signinConsentCookie + "_" + token[:16] }
+
+// signinDecision reads a posted decision: "continue" or "cancel" from the browser holding that page's CSRF cookie;
+// anything else is "". The page's cookie is cleared; other open consent pages keep theirs.
+func signinDecision(w http.ResponseWriter, r *http.Request) string {
+	if r.ParseForm() != nil || len(r.PostForm["csrf"]) != 1 {
 		return ""
 	}
+	token := r.PostForm.Get("csrf")
+	if len(token) != 64 || !isHex(token) {
+		return ""
+	}
+	cookie, err := r.Cookie(signinConsentCookieName(token))
+	if err != nil || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(token)) != 1 {
+		return ""
+	}
+	http.SetCookie(w, &http.Cookie{Name: cookie.Name, Path: r.URL.Path, MaxAge: -1, //nolint:gosec // clears the cookie; it carries no value.
+		HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	switch d := r.PostForm.Get("decision"); d {
 	case "continue", "cancel":
 		return d
@@ -97,7 +116,7 @@ func (h *oidcProviderHandlers) consent(w http.ResponseWriter, r *http.Request) {
 		if page.ClientURI == "" {
 			text = "This will set up " + page.ClientName + " with your Alkemio account."
 		}
-		renderSigninConsent(w, r, signinConsentView{Heading: "Continue to " + page.ClientName + "?", Text: text,
+		renderSigninConsent(w, signinConsentView{Heading: "Continue to " + page.ClientName + "?", Text: text,
 			Return: signinDestination(page.Redirect), Action: "/api/oidc/consent",
 			Fields: map[string]string{"consent_challenge": challenge}}, h.sc.CookieSecure)
 		return
@@ -110,7 +129,7 @@ func (h *oidcProviderHandlers) consent(w http.ResponseWriter, r *http.Request) {
 
 // consentDecision completes or cancels a registered client's consent from the page.
 func (h *oidcProviderHandlers) consentDecision(w http.ResponseWriter, r *http.Request) {
-	decision := signinDecision(r)
+	decision := signinDecision(w, r)
 	challenge := r.PostForm.Get("consent_challenge")
 	var to string
 	var err error

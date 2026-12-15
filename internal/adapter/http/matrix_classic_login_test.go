@@ -42,13 +42,15 @@ func TestClassicSSOBindsStateAndReturnsToTheClientsOwnURL(t *testing.T) {
 		require.Equal(t, http.StatusOK, shown.Code, redirect)
 		require.Contains(t, shown.Body.String(), "Continue to "+signinDestination(redirect)+"?")
 		require.Contains(t, shown.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'")
+		require.Contains(t, shown.Body.String(), "Only continue if you started this sign-in and recognise this site.")
+		require.NotContains(t, shown.Header().Get("Content-Security-Policy"), "form-action", "the sign-in must be able to end at the client's own redirect")
 		require.Empty(t, shown.Header().Get("Location"), "nothing starts before the user decides")
 		token := regexp.MustCompile(`name="csrf" value="([0-9a-f]+)"`).FindStringSubmatch(shown.Body.String())
 		require.Len(t, token, 2)
 		form := url.Values{"redirectUrl": {redirect}, "csrf": {token[1]}, "decision": {decision}}
 		r := httptest.NewRequest(http.MethodPost, classicLoginPath+"/sso/redirect", strings.NewReader(form.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		r.AddCookie(&http.Cookie{Name: signinConsentCookie, Value: token[1]}) //nolint:gosec // a request cookie in a test.
+		r.AddCookie(&http.Cookie{Name: signinConsentCookieName(token[1]), Value: token[1]}) //nolint:gosec // a request cookie in a test.
 		w := httptest.NewRecorder()
 		h.start(w, r)
 		return w
@@ -68,6 +70,23 @@ func TestClassicSSOBindsStateAndReturnsToTheClientsOwnURL(t *testing.T) {
 	require.Contains(t, cancelled.Body.String(), "Sign-in cancelled")
 	require.Empty(t, stateCookie(cancelled), "a cancel starts no sign-in")
 	require.Empty(t, cancelled.Header().Get("Location"))
+	// Two consent pages loaded at the same time in a fresh browser: each has its own token, and both can be answered.
+	first, second := page("element://connect?transaction_id=one"), page("element://connect?transaction_id=two")
+	jar := append(first.Result().Cookies(), second.Result().Cookies()...)
+	require.Len(t, jar, 2)
+	require.NotEqual(t, jar[0].Name, jar[1].Name, "one cookie per page")
+	for i, shown := range []*httptest.ResponseRecorder{first, second} {
+		token := regexp.MustCompile(`name="csrf" value="([0-9a-f]+)"`).FindStringSubmatch(shown.Body.String())
+		form := url.Values{"redirectUrl": {[]string{"element://connect?transaction_id=one", "element://connect?transaction_id=two"}[i]}, "csrf": {token[1]}, "decision": {"continue"}}
+		r := httptest.NewRequest(http.MethodPost, classicLoginPath+"/sso/redirect", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for _, c := range jar {
+			r.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		h.start(w, r)
+		require.Equal(t, http.StatusFound, w.Code, "page %d of two loaded together", i+1)
+	}
 	unconfirmed := httptest.NewRecorder()
 	h.start(unconfirmed, httptest.NewRequest(http.MethodPost, classicLoginPath+"/sso/redirect",
 		strings.NewReader(url.Values{"redirectUrl": {"element://connect"}, "decision": {"continue"}}.Encode())))
@@ -309,20 +328,18 @@ func TestSigninDestinationNamesWhereTheBrowserReturns(t *testing.T) {
 	}
 }
 
-func TestSigninConsentCookieFollowsTheSecureSettingAndKeepsTheBrowsersToken(t *testing.T) {
-	render := func(secure bool, cookie string) *http.Cookie {
-		r := httptest.NewRequest(http.MethodGet, "/api/oidc/consent", nil)
-		if cookie != "" {
-			r.AddCookie(&http.Cookie{Name: signinConsentCookie, Value: cookie}) //nolint:gosec // a request cookie in a test.
-		}
+func TestSigninConsentCookieIsPerPageAndFollowsTheSecureSetting(t *testing.T) {
+	render := func(secure bool) *http.Cookie {
 		w := httptest.NewRecorder()
-		renderSigninConsent(w, r, signinConsentView{Heading: "Continue to x?", Action: "/api/oidc/consent"}, secure)
+		renderSigninConsent(w, signinConsentView{Heading: "Continue to x?", Action: "/api/oidc/consent"}, secure)
 		require.Len(t, w.Result().Cookies(), 1)
 		return w.Result().Cookies()[0]
 	}
-	require.True(t, render(true, "").Secure)
-	require.False(t, render(false, "").Secure)
-	kept := strings.Repeat("ab", 32)
-	require.Equal(t, kept, render(true, kept).Value, "the browser's token is reused")
-	require.NotEqual(t, "not-a-token", render(true, "not-a-token").Value, "a malformed token is replaced")
+	require.True(t, render(true).Secure)
+	require.False(t, render(false).Secure)
+	a, b := render(true), render(true)
+	require.NotEqual(t, a.Value, b.Value, "each page view has its own token")
+	require.Equal(t, signinConsentCookieName(a.Value), a.Name)
+	require.NotEqual(t, a.Name, b.Name, "and its own cookie, so neither overwrites the other")
+	require.Zero(t, a.MaxAge, "a session cookie: no expiry of its own")
 }

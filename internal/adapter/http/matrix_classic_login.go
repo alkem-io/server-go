@@ -94,16 +94,16 @@ func (h classicLogin) redirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	to := signinDestination(app.String())
-	renderSigninConsent(w, r, signinConsentView{Heading: "Continue to " + to + "?", Text: "This will set up " + to + " with your Alkemio account.",
+	renderSigninConsent(w, signinConsentView{Heading: "Continue to " + to + "?", Text: "This will set up " + to + " with your Alkemio account.",
 		Action: classicLoginPath + "/sso/redirect", Fields: map[string]string{"redirectUrl": app.String()}}, h.secure)
 }
 
 // start begins the provider sign-in for the confirmed redirect; a cancel ends here with nothing created.
 func (h classicLogin) start(w http.ResponseWriter, r *http.Request) {
-	decision := signinDecision(r)
+	decision := signinDecision(w, r)
 	app, ok := classicRedirect(r.PostForm["redirectUrl"])
 	if decision == "cancel" {
-		renderSigninConsent(w, r, signinConsentView{Heading: "Sign-in cancelled", Text: "You can close this window.", Done: true}, h.secure)
+		renderSigninConsent(w, signinConsentView{Heading: "Sign-in cancelled", Text: "You can close this window.", Done: true}, h.secure)
 		return
 	}
 	if decision != "continue" || !ok {
