@@ -54,7 +54,7 @@ Membership of a `direct` or `group` room is a `credential` row: actor, room, and
 |---|---|---|
 | Members | exactly two | creator plus 1 to 99 invitees (100 at most) |
 | Roles at creation | both `admin` | creator `admin`, invitees `member` |
-| Name, topic, avatar | none; clients show the other party | optional; a name is 3 to 128 characters |
+| Name, topic, avatar | none; clients show the other party | each optional; a name is 3 to 128 characters |
 | Second room for the same pair | refused | not applicable |
 
 Creation requires `CREATE` on the `messaging` entity, and every invitee must be an actor on which the creator holds `CREATE_MESSAGE`. That second check is the recipient's own contact rule, so an actor who does not accept messages from the creator cannot be put in a conversation by them. A creator may act on behalf of another actor (`onBehalfOf`) when a delegation allows it.
@@ -104,6 +104,7 @@ A room's name, topic and avatar are its entity profile: `profile.display_name`, 
 - A content room is created with the name of the content it belongs to.
 - A group conversation gets its name, topic and avatar from `createRoom`, and later from `PUT …/state/m.room.name` and `PUT …/state/m.room.avatar`.
 - A direct conversation has no profile fields. Clients name it after the other party, which sync supplies as room heroes and in the `m.direct` account data.
+- A group's name, topic and avatar are independent: a group can have a topic or an avatar and no name. An empty name (`{"name":""}`, or only spaces) clears the name and keeps the topic and avatar. A group with no name gets no `m.room.name`; sync sends the room summary (`m.heroes`, the other members, and the member counts) and each client names the group after the members other than its reader.
 
 An avatar is an uploaded media item. Setting it re-points the upload's `link` row to the room with the role `mxc_avatar`, and superseded avatar links are removed in the same write.
 

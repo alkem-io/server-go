@@ -85,7 +85,7 @@ WITH source AS MATERIALIZED (
 SELECT e.id,p.content_kind,p.response_kind,p.settings,p.response_policy,p.response_defaults,p.due_at,
  p.starts_at,p.ends_at,COALESCE(to_char(p.starts_on,'YYYY-MM-DD'),'')::text AS starts_on,
  COALESCE(to_char(p.ends_on,'YYYY-MM-DD'),'')::text AS ends_on,p.timezone,p.roll_up,
- pr.display_name,pr.tagline,pr.description,pr.location,t.captured_at,
+ pr.display_name::text AS display_name,pr.tagline,pr.description,pr.location,t.captured_at,
  COALESCE((comments.value).boolean_value,true)::boolean AS comments_enabled,
  COALESCE((audience.value).string_value,'')::text AS audience,
  EXISTS(SELECT FROM entity de WHERE de.parent_id=e.id AND de.entity_type='document')::boolean AS has_documents

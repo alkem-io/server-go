@@ -56,8 +56,8 @@ func (s *ConversationModerationService) Update(ctx context.Context, in Conversat
 	}
 	switch in.Change {
 	case ConversationRename:
-		in.Name = strings.TrimSpace(in.Name)
-		if n := utf8.RuneCountInString(in.Name); n < 3 || n > 128 {
+		in.Name = strings.TrimSpace(in.Name) // an empty name clears it
+		if n := utf8.RuneCountInString(in.Name); n > 0 && n < 3 || n > 128 {
 			return ConversationUpdateResult{}, domain.ErrInvalid
 		}
 	case ConversationInvite, ConversationKick, ConversationBan, ConversationUnban:

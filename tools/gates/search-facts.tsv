@@ -37,6 +37,7 @@ internal/adapter/postgres/queries/file.sql:RenameContentDocument:profile	entity.
 internal/adapter/postgres/queries/file.sql:ReplaceFileContent:document	entity.changed.v1	current Office or PDF revision; Collaboration emits at metadata commit	TestReplaceFileContentRepointsTheFileInPlace
 internal/adapter/postgres/queries/file.sql:ReplaceFileContent:file	entity.changed.v1	current Office or PDF revision; preview and unrelated file bytes have no search target	TestReplaceFileContentRepointsTheFileInPlace
 internal/adapter/postgres/queries/file.sql:RewriteOwnerTexts:profile	exempt	no-text-change: rewrites file links inside a description	
+internal/adapter/postgres/queries/matrix_room_avatar.sql:AddMatrixRoomProfile:profile	exempt	not-indexed-type: a room's profile	
 internal/adapter/postgres/queries/membership_request.sql:CreateMembershipRequest:entity	exempt	not-indexed-type: a membership request	
 internal/adapter/postgres/queries/offer.sql:InsertOffer:entity	exempt	not-indexed-type: an offer	
 internal/adapter/postgres/queries/offer.sql:InsertOfferGuest:entity	exempt	not-indexed-type: a guest	

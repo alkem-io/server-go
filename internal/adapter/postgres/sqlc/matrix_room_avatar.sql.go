@@ -11,6 +11,16 @@ import (
 	"github.com/google/uuid"
 )
 
+const AddMatrixRoomProfile = `-- name: AddMatrixRoomProfile :exec
+INSERT INTO profile(entity_id,entity_type) VALUES($1::uuid,'room')
+`
+
+// An unnamed group has no profile until a photo needs one.
+func (q *Queries) AddMatrixRoomProfile(ctx context.Context, room uuid.UUID) error {
+	_, err := q.db.Exec(ctx, AddMatrixRoomProfile, room)
+	return err
+}
+
 const AdoptMatrixRoomAvatar = `-- name: AdoptMatrixRoomAvatar :execrows
 UPDATE link l
 SET owner_entity_id=$1::uuid, role=public.link_protocol_role('mxc_avatar'),

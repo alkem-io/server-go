@@ -140,6 +140,46 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	}
 	require.NoError(t, json.Unmarshal(syncBody, &snapshot))
 	require.NotEmpty(t, snapshot.Next)
+
+	// An empty name clears it and keeps the photo; each member then sees the group named after the others.
+	adminSnapshot := snapshot
+	require.NoError(t, json.Unmarshal(req(admin, http.MethodGet, "/sync", "", http.StatusOK), &adminSnapshot))
+	seesCleared := func(viewer, other uuid.UUID, since *string) {
+		t.Helper()
+		body := req(viewer, http.MethodGet, "/sync?since="+url.QueryEscape(*since), "", http.StatusOK)
+		require.Contains(t, string(body), fmt.Sprintf(`"content":{"name":""},"event_id":%q`, update.EventID))
+		require.Contains(t, string(body), fmt.Sprintf(`"summary":{"m.heroes":[%q]`, ids.User(other)), "heroes are the other member")
+		var next struct {
+			Next string `json:"next_batch"`
+		}
+		require.NoError(t, json.Unmarshal(body, &next))
+		*since = next.Next
+	}
+	nameState := roomPath(group, "/state/m.room.name")
+	stored := func() (name *string, photo bool) {
+		t.Helper()
+		require.NoError(t, pool.QueryRow(ctx, `SELECT display_name,avatar_file_id IS NOT NULL FROM profile WHERE entity_id=$1`, group).Scan(&name, &photo))
+		return name, photo
+	}
+	req(member, http.MethodPut, namePath, `{"name":""}`, http.StatusForbidden)
+	require.NoError(t, json.Unmarshal(req(admin, http.MethodPut, namePath, `{"name":"   "}`, http.StatusOK), &update))
+	require.NotEmpty(t, update.EventID)
+	cleared, photo := stored()
+	require.Nil(t, cleared)
+	require.True(t, photo)
+	req(member, http.MethodGet, nameState, "", http.StatusNotFound)
+	seesCleared(member, admin, &snapshot.Next)
+	seesCleared(admin, member, &adminSnapshot.Next)
+	req(admin, http.MethodPut, namePath, `{"name":""}`, http.StatusOK)
+	req(admin, http.MethodPut, namePath, `{"name":"ab"}`, http.StatusBadRequest)
+	cleared, photo = stored()
+	require.Nil(t, cleared)
+	require.True(t, photo)
+	require.NoError(t, json.Unmarshal(req(admin, http.MethodPut, namePath, fmt.Sprintf(`{"name":%q}`, name), http.StatusOK), &update))
+	syncBody = req(member, http.MethodGet, "/sync?since="+url.QueryEscape(snapshot.Next), "", http.StatusOK)
+	require.Contains(t, string(syncBody), fmt.Sprintf(`"content":{"name":%q},"event_id":%q`, name, update.EventID))
+	require.NotContains(t, string(syncBody), `"summary"`)
+	require.NoError(t, json.Unmarshal(syncBody, &snapshot))
 	require.NoError(t, json.Unmarshal(req(admin, http.MethodPut, avatar, `{}`, http.StatusOK), &update))
 	require.NotEmpty(t, update.EventID)
 	syncBody = req(member, http.MethodGet, "/sync?since="+url.QueryEscape(snapshot.Next), "", http.StatusOK)
