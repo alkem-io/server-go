@@ -70,6 +70,18 @@ func TestConversationCreationCommitsCanonicalPairAndRoles(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM profile WHERE entity_id=$1)`, unnamed).Scan(&profileless))
 	require.True(t, profileless)
+	topical, err := conversations.CreateConversation(ctx, app.CreateConversationInput{
+		Invitees: []uuid.UUID{recipient, member}, Name: "  ", Topic: "Unnamed decisions",
+	})
+	require.NoError(t, err, "a group's topic needs no name")
+	var storedName *string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT display_name, tagline FROM profile WHERE entity_id=$1`, topical).Scan(&storedName, &topic))
+	require.Nil(t, storedName)
+	require.Equal(t, "Unnamed decisions", topic)
+	read, err := store.Profiles().FindByEntityID(ctx, topical)
+	require.NoError(t, err, "an unnamed room's profile reads")
+	require.Equal(t, "", read.DisplayName)
+	require.Equal(t, &topic, read.Tagline)
 
 	for viewer, peer := range map[uuid.UUID]uuid.UUID{creator: recipient, recipient: creator} {
 		page, err := store.ReadConversationSync(conversationCreateActor(t.Context(), viewer), app.ConversationSyncRead{})
@@ -80,6 +92,16 @@ func TestConversationCreationCommitsCanonicalPairAndRoles(t *testing.T) {
 		require.True(t, slices.ContainsFunc(page.Rooms, func(room app.ConversationSyncRoom) bool {
 			return room.ID == group && room.DirectPeer == uuid.Nil && room.State.Name == name
 		}), "named group projects as a group")
+		at := slices.IndexFunc(page.Rooms, func(room app.ConversationSyncRoom) bool { return room.ID == topical })
+		require.GreaterOrEqual(t, at, 0)
+		require.Equal(t, "", page.Rooms[at].State.Name)
+		require.Equal(t, topic, page.Rooms[at].State.Topic)
+		var heroes []uuid.UUID
+		for _, hero := range page.Rooms[at].Heroes {
+			heroes = append(heroes, hero.ActorID)
+		}
+		require.ElementsMatch(t, slices.DeleteFunc([]uuid.UUID{creator, recipient, member}, func(id uuid.UUID) bool { return id == viewer }),
+			heroes, "an unnamed group is named after the other members")
 	}
 }
 

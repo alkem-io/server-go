@@ -54,7 +54,7 @@ Membership of a `direct` or `group` room is a `credential` row: actor, room, and
 |---|---|---|
 | Members | exactly two | creator plus 1 to 99 invitees (100 at most) |
 | Roles at creation | both `admin` | creator `admin`, invitees `member` |
-| Name, topic, avatar | none; clients show the other party | optional; a name is 3 to 128 characters, and a topic or avatar needs a name |
+| Name, topic, avatar | none; clients show the other party | each optional; a name is 3 to 128 characters |
 | Second room for the same pair | refused | not applicable |
 
 Creation requires `CREATE` on the `messaging` entity, and every invitee must be an actor on which the creator holds `CREATE_MESSAGE`. That second check is the recipient's own contact rule, so an actor who does not accept messages from the creator cannot be put in a conversation by them. A creator may act on behalf of another actor (`onBehalfOf`) when a delegation allows it.
@@ -103,6 +103,7 @@ A room's name, topic and avatar are its entity profile: `profile.display_name`, 
 
 - A content room is created with the name of the content it belongs to.
 - A group conversation gets its name, topic and avatar from `createRoom`, and later from `PUT …/state/m.room.name` and `PUT …/state/m.room.avatar`.
+- A group's name, topic and avatar are independent: a group can be created with a topic or an avatar and no name, and an avatar can be set on a group that has no name.
 - An empty name (`{"name":""}`, or only spaces) clears a group's name and keeps its topic and avatar. Clients then name the group after its members again, from the room heroes: sync sends the room summary (`m.heroes`, the other members, and the member counts), so each member sees the group named after the members other than themselves. Clearing a group that has no name succeeds and changes nothing.
 - A direct conversation has no profile fields. Clients name it after the other party, which sync supplies as room heroes and in the `m.direct` account data.
 
