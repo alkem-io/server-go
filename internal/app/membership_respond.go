@@ -115,8 +115,27 @@ func planResponse(ctx context.Context, tx MembershipTx, id uuid.UUID, event, exp
 	if offered.Event == "" {
 		return nil, fmt.Errorf("event %q from %q: %w", event, plan.request.State, domain.ErrInvalid)
 	}
+	if forbidsOrganizationSelfDecision(ActorFrom(ctx), request, offered.Event) {
+		return nil, domain.ErrForbidden
+	}
 	plan.step = offered
 	return plan, nil
+}
+
+// Organization community decisions cannot target the deciding actor. Invitees can still answer their invitations.
+func forbidsOrganizationSelfDecision(actor ActorContext, request *MembershipRequestRecord, event string) bool {
+	if request.ResourceType != "organization" || request.Actor == nil ||
+		(*request.Actor != actor.Requester && *request.Actor != actor.Effective) {
+		return false
+	}
+	switch request.Kind {
+	case "membership_application":
+		return event == "APPROVE" || event == "REJECT" || event == "ARCHIVE" || event == "REOPEN"
+	case "membership_invitation":
+		return event == "CANCEL"
+	default:
+		return false
+	}
 }
 
 // respondIntent is the response transaction: the transition from the state the plan read, the effect and its
