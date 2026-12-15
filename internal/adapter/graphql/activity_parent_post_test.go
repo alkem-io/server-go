@@ -73,6 +73,11 @@ func TestActivityNamesAContributionDocumentByItsPostsOverHTTP(t *testing.T) {
 	}
 	sketchPost, sketch := contribution("Ideas board", "Team sketch", "excalidraw")
 	_, notes := contribution("Notes", "Meeting notes", "richtext")
+	framingPost := post(f.space, "framing-board", "Framing board", "content_kind", "'document'")
+	var framing uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO document(id,doc_type,role)
+	 SELECT create_entity_with_profile('document',$1,NULL,'Framing whiteboard',p_created_by=>$2,p_doc_type=>'excalidraw'),
+	 'excalidraw','content' RETURNING id`, framingPost, f.admin).Scan(&framing))
 	activity := func(kind string, subject uuid.UUID) (id uuid.UUID) {
 		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO activity(type,actor_id,subject_id,scope_id,root_id,visibility) VALUES($1,$2,$3,$4,$4,true) RETURNING id`,
 			kind, f.admin, subject, f.space).Scan(&id))
@@ -86,6 +91,7 @@ func TestActivityNamesAContributionDocumentByItsPostsOverHTTP(t *testing.T) {
 		activity("memo-created", notes):        {notes, "Meeting notes", "Notes"},
 	}
 	postCreated := activity("post-created", sketchPost)
+	framingModified := activity("whiteboard-content-modified", framing)
 	counted := activityTotalHandler(t, f)
 	read := func(caller uuid.UUID, query string) map[uuid.UUID]activityParentPostNode {
 		var page struct {
@@ -110,6 +116,15 @@ func TestActivityNamesAContributionDocumentByItsPostsOverHTTP(t *testing.T) {
 				require.Equal(t, want.subject, node.Subject.ID)
 				require.Nil(t, node.Subject.DocumentAbout, "a content document answers no About")
 			}
+		}
+		framed := nodes[framingModified]
+		require.NotNil(t, framed.ParentPost)
+		require.Equal(t, framingPost, framed.ParentPost.ID)
+		require.Equal(t, "Framing board", framed.ParentPost.About.DisplayName)
+		require.Nil(t, framed.ParentPost.ParentPost)
+		if withSubject {
+			require.NotNil(t, framed.Subject)
+			require.Equal(t, framing, framed.Subject.ID)
 		}
 		node := nodes[postCreated]
 		require.Nil(t, node.ParentPost, "a post subject has no Activity.parentPost")
