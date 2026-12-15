@@ -100,67 +100,63 @@ func (s VCIngestions) ingestionSpaces(ctx context.Context, source uuid.UUID, cap
 	if capture.remaining < 1 {
 		return nil, ErrVCIngestionLimit
 	}
-	capture.remaining-- // The source is already counted when we read its page.
-	spaces := []uuid.UUID{source}
-	parents := make([]uuid.UUID, 0)
-	var after *string
-	for len(spaces) > 0 {
-		root := spaces[0]
-		// Only the first page includes the already charged root. Size the page
-		// within the remaining budget; the reader probes one extra key.
-		first := capture.remaining
-		if after == nil {
-			first++
+	capture.remaining--
+	page, err := s.Reader.Page(ctx, capture.query(SubtreeQuery{Root: source, IncludeRoot: true, RequireRoot: true}), 1, nil)
+	if err != nil {
+		return nil, err
+	}
+	if page == nil {
+		return nil, domain.ErrNotFound
+	}
+	header := page.Headers[source]
+	// An owned knowledge base is a container with no description field.
+	if header == nil || (header.Type == "space" && !header.CanReadField("description")) {
+		return nil, domain.ErrNotFound
+	}
+	if header.Type == "space" {
+		if err := capture.append(header); err != nil {
+			return nil, err
 		}
-		page, err := s.Reader.Page(ctx, capture.query(SubtreeQuery{Root: root, IncludeRoot: true, RequireRoot: true, MaxDepth: 1,
-			Types: []string{"space", "knowledge_base"}}), min(SpacesPageSize, first), after)
+	}
+	parents, frontier := []uuid.UUID{source}, []uuid.UUID{source}
+	for len(frontier) > 0 {
+		// Probe the entire frontier together, including empty branches at the limit.
+		keys, err := s.Repository.ReadCaptureSpaceKeys(ctx, frontier, capture.remaining+1)
 		if err != nil {
 			return nil, err
 		}
-		if page == nil {
-			return nil, domain.ErrNotFound
+		if len(keys) > capture.remaining {
+			return nil, ErrVCIngestionLimit
 		}
-		if after == nil {
-			header := page.Headers[root]
-			// An owned knowledge base is a container with no description field.
-			if header == nil || (header.Type == "space" && !header.CanReadField("description")) {
-				return nil, domain.ErrNotFound
-			}
-			parents = append(parents, root)
-			if header.Type == "space" {
-				if err := capture.append(header); err != nil {
-					return nil, err
-				}
-			}
+		capture.remaining -= len(keys)
+		if len(keys) == 0 {
+			break
 		}
-		spaces = append(spaces, capture.spaceChildren(page, root)...)
-		if page.HasNext {
-			if capture.remaining == 0 {
-				return nil, ErrVCIngestionLimit
-			}
-			after = &page.Rows[len(page.Rows)-1].Cursor
-		} else {
-			spaces = spaces[1:]
-			after = nil
+		listing, err := s.Reader.Repository.ReadSubtreePage(ctx, capture.query(SubtreeQuery{IDs: keys}), nil, nil, len(keys))
+		if err != nil {
+			return nil, err
 		}
+		frontier, err = capture.spaceChildren(listing, keys)
+		if err != nil {
+			return nil, err
+		}
+		parents = append(parents, frontier...)
 	}
 	return parents, nil
 }
 
-func (c *ingestionCapture) spaceChildren(page *SubtreePage, root uuid.UUID) []uuid.UUID {
-	children := make([]uuid.UUID, 0)
-	for _, row := range page.Rows {
-		if row.ID == root {
-			continue
-		}
-		// Metadata-visible spaces consume work even if their content is
-		// excluded. Only readable children become new parents.
-		c.remaining--
-		if child := page.Headers[row.ID]; child != nil && child.Has("READ") {
-			children = append(children, row.ID)
+func (c *ingestionCapture) spaceChildren(page *SubtreeListing, keys []uuid.UUID) ([]uuid.UUID, error) {
+	children := make([]uuid.UUID, 0, len(keys))
+	for _, id := range keys {
+		// Unreadable candidates consume work but never become traversal parents.
+		if child := page.Headers[id]; child != nil && child.Has("READ") {
+			if err := c.append(child); err != nil {
+				return nil, err
+			}
+			children = append(children, id)
 		}
 	}
-	return children
+	return children, nil
 }
 
 func ingestionDocument(header *NodeHeader) VCIngestionDocument {
