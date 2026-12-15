@@ -158,7 +158,7 @@ All sends go through `NativeMessageService` (`internal/app/native_message_write.
 
 - A reply names its target in `relation_id` with relation kind `reply`. The target must be an unredacted `text` or `media` message in the same room.
 - A threaded reply also sets `reply_root_id`. The root must be a top-level `text` or `media` message of the same room; a composite foreign key keeps a root and its replies in one room.
-- An edit is a `replace` record pointing at the original. Only the sender can edit, only `text` messages can be edited, and a redacted message cannot be edited. Readers receive the original event with the latest replacement bundled.
+- An edit is a `replace` record pointing at the original. Only the sender can edit, only `text` messages can be edited, and a redacted message cannot be edited. Single-event reads (`/context`, `/event`) bundle the newest unredacted replacement in `unsigned.m.relations.m.replace`; timelines (`/sync`, `/messages`) carry every edit as its own event. An edit whose new body is blank after trimming is refused (`M_INVALID_PARAM`).
 
 ### Reactions
 
