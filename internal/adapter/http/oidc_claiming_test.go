@@ -56,6 +56,8 @@ func TestOIDCFreshLoginRetiresOnlyItsSubjectsClaimingClientFamiliesBeforeAccept(
 	liveFamily := uuid.New()
 	h.consent("live", app.HydraConsentRequest{ConsentRequestID: liveFamily, Subject: subject, Client: client,
 		RequestedScope: []string{apiScope, devPrefix + "LIVE"}})
+	require.Equal(t, http.StatusNoContent, h.hook("element-web", "authorization_code", subject, nil,
+		[]string{apiScope, devPrefix + "LIVE"}, []string{matrixAud}, liveFamily).status)
 	h.hydra.family(subject, liveFamily)
 	stale := []app.DeviceGrant{
 		h.claimAfterLostConsentReply(ctx, "pending-one", "element-web", subject, "STALE_1"),
@@ -191,4 +193,111 @@ func TestOIDCFreshLoginRefusesMissingIdentityServiceBeforeRetirement(t *testing.
 	require.Equal(t, "device client unavailable", h.hydra.rejected["fresh"].Description)
 	require.NotContains(t, h.hydra.accepted, "fresh")
 	require.Empty(t, h.hydra.deleted)
+}
+
+// grantOf reads what Hydra granted at consent: the scopes and audience the token hook receives on refresh.
+func (h *oidcHarness) grantOf(challenge string) (scopes, audience []string) {
+	h.t.Helper()
+	accepted := h.hydra.accepted[challenge]
+	require.NotNil(h.t, accepted, "consent %s was accepted", challenge)
+	for _, v := range accepted["grant_scope"].([]any) {
+		scopes = append(scopes, v.(string))
+	}
+	for _, v := range accepted["grant_access_token_audience"].([]any) {
+		audience = append(audience, v.(string))
+	}
+	return scopes, audience
+}
+
+func (h *oidcHarness) liveDevices(ctx context.Context, subject, actor uuid.UUID) []string {
+	h.t.Helper()
+	ids, err := h.store.LiveMatrixDeviceIDs(app.WithActor(ctx, app.ActorContext{Requester: actor, Effective: actor, KratosID: subject}))
+	require.NoError(h.t, err)
+	return ids
+}
+
+func TestOIDCDeviceIsLiveAndListedOnlyAfterTheCodeExchange(t *testing.T) {
+	h := newOIDCHarness(t)
+	ctx := context.Background()
+	require.NoError(t, h.svc.EnsureProvisioned(ctx))
+	registered, err := h.svc.Register(ctx, elementXRegistration())
+	require.NoError(t, err)
+	subject, _ := h.user("exchange@example.test")
+	actor, err := h.identity.Linked(ctx, subject)
+	require.NoError(t, err)
+	client := h.storedClient(registered.ClientID)
+	signIn := func(challenge, device string) (uuid.UUID, []string, []string) {
+		t.Helper()
+		family, requested := uuid.New(), []string{apiScope, devPrefix + device}
+		res := h.confirmConsent(challenge, app.HydraConsentRequest{ConsentRequestID: family, Subject: subject, Client: client,
+			RequestedScope: requested}, "continue")
+		require.Equal(t, http.StatusFound, res.status, string(res.body))
+		return family, requested, []string{matrixAud}
+	}
+	state := func(device string) app.DeviceGrantState {
+		t.Helper()
+		grant, err := h.store.DeviceGrants().DeviceGrant(h.deviceContext(ctx), actor, device)
+		require.NoError(t, err)
+		return grant.State
+	}
+
+	signIn("abandoned", "ABANDONED") // Continue pressed; the app never exchanges the code
+	require.Equal(t, app.DeviceGrantClaiming, state("ABANDONED"))
+	require.Empty(t, h.liveDevices(ctx, subject, actor), "an abandoned sign-in lists no device")
+
+	family, scopes, audience := signIn("completed", "COMPLETED")
+	require.Empty(t, h.liveDevices(ctx, subject, actor), "nothing is listed before the exchange")
+	exchange := func() int {
+		return h.hook(registered.ClientID, "authorization_code", subject, nil, scopes, audience, family).status
+	}
+	granted, _ := h.grantOf("completed")
+	require.Equal(t, http.StatusNoContent, exchange())
+	require.Equal(t, app.DeviceGrantLive, state("COMPLETED"))
+	require.Equal(t, []string{"COMPLETED"}, h.liveDevices(ctx, subject, actor), "only the completed sign-in is listed")
+	require.Equal(t, http.StatusNoContent, exchange(), "a repeated exchange leaves the live family as it is")
+	require.Equal(t, http.StatusNoContent, h.hook(registered.ClientID, "refresh_token", subject, nil, granted, audience).status,
+		"refresh is unchanged")
+	require.Equal(t, app.DeviceGrantClaiming, state("ABANDONED"))
+
+	grant, err := h.store.DeviceGrants().DeviceGrant(h.deviceContext(ctx), actor, "COMPLETED")
+	require.NoError(t, err)
+	require.NoError(t, h.store.DeviceGrants().MarkDeviceGrantRevoked(h.deviceContext(ctx), *grant))
+	require.Equal(t, http.StatusForbidden, exchange(), "a revoked family is never made live again")
+	require.Empty(t, h.liveDevices(ctx, subject, actor))
+}
+
+// Registered clients share one client id per app version, so the same user signing in with the same app on two
+// devices is the same subject and client: a second fresh sign-in, started before the first one's code is exchanged,
+// retires the first claim, and the first exchange is then denied. The second device signs in normally.
+func TestOIDCSecondFreshSignInOfTheSameAppRetiresAnUnexchangedClaim(t *testing.T) {
+	h := newOIDCHarness(t)
+	ctx := context.Background()
+	require.NoError(t, h.svc.EnsureProvisioned(ctx))
+	registered, err := h.svc.Register(ctx, elementXRegistration())
+	require.NoError(t, err)
+	subject, cookie := h.user("two-devices@example.test")
+	actor, err := h.identity.Linked(ctx, subject)
+	require.NoError(t, err)
+	client := h.storedClient(registered.ClientID)
+	consent := func(challenge, device string) (uuid.UUID, []string, []string) {
+		t.Helper()
+		family, requested := uuid.New(), []string{apiScope, devPrefix + device}
+		res := h.confirmConsent(challenge, app.HydraConsentRequest{ConsentRequestID: family, Subject: subject, Client: client,
+			RequestedScope: requested}, "continue")
+		require.Equal(t, http.StatusFound, res.status, string(res.body))
+		h.hydra.family(subject, family)
+		return family, requested, []string{matrixAud}
+	}
+
+	firstFamily, firstScopes, firstAudience := consent("first-phone", "PHONE_ONE")
+	h.hydra.logins["second-phone-login"] = app.HydraLoginRequest{Client: client}
+	require.Equal(t, http.StatusFound, h.do(http.MethodGet, "/api/oidc/login?login_challenge=second-phone-login", cookie, nil).status)
+	secondFamily, secondScopes, secondAudience := consent("second-phone", "PHONE_TWO")
+
+	require.Equal(t, http.StatusForbidden,
+		h.hook(registered.ClientID, "authorization_code", subject, nil, firstScopes, firstAudience, firstFamily).status,
+		"the first phone's exchange, after the second fresh sign-in, is denied")
+	require.Equal(t, http.StatusNoContent,
+		h.hook(registered.ClientID, "authorization_code", subject, nil, secondScopes, secondAudience, secondFamily).status)
+	require.Equal(t, []string{"PHONE_TWO"}, h.liveDevices(ctx, subject, actor))
 }

@@ -496,9 +496,6 @@ func (s *OIDCProvider) Consent(ctx context.Context, challenge string, confirmed 
 		accept.Remember, accept.RememberFor = false, 0
 	}
 	redirect, err := s.Hydra.AcceptConsent(ctx, challenge, accept)
-	if err == nil {
-		err = s.promoteAccepted(ctx, device)
-	}
 	if err != nil {
 		return "", fmt.Errorf("consent %s: %w", challenge, err)
 	}
@@ -543,14 +540,30 @@ func tokenClaims(claims map[string]any, acr string, device *DeviceGrant) HydraSe
 	return HydraSessionIn{AccessToken: access, IDToken: id}
 }
 
-// promoteAccepted marks a claimed device family live once the provider accepted it; an unaccepted claim stays
-// claiming and never authorizes the device.
-func (s *OIDCProvider) promoteAccepted(ctx context.Context, device *DeviceGrant) error {
-	if device == nil || device.State != DeviceGrantClaiming {
-		return nil
+// promoteExchanged marks the device family a consent claimed live at its authorization-code exchange: a device is
+// live and listed only once the client holds a token for it, as MAS creates the device at the code exchange
+// (matrix-authentication-service v1.31.0, crates/handlers/src/oauth2/token.rs:529-605). A sign-in abandoned after
+// consent stays claiming and never authorizes or lists the device. A revoked or foreign family denies the exchange.
+func (s *OIDCProvider) promoteExchanged(ctx context.Context, row *OIDCClientRow, in *HydraHookRequest) error {
+	actor, err := s.linkedTokenActor(ctx, in.Session.IDToken.Subject)
+	if err != nil {
+		return err
 	}
-	ctx = WithActor(ctx, ActorContext{Requester: device.RequesterID, Effective: device.EffectiveID})
-	return s.Devices.PromoteDeviceGrant(ctx, *device)
+	// At the code exchange Hydra sends the authorization's requested scopes; it adds the granted ones only after the
+	// hook (fosite flow_authorize_code_token.go:63 and :132 in Hydra v26.2.0), so the declared rule rebuilds the grant.
+	grant, why := row.Consent.grant(in.Request.RequestedScopes)
+	device, ok := row.Consent.device(grant)
+	family, _ := uuid.Parse(fmt.Sprint(in.Session.Extra[ClaimConsentRequestID]))
+	if why != "" || !ok || family == uuid.Nil {
+		return fmt.Errorf("exchange without its device or consent family: %w", ErrTokenDenied)
+	}
+	g := DeviceGrant{DeviceGrantRef: DeviceGrantRef{ClientID: row.Client.ClientID, ConsentRequestID: family},
+		RequesterID: actor, EffectiveID: actor, DeviceID: device}
+	err = s.Devices.PromoteDeviceGrant(WithActor(ctx, ActorContext{Requester: actor, Effective: actor}), g)
+	if errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrInvalid) { // another family, or the terminal revoked
+		return fmt.Errorf("device grant is revoked or of another family: %w", ErrTokenDenied)
+	}
+	return err
 }
 
 // claimDevice records a device grant's family as claiming before the provider accepts it:

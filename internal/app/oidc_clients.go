@@ -226,6 +226,7 @@ type HydraHookRequest struct {
 	Request struct {
 		ClientID        string   `json:"client_id"`
 		GrantTypes      []string `json:"grant_types"`
+		RequestedScopes []string `json:"requested_scopes"`
 		GrantedScopes   []string `json:"granted_scopes"`
 		GrantedAudience []string `json:"granted_audience"`
 	} `json:"request"`
@@ -284,11 +285,13 @@ func (s *OIDCProvider) Hook(ctx context.Context, in *HydraHookRequest) (*HydraSe
 	if slices.Contains(in.Request.GrantTypes, "refresh_token") {
 		return s.refreshGrant(ctx, row, in)
 	}
-	if !slices.Contains(row.Claims, ClaimActorID) {
-		if row.Consent.DevicePrefix != "" {
-			_, err = s.linkedTokenActor(ctx, in.Session.IDToken.Subject)
+	if row.Consent.DevicePrefix != "" {
+		if err := s.promoteExchanged(ctx, row, in); err != nil {
+			return nil, err
 		}
-		return nil, err
+	}
+	if !slices.Contains(row.Claims, ClaimActorID) {
+		return nil, nil
 	}
 	actor, _ := in.Session.Extra[ClaimActorID].(uuid.UUID)
 	return nil, s.admitTokenGrant(ctx, in, actor)
