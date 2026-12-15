@@ -438,7 +438,11 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  FROM shown p JOIN read_field_type f ON f.entity_type=p.entity_type AND f.page CROSS JOIN input i
  UNION SELECT r.id,unnest(CASE WHEN r.ref='actor' AND 'privileges'=ANY(sqlc.narg(actor_fields)::text[])
   OR r.entity_type='post' AND 'post.can.privileges'=ANY(sqlc.arg(can)::text[])
-  THEN enum_range(NULL::public.authz_privilege) ELSE '{READ,READ_META}'::public.authz_privilege[] END)
+  THEN enum_range(NULL::public.authz_privilege)
+  -- Explicit late actor keys need READ_META for identity; selected fields add their declared privileges.
+  WHEN r.ref='actor' AND EXISTS(SELECT FROM input i WHERE r.id=ANY(i.actors))
+   AND NOT EXISTS(SELECT FROM face_declaration d WHERE d.entity_type=r.entity_type AND d.read_meta_fields IS NOT NULL)
+  THEN '{READ_META}'::public.authz_privilege[] ELSE '{READ,READ_META}'::public.authz_privilege[] END)
  FROM refs r WHERE r.ref NOT IN ('child','room_ref')
   OR r.entity_type='post' AND 'post.can.privileges'=ANY(sqlc.arg(can)::text[])
 

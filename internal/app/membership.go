@@ -43,12 +43,19 @@ func AdmitMembershipGrants(ctx context.Context, tx MembershipGrantAdmission, act
 	}
 	for _, placement := range placements {
 		row, ok := usage[placement.Resource]
-		if !ok {
-			return domain.ErrForbidden
+		if err := row.check(ok); err != nil {
+			return err
 		}
-		if row.Limited && row.Usage >= int64(row.Limit) {
-			return errors.Join(kind.ErrRoleCapacity, domain.ErrConflict)
-		}
+	}
+	return nil
+}
+
+func (usage MembershipRoleUsage) check(admitted bool) error {
+	if !admitted {
+		return domain.ErrForbidden
+	}
+	if usage.Limited && usage.Usage >= int64(usage.Limit) {
+		return errors.Join(kind.ErrRoleCapacity, domain.ErrConflict)
 	}
 	return nil
 }

@@ -2,12 +2,15 @@ package graphql_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -22,6 +25,7 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	deploymentconfig "github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/testkit"
 )
 
 // The seed rows are staged only in this test database until the paired fold.
@@ -397,4 +401,338 @@ func TestPostStatementRunsOncePerReadOnlyWhenSelected(t *testing.T) {
 		"the shared page admits the body, and one Post statement reads its extra fields")
 	template("counted-template-b")
 	require.Equal(t, one, statements(templates, map[string]any{"scope": f.space}), "a second post template costs no statement")
+}
+
+// A poll names its voters only where its results show them: full detail, to a reader the visibility setting lets see
+// results and who holds platform READ_USERS. Counts and percentages never widen that.
+func TestPollNamesItsVotersOnlyUnderFullDetail(t *testing.T) {
+	f := newSpaceWritesFixture(t)
+	ctx := t.Context()
+	var space, poll, set, yes, no uuid.UUID
+	// a space anyone may read, so that an anonymous reader, who holds no platform READ_USERS, reaches the poll
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Open polls',$2::jsonb,$3,$4)`, "open-"+uuid.NewString()[:12],
+		strings.Replace(spaceWriteFacts, `"parent_rights_policy":"closed"`, `"parent_rights_policy":"inherit"`, 1), f.hostAccount, f.admin).Scan(&space))
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind) SELECT create_entity_with_profile('post',$1,'voters-poll','Voters poll',NULL,NULL,$2),'poll' RETURNING id`,
+		space, f.admin).Scan(&poll))
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO choice_set(attribute_type_id,owner_entity_id,name,settings)
+	 SELECT a.id,$1,'default','{"question":"Which?"}' FROM attribute_type a WHERE a.namespace='core' AND a.name='poll_option' RETURNING id`, poll).Scan(&set))
+	for _, o := range []struct {
+		value  string
+		order  int
+		id     *uuid.UUID
+		voters []uuid.UUID
+	}{{"Yes", 0, &yes, []uuid.UUID{f.admin, f.member}}, {"No", 1, &no, nil}} {
+		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO choice(choice_set_id,value,sort_order,created_by) SELECT $1,$2,$3,$4 RETURNING id`,
+			set, o.value, o.order, f.admin).Scan(o.id))
+		for _, voter := range o.voters {
+			_, err := f.pool.Exec(ctx, `INSERT INTO label(entity_id,value_id,actor_id) VALUES($1,$2,$3)`, poll, *o.id, voter)
+			require.NoError(t, err)
+		}
+	}
+	type option struct {
+		Value      string
+		Votes      *int
+		Percentage *int
+		Voters     []struct {
+			ID    uuid.UUID
+			About struct{ DisplayName string }
+		}
+	}
+	const options = `content { ... on PollContent { options { value votes percentage voters { id about { displayName } } } } }`
+	decode := func(raw json.RawMessage) []option {
+		var post struct {
+			Content struct{ Options []option }
+		}
+		require.NoError(t, json.Unmarshal(raw, &post))
+		require.Len(t, post.Content.Options, 2)
+		return post.Content.Options
+	}
+	node := func(caller uuid.UUID) []option {
+		r := f.do(t, caller, `query($id: UUID!) { node(id: $id) { id ... on Post { `+options+` } } }`, map[string]any{"id": poll})
+		require.Empty(t, r.Errors)
+		return decode(r.Data["node"])
+	}
+	post := func(caller uuid.UUID) []option {
+		r := f.do(t, caller, `query($id: UUID!) { post(id: $id) { id `+options+` } }`, map[string]any{"id": poll})
+		require.Empty(t, r.Errors)
+		return decode(r.Data["post"])
+	}
+	tree := func(caller uuid.UUID) []option {
+		r := f.do(t, caller, `query($root: UUID!) { subtree(root: $root, maxDepth: 1, types: ["post"]) { edges { node { id ... on Post { `+options+` } } } } }`,
+			map[string]any{"root": space})
+		require.Empty(t, r.Errors)
+		var page struct {
+			Edges []struct{ Node json.RawMessage }
+		}
+		require.NoError(t, json.Unmarshal(r.Data["subtree"], &page))
+		for _, edge := range page.Edges {
+			var id struct{ ID uuid.UUID }
+			require.NoError(t, json.Unmarshal(edge.Node, &id))
+			if id.ID == poll {
+				return decode(edge.Node)
+			}
+		}
+		require.Fail(t, "the poll is not in the space's subtree")
+		return nil
+	}
+	settings := func(visibility, detail string) {
+		_, err := f.pool.Exec(ctx, `UPDATE choice_set SET settings=jsonb_build_object('question','Which?','results_visibility',$2::text,'results_detail',$3::text) WHERE id=$1`,
+			set, visibility, detail)
+		require.NoError(t, err)
+	}
+	named := func(o option) []uuid.UUID {
+		ids := make([]uuid.UUID, 0, len(o.Voters))
+		for _, voter := range o.Voters {
+			ids = append(ids, voter.ID)
+		}
+		return ids
+	}
+	for name, read := range map[string]func(uuid.UUID) []option{"node": node, "post": post, "subtree": tree} {
+		// the declared defaults are visible results in full detail: the poll a client creates with voter avatars on
+		_, err := f.pool.Exec(ctx, `UPDATE choice_set SET settings='{"question":"Which?"}' WHERE id=$1`, set)
+		require.NoError(t, err)
+		shown := read(f.subAdmin)
+		require.ElementsMatch(t, []uuid.UUID{f.admin, f.member}, named(shown[0]), name)
+		require.ElementsMatch(t, []string{"admin", "member"}, []string{shown[0].Voters[0].About.DisplayName, shown[0].Voters[1].About.DisplayName},
+			"%s: a voter comes with the face fields selected under it", name)
+		require.NotNil(t, shown[1].Voters, name)
+		require.Empty(t, shown[1].Voters, name)
+		require.Equal(t, 2, *shown[0].Votes, name)
+
+		for _, detail := range []string{"count", "percentage"} {
+			settings("visible", detail)
+			for _, o := range read(f.admin) {
+				require.Nil(t, o.Voters, "%s: %s detail names no voter, to a voter and the post's author either", name, detail)
+			}
+			require.Equal(t, detail == "count", read(f.admin)[0].Votes != nil, name)
+			require.Equal(t, detail == "percentage", read(f.admin)[0].Percentage != nil, name)
+		}
+
+		for _, visibility := range []string{"hidden", "total-only"} {
+			settings(visibility, "full")
+			for _, o := range read(f.subAdmin) {
+				require.Nil(t, o.Voters, "%s: %s results name no voter before the reader votes", name, visibility)
+				require.Nil(t, o.Votes, name)
+			}
+			require.ElementsMatch(t, []uuid.UUID{f.admin, f.member}, named(read(f.member)[0]), "%s: %s results show once the reader voted", name, visibility)
+		}
+
+		settings("visible", "full")
+		anonymous := read(uuid.Nil)
+		require.Equal(t, 2, *anonymous[0].Votes, "%s: an anonymous reader still sees the tally", name)
+		for _, o := range anonymous {
+			require.Nil(t, o.Voters, "%s: a reader without platform READ_USERS is told no voter", name)
+		}
+	}
+
+	_, err := f.pool.Exec(ctx, `DELETE FROM label WHERE entity_id=$1 AND value_id=$2`, poll, yes)
+	require.NoError(t, err)
+	for _, o := range node(f.subAdmin) {
+		require.NotNil(t, o.Voters, "an allowed poll with no votes has an empty list for each option")
+		require.Empty(t, o.Voters)
+	}
+	assertPollVoterBudget(t, f, poll, yes)
+}
+
+func assertPollVoterBudget(t *testing.T, f *spaceWritesFixture, poll, option uuid.UUID) {
+	t.Helper()
+	ctx := t.Context()
+	trace := &pollFaceTrace{}
+	cfg := f.pool.Config().Copy()
+	cfg.ConnConfig.Tracer = trace
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	source := pgscope.New(pool)
+	store := postgres.NewStore(source, deploymentconfig.DefaultCorePolicy())
+	registry, err := postgres.LoadRegistryDeclarations(ctx, source, kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
+	reader := &app.SubtreeService{Repository: store, Faces: store}
+	boot := &app.BootService{Repository: store, Reader: reader}
+	f.handler = graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(),
+		Resolvers: &resolver.Resolver{Svc: &app.Services{Boot: boot, Subtree: reader}}}), true, false)
+
+	const document = `query($id:UUID!,$voters:Boolean!){node(id:$id){... on Post{
+	  contentKind author{id about{displayName}}
+	  content{... on PollContent{options{votes voters @include(if:$voters){id about{displayName}}}}}
+	}}}`
+	request := func(voters bool) spaceWriteResponse {
+		trace.statements = nil
+		answer := f.do(t, f.subAdmin, document, map[string]any{"id": poll, "voters": voters})
+		require.Empty(t, answer.Errors)
+		return answer
+	}
+	addVote := func(voter uuid.UUID) {
+		_, err := f.pool.Exec(ctx, `INSERT INTO label(entity_id,value_id,actor_id) VALUES($1,$2,$3)`, poll, option, voter)
+		require.NoError(t, err)
+	}
+
+	addVote(f.admin) // author already on the post's page
+	request(false)   // warm the connection's codecs before pinning statement counts
+	without := request(false)
+	baseline := trace.demands(t, f.pool, f.subAdmin)
+	known := request(true)
+	require.Contains(t, string(known.Data["node"]), `"voters":[{"id":"`+f.admin.String())
+	require.Equal(t, 3, without.Extensions.SQLQueries)
+	require.Equal(t, without.Extensions.SQLQueries, known.Extensions.SQLQueries)
+	require.NotContains(t, baseline, "ReadKeyedFaces")
+	require.Contains(t, baseline, "ReadPlainPostFace")
+	require.Zero(t, baseline["ReadPlainPostFace"])
+	baseline["ReadPollPage"] = baseline["ReadSubtreePage"] + 1 // the shared platform READ_USERS demand
+	delete(baseline, "ReadSubtreePage")
+	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
+
+	addVote(f.member) // a voter the page did not already read
+	late := request(true)
+	require.Contains(t, string(late.Data["node"]), f.member.String())
+	require.Equal(t, without.Extensions.SQLQueries, late.Extensions.SQLQueries)
+	baseline["ReadPollPage"]++ // only the missing voter's READ_META, in the same page read
+	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
+	assertPollFaceReadBudget(t, f, document, "poll voter faces with one voter already on the page", late.Extensions.SQLQueries, request)
+	assertParentReactionFaceBudget(t, f, trace)
+}
+
+func assertParentReactionFaceBudget(t *testing.T, f *spaceWritesFixture, trace *pollFaceTrace) {
+	t.Helper()
+	ctx := t.Context()
+	var parent, child uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,response_kind)
+	 SELECT create_entity_with_profile('post',$1,'reaction-parent','Reaction parent',NULL,NULL,$2),'text','text' RETURNING id`,
+		f.space, f.admin).Scan(&parent))
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind)
+	 SELECT create_entity_with_profile('post',$1,'reaction-response','Reaction response',NULL,NULL,$2),'text' RETURNING id`,
+		parent, f.admin).Scan(&child))
+	addReaction := func(actor uuid.UUID) {
+		tag, err := f.pool.Exec(ctx, `INSERT INTO label(entity_id,value_id,actor_id)
+		 SELECT $1,c.id,$2 FROM choice c JOIN choice_set cs ON cs.id=c.choice_set_id
+		 JOIN attribute_type a ON a.id=cs.attribute_type_id
+		 WHERE cs.owner_entity_id=platform_id() AND a.namespace='core' AND a.name='reaction' AND c.value='heart'`, parent, actor)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+	}
+	addReaction(f.admin)
+
+	const document = `query($id:UUID!,$names:Boolean!){node(id:$id){... on Post{
+	  author{id about{displayName}}
+	  parentPost{
+	    reactions{total reactors @include(if:$names){actor{id about{displayName}}}}
+	  }
+	}}}`
+	request := func(names bool) spaceWriteResponse {
+		trace.statements = nil
+		answer := f.do(t, f.subAdmin, document, map[string]any{"id": child, "names": names})
+		require.Empty(t, answer.Errors)
+		return answer
+	}
+	checkActors := func(answer spaceWriteResponse, reactors []uuid.UUID) {
+		t.Helper()
+		var childFace struct {
+			ParentPost struct {
+				Reactions struct {
+					Reactors []struct{ Actor struct{ ID uuid.UUID } }
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(answer.Data["node"], &childFace))
+		parent := childFace.ParentPost
+		actualReactors := make([]uuid.UUID, 0, len(parent.Reactions.Reactors))
+		for _, reactor := range parent.Reactions.Reactors {
+			actualReactors = append(actualReactors, reactor.Actor.ID)
+		}
+		require.ElementsMatch(t, reactors, actualReactors)
+	}
+
+	without := request(false)
+	baseline := trace.demands(t, f.pool, f.subAdmin)
+	require.Equal(t, 5, without.Extensions.SQLQueries)
+	require.NotContains(t, baseline, "ReadKeyedFaces")
+	require.Zero(t, baseline["ReadPlainPostFace"])
+	known := request(true)
+	checkActors(known, []uuid.UUID{f.admin})
+	require.Equal(t, without.Extensions.SQLQueries, known.Extensions.SQLQueries)
+	baseline["ReadPlainPostFace"]++ // both passes reuse a single READ_USERS verdict
+	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
+
+	addReaction(f.stranger)
+	late := request(true)
+	checkActors(late, []uuid.UUID{f.admin, f.stranger})
+	require.Equal(t, without.Extensions.SQLQueries+1, late.Extensions.SQLQueries)
+	baseline["ReadKeyedFaces"] = 1 // the missing actor contributes one READ_META
+	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
+	assertPollFaceReadBudget(t, f, document, "late parent reactors", late.Extensions.SQLQueries, request)
+}
+
+func assertPollFaceReadBudget(t *testing.T, f *spaceWritesFixture, document, label string, statements int, request func(bool) spaceWriteResponse) {
+	t.Helper()
+	testkit.AnalyzeBeforeBudget(t, f.pool)
+	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
+	for range cap(samples) {
+		start := time.Now()
+		timed := request(true)
+		require.Equal(t, statements, timed.Extensions.SQLQueries)
+		samples = append(samples, testkit.BudgetSample{SQLQueries: timed.Extensions.SQLQueries,
+			SQLControls: timed.Extensions.SQLControls, Elapsed: time.Since(start)})
+	}
+	testkit.AssertBudget(t, document, label, samples)
+}
+
+type pollFaceTrace struct {
+	postgres.SQLTracer
+	statements []pgx.TraceQueryStartData
+}
+
+func (p *pollFaceTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	p.capture(data)
+	return p.SQLTracer.TraceQueryStart(ctx, conn, data)
+}
+
+func (p *pollFaceTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	p.capture(pgx.TraceQueryStartData{SQL: data.SQL, Args: data.Args})
+	p.SQLTracer.TraceBatchQuery(ctx, conn, data)
+}
+
+func (p *pollFaceTrace) capture(data pgx.TraceQueryStartData) {
+	switch pgscope.StatementName(data.SQL) {
+	case "ReadSubtreePage", "ReadPollPage", "ReadPlainPostFace", "ReadPostFace", "ReadKeyedFaces":
+		p.statements = append(p.statements, data)
+	}
+}
+
+type pollDemandPlan struct {
+	Function string           `json:"Function Name"`
+	Rows     float64          `json:"Actual Rows"`
+	Filtered float64          `json:"Rows Removed by Filter"`
+	Loops    float64          `json:"Actual Loops"`
+	Children []pollDemandPlan `json:"Plans"`
+}
+
+func (p pollDemandPlan) demands() float64 {
+	var count float64
+	switch p.Function {
+	case "authz_evaluate", "authz_evaluate_bound", "authz_native_check":
+		count = (p.Rows + p.Filtered) * p.Loops
+	}
+	for _, child := range p.Children {
+		count += child.demands()
+	}
+	return count
+}
+
+func (p *pollFaceTrace) demands(t *testing.T, pool *pgxpool.Pool, actor uuid.UUID) map[string]float64 {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `SELECT set_config('app.requester',$1,true),set_config('app.actor',$1,true)`, actor.String())
+	require.NoError(t, err)
+	values := map[string]float64{}
+	for _, stmt := range p.statements {
+		var plans []struct{ Plan pollDemandPlan }
+		require.NoError(t, tx.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) "+stmt.SQL, stmt.Args...).Scan(&plans))
+		require.Len(t, plans, 1)
+		values[pgscope.StatementName(stmt.SQL)] += plans[0].Plan.demands()
+	}
+	return values
 }

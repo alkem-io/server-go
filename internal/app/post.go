@@ -189,7 +189,7 @@ type PostReadFields struct {
 	Selected, TaskSelected, DocumentFields              []string
 	ParentSelected                                      []string `json:",omitempty"`
 	ReactionFields                                      []string
-	PollVotes, TagCounts                                bool
+	PollVotes, PollVoters, TagCounts                    bool
 	ContributorRefsOnly                                 bool               `json:"-"`
 	ContributorRelations                                *PlatformSelection `json:"-"`
 	ContributorTypes                                    []string           `json:"-"`

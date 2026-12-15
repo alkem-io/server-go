@@ -101,6 +101,7 @@ type NodeHeader struct {
 }
 
 type NodeDetails struct {
+	PollBallots                 *PollBallots
 	HubSelection                *CatalogueSelection
 	CanJoinActor, CanApplyActor bool
 	SelectedReferences          map[string]*uuid.UUID `json:"-"` // nil value is a projected but masked identity
