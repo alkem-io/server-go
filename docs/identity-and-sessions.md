@@ -43,9 +43,9 @@ The same hook file requires a verified address before a password or passkey logi
 
 Hydra issues every token the platform accepts. It is configured to use JWT access tokens, to enforce PKCE for public clients, and to allow the top-level claims `email`, `email_verified`, `given_name`, `family_name` and `alkemio_actor_id`. Its login, consent and logout URLs and its token hook URL point at core.
 
-### Declared clients
+### Core-managed clients
 
-Core does not accept arbitrary OAuth2 clients. Every client is a declared row: an `oidc.client` setting paired with an `oidc.consent` rule, seeded from `db/seed/attributes/attribute_type.tsv` and read by `internal/adapter/postgres/oidc_clients.go`. A row fixes the client's name, redirect URIs, grant and response types, scope, audience, token lifespans and the claims it receives. Deployment-specific values in a row are written as `{{placeholder}}` and filled from configuration at read time.
+Core declares its web and Matrix clients with an `oidc.client` setting paired with an `oidc.consent` rule. The declarations come from `db/seed/attributes/attribute_type.tsv` and `internal/adapter/postgres/oidc_clients.go`. A row fixes the client's name, redirect URIs, grant and response types, scope, audience, token lifespans and the claims it receives. Deployment-specific values in a row are written as `{{placeholder}}` and filled from configuration at read time.
 
 | Client | Admission | Purpose | Claims |
 |---|---|---|---|
@@ -58,6 +58,10 @@ At startup core creates each provisioned client in Hydra when it is missing and 
 
 The Matrix clients share the `matrix-device` consent rule: a grant must contain the Matrix API scope and exactly one device scope, and the device is recorded as a grant family that can be listed and revoked.
 
+### Deployment-managed clients
+
+Deployments register their clients with Hydra. Core resolves them through Hydra’s private admin API and uses the scopes and audience of the Hydra consent request. Consent supplies the identity profile and includes the actor ID only when the request includes the `alkemio` scope.
+
 ### Core's OIDC endpoints
 
 All are registered in `internal/adapter/http/router.go`.
@@ -65,16 +69,16 @@ All are registered in `internal/adapter/http/router.go`.
 | Endpoint | Caller | Behaviour |
 |---|---|---|
 | `GET /api/oidc/login` | Browser, redirected by Hydra | Reads the browser's Kratos session through Kratos's `sessions/whoami`. With a live session it accepts the login challenge with the Kratos identity as subject and the methods actually used as `amr`. Without one it redirects to the Kratos login flow, which returns here. When Kratos answers that the session still owes its second factor, the redirect asks the login flow for the second step (`aal=aal2`); otherwise the second step is not requested. |
-| `GET /api/oidc/consent` | Browser, redirected by Hydra | Applies the client's declared rule: an undeclared client, scope or audience is rejected; otherwise the declared scopes, audience and claims are granted. There is no consent screen. |
+| `GET /api/oidc/consent` | Browser, redirected by Hydra | Applies the declared rule for Core’s clients and accepts the Hydra grant for deployment-managed clients. |
 | `GET /api/oidc/logout` | Browser, redirected by Hydra | Accepts the logout challenge. |
 | `POST /api/oidc/register` | A stock client | Dynamic client registration limited to the broker rows. Metadata that exactly matches a declared row returns that row's fixed client id; anything else is refused. Unknown fields are refused. |
 | `POST /api/oidc/hook` | Hydra | Token hook, called on code exchange and on refresh. |
 | `POST /api/oidc/revoke` | An OAuth2 client, through the gateway | Token revocation (see [Token revocation](#token-revocation)). Mounted when `HYDRA_PUBLIC_INTERNAL_URL` is set. |
 | `GET /_matrix/client/v1/auth_metadata` | Matrix clients | OAuth2 discovery metadata for Matrix clients. |
 
-Login and consent for a client that receives `alkemio_actor_id` require the Kratos identity to be linked to an active actor (see [Linking an identity to a user](#linking-an-identity-to-a-user)).
+Consent for a client that receives `alkemio_actor_id` requires the Kratos identity to be linked to an actor. Login for Core’s web client also checks that the linked actor is active (see [Linking an identity to a user](#linking-an-identity-to-a-user)).
 
-The token hook answers `204` to keep the token's claims, `200` with replacement claims, or `403` to deny the exchange. On refresh it rechecks that the Hydra client still matches its declaration, that the stored grant is still one the consent rule would give, and that the subject is still linked to an admitted actor. If the linked actor has changed it reissues the claims with the current actor id.
+The token hook answers `204` to keep the token's claims, `200` with replacement claims, or `403` to deny the exchange. On refresh it verifies the Hydra registration. Core’s clients must still match their declaration and consent rule. A grant that carries an actor ID also requires current actor admission. If the linked actor has changed, the hook reissues the claims with the current actor ID.
 
 The gateway does not route `/api/oidc/hook` from the public side. Hydra calls it directly on the private network.
 

@@ -92,6 +92,29 @@ func (q *Queries) NativeMatrixPeerPresence(ctx context.Context, arg NativeMatrix
 	return items, nil
 }
 
+const NotifyMatrixPresence = `-- name: NotifyMatrixPresence :exec
+SELECT pg_notify('native_stream', hint.id::text)
+FROM (
+  SELECT bound_actor() AS id
+  UNION
+  SELECT c.resource_id
+  FROM credential c
+  JOIN room r ON r.id = c.resource_id AND r.kind IN ('direct', 'group')
+  JOIN entity e ON e.id = r.id
+  JOIN entity parent ON parent.id = e.parent_id AND parent.entity_type = 'messaging'
+  WHERE c.actor_id = bound_actor() AND c.resource_type = 'room'
+    AND c.role::text IN ('member', 'admin')
+    AND (c.expires_at IS NULL OR c.expires_at > now())
+) hint
+`
+
+// A waiting sync re-reads presence only when it wakes. Hint the actor's own syncs and each conversation it is a
+// member of: a peer's sync is subscribed to every conversation room it shares with the actor.
+func (q *Queries) NotifyMatrixPresence(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, NotifyMatrixPresence)
+	return err
+}
+
 const ReadMatrixDelivery = `-- name: ReadMatrixDelivery :one
 SELECT value, updated_at FROM entity_actor_attribute
 WHERE entity_id = bound_actor() AND actor_id = bound_actor()
@@ -209,7 +232,7 @@ SET value = COALESCE($1::jsonb, value), updated_at = now()
 WHERE entity_id = bound_actor() AND actor_id = bound_actor()
   AND attribute_type_id = $2::uuid
   AND state_key = $3::uuid::text
-  AND value = $4::jsonb
+  AND value - 'presence' = $4::jsonb - 'presence'
   AND COALESCE(to_timestamp((value->>'expires_at_unix')::double precision),
         updated_at + make_interval(secs => $5::double precision)) > statement_timestamp()
 `
@@ -222,6 +245,8 @@ type UpdateMatrixDeliveryParams struct {
 	IdleSeconds float64
 }
 
+// The compare-and-set guards what a sync delivered, not the presence mode: a sync's set_presence and a presence
+// PUT on the same device both write that mode, and the later writer wins without superseding the other request.
 func (q *Queries) UpdateMatrixDelivery(ctx context.Context, arg UpdateMatrixDeliveryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, UpdateMatrixDelivery,
 		arg.Value,

@@ -239,7 +239,7 @@ func (s *slidingRoutes) read(ctx context.Context, r *http.Request, sess Session,
 		}
 		req.Since = &cursor.ConversationSnapshot
 	}
-	return s.pollSliding(ctx, sess, req, selection, delivery, wait)
+	return s.pollSliding(ctx, sess, req, selection, delivery, wait, cursor.PreferencesHash)
 }
 
 func unknownSlidingPosition() *Error {
@@ -247,7 +247,7 @@ func unknownSlidingPosition() *Error {
 }
 
 func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.ConversationSyncRead,
-	selection *slidingSelection, delivery *syncDelivery, wait time.Duration,
+	selection *slidingSelection, delivery *syncDelivery, wait time.Duration, priorPreferences string,
 ) (map[string]any, error) {
 	var ready, wakeTyping <-chan struct{}
 	if req.Since != nil && wait > 0 {
@@ -274,7 +274,7 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 			return nil, unknownSlidingPosition()
 		}
 		delivery.next.Rooms = delivery.next.Rooms[:0]
-		out, changed, err := s.render(ctx, sess, page, selection, delivery)
+		out, changed, err := s.render(ctx, sess, page, selection, delivery, priorPreferences)
 		if err != nil {
 			return nil, err
 		}
@@ -292,7 +292,7 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 }
 
 func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.ConversationSyncPage,
-	selection *slidingSelection, delivery *syncDelivery,
+	selection *slidingSelection, delivery *syncDelivery, priorPreferences string,
 ) (map[string]any, bool, error) {
 	typists, err := s.slidingTyping(ctx, page.Rooms, selection)
 	if err != nil {
@@ -315,7 +315,8 @@ func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.Conve
 	if err := s.removals(sess, page.Left, rooms, selection, delivery); err != nil {
 		return nil, false, err
 	}
-	pos, err := delivery.seal(ctx, s.Tokens, slidingPosition, conversationCursor{ConversationSnapshot: page.Next})
+	preferences := preferencesHash(page.Preferences)
+	pos, err := delivery.seal(ctx, s.Tokens, slidingPosition, conversationCursor{ConversationSnapshot: page.Next, PreferencesHash: preferences})
 	if err != nil {
 		return nil, false, err
 	}
@@ -324,7 +325,7 @@ func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.Conve
 		return nil, false, err
 	}
 	return map[string]any{"pos": pos, "lists": s.wireLists(selection.windows), "rooms": rooms, "extensions": extensions},
-		len(rooms) != 0 || changed, nil
+		len(rooms) != 0 || changed || preferences != priorPreferences, nil
 }
 
 func (s *slidingRoutes) wireLists(windows map[string]app.SyncListWindow) map[string]any {
