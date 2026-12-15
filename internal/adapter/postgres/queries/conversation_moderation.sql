@@ -44,25 +44,14 @@ SELECT EXISTS(
          ARRAY['GRANT']::public.authz_privilege[],ARRAY['held']::public.authz_subject_match[],ARRAY[sqlc.arg(target)::uuid])
 )::boolean AS can_grant;
 
--- name: RenameGroupConversation :one
--- An empty name clears it. A profile row cannot exist without a name, so clearing removes the row, and only when
--- the row holds nothing else. held names what kept the row: 'avatar', 'topic' or 'other'; it is empty otherwise.
-WITH cleared AS (
-  DELETE FROM profile p WHERE p.entity_id=sqlc.arg(room_id)::uuid AND sqlc.arg(name)::text=''
-    AND jsonb_strip_nulls(to_jsonb(p)-ARRAY['entity_id','display_name','updated_at'])='{}'::jsonb
-  RETURNING p.entity_id
-), renamed AS (
-  INSERT INTO profile(entity_id,entity_type,display_name) SELECT sqlc.arg(room_id)::uuid,'room',sqlc.arg(name)::text WHERE sqlc.arg(name)::text<>''
+-- name: RenameGroupConversation :exec
+-- An empty name clears it; the group keeps its topic and photo.
+WITH renamed AS (
+  INSERT INTO profile(entity_id,entity_type,display_name) VALUES(sqlc.arg(room_id)::uuid,'room',NULLIF(sqlc.arg(name)::text,''))
   ON CONFLICT (entity_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=now()
   RETURNING entity_id
-), touched AS (
-  UPDATE entity SET updated_at=now() WHERE id IN (SELECT entity_id FROM renamed UNION ALL SELECT entity_id FROM cleared)
 )
-SELECT COALESCE((
-  SELECT CASE WHEN p.avatar_file_id IS NOT NULL THEN 'avatar' WHEN p.tagline IS NOT NULL THEN 'topic' ELSE 'other' END
-  FROM profile p WHERE p.entity_id=sqlc.arg(room_id)::uuid AND sqlc.arg(name)::text=''
-    AND NOT EXISTS (SELECT FROM cleared)
-),'')::text AS held;
+UPDATE entity SET updated_at=now() WHERE id IN (SELECT entity_id FROM renamed);
 
 -- name: NotifyConversationUpdate :exec
 SELECT pg_notify(sqlc.arg(wake_channel)::text,sqlc.arg(room_id)::uuid::text);

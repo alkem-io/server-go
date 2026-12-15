@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"unicode/utf8"
 
@@ -21,13 +20,6 @@ const (
 	ConversationBan
 	ConversationUnban
 	ConversationPowerLevels
-)
-
-// A group's photo and topic are stored on the profile row that its name creates, so the name cannot be cleared
-// while either is set.
-var (
-	ErrGroupNameHoldsPhoto = errors.New("remove the group photo before clearing the name")
-	ErrGroupNameHoldsTopic = errors.New("a group with a topic cannot have its name cleared")
 )
 
 type ConversationUpdate struct {

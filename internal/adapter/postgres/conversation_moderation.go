@@ -65,7 +65,7 @@ func (s *BoundStore) authorizeConversationUpdate(ctx context.Context, in app.Con
 func (s *BoundStore) updateConversation(ctx context.Context, in app.ConversationUpdate, direct bool) (app.ConversationUpdateResult, error) {
 	switch in.Change {
 	case app.ConversationRename:
-		return app.ConversationUpdateResult{RoomComputedState: app.RoomComputedState{Name: in.Name}}, s.renameConversation(ctx, in)
+		return app.ConversationUpdateResult{RoomComputedState: app.RoomComputedState{Name: in.Name}}, s.q.RenameGroupConversation(ctx, sqlc.RenameGroupConversationParams{RoomID: in.Room, Name: in.Name})
 	case app.ConversationAvatar:
 		locator, err := s.SetMatrixRoomAvatar(ctx, in.Room, in.Avatar)
 		if err != nil || locator == uuid.Nil {
@@ -86,23 +86,6 @@ func (s *BoundStore) updateConversation(ctx context.Context, in app.Conversation
 	default:
 		return app.ConversationUpdateResult{}, domain.ErrInvalid
 	}
-}
-
-// renameConversation sets the group's name, or clears it when the name is empty. A clear is refused, and nothing
-// is written, while the profile row still holds a photo, a topic or anything else.
-func (s *BoundStore) renameConversation(ctx context.Context, in app.ConversationUpdate) error {
-	held, err := s.q.RenameGroupConversation(ctx, sqlc.RenameGroupConversationParams{RoomID: in.Room, Name: in.Name})
-	switch {
-	case err != nil:
-		return err
-	case held == "avatar":
-		return app.ErrGroupNameHoldsPhoto
-	case held == "topic":
-		return app.ErrGroupNameHoldsTopic
-	case held != "":
-		return domain.ErrInvalid
-	}
-	return nil
 }
 
 func (s *BoundStore) inviteConversationParticipant(ctx context.Context, in app.ConversationUpdate, direct bool) error {

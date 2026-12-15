@@ -124,8 +124,6 @@ func messageError(ctx context.Context, logger *zap.Logger, err error) error {
 	switch {
 	case errors.Is(err, app.ErrFileQuota):
 		return InvalidParam(app.ErrFileQuota.Error())
-	case errors.Is(err, app.ErrGroupNameHoldsPhoto), errors.Is(err, app.ErrGroupNameHoldsTopic):
-		return InvalidParam(err.Error())
 	case errors.Is(err, app.ErrDuplicateReaction):
 		return &Error{Status: http.StatusBadRequest, Code: "M_DUPLICATE_ANNOTATION", Message: "Can't send same reaction twice"}
 	case errors.Is(err, domain.ErrConflict):
