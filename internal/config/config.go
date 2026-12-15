@@ -121,6 +121,19 @@ type NonInteractive struct {
 	TokenTTLS  int
 }
 
+func (n NonInteractive) validate(production bool) error {
+	switch {
+	case production && (n.Enabled || n.SigningKey != ""):
+		return logging.Diagnostic("non-interactive login and its signing key are forbidden in production")
+	case n.Enabled && len(devtoken.DecodeEncodedKey(n.SigningKey)) < 32:
+		return logging.Diagnostic("non-interactive login signing key must decode to at least 32 bytes (hex/base64)")
+	case n.Enabled && (n.TokenTTLS <= 0 || int64(n.TokenTTLS) > int64((1<<63-1)/time.Second)):
+		return logging.Diagnostic("non-interactive login requires a positive token lifetime")
+	default:
+		return nil
+	}
+}
+
 type Bootstrap struct {
 	// DefaultFlowStates provisioned by createSpace in the creation
 	// transaction.
@@ -322,8 +335,8 @@ func validateIdentity(c *Config) error {
 	if !c.Identity.Enabled {
 		return logging.Diagnostic("IDENTITY_ENABLED must be true for core BFF login")
 	}
-	if c.NonInteractive.Enabled {
-		return logging.Diagnostic("non-interactive login is not served by core")
+	if err := c.NonInteractive.validate(c.Server.Production); err != nil {
+		return err
 	}
 	settings := logging.Diagnostic("validate identity settings")
 	// Session cookies carry the signed sid; in production they MUST be
