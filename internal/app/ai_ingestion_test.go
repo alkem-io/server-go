@@ -126,9 +126,11 @@ func TestVCIngestionInputClosesEveryStaleStage(t *testing.T) {
 
 type ingestionSpaceReader struct {
 	SubtreeRepository
+	revisionIngestionRepository
 	root, child uuid.UUID
 	children    []uuid.UUID
 	visited     []uuid.UUID
+	keyCalls    int
 }
 
 func (r *ingestionSpaceReader) WithReadScope(ctx context.Context, read func(context.Context) error) error {
@@ -137,12 +139,9 @@ func (r *ingestionSpaceReader) WithReadScope(ctx context.Context, read func(cont
 
 func (r *ingestionSpaceReader) ReadSubtreePage(_ context.Context, q SubtreeQuery, after *uuid.UUID, _ *string, first int) (*SubtreeListing, error) {
 	r.visited = append(r.visited, q.Root)
-	rows := []uuid.UUID{q.Root}
-	if q.Root == r.root {
-		if r.child != uuid.Nil {
-			rows = append(rows, r.child)
-		}
-		rows = append(rows, r.children...)
+	rows := q.IDs
+	if q.Root != uuid.Nil {
+		rows = []uuid.UUID{q.Root}
 	}
 	if after != nil {
 		at := slices.Index(rows, *after)
@@ -164,6 +163,18 @@ func (r *ingestionSpaceReader) ReadSubtreePage(_ context.Context, q SubtreeQuery
 	return &SubtreeListing{Rows: rows, Headers: headers, RootVisible: true, FiltersValid: true, CursorValid: true, Ended: true}, nil
 }
 
+func (r *ingestionSpaceReader) ReadCaptureSpaceKeys(_ context.Context, parents []uuid.UUID, maxKeys int) ([]uuid.UUID, error) {
+	r.keyCalls++
+	var keys []uuid.UUID
+	if slices.Contains(parents, r.root) {
+		if r.child != uuid.Nil {
+			keys = append(keys, r.child)
+		}
+		keys = append(keys, r.children...)
+	}
+	return keys[:min(len(keys), maxKeys)], nil
+}
+
 func TestVCCapturePagesShallowSpacesWithinSharedBudget(t *testing.T) {
 	for _, children := range []int{500, 999, 1000} {
 		t.Run(fmt.Sprint(children), func(t *testing.T) {
@@ -171,32 +182,34 @@ func TestVCCapturePagesShallowSpacesWithinSharedBudget(t *testing.T) {
 			for i := range r.children {
 				r.children[i] = uuid.New()
 			}
-			service := VCIngestions{Reader: &SubtreeService{Repository: r}}
+			service := VCIngestions{Reader: &SubtreeService{Repository: r}, Repository: r}
 			capture := &ingestionCapture{remaining: ingestionNodeLimit}
 			parents, err := service.ingestionSpaces(t.Context(), r.root, capture)
 			if children == 1000 {
 				require.ErrorIs(t, err, ErrVCIngestionLimit)
 				require.Nil(t, parents)
-				require.Len(t, r.visited, 2, "overflow stops before traversing children")
+				require.Len(t, r.visited, 1, "overflow stops before loading child profiles")
+				require.Equal(t, 1, r.keyCalls)
 				return
 			}
 			require.NoError(t, err)
 			require.Equal(t, append([]uuid.UUID{r.root}, r.children...), parents)
 			require.Len(t, capture.documents, children+1)
 			require.Equal(t, ingestionNodeLimit-children-1, capture.remaining)
-			require.Len(t, r.visited, children+2, "continue the root's siblings, then visit each empty child")
+			require.Len(t, r.visited, 2, "materialize the root and child frontier once each")
+			require.Equal(t, 2, r.keyCalls, "probe the full empty frontier together at the limit")
 		})
 	}
 }
 
 func TestVCIngestionDoesNotTraverseMetadataOnlyDescendants(t *testing.T) {
 	r := &ingestionSpaceReader{root: uuid.New(), child: uuid.New()}
-	s := VCIngestions{Reader: &SubtreeService{Repository: r}}
+	s := VCIngestions{Reader: &SubtreeService{Repository: r}, Repository: r}
 	capture := &ingestionCapture{remaining: ingestionNodeLimit}
 	parents, err := s.ingestionSpaces(t.Context(), r.root, capture)
 	require.NoError(t, err)
 	require.Equal(t, []uuid.UUID{r.root}, parents)
-	require.Equal(t, []uuid.UUID{r.root}, r.visited)
+	require.Equal(t, []uuid.UUID{r.root, uuid.Nil}, r.visited)
 	require.Len(t, capture.documents, 1)
 	require.Equal(t, r.root, capture.documents[0].ID)
 }
@@ -223,7 +236,7 @@ func (revisionIngestionRepository) ReadCapturePosts(_ context.Context, parents [
 func TestVCLinkedInputIncludesSnapshotRevision(t *testing.T) {
 	r := &ingestionSpaceReader{root: uuid.New(), child: uuid.New()}
 	s := VCIngestions{Reader: &SubtreeService{Repository: r}, Repository: revisionIngestionRepository{
-		job: VCIngestionJob{Type: "space", SourceID: &r.root},
+		VCIngestionRepository: r, job: VCIngestionJob{Type: "space", SourceID: &r.root},
 	}}
 	input, err := s.Input(t.Context(), VCIngestionRef{InvocationID: uuid.New(), AgentID: uuid.New()})
 	require.NoError(t, err)
@@ -298,6 +311,10 @@ type budgetIngestionRepository struct {
 	budgets []int
 }
 
+func (*budgetIngestionRepository) ReadCaptureSpaceKeys(context.Context, []uuid.UUID, int) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
 func (r *budgetIngestionRepository) ReadCapturePosts(_ context.Context, _ []uuid.UUID, _ int, remaining *int) ([]PostPage, error) {
 	r.budgets = append(r.budgets, *remaining)
 	page := PostPage{Readable: true}
@@ -328,11 +345,10 @@ func TestVCCaptureSharesWorkAcrossFrontiers(t *testing.T) {
 	require.Equal(t, []int{999, 898, 797}, r.budgets, "the container and hidden keys on prior frontiers stay charged")
 }
 
-// A metadata-visible child still costs a key read even when no content
-// is returned. Its parent appears on each page but only costs one key.
+// A metadata-visible child still costs a key read even when no content is returned.
 func TestVCCaptureChargesMetadataOnlySpace(t *testing.T) {
 	r := &ingestionSpaceReader{root: uuid.New(), child: uuid.New()}
-	service := VCIngestions{Reader: &SubtreeService{Repository: r}}
+	service := VCIngestions{Reader: &SubtreeService{Repository: r}, Repository: r}
 	capture := &ingestionCapture{remaining: 1}
 	_, err := service.ingestionSpaces(t.Context(), r.root, capture)
 	require.ErrorIs(t, err, ErrVCIngestionLimit)
