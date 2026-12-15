@@ -39,6 +39,7 @@ import (
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	coreconfig "github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 // App is the assembled, ready-to-serve collaboration service: the HTTP handler
@@ -101,16 +102,24 @@ func (a *App) startPreviewRecovery(ctx context.Context, deps service.Deps, logge
 	a.closers = append(a.closers, func() { cancel(); <-done })
 	go func() {
 		defer close(done)
-		documents, err := metadata.MissingPreviews(recovery)
-		if err != nil {
-			if recovery.Err() == nil {
-				logger.Error("list missing collaboration previews", zap.Error(err))
+		for recovery.Err() == nil {
+			documents, err := metadata.MissingPreviews(recovery)
+			if err != nil {
+				if recovery.Err() == nil {
+					logger.Error("list missing collaboration previews", logging.ErrorDetails(err))
+				}
+			} else {
+				service.RecoverPreviews(recovery, deps, documents, logger)
+				if recovery.Err() == nil {
+					logger.Info("collaboration preview recovery completed", zap.Int("candidates", len(documents)))
+				}
 			}
-			return
-		}
-		service.RecoverPreviews(recovery, deps, documents, logger)
-		if recovery.Err() == nil {
-			logger.Info("collaboration preview recovery completed", zap.Int("candidates", len(documents)))
+			timer := time.NewTimer(service.PreviewRecoveryInterval)
+			select {
+			case <-recovery.Done():
+			case <-timer.C:
+			}
+			timer.Stop()
 		}
 	}()
 }

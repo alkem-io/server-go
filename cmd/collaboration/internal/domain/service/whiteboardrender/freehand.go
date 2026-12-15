@@ -8,9 +8,10 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strings"
 
 	rough "github.com/d2lang/rough-go"
+
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 type vec = rough.Point
@@ -21,7 +22,10 @@ type strokePoint struct {
 	pressure    float64
 }
 
-func freehandPoints(e savedElement, size float64) []strokePoint {
+const vecBytes = 2 * 8 // two float64 coordinates
+const strokePointBytes = 2*vecBytes + 3*8
+
+func freehandPoints(paint *paintBuffer, e savedElement, size float64) []strokePoint {
 	input := e.Points
 	pressure := func(i int, fallback float64) float64 {
 		if !e.SimulatePressure && i < len(e.Pressures) && e.Pressures[i] >= 0 {
@@ -62,6 +66,7 @@ func freehandPoints(e savedElement, size float64) []strokePoint {
 		if !last && len(adjusted) == 1 && total < size {
 			continue
 		}
+		paint.require(float64(len(adjusted)+1) * strokePointBytes)
 		prev = strokePoint{p: current, v: scale(delta, 1/d), dist: d, total: total, pressure: pressure(i, .5)}
 		adjusted = append(adjusted, prev)
 	}
@@ -72,9 +77,9 @@ func freehandPoints(e savedElement, size float64) []strokePoint {
 }
 
 //nolint:gocyclo // Kept in the pinned algorithm's original order for direct point-for-point comparison.
-func freehandOutline(e savedElement) []vec {
+func freehandOutline(paint *paintBuffer, e savedElement) []vec {
 	size := e.StrokeWidth * 4.25
-	points := freehandPoints(e, size)
+	points := freehandPoints(paint, e, size)
 	if len(points) == 0 || size <= 0 {
 		return nil
 	}
@@ -96,6 +101,10 @@ func freehandOutline(e savedElement) []vec {
 	const pi = math.Pi + .0001
 	var radius float64
 	var left, right []vec
+	checkOutline := func(additional int) {
+		// The final outline copies both sides and adds the two round caps.
+		paint.require(float64(len(points))*strokePointBytes + float64(2*(len(left)+len(right)+additional)+13+29)*vecBytes)
+	}
 	for i, p := range points {
 		isLast := i == len(points)-1
 		if !isLast && points[len(points)-1].total-p.total < 3 {
@@ -113,6 +122,7 @@ func freehandOutline(e savedElement) []vec {
 			turning = dot(p.v, next)
 		}
 		if dot(p.v, prev) < 0 && !wasSharp || turning < 0 {
+			checkOutline(2 * (13 + 1))
 			offset := scale(perp(prev), radius)
 			left = append(left, sweep(p.p, sub(p.p, offset), pi, 13, true, true)...)
 			right = append(right, sweep(p.p, add(p.p, offset), -pi, 13, true, true)...)
@@ -121,6 +131,7 @@ func freehandOutline(e savedElement) []vec {
 			continue
 		}
 		wasSharp = false
+		checkOutline(2)
 		offset := scale(perp(mix(next, p.v, turning)), radius)
 		l, r := sub(p.p, offset), add(p.p, offset)
 		if isLast || i <= 1 || dot(sub(l, pl), sub(l, pl)) > size*size/4 {
@@ -152,10 +163,10 @@ func sweep(center, p vec, angle float64, divisions int, includeFirst, includeLas
 	return out
 }
 
-func paintFreehand(paint *strings.Builder, e savedElement) {
-	out := freehandOutline(e)
+func paintFreehand(paint *paintBuffer, e savedElement) {
+	out := freehandOutline(paint, e)
 	if len(out) == 0 {
-		panic("invalid saved freehand outline")
+		panic(logging.Diagnostic("invalid saved freehand outline"))
 	}
 
 	l, t, r, b := pointBounds(e.Points)

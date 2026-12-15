@@ -25,7 +25,7 @@ func NewMemoMarkdownRouter(read func(context.Context, model.DocumentID) (string,
 }
 
 func MountSavedText(router *chi.Mux, path, contentType string, read func(context.Context, model.DocumentID) (string, error)) {
-	mountSavedRead(router, path, contentType, func(ctx context.Context, id model.DocumentID) ([]byte, error) {
+	mountSavedRead(router, path, contentType, MemoReadTimeout, func(ctx context.Context, id model.DocumentID) ([]byte, error) {
 		body, err := read(ctx, id)
 		return []byte(body), err
 	})
@@ -34,13 +34,13 @@ func MountSavedText(router *chi.Mux, path, contentType string, read func(context
 // MountCurrentReads serves, from each document's current content, a whiteboard as a one-page PDF and a memo as HTML on the private
 // listener, with the memo route's answers and 422 for a memo over legacy's PDF budget.
 func MountCurrentReads(router *chi.Mux, whiteboardPDF, memoHTML func(context.Context, model.DocumentID) ([]byte, error)) {
-	mountSavedRead(router, "/internal/whiteboards/{id}/pdf", "application/pdf", whiteboardPDF)
-	mountSavedRead(router, "/internal/memos/{id}/html", "text/html; charset=utf-8", memoHTML)
+	mountSavedRead(router, "/internal/whiteboards/{id}/pdf", "application/pdf", 0, whiteboardPDF)
+	mountSavedRead(router, "/internal/memos/{id}/html", "text/html; charset=utf-8", MemoReadTimeout, memoHTML)
 }
 
 // mountSavedRead answers one saved-content read, at most two at a time: 400 for an invalid id, 404 unknown, 502 saved content
 // unavailable, 503 busy or failing, never the reader's detail.
-func mountSavedRead(router *chi.Mux, pattern, contentType string, read func(context.Context, model.DocumentID) ([]byte, error)) {
+func mountSavedRead(router *chi.Mux, pattern, contentType string, timeout time.Duration, read func(context.Context, model.DocumentID) ([]byte, error)) {
 	slots := make(chan struct{}, 2)
 	router.Get(pattern, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -59,8 +59,12 @@ func mountSavedRead(router *chi.Mux, pattern, contentType string, read func(cont
 			return
 		}
 
-		ctx, cancel := context.WithTimeout(r.Context(), MemoReadTimeout)
-		defer cancel()
+		ctx := r.Context()
+		if timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
 		body, err := read(ctx, model.DocumentID(documentID.String()))
 		if ctx.Err() != nil {
 			err = ctx.Err()
@@ -68,6 +72,8 @@ func mountSavedRead(router *chi.Mux, pattern, contentType string, read func(cont
 		switch {
 		case errors.Is(err, model.ErrNotFound):
 			ErrorResponse{Error: "document not found"}.Render(w, http.StatusNotFound)
+		case errors.Is(err, service.ErrWhiteboardPDF):
+			ErrorResponse{Error: service.ErrWhiteboardPDF.Error()}.Render(w, http.StatusUnprocessableEntity)
 		case errors.Is(err, service.ErrMemoTooLarge):
 			ErrorResponse{Error: service.ErrMemoTooLarge.Error()}.Render(w, http.StatusUnprocessableEntity)
 		case errors.Is(err, service.ErrSavedContent):

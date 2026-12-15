@@ -352,6 +352,9 @@ The first changed, successful save opens a five-second window; at its end the wo
 
 Every whiteboard preview render reads the stored preview settings (`updateDocument(settings: {previewSettings})`). Auto, the default, draws the full scene. Custom draws the stored coordinates on every preview render. Fixed draws them only when no preview exists, so content saves keep its image. A crop outside the saved export bounds falls back to the full scene. A settings change detaches the preview in the same transaction, and Core then offers a render through the missing-preview request without waiting for it. If that offer is lost, the next save or the startup recovery draws the preview. Until then the document has no preview.
 
+Startup recovery also backfills missing previews on a restored import. Intrinsic failures wait for a new saved revision or preview setting. Temporary failures are eligible again after ten minutes, even across a restart. A card preview marks an unreadable image and draws the rest. Signing requires a complete rendition and returns a validation refusal when that rendition cannot be drawn. Both paths downscale large images before composition.
+
+
 A preview is read like any other file, through `GET /api/files/{file}?owner=<document>&slot=preview`.
 
 ## Document signing and the trust gateway

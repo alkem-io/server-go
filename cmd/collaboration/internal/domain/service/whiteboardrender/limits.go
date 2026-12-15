@@ -15,9 +15,6 @@ var paintColor = regexp.MustCompile(`^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,24}|rgba?\([
 // XML parsing is intentionally stricter than browser input recovery.
 // Unsupported asset paint fails visibly before the renderer is called.
 func checkAssetSVG(src string) error {
-	if len(src) > 512<<10 {
-		return errors.New("asset SVG exceeds input bound")
-	}
 	decoder := xml.NewDecoder(strings.NewReader(src))
 	nodes, depth := 0, 0
 	for {
@@ -32,9 +29,6 @@ func checkAssetSVG(src string) error {
 		case xml.StartElement:
 			nodes++
 			depth++
-			if depth > 32 || nodes > 4000 || len(t.Attr) > 64 {
-				return errors.New("asset SVG exceeds tree bounds")
-			}
 			if err := checkSVGElement(t, depth == 1, nodes == 1); err != nil {
 				return err
 			}
@@ -144,18 +138,4 @@ func validPaint(e savedElement) bool {
 	return e.Width >= 0 && e.Height >= 0 && e.StrokeWidth >= 0 && e.StrokeWidth <= 128 &&
 		e.Roughness >= 0 && e.Roughness <= 2.5 && e.Opacity >= 0 && e.Opacity <= 100 &&
 		paintColor.MatchString(e.StrokeColor) && paintColor.MatchString(e.BackgroundColor)
-}
-
-func roughWorkEstimate(e savedElement) float64 {
-	if isEmbed(e) {
-		e = embedShape(e)
-	}
-	if style := roughFillStyle(e); style == "" || style == "solid" {
-		return 0
-	}
-	// A conservative count of hatch traversals independent of output scale;
-	// do not let enormous scene coordinates allocate unbounded rough paths.
-	gap := max(.1, e.StrokeWidth*4)
-	sides := max(4, len(e.Points))
-	return math.Ceil(math.Hypot(e.Width, e.Height)/gap) * float64(sides)
 }

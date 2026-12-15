@@ -46,6 +46,16 @@ func (s *Store) MissingCollaborationPreviews(ctx context.Context) ([]uuid.UUID, 
 	})
 }
 
+func (s *Store) DeferCollaborationPreview(ctx context.Context, id uuid.UUID, version int64, observedAt, retryAt time.Time) error {
+	args := sqlc.DeferCollaborationPreviewParams{ID: id, Version: version, ObservedAt: observedAt}
+	if !retryAt.IsZero() {
+		args.RetryAt = &retryAt
+	}
+	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
+		return bound.q.DeferCollaborationPreview(ctx, args)
+	})
+}
+
 func (s *Store) CollaborationDocument(ctx context.Context, id uuid.UUID) (CollaborationDocument, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (CollaborationDocument, error) {
 		row, err := bound.q.CollaborationDocument(ctx, id)

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -92,4 +93,8 @@ func (s Store) Contribution(ctx context.Context, id model.DocumentID, actors []u
 
 func (s Store) FileIDs(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
 	return s.DB.CollaborationFileIDs(s.system(ctx), id)
+}
+
+func (s Store) DeferPreview(ctx context.Context, id uuid.UUID, observed model.Metadata, retryAt time.Time) error {
+	return s.DB.DeferCollaborationPreview(s.system(ctx), id, int64(observed.Version), observed.UpdatedAt, retryAt)
 }
