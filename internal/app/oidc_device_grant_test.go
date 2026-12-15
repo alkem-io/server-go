@@ -102,7 +102,7 @@ func TestDeviceConsentStopsAtFailedClaimAcceptOrPromotion(t *testing.T) {
 				RequestedScope: append(slices.Clone(row.Consent.Scopes), row.Consent.DevicePrefix+"DEVICE"),
 			}}
 			svc := &app.OIDCProvider{Hydra: f, Devices: f, Identity: linked, Clients: clients}
-			redirect, err := svc.Consent(ctx, "challenge")
+			redirect, err := svc.Consent(ctx, "challenge", false)
 			require.ErrorIs(t, err, fault)
 			require.Empty(t, redirect, "no successful redirect escapes a failed consent write")
 			order := []string{"claim", "accept", "promote"}

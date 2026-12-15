@@ -10,9 +10,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	lru "github.com/hashicorp/golang-lru/v2"
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
@@ -102,6 +104,7 @@ type HydraConsentRequest struct {
 	RequestedScope    []string          `json:"requested_scope"`
 	RequestedAudience []string          `json:"requested_access_token_audience"`
 	Context           HydraLoginContext `json:"context"`
+	RequestURL        string            `json:"request_url"`
 }
 
 type HydraConsentAccept struct {
@@ -163,8 +166,9 @@ type ConsentRule struct {
 // OIDCClientRow is one declared client (registry row), deployment placeholders already resolved.
 type OIDCClientRow struct {
 	PolicyRef       string
-	Broker          bool   // admitted by the registration broker; otherwise provisioned at startup
-	ApplicationType string // matched by the broker; Hydra does not store it (probe §2)
+	Broker          bool   // not provisioned at startup (the Matrix client template)
+	Registered      bool   // resolved from the provider under the template: the user confirms its consent
+	ApplicationType string // declared only; Hydra does not store it (probe §2)
 	Client          HydraClient
 	Consent         ConsentRule
 	Claims          []string
@@ -205,9 +209,12 @@ type OIDCProvider struct {
 	Issuer         string // the configured issuer, exactly (trailing slash included)
 	RegisterURL    string // core's registration broker, advertised as registration_endpoint
 	Logger         *zap.Logger
+
+	registered     *lru.Cache[OAuthClientID, *OIDCClientRow] // resolved core-managed clients without a declared row
+	registeredOnce sync.Once
 }
 
-// ErrNotAdmitted is a refused registration (metadata matches no declared broker row).
+// ErrNotAdmitted is a refused registration; the error text says why (RFC 7591 §3.2.2 error_description).
 var ErrNotAdmitted = errors.New("client metadata not admitted")
 
 // ErrChallengeGone is a login or consent challenge the provider no longer has: unknown, already handled or expired.
@@ -361,7 +368,11 @@ func (s *OIDCProvider) Logout(ctx context.Context, challenge string) (string, er
 }
 
 func (s *OIDCProvider) row(ctx context.Context, clientID string) (*OIDCClientRow, error) {
-	return s.Clients.OIDCClient(ctx, clientID)
+	row, err := s.Clients.OIDCClient(ctx, clientID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return s.registeredClient(ctx, OAuthClientID(clientID))
+	}
+	return row, err
 }
 
 func (s *OIDCProvider) registeredRow(ctx context.Context, clientID string) (*OIDCClientRow, error) {
@@ -403,8 +414,45 @@ func (s *OIDCProvider) VerifyBrowserClient(ctx context.Context, clientID string)
 	return nil
 }
 
+// ConsentPage names what the user grants an openly registered client before its consent is accepted.
+type ConsentPage struct {
+	ClientName, ClientURI, Redirect string
+}
+
+// ErrConsentUnconfirmed is a registered client's consent that the user has not confirmed on the consent page.
+var ErrConsentUnconfirmed = errors.New("consent not confirmed by the user")
+
+// ConsentPrompt returns the page to show when the challenge's client is openly registered; first-party and
+// deployment-managed clients need none.
+func (s *OIDCProvider) ConsentPrompt(ctx context.Context, challenge string) (*ConsentPage, error) {
+	cr, err := s.Hydra.ConsentRequest(ctx, challenge)
+	if err != nil {
+		return nil, fmt.Errorf("consent %s: %w", challenge, err)
+	}
+	row, err := s.row(ctx, cr.Client.ClientID)
+	if errors.Is(err, domain.ErrNotFound) || (err == nil && !row.Registered) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("consent %s: %w", challenge, err)
+	}
+	redirect := ""
+	if u, err := url.Parse(cr.RequestURL); err == nil {
+		redirect = u.Query().Get("redirect_uri")
+	}
+	if redirect == "" && len(cr.Client.RedirectURIs) > 0 {
+		redirect = cr.Client.RedirectURIs[0]
+	}
+	return &ConsentPage{ClientName: cr.Client.ClientName, ClientURI: cr.Client.ClientURI, Redirect: redirect}, nil
+}
+
+// DenyConsent ends the authorization the user cancelled on the consent page: nothing is granted, no device is claimed.
+func (s *OIDCProvider) DenyConsent(ctx context.Context, challenge string) (string, error) {
+	return s.Hydra.RejectConsent(ctx, challenge, HydraReject{Error: "access_denied", Description: "the user cancelled"})
+}
+
 // Consent applies Core's policy for its clients, or the grant Hydra approved for a deployment-managed client.
-func (s *OIDCProvider) Consent(ctx context.Context, challenge string) (string, error) {
+// An openly registered client's consent needs the user's confirmation on the consent page.
+func (s *OIDCProvider) Consent(ctx context.Context, challenge string, confirmed bool) (string, error) {
 	cr, err := s.Hydra.ConsentRequest(ctx, challenge)
 	if err != nil {
 		return "", fmt.Errorf("consent %s: %w", challenge, err)
@@ -419,18 +467,12 @@ func (s *OIDCProvider) Consent(ctx context.Context, challenge string) (string, e
 	} else if err != nil {
 		return "", fmt.Errorf("consent %s: %w", challenge, err)
 	}
-	if s.deviceClientUnavailable(row) {
-		return reject(ctx, "device client unavailable")
+	if row.Registered && !confirmed {
+		return "", ErrConsentUnconfirmed
 	}
-	if !sameClient(row, &cr.Client) {
-		return reject(ctx, "client provenance does not match its declaration")
-	}
-	grant, why := row.Consent.grant(cr.RequestedScope)
+	grant, why := s.consentGrant(row, cr)
 	if why != "" {
 		return reject(ctx, why)
-	}
-	if !subset(cr.RequestedAudience, row.Client.Audience) {
-		return reject(ctx, "audience not declared")
 	}
 	claims, err := s.claims(ctx, row, cr)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -448,10 +490,12 @@ func (s *OIDCProvider) Consent(ctx context.Context, challenge string) (string, e
 		}
 	}
 
-	redirect, err := s.Hydra.AcceptConsent(ctx, challenge, HydraConsentAccept{
-		GrantScope: grant, GrantAudience: row.Client.Audience, Remember: true, RememberFor: rememberFor,
-		Session: tokenClaims(claims, cr.ACR, device),
-	})
+	accept := HydraConsentAccept{GrantScope: grant, GrantAudience: row.Client.Audience, Remember: true, RememberFor: rememberFor,
+		Session: tokenClaims(claims, cr.ACR, device)}
+	if row.Registered { // confirmed on every authorization, never remembered
+		accept.Remember, accept.RememberFor = false, 0
+	}
+	redirect, err := s.Hydra.AcceptConsent(ctx, challenge, accept)
 	if err == nil {
 		err = s.promoteAccepted(ctx, device)
 	}
@@ -459,6 +503,21 @@ func (s *OIDCProvider) Consent(ctx context.Context, challenge string) (string, e
 		return "", fmt.Errorf("consent %s: %w", challenge, err)
 	}
 	return redirect, nil
+}
+
+// consentGrant is the scope the client's declaration grants for the request, or why it grants nothing.
+func (s *OIDCProvider) consentGrant(row *OIDCClientRow, cr *HydraConsentRequest) ([]string, string) {
+	if s.deviceClientUnavailable(row) {
+		return nil, "device client unavailable"
+	}
+	if !sameClient(row, &cr.Client) {
+		return nil, "client provenance does not match its declaration"
+	}
+	grant, why := row.Consent.grant(cr.RequestedScope)
+	if why == "" && !subset(cr.RequestedAudience, row.Client.Audience) {
+		why = "audience not declared"
+	}
+	return grant, why
 }
 
 // Hydra adds flow ACR to the ID token. Only the access token needs it stamped into its consent claims.
