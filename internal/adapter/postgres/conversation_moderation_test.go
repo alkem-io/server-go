@@ -132,6 +132,20 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	require.Contains(t, string(req(member, http.MethodGet, "/sync", "", http.StatusOK)),
 		fmt.Sprintf(`"content":{"url":%q},"event_id":%q`, ids.Media(first), update.EventID))
 	replacement := setAvatar()
+	// The photo lives on the row the name creates: clearing the name is refused, and nothing changes.
+	require.JSONEq(t, `{"errcode":"M_INVALID_PARAM","error":"remove the group photo before clearing the name"}`,
+		string(req(admin, http.MethodPut, namePath, `{"name":""}`, http.StatusBadRequest)))
+	storedName := func() (stored string, hasAvatar bool) {
+		t.Helper()
+		err := pool.QueryRow(ctx, `SELECT display_name,avatar_file_id IS NOT NULL FROM profile WHERE entity_id=$1`, group).Scan(&stored, &hasAvatar)
+		if err != pgx.ErrNoRows {
+			require.NoError(t, err)
+		}
+		return stored, hasAvatar
+	}
+	stored, hasAvatar := storedName()
+	require.Equal(t, name, stored)
+	require.True(t, hasAvatar)
 	syncBody = req(member, http.MethodGet, "/sync", "", http.StatusOK)
 	require.Contains(t, string(syncBody), fmt.Sprintf(`"content":{"url":%q},"event_id":%q`, ids.Media(replacement), update.EventID))
 	require.NotContains(t, string(syncBody), ids.Media(first))
@@ -144,6 +158,49 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	require.NotEmpty(t, update.EventID)
 	syncBody = req(member, http.MethodGet, "/sync?since="+url.QueryEscape(snapshot.Next), "", http.StatusOK)
 	require.Contains(t, string(syncBody), fmt.Sprintf(`"content":{},"event_id":%q`, update.EventID))
+
+	// An empty name clears the name: the group returns to dynamic naming, and a new name can be set again.
+	profileRows := func() (rows int) {
+		t.Helper()
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM profile WHERE entity_id=$1`, group).Scan(&rows))
+		return rows
+	}
+	nameState := roomPath(group, "/state/m.room.name")
+	for _, empty := range []string{`{"name":"   "}`, `{"name":""}`} {
+		require.JSONEq(t, fmt.Sprintf(`{"name":%q}`, name), string(req(member, http.MethodGet, nameState, "", http.StatusOK)))
+		require.NoError(t, json.Unmarshal(syncBody, &snapshot))
+		req(member, http.MethodPut, namePath, empty, http.StatusForbidden)
+		require.Equal(t, 1, profileRows(), "a member without UPDATE cannot clear the name")
+		require.NoError(t, json.Unmarshal(req(admin, http.MethodPut, namePath, empty, http.StatusOK), &update))
+		require.NotEmpty(t, update.EventID)
+		require.Zero(t, profileRows())
+		req(member, http.MethodGet, nameState, "", http.StatusNotFound)
+		syncBody = req(member, http.MethodGet, "/sync?since="+url.QueryEscape(snapshot.Next), "", http.StatusOK)
+		require.Contains(t, string(syncBody), fmt.Sprintf(`"content":{"name":""},"event_id":%q`, update.EventID))
+		require.Contains(t, string(syncBody), fmt.Sprintf(`"summary":{"m.heroes":[%q]`, ids.User(admin)))
+		require.NoError(t, json.Unmarshal(syncBody, &snapshot))
+		// Clearing a group that has no name succeeds and stores nothing.
+		req(admin, http.MethodPut, namePath, empty, http.StatusOK)
+		require.Zero(t, profileRows())
+		req(admin, http.MethodPut, namePath, `{"name":"ab"}`, http.StatusBadRequest)
+		req(admin, http.MethodPut, namePath, `{"name":null}`, http.StatusBadRequest)
+		require.Zero(t, profileRows())
+		require.NoError(t, json.Unmarshal(req(admin, http.MethodPut, namePath, fmt.Sprintf(`{"name":%q}`, name), http.StatusOK), &update))
+		syncBody = req(member, http.MethodGet, "/sync?since="+url.QueryEscape(snapshot.Next), "", http.StatusOK)
+		require.Contains(t, string(syncBody), fmt.Sprintf(`"content":{"name":%q},"event_id":%q`, name, update.EventID))
+		require.NotContains(t, string(syncBody), `"summary"`)
+	}
+	// A topic lives on the same row and has no operation that removes it, so it keeps the name.
+	withTopic, err := formation.CreateConversation(conversationCreateActor(ctx, admin), app.CreateConversationInput{
+		Invitees: []uuid.UUID{member}, Name: "Topic group", Topic: "Fixture topic",
+	})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"errcode":"M_INVALID_PARAM","error":"a group with a topic cannot have its name cleared"}`,
+		string(req(admin, http.MethodPut, roomPath(withTopic, "/state/m.room.name"), `{"name":""}`, http.StatusBadRequest)))
+	var topicName, topic string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT display_name,tagline FROM profile WHERE entity_id=$1`, withTopic).Scan(&topicName, &topic))
+	require.Equal(t, "Topic group", topicName)
+	require.Equal(t, "Fixture topic", topic)
 
 	const contact = `UPDATE entity_fact SET value=ROW('string',NULL,NULL,$1)::authz_scalar WHERE entity_id=$2 AND fact_id='contact'`
 	invite, kick := roomPath(group, "/invite"), roomPath(group, "/kick")

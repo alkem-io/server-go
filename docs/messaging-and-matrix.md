@@ -54,7 +54,7 @@ Membership of a `direct` or `group` room is a `credential` row: actor, room, and
 |---|---|---|
 | Members | exactly two | creator plus 1 to 99 invitees (100 at most) |
 | Roles at creation | both `admin` | creator `admin`, invitees `member` |
-| Name, topic, avatar | none; clients show the other party | optional; a name is 3 to 128 characters |
+| Name, topic, avatar | none; clients show the other party | optional; a name is 3 to 128 characters, and a topic or avatar needs a name |
 | Second room for the same pair | refused | not applicable |
 
 Creation requires `CREATE` on the `messaging` entity, and every invitee must be an actor on which the creator holds `CREATE_MESSAGE`. That second check is the recipient's own contact rule, so an actor who does not accept messages from the creator cannot be put in a conversation by them. A creator may act on behalf of another actor (`onBehalfOf`) when a delegation allows it.
@@ -103,6 +103,8 @@ A room's name, topic and avatar are its entity profile: `profile.display_name`, 
 
 - A content room is created with the name of the content it belongs to.
 - A group conversation gets its name, topic and avatar from `createRoom`, and later from `PUT …/state/m.room.name` and `PUT …/state/m.room.avatar`.
+- An empty name (`{"name":""}`, or only spaces) clears a group's name: its profile row is removed and clients name the group after its members again, from the room heroes. Clearing a group that has no name succeeds and changes nothing.
+- A profile row cannot exist without a name, and the topic and avatar are columns of that row. So a clear is refused with `M_INVALID_PARAM`, and changes nothing, while the group has an avatar ("remove the group photo before clearing the name") or a topic ("a group with a topic cannot have its name cleared"; no operation removes a topic).
 - A direct conversation has no profile fields. Clients name it after the other party, which sync supplies as room heroes and in the `m.direct` account data.
 
 An avatar is an uploaded media item. Setting it re-points the upload's `link` row to the room with the role `mxc_avatar`, and superseded avatar links are removed in the same write.
