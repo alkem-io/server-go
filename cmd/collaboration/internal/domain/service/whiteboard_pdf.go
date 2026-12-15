@@ -41,7 +41,7 @@ func (m *Manager) WhiteboardPDF(ctx context.Context, id model.DocumentID) ([]byt
 		source.verifyOwner = true
 	}
 	png, err := whiteboardrender.Render(ctx, doc, source.load)
-	if errors.Is(err, whiteboardrender.ErrInvalidScene) || (errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil) {
+	if errors.Is(err, whiteboardrender.ErrInvalidScene) {
 		m.logger.Warn("whiteboard PDF refused", logging.ErrorDetails(err))
 		return nil, fmt.Errorf("%w: %w", ErrWhiteboardPDF, err)
 	}

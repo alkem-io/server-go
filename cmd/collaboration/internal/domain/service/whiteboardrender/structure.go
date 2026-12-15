@@ -32,6 +32,24 @@ func structuralElements(items []savedElement) (map[string]savedElement, map[stri
 	return frames, labels
 }
 
+// Drop unsupported arrow labels before bounds calculation. Keep the parent ID
+// so the isolated label is also skipped during painting.
+func sceneElementIDs(items []savedElement, labels map[string]savedElement, report func(error)) (map[string]bool, error) {
+	ids := make(map[string]bool, len(items))
+	for _, e := range items {
+		ids[e.ID] = true
+		if e.Type == "arrow" && labels[e.ID].Angle != 0 {
+			err := logging.Diagnostic("rotated arrow label is unsupported").Annotate(ErrInvalidScene)
+			if report == nil {
+				return nil, err
+			}
+			report(err)
+			delete(labels, e.ID)
+		}
+	}
+	return ids, nil
+}
+
 func isFrame(e savedElement) bool { return e.Type == "frame" || e.Type == "magicframe" }
 
 func beginFrameClip(paint *bytes.Buffer, i int, e savedElement, frames map[string]savedElement) bool {

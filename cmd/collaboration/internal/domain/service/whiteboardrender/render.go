@@ -16,7 +16,6 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
-	"time"
 
 	yjs "github.com/antst/go-yjs/crdt"
 	"github.com/gen2brain/gav1d/avif"
@@ -29,19 +28,23 @@ import (
 )
 
 const (
+	// An OOM would terminate the collaboration pod, disconnecting all live editors.
+	// Against the 1 GiB pod limit, four 4096×4096 16-bit image renders peak
+	// below 750 MiB RSS. Allow up to 16 MiB of compressed input per decoder.
 	maxSourceBytes  = 16 << 20
 	maxSourcePixels = 16 << 20
-	// Normalized PNGs are kept until Aster renders the board. Cap their bytes before passing the
-	// render-local loader to Aster, whose load allowance is half of its memory budget.
-	renderMemory     = 64 << 20
+	// The heaviest acceptance boards exceed 96 MiB of Aster allocations.
+	// At 128 MiB per render the four boards peaked at 663 MiB RSS together.
+	// Match Aster's derived limits while preparing images and constructing SVG.
+	renderMemory     = 128 << 20
 	maxPreparedBytes = renderMemory / 2
 	maxPaintBytes    = renderMemory / 4 // Aster applies this same byte allowance to SVG input.
-	// Deleted elements are history and never drawn. Each live one is decoded before the deadline applies: four
+	// Deleted elements are history and never drawn. During decode and render, four
 	// parallel renders of 15,000 live elements measured 0.80-1.07 GB, of 10,000 0.55-0.75 GB.
 	maxLiveElements = 10000
 )
 
-// AssetLoader reads one saved opaque locator under the current remaining byte budget.
+// AssetLoader reads one saved opaque locator up to the supplied byte limit.
 type AssetLoader func(context.Context, string, int64) (mime string, contents []byte, err error)
 
 const ErrInvalidScene = logging.Diagnostic("saved whiteboard cannot be rendered")
@@ -58,15 +61,11 @@ type Crop struct{ X, Y, Width, Height float64 }
 
 // RenderCrop applies a valid manual crop or fits the whole board when it is outside the saved export.
 func RenderCrop(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
 	return render(ctx, doc, crop, load, sceneWidth, sceneHeight, nil)
 }
 
 // RenderPreview keeps valid elements and reports the reason for each degradation.
 func RenderPreview(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader, report func(error)) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
 	return render(ctx, doc, crop, load, sceneWidth, sceneHeight, report)
 }
 
@@ -83,7 +82,8 @@ func render(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader, wid
 	}
 	items := savedElements(doc, report)
 	assets := assetImages{locations: doc.GetMap("files"), load: load, images: make(map[string]preparedAsset), loader: make(boardImages)}
-	opts := []aster.Option{aster.WithMemoryLimit(renderMemory), aster.WithPixelWorkLimit(64 << 20), aster.WithLoader(assets.loader)}
+	// Aster requires a positive pixel-work limit. Use its maximum and let the caller set the deadline.
+	opts := []aster.Option{aster.WithMemoryLimit(renderMemory), aster.WithPixelWorkLimit(math.MaxInt), aster.WithTimeout(0), aster.WithLoader(assets.loader)}
 	engine, err := aster.New(append(opts, fontOptions(items)...)...)
 	if err != nil {
 		return nil, err
@@ -95,9 +95,9 @@ func render(ctx context.Context, doc *yjs.Doc, crop *Crop, load AssetLoader, wid
 
 func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, engine *aster.Converter, crop *Crop, assets assetImages, width, height int, report func(error)) ([]byte, error) {
 	frames, labels := structuralElements(items)
-	ids := make(map[string]bool, len(items))
-	for _, e := range items {
-		ids[e.ID] = true
+	ids, err := sceneElementIDs(items, labels, report)
+	if err != nil {
+		return nil, err
 	}
 	left, top, w, h := view(items, frames, labels, ids)
 	if math.IsNaN(left) || math.IsNaN(top) || math.IsInf(left, 0) || math.IsInf(top, 0) || w <= 0 || h <= 0 {
@@ -136,7 +136,7 @@ func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, eng
 		width, height, x, y, viewportWidth, viewportHeight, p.svg.String())
 	rendered, err := engine.SVGToPNG(svg, aster.WithContext(ctx))
 	if errors.Is(err, aster.ErrLimit) {
-		return nil, logging.Diagnostic("whiteboard raster exceeds memory or pixel-work bounds").Wrap(errors.Join(ErrInvalidScene, err))
+		return nil, logging.Diagnostic("whiteboard raster exceeds memory bounds").Wrap(errors.Join(ErrInvalidScene, err))
 	}
 	return rendered, logging.Diagnostic("rasterize whiteboard SVG").Wrap(err)
 }
@@ -171,10 +171,7 @@ func (p *scenePainter) paint(ctx context.Context, items []savedElement) error {
 			continue
 		}
 		start := p.svg.Len()
-		err := p.paintClipped(ctx, i, e)
-		if err == nil && p.svg.Len() > maxPaintBytes-512 {
-			err = logging.Diagnostic("saved whiteboard exceeds paint bound").Annotate(ErrInvalidScene)
-		}
+		err := p.paintClipped(ctx, i, e, false)
 		if err != nil {
 			if p.report == nil || !errors.Is(err, ErrInvalidScene) || ctx.Err() != nil {
 				return err
@@ -182,14 +179,16 @@ func (p *scenePainter) paint(ctx context.Context, items []savedElement) error {
 			p.svg.Truncate(start)
 			p.report(err)
 			if e.Type == "image" {
-				fmt.Fprintf(&p.svg, `<rect x="%g" y="%g" width="%g" height="%g" fill="#eeeeee" stroke="#777777" stroke-dasharray="4 4"/>`, e.X, e.Y, e.Width, e.Height)
+				if err := p.paintClipped(ctx, i, e, true); err != nil {
+					p.svg.Truncate(start)
+				}
 			}
 		}
 	}
 	return nil
 }
 
-func (p *scenePainter) paintClipped(ctx context.Context, i int, e savedElement) (err error) {
+func (p *scenePainter) paintClipped(ctx context.Context, i int, e savedElement, placeholder bool) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = renderPanic(recovered)
@@ -200,11 +199,20 @@ func (p *scenePainter) paintClipped(ctx context.Context, i int, e savedElement) 
 	if frame, ok := p.frames[e.FrameID]; ok {
 		alpha = frame.Opacity / 100
 	}
-	err = p.paintElement(ctx, i, e, alpha)
+	if placeholder {
+		e.Opacity *= alpha
+		e.Scale = [2]float64{1, 1}
+		paintImage(&p.svg, i, e, preparedAsset{})
+	} else if err := p.paintElement(ctx, i, e, alpha); err != nil {
+		return err
+	}
 	if clipped {
 		p.svg.WriteString("</g>")
 	}
-	return err
+	if p.svg.Len() > maxPaintBytes-512 {
+		return logging.Diagnostic("saved whiteboard exceeds paint bound").Annotate(ErrInvalidScene)
+	}
+	return nil
 }
 
 func renderPanic(value any) error {
@@ -320,6 +328,9 @@ func normalizeAsset(ctx context.Context, engine *aster.Converter, mime string, r
 		}
 		output, err := engine.SVGToPNG(string(raw), aster.WithContext(ctx))
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, image.Point{}, ctx.Err()
+			}
 			return nil, image.Point{}, logging.Diagnostic("rasterize stored SVG image").Wrap(errors.Join(ErrInvalidScene, err))
 		}
 		raw, mime = output, "image/png"

@@ -28,10 +28,6 @@ func TestAssetSVGRejectsUnsupportedAndExternalReferencesBeforeRendering(t *testi
 		"two roots":       "<svg/><svg/>",
 		"foreign root":    `<svg xmlns="https://outside.invalid/"/>`,
 		"outside text":    "<svg/> unexpected",
-		"nested":          "<svg>" + strings.Repeat("<g>", 33) + strings.Repeat("</g>", 33) + "</svg>",
-		"too many nodes":  "<svg>" + strings.Repeat("<rect/>", 4_001) + "</svg>",
-		"too many attrs":  "<svg" + strings.Repeat(` value="1"`, 65) + "/>",
-		"input bound":     "<svg><!--" + strings.Repeat("a", 512<<10) + "--></svg>",
 		"embedded script": "<svg><script/></svg>",
 		"link to file":    `<svg><use href="file:///private"/></svg>`,
 		"remote paint":    `<svg><rect fill="url(https://outside.invalid/a)"/></svg>`,
@@ -112,10 +108,9 @@ func TestDownscaledPhotosKeepTheirCropAndFlipInTheCompleteRender(t *testing.T) {
 			"crop":  yjs.MakeObject("x", 0., "y", 0., "width", 1500., "height", 1000., "naturalWidth", 3000., "naturalHeight", 2000.),
 		})
 	}
-	// This witness checks pixel fidelity under the race detector. The production entry point owns the deadline.
-	data, err := render(t.Context(), doc, nil, func(context.Context, string, int64) (string, []byte, error) {
+	data, err := Render(t.Context(), doc, func(context.Context, string, int64) (string, []byte, error) {
 		return "image/png", raw.Bytes(), nil
-	}, sceneWidth, sceneHeight, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -107,8 +107,7 @@ func ElementBounds(node *yjs.YMap) (bounds [4]float64, err error) {
 func savedElements(doc *yjs.Doc, report func(error)) []savedElement {
 	var out []savedElement
 	scene := doc.GetMap("elements")
-	live, pointCount := 0, 0
-	roughWork := 0.0
+	live := 0
 	for _, val := range scene.Entries() {
 		node, _ := val.(*yjs.YMap)
 		if node != nil {
@@ -127,14 +126,6 @@ func savedElements(doc *yjs.Doc, report func(error)) []savedElement {
 			}
 			report(err)
 			continue
-		}
-		pointCount += len(e.Points) + len(e.Pressures)
-		if pointCount > 160000 {
-			panic(logging.Diagnostic("saved scene exceeds the points/pressure bound"))
-		}
-		roughWork += roughWorkEstimate(e)
-		if roughWork > 600000 {
-			panic(logging.Diagnostic("saved scene exceeds the pattern work bound"))
 		}
 		out = append(out, e)
 	}

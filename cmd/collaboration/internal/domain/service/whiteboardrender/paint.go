@@ -131,6 +131,10 @@ func paintImage(paint *bytes.Buffer, i int, e savedElement, content preparedAsse
 	cx, cy := e.Width/2, e.Height/2
 	fmt.Fprintf(paint, `<g transform="translate(%g %g) rotate(%g %g %g) translate(%g %g) scale(%g %g) translate(%g %g)">`,
 		e.X, e.Y, e.Angle*180/math.Pi, cx, cy, cx, cy, sx, sy, -cx, -cy)
+	if content.key == "" {
+		fmt.Fprintf(paint, `<rect width="%g" height="%g" opacity="%g" fill="#eeeeee" stroke="#777777" stroke-dasharray="4 4"/></g>`, e.Width, e.Height, e.Opacity/100)
+		return
+	}
 	ix, iy, iw, ih := 0.0, 0.0, e.Width, e.Height
 	if crop := e.Crop; crop != nil {
 		if crop.Width <= 0 || crop.Height <= 0 || crop.X < 0 || crop.Y < 0 ||

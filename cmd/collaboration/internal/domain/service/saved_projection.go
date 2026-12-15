@@ -58,10 +58,10 @@ func (s savedProjection) load(ctx context.Context, id model.DocumentID, kind mod
 		return meta, nil, err
 	}
 	if !withinDocBytes(len(snapshot.Update), s.maxBytes) {
-		return meta, nil, logging.Diagnostic("saved checkpoint exceeded byte limit").Annotate(ErrSavedContent)
+		return meta, nil, logging.Diagnostic("saved checkpoint exceeded byte limit").Annotate(errors.Join(ErrSavedContent, persistence.ErrCorrupt))
 	}
 	if snapshot.Encoding != persistence.EncodingV2 || len(snapshot.Update) == 0 {
-		return meta, nil, logging.Diagnostic("saved checkpoint has no V2 update").Annotate(ErrSavedContent)
+		return meta, nil, logging.Diagnostic("saved checkpoint has no V2 update").Annotate(errors.Join(ErrSavedContent, persistence.ErrCorrupt))
 	}
 	return meta, snapshot.Update, nil
 }
@@ -73,7 +73,7 @@ func decodeProjection(ctx context.Context, id model.DocumentID, update []byte) (
 	if len(update) > 0 {
 		if err := ycrdt.ApplyUpdateV2(doc, update, nil); err != nil {
 			doc.Destroy()
-			return nil, logging.Diagnostic("apply saved V2 update").Annotate(fmt.Errorf("%w: %w", ErrSavedContent, err))
+			return nil, logging.Diagnostic("apply saved V2 update").Annotate(errors.Join(ErrSavedContent, persistence.ErrCorrupt, err))
 		}
 	}
 	if err := ctx.Err(); err != nil {

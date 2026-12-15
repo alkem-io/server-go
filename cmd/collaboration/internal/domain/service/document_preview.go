@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/antst/go-yjs/backend/persistence"
 	ycrdt "github.com/antst/go-yjs/crdt"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -287,9 +288,7 @@ func (p documentPreview) log(stage, outcome string, variant previewVariant) {
 		zap.String("variant", string(variant)))
 }
 
-func (p documentPreview) publish(parent context.Context, c previewCandidate) (published bool) {
-	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
-	defer cancel()
+func (p documentPreview) publish(ctx context.Context, c previewCandidate) (published bool) {
 	id, ok := c.documentUUID()
 	if !ok {
 		return false
@@ -301,7 +300,7 @@ func (p documentPreview) publish(parent context.Context, c previewCandidate) (pu
 		}
 		defer func() {
 			if !published {
-				p.deferRecovery(parent, id, meta, err)
+				p.deferRecovery(ctx, id, meta, err)
 			}
 		}()
 		c.kind, c.fingerprint = meta.ContentType, sha256.Sum256(body)
@@ -340,7 +339,7 @@ func (p documentPreview) deferRecovery(ctx context.Context, id uuid.UUID, meta m
 		return
 	}
 	retryAt := time.Now().Add(PreviewRecoveryInterval)
-	if errors.Is(cause, whiteboardrender.ErrInvalidScene) && !errors.Is(cause, context.DeadlineExceeded) {
+	if errors.Is(cause, persistence.ErrCorrupt) || errors.Is(cause, whiteboardrender.ErrInvalidScene) {
 		retryAt = time.Time{} // the adapter records infinity until the checkpoint or crop changes
 	}
 	if err := p.metadata.DeferPreview(ctx, id, meta, retryAt); err != nil {
