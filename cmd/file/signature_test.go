@@ -60,7 +60,9 @@ func TestSigningRoutesMakeOneCallPerIntent(t *testing.T) {
 		return id
 	}
 	contract, blank, memo, board, cut := document("pdf"), document("pdf"), document("richtext"), document("excalidraw"), document("excalidraw")
-	content := []byte("%PDF-1.7\nthe contract\n%%EOF\n")
+	content, err := os.ReadFile("testdata/signing/unsigned-signature-field.pdf")
+	require.NoError(t, err)
+	content = append(content, []byte("% the contract\n")...)
 	_, err = pool.Exec(ctx, `UPDATE document SET content_file_id=$2 WHERE id=$1`, contract,
 		plantLegacyRepairFile(t, pool, contract, target, "contract.pdf", "application/pdf", content, true))
 	require.NoError(t, err)
@@ -124,6 +126,26 @@ func TestSigningRoutesMakeOneCallPerIntent(t *testing.T) {
 	for id, message := range map[uuid.UUID]string{memo: "Memo PDF supports at most 20 images", board: "Signing supports PDFs of at most 20 MiB"} {
 		status, answer := sign(id.String())
 		require.Equal(t, []any{http.StatusUnprocessableEntity, `{"message":"` + message + `"}`}, []any{status, answer})
+	}
+	// The fixtures carry valid synthetic signatures, with DocMDP P=1 on the certified one.
+	approval, err := os.ReadFile("testdata/signing/approval-signature.pdf")
+	require.NoError(t, err)
+	certified, err := os.ReadFile("testdata/signing/certified-no-changes.pdf")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		pdf     []byte
+		refusal app.PDFSigningRefusal
+	}{
+		{approval, app.PDFCosigningNotAvailable},
+		{certified, app.PDFCertifiedNoChanges},
+	} {
+		id := document("pdf")
+		file := plantLegacyRepairFile(t, pool, id, target, "signed-input.pdf", "application/pdf", tc.pdf, true)
+		_, err = pool.Exec(ctx, `UPDATE document SET content_file_id=$2 WHERE id=$1`, id, file)
+		require.NoError(t, err)
+		status, answer := sign(id.String())
+		require.Equal(t, http.StatusUnprocessableEntity, status)
+		require.JSONEq(t, `{"code":"`+string(tc.refusal)+`","message":"`+tc.refusal.Error()+`"}`, answer)
 	}
 	_, err = pool.Exec(ctx, `UPDATE storage_bucket SET quota_bytes=0 WHERE entity_id=$1`, bucket)
 	require.NoError(t, err)
