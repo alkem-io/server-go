@@ -59,7 +59,9 @@ case $1 in
         # parallel first.
         export GOFLAGS="${GOFLAGS:-} -p=1"
         bash scripts/coverage.sh
-        if [[ $2 == rest ]]; then make test-collaboration test-collaboration-e2e; fi
+        # The two Collaboration targets build with other flags than the coverage run and share none of its build cache.
+        # They run in the shortest shard, and compile on every core: only the tests above share services.
+        if [[ $2 == graphql ]]; then GOFLAGS="${GOFLAGS/ -p=1/}" make test-collaboration test-collaboration-e2e; fi
         ;;
     test-times)
         # One row per test and per package that ended: package, test, result, seconds. The whole event stream is

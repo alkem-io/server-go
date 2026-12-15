@@ -41,6 +41,10 @@ SHARD_OF = {
     "cmd/core": ("core-1", "core-2"),
     "internal/adapter/postgres": ("postgres",),
     "internal/adapter/graphql": ("graphql",),
+    # `make test-collaboration` and `test-collaboration-e2e` run in the graphql shard (scripts/ci/check.sh); the
+    # untagged tests of the first package stay in rest.
+    "cmd/collaboration/internal/app": ("graphql", "rest"),
+    "cmd/collaboration/test/e2e": ("graphql",),
 }
 # Sources of generated Go and of the migration; the generated file sits in the named package.
 GENERATED_INTO = (

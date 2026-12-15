@@ -86,7 +86,9 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(shards("internal/config"), ["rest"])
         self.assertEqual(shards("cmd/core", "internal/adapter/graphql"), ["core-1", "core-2", "graphql"])
         self.assertEqual(shards("internal/adapter/postgres"), ["postgres"])
-        self.assertEqual(shards("cmd/collaboration/internal/app", "cmd/file"), ["rest"])
+        self.assertEqual(shards("cmd/file"), ["rest"])
+        self.assertEqual(shards("cmd/collaboration/internal/app"), ["graphql", "rest"])
+        self.assertEqual(shards("cmd/collaboration/test/e2e"), ["graphql"])
         self.assertEqual(select_tests.shards({"all": True, "packages": []}), list(select_tests.SHARDS))
 
     def test_the_workflow_and_the_scripts_name_the_same_shards(self):
@@ -97,6 +99,10 @@ class SelectTests(unittest.TestCase):
                 return re.findall(r"[a-z0-9-]+", re.search(pattern, source.read()).group(1))
         self.assertEqual(named(".github/workflows/ci.yml", r"shard: \[(.*)\]"), list(select_tests.SHARDS))
         self.assertEqual(named("scripts/ci/check.sh", r"for shard in (.*); do"), list(select_tests.SHARDS))
+        # The Collaboration make targets run in the shard the selection rules send their two packages to.
+        runs_in = named("scripts/ci/check.sh", r"\$2 == (\w+) \]\]; then .*make test-collaboration test-collaboration-e2e")
+        self.assertEqual(runs_in, list(select_tests.SHARD_OF["cmd/collaboration/test/e2e"]))
+        self.assertIn(runs_in[0], select_tests.SHARD_OF["cmd/collaboration/internal/app"])
         with open(os.path.join(root, "scripts/ci/test-shard.sh"), encoding="utf-8") as source:
             self.assertEqual(re.findall(r"(?m)^    ([a-z0-9-]+)\)", source.read()), list(select_tests.SHARDS))
 
