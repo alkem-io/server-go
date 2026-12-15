@@ -138,7 +138,7 @@ func forbidsOrganizationSelfDecision(actor ActorContext, request *MembershipRequ
 }
 
 func isRequestActor(actor ActorContext, target *uuid.UUID) bool {
-	return target != nil && (*target == actor.Requester || *target == actor.Effective)
+	return target != nil && *target == actor.Effective
 }
 
 // respondIntent is the response transaction: the transition from the state the plan read, the effect and its

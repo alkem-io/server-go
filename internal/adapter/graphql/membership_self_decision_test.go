@@ -58,26 +58,63 @@ func TestOrganizationSelfInvitationUsesAssignUnderDelegation(t *testing.T) {
 	f := newInviteFixture(t)
 	org := inviteOrganization(t, f.pool, f.admin, "Delegated invitations")
 	requester, _ := inviteUser(t, f.pool, "Delegated requester")
-	mask := func(action string) {
-		t.Helper()
-		_, err := f.pool.Exec(t.Context(), `INSERT INTO entity_actor_attribute(entity_id,actor_id,attribute_type_id,value,authz_delegation_mask)
-		 SELECT $1,$2,id,'{}',ROW(false,ARRAY['READ',$3]::authz_privilege[],NULL::uuid[],false)::authz_delegation_mask
-		 FROM attribute_type WHERE namespace='core' AND name='delegation_grant'
-		 ON CONFLICT (entity_id,actor_id,attribute_type_id,state_key) DO UPDATE SET authz_delegation_mask=excluded.authz_delegation_mask`, requester, f.admin, action)
-		require.NoError(t, err)
-	}
+	acting := app.ActorContext{Requester: requester, Effective: f.admin}
 	const mutation = `mutation($resource:UUID!,$input:InviteInput!){invite(resource:$resource,input:$input){outcome}}`
-	invite := func(target uuid.UUID) gqlAnswer {
-		return f.doAs(t, app.ActorContext{Requester: requester, Effective: f.admin}, mutation,
-			map[string]any{"resource": org, "input": map[string]any{"actors": []uuid.UUID{target}}})
+	inviteSelf := func() gqlAnswer {
+		return f.doAs(t, acting, mutation,
+			map[string]any{"resource": org, "input": map[string]any{"actors": []uuid.UUID{f.admin}}})
 	}
-	mask("INVITE")
-	require.Equal(t, "FORBIDDEN", invite(requester).code(t))
-	require.Equal(t, "FORBIDDEN", invite(f.admin).code(t))
-	mask("ASSIGN")
-	answer := invite(requester)
+	grantMembershipActAs(t, f, acting, "READ", "INVITE")
+	require.Equal(t, "FORBIDDEN", inviteSelf().code(t))
+	grantMembershipActAs(t, f, acting, "READ", "ASSIGN")
+	answer := inviteSelf()
 	require.Empty(t, answer.Errors)
-	require.JSONEq(t, `{"invite":[{"outcome":"SENT"}]}`, string(answer.Data))
+	require.JSONEq(t, `{"invite":[{"outcome":"ALREADY_MEMBER"}]}`, string(answer.Data))
+}
+
+func TestDelegatedSupportTargetsTheEffectiveActor(t *testing.T) {
+	f := newInviteFixture(t)
+	requester, _ := inviteUser(t, f.pool, "Support delegate")
+	support, _ := inviteUser(t, f.pool, "Effective Support actor")
+	f.grant(t, support, entity.PlatformID, "support")
+	acting := app.ActorContext{Requester: requester, Effective: support}
+	grantMembershipActAs(t, f, acting, "READ", "INVITE", "GRANT")
+
+	t.Run("invitation", func(t *testing.T) {
+		org := inviteOrganization(t, f.pool, f.admin, "Delegated support invitations")
+		const mutation = `mutation($resource:UUID!,$input:InviteInput!){invite(resource:$resource,input:$input){outcome}}`
+		invite := func(target uuid.UUID) gqlAnswer {
+			return f.doAs(t, acting, mutation, map[string]any{"resource": org, "input": map[string]any{"actors": []uuid.UUID{target}}})
+		}
+		require.Equal(t, "FORBIDDEN", invite(support).code(t))
+		answer := invite(requester)
+		require.Empty(t, answer.Errors)
+		require.JSONEq(t, `{"invite":[{"outcome":"SENT"}]}`, string(answer.Data))
+	})
+	t.Run("application", func(t *testing.T) {
+		org := inviteOrganization(t, f.pool, f.admin, "Delegated support applications")
+		ownRequest := submitMembershipApplication(t, f, support, org)
+		requesterRequest := submitMembershipApplication(t, f, requester, org)
+		const mutation = `mutation($id:UUID!){respondToRequest(id:$id,event:"approve"){request{state}}}`
+		approve := func(id uuid.UUID) gqlAnswer {
+			return f.doAs(t, acting, mutation, map[string]any{"id": id})
+		}
+		require.Equal(t, "FORBIDDEN", approve(ownRequest).code(t))
+		require.Equal(t, ownRequest, pendingOutcomeRequest(t, f, support, org))
+		answer := approve(requesterRequest)
+		require.Empty(t, answer.Errors)
+		require.JSONEq(t, `{"respondToRequest":{"request":{"state":"APPROVED"}}}`, string(answer.Data))
+	})
+}
+
+func grantMembershipActAs(t *testing.T, f *inviteFixture, actor app.ActorContext, privileges ...string) {
+	t.Helper()
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO entity_actor_attribute(entity_id,actor_id,attribute_type_id,value,authz_delegation_mask)
+	 SELECT $1,$2,id,'{}',ROW(false,$3::text[]::authz_privilege[],NULL::uuid[],false)::authz_delegation_mask
+	 FROM attribute_type WHERE namespace='core' AND name='delegation_grant'
+	 ON CONFLICT (entity_id,actor_id,attribute_type_id,state_key) DO UPDATE SET authz_delegation_mask=excluded.authz_delegation_mask`,
+		actor.Requester, actor.Effective, privileges)
+	require.NoError(t, err)
 }
 
 func TestOrganizationInvitePickerSkipsSupportItselfBeforePaging(t *testing.T) {
@@ -87,12 +124,14 @@ func TestOrganizationInvitePickerSkipsSupportItselfBeforePaging(t *testing.T) {
 	other, _ := inviteUser(t, f.pool, "Picker B Other")
 	more, _ := inviteUser(t, f.pool, "Picker C Other")
 	f.grant(t, support, entity.PlatformID, "support")
+	acting := app.ActorContext{Requester: other, Effective: support}
+	grantMembershipActAs(t, f, acting, "READ", "READ_META", "INVITE")
 
 	const picker = `query($org:UUID!,$after:String){candidates(resource:$org,role:"associate",entry:INVITE,terms:"Picker",first:1,after:$after){
 	 edges{node{id}} pageInfo{hasNextPage endCursor}}}`
 	var after *string
 	for i, expected := range []uuid.UUID{other, more} {
-		answer := f.do(t, support, picker, map[string]any{"org": org, "after": after})
+		answer := f.doAs(t, acting, picker, map[string]any{"org": org, "after": after})
 		require.Empty(t, answer.Errors)
 		var page struct {
 			Candidates struct {
