@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -206,6 +207,17 @@ func TestSignInCallbackExpiresTheStaleHostOnlyCopy(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{cookieDomainFixture}, issued, "the new session is set at the domain")
+	headers := callback.Header().Values("Set-Cookie")
+	var order []string
+	for _, header := range headers {
+		if strings.HasPrefix(header, sc.CookieName+"=") {
+			order = append(order, header)
+		}
+	}
+	require.Len(t, order, 2)
+	require.Contains(t, order[0], "Max-Age=0", "the host-only expiry comes first, so a browser that reads both as one cookie keeps the new session")
+	require.NotContains(t, order[0], "Domain=")
+	require.Contains(t, order[1], "Domain="+cookieDomainFixture)
 }
 
 // Sign-out from a browser sending the stale host-only copy first ends the live session, not only the cookies.

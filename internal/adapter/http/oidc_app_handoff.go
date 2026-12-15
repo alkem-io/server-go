@@ -135,9 +135,10 @@ func (h *bffHandlers) establishSession(ctx context.Context, w http.ResponseWrite
 	if err != nil {
 		return err
 	}
-	http.SetCookie(w, h.sc.SessionCookie(middleware.SignSession(sid, h.sc.Key), maxAge))
 	// A stale host-only copy kept from before the cookie domain was configured would sit beside the new cookie and
-	// make the first request after sign-in unauthenticated.
+	// make the first request after sign-in unauthenticated. It is expired before the new cookie is set: a browser
+	// that treats the configured domain as host-only (localhost) reads both as one cookie, and the later header wins.
 	h.sc.ExpireHostOnlyCookie(w, h.sc.CookieName)
+	http.SetCookie(w, h.sc.SessionCookie(middleware.SignSession(sid, h.sc.Key), maxAge))
 	return nil
 }
