@@ -129,11 +129,12 @@ func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, eng
 	if err := p.paint(ctx, items); err != nil {
 		return nil, err
 	}
+	var cropEnd string
 	if ok {
-		p.svg.WriteString("</g>")
+		cropEnd = "</g>"
 	}
-	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%g %g %g %g">%s</svg>`,
-		width, height, x, y, viewportWidth, viewportHeight, p.svg.String())
+	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%g %g %g %g">%s%s</svg>`,
+		width, height, x, y, viewportWidth, viewportHeight, p.svg.String(), cropEnd)
 	rendered, err := engine.SVGToPNG(svg, aster.WithContext(ctx))
 	if errors.Is(err, aster.ErrLimit) {
 		return nil, logging.Diagnostic("whiteboard raster exceeds memory bounds").Wrap(errors.Join(ErrInvalidScene, err))
