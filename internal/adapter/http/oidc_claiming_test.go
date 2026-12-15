@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -16,12 +17,18 @@ import (
 func (h *oidcHarness) claimAfterLostConsentReply(ctx context.Context, challenge, clientID string, subject uuid.UUID, device string) app.DeviceGrant {
 	h.t.Helper()
 	family := uuid.New()
-	h.hydra.consents[challenge] = app.HydraConsentRequest{ConsentRequestID: family, Subject: subject,
+	cr := app.HydraConsentRequest{ConsentRequestID: family, Subject: subject,
 		Client: h.storedClient(clientID), RequestedScope: []string{apiScope, devPrefix + device}}
+	h.hydra.consents[challenge] = cr
 	h.hydra.mu.Lock()
 	h.hydra.loseConsentReply = true
 	h.hydra.mu.Unlock()
-	res := h.do(http.MethodGet, "/api/oidc/consent?consent_challenge="+challenge, "", nil)
+	var res oidcResult
+	if strings.HasPrefix(clientID, "matrix-") { // a registered client: the user continues on the consent screen
+		res = h.confirmConsent(challenge, cr, "continue")
+	} else {
+		res = h.do(http.MethodGet, "/api/oidc/consent?consent_challenge="+challenge, "", nil)
+	}
 	require.Equal(h.t, http.StatusServiceUnavailable, res.status)
 	require.Contains(h.t, h.hydra.accepted, challenge, "Hydra accepted, but core received no successful reply")
 	actor, err := h.svc.Identity.Linked(ctx, subject)
@@ -37,7 +44,7 @@ func TestOIDCFreshLoginRetiresOnlyItsSubjectsClaimingClientFamiliesBeforeAccept(
 	h := newOIDCHarness(t)
 	ctx := context.Background()
 	require.NoError(t, h.svc.EnsureProvisioned(ctx))
-	_, err := h.svc.Register(ctx, elementXRegistration())
+	registered, err := h.svc.Register(ctx, elementXRegistration())
 	require.NoError(t, err)
 	subject, cookie := h.user("claiming@example.test")
 	actor, err := h.identity.Linked(ctx, subject)
@@ -54,7 +61,7 @@ func TestOIDCFreshLoginRetiresOnlyItsSubjectsClaimingClientFamiliesBeforeAccept(
 		h.claimAfterLostConsentReply(ctx, "pending-one", "element-web", subject, "STALE_1"),
 		h.claimAfterLostConsentReply(ctx, "pending-two", "element-web", subject, "STALE_2"),
 	}
-	otherClient := h.claimAfterLostConsentReply(ctx, "other-client", "element-x-android", subject, "OTHER_CLIENT")
+	otherClient := h.claimAfterLostConsentReply(ctx, "other-client", registered.ClientID, subject, "OTHER_CLIENT")
 	otherUser := h.claimAfterLostConsentReply(ctx, "other-subject", "element-web", otherSubject, "OTHER_SUBJECT")
 
 	h.hydra.logins["no-session"] = app.HydraLoginRequest{Client: client}
