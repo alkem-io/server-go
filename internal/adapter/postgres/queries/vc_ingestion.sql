@@ -32,3 +32,12 @@ WITH marked AS (
  UPDATE ai_persona p SET knowledge_ingested_at=now() WHERE p.id=$1 RETURNING p.id
 )
 UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM marked);
+
+-- name: ReadKnowledgeAudienceVersion :one
+-- A short-lived opaque marker, never an access verdict or persisted job input.
+SELECT xmin::text AS version FROM entity_fact
+WHERE entity_id=$1 AND fact_id='parent_rights_policy';
+
+-- name: LockKnowledgeAudienceVersion :one
+SELECT xmin::text AS version FROM entity_fact
+WHERE entity_id=$1 AND fact_id='parent_rights_policy' FOR SHARE;

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -169,4 +170,63 @@ func TestVCKnowledgeRefreshPublicCheckFollowsSourceRead(t *testing.T) {
 	state := refreshPersistedState(t, f, agent)
 	require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.admin, refreshKnowledgeMutation, map[string]any{"id": agent}, new(any)))
 	require.Equal(t, state, refreshPersistedState(t, f, agent))
+}
+
+// Run the change after the accepted read scope has released its connection, so
+// the same one-connection pool serves the authorized write before final admission.
+type refreshAudienceChange struct {
+	app.PostRepository
+	afterRead   func()
+	publicReads int
+}
+
+func (r *refreshAudienceChange) WithReadScope(ctx context.Context, read func(context.Context) error) error {
+	err := r.PostRepository.WithReadScope(ctx, read)
+	if app.ActorFrom(ctx).Anonymous {
+		r.publicReads++
+		if err == nil && r.afterRead != nil {
+			change := r.afterRead
+			r.afterRead = nil
+			change()
+		}
+	}
+	return err
+}
+
+func TestVCKnowledgeRefreshAudienceChangeAfterAcceptedRead(t *testing.T) {
+	f := newDocumentFixture(t, &fileFaults{})
+	require.EqualValues(t, 1, f.serving.Config().MaxConns)
+	for _, status := range []string{"pending", "running"} {
+		t.Run(status, func(t *testing.T) {
+			var output any
+			require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!){setSpaceAudience(id:$id,audience:PUBLIC){id}}`, map[string]any{"id": f.space}, &output))
+			agent := ingestionAgent(t, f, "expert", "space", &f.space)
+			ref := ingestionRefresh(t, f, agent)[0]
+			if status == "running" {
+				ingestionHTTPInput(t, f.services.vcIngestions, ref)
+			}
+			before := refreshPersistedState(t, f, agent)
+			posts := f.services.SpaceCreate.Posts
+			original := posts.Repository
+			changed := &refreshAudienceChange{PostRepository: original}
+			changed.afterRead = func() {
+				require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!){setSpaceAudience(id:$id,audience:RESTRICTED){id}}`, map[string]any{"id": f.space}, &output))
+			}
+			posts.Repository = changed
+			t.Cleanup(func() { posts.Repository = original })
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			response := f.graphql(t, ctx, f.admin, refreshKnowledgeMutation, map[string]any{"id": agent})
+			var answer fileAnswer
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &answer))
+			require.Equal(t, []string{"KNOWLEDGE_REFRESH_PUBLIC_SPACE_REQUIRED"}, answer.codes())
+			require.Equal(t, "Choose a public space or write knowledge for this contributor.", answer.Errors[0].Message)
+			require.Nil(t, changed.afterRead, "the authorized audience change committed after an accepted anonymous read")
+			require.Equal(t, 2, changed.publicReads, "the changed audience needs a new authoritative read")
+			require.Equal(t, before, refreshPersistedState(t, f, agent), "stale eligibility must neither enqueue an outbox event nor supersede active work")
+			var actual string
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT status FROM ai_invocation WHERE id=$1`, ref.InvocationID).Scan(&actual))
+			require.Equal(t, status, actual)
+		})
+	}
 }
