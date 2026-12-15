@@ -32,3 +32,10 @@ WITH doc AS MATERIALIZED (
 SELECT count(*)::bigint FROM doc
  WHERE (SELECT count(*) FROM profiled)+(SELECT count(*) FROM renamed)+(SELECT count(*) FROM policy)
   +(SELECT count(*) FROM touched)+(SELECT count(*) FROM entity_touched)>=0;
+
+-- name: ClearCollaborationPreview :exec
+-- A preview settings change detaches a whiteboard or memo preview. The offer after commit draws it again as a new file;
+-- the closing room's cleanup releases the old one.
+UPDATE document SET preview_file_id=NULL,preview_retry_at=NULL,updated_at=now()
+WHERE id=sqlc.arg(id)::uuid AND public.document_engine(doc_type)='yjs'
+ AND (preview_file_id IS NOT NULL OR preview_retry_at IS NOT NULL);

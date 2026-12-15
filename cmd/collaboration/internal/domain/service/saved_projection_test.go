@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/antst/go-yjs/backend"
 	"github.com/antst/go-yjs/backend/persistence"
 	ycrdt "github.com/antst/go-yjs/crdt"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/port"
@@ -44,6 +47,46 @@ func TestCanceledProjectionDoesNotReturnAUsableDocument(t *testing.T) {
 
 func (p projectionCheckpoint) LoadCheckpoint(ctx context.Context, id backend.DocumentID) (persistence.Checkpoint, error) {
 	return p.load(ctx, id)
+}
+
+type recordedPreviewRetry struct {
+	port.PreviewMetadata
+	retryAt *time.Time
+}
+
+func (r *recordedPreviewRetry) DeferPreview(_ context.Context, _ uuid.UUID, _ model.Metadata, retryAt time.Time) error {
+	r.retryAt = &retryAt
+	return nil
+}
+
+func TestCorruptCheckpointWaitsForRevisionAndStorageTimeoutRetries(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		loadErr   error
+		intrinsic bool
+	}{
+		{"corrupt checkpoint", persistence.ErrCorrupt, true},
+		{"malformed update", nil, true},
+		{"storage timeout", context.DeadlineExceeded, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			retry := &recordedPreviewRetry{}
+			p := documentPreview{logger: zap.NewNop(), metadata: retry, saved: savedProjection{
+				metadata: projectionIndex{load: func(context.Context, model.DocumentID) (model.Metadata, error) {
+					return model.Metadata{ContentType: model.ContentTypeWhiteboard, ContentPointer: uuid.NewString()}, nil
+				}},
+				checkpoints: projectionCheckpoint{load: func(context.Context, backend.DocumentID) (persistence.Checkpoint, error) {
+					return persistence.Checkpoint{Encoding: persistence.EncodingV2, Update: []byte("not Yjs")}, tc.loadErr
+				}},
+			}}
+			if p.publish(t.Context(), previewCandidate{id: model.DocumentID(uuid.NewString()), missing: true}) {
+				t.Fatal("unreadable checkpoint was published")
+			}
+			if retry.retryAt == nil || retry.retryAt.IsZero() != tc.intrinsic {
+				t.Fatalf("retry at %v, want wait-for-revision=%t", retry.retryAt, tc.intrinsic)
+			}
+		})
+	}
 }
 
 func TestSavedProjectionDistinguishesMissingCorruptAndEmpty(t *testing.T) {

@@ -59,7 +59,6 @@ type MembershipTx interface {
 	SetRequestState(ctx context.Context, id uuid.UUID, from, state string, decidedBy *uuid.UUID, withheld []byte) error
 	MissingAncestors(ctx context.Context, resource, actor uuid.UUID, entryRole string, requireOpen bool) ([]uuid.UUID, error)
 	MembershipGrantAdmission
-	MembershipJoinPath(context.Context, uuid.UUID, uuid.UUID, string) ([]MembershipJoinStep, error)
 	HeldRoles(context.Context, uuid.UUID, uuid.UUID) ([]string, error)
 	RetireRequestGrants(context.Context, uuid.UUID) error
 }
@@ -657,7 +656,7 @@ func inviteGate(ctx context.Context, resource uuid.UUID, read func(context.Conte
 	if res.ParentType == "space" {
 		targets = append(targets, res.Parent)
 	}
-	answers, err := guard.CheckPrivileges(ctx, VerdictActor(ctx), targets, []string{credential.PrivilegeRead, "INVITE"})
+	answers, err := guard.CheckPrivileges(ctx, VerdictActor(ctx), targets, []credential.Privilege{credential.PrivilegeRead(), credential.PrivilegeInvite()})
 	switch {
 	case err != nil:
 		return res, false, err

@@ -166,11 +166,6 @@ func curatedItems(header *app.NodeHeader, document app.BootDocument) ([]model.Cu
 	return items, nil
 }
 
-// Entitlements and PlanAssignments are NOT resolver methods: they are populated
-// eagerly in bootSpace from NodeHeader.SpaceEntitlements / SpacePlanAssignments,
-// which are batch-loaded by BootService.loadSpaceExtras (one query per field for
-// all spaces in the document). resolver:false in gqlgen.yml keeps this flat.
-
 func (r *spaceResolver) Subspaces(_ context.Context, obj *model.Space, first *int) ([]model.Space, error) {
 	result := []model.Space{}
 	node := obj.Document[obj.ID]

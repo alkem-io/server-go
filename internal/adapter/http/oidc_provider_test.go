@@ -304,21 +304,23 @@ func (f *fakeHydra) serveConsentSessions(mux *http.ServeMux) {
 	})
 }
 
-// fakeKratos serves the admin identity lookup and the public whoami for the ory_kratos_session cookie.
+// fakeKratos serves the admin identity lookup and the public whoami for the ory_kratos_session cookie; a pending
+// identity's address is not verified yet.
 type fakeKratos struct {
 	srv       *httptest.Server
 	sessions  map[string]uuid.UUID // cookie value → identity
 	assurance string
 	email     map[uuid.UUID]string
+	pending   map[uuid.UUID]bool
 	fail      int    // non-zero: every endpoint answers this status, with raw as its body
 	raw       string // non-empty: every endpoint answers with this body (200 unless fail is set)
 }
 
 func newFakeKratos(t *testing.T) *fakeKratos {
-	k := &fakeKratos{sessions: map[string]uuid.UUID{}, email: map[uuid.UUID]string{}}
+	k := &fakeKratos{sessions: map[string]uuid.UUID{}, email: map[uuid.UUID]string{}, pending: map[uuid.UUID]bool{}}
 	identityJSON := func(id uuid.UUID) map[string]any {
-		return map[string]any{"id": id, "traits": map[string]any{"email": k.email[id], "name": map[string]string{"first": "Ada", "last": "Lovelace"}},
-			"verifiable_addresses": []map[string]any{{"value": k.email[id], "verified": true}}}
+		return map[string]any{"id": id, "state": "active", "updated_at": time.Now().UTC(), "traits": map[string]any{"email": k.email[id], "name": map[string]string{"first": "Ada", "last": "Lovelace"}, "accepted_terms": false},
+			"verifiable_addresses": []map[string]any{{"value": k.email[id], "verified": !k.pending[id]}}}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /sessions/whoami", func(w http.ResponseWriter, r *http.Request) {
@@ -385,7 +387,11 @@ type oidcHarness struct {
 
 func newOIDCHarness(t *testing.T) *oidcHarness {
 	t.Helper()
-	pool := testkit.RegistryDatabase(t)
+	traced := testkit.RegistryDatabase(t).Config()
+	traced.ConnConfig.Tracer = postgres.SQLTracer{} // counts statements only for a context carrying app.SQLStats
+	pool, err := pgxpool.NewWithConfig(context.Background(), traced)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
 	store := postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	registry, err := postgres.LoadRegistry(context.Background(), pgscope.New(pool), kind.GeneratedMirror(), consumers.Core(context.Background(), t, postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())))
 	require.NoError(t, err)
@@ -609,9 +615,12 @@ func TestOIDCConsentGrantsTheDeclaredSetWithOnlyIntendedClaims(t *testing.T) {
 	require.Equal(t, []any{"alkemio-web"}, acc["grant_access_token_audience"])
 	u, err := h.lookups.FindByKratosID(ctx, id)
 	require.NoError(t, err, "consent uses the already bound actor")
-	want := map[string]any{"alkemio_actor_id": u.ID.String(), "email": "ada@example.test", "email_verified": true}
+	want := map[string]any{"alkemio_actor_id": u.ID.String(), "email": "ada@example.test", "email_verified": true, "display_name": "Ada Lovelace"}
 	session := acc["session"].(map[string]any)
+	want["accepted_terms"] = false
 	require.Equal(t, want, session["id_token"], "only the intended claims: no session wrapper")
+	delete(want, "accepted_terms")
+	want["identity_id"] = id.String()
 	want[app.ClaimACR] = "aal2"
 	require.Equal(t, want, session["access_token"])
 
@@ -621,6 +630,66 @@ func TestOIDCConsentGrantsTheDeclaredSetWithOnlyIntendedClaims(t *testing.T) {
 	require.Equal(t, "access_denied", h.hydra.rejected["C2"].Error)
 	h.consent("C3", app.HydraConsentRequest{Subject: id, Client: web, RequestedScope: []string{"openid"}, RequestedAudience: []string{"urn:other"}})
 	require.Equal(t, "access_denied", h.hydra.rejected["C3"].Error, "a requested audience is never mirrored")
+}
+
+func TestOIDCHydraManagedClientUsesTheLegacyGrant(t *testing.T) {
+	h := newOIDCHarness(t)
+	require.NoError(t, h.svc.EnsureProvisioned(t.Context()))
+	subject, cookie := h.user("external-client@example.test")
+	actor, err := h.identity.Linked(t.Context(), subject)
+	require.NoError(t, err)
+	const id = "deployment-managed-client"
+	h.hydra.clients[id] = map[string]any{
+		"client_id": id, "scope": "openid profile email offline_access alkemio",
+		"audience": []string{"external-api", "also-allowed"}, "token_endpoint_auth_method": "client_secret_basic",
+	}
+	client := h.storedClient(id)
+	creates := h.hydra.creates
+	h.hydra.logins["external"] = app.HydraLoginRequest{Client: client}
+	result := h.do(http.MethodGet, "/api/oidc/login?login_challenge=external", cookie, nil)
+	require.Equal(t, "https://hydra.test/login/accept?external", result.header.Get("Location"))
+	require.Equal(t, subject.String(), h.hydra.accepted["external"]["subject"])
+
+	scopes, aud := []string{"openid", "email", "alkemio"}, []string{"external-api"}
+	h.consent("external-consent", app.HydraConsentRequest{Subject: subject, Client: client,
+		RequestedScope: scopes, RequestedAudience: aud, ACR: "aal2"})
+	accepted := h.hydra.accepted["external-consent"]
+	require.Equal(t, []any{"openid", "email", "alkemio"}, accepted["grant_scope"])
+	require.Equal(t, []any{"external-api"}, accepted["grant_access_token_audience"])
+	session := accepted["session"].(map[string]any)
+	idToken := session["id_token"].(map[string]any)
+	access := session["access_token"].(map[string]any)
+	require.Equal(t, "external-client@example.test", idToken["email"])
+	require.Equal(t, "Ada Lovelace", idToken["display_name"])
+	require.Equal(t, "Ada", idToken["given_name"])
+	require.Equal(t, true, idToken["email_verified"])
+	require.Equal(t, actor.String(), idToken[app.ClaimActorID])
+	require.Equal(t, actor.String(), access[app.ClaimActorID])
+	require.Equal(t, subject.String(), access["identity_id"])
+	require.Equal(t, "aal2", access[app.ClaimACR])
+	require.NotContains(t, access, "email_verified")
+	require.Equal(t, "external-client@example.test", access["traits"].(map[string]any)["email"])
+	require.Equal(t, http.StatusNoContent, h.hook(id, "authorization_code", subject, &actor, nil, nil).status)
+	require.Equal(t, http.StatusNoContent, h.hook(id, "refresh_token", subject, &actor, scopes, aud).status)
+
+	require.Equal(t, http.StatusForbidden, h.hook(id, "refresh_token", uuid.New(), nil, scopes, aud).status)
+	rebound := uuid.New()
+	result = h.hook(id, "refresh_token", subject, &rebound, scopes, aud)
+	require.Equal(t, http.StatusOK, result.status, string(result.body))
+	var updated struct{ Session app.HydraSessionIn }
+	require.NoError(t, json.Unmarshal(result.body, &updated))
+	require.Equal(t, actor.String(), updated.Session.AccessToken[app.ClaimActorID])
+	require.Equal(t, actor.String(), updated.Session.IDToken[app.ClaimActorID])
+
+	h.consent("profile-only", app.HydraConsentRequest{Subject: subject, Client: client, RequestedScope: []string{"openid"}})
+	profile := h.hydra.accepted["profile-only"]["session"].(map[string]any)
+	require.NotContains(t, profile["id_token"], app.ClaimActorID)
+	require.NotContains(t, profile["access_token"], app.ClaimActorID)
+	require.Equal(t, http.StatusNoContent, h.hook(id, "refresh_token", subject, nil, []string{"openid"}, nil).status)
+	require.Equal(t, creates, h.hydra.creates, "Core does not provision the deployment's client")
+
+	delete(h.hydra.clients, id)
+	require.Equal(t, http.StatusForbidden, h.hook(id, "refresh_token", subject, &actor, scopes, aud).status)
 }
 
 // The device grammar under test is the seeded matrix-device row's device_pattern (generated 0001 loaded by
@@ -772,7 +841,9 @@ func TestOIDCTokenHookNeverEchoesTheSessionAndReappliesTheRuleOnRefresh(t *testi
 	require.Equal(t, http.StatusOK, changed.status)
 	var out map[string]map[string]map[string]any
 	require.NoError(t, json.Unmarshal(changed.body, &out))
-	require.Equal(t, map[string]any{"alkemio_actor_id": actor.String(), "email": "ada@example.test"}, out["session"]["id_token"])
+	require.Equal(t, map[string]any{"alkemio_actor_id": actor.String(), "email": "ada@example.test", "display_name": "Ada Lovelace", "accepted_terms": false}, out["session"]["id_token"])
+	require.Equal(t, id.String(), out["session"]["access_token"]["identity_id"])
+	require.NotContains(t, out["session"]["access_token"], "accepted_terms")
 	require.Equal(t, "aal2", out["session"]["access_token"][app.ClaimACR])
 	require.Equal(t, http.StatusForbidden, refresh(scopes, aud, uuid.New(), actor), "an unlinked subject cannot refresh")
 	require.Equal(t, http.StatusForbidden, refresh(append(slices.Clone(scopes), "admin"), aud, id, actor),
@@ -845,8 +916,8 @@ func TestOIDCIssuanceReadsCurrentBinding(t *testing.T) {
 
 type unavailableOIDCBinding struct{}
 
-func (unavailableOIDCBinding) LinkedActor(context.Context, uuid.UUID) (uuid.UUID, error) {
-	return uuid.Nil, domain.ErrUnavailable
+func (unavailableOIDCBinding) LinkedActor(context.Context, uuid.UUID) (app.LinkedIdentity, error) {
+	return app.LinkedIdentity{}, domain.ErrUnavailable
 }
 
 func TestOIDCDeviceIssuanceBindingUnavailable(t *testing.T) {

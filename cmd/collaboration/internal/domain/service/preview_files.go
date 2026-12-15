@@ -2,13 +2,14 @@ package service
 
 import (
 	"context"
-	"net/url"
+	"errors"
 	"slices"
-	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/port"
+	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/service/whiteboardrender"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
@@ -38,25 +39,32 @@ type previewFileSource struct {
 	files       port.PreviewFiles
 	bucket      uuid.UUID
 	checkpoint  uuid.UUID
-	collect     func(string)
+	origin      string
 	filesOwned  []uuid.UUID
 	verifyOwner bool
 }
 
 func (s previewFileSource) asset(ctx context.Context, locator string, maxBytes int64) (previewAsset, error) {
-	id, err := uuid.Parse(locator)
-	if err != nil || id == uuid.Nil || locator != id.String() || id == s.checkpoint || s.bucket == uuid.Nil {
-		return previewAsset{}, logging.Diagnostic("invalid saved preview asset locator")
+	fileID, ok := fileref.ParseAsset(locator, s.origin)
+	id := fileID.ID
+	if !ok || id == s.checkpoint || s.bucket == uuid.Nil {
+		return previewAsset{}, logging.Diagnostic("invalid saved preview asset locator").Annotate(whiteboardrender.ErrInvalidScene)
 	}
 	if s.verifyOwner && !slices.Contains(s.filesOwned, id) {
-		return previewAsset{}, logging.Diagnostic("preview asset is not referenced by its document")
+		return previewAsset{}, logging.Diagnostic("preview asset is not referenced by its document").Annotate(whiteboardrender.ErrInvalidScene)
 	}
 	file, err := s.files.LookupPreviewAsset(ctx, id)
+	if errors.Is(err, port.ErrPreviewFileMissing) {
+		return previewAsset{}, logging.Diagnostic("saved preview image is missing").Wrap(whiteboardrender.ErrInvalidScene)
+	}
 	if err != nil {
-		return previewAsset{}, err
+		return previewAsset{}, logging.Diagnostic("look up stored whiteboard image").Wrap(err)
+	}
+	if file.Size > maxBytes {
+		return previewAsset{}, logging.Diagnostic("stored whiteboard image exceeds the 16 MiB byte limit").Annotate(whiteboardrender.ErrInvalidScene)
 	}
 	if !eligiblePreviewAsset(file, id, s.bucket, maxBytes) {
-		return previewAsset{}, logging.Diagnostic("preview asset is not an eligible owned image")
+		return previewAsset{}, logging.Diagnostic("preview asset is not an eligible owned image").Annotate(whiteboardrender.ErrInvalidScene)
 	}
 	mime := file.MIME
 	switch mime {
@@ -66,14 +74,14 @@ func (s previewFileSource) asset(ctx context.Context, locator string, maxBytes i
 	case "image/jpg", "image/jfif":
 		mime = "image/jpeg"
 	default:
-		return previewAsset{}, logging.Diagnostic("unsupported saved preview image format")
+		return previewAsset{}, logging.Diagnostic("unsupported saved preview image format").Annotate(whiteboardrender.ErrInvalidScene)
 	}
 	raw, err := s.files.ReadPreviewAsset(ctx, file.ContentHash, file.Size)
 	if err != nil {
-		return previewAsset{}, err
+		return previewAsset{}, logging.Diagnostic("read stored whiteboard image bytes").Wrap(err)
 	}
 	if int64(len(raw)) != file.Size {
-		return previewAsset{}, logging.Diagnostic("preview asset size did not match metadata")
+		return previewAsset{}, logging.Diagnostic("preview asset size did not match metadata").Annotate(whiteboardrender.ErrInvalidScene)
 	}
 	return previewAsset{mime: mime, bytes: raw}, nil
 }
@@ -82,23 +90,4 @@ func eligiblePreviewAsset(file port.PreviewFile, id, bucket uuid.UUID, maxBytes 
 	return file.ID == id && file.BucketID == bucket && !file.Temporary &&
 		len(file.ContentHash) == 64 &&
 		file.Size > 0 && file.Size <= maxBytes
-}
-
-// previewFileID reads the locator already encountered by the renderer. Older
-// memos carry File download URLs, including the full URL from the legacy uploader.
-func previewFileID(locator string) uuid.UUID {
-	if file, err := uuid.Parse(locator); err == nil {
-		return file
-	}
-	address, err := url.Parse(locator)
-	if err != nil {
-		return uuid.Nil
-	}
-	for _, prefix := range []string{"/api/files/", "/api/private/rest/storage/document/"} {
-		if raw, ok := strings.CutPrefix(address.Path, prefix); ok {
-			file, _ := uuid.Parse(raw)
-			return file
-		}
-	}
-	return uuid.Nil
 }

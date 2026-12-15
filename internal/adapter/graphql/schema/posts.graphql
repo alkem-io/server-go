@@ -100,10 +100,10 @@ enum PollStatus { OPEN, CLOSED }
 type PollOption { id: UUID!, value: String!, sortOrder: Int!, votes: Int, percentage: Int, voters: [Actor!], mine: Boolean! }   # percentage = Math.round((voteCount / totalVotes) * 100), legacy poll.service.ts:189; hidden/zero-denominator is null. voters null unless poll results_detail='full' AND READ_USERS
 type CalendarLink { provider: String!, url: String! }
 type EventContent { calendarLinks: [CalendarLink!]!, startsAt: DateTime, endsAt: DateTime, startsOn: Date, endsOn: Date, allDay: Boolean!, timezone: String, location: String, type: String, rollUp: Boolean! }   # exactly one pair: startsAt/endsAt (timed, timezone = IANA display zone) or startsOn/endsOn (all-day dates)
-type ContributorsContent { settings: JSON, contributors: [Actor!], counts: [TypeCount!], contributorDetails(actorType: String): [ContributorDetail!] } # counts cover all configured types; actorType narrows details only
+type ContributorsContent { settings: JSON, selectedIds: [UUID!], contributors: [Actor!], counts: [TypeCount!], contributorDetails(actorType: String): [ContributorDetail!] } # counts cover all configured types; actorType narrows details only
 type ContributorDetail { actor: Actor!, roleLabel: String!, joinedDate: DateTime }
 type TypeCount { type: String!, count: Int! }
-type SpacesContent { settings: JSON, spaces: [Space!]!, hasHiddenSpaces: Boolean! } # CUSTOM: current-account selected targets denied READ; never stale/deleted/out-of-account
+type SpacesContent { settings: JSON, selectedIds: [UUID!], spaces: [Space!]!, hasHiddenSpaces: Boolean! } # CUSTOM: current-account selected targets denied READ; never stale/deleted/out-of-account
 type FormResponseContent { answers: JSON! } # immutable core.form_answers submission snapshot; missing section is an error
 type FormContent { questions: JSON!, responseCount: Int!, myResponseCount: Int! }
 type TaskBoardContent { columns: [Stage!]!, tasks: [Post!]! } # content_kind task_board; columns are the board's own Post.columns, tasks its complete authorized task list, each by its own READ, no board connection

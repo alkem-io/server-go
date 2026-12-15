@@ -1,4 +1,4 @@
-{{template "page_entities.sql.tmpl"}}), base_keys AS MATERIALIZED (
+{{template "page_entities.sql.tmpl" .}}), base_keys AS MATERIALIZED (
  SELECT jsonb_object_agg(b.id,true) AS present FROM base b
 ), reference_roles AS MATERIALIZED (
  -- Keep the requested role keys and policy together for all owners.
@@ -152,9 +152,9 @@
  WHERE sqlc.arg(comment_rooms)::boolean OR 'comment'=ANY(i.can)
 ), selected_reference AS MATERIALIZED (
  SELECT DISTINCT k.owner,k.field,k.target,k.privilege,k.is_actor FROM reference_keys k WHERE k.owner IS NOT NULL
-), actor_row AS MATERIALIZED (
+{{if eq . "poll"}}{{template "poll_voters.sql.tmpl"}}), ordinary_actor_key AS MATERIALIZED ({{else}}), actor_row AS MATERIALIZED ({{end}}
  -- the actor faces: the page's leads and hosts, a listed actor and an explicit id (the viewer, the Matrix profiles)
- SELECT x.id,e.entity_type,e.parent_id AS link,e.handle,e.created_at FROM input i
+ SELECT x.id{{if ne . "poll"}},e.entity_type,e.parent_id AS link,e.handle,e.created_at{{end}} FROM input i
  CROSS JOIN LATERAL (SELECT l.actor_id AS id FROM lead l UNION SELECT h.host FROM host_of h
    UNION SELECT l.id FROM listed l WHERE NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false) UNION SELECT unnest(i.actors)
    UNION SELECT r.target FROM selected_reference r WHERE r.is_actor
@@ -163,9 +163,17 @@
     CROSS JOIN LATERAL (SELECT pk.parent_id FROM entity pk WHERE pk.id=p.link AND pk.entity_type='innovation_pack' OFFSET 0) pk
     CROSS JOIN LATERAL (SELECT a.parent_id FROM entity a WHERE a.id=pk.parent_id AND a.entity_type='account' OFFSET 0) a
     WHERE p.entity_type='template' AND 'provider'=ANY(i.fields)) x(id)
+{{- if ne . "poll"}}
   CROSS JOIN LATERAL (SELECT e.entity_type,e.parent_id,e.handle,e.created_at FROM entity e WHERE e.id=x.id OFFSET 0) e
+{{- end}}
  WHERE (SELECT x.actor_fields IS NOT NULL FROM input x)
-), actor_types AS MATERIALIZED (
+{{if eq . "poll"}}), poll_only_actor AS MATERIALIZED (
+ SELECT a.id FROM poll_actor a WHERE NOT EXISTS(SELECT FROM ordinary_actor_key k WHERE k.id=a.id)
+), actor_row AS MATERIALIZED (
+ SELECT x.id,e.entity_type,e.parent_id AS link,e.handle,e.created_at
+ FROM (SELECT id FROM ordinary_actor_key UNION ALL SELECT id FROM poll_only_actor) x
+ CROSS JOIN LATERAL (SELECT e.entity_type,e.parent_id,e.handle,e.created_at FROM entity e WHERE e.id=x.id OFFSET 0) e
+{{end}}), actor_types AS MATERIALIZED (
  SELECT DISTINCT a.entity_type FROM actor_row a
 ), actor_declaration AS MATERIALIZED (
  SELECT c.* FROM actor_types k JOIN reference_declaration c USING(entity_type) WHERE c.is_actor
@@ -202,7 +210,7 @@
  SELECT o.target,o.privilege FROM operand o WHERE o.target IS NOT NULL AND o.privilege IS NOT NULL
   AND NOT (o.target=o.id AND o.privilege IN ('READ','READ_META'))
 {{template "demand_page_fields.sql.tmpl"}}
-{{template "demand_refs.sql.tmpl"}}
+{{if eq . "keyed"}}{{template "demand_refs.sql.tmpl" "keyed-post-faces"}}{{else if eq . "poll"}}{{template "demand_refs.sql.tmpl" "poll-post-faces"}}{{else}}{{template "demand_refs.sql.tmpl" "post-faces"}}{{end}}
  UNION SELECT c.id,i.read_privilege FROM collection_child c CROSS JOIN input i
 {{template "demand_page_privileges.sql.tmpl"}}{{template "demand_ref_fields.sql.tmpl"}}
  UNION SELECT p.id,t.privilege FROM shown p JOIN meta_tier t ON t.entity_type=p.entity_type AND NOT t.actor
@@ -315,16 +323,19 @@
  FROM (SELECT DISTINCT entity_type FROM facet_target WHERE cardinality(choices)>0) t CROSS JOIN input i
  CROSS JOIN LATERAL jsonb_array_elements_text(i.meta_choice_types->t.entity_type::text) k(attribute_id)
 ), meta_set AS MATERIALIZED (
- SELECT h.id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name
+ SELECT h.id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name{{if eq . "poll"}},false AS poll_loaded{{end}}
  FROM facet_target h JOIN meta_choice_type k ON k.entity_type=h.entity_type AND k.attribute_id=ANY(h.choices)
  CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
   WHERE s.attribute_type_id=k.attribute_id
    AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=h.id OFFSET 0) s
-), meta_choice AS MATERIALIZED (
- SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description
+{{if eq . "poll"}} WHERE NOT EXISTS(SELECT FROM poll_set p WHERE p.owner=h.id AND p.attribute_type_id=k.attribute_id)
+ UNION ALL SELECT p.*,true FROM poll_set p
+{{end}}), meta_choice AS MATERIALIZED (
+ SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description{{if eq . "poll"}},false AS ballots_loaded{{end}}
  FROM meta_set s CROSS JOIN LATERAL (SELECT c.id,c.sort_order,c.settings,c.value,c.description
-  FROM choice c WHERE c.choice_set_id=s.set_id OFFSET 0) c
-), profile_of AS MATERIALIZED (
+  FROM choice c WHERE {{if eq . "poll"}}NOT s.poll_loaded AND {{end}}c.choice_set_id=s.set_id OFFSET 0) c
+{{if eq . "poll"}} UNION ALL SELECT c.*,s.name='default' FROM poll_choice c JOIN poll_set s ON s.set_id=c.set_id
+{{end}}), profile_of AS MATERIALIZED (
  -- The alphabetic list carries its stored profile. Seek the remaining distinct face keys.
  SELECT k.id,p.* FROM (SELECT DISTINCT h.id FROM faces h WHERE NOT h.pr_c) k
  CROSS JOIN LATERAL (SELECT p.* FROM profile p WHERE p.entity_id=k.id OFFSET 0) p
@@ -355,13 +366,19 @@
  FROM facet_target h CROSS JOIN LATERAL (SELECT v.attribute_type_id,v.value FROM entity_attribute v
   WHERE v.entity_id=h.id AND v.attribute_type_id=ANY(h.sections) OFFSET 0) v
  WHERE cardinality(h.sections)>0
- UNION ALL SELECT s.owner,'choice_set',s.attribute_type_id::text,s.set_id,NULL,s.settings,s.name,NULL,NULL,NULL,NULL,NULL,NULL FROM meta_set s
+ UNION ALL SELECT s.owner,'choice_set',s.attribute_type_id::text,s.set_id,NULL,s.settings,s.name,NULL,NULL,NULL,NULL,NULL,{{if eq . "poll"}}
+  CASE WHEN s.poll_loaded AND s.name='default'
+   THEN ARRAY[COALESCE((SELECT allowed FROM poll_read_users),false),(SELECT allowed FROM poll_read_users) IS NOT NULL] END{{else}}NULL{{end}} FROM meta_set s
  UNION ALL SELECT c.owner,'choice',c.set_id::text,c.id,c.sort_order,c.settings,c.value,c.description,NULL,NULL,NULL,NULL,NULL
  FROM meta_choice c
  UNION ALL SELECT c.owner,'label',c.set_id::text,c.id,b.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
  FROM meta_choice c CROSS JOIN LATERAL (SELECT b.sort_order FROM label b
-  WHERE b.entity_id=c.owner AND b.value_id=c.id AND b.actor_id IS NULL OFFSET 0) b
- UNION ALL SELECT l.id,'link_role',l.role::text,l.link_id,l.sort_order,NULL,l.title,l.description,l.uri,f.id,f.mime,f.size,NULL
+  WHERE {{if eq . "poll"}}NOT c.ballots_loaded AND {{end}}b.entity_id=c.owner AND b.value_id=c.id AND b.actor_id IS NULL OFFSET 0) b
+{{if eq . "poll"}} UNION ALL SELECT b.owner,'label',c.set_id::text,b.option,b.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+ FROM poll_ballot b JOIN poll_choice c ON c.id=b.option WHERE b.actor_id IS NULL
+ UNION ALL SELECT b.owner,'poll_ballot',b.option::text,b.actor_id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+  ARRAY[COALESCE(b.actor_id=(SELECT actor FROM input),false)] FROM poll_ballot b
+{{end}} UNION ALL SELECT l.id,'link_role',l.role::text,l.link_id,l.sort_order,NULL,l.title,l.description,l.uri,f.id,f.mime,f.size,NULL
  FROM meta_link l LEFT JOIN meta_link_file f ON f.id=l.file_id
  UNION ALL SELECT c.id,'curated',c.role,c.target,c.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM curated_ref c
  UNION ALL SELECT c.owner,'collection_child','',c.id,p.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
@@ -438,7 +455,7 @@
   ) END::boolean AS template_ready,
   -- the page-read extras above, each only where the row's tier allows the field; an absent value or an unrequested
   -- extra is decided before the tier is looked at, so a card that requested none scans no field list
-  (CASE WHEN h.x_kind IS NOT NULL AND 'kind'=ANY(a.allowed_fields) THEN h.x_kind END)::text AS template_kind,
+  (CASE WHEN h.x_kind IS NOT NULL AND a.allowed_fields&&ARRAY['kind','body'] THEN h.x_kind END)::text AS template_kind,
   (CASE WHEN h.x_body_id IS NOT NULL AND 'body'=ANY(a.allowed_fields) THEN h.x_body_id END)::uuid AS body_id,
   (CASE WHEN h.x_provider_id IS NOT NULL AND 'provider'=ANY(a.allowed_fields) THEN h.x_provider_id END)::uuid AS provider_id,
   (CASE WHEN h.x_content_kind IS NOT NULL AND 'contentKind'=ANY(a.allowed_fields) THEN h.x_content_kind END)::text AS content_kind,
@@ -592,8 +609,10 @@ SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,
  l.undeclared_fields::text[] AS undeclared_fields,l.masked_leaves::text[] AS masked_leaves,
  l.handle_policy,l.template_ready,l.meta_flags,l.home_id,l.avatar_locator,
  l.first_name,l.last_name,l.email,l.phone,
- -- whether the ('space','space') max_depth admits a child below this space (NULL unlimited; no row none)
- (COALESCE(space_child.max_depth IS NULL OR l.depth<space_child.max_depth,false) AND space_child.found IS TRUE)::boolean AS child_admitted,
+ -- An unlimited limit sorts above any depth. A missing limit row yields false.
+ COALESCE((false,l.depth)<(SELECT t.max_depth IS NULL,t.max_depth FROM entity_type_allowed_hierarchy t
+  WHERE t.parent_type='space' AND t.child_type='space'
+   AND (SELECT 'createSubspace'=ANY(i.can) FROM input i)),false)::boolean AS child_admitted,
  l.template_kind,l.body_id,l.provider_id,l.content_kind,l.stage_id,l.stage_name,
  l.activity_score,l.entitlements::text[] AS entitlements,l.video_call_room,l.video_call_base,
  l.allow_callouts,l.allow_guests,l.allow_platform_support_as_admin,l.allow_subspaces,l.inherit_membership,l.membership_policy,
@@ -604,8 +623,6 @@ SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,
  l.meta_file_id,l.meta_file_mime,l.meta_file_size,COALESCE(r.kind::text,'')::text AS room_kind,
  COALESCE(r.message_count,0)::integer AS room_message_count,r.last_message_at AS room_last_message_at,l.promote,labels.tags,labels.profile_names,labels.profile_values
 FROM input i LEFT JOIN status s ON true LEFT JOIN total t ON true LEFT JOIN output l ON true
- LEFT JOIN (SELECT t.max_depth,true AS found FROM entity_type_allowed_hierarchy t
-  WHERE t.parent_type='space' AND t.child_type='space' OFFSET 0) space_child ON true
  LEFT JOIN face_labels labels ON labels.entity_id=l.id
  LEFT JOIN participation pa ON pa.id=l.id AND l.ref='page'
  LEFT JOIN banner_metadata bm ON bm.id=l.banner_file_id

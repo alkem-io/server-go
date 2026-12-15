@@ -15,6 +15,7 @@ import (
 	"github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/devtoken"
 	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/logging"
 	"github.com/alkem-io/server-go/internal/search"
 	"github.com/alkem-io/server-go/internal/secretbox"
 )
@@ -82,6 +83,10 @@ func runSearchMaintenance(ctx context.Context, store app.Transactor, worker *sea
 		next = next.Add(24 * time.Hour)
 		return nil
 	}, func(cause any, panicked bool) {
-		logger.Error("search maintenance failed", zap.Any("cause", cause), zap.Bool("panic", panicked))
+		detail := zap.Any("cause", cause)
+		if err, ok := cause.(error); ok {
+			detail = logging.ErrorDetails(err)
+		}
+		logger.Error("search maintenance failed", detail, zap.Bool("panic", panicked))
 	})
 }

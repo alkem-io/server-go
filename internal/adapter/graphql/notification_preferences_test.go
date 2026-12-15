@@ -49,6 +49,7 @@ VALUES($1,platform_id(),'content-full-access')`, outsider)
 	require.Equal(t, owner, edited.ID)
 	f.request(t, owner, `{viewer{actor{notificationPrefs}}}`, nil).read(t, "viewer", &viewer)
 	require.False(t, viewer.Actor.NotificationPrefs["organization_message_sender"]["push"])
+	require.False(t, viewer.Actor.NotificationPrefs["membership_requested"]["email"])
 
 	anonymous := f.request(t, uuid.Nil, update, args)
 	require.Len(t, anonymous.Errors, 1)
@@ -69,6 +70,16 @@ VALUES($1,platform_id(),'content-full-access')`, outsider)
 	args["value"] = channels{"membership_requested": {"email": true}}
 	f.request(t, owner, update, args).read(t, "setSettings", &result)
 	require.True(t, result.NotificationPrefs["membership_requested"]["email"])
+	require.False(t, result.NotificationPrefs["organization_message_sender"]["push"])
+	args["value"] = channels{"organization_message_sender": {"email": false}}
+	f.request(t, owner, update, args).read(t, "setSettings", &result)
+	require.False(t, result.NotificationPrefs["organization_message_sender"]["push"])
+	require.False(t, result.NotificationPrefs["organization_message_sender"]["email"])
+	args["value"] = channels{}
+	f.request(t, owner, update, args).read(t, "setSettings", &result)
+	require.False(t, result.NotificationPrefs["organization_message_sender"]["email"])
+	args["value"] = channels{"organization_message_sender": {"email": true, "push": true}}
+	f.request(t, owner, update, args).read(t, "setSettings", &result)
 	var records int
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM notification_preference WHERE user_id=$1`, owner).Scan(&records))
 	require.Zero(t, records)

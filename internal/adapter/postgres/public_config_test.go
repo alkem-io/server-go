@@ -90,7 +90,12 @@ func TestPublicConfigRestrictedRuntimeAndAnonymousHTTP(t *testing.T) {
 	require.JSONEq(t, `null`, string(result.Data.Config.Telemetry))
 	require.JSONEq(t, `null`, string(result.Data.Config.Geo))
 	require.JSONEq(t, `null`, string(result.Data.Config.Versions))
-	require.Empty(t, result.Data.Config.Storage.AllowedMime)
+	var storage app.ConfigStorageLimits
+	require.NoError(t, runtime.QueryRow(ctx, `SELECT default_allowed_mime,(options#>>'{storage,default_bucket,max_file_size}')::bigint
+	 FROM entity_type_config WHERE entity_type='user'`).Scan(&storage.AllowedMime, &storage.MaxFileSize))
+	require.NotEmpty(t, storage.AllowedMime)
+	require.Positive(t, storage.MaxFileSize)
+	require.Equal(t, storage, result.Data.Config.Storage)
 	require.Zero(t, result.Extensions.SQLQueries)
 
 	refuseLinks := func(t *testing.T, configured []app.ConfigLink, message string) {

@@ -71,7 +71,7 @@ func TestIdentityCaptureCheckedProjectionAndFactRollback(t *testing.T) {
 	ctx, pool, store, binding, email := captureFixture(t)
 	first := time.Date(2026, 10, 31, 1, 0, 0, 0, time.UTC)
 	second := first.Add(time.Second)
-	observed := &identity.Identity{ID: binding.IdentityID, Email: email, State: "active", EmailVerified: true, Terms: true, UpdatedAt: first, PasswordCredentialUpdatedAt: &first}
+	observed := &identity.Identity{ID: binding.IdentityID, Email: email, State: "active", EmailVerified: true, Terms: new(true), UpdatedAt: first, PasswordCredentialUpdatedAt: &first}
 	project := func(initial bool) error {
 		return store.WithIdentityCaptureWrite(t.Context(), binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
 			var unbound bool
@@ -110,7 +110,7 @@ func TestIdentityCaptureCheckedProjectionAndFactRollback(t *testing.T) {
 	savedProducers := store.producerKinds
 	store.producerKinds = nil
 	observed.EmailVerified = true
-	observed.Terms = false
+	observed.Terms = new(false)
 	require.ErrorIs(t, project(false), domain.ErrKindUnbound)
 	_, verified, terms, _, count = captureSnapshot(t, ctx, pool, binding.ActorID)
 	require.False(t, verified)
@@ -379,7 +379,7 @@ func (p currentCaptureProvider) Identity(context.Context, uuid.UUID) (*identity.
 func TestIdentityCaptureBootstrapThroughCheckedCurrentStore(t *testing.T) {
 	ctx, pool, store, binding, email := captureFixture(t)
 	installed := time.Date(2026, 10, 31, 3, 0, 0, 0, time.UTC)
-	observed := &identity.Identity{ID: binding.IdentityID, Email: email, EmailVerified: true, Terms: true, State: "active", UpdatedAt: installed, PasswordCredentialUpdatedAt: &installed}
+	observed := &identity.Identity{ID: binding.IdentityID, Email: email, EmailVerified: true, Terms: new(true), State: "active", UpdatedAt: installed, PasswordCredentialUpdatedAt: &installed}
 	service := app.IdentityCaptureService{Source: currentCaptureSource{installed: installed}, Repository: store, Identities: currentCaptureProvider{observed: observed}, Logger: zap.NewNop(), Registration: app.IdentityProvisioner{CoreServiceActor: captureCore}}
 	require.NoError(t, service.Bootstrap(t.Context()))
 	_, verified, terms, cursor, count := captureSnapshot(t, ctx, pool, binding.ActorID)

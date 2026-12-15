@@ -104,8 +104,32 @@ func TestIssuedContentNotifications(t *testing.T) {
 	submission := create(contributor, form, "form_response", "", map[string]any{"acknowledged_visibility": "members",
 		"fixture_answers": []any{map[string]any{"questionID": question, "text": "private fixture answer"}}}, true)
 	formFact := pump("post.response.created.v1", submission, 0)
-	assertIssuedNotice(t, ctx, f, formFact, "space_admin_collaboration_callout_form_response_received", f.admin,
+	const formPurpose = "space_admin_collaboration_callout_form_response_received"
+	assertIssuedNotice(t, ctx, f, formFact, formPurpose, f.admin,
 		`Invite space - New Form response to "Notice form"`, "Notice form")
+	inbox := f.do(t, f.admin, `{notifications(first:50){edges{node{type payload}}}}`, nil)
+	require.Empty(t, inbox.Errors)
+	var notices struct {
+		Notifications struct {
+			Edges []struct {
+				Node struct {
+					Type    string
+					Payload struct{ Refs map[string][]uuid.UUID }
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(inbox.Data, &notices))
+	var postRefs []uuid.UUID
+	for _, edge := range notices.Notifications.Edges {
+		if edge.Node.Type == formPurpose {
+			postRefs = edge.Node.Payload.Refs["posts"]
+		}
+	}
+	require.Equal(t, []uuid.UUID{form}, postRefs)
+	profile := f.do(t, f.admin, `query($id:UUID!){node(id:$id){... on Post{about{displayName}}}}`, map[string]any{"id": postRefs[0]})
+	require.Empty(t, profile.Errors)
+	require.JSONEq(t, `{"node":{"about":{"displayName":"Notice form"}}}`, string(profile.Data))
 	const receipt = "user_collaboration_callout_form_response_receipt"
 	var receiptEmail json.RawMessage
 	var submittedAt time.Time

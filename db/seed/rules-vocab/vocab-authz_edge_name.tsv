@@ -22,3 +22,4 @@ space	the nearest ancestor of type space
 content_terminal	from the parent, the parent repeated while it is a space, a post, a room or a document; the first entity that is none of these (the platform for live content, the knowledge base for knowledge-base content, the template for template content, even when the template is owned by a live space)		
 lead_space	the spaces on which the target actor holds lead		
 hosted_space	the spaces hosted by an account the target actor owns		
+platform_child	the ancestor-or-self whose parent is the platform: the top-level space, the user, the organization, the template or other platform child the node lives under (the tombstones umbrella for everything a space deletion moved there)		

@@ -44,7 +44,7 @@ type MembershipResult { node: Node, request: MembershipRequest, viewer: Viewer! 
 # An authorized acting requester previews every joining-space display name/link for the addressed actor, including private ancestors; null without permission to act, no READ_META filter or private About data.
 # availableEvents is viewer-specific (including actions on behalf of an organization), never an unfiltered lifecycle list.
 enum RequestDirection { INBOUND, OUTBOUND }
-enum RequestState { NEW, APPROVING, APPROVED, REJECTED, ARCHIVED, INVITED, ACCEPTING, ACCEPTED, CANCELLED, OPEN } # CANCELLED: the invitation/offer machine ends in cancelled
+enum RequestState { NEW, APPROVING, APPROVED, REJECTED, ARCHIVED, INVITED, ACCEPTING, ACCEPTED, CANCELLED, OPEN }
 enum WithheldRoleReason { ROLE_LIMITS, STANDING_LOST, SELF_OFFER, OFFERER_DELETED }
 type WithheldRole { role: String!, reason: WithheldRoleReason! }
 type JoiningSpace { displayName: String!, url: String! }

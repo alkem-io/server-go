@@ -163,7 +163,7 @@ var ErrTokenDenied = errors.New("token exchange denied")
 func (s *OIDCProvider) Hook(ctx context.Context, in *HydraHookRequest) (*HydraSessionIn, error) {
 	row, err := s.row(ctx, in.Request.ClientID)
 	if errors.Is(err, domain.ErrNotFound) {
-		return nil, fmt.Errorf("client %q not declared: %w", in.Request.ClientID, ErrTokenDenied)
+		return s.hydraManagedHook(ctx, in)
 	} else if err != nil {
 		return nil, err
 	}
@@ -217,6 +217,14 @@ func (s *OIDCProvider) refreshGrant(ctx context.Context, row *OIDCClientRow, in 
 		if v, ok := in.Session.Extra[c]; ok {
 			claims[c] = v
 		}
+	}
+	if slices.Contains(row.Claims, ClaimEmail) {
+		subject := in.Session.IDToken.Subject
+		idn, err := s.Identities.Identity(ctx, subject)
+		if err != nil {
+			return nil, err
+		}
+		legacyProfileClaims(claims, subject, idn)
 	}
 	claims[ClaimActorID] = actor
 	if proof, ok := in.Session.Extra[ClaimAuthenticatedAt]; ok {

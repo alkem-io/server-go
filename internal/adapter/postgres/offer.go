@@ -35,7 +35,19 @@ func (s *Store) WithOfferExchange(ctx context.Context, fn func(context.Context, 
 func (t *offerTransaction) OfferAdmission(ctx context.Context, target uuid.UUID, role credential.Role) (app.OfferAdmission, error) {
 	row, err := t.q.OfferAdmission(ctx, sqlc.OfferAdmissionParams{Target: target, Role: string(role)})
 	return app.OfferAdmission{Privilege: app.AuthorizationPrivilege(row.Privilege), TargetType: row.TargetType,
-		GuestOnly: row.GuestOnly}, mapErr(err)
+		GuestOnly: row.GuestOnly, EntryRole: credential.Role(row.EntryRole)}, mapErr(err)
+}
+
+// The exchange runs as platform work. The holders check uses the issuer as its bound identity.
+func (t *offerTransaction) OfferedRoleAdmission(ctx context.Context, actor uuid.UUID, offer app.Offer) (app.OfferedRoleAdmission, error) {
+	if err := pgscope.SetActorContext(ctx, t.db, app.ActingIdentity{Requester: offer.Issuer, Effective: offer.Issuer}); err != nil {
+		return app.OfferedRoleAdmission{}, mapErr(err)
+	}
+	row, err := t.q.OfferedRoleAdmission(ctx, sqlc.OfferedRoleAdmissionParams{
+		Target: offer.Target, Issuer: offer.Issuer, Actor: actor, Role: string(offer.Role), Offer: offer.ID,
+	})
+	return app.OfferedRoleAdmission{CanInvite: row.CanInvite, Declared: row.Declared,
+		Usage: app.MembershipRoleUsage{Limit: row.MaxHolders, Limited: row.Limited, Usage: row.Usage}}, mapErr(err)
 }
 
 func (t *offerTransaction) InsertOffer(ctx context.Context, offer app.Offer) error {
@@ -53,9 +65,15 @@ func (t *offerTransaction) FindOffer(ctx context.Context, key app.OfferLookup) (
 		ExpiresAt: row.ExpiresAt}, mapErr(err)
 }
 
-func (t *offerTransaction) OfferGrantState(ctx context.Context, actor, offer uuid.UUID) (bool, bool, error) {
-	row, err := t.q.OfferGrantState(ctx, sqlc.OfferGrantStateParams{Actor: actor, Offer: offer})
-	return row.Held, row.UsedUp, mapErr(err)
+func (t *offerTransaction) OfferGrantState(ctx context.Context, actor uuid.UUID, offer app.Offer, entry credential.Role) (app.OfferGrantState, error) {
+	if entry != "" {
+		row, err := t.q.OfferBearersGrantState(ctx, sqlc.OfferBearersGrantStateParams{
+			Actor: actor, Offer: offer.ID, Target: offer.Target, EntryRole: string(entry),
+		})
+		return app.OfferGrantState{Held: row.Held, UsedUp: row.UsedUp, EntryHeld: row.EntryHeld}, mapErr(err)
+	}
+	row, err := t.q.OfferGrantState(ctx, sqlc.OfferGrantStateParams{Actor: actor, Offer: offer.ID})
+	return app.OfferGrantState{Held: row.Held, UsedUp: row.UsedUp}, mapErr(err)
 }
 
 func (t *offerTransaction) InsertOfferGuest(ctx context.Context, deadline time.Time) (uuid.UUID, error) {

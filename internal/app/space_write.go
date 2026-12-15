@@ -20,6 +20,8 @@ type SpaceWriteService struct {
 
 type SpaceWriteRepository interface {
 	BoundAuthorization
+	DeleteSpacePlan(ctx context.Context, id uuid.UUID) (DeleteBlockerRows, error)
+	RelocateDeletedSpace(ctx context.Context, space uuid.UUID, subtree []uuid.UUID, actor uuid.UUID) (*uuid.UUID, error)
 	TransferAdmission(ctx context.Context, id, account uuid.UUID) (TransferAdmission, error)
 	TransferParent(ctx context.Context, id, source, target uuid.UUID) error
 	SpaceMovePlacement(ctx context.Context, space, parent uuid.UUID) (SpaceMovePlacement, error)
@@ -233,7 +235,7 @@ func writer(ctx context.Context) error {
 // is forbidden.
 func requireDemands(ctx context.Context, auth BoundAuthorization, target uuid.UUID, privileges ...string) error {
 	demands := make([]AuthorizationDemand, 0, 1+len(privileges))
-	demands = append(demands, AuthorizationDemand{target, AuthorizationPrivilege(credential.PrivilegeRead)})
+	demands = append(demands, AuthorizationDemand{target, AuthorizationPrivilege(credential.PrivilegeRead().String())})
 	for _, p := range privileges {
 		demands = append(demands, AuthorizationDemand{target, AuthorizationPrivilege(p)})
 	}

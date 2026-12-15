@@ -55,7 +55,8 @@ func (s *Store) LoadPublicConfig(ctx context.Context) (app.ConfigDocument, error
 	if err != nil {
 		return app.ConfigDocument{}, fmt.Errorf("read public AI engines: %w", mapErr(err))
 	}
-	document := app.ConfigDocument{PlatformID: platform.PlatformID, AssistantCapabilities: capabilities}
+	document := app.ConfigDocument{PlatformID: platform.PlatformID, AssistantCapabilities: capabilities,
+		Storage: app.ConfigStorageLimits{AllowedMime: platform.StorageAllowedMime, MaxFileSize: platform.StorageMaxFileSize}}
 	document.AIEngines = make([]app.ConfigAIEngine, 0, len(engines))
 	for _, row := range engines {
 		engine := app.ConfigAIEngine{}

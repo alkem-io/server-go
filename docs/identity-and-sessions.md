@@ -30,7 +30,7 @@ The browser reaches Kratos through the gateway under `/ory/kratos/public/`. Krat
 
 Each provider is a JSON profile in `deploy/dev/kratos/oidc/` with a Jsonnet claims mapper beside it. The repository ships profiles for LinkedIn, Microsoft, GitHub and Cleverbase. One setting, `KRATOS_OIDC_ENABLED_PROVIDERS`, selects the enabled set for both sides:
 
-- The Kratos entrypoint (`deploy/poc/kratos-entrypoint.sh`) concatenates the named profiles into Kratos's provider list at start.
+- The Kratos entrypoint (`deploy/poc/kratos-entrypoint.sh`) concatenates the named profiles into Kratos's provider list at start. When `<id>.local.json` exists beside a profile, it is used instead.
 - Core reads the same list so that it can report which providers an account is linked to. Core refuses to start when the setting is absent; an empty value enables no providers.
 
 ### Login attempt limiting
@@ -43,9 +43,9 @@ The same hook file requires a verified address before a password or passkey logi
 
 Hydra issues every token the platform accepts. It is configured to use JWT access tokens, to enforce PKCE for public clients, and to allow the top-level claims `email`, `email_verified`, `given_name`, `family_name` and `alkemio_actor_id`. Its login, consent and logout URLs and its token hook URL point at core.
 
-### Declared clients
+### Core-managed clients
 
-Core does not accept arbitrary OAuth2 clients. Every client is a declared row: an `oidc.client` setting paired with an `oidc.consent` rule, seeded from `db/seed/attributes/attribute_type.tsv` and read by `internal/adapter/postgres/oidc_clients.go`. A row fixes the client's name, redirect URIs, grant and response types, scope, audience, token lifespans and the claims it receives. Deployment-specific values in a row are written as `{{placeholder}}` and filled from configuration at read time.
+Core declares its web and Matrix clients with an `oidc.client` setting paired with an `oidc.consent` rule. The declarations come from `db/seed/attributes/attribute_type.tsv` and `internal/adapter/postgres/oidc_clients.go`. A row fixes the client's name, redirect URIs, grant and response types, scope, audience, token lifespans and the claims it receives. Deployment-specific values in a row are written as `{{placeholder}}` and filled from configuration at read time.
 
 | Client | Admission | Purpose | Claims |
 |---|---|---|---|
@@ -58,6 +58,10 @@ At startup core creates each provisioned client in Hydra when it is missing and 
 
 The Matrix clients share the `matrix-device` consent rule: a grant must contain the Matrix API scope and exactly one device scope, and the device is recorded as a grant family that can be listed and revoked.
 
+### Deployment-managed clients
+
+Deployments register their clients with Hydra. Core resolves them through Hydra’s private admin API and uses the scopes and audience of the Hydra consent request. Consent supplies the identity profile and includes the actor ID only when the request includes the `alkemio` scope.
+
 ### Core's OIDC endpoints
 
 All are registered in `internal/adapter/http/router.go`.
@@ -65,16 +69,16 @@ All are registered in `internal/adapter/http/router.go`.
 | Endpoint | Caller | Behaviour |
 |---|---|---|
 | `GET /api/oidc/login` | Browser, redirected by Hydra | Reads the browser's Kratos session through Kratos's `sessions/whoami`. With a live session it accepts the login challenge with the Kratos identity as subject and the methods actually used as `amr`. Without one it redirects to the Kratos login flow, which returns here. When Kratos answers that the session still owes its second factor, the redirect asks the login flow for the second step (`aal=aal2`); otherwise the second step is not requested. |
-| `GET /api/oidc/consent` | Browser, redirected by Hydra | Applies the client's declared rule: an undeclared client, scope or audience is rejected; otherwise the declared scopes, audience and claims are granted. There is no consent screen. |
+| `GET /api/oidc/consent` | Browser, redirected by Hydra | Applies the declared rule for Core’s clients and accepts the Hydra grant for deployment-managed clients. |
 | `GET /api/oidc/logout` | Browser, redirected by Hydra | Accepts the logout challenge. |
 | `POST /api/oidc/register` | A stock client | Dynamic client registration limited to the broker rows. Metadata that exactly matches a declared row returns that row's fixed client id; anything else is refused. Unknown fields are refused. |
 | `POST /api/oidc/hook` | Hydra | Token hook, called on code exchange and on refresh. |
 | `POST /api/oidc/revoke` | An OAuth2 client, through the gateway | Token revocation (see [Token revocation](#token-revocation)). Mounted when `HYDRA_PUBLIC_INTERNAL_URL` is set. |
 | `GET /_matrix/client/v1/auth_metadata` | Matrix clients | OAuth2 discovery metadata for Matrix clients. |
 
-Login and consent for a client that receives `alkemio_actor_id` require the Kratos identity to be linked to an active actor (see [Linking an identity to a user](#linking-an-identity-to-a-user)).
+Consent for a client that receives `alkemio_actor_id` requires the Kratos identity to be linked to an actor. Login for Core’s web client also checks that the linked actor is active (see [Linking an identity to a user](#linking-an-identity-to-a-user)).
 
-The token hook answers `204` to keep the token's claims, `200` with replacement claims, or `403` to deny the exchange. On refresh it rechecks that the Hydra client still matches its declaration, that the stored grant is still one the consent rule would give, and that the subject is still linked to an admitted actor. If the linked actor has changed it reissues the claims with the current actor id.
+The token hook answers `204` to keep the token's claims, `200` with replacement claims, or `403` to deny the exchange. On refresh it verifies the Hydra registration. Core’s clients must still match their declaration and consent rule. A grant that carries an actor ID also requires current actor admission. If the linked actor has changed, the hook reissues the claims with the current actor ID.
 
 The gateway does not route `/api/oidc/hook` from the public side. Hydra calls it directly on the private network.
 
@@ -102,7 +106,8 @@ A browser does not hold tokens. Core acts as a backend-for-frontend: it runs the
 | `GET /api/auth/oidc/callback` | Verifies state, exchanges the code, verifies the ID token and nonce, creates a session under a newly generated id, sets the session cookie and redirects to `returnTo`. |
 | `GET /api/auth/oidc/refresh` | Rotates the Hydra tokens of the current session. Returns `204` on success. |
 | `GET /api/auth/oidc/id-token-hint` | Returns the session's ID token and whether a second factor is currently required. The web client uses the status code as its signed-in probe. An expected unauthenticated 401 has a request completion record without a failure log. Service errors still produce failure logs. |
-| `GET /api/auth/oidc/logout` | Destroys the session, clears the cookie, revokes the refresh token at Hydra and redirects to Hydra's end-session endpoint. |
+| `GET /api/auth/oidc/logout` | Destroys the session, clears the cookie, revokes the refresh token at Hydra and redirects to Hydra's end-session endpoint. When there is no live session to end (no cookie, a cookie whose signature does not verify, or a session already ended), it clears any cookie and answers by request mode: a page navigation (`Sec-Fetch-Mode: navigate`) is redirected to the web client's sign-out page, any other request gets `204`. |
+| `GET /oidc/end_session`, `GET /v1/oidc/end_session` | Requires an ID-token hint and delegates provider logout to Hydra. The platform web client must use `/api/auth/oidc/logout` on the application origin to end its Core session. |
 | `GET /api/auth/oidc/app-handoff` | Redeems a native-app handoff code (see below). |
 | `POST /api/auth/offers/exchange` | Exchanges a share-link offer for a guest session. |
 
@@ -261,7 +266,7 @@ An actor has at most one binding per provider that is not `deleted`.
 
 Core does not rely on Kratos web hooks to learn about registrations. `cmd/kratos-capture install` adds triggers to three Kratos tables (`identities`, `identity_verifiable_addresses`, `identity_credentials`) that write a row to a `kratos_outbox` table in the same transaction as the change and notify a channel. `cmd/kratos-capture verify` checks that the installed triggers match the expected shape for the pinned Kratos version (`internal/identity/kratos-v26.2.0.json`). The Kratos container runs migrate, install, verify and then serve, in that order.
 
-Core connects to the Kratos database (`KRATOS_CAPTURE_DATABASE_URL`), reads the outbox, and for each changed identity fetches the current identity from the Kratos admin API and projects it (`internal/app/identity_capture_run.go`). A notice is acknowledged only after its projection commits, so a notice is processed again after a failure. The notices carry identity ids only, never credential material. Core waits on the notification channel and also polls at `IDENTITY_CAPTURE_POLL_INTERVAL`.
+Core connects to the Kratos database (`KRATOS_CAPTURE_DATABASE_URL`), reads the outbox, and for each changed identity fetches the current identity from the Kratos admin API and projects it (`internal/app/identity_capture_run.go`). A notice is acknowledged only after its projection commits, so a notice is processed again after a failure. The one exception is an active notice for an actor that is parked as kept: restoring is refused, so the refusal is logged and the notice is acknowledged without a restore. The notices carry identity ids only, never credential material. Core waits on the notification channel and also polls at `IDENTITY_CAPTURE_POLL_INTERVAL`.
 
 ### Provisioning rules
 
@@ -281,7 +286,7 @@ For an identity that already has a binding, core projects the verified email, ve
 
 Kratos also reports a changed second factor. Its settings flow calls `POST /internal/kratos/second-factor-changed?method=<totp|webauthn|lookup_secret>` on core's internal listener after a TOTP, WebAuthn or recovery-code change (`deploy/dev/kratos/hooks.json`, `internal/adapter/http/identity_second_factor.go`). For an identity bound to a user, core writes an `authentication` audit entry with action `second_factor_changed` and enqueues `identity.second_factor_changed.v1` in one transaction (`internal/app/identity_capture_factor.go`); the fact produces the `second_factor_changed` security notice to that user. The audit entry's id is derived from the hook's trigger id, so a repeated hook call writes nothing. A call for an identity without a live user binding is ignored.
 
-Core also writes to Kratos through its admin API (`internal/adapter/kratos/`): it deactivates and reactivates an identity when an actor is parked or restored, deletes it when an actor is scrubbed, changes the email, ends the identity's Kratos sessions, and removes second-factor credentials during a support reset.
+Core also writes to Kratos through its admin API (`internal/adapter/kratos/`): it deletes an identity when Core parks its actor (an identity that was deactivated at the provider is not deleted: the actor is parked and the identity stays inactive and bound), reactivates an identity when its actor is restored and the identity still exists, changes the email, ends the identity's Kratos sessions, and removes second-factor credentials during a support reset.
 
 The operator command `core identity reconcile-unconfirmed [--confirm]` re-examines bindings in the `unconfirmed` state against Kratos.
 

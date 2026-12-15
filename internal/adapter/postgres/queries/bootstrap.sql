@@ -26,6 +26,15 @@ SELECT EXISTS(SELECT FROM template_default WHERE owner_entity_id=sqlc.arg(owner)
 SELECT id FROM entity WHERE entity_type=sqlc.arg(entity_type)::public.authz_entity_type AND handle=sqlc.arg(handle)::text
  AND (sqlc.narg(parent)::uuid IS NULL OR parent_id=sqlc.narg(parent)::uuid);
 
+-- name: RepairSeedSDGChoices :exec
+-- Upgrade exact old seed tuples in place so their choice IDs and selections survive.
+UPDATE choice c SET value=goal.value,description=NULL,settings=goal.settings
+FROM choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='classification',
+ jsonb_to_recordset(sqlc.arg(choices)::jsonb) goal(key text,value text,settings jsonb)
+WHERE cs.owner_entity_id=sqlc.arg(template)::uuid AND c.choice_set_id=cs.id
+ AND c.value=goal.key AND c.description=goal.value AND c.settings='{}'::jsonb
+ AND NOT EXISTS (SELECT FROM choice existing WHERE existing.choice_set_id=cs.id AND existing.value=goal.value);
+
 -- name: SeedOwnerAccount :one
 SELECT id FROM entity WHERE parent_id=sqlc.arg(owner)::uuid AND entity_type='account';
 

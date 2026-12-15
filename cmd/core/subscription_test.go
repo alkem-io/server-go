@@ -18,7 +18,6 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/app"
-	"github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
@@ -161,18 +160,13 @@ func TestCoreSubscriptionsPushTheSubscribersOwnRead(t *testing.T) {
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
-	url := config.IntegrationNATSURL()
-	require.NotEmpty(t, url, "NATS_URL required")
-	broker := testBroker(t, url)
+	broker := testBroker(t, runtimeStartupNATS(t))
 	f.store.SetLive(broker)
 	follows := liveFollows{LiveEvents: broker, opened: make(chan struct{}, 128)}
 	f.services.Live = follows
 	serving, stopServing := context.WithCancel(t.Context())
 	server := httptest.NewServer(middleware.ForwardedActor(endSocketsWith(serving, f.served)))
 	t.Cleanup(server.Close)
-	// Outbox ids are the broker's duplicate key: a fresh range keeps this run's facts apart from earlier runs on one NATS.
-	_, err := f.pool.Exec(t.Context(), `SELECT setval(pg_get_serial_sequence('outbox','id'),('x'||substr(md5($1::text),1,12))::bit(48)::bigint*1000+1,false)`, uuid.NewString())
-	require.NoError(t, err)
 	create := func(actor, parent uuid.UUID, blueprint map[string]any) uuid.UUID {
 		t.Helper()
 		var data struct {

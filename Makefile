@@ -8,10 +8,10 @@ ifneq ($(GO),)
 export PATH := $(dir $(GO)):$(shell $(GO) env GOPATH)/bin:$(PATH)
 endif
 
-.PHONY: test-coverage check-coverage build run test lint migrate-up migrate-down migrate-down-all migrate-version migrate-create sqlc docker gqlgen gen-connections gen-registry gen-migration check-gates check-types check-uuid-types schema-check generate
+.PHONY: test-coverage check-coverage build run test lint migrate-up migrate-down migrate-down-all migrate-version migrate-create sqlc docker gqlgen gen-connections gen-registry gen-privileges gen-migration check-gates check-types check-uuid-types schema-check generate
 
 build:
-	go build ./...
+	packages=$$(bash scripts/go-packages.sh -f '{{if or .GoFiles .CgoFiles}}{{.ImportPath}}{{end}}') && go build $$packages
 
 docker:
 	docker build -t alkemio/server-go:latest .
@@ -34,7 +34,8 @@ run:
 
 test:
 	@test -n "$$DATABASE_URL" -a -n "$$NATS_URL" -a -n "$$REDIS_ADDR" || { echo "make test: DATABASE_URL, NATS_URL and REDIS_ADDR must be set in the environment — a skipped suite is not a pass"; exit 1; }
-	python3 -B tools/gates/evaluator_pending.py go .cache/default-test.json go test -race -count=1 -timeout=30m -json $$(go list ./... | grep -v '/cmd/file/trust-gateway/e2e$$')
+	packages=$$(bash scripts/go-packages.sh) && \
+	python3 -B tools/gates/evaluator_pending.py go .cache/default-test.json go test -race -count=1 -timeout=30m -json $$(printf '%s\n' "$$packages" | grep -v '/cmd/file/trust-gateway/e2e$$')
 	python3 -B -m unittest discover -s bench/etl -p 'test_*.py'
 
 LINT_BASE ?= origin/develop
@@ -43,12 +44,13 @@ lint:
 	@LINT_FULL="$(LINT_FULL)" GOLANGCI_LINT_CACHE="$(CURDIR)/.cache/golangci-lint" python3 scripts/lint-go.py "$(LINT_BASE)"
 
 # All generators, in dependency order.
-generate: gen-migration gen-registry gen-connections sqlc gqlgen
+generate: gen-migration gen-registry gen-privileges gen-connections sqlc gqlgen
 
 # Generated code must be fresh (CI drift job).
 .PHONY: drift-checks
 drift-checks:
 	go run ./cmd/tools/gen-migration -check
+	go run ./cmd/tools/gen-privileges -check
 	go run ./cmd/tools/gen-connections
 	git diff --exit-code internal/adapter/graphql/schema/connections.gen.graphql
 	$(MAKE) sqlc && git diff --exit-code -- internal/adapter/postgres/sqlc/ internal/adapter/postgres/queries/
@@ -93,7 +95,11 @@ check-coverage:
 gen-registry:
 	go run ./cmd/tools/gen-registry
 
-# The initial migration is a generated copy of db/schema.sql.
+# Privilege values (internal/domain/credential/privilege.gen.go) from the authz_privilege enum in db/schema.sql.
+gen-privileges:
+	go run ./cmd/tools/gen-privileges
+
+# Refresh the current schema's seed section and the bootstrap catalogue.
 gen-migration:
 	go run ./cmd/tools/gen-migration
 
@@ -130,14 +136,14 @@ migrate-up:
 	go run ./cmd/tools/migrate -database "$(DATABASE_URL)" -timeout "$(MIGRATE_TIMEOUT)"
 
 migrate-down migrate-down-all:
-	@echo '$@ is unsupported for the generated initial migration; recreate the disposable database and run migrate-up' >&2
+	@echo '$@ is unsupported; ship a new up migration to make a correction' >&2
 	@exit 1
 
 migrate-version:
 	psql "$(DATABASE_URL)" -X -v ON_ERROR_STOP=1 -At -c 'SELECT version, dirty FROM public.schema_migrations'
 
 migrate-create:
-	@echo 'migrate-create is unsupported; make gen-migration generates the initial migration from the canonical model' >&2
+	@echo 'migrate-create is unsupported; add the next numbered up SQL file in migrations/' >&2
 	@exit 1
 
 # ── sqlc ─────────────────────────────────────────────────────────────────────
@@ -189,16 +195,22 @@ dev-down-containerized:
 dev-qa-up dev-qa-core dev-qa-down:
 	bash deploy/dev/qa-host.sh $(@:dev-qa-%=%)
 
-# Main-module vips-tagged code (cmd/file, the imaging adapter, the importer's vips build) is built, vetted, linted and its
-# pure tests run with CGO and libvips; the CI vips job runs this target.
+# Build and check the active module with CGO and libvips. The CI vips job runs this target.
 VIPS_TAGS ?= vips
 .PHONY: vips-check
 vips-check:
-	CGO_ENABLED=1 go build -tags "$(VIPS_TAGS)" ./...
-	CGO_ENABLED=1 go vet -tags "$(VIPS_TAGS)" ./...
-	CGO_ENABLED=1 GOLANGCI_LINT_CACHE=$(CURDIR)/.cache/golangci-lint golangci-lint run --build-tags="$(VIPS_TAGS)"
+	@set -eu; export CGO_ENABLED=1; packages=$$(bash scripts/go-packages.sh -tags "$(VIPS_TAGS)"); \
+	build_packages=$$(bash scripts/go-packages.sh -tags "$(VIPS_TAGS)" -f '{{if or .GoFiles .CgoFiles}}{{.ImportPath}}{{end}}'); \
+	go build -tags "$(VIPS_TAGS)" $$build_packages; \
+	go vet -tags "$(VIPS_TAGS)" $$packages; \
+	GOLANGCI_LINT_CACHE=$(CURDIR)/.cache/golangci-lint golangci-lint run --build-tags="$(VIPS_TAGS)" $$packages
 	CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 ./internal/adapter/imaging/...
 	CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 $$(go list -tags "$(VIPS_TAGS)" ./cmd/file/trust-gateway/... | grep -v '/e2e$$')
 	@set -eu; dir=$$(mktemp -d); trap 'rm -rf -- "$$dir"' EXIT; \
 	CGO_ENABLED=1 go build -tags "$(VIPS_TAGS)" -o "$$dir/file" ./cmd/file; \
 	FILE_TEST_BINARY="$$dir/file" CGO_ENABLED=1 go test -tags "$(VIPS_TAGS)" -count=1 -run 'TestUploadNormalizesImagesThroughTheMountedRoute|TestRequestUploadThenPublishANormalizedImage|TestFileServiceRepairsLegacyImageDimensions|TestFileImageDownscaleUsesTheOrdinaryReadAndCache|TestWithNoTrustSettingTheFileContainerServesFilesAndNoTrustRoute|TestATaggedFileContainerServesTheGatewayWithItsSettings|TestMemoImageTurnsUprightByItsEXIF|TestMemoPDFEmbedsItsOwnImagesThroughLibvips|TestDocumentDownloadServesEachKindsOnePath|TestSigningJourneyAgainstTheReferenceMock' ./cmd/file/
+
+.PHONY: check-file-references
+check-file-references:
+	python3 tools/gates/check_file_references.py
+check-gates: check-file-references

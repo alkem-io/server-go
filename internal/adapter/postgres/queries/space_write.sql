@@ -64,8 +64,11 @@ WHERE a.authz_fact_domain IS NULL OR v.value=ANY(a.authz_fact_domain)
 ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value;
 
 -- name: TouchSpace :exec
--- The supplied settings keys merge over the stored ones in the UPDATE itself.
-WITH changed AS (UPDATE space SET settings=settings||COALESCE(sqlc.narg(settings)::jsonb,'{}'::jsonb),updated_at=now()
+-- Merge supplied keys into the stored settings. An explicit JSON null removes a key.
+WITH changed AS (UPDATE space SET
+ settings=(settings||COALESCE(sqlc.narg(settings)::jsonb,'{}'::jsonb))
+          -ARRAY(SELECT key FROM jsonb_each(sqlc.narg(settings)::jsonb) WHERE value='null'::jsonb),
+ updated_at=now()
  WHERE id=sqlc.arg(id)::uuid RETURNING id)
 UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM changed);
 
@@ -86,3 +89,36 @@ LEFT JOIN entity_fact f ON f.entity_id=e.id AND f.fact_id='visibility'
 LEFT JOIN lifecycle_transition t ON t.kind=f.machine AND t.from_state=f.state AND t.event=sqlc.arg(event)::text
  AND t.control='privilege'
 WHERE e.id=sqlc.arg(id)::uuid AND e.entity_type='space';
+
+-- name: RelocateDeletedSpace :one
+-- The space moves under the tombstones node with its content. Its handle and host leave it,
+-- every credential held by or on its subtree goes, and the subtree's open membership requests close with their facts.
+WITH moved AS (
+ UPDATE entity SET parent_id=(SELECT t.id FROM entity t WHERE t.entity_type='tombstones' AND t.parent_id=platform_id()),
+  handle=NULL,updated_at=now()
+ WHERE entity.id=sqlc.arg(space)::uuid
+), unhosted AS (
+ UPDATE space SET account_id=NULL,updated_at=now() WHERE space.id=sqlc.arg(space)::uuid
+), host AS (
+ DELETE FROM entity_reference WHERE owner_entity_id=sqlc.arg(space)::uuid AND role='host'
+), permissions AS (
+ DELETE FROM credential WHERE resource_id=ANY(sqlc.arg(ids)::uuid[]) OR actor_id=ANY(sqlc.arg(ids)::uuid[])
+ RETURNING actor_id,resource_id,role
+), closed AS (
+ UPDATE membership_request SET state=CASE kind WHEN 'membership_application' THEN 'rejected' ELSE 'cancelled' END,
+  decided_by=sqlc.arg(actor)::uuid,decided_at=transaction_timestamp()
+ WHERE membership_request.id=ANY(sqlc.arg(ids)::uuid[]) AND state IN ('new','approving','invited','accepting','open')
+ RETURNING membership_request.id,state
+), facts AS (
+ UPDATE entity_fact SET value=ROW('string',NULL,NULL,c.state)::public.authz_scalar FROM closed c
+ WHERE entity_fact.entity_id=c.id AND fact_id='lifecycle_state' RETURNING entity_fact.entity_id
+), touched AS (
+ UPDATE entity SET updated_at=now() WHERE entity.id IN (SELECT entity_id FROM facts)
+)
+-- The statement's snapshot supplies the former account and parent, and only inviter rows already held there.
+SELECT space.account_id,s.parent_id::uuid AS parent_id, ARRAY(
+ SELECT d.actor_id FROM permissions d JOIN credential i ON i.actor_id=d.actor_id
+ WHERE d.resource_id=s.id AND d.role::public.authz_relation='admin'
+  AND i.resource_id=s.parent_id AND i.resource_type='space' AND i.role::public.authz_relation='inviter'
+)::uuid[] AS admins
+FROM space JOIN entity s ON s.id=space.id WHERE space.id=sqlc.arg(space)::uuid;

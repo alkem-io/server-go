@@ -58,3 +58,23 @@ func TestOIDCHTTPTimeoutIsRequiredWhenIdentityIsEnabled(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 7*time.Second, cfg.Identity.OIDC.HTTPTimeout)
 }
+
+// The build-stamped version is the server version unless the deployment configures one.
+func TestServerVersionStampedWithConfigOverride(t *testing.T) {
+	spacesCoreEnvironment(t)
+	t.Cleanup(func() { Version = "" })
+	Version = "v1.2.3"
+	t.Setenv("PUBLIC_CONFIG", `{"authProviders":[]}`)
+	cfg, err := LoadCore()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"server":"1.2.3"}`, string(cfg.Public.Boot.Versions))
+	t.Setenv("PUBLIC_CONFIG", `{"authProviders":[],"versions":{"server":"9.0.0"}}`)
+	cfg, err = LoadCore()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"server":"9.0.0"}`, string(cfg.Public.Boot.Versions))
+	Version = ""
+	t.Setenv("PUBLIC_CONFIG", `{"authProviders":[]}`)
+	cfg, err = LoadCore()
+	require.NoError(t, err)
+	require.Nil(t, cfg.Public.Boot.Versions)
+}

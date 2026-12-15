@@ -594,11 +594,14 @@ func TestApplyUsesAndFreezesTheCurrentFormOverHTTP(t *testing.T) {
 	require.Equal(t, []string{"FORBIDDEN"}, f.doAnonymous(t, apply, map[string]any{
 		"actor": f.outsider, "target": f.space, "answers": []map[string]any{answer("Why?", "Yes", 2)},
 	}).codes())
+	// Legacy uses FORM_ANSWER_REQUIRED for missing answers (callout.form.response.service.spec.ts:259-266).
+	missing := submit(f.outsider, f.outsider)
+	require.Equal(t, []string{"FORM_ANSWER_REQUIRED"}, missing.codes())
+	require.NotContains(t, missing.Errors[0].Message, "applicationForm.questions")
 	for _, tc := range []struct {
 		path    string
 		answers []map[string]any
 	}{
-		{"applicationForm.questions[0]", nil},
 		{"answers[0].value", []map[string]any{answer("Why?", "Too long", 2)}},
 		{"answers[1].question", []map[string]any{answer("Why?", "Yes", 2), answer("Why?", "Yes", 2)}},
 		{"answers[1].question", []map[string]any{answer("Why?", "Yes", 2), answer("Why?", "Yes", 1)}},
@@ -744,7 +747,9 @@ func TestLinkedFileUsesStayWithTheirOwnerOverHTTP(t *testing.T) {
 	assertOnlyFileOwner(t, f, reused, application)
 
 	private := f.upload(t, f.admin, f.admin, "image/png", 400, 400)
-	require.Equal(t, []string{"NOT_FOUND"}, write(nil, "Unreadable", nil, "/api/files/"+private.String()).codes())
+	refused := write(nil, "Unreadable", nil, "/api/files/"+private.String())
+	require.Equal(t, []string{"VALIDATION"}, refused.codes())
+	require.Contains(t, refused.Errors[0].Message, private.String())
 	external := "https://external.example" + parentURI
 	require.Empty(t, write(nil, "External", nil, external).Errors)
 	var savedURI string
@@ -786,7 +791,7 @@ func TestMembershipAnswersKeepTheirOwnFileUsesOverHTTP(t *testing.T) {
 	setApplicationCopyQuota(t, f, true)
 	require.Equal(t, []string{"VALIDATION"}, applyWithFileAnswer(t, f, "Why?", answerURI).codes())
 	setApplicationCopyQuota(t, f, false)
-	failedWrite := "SaveMembershipAnswerFiles"
+	failedWrite := "SaveMembershipRequestText"
 	f.faults.fail.Store(&failedWrite)
 	failed := applyWithFileAnswer(t, f, "Why?", answerURI)
 	f.faults.fail.Store(nil)
@@ -825,7 +830,7 @@ func TestMembershipAnswersKeepTheirOwnFileUsesOverHTTP(t *testing.T) {
 	assertOnlyFileOwner(t, f, thirdFile, third)
 }
 
-func TestMembershipAnswerFilesIgnoreTheQuestionTextOverHTTP(t *testing.T) {
+func TestMembershipQuestionSnapshotsOwnTheirFilesOverHTTP(t *testing.T) {
 	f := newFileFixture(t)
 	source := f.upload(t, f.space, f.admin, "image/png", 400, 400)
 	require.Empty(t, f.attach(t, f.admin, f.space, source, "attachment", nil))
@@ -837,15 +842,19 @@ func TestMembershipAnswerFilesIgnoreTheQuestionTextOverHTTP(t *testing.T) {
 
 	setApplicationCopyQuota(t, f, true)
 	response := applyWithFileAnswer(t, f, question, "Plain text answer")
-	require.Empty(t, response.Errors, "the question does not copy a file or charge quota")
+	require.Equal(t, []string{"VALIDATION"}, response.codes(), "the question copy is charged to the request's bucket")
+	setApplicationCopyQuota(t, f, false)
+	require.Empty(t, applyWithFileAnswer(t, f, question, "Plain text answer").Errors)
 	var stored []byte
-	var count int
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT r.answers, (SELECT count(*) FROM file WHERE owner_entity_id=r.id)
- FROM membership_request r WHERE r.actor_id=$1`, f.outsider).Scan(&stored, &count))
-	expected, err := json.Marshal([]map[string]any{{"question": question, "sort_order": 1, "value": "Plain text answer"}})
+	var request, copied uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT r.answers, r.id, f.id
+ FROM membership_request r JOIN file f ON f.owner_entity_id=r.id WHERE r.actor_id=$1`, f.outsider).Scan(&stored, &request, &copied))
+	require.NotEqual(t, source, copied)
+	require.Equal(t, f.fileHash(t, source), f.fileHash(t, copied))
+	assertOnlyFileOwner(t, f, copied, request)
+	expected, err := json.Marshal([]map[string]any{{"question": "Explain /api/files/" + copied.String(), "sort_order": 1, "value": "Plain text answer"}})
 	require.NoError(t, err)
 	require.JSONEq(t, string(expected), string(stored))
-	require.Zero(t, count)
 }
 
 func setApplicationCopyQuota(t *testing.T, f *fileFixture, full bool) {

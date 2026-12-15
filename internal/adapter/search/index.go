@@ -13,6 +13,8 @@ import (
 
 	"github.com/elastic/elastic-transport-go/v8/elastictransport"
 	"github.com/elastic/go-elasticsearch/v9"
+
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 // callTimeout bounds every call: no request of core waits for search, and the search root's own deadline is shorter.
@@ -60,6 +62,27 @@ func (e StatusError) Error() string {
 	return fmt.Sprintf("elasticsearch answered %d %s", e.Status, e.Type)
 }
 
+// knownErrorTypes are the Elasticsearch error types a log may name. The type comes from the answer body, so any
+// other value stays out of the log and only the status is named.
+var knownErrorTypes = map[string]logging.Diagnostic{
+	"security_exception":                  "security_exception",
+	"index_not_found_exception":           "index_not_found_exception",
+	"resource_already_exists_exception":   "resource_already_exists_exception",
+	"illegal_argument_exception":          "illegal_argument_exception",
+	"mapper_parsing_exception":            "mapper_parsing_exception",
+	"query_shard_exception":               "query_shard_exception",
+	"search_phase_execution_exception":    "search_phase_execution_exception",
+	"parsing_exception":                   "parsing_exception",
+	"x_content_parse_exception":           "x_content_parse_exception",
+	"version_conflict_engine_exception":   "version_conflict_engine_exception",
+	"document_missing_exception":          "document_missing_exception",
+	"cluster_block_exception":             "cluster_block_exception",
+	"es_rejected_execution_exception":     "es_rejected_execution_exception",
+	"circuit_breaking_exception":          "circuit_breaking_exception",
+	"no_shard_available_action_exception": "no_shard_available_action_exception",
+	"status_exception":                    "status_exception",
+}
+
 func (s *Index) do(ctx context.Context, method, path string, body []byte, out any) error {
 	return s.request(ctx, method, "/"+s.name+path, body, out)
 }
@@ -81,7 +104,7 @@ func (s *Index) request(ctx context.Context, method, path string, body []byte, o
 		if inner := errors.Unwrap(err); inner != nil {
 			err = inner
 		}
-		return fmt.Errorf("elasticsearch unreachable: %T", err)
+		return logging.Diagnostic(fmt.Sprintf("elasticsearch unreachable: %T", err))
 	}
 	defer func() { _, _ = io.Copy(io.Discard, res.Body); _ = res.Body.Close() }()
 	if res.StatusCode >= http.StatusMultipleChoices {
@@ -91,7 +114,12 @@ func (s *Index) request(ctx context.Context, method, path string, body []byte, o
 			} `json:"error"`
 		}
 		_ = json.NewDecoder(res.Body).Decode(&refusal)
-		return StatusError{res.StatusCode, refusal.Error.Type}
+		refused := StatusError{res.StatusCode, refusal.Error.Type}
+		detail := logging.Diagnostic(fmt.Sprintf("elasticsearch answered %d", res.StatusCode))
+		if known, ok := knownErrorTypes[refused.Type]; ok {
+			detail += " " + known
+		}
+		return detail.Annotate(refused)
 	}
 	if out != nil && json.NewDecoder(res.Body).Decode(out) != nil {
 		return errors.New("elasticsearch answer not understood")

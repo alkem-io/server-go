@@ -1,7 +1,8 @@
 -- name: OfferAdmission :one
 WITH offered_role AS (
  SELECT e.id,min(r.grant_privilege::text)::text AS privilege,e.entity_type::text AS target_type,
-  COALESCE(bool_and((r.actor_type).entity_type IS NOT DISTINCT FROM 'guest'),false)::boolean AS guest_only
+  COALESCE(bool_and((r.actor_type).entity_type IS NOT DISTINCT FROM 'guest'),false)::boolean AS guest_only,
+  COALESCE(max(r.requires_entry_role::text),'')::text AS entry_role -- the entry role the offered role requires, as declared on its rows
  FROM entity e JOIN entity p ON p.id=e.parent_id
  JOIN credential_allowed_role r ON r.resource_type=e.entity_type AND r.resource_id IS NULL
  WHERE e.id=sqlc.arg(target)::uuid AND r.role::text=sqlc.arg(role)::text AND 'invite'=ANY(r.entry_modes)
@@ -11,7 +12,8 @@ WITH offered_role AS (
  GROUP BY e.id
  HAVING count(DISTINCT r.grant_privilege)=1
 )
-SELECT offered_role.privilege,offered_role.target_type,offered_role.guest_only FROM offered_role
+SELECT offered_role.privilege,offered_role.target_type,offered_role.guest_only,offered_role.entry_role
+FROM offered_role
 WHERE NOT guest_only OR COALESCE((
  SELECT (f.value).boolean_value FROM entity_ancestors(offered_role.id) a
  JOIN entity_fact f ON f.entity_id=a.id AND f.fact_id='allow_guests'
@@ -52,6 +54,39 @@ FROM membership_request r LEFT JOIN credential c ON c.granted_via=r.id
 WHERE r.id=sqlc.arg(offer)::uuid AND r.state='open'
  AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp())
 GROUP BY r.id;
+
+-- name: OfferBearersGrantState :one
+-- A use is a bearer. Read their entry credential by key alongside counts from the offer.
+SELECT count(c.id) FILTER (WHERE c.actor_id=sqlc.arg(actor)::uuid
+ AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()))>0 AS held,
+ COALESCE(r.use_limit<=count(DISTINCT c.actor_id),false)::boolean AS used_up,
+ EXISTS(SELECT FROM credential h WHERE h.actor_id=sqlc.arg(actor)::uuid AND h.resource_id=sqlc.arg(target)::uuid
+   AND h.role::public.authz_relation=sqlc.arg(entry_role)::text::public.authz_relation)::boolean AS entry_held
+FROM membership_request r LEFT JOIN credential c ON c.granted_via=sqlc.arg(offer)::uuid
+WHERE r.id=sqlc.arg(offer)::uuid AND r.state='open'
+ AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp())
+GROUP BY r.id;
+
+-- name: OfferedRoleAdmission :one
+-- After the entry grant, check the issuer's current INVITE and the bearer-specific role admission in one snapshot.
+WITH standing AS MATERIALIZED (
+ SELECT EXISTS(SELECT FROM public.authz_holders(ARRAY[sqlc.arg(target)::uuid],
+  ARRAY['INVITE']::public.authz_privilege[],ARRAY['held']::public.authz_subject_match[],ARRAY[sqlc.arg(issuer)::uuid])) AS can_invite
+)
+SELECT standing.can_invite::boolean AS can_invite,COALESCE(r.declared,false)::boolean AS declared,
+ COALESCE(r.max_holders,0)::integer AS max_holders,(r.max_holders IS NOT NULL)::boolean AS limited,
+ COALESCE(r.usage,0)::bigint AS usage
+FROM standing LEFT JOIN LATERAL (
+ SELECT true AS declared,(k.policy).max_holders,
+  CASE WHEN (k.policy).max_holders IS NOT NULL THEN membership_role_usage((k.demand).resource,
+   (k.demand).role,((k.demand).actor_type).entity_type,(k.policy).count_scope,true,NULL,sqlc.arg(offer)::uuid) END AS usage
+ FROM public.authz_credential_role_selection(ARRAY(
+  SELECT ROW(sqlc.arg(target)::uuid,sqlc.arg(role)::text::public.authz_credential_role,
+   ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM entity a WHERE standing.can_invite AND a.id=sqlc.arg(actor)::uuid AND actor_active(a.id)
+ ),false,false) k
+ WHERE k.admits AND 'invite'=ANY((k.policy).entry_modes)
+) r ON standing.can_invite;
 
 -- name: InsertOfferGuest :one
 SELECT create_guest_graph('Guest','',sqlc.arg(deadline)::timestamptz)::uuid AS id;

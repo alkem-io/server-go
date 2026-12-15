@@ -49,7 +49,7 @@ var pdfSlug = regexp.MustCompile(`[^a-z0-9]+`)
 // document the reader may not read answered as a missing one, the PDF rendered whole and named <slug>-<UTC date>.pdf
 // (memo.pdf.download.service.ts:38-46, memo.pdf.controller.ts:38-95, memo.pdf.filename.ts).
 func (s *DocumentPDFService) Download(ctx context.Context, id uuid.UUID, now time.Time) ([]byte, string, error) {
-	read, err := s.Guard.CheckPrivileges(ctx, VerdictActor(ctx), []uuid.UUID{id}, []string{credential.PrivilegeRead})
+	read, err := s.Guard.CheckPrivileges(ctx, VerdictActor(ctx), []uuid.UUID{id}, []credential.Privilege{credential.PrivilegeRead()})
 	if err != nil || !read[0] {
 		return nil, "", cmp.Or(err, domain.ErrNotFound)
 	}
@@ -65,11 +65,11 @@ func (s *DocumentPDFService) Download(ctx context.Context, id uuid.UUID, now tim
 	return body, cmp.Or(slug, "memo") + "-" + now.UTC().Format(time.DateOnly) + ".pdf", err
 }
 
-// Render is the document's PDF now: a PDF's stored bytes unchanged, an Office document converted by Collabora, a whiteboard's saved
-// scene through collab; a memo's path is not built yet.
-func (s *DocumentPDFService) Render(ctx context.Context, id uuid.UUID) (io.ReadCloser, error) {
+// Render returns the document's PDF and whether it is the unchanged stored source.
+func (s *DocumentPDFService) Render(ctx context.Context, id uuid.UUID) (io.ReadCloser, bool, error) {
 	source, err := s.Repository.DocumentPDFSource(ctx, id)
-	return s.render(ctx, id, source, err)
+	body, err := s.render(ctx, id, source, err)
+	return body, source.DocType == "pdf", err
 }
 
 func (s *DocumentPDFService) render(ctx context.Context, id uuid.UUID, source DocumentPDFSource, err error) (io.ReadCloser, error) {

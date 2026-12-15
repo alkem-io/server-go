@@ -1,6 +1,7 @@
 # Alkemio Server (Go)
 
 [![CI](https://github.com/alkem-io/server-go/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/alkem-io/server-go/actions/workflows/ci.yml?query=branch%3Adevelop)
+[![Nightly API tests](https://github.com/alkem-io/test-suites/actions/workflows/nightly-build-trigger.yml/badge.svg?branch=develop&event=schedule)](https://github.com/alkem-io/test-suites/actions/workflows/nightly-build-trigger.yml?query=branch%3Adevelop+event%3Aschedule)
 
 The backend of the [Alkemio](https://github.com/alkem-io) platform, written in Go.
 
@@ -23,7 +24,6 @@ The module builds three services and three tools:
 | File | `cmd/file` | File storage, previews, WOPI, document signing |
 | Collaboration | `cmd/collaboration` | Yjs co-editing of whiteboards and memos |
 | Migrator | `cmd/tools/migrate` | Applies the embedded database migration |
-| Importer | `cmd/importer` | Offline load of data from the legacy Alkemio platform |
 | Kratos capture | `cmd/kratos-capture` | Installs and verifies identity-change capture in the Kratos database |
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for an overview and [docs/architecture.md](docs/architecture.md) for the
@@ -122,7 +122,7 @@ the quality gates and CI.
 | `db/` | The canonical schema (`db/schema.sql`), seed row files (`db/seed/`) and guard checks |
 | `migrations/` | The generated migration and its runner |
 | `integration/authz/native/` | The native PostgreSQL authorization extension and its image |
-| `deploy/` | Compose stacks for development (`dev/`, `local/`) and importer preparation scripts (`import/`) |
+| `deploy/` | Compose stacks for development (`dev/`, `local/`) and historical importer preparation scripts (`import/`) |
 | `scripts/`, `tools/gates/` | Build, lint, CI and source-gate scripts |
 | `bench/` | Seed loader and client fixtures for the proof-of-concept stack |
 | `docs/` | Documentation |

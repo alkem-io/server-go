@@ -182,28 +182,37 @@ func (q *Queries) StorePersonaSecret(ctx context.Context, arg StorePersonaSecret
 
 const UpdateContributor = `-- name: UpdateContributor :execrows
 WITH changed AS (
- UPDATE agent SET knowledge_entity_id=COALESCE($1::uuid,knowledge_entity_id),
-  knowledge_kind=CASE WHEN $1::uuid IS NULL THEN knowledge_kind ELSE 'space' END,
-  listed=COALESCE($2::boolean,listed),
-  discovery_scope=COALESCE($3::public.discovery_scope,discovery_scope)
- WHERE id=$4::uuid AND entity_type='virtual_contributor' RETURNING id,ai_persona_id
+ UPDATE agent SET knowledge_entity_id=COALESCE($2::uuid,knowledge_entity_id),
+  knowledge_kind=CASE WHEN $2::uuid IS NULL THEN knowledge_kind ELSE 'space' END,
+  listed=COALESCE($3::boolean,listed),
+  discovery_scope=COALESCE($4::public.discovery_scope,discovery_scope)
+ WHERE id=$5::uuid AND entity_type='virtual_contributor' RETURNING id,ai_persona_id,knowledge_entity_id
 ), persona AS (
- UPDATE ai_persona p SET config=$5::jsonb
- FROM changed WHERE p.id=changed.ai_persona_id AND $5::jsonb IS NOT NULL RETURNING p.id
+ UPDATE ai_persona p SET config=$6::jsonb
+ FROM changed WHERE p.id=changed.ai_persona_id AND $6::jsonb IS NOT NULL RETURNING p.id
+), visibility AS (
+ INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+ SELECT kb.id,kb.entity_type,'contents_visible',ROW('boolean',$1::boolean,NULL,NULL)::public.authz_scalar
+ FROM changed a JOIN entity kb ON kb.id=a.knowledge_entity_id AND kb.parent_id=a.id AND kb.entity_type='knowledge_base'
+ WHERE $1::boolean IS NOT NULL
+ ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value RETURNING entity_id
 )
-UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM changed UNION ALL SELECT id FROM persona)
+UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM changed UNION ALL SELECT id FROM persona UNION ALL SELECT entity_id FROM visibility)
+ AND ($1::boolean IS NULL OR EXISTS(SELECT FROM visibility))
 `
 
 type UpdateContributorParams struct {
-	Knowledge *uuid.UUID
-	Listed    *bool
-	Discovery NullDiscoveryScope
-	ID        uuid.UUID
-	Config    []byte
+	KnowledgeContentsVisible *bool
+	Knowledge                *uuid.UUID
+	Listed                   *bool
+	Discovery                NullDiscoveryScope
+	ID                       uuid.UUID
+	Config                   []byte
 }
 
 func (q *Queries) UpdateContributor(ctx context.Context, arg UpdateContributorParams) (int64, error) {
 	result, err := q.db.Exec(ctx, UpdateContributor,
+		arg.KnowledgeContentsVisible,
 		arg.Knowledge,
 		arg.Listed,
 		arg.Discovery,

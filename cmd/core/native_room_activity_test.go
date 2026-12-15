@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,6 +42,9 @@ func nativeActivityRooms(t *testing.T, f reportingCore) (uuid.UUID, uuid.UUID, [
 	ctx := t.Context()
 	var root, space, callout, response uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT id FROM entity_ancestors($1) WHERE entity_type='space'`, f.office).Scan(&root))
+	_, err := f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,'closed')::authz_scalar
+ WHERE entity_id=$1 AND fact_id='parent_rights_policy'`, root)
+	require.NoError(t, err)
 	cases := []roomActivityCase{
 		{name: "discussion-comment", outbox: "activity.discussion.comment.v1", report: "CALLOUT_COMMENT_CREATED"},
 		{name: "post-comment", outbox: "activity.post.comment.v1", report: "CALLOUT_POST_COMMENT_CREATED"},
@@ -131,13 +137,15 @@ func TestMatrixRoomActivityThroughOutbox(t *testing.T) {
 	require.NoError(t, serveWithOutbox(ctx, f.store, outbox, f.broker, zap.NewNop(), func(ctx context.Context) error {
 		body := []byte(`{"msgtype":"m.text","body":"synthetic comment"}`)
 		wantReports := make(map[string]uuid.UUID, len(cases))
+		events := make(map[string]string, len(cases))
 		for _, tc := range cases {
 			wire := trace.send(t, stack, tc.room, tc.name, body)
 			require.Equal(t, wire, stack.send(t, tc.room, tc.name, body, http.StatusOK))
 			assertRoomActivityFact(t, f, tc, scope, root, wire)
+			events[tc.name] = wire
 			wantReports[tc.report] = tc.subject
 		}
-		trace.send(t, stack, forum, "forum", body)
+		events["forum"] = trace.send(t, stack, forum, "forum", body)
 		trace.send(t, stack, direct, "direct", body)
 		trace.send(t, stack, group, "group", body)
 		require.EqualValues(t, 3, trace.plain.Load(), "forum, direct and group sends use the plain summary update")
@@ -158,7 +166,7 @@ func TestMatrixRoomActivityThroughOutbox(t *testing.T) {
 			}
 		}
 		assertRoomDeliveryReads(t, ctx, f, deliveryTrace, len(cases))
-		assertRoomActivityFeed(t, f, scope, cases)
+		assertRoomActivityFeed(t, f, scope, forum, cases, stack, events, peer)
 		return nil
 	}))
 }
@@ -253,7 +261,7 @@ func assertRoomActivityFact(t *testing.T, f reportingCore, tc roomActivityCase, 
 	require.Equal(t, "Room activity child", spaceName)
 }
 
-func assertRoomActivityFeed(t *testing.T, f reportingCore, scope uuid.UUID, cases []roomActivityCase) {
+func assertRoomActivityFeed(t *testing.T, f reportingCore, scope, forum uuid.UUID, cases []roomActivityCase, stack matrixMediaStack, events map[string]string, peer uuid.UUID) {
 	t.Helper()
 	poolConfig := f.pool.Config()
 	poolConfig.ConnConfig.Tracer = postgres.SQLTracer{}
@@ -261,29 +269,48 @@ func assertRoomActivityFeed(t *testing.T, f reportingCore, scope uuid.UUID, case
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	store := postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())
-	services := &app.Services{ActivityRead: &app.ActivityRead{Repo: store, Reader: &app.SubtreeService{Repository: store}}}
+	services := &app.Services{
+		ActivityRead:  &app.ActivityRead{Repo: store, Reader: &app.SubtreeService{Repository: store}},
+		Notifications: &app.NotificationService{Repo: store.Notifications()},
+	}
 	graph := graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
 		Resolvers: &resolver.Resolver{Svc: services}, Directives: resolver.Directives(),
 	}), true, false)
-	const query = `query($space:UUID!){spaceActivity(space:$space){edges{node{type subject{id}}}}}`
+	const query = `query($space:UUID!){
+		spaceActivity(space:$space){edges{node{type messageText subject{id}}}}
+		notifications{edges{node{type messageText}}}
+	}`
+	purposes := []string{"space_collaboration_callout_comment", "space_collaboration_callout_post_contribution_comment",
+		"space_communication_updates", "platform_forum_discussion_comment"}
+	inboxCases := append(slices.Clone(cases), roomActivityCase{room: forum, name: "forum"})
+	for i, tc := range inboxCases {
+		message, err := matrixclient.ParseEvent(events[tc.name])
+		require.NoError(t, err)
+		recipients, spaces := []uuid.UUID{f.owner, peer}, []uuid.UUID{scope}
+		if tc.name == "forum" {
+			recipients, spaces = []uuid.UUID{f.owner}, []uuid.UUID{}
+		}
+		_, err = f.pool.Exec(t.Context(), `INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload)
+		 SELECT uuidv7(),recipient,$2,t.id,jsonb_build_object('refs',jsonb_build_object('rooms',ARRAY[$3::uuid],'messages',ARRAY[$4::uuid],'spaces',$6::uuid[]))
+		 FROM unnest($1::uuid[]) AS recipient CROSS JOIN attribute_type t
+		 WHERE t.namespace='core' AND t.kind='notification' AND t.name=$5`, recipients, i+1, tc.room, message, purposes[i], spaces)
+		require.NoError(t, err)
+	}
 	body, err := json.Marshal(map[string]any{"query": query, "variables": map[string]uuid.UUID{"space": scope}})
 	require.NoError(t, err)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.owner, Effective: f.owner})
+	type card struct {
+		Type        string
+		MessageText *string
+		Subject     struct{ ID uuid.UUID }
+	}
+	type connection struct{ Edges []struct{ Node card } }
 	type feedResponse struct {
-		Data struct {
-			SpaceActivity struct {
-				Edges []struct {
-					Node struct {
-						Type    string
-						Subject struct{ ID uuid.UUID }
-					}
-				}
-			}
-		}
+		Data       struct{ SpaceActivity, Notifications connection }
 		Errors     []json.RawMessage
 		Extensions struct{ SQLQueries, SQLControls int }
 	}
-	measure := func() (feedResponse, testkit.BudgetSample) {
+	measure := func(ctx context.Context) (feedResponse, testkit.BudgetSample) {
 		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/graphql", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
@@ -296,22 +323,54 @@ func assertRoomActivityFeed(t *testing.T, f reportingCore, scope uuid.UUID, case
 		require.Positive(t, got.Extensions.SQLQueries)
 		return got, testkit.BudgetSample{SQLQueries: got.Extensions.SQLQueries, SQLControls: got.Extensions.SQLControls, Elapsed: elapsed}
 	}
-	got, first := measure()
+	got, first := measure(ctx)
 	want := map[string]uuid.UUID{}
 	for _, tc := range cases {
 		want[tc.name] = tc.subject
 	}
 	for _, edge := range got.Data.SpaceActivity.Edges {
 		require.Equal(t, want[edge.Node.Type], edge.Node.Subject.ID)
+		require.Equal(t, new("synthetic comment"), edge.Node.MessageText)
 		delete(want, edge.Node.Type)
 	}
 	require.Empty(t, want)
+	require.Len(t, got.Data.Notifications.Edges, len(purposes))
+	for _, edge := range got.Data.Notifications.Edges {
+		require.Contains(t, purposes, edge.Node.Type)
+		require.Equal(t, new("synthetic comment"), edge.Node.MessageText)
+	}
 	samples := make([]testkit.BudgetSample, 1, testkit.BudgetWarmups+testkit.BudgetMeasurements)
 	samples[0] = first
 	for len(samples) < cap(samples) {
-		_, sample := measure()
+		_, sample := measure(ctx)
 		samples = append(samples, sample)
 	}
-	t.Logf("spaceActivity SQL %d, controls %d", first.SQLQueries, first.SQLControls)
+	t.Logf("spaceActivity and notifications SQL %d, controls %d", first.SQLQueries, first.SQLControls)
 	testkit.AssertBudget(t, query, "Matrix comment and update activity feed", samples)
+	peerCtx := app.WithActor(t.Context(), app.ActorContext{Requester: peer, Effective: peer})
+	denied, _ := measure(peerCtx)
+	require.Empty(t, denied.Data.SpaceActivity.Edges)
+	require.Empty(t, denied.Data.Notifications.Edges)
+
+	corrected, original := "The full edited comment", "synthetic comment"
+	for _, tc := range cases[:2] {
+		edit := fmt.Appendf(nil, `{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":%q},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, corrected, events[tc.name])
+		stack.send(t, tc.room, tc.name+"-edit", edit, http.StatusOK)
+	}
+	edited, _ := measure(ctx)
+	require.Len(t, edited.Data.SpaceActivity.Edges, len(cases))
+	require.Len(t, edited.Data.Notifications.Edges, len(inboxCases))
+	uncorrected := map[string]*string{"update-sent": &original, "space_communication_updates": &original, "platform_forum_discussion_comment": &original}
+	for _, edge := range slices.Concat(edited.Data.SpaceActivity.Edges, edited.Data.Notifications.Edges) {
+		require.Equal(t, cmp.Or(uncorrected[edge.Node.Type], &corrected), edge.Node.MessageText)
+	}
+	for _, tc := range cases[:2] {
+		stack.redact(t, tc.room, events[tc.name], tc.name+"-redact")
+	}
+	redacted, _ := measure(ctx)
+	require.Len(t, redacted.Data.SpaceActivity.Edges, len(cases))
+	require.Len(t, redacted.Data.Notifications.Edges, len(inboxCases))
+	for _, edge := range slices.Concat(redacted.Data.SpaceActivity.Edges, redacted.Data.Notifications.Edges) {
+		require.Equal(t, uncorrected[edge.Node.Type], edge.Node.MessageText)
+	}
 }

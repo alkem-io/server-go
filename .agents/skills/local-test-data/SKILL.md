@@ -53,7 +53,7 @@ Every account's password is `DEV_ACCOUNT_PASSWORD` in `deploy/dev/dev.env`. The 
 
 ## Calling the APIs yourself
 
-- GraphQL is at `/graphql`. It reads the platform session cookie only: a Kratos API-flow token is treated as
+- GraphQL is at `/graphql`; `/api/private/graphql` is the same endpoint. It reads the platform session cookie only: a Kratos API-flow token is treated as
   anonymous. Log in with the Kratos **browser** flow and a cookie jar, then follow
   `/api/auth/oidc/login?return_to=/` with the same jar. `login` in the script does exactly this.
 - A refusal reads `not found` when the caller may not see the target and `forbidden` when it may see it but

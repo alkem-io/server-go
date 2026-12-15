@@ -16,9 +16,12 @@ When this file and the code disagree, the code is right: fix this file in the sa
 ## What this repository is
 
 The Alkemio collaboration platform backend, written in Go. One module (`github.com/alkem-io/server-go`)
-builds six binaries: Core (`cmd/core`: GraphQL, sessions, Matrix client-server routes, MCP, outbox),
-File (`cmd/file`), Collaboration (`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`), the
-importer (`cmd/importer/cmd`) and `cmd/kratos-capture`.
+ships five binaries: Core (`cmd/core`: GraphQL, sessions, Matrix client-server routes, MCP, outbox),
+File (`cmd/file`), Collaboration (`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`) and
+`cmd/kratos-capture`.
+
+`cmd/collaboration` and the four directories under `cmd/file` are imported code with their own layout. Each
+of the two trees has an `AGENTS.md`; read it before working there.
 
 **Stack**: Go (version from `go.mod`), chi, gqlgen (GraphQL), pgx/v5 with sqlc (PostgreSQL 18 plus the native
 authorization extension in `integration/authz/native/`), golang-migrate (embedded), NATS JetStream through a
@@ -27,7 +30,7 @@ transactional outbox, Redis, Zap, testify, golangci-lint v2.
 ## Commands
 
 ```bash
-make build                # go build ./...
+make build                # build active Go packages
 make dev-up               # Compose services, migration, then Core on the host; Ctrl-C stops Core only
 make run                  # Core alone from source, using alkemio.yml
 make generate             # all generators in dependency order
@@ -36,10 +39,15 @@ make check-gates          # source gates, no database needed
 make schema-check         # loads db/schema.sql into a throwaway PostgreSQL and runs the guard checks
 make lint                 # go vet and golangci-lint on changed packages; LINT_FULL=1 for the whole module
 make test                 # go test -race; needs DATABASE_URL, NATS_URL and REDIS_ADDR exported
+scripts/dev-test.sh ./internal/app/...   # go test for the named packages; starts and wires the services itself
 ```
 
-`make test` refuses to run without the three variables, and a skipped suite counts as a failure. The stack
-`make dev-up` starts provides the services. Code behind the `vips` build tag (`cmd/file`, the importer,
+`make test` refuses to run without the three variables. It does not fail on a skipped test, and neither does
+`go test`: only the coverage run in CI does, so look for skips yourself (`pre-pr-check` says how). To test the
+packages you touched, use `scripts/dev-test.sh`: it starts PostgreSQL and NATS from the development stack when
+they are not running, gives the run a database and a Redis of its own and passes its arguments to
+`go test -race -count=1`. It does not start Elasticsearch: a package that needs it, `cmd/core` among them,
+fails until you start that service and export `ELASTICSEARCH_URL` ([Tests](docs/development.md#tests)). Code behind the `vips` build tag (`cmd/file`,
 `internal/adapter/imaging`) needs libvips, CGO and `make vips-check`; everything else builds without it.
 
 Before you call a change done, run what CI runs: `make check-gates drift-checks lint`, `make schema-check`
@@ -67,10 +75,11 @@ tests. A new root query also gets a row in `db/budgets.tsv`; tests assert it wit
 Most of these are enforced by a gate or the linter. Follow them from the start instead of meeting the gate.
 
 1. **Never edit generated files.** That covers `internal/adapter/postgres/sqlc/`,
-   `internal/adapter/graphql/generated/`, `model/models_gen.go`, `*.gen.go`, `connections.gen.graphql` and
-   everything in `migrations/`. Change the source and run the generator.
-2. **One generated migration.** The schema source is `db/schema.sql` with the row files in `db/seed/`.
-   `make migrate-create`, `migrate-down` and `migrate-down-all` are refused by design.
+   `internal/adapter/graphql/generated/`, `model/models_gen.go`, `*.gen.go` and `connections.gen.graphql`.
+   Change the source and run the generator.
+2. **Append-only migrations.** Update `db/schema.sql` or the row files in `db/seed/` and add a numbered
+   up migration for each schema or declaration change. Released files are immutable. Each version commits its
+   SQL, fingerprint and version row in one transaction. `make migrate-down` and `migrate-down-all` are refused.
 3. **Layer boundaries.** `internal/app/` imports no adapter. `internal/domain/` and `internal/kind/` import
    neither adapters nor `internal/app/`. The generated `sqlc` package is imported only inside
    `internal/adapter/postgres/`.
@@ -78,9 +87,16 @@ Most of these are enforced by a gate or the linter. Follow them from the start i
    Decode and reject a malformed value at the edge.
 5. **Authorization is evaluated in PostgreSQL.** Go asks for a verdict and consumes it; it does not compute
    access itself. Every action is gated by one privilege on a declared target. Rules are rows under
-   `db/seed/rules/`, not code. Read [docs/authorization.md](docs/authorization.md) before touching them, and
-   treat any change to the rule rows, the evaluator functions or `integration/authz/native/` as a change that
-   needs explicit maintainer review.
+   `db/seed/rules/`, not code. Read [docs/authorization.md](docs/authorization.md) to understand them.
+   **Do not edit the rule rows, the evaluator functions or `integration/authz/native/`**, whoever asks and
+   however small the change. When a task seems to need such a change, stop and file it for the maintainer:
+   `gh issue create --repo alkem-io/server-go --assignee antst`, titled `Authorization change request: …`,
+   with three sections: what prompted it (the task, what you observed, paths and output), the proposed change
+   (the exact rows or code, as a diff) and why (why the current rules do not cover the case, and what you
+   ruled out first). Report the issue's URL and carry on only with work that does not depend on it. The
+   `authz-approval` workflow backs this up for the two directories only: it fails a pull request that changes
+   a file under them until `antst` has approved its head commit, and passes one `antst` opened. It does not
+   see a change to an evaluator function in `db/schema.sql`; this rule covers those all the same.
 6. **Entity rows come from the database factory functions.** No query or Go string inserts directly into the
    core entity and authorization tables.
 7. **Side effects go through the outbox.** A write commits its `outbox` row in the same transaction as the
@@ -108,3 +124,5 @@ in `Input` and are unique per mutation, result types end in `Result` or carry th
 - Fail closed: no silent fallback, and no empty success in place of an error.
 - Never put production data, secrets or personal data into code, tests, fixtures or commits.
 - Skills for agents live in `.agents/skills/`; Claude Code reads them through the `.claude/skills` link.
+  `system-map` and `local-test-data` are reference pages. `add-graphql-operation`, `change-schema` and
+  `pre-pr-check` are procedures: follow the one that matches the task.

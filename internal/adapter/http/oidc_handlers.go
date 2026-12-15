@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -75,7 +76,7 @@ func (h *bffHandlers) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, cookie)
-	http.Redirect(w, r, h.oidc.authURL(state, nonce, verifier), http.StatusFound)
+	redirectOIDC(w, r, h.oidc.authURL(state, nonce, verifier))
 }
 
 // callback — contract §2. OIDC-flow failures → the sign-in landing
@@ -187,7 +188,7 @@ func (h *bffHandlers) currentSession(w http.ResponseWriter, r *http.Request) (si
 	}
 	sid, ok := middleware.VerifySessionCookie(cookie.Value, h.sc.Key)
 	if !ok {
-		http.SetCookie(w, h.sc.ClearSessionCookie())
+		h.sc.ClearSessionCookie(w, r)
 		return "", nil, http.StatusUnauthorized, "unauthenticated"
 	}
 	sess, err = h.sc.Store.Get(r.Context(), sid)
@@ -195,7 +196,7 @@ func (h *bffHandlers) currentSession(w http.ResponseWriter, r *http.Request) (si
 		var term *session.TerminatedError
 		switch {
 		case errors.As(err, &term), errors.Is(err, domain.ErrNotFound):
-			http.SetCookie(w, h.sc.ClearSessionCookie())
+			h.sc.ClearSessionCookie(w, r)
 			return "", nil, http.StatusUnauthorized, "unauthenticated"
 		default:
 			h.logger.Warn("session store unavailable", zap.Error(err))
@@ -206,7 +207,7 @@ func (h *bffHandlers) currentSession(w http.ResponseWriter, r *http.Request) (si
 		if derr := h.sc.Store.Destroy(r.Context(), sid, "absolute_ttl"); derr != nil {
 			h.logger.Warn("session destroy failed", zap.Error(derr))
 		}
-		http.SetCookie(w, h.sc.ClearSessionCookie())
+		h.sc.ClearSessionCookie(w, r)
 		return "", nil, http.StatusUnauthorized, "unauthenticated"
 	}
 	return sid, sess, 0, ""
@@ -232,7 +233,7 @@ func (h *bffHandlers) idTokenHint(w http.ResponseWriter, r *http.Request) {
 	}, true)
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
-		http.SetCookie(w, h.sc.ClearSessionCookie())
+		h.sc.ClearSessionCookie(w, r)
 		writeError(w, http.StatusUnauthorized, "unauthenticated")
 	case err != nil:
 		writeBFFError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
@@ -243,22 +244,23 @@ func (h *bffHandlers) idTokenHint(w http.ResponseWriter, r *http.Request) {
 
 // logout — contract §5.
 func (h *bffHandlers) logout(w http.ResponseWriter, r *http.Request) {
-	cookie, err := r.Cookie(h.sc.CookieName)
-	if err != nil {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
 	postLogout := r.URL.Query().Get("post_logout_redirect_uri")
 	// LOCAL redirect rule: exact match with the derived default, else "/".
 	localRedirect := defaultReturnTo
 	if postLogout == h.oidc.postLogoutDefault {
 		localRedirect = postLogout
 	}
+	cookie, err := h.logoutCookie(r)
+	if err != nil {
+		h.sc.ExpireHostOnlyCookie(w, h.kratosCookieName)
+		logoutWithoutSession(w, r, localRedirect)
+		return
+	}
 
 	sid, ok := middleware.VerifySessionCookie(cookie.Value, h.sc.Key)
 	if !ok {
-		http.SetCookie(w, h.sc.ClearSessionCookie())
-		http.Redirect(w, r, localRedirect, http.StatusFound) //nolint:gosec // exact-match-or-/ rule, contract §5
+		h.expireBrowserSession(w)
+		logoutWithoutSession(w, r, localRedirect)
 		return
 	}
 	sess, err := h.sc.Store.Get(r.Context(), sid)
@@ -266,8 +268,8 @@ func (h *bffHandlers) logout(w http.ResponseWriter, r *http.Request) {
 		var term *session.TerminatedError
 		switch {
 		case errors.As(err, &term), errors.Is(err, domain.ErrNotFound):
-			http.SetCookie(w, h.sc.ClearSessionCookie())
-			http.Redirect(w, r, localRedirect, http.StatusFound) //nolint:gosec // exact-match-or-/ rule, contract §5
+			h.expireBrowserSession(w)
+			logoutWithoutSession(w, r, localRedirect)
 		default:
 			h.logger.Warn("session store unavailable", zap.Error(err))
 			writeBFFError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
@@ -284,14 +286,76 @@ func (h *bffHandlers) logout(w http.ResponseWriter, r *http.Request) {
 		writeBFFError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 		return
 	}
-	http.SetCookie(w, h.sc.ClearSessionCookie())
+	h.expireBrowserSession(w)
 	if sess.RefreshToken != "" {
 		if err := h.oidc.revokeRefreshToken(r.Context(), sess.RefreshToken); err != nil {
 			h.logger.Warn("ending the browser refresh grant failed", zap.Error(err))
 		}
 	}
 	h.logger.Info("session ended", zap.String("sub", sess.Sub.String()))
-	http.Redirect(w, r, h.oidc.endSessionURL(sess.IDToken, postLogout), http.StatusFound)
+	params := url.Values{"post_logout_redirect_uri": {cmp.Or(postLogout, h.oidc.postLogoutDefault)}}
+	if sess.IDToken != "" {
+		params.Set("id_token_hint", sess.IDToken)
+	}
+	redirectOIDC(w, r, h.oidc.endSessionURL(params))
+}
+
+// logoutCookie is the session cookie sign-out ends. A browser holding a stale host-only copy beside the domain one
+// sends both, the stale one first; the live one is the one to end.
+func (h *bffHandlers) logoutCookie(r *http.Request) (*http.Cookie, error) {
+	cookies := r.CookiesNamed(h.sc.CookieName)
+	if len(cookies) == 0 {
+		return nil, http.ErrNoCookie
+	}
+	for _, cookie := range cookies[1:] {
+		if sid, ok := middleware.VerifySessionCookie(cookie.Value, h.sc.Key); ok {
+			if _, err := h.sc.Store.Get(r.Context(), sid); err == nil {
+				return cookie, nil
+			}
+		}
+	}
+	return cookies[0], nil
+}
+
+// expireBrowserSession removes every copy of the session cookie a signing-out browser can hold, and the stale
+// host-only Kratos cookie that Kratos's own logout, which clears only its domain cookie, leaves behind. Kratos's
+// cookie is taken to share Core's cookie domain, as every deployment configures it; were Kratos's cookie host-only
+// while Core's has a domain, this would expire the live Kratos cookie before Kratos could end its session.
+func (h *bffHandlers) expireBrowserSession(w http.ResponseWriter) {
+	h.sc.ExpireCookie(w, h.sc.CookieName)
+	h.sc.ExpireHostOnlyCookie(w, h.kratosCookieName)
+}
+
+// logoutWithoutSession answers a logout that finds no live session to end, the
+// same way whether the cookie is missing, forged or names a session that is
+// already gone (ended elsewhere, or revoked when the account was deleted).
+// The web client's own check is a fetch, for which 204 means "nothing left to
+// end". A page navigation is sent to the local post-logout page instead: a 204
+// answer to a navigation leaves the browser on the page it came from, so the
+// sign-out page would wait forever.
+func logoutWithoutSession(w http.ResponseWriter, r *http.Request, localRedirect string) {
+	if r.Header.Get("Sec-Fetch-Mode") != "navigate" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	http.Redirect(w, r, localRedirect, http.StatusFound) //nolint:gosec // exact-match-or-/ rule, contract §5
+}
+
+// endSession hands provider logout to Hydra. The platform browser ends its Core session at /api/auth/oidc/logout.
+func (h *bffHandlers) endSession(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	hint := strings.TrimSpace(query.Get("id_token_hint"))
+	if hint == "" {
+		writeError(w, http.StatusBadRequest, "missing_id_token_hint")
+		return
+	}
+	params := url.Values{"id_token_hint": {hint}}
+	for _, key := range []string{"post_logout_redirect_uri", "state"} {
+		if value := query.Get(key); value != "" {
+			params.Set(key, value)
+		}
+	}
+	redirectOIDC(w, r, h.oidc.endSessionURL(params))
 }
 
 // refreshOutcome is the singleflight-shared result (contract §3).
@@ -311,7 +375,7 @@ func (h *bffHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	sid, ok := middleware.VerifySessionCookie(cookie.Value, h.sc.Key)
 	if !ok {
-		http.SetCookie(w, h.sc.ClearSessionCookie())
+		h.sc.ClearSessionCookie(w, r)
 		writeError(w, http.StatusUnauthorized, "no_session")
 		return
 	}
@@ -320,7 +384,7 @@ func (h *bffHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 	})
 	out := res.(*refreshOutcome)
 	if out.clearCookie {
-		http.SetCookie(w, h.sc.ClearSessionCookie())
+		h.sc.ClearSessionCookie(w, r)
 	}
 	if out.status == http.StatusNoContent {
 		w.WriteHeader(http.StatusNoContent)

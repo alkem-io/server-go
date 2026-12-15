@@ -37,7 +37,7 @@ func (r membershipRoles) Subject(ctx context.Context, resource, target uuid.UUID
 		return app.RoleChangeSubject{}, mapErr(err)
 	}
 	subject := app.RoleChangeSubject{ResourceType: row.ResourceType, TargetType: row.TargetType, Shortcut: row.Shortcut,
-		EntryRole: row.EntryRole, TargetActive: row.TargetActive, Accounts: row.Accounts}
+		EntryRole: row.EntryRole, TargetActive: row.TargetActive, Accounts: row.Accounts, Parent: row.ParentID}
 	if len(row.AccountPlans) == 0 {
 		return subject, nil
 	}
@@ -85,8 +85,22 @@ func (r membershipRoles) Usage(ctx context.Context, resource uuid.UUID, actorTyp
 }
 
 func (r membershipRoles) RevokeEntryDependents(ctx context.Context, actor, resource uuid.UUID, role string) ([]uuid.UUID, error) {
-	deleted, err := r.q.RevokeEntryDependents(ctx, sqlc.RevokeEntryDependentsParams{Actor: actor, Resource: resource, Role: role})
-	return deleted, mapErr(err)
+	rows, err := r.q.RevokeEntryDependents(ctx, sqlc.RevokeEntryDependentsParams{Actor: actor, Resource: resource, Role: role})
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	var changes adminChanges
+	deleted := make([]uuid.UUID, len(rows))
+	for i, row := range rows {
+		deleted[i] = row.ID
+		changes.write(ctx, row.ActorID, row.ResourceID, row.Role, row.ResourceType)
+	}
+	return deleted, mapErr(changes.follow(ctx, r.q))
+}
+
+func (r membershipRoles) OffererCanInvite(ctx context.Context, resource, offerer uuid.UUID) (bool, error) {
+	can, err := r.q.OffererCanInvite(ctx, sqlc.OffererCanInviteParams{Resource: resource, Offerer: offerer})
+	return can, mapErr(err)
 }
 
 func (r membershipRoles) ActorFacts(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]app.ActorFact, error) {

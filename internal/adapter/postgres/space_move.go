@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -60,11 +61,19 @@ func (r spaceWrites) SpaceStatusEdge(ctx context.Context, space uuid.UUID, event
 }
 
 func (r spaceWrites) ReparentSpace(ctx context.Context, space, expectedParent, parent uuid.UUID) error {
-	n, err := r.q.ReparentSpace(ctx, sqlc.ReparentSpaceParams{Space: space, Parent: parent, ExpectedParent: expectedParent})
-	if err == nil && n != 1 {
-		return domain.ErrConflict
+	pairs, err := spaceAdminPairs(ctx, r.q, space) // the admins and the former parent
+	if err != nil {
+		return mapErr(err)
 	}
-	return mapErr(err)
+	n, err := r.q.ReparentSpace(ctx, sqlc.ReparentSpaceParams{Space: space, Parent: parent, ExpectedParent: expectedParent})
+	if err != nil || n != 1 {
+		return cmp.Or(mapErr(err), domain.ErrConflict)
+	}
+	moved, err := spaceAdminPairs(ctx, r.q, space) // and the new one
+	if err != nil {
+		return mapErr(err)
+	}
+	return mapErr(followSubspaceAdmins(ctx, r.q, append(pairs, moved...)))
 }
 
 func (r spaceWrites) SpaceMoveRoleHolders(ctx context.Context, space, destinationRoot uuid.UUID, includeDescendants, keepAdmins bool) ([]app.SpaceMoveRoleHolder, error) {
@@ -124,6 +133,10 @@ func (r spaceWrites) SelectOwnedAgentKnowledge(ctx context.Context, agent, sourc
 func (s *Store) ReadAgentKnowledge(ctx context.Context, id uuid.UUID) (app.AgentKnowledge, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (app.AgentKnowledge, error) {
 		row, err := bound.q.ReadAgentKnowledge(ctx, id)
-		return app.AgentKnowledge{Kind: row.Kind, Space: row.Space, ReferencePrivilege: row.ReferencePrivilege}, mapErr(err)
+		knowledge := app.AgentKnowledge{Kind: row.Kind, Space: row.Space, ReferencePrivilege: row.ReferencePrivilege}
+		if row.OwnedKnowledge {
+			knowledge.ContentsVisible = &row.ContentsVisible
+		}
+		return knowledge, mapErr(err)
 	})
 }

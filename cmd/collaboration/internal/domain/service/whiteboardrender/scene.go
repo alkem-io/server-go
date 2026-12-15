@@ -26,7 +26,6 @@ type savedElement struct {
 	SimulatePressure, Elbowed                                                     bool
 	FontFamily                                                                    int
 	FontSize, LineHeight                                                          float64
-	IsDeleted                                                                     bool
 	Roundness                                                                     *roundness
 }
 
@@ -88,7 +87,7 @@ func decodeSceneElement(node *yjs.YMap) (savedElement, error) {
 func ElementBounds(node *yjs.YMap) (bounds [4]float64, err error) {
 	defer func() {
 		if recover() != nil {
-			err = errInvalidScene
+			err = ErrInvalidScene
 		}
 	}()
 	element, err := decodeSceneElement(node)
@@ -99,41 +98,36 @@ func ElementBounds(node *yjs.YMap) (bounds [4]float64, err error) {
 	bounds = [4]float64{left, top, right, bottom}
 	for _, coordinate := range bounds {
 		if math.IsNaN(coordinate) || math.IsInf(coordinate, 0) {
-			return bounds, errInvalidScene
+			return bounds, ErrInvalidScene
 		}
 	}
 	return bounds, nil
 }
 
-func savedElements(doc *yjs.Doc) []savedElement {
+func savedElements(doc *yjs.Doc, report func(error)) []savedElement {
 	var out []savedElement
 	scene := doc.GetMap("elements")
-	if scene.GetSize() > 2600 {
-		panic(logging.Diagnostic("saved scene exceeds the 2,600-element bound"))
-	}
-	pointCount := 0
-	roughWork := 0.0
+	live := 0
 	for _, val := range scene.Entries() {
-		node, ok := val.(*yjs.YMap)
-		if !ok {
-			panic(logging.Diagnostic("expected nested saved element map"))
+		node, _ := val.(*yjs.YMap)
+		if node != nil {
+			if deleted, _ := node.Get("isDeleted").(bool); deleted {
+				continue
+			}
 		}
-		e, err := decodeSceneElement(node)
-		must(err)
-		if !e.IsDeleted {
-			if e.Index == "" || !validPlane(e) {
-				panic(logging.Diagnostic("invalid saved geometry or index"))
-			}
-			pointCount += len(e.Points) + len(e.Pressures)
-			if pointCount > 160000 {
-				panic(logging.Diagnostic("saved scene exceeds the points/pressure bound"))
-			}
-			roughWork += roughWorkEstimate(e)
-			if roughWork > 600000 {
-				panic(logging.Diagnostic("saved scene exceeds the pattern work bound"))
-			}
-			out = append(out, e)
+		live++
+		if live > maxLiveElements {
+			panic(logging.Diagnostic("saved scene exceeds the 10,000-live-element bound"))
 		}
+		e, err := readSavedElement(node)
+		if err != nil {
+			if report == nil {
+				panic(err)
+			}
+			report(err)
+			continue
+		}
+		out = append(out, e)
 	}
 	slices.SortFunc(out, func(a, b savedElement) int {
 		if order := cmp.Compare(a.Index, b.Index); order != 0 {
@@ -142,4 +136,21 @@ func savedElements(doc *yjs.Doc) []savedElement {
 		return cmp.Compare(a.ID, b.ID)
 	})
 	return out
+}
+
+func readSavedElement(node *yjs.YMap) (savedElement, error) {
+	if node == nil {
+		return savedElement{}, logging.Diagnostic("expected nested saved element map")
+	}
+	e, err := decodeSceneElement(node)
+	if err != nil {
+		return e, logging.Diagnostic("decode saved whiteboard element")
+	}
+	if e.Index == "" || !validPlane(e) {
+		return e, logging.Diagnostic("invalid saved geometry or index")
+	}
+	if _, ok := fontFaces[e.FontFamily]; e.Type == "text" && !ok {
+		return e, logging.Diagnostic("unknown saved font family")
+	}
+	return e, nil
 }

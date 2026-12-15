@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/secretbox"
 )
 
@@ -293,7 +294,7 @@ func (s MCPResourceService) activityWindows(ctx context.Context, guard Guard, qu
 			}
 		}
 		if len(subjects) > 0 {
-			allowed, err := guard.CheckPrivileges(ctx, VerdictActor(ctx), subjects, []string{"READ"})
+			allowed, err := guard.CheckPrivileges(ctx, VerdictActor(ctx), subjects, []credential.Privilege{credential.PrivilegeRead()})
 			if err != nil {
 				return nil, err
 			}

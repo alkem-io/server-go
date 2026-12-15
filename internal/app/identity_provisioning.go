@@ -54,6 +54,16 @@ type IdentityProvisioner struct {
 }
 
 func (s IdentityProvisioner) Provision(ctx context.Context, external uuid.UUID) error {
+	return s.provision(ctx, external, false)
+}
+
+// ProvisionOnce is one Provision attempt: an insert that loses to a concurrent writer returns
+// ErrIdentityProvisionRetry instead of trying again, so the caller reads the winner.
+func (s IdentityProvisioner) ProvisionOnce(ctx context.Context, external uuid.UUID) error {
+	return s.provision(ctx, external, true)
+}
+
+func (s IdentityProvisioner) provision(ctx context.Context, external uuid.UUID, once bool) error {
 	if s.Repository == nil || s.Provider == nil || s.Timeout <= 0 || external == uuid.Nil {
 		return domain.ErrInvalid
 	}
@@ -71,7 +81,7 @@ func (s IdentityProvisioner) Provision(ctx context.Context, external uuid.UUID) 
 			}
 			return s.provisionObserved(ctx, match, tx, observed)
 		})
-		if !errors.Is(err, ErrIdentityProvisionRetry) {
+		if once || !errors.Is(err, ErrIdentityProvisionRetry) {
 			return err
 		}
 	}

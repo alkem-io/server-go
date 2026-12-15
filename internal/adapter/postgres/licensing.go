@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -234,31 +233,6 @@ func planFromRow(row sqlc.LicensePlan) *app.Plan {
 		SortOrder: row.SortOrder, Enabled: row.Enabled, RequiresContact: row.RequiresContact,
 		AutoAssignTo: owners, Pricing: row.Pricing,
 	}
-}
-
-func mapPlanRow(id uuid.UUID, name string, scope sqlc.AuthzEntityType, tier *string, sortOrder int32, enabled, requiresContact bool, autoAssignTo []sqlc.AuthzEntityType, pricing []byte, entitlementsRaw interface{}) (*app.Plan, error) {
-	p := planFromRow(sqlc.LicensePlan{
-		ID: id, Name: name, Scope: scope, Tier: tier, SortOrder: sortOrder,
-		Enabled: enabled, RequiresContact: requiresContact, AutoAssignTo: autoAssignTo, Pricing: pricing,
-	})
-	if entitlementsRaw != nil {
-		b, err := json.Marshal(entitlementsRaw)
-		if err != nil {
-			return nil, fmt.Errorf("marshal entitlements: %w", err)
-		}
-		var rows []struct {
-			Entitlement string `json:"entitlement"`
-			Quantity    *int32 `json:"quantity"`
-		}
-		if err := json.Unmarshal(b, &rows); err != nil {
-			return nil, fmt.Errorf("unmarshal entitlements: %w", err)
-		}
-		p.Entitlements = make([]app.PlanEntitlement, len(rows))
-		for i, r := range rows {
-			p.Entitlements[i] = app.PlanEntitlement{Name: r.Entitlement, Quantity: r.Quantity}
-		}
-	}
-	return p, nil
 }
 
 func (r *planRepo) WithReadScope(ctx context.Context, read func(context.Context) error) error {

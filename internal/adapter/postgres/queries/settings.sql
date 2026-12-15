@@ -102,6 +102,10 @@ WITH actors AS MATERIALIZED (
  FROM (SELECT r.id,array_agg(DISTINCT r.fact_id) AS facts FROM requested r GROUP BY r.id) k
  CROSS JOIN LATERAL (SELECT f.fact_id,f.value FROM entity_fact f
   WHERE f.entity_id=k.id AND f.fact_id=ANY(k.facts) OFFSET 0) f
+), platform AS MATERIALIZED (
+ -- Resolve the shared target once for roles and the privilege demands.
+ SELECT p.actor,platform_id() AS id
+ FROM (SELECT sqlc.narg(platform_actor)::uuid AS actor) p WHERE p.actor IS NOT NULL
 )
 SELECT e.id AS owner,e.path::text[] AS path,e.value_kind,
  COALESCE((f.value).kind::text,'')::text AS stored_kind,
@@ -117,19 +121,32 @@ FROM requested e LEFT JOIN stored f ON f.id=e.id AND f.fact_id=e.fact_id
 UNION ALL
 -- A Viewer selecting platform access already reads this row.
 SELECT p.actor,'{}'::text[],'string'::public.authz_value_kind,'',false,'','','',false,'','',
- ARRAY(SELECT c.role::text FROM credential c WHERE c.actor_id=p.actor AND c.resource_id=platform_id()
+ ARRAY(SELECT c.role::text FROM credential c WHERE c.actor_id=p.actor AND c.resource_id=p.id
   AND (c.expires_at IS NULL OR c.expires_at>now()) ORDER BY 1)::text[],
- ARRAY(SELECT v.privilege::text FROM authz_evaluate(ARRAY(SELECT ROW(platform_id(),r)::public.authz_demand
+ ARRAY(SELECT v.privilege::text FROM authz_evaluate(ARRAY(SELECT ROW(p.id,r)::public.authz_demand
   FROM unnest(enum_range(NULL::public.authz_privilege)) r),false) v(target,privilege,allowed,proofs) WHERE v.allowed ORDER BY 1)::text[]
-FROM (SELECT sqlc.narg(platform_actor)::uuid AS actor) p WHERE p.actor IS NOT NULL;
+FROM platform p;
 
 -- name: NotificationPreferencePurposes :many
 SELECT id,name,options FROM attribute_type WHERE namespace='core' AND kind='notification';
 
--- name: DeleteNotificationPreferences :exec
-DELETE FROM notification_preference WHERE user_id=sqlc.arg(user_id)::uuid;
-
--- name: InsertNotificationPreferences :exec
+-- name: UpsertNotificationPreferences :exec
+-- A first choice inherits the purpose's defaults. Conflicting writes change only the supplied channels.
 INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
-SELECT sqlc.arg(user_id)::uuid,p.purpose_id,p.in_app,p.email,p.push
-FROM jsonb_to_recordset(sqlc.arg(overrides)::jsonb) p(purpose_id uuid,in_app boolean,email boolean,push boolean);
+SELECT sqlc.arg(user_id)::uuid,edit.key::uuid,
+ COALESCE((edit.value#>>'{channels,inapp}')::boolean,(edit.value#>>'{defaults,inapp}')::boolean,false),
+ COALESCE((edit.value#>>'{channels,email}')::boolean,(edit.value#>>'{defaults,email}')::boolean,false),
+ COALESCE((edit.value#>>'{channels,push}')::boolean,(edit.value#>>'{defaults,push}')::boolean,false)
+FROM jsonb_each(sqlc.arg(patch)::jsonb) edit
+ORDER BY edit.key::uuid
+ON CONFLICT (user_id,purpose_id) DO UPDATE SET
+ in_app=COALESCE((sqlc.arg(patch)::jsonb#>>ARRAY[excluded.purpose_id::text,'channels','inapp'])::boolean,notification_preference.in_app),
+ email=COALESCE((sqlc.arg(patch)::jsonb#>>ARRAY[excluded.purpose_id::text,'channels','email'])::boolean,notification_preference.email),
+ push=COALESCE((sqlc.arg(patch)::jsonb#>>ARRAY[excluded.purpose_id::text,'channels','push'])::boolean,notification_preference.push);
+
+-- name: DeleteDefaultNotificationPreferences :exec
+DELETE FROM notification_preference n USING jsonb_each(sqlc.arg(patch)::jsonb) edit
+WHERE n.user_id=sqlc.arg(user_id)::uuid AND n.purpose_id=edit.key::uuid
+ AND n.in_app=COALESCE((edit.value#>>'{defaults,inapp}')::boolean,false)
+ AND n.email=COALESCE((edit.value#>>'{defaults,email}')::boolean,false)
+ AND n.push=COALESCE((edit.value#>>'{defaults,push}')::boolean,false);

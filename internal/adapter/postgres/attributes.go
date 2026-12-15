@@ -80,5 +80,5 @@ func (s *BoundStore) writeAttributes(ctx context.Context, owner, author uuid.UUI
 	if err := s.q.UpsertEntityAttributes(ctx, params); err != nil {
 		return mapErr(err)
 	}
-	return s.referenceMentionedFiles(ctx, owner, owned...)
+	return nil
 }

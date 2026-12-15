@@ -117,6 +117,68 @@ class Fixture(unittest.TestCase):
         return out
 
 
+class ReleasedMigrationProbes(Fixture):
+    def test_release_files_may_only_be_extended(self):
+        first = 'migrations/0001_initial.up.sql'
+        down = 'migrations/0001_initial.down.sql'
+        self.write(first, 'SELECT 1;\n')
+        self.write(down, 'SELECT 0;\n')
+        self.commit('release')
+        self.git('tag', 'v1.2.0')
+        self.branch('candidate')
+        self.write('migrations/0002_next.up.sql', 'SELECT 2;\n')
+        self.gates('released-migrations', ok=True)
+        self.write(first, 'SELECT 1;\r\n')
+        (self.root / down).unlink()
+        reused = 'migrations/0001_.up.sql'
+        self.write(reused, 'SELECT 3;\n')
+        result = self.gates('released-migrations', ok=False)
+        for path in (first, down, reused):
+            self.assertIn(path, result)
+
+    def test_new_versions_are_consecutive_and_use_the_current_target(self):
+        self.write('migrations/0001_initial.up.sql', 'SELECT 1;\n')
+        self.commit('release')
+        self.git('tag', 'v1.2.0')
+        self.branch('candidate')
+        self.git('checkout', '-q', 'develop')
+        self.write('migrations/0002_moved_base.up.sql', 'SELECT 2;\n')
+        self.commit('base advanced')
+        self.git('checkout', '-q', 'candidate')
+        for files, failure in (
+                (('0003_next.up.sql',), ''),
+                (('0003_next.up.sql', '0004_following.up.sql'), ''),
+                (('0003_a.up.sql', '0003_b.up.sql'), 'duplicates version 0003'),
+                (('0004_gap.up.sql',), 'leaves a gap: expected 0003'),
+                (('0002_collision.up.sql',), 'migration 0002_collision collides: develop already has 0002; renumber to 0003'),
+                (('0001_old.up.sql',), 'migration 0001_old collides'),
+                (('3_bad.up.sql',), 'new migration files must use NNNN_name.up.sql'),
+                (('0003_bad.down.sql',), 'new migration files must use NNNN_name.up.sql')):
+            with self.subTest(files=files):
+                for name in files:
+                    self.write(f'migrations/{name}', 'SELECT 1;\n')
+                out = self.gates('released-migrations', ok=not failure)
+                self.assertIn(failure or 'PASS released-migrations', out)
+                for name in files:
+                    (self.root / 'migrations' / name).unlink()
+
+    def test_existing_unreleased_up_migration_cannot_be_renumbered(self):
+        self.write('migrations/0001_initial.up.sql', 'SELECT 1;\n')
+        self.commit('release')
+        self.git('tag', 'v1.2.0')
+        second = 'migrations/0002_next.up.sql'
+        third = 'migrations/0003_after.up.sql'
+        self.write(second, 'SELECT 2;\n')
+        self.commit('unreleased migration')
+        self.branch('candidate')
+        self.git('mv', second, third)
+        out = self.gates('released-migrations', ok=False, snapshot='index')
+        self.assertIn(f'{second}: cannot remove an existing up migration', out)
+        self.git('mv', third, second)
+        self.write(third, 'SELECT 3;\n')
+        self.gates('released-migrations', ok=True)
+
+
 class SQLPlanBaselineProbes(Fixture):
     def test_existing_baseline_may_only_shrink(self):
         baseline = 'internal/adapter/postgres/sql-plan-baseline.tsv'
@@ -198,6 +260,137 @@ class SQLObjectsProbes(Fixture):
         self.branch('t1.1-probe')
         self.edit(SCHEMA, '  PERFORM 1;\n', '  PERFORM 1;\n  PERFORM 2;\n')
         self.assertIn('grow from merge base', self.gates('sql-objects', ok=False))
+
+
+class AuthzSinglePathProbes(Fixture):
+    LIST = 'tools/gates/authz-single-path.tsv'
+    GUARD = 'internal/app/guard.go'
+    ENTRIES = ('path\treason\n'
+               f'{GUARD}\tthe guard\n'
+               f'{SCHEMA}\tthe evaluator entry points\n'
+               'integration/authz/native/\tthe evaluator itself\n')
+
+    def setUp(self):
+        super().setUp()
+        self.write(self.GUARD, 'package app\n\nfunc (g Guard) check() { g.Access.Decide(ctx, s, t, p) }\n')
+        self.write('integration/authz/native/kernel.c', 'Datum\nauthz_native_check(PG_FUNCTION_ARGS)\n')
+        self.write(self.LIST, self.ENTRIES)
+        self.commit('The guard and the evaluator')
+        self.branch('t1.1-probe')
+
+    def test_clean_tree_passes(self):
+        self.gates('authz-single-path', ok=True)
+
+    def test_listed_file_may_add_a_call(self):
+        self.edit(self.GUARD, '}\n', '}\n\nfunc (g Guard) again() { g.Access.Decide(ctx, s, t, p) }\n')
+        self.gates('authz-single-path', ok=True)
+
+    def test_new_query_inside_a_listed_prefix_passes(self):
+        queries = 'internal/adapter/postgres/queries/'
+        self.git('checkout', '-q', 'develop')
+        self.edit(self.LIST, 'integration/', f'{queries}\tauthorized queries\nintegration/')
+        self.write(queries + 'first.sql', 'SELECT authz_evaluate(demands, false);\n')
+        self.git('add', '-A')
+        self.commit('Allow the query directory')
+        self.branch('t1.2-probe')
+        self.write(queries + 'next.sql', 'SELECT authz_evaluate(demands, false);\n')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            self.gates('authz-single-path', ok=True, snapshot=snapshot)
+
+    def test_sql_comments_do_not_count(self):
+        self.write('queries/example.sql', '-- authz_evaluate(demands, false)\n'
+                   '/* authz_holders(target, privilege) */\nSELECT 1;\n')
+        self.git('add', '-A')
+        self.gates('authz-single-path', ok=True)
+
+    def test_new_file_calling_the_evaluator_fails(self):
+        self.write('internal/app/shortcut.go', 'package app\n\n\nfunc f() { repo.Decide(ctx, a, t, p) }\n')
+        self.write('internal/adapter/postgres/queries/shortcut.sql',
+                   '-- name: Shortcut :one\nSELECT allowed FROM authz_native_check (s, d, false);\n')
+        self.write('internal/adapter/postgres/queries/split.sql',
+                   '-- name: Split :one\nSELECT allowed\nFROM public.AUTHZ_NATIVE_CHECK\n  (s, d, false);\n')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            out = self.gates('authz-single-path', ok=False, snapshot=snapshot)
+            self.assertIn('internal/app/shortcut.go:4: calls the authorization evaluator', out)
+            self.assertIn('internal/adapter/postgres/queries/shortcut.sql:2: calls the authorization evaluator', out)
+            self.assertIn('internal/adapter/postgres/queries/split.sql:3: calls the authorization evaluator', out)
+
+    def test_every_sql_entry_point_counts_in_any_file_type(self):
+        names = ('authz_evaluate', 'authz_evaluate_bound', 'authz_subtree_batch', 'authz_holders',
+                 'authz_file_access', 'matrix_media_access', 'authz_native_check')
+        self.write('internal/adapter/postgres/reads/shortcut.sql',
+                   '-- name: Shortcut :many\nSELECT a.allowed FROM authz_evaluate(ARRAY[d], false) AS a;\n')
+        self.write('scripts/shortcut.sh', ''.join(f'psql -c "SELECT {n}(x)"\n' for n in names))
+        self.git('add', '-A')
+        out = self.gates('authz-single-path', ok=False)
+        self.assertIn('internal/adapter/postgres/reads/shortcut.sql:2: calls the authorization evaluator', out)
+        for line in range(1, len(names) + 1):
+            self.assertIn(f'scripts/shortcut.sh:{line}: calls the authorization evaluator', out)
+        self.assertEqual(out.count('scripts/shortcut.sh:'), len(names))
+
+    def test_go_comments_and_strings_do_not_call(self):
+        self.write('internal/app/prose.go', 'package app\n\n'
+                   '// repo.Decide(ctx, a, t, p) and authz_evaluate(d, false) are for the guard.\n'
+                   '/* repo.Decide(ctx, a, t, p)\n   authz_holders(t, p) */\n'
+                   'var msg = "repo.Decide(ctx) // not a comment"\n'
+                   "var r = '\"'\n"
+                   'func f() string { return `.Decide(` }\n')
+        self.write('scripts/decide.sh', 'echo "repo.Decide(ctx, a, t, p)"\n')
+        self.git('add', '-A')
+        self.gates('authz-single-path', ok=True)
+        self.write('internal/adapter/postgres/shortcut.go', 'package postgres\n\n'
+                   'const q = `SELECT allowed\n  FROM authz_evaluate($1, false)`\n')
+        self.git('add', '-A')
+        self.assertIn('internal/adapter/postgres/shortcut.go:4: calls the authorization evaluator',
+                      self.gates('authz-single-path', ok=False))
+
+    def test_untracked_files_are_out_of_scope(self):
+        self.write('internal/app/scratch.go', 'package app\n\nfunc f() { repo.Decide(ctx, a, t, p) }\n')
+        self.gates('authz-single-path', ok=True)
+
+    def test_tests_and_prose_are_out_of_scope(self):
+        self.write('internal/app/shortcut_test.go', 'package app\n\nfunc t() { repo.Decide(ctx, a, t, p) }\n')
+        self.write('tools/gates/test_probe.py', "SQL = 'SELECT authz_native_check(s, d, false)'\n")
+        self.write('docs/authorization.md', '`authz_native_check(subject, demands, proofs)`\n')
+        self.git('add', '-A')
+        self.gates('authz-single-path', ok=True)
+        self.gates('authz-single-path', ok=True, snapshot='index')
+
+    def test_list_may_only_shrink_or_narrow(self):
+        shortcut = 'internal/app/shortcut.go'
+        self.write(shortcut, 'package app\n\nfunc f() { repo.Decide(ctx, a, t, p) }\n')
+        self.edit(self.LIST, 'integration/', f'{shortcut}\ta shortcut\nintegration/')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            self.assertIn(f'{self.LIST}: added or widened entry {shortcut}',
+                          self.gates('authz-single-path', ok=False, snapshot=snapshot))
+        self.edit(self.LIST, f'{shortcut}\ta shortcut\n', '')
+        self.edit(self.LIST, f'{self.GUARD}\t', 'internal/app/\t')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            self.assertIn(f'{self.LIST}: added or widened entry internal/app/',
+                          self.gates('authz-single-path', ok=False, snapshot=snapshot))
+        (self.root / shortcut).unlink()
+        self.write(self.LIST, f'path\treason\n{SCHEMA}\tthe evaluator entry points\n'
+                              'integration/authz/native/kernel.c\tthe evaluator, narrowed\n')
+        self.write(self.GUARD, 'package app\n')
+        self.git('add', '-A')
+        for snapshot in ('worktree', 'index'):
+            self.gates('authz-single-path', ok=True, snapshot=snapshot)
+
+    def test_stale_entry_fails(self):
+        self.write(self.GUARD, 'package app\n')
+        out = self.gates('authz-single-path', ok=False)
+        self.assertIn(f'{self.LIST}: {self.GUARD} no longer calls the evaluator', out)
+        (self.root / 'integration/authz/native/kernel.c').unlink()
+        self.assertIn('integration/authz/native/ no longer calls', self.gates('authz-single-path', ok=False))
+
+    def test_entry_without_reason_fails(self):
+        self.edit(self.LIST, f'{self.GUARD}\tthe guard\n', f'{self.GUARD}\t\n')
+        self.assertIn('without a reason', self.gates('authz-single-path', ok=False))
+
 
 if __name__ == '__main__':
     unittest.main()

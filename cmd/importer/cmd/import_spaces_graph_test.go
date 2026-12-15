@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/cmd/importer/receipt"
+	"github.com/alkem-io/server-go/internal/bootstrap"
 )
 
 func TestImporterAttachesParentlessL1ToRecordedRoot(t *testing.T) {
@@ -363,4 +364,170 @@ INSERT INTO virtual_contributor(id,"rowId",settings,"platformSettings","aiPerson
 		require.Equal(t, int64(1), report[key].Read, key)
 		require.Equal(t, int64(1), report[key].Written, key)
 	}
+}
+
+func TestImporterTemplateRootSidebar(t *testing.T) {
+	f := newImportFixture(t, "Template sidebar owner")
+	set, manager := uuid.New(), uuid.New()
+	f.exec(t, `INSERT INTO templates_set(id,version) VALUES($1,1);
+ INSERT INTO templates_manager(id,version,"templatesSetId") VALUES($2,1,$1);
+ UPDATE platform SET "templatesManagerId"=$2`, set, manager)
+	tests := []struct {
+		name     string
+		level    int
+		first    string
+		want     string
+		template uuid.UUID
+	}{
+		{name: "root-l0", level: 0, first: `{"sidebar":["about"]}`, template: uuid.New()},
+		{name: "root-l1", level: 1, first: `{"sidebar":["community","about"]}`, want: `["community","about"]`, template: uuid.New()},
+		{name: "root-l2", level: 2, first: `{"sidebar":[]}`, want: `[]`, template: uuid.New()},
+		{name: "unset-l1", level: 1, first: `{}`, template: uuid.New()},
+	}
+	for i, tt := range tests {
+		f.exec(t, `INSERT INTO profile(id,version,"displayName",type) VALUES ($1,1,$11,'template'),($2,1,$11,'space');
+ INSERT INTO space_about(id,version,"profileId") VALUES($3,1,$2);
+ INSERT INTO innovation_flow(id,version,settings) VALUES($4,1,'{}');
+ INSERT INTO collaboration(id,version,"innovationFlowId") VALUES($5,1,$4);
+ INSERT INTO template_content_space(id,version,"rowId",settings,level,"aboutId","createdDate","collaborationId")
+ SELECT $6,1,$12,settings,$10,$3,'2012-03-04T05:06:07Z',$5 FROM space WHERE id=$9;
+ INSERT INTO template(id,version,"nameID",type,"profileId","templatesSetId","contentSpaceId","rowId")
+ VALUES($7,1,$11,'space',$1,$8,$6,$12);
+ INSERT INTO innovation_flow_state(id,version,"displayName",settings,"sortOrder","innovationFlowId")
+ VALUES(uuid_generate_v4(),1,'Later','{"sidebar":["activity"]}',5,$4),
+       (uuid_generate_v4(),1,'First',$13,0,$4)`,
+			uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), tt.template, set, f.spaces[0], tt.level, tt.name, 700+i, tt.first)
+	}
+	f.bindDSNs(t)
+	out, err := f.run(t)
+	require.NoError(t, err, string(out))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sidebar string
+			require.NoError(t, f.target.QueryRow(t.Context(), `SELECT coalesce(s.settings->>'subspace_sidebar','')
+ FROM entity e JOIN space s ON s.id=e.id WHERE e.parent_id=$1 AND e.authoring_scope_id=$1`, tt.template).Scan(&sidebar))
+			if tt.want == "" {
+				require.Empty(t, sidebar)
+			} else {
+				require.JSONEq(t, tt.want, sidebar)
+			}
+		})
+	}
+}
+
+func TestImporterRestoresBundledTutorialMarkdown(t *testing.T) {
+	f := newImportFixture(t, "Tutorial template host")
+	specs, err := bootstrap.PlatformTemplates()
+	require.NoError(t, err)
+	var title, original string
+	for _, spec := range specs {
+		if spec.Slot != "tutorials" {
+			continue
+		}
+		for _, post := range spec.Body.Posts {
+			if post.Handle == "cleaning-up" {
+				title, original = post.Profile.Name, *post.Profile.Description
+			}
+		}
+	}
+	require.Contains(t, original, "\n\n")
+	flattened := strings.ReplaceAll(original, "\n", " ")
+	custom := flattened + " Local instructions."
+	stockPost := f.textCallout(t, f.spaces[0], &f.users[0].ID, "published", &flattened)
+	customPost := f.textCallout(t, f.spaces[0], &f.users[0].ID, "published", &custom)
+	spacePost := f.textCallout(t, f.spaces[0], &f.users[0].ID, "published", &flattened)
+	set, manager, body, collab, posts, template := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	f.exec(t, `INSERT INTO profile(id,version,"displayName",type) VALUES ($1,1,'Tutorials','template'),($2,1,'Tutorial body','space');
+ INSERT INTO space_about(id,version,"profileId") VALUES($3,1,$2);
+ INSERT INTO templates_set(id,version) VALUES($4,1);
+ INSERT INTO templates_manager(id,version,"templatesSetId") VALUES($5,1,$4);
+ UPDATE platform SET "templatesManagerId"=$5;
+ INSERT INTO callouts_set(id,version,type) VALUES($6,1,'collaboration');
+ INSERT INTO collaboration(id,version,"calloutsSetId") VALUES($7,1,$6);
+ INSERT INTO template_content_space(id,version,"rowId",settings,level,"aboutId","createdDate","collaborationId")
+ SELECT $8,1,710,settings,0,$3,'2012-03-04T05:06:07Z',$7 FROM space WHERE id=$9;
+ INSERT INTO template(id,version,"nameID",type,"profileId","templatesSetId","contentSpaceId","rowId")
+ VALUES($10,1,'fixture-tutorials','space',$1,$4,$8,711);
+ INSERT INTO template_default(id,version,type,"allowedTemplateType","templatesManagerId","templateId")
+ VALUES(uuid_generate_v4(),1,'platform-space-tutorials','space',$5,$10);
+ UPDATE callout SET "calloutsSetId"=$6 WHERE id IN ($11,$12);
+ UPDATE profile SET "displayName"=$14 WHERE id IN (
+   SELECT f."profileId" FROM callout c JOIN callout_framing f ON f.id=c."framingId" WHERE c.id IN ($11,$12,$13));`,
+		uuid.New(), uuid.New(), uuid.New(), set, manager, posts, collab, body, f.spaces[0],
+		template, stockPost, customPost, spacePost, title)
+	f.bindDSNs(t)
+	out, err := f.run(t)
+	require.NoError(t, err, string(out))
+	for id, expected := range map[uuid.UUID]string{stockPost: original, customPost: custom, spacePost: flattened} {
+		var got string
+		require.NoError(t, f.target.QueryRow(t.Context(), `SELECT description FROM profile WHERE entity_id=$1`, id).Scan(&got))
+		require.Equal(t, expected, got)
+	}
+	repaired := f.report(t)["PRO06/tutorial_markdown"]
+	require.EqualValues(t, 1, repaired.Written)
+	require.Equal(t, []uuid.UUID{stockPost}, repaired.AlteredIDs)
+}
+
+// A template body whose legacy About title was cleared keeps its body: the template's nameID becomes its handle and
+// the handle its title, so the template stays ready as a subspace default.
+func TestImporterBlankTemplateBodyTitle(t *testing.T) {
+	f := newImportFixture(t, "Template owner")
+	set, manager, tpl, body, templateProfile, bodyProfile, bodyAbout := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	_, err := f.source.Exec(t.Context(), `
+INSERT INTO profile(id,version,"displayName",type) VALUES ($1,1,'Fixture default','template'),($2,1,E'\t ','space');
+INSERT INTO space_about(id,version,"profileId") VALUES($3,1,$2);
+INSERT INTO templates_set(id,version) VALUES($4,1);
+INSERT INTO templates_manager(id,version,"templatesSetId") VALUES($5,1,$4);
+UPDATE platform SET "templatesManagerId"=$5;
+INSERT INTO template_content_space(id,version,"rowId",settings,level,"aboutId","createdDate")
+ SELECT $6,1,701,settings,1,$3,'2012-03-04T05:06:07Z' FROM space WHERE id=$8;
+INSERT INTO template(id,version,"nameID",type,"profileId","templatesSetId","contentSpaceId","rowId")
+ VALUES($7,1,'fixture-default','space',$1,$4,$6,702);
+INSERT INTO template_default(id,version,type,"allowedTemplateType","templatesManagerId","templateId")
+ VALUES (uuid_generate_v4(),1,'platform-subspace','space',$5,$7)`, pgx.QueryExecModeSimpleProtocol,
+		templateProfile, bodyProfile, bodyAbout, set, manager, body, tpl, f.spaces[0])
+	require.NoError(t, err)
+	f.bindDSNs(t)
+	out, err := f.run(t)
+	require.NoError(t, err, string(out))
+	var bodySpace uuid.UUID
+	var handle, title string
+	var ready bool
+	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT e.id,e.handle,p.display_name,template_ready($1) FROM entity e
+ JOIN profile p ON p.entity_id=e.id WHERE e.entity_type='space' AND e.parent_id=$1`, tpl).Scan(&bodySpace, &handle, &title, &ready))
+	require.Equal(t, "fixture-default", handle)
+	require.Equal(t, handle, title)
+	require.True(t, ready)
+	require.Contains(t, f.report(t)["PRO06/handle_as_display_name"].AlteredIDs, bodySpace)
+}
+
+// A blank title on the catalogue template itself is not a template body: it is left for the profile check.
+func TestImporterBlankCatalogueTemplateTitleIsNotRepaired(t *testing.T) {
+	f := newImportFixture(t, "Template owner")
+	set, manager, tpl, body, templateProfile, bodyProfile, bodyAbout := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	_, err := f.source.Exec(t.Context(), `
+INSERT INTO profile(id,version,"displayName",type) VALUES ($1,1,E'\t ','template'),($2,1,'Fixture body','space');
+INSERT INTO space_about(id,version,"profileId") VALUES($3,1,$2);
+INSERT INTO templates_set(id,version) VALUES($4,1);
+INSERT INTO templates_manager(id,version,"templatesSetId") VALUES($5,1,$4);
+UPDATE platform SET "templatesManagerId"=$5;
+INSERT INTO template_content_space(id,version,"rowId",settings,level,"aboutId","createdDate")
+ SELECT $6,1,701,settings,1,$3,'2012-03-04T05:06:07Z' FROM space WHERE id=$8;
+INSERT INTO template(id,version,"nameID",type,"profileId","templatesSetId","contentSpaceId","rowId")
+ VALUES($7,1,'fixture-default','space',$1,$4,$6,702);
+INSERT INTO template_default(id,version,type,"allowedTemplateType","templatesManagerId","templateId")
+ VALUES (uuid_generate_v4(),1,'platform-subspace','space',$5,$7)`, pgx.QueryExecModeSimpleProtocol,
+		templateProfile, bodyProfile, bodyAbout, set, manager, body, tpl, f.spaces[0])
+	require.NoError(t, err)
+	f.bindDSNs(t)
+	out, err := f.run(t)
+	require.NoError(t, err, string(out))
+	var handle, title string
+	require.NoError(t, f.target.QueryRow(t.Context(), `SELECT e.handle,p.display_name FROM entity e JOIN profile p ON p.entity_id=e.id
+ WHERE e.id=$1`, tpl).Scan(&handle, &title))
+	require.Equal(t, "fixture-default", handle)
+	require.Equal(t, "\t ", title, "only users and template bodies take their handle as title")
+	report := f.report(t)
+	require.Empty(t, report["PRO06/handle_as_display_name"].AlteredIDs)
+	require.Empty(t, report["USR01/handle_as_display_name"].AlteredIDs)
 }

@@ -268,7 +268,11 @@ func (q *Queries) NotificationFaceValues(ctx context.Context, ids []uuid.UUID) (
 
 const NotificationMembershipSource = `-- name: NotificationMembershipSource :one
 SELECT resource.entity_type::text AS resource_type, target.entity_type::text AS target_type,
-       COALESCE(request.message,'')::text AS message, target.parent_id AS target_parent,
+       -- The organization application dialog submits its free-text note as a single answer at order zero.
+       COALESCE(NULLIF(request.message,''),CASE
+           WHEN resource.entity_type='organization' AND request.kind='membership_application'
+             AND request.answers->1 IS NULL AND request.answers#>'{0,sort_order}'='0'::jsonb
+           THEN request.answers#>>'{0,value}' END,'')::text AS message, target.parent_id AS target_parent,
        COALESCE(request.invited_to_parent,false)::boolean AS invited_to_parent,
        COALESCE(request.expires_at<=statement_timestamp(),false)::boolean AS request_expired,
        CASE WHEN parent.entity_type='space' THEN 'Subspace' ELSE 'Space' END::text AS scope_type,
@@ -354,20 +358,26 @@ WITH selectors AS MATERIALIZED (
     SELECT s.purpose_id,e.id FROM selectors s JOIN entity_type_config et ON et.authz_audiences && s.audiences
     JOIN entity e ON e.entity_type=et.entity_type
 ), candidates AS MATERIALIZED (
-    SELECT e.id AS recipient_id,e.entity_type,c.purpose_id
+    -- A purpose addressed to actors outside the source (an invitee, an applicant) names the privilege they hold
+    -- on it in source_privilege; every other recipient must READ the source.
+    SELECT e.id AS recipient_id,e.entity_type,c.purpose_id,
+           COALESCE((t.options->>'source_privilege')::authz_privilege,$2::authz_privilege) AS privilege
     FROM recipients c JOIN entity e ON e.id=c.id JOIN selectors s ON s.purpose_id=c.purpose_id
+    JOIN attribute_type t ON t.id=c.purpose_id
     JOIN entity_type_config et ON et.entity_type=e.entity_type
     WHERE et.is_actor AND c.id IS DISTINCT FROM s.excluded AND NOT c.id=ANY(s.excluded_others)
       AND (s.only_actor IS NULL OR s.only_actor=e.id) AND (s.actor_type IS NULL OR s.actor_type=e.entity_type::text) AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=e.id)
 ), readable AS MATERIALIZED (
-    SELECT a.recipient_id
-    FROM (SELECT DISTINCT recipient_id FROM candidates) a
+    SELECT a.recipient_id,a.privilege
+    FROM (SELECT DISTINCT recipient_id,privilege FROM candidates) a
     WHERE (SELECT verdict.allowed FROM authz_native_check(authz_subject_of(a.recipient_id,a.recipient_id),
-           ARRAY[ROW($2::uuid,$3::authz_privilege)::authz_demand],false) verdict)
+           ARRAY[ROW($3::uuid,a.privilege)::authz_demand],false) verdict)
+), readers AS MATERIALIZED (
+    SELECT DISTINCT recipient_id FROM readable
 ), push_counts AS MATERIALIZED (
     SELECT d.recipient_id,count(*)::int AS used
     FROM notification_delivery d
-    JOIN readable a ON a.recipient_id=d.recipient_id
+    JOIN readers a ON a.recipient_id=d.recipient_id
     JOIN attribute_type t ON t.kind='notification' AND t.name=d.purpose
     WHERE d.channel='push' AND d.created_at>=date_trunc('minute',statement_timestamp())
       AND t.options#>>'{debounce,push,mode}' IS DISTINCT FROM 'digest'
@@ -377,12 +387,12 @@ WITH selectors AS MATERIALIZED (
     FROM entity_type_config WHERE entity_type='platform'
 ), push_slots AS (
     SELECT a.recipient_id,GREATEST(0,p.maximum-COALESCE(c.used,0))::int AS remaining
-    FROM readable a CROSS JOIN push_limit p
+    FROM readers a CROSS JOIN push_limit p
     LEFT JOIN push_counts c ON c.recipient_id=a.recipient_id
 )
 SELECT c.recipient_id,c.entity_type,t.id AS purpose_id,t.name AS purpose,u.email AS address,
        COALESCE(u.first_name,'')::text AS first_name,p.in_app,p.email,p.push,s.remaining
-FROM candidates c JOIN push_slots s USING(recipient_id)
+FROM candidates c JOIN readable USING(recipient_id,privilege) JOIN push_slots s USING(recipient_id)
 JOIN attribute_type t ON t.id=c.purpose_id
 LEFT JOIN notification_preference p ON p.purpose_id=t.id AND p.user_id=c.recipient_id
 LEFT JOIN "user" u ON u.id=c.recipient_id
@@ -391,8 +401,8 @@ ORDER BY c.recipient_id,t.name
 
 type NotificationRecipientDecisionsParams struct {
 	Selectors []byte
-	SourceID  uuid.UUID
 	Privilege AuthzPrivilege
+	SourceID  uuid.UUID
 }
 
 type NotificationRecipientDecisionsRow struct {
@@ -409,7 +419,7 @@ type NotificationRecipientDecisionsRow struct {
 }
 
 func (q *Queries) NotificationRecipientDecisions(ctx context.Context, arg NotificationRecipientDecisionsParams) ([]NotificationRecipientDecisionsRow, error) {
-	rows, err := q.db.Query(ctx, NotificationRecipientDecisions, arg.Selectors, arg.SourceID, arg.Privilege)
+	rows, err := q.db.Query(ctx, NotificationRecipientDecisions, arg.Selectors, arg.Privilege, arg.SourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -577,21 +587,24 @@ func (q *Queries) NotificationStartupPurposes(ctx context.Context, sources []str
 
 const PendingNotificationInvitation = `-- name: PendingNotificationInvitation :one
 SELECT e.parent_id AS resource, (o.payload#>>'{attribution,effective}')::uuid AS author,
+       parent.entity_type::text AS resource_type, r.roles::text[] AS roles,
        COALESCE(r.email,'')::text AS address, COALESCE(r.message,'')::text AS message
 FROM outbox o
 JOIN membership_request r ON r.id=(o.payload->>'request_id')::uuid
 JOIN entity e ON e.id=r.id AND e.parent_id=o.aggregate_id
-JOIN space s ON s.id=e.parent_id
+JOIN entity parent ON parent.id=e.parent_id AND parent.entity_type IN ('space','organization')
 WHERE o.id=$1::bigint AND r.kind='platform_invitation'
   AND r.state='invited' AND r.email IS NOT NULL
   AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp())
 `
 
 type PendingNotificationInvitationRow struct {
-	Resource uuid.UUID
-	Author   uuid.UUID
-	Address  string
-	Message  string
+	Resource     uuid.UUID
+	Author       uuid.UUID
+	ResourceType string
+	Roles        []string
+	Address      string
+	Message      string
 }
 
 func (q *Queries) PendingNotificationInvitation(ctx context.Context, outboxID int64) (PendingNotificationInvitationRow, error) {
@@ -600,6 +613,8 @@ func (q *Queries) PendingNotificationInvitation(ctx context.Context, outboxID in
 	err := row.Scan(
 		&i.Resource,
 		&i.Author,
+		&i.ResourceType,
+		&i.Roles,
 		&i.Address,
 		&i.Message,
 	)

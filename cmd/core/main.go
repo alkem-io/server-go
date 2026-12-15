@@ -133,6 +133,12 @@ func mountIdentity(ctx context.Context, r chi.Router, cfg *config.Config, identi
 	}); err != nil {
 		return logging.Diagnostic("identity routes").Wrap(err)
 	}
+	login := http.NotFoundHandler()
+	if cfg.NonInteractive.Enabled && !cfg.Server.Production {
+		login = httpadapter.NonInteractiveLogin(cfg.NonInteractive, identity.kratos.NativePasswordLogin,
+			identity.provider.Identity.Linked, logger)
+	}
+	r.Method(http.MethodPost, "/api/auth/non-interactive-login", login)
 	return nil
 }
 
@@ -484,6 +490,7 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 	source := pgscope.New(pool)
 	store := postgres.NewStore(source, cfg.Policy)
 	store.SetLive(broker)
+	store.SetFileOrigin(cfg.Identity.PublicBaseURL)
 	lookups := postgres.NewIdentityLookups(pgscope.NewIdentityQueries(source), store)
 	svc, err := buildSpacesServices(ctx, pool, store, cfg, logger)
 	if err != nil {
@@ -516,6 +523,7 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 	if err := capture.initialize(ctx, store, identity.kratos, svc.CoreServiceActor, cfg.DB.TransactionTimeout, logger); err != nil {
 		return logging.Diagnostic("kratos capture bootstrap").Wrap(err)
 	}
+	identity.provider.Capture = capture.service // before serving: sign-in runs one capture attempt for an unlinked or stale identity
 	go svc.NeverAttachedFiles.Run(ctx)
 	go runSearchMaintenance(ctx, store, svc.outbox.search, logger)
 	interval := time.Duration(cfg.Sweep.IntervalS) * time.Second
@@ -604,6 +612,7 @@ func internalRouter(store *postgres.Store, logger *zap.Logger) chi.Router {
 	httpadapter.AuthzCheckRoutes(router, files, func(next http.Handler) http.Handler {
 		return middleware.RequestID(logger, next)
 	})
+	httpadapter.CollaborationFileRoutes(router, store.PlaceCollaborationFiles)
 	httpadapter.EntityCheckRoutes(router, &app.EntityAuthzCheckService{Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: logger}})
 	return router
 }

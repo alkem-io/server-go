@@ -96,13 +96,15 @@ type ComplexityRoot struct {
 	}
 
 	Activity struct {
-		Actor     func(childComplexity int) int
-		CreatedAt func(childComplexity int) int
-		ID        func(childComplexity int) int
-		Payload   func(childComplexity int) int
-		Space     func(childComplexity int) int
-		Subject   func(childComplexity int) int
-		Type      func(childComplexity int) int
+		Actor       func(childComplexity int) int
+		CreatedAt   func(childComplexity int) int
+		ID          func(childComplexity int) int
+		MessageText func(childComplexity int) int
+		ParentPost  func(childComplexity int) int
+		Payload     func(childComplexity int) int
+		Space       func(childComplexity int) int
+		Subject     func(childComplexity int) int
+		Type        func(childComplexity int) int
 	}
 
 	ActivityConnection struct {
@@ -155,29 +157,30 @@ type ComplexityRoot struct {
 	}
 
 	Agent struct {
-		About                func(childComplexity int) int
-		Account              func(childComplexity int) int
-		ActorType            func(childComplexity int) int
-		Can                  func(childComplexity int) int
-		Config               func(childComplexity int) int
-		Engine               func(childComplexity int) int
-		EntityType           func(childComplexity int) int
-		Handle               func(childComplexity int) int
-		ID                   func(childComplexity int) int
-		Keywords             func(childComplexity int) int
-		Kind                 func(childComplexity int) int
-		Knowledge            func(childComplexity int) int
-		KnowledgeDescription func(childComplexity int) int
-		KnowledgeKind        func(childComplexity int) int
-		Links                func(childComplexity int) int
-		Listed               func(childComplexity int) int
-		Memberships          func(childComplexity int) int
-		ModelCard            func(childComplexity int) int
-		NotificationPrefs    func(childComplexity int) int
-		Promote              func(childComplexity int) int
-		SearchVisibility     func(childComplexity int) int
-		Settings             func(childComplexity int) int
-		URL                  func(childComplexity int) int
+		About                    func(childComplexity int) int
+		Account                  func(childComplexity int) int
+		ActorType                func(childComplexity int) int
+		Can                      func(childComplexity int) int
+		Config                   func(childComplexity int) int
+		Engine                   func(childComplexity int) int
+		EntityType               func(childComplexity int) int
+		Handle                   func(childComplexity int) int
+		ID                       func(childComplexity int) int
+		Keywords                 func(childComplexity int) int
+		Kind                     func(childComplexity int) int
+		Knowledge                func(childComplexity int) int
+		KnowledgeContentsVisible func(childComplexity int) int
+		KnowledgeDescription     func(childComplexity int) int
+		KnowledgeKind            func(childComplexity int) int
+		Links                    func(childComplexity int) int
+		Listed                   func(childComplexity int) int
+		Memberships              func(childComplexity int) int
+		ModelCard                func(childComplexity int) int
+		NotificationPrefs        func(childComplexity int) int
+		Promote                  func(childComplexity int) int
+		SearchVisibility         func(childComplexity int) int
+		Settings                 func(childComplexity int) int
+		URL                      func(childComplexity int) int
 	}
 
 	AgentModelCard struct {
@@ -425,6 +428,7 @@ type ComplexityRoot struct {
 		ContributorDetails func(childComplexity int, actorType *string) int
 		Contributors       func(childComplexity int) int
 		Counts             func(childComplexity int) int
+		SelectedIds        func(childComplexity int) int
 		Settings           func(childComplexity int) int
 	}
 
@@ -466,6 +470,7 @@ type ComplexityRoot struct {
 		Can                  func(childComplexity int) int
 		ContentFile          func(childComplexity int) int
 		ContentVersion       func(childComplexity int) int
+		CreatedBy            func(childComplexity int) int
 		DocType              func(childComplexity int) int
 		DraftExpiresAt       func(childComplexity int) int
 		Engine               func(childComplexity int) int
@@ -473,6 +478,7 @@ type ComplexityRoot struct {
 		ID                   func(childComplexity int) int
 		Offers               func(childComplexity int) int
 		Preview              func(childComplexity int) int
+		PreviewSettings      func(childComplexity int) int
 		Role                 func(childComplexity int) int
 		SaveServiceAvailable func(childComplexity int) int
 		URL                  func(childComplexity int) int
@@ -810,6 +816,7 @@ type ComplexityRoot struct {
 		DeleteLink                             func(childComplexity int, id uuid.UUID) int
 		DeletePlan                             func(childComplexity int, id uuid.UUID) int
 		DeletePost                             func(childComplexity int, id uuid.UUID) int
+		DeleteSpace                            func(childComplexity int, id uuid.UUID) int
 		DeleteStage                            func(childComplexity int, id uuid.UUID) int
 		DeleteTemplate                         func(childComplexity int, id uuid.UUID) int
 		DetachFile                             func(childComplexity int, owner uuid.UUID, file uuid.UUID, destination string) int
@@ -867,7 +874,7 @@ type ComplexityRoot struct {
 		Transfer                               func(childComplexity int, id uuid.UUID, account uuid.UUID) int
 		UnsubscribePush                        func(childComplexity int, id uuid.UUID) int
 		UpdateActor                            func(childComplexity int, id uuid.UUID, about *model.UpdateAboutInput, handle *string, tags []string, fields any) int
-		UpdateAgent                            func(childComplexity int, id uuid.UUID, config any, knowledge *uuid.UUID, listed *bool, searchVisibility *model.SearchVisibility) int
+		UpdateAgent                            func(childComplexity int, id uuid.UUID, config any, knowledge *uuid.UUID, listed *bool, searchVisibility *model.SearchVisibility, knowledgeContentsVisible *bool) int
 		UpdateCatalogue                        func(childComplexity int, input model.UpdateCatalogueInput) int
 		UpdateClassification                   func(childComplexity int, id uuid.UUID, label *string, settings any, selected []uuid.UUID) int
 		UpdateDocument                         func(childComplexity int, id uuid.UUID, about *model.UpdateAboutInput, updatePolicy *model.UpdatePolicy, settings any) int
@@ -894,13 +901,15 @@ type ComplexityRoot struct {
 	}
 
 	Notification struct {
-		Category  func(childComplexity int) int
-		CreatedAt func(childComplexity int) int
-		ID        func(childComplexity int) int
-		Payload   func(childComplexity int) int
-		ReadAt    func(childComplexity int) int
-		State     func(childComplexity int) int
-		Type      func(childComplexity int) int
+		Category         func(childComplexity int) int
+		CreatedAt        func(childComplexity int) int
+		ID               func(childComplexity int) int
+		MessageMediaKind func(childComplexity int) int
+		MessageText      func(childComplexity int) int
+		Payload          func(childComplexity int) int
+		ReadAt           func(childComplexity int) int
+		State            func(childComplexity int) int
+		Type             func(childComplexity int) int
 	}
 
 	NotificationConnection struct {
@@ -1119,6 +1128,18 @@ type ComplexityRoot struct {
 		Role            func(childComplexity int) int
 		SettingsSchema  func(childComplexity int) int
 		Templatable     func(childComplexity int) int
+	}
+
+	PreviewCoordinates struct {
+		Height func(childComplexity int) int
+		Width  func(childComplexity int) int
+		X      func(childComplexity int) int
+		Y      func(childComplexity int) int
+	}
+
+	PreviewSettings struct {
+		Coordinates func(childComplexity int) int
+		Mode        func(childComplexity int) int
 	}
 
 	PromoteResult struct {
@@ -1374,6 +1395,7 @@ type ComplexityRoot struct {
 
 	SpacesContent struct {
 		HasHiddenSpaces func(childComplexity int) int
+		SelectedIds     func(childComplexity int) int
 		Settings        func(childComplexity int) int
 		Spaces          func(childComplexity int) int
 	}
@@ -1576,6 +1598,7 @@ type AgentResolver interface {
 	Account(ctx context.Context, obj *model.Agent) (*model.AccountSummary, error)
 	Engine(ctx context.Context, obj *model.Agent) (*model.AiEngine, error)
 
+	KnowledgeContentsVisible(ctx context.Context, obj *model.Agent) (*bool, error)
 	Config(ctx context.Context, obj *model.Agent) (any, error)
 
 	ModelCard(ctx context.Context, obj *model.Agent) (*model.AgentModelCard, error)
@@ -1618,7 +1641,7 @@ type MutationResolver interface {
 	SetOrganizationVerification(ctx context.Context, id uuid.UUID, event string) (*model.Organization, error)
 	ParkActor(ctx context.Context, id uuid.UUID, mode model.ParkMode) (*model.ParkResult, error)
 	RestoreActor(ctx context.Context, id uuid.UUID) (model.Actor, error)
-	UpdateAgent(ctx context.Context, id uuid.UUID, config any, knowledge *uuid.UUID, listed *bool, searchVisibility *model.SearchVisibility) (*model.Agent, error)
+	UpdateAgent(ctx context.Context, id uuid.UUID, config any, knowledge *uuid.UUID, listed *bool, searchVisibility *model.SearchVisibility, knowledgeContentsVisible *bool) (*model.Agent, error)
 	UpdateActor(ctx context.Context, id uuid.UUID, about *model.UpdateAboutInput, handle *string, tags []string, fields any) (model.Actor, error)
 	SetLabels(ctx context.Context, input model.SetLabelsInput) (model.Node, error)
 	UpsertLink(ctx context.Context, owner uuid.UUID, id *uuid.UUID, role string, uri string, title *string, description *string, file *uuid.UUID, sortOrder *int) (model.Node, error)
@@ -1690,6 +1713,7 @@ type MutationResolver interface {
 	SetSpaceAudience(ctx context.Context, id uuid.UUID, audience model.Audience) (*model.Space, error)
 	SetSpaceStatus(ctx context.Context, id uuid.UUID, event string) (*model.Space, error)
 	SetReferences(ctx context.Context, owner uuid.UUID, role string, targets []uuid.UUID) (model.Node, error)
+	DeleteSpace(ctx context.Context, id uuid.UUID) (*model.DeleteResult, error)
 	MoveSpace(ctx context.Context, id uuid.UUID, parent uuid.UUID, account *uuid.UUID, autoInvite *bool, message *string) (*model.Space, error)
 	ConvertAgentKnowledge(ctx context.Context, agent uuid.UUID) (*model.Agent, error)
 	UpsertStage(ctx context.Context, owner uuid.UUID, input model.StageInput) (model.Node, error)
@@ -1984,6 +2008,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Activity.ID(childComplexity), true
+	case "Activity.messageText":
+		if e.ComplexityRoot.Activity.MessageText == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Activity.MessageText(childComplexity), true
+	case "Activity.parentPost":
+		if e.ComplexityRoot.Activity.ParentPost == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Activity.ParentPost(childComplexity), true
 	case "Activity.payload":
 		if e.ComplexityRoot.Activity.Payload == nil {
 			break
@@ -2239,6 +2275,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Agent.Knowledge(childComplexity), true
+	case "Agent.knowledgeContentsVisible":
+		if e.ComplexityRoot.Agent.KnowledgeContentsVisible == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Agent.KnowledgeContentsVisible(childComplexity), true
 	case "Agent.knowledgeDescription":
 		if e.ComplexityRoot.Agent.KnowledgeDescription == nil {
 			break
@@ -3248,6 +3290,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.ContributorsContent.Counts(childComplexity), true
+	case "ContributorsContent.selectedIds":
+		if e.ComplexityRoot.ContributorsContent.SelectedIds == nil {
+			break
+		}
+
+		return e.ComplexityRoot.ContributorsContent.SelectedIds(childComplexity), true
 	case "ContributorsContent.settings":
 		if e.ComplexityRoot.ContributorsContent.Settings == nil {
 			break
@@ -3392,6 +3440,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Document.ContentVersion(childComplexity), true
+	case "Document.createdBy":
+		if e.ComplexityRoot.Document.CreatedBy == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Document.CreatedBy(childComplexity), true
 	case "Document.docType":
 		if e.ComplexityRoot.Document.DocType == nil {
 			break
@@ -3434,6 +3488,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Document.Preview(childComplexity), true
+	case "Document.previewSettings":
+		if e.ComplexityRoot.Document.PreviewSettings == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Document.PreviewSettings(childComplexity), true
 	case "Document.role":
 		if e.ComplexityRoot.Document.Role == nil {
 			break
@@ -4889,6 +4949,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.DeletePost(childComplexity, args["id"].(uuid.UUID)), true
+	case "Mutation.deleteSpace":
+		if e.ComplexityRoot.Mutation.DeleteSpace == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_deleteSpace_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.DeleteSpace(childComplexity, args["id"].(uuid.UUID)), true
 	case "Mutation.deleteStage":
 		if e.ComplexityRoot.Mutation.DeleteStage == nil {
 			break
@@ -5521,7 +5592,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.ComplexityRoot.Mutation.UpdateAgent(childComplexity, args["id"].(uuid.UUID), args["config"].(any), args["knowledge"].(*uuid.UUID), args["listed"].(*bool), args["searchVisibility"].(*model.SearchVisibility)), true
+		return e.ComplexityRoot.Mutation.UpdateAgent(childComplexity, args["id"].(uuid.UUID), args["config"].(any), args["knowledge"].(*uuid.UUID), args["listed"].(*bool), args["searchVisibility"].(*model.SearchVisibility), args["knowledgeContentsVisible"].(*bool)), true
 	case "Mutation.updateCatalogue":
 		if e.ComplexityRoot.Mutation.UpdateCatalogue == nil {
 			break
@@ -5705,6 +5776,18 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Notification.ID(childComplexity), true
+	case "Notification.messageMediaKind":
+		if e.ComplexityRoot.Notification.MessageMediaKind == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Notification.MessageMediaKind(childComplexity), true
+	case "Notification.messageText":
+		if e.ComplexityRoot.Notification.MessageText == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Notification.MessageText(childComplexity), true
 	case "Notification.payload":
 		if e.ComplexityRoot.Notification.Payload == nil {
 			break
@@ -6673,6 +6756,44 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.PostKindInfo.Templatable(childComplexity), true
+
+	case "PreviewCoordinates.height":
+		if e.ComplexityRoot.PreviewCoordinates.Height == nil {
+			break
+		}
+
+		return e.ComplexityRoot.PreviewCoordinates.Height(childComplexity), true
+	case "PreviewCoordinates.width":
+		if e.ComplexityRoot.PreviewCoordinates.Width == nil {
+			break
+		}
+
+		return e.ComplexityRoot.PreviewCoordinates.Width(childComplexity), true
+	case "PreviewCoordinates.x":
+		if e.ComplexityRoot.PreviewCoordinates.X == nil {
+			break
+		}
+
+		return e.ComplexityRoot.PreviewCoordinates.X(childComplexity), true
+	case "PreviewCoordinates.y":
+		if e.ComplexityRoot.PreviewCoordinates.Y == nil {
+			break
+		}
+
+		return e.ComplexityRoot.PreviewCoordinates.Y(childComplexity), true
+
+	case "PreviewSettings.coordinates":
+		if e.ComplexityRoot.PreviewSettings.Coordinates == nil {
+			break
+		}
+
+		return e.ComplexityRoot.PreviewSettings.Coordinates(childComplexity), true
+	case "PreviewSettings.mode":
+		if e.ComplexityRoot.PreviewSettings.Mode == nil {
+			break
+		}
+
+		return e.ComplexityRoot.PreviewSettings.Mode(childComplexity), true
 
 	case "PromoteResult.id":
 		if e.ComplexityRoot.PromoteResult.ID == nil {
@@ -7917,6 +8038,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.SpacesContent.HasHiddenSpaces(childComplexity), true
+	case "SpacesContent.selectedIds":
+		if e.ComplexityRoot.SpacesContent.SelectedIds == nil {
+			break
+		}
+
+		return e.ComplexityRoot.SpacesContent.SelectedIds(childComplexity), true
 	case "SpacesContent.settings":
 		if e.ComplexityRoot.SpacesContent.Settings == nil {
 			break
@@ -8938,6 +9065,7 @@ type Agent implements Node & Actor {
   engine: AiEngine
   knowledgeKind: String
   knowledgeDescription: String
+  knowledgeContentsVisible: Boolean @goField(forceResolver: true) # the selected owned knowledge base, for its contributor's managers
   config: JSON @goField(forceResolver: true) # declared readable paths
   knowledge: Space
   modelCard: AgentModelCard
@@ -8975,9 +9103,9 @@ extend type Mutation {
   adminResetUserSecondFactor(resetData: AdminResetUserSecondFactorInput!): AdminResetUserSecondFactorResult! # PLATFORM_SECOND_FACTOR_RESET
   adminChangeEmail(user: UUID!, email: String!, reason: String!, approver: ApproverInput!): AdminEmailChangeResult!
   setOrganizationVerification(id: UUID!, event: String!): Organization!
-  parkActor(id: UUID!, mode: ParkMode!): ParkResult!
-  restoreActor(id: UUID!): Actor!
-  updateAgent(id: UUID!, config: JSON, knowledge: UUID, listed: Boolean, searchVisibility: SearchVisibility): Agent!
+  parkActor(id: UUID!, mode: ParkMode!): ParkResult! # SCRUB is available for users and organizations.
+  restoreActor(id: UUID!): Actor! # RESTORE_NOT_AVAILABLE for now.
+  updateAgent(id: UUID!, config: JSON, knowledge: UUID, listed: Boolean, searchVisibility: SearchVisibility, knowledgeContentsVisible: Boolean): Agent!
   updateActor(id: UUID!, about: UpdateAboutInput, handle: String, tags: [String!], fields: JSON): Actor!
   setLabels(input: SetLabelsInput!): Node!
   upsertLink(owner: UUID!, id: UUID, role: String!, uri: String!, title: String, description: String, file: UUID, sortOrder: Int): Node!
@@ -9391,6 +9519,8 @@ type Document implements Node {
   engine: String! @documentField
   role: DocRole! @documentField
   about: About @documentField
+  createdBy: Actor @documentField
+  previewSettings: PreviewSettings @documentField
   contentVersion: Int! @documentField
   contentFile: File @documentField
   preview: File @documentField
@@ -9405,6 +9535,11 @@ type Document implements Node {
   # the valid ones and the caller's own attempts in any status, newest issuedAt first; payloadFile.url names the payload occurrence
   attestations: [Attestation!]! @documentField
 }
+
+# Whiteboard preview settings (legacy WhiteboardPreviewSettings): default mode AUTO without coordinates; written under UPDATE on the document.
+enum PreviewMode { AUTO, CUSTOM, FIXED }
+type PreviewCoordinates { x: Float!, y: Float!, width: Float!, height: Float! }
+type PreviewSettings { mode: PreviewMode!, coordinates: PreviewCoordinates }
 
 type DocumentCan {
   privileges: [String!]!
@@ -9557,7 +9692,7 @@ type MembershipResult { node: Node, request: MembershipRequest, viewer: Viewer! 
 # An authorized acting requester previews every joining-space display name/link for the addressed actor, including private ancestors; null without permission to act, no READ_META filter or private About data.
 # availableEvents is viewer-specific (including actions on behalf of an organization), never an unfiltered lifecycle list.
 enum RequestDirection { INBOUND, OUTBOUND }
-enum RequestState { NEW, APPROVING, APPROVED, REJECTED, ARCHIVED, INVITED, ACCEPTING, ACCEPTED, CANCELLED, OPEN } # CANCELLED: the invitation/offer machine ends in cancelled
+enum RequestState { NEW, APPROVING, APPROVED, REJECTED, ARCHIVED, INVITED, ACCEPTING, ACCEPTED, CANCELLED, OPEN }
 enum WithheldRoleReason { ROLE_LIMITS, STANDING_LOST, SELF_OFFER, OFFERER_DELETED }
 type WithheldRole { role: String!, reason: WithheldRoleReason! }
 type JoiningSpace { displayName: String!, url: String! }
@@ -9658,10 +9793,37 @@ type NotificationRecipientResult {
 }
 
 enum NotificationState { UNREAD, READ, ARCHIVED }
+enum NotificationMessageMediaKind { IMAGE, FILE }
 
-type Notification { id: UUID!, type: String!, category: NotificationCategory!, payload: JSON!, state: NotificationState!, createdAt: DateTime!, readAt: DateTime }
+type Notification {
+  id: UUID!
+  type: String!
+  category: NotificationCategory!
+  payload: JSON!
+  state: NotificationState!
+  createdAt: DateTime!
+  readAt: DateTime
+  """The current comment or space update text, if available."""
+  messageText: String
+  """The attachment kind for a message that carries media."""
+  messageMediaKind: NotificationMessageMediaKind
+}
 
-type Activity { id: UUID!, type: String!, actor: Actor, subject: Node, space: Space, payload: JSON!, createdAt: DateTime! }
+type Activity {
+  id: UUID!
+  type: String!
+  actor: Actor
+  subject: Node
+  space: Space
+  payload: JSON!
+  createdAt: DateTime!
+  """The current comment or space update text, if available."""
+  messageText: String
+  """The post that directly holds the activity's document, when readable. For a response document this is the
+  response post, whose parentPost is the collection. For a callout's own whiteboard it is the callout itself.
+  Null for subjects without a holding post."""
+  parentPost: Post
+}
 
 type PushSubscription { id: UUID!, transport: String!, status: String!, userAgent: String }
 
@@ -9844,10 +10006,10 @@ enum PollStatus { OPEN, CLOSED }
 type PollOption { id: UUID!, value: String!, sortOrder: Int!, votes: Int, percentage: Int, voters: [Actor!], mine: Boolean! }   # percentage = Math.round((voteCount / totalVotes) * 100), legacy poll.service.ts:189; hidden/zero-denominator is null. voters null unless poll results_detail='full' AND READ_USERS
 type CalendarLink { provider: String!, url: String! }
 type EventContent { calendarLinks: [CalendarLink!]!, startsAt: DateTime, endsAt: DateTime, startsOn: Date, endsOn: Date, allDay: Boolean!, timezone: String, location: String, type: String, rollUp: Boolean! }   # exactly one pair: startsAt/endsAt (timed, timezone = IANA display zone) or startsOn/endsOn (all-day dates)
-type ContributorsContent { settings: JSON, contributors: [Actor!], counts: [TypeCount!], contributorDetails(actorType: String): [ContributorDetail!] } # counts cover all configured types; actorType narrows details only
+type ContributorsContent { settings: JSON, selectedIds: [UUID!], contributors: [Actor!], counts: [TypeCount!], contributorDetails(actorType: String): [ContributorDetail!] } # counts cover all configured types; actorType narrows details only
 type ContributorDetail { actor: Actor!, roleLabel: String!, joinedDate: DateTime }
 type TypeCount { type: String!, count: Int! }
-type SpacesContent { settings: JSON, spaces: [Space!]!, hasHiddenSpaces: Boolean! } # CUSTOM: current-account selected targets denied READ; never stale/deleted/out-of-account
+type SpacesContent { settings: JSON, selectedIds: [UUID!], spaces: [Space!]!, hasHiddenSpaces: Boolean! } # CUSTOM: current-account selected targets denied READ; never stale/deleted/out-of-account
 type FormResponseContent { answers: JSON! } # immutable core.form_answers submission snapshot; missing section is an error
 type FormContent { questions: JSON!, responseCount: Int!, myResponseCount: Int! }
 type TaskBoardContent { columns: [Stage!]!, tasks: [Post!]! } # content_kind task_board; columns are the board's own Post.columns, tasks its complete authorized task list, each by its own READ, no board connection
@@ -9936,11 +10098,12 @@ extend type Mutation {
 }
 `, BuiltIn: false},
 	{Name: "../schema/spaces_move.graphql", Input: `extend type Mutation {
+  deleteSpace(id: UUID!): DeleteResult!
   moveSpace(id: UUID!, parent: UUID!, account: UUID, autoInvite: Boolean, message: String): Space!
   convertAgentKnowledge(agent: UUID!): Agent!
 }
 `, BuiltIn: false},
-	{Name: "../schema/stages.graphql", Input: `input StageInput { id: UUID, name: String!, description: String, settings: JSON }
+	{Name: "../schema/stages.graphql", Input: `input StageInput { id: UUID, name: String, description: String, settings: JSON }
 
 extend type Mutation {
  upsertStage(owner: UUID!, input: StageInput!): Node!
@@ -10125,6 +10288,10 @@ func (ec *executionContext) childFields_Activity(ctx context.Context, field grap
 		return ec.fieldContext_Activity_payload(ctx, field)
 	case "createdAt":
 		return ec.fieldContext_Activity_createdAt(ctx, field)
+	case "messageText":
+		return ec.fieldContext_Activity_messageText(ctx, field)
+	case "parentPost":
+		return ec.fieldContext_Activity_parentPost(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type Activity", field.Name)
 }
@@ -10265,6 +10432,8 @@ func (ec *executionContext) childFields_Agent(ctx context.Context, field graphql
 		return ec.fieldContext_Agent_knowledgeKind(ctx, field)
 	case "knowledgeDescription":
 		return ec.fieldContext_Agent_knowledgeDescription(ctx, field)
+	case "knowledgeContentsVisible":
+		return ec.fieldContext_Agent_knowledgeContentsVisible(ctx, field)
 	case "config":
 		return ec.fieldContext_Agent_config(ctx, field)
 	case "knowledge":
@@ -10843,6 +11012,10 @@ func (ec *executionContext) childFields_Document(ctx context.Context, field grap
 		return ec.fieldContext_Document_role(ctx, field)
 	case "about":
 		return ec.fieldContext_Document_about(ctx, field)
+	case "createdBy":
+		return ec.fieldContext_Document_createdBy(ctx, field)
+	case "previewSettings":
+		return ec.fieldContext_Document_previewSettings(ctx, field)
 	case "contentVersion":
 		return ec.fieldContext_Document_contentVersion(ctx, field)
 	case "contentFile":
@@ -11387,6 +11560,10 @@ func (ec *executionContext) childFields_Notification(ctx context.Context, field 
 		return ec.fieldContext_Notification_createdAt(ctx, field)
 	case "readAt":
 		return ec.fieldContext_Notification_readAt(ctx, field)
+	case "messageText":
+		return ec.fieldContext_Notification_messageText(ctx, field)
+	case "messageMediaKind":
+		return ec.fieldContext_Notification_messageMediaKind(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type Notification", field.Name)
 }
@@ -11805,6 +11982,30 @@ func (ec *executionContext) childFields_PostKindInfo(ctx context.Context, field 
 		return ec.fieldContext_PostKindInfo_settingsSchema(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type PostKindInfo", field.Name)
+}
+
+func (ec *executionContext) childFields_PreviewCoordinates(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "x":
+		return ec.fieldContext_PreviewCoordinates_x(ctx, field)
+	case "y":
+		return ec.fieldContext_PreviewCoordinates_y(ctx, field)
+	case "width":
+		return ec.fieldContext_PreviewCoordinates_width(ctx, field)
+	case "height":
+		return ec.fieldContext_PreviewCoordinates_height(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type PreviewCoordinates", field.Name)
+}
+
+func (ec *executionContext) childFields_PreviewSettings(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "mode":
+		return ec.fieldContext_PreviewSettings_mode(ctx, field)
+	case "coordinates":
+		return ec.fieldContext_PreviewSettings_coordinates(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type PreviewSettings", field.Name)
 }
 
 func (ec *executionContext) childFields_PromoteResult(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -13327,6 +13528,20 @@ func (ec *executionContext) field_Mutation_deletePost_args(ctx context.Context, 
 	return args, nil
 }
 
+func (ec *executionContext) field_Mutation_deleteSpace_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "id",
+		func(ctx context.Context, v any) (uuid.UUID, error) {
+			return ec.unmarshalNUUID2githubᚗcomᚋgoogleᚋuuidᚐUUID(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["id"] = arg0
+	return args, nil
+}
+
 func (ec *executionContext) field_Mutation_deleteStage_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
@@ -14682,6 +14897,14 @@ func (ec *executionContext) field_Mutation_updateAgent_args(ctx context.Context,
 		return nil, err
 	}
 	args["searchVisibility"] = arg4
+	arg5, err := graphql.ProcessArgField(ctx, rawArgs, "knowledgeContentsVisible",
+		func(ctx context.Context, v any) (*bool, error) {
+			return ec.unmarshalOBoolean2ᚖbool(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["knowledgeContentsVisible"] = arg5
 	return args, nil
 }
 
@@ -17201,6 +17424,68 @@ func (ec *executionContext) fieldContext_Activity_createdAt(_ context.Context, f
 	return graphql.NewScalarFieldContext("Activity", field, false, false, "DateTime")
 }
 
+func (ec *executionContext) _Activity_messageText(ctx context.Context, field graphql.CollectedField, obj *model.Activity) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalOString2ᚖstring(nil, field.Selections, obj.MessageText)
+		if scalar != nil {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Activity_messageText(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.MessageText, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Activity_messageText(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Activity", field, false, false, "String")
+}
+
+func (ec *executionContext) _Activity_parentPost(ctx context.Context, field graphql.CollectedField, obj *model.Activity) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Activity_parentPost(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.ParentPost, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.Post) graphql.Marshaler {
+			return ec.marshalOPost2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPost(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Activity_parentPost(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Activity",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_Post(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _ActivityConnection_edges(ctx context.Context, field graphql.CollectedField, obj *model.ActivityConnection) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -18496,6 +18781,29 @@ func (ec *executionContext) _Agent_knowledgeDescription(ctx context.Context, fie
 }
 func (ec *executionContext) fieldContext_Agent_knowledgeDescription(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("Agent", field, false, false, "String")
+}
+
+func (ec *executionContext) _Agent_knowledgeContentsVisible(ctx context.Context, field graphql.CollectedField, obj *model.Agent) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Agent_knowledgeContentsVisible(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return ec.Resolvers.Agent().KnowledgeContentsVisible(ctx, obj)
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *bool) graphql.Marshaler {
+			return ec.marshalOBoolean2ᚖbool(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Agent_knowledgeContentsVisible(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Agent", field, true, true, "Boolean")
 }
 
 func (ec *executionContext) _Agent_config(ctx context.Context, field graphql.CollectedField, obj *model.Agent) (ret graphql.Marshaler) {
@@ -23003,6 +23311,29 @@ func (ec *executionContext) fieldContext_ContributorsContent_settings(_ context.
 	return graphql.NewScalarFieldContext("ContributorsContent", field, false, false, "JSON")
 }
 
+func (ec *executionContext) _ContributorsContent_selectedIds(ctx context.Context, field graphql.CollectedField, obj *model.ContributorsContent) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_ContributorsContent_selectedIds(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.SelectedIds, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []uuid.UUID) graphql.Marshaler {
+			return ec.marshalOUUID2ᚕgithubᚗcomᚋgoogleᚋuuidᚐUUIDᚄ(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_ContributorsContent_selectedIds(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("ContributorsContent", field, false, false, "UUID")
+}
+
 func (ec *executionContext) _ContributorsContent_contributors(ctx context.Context, field graphql.CollectedField, obj *model.ContributorsContent) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -23897,6 +24228,96 @@ func (ec *executionContext) fieldContext_Document_about(_ context.Context, field
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return ec.childFields_About(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Document_createdBy(ctx context.Context, field graphql.CollectedField, obj *model.Document) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Document_createdBy(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.CreatedBy, nil
+		},
+		func(ctx context.Context, next graphql.Resolver) graphql.Resolver {
+			directive0 := next
+
+			directive1 := func(ctx context.Context) (any, error) {
+				if ec.Directives.DocumentField == nil {
+					var zeroVal model.Actor
+					return zeroVal, errors.New("directive documentField is not implemented")
+				}
+				return ec.Directives.DocumentField(ctx, obj, directive0)
+			}
+
+			next = directive1
+			return next
+		},
+		func(ctx context.Context, selections ast.SelectionSet, v model.Actor) graphql.Marshaler {
+			return ec.marshalOActor2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐActor(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Document_createdBy(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Document",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("FieldContext.Child cannot be called on type INTERFACE")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Document_previewSettings(ctx context.Context, field graphql.CollectedField, obj *model.Document) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Document_previewSettings(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.PreviewSettings, nil
+		},
+		func(ctx context.Context, next graphql.Resolver) graphql.Resolver {
+			directive0 := next
+
+			directive1 := func(ctx context.Context) (any, error) {
+				if ec.Directives.DocumentField == nil {
+					var zeroVal *model.PreviewSettings
+					return zeroVal, errors.New("directive documentField is not implemented")
+				}
+				return ec.Directives.DocumentField(ctx, obj, directive0)
+			}
+
+			next = directive1
+			return next
+		},
+		func(ctx context.Context, selections ast.SelectionSet, v *model.PreviewSettings) graphql.Marshaler {
+			return ec.marshalOPreviewSettings2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewSettings(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Document_previewSettings(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Document",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_PreviewSettings(ctx, field)
 		},
 	}
 	return fc, nil
@@ -30101,7 +30522,7 @@ func (ec *executionContext) _Mutation_updateAgent(ctx context.Context, field gra
 						return nil
 					}
 					return fc.Args["config"].(any)
-				}(), fc.Args["knowledge"].(*uuid.UUID), fc.Args["listed"].(*bool), fc.Args["searchVisibility"].(*model.SearchVisibility))
+				}(), fc.Args["knowledge"].(*uuid.UUID), fc.Args["listed"].(*bool), fc.Args["searchVisibility"].(*model.SearchVisibility), fc.Args["knowledgeContentsVisible"].(*bool))
 		},
 		nil,
 		func(ctx context.Context, selections ast.SelectionSet, v *model.Agent) graphql.Marshaler {
@@ -33328,6 +33749,50 @@ func (ec *executionContext) fieldContext_Mutation_setReferences(ctx context.Cont
 	return fc, nil
 }
 
+func (ec *executionContext) _Mutation_deleteSpace(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Mutation_deleteSpace(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Mutation().DeleteSpace(ctx, fc.Args["id"].(uuid.UUID))
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.DeleteResult) graphql.Marshaler {
+			return ec.marshalNDeleteResult2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐDeleteResult(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Mutation_deleteSpace(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_DeleteResult(ctx, field)
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_deleteSpace_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Mutation_moveSpace(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -34312,6 +34777,66 @@ func (ec *executionContext) _Notification_readAt(ctx context.Context, field grap
 }
 func (ec *executionContext) fieldContext_Notification_readAt(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("Notification", field, false, false, "DateTime")
+}
+
+func (ec *executionContext) _Notification_messageText(ctx context.Context, field graphql.CollectedField, obj *model.Notification) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalOString2ᚖstring(nil, field.Selections, obj.MessageText)
+		if scalar != nil {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Notification_messageText(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.MessageText, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Notification_messageText(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Notification", field, false, false, "String")
+}
+
+func (ec *executionContext) _Notification_messageMediaKind(ctx context.Context, field graphql.CollectedField, obj *model.Notification) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalONotificationMessageMediaKind2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationMessageMediaKind(nil, field.Selections, obj.MessageMediaKind)
+		if scalar != nil {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Notification_messageMediaKind(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.MessageMediaKind, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.NotificationMessageMediaKind) graphql.Marshaler {
+			return ec.marshalONotificationMessageMediaKind2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationMessageMediaKind(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_Notification_messageMediaKind(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Notification", field, false, false, "NotificationMessageMediaKind")
 }
 
 func (ec *executionContext) _NotificationConnection_edges(ctx context.Context, field graphql.CollectedField, obj *model.NotificationConnection) (ret graphql.Marshaler) {
@@ -38871,6 +39396,160 @@ func (ec *executionContext) _PostKindInfo_settingsSchema(ctx context.Context, fi
 }
 func (ec *executionContext) fieldContext_PostKindInfo_settingsSchema(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("PostKindInfo", field, false, false, "JSON")
+}
+
+func (ec *executionContext) _PreviewCoordinates_x(ctx context.Context, field graphql.CollectedField, obj *model.PreviewCoordinates) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_PreviewCoordinates_x(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.X, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v float64) graphql.Marshaler {
+			return ec.marshalNFloat2float64(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_PreviewCoordinates_x(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("PreviewCoordinates", field, false, false, "Float")
+}
+
+func (ec *executionContext) _PreviewCoordinates_y(ctx context.Context, field graphql.CollectedField, obj *model.PreviewCoordinates) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_PreviewCoordinates_y(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Y, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v float64) graphql.Marshaler {
+			return ec.marshalNFloat2float64(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_PreviewCoordinates_y(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("PreviewCoordinates", field, false, false, "Float")
+}
+
+func (ec *executionContext) _PreviewCoordinates_width(ctx context.Context, field graphql.CollectedField, obj *model.PreviewCoordinates) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_PreviewCoordinates_width(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Width, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v float64) graphql.Marshaler {
+			return ec.marshalNFloat2float64(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_PreviewCoordinates_width(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("PreviewCoordinates", field, false, false, "Float")
+}
+
+func (ec *executionContext) _PreviewCoordinates_height(ctx context.Context, field graphql.CollectedField, obj *model.PreviewCoordinates) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_PreviewCoordinates_height(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Height, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v float64) graphql.Marshaler {
+			return ec.marshalNFloat2float64(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_PreviewCoordinates_height(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("PreviewCoordinates", field, false, false, "Float")
+}
+
+func (ec *executionContext) _PreviewSettings_mode(ctx context.Context, field graphql.CollectedField, obj *model.PreviewSettings) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalNPreviewMode2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewMode(nil, field.Selections, obj.Mode)
+		if scalar != nil && scalar != graphql.Null {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_PreviewSettings_mode(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Mode, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v model.PreviewMode) graphql.Marshaler {
+			return ec.marshalNPreviewMode2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewMode(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_PreviewSettings_mode(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("PreviewSettings", field, false, false, "PreviewMode")
+}
+
+func (ec *executionContext) _PreviewSettings_coordinates(ctx context.Context, field graphql.CollectedField, obj *model.PreviewSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_PreviewSettings_coordinates(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Coordinates, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.PreviewCoordinates) graphql.Marshaler {
+			return ec.marshalOPreviewCoordinates2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewCoordinates(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_PreviewSettings_coordinates(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PreviewSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_PreviewCoordinates(ctx, field)
+		},
+	}
+	return fc, nil
 }
 
 func (ec *executionContext) _PromoteResult_id(ctx context.Context, field graphql.CollectedField, obj *model.PromoteResult) (ret graphql.Marshaler) {
@@ -45159,6 +45838,29 @@ func (ec *executionContext) _SpacesContent_settings(ctx context.Context, field g
 }
 func (ec *executionContext) fieldContext_SpacesContent_settings(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("SpacesContent", field, false, false, "JSON")
+}
+
+func (ec *executionContext) _SpacesContent_selectedIds(ctx context.Context, field graphql.CollectedField, obj *model.SpacesContent) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_SpacesContent_selectedIds(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.SelectedIds, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []uuid.UUID) graphql.Marshaler {
+			return ec.marshalOUUID2ᚕgithubᚗcomᚋgoogleᚋuuidᚐUUIDᚄ(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_SpacesContent_selectedIds(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("SpacesContent", field, false, false, "UUID")
 }
 
 func (ec *executionContext) _SpacesContent_spaces(ctx context.Context, field graphql.CollectedField, obj *model.SpacesContent) (ret graphql.Marshaler) {
@@ -51610,7 +52312,7 @@ func (ec *executionContext) unmarshalInputStageInput(ctx context.Context, obj an
 			it.ID = data
 		case "name":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("name"))
-			data, err := ec.unmarshalNString2string(ctx, v)
+			data, err := ec.unmarshalOString2ᚖstring(ctx, v)
 			if err != nil {
 				return it, err
 			}
@@ -52771,6 +53473,16 @@ func (ec *executionContext) _Activity(ctx context.Context, sel ast.SelectionSet,
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "messageText":
+			out.Values[i] = ec._Activity_messageText(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "parentPost":
+			out.Values[i] = ec._Activity_parentPost(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -53243,6 +53955,12 @@ func (ec *executionContext) _Agent(ctx context.Context, sel ast.SelectionSet, ob
 			if out.Values[i] == graphql.RequiredNull {
 				atomic.AddUint32(&out.Invalids, 1)
 			}
+		case "knowledgeContentsVisible":
+			out.ResolveConcurrently(ec.OperationContext, &deferred, i,
+				true, false,
+				func(ctx context.Context) graphql.Marshaler {
+					return ec._Agent_knowledgeContentsVisible(ctx, field, obj)
+				})
 		case "config":
 			out.ResolveConcurrently(ec.OperationContext, &deferred, i,
 				true, false,
@@ -54914,6 +55632,11 @@ func (ec *executionContext) _ContributorsContent(ctx context.Context, sel ast.Se
 			if out.Values[i] == graphql.RequiredNull {
 				atomic.AddUint32(&out.Invalids, 1)
 			}
+		case "selectedIds":
+			out.Values[i] = ec._ContributorsContent_selectedIds(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
 		case "contributors":
 			out.Values[i] = ec._ContributorsContent_contributors(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
@@ -55220,6 +55943,16 @@ func (ec *executionContext) _Document(ctx context.Context, sel ast.SelectionSet,
 			}
 		case "about":
 			out.Values[i] = ec._Document_about(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "createdBy":
+			out.Values[i] = ec._Document_createdBy(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
+		case "previewSettings":
+			out.Values[i] = ec._Document_previewSettings(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
 				atomic.AddUint32(&out.Invalids, 1)
 			}
@@ -57920,6 +58653,13 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "deleteSpace":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_deleteSpace(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "moveSpace":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
 				return ec._Mutation_moveSpace(ctx, field)
@@ -58159,6 +58899,16 @@ func (ec *executionContext) _Notification(ctx context.Context, sel ast.Selection
 			}
 		case "readAt":
 			out.Values[i] = ec._Notification_readAt(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "messageText":
+			out.Values[i] = ec._Notification_messageText(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "messageMediaKind":
+			out.Values[i] = ec._Notification_messageMediaKind(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
@@ -59551,6 +60301,92 @@ func (ec *executionContext) _PostKindInfo(ctx context.Context, sel ast.Selection
 			}
 		case "settingsSchema":
 			out.Values[i] = ec._PostKindInfo_settingsSchema(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
+var previewCoordinatesImplementors = []string{"PreviewCoordinates"}
+
+func (ec *executionContext) _PreviewCoordinates(ctx context.Context, sel ast.SelectionSet, obj *model.PreviewCoordinates) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, previewCoordinatesImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("PreviewCoordinates")
+		case "x":
+			out.Values[i] = ec._PreviewCoordinates_x(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "y":
+			out.Values[i] = ec._PreviewCoordinates_y(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "width":
+			out.Values[i] = ec._PreviewCoordinates_width(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "height":
+			out.Values[i] = ec._PreviewCoordinates_height(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
+var previewSettingsImplementors = []string{"PreviewSettings"}
+
+func (ec *executionContext) _PreviewSettings(ctx context.Context, sel ast.SelectionSet, obj *model.PreviewSettings) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, previewSettingsImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("PreviewSettings")
+		case "mode":
+			out.Values[i] = ec._PreviewSettings_mode(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "coordinates":
+			out.Values[i] = ec._PreviewSettings_coordinates(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
@@ -61220,6 +62056,11 @@ func (ec *executionContext) _SpacesContent(ctx context.Context, sel ast.Selectio
 			out.Values[i] = graphql.MarshalString("SpacesContent")
 		case "settings":
 			out.Values[i] = ec._SpacesContent_settings(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "selectedIds":
+			out.Values[i] = ec._SpacesContent_selectedIds(ctx, field, obj)
 			if out.Values[i] == graphql.RequiredNull {
 				out.Invalids++
 			}
@@ -64716,6 +65557,16 @@ func (ec *executionContext) marshalNPostStatus2githubᚗcomᚋalkemᚑioᚋserve
 	return v
 }
 
+func (ec *executionContext) unmarshalNPreviewMode2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewMode(ctx context.Context, v any) (model.PreviewMode, error) {
+	var res model.PreviewMode
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNPreviewMode2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewMode(ctx context.Context, sel ast.SelectionSet, v model.PreviewMode) graphql.Marshaler {
+	return v
+}
+
 func (ec *executionContext) marshalNPromoteResult2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPromoteResult(ctx context.Context, sel ast.SelectionSet, v *model.PromoteResult) graphql.Marshaler {
 	if v == nil {
 		if ctx != nil {
@@ -66413,6 +67264,22 @@ func (ec *executionContext) marshalONotificationCategory2ᚕgithubᚗcomᚋalkem
 	return ret
 }
 
+func (ec *executionContext) unmarshalONotificationMessageMediaKind2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationMessageMediaKind(ctx context.Context, v any) (*model.NotificationMessageMediaKind, error) {
+	if v == nil {
+		return nil, nil
+	}
+	var res = new(model.NotificationMessageMediaKind)
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalONotificationMessageMediaKind2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationMessageMediaKind(ctx context.Context, sel ast.SelectionSet, v *model.NotificationMessageMediaKind) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return v
+}
+
 func (ec *executionContext) marshalONotificationRecipientFace2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐNotificationRecipientFace(ctx context.Context, sel ast.SelectionSet, v *model.NotificationRecipientFace) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
@@ -66502,6 +67369,20 @@ func (ec *executionContext) marshalOPostOrder2ᚖgithubᚗcomᚋalkemᚑioᚋser
 		return graphql.Null
 	}
 	return v
+}
+
+func (ec *executionContext) marshalOPreviewCoordinates2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewCoordinates(ctx context.Context, sel ast.SelectionSet, v *model.PreviewCoordinates) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return ec._PreviewCoordinates(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalOPreviewSettings2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐPreviewSettings(ctx context.Context, sel ast.SelectionSet, v *model.PreviewSettings) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return ec._PreviewSettings(ctx, sel, v)
 }
 
 func (ec *executionContext) marshalOReactor2ᚕgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐReactorᚄ(ctx context.Context, sel ast.SelectionSet, v []model.Reactor) graphql.Marshaler {

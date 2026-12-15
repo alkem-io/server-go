@@ -102,11 +102,11 @@ func TestInitializationRefusesReadOnlyAndDirtyMigrationState(t *testing.T) {
 		return err == nil && active == 1
 	}, time.Second, 10*time.Millisecond, "failed migration must release its private backend")
 	require.NoError(t, migrations.Up(ctx, pool))
-	_, err = pool.Exec(ctx, `UPDATE schema_migrations SET version=7, dirty=true`)
+	_, err = pool.Exec(ctx, `UPDATE schema_migrations SET version=999, dirty=true`)
 	require.NoError(t, err)
 	var dirty migrate.ErrDirty
 	require.ErrorAs(t, migrations.Up(ctx, pool), &dirty, "a dirty version no interrupted run could leave is refused, not repaired")
-	require.Equal(t, "7/dirty", bookkeeping(ctx, t, pool))
+	require.Equal(t, "999/dirty", bookkeeping(ctx, t, pool))
 	pool.Close()
 	require.Error(t, migrations.Check(ctx, pool), "a closed fixture pool must not escape to another connection")
 	require.Error(t, migrations.Up(ctx, pool), "initialization must not bypass a closed database dependency")
@@ -229,25 +229,98 @@ func TestKilledBackendConvergesOnRerunByTheStamp(t *testing.T) {
 	migrating, err := pgxpool.NewWithConfig(ctx, settings)
 	require.NoError(t, err)
 	t.Cleanup(migrating.Close)
+	const first = "CREATE TABLE one();"
+	require.NoError(t, migrations.UpFrom(ctx, pool, fstest.MapFS{"0001_first.up.sql": {Data: []byte(first)}}))
 	done := make(chan error, 1)
 	go func() {
-		done <- migrations.UpFrom(ctx, migrating, fixture("CREATE TABLE one();", "CREATE TABLE two(); SELECT pg_sleep(60);"))
+		done <- migrations.UpFrom(ctx, migrating, fixture(first, "CREATE TABLE two(); SELECT pg_sleep(60);"))
 	}()
+	var backend int
 	require.Eventually(t, func() bool {
-		var killed int
-		err := pool.QueryRow(ctx, `SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname=current_database() AND application_name='migration-killed' AND state='active' AND query LIKE '%pg_sleep%'`).Scan(&killed)
-		return err == nil && killed == 1
+		err := pool.QueryRow(ctx, `SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND application_name='migration-killed' AND state='active' AND query LIKE '%pg_sleep%'`).Scan(&backend)
+		return err == nil
 	}, 10*time.Second, 20*time.Millisecond)
+	require.Equal(t, "1/clean", bookkeeping(ctx, t, pool), "an in-flight version publishes no dirty row")
+	_, err = pool.Exec(ctx, "SELECT pg_terminate_backend($1)", backend)
+	require.NoError(t, err)
 	require.Error(t, <-done)
-	require.Equal(t, "2/dirty", bookkeeping(ctx, t, pool), "the dead backend could not repair its own bookkeeping")
+	require.Equal(t, "1/clean", bookkeeping(ctx, t, pool), "a killed backend leaves the previous version intact")
 	require.Equal(t, []string{"one", "schema_migrations"}, tables(ctx, t, pool))
-	fixed := fixture("CREATE TABLE one();", "CREATE TABLE two();")
+	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(first))), schemaStamp(ctx, t, pool))
+	fixed := fixture(first, "CREATE TABLE two();")
 	require.NoError(t, migrations.UpFrom(ctx, pool, fixed))
 	require.Equal(t, "2/clean", bookkeeping(ctx, t, pool))
 	_, err = pool.Exec(ctx, `UPDATE schema_migrations SET dirty=true`)
 	require.NoError(t, err)
 	require.NoError(t, migrations.UpFrom(ctx, pool, fixed), "a commit whose acknowledgment was lost is proven by its stamp")
 	require.Equal(t, "2/clean", bookkeeping(ctx, t, pool))
+}
+
+func TestVersionRecordFailureRollsBackBodyAndStamp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pool := testkit.EmptyDatabase(t)
+	const first = "CREATE TABLE one();"
+	require.NoError(t, migrations.UpFrom(ctx, pool, fstest.MapFS{"0001_first.up.sql": {Data: []byte(first)}}))
+	before := schemaStamp(ctx, t, pool)
+	_, err := pool.Exec(ctx, `ALTER TABLE schema_migrations ADD CONSTRAINT refuse_clean_two CHECK (version <> 2 OR dirty)`)
+	require.NoError(t, err)
+	next := fixture(first, "CREATE TABLE two();")
+	require.ErrorContains(t, migrations.UpFrom(ctx, pool, next), "refuse_clean_two")
+	require.Equal(t, []string{"one", "schema_migrations"}, tables(ctx, t, pool))
+	require.Equal(t, "1/clean", bookkeeping(ctx, t, pool))
+	require.Equal(t, before, schemaStamp(ctx, t, pool))
+	_, err = pool.Exec(ctx, "ALTER TABLE schema_migrations DROP CONSTRAINT refuse_clean_two")
+	require.NoError(t, err)
+	require.NoError(t, migrations.UpFrom(ctx, pool, next))
+	require.Equal(t, "2/clean", bookkeeping(ctx, t, pool))
+}
+
+func schemaStamp(ctx context.Context, t *testing.T, pool *pgxpool.Pool) (stamp string) {
+	t.Helper()
+	require.NoError(t, pool.QueryRow(ctx, `SELECT obj_description('public'::regnamespace,'pg_namespace')`).Scan(&stamp))
+	return stamp
+}
+
+func TestReleasedSchemaUpgradesLikeAFreshDatabase(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	initial, err := migrations.FS.ReadFile("0001_initial.up.sql")
+	require.NoError(t, err)
+	upgraded, fresh := testkit.EmptyDatabase(t), testkit.EmptyDatabase(t)
+	require.NoError(t, migrations.UpFrom(ctx, upgraded, fstest.MapFS{"0001_initial.up.sql": {Data: initial}}))
+	require.Equal(t, "1/clean", bookkeeping(ctx, t, upgraded))
+	require.ErrorContains(t, migrations.Check(ctx, upgraded), "fingerprint mismatch")
+	require.NoError(t, migrations.Up(ctx, upgraded))
+	require.NoError(t, migrations.Up(ctx, fresh))
+	spaceAccess := func(pool *pgxpool.Pool) (fields string) {
+		require.NoError(t, pool.QueryRow(ctx, `SELECT read_field_privileges::text FROM public.entity_type_config WHERE entity_type='space'`).Scan(&fields))
+		return fields
+	}
+	fields := spaceAccess(upgraded)
+	require.Contains(t, fields, "(applicationForm,READ_META)")
+	require.Contains(t, fields, "(membership,READ_META)")
+	require.Equal(t, fields, spaceAccess(fresh))
+	require.Equal(t, bookkeeping(ctx, t, fresh), bookkeeping(ctx, t, upgraded))
+	require.NoError(t, migrations.Check(ctx, upgraded))
+	require.NoError(t, migrations.Check(ctx, fresh))
+}
+
+func TestNewEnumLabelCanBeUsedByTheNextVersion(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	initial := "CREATE TYPE status AS ENUM ('original'); CREATE TABLE thing (state status);"
+	chain := fixture(initial, "ALTER TYPE status ADD VALUE 'added';")
+	chain["0003_use_label.up.sql"] = &fstest.MapFile{Data: []byte("INSERT INTO thing VALUES ('added');")}
+	upgraded, fresh := testkit.EmptyDatabase(t), testkit.EmptyDatabase(t)
+	require.NoError(t, migrations.UpFrom(ctx, upgraded, fstest.MapFS{"0001_first.up.sql": chain["0001_first.up.sql"]}))
+	for _, pool := range []*pgxpool.Pool{upgraded, fresh} {
+		require.NoError(t, migrations.UpFrom(ctx, pool, chain))
+		var label string
+		require.NoError(t, pool.QueryRow(ctx, "SELECT state::text FROM thing").Scan(&label))
+		require.Equal(t, "added", label)
+		require.Equal(t, "3/clean", bookkeeping(ctx, t, pool))
+	}
 }
 
 // A statement PostgreSQL cannot run inside a transaction block fails loudly: there is no escape hatch from the version's

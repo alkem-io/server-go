@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
@@ -160,6 +161,20 @@ func (sc *SessionConfig) extendSession(ctx context.Context, sid string, sess *se
 }
 
 const SessionRetryAfter = "5"
+
+// StatusClientClosedRequest answers a request whose client left before it was admitted (nginx's 499): nobody reads
+// the answer, and a store that saw only the cancellation did not fail.
+const StatusClientClosedRequest = 499
+
+// writeSessionFailure answers a session or bearer resolution that did not complete, logging what failed.
+func writeSessionFailure(w http.ResponseWriter, r *http.Request, logger *zap.Logger, message string, err error) {
+	if errors.Is(r.Context().Err(), context.Canceled) {
+		w.WriteHeader(StatusClientClosedRequest)
+		return
+	}
+	logging.LoggerOr(r.Context(), logger).Warn(message, logging.ErrorDetails(err))
+	writeSessionUnavailable(w)
+}
 
 func writeSessionUnavailable(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", SessionRetryAfter)

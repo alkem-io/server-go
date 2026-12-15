@@ -70,9 +70,7 @@ type publicYAML struct {
 		Enabled  *bool  `yaml:"enabled" json:"enabled,omitempty"`
 		Endpoint string `yaml:"endpoint" json:"endpoint,omitempty"`
 	} `yaml:"geo" json:"geo"`
-	Versions *struct {
-		Server string `yaml:"server" json:"server,omitempty"`
-	} `yaml:"versions" json:"versions"`
+	Versions  *publicVersions `yaml:"versions" json:"versions"`
 	Telemetry *struct {
 		Environment string `yaml:"environment" json:"environment,omitempty"`
 		APM         *struct {
@@ -176,6 +174,9 @@ func loadCorePolicy(inputs *Inputs, cfg *Config) error {
 	if err := public.apply(inputs.Get("PUBLIC_CONFIG"), cfg.Identity.PublicBaseURL); err != nil {
 		return err
 	}
+	if Version != "" && (public.Versions == nil || public.Versions.Server == "") {
+		public.Versions = &publicVersions{Server: strings.TrimPrefix(Version, "v")} // the client shows "v" + the number
+	}
 	boot := &cfg.Public.Boot
 	boot.AuthProviders, boot.VAPIDPublicKey = public.AuthProviders, public.VAPIDPublicKey
 	boot.Storage.MaxFileSize = public.Storage.MaxFileSize
@@ -194,6 +195,14 @@ func loadCorePolicy(inputs *Inputs, cfg *Config) error {
 		}
 	}
 	return nil
+}
+
+// Version is the server release the build stamps in (-ldflags -X), a release tag such as v1.2.3; a configured
+// versions.server overrides it.
+var Version string
+
+type publicVersions struct {
+	Server string `yaml:"server" json:"server,omitempty"`
 }
 
 func (p *publicYAML) apply(raw, origin string) error {

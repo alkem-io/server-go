@@ -44,7 +44,10 @@ func (s *Store) CreateAssistant(ctx context.Context, assistant bootstrap.Assista
 		if err == nil && int(n) != len(assistant.Capabilities) {
 			return fmt.Errorf("assistant capability declaration: %w", domain.ErrNotFound)
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return bound.referenceCreatedFiles(ctx, in.ID, texts(in.Profile.Description)...)
 	})
 }
 
@@ -58,6 +61,16 @@ func (s *Store) EntityByHandle(ctx context.Context, kind app.AuthorizationEntity
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (uuid.UUID, error) {
 		id, err := bound.q.SeedEntityByHandle(ctx, sqlc.SeedEntityByHandleParams{EntityType: sqlc.AuthzEntityType(kind), Parent: parent, Handle: handle})
 		return id, mapErr(err)
+	})
+}
+
+func (s *Store) RepairSDGChoices(ctx context.Context, template uuid.UUID, choices []app.ChoiceInput) error {
+	data, err := json.Marshal(choices)
+	if err != nil {
+		return err
+	}
+	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
+		return bound.q.RepairSeedSDGChoices(ctx, sqlc.RepairSeedSDGChoicesParams{Template: template, Choices: data})
 	})
 }
 

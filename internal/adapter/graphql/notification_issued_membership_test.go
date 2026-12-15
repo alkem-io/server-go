@@ -35,8 +35,9 @@ func enableIssuedNotificationGraph(t *testing.T, f *inviteFixture, posts *app.Po
 	key, err := secretbox.NewKey(app.MCPCursorKeyVersion, make([]byte, 32))
 	require.NoError(t, err)
 	svc := &app.Services{Boot: boot, Subtree: read, Guard: guard, Viewer: &app.ViewerService{Reader: f.store, Subtree: read, Accounts: f.store},
-		Membership: &app.MembershipService{Repository: f.store, Boot: boot, Repo: f.store, Guard: guard, Reader: f.store},
-		Post:       posts, Notifications: &app.NotificationService{Repo: f.store.Notifications(), PreviewCursorKey: key}}
+		Membership:      &app.MembershipService{Repository: f.store, Boot: boot, Repo: f.store, Guard: guard, Reader: f.store},
+		MembershipRoles: &app.MembershipRoleService{Tx: f.store, Reader: f.store},
+		Post:            posts, Notifications: &app.NotificationService{Repo: f.store.Notifications(), PreviewCursorKey: key}}
 	f.handler = graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
 		Resolvers: &resolver.Resolver{Svc: svc}, Directives: resolver.Directives(),
 	}), true, false, f.store.WithQueryRead)
@@ -109,10 +110,13 @@ func TestIssuedMembershipNotifications(t *testing.T) {
 		require.Equal(t, "SENT", result.Invite[0].Outcome)
 		return result.Invite[0].Request.ID
 	}
-	apply := func(scope, actor uuid.UUID) {
+	apply := func(scope, actor uuid.UUID, answers ...map[string]any) {
 		t.Helper()
 		const doc = `mutation($actor:UUID!,$target:UUID!,$answers:JSON!){apply(actor:$actor,target:$target,answers:$answers){request{id}}}`
-		require.Empty(t, f.do(t, actor, doc, map[string]any{"actor": actor, "target": scope, "answers": []any{}}).Errors)
+		if answers == nil {
+			answers = []map[string]any{}
+		}
+		require.Empty(t, f.do(t, actor, doc, map[string]any{"actor": actor, "target": scope, "answers": answers}).Errors)
 	}
 	applicant := makeUser("Applicant")
 	apply(f.space, applicant)
@@ -197,10 +201,11 @@ func TestIssuedMembershipNotifications(t *testing.T) {
 	_, err = f.pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
 		SELECT $1,id,false,false,false FROM attribute_type WHERE kind='notification' AND name='organization_associate_application'`, otherAdmin)
 	require.NoError(t, err)
-	apply(org, applicant)
+	const applicationNote = "I can help with <research> & testing."
+	apply(org, applicant, map[string]any{"question": "Note", "sort_order": 0, "value": applicationNote})
 	orgApplication = pump(requestNoticeFact, org, associateInvite)
 	assertIssuedNotice(t, ctx, f, orgApplication, "organization_associate_application", orgAdmin,
-		"Applicant applied to associate with Partner organization", "applied to associate")
+		"Applicant applied to associate with Partner organization", "applied to associate", applicationNote)
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
 		WHERE outbox_id=$1 AND (recipient_id=$2 OR destination_key=$3)`,
 		orgApplication, otherAdmin, kind.PlatformSupportDestination).Scan(&count))
@@ -257,4 +262,90 @@ func deliverIssuedNotices(t *testing.T, ctx context.Context, f *inviteFixture) m
 		}}
 	require.NoError(t, delivery.Drain(ctx))
 	return delivered
+}
+
+func TestOrganizationAdminNoticesHideAfterRoleLoss(t *testing.T) {
+	f := newInviteFixture(t)
+	enableIssuedNotificationGraph(t, f, nil)
+	org := inviteOrganization(t, f.pool, f.admin, "Membership notice organization")
+	admin, _ := inviteUser(t, f.pool, "Associate admin")
+	f.grant(t, admin, org, "associate")
+	f.grant(t, admin, org, "admin")
+	applicant, _ := inviteUser(t, f.pool, "Organization applicant")
+	ctx, pump := issuedNoticePump(t, f, requestNoticeFact)
+	const apply = `mutation($actor:UUID!,$target:UUID!){apply(actor:$actor,target:$target,answers:[]){request{id}}}`
+	require.Empty(t, f.do(t, applicant, apply, map[string]any{"actor": applicant, "target": org}).Errors)
+	pump(requestNoticeFact, org, 0)
+	read := func() string {
+		t.Helper()
+		result := f.do(t, admin, `{notifications(categories:[ORGANIZATION]){edges{node{type}}}}`, nil)
+		require.Empty(t, result.Errors)
+		return string(result.Data)
+	}
+	const purpose = `"type":"organization_associate_application"`
+	require.Contains(t, read(), purpose)
+	_, err := f.pool.Exec(ctx, "DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2 AND role::text='admin'", admin, org)
+	require.NoError(t, err)
+	require.NotContains(t, read(), purpose)
+	f.grant(t, admin, org, "admin")
+	require.Contains(t, read(), purpose, "the notice stays stored and is visible once the admin role returns")
+}
+
+// A top-level space is closed to its parent rights: an invitee or a declined applicant holds READ_META on it,
+// never READ, and must still receive the notices addressed to them (by email and in the inbox).
+func TestIssuedMembershipNoticesReachOutsidersOfClosedSpace(t *testing.T) {
+	f := newInviteFixture(t)
+	enableIssuedNotificationGraph(t, f, nil)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"closed"}`)
+	ctx, pump := issuedNoticePump(t, f, requestNoticeFact, "membership.decided.v1", "chat.message.changed.v1")
+	delivered := func(id int64, purpose string, recipient uuid.UUID) {
+		t.Helper()
+		var count int
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
+			WHERE outbox_id=$1 AND purpose=$2 AND recipient_id=$3 AND channel='email'`, id, purpose, recipient).Scan(&count))
+		require.Equal(t, 1, count, purpose)
+		answer := f.do(t, recipient, `{notifications(first:50){edges{node{type}}}}`, nil)
+		require.Empty(t, answer.Errors)
+		require.Contains(t, string(answer.Data), `"type":"`+purpose+`"`)
+	}
+
+	invitee, _ := inviteUser(t, f.pool, "Closed space invitee")
+	answer := f.do(t, f.admin, inviteMutation, map[string]any{
+		"resource": f.space, "input": map[string]any{"actors": []uuid.UUID{invitee}},
+	})
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	last := pump(requestNoticeFact, f.space, 0)
+	delivered(last, "invitation_received", invitee)
+
+	applicant, _ := inviteUser(t, f.pool, "Closed space applicant")
+	const applyDoc = `mutation($actor:UUID!,$target:UUID!,$answers:JSON!){apply(actor:$actor,target:$target,answers:$answers){request{id}}}`
+	answer = f.do(t, applicant, applyDoc, map[string]any{"actor": applicant, "target": f.space, "answers": []any{}})
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	var applied struct {
+		Apply struct{ Request struct{ ID uuid.UUID } }
+	}
+	require.NoError(t, json.Unmarshal(answer.Data, &applied))
+	pump(requestNoticeFact, f.space, last)
+	require.Equal(t, "REJECTED", f.respond(t, f.admin, applied.Apply.Request.ID, "reject").RespondToRequest.Request.State)
+	delivered(pump("membership.decided.v1", f.space, 0), "user_membership_space_community_joined", applicant)
+
+	// The widening stops at the declaration. With invitation_received's source_privilege removed, the purpose falls
+	// back to READ: a second invitee gets nothing at intake, and the first invitee's notice drops out of their inbox.
+	// A wrong default or a COALESCE on the wrong side would keep both.
+	_, err := f.pool.Exec(ctx, `UPDATE attribute_type SET options=options-'source_privilege'
+		WHERE kind='notification' AND namespace='core' AND name='invitation_received'`)
+	require.NoError(t, err)
+	undeclared, _ := inviteUser(t, f.pool, "Undeclared purpose invitee")
+	answer = f.do(t, f.admin, inviteMutation, map[string]any{
+		"resource": f.space, "input": map[string]any{"actors": []uuid.UUID{undeclared}},
+	})
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	withheld := pump(requestNoticeFact, f.space, last)
+	var count int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM notification WHERE outbox_id=$1)+
+		(SELECT count(*) FROM notification_delivery WHERE outbox_id=$1)`, withheld).Scan(&count))
+	require.Zero(t, count, "a READ-gated purpose must not reach a READ_META holder at intake")
+	inbox := f.do(t, invitee, `{notifications(first:50){edges{node{type}}}}`, nil)
+	require.Empty(t, inbox.Errors)
+	require.NotContains(t, string(inbox.Data), `"type":"invitation_received"`, "the inbox hides a READ-gated notice from a READ_META holder")
 }

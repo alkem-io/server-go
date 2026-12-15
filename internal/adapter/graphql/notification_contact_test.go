@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"mime/quotedprintable"
 	"net/mail"
 	"testing"
 	"time"
@@ -110,6 +112,9 @@ func TestContactNotificationOverHTTP(t *testing.T) {
 	message := email(direct, recipient, "message_received")
 	require.Equal(t, "Contact sender sent you a message!", message.Header.Get("Subject"))
 	require.NotEmpty(t, message.Header.Get("Reply-To"))
+	directBody, err := io.ReadAll(quotedprintable.NewReader(message.Body))
+	require.NoError(t, err)
+	require.Contains(t, string(directBody), "You can reply to this email")
 
 	organization, _ := send(sender, org, nil, "Organization contact body")
 	intake(organization)
@@ -137,8 +142,13 @@ func TestContactNotificationOverHTTP(t *testing.T) {
 	require.Equal(t, org, delegatedFact.SenderID)
 	require.Equal(t, sender, delegatedFact.Attribution["initiator"])
 	intake(delegated)
-	require.Equal(t, "Contact org sent you a message!", email(delegated, recipient, "message_received").Header.Get("Subject"))
-	require.Empty(t, email(delegated, recipient, "message_received").Header.Get("Reply-To"))
+	delegatedMail := email(delegated, recipient, "message_received")
+	require.Equal(t, "Contact org sent you a message!", delegatedMail.Header.Get("Subject"))
+	require.Empty(t, delegatedMail.Header.Get("Reply-To"))
+	delegatedBody, err := io.ReadAll(quotedprintable.NewReader(delegatedMail.Body))
+	require.NoError(t, err)
+	require.Contains(t, string(delegatedBody), "Delegated contact body")
+	require.NotContains(t, string(delegatedBody), "You can reply to this email")
 
 	missing, missingFact := send(sender, recipient, nil, "Removed source body")
 	_, err = f.pool.Exec(ctx, `DELETE FROM message WHERE id=$1`, missingFact.MessageID)

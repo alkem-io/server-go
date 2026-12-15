@@ -230,7 +230,7 @@ func (c *Consumer) deliver(ctx context.Context, msgs []jetstream.Msg) error {
 
 	outcomes, reconcileErr := c.reconcile(logging.WithLogger(ctx, c.logger), pending)
 	for _, d := range pending {
-		eventCtx, span := logging.ConsumerSpan(logging.WithCorrelation(ctx, d.event.CorrelationID), c.capability)
+		eventCtx, span := logging.ConsumerSpan(logging.WithTraceParent(logging.WithCorrelation(ctx, d.event.CorrelationID), d.event.TraceParent), c.capability)
 		err := c.finish(logging.WithLogger(eventCtx, c.logger), d, outcomes, reconcileErr)
 		span.End()
 		if err != nil {
@@ -278,7 +278,7 @@ func (c *Consumer) admit(ctx context.Context, d *delivery, attempts map[int64]in
 			return false, d.msg.DoubleAck(ctx)
 		}
 		if reason != "" {
-			d.event, d.reason = app.OutboxMessage{CorrelationID: d.event.CorrelationID}, reason
+			d.event, d.reason = app.OutboxMessage{CorrelationID: d.event.CorrelationID, TraceParent: d.event.TraceParent}, reason
 			return true, nil
 		}
 	}
@@ -308,7 +308,7 @@ func (c *Consumer) finish(ctx context.Context, d delivery, outcomes map[uuid.UUI
 			case retry:
 				return d.msg.NakWithDelay(c.delay(d.metadata.NumDelivered))
 			case reason != "":
-				d.event, d.reason = app.OutboxMessage{CorrelationID: d.event.CorrelationID}, reason
+				d.event, d.reason = app.OutboxMessage{CorrelationID: d.event.CorrelationID, TraceParent: d.event.TraceParent}, reason
 			}
 		} else if reconcileErr == nil && !slices.ContainsFunc(d.targets, func(target app.ReconcileTarget) bool { return outcomes[target.ID] != nil }) {
 			return d.msg.DoubleAck(ctx)
@@ -404,5 +404,6 @@ func (c *Consumer) decode(msg jetstream.Msg) (app.OutboxMessage, error) {
 		return app.OutboxMessage{}, domain.ErrInvalid
 	}
 	return app.OutboxMessage{ID: envelope.OutboxID, Kind: envelope.Kind, AggregateID: envelope.AggregateID, Payload: envelope.Payload,
-		CreatedAt: envelope.CreatedAt, Redelivery: int16(redelivery), CorrelationID: logging.ParseCorrelation(msg.Headers().Values(logging.CorrelationHeader))}, nil
+		CreatedAt: envelope.CreatedAt, Redelivery: int16(redelivery), CorrelationID: logging.ParseCorrelation(msg.Headers().Values(logging.CorrelationHeader)),
+		TraceParent: msg.Headers().Get(logging.TraceParentHeader)}, nil
 }

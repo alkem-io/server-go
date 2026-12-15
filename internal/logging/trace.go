@@ -63,13 +63,29 @@ func probe(method, path string) bool {
 	return method == http.MethodGet && slices.Contains([]string{"/live", "/health", "/healthz", "/metrics"}, path)
 }
 
+// The mobile app appends "AlkemioApp/<version> (<platform>; <environment>)" to its WebView user agent. Only a bounded
+// version and a known platform count, so a forged agent cannot put a long or unbounded value on a span.
+var appMarker = regexp.MustCompile(`\bAlkemioApp/([0-9A-Za-z.+-]{1,32}) \((android|ios);`)
+
+// clientAttributes says whether the request came from the mobile app or a browser, and for the app its platform and
+// version. The user agent itself is never recorded.
+func clientAttributes(userAgent string) []attribute.KeyValue {
+	match := appMarker.FindStringSubmatch(userAgent)
+	if match == nil {
+		return []attribute.KeyValue{attribute.String("alkemio.client.kind", "web")}
+	}
+	return []attribute.KeyValue{attribute.String("alkemio.client.kind", "app"),
+		attribute.String("alkemio.client.platform", match[2]), attribute.String("alkemio.client.version", match[1])}
+}
+
 // requestSpan leaves out probes and WebSockets, whose duration is the connection's. The span carries no client address,
-// header, path or query.
+// header, path or query; of the user agent it keeps only the client kind, platform and version.
 func requestSpan(ctx context.Context, r *http.Request) (context.Context, trace.Span) {
 	if probe(r.Method, r.URL.Path) || strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		return ctx, nil
 	}
-	return startSpan(traceContext.Extract(ctx, propagation.HeaderCarrier(r.Header)), "request", trace.SpanKindServer)
+	return startSpan(traceContext.Extract(ctx, propagation.HeaderCarrier(r.Header)), "request", trace.SpanKindServer,
+		clientAttributes(r.UserAgent())...)
 }
 
 // traceField keeps the id of a trace the sampler dropped: the other services log the same one.

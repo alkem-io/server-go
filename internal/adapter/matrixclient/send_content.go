@@ -14,6 +14,7 @@ import (
 type sendContent struct {
 	MsgType       string          `json:"msgtype"`
 	Body          string          `json:"body"`
+	Filename      *string         `json:"filename"`
 	Format        string          `json:"format"`
 	FormattedBody string          `json:"formatted_body"`
 	Mentions      json.RawMessage `json:"m.mentions"`
@@ -124,7 +125,7 @@ func (h *SendHandler) mediaAttachment(content sendContent, fields map[string]jso
 	if err != nil || locator == uuid.Nil {
 		return app.SendMessageAttachment{}, InvalidParam("foreign or invalid media URI")
 	}
-	attachment := app.SendMessageAttachment{LocatorID: locator, ContentURI: h.IDs.Media, MediaType: mediaType}
+	attachment := app.SendMessageAttachment{LocatorID: locator, ContentURI: h.IDs.Media, MediaType: mediaType, Filename: content.Filename}
 	attachment.Info, err = decodeMediaAssertions(content.Info)
 	return attachment, err
 }

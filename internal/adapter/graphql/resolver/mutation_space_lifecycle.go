@@ -9,6 +9,14 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
+func (r *mutationResolver) DeleteSpace(ctx context.Context, id uuid.UUID) (*model.DeleteResult, error) {
+	parent, err := r.Svc.SpaceCreate.DeleteSpace(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return r.deleteResult(ctx, id, parent)
+}
+
 func (r *mutationResolver) MoveSpace(ctx context.Context, id, parent uuid.UUID, account *uuid.UUID, autoInvite *bool, message *string) (*model.Space, error) {
 	if err := r.Svc.SpaceWrites.MoveSpace(ctx, id, parent, account, autoInvite != nil && *autoInvite, message); err != nil {
 		return nil, err

@@ -23,8 +23,11 @@ var ErrUnsupportedNodeType = errors.New("unsupported node type")
 // PagePrivilegeSet selects the shared page evaluator’s affirmative verdict set.
 const PagePrivilegeSet = "can.privileges"
 
-// ForumPrivilegeSet selects the full verdict set for ForumCan, which posts do not expose.
+// ForumPrivilegeSet selects the full verdict set for forums and categories.
 const ForumPrivilegeSet = "forum.can.privileges"
+
+// PostPrivilegeSet selects the full verdict set for post cards.
+const PostPrivilegeSet = "post.can.privileges"
 
 type BootDocument map[uuid.UUID]*NodeHeader
 
@@ -98,6 +101,7 @@ type NodeHeader struct {
 }
 
 type NodeDetails struct {
+	PollBallots                 *PollBallots
 	HubSelection                *CatalogueSelection
 	CanJoinActor, CanApplyActor bool
 	SelectedReferences          map[string]*uuid.UUID `json:"-"` // nil value is a projected but masked identity
@@ -698,8 +702,13 @@ func (n *NodeHeader) actorReferences(field string) []uuid.UUID {
 	if id != nil {
 		return []uuid.UUID{*id}
 	}
-	if field == "createdBy" && d.PageMembership != nil && d.PageMembership.Request != nil {
-		return []uuid.UUID{d.PageMembership.Request.CreatedBy}
+	if field == "createdBy" {
+		if n.Document != nil && n.Document.CreatedBy != nil {
+			return []uuid.UUID{*n.Document.CreatedBy}
+		}
+		if d.PageMembership != nil && d.PageMembership.Request != nil {
+			return []uuid.UUID{d.PageMembership.Request.CreatedBy}
+		}
 	}
 	if field == "leads" {
 		return d.LeadIDs
@@ -746,7 +755,7 @@ type BootResolution struct {
 // Actor.account reads the account itself; the viewer's memberships are read under their own verdict.
 var ActorFaceFields = []string{"id", "entityType", "actorType", "handle", "url", "about", "displayName", "tagline", "description", "facets", "tags", "settings", "notificationPrefs", "account", "apiKeys", "firstName", "lastName", "email", "phone", "location", "memberships", "skills", "keywords", "listed", "searchVisibility",
 	"privileges", "join", "apply", "message", "read", "update", "delete", "invite", "membership", "membership.status", "applicationForm", "promote", "knowledgeKind", "knowledge",
-	"engine", "knowledgeDescription", "modelCard", "config",
+	"engine", "knowledgeContentsVisible", "knowledgeDescription", "modelCard", "config",
 	// the relation fields, each read by its root's one relation statement
 	"organizations", "associateCount", "associates", "admins", "owners", "spacesLed", "spacesMemberOf", "hosted",
 	"legalName", "domain", "website", "contactEmail", "verification", "capabilities", "assistantCapabilities"}

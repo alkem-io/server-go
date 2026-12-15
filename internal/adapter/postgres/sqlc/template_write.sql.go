@@ -97,7 +97,8 @@ WITH target AS (
 ), choices AS (
  INSERT INTO choice(choice_set_id,value,description,settings,sort_order,created_by)
  SELECT target.id,v.value,v.description,v.settings,v.sort_order,$5::uuid
- FROM choice v CROSS JOIN target WHERE v.choice_set_id=$4::uuid
+ FROM jsonb_to_recordset($6::jsonb) AS v(value text,description text,sort_order integer,settings jsonb)
+ CROSS JOIN target
 )
 UPDATE entity SET updated_at=now() FROM target WHERE entity.id=$1::uuid
 `
@@ -108,6 +109,7 @@ type CopySpaceClassificationParams struct {
 	Settings []byte
 	Source   uuid.UUID
 	Author   uuid.UUID
+	Choices  []byte
 }
 
 func (q *Queries) CopySpaceClassification(ctx context.Context, arg CopySpaceClassificationParams) (int64, error) {
@@ -117,6 +119,7 @@ func (q *Queries) CopySpaceClassification(ctx context.Context, arg CopySpaceClas
 		arg.Settings,
 		arg.Source,
 		arg.Author,
+		arg.Choices,
 	)
 	if err != nil {
 		return 0, err

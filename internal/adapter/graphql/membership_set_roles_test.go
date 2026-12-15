@@ -50,7 +50,9 @@ type setRolesResponse struct {
 	Errors []struct {
 		Message    string `json:"message"`
 		Extensions struct {
-			Code string `json:"code"`
+			Code  string `json:"code"`
+			Role  string `json:"role"`
+			Limit int    `json:"limit"`
 		} `json:"extensions"`
 	} `json:"errors"`
 }
@@ -202,7 +204,11 @@ func TestSetRolesTopLevelSpaceRefusesDirectMembership(t *testing.T) {
 // only owner cannot drop the role.
 func TestSetRolesKeepsTheRoleFloor(t *testing.T) {
 	f := newSetRolesFixture(t)
-	requireCode(t, f.setRoles(t, f.oowner, f.org, f.oowner, "associate"), "VALIDATION")
+	refusal := f.setRoles(t, f.oowner, f.org, f.oowner, "associate")
+	requireCode(t, refusal, "ORGANIZATION_OWNER_REQUIRED")
+	require.Equal(t, "owner", refusal.Errors[0].Extensions.Role)
+	require.Equal(t, 1, refusal.Errors[0].Extensions.Limit)
+	require.Equal(t, `the minimum for organization role "owner" is 1`, refusal.Errors[0].Message)
 	require.Contains(t, f.roles(t, f.oowner, f.org), "owner")
 }
 
@@ -276,8 +282,8 @@ func TestSetRolesRefusesUndeclaredRolesAndMissingEntryRole(t *testing.T) {
 	require.Contains(t, f.roles(t, f.member, f.subspace), "member")
 }
 
-const directCandidatesQuery = `query Direct($resource: UUID!, $role: String!, $first: Int, $after: String) {
- candidates(resource: $resource, role: $role, entry: DIRECT, first: $first, after: $after) {
+const directCandidatesQuery = `query Direct($resource: UUID!, $role: String!, $first: Int, $after: String, $actorType: String) {
+ candidates(resource: $resource, role: $role, entry: DIRECT, first: $first, after: $after, actorType: $actorType) {
   edges { cursor node { id actorType url about { displayName description location facets { namespace name value } } ... on Agent { keywords } } }
   pageInfo { hasNextPage endCursor }
  }
@@ -288,7 +294,8 @@ type directCandidatesResponse struct {
 		Candidates struct {
 			Edges []struct {
 				Node struct {
-					ID uuid.UUID `json:"id"`
+					ID        uuid.UUID `json:"id"`
+					ActorType string    `json:"actorType"`
 				} `json:"node"`
 			} `json:"edges"`
 			PageInfo struct {
@@ -304,9 +311,11 @@ type directCandidatesResponse struct {
 	} `json:"errors"`
 }
 
-func (f *setRolesFixture) candidates(t *testing.T, caller, resource uuid.UUID, role string, first int, after *string) directCandidatesResponse {
+func (f *setRolesFixture) candidates(t *testing.T, caller, resource uuid.UUID, role string, first int, after, actorType *string) directCandidatesResponse {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{"query": directCandidatesQuery, "variables": map[string]any{"resource": resource, "role": role, "first": first, "after": after}})
+	body, err := json.Marshal(map[string]any{"query": directCandidatesQuery, "variables": map[string]any{
+		"resource": resource, "role": role, "first": first, "after": after, "actorType": actorType,
+	}})
 	require.NoError(t, err)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: caller, Effective: caller})
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/graphql", bytes.NewReader(body))
@@ -323,7 +332,7 @@ func (f *setRolesFixture) candidateIDs(t *testing.T, caller, resource uuid.UUID,
 	ids := []uuid.UUID{}
 	var after *string
 	for {
-		page := f.candidates(t, caller, resource, role, 1, after)
+		page := f.candidates(t, caller, resource, role, 1, after, nil)
 		require.Empty(t, page.Errors)
 		require.LessOrEqual(t, len(page.Data.Candidates.Edges), 1, "a page holds at most first candidates")
 		for _, edge := range page.Data.Candidates.Edges {
@@ -366,10 +375,10 @@ func TestDirectCandidatesListPromotedFirst(t *testing.T) {
 
 func TestDirectCandidatesRefuseCallersWithoutTheGrantPrivilegeAndUndeclaredRoles(t *testing.T) {
 	f := newSetRolesFixture(t)
-	page := f.candidates(t, f.outsider, f.subspace, "member", 10, nil)
+	page := f.candidates(t, f.outsider, f.subspace, "member", 10, nil, nil)
 	require.Len(t, page.Errors, 1)
 	require.Equal(t, "FORBIDDEN", page.Errors[0].Extensions.Code)
-	page = f.candidates(t, f.admin, f.subspace, "overlord", 10, nil)
+	page = f.candidates(t, f.admin, f.subspace, "overlord", 10, nil, nil)
 	require.Len(t, page.Errors, 1)
 	require.Equal(t, "VALIDATION", page.Errors[0].Extensions.Code)
 }
@@ -466,14 +475,17 @@ func TestOrganizationDisassociatePreservesStewardsAndAccountRoles(t *testing.T) 
 		return result
 	}
 	require.NotEmpty(t, leave(f.stranger, f.org, &f.oowner, "associate").Errors)
-	requireCode(t, leave(f.oowner, f.org, nil, "owner"), "VALIDATION")
+	requireCode(t, leave(f.oowner, f.org, nil, "owner"), "ORGANIZATION_OWNER_REQUIRED")
 	requireCode(t, leave(f.admin, f.space, nil, "associate"), "VALIDATION")
 	require.Equal(t, roleIDs, f.roles(t, f.oowner, f.org))
 	require.Empty(t, leave(f.oowner, f.org, nil, "associate").Errors)
+	f.grant(t, f.member, f.org, "associate")
+	require.Empty(t, leave(f.member, f.org, nil, "associate").Errors)
+	require.Empty(t, f.roles(t, f.member, f.org))
 	delete(roleIDs, "associate")
 	require.Equal(t, roleIDs, f.roles(t, f.oowner, f.org))
 	require.Equal(t, accountIDs, f.roles(t, f.oowner, f.orgAccount))
-	requireCode(t, leave(f.oowner, f.org, nil, "owner"), "VALIDATION")
+	requireCode(t, leave(f.oowner, f.org, nil, "owner"), "ORGANIZATION_OWNER_REQUIRED")
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM audit_entry WHERE action='leave' AND subject_id=$1
 	  AND payload->'removed'='["associate"]'::jsonb AND jsonb_array_length(payload->'revoked')=1`, f.oowner))
 }

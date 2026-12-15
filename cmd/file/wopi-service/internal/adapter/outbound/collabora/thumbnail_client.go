@@ -34,11 +34,21 @@ func (c *ThumbnailClient) Render(ctx context.Context, extension string, content 
 	return c.post(ctx, "/cool/get-thumbnail", "image/png", extension, content)
 }
 
-// ConvertToPDF is Collabora's Conversion API to PDF for an Office document's content, streamed as Render streams it
-// (Writer, Calc, Impress and Draw convert, sdk.collaboraonline.com/docs/conversion_api.html).
-// ConvertToPDF is Collabora's conversion of an Office document to PDF. Collabora (CODE 26.04) answers it as
-// application/octet-stream, so the answer is taken by its own PDF header, not by its content type.
+// ConvertToPDF streams an Office document through Collabora. Calc takes its scaling from the document's page
+// styles, so spreadsheets go through a transient flat ODF copy. CODE answers with application/octet-stream.
 func (c *ThumbnailClient) ConvertToPDF(ctx context.Context, extension string, content io.Reader) (io.ReadCloser, error) {
+	switch extension {
+	case "xlsx", "xls", "ods", "csv":
+		flat, err := c.post(ctx, "/cool/convert-to/fods", "", extension, content)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = flat.Close() }()
+		reader, writer := io.Pipe()
+		defer func() { _ = reader.Close() }()
+		go func() { _ = writer.CloseWithError(fitSpreadsheetWidth(writer, flat)) }()
+		extension, content = "fods", reader
+	}
 	body, err := c.post(ctx, "/cool/convert-to/pdf", "", extension, content)
 	if err != nil {
 		return nil, err

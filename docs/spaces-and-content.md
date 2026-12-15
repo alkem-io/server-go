@@ -112,9 +112,11 @@ A stage is the unit that divides a page: a tab of a top-level space, a phase of 
 
 The bounds come from `stage_settings` in the type's options (`db/seed/types/entity_type_config.tsv`) and can be overridden per set in `choice_set.settings` (`min`, `max`, `protected_first`). A set that already exceeds its maximum stays editable and can shrink.
 
-Each stage has a name (unique within its set), a description, a sort order and settings validated by the `core.stage` schema: `visible`, `description_display_mode`, `show_publish_details`, `sidebar`, `allow_new_posts` and the system-owned `protected` flag. A stage with `allow_new_posts: false` refuses new posts. For a subspace, the sidebar is stored once on the space as `subspace_sidebar` rather than per stage.
+Each stage has a name (unique within its set), a description, a sort order and settings validated by the `core.stage` schema: `visible`, `description_display_mode`, `show_publish_details`, `sidebar`, `allow_new_posts` and the system-owned `protected` flag. A stage with `allow_new_posts: false` refuses new posts. The shared subspace sidebar is stored on the space as `subspace_sidebar`. A new subspace phase stores the generic list in its own settings when the request omits `sidebar`. Supplying `sidebar` when adding or updating a subspace phase writes the shared list and clears the phase's own list.
 
 Mutations (`internal/app/stage_write.go`): `upsertStage`, `deleteStage`, `reorderStages`, `setCurrentStage`. Deleting a stage first moves its posts to the first remaining stage; a protected stage cannot be deleted. A stage may also carry a default post template (see Template defaults).
+
+On update, omitted stage settings retain their stored values. An explicit JSON null removes a supplied setting, including the shared sidebar on a subspace.
 
 ## Posts
 
@@ -155,6 +157,8 @@ Kinds are rows of `post_kind` (`db/seed/types/post_kind.tsv`). `role` says wheth
 
 Kind-specific behaviour lives only in `internal/kind/`: each kind registers a `PostHandler` (`Validate`, `BeforeCreate`, `SideEffects`, `Export`, `Upgrade`, `Resolve`), and kinds without one use the default handler. The app layer looks the handler up by kind rather than branching on it. Kind metadata is also served to clients through `Config.postKinds`, including each kind's blueprint and settings schemas.
 
+A readable post's reaction totals are available separately from the reactor identities, which require platform `READ_USERS`. A poll names its voters under the same privilege, and only where its results show them: `results_detail` is `full` and `results_visibility` lets the reader see results.
+
 ### Creating a post
 
 `createPost(input: {parent, stage, handle, blueprint, template, publish, notify})` returns a `BlueprintResult` (`internal/app/content_create.go`). The blueprint is a versioned JSON envelope with one root node of type `post`; it is the same format a template uses to transport a post.
@@ -169,6 +173,8 @@ Which privilege is needed on the parent is declared per child kind in the post t
 | any kind | forum category, template | `CREATE` |
 
 A parent the caller cannot read answers as not found; a readable parent without the privilege answers as forbidden. A response is also checked against its parent: the kind must equal the parent's `response_kind`, `accept_new` must not be false, `who: admins` additionally needs `UPDATE` on the parent, and the contributor's count must be below `max_per_contributor` (or the kind's default).
+
+Response creation checks the count and inserts in one statement. Concurrent statements can still both see unfilled capacity before either commits.
 
 A new post is placed first in its stage. A post in a space takes the selected stage or the first one, except an event. A comments room is created when the kind declares one. With `publish: false` the post starts as a draft.
 
@@ -240,7 +246,7 @@ Because the body is real rows, the same editors and intents work on it as on liv
 - A row cannot be moved across the boundary between live and template content; the transition is always a copy.
 - Search indexing and the candidate scans behind space lists skip rows whose `authoring_scope_id` is set.
 
-A template is ready when its body root exists and no document under it is still waiting for its first content (`template_ready` in `db/schema.sql`). `Template.ready` serves this, and using an unready template fails with `TEMPLATE_NOT_READY`.
+A template is ready when its body root exists and its required documents have their first content (`template_ready` in `db/schema.sql`). A space template can copy a post's whiteboard or memo slot as an empty document when that slot has no saved content. `Template.ready` serves this, and using an unready template fails with `TEMPLATE_NOT_READY`.
 
 ### Creating and editing
 
@@ -334,9 +340,9 @@ The whole creation is one transaction, including the outbox events it emits.
 
 ## Deletion
 
-Deleting content does not remove its `entity` row. The row's type becomes `tombstone` and its handle is cleared, so the id, parent and attribution remain for history, audit and references. The files, links and choice sets of the retired content are removed (`internal/app/post_write.go`, `internal/adapter/postgres/queries/post_write.sql`).
+Deleting a post, document, template, pack or hub does not remove its `entity` row. The row's type becomes `tombstone` and its handle is cleared, so the id, parent and attribution remain for history, audit and references. The files, links and choice sets of the retired content are removed (`internal/app/post_write.go`, `internal/adapter/postgres/queries/post_write.sql`).
 
-Retirement works on a subtree: it collects the root and every descendant, then retires documents first and the remaining nodes after. The node types it accepts are post, room, space, template, innovation pack and innovation hub, which is how a template's body or a pack's templates go with their owner.
+Retirement works on a subtree: it collects the root and every descendant, then retires documents first and the remaining nodes after. The node types it accepts are post, room, space, template, innovation pack, innovation hub and, for the internal path that scrubs a virtual contributor, knowledge base, which is how a template's body or a pack's templates go with their owner.
 
 | Mutation | Gate | Notes |
 |---|---|---|
@@ -344,6 +350,16 @@ Retirement works on a subtree: it collects the root and every descendant, then r
 | `deleteDocument` | `DELETE` on the document | |
 | `deleteTemplate` | `DELETE` on the template, no blockers | Clears every default binding to the template first, with an audit entry and a `template.defaults_cleared.v1` event per affected scope |
 | `deleteCatalogue` | `DELETE` on the pack or hub, no blockers | A pack's templates are retired with it |
+
+`deleteSpace` (`internal/app/space_delete.go`) works differently, because a space is more than content. It applies to a space that is not template-authoring content, needs `DELETE` on the space, and is refused with a conflict while the space has child spaces (`CHILD_SPACES`). In one transaction it:
+
+- parks the active virtual contributors that use the space as their knowledge source, as `KEPT`; a disabled contributor is not counted as a user of the space and keeps its reference (see [Deactivation and deletion](actors-and-membership.md#deactivation-and-deletion));
+- clears every default binding that points at a template the space owns, with an audit entry and a `template.defaults_cleared.v1` event per affected template and scope; the templates themselves stay in the subtree;
+- moves the space, with its whole subtree, under the `tombstones` umbrella, clears its handle, takes it off its account, and deletes every credential held by or on the subtree (the space is also an actor, so a membership it holds elsewhere goes too);
+- closes the subtree's open membership requests with their facts;
+- writes an `entity_tombstoned` audit entry with the former parent and account as the delete read them, and queues a refresh of the search index for the subtree, which the index follows asynchronously.
+
+Nothing is deleted: posts, documents and files stay in place with their ids. The authorization rules name the umbrella nowhere, so nobody reads anything under it, and no listing carries the space. For now a file's uploader still reads their own file there. A subspace that exists when the delete reads the subtree makes it fail with a conflict instead of leaving with its parent. The delete takes no lock, so a subspace or a move that commits after that read is not detected; if a move commits in that window, the audit entry names the parent the delete read. `moveSpace` refuses a deleted space and a target inside one, because neither has an account.
 
 `deletePreflight(id)` answers whether a delete is allowed and what blocks it (`internal/app/delete_preflight.go`). Blocker kinds are data (`db/seed/types/delete_blocker_kind.tsv`): `CHILD_SPACES` (a space that still contains child spaces), `HOSTED` (an owner that still hosts spaces, virtual contributors, packs or hubs), `LAST_HOLDER` and `KNOWLEDGE_USERS` (a virtual contributor that uses the space as its knowledge source). The response gives a count per kind and a bounded sample of the blocking nodes, each with whether the caller can resolve it. The same decision is run again inside the write transaction of the delete, so a preview cannot go stale into a wrong delete.
 

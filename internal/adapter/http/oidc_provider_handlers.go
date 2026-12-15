@@ -5,9 +5,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"go.uber.org/zap"
 
+	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
 )
@@ -15,9 +18,11 @@ import (
 // oidcProviderHandlers are Hydra's login/consent/logout challenge URLs and its token hook.
 // Parsing only; app.OIDCProvider decides.
 type oidcProviderHandlers struct {
-	svc           *app.OIDCProvider
-	logger        *zap.Logger
-	matrixAccount string
+	svc              *app.OIDCProvider
+	logger           *zap.Logger
+	matrixAccount    string
+	sc               *middleware.SessionConfig
+	kratosCookieName string
 }
 
 // failed answers a browser navigation that cannot proceed. A login or consent challenge the provider no longer has
@@ -41,25 +46,54 @@ func (h *oidcProviderHandlers) failed(w http.ResponseWriter, r *http.Request, er
 
 // login, consent and logout redirect to Hydra's own redirect_to or the configured Kratos login URL, and login and
 // consent to the fixed sign-in landing — never to a request-chosen host.
+//
+// Kratos reads the first session cookie it is sent. A stale host-only Kratos cookie kept from before the cookie domain
+// was configured comes first and hides the live one, so the browser would be sent back to sign in again and again.
+// Expiring that copy here lets the next pass through this step see the live session.
 func (h *oidcProviderHandlers) login(w http.ResponseWriter, r *http.Request) {
+	h.sc.ExpireShadowingCookie(w, r, h.kratosCookieName)
 	to, err := h.svc.Login(r.Context(), r.URL.Query().Get("login_challenge"), r.Header.Get("Cookie"))
 	if !h.failed(w, r, err) {
-		http.Redirect(w, r, to, http.StatusFound) //nolint:gosec // provider- or config-chosen target, see above
+		redirectOIDC(w, r, to)
 	}
 }
 
 func (h *oidcProviderHandlers) consent(w http.ResponseWriter, r *http.Request) {
 	to, err := h.svc.Consent(r.Context(), r.URL.Query().Get("consent_challenge"))
 	if !h.failed(w, r, err) {
-		http.Redirect(w, r, to, http.StatusFound) //nolint:gosec // provider-chosen target, see above
+		redirectOIDC(w, r, to)
 	}
 }
 
 func (h *oidcProviderHandlers) logout(w http.ResponseWriter, r *http.Request) {
 	to, err := h.svc.Logout(r.Context(), r.URL.Query().Get("logout_challenge"))
 	if !h.failed(w, r, err) {
-		http.Redirect(w, r, to, http.StatusFound) //nolint:gosec // provider-chosen target, see above
+		redirectOIDC(w, r, to)
 	}
+}
+
+func redirectOIDC(w http.ResponseWriter, r *http.Request, target string) {
+	target = strings.TrimSpace(target)
+	if oidcRedirectTarget(target, "") == nil {
+		http.Error(w, "invalid redirect target", http.StatusBadGateway)
+		return
+	}
+	http.Redirect(w, r, target, http.StatusFound) //nolint:gosec // validated provider or config target
+}
+
+func oidcRedirectTarget(target, host string) *url.URL {
+	target = strings.TrimSpace(target)
+	u, err := url.Parse(target)
+	if err != nil || target == "" || strings.HasPrefix(target, "//") || strings.Contains(target, `\`) {
+		return nil
+	}
+	if u.Scheme == "" && u.Host == "" && host == "" {
+		return u
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || (host != "" && !strings.EqualFold(u.Host, host)) {
+		return nil
+	}
+	return u
 }
 
 const maxRegistrationBytes = 64 << 10

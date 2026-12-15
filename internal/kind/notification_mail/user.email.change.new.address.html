@@ -1,0 +1,10 @@
+{{define "email_changed_new"}}{{template "email_open" .}}Hi{{if .FirstName}} {{.FirstName}}{{end}},<br><br>
+        This email address ({{.NewEmail}}) is now the login email for your Alkemio account, effective {{.Date}}.
+        <br><br>
+        This change was made by {{if .SelfInitiated}}you{{else}}a platform administrator{{end}}.
+        <br><br>
+        <a class="action-button" href="{{.SubjectURL}}">Log in to Alkemio</a>
+        <br><br>
+        If you did not expect this change, please contact Alkemio support so we can help you secure your account.
+        <br><br>
+        {{template "email_footer" .}}{{end}}

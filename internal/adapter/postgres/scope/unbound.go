@@ -16,7 +16,7 @@ type Unbound struct {
 func (u Unbound) ReadActorAdmission(ctx context.Context, arg sqlc.ReadActorAdmissionParams) ([]sqlc.ReadActorAdmissionRow, error) {
 	return u.q.ReadActorAdmission(ctx, arg)
 }
-func (u Unbound) LinkedActor(ctx context.Context, authenticationID uuid.UUID) (uuid.UUID, error) {
+func (u Unbound) LinkedActor(ctx context.Context, authenticationID uuid.UUID) (sqlc.LinkedActorByKratosIDRow, error) {
 	return u.q.LinkedActorByKratosID(ctx, authenticationID)
 }
 
@@ -50,7 +50,7 @@ func (u Unbound) FileStorageTargets(ctx context.Context) ([]sqlc.StorageTarget, 
 	return u.q.FileStorageTargets(ctx, false)
 }
 func (u Unbound) LoadPublicConfig(ctx context.Context) ([]sqlc.LoadPublicConfigRow, error) {
-	return u.q.LoadPublicConfig(ctx)
+	return u.q.LoadPublicConfig(ctx, []string{"outbox", "notification"})
 }
 
 func (u Unbound) ReadPublicAIEngines(ctx context.Context) ([]sqlc.ReadPublicAIEnginesRow, error) {

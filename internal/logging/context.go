@@ -11,6 +11,7 @@ import (
 
 const CorrelationHeader = "X-Correlation-ID"
 const RequestHeader = "X-Request-ID"
+const TraceParentHeader = "traceparent"
 
 type CorrelationKey struct{}
 type loggerKey struct{}
@@ -40,6 +41,26 @@ func ForwardCorrelation(req *http.Request) {
 		req.Header.Set(CorrelationHeader, id.String())
 	}
 	traceContext.Inject(req.Context(), propagation.HeaderCarrier(req.Header))
+}
+
+// TraceParent is the W3C traceparent of the span in ctx, or nil when ctx carries none. The outbox stores it so the
+// consumer of an event continues the trace of the request that produced it.
+func TraceParent(ctx context.Context) *string {
+	carrier := propagation.MapCarrier{}
+	traceContext.Inject(ctx, carrier)
+	if value := carrier.Get(TraceParentHeader); value != "" {
+		return &value
+	}
+	return nil
+}
+
+// WithTraceParent makes the span a traceparent names the parent of the next span started from ctx. An empty or
+// malformed value leaves ctx unchanged.
+func WithTraceParent(ctx context.Context, value string) context.Context {
+	if value == "" {
+		return ctx
+	}
+	return traceContext.Extract(ctx, propagation.MapCarrier{TraceParentHeader: value})
 }
 
 func WithLogger(ctx context.Context, logger *zap.Logger) context.Context {

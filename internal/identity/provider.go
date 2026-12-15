@@ -15,7 +15,7 @@ import (
 type Identity struct {
 	ID                          uuid.UUID
 	Email                       string
-	Terms                       bool
+	Terms                       *bool // nil when the provider did not report a recognized value
 	State                       string
 	UpdatedAt                   time.Time
 	PasswordCredentialUpdatedAt *time.Time
@@ -24,6 +24,8 @@ type Identity struct {
 	EmailVerified               bool
 	FirstName                   string
 	LastName                    string
+	DisplayName                 string
+	Traits                      map[string]any // Kratos profile traits for legacy OAuth claims
 }
 
 // Provider resolves a Kratos identity id to its traits. Unknown ids map to
@@ -47,6 +49,8 @@ type Session struct {
 	AuthenticatedAt time.Time
 	Assurance       string
 	Methods         []string // e.g. "password", in authentication order
+	Email           string   // the identity's address trait and whether it is verified, as of this session read
+	EmailVerified   bool
 }
 
 // ErrSecondFactorOwed is a live session that still owes its second step; a login redirect must ask for it or it loops.

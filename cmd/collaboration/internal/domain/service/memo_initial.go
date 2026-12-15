@@ -20,8 +20,8 @@ var (
 	memoTableDelimiter = regexp.MustCompile(`(?m)^\s*\|(\s*[-:]+\s*\|)+\s*$`)
 )
 
-func EncodeMemoMarkdown(ctx context.Context, markdown string) ([]byte, error) {
-	if len(markdown) > PreviewSnapshotLimit {
+func EncodeMemoMarkdown(ctx context.Context, markdown string, maxBytes int) ([]byte, error) {
+	if !withinDocBytes(len(markdown), maxBytes) {
 		return nil, ErrInitialMarkdown
 	}
 	markdown = memoStrong.ReplaceAllString(markdown, "**$1**")
@@ -48,7 +48,7 @@ func EncodeMemoMarkdown(ctx context.Context, markdown string) ([]byte, error) {
 		root.Push(ycrdt.ArrayAny{ycrdt.NewYXmlElement("paragraph")})
 	}
 	update, err := ycrdt.EncodeStateAsUpdateV2(doc, nil)
-	if len(update) > PreviewSnapshotLimit {
+	if !withinDocBytes(len(update), maxBytes) {
 		return nil, ErrInitialMarkdown
 	}
 	return update, err

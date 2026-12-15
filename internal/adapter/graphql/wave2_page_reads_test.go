@@ -1,11 +1,26 @@
 package graphql_test
 
 import (
+	"context"
 	"encoding/json"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+
+	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
+	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
+	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
+	"github.com/alkem-io/server-go/internal/adapter/postgres"
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/testkit"
 )
 
 func TestWave2DashboardActivityHTTP(t *testing.T) {
@@ -103,4 +118,107 @@ func TestWave2SpaceStorageHTTP(t *testing.T) {
 	hidden := f.do(t, f.stranger, storageQuery, map[string]any{"id": f.space})
 	require.Empty(t, hidden.Errors)
 	require.JSONEq(t, `{"storage":null}`, string(hidden.Data["node"]))
+}
+
+func TestSpacePlanAssignmentsOverHTTP(t *testing.T) {
+	f := newSpaceWritesFixture(t)
+	ctx := t.Context()
+	poolConfig := f.pool.Config()
+	counter := new(spacePlanQueries)
+	poolConfig.ConnConfig.Tracer = counter
+	traced, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	require.NoError(t, err)
+	t.Cleanup(traced.Close)
+	store := postgres.NewStore(pgscope.New(traced), config.DefaultCorePolicy())
+	reader := &app.SubtreeService{Repository: store, Faces: store, Accounts: store}
+	services := &app.Services{Boot: &app.BootService{Reader: reader, Repository: store}, Subtree: reader}
+	f.handler = graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
+		Resolvers: &resolver.Resolver{Svc: services}, Directives: resolver.Directives(),
+	}), true, false)
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,role,resource_id,issued_by) VALUES($1,'admin',$2,$1)`, f.admin, f.first)
+	require.NoError(t, err)
+	var plan uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO license_plan(name,scope) VALUES('Space with a license','space') RETURNING id`).Scan(&plan))
+	_, err = f.pool.Exec(ctx, `INSERT INTO plan_entitlement(plan_id,entitlement) VALUES($1,'space-flag-save-as-template')`, plan)
+	require.NoError(t, err)
+	assignments := map[uuid.UUID]uuid.UUID{}
+	for _, space := range []uuid.UUID{f.space, f.first} {
+		var assignment uuid.UUID
+		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO plan_assignment(plan_id,target_entity_id)
+		 VALUES($1,$2) RETURNING id`, plan, space).Scan(&assignment))
+		assignments[space] = assignment
+	}
+	const planFields = "planAssignments{id plan{name entitlements{name limit}}}"
+	const query = `query($id:UUID!){subtree(root:$id,maxDepth:1,includeRoot:true){
+	  edges{node{id ... on Space{entitlements{name} ` + planFields + `}}}
+	}}`
+	vars := map[string]any{"id": f.space}
+	testkit.AnalyzeBeforeBudget(t, f.pool)
+	base := f.do(t, f.admin, strings.Replace(query, planFields, "", 1), vars)
+	require.Empty(t, base.Errors)
+	require.Positive(t, base.Extensions.SQLQueries)
+	require.Zero(t, counter.plans.Load())
+	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
+	for len(samples) < cap(samples) {
+		plans := counter.plans.Load()
+		start := time.Now()
+		reply := f.do(t, f.admin, query, vars)
+		samples = append(samples, testkit.BudgetSample{
+			SQLQueries: reply.Extensions.SQLQueries, SQLControls: reply.Extensions.SQLControls, Elapsed: time.Since(start),
+		})
+		require.Empty(t, reply.Errors)
+		require.EqualValues(t, 1, counter.plans.Load()-plans, "one plan query for both spaces")
+		var result struct {
+			Edges []struct {
+				Node struct {
+					ID              uuid.UUID
+					Entitlements    []struct{ Name string }
+					PlanAssignments []struct {
+						ID   uuid.UUID
+						Plan struct {
+							Name         string
+							Entitlements []struct {
+								Name  string
+								Limit *int
+							}
+						}
+					}
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(reply.Data["subtree"], &result))
+		var found int
+		for _, edge := range result.Edges {
+			space := edge.Node
+			assignment, tested := assignments[space.ID]
+			if !tested {
+				continue
+			}
+			require.Contains(t, space.Entitlements, struct{ Name string }{"space-flag-save-as-template"})
+			for _, row := range space.PlanAssignments {
+				if row.ID == assignment {
+					found++
+					require.Equal(t, "Space with a license", row.Plan.Name)
+					require.Len(t, row.Plan.Entitlements, 1)
+					require.Equal(t, "space-flag-save-as-template", row.Plan.Entitlements[0].Name)
+					require.Nil(t, row.Plan.Entitlements[0].Limit)
+				}
+			}
+		}
+		require.Equal(t, len(assignments), found)
+	}
+	t.Logf("%d SQL queries with plans; %d without; exactly one plan batch only when selected", samples[0].SQLQueries, base.Extensions.SQLQueries)
+	testkit.AssertBudget(t, query, "space plan assignments", samples)
+}
+
+type spacePlanQueries struct {
+	postgres.SQLTracer
+	plans atomic.Int32
+}
+
+func (s *spacePlanQueries) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if pgscope.StatementName(data.SQL) == "BatchSpacePlanAssignments" {
+		s.plans.Add(1)
+	}
+	return s.SQLTracer.TraceQueryStart(ctx, conn, data)
 }

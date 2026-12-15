@@ -58,13 +58,50 @@ func (r stageWrites) Choices(ctx context.Context, set uuid.UUID) ([]app.ChoiceWr
 }
 
 func (r stageWrites) InsertChoice(ctx context.Context, set uuid.UUID, in app.ChoiceWriteValue) error {
-	return mapErr(r.q.InsertWriteChoice(ctx, sqlc.InsertWriteChoiceParams{ID: in.ID, SetID: set, Value: in.Value,
-		Description: in.Description, SortOrder: in.SortOrder, Settings: in.Settings}))
+	value, description, settings, err := r.admitChoiceText(ctx, r.q.ChoiceSetOwner, set, &in.Value, in.Description, in.Settings)
+	if err != nil {
+		return err
+	}
+	return mapErr(r.q.InsertWriteChoice(ctx, sqlc.InsertWriteChoiceParams{ID: in.ID, SetID: set, Value: *value,
+		Description: description, SortOrder: in.SortOrder, Settings: settings}))
 }
 
 func (r stageWrites) UpdateChoice(ctx context.Context, in app.ChoiceWriteValue) error {
-	return mapErr(r.q.UpdateWriteChoice(ctx, sqlc.UpdateWriteChoiceParams{ID: in.ID, Value: in.Value,
-		Description: in.Description, Settings: in.Settings}))
+	value, description, settings, err := r.admitChoiceText(ctx, r.q.ChoiceOwner, in.ID, &in.Value, in.Description, in.Settings)
+	if err != nil {
+		return err
+	}
+	return mapErr(r.q.UpdateWriteChoice(ctx, sqlc.UpdateWriteChoiceParams{ID: in.ID, Value: *value,
+		Description: description, Settings: settings}))
+}
+
+func (r stageWrites) PatchStage(ctx context.Context, id uuid.UUID, name, description *string, settings json.RawMessage, clearSidebar bool) error {
+	name, description, settings, err := r.admitChoiceText(ctx, r.q.ChoiceOwner, id, name, description, settings)
+	if err != nil {
+		return err
+	}
+	return mapErr(r.q.PatchWriteStage(ctx, sqlc.PatchWriteStageParams{ID: id, Name: name, Description: description, Settings: settings, ClearSidebar: clearSidebar}))
+}
+
+func (r stageWrites) admitChoiceText(ctx context.Context, ownerOf func(context.Context, uuid.UUID) (*uuid.UUID, error),
+	id uuid.UUID, value, description *string, settings json.RawMessage,
+) (*string, *string, json.RawMessage, error) {
+	ids := r.mentionedFiles(append(texts(value, description), string(settings))...)
+	if len(ids) == 0 {
+		return value, description, settings, nil
+	}
+	owner, err := ownerOf(ctx, id)
+	if err != nil {
+		return nil, nil, nil, mapErr(err)
+	}
+	if owner == nil {
+		return nil, nil, nil, domain.ErrInvalid
+	}
+	if _, err := r.copyTextFiles(ctx, *owner, ids); err != nil {
+		return nil, nil, nil, err
+	}
+	return r.rewriteTextPointer(*owner, value), r.rewriteTextPointer(*owner, description),
+		json.RawMessage(r.rewriteFileText(*owner, string(settings))), nil
 }
 
 func (r stageWrites) DeleteChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error {
@@ -132,5 +169,9 @@ func (r stageWrites) ClearVotes(ctx context.Context, ids []uuid.UUID) ([]uuid.UU
 }
 
 func (r stageWrites) SaveChoiceSettings(ctx context.Context, id uuid.UUID, settings json.RawMessage) error {
+	_, _, settings, err := r.admitChoiceText(ctx, r.q.ChoiceSetOwner, id, nil, nil, settings)
+	if err != nil {
+		return err
+	}
 	return mapErr(r.q.WriteChoiceSetSettings(ctx, sqlc.WriteChoiceSetSettingsParams{ID: id, Settings: settings}))
 }

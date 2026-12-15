@@ -1,0 +1,64 @@
+{{define "organization_associate_application"}}{{.Target.DisplayName}} applied to associate with {{.Scope.DisplayName}}{{end}}
+{{define "associate_invitation_accepted"}}{{.Target.DisplayName}} accepted the invitation to associate with {{.Scope.DisplayName}}{{end}}
+{{define "associate_invitation_declined"}}{{.Target.DisplayName}} declined the invitation to associate with {{.Scope.DisplayName}}{{end}}
+{{define "organization_admin_associate_joined"}}{{.Target.DisplayName}} has joined {{.Scope.DisplayName}}{{end}}
+{{define "organization_mention"}}{{.Author.DisplayName}} mentioned {{.Target.DisplayName}} in a comment on Alkemio{{end}}
+{{define "organization_contact"}}{{.Author.DisplayName}} sent a message to your organization{{end}}
+{{define "contact_confirmation"}}You have sent a message to {{.Subject.DisplayName}}!{{end}}
+{{define "organization_invitation_accepted"}}{{.Target.DisplayName}} accepted the invitation to {{.Scope.DisplayName}}{{end}}
+{{define "organization_invitation_declined"}}{{.Target.DisplayName}} declined the invitation to {{.Scope.DisplayName}}{{end}}
+{{define "organization_invited_to_space"}}Invitation for {{.Target.DisplayName}} to join {{.Scope.DisplayName}}{{end}}
+{{define "organization_joined_space"}}{{.Target.DisplayName}} has joined {{.Scope.DisplayName}}{{end}}
+{{define "space"}}New space created - {{.Subject.DisplayName}}{{end}}
+{{define "email_changed_admin"}}{{if eq .Outcome "DRIFT_DETECTED"}}Action required: {{end}}Email change on Alkemio: {{.Subject.DisplayName}}{{end}}
+{{define "global_role"}}Global role change on Alkemio: {{.Subject.DisplayName}} - {{.Action}}{{end}}
+{{define "registration"}}New user registration on Alkemio: {{.Subject.DisplayName}}{{end}}
+{{define "forum_comment"}}New comment on discussion: {{.Subject.DisplayName}}{{end}}
+{{define "forum_created"}}New discussion created: {{.Subject.DisplayName}}{{end}}
+{{define "admin_contribution"}}{{.Scope.DisplayName}}: New {{.ItemType}} contribution created by {{.Author.FirstName}}{{end}}
+{{define "form"}}{{.Scope.DisplayName}} - New Form response to "{{.Subject.DisplayName}}"{{end}}
+{{define "member_joined"}}{{.ItemType}} "{{.Target.DisplayName}}" joined {{.Scope.DisplayName}}{{end}}
+{{define "membership_requested"}}{{.Scope.DisplayName}}: Application from {{.Target.FirstName}}{{end}}
+{{define "email_changed_space_admin_single"}}{{(index .Spaces 0).DisplayName}}: Login email change for {{.Subject.DisplayName}}{{end}}
+{{define "callout_comment"}}{{.Scope.DisplayName}} - New comment received on the {{.ItemType}} "{{.Subject.DisplayName}}" by {{.Author.FirstName}}, have a look!{{end}}
+{{define "contribution"}}{{.Scope.DisplayName}}: New {{.ItemType}} contribution created by {{.Author.FirstName}}, have a look!{{end}}
+{{define "contribution_comment"}}{{.Scope.DisplayName}} - New comment received on the Post "{{.Item.DisplayName}}", have a look!{{end}}
+{{define "publication"}}{{.Scope.DisplayName}} - New {{.ItemType}} is published "{{.Subject.DisplayName}}", have a look!{{end}}
+{{define "reaction"}}{{.Author.DisplayName}} reacted {{.Action}} to your Post "{{.Subject.DisplayName}}" in {{.Scope.DisplayName}}{{end}}
+{{define "poll_edited"}}{{.Scope.DisplayName}}: A poll you voted on was updated{{end}}
+{{define "poll_affected"}}{{.Scope.DisplayName}}: Your vote on "{{.Subject.DisplayName}}" was affected{{end}}
+{{define "poll_owner_vote"}}{{.Scope.DisplayName}}: {{.Author.DisplayName}} voted on your poll{{end}}
+{{define "poll_other_vote"}}{{.Scope.DisplayName}}: {{.Author.DisplayName}} also voted on "{{.Subject.DisplayName}}"{{end}}
+{{define "updates"}}{{.Subject.DisplayName}} - New update, have a look!{{end}}
+{{define "calendar_comment"}}New comment on {{.Calendar.Type}}: {{.Subject.DisplayName}}{{end}}
+{{define "calendar"}}New {{.Calendar.Type}} scheduled in {{.Scope.DisplayName}}{{end}}
+{{define "form_receipt"}}{{.Scope.DisplayName}} - Your response to "{{.Subject.DisplayName}}" was received{{end}}
+{{define "reply"}}You have a new reply on your comment, have a look!{{end}}
+{{define "user_conversation_message_direct"}}{{.Subject.DisplayName}}{{end}}
+{{define "user_conversation_message_group"}}{{.Subject.DisplayName}}{{end}}
+{{define "email_changed_new"}}Your Alkemio login email address was updated{{end}}
+{{define "email_changed_old"}}Security alert: your Alkemio login email was changed{{end}}
+{{define "mention"}}{{.Author.DisplayName}} mentioned you in a comment on Alkemio{{end}}
+{{define "user_contact"}}{{.Author.DisplayName}} sent you a message!{{end}}
+{{define "associate_application_approved"}}Your application to associate with {{.Scope.DisplayName}} was approved{{end}}
+{{define "associate_application_declined"}}Your application to associate with {{.Scope.DisplayName}} was declined{{end}}
+{{define "organization_email_invitation"}}You are invited to join {{.Subject.DisplayName}} on Alkemio{{end}}
+{{define "user_membership_organization_associate_invitation_received"}}You are invited to associate with {{.Scope.DisplayName}}{{end}}
+{{define "password"}}Security alert: your Alkemio password was changed{{end}}
+{{define "welcome"}}Alkemio - Registration successful!{{end}}
+{{define "space_application_declined"}}{{.Author.DisplayName}} declined your application for {{.Scope.DisplayName}}{{end}}
+{{define "user_invitation_accepted"}}{{.Target.DisplayName}} accepted the invitation to {{.Scope.DisplayName}}{{end}}
+{{define "user_invitation_declined"}}{{.Target.DisplayName}} declined the invitation to {{.Scope.DisplayName}}{{end}}
+{{define "invitation_received"}}Invitation to join {{.Subject.DisplayName}}{{end}}
+{{define "space_joined"}}{{.Scope.DisplayName}} - Welcome to the Community!{{end}}
+{{define "vc_invitation_declined"}}{{.Author.DisplayName}} declined your invitation{{end}}
+{{define "vc_invited"}}Invitation for Virtual Contributor to join {{.Scope.DisplayName}}{{end}}
+{{define "invitation"}}{{template "invitation_received" .}}{{end}}
+{{define "email_changed_space_admin"}}{{if eq (len .Spaces) 1}}{{template "email_changed_space_admin_single" .}}{{else}}{{template "email_changed_space_admin_multiple" .}}{{end}}{{end}}
+{{define "associate_application_decided"}}{{if eq .Action "declined"}}{{template "associate_application_declined" .}}{{else}}{{template "associate_application_approved" .}}{{end}}{{end}}
+{{define "associate_invitation_decided"}}{{if eq .Action "declined"}}{{template "associate_invitation_declined" .}}{{else}}{{template "associate_invitation_accepted" .}}{{end}}{{end}}
+{{define "user_invitation_decided"}}{{if eq .Action "declined"}}{{template "user_invitation_declined" .}}{{else}}{{template "user_invitation_accepted" .}}{{end}}{{end}}
+{{define "organization_invitation_decided"}}{{if eq .Action "declined"}}{{template "organization_invitation_declined" .}}{{else}}{{template "organization_invitation_accepted" .}}{{end}}{{end}}
+{{define "second_factor"}}Security alert: two-step verification on your Alkemio account was changed{{end}}
+{{define "profile_removed"}}User profile deleted from the Alkemio platform{{end}}
+{{define "email_changed_space_admin_multiple"}}Login email change for {{.Subject.DisplayName}}{{end}}

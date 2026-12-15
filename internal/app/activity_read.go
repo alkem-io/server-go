@@ -16,15 +16,16 @@ import (
 )
 
 type ActivityRow struct {
-	RowID     int64
-	ID        uuid.UUID
-	Type      string
-	ActorID   uuid.UUID
-	SubjectID uuid.UUID
-	ScopeID   uuid.UUID
-	Payload   json.RawMessage
-	CreatedAt time.Time
-	Visible   bool
+	RowID       int64
+	ID          uuid.UUID
+	Type        string
+	ActorID     uuid.UUID
+	SubjectID   uuid.UUID
+	ScopeID     uuid.UUID
+	Payload     json.RawMessage
+	MessageText *string
+	CreatedAt   time.Time
+	Visible     bool
 }
 
 type ActivityQuery struct {
@@ -36,6 +37,7 @@ type ActivityQuery struct {
 	AfterCreated *time.Time
 	AfterRow     *int64
 	Limit        int32
+	MessageText  bool
 	Total        bool // count the cursor-free readable filtered rows in the same statement
 }
 

@@ -266,7 +266,19 @@ SELECT assert_ok('tree_walks_stop_at_the_platform',
     WHERE relation='root' AND variant=1 AND ordinal=1
       AND kind='parent' AND direction='forward' AND repeat AND include_origin AND pick='nearest'
       AND candidate_type='space' AND parent_type='platform')
+  AND EXISTS (SELECT FROM public.authz_path_step
+    WHERE relation='platform_child' AND variant=1 AND ordinal=1
+      AND kind='parent' AND direction='forward' AND repeat AND include_origin AND pick='nearest'
+      AND candidate_type IS NULL AND parent_type='platform')
 );
+-- Every platform_child test lists each live platform child (all but the tombstones node and
+-- a content tombstone), so a type newly placed under the platform keeps the grants these rules give its content.
+SELECT assert_ok('platform_child_lists_every_live_platform_child', NOT EXISTS (
+  SELECT FROM public.predicate p WHERE p.edge='platform_child' AND (p.fact<>'entity_type'
+    OR (SELECT array_agg(DISTINCT (v).string_value ORDER BY (v).string_value) FROM unnest(p."values") v)
+      IS DISTINCT FROM (SELECT array_agg(DISTINCT h.child_type::text ORDER BY h.child_type::text)
+        FROM public.entity_type_allowed_hierarchy h
+        WHERE h.parent_type='platform' AND h.child_type NOT IN ('tombstone','tombstones')))));
 -- The post walk of post_subtree_check and the depth walk of trg_entity_validate stop at the platform
 -- (the depth walk from a deep entity is the AKH04 space-depth refusal above).
 DO $$ BEGIN
@@ -350,7 +362,7 @@ INSERT INTO credential(actor_id,resource_id,role) VALUES('00000000-0000-0000-000
 SELECT create_entity_with_profile('document','00000000-0000-0000-0000-000000000040',
   'guard-document-061','Guard document',p_doc_type=>'excalidraw',
   p_id=>'00000000-0000-0000-0000-000000000061',p_created_by=>'00000000-0000-0000-0000-00000000000b');
--- update_policy is the content_update fact; the factory wrote its type default admins.
+-- update_policy is the content_update fact; the factory wrote its type default contributors.
 INSERT INTO document (id, doc_type)
 VALUES ('00000000-0000-0000-0000-000000000061','excalidraw');
 -- Historical INSERT and prospective admission are distinct; reparent keeps its physical parent check.
@@ -1291,7 +1303,7 @@ SELECT assert_ok('matrix_mxc_not_portable', NOT (public.link_protocol_role('mxc'
 SELECT assert_ok('actor_kind_declarations_exact',
  (SELECT jsonb_object_agg(entity_type,jsonb_build_object('read',(SELECT jsonb_object_agg(r.field,r.privilege) FROM unnest(read_field_privileges) r),'list',to_jsonb(admin_list_privilege),'identity',options->'identity_fields'))-'organization'
   FROM entity_type_config WHERE entity_type IN ('user','virtual_contributor','organization'))
- ='{"user":{"read":{"actors":"READ_USERS","account":"READ_ACTOR_ACCOUNT","apiKeys":"READ_USER_AUTHENTICATION","assistant_capabilities":"READ_USER_SETTINGS","credentialTypes":"READ_USER_AUTHENTICATION","oidcProviders":"READ_USER_AUTHENTICATION","firstName":"READ","lastName":"READ","skills":"READ_META","keywords":"READ_META","links":"READ_META","location":"READ_META","email":"READ_USER_PII","identityEmail":"READ_USER_PII","phone":"READ_USER_PII","settings":"READ_USER_SETTINGS","settings.email_contact":"READ_USER_SETTINGS","settings.user_contact":"READ_USER_SETTINGS","settings.home_space.id":"READ_USER_SETTINGS","organizations":"READ_USERS","memberships":"READ_USERS","hosted":"READ","id":"READ_META","entityType":"READ_META","actorType":"READ_META","about":"READ_META","displayName":"READ_META","tagline":"READ_META","url":"READ_META","notificationPrefs":"READ_USER_SETTINGS","ancestors":"READ_META","closestReadable":"READ_META","space":"READ_META","homepage":"READ_META","description":"READ_META","avatar":"READ_META","tags":"READ_META","avatar.file.id":"READ_META","avatar.file.url":"READ_META","avatar.file.mime":"READ_META","avatar.file.size":"READ_META","avatar.alt":"READ_META","links.id":"READ_META","links.title":"READ_META","links.uri":"READ_META","links.description":"READ_META","links.role":"READ_META","links.sortOrder":"READ_META","location.city":"READ_META","location.country":"READ_META","location.addressLine1":"READ_USER_SETTINGS","location.addressLine2":"READ_USER_SETTINGS","location.stateOrProvince":"READ_USER_SETTINGS","location.postalCode":"READ_USER_SETTINGS","location.geoLocation":"READ_USER_SETTINGS","location.geoLocation.latitude":"READ_USER_SETTINGS","location.geoLocation.longitude":"READ_USER_SETTINGS","location.lat":"READ_USER_SETTINGS","location.lng":"READ_USER_SETTINGS"},"list":"PLATFORM_LIST_USERS","identity":{"firstName":"first_name","lastName":"last_name","phone":"phone"}},"virtual_contributor":{"read":{"displayName":"READ_META","avatar":"READ_META","tagline":"READ_META","description":"READ_META","url":"READ_META","location":"READ_META","kind":"READ_META","keywords":"READ","links":"READ","listed":"READ","account":"READ","engine":"READ","knowledgeDescription":"READ","knowledgeKind":"READ","knowledge":"READ","modelCard":"READ","searchVisibility":"READ","settings":"READ","memberships":"READ_META","ancestors":"READ_META","closestReadable":"READ_META","space":"READ_META","homepage":"READ_META","promote":"PLATFORM_PROMOTE_MANAGE"},"list":"PLATFORM_LIST_VIRTUAL_CONTRIBUTORS","identity":{}}}'::jsonb
+ ='{"user":{"read":{"actors":"READ_USERS","account":"READ_ACTOR_ACCOUNT","apiKeys":"READ_USER_AUTHENTICATION","assistant_capabilities":"READ_USER_SETTINGS","credentialTypes":"READ_USER_AUTHENTICATION","oidcProviders":"READ_USER_AUTHENTICATION","firstName":"READ","lastName":"READ","skills":"READ_META","keywords":"READ_META","links":"READ_META","location":"READ_META","email":"READ_USER_PII","identityEmail":"READ_USER_PII","phone":"READ_USER_PII","settings":"READ_USER_SETTINGS","settings.email_contact":"READ_USER_SETTINGS","settings.user_contact":"READ_USER_SETTINGS","settings.home_space.id":"READ_USER_SETTINGS","organizations":"READ_USERS","memberships":"READ_USERS","hosted":"READ","id":"READ_META","entityType":"READ_META","actorType":"READ_META","about":"READ_META","displayName":"READ_META","tagline":"READ_META","url":"READ_META","notificationPrefs":"READ_USER_SETTINGS","ancestors":"READ_META","closestReadable":"READ_META","space":"READ_META","homepage":"READ_META","description":"READ_META","avatar":"READ_META","tags":"READ_META","avatar.file.id":"READ_META","avatar.file.url":"READ_META","avatar.file.mime":"READ_META","avatar.file.size":"READ_META","avatar.alt":"READ_META","links.id":"READ_META","links.title":"READ_META","links.uri":"READ_META","links.description":"READ_META","links.role":"READ_META","links.sortOrder":"READ_META","location.city":"READ_META","location.country":"READ_META","location.addressLine1":"READ_USER_SETTINGS","location.addressLine2":"READ_USER_SETTINGS","location.stateOrProvince":"READ_USER_SETTINGS","location.postalCode":"READ_USER_SETTINGS","location.geoLocation":"READ_META","location.geoLocation.latitude":"READ_META","location.geoLocation.longitude":"READ_META","location.lat":"READ_META","location.lng":"READ_META"},"list":"PLATFORM_LIST_USERS","identity":{"firstName":"first_name","lastName":"last_name","phone":"phone"}},"virtual_contributor":{"read":{"displayName":"READ_META","avatar":"READ_META","tagline":"READ_META","description":"READ_META","url":"READ_META","location":"READ_META","kind":"READ_META","keywords":"READ","links":"READ","listed":"READ","account":"READ","engine":"READ","knowledgeContentsVisible":"UPDATE","knowledgeDescription":"READ","knowledgeKind":"READ","knowledge":"READ","modelCard":"READ","searchVisibility":"READ","settings":"READ","memberships":"READ_META","ancestors":"READ_META","closestReadable":"READ_META","space":"READ_META","homepage":"READ_META","promote":"PLATFORM_PROMOTE_MANAGE"},"list":"PLATFORM_LIST_VIRTUAL_CONTRIBUTORS","identity":{}}}'::jsonb
  AND (SELECT admin_list_privilege='PLATFORM_LIST_ORGANIZATIONS' AND options->'identity_fields'='{"legalName":"legal_name","domain":"domain","website":"website","contactEmail":"contact_email"}'::jsonb
       FROM entity_type_config WHERE entity_type='organization'));
 -- every declared identity column exists in the kind's specialization table, so a declaration cannot name a column the writer would trip over
@@ -1343,11 +1355,8 @@ BEGIN
  RAISE NOTICE 'ok parking_inactive_shape_retains_identity';
  BEGIN
   INSERT INTO credential(actor_id,resource_id,role) VALUES(actor_,platform_id(),'users-admin');
-  SET CONSTRAINTS credential_parking_shape IMMEDIATE;
   RAISE EXCEPTION 'parked actor received a credential';
- -- No role is admitted for a parked actor, so the holders trigger refuses first (AKR01); the parking shape
- -- (AKE05) still refuses where that trigger does not run (a holder change, the import)
- EXCEPTION WHEN SQLSTATE 'AKE05' OR SQLSTATE 'AKR01' THEN RAISE NOTICE 'ok parking_refuses_new_grants'; END;
+ EXCEPTION WHEN SQLSTATE 'AKR01' THEN RAISE NOTICE 'ok parking_refuses_new_grants'; END;
  BEGIN
   UPDATE parked_actor SET retained='{}' WHERE id=actor_;
   RAISE EXCEPTION 'retained snapshot changed';
@@ -1429,8 +1438,8 @@ BEGIN
   INSERT INTO parked_actor(id,parked_from,mode,parked_at,parked_by,retained)
   SELECT guest_,'guest','kept',statement_timestamp(),core_,
    (to_jsonb(g)-'id')||jsonb_build_object('handle',e.handle) FROM guest g JOIN entity e ON e.id=g.id WHERE g.id=guest_;
-  RAISE EXCEPTION 'guest retained';
- EXCEPTION WHEN check_violation THEN RAISE NOTICE 'ok parking_guest_kept_shape_refused'; END;
+  RAISE NOTICE 'ok parking_guest_kept_shape_admitted'; -- guests are always KEPT
+ END;
  BEGIN
   INSERT INTO parked_actor(id,parked_from,mode,parked_at,parked_by,retained)
    VALUES(core_,'service_actor','scrub',statement_timestamp(),core_,'{}');
@@ -3571,6 +3580,8 @@ BEGIN
  SELECT * INTO row_ FROM activity_projection('post.response.created.v1',fact_,42); id_:=row_.id;
  IF row_.subject_id<>response_ OR row_.scope_id<>root_ OR row_.root_id<>root_ OR row_.actor_id<>core_
   OR row_.created_at<>transaction_timestamp() OR row_.type<>'post-created' THEN RAISE EXCEPTION 'activity projection mapping'; END IF;
+ IF (SELECT subject_id FROM activity_projection('post.response.created.v1',fact_||'{"kind":"task"}',42)) IS DISTINCT FROM response_
+  THEN RAISE EXCEPTION 'published task response did not produce post-created activity'; END IF;
  IF (SELECT id FROM activity_projection('post.response.created.v1',fact_,42))<>id_
   OR (SELECT id FROM activity_projection('post.response.created.v1',fact_,43))=id_ THEN RAISE EXCEPTION 'activity original identity drift'; END IF;
  RAISE NOTICE 'ok activity_projection_identity_and_time_frozen';
@@ -4584,9 +4595,27 @@ BEGIN
            WHEN resource_type='document' AND actor_type=ROW('exact','guest')::authz_actor_selector
             AND role::text IN ('guest-contributor','guest-viewer') AND 'invite'=ANY(entry_modes)
            THEN 'PUBLIC_SHARE'::authz_privilege
+           WHEN resource_type='organization'
+            AND actor_type IN (ROW('exact','user')::authz_actor_selector,ROW('any',NULL)::authz_actor_selector)
+            AND role::text IN ('admin','associate','owner')
+           THEN 'PLATFORM_SUPPORT_ORG_MEMBERSHIP'::authz_privilege
            ELSE 'GRANT'::authz_privilege END)
+  OR (SELECT count(*) FROM credential_allowed_role WHERE resource_type='organization'
+      AND actor_type IN (ROW('exact','user')::authz_actor_selector,ROW('any',NULL)::authz_actor_selector)
+      AND role::text IN ('admin','associate','owner')
+      AND ((actor_type).mode='exact' OR max_holders=0)
+      AND grant_privilege=CASE WHEN role::text='associate' THEN 'ASSIGN'::authz_privilege
+                              ELSE 'PLATFORM_SUPPORT_ORG_MEMBERSHIP'::authz_privilege END)<>6
   OR (SELECT count(*) FROM credential_allowed_role WHERE resource_type='platform' AND revoke_privilege='PLATFORM_ROLES_ASSIGN')<>30
   OR (SELECT count(*) FROM credential_allowed_role WHERE resource_type='platform' AND revoke_privilege='FEATURE_ROLE_ASSIGN')<>12
  THEN RAISE EXCEPTION 'revoke privilege declarations diverged from their role contract'; END IF;
  RAISE NOTICE 'ok role_revoke_privilege_declared_per_row';
 END $$;
+
+-- Every kind a parking proof pair names admits that pair's transition mode.
+SELECT assert_ok('parking_proof_pairs_name_admitted_modes', NOT EXISTS (
+  SELECT FROM entity_type_config c
+  CROSS JOIN LATERAL jsonb_array_elements(c.options->'proof_pairs') p
+  CROSS JOIN LATERAL jsonb_array_elements_text(p->'parked_from') k
+  WHERE c.entity_type='parked_actor' AND p->>'transition' IN ('kept','scrub')
+    AND ((c.options->'modes'->k) ? (p->>'transition')) IS NOT TRUE));

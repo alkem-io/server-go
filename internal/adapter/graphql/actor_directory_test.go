@@ -199,11 +199,10 @@ func TestUserDirectoryOverHTTP(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT id FROM "user" WHERE email='spaces-reader@alkem.io'`).Scan(&service))
 	server := graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(),
 		Resolvers: &resolver.Resolver{Svc: &app.Services{ActorDirectory: &app.ActorDirectory{Repo: store, Reader: store}}}}), true, false)
-	// a user's location: city and country are READ_META leaves, an address line READ_USER_SETTINGS (the user type's
-	// read_field_privileges), so another registered user reads the first two only
+	// City, country and geocoded coordinates are READ_META leaves. The address line needs READ_USER_SETTINGS.
 	tx, err := f.pool.Begin(t.Context())
 	require.NoError(t, err)
-	_, err = tx.Exec(t.Context(), `UPDATE profile SET location='{"city":"Delft","country":"NL","addressLine1":"Hidden street 1"}' WHERE entity_id=$1`, created[0])
+	_, err = tx.Exec(t.Context(), `UPDATE profile SET location='{"city":"Delft","country":"NL","lat":52.01,"lng":4.36,"addressLine1":"Hidden street 1"}' WHERE entity_id=$1`, created[0])
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(t.Context()))
 	type answer struct {
@@ -248,7 +247,7 @@ func TestUserDirectoryOverHTTP(t *testing.T) {
 	}
 	require.Equal(t, created, ids, "creation order, the display-name substring")
 	require.Equal(t, "Directory Alpha", picked.Data.Actors.Edges[0].Node.About.DisplayName)
-	require.Equal(t, map[string]any{"city": "Delft", "country": "NL"}, picked.Data.Actors.Edges[0].Node.About.Location,
+	require.Equal(t, map[string]any{"city": "Delft", "country": "NL", "lat": 52.01, "lng": 4.36}, picked.Data.Actors.Edges[0].Node.About.Location,
 		"the address line needs READ_USER_SETTINGS")
 	require.Equal(t, 3, picked.Extensions.SQL, "the bound session, the listing and the faces")
 	all := ask(member, "")

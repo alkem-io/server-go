@@ -30,6 +30,7 @@ type PostGalleryItem struct {
 }
 
 type PostContributorsContent struct {
+	SelectedIDs    []uuid.UUID // ordered custom references, for an editor only
 	Settings       json.RawMessage
 	Entries        []PostContributor
 	Counts         []PostContributorCount
@@ -51,6 +52,7 @@ type PostContributorCount struct {
 // PostSpacesContent is a spaces post's collection: the admitted space ids in order, and whether a CUSTOM selection
 // withheld a space of the host's account from the reader.
 type PostSpacesContent struct {
+	SelectedIDs     []uuid.UUID // ordered custom references, for an editor only
 	Settings        json.RawMessage
 	Spaces          []uuid.UUID
 	HasHiddenSpaces bool
@@ -82,7 +84,7 @@ type PollChoice struct {
 	Value     string      `json:"value"`
 	SortOrder int         `json:"sort_order"`
 	Votes     int         `json:"votes"`
-	VoterIDs  []uuid.UUID `json:"voter_ids"`
+	VoterIDs  []uuid.UUID `json:"voter_ids"` // nil unless the reader may name voters
 }
 
 // PollOptionResult is one option as the reading actor may see it; nil means hidden.

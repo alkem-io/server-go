@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/99designs/gqlgen/graphql"
+
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
@@ -34,7 +36,13 @@ func (r *queryResolver) Notifications(ctx context.Context, categories []model.No
 	if err := mounted(r.Svc.Notifications); err != nil {
 		return nil, err
 	}
-	page, err := r.Svc.Notifications.Notifications(ctx, lowerCategories(categories), firstOr(first), after)
+	operation, nodes := graphql.GetOperationContext(ctx), connectionNodes(ctx)
+	page, err := r.Svc.Notifications.Notifications(ctx, firstOr(first), after, app.NotificationInboxQuery{
+		Categories:       lowerCategories(categories),
+		MessageText:      selectsField(operation, nodes, "messageText"),
+		MessageMediaKind: selectsField(operation, nodes, "messageMediaKind"),
+		Payload:          selectsField(operation, nodes, "payload"),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +211,13 @@ func notificationModel(row app.NotificationRow) (*model.Notification, error) {
 		ID: row.ID, Type: row.Type,
 		Category:  model.NotificationCategory(strings.ToUpper(row.Category)),
 		State:     model.NotificationState(strings.ToUpper(row.State)),
-		CreatedAt: row.CreatedAt, ReadAt: row.ReadAt,
+		CreatedAt: row.CreatedAt, ReadAt: row.ReadAt, MessageText: row.MessageText,
+	}
+	switch row.MessageMediaType {
+	case "image":
+		node.MessageMediaKind = new(model.NotificationMessageMediaKindImage)
+	case "file", "audio", "video":
+		node.MessageMediaKind = new(model.NotificationMessageMediaKindFile)
 	}
 	return node, decodeJSONValue(row.Payload, &node.Payload)
 }

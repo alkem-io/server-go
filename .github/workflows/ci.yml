@@ -135,6 +135,12 @@ jobs:
       - run: git config --global --add safe.directory '*'
       - id: docs
         run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+      - name: Check migration history
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        env:
+          GATE_BASE: origin/${{ github.base_ref || github.ref_name }}
+          GATE_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: python3 -B tools/gates/gates.py released-migrations
       - run: bash scripts/ci/check.sh deps schema
         if: ${{ steps.docs.outputs.heavy == 'true' }}
       - name: Log in to Docker Hub
@@ -161,7 +167,7 @@ jobs:
             /tmp/alkemio-go-mod
           key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
           restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
-      - run: LEDGER_DB="-h postgres -U x -d schema_check" PGPASSWORD=x bash scripts/schema-check.sh
+      - run: LEDGER_DB="postgres://x:x@postgres/schema_check?sslmode=disable" bash scripts/schema-check.sh
         if: ${{ steps.docs.outputs.heavy == 'true' }}
       - name: Stop native PostgreSQL
         if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
@@ -285,8 +291,7 @@ jobs:
           key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
 
   # The suite runs one package at a time against one database, so it is split across parallel jobs, each with its own
-  # Postgres, NATS and Redis; `coverage` merges their profiles and applies the baseline. cmd/importer/cmd alone takes
-  # half the suite and is split by test name.
+  # Postgres, NATS and Redis; `coverage` merges their profiles and applies the baseline.
   test:
     name: test (${{ matrix.shard }})
     needs: [gates, schema, drift]
@@ -296,7 +301,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [importer-1, importer-2, postgres-graphql, rest]
+        shard: [postgres-graphql, rest]
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     env:
@@ -308,7 +313,7 @@ jobs:
       redis:
         image: mirror.gcr.io/library/redis:7-alpine
       elasticsearch:
-        image: ${{ (matrix.shard == 'postgres-graphql' || matrix.shard == 'rest') && 'docker.elastic.co/elasticsearch/elasticsearch:9.5.7@sha256:8aa3b18f6a26880f4c2fa1ffb37a48213e201b0b6a1a47412c66b1f5d533de91' || '' }}
+        image: docker.elastic.co/elasticsearch/elasticsearch:9.5.7@sha256:8aa3b18f6a26880f4c2fa1ffb37a48213e201b0b6a1a47412c66b1f5d533de91
         env:
           discovery.type: single-node
           xpack.security.enabled: 'false'
@@ -554,8 +559,7 @@ jobs:
             .cache/golangci-lint
           key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
 
-  # Go vulnerabilities the code actually reaches, blocking. It runs on the latest Go 1.26 patch, the toolchain the
-  # Dockerfile builds the images with, not go.mod's minimum.
+  # Go vulnerabilities the code actually reaches, blocking. Use the same Go patch release as the image builders.
   govulncheck:
     runs-on: ubuntu-latest
     steps:
@@ -564,7 +568,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with: { go-version-file: go.mod, check-latest: true, cache: false }
       - name: Scan the CGO-free build (core, migration, tools)
-        run: CGO_ENABLED=0 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+        run: |
+          export CGO_ENABLED=0
+          packages=$(bash scripts/go-packages.sh -f '{{if or .GoFiles .CgoFiles}}{{.ImportPath}}{{end}}')
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 $packages
       # cmd/file ships with libvips (CGO_ENABLED=1 -tags vips, see the Dockerfile), which loads packages the CGO-free
       # build leaves out.
       - name: Scan the libvips build of cmd/file

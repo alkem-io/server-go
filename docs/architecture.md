@@ -21,14 +21,13 @@ three are run-to-completion tools.
 | `file` | `alkemio-file` | `cmd/file` | File: blob upload and download, image normalization, previews, PDF rendering, WOPI, the signing trust gateway |
 | `collaboration` | `alkemio-collaboration` | `cmd/collaboration/cmd/server` | Collaboration: Yjs co-editing of whiteboards and memos over WebSocket |
 | `migration` | `alkemio-migrate` | `cmd/tools/migrate` | Applies the embedded database migrations |
-| `importer` | `alkemio-importer` | `cmd/importer/cmd` | Offline, single-use load of data from the previous Alkemio platform |
 | `kratos-capture` | `kratos-capture` | `cmd/kratos-capture` | Installs and verifies the identity-change capture in the Kratos database |
 
 Build properties that matter when changing the Dockerfile:
 
 - Core, Collaboration, the migrator and `kratos-capture` are pure Go (`CGO_ENABLED=0`) and
   are cross-compiled on the build host.
-- File and the importer are built with CGO and the `vips,musl` build tags because they link
+- File is built with CGO and the `vips,musl` build tags because it links
   libvips for image processing. Their runtime image carries the libvips packages. A build
   without the `vips` tag compiles (`internal/adapter/imaging/stub.go`) and stores images as
   received.
@@ -338,28 +337,27 @@ development file.
 
 ## Code generation
 
-Five generators produce committed code. `make generate` runs them in dependency order and
+Six generators produce committed code. `make generate` runs them in dependency order and
 `make drift-checks` fails when a committed output is stale.
 
 | Step | Command | Input | Output |
 | --- | --- | --- | --- |
-| 1 | `make gen-migration` | `db/schema.sql` and the row files under `db/seed/` | The seed section of `db/schema.sql`; `migrations/0001_initial.up.sql` and `.down.sql` |
+| 1 | `make gen-migration` | `db/schema.sql` and the row files under `db/seed/` | The seed section of `db/schema.sql` and the bootstrap catalogue |
 | 2 | `make gen-registry` | The same row files | `internal/kind/registry.gen.go` |
-| 3 | `make gen-connections` | `cmd/tools/gen-connections/manifest.txt` | `internal/adapter/graphql/schema/connections.gen.graphql` |
-| 4 | `make sqlc` | `migrations/` (schema) and `internal/adapter/postgres/queries/*.sql` | `internal/adapter/postgres/sqlc/` |
-| 5 | `make gqlgen` | `internal/adapter/graphql/schema/*.graphql` and `gqlgen.yml` | `internal/adapter/graphql/generated/generated.go`, `model/models_gen.go` |
+| 3 | `make gen-privileges` | The `authz_privilege` enum in `db/schema.sql` | `internal/domain/credential/privilege.gen.go` |
+| 4 | `make gen-connections` | `cmd/tools/gen-connections/manifest.txt` | `internal/adapter/graphql/schema/connections.gen.graphql` |
+| 5 | `make sqlc` | `migrations/` (schema) and `internal/adapter/postgres/queries/*.sql` | `internal/adapter/postgres/sqlc/` |
+| 6 | `make gqlgen` | `internal/adapter/graphql/schema/*.graphql` and `gqlgen.yml` | `internal/adapter/graphql/generated/generated.go`, `model/models_gen.go` |
 
 How the steps connect:
 
 - **Schema to migration.** `db/schema.sql` is the source. `gen-migration` renders the
-  declaration rows from the TSV files in `db/seed/` into a marked section of that file,
-  then writes the whole file out as the single initial migration. The migration therefore
-  contains the schema, the authorization rules and the other declaration rows. Do not edit
-  `migrations/0001_initial.up.sql` by hand.
+  declaration rows from the TSV files in `db/seed/` into a marked section of that file.
+  A new numbered migration carries each schema or declaration change to existing databases.
 - **Migration to database.** The `migrations` package embeds the SQL files and stamps the
   database with a fingerprint that digests every migration body. The migrator applies
-  missing versions; Core compares the stamp with its embedded fingerprint and refuses to
-  start on a mismatch. `make migrate-down` and `make migrate-create` are refused.
+  missing versions in order, committing each body, fingerprint and version row together.
+  Core compares the stamp with its embedded fingerprint and refuses to start on a mismatch.
 - **Migration to sqlc.** `sqlc.yaml` parses the schema from `migrations/`, so the queries
   are type-checked against exactly what a database contains. `make sqlc` first expands the
   page-read templates in `internal/adapter/postgres/page_queries/` into `queries/`
@@ -369,10 +367,16 @@ How the steps connect:
   `tools/gqlgen`. Resolvers are hand-written: `resolver.Resolver` must satisfy the
   generated `ResolverRoot` interface, so a schema change without a resolver is a compile
   error.
+- **Enum to privileges.** `gen-privileges` writes one accessor function per label of the
+  `authz_privilege` enum (`credential.PrivilegeRead()` returns `READ`). The `credential.Privilege`
+  type's field is unexported, so the guard (`Guard.CheckPrivilege`, `CheckPrivileges`,
+  `checkVisibleAction`) accepts only a value from an accessor, or a label decoded by
+  `credential.ParsePrivilege`; a privilege the schema does not declare does not compile, and
+  because the accessors are functions rather than variables no caller can reassign one.
 
-To change the schema: edit `db/schema.sql` or a row file under `db/seed/`, run
-`make generate`, and recreate the development database, because the initial migration is
-regenerated rather than extended. `make check-gates`, `make schema-check` and `make test`
+To change the schema, edit `db/schema.sql` or a row file under `db/seed/`, add a migration,
+run `make generate`, and run `make migrate-up` on the development database. `make check-gates`,
+`make schema-check` and `make test`
 (which needs `DATABASE_URL`, `NATS_URL` and `REDIS_ADDR`) verify the result.
 
 ## Where to find things

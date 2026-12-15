@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/credential"
@@ -109,7 +108,7 @@ func planResponse(ctx context.Context, tx MembershipTx, id uuid.UUID, event, exp
 			offered = step
 		}
 	}
-	privilege := cmp.Or(offered.Privilege, credential.PrivilegeRead) // an unavailable event is refused only to a reader
+	privilege := cmp.Or(offered.Privilege, credential.PrivilegeRead().String()) // an unavailable event is refused only to a reader
 	if err := requireDemands(ctx, tx, id, privilege); err != nil {
 		return nil, err
 	}
@@ -219,10 +218,6 @@ func runEffect(ctx context.Context, tx MembershipTx, request *MembershipRequestR
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(withheld, func(w kind.WithheldRole) bool { return w.Reason == kind.StandingUnverified }) {
-		RequestLogger(ctx).Warn("placeholder hit", zap.String("marker", "placeholder"), zap.String("site", "authz_holders"),
-			zap.String("detail", "standing_lost unverified"), zap.String("requestID", request.ID.String()))
-	}
 	if err := settle(ctx, tx, request, handler.State(), completion.To, withheld); err != nil {
 		return err
 	}
@@ -272,6 +267,10 @@ func (fx *membershipEffects) Grant(ctx context.Context, req kind.MembershipReque
 	return fx.grant(ctx, req, req.Resource, role, "")
 }
 
+func (fx *membershipEffects) OffererCanInvite(ctx context.Context, resource, offerer uuid.UUID) (bool, error) {
+	return fx.tx.MembershipRoles().OffererCanInvite(ctx, resource, offerer)
+}
+
 func (fx *membershipEffects) grant(ctx context.Context, req kind.MembershipRequest, resource uuid.UUID, role, mode string) error {
 	if err := AdmitMembershipGrants(ctx, fx.tx, req.Actor, req.ID, role, MembershipPlacement{resource, mode}); err != nil {
 		return err
@@ -291,14 +290,14 @@ func (fx *membershipEffects) grant(ctx context.Context, req kind.MembershipReque
 	return nil
 }
 
-// joinedFacts writes member.joined.v1 for every resource whose entry role the actor gained:
-// origin invitation with the request for an accepted invitation, direct for an approved application.
+// joinedFacts writes member.joined.v1 for each entry-role gain. Only the invited space replaces its
+// general join notice with an invitation response. Any ancestors joined as a prerequisite announce a direct join.
 func (fx *membershipEffects) joinedFacts(ctx context.Context, request *MembershipRequestRecord) error {
-	origin := "direct"
-	if request.Kind == "membership_invitation" {
-		origin = "invitation"
-	}
 	for _, resource := range fx.order {
+		origin := "direct"
+		if request.Kind == "membership_invitation" && resource == request.Resource {
+			origin = "invitation"
+		}
 		roles := fx.joined[resource]
 		if !slices.Contains(roles, fx.entryRole) {
 			continue

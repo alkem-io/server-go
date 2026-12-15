@@ -32,7 +32,7 @@ func TestCoreMaterializesSubspaceActivityFromGraphQLThroughJetStream(t *testing.
 	source := pgscope.New(pool)
 	store := postgres.NewStore(source, config.DefaultCorePolicy())
 	const outboxKind, activityKind = "activity.subspace.created.v1", "subspace-created"
-	cfg := &config.Config{CapabilityConsumerBackoff: []time.Duration{time.Second}}
+	cfg := &config.Config{CapabilityConsumerBackoff: []time.Duration{30 * time.Second}}
 	cfg.Bootstrap.DefaultFlowStates = []string{"Backlog", "Done"}
 	cfg.Public.KratosPublicBaseURL = "https://example.test/ory/kratos/public"
 	cfg.Public.Boot.AuthProviders = []string{}
@@ -50,8 +50,6 @@ func TestCoreMaterializesSubspaceActivityFromGraphQLThroughJetStream(t *testing.
 	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT (create_user_graph(NULL,'activity-witness@example.test','Activity','Witness','Activity witness')->>'user_id')::uuid`).Scan(&actor))
 	require.NoError(t, services.SpaceCreate.AssignRole(system, services.CoreServiceActor, actor, parent, "member"))
-	_, err = pool.Exec(ctx, `SELECT setval(pg_get_serial_sequence('outbox','id'),('x'||substr(md5($1::text),1,12))::bit(48)::bigint*1000+1,false)`, actor.String())
-	require.NoError(t, err)
 	handler := graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
 		Resolvers: &resolver.Resolver{Svc: services.Services}, Directives: resolver.Directives(),
 	}), false, false)
@@ -74,12 +72,13 @@ func TestCoreMaterializesSubspaceActivityFromGraphQLThroughJetStream(t *testing.
 	require.Empty(t, public.Errors)
 	require.JSONEq(t, `{"config":{"pointers":{"guidanceVirtualContributor":"`+guidance.String()+`"}}}`, string(public.Data))
 
-	url := config.IntegrationNATSURL()
-	require.NotEmpty(t, url, "NATS_URL required")
-	require.NoError(t, serveWithOutbox(system, store, services.outbox, testBroker(t, url), logger, func(ctx context.Context) error {
+	createChild := func(ctx context.Context, name string) uuid.UUID {
+		t.Helper()
 		payload, err := json.Marshal(map[string]any{"query": `mutation($input:CreateSpaceInput!){createSpace(input:$input){node{id}}}`,
 			"variables": map[string]any{"input": map[string]any{"parent": parent,
-				"blueprint": json.RawMessage(`{"v":1,"root":"s","nodes":[{"key":"s","parent":null,"type":"space","profile":{"display_name":"Activity child"}}]}`)}}})
+				"blueprint": map[string]any{"v": 1, "root": "s", "nodes": []any{
+					map[string]any{"key": "s", "parent": nil, "type": "space", "profile": map[string]any{"display_name": name}},
+				}}}}})
 		require.NoError(t, err)
 		response := post(ctx, payload)
 		var creation struct {
@@ -92,6 +91,25 @@ func TestCoreMaterializesSubspaceActivityFromGraphQLThroughJetStream(t *testing.
 		require.Empty(t, creation.Errors)
 		child := creation.Data.CreateSpace.Node.ID
 		require.NotEqual(t, uuid.Nil, child)
+		return child
+	}
+
+	// Simulate a publish whose database write-back was lost. This activity kind has no broker TTL.
+	stale := createChild(ctx, "Expired activity child")
+	var delivery app.OutboxMessage
+	require.NoError(t, pool.QueryRow(ctx, `UPDATE outbox SET created_at=now()-interval '8 days' WHERE kind=$1 AND aggregate_id=$2
+ RETURNING id,kind,aggregate_id,payload,created_at,redelivery`, outboxKind, stale).Scan(
+		&delivery.ID, &delivery.Kind, &delivery.AggregateID, &delivery.Payload, &delivery.CreatedAt, &delivery.Redelivery))
+	broker := testBroker(t, runtimeStartupNATS(t))
+	require.NoError(t, broker.Publish(ctx, delivery))
+	_, err = store.PublishBatch(system, 100, broker.Publish)
+	require.NoError(t, err)
+	var abandoned bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM outbox WHERE id=$1)`, delivery.ID).Scan(&abandoned))
+	require.True(t, abandoned, "the relay abandons the expired unpublished source")
+
+	require.NoError(t, serveWithOutbox(system, store, services.outbox, broker, logger, func(ctx context.Context) error {
+		child := createChild(ctx, "Activity child")
 		var fact int
 		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind=$1 AND aggregate_id=$2`, outboxKind, child).Scan(&fact))
 		require.Equal(t, 1, fact)
@@ -102,7 +120,7 @@ func TestCoreMaterializesSubspaceActivityFromGraphQLThroughJetStream(t *testing.
 				assert.Equal(c, 1, count)
 			}
 		}, 8*time.Second, 25*time.Millisecond)
-		payload, err = json.Marshal(map[string]any{"query": `query($parent:UUID!,$types:[String!]){activity(space:$parent,mine:true,types:$types){edges{node{subject{id}}}}}`,
+		payload, err := json.Marshal(map[string]any{"query": `query($parent:UUID!,$types:[String!]){activity(space:$parent,mine:true,types:$types){edges{node{subject{id}}}}}`,
 			"variables": map[string]any{"parent": parent, "types": []string{activityKind}}})
 		require.NoError(t, err)
 		var feed struct {

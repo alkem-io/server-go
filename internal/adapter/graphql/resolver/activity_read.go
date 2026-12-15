@@ -25,8 +25,10 @@ func (r *queryResolver) activityConnection(ctx context.Context, q app.ActivityQu
 	if err := mounted(r.Svc.ActivityRead); err != nil {
 		return nil, err
 	}
-	q.Total = selectsField(graphql.GetOperationContext(ctx), graphql.GetFieldContext(ctx).Field.Selections, "totalCount")
-	page, err := r.Svc.ActivityRead.Page(ctx, q, activitySelection(ctx, connectionNodes(ctx)), firstOr(first), after)
+	operation, nodes := graphql.GetOperationContext(ctx), connectionNodes(ctx)
+	q.Total = selectsField(operation, graphql.GetFieldContext(ctx).Field.Selections, "totalCount")
+	q.MessageText = selectsField(operation, nodes, "messageText")
+	page, err := r.Svc.ActivityRead.Page(ctx, q, activitySelection(ctx, nodes), firstOr(first), after)
 	if err != nil {
 		return nil, err
 	}
@@ -45,16 +47,22 @@ func (r *queryResolver) activityConnection(ctx context.Context, q app.ActivityQu
 func activitySelection(ctx context.Context, nodes ast.SelectionSet) app.SpaceSelection {
 	operation := graphql.GetOperationContext(ctx)
 	var references ast.SelectionSet
+	parentPost := false
 	for _, field := range graphql.CollectFields(operation, nodes, []string{"Activity"}) {
 		switch field.Name {
 		case "actor", "space", "subject":
 			references = append(references, field.Selections...)
+		case "parentPost":
+			references = append(references, field.Selections...)
+			parentPost = true
 		}
 	}
 	if len(references) == 0 {
 		return app.SpaceSelection{}
 	}
-	return nodeSelection(operation, references)
+	selection := nodeSelection(operation, references)
+	selection.Parents = selection.Parents || parentPost // the subject document's post is its parent
+	return selection
 }
 
 func activityModel(row app.ActivityRow, headers map[uuid.UUID]*app.NodeHeader) (*model.Activity, error) {
@@ -62,9 +70,16 @@ func activityModel(row app.ActivityRow, headers map[uuid.UUID]*app.NodeHeader) (
 	if err != nil {
 		return nil, err
 	}
-	node := &model.Activity{ID: row.ID, Type: row.Type, CreatedAt: row.CreatedAt, Payload: map[string]any{}, Subject: subject}
+	node := &model.Activity{ID: row.ID, Type: row.Type, CreatedAt: row.CreatedAt, Payload: map[string]any{}, MessageText: row.MessageText, Subject: subject}
 	node.Space = activitySpaceRef(row.ScopeID, headers)
 	node.Actor = activityActorRef(row.ActorID, headers)
+	if h := headers[row.SubjectID]; h != nil && h.Type == "document" && h.ParentID != nil {
+		if parent := headers[*h.ParentID]; parent != nil && parent.Type == "post" {
+			if node.ParentPost, err = bootPost(parent, headers); err != nil { // answered on its own READ, else null
+				return nil, err
+			}
+		}
+	}
 	return node, decodeJSONValue(row.Payload, &node.Payload)
 }
 

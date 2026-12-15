@@ -145,3 +145,33 @@ func TestAuthRequiresActorAdmissionForVerifiedCredentials(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, response.Code)
 	require.Equal(t, "5", response.Header().Get("Retry-After"))
 }
+
+// A store failure is logged with the store's authored text; a request whose client left is not a store failure.
+func TestAuthSessionFailureNamesTheStoreAndIgnoresCancellation(t *testing.T) {
+	sc := &SessionConfig{CookieName: "admission-session", Key: []byte(uuid.NewString()), IdleTTL: time.Hour,
+		Store: admissionSessionStore{err: logging.Diagnostic("redis session read").Wrap(errors.New("dial tcp 10.0.0.1:6379: refused"))}}
+	for _, cancelled := range []bool{false, true} {
+		core, logs := observer.New(zap.WarnLevel)
+		handler := Auth(AuthConfig{Session: sc}, zap.New(core), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Fatal("unadmitted operation")
+		}))
+		ctx, cancel := context.WithCancel(t.Context())
+		if cancelled {
+			cancel()
+		}
+		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/internal/forward-auth/app", nil)
+		request.Header.Set("Cookie", sc.CookieName+"="+SignSession("valid", sc.Key))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		cancel()
+		if cancelled {
+			require.Equal(t, StatusClientClosedRequest, response.Code)
+			require.Empty(t, logs.All())
+			continue
+		}
+		require.Equal(t, http.StatusServiceUnavailable, response.Code)
+		warnings := logs.FilterMessage("session store unavailable").All()
+		require.Len(t, warnings, 1)
+		require.Equal(t, "redis session read", warnings[0].ContextMap()["error"])
+	}
+}

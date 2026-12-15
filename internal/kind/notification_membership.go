@@ -1,6 +1,7 @@
 package kind
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -42,7 +43,7 @@ type membershipRender func(membershipNoticeSource, string, map[uuid.UUID]Notific
 func init() {
 	registerMembership("membership_requested", onMembership("space", "", "inbound", "", membershipAdmins), requestCopy("membership_requested", "admin", "New application for {scope}", "A new application has been submitted"))
 	registerMembership("member_joined", onMembership("space", "", "", "direct", func(s membershipNoticeSource) NotificationAudience {
-		return recipientsAt(s.Scope, "admin").users().exceptPush(s.Target)
+		return recipientsAt(s.Scope, "admin").users().except(s.Attribution.Effective).exceptPush(s.Target)
 	}), requestCopy("member_joined", "admin", "New member in {scope}", "{target} joined your space"))
 	registerMembership("organization_associate_application", onMembership("organization", "", "inbound", "", associateAdmins),
 		requestCopy("organization_associate_application", "admin", "{target} applied to associate", "{target} applied to associate with your organisation"))
@@ -54,7 +55,7 @@ func init() {
 		requestCopy("user_membership_organization_associate_invitation_received", "", "Invitation to associate with {scope}", "You have been invited to associate with an organisation"))
 	registerMembership("vc_invited", onMembership("space", "virtual_contributor", "outbound", "", func(s membershipNoticeSource) NotificationAudience {
 		return recipientsAt(s.TargetParent, "admin").users().exceptPush(s.Attribution.Effective)
-	}), requestCopy("vc_invited", "", "Invitation to {scope}", "{target} has been invited to join a space"))
+	}), requestCopy("vc_invited", "", "New VC invitation", "A virtual contributor has been invited to {scope}"))
 	registerMembership("organization_invited_to_space", invitedOrganization, organizationInvitationCopy)
 	registerMembership("user_membership_space_community_joined", spaceMembershipRecipient, spaceMembershipCopy)
 	registerMembership("user_membership_organization_associate_application_decided",
@@ -226,7 +227,7 @@ func spaceMembershipCopy(s membershipNoticeSource, origin string, faces map[uuid
 }
 
 func spaceInvitationAdmins(s membershipNoticeSource) NotificationAudience {
-	return membershipAdmins(s).when(s.ResourceType == "space" && s.State != "" &&
+	return recipientsAt(s.Scope, "admin").users().except(s.Attribution.Effective).when(s.ResourceType == "space" && s.State != "" &&
 		s.membershipNoticeFact.RequestKind == "membership_invitation" &&
 		(s.TargetType == "user" || s.TargetType == "organization" || s.TargetType == "virtual_contributor" && s.State == "rejected"))
 }
@@ -242,6 +243,11 @@ func spaceInvitationOutcomeCopy(s membershipNoticeSource, origin string, faces m
 	}
 }
 
+var membershipDecisionLabels = map[string]struct{ action, outcome string }{
+	"rejected": {action: "declined", outcome: "declined"},
+	"approved": {action: "approved", outcome: "accepted"},
+}
+
 func decisionCopy(email, suffix string) membershipRender {
 	return func(s membershipNoticeSource, origin string, faces map[uuid.UUID]NotificationFace) (NotificationRenderer, error) {
 		resource, target, fact, source := s.Scope, s.Target, s.membershipNoticeFact, s.MembershipNotificationSource
@@ -249,13 +255,18 @@ func decisionCopy(email, suffix string) membershipRender {
 		if scope.DisplayName == "" || recipient.DisplayName == "" {
 			return nil, ErrNotificationSourceRemoved
 		}
-		outcome := fact.State
-		if outcome == "rejected" {
-			outcome = "declined"
-		}
+		labels := membershipDecisionLabels[fact.State]
+		outcome := cmp.Or(labels.action, fact.State)
 		path := scope.Path + suffix
 		content := liveNoticeMail{noticeCopy: noticeCopy{Subject: scope, Author: author, Action: outcome,
 			SubjectURL: origin + path, AuthorURL: origin + author.Path}, Scope: scope, Target: recipient}
+		switch {
+		case fact.RequestKind == "membership_invitation", fact.RequestKind == "membership_application":
+			content.Outcome = cmp.Or(labels.outcome, outcome)
+		case fact.Origin == "direct" && source.RequestKind == "membership_application" && source.RequestState == "approved":
+			// Joining via an approved application also publishes a membership entry fact.
+			content.Outcome = "accepted"
+		}
 		for _, role := range fact.Withheld {
 			content.Withheld = append(content.Withheld, titleCase(role.Role))
 		}
@@ -263,13 +274,24 @@ func decisionCopy(email, suffix string) membershipRender {
 		if fact.Request != nil {
 			refs["requests"] = []uuid.UUID{*fact.Request}
 		}
-		title := "Membership update"
-		if outcome != "" {
-			title = "Membership " + outcome
+		title, body := "Membership update", scope.DisplayName
+		switch email {
+		case "space_joined":
+			title, body = "Welcome to "+scope.DisplayName, "You are now a member of "+scope.DisplayName
+		case "space_application_declined":
+			title, body = "Application declined", "Your application was declined"
+		case "associate_application_decided":
+			title = "Your application to " + scope.DisplayName + " was " + outcome
+			body = "Your application to associate with " + scope.DisplayName + " was " + outcome
+		case "associate_invitation_decided":
+			title = recipient.DisplayName + " " + outcome + " the invitation to associate"
+			body = recipient.DisplayName + " " + outcome + " an invitation to associate with your organisation"
+		case "user_invitation_decided", "organization_invitation_decided":
+			title = "Invitation " + outcome
+			body = recipient.DisplayName + " " + outcome + " the invitation to join " + scope.DisplayName
+		case "vc_invitation_declined":
+			title, body = "Invitation declined", "A virtual contributor invitation was declined in "+scope.DisplayName
 		}
-		if email == "space_joined" {
-			title = "Welcome to " + scope.DisplayName
-		}
-		return renderLiveNotice(origin, liveNotice{title, scope.DisplayName, path, email}, content, refs), nil
+		return renderLiveNotice(origin, liveNotice{title, body, path, email}, content, refs), nil
 	}
 }

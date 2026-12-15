@@ -107,10 +107,10 @@ WITH due AS MATERIALIZED (
 ), deleted AS (
     DELETE FROM outbox o USING due d
     WHERE o.id=d.id AND o.redelivery=d.redelivery AND o.published_at IS NOT NULL
-    RETURNING o.id,o.redelivery,o.kind,o.aggregate_id,o.payload,o.created_at,o.correlation_id,
+    RETURNING o.id,o.redelivery,o.kind,o.aggregate_id,o.payload,o.created_at,o.correlation_id,o.trace_parent,
               (d.notification_intake AND NOT o.notification_intake_complete) OR d.unverified AS abandoned
 )
-SELECT id,redelivery,kind,aggregate_id,payload,created_at,correlation_id FROM deleted
+SELECT id,redelivery,kind,aggregate_id,payload,created_at,correlation_id,trace_parent FROM deleted
 WHERE abandoned
 `
 
@@ -129,6 +129,7 @@ type ExpirePublishedOutboxRow struct {
 	Payload       []byte
 	CreatedAt     time.Time
 	CorrelationID *uuid.UUID
+	TraceParent   *string
 }
 
 func (q *Queries) ExpirePublishedOutbox(ctx context.Context, arg ExpirePublishedOutboxParams) ([]ExpirePublishedOutboxRow, error) {
@@ -153,6 +154,7 @@ func (q *Queries) ExpirePublishedOutbox(ctx context.Context, arg ExpirePublished
 			&i.Payload,
 			&i.CreatedAt,
 			&i.CorrelationID,
+			&i.TraceParent,
 		); err != nil {
 			return nil, err
 		}
@@ -190,10 +192,11 @@ func (q *Queries) InsertDeadLetter(ctx context.Context, arg InsertDeadLetterPara
 }
 
 const InsertOutbox = `-- name: InsertOutbox :exec
-INSERT INTO outbox(kind, aggregate_id, payload, correlation_id)
+INSERT INTO outbox(kind, aggregate_id, payload, correlation_id, trace_parent)
 SELECT ($1::text[])[event.position::int],event.aggregate_id,
-       ($2::jsonb[])[event.position::int],$3::uuid
-FROM unnest($4::uuid[]) WITH ORDINALITY AS event(aggregate_id,position)
+       ($2::jsonb[])[event.position::int],$3::uuid,
+       $4::text
+FROM unnest($5::uuid[]) WITH ORDINALITY AS event(aggregate_id,position)
 ORDER BY event.position
 `
 
@@ -201,6 +204,7 @@ type InsertOutboxParams struct {
 	Kinds         []string
 	Payloads      [][]byte
 	CorrelationID *uuid.UUID
+	TraceParent   *string
 	Subjects      []uuid.UUID
 }
 
@@ -209,6 +213,7 @@ func (q *Queries) InsertOutbox(ctx context.Context, arg InsertOutboxParams) erro
 		arg.Kinds,
 		arg.Payloads,
 		arg.CorrelationID,
+		arg.TraceParent,
 		arg.Subjects,
 	)
 	return err
@@ -259,7 +264,7 @@ func (q *Queries) MarkOutboxPublished(ctx context.Context, arg MarkOutboxPublish
 }
 
 const PendingOutbox = `-- name: PendingOutbox :many
-SELECT id, redelivery, kind, aggregate_id, payload, created_at, correlation_id
+SELECT id, redelivery, kind, aggregate_id, payload, created_at, correlation_id, trace_parent
 FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT $1
 `
 
@@ -271,6 +276,7 @@ type PendingOutboxRow struct {
 	Payload       []byte
 	CreatedAt     time.Time
 	CorrelationID *uuid.UUID
+	TraceParent   *string
 }
 
 func (q *Queries) PendingOutbox(ctx context.Context, limit int32) ([]PendingOutboxRow, error) {
@@ -290,6 +296,7 @@ func (q *Queries) PendingOutbox(ctx context.Context, limit int32) ([]PendingOutb
 			&i.Payload,
 			&i.CreatedAt,
 			&i.CorrelationID,
+			&i.TraceParent,
 		); err != nil {
 			return nil, err
 		}

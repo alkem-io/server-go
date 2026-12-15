@@ -19,6 +19,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
@@ -105,12 +106,17 @@ func TestJoinSpaceOverHTTP(t *testing.T) {
 	require.Empty(t, visible.Errors)
 	require.JSONEq(t, fmt.Sprintf(`{"node":{"id":%q}}`, bottom), string(visible.Data))
 	denied := read(actor, bottom)
-	require.Equal(t, "NOT_FOUND", denied.code(t))
-	require.Equal(t, denied.code(t), f.do(t, actor, doc, args).code(t))
-	require.NotContains(t, string(denied.Data), "displayName")
+	require.Empty(t, denied.Errors)
+	require.JSONEq(t, `{"node":{"membership":{"wouldJoin":[]}}}`, string(denied.Data))
+	require.Equal(t, "NOT_FOUND", f.do(t, actor, doc, args).code(t))
 	membershipSpaceFacts(t, f, bottom, `{"membership_policy":"open"}`)
 	membershipSpaceFacts(t, f, sub, `{"subspace_invites":false}`)
-	require.NotEmpty(t, read(actor, bottom).Errors, "a readable target still refuses a blocked placement")
+	blockedAncestor := f.do(t, actor, `query($space:UUID!){node(id:$space){... on Space{
+	  can{join} membership{wouldJoin{displayName url}}
+	}}}`, map[string]any{"space": bottom})
+	require.Empty(t, blockedAncestor.Errors)
+	require.JSONEq(t, `{"node":{"can":{"join":false},"membership":{"wouldJoin":[]}}}`, string(blockedAncestor.Data))
+	require.Equal(t, "NOT_FOUND", f.do(t, actor, doc, args).code(t))
 	membershipSpaceFacts(t, f, sub, `{"subspace_invites":true}`)
 	proposed := read(actor, bottom)
 	require.Empty(t, proposed.Errors)
@@ -257,7 +263,7 @@ func TestApplicationOverHTTP(t *testing.T) {
 		org, `{"description":"About you","questions":[{"question":"Goal","explanation":"","required":true,"max_length":4,"sort_order":0}]}`, f.admin)
 	require.NoError(t, err)
 	args["target"] = org
-	require.Contains(t, f.do(t, actor, doc, args).Errors[0].Message, "applicationForm.questions[0]")
+	require.Equal(t, "FORM_ANSWER_REQUIRED", f.do(t, actor, doc, args).code(t))
 	answer := map[string]any{"question": "Goal", "sort_order": 0, "value": "Testing"}
 	args["answers"] = []any{answer}
 	require.Contains(t, f.do(t, actor, doc, args).Errors[0].Message, "answers[0].value")
@@ -518,7 +524,7 @@ func TestRawCapabilitySetsOverHTTP(t *testing.T) {
 	org := inviteOrganization(t, f.pool, uuid.Nil, "W6 capability organization")
 	membershipSpaceFacts(t, f, f.space, `{"parent_rights_policy":"inherit","membership_policy":"open"}`)
 	const doc = `query($id:UUID!){node(id:$id){... on Space{can{privileges}} ... on Organization{can{privileges}}}}`
-	privileges := []string{"READ", "APPLY", "ASSIGN", "ASSIGN_VC_FROM_ACCOUNT"}
+	privileges := []credential.Privilege{credential.PrivilegeRead(), credential.PrivilegeApply(), credential.PrivilegeAssign(), credential.PrivilegeAssignVcFromAccount()}
 	for _, pair := range [][2]uuid.UUID{{f.admin, f.space}, {actor, f.space}, {actor, org}} {
 		ctx := app.WithActor(t.Context(), app.ActorContext{Requester: pair[0], Effective: pair[0]})
 		verdicts, err := f.store.Credentials().Decide(ctx, pair[0], []uuid.UUID{pair[1]}, privileges)
@@ -537,9 +543,9 @@ func TestRawCapabilitySetsOverHTTP(t *testing.T) {
 		require.Contains(t, result.Node.Can.Privileges, "READ")
 		for i, privilege := range privileges {
 			if verdicts[i] {
-				require.Contains(t, result.Node.Can.Privileges, privilege)
+				require.Contains(t, result.Node.Can.Privileges, privilege.String())
 			} else {
-				require.NotContains(t, result.Node.Can.Privileges, privilege)
+				require.NotContains(t, result.Node.Can.Privileges, privilege.String())
 			}
 		}
 	}

@@ -151,7 +151,7 @@ All sends go through `NativeMessageService` (`internal/app/native_message_write.
 1. The caller must be an authenticated actor with a verified message identity (a Matrix device, or a trusted server-side sender). Anonymous actors cannot write.
 2. The client transaction ID is required. It yields the row's `dedupe_key`, and a hash of the request is stored beside it; a retry with the same request returns the original event ID, and the same transaction ID with a different request is refused.
 3. Admission, insert, room summary update and any outbox rows (notifications, activity) commit together.
-4. The stored event, rendered as a client would receive it, may not exceed 65,536 bytes; a larger event rolls the write back (`M_TOO_LARGE`).
+4. The stored event, rendered as a client would receive it, may not exceed 65,536 bytes; a larger event rolls the write back (`M_TOO_LARGE`). In comment rooms, user-authored text, captions, replies and edits also have a 2,000-character limit (`M_INVALID_PARAM`). This uses the composer's UTF-16 count and counts each mention by its displayed label.
 5. An insert trigger issues `pg_notify('native_stream', room)` so waiting syncs wake on commit.
 
 ### Replies, threads and edits
@@ -170,7 +170,9 @@ A `redaction` record points at its target. An insert trigger then strips the pay
 
 ### Mentions
 
-`text`, `media` and `replace` payloads may declare mentions: a list of actor UUIDs and a room-wide flag. The kinds of actor that can be mentioned are set by `matrix.mentionable_actor_kinds` in `alkemio.yml`. The GraphQL query `mentionCandidates(room, prefix, …)` returns the actors eligible to read a room, filtered by name prefix, for a client's autocomplete.
+`text`, `media` and `replace` payloads may declare mentions: a list of actor UUIDs and a room-wide flag. The kinds of actor that can be mentioned are set by `matrix.mentionable_actor_kinds` in `alkemio.yml`. The GraphQL query `mentionCandidates(room, prefix, …)` returns the actors eligible to read a room, filtered by name prefix, for a client's autocomplete. For a space's comment room, the nearest private space in its ancestry further limits suggestions to its current members. Open space trees and rooms outside spaces use the room-read scope.
+
+Mentioning someone in a group chat follows the usual unread-chat digest. It sends no separate mention email, inbox notice or push.
 
 ## Attachments
 

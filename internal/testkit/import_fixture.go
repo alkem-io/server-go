@@ -18,8 +18,9 @@ import (
 )
 
 type PublicImportFixture struct {
-	Source, Target            *pgxpool.Pool
+	Source, Target, Kratos    *pgxpool.Pool
 	Root, Dir, Binary, Output string
+	KratosDSN                 string
 	Users                     []ImportFixtureUser
 	Spaces                    []uuid.UUID
 	Catalog                   [][]string
@@ -88,7 +89,14 @@ func NewPublicImportFixture(t *testing.T, titles ...string) *PublicImportFixture
 	t.Helper()
 	root, err := repoRoot()
 	require.NoError(t, err)
-	f := &PublicImportFixture{Source: EmptyDatabase(t), Target: EmptyDatabase(t), Root: root, Dir: t.TempDir()}
+	f := &PublicImportFixture{Source: EmptyDatabase(t), Target: EmptyDatabase(t), Kratos: EmptyDatabase(t), Root: root, Dir: t.TempDir()}
+	_, err = f.Kratos.Exec(t.Context(), `CREATE TABLE identities (
+ id uuid PRIMARY KEY, schema_id text, traits jsonb NOT NULL, created_at timestamp, updated_at timestamp NOT NULL);
+ CREATE TABLE identity_verifiable_addresses (
+ id uuid PRIMARY KEY, identity_id uuid REFERENCES identities(id) ON DELETE CASCADE,
+ status text, via text, verified boolean, value text, created_at timestamp, updated_at timestamp)`)
+	require.NoError(t, err)
+	f.KratosDSN = importFixtureDSN(f.Kratos)
 	ddl, err := os.ReadFile(filepath.Join(root, "cmd/importer/classify/testdata/f155-schema.sql")) // #nosec G304 -- repository root plus fixed tracked DDL path.
 	require.NoError(t, err)
 	conn, err := f.Source.Acquire(t.Context())
@@ -149,6 +157,11 @@ func NewPublicImportFixture(t *testing.T, titles ...string) *PublicImportFixture
 		f.Users = append(f.Users, u)
 	}
 	f.addSignedPreparation(t)
+	// The whiteboard and memo preparation already ran and found no document; a test of the import's own run drops it.
+	_, err = f.Source.Exec(t.Context(), `CREATE SCHEMA import_preparation;
+ CREATE TABLE import_preparation.document_rewrite(source_table text,source_id uuid,snapshot bytea,assets jsonb NOT NULL,
+  counts jsonb NOT NULL,refusal text,PRIMARY KEY(source_table,source_id))`)
+	require.NoError(t, err)
 	// <Dir>/blobs is the legacy volume (flat <name> files); <Dir>/targets/fixture is the one empty destination target.
 	require.NoError(t, os.Mkdir(filepath.Join(f.Dir, "blobs"), 0o700))
 	require.NoError(t, os.MkdirAll(filepath.Join(f.Dir, "targets", "fixture"), 0o700))
@@ -168,7 +181,11 @@ func NewPublicImportFixture(t *testing.T, titles ...string) *PublicImportFixture
 
 func WriteImportFixtureDSN(t *testing.T, path string, pool *pgxpool.Pool) {
 	t.Helper()
+	require.NoError(t, os.WriteFile(path, []byte(importFixtureDSN(pool)), 0o600))
+}
+
+func importFixtureDSN(pool *pgxpool.Pool) string {
 	c := pool.Config().ConnConfig
 	u := url.URL{Scheme: "postgres", User: url.UserPassword(c.User, c.Password), Host: fmt.Sprintf("%s:%d", c.Host, c.Port), Path: "/" + c.Database, RawQuery: "sslmode=disable"}
-	require.NoError(t, os.WriteFile(path, []byte(u.String()), 0o600))
+	return u.String()
 }

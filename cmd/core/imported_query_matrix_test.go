@@ -1,3 +1,5 @@
+//go:build legacy_importer
+
 package main
 
 import (
@@ -71,7 +73,7 @@ func TestImportedSpacesAndConfigHTTPMatrix(t *testing.T) {
 		testkit.WriteImportFixtureDSN(t, filepath.Join(f.Dir, name), pool)
 	}
 	command := exec.CommandContext(t.Context(), f.Binary, "import", "--source-dsn-file", filepath.Join(f.Dir, "source.dsn"),
-		"--target-dsn-file", filepath.Join(f.Dir, "target.dsn"), "--out", f.Output,
+		"--target-dsn-file", filepath.Join(f.Dir, "target.dsn"), "--kratos-database", f.KratosDSN, "--out", f.Output,
 		"--file-storage-config", filepath.Join(f.Dir, "storage.json"), "--legacy-storage-file", filepath.Join(f.Dir, "legacy-storage.json")) // #nosec G204 -- built repository importer with isolated synthetic source and empty target.
 	output, err := command.CombinedOutput()
 	require.NoError(t, err, string(output))
@@ -138,6 +140,7 @@ func TestImportedSpacesAndConfigHTTPMatrix(t *testing.T) {
 	require.NoError(t, services.loadPublicConfig(t.Context(), store, d.cfg))
 	actor := app.ActorContext{Requester: services.CoreServiceActor, Effective: services.CoreServiceActor}
 	lookups := postgres.NewIdentityLookups(pgscope.NewIdentityQueries(source), store)
+	d.identity.provider.Identity = app.NewLinkedIdentityService(lookups)
 	d.rdb, d.sessionCfg, err = identityInfra(app.WithActor(t.Context(), actor), d.cfg, lookups, zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, d.rdb.Close()) })

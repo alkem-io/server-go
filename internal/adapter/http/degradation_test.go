@@ -124,6 +124,13 @@ func TestIDTokenHintLogging(t *testing.T) {
 	}))
 
 	const path = "/api/auth/oidc/id-token-hint"
+	const otherPath = "/other-session-route"
+	refuse := func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+	}
+	router.Get(otherPath, refuse)
+	router.Post(path, refuse)
+
 	anonymous := httptest.NewRecorder()
 	router.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, path, nil))
 	require.Equal(t, http.StatusUnauthorized, anonymous.Code)
@@ -140,4 +147,18 @@ func TestIDTokenHintLogging(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, unavailable.Code)
 	require.Contains(t, logs.String(), `"event":"request failed"`)
 	require.Contains(t, logs.String(), `"code":"temporarily_unavailable"`)
+
+	for _, control := range []struct{ method, route string }{
+		{http.MethodGet, otherPath},
+		{http.MethodPost, path},
+	} {
+		t.Run(control.method+" "+control.route, func(t *testing.T) {
+			logs.Reset()
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequest(control.method, control.route, nil))
+			require.Equal(t, http.StatusUnauthorized, response.Code)
+			require.Contains(t, logs.String(), `"event":"request failed"`)
+			require.Contains(t, logs.String(), `"code":"unauthenticated"`)
+		})
+	}
 }

@@ -30,6 +30,8 @@ type MembershipRoleRepository interface {
 	// RevokeEntryDependents removes what a removed entry role takes with it (the subtree below, the roles requiring it)
 	// and returns the deleted credentials.
 	RevokeEntryDependents(ctx context.Context, actor, resource uuid.UUID, role string) ([]uuid.UUID, error)
+	// OffererCanInvite is whether the offering actor still holds INVITE on the resource.
+	OffererCanInvite(ctx context.Context, resource, offerer uuid.UUID) (bool, error)
 	ActorFacts(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]ActorFact, error)
 	ServiceRoleEligible(context.Context, uuid.UUID) (bool, error)
 	ReadAccountProgramPlan(context.Context, uuid.UUID, string) (AccountProgramPlan, error)
@@ -45,6 +47,7 @@ type AccountProgramPlan struct {
 
 type RoleChangeSubject struct {
 	ResourceType, TargetType, Shortcut, EntryRole string
+	Parent                                        uuid.UUID // the resource's parent entity
 	TargetActive                                  bool
 	Accounts                                      []uuid.UUID
 	AccountPlans                                  map[string]string
@@ -57,6 +60,27 @@ type RoleDeclaration struct {
 	MaxHolders                                                           *int32
 	MinHolders                                                           int32      // 0: no floor
 	Credential                                                           *uuid.UUID // stored credential, including an explicitly requested expired role
+}
+
+// OrganizationRoleLimitError identifies a refused change to an organization's Admin or Owner count.
+type OrganizationRoleLimitError struct {
+	Role    string
+	Limit   int32
+	Minimum bool
+}
+
+func (e *OrganizationRoleLimitError) Error() string {
+	if e.Minimum {
+		return fmt.Sprintf("the minimum for organization role %q is %d", e.Role, e.Limit)
+	}
+	return fmt.Sprintf("the maximum for organization role %q is %d", e.Role, e.Limit)
+}
+
+func (e *OrganizationRoleLimitError) Unwrap() []error {
+	if e.Minimum {
+		return []error{domain.ErrInvalid}
+	}
+	return []error{ErrMembershipRoleLimit, domain.ErrConflict}
 }
 
 type HeldCredential struct {
@@ -295,16 +319,18 @@ func planRoleChange(declarations []RoleDeclaration) (roleChangePlan, error) {
 func (c *roleChange) authorize(ctx context.Context) error {
 	var demands []AuthorizationDemand
 	if c.subject.ResourceType != "platform" {
-		demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(credential.PrivilegeRead)})
+		demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(credential.PrivilegeRead().String())})
 	}
 	switch {
-	case c.action == "leave" && c.target != ActorFrom(ctx).Effective:
+	case c.action == "leave":
+		if c.target == ActorFrom(ctx).Effective {
+			demands = append(demands, AuthorizationDemand{c.resource, "SELF_LEAVE"})
+			break
+		}
 		if c.removeRole != "" && c.subject.ResourceType != "organization" {
 			return domain.ErrForbidden
 		}
-		demands = []AuthorizationDemand{{c.target, AuthorizationPrivilege(credential.PrivilegeRead)}, {c.target, "GRANT"}}
-	case c.action == "leave":
-		demands = append(demands, AuthorizationDemand{c.resource, "SELF_LEAVE"})
+		demands = []AuthorizationDemand{{c.target, AuthorizationPrivilege(credential.PrivilegeRead().String())}, {c.target, "GRANT"}}
 	case c.singleRoleHeld != nil:
 		selected := c.declarations[0]
 		privilege := selected.GrantPrivilege
@@ -314,6 +340,10 @@ func (c *roleChange) authorize(ctx context.Context) error {
 		}
 		demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(privilege)})
 	default:
+		actor := ActorFrom(ctx)
+		if c.subject.ResourceType == "organization" && slices.Contains([]uuid.UUID{actor.Requester, actor.Effective}, c.target) {
+			demands = append(demands, AuthorizationDemand{c.resource, "GRANT"})
+		}
 		for _, d := range c.plan.adds {
 			if d.GrantPrivilege == "" {
 				return fmt.Errorf("role %q has no grant declaration: %w", d.Role, domain.ErrForbidden)
@@ -327,12 +357,10 @@ func (c *roleChange) authorize(ctx context.Context) error {
 			demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(d.RevokePrivilege)})
 		}
 	}
-	if len(demands) != 0 {
-		if err := requireDecisions(ctx, c.repo, demands); err != nil {
-			return err
-		}
+	if len(demands) == 0 {
+		return nil
 	}
-	return nil
+	return requireDecisions(ctx, c.repo, demands)
 }
 
 func (c *roleChange) admitPlatform(ctx context.Context) error {
@@ -383,7 +411,7 @@ func (c *roleChange) floor(ctx context.Context) error {
 	}
 	for i, n := range holders {
 		if n < int64(minima[i]) {
-			return fmt.Errorf("at least %d holder(s) of %s required: %w", minima[i], floored[i], domain.ErrInvalid)
+			return c.roleLimitError(floored[i], minima[i], true)
 		}
 	}
 	return nil
@@ -420,15 +448,26 @@ func (c *roleChange) place(ctx context.Context) error {
 	}
 	for i, n := range holders {
 		if n >= int64(maxima[i]) {
-			return fmt.Errorf("%s: %w: %w", capped[i], ErrMembershipRoleLimit, domain.ErrConflict)
+			return c.roleLimitError(capped[i], maxima[i], false)
 		}
 	}
 	return nil
 }
 
+func (c *roleChange) roleLimitError(role string, limit int32, minimum bool) error {
+	if c.subject.ResourceType == "organization" && (role == "owner" || role == "admin" && !minimum) {
+		return &OrganizationRoleLimitError{Role: role, Limit: limit, Minimum: minimum}
+	}
+	if minimum {
+		return fmt.Errorf("at least %d holder(s) of %s required: %w", limit, role, domain.ErrInvalid)
+	}
+	return fmt.Errorf("%s: %w: %w", role, ErrMembershipRoleLimit, domain.ErrConflict)
+}
+
 // apply writes the difference, keeps the organisation's account admin aligned with its admins
 // and owners, and records the committed receipt, the audit and the member fact in the same transaction.
 func (c *roleChange) apply(ctx context.Context) error {
+	ctx = credential.WithResourceParent(ctx, c.resource, c.subject.Parent) // an admin credential on a subspace then needs no lookup
 	issuer := ActorFrom(ctx).Effective
 	removed, added := roleNames(c.plan.removes), roleNames(c.plan.adds)
 	ids := make([]uuid.UUID, len(c.plan.removes))

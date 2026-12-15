@@ -48,6 +48,7 @@ isContentPublic
 keywords		
 kind		
 knowledge		
+knowledgeContentsVisible		
 knowledgeDescription		
 knowledgeKind		
 lastName		
@@ -179,6 +180,7 @@ saveServiceAvailable
 docType		
 contentVersion		
 contentFile		
+previewSettings		Saved whiteboard preview mode and crop
 preview		
 versions		
 updatePolicy		
@@ -765,3 +767,11 @@ withheldRoles
 wouldJoin		
 actors		
 promote		
+core.link_role.bsky		
+core.link_role.cta		
+core.link_role.github		
+core.link_role.guidelines		
+core.link_role.item		
+core.link_role.linkedin		
+core.link_role.reference		
+core.link_role.website		

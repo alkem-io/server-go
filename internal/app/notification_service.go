@@ -1,7 +1,6 @@
 package app
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -24,11 +23,21 @@ const pageMax = 100
 // read surface and the push-device + setting writes.
 type NotificationRepository interface {
 	ResetPushBadgeCount(context.Context) error
-	NotificationInbox(ctx context.Context, recipient uuid.UUID) ([]NotificationRow, error)
+	NotificationInbox(ctx context.Context, recipient uuid.UUID, query NotificationInboxQuery) ([]NotificationRow, error)
 	NotificationPreview(ctx context.Context, event kind.OutboxEvent, origin, purpose string, after uuid.UUID, limit int) ([]NotificationPreviewRecipient, error)
 	MarkNotifications(ctx context.Context, recipient uuid.UUID, ids []uuid.UUID, categories []string, state string) error
 	ListPush(ctx context.Context, userID uuid.UUID) ([]PushSub, error)
 	WithNotificationWrite(ctx context.Context, write func(context.Context, NotificationWriteTx) error) error
+}
+
+type NotificationInboxQuery struct {
+	Limit            *int32
+	AfterCreated     *time.Time
+	AfterID          *uuid.UUID
+	Categories       []string
+	MessageText      bool
+	MessageMediaKind bool
+	Payload          bool
 }
 
 type NotificationCategoryCount struct {
@@ -37,13 +46,15 @@ type NotificationCategoryCount struct {
 }
 
 type NotificationRow struct {
-	ID        uuid.UUID
-	Type      string
-	Category  string
-	Payload   json.RawMessage
-	State     string
-	CreatedAt time.Time
-	ReadAt    *time.Time
+	ID               uuid.UUID
+	Type             string
+	Category         string
+	Payload          json.RawMessage
+	MessageText      *string
+	MessageMediaType string
+	State            string
+	CreatedAt        time.Time
+	ReadAt           *time.Time
 }
 
 type NotificationItem struct {
@@ -95,37 +106,30 @@ func clampPage(first, maxFirst int) (int32, error) {
 
 // Notifications returns the viewer's own inbox page. Anonymous viewers
 // have no inbox and get an empty page. Archived rows are hidden.
-func (s *NotificationService) Notifications(ctx context.Context, categories []string, first int, after *string) (*NotificationPageResult, error) {
+func (s *NotificationService) Notifications(ctx context.Context, first int, after *string, query NotificationInboxQuery) (*NotificationPageResult, error) {
 	a := ActorFrom(ctx)
 	if a.Anonymous {
 		return &NotificationPageResult{}, nil
 	}
-	if _, err := clampFirst(first); err != nil {
+	limit, err := clampFirst(first)
+	if err != nil {
 		return nil, err
 	}
-	var cursor notifCursor
+	query.Limit = &limit
 	if after != nil {
+		var cursor notifCursor
 		decoded, err := base64.RawURLEncoding.DecodeString(*after)
 		if err != nil || json.Unmarshal(decoded, &cursor) != nil || cursor.ID == uuid.Nil {
 			return nil, domain.ErrInvalid
 		}
+		query.AfterCreated, query.AfterID = &cursor.At, &cursor.ID
 	}
-	rows, err := s.Repo.NotificationInbox(ctx, a.Effective)
+	rows, err := s.Repo.NotificationInbox(ctx, a.Effective, query)
 	if err != nil {
 		return nil, err
 	}
-	out := &NotificationPageResult{HasPrevious: after != nil}
-	for _, row := range rows {
-		if row.State == "archived" || len(categories) != 0 && !slices.Contains(categories, row.Category) {
-			continue
-		}
-		if after != nil && cmp.Or(row.CreatedAt.Compare(cursor.At), slices.Compare(row.ID[:], cursor.ID[:])) >= 0 {
-			continue
-		}
-		if len(out.Rows) == first {
-			out.HasNext = true
-			break
-		}
+	out := &NotificationPageResult{HasPrevious: after != nil, HasNext: len(rows) > first}
+	for _, row := range rows[:min(first, len(rows))] {
 		out.Rows = append(out.Rows, NotificationItem{NotificationRow: row, Cursor: encodeJSONCursor(notifCursor{At: row.CreatedAt, ID: row.ID})})
 	}
 	return out, nil
@@ -136,7 +140,7 @@ func (s *NotificationService) UnreadNotifications(ctx context.Context) ([]Notifi
 	if actor.Anonymous {
 		return nil, nil
 	}
-	rows, err := s.Repo.NotificationInbox(ctx, actor.Effective)
+	rows, err := s.Repo.NotificationInbox(ctx, actor.Effective, NotificationInboxQuery{})
 	if err != nil {
 		return nil, err
 	}

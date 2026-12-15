@@ -1707,11 +1707,8 @@ func TestSpaceSettingsOnReferencesOverHTTPAsRuntime(t *testing.T) {
 	}
 }
 
-// A space tree's post cards and a post read by node(id) answer their can flags from the post's declared read_can_rules in the
-// one shared statement (comment through the post's comments room), each equal to the evaluator's own verdict for the actor,
-// never nulling the tree; PostCan.privileges, which the card does not read in full, and Post.space, which the card has no
-// producer for, answer UNAVAILABLE rather than a partial or built value. A subspace's parent answers its own declared join
-// and apply.
+// Post cards and node(id) answer the declared can flags, including comment through the post's room.
+// The selected privileges agree with the evaluator, and the post's space and a subspace's parent use their own read.
 func TestPostCardsAndParentsAnswerTheirCanOverHTTPAsRuntime(t *testing.T) {
 	f := newReadRulesFixture(t)
 	// an open root, so a registered non-member may join it (grant rows 104/107) and join is decided both ways
@@ -1725,8 +1722,11 @@ func TestPostCardsAndParentsAnswerTheirCanOverHTTPAsRuntime(t *testing.T) {
 	type card struct {
 		ID         uuid.UUID
 		EntityType string
-		Can        *struct{ Read, Update, Delete, Respond, Move, MoveTask, ManageColumns, Comment, Join, Apply bool }
-		Parent     *struct {
+		Can        *struct {
+			Read, Update, Delete, Respond, Move, MoveTask, ManageColumns, Comment, Join, Apply bool
+			Privileges                                                                         []string
+		}
+		Parent *struct {
 			ID  uuid.UUID
 			Can *struct{ Join, Apply bool }
 		}
@@ -1756,13 +1756,17 @@ func TestPostCardsAndParentsAnswerTheirCanOverHTTPAsRuntime(t *testing.T) {
 		t.Helper()
 		require.NotNil(t, post.Can, post.ID)
 		require.Equal(t, f.answered(t, actor, post.ID, "READ"), post.Can.Read, post.ID)
+		require.Contains(t, post.Can.Privileges, "READ", post.ID)
+		require.Equal(t, f.answered(t, actor, post.ID, "FILE_UPLOAD"), slices.Contains(post.Can.Privileges, "FILE_UPLOAD"), post.ID)
 		// each flag by the privilege its declared read_can_rules row names (self operands)
 		for privilege, flag := range map[app.AuthorizationPrivilege]map[string]bool{
 			"UPDATE": {"update": post.Can.Update, "manageColumns": post.Can.ManageColumns}, "DELETE": {"delete": post.Can.Delete},
 			"CONTRIBUTE": {"respond": post.Can.Respond}, "MOVE": {"move": post.Can.Move}, "MOVE_TASK": {"moveTask": post.Can.MoveTask},
 		} {
+			allowed := f.answered(t, actor, post.ID, privilege)
+			require.Equal(t, allowed, slices.Contains(post.Can.Privileges, string(privilege)), "%s %s", post.ID, privilege)
 			for name, value := range flag {
-				require.Equal(t, f.answered(t, actor, post.ID, privilege), value, "%s %s", post.ID, name)
+				require.Equal(t, allowed, value, "%s %s", post.ID, name)
 			}
 		}
 		var room *uuid.UUID
@@ -1772,8 +1776,8 @@ func TestPostCardsAndParentsAnswerTheirCanOverHTTPAsRuntime(t *testing.T) {
 	}
 	// the client's tree read names its row types (rooms in the tree are not served: no bootNode case)
 	const cards = `query($root:UUID!){subtree(root:$root,maxDepth:3,includeRoot:true,types:["space","post"],first:20){edges{node{id entityType
- ... on Post{can{read update delete respond move moveTask manageColumns comment}}}}}}`
-	const node = `query($id:UUID!){node(id:$id){id entityType ... on Post{can{read update delete respond move moveTask manageColumns comment}}}}`
+ ... on Post{can{read update delete respond move moveTask manageColumns comment privileges}}}}}}`
+	const node = `query($id:UUID!){node(id:$id){id entityType ... on Post{can{read update delete respond move moveTask manageColumns comment privileges}}}}`
 	const parent = `query($id:UUID!){node(id:$id){id ... on Space{parent{id can{join apply}}}}}`
 	seen := map[string]map[bool]bool{"update": {}, "comment": {}, "join": {}}
 	for _, name := range readRulesActors {
@@ -1815,12 +1819,14 @@ func TestPostCardsAndParentsAnswerTheirCanOverHTTPAsRuntime(t *testing.T) {
 			require.Equal(t, f.answered(t, actor, f.targets["L0 space"], "APPLY"), sub.Node.Parent.Can.Apply)
 			seen["join"][sub.Node.Parent.Can.Join] = true
 
-			codes, _ = read(t, actor, `query($root:UUID!){subtree(root:$root,maxDepth:3,includeRoot:true,types:["space","post"],first:20){edges{node{id ... on Post{can{privileges}}}}}}`,
-				map[string]any{"root": f.targets["L0 space"]})
-			require.Contains(t, codes, "UNAVAILABLE")
-			require.NotContains(t, codes, "INTERNAL")
-			codes, _ = read(t, actor, `query($id:UUID!){node(id:$id){id ... on Post{space{id}}}}`, map[string]any{"id": f.targets["L1 post"]})
-			require.Equal(t, []string{"UNAVAILABLE"}, codes, "a card post's space has no producer")
+			codes, data = read(t, actor, `query($id:UUID!){node(id:$id){id ... on Post{space{id}}}}`, map[string]any{"id": f.targets["L1 post"]})
+			require.Empty(t, codes)
+			var placement struct {
+				Node struct{ Space *struct{ ID uuid.UUID } }
+			}
+			require.NoError(t, json.Unmarshal(data, &placement))
+			require.NotNil(t, placement.Node.Space)
+			require.Equal(t, f.targets["L1 space"], placement.Node.Space.ID)
 		})
 	}
 	for flag, values := range seen {

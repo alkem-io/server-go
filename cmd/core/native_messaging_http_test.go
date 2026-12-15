@@ -1236,6 +1236,52 @@ func testMatrixMatrixPresence(t *testing.T, pool *pgxpool.Pool, router http.Hand
 	remaining := view()
 	require.Contains(t, string(remaining["rooms"]), ids.Room(room))
 	require.Empty(t, presence(remaining), "an old direct pair does not reveal the departed peer’s presence")
+	testMatrixPresenceWritesDuringWaitingSync(t, ctx, router, actorCookie, syncPath, statusPath, setting)
+}
+
+// A presence or show-online PUT made while the same device's sync is waiting does not supersede that sync. The
+// waiting sync asks for a different presence mode than the one stored, so it must save its delivery when it returns.
+func testMatrixPresenceWritesDuringWaitingSync(t *testing.T, ctx context.Context, router http.Handler, cookie *http.Cookie,
+	syncPath, statusPath, setting string,
+) {
+	t.Helper()
+	tab := uuid.NewString()
+	send := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, method, "/_matrix/client"+path, strings.NewReader(body))
+		r.Header.Set("X-Alkemio-Client", "web")
+		r.Header.Set("X-Alkemio-Client-Instance", tab)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w
+	}
+	next := func(w *httptest.ResponseRecorder) string {
+		t.Helper()
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var body map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		return convJSONString(t, body["next_batch"])
+	}
+	since := next(send(http.MethodGet, syncPath+"online", ""))
+	for _, step := range []struct{ mode, method, path, body string }{
+		{"unavailable", http.MethodPut, statusPath, `{"presence":"offline","status_msg":"Concurrent"}`},
+		{"online", http.MethodPut, setting, `{"show_online":false}`},
+		{"unavailable", http.MethodPut, statusPath, `{"presence":"unavailable","status_msg":"Back soon"}`},
+		{"online", http.MethodPut, setting, `{"show_online":true}`},
+	} {
+		waiting := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			waiting <- send(http.MethodGet, syncPath+step.mode+"&timeout=1000&since="+url.QueryEscape(since), "")
+		}()
+		time.Sleep(200 * time.Millisecond) // the waiting sync has read its delivery
+		require.Equal(t, http.StatusOK, send(step.method, step.path, step.body).Code)
+		select {
+		case w := <-waiting:
+			since = next(w)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the waiting sync did not return")
+		}
+	}
 }
 
 func testMatrixPresenceStatusFailures(t *testing.T, pool *pgxpool.Pool, faults *convStorageFaults,
@@ -1281,9 +1327,10 @@ func testMatrixPresenceStatusFailures(t *testing.T, pool *pgxpool.Pool, faults *
 	missingKind("presence_status")
 	missingKind("sync_delivery")
 	device := convJSONString(t, active(http.MethodGet, "/v3/account/whoami", "", http.StatusOK)["device_id"])
+	// A sync that saved its delivery meanwhile supersedes the presence write; a competing presence mode alone does not.
 	competingUpdate := func() {
 		changed, err := pool.Exec(t.Context(), `UPDATE entity_actor_attribute a
- SET value=jsonb_set(a.value,'{presence}','"unavailable"'),updated_at=now()
+ SET value=jsonb_set(a.value,'{expires_at_unix}',to_jsonb(floor(extract(epoch FROM now()))::bigint+86400)),updated_at=now()
  FROM attribute_type k WHERE a.actor_id=$1 AND a.attribute_type_id=k.id AND k.namespace='native'
    AND k.name='sync_delivery' AND a.value->>'device'=$2`, actor, device)
 		require.NoError(t, err)
@@ -1705,7 +1752,7 @@ func testMatrixProjectedRoomWrites(t *testing.T, pool *pgxpool.Pool, space, memb
 	t.Run("projected room writes use current room privileges", func(t *testing.T) {
 		var post, comments, updates uuid.UUID
 		require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin') ON CONFLICT DO NOTHING`, member, space); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin'),($1,$2,'member') ON CONFLICT DO NOTHING`, member, space); err != nil {
 				return err
 			}
 			if err := tx.QueryRow(ctx, `INSERT INTO post(id,content_kind)
@@ -1773,6 +1820,22 @@ func testMatrixProjectedRoomWrites(t *testing.T, pool *pgxpool.Pool, space, memb
 		readerUpdates := request(t, http.MethodGet, "/v3/sync?"+readerSelection.Encode(), "", outsiderCookie, http.StatusOK)
 		require.Contains(t, string(readerUpdates["rooms"]), update)
 		comment := convJSONString(t, send(comments, "comment", message, memberCookie, http.StatusOK)["event_id"])
+		t.Run("comment length uses displayed characters", func(t *testing.T) {
+			send := func(room uuid.UUID, txn, body string, status int) map[string]json.RawMessage {
+				return request(t, "PUT", path(room)+"/send/m.room.message/"+txn, body, memberCookie, status)
+			}
+			wrappedMention := "[@Ada](https://example.test/user/ada)"
+			atLimit := strings.Repeat("😀", 998) + wrappedMention
+			tooLong := atLimit + "!"
+			boundary := fmt.Sprintf(`{"msgtype":"m.text","body":%q}`, atLimit)
+			send(comments, "at-comment-limit", boundary, http.StatusOK)
+			over := fmt.Sprintf(`{"msgtype":"m.text","body":%q}`, tooLong)
+			result := send(comments, "over-comment-limit", over, http.StatusBadRequest)
+			require.Equal(t, "M_INVALID_PARAM", convJSONString(t, result["errcode"]))
+			edit := fmt.Sprintf(`{"msgtype":"m.text","body":"* edit","m.new_content":{"msgtype":"m.text","body":%q},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, tooLong, comment)
+			send(comments, "over-edit-limit", edit, http.StatusBadRequest)
+			send(updates, "long-update", over, http.StatusOK)
+		})
 		reply := fmt.Sprintf(`{"msgtype":"m.text","body":"reply","m.relates_to":{"m.in_reply_to":{"event_id":%q}}}`, comment)
 		replyID := convJSONString(t, send(comments, "reply", reply, memberCookie, http.StatusOK)["event_id"])
 		reaction := fmt.Sprintf(`{"m.relates_to":{"event_id":%q,"rel_type":"m.annotation","key":"+1"}}`, comment)

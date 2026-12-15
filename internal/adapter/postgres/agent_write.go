@@ -121,12 +121,16 @@ func (t *graphCreationTx) AgentEngineEnabled(ctx context.Context, engine string)
 }
 
 func (t *graphCreationTx) UpdateContributor(ctx context.Context, update app.AgentWrite) error {
-	params := sqlc.UpdateContributorParams{ID: update.ID, Listed: update.Listed, Knowledge: update.Knowledge, Config: update.Config}
+	params := sqlc.UpdateContributorParams{ID: update.ID, Listed: update.Listed, Knowledge: update.Knowledge,
+		Config: update.Config, KnowledgeContentsVisible: update.KnowledgeContentsVisible}
 	if update.Discovery != nil {
 		params.Discovery = sqlc.NullDiscoveryScope{DiscoveryScope: sqlc.DiscoveryScope(*update.Discovery), Valid: true}
 	}
 	n, err := t.q.UpdateContributor(ctx, params)
 	if err == nil && n == 0 {
+		if update.KnowledgeContentsVisible != nil {
+			return &app.ValidationError{Message: "the contributor must select its own knowledge base", Cause: domain.ErrInvalid}
+		}
 		return domain.ErrNotFound
 	}
 	return mapErr(err)

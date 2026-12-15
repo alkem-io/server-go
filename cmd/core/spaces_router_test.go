@@ -91,6 +91,30 @@ func TestSpacesRouterRejectsExcludedEndpointsBeforeTransportOrAuthentication(t *
 	require.Equal(t, http.StatusNotImplemented, response.Code)
 }
 
+func TestNonInteractiveLoginRouteGate(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		production, enabled bool
+		status              int
+	}{
+		{name: "disabled", status: http.StatusNotFound},
+		{name: "production", production: true, enabled: true, status: http.StatusNotFound},
+		{name: "enabled in development", enabled: true, status: http.StatusBadRequest},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := spacesRouterFixture(t)
+			d.cfg.Server.Production = tt.production
+			d.cfg.NonInteractive = config.NonInteractive{Enabled: tt.enabled, SigningKey: strings.Repeat("ab", 32), TokenTTLS: 14400}
+			d.identity.provider.Identity = app.NewLinkedIdentityService(nil)
+			router, err := buildRouter(t.Context(), d)
+			require.NoError(t, err)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/auth/non-interactive-login", strings.NewReader("{}")))
+			require.Equal(t, tt.status, response.Code)
+		})
+	}
+}
+
 func TestSpacesRouterMountsBFFAndPrivateHookWithoutMatrix(t *testing.T) {
 	d := spacesRouterFixture(t)
 	router, err := buildRouter(t.Context(), d)

@@ -28,6 +28,7 @@ type AvatarRepairTarget struct {
 }
 
 type OpsService struct {
+	RepairFileReferences  func(context.Context) (map[string]FileReferenceRepairCount, error)
 	AvatarRepairTarget    func(context.Context, uuid.UUID) (AvatarRepairTarget, error)
 	AvatarPicture         func(context.Context, uuid.UUID, int64) ([]byte, error)
 	AvatarAttachments     *FileAttachService
@@ -56,7 +57,7 @@ func (s *OpsService) deleteProviderIdentity(ctx context.Context, id uuid.UUID) (
 	if err := s.platformOperation(ctx, "PLATFORM_USERS_ADMIN"); err != nil {
 		return uuid.Nil, err
 	}
-	// An existing binding needs actor SCRUB so the local graph is erased with the provider identity.
+	// A bound actor's provider identity is deleted by parking the actor (parkActor), so an existing binding refuses this command.
 	if _, err := s.LookupIdentityBinding(ctx, id); err == nil {
 		return uuid.Nil, domain.ErrConflict
 	} else if !errors.Is(err, domain.ErrNotFound) {
@@ -94,6 +95,8 @@ func (s *OpsService) Run(ctx context.Context, command string, args json.RawMessa
 		return s.refreshAvatar(ctx, params["profileId"])
 	case "refresh-geo":
 		return s.refreshGeo(ctx, args)
+	case "repair-file-references":
+		return s.repairFileReferences(ctx, args)
 	case "outbox-replay":
 		return s.replayOutbox(ctx, args)
 	case "prune-notifications":
@@ -202,7 +205,7 @@ func SearchReindexCommand(auditID *uuid.UUID) kind.OutboxEvent {
 
 // RequestReindex commits the operator's audit and the search command together.
 func (s *OpsService) RequestReindex(ctx context.Context) (bool, uuid.UUID, error) {
-	allowed, err := s.Guard.CheckPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, "PLATFORM_OPERATIONS_ADMIN")
+	allowed, err := s.Guard.CheckPrivilege(ctx, VerdictActor(ctx), entity.PlatformID, credential.PrivilegePlatformOperationsAdmin())
 	if err != nil {
 		return false, uuid.Nil, err
 	}

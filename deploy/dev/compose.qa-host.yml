@@ -3,6 +3,13 @@ services:
   core-migrate:
     depends_on:
       postgres-init: {condition: service_completed_successfully}
+    environment:
+      QA_MIGRATION_FINGERPRINTS: ${QA_MIGRATION_FINGERPRINTS:-}
+  core-upgrade:
+    build: {context: ../.., target: migration}
+    depends_on:
+      core-migrate: {condition: service_completed_successfully}
+    command: [-database, 'postgres://${DEV_DB_USER}:${DEV_DB_PASSWORD}@postgres:5432/alkemio?sslmode=disable', -timeout, 5m]
   core:
     profiles: [containerized]
   client:
@@ -10,10 +17,10 @@ services:
   file:
     profiles: !reset []
     depends_on:
-      core-migrate: {condition: service_completed_successfully}
+      core-upgrade: {condition: service_completed_successfully}
   collaboration:
     profiles: !reset []
     depends_on:
-      core-migrate: {condition: service_completed_successfully}
+      core-upgrade: {condition: service_completed_successfully}
       nats: {condition: service_healthy}
       file: {condition: service_started}

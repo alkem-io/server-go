@@ -44,7 +44,7 @@ func TestPlanActorsPublishesActorIDs(t *testing.T) {
 	}
 	require.NoError(t, Command(t.Context(), []string{"--source-dsn-file", filepath.Join(f.Dir, "source.dsn"), "--target-dsn-file", filepath.Join(f.Dir, "target.dsn"),
 		"--out", f.Output, "--file-storage-config", filepath.Join(f.Dir, "storage.json"), "--legacy-storage-file", filepath.Join(f.Dir, "legacy-storage.json")},
-		io.Discard, func(Inputs) []Family { return []Family{PlanActors, probe, Credentials} }))
+		io.Discard, f.KratosDSN, func(inputs Inputs) []Family { return []Family{inputs.PlanActors, probe, Credentials} }))
 	platform := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 	user := f.Users[0]
 	require.Equal(t, map[[2]string]uuid.UUID{

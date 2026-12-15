@@ -44,10 +44,11 @@ FROM attribute_type a WHERE namespace='core' AND name=sqlc.arg(attribute)::text;
 -- core.assistant_capabilities is the catalogue's READ choices, in catalogue order; an absent capability is disabled.
 INSERT INTO label(entity_id,value_id,sort_order)
 SELECT sqlc.arg(id)::uuid,c.id,(row_number() OVER (ORDER BY c.sort_order,c.value))::integer-1
-FROM choice c JOIN choice_set s ON s.id=c.choice_set_id AND s.owner_entity_id IS NULL
-JOIN attribute_type a ON a.id=s.attribute_type_id AND a.namespace='core' AND a.name='assistant_capabilities'
- AND a.kind='choice_set'
-WHERE c.settings->>'kind'='READ';
+FROM choice c
+WHERE c.choice_set_id=ANY(ARRAY(
+ SELECT s.id FROM choice_set s WHERE s.owner_entity_id IS NULL AND s.attribute_type_id=(
+  SELECT a.id FROM attribute_type a WHERE a.namespace='core' AND a.name='assistant_capabilities' AND a.kind='choice_set')
+)) AND c.settings->>'kind'='READ';
 
 -- name: InsertGraphTemplate :exec
 SELECT create_entity_with_profile('template',sqlc.arg(parent)::uuid,sqlc.narg(handle)::text,
@@ -96,10 +97,17 @@ SELECT create_space_graph(sqlc.arg(parent)::uuid,sqlc.narg(handle)::text,sqlc.ar
 UPDATE entity_fact SET value=ROW('boolean',sqlc.arg(enabled)::boolean,NULL,NULL)::public.authz_scalar
 WHERE entity_id=sqlc.arg(id)::uuid AND fact_id='comments_enabled';
 
--- name: InsertGraphBodyPost :exec
+-- name: InsertGraphBodyPost :execrows
 SELECT create_entity_with_profile('post',sqlc.arg(parent)::uuid,sqlc.narg(handle)::text,
  sqlc.narg(display_name)::text,sqlc.narg(tagline)::text,sqlc.narg(description)::text,
- p_created_by=>sqlc.arg(author)::uuid,p_id=>sqlc.arg(id)::uuid,p_detail=>sqlc.arg(detail)::jsonb);
+ p_created_by=>sqlc.arg(author)::uuid,p_id=>sqlc.arg(id)::uuid,p_detail=>sqlc.arg(detail)::jsonb)
+WHERE sqlc.narg(response_limit)::bigint IS NULL OR (
+ SELECT count(*) FROM (
+  SELECT 1 FROM entity e JOIN post p ON p.id=e.id
+  WHERE e.entity_type='post' AND e.parent_id=sqlc.arg(parent)::uuid AND e.created_by=sqlc.arg(author)::uuid
+  LIMIT sqlc.narg(response_limit)::bigint
+ ) existing
+)<sqlc.narg(response_limit)::bigint;
 
 -- name: GraphSpaceBodies :many
 -- One source statement for the template tree and its local flow, facts, tags and post placement;

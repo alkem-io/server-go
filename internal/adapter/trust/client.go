@@ -66,11 +66,18 @@ func (c *Client) post(ctx context.Context, path string, payload []byte, into any
 		return fmt.Errorf("%s: %w: %w", path, domain.ErrUnavailable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	var refusal struct{ Message string }
+	var refusal struct {
+		Code    app.PDFSigningRefusal
+		Message string
+	}
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		return fmt.Errorf("%s: status 404: %w", path, domain.ErrNotFound)
 	case resp.StatusCode == http.StatusUnprocessableEntity && json.NewDecoder(resp.Body).Decode(&refusal) == nil && refusal.Message != "":
+		switch refusal.Code {
+		case app.PDFCertifiedNoChanges, app.PDFCosigningNotAvailable:
+			return refusal.Code
+		}
 		return &app.ValidationError{Message: refusal.Message, Cause: app.ErrValidation} // the document's refusal
 	case resp.StatusCode != http.StatusOK:
 		return fmt.Errorf("%s: status %d: %w", path, resp.StatusCode, domain.ErrUnavailable)

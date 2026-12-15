@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -111,24 +112,38 @@ const disablePushMutation = `mutation($id:UUID!){unsubscribePush(id:$id)}`
 const enablePushMutation = `mutation($id:UUID!){enablePush(id:$id)}`
 
 func TestNotificationPushDevicesOverHTTP(t *testing.T) {
+	// The RFC 8291 example receiver's public subscription keys.
+	keys := app.WebPushKeys{
+		Auth:   "BTBZMqHH6r4Tts7J_aSIgg",
+		P256DH: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+	}
 	t.Run("Browser", func(t *testing.T) {
 		f := newNotificationHTTPFixture(t)
 		owner, other := f.user(t), f.user(t)
-		keys := app.WebPushKeys{Auth: "dGVzdC1hdXRo", P256DH: "dGVzdC1wdWJsaWMta2V5"}
 		for _, rejected := range []struct {
-			transport, endpoint string
-			keys                any
+			name, transport, endpoint string
+			keys                      any
 		}{
-			{"webpush", " ", keys},
-			{"webpush", "http://push.example.test/device", keys},
-			{"webpush", "https://push.example.test/device", map[string]any{"auth": keys.Auth}},
-			{"apns", "fixture-native-token", keys},
-			{"unknown", "fixture-native-token", nil},
+			{"missing endpoint", "webpush", " ", keys},
+			{"insecure endpoint", "webpush", "http://push.example.test/device", keys},
+			{"missing public key", "webpush", "https://push.example.test/device", map[string]any{"auth": keys.Auth}},
+			{"oversized keys", "webpush", "https://push.example.test/device",
+				app.WebPushKeys{Auth: strings.Repeat("A", 500), P256DH: strings.Repeat("A", 500)}},
+			{"short public key", "webpush", "https://push.example.test/device", app.WebPushKeys{Auth: keys.Auth, P256DH: keys.Auth}},
+			{"long auth secret", "webpush", "https://push.example.test/device", app.WebPushKeys{Auth: keys.P256DH, P256DH: keys.P256DH}},
+			{"malformed public key", "webpush", "https://push.example.test/device",
+				app.WebPushKeys{Auth: keys.Auth, P256DH: "+" + keys.P256DH[1:]}},
+			{"malformed auth secret", "webpush", "https://push.example.test/device",
+				app.WebPushKeys{Auth: "!" + keys.Auth[1:], P256DH: keys.P256DH}},
+			{"native transport with browser keys", "apns", "fixture-native-token", keys},
+			{"unknown transport", "unknown", "fixture-native-token", nil},
 		} {
-			args := map[string]any{"transport": rejected.transport, "endpoint": rejected.endpoint, "keys": rejected.keys}
-			response := f.request(t, owner, subscribePushMutation, args)
-			require.Len(t, response.Errors, 1)
-			require.Equal(t, "VALIDATION", response.Errors[0].Extensions.Code)
+			t.Run(rejected.name, func(t *testing.T) {
+				args := map[string]any{"transport": rejected.transport, "endpoint": rejected.endpoint, "keys": rejected.keys}
+				response := f.request(t, owner, subscribePushMutation, args)
+				require.Len(t, response.Errors, 1)
+				require.Equal(t, "VALIDATION", response.Errors[0].Extensions.Code)
+			})
 		}
 		anonymous := f.request(t, uuid.Nil, subscribePushMutation, map[string]any{
 			"transport": "webpush", "endpoint": "https://push.example.test/device", "keys": keys,
@@ -155,7 +170,8 @@ func TestNotificationPushDevicesOverHTTP(t *testing.T) {
 		var changed bool
 		f.request(t, owner, disablePushMutation, args).read(t, "unsubscribePush", &changed)
 		require.True(t, changed)
-		refreshed := f.subscribe(t, owner, "webpush", "https://push.example.test/device/10", keys)
+		padded := app.WebPushKeys{Auth: keys.Auth + "==", P256DH: keys.P256DH + "="}
+		refreshed := f.subscribe(t, owner, "webpush", "https://push.example.test/device/10", padded)
 		require.Equal(t, newest.ID, refreshed.ID)
 		require.Equal(t, "disabled", refreshed.Status)
 		rebound := f.subscribe(t, other, "webpush", "https://push.example.test/device/10", keys)
@@ -187,7 +203,6 @@ func TestNotificationPushDevicesOverHTTP(t *testing.T) {
 	t.Run("Native", func(t *testing.T) {
 		f := newNotificationHTTPFixture(t)
 		owner := f.user(t)
-		keys := app.WebPushKeys{Auth: "dGVzdC1hdXRo", P256DH: "dGVzdC1wdWJsaWMta2V5"}
 		browser := f.subscribe(t, owner, "webpush", "https://push.example.test/browser", keys)
 		var first, newest model.PushSubscription
 		for i := range 11 {

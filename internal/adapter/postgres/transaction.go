@@ -39,6 +39,7 @@ type BoundStore struct {
 	q              *sqlc.Queries
 	sourceRead     map[uuid.UUID]bool
 	textFileCopies map[textFileCopyKey]uuid.UUID
+	subspaceAdmins adminChanges // the creators of the subspaces a creation wrote: their inviter credentials follow once, at its end
 }
 
 func (s *Store) BindView(view *pgscope.View) *BoundStore {
@@ -97,6 +98,7 @@ func (t *transaction) enqueue(ctx context.Context, events []kind.OutboxEvent, au
 	}
 	if err := t.q.InsertOutbox(ctx, sqlc.InsertOutboxParams{
 		Kinds: kinds, Subjects: subjects, Payloads: stamped, CorrelationID: logging.CorrelationID(ctx),
+		TraceParent: logging.TraceParent(ctx),
 	}); err != nil {
 		return fmt.Errorf("enqueue outbox: %w", mapErr(err))
 	}
