@@ -1255,7 +1255,7 @@ func TestOIDCProvisioningIsTheOneProvisionerAndFailsClosedOnMismatch(t *testing.
 	h.hydra.precreate = true
 	require.NoError(t, h.svc.EnsureProvisioned(ctx), "a replica that loses the create race adopts the identical client")
 	require.NoError(t, h.svc.EnsureProvisioned(ctx), "idempotent")
-	require.Equal(t, 3, h.hydra.creates, "BFF, self-hosted Element Web and Classic provision once")
+	require.Equal(t, 4, h.hydra.creates, "BFF, Messenger, self-hosted Element Web and Classic provision once")
 	require.NotContains(t, h.hydra.clients, app.MatrixClientTemplate, "the template is never a provider client")
 	classic := h.storedClient(classicClient)
 	require.Equal(t, "48h0m0s", classic.AuthCodeAccessTokenLifespan)
@@ -1308,7 +1308,7 @@ func TestOIDCMalformedDeclarationFailsClosed(t *testing.T) {
 	require.ErrorIs(t, h.svc.EnsureProvisioned(ctx), domain.ErrInvalid, "invalid grammar")
 	mutate("oidc.consent", "matrix-device", `$1::jsonb`, rule)
 	require.NoError(t, h.svc.EnsureProvisioned(ctx))
-	require.Equal(t, 3, h.hydra.creates, "only the valid BFF, Element Web and Classic declarations are provisioned")
+	require.Equal(t, 4, h.hydra.creates, "only the valid BFF, Messenger, Element Web and Classic declarations are provisioned")
 }
 
 func TestOIDCFailsClosedWhenKratosFails(t *testing.T) {

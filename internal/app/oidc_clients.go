@@ -155,7 +155,7 @@ func (s *OIDCProvider) registeredClient(ctx context.Context, clientID OAuthClien
 		return nil, domain.ErrNotFound
 	}
 	row := *tpl
-	row.PolicyRef, row.Client, row.Registered = ref, *got, true
+	row.PolicyRef, row.Client, row.ConsentPage = ref, *got, true
 	s.registeredCache().Add(clientID, &row)
 	return &row, nil
 }
@@ -345,7 +345,11 @@ func (s *OIDCProvider) refreshGrant(ctx context.Context, row *OIDCClientRow, in 
 		claims[ClaimAuthenticatedAt] = proof
 	}
 	acr, _ := in.Session.Extra[ClaimACR].(string)
-	session := tokenClaims(claims, acr, nil)
+	var device *DeviceGrant // a device grant keeps its family id, which Matrix authentication reads
+	if family, err := uuid.Parse(fmt.Sprint(in.Session.Extra[ClaimConsentRequestID])); err == nil {
+		device = &DeviceGrant{DeviceGrantRef: DeviceGrantRef{ConsentRequestID: family}}
+	}
+	session := tokenClaims(claims, acr, device)
 	return &session, nil
 }
 
