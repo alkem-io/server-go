@@ -23,19 +23,21 @@ func (q *Queries) ReadAgentEngineEnabled(ctx context.Context, name string) (bool
 }
 
 const ReadAgentPersona = `-- name: ReadAgentPersona :one
-SELECT p.id AS persona, a.kind::text AS kind, p.config,
+SELECT p.id AS persona, a.kind::text AS kind, p.config, p.engine, a.knowledge_entity_id,
  COALESCE((SELECT c.options#>ARRAY['agent_kinds',a.kind::text,'config_read']
   FROM entity_type_config c WHERE c.entity_type='service_actor'),'null'::jsonb)::jsonb AS config_policy
 FROM agent a
-JOIN LATERAL (SELECT p.id,p.config FROM ai_persona p WHERE p.id=a.ai_persona_id OFFSET 0) p ON true
+JOIN LATERAL (SELECT p.id,p.config,p.engine FROM ai_persona p WHERE p.id=a.ai_persona_id OFFSET 0) p ON true
 WHERE a.id=$1 AND a.entity_type='virtual_contributor'
 `
 
 type ReadAgentPersonaRow struct {
-	Persona      uuid.UUID
-	Kind         string
-	Config       []byte
-	ConfigPolicy []byte
+	Persona           uuid.UUID
+	Kind              string
+	Config            []byte
+	Engine            string
+	KnowledgeEntityID *uuid.UUID
+	ConfigPolicy      []byte
 }
 
 func (q *Queries) ReadAgentPersona(ctx context.Context, id uuid.UUID) (ReadAgentPersonaRow, error) {
@@ -45,6 +47,8 @@ func (q *Queries) ReadAgentPersona(ctx context.Context, id uuid.UUID) (ReadAgent
 		&i.Persona,
 		&i.Kind,
 		&i.Config,
+		&i.Engine,
+		&i.KnowledgeEntityID,
 		&i.ConfigPolicy,
 	)
 	return i, err

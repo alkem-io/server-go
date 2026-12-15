@@ -28,6 +28,7 @@ func (persona AgentPersona) EffectiveKnowledge() *uuid.UUID {
 
 type AgentWrite struct {
 	ID                       uuid.UUID
+	RefreshKnowledge         bool
 	Config                   json.RawMessage
 	Knowledge                *uuid.UUID
 	Listed                   *bool
@@ -43,12 +44,16 @@ type agentWriteRows interface {
 	StorePersonaSecret(context.Context, uuid.UUID, uuid.UUID, string, []byte) error
 	AgentEngineEnabled(context.Context, string) (bool, error)
 	UpdateContributor(context.Context, AgentWrite) error
+	QueueAgentKnowledge(context.Context, uuid.UUID, VCIngestionJob) error
 }
 
 func (s Creation) UpdateContributor(ctx context.Context, input AgentWrite) error {
 	return s.Repo.WithCreation(ctx, func(ctx context.Context, tx CreationTx) error {
 		if err := requireDemands(ctx, tx.PostCreation(), input.ID, "UPDATE"); err != nil {
 			return err
+		}
+		if input.RefreshKnowledge {
+			return refreshContributorKnowledge(ctx, tx, input.ID)
 		}
 		if input.Knowledge != nil {
 			if err := contributorKnowledge(ctx, tx, input.ID, *input.Knowledge); err != nil {

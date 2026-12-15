@@ -197,6 +197,10 @@ func presentValidationError(err error, gqlErr *gqlerror.Error) string {
 	var validation *app.ValidationError
 	if gqlErr.Message == domain.ErrInvalid.Error() && errors.As(err, &validation) {
 		gqlErr.Message = validation.Message
+		if validation.Code != "" {
+			gqlErr.Extensions["code"] = validation.Code
+			return validation.Code
+		}
 	}
 	return "VALIDATION"
 }

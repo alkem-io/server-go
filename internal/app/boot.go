@@ -263,6 +263,7 @@ type BootRepository interface {
 	ReadScope
 	userCredentialReader
 	ReadAgentKnowledge(context.Context, uuid.UUID) (AgentKnowledge, error)
+	ReadAgentKnowledgeRefresh(context.Context, uuid.UUID) (AgentKnowledgeRefresh, error)
 	ReadAgentProfile(context.Context, uuid.UUID, bool, bool, bool) (PublicAgent, error)
 	Credentials() credential.Repository
 	ReadAgentPersona(context.Context, uuid.UUID) (AgentPersona, error)
@@ -732,6 +733,7 @@ func placeRelations(headers BootDocument, public map[uuid.UUID]*PublicActor) {
 }
 
 type BootService struct {
+	Guard      Guard
 	Reader     *SubtreeService
 	Documents  *DocumentService
 	Posts      *PostService

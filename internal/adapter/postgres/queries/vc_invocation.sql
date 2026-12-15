@@ -78,6 +78,9 @@ WITH input AS MATERIALIZED (
 SELECT i.invocation_tuple, i.agent_id, i.on_behalf_of, i.status,
  i.created_at > COALESCE(b.reset_at,'-infinity') AS after_reset,
  COALESCE(m.payload->>'body','')::text AS body,
+ r.id AS room, r.kind IN ('direct','group') AS conversation,
+ m.origin_server_ts AS question_ts, COALESCE(m.reply_root_id,m.id) AS chain,
+ m.created_at AS captured_at, m.tx AS question_tx, b.reset_at,
  p.id AS persona, p.config, p.engine, a.knowledge_entity_id,
  COALESCE(CASE WHEN b.agent_id=i.agent_id THEN b.external_ref END,c.external_ref,'')::text AS external_ref,
  COALESCE(k.id,'00000000-0000-0000-0000-000000000000')::uuid AS secret_id, k.ciphertext
@@ -107,7 +110,48 @@ WHERE i.id=sqlc.arg(id)::uuid AND a.id=i.agent_id AND p.id=a.ai_persona_id AND a
  AND i.ctid=(SELECT invocation_tuple FROM input WHERE input.status='pending' AND input.after_reset)
  RETURNING i.id
 )
-SELECT agent_id,on_behalf_of,body,persona,config,engine,knowledge_entity_id,external_ref,secret_id,ciphertext
+SELECT agent_id,on_behalf_of,body,persona,config,engine,knowledge_entity_id,external_ref,secret_id,ciphertext,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('role',h.role,'content',h.body) ORDER BY h.origin_server_ts)
+ FROM (
+  SELECT CASE WHEN COALESCE(parked.parked_from,sender.entity_type)='virtual_contributor' THEN 'assistant' ELSE 'human' END AS role,
+   (CASE WHEN NOT removed.redacted THEN COALESCE(edit.payload, m.payload) END)::jsonb->>'body' AS body, m.origin_server_ts
+  FROM (
+   SELECT m.* FROM message m WHERE input.conversation AND m.scope_id=input.room
+   UNION ALL
+   SELECT m.* FROM message m WHERE NOT input.conversation AND m.id=input.chain AND m.scope_id=input.room
+   UNION ALL
+   SELECT m.* FROM message m WHERE NOT input.conversation AND m.reply_root_id=input.chain AND m.scope_id=input.room
+  ) m JOIN entity sender ON sender.id=m.sender_id
+  LEFT JOIN parked_actor parked ON parked.id=sender.id AND sender.entity_type='parked_actor'
+  CROSS JOIN LATERAL (
+  SELECT m.payload - 'refs' = '{}'::jsonb OR message_redacted(m.id) AS redacted
+) removed
+LEFT JOIN LATERAL (
+  SELECT e.payload
+  FROM message e
+  JOIN attribute_type et ON et.id = e.kind_id AND et.namespace = 'native' AND et.kind = 'message' AND et.name = 'replace'
+  WHERE NOT removed.redacted AND e.scope_id = m.scope_id AND e.relation_id = m.id AND e.relation_kind = 'replace'
+    AND e.owner_actor_id IS NULL AND e.payload - 'refs' <> '{}'::jsonb AND NOT message_redacted(e.id)
+    AND e.sender_id=m.sender_id
+    AND (e.created_at<=input.captured_at OR (input.reset_at IS NULL AND e.tx<input.question_tx))
+    AND e.origin_server_ts<input.question_ts
+  ORDER BY e.origin_server_ts DESC
+  LIMIT 1
+ ) edit ON true
+
+  WHERE m.scope_id=input.room AND m.origin_server_ts<input.question_ts
+   -- Imported source clocks can lead insertion time; a reset keeps its wall-clock boundary.
+   AND (m.created_at<=input.captured_at OR (input.reset_at IS NULL AND m.tx<input.question_tx))
+   AND m.created_at>COALESCE(input.reset_at,'-infinity')
+   AND m.owner_actor_id IS NULL AND m.state_key IS NULL
+   AND (m.relation_kind IS NULL OR m.relation_kind='reply')
+   AND m.kind_id IN (SELECT id FROM attribute_type WHERE namespace='native' AND kind='message' AND name IN ('text','media'))
+   AND NOT removed.redacted AND length(trim((CASE WHEN NOT removed.redacted THEN COALESCE(edit.payload, m.payload) END)::jsonb->>'body'))>0
+   -- Keep human text intact and omit the reserved service notice before counting turns.
+   AND (COALESCE(parked.parked_from,sender.entity_type)<>'virtual_contributor'
+        OR m.payload->>'body' IS DISTINCT FROM sqlc.arg(failure_notice)::text)
+  ORDER BY m.origin_server_ts DESC LIMIT 20
+ ) h),'[]'::jsonb)::jsonb AS history
 FROM input WHERE after_reset AND (status='running' OR EXISTS (SELECT FROM started));
 
 -- name: ReadVCReplyTarget :one
@@ -123,7 +167,8 @@ FROM (SELECT * FROM ai_invocation WHERE id>=sqlc.arg(id)::uuid ORDER BY id LIMIT
  JOIN room r ON r.id=i.target_id JOIN message m ON m.id=sqlc.arg(message)::uuid AND m.scope_id=r.id AND m.sender_id=i.on_behalf_of
  LEFT JOIN room_agent b ON b.room_id=r.id
 WHERE i.id=sqlc.arg(id)::uuid AND a.id=i.agent_id AND p.id=a.ai_persona_id AND a.entity_type='virtual_contributor'
- AND i.operation='query' AND i.status='done' AND i.created_at>COALESCE(b.reset_at,'-infinity')
+ AND i.operation='query' AND i.status=CASE WHEN sqlc.arg(failed)::boolean THEN 'failed' ELSE 'done' END
+ AND i.created_at>COALESCE(b.reset_at,'-infinity')
  AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
  AND EXISTS (SELECT FROM public.authz_holders(ARRAY[r.id],ARRAY['CREATE_MESSAGE_REPLY']::public.authz_privilege[],
   ARRAY['held','identity','audience']::public.authz_subject_match[],ARRAY[i.agent_id]));

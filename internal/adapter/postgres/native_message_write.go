@@ -22,8 +22,9 @@ import (
 )
 
 type nativeMessageWriter struct {
-	store    *Store
-	renderer app.NativeEventRenderer
+	store         *Store
+	renderer      app.NativeEventRenderer
+	failureNotice bool
 }
 
 func (s *Store) NativeMessageWriter(renderer app.NativeEventRenderer) app.NativeMessageWriteRepository {
@@ -44,6 +45,7 @@ type nativeRoomMessage struct {
 	attachment        *app.SendMessageAttachment
 	admission         sqlc.NativeMessageSendAllowedRow
 	invocation        *uuid.UUID
+	failureNotice     bool
 }
 
 func prepareRoomMessage(command app.NativeMessageCommand) (nativeRoomMessage, error) {
@@ -109,6 +111,12 @@ func (w *nativeMessageWriter) WriteNativeMessage(ctx context.Context, command ap
 	identity, ok := app.MessageIdentityFrom(ctx)
 	if !ok || actor.Anonymous || (identity.Transport == app.MessageTransportServer) != (in.invocation != nil) {
 		return app.MessageWriteResult{}, domain.ErrForbidden
+	}
+	if w.failureNotice {
+		if in.invocation == nil || in.target == nil || in.intent.Body != vcFailureNotice {
+			return app.MessageWriteResult{}, domain.ErrForbidden
+		}
+		in.failureNotice = true
 	}
 	kindName, payload, err := kind.PrepareNativeMessage(in.intent)
 	if err != nil {
@@ -246,7 +254,7 @@ func (s *BoundStore) commitNativeMessage(ctx context.Context, in nativeRoomMessa
 	params := sqlc.InsertNativeMessageParams{
 		Room: in.room, RelationTarget: in.target, RelationKind: in.relation, ThreadRoot: in.root,
 		EventKind: kindName, Payload: payload, RetryKey: retryParams.RetryKey, RequestHash: retryParams.RequestHash,
-		Invocation: in.invocation,
+		Invocation: in.invocation, FailureNotice: in.failureNotice,
 	}
 	var media *app.MessageFileView
 	if in.attachment != nil {

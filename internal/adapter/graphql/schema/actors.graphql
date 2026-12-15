@@ -137,6 +137,7 @@ extend type Mutation {
   setOrganizationVerification(id: UUID!, event: String!): Organization!
   parkActor(id: UUID!, mode: ParkMode!): ParkResult! # SCRUB is available for users and organizations.
   restoreActor(id: UUID!): Actor! # RESTORE_NOT_AVAILABLE for now.
+  refreshAgentKnowledge(id: UUID!): Agent!
   updateAgent(id: UUID!, config: JSON, knowledge: UUID, listed: Boolean, searchVisibility: SearchVisibility, knowledgeContentsVisible: Boolean): Agent!
   updateActor(id: UUID!, about: UpdateAboutInput, handle: String, tags: [String!], fields: JSON): Actor!
   setLabels(input: SetLabelsInput!): Node!
@@ -163,7 +164,14 @@ input ActorFilter {
   canAcceptTransfer: Boolean # the owner account's TRANSFER_RESOURCE_ACCEPT, before paging
 }
 
+"""Last successful refresh of the current persona; this does not assert current source eligibility."""
+type AgentKnowledgeRefreshResult {
+  lastCompletedAt: DateTime
+  inProgress: Boolean!
+}
+
 extend type Query {
+  agentKnowledgeRefresh(id: UUID!): AgentKnowledgeRefreshResult!
   actors(filter: ActorFilter, first: Int = 20, after: String): ActorConnection!
 }
 

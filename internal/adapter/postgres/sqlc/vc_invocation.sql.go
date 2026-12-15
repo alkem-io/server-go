@@ -178,7 +178,8 @@ FROM (SELECT id, agent_id, on_behalf_of, operation, target_id, account_id, statu
  JOIN room r ON r.id=i.target_id JOIN message m ON m.id=$2::uuid AND m.scope_id=r.id AND m.sender_id=i.on_behalf_of
  LEFT JOIN room_agent b ON b.room_id=r.id
 WHERE i.id=$1::uuid AND a.id=i.agent_id AND p.id=a.ai_persona_id AND a.entity_type='virtual_contributor'
- AND i.operation='query' AND i.status='done' AND i.created_at>COALESCE(b.reset_at,'-infinity')
+ AND i.operation='query' AND i.status=CASE WHEN $3::boolean THEN 'failed' ELSE 'done' END
+ AND i.created_at>COALESCE(b.reset_at,'-infinity')
  AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
  AND EXISTS (SELECT FROM public.authz_holders(ARRAY[r.id],ARRAY['CREATE_MESSAGE_REPLY']::public.authz_privilege[],
   ARRAY['held','identity','audience']::public.authz_subject_match[],ARRAY[i.agent_id]))
@@ -187,6 +188,7 @@ WHERE i.id=$1::uuid AND a.id=i.agent_id AND p.id=a.ai_persona_id AND a.entity_ty
 type ReadVCReplyTargetParams struct {
 	ID      uuid.UUID
 	Message uuid.UUID
+	Failed  bool
 }
 
 type ReadVCReplyTargetRow struct {
@@ -199,7 +201,7 @@ type ReadVCReplyTargetRow struct {
 }
 
 func (q *Queries) ReadVCReplyTarget(ctx context.Context, arg ReadVCReplyTargetParams) (ReadVCReplyTargetRow, error) {
-	row := q.db.QueryRow(ctx, ReadVCReplyTarget, arg.ID, arg.Message)
+	row := q.db.QueryRow(ctx, ReadVCReplyTarget, arg.ID, arg.Message, arg.Failed)
 	var i ReadVCReplyTargetRow
 	err := row.Scan(
 		&i.AgentID,
@@ -217,11 +219,14 @@ WITH input AS MATERIALIZED (
 SELECT i.invocation_tuple, i.agent_id, i.on_behalf_of, i.status,
  i.created_at > COALESCE(b.reset_at,'-infinity') AS after_reset,
  COALESCE(m.payload->>'body','')::text AS body,
+ r.id AS room, r.kind IN ('direct','group') AS conversation,
+ m.origin_server_ts AS question_ts, COALESCE(m.reply_root_id,m.id) AS chain,
+ m.created_at AS captured_at, m.tx AS question_tx, b.reset_at,
  p.id AS persona, p.config, p.engine, a.knowledge_entity_id,
  COALESCE(CASE WHEN b.agent_id=i.agent_id THEN b.external_ref END,c.external_ref,'')::text AS external_ref,
  COALESCE(k.id,'00000000-0000-0000-0000-000000000000')::uuid AS secret_id, k.ciphertext
 FROM (SELECT ctid::tid AS invocation_tuple,id,agent_id,on_behalf_of,created_at,target_id,operation,status
- FROM ai_invocation WHERE id>=$1::uuid ORDER BY id LIMIT 1) i
+ FROM ai_invocation WHERE id>=$2::uuid ORDER BY id LIMIT 1) i
  CROSS JOIN LATERAL (
   SELECT id,entity_type,ai_persona_id,knowledge_entity_id FROM agent WHERE id>=i.agent_id ORDER BY id LIMIT 1
  ) a
@@ -229,30 +234,72 @@ FROM (SELECT ctid::tid AS invocation_tuple,id,agent_id,on_behalf_of,created_at,t
   SELECT id,config,engine,NULLIF(config#>>'{external,secret_id}','')::uuid AS secret_ref
   FROM ai_persona WHERE id>=a.ai_persona_id ORDER BY id LIMIT 1
  ) p
- JOIN room r ON r.id=i.target_id JOIN message m ON m.id=$2::uuid AND m.scope_id=r.id AND m.sender_id=i.on_behalf_of
+ JOIN room r ON r.id=i.target_id JOIN message m ON m.id=$3::uuid AND m.scope_id=r.id AND m.sender_id=i.on_behalf_of
  LEFT JOIN room_agent b ON b.room_id=r.id
  LEFT JOIN room_agent_reply c ON c.room_id=r.id AND c.reply_root_id=COALESCE(m.reply_root_id,m.id) AND c.agent_id=i.agent_id
  LEFT JOIN LATERAL (
   SELECT id,owner_entity_id,kind,ciphertext FROM secret WHERE id>=p.secret_ref ORDER BY id LIMIT 1
  ) k ON k.id=p.secret_ref AND k.owner_entity_id=p.id AND k.kind='api_key'
-WHERE i.id=$1::uuid AND a.id=i.agent_id AND p.id=a.ai_persona_id AND a.entity_type='virtual_contributor'
+WHERE i.id=$2::uuid AND a.id=i.agent_id AND p.id=a.ai_persona_id AND a.entity_type='virtual_contributor'
  AND i.operation='query' AND i.status IN ('pending','running')
  AND m.owner_actor_id IS NULL AND NOT message_redacted(m.id)
  AND EXISTS (SELECT FROM public.authz_holders(ARRAY[r.id],ARRAY['CREATE_MESSAGE_REPLY']::public.authz_privilege[],
   ARRAY['held','identity','audience']::public.authz_subject_match[],ARRAY[i.agent_id]))
 ), started AS (
  UPDATE ai_invocation i SET status='running'
- WHERE i.id=$1::uuid AND i.status='pending'
+ WHERE i.id=$2::uuid AND i.status='pending'
  AND i.ctid=(SELECT invocation_tuple FROM input WHERE input.status='pending' AND input.after_reset)
  RETURNING i.id
 )
-SELECT agent_id,on_behalf_of,body,persona,config,engine,knowledge_entity_id,external_ref,secret_id,ciphertext
+SELECT agent_id,on_behalf_of,body,persona,config,engine,knowledge_entity_id,external_ref,secret_id,ciphertext,
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('role',h.role,'content',h.body) ORDER BY h.origin_server_ts)
+ FROM (
+  SELECT CASE WHEN COALESCE(parked.parked_from,sender.entity_type)='virtual_contributor' THEN 'assistant' ELSE 'human' END AS role,
+   (CASE WHEN NOT removed.redacted THEN COALESCE(edit.payload, m.payload) END)::jsonb->>'body' AS body, m.origin_server_ts
+  FROM (
+   SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at FROM message m WHERE input.conversation AND m.scope_id=input.room
+   UNION ALL
+   SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at FROM message m WHERE NOT input.conversation AND m.id=input.chain AND m.scope_id=input.room
+   UNION ALL
+   SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at FROM message m WHERE NOT input.conversation AND m.reply_root_id=input.chain AND m.scope_id=input.room
+  ) m JOIN entity sender ON sender.id=m.sender_id
+  LEFT JOIN parked_actor parked ON parked.id=sender.id AND sender.entity_type='parked_actor'
+  CROSS JOIN LATERAL (
+  SELECT m.payload - 'refs' = '{}'::jsonb OR message_redacted(m.id) AS redacted
+) removed
+LEFT JOIN LATERAL (
+  SELECT e.payload
+  FROM message e
+  JOIN attribute_type et ON et.id = e.kind_id AND et.namespace = 'native' AND et.kind = 'message' AND et.name = 'replace'
+  WHERE NOT removed.redacted AND e.scope_id = m.scope_id AND e.relation_id = m.id AND e.relation_kind = 'replace'
+    AND e.owner_actor_id IS NULL AND e.payload - 'refs' <> '{}'::jsonb AND NOT message_redacted(e.id)
+    AND e.sender_id=m.sender_id
+    AND (e.created_at<=input.captured_at OR (input.reset_at IS NULL AND e.tx<input.question_tx))
+    AND e.origin_server_ts<input.question_ts
+  ORDER BY e.origin_server_ts DESC
+  LIMIT 1
+ ) edit ON true
+
+  WHERE m.scope_id=input.room AND m.origin_server_ts<input.question_ts
+   -- Imported source clocks can lead insertion time; a reset keeps its wall-clock boundary.
+   AND (m.created_at<=input.captured_at OR (input.reset_at IS NULL AND m.tx<input.question_tx))
+   AND m.created_at>COALESCE(input.reset_at,'-infinity')
+   AND m.owner_actor_id IS NULL AND m.state_key IS NULL
+   AND (m.relation_kind IS NULL OR m.relation_kind='reply')
+   AND m.kind_id IN (SELECT id FROM attribute_type WHERE namespace='native' AND kind='message' AND name IN ('text','media'))
+   AND NOT removed.redacted AND length(trim((CASE WHEN NOT removed.redacted THEN COALESCE(edit.payload, m.payload) END)::jsonb->>'body'))>0
+   -- Keep human text intact and omit the reserved service notice before counting turns.
+   AND (COALESCE(parked.parked_from,sender.entity_type)<>'virtual_contributor'
+        OR m.payload->>'body' IS DISTINCT FROM $1::text)
+  ORDER BY m.origin_server_ts DESC LIMIT 20
+ ) h),'[]'::jsonb)::jsonb AS history
 FROM input WHERE after_reset AND (status='running' OR EXISTS (SELECT FROM started))
 `
 
 type StartVCInvocationInputParams struct {
-	ID      uuid.UUID
-	Message uuid.UUID
+	FailureNotice string
+	ID            uuid.UUID
+	Message       uuid.UUID
 }
 
 type StartVCInvocationInputRow struct {
@@ -266,11 +313,12 @@ type StartVCInvocationInputRow struct {
 	ExternalRef       string
 	SecretID          uuid.UUID
 	Ciphertext        []byte
+	History           []byte
 }
 
 // Preparing the engine input starts a pending invocation. Its retry reads the same input while running.
 func (q *Queries) StartVCInvocationInput(ctx context.Context, arg StartVCInvocationInputParams) (StartVCInvocationInputRow, error) {
-	row := q.db.QueryRow(ctx, StartVCInvocationInput, arg.ID, arg.Message)
+	row := q.db.QueryRow(ctx, StartVCInvocationInput, arg.FailureNotice, arg.ID, arg.Message)
 	var i StartVCInvocationInputRow
 	err := row.Scan(
 		&i.AgentID,
@@ -283,6 +331,7 @@ func (q *Queries) StartVCInvocationInput(ctx context.Context, arg StartVCInvocat
 		&i.ExternalRef,
 		&i.SecretID,
 		&i.Ciphertext,
+		&i.History,
 	)
 	return i, err
 }

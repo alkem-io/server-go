@@ -10,6 +10,7 @@ var ErrValidation = errors.New("validation")
 
 // ValidationError separates Go-authored client guidance from its diagnostic cause.
 type ValidationError struct {
+	Code    string
 	Message string
 	Cause   error
 }

@@ -81,11 +81,13 @@ SELECT EXISTS (
 WITH candidate AS MATERIALIZED (
  SELECT t.id, (sqlc.narg(invocation)::uuid IS NULL OR EXISTS (
   SELECT FROM (
-   SELECT id,target_id,agent_id,status,created_at FROM ai_invocation
+   SELECT id,target_id,agent_id,status,created_at,operation FROM ai_invocation
    WHERE id>=sqlc.narg(invocation)::uuid ORDER BY id LIMIT 1
   ) i LEFT JOIN room_agent b ON b.room_id=i.target_id
   WHERE i.id=sqlc.narg(invocation)::uuid AND i.target_id=sqlc.arg(room)::uuid
-    AND i.agent_id=bound_actor() AND i.status='done' AND i.created_at>COALESCE(b.reset_at,'-infinity')
+    AND i.agent_id=bound_actor() AND i.operation='query'
+    AND i.status=CASE WHEN sqlc.arg(failure_notice)::boolean THEN 'failed' ELSE 'done' END
+    AND i.created_at>COALESCE(b.reset_at,'-infinity')
  ))::boolean AS invocation_allowed
  FROM attribute_type t WHERE t.namespace='native' AND t.name=sqlc.arg(event_kind)::text AND t.kind='message'
 ), inserted AS (
