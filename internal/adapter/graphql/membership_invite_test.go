@@ -558,7 +558,9 @@ func TestInviteByEmail(t *testing.T) {
 	require.Zero(t, requests)
 }
 
-func TestSupportCancelsOnlyOrganizationEmailInvitations(t *testing.T) {
+// Platform support answers an organization's requests as its admin does: it cancels e-mail and registered-user
+// invitations and approves or rejects applications. A space's requests and other users stay refused.
+func TestSupportAnswersOnlyOrganizationRequests(t *testing.T) {
 	f := newInviteFixture(t)
 	support, _ := inviteUser(t, f.pool, "Support User")
 	stranger, _ := inviteUser(t, f.pool, "Ordinary User")
@@ -573,19 +575,49 @@ func TestSupportCancelsOnlyOrganizationEmailInvitations(t *testing.T) {
 	require.NoError(t, json.Unmarshal(answer.Data, &sent))
 	require.Equal(t, "SENT", sent.Invite[0].Outcome)
 	organizationRequest := sent.Invite[0].Request.ID
+	invitee, _ := inviteUser(t, f.pool, "Registered Invitee")
+	answer = f.do(t, orgAdmin, inviteMutation, map[string]any{"resource": org, "input": map[string]any{"actors": []uuid.UUID{invitee}}})
+	require.Empty(t, answer.Errors)
+	require.NoError(t, json.Unmarshal(answer.Data, &sent))
+	require.Equal(t, "SENT", sent.Invite[0].Outcome)
+	organizationInvitation := sent.Invite[0].Request.ID
 	spaceRequest := f.invite(t, f.admin, map[string]any{"emails": []string{"member@example.test"}})[0].Request.ID
+	spaceInvitation := f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{stranger}})[0].Request.ID
+	application := func(resource uuid.UUID, role string) uuid.UUID {
+		applicant, _ := inviteUser(t, f.pool, "Applicant "+role)
+		id := uuid.Must(uuid.NewV7())
+		_, err := f.pool.Exec(t.Context(), `SELECT create_membership_request($1,$2,'membership_application',$3,NULL,ARRAY[$4]::public.authz_credential_role[],
+		 NULL,'[]'::jsonb,NULL,$3,now(),NULL,NULL)`, id, resource, applicant, role)
+		require.NoError(t, err)
+		return id
+	}
+	approved, rejected, spaceApplication := application(org, "associate"), application(org, "associate"), application(f.space, "member")
 
-	for _, denied := range []struct{ actor, request uuid.UUID }{
-		{stranger, organizationRequest},
-		{support, spaceRequest},
+	for _, denied := range []struct {
+		actor, request uuid.UUID
+		event, state   string
+	}{
+		{stranger, organizationRequest, "cancel", "invited"},
+		{stranger, approved, "approve", "new"},
+		{support, spaceRequest, "cancel", "invited"},
+		{support, spaceInvitation, "cancel", "invited"},
+		{support, spaceApplication, "approve", "new"},
+		{support, spaceApplication, "reject", "new"},
 	} {
-		answer := f.do(t, denied.actor, respondMutation, map[string]any{"id": denied.request, "event": "cancel"})
+		answer := f.do(t, denied.actor, respondMutation, map[string]any{"id": denied.request, "event": denied.event})
 		require.Contains(t, []string{"FORBIDDEN", "NOT_FOUND"}, answer.code(t))
 		var state string
 		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT state FROM membership_request WHERE id=$1`, denied.request).Scan(&state))
-		require.Equal(t, "invited", state)
+		require.Equal(t, denied.state, state)
 	}
 	require.Equal(t, "CANCELLED", f.respond(t, support, organizationRequest, "cancel").RespondToRequest.Request.State)
+	require.Equal(t, "CANCELLED", f.respond(t, support, organizationInvitation, "cancel").RespondToRequest.Request.State)
+	require.Equal(t, "APPROVED", f.respond(t, support, approved, "approve").RespondToRequest.Request.State)
+	require.Equal(t, "REJECTED", f.respond(t, support, rejected, "reject").RespondToRequest.Request.State)
+	var associates int
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM credential c JOIN membership_request r ON r.actor_id=c.actor_id
+	 WHERE c.resource_id=$1 AND c.role::text='associate' AND r.id=ANY($2::uuid[])`, org, []uuid.UUID{approved, rejected}).Scan(&associates))
+	require.Equal(t, 1, associates, "only the approved applicant joins the organization")
 }
 
 func (f *inviteFixture) subspace(t *testing.T) uuid.UUID {

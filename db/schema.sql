@@ -7559,7 +7559,7 @@ INSERT INTO public.inheritance (id,target_type,target_kind,target_id,edge,exclud
  (23,'document',DEFAULT,DEFAULT,'auth_source','{}',DEFAULT),
  (24,'post','task',DEFAULT,'auth_source','{}',87);
 
--- implication: rules/implication.tsv (146 rows)
+-- implication: rules/implication.tsv (149 rows)
 INSERT INTO public.implication (id,target_type,target_kind,target_id,source,output,condition) VALUES
  (1,'user',DEFAULT,DEFAULT,'UPDATE','READ_USER_SETTINGS',DEFAULT),
  (2,'virtual_contributor',DEFAULT,DEFAULT,'READ','READ_META',DEFAULT),
@@ -7706,7 +7706,10 @@ INSERT INTO public.implication (id,target_type,target_kind,target_id,source,outp
  (143,'user',DEFAULT,DEFAULT,'READ_USER_PII','READ_ACTOR_ACCOUNT',DEFAULT),
  (144,'organization',DEFAULT,DEFAULT,'UPDATE','READ_ACTOR_ACCOUNT',DEFAULT),
  (145,'membership_request','platform_invitation',DEFAULT,'PLATFORM_SUPPORT_ORG_MEMBERSHIP','DELETE',100),
- (146,'organization',DEFAULT,DEFAULT,'GRANT','PLATFORM_SUPPORT_ORG_MEMBERSHIP',DEFAULT);
+ (146,'organization',DEFAULT,DEFAULT,'GRANT','PLATFORM_SUPPORT_ORG_MEMBERSHIP',DEFAULT),
+ (147,'membership_request','membership_application',DEFAULT,'PLATFORM_SUPPORT_ORG_MEMBERSHIP','GRANT',1),
+ (148,'membership_request','membership_application',DEFAULT,'PLATFORM_SUPPORT_ORG_MEMBERSHIP','UPDATE',1),
+ (149,'membership_request','membership_invitation',DEFAULT,'PLATFORM_SUPPORT_ORG_MEMBERSHIP','DELETE',1);
 
 -- eligibility_rule: rules/eligibility_rule.tsv (0 rows)
 
