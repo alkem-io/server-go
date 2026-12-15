@@ -199,6 +199,7 @@ type SpaceBodyPost struct {
 
 type Creation struct {
 	Repo       CreationRepository
+	Posts      *PostService
 	Documents  *DocumentService
 	SealSecret func(uuid.UUID, []byte) ([]byte, error)
 }
