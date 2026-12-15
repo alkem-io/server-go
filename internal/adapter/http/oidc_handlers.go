@@ -244,22 +244,22 @@ func (h *bffHandlers) idTokenHint(w http.ResponseWriter, r *http.Request) {
 
 // logout — contract §5.
 func (h *bffHandlers) logout(w http.ResponseWriter, r *http.Request) {
-	cookie, err := r.Cookie(h.sc.CookieName)
-	if err != nil {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
 	postLogout := r.URL.Query().Get("post_logout_redirect_uri")
 	// LOCAL redirect rule: exact match with the derived default, else "/".
 	localRedirect := defaultReturnTo
 	if postLogout == h.oidc.postLogoutDefault {
 		localRedirect = postLogout
 	}
+	cookie, err := r.Cookie(h.sc.CookieName)
+	if err != nil {
+		logoutWithoutSession(w, r, localRedirect)
+		return
+	}
 
 	sid, ok := middleware.VerifySessionCookie(cookie.Value, h.sc.Key)
 	if !ok {
 		http.SetCookie(w, h.sc.ClearSessionCookie())
-		http.Redirect(w, r, localRedirect, http.StatusFound) //nolint:gosec // exact-match-or-/ rule, contract §5
+		logoutWithoutSession(w, r, localRedirect)
 		return
 	}
 	sess, err := h.sc.Store.Get(r.Context(), sid)
@@ -268,7 +268,7 @@ func (h *bffHandlers) logout(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.As(err, &term), errors.Is(err, domain.ErrNotFound):
 			http.SetCookie(w, h.sc.ClearSessionCookie())
-			http.Redirect(w, r, localRedirect, http.StatusFound) //nolint:gosec // exact-match-or-/ rule, contract §5
+			logoutWithoutSession(w, r, localRedirect)
 		default:
 			h.logger.Warn("session store unavailable", zap.Error(err))
 			writeBFFError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
@@ -297,6 +297,21 @@ func (h *bffHandlers) logout(w http.ResponseWriter, r *http.Request) {
 		params.Set("id_token_hint", sess.IDToken)
 	}
 	redirectOIDC(w, r, h.oidc.endSessionURL(params))
+}
+
+// logoutWithoutSession answers a logout that finds no live session to end, the
+// same way whether the cookie is missing, forged or names a session that is
+// already gone (ended elsewhere, or revoked when the account was deleted).
+// The web client's own check is a fetch, for which 204 means "nothing left to
+// end". A page navigation is sent to the local post-logout page instead: a 204
+// answer to a navigation leaves the browser on the page it came from, so the
+// sign-out page would wait forever.
+func logoutWithoutSession(w http.ResponseWriter, r *http.Request, localRedirect string) {
+	if r.Header.Get("Sec-Fetch-Mode") != "navigate" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	http.Redirect(w, r, localRedirect, http.StatusFound) //nolint:gosec // exact-match-or-/ rule, contract §5
 }
 
 // endSession hands provider logout to Hydra. The platform browser ends its Core session at /api/auth/oidc/logout.
