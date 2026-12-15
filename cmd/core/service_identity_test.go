@@ -19,7 +19,6 @@ import (
 
 func TestStartupResolvesOnlyDeclaredActiveCoreServiceActor(t *testing.T) {
 	cfg := &config.Config{}
-	coreUploadKey(t)
 	cfg.Public.KratosPublicBaseURL = "https://example.test/ory/kratos/public"
 	cfg.Public.Boot.AuthProviders = []string{}
 	cfg.Public.Boot.Links = []byte(`[{"key":"terms","url":"https://example.test/terms"},{"key":"privacy","url":"https://example.test/privacy"},{"key":"support","url":"https://example.test/support"},{"key":"documentation","url":"https://example.test/docs"},{"key":"domain","url":"https://example.test"}]`)

@@ -123,6 +123,7 @@ func TestAdminUsersConsoleOverHTTP(t *testing.T) {
 }
 
 func TestAdminVirtualContributorsOverHTTP(t *testing.T) {
+	t.Parallel()
 	faults := &fileFaults{}
 	f := documentFixtureWithSQLStats(t, true, faults)
 	ctx := t.Context()

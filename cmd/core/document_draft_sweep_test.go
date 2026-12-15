@@ -17,6 +17,7 @@ import (
 // and not updated for a whole configured draft lifetime into a tombstone, and keeps a draft inside its grace, a live draft and a
 // document that is no draft.
 func TestDraftSweepRemovesOnlyDraftsPastTheirGrace(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	for _, statement := range []struct {

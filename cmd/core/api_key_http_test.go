@@ -122,6 +122,7 @@ func assertMCPStructuredResult(t *testing.T, schema *jsonschema.Resolved, text s
 }
 
 func TestMCPResourcesThroughPublicHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	faults := &fileFaults{}
 	f := newDocumentFixture(t, faults)
@@ -383,6 +384,7 @@ func TestMCPResourcesThroughPublicHTTP(t *testing.T) {
 }
 
 func TestAPIKeysThroughPublicGraphQL(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	description := "Laptop integration"
@@ -433,6 +435,7 @@ func TestAPIKeysThroughPublicGraphQL(t *testing.T) {
 }
 
 func TestAPIKeyMintRollsBackWhenAuditFails(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	input := map[string]any{"actor": f.member, "name": "Rollback fixture", "scopes": []string{"read"}}
@@ -469,6 +472,7 @@ func createMCPAssistant(t *testing.T, f *documentFixture) uuid.UUID {
 }
 
 func TestAPIKeyAssistantMintUsesDeclaredActorGrant(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	assistant := createMCPAssistant(t, f)
@@ -649,6 +653,7 @@ func TestAPIKeyMountedScopesAndUsage(t *testing.T) {
 }
 
 func TestMCPListWhiteboardsOverHTTP(t *testing.T) {
+	t.Parallel()
 	faults := &mcpChoiceTrace{}
 	f := newDocumentFixture(t, faults)
 	ctx := t.Context()
@@ -951,6 +956,7 @@ func assertMCPWhiteboardContinuation(t *testing.T, f *documentFixture, faults *m
 }
 
 func TestMCPAnalyzeContributionsOverHTTP(t *testing.T) {
+	t.Parallel()
 	trace := &mcpChoiceTrace{}
 	f := newDocumentFixture(t, trace)
 	ctx := t.Context()
@@ -1178,6 +1184,7 @@ func (t *communityActivityTrace) TraceQueryStart(ctx context.Context, conn *pgx.
 }
 
 func TestMCPCommunityActivityOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	faults := &communityActivityTrace{}
 	f := newDocumentFixture(t, faults)
@@ -2067,6 +2074,7 @@ func TestMCPCreateWhiteboardsOverHTTP(t *testing.T) {
 }
 
 func TestMCPAnalyzeAuditLogOverHTTP(t *testing.T) {
+	t.Parallel()
 	trace := &mcpChoiceTrace{}
 	f := newDocumentFixture(t, trace)
 	ctx := t.Context()

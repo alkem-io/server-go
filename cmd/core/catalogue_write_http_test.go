@@ -23,6 +23,7 @@ import (
 )
 
 func TestCreateCatalogueThroughPublicGraphQL(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	ctx := t.Context()
@@ -220,6 +221,7 @@ func TestCreateCatalogueThroughPublicGraphQL(t *testing.T) {
 }
 
 func TestUpdateCatalogueThroughPublicGraphQL(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	ctx := t.Context()
@@ -769,6 +771,7 @@ func TestRetireCatalogueAndTemplatesThroughPublicGraphQL(t *testing.T) {
 }
 
 func TestRetireTemplateRejectsInterleavedStageDefault(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	tracer := &catalogueRetirementTracer{}
 	f := catalogueRetirementFixture{documentFixture: newDocumentFixture(t, tracer), t: t}

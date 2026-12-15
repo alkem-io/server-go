@@ -144,7 +144,6 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 		t.Setenv("ALKEMIO_CONFIG_PATH", path)
 		require.NoError(t, os.Unsetenv("DB_TRANSACTION_TIMEOUT"))
 	}
-	coreUploadKey(t)
 	t.Setenv("LOG_FORMAT", "json")
 	t.Setenv("LOG_LEVEL", "info")
 	output := captureCoreStartupOutput(t)

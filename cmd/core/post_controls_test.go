@@ -120,6 +120,7 @@ func createPostAcrossCohorts(t *testing.T, f *documentFixture, name string, pare
 }
 
 func TestCoreEventCreateUsesCalendarCreateAcrossCohorts(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	stage := postControlsStage(t, f)
@@ -182,6 +183,7 @@ FROM post p JOIN profile ON profile.entity_id=p.id WHERE p.id=$1`, id).Scan(&tim
 }
 
 func TestCorePostStagesResponsesAndReactions(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	faults := &fileFaults{}
 	f := documentFixtureWithSQLStats(t, true, faults)
@@ -322,6 +324,7 @@ JOIN attribute_type a ON a.id=cs.attribute_type_id WHERE a.namespace='core' AND 
 }
 
 func TestCoreLinkResponseUsesCurrentAdmissionAndEditsItsLink(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -359,6 +362,7 @@ func TestCoreLinkResponseUsesCurrentAdmissionAndEditsItsLink(t *testing.T) {
 }
 
 func TestCorePostManagedLinkCopiesOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -602,6 +606,7 @@ FROM post p JOIN entity_attribute a ON a.entity_id=$2 WHERE p.id=$1`, form, resp
 }
 
 func TestFormResponseCapacityIsCheckedAtInsertOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	postControlsStage(t, f)
@@ -632,6 +637,7 @@ func TestFormResponseCapacityIsCheckedAtInsertOverHTTP(t *testing.T) {
 }
 
 func TestCorePostLifecycleAndSharedFileEviction(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -663,6 +669,7 @@ FROM outbox WHERE aggregate_id=$1 AND kind='post.published.v1'`, id).Scan(&publi
 }
 
 func TestCoreTaskStageGateUsesTheBoard(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -729,6 +736,7 @@ FROM public.authz_evaluate(ARRAY[ROW($1::uuid,'MOVE_TASK')::authz_demand,ROW($2:
 }
 
 func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
 	var subspace uuid.UUID
@@ -786,6 +794,7 @@ func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 }
 
 func TestCoreStageUpdatesKeepOmittedFields(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
 	const save = `mutation($owner:UUID!,$input:StageInput!){upsertStage(owner:$owner,input:$input){id}}`
@@ -822,6 +831,7 @@ func TestCoreStageUpdatesKeepOmittedFields(t *testing.T) {
 }
 
 func TestCoreSubspaceStageUpdatesClearSharedSidebar(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	var child uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,'sidebar-clear','Sidebar clear',
@@ -847,6 +857,7 @@ func TestCoreSubspaceStageUpdatesClearSharedSidebar(t *testing.T) {
 }
 
 func TestCoreStageWritesUseDeclaredOwnerPolicy(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -900,6 +911,7 @@ JOIN attribute_type a ON a.id=s.attribute_type_id WHERE s.owner_entity_id=$1 AND
 }
 
 func TestTaskCardServesItsFullPrivilegeSetOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -930,6 +942,7 @@ WHERE s.owner_entity_id=$1 ORDER BY c.sort_order LIMIT 1 RETURNING id`, board, f
 }
 
 func TestCorePostPageBatchesTaskBoards(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	postControlsStage(t, f)
@@ -1228,6 +1241,7 @@ func (f *documentFixture) tracePostMutation(t *testing.T, query string, values m
 }
 
 func TestSpaceStageFeedReadsOnlyTheSelectedPostFieldsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t, postPageTracer{})
 	const document = `query($space:UUID!,$phase:Boolean!){
 	  spacePosts(space:$space,order:MANUAL,first:100){
@@ -1297,6 +1311,7 @@ func TestSpaceStageFeedReadsOnlyTheSelectedPostFieldsOverHTTP(t *testing.T) {
 }
 
 func TestSpaceStageFeedDoesNotExposeMetaOnlyDraft(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	const stored = "Fixture description for a READ_META-only draft"
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
@@ -1525,6 +1540,7 @@ func assertContributorCardWebsites(t *testing.T, f *documentFixture, org uuid.UU
 }
 
 func TestContributorsContentOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	var host, post, org, vc uuid.UUID
@@ -1791,6 +1807,7 @@ SELECT create_entity_with_profile('post',t.id,'hostless-collection','Hostless co
 }
 
 func TestCorePostFactoryCopiesTheAuthorizedTemplateBody(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -1837,6 +1854,7 @@ WHERE l.owner_entity_id=$1`, post, source).Scan(&file, &uri, &owned))
 }
 
 func TestCorePostActorReferencesUseTargetVerdicts(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	pool := testkit.RegistryDatabase(t)
 	f := documentFixtureWithPool(t, pool, false, postPageTracer{})
@@ -2003,6 +2021,7 @@ tasks{id author{id about{displayName}}}
 }
 
 func TestCorePostContentUsesTheDocumentFieldTier(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	pool := testkit.RegistryDatabase(t)
 	_, err := pool.Exec(t.Context(), `UPDATE entity_type_config SET read_field_privileges=read_field_privileges ||
@@ -2038,6 +2057,7 @@ ARRAY[ROW('draftExpiresAt','UPDATE')::authz_read_field_privilege] WHERE entity_t
 }
 
 func TestCorePostWritesOwnDocumentSlotsOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -2135,6 +2155,7 @@ func TestCorePostWritesOwnDocumentSlotsOverHTTP(t *testing.T) {
 }
 
 func TestCorePostDocumentMoveAndDeleteOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	officeFlag(t, f)
@@ -2187,6 +2208,7 @@ func TestCorePostDocumentMoveAndDeleteOverHTTP(t *testing.T) {
 }
 
 func TestCorePostCopiesOfficeDocumentSlotsOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	postControlsStage(t, f)
@@ -2295,6 +2317,7 @@ WHERE e.parent_id=$1 AND d.role::text=$2`, copiedPost, role).Scan(&copied))
 }
 
 func TestCoreSpaceTemplateAppliesOfficePost(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	postControlsStage(t, f)
@@ -2356,6 +2379,7 @@ WHERE e.parent_id=$1 AND p.origin_template_id=$2 AND p.content_kind='text'`, f.s
 // as the new response's content document in createPost (a draft is adopted within its own space). A PDF has no blank to create into (collabora.document.service.ts:731-750), so a response
 // whose document node carries no content is refused and leaves nothing.
 func TestCorePDFDocumentResponseImportsThroughADraft(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -2432,6 +2456,7 @@ func TestCorePDFDocumentResponseImportsThroughADraft(t *testing.T) {
 // account (CUSTOM, reference order), each CUSTOM space under the reader's READ, hasHiddenSpaces naming only in-account spaces the
 // reader may not READ (legacy space.collection.service.ts:118-251).
 func TestSpacesContentOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	var host, alpha, beta, other, post, closed uuid.UUID
@@ -2591,6 +2616,7 @@ VALUES($1,$2,'item',0),($1,$3,'item',1),($1,$4,'item',2),($1,$5,'item',3)`, post
 // The continuation page's +2 are a spaces post's face read and the
 // viewer's open requests, both only for a page whose spaces post lists spaces it does not hold.
 func TestSpacesContentAddsNoSendsWithoutASpacesPost(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO post(id,content_kind)
@@ -2632,6 +2658,7 @@ SELECT create_entity_with_profile('post',$1,'w-'||g,'Post '||g,p_created_by=>$2)
 // selected targets with its own rows (budgets.tsv subtree Q15), so no face read by id follows it. A selected
 // membership status adds only the operation's one open-requests read, the one the page's own space rows use.
 func TestSpacesContentContinuationAddsNoSends(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	children := make([]uuid.UUID, 2)
@@ -2748,6 +2775,7 @@ VALUES($1,$2,'item',0),($1,$3,'item',1)`, post, children[1], children[0])
 // one in the platform's; updatePost(tags:) replaces that one set, as legacy replaces the tagset's tags
 // (tagset.service.ts:115-124), keeping the post's other vocabularies; a member without UPDATE changes nothing.
 func TestCorePostTagsEditReplacesEveryVocabulary(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	stage := postControlsStage(t, f)
@@ -2812,6 +2840,7 @@ func TestCorePostTagsEditReplacesEveryVocabulary(t *testing.T) {
 }
 
 func TestResolvedSpacePageMatchesDirectNodeOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
 	var handle string

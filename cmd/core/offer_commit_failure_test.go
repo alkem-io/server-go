@@ -55,6 +55,7 @@ func (w *offerCommitWitness) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, que
 }
 
 func TestOfferExchangeCommitFailureTombstonesGuestSession(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	rdb := goredis.NewClient(&goredis.Options{Addr: config.IntegrationRedisAddr()})
 	t.Cleanup(func() { require.NoError(t, rdb.Close()) })

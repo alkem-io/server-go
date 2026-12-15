@@ -31,6 +31,7 @@ import (
 )
 
 func TestSecondFactorResetCutsOnlyFirstPartySessionsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	memberID, unaffectedID := uuid.New(), uuid.New()

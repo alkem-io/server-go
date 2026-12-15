@@ -22,6 +22,7 @@ import (
 )
 
 func TestSecondFactorHookAdmission(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	provider, unconfirmed, nonUser := uuid.New(), uuid.New(), uuid.New()
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO identity_binding(actor_id,provider,external_id,state,bound_at)

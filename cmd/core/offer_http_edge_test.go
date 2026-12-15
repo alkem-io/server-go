@@ -102,6 +102,7 @@ func TestLoginProxyOmitsProviderResponseFromLogs(t *testing.T) {
 }
 
 func TestOfferExchangePublicInputAndSessionResolution(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	grantTestOfferIssuer(t, f)
 	ctx := t.Context()

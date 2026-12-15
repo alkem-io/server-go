@@ -15,6 +15,7 @@ import (
 )
 
 func TestContributorProfileDetailsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	var agent uuid.UUID

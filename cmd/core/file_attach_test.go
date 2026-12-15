@@ -180,6 +180,7 @@ const spaceImagesDocument = `query($id:UUID!){node(id:$id){... on Space{about{fa
 const detachFileDocument = `mutation($owner:UUID!,$file:UUID!,$destination:String!){detachFile(owner:$owner,file:$file,destination:$destination){id}}`
 
 func TestAttachInlineImageCopiesReadableSourceForDocument(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newFileFixture(t)
 	doc := f.do(t, f.admin, `mutation($input:CreateDocumentInput!){createDocument(input:$input){node{id}}}`,
@@ -677,6 +678,7 @@ func TestTextSavesLeaveExternalAndNonFilePathsAlone(t *testing.T) {
 }
 
 func TestInlineWritesKeepEachNewFileUse(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	// Exercise the audited writer entry points without activating currently unmounted services in Core.
 	f := newFileFixture(t, func(services *app.Services, store *postgres.Store) {

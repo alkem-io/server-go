@@ -42,7 +42,6 @@ func TestSearchFoundationOverHTTP(t *testing.T) {
 	require.NotEmpty(t, endpoint, "ELASTICSEARCH_URL required")
 	prefix := "search-core-" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	cfg := &config.Config{Search: &config.Search{URL: endpoint}}
-	coreUploadKey(t)
 	cfg.Bootstrap.DefaultFlowStates = []string{"Backlog", "Done"}
 	cfg.Public.KratosPublicBaseURL = "https://example.test/ory/kratos/public"
 	cfg.Public.Boot.AuthProviders = []string{}

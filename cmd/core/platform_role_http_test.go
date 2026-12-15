@@ -15,6 +15,7 @@ import (
 )
 
 func TestSetPlatformRoleOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	trace := &platformRoleTrace{}
 	f := newDocumentFixture(t, trace)

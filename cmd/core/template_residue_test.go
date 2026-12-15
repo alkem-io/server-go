@@ -10,6 +10,7 @@ import (
 )
 
 func TestTemplateResidueDefinitions(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	postControlsStage(t, f)

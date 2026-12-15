@@ -17,6 +17,7 @@ import (
 // memo is created under its role's creation rule on the parent (READ masks as NOT_FOUND), standalone in a space or as a
 // post's content; a draft expires after documents/draft_ttl; an office document needs the space's office flag.
 func TestCreateDocumentMakesCollaborativeDocuments(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	create := func(actor uuid.UUID, input map[string]any) (uuid.UUID, []string) {
@@ -96,6 +97,7 @@ func TestCreateDocumentMakesCollaborativeDocuments(t *testing.T) {
 }
 
 func TestTemplateDraftUsesOwnerCreationOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	var account, pack uuid.UUID
@@ -135,6 +137,7 @@ func TestTemplateDraftUsesOwnerCreationOverHTTP(t *testing.T) {
 // served GraphQL handler: the default is the post's child document with role RESPONSE_DEFAULT, which the subtree reader serves
 // under its READ, and createDocument copies it as a draft under the space.
 func TestResponseDefaultSeedsACalloutDraft(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := documentFixtureWithSQLStats(t, true)
 	officeFlag(t, f)

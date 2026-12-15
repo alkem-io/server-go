@@ -9,6 +9,7 @@ import (
 )
 
 func TestCalendarCreateResponseServesOwningSpaceOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)

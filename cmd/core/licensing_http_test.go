@@ -14,6 +14,7 @@ import (
 )
 
 func TestLicensingUmbrellaPrivilegesOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := documentFixtureWithSQLStats(t, true)
 	ctx := t.Context()
@@ -101,6 +102,7 @@ func TestLicensingUmbrellaPrivilegesOverHTTP(t *testing.T) {
 }
 
 func TestLicensingWritesUseDeclaredPrivilegesAndKeepTheAccountPlanFloor(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	faults := &fileFaults{}
 	f := newDocumentFixture(t, faults)

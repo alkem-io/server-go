@@ -96,7 +96,6 @@ func TestConversationMatrixHTTP(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrInvalid)
 	logger := zap.NewNop()
 	configureCoreNotificationFixture(t, cfg, "")
-	coreUploadKey(t)
 	services, err := buildSpacesServices(ctx, requestPool, store, cfg, logger)
 	require.NoError(t, err)
 	require.NoError(t, services.loadPublicConfig(ctx, store, cfg))

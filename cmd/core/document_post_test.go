@@ -712,6 +712,7 @@ func TestPostDocumentsCopyAndRetireOfficeFiles(t *testing.T) {
 }
 
 func TestPostDocumentsMoveInheritedBucketUsesAndTransferQuota(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	post := seedDocumentPost(t, f, f.space, `{}`)

@@ -19,6 +19,7 @@ import (
 )
 
 func TestActorProfileSaveOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	const update = `mutation($id:UUID!,$about:UpdateAboutInput){updateActor(id:$id,about:$about){id about{displayName}}}`
@@ -88,6 +89,7 @@ func TestActorProfileSaveOverHTTP(t *testing.T) {
 }
 
 func TestCreateOrganizationThroughPublicGraphQL(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	ctx := t.Context()

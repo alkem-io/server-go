@@ -104,7 +104,6 @@ WHERE kind='outbox' AND options->'bindings' ? 'notifications'`)
 	require.NoError(t, err)
 	publicKey := "fixture-public-vapid-key"
 	var cfg config.Config
-	coreUploadKey(t)
 	cfg.Public.KratosPublicBaseURL = "https://identity.example.test"
 	cfg.Public.Boot.AuthProviders = []string{}
 	cfg.Public.Boot.VAPIDPublicKey = &publicKey
@@ -812,6 +811,7 @@ VALUES ($2,'retained',$1,'actor','email','sent',1,now()-interval '30 days',NULL)
 }
 
 func TestViewerPageStatusMatchesStandaloneOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	const fields = `unread { notifications byCategory { count category } }
 	  pendingInvitations { id language }

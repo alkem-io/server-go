@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -141,7 +142,6 @@ func documentFixtureWithSQLStats(t *testing.T, stats bool, tracers ...pgx.QueryT
 
 func documentFixtureWithPool(t *testing.T, pool *pgxpool.Pool, stats bool, tracers ...pgx.QueryTracer) *documentFixture {
 	t.Helper()
-	coreUploadKey(t)
 	serving := pool
 	if stats || len(tracers) > 0 {
 		cfg := pool.Config().Copy()
@@ -313,22 +313,30 @@ func collabRole(t *testing.T, public ed25519.PublicKey, token string) string {
 	return claims.Role
 }
 
+// documentTestConfig loads Core's configuration from the settings TestMain gave the process. It sets one for the
+// test only where an earlier step of the test changed it. Search is off: search tests configure their own services.
 func documentTestConfig(t *testing.T) (*config.Config, error) {
 	t.Helper()
-	t.Setenv("ELASTICSEARCH_URL", "") // Search integration tests configure their own services.
-	for key, value := range map[string]string{
-		"IDENTITY_ENABLED": "true", "KRATOS_OIDC_ENABLED_PROVIDERS": "", "DB_TRANSACTION_TIMEOUT": "30s", "CAPABILITY_CONSUMER_BACKOFF": "1s",
-		"OIDC_HTTP_TIMEOUT": "5s", "OIDC_SESSION_COOKIE_IDLE_TTL_S": "60", "OIDC_SESSION_COOKIE_ABSOLUTE_TTL_S": "120",
-		"SESSION_SIGNING_KEY": strings.Repeat("ab", 32), "PRE_AUTH_COOKIE_SIGNING_KEY": strings.Repeat("cd", 32),
-	} {
-		t.Setenv(key, value)
+	for name, value := range documentTestSettings {
+		if current, set := os.LookupEnv(name); !set || current != value {
+			t.Setenv(name, value)
+		}
 	}
-	return config.LoadCore()
+	cfg, err := config.LoadCore()
+	if err != nil {
+		return nil, err
+	}
+	cfg.Search = nil
+	return cfg, nil
 }
 
+// unsetDocumentOpen takes away the file container and the collab signer a step of the test configured. TestMain
+// leaves the process without them.
 func unsetDocumentOpen(t *testing.T) {
-	for _, name := range []string{"FILE_INTERNAL_URL", "COLLAB_PUBLIC_BASE_URL", "COLLAB_SESSION_TTL", "COLLAB_SESSION_KEY_ID", "COLLAB_SESSION_SIGNING_KEY"} {
-		t.Setenv(name, "")
+	for _, name := range documentOpenSettings {
+		if os.Getenv(name) != "" {
+			t.Setenv(name, "")
+		}
 	}
 }
 
@@ -338,6 +346,7 @@ func unsetDocumentOpen(t *testing.T) {
 // document's session is core's signed token with the reader's role, and a reader without READ gets NOT_FOUND.
 // Covers WOPI and collab availability without minting a session.
 func TestDocumentCreatorIsServedOnStandaloneAndPostDocument(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	type document struct {
 		CreatedBy *struct {

@@ -130,6 +130,7 @@ func (s *platformUploadStack) ownedCopies(t *testing.T, owner uuid.UUID) []uuid.
 // user with no other role writes an image to the platform, which they hold FILE_UPLOAD on but cannot READ; the image is
 // copied onto the discussion that names it, on create and on edit, and every reader of the discussion reads the copy.
 func TestForumImagesUploadToThePlatformAndReachEveryReader(t *testing.T) {
+	t.Parallel()
 	s := newPlatformUploadStack(t)
 	f := s.f
 	platform := s.platform(t)
@@ -196,6 +197,7 @@ func TestForumImagesUploadToThePlatformAndReachEveryReader(t *testing.T) {
 // TestUserAvatarUploadAttachesAndIsReadByOthers is the profile avatar flow: a user uploads their own avatar, the
 // publication fills the profile's avatar slot, and another user reads it; nobody uploads to someone else's avatar.
 func TestUserAvatarUploadAttachesAndIsReadByOthers(t *testing.T) {
+	t.Parallel()
 	s := newPlatformUploadStack(t)
 	f := s.f
 	user, other := f.member, f.outsider

@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -29,38 +28,18 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-// TestMain gives the test process an upload signing key before any test runs. Core reads the key from the environment,
-// and a test that sets the environment itself cannot run in parallel; the tests built on the file fixture use this key
-// and can. A test that needs a key of its own still sets one with coreUploadKey, which restores this one when it ends.
-func TestMain(m *testing.M) {
-	_, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		panic(err)
-	}
-	for name, value := range map[string]string{"UPLOAD_KEY_ID": "core-upload-test", "UPLOAD_PRIVATE_KEY": base64.StdEncoding.EncodeToString(private)} {
-		if err := os.Setenv(name, value); err != nil {
-			panic(err)
-		}
-	}
-	os.Exit(m.Run())
-}
-
-// coreUploadKey gives core the dedicated upload signing key requestUpload needs.
+// coreUploadKey is the public half of the upload signing key TestMain gave the process.
 func coreUploadKey(t *testing.T) ed25519.PublicKey {
-	t.Helper()
-	public, private, err := ed25519.GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	t.Setenv("UPLOAD_KEY_ID", "core-upload-test")
-	t.Setenv("UPLOAD_PRIVATE_KEY", base64.StdEncoding.EncodeToString(private))
-	return public
-}
-
-// coreUploadPublicKeys is the file container's UPLOAD_PUBLIC_KEYS for the key coreUploadKey gave core.
-func coreUploadPublicKeys(t *testing.T) string {
 	t.Helper()
 	private, err := base64.StdEncoding.DecodeString(os.Getenv("UPLOAD_PRIVATE_KEY"))
 	require.NoError(t, err)
-	keys, err := json.Marshal(map[string]string{os.Getenv("UPLOAD_KEY_ID"): base64.StdEncoding.EncodeToString(ed25519.PrivateKey(private).Public().(ed25519.PublicKey))})
+	return ed25519.PrivateKey(private).Public().(ed25519.PublicKey)
+}
+
+// coreUploadPublicKeys is the file container's UPLOAD_PUBLIC_KEYS for the key core signs uploads with.
+func coreUploadPublicKeys(t *testing.T) string {
+	t.Helper()
+	keys, err := json.Marshal(map[string]string{os.Getenv("UPLOAD_KEY_ID"): base64.StdEncoding.EncodeToString(coreUploadKey(t))})
 	require.NoError(t, err)
 	return string(keys)
 }

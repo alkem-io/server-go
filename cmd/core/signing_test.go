@@ -25,6 +25,7 @@ import (
 // TestCanSignIsContributeAndTheTypesSigningEntitlement: Document.can.sign is CONTRIBUTE on the
 // document plus its type's signing entitlement in its space, on every document kind.
 func TestCanSignIsContributeAndTheTypesSigningEntitlement(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	t.Run("can serves the selected flags", func(t *testing.T) {
 		const direct = `query($id:UUID!){node(id:$id){... on Document{%s}}}`
@@ -108,6 +109,7 @@ func TestCanSignIsContributeAndTheTypesSigningEntitlement(t *testing.T) {
 // any status beside them, which no other reader gets; a signer who lost READ gets no document, as any reader without it, and still reads
 // their copy as its creator.
 func TestSignedCopiesAndTheSignersOwnAttempt(t *testing.T) {
+	t.Parallel()
 	f := documentFixtureWithSQLStats(t, true)
 	ctx := t.Context()
 	older, newer := signedCopy(t, f, f.member, "valid", 2, []byte("older")), signedCopy(t, f, f.admin, "valid", 1, []byte("newer"))
@@ -665,6 +667,7 @@ func TestAStartOnADeletedDocumentOpensNothing(t *testing.T) {
 // attempt whose journey is over, by its row alone, exactly once, with its session cleared; CONTRIBUTE on the subject is its one gate and
 // the answer is the normal READ read, null without it; a running journey ends nothing.
 func TestCompleteSignatureEndsTheAttemptOnce(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	ctx := t.Context()
@@ -765,6 +768,7 @@ func TestCompleteSignatureEndsTheAttemptOnce(t *testing.T) {
 // completeSignature would end it, except that a completed journey reads pending until the final transaction records it valid
 // (TestOneReadingOfAPendingAttempt is the ends).
 func TestTheSignersOwnAttemptsReadAsTheyWouldEnd(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	ahead, past := 10*time.Minute, -time.Minute
@@ -798,6 +802,7 @@ func TestTheSignersOwnAttemptsReadAsTheyWouldEnd(t *testing.T) {
 // TestTheFinalTransactionDecidesOnTheRowItWrites: an end decided before the deadline and written after it,
 // on a journey that moved on, or on a result that is gone matches no row; of two racing ends exactly one writes.
 func TestTheFinalTransactionDecidesOnTheRowItWrites(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	as := app.WithActor(t.Context(), app.ActorContext{Requester: f.admin, Effective: f.admin})
@@ -859,6 +864,7 @@ func TestTheFinalTransactionDecidesOnTheRowItWrites(t *testing.T) {
 // expired whatever its journey reached, its files released and its session cleared, and the offers are still swept; fresh attempts are
 // untouched; a second pass finds nothing; the family is declared and active.
 func TestTheAttestationFamilyExpiresWhatIsOverdue(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	ctx := t.Context()
@@ -888,6 +894,7 @@ func TestTheAttestationFamilyExpiresWhatIsOverdue(t *testing.T) {
 
 // TestDocumentPage is where a signing return lands: the document's page, its post's for an Office document of a post.
 func TestDocumentPage(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	as := app.WithActor(ctx, app.ActorContext{Requester: f.admin, Effective: f.admin})

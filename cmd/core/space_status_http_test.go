@@ -11,6 +11,7 @@ import (
 // Legacy adminUpdateSpaceVisibility (space.resolver.mutations.ts:197-240): a declared event moves a root space's
 // status under ACCOUNT_LICENSE_MANAGE, its subspaces read the root's, and each change is a platform resource audit.
 func TestSetSpaceStatusOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	var subspace uuid.UUID
