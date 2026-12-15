@@ -252,7 +252,7 @@ Target clients:
 |---|---|---|
 | Element Web | OAuth 2.0 bearer token (Matrix native OIDC) | classic or sliding |
 | Element X | OAuth 2.0 bearer token (Matrix native OIDC) | sliding |
-| Element Classic (Android) | `m.login.sso` then `m.login.token`, yielding the same kind of bearer token | classic |
+| Element Classic (Web, Desktop, iOS, Android) | `m.login.sso` then `m.login.token`, yielding the same kind of bearer token | classic |
 | Platform web client | the platform session cookie | classic, scoped to conversations |
 
 The clients are used unmodified. The platform web client runs a stock Matrix SDK against the same routes.
@@ -278,7 +278,7 @@ All paths are under `/_matrix/client` unless shown otherwise. Legacy `r0` paths 
 | Area | Endpoints |
 |---|---|
 | Discovery (no authentication) | `GET /.well-known/matrix/client`, `GET /versions`, `GET /v1/auth_metadata` (and its `unstable/org.matrix.msc2965` alias); `POST /v3/register` answers `M_FORBIDDEN` and any other method `M_UNRECOGNIZED` |
-| Login | `GET`/`POST /v3/login`, `GET /v3/login/sso/redirect`, `GET /v3/login/sso/callback`, `POST /v3/logout` |
+| Login | `GET`/`POST /v3/login`, `GET`/`POST /v3/login/sso/redirect`, `GET /v3/login/sso/callback`, `POST /v3/logout` |
 | Session | `GET /v3/account/whoami`, `GET /v3/capabilities`, `GET /v3/account/3pid` (always empty), `GET /v3/devices`, `GET /v3/pushers`, `GET /v3/pushrules/`, `GET /v3/thirdparty/protocols` |
 | Sync | `GET /v3/sync`, `POST /unstable/org.matrix.simplified_msc3575/sync`, `POST /v3/user/{userId}/filter`, `GET /v3/user/{userId}/filter/{filterId}` |
 | Timeline reads | `GET /v3/rooms/{roomId}/messages`, `…/event/{eventId}`, `…/context/{eventId}`, `GET /v1/rooms/{roomId}/relations/{eventId}[/{relType}[/{eventType}]]`, `GET /v1/rooms/{roomId}/threads` |
@@ -332,7 +332,7 @@ After admission, every handler authorizes its own read or write against current 
 
 Stock clients sign in against the platform's OAuth 2.0 provider. `GET /_matrix/client/v1/auth_metadata` republishes the provider's metadata after verifying the issuer and the capabilities the Matrix SDK requires, and adds the core service's own client registration endpoint (`POST /api/oidc/register`).
 
-Element Classic does not speak OAuth natively, so `/_matrix/client/v3/login` offers `m.login.sso` and `m.login.token`: the SSO redirect runs an authorization-code flow with PKCE on the client's behalf and hands the app a short-lived login token, which the app exchanges for the bearer token. The device ID travels in the requested scope. This path is mounted only when the corresponding OAuth client is declared.
+Element Classic does not speak OAuth natively, so `/_matrix/client/v3/login` offers `m.login.sso` and `m.login.token`: the SSO redirect runs an authorization-code flow with PKCE on the client's behalf through the one declared `element-classic-android` OAuth client and hands the app a login token, which the app exchanges for the bearer token. The client's `redirectUrl` is taken as given (one absolute URL; Element Classic Android `element://connect`, iOS `element://connect?transaction_id=…`, Desktop `element://vector/webapp/?element-desktop-ssoid=…`, Web its own page); the token is appended with the client's query and fragment kept. Before the token is handed over, a sign-in consent screen names the destination (its host for an https address, otherwise scheme, host and path); Cancel stops the sign-in. The token is signed by core, valid for one minute and usable once. The device ID travels in the requested scope; a requested `device_id` is answered with the assigned one. This path is mounted only when that client is declared.
 
 The platform web client needs none of this. The GraphQL field `viewer.matrix` gives it its Matrix user ID, the base URL to use and the session expiry, and `GET /v3/account/whoami` returns its device ID.
 
