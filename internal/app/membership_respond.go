@@ -122,19 +122,15 @@ func planResponse(ctx context.Context, tx MembershipTx, id uuid.UUID, event, exp
 	return plan, nil
 }
 
-// Organization community decisions cannot target the deciding actor. Invitees can still answer their invitations.
+// An organization decision cannot approve the deciding actor's own application or cancel its own invitation, as the
+// legacy community gate refused. Rejecting, archiving or reopening its own application stays: it withdraws the
+// application or returns it for someone else's approval. Invitees can still answer their invitations.
 func forbidsOrganizationSelfDecision(actor ActorContext, request *MembershipRequestRecord, event string) bool {
 	if request.ResourceType != "organization" || !isRequestActor(actor, request.Actor) {
 		return false
 	}
-	switch request.Kind {
-	case "membership_application":
-		return event == "APPROVE" || event == "REJECT" || event == "ARCHIVE" || event == "REOPEN"
-	case "membership_invitation":
-		return event == "CANCEL"
-	default:
-		return false
-	}
+	return request.Kind == "membership_application" && event == "APPROVE" ||
+		request.Kind == "membership_invitation" && event == "CANCEL"
 }
 
 func isRequestActor(actor ActorContext, target *uuid.UUID) bool {

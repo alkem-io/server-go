@@ -234,7 +234,7 @@ func TestOrganizationInvitePickerSkipsSupportItselfBeforePaging(t *testing.T) {
 	}
 }
 
-func TestSupportCannotDecideOwnOrganizationApplication(t *testing.T) {
+func TestSupportCannotApproveOwnOrganizationApplication(t *testing.T) {
 	f := newInviteFixture(t)
 	org := inviteOrganization(t, f.pool, f.admin, "Organization applications")
 	support, _ := inviteUser(t, f.pool, "Support applicant")
@@ -242,25 +242,17 @@ func TestSupportCannotDecideOwnOrganizationApplication(t *testing.T) {
 	f.grant(t, support, entity.PlatformID, "support")
 
 	request := submitMembershipApplication(t, f, support, org)
-	for _, step := range []struct {
-		state  string
-		events []string
-	}{
-		{"new", []string{"approve", "reject"}},
-		{"rejected", []string{"archive", "reopen"}},
-	} {
-		if step.state == "rejected" {
-			require.Equal(t, "REJECTED", f.respond(t, f.admin, request, "reject").RespondToRequest.Request.State)
+	refusesApprove := func() {
+		require.NotContains(t, membershipDecisionEvents(t, f, support, org, request), "approve")
+		require.Equal(t, "FORBIDDEN", f.do(t, support, respondMutation, map[string]any{"id": request, "event": "approve"}).code(t))
+	}
+	refusesApprove()
+	for _, step := range []struct{ event, state string }{{"reject", "REJECTED"}, {"reopen", "NEW"}, {"reject", "REJECTED"}, {"archive", "ARCHIVED"}} {
+		require.Contains(t, membershipDecisionEvents(t, f, support, org, request), step.event)
+		require.Equal(t, step.state, f.respond(t, support, request, step.event).RespondToRequest.Request.State)
+		if step.state == "NEW" {
+			refusesApprove()
 		}
-		available := membershipDecisionEvents(t, f, support, org, request)
-		for _, event := range step.events {
-			require.NotContains(t, available, event)
-			answer := f.do(t, support, respondMutation, map[string]any{"id": request, "event": event})
-			require.Equal(t, "FORBIDDEN", answer.code(t))
-		}
-		var state string
-		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT state FROM membership_request WHERE id=$1`, request).Scan(&state))
-		require.Equal(t, step.state, state)
 	}
 	otherRequest := submitMembershipApplication(t, f, other, org)
 	require.Contains(t, membershipDecisionEvents(t, f, support, org, otherRequest), "approve")
