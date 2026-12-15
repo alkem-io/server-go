@@ -135,15 +135,9 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	// The photo lives on the row the name creates: clearing the name is refused, and nothing changes.
 	require.JSONEq(t, `{"errcode":"M_INVALID_PARAM","error":"remove the group photo before clearing the name"}`,
 		string(req(admin, http.MethodPut, namePath, `{"name":""}`, http.StatusBadRequest)))
-	storedName := func() (stored string, hasAvatar bool) {
-		t.Helper()
-		err := pool.QueryRow(ctx, `SELECT display_name,avatar_file_id IS NOT NULL FROM profile WHERE entity_id=$1`, group).Scan(&stored, &hasAvatar)
-		if err != pgx.ErrNoRows {
-			require.NoError(t, err)
-		}
-		return stored, hasAvatar
-	}
-	stored, hasAvatar := storedName()
+	var stored string
+	var hasAvatar bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT display_name,avatar_file_id IS NOT NULL FROM profile WHERE entity_id=$1`, group).Scan(&stored, &hasAvatar))
 	require.Equal(t, name, stored)
 	require.True(t, hasAvatar)
 	syncBody = req(member, http.MethodGet, "/sync", "", http.StatusOK)
