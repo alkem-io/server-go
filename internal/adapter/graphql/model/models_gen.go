@@ -68,6 +68,10 @@ type Activity struct {
 	CreatedAt time.Time `json:"createdAt"`
 	// The current comment or space update text, if available.
 	MessageText *string `json:"messageText,omitempty"`
+	// The post that directly holds the activity's document, when readable. For a response document this is the
+	//   response post, whose parentPost is the collection. For a callout's own whiteboard it is the callout itself.
+	//   Null for subjects without a holding post.
+	ParentPost *Post `json:"parentPost,omitempty"`
 }
 
 type ActivityConnection struct {
