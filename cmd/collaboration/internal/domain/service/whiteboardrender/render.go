@@ -122,10 +122,10 @@ func rasterizeScene(ctx context.Context, doc *yjs.Doc, items []savedElement, eng
 	cropped, ok := cropViewport(crop, left, top, w, h)
 	if ok {
 		x, y, viewportWidth, viewportHeight = cropped.X, cropped.Y, cropped.Width, cropped.Height
-		fmt.Fprintf(&p.svg, `<rect x="%g" y="%g" width="%g" height="%g" fill="#ffffff"/>`, x, y, viewportWidth, viewportHeight)
-		fmt.Fprintf(&p.svg, `<clipPath id="export"><rect x="%g" y="%g" width="%d" height="%d"/></clipPath><g clip-path="url(#export)">`, left, top, w, h)
+		p.svg.writef(`<rect x="%g" y="%g" width="%g" height="%g" fill="#ffffff"/>`, x, y, viewportWidth, viewportHeight)
+		p.svg.writef(`<clipPath id="export"><rect x="%g" y="%g" width="%d" height="%d"/></clipPath><g clip-path="url(#export)">`, left, top, w, h)
 	}
-	fmt.Fprintf(&p.svg, `<rect x="%g" y="%g" width="%d" height="%d" fill="%s"/>`, left, top, w, h, background)
+	p.svg.writef(`<rect x="%g" y="%g" width="%d" height="%d" fill="%s"/>`, left, top, w, h, background)
 	if err := p.paint(ctx, items); err != nil {
 		return nil, err
 	}
@@ -208,7 +208,7 @@ func (p *scenePainter) paintClipped(ctx context.Context, i int, e savedElement, 
 		return err
 	}
 	if clipped {
-		p.svg.WriteString("</g>")
+		p.svg.writeString("</g>")
 	}
 	return nil
 }
@@ -241,10 +241,14 @@ func (p *paintBuffer) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-func (p *paintBuffer) WriteString(s string) (int, error) {
+func (p *paintBuffer) writeString(s string) {
 	p.grow(len(s))
 	p.data = append(p.data, s...)
-	return len(s), nil
+}
+
+func (p *paintBuffer) writef(format string, args ...any) {
+	_, err := fmt.Fprintf(p, format, args...)
+	must(err)
 }
 
 func renderPanic(value any) error {
