@@ -148,19 +148,17 @@ func (s *MembershipService) Invite(ctx context.Context, resource uuid.UUID, in I
 		if err != nil {
 			return err
 		}
-		action := credential.PrivilegeInvite()
+		actions := []credential.Privilege{credential.PrivilegeInvite()}
 		var addresses []inviteAddress
 		if res.Type == "organization" {
 			addresses, err = inviteAddresses(ctx, tx, in.Actors, emails)
 			if err != nil {
 				return err
 			}
-			if slices.ContainsFunc(addresses, func(address inviteAddress) bool { return isRequestActor(actor, address.actor) }) {
-				action = credential.PrivilegeAssign()
-			}
+			actions = inviteActions(res, actor, addresses)
 		}
 		guard := &AuthzGuard{Access: tx.Credentials(), Logger: RequestLogger(ctx)}
-		parentInvite, _, err := inviteGate(ctx, res, guard, action, false)
+		parentInvite, _, err := inviteGate(ctx, res, guard, actions, false)
 		if err != nil {
 			return err
 		}
@@ -181,6 +179,24 @@ func (s *MembershipService) Invite(ctx context.Context, resource uuid.UUID, in I
 		return nil, err
 	}
 	return inviteResults(in.Actors, in.Emails, outcomes), nil
+}
+
+func inviteActions(res MembershipResource, actor ActorContext, addresses []inviteAddress) []credential.Privilege {
+	var actions []credential.Privilege
+	for _, address := range addresses {
+		action := inviteAction(res, actor, address.actor)
+		if !slices.Contains(actions, action) {
+			actions = append(actions, action)
+		}
+	}
+	return actions
+}
+
+func inviteAction(res MembershipResource, actor ActorContext, target *uuid.UUID) credential.Privilege {
+	if res.Type == "organization" && isRequestActor(actor, target) {
+		return credential.PrivilegeAssign()
+	}
+	return credential.PrivilegeInvite()
 }
 
 // inviteIntent is the invite transaction: the outcomes, the e-mail budget, then every sent
@@ -609,7 +625,7 @@ func (s *MembershipService) Candidates(ctx context.Context, input MembershipList
 	if err != nil {
 		return nil, err
 	}
-	parentInvite, selfInvite, err := inviteGate(ctx, res, s.Guard, credential.PrivilegeInvite(), true)
+	parentInvite, selfInvite, err := inviteGate(ctx, res, s.Guard, []credential.Privilege{credential.PrivilegeInvite()}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -656,7 +672,7 @@ func (s *MembershipService) Candidates(ctx context.Context, input MembershipList
 func inviteAdmitted(chunk *InviteCandidateChunk, res MembershipResource, role string, roles []string, parentInvite, selfInvite bool, actor ActorContext) []uuid.UUID {
 	admitted := []uuid.UUID{}
 	for i, member := range chunk.Members {
-		if res.Type == "organization" && !selfInvite && isRequestActor(actor, &member.ActorID) {
+		if !selfInvite && inviteAction(res, actor, &member.ActorID) == credential.PrivilegeAssign() {
 			continue
 		}
 		target, rules := chunk.Targets[i], chunk.Rules[chunk.Targets[i].ActorType]
@@ -667,11 +683,12 @@ func inviteAdmitted(chunk *InviteCandidateChunk, res MembershipResource, role st
 	return admitted
 }
 
-// inviteGate checks visibility and the selected action. It also checks the parent for a subspace and whether
+// inviteGate checks visibility and every action required by the addresses. It also checks the parent for a subspace and whether
 // the organization picker can offer a self address.
-func inviteGate(ctx context.Context, res MembershipResource, guard Guard, action credential.Privilege, picker bool) (parentInvite, selfInvite bool, err error) {
+func inviteGate(ctx context.Context, res MembershipResource, guard Guard, actions []credential.Privilege, picker bool) (parentInvite, selfInvite bool, err error) {
 	targets := []uuid.UUID{res.ID}
-	privileges := []credential.Privilege{credential.PrivilegeRead(), action}
+	privileges := append([]credential.Privilege{credential.PrivilegeRead()}, actions...)
+	required := len(privileges)
 	if res.ParentType == "space" {
 		targets = append(targets, res.Parent)
 	} else if picker && res.Type == "organization" {
@@ -683,8 +700,8 @@ func inviteGate(ctx context.Context, res MembershipResource, guard Guard, action
 		return false, false, err
 	case !answers[0]:
 		return false, false, fmt.Errorf("invite on %s: %w", res.ID, domain.ErrNotFound)
-	case !answers[1]:
+	case slices.Contains(answers[1:required], false):
 		return false, false, fmt.Errorf("invite on %s: %w", res.ID, domain.ErrForbidden)
 	}
-	return len(targets) == 2 && answers[3], len(privileges) == 3 && answers[2], nil
+	return len(targets) == 2 && answers[len(privileges)+1], len(privileges) > required && answers[required], nil
 }

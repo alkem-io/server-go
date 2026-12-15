@@ -60,14 +60,25 @@ func TestOrganizationSelfInvitationUsesAssignUnderDelegation(t *testing.T) {
 	requester, _ := inviteUser(t, f.pool, "Delegated requester")
 	acting := app.ActorContext{Requester: requester, Effective: f.admin}
 	const mutation = `mutation($resource:UUID!,$input:InviteInput!){invite(resource:$resource,input:$input){outcome}}`
-	inviteSelf := func() gqlAnswer {
+	invite := func(input map[string]any) gqlAnswer {
 		return f.doAs(t, acting, mutation,
-			map[string]any{"resource": org, "input": map[string]any{"actors": []uuid.UUID{f.admin}}})
+			map[string]any{"resource": org, "input": input})
 	}
+	self := map[string]any{"actors": []uuid.UUID{f.admin}}
 	grantMembershipActAs(t, f, acting, "READ", "INVITE")
-	require.Equal(t, "FORBIDDEN", inviteSelf().code(t))
+	require.Equal(t, "FORBIDDEN", invite(self).code(t))
 	grantMembershipActAs(t, f, acting, "READ", "ASSIGN")
-	answer := inviteSelf()
+	for _, input := range []map[string]any{
+		{"actors": []uuid.UUID{f.admin, requester}},
+		{"actors": []uuid.UUID{f.admin}, "emails": []string{"new@example.test"}},
+	} {
+		require.Equal(t, "FORBIDDEN", invite(input).code(t))
+	}
+	var count int
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM membership_request r
+	 JOIN entity e USING(id) WHERE e.parent_id=$1`, org).Scan(&count))
+	require.Zero(t, count)
+	answer := invite(self)
 	require.Empty(t, answer.Errors)
 	require.JSONEq(t, `{"invite":[{"outcome":"ALREADY_MEMBER"}]}`, string(answer.Data))
 }
