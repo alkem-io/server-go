@@ -162,11 +162,38 @@ func TestLicensingWritesUseDeclaredPrivilegesAndKeepTheAccountPlanFloor(t *testi
 	assignmentInput["target"] = uuid.New()
 	require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.member, assign, assignmentVars, &result))
 	assignmentInput["target"] = f.space
-	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'license-manager')`, f.outsider)
-	require.NoError(t, err)
-	require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.outsider, assign, assignmentVars, &result))
 	// The member can read this space. The plan still must match its type.
 	require.Equal(t, []string{"VALIDATION"}, f.call(t, f.member, assign, assignmentVars, &result))
+	t.Run("a non-member License Manager can assign and revoke a private Space plan", func(t *testing.T) {
+		require.Empty(t, f.call(t, f.admin, upsert, map[string]any{
+			"input": map[string]any{"name": "Private Space fixture plan", "scope": "SPACE"},
+		}, &result))
+		input := map[string]any{"input": map[string]any{"plan": result.UpsertPlan.ID, "target": f.space}}
+		require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, assign, input, &result))
+
+		_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'license-manager')`, f.outsider)
+		require.NoError(t, err)
+		require.Empty(t, f.call(t, f.outsider, assign, input, &result))
+		assignment := map[string]any{"id": result.AssignPlan.ID}
+		var target uuid.UUID
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT target_entity_id FROM plan_assignment WHERE id=$1`, result.AssignPlan.ID).Scan(&target))
+		require.Equal(t, f.space, target)
+		require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.admin, revoke, assignment, &result))
+
+		const visibility = `UPDATE entity_fact SET value=ROW('string',NULL,NULL,$2::text)::authz_scalar
+		 WHERE entity_id=$1 AND fact_id='visibility'`
+		_, err = f.pool.Exec(ctx, visibility, f.space, "archived")
+		require.NoError(t, err)
+		require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.admin, assign, input, &result))
+		require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.admin, revoke, assignment, &result))
+		_, err = f.pool.Exec(ctx, visibility, f.space, "active")
+		require.NoError(t, err)
+		require.Empty(t, f.call(t, f.outsider, revoke, assignment, &result))
+		require.True(t, result.RevokePlan)
+		var remains bool
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM plan_assignment WHERE id=$1)`, result.AssignPlan.ID).Scan(&remains))
+		require.False(t, remains)
+	})
 	assignmentInput["target"] = account
 	assignmentInput["expiresAt"] = time.Now().UTC().Add(time.Hour)
 	require.Empty(t, f.call(t, f.member, assign, assignmentVars, &result))
