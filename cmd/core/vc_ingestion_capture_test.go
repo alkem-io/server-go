@@ -565,3 +565,69 @@ func TestVCKnowledgeCaptureBoundsMetadataDescendants(t *testing.T) {
 	require.NoError(t, service.Complete(t.Context(), app.VCIngestionCompletion{VCIngestionRef: ref, Version: 1}))
 	require.Equal(t, stamp, ingestionStamp(t, f, agent), "late success cannot move the completion clock")
 }
+
+func TestVCKnowledgeCapturePagesShallowSpaces(t *testing.T) {
+	trace := new(ingestionCaptureTrace)
+	f := newDocumentFixture(t, trace)
+	var root uuid.UUID
+	const settings = `{"allow_subspaces":true,"allow_callouts":true,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}`
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph(platform_id(),'source-'||gen_random_uuid(),'Public root',
+     $1::jsonb,(SELECT id FROM entity WHERE parent_id=$2 AND entity_type='account'),$2)`, settings, f.admin).Scan(&root))
+	agent := ingestionAgent(t, f, "expert", "space", &root)
+	service := f.services.vcIngestions
+	reader := *service.Reader
+	work := &ingestionSpaceWork{SubtreeRepository: reader.Repository, visited: map[uuid.UUID]bool{}}
+	reader.Repository = work
+	service.Reader = &reader
+	insert := func(n int) {
+		t.Helper()
+		_, err := f.pool.Exec(t.Context(), `SELECT create_space_graph($1,'leaf-'||gen_random_uuid(),'Public child',
+     $3::jsonb,NULL,$2) FROM generate_series(1,$4::int)`, root, f.admin, settings, n)
+		require.NoError(t, err)
+	}
+	insert(500)
+	previous := ingestionRefresh(t, f, agent)[0]
+	input, err := service.Input(t.Context(), previous)
+	require.NoError(t, err, "root plus 500 empty direct children fits the shared budget")
+	require.Len(t, input.Documents, 501)
+	require.Len(t, work.visited, 501)
+	require.Equal(t, 502, work.pages, "two sibling pages and one visit per empty child")
+	require.NotEmpty(t, input.KnowledgeRevision)
+	require.NoError(t, service.Complete(t.Context(), app.VCIngestionCompletion{VCIngestionRef: previous, Version: 1}))
+
+	insert(499)
+	ref := ingestionRefresh(t, f, agent)[0]
+	*work = ingestionSpaceWork{SubtreeRepository: work.SubtreeRepository, visited: map[uuid.UUID]bool{}}
+	trace.keys.Store(0)
+	full, err := service.Input(t.Context(), ref)
+	require.NoError(t, err, "root plus 999 empty direct children uses exactly 1,000 candidates")
+	require.Len(t, full.Documents, 1000)
+	require.Len(t, work.visited, 1000)
+	require.Equal(t, 1001, work.pages)
+	require.NotEqual(t, input.KnowledgeRevision, full.KnowledgeRevision)
+	require.EqualValues(t, 1, trace.keys.Load(), "empty post feeds are checked together even with no remaining candidate budget")
+	seen := make(map[uuid.UUID]bool, len(full.Documents))
+	for _, document := range full.Documents {
+		require.False(t, seen[document.ID], "space page continuations cannot duplicate documents")
+		seen[document.ID] = true
+		require.Equal(t, "space", document.Type)
+	}
+	require.NoError(t, service.Complete(t.Context(), app.VCIngestionCompletion{VCIngestionRef: ref, Version: 1}))
+	stamp := ingestionStamp(t, f, agent)
+	require.NotNil(t, stamp)
+
+	insert(1)
+	overflow := ingestionRefresh(t, f, agent)[0]
+	*work = ingestionSpaceWork{SubtreeRepository: work.SubtreeRepository, visited: map[uuid.UUID]bool{}}
+	trace.keys.Store(0)
+	next, err := service.Input(t.Context(), overflow)
+	require.ErrorIs(t, err, domain.ErrNotFound)
+	require.Empty(t, next.Documents)
+	require.Len(t, work.visited, 1001, "probe only the first excessive candidate")
+	require.Equal(t, 2, work.pages, "refuse overflow before traversing the child frontier")
+	require.Zero(t, trace.keys.Load(), "space overflow stops before post capture")
+	var status string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT status FROM ai_invocation WHERE id=$1`, overflow.InvocationID).Scan(&status))
+	require.Equal(t, "failed", status)
+	require.Equal(t, stamp, ingestionStamp(t, f, agent))
+}

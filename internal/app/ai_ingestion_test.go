@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -125,6 +127,7 @@ func TestVCIngestionInputClosesEveryStaleStage(t *testing.T) {
 type ingestionSpaceReader struct {
 	SubtreeRepository
 	root, child uuid.UUID
+	children    []uuid.UUID
 	visited     []uuid.UUID
 }
 
@@ -132,22 +135,58 @@ func (r *ingestionSpaceReader) WithReadScope(ctx context.Context, read func(cont
 	return read(ctx)
 }
 
-func (r *ingestionSpaceReader) ReadSubtreePage(_ context.Context, q SubtreeQuery, _ *uuid.UUID, _ *string, _ int) (*SubtreeListing, error) {
+func (r *ingestionSpaceReader) ReadSubtreePage(_ context.Context, q SubtreeQuery, after *uuid.UUID, _ *string, first int) (*SubtreeListing, error) {
 	r.visited = append(r.visited, q.Root)
-	headers := BootDocument{}
-	for _, id := range []uuid.UUID{r.root, r.child} {
-		privileges := []string{"READ_META"}
-		if id == r.root {
-			privileges = append(privileges, "READ")
-		}
-		headers[id] = &NodeHeader{ID: id, Type: "space", Privileges: privileges,
-			Details: NodeDetails{ReadFieldPrivileges: map[string]string{"description": "READ_META"}}}
-	}
 	rows := []uuid.UUID{q.Root}
 	if q.Root == r.root {
-		rows = append(rows, r.child)
+		if r.child != uuid.Nil {
+			rows = append(rows, r.child)
+		}
+		rows = append(rows, r.children...)
+	}
+	if after != nil {
+		at := slices.Index(rows, *after)
+		if at < 0 {
+			return nil, domain.ErrInvalid
+		}
+		rows = rows[at+1:]
+	}
+	rows = rows[:min(len(rows), first+1)]
+	headers := BootDocument{}
+	for _, id := range rows {
+		privileges := []string{"READ_META"}
+		if id != r.child {
+			privileges = append(privileges, "READ")
+		}
+		headers[id] = &NodeHeader{ID: id, Type: "space", DisplayName: new("Small title"), Privileges: privileges,
+			Details: NodeDetails{ReadFieldPrivileges: map[string]string{"description": "READ_META"}}}
 	}
 	return &SubtreeListing{Rows: rows, Headers: headers, RootVisible: true, FiltersValid: true, CursorValid: true, Ended: true}, nil
+}
+
+func TestVCCapturePagesShallowSpacesWithinSharedBudget(t *testing.T) {
+	for _, children := range []int{500, 999, 1000} {
+		t.Run(fmt.Sprint(children), func(t *testing.T) {
+			r := &ingestionSpaceReader{root: uuid.New(), children: make([]uuid.UUID, children)}
+			for i := range r.children {
+				r.children[i] = uuid.New()
+			}
+			service := VCIngestions{Reader: &SubtreeService{Repository: r}}
+			capture := &ingestionCapture{remaining: ingestionNodeLimit}
+			parents, err := service.ingestionSpaces(t.Context(), r.root, capture)
+			if children == 1000 {
+				require.ErrorIs(t, err, ErrVCIngestionLimit)
+				require.Nil(t, parents)
+				require.Len(t, r.visited, 2, "overflow stops before traversing children")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, append([]uuid.UUID{r.root}, r.children...), parents)
+			require.Len(t, capture.documents, children+1)
+			require.Equal(t, ingestionNodeLimit-children-1, capture.remaining)
+			require.Len(t, r.visited, children+2, "continue the root's siblings, then visit each empty child")
+		})
+	}
 }
 
 func TestVCIngestionDoesNotTraverseMetadataOnlyDescendants(t *testing.T) {

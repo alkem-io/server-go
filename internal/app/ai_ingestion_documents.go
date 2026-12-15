@@ -44,7 +44,7 @@ func (c *ingestionCapture) query(page SubtreeQuery) SubtreeQuery {
 }
 
 // documents reads a complete, permission-filtered snapshot in the caller's repeatable-read scope.
-// Each page and the whole capture are bounded; exceeding either bound refuses the snapshot.
+// The shared candidate and text budgets bound the complete capture.
 func (s VCIngestions) documents(ctx context.Context, source uuid.UUID) ([]VCIngestionDocument, error) {
 	capture := ingestionCapture{documents: []VCIngestionDocument{}, remaining: ingestionNodeLimit}
 	parents, err := s.ingestionSpaces(ctx, source, &capture)
@@ -103,47 +103,64 @@ func (s VCIngestions) ingestionSpaces(ctx context.Context, source uuid.UUID, cap
 	capture.remaining-- // The source is already counted when we read its page.
 	spaces := []uuid.UUID{source}
 	parents := make([]uuid.UUID, 0)
+	var after *string
 	for len(spaces) > 0 {
 		root := spaces[0]
-		spaces = spaces[1:]
-		// The root was charged when it was queued. The page reader fetches
-		// at most one extra key to distinguish an exact fit from overflow.
-		first := min(SpacesPageSize, capture.remaining+1)
+		// Only the first page includes the already charged root. Size the page
+		// within the remaining budget; the reader probes one extra key.
+		first := capture.remaining
+		if after == nil {
+			first++
+		}
 		page, err := s.Reader.Page(ctx, capture.query(SubtreeQuery{Root: root, IncludeRoot: true, RequireRoot: true, MaxDepth: 1,
-			Types: []string{"space", "knowledge_base"}}), first, nil)
+			Types: []string{"space", "knowledge_base"}}), min(SpacesPageSize, first), after)
 		if err != nil {
 			return nil, err
 		}
 		if page == nil {
 			return nil, domain.ErrNotFound
 		}
+		if after == nil {
+			header := page.Headers[root]
+			// An owned knowledge base is a container with no description field.
+			if header == nil || (header.Type == "space" && !header.CanReadField("description")) {
+				return nil, domain.ErrNotFound
+			}
+			parents = append(parents, root)
+			if header.Type == "space" {
+				if err := capture.append(header); err != nil {
+					return nil, err
+				}
+			}
+		}
+		spaces = append(spaces, capture.spaceChildren(page, root)...)
 		if page.HasNext {
-			return nil, ErrVCIngestionLimit
-		}
-		header := page.Headers[root]
-		// An owned knowledge base is a container with no description field.
-		if header == nil || (header.Type == "space" && !header.CanReadField("description")) {
-			return nil, domain.ErrNotFound
-		}
-		parents = append(parents, root)
-		if header.Type == "space" {
-			if err := capture.append(header); err != nil {
-				return nil, err
+			if capture.remaining == 0 {
+				return nil, ErrVCIngestionLimit
 			}
-		}
-		for _, row := range page.Rows {
-			if row.ID == root {
-				continue
-			}
-			// Metadata-visible spaces consume work even if their content is
-			// excluded. Only readable children become new parents.
-			capture.remaining--
-			if child := page.Headers[row.ID]; child != nil && child.Has("READ") {
-				spaces = append(spaces, row.ID)
-			}
+			after = &page.Rows[len(page.Rows)-1].Cursor
+		} else {
+			spaces = spaces[1:]
+			after = nil
 		}
 	}
 	return parents, nil
+}
+
+func (c *ingestionCapture) spaceChildren(page *SubtreePage, root uuid.UUID) []uuid.UUID {
+	children := make([]uuid.UUID, 0)
+	for _, row := range page.Rows {
+		if row.ID == root {
+			continue
+		}
+		// Metadata-visible spaces consume work even if their content is
+		// excluded. Only readable children become new parents.
+		c.remaining--
+		if child := page.Headers[row.ID]; child != nil && child.Has("READ") {
+			children = append(children, row.ID)
+		}
+	}
+	return children
 }
 
 func ingestionDocument(header *NodeHeader) VCIngestionDocument {
