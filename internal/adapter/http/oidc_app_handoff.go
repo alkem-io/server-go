@@ -136,5 +136,8 @@ func (h *bffHandlers) establishSession(ctx context.Context, w http.ResponseWrite
 		return err
 	}
 	http.SetCookie(w, h.sc.SessionCookie(middleware.SignSession(sid, h.sc.Key), maxAge))
+	// A stale host-only copy kept from before the cookie domain was configured would sit beside the new cookie and
+	// make the first request after sign-in unauthenticated.
+	h.sc.ExpireHostOnlyCookie(w, h.sc.CookieName)
 	return nil
 }

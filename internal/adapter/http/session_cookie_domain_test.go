@@ -41,7 +41,7 @@ func domainRoutes(t *testing.T, domain string) (http.Handler, *middleware.Sessio
 	require.NoError(t, Routes(t.Context(), routes, Deps{
 		SecondFactorWays:   zeroSecondFactorWays,
 		SecondFactorStatus: noSecondFactorRequirement,
-		Session:            sc, PreAuthKey: signing, AbsoluteTTL: 2 * time.Hour, Logger: zap.NewNop(),
+		Session:            sc, Offers: &app.OfferService{Sessions: sc.Store}, PreAuthKey: signing, AbsoluteTTL: 2 * time.Hour, Logger: zap.NewNop(),
 		OIDC: config.OIDC{
 			IssuerURL: op.srv.URL, ClientID: op.clientID, HTTPTimeout: time.Second,
 			RedirectURI: "https://acc.test/api/auth/oidc/callback",
@@ -181,4 +181,42 @@ func TestNoCookieDomainKeepsTheSingleClear(t *testing.T) {
 
 	login := serve(hydraLogin(t, sc), "/api/oidc/login?login_challenge=unknown", kratosCookieFixture+"=a; "+kratosCookieFixture+"=b")
 	require.Empty(t, expired(login, kratosCookieFixture))
+}
+
+// A sign-in from a browser still holding the stale host-only cookie must leave it a single usable cookie: the callback
+// sets the domain cookie and expires the host-only copy in the same answer.
+func TestSignInCallbackExpiresTheStaleHostOnlyCopy(t *testing.T) {
+	routes, sc := domainRoutes(t, cookieDomainFixture)
+	login := serve(routes, "/api/auth/oidc/login?returnTo=%2F", "")
+	require.Equal(t, http.StatusFound, login.Code)
+	authorize, err := url.Parse(login.Header().Get("Location"))
+	require.NoError(t, err)
+	header := "alkemio_session=" + endedCookie(sc)
+	for _, cookie := range login.Result().Cookies() {
+		header += "; " + cookie.Name + "=" + cookie.Value
+	}
+	q := authorize.Query()
+	callback := serve(routes, "/api/auth/oidc/callback?"+url.Values{"state": {q.Get("state")}, "code": {q.Get("nonce")}}.Encode(), header)
+	require.Equal(t, http.StatusFound, callback.Code, callback.Body.String())
+	require.Equal(t, []string{""}, expired(callback, sc.CookieName), "the stale host-only copy is expired")
+	var issued []string
+	for _, cookie := range callback.Result().Cookies() {
+		if cookie.Name == sc.CookieName && cookie.MaxAge > 0 {
+			issued = append(issued, cookie.Domain)
+		}
+	}
+	require.Equal(t, []string{cookieDomainFixture}, issued, "the new session is set at the domain")
+}
+
+// Sign-out from a browser sending the stale host-only copy first ends the live session, not only the cookies.
+func TestLogoutWithDuplicateCookiesEndsTheLiveSession(t *testing.T) {
+	routes, sc := domainRoutes(t, cookieDomainFixture)
+	live := liveCookie(t, sc)
+	response := serve(routes, "/api/auth/oidc/logout", "alkemio_session="+endedCookie(sc)+"; alkemio_session="+live)
+	require.Equal(t, http.StatusFound, response.Code)
+	require.ElementsMatch(t, []string{cookieDomainFixture, ""}, expired(response, sc.CookieName))
+	sid, ok := middleware.VerifySessionCookie(live, sc.Key)
+	require.True(t, ok)
+	_, err := sc.Store.Get(t.Context(), sid)
+	require.Error(t, err, "the live session must be ended")
 }
