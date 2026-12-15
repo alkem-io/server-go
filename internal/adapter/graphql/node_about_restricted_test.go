@@ -830,7 +830,7 @@ func TestSubtreeRestrictedRuntimeCursorOutsideKinds(t *testing.T) {
 
 // The anonymous viewer can read the public parent and has READ_META on its private child.
 // Legacy exposes membership on About (space.about.resolver.fields.ts:107-117).
-// The visitor sees the About fields and their own empty role list, while memberCount requires READ.
+// The face includes the member count and leads; the visitor sees their own empty role list.
 func TestNodeRestrictedRuntimeSeedFaceMasks(t *testing.T) {
 	f := newNodeAboutFixture(t, false)
 	var child uuid.UUID
@@ -860,12 +860,21 @@ func TestNodeRestrictedRuntimeSeedFaceMasks(t *testing.T) {
 	}
 	require.Equal(t, false, face["can"].(map[string]any)["read"], "the face holds READ_META, not READ")
 	require.Equal(t, true, full["can"].(map[string]any)["read"])
-	require.Nil(t, face["memberCount"], "memberCount requires READ")
-	require.NotNil(t, full["memberCount"], "the creator can read memberCount")
+	require.Equal(t, float64(1), face["memberCount"])
+	require.Equal(t, full["memberCount"], face["memberCount"])
 	require.Equal(t, map[string]any{"roles": []any{}}, face["membership"])
 	require.NotNil(t, full["membership"])
 	require.Equal(t, full["leads"], face["leads"], "leads sit at the face privilege READ_META")
 	require.NotEmpty(t, face["leads"])
+
+	f.write(t, func(ctx context.Context, tx pgx.Tx) {
+		tag, err := tx.Exec(ctx, `DELETE FROM grant_rule g USING criterion c WHERE g.criterion=c.id
+ AND g.target_type='space' AND g.privilege='READ_META' AND c.subject_match='audience' AND c.audience='anonymous'`)
+		require.NoError(t, err)
+		require.Positive(t, tag.RowsAffected())
+	})
+	f.runtime.Reset()
+	require.Nil(t, read(app.ActorContext{Anonymous: true}), "without READ_META the visitor cannot read the space or count")
 }
 
 // The declared nesting is data: with the (space, space) max_depth raised to 3, a level-3 space answers its own depth,

@@ -322,13 +322,15 @@ func (c *roleChange) authorize(ctx context.Context) error {
 		demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(credential.PrivilegeRead().String())})
 	}
 	switch {
-	case c.action == "leave" && c.target != ActorFrom(ctx).Effective:
+	case c.action == "leave":
+		if c.target == ActorFrom(ctx).Effective {
+			demands = append(demands, AuthorizationDemand{c.resource, "SELF_LEAVE"})
+			break
+		}
 		if c.removeRole != "" && c.subject.ResourceType != "organization" {
 			return domain.ErrForbidden
 		}
 		demands = []AuthorizationDemand{{c.target, AuthorizationPrivilege(credential.PrivilegeRead().String())}, {c.target, "GRANT"}}
-	case c.action == "leave":
-		demands = append(demands, AuthorizationDemand{c.resource, "SELF_LEAVE"})
 	case c.singleRoleHeld != nil:
 		selected := c.declarations[0]
 		privilege := selected.GrantPrivilege
@@ -338,6 +340,10 @@ func (c *roleChange) authorize(ctx context.Context) error {
 		}
 		demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(privilege)})
 	default:
+		actor := ActorFrom(ctx)
+		if c.subject.ResourceType == "organization" && slices.Contains([]uuid.UUID{actor.Requester, actor.Effective}, c.target) {
+			demands = append(demands, AuthorizationDemand{c.resource, "GRANT"})
+		}
 		for _, d := range c.plan.adds {
 			if d.GrantPrivilege == "" {
 				return fmt.Errorf("role %q has no grant declaration: %w", d.Role, domain.ErrForbidden)
@@ -351,12 +357,10 @@ func (c *roleChange) authorize(ctx context.Context) error {
 			demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(d.RevokePrivilege)})
 		}
 	}
-	if len(demands) != 0 {
-		if err := requireDecisions(ctx, c.repo, demands); err != nil {
-			return err
-		}
+	if len(demands) == 0 {
+		return nil
 	}
-	return nil
+	return requireDecisions(ctx, c.repo, demands)
 }
 
 func (c *roleChange) admitPlatform(ctx context.Context) error {
