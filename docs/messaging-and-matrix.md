@@ -290,14 +290,15 @@ All paths are under `/_matrix/client` unless shown otherwise. Legacy `r0` paths 
 | Account data | `GET`/`PUT /v3/user/{userId}/account_data/{type}`, `GET /v3/user/{userId}/rooms/{roomId}/account_data/m.fully_read`, `GET`/`PUT`/`DELETE /v3/user/{userId}/rooms/{roomId}/tags[/{tag}]` |
 | Profiles and directory | `GET /v3/profile/{userId}`, `POST /v3/user_directory/search` |
 | Presence | `PUT /v3/presence/{userId}/status` |
-| Device keys | `POST /v3/keys/upload`, `POST /v3/keys/query`; `GET /v3/room_keys/version` answers `M_NOT_FOUND` |
+| Device keys | `POST /v3/keys/upload`, `POST /v3/keys/query`, `POST /v3/keys/claim`, `POST /v3/keys/device_signing/upload`, `POST /v3/keys/signatures/upload`; `GET /v3/room_keys/version` answers `M_NOT_FOUND` |
 | Media | `POST /_matrix/media/v3/upload`, `GET /v1/media/download/{server}/{id}[/{name}]`, `GET /v1/media/thumbnail/{server}/{id}`, `GET /v1/media/config` |
 | Calls (only when configured) | `GET /v3/voip/turnServer`, `GET /unstable/org.matrix.msc4143/rtc/transports`, `POST /v3/user/{userId}/openid/request_token`, call-member state and delayed-event routes, `GET /_matrix/federation/v1/openid/userinfo` |
 
 Notes on behaviour that differs from a homeserver:
 
 - `createRoom` only creates private conversations. It accepts `is_direct`, `invite`, `name`, `topic`, the matching private preset, and an initial avatar. Third-party invites, public visibility, federation and encryption are refused.
-- Rooms are not end-to-end encrypted. Discovery sets `io.element.e2ee.force_disable`, and an `m.room.encryption` initial state is refused. Device public keys can be uploaded and queried; there is no key backup.
+- Rooms are not end-to-end encrypted. Discovery sets `io.element.e2ee.default` to `false`, so Element creates rooms unencrypted; an `m.room.encryption` initial state or state event is refused. Device public keys can be uploaded and queried; one-time keys are not stored, so `keys/claim` returns none, and there is no key backup.
+- Element sets up cross-signing for every new device and stops at device setup until the upload succeeds. `keys/device_signing/upload` therefore answers `{}` with no user-interactive authentication step and stores nothing, and `keys/query` returns no master, self-signing or user-signing keys. `keys/signatures/upload` adds the signatures the calling device publishes for its own device keys to the stored keys, so `keys/query` returns them (Element X counts its device as verified only then); every other entry is ignored, and the server does not verify a signature. Element Web then fails to create a key backup and shows "Unable to set up keys"; Cancel continues to the room list. Each device has its own cross-signing identity, so a user's devices show one another as unverified.
 - Room state is read-only except for the conversation name, avatar and power levels listed above. Name, topic, avatar, hierarchy edges, membership and power levels are otherwise computed from platform data.
 - Request bodies are decoded strictly: unknown fields are rejected, and bodies are limited to `MATRIX_MAX_REQUEST_BYTES`.
 - Errors use the Matrix envelope (`errcode`, `error`, and `retry_after_ms` with a `Retry-After` header when the condition is temporary).
