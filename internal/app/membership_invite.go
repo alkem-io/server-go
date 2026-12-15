@@ -548,7 +548,9 @@ func addressClaimedInvitation(ctx context.Context, tx MembershipTx, actor uuid.U
 	if err != nil {
 		return nil, err
 	}
-	if target := addresses[0]; !target.Invited && !target.Member {
+	// CreatedBy records the effective issuer, whose INVITE covered the email address before it resolved.
+	selfClaim := res.Type == "organization" && request.CreatedBy == actor
+	if target := addresses[0]; !selfClaim && !target.Invited && !target.Member {
 		err = createAddressedInvitation(ctx, tx, res, NewMembershipRequest{
 			ID: uuid.Must(uuid.NewV7()), Resource: res.ID, Author: request.CreatedBy, Kind: "membership_invitation",
 			Actor: &actor, Roles: request.Roles, Message: request.Message, Language: request.Language,

@@ -10,6 +10,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain/entity"
+	"github.com/alkem-io/server-go/internal/testkit/consumers"
 )
 
 func TestSupportCannotInviteItselfIntoOrganization(t *testing.T) {
@@ -65,9 +66,9 @@ func TestOrganizationSelfInvitationUsesAssignUnderDelegation(t *testing.T) {
 			map[string]any{"resource": org, "input": input})
 	}
 	self := map[string]any{"actors": []uuid.UUID{f.admin}}
-	grantMembershipActAs(t, f, acting, "READ", "INVITE")
+	grantMembershipActAs(t, f, acting, false, "READ", "INVITE")
 	require.Equal(t, "FORBIDDEN", invite(self).code(t))
-	grantMembershipActAs(t, f, acting, "READ", "ASSIGN")
+	grantMembershipActAs(t, f, acting, false, "READ", "ASSIGN")
 	for _, input := range []map[string]any{
 		{"actors": []uuid.UUID{f.admin, requester}},
 		{"actors": []uuid.UUID{f.admin}, "emails": []string{"new@example.test"}},
@@ -89,7 +90,7 @@ func TestDelegatedSupportTargetsTheEffectiveActor(t *testing.T) {
 	support, _ := inviteUser(t, f.pool, "Effective Support actor")
 	f.grant(t, support, entity.PlatformID, "support")
 	acting := app.ActorContext{Requester: requester, Effective: support}
-	grantMembershipActAs(t, f, acting, "READ", "INVITE", "GRANT")
+	grantMembershipActAs(t, f, acting, false, "READ", "INVITE", "GRANT")
 
 	t.Run("invitation", func(t *testing.T) {
 		org := inviteOrganization(t, f.pool, f.admin, "Delegated support invitations")
@@ -118,14 +119,89 @@ func TestDelegatedSupportTargetsTheEffectiveActor(t *testing.T) {
 	})
 }
 
-func grantMembershipActAs(t *testing.T, f *inviteFixture, actor app.ActorContext, privileges ...string) {
+func grantMembershipActAs(t *testing.T, f *inviteFixture, actor app.ActorContext, revealPerformer bool, privileges ...string) {
 	t.Helper()
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO entity_actor_attribute(entity_id,actor_id,attribute_type_id,value,authz_delegation_mask)
-	 SELECT $1,$2,id,'{}',ROW(false,$3::text[]::authz_privilege[],NULL::uuid[],false)::authz_delegation_mask
+	 SELECT $1,$2,id,'{}',ROW(false,$3::text[]::authz_privilege[],NULL::uuid[],$4::boolean)::authz_delegation_mask
 	 FROM attribute_type WHERE namespace='core' AND name='delegation_grant'
 	 ON CONFLICT (entity_id,actor_id,attribute_type_id,state_key) DO UPDATE SET authz_delegation_mask=excluded.authz_delegation_mask`,
-		actor.Requester, actor.Effective, privileges)
+		actor.Requester, actor.Effective, privileges, revealPerformer)
 	require.NoError(t, err)
+}
+
+func TestEmailInvitationClaimUsesEffectiveOrganizationIssuer(t *testing.T) {
+	f := newInviteFixture(t)
+	support, _ := inviteUser(t, f.pool, "Support issuer")
+	delegate, _ := inviteUser(t, f.pool, "Delegated issuer")
+	f.grant(t, support, entity.PlatformID, "support")
+	membershipSpaceFacts(t, f, f.space, `{"allow_platform_support_as_admin":true}`)
+	direct := app.WithActor(t.Context(), app.ActorContext{Requester: support, Effective: support})
+	requester := app.WithActor(t.Context(), app.ActorContext{Requester: delegate, Effective: delegate})
+	grantMembershipActAs(t, f, app.ActorContext{Requester: delegate, Effective: support}, true, "READ", "INVITE")
+	identity, err := app.ResolveActingIdentity(requester, f.store, &support)
+	require.NoError(t, err)
+	delegated, err := app.ActAs(requester, identity)
+	require.NoError(t, err)
+	require.Equal(t, delegate, app.AttributedActor(delegated))
+	require.Equal(t, support, app.VerdictActor(delegated))
+	consumer := consumers.Core(t.Context(), t, f.store)[app.InvitationClaimHandlerName]
+
+	for _, tc := range []struct {
+		name                string
+		claimant            uuid.UUID
+		delegated, space    bool
+		wantAddressedCopies int
+	}{
+		{name: "organization issuer", claimant: support},
+		{name: "another account", wantAddressedCopies: 1},
+		{name: "delegated requester", claimant: delegate, delegated: true, wantAddressedCopies: 1},
+		{name: "delegated effective issuer", claimant: support, delegated: true},
+		{name: "Space issuer", claimant: support, space: true, wantAddressedCopies: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resource, ctx := f.space, direct
+			if !tc.space {
+				resource = inviteOrganization(t, f.pool, f.admin, "Email invitations")
+			}
+			if tc.delegated {
+				ctx = delegated
+			}
+			email := uuid.NewString() + "@example.test"
+			const mutation = `mutation($resource:UUID!,$input:InviteInput!){invite(resource:$resource,input:$input){outcome request{id}}}`
+			answer := f.doWithContext(t, ctx, mutation, map[string]any{"resource": resource, "input": map[string]any{"emails": []string{email}}})
+			require.Empty(t, answer.Errors)
+			var sent struct{ Invite []inviteOutcome }
+			require.NoError(t, json.Unmarshal(answer.Data, &sent))
+			require.Len(t, sent.Invite, 1)
+			require.Equal(t, "SENT", sent.Invite[0].Outcome)
+			require.NotNil(t, sent.Invite[0].Request)
+			source := sent.Invite[0].Request.ID
+
+			claimant := tc.claimant
+			if claimant == uuid.Nil {
+				claimant, _ = inviteUser(t, f.pool, "New claimant")
+			}
+			_, err := f.pool.Exec(t.Context(), `UPDATE "user" SET email=$2,email_verified=true WHERE id=$1`, claimant, email)
+			require.NoError(t, err)
+			require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.email_verified.v1", AggregateID: claimant}))
+
+			var archived bool
+			var issuer uuid.UUID
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT r.state='archived' AND r.profile_created AND r.actor_id IS NULL, e.created_by
+			 FROM membership_request r JOIN entity e USING(id) WHERE r.id=$1`, source).Scan(&archived, &issuer))
+			require.True(t, archived)
+			require.Equal(t, support, issuer)
+			var addressed, roles int
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT
+			 (SELECT count(*) FROM membership_request r JOIN entity e USING(id)
+			  WHERE e.parent_id=$1 AND r.actor_id=$2 AND r.kind='membership_invitation'),
+			 (SELECT count(*) FROM credential WHERE resource_id=$1 AND actor_id=$2)`, resource, claimant).Scan(&addressed, &roles))
+			require.Equal(t, tc.wantAddressedCopies, addressed)
+			if tc.wantAddressedCopies == 0 {
+				require.Zero(t, roles)
+			}
+		})
+	}
 }
 
 func TestOrganizationInvitePickerSkipsSupportItselfBeforePaging(t *testing.T) {
@@ -136,7 +212,7 @@ func TestOrganizationInvitePickerSkipsSupportItselfBeforePaging(t *testing.T) {
 	more, _ := inviteUser(t, f.pool, "Picker C Other")
 	f.grant(t, support, entity.PlatformID, "support")
 	acting := app.ActorContext{Requester: other, Effective: support}
-	grantMembershipActAs(t, f, acting, "READ", "READ_META", "INVITE")
+	grantMembershipActAs(t, f, acting, false, "READ", "READ_META", "INVITE")
 
 	const picker = `query($org:UUID!,$after:String){candidates(resource:$org,role:"associate",entry:INVITE,terms:"Picker",first:1,after:$after){
 	 edges{node{id}} pageInfo{hasNextPage endCursor}}}`

@@ -145,9 +145,13 @@ func (f *inviteFixture) do(t *testing.T, actor uuid.UUID, query string, variable
 
 func (f *inviteFixture) doAs(t *testing.T, actor app.ActorContext, query string, variables map[string]any) gqlAnswer {
 	t.Helper()
+	return f.doWithContext(t, app.WithActor(t.Context(), actor), query, variables)
+}
+
+func (f *inviteFixture) doWithContext(t *testing.T, ctx context.Context, query string, variables map[string]any) gqlAnswer {
+	t.Helper()
 	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	require.NoError(t, err)
-	ctx := app.WithActor(t.Context(), actor)
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/graphql", bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
