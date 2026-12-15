@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/mail"
 	"slices"
@@ -129,10 +128,11 @@ type inviteAddress struct {
 }
 
 // Invite addresses actors and e-mails on a space or organization (legacy inviteForEntryRoleOnRoleSet,
-// role.set.resolver.mutations.membership.ts:429-678): INVITE on the resource, one outcome per address, a request,
+// role.set.resolver.mutations.membership.ts:429-678): the resource's invitation privilege, one outcome per address, a request,
 // the invitee credential and membership.requested.v1 for every one sent.
 func (s *MembershipService) Invite(ctx context.Context, resource uuid.UUID, in InviteInput) ([]InviteOutcome, error) {
-	if ActorFrom(ctx).Anonymous {
+	actor := ActorFrom(ctx)
+	if actor.Anonymous {
 		return nil, domain.ErrForbidden
 	}
 	emails, err := inviteEmails(in.Emails)
@@ -144,8 +144,23 @@ func (s *MembershipService) Invite(ctx context.Context, resource uuid.UUID, in I
 	}
 	var outcomes map[inviteKey]InviteOutcome
 	err = s.Repo.WithMembership(ctx, func(ctx context.Context, tx MembershipTx) error {
+		res, err := tx.MembershipResource(ctx, resource)
+		if err != nil {
+			return err
+		}
+		action := credential.PrivilegeInvite()
+		var addresses []inviteAddress
+		if res.Type == "organization" {
+			addresses, err = inviteAddresses(ctx, tx, in.Actors, emails)
+			if err != nil {
+				return err
+			}
+			if slices.ContainsFunc(addresses, func(address inviteAddress) bool { return isRequestActor(actor, address.actor) }) {
+				action = credential.PrivilegeAssign()
+			}
+		}
 		guard := &AuthzGuard{Access: tx.Credentials(), Logger: RequestLogger(ctx)}
-		res, parentInvite, err := inviteGate(ctx, resource, tx.MembershipResource, guard)
+		parentInvite, _, err := inviteGate(ctx, res, guard, action, false)
 		if err != nil {
 			return err
 		}
@@ -153,7 +168,13 @@ func (s *MembershipService) Invite(ctx context.Context, resource uuid.UUID, in I
 		if err != nil {
 			return err
 		}
-		outcomes, err = s.inviteIntent(ctx, tx, res, roles, parentInvite, in, emails)
+		if addresses == nil {
+			addresses, err = inviteAddresses(ctx, tx, in.Actors, emails)
+			if err != nil {
+				return err
+			}
+		}
+		outcomes, err = s.inviteIntent(ctx, tx, res, roles, parentInvite, in, addresses)
 		return err
 	})
 	if err != nil {
@@ -164,11 +185,7 @@ func (s *MembershipService) Invite(ctx context.Context, resource uuid.UUID, in I
 
 // inviteIntent is the invite transaction: the outcomes, the e-mail budget, then every sent
 // invitation.
-func (s *MembershipService) inviteIntent(ctx context.Context, tx MembershipTx, res MembershipResource, roles []string, parentInvite bool, in InviteInput, emails []string) (map[inviteKey]InviteOutcome, error) {
-	addresses, err := inviteAddresses(ctx, tx, in.Actors, emails)
-	if err != nil {
-		return nil, err
-	}
+func (s *MembershipService) inviteIntent(ctx context.Context, tx MembershipTx, res MembershipResource, roles []string, parentInvite bool, in InviteInput, addresses []inviteAddress) (map[inviteKey]InviteOutcome, error) {
 	plan, err := planInvites(ctx, tx, res, roles, parentInvite, addresses)
 	if err != nil {
 		return nil, err
@@ -588,7 +605,11 @@ func (s *MembershipService) Candidates(ctx context.Context, input MembershipList
 	if input.Role == nil || *input.Role == "" {
 		return nil, domain.ErrInvalid
 	}
-	res, parentInvite, err := inviteGate(ctx, input.Resource, s.Repository.MembershipResourceRead, s.Guard)
+	res, err := s.Repository.MembershipResourceRead(ctx, input.Resource)
+	if err != nil {
+		return nil, err
+	}
+	parentInvite, selfInvite, err := inviteGate(ctx, res, s.Guard, credential.PrivilegeInvite(), true)
 	if err != nil {
 		return nil, err
 	}
@@ -601,12 +622,13 @@ func (s *MembershipService) Candidates(ctx context.Context, input MembershipList
 		return nil, err
 	}
 	page := &MembershipList{Members: []MembershipMember{}, Headers: map[uuid.UUID]*NodeHeader{}, HasPrevious: after != nil}
+	actor := ActorFrom(ctx)
 	for len(page.Members) <= first {
 		chunk, err := s.Repository.InviteCandidates(ctx, res, role, input, input.First+1)
 		if err != nil {
 			return nil, err
 		}
-		faces, err := s.Boot.Faces(ctx, inviteAdmitted(chunk, res, role, roles, parentInvite), nil, input.Selection)
+		faces, err := s.Boot.Faces(ctx, inviteAdmitted(chunk, res, role, roles, parentInvite, selfInvite, actor), nil, input.Selection)
 		if err != nil {
 			return nil, err
 		}
@@ -631,9 +653,12 @@ func (s *MembershipService) Candidates(ctx context.Context, input MembershipList
 }
 
 // inviteAdmitted are the chunk's actors an invitation would be sent to and that the role cannot be granted directly.
-func inviteAdmitted(chunk *InviteCandidateChunk, res MembershipResource, role string, roles []string, parentInvite bool) []uuid.UUID {
+func inviteAdmitted(chunk *InviteCandidateChunk, res MembershipResource, role string, roles []string, parentInvite, selfInvite bool, actor ActorContext) []uuid.UUID {
 	admitted := []uuid.UUID{}
 	for i, member := range chunk.Members {
+		if res.Type == "organization" && !selfInvite && isRequestActor(actor, &member.ActorID) {
+			continue
+		}
 		target, rules := chunk.Targets[i], chunk.Rules[chunk.Targets[i].ActorType]
 		if inviteOutcome(target, res, rules, roles, parentInvite).Outcome == inviteSent && !directGrantable(res, target, rules[role]) {
 			admitted = append(admitted, member.ActorID)
@@ -642,28 +667,24 @@ func inviteAdmitted(chunk *InviteCandidateChunk, res MembershipResource, role st
 	return admitted
 }
 
-// inviteGate reads the resource, then decides in one batch READ and INVITE on it and INVITE on its parent space
-// (legacy authorizedToInviteToParentRoleSet, M:1976-2009).
-func inviteGate(ctx context.Context, resource uuid.UUID, read func(context.Context, uuid.UUID) (MembershipResource, error), guard Guard) (MembershipResource, bool, error) {
-	res, err := read(ctx, resource)
-	if errors.Is(err, domain.ErrNotFound) {
-		return res, false, fmt.Errorf("invite on %s: %w", resource, domain.ErrNotFound)
-	}
-	if err != nil {
-		return res, false, err
-	}
-	targets := []uuid.UUID{resource}
+// inviteGate checks visibility and the selected action. It also checks the parent for a subspace and whether
+// the organization picker can offer a self address.
+func inviteGate(ctx context.Context, res MembershipResource, guard Guard, action credential.Privilege, picker bool) (parentInvite, selfInvite bool, err error) {
+	targets := []uuid.UUID{res.ID}
+	privileges := []credential.Privilege{credential.PrivilegeRead(), action}
 	if res.ParentType == "space" {
 		targets = append(targets, res.Parent)
+	} else if picker && res.Type == "organization" {
+		privileges = append(privileges, credential.PrivilegeAssign())
 	}
-	answers, err := guard.CheckPrivileges(ctx, VerdictActor(ctx), targets, []credential.Privilege{credential.PrivilegeRead(), credential.PrivilegeInvite()})
+	answers, err := guard.CheckPrivileges(ctx, VerdictActor(ctx), targets, privileges)
 	switch {
 	case err != nil:
-		return res, false, err
+		return false, false, err
 	case !answers[0]:
-		return res, false, fmt.Errorf("invite on %s: %w", resource, domain.ErrNotFound)
+		return false, false, fmt.Errorf("invite on %s: %w", res.ID, domain.ErrNotFound)
 	case !answers[1]:
-		return res, false, fmt.Errorf("invite on %s: %w", resource, domain.ErrForbidden)
+		return false, false, fmt.Errorf("invite on %s: %w", res.ID, domain.ErrForbidden)
 	}
-	return res, len(answers) == 4 && answers[3], nil
+	return len(targets) == 2 && answers[3], len(privileges) == 3 && answers[2], nil
 }

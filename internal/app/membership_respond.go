@@ -124,8 +124,7 @@ func planResponse(ctx context.Context, tx MembershipTx, id uuid.UUID, event, exp
 
 // Organization community decisions cannot target the deciding actor. Invitees can still answer their invitations.
 func forbidsOrganizationSelfDecision(actor ActorContext, request *MembershipRequestRecord, event string) bool {
-	if request.ResourceType != "organization" || request.Actor == nil ||
-		(*request.Actor != actor.Requester && *request.Actor != actor.Effective) {
+	if request.ResourceType != "organization" || !isRequestActor(actor, request.Actor) {
 		return false
 	}
 	switch request.Kind {
@@ -136,6 +135,10 @@ func forbidsOrganizationSelfDecision(actor ActorContext, request *MembershipRequ
 	default:
 		return false
 	}
+}
+
+func isRequestActor(actor ActorContext, target *uuid.UUID) bool {
+	return target != nil && (*target == actor.Requester || *target == actor.Effective)
 }
 
 // respondIntent is the response transaction: the transition from the state the plan read, the effect and its

@@ -8,8 +8,105 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
+	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
+
+func TestSupportCannotInviteItselfIntoOrganization(t *testing.T) {
+	f := newInviteFixture(t)
+	org := inviteOrganization(t, f.pool, f.admin, "Organization invitations")
+	support, _ := inviteUser(t, f.pool, "Support inviter")
+	other, _ := inviteUser(t, f.pool, "Other invitee")
+	f.grant(t, support, entity.PlatformID, "support")
+	var supportEmail string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT email FROM "user" WHERE id=$1`, support).Scan(&supportEmail))
+
+	invite := func(actor uuid.UUID, input map[string]any) gqlAnswer {
+		return f.do(t, actor, inviteMutation, map[string]any{"resource": org, "input": input})
+	}
+	for _, input := range []map[string]any{
+		{"actors": []uuid.UUID{support}},
+		{"emails": []string{supportEmail}},
+		{"actors": []uuid.UUID{other, support}, "emails": []string{"new@example.test"}},
+	} {
+		require.Equal(t, "FORBIDDEN", invite(support, input).code(t))
+		var count int
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM membership_request r
+		 JOIN entity e USING(id) WHERE e.parent_id=$1`, org).Scan(&count))
+		require.Zero(t, count)
+	}
+
+	outcomes := func(answer gqlAnswer) []inviteOutcome {
+		t.Helper()
+		require.Empty(t, answer.Errors)
+		var result struct{ Invite []inviteOutcome }
+		require.NoError(t, json.Unmarshal(answer.Data, &result))
+		require.Len(t, result.Invite, 2)
+		return result.Invite
+	}
+	sent := outcomes(invite(support, map[string]any{"actors": []uuid.UUID{other}, "emails": []string{"new@example.test"}}))
+	require.Equal(t, "SENT", sent[0].Outcome)
+	require.Equal(t, "SENT", sent[1].Outcome)
+
+	adminInvitee, _ := inviteUser(t, f.pool, "Admin invitee")
+	sent = outcomes(invite(f.admin, map[string]any{"actors": []uuid.UUID{f.admin, adminInvitee}}))
+	require.Equal(t, "ALREADY_MEMBER", sent[0].Outcome)
+	require.Equal(t, "SENT", sent[1].Outcome)
+}
+
+func TestOrganizationSelfInvitationUsesAssignUnderDelegation(t *testing.T) {
+	f := newInviteFixture(t)
+	org := inviteOrganization(t, f.pool, f.admin, "Delegated invitations")
+	requester, _ := inviteUser(t, f.pool, "Delegated requester")
+	mask := func(action string) {
+		t.Helper()
+		_, err := f.pool.Exec(t.Context(), `INSERT INTO entity_actor_attribute(entity_id,actor_id,attribute_type_id,value,authz_delegation_mask)
+		 SELECT $1,$2,id,'{}',ROW(false,ARRAY['READ',$3]::authz_privilege[],NULL::uuid[],false)::authz_delegation_mask
+		 FROM attribute_type WHERE namespace='core' AND name='delegation_grant'
+		 ON CONFLICT (entity_id,actor_id,attribute_type_id,state_key) DO UPDATE SET authz_delegation_mask=excluded.authz_delegation_mask`, requester, f.admin, action)
+		require.NoError(t, err)
+	}
+	const mutation = `mutation($resource:UUID!,$input:InviteInput!){invite(resource:$resource,input:$input){outcome}}`
+	invite := func(target uuid.UUID) gqlAnswer {
+		return f.doAs(t, app.ActorContext{Requester: requester, Effective: f.admin}, mutation,
+			map[string]any{"resource": org, "input": map[string]any{"actors": []uuid.UUID{target}}})
+	}
+	mask("INVITE")
+	require.Equal(t, "FORBIDDEN", invite(requester).code(t))
+	require.Equal(t, "FORBIDDEN", invite(f.admin).code(t))
+	mask("ASSIGN")
+	answer := invite(requester)
+	require.Empty(t, answer.Errors)
+	require.JSONEq(t, `{"invite":[{"outcome":"SENT"}]}`, string(answer.Data))
+}
+
+func TestOrganizationInvitePickerSkipsSupportItselfBeforePaging(t *testing.T) {
+	f := newInviteFixture(t)
+	org := inviteOrganization(t, f.pool, f.admin, "Picker invitations")
+	support, _ := inviteUser(t, f.pool, "Picker A Support")
+	other, _ := inviteUser(t, f.pool, "Picker B Other")
+	more, _ := inviteUser(t, f.pool, "Picker C Other")
+	f.grant(t, support, entity.PlatformID, "support")
+
+	const picker = `query($org:UUID!,$after:String){candidates(resource:$org,role:"associate",entry:INVITE,terms:"Picker",first:1,after:$after){
+	 edges{node{id}} pageInfo{hasNextPage endCursor}}}`
+	var after *string
+	for i, expected := range []uuid.UUID{other, more} {
+		answer := f.do(t, support, picker, map[string]any{"org": org, "after": after})
+		require.Empty(t, answer.Errors)
+		var page struct {
+			Candidates struct {
+				Edges    []struct{ Node struct{ ID uuid.UUID } }
+				PageInfo model.PageInfo
+			}
+		}
+		require.NoError(t, json.Unmarshal(answer.Data, &page))
+		require.Len(t, page.Candidates.Edges, 1)
+		require.Equal(t, expected, page.Candidates.Edges[0].Node.ID)
+		require.Equal(t, i == 0, page.Candidates.PageInfo.HasNextPage)
+		after = page.Candidates.PageInfo.EndCursor
+	}
+}
 
 func TestSupportCannotDecideOwnOrganizationApplication(t *testing.T) {
 	f := newInviteFixture(t)

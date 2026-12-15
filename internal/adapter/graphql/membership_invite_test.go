@@ -140,9 +140,14 @@ type gqlAnswer struct {
 
 func (f *inviteFixture) do(t *testing.T, actor uuid.UUID, query string, variables map[string]any) gqlAnswer {
 	t.Helper()
+	return f.doAs(t, app.ActorContext{Requester: actor, Effective: actor}, query, variables)
+}
+
+func (f *inviteFixture) doAs(t *testing.T, actor app.ActorContext, query string, variables map[string]any) gqlAnswer {
+	t.Helper()
 	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	require.NoError(t, err)
-	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor})
+	ctx := app.WithActor(t.Context(), actor)
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/graphql", bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
