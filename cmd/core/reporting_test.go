@@ -113,6 +113,7 @@ func (f reportingCore) outbox(t *testing.T, url string) coreOutbox {
 }
 
 func TestReportingOffCreatesNoConsumer(t *testing.T) {
+	// Serial: starts its own service containers.
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	f, ctx := newReportingCore(t, ctx)
@@ -124,6 +125,7 @@ func TestReportingOffCreatesNoConsumer(t *testing.T) {
 }
 
 func TestReportingWritesEventTimeDocumentFromCore(t *testing.T) {
+	// Serial: starts its own service containers.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	f, ctx := newReportingCore(t, ctx)
@@ -219,6 +221,7 @@ func assertContributionDocuments(t *testing.T, pool *pgxpool.Pool, store *postgr
 }
 
 func TestReportingSpaceOfficeAndGalleryThroughOutbox(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	files := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", files.serve(t))
@@ -340,6 +343,7 @@ func assertReportedDocumentReadBudget(t *testing.T, f *documentFixture, post, do
 }
 
 func TestReportingOutageLeavesCoreServing(t *testing.T) {
+	// Serial: starts its own service containers.
 	f, ctx := newReportingCore(t, t.Context())
 	es := httptest.NewServer(http.NotFoundHandler())
 	es.Close() // Elasticsearch is unreachable

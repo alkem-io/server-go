@@ -137,6 +137,7 @@ func (r relocated) listed(t *testing.T, actor uuid.UUID, query string) []uuid.UU
 // TestDeletedSpaceIsUnreadable: moved under the tombstones node and purged, a space and
 // its content are read by none of those who could reach it, and no list carries it.
 func TestDeletedSpaceIsUnreadable(t *testing.T) {
+	// Serial: sets the environment for the test.
 	r := newRelocated(t)
 	const top = `{spaces(filter:{depths:[0]}){edges{node{id}}}}`
 	const mine = `{spaces(filter:{membership:true}){edges{node{id}}}}`
@@ -179,6 +180,7 @@ func TestDeletedSpaceIsUnreadable(t *testing.T) {
 // TestDeletedSpaceFileCreatorRead: a file's creator reads it through the file verdict, not through a node. That rule is
 // kept as it is for now: the creator still reads their own file in a deleted space, and no former role does through it.
 func TestDeletedSpaceFileCreatorRead(t *testing.T) {
+	// Serial: sets the environment for the test.
 	r := newRelocated(t)
 	f, ctx := r.f, t.Context()
 	var file uuid.UUID
@@ -206,6 +208,7 @@ func TestDeletedSpaceFileCreatorRead(t *testing.T) {
 // destination whose tree no account hosts; a space moved in there could not be moved out again. Nobody holds the right
 // to create a subspace under it either.
 func TestNothingMovesIntoADeletedSpace(t *testing.T) {
+	// Serial: sets the environment for the test.
 	r := newRelocated(t)
 	f := r.f
 	var root, child uuid.UUID
@@ -228,6 +231,7 @@ func TestNothingMovesIntoADeletedSpace(t *testing.T) {
 
 // TestSpaceDeletionLeavesSearchOverHTTP: the index keeps the document, and no reader is admitted to it.
 func TestSpaceDeletionLeavesSearchOverHTTP(t *testing.T) {
+	// Serial: starts its own service containers.
 	endpoint := config.IntegrationElasticsearchURL()
 	require.NotEmpty(t, endpoint, "ELASTICSEARCH_URL required")
 	index := newSearchIndex(t, endpoint, "space-delete-"+uuid.NewString())

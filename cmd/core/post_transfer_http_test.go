@@ -149,6 +149,7 @@ func TestCorePendingCalloutActivityFollowsTransferOverHTTP(t *testing.T) {
 }
 
 func TestCoreCrossSpacePostTransferOverHTTP(t *testing.T) {
+	// Serial: asserts a latency budget.
 	unsetDocumentOpen(t)
 	faults := &fileFaults{}
 	f := documentFixtureWithSQLStats(t, true, faults)

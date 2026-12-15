@@ -39,6 +39,7 @@ import (
 )
 
 func TestAdminEmailChangeEmitsOneConfirmedFact(t *testing.T) {
+	// Serial: starts its own service containers.
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	capture := testkit.KratosCaptureWithMail(t)
@@ -354,6 +355,7 @@ func verifyConfirmedNotificationReceipts(t *testing.T, ctx context.Context, f *d
 }
 
 func TestIssuedProfileRemovalNotifications(t *testing.T) {
+	// Serial: starts its own service containers.
 	unsetDocumentOpen(t)
 	const source = "identity.user_profile_removed.v1"
 	const purpose = "platform_admin_user_profile_removed"

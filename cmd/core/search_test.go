@@ -29,6 +29,7 @@ import (
 )
 
 func TestSearchFoundationOverHTTP(t *testing.T) {
+	// Serial: writes to the shard's Elasticsearch.
 	ctx := t.Context()
 	poolConfig := testkit.RegistryDatabase(t).Config()
 	faults := &fileFaults{}

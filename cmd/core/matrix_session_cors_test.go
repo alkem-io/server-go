@@ -13,6 +13,7 @@ import (
 )
 
 func TestEntryCORSIsolatesMatrixSessionPreflight(t *testing.T) {
+	t.Parallel()
 	gateway, err := matrixclient.NewGateway(nil, nil, "https://platform.test")
 	require.NoError(t, err)
 	for _, test := range []struct {
@@ -48,6 +49,7 @@ func TestEntryCORSIsolatesMatrixSessionPreflight(t *testing.T) {
 }
 
 func TestEntryCORSAllowsBearerMatrixWebClients(t *testing.T) {
+	t.Parallel()
 	boundary := entryCORS(config.Identity{PublicBaseURL: "https://platform.test", CORSAllowedOrigins: []string{"https://platform.test"}})
 	for _, test := range []struct {
 		name, path, origin, method, headers, allowedOrigin string

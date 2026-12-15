@@ -186,6 +186,7 @@ func TestStorageTabListsFilesUnderTheirItems(t *testing.T) {
 // TestStorageTabBudget measures the files root (budgets.tsv files): the resource's READ, one listing statement over the whole
 // scope with the file verdict, and one face batch for the folders and uploaders, whatever the page size.
 func TestStorageTabBudget(t *testing.T) {
+	// Serial: asserts a latency budget.
 	f := newFileFixture(t)
 	for i := range 30 {
 		owner, uploader := f.space, f.member

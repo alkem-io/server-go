@@ -35,6 +35,7 @@ import (
 
 // TestAdminUsersConsoleOverHTTP covers the C8 Users and Licensing Users workloads on the mounted actor listing.
 func TestAdminUsersConsoleOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	configureCollab(t)
 	f := documentFixtureWithSQLStats(t, true)
@@ -219,6 +220,7 @@ func TestAdminVirtualContributorsOverHTTP(t *testing.T) {
 // TestAdminReadsMountedInCore: the admin listing and inspectAccess through core's own
 // wiring, so a spaces.go that mounts neither service fails here; one case per filter key and the organization picker.
 func TestAdminReadsMountedInCore(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	configureCollab(t)
 	f := documentFixtureWithSQLStats(t, true)
@@ -997,6 +999,7 @@ func clientOperation(t *testing.T, document, name string) string {
 // native pages, each client operation run verbatim through core's handler as the fixture entitled to it and once as a
 // caller without the privilege, SpaceCommunityAdmin's SpaceCan.privileges (the verdict-set projection) included.
 func TestCreditedNativeDocumentsInCore(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	configureCollab(t)
 	f := newDocumentFixture(t)

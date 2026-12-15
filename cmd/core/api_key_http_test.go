@@ -59,6 +59,7 @@ func mcpHandler(cfg *config.Config, auth middleware.AuthConfig, store *postgres.
 }
 
 func TestMountMCPRefusesUnavailableActivityConfig(t *testing.T) {
+	t.Parallel()
 	missingConfig := errors.New("public configuration read failed")
 	handler, err := mountMCP(t.Context(), nil, middleware.AuthConfig{}, nil, nil, nil,
 		func(context.Context) (*app.ConfigDocument, error) { return nil, missingConfig })
@@ -490,6 +491,7 @@ func TestAPIKeyAssistantMintUsesDeclaredActorGrant(t *testing.T) {
 }
 
 func TestAPIKeyMountedScopesAndUsage(t *testing.T) {
+	// Serial: reserves a local port.
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	forwarded := make(chan app.WhiteboardEdit, 4)
@@ -1593,6 +1595,7 @@ func (t *templateNavigationTrace) TraceQueryStart(ctx context.Context, conn *pgx
 }
 
 func TestMCPNavigateTemplatesOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	t.Setenv("ELASTICSEARCH_URL", "") // This fixture covers list/details and the unavailable-search response.
 	unsetDocumentOpen(t)
 	files := &ingestingFileContainer{}
@@ -1808,6 +1811,7 @@ func TestMCPNavigateTemplatesOverHTTP(t *testing.T) {
 }
 
 func TestMCPCreateWhiteboardsOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	files := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", files.serve(t))

@@ -89,6 +89,7 @@ func TestSecondFactorHookAdmission(t *testing.T) {
 }
 
 func TestSelfServiceFactorNoticeThroughKratos(t *testing.T) {
+	// Serial: starts its own service containers.
 	f := newDocumentFixture(t)
 	hooks := make(chan string, 4)
 	internal := internalRouter(f.store, zap.NewNop())

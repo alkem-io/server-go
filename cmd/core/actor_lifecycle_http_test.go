@@ -69,6 +69,7 @@ func restoreActorForTest(t *testing.T, store *postgres.Store, caller, id uuid.UU
 }
 
 func TestActorLifecycleKeepsGuests(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	var guest uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_guest_graph('Guest witness','guest-witness',now()+interval '1 hour')`).Scan(&guest))
@@ -80,6 +81,7 @@ func TestActorLifecycleKeepsGuests(t *testing.T) {
 }
 
 func TestActorLifecycleKeepsTheDecisionOnAnArchivedApplication(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	ctx := t.Context()
 	application := uuid.New()
@@ -102,6 +104,7 @@ func TestActorLifecycleKeepsTheDecisionOnAnArchivedApplication(t *testing.T) {
 }
 
 func TestActorLifecycleKeptUserSignsUpAgain(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	capture := testkit.KratosCaptureWithMail(t)
 	ctx := t.Context()
@@ -285,6 +288,7 @@ func registerParkingEmail(t *testing.T, public, email string) uuid.UUID {
 }
 
 func TestActorLifecycleUserAndOrganizationParkingModes(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
@@ -362,6 +366,7 @@ func TestActorLifecycleUserAndOrganizationParkingModes(t *testing.T) {
 }
 
 func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
+	// Serial: sets the environment for the test.
 	for _, order := range []struct {
 		name                string
 		deleteBeforeUpgrade bool
@@ -447,6 +452,7 @@ func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 }
 
 func TestActorLifecycleDoesNotWriteForHostedAccountsOrStaleSelf(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	ctx := t.Context()
 	const park = `mutation($id:UUID!){parkActor(id:$id,mode:KEPT){id}}`
@@ -494,6 +500,7 @@ func TestActorLifecycleDoesNotWriteForHostedAccountsOrStaleSelf(t *testing.T) {
 }
 
 func TestActorLifecycleRetainsOrganizationVerification(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.coreActor, Effective: f.coreActor})
 	organization, _, err := (app.Creation{Repo: f.store}).CreateOrganization(
@@ -526,6 +533,7 @@ func TestActorLifecycleRetainsOrganizationVerification(t *testing.T) {
 }
 
 func TestActorLifecycleDoesNotRestoreBrowserSessions(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	ctx := t.Context()
 	subject, unparked := uuid.New(), uuid.New()
@@ -606,6 +614,7 @@ func TestActorLifecycleDoesNotRestoreBrowserSessions(t *testing.T) {
 }
 
 func TestActorLifecycleRequiresNewProviderAuthentication(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	capture := testkit.KratosCapture(t)
 	ctx := t.Context()

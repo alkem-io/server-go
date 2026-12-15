@@ -208,6 +208,7 @@ func TestResponseDefaultSeedsACalloutDraft(t *testing.T) {
 // post's whiteboard or memo created without an update policy starts under the contributors policy, as the legacy server
 // created them, so a member who contributes in the space edits it and is not held to a viewer session.
 func TestCreatedDocumentIsEditableByContributors(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	public := configureCollab(t)
 	f := newDocumentFixture(t)

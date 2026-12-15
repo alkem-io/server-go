@@ -51,6 +51,7 @@ import (
 )
 
 func TestCoreStartupAndSpacesWithRestrictedRuntime(t *testing.T) {
+	// Serial: sets the environment for the test.
 	broker := runtimeStartupNATS(t)
 	t.Setenv("NATS_URL", broker)
 
@@ -79,6 +80,7 @@ func TestCoreStartupAndSpacesWithRestrictedRuntime(t *testing.T) {
 }
 
 func TestCoreRegistersProviderSignup(t *testing.T) {
+	// Serial: sets the environment for the test.
 	runtimeStartupWithCapture(t, true, false)
 }
 

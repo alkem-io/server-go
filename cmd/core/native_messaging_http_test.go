@@ -44,6 +44,7 @@ import (
 )
 
 func TestConversationMatrixHTTP(t *testing.T) {
+	// Serial: writes to the shard's Elasticsearch.
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	space, member, memberSub := runtimeStartupSpace(t, pool)

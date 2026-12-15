@@ -33,6 +33,7 @@ import (
 )
 
 func TestReplaceDocumentKeepsTheOfficeFile(t *testing.T) {
+	// Serial: starts its own service containers.
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	root := t.TempDir()

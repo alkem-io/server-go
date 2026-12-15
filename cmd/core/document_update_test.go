@@ -26,6 +26,7 @@ type updatedDocument struct {
 // takes the new name with its type's extension (legacy updateCollaboraDocument), the policy fact changes who may edit, an
 // About facet is written under its own row, and anything that is not a document is not found.
 func TestUpdateDocumentIsServedUnderUpdate(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	public := configureCollab(t)
 	f := newDocumentFixture(t)

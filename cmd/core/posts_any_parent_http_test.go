@@ -81,6 +81,7 @@ func TestCoreForumDiscussionReadsLikeAnyPost(t *testing.T) {
 const resolvedPostDocument = `query($u:String!){resolve(url:$u){node{id ... on Post{updatedAt room{id}}} ancestors{id}}}`
 
 func TestCoreResolvedPostServesItsFace(t *testing.T) {
+	// Serial: asserts a latency budget.
 	unsetDocumentOpen(t)
 	f := documentFixtureWithSQLStats(t, true)
 	postControlsStage(t, f)

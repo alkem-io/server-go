@@ -38,6 +38,7 @@ const bucketsDocument = `query($input:SearchInput!){search(input:$input){categor
 // TestSearchBucketsOverHTTP serves the five buckets from the search index: each actor receives what its verdict admits,
 // content needing READ on itself and every ancestor below the platform, spaces and actors their face.
 func TestSearchBucketsOverHTTP(t *testing.T) {
+	// Serial: writes to the shard's Elasticsearch.
 	endpoint := config.IntegrationElasticsearchURL()
 	require.NotEmpty(t, endpoint, "ELASTICSEARCH_URL required")
 	index := newSearchIndex(t, endpoint, "search-buckets-"+strings.ReplaceAll(uuid.NewString(), "-", ""))

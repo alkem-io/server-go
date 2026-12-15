@@ -19,6 +19,7 @@ import (
 )
 
 func TestOperatorReplaysADeadLetterThroughHTTP(t *testing.T) {
+	// Serial: starts its own service containers.
 	broker := testBroker(t, runtimeStartupNATS(t))
 	var store *postgres.Store
 	f := newFileFixture(t, func(_ *app.Services, db *postgres.Store) { store = db })

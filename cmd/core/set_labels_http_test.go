@@ -10,6 +10,7 @@ import (
 // setLabels is gated by UPDATE on the labelled entity, behind READ. A user labels themself; another user's entity is
 // refused, a space the caller reads without UPDATE is FORBIDDEN, and a space the caller cannot read is absent.
 func TestSetLabelsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	const set = `mutation($entity:UUID!,$values:[String!]!){setLabels(input:{entity:$entity,name:"skills",values:$values}){id}}`
 	labels := func(entity uuid.UUID) (count int) {

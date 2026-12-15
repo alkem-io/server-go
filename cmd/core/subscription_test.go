@@ -157,6 +157,7 @@ func pushedID(t *testing.T, message liveMessage, field string, subscriber uuid.U
 }
 
 func TestCoreSubscriptionsPushTheSubscribersOwnRead(t *testing.T) {
+	// Serial: starts its own service containers.
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)

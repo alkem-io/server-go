@@ -432,6 +432,7 @@ WHERE l.owner_entity_id=$1`, owner, source, f.space).Scan(&copied, &uri, &ownCop
 }
 
 func TestCorePostPollAndFormControls(t *testing.T) {
+	// Serial: asserts a latency budget.
 	unsetDocumentOpen(t)
 	f := documentFixtureWithSQLStats(t, true)
 	postControlsStage(t, f)
@@ -1363,6 +1364,7 @@ func TestSpaceStageFeedDoesNotExposeMetaOnlyDraft(t *testing.T) {
 }
 
 func TestCorePostFaceReadsEveryKindInOnePass(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	pool := testkit.RegistryDatabase(t)
 	_, err := pool.Exec(t.Context(), `INSERT INTO attribute_type(namespace,name,kind,link_behavior,allowed_entity_types,governs)
@@ -2876,6 +2878,7 @@ func TestResolvedSpacePageMatchesDirectNodeOverHTTP(t *testing.T) {
 }
 
 func TestCoreSetPostPublisherOverHTTP(t *testing.T) {
+	// Serial: asserts a latency budget.
 	f := newFileFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)

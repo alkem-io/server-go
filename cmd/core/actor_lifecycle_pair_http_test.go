@@ -17,6 +17,7 @@ import (
 const parkActorWitness = `mutation($id:UUID!,$mode:ParkMode!){parkActor(id:$id,mode:$mode){id mode}}`
 
 func TestActorLifecycleParksAndRestoresOnlyPairedAccounts(t *testing.T) {
+	t.Parallel()
 	var store *postgres.Store
 	f := newFileFixture(t, func(_ *app.Services, st *postgres.Store) { store = st })
 	ctx := t.Context()
@@ -105,6 +106,7 @@ VALUES ($1,platform_id(),'users-admin'),($1,platform_id(),'content-full-access')
 }
 
 func TestActorLifecyclePairedKeepBudget(t *testing.T) {
+	// Serial: asserts a latency budget.
 	f := newFileFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, f.admin)

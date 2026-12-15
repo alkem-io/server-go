@@ -17,6 +17,7 @@ import (
 )
 
 func TestPlatformSettingsAndWellKnownContributorRefreshOtherCoreOverHTTP(t *testing.T) {
+	// Serial: starts its own service containers.
 	brokerURL := runtimeStartupNATS(t)
 	var store *postgres.Store
 	var writerSnapshot *app.PublicConfig

@@ -113,6 +113,7 @@ func contributorInput(account uuid.UUID, name string, data map[string]any) map[s
 }
 
 func TestCreateAndUpdateAgentOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f, account := contributorWriteFixture(t, 4)
 	ctx := t.Context()
 	const create = createContributorDocument
@@ -223,6 +224,7 @@ func TestCreateAndUpdateAgentOverHTTP(t *testing.T) {
 }
 
 func TestAgentIntentsRefuseInvalidInputOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f, account := contributorWriteFixture(t, 1)
 	ctx := t.Context()
 	created := struct {

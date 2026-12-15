@@ -25,6 +25,7 @@ import (
 )
 
 func TestCoreMaterializesSubspaceActivityFromGraphQLThroughJetStream(t *testing.T) {
+	// Serial: starts its own service containers.
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	logger := zaptest.NewLogger(t)

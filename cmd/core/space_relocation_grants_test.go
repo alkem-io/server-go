@@ -17,6 +17,7 @@ import (
 // space under the tombstones node, nobody holds any privilege on anything below it: not its former roles, not the
 // platform roles, not a guest, not the authors of its content.
 func TestDeletedSpaceGrantsNothingBelowIt(t *testing.T) {
+	// Serial: sets the environment for the test.
 	r := newRelocated(t)
 	f, ctx, author := r.f, t.Context(), r.f.admin
 	id := func(statement string, args ...any) (id uuid.UUID) {

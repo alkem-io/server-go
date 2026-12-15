@@ -19,6 +19,7 @@ import (
 // A park captured from a Kratos deactivation parks KEPT, leaves the identity inactive with its binding, appends no identity
 // command and revokes the sessions and grants in its own transaction; a later reactivation in Kratos restores nothing.
 func TestActorLifecycleKeepsTheIdentityOfAProviderDeactivation(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	capture := testkit.KratosCaptureWithMail(t)
 	ctx := t.Context()

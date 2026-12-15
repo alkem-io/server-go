@@ -48,6 +48,7 @@ func coreUploadPublicKeys(t *testing.T) string {
 // admitted-selection gate, with core's composition: the token verifies with the published key, names the owner's bucket and
 // the caller, and points at the file container's PUT; the admission refusals follow through the resolver.
 func TestRequestUploadSignsATokenTheFileContainerAccepts(t *testing.T) {
+	// Serial: asserts wall time.
 	pool := testkit.RegistryDatabase(t)
 	cfg := &config.Config{}
 	public := coreUploadKey(t)

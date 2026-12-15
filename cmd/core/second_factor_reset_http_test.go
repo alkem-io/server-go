@@ -114,6 +114,7 @@ func TestSecondFactorResetCutsOnlyFirstPartySessionsOverHTTP(t *testing.T) {
 }
 
 func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
+	// Serial: starts its own service containers.
 	f := newDocumentFixture(t)
 	provider := testkit.KratosCapture(t)
 	ctx := t.Context()

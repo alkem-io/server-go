@@ -11,6 +11,7 @@ import (
 )
 
 func TestInternalRouterServesTheFileCheck(t *testing.T) {
+	t.Parallel()
 	router := internalRouter(nil, zap.NewNop())
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/internal/authz/file", strings.NewReader(`{"file":"not-a-uuid"}`)))

@@ -98,6 +98,7 @@ func configureCoreNotificationFixture(t *testing.T, cfg *config.Config, smtpAddr
 }
 
 func TestNotificationRuntimeMount(t *testing.T) {
+	// Serial: uses the shard's NATS, whose stream and consumer names are fixed.
 	ctx, pool, store, recipient := notificationWorkerFixture(t, config.DefaultCorePolicy())
 	_, err := pool.Exec(ctx, `UPDATE attribute_type SET options=options #- '{bindings,notifications}'
 WHERE kind='outbox' AND options->'bindings' ? 'notifications'`)
@@ -312,6 +313,7 @@ func receiveMountedNotification(listener net.Listener, from, to string, expected
 }
 
 func TestNotificationStartupBacklogDeliversContact(t *testing.T) {
+	// Serial: starts its own service containers.
 	const registration, contact = "identity.registered.v1", "contact.message.v1"
 	const origin, from, body = "https://example.test", "notifications@example.test", "Contact after startup"
 	ctx, pool, store, recipient := notificationWorkerFixture(t, config.DefaultCorePolicy())
@@ -385,6 +387,7 @@ func TestNotificationStartupBacklogDeliversContact(t *testing.T) {
 }
 
 func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *testing.T) {
+	t.Parallel()
 	ctx, pool, _, recipient := notificationWorkerFixture(t, config.DefaultCorePolicy())
 	poolConfig := pool.Config()
 	poolConfig.ConnConfig.Tracer = postgres.SQLTracer{}
@@ -538,6 +541,7 @@ func TestNotificationPushDispatchKeepsLiveDevicesAndRemovesGoneEndpoints(t *test
 }
 
 func TestNotificationProviderStartupRequiresDeclaredAdapters(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, _ := notificationWorkerFixture(t, config.DefaultCorePolicy())
 	const event = "fixture.digest.v1"
 	bindings := []kind.Binding{{Kind: event, Capability: app.NotificationCapability, Owner: "core"}}
@@ -576,6 +580,7 @@ WHERE namespace='push' AND name='transport.apns'`)
 }
 
 func TestIssuedInvitationStartupRequiresSMTP(t *testing.T) {
+	// Serial: reserves a local port.
 	ctx, pool, store, inviter := notificationWorkerFixture(t, config.DefaultCorePolicy())
 	const origin = "https://alkemio.example.test"
 	bindings := []kind.Binding{{Kind: "membership.requested.v1", Capability: app.NotificationCapability, Owner: "core"}}
@@ -645,6 +650,7 @@ func TestIssuedInvitationStartupRequiresSMTP(t *testing.T) {
 }
 
 func TestNotificationDeliveryWorkerPreservesAttemptsAndClearsFinalCopies(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, recipient := notificationWorkerFixture(t, config.DefaultCorePolicy())
 	var fact int64
 	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO outbox(kind,aggregate_id,payload)
@@ -704,6 +710,7 @@ WHERE entity_type='platform'`)
 }
 
 func TestNotificationWorkerRequiresDurableAttemptBeforeSending(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, _ := notificationWorkerFixture(t, config.DefaultCorePolicy())
 	_, err := pool.Exec(ctx, "ALTER TABLE notification_delivery RENAME TO unavailable_delivery_store")
 	require.NoError(t, err)
@@ -718,6 +725,7 @@ func TestNotificationWorkerRequiresDurableAttemptBeforeSending(t *testing.T) {
 }
 
 func TestNotificationDrainContinuesThroughBacklog(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, recipient := notificationWorkerFixture(t, config.DefaultCorePolicy())
 	_, err := pool.Exec(ctx, `WITH source AS (
  INSERT INTO outbox(kind,aggregate_id,payload) VALUES ('fixture.notification.v1',$1,'{}') RETURNING id
@@ -749,6 +757,7 @@ FROM notification_delivery WHERE purpose=$1`, purpose).Scan(&gotState, &gotOutco
 }
 
 func TestNotificationRuntimeRetention(t *testing.T) {
+	t.Parallel()
 	deployment := config.DefaultCorePolicy()
 	deployment.Inbox = config.Inbox{Days: 2, Cap: 5}
 	ctx, pool, store, recipient := notificationWorkerFixture(t, deployment)

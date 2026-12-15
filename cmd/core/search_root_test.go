@@ -118,6 +118,7 @@ func TestOpsReindexCommitsAuditAndOutboxCommand(t *testing.T) {
 }
 
 func TestCoreOpsRefreshGeoOverHTTP(t *testing.T) {
+	// Serial: asserts a latency budget.
 	var ops *app.OpsService
 	var store *postgres.Store
 	f := newFileFixture(t, func(s *app.Services, p *postgres.Store) { ops, store = s.Ops, p })
@@ -248,6 +249,7 @@ func TestCoreOpsRefreshGeoOverHTTP(t *testing.T) {
 }
 
 func TestCoreOpsRefreshAvatarOverHTTP(t *testing.T) {
+	// Serial: starts its own service containers.
 	var ops *app.OpsService
 	var store *postgres.Store
 	f := newFileFixture(t, func(s *app.Services, p *postgres.Store) { ops, store = s.Ops, p })

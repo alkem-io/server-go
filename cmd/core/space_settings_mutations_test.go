@@ -233,6 +233,7 @@ func TestSecondFactorSettingsAndAuditOverHTTP(t *testing.T) {
 }
 
 func TestDeclaredConsentSettingsFlipContactVerdictOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	ctx := t.Context()
 	var factBacked bool

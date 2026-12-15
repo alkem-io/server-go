@@ -391,6 +391,7 @@ func TestDocumentCreatorIsServedOnStandaloneAndPostDocument(t *testing.T) {
 }
 
 func TestDocumentPreviewSettingsOfferARenderAfterCommit(t *testing.T) {
+	// Serial: sets the environment for the test.
 	var pool *pgxpool.Pool
 	observed, release := make(chan string, 1), make(chan struct{})
 	defer close(release)
@@ -463,6 +464,7 @@ WHERE a.entity_id=$1 AND t.namespace='core' AND t.name='preview_settings'`, id).
 }
 
 func TestOpenDocumentIsServedForWOPIAndCollabDocuments(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	container := &fakeFileContainer{status: http.StatusOK, healthy: true}
 	t.Setenv("FILE_INTERNAL_URL", container.serve(t))
@@ -605,6 +607,7 @@ func TestOpenDocumentIsServedForWOPIAndCollabDocuments(t *testing.T) {
 // TestOpenDocumentFailsClosedWithoutItsServices: an unconfigured file container or collab signer opens nothing and an
 // unreachable save path is not available.
 func TestOpenDocumentFailsClosedWithoutItsServices(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	t.Setenv("FILE_INTERNAL_URL", "https://file.example")
 	_, err := documentTestConfig(t)
@@ -635,6 +638,7 @@ func ptr[T any](v T) *T { return &v }
 
 // Covers lazy READ-gated availability with one probe per request.
 func TestDocumentSaveAvailabilityBudget(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	files := &fakeFileContainer{healthy: true}
 	t.Setenv("FILE_INTERNAL_URL", files.serve(t))

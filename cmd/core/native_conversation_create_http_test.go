@@ -32,6 +32,7 @@ import (
 )
 
 func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	source := pgscope.New(pool)

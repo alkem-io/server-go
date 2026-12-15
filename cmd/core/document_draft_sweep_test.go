@@ -67,6 +67,7 @@ func TestDraftSweepRemovesOnlyDraftsPastTheirGrace(t *testing.T) {
 }
 
 func TestConfiguredDraftLifetimeAppliesToCreationAndSweep(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	configureCollab(t)
 	path := filepath.Join(t.TempDir(), "alkemio.yml")

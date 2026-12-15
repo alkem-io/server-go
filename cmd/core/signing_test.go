@@ -347,6 +347,7 @@ func (g *fakeTrustGateway) preview(t *testing.T, r *http.Request, start app.Sign
 // content signature's PDF and its answer recorded, VERIFIED or INVALID; an answer the gateway cannot give records nothing;
 // a non-reader is refused, and anything but a valid content signature with a payload is not found.
 func TestVerifyAttestationRecordsTheGatewaysAnswer(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	gateway := &fakeTrustGateway{}
 	server := gateway.serve(t)
@@ -413,6 +414,7 @@ func TestVerifyAttestationRecordsTheGatewaysAnswer(t *testing.T) {
 // container. The preview opens to its creator only. Each refusal writes nothing; a failed start, refused or unanswered, leaves
 // the attempt pending without a journey.
 func TestRequestSignatureOpensAPendingAttemptOnItsPreview(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	gateway := &fakeTrustGateway{}
 	t.Setenv("FILE_INTERNAL_URL", gateway.serve(t).URL)
@@ -619,6 +621,7 @@ func storedJourney(t *testing.T, f *documentFixture, j signingJourney) (r journe
 // read) or before the pending write has no row to attest, so the start is NOT_FOUND, no attempt is left on its tombstone and the file
 // container is not called.
 func TestAStartOnADeletedDocumentOpensNothing(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	gateway := &fakeTrustGateway{}
 	t.Setenv("FILE_INTERNAL_URL", gateway.serve(t).URL)

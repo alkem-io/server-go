@@ -508,6 +508,7 @@ func (f catalogueRetirementFixture) body(kind string, template uuid.UUID) []uuid
 }
 
 func TestRetireCatalogueAndTemplatesThroughPublicGraphQL(t *testing.T) {
+	// Serial: starts its own service containers.
 	unsetDocumentOpen(t)
 	tracer := &catalogueRetirementTracer{}
 	f := catalogueRetirementFixture{documentFixture: newDocumentFixture(t, tracer), t: t}

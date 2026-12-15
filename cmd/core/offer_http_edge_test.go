@@ -28,6 +28,7 @@ import (
 )
 
 func TestGatewayFailureReferences(t *testing.T) {
+	t.Parallel()
 	const origin = "https://platform.test"
 	var output bytes.Buffer
 	logger := logging.New(&output, "core", logging.Settings{})
@@ -73,6 +74,7 @@ func TestGatewayFailureReferences(t *testing.T) {
 }
 
 func TestLoginProxyOmitsProviderResponseFromLogs(t *testing.T) {
+	// Serial: replaces the process's log output.
 	const privateEmail = "private-person@example.test"
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		conn, wire, err := http.NewResponseController(w).Hijack()
