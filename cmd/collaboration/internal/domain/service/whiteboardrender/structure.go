@@ -1,7 +1,6 @@
 package whiteboardrender
 
 import (
-	"bytes"
 	"fmt"
 	"html"
 	"math"
@@ -52,7 +51,7 @@ func sceneElementIDs(items []savedElement, labels map[string]savedElement, repor
 
 func isFrame(e savedElement) bool { return e.Type == "frame" || e.Type == "magicframe" }
 
-func beginFrameClip(paint *bytes.Buffer, i int, e savedElement, frames map[string]savedElement) bool {
+func beginFrameClip(paint *paintBuffer, i int, e savedElement, frames map[string]savedElement) bool {
 	f, ok := frames[e.FrameID]
 	if !ok {
 		return false
@@ -71,7 +70,7 @@ func beginFrameClip(paint *bytes.Buffer, i int, e savedElement, frames map[strin
 	return true
 }
 
-func paintFrame(paint *bytes.Buffer, e savedElement) {
+func paintFrame(paint *paintBuffer, e savedElement) {
 	if e.Angle != 0 {
 		panic(logging.Diagnostic("frame title/geometry outside this probe"))
 	}
@@ -142,11 +141,12 @@ func roundedSegmentMidpoint(e savedElement, segment int) rough.Point {
 	return a // The saved segment has zero arc length.
 }
 
-func paintLinear(paint *bytes.Buffer, i int, e, label savedElement, background string) {
+func paintLinear(paint *paintBuffer, i int, e, label savedElement, background string) {
 	if len(e.Points) < 2 {
 		panic(logging.Diagnostic("line or arrow has fewer than two points"))
 	}
 	options, dashes := roughStyle(e)
+	paint.requireHatch(e, options)
 	g := rough.NewGenerator(nil)
 	d := linearShaft(g, options, e)
 	if label.ID != "" {
@@ -181,7 +181,7 @@ func linearShaft(g *rough.Generator, opts *rough.Options, e savedElement) rough.
 		return g.Path(elbowPath(e.Points), &elbowOpts)
 	case e.Roundness != nil:
 		return g.Curve(e.Points, opts)
-	case opts.Fill != nil:
+	case roughFillStyle(e) != "":
 		return g.Polygon(e.Points, opts)
 	default:
 		return g.LinearPath(e.Points, opts)
@@ -260,6 +260,7 @@ func lineCoordinates(e savedElement) func(rough.Point) rough.Point {
 	var cx, cy float64
 	if e.Angle != 0 {
 		opts, _ := roughStyle(e)
+		opts.Fill = nil
 		cx, cy = shaftCenter(linearShaft(rough.NewGenerator(nil), opts, e))
 	}
 	return func(p rough.Point) rough.Point {
@@ -270,6 +271,7 @@ func lineCoordinates(e savedElement) func(rough.Point) rough.Point {
 
 func linearBounds(e savedElement) (float64, float64, float64, float64) {
 	opts, _ := roughStyle(e)
+	opts.Fill = nil
 	return shaftBounds(linearShaft(rough.NewGenerator(nil), opts, e), lineCoordinates(e))
 }
 
@@ -294,7 +296,7 @@ func elbowPath(points []rough.Point) string {
 }
 
 //nolint:gocyclo // The cases are a direct mapping of the editor's supported arrowhead enum.
-func paintHead(paint *bytes.Buffer, g *rough.Generator, shaft rough.Drawable, options *rough.Options, e savedElement, background, kind string, start bool) {
+func paintHead(paint *paintBuffer, g *rough.Generator, shaft rough.Drawable, options *rough.Options, e savedElement, background, kind string, start bool) {
 	if kind == "" {
 		return
 	}

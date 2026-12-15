@@ -146,7 +146,7 @@ func checkStrokeOutlines(t *testing.T, items []savedElement, expected map[string
 		if !ok {
 			continue
 		}
-		got := freehandOutline(element)
+		got := freehandOutline(&paintBuffer{}, element)
 		if len(want) != len(got) {
 			t.Fatalf("stroke %q: %d outline points, want %d", element.ID, len(got), len(want))
 		}

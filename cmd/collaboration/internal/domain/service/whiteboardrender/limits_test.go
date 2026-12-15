@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -17,6 +18,10 @@ import (
 	"testing"
 
 	yjs "github.com/antst/go-yjs/crdt"
+	"github.com/mgilbir/aster"
+	"github.com/stretchr/testify/require"
+
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 func TestAssetSVGRejectsUnsupportedAndExternalReferencesBeforeRendering(t *testing.T) {
@@ -45,6 +50,67 @@ func TestAssetSVGRejectsUnsupportedAndExternalReferencesBeforeRendering(t *testi
 	if err := checkAssetSVG(`<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><defs><path id="g" d="M0 0L1 1"/></defs><use href="#g" style="fill:url('#a');stroke:url(#b)"/></svg>`); err != nil {
 		t.Fatalf("embedded, local-only paint was rejected: %v", err)
 	}
+}
+
+func TestPaintBoundRejectsGrowthBeforeWriting(t *testing.T) {
+	buffer := &paintBuffer{data: make([]byte, paintCapacity-1, paintCapacity-1)}
+	_, err := buffer.WriteString("x")
+	require.NoError(t, err)
+	require.Equal(t, paintCapacity, buffer.Len())
+	require.Equal(t, paintCapacity, cap(buffer.data))
+	require.Panics(t, func() { _, _ = buffer.Write([]byte("x")) })
+	require.Equal(t, paintCapacity, buffer.Len())
+}
+
+func TestHugeHatchAndFreehandKeepDrawableNeighbours(t *testing.T) {
+	points := make([]vec, 45000)
+	for i := range points {
+		points[i] = vec{float64(i%2)*30 + 30, float64(i%3) + 10}
+	}
+	for _, invalid := range []savedElement{
+		{Type: "rectangle", Width: 1e6, Height: 1e6, BackgroundColor: "#000000", StrokeColor: "#000000",
+			FillStyle: "hachure", Roughness: 2, Seed: 19, Opacity: 100},
+		{Type: "freedraw", Points: points, StrokeWidth: 1, StrokeColor: "#000000", Opacity: 100},
+	} {
+		t.Run(invalid.Type, func(t *testing.T) {
+			red := savedElement{Type: "rectangle", Width: 25, Height: 25, StrokeColor: "#ff0000", BackgroundColor: "#ff0000",
+				FillStyle: "solid", Opacity: 100, Seed: 58}
+			green := red
+			green.X, green.StrokeColor, green.BackgroundColor = 75, "#00ff00", "#00ff00"
+			items := []savedElement{red, invalid, green}
+			strict := scenePainter{}
+			err := strict.paint(t.Context(), items)
+			require.ErrorIs(t, err, ErrInvalidScene)
+			require.Contains(t, fmt.Sprint(logging.ErrorDetails(err).Interface), "exceeds paint bound")
+
+			var degraded []error
+			preview := scenePainter{report: func(err error) { degraded = append(degraded, err) }}
+			require.NoError(t, preview.paint(t.Context(), items))
+			require.Len(t, degraded, 1)
+			require.Contains(t, fmt.Sprint(logging.ErrorDetails(degraded[0]).Interface), "exceeds paint bound")
+			require.LessOrEqual(t, cap(preview.svg.data), paintCapacity)
+			engine, err := aster.New()
+			require.NoError(t, err)
+			defer func() { _ = engine.Close() }()
+			svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="100" height="25">%s</svg>`, preview.svg.String())
+			output, err := engine.SVGToPNG(svg, aster.WithContext(t.Context()))
+			require.NoError(t, err)
+			img, err := png.Decode(bytes.NewReader(output))
+			require.NoError(t, err)
+			require.Equal(t, color.NRGBA{R: 255, A: 255}, color.NRGBAModel.Convert(img.At(10, 10)))
+			require.Equal(t, color.NRGBA{G: 255, A: 255}, color.NRGBAModel.Convert(img.At(90, 10)))
+		})
+	}
+}
+
+func TestZeroStrokeHatchStillHasAPositiveScanStep(t *testing.T) {
+	require.Positive(t, math.Round(hachureGap(0)))
+	require.Equal(t, 8., hachureGap(2))
+	p := scenePainter{}
+	require.NoError(t, p.paint(t.Context(), []savedElement{
+		{Type: "rectangle", Width: 40, Height: 30, BackgroundColor: "#000000", StrokeColor: "#000000",
+			FillStyle: "hachure", Roughness: 2, Seed: 19, Opacity: 100},
+	}))
 }
 
 func TestLargeAssetDownscalesAndDuplicateReusesThePreparedImage(t *testing.T) {

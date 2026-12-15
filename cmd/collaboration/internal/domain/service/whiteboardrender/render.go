@@ -146,7 +146,7 @@ type scenePainter struct {
 	frames, labels map[string]savedElement
 	ids            map[string]bool
 	assets         assetImages
-	svg            bytes.Buffer
+	svg            paintBuffer
 	report         func(error)
 }
 
@@ -209,10 +209,41 @@ func (p *scenePainter) paintClipped(ctx context.Context, i int, e savedElement, 
 	if clipped {
 		p.svg.WriteString("</g>")
 	}
-	if p.svg.Len() > maxPaintBytes-512 {
-		return logging.Diagnostic("saved whiteboard exceeds paint bound").Annotate(ErrInvalidScene)
-	}
 	return nil
+}
+
+// Leave space for the outer SVG wrapper and crop clip terminator.
+const paintCapacity = maxPaintBytes - 512
+
+type paintBuffer struct{ data []byte }
+
+func (p *paintBuffer) Len() int       { return len(p.data) }
+func (p *paintBuffer) String() string { return string(p.data) }
+func (p *paintBuffer) Truncate(n int) { p.data = p.data[:n] }
+
+func (p *paintBuffer) require(n float64) {
+	if n > float64(paintCapacity-p.Len()) {
+		panic(logging.Diagnostic("saved whiteboard exceeds paint bound"))
+	}
+}
+
+func (p *paintBuffer) grow(n int) {
+	p.require(float64(n))
+	if need := len(p.data) + n; need > cap(p.data) {
+		p.data = append(make([]byte, 0, min(paintCapacity, max(need, 2*cap(p.data)))), p.data...)
+	}
+}
+
+func (p *paintBuffer) Write(b []byte) (int, error) {
+	p.grow(len(b))
+	p.data = append(p.data, b...)
+	return len(b), nil
+}
+
+func (p *paintBuffer) WriteString(s string) (int, error) {
+	p.grow(len(s))
+	p.data = append(p.data, s...)
+	return len(s), nil
 }
 
 func renderPanic(value any) error {
