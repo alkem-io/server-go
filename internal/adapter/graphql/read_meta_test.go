@@ -55,9 +55,11 @@ func TestReadMetaCarriesEveryConfiguredExtensionUnderItsTier(t *testing.T) {
 	_, err = f.pool.Exec(ctx, `INSERT INTO label(entity_id,value_id) VALUES($1,$2)`, f.space, picked)
 	require.NoError(t, err)
 
-	// the registry decides which extensions a space has: its configured rows of the three carrier kinds, with their tiers
+	// Shared extension tiers apply unless the Space face declares its own tier.
 	tiers := map[string]string{}
-	rows, err := f.pool.Query(ctx, `SELECT t.namespace||'.'||t.name,COALESCE(t.read_privilege::text,'READ') FROM attribute_type t
+	rows, err := f.pool.Query(ctx, `SELECT t.namespace||'.'||t.name,
+	 CASE WHEN t.namespace='core.link_role' AND t.name IN ('bsky','cta','github','guidelines','item','linkedin','reference','website')
+	      THEN 'READ_META' ELSE COALESCE(t.read_privilege::text,'READ') END FROM attribute_type t
 	 WHERE t.kind IN ('section','choice_set','link_role') AND (cardinality(t.allowed_entity_types)=0 OR 'space'=ANY(t.allowed_entity_types))
 	  AND (t.kind<>'link_role' OR (t.link_behavior).user_visible)`)
 	require.NoError(t, err)

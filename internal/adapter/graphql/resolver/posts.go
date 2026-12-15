@@ -400,7 +400,7 @@ func postContent(content any, headers app.BootDocument) (model.PostContent, erro
 		}
 		return gallery, nil
 	case app.PollDocument:
-		return pollContent(value), nil
+		return pollContent(value, headers), nil
 	case app.PostContributorsContent:
 		return contributorContent(value, headers)
 	case app.PostSpacesContent:
@@ -525,7 +525,7 @@ func eventContent(event app.EventDocument) (*model.EventContent, error) {
 }
 
 // pollContent applies legacy's visibility matrix (app.PollResults) to the reader's view of a poll.
-func pollContent(poll app.PollDocument) *model.PollContent {
+func pollContent(poll app.PollDocument, headers app.BootDocument) *model.PollContent {
 	total, results := app.PollResults(poll)
 	result := &model.PollContent{Question: poll.Question, Status: model.PollStatus(strings.ToUpper(poll.Status)), Deadline: poll.Deadline,
 		TotalVotes: total, MyVotes: poll.MyVotes, Options: make([]model.PollOption, len(results))}
@@ -538,6 +538,15 @@ func pollContent(poll app.PollDocument) *model.PollContent {
 	for i, option := range results {
 		result.Options[i] = model.PollOption{ID: option.ID, Value: option.Value, SortOrder: option.SortOrder, Votes: option.Count,
 			Percentage: option.Percentage, Mine: option.Mine}
+		if option.Voters != nil {
+			voters := []model.Actor{}
+			for _, id := range option.Voters {
+				if actor := postActor(headers, &id); actor != nil {
+					voters = append(voters, actor)
+				}
+			}
+			result.Options[i].Voters = voters
+		}
 	}
 	return result
 }
@@ -846,6 +855,7 @@ func collectPostReadFields(op *graphql.OperationContext, selections ast.Selectio
 		Columns: contains("columns") || contains("columnPolicy") || slices.Contains(board, "columns"),
 		Tasks:   slices.Contains(board, "tasks"), Reactors: slices.Contains(react, "reactors"), ReactionFields: react,
 		Spaces: slices.Contains(fields["SpacesContent"], "spaces"), SpacesStatus: selectsField(op, selectedChildren(op, spaces, "membership"), "status"),
+		PollVoters: slices.Contains(options, "voters"),
 		PollVotes: slices.Contains(poll, "totalVotes") || slices.Contains(poll, "myVotes") ||
 			slices.ContainsFunc(options, func(name string) bool {
 				return slices.Contains([]string{"votes", "percentage", "voters", "mine"}, name)

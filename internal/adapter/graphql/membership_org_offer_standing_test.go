@@ -1,6 +1,7 @@
 package graphql_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
@@ -22,11 +23,17 @@ func TestOrganizationInvitationExtraRoleFollowsTheOfferersStanding(t *testing.T)
 	offer := func(offerer uuid.UUID) (invitee, request uuid.UUID) {
 		t.Helper()
 		invitee, _ = inviteUser(t, f.pool, "Ivo Invitee")
-		request = uuid.Must(uuid.NewV7())
-		_, err := f.pool.Exec(ctx, `SELECT create_membership_request($1,$2,'membership_invitation',$3,NULL,
- ARRAY['associate','admin']::public.authz_credential_role[],NULL,'[]'::jsonb,NULL,$4,now(),NULL,false)`, request, org, invitee, offerer)
-		require.NoError(t, err)
-		return invitee, request
+		answer := f.do(t, offerer, inviteMutation, map[string]any{"resource": org, "input": map[string]any{
+			"actors": []uuid.UUID{invitee}, "roles": []string{"admin"},
+		}})
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		var data struct{ Invite []inviteOutcome }
+		require.NoError(t, json.Unmarshal(answer.Data, &data))
+		require.Len(t, data.Invite, 1)
+		require.Equal(t, "SENT", data.Invite[0].Outcome)
+		require.NotNil(t, data.Invite[0].Request)
+		require.Equal(t, []string{"associate", "admin"}, data.Invite[0].Request.Roles)
+		return invitee, data.Invite[0].Request.ID
 	}
 	held := func(actor uuid.UUID) (roles []string) {
 		t.Helper()

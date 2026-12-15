@@ -124,6 +124,7 @@ func (s *DocumentService) ReplacePostDocument(ctx context.Context, tx Transactio
 	if input != nil {
 		in := *input
 		in.Parent, in.Role, in.Draft = post, string(role), false
+		in.replacesSlot = true
 		id, err = s.CreateInTx(ctx, tx, in)
 		if err != nil {
 			return uuid.Nil, err

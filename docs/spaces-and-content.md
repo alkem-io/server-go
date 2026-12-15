@@ -157,7 +157,7 @@ Kinds are rows of `post_kind` (`db/seed/types/post_kind.tsv`). `role` says wheth
 
 Kind-specific behaviour lives only in `internal/kind/`: each kind registers a `PostHandler` (`Validate`, `BeforeCreate`, `SideEffects`, `Export`, `Upgrade`, `Resolve`), and kinds without one use the default handler. The app layer looks the handler up by kind rather than branching on it. Kind metadata is also served to clients through `Config.postKinds`, including each kind's blueprint and settings schemas.
 
-A readable post's reaction totals are available separately from the reactor identities, which require platform `READ_USERS`.
+A readable post's reaction totals are available separately from the reactor identities, which require platform `READ_USERS`. A poll names its voters under the same privilege, and only where its results show them: `results_detail` is `full` and `results_visibility` lets the reader see results.
 
 ### Creating a post
 

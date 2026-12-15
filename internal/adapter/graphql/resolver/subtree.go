@@ -429,7 +429,9 @@ func (c *spaceSelectionCollector) actorReferences(fields *[]string, facets *app.
 	case "content":
 		var contributors contributorSelection
 		contributors.collect(operation, field.Selections)
-		actors := contributors.actors
+		// a poll's voters are actor faces too, read with the fields selected under them
+		actors := slices.Concat(contributors.actors, contentArmSelection(operation,
+			contentArmSelection(operation, field.Selections, "PollContent", "options"), "PollOption", "voters"))
 		if len(actors) > 0 {
 			selection.ActorFields = appendSelectionField(selection.ActorFields, "displayName")
 			selectAccount(operation, actors, selection)

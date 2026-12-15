@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -221,4 +222,45 @@ ON CONFLICT(namespace,name) DO NOTHING`)
 	var purpose uuid.UUID
 	require.NoError(t, pool.QueryRow(t.Context(), `SELECT id FROM attribute_type WHERE namespace='native' AND name='sync_delivery'`).Scan(&purpose))
 	return pool, NewStore(pgscope.New(pool), deployment), purpose
+}
+
+// A presence PUT on the same device rewrites only the presence mode of the device's delivery, so a sync that read
+// the delivery before it still saves its response; a change to what was delivered still supersedes it, and the
+// presence PUT in turn is not superseded by a sync that changed only the presence mode.
+func TestMatrixSyncDeliveryIgnoresConcurrentPresenceMode(t *testing.T) {
+	pool, _, _ := matrixDeliveryFixture(t, config.DefaultCorePolicy())
+	store := registeredStore(t, pgscope.New(pool))
+	owner, _ := modelUser(t, pool)
+	ownerCtx := app.WithMessageIdentity(app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner}),
+		app.MessageIdentity{DeviceID: "test-device", Transport: app.MessageTransportMatrix, Authority: app.MessageAuthorityPlatformSession})
+	key := uuid.New()
+	online := []byte(`{"protocol":"classic","device":"test-device","client_conn_id":"","rooms":[],"presence":"online"}`)
+	saved, err := store.SaveMatrixDelivery(ownerCtx, key, nil, online)
+	require.NoError(t, err)
+	require.True(t, saved)
+
+	read, _, err := store.ReadMatrixDelivery(ownerCtx, key)
+	require.NoError(t, err)
+	require.NoError(t, store.SetMatrixPresence(ownerCtx, "unavailable", "Away", time.Minute))
+	next := []byte(`{"protocol":"classic","device":"test-device","client_conn_id":"","rooms":[{"id":"` + uuid.New().String() + `","keys":[]}],"presence":"online"}`)
+	saved, err = store.SaveMatrixDelivery(ownerCtx, key, read, next)
+	require.NoError(t, err)
+	require.True(t, saved, "a presence PUT does not supersede the sync that was waiting")
+
+	saved, err = store.SaveMatrixDelivery(ownerCtx, key, read, online)
+	require.NoError(t, err)
+	require.False(t, saved, "a newer delivered response still supersedes an older sync")
+
+	read, _, err = store.ReadMatrixDelivery(ownerCtx, key)
+	require.NoError(t, err)
+	var stored map[string]any
+	require.NoError(t, json.Unmarshal(read, &stored))
+	stored["presence"] = "unavailable"
+	idle, err := json.Marshal(stored)
+	require.NoError(t, err)
+	saved, err = store.SaveMatrixDelivery(ownerCtx, key, read, idle)
+	require.NoError(t, err)
+	require.True(t, saved)
+	require.NoError(t, store.SetMatrixPresence(ownerCtx, "online", "Back", time.Minute),
+		"a sync that changed only the presence mode does not supersede a presence PUT")
 }

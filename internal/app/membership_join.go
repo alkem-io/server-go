@@ -75,48 +75,43 @@ func membershipJoinTarget(ctx context.Context, tx MembershipTx, actor, target uu
 }
 
 type MembershipJoinStep struct {
-	ID                  uuid.UUID
 	Handle, DisplayName string
-	Missing, Open       bool
+	Placement, Open     bool
+	Invited, Admits     bool
+	Capacity            MembershipRoleUsage
 }
 
-// JoinPreview reads the effective actor's admitted placements in one read-only snapshot.
+// JoinPreview reads the effective actor's direct-join placements. Without JOIN
+// there are no placements, even when the caller can read the membership preview.
 func (s *MembershipService) JoinPreview(ctx context.Context, target uuid.UUID) ([]JoiningSpace, error) {
-	if err := writer(ctx); err != nil {
+	if writer(ctx) != nil {
+		return nil, nil
+	}
+	rows, err := s.Repository.MembershipJoinPreview(ctx, target, VerdictActor(ctx))
+	if err != nil {
 		return nil, err
 	}
-	actor := ActorFrom(ctx).Effective
+	var path []string
 	var joining []JoiningSpace
-	err := s.Repository.WithMembershipRead(ctx, func(ctx context.Context, tx MembershipTx) error {
-		if err := requireDecisions(ctx, tx, []AuthorizationDemand{{target, privilegeJoin}}); err != nil {
-			return err
+	for _, row := range rows {
+		if row.Invited {
+			return nil, domain.ErrConflict
 		}
-		res, address, err := membershipJoinTarget(ctx, tx, actor, target, "space", true)
-		if err != nil || address.Member {
-			return err
+		path = SpaceRouteParts(path, row.Handle)
+		if !row.Placement {
+			continue
 		}
-		rows, err := tx.MembershipJoinPath(ctx, target, actor, res.EntryRole)
-		if err != nil {
-			return err
+		if !row.Open {
+			return nil, fmt.Errorf("joining requires membership on the parent: %w", domain.ErrInvalid)
 		}
-		var path []string
-		placements := make([]MembershipPlacement, 0, len(rows))
-		for _, row := range rows {
-			path = SpaceRouteParts(path, row.Handle)
-			switch {
-			case row.ID == target:
-				placements = append(placements, MembershipPlacement{row.ID, "join"})
-			case res.ParentType == "space" && !address.ParentMember && row.Missing:
-				if !row.Open {
-					return fmt.Errorf("joining requires membership on the parent: %w", domain.ErrInvalid)
-				}
-				placements = append(placements, MembershipPlacement{Resource: row.ID})
-			default:
-				continue
+		joining = append(joining, JoiningSpace{DisplayName: row.DisplayName, Path: path})
+	}
+	for _, row := range rows {
+		if row.Placement {
+			if err := row.Capacity.check(row.Admits); err != nil {
+				return nil, err
 			}
-			joining = append(joining, JoiningSpace{DisplayName: row.DisplayName, Path: path})
 		}
-		return AdmitMembershipGrants(ctx, tx, actor, uuid.Nil, res.EntryRole, placements...)
-	})
-	return joining, err
+	}
+	return joining, nil
 }

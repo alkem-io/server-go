@@ -71,10 +71,29 @@ func TestInvitationsToActorsAreAnsweredByTheirAccountAdminsOnly(t *testing.T) {
 		require.Contains(t, []string{"FORBIDDEN", "NOT_FOUND"}, answer.code(t))
 		require.NotContains(t, f.roles(t, refused.addressee), "member")
 	}
+	answer := f.do(t, f.admin, respondMutation, map[string]any{"id": request[organization], "event": "reject"})
+	require.Equal(t, "FORBIDDEN", answer.code(t))
+	require.Equal(t, "REJECTED", f.respond(t, other, request[theirs], "reject").RespondToRequest.Request.State)
 	require.Equal(t, "ACCEPTED", f.respond(t, keeper, request[mine], "accept").RespondToRequest.Request.State)
 	require.Equal(t, []string{"member"}, f.roles(t, mine))
 	require.Empty(t, pending(keeper))
 	require.Equal(t, "ACCEPTED", f.respond(t, orgAdmin, request[organization], "accept").RespondToRequest.Request.State)
 	require.Equal(t, []string{"member"}, f.roles(t, organization))
 	require.NotContains(t, f.roles(t, theirs), "member")
+}
+
+func TestOrganizationInvitationDeclineRequiresInviteeConsent(t *testing.T) {
+	f := newInviteFixture(t)
+	orgAdmin, _ := inviteUser(t, f.pool, "Org Admin")
+	organization := inviteOrganization(t, f.pool, orgAdmin, "Inviting organization")
+	invitee, _ := inviteUser(t, f.pool, "Invited User")
+	answer := f.do(t, orgAdmin, inviteMutation, map[string]any{"resource": organization, "input": map[string]any{"actors": []uuid.UUID{invitee}}})
+	require.Empty(t, answer.Errors)
+	var sent struct{ Invite []inviteOutcome }
+	require.NoError(t, json.Unmarshal(answer.Data, &sent))
+	require.Equal(t, "SENT", sent.Invite[0].Outcome)
+	request := sent.Invite[0].Request.ID
+	answer = f.do(t, orgAdmin, respondMutation, map[string]any{"id": request, "event": "reject"})
+	require.Equal(t, "FORBIDDEN", answer.code(t))
+	require.Equal(t, "REJECTED", f.respond(t, invitee, request, "reject").RespondToRequest.Request.State)
 }

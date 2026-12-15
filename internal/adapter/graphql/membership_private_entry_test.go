@@ -20,11 +20,11 @@ func TestPrivateSpaceApplicationFormAndRequiredAnswerOverHTTP(t *testing.T) {
 	require.NoError(t, err)
 
 	const read = `query($space:UUID!){node(id:$space){... on Space{
-   can{read apply} applicationForm membership{status request{id}}
+   can{read apply join} applicationForm membership{status request{id} wouldJoin{displayName url}}
  }}}`
 	before := f.do(t, actor, read, map[string]any{"space": f.space})
 	require.Empty(t, before.Errors)
-	require.JSONEq(t, `{"node":{"can":{"read":false,"apply":true},"applicationForm":`+form+`,"membership":{"status":"NONE","request":null}}}`, string(before.Data))
+	require.JSONEq(t, `{"node":{"can":{"read":false,"apply":true,"join":false},"applicationForm":`+form+`,"membership":{"status":"NONE","request":null,"wouldJoin":[]}}}`, string(before.Data))
 
 	const apply = `mutation($actor:UUID!,$space:UUID!,$answers:JSON!){apply(actor:$actor,target:$space,answers:$answers){request{state answers}}}`
 	args := map[string]any{"actor": actor, "space": f.space, "answers": []any{}}
@@ -42,7 +42,9 @@ func TestPrivateSpaceJoinPreviewAndMembershipOverHTTP(t *testing.T) {
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "Private space joiner")
 	subspace := f.subspace(t)
-	const preview = `query SpaceJoinPreview($id:UUID!){node(id:$id){id ... on Space{membership{wouldJoin{displayName url}}}}}`
+	const preview = `query SpaceJoinPreview($id:UUID!){node(id:$id){id ... on Space{
+   can{read apply join} applicationForm membership{status request{id} wouldJoin{displayName url}}
+ }}}`
 	const join = `mutation JoinSpace($actor:UUID!,$space:UUID!){joinSpace(actor:$actor,space:$space){node{id}}}`
 	const standing = `query($id:UUID!){node(id:$id){... on Space{can{read join} membership{status}}}}`
 	for _, entry := range []struct {
@@ -54,9 +56,16 @@ func TestPrivateSpaceJoinPreviewAndMembershipOverHTTP(t *testing.T) {
 		before := f.do(t, actor, standing, args)
 		require.Empty(t, before.Errors)
 		require.JSONEq(t, `{"node":{"can":{"read":false,"join":true},"membership":{"status":"NONE"}}}`, string(before.Data))
+		counter := &statementCounter{names: map[string]int{}}
+		f.tracer.delegate = counter
 		joinPreview := f.do(t, actor, preview, args)
+		f.tracer.delegate = nil
 		require.Empty(t, joinPreview.Errors)
 		require.Contains(t, string(joinPreview.Data), `"wouldJoin":[{"displayName":"`+entry.name+`","url":"/`)
+		require.Equal(t, 1, counter.names["ViewerOpenRequests"], "%v", counter.names)
+		require.Equal(t, 1, counter.names["MembershipJoinPreview"], "%v", counter.names)
+		require.Zero(t, counter.names["MembershipInviteTargets"]+counter.names["MembershipMissingAncestors"]+
+			counter.names["MembershipResource"]+counter.names["RoleCapacity"], "%v", counter.names)
 		joined := f.do(t, actor, join, map[string]any{"actor": actor, "space": entry.id})
 		require.Empty(t, joined.Errors)
 		require.JSONEq(t, fmt.Sprintf(`{"joinSpace":{"node":{"id":%q}}}`, entry.id), string(joined.Data))

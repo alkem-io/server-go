@@ -51,7 +51,7 @@ NULL,NULL,$2,p_detail=>'{"content_kind":"form","response_policy":{"accept_new":t
 		}))
 		for _, fields := range [][]string{{"responsePolicy"}, {"responsePolicy", "content"}} {
 			// With the post kind still unknown, a content selection takes the full face path.
-			faces, err := store.PostFaces(ctx, []app.PostFaceRow{{ID: body, Allowed: fields}}, fields)
+			faces, err := store.PostFaces(ctx, []app.PostFaceRow{{ID: body, Allowed: fields}}, fields, nil)
 			require.NoError(t, err)
 			require.Equal(t, want, faces[body].Post.ResponsePolicy)
 		}
