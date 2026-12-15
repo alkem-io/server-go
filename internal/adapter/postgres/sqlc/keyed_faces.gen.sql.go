@@ -265,9 +265,44 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  WHERE $52::boolean OR 'comment'=ANY(i.can)
 ), selected_reference AS MATERIALIZED (
  SELECT DISTINCT k.owner,k.field,k.target,k.privilege,k.is_actor FROM reference_keys k WHERE k.owner IS NOT NULL
-), actor_row AS MATERIALIZED (
+), poll_target AS MATERIALIZED (
+ -- Walked posts already carry their verdict. Read their selected poll metadata
+ -- and ballots before collecting actor keys, using the same rows for the tally.
+ SELECT b.id FROM base b JOIN stored_posts p ON p.id=b.id
+ JOIN reference_declaration d ON d.entity_type=b.entity_type
+ WHERE $53::boolean AND p.content_kind='poll' AND 'READ'=ANY(b.held)
+  AND NOT EXISTS(SELECT FROM unnest(d.read_field_privileges) f
+   WHERE f.field='content' AND NOT f.privilege=ANY(b.held))
+), poll_set AS MATERIALIZED (
+ SELECT p.id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name
+ FROM (SELECT id FROM attribute_type WHERE namespace='core' AND name='poll_option'
+  AND EXISTS(SELECT FROM poll_target) OFFSET 0) t
+ CROSS JOIN poll_target p
+ CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
+  WHERE s.attribute_type_id=t.id AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=p.id OFFSET 0) s
+), poll_choice AS MATERIALIZED (
+ SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description
+ FROM poll_set s CROSS JOIN LATERAL (SELECT c.id,c.sort_order,c.settings,c.value,c.description
+  FROM choice c WHERE c.choice_set_id=s.set_id OFFSET 0) c
+), poll_option AS MATERIALIZED (
+ SELECT c.owner,c.id FROM poll_choice c JOIN poll_set s ON s.set_id=c.set_id WHERE s.name='default'
+), poll_ballot AS MATERIALIZED (
+ SELECT c.owner,c.id AS option,l.actor_id,l.sort_order FROM poll_option c
+ CROSS JOIN LATERAL (SELECT l.actor_id,l.sort_order FROM label l WHERE l.entity_id=c.owner AND l.value_id=c.id OFFSET 0) l
+), poll_read_users AS MATERIALIZED (
+ SELECT v.allowed FROM (SELECT platform FROM input WHERE EXISTS(SELECT FROM poll_option) OFFSET 0) i
+ CROSS JOIN LATERAL public.authz_evaluate(
+  ARRAY[ROW(i.platform,'READ_USERS')::public.authz_demand],false) v(target,privilege,allowed,proofs)
+), poll_actor AS MATERIALIZED (
+ SELECT DISTINCT b.actor_id AS id FROM poll_ballot b JOIN poll_set s ON s.owner=b.owner AND s.name='default'
+ WHERE (SELECT allowed FROM poll_read_users) AND b.actor_id IS NOT NULL
+  AND COALESCE(s.settings->>'results_detail','full')='full'
+  AND (COALESCE(s.settings->>'results_visibility','visible')='visible'
+   OR s.settings->>'results_visibility' IN ('hidden','total-only')
+    AND b.owner IN (SELECT m.owner FROM poll_ballot m WHERE m.actor_id=(SELECT actor FROM input)))
+), ordinary_actor_key AS MATERIALIZED (
  -- the actor faces: the page's leads and hosts, a listed actor and an explicit id (the viewer, the Matrix profiles)
- SELECT x.id,e.entity_type,e.parent_id AS link,e.handle,e.created_at FROM input i
+ SELECT x.id FROM input i
  CROSS JOIN LATERAL (SELECT l.actor_id AS id FROM lead l UNION SELECT h.host FROM host_of h
    UNION SELECT l.id FROM listed l WHERE NOT COALESCE((SELECT k.present FROM base_keys k)?l.id::text,false) UNION SELECT unnest(i.actors)
    UNION SELECT r.target FROM selected_reference r WHERE r.is_actor
@@ -276,8 +311,13 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
     CROSS JOIN LATERAL (SELECT pk.parent_id FROM entity pk WHERE pk.id=p.link AND pk.entity_type='innovation_pack' OFFSET 0) pk
     CROSS JOIN LATERAL (SELECT a.parent_id FROM entity a WHERE a.id=pk.parent_id AND a.entity_type='account' OFFSET 0) a
     WHERE p.entity_type='template' AND 'provider'=ANY(i.fields)) x(id)
-  CROSS JOIN LATERAL (SELECT e.entity_type,e.parent_id,e.handle,e.created_at FROM entity e WHERE e.id=x.id OFFSET 0) e
  WHERE (SELECT x.actor_fields IS NOT NULL FROM input x)
+), poll_only_actor AS MATERIALIZED (
+ SELECT a.id FROM poll_actor a WHERE NOT EXISTS(SELECT FROM ordinary_actor_key k WHERE k.id=a.id)
+), actor_row AS MATERIALIZED (
+ SELECT x.id,e.entity_type,e.parent_id AS link,e.handle,e.created_at
+ FROM (SELECT id FROM ordinary_actor_key UNION ALL SELECT id FROM poll_only_actor) x
+ CROSS JOIN LATERAL (SELECT e.entity_type,e.parent_id,e.handle,e.created_at FROM entity e WHERE e.id=x.id OFFSET 0) e
 ), actor_types AS MATERIALIZED (
  SELECT DISTINCT a.entity_type FROM actor_row a
 ), actor_declaration AS MATERIALIZED (
@@ -455,6 +495,9 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   -- Explicit late actor keys need READ_META for identity; selected fields add their declared privileges.
   WHEN r.ref='actor' AND EXISTS(SELECT FROM input i WHERE r.id=ANY(i.actors))
    AND NOT EXISTS(SELECT FROM face_declaration d WHERE d.entity_type=r.entity_type AND d.read_meta_fields IS NOT NULL)
+  THEN '{READ_META}'::public.authz_privilege[]
+  WHEN r.ref='actor' AND r.id IN (SELECT id FROM poll_only_actor)
+   AND NOT EXISTS(SELECT FROM face_declaration d WHERE d.entity_type=r.entity_type AND d.read_meta_fields IS NOT NULL)
   THEN '{READ_META}'::public.authz_privilege[] ELSE '{READ,READ_META}'::public.authz_privilege[] END)
  FROM refs r WHERE r.ref NOT IN ('child','room_ref')
   OR r.entity_type='post' AND 'post.can.privileges'=ANY($16::text[])
@@ -580,15 +623,15 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  SELECT h.id AS entity_id,l.value_id,l.sort_order,l.actor_id,a.allowed_fields,h.ref='actor' AS profile
  FROM faces h JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  CROSS JOIN LATERAL (SELECT l.value_id,l.sort_order,l.actor_id FROM label l WHERE l.entity_id=h.id OFFSET 0) l
- WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR $53::text[] IS NOT NULL FROM input i)
- AND ('tags'=ANY(a.allowed_fields) OR h.ref='actor' AND a.allowed_fields&&$53::text[])
+ WHERE (SELECT 'tags'=ANY(i.fields) OR 'tags'=ANY(i.actor_fields) OR $54::text[] IS NOT NULL FROM input i)
+ AND ('tags'=ANY(a.allowed_fields) OR h.ref='actor' AND a.allowed_fields&&$54::text[])
 ), tag_value AS MATERIALIZED (
  SELECT v.id,v.value,v.choice_set_id FROM choice v
  WHERE v.id=ANY(ARRAY(SELECT DISTINCT l.value_id FROM tag_label l))
 ), tag_set AS MATERIALIZED (
  -- One set of declarations classifies referenced choice sets, with the profile names supplied by Go.
  SELECT s.id,t.name FROM choice_set s CROSS JOIN LATERAL (SELECT name FROM attribute_type
-  WHERE id=s.attribute_type_id AND namespace='core' AND name=ANY(ARRAY['tags']||$53::text[])
+  WHERE id=s.attribute_type_id AND namespace='core' AND name=ANY(ARRAY['tags']||$54::text[])
   AND (name='tags' OR kind='choice_set') OFFSET 0) t
  WHERE s.id=ANY(ARRAY(SELECT DISTINCT v.choice_set_id FROM tag_value v))
 ), face_labels AS MATERIALIZED (
@@ -742,10 +785,10 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  WHERE (SELECT w.attributes FROM want w) AND t.namespace='core' AND t.name IN ('guidelines','application_form')
  GROUP BY v.entity_id
 ), meta_selection AS (
- SELECT false AS actor,i.fields AS asked,i.meta_link_tiers,$54::boolean AS banner,
-  $55::uuid[] AS sections,$56::uuid[] AS choices,$57::uuid[] AS links FROM input i
- UNION ALL SELECT true,i.actor_fields,i.meta_link_tiers,$58::boolean,
-  $59::uuid[],$60::uuid[],$61::uuid[] FROM input i
+ SELECT false AS actor,i.fields AS asked,i.meta_link_tiers,$55::boolean AS banner,
+  $56::uuid[] AS sections,$57::uuid[] AS choices,$58::uuid[] AS links FROM input i
+ UNION ALL SELECT true,i.actor_fields,i.meta_link_tiers,$59::boolean,
+  $60::uuid[],$61::uuid[],$62::uuid[] FROM input i
 ), meta_target AS MATERIALIZED (
  -- Profile columns already travel on the face. Only separately stored carriers need targets.
  SELECT h.id,h.entity_type,q.asked,lt.allowed AS typed_links,q.banner,q.sections,q.choices,q.links
@@ -765,15 +808,18 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  FROM (SELECT DISTINCT entity_type FROM facet_target WHERE cardinality(choices)>0) t CROSS JOIN input i
  CROSS JOIN LATERAL jsonb_array_elements_text(i.meta_choice_types->t.entity_type::text) k(attribute_id)
 ), meta_set AS MATERIALIZED (
- SELECT h.id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name
+ SELECT h.id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name,false AS poll_loaded
  FROM facet_target h JOIN meta_choice_type k ON k.entity_type=h.entity_type AND k.attribute_id=ANY(h.choices)
  CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
   WHERE s.attribute_type_id=k.attribute_id
    AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=h.id OFFSET 0) s
+ WHERE NOT EXISTS(SELECT FROM poll_set p WHERE p.owner=h.id AND p.attribute_type_id=k.attribute_id)
+ UNION ALL SELECT p.owner, p.set_id, p.attribute_type_id, p.settings, p.name,true FROM poll_set p
 ), meta_choice AS MATERIALIZED (
- SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description
+ SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description,false AS ballots_loaded
  FROM meta_set s CROSS JOIN LATERAL (SELECT c.id,c.sort_order,c.settings,c.value,c.description
-  FROM choice c WHERE c.choice_set_id=s.set_id OFFSET 0) c
+  FROM choice c WHERE NOT s.poll_loaded AND c.choice_set_id=s.set_id OFFSET 0) c
+ UNION ALL SELECT c.owner, c.set_id, c.id, c.sort_order, c.settings, c.value, c.description,s.name='default' FROM poll_choice c JOIN poll_set s ON s.set_id=c.set_id
 ), profile_of AS MATERIALIZED (
  -- The alphabetic list carries its stored profile. Seek the remaining distinct face keys.
  SELECT k.id,p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM (SELECT DISTINCT h.id FROM faces h WHERE NOT h.pr_c) k
@@ -786,7 +832,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  SELECT f.id,f.content_metadata FROM file f
  WHERE f.id=ANY(ARRAY(SELECT p.banner_file_id FROM profile_of p JOIN meta_target m ON m.id=p.id
   WHERE m.banner AND p.banner_file_id IS NOT NULL
-   AND ($54::boolean OR $58::boolean)))
+   AND ($55::boolean OR $59::boolean)))
 ), meta_link AS MATERIALIZED (
  SELECT h.id,l.id AS link_id,l.role,l.sort_order,l.title,l.description,l.uri,
   CASE WHEN 'links.file'=ANY(h.asked) OR l.role=ANY(h.links) THEN l.file_id END AS file_id
@@ -813,12 +859,18 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  FROM facet_target h CROSS JOIN LATERAL (SELECT v.attribute_type_id,v.value FROM entity_attribute v
   WHERE v.entity_id=h.id AND v.attribute_type_id=ANY(h.sections) OFFSET 0) v
  WHERE cardinality(h.sections)>0
- UNION ALL SELECT s.owner,'choice_set',s.attribute_type_id::text,s.set_id,NULL,s.settings,s.name,NULL,NULL,NULL,NULL,NULL,NULL FROM meta_set s
+ UNION ALL SELECT s.owner,'choice_set',s.attribute_type_id::text,s.set_id,NULL,s.settings,s.name,NULL,NULL,NULL,NULL,NULL,
+  CASE WHEN s.poll_loaded AND s.name='default'
+   THEN ARRAY[COALESCE((SELECT allowed FROM poll_read_users),false),(SELECT allowed FROM poll_read_users) IS NOT NULL] END FROM meta_set s
  UNION ALL SELECT c.owner,'choice',c.set_id::text,c.id,c.sort_order,c.settings,c.value,c.description,NULL,NULL,NULL,NULL,NULL
  FROM meta_choice c
  UNION ALL SELECT c.owner,'label',c.set_id::text,c.id,b.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
  FROM meta_choice c CROSS JOIN LATERAL (SELECT b.sort_order FROM label b
-  WHERE b.entity_id=c.owner AND b.value_id=c.id AND b.actor_id IS NULL OFFSET 0) b
+  WHERE NOT c.ballots_loaded AND b.entity_id=c.owner AND b.value_id=c.id AND b.actor_id IS NULL OFFSET 0) b
+ UNION ALL SELECT b.owner,'label',c.set_id::text,b.option,b.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+ FROM poll_ballot b JOIN poll_choice c ON c.id=b.option WHERE b.actor_id IS NULL
+ UNION ALL SELECT b.owner,'poll_ballot',b.option::text,b.actor_id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+  ARRAY[COALESCE(b.actor_id=(SELECT actor FROM input),false)] FROM poll_ballot b
  UNION ALL SELECT l.id,'link_role',l.role::text,l.link_id,l.sort_order,NULL,l.title,l.description,l.uri,f.id,f.mime,f.size,NULL
  FROM meta_link l LEFT JOIN meta_link_file f ON f.id=l.file_id
  UNION ALL SELECT c.id,'curated',c.role,c.target,c.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM curated_ref c
@@ -907,7 +959,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   (CASE WHEN w.activity AND s.id IS NOT NULL AND 'activityScore'=ANY(a.allowed_fields) THEN COALESCE(h.x_score,0) END)::bigint AS activity_score,
   (CASE WHEN h.x_entitlements IS NOT NULL AND s.id IS NOT NULL AND 'entitlements'=ANY(a.allowed_fields) THEN h.x_entitlements END)::text[] AS entitlements,
   (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN COALESCE(s.settings->>'video_call_room_id',s.id::text) END)::text AS video_call_room,
-  (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN $62::text END)::text AS video_call_base,
+  (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN $63::text END)::text AS video_call_base,
   -- the space's settings facts, typed; Space.guidelines/applicationForm; Space.audience (the
   -- parent rights policy fact, mapped by the adapter); each where the row's tier allows the field
   (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_allow_callouts END)::boolean AS allow_callouts,
@@ -1128,6 +1180,7 @@ type ReadKeyedFacesParams struct {
 	RefTables              []string
 	RefColumns             []string
 	CommentRooms           bool
+	PollVoters             bool
 	ProfileLabelNames      []string
 	BannerMeta             bool
 	MetaSections           []uuid.UUID
@@ -1295,6 +1348,7 @@ func (q *Queries) ReadKeyedFaces(ctx context.Context, arg ReadKeyedFacesParams) 
 		arg.RefTables,
 		arg.RefColumns,
 		arg.CommentRooms,
+		arg.PollVoters,
 		arg.ProfileLabelNames,
 		arg.BannerMeta,
 		arg.MetaSections,

@@ -1,0 +1,35 @@
+), poll_target AS MATERIALIZED (
+ -- Walked posts already carry their verdict. Read their selected poll metadata
+ -- and ballots before collecting actor keys, using the same rows for the tally.
+ SELECT b.id FROM base b JOIN stored_posts p ON p.id=b.id
+ JOIN reference_declaration d ON d.entity_type=b.entity_type
+ WHERE sqlc.arg(poll_voters)::boolean AND p.content_kind='poll' AND 'READ'=ANY(b.held)
+  AND NOT EXISTS(SELECT FROM unnest(d.read_field_privileges) f
+   WHERE f.field='content' AND NOT f.privilege=ANY(b.held))
+), poll_set AS MATERIALIZED (
+ SELECT p.id AS owner,s.id AS set_id,s.attribute_type_id,s.settings,s.name
+ FROM (SELECT id FROM attribute_type WHERE namespace='core' AND name='poll_option'
+  AND EXISTS(SELECT FROM poll_target) OFFSET 0) t
+ CROSS JOIN poll_target p
+ CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
+  WHERE s.attribute_type_id=t.id AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=p.id OFFSET 0) s
+), poll_choice AS MATERIALIZED (
+ SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description
+ FROM poll_set s CROSS JOIN LATERAL (SELECT c.id,c.sort_order,c.settings,c.value,c.description
+  FROM choice c WHERE c.choice_set_id=s.set_id OFFSET 0) c
+), poll_option AS MATERIALIZED (
+ SELECT c.owner,c.id FROM poll_choice c JOIN poll_set s ON s.set_id=c.set_id WHERE s.name='default'
+), poll_ballot AS MATERIALIZED (
+ SELECT c.owner,c.id AS option,l.actor_id,l.sort_order FROM poll_option c
+ CROSS JOIN LATERAL (SELECT l.actor_id,l.sort_order FROM label l WHERE l.entity_id=c.owner AND l.value_id=c.id OFFSET 0) l
+), poll_read_users AS MATERIALIZED (
+ SELECT v.allowed FROM (SELECT platform FROM input WHERE EXISTS(SELECT FROM poll_option) OFFSET 0) i
+ CROSS JOIN LATERAL public.authz_evaluate(
+  ARRAY[ROW(i.platform,'READ_USERS')::public.authz_demand],false) v(target,privilege,allowed,proofs)
+), poll_actor AS MATERIALIZED (
+ SELECT DISTINCT b.actor_id AS id FROM poll_ballot b JOIN poll_set s ON s.owner=b.owner AND s.name='default'
+ WHERE (SELECT allowed FROM poll_read_users) AND b.actor_id IS NOT NULL
+  AND COALESCE(s.settings->>'results_detail','full')='full'
+  AND (COALESCE(s.settings->>'results_visibility','visible')='visible'
+   OR s.settings->>'results_visibility' IN ('hidden','total-only')
+    AND b.owner IN (SELECT m.owner FROM poll_ballot m WHERE m.actor_id=(SELECT actor FROM input)))

@@ -14,13 +14,14 @@ import (
 
 // PostFaceRow is one row the Post statement faces: an id another read admitted and the face fields its tier allows.
 type PostFaceRow struct {
-	ID                  uuid.UUID `json:"id"`
-	Allowed             []string  `json:"fields,omitempty"`
-	Meta                *Meta     `json:"-"`
-	ContentKind         string    `json:"-"`
-	ContentDocument     bool      `json:"content_owner,omitempty"`
-	ContributorRefsOnly bool      `json:"-"`
-	ContributorTypes    []string  `json:"contributor_types,omitempty"`
+	ID                  uuid.UUID    `json:"id"`
+	Allowed             []string     `json:"fields,omitempty"`
+	Meta                *Meta        `json:"-"`
+	PollBallots         *PollBallots `json:"-"`
+	ContentKind         string       `json:"-"`
+	ContentDocument     bool         `json:"content_owner,omitempty"`
+	ContributorRefsOnly bool         `json:"-"`
+	ContributorTypes    []string     `json:"contributor_types,omitempty"`
 }
 
 // PostFaceValues are one row's face values, each already masked by the row's allowed fields.
@@ -28,13 +29,26 @@ type PostFaceValues struct {
 	Post      *NodeDetails
 	Content   any
 	Reactions *PostReactions
+	ReadUsers *bool
+}
+
+// PollBallots are the raw votes the page already loaded, including an empty poll.
+type PollBallots struct {
+	Votes     []PollBallot
+	ReadUsers *bool
+}
+
+type PollBallot struct {
+	Option uuid.UUID
+	Actor  *uuid.UUID
+	Mine   bool
 }
 
 // PostFaceRepository is the Post statement: post and document faces apart from the shared
 // page statement, read only when a face field is selected, in the page read's own read scope.
 type PostFaceRepository interface {
 	ReadScope
-	PostFaces(ctx context.Context, rows []PostFaceRow, fields []string) (map[uuid.UUID]PostFaceValues, error)
+	PostFaces(ctx context.Context, rows []PostFaceRow, fields []string, readUsers *bool) (map[uuid.UUID]PostFaceValues, error)
 	DocumentFaces(ctx context.Context, rows []PostFaceRow, read DocumentFaceRead) (map[uuid.UUID]*DocumentFace, error)
 	ViewerOpenRequests(ctx context.Context, viewer uuid.UUID) (*ViewerOpenRequests, error)
 }
@@ -104,7 +118,7 @@ func (s *SubtreeService) completeFaces(ctx context.Context, headers BootDocument
 func (s *SubtreeService) loadPostFaces(ctx context.Context, headers BootDocument, selection SpaceSelection) error {
 	fields := selectedFaceFields(selection)
 	posts, documents := faceRows(headers, fields, selection.PostFields, true, nil)
-	if err := s.applyFaces(ctx, headers, selection, posts, documents, fields); err != nil {
+	if _, err := s.applyFaces(ctx, headers, selection, posts, documents, fields, nil); err != nil {
 		return err
 	}
 	if selection.PostFields.HeaderSelection == nil {
@@ -140,7 +154,8 @@ func (s *SubtreeService) loadFaces(ctx context.Context, headers BootDocument, se
 		return nil
 	}
 	posts, documents := faceRows(headers, fields, selection.PostFields, false, nil)
-	if err := s.applyFaces(ctx, headers, selection, posts, documents, fields); err != nil {
+	readUsers, err := s.applyFaces(ctx, headers, selection, posts, documents, fields, nil)
+	if err != nil {
 		return err
 	}
 	lookup := selection
@@ -155,7 +170,7 @@ func (s *SubtreeService) loadFaces(ctx context.Context, headers BootDocument, se
 		return nil
 	}
 	posts, documents = faceRows(headers, fields, selection.PostFields, true, added)
-	if err := s.applyFaces(ctx, headers, selection, posts, documents, fields); err != nil {
+	if _, err := s.applyFaces(ctx, headers, selection, posts, documents, fields, readUsers); err != nil {
 		return err
 	}
 	actors := unreadPostActors(headers, posts, requested)
@@ -231,34 +246,36 @@ func (s *SubtreeService) readFaceQuery(ctx context.Context, headers BootDocument
 	return nil
 }
 
-func (s *SubtreeService) applyFaces(ctx context.Context, headers BootDocument, selection SpaceSelection, posts, documents []PostFaceRow, fields []string) error {
+func (s *SubtreeService) applyFaces(ctx context.Context, headers BootDocument, selection SpaceSelection, posts, documents []PostFaceRow, fields []string, readUsers *bool) (*bool, error) {
 	if len(posts)+len(documents) == 0 {
-		return nil
+		return readUsers, nil
 	}
 	if s.Faces == nil {
-		return fmt.Errorf("post faces: %w", domain.ErrUnavailable)
+		return nil, fmt.Errorf("post faces: %w", domain.ErrUnavailable)
 	}
 	if len(posts) > 0 {
-		values, err := s.Faces.PostFaces(ctx, posts, fields)
+		values, err := s.Faces.PostFaces(ctx, posts, fields, readUsers)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, row := range posts {
-			applyFace(headers[row.ID], values[row.ID])
+			value := values[row.ID]
+			readUsers = cmp.Or(readUsers, value.ReadUsers)
+			applyFace(headers[row.ID], value)
 		}
 	}
 	if len(documents) == 0 {
-		return nil
+		return readUsers, nil
 	}
 	values, err := s.Faces.DocumentFaces(ctx, documents, DocumentFaceRead{CanFields: selection.PostFields.DocumentCan,
 		Payloads: selection.Payloads || selection.PostFields.Payloads})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for id, face := range values {
 		attachDocumentFace(headers, id, face)
 	}
-	return nil
+	return readUsers, nil
 }
 
 // documentActors adds selected actor references the page has yet to admit.
@@ -361,7 +378,7 @@ func faceRows(headers BootDocument, fields []string, selection PostReadFields, d
 		if !facedRow(header, fields, selection.Content) || only != nil && !only[id] {
 			continue
 		}
-		row := PostFaceRow{ID: id, Allowed: []string{}, Meta: header.Details.Meta, ContributorRefsOnly: selection.ContributorRefsOnly,
+		row := PostFaceRow{ID: id, Allowed: []string{}, Meta: header.Details.Meta, PollBallots: header.Details.PollBallots, ContributorRefsOnly: selection.ContributorRefsOnly,
 			ContributorTypes: selection.ContributorTypes}
 		parent := distinguishParents && header.Post == nil
 		row.selectFields(header, fields, selection, parent)
@@ -461,7 +478,7 @@ func namedActors(header *NodeHeader) (actors []uuid.UUID) {
 			actors = append(actors, reactor.Actor)
 		}
 	}
-	if poll, ok := header.Details.Content.(PollDocument); ok {
+	if poll, ok := header.Details.Content.(PollDocument); ok && header.Details.PollBallots == nil {
 		_, options := PollResults(poll)
 		for _, option := range options {
 			actors = append(actors, option.Voters...)

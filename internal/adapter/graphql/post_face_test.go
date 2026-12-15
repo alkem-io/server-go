@@ -579,14 +579,14 @@ func assertPollVoterBudget(t *testing.T, f *spaceWritesFixture, poll, option uui
 	require.NotContains(t, baseline, "ReadKeyedFaces")
 	require.Contains(t, baseline, "ReadPlainPostFace")
 	require.Zero(t, baseline["ReadPlainPostFace"])
-	baseline["ReadPlainPostFace"]++ // the shared platform READ_USERS demand
+	baseline["ReadSubtreePage"]++ // the shared platform READ_USERS demand
 	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
 
 	addVote(f.member) // a voter the page did not already read
 	late := request(true)
 	require.Contains(t, string(late.Data["node"]), f.member.String())
-	require.Equal(t, without.Extensions.SQLQueries+1, late.Extensions.SQLQueries)
-	baseline["ReadKeyedFaces"] = 1 // only the missing voter's READ_META
+	require.Equal(t, without.Extensions.SQLQueries, late.Extensions.SQLQueries)
+	baseline["ReadSubtreePage"]++ // only the missing voter's READ_META, in the same page read
 	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
 	assertPollFaceReadBudget(t, f, document, "poll voter faces with one voter already on the page", late.Extensions.SQLQueries, request)
 	assertParentPollFaceBudget(t, f, trace, poll, option)
@@ -659,8 +659,7 @@ func assertParentPollFaceBudget(t *testing.T, f *spaceWritesFixture, trace *poll
 	known := request(true)
 	checkActors(known, []uuid.UUID{f.admin}, []uuid.UUID{f.admin})
 	require.Equal(t, without.Extensions.SQLQueries, known.Extensions.SQLQueries)
-	// Each existing post-face pass checks READ_USERS once for reactions. The parent's poll shares its pass's verdict.
-	baseline["ReadPlainPostFace"] += 2
+	baseline["ReadPlainPostFace"]++ // both passes reuse a single READ_USERS verdict
 	require.Equal(t, baseline, trace.demands(t, f.pool, f.subAdmin))
 
 	_, err = f.pool.Exec(ctx, `INSERT INTO label(entity_id,value_id,actor_id) VALUES($1,$2,$3)`, poll, option, f.member)
