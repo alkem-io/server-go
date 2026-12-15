@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"testing"
 
 	"github.com/google/uuid"
@@ -271,4 +272,76 @@ func TestAgentIntentsRefuseInvalidInputOverHTTP(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"UNAVAILABLE"}, f.call(t, f.admin, update,
 		map[string]any{"id": agent, "config": map[string]any{"prompts": []string{"Fixture"}}}, new(any)))
+}
+
+func TestContributorModelMigrationAndWorkshopPersistence(t *testing.T) {
+	f, account := contributorWriteFixture(t, 3)
+	ctx := t.Context()
+	var result struct {
+		CreateAgent struct{ Node struct{ ID uuid.UUID } }
+	}
+	vars := contributorInput(account, "Responses contributor", map[string]any{
+		"engine": "openai-assistant", "knowledge_source": "none", "config": map[string]any{
+			"model": "gpt-5.4-mini", "prompts": []string{"Use the saved instructions"},
+			"external": map[string]any{"assistant_id": "asst_retired", "api_key": "synthetic-preserved"},
+		},
+	})
+	require.Empty(t, f.call(t, f.admin, createContributorDocument, vars, &result))
+	agent := result.CreateAgent.Node.ID
+	var persona, secret uuid.UUID
+	var sealed []byte
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT p.id,s.id,s.ciphertext FROM agent a JOIN ai_persona p ON p.id=a.ai_persona_id
+  JOIN secret s ON s.id=(p.config#>>'{external,secret_id}')::uuid WHERE a.id=$1`, agent).Scan(&persona, &secret, &sealed))
+	const update = `mutation($id:UUID!,$config:JSON!){updateAgent(id:$id,config:$config){id config}}`
+	change := map[string]any{"id": agent, "config": map[string]any{"external": map[string]any{"assistant_id": nil}}}
+	require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.outsider, update, change, new(any)))
+	var previousID string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT config#>>'{external,assistant_id}' FROM ai_persona WHERE id=$1`, persona).Scan(&previousID))
+	require.Equal(t, "asst_retired", previousID)
+	require.Empty(t, f.call(t, f.admin, update, change, new(any)))
+	var stored json.RawMessage
+	var preserved []byte
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT p.config,s.ciphertext FROM ai_persona p JOIN secret s ON s.owner_entity_id=p.id AND s.id=$2 WHERE p.id=$1`, persona, secret).Scan(&stored, &preserved))
+	require.Equal(t, sealed, preserved)
+	require.JSONEq(t, `{"model":"gpt-5.4-mini","prompts":["Use the saved instructions"],"external":{"assistant_id":null,"secret_id":"`+secret.String()+`"}}`, string(stored))
+
+	graph, err := os.ReadFile("../../docs/prompt-graphs/workshop-design.json")
+	require.NoError(t, err)
+	vars = contributorInput(account, "Workshop contributor", map[string]any{"engine": "libra-flow", "knowledge_source": "owned", "config": map[string]any{"prompt_graph": json.RawMessage(`{"start":"old","end":"old","nodes":[{"name":"old","system":true,"prompt":"Guide"}],"edges":[{"from":"old","to":null}]}`)}})
+	require.Empty(t, f.call(t, f.admin, createContributorDocument, vars, &result))
+	workshop := result.CreateAgent.Node.ID
+	var readBack struct {
+		UpdateAgent struct{ Config json.RawMessage }
+	}
+	for _, patch := range []string{`{"start":"old"}`, `{"edges":[{"from":"old","to":"old"}]}`} {
+		require.Empty(t, f.call(t, f.admin, update, map[string]any{"id": workshop, "config": map[string]any{"prompt_graph": json.RawMessage(patch)}}, &readBack))
+		var saved struct {
+			PromptGraph struct {
+				Nodes []any
+				End   string
+			} `json:"prompt_graph"`
+		}
+		require.NoError(t, json.Unmarshal(readBack.UpdateAgent.Config, &saved))
+		require.Len(t, saved.PromptGraph.Nodes, 1)
+		require.Equal(t, "old", saved.PromptGraph.End)
+	}
+	require.Empty(t, f.call(t, f.admin, update, map[string]any{"id": workshop, "config": map[string]any{"prompt_graph": json.RawMessage(graph)}}, &readBack))
+	require.JSONEq(t, `{"prompt_graph":`+string(graph)+`}`, string(readBack.UpdateAgent.Config))
+	require.Empty(t, f.call(t, f.admin, update, map[string]any{"id": workshop, "config": readBack.UpdateAgent.Config}, new(any)))
+	var savedGraph json.RawMessage
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT p.config->'prompt_graph' FROM agent a JOIN ai_persona p ON p.id=a.ai_persona_id WHERE a.id=$1`, result.CreateAgent.Node.ID).Scan(&savedGraph))
+	require.JSONEq(t, string(graph), string(savedGraph))
+	// A legacy partial patch cannot turn the saved workshop into a mixed-format graph.
+	require.Equal(t, []string{"VALIDATION"}, f.call(t, f.admin, update, map[string]any{"id": workshop, "config": map[string]any{"prompt_graph": map[string]any{"start": "old"}}}, new(any)))
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT p.config->'prompt_graph' FROM agent a JOIN ai_persona p ON p.id=a.ai_persona_id WHERE a.id=$1`, workshop).Scan(&savedGraph))
+	require.JSONEq(t, string(graph), string(savedGraph))
+	legacy := `{"start":"old","end":"old","nodes":[{"name":"old","system":true,"prompt":"Guide"}],"edges":[{"from":"old","to":null}]}`
+	require.Empty(t, f.call(t, f.admin, update, map[string]any{"id": workshop, "config": map[string]any{"prompt_graph": json.RawMessage(legacy)}}, &readBack))
+	require.JSONEq(t, `{"prompt_graph":`+legacy+`}`, string(readBack.UpdateAgent.Config))
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT p.config->'prompt_graph' FROM agent a JOIN ai_persona p ON p.id=a.ai_persona_id WHERE a.id=$1`, workshop).Scan(&savedGraph))
+	require.JSONEq(t, legacy, string(savedGraph))
+	vars = contributorInput(account, "Keyless contributor", map[string]any{"engine": "generic", "knowledge_source": "none"})
+	require.Empty(t, f.call(t, f.admin, createContributorDocument, vars, &result))
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT p.config FROM agent a JOIN ai_persona p ON p.id=a.ai_persona_id WHERE a.id=$1`, result.CreateAgent.Node.ID).Scan(&stored))
+	require.JSONEq(t, `{}`, string(stored))
 }

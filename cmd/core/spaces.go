@@ -39,6 +39,7 @@ type spacesServices struct {
 	notificationDelivery *app.NotificationDeliveryWorker
 	notificationOptions  json.RawMessage
 	vcInvocations        app.VCInvocations
+	vcIngestions         app.VCIngestions
 }
 
 func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgres.Store, cfg *config.Config, logger *zap.Logger) (*spacesServices, error) {
@@ -136,7 +137,6 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 	documents.Page = boot.DocumentPage // where a signing return lands
 	posts := &app.PostService{Repository: store, Boot: boot, Tx: store, Schemas: registry.Schemas, EditSchemas: editSchemas}
 	reader.Posts = posts
-	vcInvocations.Posts = posts
 	mac := hmac.New(sha256.New, devtoken.DecodeKey(cfg.Identity.Session.SigningKey))
 	_, _ = mac.Write([]byte("alkemio/notification-preview/continuation/v1"))
 	previewKey, err := secretbox.NewKey(app.MCPCursorKeyVersion, mac.Sum(nil))
@@ -190,12 +190,16 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 		SpaceEvents:    &app.SpaceEvents{Repo: store, Reader: reader},
 		MyTasks:        &app.MyTasks{Repo: store, Reader: reader},
 	}
+	boot.Guard = services.Guard
 	services.Actor = &app.ActorService{Repo: store.Actors(), Guard: services.Guard, Attributes: store}
 	ops.Guard = services.Guard
 	ops.SearchEnabled = indexing != nil
-	return &spacesServices{Services: services, actorLifecycle: lifecycle, vcInvocations: vcInvocations, notificationOptions: registry.TypeOption("platform", "notifications"), outbox: coreOutbox{
+	vcInvocations.Posts = posts
+	ingestions := app.VCIngestions{Repository: store, Reader: reader, Actor: coreActor}
+	vcInvocations.Ingestions = &ingestions
+	return &spacesServices{vcIngestions: ingestions, Services: services, actorLifecycle: lifecycle, vcInvocations: vcInvocations, notificationOptions: registry.TypeOption("platform", "notifications"), outbox: coreOutbox{
 		bindings: registry.Bindings, handlers: handlers, deadLetters: store,
-		backoff: cfg.CapabilityConsumerBackoff, search: indexing, vcCompletion: vcInvocations.Complete,
+		backoff: cfg.CapabilityConsumerBackoff, search: indexing, vcCompletion: vcInvocations.Complete, vcIngestCompletion: ingestions.Complete,
 	}}, nil
 }
 

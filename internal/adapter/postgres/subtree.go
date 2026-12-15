@@ -396,6 +396,9 @@ func (s *Store) decodeSubtreePage(rows []sqlc.ReadSubtreePageRow, fields []strin
 	var pending []faceMeta
 	for i := range rows {
 		row := &rows[i]
+		if row.ProfileOverflow {
+			return nil, app.ErrVCIngestionLimit
+		}
 		if addSubtreeRow(listing, row, values) {
 			continue
 		}
@@ -631,7 +634,7 @@ func (r RegistryData) bindPageReferenceSources(fields []string, params *sqlc.Rea
 // subtreePageParams binds one page: a walk under the root (resolve: under the URL's handles), or a spaces list of the
 // root's children (the top level without a root).
 func (s *Store) subtreePageParams(query app.SubtreeQuery, fields []string, after *uuid.UUID, order *string, first int) sqlc.ReadSubtreePageParams {
-	params := sqlc.ReadSubtreePageParams{VideoCallBaseUrl: s.deployment.Public.VideoCallBaseURL, MetaOnly: query.MetaOnly, Root: &query.Root, Handles: query.Handles, RequireRoot: query.RequireRoot, MaxDepth: query.MaxDepth,
+	params := sqlc.ReadSubtreePageParams{ProfileByteLimit: int64(query.ProfileByteLimit), VideoCallBaseUrl: s.deployment.Public.VideoCallBaseURL, MetaOnly: query.MetaOnly, Root: &query.Root, Handles: query.Handles, RequireRoot: query.RequireRoot, MaxDepth: query.MaxDepth,
 		IncludeRoot: query.IncludeRoot, Types: query.Types, Kinds: query.Kinds, StopAt: query.StopAt, After: after, First: int64(first), Fields: fields,
 		Can: query.Selection.Can, ActorFields: query.Selection.ActorFields, Parents: query.Selection.Parents, OrderName: order,
 		Host: query.Selection.Host, Total: query.Selection.Total, WelcomeOnly: query.WelcomeOnly, ReferencePaths: query.Selection.ReferencePaths}

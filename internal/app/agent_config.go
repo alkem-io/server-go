@@ -59,12 +59,24 @@ func (s Creation) agentConfigPatch(ctx context.Context, tx CreationTx, persona A
 	if err != nil {
 		return nil, domain.ErrUnavailable
 	}
-	public, err := json.Marshal(patch)
-	if err != nil || schemas.Validate("agent", "config", public) != nil {
-		return nil, domain.ErrInvalid
+	if err := validateAgentConfig(schemas, patch); err != nil {
+		return nil, err
 	}
 	mergeConfigObject(saved, patch)
+	if _, supplied := patch["prompt_graph"]; supplied {
+		if err := validateAgentConfig(schemas, map[string]any{"prompt_graph": saved["prompt_graph"]}); err != nil {
+			return nil, err
+		}
+	}
 	return json.Marshal(saved)
+}
+
+func validateAgentConfig(schemas *kind.Schemas, config map[string]any) error {
+	public, err := json.Marshal(config)
+	if err != nil || schemas.Validate("agent", "config", public) != nil {
+		return domain.ErrInvalid
+	}
+	return nil
 }
 
 func (s Creation) rotateAgentSecret(ctx context.Context, tx CreationTx, persona uuid.UUID, config map[string]any, pointer, kind, value string) error {
@@ -97,12 +109,29 @@ func mergeConfigObject(target, patch map[string]any) {
 	for key, value := range patch {
 		current, currentObject := target[key].(map[string]any)
 		change, changeObject := value.(map[string]any)
+		_, nodesSupplied := change["nodes"]
+		_, edgesSupplied := change["edges"]
+		if key == "prompt_graph" && (typedPromptGraph(change) ||
+			typedPromptGraph(current) && nodesSupplied && edgesSupplied) {
+			target[key] = value
+			continue
+		}
 		if currentObject && changeObject {
 			mergeConfigObject(current, change)
 		} else {
 			target[key] = value
 		}
 	}
+}
+
+func typedPromptGraph(graph map[string]any) bool {
+	nodes, _ := graph["nodes"].([]any)
+	if len(nodes) == 0 {
+		return false
+	}
+	node, _ := nodes[0].(map[string]any)
+	_, typed := node["type"]
+	return typed
 }
 
 func configPointer(root map[string]any, pointer string, create bool) (map[string]any, string) {

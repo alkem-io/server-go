@@ -39,6 +39,7 @@ func TestErrorPresenterSeparatesClientMessagesFromDiagnostics(t *testing.T) {
 		{"invalid", "VALIDATION", "invalid", errors.Join(domain.ErrInvalid, pgerr)},
 		{"bare validation", "VALIDATION", "invalid", errors.Join(app.ErrValidation, pgerr)},
 		{"authored validation", "VALIDATION", "choose a choice set", fmt.Errorf("service context: %w", &app.ValidationError{Message: "choose a choice set", Cause: pgerr})},
+		{"refresh source required", "KNOWLEDGE_REFRESH_SOURCE_REQUIRED", "Select a source.", fmt.Errorf("service context: %w", &app.ValidationError{Code: "KNOWLEDGE_REFRESH_SOURCE_REQUIRED", Message: "Select a source.", Cause: pgerr})},
 		{"unsupported", "UNSUPPORTED_NODE_TYPE", "unsupported node type", errors.Join(app.ErrUnsupportedNodeType, pgerr)},
 		{"visit budget", "VISIT_BUDGET_EXHAUSTED", "subtree visit budget exhausted", fmt.Errorf("subtree page: %w", app.ErrVisitBudget)},
 		{"unknown", "INTERNAL", "internal error", fmt.Errorf("database query: %w", pgerr)},

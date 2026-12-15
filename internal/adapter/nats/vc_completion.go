@@ -23,20 +23,41 @@ func (c *Client) VCCompletionConsumer(ctx context.Context) (jetstream.Consumer, 
 }
 
 func (c *Client) RunVCCompletions(ctx context.Context, consumer jetstream.Consumer, admit func(context.Context, app.VCCompletion) error) error {
+	return c.runVCCompletions(ctx, consumer, func(ctx context.Context, data []byte) (uuid.UUID, error) {
+		var completion app.VCCompletion
+		if err := json.Unmarshal(data, &completion); err != nil {
+			return uuid.Nil, errors.Join(app.ErrInvalidVCCompletion, err)
+		}
+		return completion.InvocationID, admit(ctx, completion)
+	})
+}
+
+const VCIngestionCompletionSubject = "alkemio.ai.ingest.completion"
+
+func (c *Client) VCIngestionCompletionConsumer(ctx context.Context) (jetstream.Consumer, error) {
+	return c.js.CreateOrUpdateConsumer(ctx, StreamName, jetstream.ConsumerConfig{
+		Durable: "vc-ingestion-completion", FilterSubject: VCIngestionCompletionSubject, AckPolicy: jetstream.AckExplicitPolicy, MaxAckPending: 1,
+	})
+}
+
+func (c *Client) RunVCIngestionCompletions(ctx context.Context, consumer jetstream.Consumer, admit func(context.Context, app.VCIngestionCompletion) error) error {
+	return c.runVCCompletions(ctx, consumer, func(ctx context.Context, data []byte) (uuid.UUID, error) {
+		var completion app.VCIngestionCompletion
+		if err := json.Unmarshal(data, &completion); err != nil {
+			return uuid.Nil, errors.Join(app.ErrInvalidVCCompletion, err)
+		}
+		return completion.InvocationID, admit(ctx, completion)
+	})
+}
+
+func (c *Client) runVCCompletions(ctx context.Context, consumer jetstream.Consumer, admit func(context.Context, []byte) (uuid.UUID, error)) error {
 	for ctx.Err() == nil {
 		batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(time.Second))
 		if err != nil {
 			return err
 		}
 		for msg := range batch.Messages() {
-			var completion app.VCCompletion
-			var invocation uuid.UUID
-			if err = json.Unmarshal(msg.Data(), &completion); err != nil {
-				err = errors.Join(app.ErrInvalidVCCompletion, err)
-			} else {
-				invocation = completion.InvocationID
-				err = admit(ctx, completion)
-			}
+			invocation, err := admit(ctx, msg.Data())
 			switch {
 			case errors.Is(err, app.ErrInvalidVCCompletion):
 				c.warnVCCompletion("invalid VC completion", msg, invocation, err)

@@ -101,6 +101,12 @@ func TestMatrixVCInvocationOverHTTP(t *testing.T) {
 }
 
 func TestVCReplyDropsResetBetweenAdmissionAndInsert(t *testing.T) {
+	for _, status := range []string{"done", "failed"} {
+		t.Run(status, func(t *testing.T) { testVCReplyReset(t, status) })
+	}
+}
+
+func testVCReplyReset(t *testing.T, status string) {
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	user, _ := convOtherActor(t, pool, "vc-reset-sender", "VC reset sender")
@@ -114,19 +120,19 @@ func TestVCReplyDropsResetBetweenAdmissionAndInsert(t *testing.T) {
 	 RETURNING id`, room, user).Scan(&message))
 	invocation := app.VCInvocationID(message, vc)
 	_, err = pool.Exec(ctx, `INSERT INTO ai_invocation(id,agent_id,on_behalf_of,operation,target_id,account_id,status)
-	 SELECT $1,$2,$3,'query',$4,parent_id,'done' FROM entity WHERE id=$2`, invocation, vc, user, room)
+	 SELECT $1,$2,$3,'query',$4,parent_id,$5 FROM entity WHERE id=$2`, invocation, vc, user, room, status)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO room_agent(room_id,agent_id) VALUES($1,$2)`, room, vc)
 	require.NoError(t, err)
 	resets := 0
-	tracer := vcResetOnInsert{QueryTracer: postgres.QueryTracer(false), reset: func() {
+	tracer := vcBeforeMessageInsert{QueryTracer: postgres.QueryTracer(false), before: func() {
 		tag, err := pool.Exec(ctx, `UPDATE room_agent SET reset_at=clock_timestamp() WHERE room_id=$1`, room)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
 		resets++
 	}}
 	service, _, _ := testVCInvocationService(t, pool, matrixclient.MatrixIDs{Server: "matrix.test"}, tracer)
-	payload, err := json.Marshal(app.VCCompletion{Version: 1, Body: "stale reply", ExternalRef: "stale thread",
+	payload, err := json.Marshal(app.VCCompletion{Version: 1, Failed: status == "failed", Body: "stale reply", ExternalRef: "stale thread",
 		VCInvocationRef: app.VCInvocationRef{InvocationID: invocation, MessageID: message}})
 	require.NoError(t, err)
 	require.NoError(t, service.Handle(ctx, app.OutboxMessage{Kind: app.VCResultKind, Payload: payload}))
@@ -137,14 +143,14 @@ func TestVCReplyDropsResetBetweenAdmissionAndInsert(t *testing.T) {
 	require.True(t, empty)
 }
 
-type vcResetOnInsert struct {
+type vcBeforeMessageInsert struct {
 	pgx.QueryTracer
-	reset func()
+	before func()
 }
 
-func (t vcResetOnInsert) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (t vcBeforeMessageInsert) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.HasPrefix(data.SQL, "-- name: InsertNativeMessage ") {
-		t.reset()
+		t.before()
 	}
 	return t.QueryTracer.TraceQueryStart(ctx, conn, data)
 }

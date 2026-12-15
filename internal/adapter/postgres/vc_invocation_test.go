@@ -43,12 +43,119 @@ func TestVCTransitionRollsBackWhenKnownInvocationDisappears(t *testing.T) {
 	require.False(t, exists)
 }
 
+func TestVCInvocationConfigurationAndHistory(t *testing.T) {
+	persona, user, secret := uuid.New(), uuid.New(), uuid.New()
+	row := sqlc.StartVCInvocationInputRow{
+		Engine: "openai-assistant", Persona: persona, OnBehalfOf: user, Body: "Follow up",
+		Config:   []byte(`{"model":"gpt-5.4-mini","prompts":["Saved instructions"],"external":{"assistant_id":null,"secret_id":"` + secret.String() + `"}}`),
+		SecretID: secret, Ciphertext: []byte("sealed"),
+		History: []byte(`[{"role":"human","content":"Prior question"},{"role":"assistant","content":"Prior answer"}]`),
+	}
+	store := VCInvocationStore{OpenSecret: func(id uuid.UUID, sealed []byte) ([]byte, error) {
+		require.Equal(t, secret, id)
+		require.Equal(t, []byte("sealed"), sealed)
+		return []byte("synthetic-provider-key"), nil
+	}}
+	input, err := store.vcInvocationInput(row)
+	require.NoError(t, err)
+	require.Equal(t, "Follow up", input.Message)
+	require.Equal(t, user, input.UserID)
+	require.Equal(t, persona, input.PersonaID)
+	require.Equal(t, []string{"Saved instructions"}, input.Prompt)
+	require.Equal(t, []app.VCHistoryTurn{{Role: "human", Content: "Prior question"}, {Role: "assistant", Content: "Prior answer"}}, input.History)
+	require.Equal(t, &app.VCExternal{Model: "gpt-5.4-mini", APIKey: "synthetic-provider-key"}, input.External)
+
+	row.Engine, row.Config, row.History = "generic", []byte(`{}`), []byte(`[]`)
+	keyless, err := store.vcInvocationInput(row)
+	require.NoError(t, err)
+	require.Nil(t, keyless.External)
+	require.Empty(t, keyless.History)
+	row.Config = []byte(`{"external":{"assistant_id":"asst_retired"}}`)
+	retired, err := store.vcInvocationInput(row)
+	require.NoError(t, err)
+	require.Equal(t, "asst_retired", retired.External.AssistantID)
+}
+
+func TestVCInvocationSparseChainCandidateWork(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	room, author, _ := modelRoom(t, pool)
+	owner, account := modelUser(t, pool)
+	var agent uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT (create_agent_graph($1,NULL,'Chain contributor','generic','{}','none',p_created_by=>$2)->>'agent_id')::uuid`, account, owner).Scan(&agent))
+	_, err := pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) SELECT $1,parent_id,'member' FROM entity WHERE id=$2`, agent, room)
+	require.NoError(t, err)
+	// A contributor can reply on a post's comment thread. A comments room
+	// directly below a space does not grant that privilege.
+	var post uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,published_at,published_by)
+ SELECT create_entity_with_profile('post',parent_id,NULL,'Discussion',NULL,NULL,$2),'text',now(),$2
+ FROM entity WHERE id=$1 RETURNING id`, room, author).Scan(&post))
+	_, err = pool.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+ VALUES($1,'post','draft_filter',ROW('string',NULL,NULL,'published')::authz_scalar)
+ ON CONFLICT(entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, post)
+	require.NoError(t, err)
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO room(id,kind)
+ VALUES(create_entity_with_profile('room',$1,NULL,'Comments',p_created_by=>$2),'comments') RETURNING id`, post, author).Scan(&room))
+	root, err := writeModelMessage(pool, modelMessageWrite{actor: author, scope: room, kind: "text", txn: "root", body: `{"body":"Selected root"}`})
+	require.NoError(t, err)
+	// The selected chain stays sparse while unrelated chains fill the same room.
+	_, err = pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,g+1,t.id,$2,'{"body":"Unrelated chain"}' FROM generate_series(1,20000) g
+ CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.name='text'`, room, author)
+	require.NoError(t, err)
+	question, err := writeModelMessage(pool, modelMessageWrite{actor: author, scope: room, kind: "text", txn: "question", root: &root, body: `{"body":"Follow up"}`})
+	require.NoError(t, err)
+	invocation := app.VCInvocationID(question, agent)
+	_, err = pool.Exec(ctx, `INSERT INTO ai_invocation(id,agent_id,on_behalf_of,operation,target_id,account_id)
+ VALUES($1,$2,$3,'query',$4,$5)`, invocation, agent, author, room, account)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `ANALYZE message`)
+	require.NoError(t, err)
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	require.NoError(t, pgscope.SetActorContext(ctx, tx, app.ActingIdentity{Requester: author, Effective: author}))
+	var raw json.RawMessage
+	require.NoError(t, tx.QueryRow(ctx, `EXPLAIN (ANALYZE,FORMAT JSON) `+sqlc.StartVCInvocationInput, vcFailureNotice, invocation, question).Scan(&raw))
+	var plan []struct{ Plan vcHistoryPlan }
+	require.NoError(t, json.Unmarshal(raw, &plan))
+	require.Equal(t, float64(1), plan[0].Plan.Rows, "the admitted invocation must return one input")
+	examined, indexed := plan[0].Plan.messageWork()
+	require.True(t, indexed, "the executed sparse-chain branch uses idx_message_root: %s", raw)
+	require.Less(t, examined, float64(50), "unrelated room chains must not be filtered as candidates: %s", raw)
+	t.Logf("message candidate rows examined with 20,000 unrelated chains: %.0f", examined)
+}
+
+type vcHistoryPlan struct {
+	Relation string          `json:"Relation Name"`
+	Index    string          `json:"Index Name"`
+	Rows     float64         `json:"Actual Rows"`
+	Removed  float64         `json:"Rows Removed by Filter"`
+	Loops    float64         `json:"Actual Loops"`
+	Plans    []vcHistoryPlan `json:"Plans"`
+}
+
+func (p vcHistoryPlan) messageWork() (float64, bool) {
+	work := float64(0)
+	indexed := p.Index == "idx_message_root" && p.Loops > 0
+	if p.Relation == "message" {
+		work = (p.Rows + p.Removed) * p.Loops
+	}
+	for _, child := range p.Plans {
+		rows, index := child.messageWork()
+		work += rows
+		indexed = indexed || index
+	}
+	return work, indexed
+}
+
 func TestVCInvocationEffectiveKnowledge(t *testing.T) {
 	selected := uuid.New()
 	for _, engine := range []string{"guidance", "expert", "generic", "libra-flow", "openai-assistant"} {
 		t.Run(engine, func(t *testing.T) {
 			row := sqlc.StartVCInvocationInputRow{Engine: engine, KnowledgeEntityID: &selected,
-				Config: []byte(`{}`)}
+				Config: []byte(`{}`), History: []byte(`[]`)}
 			input, err := (VCInvocationStore{}).vcInvocationInput(row)
 			require.NoError(t, err)
 			if engine == "guidance" {

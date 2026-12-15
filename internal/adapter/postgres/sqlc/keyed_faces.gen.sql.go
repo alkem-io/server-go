@@ -775,12 +775,14 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  FROM meta_set s CROSS JOIN LATERAL (SELECT c.id,c.sort_order,c.settings,c.value,c.description
   FROM choice c WHERE c.choice_set_id=s.set_id OFFSET 0) c
 ), profile_of AS MATERIALIZED (
+ -- Bounded capture excludes profiles without content access before counting bytes.
  -- The alphabetic list carries its stored profile. Seek the remaining distinct face keys.
- SELECT k.id,p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM (SELECT DISTINCT h.id FROM faces h WHERE NOT h.pr_c) k
+ SELECT k.id,p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM (SELECT DISTINCT h.id FROM faces h WHERE NOT h.pr_c
+  AND ($62::bigint<=0 OR 'READ'=ANY(h.privileges))) k
  CROSS JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM profile p WHERE p.entity_id=k.id OFFSET 0) p
  UNION ALL
  SELECT h.id,(h.stored_profile).* FROM faces h
- WHERE h.pr_c
+ WHERE h.pr_c AND ($62::bigint<=0 OR 'READ'=ANY(h.privileges))
 ), banner_metadata AS MATERIALIZED (
  -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot.
  SELECT f.id,f.content_metadata FROM file f
@@ -907,7 +909,7 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   (CASE WHEN w.activity AND s.id IS NOT NULL AND 'activityScore'=ANY(a.allowed_fields) THEN COALESCE(h.x_score,0) END)::bigint AS activity_score,
   (CASE WHEN h.x_entitlements IS NOT NULL AND s.id IS NOT NULL AND 'entitlements'=ANY(a.allowed_fields) THEN h.x_entitlements END)::text[] AS entitlements,
   (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN COALESCE(s.settings->>'video_call_room_id',s.id::text) END)::text AS video_call_room,
-  (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN $62::text END)::text AS video_call_base,
+  (CASE WHEN w.video AND s.id IS NOT NULL AND 'videoCallUrl'=ANY(a.allowed_fields) THEN $63::text END)::text AS video_call_base,
   -- the space's settings facts, typed; Space.guidelines/applicationForm; Space.audience (the
   -- parent rights policy fact, mapped by the adapter); each where the row's tier allows the field
   (CASE WHEN 'settings'=ANY(a.allowed_fields) THEN h.x_allow_callouts END)::boolean AS allow_callouts,
@@ -1024,21 +1026,27 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  FROM catalogue_template t WHERE cardinality((SELECT k.counted FROM catalogue_key k))>0 GROUP BY t.pack
 ), output AS (
  -- A carrier owns its ID independently of the face next to it. Pair raw rows once for transport.
- SELECT f.rank, f.id, f.link, f.held, f.ref, f.entity_type, f.handle, f.created_at, f.privileges, f.allowed_fields, f.can_known, f.can_true, f.status, f.depth, f.is_content_public, f.pinned, f.sort_order, f.member_count, f.own_roles, f.lead_ids, f.url_parts, f.url_root, f.settings, f.host_id, f.undeclared_fields, f.masked_leaves, f.handle_policy, f.template_ready, f.home_id, f.first_name, f.last_name, f.email, f.phone, f.template_kind, f.body_id, f.provider_id, f.content_kind, f.stage_id, f.stage_name, f.activity_score, f.entitlements, f.video_call_room, f.video_call_base, f.allow_callouts, f.allow_guests, f.allow_platform_support_as_admin, f.allow_subspaces, f.inherit_membership, f.membership_policy, f.subspace_invites, f.guidelines, f.application_form, f.parent_rights_policy, f.promote, f.slot,m.id AS meta_owner,m.carrier AS meta_carrier,m.key AS meta_key,m.item AS meta_item,m.item_order AS meta_order,
+ SELECT f.rank, f.id, f.link, f.held, f.ref, f.entity_type, f.handle, f.created_at, f.privileges, f.allowed_fields, f.can_known, f.can_true, f.status, f.depth, f.is_content_public, f.pinned, f.sort_order, f.member_count, f.own_roles, f.lead_ids, f.url_parts, f.url_root, f.settings, f.host_id, f.undeclared_fields, f.masked_leaves, f.handle_policy, f.template_ready, f.home_id, f.first_name, f.last_name, f.email, f.phone, f.template_kind, f.body_id, f.provider_id, f.content_kind, f.stage_id, f.stage_name, f.activity_score, f.entitlements, f.video_call_room, f.video_call_base, f.allow_callouts, f.allow_guests, f.allow_platform_support_as_admin, f.allow_subspaces, f.inherit_membership, f.membership_policy, f.subspace_invites, f.guidelines, f.application_form, f.parent_rights_policy, f.promote, f.slot, f.raw_name, f.tagline, f.raw_description, f.profile_location, f.avatar_file_id, f.avatar_alt, f.banner_file_id, f.banner_alt, f.banner_wide_file_id, f.banner_wide_alt, f.card_file_id, f.card_alt, f.profile_overflow,m.id AS meta_owner,m.carrier AS meta_carrier,m.key AS meta_key,m.item AS meta_item,m.item_order AS meta_order,
   m.value AS meta_value,m.text_value AS meta_text,m.detail AS meta_detail,m.uri AS meta_uri,m.flags AS meta_flags,
   m.file_id AS meta_file_id,m.file_mime AS meta_file_mime,m.file_size AS meta_file_size,
-  pr.display_name,pr.tagline,pr.description AS profile_description,pr.location AS profile_location,
-  pr.avatar_file_id,pr.avatar_alt,pr.banner_file_id,pr.banner_alt,pr.banner_wide_file_id,pr.banner_wide_alt,pr.card_file_id,pr.card_alt,
+  CASE WHEN NOT COALESCE(f.profile_overflow,false) THEN f.raw_name END::text AS display_name,
+  CASE WHEN NOT COALESCE(f.profile_overflow,false) THEN f.raw_description END::text AS profile_description,
   a.id::uuid AS avatar_locator
- FROM (SELECT f.rank, f.id, f.link, f.held, f.ref, f.entity_type, f.handle, f.created_at, f.privileges, f.allowed_fields, f.can_known, f.can_true, f.status, f.depth, f.is_content_public, f.pinned, f.sort_order, f.member_count, f.own_roles, f.lead_ids, f.url_parts, f.url_root, f.settings, f.host_id, f.undeclared_fields, f.masked_leaves, f.handle_policy, f.template_ready, f.home_id, f.first_name, f.last_name, f.email, f.phone, f.template_kind, f.body_id, f.provider_id, f.content_kind, f.stage_id, f.stage_name, f.activity_score, f.entitlements, f.video_call_room, f.video_call_base, f.allow_callouts, f.allow_guests, f.allow_platform_support_as_admin, f.allow_subspaces, f.inherit_membership, f.membership_policy, f.subspace_invites, f.guidelines, f.application_form, f.parent_rights_policy, f.promote,row_number() OVER () AS slot FROM face_output f) f
+ -- The existing slot window also measures the selected profiles for a bounded read.
+ -- Ordinary pages skip the byte calculation. Withhold titles and descriptions if the page is too large.
+ FROM (SELECT f.rank, f.id, f.link, f.held, f.ref, f.entity_type, f.handle, f.created_at, f.privileges, f.allowed_fields, f.can_known, f.can_true, f.status, f.depth, f.is_content_public, f.pinned, f.sort_order, f.member_count, f.own_roles, f.lead_ids, f.url_parts, f.url_root, f.settings, f.host_id, f.undeclared_fields, f.masked_leaves, f.handle_policy, f.template_ready, f.home_id, f.first_name, f.last_name, f.email, f.phone, f.template_kind, f.body_id, f.provider_id, f.content_kind, f.stage_id, f.stage_name, f.activity_score, f.entitlements, f.video_call_room, f.video_call_base, f.allow_callouts, f.allow_guests, f.allow_platform_support_as_admin, f.allow_subspaces, f.inherit_membership, f.membership_policy, f.subspace_invites, f.guidelines, f.application_form, f.parent_rights_policy, f.promote,row_number() OVER () AS slot,
+  pr.display_name AS raw_name,pr.tagline,pr.description AS raw_description,pr.location AS profile_location,
+  pr.avatar_file_id,pr.avatar_alt,pr.banner_file_id,pr.banner_alt,pr.banner_wide_file_id,pr.banner_wide_alt,pr.card_file_id,pr.card_alt,
+  sum(COALESCE(octet_length(pr.description),0)::bigint+octet_length(pr.display_name))
+   FILTER (WHERE $62::bigint>0) OVER () > $62::bigint AS profile_overflow
+  FROM face_output f LEFT JOIN profile_of pr ON pr.id=f.id AND f.ref IS NOT NULL) f
  FULL JOIN (SELECT m.id, m.carrier, m.key, m.item, m.item_order, m.value, m.text_value, m.detail, m.uri, m.file_id, m.file_mime, m.file_size, m.flags,row_number() OVER () AS slot FROM (SELECT id, carrier, key, item, item_order, value, text_value, detail, uri, file_id, file_mime, file_size, flags FROM meta_value UNION ALL SELECT id, carrier, key, item, item_order, value, text_value, detail, uri, file_id, file_mime, file_size, flags FROM catalogue_value) m) m USING (slot)
- LEFT JOIN profile_of pr ON pr.id=f.id AND f.ref IS NOT NULL
  -- Probe the selected actor's own avatar key and resolve the protocol role once.
  LEFT JOIN LATERAL (SELECT l.id FROM link l WHERE f.ref='actor' AND 'avatar'=ANY(f.allowed_fields)
-  AND l.owner_entity_id=f.id AND l.file_id=pr.avatar_file_id
+  AND l.owner_entity_id=f.id AND l.file_id=f.avatar_file_id
   AND l.role=(SELECT public.link_protocol_role('mxc_avatar')) OFFSET 0) a ON true
 )
-SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,false)::boolean AS root_visible,s.ended,COALESCE(s.order_name,'preorder')::text AS order_name,
+SELECT COALESCE(l.profile_overflow,false)::boolean AS profile_overflow,i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,false)::boolean AS root_visible,s.ended,COALESCE(s.order_name,'preorder')::text AS order_name,
  l.rank,l.id,l.link,l.held,l.entity_type,l.ref,l.handle,l.created_at,
  l.display_name,l.tagline,l.profile_description,l.profile_location,
  l.avatar_file_id,l.avatar_alt,l.banner_file_id,l.banner_alt,l.banner_wide_file_id,l.banner_wide_alt,l.card_file_id,l.card_alt,
@@ -1137,10 +1145,12 @@ type ReadKeyedFacesParams struct {
 	ActorMetaSections      []uuid.UUID
 	ActorMetaChoices       []uuid.UUID
 	ActorMetaLinks         []uuid.UUID
+	ProfileByteLimit       int64
 	VideoCallBaseUrl       string
 }
 
 type ReadKeyedFacesRow struct {
+	ProfileOverflow             bool
 	FiltersValid                *bool
 	CursorValid                 *bool
 	RootVisible                 bool
@@ -1304,6 +1314,7 @@ func (q *Queries) ReadKeyedFaces(ctx context.Context, arg ReadKeyedFacesParams) 
 		arg.ActorMetaSections,
 		arg.ActorMetaChoices,
 		arg.ActorMetaLinks,
+		arg.ProfileByteLimit,
 		arg.VideoCallBaseUrl,
 	)
 	if err != nil {
@@ -1314,6 +1325,7 @@ func (q *Queries) ReadKeyedFaces(ctx context.Context, arg ReadKeyedFacesParams) 
 	for rows.Next() {
 		var i ReadKeyedFacesRow
 		if err := rows.Scan(
+			&i.ProfileOverflow,
 			&i.FiltersValid,
 			&i.CursorValid,
 			&i.RootVisible,
