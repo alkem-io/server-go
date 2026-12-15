@@ -16,9 +16,9 @@ When this file and the code disagree, the code is right: fix this file in the sa
 ## What this repository is
 
 The Alkemio collaboration platform backend, written in Go. One module (`github.com/alkem-io/server-go`)
-builds six binaries: Core (`cmd/core`: GraphQL, sessions, Matrix client-server routes, MCP, outbox),
-File (`cmd/file`), Collaboration (`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`), the
-importer (`cmd/importer/cmd`) and `cmd/kratos-capture`.
+ships five binaries: Core (`cmd/core`: GraphQL, sessions, Matrix client-server routes, MCP, outbox),
+File (`cmd/file`), Collaboration (`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`) and
+`cmd/kratos-capture`.
 
 `cmd/collaboration` and the four directories under `cmd/file` are imported code with their own layout. Each
 of the two trees has an `AGENTS.md`; read it before working there.
@@ -30,7 +30,7 @@ transactional outbox, Redis, Zap, testify, golangci-lint v2.
 ## Commands
 
 ```bash
-make build                # go build ./...
+make build                # build active Go packages
 make dev-up               # Compose services, migration, then Core on the host; Ctrl-C stops Core only
 make run                  # Core alone from source, using alkemio.yml
 make generate             # all generators in dependency order
@@ -47,7 +47,7 @@ scripts/dev-test.sh ./internal/app/...   # go test for the named packages; start
 packages you touched, use `scripts/dev-test.sh`: it starts PostgreSQL and NATS from the development stack when
 they are not running, gives the run a database and a Redis of its own and passes its arguments to
 `go test -race -count=1`. It does not start Elasticsearch: a package that needs it, `cmd/core` among them,
-fails until you start that service and export `ELASTICSEARCH_URL` ([Tests](docs/development.md#tests)). Code behind the `vips` build tag (`cmd/file`, the importer,
+fails until you start that service and export `ELASTICSEARCH_URL` ([Tests](docs/development.md#tests)). Code behind the `vips` build tag (`cmd/file`,
 `internal/adapter/imaging`) needs libvips, CGO and `make vips-check`; everything else builds without it.
 
 Before you call a change done, run what CI runs: `make check-gates drift-checks lint`, `make schema-check`
@@ -75,10 +75,11 @@ tests. A new root query also gets a row in `db/budgets.tsv`; tests assert it wit
 Most of these are enforced by a gate or the linter. Follow them from the start instead of meeting the gate.
 
 1. **Never edit generated files.** That covers `internal/adapter/postgres/sqlc/`,
-   `internal/adapter/graphql/generated/`, `model/models_gen.go`, `*.gen.go`, `connections.gen.graphql` and
-   everything in `migrations/`. Change the source and run the generator.
-2. **One generated migration.** The schema source is `db/schema.sql` with the row files in `db/seed/`.
-   `make migrate-create`, `migrate-down` and `migrate-down-all` are refused by design.
+   `internal/adapter/graphql/generated/`, `model/models_gen.go`, `*.gen.go` and `connections.gen.graphql`.
+   Change the source and run the generator.
+2. **Append-only migrations.** Update `db/schema.sql` or the row files in `db/seed/` and add a numbered
+   up migration for each schema or declaration change. Released files are immutable. Each version commits its
+   SQL, fingerprint and version row in one transaction. `make migrate-down` and `migrate-down-all` are refused.
 3. **Layer boundaries.** `internal/app/` imports no adapter. `internal/domain/` and `internal/kind/` import
    neither adapters nor `internal/app/`. The generated `sqlc` package is imported only inside
    `internal/adapter/postgres/`.

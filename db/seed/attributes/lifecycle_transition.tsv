@@ -36,7 +36,7 @@ membership_request:invitation	accepting	ACCEPTED	accepted	ROLESET_ENTRY_ROLE_INV
 membership_request:invitation	accepting	CANCEL	cancelled	DELETE	privilege	
 membership_request:invitation	invited	ACCEPT	accepting	ROLESET_ENTRY_ROLE_INVITE_ACCEPT	privilege	
 membership_request:invitation	invited	CANCEL	cancelled	DELETE	privilege	
-membership_request:invitation	invited	REJECT	rejected	UPDATE	privilege	
+membership_request:invitation	invited	REJECT	rejected	ROLESET_ENTRY_ROLE_INVITE_ACCEPT	privilege	
 membership_request:invitation	rejected	ARCHIVE	archived	UPDATE	privilege	
 membership_request:offer	open	CANCEL	cancelled	DELETE	privilege	
 membership_request:platform_invitation	invited	CANCEL	cancelled	DELETE	privilege	

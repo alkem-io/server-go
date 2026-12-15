@@ -53,17 +53,26 @@ func TestOfferLinkGrantsTheEntryRoleWithTheOfferedRoleOverHTTP(t *testing.T) {
 		_, err := f.pool.Exec(ctx, statement, args...)
 		require.NoError(t, err, statement)
 	}
-	// link writes a link the issuer holds, whatever the role rows allow to create through the mutation.
-	link := func(target, issuer uuid.UUID, role credential.Role, uses *int32) string {
+	// The guest exchange needs an existing link.
+	guestLink := func(target, issuer uuid.UUID, role credential.Role) string {
 		t.Helper()
 		secret := make([]byte, 32)
 		_, _ = rand.Read(secret)
 		id := uuid.Must(uuid.NewV7())
 		require.NoError(t, store.WithOffer(coreCtx, func(ctx context.Context, tx app.OfferTransaction) error {
 			return tx.InsertOffer(ctx, app.Offer{ID: id, Target: target, Issuer: issuer, Role: role,
-				CreatedAt: time.Now().UTC().Truncate(time.Microsecond), Uses: uses, TokenHash: sha256.Sum256(secret)})
+				CreatedAt: time.Now().UTC().Truncate(time.Microsecond), TokenHash: sha256.Sum256(secret)})
 		}))
 		return base64.RawURLEncoding.EncodeToString(secret)
+	}
+	createLink := func(target, issuer uuid.UUID, role string, uses *int) string {
+		t.Helper()
+		var created struct{ CreateOffer struct{ OfferToken string } }
+		require.Empty(t, f.call(t, issuer, `mutation($id:UUID!,$role:String!,$uses:Int){
+ createOffer(target:$id,role:$role,useLimit:$uses){id offerToken}
+}`, map[string]any{"id": target, "role": role, "uses": uses}, &created))
+		require.NotEmpty(t, created.CreateOffer.OfferToken)
+		return created.CreateOffer.OfferToken
 	}
 	// open uses the link as the signed-in bearer and answers what the bearer holds on the target afterwards.
 	open := func(bearer uuid.UUID, token string, target uuid.UUID) (held []string) {
@@ -82,48 +91,41 @@ func TestOfferLinkGrantsTheEntryRoleWithTheOfferedRoleOverHTTP(t *testing.T) {
 		return held
 	}
 
-	// An organization admin's link to Admin gives associate and admin. The role rows do not yet admit an invitation or a link to
-	// offer Admin on an organization; the entry mode is set here the way that change sets it.
-	exec(`UPDATE credential_allowed_role SET entry_modes=ARRAY['invite']::authz_entry_mode[] WHERE resource_type='organization' AND role::text='admin' AND resource_id IS NULL`)
-	owner := newUser("link-org-admin")
+	// An organization admin's owner link gives associate and owner while the admin holds INVITE.
+	orgAdmin := newUser("link-org-admin")
 	var org uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_organization($1,'Link org',p_created_by=>$2,p_creator_roles=>false)->>'organization_id')::uuid`,
-		"link-org-"+uuid.NewString()[:8], owner).Scan(&org))
-	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'associate'),($1,$2,'admin')`, owner, org)
-	token := link(org, owner, "admin", new(int32(2)))
-	require.Equal(t, []string{"admin", "associate"}, open(newUser("link-org-bearer"), token, org))
-	require.Equal(t, []string{"admin", "associate"}, open(newUser("link-org-bearer"), token, org), "the two roles are one use of the link")
+		"link-org-"+uuid.NewString()[:8], orgAdmin).Scan(&org))
+	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'associate'),($1,$2,'admin')`, orgAdmin, org)
+	token := createLink(org, orgAdmin, "owner", new(int(3)))
+	require.Equal(t, []string{"associate", "owner"}, open(newUser("link-org-bearer"), token, org))
+	require.Equal(t, []string{"associate", "owner"}, open(newUser("link-org-bearer"), token, org), "the two roles are one use of the link")
 
-	// The same link of an issuer who was demoted before the bearer opened it gives the entry role alone.
-	demoted := newUser("link-org-demoted")
-	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'associate'),($1,$2,'admin')`, demoted, org)
-	token = link(org, demoted, "admin", nil)
-	exec(`DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2 AND role::text='admin'`, demoted, org)
+	// The same link gives the entry role alone once the issuer loses INVITE.
+	exec(`DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2 AND role::text='admin'`, orgAdmin, org)
 	require.Equal(t, []string{"associate"}, open(newUser("link-org-bearer"), token, org))
 
-	// An issuer who holds INVITE without the offered role and redeems their own link gets the entry role alone: the link is no way
-	// to give oneself a role, as an invitation to oneself is not.
-	selfIssuer := newUser("link-org-self")
-	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'associate'),($1,$2,'owner')`, selfIssuer, org)
-	token = link(org, selfIssuer, "admin", nil)
-	require.Equal(t, []string{"associate", "owner"}, open(selfIssuer, token, org))
+	// Support can create an admin link but gets only the entry role when redeeming it.
+	support := newUser("link-org-support")
+	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'support')`, support)
+	token = createLink(org, support, "admin", nil)
+	require.Equal(t, []string{"associate"}, open(support, token, org))
 
 	// A space lead link, which the mutation accepts today, gives member and lead to a bearer who was not a member.
 	var subspace uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph($1,'link-subspace','Link subspace',
  '{"visibility":"active","parent_rights_policy":"inherit","subspace_invites":true}',NULL,$2)`, f.space, f.admin).Scan(&subspace))
-	var created struct{ CreateOffer struct{ OfferToken string } }
-	require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!){createOffer(target:$id,role:"lead"){id offerToken}}`, map[string]any{"id": subspace}, &created))
+	token = createLink(subspace, f.admin, "lead", nil)
 	spaceBearer := newUser("link-space-bearer")
 	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, spaceBearer, f.space) // a subspace takes the parent's members
-	require.Equal(t, []string{"lead", "member"}, open(spaceBearer, created.CreateOffer.OfferToken, subspace))
+	require.Equal(t, []string{"lead", "member"}, open(spaceBearer, token, subspace))
 
 	// A link that offers a guest role on a space is no invitation to membership: its anonymous guest and its signed-in bearer
 	// hold the guest role alone, with no entry role and no standing of the issuer to check.
 	exec(`INSERT INTO entity_fact(entity_id,entity_type,fact_id,value) VALUES($1,'space','allow_guests',ROW('boolean',true,NULL,NULL)::authz_scalar)
  ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, f.space)
 	for _, role := range []credential.Role{"guest-viewer", "guest-contributor"} {
-		token := link(f.space, f.admin, role, nil)
+		token := guestLink(f.space, f.admin, role)
 		answer, guest := postOffer(t, handler, `{"token":"`+token+`"}`, nil)
 		require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
 		for _, cookie := range answer.Result().Cookies() {

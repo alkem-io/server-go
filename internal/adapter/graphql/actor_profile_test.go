@@ -198,6 +198,61 @@ func (f *profileFixture) hold(t *testing.T, actor, resource uuid.UUID, role stri
 	require.NoError(t, err)
 }
 
+func TestPrivateSpaceLinkRolesFollowTheFaceTierOverHTTP(t *testing.T) {
+	f := newProfileFixture(t)
+	ctx := t.Context()
+	var agent uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_agent_graph($1,NULL,'Private agent','generic','{}','none',p_created_by=>$2)->>'agent_id')::uuid`,
+		f.account, f.admin).Scan(&agent))
+	_, err := f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,'admins_only')::authz_scalar
+ WHERE entity_id=$1 AND fact_id='who_may_read'`, agent)
+	require.NoError(t, err)
+	tag, err := f.pool.Exec(ctx, `INSERT INTO link(owner_entity_id,role,uri,sort_order)
+ SELECT o.id,t.id,'https://example.test/'||t.name,0
+ FROM unnest($1::uuid[]) o(id) CROSS JOIN attribute_type t
+ WHERE t.namespace='core.link_role' AND t.name IN ('reference','linkedin','guidelines')`, []uuid.UUID{f.private, agent, f.subject})
+	require.NoError(t, err)
+	require.EqualValues(t, 9, tag.RowsAffected())
+
+	const query = `query($space:UUID!,$agent:UUID!,$user:UUID!){
+ space:node(id:$space){... on Space{can{read} links{role} about{...links}}}
+ agent:node(id:$agent){... on Agent{can{read} about{...links}}}
+ user:node(id:$user){... on User{can{read} links{role} about{...links}}}
+ }
+ fragment links on About { facets(namespace:"core",names:["link_role.reference","link_role.linkedin","link_role.guidelines"]){name value} }`
+	response, _ := f.ask(t, nil, query, map[string]any{"space": f.private, "agent": agent, "user": f.subject})
+	require.Empty(t, response.Errors)
+	var nodes map[string]struct {
+		Can   *struct{ Read bool }
+		Links []struct{ Role string }
+		About struct{ Facets metaResponseFacets }
+	}
+	require.NoError(t, json.Unmarshal(response.Data, &nodes))
+	for _, kind := range []string{"space", "agent", "user"} {
+		node := nodes[kind]
+		require.NotNil(t, node.Can, kind)
+		require.False(t, node.Can.Read, kind)
+	}
+	space := nodes["space"]
+	roles := make([]string, 0, len(space.Links))
+	facets := make([]string, 0, len(space.About.Facets))
+	for _, link := range space.Links {
+		roles = append(roles, link.Role)
+	}
+	for _, facet := range space.About.Facets {
+		require.NotEmpty(t, facet.Value)
+		facets = append(facets, facet.Name)
+	}
+	require.ElementsMatch(t, []string{"reference", "linkedin", "guidelines"}, roles)
+	require.ElementsMatch(t, []string{"link_role.reference", "link_role.linkedin", "link_role.guidelines"}, facets)
+	require.Empty(t, nodes["user"].Links)
+	require.Empty(t, nodes["user"].About.Facets)
+	require.Empty(t, nodes["agent"].About.Facets)
+	refused, _ := f.ask(t, nil, `query($agent:UUID!){node(id:$agent){... on Agent{links{role}}}}`, map[string]any{"agent": agent})
+	require.Len(t, refused.Errors, 1)
+	require.Equal(t, "UNAVAILABLE", refused.Errors[0].Extensions.Code)
+}
+
 // ask runs a document as the viewer (nil is anonymous) after one warm-up, so the counts exclude a cold connection's codec
 // load, and returns the answer and statement counts for the measured request.
 func (f *profileFixture) ask(t *testing.T, viewer *uuid.UUID, document string, variables map[string]any) (profileAnswer, int64) {

@@ -95,7 +95,11 @@ func (s *Store) SetMatrixPreference(ctx context.Context, name string, value json
 		return domain.ErrNotFound
 	}
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
-		return bound.setMatrixPreference(ctx, name, stateKey, value)
+		if err := bound.setMatrixPreference(ctx, name, stateKey, value); err != nil || name != "chat_presence" {
+			return err
+		}
+		// Showing or hiding presence changes what peers see, so their waiting syncs re-read it now.
+		return bound.q.NotifyMatrixPresence(ctx)
 	})
 }
 

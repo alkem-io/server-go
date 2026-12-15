@@ -5,8 +5,8 @@ description: Change the database schema or the declaration rows of the Alkemio G
 
 # Change the schema
 
-There is one migration, and it is generated. A schema change rewrites it in place instead of adding a second
-one, so every database made from the old schema has to be recreated.
+Released migrations are immutable. Add a numbered up migration for each schema or declaration change,
+and keep the resulting state in `db/schema.sql` and `db/seed/`.
 
 ## Before you edit
 
@@ -21,28 +21,20 @@ one, so every database made from the old schema has to be recreated.
 ## Steps
 
 1. **Edit the source**: `db/schema.sql` for DDL, or a tab-separated row file under `db/seed/`. Never edit the
-   seed section between `-- BEGIN GENERATED SEED` and `-- END GENERATED SEED`, nor the SQL in `migrations/`.
+   seed section between `-- BEGIN GENERATED SEED` and `-- END GENERATED SEED`. Add the next numbered
+   up migration. Introduce a new enum label in one version and first use it in a later version.
 2. **A new table** also needs:
    - a `## <table>` section in `db/proofs.md` (`check-types` fails without it);
    - its row in `db/seed/inventory.tsv`, which lists every table and where its rows come from;
    - the baseline accepted with `go run ./cmd/tools/check-types -update`, named in the pull request.
-3. **`make generate`**, not a single generator. The order matters: the migration is rendered first, sqlc reads
-   its schema from `migrations/`, and gqlgen reads the generated connection types. Commit the sources and the
+3. **`make generate`**. sqlc reads its schema from `migrations/` and gqlgen reads the generated connection
+   types. Commit the sources and the
    generated files together.
-4. **`make schema-check`.** Loads the schema into a throwaway PostgreSQL (needs Docker), compares every seeded
-   table with its row file and runs `db/guard-checks.sql`.
+4. **`make schema-check`.** Applies the migration chain, compares the resulting schema and declarations
+   with their sources, and runs `db/guard-checks.sql` on a disposable database.
 5. **Fix the Go code** the regenerated `sqlc` package breaks, then follow `pre-pr-check`.
 
-## Recreate the local databases
+## Upgrade local databases
 
-Core compares the database's stamp with its embedded migrations and refuses to start on a mismatch. After a
-schema change, yours or one you pulled:
-
-| Database | Command | Effect |
-|---|---|---|
-| Tests | `scripts/dev-test.sh <packages>` | Nothing to do: every run creates and migrates its own database. |
-| `deploy/local` | `deploy/local/update.sh --reset` | Only when the new schema refuses the existing database, deletes **all** of the stack's volumes without asking: the databases, the uploaded files and the search index. Then run `deploy/local/seed-test-data.sh` (see `local-test-data`). |
-| `make dev-up` | `make dev-down`, `docker volume rm alkemio-go-dev_postgres`, `make dev-up` | Starts from an empty database. |
-
-Recreating a database deletes its data, and on `deploy/local` the files and the search index with it. Tell the
-person exactly what will be deleted and get their agreement before you do it to a stack they are using.
+Run `make migrate-up DATABASE_URL=... MIGRATE_TIMEOUT=30s` before restarting Core. The runner applies only
+pending versions and commits each version separately. Core verifies the resulting fingerprint at startup.

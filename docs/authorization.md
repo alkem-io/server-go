@@ -399,9 +399,9 @@ completion). The seed gives it no credentials (`db/seed/platform/credential.tsv`
    `criterion_requirement`, `grant_rule`, `inheritance`, `implication`, `eligibility_rule`,
    `authz_path_step`), natural keys are replaced by `bigint` ids assigned in file order, and
    references between rule rows are resolved to those ids.
-3. `migrations/0001_initial.up.sql` is a generated copy of `db/schema.sql`. `make migrate-up`
-   (`cmd/tools/migrate`) applies it; the same migration runs `CREATE EXTENSION authz_v01_native`,
-   so the database image must contain the native library.
+3. `make migrate-up` (`cmd/tools/migrate`) applies the numbered migration chain. The initial version installs
+   `authz_v01_native`, so the database image must contain the native library. Declaration changes after a
+   release go in a new migration.
 4. `go run ./cmd/tools/gen-migration -check` (part of `make drift-checks`) fails when the generated
    section no longer matches the source files.
 

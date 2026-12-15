@@ -76,7 +76,7 @@ func TestMakeMigrationTargetsRequireTimeoutAndPreserveInitialization(t *testing.
 	require.NoError(t, migrations.Check(ctx, pool), "make must use the stamped embedded runner")
 	output, err = invoke("migrate-version", "")
 	require.NoError(t, err, "%s", output)
-	require.Contains(t, output, "1|f")
+	require.Regexp(t, `(?m)^[1-9][0-9]*\|f$`, output)
 	require.NoError(t, migrations.Check(ctx, pool), "version inspection preserves the initialization stamp")
 }
 

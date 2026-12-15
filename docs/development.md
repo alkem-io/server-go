@@ -5,9 +5,8 @@ This page describes how to build, run, test and ship the Alkemio Go server (modu
 code generators, the database lifecycle, the legacy importer, the quality gates, CI, the container images and
 the Go conventions the checks enforce.
 
-One module builds six binaries: Core (`cmd/core`, the API server), File (`cmd/file`), Collaboration
-(`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`), the legacy importer (`cmd/importer/cmd`)
-and the Kratos capture installer (`cmd/kratos-capture`).
+One module ships five binaries: Core (`cmd/core`, the API server), File (`cmd/file`), Collaboration
+(`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`) and the Kratos capture installer (`cmd/kratos-capture`).
 
 ## Prerequisites and toolchain
 
@@ -20,13 +19,13 @@ and the Kratos capture installer (`cmd/kratos-capture`).
 | sqlc | pinned in `scripts/ci/check.sh` (`sqlc` case) | `make sqlc` |
 | gqlgen | pinned in `go.mod`, run through `tools/gqlgen` | `make gqlgen` |
 | golangci-lint v2 | pinned in `scripts/ci/check.sh` and `.github/workflows/ci.yml` | `make lint`, `make vips-check` |
-| libvips with HEIF, JPEG XL and Poppler support, `pkg-config`, a C compiler | — | building or testing `cmd/file`, `internal/adapter/imaging` and the importer with the `vips` build tag |
+| libvips with HEIF, JPEG XL and Poppler support, `pkg-config`, a C compiler | — | building or testing `cmd/file` and `internal/adapter/imaging` with the `vips` build tag |
 
 gqlgen needs no separate installation: `make gqlgen` runs it with `go run`. sqlc and golangci-lint must be on
 `PATH`.
 
 Core, Collaboration and the migrator build with `CGO_ENABLED=0`. Code that needs libvips is behind the `vips`
-build tag, so `go build ./...` works without libvips installed. To build the tagged code, set `CGO_ENABLED=1`
+build tag, so `make build` works without libvips installed. To build the tagged code, set `CGO_ENABLED=1`
 and pass `-tags vips` (on Alpine also `musl`, as in the `Dockerfile`).
 
 The database is PostgreSQL 18 with a native authorization extension, `authz_v01_native`, whose sources live in
@@ -148,11 +147,11 @@ Run `make <target>` from the repository root.
 | `drift-checks` | Fails when any generated file differs from what its generator produces. |
 | `check-gates` | All source gates that need no database. |
 | `check-gate-selftests` | Unit tests of the gate scripts in `tools/gates`. |
-| `schema-check` | Loads the schema into a throwaway PostgreSQL and runs the guard checks. |
+| `schema-check` | Compares the applied migrations with the schema and seed rows in a disposable database, then runs the guards. |
 | `vips-check` | Builds, vets, lints and tests the `vips`-tagged code with CGO. |
-| `migrate-up` | Applies the embedded migration. Requires `MIGRATE_TIMEOUT` (for example `30s`) and uses `DATABASE_URL`. |
+| `migrate-up` | Applies pending embedded migrations. Requires `MIGRATE_TIMEOUT` (for example `30s`) and uses `DATABASE_URL`. |
 | `migrate-version` | Prints the version and dirty flag from `schema_migrations`. |
-| `migrate-down`, `migrate-down-all`, `migrate-create` | Refused with an explanation: the schema is one generated migration. |
+| `migrate-down`, `migrate-down-all`, `migrate-create` | Refused. Write the next numbered up SQL file by hand. |
 | `docker`, `docker-collaboration`, `build-collaboration` | Build the Core image, the Collaboration image and the Collaboration binary. |
 | `dev-up`, `dev-down` and variants | The development stack, described above. |
 | `poc-seed`, `poc-fixtures` | Load the proof-of-concept seed and client fixtures from `bench/etl` and `bench/fixtures`. |
@@ -163,15 +162,15 @@ Generated files are never edited by hand. Change the source, run the generator, 
 
 | Generator | Source of truth | Output |
 |---|---|---|
-| `make gen-migration` (`cmd/tools/gen-migration`) | `db/schema.sql`, the TSV row files under `db/seed/`, `db/seed/platform/bootstrap/` | the seed section inside `db/schema.sql`, `migrations/0001_initial.up.sql`, `migrations/0001_initial.down.sql`, `internal/bootstrap/catalog.gen.go` |
+| `make gen-migration` (`cmd/tools/gen-migration`) | `db/schema.sql`, the TSV row files under `db/seed/`, `db/seed/platform/bootstrap/` | the seed section inside `db/schema.sql` and `internal/bootstrap/catalog.gen.go` |
 | `make gen-registry` (`cmd/tools/gen-registry`) | row files under `db/seed/` (post kinds, attribute types, entity types) | `internal/kind/registry.gen.go` |
 | `make gen-privileges` (`cmd/tools/gen-privileges`) | the `authz_privilege` enum in `db/schema.sql` | `internal/domain/credential/privilege.gen.go` (one `credential.Privilege` accessor function per label) |
 | `make gen-connections` (`cmd/tools/gen-connections`) | `cmd/tools/gen-connections/manifest.txt`, one paginated type name per line | `internal/adapter/graphql/schema/connections.gen.graphql` (Relay connection and edge types) |
 | `make sqlc` | `internal/adapter/postgres/page_queries/*.sql.in` and `*.sql.tmpl` (rendered first by `cmd/tools/gen-page-reads` into `queries/`), `internal/adapter/postgres/queries/*.sql`, the schema in `migrations/` | `internal/adapter/postgres/sqlc/` |
 | `make gqlgen` (`tools/gqlgen`, configured by `gqlgen.yml`) | `internal/adapter/graphql/schema/*.graphql` | `internal/adapter/graphql/generated/generated.go`, `internal/adapter/graphql/model/models_gen.go` |
 
-The order in `make generate` matters: sqlc reads its schema from `migrations/`, so the migration must be
-regenerated before sqlc runs, and gqlgen reads the generated connection types.
+Add the migration SQL before running `make generate`. sqlc reads the migration files and gqlgen reads the
+generated connection types.
 
 ### Drift check
 
@@ -181,16 +180,16 @@ CI runs the same target.
 
 ## Database lifecycle
 
-### One generated migration
+### Append-only migrations
 
 `db/schema.sql` is the canonical schema. It holds the DDL (tables, types, functions, triggers, the native
 extension) and a generated seed section between the markers `-- BEGIN GENERATED SEED` and `-- END GENERATED
 SEED`.
 
-`make gen-migration` renders the seed section from the row files in `db/seed/` and writes the whole file as
-the single migration `migrations/0001_initial.up.sql`. The down migration drops and recreates the `public`
-schema. To change the schema, edit `db/schema.sql` or a row file and run `make gen-migration`; never edit the
-files in `migrations/`.
+`make gen-migration` renders the seed section from the row files in `db/seed/` and refreshes the bootstrap
+catalogue. For a structural or declaration change, update those sources and add the next numbered
+`migrations/NNNN_description.up.sql` file. Keep released migrations byte-for-byte unchanged. Put a new enum
+label and the first SQL that uses it in two successive migrations so PostgreSQL can commit the label first.
 
 ### Seed tables in `db/seed`
 
@@ -216,11 +215,10 @@ make migrate-up DATABASE_URL='postgres://…' MIGRATE_TIMEOUT=30s
 This runs `cmd/tools/migrate`, which applies the migrations embedded in the `migrations` package through
 golang-migrate. The same binary is shipped as the `migration` image.
 
-Each applied version leaves a stamp in the comment of the `public` schema: a SHA-256 digest over every
-migration body up to that version (`migrations/ledger.go`). Core does not migrate. At startup it compares the
-stamp with the fingerprint of its own embedded migrations and refuses to start on a mismatch
-(`migrations.Check`, called from `cmd/core/boot.go`). Because the initial migration is regenerated in place
-when the schema changes, a database created from an older schema fails this check and has to be recreated.
+Each version commits its SQL, clean version row and cumulative SHA-256 fingerprint in one transaction
+(`migrations/runner.go`). A failed version leaves the last committed version intact so the migrator can be
+retried. Run migrations before starting the new Core. Core verifies the fingerprint in the `public` schema
+comment against its embedded chain and refuses to start on a mismatch.
 
 ### The Go seed in Core
 
@@ -237,8 +235,7 @@ rejects that list in production mode.
 
 ## Legacy data importer
 
-`cmd/importer` copies data from the legacy Alkemio platform into an empty database of this server. It is an
-offline tool: Core never imports or runs it.
+The legacy importer (`cmd/importer`) was retired after the production migration and is kept for historical reference.
 
 The source is a PostgreSQL copy of a legacy Core database at 144 or more TypeORM migrations. It can be a restore of
 a capture or of a distilled capture; the dev and acceptance imports use a distilled one, whose dropped rows never
@@ -431,12 +428,11 @@ through the end of the file).
 
 ### Schema check
 
-`make schema-check` (`scripts/schema-check.sh`) needs Docker, or `LEDGER_DB` set to `psql` arguments for an
-existing server. It:
+`make schema-check` (`scripts/schema-check.sh`) uses Docker or a disposable PostgreSQL database URL supplied
+in `LEDGER_DB`. It recreates the `public` schema during the comparison.
 
-1. verifies the migration is current (`gen-migration -check`);
-2. starts a throwaway PostgreSQL with the native extension and loads
-   `db/schema.sql` in a single transaction;
+1. verifies generated declarations are current with `gen-migration -check`;
+2. compares schema dumps from `db/schema.sql` and from applying the full embedded migration chain;
 3. checks that every seeded table equals its row file and every instance table
    is empty, then runs the assertions in `db/guard-checks.sql`;
 4. reruns the guard file with one assertion flipped to false and requires that
@@ -463,7 +459,7 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `drift` | `make drift-checks`. |
 | `schema` | `scripts/schema-check.sh` against a PostgreSQL built with the native extension. |
 | `lint` | Full build, `go vet` and golangci-lint. |
-| `test` | The suite in four parallel shards (`importer-1`, `importer-2`, `postgres-graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. |
+| `test` | The suite in two parallel shards (`postgres-graphql` and `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. |
 | `coverage` | Merges the shard profiles and applies the `coverage.baseline` ratchet. |
 | `sonarqube` | Static analysis scan using `sonar-project.properties`. Advisory. |
 | `vips` | Checks that the built File image uses the same Alpine release as the job, then runs `make vips-check`. |
@@ -478,10 +474,10 @@ Runs on pull requests and on pushes to `develop` and `main`.
 
 | Workflow | Trigger | Effect |
 |---|---|---|
-| `build-push-deploy.yml` | push to `develop`, or manual | Builds and pushes six images tagged with the commit SHA to the Scaleway registry, runs the legacy import in the target environment when one is due, then moves Core, File and Collaboration to the new images. The import loads a copy beside the running services, which stop only while it is swapped in. On dev a newer run cancels an older one unless that one is swapping or is staging the same import (`scripts/ci/deploy.sh`). A manual run selects the environment (`dev`, `test` or `sandbox`) and the import mode. |
+| `build-push-deploy.yml` | push to `develop`, or manual | Pushes five images tagged with the commit SHA to the Scaleway registry and rolls out Core, File and Collaboration. Manual runs select dev, test or sandbox. |
 | `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension to the Scaleway registry. |
 | `authz-approval.yml` | a pull request opened or updated, or a review submitted or dismissed | Fails a pull request that changes `db/seed/rules/` or `integration/authz/native/` until the maintainer has approved its current head commit. A pull request the maintainer opened passes. Runs the workflow file as it is in the pull request and checks out no code. |
-| `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration, importer, kratos-capture). |
+| `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration, kratos-capture). |
 | `build-release-postgres-docker-hub.yml` | manual, with a tag such as `18.6-1` | Builds PostgreSQL with the native extension from the chosen branch or tag and pushes it to Docker Hub as `alkemio/server-go-postgres:<tag>`. Refuses a tag that exists. |
 
 ## Container images and releases
@@ -495,10 +491,9 @@ user `65532`.
 | `file` | `/bin/alkemio-file` | Linked dynamically against libvips, which the runtime layer carries. Port 4003. |
 | `collaboration` | `/bin/alkemio-collaboration` | CGO-free. Port 4006. |
 | `migration` | `/bin/alkemio-migrate` | Built `FROM scratch` with CA certificates. |
-| `importer` | `/bin/alkemio-importer` | libvips and Node runtime, the import SQL and the Kratos restore script under `/import`, and the whiteboard and memo preparer with its locked dependencies under `/opt/wb-rehome`. |
 | `kratos-capture` | `/bin/kratos-capture` | Distroless static runtime. |
 
-The CGO-free binaries are cross-compiled on the build platform. The File and importer binaries are
+The CGO-free binaries are cross-compiled on the build platform. The File binary is
 cross-linked against a target sysroot when host and target architecture differ, so no emulation is needed.
 
 PostgreSQL with the native extension is a separate image, built from `integration/authz/native/Dockerfile`.
@@ -509,7 +504,7 @@ Release flow:
    to the Scaleway registry, tagged with the commit SHA, and deploys them to
    the development environment. These are temporary build images.
 2. Publishing a GitHub release with a tag of the form `vX.Y.Z` builds the
-   `core`, `file`, `migration`, `collaboration`, `importer` and `kratos-capture`
+   `core`, `file`, `migration`, `collaboration` and `kratos-capture`
    images for `linux/amd64`,
    pushes them to the public Docker Hub as `alkemio/server-go-<image>` and
    tags them `vX.Y.Z`, `vX.Y`, `vX` and `latest`. A pre-release
@@ -539,5 +534,5 @@ sub-services keep their own `config` packages under `cmd/`.
 
 **Generated code is never edited.** Files under `internal/adapter/postgres/sqlc/`,
 `internal/adapter/graphql/generated/`, `internal/adapter/graphql/model/models_gen.go`, `*.gen.go`,
-`connections.gen.graphql` and `migrations/0001_initial.*.sql` are generator output. The drift check fails any
+`connections.gen.graphql` are generator output. The drift check fails any
 change that does not come from their sources.

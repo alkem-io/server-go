@@ -26,10 +26,6 @@ jobs:
           - { image: file, target: file }
           - { image: migration, target: migration }
           - { image: collaboration, target: collaboration }
-          # What a deployment needs beside the services. The importer, while the legacy data is still moved: it fills
-          # the schema of its own commit and no other. The capture the Kratos chart runs as an init container: it is
-          # built from packages the services share, so it changes with them.
-          - { image: importer, target: importer }
           - { image: kratos-capture, target: kratos-capture }
     steps:
       # Any other tag would push latest alone (a full release) or nothing at all (a pre-release).
