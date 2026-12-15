@@ -78,7 +78,7 @@ func TestPackagedRendererMatchesSavedBrowserCorpus(t *testing.T) {
 			defer cancel()
 			// Only the full-board output is shipped; ignore the historical card oracle.
 			expected := f.Outputs[0]
-			img, err := render(ctx, doc, nil, load, expected.Width, expected.Height)
+			img, err := render(ctx, doc, nil, load, expected.Width, expected.Height, nil)
 			if f.Mode == "missing-index" {
 				if err == nil || img != nil {
 					t.Fatal("missing index must fail closed")
@@ -90,10 +90,10 @@ func TestPackagedRendererMatchesSavedBrowserCorpus(t *testing.T) {
 				t.Fatal(err)
 			}
 			if len(f.Outlines) != 0 {
-				checkStrokeOutlines(t, savedElements(doc), f.Outlines)
+				checkStrokeOutlines(t, savedElements(doc, nil), f.Outlines)
 			}
 			if len(f.LabelPositions) != 0 {
-				items := savedElements(doc)
+				items := savedElements(doc, nil)
 				checkLabelPositions(t, items, f.LabelPositions)
 				frames, labels := structuralElements(items)
 				ids := make(map[string]bool, len(items))
@@ -146,7 +146,7 @@ func checkStrokeOutlines(t *testing.T, items []savedElement, expected map[string
 		if !ok {
 			continue
 		}
-		got := freehandOutline(element)
+		got := freehandOutline(&paintBuffer{}, element)
 		if len(want) != len(got) {
 			t.Fatalf("stroke %q: %d outline points, want %d", element.ID, len(got), len(want))
 		}

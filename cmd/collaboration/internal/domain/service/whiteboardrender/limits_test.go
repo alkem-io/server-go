@@ -6,15 +6,22 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"io/fs"
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 
 	yjs "github.com/antst/go-yjs/crdt"
+	"github.com/mgilbir/aster"
+	"github.com/stretchr/testify/require"
+
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 func TestAssetSVGRejectsUnsupportedAndExternalReferencesBeforeRendering(t *testing.T) {
@@ -26,10 +33,6 @@ func TestAssetSVGRejectsUnsupportedAndExternalReferencesBeforeRendering(t *testi
 		"two roots":       "<svg/><svg/>",
 		"foreign root":    `<svg xmlns="https://outside.invalid/"/>`,
 		"outside text":    "<svg/> unexpected",
-		"nested":          "<svg>" + strings.Repeat("<g>", 33) + strings.Repeat("</g>", 33) + "</svg>",
-		"too many nodes":  "<svg>" + strings.Repeat("<rect/>", 4_001) + "</svg>",
-		"too many attrs":  "<svg" + strings.Repeat(` value="1"`, 65) + "/>",
-		"input bound":     "<svg><!--" + strings.Repeat("a", 512<<10) + "--></svg>",
 		"embedded script": "<svg><script/></svg>",
 		"link to file":    `<svg><use href="file:///private"/></svg>`,
 		"remote paint":    `<svg><rect fill="url(https://outside.invalid/a)"/></svg>`,
@@ -49,60 +52,149 @@ func TestAssetSVGRejectsUnsupportedAndExternalReferencesBeforeRendering(t *testi
 	}
 }
 
-func TestAssetByteAndPixelBoundsAndDuplicateDecode(t *testing.T) {
+func TestPaintBoundRejectsGrowthBeforeWriting(t *testing.T) {
+	buffer := &paintBuffer{data: make([]byte, paintCapacity-1, paintCapacity-1)}
+	_, err := buffer.WriteString("x")
+	require.NoError(t, err)
+	require.Equal(t, paintCapacity, buffer.Len())
+	require.Equal(t, paintCapacity, cap(buffer.data))
+	require.Panics(t, func() { _, _ = buffer.Write([]byte("x")) })
+	require.Equal(t, paintCapacity, buffer.Len())
+}
+
+func TestHugeHatchAndFreehandKeepDrawableNeighbours(t *testing.T) {
+	points := make([]vec, 45000)
+	for i := range points {
+		points[i] = vec{float64(i%2)*30 + 30, float64(i%3) + 10}
+	}
+	for _, invalid := range []savedElement{
+		{Type: "rectangle", Width: 1e6, Height: 1e6, BackgroundColor: "#000000", StrokeColor: "#000000",
+			FillStyle: "hachure", Roughness: 2, Seed: 19, Opacity: 100},
+		{Type: "freedraw", Points: points, StrokeWidth: 1, StrokeColor: "#000000", Opacity: 100},
+	} {
+		t.Run(invalid.Type, func(t *testing.T) {
+			red := savedElement{Type: "rectangle", Width: 25, Height: 25, StrokeColor: "#ff0000", BackgroundColor: "#ff0000",
+				FillStyle: "solid", Opacity: 100, Seed: 58}
+			green := red
+			green.X, green.StrokeColor, green.BackgroundColor = 75, "#00ff00", "#00ff00"
+			items := []savedElement{red, invalid, green}
+			strict := scenePainter{}
+			err := strict.paint(t.Context(), items)
+			require.ErrorIs(t, err, ErrInvalidScene)
+			require.Contains(t, fmt.Sprint(logging.ErrorDetails(err).Interface), "exceeds paint bound")
+
+			var degraded []error
+			preview := scenePainter{report: func(err error) { degraded = append(degraded, err) }}
+			require.NoError(t, preview.paint(t.Context(), items))
+			require.Len(t, degraded, 1)
+			require.Contains(t, fmt.Sprint(logging.ErrorDetails(degraded[0]).Interface), "exceeds paint bound")
+			require.LessOrEqual(t, cap(preview.svg.data), paintCapacity)
+			engine, err := aster.New()
+			require.NoError(t, err)
+			defer func() { _ = engine.Close() }()
+			svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="100" height="25">%s</svg>`, preview.svg.String())
+			output, err := engine.SVGToPNG(svg, aster.WithContext(t.Context()))
+			require.NoError(t, err)
+			img, err := png.Decode(bytes.NewReader(output))
+			require.NoError(t, err)
+			require.Equal(t, color.NRGBA{R: 255, A: 255}, color.NRGBAModel.Convert(img.At(10, 10)))
+			require.Equal(t, color.NRGBA{G: 255, A: 255}, color.NRGBAModel.Convert(img.At(90, 10)))
+		})
+	}
+}
+
+func TestZeroStrokeHatchStillHasAPositiveScanStep(t *testing.T) {
+	require.Positive(t, math.Round(hachureGap(0)))
+	require.Equal(t, 8., hachureGap(2))
+	p := scenePainter{}
+	require.NoError(t, p.paint(t.Context(), []savedElement{
+		{Type: "rectangle", Width: 40, Height: 30, BackgroundColor: "#000000", StrokeColor: "#000000",
+			FillStyle: "hachure", Roughness: 2, Seed: 19, Opacity: 100},
+	}))
+}
+
+func TestLargeAssetDownscalesAndDuplicateReusesThePreparedImage(t *testing.T) {
 	doc := yjs.NewDoc("asset-budget")
 	defer doc.Destroy()
 	files := doc.GetMap("files")
 	files.Set("a", "locator")
 	files.Set("b", "locator")
-	var tiny bytes.Buffer
-	if err := png.Encode(&tiny, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
+	var original bytes.Buffer
+	size := image.Pt(3000, 2000)
+	if err := png.Encode(&original, image.NewRGBA(image.Rectangle{Max: size})); err != nil {
 		t.Fatal(err)
 	}
 	calls := 0
-	a := assetImages{locations: files, pngs: make(map[string][]byte), load: func(_ context.Context, locator string, maxBytes int64) (string, []byte, error) {
+	a := assetImages{locations: files, images: make(map[string]preparedAsset), loader: make(boardImages), load: func(_ context.Context, locator string, maxBytes int64) (string, []byte, error) {
 		calls++
-		if locator != "locator" || maxBytes != maxAssetBytes {
+		if locator != "locator" || maxBytes != maxSourceBytes {
 			t.Fatalf("unexpected asset request: %s, %d", locator, maxBytes)
 		}
-		return "image/png", tiny.Bytes(), nil
+		return "image/png", original.Bytes(), nil
 	}}
-	if _, err := a.get(t.Context(), "a"); err != nil {
-		t.Fatal(err)
+	first, err := a.get(t.Context(), "a")
+	if err != nil || first.size != size {
+		t.Fatalf("lost original geometry: %+v, %v", first, err)
 	}
-	if _, err := a.get(t.Context(), "b"); err != nil || calls != 1 || a.pixels != 6 {
-		t.Fatalf("duplicate caused another decode or changed budget: calls=%d pixels=%d err=%v", calls, a.pixels, err)
+	second, err := a.get(t.Context(), "b")
+	if err != nil || first.key != second.key || calls != 1 {
+		t.Fatalf("duplicate loaded another image: %d, %v", calls, err)
 	}
-	files.Set("b", "other")
-	a.pixels = maxAssetPixels
-	if _, err := a.get(t.Context(), "b"); err == nil || calls != 1 {
-		t.Fatal("exhausted pixel budget fetched unrelated bytes")
+	cfg, err := png.DecodeConfig(bytes.NewReader(a.loader[first.key]))
+	if err != nil || cfg.Width != 1800 || cfg.Height != 1200 {
+		t.Fatalf("did not preserve downscaled proportions: %+v, %v", cfg, err)
 	}
-	a.pixels = 0
-	a.bytes = maxAssetBytes - 1
-	a.load = func(_ context.Context, _ string, maxBytes int64) (string, []byte, error) {
-		if maxBytes != 1 {
-			t.Fatalf("wrong remaining byte allowance: %d", maxBytes)
-		}
-		return "image/png", tiny.Bytes(), nil
-	}
-	if _, err := a.get(t.Context(), "b"); err == nil {
-		t.Fatal("oversized storage response was accepted")
-	}
-	if _, _, err := normalizeRaster(t.Context(), "image/png", tiny.Bytes(), 5); err == nil {
-		t.Fatal("asset was decoded despite exceeding remaining pixels")
-	}
-	if _, _, err := normalizeRaster(t.Context(), "image/jpeg", tiny.Bytes(), maxAssetPixels); err == nil {
+	if _, _, err := normalizeRaster(t.Context(), "image/jpeg", original.Bytes()); !errors.Is(err, ErrInvalidScene) {
 		t.Fatal("mismatched persisted MIME was accepted")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, err := normalizeAsset(ctx, nil, "image/png", tiny.Bytes(), maxAssetPixels); !errors.Is(err, context.Canceled) {
+	if _, _, err := normalizeAsset(ctx, nil, "image/png", original.Bytes()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("asset validation ignored cancellation: %v", err)
 	}
 }
 
-func TestBadSavedImageCannotReplaceEitherPreview(t *testing.T) {
+func TestDownscaledPhotosKeepTheirCropAndFlipInTheCompleteRender(t *testing.T) {
+	doc := yjs.NewDoc("large-cropped-images")
+	defer doc.Destroy()
+	var raw bytes.Buffer
+	photo := image.NewRGBA(image.Rect(0, 0, 3000, 2000))
+	draw.Draw(photo, image.Rect(0, 0, 750, 2000), image.NewUniform(color.RGBA{R: 255, A: 255}), image.Point{}, draw.Src)
+	draw.Draw(photo, image.Rect(750, 0, 3000, 2000), image.NewUniform(color.RGBA{B: 255, A: 255}), image.Point{}, draw.Src)
+	if err := png.Encode(&raw, photo); err != nil {
+		t.Fatal(err)
+	}
+	for i, x := range []float64{0, 180} {
+		key := strconv.Itoa(i)
+		doc.GetMap("files").Set(key, key)
+		addRenderElement(doc, map[string]any{
+			"id": key, "index": "a" + key, "type": "image", "fileId": key, "x": x,
+			"width": 150., "height": 100., "opacity": 100., "strokeColor": "transparent", "backgroundColor": "transparent",
+			"scale": yjs.ArrayAny{-1., 1.},
+			"crop":  yjs.MakeObject("x", 0., "y", 0., "width", 1500., "height", 1000., "naturalWidth", 3000., "naturalHeight", 2000.),
+		})
+	}
+	data, err := Render(t.Context(), doc, func(context.Context, string, int64) (string, []byte, error) {
+		return "image/png", raw.Bytes(), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounds := output.Bounds()
+	for _, x := range []int{160, bounds.Dx() - 450} {
+		left, right := color.RGBAModel.Convert(output.At(x, bounds.Dy()/2)).(color.RGBA),
+			color.RGBAModel.Convert(output.At(x+280, bounds.Dy()/2)).(color.RGBA)
+		if left.B != 255 || left.R != 0 || right.R != 255 || right.B != 0 {
+			t.Fatalf("zoom and flip produced the wrong colors across the cropped image: %v, %v", left, right)
+		}
+	}
+}
+
+func TestBadSavedImageIsMarkedInPreviewsAndRefusedForSigning(t *testing.T) {
 	pixels := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	pixels.Set(0, 0, color.Black)
 	var pngData bytes.Buffer
@@ -140,8 +232,20 @@ func TestBadSavedImageCannotReplaceEitherPreview(t *testing.T) {
 				}
 				return "image/png", tc.data, nil
 			})
-			if err == nil || out != nil {
-				t.Fatalf("invalid asset returned a successful placeholder or partial image: %v", err)
+			if !errors.Is(err, ErrInvalidScene) || out != nil {
+				t.Fatalf("invalid image did not refuse the signing rendition: %v", err)
+			}
+			var reasons []error
+			out, err = RenderPreview(t.Context(), doc, nil, func(_ context.Context, _ string, _ int64) (string, []byte, error) {
+				return "image/png", tc.data, nil
+			}, func(err error) {
+				reasons = append(reasons, err)
+			})
+			if err != nil || len(reasons) != 1 {
+				t.Fatalf("preview did not recover with a reason: %v, %v", err, reasons)
+			}
+			if _, err := png.Decode(bytes.NewReader(out)); err != nil {
+				t.Fatalf("placeholder PNG is invalid: %v", err)
 			}
 		})
 	}
@@ -164,18 +268,15 @@ func TestAVIFCompatibleBrandUsesTheBoundedNativeDecoder(t *testing.T) {
 		if err != nil || len(source) < 20 || string(source[4:8]) != "ftyp" {
 			t.Fatal("missing valid AVIF fixture")
 		}
-		want, pixels, err := normalizeRaster(t.Context(), "image/avif", source, maxAssetPixels)
+		want, pixels, err := normalizeRaster(t.Context(), "image/avif", source)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// Change only the major brand, retaining the AVIF compatible brand.
 		copy(source[8:12], "mif1")
-		got, actual, err := normalizeRaster(t.Context(), "image/avif", source, pixels)
+		got, actual, err := normalizeRaster(t.Context(), "image/avif", source)
 		if err != nil || !bytes.Equal(got, want) || actual != pixels {
 			t.Fatalf("valid compatible-brand AVIF did not preserve its output: %v", err)
-		}
-		if _, _, err := normalizeRaster(t.Context(), "image/avif", source, pixels-1); err == nil {
-			t.Fatal("compatible-brand AVIF bypassed the pixel budget")
 		}
 		return
 	}

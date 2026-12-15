@@ -1634,9 +1634,10 @@ CREATE TABLE document (
   wopi_lock_expires_at timestamptz,
   wopi_lock_acquired_at timestamptz,                -- when the current WOPI lock was first taken (the imported locks.created_at; MaxLockLifetime takeover)
   updated_at         timestamptz NOT NULL DEFAULT now(),
+  entity_type public.authz_entity_type NOT NULL DEFAULT 'document' CHECK (entity_type='document'),
+  preview_retry_at   timestamptz,                    -- NULL = eligible, infinity = refused until a new revision
   CONSTRAINT document_doc_type_check CHECK (
   doc_type IN ('excalidraw','richtext','office_text','office_sheet','office_slides','office_drawing','pdf')),
-  entity_type public.authz_entity_type NOT NULL DEFAULT 'document' CHECK (entity_type='document'),
   FOREIGN KEY (id,entity_type) REFERENCES entity(id,entity_type) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX idx_document_draft ON document(draft_expires_at) WHERE draft_expires_at IS NOT NULL;
@@ -1646,6 +1647,8 @@ CREATE INDEX idx_entity_mcp_document_oldest ON entity(updated_at,id) WHERE entit
 CREATE INDEX idx_profile_mcp_document_name ON profile(display_name,entity_id);
 CREATE INDEX idx_document_mcp_whiteboard_id ON document(id) WHERE doc_type='excalidraw';
 CREATE INDEX idx_document_content_file ON public.document(content_file_id) WHERE content_file_id IS NOT NULL;
+CREATE INDEX idx_document_missing_collaboration_preview ON document(preview_retry_at,id)
+ WHERE doc_type IN ('excalidraw','richtext') AND content_file_id IS NOT NULL AND preview_file_id IS NULL;
 CREATE INDEX idx_document_preview_file ON document(preview_file_id) WHERE preview_file_id IS NOT NULL;
 
 -- The file container issues and validates its own WOPI access tokens.

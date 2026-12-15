@@ -91,8 +91,8 @@ SELECT d.id::uuid AS id,d.parent,COALESCE(CASE WHEN 'url'=ANY(d.allowed) THEN d.
  cf.id AS content_file_id,cf.mime AS content_file_mime,cf.size AS content_file_size,
  pf.id AS preview_id,pf.mime AS preview_mime,pf.size AS preview_size
 FROM document_config cfg CROSS JOIN LATERAL (
- SELECT d.content_admitted_tx, d.id, d.doc_type, d.role, d.content_file_id, d.preview_file_id, d.content_version, d.snapshot_version, d.settings, d.draft_expires_at, d.sort_order, d.wopi_lock, d.wopi_lock_expires_at, d.wopi_lock_acquired_at, d.updated_at, d.entity_type,i.parent,i.handle,i.allowed,i.held
- FROM requested i CROSS JOIN LATERAL (SELECT d.content_admitted_tx, d.id, d.doc_type, d.role, d.content_file_id, d.preview_file_id, d.content_version, d.snapshot_version, d.settings, d.draft_expires_at, d.sort_order, d.wopi_lock, d.wopi_lock_expires_at, d.wopi_lock_acquired_at, d.updated_at, d.entity_type FROM document d WHERE d.id=i.id OFFSET 0) d
+ SELECT d.content_admitted_tx, d.id, d.doc_type, d.role, d.content_file_id, d.preview_file_id, d.content_version, d.snapshot_version, d.settings, d.draft_expires_at, d.sort_order, d.wopi_lock, d.wopi_lock_expires_at, d.wopi_lock_acquired_at, d.updated_at, d.entity_type, d.preview_retry_at,i.parent,i.handle,i.allowed,i.held
+ FROM requested i CROSS JOIN LATERAL (SELECT d.content_admitted_tx, d.id, d.doc_type, d.role, d.content_file_id, d.preview_file_id, d.content_version, d.snapshot_version, d.settings, d.draft_expires_at, d.sort_order, d.wopi_lock, d.wopi_lock_expires_at, d.wopi_lock_acquired_at, d.updated_at, d.entity_type, d.preview_retry_at FROM document d WHERE d.id=i.id OFFSET 0) d
  WHERE cfg.options IS NOT NULL OFFSET 0
 ) d
 LEFT JOIN file cf ON cf.id=d.content_file_id AND 'contentFile'=ANY(d.allowed)

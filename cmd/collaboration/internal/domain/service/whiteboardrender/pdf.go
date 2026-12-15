@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"math"
 
 	"github.com/mgilbir/aster"
 )
@@ -11,7 +12,7 @@ import (
 // PDF places the scene's PNG as the only element of an SVG page and turns it into a one-page PDF: aster's
 // PDF path draws a data: PNG, while the scene SVG itself cannot go to PDF (a labeled arrow paints a <mask> its PDF path rejects).
 func PDF(ctx context.Context, png []byte) ([]byte, error) {
-	engine, err := aster.New(aster.WithMemoryLimit(64<<20), aster.WithPixelWorkLimit(64<<20))
+	engine, err := aster.New(aster.WithMemoryLimit(renderMemory), aster.WithPixelWorkLimit(math.MaxInt), aster.WithTimeout(0))
 	if err != nil {
 		return nil, err
 	}

@@ -12,8 +12,9 @@ import (
 )
 
 const ClearCollaborationPreview = `-- name: ClearCollaborationPreview :exec
-UPDATE document SET preview_file_id=NULL,updated_at=now()
-WHERE id=$1::uuid AND preview_file_id IS NOT NULL AND public.document_engine(doc_type)='yjs'
+UPDATE document SET preview_file_id=NULL,preview_retry_at=NULL,updated_at=now()
+WHERE id=$1::uuid AND public.document_engine(doc_type)='yjs'
+ AND (preview_file_id IS NOT NULL OR preview_retry_at IS NOT NULL)
 `
 
 // A preview settings change detaches a whiteboard or memo preview. The offer after commit draws it again as a new file;

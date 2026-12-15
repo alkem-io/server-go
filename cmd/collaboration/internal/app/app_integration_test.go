@@ -791,10 +791,27 @@ func checkNativeStartupPreviews(t *testing.T) {
 	require.Equal(t, 1, uses)
 	_, err = png.Decode(strings.NewReader(readNativeTestFile(t, fileAddress, boardFile)))
 	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `UPDATE document SET content_file_id=NULL WHERE id=ANY($1)`, []uuid.UUID{failed, unreadable, stale, raced})
+	// A restart does not retry the same failed sources before their retry time.
+	var deferred int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM document
+ WHERE id=ANY($1) AND preview_retry_at>now() AND isfinite(preview_retry_at)`, []uuid.UUID{failed, unreadable}).Scan(&deferred))
+	require.Equal(t, 2, deferred)
+	_, err = pool.Exec(ctx, `UPDATE document SET content_file_id=NULL WHERE id=ANY($1)`, []uuid.UUID{stale, raced})
 	require.NoError(t, err)
 	second := start(false).FilterMessage("collaboration preview recovery completed").All()
 	require.EqualValues(t, 0, second[0].ContextMap()["candidates"])
+	failedID := model.DocumentID(failed.String())
+	observed, err := deps.Metadata.Load(ctx, failedID)
+	require.NoError(t, err)
+	require.NoError(t, deps.PreviewMetadata.DeferPreview(ctx, failed, observed, time.Time{}))
+	var permanentlyDeferred bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT preview_retry_at='infinity' FROM document WHERE id=$1`, failed).Scan(&permanentlyDeferred))
+	require.True(t, permanentlyDeferred)
+	require.NoError(t, deps.Metadata.Save(ctx, model.Metadata{ID: failedID, Version: observed.Version + 1}))
+	require.NoError(t, deps.PreviewMetadata.DeferPreview(ctx, failed, observed, time.Time{}))
+	var eligible bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT preview_retry_at IS NULL FROM document WHERE id=$1`, failed).Scan(&eligible))
+	require.True(t, eligible, "a refusal for the old revision cannot defer a new save")
 	for _, want := range []struct {
 		doc, file uuid.UUID
 		changed   time.Time
