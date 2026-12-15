@@ -133,6 +133,12 @@ func mountIdentity(ctx context.Context, r chi.Router, cfg *config.Config, identi
 	}); err != nil {
 		return logging.Diagnostic("identity routes").Wrap(err)
 	}
+	login := http.NotFoundHandler()
+	if cfg.NonInteractive.Enabled && !cfg.Server.Production {
+		login = httpadapter.NonInteractiveLogin(cfg.NonInteractive, identity.kratos.NativePasswordLogin,
+			identity.provider.Identity.Linked, logger)
+	}
+	r.Method(http.MethodPost, "/api/auth/non-interactive-login", login)
 	return nil
 }
 

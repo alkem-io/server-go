@@ -2229,6 +2229,14 @@ const (
 	AuthzReadFieldWouldJoin                                              AuthzReadField = "wouldJoin"
 	AuthzReadFieldActors                                                 AuthzReadField = "actors"
 	AuthzReadFieldPromote                                                AuthzReadField = "promote"
+	AuthzReadFieldCorelinkRolebsky                                       AuthzReadField = "core.link_role.bsky"
+	AuthzReadFieldCorelinkRolecta                                        AuthzReadField = "core.link_role.cta"
+	AuthzReadFieldCorelinkRolegithub                                     AuthzReadField = "core.link_role.github"
+	AuthzReadFieldCorelinkRoleguidelines                                 AuthzReadField = "core.link_role.guidelines"
+	AuthzReadFieldCorelinkRoleitem                                       AuthzReadField = "core.link_role.item"
+	AuthzReadFieldCorelinkRolelinkedin                                   AuthzReadField = "core.link_role.linkedin"
+	AuthzReadFieldCorelinkRolereference                                  AuthzReadField = "core.link_role.reference"
+	AuthzReadFieldCorelinkRolewebsite                                    AuthzReadField = "core.link_role.website"
 )
 
 func (e *AuthzReadField) Scan(src interface{}) error {

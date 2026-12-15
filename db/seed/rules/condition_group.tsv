@@ -98,3 +98,4 @@ platform_child.entity_type in (user,organization,service_actor,guest,parked_acto
 auth_source.entity_kind in (task_board) & platform_child.entity_type in (user,organization,service_actor,guest,parked_actor,space,document,template,membership_request,forum,messaging,ai_server,licensing,anonymous)		
 auth_source.entity_type in (post) & platform_child.entity_type in (user,organization,service_actor,guest,parked_actor,space,document,template,membership_request,forum,messaging,ai_server,licensing,anonymous) & self.entity_kind in (text,link,document)		
 auth_source.entity_type in (space,knowledge_base,template) & platform_child.entity_type in (user,organization,service_actor,guest,parked_actor,space,document,template,membership_request,forum,messaging,ai_server,licensing,anonymous) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+auth_source.entity_type in (organization) & self.lifecycle_state in (invited)		
