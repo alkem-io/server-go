@@ -49,6 +49,8 @@ type Session struct {
 	AuthenticatedAt time.Time
 	Assurance       string
 	Methods         []string // e.g. "password", in authentication order
+	Email           string   // the identity's address trait and whether it is verified, as of this session read
+	EmailVerified   bool
 }
 
 // ErrSecondFactorOwed is a live session that still owes its second step; a login redirect must ask for it or it loops.

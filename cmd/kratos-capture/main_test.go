@@ -39,6 +39,11 @@ func TestCapture(t *testing.T) {
 	var installed string
 	require.NoError(t, db.QueryRow(ctx, `SELECT value FROM kratos_capture_state WHERE key='installed_at'`).Scan(&installed))
 	require.Equal(t, "already installed", invoke("install"))
+	execSQL(t, db, "DROP INDEX kratos_outbox_identity_id_id") // an install from before the hint index gains it on its next start
+	require.Equal(t, "already installed", invoke("install"))
+	var indexed bool
+	require.NoError(t, db.QueryRow(ctx, `SELECT to_regclass('public.kratos_outbox_identity_id_id') IS NOT NULL`).Scan(&indexed))
+	require.True(t, indexed)
 	require.Equal(t, "verified", invoke("verify"))
 	var same string
 	require.NoError(t, db.QueryRow(ctx, `SELECT value FROM kratos_capture_state WHERE key='installed_at'`).Scan(&same))

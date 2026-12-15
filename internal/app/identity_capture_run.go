@@ -49,7 +49,7 @@ func (s *IdentityCaptureService) Run(ctx context.Context, pollInterval time.Dura
 
 func (s *IdentityCaptureService) projectCapturedHint(ctx context.Context, hint IdentityCaptureHint) bool {
 	fields := []zap.Field{zap.Int64("hintID", hint.ID), zap.String("identityID", hint.IdentityID.String())}
-	if err := s.projectHint(ctx, hint); err != nil {
+	if err := s.projectHint(ctx, hint, false); err != nil {
 		if !errors.Is(err, ErrActorRestoreUnavailable) {
 			s.Logger.Warn("identity capture projection failed", append(fields, zap.Error(err))...)
 			return false
@@ -63,7 +63,20 @@ func (s *IdentityCaptureService) projectCapturedHint(ctx context.Context, hint I
 	return true
 }
 
-func (s *IdentityCaptureService) projectHint(ctx context.Context, hint IdentityCaptureHint) error {
+// CaptureIdentity is one projection attempt for a signed-in identity, committed before it returns: no capture
+// loop and no provisioning retry. An insert lost to a concurrent capture returns nil; the caller reads the winner.
+func (s *IdentityCaptureService) CaptureIdentity(ctx context.Context, id uuid.UUID) error {
+	if s.Repository == nil || s.Identities == nil || s.Logger == nil || id == uuid.Nil {
+		return fmt.Errorf("identity capture composition: %w", domain.ErrInvalid)
+	}
+	err := s.projectHint(ctx, IdentityCaptureHint{IdentityID: id}, true)
+	if errors.Is(err, ErrIdentityProvisionRetry) {
+		return nil
+	}
+	return err
+}
+
+func (s *IdentityCaptureService) projectHint(ctx context.Context, hint IdentityCaptureHint, once bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -73,7 +86,7 @@ func (s *IdentityCaptureService) projectHint(ctx context.Context, hint IdentityC
 		if retire {
 			return nil
 		}
-		return s.provisionUnbound(ctx, hint.IdentityID)
+		return s.provisionUnbound(ctx, hint.IdentityID, once)
 	}
 	if err != nil || binding.State == "deleted" {
 		return err
@@ -90,8 +103,12 @@ func (s *IdentityCaptureService) projectHint(ctx context.Context, hint IdentityC
 	return s.projectKnownIdentity(ctx, binding, &hint)
 }
 
-func (s *IdentityCaptureService) provisionUnbound(ctx context.Context, id uuid.UUID) error {
-	err := s.Registration.Provision(ctx, id)
+func (s *IdentityCaptureService) provisionUnbound(ctx context.Context, id uuid.UUID, once bool) error {
+	provision := s.Registration.Provision
+	if once {
+		provision = s.Registration.ProvisionOnce
+	}
+	err := provision(ctx, id)
 	var reason string
 	switch {
 	case errors.Is(err, ErrIdentityProvisionConflict):

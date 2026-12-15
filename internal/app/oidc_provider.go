@@ -178,6 +178,12 @@ type OIDCClients interface {
 
 type oidcIdentity interface {
 	Linked(context.Context, uuid.UUID) (uuid.UUID, error)
+	Projection(context.Context, uuid.UUID) (LinkedIdentity, error)
+}
+
+// loginCapture is one committed capture attempt for a signed-in identity (IdentityCaptureService.CaptureIdentity).
+type loginCapture interface {
+	CaptureIdentity(context.Context, uuid.UUID) error
 }
 
 // OAuthClientID is the opaque client_id from the OAuth protocol.
@@ -190,6 +196,7 @@ type OIDCProvider struct {
 	Sessions       identity.Sessions
 	Identities     identity.Provider
 	Identity       oidcIdentity
+	Capture        loginCapture // nil: sign-in only reads the binding the capture loop wrote
 	Admission      ActorAdmissionRepository
 	Clients        OIDCClients
 	Devices        DeviceGrantWriter
@@ -248,6 +255,21 @@ func (s *OIDCProvider) Login(ctx context.Context, challenge, cookieHeader string
 	return s.acceptLiveLogin(ctx, challenge, lr, row, sess)
 }
 
+// loginActor reads the session identity's actor. When it has none or its projected address differs from the session's,
+// one capture attempt commits first and a single re-read takes the winner, so a newly verified user signs in before
+// the capture loop reaches the identity. The capture's conflict and lifecycle refusals leave no actor to accept.
+func (s *OIDCProvider) loginActor(ctx context.Context, sess *identity.Session) (uuid.UUID, error) {
+	linked, err := s.Identity.Projection(ctx, sess.IdentityID)
+	current := err == nil && (sess.Email == "" || strings.EqualFold(linked.Email, sess.Email) && linked.EmailVerified == sess.EmailVerified)
+	if current || s.Capture == nil || (err != nil && !errors.Is(err, domain.ErrNotFound)) {
+		return linked.Actor, err
+	}
+	if err := s.Capture.CaptureIdentity(ctx, sess.IdentityID); err != nil {
+		s.Logger.Warn("login identity capture failed", zap.String("identityID", sess.IdentityID.String()), zap.Error(err))
+	}
+	return s.Identity.Linked(ctx, sess.IdentityID)
+}
+
 func (s *OIDCProvider) acceptLiveLogin(ctx context.Context, challenge string, lr *HydraLoginRequest, row *OIDCClientRow, sess *identity.Session) (string, error) {
 	var proof *HydraLoginContext
 	actorClaim := slices.Contains(row.Claims, ClaimActorID)
@@ -256,7 +278,7 @@ func (s *OIDCProvider) acceptLiveLogin(ctx context.Context, challenge string, lr
 		if s.Identity == nil {
 			return "", fmt.Errorf("login identity binding unavailable: %w", domain.ErrInvalid)
 		}
-		linked, err := s.Identity.Linked(ctx, sess.IdentityID)
+		linked, err := s.loginActor(ctx, sess)
 		if errors.Is(err, domain.ErrNotFound) {
 			return s.Hydra.RejectLogin(ctx, challenge, HydraReject{Error: "access_denied", Description: "subject has no linked actor"})
 		} else if err != nil {
