@@ -13,13 +13,13 @@ import (
 )
 
 const GetProfileByEntityID = `-- name: GetProfileByEntityID :one
-SELECT entity_id, display_name::text AS display_name, tagline, description, location, updated_at
+SELECT entity_id, display_name, tagline, description, location, updated_at
 FROM profile WHERE entity_id = $1
 `
 
 type GetProfileByEntityIDRow struct {
 	EntityID    uuid.UUID
-	DisplayName string
+	DisplayName *string
 	Tagline     *string
 	Description *string
 	Location    []byte

@@ -78,6 +78,10 @@ func TestConversationCreationCommitsCanonicalPairAndRoles(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT display_name, tagline FROM profile WHERE entity_id=$1`, topical).Scan(&storedName, &topic))
 	require.Nil(t, storedName)
 	require.Equal(t, "Unnamed decisions", topic)
+	read, err := store.Profiles().FindByEntityID(ctx, topical)
+	require.NoError(t, err, "an unnamed room's profile reads")
+	require.Equal(t, "", read.DisplayName)
+	require.Equal(t, &topic, read.Tagline)
 
 	for viewer, peer := range map[uuid.UUID]uuid.UUID{creator: recipient, recipient: creator} {
 		page, err := store.ReadConversationSync(conversationCreateActor(t.Context(), viewer), app.ConversationSyncRead{})

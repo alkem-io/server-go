@@ -111,7 +111,8 @@ def main():
         label = path.relative_to(queries) if path.is_relative_to(queries) else path.relative_to(ROOT)
         text = path.read_text()
         if path.parent.name == 'migrations':
-            text = re.sub(r'CREATE\s+OR\s+REPLACE\s+FUNCTION\b.*?\bAS\s+(\$\w*\$).*?\1', '', text, flags=re.S | re.I)
+            text = re.sub(r'CREATE\s+OR\s+REPLACE\s+FUNCTION\b.*?\bAS\s+(\$\w*\$).*?\1', '', strip_comments(text),
+                          flags=re.S | re.I)
         parts = re.split(r'-- name:\s+(\w+)\s+:[^\n]+\n', text)
         segments = [('UNNAMED', parts[0]), *zip(parts[1::2], parts[2::2])]
         for name, body in segments:

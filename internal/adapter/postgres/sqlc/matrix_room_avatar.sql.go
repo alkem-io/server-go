@@ -12,7 +12,7 @@ import (
 )
 
 const AddMatrixRoomProfile = `-- name: AddMatrixRoomProfile :exec
-INSERT INTO profile(entity_id,entity_type) VALUES($1::uuid,'room')
+INSERT INTO profile(entity_id,entity_type) VALUES($1::uuid,'room') ON CONFLICT (entity_id) DO NOTHING
 `
 
 // An unnamed group has no profile until a photo needs one.

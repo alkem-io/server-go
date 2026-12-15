@@ -14,7 +14,7 @@ WHERE l.id=sqlc.arg(locator)::uuid AND l.role=public.link_protocol_role('mxc')
 
 -- name: AddMatrixRoomProfile :exec
 -- An unnamed group has no profile until a photo needs one.
-INSERT INTO profile(entity_id,entity_type) VALUES(sqlc.arg(room)::uuid,'room');
+INSERT INTO profile(entity_id,entity_type) VALUES(sqlc.arg(room)::uuid,'room') ON CONFLICT (entity_id) DO NOTHING;
 
 -- name: CurrentMatrixRoomAvatar :one
 SELECT p.avatar_file_id AS file, COALESCE(l.id, '00000000-0000-0000-0000-000000000000')::uuid AS locator
