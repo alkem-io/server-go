@@ -48,7 +48,7 @@ func OfferExchangeHandler(s *app.OfferService, cfg middleware.AuthConfig, logger
 			return
 		}
 		if resolution.State == app.SessionInvalid || (resolution.State == app.SessionAbsent && len(r.CookiesNamed(cfg.Session.CookieName)) != 0) {
-			stdhttp.SetCookie(w, cfg.Session.ClearSessionCookie())
+			cfg.Session.ClearSessionCookie(w, r)
 			writeError(w, stdhttp.StatusUnauthorized, "session_ended")
 			return
 		}

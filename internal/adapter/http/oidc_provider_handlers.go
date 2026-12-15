@@ -10,6 +10,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
 )
@@ -17,9 +18,11 @@ import (
 // oidcProviderHandlers are Hydra's login/consent/logout challenge URLs and its token hook.
 // Parsing only; app.OIDCProvider decides.
 type oidcProviderHandlers struct {
-	svc           *app.OIDCProvider
-	logger        *zap.Logger
-	matrixAccount string
+	svc              *app.OIDCProvider
+	logger           *zap.Logger
+	matrixAccount    string
+	sc               *middleware.SessionConfig
+	kratosCookieName string
 }
 
 // failed answers a browser navigation that cannot proceed. A login or consent challenge the provider no longer has
@@ -43,7 +46,12 @@ func (h *oidcProviderHandlers) failed(w http.ResponseWriter, r *http.Request, er
 
 // login, consent and logout redirect to Hydra's own redirect_to or the configured Kratos login URL, and login and
 // consent to the fixed sign-in landing — never to a request-chosen host.
+//
+// Kratos reads the first session cookie it is sent. A stale host-only Kratos cookie kept from before the cookie domain
+// was configured comes first and hides the live one, so the browser would be sent back to sign in again and again.
+// Expiring that copy here lets the next pass through this step see the live session.
 func (h *oidcProviderHandlers) login(w http.ResponseWriter, r *http.Request) {
+	h.sc.ExpireShadowingCookie(w, r, h.kratosCookieName)
 	to, err := h.svc.Login(r.Context(), r.URL.Query().Get("login_challenge"), r.Header.Get("Cookie"))
 	if !h.failed(w, r, err) {
 		redirectOIDC(w, r, to)

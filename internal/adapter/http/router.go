@@ -87,7 +87,8 @@ func Routes(ctx context.Context, r chi.Router, d Deps) error {
 		if err != nil {
 			return err
 		}
-		op := &oidcProviderHandlers{svc: d.OIDCProvider, logger: d.Logger, matrixAccount: account}
+		op := &oidcProviderHandlers{svc: d.OIDCProvider, logger: d.Logger, matrixAccount: account,
+			sc: d.Session, kratosCookieName: d.KratosSessionCookieName}
 		r.Get("/api/oidc/login", op.login)
 		r.Get("/api/oidc/consent", op.consent)
 		r.Get("/api/oidc/logout", op.logout)

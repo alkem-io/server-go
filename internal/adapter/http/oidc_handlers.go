@@ -188,7 +188,7 @@ func (h *bffHandlers) currentSession(w http.ResponseWriter, r *http.Request) (si
 	}
 	sid, ok := middleware.VerifySessionCookie(cookie.Value, h.sc.Key)
 	if !ok {
-		http.SetCookie(w, h.sc.ClearSessionCookie())
+		h.sc.ClearSessionCookie(w, r)
 		return "", nil, http.StatusUnauthorized, "unauthenticated"
 	}
 	sess, err = h.sc.Store.Get(r.Context(), sid)
@@ -196,7 +196,7 @@ func (h *bffHandlers) currentSession(w http.ResponseWriter, r *http.Request) (si
 		var term *session.TerminatedError
 		switch {
 		case errors.As(err, &term), errors.Is(err, domain.ErrNotFound):
-			http.SetCookie(w, h.sc.ClearSessionCookie())
+			h.sc.ClearSessionCookie(w, r)
 			return "", nil, http.StatusUnauthorized, "unauthenticated"
 		default:
 			h.logger.Warn("session store unavailable", zap.Error(err))
@@ -207,7 +207,7 @@ func (h *bffHandlers) currentSession(w http.ResponseWriter, r *http.Request) (si
 		if derr := h.sc.Store.Destroy(r.Context(), sid, "absolute_ttl"); derr != nil {
 			h.logger.Warn("session destroy failed", zap.Error(derr))
 		}
-		http.SetCookie(w, h.sc.ClearSessionCookie())
+		h.sc.ClearSessionCookie(w, r)
 		return "", nil, http.StatusUnauthorized, "unauthenticated"
 	}
 	return sid, sess, 0, ""
@@ -233,7 +233,7 @@ func (h *bffHandlers) idTokenHint(w http.ResponseWriter, r *http.Request) {
 	}, true)
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
-		http.SetCookie(w, h.sc.ClearSessionCookie())
+		h.sc.ClearSessionCookie(w, r)
 		writeError(w, http.StatusUnauthorized, "unauthenticated")
 	case err != nil:
 		writeBFFError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
@@ -250,15 +250,16 @@ func (h *bffHandlers) logout(w http.ResponseWriter, r *http.Request) {
 	if postLogout == h.oidc.postLogoutDefault {
 		localRedirect = postLogout
 	}
-	cookie, err := r.Cookie(h.sc.CookieName)
+	cookie, err := h.logoutCookie(r)
 	if err != nil {
+		h.sc.ExpireHostOnlyCookie(w, h.kratosCookieName)
 		logoutWithoutSession(w, r, localRedirect)
 		return
 	}
 
 	sid, ok := middleware.VerifySessionCookie(cookie.Value, h.sc.Key)
 	if !ok {
-		http.SetCookie(w, h.sc.ClearSessionCookie())
+		h.expireBrowserSession(w)
 		logoutWithoutSession(w, r, localRedirect)
 		return
 	}
@@ -267,7 +268,7 @@ func (h *bffHandlers) logout(w http.ResponseWriter, r *http.Request) {
 		var term *session.TerminatedError
 		switch {
 		case errors.As(err, &term), errors.Is(err, domain.ErrNotFound):
-			http.SetCookie(w, h.sc.ClearSessionCookie())
+			h.expireBrowserSession(w)
 			logoutWithoutSession(w, r, localRedirect)
 		default:
 			h.logger.Warn("session store unavailable", zap.Error(err))
@@ -285,7 +286,7 @@ func (h *bffHandlers) logout(w http.ResponseWriter, r *http.Request) {
 		writeBFFError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 		return
 	}
-	http.SetCookie(w, h.sc.ClearSessionCookie())
+	h.expireBrowserSession(w)
 	if sess.RefreshToken != "" {
 		if err := h.oidc.revokeRefreshToken(r.Context(), sess.RefreshToken); err != nil {
 			h.logger.Warn("ending the browser refresh grant failed", zap.Error(err))
@@ -297,6 +298,32 @@ func (h *bffHandlers) logout(w http.ResponseWriter, r *http.Request) {
 		params.Set("id_token_hint", sess.IDToken)
 	}
 	redirectOIDC(w, r, h.oidc.endSessionURL(params))
+}
+
+// logoutCookie is the session cookie sign-out ends. A browser holding a stale host-only copy beside the domain one
+// sends both, the stale one first; the live one is the one to end.
+func (h *bffHandlers) logoutCookie(r *http.Request) (*http.Cookie, error) {
+	cookies := r.CookiesNamed(h.sc.CookieName)
+	if len(cookies) == 0 {
+		return nil, http.ErrNoCookie
+	}
+	for _, cookie := range cookies[1:] {
+		if sid, ok := middleware.VerifySessionCookie(cookie.Value, h.sc.Key); ok {
+			if _, err := h.sc.Store.Get(r.Context(), sid); err == nil {
+				return cookie, nil
+			}
+		}
+	}
+	return cookies[0], nil
+}
+
+// expireBrowserSession removes every copy of the session cookie a signing-out browser can hold, and the stale
+// host-only Kratos cookie that Kratos's own logout, which clears only its domain cookie, leaves behind. Kratos's
+// cookie is taken to share Core's cookie domain, as every deployment configures it; were Kratos's cookie host-only
+// while Core's has a domain, this would expire the live Kratos cookie before Kratos could end its session.
+func (h *bffHandlers) expireBrowserSession(w http.ResponseWriter) {
+	h.sc.ExpireCookie(w, h.sc.CookieName)
+	h.sc.ExpireHostOnlyCookie(w, h.kratosCookieName)
 }
 
 // logoutWithoutSession answers a logout that finds no live session to end, the
@@ -348,7 +375,7 @@ func (h *bffHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	sid, ok := middleware.VerifySessionCookie(cookie.Value, h.sc.Key)
 	if !ok {
-		http.SetCookie(w, h.sc.ClearSessionCookie())
+		h.sc.ClearSessionCookie(w, r)
 		writeError(w, http.StatusUnauthorized, "no_session")
 		return
 	}
@@ -357,7 +384,7 @@ func (h *bffHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 	})
 	out := res.(*refreshOutcome)
 	if out.clearCookie {
-		http.SetCookie(w, h.sc.ClearSessionCookie())
+		h.sc.ClearSessionCookie(w, r)
 	}
 	if out.status == http.StatusNoContent {
 		w.WriteHeader(http.StatusNoContent)
