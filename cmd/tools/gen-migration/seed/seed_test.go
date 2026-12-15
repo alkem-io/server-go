@@ -200,3 +200,17 @@ func TestCheckMigrationReportsStaleWithoutWriting(t *testing.T) {
 		require.Equal(t, before[path], readTestFile(t, path), path)
 	}
 }
+
+func TestRenderKeepsTheIDsOfRowsAfterARetiredOne(t *testing.T) {
+	root := seedFixture(t)
+	writeFixture(t, root, "condition_group.tsv", "id\nactive\nretired:old\nprivate\n")
+	section, check, err := Render(root)
+	require.NoError(t, err)
+	require.Contains(t, section, "-- condition_group: condition_group.tsv (2 rows)\nINSERT INTO public.condition_group (id) VALUES\n (1),\n (3);")
+	require.Contains(t, section, "(1,3,'privacy',")
+	require.Contains(t, check, "INSERT INTO seed_expect_condition_group (id) VALUES\n (1),\n (3);")
+
+	writeFixture(t, root, "criterion.tsv", "id\tcondition\nreader\tretired:old\n")
+	_, _, err = Render(root)
+	require.ErrorContains(t, err, `unknown condition_group key "retired:old"`)
+}
