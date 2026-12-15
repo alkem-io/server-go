@@ -50,9 +50,7 @@ func appURLSchemeFor(publicOrigin string) string {
 }
 
 func (h *bffHandlers) clearAppBrowserKratosCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // clears the legacy Kratos cookie at the matching name, domain and path
-		Name: h.kratosCookieName, Domain: h.sc.CookieDomain, Path: "/", MaxAge: -1,
-	})
+	h.sc.ExpireCookie(w, h.kratosCookieName)
 }
 
 func (h *bffHandlers) rejectCallback(w http.ResponseWriter, r *http.Request, scheme, reason string, err error) {

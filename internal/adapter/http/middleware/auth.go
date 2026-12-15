@@ -81,7 +81,7 @@ func Auth(cfg AuthConfig, logger *zap.Logger, next http.Handler) http.Handler {
 			writeAdmissionError(w, http.StatusForbidden, "SECOND_FACTOR_REQUIRED", app.ErrSecondFactorRequired.Error())
 			return
 		case app.SessionInvalid:
-			http.SetCookie(w, cfg.Session.ClearSessionCookie())
+			cfg.Session.ClearSessionCookie(w, r)
 			writeUnauthenticated(w)
 			return
 		}
