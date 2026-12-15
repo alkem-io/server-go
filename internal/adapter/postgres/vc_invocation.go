@@ -79,13 +79,22 @@ func (s VCInvocationStore) ReadVCInvocationInput(ctx context.Context, ref app.VC
 		if app.VCInvocationID(ref.MessageID, row.AgentID) != ref.InvocationID || bound.registry.vcSubjects[row.Engine] == "" {
 			return app.VCInvocationInput{}, domain.ErrNotFound
 		}
-		return s.vcInvocationInput(row)
+		input, err := s.vcInvocationInput(row)
+		if err != nil || input.KnowledgeID == nil {
+			return input, err
+		}
+		knowledge, err := bound.q.GetEntityByID(ctx, *input.KnowledgeID)
+		if err != nil {
+			return app.VCInvocationInput{}, mapErr(err)
+		}
+		input.LinkedSpace = knowledge.EntityType == sqlc.AuthzEntityTypeSpace
+		return input, nil
 	})
 }
 
 func (s VCInvocationStore) vcInvocationInput(row sqlc.StartVCInvocationInputRow) (app.VCInvocationInput, error) {
 	input := app.VCInvocationInput{Engine: row.Engine, UserID: row.OnBehalfOf, PersonaID: row.Persona,
-		Message: row.Body, KnowledgeID: row.KnowledgeEntityID}
+		Message: row.Body, KnowledgeID: (app.AgentPersona{Engine: row.Engine, Knowledge: row.KnowledgeEntityID}).EffectiveKnowledge()}
 	var config struct {
 		Prompt      []string        `json:"prompts"`
 		PromptGraph json.RawMessage `json:"prompt_graph"`

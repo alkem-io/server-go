@@ -196,6 +196,7 @@ type PostReadFields struct {
 	Spaces, SpacesStatus                                bool               `json:"-"` // SpacesContent.spaces' faces and their membership status
 	HeaderSelection                                     *SpaceSelection    `json:"-"`
 	PostCan, TaskCan, DocumentCan                       []string           `json:"-"`
+	ParentOnly                                          bool               `json:"-"` // admission without enumerating posts
 	OrderOnly                                           bool               `json:"-"`
 	Issuers, Payloads                                   bool               `json:"-"` // attestations' issuer and payloadFile
 }
@@ -274,7 +275,7 @@ func (s *PostService) read(ctx context.Context, requests []PostReadRequest, chil
 		if err := s.readPages(ctx, result, requests, children, fields); err != nil {
 			return nil, err
 		}
-		if fields.OrderOnly {
+		if fields.OrderOnly || fields.ParentOnly {
 			return result, nil
 		}
 		return result, s.finishRead(ctx, result, fields)

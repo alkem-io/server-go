@@ -191,7 +191,7 @@ WITH requests AS MATERIALIZED (
  CROSS JOIN LATERAL generate_subscripts(b.batch,1) WITH ORDINALITY input(position,ordinality)
 ), candidates AS MATERIALIZED (
  SELECT r.key,feed.*,feed.created_at AS activity
- FROM requests r
+ FROM (SELECT * FROM requests WHERE NOT sqlc.arg(parent_only)::boolean) r
  CROSS JOIN LATERAL (
   -- A named stage supplies the post keys. Check those posts still belong to the requested space.
   SELECT e.id,e.parent_id,e.created_at,p.sort_order,p.content_kind,p.response_kind,p.stage_id,
