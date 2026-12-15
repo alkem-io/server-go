@@ -55,16 +55,22 @@ func (q *Queries) IdentityProjection(ctx context.Context, id uuid.UUID) (Identit
 }
 
 const LinkedActorByKratosID = `-- name: LinkedActorByKratosID :one
-SELECT r.actor_id::uuid AS actor_id
+SELECT r.actor_id::uuid AS actor_id, COALESCE(r.email,'')::text AS email, COALESCE(r.email_verified,false)::boolean AS email_verified
 FROM public.authz_identity_find($1::uuid) r
 WHERE r.entity_type::public.authz_entity_type='user'::public.authz_entity_type AND r.binding_state::text<>'deleted'
 `
 
-func (q *Queries) LinkedActorByKratosID(ctx context.Context, authenticationID uuid.UUID) (uuid.UUID, error) {
+type LinkedActorByKratosIDRow struct {
+	ActorID       uuid.UUID
+	Email         string
+	EmailVerified bool
+}
+
+func (q *Queries) LinkedActorByKratosID(ctx context.Context, authenticationID uuid.UUID) (LinkedActorByKratosIDRow, error) {
 	row := q.db.QueryRow(ctx, LinkedActorByKratosID, authenticationID)
-	var actor_id uuid.UUID
-	err := row.Scan(&actor_id)
-	return actor_id, err
+	var i LinkedActorByKratosIDRow
+	err := row.Scan(&i.ActorID, &i.Email, &i.EmailVerified)
+	return i, err
 }
 
 const LookupIdentityUserByEmail = `-- name: LookupIdentityUserByEmail :one

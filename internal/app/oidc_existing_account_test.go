@@ -29,13 +29,13 @@ func (*existingIdentityLookup) FindByEmail(context.Context, string) (*user.User,
 	return nil, errors.New("email linking is outside existing-account login")
 }
 
-func (p *existingIdentityLookup) LinkedActor(ctx context.Context, _ uuid.UUID) (uuid.UUID, error) {
+func (p *existingIdentityLookup) LinkedActor(ctx context.Context, _ uuid.UUID) (app.LinkedIdentity, error) {
 	a := app.ActorFrom(ctx)
 	p.contexts = append(p.contexts, a)
 	if a.Requester != uuid.Nil || a.Effective != uuid.Nil {
-		return uuid.Nil, domain.ErrForbidden
+		return app.LinkedIdentity{}, domain.ErrForbidden
 	}
-	return p.actor, p.err
+	return app.LinkedIdentity{Actor: p.actor}, p.err
 }
 
 type existingOIDCProbe struct {

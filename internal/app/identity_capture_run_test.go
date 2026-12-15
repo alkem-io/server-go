@@ -82,7 +82,7 @@ func TestIdentityCaptureRunAcknowledgesUnavailableRestore(t *testing.T) {
 		require.Equal(t, "kept", repository.tx.binding.ParkedMode)
 	}
 	service.Source = source
-	require.ErrorIs(t, service.projectHint(t.Context(), hint), ErrActorRestoreUnavailable)
+	require.ErrorIs(t, service.projectHint(t.Context(), hint, false), ErrActorRestoreUnavailable)
 	require.ErrorIs(t, service.Run(t.Context(), time.Second), ended)
 	require.Equal(t, []int64{11}, source.acked)
 }
@@ -107,7 +107,7 @@ func TestIdentityCaptureChildDeletionWithoutAuthorityOnlyUnconfirms(t *testing.T
 	provider.readErr = domain.ErrNotFound
 	bound := repository.tx.binding.IdentityID
 	hint := IdentityCaptureHint{IdentityID: bound, Source: "identity_credentials", Op: "DELETE"}
-	require.NoError(t, service.projectHint(t.Context(), hint))
+	require.NoError(t, service.projectHint(t.Context(), hint, false))
 	require.NotNil(t, repository.tx.reconciled)
 	require.False(t, *repository.tx.reconciled)
 	require.NotEqual(t, "deleted", repository.tx.binding.State)
