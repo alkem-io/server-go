@@ -6717,7 +6717,7 @@ INSERT INTO public.choice (choice_set_id,value,description,sort_order,settings,c
  ((SELECT s.id FROM public.choice_set s JOIN public.attribute_type a ON a.id=s.attribute_type_id WHERE a.namespace='core' AND a.name='assistant_capabilities' AND s.owner_entity_id IS NULL AND s.name='default'),'import_whiteboard_scene',DEFAULT,'9','{"display_name":"Import Whiteboard Scene","kind":"WRITE_ADDITIVE"}','00000000-0000-0000-0000-00000000000b'),
  ((SELECT s.id FROM public.choice_set s JOIN public.attribute_type a ON a.id=s.attribute_type_id WHERE a.namespace='core' AND a.name='assistant_capabilities' AND s.owner_entity_id IS NULL AND s.name='default'),'search_content',DEFAULT,'10','{"display_name":"Search Content","kind":"READ"}','00000000-0000-0000-0000-00000000000b');
 
--- condition_group: rules/condition_group.tsv (100 rows)
+-- condition_group: rules/condition_group.tsv (99 rows)
 INSERT INTO public.condition_group (id) VALUES
  (1),
  (2),
@@ -6779,7 +6779,6 @@ INSERT INTO public.condition_group (id) VALUES
  (58),
  (59),
  (60),
- (61),
  (62),
  (63),
  (64),
@@ -6820,7 +6819,7 @@ INSERT INTO public.condition_group (id) VALUES
  (99),
  (100);
 
--- predicate: rules/predicate.tsv (232 rows)
+-- predicate: rules/predicate.tsv (230 rows)
 INSERT INTO public.predicate (id,group_id,node,edge,fact,"values") VALUES
  (1,1,'edge','auth_source','entity_type',ARRAY[ROW('string',NULL,NULL,'organization')::public.authz_scalar]),
  (2,2,'edge','auth_source','entity_type',ARRAY[ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'post')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar]),
@@ -6961,8 +6960,6 @@ INSERT INTO public.predicate (id,group_id,node,edge,fact,"values") VALUES
  (137,59,'edge','root','visibility',ARRAY[ROW('string',NULL,NULL,'active')::public.authz_scalar,ROW('string',NULL,NULL,'demo')::public.authz_scalar,ROW('string',NULL,NULL,'inactive')::public.authz_scalar]),
  (138,59,'self',DEFAULT,'parent_rights_policy',ARRAY[ROW('string',NULL,NULL,'registered')::public.authz_scalar]),
  (139,60,'edge','forum','entity_type',ARRAY[ROW('string',NULL,NULL,'forum')::public.authz_scalar]),
- (140,61,'edge','auth_source','parent_rights_policy',ARRAY[ROW('string',NULL,NULL,'inherit')::public.authz_scalar]),
- (141,61,'edge','root','visibility',ARRAY[ROW('string',NULL,NULL,'active')::public.authz_scalar,ROW('string',NULL,NULL,'demo')::public.authz_scalar,ROW('string',NULL,NULL,'inactive')::public.authz_scalar]),
  (142,62,'edge','auth_source','entity_type',ARRAY[ROW('string',NULL,NULL,'space')::public.authz_scalar]),
  (143,62,'edge','root','visibility',ARRAY[ROW('string',NULL,NULL,'active')::public.authz_scalar,ROW('string',NULL,NULL,'demo')::public.authz_scalar,ROW('string',NULL,NULL,'inactive')::public.authz_scalar]),
  (144,63,'edge','root','visibility',ARRAY[ROW('string',NULL,NULL,'active')::public.authz_scalar,ROW('string',NULL,NULL,'demo')::public.authz_scalar,ROW('string',NULL,NULL,'inactive')::public.authz_scalar]),
@@ -7119,7 +7116,7 @@ INSERT INTO public.criterion_requirement (criterion,required) VALUES
  (39,7),
  (40,7);
 
--- grant_rule: rules/grant_rule.tsv (411 rows)
+-- grant_rule: rules/grant_rule.tsv (410 rows)
 INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,privilege,cascade,condition) VALUES
  (1,'user',DEFAULT,DEFAULT,1,'CREATE','true',DEFAULT),
  (2,'user',DEFAULT,DEFAULT,1,'READ','true',DEFAULT),
@@ -7254,7 +7251,6 @@ INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,pr
  (131,'space',DEFAULT,DEFAULT,13,'READ_META','false',16),
  (132,'space',DEFAULT,DEFAULT,17,'FILE_UPLOAD','false',17),
  (133,'space',DEFAULT,DEFAULT,24,'FILE_UPLOAD','false',18),
- (134,'room',DEFAULT,DEFAULT,13,'READ','true',61),
  (135,'space',DEFAULT,DEFAULT,16,'UPDATE_INNOVATION_FLOW','false',3),
  (136,'post',DEFAULT,DEFAULT,23,'UPDATE','true',19),
  (137,'post','event',DEFAULT,23,'UPDATE','true',3),

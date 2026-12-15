@@ -132,7 +132,7 @@ stamped:grant_rule#167/sub	space			identity:any guest	READ_META	false	auth_sourc
 stamped:grant_rule#170/sub	space			audience:registered	READ_META	false	auth_source.answer in (READ) & auth_source.entity_type in (space) & root.visibility in (active,demo,inactive)		
 stamped:grant_rule#171	space			member@self	FILE_UPLOAD	false	root.visibility in (active,demo,inactive) & self.allow_callouts in (true)		
 stamped:grant_rule#172	space			member@auth_source:space	FILE_UPLOAD	false	root.visibility in (active,demo,inactive) & self.allow_callouts in (true) & self.inherit_membership in (true) & self.parent_rights_policy in (inherit)		
-stamped:grant_rule#175/room	room			audience:registered	READ	true	auth_source.parent_rights_policy in (inherit) & root.visibility in (active,demo,inactive)		
+retired:stamped:grant_rule#175/room									
 stamped:grant_rule#177/space	space			admin@self	UPDATE_INNOVATION_FLOW	false	root.visibility in (active,demo,inactive)		
 stamped:grant_rule#177/callout	post			admin@auth_source:space	UPDATE	true	auth_source.entity_type in (space,knowledge_base,template) & root.visibility in (active,demo,inactive) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
 stamped:grant_rule#177/event	post	event		admin@auth_source:space	UPDATE	true	root.visibility in (active,demo,inactive)		
