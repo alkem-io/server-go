@@ -10,6 +10,8 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
 type membershipRoles struct {
@@ -115,29 +117,21 @@ func (r membershipRoles) ActorFacts(ctx context.Context, ids []uuid.UUID) (map[u
 	return out, nil
 }
 
-// DirectCandidates reads the picker's candidates and, in the same snapshot, the caller's verdict on each grant
-// privilege the role's declarations name on the resource.
+// DirectCandidates checks the declared direct grant and, outside the platform, resource READ before reading candidates.
 func (s *Store) DirectCandidates(ctx context.Context, resource uuid.UUID, role string, actorType, terms *string) ([]app.DirectCandidate, map[app.AuthorizationPrivilege]bool, error) {
 	var candidates []app.DirectCandidate
 	allowed := map[app.AuthorizationPrivilege]bool{}
 	err := s.WithReadTransaction(ctx, func(ctx context.Context, bound *BoundStore) error {
-		privileges, err := bound.q.RoleGrantPrivileges(ctx, sqlc.RoleGrantPrivilegesParams{Resource: resource, Role: role})
+		privileges, err := bound.q.RoleGrantPrivileges(ctx, sqlc.RoleGrantPrivilegesParams{Resource: resource, Role: role, ActorType: actorType})
 		if err != nil {
 			return mapErr(err)
 		}
 		if len(privileges) == 0 {
 			return fmt.Errorf("role %q is not declared on this resource: %w", role, domain.ErrInvalid)
 		}
-		demands := make([]app.AuthorizationDemand, len(privileges))
-		for i, privilege := range privileges {
-			demands[i] = app.AuthorizationDemand{Target: resource, Privilege: app.AuthorizationPrivilege(privilege)}
-		}
-		decisions, err := bound.EvaluateAuthorization(ctx, demands, false)
+		allowed, err = directCandidatePrivileges(ctx, bound, resource, privileges)
 		if err != nil {
 			return err
-		}
-		for _, d := range decisions {
-			allowed[d.Privilege] = d.Allowed
 		}
 		rows, err := bound.q.DirectCandidates(ctx, sqlc.DirectCandidatesParams{Resource: resource, Role: role, ActorType: actorType, Terms: terms})
 		if err != nil {
@@ -152,4 +146,32 @@ func (s *Store) DirectCandidates(ctx context.Context, resource uuid.UUID, role s
 		return nil
 	})
 	return candidates, allowed, err
+}
+
+func directCandidatePrivileges(ctx context.Context, auth app.BoundAuthorization, resource uuid.UUID, privileges []string) (map[app.AuthorizationPrivilege]bool, error) {
+	read := app.AuthorizationPrivilege(credential.PrivilegeRead().String())
+	demands := make([]app.AuthorizationDemand, 0, len(privileges)+1)
+	if resource != entity.PlatformID {
+		demands = append(demands, app.AuthorizationDemand{Target: resource, Privilege: read})
+	}
+	for _, privilege := range privileges {
+		demands = append(demands, app.AuthorizationDemand{Target: resource, Privilege: app.AuthorizationPrivilege(privilege)})
+	}
+	decisions, err := auth.EvaluateAuthorization(ctx, demands, false)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(map[app.AuthorizationPrivilege]bool, len(privileges))
+	readable := resource == entity.PlatformID
+	for _, d := range decisions {
+		if d.Privilege == read {
+			readable = d.Allowed
+			continue
+		}
+		allowed[d.Privilege] = d.Allowed
+	}
+	if !readable {
+		return nil, domain.ErrNotFound
+	}
+	return allowed, nil
 }

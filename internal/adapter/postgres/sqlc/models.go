@@ -3079,6 +3079,7 @@ type CredentialAllowedRole struct {
 	InvitationTargetBinding   AuthzInvitationTargetBinding
 	DirectGrantNewHolder      AuthzDirectGrantNewHolder
 	HoldersReadPrivilege      NullAuthzPrivilege
+	DirectGrantPrivilege      NullAuthzPrivilege
 }
 
 type Criterion struct {
