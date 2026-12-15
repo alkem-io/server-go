@@ -1,5 +1,5 @@
 -- name: LinkedActorByKratosID :one
-SELECT r.actor_id::uuid AS actor_id
+SELECT r.actor_id::uuid AS actor_id, COALESCE(r.email,'')::text AS email, COALESCE(r.email_verified,false)::boolean AS email_verified
 FROM public.authz_identity_find(sqlc.arg(authentication_id)::uuid) r
 WHERE r.entity_type::public.authz_entity_type='user'::public.authz_entity_type AND r.binding_state::text<>'deleted';
 

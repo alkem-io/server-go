@@ -77,6 +77,17 @@ func TestErrorPresenterSeparatesClientMessagesFromDiagnostics(t *testing.T) {
 	}
 }
 
+func TestPDFSigningRefusalsHaveActionableGraphQLErrors(t *testing.T) {
+	certified := adapter.ErrorPresenter(t.Context(), app.PDFCertifiedNoChanges)
+	require.Equal(t, "VALIDATION", certified.Extensions["code"])
+	require.Equal(t, map[string]string{"code": "PDF_CERTIFIED_NO_CHANGES"}, certified.Extensions["details"])
+	require.Equal(t, "This PDF is certified to disallow changes and cannot be signed.", certified.Message)
+
+	signed := adapter.ErrorPresenter(t.Context(), app.PDFCosigningNotAvailable)
+	require.Equal(t, "PDF_COSIGNING_NOT_AVAILABLE", signed.Extensions["code"])
+	require.Equal(t, "Co-signing an already signed document is not available yet.", signed.Message)
+}
+
 // A removed read path answers its designed code and logs the marker and its site with the failure reference.
 func TestErrorPresenterMarksARemovedReadPath(t *testing.T) {
 	t.Parallel()

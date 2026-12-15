@@ -523,6 +523,7 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 	if err := capture.initialize(ctx, store, identity.kratos, svc.CoreServiceActor, cfg.DB.TransactionTimeout, logger); err != nil {
 		return logging.Diagnostic("kratos capture bootstrap").Wrap(err)
 	}
+	identity.provider.Capture = capture.service // before serving: sign-in runs one capture attempt for an unlinked or stale identity
 	go svc.NeverAttachedFiles.Run(ctx)
 	go runSearchMaintenance(ctx, store, svc.outbox.search, logger)
 	interval := time.Duration(cfg.Sweep.IntervalS) * time.Second

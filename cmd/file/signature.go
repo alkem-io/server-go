@@ -68,7 +68,7 @@ func signatureRoutes(internal chi.Router, h *legacyHandler, pdfs *app.DocumentPD
 func (h *legacyHandler) startSigning(ctx context.Context, pdfs *app.DocumentPDFService, signer *alkemio.Signer, document uuid.UUID,
 	start app.SigningStart,
 ) (journey app.SigningJourney, err error) {
-	rendered, err := pdfs.Render(ctx, document)
+	rendered, stored, err := pdfs.Render(ctx, document)
 	if err != nil {
 		return journey, err
 	}
@@ -79,6 +79,11 @@ func (h *legacyHandler) startSigning(ctx context.Context, pdfs *app.DocumentPDFS
 	}
 	if len(pdf) > maxSigningPDF {
 		return journey, &app.ValidationError{Message: "Signing supports PDFs of at most 20 MiB", Cause: app.ErrValidation}
+	}
+	if stored {
+		if err := checkStoredSigningPDF(ctx, pdf); err != nil {
+			return journey, err
+		}
 	}
 	stage, err := h.ingest.StageTrustedFile(ctx, bytes.NewReader(pdf), "application/pdf", true)
 	if err != nil {

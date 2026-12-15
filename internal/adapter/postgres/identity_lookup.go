@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain/user"
 	"github.com/alkem-io/server-go/internal/session"
 )
@@ -24,11 +25,11 @@ func (r *IdentityLookups) SessionPolicy(context.Context) (session.Policy, error)
 	return session.Policy{GuestIdleTTL: policy.GuestSession.Idle, GuestAbsoluteTTL: policy.GuestSession.Absolute, Freshness: policy.SessionFreshness}, nil
 }
 
-func (r *IdentityLookups) LinkedActor(ctx context.Context, authenticationID uuid.UUID) (uuid.UUID, error) {
+func (r *IdentityLookups) LinkedActor(ctx context.Context, authenticationID uuid.UUID) (app.LinkedIdentity, error) {
 	ctx, cancel := r.store.identityReadContext(ctx)
 	defer cancel()
-	actor, err := r.store.source.Unbound().LinkedActor(ctx, authenticationID)
-	return actor, mapErr(err)
+	row, err := r.store.source.Unbound().LinkedActor(ctx, authenticationID)
+	return app.LinkedIdentity{Actor: row.ActorID, Email: row.Email, EmailVerified: row.EmailVerified}, mapErr(err)
 }
 
 func (r *IdentityLookups) FindByEmail(ctx context.Context, email string) (*user.User, error) {

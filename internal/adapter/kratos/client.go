@@ -374,7 +374,9 @@ func (c *Client) Session(ctx context.Context, cookieHeader string) (*identity.Se
 	if !body.Active {
 		return nil, fmt.Errorf("kratos session: inactive: %w", domain.ErrNotFound)
 	}
-	s := &identity.Session{IdentityID: body.Identity.ID, AuthenticatedAt: body.AuthenticatedAt, Assurance: body.Assurance}
+	observed := body.Identity.toIdentity(nil)
+	s := &identity.Session{IdentityID: body.Identity.ID, AuthenticatedAt: body.AuthenticatedAt, Assurance: body.Assurance,
+		Email: observed.Email, EmailVerified: observed.EmailVerified}
 	for _, m := range body.Methods {
 		if m.Method != "" && !slices.Contains(s.Methods, m.Method) {
 			s.Methods = append(s.Methods, m.Method)

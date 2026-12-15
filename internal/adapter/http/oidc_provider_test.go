@@ -304,21 +304,23 @@ func (f *fakeHydra) serveConsentSessions(mux *http.ServeMux) {
 	})
 }
 
-// fakeKratos serves the admin identity lookup and the public whoami for the ory_kratos_session cookie.
+// fakeKratos serves the admin identity lookup and the public whoami for the ory_kratos_session cookie; a pending
+// identity's address is not verified yet.
 type fakeKratos struct {
 	srv       *httptest.Server
 	sessions  map[string]uuid.UUID // cookie value → identity
 	assurance string
 	email     map[uuid.UUID]string
+	pending   map[uuid.UUID]bool
 	fail      int    // non-zero: every endpoint answers this status, with raw as its body
 	raw       string // non-empty: every endpoint answers with this body (200 unless fail is set)
 }
 
 func newFakeKratos(t *testing.T) *fakeKratos {
-	k := &fakeKratos{sessions: map[string]uuid.UUID{}, email: map[uuid.UUID]string{}}
+	k := &fakeKratos{sessions: map[string]uuid.UUID{}, email: map[uuid.UUID]string{}, pending: map[uuid.UUID]bool{}}
 	identityJSON := func(id uuid.UUID) map[string]any {
-		return map[string]any{"id": id, "traits": map[string]any{"email": k.email[id], "name": map[string]string{"first": "Ada", "last": "Lovelace"}, "accepted_terms": false},
-			"verifiable_addresses": []map[string]any{{"value": k.email[id], "verified": true}}}
+		return map[string]any{"id": id, "state": "active", "updated_at": time.Now().UTC(), "traits": map[string]any{"email": k.email[id], "name": map[string]string{"first": "Ada", "last": "Lovelace"}, "accepted_terms": false},
+			"verifiable_addresses": []map[string]any{{"value": k.email[id], "verified": !k.pending[id]}}}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /sessions/whoami", func(w http.ResponseWriter, r *http.Request) {
@@ -385,7 +387,11 @@ type oidcHarness struct {
 
 func newOIDCHarness(t *testing.T) *oidcHarness {
 	t.Helper()
-	pool := testkit.RegistryDatabase(t)
+	traced := testkit.RegistryDatabase(t).Config()
+	traced.ConnConfig.Tracer = postgres.SQLTracer{} // counts statements only for a context carrying app.SQLStats
+	pool, err := pgxpool.NewWithConfig(context.Background(), traced)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
 	store := postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	registry, err := postgres.LoadRegistry(context.Background(), pgscope.New(pool), kind.GeneratedMirror(), consumers.Core(context.Background(), t, postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())))
 	require.NoError(t, err)
@@ -910,8 +916,8 @@ func TestOIDCIssuanceReadsCurrentBinding(t *testing.T) {
 
 type unavailableOIDCBinding struct{}
 
-func (unavailableOIDCBinding) LinkedActor(context.Context, uuid.UUID) (uuid.UUID, error) {
-	return uuid.Nil, domain.ErrUnavailable
+func (unavailableOIDCBinding) LinkedActor(context.Context, uuid.UUID) (app.LinkedIdentity, error) {
+	return app.LinkedIdentity{}, domain.ErrUnavailable
 }
 
 func TestOIDCDeviceIssuanceBindingUnavailable(t *testing.T) {

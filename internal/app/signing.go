@@ -28,6 +28,23 @@ type SigningStart struct {
 	Page        string    `json:"page"`
 }
 
+// PDFSigningRefusal is the stored-PDF preflight refusal shared by File and Core.
+type PDFSigningRefusal string
+
+const (
+	PDFCertifiedNoChanges    PDFSigningRefusal = "PDF_CERTIFIED_NO_CHANGES"
+	PDFCosigningNotAvailable PDFSigningRefusal = "PDF_COSIGNING_NOT_AVAILABLE"
+)
+
+func (e PDFSigningRefusal) Error() string {
+	if e == PDFCertifiedNoChanges {
+		return "This PDF is certified to disallow changes and cannot be signed."
+	}
+	return "Co-signing an already signed document is not available yet."
+}
+
+func (PDFSigningRefusal) Unwrap() error { return ErrValidation }
+
 // SigningJourney is its answer: the stored preview and the started journey's consent URL and deadline.
 type SigningJourney struct {
 	Preview     uuid.UUID `json:"preview"`
