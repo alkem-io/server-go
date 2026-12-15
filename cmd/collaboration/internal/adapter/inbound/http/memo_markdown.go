@@ -68,6 +68,8 @@ func mountSavedRead(router *chi.Mux, pattern, contentType string, read func(cont
 		switch {
 		case errors.Is(err, model.ErrNotFound):
 			ErrorResponse{Error: "document not found"}.Render(w, http.StatusNotFound)
+		case errors.Is(err, service.ErrWhiteboardPDF):
+			ErrorResponse{Error: service.ErrWhiteboardPDF.Error()}.Render(w, http.StatusUnprocessableEntity)
 		case errors.Is(err, service.ErrMemoTooLarge):
 			ErrorResponse{Error: service.ErrMemoTooLarge.Error()}.Render(w, http.StatusUnprocessableEntity)
 		case errors.Is(err, service.ErrSavedContent):

@@ -1,7 +1,7 @@
 package whiteboardrender
 
 import (
-	"encoding/base64"
+	"bytes"
 	"fmt"
 	"html"
 	"math"
@@ -9,6 +9,8 @@ import (
 	"unicode/utf16"
 
 	rough "github.com/d2lang/rough-go"
+
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 func isEmbed(e savedElement) bool { return e.Type == "embeddable" || e.Type == "iframe" }
@@ -27,7 +29,7 @@ func embedShape(e savedElement) savedElement {
 	return e
 }
 
-func paintEmbed(paint *strings.Builder, e savedElement) {
+func paintEmbed(paint *bytes.Buffer, e savedElement) {
 	paintShape(paint, embedShape(e))
 	caption := e.Link
 	switch {
@@ -121,10 +123,10 @@ func elementBounds(e savedElement) (float64, float64, float64, float64) {
 	return cx - dx, cy - dy, cx + dx, cy + dy
 }
 
-func paintImage(paint *strings.Builder, i int, e savedElement, content []byte) {
+func paintImage(paint *bytes.Buffer, i int, e savedElement, content preparedAsset) {
 	sx, sy := e.Scale[0], e.Scale[1]
 	if math.Abs(sx) != 1 || math.Abs(sy) != 1 {
-		panic("invalid saved image flip")
+		panic(logging.Diagnostic("invalid saved image flip"))
 	}
 	cx, cy := e.Width/2, e.Height/2
 	fmt.Fprintf(paint, `<g transform="translate(%g %g) rotate(%g %g %g) translate(%g %g) scale(%g %g) translate(%g %g)">`,
@@ -133,11 +135,10 @@ func paintImage(paint *strings.Builder, i int, e savedElement, content []byte) {
 	if crop := e.Crop; crop != nil {
 		if crop.Width <= 0 || crop.Height <= 0 || crop.X < 0 || crop.Y < 0 ||
 			crop.X+crop.Width > crop.NaturalWidth || crop.Y+crop.Height > crop.NaturalHeight {
-			panic("invalid saved image crop")
+			panic(logging.Diagnostic("invalid saved image crop"))
 		}
-		bounds := decode(content).Bounds()
-		if crop.NaturalWidth != float64(bounds.Dx()) || crop.NaturalHeight != float64(bounds.Dy()) {
-			panic("saved image crop and fixture asset dimensions disagree")
+		if crop.NaturalWidth != float64(content.size.X) || crop.NaturalHeight != float64(content.size.Y) {
+			panic(logging.Diagnostic("saved image crop and fixture asset dimensions disagree"))
 		}
 		scaleX, scaleY := e.Width/crop.Width, e.Height/crop.Height
 		ix, iy = -crop.X*scaleX, -crop.Y*scaleY
@@ -146,8 +147,8 @@ func paintImage(paint *strings.Builder, i int, e savedElement, content []byte) {
 		fmt.Fprintf(paint, `<defs><clipPath id="image%d"><rect width="%g" height="%g"/></clipPath></defs><g clip-path="url(#image%d)">`,
 			i, e.Width, e.Height, i)
 	}
-	fmt.Fprintf(paint, `<image x="%g" y="%g" width="%g" height="%g" opacity="%g" preserveAspectRatio="none" href="data:image/png;base64,%s"/>`,
-		ix, iy, iw, ih, e.Opacity/100, base64.StdEncoding.EncodeToString(content))
+	fmt.Fprintf(paint, `<image x="%g" y="%g" width="%g" height="%g" opacity="%g" preserveAspectRatio="none" href="%s"/>`,
+		ix, iy, iw, ih, e.Opacity/100, content.key)
 	if e.Crop != nil {
 		paint.WriteString("</g>")
 	}
@@ -157,15 +158,15 @@ func paintImage(paint *strings.Builder, i int, e savedElement, content []byte) {
 func validateImageTransform(values ...float64) {
 	for _, value := range values {
 		if math.IsNaN(value) || math.IsInf(value, 0) {
-			panic("invalid saved image crop transform")
+			panic(logging.Diagnostic("invalid saved image crop transform"))
 		}
 	}
 }
 
-func paintText(paint *strings.Builder, e savedElement) {
+func paintText(paint *bytes.Buffer, e savedElement) {
 	font, ok := fontFaces[e.FontFamily]
 	if !ok {
-		panic("font family outside the text probe")
+		panic(logging.Diagnostic("font family outside the text probe"))
 	}
 	if e.fontCSS != "" {
 		font.name = e.fontCSS
@@ -190,7 +191,7 @@ func paintText(paint *strings.Builder, e savedElement) {
 	paint.WriteString("</g>")
 }
 
-func paintShape(paint *strings.Builder, e savedElement) {
+func paintShape(paint *bytes.Buffer, e savedElement) {
 	options, dashes := roughStyle(e)
 	g := rough.NewGenerator(nil, &rough.Surface{Width: e.Width, Height: e.Height})
 	var d rough.Drawable
@@ -220,7 +221,7 @@ func paintShape(paint *strings.Builder, e savedElement) {
 		d = g.Path(fmt.Sprintf("M %g %g L %g %g C %g %g %g %g %g %g L %g %g C %g %g %g %g %g %g L %g %g C 0 %g 0 %g %g %g L %g %g C %g 0 %g 0 %g %g",
 			cx+x, y, w-x, cy-y, w, cy, w, cy, w-x, cy+y, cx+x, h-y, cx, h, cx, h, cx-x, h-y, x, cy+y, cy, cy, x, cy-y, cx-x, y, cx, cx, cx+x, y), options)
 	default:
-		panic("element is outside the fixture subset")
+		panic(logging.Diagnostic("element is outside the fixture subset"))
 	}
 	fmt.Fprintf(paint, `<g transform="translate(%g %g) rotate(%g %g %g)">`,
 		e.X, e.Y, e.Angle*180/math.Pi, e.Width/2, e.Height/2)
@@ -289,7 +290,7 @@ func effectiveRoughness(e savedElement) float64 {
 
 func dist(a, b rough.Point) float64 { return math.Hypot(b[0]-a[0], b[1]-a[1]) }
 
-func paintPaths(paint *strings.Builder, paths []rough.PathInfo, opacity float64, dashes string) {
+func paintPaths(paint *bytes.Buffer, paths []rough.PathInfo, opacity float64, dashes string) {
 	for i, p := range paths {
 		if p.Pattern != nil {
 			// The dependency represents a filled curved shape as a clip

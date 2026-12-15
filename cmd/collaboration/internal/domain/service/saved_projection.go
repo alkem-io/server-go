@@ -49,19 +49,19 @@ func (s savedProjection) load(ctx context.Context, id model.DocumentID, kind mod
 	}
 	snapshot, err := s.checkpoints.LoadCheckpoint(ctx, backend.DocumentID(id))
 	if errors.Is(err, persistence.ErrNotFound) || errors.Is(err, persistence.ErrCorrupt) {
-		return model.Metadata{}, nil, fmt.Errorf("%w: %w", ErrSavedContent, err)
+		return meta, nil, fmt.Errorf("%w: %w", ErrSavedContent, err)
 	}
 	if err != nil {
-		return model.Metadata{}, nil, err
+		return meta, nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return model.Metadata{}, nil, err
+		return meta, nil, err
 	}
 	if !withinDocBytes(len(snapshot.Update), s.maxBytes) {
-		return model.Metadata{}, nil, logging.Diagnostic("saved checkpoint exceeded byte limit").Annotate(ErrSavedContent)
+		return meta, nil, logging.Diagnostic("saved checkpoint exceeded byte limit").Annotate(ErrSavedContent)
 	}
 	if snapshot.Encoding != persistence.EncodingV2 || len(snapshot.Update) == 0 {
-		return model.Metadata{}, nil, logging.Diagnostic("saved checkpoint has no V2 update").Annotate(ErrSavedContent)
+		return meta, nil, logging.Diagnostic("saved checkpoint has no V2 update").Annotate(ErrSavedContent)
 	}
 	return meta, snapshot.Update, nil
 }

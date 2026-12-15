@@ -5,12 +5,14 @@ package whiteboardrender
 // saved-mode options (finished, round caps, no taper, ease-out sine).
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"slices"
-	"strings"
 
 	rough "github.com/d2lang/rough-go"
+
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 type vec = rough.Point
@@ -152,10 +154,10 @@ func sweep(center, p vec, angle float64, divisions int, includeFirst, includeLas
 	return out
 }
 
-func paintFreehand(paint *strings.Builder, e savedElement) {
+func paintFreehand(paint *bytes.Buffer, e savedElement) {
 	out := freehandOutline(e)
 	if len(out) == 0 {
-		panic("invalid saved freehand outline")
+		panic(logging.Diagnostic("invalid saved freehand outline"))
 	}
 
 	l, t, r, b := pointBounds(e.Points)

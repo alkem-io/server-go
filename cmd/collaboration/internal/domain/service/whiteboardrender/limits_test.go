@@ -8,9 +8,11 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"io/fs"
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -49,60 +51,89 @@ func TestAssetSVGRejectsUnsupportedAndExternalReferencesBeforeRendering(t *testi
 	}
 }
 
-func TestAssetByteAndPixelBoundsAndDuplicateDecode(t *testing.T) {
+func TestLargeAssetDownscalesAndDuplicateReusesThePreparedImage(t *testing.T) {
 	doc := yjs.NewDoc("asset-budget")
 	defer doc.Destroy()
 	files := doc.GetMap("files")
 	files.Set("a", "locator")
 	files.Set("b", "locator")
-	var tiny bytes.Buffer
-	if err := png.Encode(&tiny, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
+	var original bytes.Buffer
+	size := image.Pt(3000, 2000)
+	if err := png.Encode(&original, image.NewRGBA(image.Rectangle{Max: size})); err != nil {
 		t.Fatal(err)
 	}
 	calls := 0
-	a := assetImages{locations: files, pngs: make(map[string][]byte), load: func(_ context.Context, locator string, maxBytes int64) (string, []byte, error) {
+	a := assetImages{locations: files, images: make(map[string]preparedAsset), loader: make(boardImages), load: func(_ context.Context, locator string, maxBytes int64) (string, []byte, error) {
 		calls++
-		if locator != "locator" || maxBytes != maxAssetBytes {
+		if locator != "locator" || maxBytes != maxSourceBytes {
 			t.Fatalf("unexpected asset request: %s, %d", locator, maxBytes)
 		}
-		return "image/png", tiny.Bytes(), nil
+		return "image/png", original.Bytes(), nil
 	}}
-	if _, err := a.get(t.Context(), "a"); err != nil {
-		t.Fatal(err)
+	first, err := a.get(t.Context(), "a")
+	if err != nil || first.size != size {
+		t.Fatalf("lost original geometry: %+v, %v", first, err)
 	}
-	if _, err := a.get(t.Context(), "b"); err != nil || calls != 1 || a.pixels != 6 {
-		t.Fatalf("duplicate caused another decode or changed budget: calls=%d pixels=%d err=%v", calls, a.pixels, err)
+	second, err := a.get(t.Context(), "b")
+	if err != nil || first.key != second.key || calls != 1 {
+		t.Fatalf("duplicate loaded another image: %d, %v", calls, err)
 	}
-	files.Set("b", "other")
-	a.pixels = maxAssetPixels
-	if _, err := a.get(t.Context(), "b"); err == nil || calls != 1 {
-		t.Fatal("exhausted pixel budget fetched unrelated bytes")
+	cfg, err := png.DecodeConfig(bytes.NewReader(a.loader[first.key]))
+	if err != nil || cfg.Width != 1800 || cfg.Height != 1200 {
+		t.Fatalf("did not preserve downscaled proportions: %+v, %v", cfg, err)
 	}
-	a.pixels = 0
-	a.bytes = maxAssetBytes - 1
-	a.load = func(_ context.Context, _ string, maxBytes int64) (string, []byte, error) {
-		if maxBytes != 1 {
-			t.Fatalf("wrong remaining byte allowance: %d", maxBytes)
-		}
-		return "image/png", tiny.Bytes(), nil
-	}
-	if _, err := a.get(t.Context(), "b"); err == nil {
-		t.Fatal("oversized storage response was accepted")
-	}
-	if _, _, err := normalizeRaster(t.Context(), "image/png", tiny.Bytes(), 5); err == nil {
-		t.Fatal("asset was decoded despite exceeding remaining pixels")
-	}
-	if _, _, err := normalizeRaster(t.Context(), "image/jpeg", tiny.Bytes(), maxAssetPixels); err == nil {
+	if _, _, err := normalizeRaster(t.Context(), "image/jpeg", original.Bytes()); !errors.Is(err, ErrInvalidScene) {
 		t.Fatal("mismatched persisted MIME was accepted")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, err := normalizeAsset(ctx, nil, "image/png", tiny.Bytes(), maxAssetPixels); !errors.Is(err, context.Canceled) {
+	if _, _, err := normalizeAsset(ctx, nil, "image/png", original.Bytes()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("asset validation ignored cancellation: %v", err)
 	}
 }
 
-func TestBadSavedImageCannotReplaceEitherPreview(t *testing.T) {
+func TestDownscaledPhotosKeepTheirCropAndFlipInTheCompleteRender(t *testing.T) {
+	doc := yjs.NewDoc("large-cropped-images")
+	defer doc.Destroy()
+	var raw bytes.Buffer
+	photo := image.NewRGBA(image.Rect(0, 0, 3000, 2000))
+	draw.Draw(photo, image.Rect(0, 0, 750, 2000), image.NewUniform(color.RGBA{R: 255, A: 255}), image.Point{}, draw.Src)
+	draw.Draw(photo, image.Rect(750, 0, 3000, 2000), image.NewUniform(color.RGBA{B: 255, A: 255}), image.Point{}, draw.Src)
+	if err := png.Encode(&raw, photo); err != nil {
+		t.Fatal(err)
+	}
+	for i, x := range []float64{0, 180} {
+		key := strconv.Itoa(i)
+		doc.GetMap("files").Set(key, key)
+		addRenderElement(doc, map[string]any{
+			"id": key, "index": "a" + key, "type": "image", "fileId": key, "x": x,
+			"width": 150., "height": 100., "opacity": 100., "strokeColor": "transparent", "backgroundColor": "transparent",
+			"scale": yjs.ArrayAny{-1., 1.},
+			"crop":  yjs.MakeObject("x", 0., "y", 0., "width", 1500., "height", 1000., "naturalWidth", 3000., "naturalHeight", 2000.),
+		})
+	}
+	// This witness checks pixel fidelity under the race detector. The production entry point owns the deadline.
+	data, err := render(t.Context(), doc, nil, func(context.Context, string, int64) (string, []byte, error) {
+		return "image/png", raw.Bytes(), nil
+	}, sceneWidth, sceneHeight, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounds := output.Bounds()
+	for _, x := range []int{160, bounds.Dx() - 450} {
+		left, right := color.RGBAModel.Convert(output.At(x, bounds.Dy()/2)).(color.RGBA),
+			color.RGBAModel.Convert(output.At(x+280, bounds.Dy()/2)).(color.RGBA)
+		if left.B != 255 || left.R != 0 || right.R != 255 || right.B != 0 {
+			t.Fatalf("zoom and flip produced the wrong colors across the cropped image: %v, %v", left, right)
+		}
+	}
+}
+
+func TestBadSavedImageIsMarkedInPreviewsAndRefusedForSigning(t *testing.T) {
 	pixels := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	pixels.Set(0, 0, color.Black)
 	var pngData bytes.Buffer
@@ -140,8 +171,20 @@ func TestBadSavedImageCannotReplaceEitherPreview(t *testing.T) {
 				}
 				return "image/png", tc.data, nil
 			})
-			if err == nil || out != nil {
-				t.Fatalf("invalid asset returned a successful placeholder or partial image: %v", err)
+			if !errors.Is(err, ErrInvalidScene) || out != nil {
+				t.Fatalf("invalid image did not refuse the signing rendition: %v", err)
+			}
+			var reasons []error
+			out, err = RenderPreview(t.Context(), doc, nil, func(_ context.Context, _ string, _ int64) (string, []byte, error) {
+				return "image/png", tc.data, nil
+			}, func(err error) {
+				reasons = append(reasons, err)
+			})
+			if err != nil || len(reasons) != 1 {
+				t.Fatalf("preview did not recover with a reason: %v, %v", err, reasons)
+			}
+			if _, err := png.Decode(bytes.NewReader(out)); err != nil {
+				t.Fatalf("placeholder PNG is invalid: %v", err)
 			}
 		})
 	}
@@ -164,18 +207,15 @@ func TestAVIFCompatibleBrandUsesTheBoundedNativeDecoder(t *testing.T) {
 		if err != nil || len(source) < 20 || string(source[4:8]) != "ftyp" {
 			t.Fatal("missing valid AVIF fixture")
 		}
-		want, pixels, err := normalizeRaster(t.Context(), "image/avif", source, maxAssetPixels)
+		want, pixels, err := normalizeRaster(t.Context(), "image/avif", source)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// Change only the major brand, retaining the AVIF compatible brand.
 		copy(source[8:12], "mif1")
-		got, actual, err := normalizeRaster(t.Context(), "image/avif", source, pixels)
+		got, actual, err := normalizeRaster(t.Context(), "image/avif", source)
 		if err != nil || !bytes.Equal(got, want) || actual != pixels {
 			t.Fatalf("valid compatible-brand AVIF did not preserve its output: %v", err)
-		}
-		if _, _, err := normalizeRaster(t.Context(), "image/avif", source, pixels-1); err == nil {
-			t.Fatal("compatible-brand AVIF bypassed the pixel budget")
 		}
 		return
 	}

@@ -164,7 +164,7 @@ func TestInvalidSavedGeometryDoesNotReturnImages(t *testing.T) {
 			}
 			addRenderElement(doc, props)
 			out, err := Render(t.Context(), doc, nil)
-			if !errors.Is(err, errInvalidScene) || out != nil {
+			if !errors.Is(err, ErrInvalidScene) || out != nil {
 				t.Fatalf("invalid saved geometry returned output: %v", err)
 			}
 		})
@@ -299,7 +299,7 @@ func TestFrameOnlyCJKTitlesRenderDifferentGlyphs(t *testing.T) {
 		// this checks glyph selection, not the production request deadline.
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 		defer cancel()
-		out, err := render(ctx, doc, nil, nil, 500, 200)
+		out, err := render(ctx, doc, nil, nil, 500, 200, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

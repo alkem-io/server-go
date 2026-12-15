@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/port"
+	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/service/whiteboardrender"
 )
 
 type previewFilesFixture struct {
@@ -69,7 +70,7 @@ func TestSavedImageRendersOnlyFromVerifiedStorageBytes(t *testing.T) {
 		blob: encoded.Bytes(),
 	}
 	source := previewFileSource{files: fixture, bucket: bucket}
-	preview, err := renderBoardPreview(t.Context(), doc, source, nil)
+	preview, err := whiteboardrender.Render(t.Context(), doc, source.load)
 	if err != nil || !slices.Equal(fixture.hashes, []string{hash}) {
 		t.Fatalf("verified asset was not read once from storage: %v; reads=%v", err, fixture.hashes)
 	}
@@ -82,7 +83,7 @@ func TestSavedImageRendersOnlyFromVerifiedStorageBytes(t *testing.T) {
 		t.Fatalf("stored image did not render at the center: %v", got)
 	}
 	fixture.blob, fixture.err = nil, errors.New("asset storage unavailable")
-	preview, err = renderBoardPreview(t.Context(), doc, source, nil)
+	preview, err = whiteboardrender.Render(t.Context(), doc, source.load)
 	if !errors.Is(err, fixture.err) || preview != nil {
 		t.Fatalf("asset outage returned a partial preview or hid its cause: %v", err)
 	}

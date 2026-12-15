@@ -1624,6 +1624,7 @@ CREATE TABLE document (
   role               text NOT NULL DEFAULT 'content' CHECK (role IN ('content','response_default','standalone')), -- slot in a post, or standalone in a container
   content_file_id    uuid REFERENCES file(id) ON DELETE RESTRICT, -- current snapshot as a quota-counted file in the owner's bucket (yjs and wopi alike); NULL until first save; a referenced snapshot is never swept (RESTRICT surfaces any race as an error, not a null)
   preview_file_id    uuid REFERENCES file(id) ON DELETE RESTRICT,
+  preview_retry_at   timestamptz,                    -- NULL = eligible, infinity = refused until a new revision
   content_version    bigint NOT NULL DEFAULT 0,      -- 0 = body not yet seeded (editor waits; openDocument re-enqueues the seed); snapshot PUT is a compare-and-set on this value (If-Match → 409 + current)
   snapshot_version   bigint NOT NULL DEFAULT 0,
   settings           jsonb NOT NULL DEFAULT '{}',    -- {preview:{mode auto|custom|fixed, x,y,w,h}, original_mime}
@@ -1646,6 +1647,8 @@ CREATE INDEX idx_entity_mcp_document_oldest ON entity(updated_at,id) WHERE entit
 CREATE INDEX idx_profile_mcp_document_name ON profile(display_name,entity_id);
 CREATE INDEX idx_document_mcp_whiteboard_id ON document(id) WHERE doc_type='excalidraw';
 CREATE INDEX idx_document_content_file ON public.document(content_file_id) WHERE content_file_id IS NOT NULL;
+CREATE INDEX idx_document_missing_collaboration_preview ON document(preview_retry_at,id)
+ WHERE doc_type IN ('excalidraw','richtext') AND content_file_id IS NOT NULL AND preview_file_id IS NULL;
 CREATE INDEX idx_document_preview_file ON document(preview_file_id) WHERE preview_file_id IS NOT NULL;
 
 -- The file container issues and validates its own WOPI access tokens.

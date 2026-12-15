@@ -3122,6 +3122,7 @@ type Document struct {
 	WopiLockAcquiredAt *time.Time
 	UpdatedAt          time.Time
 	EntityType         AuthzEntityType
+	PreviewRetryAt     *time.Time
 }
 
 type EligibilityRule struct {

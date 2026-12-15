@@ -36,5 +36,6 @@ SELECT count(*)::bigint FROM doc
 -- name: ClearCollaborationPreview :exec
 -- A preview settings change detaches a whiteboard or memo preview. The offer after commit draws it again as a new file;
 -- the closing room's cleanup releases the old one.
-UPDATE document SET preview_file_id=NULL,updated_at=now()
-WHERE id=sqlc.arg(id)::uuid AND preview_file_id IS NOT NULL AND public.document_engine(doc_type)='yjs';
+UPDATE document SET preview_file_id=NULL,preview_retry_at=NULL,updated_at=now()
+WHERE id=sqlc.arg(id)::uuid AND public.document_engine(doc_type)='yjs'
+ AND (preview_file_id IS NOT NULL OR preview_retry_at IS NOT NULL);

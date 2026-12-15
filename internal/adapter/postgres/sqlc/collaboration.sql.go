@@ -87,9 +87,33 @@ func (q *Queries) CollaborativeFileOwner(ctx context.Context, file uuid.UUID) (u
 	return id, err
 }
 
+const DeferCollaborationPreview = `-- name: DeferCollaborationPreview :exec
+UPDATE document SET preview_retry_at=COALESCE($1::timestamptz, 'infinity'::timestamptz),updated_at=now()
+WHERE id=$2::uuid AND preview_file_id IS NULL
+ AND content_version=$3::bigint AND updated_at=$4::timestamptz
+`
+
+type DeferCollaborationPreviewParams struct {
+	RetryAt    *time.Time
+	ID         uuid.UUID
+	Version    int64
+	ObservedAt time.Time
+}
+
+func (q *Queries) DeferCollaborationPreview(ctx context.Context, arg DeferCollaborationPreviewParams) error {
+	_, err := q.db.Exec(ctx, DeferCollaborationPreview,
+		arg.RetryAt,
+		arg.ID,
+		arg.Version,
+		arg.ObservedAt,
+	)
+	return err
+}
+
 const MissingCollaborationPreviews = `-- name: MissingCollaborationPreviews :many
 SELECT id FROM document
-WHERE public.document_engine(doc_type)='yjs' AND content_file_id IS NOT NULL AND preview_file_id IS NULL
+WHERE doc_type IN ('excalidraw','richtext') AND content_file_id IS NOT NULL AND preview_file_id IS NULL
+ AND (preview_retry_at IS NULL OR preview_retry_at <= now())
 ORDER BY id
 `
 
@@ -115,7 +139,7 @@ func (q *Queries) MissingCollaborationPreviews(ctx context.Context) ([]uuid.UUID
 
 const SaveCollaborationDocument = `-- name: SaveCollaborationDocument :one
 WITH saved AS (
- UPDATE document SET content_version=$1::bigint,updated_at=now()
+ UPDATE document SET content_version=$1::bigint,preview_retry_at=NULL,updated_at=now()
  WHERE id=$2::uuid AND content_file_id IS NOT NULL RETURNING id
 )
 UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM saved) RETURNING parent_id
@@ -135,7 +159,7 @@ func (q *Queries) SaveCollaborationDocument(ctx context.Context, arg SaveCollabo
 
 const SetCollaborationPreview = `-- name: SetCollaborationPreview :execrows
 WITH saved AS (
- UPDATE document d SET preview_file_id=$1::uuid,updated_at=now()
+ UPDATE document d SET preview_file_id=$1::uuid,preview_retry_at=NULL,updated_at=now()
  WHERE d.id=$2::uuid AND d.preview_file_id IS NULL AND d.content_file_id=$3::uuid
   AND d.content_version=$4::bigint
   AND EXISTS(SELECT FROM file f WHERE f.id=d.content_file_id AND f.content_hash=$5::bytea)
