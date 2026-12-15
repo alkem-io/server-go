@@ -84,7 +84,7 @@ func (sc *SessionConfig) ClearCookie(w http.ResponseWriter, r *http.Request, nam
 // ExpireCookie expires every copy of the named cookie this host can hold: the
 // one at the configured domain and the host-only one.
 func (sc *SessionConfig) ExpireCookie(w http.ResponseWriter, name string) {
-	c := sc.SessionCookie("", -1)
+	c := sc.SessionCookie("", -1) //nolint:gosec // SessionCookie sets HttpOnly and SameSite; Secure is config-driven (dev=false)
 	c.Name = name
 	http.SetCookie(w, c)
 	sc.ExpireHostOnlyCookie(w, name)
@@ -108,7 +108,7 @@ func (sc *SessionConfig) ExpireHostOnlyCookie(w http.ResponseWriter, name string
 	if sc.CookieDomain == "" || name == "" {
 		return
 	}
-	c := sc.SessionCookie("", -1)
+	c := sc.SessionCookie("", -1) //nolint:gosec // SessionCookie sets HttpOnly and SameSite; Secure is config-driven (dev=false)
 	c.Name, c.Domain = name, ""
 	http.SetCookie(w, c)
 }
