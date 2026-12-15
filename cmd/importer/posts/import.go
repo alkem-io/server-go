@@ -267,8 +267,9 @@ func mintHandles(ctx context.Context, target pgx.Tx, posts []post, documents []d
 	}
 	var changed []uuid.UUID
 	for _, h := range proposal.Handles {
-		// A served legacy URL changes when the minted handle differs; a response wrapper had no served handle.
-		if h.Intent.EntityType == "post" && h.Intent.Source.Table != "contribution" && *h.Intent.MintInput != h.Handle {
+		// A served legacy URL changes when the minted handle differs; a response wrapper and a form response had none.
+		if h.Intent.EntityType == "post" && h.Intent.Source.Table != "contribution" && h.Intent.Source.Table != "form_response" &&
+			*h.Intent.MintInput != h.Handle {
 			changed = append(changed, h.Intent.EntityID)
 		}
 		*h.Intent.MintInput = h.Handle

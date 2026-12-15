@@ -242,6 +242,10 @@ func TestImporterPostKindsPublicCommand(t *testing.T) {
 	q(`SELECT display_name FROM profile WHERE entity_id=$1`, []any{response}, &responseTitle)
 	require.Equal(t, "Response", responseTitle)
 	require.Equal(t, []uuid.UUID{response}, report.Counts["PST11/profile_generated"].AlteredIDs)
+	var responseHandle string
+	q(`SELECT coalesce(handle,'') FROM entity WHERE id=$1`, []any{response}, &responseHandle)
+	require.Equal(t, "response", responseHandle, "a form response is minted a handle from its generated name (alkem-io/alkemio#2265)")
+	require.NotContains(t, report.Counts["PST01/served_url"].AlteredIDs, response, "a form response had no served legacy URL")
 	require.EqualValues(t, 3, report.Counts["PST10/votes"].Written, "one label per selected option")
 	require.Equal(t, []uuid.UUID{expired}, report.Counts["FIL03"].Refusals["not_signed/expired"].IDs)
 }
