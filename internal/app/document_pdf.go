@@ -65,11 +65,11 @@ func (s *DocumentPDFService) Download(ctx context.Context, id uuid.UUID, now tim
 	return body, cmp.Or(slug, "memo") + "-" + now.UTC().Format(time.DateOnly) + ".pdf", err
 }
 
-// Render is the document's PDF now: a PDF's stored bytes unchanged, an Office document converted by Collabora, a whiteboard's saved
-// scene through collab; a memo's path is not built yet.
-func (s *DocumentPDFService) Render(ctx context.Context, id uuid.UUID) (io.ReadCloser, error) {
+// Render returns the document's PDF and whether it is the unchanged stored source.
+func (s *DocumentPDFService) Render(ctx context.Context, id uuid.UUID) (io.ReadCloser, bool, error) {
 	source, err := s.Repository.DocumentPDFSource(ctx, id)
-	return s.render(ctx, id, source, err)
+	body, err := s.render(ctx, id, source, err)
+	return body, source.DocType == "pdf", err
 }
 
 func (s *DocumentPDFService) render(ctx context.Context, id uuid.UUID, source DocumentPDFSource, err error) (io.ReadCloser, error) {

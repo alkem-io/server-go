@@ -52,7 +52,12 @@ func documentDownloadRoute(public chi.Router, pdfs *app.DocumentPDFService) {
 // unknown or unreadable, 503 with legacy's Retry-After a path or provider that cannot answer, its cause logged.
 func pdfFailure(ctx context.Context, w http.ResponseWriter, err error) {
 	var invalid *app.ValidationError
+	var signing app.PDFSigningRefusal
 	switch {
+	case errors.As(err, &signing):
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": string(signing), "message": signing.Error()})
 	case errors.As(err, &invalid):
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnprocessableEntity)
