@@ -69,27 +69,64 @@ func ingestionType(p AgentPersona, sourceType string) (string, error) {
 	return "", &ValidationError{Code: "KNOWLEDGE_REFRESH_UNSUPPORTED_ENGINE", Message: "This contributor engine does not support knowledge refresh.", Cause: domain.ErrInvalid}
 }
 
-func refreshContributorKnowledge(ctx context.Context, tx CreationTx, agent uuid.UUID) error {
-	p, err := tx.ReadAgentPersona(ctx, agent)
+func (s Creation) refreshContributorKnowledge(ctx context.Context, agent uuid.UUID) error {
+	var job VCIngestionJob
+	err := s.Repo.WithCreation(ctx, func(ctx context.Context, tx CreationTx) error {
+		var err error
+		job, err = prepareKnowledgeRefresh(ctx, tx, agent)
+		if err != nil || job.Type == "space" {
+			return err
+		}
+		return tx.QueueAgentKnowledge(ctx, agent, job)
+	})
+	if err != nil || job.Type != "space" {
+		return err
+	}
+	if s.Posts == nil {
+		return domain.ErrUnavailable
+	}
+	// An identity is fixed for the lifetime of a database transaction. Release the
+	// manager transaction before the anonymous read so admission holds only one connection.
+	public := WithActor(ctx, ActorContext{Anonymous: true})
+	_, err = s.Posts.Read(public, PostFilter{Parent: job.SourceID, Order: "MANUAL"}, 1, nil, nil, PostReadFields{ParentOnly: true, Selected: []string{}})
+	if errors.Is(err, domain.ErrForbidden) || errors.Is(err, domain.ErrNotFound) {
+		return &ValidationError{Code: "KNOWLEDGE_REFRESH_PUBLIC_SPACE_REQUIRED", Message: "Choose a public space or write knowledge for this contributor.", Cause: domain.ErrInvalid}
+	}
 	if err != nil {
 		return err
+	}
+	return s.Repo.WithCreation(ctx, func(ctx context.Context, tx CreationTx) error {
+		current, err := prepareKnowledgeRefresh(ctx, tx, agent)
+		if err != nil {
+			return err
+		}
+		if !current.Equal(job) {
+			return domain.ErrConflict
+		}
+		return tx.QueueAgentKnowledge(ctx, agent, current)
+	})
+}
+
+func prepareKnowledgeRefresh(ctx context.Context, tx CreationTx, agent uuid.UUID) (VCIngestionJob, error) {
+	if err := requireDemands(ctx, tx.PostCreation(), agent, "UPDATE"); err != nil {
+		return VCIngestionJob{}, err
+	}
+	p, err := tx.ReadAgentPersona(ctx, agent)
+	if err != nil {
+		return VCIngestionJob{}, err
 	}
 	var sourceType string
 	if sourceID := p.EffectiveKnowledge(); sourceID != nil {
 		if err := contributorKnowledge(ctx, tx, agent, *sourceID); err != nil {
-			return err
+			return VCIngestionJob{}, err
 		}
 		source, err := tx.Entities().FindByID(ctx, *sourceID)
 		if err != nil {
-			return err
+			return VCIngestionJob{}, err
 		}
 		sourceType = string(source.Type)
 	}
-	job, err := ingestionJob(p, sourceType)
-	if err != nil {
-		return err
-	}
-	return tx.QueueAgentKnowledge(ctx, agent, job)
+	return ingestionJob(p, sourceType)
 }
 
 type VCIngestionInput struct {
