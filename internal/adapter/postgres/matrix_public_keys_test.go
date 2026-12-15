@@ -164,6 +164,11 @@ func TestMatrixSignaturesUploadAddsOnlyTheCallingDevicesOwnSignatures(t *testing
 		owner, device, signed, viewer, device, viewerKeys), call(http.MethodPost, "keys/query", query, "Bearer reader", http.StatusOK))
 	foreign := fmt.Sprintf(`{%q:{%q:%s}}`, owner, device, matrixDeviceKeys(owner, device, `"ed25519:reader":"readerSignature"`))
 	require.JSONEq(t, `{"failures":{}}`, call(http.MethodPost, "keys/signatures/upload", foreign, "Bearer reader", http.StatusOK))
+	older := strings.Replace(matrixDeviceKeys(owner, device, `"ed25519:native-writer-device":"staleSignature","ed25519:ssk":"staleCrossSignature"`),
+		`"publicKey"`, `"olderPublicKey"`, 1)
+	require.JSONEq(t, fmt.Sprintf(`{"failures":{%q:{%q:{"errcode":"M_INVALID_SIGNATURE","error":"the signed object differs from the uploaded device keys"}}}}`, owner, device),
+		call(http.MethodPost, "keys/signatures/upload", fmt.Sprintf(`{%q:{%q:%s}}`, owner, device, older), "Bearer uploader", http.StatusOK))
+	require.JSONEq(t, signed, storedMatrixDeviceKeys(t, f, f.actor), "signatures over an older key object never touch the stored keys")
 	call(http.MethodPost, "keys/signatures/upload", fmt.Sprintf(`{%q:{%q:{"signatures":{},"unsigned":{}}}}`, owner, device), "Bearer uploader", http.StatusBadRequest)
 	call(http.MethodPost, "keys/signatures/upload", `[]`, "Bearer uploader", http.StatusBadRequest)
 	call(http.MethodPost, "keys/signatures/upload", upload, "", http.StatusUnauthorized)

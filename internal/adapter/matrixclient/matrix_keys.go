@@ -187,6 +187,7 @@ func (h *KeyRoutes) signatures(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, BadJSON("invalid signatures upload"))
 		return
 	}
+	failures := map[string]any{}
 	user := h.IDs.User(session.ActorID)
 	if raw, own := upload[user][session.DeviceID]; own {
 		var signed deviceKeys
@@ -194,18 +195,25 @@ func (h *KeyRoutes) signatures(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, BadJSON("invalid device signatures"))
 			return
 		}
-		if err := h.addSignatures(ctx, session, signed.Signatures[user]); err != nil {
+		added, err := h.addSignatures(ctx, session, signed)
+		if err != nil {
 			WriteError(w, messageError(ctx, h.Logger, err))
 			return
 		}
+		if !added {
+			failures[user] = map[string]any{session.DeviceID: map[string]string{
+				"errcode": "M_INVALID_SIGNATURE", "error": "the signed object differs from the uploaded device keys"}}
+		}
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"failures": map[string]any{}})
+	WriteJSON(w, http.StatusOK, map[string]any{"failures": failures})
 }
 
-func (h *KeyRoutes) addSignatures(ctx context.Context, session Session, signatures map[string]string) error {
+// addSignatures merges signed's signatures into the calling device's stored keys only when signed is that stored
+// object apart from its signatures, as the Matrix specification requires; otherwise it reports false and changes nothing.
+func (h *KeyRoutes) addSignatures(ctx context.Context, session Session, signed deviceKeys) (bool, error) {
 	rows, err := h.Directory.ReadMatrixDevicePublicKeys(ctx, []uuid.UUID{session.ActorID})
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, row := range rows {
 		if row.Device != session.DeviceID {
@@ -213,11 +221,15 @@ func (h *KeyRoutes) addSignatures(ctx context.Context, session Session, signatur
 		}
 		var stored deviceKeys
 		if err := json.Unmarshal(row.Value, &stored); err != nil {
-			return err
+			return false, err
 		}
-		maps.Copy(stored.Signatures[stored.User], signatures)
+		if stored.User != signed.User || stored.Device != signed.Device || !slices.Equal(stored.Algorithms, signed.Algorithms) ||
+			!maps.Equal(stored.Keys, signed.Keys) {
+			return false, nil
+		}
+		maps.Copy(stored.Signatures[stored.User], signed.Signatures[stored.User])
 		value, _ := json.Marshal(stored)
-		return h.Directory.SetMatrixDevicePublicKey(ctx, value)
+		return true, h.Directory.SetMatrixDevicePublicKey(ctx, value)
 	}
-	return nil
+	return false, nil
 }
