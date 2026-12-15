@@ -52,7 +52,7 @@ WITH cleared AS (
     AND jsonb_strip_nulls(to_jsonb(p)-ARRAY['entity_id','display_name','updated_at'])='{}'::jsonb
   RETURNING p.entity_id
 ), renamed AS (
-  INSERT INTO profile(entity_id,display_name) SELECT sqlc.arg(room_id)::uuid,sqlc.arg(name)::text WHERE sqlc.arg(name)::text<>''
+  INSERT INTO profile(entity_id,entity_type,display_name) SELECT sqlc.arg(room_id)::uuid,'room',sqlc.arg(name)::text WHERE sqlc.arg(name)::text<>''
   ON CONFLICT (entity_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=now()
   RETURNING entity_id
 ), touched AS (

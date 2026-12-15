@@ -1569,7 +1569,7 @@ func convRoom(t *testing.T, pool *pgxpool.Pool, member, peer uuid.UUID, direct b
 			if _, err := tx.Exec(ctx, `INSERT INTO room(id,kind) VALUES($1,'group')`, room); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO profile(entity_id,display_name) VALUES($1,'Cut 1 probe')`, room); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO profile(entity_id,entity_type,display_name) VALUES($1,'room','Cut 1 probe')`, room); err != nil {
 				return err
 			}
 		}

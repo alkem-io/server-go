@@ -19,7 +19,7 @@ FROM profile WHERE entity_id = $1
 
 type GetProfileByEntityIDRow struct {
 	EntityID    uuid.UUID
-	DisplayName string
+	DisplayName *string
 	Tagline     *string
 	Description *string
 	Location    []byte

@@ -86,15 +86,25 @@ func TestConversationCreationCommitsCanonicalPairAndRoles(t *testing.T) {
 func TestConversationCreationFactoryStillRequiresUserProfile(t *testing.T) {
 	pool := testkit.RegistryDatabase(t)
 	creator, _, _ := creationTestActors(t, pool)
-	err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `SELECT create_entity_with_profile('user', platform_id(), $1, NULL, p_created_by => $2)`,
-			"missing-profile-"+uuid.NewString(), creator)
-		return err
-	})
-	var pgErr *pgconn.PgError
-	require.ErrorAs(t, err, &pgErr)
-	require.Equal(t, "23502", pgErr.Code)
-	require.Equal(t, "display_name", pgErr.ColumnName)
+	refused := func(statement string, args ...any) *pgconn.PgError {
+		t.Helper()
+		err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), statement, args...)
+			return err
+		})
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, err, &pgErr)
+		return pgErr
+	}
+	// Only a room may have no name.
+	pgErr := refused(`SELECT create_entity_with_profile('user', platform_id(), $1, NULL, p_tagline => 'Tagline', p_created_by => $2)`,
+		"missing-profile-"+uuid.NewString(), creator)
+	require.Equal(t, "23514", pgErr.Code)
+	require.Equal(t, "ck_profile_display_name_required", pgErr.ConstraintName)
+	// A profile's entity type is its entity's.
+	pgErr = refused(`UPDATE profile SET entity_type='room',display_name=NULL,updated_at=now() WHERE entity_id=$1`, creator)
+	require.Equal(t, "23503", pgErr.Code)
+	require.Equal(t, "profile_entity_id_entity_type_fkey", pgErr.ConstraintName)
 }
 
 func TestConversationCreationAllowsOneDirectRoomPerPair(t *testing.T) {

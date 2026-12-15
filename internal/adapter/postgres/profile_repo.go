@@ -13,7 +13,10 @@ import (
 type profileRepo struct{ s *Store }
 
 func profileFromRow(r sqlc.GetProfileByEntityIDRow) (*profile.Profile, error) {
-	p := &profile.Profile{EntityID: r.EntityID, DisplayName: r.DisplayName, Tagline: r.Tagline, Description: r.Description, UpdatedAt: r.UpdatedAt}
+	p := &profile.Profile{EntityID: r.EntityID, Tagline: r.Tagline, Description: r.Description, UpdatedAt: r.UpdatedAt}
+	if r.DisplayName != nil { // an unnamed room
+		p.DisplayName = *r.DisplayName
+	}
 	if len(r.Location) > 0 {
 		if err := json.Unmarshal(r.Location, &p.Location); err != nil {
 			return nil, err
