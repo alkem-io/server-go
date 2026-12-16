@@ -72,16 +72,18 @@ func (r eventRender) record(room uuid.UUID, rec app.MessageRecord) (map[string]a
 }
 
 type nativePayload struct {
-	FallingBack   *bool           `json:"is_falling_back"`
-	Body          string          `json:"body"`
-	Format        string          `json:"format"`
-	FormattedBody string          `json:"formatted_body"`
-	MediaType     string          `json:"media_type"`
-	Key           string          `json:"key"`
-	Reason        string          `json:"reason"`
-	Membership    string          `json:"membership"`
-	Mentions      *nativeMentions `json:"mentions"`
-	NewMentions   *nativeMentions `json:"new_mentions"`
+	FallingBack   *bool                      `json:"is_falling_back"`
+	Body          string                     `json:"body"`
+	TextType      string                     `json:"text_type"`
+	Format        string                     `json:"format"`
+	FormattedBody string                     `json:"formatted_body"`
+	MediaType     string                     `json:"media_type"`
+	Key           string                     `json:"key"`
+	Reason        string                     `json:"reason"`
+	Membership    string                     `json:"membership"`
+	Mentions      *nativeMentions            `json:"mentions"`
+	NewMentions   *nativeMentions            `json:"new_mentions"`
+	Extra         map[string]json.RawMessage `json:"extra"`
 }
 
 // nativeMentions is the declared mention set (D3-A text/media/replace): mentioned actors and the room mention.
@@ -143,13 +145,13 @@ func (e Envelopes) content(rec app.MessageRecord) (string, map[string]any, error
 		}
 		return typ, c, nil
 	}
-	c := textContent("m.text", p)
+	c := textContent("m.text", p, p.Extra)
 	e.addMentions(c, p.Mentions)
 	if rec.Kind == "media" {
 		c["msgtype"] = mediaMsgTypes[p.MediaType]
 		if m := rec.Media; m != nil {
 			c["url"] = e.IDs.Media(m.LocatorID) // M7 serves the admitted locator.
-			c["info"] = mediaInfo(*m)
+			c["info"] = mediaInfo(*m, p.Extra["info"])
 			// FC6: readers see the attachment's name, in body when the sender typed no caption.
 			if m.DisplayName != "" {
 				c["filename"] = m.DisplayName
@@ -166,10 +168,13 @@ func (e Envelopes) content(rec app.MessageRecord) (string, map[string]any, error
 	return typ, c, nil
 }
 
-// mediaInfo is a media event's info from the file's canonical facts only: its MIME type, size and
-// the dimensions recorded at ingest.
-func mediaInfo(m app.MessageFileView) map[string]any {
-	info := map[string]any{"mimetype": m.MimeType, "size": m.Size}
+// mediaInfo is a media event's info: the keys its sender kept, under the file's canonical facts: its MIME type, size
+// and the dimensions recorded at ingest.
+func mediaInfo(m app.MessageFileView, kept json.RawMessage) map[string]any {
+	var sent map[string]json.RawMessage
+	_ = json.Unmarshal(kept, &sent) // Core wrote it; absent when the sender kept no info keys
+	info := keptContent(sent)
+	info["mimetype"], info["size"] = m.MimeType, m.Size
 	var dims struct {
 		Width  int `json:"imageWidth"`
 		Height int `json:"imageHeight"`
@@ -191,14 +196,16 @@ func (e Envelopes) addMentions(content map[string]any, m *nativeMentions) {
 func relationContent(kind, target string, p nativePayload) map[string]any {
 	switch kind {
 	case "reaction":
-		return map[string]any{"m.relates_to": map[string]any{"rel_type": "m.annotation", "event_id": target, "key": p.Key}}
+		c := keptContent(p.Extra)
+		c["m.relates_to"] = map[string]any{"rel_type": "m.annotation", "event_id": target, "key": p.Key}
+		return c
 	case "replace":
-		c := textContent("m.text", p)
+		c := textContent("m.text", p, nil)
 		c["body"] = "* " + p.Body
 		if p.Format == "html" {
 			c["formatted_body"] = "* " + p.FormattedBody
 		}
-		c["m.new_content"] = textContent("m.text", p)
+		c["m.new_content"] = textContent("m.text", p, p.Extra) // an edit's kept keys are those of its m.new_content
 		c["m.relates_to"] = map[string]any{"rel_type": "m.replace", "event_id": target}
 		return c
 	}
@@ -209,10 +216,23 @@ func relationContent(kind, target string, p nativePayload) map[string]any {
 	return c
 }
 
-func textContent(msgtype string, p nativePayload) map[string]any {
-	c := map[string]any{"msgtype": msgtype, "body": p.Body}
+func textContent(msgtype string, p nativePayload, kept map[string]json.RawMessage) map[string]any {
+	c := keptContent(kept)
+	c["msgtype"], c["body"] = msgtype, p.Body
+	if p.TextType != "" { // emote or notice, stored without the wire's m. prefix
+		c["msgtype"] = "m." + p.TextType
+	}
 	if p.Format == "html" {
 		c["format"], c["formatted_body"] = "org.matrix.custom.html", p.FormattedBody
+	}
+	return c
+}
+
+// keptContent starts a content object from the keys its sender kept, so every key Core writes after it takes precedence.
+func keptContent(kept map[string]json.RawMessage) map[string]any {
+	c := make(map[string]any, len(kept)+4)
+	for key, value := range kept {
+		c[key] = value
 	}
 	return c
 }
