@@ -22,6 +22,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/adapter/kratos"
+	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	redisadapter "github.com/alkem-io/server-go/internal/adapter/redis"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
@@ -30,7 +31,7 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-func TestSecondFactorResetCutsOnlyFirstPartySessionsOverHTTP(t *testing.T) {
+func TestSecondFactorResetCutsEverySignInOverHTTP(t *testing.T) {
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	memberID, unaffectedID := uuid.New(), uuid.New()
@@ -88,10 +89,25 @@ func TestSecondFactorResetCutsOnlyFirstPartySessionsOverHTTP(t *testing.T) {
 	oldPlatform := bearer(f.member, memberID, platformClient, before)
 	oldExternal := bearer(f.member, memberID, "third-party-fixture", before)
 	platformWithoutProof := bearer(f.member, memberID, platformClient, time.Time{})
+	grant := &resetMatrixGrant{}
+	matrix, err := matrixclient.NewGateway(&matrixclient.SessionAuth{Resolver: middleware.NewSessionResolver(authConfig)},
+		&matrixclient.Auth{Provider: grant, Grants: grant, Resolve: authConfig.Resolve, Logger: zap.NewNop()}, "https://platform.test")
+	require.NoError(t, err)
+	matrixAdmit := func(actor, identity uuid.UUID, signedIn time.Time, status int) {
+		t.Helper()
+		grant.principal = app.MatrixPrincipal{RequesterID: actor, EffectiveID: actor, DeviceID: "DEVICE", ClientID: "element-web",
+			Subject: identity, ConsentRequestID: uuid.New(), AuthenticatedAt: signedIn.Unix()}
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client/v3/account/whoami", nil)
+		req.Header.Set("Authorization", "Bearer matrix-fixture")
+		res := httptest.NewRecorder()
+		matrix.Admit(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), false).ServeHTTP(res, req)
+		require.Equal(t, status, res.Code, res.Body.String())
+	}
 	admit("", oldCookie, http.StatusNoContent)
 	admit(oldPlatform, nil, http.StatusNoContent)
 	admit(platformWithoutProof, nil, http.StatusNoContent)
 	admit(oldExternal, nil, http.StatusNoContent)
+	matrixAdmit(f.member, memberID, before, http.StatusNoContent)
 
 	operator := app.WithActor(ctx, app.ActorContext{Requester: f.admin, Effective: f.admin})
 	var cutoff time.Time
@@ -104,12 +120,35 @@ func TestSecondFactorResetCutsOnlyFirstPartySessionsOverHTTP(t *testing.T) {
 	admit(oldPlatform, nil, http.StatusUnauthorized)
 	admit(platformWithoutProof, nil, http.StatusUnauthorized)
 	admit(bearer(f.member, memberID, platformClient, cutoff.Truncate(time.Second)), nil, http.StatusUnauthorized)
-	admit(oldExternal, nil, http.StatusNoContent)
+	admit(oldExternal, nil, http.StatusUnauthorized)
 	admit("", cookie(f.outsider, unaffectedID, before), http.StatusNoContent)
 	admit(bearer(f.outsider, unaffectedID, platformClient, before), nil, http.StatusNoContent)
 	fresh := cutoff.Truncate(time.Second).Add(time.Second)
 	admit("", cookie(f.member, memberID, fresh), http.StatusNoContent)
 	admit(bearer(f.member, memberID, platformClient, fresh), nil, http.StatusNoContent)
+	admit(bearer(f.member, memberID, "third-party-fixture", fresh), nil, http.StatusNoContent)
+	matrixAdmit(f.member, memberID, before, http.StatusUnauthorized)
+	matrixAdmit(f.member, memberID, fresh, http.StatusNoContent)
+
+	// A restored account keeps its parking cutoff; a Matrix grant from after it is admitted, an older one is not.
+	_, err = f.pool.Exec(ctx, `UPDATE identity_binding SET sessions_not_before=$2 WHERE actor_id=$1`, f.outsider, issued.Add(-30*time.Minute))
+	require.NoError(t, err)
+	matrixAdmit(f.outsider, unaffectedID, issued.Add(-time.Minute), http.StatusNoContent)
+	matrixAdmit(f.outsider, unaffectedID, before, http.StatusUnauthorized)
+}
+
+// resetMatrixGrant is the provider's answer for one live Matrix device grant.
+type resetMatrixGrant struct{ principal app.MatrixPrincipal }
+
+func (g *resetMatrixGrant) Authenticate(context.Context, string) (*app.MatrixPrincipal, error) {
+	p := g.principal
+	return &p, nil
+}
+
+func (g *resetMatrixGrant) DeviceGrant(context.Context, uuid.UUID, string) (*app.DeviceGrant, error) {
+	p := g.principal
+	return &app.DeviceGrant{DeviceGrantRef: app.DeviceGrantRef{ClientID: p.ClientID, ConsentRequestID: p.ConsentRequestID},
+		RequesterID: p.RequesterID, EffectiveID: p.EffectiveID, Subject: p.Subject, DeviceID: p.DeviceID, State: app.DeviceGrantLive}, nil
 }
 
 func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {

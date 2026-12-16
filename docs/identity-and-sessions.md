@@ -80,9 +80,9 @@ All are registered in `internal/adapter/http/router.go`.
 | `POST /api/oidc/revoke` | An OAuth2 client, through the gateway | Token revocation (see [Token revocation](#token-revocation)). Mounted when `HYDRA_PUBLIC_INTERNAL_URL` is set. |
 | `GET /_matrix/client/v1/auth_metadata` | Matrix clients | OAuth2 discovery metadata for Matrix clients. |
 
-Consent for a client that receives `alkemio_actor_id` requires the Kratos identity to be linked to an actor. Login for Core’s web client also checks that the linked actor is active (see [Linking an identity to a user](#linking-an-identity-to-a-user)).
+Consent for a client that receives `alkemio_actor_id` requires the Kratos identity to be linked to an actor. Login for Core’s web client and for the Matrix device clients also admits the linked actor (see [Linking an identity to a user](#linking-an-identity-to-a-user) and [Admission](#admission)). Every grant carries the original sign-in instant in its access token (`alkemio_authenticated_at`).
 
-The token hook answers `204` to keep the token's claims, `200` with replacement claims, or `403` to deny the exchange. On refresh it verifies the Hydra registration. Core’s clients must still match their declaration and consent rule. A grant that carries an actor ID also requires current actor admission. If the linked actor has changed, the hook reissues the claims with the current actor ID.
+The token hook answers `204` to keep the token's claims, `200` with replacement claims, or `403` to deny the exchange. On refresh it verifies the Hydra registration. Core’s clients must still match their declaration and consent rule. A grant that carries an actor ID or a Matrix device, and any grant of a deployment-managed client whose subject is linked to an actor, also requires current actor admission at its original sign-in instant. If the linked actor has changed, the hook reissues the claims with the current actor ID.
 
 The gateway does not route `/api/oidc/hook` from the public side. Hydra calls it directly on the private network.
 
@@ -179,7 +179,7 @@ One chain resolves the actor for every entry point (`internal/adapter/http/middl
 
 A credential that is present but invalid is never downgraded to anonymous. The one exception is a correctly signed session cookie whose record has expired from Redis: it is treated as no cookie, so the request continues to steps 2 and 3.
 
-After a credential verifies, the actor resolver (`internal/app/actor.go`) admits the actor against the database: the actor must exist and be active, the identity link must not be retired, and the authentication must not predate a cutoff recorded on the link. It also evaluates the second-factor rule.
+After a credential verifies, the actor resolver (`internal/app/actor.go`) admits the actor against the database: the actor must exist and be active, the identity link must not be retired, and the authentication must not predate a cutoff recorded on the link. Parking the account records one cutoff. A support reset of the second factor records another, which applies to every client's original sign-in instant; once it is set, a credential without that instant is refused. A Matrix request refused here answers `M_UNKNOWN_TOKEN`, so the app signs in again. It also evaluates the second-factor rule.
 
 | Outcome | Status | Error code |
 |---|---|---|

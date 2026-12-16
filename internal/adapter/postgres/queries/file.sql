@@ -734,7 +734,7 @@ RETURNING f.id AS file_id;
 
 -- name: OfficePreviewTarget :one
 -- One Office document owns the source. Only an automatic preview is eligible for background rendering.
-SELECT d.id,d.content_file_id::uuid AS source_id,f.bucket_id,d.preview_file_id,d.updated_at,
+SELECT d.id,d.content_file_id::uuid AS source_id,f.bucket_id,d.preview_file_id,d.content_version,
  f.content_hash AS source_hash,COALESCE(p.content_hash,''::bytea) AS preview_hash,f.mime
 FROM document d JOIN file f ON f.id=d.content_file_id
 LEFT JOIN file p ON p.id=d.preview_file_id
@@ -750,12 +750,16 @@ WHERE public.document_engine(d.doc_type)='wopi' AND d.preview_file_id IS NULL
 ORDER BY d.id;
 
 -- name: SetOfficePreview :execrows
--- The source and document revision still match the render. The preview write maintains the document timestamp and leaves
--- its content version unchanged. A settings write moves the date before writing the settings in that transaction.
+-- The rendered source is still the content, the preview is still automatic and nothing replaced it meanwhile. Other writes
+-- to the document, such as a post adopting it, leave the render valid. The version is the document row's own check: a save
+-- committed while this write waits bumps it, and the hash covers the repairs that change the bytes without it.
 UPDATE document d SET preview_file_id=sqlc.arg(new_preview)::uuid,updated_at=now()
-WHERE d.id=sqlc.arg(document)::uuid AND d.content_file_id=sqlc.arg(source_id)::uuid AND d.updated_at=sqlc.arg(observed_at)::timestamptz
+WHERE d.id=sqlc.arg(document)::uuid AND d.content_file_id=sqlc.arg(source_id)::uuid
+ AND d.content_version=sqlc.arg(content_version)::bigint
  AND d.preview_file_id IS NOT DISTINCT FROM sqlc.narg(old_preview)::uuid
- AND EXISTS (SELECT FROM file f WHERE f.id=d.content_file_id AND f.content_hash=sqlc.arg(source_hash)::bytea);
+ AND EXISTS (SELECT FROM file f WHERE f.id=d.content_file_id AND f.content_hash=sqlc.arg(source_hash)::bytea)
+ AND COALESCE((SELECT a.value->>'mode' FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+  WHERE a.entity_id=d.id AND t.namespace='core' AND t.name='preview_settings'),'auto')='auto';
 
 -- name: FileRepairSnapshots :many
 SELECT d.id AS owner,d.doc_type::text AS kind,d.content_version,f.id AS file,f.bucket_id AS bucket,
