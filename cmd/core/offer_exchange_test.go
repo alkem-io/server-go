@@ -165,7 +165,22 @@ func TestOfferExchangeUsesDeclaredRoleAndGuestSession(t *testing.T) {
 	require.Empty(t, revokeErrors)
 	require.Equal(t, "CANCELLED", revoked.RevokeOffer.Request.State)
 	require.Equal(t, f.whiteboard, revoked.RevokeOffer.Node.ID)
+	const revokedFacts = `SELECT count(*) FROM outbox WHERE kind='membership.offer_revoked.v1' AND aggregate_id=$1`
+	var facts, retired int
+	require.NoError(t, f.pool.QueryRow(ctx, revokedFacts, f.whiteboard).Scan(&facts))
+	require.Equal(t, 1, facts)
+	var factOffer uuid.UUID
+	var subjects []uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (payload->>'offer_id')::uuid,
+	  ARRAY(SELECT jsonb_array_elements_text(payload->'refs'->'subjects')::uuid)
+	  FROM outbox WHERE kind='membership.offer_revoked.v1' AND aggregate_id=$1`, f.whiteboard).Scan(&factOffer, &subjects))
+	require.Equal(t, offer.ID, factOffer)
+	require.Equal(t, []uuid.UUID{f.whiteboard}, subjects)
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM credential WHERE granted_via=$1`, offer.ID).Scan(&retired))
+	require.Zero(t, retired)
 	require.Equal(t, []string{"VALIDATION"}, f.call(t, f.admin, revoke, revokeVars, nil))
+	require.NoError(t, f.pool.QueryRow(ctx, revokedFacts, f.whiteboard).Scan(&facts))
+	require.Equal(t, 1, facts, "a refused revoke records no fact")
 	refused, _ = postOffer(t, handler, body, nil)
 	require.Equal(t, http.StatusNotFound, refused.Code)
 	malformed, _ := postOffer(t, handler, `{"token":"invalid"}`, nil)

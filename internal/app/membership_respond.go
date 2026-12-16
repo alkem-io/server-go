@@ -192,6 +192,20 @@ func settle(ctx context.Context, tx MembershipTx, request *MembershipRequestReco
 	if err := tx.RetireRequestGrants(ctx, request.ID); err != nil {
 		return err
 	}
+	if request.Kind == "membership_offer" {
+		// Collaboration ends the live sessions on the offered resource that lost access with the retired grants.
+		type refs struct {
+			Subjects [1]uuid.UUID `json:"subjects"`
+		}
+		payload, err := json.Marshal(struct {
+			OfferID uuid.UUID `json:"offer_id"`
+			Refs    refs      `json:"refs"`
+		}{OfferID: request.ID, Refs: refs{Subjects: [1]uuid.UUID{request.Resource}}})
+		if err != nil {
+			return err
+		}
+		return tx.Enqueue(ctx, []kind.OutboxEvent{{Kind: "membership.offer_revoked.v1", AggregateID: request.Resource, Payload: payload}})
+	}
 	if request.Actor == nil || (request.Kind != "membership_application" && request.Kind != "membership_invitation") {
 		return nil
 	}
