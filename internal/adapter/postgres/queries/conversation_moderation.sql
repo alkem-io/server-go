@@ -45,8 +45,9 @@ SELECT EXISTS(
 )::boolean AS can_grant;
 
 -- name: RenameGroupConversation :exec
+-- An empty name clears it; the group keeps its topic and photo.
 WITH renamed AS (
-  INSERT INTO profile(entity_id,display_name) VALUES(sqlc.arg(room_id)::uuid,sqlc.arg(name)::text)
+  INSERT INTO profile(entity_id,entity_type,display_name) VALUES(sqlc.arg(room_id)::uuid,'room',NULLIF(sqlc.arg(name)::text,''))
   ON CONFLICT (entity_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=now()
   RETURNING entity_id
 )

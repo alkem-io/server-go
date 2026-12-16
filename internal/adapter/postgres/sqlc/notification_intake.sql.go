@@ -227,7 +227,7 @@ func (q *Queries) NotificationEventPurposes(ctx context.Context, sourceKind stri
 }
 
 const NotificationFaceValues = `-- name: NotificationFaceValues :many
-SELECT e.id,e.entity_type::text AS type,p.display_name,COALESCE(u.first_name,'')::text AS first_name,COALESCE(u.email,'')::text AS email
+SELECT e.id,e.entity_type::text AS type,p.display_name::text AS display_name,COALESCE(u.first_name,'')::text AS first_name,COALESCE(u.email,'')::text AS email
 FROM entity e JOIN profile p ON p.entity_id=e.id LEFT JOIN "user" u ON u.id=e.id
 WHERE e.id=ANY($1::uuid[]) AND NOT EXISTS (SELECT FROM parked_actor a WHERE a.id=e.id)
 `

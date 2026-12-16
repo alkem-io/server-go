@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -54,7 +55,7 @@ func (h *StateHandler) receipt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	typ := PathParam(r, "receiptType")
-	if typ != "m.read" && typ != "m.read.private" {
+	if !slices.Contains(receiptTypes[:], typ) {
 		WriteError(w, InvalidParam("unsupported receipt type"))
 		return
 	}
@@ -69,6 +70,12 @@ func (h *StateHandler) receipt(w http.ResponseWriter, r *http.Request) {
 	fields, err := app.DecodeStrictJSON(body, &content, "thread_id")
 	if err != nil || string(fields["thread_id"]) == "null" {
 		WriteError(w, BadJSON("invalid receipt content"))
+		return
+	}
+	// m.fully_read is the read marker, not a threaded receipt: Synapse refuses a thread_id with it and stores it
+	// as read_markers does (element-hq/synapse cb05963f, synapse/rest/client/receipts.py:108-113 and 127-133).
+	if typ == "m.fully_read" && content.ThreadID != nil {
+		WriteError(w, InvalidParam("thread_id is not compatible with m.fully_read receipts"))
 		return
 	}
 	category, err := h.receiptCategory(content.ThreadID)

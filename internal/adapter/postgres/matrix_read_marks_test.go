@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -173,4 +174,100 @@ func TestMatrixReadMarkersPersistAtomicallyThroughHTTP(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, request(author, http.MethodGet, markerURL(author), "").Code, "room peers cannot infer the private marker")
 	require.Equal(t, http.StatusNotFound, request(outsider, http.MethodGet, markerURL(outsider), "").Code, "unreadable and unset markers give the same response")
 	require.Equal(t, http.StatusForbidden, request(author, http.MethodGet, markerURL(viewer), "").Code)
+}
+
+func TestMatrixFullyReadReceiptSyncsAsReadMarkersDo(t *testing.T) {
+	ctx := t.Context()
+	pool := testkit.RegistryDatabase(t)
+	store := registeredStore(t, pgscope.New(pool))
+	author, viewer, _ := creationTestActors(t, pool)
+	conversations := app.ConversationService{Rooms: store}
+	room, err := conversations.CreateConversation(conversationCreateActor(ctx, author),
+		app.CreateConversationInput{Direct: true, Invitees: []uuid.UUID{viewer}})
+	require.NoError(t, err)
+	appendText := func(timestamp int64) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,$2,id,$3,'{"body":"message","refs":{"actors":[],"subjects":[]}}'
+ FROM attribute_type WHERE namespace='native' AND kind='message' AND name='text' RETURNING id`, room, timestamp, author).Scan(&id))
+		return id
+	}
+	first, second := appendText(1), appendText(2)
+
+	controls, kinds, err := store.MatrixReadMarks(conversationCreateActor(ctx, author))
+	require.NoError(t, err)
+	ids := matrixclient.MatrixIDs{Server: "test.invalid"}
+	tokens, err := matrixclient.NewSyncTokens(make([]byte, 32))
+	require.NoError(t, err)
+	handler := &matrixclient.StateHandler{Messages: &app.NativeMessageService{Controls: controls}, ReceiptKinds: kinds,
+		IDs: ids, Logger: zap.NewNop(), MaxRequestBytes: 1024}
+	sync := &matrixclient.SyncRoutes{Tokens: tokens, Logger: zap.NewNop(), Envelopes: matrixclient.Envelopes{IDs: ids}}
+	router := chi.NewRouter()
+	matrixclient.Mount(router, matrixclient.RouteGroup{
+		Authenticate: func(next http.Handler) http.Handler { return next },
+		Routes: func(r chi.Router) {
+			handler.ReadMarkerRoutes(r)
+			sync.ConversationStrictRoutes(store, nil)(r)
+		},
+	})
+	request := func(method, path, body string, status int) []byte {
+		t.Helper()
+		const device = "fixture-device"
+		requestCtx := app.WithActor(ctx, app.ActorContext{Requester: viewer, Effective: viewer})
+		identity := app.MessageIdentity{DeviceID: device, Transport: app.MessageTransportMatrix, Authority: app.MessageAuthorityPlatformSession}
+		requestCtx = app.WithMessageIdentity(requestCtx, identity)
+		requestCtx = matrixclient.WithSession(requestCtx, matrixclient.Session{ActorID: viewer, DeviceID: device, Authority: identity.Authority})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequestWithContext(requestCtx, method, "/_matrix/client/v3"+path, strings.NewReader(body)))
+		require.Equal(t, status, w.Code, w.Body.String())
+		return w.Body.Bytes()
+	}
+	roomPath := "/rooms/" + url.PathEscape(ids.Room(room))
+	next := ""
+	// pull is the next sync's m.fully_read account data event for the room.
+	pull := func() string {
+		t.Helper()
+		path := "/sync"
+		if next != "" {
+			path += "?since=" + url.QueryEscape(next)
+		}
+		var body struct {
+			Next  string `json:"next_batch"`
+			Rooms struct {
+				Join map[string]struct {
+					AccountData struct{ Events []json.RawMessage } `json:"account_data"`
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(request(http.MethodGet, path, "", http.StatusOK), &body))
+		next = body.Next
+		for _, event := range body.Rooms.Join[ids.Room(room)].AccountData.Events {
+			if strings.Contains(string(event), `"m.fully_read"`) {
+				return string(event)
+			}
+		}
+		return ""
+	}
+	stored := func() string {
+		t.Helper()
+		var row string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT jsonb_build_array(state_key, relation_kind, sender_id, owner_actor_id,
+ reply_root_id, payload)::text FROM message WHERE scope_id=$1 AND relation_kind='fully_read'`, room).Scan(&row))
+		return row
+	}
+	marker := func(target uuid.UUID) string {
+		return fmt.Sprintf(`{"type":"m.fully_read","content":{"event_id":%q}}`, matrixclient.Event(target))
+	}
+
+	request(http.MethodPost, roomPath+"/read_markers", fmt.Sprintf(`{"m.fully_read":%q}`, matrixclient.Event(first)), http.StatusOK)
+	require.JSONEq(t, marker(first), pull())
+	viaReadMarkers := stored()
+
+	receipt := roomPath + "/receipt/m.fully_read/" + url.PathEscape(matrixclient.Event(second))
+	request(http.MethodPost, receipt, `{"thread_id":"main"}`, http.StatusBadRequest)
+	require.Empty(t, pull(), "a refused receipt changes nothing")
+	request(http.MethodPost, receipt, `{}`, http.StatusOK)
+	require.JSONEq(t, marker(second), pull(), "the next sync carries the marker the receipt set")
+	require.Equal(t, viaReadMarkers, stored(), "the receipt stores the row read_markers stores")
 }
