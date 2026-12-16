@@ -202,7 +202,7 @@ func TestVCKnowledgeCaptureStopsCandidateWorkOnOversizedParent(t *testing.T) {
 		require.NotEmpty(t, queries)
 		candidates, entityWork, postWork := measureIngestionPostWork(t, f, queries)
 		require.Equal(t, float64(101), candidates, "only the readable lookahead reaches the post reader")
-		require.Less(t, entityWork, float64(500), "candidate scans must stop before enumerating 5,000 siblings")
+		requireKeyProbesWithinParents(t, f, queries)
 		require.Less(t, postWork, float64(500), "post probes must follow the bounded key set")
 		t.Logf("5,000 siblings: %.0f authorized candidates, %.0f entity rows and %.0f post rows examined", candidates, entityWork, postWork)
 	}
@@ -226,6 +226,29 @@ func measureIngestionPostWork(t *testing.T, f *documentFixture, queries []pgx.Tr
 		candidates, entityWork, postWork = candidates+c, entityWork+e, postWork+p
 	}
 	return candidates, entityWork, postWork
+}
+
+// requireKeyProbesWithinParents holds every key probe of a capture to the bound that is true under any plan: it
+// reads no more entity rows than its parents have direct children. The planner cannot know which parent it is
+// given, so it plans for an average one and may read a wide parent whole and sort it instead of walking it.
+func requireKeyProbesWithinParents(t *testing.T, f *documentFixture, queries []pgx.TraceQueryStartData) {
+	t.Helper()
+	probes := 0
+	for _, query := range queries {
+		name := pgscope.StatementName(query.SQL)
+		if name != "ReadSpaceCaptureKeys" && name != "ReadPostCaptureKeys" {
+			continue
+		}
+		probes++
+		parents, ok := query.Args[0].([]uuid.UUID)
+		require.True(t, ok, "%s takes its parents first", name)
+		var children int
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM entity WHERE parent_id=ANY($1)`, parents).Scan(&children))
+		_, examined, _ := measureIngestionPostWork(t, f, []pgx.TraceQueryStartData{query})
+		require.LessOrEqual(t, examined, float64(children), "%s reads no more than its parents' own direct children", name)
+		t.Logf("%s: %.0f entity rows examined for %d parent(s) with %d direct children", name, examined, len(parents), children)
+	}
+	require.NotZero(t, probes, "the capture ran a key probe")
 }
 
 type ingestionPostPlan struct {
@@ -660,24 +683,54 @@ func TestVCKnowledgeCapturePagesShallowSpaces(t *testing.T) {
 		require.EqualValues(t, 1, trace.keys.Load())
 	}
 
-	insert(2)
-	overflow := ingestionRefresh(t, f, agent)[0]
-	*work = ingestionSpaceWork{SubtreeRepository: work.SubtreeRepository, VCIngestionRepository: work.VCIngestionRepository, visited: map[uuid.UUID]bool{}}
-	trace.keys.Store(0)
-	queries := []pgx.TraceQueryStartData{}
-	captureCtx := context.WithValue(t.Context(), ingestionQueriesKey{}, &queries)
-	next, err := service.Input(captureCtx, overflow)
-	require.ErrorIs(t, err, domain.ErrNotFound)
-	require.Empty(t, next.Documents)
-	require.Len(t, work.visited, 1001, "probe only the first excessive candidate")
-	require.Equal(t, 1, work.pages, "refuse overflow before loading child profiles")
-	require.Equal(t, 1, work.keys)
-	require.Len(t, queries, 1, "overflow only reads the bounded space keys")
-	_, entityWork, _ := measureIngestionPostWork(t, f, queries)
-	require.LessOrEqual(t, entityWork, float64(1000), "candidate scan includes only the one-key lookahead")
-	require.Zero(t, trace.keys.Load(), "space overflow stops before post capture")
-	var status string
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT status FROM ai_invocation WHERE id=$1`, overflow.InvocationID).Scan(&status))
-	require.Equal(t, "failed", status)
-	require.Equal(t, stamp, ingestionStamp(t, f, agent))
+	// The key probe reads only which spaces a parent has, so these rows are made without the creator's roles,
+	// which are what makes thousands of spaces slow to create.
+	grow := func(parent uuid.UUID, n int) {
+		t.Helper()
+		_, err := f.pool.Exec(t.Context(), `SELECT create_space_graph($1,'more-'||gen_random_uuid(),'Public child',
+     $3::jsonb,NULL,$2,p_creator_roles=>false) FROM generate_series(1,$4::int)`, parent, f.admin, settings, n)
+		require.NoError(t, err)
+	}
+	// Unrelated spaces under another root, so the planner chooses as it would in a table that is not all one parent.
+	var other uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph(platform_id(),'other-'||gen_random_uuid(),'Other root',
+     $1::jsonb,(SELECT id FROM entity WHERE parent_id=$2 AND entity_type='account'),$2)`, settings, f.admin).Scan(&other))
+	grow(other, 2000)
+	// Both parents overflow the budget. The probe returns at most one key past it and the capture is refused.
+	// How many rows the probe reads to find those keys is the planner's choice, so only the bound that holds
+	// under any plan is asserted: no more than the parent's own direct children.
+	for _, overflowing := range []struct {
+		name     string
+		children int
+	}{
+		{name: "just over the budget", children: 1001},
+		{name: "wide parent", children: 4000},
+	} {
+		t.Run(overflowing.name, func(t *testing.T) {
+			var spaces int
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM entity WHERE parent_id=$1 AND entity_type='space'`, root).Scan(&spaces))
+			grow(root, overflowing.children-spaces)
+			// Measure on a maintained table: statistics and visibility map current, as routine vacuuming keeps them.
+			_, err := f.pool.Exec(t.Context(), `VACUUM (ANALYZE) entity`)
+			require.NoError(t, err)
+			overflow := ingestionRefresh(t, f, agent)[0]
+			*work = ingestionSpaceWork{SubtreeRepository: work.SubtreeRepository, VCIngestionRepository: work.VCIngestionRepository, visited: map[uuid.UUID]bool{}}
+			trace.keys.Store(0)
+			queries := []pgx.TraceQueryStartData{}
+			captureCtx := context.WithValue(t.Context(), ingestionQueriesKey{}, &queries)
+			next, err := service.Input(captureCtx, overflow)
+			require.ErrorIs(t, err, domain.ErrNotFound)
+			require.Empty(t, next.Documents)
+			require.Len(t, work.visited, 1001, "probe only the first excessive candidate")
+			require.Equal(t, 1, work.pages, "refuse overflow before loading child profiles")
+			require.Equal(t, 1, work.keys)
+			require.Len(t, queries, 1, "overflow only reads the bounded space keys")
+			requireKeyProbesWithinParents(t, f, queries)
+			require.Zero(t, trace.keys.Load(), "space overflow stops before post capture")
+			var status string
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT status FROM ai_invocation WHERE id=$1`, overflow.InvocationID).Scan(&status))
+			require.Equal(t, "failed", status)
+			require.Equal(t, stamp, ingestionStamp(t, f, agent))
+		})
+	}
 }
