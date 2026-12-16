@@ -69,7 +69,7 @@ The seed declares these families:
 |---|---|
 | Activity | `activity.calendar.event.created.v1`, `activity.callout.link.added.v1`, `activity.discussion.comment.v1`, `activity.memo.created.v1`, `activity.post.comment.v1`, `activity.subspace.created.v1`, `activity.update.sent.v1`, `activity.whiteboard.created.v1`, `activity.whiteboard.content.modified.v1`, `activity.whiteboard.framing.content.modified.v1` |
 | Content | `post.published.v1`, `post.response.created.v1`, `post.changed.v1`, `post.poll_voted.v1`, `post.poll_edited.v1`, `post.reaction_added.v1`, `forum.discussion.created.v1` |
-| Membership | `member.joined.v1`, `membership.requested.v1`, `membership.decided.v1` |
+| Membership | `member.joined.v1`, `membership.requested.v1`, `membership.decided.v1`, `membership.offer_revoked.v1` |
 | Messaging | `chat.message.changed.v1`, `chat.message.text.changed.v1`, `contact.message.v1` |
 | Identity | `identity.registered.v1`, `identity.email_verified.v1`, `identity.email_changed.v1`, `identity.password_changed.v1`, `identity.second_factor_changed.v1`, `identity.user_profile_removed.v1`, `identity.deactivate.v1`, `identity.reactivate.v1`, `identity.delete.v1`, `identity.matrix_device.revoke.v1` |
 | Platform | `space.created.v1`, `platform.role.changed.v1`, `platform.settings.changed.v1`, `template.defaults_cleared.v1` |
