@@ -659,6 +659,56 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		require.NotEqual(t, reaction, convJSONString(t, restored["event_id"]))
 	})
 
+	t.Run("content keys Core does not read reach the other client as sent", func(t *testing.T) {
+		room := convRoom(t, pool, member, peer, false)
+		path := "/v3/rooms/" + url.PathEscape("!"+room.String()+":platform.test")
+		previews := `[{"matrix:matched_url":"https://example.com"}]`
+		// Element Web 1.12.37 bundles URL previews (MSC4095) into every message with a link, edits included.
+		link := `{"msgtype":"m.text","body":"see https://example.com for details","m.mentions":{},"m.url_previews":` + previews + `}`
+		id := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/link", link, memberCookie, http.StatusOK)["event_id"])
+		edit := fmt.Sprintf(`{"msgtype":"m.text","body":"* see https://example.com","m.new_content":{"msgtype":"m.text","body":"see https://example.com","m.mentions":{},"m.url_previews":%s},"m.mentions":{},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, previews, id)
+		editID := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/link-edit", edit, memberCookie, http.StatusOK)["event_id"])
+		var sent, edited struct {
+			Body       string          `json:"body"`
+			Previews   json.RawMessage `json:"m.url_previews"`
+			NewContent struct {
+				Previews json.RawMessage `json:"m.url_previews"`
+			} `json:"m.new_content"`
+		}
+		require.NoError(t, json.Unmarshal(request(t, "GET", path+"/event/"+url.PathEscape(id), "", peerCookie, http.StatusOK)["content"], &sent))
+		require.Equal(t, "see https://example.com for details", sent.Body)
+		require.JSONEq(t, previews, string(sent.Previews))
+		require.NoError(t, json.Unmarshal(request(t, "GET", path+"/event/"+url.PathEscape(editID), "", peerCookie, http.StatusOK)["content"], &edited))
+		require.JSONEq(t, previews, string(edited.NewContent.Previews))
+		require.Nil(t, edited.Previews, "the edit's fallback carries no keys of its own")
+		// A custom emoji reaction (MSC4027) keeps its shortcode.
+		emoji := fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":%q,"key":"mxc://platform.test/party"},"com.beeper.reaction.shortcode":":party:"}`, id)
+		reaction := convJSONString(t, request(t, "PUT", path+"/send/m.reaction/emoji", emoji, peerCookie, http.StatusOK)["event_id"])
+		var reacted map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(request(t, "GET", path+"/event/"+url.PathEscape(reaction), "", memberCookie, http.StatusOK)["content"], &reacted))
+		require.JSONEq(t, `":party:"`, string(reacted["com.beeper.reaction.shortcode"]))
+		// Element sends /me as m.emote, its edit included; bots send m.notice.
+		emote := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/emote", `{"msgtype":"m.emote","body":"waves","m.mentions":{}}`, memberCookie, http.StatusOK)["event_id"])
+		notice := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/notice", `{"msgtype":"m.notice","body":"Build passed"}`, memberCookie, http.StatusOK)["event_id"])
+		emoteEdit := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/emote-edit", fmt.Sprintf(`{"msgtype":"m.emote","body":"* waves again","m.new_content":{"msgtype":"m.emote","body":"waves again","m.mentions":{}},"m.mentions":{},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, emote), memberCookie, http.StatusOK)["event_id"])
+		msgtype := func(event string) (string, string) {
+			var typed struct {
+				MsgType    string `json:"msgtype"`
+				NewContent struct {
+					MsgType string `json:"msgtype"`
+				} `json:"m.new_content"`
+			}
+			require.NoError(t, json.Unmarshal(request(t, "GET", path+"/event/"+url.PathEscape(event), "", peerCookie, http.StatusOK)["content"], &typed))
+			return typed.MsgType, typed.NewContent.MsgType
+		}
+		got, _ := msgtype(emote)
+		require.Equal(t, "m.emote", got)
+		got, _ = msgtype(notice)
+		require.Equal(t, "m.notice", got)
+		got, replaced := msgtype(emoteEdit)
+		require.Equal(t, [2]string{"m.emote", "m.emote"}, [2]string{got, replaced})
+	})
+
 	t.Run("redaction keeps the room summary current", func(t *testing.T) {
 		room := convRoom(t, pool, member, peer, false)
 		path := "/v3/rooms/" + url.PathEscape("!"+room.String()+":platform.test")
