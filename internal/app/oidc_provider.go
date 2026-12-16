@@ -197,7 +197,6 @@ type OAuthClientID string
 
 // OIDCProvider serves Hydra's challenges and the client broker.
 type OIDCProvider struct {
-	BFFClientID    OAuthClientID
 	Hydra          HydraAdmin
 	Sessions       identity.Sessions
 	Identities     identity.Provider
@@ -281,9 +280,7 @@ func (s *OIDCProvider) loginActor(ctx context.Context, sess *identity.Session) (
 
 func (s *OIDCProvider) acceptLiveLogin(ctx context.Context, challenge string, lr *HydraLoginRequest, row *OIDCClientRow, sess *identity.Session) (string, error) {
 	var proof *HydraLoginContext
-	actorClaim := slices.Contains(row.Claims, ClaimActorID)
-	var actor uuid.UUID
-	if actorClaim || row.Consent.DevicePrefix != "" {
+	if slices.Contains(row.Claims, ClaimActorID) || row.Consent.DevicePrefix != "" {
 		if s.Identity == nil {
 			return "", fmt.Errorf("login identity binding unavailable: %w", domain.ErrInvalid)
 		}
@@ -293,11 +290,8 @@ func (s *OIDCProvider) acceptLiveLogin(ctx context.Context, challenge string, lr
 		} else if err != nil {
 			return "", fmt.Errorf("login identity binding: %w", err)
 		}
-		actor = linked
-	}
-	if actorClaim {
 		proof = loginProof(sess)
-		if err := s.admitProviderAuthentication(ctx, actor, sess.IdentityID, proof.AuthenticatedAt, OAuthClientID(lr.Client.ClientID)); errors.Is(err, domain.ErrNotFound) {
+		if err := s.admitProviderAuthentication(ctx, linked, sess.IdentityID, proof.AuthenticatedAt); errors.Is(err, domain.ErrNotFound) {
 			if !lr.Skip {
 				back := s.LoginURL + "?login_challenge=" + url.QueryEscape(challenge)
 				return s.KratosLoginURL + "?refresh=true&return_to=" + url.QueryEscape(back), nil
@@ -329,17 +323,14 @@ func loginProof(sess *identity.Session) *HydraLoginContext {
 	return proof
 }
 
-func (s *OIDCProvider) admitProviderAuthentication(ctx context.Context, actor, subject uuid.UUID, seconds int64, clientID OAuthClientID) error {
+func (s *OIDCProvider) admitProviderAuthentication(ctx context.Context, actor, subject uuid.UUID, seconds int64) error {
 	if s.Admission == nil {
 		return fmt.Errorf("provider actor admission unavailable: %w", domain.ErrUnavailable)
 	}
 	authentication := SessionInfo{Authenticated: true}
 	if seconds > 0 {
 		issued := time.Unix(seconds, 0).UTC()
-		authentication.IssuedAt = &issued
-	}
-	if clientID == s.BFFClientID {
-		authentication.FirstPartyAuthAt = cmp.Or(authentication.IssuedAt, new(time.Time))
+		authentication.IssuedAt, authentication.SignedInAt = &issued, &issued
 	}
 	_, err := s.Admission.AdmitActor(WithActor(ctx, ActorContext{Requester: actor, Effective: actor, Authentication: authentication}), actor, &subject, false)
 	return err
@@ -493,7 +484,7 @@ func (s *OIDCProvider) Consent(ctx context.Context, challenge string, confirmed 
 	}
 
 	accept := HydraConsentAccept{GrantScope: grant, GrantAudience: row.Client.Audience, Remember: true, RememberFor: rememberFor,
-		Session: tokenClaims(claims, cr.ACR, device)}
+		Session: tokenClaims(claims, cr.ACR, device, cr.Context.AuthenticatedAt)}
 	if row.ConsentPage { // confirmed on every authorization, never remembered
 		accept.Remember, accept.RememberFor = false, 0
 	}
@@ -520,7 +511,7 @@ func (s *OIDCProvider) consentGrant(row *OIDCClientRow, cr *HydraConsentRequest)
 }
 
 // Hydra adds flow ACR to the ID token. Only the access token needs it stamped into its consent claims.
-func tokenClaims(claims map[string]any, acr string, device *DeviceGrant) HydraSessionIn {
+func tokenClaims(claims map[string]any, acr string, device *DeviceGrant, signedIn int64) HydraSessionIn {
 	id, access := claims, claims
 	if claims[ClaimActorID] == nil {
 		acr = ""
@@ -538,6 +529,9 @@ func tokenClaims(claims map[string]any, acr string, device *DeviceGrant) HydraSe
 	}
 	if device != nil {
 		access[ClaimConsentRequestID] = device.ConsentRequestID
+		if signedIn > 0 { // a support second-factor reset cuts off earlier sign-ins
+			access[ClaimAuthenticatedAt] = signedIn
+		}
 	}
 	return HydraSessionIn{AccessToken: access, IDToken: id}
 }

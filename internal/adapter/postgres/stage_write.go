@@ -41,7 +41,8 @@ func (r stageWrites) Placement(ctx context.Context, parent uuid.UUID) (app.Stage
 	if options.Move.Requires == "" || options.Move.Target != "self" && options.Move.Target != "stage_owner" {
 		return app.StagePlacement{}, domain.ErrInvalid
 	}
-	return app.StagePlacement{Owner: *row.OwnerEntityID, Set: row.ID, Target: options.Move.Target, Requires: options.Move.Requires}, nil
+	return app.StagePlacement{Owner: *row.OwnerEntityID, Set: row.ID, Target: options.Move.Target, Requires: options.Move.Requires,
+		Current: row.CurrentStageID}, nil
 }
 
 func (r stageWrites) Choices(ctx context.Context, set uuid.UUID) ([]app.ChoiceWriteValue, error) {
@@ -73,6 +74,10 @@ func (r stageWrites) UpdateChoice(ctx context.Context, in app.ChoiceWriteValue) 
 	}
 	return mapErr(r.q.UpdateWriteChoice(ctx, sqlc.UpdateWriteChoiceParams{ID: in.ID, Value: *value,
 		Description: description, Settings: settings}))
+}
+
+func (r stageWrites) VacateChoiceValues(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error {
+	return mapErr(r.q.VacateTemplateChoiceValues(ctx, sqlc.VacateTemplateChoiceValuesParams{Owner: set, Ids: ids}))
 }
 
 func (r stageWrites) PatchStage(ctx context.Context, id uuid.UUID, name, description *string, settings json.RawMessage, clearSidebar bool) error {

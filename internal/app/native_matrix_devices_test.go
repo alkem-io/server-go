@@ -48,7 +48,7 @@ func TestMatrixDeviceBrowserSessionUsesCurrentProviderProof(t *testing.T) {
 					admission := app.ActorFrom(ctx)
 					require.Equal(t, actor, admission.Requester)
 					require.True(t, admission.Authentication.AAL2)
-					require.Equal(t, &authenticatedAt, admission.Authentication.FirstPartyAuthAt)
+					require.Equal(t, &authenticatedAt, admission.Authentication.SignedInAt)
 					require.Equal(t, browser.Methods, admission.Authentication.AuthMethods)
 					require.Equal(t, 2, *admission.Authentication.SecondFactorWays)
 					return app.ActorContext{Requester: actor, Effective: actor, KratosID: subject}, tc.resolveErr

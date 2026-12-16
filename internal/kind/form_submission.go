@@ -214,7 +214,7 @@ func NormalizePostResponseDefaults(schemas *Schemas, name string, raw json.RawMe
 		return nil, err
 	}
 	if name == "form" {
-		return normalizeFormQuestions(raw)
+		return normalizeFormQuestions(raw, false)
 	}
 	return raw, nil
 }
@@ -222,16 +222,26 @@ func NormalizePostResponseDefaults(schemas *Schemas, name string, raw json.RawMe
 func normalizeFormDefinition(input ValidateInput) (Blueprint, error) {
 	return rewriteBlueprintRoot(input.Blueprint, "form", func(_ map[string]json.RawMessage, data map[string]json.RawMessage) error {
 		var err error
-		data["response_defaults"], err = normalizeFormQuestions(data["response_defaults"])
+		data["response_defaults"], err = normalizeFormQuestions(data["response_defaults"], input.Copy)
 		return err
 	})
 }
 
-func normalizeFormQuestions(raw json.RawMessage) (json.RawMessage, error) {
+func normalizeFormQuestions(raw json.RawMessage, copyDefinition bool) (json.RawMessage, error) {
 	var definition map[string]json.RawMessage
 	var questions []formQuestion
 	if json.Unmarshal(raw, &definition) != nil || json.Unmarshal(definition["questions"], &questions) != nil {
 		return nil, domain.ErrInvalid
+	}
+	for _, key := range []string{"title", "description"} { // trimmed, blank stored as none (legacy callout.form.service.ts:52-53)
+		var text string
+		if json.Unmarshal(definition[key], &text) != nil {
+			continue
+		}
+		delete(definition, key)
+		if text = strings.TrimSpace(text); text != "" {
+			definition[key], _ = json.Marshal(text)
+		}
 	}
 	seen := make(map[uuid.UUID]bool, len(questions))
 	for index := range questions {
@@ -250,6 +260,12 @@ func normalizeFormQuestions(raw json.RawMessage) (json.RawMessage, error) {
 		}
 		if err := normalizeFormOptions(question.Options); err != nil {
 			return nil, err
+		}
+		if copyDefinition {
+			question.ID = uuid.Must(uuid.NewV7())
+			for i := range question.Options {
+				question.Options[i].ID = uuid.Must(uuid.NewV7())
+			}
 		}
 	}
 	var err error

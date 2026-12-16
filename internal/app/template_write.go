@@ -45,7 +45,6 @@ type TemplateWriteRepository interface {
 	WireArtifactSources(context.Context, uuid.UUID, []uuid.UUID) (map[uuid.UUID]DocumentContentFile, uuid.UUID, error)
 	ReplaceTemplateSection(context.Context, uuid.UUID, uuid.UUID, AttributeInput, []LinkInput) error
 	TemplateOwnedChoiceSet(context.Context, uuid.UUID, string) (uuid.UUID, json.RawMessage, error)
-	VacateTemplateChoiceValues(context.Context, uuid.UUID, []uuid.UUID) error
 	GuidelineSection(context.Context, uuid.UUID) (AttributeInput, error)
 	ReplaceGuidelineSection(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, AttributeInput) error
 	UpdateTemplateMetadata(context.Context, TemplateMetadataUpdate) error
@@ -451,7 +450,7 @@ func applyTemplateChoices(ctx context.Context, tx Transaction, id uuid.UUID, pla
 		}
 	}
 	if len(plan.renamed) > 0 {
-		if err := tx.TemplateWrites().VacateTemplateChoiceValues(ctx, plan.set, plan.renamed); err != nil {
+		if err := stages.VacateChoiceValues(ctx, plan.set, plan.renamed); err != nil {
 			return err
 		}
 	}
