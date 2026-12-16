@@ -39,8 +39,8 @@ type MatrixPrincipal struct {
 	ConsentRequestID uuid.UUID
 }
 
-// DeviceGrantWriter is the consent handler's side of core/matrix_device: claim before the provider accepts, promote
-// after, and mark revoked once a revocation is confirmed. The declared SQL lifecycle guard admits every change; a
+// DeviceGrantWriter is the provider's side of core/matrix_device: claim at consent before the provider accepts,
+// promote at the authorization-code exchange, and mark revoked once a revocation is confirmed. The declared SQL lifecycle guard admits every change; a
 // device bound to another family is domain.ErrConflict.
 type DeviceGrantWriter interface {
 	DeviceGrants

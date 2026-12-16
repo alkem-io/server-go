@@ -33,7 +33,7 @@ func matrixDiscovery(cfg *config.Config, calling matrixclient.CallProtocol, ids 
 			r.Get("/.well-known/matrix/client", func(w http.ResponseWriter, _ *http.Request) {
 				discovery := map[string]any{
 					"m.homeserver":    map[string]string{"base_url": cfg.Matrix.PublicHomeserverURL},
-					"io.element.e2ee": map[string]bool{"force_disable": true},
+					"io.element.e2ee": map[string]bool{"default": false},
 				}
 				if calling.LiveKitServiceURL != "" {
 					discovery["org.matrix.msc4143.rtc_foci"] = calling.LiveKitTransports()

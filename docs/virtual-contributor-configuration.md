@@ -58,7 +58,7 @@ The schema also accepts the prior graph format. Partial updates to that legacy
 graph preserve omitted fields. Saving a complete graph replaces the previous graph
 when switching formats in either direction. A partial patch that would mix the two
 formats is refused. Apply migrations before restarting Core. The declaration update
-is migration `0009`.
+is migration `0014`.
 
 The worker must support typed nodes, conditional edges and the public workshop
 graph before enabling this configuration in the client. Verify the workshop over
@@ -69,7 +69,7 @@ version 1 ingestion commands and completion contract before a refresh can finish
 
 ## Refreshing knowledge
 
-Apply migrations through `0010` before starting Core. A manager queues a refresh through
+Apply migrations through `0015` before starting Core. A manager queues a refresh through
 the authenticated private API.
 
 ```graphql
