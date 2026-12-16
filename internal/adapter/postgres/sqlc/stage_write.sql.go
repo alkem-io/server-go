@@ -316,9 +316,10 @@ func (q *Queries) SelectStageForSpace(ctx context.Context, arg SelectStageForSpa
 
 const StageWriteSet = `-- name: StageWriteSet :one
 SELECT cs.id, cs.owner_entity_id, cs.settings, e.entity_type,
- s.current_stage_id,(e.entity_type='space' AND e.parent_id<>platform_id())::boolean AS subspace
+ s.current_stage_id,(e.entity_type='space' AND e.parent_id<>platform_id() AND t.settings->>'level' IS DISTINCT FROM '0')::boolean AS subspace
 FROM choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id
 JOIN entity e ON e.id=cs.owner_entity_id LEFT JOIN post p ON p.id=e.id LEFT JOIN space s ON s.id=e.id
+LEFT JOIN template t ON e.entity_type='space' AND t.id=e.parent_id
 WHERE a.namespace='core' AND a.name='stage' AND cs.name='default'
  AND (e.entity_type='space' OR p.content_kind='task_board')
  AND (cs.owner_entity_id=$1::uuid OR cs.id=(

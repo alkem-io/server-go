@@ -214,7 +214,7 @@ func NormalizePostResponseDefaults(schemas *Schemas, name string, raw json.RawMe
 		return nil, err
 	}
 	if name == "form" {
-		return normalizeFormQuestions(raw)
+		return normalizeFormQuestions(raw, false)
 	}
 	return raw, nil
 }
@@ -222,12 +222,12 @@ func NormalizePostResponseDefaults(schemas *Schemas, name string, raw json.RawMe
 func normalizeFormDefinition(input ValidateInput) (Blueprint, error) {
 	return rewriteBlueprintRoot(input.Blueprint, "form", func(_ map[string]json.RawMessage, data map[string]json.RawMessage) error {
 		var err error
-		data["response_defaults"], err = normalizeFormQuestions(data["response_defaults"])
+		data["response_defaults"], err = normalizeFormQuestions(data["response_defaults"], input.Copy)
 		return err
 	})
 }
 
-func normalizeFormQuestions(raw json.RawMessage) (json.RawMessage, error) {
+func normalizeFormQuestions(raw json.RawMessage, copyDefinition bool) (json.RawMessage, error) {
 	var definition map[string]json.RawMessage
 	var questions []formQuestion
 	if json.Unmarshal(raw, &definition) != nil || json.Unmarshal(definition["questions"], &questions) != nil {
@@ -250,6 +250,12 @@ func normalizeFormQuestions(raw json.RawMessage) (json.RawMessage, error) {
 		}
 		if err := normalizeFormOptions(question.Options); err != nil {
 			return nil, err
+		}
+		if copyDefinition {
+			question.ID = uuid.Must(uuid.NewV7())
+			for i := range question.Options {
+				question.Options[i].ID = uuid.Must(uuid.NewV7())
+			}
 		}
 	}
 	var err error

@@ -484,7 +484,7 @@ func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePo
 		return body, plan, decl, domain.ErrInvalid
 	}
 	normalized, err := kind.Post(name).Validate(ctx, kind.ValidateInput{
-		Operation: kind.OperationCreate, Blueprint: in.Blueprint, Options: decl.Options,
+		Operation: kind.OperationCreate, Blueprint: in.Blueprint, Options: decl.Options, Copy: source != nil,
 		Parent: &kind.Node{ID: in.Parent, EntityType: parent.Type, Kind: parent.Kind, Data: parent.ResponseDefaults},
 	})
 	if err != nil {
