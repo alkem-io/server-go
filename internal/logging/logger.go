@@ -311,8 +311,10 @@ func safeStringField(field zap.Field) bool {
 			"handoff_store_unavailable", "code_unknown_or_expired", "verifier_missing", "verifier_mismatch",
 			"empty", "too-long", "control-char", "has-scheme", "not-absolute-path", "protocol-relative",
 			"request_json_invalid", "request_body_unreadable", "variables_json_invalid", "extensions_json_invalid",
-			"unsupported_transport", "get_requires_query",
+			"unsupported_transport", "get_requires_query", "vc_capture_limit",
 		}, field.String)
+	case "limit":
+		return slices.Contains([]string{"candidate_budget", "per_parent_posts", "text_bytes"}, field.String)
 	default:
 		return false
 	}
