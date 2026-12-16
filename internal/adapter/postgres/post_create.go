@@ -344,7 +344,21 @@ func (r *postCreationRepository) copyTemplateChoices(ctx context.Context, sets [
 				values = append(values, app.ChoiceInput{Value: *c.Title, Description: c.Description, SortOrder: c.SortOrder, Settings: c.Settings})
 			}
 		}
-		stored, err := r.t.Graph().Choices(ctx, destination.ID, destination.Author, *sets[first].Name, sets[first].Value, values)
+		name, settings := *sets[first].Name, sets[first].Value
+		if name == "poll_option" {
+			var definition map[string]json.RawMessage
+			if err := json.Unmarshal(settings, &definition); err != nil {
+				return nil, err
+			}
+			delete(definition, "status")
+			delete(definition, "deadline")
+			var err error
+			settings, err = json.Marshal(definition)
+			if err != nil {
+				return nil, err
+			}
+		}
+		stored, err := r.t.Graph().Choices(ctx, destination.ID, destination.Author, name, settings, values)
 		if err != nil {
 			return nil, err
 		}

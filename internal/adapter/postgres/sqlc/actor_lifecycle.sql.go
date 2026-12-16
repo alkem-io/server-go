@@ -191,7 +191,8 @@ WITH action AS MATERIALIZED (
   WHEN r.kind='membership_application' THEN 'REJECT'
   ELSE 'CANCEL' END AS event
  FROM membership_request r
- WHERE r.actor_id=ANY($2::uuid[])
+ WHERE r.id=ANY(ARRAY(SELECT id FROM membership_request WHERE actor_id=ANY($2::uuid[])
+   UNION SELECT id FROM entity WHERE parent_id=ANY($2::uuid[]) AND entity_type='membership_request'))
   AND (NOT $1::boolean OR r.kind='membership_application')
 ), steps AS MATERIALIZED (
  SELECT a.id,a.state,a.event,t.to_state
@@ -220,7 +221,9 @@ type FinishParkingRequestsParams struct {
 	Contributor uuid.UUID
 }
 
-// Invitations and applications leave their actionable states by the declared transitions, with the fact and timestamps.
+// Invitations and applications leave their actionable states by the declared transitions, with the fact and timestamps:
+// the parked actors' own and those whose resource (the request's parent) is a parked actor (legacy
+// role.set.service.ts:255-273, from organization.service.ts:409).
 func (q *Queries) FinishParkingRequests(ctx context.Context, arg FinishParkingRequestsParams) error {
 	_, err := q.db.Exec(ctx, FinishParkingRequests, arg.Archive, arg.Actors, arg.Contributor)
 	return err
