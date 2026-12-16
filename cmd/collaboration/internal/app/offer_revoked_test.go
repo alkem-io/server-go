@@ -1,0 +1,154 @@
+package app
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/antst/go-yjs/protocol"
+	"github.com/coder/websocket"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/testkit"
+)
+
+// Revoking a board's offer ends the live session of the guest it admitted, over the WebSocket, with a terminal
+// forbidden session-end; the guest's later update reaches nobody. A member who also redeemed the offer keeps editing by
+// their own access under Core's real verdict, and a reader stays connected.
+func TestRevokedOfferEndsTheGuestsLiveSessionOverWebSocket(t *testing.T) {
+	ctx := t.Context()
+	pool := testkit.RegistryDatabase(t)
+	f := seedBoards(t, pool)
+	editorA, viewer, board := f.editorA, f.viewer, f.board
+	guest, verdicts := guestContributor(t, pool, f.space, board)
+	store, _, system := coreStore(t, pool)
+	var offer uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT r.id FROM membership_request r JOIN entity e ON e.id=r.id
+ WHERE r.kind='membership_offer' AND e.parent_id=$1`, board).Scan(&offer))
+	asEditor := app.WithActor(ctx, app.ActorContext{Requester: editorA, Effective: editorA})
+	_, err := app.OfferService{Repository: store, CoreServiceActor: system}.Exchange(asEditor, "", board)
+	require.NoError(t, err)
+	viaOffer := func() (n int) {
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM credential WHERE actor_id=$1 AND granted_via=$2`, editorA, offer).Scan(&n))
+		return n
+	}
+	require.Equal(t, 1, viaOffer(), "editorA also holds a role through the offer")
+	allowed := func(entity uuid.UUID, privilege string) bool {
+		ok, err := verdicts.Check(ctx, app.EntityAuthzCheckRequest{Entity: entity, Privilege: privilege, Actor: editorA})
+		require.NoError(t, err)
+		return ok
+	}
+	require.True(t, allowed(board, "READ"), "editorA reads the board by their own access")
+	require.True(t, allowed(board, "UPDATE_CONTENT"), "editorA edits the board by their own access")
+	require.True(t, allowed(offer, "DELETE"), "editorA, the board's creator, may revoke its offer")
+	attachContent(t, pool, board, editorA, 0)
+
+	core := authzStub(t, viewer, guest, verdicts, editorA)
+	collab, err := New(ctx, eventConfig(t, pool, core.URL), zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(collab.Close)
+	public := httptest.NewServer(collab.Handler)
+	t.Cleanup(public.Close)
+	relayOutbox(t, pool, store, system, board)
+
+	type socket struct {
+		conn     *websocket.Conn
+		controls chan model.ControlMessage
+		ended    atomic.Bool  // a session-end control arrived
+		syncs    atomic.Int32 // Yjs sync frames received: other members' updates
+		closed   chan error
+	}
+	dial := func(actor uuid.UUID) *socket {
+		conn, upgrade, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(public.URL, "http")+"/collab/"+board.String()+"?type=whiteboard",
+			&websocket.DialOptions{HTTPHeader: http.Header{"X-Alkemio-Actor-Id": {actor.String()}}})
+		require.NoError(t, err)
+		if upgrade.Body != nil {
+			require.NoError(t, upgrade.Body.Close())
+		}
+		s := &socket{conn: conn, controls: make(chan model.ControlMessage, 256), closed: make(chan error, 1)}
+		go func() {
+			for {
+				typ, frame, err := conn.Read(ctx)
+				if err != nil {
+					s.closed <- err
+					return
+				}
+				msgType, payload, err := protocol.ReadMessage(bytes.NewBuffer(frame))
+				if typ != websocket.MessageBinary || err != nil {
+					continue
+				}
+				switch model.WireMessageType(msgType) {
+				case model.WireSync:
+					s.syncs.Add(1)
+				case model.WireControl:
+					var control model.ControlMessage
+					if json.Unmarshal(payload, &control) != nil {
+						continue
+					}
+					if control.Kind == model.ControlSessionEnd {
+						s.ended.Store(true)
+					}
+					s.controls <- control
+				}
+			}
+		}()
+		return s
+	}
+	await := func(s *socket, kind model.ControlKind) model.ControlMessage {
+		t.Helper()
+		for deadline := time.After(10 * time.Second); ; {
+			select {
+			case got := <-s.controls:
+				if got.Kind == kind {
+					return got
+				}
+			case <-deadline:
+				t.Fatalf("no %s control", kind)
+			}
+		}
+	}
+	changeSaved := func(s *socket) {
+		t.Helper()
+		for len(s.controls) > 0 {
+			<-s.controls
+		}
+		require.NoError(t, writeBoardChange(t, s.conn))
+		await(s, model.ControlSaved)
+	}
+
+	visitor, editor, reader := dial(guest), dial(editorA), dial(viewer)
+	changeSaved(visitor)
+	changeSaved(editor)
+	_, err = (&app.MembershipService{Repository: store, Repo: store, Reader: store}).RevokeOffer(asEditor, offer)
+	require.NoError(t, err)
+
+	end := await(visitor, model.ControlSessionEnd)
+	require.Equal(t, model.CodeForbidden, end.Code)
+	require.Equal(t, model.ScopeMember, end.Scope)
+	require.Equal(t, model.DispositionTerminal, end.Disposition)
+	syncs := editor.syncs.Load()
+	_ = writeBoardChange(t, visitor.conn) // the room no longer holds the guest: the write fails or reaches nobody
+	select {
+	case err := <-visitor.closed:
+		require.Equal(t, websocket.StatusPolicyViolation, websocket.CloseStatus(err), "%v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the guest's socket was not closed")
+	}
+	require.Zero(t, viaOffer(), "the revoke retired editorA's offer-derived role")
+	changeSaved(editor)
+	require.Equal(t, syncs, editor.syncs.Load(), "the guest's late update reached editorA")
+	require.False(t, editor.ended.Load(), "editorA's session ended")
+	require.False(t, reader.ended.Load(), "the reader's session ended")
+	for _, s := range []*socket{editor, reader} {
+		_ = s.conn.Close(websocket.StatusNormalClosure, "")
+	}
+}

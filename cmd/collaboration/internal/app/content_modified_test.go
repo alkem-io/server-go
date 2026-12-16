@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,22 +51,12 @@ import (
 func TestWhiteboardContentModifiedActivityOverWebSocket(t *testing.T) {
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
-	dbURL, err := url.Parse(coreconfig.IntegrationDatabaseURL())
-	require.NoError(t, err)
-	dbURL.Path = "/" + pool.Config().ConnConfig.Database
 	f := seedBoards(t, pool)
 	editorA, editorB, viewer, space, board, framing, template := f.editorA, f.editorB, f.viewer, f.space, f.board, f.framing, f.template
 	guest, verdicts := guestContributor(t, pool, space, board)
 
 	core := authzStub(t, viewer, guest, verdicts)
-	cfg := standaloneConfig()
-	cfg.Limits.SaveDebounceMillis = 100
-	cfg.MetadataStore = config.MetadataStorePostgres
-	cfg.DB = coreconfig.DB{URL: dbURL.String(), TransactionTimeout: 10 * time.Second}
-	cfg.NATSURL = os.Getenv("NATS_URL")
-	cfg.AuthMode, cfg.AuthZMode, cfg.Auth.ActorIDHeader = config.AuthModeHeader, config.AuthZModeEval, "X-Alkemio-Actor-Id"
-	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: core.URL, BreakerFailureThreshold: 3, BreakerTimeoutSeconds: 5, BreakerHalfOpenMaxReqs: 1}
-	collab, err := New(ctx, cfg, zap.NewNop())
+	collab, err := New(ctx, eventConfig(t, pool, core.URL), zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(collab.Close)
 	public, private := httptest.NewServer(collab.Handler), httptest.NewServer(collab.MemoHandler)
@@ -113,18 +104,7 @@ func TestWhiteboardContentModifiedActivityOverWebSocket(t *testing.T) {
 			}
 		}
 	}
-	change := func(s socket) {
-		scene := ycrdt.NewDoc("editor")
-		defer scene.Destroy()
-		id := uuid.NewString()
-		element := ycrdt.NewYMap(nil)
-		scene.GetMap("elements").Set(id, element)
-		element.Set("id", id)
-		element.Set("type", "rectangle")
-		update, err := ycrdt.EncodeStateAsUpdate(scene, nil)
-		require.NoError(t, err)
-		require.NoError(t, s.conn.Write(ctx, websocket.MessageBinary, protocol.EncodeUpdate(update)))
-	}
+	change := func(s socket) { require.NoError(t, writeBoardChange(t, s.conn)) }
 	facts := func() (n int) {
 		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM outbox
  WHERE kind IN ('activity.whiteboard.content.modified.v1','activity.whiteboard.framing.content.modified.v1')`).Scan(&n))
@@ -188,6 +168,23 @@ func TestWhiteboardContentModifiedActivityOverWebSocket(t *testing.T) {
 	for _, s := range []socket{a, b, b2, reader, frame, defaults, visitor} {
 		_ = s.conn.Close(websocket.StatusNormalClosure, "")
 	}
+}
+
+// eventConfig runs collaboration on this database's PostgreSQL metadata and the test broker, with header identity, saves
+// debounced 100 ms and every verdict asked of the Core at coreURL.
+func eventConfig(t *testing.T, pool *pgxpool.Pool, coreURL string) *config.Config {
+	t.Helper()
+	dbURL, err := url.Parse(coreconfig.IntegrationDatabaseURL())
+	require.NoError(t, err)
+	dbURL.Path = "/" + pool.Config().ConnConfig.Database
+	cfg := standaloneConfig()
+	cfg.Limits.SaveDebounceMillis = 100
+	cfg.MetadataStore = config.MetadataStorePostgres
+	cfg.DB = coreconfig.DB{URL: dbURL.String(), TransactionTimeout: 10 * time.Second}
+	cfg.NATSURL = os.Getenv("NATS_URL")
+	cfg.AuthMode, cfg.AuthZMode, cfg.Auth.ActorIDHeader = config.AuthModeHeader, config.AuthZModeEval, "X-Alkemio-Actor-Id"
+	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: coreURL, BreakerFailureThreshold: 3, BreakerTimeoutSeconds: 5, BreakerHalfOpenMaxReqs: 1}
+	return cfg
 }
 
 type boardFixture struct{ editorA, editorB, viewer, space, board, framing, template uuid.UUID }
@@ -256,9 +253,24 @@ func seedBoards(t *testing.T, pool *pgxpool.Pool) (f boardFixture) {
 	return f
 }
 
+// writeBoardChange sends one new rectangle as a Yjs update, the change an editor's client makes.
+func writeBoardChange(t *testing.T, conn *websocket.Conn) error {
+	t.Helper()
+	scene := ycrdt.NewDoc("editor")
+	defer scene.Destroy()
+	id := uuid.NewString()
+	element := ycrdt.NewYMap(nil)
+	scene.GetMap("elements").Set(id, element)
+	element.Set("id", id)
+	element.Set("type", "rectangle")
+	update, err := ycrdt.EncodeStateAsUpdate(scene, nil)
+	require.NoError(t, err)
+	return conn.Write(t.Context(), websocket.MessageBinary, protocol.EncodeUpdate(update))
+}
+
 // authzStub answers core's /internal/authz/entity: every member reads, the editors also update, the viewer only reads,
-// and the guest gets core's own verdict on its guest-contributor credential.
-func authzStub(t *testing.T, viewer, guest uuid.UUID, verdicts *app.EntityAuthzCheckService) *httptest.Server {
+// and the guest and every real actor get core's own verdict on their credentials.
+func authzStub(t *testing.T, viewer, guest uuid.UUID, verdicts *app.EntityAuthzCheckService, real ...uuid.UUID) *httptest.Server {
 	t.Helper()
 	core := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var check app.EntityAuthzCheckRequest
@@ -267,7 +279,7 @@ func authzStub(t *testing.T, viewer, guest uuid.UUID, verdicts *app.EntityAuthzC
 			return
 		}
 		allowed := check.Privilege == "READ" || check.Actor != viewer
-		if check.Actor == guest {
+		if check.Actor == guest || slices.Contains(real, check.Actor) {
 			admitted, err := verdicts.Check(r.Context(), check)
 			allowed = admitted && err == nil
 		}
@@ -286,13 +298,8 @@ func authzStub(t *testing.T, viewer, guest uuid.UUID, verdicts *app.EntityAuthzC
 func guestContributor(t *testing.T, pool *pgxpool.Pool, space, board uuid.UUID) (uuid.UUID, *app.EntityAuthzCheckService) {
 	t.Helper()
 	ctx := t.Context()
-	store := postgres.NewStore(pgscope.New(pool), coreconfig.DefaultCorePolicy())
-	registry, err := postgres.LoadRegistryDeclarations(ctx, pgscope.New(pool), kind.GeneratedMirror())
-	require.NoError(t, err)
-	store.SetRegistry(registry)
-	system, err := store.ServiceActor(ctx, "core")
-	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+	store, _, system := coreStore(t, pool)
+	_, err := pool.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
  VALUES($1,'space','allow_guests',ROW('boolean',true,NULL,NULL)::authz_scalar)
  ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, space)
 	require.NoError(t, err)
@@ -336,15 +343,7 @@ func attachContent(t *testing.T, pool *pgxpool.Pool, document, actor uuid.UUID, 
 func publicActivityFeed(t *testing.T, pool *pgxpool.Pool, space, reader uuid.UUID) func() map[string]int {
 	t.Helper()
 	ctx := t.Context()
-	store := postgres.NewStore(pgscope.New(pool), coreconfig.DefaultCorePolicy())
-	registry, err := postgres.LoadRegistryDeclarations(ctx, pgscope.New(pool), kind.GeneratedMirror())
-	require.NoError(t, err)
-	store.SetRegistry(registry)
-	system, err := store.ServiceActor(ctx, "core")
-	require.NoError(t, err)
-	// Outbox ids of this database start at their own offset, as the stream suppresses a message id it has seen.
-	_, err = pool.Exec(ctx, `SELECT setval(pg_get_serial_sequence('outbox','id'),('x'||substr(md5($1::text),1,12))::bit(48)::bigint*1000+1,false)`, space.String())
-	require.NoError(t, err)
+	store, registry, system := coreStore(t, pool)
 	broker, err := natsadapter.Connect(ctx, os.Getenv("NATS_URL"), zap.NewNop())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = broker.Close(context.WithoutCancel(ctx)) })
@@ -357,17 +356,10 @@ func publicActivityFeed(t *testing.T, pool *pgxpool.Pool, space, reader uuid.UUI
 	consumer, err := broker.Consumer(ctx, bindings[0].Capability, bindings, app.NewActivityConsumer(store, system, zap.NewNop()), store, []time.Duration{time.Second})
 	require.NoError(t, err)
 	running, stop := context.WithCancel(app.WithActor(ctx, app.ActorContext{Requester: system, Effective: system}))
-	done := make(chan struct{}, 2)
-	go func() { _ = consumer.Run(running); done <- struct{}{} }()
-	go func() {
-		relay := &app.RelayService{Store: store, Publisher: broker}
-		for running.Err() == nil {
-			_, _ = relay.Run(running)
-			time.Sleep(50 * time.Millisecond)
-		}
-		done <- struct{}{}
-	}()
-	t.Cleanup(func() { stop(); <-done; <-done })
+	done := make(chan struct{})
+	go func() { _ = consumer.Run(running); close(done) }()
+	t.Cleanup(func() { stop(); <-done })
+	relayOutbox(t, pool, store, system, space)
 	subtree := &app.SubtreeService{Repository: store, Faces: store, Accounts: store}
 	handler := graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(),
 		Resolvers: &resolver.Resolver{Svc: &app.Services{Subtree: subtree, ActivityRead: &app.ActivityRead{Repo: store, Reader: subtree}}}}), true, false)
@@ -398,4 +390,38 @@ func publicActivityFeed(t *testing.T, pool *pgxpool.Pool, space, reader uuid.UUI
 		}
 		return rows
 	}
+}
+
+// coreStore opens the store Core runs on this database, with its kind registry, and Core's service actor.
+func coreStore(t *testing.T, pool *pgxpool.Pool) (*postgres.Store, postgres.RegistryData, uuid.UUID) {
+	t.Helper()
+	store := postgres.NewStore(pgscope.New(pool), coreconfig.DefaultCorePolicy())
+	registry, err := postgres.LoadRegistryDeclarations(t.Context(), pgscope.New(pool), kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
+	system, err := store.ServiceActor(t.Context(), "core")
+	require.NoError(t, err)
+	return store, registry, system
+}
+
+// relayOutbox publishes the database's committed outbox rows to JetStream until the test ends, as Core's relay does.
+// Outbox ids of this database start at an offset of their own, as the stream suppresses a message id it has seen.
+func relayOutbox(t *testing.T, pool *pgxpool.Pool, store *postgres.Store, system, offset uuid.UUID) {
+	t.Helper()
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: system, Effective: system})
+	_, err := pool.Exec(ctx, `SELECT setval(pg_get_serial_sequence('outbox','id'),('x'||substr(md5($1::text),1,12))::bit(48)::bigint*1000+1,false)`, offset.String())
+	require.NoError(t, err)
+	broker, err := natsadapter.Connect(ctx, os.Getenv("NATS_URL"), zap.NewNop())
+	require.NoError(t, err)
+	running, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		relay := &app.RelayService{Store: store, Publisher: broker}
+		for running.Err() == nil {
+			_, _ = relay.Run(running)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	t.Cleanup(func() { stop(); <-done; _ = broker.Close(context.WithoutCancel(ctx)) })
 }

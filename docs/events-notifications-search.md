@@ -142,7 +142,7 @@ At startup `serveWithOutbox` groups the registry's bindings by capability and cr
 
 Consumer settings: explicit acknowledgement, `MaxAckPending = 1`, unlimited broker redelivery, and the backoff list from `capability_consumer_backoff` in `alkemio.yml` (default `[1s, 5s, 30s, 2m, 10m]`). A binding with `deliver_new` starts at messages published after the consumer was created; the others start from the beginning of the stream.
 
-The collaboration service additionally uses an ephemeral consumer on `alkemio.document.deleted.v1.*` to close the live editing room of a deleted document (`internal/adapter/nats/collaboration.go`).
+The collaboration service additionally uses two ephemeral consumers (`internal/adapter/nats/collaboration.go`): one on `alkemio.document.deleted.v1.*` closes the live editing room of a deleted document, and one on `alkemio.membership.offer_revoked.v1.*` re-checks the live sessions of the revoked offer's document and ends those that lost access.
 
 ### Delivery guarantees
 

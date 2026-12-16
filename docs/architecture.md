@@ -178,8 +178,10 @@ Two lighter uses share the same connection:
 - **Live signals.** Loss-tolerant signals are published on plain NATS subjects under
   `live.` and are not stored in the stream. GraphQL subscriptions follow them, so an event
   reaches only the pods with a subscriber (`internal/adapter/nats/live.go`).
-- **Document deletions.** Collaboration consumes `document.deleted.v1` events to close the
-  room of a deleted document (`internal/adapter/nats/collaboration.go`).
+- **Collaboration consumers.** Collaboration consumes two stream kinds
+  (`internal/adapter/nats/collaboration.go`): `document.deleted.v1` closes the room of a
+  deleted document, and `membership.offer_revoked.v1` re-checks the room's live sessions and
+  ends those that lost access.
 
 ### Redis
 
