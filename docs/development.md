@@ -369,7 +369,12 @@ fixtures. Some packages also use Elasticsearch (`ELASTICSEARCH_URL`) and an S3-c
 Most integration tests take a private database from `testkit.RegistryDatabase`. It is a copy of one migrated
 template named after the migration fingerprint, which the first fixture on a PostgreSQL server builds; no test
 runs the migration itself. The build sessions disable change counting to keep the seed rows below the
-autoanalyze threshold, and close the database to connections before publishing its name.
+autoanalyze threshold, and close the database to connections before publishing its name. Setting `track_counts`
+needs a superuser, so the role in `DATABASE_URL` must be one (the development stack's and CI's are). Nothing drops a
+template: on a long-lived server, list the `registry_template_*` databases of earlier migrations and any
+`registry_build_*` an interrupted build left
+(`SELECT datname FROM pg_database WHERE datname ~ '^registry_(template|build)_'`) and drop each by hand with
+`DROP DATABASE "<name>"` while no test run uses them.
 
 `scripts/dev-test.sh <go test arguments>` runs chosen packages without that setup, for example
 `scripts/dev-test.sh -run '^TestInvite' ./internal/app`. It starts the `postgres` and `nats` services of
