@@ -271,7 +271,7 @@ func (c *HydraClaims) UnmarshalJSON(raw []byte) error {
 var ErrTokenDenied = errors.New("token exchange denied")
 
 // Hook rechecks device bindings at code exchange and refresh. Refresh also rechecks client provenance
-// and the stored grant, and clients with an actor claim retain their authentication checks.
+// and the stored grant, and admits the actor of every client with an actor claim or a device.
 func (s *OIDCProvider) Hook(ctx context.Context, in *HydraHookRequest) (*HydraSessionIn, error) {
 	row, err := s.row(ctx, in.Request.ClientID)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -317,10 +317,10 @@ func (s *OIDCProvider) refreshGrant(ctx context.Context, row *OIDCClientRow, in 
 		return nil, err
 	}
 	actor, err := s.linkedTokenActor(ctx, in.Session.IDToken.Subject)
-	if err != nil || !actorClaim {
+	if err != nil {
 		return nil, err
 	}
-	if err := s.admitTokenGrant(ctx, in, actor); err != nil {
+	if err := s.admitTokenGrant(ctx, in, actor); err != nil || !actorClaim {
 		return nil, err
 	}
 	if in.Session.Extra[ClaimActorID] == actor {
@@ -345,7 +345,7 @@ func (s *OIDCProvider) refreshGrant(ctx context.Context, row *OIDCClientRow, in 
 		claims[ClaimAuthenticatedAt] = proof
 	}
 	acr, _ := in.Session.Extra[ClaimACR].(string)
-	session := tokenClaims(claims, acr, nil)
+	session := tokenClaims(claims, acr, nil, 0)
 	return &session, nil
 }
 
@@ -355,7 +355,7 @@ func (s *OIDCProvider) admitTokenGrant(ctx context.Context, in *HydraHookRequest
 		return fmt.Errorf("token grant identity missing: %w", ErrTokenDenied)
 	}
 	seconds, _ := in.Session.Extra[ClaimAuthenticatedAt].(int64)
-	err := s.admitProviderAuthentication(ctx, actor, subject, seconds, OAuthClientID(in.Request.ClientID))
+	err := s.admitProviderAuthentication(ctx, actor, subject, seconds)
 	if errors.Is(err, domain.ErrNotFound) {
 		return fmt.Errorf("token grant requires new authentication: %w", ErrTokenDenied)
 	}

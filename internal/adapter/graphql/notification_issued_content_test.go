@@ -91,9 +91,12 @@ func TestIssuedContentNotifications(t *testing.T) {
 	timed := create(f.admin, f.space, "event", "Timed event", map[string]any{
 		"starts_at": "2026-12-01T12:00:00Z", "ends_at": "2026-12-01T13:00:00Z", "timezone": "UTC",
 	}, true)
+	// the email's location is the page's (legacy formatLocation on the event profile), not just city and country
+	_, err = f.pool.Exec(ctx, `UPDATE profile SET location='{"addressLine1":"Main 1","city":"Delft","postalCode":"2611","country":"NL"}' WHERE entity_id=$1`, timed)
+	require.NoError(t, err)
 	timedFact := pump("activity.calendar.event.created.v1", timed, event)
 	assertIssuedNotice(t, ctx, f, timedFact, "space_community_calendar_events", member, "New event scheduled in Invite space",
-		"1 December 2026 at 13:00 (CET) - 1 December 2026 at 14:00 (CET)")
+		"1 December 2026 at 13:00 (CET) - 1 December 2026 at 14:00 (CET)", "Where:</b> Main 1, Delft, 2611, NL")
 	question := uuid.New()
 	form := create(f.admin, f.space, "form", "Notice form", map[string]any{
 		"response_policy": map[string]any{"read": "all", "who": "members", "accept_new": true},
