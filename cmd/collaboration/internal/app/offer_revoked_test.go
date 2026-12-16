@@ -82,7 +82,9 @@ func TestRevokedOfferEndsTheGuestsLiveSessionOverWebSocket(t *testing.T) {
 	require.Equal(t, model.ScopeMember, end.Scope)
 	require.Equal(t, model.DispositionTerminal, end.Disposition)
 	syncs := editor.syncs.Load()
-	_ = writeBoardChange(t, visitor.conn) // the room no longer holds the guest: the write fails or reaches nobody
+	// A late write after the session end. The socket may already refuse it, which proves nothing beyond the close
+	// asserted next; if it is sent, editorA's sync count below shows it reached nobody.
+	_ = writeBoardChange(t, visitor.conn)
 	select {
 	case err := <-visitor.closed:
 		require.Equal(t, websocket.StatusPolicyViolation, websocket.CloseStatus(err), "%v", err)

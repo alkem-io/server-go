@@ -21,6 +21,7 @@ type actorAuthZ struct {
 	mu       sync.Mutex
 	verdicts map[uuid.UUID][2]bool // read, write
 	failFor  *uuid.UUID
+	stallFor *uuid.UUID // its calls wait for their context to end
 	delay    time.Duration
 
 	calls, inFlight, peak int
@@ -50,6 +51,9 @@ func (a *actorAuthZ) Evaluate(ctx context.Context, identity model.Identity, _ mo
 	a.peak = max(a.peak, a.inFlight)
 	delay := a.delay
 	fail := a.failFor != nil && *a.failFor == actor
+	if a.stallFor != nil && *a.stallFor == actor {
+		delay = time.Hour
+	}
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
@@ -231,7 +235,7 @@ func TestReauthorizeKeepsSessionsWhoseAccessHolds(t *testing.T) {
 	}
 }
 
-func TestReauthorizeLeavesEverySessionOpenWhenAuthZFails(t *testing.T) {
+func TestReauthorizeEndsDecidedSessionsWhenAnotherEvaluationFails(t *testing.T) {
 	const doc model.DocumentID = "reauthorize-authz-fails"
 	authz := newActorAuthZ()
 	actors := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New()}
@@ -253,8 +257,9 @@ func TestReauthorizeLeavesEverySessionOpenWhenAuthZFails(t *testing.T) {
 	if err := mgr.Reauthorize(context.Background(), doc); err == nil {
 		t.Fatal("reauthorize returned nil although an evaluation failed")
 	}
-	for i, c := range clients {
-		stillOpen(t, actors[i].String(), c)
+	endedForbidden(t, "the actor whose own verdict lost write", clients[0])
+	for i, c := range clients[1:] {
+		stillOpen(t, actors[i+1].String(), c)
 	}
 	authz.mu.Lock()
 	defer authz.mu.Unlock()
@@ -264,6 +269,98 @@ func TestReauthorizeLeavesEverySessionOpenWhenAuthZFails(t *testing.T) {
 	if authz.cancelledAfterFailure {
 		t.Fatal("one failed evaluation cancelled its siblings")
 	}
+}
+
+// A pass that cannot finish inside the delivery budget still ends the sessions
+// whose verdicts did arrive; it does not wait for the slowest actor.
+func TestReauthorizeEndsARevokedSessionWhenAnotherCheckOutlivesTheBudget(t *testing.T) {
+	const doc model.DocumentID = "reauthorize-slow-core"
+	authz := newActorAuthZ()
+	guestID, slowID := uuid.New(), uuid.New()
+	authz.set(guestID, true, true)
+	authz.set(slowID, true, true)
+	mgr := reauthorizeRoom(t, authz, fastConfig(), doc, true)
+	guest := joinAs(t, mgr, doc, guestID)
+	slow := joinAs(t, mgr, doc, slowID)
+
+	authz.mu.Lock()
+	authz.verdicts[guestID] = [2]bool{true, false}
+	authz.stallFor = &slowID
+	authz.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if err := mgr.Reauthorize(ctx, doc); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("reauthorize = %v, want the delivery deadline", err)
+	}
+	endedForbidden(t, "guest", guest)
+	stillOpen(t, "slow member", slow)
+}
+
+// gatedAuthZ holds one actor's write evaluation, after its verdict is decided,
+// until released: the window between a join's authorization and its admission.
+type gatedAuthZ struct {
+	*actorAuthZ
+	actor            uuid.UUID
+	entered, release chan struct{}
+}
+
+func (g *gatedAuthZ) Evaluate(ctx context.Context, identity model.Identity, doc model.DocumentID, p model.Privilege) (model.AuthDecision, error) {
+	decision, err := g.actorAuthZ.Evaluate(ctx, identity, doc, p)
+	if *identity.ActorID == g.actor && p == model.PrivilegeUpdateContent {
+		close(g.entered)
+		<-g.release
+	}
+	return decision, err
+}
+
+func TestJoinWhoseGrantPredatesARevocationIsNotAdmitted(t *testing.T) {
+	const doc model.DocumentID = "reauthorize-join-race"
+	inner := newActorAuthZ()
+	guestID, memberID := uuid.New(), uuid.New()
+	inner.set(guestID, true, true)
+	inner.set(memberID, true, true)
+	authz := &gatedAuthZ{actorAuthZ: inner, actor: guestID, entered: make(chan struct{}), release: make(chan struct{})}
+	deps := newTestDeps()
+	deps.Auth, deps.AuthZ = authz, authz
+	mgr := NewManager(context.Background(), deps.Deps, fastConfig(), nil, zap.NewNop())
+	t.Cleanup(mgr.Close)
+	multiUser := true
+	if err := mgr.PreRegister(context.Background(), model.Metadata{
+		ID: doc, ContentType: model.ContentTypeMemo, IsMultiUser: &multiUser,
+	}); err != nil {
+		t.Fatalf("pre-register: %v", err)
+	}
+	member := joinAs(t, mgr, doc, memberID)
+
+	guest := newFakeClientWithIdentity(t, guestID.String())
+	joined := make(chan error, 1)
+	go func() {
+		_, _, err := mgr.Join(context.Background(), JoinRequest{ID: doc, Content: model.ContentTypeMemo, Identity: guest.identity, Conn: guest})
+		joined <- err
+	}()
+	<-authz.entered // the guest holds a collaborator grant and is not yet admitted
+
+	inner.set(guestID, false, false)
+	if err := mgr.Reauthorize(context.Background(), doc); err != nil {
+		t.Fatalf("reauthorize: %v", err)
+	}
+	close(authz.release)
+
+	if err := <-joined; !errors.Is(err, errRoomUnavailable) {
+		t.Fatalf("join behind a revocation = %v, want %v", err, errRoomUnavailable)
+	}
+	mgr.mu.Lock()
+	room := mgr.rooms[doc]
+	mgr.mu.Unlock()
+	var sessions []sessionGrant
+	if err := roomCall(context.Background(), room, command{kind: cmdSessions, sessions: &sessions}); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if len(sessions) != 1 || sessions[0].actor != memberID {
+		t.Fatalf("room members after the refused join = %+v, want only the member", sessions)
+	}
+	stillOpen(t, "member", member)
 }
 
 func TestReauthorizeWithoutALiveRoomDoesNothing(t *testing.T) {

@@ -216,12 +216,17 @@ func TestDocumentDeletionConsumerRestoresOnlyPresentCorrelation(t *testing.T) {
 func TestKindConsumerDeliversOnlyItsKind(t *testing.T) {
 	ctx, _, client, _ := infrastructure(t)
 	kinds := []string{"document.deleted.v1", "membership.offer_revoked.v1"}
+	// Each kind gets an event and then a sentinel. A consumer reads its stream in
+	// order, so receiving its own sentinel right after its own event proves no
+	// event of the other kind, published before both sentinels, was delivered.
 	aggregates := []uuid.UUID{uuid.New(), uuid.New()}
+	sentinels := []uuid.UUID{uuid.New(), uuid.New()}
+	ours := map[uuid.UUID]bool{aggregates[0]: true, aggregates[1]: true, sentinels[0]: true, sentinels[1]: true}
 	delivered := make([]chan uuid.UUID, len(kinds))
 	for i, eventKind := range kinds {
 		delivered[i] = make(chan uuid.UUID, 4)
 		stop, err := client.ConsumeKind(ctx, eventKind, func(_ context.Context, aggregate uuid.UUID) error {
-			if aggregate == aggregates[0] || aggregate == aggregates[1] {
+			if ours[aggregate] {
 				delivered[i] <- aggregate
 			}
 			return nil
@@ -229,20 +234,20 @@ func TestKindConsumerDeliversOnlyItsKind(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(stop)
 	}
-	for i, eventKind := range kinds {
-		require.NoError(t, client.Publish(ctx, app.OutboxMessage{ID: time.Now().UnixNano() + int64(i), Kind: eventKind,
-			AggregateID: aggregates[i], Payload: []byte(`{}`), CreatedAt: time.Now()}))
-	}
-	for i := range kinds {
-		select {
-		case got := <-delivered[i]:
-			require.Equal(t, aggregates[i], got)
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
+	for round, ids := range [][]uuid.UUID{aggregates, sentinels} {
+		for i, eventKind := range kinds {
+			require.NoError(t, client.Publish(ctx, app.OutboxMessage{ID: time.Now().UnixNano() + int64(2*round+i), Kind: eventKind,
+				AggregateID: ids[i], Payload: []byte(`{}`), CreatedAt: time.Now()}))
 		}
 	}
-	time.Sleep(200 * time.Millisecond) // nothing of the other kind follows
 	for i := range kinds {
-		require.Empty(t, delivered[i])
+		for _, want := range []uuid.UUID{aggregates[i], sentinels[i]} {
+			select {
+			case got := <-delivered[i]:
+				require.Equal(t, want, got)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
 	}
 }

@@ -69,7 +69,8 @@ const shutdownDrainGrace = 5 * time.Second
 const deleteTombstoneTTL = 5 * time.Minute
 
 // reauthorizeParallelism bounds how many actors one Reauthorize asks Core about
-// at once: a full room finishes inside one delivery budget without flooding Core.
+// at once: a full room finishes inside one delivery budget at normal Core latency
+// without flooding Core. Under slower Core, each verdict still acts as it arrives.
 const reauthorizeParallelism = 8
 
 // Metrics is the observability surface the room lifecycle drives: the active
@@ -153,6 +154,17 @@ type Manager struct {
 	// It is Manager-wide, so an UNRELATED document's deletion also refuses: a rare
 	// transient retry for one connecting client, never a false admission.
 	deleteEpoch uint64
+
+	// revokeEpoch counts announced revocations (Reauthorize), and invalidates a
+	// join whose grant was evaluated before one. Join captures it before
+	// authorizeSession and re-reads it under this mutex once the room has admitted
+	// the session. Reauthorize increments it under this mutex BEFORE it snapshots
+	// the room, so a join admitted after the snapshot always sees the change and is
+	// refused, while one admitted before is in the snapshot and re-checked there.
+	//
+	// It is Manager-wide, like deleteEpoch: a join in flight across an unrelated
+	// revocation gets a transient retry and re-authorizes, never a false admission.
+	revokeEpoch uint64
 
 	// sf collapses concurrent first-connects for the same document onto ONE
 	// materialization, so newRoom runs OFF mu (no lock across I/O).
@@ -310,6 +322,9 @@ func (m *Manager) Join(ctx context.Context, req JoinRequest) (*Session, [][]byte
 	// the session's capability until the socket closes or a revocation the server
 	// announces re-checks it (Reauthorize, which ends the session rather than
 	// changing it); see authorizeSession.
+	m.mu.Lock()
+	grantEpoch := m.revokeEpoch
+	m.mu.Unlock()
 	mode, err := m.authorizeSession(ctx, req.ID, req.Identity)
 	if err != nil {
 		return nil, nil, err
@@ -352,7 +367,18 @@ func (m *Manager) Join(ctx context.Context, req JoinRequest) (*Session, [][]byte
 			if jr.err != nil {
 				return nil, nil, jr.err
 			}
-			return &Session{room: room, id: jr.id, conn: req.Conn}, jr.frames, nil
+			session := &Session{room: room, id: jr.id, conn: req.Conn}
+			m.mu.Lock()
+			revoked := m.revokeEpoch != grantEpoch
+			m.mu.Unlock()
+			if revoked {
+				// A revocation was announced after this grant was evaluated, and its
+				// snapshot may have missed this session. Withdraw it before it is
+				// activated; the client reconnects into a fresh evaluation.
+				session.Leave()
+				return nil, nil, errRoomUnavailable
+			}
+			return session, jr.frames, nil
 		case <-room.done:
 			// The room tore down after our enqueue won the buffered-send race but
 			// before processing the join: its run loop has exited and nothing will
@@ -553,12 +579,18 @@ func (m *Manager) CloseDeleted(ctx context.Context, id model.DocumentID) error {
 // session-end/forbidden; nothing is ever downgraded or upgraded in place.
 //
 // Core is asked once per distinct actor, at most reauthorizeParallelism at a
-// time, off the room's run loop. Every call finishes before any session is
-// ended, so an evaluation error ends nothing and is returned for redelivery; one
-// failed call does not cancel the others. Idempotent: a document with no live
-// room is a no-op, and a repeated event finds no session left to end.
+// time, off the room's run loop. Each actor's sessions are ended as soon as that
+// actor's own verdict says so, so a slow or failing call for one actor never
+// holds back an end another verdict already decided. Any evaluation error is
+// returned for redelivery, which re-checks the sessions still open; one failed
+// call does not cancel the others. Idempotent: a document with no live room is a
+// no-op, and a repeated event finds no session left to end.
+//
+// It first advances revokeEpoch, even with no live room, so a join whose grant
+// predates this event cannot be admitted behind the snapshot (see Join).
 func (m *Manager) Reauthorize(ctx context.Context, id model.DocumentID) error {
 	m.mu.Lock()
+	m.revokeEpoch++
 	room, live := m.rooms[id]
 	m.mu.Unlock()
 	if !live {
@@ -569,42 +601,35 @@ func (m *Manager) Reauthorize(ctx context.Context, id model.DocumentID) error {
 		return err
 	}
 
-	actors := make(map[uuid.UUID]struct{}, len(sessions))
+	byActor := make(map[uuid.UUID][]sessionGrant, len(sessions))
 	for _, s := range sessions {
-		actors[s.actor] = struct{}{}
+		byActor[s.actor] = append(byActor[s.actor], s)
 	}
-	// granted holds each actor's fresh capability; "" means READ was denied.
-	granted := make(map[uuid.UUID]model.CollaboratorMode, len(actors))
-	var mu sync.Mutex
 	var g errgroup.Group
 	g.SetLimit(reauthorizeParallelism)
-	for actor := range actors {
+	for actor, held := range byActor {
 		g.Go(func() error {
+			// mode "" means READ was denied.
 			mode, err := m.authorizeSession(ctx, id, model.Identity{ActorID: &actor})
 			if err != nil && !errors.Is(err, ErrForbidden) {
 				return err
 			}
-			mu.Lock()
-			granted[actor] = mode
-			mu.Unlock()
-			return nil
+			var revoked []connID
+			for _, s := range held {
+				if mode == "" || (s.mode == model.ModeCollaborator && mode == model.ModeViewer) {
+					revoked = append(revoked, s.id)
+				}
+			}
+			if len(revoked) == 0 {
+				return nil
+			}
+			return roomCall(ctx, room, command{kind: cmdForbid, forbid: revoked})
 		})
 	}
 	if err := g.Wait(); err != nil {
 		return fmt.Errorf("reauthorize %s: %w", id, err)
 	}
-
-	var revoked []connID
-	for _, s := range sessions {
-		mode := granted[s.actor]
-		if mode == "" || (s.mode == model.ModeCollaborator && mode == model.ModeViewer) {
-			revoked = append(revoked, s.id)
-		}
-	}
-	if len(revoked) == 0 {
-		return nil
-	}
-	return roomCall(ctx, room, command{kind: cmdForbid, forbid: revoked})
+	return nil
 }
 
 // roomCall runs one of Reauthorize's commands on the room's loop and waits for
