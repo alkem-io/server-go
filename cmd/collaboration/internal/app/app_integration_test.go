@@ -546,7 +546,7 @@ func checkNativeLiveRooms(t *testing.T) {
 		names := listDeletionConsumers()
 		return len(names) == 1 && names[0] != original[0]
 	}, 5*time.Second, 50*time.Millisecond, "collaboration should replace its deleted JetStream consumer")
-	reported := logs.FilterMessage("document deletion subscription failed").All()
+	reported := logs.FilterMessage("document.deleted.v1 subscription failed").All()
 	require.NotEmpty(t, reported)
 	require.Contains(t, reported[0].ContextMap()["error"], jetstream.ErrConsumerDeleted.Error())
 	assertDeletion(board, boardURL)

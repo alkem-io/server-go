@@ -181,7 +181,7 @@ func TestDocumentDeletionConsumerRestoresOnlyPresentCorrelation(t *testing.T) {
 	delivered := make(chan observed, 3)
 	documents := [2]uuid.UUID{uuid.New(), uuid.New()}
 	var failedOnce atomic.Bool
-	stop, err := client.ConsumeDocumentDeletions(ctx, func(ctx context.Context, document uuid.UUID) error {
+	stop, err := client.ConsumeKind(ctx, "document.deleted.v1", func(ctx context.Context, document uuid.UUID) error {
 		if document == documents[0] || document == documents[1] {
 			delivered <- observed{document, logging.CorrelationID(ctx)}
 		}
@@ -210,5 +210,39 @@ func TestDocumentDeletionConsumerRestoresOnlyPresentCorrelation(t *testing.T) {
 				t.Fatal(ctx.Err())
 			}
 		}
+	}
+}
+
+func TestKindConsumerDeliversOnlyItsKind(t *testing.T) {
+	ctx, _, client, _ := infrastructure(t)
+	kinds := []string{"document.deleted.v1", "membership.offer_revoked.v1"}
+	aggregates := []uuid.UUID{uuid.New(), uuid.New()}
+	delivered := make([]chan uuid.UUID, len(kinds))
+	for i, eventKind := range kinds {
+		delivered[i] = make(chan uuid.UUID, 4)
+		stop, err := client.ConsumeKind(ctx, eventKind, func(_ context.Context, aggregate uuid.UUID) error {
+			if aggregate == aggregates[0] || aggregate == aggregates[1] {
+				delivered[i] <- aggregate
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		t.Cleanup(stop)
+	}
+	for i, eventKind := range kinds {
+		require.NoError(t, client.Publish(ctx, app.OutboxMessage{ID: time.Now().UnixNano() + int64(i), Kind: eventKind,
+			AggregateID: aggregates[i], Payload: []byte(`{}`), CreatedAt: time.Now()}))
+	}
+	for i := range kinds {
+		select {
+		case got := <-delivered[i]:
+			require.Equal(t, aggregates[i], got)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	time.Sleep(200 * time.Millisecond) // nothing of the other kind follows
+	for i := range kinds {
+		require.Empty(t, delivered[i])
 	}
 }

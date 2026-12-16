@@ -288,13 +288,18 @@ func startLifecycle(ctx context.Context, cfg *config.Config, manager *service.Ma
 			logger.Warn("close NATS", zap.Error(err))
 		}
 	})
-	stop, err := broker.ConsumeDocumentDeletions(ctx, func(ctx context.Context, id uuid.UUID) error {
-		return manager.CloseDeleted(ctx, model.DocumentID(id.String()))
-	})
-	if err != nil {
-		return fmt.Errorf("document deletion consumer: %w", err)
+	for kind, handle := range map[string]func(context.Context, model.DocumentID) error{
+		"document.deleted.v1":         manager.CloseDeleted,
+		"membership.offer_revoked.v1": manager.Reauthorize,
+	} {
+		stop, err := broker.ConsumeKind(ctx, kind, func(ctx context.Context, id uuid.UUID) error {
+			return handle(ctx, model.DocumentID(id.String()))
+		})
+		if err != nil {
+			return fmt.Errorf("%s consumer: %w", kind, err)
+		}
+		*closers = append(*closers, stop)
 	}
-	*closers = append(*closers, stop)
 	return nil
 }
 

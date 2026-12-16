@@ -13,9 +13,9 @@ import (
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
-func (c *Client) documentDeletionMessages(ctx context.Context) (jetstream.MessagesContext, error) {
+func (c *Client) kindMessages(ctx context.Context, kind string) (jetstream.MessagesContext, error) {
 	consumer, err := c.js.CreateConsumer(ctx, StreamName, jetstream.ConsumerConfig{
-		FilterSubject: subjectPrefix + "document.deleted.v1.*",
+		FilterSubject: subjectPrefix + kind + ".*",
 		DeliverPolicy: jetstream.DeliverNewPolicy,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 	})
@@ -25,8 +25,9 @@ func (c *Client) documentDeletionMessages(ctx context.Context) (jetstream.Messag
 	return consumer.Messages()
 }
 
-func (c *Client) ConsumeDocumentDeletions(ctx context.Context, closeRoom func(context.Context, uuid.UUID) error) (func(), error) {
-	messages, err := c.documentDeletionMessages(ctx)
+// ConsumeKind hands each fact of one outbox kind published from now on to handle, by its aggregate id, until stopped.
+func (c *Client) ConsumeKind(ctx context.Context, kind string, handle func(context.Context, uuid.UUID) error) (func(), error) {
+	messages, err := c.kindMessages(ctx, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -36,13 +37,13 @@ func (c *Client) ConsumeDocumentDeletions(ctx context.Context, closeRoom func(co
 		defer close(done)
 		for ctx.Err() == nil {
 			if err != nil {
-				c.logger.Error("document deletion subscription failed", zap.Error(err))
+				c.logger.Error(kind+" subscription failed", zap.Error(err))
 				select {
 				case <-ctx.Done():
 					return
 				case <-time.After(time.Second):
 				}
-				messages, err = c.documentDeletionMessages(ctx)
+				messages, err = c.kindMessages(ctx, kind)
 				continue
 			}
 			msg, nextErr := messages.Next(jetstream.NextContext(ctx))
@@ -59,10 +60,10 @@ func (c *Client) ConsumeDocumentDeletions(ctx context.Context, closeRoom func(co
 			trace := logging.ParseCorrelation(msg.Headers().Values(logging.CorrelationHeader))
 			delivery := app.WithRequestLogger(context.WithValue(ctx, logging.CorrelationKey{}, trace), c.logger)
 			attempt, cancel := context.WithTimeout(delivery, 5*time.Second)
-			closeErr := closeRoom(attempt, event.AggregateID)
+			handleErr := handle(attempt, event.AggregateID)
 			cancel()
-			if closeErr != nil {
-				logging.Logger(delivery).Warn("close deleted collaboration document", zap.Stringer("entityId", event.AggregateID), zap.Error(closeErr))
+			if handleErr != nil {
+				logging.Logger(delivery).Warn("handle "+kind, zap.Stringer("entityId", event.AggregateID), zap.Error(handleErr))
 				_ = msg.NakWithDelay(time.Second)
 				continue
 			}
