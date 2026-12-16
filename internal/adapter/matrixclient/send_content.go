@@ -162,18 +162,16 @@ func decodeMediaAssertions(raw json.RawMessage, keep map[string]json.RawMessage)
 		if err != nil {
 			return app.MessageMediaAssertions{}, BadJSON("invalid media info")
 		}
-		for _, value := range asserted {
-			if string(value) == "null" {
-				return app.MessageMediaAssertions{}, InvalidParam("null media assertion")
-			}
-		}
 		if info.Size != nil && *info.Size < 0 ||
 			info.Width != nil && *info.Width <= 0 || info.Height != nil && *info.Height <= 0 {
 			return app.MessageMediaAssertions{}, InvalidParam("invalid media assertion")
 		}
 		// Core writes the file's own type, size and dimensions; a thumbnail the client uploaded is never attached to
-		// the room, so its readers could not load it.
+		// the room, so its readers could not load it. Every other key is kept as sent, a null included.
 		for _, key := range []string{"mimetype", "size", "w", "h", "thumbnail_url", "thumbnail_info", "thumbnail_file"} {
+			if string(asserted[key]) == "null" {
+				return app.MessageMediaAssertions{}, InvalidParam("null media assertion")
+			}
 			delete(asserted, key)
 		}
 		if len(asserted) > 0 {

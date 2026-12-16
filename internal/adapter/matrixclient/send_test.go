@@ -166,6 +166,8 @@ func TestSendKeepsContentKeysCoreDoesNotRead(t *testing.T) {
 			"", voice},
 		{"Element X image", fmt.Sprintf(`{"msgtype":"m.image","body":"photo.jpg","url":%q,"info":{"mimetype":"image/jpeg","size":7,"w":64,"h":32,"thumbnail_url":%[1]q,"thumbnail_info":{"mimetype":"image/jpeg","size":3,"w":32,"h":16},"xyz.amorgan.blurhash":"LEHV6nWB2yk8","is_animated":false}}`, media),
 			"", map[string]string{"info": `{"xyz.amorgan.blurhash":"LEHV6nWB2yk8","is_animated":false}`}},
+		{"null on an unread info key", fmt.Sprintf(`{"msgtype":"m.file","body":"a.pdf","url":%q,"info":{"mimetype":"application/pdf","size":7,"org.example.note":null}}`, media),
+			"", map[string]string{"info": `{"org.example.note":null}`}},
 		{"custom emoji reaction", fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":"$%s","key":%q},"com.beeper.reaction.shortcode":":party:"}`, target, media),
 			"", map[string]string{"com.beeper.reaction.shortcode": `":party:"`}},
 		{"Element Classic iOS voice", fmt.Sprintf(`{"msgtype":"m.audio","body":"Voice message","url":%q,"info":{"mimetype":"audio/ogg","size":7},"org.matrix.msc1767.text":"Voice message","org.matrix.msc1767.file":%s,"org.matrix.msc1767.audio":%s,"org.matrix.msc3245.voice":{}}`, media, iosFile, audio),
