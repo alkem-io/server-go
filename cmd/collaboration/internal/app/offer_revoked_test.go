@@ -23,7 +23,8 @@ import (
 
 // Revoking a board's offer ends the live session of the guest it admitted, over the WebSocket, with a terminal
 // forbidden session-end; the guest's later update reaches nobody. A member who also redeemed the offer keeps editing by
-// their own access under Core's real verdict, and a reader stays connected.
+// their own access under Core's real verdict, and a reader stays connected. The guest dials an uppercase spelling of the
+// board id, which the revocation's canonical id must still reach.
 func TestRevokedOfferEndsTheGuestsLiveSessionOverWebSocket(t *testing.T) {
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
@@ -69,7 +70,8 @@ func TestRevokedOfferEndsTheGuestsLiveSessionOverWebSocket(t *testing.T) {
 		s.await(t, model.ControlSaved)
 	}
 
-	visitor, editor, reader := dialLive(t, public.URL, guest, board), dialLive(t, public.URL, editorA, board), dialLive(t, public.URL, viewer, board)
+	visitor, editor, reader := dialLive(t, public.URL, guest, strings.ToUpper(board.String())),
+		dialLive(t, public.URL, editorA, board.String()), dialLive(t, public.URL, viewer, board.String())
 	changeSaved(visitor)
 	changeSaved(editor)
 	_, err = (&app.MembershipService{Repository: store, Repo: store, Reader: store}).RevokeOffer(asEditor, offer)
@@ -107,10 +109,10 @@ type liveSocket struct {
 	closed   chan error
 }
 
-func dialLive(t *testing.T, server string, actor, document uuid.UUID) *liveSocket {
+func dialLive(t *testing.T, server string, actor uuid.UUID, document string) *liveSocket {
 	t.Helper()
 	ctx := t.Context()
-	conn, upgrade, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server, "http")+"/collab/"+document.String()+"?type=whiteboard",
+	conn, upgrade, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server, "http")+"/collab/"+document+"?type=whiteboard",
 		&websocket.DialOptions{HTTPHeader: http.Header{"X-Alkemio-Actor-Id": {actor.String()}}})
 	require.NoError(t, err)
 	if upgrade.Body != nil {
