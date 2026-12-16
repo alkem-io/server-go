@@ -98,6 +98,9 @@ func TestCreateRoomInputKeepsNamedGroupMetadataAndCountsCreator(t *testing.T) {
 	got, err = ids.createRoomInput(creator, fmt.Appendf(nil, `{"invite":[%q]}`, users[0]))
 	require.NoError(t, err)
 	require.Equal(t, app.CreateConversationInput{Invitees: invitees[:1]}, got)
+	got, err = ids.createRoomInput(creator, fmt.Appendf(nil, `{"invite":[%q],"name":"  ","topic":"Group topic","initial_state":[{"type":"m.room.avatar","content":{"url":%q}}]}`, users[0], ids.Media(avatar)))
+	require.NoError(t, err, "a group's topic and photo need no name")
+	require.Equal(t, app.CreateConversationInput{Invitees: invitees[:1], Name: "  ", Topic: "Group topic", AvatarLocator: avatar}, got)
 	got, err = ids.createRoomInput(creator, fmt.Appendf(nil, `{"is_direct":true,"invite":[%q]}`, users[0]))
 	require.NoError(t, err)
 	require.Equal(t, app.CreateConversationInput{Direct: true, Invitees: invitees[:1]}, got)
@@ -127,7 +130,6 @@ func TestCreateRoomRejectsUnsupportedPolicyAndMalformedInvites(t *testing.T) {
 		{`"invite":["@invalid:example.test"]`, "M_INVALID_PARAM"},
 		{invite + `,"name":"ab"`, "M_INVALID_PARAM"},
 		{fmt.Sprintf(`%s,"name":%q`, invite, strings.Repeat("界", 129)), "M_INVALID_PARAM"},
-		{invite + `,"topic":"A topic without About"`, "M_INVALID_PARAM"},
 		{invite + `,"visibility":"public"`, "M_FORBIDDEN"},
 		{invite + `,"visibility":""`, "M_FORBIDDEN"},
 		{invite + `,"preset":""`, "M_FORBIDDEN"},
@@ -144,7 +146,6 @@ func TestCreateRoomRejectsUnsupportedPolicyAndMalformedInvites(t *testing.T) {
 		{invite + `,"initial_state":[{"type":"m.room.history_visibility","state_key":"other","content":{"history_visibility":"invited"}}]`, "M_FORBIDDEN"},
 		{invite + `,"initial_state":[{"type":"m.room.guest_access","content":{"guest_access":"forbidden"}}]`, "M_FORBIDDEN"},
 		{invite + `,"name":"A group","initial_state":[{"type":"m.room.avatar","content":{"url":"mxc://foreign.test/file"}}]`, "M_INVALID_PARAM"},
-		{fmt.Sprintf(`%s,"initial_state":[{"type":"m.room.avatar","content":{"url":%q}}]`, invite, ids.Media(uuid.New())), "M_INVALID_PARAM"},
 		{invite + `,"onBehalfOf":null`, "M_BAD_JSON"},
 		{invite + `,"onBehalfOf":"invalid"`, "M_BAD_JSON"},
 		{invite + `,"onBehalfOf":"00000000-0000-0000-0000-000000000000"`, "M_INVALID_PARAM"},
