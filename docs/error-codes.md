@@ -5,11 +5,11 @@ for recovery decisions and display the accompanying message to the manager.
 
 ## Knowledge refresh
 
-`refreshAgentKnowledge` uses these codes for the two refusals a manager can act on.
-A missing source is resolved on the same contributor, by selecting one. An
-unsupported engine is not: a contributor's engine cannot be changed, so the manager
-must use or create a contributor on an engine that supports refresh. Queue
-admission confirms only that a refresh was queued; see
+`refreshAgentKnowledge` uses these codes for the refusals a manager can act on.
+What resolves each differs. A missing source is resolved on the same contributor,
+by selecting one. An unsupported engine is not: a contributor's engine cannot be
+changed, so the manager must use or create a contributor on an engine that
+supports refresh. Queue admission confirms only that a refresh was queued; see
 [virtual contributor configuration](virtual-contributor-configuration.md#refreshing-knowledge)
 for completion and retry behavior.
 
