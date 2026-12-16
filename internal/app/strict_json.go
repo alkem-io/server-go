@@ -9,8 +9,19 @@ import (
 	"slices"
 )
 
-// DecodeStrictJSON checks the declared object's exact keys before typed decoding.
+// DecodeStrictJSON is DecodeJSONObject refusing every key outside allowed.
 func DecodeStrictJSON(data []byte, target any, allowed ...string) (map[string]json.RawMessage, error) {
+	fields, err := DecodeJSONObject(data, target)
+	for key := range fields {
+		if !slices.Contains(allowed, key) {
+			return nil, fmt.Errorf("unknown JSON key %q", key)
+		}
+	}
+	return fields, err
+}
+
+// DecodeJSONObject decodes one JSON object without duplicate keys and returns every key with its raw value.
+func DecodeJSONObject(data []byte, target any) (map[string]json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	opening, err := decoder.Token()
 	if err != nil {
@@ -25,9 +36,6 @@ func DecodeStrictJSON(data []byte, target any, allowed ...string) (map[string]js
 		key, ok := token.(string)
 		if err != nil || !ok {
 			return nil, errors.New("invalid JSON object key")
-		}
-		if !slices.Contains(allowed, key) {
-			return nil, fmt.Errorf("unknown JSON key %q", key)
 		}
 		if _, duplicate := fields[key]; duplicate {
 			return nil, fmt.Errorf("duplicate JSON key %q", key)
