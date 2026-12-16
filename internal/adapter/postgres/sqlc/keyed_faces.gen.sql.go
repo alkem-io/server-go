@@ -777,9 +777,9 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
 ), profile_of AS MATERIALIZED (
  -- Bounded capture excludes profiles without content access before counting bytes.
  -- The alphabetic list carries its stored profile. Seek the remaining distinct face keys.
- SELECT k.id,p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM (SELECT DISTINCT h.id FROM faces h WHERE NOT h.pr_c
+ SELECT k.id,p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt, p.entity_type FROM (SELECT DISTINCT h.id FROM faces h WHERE NOT h.pr_c
   AND ($62::bigint<=0 OR 'READ'=ANY(h.privileges))) k
- CROSS JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM profile p WHERE p.entity_id=k.id OFFSET 0) p
+ CROSS JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt, p.entity_type FROM profile p WHERE p.entity_id=k.id OFFSET 0) p
  UNION ALL
  SELECT h.id,(h.stored_profile).* FROM faces h
  WHERE h.pr_c AND ($62::bigint<=0 OR 'READ'=ANY(h.privileges))

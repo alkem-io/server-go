@@ -135,7 +135,7 @@ func (q *Queries) NotifyConversationUpdate(ctx context.Context, arg NotifyConver
 
 const RenameGroupConversation = `-- name: RenameGroupConversation :exec
 WITH renamed AS (
-  INSERT INTO profile(entity_id,display_name) VALUES($1::uuid,$2::text)
+  INSERT INTO profile(entity_id,entity_type,display_name) VALUES($1::uuid,'room',NULLIF($2::text,''))
   ON CONFLICT (entity_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=now()
   RETURNING entity_id
 )
@@ -147,6 +147,7 @@ type RenameGroupConversationParams struct {
 	Name   string
 }
 
+// An empty name clears it; the group keeps its topic and photo.
 func (q *Queries) RenameGroupConversation(ctx context.Context, arg RenameGroupConversationParams) error {
 	_, err := q.db.Exec(ctx, RenameGroupConversation, arg.RoomID, arg.Name)
 	return err
