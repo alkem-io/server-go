@@ -6,8 +6,10 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 const VCIngestSpaceKind = "ai.ingest.space"
@@ -16,6 +18,37 @@ const VCIngestWebsiteKind = "ai.ingest.website"
 var errKnowledgeAudienceChanged = errors.New("knowledge source audience changed during refresh admission")
 
 var ErrVCIngestionLimit = errors.New("vc ingestion snapshot exceeds permanent capture limit")
+
+const (
+	vcCaptureLimitCandidates = "candidate_budget"
+	vcCaptureLimitPosts      = "per_parent_posts"
+	vcCaptureLimitText       = "text_bytes"
+)
+
+type vcCaptureLimitError struct{ limit string }
+
+func (e vcCaptureLimitError) Error() string { return ErrVCIngestionLimit.Error() }
+func (e vcCaptureLimitError) Unwrap() error { return ErrVCIngestionLimit }
+
+func captureLimit(limit string) error { return vcCaptureLimitError{limit: limit} }
+
+func captureLimitKind(err error) string {
+	var limit vcCaptureLimitError
+	if errors.As(err, &limit) {
+		return limit.limit
+	}
+	return vcCaptureLimitCandidates
+}
+
+func logVCCaptureLimit(ctx context.Context, contributor, source uuid.UUID, err error) {
+	limit := captureLimitKind(err)
+	RequestLogger(ctx).Warn("VC capture limit reached",
+		zap.String("reason", "vc_capture_limit"),
+		zap.String("limit", limit),
+		zap.Stringer("actorID", contributor),
+		zap.Stringer("entityId", source),
+		logging.ErrorDetails(logging.Diagnostic("vc capture limit: "+limit).Annotate(err)))
+}
 
 var guidanceSites = [...]string{"https://alkem.io", "https://welcome.alkem.io", "https://www.alkemio.org"}
 
@@ -199,6 +232,13 @@ func (s VCIngestions) systemContext(ctx context.Context) context.Context {
 
 func (s VCIngestions) Input(ctx context.Context, ref VCIngestionRef) (VCIngestionInput, error) {
 	input, err := s.prepareInput(ctx, ref)
+	if errors.Is(err, ErrVCIngestionLimit) {
+		var source uuid.UUID
+		if input.KnowledgeID != nil {
+			source = *input.KnowledgeID
+		}
+		logVCCaptureLimit(ctx, ref.AgentID, source, err)
+	}
 	if errors.Is(err, domain.ErrForbidden) || errors.Is(err, domain.ErrNotFound) || errors.Is(err, ErrVCIngestionLimit) {
 		// Workers acknowledge stale inputs without publishing a completion.
 		failure := VCIngestionCompletion{VCIngestionRef: ref, Version: 1, Failed: true}
@@ -242,6 +282,9 @@ func (s VCIngestions) prepareInput(ctx context.Context, ref VCIngestionRef) (VCI
 		return err
 	})
 	if err != nil {
+		if errors.Is(err, ErrVCIngestionLimit) {
+			return input, err
+		}
 		return VCIngestionInput{}, err
 	}
 	err = s.Repository.StartVCIngestion(s.systemContext(ctx), ref, state.Job)
