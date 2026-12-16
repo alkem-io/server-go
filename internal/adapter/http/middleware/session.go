@@ -72,7 +72,7 @@ func (r SessionResolver) resolveHandle(ctx context.Context, handle string) app.S
 		authentication.Fresh = sc.PrivilegedSessionMaxAge > 0 && age >= 0 && age <= sc.PrivilegedSessionMaxAge
 		authenticatedAt := time.Unix(cmp.Or(sess.AuthenticatedAt, sess.CreatedAt), 0).UTC()
 		authentication.AuthenticatedAt = &authenticatedAt
-		authentication.FirstPartyAuthAt = &authenticatedAt
+		authentication.SignedInAt = &authenticatedAt
 	}
 	actor, err := cfg.resolve(ctx, sess.ActorID, sess.Sub, authentication)
 	if err != nil {
