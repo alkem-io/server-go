@@ -70,5 +70,5 @@ func (s *ConversationService) CreateConversation(ctx context.Context, in CreateC
 
 func (in CreateConversationInput) validGroupAbout() bool {
 	count := utf8.RuneCountInString(in.Name)
-	return count <= 128 && (count >= 3 || (in.Name == "" && in.Topic == "" && in.AvatarLocator == uuid.Nil))
+	return count == 0 || count >= 3 && count <= 128
 }

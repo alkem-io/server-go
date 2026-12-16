@@ -26,7 +26,6 @@ const (
 	classicClient    = "element-classic-android"
 	classicLoginPath = "/_matrix/client/v3/login"
 	classicCallback  = classicLoginPath + "/sso/callback"
-	classicApp       = "element://connect"
 	classicCookie    = "alkemio_matrix_classic_sso"
 )
 
@@ -70,6 +69,7 @@ func mountClassicLogin(ctx context.Context, r chi.Router, d Deps, oc *oidcClient
 	}
 	r.Get(classicLoginPath, h.flows)
 	r.Get(classicLoginPath+"/sso/redirect", h.redirect)
+	r.Post(classicLoginPath+"/sso/redirect", h.start)
 	r.Get(classicCallback, h.callback)
 	r.Post(classicLoginPath, h.login)
 	r.Options(classicLoginPath, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
@@ -85,10 +85,29 @@ func (h classicLogin) flows(w http.ResponseWriter, _ *http.Request) {
 	matrixclient.WriteJSON(w, http.StatusOK, map[string]any{"flows": []map[string]string{{"type": "m.login.sso"}, {"type": "m.login.token"}}})
 }
 
+// redirect shows the sign-in consent screen naming where the login token will go; nothing starts until the user
+// continues on it (start).
 func (h classicLogin) redirect(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	if !slices.Equal(q["redirectUrl"], []string{classicApp}) || q.Get("action") == "register" {
-		matrixclient.WriteError(w, matrixclient.InvalidParam("unsupported Classic application redirect"))
+	app, ok := classicRedirect(r.URL.Query()["redirectUrl"])
+	if !ok {
+		matrixclient.WriteError(w, matrixclient.InvalidParam("redirectUrl must be one absolute URL"))
+		return
+	}
+	to := signinDestination(app.String())
+	renderSigninConsent(w, signinConsentView{Heading: "Continue to " + to + "?", Text: "This will set up " + to + " with your Alkemio account.",
+		Action: classicLoginPath + "/sso/redirect", Fields: map[string]string{"redirectUrl": app.String()}}, h.secure)
+}
+
+// start begins the provider sign-in for the confirmed redirect; a cancel ends here with nothing created.
+func (h classicLogin) start(w http.ResponseWriter, r *http.Request) {
+	decision := signinDecision(w, r)
+	app, ok := classicRedirect(r.PostForm["redirectUrl"])
+	if decision == "cancel" {
+		renderSigninConsent(w, signinConsentView{Heading: "Sign-in cancelled", Text: "You can close this window.", Done: true}, h.secure)
+		return
+	}
+	if decision != "continue" || !ok {
+		matrixclient.WriteError(w, matrixclient.InvalidParam("the sign-in was not confirmed"))
 		return
 	}
 	state, err := randomHex()
@@ -96,7 +115,7 @@ func (h classicLogin) redirect(w http.ResponseWriter, r *http.Request) {
 		matrixclient.WriteError(w, err)
 		return
 	}
-	value, err := h.sign(state, "browser", "", preAuthTTL)
+	value, err := h.sign(classicState{App: app.String()}, state, "browser", preAuthTTL)
 	if err != nil {
 		matrixclient.WriteError(w, err)
 		return
@@ -123,22 +142,35 @@ func (h classicLogin) callback(w http.ResponseWriter, r *http.Request) {
 		matrixclient.WriteError(w, matrixclient.Forbidden("Classic sign-in was refused"))
 		return
 	}
-	loginToken, err := h.sign(state.ID, "login", q.Get("code"), time.Minute)
-	if err != nil {
-		matrixclient.WriteError(w, err)
+	loginToken, err := h.sign(classicState{Code: q.Get("code")}, state.ID, "login", time.Minute)
+	app, ok := classicRedirect([]string{state.App})
+	if err != nil || !ok {
+		matrixclient.WriteError(w, errors.Join(err, matrixclient.Forbidden("Classic sign-in was refused")))
 		return
 	}
-	// Only the stock app's registered deep link receives the short-lived exchange token.
-	http.Redirect(w, r, classicApp+"?loginToken="+url.QueryEscape(loginToken), http.StatusFound)
+	// As Synapse (handlers/auth.py complete_sso_login): the one-use, one-minute, server-signed token is appended to the
+	// URL the client started with (bound in the signed browser state); its own query is kept byte for byte, never
+	// reparsed, and its fragment is kept.
+	if app.RawQuery != "" {
+		app.RawQuery += "&"
+	}
+	app.RawQuery += "loginToken=" + url.QueryEscape(loginToken)
+	http.Redirect(w, r, app.String(), http.StatusFound)
 }
 
-// Classic device identifiers are opaque Matrix wire values.
-type classicWireDevice string
+// classicRedirect takes the client's redirectUrl as given: exactly one absolute URL. Custom schemes are claimed by
+// whichever app registers them, so the server does not judge the address (user ruling, 2026-12-15).
+func classicRedirect(raw []string) (*url.URL, bool) {
+	if len(raw) != 1 {
+		return nil, false
+	}
+	u, err := url.Parse(raw[0])
+	return u, err == nil && u.Scheme != ""
+}
 
 type classicLoginInput struct {
-	Type            string            `json:"type"`
-	Token           string            `json:"token"`
-	RequestedDevice classicWireDevice `json:"device_id"`
+	Type  string `json:"type"`
+	Token string `json:"token"`
 }
 
 func (h classicLogin) login(w http.ResponseWriter, r *http.Request) {
@@ -157,11 +189,9 @@ func (h classicLogin) login(w http.ResponseWriter, r *http.Request) {
 		matrixclient.WriteError(w, matrixclient.Forbidden("invalid or expired Classic login token"))
 		return
 	}
+	// The device is fixed in the provider grant at the redirect; a requested one (Element Web's soft-logout re-login) is
+	// answered with the assigned device, and the client starts a fresh session (Lifecycle.ts hydrateSession).
 	device := h.device(state.ID)
-	if input.RequestedDevice != "" && input.RequestedDevice != classicWireDevice(device) {
-		matrixclient.WriteError(w, matrixclient.InvalidParam("Classic SSO assigns the device"))
-		return
-	}
 	ctx := r.Context()
 	// Hydra consumes the authorization code once. Neither a reused token nor a raw code without the server's PKCE verifier can sign in.
 	token, err := h.oauth.Exchange(h.oidc.httpContext(ctx), state.Code, oauth2.VerifierOption(h.verifier(state.ID)))
@@ -190,13 +220,12 @@ func (h classicLogin) login(w http.ResponseWriter, r *http.Request) {
 
 type classicState struct {
 	Code string `json:"code,omitempty"`
+	App  string `json:"app,omitempty"`
 	jwt.RegisteredClaims
 }
 
-func (h classicLogin) sign(state, purpose, code string, ttl time.Duration) (string, error) {
-	claims := classicState{Code: code, RegisteredClaims: jwt.RegisteredClaims{
-		ID: state, Subject: purpose, ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
-	}}
+func (h classicLogin) sign(claims classicState, state, purpose string, ttl time.Duration) (string, error) {
+	claims.RegisteredClaims = jwt.RegisteredClaims{ID: state, Subject: purpose, ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl))}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(h.key)
 }
 

@@ -405,7 +405,7 @@ func TestIssuedPollNotifications(t *testing.T) {
 	f.grant(t, second, f.space, "member")
 	setOutcomePreferences(t, f, f.admin, "space_collaboration_poll_vote_cast_on_own_poll")
 	setOutcomePreferences(t, f, first, "space_collaboration_poll_vote_cast_on_poll_i_voted_on", "space_collaboration_poll_vote_affected_by_option_change")
-	setOutcomePreferences(t, f, second, "space_collaboration_poll_modified_on_poll_i_voted_on")
+	setOutcomePreferences(t, f, second, "space_collaboration_poll_modified_on_poll_i_voted_on", "space_collaboration_poll_vote_affected_by_option_change")
 	options := []any{map[string]any{
 		"key": "options", "owner": "post", "type": "core.poll_option", "name": "default",
 		"settings": map[string]any{"question": "When?", "allow_add": true},
@@ -457,49 +457,55 @@ func TestIssuedPollNotifications(t *testing.T) {
 		map[string]any{"id": morning, "value": "Early morning", "sortOrder": 0},
 		map[string]any{"id": afternoon, "value": "Afternoon", "sortOrder": 1},
 	}}
-	_, err := f.pool.Exec(ctx, `ALTER TABLE choice ADD CONSTRAINT fixture_poll_rename_unavailable CHECK (value<>'Early morning')`)
+	replaceOption := map[string]any{"id": poll, "options": []any{
+		map[string]any{"id": afternoon, "value": "Afternoon"},
+		map[string]any{"value": "Early morning"},
+	}}
+	const hasBallot = `SELECT EXISTS(SELECT FROM label l JOIN choice c ON c.id=l.value_id
+		WHERE l.entity_id=$1 AND l.actor_id=$2 AND l.value_id=$3 AND c.value=$4)`
+	_, err := f.pool.Exec(ctx, `ALTER TABLE choice ADD CONSTRAINT fixture_poll_choice_unavailable CHECK (value<>'Early morning')`)
 	require.NoError(t, err)
-	require.NotEmpty(t, f.do(t, f.admin, edit, changedOptions).Errors)
-	_, err = f.pool.Exec(ctx, `ALTER TABLE choice DROP CONSTRAINT fixture_poll_rename_unavailable`)
+	require.NotEmpty(t, f.do(t, f.admin, edit, replaceOption).Errors)
+	_, err = f.pool.Exec(ctx, `ALTER TABLE choice DROP CONSTRAINT fixture_poll_choice_unavailable`)
 	require.NoError(t, err)
 	var retainedVote bool
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM label WHERE entity_id=$1 AND actor_id=$2 AND value_id=$3)`,
-		poll, first, morning).Scan(&retainedVote))
-	require.True(t, retainedVote, "a failed option rename must retain the ballot it tried to clear")
+	require.NoError(t, f.pool.QueryRow(ctx, hasBallot, poll, first, morning, "Morning").Scan(&retainedVote))
+	require.True(t, retainedVote, "a failed replacement insert must restore the removed option and its ballot")
 	_, err = f.pool.Exec(ctx, `ALTER TABLE outbox ADD CONSTRAINT fixture_poll_edit_unavailable CHECK (kind<>'post.poll_edited.v1')`)
 	require.NoError(t, err)
-	require.NotEmpty(t, f.do(t, f.admin, edit, changedOptions).Errors)
+	require.NotEmpty(t, f.do(t, f.admin, edit, replaceOption).Errors)
 	_, err = f.pool.Exec(ctx, `ALTER TABLE outbox DROP CONSTRAINT fixture_poll_edit_unavailable`)
 	require.NoError(t, err)
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM label l JOIN choice c ON c.id=l.value_id
-		WHERE l.entity_id=$1 AND l.actor_id=$2 AND l.value_id=$3 AND c.value='Morning')`, poll, first, morning).Scan(&retainedVote))
+	require.NoError(t, f.pool.QueryRow(ctx, hasBallot, poll, first, morning, "Morning").Scan(&retainedVote))
 	require.True(t, retainedVote, "a failed notice write must retain the option and its ballot")
 	require.Empty(t, f.do(t, f.admin, edit, changedOptions).Errors)
 	edited := pump("post.poll_edited.v1", poll, secondVote)
-	var affected []uuid.UUID
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT jsonb_array_elements_text(payload->'affected_actor_ids')::uuid) FROM outbox WHERE id=$1`,
-		edited).Scan(&affected))
-	require.Equal(t, []uuid.UUID{first}, affected)
-	assertIssuedNotice(t, ctx, f, edited, "space_collaboration_poll_vote_affected_by_option_change", first,
-		`Invite space: Your vote on "Meeting poll" was affected`, "Review and re-vote")
 	assertIssuedNotice(t, ctx, f, edited, "space_collaboration_poll_modified_on_poll_i_voted_on", second,
 		"Invite space: A poll you voted on was updated", "review the changes")
 	require.Empty(t, f.do(t, f.admin, add, map[string]any{"id": poll}).Errors)
 	added := pump("post.poll_edited.v1", poll, edited)
 	assertIssuedNotice(t, ctx, f, added, "space_collaboration_poll_modified_on_poll_i_voted_on", second,
 		"Invite space: A poll you voted on was updated", "Review poll")
-	require.Empty(t, f.do(t, first, vote, map[string]any{"id": poll, "choices": []uuid.UUID{morning}}).Errors)
-	votedAgain := pump("post.poll_voted.v1", poll, added)
+	var revoked int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
+		WHERE outbox_id IN ($1,$2) AND purpose='space_collaboration_poll_vote_affected_by_option_change'`, edited, added).Scan(&revoked))
+	require.Zero(t, revoked, "renaming or adding an option must not issue vote revocations")
 	var evening uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT c.id FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
 		WHERE cs.owner_entity_id=$1 AND c.value='Evening'`, poll).Scan(&evening))
 	require.Empty(t, f.do(t, f.admin, edit, map[string]any{"id": poll, "options": []any{
-		map[string]any{"id": afternoon, "value": "Afternoon", "sortOrder": 0},
+		map[string]any{"id": afternoon, "value": "Late afternoon", "sortOrder": 0},
 		map[string]any{"id": evening, "value": "Evening", "sortOrder": 1},
 	}}).Errors)
-	removed := pump("post.poll_edited.v1", poll, votedAgain)
+	removed := pump("post.poll_edited.v1", poll, added)
+	var affected []uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT jsonb_array_elements_text(payload->'affected_actor_ids')::uuid) FROM outbox WHERE id=$1`,
+		removed).Scan(&affected))
+	require.Equal(t, []uuid.UUID{first}, affected, "only the removed option's voter is affected")
 	assertIssuedNotice(t, ctx, f, removed, "space_collaboration_poll_vote_affected_by_option_change", first,
 		`Invite space: Your vote on "Meeting poll" was affected`, "Review and re-vote")
+	assertIssuedNotice(t, ctx, f, removed, "space_collaboration_poll_modified_on_poll_i_voted_on", second,
+		"Invite space: A poll you voted on was updated", "review the changes")
 	const question = `mutation($id:UUID!){updatePost(id:$id,content:{question:"When should we meet?"}){node{id}}}`
 	require.Empty(t, f.do(t, f.admin, question, map[string]any{"id": poll}).Errors)
 	questionEdited := pump("post.poll_edited.v1", poll, removed)
@@ -512,6 +518,13 @@ func TestIssuedPollNotifications(t *testing.T) {
 		"Invite space: A poll you voted on was updated", "Review poll")
 	require.Empty(t, f.do(t, f.admin, closePoll, map[string]any{"id": poll}).Errors)
 	require.NotEmpty(t, f.do(t, first, vote, map[string]any{"id": poll, "choices": []uuid.UUID{afternoon}}).Errors)
+	for _, option := range []map[string]any{{"id": afternoon, "value": "After lunch"}, {"value": "After lunch"}} {
+		require.Equal(t, "VALIDATION", f.do(t, f.admin, edit, map[string]any{"id": poll, "options": []any{
+			option, map[string]any{"id": evening, "value": "Evening"},
+		}}).code(t))
+	}
+	require.NoError(t, f.pool.QueryRow(ctx, hasBallot, poll, second, afternoon, "Late afternoon").Scan(&retainedVote))
+	require.True(t, retainedVote, "a closed poll keeps the option and its ballot")
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND kind IN ('post.poll_voted.v1','post.poll_edited.v1') AND id>$2`,
 		poll, closed).Scan(&laterNotices))
 	require.Zero(t, laterNotices)

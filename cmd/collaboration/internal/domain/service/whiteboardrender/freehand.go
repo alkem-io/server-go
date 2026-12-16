@@ -5,7 +5,6 @@ package whiteboardrender
 // saved-mode options (finished, round caps, no taper, ease-out sine).
 
 import (
-	"fmt"
 	"math"
 	"slices"
 
@@ -170,13 +169,13 @@ func paintFreehand(paint *paintBuffer, e savedElement) {
 	}
 
 	l, t, r, b := pointBounds(e.Points)
-	fmt.Fprintf(paint, `<path transform="translate(%g %g) rotate(%g %g %g)" fill="%s" opacity="%g" d="M %g %g Q`,
+	paint.writef(`<path transform="translate(%g %g) rotate(%g %g %g)" fill="%s" opacity="%g" d="M %g %g Q`,
 		e.X, e.Y, e.Angle*180/math.Pi, (l+r)/2, (t+b)/2, e.StrokeColor, e.Opacity/100, out[0][0], out[0][1])
 	for i, p := range out {
 		m := mix(p, out[(i+1)%len(out)], .5)
-		fmt.Fprintf(paint, " %g %g %g %g", p[0], p[1], m[0], m[1])
+		paint.writef(" %g %g %g %g", p[0], p[1], m[0], m[1])
 	}
-	fmt.Fprintf(paint, " L %g %g Z\"/>", out[0][0], out[0][1])
+	paint.writef(" L %g %g Z\"/>", out[0][0], out[0][1])
 }
 
 func add(a, b vec) vec            { return vec{a[0] + b[0], a[1] + b[1]} }

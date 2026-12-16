@@ -25,11 +25,11 @@ JOIN attribute_type a ON a.id=cs.attribute_type_id
 WHERE cs.owner_entity_id=sqlc.arg(owner)::uuid AND a.namespace='core' AND a.name=sqlc.arg(attribute)::text;
 
 -- name: VacateTemplateChoiceValues :exec
--- Reserve a namespace that the public input forbids so renaming can swap labels in one transaction.
-UPDATE choice SET value=chr(1)||id::text WHERE choice_set_id=sqlc.arg(owner)::uuid AND id=ANY(sqlc.arg(ids)::uuid[]);
+-- Give the affected choices temporary labels until their final values are written in this transaction.
+UPDATE choice SET value=chr(1)||uuidv7()::text WHERE choice_set_id=sqlc.arg(owner)::uuid AND id=ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: TemplateBodyClassification :many
-SELECT c.id,p.display_name,c.settings
+SELECT c.id,p.display_name::text AS display_name,c.settings
 FROM template t JOIN profile p ON p.entity_id=t.id
 JOIN template_kind k ON k.kind=t.kind
 JOIN attribute_type a ON a.kind='choice_set' AND a.namespace||'.'||a.name=k.choice_set_name

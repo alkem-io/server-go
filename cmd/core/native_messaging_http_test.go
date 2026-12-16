@@ -1569,7 +1569,7 @@ func convRoom(t *testing.T, pool *pgxpool.Pool, member, peer uuid.UUID, direct b
 			if _, err := tx.Exec(ctx, `INSERT INTO room(id,kind) VALUES($1,'group')`, room); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO profile(entity_id,display_name) VALUES($1,'Cut 1 probe')`, room); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO profile(entity_id,entity_type,display_name) VALUES($1,'room','Cut 1 probe')`, room); err != nil {
 				return err
 			}
 		}
@@ -1938,7 +1938,7 @@ func testMatrixHostedBearer(t *testing.T, pool *pgxpool.Pool, router http.Handle
 			return w
 		}
 		discovery := request("GET", "/.well-known/matrix/client", "", "", http.StatusOK)
-		require.JSONEq(t, `{"m.homeserver":{"base_url":"https://platform.test"},"io.element.e2ee":{"force_disable":true}}`, discovery.Body.String())
+		require.JSONEq(t, `{"m.homeserver":{"base_url":"https://platform.test"},"io.element.e2ee":{"default":false}}`, discovery.Body.String())
 		request("GET", "/_matrix/client/versions", "", "", http.StatusOK)
 		request("OPTIONS", "/_matrix/client/v3/sync", "", "", http.StatusOK)
 		request("GET", "/_matrix/client/v3/account/whoami", "", "", http.StatusUnauthorized)

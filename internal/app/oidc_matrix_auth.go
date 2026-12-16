@@ -22,6 +22,7 @@ type HydraIntrospection struct {
 	Subject uuid.UUID `json:"sub"`
 	Ext     struct {
 		ConsentRequestID uuid.UUID `json:"consent_request_id"`
+		AuthenticatedAt  int64     `json:"alkemio_authenticated_at"`
 	} `json:"ext"`
 	ClientID string `json:"client_id"`
 	Scope    string `json:"scope"`
@@ -29,7 +30,8 @@ type HydraIntrospection struct {
 }
 
 // MatrixPrincipal is a verified Matrix caller: the requester/effective pair, the one device bound into the token's grant, the
-// declared client that holds it, the authenticated requester's provider subject and the grant family's consent request id.
+// declared client that holds it, the authenticated requester's provider subject, the grant family's consent request id and
+// the sign-in instant in Unix seconds, zero when the grant carries none.
 type MatrixPrincipal struct {
 	RequesterID      uuid.UUID
 	EffectiveID      uuid.UUID
@@ -37,10 +39,11 @@ type MatrixPrincipal struct {
 	ClientID         string
 	Subject          uuid.UUID
 	ConsentRequestID uuid.UUID
+	AuthenticatedAt  int64
 }
 
-// DeviceGrantWriter is the consent handler's side of core/matrix_device: claim before the provider accepts, promote
-// after, and mark revoked once a revocation is confirmed. The declared SQL lifecycle guard admits every change; a
+// DeviceGrantWriter is the provider's side of core/matrix_device: claim at consent before the provider accepts,
+// promote at the authorization-code exchange, and mark revoked once a revocation is confirmed. The declared SQL lifecycle guard admits every change; a
 // device bound to another family is domain.ErrConflict.
 type DeviceGrantWriter interface {
 	DeviceGrants
@@ -153,7 +156,8 @@ func (s *OIDCProvider) devicePrincipal(ctx context.Context, in *HydraIntrospecti
 	} else if err != nil {
 		return nil, err
 	}
-	return &MatrixPrincipal{RequesterID: actor, EffectiveID: actor, DeviceID: device, ClientID: in.ClientID, Subject: in.Subject, ConsentRequestID: in.Ext.ConsentRequestID}, nil
+	return &MatrixPrincipal{RequesterID: actor, EffectiveID: actor, DeviceID: device, ClientID: in.ClientID, Subject: in.Subject,
+		ConsentRequestID: in.Ext.ConsentRequestID, AuthenticatedAt: in.Ext.AuthenticatedAt}, nil
 }
 
 // device returns the one device a device-bound grant carries, when the granted set is exactly one this rule gives.

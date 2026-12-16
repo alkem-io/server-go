@@ -514,7 +514,7 @@ func eventContent(event app.EventDocument) (*model.EventContent, error) {
 		return nil, err
 	}
 	result := &model.EventContent{StartsAt: event.StartsAt, EndsAt: event.EndsAt, StartsOn: first, AllDay: first != nil,
-		Timezone: event.Timezone, Type: event.Type, RollUp: event.RollUp}
+		Timezone: event.Timezone, Location: event.Location, Type: event.Type, RollUp: event.RollUp}
 	if event.EndsOn != nil {
 		result.EndsOn = last
 	}

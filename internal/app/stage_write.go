@@ -91,6 +91,7 @@ type StageWriteSet struct {
 type StagePlacement struct {
 	Owner, Set       uuid.UUID
 	Requires, Target string
+	Current          *uuid.UUID // the owning space's current phase, when it is one of Set's phases
 }
 
 type StageWriteRepository interface {
@@ -100,6 +101,7 @@ type StageWriteRepository interface {
 	Choices(ctx context.Context, set uuid.UUID) ([]ChoiceWriteValue, error)
 	InsertChoice(ctx context.Context, set uuid.UUID, choice ChoiceWriteValue) error
 	UpdateChoice(ctx context.Context, choice ChoiceWriteValue) error
+	VacateChoiceValues(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error
 	PatchStage(ctx context.Context, id uuid.UUID, name, description *string, settings json.RawMessage, clearSidebar bool) error
 	DeleteChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error
 	ReorderChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error

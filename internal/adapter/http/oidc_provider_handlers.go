@@ -13,6 +13,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 // oidcProviderHandlers are Hydra's login/consent/logout challenge URLs and its token hook.
@@ -58,13 +59,6 @@ func (h *oidcProviderHandlers) login(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *oidcProviderHandlers) consent(w http.ResponseWriter, r *http.Request) {
-	to, err := h.svc.Consent(r.Context(), r.URL.Query().Get("consent_challenge"))
-	if !h.failed(w, r, err) {
-		redirectOIDC(w, r, to)
-	}
-}
-
 func (h *oidcProviderHandlers) logout(w http.ResponseWriter, r *http.Request) {
 	to, err := h.svc.Logout(r.Context(), r.URL.Query().Get("logout_challenge"))
 	if !h.failed(w, r, err) {
@@ -99,8 +93,8 @@ func oidcRedirectTarget(target, host string) *url.URL {
 const maxRegistrationBytes = 64 << 10
 
 func (h *oidcProviderHandlers) register(w http.ResponseWriter, r *http.Request) {
+	// Unknown metadata is ignored (RFC 7591 §2); only the fields the broker reads reach the provider.
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRegistrationBytes))
-	decoder.DisallowUnknownFields()
 	var in *app.ClientRegistration
 	if err := decoder.Decode(&in); err != nil || in == nil {
 		writeError(w, http.StatusBadRequest, "invalid_client_metadata")
@@ -115,10 +109,8 @@ func (h *oidcProviderHandlers) register(w http.ResponseWriter, r *http.Request) 
 	case err == nil:
 		writeJSON(w, http.StatusCreated, out)
 	case errors.Is(err, app.ErrNotAdmitted):
-		writeError(w, http.StatusBadRequest, "invalid_client_metadata")
-	case errors.Is(err, domain.ErrConflict):
-		h.logger.Error("oidc registration client differs from its declaration", zap.Error(err))
-		writeError(w, http.StatusInternalServerError, "server_error")
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client_metadata", "error_description": err.Error(),
+			"errorId": logging.ErrorID(w, "invalid_client_metadata")})
 	default:
 		h.logger.Error("oidc registration unavailable", zap.Error(err))
 		writeError(w, http.StatusServiceUnavailable, "temporarily_unavailable")

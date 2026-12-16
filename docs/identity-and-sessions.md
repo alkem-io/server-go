@@ -51,12 +51,15 @@ Core declares its web and Matrix clients with an `oidc.client` setting paired wi
 |---|---|---|---|
 | `alkemio-web-go` | Provisioned at startup | The browser session client core itself uses | `alkemio_actor_id`, `email`, `email_verified` |
 | `element-web` | Provisioned at startup, only when `ELEMENT_WEB_PUBLIC_URL` is set | A self-hosted Element Web | none |
-| `element-classic-android` | Provisioned at startup | Matrix SSO login bridge for Element Classic | none |
-| `element-web-hosted`, `element-x-android` | Registration broker | Stock Element clients that register themselves | none |
+| `alkemio-messenger` | Provisioned at startup | The Alkemio Messenger native app: one sign-in whose token works on both the Matrix client API and GraphQL | `alkemio_actor_id`, `email`, `email_verified` |
+| `element-classic-android` | Provisioned at startup | The Matrix SSO login bridge for every Element Classic client (Web, Desktop, iOS, Android) | none |
+| `matrix-client` | Template, never a Hydra client | The policy every registered Matrix client gets: scope, audience, token lifespans and the `matrix-device` consent rule | none |
 
 At startup core creates each provisioned client in Hydra when it is missing and compares it with its declaration when it exists. A client in Hydra that differs from its declaration stops startup; it is never adopted (`internal/app/oidc_clients.go`).
 
-The Matrix clients share the `matrix-device` consent rule: a grant must contain the Matrix API scope and exactly one device scope, and the device is recorded as a grant family that can be listed and revoked.
+Matrix clients register themselves (RFC 7591, MSC2966) with any metadata; no app, platform, version or redirect host is listed. Identical metadata names one Hydra client, whose id is the metadata's digest, so every install of an app shares it and retries do not multiply clients. Core resolves such a client, and any client a former per-app row created, from Hydra by its core policy marker and applies the `matrix-client` template. Every authorization by a registered client shows a sign-in consent screen naming the client, its homepage and where the browser returns; Continue grants one device and the Matrix audience, Cancel returns `access_denied` and grants nothing. The consent is never remembered. First-party clients keep their flow without the screen, except a declared native client whose row sets `consent_page`: `alkemio-messenger` gets the same screen on every sign-in, because another app can claim its custom redirect scheme.
+
+The Matrix clients share the `matrix-device` consent rule: a grant must contain the Matrix API scope and exactly one device scope, and the device is recorded as a grant family that can be listed and revoked. `offline_access` is granted without being requested; any other requested scope is refused. Matrix clients receive no identity claims, with one exception: `alkemio-messenger`, Alkemio's own messenger, also gets the `alkemio-web` audience and the actor claims, so its access token is admitted as a bearer on GraphQL as well. Its row carries its own copy of the declaration schema that allows this; every other row keeps the rule. A Matrix logout revokes the device and its refresh token; an access token already issued stays valid on GraphQL until it expires (10 minutes).
 
 ### Deployment-managed clients
 
@@ -69,16 +72,17 @@ All are registered in `internal/adapter/http/router.go`.
 | Endpoint | Caller | Behaviour |
 |---|---|---|
 | `GET /api/oidc/login` | Browser, redirected by Hydra | Reads the browser's Kratos session through Kratos's `sessions/whoami`. With a live session it accepts the login challenge with the Kratos identity as subject and the methods actually used as `amr`. Without one it redirects to the Kratos login flow, which returns here. When Kratos answers that the session still owes its second factor, the redirect asks the login flow for the second step (`aal=aal2`); otherwise the second step is not requested. |
-| `GET /api/oidc/consent` | Browser, redirected by Hydra | Applies the declared rule for Core’s clients and accepts the Hydra grant for deployment-managed clients. |
+| `GET /api/oidc/consent` | Browser, redirected by Hydra | Applies the declared rule for Core’s clients and accepts the Hydra grant for deployment-managed clients. For a registered Matrix client, and for a declared client with `consent_page`, it shows the sign-in consent screen instead. |
+| `POST /api/oidc/consent` | Browser, from the consent screen | Continue applies the declared rule; Cancel rejects the consent with `access_denied`. |
 | `GET /api/oidc/logout` | Browser, redirected by Hydra | Accepts the logout challenge. |
-| `POST /api/oidc/register` | A stock client | Dynamic client registration limited to the broker rows. Metadata that exactly matches a declared row returns that row's fixed client id; anything else is refused. Unknown fields are refused. |
+| `POST /api/oidc/register` | Any Matrix client | Open dynamic client registration. Refused only: a confidential client (`token_endpoint_auth_method` other than `none`), grant or response types the template lacks, and URIs that do not parse as absolute URIs, carry credentials, or (redirects) a fragment. Unknown fields are ignored. Identical metadata returns the same client id. |
 | `POST /api/oidc/hook` | Hydra | Token hook, called on code exchange and on refresh. |
 | `POST /api/oidc/revoke` | An OAuth2 client, through the gateway | Token revocation (see [Token revocation](#token-revocation)). Mounted when `HYDRA_PUBLIC_INTERNAL_URL` is set. |
 | `GET /_matrix/client/v1/auth_metadata` | Matrix clients | OAuth2 discovery metadata for Matrix clients. |
 
-Consent for a client that receives `alkemio_actor_id` requires the Kratos identity to be linked to an actor. Login for Core’s web client also checks that the linked actor is active (see [Linking an identity to a user](#linking-an-identity-to-a-user)).
+Consent for a client that receives `alkemio_actor_id` requires the Kratos identity to be linked to an actor. Login for Core’s web client and for the Matrix device clients also admits the linked actor (see [Linking an identity to a user](#linking-an-identity-to-a-user) and [Admission](#admission)). Every grant carries the original sign-in instant in its access token (`alkemio_authenticated_at`).
 
-The token hook answers `204` to keep the token's claims, `200` with replacement claims, or `403` to deny the exchange. On refresh it verifies the Hydra registration. Core’s clients must still match their declaration and consent rule. A grant that carries an actor ID also requires current actor admission. If the linked actor has changed, the hook reissues the claims with the current actor ID.
+The token hook answers `204` to keep the token's claims, `200` with replacement claims, or `403` to deny the exchange. On refresh it verifies the Hydra registration. Core’s clients must still match their declaration and consent rule. A grant that carries an actor ID or a Matrix device, and any grant of a deployment-managed client whose subject is linked to an actor, also requires current actor admission at its original sign-in instant. If the linked actor has changed, the hook reissues the claims with the current actor ID.
 
 The gateway does not route `/api/oidc/hook` from the public side. Hydra calls it directly on the private network.
 
@@ -175,7 +179,7 @@ One chain resolves the actor for every entry point (`internal/adapter/http/middl
 
 A credential that is present but invalid is never downgraded to anonymous. The one exception is a correctly signed session cookie whose record has expired from Redis: it is treated as no cookie, so the request continues to steps 2 and 3.
 
-After a credential verifies, the actor resolver (`internal/app/actor.go`) admits the actor against the database: the actor must exist and be active, the identity link must not be retired, and the authentication must not predate a cutoff recorded on the link. It also evaluates the second-factor rule.
+After a credential verifies, the actor resolver (`internal/app/actor.go`) admits the actor against the database: the actor must exist and be active, the identity link must not be retired, and the authentication must not predate a cutoff recorded on the link. Parking the account records one cutoff. A support reset of the second factor records another, which applies to every client's original sign-in instant; once it is set, a credential without that instant is refused. A Matrix request refused here answers `M_UNKNOWN_TOKEN`, so the app signs in again. It also evaluates the second-factor rule.
 
 | Outcome | Status | Error code |
 |---|---|---|
