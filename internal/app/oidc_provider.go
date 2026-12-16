@@ -165,9 +165,11 @@ type ConsentRule struct {
 
 // OIDCClientRow is one declared client (registry row), deployment placeholders already resolved.
 type OIDCClientRow struct {
-	PolicyRef       string
-	Broker          bool   // not provisioned at startup (the Matrix client template)
-	Registered      bool   // resolved from the provider under the template: the user confirms its consent
+	PolicyRef string
+	Broker    bool // not provisioned at startup (the Matrix client template)
+	// ConsentPage: the user confirms consent on the consent page at every authorization. Registered clients get it, as
+	// their redirect may belong to anyone, and so do declared native clients, as another app can claim their scheme.
+	ConsentPage     bool
 	ApplicationType string // declared only; Hydra does not store it (probe §2)
 	Client          HydraClient
 	Consent         ConsentRule
@@ -414,23 +416,23 @@ func (s *OIDCProvider) VerifyBrowserClient(ctx context.Context, clientID string)
 	return nil
 }
 
-// ConsentPage names what the user grants an openly registered client before its consent is accepted.
+// ConsentPage names what the user grants a client before its consent is accepted.
 type ConsentPage struct {
 	ClientName, ClientURI, Redirect string
 }
 
-// ErrConsentUnconfirmed is a registered client's consent that the user has not confirmed on the consent page.
+// ErrConsentUnconfirmed is a consent-page client's consent that the user has not confirmed on the consent page.
 var ErrConsentUnconfirmed = errors.New("consent not confirmed by the user")
 
-// ConsentPrompt returns the page to show when the challenge's client is openly registered; first-party and
-// deployment-managed clients need none.
+// ConsentPrompt returns the page to show when the challenge's client needs the user's confirmation; other first-party
+// and deployment-managed clients need none.
 func (s *OIDCProvider) ConsentPrompt(ctx context.Context, challenge string) (*ConsentPage, error) {
 	cr, err := s.Hydra.ConsentRequest(ctx, challenge)
 	if err != nil {
 		return nil, fmt.Errorf("consent %s: %w", challenge, err)
 	}
 	row, err := s.row(ctx, cr.Client.ClientID)
-	if errors.Is(err, domain.ErrNotFound) || (err == nil && !row.Registered) {
+	if errors.Is(err, domain.ErrNotFound) || (err == nil && !row.ConsentPage) {
 		return nil, nil
 	} else if err != nil {
 		return nil, fmt.Errorf("consent %s: %w", challenge, err)
@@ -467,7 +469,7 @@ func (s *OIDCProvider) Consent(ctx context.Context, challenge string, confirmed 
 	} else if err != nil {
 		return "", fmt.Errorf("consent %s: %w", challenge, err)
 	}
-	if row.Registered && !confirmed {
+	if row.ConsentPage && !confirmed {
 		return "", ErrConsentUnconfirmed
 	}
 	grant, why := s.consentGrant(row, cr)
@@ -492,13 +494,10 @@ func (s *OIDCProvider) Consent(ctx context.Context, challenge string, confirmed 
 
 	accept := HydraConsentAccept{GrantScope: grant, GrantAudience: row.Client.Audience, Remember: true, RememberFor: rememberFor,
 		Session: tokenClaims(claims, cr.ACR, device)}
-	if row.Registered { // confirmed on every authorization, never remembered
+	if row.ConsentPage { // confirmed on every authorization, never remembered
 		accept.Remember, accept.RememberFor = false, 0
 	}
 	redirect, err := s.Hydra.AcceptConsent(ctx, challenge, accept)
-	if err == nil {
-		err = s.promoteAccepted(ctx, device)
-	}
 	if err != nil {
 		return "", fmt.Errorf("consent %s: %w", challenge, err)
 	}
@@ -543,14 +542,30 @@ func tokenClaims(claims map[string]any, acr string, device *DeviceGrant) HydraSe
 	return HydraSessionIn{AccessToken: access, IDToken: id}
 }
 
-// promoteAccepted marks a claimed device family live once the provider accepted it; an unaccepted claim stays
-// claiming and never authorizes the device.
-func (s *OIDCProvider) promoteAccepted(ctx context.Context, device *DeviceGrant) error {
-	if device == nil || device.State != DeviceGrantClaiming {
-		return nil
+// promoteExchanged marks the device family a consent claimed live at its authorization-code exchange: a device is
+// live and listed only once the client holds a token for it, as MAS creates the device at the code exchange
+// (matrix-authentication-service v1.31.0, crates/handlers/src/oauth2/token.rs:529-605). A sign-in abandoned after
+// consent stays claiming and never authorizes or lists the device. A revoked or foreign family denies the exchange.
+func (s *OIDCProvider) promoteExchanged(ctx context.Context, row *OIDCClientRow, in *HydraHookRequest) error {
+	actor, err := s.linkedTokenActor(ctx, in.Session.IDToken.Subject)
+	if err != nil {
+		return err
 	}
-	ctx = WithActor(ctx, ActorContext{Requester: device.RequesterID, Effective: device.EffectiveID})
-	return s.Devices.PromoteDeviceGrant(ctx, *device)
+	// At the code exchange Hydra sends the authorization's requested scopes; it adds the granted ones only after the
+	// hook (fosite flow_authorize_code_token.go:63 and :132 in Hydra v26.2.0), so the declared rule rebuilds the grant.
+	grant, why := row.Consent.grant(in.Request.RequestedScopes)
+	device, ok := row.Consent.device(grant)
+	family, _ := uuid.Parse(fmt.Sprint(in.Session.Extra[ClaimConsentRequestID]))
+	if why != "" || !ok || family == uuid.Nil {
+		return fmt.Errorf("exchange without its device or consent family: %w", ErrTokenDenied)
+	}
+	g := DeviceGrant{DeviceGrantRef: DeviceGrantRef{ClientID: row.Client.ClientID, ConsentRequestID: family},
+		RequesterID: actor, EffectiveID: actor, DeviceID: device}
+	err = s.Devices.PromoteDeviceGrant(WithActor(ctx, ActorContext{Requester: actor, Effective: actor}), g)
+	if errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrInvalid) { // another family, or the terminal revoked
+		return fmt.Errorf("device grant is revoked or of another family: %w", ErrTokenDenied)
+	}
+	return err
 }
 
 // claimDevice records a device grant's family as claiming before the provider accepts it:

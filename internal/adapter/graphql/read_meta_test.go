@@ -58,6 +58,7 @@ func TestReadMetaCarriesEveryConfiguredExtensionUnderItsTier(t *testing.T) {
 	tiers := map[string]string{}
 	rows, err := f.pool.Query(ctx, `SELECT t.namespace||'.'||t.name,
 	 CASE WHEN t.namespace='core.link_role' AND t.name IN ('bsky','cta','github','guidelines','item','linkedin','reference','website')
+	      OR t.namespace='core' AND t.name='classification'
 	      THEN 'READ_META' ELSE COALESCE(t.read_privilege::text,'READ') END FROM attribute_type t
 	 WHERE t.kind IN ('section','choice_set','link_role') AND (cardinality(t.allowed_entity_types)=0 OR 'space'=ANY(t.allowed_entity_types))
 	  AND (t.kind<>'link_role' OR (t.link_behavior).user_visible)`)

@@ -191,7 +191,7 @@ func (q *Queries) RevokeEntryDependents(ctx context.Context, arg RevokeEntryDepe
 }
 
 const RoleChangeActorFacts = `-- name: RoleChangeActorFacts :many
-SELECT e.id, e.entity_type::text AS actor_type, p.display_name, e.handle
+SELECT e.id, e.entity_type::text AS actor_type, p.display_name::text AS display_name, e.handle
 FROM entity e JOIN profile p ON p.entity_id=e.id
 WHERE e.id=ANY($1::uuid[])
 `

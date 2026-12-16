@@ -2237,6 +2237,7 @@ const (
 	AuthzReadFieldCorelinkRolelinkedin                                   AuthzReadField = "core.link_role.linkedin"
 	AuthzReadFieldCorelinkRolereference                                  AuthzReadField = "core.link_role.reference"
 	AuthzReadFieldCorelinkRolewebsite                                    AuthzReadField = "core.link_role.website"
+	AuthzReadFieldCoreclassification                                     AuthzReadField = "core.classification"
 )
 
 func (e *AuthzReadField) Scan(src interface{}) error {
@@ -3626,7 +3627,7 @@ type Predicate struct {
 
 type Profile struct {
 	EntityID         uuid.UUID
-	DisplayName      string
+	DisplayName      *string
 	Tagline          *string
 	Description      *string
 	Location         []byte
@@ -3639,6 +3640,7 @@ type Profile struct {
 	BannerWideAlt    *string
 	CardFileID       *uuid.UUID
 	CardAlt          *string
+	EntityType       AuthzEntityType
 }
 
 type PushSubscription struct {

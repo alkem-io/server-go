@@ -241,7 +241,9 @@ row is written by the code that sets or changes a space's account, in the same t
 The table `profile` holds the presentation of an entity: `display_name` (1 to 128 characters after trimming),
 `tagline`, `description` (Markdown), `location` (JSON), and four image slots with alt texts: `avatar_file_id`,
 `banner_file_id`, `banner_wide_file_id`, `card_file_id`. Its primary key is the entity id, so an entity has at
-most one profile and there is no profile entity between an owner and its fields.
+most one profile and there is no profile entity between an owner and its fields. It also carries the entity's
+`entity_type`, held equal to the entity's by the foreign key `(entity_id, entity_type)`, so that a room's profile
+may leave `display_name` NULL while every other type's profile must have one.
 
 `entity_type_config.requires_profile` states whether an entity of the type is created with a profile. For the
 other types a profile is optional and is created only when a name, tagline or description is supplied. A room
