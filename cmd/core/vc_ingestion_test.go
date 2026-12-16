@@ -564,3 +564,64 @@ func TestVCKnowledgeRefreshGuidanceIgnoresSelectedKnowledge(t *testing.T) {
 		})
 	}
 }
+
+// A queued refresh of a linked space reads the space as the public does when the worker fetches it, not when it
+// was admitted. If the space stopped being public in between, the read is refused, the refresh is closed as
+// failed and nothing is recorded as refreshed.
+func TestVCKnowledgeRefreshCaptureRechecksPublicAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// lose makes the source stop being public and returns the source the contributor is linked to.
+		prepare func(t *testing.T, f *documentFixture) (source uuid.UUID, lose func())
+	}{
+		{name: "the space's own visibility", prepare: func(t *testing.T, f *documentFixture) (uuid.UUID, func()) {
+			return f.space, func() {
+				tag, err := f.pool.Exec(t.Context(), `UPDATE entity_fact SET value=ROW('string',NULL,NULL,'archived')::authz_scalar
+ WHERE entity_id=$1 AND fact_id='visibility'`, f.space)
+				require.NoError(t, err)
+				require.EqualValues(t, 1, tag.RowsAffected())
+			}
+		}},
+		{name: "an ancestor's audience", prepare: func(t *testing.T, f *documentFixture) (uuid.UUID, func()) {
+			var child uuid.UUID
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,$2,'Inheriting child',
+ '{"allow_subspaces":true,"allow_callouts":true,"inherit_membership":false,"subspace_invites":false,
+ "parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}',NULL,$3)`,
+				f.space, "child-"+uuid.NewString(), f.admin).Scan(&child))
+			return child, func() {
+				require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!){setSpaceAudience(id:$id,audience:RESTRICTED){id}}`, map[string]any{"id": f.space}, new(any)))
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDocumentFixture(t)
+			require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!){setSpaceAudience(id:$id,audience:PUBLIC){id}}`, map[string]any{"id": f.space}, new(any)))
+			source, lose := tc.prepare(t, f)
+			ingestionPost(t, f, source, "Public information", "Captured only while public.", "published")
+			agent := ingestionAgent(t, f, "expert", "space", &source)
+			service := f.services.vcIngestions
+
+			// While the space is public the same kind of refresh is captured.
+			first := ingestionRefresh(t, f, agent)[0]
+			input := ingestionHTTPInput(t, service, first)
+			require.NotEmpty(t, input.Documents)
+
+			admitted := ingestionRefresh(t, f, agent)[0]
+			lose()
+			router := chi.NewRouter()
+			router.Get("/internal/ai/ingestions/{invocation}", httpadapter.VCIngestionInput(service))
+			refused := httptest.NewRecorder()
+			router.ServeHTTP(refused, httptest.NewRequest(http.MethodGet, "/internal/ai/ingestions/"+admitted.InvocationID.String()+"?agent_id="+agent.String(), nil))
+			require.Equal(t, http.StatusNotFound, refused.Code)
+			require.NotContains(t, refused.Body.String(), "Captured only while public.")
+			var status string
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT status FROM ai_invocation WHERE id=$1`, admitted.InvocationID).Scan(&status))
+			require.Equal(t, "failed", status)
+			// A worker that answers for either refresh afterwards records nothing.
+			for _, ref := range []app.VCIngestionRef{first, admitted} {
+				require.NoError(t, service.Complete(t.Context(), app.VCIngestionCompletion{VCIngestionRef: ref, Version: 1}))
+			}
+			require.Nil(t, ingestionStamp(t, f, agent))
+		})
+	}
+}
