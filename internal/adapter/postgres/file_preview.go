@@ -23,7 +23,7 @@ func (s *Store) OfficePreviewTarget(ctx context.Context, document, file uuid.UUI
 			return app.OfficePreviewTarget{}, mapErr(err)
 		}
 		result := app.OfficePreviewTarget{Document: row.ID, Content: row.SourceID, Bucket: row.BucketID,
-			Preview: row.PreviewFileID, UpdatedAt: row.UpdatedAt, MIME: row.Mime}
+			Preview: row.PreviewFileID, ContentVersion: row.ContentVersion, MIME: row.Mime}
 		copy(result.SourceHash[:], row.SourceHash)
 		copy(result.PreviewHash[:], row.PreviewHash)
 		return result, nil
@@ -50,7 +50,7 @@ func (s *Store) PublishOfficePreview(ctx context.Context, preview app.OfficePrev
 			}
 		}
 		matched, err := bound.q.SetOfficePreview(ctx, sqlc.SetOfficePreviewParams{Document: preview.Document, SourceID: preview.Content,
-			ObservedAt: preview.UpdatedAt, SourceHash: preview.SourceHash[:], OldPreview: preview.Preview, NewPreview: id})
+			ContentVersion: preview.ContentVersion, SourceHash: preview.SourceHash[:], OldPreview: preview.Preview, NewPreview: id})
 		if err != nil {
 			return err
 		}

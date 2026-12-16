@@ -400,12 +400,12 @@ func (s *BoundStore) notificationRouteHeaders(ctx context.Context, ids []uuid.UU
 }
 
 func notificationCalendar(id uuid.UUID, row sqlc.NotificationContentSourceRow) (kind.NotificationCalendar, error) {
-	doc := app.EventDocument{StartsAt: row.StartsAt, EndsAt: row.EndsAt, StartsOn: faceDate(row.StartsOn), EndsOn: faceDate(row.EndsOn), Title: row.Title, Description: row.Description}
+	doc := app.EventDocument{StartsAt: row.StartsAt, EndsAt: row.EndsAt, StartsOn: faceDate(row.StartsOn), EndsOn: faceDate(row.EndsOn), Title: row.Title,
+		Description: row.Description, Location: app.EventLocation(row.Location)}
 	event, err := doc.Calendar()
 	if err != nil {
 		return kind.NotificationCalendar{}, err
 	}
-	event.Location = strings.Trim(strings.Join([]string{row.City, row.Country}, ", "), ", ")
 	start, end := event.Start, event.End
 	layout := "2 January 2006 (CET)"
 	if !event.AllDay {

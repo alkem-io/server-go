@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -16,7 +15,7 @@ type OfficePreviewTarget struct {
 	Document, Content, Bucket uuid.UUID
 	Preview                   *uuid.UUID
 	SourceHash, PreviewHash   [32]byte
-	UpdatedAt                 time.Time
+	ContentVersion            int64
 	MIME                      string
 }
 

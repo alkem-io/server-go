@@ -36,7 +36,7 @@ func (s *OIDCProvider) MatrixDeviceBrowserSession(ctx context.Context, cookies s
 		return nil, nil, err
 	}
 	proof := SessionInfo{Authenticated: true, AuthenticatedAt: &browser.AuthenticatedAt,
-		IssuedAt: &browser.AuthenticatedAt, FirstPartyAuthAt: &browser.AuthenticatedAt, AuthMethods: browser.Methods,
+		IssuedAt: &browser.AuthenticatedAt, SignedInAt: &browser.AuthenticatedAt, AuthMethods: browser.Methods,
 		AAL2: browser.Assurance == "aal2"}
 	if proof.AAL2 {
 		count, err := ways(ctx, browser.IdentityID)
