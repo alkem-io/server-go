@@ -310,7 +310,7 @@ func TestOfficePreviewPublicationLeavesTheLastPreviewOnRefusal(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var waiting bool
 		err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity
- WHERE wait_event_type='Lock' AND query LIKE '%name: SetOfficePreview%')`).Scan(&waiting)
+ WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%name: SetOfficePreview%')`).Scan(&waiting)
 		return err == nil && waiting
 	}, 5*time.Second, 20*time.Millisecond)
 	require.NoError(t, tx.Commit(ctx))

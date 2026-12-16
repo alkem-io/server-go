@@ -32,7 +32,7 @@ import (
 )
 
 func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
-	t.Parallel()
+	// Serial: it asserts that no sync re-read arrives within 100 ms, which load from other tests would hide.
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	source := pgscope.New(pool)

@@ -87,7 +87,7 @@ func TestConsumerCoalescesCurrentState(t *testing.T) {
 }
 
 func TestConsumerCoalescesLateArrival(t *testing.T) {
-	t.Parallel()
+	// Serial: its publish must land within the last 100 ms of the window.
 	var calls atomic.Int32
 	options := aggregateWindow(func(context.Context, uuid.UUID) error {
 		calls.Add(1)
