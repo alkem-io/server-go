@@ -25,17 +25,22 @@ func (*existingIdentityLookup) AdmitActor(context.Context, uuid.UUID, *uuid.UUID
 	return nil, nil
 }
 
+func (p *existingIdentityLookup) AdmitLinkedActor(ctx context.Context, subject uuid.UUID) (app.LinkedIdentity, bool, error) {
+	actor, err := p.LinkedActor(ctx, subject)
+	return app.LinkedIdentity{Actor: actor}, true, err
+}
+
 func (*existingIdentityLookup) FindByEmail(context.Context, string) (*user.User, error) {
 	return nil, errors.New("email linking is outside existing-account login")
 }
 
-func (p *existingIdentityLookup) LinkedActor(ctx context.Context, _ uuid.UUID) (app.LinkedIdentity, error) {
+func (p *existingIdentityLookup) LinkedActor(ctx context.Context, _ uuid.UUID) (uuid.UUID, error) {
 	a := app.ActorFrom(ctx)
 	p.contexts = append(p.contexts, a)
 	if a.Requester != uuid.Nil || a.Effective != uuid.Nil {
-		return app.LinkedIdentity{}, domain.ErrForbidden
+		return uuid.Nil, domain.ErrForbidden
 	}
-	return app.LinkedIdentity{Actor: p.actor}, p.err
+	return p.actor, p.err
 }
 
 type existingOIDCProbe struct {
@@ -371,7 +376,7 @@ func TestExistingAccountOIDCVerifyAndLogout(t *testing.T) {
 
 func TestExistingAccountOIDCBindingFailsClosed(t *testing.T) {
 	s, p, _ := existingOIDC(t)
-	s.Identity = nil
+	s.Identity, s.Admission = nil, nil
 	_, err := s.Login(t.Context(), "login", "cookie")
 	require.ErrorIs(t, err, domain.ErrInvalid)
 	_, err = s.Consent(t.Context(), "consent", false)
