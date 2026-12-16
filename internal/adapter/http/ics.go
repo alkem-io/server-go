@@ -56,9 +56,13 @@ func calendarFile(event app.CalendarEvent, stamp time.Time, id uuid.UUID) string
 	} else if !event.End.After(event.Start) {
 		end = ""
 	}
+	location := ""
+	if event.Location != "" {
+		location = "LOCATION:" + calendarText.Replace(event.Location)
+	}
 	lines := []string{"BEGIN:VCALENDAR", "PRODID:-//Alkemio//Calendar//EN", "VERSION:2.0", "BEGIN:VEVENT",
 		"UID:" + id.String(), "DTSTAMP:" + stamp.UTC().Format(utc), start, end,
-		"SUMMARY:" + calendarText.Replace(event.Title), "DESCRIPTION:" + calendarText.Replace(event.Description),
+		"SUMMARY:" + calendarText.Replace(event.Title), "DESCRIPTION:" + calendarText.Replace(event.Description), location,
 		"END:VEVENT", "END:VCALENDAR"}
 	var out strings.Builder
 	for _, line := range lines {
