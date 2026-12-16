@@ -19,6 +19,7 @@ import (
 // An About facet is an attribute of the About's owner wherever it is edited: the row decides (applies to the owner's
 // type, value_schema, declared write privilege); a row that does not apply answers VALIDATION by itself.
 func TestAboutFacetsFollowTheAttributeRowsOnEveryOwner(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	store := postgres.NewStore(pgscope.New(f.pool), deploymentconfig.DefaultCorePolicy())

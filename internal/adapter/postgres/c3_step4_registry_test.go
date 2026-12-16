@@ -16,6 +16,7 @@ import (
 )
 
 func TestC3Step4RegistryRejectsInvalidStagingGrace(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	source := pgscope.New(pool)
 	ctx := provisioningFixtureContext(t, NewStore(source, deploymentconfig.DefaultCorePolicy()))
@@ -47,6 +48,7 @@ func TestC3Step4RegistryRejectsInvalidStagingGrace(t *testing.T) {
 }
 
 func TestC3Step4StartupCancellationAtOutboxReadReturnsNoRegistry(t *testing.T) {
+	t.Parallel()
 	base := testkit.RegistryDatabase(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

@@ -26,6 +26,7 @@ import (
 )
 
 func TestResetGuidanceConversationInPlace(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	user, account := resetConversationUser(t, pool)

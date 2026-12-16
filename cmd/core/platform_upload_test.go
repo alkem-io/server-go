@@ -130,9 +130,20 @@ func (s *platformUploadStack) ownedCopies(t *testing.T, owner uuid.UUID) []uuid.
 // user with no other role writes an image to the platform, which they hold FILE_UPLOAD on but cannot READ; the image is
 // copied onto the discussion that names it, on create and on edit, and every reader of the discussion reads the copy.
 func TestForumImagesUploadToThePlatformAndReachEveryReader(t *testing.T) {
+	t.Parallel()
 	s := newPlatformUploadStack(t)
 	f := s.f
 	platform := s.platform(t)
+	// TestPlatformUploadStillRefusesWithoutTheGrant keeps the refusals around the platform's FILE_UPLOAD grant: a signed-out
+	// caller holds no FILE_UPLOAD there, and a face slot needs UPDATE, which no registered user holds.
+	t.Run("the platform still refuses an upload without the grant", func(t *testing.T) {
+		_, codes := s.request(t, entity.AnonymousActorID, platform, "inline")
+		require.Equal(t, []string{"FORBIDDEN"}, codes, "signed out: no FILE_UPLOAD on the platform")
+		for _, destination := range []string{"avatar", "banner", "card"} {
+			_, codes := s.request(t, s.f.outsider, platform, destination)
+			require.Equal(t, []string{"NOT_FOUND"}, codes, destination+": no UPDATE and no READ keeps the platform hidden")
+		}
+	})
 	author, reader := f.outsider, f.member
 	help := forumCategory(t, f, "help")
 
@@ -183,22 +194,10 @@ func TestForumImagesUploadToThePlatformAndReachEveryReader(t *testing.T) {
 	}
 }
 
-// TestPlatformUploadStillRefusesWithoutTheGrant keeps the refusals around the platform's FILE_UPLOAD grant: a signed-out
-// caller holds no FILE_UPLOAD there, and a face slot needs UPDATE, which no registered user holds.
-func TestPlatformUploadStillRefusesWithoutTheGrant(t *testing.T) {
-	s := newPlatformUploadStack(t)
-	platform := s.platform(t)
-	_, codes := s.request(t, entity.AnonymousActorID, platform, "inline")
-	require.Equal(t, []string{"FORBIDDEN"}, codes, "signed out: no FILE_UPLOAD on the platform")
-	for _, destination := range []string{"avatar", "banner", "card"} {
-		_, codes := s.request(t, s.f.outsider, platform, destination)
-		require.Equal(t, []string{"NOT_FOUND"}, codes, destination+": no UPDATE and no READ keeps the platform hidden")
-	}
-}
-
 // TestUserAvatarUploadAttachesAndIsReadByOthers is the profile avatar flow: a user uploads their own avatar, the
 // publication fills the profile's avatar slot, and another user reads it; nobody uploads to someone else's avatar.
 func TestUserAvatarUploadAttachesAndIsReadByOthers(t *testing.T) {
+	t.Parallel()
 	s := newPlatformUploadStack(t)
 	f := s.f
 	user, other := f.member, f.outsider

@@ -55,6 +55,7 @@ func (v *mcpVerdict) Decide(ctx context.Context, actor uuid.UUID, targets []uuid
 }
 
 func TestMCPWhiteboardAuthorizationAndForwarding(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	var output bytes.Buffer
 	logger := logging.New(&output, "core", logging.Settings{})
@@ -258,6 +259,7 @@ func assertForwardedEdit(t *testing.T, w http.ResponseWriter, r *http.Request, b
 }
 
 func TestMCPWhiteboardPublicRouteAndLostCollabReply(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	var probeDisconnect atomic.Bool
 	submitted, cancelled := make(chan struct{}, 1), make(chan struct{}, 1)
@@ -515,6 +517,7 @@ func assertMCPWireError(t *testing.T, body []byte, headers http.Header, code int
 }
 
 func TestMCPAssistantChoiceUsesTheBoundEffectiveActor(t *testing.T) {
+	t.Parallel()
 	trace := &mcpChoiceTrace{}
 	f := newDocumentFixture(t, trace)
 	ctx := t.Context()

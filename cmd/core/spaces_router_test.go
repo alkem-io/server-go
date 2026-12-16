@@ -59,6 +59,7 @@ func spacesRouterFixture(t *testing.T) routerDeps {
 }
 
 func TestSpacesRouterRejectsExcludedEndpointsBeforeTransportOrAuthentication(t *testing.T) {
+	t.Parallel()
 	router, err := buildRouter(t.Context(), spacesRouterFixture(t))
 	require.NoError(t, err)
 	for _, path := range []string{"/api/public/graphql", "/api/public/oidc/hook", "/playground", "/share/token", "/rest/internal/identity/resolve",
@@ -92,6 +93,7 @@ func TestSpacesRouterRejectsExcludedEndpointsBeforeTransportOrAuthentication(t *
 }
 
 func TestNonInteractiveLoginRouteGate(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name                string
 		production, enabled bool
@@ -116,6 +118,7 @@ func TestNonInteractiveLoginRouteGate(t *testing.T) {
 }
 
 func TestSpacesRouterMountsBFFAndPrivateHookWithoutMatrix(t *testing.T) {
+	t.Parallel()
 	d := spacesRouterFixture(t)
 	router, err := buildRouter(t.Context(), d)
 	require.NoError(t, err)
@@ -149,6 +152,7 @@ func TestSpacesRouterMountsBFFAndPrivateHookWithoutMatrix(t *testing.T) {
 }
 
 func TestIssuerRevocationForwardsToHydraWithoutMatrix(t *testing.T) {
+	t.Parallel()
 	form := url.Values{"client_id": {"web"}, "token": {"test-refresh-token"}}
 	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)
@@ -170,6 +174,7 @@ func TestIssuerRevocationForwardsToHydraWithoutMatrix(t *testing.T) {
 }
 
 func TestSpacesRouterRejectsWholeGraphQLOperationBeforeResolvers(t *testing.T) {
+	t.Parallel()
 	d := spacesRouterFixture(t)
 	executable := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{}, Directives: resolver.Directives()})
 	d.private = middleware.RequestID(d.logger, middleware.Auth(middleware.AuthConfig{}, d.logger,

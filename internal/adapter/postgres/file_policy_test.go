@@ -14,6 +14,7 @@ import (
 )
 
 func TestF2C5RegistryRefusesInvalidDeclaredFilePolicy(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	var original []byte

@@ -13,6 +13,7 @@ import (
 )
 
 func TestNativeMediaPayloadRequiresLocatorIdentityWithoutStoredInfo(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	registry, err := LoadRegistryDeclarations(t.Context(), pgscope.New(pool), kind.GeneratedMirror())
 	require.NoError(t, err)

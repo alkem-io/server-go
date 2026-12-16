@@ -14,6 +14,7 @@ import (
 )
 
 func TestNativeWebSyncScopesBeforeRoomAndTimelineReads(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
@@ -93,6 +94,7 @@ func TestNativeWebSyncScopesBeforeRoomAndTimelineReads(t *testing.T) {
 }
 
 func TestNativeStockProjectionExcludesOnlyTheSelectedCategory(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))

@@ -16,6 +16,7 @@ import (
 )
 
 func TestNativeMessageWriterUsesVerifiedBearerAndConversationAdmission(t *testing.T) {
+	t.Parallel()
 	f := newNativeIdentityFixture(t)
 	renderer := matrixclient.Envelopes{IDs: matrixclient.MatrixIDs{Server: "example.test"}}
 	writer := app.NativeMessageService{Repository: f.store.NativeMessageWriter(renderer)}
@@ -111,6 +112,7 @@ func TestNativeMessageWriterUsesVerifiedBearerAndConversationAdmission(t *testin
 }
 
 func TestNativeDeviceAssertionIsReadOnlyAndLockFree(t *testing.T) {
+	t.Parallel()
 	f := newNativeIdentityFixture(t)
 	for _, isolation := range []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead} {
 		t.Run(string(isolation), func(t *testing.T) {
@@ -142,6 +144,7 @@ func TestNativeDeviceAssertionIsReadOnlyAndLockFree(t *testing.T) {
 }
 
 func TestNativeDeviceAssertionRefusesBeforeBinding(t *testing.T) {
+	t.Parallel()
 	f := newNativeIdentityFixture(t)
 	base := f.context(t.Context())
 	for _, authority := range []app.MessageAuthority{app.MessageAuthorityBearer, app.MessageAuthorityPlatformSession} {
@@ -162,6 +165,7 @@ func TestNativeDeviceAssertionRefusesBeforeBinding(t *testing.T) {
 }
 
 func TestNativeDeviceAssertionCannotSwitchBoundIdentity(t *testing.T) {
+	t.Parallel()
 	f := newNativeIdentityFixture(t)
 	base := f.context(t.Context())
 	identity, ok := app.MessageIdentityFrom(base)
@@ -229,6 +233,7 @@ func TestNativeDeviceAssertionCannotSwitchBoundIdentity(t *testing.T) {
 }
 
 func TestNativePlatformBindingCannotAcquireABearerFamily(t *testing.T) {
+	t.Parallel()
 	f := newNativeIdentityFixture(t)
 	base := f.context(t.Context())
 	identity, ok := app.MessageIdentityFrom(base)
@@ -254,6 +259,7 @@ func requireMessageBindingInvariant(t *testing.T, err error) {
 }
 
 func TestNativeMessageBindingDoesNotAcceptCancelledQueries(t *testing.T) {
+	t.Parallel()
 	f := newNativeIdentityFixture(t)
 	require.NoError(t, f.store.WithReadTransaction(f.context(t.Context()), func(ctx context.Context, bound *BoundStore) error {
 		require.NoError(t, bound.SetMessageIdentity(ctx))
@@ -266,6 +272,7 @@ func TestNativeMessageBindingDoesNotAcceptCancelledQueries(t *testing.T) {
 }
 
 func TestNativeDeviceAssertionRequiresTheBoundActorContext(t *testing.T) {
+	t.Parallel()
 	f := newNativeIdentityFixture(t)
 	require.NoError(t, f.store.WithReadTransaction(f.context(t.Context()), func(ctx context.Context, bound *BoundStore) error {
 		require.NoError(t, bound.SetMessageIdentity(ctx))

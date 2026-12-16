@@ -22,6 +22,7 @@ import (
 // whiteboard the response's whiteboard is a copy of it, under a post with a default description the response's memo starts
 // with that text, under a post without defaults both start blank, and an adopted draft keeps its own content.
 func TestResponseDocumentStartsFromThePostsResponseDefaultsOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	files := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", files.serve(t))

@@ -242,6 +242,7 @@ func (n planNode) inspect(name string, generic, subplan, limited bool, hit func(
 func planLoops(n float64) *float64 { return &n }
 
 func TestSQLPlanScanPatterns(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	seq := planNode{Kind: "Seq Scan", Schema: "public", Relation: "entity", Loops: planLoops(1)}
 	cte := planNode{Kind: "CTE Scan", CTE: "faces", Loops: planLoops(2)}
 	array := planNode{Kind: "Function Scan", Function: "unnest", Loops: planLoops(2)}
@@ -510,6 +511,7 @@ func (a *planAudit) record(key string, loops float64) bool {
 }
 
 func TestSQLPlanStartupException(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	configScan := planNode{Kind: "Seq Scan", Schema: "public", Relation: "entity_type_config", Loops: planLoops(1), Rows: 25}
 	arrayScan := planNode{Kind: "Function Scan", Function: "unnest", Loops: planLoops(2)}
 	for _, tc := range []struct {
@@ -534,6 +536,7 @@ func TestSQLPlanStartupException(t *testing.T) {
 }
 
 func TestSQLPlanDeclaredSetReads(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	types := planNode{Kind: "Seq Scan", Schema: "public", Relation: "entity_type_config", Loops: planLoops(1), Rows: 25}
 	hierarchy := planNode{Kind: "Seq Scan", Schema: "public", Relation: "entity_type_allowed_hierarchy", Loops: planLoops(1), Rows: 68}
 	genericHierarchy, filteredHierarchy, repeatedHierarchy := hierarchy, hierarchy, hierarchy
@@ -589,6 +592,7 @@ func TestSQLPlanDeclaredSetReads(t *testing.T) {
 }
 
 func TestSQLPlanCompleteEngineCatalogueOverPostgres(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	pool := testkit.RegistryDatabase(t)
 	if _, err := sqlc.New(pool).ReadPublicAIEngines(t.Context()); err != nil {
 		t.Fatal(err)
@@ -891,6 +895,7 @@ func (n planNode) unexecutedIndex(scope string, neverRan map[scanBranch]bool, ge
 }
 
 func TestSQLPlanFileTargetArrayProof(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	target := planNode{Kind: "Index Only Scan", Schema: "public", Relation: "storage_target",
 		Index: "idx_storage_target_enabled", Subplan: "InitPlan 1", Relationship: "InitPlan",
 		Loops: planLoops(1), Rows: 2}
@@ -913,6 +918,7 @@ func TestSQLPlanFileTargetArrayProof(t *testing.T) {
 }
 
 func TestSQLPlanGenericIndexNeedsExecutedPlanEvidence(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	actual := planNode{Kind: "Seq Scan", Schema: "public", Alias: "p", Relation: "profile", Filter: "p.visible", Loops: planLoops(0)}
 	index := actual
 	index.Kind, index.Loops = "Index Scan", nil
@@ -956,6 +962,7 @@ func TestSQLPlanGenericIndexNeedsExecutedPlanEvidence(t *testing.T) {
 }
 
 func TestSQLPlanUnexecutedIndexOverPostgres(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	pool := testkit.RegistryDatabase(t)
 	rows, err := pool.Query(t.Context(), `-- name: FixtureUnexecutedIndex :many
  SELECT name FROM ai_engine WHERE $1::boolean ORDER BY name`, false)
@@ -972,6 +979,7 @@ func TestSQLPlanUnexecutedIndexOverPostgres(t *testing.T) {
 }
 
 func TestSQLPlanStructuralKeyProof(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	const tenant = "(w.tenant_id = $1)"
 	const event = "(w.event_name = $2)"
 	keyed := planNode{Kind: "Index Scan", Schema: "public", Relation: "widget", Alias: "w", Index: "widgets_tenant", IndexCond: tenant}
@@ -1065,6 +1073,7 @@ func TestSQLPlanStructuralKeyProof(t *testing.T) {
 }
 
 func TestSQLPlanSingleScanRequiresGenericPlanOfItsQuery(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	const name = "raw-fixture"
 	const first = "SELECT w.id FROM widget w WHERE w.id = $1 AND w.kind = 1"
 	const second = "SELECT w.id FROM widget w WHERE w.id = $1 AND w.kind = 2"
@@ -1090,6 +1099,7 @@ func TestSQLPlanSingleScanRequiresGenericPlanOfItsQuery(t *testing.T) {
 }
 
 func TestSQLPlanStructuralKeyOverPostgres(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	ctx := t.Context()
 	c, err := testkit.RegistryDatabase(t).Acquire(ctx)
 	require.NoError(t, err)
@@ -1123,6 +1133,7 @@ func TestSQLPlanStructuralKeyOverPostgres(t *testing.T) {
 }
 
 func TestSQLPlanGenericGapFailsAudit(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	cfg := testkit.RegistryDatabase(t).Config().ConnConfig.Copy()
 	a := planAudit{offenders: map[string]float64{}, seen: map[string]observedPlan{
 		"SELECT id FROM public.entity WHERE id=$1":                 {name: "FixtureKeyedQuery"},

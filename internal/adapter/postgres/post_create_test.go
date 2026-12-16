@@ -18,6 +18,7 @@ import (
 )
 
 func TestPostTemplateExportRestoresFormReaderPolicy(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	actor := createTestUser(t, ctx, pool, "form-"+uuid.NewString(), uuid.NewString()+"@example.test")
@@ -58,6 +59,7 @@ NULL,NULL,$2,p_detail=>'{"content_kind":"form","response_policy":{"accept_new":t
 }
 
 func TestPostCreationStateRetainsMissingParentAndSchemas(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	registry, err := LoadRegistry(ctx, pgscope.New(pool), kind.GeneratedMirror(), consumers.Core(ctx, t, NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())))

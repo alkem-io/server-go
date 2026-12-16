@@ -16,6 +16,7 @@ import (
 )
 
 func TestCollaborationDocumentStorage(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	source := pgscope.New(pool)
 	store := postgres.NewStore(source, deploymentconfig.DefaultCorePolicy())

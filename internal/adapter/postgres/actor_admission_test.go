@@ -16,6 +16,7 @@ import (
 )
 
 func TestActorAdmissionReadsCurrentLinkageAndLivenessInAutocommit(t *testing.T) {
+	t.Parallel()
 	ctx, owner, _, binding, _ := captureFixture(t)
 	cfg := owner.Config().Copy()
 	cfg.ConnConfig.Tracer = SQLTracer{}

@@ -8,6 +8,7 @@ import (
 )
 
 func TestCoreTemplatePostEditsAreAtomicOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	postControlsStage(t, f)
@@ -155,6 +156,7 @@ func TestCoreTemplatePostEditsAreAtomicOverHTTP(t *testing.T) {
 }
 
 func TestCoreClearingPostFramingReleasesOnlyUnusedFilesOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	postControlsStage(t, f)

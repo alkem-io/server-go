@@ -12,6 +12,7 @@ import (
 )
 
 func TestFileFoundationsAttestationLifecycle(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	var issuer, valid uuid.UUID

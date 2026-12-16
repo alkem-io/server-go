@@ -14,6 +14,7 @@ import (
 )
 
 func TestLinkedActorReadsRetainedUserBindingWithoutActorScope(t *testing.T) {
+	t.Parallel()
 	ctx, owner, runtime, binding, _ := captureFixture(t)
 	runtime.transactionBound = time.Second
 	lookups := NewIdentityLookups(pgscope.NewIdentityQueries(runtime.source), runtime)

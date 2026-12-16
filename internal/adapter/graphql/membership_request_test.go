@@ -39,6 +39,7 @@ const requestsPageQuery = `query($resource:UUID,$actor:UUID,$first:Int,$after:St
 // may READ, newest first, with the readable total on every page; the resource key keeps READ on the resource, the
 // actor key takes PLATFORM_USERS_ADMIN; exactly one key.
 func TestRequestsPageOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invitees := make([]uuid.UUID, 0, 22)
 	for i := range 22 {
@@ -183,6 +184,7 @@ func TestRequestsPageOverHTTP(t *testing.T) {
 // A request is listed and counted only when its resource's face is readable too: READ on the request with
 // the resource's READ_META refused answers neither an edge nor a count, never a counted row dropped after the page.
 func TestRequestsHideUnfacedResources(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invitee, _ := inviteUser(t, f.pool, "Self-listing invitee")
 	f.grant(t, invitee, entity.PlatformID, "users-admin")

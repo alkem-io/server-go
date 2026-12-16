@@ -24,6 +24,7 @@ import (
 // The consumer span of an event continues the trace of the span that enqueued it, through the outbox row and the
 // JetStream header.
 func TestConsumerContinuesTheEnqueuingTrace(t *testing.T) {
+	// Serial: it replaces the process-wide tracer provider; it failed 2 of 11 parallel runs.
 	spans, provider := recordSpans(t)
 	ctx, pool, client, js := infrastructure(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
@@ -84,6 +85,7 @@ func TestConsumerContinuesTheEnqueuingTrace(t *testing.T) {
 // A delivery whose source row is gone is sanitized before quarantine; its consumer span still continues the trace that
 // enqueued it.
 func TestMissingSourceDeliveryContinuesTheEnqueuingTrace(t *testing.T) {
+	// Serial: it replaces the process-wide tracer provider; it failed 1 of 11 parallel runs.
 	spans, provider := recordSpans(t)
 	ctx, pool, client, js := infrastructure(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())

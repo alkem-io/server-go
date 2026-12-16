@@ -15,6 +15,7 @@ import (
 )
 
 func TestV01AccessCannotOverrideBoundEffectiveActor(t *testing.T) {
+	t.Parallel()
 	actor, target := uuid.New(), uuid.New()
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor})
 	// No source is available: identity rejection must precede acquisition.
@@ -30,6 +31,7 @@ func TestV01AccessCannotOverrideBoundEffectiveActor(t *testing.T) {
 }
 
 func TestV01IdentityAdmissionCannotRebindExistingScope(t *testing.T) {
+	t.Parallel()
 	requester, candidate := uuid.New(), uuid.New()
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: requester, Effective: requester})
 	cases := []struct {
@@ -54,6 +56,7 @@ func TestV01IdentityAdmissionCannotRebindExistingScope(t *testing.T) {
 }
 
 func TestV01ActingAdmissionKeepsInstallationAndBindingErrors(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		code, detail string
 		forbidden    bool

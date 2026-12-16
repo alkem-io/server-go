@@ -72,6 +72,7 @@ func myTasksWalk(t *testing.T, f *documentFixture, viewer uuid.UUID, first int) 
 }
 
 func TestMyTasksOverHTTP(t *testing.T) {
+	// Serial: asserts a latency budget.
 	f := documentFixtureWithSQLStats(t, true)
 	space := func(name string, member bool) uuid.UUID {
 		t.Helper()

@@ -16,6 +16,7 @@ import (
 // retyped value, on a warm connection too (kernel/SCHEMA-MISMATCH-v1.patch, carried into the plumbing): a renamed or
 // retyped input column, an absent input table and a reordered ABI composite. The layout comes back on rollback.
 func TestNativeRefusesSchemaMismatch(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	pool := testkit.RegistryDatabase(t)

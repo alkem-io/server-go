@@ -26,6 +26,7 @@ import (
 )
 
 func TestMCPImportWhiteboardMaterializesAssetsBeforeSubmit(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	files := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", files.serve(t))

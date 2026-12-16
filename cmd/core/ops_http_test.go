@@ -21,6 +21,7 @@ import (
 )
 
 func TestDeleteProviderIdentityOverGraphQL(t *testing.T) {
+	// Serial: starts its own service containers.
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	ctx := t.Context()

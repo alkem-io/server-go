@@ -25,7 +25,43 @@ import (
 // TestCanSignIsContributeAndTheTypesSigningEntitlement: Document.can.sign is CONTRIBUTE on the
 // document plus its type's signing entitlement in its space, on every document kind.
 func TestCanSignIsContributeAndTheTypesSigningEntitlement(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
+	t.Run("can serves the selected flags", func(t *testing.T) {
+		const direct = `query($id:UUID!){node(id:$id){... on Document{%s}}}`
+		const nested = `query($id:UUID!){post(id:$id){content{... on DocumentContent{document{%s}}}}}`
+		type flags struct{ Read, Edit, Rename, Delete, Share, Sign bool }
+		type document struct {
+			Can       flags
+			ReadSide  flags
+			WriteSide flags
+		}
+		read := func(actor uuid.UUID, format, fields string, id uuid.UUID) document {
+			t.Helper()
+			var data struct {
+				Node document
+				Post struct{ Content struct{ Document document } }
+			}
+			require.Empty(t, f.call(t, actor, fmt.Sprintf(format, fields), map[string]any{"id": id}, &data))
+			if format == direct {
+				return data.Node
+			}
+			return data.Post.Content.Document
+		}
+		for _, actor := range []uuid.UUID{f.admin, f.member} {
+			for _, root := range []struct {
+				format string
+				id     uuid.UUID
+			}{{direct, f.memo}, {nested, f.memoPost}} {
+				full := read(actor, root.format, "can{privileges read edit rename delete share sign}", root.id)
+				require.True(t, full.Can.Read)
+				narrow := read(actor, root.format, "contentVersion readSide:can{read share} writeSide:can{... on DocumentCan{edit rename delete sign}}", root.id)
+				got := narrow.WriteSide
+				got.Read, got.Share = narrow.ReadSide.Read, narrow.ReadSide.Share
+				require.Equal(t, full.Can, got)
+			}
+		}
+	})
 	documents := map[string]uuid.UUID{}
 	for _, kind := range []string{"richtext", "excalidraw", "office_text", "office_sheet", "office_slides", "office_drawing", "pdf"} {
 		var id uuid.UUID
@@ -68,48 +104,12 @@ func TestCanSignIsContributeAndTheTypesSigningEntitlement(t *testing.T) {
 	}
 }
 
-func TestDocumentCanSelectedFlagsOverHTTP(t *testing.T) {
-	f := newDocumentFixture(t)
-	const direct = `query($id:UUID!){node(id:$id){... on Document{%s}}}`
-	const nested = `query($id:UUID!){post(id:$id){content{... on DocumentContent{document{%s}}}}}`
-	type flags struct{ Read, Edit, Rename, Delete, Share, Sign bool }
-	type document struct {
-		Can       flags
-		ReadSide  flags
-		WriteSide flags
-	}
-	read := func(actor uuid.UUID, format, fields string, id uuid.UUID) document {
-		t.Helper()
-		var data struct {
-			Node document
-			Post struct{ Content struct{ Document document } }
-		}
-		require.Empty(t, f.call(t, actor, fmt.Sprintf(format, fields), map[string]any{"id": id}, &data))
-		if format == direct {
-			return data.Node
-		}
-		return data.Post.Content.Document
-	}
-	for _, actor := range []uuid.UUID{f.admin, f.member} {
-		for _, root := range []struct {
-			format string
-			id     uuid.UUID
-		}{{direct, f.memo}, {nested, f.memoPost}} {
-			full := read(actor, root.format, "can{privileges read edit rename delete share sign}", root.id)
-			require.True(t, full.Can.Read)
-			narrow := read(actor, root.format, "contentVersion readSide:can{read share} writeSide:can{... on DocumentCan{edit rename delete sign}}", root.id)
-			got := narrow.WriteSide
-			got.Read, got.Share = narrow.ReadSide.Read, narrow.ReadSide.Share
-			require.Equal(t, full.Can, got)
-		}
-	}
-}
-
 // TestSignedCopiesAndTheSignersOwnAttempt: a reader of the memo sees its valid copies, newest
 // first, with their issuers, the payload occurrence and no claims, on the node and through its post; the signer sees their own attempts in
 // any status beside them, which no other reader gets; a signer who lost READ gets no document, as any reader without it, and still reads
 // their copy as its creator.
 func TestSignedCopiesAndTheSignersOwnAttempt(t *testing.T) {
+	t.Parallel()
 	f := documentFixtureWithSQLStats(t, true)
 	ctx := t.Context()
 	older, newer := signedCopy(t, f, f.member, "valid", 2, []byte("older")), signedCopy(t, f, f.admin, "valid", 1, []byte("newer"))
@@ -347,6 +347,7 @@ func (g *fakeTrustGateway) preview(t *testing.T, r *http.Request, start app.Sign
 // content signature's PDF and its answer recorded, VERIFIED or INVALID; an answer the gateway cannot give records nothing;
 // a non-reader is refused, and anything but a valid content signature with a payload is not found.
 func TestVerifyAttestationRecordsTheGatewaysAnswer(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	gateway := &fakeTrustGateway{}
 	server := gateway.serve(t)
@@ -413,6 +414,7 @@ func TestVerifyAttestationRecordsTheGatewaysAnswer(t *testing.T) {
 // container. The preview opens to its creator only. Each refusal writes nothing; a failed start, refused or unanswered, leaves
 // the attempt pending without a journey.
 func TestRequestSignatureOpensAPendingAttemptOnItsPreview(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	gateway := &fakeTrustGateway{}
 	t.Setenv("FILE_INTERNAL_URL", gateway.serve(t).URL)
@@ -619,6 +621,7 @@ func storedJourney(t *testing.T, f *documentFixture, j signingJourney) (r journe
 // read) or before the pending write has no row to attest, so the start is NOT_FOUND, no attempt is left on its tombstone and the file
 // container is not called.
 func TestAStartOnADeletedDocumentOpensNothing(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	gateway := &fakeTrustGateway{}
 	t.Setenv("FILE_INTERNAL_URL", gateway.serve(t).URL)
@@ -667,6 +670,7 @@ func TestAStartOnADeletedDocumentOpensNothing(t *testing.T) {
 // attempt whose journey is over, by its row alone, exactly once, with its session cleared; CONTRIBUTE on the subject is its one gate and
 // the answer is the normal READ read, null without it; a running journey ends nothing.
 func TestCompleteSignatureEndsTheAttemptOnce(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	ctx := t.Context()
@@ -767,6 +771,7 @@ func TestCompleteSignatureEndsTheAttemptOnce(t *testing.T) {
 // completeSignature would end it, except that a completed journey reads pending until the final transaction records it valid
 // (TestOneReadingOfAPendingAttempt is the ends).
 func TestTheSignersOwnAttemptsReadAsTheyWouldEnd(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	ahead, past := 10*time.Minute, -time.Minute
@@ -800,6 +805,7 @@ func TestTheSignersOwnAttemptsReadAsTheyWouldEnd(t *testing.T) {
 // TestTheFinalTransactionDecidesOnTheRowItWrites: an end decided before the deadline and written after it,
 // on a journey that moved on, or on a result that is gone matches no row; of two racing ends exactly one writes.
 func TestTheFinalTransactionDecidesOnTheRowItWrites(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	as := app.WithActor(t.Context(), app.ActorContext{Requester: f.admin, Effective: f.admin})
@@ -861,6 +867,7 @@ func TestTheFinalTransactionDecidesOnTheRowItWrites(t *testing.T) {
 // expired whatever its journey reached, its files released and its session cleared, and the offers are still swept; fresh attempts are
 // untouched; a second pass finds nothing; the family is declared and active.
 func TestTheAttestationFamilyExpiresWhatIsOverdue(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	ctx := t.Context()
@@ -890,6 +897,7 @@ func TestTheAttestationFamilyExpiresWhatIsOverdue(t *testing.T) {
 
 // TestDocumentPage is where a signing return lands: the document's page, its post's for an Office document of a post.
 func TestDocumentPage(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	as := app.WithActor(ctx, app.ActorContext{Requester: f.admin, Effective: f.admin})

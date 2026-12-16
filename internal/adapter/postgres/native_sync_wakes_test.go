@@ -20,6 +20,7 @@ import (
 
 // Committed hints reach only an indexed actor/room, with a broadcast on connect or empty payload.
 func TestNativeStreamWakesRouteNotifications(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -74,6 +75,7 @@ func awaitWake(t *testing.T, wake <-chan struct{}, what string) {
 // An unreachable database fails every sync read, and the LISTEN loop keeps retrying until shutdown instead
 // of exiting or spinning.
 func TestNativeSyncReadsAndWakesUnderDatabaseOutage(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	closed, err := pgxpool.New(context.Background(), pool.Config().ConnString())
 	require.NoError(t, err)

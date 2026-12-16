@@ -47,6 +47,7 @@ func registeredStore(t *testing.T, source *pgscope.Source) *Store {
 	return store
 }
 func TestFoundationViewerRestrictedRuntime(t *testing.T) {
+	t.Parallel()
 	ctx, owner, _, binding, email := captureFixture(t)
 	var account uuid.UUID
 	require.NoError(t, owner.QueryRow(ctx, `SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'`, binding.ActorID).Scan(&account))
@@ -281,6 +282,7 @@ func (tracer *actorReadTracer) TraceQueryStart(ctx context.Context, conn *pgx.Co
 }
 
 func TestUserReadRestrictedHTTPUsesCapturedRowsAndPrivateLeaves(t *testing.T) {
+	t.Parallel()
 	ctx, owner, _, first, _ := captureFixture(t)
 	actors := [4]uuid.UUID{first.ActorID}
 	var homes [2]uuid.UUID
@@ -849,6 +851,7 @@ func (f userReadFixture) faceBoundaries(ctx context.Context, t *testing.T) {
 }
 
 func TestReadViewerPlatformReadsPlatformOnce(t *testing.T) {
+	t.Parallel()
 	setup, pool, store, binding, _ := captureFixture(t)
 	actor := binding.ActorID
 	_, err := pool.Exec(setup, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, actor)
@@ -873,6 +876,7 @@ func TestReadViewerPlatformReadsPlatformOnce(t *testing.T) {
 }
 
 func TestFirstFoundationReusesPreparedReads(t *testing.T) {
+	t.Parallel()
 	_, owner, _, binding, _ := captureFixture(t)
 	ctx := app.WithActor(t.Context(), app.ActorContext{
 		Requester: binding.ActorID, Effective: binding.ActorID, Authentication: app.SessionInfo{Authenticated: true},

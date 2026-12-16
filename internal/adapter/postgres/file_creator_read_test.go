@@ -19,6 +19,7 @@ import (
 // after the staging grace, and their chat attachment after removal from the chat. A stranger reads none of them, and a
 // deleted file is closed to its creator.
 func TestFileCreatorReadsTheirOwnLiveFile(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
