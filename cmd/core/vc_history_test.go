@@ -132,6 +132,58 @@ func TestVCInvocationHistoryIsolation(t *testing.T) {
 	}
 }
 
+func TestVCInvocationHistoryCandidateWindow(t *testing.T) {
+	for _, mode := range []string{"direct", "group"} {
+		for _, tc := range []struct {
+			name     string
+			redacted int
+			turns    int
+		}{
+			{name: "within window", redacted: 90, turns: 20},
+			{name: "beyond window", redacted: 101, turns: 0},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				pool := testkit.RegistryDatabase(t)
+				ctx := t.Context()
+				user, _ := convOtherActor(t, pool, "window-user-"+uuid.NewString(), "Window user")
+				peer, _ := convOtherActor(t, pool, "window-peer-"+uuid.NewString(), "Window peer")
+				room := convRoom(t, pool, user, peer, mode == "direct")
+				vc := testVCInvocationAgent(t, pool, user, room)
+				insert := func(at int64, body string) uuid.UUID {
+					t.Helper()
+					var id uuid.UUID
+					require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,$2,id,$3,jsonb_build_object('body',$4::text)
+ FROM attribute_type WHERE namespace='native' AND name='text' RETURNING id`, room, at, user, body).Scan(&id))
+					return id
+				}
+				for i := int64(1); i <= 20; i++ {
+					insert(100+i, fmt.Sprintf("turn %d", i))
+				}
+				for i := int64(0); i < int64(tc.redacted); i++ {
+					message := insert(1000+i*2, "redacted turn")
+					_, err := pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,relation_id,relation_kind,payload)
+ SELECT $1,$2,id,$3,$4,'redaction','{}'
+ FROM attribute_type WHERE namespace='native' AND name='redaction'`, room, 1001+i*2, user, message)
+					require.NoError(t, err)
+				}
+				question := insert(10000, "current question")
+				service, _, _ := testVCInvocationService(t, pool, matrixclient.MatrixIDs{Server: "matrix.test"}, postgres.QueryTracer(false))
+				payload, err := json.Marshal(app.VCMessageFact{RoomID: room, MessageID: question, Operation: "sent", MentionedActorIDs: []uuid.UUID{vc}})
+				require.NoError(t, err)
+				require.NoError(t, service.Handle(ctx, app.OutboxMessage{Payload: payload, CreatedAt: time.Now()}))
+				input := testVCInvocationInput(t, service, app.VCInvocationRef{InvocationID: app.VCInvocationID(question, vc), MessageID: question})
+				require.Equal(t, "current question", input.Message)
+				want := make([]app.VCHistoryTurn, 0, tc.turns)
+				for i := 1; i <= tc.turns; i++ {
+					want = append(want, app.VCHistoryTurn{Role: "human", Content: fmt.Sprintf("turn %d", i)})
+				}
+				require.Equal(t, want, input.History)
+			})
+		}
+	}
+}
+
 func TestVCInvocationHistoryConcurrentPrecedingWrite(t *testing.T) {
 	for _, mode := range []string{"turn", "edit"} {
 		t.Run(mode, func(t *testing.T) {
