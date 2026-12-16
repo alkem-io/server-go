@@ -62,18 +62,18 @@ FROM entity_type_config WHERE entity_type='platform';
 
 -- name: LoadMetaDefinitions :many
 -- Profile keys come from storage. Field aliases below carry the existing read policy onto those keys.
--- An owner type can override a link role's tier without changing it for other owners.
-WITH link_tiers AS MATERIALIZED (
+-- An owner type can override an extension's tier without changing it for other owners. Extension keys are core.* names.
+WITH owner_tiers AS MATERIALIZED (
  SELECT c.entity_type,p.field::text AS field,p.privilege::text AS privilege
  FROM entity_type_config c CROSS JOIN unnest(c.read_field_privileges) p
- WHERE p.field::text LIKE 'core.link_role.%'
+ WHERE p.field::text LIKE 'core.%'
 )
 SELECT c.entity_type::text AS entity_type,(t.namespace||'.'||t.name)::text AS key,t.kind::text AS kind,
  COALESCE(l.privilege,t.read_privilege::text,'READ')::text AS tier,t.value_schema,
  t.id AS attribute_id,t.namespace,t.name,COALESCE(t.options->>'mode','')::text AS mode
 FROM entity_type_config c JOIN attribute_type t ON t.kind IN ('section','choice_set','link_role')
  AND (cardinality(t.allowed_entity_types)=0 OR c.entity_type=ANY(t.allowed_entity_types)) AND (t.kind<>'link_role' OR (t.link_behavior).user_visible)
-LEFT JOIN link_tiers l ON t.kind='link_role' AND l.entity_type=c.entity_type AND l.field=t.namespace||'.'||t.name
+LEFT JOIN owner_tiers l ON l.entity_type=c.entity_type AND l.field=t.namespace||'.'||t.name
 UNION ALL
 SELECT c.entity_type::text,l.path,'profile',COALESCE(d.privilege,
  CASE WHEN l.fields[cardinality(l.fields)]=ANY(c.read_meta_fields::text[]) THEN 'READ_META' ELSE 'READ' END)::text,NULL::jsonb,'00000000-0000-0000-0000-000000000000'::uuid,''::text,''::text,''::text

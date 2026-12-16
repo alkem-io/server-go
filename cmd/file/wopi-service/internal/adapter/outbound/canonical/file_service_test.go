@@ -149,7 +149,7 @@ func TestAnEditorRenameNamesTheDocumentAndItsFile(t *testing.T) {
 	require.NoError(t, pgx.BeginFunc(ctx, fixture.pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `SET LOCAL session_replication_role=replica;
  INSERT INTO document(id,doc_type,content_file_id) VALUES('`+document.String()+`','office_text','`+file+`');
- INSERT INTO profile(entity_id,display_name) VALUES('`+document.String()+`','Before')`)
+ INSERT INTO profile(entity_id,entity_type,display_name) VALUES('`+document.String()+`','document','Before')`)
 		return err
 	}))
 	publisher := canonical.NewPublisher(fixture.files, fixture.renames, fixture.events)

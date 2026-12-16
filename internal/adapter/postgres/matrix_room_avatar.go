@@ -21,7 +21,7 @@ func (s *BoundStore) SetMatrixRoomAvatar(ctx context.Context, room uuid.UUID, lo
 		if locator == nil {
 			return uuid.Nil, nil
 		}
-		return uuid.Nil, domain.ErrInvalid
+		err = s.q.AddMatrixRoomProfile(ctx, room)
 	}
 	if err != nil {
 		return uuid.Nil, err

@@ -241,7 +241,7 @@ func (q *Queries) SetTemplateSource(ctx context.Context, arg SetTemplateSourcePa
 }
 
 const TemplateBodyClassification = `-- name: TemplateBodyClassification :many
-SELECT c.id,p.display_name,c.settings
+SELECT c.id,p.display_name::text AS display_name,c.settings
 FROM template t JOIN profile p ON p.entity_id=t.id
 JOIN template_kind k ON k.kind=t.kind
 JOIN attribute_type a ON a.kind='choice_set' AND a.namespace||'.'||a.name=k.choice_set_name

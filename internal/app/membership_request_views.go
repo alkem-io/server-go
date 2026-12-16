@@ -427,8 +427,11 @@ func (s *MembershipService) requestSteps(ctx context.Context, records []*Members
 	}
 	steps := make(map[uuid.UUID][]RequestTransition, len(records))
 	var demands []AuthorizationDemand
+	actor := ActorFrom(ctx)
 	for _, record := range records {
-		steps[record.ID] = clientSteps(record, machines[record.Kind])
+		steps[record.ID] = slices.DeleteFunc(clientSteps(record, machines[record.Kind]), func(step RequestTransition) bool {
+			return forbidsOrganizationSelfDecision(actor, record, step.Event)
+		})
 		privileges := []string{credential.PrivilegeRead().String()}
 		for _, step := range steps[record.ID] {
 			if !slices.Contains(privileges, step.Privilege) {
