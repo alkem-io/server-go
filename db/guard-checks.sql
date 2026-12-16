@@ -220,8 +220,8 @@ EXCEPTION WHEN SQLSTATE 'AKT01' THEN RAISE NOTICE 'ok AKT01 (lifecycle)'; END $$
 INSERT INTO storage_bucket (entity_id, max_file_size) VALUES ('00000000-0000-0000-0000-000000000020', 1000000);
 INSERT INTO blob (content_hash,name,size) VALUES ('\xdead',gen_random_uuid()::text,10);
 INSERT INTO file (id, bucket_id, content_hash, mime, size, name, created_by,content_metadata) VALUES ('00000000-0000-0000-0000-000000000090','00000000-0000-0000-0000-000000000020','\xdead','image/png',10,'a.png','00000000-0000-0000-0000-000000000010',jsonb_build_object('format',lower('image/png'),'format_version',1));
-INSERT INTO profile(entity_id,display_name,description) VALUES
- ('00000000-0000-0000-0000-000000000040','Poll','no images');
+INSERT INTO profile(entity_id,entity_type,display_name,description) VALUES
+ ('00000000-0000-0000-0000-000000000040','post','Poll','no images');
 -- no orphan files at the end of the scenario (the harness asserts this after EVERY test, so a missed ref fails immediately, not after the sweep)
 SELECT assert_ok('orphan_files_after_scenario', (SELECT count(*) FROM file f WHERE f.owner_entity_id IS NULL
    AND NOT EXISTS (SELECT 1 FROM document d WHERE d.content_file_id = f.id OR d.preview_file_id = f.id)
@@ -3002,7 +3002,7 @@ BEGIN
   s:=create_space_graph(platform_id(),'template-model-space','Template scope','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"parent_rights_policy":"closed","visibility":"active"}',account_,u); -- switches and parent rights policy are space facts
   t:=uuidv7();
   INSERT INTO entity(id,entity_type,parent_id,created_by) VALUES(t,'template',s,u);
-  INSERT INTO profile(entity_id,display_name) VALUES(t,'Space template');
+  INSERT INTO profile(entity_id,entity_type,display_name) VALUES(t,'template','Space template');
   INSERT INTO template(id,kind,settings) VALUES(t,'space','{"level":1}');
   BEGIN
     PERFORM create_space_graph(t,NULL,'Hosted authoring body','{"allow_subspaces":false,"allow_callouts":false,"inherit_membership":false,"parent_rights_policy":"closed","visibility":"active"}',account_,platform_id()); -- switches and parent rights policy are space facts

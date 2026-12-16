@@ -192,7 +192,7 @@ WITH RECURSIVE route AS MATERIALIZED (
  FROM input i,child_entities e JOIN child_spaces s USING(id)
  -- an alphabetical list reads every candidate's profile to order it: read it once here and carry it to the card (a NULL key
  -- reads nothing for the other orders)
- LEFT JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM profile p WHERE p.entity_id=CASE WHEN e.name='ALPHABETICAL' THEN e.id END OFFSET 0) pr ON true
+ LEFT JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt, p.entity_type FROM profile p WHERE p.entity_id=CASE WHEN e.name='ALPHABETICAL' THEN e.id END OFFSET 0) pr ON true
  LEFT JOIN top_level_facts v ON e.top_level AND v.entity_id=e.id
  WHERE NOT e.top_level OR v.vis=ANY(i.statuses)
  UNION ALL
@@ -232,7 +232,7 @@ WITH RECURSIVE route AS MATERIALIZED (
     AND cfg.entity_type='platform' GROUP BY a.scope_id) m ON true
   CROSS JOIN LATERAL (SELECT e.id, e.entity_type, e.parent_id, e.handle, e.authoring_scope_id, e.created_by, e.created_at, e.updated_at FROM entity e WHERE e.id=m.scope_id AND e.entity_type='space' OFFSET 0) e
   CROSS JOIN LATERAL (SELECT s.id, s.account_id, s.current_stage_id, s.sort_order, s.pinned, s.origin_template_id, s.origin_captured_at, s.settings, s.updated_at, s.entity_type FROM space s WHERE s.id=e.id OFFSET 0) s
- LEFT JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM profile p WHERE p.entity_id=CASE WHEN o.name='ALPHABETICAL' THEN e.id END OFFSET 0) pr ON true
+ LEFT JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt, p.entity_type FROM profile p WHERE p.entity_id=CASE WHEN o.name='ALPHABETICAL' THEN e.id END OFFSET 0) pr ON true
  WHERE NOT i.membership AND NOT i.recent AND i.most_active_days IS NOT NULL AND (i.root IS NOT NULL OR e.authoring_scope_id IS NULL
   AND (e.parent_id=i.platform OR (SELECT x.parent_id FROM entity x WHERE x.id=e.parent_id)=i.platform) AND (SELECT (f.value).string_value FROM entity_fact f
    WHERE f.entity_id=CASE WHEN e.parent_id=i.platform THEN e.id ELSE e.parent_id END AND f.fact_id='visibility')=ANY(i.statuses))
@@ -1073,9 +1073,9 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
 ), profile_of AS MATERIALIZED (
  -- Bounded capture excludes profiles without content access before counting bytes.
  -- The alphabetic list carries its stored profile. Seek the remaining distinct face keys.
- SELECT k.id,p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM (SELECT DISTINCT h.id FROM faces h WHERE NOT h.pr_c
+ SELECT k.id,p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt, p.entity_type FROM (SELECT DISTINCT h.id FROM faces h WHERE NOT h.pr_c
   AND ($62::bigint<=0 OR 'READ'=ANY(h.privileges))) k
- CROSS JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM profile p WHERE p.entity_id=k.id OFFSET 0) p
+ CROSS JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt, p.entity_type FROM profile p WHERE p.entity_id=k.id OFFSET 0) p
  UNION ALL
  SELECT h.id,(h.stored_profile).* FROM faces h
  WHERE h.pr_c AND ($62::bigint<=0 OR 'READ'=ANY(h.privileges))
@@ -1871,7 +1871,7 @@ WITH RECURSIVE route AS MATERIALIZED (
  FROM input i,child_entities e JOIN child_spaces s USING(id)
  -- an alphabetical list reads every candidate's profile to order it: read it once here and carry it to the card (a NULL key
  -- reads nothing for the other orders)
- LEFT JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM profile p WHERE p.entity_id=CASE WHEN e.name='ALPHABETICAL' THEN e.id END OFFSET 0) pr ON true
+ LEFT JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt, p.entity_type FROM profile p WHERE p.entity_id=CASE WHEN e.name='ALPHABETICAL' THEN e.id END OFFSET 0) pr ON true
  LEFT JOIN top_level_facts v ON e.top_level AND v.entity_id=e.id
  WHERE NOT e.top_level OR v.vis=ANY(i.statuses)
  UNION ALL
@@ -1911,7 +1911,7 @@ WITH RECURSIVE route AS MATERIALIZED (
     AND cfg.entity_type='platform' GROUP BY a.scope_id) m ON true
   CROSS JOIN LATERAL (SELECT e.id, e.entity_type, e.parent_id, e.handle, e.authoring_scope_id, e.created_by, e.created_at, e.updated_at FROM entity e WHERE e.id=m.scope_id AND e.entity_type='space' OFFSET 0) e
   CROSS JOIN LATERAL (SELECT s.id, s.account_id, s.current_stage_id, s.sort_order, s.pinned, s.origin_template_id, s.origin_captured_at, s.settings, s.updated_at, s.entity_type FROM space s WHERE s.id=e.id OFFSET 0) s
- LEFT JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM profile p WHERE p.entity_id=CASE WHEN o.name='ALPHABETICAL' THEN e.id END OFFSET 0) pr ON true
+ LEFT JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt, p.entity_type FROM profile p WHERE p.entity_id=CASE WHEN o.name='ALPHABETICAL' THEN e.id END OFFSET 0) pr ON true
  WHERE NOT i.membership AND NOT i.recent AND i.most_active_days IS NOT NULL AND (i.root IS NOT NULL OR e.authoring_scope_id IS NULL
   AND (e.parent_id=i.platform OR (SELECT x.parent_id FROM entity x WHERE x.id=e.parent_id)=i.platform) AND (SELECT (f.value).string_value FROM entity_fact f
    WHERE f.entity_id=CASE WHEN e.parent_id=i.platform THEN e.id ELSE e.parent_id END AND f.fact_id='visibility')=ANY(i.statuses))
@@ -2706,9 +2706,9 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
 ), profile_of AS MATERIALIZED (
  -- Bounded capture excludes profiles without content access before counting bytes.
  -- The alphabetic list carries its stored profile. Seek the remaining distinct face keys.
- SELECT k.id,p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM (SELECT DISTINCT h.id FROM faces h WHERE NOT h.pr_c
+ SELECT k.id,p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt, p.entity_type FROM (SELECT DISTINCT h.id FROM faces h WHERE NOT h.pr_c
   AND ($62::bigint<=0 OR 'READ'=ANY(h.privileges))) k
- CROSS JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM profile p WHERE p.entity_id=k.id OFFSET 0) p
+ CROSS JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt, p.entity_type FROM profile p WHERE p.entity_id=k.id OFFSET 0) p
  UNION ALL
  SELECT h.id,(h.stored_profile).* FROM faces h
  WHERE h.pr_c AND ($62::bigint<=0 OR 'READ'=ANY(h.privileges))

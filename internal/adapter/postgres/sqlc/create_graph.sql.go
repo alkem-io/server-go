@@ -268,7 +268,7 @@ WITH RECURSIVE positions(id) AS (
  SELECT e.id FROM positions p JOIN entity e ON e.parent_id=p.id
  WHERE $3::boolean AND e.id<>p.id AND e.entity_type='space'
 ), kids AS MATERIALIZED (
- SELECT s.id,e.parent_id,s.sort_order,s.settings,p.display_name,p.tagline,p.description,
+ SELECT s.id,e.parent_id,s.sort_order,s.settings,p.display_name::text AS display_name,p.tagline,p.description,
   cs.id AS stage_set,cs.settings AS flow,current.value AS current_stage
  FROM positions position JOIN entity e ON e.id=position.id JOIN space s ON s.id=e.id JOIN profile p ON p.entity_id=e.id
  LEFT JOIN (choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage') ON cs.owner_entity_id=e.id

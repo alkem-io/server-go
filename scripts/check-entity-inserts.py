@@ -104,11 +104,16 @@ def main():
     for path in [*(ROOT / 'internal').rglob('*.sql'), *(ROOT / 'migrations').glob('*.sql')]:
         # The initial migration is the generated schema snapshot; schema-check owns its
         # bootstrap factories and seed rows. Later migration SQL is an executable delta
-        # and must receive the same raw-write scan as query SQL.
+        # and must receive the same raw-write scan as query SQL, except the function
+        # definitions it replaces, which schema-check holds equal to db/schema.sql.
         if path.name == '0001_initial.up.sql':
             continue
         label = path.relative_to(queries) if path.is_relative_to(queries) else path.relative_to(ROOT)
-        parts = re.split(r'-- name:\s+(\w+)\s+:[^\n]+\n', path.read_text())
+        text = path.read_text()
+        if path.parent.name == 'migrations':
+            text = re.sub(r'CREATE\s+OR\s+REPLACE\s+FUNCTION\b.*?\bAS\s+(\$\w*\$).*?\1', '', strip_comments(text),
+                          flags=re.S | re.I)
+        parts = re.split(r'-- name:\s+(\w+)\s+:[^\n]+\n', text)
         segments = [('UNNAMED', parts[0]), *zip(parts[1::2], parts[2::2])]
         for name, body in segments:
             if 'app.import_batch' in body.lower():

@@ -249,7 +249,7 @@ SELECT s.id, s.parent_id, s.entity_type::text AS entity_type, s.authoring::boole
  COALESCE(tags.values, '{}'::text[])::text[] AS tags,
  COALESCE(t.kind::text,'')::text AS template_kind
 FROM spine s
-LEFT JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt FROM profile p WHERE p.entity_id=s.id AND s.id=ANY($1::uuid[])
+LEFT JOIN LATERAL (SELECT p.entity_id, p.display_name, p.tagline, p.description, p.location, p.updated_at, p.avatar_file_id, p.avatar_alt, p.banner_file_id, p.banner_alt, p.banner_wide_file_id, p.banner_wide_alt, p.card_file_id, p.card_alt, p.entity_type FROM profile p WHERE p.entity_id=s.id AND s.id=ANY($1::uuid[])
  AND $2::boolean OFFSET 0) p ON true
 LEFT JOIN LATERAL (SELECT p.content_kind, p.stage_id FROM post p
  WHERE p.id=s.id AND s.entity_type='post' AND $2::boolean OFFSET 0) po ON true

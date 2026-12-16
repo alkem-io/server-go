@@ -831,9 +831,15 @@ func TestOIDCMatrixConsentPolicyOnEveryPath(t *testing.T) {
 	require.Equal(t, []any{matrixAud}, acc["grant_access_token_audience"])
 	row, err := h.store.DeviceGrants().DeviceGrant(h.deviceContext(ctx), bob, "EARPxF4gtM")
 	require.NoError(t, err)
-	require.Equal(t, app.DeviceGrant{DeviceGrantRef: app.DeviceGrantRef{ClientID: "element-web", ConsentRequestID: family},
-		RequesterID: bob, EffectiveID: bob, Subject: id, DeviceID: "EARPxF4gtM", State: app.DeviceGrantLive}, *row,
-		"consent claimed the device's family before accepting it and promoted it after")
+	claimed := app.DeviceGrant{DeviceGrantRef: app.DeviceGrantRef{ClientID: "element-web", ConsentRequestID: family},
+		RequesterID: bob, EffectiveID: bob, Subject: id, DeviceID: "EARPxF4gtM", State: app.DeviceGrantClaiming}
+	require.Equal(t, claimed, *row, "consent claims the device's family before accepting it and does not make it live")
+	require.Equal(t, http.StatusNoContent, h.hook("element-web", "authorization_code", id, nil,
+		[]string{apiScope, dev}, []string{matrixAud}, family).status)
+	row, err = h.store.DeviceGrants().DeviceGrant(h.deviceContext(ctx), bob, "EARPxF4gtM")
+	require.NoError(t, err)
+	claimed.State = app.DeviceGrantLive
+	require.Equal(t, claimed, *row, "the code exchange makes exactly that family live")
 	h.consent("M2", app.HydraConsentRequest{Subject: id, Client: element, RequestedScope: []string{apiScope, dev}})
 	require.Equal(t, "access_denied", h.hydra.rejected["M2"].Error, "a device bound to one family refuses another: a fresh sign-in is a fresh device")
 	require.Equal(t, "/login?app_signin=failed", h.do(http.MethodGet, "/api/oidc/consent?consent_challenge=M1", "", nil).header.Get("Location"),
@@ -886,16 +892,24 @@ func TestOIDCMatrixConsentPolicyOnEveryPath(t *testing.T) {
 	require.NotContains(t, h.hydra.accepted, "M5")
 }
 
-func (h *oidcHarness) hook(client, grant string, subject uuid.UUID, actor *uuid.UUID, scopes, aud []string) oidcResult {
+// hook calls the token hook as Hydra does; a device grant's exchange passes the consent family its access token carries.
+func (h *oidcHarness) hook(client, grant string, subject uuid.UUID, actor *uuid.UUID, scopes, aud []string, family ...uuid.UUID) oidcResult {
 	h.t.Helper()
 	extra := map[string]any{"email": "ada@example.test"}
 	if actor != nil {
 		extra["alkemio_actor_id"] = *actor
 	}
+	if len(family) > 0 {
+		extra[app.ClaimConsentRequestID] = family[0]
+	}
+	request := map[string]any{"client_id": client, "grant_types": []string{grant}, "granted_scopes": scopes, "granted_audience": aud}
+	if grant == "authorization_code" { // Hydra v26.2.0 grants the scopes only after the hook (fosite flow_authorize_code_token.go:132)
+		request["requested_scopes"], request["granted_scopes"] = scopes, []string{}
+	}
 	return h.do(http.MethodPost, "/api/oidc/hook", "", map[string]any{
 		"session": map[string]any{"extra": extra,
 			"id_token": map[string]any{"subject": subject, "id_token_claims": map[string]any{"amr": nil}, "headers": map[string]any{}}},
-		"request": map[string]any{"client_id": client, "grant_types": []string{grant}, "granted_scopes": scopes, "granted_audience": aud}})
+		"request": request})
 }
 
 type hookContextClients struct {
@@ -995,7 +1009,7 @@ func TestOIDCIssuanceReadsCurrentBinding(t *testing.T) {
 			scopes, audience []string
 			claim            *uuid.UUID
 		}{
-			{"element-web", []string{apiScope, devPrefix + "DEVICE", "offline_access"}, []string{matrixAud}, nil},
+			{"element-web", []string{apiScope, devPrefix + "DEV" + strings.ToUpper(state), "offline_access"}, []string{matrixAud}, nil},
 			{"alkemio-web-go", []string{"openid", "profile", "email", "offline_access", "alkemio"}, []string{"alkemio-web"}, &actor},
 		} {
 			t.Run(state+"/"+profile.client, func(t *testing.T) {
@@ -1010,8 +1024,18 @@ func TestOIDCIssuanceReadsCurrentBinding(t *testing.T) {
 				} else {
 					require.Equal(t, subject.String(), h.hydra.accepted[challenge]["subject"])
 				}
+				var family []uuid.UUID
+				if profile.claim == nil && status == http.StatusNoContent { // the device the exchange makes live
+					family = []uuid.UUID{uuid.New()}
+					h.consent(challenge+"-consent", app.HydraConsentRequest{ConsentRequestID: family[0], Subject: subject,
+						Client: h.storedClient(profile.client), RequestedScope: profile.scopes[:2]})
+				}
 				for _, grant := range []string{"authorization_code", "refresh_token"} {
-					reply := h.hook(profile.client, grant, subject, profile.claim, profile.scopes, profile.audience)
+					scopes := profile.scopes
+					if grant == "authorization_code" && profile.claim == nil { // the exchange carries the requested scopes
+						scopes = scopes[:2]
+					}
+					reply := h.hook(profile.client, grant, subject, profile.claim, scopes, profile.audience, family...)
 					require.Equal(t, status, reply.status, grant)
 					if status == http.StatusNoContent {
 						require.Empty(t, reply.body)
@@ -1231,7 +1255,7 @@ func TestOIDCProvisioningIsTheOneProvisionerAndFailsClosedOnMismatch(t *testing.
 	h.hydra.precreate = true
 	require.NoError(t, h.svc.EnsureProvisioned(ctx), "a replica that loses the create race adopts the identical client")
 	require.NoError(t, h.svc.EnsureProvisioned(ctx), "idempotent")
-	require.Equal(t, 3, h.hydra.creates, "BFF, self-hosted Element Web and Classic provision once")
+	require.Equal(t, 4, h.hydra.creates, "BFF, Messenger, self-hosted Element Web and Classic provision once")
 	require.NotContains(t, h.hydra.clients, app.MatrixClientTemplate, "the template is never a provider client")
 	classic := h.storedClient(classicClient)
 	require.Equal(t, "48h0m0s", classic.AuthCodeAccessTokenLifespan)
@@ -1284,7 +1308,7 @@ func TestOIDCMalformedDeclarationFailsClosed(t *testing.T) {
 	require.ErrorIs(t, h.svc.EnsureProvisioned(ctx), domain.ErrInvalid, "invalid grammar")
 	mutate("oidc.consent", "matrix-device", `$1::jsonb`, rule)
 	require.NoError(t, h.svc.EnsureProvisioned(ctx))
-	require.Equal(t, 3, h.hydra.creates, "only the valid BFF, Element Web and Classic declarations are provisioned")
+	require.Equal(t, 4, h.hydra.creates, "only the valid BFF, Messenger, Element Web and Classic declarations are provisioned")
 }
 
 func TestOIDCFailsClosedWhenKratosFails(t *testing.T) {
