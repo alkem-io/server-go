@@ -178,6 +178,12 @@ func (Agent) IsNode() {}
 
 func (Agent) IsActor() {}
 
+// Last successful refresh of the current persona; this does not assert current source eligibility.
+type AgentKnowledgeRefreshResult struct {
+	LastCompletedAt *time.Time `json:"lastCompletedAt,omitempty"`
+	InProgress      bool       `json:"inProgress"`
+}
+
 type AgentModelCard struct {
 	SpaceUsage  []AgentModelCardSpaceUsage `json:"spaceUsage,omitempty"`
 	AiEngine    *AiEngine                  `json:"aiEngine,omitempty"`
