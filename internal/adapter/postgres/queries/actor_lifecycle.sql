@@ -233,14 +233,17 @@ WHERE b.provider='kratos' AND b.actor_id=sqlc.arg(actor)::uuid
  AND COALESCE(p.mode,'')=sqlc.arg(mode)::text;
 
 -- name: FinishParkingRequests :exec
--- Invitations and applications leave their actionable states by the declared transitions, with the fact and timestamps.
+-- Invitations and applications leave their actionable states by the declared transitions, with the fact and timestamps:
+-- the parked actors' own and those whose resource (the request's parent) is a parked actor (legacy
+-- role.set.service.ts:255-273, from organization.service.ts:409).
 WITH action AS MATERIALIZED (
  SELECT r.id,r.machine,r.state,CASE
   WHEN sqlc.arg(archive)::boolean THEN 'ARCHIVE'
   WHEN r.kind='membership_application' THEN 'REJECT'
   ELSE 'CANCEL' END AS event
  FROM membership_request r
- WHERE r.actor_id=ANY(sqlc.arg(actors)::uuid[])
+ WHERE r.id=ANY(ARRAY(SELECT id FROM membership_request WHERE actor_id=ANY(sqlc.arg(actors)::uuid[])
+   UNION SELECT id FROM entity WHERE parent_id=ANY(sqlc.arg(actors)::uuid[]) AND entity_type='membership_request'))
   AND (NOT sqlc.arg(archive)::boolean OR r.kind='membership_application')
 ), steps AS MATERIALIZED (
  SELECT a.id,a.state,a.event,t.to_state

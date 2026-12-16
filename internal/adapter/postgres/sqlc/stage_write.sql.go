@@ -164,21 +164,24 @@ func (q *Queries) PollWriteSet(ctx context.Context, post uuid.UUID) (PollWriteSe
 }
 
 const PostPlacementSet = `-- name: PostPlacementSet :one
-SELECT cs.owner_entity_id,cs.id,e.entity_type,t.options
+SELECT cs.owner_entity_id,cs.id,e.entity_type,t.options,cur.id AS current_stage_id
 FROM entity_ancestors($1::uuid) a JOIN entity e ON e.id=a.id
 JOIN entity_type_config t ON t.entity_type=e.entity_type
 JOIN choice_set cs ON cs.owner_entity_id=e.id JOIN attribute_type at ON at.id=cs.attribute_type_id
+LEFT JOIN space s ON s.id=cs.owner_entity_id LEFT JOIN choice cur ON cur.id=s.current_stage_id AND cur.choice_set_id=cs.id
 WHERE at.namespace='core' AND at.name='stage' AND cs.name='default'
 ORDER BY a.depth LIMIT 1
 `
 
 type PostPlacementSetRow struct {
-	OwnerEntityID *uuid.UUID
-	ID            uuid.UUID
-	EntityType    AuthzEntityType
-	Options       []byte
+	OwnerEntityID  *uuid.UUID
+	ID             uuid.UUID
+	EntityType     AuthzEntityType
+	Options        []byte
+	CurrentStageID *uuid.UUID
 }
 
+// The owning space's current phase rides along when it is one of this set's phases (the column ties it to no set).
 func (q *Queries) PostPlacementSet(ctx context.Context, parent uuid.UUID) (PostPlacementSetRow, error) {
 	row := q.db.QueryRow(ctx, PostPlacementSet, parent)
 	var i PostPlacementSetRow
@@ -187,6 +190,7 @@ func (q *Queries) PostPlacementSet(ctx context.Context, parent uuid.UUID) (PostP
 		&i.ID,
 		&i.EntityType,
 		&i.Options,
+		&i.CurrentStageID,
 	)
 	return i, err
 }
@@ -316,9 +320,10 @@ func (q *Queries) SelectStageForSpace(ctx context.Context, arg SelectStageForSpa
 
 const StageWriteSet = `-- name: StageWriteSet :one
 SELECT cs.id, cs.owner_entity_id, cs.settings, e.entity_type,
- s.current_stage_id,(e.entity_type='space' AND e.parent_id<>platform_id())::boolean AS subspace
+ s.current_stage_id,(e.entity_type='space' AND e.parent_id<>platform_id() AND t.settings->>'level' IS DISTINCT FROM '0')::boolean AS subspace
 FROM choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id
 JOIN entity e ON e.id=cs.owner_entity_id LEFT JOIN post p ON p.id=e.id LEFT JOIN space s ON s.id=e.id
+LEFT JOIN template t ON e.entity_type='space' AND t.id=e.parent_id
 WHERE a.namespace='core' AND a.name='stage' AND cs.name='default'
  AND (e.entity_type='space' OR p.content_kind='task_board')
  AND (cs.owner_entity_id=$1::uuid OR cs.id=(
