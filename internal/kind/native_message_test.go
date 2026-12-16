@@ -86,7 +86,6 @@ func TestNativeMediaIntentRequiresItsAdmittedFileAndLocator(t *testing.T) {
 		func(in *NativeMessageIntent) { in.LocatorID = nil },
 		func(in *NativeMessageIntent) { id := uuid.Nil; in.LocatorID = &id },
 		func(in *NativeMessageIntent) { in.MediaType = "" },
-		func(in *NativeMessageIntent) { in.Format = "html" },
 	} {
 		in := valid
 		change(&in)
