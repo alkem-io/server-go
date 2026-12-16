@@ -21,8 +21,9 @@ CI runs on every pull request and on pushes to `develop` and `main`. It runs the
 | `govulncheck` | Vulnerability scan of the builds |
 | `ci-ok` | One result for the run: it fails when any job failed or was cancelled |
 
-`lint`, `test` and `vips` start together with `gates`, `schema` and `drift`, not after them; a pull request is green
-only when every job passes. Draft pull requests skip `lint`, `test` and `vips`.
+`lint`, `test` and `vips` start together with `gates`, `schema` and `drift`, not after them. `ci-ok` is green only
+when every job passes; once it is a required check, a pull request with a red job cannot merge. Draft pull requests
+skip `lint`, `test` and `vips`.
 The `sonarqube` and `trivy` jobs are advisory. A pull request that changes `Dockerfile`, `.dockerignore`,
 `go.mod` or `go.sum` also builds the images.
 

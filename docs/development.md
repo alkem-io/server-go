@@ -363,8 +363,8 @@ the Makefile and the CI workflow). CI always runs the full lint.
 
 `make test` runs `go test -race -count=1` over the module. It requires `DATABASE_URL` (a migrated PostgreSQL
 with the native extension), `NATS_URL` (NATS with JetStream) and `REDIS_ADDR`, and refuses to start without
-them. Skipped tests count as failures, with the exception of a short list of latency tests that need dedicated
-fixtures. Some packages also use Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store.
+them. The CI coverage run (`scripts/coverage.sh`) counts a skipped test as a failure. Some packages also use
+Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store.
 
 Most integration tests take a private database from `testkit.RegistryDatabase`. It is a copy of one migrated
 template named after the migration fingerprint, which the first fixture on a PostgreSQL server builds; no test
@@ -473,7 +473,7 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `test` | The suite in five parallel shards (`core-1`, `core-2`, `postgres`, `graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. In `rest`, the packages `tools/gates/service_free.py` proves to use no shared service run beside each other; all others run one at a time. The `graphql` shard, the shortest, also runs `make test-collaboration test-collaboration-e2e`. Each shard uploads the time of every test (`test-times-<shard>`). |
 | `coverage` | Merges the shard profiles and applies the `coverage.baseline` ratchet. |
 | `sonarqube` | Static analysis scan using `sonar-project.properties`. Advisory. |
-| `vips` | Checks that the built File image uses the same Alpine release as the job, then runs `make vips-check`. |
+| `vips` | Checks that the File image's Alpine release (the base of the Dockerfile's `file` stage) is the job's, then runs `make vips-check`. |
 | `govulncheck` | Scans the CGO-free build and the libvips build of `cmd/file`. |
 | `trivy` | Scans the tree for dependency, secret and configuration findings. Advisory. |
 | `build-image` | Builds the `core`, `file` and `migration` images without pushing, when a pull request changes `Dockerfile`, `.dockerignore`, `go.mod` or `go.sum`. |

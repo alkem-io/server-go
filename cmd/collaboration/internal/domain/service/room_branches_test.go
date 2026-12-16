@@ -202,8 +202,6 @@ func TestJoinReturnsRoomUnavailableAfterRetries(t *testing.T) {
 	}
 }
 
-// --- room.go: enqueue ---
-
 // --- room.go: newRoom ---
 
 // TestNewRoomFailsOnSubscribeError asserts newRoom propagates a broadcaster
@@ -288,8 +286,6 @@ func TestEvictAwarenessFansRemovalForTrackedMember(t *testing.T) {
 	}
 }
 
-// --- room.go: handleMessage malformed awareness body ---
-
 // --- room.go: applyPeerEphemeral malformed peer awareness body ---
 
 // TestApplyPeerEphemeralDropsMalformedAwarenessBody asserts a peer-pod awareness
@@ -307,10 +303,6 @@ func TestApplyPeerEphemeralDropsMalformedAwarenessBody(t *testing.T) {
 		t.Fatal("a malformed peer awareness frame must not be fanned to local members")
 	}
 }
-
-// --- room.go: handleSync max-doc-size disconnect ---
-
-// --- room.go: onDocUpdate guards ---
 
 // --- room.go: publishToPeers success and failure ---
 
@@ -402,8 +394,6 @@ func TestAwarenessSnapshotEmptyReturnsNil(t *testing.T) {
 	}
 }
 
-// --- sync.go: dispatchSync malformed sub-message ---
-
 // --- manager.go: SendBuffer default branch ---
 
 // TestSendBufferDefaultsWhenZeroWithOtherTimers asserts SendBuffer() falls back to
@@ -416,10 +406,6 @@ func TestSendBufferDefaultsWhenZeroWithOtherTimers(t *testing.T) {
 		t.Fatalf("SendBuffer = %d, want the default %d", got, DefaultRoomConfig().SendBuffer)
 	}
 }
-
-// --- manager.go: purgeDurable blob-delete error ---
-
-// --- room.go: handleLeave / dropMember absent member ---
 
 // --- room.go: applyPeerEphemeral default (non-awareness/ephemeral) ignored ---
 
@@ -439,10 +425,6 @@ func TestApplyPeerEphemeralIgnoresSyncTyped(t *testing.T) {
 		t.Fatal("a sync-typed peer ephemeral frame must be ignored, not fanned")
 	}
 }
-
-// --- room.go: handleSync dispatch error path ---
-
-// --- sync.go: unknown sub-tag falls through to the no-op outcome ---
 
 // compile-time assertions that the local fakes satisfy the adopted contracts.
 var (
