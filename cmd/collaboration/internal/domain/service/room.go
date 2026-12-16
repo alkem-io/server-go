@@ -79,7 +79,9 @@ type command struct {
 	identity model.Identity
 	// mode is the session capability the Manager evaluated BEFORE this room was
 	// materialized. The room does not re-derive it: authorization is established
-	// once per connection and holds for the life of the socket.
+	// once per connection and holds until the socket closes, or until a revocation
+	// the server announces re-checks it (Manager.Reauthorize), which ends a session
+	// that lost access and never changes its mode in place.
 	mode model.CollaboratorMode
 	// isMultiUser is the latest optional license decision from this join's
 	// existence read. Nil means an older producer omitted it, so the room keeps
@@ -87,8 +89,13 @@ type command struct {
 	isMultiUser *bool
 	data        []byte
 	done        chan joinResult
-	// done2 acknowledges a cmdCloseDeleted that ran on the room loop.
+	// done2 acknowledges a cmdActivate, cmdCloseDeleted, cmdSessions or cmdForbid
+	// that ran on the room loop.
 	done2 chan error
+	// sessions receives the member snapshot a cmdSessions takes.
+	sessions *[]sessionGrant
+	// forbid lists the members a cmdForbid ends.
+	forbid []connID
 	// contribution completion is produced by the one bounded off-loop periodic
 	// emit and reconciled on the room loop.
 	contribution       *contributionFlight
@@ -117,7 +124,20 @@ const (
 	cmdContributionDone
 	cmdWhiteboardEdit
 	cmdWhiteboardSnapshot
+	// cmdSessions snapshots the members for Manager.Reauthorize, which asks Core
+	// off the loop; cmdForbid then ends, on the loop, the members that lost access.
+	cmdSessions
+	cmdForbid
 )
+
+// sessionGrant is one member with an actor, as cmdSessions reports it: the
+// capability the member was admitted with, for Manager.Reauthorize to compare
+// with a fresh verdict.
+type sessionGrant struct {
+	id    connID
+	actor uuid.UUID
+	mode  model.CollaboratorMode
+}
 
 type contributionFlight struct {
 	actors map[uuid.UUID]struct{}
@@ -144,7 +164,8 @@ type joinResult struct {
 
 // roomMember is the room-side bookkeeping for one connection: its outbound port,
 // the authenticated actor behind it, its immutable collaborator mode (viewer vs.
-// collaborator), the per-connection update-rate
+// collaborator; a revocation re-check ends the member rather than changing it),
+// the per-connection update-rate
 // token bucket, and the y-awareness client id (learned from the member's first
 // awareness frame) used for server-forced eviction on leave.
 type roomMember struct {
@@ -1060,9 +1081,7 @@ func (r *Room) dispatch(cmd command, armSave, armIdle func(), idleTimer *time.Ti
 		// AND a join that returned success but whose presence broadcast immediately
 		// dropped the just-added member (a Send failure re-enters dropMember, leaving
 		// the room empty with res.err == nil — the gap that the old res.err gate missed).
-		if len(r.members) == 0 {
-			armIdle()
-		}
+		r.armIdleIfEmpty(armIdle)
 
 	case cmdActivate:
 		if cmd.done2 != nil {
@@ -1071,9 +1090,7 @@ func (r *Room) dispatch(cmd command, armSave, armIdle func(), idleTimer *time.Ti
 
 	case cmdLeave:
 		r.handleLeave(cmd.src)
-		if len(r.members) == 0 {
-			armIdle()
-		}
+		r.armIdleIfEmpty(armIdle)
 
 	case cmdMessage:
 		r.handleMessageCmd(cmd, armSave, armIdle)
@@ -1101,8 +1118,48 @@ func (r *Room) dispatch(cmd command, armSave, armIdle func(), idleTimer *time.Ti
 
 	case cmdContributionDone:
 		r.finishContributionFlush(cmd.contribution)
+
+	case cmdSessions:
+		r.handleSessions(cmd)
+
+	case cmdForbid:
+		r.handleForbid(cmd)
+		r.armIdleIfEmpty(armIdle)
 	}
 	return true
+}
+
+// armIdleIfEmpty arms the idle release once the last member is gone, so an
+// emptied room never leaks its goroutine.
+func (r *Room) armIdleIfEmpty(armIdle func()) {
+	if len(r.members) == 0 {
+		armIdle()
+	}
+}
+
+// handleSessions reports every member that has an actor, pending ones included,
+// with the capability it was admitted with.
+func (r *Room) handleSessions(cmd command) {
+	snapshot := make([]sessionGrant, 0, len(r.members))
+	for id, m := range r.members {
+		if m.actorID != nil {
+			snapshot = append(snapshot, sessionGrant{id: id, actor: *m.actorID, mode: m.mode})
+		}
+	}
+	*cmd.sessions = snapshot
+	cmd.done2 <- nil
+}
+
+// handleForbid ends each listed member whose access was revoked while it was
+// connected. Its outstanding durability request is answered as failed first, as
+// the update-rejection paths do, so the client is never left without an answer.
+// A member already gone is skipped.
+func (r *Room) handleForbid(cmd command) {
+	for _, id := range cmd.forbid {
+		r.failMemberBarrier(id, "access to this document was revoked")
+		r.disconnect(id, model.CodeForbidden)
+	}
+	cmd.done2 <- nil
 }
 
 // handleJoin registers a connection after enforcing the connection cap.

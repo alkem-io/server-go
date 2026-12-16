@@ -195,8 +195,9 @@ const (
 	// application. Replaying the same local state would be refused again, so the
 	// client retains it for export and reloads only by explicit user action.
 	CodeContentRefused SessionEndCode = "content-refused"
-	// CodeForbidden means a read-admitted connection attempted to mutate content.
-	// Honest clients cannot produce it; a buggy or malicious viewer is terminated.
+	// CodeForbidden means a read-admitted connection attempted to mutate content,
+	// or its access was revoked while connected (Manager.Reauthorize). Honest
+	// clients cannot produce the first; a buggy or malicious viewer is terminated.
 	CodeForbidden SessionEndCode = "forbidden"
 )
 

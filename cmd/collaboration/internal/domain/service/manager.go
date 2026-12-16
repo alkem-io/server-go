@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"go.uber.org/zap"
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
@@ -66,6 +67,10 @@ const shutdownDrainGrace = 5 * time.Second
 // is long enough for the synchronous cascade while remaining self-healing if the
 // server crashes after publishing and leaves the document intact.
 const deleteTombstoneTTL = 5 * time.Minute
+
+// reauthorizeParallelism bounds how many actors one Reauthorize asks Core about
+// at once: a full room finishes inside one delivery budget without flooding Core.
+const reauthorizeParallelism = 8
 
 // Metrics is the observability surface the room lifecycle drives: the active
 // room/connection gauges and the snapshot counter (metrics.go). The inbound
@@ -302,8 +307,9 @@ func (m *Manager) Join(ctx context.Context, req JoinRequest) (*Session, [][]byte
 	// the timing signal were all reachable without authorization.
 	//
 	// The grant is evaluated ONCE per connection and travels with the join. It is
-	// the session's capability for as long as the socket is open; see
-	// authorizeSession.
+	// the session's capability until the socket closes or a revocation the server
+	// announces re-checks it (Reauthorize, which ends the session rather than
+	// changing it); see authorizeSession.
 	mode, err := m.authorizeSession(ctx, req.ID, req.Identity)
 	if err != nil {
 		return nil, nil, err
@@ -426,14 +432,17 @@ func (m *Manager) requireDocument(ctx context.Context, id model.DocumentID) (mod
 // write"), and answering half of it before materialization and half after would
 // put the expensive work between the two halves for no benefit.
 //
-// The result is the SESSION's capability and stays valid until the socket closes.
-// That is the product contract, not an optimization: authorization is established
-// per connection, and a permission revoked elsewhere takes effect when the client
-// next connects. A reconnect is a new session and is evaluated again.
+// The result is the SESSION's capability and stays valid until the socket closes,
+// or until a revocation the server announces re-checks it (Reauthorize). That is
+// the product contract, not an optimization: authorization is established per
+// connection. A re-check never upgrades or downgrades a session in place; it ends
+// the ones that lost access. Any other permission change, including deleting the
+// space, takes effect when the client next connects. A reconnect is a new session
+// and is evaluated again.
 //
-// Fail-closed: a port error is returned as-is, NOT as
-// ErrForbidden, so the handshake closes with a transient/internal status and the
-// client keeps retrying rather than treating a backend outage as a denial.
+// Fail-closed: a port error is wrapped (%w), never returned as ErrForbidden, so
+// the handshake closes with a transient/internal status and the client keeps
+// retrying rather than treating a backend outage as a denial.
 func (m *Manager) authorizeSession(ctx context.Context, id model.DocumentID, identity model.Identity) (model.CollaboratorMode, error) {
 	read, err := m.deps.AuthZ.Evaluate(ctx, identity, id, model.PrivilegeRead)
 	if err != nil {
@@ -537,14 +546,104 @@ func (m *Manager) CloseDeleted(ctx context.Context, id model.DocumentID) error {
 	return nil
 }
 
+// Reauthorize re-checks the live sessions of a document after the server
+// announced that access to it was revoked (membership.offer_revoked), and ends
+// each session whose fresh verdict is below the capability it holds: one that
+// lost READ, or a collaborator that may now only read. It ends them with
+// session-end/forbidden; nothing is ever downgraded or upgraded in place.
+//
+// Core is asked once per distinct actor, at most reauthorizeParallelism at a
+// time, off the room's run loop. Every call finishes before any session is
+// ended, so an evaluation error ends nothing and is returned for redelivery; one
+// failed call does not cancel the others. Idempotent: a document with no live
+// room is a no-op, and a repeated event finds no session left to end.
+func (m *Manager) Reauthorize(ctx context.Context, id model.DocumentID) error {
+	m.mu.Lock()
+	room, live := m.rooms[id]
+	m.mu.Unlock()
+	if !live {
+		return nil
+	}
+	var sessions []sessionGrant
+	if ran, err := roomCall(ctx, room, command{kind: cmdSessions, sessions: &sessions}); !ran || err != nil {
+		return err
+	}
+
+	actors := make(map[uuid.UUID]struct{}, len(sessions))
+	for _, s := range sessions {
+		actors[s.actor] = struct{}{}
+	}
+	// granted holds each actor's fresh capability; "" means READ was denied.
+	granted := make(map[uuid.UUID]model.CollaboratorMode, len(actors))
+	var mu sync.Mutex
+	var g errgroup.Group
+	g.SetLimit(reauthorizeParallelism)
+	for actor := range actors {
+		g.Go(func() error {
+			mode, err := m.authorizeSession(ctx, id, model.Identity{ActorID: &actor})
+			if err != nil && !errors.Is(err, ErrForbidden) {
+				return err
+			}
+			mu.Lock()
+			granted[actor] = mode
+			mu.Unlock()
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return fmt.Errorf("reauthorize %s: %w", id, err)
+	}
+
+	var revoked []connID
+	for _, s := range sessions {
+		mode := granted[s.actor]
+		if mode == "" || (s.mode == model.ModeCollaborator && mode == model.ModeViewer) {
+			revoked = append(revoked, s.id)
+		}
+	}
+	if len(revoked) == 0 {
+		return nil
+	}
+	_, err := roomCall(ctx, room, command{kind: cmdForbid, forbid: revoked})
+	return err
+}
+
+// roomCall runs one of Reauthorize's commands on the room's loop and waits for
+// it. ran is false with no error when the room is gone (it left Active, or tore
+// down before running the command): there is nothing left to act on. A live room
+// that did not accept the command, or a context that ended before it ran, is an
+// error, so the event is redelivered.
+func roomCall(ctx context.Context, room *Room, cmd command) (ran bool, err error) {
+	done := make(chan error, 1)
+	cmd.done2 = done
+	if !room.enqueueCtx(ctx, cmd) {
+		if !room.lc.is(stateActive) {
+			return false, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		return false, errRoomUnavailable
+	}
+	select {
+	case err := <-done:
+		return true, err
+	case <-room.done:
+		return false, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
 // PreRegister writes an initial metadata row for a document ahead of its first
 // connect. Its ONLY caller is the no-bus document-create HTTP handler,
 // which is mounted only when METADATA_STORE is not rabbitmq — so this is a
 // tests/local path and is unreachable in the Alkemio deployment, where `server`
 // creates the row and this service reads it over collaboration-fetch.
 //
-// There is no inbound `document.created` event; the lifecycle consumer handles
-// `document.deleted` only. It is a thin pass-through to the MetadataStore.
+// There is no inbound `document.created` event; the lifecycle consumers handle
+// `document.deleted` and `membership.offer_revoked` only. It is a thin
+// pass-through to the MetadataStore.
 func (m *Manager) PreRegister(ctx context.Context, meta model.Metadata) error {
 	return m.deps.Metadata.Save(ctx, meta)
 }
