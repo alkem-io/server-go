@@ -292,7 +292,7 @@ Default bindings are data. `template_slot` declares the slots:
 |---|---|---|---|
 | `space_l0` | platform | 0 | New top-level spaces |
 | `subspace` | platform | 1 | New subspaces |
-| `subspace_default` | a top-level space | 1 | That space's subspaces; inherits `subspace` when unset |
+| `subspace_default` | a top-level space | any | That space's subspaces; inherits `subspace` when unset |
 | `tutorials` | platform | any | Tutorial posts appended to a new space |
 | `vc_knowledge` | platform | any | Default knowledge content of a virtual contributor |
 
