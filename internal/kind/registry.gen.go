@@ -238,6 +238,7 @@ var AttributeTypes = []AttributeType{
 	{Namespace: "native", Name: "sync_delivery", Kind: "actor_state", Governs: "value"},
 	{Namespace: "native", Name: "text", Kind: "message", Governs: "value"},
 	{Namespace: "native", Name: "web_settings", Kind: "actor_state", Governs: "value"},
+	{Namespace: "oidc.client", Name: "alkemio-messenger", Kind: "setting", Governs: "options"},
 	{Namespace: "oidc.client", Name: "alkemio-web-go", Kind: "setting", Governs: "options"},
 	{Namespace: "oidc.client", Name: "element-classic-android", Kind: "setting", Governs: "options"},
 	{Namespace: "oidc.client", Name: "element-web", Kind: "setting", Governs: "options"},

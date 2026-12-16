@@ -155,7 +155,7 @@ func (s *OIDCProvider) registeredClient(ctx context.Context, clientID OAuthClien
 		return nil, domain.ErrNotFound
 	}
 	row := *tpl
-	row.PolicyRef, row.Client, row.Registered = ref, *got, true
+	row.PolicyRef, row.Client, row.ConsentPage = ref, *got, true
 	s.registeredCache().Add(clientID, &row)
 	return &row, nil
 }
