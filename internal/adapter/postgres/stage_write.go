@@ -41,7 +41,8 @@ func (r stageWrites) Placement(ctx context.Context, parent uuid.UUID) (app.Stage
 	if options.Move.Requires == "" || options.Move.Target != "self" && options.Move.Target != "stage_owner" {
 		return app.StagePlacement{}, domain.ErrInvalid
 	}
-	return app.StagePlacement{Owner: *row.OwnerEntityID, Set: row.ID, Target: options.Move.Target, Requires: options.Move.Requires}, nil
+	return app.StagePlacement{Owner: *row.OwnerEntityID, Set: row.ID, Target: options.Move.Target, Requires: options.Move.Requires,
+		Current: row.CurrentStageID}, nil
 }
 
 func (r stageWrites) Choices(ctx context.Context, set uuid.UUID) ([]app.ChoiceWriteValue, error) {

@@ -591,6 +591,9 @@ func writePostRoot(ctx context.Context, tx CreationTx, entity NewEntity, stage *
 	if err := validCreation(entity.Parent, entity.Author, entity.Profile); err != nil {
 		return err
 	}
+	if entity.Handle == nil && post.Kind == "form_response" { // every response has the same name, so a minted handle would collide
+		entity.Handle = new(entity.ID.String())
+	}
 	if err := tx.BodyPost(ctx, entity, stage, post); err != nil {
 		return err
 	}

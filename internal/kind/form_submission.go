@@ -233,6 +233,16 @@ func normalizeFormQuestions(raw json.RawMessage, copyDefinition bool) (json.RawM
 	if json.Unmarshal(raw, &definition) != nil || json.Unmarshal(definition["questions"], &questions) != nil {
 		return nil, domain.ErrInvalid
 	}
+	for _, key := range []string{"title", "description"} { // trimmed, blank stored as none (legacy callout.form.service.ts:52-53)
+		var text string
+		if json.Unmarshal(definition[key], &text) != nil {
+			continue
+		}
+		delete(definition, key)
+		if text = strings.TrimSpace(text); text != "" {
+			definition[key], _ = json.Marshal(text)
+		}
+	}
 	seen := make(map[uuid.UUID]bool, len(questions))
 	for index := range questions {
 		question := &questions[index]

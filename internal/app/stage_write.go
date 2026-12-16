@@ -91,6 +91,7 @@ type StageWriteSet struct {
 type StagePlacement struct {
 	Owner, Set       uuid.UUID
 	Requires, Target string
+	Current          *uuid.UUID // the owning space's current phase, when it is one of Set's phases
 }
 
 type StageWriteRepository interface {

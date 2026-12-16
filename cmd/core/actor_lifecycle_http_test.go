@@ -907,3 +907,31 @@ func TestActorLifecycleRequiresNewProviderAuthentication(t *testing.T) {
 	admitBearer(afterReset.AccessToken, http.StatusNoContent)
 	redeem(afterReset, http.StatusNoContent, http.StatusOK)
 }
+
+// Parking an organization ends the requests addressed to it: its e-mail and actor invitations are cancelled and the
+// applications to it rejected, then archived, so a later registration claims none of them (legacy
+// role.set.service.ts:255-273).
+func TestActorLifecycleEndsRequestsAddressedToAParkedOrganization(t *testing.T) {
+	f := newParkingDocumentFixture(t)
+	ctx := t.Context()
+	org := uuid.New()
+	_, err := f.pool.Exec(ctx, `SELECT create_organization(NULL,'Inviting organization',
+	 p_created_by=>$1,p_id=>$2,p_account_id=>$3,p_creator_roles=>true)`, f.member, org, uuid.New())
+	require.NoError(t, err)
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'owner')`, f.member, org)
+	require.NoError(t, err)
+	email, invite, application := uuid.New(), uuid.New(), uuid.New()
+	_, err = f.pool.Exec(ctx, `SELECT create_membership_request($1,$4,'platform_invitation',NULL,$5,ARRAY['associate']::authz_credential_role[],
+ NULL,NULL,NULL,$6,now(),NULL,false),create_membership_request($2,$4,'membership_invitation',$7,NULL,ARRAY['associate']::authz_credential_role[],
+ NULL,NULL,NULL,$6,now(),NULL,false),create_membership_request($3,$4,'membership_application',$8,NULL,ARRAY['associate']::authz_credential_role[],
+ NULL,'[]',NULL,$8,now(),NULL,NULL)`, email, invite, application, org, uuid.NewString()+"@example.test", f.member, f.outsider, f.admin)
+	require.NoError(t, err)
+	var parked map[string]any
+	require.Empty(t, f.call(t, f.member, parkActorWitness, map[string]any{"id": org, "mode": "SCRUB"}, &parked))
+	for id, state := range map[uuid.UUID]string{email: "cancelled", invite: "cancelled", application: "archived"} {
+		var row, fact string
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT r.state,(f.value).string_value FROM membership_request r
+ JOIN entity_fact f ON f.entity_id=r.id AND f.fact_id='lifecycle_state' WHERE r.id=$1`, id).Scan(&row, &fact))
+		require.Equal(t, []string{state, state}, []string{row, fact})
+	}
+}

@@ -697,6 +697,60 @@ func TestFormResponseCapacityIsCheckedAtInsertOverHTTP(t *testing.T) {
 	require.Empty(t, codes)
 }
 
+// Concurrent responses to one form all commit: each response's handle is its own id, never minted from the shared name.
+func TestConcurrentFormResponsesOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	question := uuid.New()
+	parent, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("form", "Open form", map[string]any{
+		"response_defaults": map[string]any{"questions": []any{map[string]any{"id": question, "prompt": "Why?", "type": "short_text"}}},
+		"response_policy":   map[string]any{"read": "all", "max_per_contributor": 10},
+	}, nil))
+	require.Empty(t, codes)
+	answer := postControlsBlueprint("form_response", "", map[string]any{"acknowledged_visibility": "members"}, nil)
+	node := answer["nodes"].([]any)[0].(map[string]any)
+	delete(node, "profile")
+	node["attributes"] = []any{map[string]any{"type": "core.form_answers", "value": []any{map[string]any{"questionID": question, "text": "Because"}}}}
+	refusals := make([][]string, 6)
+	var responses sync.WaitGroup
+	for i := range refusals {
+		responses.Go(func() { _, refusals[i] = postControlsCreate(t, f, []uuid.UUID{f.admin, f.member}[i%2], parent, answer) })
+	}
+	responses.Wait()
+	require.Equal(t, [][]string{{}, {}, {}, {}, {}, {}}, refusals)
+	var stored, ownHandle int
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*),count(*) FILTER (WHERE handle=id::text) FROM entity
+ WHERE parent_id=$1 AND entity_type='post'`, parent).Scan(&stored, &ownHandle))
+	require.Equal(t, len(refusals), stored)
+	require.Equal(t, stored, ownHandle)
+}
+
+// A form's title and description are stored trimmed, a blank one as none, on create and on edit
+// (legacy callout.form.service.ts:52-53, 82-83, 252-255).
+func TestFormTitleAndDescriptionAreTrimmedOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	questions := []any{map[string]any{"id": uuid.New(), "prompt": "Why?", "type": "short_text"}}
+	form, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("form", "Trimmed form", map[string]any{
+		"response_defaults": map[string]any{"title": "  Event sign-up  ", "description": "   ", "questions": questions},
+		"response_policy":   map[string]any{"read": "all"},
+	}, nil))
+	require.Empty(t, codes)
+	stored := func() map[string]any {
+		var defaults map[string]any
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT response_defaults FROM post WHERE id=$1`, form).Scan(&defaults))
+		delete(defaults, "questions")
+		return defaults
+	}
+	require.Equal(t, map[string]any{"title": "Event sign-up"}, stored())
+	var edited map[string]any
+	require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!,$defaults:JSON!){updatePost(id:$id,responseDefaults:$defaults){node{id}}}`,
+		map[string]any{"id": form, "defaults": map[string]any{"title": "   ", "description": " Bring a friend ", "questions": questions}}, &edited))
+	require.Equal(t, map[string]any{"description": "Bring a friend"}, stored())
+}
+
 func TestCorePostLifecycleAndSharedFileEviction(t *testing.T) {
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
