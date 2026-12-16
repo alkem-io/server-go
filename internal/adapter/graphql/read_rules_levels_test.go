@@ -1138,7 +1138,7 @@ func newSpaceDialogFixture(t *testing.T) *spaceDialogFixture {
 		`INSERT INTO entity_reference(owner_entity_id,target_entity_id,role) VALUES($1,$2,'host')`,
 		`INSERT INTO storage_bucket(entity_id,allowed_mime,max_file_size) SELECT $1,c.default_allowed_mime,
  (c.options#>>'{storage,default_bucket,max_file_size}')::bigint FROM entity_type_config c WHERE c.entity_type='space'`,
-		`INSERT INTO profile(entity_id,display_name,tagline,description) VALUES($1,'Imported space','Imported tagline','Imported description')`,
+		`INSERT INTO profile(entity_id,entity_type,display_name,tagline,description) VALUES($1,'space','Imported space','Imported tagline','Imported description')`,
 	} {
 		args := []any{imported}
 		if strings.Contains(statement, "$2") {

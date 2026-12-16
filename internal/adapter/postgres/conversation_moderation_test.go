@@ -140,10 +140,70 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	}
 	require.NoError(t, json.Unmarshal(syncBody, &snapshot))
 	require.NotEmpty(t, snapshot.Next)
+	// The photo does not need the name: clearing the name keeps the row and its photo.
+	stored := func(room uuid.UUID) (name *string, photo bool) {
+		t.Helper()
+		require.NoError(t, pool.QueryRow(ctx, `SELECT display_name,avatar_file_id IS NOT NULL FROM profile WHERE entity_id=$1`, room).Scan(&name, &photo))
+		return name, photo
+	}
+	storedName := func() *string {
+		t.Helper()
+		name, _ := stored(group)
+		return name
+	}
+	req(admin, http.MethodPut, namePath, `{"name":""}`, http.StatusOK)
+	cleared, hasAvatar := stored(group)
+	require.Nil(t, cleared)
+	require.True(t, hasAvatar)
+	req(admin, http.MethodPut, namePath, fmt.Sprintf(`{"name":%q}`, name), http.StatusOK)
+	require.NoError(t, json.Unmarshal(req(member, http.MethodGet, "/sync?since="+url.QueryEscape(snapshot.Next), "", http.StatusOK), &snapshot))
 	require.NoError(t, json.Unmarshal(req(admin, http.MethodPut, avatar, `{}`, http.StatusOK), &update))
 	require.NotEmpty(t, update.EventID)
 	syncBody = req(member, http.MethodGet, "/sync?since="+url.QueryEscape(snapshot.Next), "", http.StatusOK)
 	require.Contains(t, string(syncBody), fmt.Sprintf(`"content":{},"event_id":%q`, update.EventID))
+
+	// An empty name clears the name and keeps the row: the group returns to dynamic naming, and a new name can be set again.
+	nameState := roomPath(group, "/state/m.room.name")
+	for _, empty := range []string{`{"name":"   "}`, `{"name":""}`} {
+		require.JSONEq(t, fmt.Sprintf(`{"name":%q}`, name), string(req(member, http.MethodGet, nameState, "", http.StatusOK)))
+		require.NoError(t, json.Unmarshal(syncBody, &snapshot))
+		adminSnapshot := snapshot
+		require.NoError(t, json.Unmarshal(req(admin, http.MethodGet, "/sync", "", http.StatusOK), &adminSnapshot))
+		req(member, http.MethodPut, namePath, empty, http.StatusForbidden)
+		require.Equal(t, name, *storedName(), "a member without UPDATE cannot clear the name")
+		require.NoError(t, json.Unmarshal(req(admin, http.MethodPut, namePath, empty, http.StatusOK), &update))
+		require.NotEmpty(t, update.EventID)
+		require.Nil(t, storedName())
+		req(member, http.MethodGet, nameState, "", http.StatusNotFound)
+		// Each member sees the group named after the other member.
+		adminBody := req(admin, http.MethodGet, "/sync?since="+url.QueryEscape(adminSnapshot.Next), "", http.StatusOK)
+		require.Contains(t, string(adminBody), fmt.Sprintf(`"summary":{"m.heroes":[%q]`, ids.User(member)))
+		syncBody = req(member, http.MethodGet, "/sync?since="+url.QueryEscape(snapshot.Next), "", http.StatusOK)
+		require.Contains(t, string(syncBody), fmt.Sprintf(`"content":{"name":""},"event_id":%q`, update.EventID))
+		require.Contains(t, string(syncBody), fmt.Sprintf(`"summary":{"m.heroes":[%q]`, ids.User(admin)))
+		require.NoError(t, json.Unmarshal(syncBody, &snapshot))
+		// Clearing a group that has no name succeeds and changes nothing.
+		req(admin, http.MethodPut, namePath, empty, http.StatusOK)
+		require.Nil(t, storedName())
+		req(admin, http.MethodPut, namePath, `{"name":"ab"}`, http.StatusBadRequest)
+		req(admin, http.MethodPut, namePath, `{"name":null}`, http.StatusBadRequest)
+		require.Nil(t, storedName())
+		require.NoError(t, json.Unmarshal(req(admin, http.MethodPut, namePath, fmt.Sprintf(`{"name":%q}`, name), http.StatusOK), &update))
+		syncBody = req(member, http.MethodGet, "/sync?since="+url.QueryEscape(snapshot.Next), "", http.StatusOK)
+		require.Contains(t, string(syncBody), fmt.Sprintf(`"content":{"name":%q},"event_id":%q`, name, update.EventID))
+		require.NotContains(t, string(syncBody), `"summary"`)
+	}
+	// A topic does not need the name either: clearing the name keeps the topic.
+	withTopic, err := formation.CreateConversation(conversationCreateActor(ctx, admin), app.CreateConversationInput{
+		Invitees: []uuid.UUID{member}, Name: "Topic group", Topic: "Fixture topic",
+	})
+	require.NoError(t, err)
+	req(admin, http.MethodPut, roomPath(withTopic, "/state/m.room.name"), `{"name":""}`, http.StatusOK)
+	var topicName *string
+	var topic string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT display_name,tagline FROM profile WHERE entity_id=$1`, withTopic).Scan(&topicName, &topic))
+	require.Nil(t, topicName)
+	require.Equal(t, "Fixture topic", topic)
 
 	const contact = `UPDATE entity_fact SET value=ROW('string',NULL,NULL,$1)::authz_scalar WHERE entity_id=$2 AND fact_id='contact'`
 	invite, kick := roomPath(group, "/invite"), roomPath(group, "/kick")
