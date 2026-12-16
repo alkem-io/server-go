@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"slices"
 
 	"github.com/google/uuid"
@@ -30,7 +31,7 @@ func (c *ingestionCapture) append(header *NodeHeader) error {
 	// document count. Charge the same UTF-8 bytes as the profile reader.
 	size := len(doc.Title) + len(doc.Content)
 	if size > ingestionByteLimit-c.bytes {
-		return ErrVCIngestionLimit
+		return captureLimit(vcCaptureLimitText)
 	}
 	c.bytes += size
 	c.documents = append(c.documents, doc)
@@ -60,10 +61,17 @@ func (s VCIngestions) documents(ctx context.Context, source uuid.UUID) ([]VCInge
 	return capture.documents, nil
 }
 
+func annotateCaptureLimit(err error, limit string) error {
+	if errors.Is(err, ErrVCIngestionLimit) {
+		return captureLimit(limit)
+	}
+	return err
+}
+
 func (s VCIngestions) ingestionPosts(ctx context.Context, parents []uuid.UUID, capture *ingestionCapture) ([]uuid.UUID, error) {
 	pages, err := s.Repository.ReadCapturePosts(ctx, parents, 100, &capture.remaining)
 	if err != nil {
-		return nil, err
+		return nil, annotateCaptureLimit(err, vcCaptureLimitCandidates)
 	}
 	next := make([]uuid.UUID, 0)
 	for i := range pages {
@@ -72,7 +80,7 @@ func (s VCIngestions) ingestionPosts(ctx context.Context, parents []uuid.UUID, c
 			return nil, domain.ErrForbidden
 		}
 		if len(page.Rows) > 100 {
-			return nil, ErrVCIngestionLimit
+			return nil, captureLimit(vcCaptureLimitPosts)
 		}
 		for _, post := range page.Rows {
 			if post.Status == "published" {
@@ -85,7 +93,7 @@ func (s VCIngestions) ingestionPosts(ctx context.Context, parents []uuid.UUID, c
 	}
 	listing, err := s.Reader.Repository.ReadSubtreePage(ctx, capture.query(SubtreeQuery{IDs: next}), nil, nil, len(next))
 	if err != nil {
-		return nil, err
+		return nil, annotateCaptureLimit(err, vcCaptureLimitText)
 	}
 	for _, id := range next {
 		header := listing.Headers[id]
@@ -98,12 +106,12 @@ func (s VCIngestions) ingestionPosts(ctx context.Context, parents []uuid.UUID, c
 
 func (s VCIngestions) ingestionSpaces(ctx context.Context, source uuid.UUID, capture *ingestionCapture) ([]uuid.UUID, error) {
 	if capture.remaining < 1 {
-		return nil, ErrVCIngestionLimit
+		return nil, captureLimit(vcCaptureLimitCandidates)
 	}
 	capture.remaining--
 	page, err := s.Reader.Page(ctx, capture.query(SubtreeQuery{Root: source, IncludeRoot: true, RequireRoot: true}), 1, nil)
 	if err != nil {
-		return nil, err
+		return nil, annotateCaptureLimit(err, vcCaptureLimitText)
 	}
 	if page == nil {
 		return nil, domain.ErrNotFound
@@ -123,10 +131,10 @@ func (s VCIngestions) ingestionSpaces(ctx context.Context, source uuid.UUID, cap
 		// Probe the entire frontier together, including empty branches at the limit.
 		keys, err := s.Repository.ReadCaptureSpaceKeys(ctx, frontier, capture.remaining+1)
 		if err != nil {
-			return nil, err
+			return nil, annotateCaptureLimit(err, vcCaptureLimitCandidates)
 		}
 		if len(keys) > capture.remaining {
-			return nil, ErrVCIngestionLimit
+			return nil, captureLimit(vcCaptureLimitCandidates)
 		}
 		capture.remaining -= len(keys)
 		if len(keys) == 0 {
@@ -134,7 +142,7 @@ func (s VCIngestions) ingestionSpaces(ctx context.Context, source uuid.UUID, cap
 		}
 		listing, err := s.Reader.Repository.ReadSubtreePage(ctx, capture.query(SubtreeQuery{IDs: keys}), nil, nil, len(keys))
 		if err != nil {
-			return nil, err
+			return nil, annotateCaptureLimit(err, vcCaptureLimitText)
 		}
 		frontier, err = capture.spaceChildren(listing, keys)
 		if err != nil {

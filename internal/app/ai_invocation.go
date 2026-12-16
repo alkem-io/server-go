@@ -37,6 +37,7 @@ type VCCompletion struct {
 type VCInvocationInput struct {
 	KnowledgeRevision string          `json:"knowledgeRevision,omitempty"`
 	LinkedSpace       bool            `json:"-"`
+	AgentID           uuid.UUID       `json:"-"`
 	Engine            string          `json:"engine"`
 	UserID            uuid.UUID       `json:"userID"`
 	PersonaID         uuid.UUID       `json:"personaID"`
@@ -127,6 +128,9 @@ func (s VCInvocations) Input(ctx context.Context, ref VCInvocationRef) (VCInvoca
 		if err == nil {
 			return input, nil
 		}
+	}
+	if errors.Is(err, ErrVCIngestionLimit) {
+		logVCCaptureLimit(ctx, input.AgentID, *input.KnowledgeID, err)
 	}
 	if !errors.Is(err, domain.ErrForbidden) && !errors.Is(err, domain.ErrNotFound) && !errors.Is(err, ErrVCIngestionLimit) {
 		return VCInvocationInput{}, err
