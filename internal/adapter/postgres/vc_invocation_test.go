@@ -223,7 +223,7 @@ func TestVCInvocationConversationCandidateWork(t *testing.T) {
 
 func TestVCInvocationEffectiveKnowledge(t *testing.T) {
 	selected := uuid.New()
-	for _, engine := range []string{"guidance", "expert", "generic", "libra-flow", "openai-assistant"} {
+	for _, engine := range []string{"guidance", "expert", "generic", "openai-assistant"} {
 		t.Run(engine, func(t *testing.T) {
 			row := sqlc.StartVCInvocationInputRow{Engine: engine, KnowledgeEntityID: &selected,
 				Config: []byte(`{}`), History: []byte(`[]`)}

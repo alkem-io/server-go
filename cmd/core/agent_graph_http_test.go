@@ -117,7 +117,7 @@ func checkContributorGraphsOverHTTP(t *testing.T, cases []contributorGraphCase) 
 		CreateAgent struct{ Node struct{ ID uuid.UUID } }
 	}
 	config := map[string]any{"model": "gpt-5.4-mini", "prompts": []string{"Keep the saved instructions"}, "prompt_graph": json.RawMessage(workshop)}
-	variables := contributorInput(account, "Working workshop", map[string]any{"engine": "libra-flow", "knowledge_source": "none", "config": config})
+	variables := contributorInput(account, "Working workshop", map[string]any{"engine": "generic", "knowledge_source": "none", "config": config})
 	require.Empty(t, f.call(t, f.admin, createContributorDocument, variables, &created))
 	working := created.CreateAgent.Node.ID
 	const update = `mutation($id:UUID!,$config:JSON!){updateAgent(id:$id,config:$config){id config}}`
@@ -137,7 +137,7 @@ func checkContributorGraphsOverHTTP(t *testing.T, cases []contributorGraphCase) 
 		t.Run(tc.name, func(t *testing.T) {
 			before := count()
 			input := contributorInput(account, "Boundary workshop", map[string]any{
-				"engine": "libra-flow", "knowledge_source": "none", "config": map[string]any{"prompt_graph": tc.graph},
+				"engine": "generic", "knowledge_source": "none", "config": map[string]any{"prompt_graph": tc.graph},
 			})
 			codes := f.call(t, f.admin, createContributorDocument, input, &created)
 			if tc.valid {

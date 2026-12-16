@@ -307,7 +307,7 @@ func TestContributorModelMigrationAndWorkshopPersistence(t *testing.T) {
 
 	graph, err := os.ReadFile("../../docs/prompt-graphs/workshop-design.json")
 	require.NoError(t, err)
-	vars = contributorInput(account, "Workshop contributor", map[string]any{"engine": "libra-flow", "knowledge_source": "owned", "config": map[string]any{"prompt_graph": json.RawMessage(`{"start":"old","end":"old","nodes":[{"name":"old","system":true,"prompt":"Guide"}],"edges":[{"from":"old","to":null}]}`)}})
+	vars = contributorInput(account, "Workshop contributor", map[string]any{"engine": "generic", "knowledge_source": "owned", "config": map[string]any{"prompt_graph": json.RawMessage(`{"start":"old","end":"old","nodes":[{"name":"old","system":true,"prompt":"Guide"}],"edges":[{"from":"old","to":null}]}`)}})
 	require.Empty(t, f.call(t, f.admin, createContributorDocument, vars, &result))
 	workshop := result.CreateAgent.Node.ID
 	var readBack struct {
