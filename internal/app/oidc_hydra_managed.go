@@ -109,25 +109,16 @@ func (s *OIDCProvider) hydraManagedHook(ctx context.Context, in *HydraHookReques
 	if !slices.Contains(in.Request.GrantedScopes, alkemioOIDCScope) {
 		// A code exchange keeps its consent-time claims, so the actor it names is admitted. An identity-only grant names
 		// no actor; its linked subject is still admitted, so a support reset ends it.
-		if actor == uuid.Nil {
-			if s.Identity == nil {
-				return nil, fmt.Errorf("identity binding unavailable: %w", ErrTokenDenied)
-			}
-			linked, err := s.Identity.Linked(ctx, in.Session.IDToken.Subject)
-			if errors.Is(err, domain.ErrNotFound) {
-				return nil, nil
-			} else if err != nil {
-				return nil, err
-			}
-			actor = linked
+		if actor != uuid.Nil {
+			return nil, s.admitTokenGrant(ctx, in, actor)
 		}
-		return nil, s.admitTokenGrant(ctx, in, actor)
+		if _, err := s.admitLinkedGrant(ctx, in); !errors.Is(err, domain.ErrNotFound) {
+			return nil, err
+		}
+		return nil, nil
 	}
-	linked, err := s.linkedTokenActor(ctx, in.Session.IDToken.Subject)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.admitTokenGrant(ctx, in, linked); err != nil || linked == actor {
+	linked, err := s.admitLinkedGrant(ctx, in)
+	if err != nil || linked == actor {
 		return nil, err
 	}
 	seconds, _ := in.Session.Extra[ClaimAuthenticatedAt].(int64)
