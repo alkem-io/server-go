@@ -25,6 +25,7 @@ import (
 )
 
 func TestGraphQLRequestTiming(t *testing.T) {
+	t.Parallel()
 	url := config.IntegrationDatabaseURL()
 	require.NotEmpty(t, url, "DATABASE_URL required")
 	settings, err := pgxpool.ParseConfig(url)

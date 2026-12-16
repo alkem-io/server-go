@@ -12,6 +12,7 @@ import (
 )
 
 func TestOrganizationCreatorSeed(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	tx, err := pool.Begin(ctx)

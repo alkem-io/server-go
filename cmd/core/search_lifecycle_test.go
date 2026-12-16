@@ -29,6 +29,7 @@ import (
 )
 
 func TestExplorerSearchRebuildAndSpaceChangesThroughOutbox(t *testing.T) {
+	// Serial: starts its own service containers.
 	f := newProducerFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
@@ -180,6 +181,7 @@ func awaitSearchIDs(t *testing.T, ctx context.Context, index *searchadapter.Inde
 }
 
 func TestSearchProjectionWindowSQLSends(t *testing.T) {
+	// Serial: starts its own service containers.
 	f := newProducerFixture(t)
 	ctx := f.as(f.svc.CoreServiceActor)
 	cfg := f.pool.Config().Copy()

@@ -24,6 +24,7 @@ const ownFormResponseQuery = `query($post:UUID!,$first:Int!,$after:String,$mine:
 // failed for every reader with INTERNAL at post.responses (alkem-io/alkemio#2265). The migration mints the missing
 // handles; after it the page loads.
 func TestImportedFormResponsesLoadOnceTheirHandlesAreMinted(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)

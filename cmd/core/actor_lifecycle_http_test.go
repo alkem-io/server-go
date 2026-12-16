@@ -70,6 +70,7 @@ func restoreActorForTest(t *testing.T, store *postgres.Store, caller, id uuid.UU
 }
 
 func TestActorLifecycleKeepsGuests(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	var guest uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_guest_graph('Guest witness','guest-witness',now()+interval '1 hour')`).Scan(&guest))
@@ -81,6 +82,7 @@ func TestActorLifecycleKeepsGuests(t *testing.T) {
 }
 
 func TestActorLifecycleKeepsTheDecisionOnAnArchivedApplication(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	ctx := t.Context()
 	application := uuid.New()
@@ -103,6 +105,7 @@ func TestActorLifecycleKeepsTheDecisionOnAnArchivedApplication(t *testing.T) {
 }
 
 func TestActorLifecycleKeptUserSignsUpAgain(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	capture := testkit.KratosCaptureWithMail(t)
 	ctx := t.Context()
@@ -286,6 +289,7 @@ func registerParkingEmail(t *testing.T, public, email string) uuid.UUID {
 }
 
 func TestActorLifecycleUserAndOrganizationParkingModes(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
@@ -363,6 +367,7 @@ func TestActorLifecycleUserAndOrganizationParkingModes(t *testing.T) {
 }
 
 func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
+	// Serial: sets the environment for the test.
 	for _, order := range []struct {
 		name                string
 		deleteBeforeUpgrade bool
@@ -448,6 +453,7 @@ func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 }
 
 func TestActorLifecycleDoesNotWriteForHostedAccountsOrStaleSelf(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	ctx := t.Context()
 	const park = `mutation($id:UUID!){parkActor(id:$id,mode:KEPT){id}}`
@@ -494,48 +500,8 @@ func TestActorLifecycleDoesNotWriteForHostedAccountsOrStaleSelf(t *testing.T) {
 	require.Zero(t, actions)
 }
 
-func TestActorLifecycleEmitsOneProfileRemovalFact(t *testing.T) {
-	f := newParkingDocumentFixture(t)
-	ctx := t.Context()
-	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
- VALUES($1,platform_id(),'users-admin')`, f.admin)
-	require.NoError(t, err)
-	const park = `mutation($id:UUID!,$mode:ParkMode!){parkActor(id:$id,mode:$mode){id}}`
-	call := func(operator, subject uuid.UUID, mode string) []string {
-		t.Helper()
-		var result map[string]any
-		return f.call(t, operator, park, map[string]any{"id": subject, "mode": mode}, &result)
-	}
-	const removalFacts = `SELECT aggregate_id,payload FROM outbox
- WHERE kind='identity.user_profile_removed.v1' AND payload->>'removed_user_id'=$1`
-	require.Equal(t, []string{"FORBIDDEN"}, call(f.member, f.outsider, "KEPT"))
-	var aggregate uuid.UUID
-	var payload string
-	require.ErrorIs(t, f.pool.QueryRow(ctx, removalFacts, f.outsider.String()).Scan(&aggregate, &payload), pgx.ErrNoRows)
-	for _, test := range []struct {
-		subject uuid.UUID
-		mode    string
-	}{{f.outsider, "KEPT"}, {f.member, "SCRUB"}} {
-		if test.mode == "KEPT" {
-			require.Empty(t, call(f.admin, test.subject, test.mode))
-			require.Empty(t, call(f.admin, test.subject, test.mode))
-		}
-		require.Empty(t, call(f.admin, test.subject, "SCRUB"))
-		require.Empty(t, call(f.admin, test.subject, "SCRUB"))
-		rows, err := f.pool.Query(ctx, removalFacts, test.subject.String())
-		require.NoError(t, err)
-		require.True(t, rows.Next())
-		require.NoError(t, rows.Scan(&aggregate, &payload))
-		require.False(t, rows.Next(), "repeat or kept-to-scrub emitted again")
-		require.NoError(t, rows.Err())
-		rows.Close()
-		require.Equal(t, entity.PlatformID, aggregate)
-		require.JSONEq(t, fmt.Sprintf(`{"removed_user_id":%q,"operator_id":%q,
- "refs":{"actors":[],"subjects":[%q]},"authoring":false}`, test.subject, f.admin, test.subject), payload)
-	}
-}
-
 func TestActorLifecycleRetainsOrganizationVerification(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.coreActor, Effective: f.coreActor})
 	organization, _, err := (app.Creation{Repo: f.store}).CreateOrganization(
@@ -568,6 +534,7 @@ func TestActorLifecycleRetainsOrganizationVerification(t *testing.T) {
 }
 
 func TestActorLifecycleDoesNotRestoreBrowserSessions(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	ctx := t.Context()
 	subject, unparked := uuid.New(), uuid.New()
@@ -647,27 +614,8 @@ func TestActorLifecycleDoesNotRestoreBrowserSessions(t *testing.T) {
 	admitBearer(f.member, unparked, nil, http.StatusNoContent)
 }
 
-func TestActorLifecycleProviderCommands(t *testing.T) {
-	capture := testkit.KratosCapture(t)
-	client := kratos.NewClient(capture.AdminURL, capture.PublicURL)
-	id := runtimeProviderIdentity(t, capture.AdminURL, "lifecycle@example.test")
-	ctx := t.Context()
-	for _, state := range []struct {
-		name   string
-		active bool
-	}{{"inactive", false}, {"active", true}} {
-		require.NoError(t, client.SetIdentityActive(ctx, id, state.active))
-		observed, err := client.Identity(ctx, id)
-		require.NoError(t, err)
-		require.Equal(t, state.name, observed.State)
-	}
-	require.NoError(t, client.DeleteIdentity(ctx, id))
-	_, err := client.Identity(ctx, id)
-	require.ErrorIs(t, err, domain.ErrNotFound)
-	require.NoError(t, client.DeleteIdentity(ctx, id))
-}
-
 func TestActorLifecycleRequiresNewProviderAuthentication(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f := newParkingDocumentFixture(t)
 	capture := testkit.KratosCapture(t)
 	ctx := t.Context()

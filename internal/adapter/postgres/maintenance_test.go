@@ -68,6 +68,7 @@ func (f workerReplicationFixture) replicaState(ctx context.Context, t *testing.T
 }
 
 func TestReplicationWorkerRetainsRetryableWorkForMissingTargetOrSource(t *testing.T) {
+	t.Parallel()
 	t.Run("missing target", func(t *testing.T) {
 		f, ctx := workerNewReplicationFixture(t, true)
 		worker := &app.FileReplicationService{Repository: f.store, Staging: f.primary, Targets: map[string]app.BlobStorage{"primary": f.primary}, Logger: zap.NewNop()}
@@ -93,6 +94,7 @@ func TestReplicationWorkerRetainsRetryableWorkForMissingTargetOrSource(t *testin
 }
 
 func TestPostgresWorkersPropagateCanceledQueries(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	ctx, cancel := context.WithCancel(context.Background())

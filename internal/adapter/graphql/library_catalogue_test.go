@@ -39,6 +39,7 @@ type catalogueCard struct {
 // with no rows and no count. Without a scope the hubs' public library lists the listed hubs whose discovery scope is public,
 // for any caller (legacy library.service.ts:73-80), and node(id) answers the same hub face.
 func TestCatalogueAdminListsAndHubsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	exec := func(statement string, args ...any) {
 		t.Helper()
@@ -274,6 +275,7 @@ func TestCatalogueAdminListsAndHubsOverHTTP(t *testing.T) {
 }
 
 func TestHostedPackAndTemplatePickerUsesAccountDiscoveryOverHTTP(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newTemplatesFixture(t)
 	var organization, account uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (g->>'organization_id')::uuid,(g->>'account_id')::uuid

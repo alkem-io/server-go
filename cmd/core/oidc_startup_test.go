@@ -19,6 +19,7 @@ import (
 )
 
 func TestStartupRefusesAProviderClientThatDiffersFromItsDeclaration(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	store := postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())

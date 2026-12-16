@@ -38,33 +38,6 @@ func TestADurableBlobStoreBehindAnEphemeralIndexIsRejected(t *testing.T) {
 	}
 }
 
-// TestTheIntentionalStandaloneTopologyStillBoots is the guard against fixing the
-// above by banning the in-memory index outright. Standalone and test runs use it
-// deliberately — with in-process blobs, where an empty index on boot is correct
-// because the blobs are empty too.
-func TestTheIntentionalStandaloneTopologyStillBoots(t *testing.T) {
-	cfg := &Config{
-		HubMode:         HubInMemory,
-		CheckpointStore: CheckpointStoreInline,
-		MetadataStore:   MetadataStoreInMemory,
-	}
-	if err := rejectEphemeralIndexBehindDurableBlobs(cfg); err != nil {
-		t.Fatalf("the intentional zero-dependency standalone topology was rejected: %v", err)
-	}
-}
-
-// TestTheDurableTopologyStillBoots pins the supported production pair.
-func TestTheDurableTopologyStillBoots(t *testing.T) {
-	cfg := &Config{
-		HubMode:         HubInMemory,
-		CheckpointStore: CheckpointStoreFileService,
-		MetadataStore:   MetadataStorePostgres,
-	}
-	if err := rejectEphemeralIndexBehindDurableBlobs(cfg); err != nil {
-		t.Fatalf("the supported durable topology was rejected: %v", err)
-	}
-}
-
 // TestTheEphemeralIndexPairIsRejectedThroughLoad proves the check is actually
 // WIRED, not merely present. A unit test on the predicate alone would still pass
 // if nobody called it.

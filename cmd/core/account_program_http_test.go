@@ -11,6 +11,7 @@ import (
 )
 
 func TestAccountPlusFollowsBothPlatformProgrammeRolesOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	faults := &fileFaults{}
 	f := newDocumentFixture(t, faults)

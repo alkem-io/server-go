@@ -12,6 +12,7 @@ import (
 )
 
 func TestNativeSearchReadsByMessageAndContextKeys(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
 	actor, peer, _ := creationTestActors(t, pool)

@@ -66,6 +66,7 @@ func gatewayTestCookie(sc *middleware.SessionConfig) *http.Cookie {
 }
 
 func TestGatewayAppReusesSessionAdmission(t *testing.T) {
+	t.Parallel()
 	actorID, subject := uuid.New(), uuid.New()
 	issuedAt := time.Now().UTC().Truncate(time.Second)
 	idleExpiry, absoluteExpiry := issuedAt.Add(time.Hour), issuedAt.Add(2*time.Hour)
@@ -127,6 +128,7 @@ func TestGatewayAppReusesSessionAdmission(t *testing.T) {
 }
 
 func TestGatewayAppKeepsAnonymousAndIsolatesPrivateRoutes(t *testing.T) {
+	t.Parallel()
 	var operations int
 	public, internal := gatewayTestRouter(t, middleware.AuthConfig{}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		operations++
@@ -186,6 +188,7 @@ func TestGatewayAppKeepsAnonymousAndIsolatesPrivateRoutes(t *testing.T) {
 }
 
 func TestGatewayActorAuthUsesTheCollaborationHeader(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC()
 	guestID := uuid.New()
 	sc := &middleware.SessionConfig{
@@ -223,6 +226,7 @@ func TestGatewayActorAuthUsesTheCollaborationHeader(t *testing.T) {
 }
 
 func TestGatewayCanShareTheFileAccessRouter(t *testing.T) {
+	t.Parallel()
 	deps := spacesRouterFixture(t)
 	r := chi.NewRouter()
 	auth := middleware.AuthConfig{}
@@ -241,6 +245,7 @@ func TestGatewayCanShareTheFileAccessRouter(t *testing.T) {
 }
 
 func TestGatewayAppRetainsSessionDenial(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		store   error
@@ -273,6 +278,7 @@ func TestGatewayAppRetainsSessionDenial(t *testing.T) {
 }
 
 func TestGatewayAppRefusesUnrepresentableAuthenticationTime(t *testing.T) {
+	t.Parallel()
 	// The verifier can admit a numeric issued-at claim that RFC3339 cannot represent.
 	issuedAt := time.Date(10000, time.January, 1, 0, 0, 0, 0, time.UTC)
 	_, internal := gatewayTestRouter(t, middleware.AuthConfig{

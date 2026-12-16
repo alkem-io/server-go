@@ -170,10 +170,6 @@ func (f *spaceWritesFixture) do(t *testing.T, caller uuid.UUID, document string,
 	return result
 }
 
-func (f *spaceWritesFixture) as(actor uuid.UUID) context.Context {
-	return app.WithActor(context.Background(), app.ActorContext{Requester: actor, Effective: actor})
-}
-
 func (f *spaceWritesFixture) refused(t *testing.T, response spaceWriteResponse, code string) {
 	t.Helper()
 	require.Len(t, response.Errors, 1, "%+v", response)
@@ -187,6 +183,7 @@ func (f *spaceWritesFixture) value(t *testing.T, query string, args ...any) (v a
 }
 
 func TestPinSubspaceNeedsUpdateOnTheParentOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	pin := func(caller, id uuid.UUID, pinned bool) spaceWriteResponse {
 		return f.do(t, caller, pinSubspaceDocument, map[string]any{"id": id, "pinned": pinned})
@@ -204,6 +201,7 @@ func TestPinSubspaceNeedsUpdateOnTheParentOverHTTP(t *testing.T) {
 }
 
 func TestReorderSubspacesNumbersAsLegacyOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	reorder := func(caller uuid.UUID, ids ...uuid.UUID) spaceWriteResponse {
 		return f.do(t, caller, reorderSubspacesDocument, map[string]any{"parent": f.space, "ids": ids})
@@ -235,6 +233,7 @@ func TestReorderSubspacesNumbersAsLegacyOverHTTP(t *testing.T) {
 }
 
 func TestSetSubspaceDefaultTemplateOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	set := func(caller, scope, template uuid.UUID) spaceWriteResponse {
 		return f.do(t, caller, setSubspaceDefaultDocument, map[string]any{"scope": scope, "template": template})
@@ -248,16 +247,27 @@ func TestSetSubspaceDefaultTemplateOverHTTP(t *testing.T) {
 	require.EqualValues(t, 0, bound())
 	require.Empty(t, set(f.admin, f.space, f.rootTemplate).Errors) // a level-zero Space template is also eligible
 	require.EqualValues(t, f.rootTemplate.String(), f.value(t, `SELECT template_id::text FROM template_default WHERE owner_entity_id=$1 AND slot='subspace_default'`, f.space))
-	// the bind itself (its HTTP answer: TestSetSubspaceDefaultTemplateAnswersTheBoundTemplateOverHTTP)
-	require.NoError(t, f.writes.SetTemplateDefault(f.as(f.admin), f.space, "subspace_default", nil, &f.template))
+	// the bind itself, and its answer
+	response := set(f.admin, f.space, f.template)
+	require.Empty(t, response.Errors)
+	require.JSONEq(t, `[{"slot":"subspace_default","template":{"id":"`+f.template.String()+`","about":{"displayName":"Subspace template"}}}]`,
+		string(response.Data["setTemplateDefault"]))
 	require.EqualValues(t, 1, bound())
 	require.EqualValues(t, f.template.String(), f.value(t, `SELECT template_id::text FROM template_default WHERE owner_entity_id=$1 AND slot='subspace_default'`, f.space))
 	stage := f.do(t, f.admin, `mutation($scope: UUID!, $stage: UUID!, $template: UUID!) { setTemplateDefault(scope: $scope, slot: "stage", stage: $stage, template: $template) { slot } }`,
 		map[string]any{"scope": f.space, "stage": uuid.New(), "template": f.template})
 	f.refused(t, stage, "VALIDATION") // the stage default's shape is undecided
+	// clearing with null
+	cleared := f.do(t, f.admin, `mutation($scope: UUID!) { setTemplateDefault(scope: $scope, slot: "subspace_default", template: null) { slot template { id } } }`,
+		map[string]any{"scope": f.space})
+	require.Empty(t, cleared.Errors)
+	require.EqualValues(t, 0, bound(), "clearing deletes the row, the slot inherits again")
+	f.refused(t, f.do(t, f.admin, `mutation($scope: UUID!) { setTemplateDefault(scope: $scope, slot: "no_such_slot", template: null) { slot } }`,
+		map[string]any{"scope": f.space}), "VALIDATION")
 }
 
 func TestUpdateSpaceSettingsSplitsFactsAndCoreKeysOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	update := func(caller uuid.UUID, settings map[string]any) spaceWriteResponse {
 		return f.do(t, caller, updateSettingsDocument, map[string]any{"id": f.space, "settings": settings})
@@ -302,6 +312,7 @@ func TestUpdateSpaceSettingsSplitsFactsAndCoreKeysOverHTTP(t *testing.T) {
 }
 
 func TestUpdateSpaceAboutRenamesContentRoomsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	update := func(caller uuid.UUID, about map[string]any, tags []string) spaceWriteResponse {
 		return f.do(t, caller, updateAboutDocument, map[string]any{"id": f.space, "about": about, "tags": tags})
@@ -322,19 +333,8 @@ func TestUpdateSpaceAboutRenamesContentRoomsOverHTTP(t *testing.T) {
 	require.EqualValues(t, 2, f.value(t, `SELECT count(*) FROM label l JOIN choice c ON c.id=l.value_id WHERE l.entity_id=$1 AND c.value IN ('alpha','beta')`, f.space))
 }
 
-func TestSetTemplateDefaultClearsWithNullOverHTTP(t *testing.T) {
-	f := newSpaceWritesFixture(t)
-	require.NoError(t, f.writes.SetTemplateDefault(f.as(f.admin), f.space, "subspace_default", nil, &f.template))
-	cleared := f.do(t, f.admin, `mutation($scope: UUID!) { setTemplateDefault(scope: $scope, slot: "subspace_default", template: null) { slot template { id } } }`,
-		map[string]any{"scope": f.space})
-	require.Empty(t, cleared.Errors)
-	require.EqualValues(t, 0, f.value(t, `SELECT count(*) FROM template_default WHERE owner_entity_id=$1 AND slot='subspace_default'`, f.space),
-		"clearing deletes the row, the slot inherits again")
-	f.refused(t, f.do(t, f.admin, `mutation($scope: UUID!) { setTemplateDefault(scope: $scope, slot: "no_such_slot", template: null) { slot } }`,
-		map[string]any{"scope": f.space}), "VALIDATION")
-}
-
 func TestUpdateSpaceRefusalsAndWholeAttributesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	update := func(caller uuid.UUID, arguments string, variables map[string]any) spaceWriteResponse {
 		declared := `$id: UUID!`
@@ -384,14 +384,6 @@ func TestUpdateSpaceRefusalsAndWholeAttributesOverHTTP(t *testing.T) {
 }
 
 // The client's setTemplateDefault answers the bound template through the templates read (template read_meta_fields).
-func TestSetSubspaceDefaultTemplateAnswersTheBoundTemplateOverHTTP(t *testing.T) {
-	f := newSpaceWritesFixture(t)
-	response := f.do(t, f.admin, setSubspaceDefaultDocument, map[string]any{"scope": f.space, "template": f.template})
-	require.Empty(t, response.Errors)
-	require.JSONEq(t, `[{"slot":"subspace_default","template":{"id":"`+f.template.String()+`","about":{"displayName":"Subspace template"}}}]`,
-		string(response.Data["setTemplateDefault"]))
-}
-
 // The client's space page shell (client-web SpacePageShell.v2.graphql, verbatim): the settings tab mounts on it, so it
 // must pass the preflight whole, with the banner's aspect ratio (FileRef.aspectRatio) and the host's
 // account (Space.host, Actor.account).
@@ -423,6 +415,7 @@ const spacePageShellDocument = `query SpacePageShell($id: UUID!) {
 }`
 
 func TestSpacePageShellServesTheClientsDocumentOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	hash := sha256.Sum256([]byte("banner " + uuid.NewString()))
@@ -489,6 +482,7 @@ func TestSpacePageShellServesTheClientsDocumentOverHTTP(t *testing.T) {
 
 // Dashboard role filters constrain the roots before the reader expands their descendants.
 func TestDashboardActivityFiltersSelectedSpaceByRole(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,role,resource_id,issued_by)
  VALUES($1,'member',$2,$1)`, f.member, f.first)

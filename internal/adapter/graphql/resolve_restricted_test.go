@@ -112,6 +112,7 @@ func requestRoute(t *testing.T, f *nodeAboutFixture, actor app.ActorContext, url
 }
 
 func TestResolveRestrictedRuntimeActualSpaceFaces(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	tx, err := f.owner.Begin(t.Context())
 	require.NoError(t, err)
@@ -184,6 +185,7 @@ func TestResolveRestrictedRuntimeActualSpaceFaces(t *testing.T) {
 }
 
 func TestResolveRestrictedRuntimeAncestorFieldMask(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, true)
 	tx, err := f.owner.Begin(t.Context())
 	require.NoError(t, err)
@@ -208,6 +210,7 @@ func TestResolveRestrictedRuntimeAncestorFieldMask(t *testing.T) {
 // (NativeRouteResolution): a readable post answers itself as the node and its containing space as resolve.space, served as a
 // Space (kind, depth), so the post detail opens on the space pages; a post in a space the visitor cannot read stays hidden.
 func TestResolveRestrictedRuntimePostRouteAnswersItsContainingSpace(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, true)
 	tx, err := f.owner.Begin(t.Context())
 	require.NoError(t, err)

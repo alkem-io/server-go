@@ -50,6 +50,7 @@ func declarePostActorReferences(t *testing.T, f *spaceWritesFixture) {
 // client reads it: a post template body's face (SettingsPostTemplateContent) and an activity subject's parentPost
 // (V2Dashboard); each value by the row's own tier, a hidden post null.
 func TestPostFaceServesTheClientsPostSelectionsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	var post, response, link uuid.UUID
@@ -85,6 +86,7 @@ func TestPostFaceServesTheClientsPostSelectionsOverHTTP(t *testing.T) {
 // A post template's body is its one child post, answered as the Post
 // face (client SettingsPostTemplateContent; touches template_of/bootTemplate).
 func TestPostTemplateBodyIsItsPostOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	var template, body uuid.UUID
@@ -103,6 +105,7 @@ func TestPostTemplateBodyIsItsPostOverHTTP(t *testing.T) {
 // Post.content's served arms as the client selects them (SettingsPostTemplateContent):
 // a cta post's link and a poll's question and options in order; the results matrix is app.PollResults' (unit-witnessed).
 func TestPostContentArmsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	post := func(handle, kind string) (id uuid.UUID) {
@@ -161,6 +164,7 @@ VALUES(entity_bucket($1),$2,'image/png',4,'gallery.png',$3,'{"format":"png","for
 // A form's response count is over the responses the reader may READ, its own
 // count over the reader's own; both come from the one statement (its one verdict batch), read here through the reader.
 func TestFormContentCountsReadableResponses(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	var form uuid.UUID
@@ -206,6 +210,7 @@ func TestFormContentCountsReadableResponses(t *testing.T) {
 // and publisher as actor faces, its readable response count and its comments room. The events and count are checked
 // against independent evaluator reads.
 func TestPostLifecycleAndAuthorshipOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	declarePostActorReferences(t, f)
 	ctx := t.Context()
@@ -268,6 +273,7 @@ func TestPostLifecycleAndAuthorshipOverHTTP(t *testing.T) {
 }
 
 func TestPostRoomsPreservePageCursorsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	_, err := f.pool.Exec(t.Context(), `WITH posts AS (
   INSERT INTO post(id,content_kind,sort_order)
@@ -340,6 +346,7 @@ func TestPostRoomsPreservePageCursorsOverHTTP(t *testing.T) {
 // The Post statement runs once per read when a face field is selected.
 // The shared page admits the author through its declared reference. Two post templates cost what one does.
 func TestPostStatementRunsOncePerReadOnlyWhenSelected(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	declarePostActorReferences(t, f)
 	ctx := t.Context()

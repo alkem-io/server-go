@@ -21,6 +21,7 @@ const transferDocument = `mutation NativeTransferResource($id: UUID!, $account: 
 }`
 
 func TestTransferResourceOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	config := f.pool.Config().Copy()

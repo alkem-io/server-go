@@ -103,6 +103,7 @@ func (f *inviteFixture) setContact(t *testing.T, admin, organization uuid.UUID, 
 // admitted send stores one native.contact body on the organization and one references-only contact.message.v1 fact;
 // a refused one stores nothing.
 func TestContactMessageToAnOrganization(t *testing.T) {
+	t.Parallel()
 	f := newContactFixture(t)
 	sender, _ := inviteUser(t, f.pool, "Sid Sender")
 	keeper, _ := inviteUser(t, f.pool, "Kit Keeper")
@@ -169,6 +170,7 @@ func TestContactMessageToAnOrganization(t *testing.T) {
 // through its acts_for role; the organization is the sender and the person the initiator. An associate (acts_for=false),
 // a stranger and an unknown actor are refused. Two aliased sends in one request keep their own pairs.
 func TestContactMessageOnBehalfOfAnOrganization(t *testing.T) {
+	t.Parallel()
 	f := newContactFixture(t)
 	admin, _ := inviteUser(t, f.pool, "Ana Admin")
 	owner, _ := inviteUser(t, f.pool, "Oli Owner")
@@ -230,6 +232,7 @@ func TestContactMessageOnBehalfOfAnOrganization(t *testing.T) {
 // direct one, in its own read (bind, ActingSubjectAttribution), then writes in one transaction (bind, admission, faces,
 // message, stamp, outbox): 8 statements a send.
 func TestContactMessageBudget(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newContactFixture(t)
 	admin, _ := inviteUser(t, f.pool, "Bea Budget")
 	keeper, _ := inviteUser(t, f.pool, "Ken Keeper")
@@ -281,6 +284,7 @@ func sortedIDs(ids ...uuid.UUID) []uuid.UUID {
 // TestContactMessageIsNotAvailableWhereUnmounted: a core that does not mount the contact service answers UNAVAILABLE
 // ("not available yet"), never a nil-service panic, and stores nothing.
 func TestContactMessageIsNotAvailableWhereUnmounted(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	sender, _ := inviteUser(t, f.pool, "Una Unmounted")
 	recipient := inviteOrganization(t, f.pool, sender, "Unmounted org")
@@ -297,6 +301,7 @@ func TestContactMessageIsNotAvailableWhereUnmounted(t *testing.T) {
 // chat consent stays independent both ways. An organization's admin also reaches a user on behalf of the organization,
 // and sending on behalf of their organization to themselves lists them once.
 func TestContactMessageToAUser(t *testing.T) {
+	t.Parallel()
 	f := newContactFixture(t)
 	sender, _ := inviteUser(t, f.pool, "Sam Sender")
 	user, _ := inviteUser(t, f.pool, "Uma User")
@@ -366,6 +371,7 @@ func TestContactMessageToAUser(t *testing.T) {
 // TestContactMessageConcurrentSends: sends admitted at once to one recipient are all stored, each with its own body row
 // and fact, never refused for the scope ordering they race on (the message writers' one rerun, writeScopeMessage).
 func TestContactMessageConcurrentSends(t *testing.T) {
+	t.Parallel()
 	f := newContactFixture(t)
 	sender, _ := inviteUser(t, f.pool, "Cora Concurrent")
 	keeper, _ := inviteUser(t, f.pool, "Kip Keeper")
@@ -392,6 +398,7 @@ func TestContactMessageConcurrentSends(t *testing.T) {
 // TestContactMessageSendLimit: legacy's allowance of 20 per sender per rolling hour; the 21st send is
 // refused with the code the client branches on and stores nothing.
 func TestContactMessageSendLimit(t *testing.T) {
+	t.Parallel()
 	f := newContactFixture(t)
 	sender, _ := inviteUser(t, f.pool, "Lou Limit")
 	keeper, _ := inviteUser(t, f.pool, "Lee Keeper")

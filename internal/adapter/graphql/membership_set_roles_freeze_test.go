@@ -14,6 +14,7 @@ import (
 )
 
 func TestSetRolesAdminMakesAMemberLeadAndAdminKeepingTheMemberCredential(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	before := f.roles(t, f.member, f.space)
 	response := f.setRoles(t, f.admin, f.space, f.member, "member", "lead", "admin")
@@ -31,6 +32,7 @@ func TestSetRolesAdminMakesAMemberLeadAndAdminKeepingTheMemberCredential(t *test
 }
 
 func TestSetRolesEnforcesTheLeadMaximum(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	require.Empty(t, f.setRoles(t, f.admin, f.space, f.admin, "member", "admin", "lead").Errors)
 	require.Empty(t, f.setRoles(t, f.admin, f.space, f.member, "member", "lead").Errors)
@@ -39,6 +41,7 @@ func TestSetRolesEnforcesTheLeadMaximum(t *testing.T) {
 }
 
 func TestSetRolesOrganisationAdminCarriesTheAccountAdminAndKeepsTheOwnerFloor(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	f.grant(t, f.member, f.org, "associate")
 	f.grant(t, f.outsider, f.org, "associate")
@@ -57,6 +60,7 @@ func TestSetRolesOrganisationAdminCarriesTheAccountAdminAndKeepsTheOwnerFloor(t 
 // grant writes a fixture credential under the catalog fence, outside any intent.
 
 func TestSetRolesOrganizationAdminAndOwnerMaximum(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		role, code      string
 		limit, existing int

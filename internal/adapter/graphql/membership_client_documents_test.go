@@ -58,6 +58,7 @@ const clientInvite = `mutation InviteToSpaceCommunity($space: UUID!, $input: Inv
 const clientShellStatus = `query SpacePageShellMembership($id: UUID!) { node(id: $id) { id entityType ... on Space { membership { status } } } }`
 
 func TestClientMembershipDocuments(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invitee, _ := inviteUser(t, f.pool, "Client Invitee")
 	revoked, _ := inviteUser(t, f.pool, "Client Revoked")
@@ -97,6 +98,7 @@ func TestClientMembershipDocuments(t *testing.T) {
 }
 
 func TestSpacePageMembershipSummaryUsesItsReadScope(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	child := f.subspace(t)
 	invitee, _ := inviteUser(t, f.pool, "Page Invitee")
@@ -186,6 +188,7 @@ func (c *statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQu
 // every request face in ONE page statement per operation, however many requests and spaces, all its reads in one read
 // scope, within the viewer budget.
 func TestPendingMembershipsOnePageRead(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newInviteFixture(t)
 	viewer, _ := inviteUser(t, f.pool, "Paula Pending")
 	for i := range 9 {

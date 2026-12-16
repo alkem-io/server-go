@@ -15,6 +15,7 @@ import (
 )
 
 func TestInspectAccessCollectsBothGrantPathsAndTheirImplications(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	var operator, subject, target uuid.UUID
@@ -64,6 +65,7 @@ func TestInspectAccessCollectsBothGrantPathsAndTheirImplications(t *testing.T) {
 
 // The ordinary SECURITY DEFINER entry must not expose the privileged proof mode.
 func TestOrdinaryAuthorizationCannotRequestInspectionProofs(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	tx, err := pool.Begin(ctx)

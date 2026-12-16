@@ -18,6 +18,7 @@ import (
 // A space move and the MCP activity scopes walk subspaces through space nodes only, once per
 // statement, and each move cleanup statement walks the moved subtree itself; this package's plan guard audits them.
 func TestSubspaceWalksReadSpacesOnly(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	user := createTestUser(t, ctx, pool, "subspace-walk", "subspace-walk@example.test")

@@ -55,6 +55,7 @@ func (d *demandTracer) take() (int, []int) {
 
 // Compare the single question and the ordered batch against full-set verdicts on the same binding.
 func TestGuardChecksSingleAndBatchAgainstFullSets(t *testing.T) {
+	t.Parallel()
 	ctx, owner, _, first, _ := captureFixture(t)
 	tx, err := owner.Begin(ctx)
 	require.NoError(t, err)

@@ -93,6 +93,7 @@ func (f *explorerNativeFixture) adminSpaces(t *testing.T, actor app.ActorContext
 // a non-holder null, both in the same one statement; rows come from each caller's own verdict, by the Explorer's rule (a
 // face-only root is listed since depths and status are space read_meta_filters); every status subset filters every caller.
 func TestSpacesAdminListingTotalHostAndStatusOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newExplorerNativeFixture(t)
 	ctx := t.Context()
 	tx, err := f.pool.Begin(ctx)
@@ -193,6 +194,7 @@ func TestSpacesAdminListingTotalHostAndStatusOverHTTP(t *testing.T) {
 // space type's declared entry role on, at any depth, by creation, each by its own verdict; an expired role lists nothing,
 // a visitor holds none, and paging by one equals the whole list, one page statement each.
 func TestSpacesMembershipListOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceDialogFixture(t)
 	ctx := t.Context()
 	const document = `query($first:Int!,$after:String){spaces(filter:{membership:true},first:$first,after:$after){edges{node{id about{displayName}}} pageInfo{hasNextPage endCursor}}}`
@@ -284,6 +286,7 @@ func TestSpacesMembershipListOverHTTP(t *testing.T) {
 // visible events over the window less the platform policy's excluded types, each card at its tier (a private top-level
 // space at its face); events of another type, hidden events, older events and a level-2 space count for nothing.
 func TestSpacesMostActiveOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceDialogFixture(t)
 	ctx := t.Context()
 	var deep uuid.UUID
@@ -347,6 +350,7 @@ func TestSpacesMostActiveOverHTTP(t *testing.T) {
 // (the platform's call base, the handle and the managed room id, else the space id, as the legacy client composed it), each
 // only at its tier: null for a visitor who sees the space only at its face.
 func TestSpaceShellFieldsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceDialogFixture(t)
 	ctx := t.Context()
 	tx, err := f.pool.Begin(ctx)
@@ -441,6 +445,7 @@ fragment V2DashboardSpaceCard on Space {
 // latest participation and the space card; the home space answers the same card. Legacy me.service.ts:366-405,
 // activity.service.ts:320-380.
 func TestViewerRecentSpacesOverHTTP(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newSpaceDialogFixture(t)
 	ctx := t.Context()
 	tx, err := f.pool.Begin(ctx)
@@ -630,6 +635,7 @@ fragment V2DashboardSpaceCard on Space {
 // any depth, each with its own live roles there and the space card, its activity score and its parent; an expired entry
 // role, a lead role alone and another actor's spaces list nothing; anonymous reads nothing.
 func TestViewerMembershipsOverHTTP(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newSpaceDialogFixture(t)
 	ctx := t.Context()
 	tx, err := f.pool.Begin(ctx)

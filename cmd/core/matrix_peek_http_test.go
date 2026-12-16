@@ -28,6 +28,7 @@ import (
 )
 
 func TestMatrixPeekHTTP(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	member, _ := convOtherActor(t, pool, "peek-member", "Peek member")

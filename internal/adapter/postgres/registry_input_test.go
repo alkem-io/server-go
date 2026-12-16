@@ -14,6 +14,7 @@ import (
 )
 
 func TestRegistryInputSchemaReferencesResolveAtStartup(t *testing.T) {
+	t.Parallel()
 	for _, ref := range []string{`{"namespace":"core","name":"form_answers"}`, `null`, `{"namespace":"missing","name":"row"}`, `{"namespace":"core"}`} {
 		t.Run(ref, func(t *testing.T) {
 			pool := testkit.RegistryDatabase(t)
@@ -39,6 +40,7 @@ func TestRegistryInputSchemaReferencesResolveAtStartup(t *testing.T) {
 }
 
 func TestRegistryInputSchemaTargetMustCompile(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	_, err := pool.Exec(ctx, `UPDATE attribute_type SET value_schema='{"type":"object","required":"invalid"}'::jsonb WHERE namespace='core' AND name='form_answers'`)

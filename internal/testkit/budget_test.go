@@ -13,6 +13,9 @@ import (
 	"github.com/alkem-io/server-go/internal/budgetschema"
 )
 
+// These tests prove the gate's arithmetic, so they use the gate's sample counts whatever the build.
+func init() { BudgetWarmups, BudgetMeasurements = budgetSampleCounts(false) }
+
 func budgetSamples() []BudgetSample {
 	samples := make([]BudgetSample, BudgetWarmups+BudgetMeasurements)
 	for i := range samples {
@@ -142,6 +145,29 @@ func TestReportOnlyBudgetStillRejectsWorkRegression(t *testing.T) {
 	samples[0].Elapsed = 0
 	if _, err := evaluateBudget(limit, samples, nil, true); err == nil {
 		t.Fatal("report-only timing must not admit missing observations")
+	}
+}
+
+func TestReportOnlyRunSendsFiveRequestsAndKeepsTheSQLCount(t *testing.T) {
+	warmups, measurements := budgetSampleCounts(true)
+	if warmups+measurements != 5 {
+		t.Fatalf("report-only run sends %d warm-ups and %d measurements, want five requests", warmups, measurements)
+	}
+	BudgetWarmups, BudgetMeasurements = warmups, measurements
+	t.Cleanup(func() { BudgetWarmups, BudgetMeasurements = budgetSampleCounts(false) })
+	limit := QueryBudget{MaxSQL: 1, MaxMS: 1}
+	for regressed := range warmups + measurements {
+		samples := budgetSamples()
+		if _, err := evaluateBudget(limit, samples, nil, true); err != nil {
+			t.Fatalf("five samples within the SQL budget: %v", err)
+		}
+		samples[regressed].SQLQueries = 2
+		if _, err := evaluateBudget(limit, samples, nil, true); err == nil {
+			t.Fatalf("sample %d over the SQL budget must fail in a report-only run", regressed+1)
+		}
+	}
+	if _, err := evaluateBudget(limit, make([]BudgetSample, 55), nil, true); err == nil {
+		t.Fatal("a run with the gate's 55 samples must be refused where five are expected")
 	}
 }
 

@@ -43,6 +43,7 @@ func emailAuditEntry(subject uuid.UUID) *audit.Write {
 }
 
 func TestAuditAdmissionAppliesDeclaredOperationAndOutcomeRules(t *testing.T) {
+	t.Parallel()
 	store, subject, pool, ctx := auditAdmissionFixture(t)
 	for _, tc := range []struct {
 		name   string
@@ -94,6 +95,7 @@ func TestAuditAdmissionAppliesDeclaredOperationAndOutcomeRules(t *testing.T) {
 }
 
 func TestAuditAdmissionUsesTheBoundTransactionPolicy(t *testing.T) {
+	t.Parallel()
 	store, subject, pool, ctx := auditAdmissionFixture(t)
 	require.GreaterOrEqual(t, pool.Config().MaxConns, int32(2), "the isolation witness uses two independent intents")
 	policyEntry := func() *audit.Write {
@@ -135,6 +137,7 @@ func TestAuditAdmissionUsesTheBoundTransactionPolicy(t *testing.T) {
 }
 
 func TestAuditAdmissionExtendsByDeclaredCategory(t *testing.T) {
+	t.Parallel()
 	store, subject, pool, ctx := auditAdmissionFixture(t)
 	// A category is declared with its read rule; actions, outcomes and
 	// detail refusals are code.

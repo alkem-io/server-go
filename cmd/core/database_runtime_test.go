@@ -15,6 +15,7 @@ import (
 )
 
 func TestDatabaseRuntimeRejectsJITOn(t *testing.T) {
+	// Serial: opens the shard's database server directly.
 	require.NotEmpty(t, config.IntegrationDatabaseURL(), "DATABASE_URL required")
 	ctx := context.Background()
 	settingsTimeout := config.IntegrationDB().TransactionTimeout
@@ -38,6 +39,7 @@ func TestDatabaseRuntimeRejectsJITOn(t *testing.T) {
 }
 
 func TestDatabaseRuntimeRejectsAServerThatDoesNotEnforceTheConfiguredTimeout(t *testing.T) {
+	// Serial: opens the shard's database server directly.
 	require.NotEmpty(t, config.IntegrationDatabaseURL(), "DATABASE_URL required")
 	ctx := context.Background()
 	settings, err := config.IntegrationDB().PoolConfig()
@@ -55,6 +57,7 @@ func TestDatabaseRuntimeRejectsAServerThatDoesNotEnforceTheConfiguredTimeout(t *
 }
 
 func TestOpenDatabaseRejectsInvalidStartup(t *testing.T) {
+	// Serial: opens the shard's database server directly.
 	_, err := openDatabase(context.Background(), config.DB{URL: "://invalid", TransactionTimeout: time.Minute})
 	require.ErrorContains(t, err, "db config")
 	require.NotEmpty(t, config.IntegrationDatabaseURL(), "DATABASE_URL required")
@@ -69,6 +72,7 @@ func TestOpenDatabaseRejectsInvalidStartup(t *testing.T) {
 }
 
 func TestOpenDatabaseVerifiesTheMigratedDatabaseWithoutInitializing(t *testing.T) {
+	// Serial: opens the shard's database server directly.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	empty := testkit.EmptyDatabase(t)
@@ -121,6 +125,7 @@ func TestOpenDatabaseVerifiesTheMigratedDatabaseWithoutInitializing(t *testing.T
 // The core pool keeps two connections that hold the authorization types across idle periods: the first request after
 // a quiet spell neither connects nor loads a type.
 func TestOpenDatabaseKeepsWarmConnectionsAfterIdle(t *testing.T) {
+	// Serial: opens the shard's database server directly.
 	require.NotEmpty(t, config.IntegrationDatabaseURL(), "DATABASE_URL required")
 	settings, err := config.IntegrationDB().PoolConfig()
 	require.NoError(t, err)
@@ -146,6 +151,7 @@ func TestOpenDatabaseKeepsWarmConnectionsAfterIdle(t *testing.T) {
 // returns every connection is there, and each holds the hot statements with their generic plans, so no request opens a
 // connection or plans the page statement (fresh about 50 ms here, the timer's 96 ms, about 0.6 s on the Pi).
 func TestOpenDatabasePreparesItsWholeFloorBeforeReady(t *testing.T) {
+	// Serial: opens the shard's database server directly.
 	require.NotEmpty(t, config.IntegrationDatabaseURL(), "DATABASE_URL required")
 	pool, err := openDatabase(t.Context(), config.IntegrationDB())
 	require.NoError(t, err)

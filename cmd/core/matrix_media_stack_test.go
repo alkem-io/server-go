@@ -38,6 +38,7 @@ import (
 )
 
 func TestMatrixChatFactsAreTransactionalAndReplaySafe(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	sender, subject := convOtherActor(t, pool, "chat-fact-sender", "Chat fact sender")
 	peer, _ := convOtherActor(t, pool, "chat-fact-peer", "Chat fact peer")
@@ -100,6 +101,7 @@ func TestMatrixChatFactsAreTransactionalAndReplaySafe(t *testing.T) {
 }
 
 func TestMatrixMediaUploadAttachesToOneRoomAndRedactionRetiresTheLastUse(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	uploader, uploaderSub := convOtherActor(t, pool, "media-uploader", "Media uploader")
 	peer, peerSub := convOtherActor(t, pool, "media-peer", "Media peer")
@@ -305,6 +307,7 @@ func TestMatrixMediaUploadAttachesToOneRoomAndRedactionRetiresTheLastUse(t *test
 // participants leave the room, its uploader still downloads the attachment by its MXC locator and by /api/files while the
 // other former participant is refused, and the uploader's never-attached upload past the staging grace still downloads.
 func TestCreatorReadsTheirOwnMediaAfterLeavingOverHTTP(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	uploader, uploaderSub := convOtherActor(t, pool, "leaving-uploader", "Leaving uploader")
 	peer, peerSub := convOtherActor(t, pool, "leaving-peer", "Leaving peer")
@@ -412,6 +415,7 @@ func TestMatrixMediaServesStockClientContentAsSent(t *testing.T) {
 }
 
 func TestMatrixEditRequiresCurrentContributionAndOriginalSender(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	author, authorSub := convOtherActor(t, pool, "edit-author", "Edit author")
 	peer, peerSub := convOtherActor(t, pool, "edit-peer", "Edit peer")
@@ -441,6 +445,7 @@ func TestMatrixEditRequiresCurrentContributionAndOriginalSender(t *testing.T) {
 }
 
 func TestMatrixEditRedactionUsesTheExistingRoomAuthority(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	author, authorSub := convOtherActor(t, pool, "redaction-author", "Edit author")
 	peer, peerSub := convOtherActor(t, pool, "redaction-peer", "Ordinary member")
@@ -485,6 +490,7 @@ func TestMatrixEditRedactionUsesTheExistingRoomAuthority(t *testing.T) {
 }
 
 func TestMatrixProfileShowsAnAvatarAttachedAfterImport(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	owner, subject := convOtherActor(t, pool, "avatar-owner", "Avatar owner")
 	viewer, viewerSubject := convOtherActor(t, pool, "avatar-viewer", "Avatar viewer")

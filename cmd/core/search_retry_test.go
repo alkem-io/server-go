@@ -35,6 +35,7 @@ type searchDependencyFailure struct {
 }
 
 func TestSearchOutboxRetriesDependencyFailures(t *testing.T) {
+	// Serial: starts its own service containers.
 	f := newProducerFixture(t)
 	ctx := f.as(f.svc.CoreServiceActor)
 	brokerURL := runtimeStartupNATS(t)
@@ -175,6 +176,7 @@ func fetchSearchDelivery(t *testing.T, durable jetstream.Consumer) jetstream.Msg
 }
 
 func TestSearchOutboxRepairsPartialMoveBack(t *testing.T) {
+	// Serial: starts its own service containers.
 	f := newProducerFixture(t)
 	ctx := f.as(f.svc.CoreServiceActor)
 	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'resource-admin')`, f.admin)

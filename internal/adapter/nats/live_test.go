@@ -17,6 +17,7 @@ import (
 
 // A closed connection loses the signal with a warning (it is loss-tolerant) and refuses a new follower.
 func TestLiveOnAClosedConnection(t *testing.T) {
+	t.Parallel()
 	url := config.IntegrationNATSURL()
 	require.NotEmpty(t, url, "NATS_URL required")
 	logs, observed := observer.New(zap.WarnLevel)

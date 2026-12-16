@@ -16,6 +16,7 @@ import (
 )
 
 func TestNativeConversationThreadPagesAndBundlesUseExplicitRoots(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	creator, peer, member := creationTestActors(t, pool)

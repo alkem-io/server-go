@@ -23,6 +23,7 @@ const (
 )
 
 func TestSetSpaceAudienceWritesTheParentRightsPolicyFactAtEveryLevelOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	set := func(caller, id uuid.UUID, audience string) spaceWriteResponse {
 		return f.do(t, caller, setAudienceDocument, map[string]any{"id": id, "audience": audience})
@@ -57,6 +58,7 @@ func TestSetSpaceAudienceWritesTheParentRightsPolicyFactAtEveryLevelOverHTTP(t *
 }
 
 func TestSetReferencesReplacesTheTrustedOrganizationsInOrderOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	var first, second uuid.UUID
 	for _, org := range []*uuid.UUID{&first, &second} {
@@ -131,6 +133,7 @@ const spaceSettingsSettingsDocument = `query SpaceSettingsSettings($id: UUID!) {
 }`
 
 func TestSpaceSettingsSettingsReadServesTheHostTypeOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	r := f.do(t, f.admin, spaceSettingsSettingsDocument, map[string]any{"id": f.space})
 	require.Empty(t, r.Errors)

@@ -191,6 +191,7 @@ func (f *createSpaceFixture) count(t *testing.T, query string, args ...any) (n i
 }
 
 func TestCreateSpaceTopLevelOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	account := f.account.String()
 	handle := "cs-top-" + uuid.NewString()[:8]
@@ -250,6 +251,7 @@ func TestCreateSpaceTopLevelOverHTTP(t *testing.T) {
 }
 
 func TestCreateSubspaceOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	parent := f.eco1.String()
 	floor := f.count(t, `SELECT CASE WHEN count(*)=0 THEN 0 ELSE LEAST(min(s.sort_order),0)-1 END FROM space s JOIN entity e ON e.id=s.id
@@ -292,6 +294,7 @@ func TestCreateSubspaceOverHTTP(t *testing.T) {
 }
 
 func TestCreateSubspaceUsesDefaultSidebarWhenTemplateOmitsIt(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	template, _ := f.templateTree(t)
 	_, err := f.pool.Exec(t.Context(), `UPDATE template SET settings='{"level":1}' WHERE id=$1`, template)
@@ -344,6 +347,7 @@ func TestCreateSubspaceUsesDefaultSidebarWhenTemplateOmitsIt(t *testing.T) {
 // The parent type's max_children row, counting every child entity, decides whether a child is created, with no code or
 // rule edit.
 func TestCreateSubspaceFollowsTheMaxChildrenRowOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	first := f.create(t, f.eco1Admin, map[string]any{"parent": f.eco1.String(), "blueprint": blueprint("Bounded parent", nil)})
 	require.Empty(t, first.Errors)
@@ -362,6 +366,7 @@ func TestCreateSubspaceFollowsTheMaxChildrenRowOverHTTP(t *testing.T) {
 
 // The ('space','space') max_depth row decides both the flag and the write, with no code or rule edit.
 func TestCreateSubspaceFollowsTheMaxDepthRowOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	chain := []uuid.UUID{f.eco1}
 	for depth := 1; depth <= 4; depth++ {
@@ -437,6 +442,7 @@ func (f *createSpaceFixture) templateTree(t *testing.T) (template, a1 uuid.UUID)
 }
 
 func TestCreateSpaceFromTemplateTreeOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	core, err := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy()).ServiceActor(t.Context(), "core")
 	require.NoError(t, err)
@@ -507,6 +513,7 @@ func (f *createSpaceFixture) idByName(t *testing.T, name string, root uuid.UUID)
 // A subspace's default template: the root space's subspace_default, else the platform's subspace, and none refuses
 // (clearing a slot deletes its row).
 func TestCreateSubspaceDefaultTemplateInheritanceOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	core, err := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy()).ServiceActor(t.Context(), "core")
 	require.NoError(t, err)
@@ -580,6 +587,7 @@ func TestCreateSubspaceDefaultTemplateInheritanceOverHTTP(t *testing.T) {
 }
 
 func TestCreateSubspaceFromPlatformL2DefaultOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `DELETE FROM template_default WHERE owner_entity_id=platform_id() AND slot='subspace'`)
@@ -631,6 +639,7 @@ func (f *createSpaceFixture) unreadyTemplate(t *testing.T, owner uuid.UUID, sett
 // target, a post in another account's private space, only through its membership of that space (grant rule 87,
 // cascading: inherited READ): without it the reference is omitted, with it the reference is kept.
 func TestCreateSpaceReadsReferenceTargetsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	ctx := t.Context()
 	store := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy())
@@ -713,6 +722,7 @@ const createSpaceVisualConstraintsDocument = `query CreateSpaceVisualConstraints
 // reads the space plans under READ on the licensing umbrella (grant 206), the entitlement catalogue
 // and the visual constraints from the public configuration; anonymous is refused the plans.
 func TestCreateSpaceDialogPlansAndVisualConstraintsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	store := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy())
 	public, err := app.NewPublicConfig(t.Context(), store, configTestOptions())
@@ -784,6 +794,7 @@ func TestCreateSpaceDialogPlansAndVisualConstraintsOverHTTP(t *testing.T) {
 }
 
 func TestCreateSpaceCopiesTemplateEventThroughPostFactoryOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	store := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy())
 	core, err := store.ServiceActor(t.Context(), "core")
@@ -851,6 +862,7 @@ func (f *createSpaceFixture) templateReference(t *testing.T, owner uuid.UUID) uu
 }
 
 func TestCreateSpaceTutorialsAppendOnlyBoundPostsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	f.planned(t, f.account, 2, 0)
 	ctx := t.Context()
@@ -879,6 +891,7 @@ func TestCreateSpaceTutorialsAppendOnlyBoundPostsOverHTTP(t *testing.T) {
 }
 
 func TestCreateSpaceUsesBundledTutorialStagesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	result := f.create(t, f.admin, map[string]any{
 		"account": f.account, "tutorials": true, "blueprint": blueprint("Bundled tutorials", nil),

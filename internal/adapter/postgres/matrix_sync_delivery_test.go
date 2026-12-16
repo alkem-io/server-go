@@ -19,6 +19,7 @@ import (
 )
 
 func TestMatrixSyncDeliveryHonorsStoredBrowserExpiry(t *testing.T) {
+	t.Parallel()
 	pool, store, purpose := matrixDeliveryFixture(t, config.DefaultCorePolicy())
 	owner, _ := modelUser(t, pool)
 	ownerCtx := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})
@@ -67,6 +68,7 @@ WHERE entity_id=$1 AND actor_id=$1 AND attribute_type_id=$2`, owner, purpose).Sc
 const matrixDeliveryInitial = `{"protocol":"classic","device":"test-device","client_conn_id":"","rooms":[]}`
 
 func TestMatrixSyncDeliveryCAS(t *testing.T) {
+	t.Parallel()
 	pool, store, purpose := matrixDeliveryFixture(t, config.DefaultCorePolicy())
 	owner, _ := modelUser(t, pool)
 	other, _ := modelUser(t, pool)
@@ -141,6 +143,7 @@ WHERE entity_id=$1 AND actor_id=$1 AND attribute_type_id=$2 AND state_key=$3::uu
 }
 
 func TestMatrixSyncDeliverySweepUsesDeviceIdleAndKeepsOtherState(t *testing.T) {
+	t.Parallel()
 	deployment := config.DefaultCorePolicy()
 	deployment.Matrix.Session.DeviceIdle = time.Minute
 	pool, store, purpose := matrixDeliveryFixture(t, deployment)
@@ -194,6 +197,7 @@ WHERE kind='actor_state' AND namespace='native' AND name='web_settings'`, owner)
 }
 
 func TestMatrixSyncDeliveryRefusesMissingPurpose(t *testing.T) {
+	t.Parallel()
 	pool, store, purpose := matrixDeliveryFixture(t, config.DefaultCorePolicy())
 	owner, _ := modelUser(t, pool)
 	ownerCtx := app.WithActor(t.Context(), app.ActorContext{Requester: owner, Effective: owner})

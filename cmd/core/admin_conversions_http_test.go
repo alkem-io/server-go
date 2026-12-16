@@ -12,6 +12,7 @@ import (
 )
 
 func TestSpaceVCConversion(t *testing.T) {
+	t.Parallel()
 	faults := &fileFaults{}
 	f := newDocumentFixture(t, faults)
 	ctx := t.Context()
@@ -158,6 +159,7 @@ func TestSpaceVCConversion(t *testing.T) {
 }
 
 func TestAdminSpaceMovePreservesSpineAndHosting(t *testing.T) {
+	t.Parallel()
 	faults := &fileFaults{}
 	f := newDocumentFixture(t, faults)
 	ctx := t.Context()

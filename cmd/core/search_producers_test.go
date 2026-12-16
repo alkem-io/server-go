@@ -145,6 +145,7 @@ func (p *producerFixture) draftPost(t *testing.T, input map[string]any, created 
 }
 
 func TestEntityChangedSpaceUpdate(t *testing.T) {
+	t.Parallel()
 	p := newProducerFixture(t)
 	admin := p.as(p.admin)
 	rename := func() error {
@@ -172,6 +173,7 @@ func TestEntityChangedSpaceUpdate(t *testing.T) {
 }
 
 func TestEntityChangedPosts(t *testing.T) {
+	t.Parallel()
 	p := newProducerFixture(t)
 	admin := p.as(p.admin)
 	var published, draft uuid.UUID
@@ -216,6 +218,7 @@ func TestEntityChangedPosts(t *testing.T) {
 }
 
 func TestEntityChangedPostEvent(t *testing.T) {
+	t.Parallel()
 	p := newProducerFixture(t)
 	admin := p.as(p.admin)
 	input := map[string]any{"parent": p.space, "blueprint": postControlsBlueprint("event", "Open meeting",
@@ -241,6 +244,7 @@ func TestEntityChangedPostEvent(t *testing.T) {
 }
 
 func TestEntityChangedDocuments(t *testing.T) {
+	t.Parallel()
 	p := newProducerFixture(t)
 	admin := p.as(p.admin)
 	var board uuid.UUID
@@ -297,6 +301,7 @@ func TestEntityChangedDocuments(t *testing.T) {
 }
 
 func TestEntityChangedCreations(t *testing.T) {
+	t.Parallel()
 	p := newProducerFixture(t)
 	_, err := p.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'support')`, p.admin)
 	require.NoError(t, err)
@@ -335,6 +340,7 @@ func TestEntityChangedCreations(t *testing.T) {
 // TestEntityChangedActors: an actor's own profile and tags, its labels by name, and its park and restore each leave the
 // fact in the same transaction, or neither is left.
 func TestEntityChangedActors(t *testing.T) {
+	t.Parallel()
 	p := newProducerFixture(t)
 	self := p.as(p.member)
 	edit := func() error {
@@ -389,6 +395,7 @@ func TestEntityChangedActors(t *testing.T) {
 
 // TestEntityChangedSpaceMove: a moved space is named alone; the projection brings what is under it along.
 func TestEntityChangedSpaceMove(t *testing.T) {
+	t.Parallel()
 	p := newProducerFixture(t)
 	ctx := t.Context()
 	var target, child, grandchild uuid.UUID
@@ -407,6 +414,7 @@ func TestEntityChangedSpaceMove(t *testing.T) {
 }
 
 func TestEntityChangedTemplateApplication(t *testing.T) {
+	t.Parallel()
 	p := newProducerFixture(t)
 	ctx := t.Context()
 	var template, body, stage, source uuid.UUID
@@ -495,6 +503,7 @@ func assertFailedTemplateReplacements(t *testing.T, p *producerFixture, template
 // document, the blueprint's tags, the event's location, the tags copied from a post template — leaves the creation's
 // fact in the same transaction, or neither is left.
 func TestEntityChangedPostCreationWrites(t *testing.T) {
+	t.Parallel()
 	p := newProducerFixture(t)
 	admin := p.as(p.admin)
 	require.NoError(t, p.svc.SpaceWrites.UpdateSpace(admin, app.UpdateSpaceInput{ID: p.space, Tags: []string{"searchable"}}),
@@ -632,6 +641,7 @@ NULL,NULL,$2,p_detail=>'{"content_kind":"text","settings":{},"response_policy":{
 // copies its template into the new space and writes the supplied description; each leaves its bound creation fact naming
 // the space in the same transaction, or neither is left.
 func TestEntityChangedSpaceCreationWrites(t *testing.T) {
+	t.Parallel()
 	p := newProducerFixture(t)
 	var account uuid.UUID
 	require.NoError(t, p.pool.QueryRow(t.Context(), `SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'`, p.admin).Scan(&account))
@@ -674,6 +684,7 @@ func TestEntityChangedSpaceCreationWrites(t *testing.T) {
 }
 
 func TestEntityChangedCatalogueTemplates(t *testing.T) {
+	t.Parallel()
 	p := newProducerFixture(t)
 	_, err := p.pool.Exec(t.Context(), `WITH plan AS (
  INSERT INTO license_plan(name,scope) VALUES('Template search', 'space') RETURNING id

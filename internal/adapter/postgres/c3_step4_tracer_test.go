@@ -11,6 +11,7 @@ import (
 )
 
 func TestC3Step4TracerCountsEmptyDriverQueriesAsDomainStatements(t *testing.T) {
+	t.Parallel()
 	base := testkit.RegistryDatabase(t)
 	configuration := base.Config().Copy()
 	configuration.ConnConfig.Tracer = SQLTracer{}

@@ -20,6 +20,7 @@ import (
 // guarded like every decoded composite; the argument-only refusals come
 // before the catalog check, which still comes before any composite is decoded.
 func TestNativeABIShapes(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	pool := testkit.RegistryDatabase(t)

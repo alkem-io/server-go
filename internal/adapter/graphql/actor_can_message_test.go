@@ -21,6 +21,7 @@ import (
 // answered by the actor's own face: on a user's node and on
 // a space page's leads in the page's one read, equal to F1 for every viewer, false for a closed contact, never an error.
 func TestActorCanMessageOnFaces(t *testing.T) {
+	t.Parallel()
 	f := newContactFixture(t)
 	viewer, _ := inviteUser(t, f.pool, "Vera Viewer")
 	open, _ := inviteUser(t, f.pool, "Otto Open")

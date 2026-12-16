@@ -53,6 +53,7 @@ type auditPage struct {
 // auditEntries: PLATFORM_AUDIT_READ on the platform, the four filters, the category's
 // pii_keys masked without READ_USER_PII on the subject, and a keyset walk newest first.
 func TestAuditEntriesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	f.server = graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(),
 		Resolvers: &resolver.Resolver{Svc: &app.Services{AuditRead: &app.AuditReadService{Repo: f.store, Reader: f.store}}}}), true, false)
@@ -236,6 +237,7 @@ type identitiesPage struct {
 // identities against a live Kratos: the provider's listing filtered by verification within a
 // bounded window of provider pages, (token, offset) positions, PLATFORM_USERS_ADMIN, and UNAVAILABLE without the provider.
 func TestIdentitiesOverHTTP(t *testing.T) {
+	// Serial: it starts a Kratos container.
 	f := newProfileFixture(t)
 	provider := testkit.KratosCapture(t)
 	client := kratos.NewClient(provider.AdminURL, provider.PublicURL)

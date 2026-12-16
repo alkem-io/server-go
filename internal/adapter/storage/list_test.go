@@ -142,6 +142,7 @@ func TestNamesStopsOnAnUnlistableTargetOrAFailedVisit(t *testing.T) {
 
 // TestS3PutFailsWhenTheExistingObjectCannotBeChecked: put-if-absent never uploads over an object it could not read back.
 func TestS3PutFailsWhenTheExistingObjectCannotBeChecked(t *testing.T) {
+	t.Parallel()
 	fixture := &s3Fixture{bucketStatus: http.StatusOK, objectStatus: http.StatusInternalServerError, deleteStatus: http.StatusNoContent}
 	server := httptest.NewServer(fixture)
 	t.Cleanup(server.Close)

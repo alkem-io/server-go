@@ -11,6 +11,7 @@ import (
 // account is read before the page (the organization's own account), after it (a space's host account) or the space is one
 // the page already holds (a user's memberships): the merged hosted selection carries Host and Leads.
 func TestHostedSpacesAnswerHostAndLeadsOnThePage(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	type space struct {
 		ID    uuid.UUID
@@ -68,6 +69,7 @@ func TestHostedSpacesAnswerHostAndLeadsOnThePage(t *testing.T) {
 // A hosted homepage answers its curated items as a direct read of the hub does, before the page and for a hub the page
 // already holds: the merged hosted selection carries HubCurated.
 func TestHostedHubsAnswerCuratedItemsOnThePage(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	var hub uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_entity_with_profile('innovation_hub',$1,'curated-hub','Curated hub',

@@ -17,6 +17,7 @@ import (
 // and not updated for a whole configured draft lifetime into a tombstone, and keeps a draft inside its grace, a live draft and a
 // document that is no draft.
 func TestDraftSweepRemovesOnlyDraftsPastTheirGrace(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	for _, statement := range []struct {
@@ -66,6 +67,7 @@ func TestDraftSweepRemovesOnlyDraftsPastTheirGrace(t *testing.T) {
 }
 
 func TestConfiguredDraftLifetimeAppliesToCreationAndSweep(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	configureCollab(t)
 	path := filepath.Join(t.TempDir(), "alkemio.yml")

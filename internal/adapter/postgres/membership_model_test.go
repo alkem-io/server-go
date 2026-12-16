@@ -17,6 +17,7 @@ import (
 )
 
 func TestMembershipAdmissionChecksEveryAncestorBeyondTheImmediateParent(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	var actor uuid.UUID
@@ -57,6 +58,7 @@ func TestMembershipAdmissionChecksEveryAncestorBeyondTheImmediateParent(t *testi
 }
 
 func TestFreshUserCanAcceptSpaceInvitation(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	creator := app.Creation{Repo: NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())}

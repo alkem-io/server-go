@@ -23,6 +23,7 @@ import (
 )
 
 func TestMentionedFilesAreEachLinkOnceInOrder(t *testing.T) {
+	t.Parallel()
 	first, second := uuid.New(), uuid.New()
 	text := "see ![a](/api/files/" + first.String() + ") and /api/files/" + second.String() + "?x"
 	settings := `{"image":"/api/files/` + first.String() + `","other":"/api/files/not-a-uuid"}`
@@ -42,6 +43,7 @@ func TestMentionedFilesAreEachLinkOnceInOrder(t *testing.T) {
 }
 
 func TestCachedUnavailableFileRejectsStrictSave(t *testing.T) {
+	t.Parallel()
 	owner, file := uuid.New(), uuid.New()
 	s := &BoundStore{textFileCopies: map[textFileCopyKey]uuid.UUID{{owner, file}: uuid.Nil}}
 	omitted := 1 // already counted when the automated copy cached the result
@@ -128,6 +130,7 @@ func (f *mentionFixture) query(t *testing.T, sql string, args ...any) []string {
 }
 
 func TestSaveRefusesUnavailableFilesAndCopyRemovesThem(t *testing.T) {
+	t.Parallel()
 	f := newMentionFixture(t)
 	owner := f.query(t, `SELECT platform_id()::text`)[0]
 	platform := uuid.MustParse(owner)
@@ -165,6 +168,7 @@ func TestSaveRefusesUnavailableFilesAndCopyRemovesThem(t *testing.T) {
 // another owner holds, or one outside the owner's bucket (AKF01, now checked by the writer alone), fails the write instead of
 // adding a use, and the file keeps its owner.
 func TestOwnFilesRefusesASecondOwnerAndAForeignBucket(t *testing.T) {
+	t.Parallel()
 	f := newMentionFixture(t)
 	first := f.post(t)
 	second := uuid.MustParse(f.query(t, `INSERT INTO post(id,content_kind) VALUES(create_entity_with_profile('post',
@@ -184,6 +188,7 @@ func TestOwnFilesRefusesASecondOwnerAndAForeignBucket(t *testing.T) {
 }
 
 func TestCopyFilesKeepsAnOwnedSourceAndCopiesWithoutAnActor(t *testing.T) {
+	t.Parallel()
 	f := newMentionFixture(t)
 	post := f.post(t)
 	platform := uuid.MustParse(f.query(t, `SELECT platform_id()::text`)[0])
@@ -223,6 +228,7 @@ func TestCopyFilesKeepsAnOwnedSourceAndCopiesWithoutAnActor(t *testing.T) {
 }
 
 func TestTextEditCopiesEachUnownedSourceOnceAndPreservesOwnedAddresses(t *testing.T) {
+	t.Parallel()
 	f := newMentionFixture(t)
 	post := f.post(t)
 	space := uuid.MustParse(f.query(t, `SELECT parent_id::text FROM entity WHERE id=$1`, post)[0])
@@ -263,6 +269,7 @@ func TestTextEditCopiesEachUnownedSourceOnceAndPreservesOwnedAddresses(t *testin
 // bucket's file they may READ; the owner's bucket exists only after the insert, so the file is copied there right after it
 // and the texts just written (the description, the template's settings) name the copy, which the owner references.
 func TestACreatedOwnersMentionOfAnotherBucketsFileNamesItsCopy(t *testing.T) {
+	t.Parallel()
 	f := newMentionFixture(t)
 	foreign := f.plant(t, f.writer, "logo", &f.writer)
 	platform := uuid.MustParse(f.query(t, `SELECT platform_id()::text`)[0])
@@ -299,6 +306,7 @@ func TestACreatedOwnersMentionOfAnotherBucketsFileNamesItsCopy(t *testing.T) {
 
 // A copy that would exceed the bucket quota rolls back the entire write, including any new owner.
 func TestARefusedCopyRefusesEveryWritersWrite(t *testing.T) {
+	t.Parallel()
 	f := newMentionFixture(t)
 	post, foreign := f.post(t), f.plant(t, f.writer, "typed", &f.writer)
 	_, err := f.pool.Exec(t.Context(), `UPDATE storage_bucket SET quota_bytes=0 WHERE entity_id=entity_bucket($1)`, post)
@@ -334,6 +342,7 @@ func TestARefusedCopyRefusesEveryWritersWrite(t *testing.T) {
 }
 
 func TestCreationQuotaRollsBackEveryFileCopy(t *testing.T) {
+	t.Parallel()
 	f := newMentionFixture(t)
 	first := f.plant(t, f.writer, "first", &f.writer)
 	second := f.plant(t, f.writer, "second", &f.writer)
@@ -356,6 +365,7 @@ func TestCreationQuotaRollsBackEveryFileCopy(t *testing.T) {
 }
 
 func TestConcurrentFirstFileUsesHaveDistinctIDs(t *testing.T) {
+	t.Parallel()
 	f := newMentionFixture(t)
 	owner := f.post(t)
 	local := f.plant(t, owner, "first use", &f.writer)
@@ -390,6 +400,7 @@ func TestConcurrentFirstFileUsesHaveDistinctIDs(t *testing.T) {
 }
 
 func TestCopyFilesReservesIDsInTheSharedQuotaCheckedWriter(t *testing.T) {
+	t.Parallel()
 	f := newMentionFixture(t)
 	owner := f.post(t)
 	source := f.plant(t, f.writer, "snapshot asset", &f.writer)
