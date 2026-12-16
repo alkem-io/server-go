@@ -113,6 +113,9 @@ func (s *OIDCProvider) hydraManagedHook(ctx context.Context, in *HydraHookReques
 		}
 		linked, err := s.Identity.Linked(ctx, in.Session.IDToken.Subject)
 		if errors.Is(err, domain.ErrNotFound) {
+			if !slices.Contains(in.Request.GrantTypes, "refresh_token") && actor != uuid.Nil {
+				return nil, s.admitTokenGrant(ctx, in, actor) // an exchange that carries an actor is admitted for it
+			}
 			return nil, nil
 		} else if err != nil {
 			return nil, err

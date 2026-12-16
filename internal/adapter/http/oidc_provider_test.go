@@ -985,6 +985,18 @@ func TestOIDCTokenHookNeverEchoesTheSessionAndReappliesTheRuleOnRefresh(t *testi
 		"an undeclared client is denied on every grant")
 }
 
+func TestOIDCHydraManagedExchangeOfAnUnlinkedSubjectAdmitsItsActor(t *testing.T) {
+	h := newOIDCHarness(t)
+	require.NoError(t, h.svc.EnsureProvisioned(t.Context()))
+	const id = "deployment-managed-client"
+	h.hydra.clients[id] = map[string]any{"client_id": id, "scope": "openid offline_access alkemio", "audience": []string{"external-api"}}
+	unlinked, actor := uuid.New(), uuid.New()
+	require.Equal(t, http.StatusForbidden, h.hook(id, "authorization_code", unlinked, &actor, nil, nil).status,
+		"an exchange that carries an actor is admitted for it, linked or not")
+	require.Equal(t, http.StatusNoContent, h.hook(id, "authorization_code", unlinked, nil, nil, nil).status,
+		"an identity-only grant names no actor and keeps its empty success")
+}
+
 func TestOIDCSecondFactorResetEndsEveryClientsEarlierSignIn(t *testing.T) {
 	h := newOIDCHarness(t)
 	ctx := t.Context()
