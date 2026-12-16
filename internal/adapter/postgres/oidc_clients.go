@@ -29,6 +29,7 @@ type oidcDeclaration struct {
 	Client          app.HydraClient `json:"client"`
 	ConsentRef      string          `json:"consent_ref"`
 	Claims          []string        `json:"claims"`
+	ConsentPage     bool            `json:"consent_page"`
 }
 
 type oidcConsent struct {
@@ -92,7 +93,7 @@ func (r *OIDCClientRepo) client(row sqlc.OIDCClientDeclarationsRow) (*app.OIDCCl
 	d.Client.ClientID = row.Name
 	return &app.OIDCClientRow{
 		PolicyRef: d.PolicyRef, Broker: d.Admission == "broker", ApplicationType: d.ApplicationType, Client: d.Client,
-		Consent: rule, Claims: d.Claims,
+		Consent: rule, Claims: d.Claims, ConsentPage: d.ConsentPage,
 	}, nil
 }
 

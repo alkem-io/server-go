@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -86,6 +87,16 @@ func (f *fakeHydra) listed(subject, consentRequestID uuid.UUID) bool {
 	return slices.Contains(f.sessions[subject], hex.EncodeToString(consentRequestID[:]))
 }
 
+// fakeClientID is the client's own id, or one generated as Hydra does for a client created without one.
+func fakeClientID(c map[string]any) string {
+	id, _ := c["client_id"].(string)
+	if id == "" {
+		id = uuid.NewString()
+		c["client_id"] = id
+	}
+	return id
+}
+
 func newFakeHydra(t *testing.T) *fakeHydra {
 	f := &fakeHydra{logins: map[string]app.HydraLoginRequest{}, consents: map[string]any{},
 		accepted: map[string]map[string]any{}, rejected: map[string]app.HydraReject{}, refused: map[string]string{}, clients: map[string]map[string]any{}}
@@ -142,7 +153,7 @@ func newFakeHydra(t *testing.T) *fakeHydra {
 		defer f.mu.Unlock()
 		c := map[string]any{}
 		_ = json.NewDecoder(r.Body).Decode(&c)
-		id := fmt.Sprint(c["client_id"])
+		id := fakeClientID(c)
 		delete(c, "client_secret") // Hydra never returns the secret on read
 		for k, v := range c {
 			if d, err := time.ParseDuration(fmt.Sprint(v)); strings.HasSuffix(k, "_lifespan") && err == nil {
@@ -592,6 +603,35 @@ func (h *oidcHarness) storedClient(id string) app.HydraClient {
 	return c
 }
 
+// confirmConsent drives the sign-in consent screen a registered client gets: the page, then the posted decision.
+func (h *oidcHarness) confirmConsent(ch string, cr app.HydraConsentRequest, decision string) oidcResult {
+	h.t.Helper()
+	if cr.ConsentRequestID == uuid.Nil {
+		cr.ConsentRequestID = uuid.New()
+	}
+	h.hydra.consents[ch] = cr
+	page := h.do(http.MethodGet, "/api/oidc/consent?consent_challenge="+ch, "", nil)
+	require.Equal(h.t, http.StatusOK, page.status, string(page.body))
+	require.Contains(h.t, string(page.body), "Continue to "+cr.Client.ClientName+"?")
+	require.Equal(h.t, "no-store", page.header.Get("Cache-Control"))
+	require.Contains(h.t, page.header.Get("Content-Security-Policy"), "frame-ancestors 'none'")
+	require.Contains(h.t, string(page.body), "Only continue if you started this sign-in and recognise this site.")
+	require.NotContains(h.t, page.header.Get("Content-Security-Policy"), "form-action", "the sign-in must be able to end at the client's own redirect")
+	require.NotContains(h.t, h.hydra.accepted, ch, "nothing is granted before the user decides")
+	token := regexp.MustCompile(`name="csrf" value="([0-9a-f]+)"`).FindStringSubmatch(string(page.body))
+	require.Len(h.t, token, 2)
+	form := url.Values{"consent_challenge": {ch}, "csrf": {token[1]}, "decision": {decision}}
+	req, err := http.NewRequest(http.MethodPost, h.srv.URL+"/api/oidc/consent", strings.NewReader(form.Encode()))
+	require.NoError(h.t, err)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Cookie", signinConsentCookieName(token[1])+"="+token[1])
+	resp, err := h.client.Do(req)
+	require.NoError(h.t, err)
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	return oidcResult{status: resp.StatusCode, header: resp.Header, body: raw}
+}
+
 func (h *oidcHarness) consent(ch string, cr app.HydraConsentRequest) {
 	h.t.Helper()
 	if cr.ConsentRequestID == uuid.Nil {
@@ -630,6 +670,74 @@ func TestOIDCConsentGrantsTheDeclaredSetWithOnlyIntendedClaims(t *testing.T) {
 	require.Equal(t, "access_denied", h.hydra.rejected["C2"].Error)
 	h.consent("C3", app.HydraConsentRequest{Subject: id, Client: web, RequestedScope: []string{"openid"}, RequestedAudience: []string{"urn:other"}})
 	require.Equal(t, "access_denied", h.hydra.rejected["C3"].Error, "a requested audience is never mirrored")
+}
+
+// client-web signs in through the BFF client alkemio-web-go exactly as before the sign-in consent screen: Hydra's
+// consent redirect is answered at once with the remembered grant, and no page, form or CSRF cookie is ever shown.
+func TestOIDCClientWebSignInShowsNoConsentPage(t *testing.T) {
+	h := newOIDCHarness(t)
+	require.NoError(t, h.svc.EnsureProvisioned(context.Background()))
+	id, _ := h.user("ada@example.test")
+	h.hydra.consents["web"] = app.HydraConsentRequest{ConsentRequestID: uuid.New(), Subject: id, Client: h.storedClient("alkemio-web-go"),
+		RequestedScope: []string{"openid", "profile", "email", "offline_access", "alkemio"}, RequestedAudience: []string{"alkemio-web"}}
+	res := h.do(http.MethodGet, "/api/oidc/consent?consent_challenge=web", "", nil)
+	require.Equal(t, http.StatusFound, res.status, "the consent completes without a page")
+	require.NotEmpty(t, res.header.Get("Location"))
+	require.NotContains(t, string(res.body), "Continue to")
+	for _, c := range res.header.Values("Set-Cookie") {
+		require.NotContains(t, c, signinConsentCookie, "no consent form, so no CSRF cookie")
+	}
+	acc := h.hydra.accepted["web"]
+	require.Equal(t, true, acc["remember"], "client-web's consent stays remembered as before")
+	require.EqualValues(t, 3600, acc["remember_for"])
+	require.ElementsMatch(t, []any{"openid", "profile", "email", "offline_access", "alkemio"}, acc["grant_scope"])
+	require.Equal(t, []any{"alkemio-web"}, acc["grant_access_token_audience"])
+}
+
+// Two consent pages open in one browser share its one consent token, so the earlier page can still be answered.
+// Two consent pages open in one browser each carry their own token and cookie, so both can be answered.
+func TestOIDCConsentPagesOpenTogetherKeepTheirOwnTokens(t *testing.T) {
+	h := newOIDCHarness(t)
+	require.NoError(t, h.svc.EnsureProvisioned(context.Background()))
+	reg := h.do(http.MethodPost, "/api/oidc/register", "", stockRegistrations()["Element X iOS"])
+	require.Equal(t, http.StatusCreated, reg.status, string(reg.body))
+	var client app.RegisteredClient
+	require.NoError(t, json.Unmarshal(reg.body, &client))
+	subject, _ := h.user("two-pages@example.test")
+	csrf := regexp.MustCompile(`name="csrf" value="([0-9a-f]+)"`)
+	var jar []*http.Cookie
+	page := func(ch string) string {
+		h.hydra.consents[ch] = app.HydraConsentRequest{ConsentRequestID: uuid.New(), Subject: subject, Client: h.storedClient(client.ClientID),
+			RequestedScope: []string{apiScope, devPrefix + strings.ToUpper(ch)}}
+		resp, err := h.client.Get(h.srv.URL + "/api/oidc/consent?consent_challenge=" + ch)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+		require.Len(t, resp.Cookies(), 1)
+		require.False(t, resp.Cookies()[0].Secure, "the harness origin is not HTTPS: Secure follows the session cookie setting")
+		require.Zero(t, resp.Cookies()[0].MaxAge, "a session cookie: no expiry of its own")
+		jar = append(jar, resp.Cookies()...)
+		m := csrf.FindStringSubmatch(string(raw))
+		require.Len(t, m, 2)
+		return m[1]
+	}
+	first, second := page("pagea"), page("pageb")
+	require.NotEqual(t, first, second, "each page has its own token")
+	for ch, token := range map[string]string{"pagea": first, "pageb": second} {
+		form := url.Values{"consent_challenge": {ch}, "csrf": {token}, "decision": {"continue"}}
+		req, err := http.NewRequest(http.MethodPost, h.srv.URL+"/api/oidc/consent", strings.NewReader(form.Encode()))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for _, c := range jar {
+			req.AddCookie(c)
+		}
+		done, err := h.client.Do(req)
+		require.NoError(t, err)
+		_ = done.Body.Close()
+		require.Equal(t, http.StatusFound, done.StatusCode, ch)
+		require.Contains(t, h.hydra.accepted, ch)
+	}
 }
 
 func TestOIDCHydraManagedClientUsesTheLegacyGrant(t *testing.T) {
@@ -723,9 +831,15 @@ func TestOIDCMatrixConsentPolicyOnEveryPath(t *testing.T) {
 	require.Equal(t, []any{matrixAud}, acc["grant_access_token_audience"])
 	row, err := h.store.DeviceGrants().DeviceGrant(h.deviceContext(ctx), bob, "EARPxF4gtM")
 	require.NoError(t, err)
-	require.Equal(t, app.DeviceGrant{DeviceGrantRef: app.DeviceGrantRef{ClientID: "element-web", ConsentRequestID: family},
-		RequesterID: bob, EffectiveID: bob, Subject: id, DeviceID: "EARPxF4gtM", State: app.DeviceGrantLive}, *row,
-		"consent claimed the device's family before accepting it and promoted it after")
+	claimed := app.DeviceGrant{DeviceGrantRef: app.DeviceGrantRef{ClientID: "element-web", ConsentRequestID: family},
+		RequesterID: bob, EffectiveID: bob, Subject: id, DeviceID: "EARPxF4gtM", State: app.DeviceGrantClaiming}
+	require.Equal(t, claimed, *row, "consent claims the device's family before accepting it and does not make it live")
+	require.Equal(t, http.StatusNoContent, h.hook("element-web", "authorization_code", id, nil,
+		[]string{apiScope, dev}, []string{matrixAud}, family).status)
+	row, err = h.store.DeviceGrants().DeviceGrant(h.deviceContext(ctx), bob, "EARPxF4gtM")
+	require.NoError(t, err)
+	claimed.State = app.DeviceGrantLive
+	require.Equal(t, claimed, *row, "the code exchange makes exactly that family live")
 	h.consent("M2", app.HydraConsentRequest{Subject: id, Client: element, RequestedScope: []string{apiScope, dev}})
 	require.Equal(t, "access_denied", h.hydra.rejected["M2"].Error, "a device bound to one family refuses another: a fresh sign-in is a fresh device")
 	require.Equal(t, "/login?app_signin=failed", h.do(http.MethodGet, "/api/oidc/consent?consent_challenge=M1", "", nil).header.Get("Location"),
@@ -778,16 +892,24 @@ func TestOIDCMatrixConsentPolicyOnEveryPath(t *testing.T) {
 	require.NotContains(t, h.hydra.accepted, "M5")
 }
 
-func (h *oidcHarness) hook(client, grant string, subject uuid.UUID, actor *uuid.UUID, scopes, aud []string) oidcResult {
+// hook calls the token hook as Hydra does; a device grant's exchange passes the consent family its access token carries.
+func (h *oidcHarness) hook(client, grant string, subject uuid.UUID, actor *uuid.UUID, scopes, aud []string, family ...uuid.UUID) oidcResult {
 	h.t.Helper()
 	extra := map[string]any{"email": "ada@example.test"}
 	if actor != nil {
 		extra["alkemio_actor_id"] = *actor
 	}
+	if len(family) > 0 {
+		extra[app.ClaimConsentRequestID] = family[0]
+	}
+	request := map[string]any{"client_id": client, "grant_types": []string{grant}, "granted_scopes": scopes, "granted_audience": aud}
+	if grant == "authorization_code" { // Hydra v26.2.0 grants the scopes only after the hook (fosite flow_authorize_code_token.go:132)
+		request["requested_scopes"], request["granted_scopes"] = scopes, []string{}
+	}
 	return h.do(http.MethodPost, "/api/oidc/hook", "", map[string]any{
 		"session": map[string]any{"extra": extra,
 			"id_token": map[string]any{"subject": subject, "id_token_claims": map[string]any{"amr": nil}, "headers": map[string]any{}}},
-		"request": map[string]any{"client_id": client, "grant_types": []string{grant}, "granted_scopes": scopes, "granted_audience": aud}})
+		"request": request})
 }
 
 type hookContextClients struct {
@@ -887,7 +1009,7 @@ func TestOIDCIssuanceReadsCurrentBinding(t *testing.T) {
 			scopes, audience []string
 			claim            *uuid.UUID
 		}{
-			{"element-web", []string{apiScope, devPrefix + "DEVICE", "offline_access"}, []string{matrixAud}, nil},
+			{"element-web", []string{apiScope, devPrefix + "DEV" + strings.ToUpper(state), "offline_access"}, []string{matrixAud}, nil},
 			{"alkemio-web-go", []string{"openid", "profile", "email", "offline_access", "alkemio"}, []string{"alkemio-web"}, &actor},
 		} {
 			t.Run(state+"/"+profile.client, func(t *testing.T) {
@@ -902,8 +1024,18 @@ func TestOIDCIssuanceReadsCurrentBinding(t *testing.T) {
 				} else {
 					require.Equal(t, subject.String(), h.hydra.accepted[challenge]["subject"])
 				}
+				var family []uuid.UUID
+				if profile.claim == nil && status == http.StatusNoContent { // the device the exchange makes live
+					family = []uuid.UUID{uuid.New()}
+					h.consent(challenge+"-consent", app.HydraConsentRequest{ConsentRequestID: family[0], Subject: subject,
+						Client: h.storedClient(profile.client), RequestedScope: profile.scopes[:2]})
+				}
 				for _, grant := range []string{"authorization_code", "refresh_token"} {
-					reply := h.hook(profile.client, grant, subject, profile.claim, profile.scopes, profile.audience)
+					scopes := profile.scopes
+					if grant == "authorization_code" && profile.claim == nil { // the exchange carries the requested scopes
+						scopes = scopes[:2]
+					}
+					reply := h.hook(profile.client, grant, subject, profile.claim, scopes, profile.audience, family...)
 					require.Equal(t, status, reply.status, grant)
 					if status == http.StatusNoContent {
 						require.Empty(t, reply.body)
@@ -941,7 +1073,7 @@ func TestOIDCDeviceIssuanceBindingUnavailable(t *testing.T) {
 	}
 }
 
-// elementXRegistration is Element X Android's registration request, exactly matching its declared broker row.
+// elementXRegistration is Element X Android's registration request (v26.12.0).
 func elementXRegistration() *app.ClientRegistration {
 	return &app.ClientRegistration{ClientName: "Element X", ApplicationType: "native", TokenEndpointAuthMethod: "none",
 		RedirectURIs: []string{"io.element.android:/"}, ResponseTypes: []string{"code"},
@@ -950,18 +1082,55 @@ func elementXRegistration() *app.ClientRegistration {
 		TosURI: "https://element.io/acceptable-use-policy-terms", PolicyURI: "https://element.io/privacy"}
 }
 
-func TestMountedOIDCBrokerOneClientPerRowAndRefusesMismatches(t *testing.T) {
+// stockRegistrations are the registration requests of every stock Element client and build, read from source.
+func stockRegistrations() map[string]*app.ClientRegistration {
+	with := func(m *app.ClientRegistration, change func(*app.ClientRegistration)) *app.ClientRegistration {
+		change(m)
+		return m
+	}
+	desktop := func(name, scheme string) *app.ClientRegistration {
+		return &app.ClientRegistration{ClientName: name, ApplicationType: "native", TokenEndpointAuthMethod: "none",
+			RedirectURIs: []string{scheme + ":/vector/webapp/?no_universal_links=true"}, ResponseTypes: []string{"code"},
+			GrantTypes: []string{"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"},
+			ClientURI:  "https://element.io", LogoURI: "https://app.element.io/vector-icons/1024.png",
+			TosURI: "https://element.io/privacy", PolicyURI: "https://element.io/cookie-policy"}
+	}
+	web := func(origin string) *app.ClientRegistration {
+		return &app.ClientRegistration{ClientName: "Element", ApplicationType: "web", TokenEndpointAuthMethod: "none",
+			RedirectURIs: []string{origin + "/?no_universal_links=true"}, ResponseTypes: []string{"code"},
+			GrantTypes: []string{"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"},
+			ClientURI:  origin, LogoURI: origin + "/vector-icons/1024.png"}
+	}
+	ios := func(bundle string) *app.ClientRegistration {
+		return with(elementXRegistration(), func(m *app.ClientRegistration) {
+			m.RedirectURIs, m.ClientURI = []string{"https://element.io/oauth/ios/" + bundle}, "https://element.io/apps/ios"
+		})
+	}
+	return map[string]*app.ClientRegistration{
+		"Element X Android": elementXRegistration(),
+		"Element X Android nightly": with(elementXRegistration(), func(m *app.ClientRegistration) {
+			m.ClientName, m.RedirectURIs = "Element X nightly", []string{"io.element.android.nightly:/"}
+		}),
+		"Element X iOS":               ios("io.element.elementx"),
+		"Element X iOS nightly":       ios("io.element.elementx.nightly"),
+		"Element Desktop":             desktop("Element", "io.element.desktop"),
+		"Element Desktop Nightly":     desktop("Element Nightly", "io.element.nightly"),
+		"Element Web, app.element.io": web("https://app.element.io"),
+		"Element Web, self-hosted":    web("https://chat.example.org"),
+	}
+}
+
+func TestMountedOIDCOpenRegistrationAdmitsEveryStockClientAndRefusesOnlyHarm(t *testing.T) {
 	h := newOIDCHarness(t)
 	refused := map[string]func(*app.ClientRegistration){
-		"debug redirect": func(m *app.ClientRegistration) { m.RedirectURIs = []string{"io.element.android.debug:/"} },
-		"extra redirect": func(m *app.ClientRegistration) {
-			m.RedirectURIs = []string{"io.element.android:/", "https://evil.test/"}
-		},
-		"wrong name":       func(m *app.ClientRegistration) { m.ClientName = "Element X dbg" },
-		"application type": func(m *app.ClientRegistration) { m.ApplicationType = "web" },
-		"duplicated grant": func(m *app.ClientRegistration) {
-			m.GrantTypes = []string{"authorization_code", "authorization_code", "refresh_token"}
-		},
+		"confidential client":       func(m *app.ClientRegistration) { m.TokenEndpointAuthMethod = "client_secret_basic" },
+		"credentials in a redirect": func(m *app.ClientRegistration) { m.RedirectURIs = []string{"https://u:p@element.io/cb"} },
+		"fragment in a redirect":    func(m *app.ClientRegistration) { m.RedirectURIs = []string{"https://element.io/cb#x"} },
+		"relative redirect":         func(m *app.ClientRegistration) { m.RedirectURIs = []string{"/cb"} },
+		"no redirect":               func(m *app.ClientRegistration) { m.RedirectURIs = nil },
+		"credentials in client_uri": func(m *app.ClientRegistration) { m.ClientURI = "https://u:p@element.io" },
+		"implicit flow":             func(m *app.ClientRegistration) { m.ResponseTypes = []string{"token"} },
+		"client credentials":        func(m *app.ClientRegistration) { m.GrantTypes = []string{"client_credentials"} },
 	}
 	for name, mutate := range refused {
 		request := elementXRegistration()
@@ -971,32 +1140,113 @@ func TestMountedOIDCBrokerOneClientPerRowAndRefusesMismatches(t *testing.T) {
 		require.Contains(t, string(result.body), "invalid_client_metadata", name)
 	}
 	require.Zero(t, h.hydra.creates, "refusals create nothing")
-	h.hydra.loseReply = true
+
+	ids := map[string]string{}
+	for name, request := range stockRegistrations() {
+		body, err := json.Marshal(request)
+		require.NoError(t, err)
+		var withUnknown map[string]any
+		require.NoError(t, json.Unmarshal(body, &withUnknown))
+		withUnknown["software_id"] = "ignored" // RFC 7591 §2: unknown metadata is ignored
+		withUnknown["client_secret"] = "never-passed"
+		result := h.do(http.MethodPost, "/api/oidc/register", "", withUnknown)
+		require.Equal(t, http.StatusCreated, result.status, name+": "+string(result.body))
+		require.NotContains(t, string(result.body), "registration_access_token")
+		require.NotContains(t, string(result.body), "never-passed")
+		var client app.RegisteredClient
+		require.NoError(t, json.Unmarshal(result.body, &client))
+		require.Regexp(t, `^matrix-[0-9a-f]{32}$`, client.ClientID, name)
+		require.NotContains(t, ids, client.ClientID, "different apps get different clients")
+		ids[client.ClientID] = name
+		stored := h.storedClient(client.ClientID)
+		require.Equal(t, "matrix-client@1", stored.Metadata[policyMeta], name)
+		require.Equal(t, []string{matrixAud}, stored.Audience, name)
+		require.Equal(t, "*", stored.Scope, name)
+		require.Equal(t, request.RedirectURIs, stored.RedirectURIs, name)
+		require.NotContains(t, h.hydra.clients[client.ClientID], "software_id", name)
+		require.NotContains(t, h.hydra.clients[client.ClientID], "client_secret", name)
+	}
+	require.Equal(t, len(stockRegistrations()), h.hydra.creates)
+
+	// Identical metadata: retries and concurrent installs of an app already registered reuse its provider client.
+	creates := h.hydra.creates
 	var wg sync.WaitGroup
 	results := make([]oidcResult, 9)
 	for i := range results {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			results[i] = h.do(http.MethodPost, "/api/oidc/register", "", elementXRegistration())
+			results[i] = h.do(http.MethodPost, "/api/oidc/register", "", stockRegistrations()["Element X iOS"])
 		}(i)
 	}
 	wg.Wait()
+	var iOS string
 	for _, result := range results {
-		require.Equal(t, http.StatusCreated, result.status)
-		require.NotContains(t, string(result.body), "registration_access_token")
-		require.NotContains(t, string(result.body), "client_secret")
+		require.Equal(t, http.StatusCreated, result.status, string(result.body))
 		var client app.RegisteredClient
 		require.NoError(t, json.Unmarshal(result.body, &client))
-		require.Equal(t, "element-x-android", client.ClientID)
-		require.Equal(t, *elementXRegistration(), client.ClientRegistration)
+		require.Equal(t, "Element X iOS", ids[client.ClientID])
+		iOS = client.ClientID
 	}
-	require.Equal(t, 1, h.hydra.creates, "lost reply, repeats and concurrency: exactly one provider client")
-	require.Equal(t, "element-x-android@26.10.0", h.storedClient("element-x-android").Metadata[policyMeta])
-	h.hydra.clients["element-x-android"]["redirect_uris"] = []any{"https://evil.test/"}
-	result := h.do(http.MethodPost, "/api/oidc/register", "", elementXRegistration())
-	require.Equal(t, http.StatusInternalServerError, result.status, "a differing provider client is never adopted")
-	require.Contains(t, string(result.body), "server_error")
+	require.Equal(t, creates, h.hydra.creates, "no new provider client")
+
+	// Fresh metadata whose create succeeds but loses its reply: concurrent installs still get one provider client.
+	fresh := stockRegistrations()["Element X iOS"]
+	fresh.ClientURI = "https://element.io/apps/ios/fresh"
+	h.hydra.loseReply = true
+	for i := range results {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			results[i] = h.do(http.MethodPost, "/api/oidc/register", "", fresh)
+		}(i)
+	}
+	wg.Wait()
+	freshIDs := map[string]bool{}
+	for _, result := range results {
+		require.Equal(t, http.StatusCreated, result.status, string(result.body))
+		var client app.RegisteredClient
+		require.NoError(t, json.Unmarshal(result.body, &client))
+		freshIDs[client.ClientID] = true
+	}
+	require.Len(t, freshIDs, 1, "one client for identical fresh metadata")
+	h.hydra.mu.Lock()
+	created, armed := h.hydra.creates, h.hydra.loseReply
+	h.hydra.mu.Unlock()
+	require.Equal(t, creates+1, created, "exactly one new provider client")
+	require.False(t, armed, "the create ran and its reply was lost")
+
+	// A registered client takes the matrix-device consent rule; a provider copy changed outside core does not.
+	subject, _ := h.user("open-registration@example.test")
+	cancelled := h.confirmConsent("cancelled", app.HydraConsentRequest{Subject: subject, Client: h.storedClient(iOS),
+		RequestedScope: []string{apiScope, devPrefix + "CANCELLED"}}, "cancel")
+	require.Equal(t, http.StatusFound, cancelled.status)
+	require.Contains(t, h.hydra.rejected, "cancelled")
+	require.NotContains(t, h.hydra.accepted, "cancelled")
+	actor, err := h.identity.Linked(context.Background(), subject)
+	require.NoError(t, err)
+	_, err = h.store.DeviceGrants().DeviceGrant(h.deviceContext(context.Background()), actor, "CANCELLED")
+	require.ErrorIs(t, err, domain.ErrNotFound, "a cancelled consent claims no device")
+	forged := h.do(http.MethodGet, "/api/oidc/consent?consent_challenge=cancelled", "", nil)
+	require.Equal(t, http.StatusOK, forged.status, "a registered client is never accepted without the page")
+	registered := h.confirmConsent("registered", app.HydraConsentRequest{Subject: subject, Client: h.storedClient(iOS),
+		RequestedScope: []string{apiScope, devPrefix + "IOSDEVICE"}}, "continue")
+	require.Equal(t, http.StatusFound, registered.status)
+	require.Contains(t, h.hydra.accepted, "registered")
+	require.Equal(t, false, h.hydra.accepted["registered"]["remember"], "a registered client's consent is never remembered")
+	h.hydra.clients[iOS]["audience"] = []any{"urn:alkemio:other"}
+	h.confirmConsent("tampered", app.HydraConsentRequest{Subject: subject, Client: h.storedClient(iOS),
+		RequestedScope: []string{apiScope, devPrefix + "IOSDEVICE2"}}, "continue")
+	require.Contains(t, h.hydra.rejected, "tampered")
+
+	// A provider client a removed per-app row created keeps its grants: core still applies the Matrix template.
+	h.hydra.clients["element-x-android"] = map[string]any{"client_id": "element-x-android", "scope": "*",
+		"audience": []any{matrixAud}, "token_endpoint_auth_method": "none", "redirect_uris": []any{"io.element.android:/"},
+		"grant_types": []any{"authorization_code", "refresh_token"}, "response_types": []any{"code"},
+		"metadata": map[string]any{policyMeta: "element-x-android@26.10.0"}}
+	h.confirmConsent("legacy", app.HydraConsentRequest{Subject: subject, Client: h.storedClient("element-x-android"),
+		RequestedScope: []string{apiScope, devPrefix + "LEGACY"}}, "continue")
+	require.Contains(t, h.hydra.accepted, "legacy", fmt.Sprint(h.hydra.rejected["legacy"]))
 }
 
 func TestOIDCProvisioningIsTheOneProvisionerAndFailsClosedOnMismatch(t *testing.T) {
@@ -1005,9 +1255,8 @@ func TestOIDCProvisioningIsTheOneProvisionerAndFailsClosedOnMismatch(t *testing.
 	h.hydra.precreate = true
 	require.NoError(t, h.svc.EnsureProvisioned(ctx), "a replica that loses the create race adopts the identical client")
 	require.NoError(t, h.svc.EnsureProvisioned(ctx), "idempotent")
-	require.Equal(t, 3, h.hydra.creates, "BFF, self-hosted Element Web and Classic provision once")
-	require.NotContains(t, h.hydra.clients, "element-web-hosted")
-	require.NotContains(t, h.hydra.clients, "element-x-android")
+	require.Equal(t, 4, h.hydra.creates, "BFF, Messenger, self-hosted Element Web and Classic provision once")
+	require.NotContains(t, h.hydra.clients, app.MatrixClientTemplate, "the template is never a provider client")
 	classic := h.storedClient(classicClient)
 	require.Equal(t, "48h0m0s", classic.AuthCodeAccessTokenLifespan)
 	require.Empty(t, classic.RefreshRefreshTokenLifespan)
@@ -1059,7 +1308,7 @@ func TestOIDCMalformedDeclarationFailsClosed(t *testing.T) {
 	require.ErrorIs(t, h.svc.EnsureProvisioned(ctx), domain.ErrInvalid, "invalid grammar")
 	mutate("oidc.consent", "matrix-device", `$1::jsonb`, rule)
 	require.NoError(t, h.svc.EnsureProvisioned(ctx))
-	require.Equal(t, 3, h.hydra.creates, "only the valid BFF, Element Web and Classic declarations are provisioned")
+	require.Equal(t, 4, h.hydra.creates, "only the valid BFF, Messenger, Element Web and Classic declarations are provisioned")
 }
 
 func TestOIDCFailsClosedWhenKratosFails(t *testing.T) {
