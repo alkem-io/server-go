@@ -738,7 +738,7 @@ func TestActorLifecycleRequiresNewProviderAuthentication(t *testing.T) {
 	require.NotContains(t, accessClaims, app.ClaimACR)
 	require.Equal(t, "aal1", accessClaims["ext"].(map[string]any)[app.ClaimACR])
 	issuedCode := callback(beginLogin())
-	jar.SetCookies(first, []*http.Cookie{cookies.ClearSessionCookie()})
+	jar.SetCookies(first, []*http.Cookie{cookies.SessionCookie("", -1)})
 
 	operator := app.WithActor(ctx, app.ActorContext{Requester: f.admin, Effective: f.admin})
 	var cutoff time.Time

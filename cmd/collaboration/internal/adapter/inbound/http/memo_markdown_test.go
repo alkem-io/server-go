@@ -132,3 +132,21 @@ func TestCurrentReadsHTTPContract(t *testing.T) {
 		}
 	}
 }
+
+func TestWhiteboardPDFUsesCallerDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	router := NewMemoMarkdownRouter(nil)
+	MountCurrentReads(router, func(ctx context.Context, _ model.DocumentID) ([]byte, error) {
+		if got, _ := ctx.Deadline(); !got.Equal(deadline) {
+			t.Fatalf("PDF read replaced the caller deadline: %v", got)
+		}
+		return nil, service.ErrSavedContent
+	}, nil)
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, httptest.NewRequestWithContext(ctx, http.MethodGet, "/internal/whiteboards/"+memoFixtureID+"/pdf", nil))
+	if resp.Code != http.StatusBadGateway {
+		t.Fatalf("storage error returned %d, want 502", resp.Code)
+	}
+}

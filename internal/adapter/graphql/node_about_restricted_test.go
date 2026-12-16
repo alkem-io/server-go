@@ -845,9 +845,17 @@ func TestNodeRestrictedRuntimeSeedFaceMasks(t *testing.T) {
 	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var child uuid.UUID
-	f.write(t, func(ctx context.Context, tx pgx.Tx) { child = f.addSpace(t, ctx, tx, &f.root, nil, "closed") })
+	f.write(t, func(ctx context.Context, tx pgx.Tx) {
+		child = f.addSpace(t, ctx, tx, &f.root, nil, "closed")
+		_, err := tx.Exec(ctx, `WITH s AS (INSERT INTO choice_set(attribute_type_id,owner_entity_id,name,settings)
+ SELECT t.id,$1,'phase','{"display_label":"Phase","selection":"one","visible":true,"order":0}'
+ FROM attribute_type t WHERE t.namespace='core' AND t.name='classification' RETURNING id),
+ c AS (INSERT INTO choice(choice_set_id,value,sort_order) SELECT s.id,v.value,v.o FROM s,(VALUES('Explore',0),('Build',1)) v(value,o) RETURNING id,value)
+ INSERT INTO label(entity_id,value_id) SELECT $1,c.id FROM c WHERE c.value='Build'`, child)
+		require.NoError(t, err)
+	})
 	query := `query($id:UUID!){node(id:$id){... on Space{id handle url kind status depth tags isContentPublic about{displayName tagline}
- parent{id} memberCount membership{roles} leads{id} can{read}}}}`
+ parent{id} memberCount membership{roles} leads{id} can{read} classifications{label values{value} selected{value}}}}}`
 	read := func(actor app.ActorContext) map[string]any {
 		var result struct {
 			Data struct {
@@ -877,6 +885,9 @@ func TestNodeRestrictedRuntimeSeedFaceMasks(t *testing.T) {
 	require.NotNil(t, full["membership"])
 	require.Equal(t, full["leads"], face["leads"], "leads sit at the face privilege READ_META")
 	require.NotEmpty(t, face["leads"])
+	require.Equal(t, []any{map[string]any{"label": "Phase", "values": []any{map[string]any{"value": "Explore"}, map[string]any{"value": "Build"}},
+		"selected": []any{map[string]any{"value": "Build"}}}}, face["classifications"], "classifications sit at the face privilege READ_META")
+	require.Equal(t, full["classifications"], face["classifications"])
 
 	f.write(t, func(ctx context.Context, tx pgx.Tx) {
 		tag, err := tx.Exec(ctx, `DELETE FROM grant_rule g USING criterion c WHERE g.criterion=c.id

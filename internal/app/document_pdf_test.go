@@ -32,13 +32,13 @@ func TestDocumentPDFPathsUnsetOrFailingAreUnavailable(t *testing.T) {
 	pdfs := &app.DocumentPDFService{Repository: pdfSources{board: {DocType: "excalidraw", Engine: "yjs"},
 		office: {DocType: "office_text", Engine: "wopi", Content: &content}}, Files: unreadableFiles{}}
 	for _, id := range []uuid.UUID{board, office} {
-		_, err := pdfs.Render(t.Context(), id)
+		_, _, err := pdfs.Render(t.Context(), id)
 		require.ErrorIs(t, err, domain.ErrUnavailable)
 	}
 	pdfs.Whiteboard = func(context.Context, uuid.UUID) (io.ReadCloser, error) { return nil, errors.New("renderer broke") }
 	pdfs.Office = func(context.Context, string, io.Reader) (io.ReadCloser, error) { return nil, errors.New("unreached") }
 	for _, id := range []uuid.UUID{board, office} {
-		_, err := pdfs.Render(t.Context(), id)
+		_, _, err := pdfs.Render(t.Context(), id)
 		require.ErrorIs(t, err, domain.ErrUnavailable, "a renderer's own failure, unreadable content")
 	}
 }

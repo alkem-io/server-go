@@ -2237,6 +2237,7 @@ const (
 	AuthzReadFieldCorelinkRolelinkedin                                   AuthzReadField = "core.link_role.linkedin"
 	AuthzReadFieldCorelinkRolereference                                  AuthzReadField = "core.link_role.reference"
 	AuthzReadFieldCorelinkRolewebsite                                    AuthzReadField = "core.link_role.website"
+	AuthzReadFieldCoreclassification                                     AuthzReadField = "core.classification"
 )
 
 func (e *AuthzReadField) Scan(src interface{}) error {
@@ -3122,6 +3123,7 @@ type Document struct {
 	WopiLockAcquiredAt *time.Time
 	UpdatedAt          time.Time
 	EntityType         AuthzEntityType
+	PreviewRetryAt     *time.Time
 }
 
 type EligibilityRule struct {

@@ -104,6 +104,20 @@ func TestReadMarkersAreOneAtomicThreeInputIntent(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, w.Code, "the entire batch's refusal propagates")
 }
 
+func TestFullyReadReceiptWritesWhatReadMarkersWrites(t *testing.T) {
+	h, m, _, router := stateRouter()
+	room, target := uuid.New(), uuid.New()
+	w := postState(router, h.IDs.Room(room)+"/receipt/m.fully_read/"+Event(target), `{}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.JSONEq(t, `{}`, w.Body.String())
+	w = postState(router, h.IDs.Room(room)+"/read_markers", fmt.Sprintf(`{"m.fully_read":%q}`, Event(target)))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Len(t, m.batches, 2)
+	require.Len(t, m.batches[0], 1)
+	assert.Equal(t, h.ReceiptKinds["m.fully_read"], m.batches[0][0].KindID)
+	assert.Equal(t, m.batches[1], m.batches[0], "the receipt and read_markers queue the same write")
+}
+
 func TestInvalidStateWritesNeverPartiallyQueue(t *testing.T) {
 	for _, tc := range []struct{ path, body string }{
 		{"receipt/m.read/$bad", `{}`},
@@ -111,6 +125,8 @@ func TestInvalidStateWritesNeverPartiallyQueue(t *testing.T) {
 		{"receipt/m.read/" + Event(uuid.New()), `{"thread_id":"foreign"}`},
 		{"receipt/m.read/" + Event(uuid.New()), `{"thread_id":null}`},
 		{"receipt/m.read/" + Event(uuid.New()), `{"extra":true}`},
+		{"receipt/m.fully_read/" + Event(uuid.New()), `{"thread_id":"main"}`},
+		{"receipt/m.fully_read/$bad", `{}`},
 		{"read_markers", `{"m.read":"$bad"}`},
 		{"read_markers", fmt.Sprintf(`{"m.fully_read":%q,"m.read":"$bad"}`, Event(uuid.New()))},
 		{"read_markers", `{"m.read":"$bad","extra":true}`},

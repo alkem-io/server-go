@@ -102,11 +102,11 @@ func TestInitializationRefusesReadOnlyAndDirtyMigrationState(t *testing.T) {
 		return err == nil && active == 1
 	}, time.Second, 10*time.Millisecond, "failed migration must release its private backend")
 	require.NoError(t, migrations.Up(ctx, pool))
-	_, err = pool.Exec(ctx, `UPDATE schema_migrations SET version=7, dirty=true`)
+	_, err = pool.Exec(ctx, `UPDATE schema_migrations SET version=999, dirty=true`)
 	require.NoError(t, err)
 	var dirty migrate.ErrDirty
 	require.ErrorAs(t, migrations.Up(ctx, pool), &dirty, "a dirty version no interrupted run could leave is refused, not repaired")
-	require.Equal(t, "7/dirty", bookkeeping(ctx, t, pool))
+	require.Equal(t, "999/dirty", bookkeeping(ctx, t, pool))
 	pool.Close()
 	require.Error(t, migrations.Check(ctx, pool), "a closed fixture pool must not escape to another connection")
 	require.Error(t, migrations.Up(ctx, pool), "initialization must not bypass a closed database dependency")

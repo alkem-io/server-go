@@ -174,21 +174,31 @@ func presentTypedError(err error, gqlErr *gqlerror.Error, code string) string {
 		return code
 	}
 	if code == "VALIDATION" {
-		presentValidationError(err, gqlErr)
+		return presentValidationError(err, gqlErr)
 	}
 	return code
 }
 
-func presentValidationError(err error, gqlErr *gqlerror.Error) {
+func presentValidationError(err error, gqlErr *gqlerror.Error) string {
+	if refusal, ok := errors.AsType[app.PDFSigningRefusal](err); ok {
+		gqlErr.Message = refusal.Error()
+		if refusal == app.PDFCosigningNotAvailable {
+			gqlErr.Extensions["code"] = string(refusal)
+			return string(refusal)
+		}
+		gqlErr.Extensions["details"] = map[string]string{"code": string(refusal)}
+		return "VALIDATION"
+	}
 	var reference *fileref.UnavailableReference
 	if errors.As(err, &reference) {
 		gqlErr.Message = reference.Error()
-		return
+		return "VALIDATION"
 	}
 	var validation *app.ValidationError
 	if gqlErr.Message == domain.ErrInvalid.Error() && errors.As(err, &validation) {
 		gqlErr.Message = validation.Message
 	}
+	return "VALIDATION"
 }
 
 func operationFields(op *ast.OperationDefinition) []zap.Field {

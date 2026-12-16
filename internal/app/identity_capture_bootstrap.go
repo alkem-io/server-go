@@ -75,7 +75,7 @@ func (s *IdentityCaptureService) bootstrap(ctx context.Context, installed time.T
 	for _, id := range ids {
 		binding, exists := known[id]
 		if !exists {
-			if err := s.provisionUnbound(ctx, id); err != nil {
+			if err := s.provisionUnbound(ctx, id, false); err != nil {
 				return err
 			}
 			continue
