@@ -94,7 +94,10 @@ listener at `/internal/ai/ingestions/{invocation}?agent_id={agent}`. Source text
 prompts and keys never appear on the bus. A stale selection returns 404. A temporary read
 failure returns 503 and must be retried, never treated as an empty index. A permanent
 capture limit closes the ingestion as failed before returning 404. If that close
-fails, Core returns 503 so the delivery remains retriable.
+fails, Core returns 503 so the delivery remains retriable. Core emits one warning
+event with reason `vc_capture_limit`, the contributor and source ids and the limit
+kind for each refused ingestion read and linked question revision check; it never
+logs source text, titles, message text or keys.
 
 Owned knowledge includes only published post descriptions under that contributor's
 exact knowledge base, read as the admitting caller. Linked spaces include public
@@ -124,9 +127,10 @@ Core captures one complete repeatable-read snapshot. It rejects a truncated page
 more than 4 MiB of UTF-8 title and description text or more than 1,000 visited
 nodes. The node budget includes the root, metadata-only spaces, and each
 candidate post, including drafts and hidden posts. The fixed source locators
-are bounded by the node count. Only readable, published posts can enter the documents. The page limits
-are 500 spaces and 100 readable posts per parent. A complete empty `documents`
-array is valid and lets the worker remove previously indexed material.
+are bounded by the node count. Only readable, published posts can enter the documents.
+Spaces are bounded only by the shared 1,000-candidate budget; each parent admits at
+most 100 readable posts. A complete empty `documents` array is valid and lets the
+worker remove previously indexed material.
 
 Expert, generic and Libra Flow contributors use the selected space or owned base.
 Guidance queues one website command containing the ordered `baseUrls` snapshot
@@ -193,6 +197,26 @@ source, then remove content and refresh again, verifying the changed answer and
 removal. Repeat with guidance's three public collections and a workshop's selected
 knowledge. These end-to-end worker/index checks remain operator actions.
 
+## Conversation history
+
+Direct and group questions include at most 20 prior turns in chronological order,
+with human and assistant roles, edits applied and redacted, owner-only, state,
+future and pre-reset rows excluded.
+
+Core looks for those turns only among the 2,000 newest stored rows of the room
+before the question, read through the room's scope/timestamp index, and runs the
+redaction and edit checks on those rows alone. Every stored row of the room
+counts towards the 2,000, not only messages: each edit, redaction, reaction,
+membership or call event and each read marker is a row. A read marker is added
+each time a reader's position advances, up to three kinds per reader, so a group
+where many people read along fills the window faster than its messages do.
+
+An earlier turn that lies outside those 2,000 rows is never sent to the engine,
+even when fewer than 20 turns were found inside them. When fewer than 20 of the
+2,000 rows can be admitted, the engine receives only those; when none can, it
+receives no history.
+Comment-chain history is not windowed: it keeps its chain-scoped query.
+
 ## Verification on disposable services
 
 The offline checks compile the service tests but do not execute them. The operator
@@ -204,9 +228,9 @@ Export the connection variables before running these checks.
 
 ```sh
 go test -race -count=1 -v ./cmd/core \
-  -run '^(TestMatrixVCInvocationOverHTTP|TestVCReplyDropsResetBetweenAdmissionAndInsert|TestVCInvocationSQLSends|TestVCInvocationHistoryIsolation|TestCreateAndUpdateAgentOverHTTP|TestContributorModelMigrationAndWorkshopPersistence|TestVCKnowledgeRefresh.*|TestVCLinkedSpaceAdmissionReadsOnlyParent)$'
+  -run '^(TestMatrixVCInvocationOverHTTP|TestVCReplyDropsResetBetweenAdmissionAndInsert|TestVCInvocationSQLSends|TestVCInvocationHistory.*|TestCreateAndUpdateAgentOverHTTP|TestContributorModelMigrationAndWorkshopPersistence|TestVCKnowledgeRefresh.*|TestVCLinkedSpaceAdmissionReadsOnlyParent)$'
 go test -race -count=1 -v ./internal/adapter/postgres \
-  -run '^(TestVCTransitionRollsBackWhenKnownInvocationDisappears|TestVCInvocationConfigurationAndHistory)$'
+  -run '^(TestVCTransitionRollsBackWhenKnownInvocationDisappears|TestVCInvocationConfigurationAndHistory|TestVCInvocationConversationCandidateWork)$'
 make schema-check
 make check-gates drift-checks lint
 ```
@@ -214,7 +238,8 @@ make check-gates drift-checks lint
 `make schema-check` must also use a disposable database (its `LEDGER_DB` option
 recreates the public schema). Inspect the verbose test output for skips. The
 history tests cover direct and group conversations, comment chains, the twenty
-turn bound, ordering and roles, another room, private messages, redactions, future
+turn bound, the fixed window of the newest rows with redactions and read markers
+in it, ordering and roles, another room, private messages, redactions, future
 turns, retries and resets. The configuration test verifies an explicit identifier
 clear preserves the ciphertext, preserves partial legacy graph updates, saves the
 actual workshop graph to a `libra-flow`
