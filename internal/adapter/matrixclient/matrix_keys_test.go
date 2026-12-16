@@ -58,6 +58,10 @@ func TestMatrixKeyRoutesRejectInvalidBoundedRequestsBeforeStorage(t *testing.T) 
 		{"invalid query device list", "query", fmt.Sprintf(`{"device_keys":{%q:"DEVICE"}}`, owner), "M_BAD_JSON", http.StatusBadRequest},
 		{"missing query device map", "query", `{"timeout":10}`, "M_BAD_JSON", http.StatusBadRequest},
 		{"unrecognized query field", "query", `{"device_keys":{},"fallback_keys":{}}`, "M_BAD_JSON", http.StatusBadRequest},
+		{"missing claim map", "claim", `{"timeout":10}`, "M_BAD_JSON", http.StatusBadRequest},
+		{"unrecognized cross-signing field", "device_signing/upload", `{"private_keys":{}}`, "M_BAD_JSON", http.StatusBadRequest},
+		{"non-object signatures upload", "signatures/upload", `[]`, "M_BAD_JSON", http.StatusBadRequest},
+		{"oversized signatures upload", "signatures/upload", oversized(`{}`), "M_TOO_LARGE", http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := postMatrixKeyRequest(router, tc.route, tc.body)
@@ -90,6 +94,25 @@ func TestMatrixKeyQueryFailsClosedOnDirectoryError(t *testing.T) {
 	require.JSONEq(t, `{"errcode":"M_UNKNOWN","error":"internal error"}`, response.Body.String())
 	require.Equal(t, 1, directory.reads)
 	require.Equal(t, []uuid.UUID{actor}, directory.actors)
+	require.Zero(t, directory.writes)
+}
+
+func TestMatrixCrossSigningUploadsTouchNoStorageOutsideTheCallersDevice(t *testing.T) {
+	auth, provider := newAuthFixture()
+	directory := &matrixKeyDirectoryWitness{}
+	h := KeyRoutes{Directory: directory, IDs: MatrixIDs{Server: "example.test"}, Logger: auth.Logger, MaxRequestBytes: 4096}
+	router := chi.NewRouter()
+	Mount(router, RouteGroup{Authenticate: testBearer(auth), Routes: h.Routes})
+
+	response := postMatrixKeyRequest(router, "device_signing/upload", `{"master_key":{},"self_signing_key":{},"user_signing_key":{},"auth":{}}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.JSONEq(t, `{}`, response.Body.String())
+	others := fmt.Sprintf(`{%q:{"master-key":{"usage":["master"]}},"@other:example.test":{%q:{}}}`,
+		h.IDs.User(provider.principal.EffectiveID), provider.principal.DeviceID)
+	response = postMatrixKeyRequest(router, "signatures/upload", others)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.JSONEq(t, `{"failures":{}}`, response.Body.String())
+	require.Zero(t, directory.reads)
 	require.Zero(t, directory.writes)
 }
 
