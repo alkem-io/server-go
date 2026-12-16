@@ -345,11 +345,7 @@ func (s *OIDCProvider) refreshGrant(ctx context.Context, row *OIDCClientRow, in 
 		claims[ClaimAuthenticatedAt] = proof
 	}
 	acr, _ := in.Session.Extra[ClaimACR].(string)
-	var device *DeviceGrant // a device grant keeps its family id, which Matrix authentication reads
-	if family, err := uuid.Parse(fmt.Sprint(in.Session.Extra[ClaimConsentRequestID])); err == nil {
-		device = &DeviceGrant{DeviceGrantRef: DeviceGrantRef{ConsentRequestID: family}}
-	}
-	session := tokenClaims(claims, acr, device)
+	session := tokenClaims(claims, acr, nil)
 	return &session, nil
 }
 

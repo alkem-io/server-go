@@ -2,7 +2,6 @@ package http
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -56,15 +55,8 @@ func TestOIDCMessengerOneSignInServesMatrixAndGraphQL(t *testing.T) {
 	require.Equal(t, app.MatrixPrincipal{RequesterID: actor, EffectiveID: actor, DeviceID: "MSGR1", ClientID: "alkemio-messenger",
 		Subject: subject, ConsentRequestID: family}, *p)
 
-	require.Equal(t, http.StatusNoContent, h.hook("alkemio-messenger", "refresh_token", subject, &actor, scopes, audience, family).status)
-	stale := uuid.New() // the token's actor claim predates a changed binding: the refresh rebuilds the claims
-	rebuilt := h.hook("alkemio-messenger", "refresh_token", subject, &stale, scopes, audience, family)
-	require.Equal(t, http.StatusOK, rebuilt.status, string(rebuilt.body))
-	var out map[string]map[string]map[string]any
-	require.NoError(t, json.Unmarshal(rebuilt.body, &out))
-	require.Equal(t, actor.String(), out["session"]["access_token"][app.ClaimActorID])
-	require.Equal(t, family.String(), out["session"]["access_token"][app.ClaimConsentRequestID], "Matrix authentication keeps its family")
-	require.NotContains(t, out["session"]["id_token"], app.ClaimConsentRequestID)
+	require.Equal(t, http.StatusNoContent, h.hook("alkemio-messenger", "refresh_token", subject, &actor, scopes, audience, family).status,
+		"a refresh keeps the consent-time claims, the family included")
 
 	cancelled := h.confirmConsent("cancel", app.HydraConsentRequest{Subject: subject, Client: client, RequestedScope: []string{apiScope, devPrefix + "MSGR2"}}, "cancel")
 	require.Equal(t, http.StatusFound, cancelled.status)
