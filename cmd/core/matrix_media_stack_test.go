@@ -357,6 +357,63 @@ func TestCreatorReadsTheirOwnMediaAfterLeavingOverHTTP(t *testing.T) {
 	stack.call(t, stack.file, http.MethodGet, staged, "peer", "", nil, http.StatusNotFound)
 }
 
+// TestMatrixMediaServesStockClientContentAsSent sends each app's exact media content through the served upload, send
+// and event routes: the other member reads Element Classic iOS file blocks, an Element X formatted caption, an
+// Element X voice note with its waveform and an Element X image's info as sent, under the file's own facts.
+func TestMatrixMediaServesStockClientContentAsSent(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	uploader, uploaderSub := convOtherActor(t, pool, "keeping-uploader", "Keeping uploader")
+	peer, peerSub := convOtherActor(t, pool, "keeping-peer", "Keeping peer")
+	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
+		"uploader": {Subject: uploaderSub, RequesterID: uploader, EffectiveID: uploader, DeviceID: "UPLOADER"},
+		"peer":     {Subject: peerSub, RequesterID: peer, EffectiveID: peer, DeviceID: "PEER"},
+	})
+	created := stack.call(t, stack.core, http.MethodPost, "/_matrix/client/v3/createRoom", "uploader", "application/json",
+		[]byte(fmt.Sprintf(`{"is_direct":true,"invite":[%q]}`, stack.ids.User(peer))), http.StatusOK)
+	room, err := stack.ids.ParseRoom(mediaStackField(t, created, "room_id"))
+	require.NoError(t, err)
+	upload := func(name, mime string, data []byte) string {
+		t.Helper()
+		return mediaStackField(t, stack.call(t, stack.file, http.MethodPost, "/_matrix/media/v3/upload?filename="+name,
+			"uploader", mime, data, http.StatusOK), "content_uri")
+	}
+	pdf := upload("a.pdf", "application/pdf", []byte("%PDF-1.7\na"))
+	caption := upload("b.pdf", "application/pdf", []byte("%PDF-1.7\nb"))
+	voice := upload("voice.ogg", "audio/ogg", append(append([]byte("OggS"), make([]byte, 24)...), "OpusHead\x01\x01"...))
+	var picture bytes.Buffer
+	require.NoError(t, png.Encode(&picture, image.NewGray(image.Rect(0, 0, 64, 32))))
+	photo := upload("photo.png", "image/png", picture.Bytes())
+	thumbnail := upload("thumbnail.png", "image/png", picture.Bytes())
+	iosFile := fmt.Sprintf(`{"size":10,"name":"a.pdf","url":%q,"mimetype":"application/pdf"}`, pdf)
+	audio := `{"duration":2140,"waveform":[0,256,1024]}`
+	for _, tc := range []struct {
+		name, content string
+		served        map[string]string
+	}{
+		{"Element Classic iOS file", fmt.Sprintf(`{"msgtype":"m.file","body":"a.pdf","url":%q,"info":{"mimetype":"application/pdf","size":10},"org.matrix.msc1767.text":"a.pdf","org.matrix.msc1767.file":%s}`, pdf, iosFile),
+			map[string]string{"msgtype": `"m.file"`, "org.matrix.msc1767.text": `"a.pdf"`, "org.matrix.msc1767.file": iosFile}},
+		{"Element X formatted caption", fmt.Sprintf(`{"msgtype":"m.file","body":"see *this*","format":"org.matrix.custom.html","formatted_body":"see <em>this</em>","filename":"b.pdf","url":%q,"info":{"mimetype":"application/pdf","size":10},"m.mentions":{}}`, caption),
+			map[string]string{"body": `"see *this*"`, "format": `"org.matrix.custom.html"`, "formatted_body": `"see <em>this</em>"`}},
+		{"Element X voice", fmt.Sprintf(`{"msgtype":"m.audio","body":"voice.ogg","url":%q,"info":{"duration":2140,"mimetype":"audio/ogg","size":38},"org.matrix.msc1767.audio":%s,"org.matrix.msc3245.voice":{},"m.mentions":{}}`, voice, audio),
+			map[string]string{"msgtype": `"m.audio"`, "org.matrix.msc1767.audio": audio, "org.matrix.msc3245.voice": `{}`}},
+		{"Element X image", fmt.Sprintf(`{"msgtype":"m.image","body":"photo.png","url":%q,"info":{"mimetype":"image/jpeg","size":1,"w":64,"h":32,"thumbnail_url":%q,"thumbnail_info":{"mimetype":"image/png","size":%d,"w":64,"h":32},"xyz.amorgan.blurhash":"LEHV6nWB2yk8","is_animated":false}}`, photo, thumbnail, picture.Len()),
+			map[string]string{"info": fmt.Sprintf(`{"mimetype":"image/png","size":%d,"xyz.amorgan.blurhash":"LEHV6nWB2yk8","is_animated":false}`, picture.Len())}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := stack.send(t, room, strings.ReplaceAll(tc.name, " ", "-"), []byte(tc.content), http.StatusOK)
+			read := stack.call(t, stack.core, http.MethodGet, "/_matrix/client/v3/rooms/"+url.PathEscape(stack.ids.Room(room))+
+				"/event/"+url.PathEscape(event), "peer", "", nil, http.StatusOK)
+			var served struct {
+				Content map[string]json.RawMessage `json:"content"`
+			}
+			require.NoError(t, json.Unmarshal(read, &served))
+			for key, value := range tc.served {
+				require.JSONEq(t, value, string(served.Content[key]), key)
+			}
+		})
+	}
+}
+
 func TestMatrixEditRequiresCurrentContributionAndOriginalSender(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
