@@ -8,10 +8,10 @@ import (
 )
 
 type identityLookups interface {
-	LinkedActor(context.Context, uuid.UUID) (LinkedIdentity, error)
+	LinkedActor(context.Context, uuid.UUID) (uuid.UUID, error)
 }
 
-// LinkedIdentity is a Kratos identity's linked actor and its projected address, read in one statement.
+// LinkedIdentity is a Kratos identity's linked actor and its projected address, read with the actor's admission.
 type LinkedIdentity struct {
 	Actor         uuid.UUID
 	Email         string
@@ -28,15 +28,9 @@ func NewLinkedIdentityService(lookups identityLookups) *LinkedIdentityService {
 
 // Linked resolves a Kratos identity to its already-linked actor, read-only: never links or provisions.
 func (s *LinkedIdentityService) Linked(ctx context.Context, authenticationID uuid.UUID) (uuid.UUID, error) {
-	linked, err := s.Projection(ctx, authenticationID)
-	return linked.Actor, err
-}
-
-// Projection is Linked with the actor's projected address, from the same statement.
-func (s *LinkedIdentityService) Projection(ctx context.Context, authenticationID uuid.UUID) (LinkedIdentity, error) {
-	linked, err := s.lookups.LinkedActor(ctx, authenticationID)
+	actor, err := s.lookups.LinkedActor(ctx, authenticationID)
 	if err != nil {
-		return LinkedIdentity{}, fmt.Errorf("linked %s: %w", authenticationID, err)
+		return uuid.Nil, fmt.Errorf("linked %s: %w", authenticationID, err)
 	}
-	return linked, nil
+	return actor, nil
 }
