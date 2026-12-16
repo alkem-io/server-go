@@ -75,6 +75,10 @@ func (r stageWrites) UpdateChoice(ctx context.Context, in app.ChoiceWriteValue) 
 		Description: description, Settings: settings}))
 }
 
+func (r stageWrites) VacateChoiceValues(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error {
+	return mapErr(r.q.VacateTemplateChoiceValues(ctx, sqlc.VacateTemplateChoiceValuesParams{Owner: set, Ids: ids}))
+}
+
 func (r stageWrites) PatchStage(ctx context.Context, id uuid.UUID, name, description *string, settings json.RawMessage, clearSidebar bool) error {
 	name, description, settings, err := r.admitChoiceText(ctx, r.q.ChoiceOwner, id, name, description, settings)
 	if err != nil {

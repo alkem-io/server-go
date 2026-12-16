@@ -427,6 +427,74 @@ WHERE l.owner_entity_id=$1`, owner, source, f.space).Scan(&copied, &uri, &ownCop
 	require.True(t, released, "the replaced link file's row and token go; the shared blob stays")
 }
 
+func TestCorePollOptionSwapAndChain(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t, postPageTracer{})
+	postControlsStage(t, f)
+	const vote = `mutation($id:UUID!,$options:[UUID!]!){vote(post:$id,options:$options){id}}`
+	const update = `mutation($id:UUID!,$options:[PollOptionInput!]!){updatePollOptions(post:$id,options:$options){content{... on PollContent{options{id value votes}}}}}`
+	const ballot = `query($id:UUID!){post(id:$id){content{... on PollContent{myVotes}}}}`
+	for _, edit := range []struct {
+		name   string
+		values [3]string
+	}{{"swap", [3]string{"B", "A", "C"}}, {"chain", [3]string{"B", "C", "D"}}} {
+		t.Run(edit.name, func(t *testing.T) {
+			values := make([]any, 0, 3)
+			for i, value := range []string{"A", "B", "C"} {
+				values = append(values, map[string]any{"key": value, "value": value, "sort_order": i, "settings": map[string]any{}})
+			}
+			blueprint := postControlsBlueprint("poll", "Poll "+edit.name, map[string]any{}, []any{map[string]any{
+				"key": "options", "owner": "post", "type": "core.poll_option", "name": "default",
+				"settings": map[string]any{"question": "Which?", "max": 2}, "values": values,
+			}})
+			poll, codes := postControlsCreate(t, f, f.admin, f.space, blueprint)
+			require.Empty(t, codes)
+			var ids []uuid.UUID
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT ARRAY(SELECT c.id FROM choice c WHERE c.choice_set_id=cs.id ORDER BY c.sort_order)
+ FROM choice_set cs WHERE cs.owner_entity_id=$1`, poll).Scan(&ids))
+			require.Len(t, ids, 3)
+			require.Empty(t, f.call(t, f.admin, vote, map[string]any{"id": poll, "options": ids[:1]}, new(any)))
+			require.Empty(t, f.call(t, f.member, vote, map[string]any{"id": poll, "options": ids[1:]}, new(any)))
+			options := make([]map[string]any, len(ids))
+			for i, id := range ids {
+				options[i] = map[string]any{"id": id, "value": edit.values[i]}
+			}
+			input := map[string]any{"id": poll, "options": options}
+			var result struct {
+				UpdatePollOptions struct {
+					Content struct {
+						Options []struct {
+							ID    uuid.UUID
+							Value string
+							Votes int
+						}
+					}
+				}
+			}
+			require.Empty(t, f.call(t, f.admin, update, input, &result))
+			got := result.UpdatePollOptions.Content.Options
+			require.Len(t, got, len(ids))
+			for i, option := range got {
+				require.Equal(t, ids[i], option.ID)
+				require.Equal(t, edit.values[i], option.Value)
+				require.Equal(t, 1, option.Votes)
+			}
+			options[0]["value"] = edit.values[1]
+			require.Equal(t, []string{"VALIDATION"}, f.call(t, f.admin, update, input, new(any)))
+			for _, voter := range []struct {
+				actor uuid.UUID
+				ids   []uuid.UUID
+			}{{f.admin, ids[:1]}, {f.member, ids[1:]}} {
+				var data struct {
+					Post struct{ Content struct{ MyVotes []uuid.UUID } }
+				}
+				require.Empty(t, f.call(t, voter.actor, ballot, map[string]any{"id": poll}, &data))
+				require.ElementsMatch(t, voter.ids, data.Post.Content.MyVotes)
+			}
+		})
+	}
+}
+
 func TestCorePostPollAndFormControls(t *testing.T) {
 	unsetDocumentOpen(t)
 	f := documentFixtureWithSQLStats(t, true)
@@ -463,17 +531,15 @@ WHERE s.owner_entity_id=$1 AND c.value='First'`, poll).Scan(&option))
 	var second uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT c.id FROM choice c JOIN choice_set s ON s.id=c.choice_set_id
 WHERE s.owner_entity_id=$1 AND c.value='Second'`, poll).Scan(&second))
-	editOptions := `mutation($id:UUID!,$options:[PollOptionInput!]!){updatePollOptions(post:$id,options:$options){id content{... on PollContent{options{value} myVotes}}}}`
+	editOptions := `mutation($id:UUID!,$options:[PollOptionInput!]!){updatePollOptions(post:$id,options:$options){id content{... on PollContent{options{id value} myVotes}}}}`
 	editInput := map[string]any{"id": poll, "options": []map[string]any{
 		{"id": option, "value": "Revised first", "sortOrder": 1}, {"id": second, "value": "Second", "sortOrder": 0},
 	}}
 	_, edited := postWriteAcrossCohorts(t, f, "edit poll options", editOptions, editInput, "FORBIDDEN")
 	require.Equal(t, map[string]any{
-		"options": []any{map[string]any{"value": "Second"}, map[string]any{"value": "Revised first"}}, "myVotes": []any{},
+		"options": []any{map[string]any{"id": second.String(), "value": "Second"}, map[string]any{"id": option.String(), "value": "Revised first"}},
+		"myVotes": []any{option.String()},
 	}, edited["updatePollOptions"].(map[string]any)["content"])
-	var votes int
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM label WHERE entity_id=$1 AND value_id=$2`, poll, option).Scan(&votes))
-	require.Zero(t, votes)
 
 	closePoll := `mutation($id:UUID!){setPollStatus(post:$id,event:"close"){id}}`
 	postWriteAcrossCohorts(t, f, "close poll", closePoll, map[string]any{"id": poll}, "FORBIDDEN")

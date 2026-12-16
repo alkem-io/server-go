@@ -100,6 +100,7 @@ type StageWriteRepository interface {
 	Choices(ctx context.Context, set uuid.UUID) ([]ChoiceWriteValue, error)
 	InsertChoice(ctx context.Context, set uuid.UUID, choice ChoiceWriteValue) error
 	UpdateChoice(ctx context.Context, choice ChoiceWriteValue) error
+	VacateChoiceValues(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error
 	PatchStage(ctx context.Context, id uuid.UUID, name, description *string, settings json.RawMessage, clearSidebar bool) error
 	DeleteChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error
 	ReorderChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error
