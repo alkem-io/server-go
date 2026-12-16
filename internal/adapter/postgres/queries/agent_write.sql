@@ -1,9 +1,9 @@
 -- name: ReadAgentPersona :one
-SELECT p.id AS persona, a.kind::text AS kind, p.config,
+SELECT p.id AS persona, a.kind::text AS kind, p.config, p.engine, a.knowledge_entity_id,
  COALESCE((SELECT c.options#>ARRAY['agent_kinds',a.kind::text,'config_read']
   FROM entity_type_config c WHERE c.entity_type='service_actor'),'null'::jsonb)::jsonb AS config_policy
 FROM agent a
-JOIN LATERAL (SELECT p.id,p.config FROM ai_persona p WHERE p.id=a.ai_persona_id OFFSET 0) p ON true
+JOIN LATERAL (SELECT p.id,p.config,p.engine FROM ai_persona p WHERE p.id=a.ai_persona_id OFFSET 0) p ON true
 WHERE a.id=$1 AND a.entity_type='virtual_contributor';
 
 -- name: ReadAgentProfile :one

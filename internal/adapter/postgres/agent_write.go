@@ -19,7 +19,7 @@ func (s *Store) ReadAgentPersona(ctx context.Context, id uuid.UUID) (app.AgentPe
 
 func (s *BoundStore) ReadAgentPersona(ctx context.Context, id uuid.UUID) (app.AgentPersona, error) {
 	row, err := s.q.ReadAgentPersona(ctx, id)
-	return app.AgentPersona{ID: row.Persona, Kind: row.Kind, Config: row.Config, Policy: row.ConfigPolicy}, mapErr(err)
+	return app.AgentPersona{ID: row.Persona, Kind: row.Kind, Config: row.Config, Policy: row.ConfigPolicy, Engine: row.Engine, Knowledge: row.KnowledgeEntityID}, mapErr(err)
 }
 
 func (s *Store) ReadAgentProfile(ctx context.Context, id uuid.UUID, wantEngine, wantDescription, wantCard bool) (app.PublicAgent, error) {

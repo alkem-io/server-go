@@ -82,7 +82,7 @@
     "template_slot",
     "user"
   ],
-  "graphql_types": 246,
+  "graphql_types": 247,
   "graphql_type_names": [
     "About",
     "AboutFacet",
@@ -105,6 +105,7 @@
     "AdminResetUserSecondFactorResult",
     "Agent",
     "AgentKind",
+    "AgentKnowledgeRefreshResult",
     "AgentModelCard",
     "AgentModelCardFlag",
     "AgentModelCardMonitoring",
