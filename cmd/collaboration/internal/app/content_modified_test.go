@@ -270,7 +270,7 @@ func writeBoardChange(t *testing.T, conn *websocket.Conn) error {
 
 // authzStub answers core's /internal/authz/entity: every member reads, the editors also update, the viewer only reads,
 // and the guest and every real actor get core's own verdict on their credentials.
-func authzStub(t *testing.T, viewer, guest uuid.UUID, verdicts *app.EntityAuthzCheckService, real ...uuid.UUID) *httptest.Server {
+func authzStub(t *testing.T, viewer, guest uuid.UUID, verdicts *app.EntityAuthzCheckService, realActors ...uuid.UUID) *httptest.Server {
 	t.Helper()
 	core := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var check app.EntityAuthzCheckRequest
@@ -279,7 +279,7 @@ func authzStub(t *testing.T, viewer, guest uuid.UUID, verdicts *app.EntityAuthzC
 			return
 		}
 		allowed := check.Privilege == "READ" || check.Actor != viewer
-		if check.Actor == guest || slices.Contains(real, check.Actor) {
+		if check.Actor == guest || slices.Contains(realActors, check.Actor) {
 			admitted, err := verdicts.Check(r.Context(), check)
 			allowed = admitted && err == nil
 		}

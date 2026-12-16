@@ -60,78 +60,22 @@ func TestRevokedOfferEndsTheGuestsLiveSessionOverWebSocket(t *testing.T) {
 	t.Cleanup(public.Close)
 	relayOutbox(t, pool, store, system, board)
 
-	type socket struct {
-		conn     *websocket.Conn
-		controls chan model.ControlMessage
-		ended    atomic.Bool  // a session-end control arrived
-		syncs    atomic.Int32 // Yjs sync frames received: other members' updates
-		closed   chan error
-	}
-	dial := func(actor uuid.UUID) *socket {
-		conn, upgrade, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(public.URL, "http")+"/collab/"+board.String()+"?type=whiteboard",
-			&websocket.DialOptions{HTTPHeader: http.Header{"X-Alkemio-Actor-Id": {actor.String()}}})
-		require.NoError(t, err)
-		if upgrade.Body != nil {
-			require.NoError(t, upgrade.Body.Close())
-		}
-		s := &socket{conn: conn, controls: make(chan model.ControlMessage, 256), closed: make(chan error, 1)}
-		go func() {
-			for {
-				typ, frame, err := conn.Read(ctx)
-				if err != nil {
-					s.closed <- err
-					return
-				}
-				msgType, payload, err := protocol.ReadMessage(bytes.NewBuffer(frame))
-				if typ != websocket.MessageBinary || err != nil {
-					continue
-				}
-				switch model.WireMessageType(msgType) {
-				case model.WireSync:
-					s.syncs.Add(1)
-				case model.WireControl:
-					var control model.ControlMessage
-					if json.Unmarshal(payload, &control) != nil {
-						continue
-					}
-					if control.Kind == model.ControlSessionEnd {
-						s.ended.Store(true)
-					}
-					s.controls <- control
-				}
-			}
-		}()
-		return s
-	}
-	await := func(s *socket, kind model.ControlKind) model.ControlMessage {
-		t.Helper()
-		for deadline := time.After(10 * time.Second); ; {
-			select {
-			case got := <-s.controls:
-				if got.Kind == kind {
-					return got
-				}
-			case <-deadline:
-				t.Fatalf("no %s control", kind)
-			}
-		}
-	}
-	changeSaved := func(s *socket) {
+	changeSaved := func(s *liveSocket) {
 		t.Helper()
 		for len(s.controls) > 0 {
 			<-s.controls
 		}
 		require.NoError(t, writeBoardChange(t, s.conn))
-		await(s, model.ControlSaved)
+		s.await(t, model.ControlSaved)
 	}
 
-	visitor, editor, reader := dial(guest), dial(editorA), dial(viewer)
+	visitor, editor, reader := dialLive(t, public.URL, guest, board), dialLive(t, public.URL, editorA, board), dialLive(t, public.URL, viewer, board)
 	changeSaved(visitor)
 	changeSaved(editor)
 	_, err = (&app.MembershipService{Repository: store, Repo: store, Reader: store}).RevokeOffer(asEditor, offer)
 	require.NoError(t, err)
 
-	end := await(visitor, model.ControlSessionEnd)
+	end := visitor.await(t, model.ControlSessionEnd)
 	require.Equal(t, model.CodeForbidden, end.Code)
 	require.Equal(t, model.ScopeMember, end.Scope)
 	require.Equal(t, model.DispositionTerminal, end.Disposition)
@@ -148,7 +92,76 @@ func TestRevokedOfferEndsTheGuestsLiveSessionOverWebSocket(t *testing.T) {
 	require.Equal(t, syncs, editor.syncs.Load(), "the guest's late update reached editorA")
 	require.False(t, editor.ended.Load(), "editorA's session ended")
 	require.False(t, reader.ended.Load(), "the reader's session ended")
-	for _, s := range []*socket{editor, reader} {
+	for _, s := range []*liveSocket{editor, reader} {
 		_ = s.conn.Close(websocket.StatusNormalClosure, "")
+	}
+}
+
+// liveSocket is a whiteboard client's WebSocket as the room sees it: the controls it reads, whether one ended the
+// session, how many Yjs sync frames (other members' updates) reached it, and the error its read ended with.
+type liveSocket struct {
+	conn     *websocket.Conn
+	controls chan model.ControlMessage
+	ended    atomic.Bool
+	syncs    atomic.Int32
+	closed   chan error
+}
+
+func dialLive(t *testing.T, server string, actor, document uuid.UUID) *liveSocket {
+	t.Helper()
+	ctx := t.Context()
+	conn, upgrade, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server, "http")+"/collab/"+document.String()+"?type=whiteboard",
+		&websocket.DialOptions{HTTPHeader: http.Header{"X-Alkemio-Actor-Id": {actor.String()}}})
+	require.NoError(t, err)
+	if upgrade.Body != nil {
+		require.NoError(t, upgrade.Body.Close())
+	}
+	s := &liveSocket{conn: conn, controls: make(chan model.ControlMessage, 256), closed: make(chan error, 1)}
+	go func() {
+		for {
+			typ, frame, err := conn.Read(ctx)
+			if err != nil {
+				s.closed <- err
+				return
+			}
+			if typ == websocket.MessageBinary {
+				s.observe(frame)
+			}
+		}
+	}()
+	return s
+}
+
+func (s *liveSocket) observe(frame []byte) {
+	msgType, payload, err := protocol.ReadMessage(bytes.NewBuffer(frame))
+	if err != nil {
+		return
+	}
+	switch model.WireMessageType(msgType) {
+	case model.WireSync:
+		s.syncs.Add(1)
+	case model.WireControl:
+		var control model.ControlMessage
+		if json.Unmarshal(payload, &control) != nil {
+			return
+		}
+		if control.Kind == model.ControlSessionEnd {
+			s.ended.Store(true)
+		}
+		s.controls <- control
+	}
+}
+
+func (s *liveSocket) await(t *testing.T, kind model.ControlKind) model.ControlMessage {
+	t.Helper()
+	for deadline := time.After(10 * time.Second); ; {
+		select {
+		case got := <-s.controls:
+			if got.Kind == kind {
+				return got
+			}
+		case <-deadline:
+			t.Fatalf("no %s control", kind)
+		}
 	}
 }
