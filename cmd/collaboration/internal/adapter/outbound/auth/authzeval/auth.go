@@ -31,9 +31,9 @@ func New(core *corehttp.FileCoreClient, failures int, timeout time.Duration, hal
 	return &Adapter{core: core, breaker: gobreaker.NewCircuitBreaker[bool](gobreaker.Settings{
 		Name: "core-authorization", Timeout: timeout, MaxRequests: halfOpen,
 		ReadyToTrip: func(c gobreaker.Counts) bool { return int(c.ConsecutiveFailures) >= failures },
-		IsSuccessful: func(err error) bool {
+		IsExcluded: func(err error) bool {
 			var gone callerGone
-			return err == nil || errors.As(err, &gone)
+			return errors.As(err, &gone)
 		},
 	})}
 }
@@ -61,7 +61,7 @@ func (a *Adapter) Evaluate(ctx context.Context, identity model.Identity, id mode
 	}
 	allowed, err := a.breaker.Execute(func() (bool, error) {
 		allowed, err := a.core.EntityPrivilegeAs(ctx, document, grant, actor)
-		if err != nil && ctx.Err() != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 			return false, callerGone{err}
 		}
 		return allowed, err

@@ -76,8 +76,9 @@ func TestCoreAuthorization(t *testing.T) {
 }
 
 // TestEvaluateCallerCancellationDoesNotTripTheBreaker: a call that fails because
-// the caller's own context ended says nothing about Core, so it must not open the
-// breaker every admission shares. Core errors under a live context still do.
+// the caller's own context ended says nothing about Core, so the breaker every
+// admission shares counts it neither as a failure nor as a success. Core errors
+// under a live context still open it, even with a cancellation between them.
 func TestEvaluateCallerCancellationDoesNotTripTheBreaker(t *testing.T) {
 	const (
 		slow = iota
@@ -115,21 +116,28 @@ func TestEvaluateCallerCancellationDoesNotTripTheBreaker(t *testing.T) {
 		return err
 	}
 
-	for range 4 {
+	cancelled := func() {
+		phase.Store(slow)
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-		err := evaluate(ctx)
-		cancel()
-		require.ErrorIs(t, err, context.DeadlineExceeded)
+		defer cancel()
+		require.ErrorIs(t, evaluate(ctx), context.DeadlineExceeded)
+	}
+	for range 4 {
+		cancelled()
 	}
 	phase.Store(healthy)
 	require.NoError(t, evaluate(t.Context()), "caller cancellations opened the breaker")
 	require.Equal(t, int32(5), hits.Load())
 
-	phase.Store(failing)
-	for range 3 {
+	coreFails := func() {
+		phase.Store(failing)
 		require.Error(t, evaluate(t.Context()))
 	}
+	coreFails()
+	coreFails()
+	cancelled()
+	coreFails()
 	err = evaluate(t.Context())
-	require.True(t, errors.Is(err, gobreaker.ErrOpenState), "three Core errors under a live context did not open the breaker: %v", err)
-	require.Equal(t, int32(8), hits.Load())
+	require.True(t, errors.Is(err, gobreaker.ErrOpenState), "a cancellation between three Core errors kept the breaker closed: %v", err)
+	require.Equal(t, int32(9), hits.Load())
 }
