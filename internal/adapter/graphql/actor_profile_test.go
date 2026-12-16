@@ -468,10 +468,16 @@ func TestProfileHostedDiscoveryOverHTTP(t *testing.T) {
 			kind, account, handle, kind+" "+scope, f.admin, scope).Scan(&id))
 		return id
 	}
-	public, own, _ := catalogue("innovation_pack", f.account, "public"), catalogue("innovation_pack", f.account, "own_organization"),
+	public, own, direct := catalogue("innovation_pack", f.account, "public"), catalogue("innovation_pack", f.account, "own_organization"),
 		catalogue("innovation_pack", f.account, "direct_link")
-	hub, subjectPack := catalogue("innovation_hub", f.account, "own_organization"), catalogue("innovation_pack", personal, "own_organization")
+	hub, subjectPack := catalogue("innovation_hub", f.account, "direct_link"), catalogue("innovation_pack", personal, "own_organization")
+	subjectHidden := catalogue("innovation_pack", personal, "direct_link")
 	empty := f.organization(t, "Hosts nothing")
+	usersAdmin, _ := inviteUser(t, f.pool, "Users admin")
+	var guest uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_guest_graph('Hosted guest',$1,now()+interval '1 hour')`, uuid.NewString()).Scan(&guest))
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, usersAdmin)
+	require.NoError(t, err)
 	const document = `query($id:UUID!){node(id:$id){... on Organization{hosted{...H}} ... on User{hosted{...H}}}}
 fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepages{__typename id}}`
 	type hosted struct {
@@ -484,14 +490,16 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 		spaces, agents, packs []uuid.UUID
 		homepages             []uuid.UUID
 	}{
-		{"organization admin: own_organization items", &f.admin, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC, ownVC}, []uuid.UUID{public, own}, []uuid.UUID{hub}},
+		{"organization admin: every item, direct_link included", &f.admin, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC, ownVC, directVC}, []uuid.UUID{public, own, direct}, []uuid.UUID{hub}},
 		{"associate: own_organization items", &f.subject, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC, ownVC}, []uuid.UUID{public, own}, []uuid.UUID{hub}},
 		{"associate outside the host spaces: own_organization items", &f.hidden, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC, ownVC}, []uuid.UUID{public, own}, []uuid.UUID{hub}},
-		{"host space member, not associated: public only", &spaceMember, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, nil},
-		{"registered outsider: public only", &f.outsider, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, nil},
-		{"anonymous: public only, the private space at face level", nil, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, nil},
-		{"the user's own own_organization pack", &f.subject, f.subject, nil, nil, []uuid.UUID{subjectPack}, nil},
-		{"another user's own_organization pack is omitted", &f.outsider, f.subject, nil, nil, nil, nil},
+		{"host space member, not associated: public items and the hub", &spaceMember, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, []uuid.UUID{hub}},
+		{"registered outsider: public items and the hub", &f.outsider, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, []uuid.UUID{hub}},
+		{"anonymous: public items only, the private space at face level", nil, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, nil},
+		{"guest, not a registered user: public items only", &guest, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, nil},
+		{"the user's own packs, direct_link included", &f.subject, f.subject, nil, nil, []uuid.UUID{subjectPack, subjectHidden}, nil},
+		{"a platform users admin reads the account: every pack", &usersAdmin, f.subject, nil, nil, []uuid.UUID{subjectPack, subjectHidden}, nil},
+		{"another user's own_organization and direct_link packs are omitted", &f.outsider, f.subject, nil, nil, nil, nil},
 		{"an authorized empty list", &f.outsider, empty, nil, nil, nil, nil},
 	} {
 		answer, relations := f.ask(t, c.viewer, document, map[string]any{"id": c.actor})
@@ -522,7 +530,7 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 	require.JSONEq(t, `{"node":{"hosted":{"agents":[{"about":{"displayName":"VC public"}}]}}}`, string(answer.Data), "an admins_only VC listed at its face")
 	// the admitted Account tab stays unfiltered: a license manager who may READ only the direct-link VC sees all three
 	manager, _ := inviteUser(t, f.pool, "License manager")
-	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'license-manager')`, manager)
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'license-manager')`, manager)
 	require.NoError(t, err)
 	answer, _ = f.ask(t, &manager, `query($id:UUID!){node(id:$id){... on Organization{account{hosted{agents{id}}}}}}`, map[string]any{"id": f.org})
 	require.Empty(t, answer.Errors)

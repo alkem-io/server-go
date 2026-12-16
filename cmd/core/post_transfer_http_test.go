@@ -426,3 +426,51 @@ func TestCoreCrossSpaceTransferReturnsMaskedPostAfterMove(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT parent_id FROM entity WHERE id=$1`, post).Scan(&parent))
 	require.Equal(t, destination, parent)
 }
+
+// A transfer that names no phase keeps the destination's phase of the same name, compared case-insensitively, else the
+// destination's first phase (legacy classification.service.ts:198-224).
+func TestCoreCrossSpaceTransferKeepsTheSameNamedPhaseOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	ctx := t.Context()
+	postControlsStage(t, f)
+	var destination uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),NULL,'Phase destination',
+ '{"allow_subspaces":false,"allow_callouts":true,"inherit_membership":false,"subspace_invites":false,
+ "parent_rights_policy":"closed","allow_platform_support_as_admin":false,"visibility":"active"}',
+ (SELECT id FROM account WHERE id=(SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account')),$1)`, f.admin).Scan(&destination))
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'resource-admin')`, f.admin)
+	require.NoError(t, err)
+	dest := *f
+	dest.space = destination
+	first := postControlsStage(t, &dest)
+	phase := func(space uuid.UUID, name string) (id uuid.UUID) {
+		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO choice(choice_set_id,value,sort_order,created_by)
+SELECT cs.id,$2,5,$3 FROM choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id
+WHERE cs.owner_entity_id=$1 AND a.namespace='core' AND a.name='stage' RETURNING id`, space, name, f.admin).Scan(&id))
+		return id
+	}
+	matching, current := phase(destination, "MATCHING PHASE"), phase(destination, "Current phase")
+	unmatched := phase(f.space, "Source only phase")
+	// Without a phase of the same name the post takes the destination's current phase, the first one without a current
+	// phase (legacy classification.service.ts:217-221).
+	// A current phase outside the destination's own phases (the column ties it to no set) is passed over for the first.
+	for i, c := range []struct{ from, want, current uuid.UUID }{{phase(f.space, "Matching phase"), matching, uuid.Nil},
+		{unmatched, first, uuid.Nil}, {unmatched, current, current}, {unmatched, first, unmatched}} {
+		if c.current != uuid.Nil {
+			_, err := f.pool.Exec(ctx, `UPDATE space SET current_stage_id=$2 WHERE id=$1`, destination, c.current)
+			require.NoError(t, err)
+		}
+		post, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("text",
+			[]string{"Matching traveller", "Unmatched traveller", "Current traveller", "Foreign current traveller"}[i], map[string]any{}, nil))
+		require.Empty(t, codes)
+		var placed map[string]any
+		require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!,$stage:UUID!){movePost(id:$id,stage:$stage){post{id}}}`,
+			map[string]any{"id": post, "stage": c.from}, &placed))
+		var moved struct {
+			MovePost struct{ To struct{ ID uuid.UUID } }
+		}
+		require.Empty(t, f.call(t, f.admin, transferPost, map[string]any{"id": post, "space": destination}, &moved))
+		require.Equal(t, c.want, moved.MovePost.To.ID)
+	}
+}

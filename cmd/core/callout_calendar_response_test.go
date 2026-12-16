@@ -2,10 +2,17 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
+	"github.com/alkem-io/server-go/internal/app"
 )
 
 func TestCalendarCreateResponseServesOwningSpaceOverHTTP(t *testing.T) {
@@ -48,20 +55,38 @@ func TestCalendarCreateResponseServesOwningSpaceOverHTTP(t *testing.T) {
 
 	const edit = `mutation($post:UUID!,$input:EventInput!){
  setEvent(post:$post,input:$input){id handle about{displayName description location} tags
-   content{... on EventContent{allDay startsAt endsAt startsOn endsOn type rollUp}}
+   content{... on EventContent{allDay startsAt endsAt startsOn endsOn type rollUp location calendarLinks{provider url}}}
    room{id messageCount can{react deleteAny}} can{comment} space{id url}}
 }`
 	var updated struct {
 		SetEvent struct {
-			ID    uuid.UUID
-			Space struct{ URL string }
+			ID      uuid.UUID
+			Space   struct{ URL string }
+			Content struct {
+				Location      *string
+				CalendarLinks []struct{ Provider, URL string }
+			}
 		}
 	}
 	require.Empty(t, f.call(t, f.admin, edit, map[string]any{"post": node.ID, "input": map[string]any{
-		"allDay": true, "startsOn": "2026-12-01", "endsOn": "2026-12-02",
+		"allDay": true, "startsOn": "2026-12-01", "endsOn": "2026-12-02", "location": "Amsterdam, Netherlands",
 	}}, &updated))
 	require.Equal(t, node.ID, updated.SetEvent.ID)
 	require.Equal(t, node.Space.URL, updated.SetEvent.Space.URL)
+	// The saved location reads back and rides the calendar links and the downloaded file (legacy formatLocation).
+	content := updated.SetEvent.Content
+	require.Equal(t, "Amsterdam, Netherlands", *content.Location)
+	require.Equal(t, "google", content.CalendarLinks[0].Provider)
+	require.Contains(t, content.CalendarLinks[0].URL, "&location=Amsterdam%2C%20Netherlands")
+	require.Contains(t, content.CalendarLinks[1].URL, "&location=Amsterdam%2C%20Netherlands")
+	download := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, app.CalendarICSPath(node.ID), nil)
+	caller := app.ActorContext{Requester: f.admin, Effective: f.admin}
+	router := chi.NewRouter()
+	router.Method(http.MethodGet, httpadapter.CalendarICSRoute, httpadapter.CalendarICS(f.services.Boot, zap.NewNop()))
+	router.ServeHTTP(download, request.WithContext(app.WithActor(t.Context(), caller)))
+	require.Equal(t, http.StatusOK, download.Code, download.Body.String())
+	require.Contains(t, download.Body.String(), "\r\nLOCATION:Amsterdam\\, Netherlands\r\n")
 	t.Run("a callout serves FILE_UPLOAD to its admin and members", func(t *testing.T) {
 		callout, codes := postControlsCreate(t, f, f.admin, f.space,
 			postControlsBlueprint("text", "Upload references", map[string]any{}, nil))

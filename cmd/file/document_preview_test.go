@@ -274,11 +274,46 @@ func TestOfficeReplacementPublishesAnOrdinaryPreviewFile(t *testing.T) {
 	request.Header.Set("X-WOPI-Override", "PUT")
 	status, message := wopiTestResponse(t, request)
 	require.Equal(t, http.StatusOK, status, message)
-	refreshed, second := waitForPreview(first)
+	refreshed, adopted := waitForPreview(first)
 	require.Equal(t, id, refreshed)
-	require.NotEqual(t, first, second)
+	require.NotEqual(t, first, adopted)
 
-	save("stale render")
+	// Another write to the document during the render, as a post adopting a fresh draft makes, keeps the render.
+	save("adopted held render")
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the adopted document's preview did not start")
+	}
+	_, err = pool.Exec(ctx, `UPDATE document SET updated_at=now() WHERE id=$1`, doc)
+	require.NoError(t, err)
+	release <- struct{}{}
+	refreshed, kept := waitForPreview(adopted)
+	require.Equal(t, id, refreshed)
+	<-finished
+
+	// A content save committed during the render discards it, and the save's own render is published.
+	save("superseded held render")
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the superseded preview did not start")
+	}
+	save("newer content")
+	release <- struct{}{}
+	<-finished
+	newer := sha256.Sum256(previewOfficeBytes(t, "newer content"))
+	refreshed, second := waitForPreview(kept)
+	require.Equal(t, id, refreshed)
+	require.Eventually(t, func() bool {
+		_, _, second = fetch(t, base+"/api/files/"+id.String())
+		img, err := png.Decode(bytes.NewReader(second))
+		require.NoError(t, err)
+		pixel := color.RGBAModel.Convert(img.At(0, 0)).(color.RGBA)
+		return [3]byte{pixel.R, pixel.G, pixel.B} == [3]byte(newer[:3])
+	}, 5*time.Second, 20*time.Millisecond)
+
+	save("stale held render")
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
@@ -355,7 +390,7 @@ func previewTestRenderer(t *testing.T, requests *atomic.Int32, failed, entered, 
 			failed <- struct{}{}
 			return
 		}
-		if bytes.Contains(body, []byte("stale render")) {
+		if bytes.Contains(body, []byte("held render")) {
 			entered <- struct{}{}
 			select {
 			case <-release:

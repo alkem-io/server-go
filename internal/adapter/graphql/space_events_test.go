@@ -70,11 +70,15 @@ func TestSpaceEventsWindowRollsUpDirectChildrenAndPagesAllowedEvents(t *testing.
 	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member'),($1,$3,'member')`,
 		f.member, f.first, f.grandchild)
 	require.NoError(t, err)
+	// the location column takes any JSON its writers accept: a value of another shape reads as no location, never a failure
+	_, err = f.pool.Exec(ctx, `UPDATE profile SET location=CASE entity_id WHEN $1 THEN '{"city":7}'::jsonb ELSE '"Amsterdam"'::jsonb END
+ WHERE entity_id IN ($1,$2)`, allDay, childRolls)
+	require.NoError(t, err)
 
 	const query = `query($space:UUID!,$include:Boolean,$first:Int,$after:String,$from:DateTime,$to:DateTime){
   spaceEvents(space:$space,includeSubspaces:$include,first:$first,after:$after,from:$from,to:$to){
    edges{node{id space{id about{displayName}} about{displayName} author{id about{displayName}} publishedBy{id}
-    content{... on EventContent{startsOn startsAt allDay rollUp calendarLinks{provider url}}}}}
+    content{... on EventContent{startsOn startsAt allDay rollUp location calendarLinks{provider url}}}}}
    pageInfo{hasNextPage hasPreviousPage endCursor}
   }}`
 	type calendarEdge struct {
@@ -94,6 +98,7 @@ func TestSpaceEventsWindowRollsUpDirectChildrenAndPagesAllowedEvents(t *testing.
 				StartsAt      *time.Time
 				AllDay        bool
 				RollUp        bool
+				Location      *string
 				CalendarLinks []struct{ Provider, URL string }
 			}
 		}
@@ -130,6 +135,8 @@ func TestSpaceEventsWindowRollsUpDirectChildrenAndPagesAllowedEvents(t *testing.
 		require.Equal(t, f.member, edge.Node.PublishedBy.ID)
 	}
 	require.True(t, root.Edges[0].Node.Content.AllDay)
+	require.Nil(t, root.Edges[0].Node.Content.Location)
+	require.Nil(t, root.Edges[1].Node.Content.Location)
 	require.Equal(t, "2030-05-02", *root.Edges[0].Node.Content.StartsOn)
 	require.Len(t, root.Edges[0].Node.Content.CalendarLinks, 3)
 	ics := root.Edges[0].Node.Content.CalendarLinks[2]

@@ -186,7 +186,7 @@ WITH input AS MATERIALIZED (
  SELECT r.*,fr.audience AS response_readers,parent.id AS parent_post_id,
   CASE WHEN 'content'=ANY(r.allowed) THEN
    ((SELECT roles FROM post_content_roles))[array_position((SELECT kinds FROM post_content_roles),r.content_kind)] END AS link_role,
-  pr.display_name AS event_title,pr.description AS event_description,
+  pr.display_name AS event_title,pr.description AS event_description,pr.location AS event_location,
   cf.ids AS contributor_ids,cf.actor_types AS contributor_actor_types,cf.leads AS contributor_leads,
   cf.joined AS contributor_joined,cc.types AS count_types,cc.totals AS contributor_totals,
   w.post AND r.post_id IS NOT NULL AS has_post,
@@ -197,7 +197,7 @@ WITH input AS MATERIALIZED (
  LEFT JOIN form_readers fr ON fr.entity_id=r.id
  LEFT JOIN contributor_faces cf ON cf.post=r.id
  LEFT JOIN contributor_counts cc ON cc.id=r.id
- LEFT JOIN LATERAL (SELECT p.display_name,p.description FROM profile p
+ LEFT JOIN LATERAL (SELECT p.display_name,p.description,p.location FROM profile p
   WHERE r.content_kind='event' AND 'content'=ANY(r.allowed) AND p.entity_id=r.id OFFSET 0) pr ON true
  LEFT JOIN entity parent ON parent.id=r.parent_id AND parent.entity_type='post' AND 'parentPost'=ANY(r.allowed)
 ), reaction_post AS MATERIALIZED (
@@ -274,7 +274,7 @@ SELECT r.id::uuid AS id,r.has_post::boolean AS has_post,COALESCE(r.content_kind:
  COALESCE(r.comments_enabled,false)::boolean AS comments_enabled,
  r.parent_post_id,COALESCE(r.state,'')::text AS post_status,r.published_at,r.updated_at,
  COALESCE(r.link_role,'')::text AS content_link_role,r.starts_at,r.ends_at,r.starts_on,r.ends_on,r.timezone,COALESCE(r.roll_up,false)::boolean AS roll_up,
- COALESCE(r.event_title,'')::text AS event_title,r.event_description,
+ COALESCE(r.event_title,'')::text AS event_title,r.event_description,r.event_location,
  COALESCE((SELECT allowed FROM platform_read_users),false)::boolean AS read_users,
  EXISTS(SELECT FROM platform_read_users)::boolean AS read_users_known,
  item.kind AS item_kind,item.id AS item_id,item.actor AS item_actor,item.value AS item_value,
@@ -366,7 +366,7 @@ WITH input AS MATERIALIZED (
  SELECT r.*,fr.audience AS response_readers,parent.id AS parent_post_id,
   CASE WHEN 'content'=ANY(r.allowed) THEN
    ((SELECT roles FROM post_content_roles))[array_position((SELECT kinds FROM post_content_roles),r.content_kind)] END AS link_role,
-  pr.display_name AS event_title,pr.description AS event_description,
+  pr.display_name AS event_title,pr.description AS event_description,pr.location AS event_location,
   NULL::uuid[] AS contributor_ids,NULL::text[] AS contributor_actor_types,NULL::boolean[] AS contributor_leads,
   NULL::date[] AS contributor_joined,NULL::text[] AS count_types,NULL::bigint[] AS contributor_totals,
   w.post AND r.post_id IS NOT NULL AS has_post,
@@ -375,7 +375,7 @@ WITH input AS MATERIALIZED (
    AND (SELECT allowed FROM platform_read_users),false) AS poll_voter_actors
  FROM want w CROSS JOIN row r
  LEFT JOIN form_readers fr ON fr.entity_id=r.id
- LEFT JOIN LATERAL (SELECT p.display_name,p.description FROM profile p
+ LEFT JOIN LATERAL (SELECT p.display_name,p.description,p.location FROM profile p
   WHERE r.content_kind='event' AND 'content'=ANY(r.allowed) AND p.entity_id=r.id OFFSET 0) pr ON true
  LEFT JOIN entity parent ON parent.id=r.parent_id AND parent.entity_type='post' AND 'parentPost'=ANY(r.allowed)
 ), reaction_post AS MATERIALIZED (
@@ -447,7 +447,7 @@ SELECT r.id::uuid AS id,r.has_post::boolean AS has_post,COALESCE(r.content_kind:
  COALESCE(r.comments_enabled,false)::boolean AS comments_enabled,
  r.parent_post_id,COALESCE(r.state,'')::text AS post_status,r.published_at,r.updated_at,
  COALESCE(r.link_role,'')::text AS content_link_role,r.starts_at,r.ends_at,r.starts_on,r.ends_on,r.timezone,COALESCE(r.roll_up,false)::boolean AS roll_up,
- COALESCE(r.event_title,'')::text AS event_title,r.event_description,
+ COALESCE(r.event_title,'')::text AS event_title,r.event_description,r.event_location,
  COALESCE((SELECT allowed FROM platform_read_users),false)::boolean AS read_users,
  EXISTS(SELECT FROM platform_read_users)::boolean AS read_users_known,
  item.kind AS item_kind,item.id AS item_id,item.actor AS item_actor,item.value AS item_value,
