@@ -98,7 +98,8 @@ type profileAnswer struct {
 type relationTrace struct {
 	postgres.SQLTracer
 	relations     atomic.Int64
-	accountReads  atomic.Int64 // ReadActorAccounts statements run
+	relationArgs  atomic.Pointer[[]any] // the last ActorPlatformFieldRows arguments
+	accountReads  atomic.Int64          // ReadActorAccounts statements run
 	forumReads    atomic.Int64
 	accountOwners atomic.Pointer[[]uuid.UUID]             // the owners the last ReadActorAccounts read
 	accountHosted atomic.Pointer[[]uuid.UUID]             // the owners whose hosted it read
@@ -109,6 +110,7 @@ func (trace *relationTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 	switch pgscope.StatementName(data.SQL) {
 	case "ActorPlatformFieldRows":
 		trace.relations.Add(1)
+		trace.relationArgs.Store(&data.Args)
 	case "ReadSubtreePage":
 		trace.page.Store(&data)
 	case "ReadForumPage":
@@ -501,6 +503,7 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 		answer, relations := f.ask(t, c.viewer, document, map[string]any{"id": c.actor})
 		require.Empty(t, answer.Errors, c.name)
 		require.EqualValues(t, 1, relations, c.name)
+		require.Equal(t, c.viewer == nil, (*f.trace.relationArgs.Load())[3], "%s: signed out, the account privilege is not asked", c.name)
 		require.Equal(t, 3, answer.Extensions.SQL, "%s: SET, the relation rows, the one page", c.name)
 		got := nodeOf[hosted](t, answer).Hosted
 		require.NotNil(t, got, c.name)

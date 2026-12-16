@@ -43,6 +43,7 @@ type MessageSchemaValidator interface {
 type NativeMessageIntent struct {
 	Action        string
 	Body          string
+	TextType      string
 	Format        string
 	FormattedBody string
 	FallingBack   *bool
@@ -54,6 +55,7 @@ type NativeMessageIntent struct {
 	Filename      *string
 	Mentions      *MessageMentions
 	NewMentions   *MessageMentions
+	Extra         map[string]json.RawMessage
 }
 
 type MessageMentions struct {
@@ -80,22 +82,21 @@ func PrepareNativeMessage(in NativeMessageIntent) (string, json.RawMessage, erro
 		name = "text"
 		if in.Action == "edit" {
 			name = "replace"
+			if in.NewMentions != nil {
+				value["new_mentions"] = in.NewMentions
+			}
 		}
 		value["body"] = in.Body
-		if in.Format != "" {
-			value["format"] = in.Format
-		}
-		if in.FormattedBody != "" {
-			value["formatted_body"] = in.FormattedBody
+		for key, set := range map[string]string{"text_type": in.TextType, "format": in.Format, "formatted_body": in.FormattedBody} {
+			if set != "" {
+				value[key] = set
+			}
 		}
 		if in.FallingBack != nil {
 			value["is_falling_back"] = *in.FallingBack
 		}
 		if in.Mentions != nil {
 			value["mentions"] = in.Mentions
-		}
-		if in.Action == "edit" && in.NewMentions != nil {
-			value["new_mentions"] = in.NewMentions
 		}
 		if in.FileID != nil {
 			if err := prepareNativeMedia(in, value); err != nil {
@@ -113,6 +114,9 @@ func PrepareNativeMessage(in NativeMessageIntent) (string, json.RawMessage, erro
 	default:
 		return "", nil, domain.ErrInvalid
 	}
+	if len(in.Extra) > 0 {
+		value["extra"] = in.Extra
+	}
 	payload, err := json.Marshal(value)
 	if err == nil {
 		payload, err = normalizeMessageReferences(payload)
@@ -121,7 +125,7 @@ func PrepareNativeMessage(in NativeMessageIntent) (string, json.RawMessage, erro
 }
 
 func prepareNativeMedia(in NativeMessageIntent, value map[string]any) error {
-	if in.Action != "send" || *in.FileID == uuid.Nil || in.LocatorID == nil || *in.LocatorID == uuid.Nil || in.MediaType == "" || in.Format != "" || in.FormattedBody != "" {
+	if in.Action != "send" || *in.FileID == uuid.Nil || in.LocatorID == nil || *in.LocatorID == uuid.Nil || in.MediaType == "" {
 		return domain.ErrInvalid
 	}
 	value["file_id"], value["locator_id"], value["media_type"] = in.FileID, in.LocatorID, in.MediaType
