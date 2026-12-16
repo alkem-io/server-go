@@ -81,8 +81,9 @@ func TestOIDCLinkedCurrentSignInRunsNoAddedStatement(t *testing.T) {
 	require.Equal(t, linkedSignInStatements, withCapture)
 }
 
-// linkedSignInStatements is a linked, current web sign-in, as measured on develop before the sign-in capture.
-const linkedSignInStatements = 3
+// linkedSignInStatements is a linked, current web sign-in: the client declaration and the admission statement that also
+// reads the address the sign-in compares.
+const linkedSignInStatements = 2
 
 func TestOIDCSignInRefreshesAStaleVerifiedAddress(t *testing.T) {
 	h := newOIDCHarness(t)
