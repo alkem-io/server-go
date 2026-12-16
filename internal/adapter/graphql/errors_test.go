@@ -20,6 +20,8 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	adapter "github.com/alkem-io/server-go/internal/adapter/graphql"
+	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
+	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
 	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
@@ -184,5 +186,29 @@ func TestErrorPresenterHidesRealPostgresFailuresThroughResolvers(t *testing.T) {
 	require.Len(t, entries, 2)
 	for _, entry := range entries {
 		require.Equal(t, requestID.String(), entry.ContextMap()["requestId"])
+	}
+}
+
+// A malformed UUID argument, inline or as a variable, is invalid input, never an internal error (legacy scalar.uuid.ts:28-37).
+func TestMalformedUUIDIsValidation(t *testing.T) {
+	t.Parallel()
+	server := adapter.NewServer(generated.NewExecutableSchema(generated.Config{Directives: resolver.Directives(),
+		Resolvers: &resolver.Resolver{Svc: &app.Services{}}}), true, false)
+	for _, request := range []map[string]any{
+		{"query": `{node(id:"not-a-uuid"){id}}`},
+		{"query": `query($id:UUID!){node(id:$id){id}}`, "variables": map[string]any{"id": "not-a-uuid"}},
+	} {
+		body, err := json.Marshal(request)
+		require.NoError(t, err)
+		post := httptest.NewRequestWithContext(app.WithActor(t.Context(), app.ActorContext{Anonymous: true}), http.MethodPost,
+			"/api/private/graphql", bytes.NewReader(body))
+		post.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, post)
+		var result presentedResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result), response.Body.String())
+		require.Len(t, result.Errors, 1, response.Body.String())
+		require.Equal(t, "VALIDATION", result.Errors[0].Extensions.Code, response.Body.String())
+		require.NotContains(t, result.Errors[0].Message, "not-a-uuid")
 	}
 }

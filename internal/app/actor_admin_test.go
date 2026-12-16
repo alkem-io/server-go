@@ -22,10 +22,15 @@ type directoryRepository struct {
 	after     *ActorAdminCursor
 	first     int
 	listed    int
+	faces     []uuid.UUID
 }
 
 func (r *directoryRepository) ListableActorKinds(context.Context) (map[AuthorizationEntityType]AuthorizationPrivilege, error) {
 	return r.questions, nil
+}
+func (r *directoryRepository) ReadSubtreePage(_ context.Context, query SubtreeQuery, _ *uuid.UUID, _ *string, _ int) (*SubtreeListing, error) {
+	r.faces = append(r.faces, query.Actors...)
+	return &SubtreeListing{Headers: BootDocument{}}, nil
 }
 func (r *directoryRepository) WithReadScope(ctx context.Context, read func(context.Context) error) error {
 	return read(context.WithValue(ctx, directoryScopeKey{}, struct{}{}))
@@ -55,6 +60,7 @@ func TestActorDirectoryUsesCheckedListingResultInReadScope(t *testing.T) {
 	require.Equal(t, 1, repo.listed)
 	require.Len(t, page.Rows, 1)
 	require.Equal(t, id, page.Rows[0].ID)
+	require.Equal(t, []uuid.UUID{id}, repo.faces, "the page's faces are read without admin")
 	require.Nil(t, page.Rows[0].Email)
 	require.Equal(t, 3, page.TotalCount)
 	require.True(t, page.HasNext)
