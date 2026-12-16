@@ -565,7 +565,7 @@ func (m *Manager) Reauthorize(ctx context.Context, id model.DocumentID) error {
 		return nil
 	}
 	var sessions []sessionGrant
-	if ran, err := roomCall(ctx, room, command{kind: cmdSessions, sessions: &sessions}); !ran || err != nil {
+	if err := roomCall(ctx, room, command{kind: cmdSessions, sessions: &sessions}); err != nil {
 		return err
 	}
 
@@ -604,34 +604,34 @@ func (m *Manager) Reauthorize(ctx context.Context, id model.DocumentID) error {
 	if len(revoked) == 0 {
 		return nil
 	}
-	_, err := roomCall(ctx, room, command{kind: cmdForbid, forbid: revoked})
-	return err
+	return roomCall(ctx, room, command{kind: cmdForbid, forbid: revoked})
 }
 
 // roomCall runs one of Reauthorize's commands on the room's loop and waits for
-// it. ran is false with no error when the room is gone (it left Active, or tore
-// down before running the command): there is nothing left to act on. A live room
-// that did not accept the command, or a context that ended before it ran, is an
-// error, so the event is redelivered.
-func roomCall(ctx context.Context, room *Room, cmd command) (ran bool, err error) {
+// it. A room that is gone (it left Active, or tore down before running the
+// command) is no error: there is nothing left to act on, and an unanswered
+// cmdSessions leaves its snapshot empty. A live room that did not accept the
+// command, or a context that ended before it ran, is an error, so the event is
+// redelivered.
+func roomCall(ctx context.Context, room *Room, cmd command) error {
 	done := make(chan error, 1)
 	cmd.done2 = done
 	if !room.enqueueCtx(ctx, cmd) {
 		if !room.lc.is(stateActive) {
-			return false, nil
+			return nil
 		}
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return err
 		}
-		return false, errRoomUnavailable
+		return errRoomUnavailable
 	}
 	select {
 	case err := <-done:
-		return true, err
+		return err
 	case <-room.done:
-		return false, nil
+		return nil
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return ctx.Err()
 	}
 }
 
