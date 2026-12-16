@@ -10,8 +10,8 @@ WITH admitted AS MATERIALIZED (
         AND binding.entity_type='user'::public.authz_entity_type AND binding.binding_state<>'deleted'
         AND (binding.sessions_not_before IS NULL
           OR sqlc.narg(issued_at_seconds)::bigint>floor(EXTRACT(epoch FROM binding.sessions_not_before)))
-        AND (binding.platform_sessions_not_before IS NULL OR sqlc.narg(first_party_authenticated_at)::timestamptz IS NULL
-          OR sqlc.narg(first_party_authenticated_at)::timestamptz>binding.platform_sessions_not_before)
+        AND (binding.platform_sessions_not_before IS NULL
+          OR sqlc.narg(signed_in_at)::timestamptz>binding.platform_sessions_not_before)
     ) THEN sqlc.arg(actor_id)::uuid<>'00000000-0000-0000-0000-000000000008'::uuid
       AND actor_active(sqlc.arg(actor_id)::uuid)
     ELSE false

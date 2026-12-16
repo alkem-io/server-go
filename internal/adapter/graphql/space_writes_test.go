@@ -243,14 +243,11 @@ func TestSetSubspaceDefaultTemplateOverHTTP(t *testing.T) {
 		return f.value(t, `SELECT count(*) FROM template_default WHERE owner_entity_id=$1 AND slot='subspace_default'`, f.space)
 	}
 	f.refused(t, set(f.member, f.space, f.template), "FORBIDDEN")
-	f.refused(t, set(f.admin, f.first, f.template), "VALIDATION") // subspace_default belongs to a top-level space
-	require.Equal(t, "subspace_default", func() string {
-		r := set(f.admin, f.space, f.rootTemplate) // level 0: not a subspace template
-		f.refused(t, r, "DEFAULT_UNAVAILABLE")
-		return r.Errors[0].Extensions.Slot
-	}())
+	f.refused(t, set(f.admin, f.first, f.template), "VALIDATION")         // subspace_default belongs to a top-level space
 	f.refused(t, set(f.admin, f.space, f.foreign), "DEFAULT_UNAVAILABLE") // unreadable to the caller
 	require.EqualValues(t, 0, bound())
+	require.Empty(t, set(f.admin, f.space, f.rootTemplate).Errors) // a level-zero Space template is also eligible
+	require.EqualValues(t, f.rootTemplate.String(), f.value(t, `SELECT template_id::text FROM template_default WHERE owner_entity_id=$1 AND slot='subspace_default'`, f.space))
 	// the bind itself (its HTTP answer: TestSetSubspaceDefaultTemplateAnswersTheBoundTemplateOverHTTP)
 	require.NoError(t, f.writes.SetTemplateDefault(f.as(f.admin), f.space, "subspace_default", nil, &f.template))
 	require.EqualValues(t, 1, bound())

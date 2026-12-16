@@ -228,7 +228,7 @@ func (h *bffHandlers) idTokenHint(w http.ResponseWriter, r *http.Request) {
 	authenticatedAt := time.Unix(cmp.Or(sess.AuthenticatedAt, sess.CreatedAt), 0).UTC()
 	requirement, err := h.secondFactor(r.Context(), app.ActorContext{
 		Requester: sess.ActorID, Effective: sess.ActorID, KratosID: sess.Sub,
-		Authentication: app.SessionInfo{Authenticated: true, AuthenticatedAt: &authenticatedAt, FirstPartyAuthAt: &authenticatedAt,
+		Authentication: app.SessionInfo{Authenticated: true, AuthenticatedAt: &authenticatedAt, SignedInAt: &authenticatedAt,
 			AAL2: sess.AAL2, SecondFactorWays: sess.SecondFactorWays},
 	}, true)
 	switch {

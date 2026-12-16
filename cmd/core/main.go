@@ -92,8 +92,7 @@ func buildIdentityRuntime(ctx context.Context, cfg *config.Config, store *postgr
 	kc := kratos.NewClient(cfg.Identity.KratosAdminURL, cfg.Identity.KratosPublicURL, cfg.Policy.Identity.OIDCProviders...)
 	identitySvc := app.NewLinkedIdentityService(lookups)
 	oidcProvider := &app.OIDCProvider{
-		BFFClientID: app.OAuthClientID(cfg.Identity.OIDC.ClientID),
-		Hydra:       hydra.NewClient(cfg.Identity.HydraAdminURL, cfg.Identity.OIDC.IssuerURL), Sessions: kc, Identities: kc, Identity: identitySvc,
+		Hydra: hydra.NewClient(cfg.Identity.HydraAdminURL, cfg.Identity.OIDC.IssuerURL), Sessions: kc, Identities: kc, Identity: identitySvc,
 		Admission:      store,
 		Clients:        store.OIDCClients(cfg.Identity.OIDCPlaceholders),
 		Devices:        store.DeviceGrants(),
@@ -363,9 +362,8 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 func buildAuthConfig(ctx context.Context, cfg *config.Config, store *postgres.Store, sessionCfg *middleware.SessionConfig) middleware.AuthConfig {
 	actorResolver := &app.ActorResolver{Actors: store}
 	authCfg := middleware.AuthConfig{
-		BFFClientID: app.OAuthClientID(cfg.Identity.OIDC.ClientID),
-		Session:     sessionCfg,
-		Dev:         cfg.NonInteractive,
+		Session: sessionCfg,
+		Dev:     cfg.NonInteractive,
 		Resolve: func(ctx context.Context, actorID, kratosID uuid.UUID) (app.ActorContext, error) {
 			// Return Core's retryable 503 before Traefik's 30-second ForwardAuth timeout.
 			admission, cancel := context.WithTimeout(ctx, 5*time.Second)
