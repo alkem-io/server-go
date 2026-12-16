@@ -124,3 +124,13 @@ func (s *Store) AcceptVCIngestionCompletion(ctx context.Context, result app.VCIn
 		return bound.q.MarkVCKnowledgeIngested(ctx, state.Job.PersonaID)
 	})
 }
+
+func (t *graphCreationTx) ReadKnowledgeAudienceVersion(ctx context.Context, source uuid.UUID) (string, error) {
+	version, err := t.q.ReadKnowledgeAudienceVersion(ctx, source)
+	return version, mapErr(err)
+}
+
+func (t *graphCreationTx) LockKnowledgeAudienceVersion(ctx context.Context, source uuid.UUID) (string, error) {
+	version, err := t.q.LockKnowledgeAudienceVersion(ctx, source)
+	return version, mapErr(err)
+}

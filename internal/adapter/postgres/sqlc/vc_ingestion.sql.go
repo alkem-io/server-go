@@ -49,6 +49,18 @@ func (q *Queries) FinishVCIngestion(ctx context.Context, arg FinishVCIngestionPa
 	return err
 }
 
+const LockKnowledgeAudienceVersion = `-- name: LockKnowledgeAudienceVersion :one
+SELECT xmin::text AS version FROM entity_fact
+WHERE entity_id=$1 AND fact_id='parent_rights_policy' FOR SHARE
+`
+
+func (q *Queries) LockKnowledgeAudienceVersion(ctx context.Context, entityID uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, LockKnowledgeAudienceVersion, entityID)
+	var version string
+	err := row.Scan(&version)
+	return version, err
+}
+
 const LockVCIngestionAgent = `-- name: LockVCIngestionAgent :one
 SELECT id FROM agent WHERE id=$1 AND entity_type='virtual_contributor' FOR UPDATE
 `
@@ -70,6 +82,19 @@ UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM marked)
 func (q *Queries) MarkVCKnowledgeIngested(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, MarkVCKnowledgeIngested, id)
 	return err
+}
+
+const ReadKnowledgeAudienceVersion = `-- name: ReadKnowledgeAudienceVersion :one
+SELECT xmin::text AS version FROM entity_fact
+WHERE entity_id=$1 AND fact_id='parent_rights_policy'
+`
+
+// A short-lived opaque marker, never an access verdict or persisted job input.
+func (q *Queries) ReadKnowledgeAudienceVersion(ctx context.Context, entityID uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, ReadKnowledgeAudienceVersion, entityID)
+	var version string
+	err := row.Scan(&version)
+	return version, err
 }
 
 const ReadVCIngestion = `-- name: ReadVCIngestion :one

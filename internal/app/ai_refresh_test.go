@@ -19,6 +19,7 @@ type refreshRepository struct {
 	persona               AgentPersona
 	sourceType            entity.Type
 	managerErr, sourceErr error
+	audienceVersion       string
 	queued                int
 	held                  bool
 	calls                 []string
@@ -78,6 +79,7 @@ type refreshPostReader struct {
 	t      *testing.T
 	err    error
 	change func()
+	reads  int
 }
 
 func (r *refreshPostReader) WithReadScope(ctx context.Context, fn func(context.Context) error) error {
@@ -85,6 +87,7 @@ func (r *refreshPostReader) WithReadScope(ctx context.Context, fn func(context.C
 	return fn(ctx)
 }
 func (r *refreshPostReader) ReadPosts(ctx context.Context, actor uuid.UUID, requests []PostReadRequest) ([]PostPage, error) {
+	r.reads++
 	r.repo.calls = append(r.repo.calls, "public")
 	require.Equal(r.t, ActorContext{Requester: entity.AnonymousActorID, Effective: entity.AnonymousActorID, Anonymous: true}, ActorFrom(ctx))
 	require.Equal(r.t, entity.AnonymousActorID, actor)
@@ -93,10 +96,11 @@ func (r *refreshPostReader) ReadPosts(ctx context.Context, actor uuid.UUID, requ
 	require.Equal(r.t, PostFilter{Parent: &r.repo.source, Order: "MANUAL"}, req.PostFilter)
 	require.Equal(r.t, 1, req.First)
 	require.Equal(r.t, PostReadFields{ParentOnly: true, Selected: []string{}}, req.Fields)
+	err := r.err
 	if r.change != nil {
 		r.change()
 	}
-	return []PostPage{{Key: req.Key, Parent: req.Parent, Readable: true}}, r.err
+	return []PostPage{{Key: req.Key, Parent: req.Parent, Readable: true}}, err
 }
 
 func TestVCKnowledgeRefreshPublicAdmission(t *testing.T) {
@@ -166,6 +170,58 @@ func TestVCKnowledgeRefreshPublicAdmission(t *testing.T) {
 			}
 			require.Equal(t, tc.queued, r.queued)
 			require.Equal(t, tc.wantCalls, r.calls)
+		})
+	}
+}
+
+func (r *refreshRepository) ReadKnowledgeAudienceVersion(context.Context, uuid.UUID) (string, error) {
+	return r.audienceVersion, nil
+}
+
+func (r *refreshRepository) LockKnowledgeAudienceVersion(context.Context, uuid.UUID) (string, error) {
+	return r.audienceVersion, nil
+}
+
+func TestVCKnowledgeRefreshAudienceChangedAfterPublicRead(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		retryErr      error
+		keepsChanging bool
+		wantErr       error
+		queued        int
+	}{
+		{name: "became restricted", retryErr: domain.ErrForbidden, wantErr: domain.ErrInvalid},
+		{name: "still publicly readable", queued: 1},
+		{name: "retry dependency failure", retryErr: domain.ErrUnavailable, wantErr: domain.ErrUnavailable},
+		{name: "audience keeps changing", keepsChanging: true, wantErr: domain.ErrConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &refreshRepository{agent: uuid.New(), source: uuid.New(), sourceType: entity.TypeSpace, audienceVersion: "before"}
+			r.persona = AgentPersona{ID: uuid.New(), Kind: "vc", Engine: "expert", Knowledge: &r.source}
+			posts := &refreshPostReader{repo: r, t: t}
+			reads := 0
+			posts.change = func() {
+				reads++
+				r.audienceVersion = fmt.Sprint(reads)
+				if !tc.keepsChanging {
+					posts.change = nil
+				}
+				posts.err = tc.retryErr
+			}
+			s := Creation{Repo: r, Posts: &PostService{Repository: posts}}
+			err := s.UpdateContributor(t.Context(), AgentWrite{ID: r.agent, RefreshKnowledge: true})
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tc.wantErr)
+			}
+			if errors.Is(tc.wantErr, domain.ErrInvalid) {
+				var validation *ValidationError
+				require.ErrorAs(t, err, &validation)
+				require.Equal(t, "KNOWLEDGE_REFRESH_PUBLIC_SPACE_REQUIRED", validation.Code)
+			}
+			require.Equal(t, tc.queued, r.queued)
+			require.Equal(t, 2, posts.reads, "retry must obtain a fresh anonymous verdict and stay bounded")
 		})
 	}
 }

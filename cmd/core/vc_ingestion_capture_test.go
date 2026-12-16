@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -39,7 +40,7 @@ func (tr *ingestionCaptureTrace) TraceQueryStart(ctx context.Context, conn *pgx.
 	}
 	if queries, ok := ctx.Value(ingestionQueriesKey{}).(*[]pgx.TraceQueryStartData); ok {
 		switch pgscope.StatementName(data.SQL) {
-		case "ReadPostCaptureKeys", "ReadManualPostFeed", "ReadPosts":
+		case "ReadPostCaptureKeys", "ReadManualPostFeed", "ReadPosts", "ReadSpaceCaptureKeys":
 			data.Args = slices.Clone(data.Args)
 			for i, arg := range data.Args {
 				if ids, ok := arg.([]uuid.UUID); ok {
@@ -485,13 +486,15 @@ func TestVCKnowledgeCaptureExactTextBudget(t *testing.T) {
 
 type ingestionSpaceWork struct {
 	app.SubtreeRepository
+	app.VCIngestionRepository
 	pages, rows, metadata int
+	keys                  int
 	visited               map[uuid.UUID]bool
 }
 
 func (r *ingestionSpaceWork) ReadSubtreePage(ctx context.Context, q app.SubtreeQuery, after *uuid.UUID, order *string, first int) (*app.SubtreeListing, error) {
 	page, err := r.SubtreeRepository.ReadSubtreePage(ctx, q, after, order, first)
-	if err == nil && q.Root != uuid.Nil && q.ProfileByteLimit > 0 {
+	if err == nil && q.ProfileByteLimit > 0 {
 		r.pages++
 		r.rows += len(page.Rows)
 		for _, id := range page.Rows {
@@ -502,6 +505,17 @@ func (r *ingestionSpaceWork) ReadSubtreePage(ctx context.Context, q app.SubtreeQ
 		}
 	}
 	return page, err
+}
+
+func (r *ingestionSpaceWork) ReadCaptureSpaceKeys(ctx context.Context, parents []uuid.UUID, maxKeys int) ([]uuid.UUID, error) {
+	keys, err := r.VCIngestionRepository.ReadCaptureSpaceKeys(ctx, parents, maxKeys)
+	if err == nil {
+		r.keys++
+		for _, id := range keys {
+			r.visited[id] = true
+		}
+	}
+	return keys, err
 }
 
 func TestVCKnowledgeCaptureBoundsMetadataDescendants(t *testing.T) {
@@ -528,17 +542,20 @@ func TestVCKnowledgeCaptureBoundsMetadataDescendants(t *testing.T) {
 	agent := ingestionAgent(t, f, "expert", "space", &root)
 	service := f.services.vcIngestions
 	reader := *service.Reader
-	work := &ingestionSpaceWork{SubtreeRepository: reader.Repository, visited: map[uuid.UUID]bool{}}
+	work := &ingestionSpaceWork{SubtreeRepository: reader.Repository, VCIngestionRepository: service.Repository, visited: map[uuid.UUID]bool{}}
 	reader.Repository = work
 	service.Reader = &reader
+	service.Repository = work
 
 	previous := ingestionRefresh(t, f, agent)[0]
 	input, err := service.Input(t.Context(), previous)
 	require.NoError(t, err)
 	require.Len(t, input.Documents, 4)
-	require.Equal(t, 4, work.pages)
+	require.Equal(t, 3, work.pages)
+	require.Equal(t, 2, work.keys)
+	require.Equal(t, 1000, work.rows, "each profile is read at most once")
 	require.Equal(t, 996, work.metadata)
-	require.Len(t, work.visited, 1000, "a child read again as a page root must only be charged once")
+	require.Len(t, work.visited, 1000, "all candidate keys share the node budget")
 	require.NoError(t, service.Complete(t.Context(), app.VCIngestionCompletion{VCIngestionRef: previous, Version: 1}))
 	stamp := ingestionStamp(t, f, agent)
 	require.NotNil(t, stamp)
@@ -546,14 +563,15 @@ func TestVCKnowledgeCaptureBoundsMetadataDescendants(t *testing.T) {
 	insert(1)
 	ref := ingestionRefresh(t, f, agent)[0]
 	trace.keys.Store(0)
-	*work = ingestionSpaceWork{SubtreeRepository: work.SubtreeRepository, visited: map[uuid.UUID]bool{}}
+	*work = ingestionSpaceWork{SubtreeRepository: work.SubtreeRepository, VCIngestionRepository: work.VCIngestionRepository, visited: map[uuid.UUID]bool{}}
 	next, err := service.Input(t.Context(), ref)
 	require.ErrorIs(t, err, domain.ErrNotFound, "one additional metadata-only candidate exceeds the work limit")
 	require.Empty(t, next.Documents)
-	require.Equal(t, 4, work.pages)
+	require.Equal(t, 2, work.pages)
+	require.Equal(t, 2, work.keys)
 	require.Len(t, work.visited, 1001, "stop on the first additional key")
-	require.Equal(t, 1004, work.rows, "the three page roots are read twice")
-	require.Equal(t, 997, work.metadata)
+	require.Equal(t, 4, work.rows, "overflow stops before loading the excessive frontier")
+	require.Zero(t, work.metadata)
 	require.Zero(t, trace.keys.Load(), "space overflow must stop before reading posts")
 	var status string
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT status FROM ai_invocation WHERE id=$1`, ref.InvocationID).Scan(&status))
@@ -561,7 +579,105 @@ func TestVCKnowledgeCaptureBoundsMetadataDescendants(t *testing.T) {
 	require.Equal(t, stamp, ingestionStamp(t, f, agent))
 	_, err = service.Input(t.Context(), ref)
 	require.ErrorIs(t, err, domain.ErrNotFound)
-	require.Equal(t, 4, work.pages, "a closed attempt cannot repeat the walk")
+	require.Equal(t, 2, work.pages, "a closed attempt cannot repeat the walk")
 	require.NoError(t, service.Complete(t.Context(), app.VCIngestionCompletion{VCIngestionRef: ref, Version: 1}))
 	require.Equal(t, stamp, ingestionStamp(t, f, agent), "late success cannot move the completion clock")
+}
+
+func TestVCKnowledgeCapturePagesShallowSpaces(t *testing.T) {
+	trace := new(ingestionCaptureTrace)
+	f := newDocumentFixture(t, trace)
+	var root uuid.UUID
+	const settings = `{"allow_subspaces":true,"allow_callouts":true,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}`
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph(platform_id(),'source-'||gen_random_uuid(),'Public root',
+     $1::jsonb,(SELECT id FROM entity WHERE parent_id=$2 AND entity_type='account'),$2)`, settings, f.admin).Scan(&root))
+	agent := ingestionAgent(t, f, "expert", "space", &root)
+	service := f.services.vcIngestions
+	reader := *service.Reader
+	work := &ingestionSpaceWork{SubtreeRepository: reader.Repository, VCIngestionRepository: service.Repository, visited: map[uuid.UUID]bool{}}
+	reader.Repository = work
+	service.Reader = &reader
+	service.Repository = work
+	insert := func(n int) {
+		t.Helper()
+		_, err := f.pool.Exec(t.Context(), `SELECT create_space_graph($1,'leaf-'||gen_random_uuid(),'Public child',
+     $3::jsonb,NULL,$2) FROM generate_series(1,$4::int)`, root, f.admin, settings, n)
+		require.NoError(t, err)
+	}
+	insert(500)
+	previous := ingestionRefresh(t, f, agent)[0]
+	input, err := service.Input(t.Context(), previous)
+	require.NoError(t, err, "root plus 500 empty direct children fits the shared budget")
+	require.Len(t, input.Documents, 501)
+	require.Len(t, work.visited, 501)
+	require.Equal(t, 2, work.pages, "one root read and one batched child profile read")
+	require.Equal(t, 2, work.keys, "discover children and check all empty branches together")
+	require.NotEmpty(t, input.KnowledgeRevision)
+	require.NoError(t, service.Complete(t.Context(), app.VCIngestionCompletion{VCIngestionRef: previous, Version: 1}))
+
+	insert(499)
+	ref := ingestionRefresh(t, f, agent)[0]
+	*work = ingestionSpaceWork{SubtreeRepository: work.SubtreeRepository, VCIngestionRepository: work.VCIngestionRepository, visited: map[uuid.UUID]bool{}}
+	trace.keys.Store(0)
+	full, err := service.Input(t.Context(), ref)
+	require.NoError(t, err, "root plus 999 empty direct children uses exactly 1,000 candidates")
+	require.Len(t, full.Documents, 1000)
+	require.Len(t, work.visited, 1000)
+	require.Equal(t, 2, work.pages)
+	require.Equal(t, 2, work.keys)
+	require.Equal(t, 1000, work.rows, "materialize each profile once")
+	require.NotEqual(t, input.KnowledgeRevision, full.KnowledgeRevision)
+	require.EqualValues(t, 1, trace.keys.Load(), "empty post feeds are checked together even with no remaining candidate budget")
+	seen := make(map[uuid.UUID]bool, len(full.Documents))
+	for _, document := range full.Documents {
+		require.False(t, seen[document.ID], "frontiers cannot duplicate documents")
+		seen[document.ID] = true
+		require.Equal(t, "space", document.Type)
+	}
+	require.NoError(t, service.Complete(t.Context(), app.VCIngestionCompletion{VCIngestionRef: ref, Version: 1}))
+	stamp := ingestionStamp(t, f, agent)
+	require.NotNil(t, stamp)
+
+	room := convRoom(t, f.pool, f.member, f.admin, false)
+	_, err = f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, agent, room)
+	require.NoError(t, err)
+	invocations := f.services.vcInvocations
+	invocations.Ingestions = &service
+	question := convImportedText(t, f.pool, room, f.member, 1, "What does the source say?")
+	payload, err := json.Marshal(app.VCMessageFact{RoomID: room, MessageID: question, Operation: "sent", MentionedActorIDs: []uuid.UUID{agent}})
+	require.NoError(t, err)
+	require.NoError(t, invocations.Handle(t.Context(), app.OutboxMessage{Payload: payload, CreatedAt: time.Now()}))
+	questionRef := app.VCInvocationRef{InvocationID: app.VCInvocationID(question, agent), MessageID: question}
+	for range 2 {
+		*work = ingestionSpaceWork{SubtreeRepository: work.SubtreeRepository, VCIngestionRepository: work.VCIngestionRepository, visited: map[uuid.UUID]bool{}}
+		trace.keys.Store(0)
+		admitted, err := invocations.Input(t.Context(), questionRef)
+		require.NoError(t, err)
+		require.Equal(t, full.KnowledgeRevision, admitted.KnowledgeRevision)
+		require.Equal(t, 2, work.pages, "linked questions and retries materialize the snapshot in batches")
+		require.Equal(t, 2, work.keys)
+		require.Equal(t, 1000, work.rows)
+		require.EqualValues(t, 1, trace.keys.Load())
+	}
+
+	insert(2)
+	overflow := ingestionRefresh(t, f, agent)[0]
+	*work = ingestionSpaceWork{SubtreeRepository: work.SubtreeRepository, VCIngestionRepository: work.VCIngestionRepository, visited: map[uuid.UUID]bool{}}
+	trace.keys.Store(0)
+	queries := []pgx.TraceQueryStartData{}
+	captureCtx := context.WithValue(t.Context(), ingestionQueriesKey{}, &queries)
+	next, err := service.Input(captureCtx, overflow)
+	require.ErrorIs(t, err, domain.ErrNotFound)
+	require.Empty(t, next.Documents)
+	require.Len(t, work.visited, 1001, "probe only the first excessive candidate")
+	require.Equal(t, 1, work.pages, "refuse overflow before loading child profiles")
+	require.Equal(t, 1, work.keys)
+	require.Len(t, queries, 1, "overflow only reads the bounded space keys")
+	_, entityWork, _ := measureIngestionPostWork(t, f, queries)
+	require.LessOrEqual(t, entityWork, float64(1000), "candidate scan includes only the one-key lookahead")
+	require.Zero(t, trace.keys.Load(), "space overflow stops before post capture")
+	var status string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT status FROM ai_invocation WHERE id=$1`, overflow.InvocationID).Scan(&status))
+	require.Equal(t, "failed", status)
+	require.Equal(t, stamp, ingestionStamp(t, f, agent))
 }

@@ -45,6 +45,8 @@ type agentWriteRows interface {
 	AgentEngineEnabled(context.Context, string) (bool, error)
 	UpdateContributor(context.Context, AgentWrite) error
 	QueueAgentKnowledge(context.Context, uuid.UUID, VCIngestionJob) error
+	ReadKnowledgeAudienceVersion(context.Context, uuid.UUID) (string, error)
+	LockKnowledgeAudienceVersion(context.Context, uuid.UUID) (string, error)
 }
 
 func (s Creation) UpdateContributor(ctx context.Context, input AgentWrite) error {
