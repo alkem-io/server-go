@@ -129,7 +129,7 @@ WITH admitted AS MATERIALIZED (
         AND binding.entity_type='user'::public.authz_entity_type AND binding.binding_state<>'deleted'
         AND (binding.sessions_not_before IS NULL
           OR $5::bigint>floor(EXTRACT(epoch FROM binding.sessions_not_before)))
-        AND (binding.platform_sessions_not_before IS NULL OR $6::timestamptz IS NULL
+        AND (binding.platform_sessions_not_before IS NULL
           OR $6::timestamptz>binding.platform_sessions_not_before)
     ) THEN $2::uuid<>'00000000-0000-0000-0000-000000000008'::uuid
       AND actor_active($2::uuid)
@@ -165,13 +165,13 @@ FROM admitted a LEFT JOIN rules r ON true
 `
 
 type ReadActorAdmissionParams struct {
-	PlatformID                uuid.UUID
-	ActorID                   uuid.UUID
-	VerifyActor               bool
-	AuthenticationID          *uuid.UUID
-	IssuedAtSeconds           *int64
-	FirstPartyAuthenticatedAt *time.Time
-	ReadRules                 bool
+	PlatformID       uuid.UUID
+	ActorID          uuid.UUID
+	VerifyActor      bool
+	AuthenticationID *uuid.UUID
+	IssuedAtSeconds  *int64
+	SignedInAt       *time.Time
+	ReadRules        bool
 }
 
 type ReadActorAdmissionRow struct {
@@ -189,7 +189,7 @@ func (q *Queries) ReadActorAdmission(ctx context.Context, arg ReadActorAdmission
 		arg.VerifyActor,
 		arg.AuthenticationID,
 		arg.IssuedAtSeconds,
-		arg.FirstPartyAuthenticatedAt,
+		arg.SignedInAt,
 		arg.ReadRules,
 	)
 	if err != nil {

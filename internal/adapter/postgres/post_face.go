@@ -366,6 +366,7 @@ func assemblePostContent(row *sqlc.ReadPostFaceRow, source app.PostFaceRow, item
 		if item := firstFaceItem(items["event_type"]); item != nil {
 			event.Type = item.ItemValue
 		}
+		event.Location = app.EventLocation(row.EventLocation)
 		return event, nil
 	}
 	return nil, nil

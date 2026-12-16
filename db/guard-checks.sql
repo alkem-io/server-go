@@ -3081,25 +3081,27 @@ BEGIN
   EXCEPTION WHEN foreign_key_violation THEN RAISE NOTICE 'ok template_default_requires_stage'; END;
   copy_catalog:=create_entity_with_profile('template',s,NULL,'Level probe',p_created_by=>'00000000-0000-0000-0000-00000000000b'); -- required creator
   INSERT INTO template(id,kind,settings) VALUES(copy_catalog,'space','{"level":0}');
-  BEGIN INSERT INTO template_default(owner_entity_id,slot,template_id) VALUES(s,'subspace_default',copy_catalog);
-    RAISE EXCEPTION 'level-zero subspace default accepted';
+  INSERT INTO template_default(owner_entity_id,slot,template_id) VALUES(s,'subspace_default',copy_catalog);
+  RAISE NOTICE 'ok template_default_subspace_level_zero';
+  BEGIN INSERT INTO template_default(owner_entity_id,slot,template_id) VALUES(platform_id(),'space_l0',t);
+    RAISE EXCEPTION 'level-one root default accepted';
   EXCEPTION WHEN SQLSTATE 'AKM06' THEN RAISE NOTICE 'ok template_default_level'; END;
+  INSERT INTO template_default(owner_entity_id,slot,template_id) VALUES(platform_id(),'space_l0',copy_catalog);
+  BEGIN UPDATE template SET settings='{"level":1}' WHERE id=copy_catalog;
+    RAISE EXCEPTION 'bound root default changed level';
+  EXCEPTION WHEN SQLSTATE 'AKM06' THEN RAISE NOTICE 'ok template_default_level_drift'; END;
+  DELETE FROM template_default WHERE owner_entity_id=platform_id() AND slot='space_l0';
   UPDATE template SET settings='{}' WHERE id=copy_catalog;
-  BEGIN INSERT INTO template_default(owner_entity_id,slot,template_id) VALUES(s,'subspace_default',copy_catalog);
-    RAISE EXCEPTION 'missing-level subspace default accepted';
+  BEGIN INSERT INTO template_default(owner_entity_id,slot,template_id) VALUES(platform_id(),'space_l0',copy_catalog);
+    RAISE EXCEPTION 'missing-level root default accepted';
   EXCEPTION WHEN SQLSTATE 'AKM06' THEN RAISE NOTICE 'ok template_default_level_missing'; END;
   UPDATE template SET settings='{"level":2}' WHERE id=copy_catalog;
-  BEGIN INSERT INTO template_default(owner_entity_id,slot,template_id) VALUES(s,'subspace_default',copy_catalog);
-    RAISE EXCEPTION 'level-two subspace default accepted';
+  BEGIN INSERT INTO template_default(owner_entity_id,slot,template_id) VALUES(platform_id(),'space_l0',copy_catalog);
+    RAISE EXCEPTION 'level-two root default accepted';
   EXCEPTION WHEN SQLSTATE 'AKM06' THEN RAISE NOTICE 'ok template_default_level_high'; END;
-  UPDATE template SET settings='{"level":1}' WHERE id=copy_catalog;
-  INSERT INTO template_default(owner_entity_id,slot,template_id) VALUES(s,'subspace_default',copy_catalog);
   BEGIN UPDATE template SET kind='post' WHERE id=copy_catalog;
     RAISE EXCEPTION 'bound empty catalog changed kind';
   EXCEPTION WHEN SQLSTATE 'AKM06' THEN RAISE NOTICE 'ok template_default_kind_drift'; END;
-  BEGIN UPDATE template SET settings='{"level":0}' WHERE id=copy_catalog;
-    RAISE EXCEPTION 'bound catalog changed level';
-  EXCEPTION WHEN SQLSTATE 'AKM06' THEN RAISE NOTICE 'ok template_default_level_drift'; END;
   DELETE FROM template_default WHERE template_id=copy_catalog;
 
   INSERT INTO template_default(owner_entity_id,slot,template_id) VALUES(s,'subspace_default',t);
