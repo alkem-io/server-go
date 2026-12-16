@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/google/uuid"
@@ -35,6 +36,7 @@ type SendMessageInput struct {
 	Format        string
 	FormattedBody string
 	Mentions      *MessageMentions
+	Extra         map[string]json.RawMessage // content keys Core does not read, kept as the client sent them
 	Attachment    *SendMessageAttachment
 	ReplyTo       *uuid.UUID
 	ThreadRoot    *uuid.UUID
@@ -51,6 +53,7 @@ type EditMessageInput struct {
 	FormattedBody string
 	Mentions      *MessageMentions
 	NewMentions   *MessageMentions
+	Extra         map[string]json.RawMessage
 	TransactionID string
 }
 
@@ -58,6 +61,7 @@ type AddReactionInput struct {
 	RoomID        uuid.UUID
 	MessageID     uuid.UUID
 	Key           string
+	Extra         map[string]json.RawMessage
 	TransactionID string
 }
 
