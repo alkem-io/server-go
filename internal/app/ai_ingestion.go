@@ -180,6 +180,7 @@ type VCIngestionState struct {
 }
 
 type VCIngestionRepository interface {
+	ReadCaptureSpaceKeys(context.Context, []uuid.UUID, int) ([]uuid.UUID, error)
 	ReadCapturePosts(context.Context, []uuid.UUID, int, *int) ([]PostPage, error)
 	ReadVCIngestion(context.Context, VCIngestionRef) (VCIngestionState, error)
 	StartVCIngestion(context.Context, VCIngestionRef, VCIngestionJob) error
