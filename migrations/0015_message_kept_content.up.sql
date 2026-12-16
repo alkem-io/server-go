@@ -9,3 +9,6 @@ WHERE namespace='native' AND kind='message' AND name IN ('text','media','replace
 UPDATE public.attribute_type
 SET value_schema=jsonb_set(value_schema,'{properties}',value_schema->'properties'||'{"format":{"enum":["plain","html"]},"formatted_body":{"type":"string"}}')
 WHERE namespace='native' AND kind='message' AND name='media';
+-- Element sends /me as m.emote and bots send m.notice: a text message keeps that type, m.text being none.
+UPDATE public.attribute_type SET value_schema=jsonb_set(value_schema,'{properties,text_type}','{"enum":["emote","notice"]}')
+WHERE namespace='native' AND kind='message' AND name IN ('text','replace');

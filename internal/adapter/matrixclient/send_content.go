@@ -83,8 +83,11 @@ func (h *SendHandler) sendEvent(ctx context.Context, room uuid.UUID, eventType, 
 	}
 }
 
+// textTypes are the text msgtypes Core stores, by wire name; m.text is stored as none. Element sends m.emote for /me.
+var textTypes = map[string]string{"m.text": "", "m.emote": "emote", "m.notice": "notice"}
+
 func (h *SendHandler) sendText(ctx context.Context, room uuid.UUID, txn string, content sendContent, fields map[string]json.RawMessage, relation sendRelation, relationFields map[string]json.RawMessage) (app.MessageWriteResult, error) {
-	if content.MsgType != "m.text" {
+	if _, text := textTypes[content.MsgType]; !text {
 		return h.sendMedia(ctx, room, txn, content, fields, relation, relationFields)
 	}
 	format, err := textFormat(content, fields)
@@ -101,7 +104,7 @@ func (h *SendHandler) sendText(ctx context.Context, room uuid.UUID, txn string, 
 	if content.NewContent != nil {
 		return app.MessageWriteResult{}, InvalidParam("unsupported message relation")
 	}
-	in := app.SendMessageInput{RoomID: room, Body: content.Body, Format: format, FormattedBody: content.FormattedBody, Mentions: mentions, Extra: content.Extra, TransactionID: txn}
+	in := app.SendMessageInput{RoomID: room, Body: content.Body, TextType: textTypes[content.MsgType], Format: format, FormattedBody: content.FormattedBody, Mentions: mentions, Extra: content.Extra, TransactionID: txn}
 	if err := decodeMessageRelation(&in, relation, relationFields); err != nil {
 		return app.MessageWriteResult{}, err
 	}
@@ -221,7 +224,7 @@ func replyTarget(raw json.RawMessage) (*uuid.UUID, error) {
 }
 
 func textFormat(content sendContent, fields map[string]json.RawMessage) (string, error) {
-	if content.MsgType != "m.text" || content.URL != nil || content.Info != nil {
+	if _, text := textTypes[content.MsgType]; !text || content.URL != nil || content.Info != nil {
 		return "", InvalidParam("unsupported message content")
 	}
 	return bodyFormat(content, fields)
@@ -262,7 +265,7 @@ func (h *SendHandler) editText(ctx context.Context, room uuid.UUID, txn string, 
 		return app.MessageWriteResult{}, err
 	}
 	// Matrix replacements preserve the original relation; m.new_content.m.relates_to is ignored (CS §Applying m.new_content).
-	return h.Messages.Edit(ctx, app.EditMessageInput{RoomID: room, MessageID: target, Body: replacement.Body, Format: format, FormattedBody: replacement.FormattedBody, Mentions: mentions, NewMentions: newMentions, Extra: replacement.Extra, TransactionID: txn})
+	return h.Messages.Edit(ctx, app.EditMessageInput{RoomID: room, MessageID: target, Body: replacement.Body, TextType: textTypes[replacement.MsgType], Format: format, FormattedBody: replacement.FormattedBody, Mentions: mentions, NewMentions: newMentions, Extra: replacement.Extra, TransactionID: txn})
 }
 
 func (h *SendHandler) mentions(raw json.RawMessage) (*app.MessageMentions, error) {

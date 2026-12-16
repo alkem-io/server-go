@@ -687,6 +687,26 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		var reacted map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(request(t, "GET", path+"/event/"+url.PathEscape(reaction), "", memberCookie, http.StatusOK)["content"], &reacted))
 		require.JSONEq(t, `":party:"`, string(reacted["com.beeper.reaction.shortcode"]))
+		// Element sends /me as m.emote, its edit included; bots send m.notice.
+		emote := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/emote", `{"msgtype":"m.emote","body":"waves","m.mentions":{}}`, memberCookie, http.StatusOK)["event_id"])
+		notice := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/notice", `{"msgtype":"m.notice","body":"Build passed"}`, memberCookie, http.StatusOK)["event_id"])
+		emoteEdit := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/emote-edit", fmt.Sprintf(`{"msgtype":"m.emote","body":"* waves again","m.new_content":{"msgtype":"m.emote","body":"waves again","m.mentions":{}},"m.mentions":{},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, emote), memberCookie, http.StatusOK)["event_id"])
+		msgtype := func(event string) (string, string) {
+			var typed struct {
+				MsgType    string `json:"msgtype"`
+				NewContent struct {
+					MsgType string `json:"msgtype"`
+				} `json:"m.new_content"`
+			}
+			require.NoError(t, json.Unmarshal(request(t, "GET", path+"/event/"+url.PathEscape(event), "", peerCookie, http.StatusOK)["content"], &typed))
+			return typed.MsgType, typed.NewContent.MsgType
+		}
+		got, _ := msgtype(emote)
+		require.Equal(t, "m.emote", got)
+		got, _ = msgtype(notice)
+		require.Equal(t, "m.notice", got)
+		got, replaced := msgtype(emoteEdit)
+		require.Equal(t, [2]string{"m.emote", "m.emote"}, [2]string{got, replaced})
 	})
 
 	t.Run("redaction keeps the room summary current", func(t *testing.T) {

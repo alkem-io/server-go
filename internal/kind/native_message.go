@@ -43,6 +43,7 @@ type MessageSchemaValidator interface {
 type NativeMessageIntent struct {
 	Action        string
 	Body          string
+	TextType      string
 	Format        string
 	FormattedBody string
 	FallingBack   *bool
@@ -86,11 +87,10 @@ func PrepareNativeMessage(in NativeMessageIntent) (string, json.RawMessage, erro
 			}
 		}
 		value["body"] = in.Body
-		if in.Format != "" {
-			value["format"] = in.Format
-		}
-		if in.FormattedBody != "" {
-			value["formatted_body"] = in.FormattedBody
+		for key, set := range map[string]string{"text_type": in.TextType, "format": in.Format, "formatted_body": in.FormattedBody} {
+			if set != "" {
+				value[key] = set
+			}
 		}
 		if in.FallingBack != nil {
 			value["is_falling_back"] = *in.FallingBack

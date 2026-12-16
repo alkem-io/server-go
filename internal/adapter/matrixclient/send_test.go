@@ -203,6 +203,28 @@ func TestSendKeepsContentKeysCoreDoesNotRead(t *testing.T) {
 	}
 }
 
+// Element sends /me as m.emote, its edit included; bots send m.notice. Each is a text message that keeps its type.
+func TestSendKeepsTextMessageTypes(t *testing.T) {
+	room, target := uuid.New(), uuid.New()
+	h, _, m, router := sendRouter()
+	for body, want := range map[string]string{
+		`{"msgtype":"m.emote","body":"waves","m.mentions":{}}`: "emote",
+		`{"msgtype":"m.notice","body":"Build passed"}`:         "notice",
+		fmt.Sprintf(`{"msgtype":"m.emote","body":"* waves again","m.new_content":{"msgtype":"m.emote","body":"waves again","m.mentions":{}},"m.mentions":{},"m.relates_to":{"rel_type":"m.replace","event_id":"$%s"}}`, target): "emote",
+	} {
+		m.inputs = nil
+		w := putMessage(router, h.IDs.Room(room)+"/send/m.room.message/txn", body)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.Len(t, m.inputs, 1)
+		switch in := m.inputs[0].(type) {
+		case app.SendMessageInput:
+			assert.Equal(t, want, in.TextType, body)
+		case app.EditMessageInput:
+			assert.Equal(t, want, in.TextType, body)
+		}
+	}
+}
+
 func TestSendRejectsMalformedOrUnsupportedContentBeforeWrite(t *testing.T) {
 	target := "$" + uuid.NewString()
 	for _, tc := range []struct {

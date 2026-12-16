@@ -33,6 +33,7 @@ type MessageMediaAssertions struct {
 type SendMessageInput struct {
 	RoomID        uuid.UUID
 	Body          string
+	TextType      string // "" for m.text, "emote" or "notice"
 	Format        string
 	FormattedBody string
 	Mentions      *MessageMentions
@@ -49,6 +50,7 @@ type EditMessageInput struct {
 	RoomID        uuid.UUID
 	MessageID     uuid.UUID
 	Body          string
+	TextType      string
 	Format        string
 	FormattedBody string
 	Mentions      *MessageMentions

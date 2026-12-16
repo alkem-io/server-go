@@ -56,7 +56,7 @@ func prepareRoomMessage(command app.NativeMessageCommand) (nativeRoomMessage, er
 		}
 		out = nativeRoomMessage{
 			room: in.RoomID, transaction: in.TransactionID, path: "send/m.room.message",
-			intent: kind.NativeMessageIntent{Action: "send", Body: in.Body, Format: in.Format, FormattedBody: in.FormattedBody,
+			intent: kind.NativeMessageIntent{Action: "send", Body: in.Body, TextType: in.TextType, Format: in.Format, FormattedBody: in.FormattedBody,
 				Mentions: in.Mentions, FallingBack: in.FallingBack, Extra: in.Extra},
 			target: in.ReplyTo, root: in.ThreadRoot, privilege: sqlc.AuthzPrivilegeCREATEMESSAGE,
 			attachment: in.Attachment,
@@ -72,7 +72,7 @@ func prepareRoomMessage(command app.NativeMessageCommand) (nativeRoomMessage, er
 		in := command.Edit
 		out = nativeRoomMessage{
 			room: in.RoomID, transaction: in.TransactionID, path: "send/m.room.message",
-			intent: kind.NativeMessageIntent{Action: "edit", Body: in.Body, Format: in.Format, FormattedBody: in.FormattedBody,
+			intent: kind.NativeMessageIntent{Action: "edit", Body: in.Body, TextType: in.TextType, Format: in.Format, FormattedBody: in.FormattedBody,
 				Mentions: in.Mentions, NewMentions: in.NewMentions, Extra: in.Extra},
 			target: &in.MessageID, relation: new("replace"), privilege: sqlc.AuthzPrivilegeCREATEMESSAGE,
 		}

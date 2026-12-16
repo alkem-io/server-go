@@ -74,6 +74,7 @@ func (r eventRender) record(room uuid.UUID, rec app.MessageRecord) (map[string]a
 type nativePayload struct {
 	FallingBack   *bool                      `json:"is_falling_back"`
 	Body          string                     `json:"body"`
+	TextType      string                     `json:"text_type"`
 	Format        string                     `json:"format"`
 	FormattedBody string                     `json:"formatted_body"`
 	MediaType     string                     `json:"media_type"`
@@ -218,6 +219,9 @@ func relationContent(kind, target string, p nativePayload) map[string]any {
 func textContent(msgtype string, p nativePayload, kept map[string]json.RawMessage) map[string]any {
 	c := keptContent(kept)
 	c["msgtype"], c["body"] = msgtype, p.Body
+	if p.TextType != "" { // emote or notice, stored without the wire's m. prefix
+		c["msgtype"] = "m." + p.TextType
+	}
 	if p.Format == "html" {
 		c["format"], c["formatted_body"] = "org.matrix.custom.html", p.FormattedBody
 	}
