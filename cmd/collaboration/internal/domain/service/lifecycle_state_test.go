@@ -67,4 +67,7 @@ func TestBeginTeardownFromMaterializing(t *testing.T) {
 	if !l.finishDraining() || !l.is(stateClosed) {
 		t.Fatalf("finishDraining failed; state = %s", l.get())
 	}
+	if l.beginTeardown() || !l.is(stateClosed) {
+		t.Fatalf("beginTeardown on a closed room must lose and leave it Closed; state = %s", l.get())
+	}
 }

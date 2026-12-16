@@ -11,6 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/vektah/gqlparser/v2"
+	"github.com/vektah/gqlparser/v2/validator/rules"
 
 	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
@@ -23,6 +25,19 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 	"github.com/alkem-io/server-go/internal/testkit/consumers"
 )
+
+// TestJoinNamesItsActor: joining takes the joining actor explicitly; the subject is never the caller by default.
+func TestJoinNamesItsActor(t *testing.T) {
+	t.Parallel()
+	schema := generated.NewExecutableSchema(generated.Config{}).Schema()
+	for _, operation := range []string{
+		`mutation { joinSpace(space:"00000000-0000-0000-0000-000000000001") { node { id } } }`,
+		`mutation { joinOrganization(organization:"00000000-0000-0000-0000-000000000001") { node { id } } }`,
+	} {
+		_, errs := gqlparser.LoadQueryWithRules(schema, operation, rules.NewDefaultRules())
+		require.Contains(t, errs.Error(), `argument "actor" of type "UUID!" is required`, operation)
+	}
+}
 
 func membershipSpaceFacts(t *testing.T, f *inviteFixture, space uuid.UUID, facts string) {
 	t.Helper()

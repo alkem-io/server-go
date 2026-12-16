@@ -33,6 +33,7 @@ func TestInitializationFingerprintRetainsTheBlueprintWireContract(t *testing.T) 
 			require.NoError(t, err)
 			require.Len(t, events, 1)
 			require.Equal(t, fixture.kind, events[0].Kind)
+			require.Equal(t, receipt.ID, events[0].AggregateID, "the command is published under the document it initializes")
 			var command domain.DocumentInitialization
 			require.NoError(t, json.Unmarshal(events[0].Payload, &command))
 			require.Equal(t, fixture.fingerprint, command.Fingerprint)

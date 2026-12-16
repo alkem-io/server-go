@@ -35,6 +35,13 @@ func TestApplyPeerEphemeralAwareness(t *testing.T) {
 	room.applyPeerEphemeral([]byte{0xff})
 }
 
+// TestDisconnectUnknownIsNoOp asserts disconnecting an absent connection is a
+// no-op (it was already evicted), not a panic.
+func TestDisconnectUnknownIsNoOp(t *testing.T) {
+	room := newBareRoom(t)
+	room.disconnect(42, "gone") // no member 42
+}
+
 // TestFlushContributionToleratesEmitError asserts a Contributor emit failure is
 // swallowed (logged, not propagated) — a missed analytics event must not break
 // live collaboration.
