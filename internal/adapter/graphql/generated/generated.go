@@ -183,6 +183,11 @@ type ComplexityRoot struct {
 		URL                      func(childComplexity int) int
 	}
 
+	AgentKnowledgeRefreshResult struct {
+		InProgress      func(childComplexity int) int
+		LastCompletedAt func(childComplexity int) int
+	}
+
 	AgentModelCard struct {
 		AiEngine    func(childComplexity int) int
 		Attestation func(childComplexity int) int
@@ -835,6 +840,7 @@ type ComplexityRoot struct {
 		ParkActor                              func(childComplexity int, id uuid.UUID, mode model.ParkMode) int
 		PinSubspace                            func(childComplexity int, id uuid.UUID, pinned bool) int
 		React                                  func(childComplexity int, post uuid.UUID, emoji *string) int
+		RefreshAgentKnowledge                  func(childComplexity int, id uuid.UUID) int
 		RemoveClassification                   func(childComplexity int, id uuid.UUID) int
 		ReorderPosts                           func(childComplexity int, input model.ReorderInput) int
 		ReorderStages                          func(childComplexity int, input model.ReorderInput) int
@@ -1178,6 +1184,7 @@ type ComplexityRoot struct {
 	Query struct {
 		Activity               func(childComplexity int, space *uuid.UUID, mine *bool, roles []string, types []string, excludeTypes []string, first *int, after *string) int
 		Actors                 func(childComplexity int, filter *model.ActorFilter, first *int, after *string) int
+		AgentKnowledgeRefresh  func(childComplexity int, id uuid.UUID) int
 		AuditEntries           func(childComplexity int, subject *uuid.UUID, initiator *uuid.UUID, category *string, from *time.Time, to *time.Time, first *int, after *string) int
 		Candidates             func(childComplexity int, resource uuid.UUID, role string, entry model.CandidateEntry, actorType *string, terms *string, first *int, after *string) int
 		Config                 func(childComplexity int) int
@@ -1641,6 +1648,7 @@ type MutationResolver interface {
 	SetOrganizationVerification(ctx context.Context, id uuid.UUID, event string) (*model.Organization, error)
 	ParkActor(ctx context.Context, id uuid.UUID, mode model.ParkMode) (*model.ParkResult, error)
 	RestoreActor(ctx context.Context, id uuid.UUID) (model.Actor, error)
+	RefreshAgentKnowledge(ctx context.Context, id uuid.UUID) (*model.Agent, error)
 	UpdateAgent(ctx context.Context, id uuid.UUID, config any, knowledge *uuid.UUID, listed *bool, searchVisibility *model.SearchVisibility, knowledgeContentsVisible *bool) (*model.Agent, error)
 	UpdateActor(ctx context.Context, id uuid.UUID, about *model.UpdateAboutInput, handle *string, tags []string, fields any) (model.Actor, error)
 	SetLabels(ctx context.Context, input model.SetLabelsInput) (model.Node, error)
@@ -1757,6 +1765,7 @@ type PostResolver interface {
 	Space(ctx context.Context, obj *model.Post) (*model.Space, error)
 }
 type QueryResolver interface {
+	AgentKnowledgeRefresh(ctx context.Context, id uuid.UUID) (*model.AgentKnowledgeRefreshResult, error)
 	Actors(ctx context.Context, filter *model.ActorFilter, first *int, after *string) (*model.ActorConnection, error)
 	DeletePreflight(ctx context.Context, id uuid.UUID) (*model.DeletePreflight, error)
 	AuditEntries(ctx context.Context, subject *uuid.UUID, initiator *uuid.UUID, category *string, from *time.Time, to *time.Time, first *int, after *string) (*model.AuditEntryConnection, error)
@@ -2347,6 +2356,19 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Agent.URL(childComplexity), true
+
+	case "AgentKnowledgeRefreshResult.inProgress":
+		if e.ComplexityRoot.AgentKnowledgeRefreshResult.InProgress == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AgentKnowledgeRefreshResult.InProgress(childComplexity), true
+	case "AgentKnowledgeRefreshResult.lastCompletedAt":
+		if e.ComplexityRoot.AgentKnowledgeRefreshResult.LastCompletedAt == nil {
+			break
+		}
+
+		return e.ComplexityRoot.AgentKnowledgeRefreshResult.LastCompletedAt(childComplexity), true
 
 	case "AgentModelCard.aiEngine":
 		if e.ComplexityRoot.AgentModelCard.AiEngine == nil {
@@ -5158,6 +5180,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Mutation.React(childComplexity, args["post"].(uuid.UUID), args["emoji"].(*string)), true
+	case "Mutation.refreshAgentKnowledge":
+		if e.ComplexityRoot.Mutation.RefreshAgentKnowledge == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_refreshAgentKnowledge_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Mutation.RefreshAgentKnowledge(childComplexity, args["id"].(uuid.UUID)), true
 	case "Mutation.removeClassification":
 		if e.ComplexityRoot.Mutation.RemoveClassification == nil {
 			break
@@ -6930,6 +6963,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Query.Actors(childComplexity, args["filter"].(*model.ActorFilter), args["first"].(*int), args["after"].(*string)), true
+	case "Query.agentKnowledgeRefresh":
+		if e.ComplexityRoot.Query.AgentKnowledgeRefresh == nil {
+			break
+		}
+
+		args, err := ec.field_Query_agentKnowledgeRefresh_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.AgentKnowledgeRefresh(childComplexity, args["id"].(uuid.UUID)), true
 	case "Query.auditEntries":
 		if e.ComplexityRoot.Query.AuditEntries == nil {
 			break
@@ -9105,6 +9149,7 @@ extend type Mutation {
   setOrganizationVerification(id: UUID!, event: String!): Organization!
   parkActor(id: UUID!, mode: ParkMode!): ParkResult! # SCRUB is available for users and organizations.
   restoreActor(id: UUID!): Actor! # RESTORE_NOT_AVAILABLE for now.
+  refreshAgentKnowledge(id: UUID!): Agent!
   updateAgent(id: UUID!, config: JSON, knowledge: UUID, listed: Boolean, searchVisibility: SearchVisibility, knowledgeContentsVisible: Boolean): Agent!
   updateActor(id: UUID!, about: UpdateAboutInput, handle: String, tags: [String!], fields: JSON): Actor!
   setLabels(input: SetLabelsInput!): Node!
@@ -9131,7 +9176,14 @@ input ActorFilter {
   canAcceptTransfer: Boolean # the owner account's TRANSFER_RESOURCE_ACCEPT, before paging
 }
 
+"""Last successful refresh of the current persona; this does not assert current source eligibility."""
+type AgentKnowledgeRefreshResult {
+  lastCompletedAt: DateTime
+  inProgress: Boolean!
+}
+
 extend type Query {
+  agentKnowledgeRefresh(id: UUID!): AgentKnowledgeRefreshResult!
   actors(filter: ActorFilter, first: Int = 20, after: String): ActorConnection!
 }
 
@@ -10446,6 +10498,16 @@ func (ec *executionContext) childFields_Agent(ctx context.Context, field graphql
 		return ec.fieldContext_Agent_can(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type Agent", field.Name)
+}
+
+func (ec *executionContext) childFields_AgentKnowledgeRefreshResult(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "lastCompletedAt":
+		return ec.fieldContext_AgentKnowledgeRefreshResult_lastCompletedAt(ctx, field)
+	case "inProgress":
+		return ec.fieldContext_AgentKnowledgeRefreshResult_inProgress(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type AgentKnowledgeRefreshResult", field.Name)
 }
 
 func (ec *executionContext) childFields_AgentModelCard(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
@@ -13954,6 +14016,20 @@ func (ec *executionContext) field_Mutation_react_args(ctx context.Context, rawAr
 	return args, nil
 }
 
+func (ec *executionContext) field_Mutation_refreshAgentKnowledge_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "id",
+		func(ctx context.Context, v any) (uuid.UUID, error) {
+			return ec.unmarshalNUUID2githubᚗcomᚋgoogleᚋuuidᚐUUID(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["id"] = arg0
+	return args, nil
+}
+
 func (ec *executionContext) field_Mutation_removeClassification_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
@@ -15495,6 +15571,20 @@ func (ec *executionContext) field_Query_actors_args(ctx context.Context, rawArgs
 		return nil, err
 	}
 	args["after"] = arg2
+	return args, nil
+}
+
+func (ec *executionContext) field_Query_agentKnowledgeRefresh_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "id",
+		func(ctx context.Context, v any) (uuid.UUID, error) {
+			return ec.unmarshalNUUID2githubᚗcomᚋgoogleᚋuuidᚐUUID(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["id"] = arg0
 	return args, nil
 }
 
@@ -18955,6 +19045,66 @@ func (ec *executionContext) fieldContext_Agent_can(_ context.Context, field grap
 		},
 	}
 	return fc, nil
+}
+
+func (ec *executionContext) _AgentKnowledgeRefreshResult_lastCompletedAt(ctx context.Context, field graphql.CollectedField, obj *model.AgentKnowledgeRefreshResult) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalODateTime2ᚖtimeᚐTime(nil, field.Selections, obj.LastCompletedAt)
+		if scalar != nil {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_AgentKnowledgeRefreshResult_lastCompletedAt(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.LastCompletedAt, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *time.Time) graphql.Marshaler {
+			return ec.marshalODateTime2ᚖtimeᚐTime(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_AgentKnowledgeRefreshResult_lastCompletedAt(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("AgentKnowledgeRefreshResult", field, false, false, "DateTime")
+}
+
+func (ec *executionContext) _AgentKnowledgeRefreshResult_inProgress(ctx context.Context, field graphql.CollectedField, obj *model.AgentKnowledgeRefreshResult) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalNBoolean2bool(nil, field.Selections, obj.InProgress)
+		if scalar != nil && scalar != graphql.Null {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_AgentKnowledgeRefreshResult_inProgress(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.InProgress, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v bool) graphql.Marshaler {
+			return ec.marshalNBoolean2bool(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_AgentKnowledgeRefreshResult_inProgress(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("AgentKnowledgeRefreshResult", field, false, false, "Boolean")
 }
 
 func (ec *executionContext) _AgentModelCard_spaceUsage(ctx context.Context, field graphql.CollectedField, obj *model.AgentModelCard) (ret graphql.Marshaler) {
@@ -30506,6 +30656,50 @@ func (ec *executionContext) fieldContext_Mutation_restoreActor(ctx context.Conte
 	return fc, nil
 }
 
+func (ec *executionContext) _Mutation_refreshAgentKnowledge(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Mutation_refreshAgentKnowledge(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Mutation().RefreshAgentKnowledge(ctx, fc.Args["id"].(uuid.UUID))
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.Agent) graphql.Marshaler {
+			return ec.marshalNAgent2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐAgent(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Mutation_refreshAgentKnowledge(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_Agent(ctx, field)
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_refreshAgentKnowledge_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Mutation_updateAgent(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -40075,6 +40269,50 @@ func (ec *executionContext) _PushSubscription_userAgent(ctx context.Context, fie
 }
 func (ec *executionContext) fieldContext_PushSubscription_userAgent(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("PushSubscription", field, false, false, "String")
+}
+
+func (ec *executionContext) _Query_agentKnowledgeRefresh(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Query_agentKnowledgeRefresh(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Query().AgentKnowledgeRefresh(ctx, fc.Args["id"].(uuid.UUID))
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.AgentKnowledgeRefreshResult) graphql.Marshaler {
+			return ec.marshalNAgentKnowledgeRefreshResult2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐAgentKnowledgeRefreshResult(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Query_agentKnowledgeRefresh(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_AgentKnowledgeRefreshResult(ctx, field)
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Query_agentKnowledgeRefresh_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
 }
 
 func (ec *executionContext) _Query_actors(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
@@ -54006,6 +54244,44 @@ func (ec *executionContext) _Agent(ctx context.Context, sel ast.SelectionSet, ob
 	return out
 }
 
+var agentKnowledgeRefreshResultImplementors = []string{"AgentKnowledgeRefreshResult"}
+
+func (ec *executionContext) _AgentKnowledgeRefreshResult(ctx context.Context, sel ast.SelectionSet, obj *model.AgentKnowledgeRefreshResult) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, agentKnowledgeRefreshResultImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("AgentKnowledgeRefreshResult")
+		case "lastCompletedAt":
+			out.Values[i] = ec._AgentKnowledgeRefreshResult_lastCompletedAt(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "inProgress":
+			out.Values[i] = ec._AgentKnowledgeRefreshResult_inProgress(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
 var agentModelCardImplementors = []string{"AgentModelCard"}
 
 func (ec *executionContext) _AgentModelCard(ctx context.Context, sel ast.SelectionSet, obj *model.AgentModelCard) graphql.Marshaler {
@@ -58149,6 +58425,13 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "refreshAgentKnowledge":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_refreshAgentKnowledge(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "updateAgent":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
 				return ec._Mutation_updateAgent(ctx, field)
@@ -60656,6 +60939,12 @@ func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) gr
 		switch field.Name {
 		case "__typename":
 			out.Values[i] = graphql.MarshalString("Query")
+		case "agentKnowledgeRefresh":
+			out.ResolveRootConcurrently(innerCtx, ec.OperationContext, i,
+				true, true,
+				func(ctx context.Context) graphql.Marshaler {
+					return ec._Query_agentKnowledgeRefresh(ctx, field)
+				})
 		case "actors":
 			out.ResolveRootConcurrently(innerCtx, ec.OperationContext, i,
 				true, true,
@@ -63854,6 +64143,16 @@ func (ec *executionContext) unmarshalNAgentKind2githubᚗcomᚋalkemᚑioᚋserv
 
 func (ec *executionContext) marshalNAgentKind2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐAgentKind(ctx context.Context, sel ast.SelectionSet, v model.AgentKind) graphql.Marshaler {
 	return v
+}
+
+func (ec *executionContext) marshalNAgentKnowledgeRefreshResult2ᚖgithubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐAgentKnowledgeRefreshResult(ctx context.Context, sel ast.SelectionSet, v *model.AgentKnowledgeRefreshResult) graphql.Marshaler {
+	if v == nil {
+		if ctx != nil {
+			graphql.AddInvalidNullError(ctx, "AgentKnowledgeRefreshResult!")
+		}
+		return graphql.Null
+	}
+	return ec._AgentKnowledgeRefreshResult(ctx, sel, v)
 }
 
 func (ec *executionContext) marshalNAgentModelCardFlag2githubᚗcomᚋalkemᚑioᚋserverᚑgoᚋinternalᚋadapterᚋgraphqlᚋmodelᚐAgentModelCardFlag(ctx context.Context, sel ast.SelectionSet, v model.AgentModelCardFlag) graphql.Marshaler {

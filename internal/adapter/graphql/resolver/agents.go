@@ -52,3 +52,24 @@ func (r *agentResolver) Config(ctx context.Context, obj *model.Agent) (any, erro
 func (r *agentResolver) KnowledgeContentsVisible(ctx context.Context, obj *model.Agent) (*bool, error) {
 	return r.Svc.Boot.ContributorKnowledgeContentsVisible(ctx, obj.Header)
 }
+
+func (r *mutationResolver) RefreshAgentKnowledge(ctx context.Context, id uuid.UUID) (*model.Agent, error) {
+	if err := r.Svc.SpaceCreate.UpdateContributor(ctx, app.AgentWrite{ID: id, RefreshKnowledge: true}); err != nil {
+		return nil, err
+	}
+	return reread(ctx, r.Svc, id, func(n *app.NodeHeader, headers map[uuid.UUID]*app.NodeHeader) (*model.Agent, error) {
+		agent, ok := bootActor(n, headers).(*model.Agent)
+		if !ok {
+			return nil, domain.ErrNotFound
+		}
+		return agent, nil
+	})
+}
+
+func (r *queryResolver) AgentKnowledgeRefresh(ctx context.Context, id uuid.UUID) (*model.AgentKnowledgeRefreshResult, error) {
+	status, err := r.Svc.Boot.AgentKnowledgeRefresh(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &model.AgentKnowledgeRefreshResult{LastCompletedAt: status.LastCompletedAt, InProgress: status.InProgress}, nil
+}
