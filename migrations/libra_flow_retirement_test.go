@@ -20,7 +20,7 @@ import (
 	"github.com/alkem-io/server-go/migrations"
 )
 
-const retirement = "0019_vc_retire_libra_flow.up.sql"
+const retirement = "0020_vc_retire_libra_flow.up.sql"
 
 // beforeRetirement brings an empty database to the version before Libra Flow was retired.
 func beforeRetirement(ctx context.Context, t *testing.T) *pgxpool.Pool {
