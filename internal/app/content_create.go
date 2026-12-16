@@ -484,7 +484,7 @@ func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePo
 		return body, plan, decl, domain.ErrInvalid
 	}
 	normalized, err := kind.Post(name).Validate(ctx, kind.ValidateInput{
-		Operation: kind.OperationCreate, Blueprint: in.Blueprint, Options: decl.Options,
+		Operation: kind.OperationCreate, Blueprint: in.Blueprint, Options: decl.Options, Copy: source != nil,
 		Parent: &kind.Node{ID: in.Parent, EntityType: parent.Type, Kind: parent.Kind, Data: parent.ResponseDefaults},
 	})
 	if err != nil {
@@ -590,6 +590,9 @@ func finishPostCreation(ctx context.Context, tx PostFactoryTx, in CreatePostInpu
 func writePostRoot(ctx context.Context, tx CreationTx, entity NewEntity, stage *uuid.UUID, post SpaceBodyPost, room bool) error {
 	if err := validCreation(entity.Parent, entity.Author, entity.Profile); err != nil {
 		return err
+	}
+	if entity.Handle == nil && post.Kind == "form_response" { // every response has the same name, so a minted handle would collide
+		entity.Handle = new(entity.ID.String())
 	}
 	if err := tx.BodyPost(ctx, entity, stage, post); err != nil {
 		return err

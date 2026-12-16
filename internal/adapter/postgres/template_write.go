@@ -93,10 +93,6 @@ func (r templateWrites) TemplateOwnedChoiceSet(ctx context.Context, owner uuid.U
 	return row.ID, row.Settings, mapErr(err)
 }
 
-func (r templateWrites) VacateTemplateChoiceValues(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error {
-	return mapErr(r.q.VacateTemplateChoiceValues(ctx, sqlc.VacateTemplateChoiceValuesParams{Owner: set, Ids: ids}))
-}
-
 func (r templateWrites) TemplateClassification(ctx context.Context, template uuid.UUID) (app.ClassificationSet, error) {
 	rows, err := r.q.TemplateBodyClassification(ctx, template)
 	if err != nil {

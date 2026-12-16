@@ -504,7 +504,7 @@ func (q *Queries) UpdateTemplateMetadata(ctx context.Context, arg UpdateTemplate
 }
 
 const VacateTemplateChoiceValues = `-- name: VacateTemplateChoiceValues :exec
-UPDATE choice SET value=chr(1)||id::text WHERE choice_set_id=$1::uuid AND id=ANY($2::uuid[])
+UPDATE choice SET value=chr(1)||uuidv7()::text WHERE choice_set_id=$1::uuid AND id=ANY($2::uuid[])
 `
 
 type VacateTemplateChoiceValuesParams struct {
@@ -512,7 +512,7 @@ type VacateTemplateChoiceValuesParams struct {
 	Ids   []uuid.UUID
 }
 
-// Reserve a namespace that the public input forbids so renaming can swap labels in one transaction.
+// Give the affected choices temporary labels until their final values are written in this transaction.
 func (q *Queries) VacateTemplateChoiceValues(ctx context.Context, arg VacateTemplateChoiceValuesParams) error {
 	_, err := q.db.Exec(ctx, VacateTemplateChoiceValues, arg.Owner, arg.Ids)
 	return err
