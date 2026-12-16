@@ -21,20 +21,6 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
-const refreshKnowledgeMutation = `mutation($id:UUID!){refreshAgentKnowledge(id:$id){id}}`
-
-func ingestionAgent(t *testing.T, f *documentFixture, engine, source string, selected *uuid.UUID) uuid.UUID {
-	t.Helper()
-	var agent uuid.UUID
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (create_agent_graph(
-  (SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'),NULL,'Ingestion contributor',
-  $2,'{}',$3,$4,p_created_by=>$1)->>'agent_id')::uuid`, f.admin, engine, source, selected).Scan(&agent))
-	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role)
-  SELECT $1,id,'admin' FROM entity WHERE parent_id=$1 AND entity_type='account' ON CONFLICT DO NOTHING`, f.admin)
-	require.NoError(t, err)
-	return agent
-}
-
 func ingestionRefresh(t *testing.T, f *documentFixture, agent uuid.UUID) []app.VCIngestionRef {
 	t.Helper()
 	var result any

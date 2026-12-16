@@ -99,7 +99,7 @@ func (s VCInvocationStore) ReadVCInvocationInput(ctx context.Context, ref app.VC
 }
 
 func (s VCInvocationStore) vcInvocationInput(row sqlc.StartVCInvocationInputRow) (app.VCInvocationInput, error) {
-	input := app.VCInvocationInput{Engine: row.Engine, UserID: row.OnBehalfOf, PersonaID: row.Persona,
+	input := app.VCInvocationInput{Engine: row.Engine, UserID: row.OnBehalfOf, PersonaID: row.Persona, AgentID: row.AgentID,
 		Message: row.Body, KnowledgeID: (app.AgentPersona{Engine: row.Engine, Knowledge: row.KnowledgeEntityID}).EffectiveKnowledge()}
 	if err := json.Unmarshal(row.History, &input.History); err != nil {
 		return input, err
