@@ -107,20 +107,21 @@ func (s *OIDCProvider) hydraManagedHook(ctx context.Context, in *HydraHookReques
 	}
 	actor, _ := in.Session.Extra[ClaimActorID].(uuid.UUID)
 	if !slices.Contains(in.Request.GrantedScopes, alkemioOIDCScope) {
-		// An identity-only grant names no actor; its linked subject is still admitted, so a support reset ends it.
-		if s.Identity == nil {
-			return nil, fmt.Errorf("identity binding unavailable: %w", ErrTokenDenied)
-		}
-		linked, err := s.Identity.Linked(ctx, in.Session.IDToken.Subject)
-		if errors.Is(err, domain.ErrNotFound) {
-			if !slices.Contains(in.Request.GrantTypes, "refresh_token") && actor != uuid.Nil {
-				return nil, s.admitTokenGrant(ctx, in, actor) // an exchange that carries an actor is admitted for it
+		// A code exchange keeps its consent-time claims, so the actor it names is admitted. An identity-only grant names
+		// no actor; its linked subject is still admitted, so a support reset ends it.
+		if actor == uuid.Nil {
+			if s.Identity == nil {
+				return nil, fmt.Errorf("identity binding unavailable: %w", ErrTokenDenied)
 			}
-			return nil, nil
-		} else if err != nil {
-			return nil, err
+			linked, err := s.Identity.Linked(ctx, in.Session.IDToken.Subject)
+			if errors.Is(err, domain.ErrNotFound) {
+				return nil, nil
+			} else if err != nil {
+				return nil, err
+			}
+			actor = linked
 		}
-		return nil, s.admitTokenGrant(ctx, in, linked)
+		return nil, s.admitTokenGrant(ctx, in, actor)
 	}
 	linked, err := s.linkedTokenActor(ctx, in.Session.IDToken.Subject)
 	if err != nil {

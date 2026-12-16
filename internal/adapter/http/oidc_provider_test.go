@@ -995,6 +995,12 @@ func TestOIDCHydraManagedExchangeOfAnUnlinkedSubjectAdmitsItsActor(t *testing.T)
 		"an exchange that carries an actor is admitted for it, linked or not")
 	require.Equal(t, http.StatusNoContent, h.hook(id, "authorization_code", unlinked, nil, nil, nil).status,
 		"an identity-only grant names no actor and keeps its empty success")
+	subject, _ := h.user("ada@example.test")
+	linked, err := h.identity.Linked(t.Context(), subject)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNoContent, h.hook(id, "authorization_code", subject, &linked, nil, nil).status, "the linked actor")
+	require.Equal(t, http.StatusForbidden, h.hook(id, "authorization_code", subject, &actor, nil, nil).status,
+		"an actor the subject is not linked to")
 }
 
 func TestOIDCSecondFactorResetEndsEveryClientsEarlierSignIn(t *testing.T) {
