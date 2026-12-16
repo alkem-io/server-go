@@ -66,6 +66,7 @@ func (s *SyncRoutes) ConversationStrictRoutes(reader ConversationReader, wakes a
 	return func(r chi.Router) {
 		s.Calling.clientRoutes(s.IDs)(r)
 		r.Get("/v3/sync", c.sync)
+		r.Get("/v3/joined_rooms", c.joinedRooms)
 		if s.Presence != nil {
 			r.Put("/v3/presence/{userId}/status", s.putPresence)
 		}
@@ -176,6 +177,30 @@ func (c *conversationRoutes) sync(w http.ResponseWriter, r *http.Request) {
 	}
 	reset := token != "" && !page.Next.SameCluster(req.Since)
 	c.writeSync(w, r, sess, page, roomScope, reset, delivery, position.PresenceHash)
+}
+
+// joinedRooms answers the rooms a full sync shows as joined: it reads them through the sync's own room read and room
+// scope, asking for no timeline, markers or other room data.
+func (c *conversationRoutes) joinedRooms(w http.ResponseWriter, r *http.Request) {
+	sess, ok := c.session(w, r)
+	if !ok {
+		return
+	}
+	scope, _, err := c.platformSyncRooms(sess, nil)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	page, err := c.reader.ReadConversationSync(r.Context(), app.ConversationSyncRead{OmitPosition: true, ConversationRooms: scope})
+	if err != nil {
+		c.fail(w, "read joined rooms", err)
+		return
+	}
+	rooms := make([]string, 0, len(page.Rooms))
+	for _, room := range page.Rooms {
+		rooms = append(rooms, c.IDs.Room(room.ID))
+	}
+	WriteJSON(w, http.StatusOK, map[string][]string{"joined_rooms": rooms})
 }
 
 func (c *conversationRoutes) classicDelivery(ctx context.Context, sess Session, position conversationCursor,
