@@ -3626,7 +3626,7 @@ type Predicate struct {
 
 type Profile struct {
 	EntityID         uuid.UUID
-	DisplayName      string
+	DisplayName      *string
 	Tagline          *string
 	Description      *string
 	Location         []byte
@@ -3639,6 +3639,7 @@ type Profile struct {
 	BannerWideAlt    *string
 	CardFileID       *uuid.UUID
 	CardAlt          *string
+	EntityType       AuthzEntityType
 }
 
 type PushSubscription struct {

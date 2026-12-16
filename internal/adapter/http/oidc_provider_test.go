@@ -985,6 +985,118 @@ func TestOIDCTokenHookNeverEchoesTheSessionAndReappliesTheRuleOnRefresh(t *testi
 		"an undeclared client is denied on every grant")
 }
 
+func TestOIDCHydraManagedExchangeOfAnUnlinkedSubjectAdmitsItsActor(t *testing.T) {
+	h := newOIDCHarness(t)
+	require.NoError(t, h.svc.EnsureProvisioned(t.Context()))
+	const id = "deployment-managed-client"
+	h.hydra.clients[id] = map[string]any{"client_id": id, "scope": "openid offline_access alkemio", "audience": []string{"external-api"}}
+	unlinked, actor := uuid.New(), uuid.New()
+	require.Equal(t, http.StatusForbidden, h.hook(id, "authorization_code", unlinked, &actor, nil, nil).status,
+		"an exchange that carries an actor is admitted for it, linked or not")
+	require.Equal(t, http.StatusNoContent, h.hook(id, "authorization_code", unlinked, nil, nil, nil).status,
+		"an identity-only grant names no actor and keeps its empty success")
+	subject, _ := h.user("ada@example.test")
+	linked, err := h.identity.Linked(t.Context(), subject)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNoContent, h.hook(id, "authorization_code", subject, &linked, nil, nil).status, "the linked actor")
+	require.Equal(t, http.StatusForbidden, h.hook(id, "authorization_code", subject, &actor, nil, nil).status,
+		"an actor the subject is not linked to")
+}
+
+func TestOIDCSecondFactorResetEndsEveryClientsEarlierSignIn(t *testing.T) {
+	h := newOIDCHarness(t)
+	ctx := t.Context()
+	require.NoError(t, h.svc.EnsureProvisioned(ctx))
+	subject, cookie := h.user("ada@example.test")
+	actor, err := h.identity.Linked(ctx, subject)
+	require.NoError(t, err)
+	const external = "deployment-managed-client"
+	h.hydra.clients[external] = map[string]any{"client_id": external, "scope": "openid offline_access alkemio", "audience": []string{"external-api"}}
+	dev := devPrefix + "EARPxF4gtM"
+	type grant struct {
+		client       string
+		scopes, aud  []string
+		actorClaimed bool
+	}
+	grants := map[string]grant{
+		"web client":             {"alkemio-web-go", []string{"openid", "profile", "email", "offline_access", "alkemio"}, []string{"alkemio-web"}, true},
+		"Matrix device":          {"element-web", []string{apiScope, dev, "offline_access"}, []string{matrixAud}, false},
+		"third-party API access": {external, []string{"openid", "offline_access", "alkemio"}, []string{"external-api"}, true},
+		"third-party sign-in":    {external, []string{"openid", "offline_access"}, nil, false},
+	}
+	refresh := func(name string, signedIn int64) int {
+		t.Helper()
+		g, extra := grants[name], map[string]any{"email": "ada@example.test"}
+		if g.actorClaimed {
+			extra[app.ClaimActorID] = actor
+		}
+		if signedIn != 0 {
+			extra[app.ClaimAuthenticatedAt] = signedIn
+		}
+		return h.do(http.MethodPost, "/api/oidc/hook", "", map[string]any{
+			"session": map[string]any{"extra": extra, "id_token": map[string]any{"subject": subject}},
+			"request": map[string]any{"client_id": g.client, "grant_types": []string{"refresh_token"},
+				"granted_scopes": g.scopes, "granted_audience": g.aud}}).status
+	}
+	signIn := func(challenge string) string {
+		t.Helper()
+		h.hydra.logins[challenge] = app.HydraLoginRequest{Client: h.storedClient("element-web")}
+		return h.do(http.MethodGet, "/api/oidc/login?login_challenge="+challenge, cookie, nil).header.Get("Location")
+	}
+	before := time.Now().Add(-time.Hour).Unix()
+	for name := range grants {
+		require.Equal(t, http.StatusNoContent, refresh(name, before), name)
+	}
+	// Each refresh reads its client, then admits the linked actor in the one statement that finds it.
+	for name, want := range map[string]int{"Matrix device": 2, "third-party API access": 3, "third-party sign-in": 3} {
+		g, in, stats := grants[name], &app.HydraHookRequest{}, new(app.SQLStats)
+		in.Request.ClientID, in.Request.GrantTypes, in.Request.GrantedScopes, in.Request.GrantedAudience = g.client, []string{"refresh_token"}, g.scopes, g.aud
+		in.Session.IDToken.Subject, in.Session.Extra = subject, map[string]any{app.ClaimAuthenticatedAt: before}
+		if g.actorClaimed {
+			in.Session.Extra[app.ClaimActorID] = actor
+		}
+		_, err := h.svc.Hook(app.WithSQLStats(ctx, stats), in)
+		require.NoError(t, err, name)
+		count, _ := stats.Snapshot()
+		require.Equal(t, want, count, "%s: statements of a refresh", name)
+	}
+	require.Equal(t, "https://hydra.test/login/accept?E1", signIn("E1"))
+
+	var cutoff int64
+	require.NoError(t, h.pool.QueryRow(ctx, `UPDATE identity_binding SET platform_sessions_not_before=now() WHERE actor_id=$1
+ RETURNING floor(EXTRACT(epoch FROM platform_sessions_not_before))::bigint`, actor).Scan(&cutoff))
+	for name := range grants {
+		require.Equal(t, http.StatusForbidden, refresh(name, before), "%s: a sign-in before the reset", name)
+		require.Equal(t, http.StatusForbidden, refresh(name, 0), "%s: a grant without its sign-in instant", name)
+		require.Equal(t, http.StatusNoContent, refresh(name, cutoff+1), "%s: a sign-in after the reset", name)
+	}
+	require.Contains(t, signIn("E2"), "refresh=true", "a Matrix sign-in on a session from before the reset authenticates again")
+	h.consent("E5", app.HydraConsentRequest{Subject: subject, Client: h.storedClient(external), RequestedScope: []string{"openid", "offline_access"},
+		Context: app.HydraLoginContext{AuthenticatedAt: cutoff + 1}})
+	signInOnly := h.hydra.accepted["E5"]["session"].(map[string]any)["access_token"].(map[string]any)
+	require.Equal(t, float64(cutoff+1), signInOnly[app.ClaimAuthenticatedAt], "a sign-in-only grant carries its sign-in instant")
+	exchange := func(extra map[string]any) int {
+		return h.do(http.MethodPost, "/api/oidc/hook", "", map[string]any{
+			"session": map[string]any{"extra": extra, "id_token": map[string]any{"subject": subject}},
+			"request": map[string]any{"client_id": external, "grant_types": []string{"authorization_code"},
+				"requested_scopes": []string{"openid", "offline_access"}, "granted_scopes": []string{}}}).status
+	}
+	require.Equal(t, http.StatusNoContent, exchange(signInOnly), "a sign-in-only grant from after the reset is exchanged")
+	require.Equal(t, http.StatusForbidden, exchange(map[string]any{app.ClaimAuthenticatedAt: before}), "one from before it is not")
+
+	h.consent("E3", app.HydraConsentRequest{Subject: subject, Client: h.storedClient("element-web"), RequestedScope: []string{apiScope, dev},
+		Context: app.HydraLoginContext{AuthenticatedAt: cutoff + 1}})
+	session := h.hydra.accepted["E3"]["session"].(map[string]any)
+	require.Equal(t, float64(cutoff+1), session["access_token"].(map[string]any)[app.ClaimAuthenticatedAt],
+		"a device grant carries its sign-in instant in the access token only")
+	require.NotContains(t, session, "id_token")
+	h.hydra.tokens["E4"] = map[string]any{"active": true, "sub": subject.String(), "client_id": "element-web", "token_use": "access_token",
+		"scope": apiScope + " " + dev + " offline_access", "ext": map[string]any{app.ClaimConsentRequestID: uuid.NewString(), app.ClaimAuthenticatedAt: cutoff + 1}}
+	principal, err := h.svc.Authenticate(h.deviceContext(ctx), "E4")
+	require.NoError(t, err)
+	require.Equal(t, cutoff+1, principal.AuthenticatedAt, "a Matrix request reads its grant's sign-in instant")
+}
+
 func TestOIDCIssuanceReadsCurrentBinding(t *testing.T) {
 	h := newOIDCHarness(t)
 	ctx := t.Context()
@@ -1048,15 +1160,23 @@ func TestOIDCIssuanceReadsCurrentBinding(t *testing.T) {
 
 type unavailableOIDCBinding struct{}
 
-func (unavailableOIDCBinding) LinkedActor(context.Context, uuid.UUID) (app.LinkedIdentity, error) {
-	return app.LinkedIdentity{}, domain.ErrUnavailable
+func (unavailableOIDCBinding) LinkedActor(context.Context, uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, domain.ErrUnavailable
+}
+
+func (unavailableOIDCBinding) AdmitActor(context.Context, uuid.UUID, *uuid.UUID, bool) ([]app.SecondFactorSetting, error) {
+	return nil, domain.ErrUnavailable
+}
+
+func (unavailableOIDCBinding) AdmitLinkedActor(context.Context, uuid.UUID) (app.LinkedIdentity, bool, error) {
+	return app.LinkedIdentity{}, false, domain.ErrUnavailable
 }
 
 func TestOIDCDeviceIssuanceBindingUnavailable(t *testing.T) {
 	h := newOIDCHarness(t)
 	require.NoError(t, h.svc.EnsureProvisioned(t.Context()))
 	subject, cookie := h.user("oidc-unavailable@example.test")
-	h.svc.Identity = app.NewLinkedIdentityService(unavailableOIDCBinding{})
+	h.svc.Identity, h.svc.Admission = app.NewLinkedIdentityService(unavailableOIDCBinding{}), unavailableOIDCBinding{}
 	h.hydra.logins["unavailable-link"] = app.HydraLoginRequest{Client: h.storedClient("element-web")}
 	login := h.do(http.MethodGet, "/api/oidc/login?login_challenge=unavailable-link", cookie, nil)
 	require.Equal(t, http.StatusServiceUnavailable, login.status)

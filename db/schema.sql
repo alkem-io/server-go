@@ -1137,8 +1137,8 @@ CREATE INDEX idx_label_entity ON label(entity_id);
 -- ----------------------------------------------------------------------------
 
 CREATE TABLE profile (
-  entity_id    uuid PRIMARY KEY REFERENCES entity(id) ON DELETE CASCADE,
-  display_name text NOT NULL CONSTRAINT ck_profile_display_name_length CHECK (char_length(btrim(display_name)) BETWEEN 1 AND 128),
+  entity_id    uuid PRIMARY KEY,
+  display_name text CONSTRAINT ck_profile_display_name_length CHECK (char_length(btrim(display_name)) BETWEEN 1 AND 128),
   tagline      text,
   description  text,                               -- markdown (rich text may become a document later)
   location     jsonb,                              -- {country, city, lat, lng}
@@ -1237,7 +1237,12 @@ ALTER TABLE profile
   ADD COLUMN banner_wide_file_id uuid REFERENCES file(id) ON DELETE RESTRICT,
   ADD COLUMN banner_wide_alt text,
   ADD COLUMN card_file_id uuid REFERENCES file(id) ON DELETE RESTRICT,
-  ADD COLUMN card_alt text;
+  ADD COLUMN card_alt text,
+  -- A room may have no name (clients name it from its other members); every other profile has one. The type follows
+  -- its entity's, which parking and restoring an actor change.
+  ADD COLUMN entity_type public.authz_entity_type NOT NULL,
+  ADD CONSTRAINT ck_profile_display_name_required CHECK (display_name IS NOT NULL OR entity_type = 'room'),
+  ADD FOREIGN KEY (entity_id, entity_type) REFERENCES entity(id, entity_type) ON UPDATE CASCADE ON DELETE CASCADE;
 CREATE INDEX idx_profile_avatar_file ON profile(avatar_file_id) WHERE avatar_file_id IS NOT NULL;
 CREATE INDEX idx_profile_banner_file ON profile(banner_file_id) WHERE banner_file_id IS NOT NULL;
 CREATE INDEX idx_profile_banner_wide_file ON profile(banner_wide_file_id) WHERE banner_wide_file_id IS NOT NULL;
@@ -4019,7 +4024,7 @@ BEGIN
   INSERT INTO entity_fact(entity_id,entity_type,fact_id,machine,value)
     SELECT v_id,p_type,f.fact_id,f.machine,f.default_value FROM fact_type f
     WHERE f.entity_type=p_type AND NOT (f.default_value IS NULL);
-  INSERT INTO profile (entity_id, display_name, tagline, description) SELECT v_id, p_display_name, p_tagline, p_description
+  INSERT INTO profile (entity_id, entity_type, display_name, tagline, description) SELECT v_id, p_type, p_display_name, p_tagline, p_description
   FROM entity_type_config WHERE entity_type = p_type AND (requires_profile OR num_nonnulls(p_display_name, p_tagline, p_description) > 0);
   -- an entity of a type with a default bucket gets its own bucket,
   -- its limits copied from that default.
@@ -6263,7 +6268,7 @@ INSERT INTO public.template_kind (kind,body_root_type,section_name,choice_set_na
 INSERT INTO public.template_slot (slot,owner_type,kind,owner_root,level,inherit_slot) VALUES
  ('space_l0','platform','space','false','0',NULL),
  ('subspace','platform','space','false',NULL,NULL),
- ('subspace_default','space','space','true','1','subspace'),
+ ('subspace_default','space','space','true',NULL,'subspace'),
  ('tutorials','platform','space','false',NULL,NULL),
  ('vc_knowledge','platform','space','false',NULL,NULL);
 
@@ -6631,19 +6636,19 @@ INSERT INTO public.entity (id,entity_type,parent_id,handle,created_by) VALUES
  ('00000000-0000-0000-0000-00000000000b','service_actor','00000000-0000-0000-0000-000000000001','core','00000000-0000-0000-0000-00000000000b');
 
 -- profile: platform/profile.tsv (12 rows)
-INSERT INTO public.profile (entity_id,display_name) VALUES
- ('00000000-0000-0000-0000-000000000001','Alkemio'),
- ('00000000-0000-0000-0000-000000000005','Forum'),
- ('00000000-0000-0000-0000-000000000030','releases'),
- ('00000000-0000-0000-0000-000000000031','newsletter'),
- ('00000000-0000-0000-0000-000000000032','tips-and-tricks'),
- ('00000000-0000-0000-0000-000000000033','help'),
- ('00000000-0000-0000-0000-000000000034','platform-functionalities'),
- ('00000000-0000-0000-0000-000000000035','community-building'),
- ('00000000-0000-0000-0000-000000000036','challenge-centric'),
- ('00000000-0000-0000-0000-000000000037','other'),
- ('00000000-0000-0000-0000-000000000008','Anonymous'),
- ('00000000-0000-0000-0000-00000000000b','Core service');
+INSERT INTO public.profile (entity_id,entity_type,display_name) VALUES
+ ('00000000-0000-0000-0000-000000000001','platform','Alkemio'),
+ ('00000000-0000-0000-0000-000000000005','forum','Forum'),
+ ('00000000-0000-0000-0000-000000000030','forum_category','releases'),
+ ('00000000-0000-0000-0000-000000000031','forum_category','newsletter'),
+ ('00000000-0000-0000-0000-000000000032','forum_category','tips-and-tricks'),
+ ('00000000-0000-0000-0000-000000000033','forum_category','help'),
+ ('00000000-0000-0000-0000-000000000034','forum_category','platform-functionalities'),
+ ('00000000-0000-0000-0000-000000000035','forum_category','community-building'),
+ ('00000000-0000-0000-0000-000000000036','forum_category','challenge-centric'),
+ ('00000000-0000-0000-0000-000000000037','forum_category','other'),
+ ('00000000-0000-0000-0000-000000000008','anonymous','Anonymous'),
+ ('00000000-0000-0000-0000-00000000000b','service_actor','Core service');
 
 -- storage_bucket: platform/storage_bucket.tsv (1 rows)
 INSERT INTO public.storage_bucket (entity_id,allowed_mime,max_file_size,quota_bytes) VALUES

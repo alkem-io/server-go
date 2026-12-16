@@ -140,30 +140,35 @@ func (s *PostService) UpdatePollOptions(ctx context.Context, id uuid.UUID, input
 		return domain.ErrInvalid
 	}
 	return s.pollTransaction(ctx, id, "UPDATE", pollEditedFact, func(ctx context.Context, r StageWriteRepository, set uuid.UUID,
-		old []ChoiceWriteValue, _ pollWriteSettings, _ map[string]any) (pollWriteChange, error) {
-		edits, removed, renamed, err := planPollOptions(old, input)
+		old []ChoiceWriteValue, p pollWriteSettings, _ map[string]any) (pollWriteChange, error) {
+		if p.Status != "open" {
+			return pollWriteChange{}, domain.ErrInvalid
+		}
+		edits, removed, vacate, err := planPollOptions(old, input)
 		if err != nil {
 			return pollWriteChange{}, err
 		}
 		var affected []uuid.UUID
-		if choices := slices.Concat(removed, renamed); len(choices) > 0 {
-			affected, err = r.ClearVotes(ctx, choices)
+		if len(removed) > 0 {
+			affected, err = r.ClearVotes(ctx, removed)
 			if err != nil {
 				return pollWriteChange{}, err
 			}
-		}
-		if len(removed) > 0 {
 			if err := r.DeleteChoices(ctx, set, removed); err != nil {
 				return pollWriteChange{}, err
 			}
 		}
-		changed := len(removed) > 0
+		if len(vacate) > 0 {
+			if err := r.VacateChoiceValues(ctx, set, vacate); err != nil {
+				return pollWriteChange{}, err
+			}
+		}
+		changed := !slices.EqualFunc(edits, old, func(edit pollOptionEdit, previous ChoiceWriteValue) bool {
+			return !edit.rename && edit.choice.ID == previous.ID
+		})
 		ids := make([]uuid.UUID, len(edits))
 		for i, edit := range edits {
 			ids[i] = edit.choice.ID
-			if edit.create || edit.rename || (i < len(old) && ids[i] != old[i].ID) {
-				changed = true
-			}
 			switch {
 			case edit.create:
 				err = r.InsertChoice(ctx, set, edit.choice)
@@ -188,9 +193,9 @@ func planPollOptions(old []ChoiceWriteValue, input []PollOptionWrite) ([]pollOpt
 	for _, option := range old {
 		remaining[option.ID] = option
 	}
-	var renamed []uuid.UUID
 	edits := make([]pollOptionEdit, len(input))
 	names := make(map[string]bool, len(input))
+	renamed := make(map[string]uuid.UUID)
 	orders := make(map[int]bool, len(input))
 	for i, option := range input {
 		value := strings.TrimSpace(option.Value)
@@ -213,7 +218,7 @@ func planPollOptions(old []ChoiceWriteValue, input []PollOptionWrite) ([]pollOpt
 			}
 			delete(remaining, *option.ID)
 			if current.Value != value {
-				renamed = append(renamed, current.ID)
+				renamed[current.Value] = current.ID
 			}
 		}
 		edits[i] = pollOptionEdit{choice: current, create: option.ID == nil, rename: current.Value != value}
@@ -222,7 +227,13 @@ func planPollOptions(old []ChoiceWriteValue, input []PollOptionWrite) ([]pollOpt
 	slices.SortStableFunc(edits, func(a, b pollOptionEdit) int {
 		return cmp.Compare(a.choice.SortOrder, b.choice.SortOrder)
 	})
-	return edits, slices.Collect(maps.Keys(remaining)), renamed, nil
+	var vacate []uuid.UUID
+	for value, id := range renamed {
+		if names[value] {
+			vacate = append(vacate, id)
+		}
+	}
+	return edits, slices.Collect(maps.Keys(remaining)), vacate, nil
 }
 
 func (s *PostService) SetPollStatus(ctx context.Context, id uuid.UUID, event string) error {

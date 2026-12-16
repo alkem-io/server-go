@@ -119,20 +119,24 @@ func (q *Queries) GrantCredential(ctx context.Context, arg GrantCredentialParams
 }
 
 const ReadActorAdmission = `-- name: ReadActorAdmission :many
-WITH admitted AS MATERIALIZED (
-  SELECT $2::uuid AS actor_id
+WITH binding AS MATERIALIZED (
+  SELECT b.actor_id,b.sessions_not_before,b.platform_sessions_not_before,u.email,u.email_verified
+  FROM identity_binding b JOIN "user" u ON u.id=b.actor_id
+  WHERE b.provider='kratos' AND b.external_id=$2::uuid::text AND b.state<>'deleted'
+), subject AS MATERIALIZED (
+  SELECT COALESCE($3::uuid,(SELECT actor_id FROM binding)) AS actor_id
+), admitted AS MATERIALIZED (
+  SELECT s.actor_id FROM subject s
   WHERE CASE
-    WHEN NOT $3::boolean THEN true
-    WHEN $4::uuid IS NULL OR EXISTS (
-      SELECT FROM public.authz_identity_find($4::uuid) binding
-      WHERE binding.actor_id=$2::uuid
-        AND binding.entity_type='user'::public.authz_entity_type AND binding.binding_state<>'deleted'
+    WHEN NOT $4::boolean THEN true
+    WHEN $2::uuid IS NULL OR EXISTS (
+      SELECT FROM binding
+      WHERE binding.actor_id=s.actor_id
         AND (binding.sessions_not_before IS NULL
           OR $5::bigint>floor(EXTRACT(epoch FROM binding.sessions_not_before)))
-        AND (binding.platform_sessions_not_before IS NULL OR $6::timestamptz IS NULL
+        AND (binding.platform_sessions_not_before IS NULL
           OR $6::timestamptz>binding.platform_sessions_not_before)
-    ) THEN $2::uuid<>'00000000-0000-0000-0000-000000000008'::uuid
-      AND actor_active($2::uuid)
+    ) THEN s.actor_id<>'00000000-0000-0000-0000-000000000008'::uuid AND actor_active(s.actor_id)
     ELSE false
   END
 ), declared AS MATERIALIZED (
@@ -158,38 +162,46 @@ WITH admitted AS MATERIALIZED (
   LEFT JOIN entity_attribute setting ON setting.attribute_type_id=target.attribute_type_id AND setting.entity_id=target.resource_id
   WHERE setting.entity_id IS NOT NULL OR (target.resource_id<>$1::uuid AND target.default_required)
 )
-SELECT (r.resource_id IS NOT NULL)::boolean AS has_setting,
+SELECT s.actor_id::uuid AS actor_id,(a.actor_id IS NOT NULL)::boolean AS admitted,
+  COALESCE(b.email,'')::text AS email,COALESCE(b.email_verified,false)::boolean AS email_verified,
+  (r.resource_id IS NOT NULL)::boolean AS has_setting,
   COALESCE(r.resource_id=$1::uuid,false)::boolean AS platform,
   r.value,COALESCE(r.default_required,false)::boolean AS default_required
-FROM admitted a LEFT JOIN rules r ON true
+FROM subject s LEFT JOIN binding b ON b.actor_id=s.actor_id LEFT JOIN admitted a ON true LEFT JOIN rules r ON true
+WHERE s.actor_id IS NOT NULL
 `
 
 type ReadActorAdmissionParams struct {
-	PlatformID                uuid.UUID
-	ActorID                   uuid.UUID
-	VerifyActor               bool
-	AuthenticationID          *uuid.UUID
-	IssuedAtSeconds           *int64
-	FirstPartyAuthenticatedAt *time.Time
-	ReadRules                 bool
+	PlatformID       uuid.UUID
+	AuthenticationID *uuid.UUID
+	ActorID          *uuid.UUID
+	VerifyActor      bool
+	IssuedAtSeconds  *int64
+	SignedInAt       *time.Time
+	ReadRules        bool
 }
 
 type ReadActorAdmissionRow struct {
+	ActorID         uuid.UUID
+	Admitted        bool
+	Email           string
+	EmailVerified   bool
 	HasSetting      bool
 	Platform        bool
 	Value           []byte
 	DefaultRequired bool
 }
 
-// A session that needs a second-factor rule reads it only after the same statement admits its actor.
+// A session that needs a second-factor rule reads it only after the same statement admits its actor. Without an actor the
+// statement admits the authentication's linked user and returns its projected address, or no row when it is linked to none.
 func (q *Queries) ReadActorAdmission(ctx context.Context, arg ReadActorAdmissionParams) ([]ReadActorAdmissionRow, error) {
 	rows, err := q.db.Query(ctx, ReadActorAdmission,
 		arg.PlatformID,
+		arg.AuthenticationID,
 		arg.ActorID,
 		arg.VerifyActor,
-		arg.AuthenticationID,
 		arg.IssuedAtSeconds,
-		arg.FirstPartyAuthenticatedAt,
+		arg.SignedInAt,
 		arg.ReadRules,
 	)
 	if err != nil {
@@ -200,6 +212,10 @@ func (q *Queries) ReadActorAdmission(ctx context.Context, arg ReadActorAdmission
 	for rows.Next() {
 		var i ReadActorAdmissionRow
 		if err := rows.Scan(
+			&i.ActorID,
+			&i.Admitted,
+			&i.Email,
+			&i.EmailVerified,
 			&i.HasSetting,
 			&i.Platform,
 			&i.Value,

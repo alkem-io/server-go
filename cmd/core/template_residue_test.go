@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
@@ -20,8 +21,11 @@ func TestTemplateResidueDefinitions(t *testing.T) {
  INSERT INTO plan_entitlement(plan_id,entitlement,quantity) SELECT id,'space-flag-save-as-template',1 FROM plan
 ) INSERT INTO plan_assignment(plan_id,target_entity_id) SELECT id,$1 FROM plan`, f.space)
 	require.NoError(t, err)
-	const capture = `mutation($scope:UUID!,$source:UUID,$blueprint:JSON){createTemplate(scope:$scope,kind:POST,source:$source,blueprint:$blueprint,about:{displayName:"Copied definition"}){node{id... on Template{body{id}}}}}`
-	writeTemplate := func(t *testing.T, source *uuid.UUID, blueprint map[string]any) (uuid.UUID, uuid.UUID) {
+	_, err = f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('boolean',true,NULL,NULL)::authz_scalar
+ WHERE entity_id=$1 AND fact_id='allow_subspaces'`, f.space)
+	require.NoError(t, err)
+	const capture = `mutation($scope:UUID!,$kind:TemplateKind!,$source:UUID,$blueprint:JSON){createTemplate(scope:$scope,kind:$kind,source:$source,recursive:false,blueprint:$blueprint,about:{displayName:"Copied definition"}){node{id... on Template{body{id}}}}}`
+	writeTemplate := func(t *testing.T, kind string, source *uuid.UUID, blueprint map[string]any) (uuid.UUID, uuid.UUID) {
 		t.Helper()
 		var data struct {
 			CreateTemplate struct {
@@ -31,13 +35,34 @@ func TestTemplateResidueDefinitions(t *testing.T) {
 				}
 			}
 		}
-		require.Empty(t, f.call(t, f.admin, capture, map[string]any{"scope": f.space, "source": source, "blueprint": blueprint}, &data))
+		require.Empty(t, f.call(t, f.admin, capture, map[string]any{"scope": f.space, "kind": kind, "source": source, "blueprint": blueprint}, &data))
 		return data.CreateTemplate.Node.ID, data.CreateTemplate.Node.Body.ID
+	}
+	spaceCopies := func(t *testing.T, kind string) (uuid.UUID, uuid.UUID) {
+		t.Helper()
+		template, body := writeTemplate(t, "SPACE", &f.space, nil)
+		const bind = `mutation($scope:UUID!,$template:UUID!){setTemplateDefault(scope:$scope,slot:"subspace_default",template:$template){template{id}}}`
+		require.Empty(t, f.call(t, f.admin, bind, map[string]any{"scope": f.space, "template": template}, new(any)))
+		const create = `mutation($input:CreateSpaceInput!){createSpace(input:$input){node{id}}}`
+		var result struct {
+			CreateSpace struct{ Node struct{ ID uuid.UUID } }
+		}
+		blueprint := map[string]any{"v": 1, "root": "space", "nodes": []any{map[string]any{
+			"key": "space", "parent": nil, "type": "space", "profile": map[string]any{"display_name": "Default " + kind},
+		}}}
+		require.Empty(t, f.call(t, f.admin, create, map[string]any{"input": map[string]any{"parent": f.space, "blueprint": blueprint}}, &result))
+		var origin, captured, instance uuid.UUID
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT origin_template_id FROM space WHERE id=$1`, result.CreateSpace.Node.ID).Scan(&origin))
+		require.Equal(t, template, origin)
+		const post = `SELECT e.id FROM entity e JOIN post p USING(id) WHERE e.parent_id=$1 AND p.content_kind=$2`
+		require.NoError(t, f.pool.QueryRow(ctx, post, body, kind).Scan(&captured))
+		require.NoError(t, f.pool.QueryRow(ctx, post, result.CreateSpace.Node.ID, kind).Scan(&instance))
+		return captured, instance
 	}
 	t.Run("Poll choices without votes", func(t *testing.T) {
 		blueprint := postControlsBlueprint("poll", "Planning poll", map[string]any{}, []any{map[string]any{
 			"key": "answers", "owner": "post", "type": "core.poll_option", "name": "default",
-			"settings": map[string]any{"question": "When?", "allow_add": false},
+			"settings": map[string]any{"question": "When?", "allow_add": false, "deadline": "2099-01-01T00:00:00Z"},
 			"values": []any{
 				map[string]any{"key": "first", "value": "Later", "sort_order": 0, "settings": map[string]any{}},
 				map[string]any{"key": "second", "value": "Tomorrow", "sort_order": 1, "settings": map[string]any{}},
@@ -48,32 +73,48 @@ func TestTemplateResidueDefinitions(t *testing.T) {
 		var option uuid.UUID
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT c.id FROM choice c JOIN choice_set s ON s.id=c.choice_set_id
 WHERE s.owner_entity_id=$1 AND c.value='Later'`, live).Scan(&option))
-		var vote map[string]any
-		require.Empty(t, f.call(t, f.member, `mutation($id:UUID!,$options:[UUID!]!){vote(post:$id,options:$options){id}}`,
-			map[string]any{"id": live, "options": []uuid.UUID{option}}, &vote))
-		source, _ := writeTemplate(t, &live, nil)
-		_, duplicate := writeTemplate(t, &source, nil)
-		_, imported := writeTemplate(t, nil, blueprint)
-		for _, body := range []uuid.UUID{duplicate, imported} {
+		const vote = `mutation($id:UUID!,$options:[UUID!]!){vote(post:$id,options:$options){id}}`
+		require.Empty(t, f.call(t, f.member, vote, map[string]any{"id": live, "options": []uuid.UUID{option}}, new(any)))
+		const closePoll = `mutation($id:UUID!){setPollStatus(post:$id,event:"close"){id}}`
+		require.Empty(t, f.call(t, f.admin, closePoll, map[string]any{"id": live}, new(any)))
+		source, standalone := writeTemplate(t, "POST", &live, nil)
+		_, duplicate := writeTemplate(t, "POST", &source, nil)
+		captured, instance := spaceCopies(t, "poll")
+		seen := map[uuid.UUID]bool{option: true}
+		for _, body := range []uuid.UUID{standalone, duplicate, captured, instance} {
 			var values []string
+			var ids []uuid.UUID
 			var question, allowAdd string
+			var reset bool
 			var votes int
 			require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT value FROM choice WHERE choice_set_id=cs.id ORDER BY sort_order),
- cs.settings->>'question', cs.settings->>'allow_add', (SELECT count(*) FROM label WHERE entity_id=$1 AND actor_id IS NOT NULL)
- FROM choice_set cs WHERE cs.owner_entity_id=$1`, body).Scan(&values, &question, &allowAdd, &votes))
+ ARRAY(SELECT id FROM choice WHERE choice_set_id=cs.id ORDER BY sort_order), cs.settings->>'question', cs.settings->>'allow_add',
+ COALESCE(cs.settings->>'status','open')='open' AND cs.settings->>'deadline' IS NULL,
+ (SELECT count(*) FROM label WHERE entity_id=$1 AND actor_id IS NOT NULL)
+ FROM choice_set cs WHERE cs.owner_entity_id=$1`, body).Scan(&values, &ids, &question, &allowAdd, &reset, &votes))
 			require.Equal(t, []string{"Later", "Tomorrow"}, values)
 			require.Equal(t, "When?", question)
 			require.Equal(t, "false", allowAdd)
+			require.True(t, reset)
 			require.Zero(t, votes)
+			for _, id := range ids {
+				require.False(t, seen[id], "every copy has new choices")
+				seen[id] = true
+			}
+			if body == instance {
+				require.Empty(t, f.call(t, f.admin, vote, map[string]any{"id": body, "options": []uuid.UUID{ids[0]}}, new(any)))
+			}
 		}
 	})
 	t.Run("Form definition without submissions", func(t *testing.T) {
-		question := uuid.New()
+		question, second, choice := uuid.New(), uuid.New(), uuid.New()
 		blueprint := postControlsBlueprint("form", "Feedback form", map[string]any{
 			"response_policy": map[string]any{"read": "all", "who": "members", "accept_new": true},
 			"response_defaults": map[string]any{"title": "Feedback", "questions": []any{
 				map[string]any{"id": question, "prompt": "What changed?", "type": "short_text", "required": true},
-				map[string]any{"id": uuid.New(), "prompt": "What next?", "type": "short_text", "required": false},
+				map[string]any{"id": second, "prompt": "What next?", "type": "single_choice", "options": []any{
+					map[string]any{"id": choice, "label": "Plan"}, map[string]any{"id": uuid.New(), "label": "Build"},
+				}},
 			}},
 		}, nil)
 		live, codes := postControlsCreate(t, f, f.admin, f.space, blueprint)
@@ -85,17 +126,62 @@ WHERE s.owner_entity_id=$1 AND c.value='Later'`, live).Scan(&option))
 		answer, codes := postControlsCreate(t, f, f.member, live, response)
 		require.Empty(t, codes)
 		require.NotEqual(t, uuid.Nil, answer)
-		source, _ := writeTemplate(t, &live, nil)
-		_, duplicate := writeTemplate(t, &source, nil)
-		_, imported := writeTemplate(t, nil, blueprint)
-		for _, body := range []uuid.UUID{duplicate, imported} {
-			var expected, actual string
+		source, standalone := writeTemplate(t, "POST", &live, nil)
+		_, duplicate := writeTemplate(t, "POST", &source, nil)
+		_, imported := writeTemplate(t, "POST", nil, blueprint)
+		captured, instance := spaceCopies(t, "form")
+		seen := map[uuid.UUID]bool{}
+		var expected map[string]any
+		for _, body := range []uuid.UUID{live, imported, standalone, duplicate, captured, instance} {
+			var raw json.RawMessage
 			var children int
-			require.NoError(t, f.pool.QueryRow(ctx, `SELECT src.response_defaults::text, cp.response_defaults::text,
- (SELECT count(*) FROM entity WHERE parent_id=$1) FROM post cp CROSS JOIN post src WHERE cp.id=$1 AND src.id=$2`, body, live).
-				Scan(&expected, &actual, &children))
-			require.JSONEq(t, expected, actual)
+			const responses = `SELECT count(*) FROM entity WHERE parent_id=$1 AND entity_type='post'`
+			require.NoError(t, f.pool.QueryRow(ctx, `SELECT response_defaults, (`+responses+`) FROM post WHERE id=$1`, body).Scan(&raw, &children))
+			var definition map[string]any
+			require.NoError(t, json.Unmarshal(raw, &definition))
+			questions := definition["questions"].([]any)
+			useID := func(field map[string]any) uuid.UUID {
+				id, err := uuid.Parse(field["id"].(string))
+				require.NoError(t, err)
+				if body != imported {
+					require.False(t, seen[id], "copied form IDs are distinct from their sources")
+					seen[id] = true
+				}
+				delete(field, "id")
+				return id
+			}
+			first := useID(questions[0].(map[string]any))
+			useID(questions[1].(map[string]any))
+			for _, option := range questions[1].(map[string]any)["options"].([]any) {
+				useID(option.(map[string]any))
+			}
+			if body == live {
+				expected = definition
+				continue
+			}
+			require.Equal(t, expected, definition)
 			require.Zero(t, children)
+			if body == instance {
+				node["attributes"] = []any{map[string]any{"type": "core.form_answers", "value": []any{map[string]any{"questionID": first, "text": "Good"}}}}
+				_, codes := postControlsCreate(t, f, f.admin, body, response)
+				require.Empty(t, codes)
+			}
+		}
+	})
+	t.Run("Root template keeps a sidebar per phase", func(t *testing.T) {
+		_, body := writeTemplate(t, "SPACE", &f.space, nil)
+		const upsert = `mutation($id:UUID!,$input:StageInput!){upsertStage(owner:$id,input:$input){id}}`
+		phases := []struct{ name, item string }{{"Review", "about"}, {"Schedule", "events"}}
+		for _, stage := range phases {
+			require.Empty(t, f.call(t, f.admin, upsert, map[string]any{"id": body, "input": map[string]any{
+				"name": stage.name, "settings": map[string]any{"sidebar": []string{stage.item}},
+			}}, new(any)))
+		}
+		for _, stage := range phases {
+			var sidebar string
+			require.NoError(t, f.pool.QueryRow(ctx, `SELECT c.settings->'sidebar'->>0 FROM choice c JOIN choice_set cs ON cs.id=c.choice_set_id
+ WHERE cs.owner_entity_id=$1 AND c.value=$2`, body, stage.name).Scan(&sidebar))
+			require.Equal(t, stage.item, sidebar)
 		}
 	})
 }

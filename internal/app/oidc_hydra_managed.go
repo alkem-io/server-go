@@ -89,14 +89,15 @@ func (s *OIDCProvider) hydraManagedClaims(ctx context.Context, subject, actor uu
 	if acr != "" {
 		access[ClaimACR] = acr
 	}
-	if seconds > 0 && actor != uuid.Nil {
+	if seconds > 0 {
 		access[ClaimAuthenticatedAt] = seconds
 	}
 	return &HydraSessionIn{IDToken: id, AccessToken: access}, nil
 }
 
 // A successful empty hook response keeps Hydra's consent-time claims. Refresh
-// resolves the live binding only for grants carrying the Alkemio scope.
+// resolves the live binding only for grants carrying the Alkemio scope; every
+// grant of a linked subject is admitted.
 func (s *OIDCProvider) hydraManagedHook(ctx context.Context, in *HydraHookRequest) (*HydraSessionIn, error) {
 	id := OAuthClientID(in.Request.ClientID)
 	if err := s.hydraManagedClient(ctx, id); errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrConflict) {
@@ -106,16 +107,18 @@ func (s *OIDCProvider) hydraManagedHook(ctx context.Context, in *HydraHookReques
 	}
 	actor, _ := in.Session.Extra[ClaimActorID].(uuid.UUID)
 	if !slices.Contains(in.Request.GrantedScopes, alkemioOIDCScope) {
-		if !slices.Contains(in.Request.GrantTypes, "refresh_token") && actor != uuid.Nil {
+		// A code exchange keeps its consent-time claims, so the actor it names is admitted. An identity-only grant names
+		// no actor; its linked subject is still admitted, so a support reset ends it.
+		if actor != uuid.Nil {
 			return nil, s.admitTokenGrant(ctx, in, actor)
+		}
+		if _, err := s.admitLinkedGrant(ctx, in); !errors.Is(err, domain.ErrNotFound) {
+			return nil, err
 		}
 		return nil, nil
 	}
-	linked, err := s.linkedTokenActor(ctx, in.Session.IDToken.Subject)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.admitTokenGrant(ctx, in, linked); err != nil || linked == actor {
+	linked, err := s.admitLinkedGrant(ctx, in)
+	if err != nil || linked == actor {
 		return nil, err
 	}
 	seconds, _ := in.Session.Extra[ClaimAuthenticatedAt].(int64)

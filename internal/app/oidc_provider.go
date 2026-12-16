@@ -184,7 +184,6 @@ type OIDCClients interface {
 
 type oidcIdentity interface {
 	Linked(context.Context, uuid.UUID) (uuid.UUID, error)
-	Projection(context.Context, uuid.UUID) (LinkedIdentity, error)
 }
 
 // loginCapture is one committed capture attempt for a signed-in identity (IdentityCaptureService.CaptureIdentity).
@@ -197,7 +196,6 @@ type OAuthClientID string
 
 // OIDCProvider serves Hydra's challenges and the client broker.
 type OIDCProvider struct {
-	BFFClientID    OAuthClientID
 	Hydra          HydraAdmin
 	Sessions       identity.Sessions
 	Identities     identity.Provider
@@ -264,47 +262,47 @@ func (s *OIDCProvider) Login(ctx context.Context, challenge, cookieHeader string
 	return s.acceptLiveLogin(ctx, challenge, lr, row, sess)
 }
 
-// loginActor reads the session identity's actor. When it has none or its projected address differs from the session's,
-// one capture attempt commits first and a single re-read takes the winner, so a newly verified user signs in before
-// the capture loop reaches the identity. The capture's conflict and lifecycle refusals leave no actor to accept.
-func (s *OIDCProvider) loginActor(ctx context.Context, sess *identity.Session) (uuid.UUID, error) {
-	linked, err := s.Identity.Projection(ctx, sess.IdentityID)
+// admitLogin admits the session identity's actor at a sign-in made at seconds, in the statement that reads its projected
+// address. When it has no actor or that address differs from the session's, one capture attempt commits first and a
+// single re-read takes the winner, so a newly verified user signs in before the capture loop reaches the identity. The
+// capture's conflict and lifecycle refusals leave no actor to accept.
+func (s *OIDCProvider) admitLogin(ctx context.Context, sess *identity.Session, seconds int64) (bool, error) {
+	linked, admitted, err := s.admitLinked(ctx, sess.IdentityID, seconds)
 	current := err == nil && (sess.Email == "" || strings.EqualFold(linked.Email, sess.Email) && linked.EmailVerified == sess.EmailVerified)
 	if current || s.Capture == nil || (err != nil && !errors.Is(err, domain.ErrNotFound)) {
-		return linked.Actor, err
+		return admitted, err
 	}
 	if err := s.Capture.CaptureIdentity(ctx, sess.IdentityID); err != nil {
 		s.Logger.Warn("login identity capture failed", zap.String("identityID", sess.IdentityID.String()), zap.Error(err))
 	}
-	return s.Identity.Linked(ctx, sess.IdentityID)
+	_, admitted, err = s.admitLinked(ctx, sess.IdentityID, seconds)
+	return admitted, err
+}
+
+// admitLinked admits the subject's linked actor at a provider sign-in made at seconds and returns it with its address.
+func (s *OIDCProvider) admitLinked(ctx context.Context, subject uuid.UUID, seconds int64) (LinkedIdentity, bool, error) {
+	return s.Admission.AdmitLinkedActor(WithActor(ctx, ActorContext{Authentication: providerProof(seconds)}), subject)
 }
 
 func (s *OIDCProvider) acceptLiveLogin(ctx context.Context, challenge string, lr *HydraLoginRequest, row *OIDCClientRow, sess *identity.Session) (string, error) {
 	var proof *HydraLoginContext
-	actorClaim := slices.Contains(row.Claims, ClaimActorID)
-	var actor uuid.UUID
-	if actorClaim || row.Consent.DevicePrefix != "" {
-		if s.Identity == nil {
+	if slices.Contains(row.Claims, ClaimActorID) || row.Consent.DevicePrefix != "" {
+		if s.Admission == nil {
 			return "", fmt.Errorf("login identity binding unavailable: %w", domain.ErrInvalid)
 		}
-		linked, err := s.loginActor(ctx, sess)
+		proof = loginProof(sess)
+		admitted, err := s.admitLogin(ctx, sess, proof.AuthenticatedAt)
 		if errors.Is(err, domain.ErrNotFound) {
 			return s.Hydra.RejectLogin(ctx, challenge, HydraReject{Error: "access_denied", Description: "subject has no linked actor"})
 		} else if err != nil {
 			return "", fmt.Errorf("login identity binding: %w", err)
 		}
-		actor = linked
-	}
-	if actorClaim {
-		proof = loginProof(sess)
-		if err := s.admitProviderAuthentication(ctx, actor, sess.IdentityID, proof.AuthenticatedAt, OAuthClientID(lr.Client.ClientID)); errors.Is(err, domain.ErrNotFound) {
+		if !admitted {
 			if !lr.Skip {
 				back := s.LoginURL + "?login_challenge=" + url.QueryEscape(challenge)
 				return s.KratosLoginURL + "?refresh=true&return_to=" + url.QueryEscape(back), nil
 			}
 			return s.Hydra.RejectLogin(ctx, challenge, HydraReject{Error: "login_required", Description: "new authentication required"})
-		} else if err != nil {
-			return "", fmt.Errorf("login actor admission: %w", err)
 		}
 	}
 	if !lr.Skip && row.Consent.DevicePrefix != "" {
@@ -329,20 +327,14 @@ func loginProof(sess *identity.Session) *HydraLoginContext {
 	return proof
 }
 
-func (s *OIDCProvider) admitProviderAuthentication(ctx context.Context, actor, subject uuid.UUID, seconds int64, clientID OAuthClientID) error {
-	if s.Admission == nil {
-		return fmt.Errorf("provider actor admission unavailable: %w", domain.ErrUnavailable)
-	}
-	authentication := SessionInfo{Authenticated: true}
+// providerProof is a provider sign-in made at seconds, zero when the grant carries no instant.
+func providerProof(seconds int64) SessionInfo {
+	proof := SessionInfo{Authenticated: true}
 	if seconds > 0 {
 		issued := time.Unix(seconds, 0).UTC()
-		authentication.IssuedAt = &issued
+		proof.IssuedAt, proof.SignedInAt = &issued, &issued
 	}
-	if clientID == s.BFFClientID {
-		authentication.FirstPartyAuthAt = cmp.Or(authentication.IssuedAt, new(time.Time))
-	}
-	_, err := s.Admission.AdmitActor(WithActor(ctx, ActorContext{Requester: actor, Effective: actor, Authentication: authentication}), actor, &subject, false)
-	return err
+	return proof
 }
 
 func (s *OIDCProvider) retireClaimingGrants(ctx context.Context, subject uuid.UUID, clientID string) error {
@@ -493,7 +485,7 @@ func (s *OIDCProvider) Consent(ctx context.Context, challenge string, confirmed 
 	}
 
 	accept := HydraConsentAccept{GrantScope: grant, GrantAudience: row.Client.Audience, Remember: true, RememberFor: rememberFor,
-		Session: tokenClaims(claims, cr.ACR, device)}
+		Session: tokenClaims(claims, cr.ACR, device, cr.Context.AuthenticatedAt)}
 	if row.ConsentPage { // confirmed on every authorization, never remembered
 		accept.Remember, accept.RememberFor = false, 0
 	}
@@ -520,7 +512,7 @@ func (s *OIDCProvider) consentGrant(row *OIDCClientRow, cr *HydraConsentRequest)
 }
 
 // Hydra adds flow ACR to the ID token. Only the access token needs it stamped into its consent claims.
-func tokenClaims(claims map[string]any, acr string, device *DeviceGrant) HydraSessionIn {
+func tokenClaims(claims map[string]any, acr string, device *DeviceGrant, signedIn int64) HydraSessionIn {
 	id, access := claims, claims
 	if claims[ClaimActorID] == nil {
 		acr = ""
@@ -538,6 +530,9 @@ func tokenClaims(claims map[string]any, acr string, device *DeviceGrant) HydraSe
 	}
 	if device != nil {
 		access[ClaimConsentRequestID] = device.ConsentRequestID
+		if signedIn > 0 { // a support second-factor reset cuts off earlier sign-ins
+			access[ClaimAuthenticatedAt] = signedIn
+		}
 	}
 	return HydraSessionIn{AccessToken: access, IDToken: id}
 }

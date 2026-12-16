@@ -109,6 +109,9 @@ internal/app/native_message_write.go:SendMessageInput.TransactionID
 internal/app/native_message_write.go:NativeMessageService.write.transactionID
 # Reason: Inbound Matrix event wire address '$<uuid>'; the sole strict ParseEvent codec decodes it to uuid.UUID at the HTTP edge.
 internal/adapter/matrixclient/send_content.go:sendRelation.EventID
+# Reason: Matrix C-S device keys object: user_id is the Matrix user ID wire string and device_id the client-chosen opaque device ID; keys/upload compares both with the authenticated session, and nothing parses them as entity UUIDs.
+internal/adapter/matrixclient/matrix_keys.go:deviceKeys.Device
+internal/adapter/matrixclient/matrix_keys.go:deviceKeys.User
 
 # Reason: Opaque random Redis and cookie session handle, not an entity UUID; never a credential or log field.
 internal/app/session.go:SessionResolution.SessionID
