@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -54,11 +53,10 @@ type ResolveActor func(ctx context.Context, actorID, kratosID uuid.UUID) (app.Ac
 // AuthConfig assembles the chain: cookie session → Hydra bearer →
 // dev HS256 → anonymous. Nil strategy fields disable that strategy.
 type AuthConfig struct {
-	BFFClientID app.OAuthClientID
-	Session     *SessionConfig
-	Bearer      BearerVerifier
-	Dev         config.NonInteractive
-	Resolve     ResolveActor
+	Session *SessionConfig
+	Bearer  BearerVerifier
+	Dev     config.NonInteractive
+	Resolve ResolveActor
 }
 
 // Auth admits anonymous requests only when credentials are absent.
@@ -124,11 +122,8 @@ func (cfg AuthConfig) bearerActor(ctx context.Context, raw string, devKey []byte
 	if err != nil {
 		return app.ActorContext{}, app.ErrUnauthenticated
 	}
-	authentication := app.SessionInfo{Authenticated: true, IssuedAt: identity.IssuedAt, AuthenticatedAt: identity.AuthenticatedAt, AAL2: identity.AAL2}
-	if identity.ClientID == cfg.BFFClientID {
-		// An older platform token without original proof predates a reset.
-		authentication.FirstPartyAuthAt = cmp.Or(identity.AuthenticatedAt, new(time.Time))
-	}
+	authentication := app.SessionInfo{Authenticated: true, IssuedAt: identity.IssuedAt, AuthenticatedAt: identity.AuthenticatedAt,
+		SignedInAt: identity.AuthenticatedAt, AAL2: identity.AAL2}
 	actor, err := cfg.resolve(ctx, identity.ActorID, identity.KratosID, authentication)
 	if err != nil {
 		return app.ActorContext{}, err

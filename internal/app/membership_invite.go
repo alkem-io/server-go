@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/credential"
@@ -544,6 +545,16 @@ func addressClaimedInvitation(ctx context.Context, tx MembershipTx, actor uuid.U
 	if err != nil {
 		return nil, err
 	}
+	var language *string
+	if request.Language != nil && slices.Contains(res.Languages, *request.Language) {
+		language = request.Language
+	}
+	// A parked actor takes no invitations: its invitation is skipped and the others convert (legacy
+	// registration.service.ts:258-265; its language still counts, :254).
+	if res.EntryRole == "" {
+		RequestLogger(ctx).Error("platform invitation has no membership to convert to", zap.Stringer("invitation_id", request.ID))
+		return language, nil
+	}
 	addresses, err := tx.InviteTargets(ctx, res, []uuid.UUID{actor}, nil)
 	if err != nil {
 		return nil, err
@@ -560,10 +571,7 @@ func addressClaimedInvitation(ctx context.Context, tx MembershipTx, actor uuid.U
 			return nil, err
 		}
 	}
-	if request.Language != nil && slices.Contains(res.Languages, *request.Language) {
-		return request.Language, nil
-	}
-	return nil, nil
+	return language, nil
 }
 
 // membershipFact builds one membership fact: the aggregate and only subject

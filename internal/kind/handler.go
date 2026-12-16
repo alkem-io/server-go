@@ -76,6 +76,7 @@ type ValidateInput struct {
 	Blueprint Blueprint
 	Parent    *Node
 	Options   json.RawMessage
+	Copy      bool
 }
 
 type ExportInput struct {

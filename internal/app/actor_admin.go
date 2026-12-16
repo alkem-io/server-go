@@ -115,13 +115,11 @@ func (s *ActorAdminService) ListActors(ctx context.Context, filter ActorAdminFil
 			rows = rows[:first]
 		}
 		page.Rows = rows
-		if filter.OldestFirst {
-			ids := make([]uuid.UUID, len(rows))
-			for i, row := range rows {
-				ids[i] = row.ID
-			}
-			page.Headers, err = faceBatch(ctx, s.Repo, s.Repo, nil, ids, selection)
+		ids := make([]uuid.UUID, len(rows))
+		for i, row := range rows {
+			ids[i] = row.ID
 		}
+		page.Headers, err = faceBatch(ctx, s.Repo, s.Repo, nil, ids, selection)
 		return page, err
 	})
 }

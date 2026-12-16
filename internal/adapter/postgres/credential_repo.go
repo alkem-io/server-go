@@ -21,7 +21,7 @@ func (s *Store) AdmitActor(ctx context.Context, actorID uuid.UUID, authenticatio
 	proof := app.ActorFrom(ctx).Authentication
 	input := sqlc.ReadActorAdmissionParams{
 		ActorID: actorID, PlatformID: entity.PlatformID, VerifyActor: true, ReadRules: covering,
-		AuthenticationID: authenticationID, FirstPartyAuthenticatedAt: proof.FirstPartyAuthAt,
+		AuthenticationID: authenticationID, SignedInAt: proof.SignedInAt,
 	}
 	if issuedAt := cmp.Or(proof.AuthenticatedAt, proof.IssuedAt); issuedAt != nil {
 		seconds := issuedAt.Unix()

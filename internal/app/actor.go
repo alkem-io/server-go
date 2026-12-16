@@ -37,7 +37,9 @@ type SessionInfo struct {
 	AuthMethods      []string   `json:"authMethods"`
 	AAL2             bool       `json:"aal2,omitempty"`
 	SecondFactorWays *int       `json:"secondFactorWays,omitempty"`
-	FirstPartyAuthAt *time.Time `json:"-"`
+	// SignedInAt is the original sign-in instant a support second-factor reset cuts off; a credential without one is
+	// refused once the account has a cutoff.
+	SignedInAt *time.Time `json:"-"`
 }
 
 type actorCtxKey struct{}
