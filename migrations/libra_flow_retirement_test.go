@@ -1,7 +1,10 @@
 package migrations_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io/fs"
 	"strings"
@@ -38,14 +41,26 @@ func beforeRetirement(ctx context.Context, t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// workshopGraph is the graph the retirement gives a contributor that has none, read from the migration itself.
+// workshopDigest is the SHA-256 of the graph the retirement gives a contributor that has none, as canonical JSON:
+// parsed, keys sorted, no insignificant whitespace. The graph equalled docs/prompt-graphs/workshop-design.json at
+// commit 823c155. The migration is frozen from then on, while the documented graph may move on.
+const workshopDigest = "763011d3c8aef868ddf95f47186e3586bd940bbb39c2ddba644551ae22541756"
+
+// workshopGraph reads the graph from the migration and holds it to the pinned digest.
 func workshopGraph(t *testing.T) string {
 	t.Helper()
 	body, err := migrations.FS.ReadFile(retirement)
 	require.NoError(t, err)
 	parts := strings.Split(string(body), "$workshop$")
 	require.Len(t, parts, 3)
-	require.True(t, json.Valid([]byte(parts[1])))
+	var graph any
+	require.NoError(t, json.Unmarshal([]byte(parts[1]), &graph))
+	var canonical bytes.Buffer
+	encoder := json.NewEncoder(&canonical)
+	encoder.SetEscapeHTML(false)
+	require.NoError(t, encoder.Encode(graph))
+	digest := sha256.Sum256(bytes.TrimSuffix(canonical.Bytes(), []byte("\n")))
+	require.Equal(t, workshopDigest, hex.EncodeToString(digest[:]), "the retirement must carry the workshop graph it was written with")
 	return parts[1]
 }
 
