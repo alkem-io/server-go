@@ -259,6 +259,15 @@ func TestBearerProviderAndActorFailuresDeny(t *testing.T) {
 				return app.ActorContext{}, errors.New("database unavailable")
 			}
 		}, 503},
+		{"signed in before a second-factor reset", func(a *Auth, p *authProvider) {
+			p.principal.AuthenticatedAt = 1700000000
+			a.Resolve = func(ctx context.Context, _, _ uuid.UUID) (app.ActorContext, error) {
+				if at := app.ActorFrom(ctx).Authentication.SignedInAt; at == nil || at.Unix() != 1700000000 {
+					return app.ActorContext{}, errors.New("sign-in instant not passed")
+				}
+				return app.ActorContext{}, fmt.Errorf("sign-in cut off: %w", app.ErrUnauthenticated)
+			}
+		}, 401},
 		{"wrong resolved actor", func(a *Auth, _ *authProvider) {
 			a.Resolve = func(context.Context, uuid.UUID, uuid.UUID) (app.ActorContext, error) {
 				return app.ActorContext{Requester: uuid.New(), Effective: uuid.New()}, nil

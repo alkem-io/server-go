@@ -84,7 +84,12 @@ func renderPreviews(ctx context.Context, pending <-chan previewRequest, refresh 
 			return
 		case request := <-pending:
 			err := refresh(ctx, request)
-			if err != nil && !errors.Is(err, domain.ErrConflict) && ctx.Err() == nil {
+			switch {
+			case err == nil || ctx.Err() != nil:
+			case errors.Is(err, domain.ErrConflict):
+				logger.Info("Office preview render discarded: the content, preview or preview settings changed during the render",
+					zap.Stringer("document_id", request.document), zap.Stringer("file_id", request.file))
+			default:
 				logger.Warn("Office preview refresh failed", zap.Stringer("document_id", request.document), zap.Stringer("file_id", request.file), zap.Error(err))
 			}
 		}

@@ -95,8 +95,16 @@ func (a *Auth) actorContext(ctx context.Context, p *app.MatrixPrincipal) (contex
 	if p == nil || p.RequesterID == uuid.Nil || p.EffectiveID == uuid.Nil || p.DeviceID == "" || p.ClientID == "" || p.Subject == uuid.Nil || p.ConsentRequestID == uuid.Nil {
 		return nil, a.unavailable(ctx, "matrix provider returned incomplete identity")
 	}
-	ctx = app.WithActor(ctx, app.ActorContext{Requester: p.RequesterID, Effective: p.EffectiveID, KratosID: p.Subject})
+	var proof app.SessionInfo
+	if p.AuthenticatedAt > 0 {
+		signedIn := time.Unix(p.AuthenticatedAt, 0).UTC()
+		proof.AuthenticatedAt, proof.SignedInAt = &signedIn, &signedIn
+	}
+	ctx = app.WithActor(ctx, app.ActorContext{Requester: p.RequesterID, Effective: p.EffectiveID, KratosID: p.Subject, Authentication: proof})
 	actor, err := a.Resolve(ctx, p.EffectiveID, p.Subject)
+	if errors.Is(err, app.ErrUnauthenticated) {
+		return nil, UnknownToken(false)
+	}
 	if err != nil || actor.Anonymous || actor.Requester != p.EffectiveID || actor.Effective != p.EffectiveID || actor.KratosID != p.Subject {
 		return nil, a.unavailable(ctx, "matrix actor resolution failed")
 	}
