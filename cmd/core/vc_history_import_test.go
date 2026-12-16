@@ -128,3 +128,43 @@ func TestVCInvocationHistoryImportedChronology(t *testing.T) {
 	fresh = testVCInvocationInput(t, service, question("after-reset-question"))
 	require.Equal(t, []app.VCHistoryTurn{{Role: "human", Content: "Continue our discussion."}}, fresh.History)
 }
+
+// A reset removes the conversation's turns in the transaction that sets its boundary. A turn imported before the
+// reset, whose source clock runs ahead of it, is removed with the rest and cannot return once the clock passes
+// its source time.
+func TestVCInvocationHistoryResetRemovesImportedTurnWithLeadingClock(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	user, _ := convOtherActor(t, pool, "reset-import-user", "Reset import user")
+	vc := testVCInvocationPersona(t, pool, user)
+	room := convRoom(t, pool, user, vc, true)
+	_, err := pool.Exec(ctx, `UPDATE credential SET actor_type='virtual_contributor' WHERE resource_id=$1 AND actor_id=$2`, room, vc)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO room_agent(room_id,agent_id) VALUES($1,$2)`, room, vc)
+	require.NoError(t, err)
+	service, store, _ := testVCInvocationService(t, pool, matrixclient.MatrixIDs{Server: "matrix.test"}, postgres.QueryTracer(false))
+	var source time.Time
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload,created_at)
+ SELECT $1,10,id,$2,'{"body":"Imported before the reset"}',clock_timestamp()+interval '700 milliseconds'
+ FROM attribute_type WHERE namespace='native' AND name='text' RETURNING created_at`, room, user).Scan(&source))
+
+	require.NoError(t, store.ResetConversation(app.WithActor(ctx, app.ActorContext{Requester: user, Effective: user}), room))
+	var reset time.Time
+	var left int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT b.reset_at,(SELECT count(*) FROM message m WHERE m.scope_id=b.room_id)
+ FROM room_agent b WHERE b.room_id=$1`, room).Scan(&reset, &left))
+	require.True(t, source.After(reset), "the imported turn's source time is later than the reset")
+	require.Zero(t, left, "the reset removed the imported turn")
+
+	time.Sleep(time.Until(source) + 100*time.Millisecond)
+	var question uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,20,id,$2,'{"body":"A question after the reset"}' FROM attribute_type WHERE namespace='native' AND name='text'
+ RETURNING id`, room, user).Scan(&question))
+	payload, err := json.Marshal(app.VCMessageFact{RoomID: room, MessageID: question, Operation: "sent", MentionedActorIDs: []uuid.UUID{vc}})
+	require.NoError(t, err)
+	require.NoError(t, service.Handle(ctx, app.OutboxMessage{Payload: payload, CreatedAt: time.Now()}))
+	input := testVCInvocationInput(t, service, app.VCInvocationRef{InvocationID: app.VCInvocationID(question, vc), MessageID: question})
+	require.Equal(t, "A question after the reset", input.Message)
+	require.Empty(t, input.History)
+}
