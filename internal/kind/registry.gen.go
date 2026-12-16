@@ -214,6 +214,7 @@ var AttributeTypes = []AttributeType{
 	{Namespace: "identity.capture", Name: "bootstrapped_at", Kind: "setting", Governs: "value"},
 	{Namespace: "member", Name: "joined.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "membership", Name: "decided.v1", Kind: "outbox", Governs: "payload"},
+	{Namespace: "membership", Name: "offer_revoked.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "membership", Name: "requested.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "native", Name: "breadcrumbs", Kind: "actor_state", Governs: "value"},
 	{Namespace: "native", Name: "call_member", Kind: "message", Governs: "value"},
