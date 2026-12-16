@@ -179,7 +179,7 @@ func TestRenameContentDocumentNamesTheOneDocumentAndItsFile(t *testing.T) {
 		require.NoError(t, pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 			_, err := tx.Exec(t.Context(), `SET LOCAL session_replication_role=replica;
  INSERT INTO document(id,doc_type,content_file_id) VALUES('`+document.String()+`','office_text','`+file.String()+`');
- INSERT INTO profile(entity_id,display_name) VALUES('`+document.String()+`','Old')`)
+ INSERT INTO profile(entity_id,entity_type,display_name) VALUES('`+document.String()+`','document','Old')`)
 			return err
 		}))
 		return document

@@ -142,8 +142,8 @@ func padPostProfiles(t *testing.T, pool *pgxpool.Pool) {
  SELECT uuidv7(),'post',platform_id(),'profile-padding-'||g,platform_id() FROM generate_series(1,54734) g
  RETURNING id
 )
-INSERT INTO profile(entity_id,display_name,description)
-SELECT id,'Unrelated profile',repeat('x',96) FROM padding`)
+INSERT INTO profile(entity_id,entity_type,display_name,description)
+SELECT id,'post','Unrelated profile',repeat('x',96) FROM padding`)
 		return err
 	}))
 	_, err := pool.Exec(ctx, `ANALYZE entity,profile`)

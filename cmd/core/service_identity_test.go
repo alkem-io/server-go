@@ -78,7 +78,7 @@ func TestStartupResolvesOnlyDeclaredActiveCoreServiceActor(t *testing.T) {
 		serviceIdentityFixture(t.Context(), t, pool, `DO $$ DECLARE actor_ uuid:=uuidv7(); BEGIN
             INSERT INTO entity(id,entity_type,parent_id,handle,created_by)
              VALUES(actor_,'service_actor',platform_id(),'invalid-core-bot','00000000-0000-0000-0000-00000000000b');
-            INSERT INTO profile(entity_id,display_name) VALUES(actor_,'Invalid core bot fixture');
+            INSERT INTO profile(entity_id,entity_type,display_name) VALUES(actor_,'service_actor','Invalid core bot fixture');
             INSERT INTO agent(id,entity_type,kind,status,listed,discovery_scope) VALUES(actor_,'service_actor','bot','ready',false,'direct_link');
             END $$`)
 		id, err := postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy()).ServiceActor(t.Context(), "invalid-core-bot")

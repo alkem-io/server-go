@@ -105,8 +105,8 @@ func (m MatrixIDs) createRoomInput(creator uuid.UUID, body []byte) (app.CreateCo
 	}
 	in.Direct, in.Invitees = wire.Direct, invitees
 	if !in.Direct {
-		if n := utf8.RuneCountInString(strings.TrimSpace(wire.Name)); n > 128 || n < 3 && (wire.Name != "" || wire.Topic != "" || avatar != uuid.Nil) {
-			return in, InvalidParam("group metadata requires a name of 3 to 128 characters")
+		if n := utf8.RuneCountInString(strings.TrimSpace(wire.Name)); n > 128 || n > 0 && n < 3 {
+			return in, InvalidParam("a group name is 3 to 128 characters")
 		}
 		in.Name, in.Topic, in.AvatarLocator = wire.Name, wire.Topic, avatar
 	}

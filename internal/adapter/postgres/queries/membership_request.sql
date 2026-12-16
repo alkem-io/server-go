@@ -381,7 +381,7 @@ WITH RECURSIVE requests AS MATERIALIZED (
 ), names AS (
  SELECT p.entity_id,p.display_name FROM profile p WHERE p.entity_id=ANY(ARRAY(SELECT DISTINCT s.id FROM spaces s))
 )
-SELECT a.request::uuid AS request,a.id::uuid AS space,COALESCE(a.handle,'')::text AS handle,p.display_name,
+SELECT a.request::uuid AS request,a.id::uuid AS space,COALESCE(a.handle,'')::text AS handle,p.display_name::text AS display_name,
  (a.depth=0 OR (COALESCE(r.invited_to_parent,false) AND NOT EXISTS(SELECT FROM credential c WHERE c.actor_id=r.actor_id
    AND c.resource_id=a.id AND c.role::text=r.membership_entry_role::text)))::boolean AS joining
 FROM spaces a JOIN requests r ON r.id=a.request JOIN names p ON p.entity_id=a.id
@@ -432,7 +432,7 @@ WITH target AS MATERIALIZED (
     OR (r.kind='membership_application' AND r.state IN ('new','approving')))
  GROUP BY r.actor_id
 )
-SELECT p.id,p.display_name,p.unpromoted::boolean AS unpromoted,p.entity_type::text AS actor_type,
+SELECT p.id,p.display_name::text AS display_name,p.unpromoted::boolean AS unpromoted,p.entity_type::text AS actor_type,
  (parent_member.actor_id IS NOT NULL)::boolean AS parent_member,
  COALESCE(pending.invited,false)::boolean AS invited,COALESCE(pending.applied,false)::boolean AS applied,
  COALESCE(COALESCE(setting.value#>>'{membership,allow_space_invitations}',p.default_value)::boolean,false)::boolean AS accepts_space_invitations,
