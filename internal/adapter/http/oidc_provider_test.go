@@ -1047,6 +1047,19 @@ func TestOIDCSecondFactorResetEndsEveryClientsEarlierSignIn(t *testing.T) {
 	for name := range grants {
 		require.Equal(t, http.StatusNoContent, refresh(name, before), name)
 	}
+	// Each refresh reads its client, then admits the linked actor in the one statement that finds it.
+	for name, want := range map[string]int{"Matrix device": 2, "third-party API access": 3, "third-party sign-in": 3} {
+		g, in, stats := grants[name], &app.HydraHookRequest{}, new(app.SQLStats)
+		in.Request.ClientID, in.Request.GrantTypes, in.Request.GrantedScopes, in.Request.GrantedAudience = g.client, []string{"refresh_token"}, g.scopes, g.aud
+		in.Session.IDToken.Subject, in.Session.Extra = subject, map[string]any{app.ClaimAuthenticatedAt: before}
+		if g.actorClaimed {
+			in.Session.Extra[app.ClaimActorID] = actor
+		}
+		_, err := h.svc.Hook(app.WithSQLStats(ctx, stats), in)
+		require.NoError(t, err, name)
+		count, _ := stats.Snapshot()
+		require.Equal(t, want, count, "%s: statements of a refresh", name)
+	}
 	require.Equal(t, "https://hydra.test/login/accept?E1", signIn("E1"))
 
 	var cutoff int64
@@ -1147,15 +1160,23 @@ func TestOIDCIssuanceReadsCurrentBinding(t *testing.T) {
 
 type unavailableOIDCBinding struct{}
 
-func (unavailableOIDCBinding) LinkedActor(context.Context, uuid.UUID) (app.LinkedIdentity, error) {
-	return app.LinkedIdentity{}, domain.ErrUnavailable
+func (unavailableOIDCBinding) LinkedActor(context.Context, uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, domain.ErrUnavailable
+}
+
+func (unavailableOIDCBinding) AdmitActor(context.Context, uuid.UUID, *uuid.UUID, bool) ([]app.SecondFactorSetting, error) {
+	return nil, domain.ErrUnavailable
+}
+
+func (unavailableOIDCBinding) AdmitLinkedActor(context.Context, uuid.UUID) (app.LinkedIdentity, bool, error) {
+	return app.LinkedIdentity{}, false, domain.ErrUnavailable
 }
 
 func TestOIDCDeviceIssuanceBindingUnavailable(t *testing.T) {
 	h := newOIDCHarness(t)
 	require.NoError(t, h.svc.EnsureProvisioned(t.Context()))
 	subject, cookie := h.user("oidc-unavailable@example.test")
-	h.svc.Identity = app.NewLinkedIdentityService(unavailableOIDCBinding{})
+	h.svc.Identity, h.svc.Admission = app.NewLinkedIdentityService(unavailableOIDCBinding{}), unavailableOIDCBinding{}
 	h.hydra.logins["unavailable-link"] = app.HydraLoginRequest{Client: h.storedClient("element-web")}
 	login := h.do(http.MethodGet, "/api/oidc/login?login_challenge=unavailable-link", cookie, nil)
 	require.Equal(t, http.StatusServiceUnavailable, login.status)

@@ -1,7 +1,6 @@
 -- name: LinkedActorByKratosID :one
-SELECT r.actor_id::uuid AS actor_id, COALESCE(r.email,'')::text AS email, COALESCE(r.email_verified,false)::boolean AS email_verified
-FROM public.authz_identity_find(sqlc.arg(authentication_id)::uuid) r
-WHERE r.entity_type::public.authz_entity_type='user'::public.authz_entity_type AND r.binding_state::text<>'deleted';
+SELECT u.id::uuid AS actor_id FROM identity_binding b JOIN "user" u ON u.id=b.actor_id
+WHERE b.provider='kratos' AND b.external_id=sqlc.arg(authentication_id)::uuid::text AND b.state<>'deleted';
 
 -- name: LookupIdentityUserByEmail :one
 -- the language is the core.user_settings key

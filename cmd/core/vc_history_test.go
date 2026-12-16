@@ -366,3 +366,49 @@ func TestVCInvocationHistoryMediaCaption(t *testing.T) {
 		}, input.History)
 	}
 }
+
+// History carries the plain text of a turn whatever else the client sent with it: the HTML form of a message or
+// of a caption, the emote or notice type, and content Core only keeps for other clients are not sent to the engine.
+func TestVCInvocationHistorySendsPlainTextOfFormattedContent(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	user, subject := convOtherActor(t, pool, "format-user", "Format user")
+	peer, _ := convOtherActor(t, pool, "format-peer", "Format peer")
+	room := convRoom(t, pool, user, peer, false)
+	vc := testVCInvocationAgent(t, pool, user, room)
+	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
+		"uploader": {Subject: subject, RequesterID: user, EffectiveID: user, DeviceID: "HISTORY-FORMAT"},
+	})
+	service, _, _ := testVCInvocationService(t, pool, stack.ids, postgres.QueryTracer(false))
+	upload := stack.call(t, stack.file, http.MethodPost, "/_matrix/media/v3/upload?filename=plan.pdf",
+		"uploader", "application/pdf", []byte("%PDF-1.7\nPlan"), http.StatusOK)
+	for i, content := range [][]byte{
+		[]byte(`{"msgtype":"m.text","body":"The budget is firm","format":"org.matrix.custom.html","formatted_body":"The budget is <strong>firm</strong>","m.url_previews":[{"og:title":"Preview only"}]}`),
+		[]byte(`{"msgtype":"m.emote","body":"nods at the plan"}`),
+		[]byte(`{"msgtype":"m.notice","body":"The meeting moved to Tuesday"}`),
+		fmt.Appendf(nil, `{"msgtype":"m.file","body":"The signed plan","filename":"plan.pdf","format":"org.matrix.custom.html","formatted_body":"The <em>signed</em> plan","url":%q}`,
+			mediaStackField(t, upload, "content_uri")),
+	} {
+		stack.send(t, room, fmt.Sprintf("format-%d", i), content, http.StatusOK)
+	}
+	question, err := matrixclient.ParseEvent(stack.send(t, room, "format-question",
+		fmt.Appendf(nil, `{"msgtype":"m.text","body":"What did I say?","m.mentions":{"user_ids":[%q]}}`, stack.ids.User(vc)), http.StatusOK))
+	require.NoError(t, err)
+	var event app.OutboxMessage
+	require.NoError(t, pool.QueryRow(ctx, `SELECT kind,payload,created_at FROM outbox
+ WHERE aggregate_id=$1 AND kind='chat.message.changed.v1' AND payload->>'message_id'=$2`, room, question.String()).Scan(&event.Kind, &event.Payload, &event.CreatedAt))
+	require.NoError(t, service.Handle(ctx, event))
+	input := testVCInvocationInput(t, service, app.VCInvocationRef{InvocationID: app.VCInvocationID(question, vc), MessageID: question})
+	require.Equal(t, "What did I say?", input.Message)
+	require.Equal(t, []app.VCHistoryTurn{
+		{Role: "human", Content: "The budget is firm"},
+		{Role: "human", Content: "nods at the plan"},
+		{Role: "human", Content: "The meeting moved to Tuesday"},
+		{Role: "human", Content: "The signed plan"},
+	}, input.History)
+	// The stored rows do hold what history leaves out.
+	var kept int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM message WHERE scope_id=$1
+ AND (payload ? 'formatted_body' OR payload ? 'extra' OR payload ? 'text_type')`, room).Scan(&kept))
+	require.Equal(t, 4, kept)
+}
