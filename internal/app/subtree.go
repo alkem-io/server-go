@@ -91,7 +91,7 @@ func (s SpaceSelection) MetaSelection() ([]string, FacetFilters) {
 
 // SubtreeQuery is one subtree, node, resolve or subspace read; a hidden or unknown required root is null.
 type SubtreeQuery struct {
-	ProfileByteLimit         int `json:",omitempty"` // positive values capture only readable profiles and limit their total name and description bytes
+	ProfileByteLimit         int `json:"-"` // positive values bound readable profile text without changing cursor scope
 	hub                      *hubPageDetails
 	MetaOnly                 bool
 	Root                     uuid.UUID

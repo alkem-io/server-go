@@ -48,14 +48,14 @@ func TestVCInvocationRechecksPublicParentWithoutPosts(t *testing.T) {
 			repo := &linkedInvocationRepository{input: VCInvocationInput{LinkedSpace: true, KnowledgeID: &source}}
 			posts := &admissionPostReader{readable: readable}
 			reader := &ingestionSpaceReader{root: source, child: uuid.New()}
-			ingestion := &VCIngestions{Reader: &SubtreeService{Repository: reader}, Repository: revisionIngestionRepository{}}
+			ingestion := &VCIngestions{Reader: &SubtreeService{Repository: reader}, Repository: reader}
 			s := VCInvocations{Repository: repo, Posts: &PostService{Repository: posts}, Ingestions: ingestion}
 			ref := VCInvocationRef{InvocationID: uuid.New(), MessageID: uuid.New()}
 			input, err := s.Input(t.Context(), ref)
 			if readable {
 				require.NoError(t, err)
 				require.Regexp(t, "^[0-9a-f]{64}$", input.KnowledgeRevision)
-				require.Equal(t, []uuid.UUID{source}, reader.visited, "questions use the complete ingestion capture")
+				require.Equal(t, []uuid.UUID{source, uuid.Nil}, reader.visited, "questions use the complete ingestion capture")
 				require.Zero(t, repo.completions)
 			} else {
 				require.ErrorIs(t, err, domain.ErrNotFound)
@@ -108,7 +108,7 @@ func TestVCInvocationSnapshotFailures(t *testing.T) {
 			repo := &linkedInvocationRepository{input: VCInvocationInput{LinkedSpace: true, KnowledgeID: &source}, closeErr: tc.closeErr}
 			reader := &ingestionSpaceReader{root: source, child: uuid.New()}
 			s := VCInvocations{Repository: repo, Posts: &PostService{Repository: &admissionPostReader{readable: true}},
-				Ingestions: &VCIngestions{Reader: &SubtreeService{Repository: reader}, Repository: failedCaptureRepository{err: tc.captureErr}}}
+				Ingestions: &VCIngestions{Reader: &SubtreeService{Repository: reader}, Repository: failedCaptureRepository{VCIngestionRepository: reader, err: tc.captureErr}}}
 			ref := VCInvocationRef{InvocationID: uuid.New(), MessageID: uuid.New()}
 			for attempt := 1; attempt <= 2; attempt++ {
 				input, err := s.Input(t.Context(), ref)
@@ -117,5 +117,30 @@ func TestVCInvocationSnapshotFailures(t *testing.T) {
 				require.Equal(t, attempt*tc.completions, repo.completions)
 			}
 		})
+	}
+}
+
+func TestVCInvocationBatchesWideLinkedSnapshotOnEveryAttempt(t *testing.T) {
+	reader := &ingestionSpaceReader{root: uuid.New(), children: make([]uuid.UUID, 999)}
+	for i := range reader.children {
+		reader.children[i] = uuid.New()
+	}
+	repo := &linkedInvocationRepository{input: VCInvocationInput{LinkedSpace: true, KnowledgeID: &reader.root}}
+	service := VCInvocations{Repository: repo, Posts: &PostService{Repository: &admissionPostReader{readable: true}},
+		Ingestions: &VCIngestions{Reader: &SubtreeService{Repository: reader}, Repository: reader}}
+	var revision string
+	ref := VCInvocationRef{InvocationID: uuid.New(), MessageID: uuid.New()}
+	for range 2 {
+		reader.visited = nil
+		reader.keyCalls = 0
+		input, err := service.Input(t.Context(), ref)
+		require.NoError(t, err)
+		require.NotEmpty(t, input.KnowledgeRevision)
+		require.Len(t, reader.visited, 2, "a question or retry must batch the 999-child frontier")
+		require.Equal(t, 2, reader.keyCalls)
+		if revision != "" {
+			require.Equal(t, revision, input.KnowledgeRevision)
+		}
+		revision = input.KnowledgeRevision
 	}
 }
