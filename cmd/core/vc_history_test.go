@@ -132,15 +132,21 @@ func TestVCInvocationHistoryIsolation(t *testing.T) {
 	}
 }
 
+// The history window is the room's 2,000 newest rows of any kind before the question.
 func TestVCInvocationHistoryCandidateWindow(t *testing.T) {
 	for _, mode := range []string{"direct", "group"} {
 		for _, tc := range []struct {
 			name     string
 			redacted int
+			markers  int
 			turns    int
 		}{
-			{name: "within window", redacted: 90, turns: 20},
-			{name: "beyond window", redacted: 101, turns: 0},
+			// Each redacted turn is two rows: the message and its redaction event.
+			{name: "within window", redacted: 990, turns: 20},
+			{name: "beyond window", redacted: 1001, turns: 0},
+			// Thirty people reading along leave about ninety read markers after every message.
+			{name: "read markers", markers: 1800, turns: 20},
+			{name: "read markers beyond window", markers: 2000, turns: 0},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				pool := testkit.RegistryDatabase(t)
@@ -157,16 +163,23 @@ func TestVCInvocationHistoryCandidateWindow(t *testing.T) {
  FROM attribute_type WHERE namespace='native' AND name='text' RETURNING id`, room, at, user, body).Scan(&id))
 					return id
 				}
+				var last uuid.UUID
 				for i := int64(1); i <= 20; i++ {
-					insert(100+i, fmt.Sprintf("turn %d", i))
+					last = insert(100+i, fmt.Sprintf("turn %d", i))
 				}
-				for i := int64(0); i < int64(tc.redacted); i++ {
-					message := insert(1000+i*2, "redacted turn")
-					_, err := pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,relation_id,relation_kind,payload)
- SELECT $1,$2,id,$3,$4,'redaction','{}'
- FROM attribute_type WHERE namespace='native' AND name='redaction'`, room, 1001+i*2, user, message)
-					require.NoError(t, err)
-				}
+				_, err := pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,1000+g*2,t.id,$2,'{"body":"redacted turn"}' FROM generate_series(0,$3::int-1) g
+ CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.name='text'`, room, user, tc.redacted)
+				require.NoError(t, err)
+				_, err = pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,relation_id,relation_kind,payload)
+ SELECT m.scope_id,m.origin_server_ts+1,t.id,$2,m.id,'redaction','{}' FROM message m
+ CROSS JOIN attribute_type t WHERE m.scope_id=$1 AND m.origin_server_ts>=1000 AND t.namespace='native' AND t.name='redaction'`, room, user)
+				require.NoError(t, err)
+				// A read marker is a stored row of the room, pointing at the message it marks as read.
+				_, err = pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,state_key,relation_id,relation_kind,payload)
+ SELECT $1,5000+g,t.id,$2,'reader-'||g,$3,'receipt','{}' FROM generate_series(0,$4::int-1) g
+ CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.name='receipt'`, room, peer, last, tc.markers)
+				require.NoError(t, err)
 				question := insert(10000, "current question")
 				service, _, _ := testVCInvocationService(t, pool, matrixclient.MatrixIDs{Server: "matrix.test"}, postgres.QueryTracer(false))
 				payload, err := json.Marshal(app.VCMessageFact{RoomID: room, MessageID: question, Operation: "sent", MentionedActorIDs: []uuid.UUID{vc}})
@@ -174,7 +187,8 @@ func TestVCInvocationHistoryCandidateWindow(t *testing.T) {
 				require.NoError(t, service.Handle(ctx, app.OutboxMessage{Payload: payload, CreatedAt: time.Now()}))
 				input := testVCInvocationInput(t, service, app.VCInvocationRef{InvocationID: app.VCInvocationID(question, vc), MessageID: question})
 				require.Equal(t, "current question", input.Message)
-				want := make([]app.VCHistoryTurn, 0, tc.turns)
+				// An empty history is left out of the engine input, so it reads back as no turns at all.
+				var want []app.VCHistoryTurn
 				for i := 1; i <= tc.turns; i++ {
 					want = append(want, app.VCHistoryTurn{Role: "human", Content: fmt.Sprintf("turn %d", i)})
 				}

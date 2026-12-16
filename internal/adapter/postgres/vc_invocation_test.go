@@ -181,27 +181,44 @@ func TestVCInvocationConversationCandidateWork(t *testing.T) {
  SELECT $1,g+1,t.id,$2,'{"body":"Unrelated turn"}' FROM generate_series(1,20000) g
  CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.name='text'`, room, owner.UserID)
 	require.NoError(t, err)
-	question, err := writeModelMessage(pool, modelMessageWrite{actor: owner.UserID, scope: room, kind: "text", txn: "question", body: `{"body":"Follow up"}`})
-	require.NoError(t, err)
-	invocation := app.VCInvocationID(question, agent)
-	_, err = pool.Exec(ctx, `INSERT INTO ai_invocation(id,agent_id,on_behalf_of,operation,target_id,account_id)
+	// Asks a question after everything stored so far and measures the rows its history read examines.
+	examine := func(txn string) float64 {
+		t.Helper()
+		question, err := writeModelMessage(pool, modelMessageWrite{actor: owner.UserID, scope: room, kind: "text", txn: txn, body: `{"body":"Follow up"}`})
+		require.NoError(t, err)
+		invocation := app.VCInvocationID(question, agent)
+		_, err = pool.Exec(ctx, `INSERT INTO ai_invocation(id,agent_id,on_behalf_of,operation,target_id,account_id)
  VALUES($1,$2,$3,'query',$4,$5)`, invocation, agent, owner.UserID, room, owner.AccountID)
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, `ANALYZE message`)
+		require.NoError(t, err)
+		tx, err := pool.Begin(ctx)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		require.NoError(t, pgscope.SetActorContext(ctx, tx, app.ActingIdentity{Requester: owner.UserID, Effective: owner.UserID}))
+		var raw json.RawMessage
+		require.NoError(t, tx.QueryRow(ctx, `EXPLAIN (ANALYZE,FORMAT JSON) `+sqlc.StartVCInvocationInput, vcFailureNotice, invocation, question).Scan(&raw))
+		var plan []struct{ Plan vcHistoryPlan }
+		require.NoError(t, json.Unmarshal(raw, &plan))
+		require.Equal(t, float64(1), plan[0].Plan.Rows, "the admitted invocation must return one input")
+		examined, indexed := plan[0].Plan.messageWorkUsing("message_scope_id_origin_server_ts_key")
+		require.True(t, indexed, "the conversation candidate window walks the scope/timestamp index: %s", raw)
+		require.Less(t, examined, float64(2100), "the fixed candidate window bounds room history work: %s", raw)
+		return examined
+	}
+	turns := examine("question")
+	require.Less(t, turns, float64(200), "the walk stops once twenty turns are admitted")
+	t.Logf("conversation message rows examined with 20,000 room messages: %.0f", turns)
+	// With only read markers before the question no turn is admitted and the walk ends with the window, not the room.
+	_, err = pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,state_key,relation_id,relation_kind,payload)
+ SELECT m.scope_id,m.origin_server_ts+g,t.id,$2,'reader-'||g,m.id,'receipt','{}'
+ FROM (SELECT id,scope_id,origin_server_ts FROM message WHERE scope_id=$1 ORDER BY origin_server_ts DESC LIMIT 1) m
+ CROSS JOIN generate_series(1,20000) g
+ CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.name='receipt'`, room, peer.UserID)
 	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `ANALYZE message`)
-	require.NoError(t, err)
-	tx, err := pool.Begin(ctx)
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	require.NoError(t, pgscope.SetActorContext(ctx, tx, app.ActingIdentity{Requester: owner.UserID, Effective: owner.UserID}))
-	var raw json.RawMessage
-	require.NoError(t, tx.QueryRow(ctx, `EXPLAIN (ANALYZE,FORMAT JSON) `+sqlc.StartVCInvocationInput, vcFailureNotice, invocation, question).Scan(&raw))
-	var plan []struct{ Plan vcHistoryPlan }
-	require.NoError(t, json.Unmarshal(raw, &plan))
-	require.Equal(t, float64(1), plan[0].Plan.Rows, "the admitted invocation must return one input")
-	examined, indexed := plan[0].Plan.messageWorkUsing("message_scope_id_origin_server_ts_key")
-	require.True(t, indexed, "the conversation candidate window walks the scope/timestamp index: %s", raw)
-	require.Less(t, examined, float64(2000), "the fixed candidate window bounds room history work: %s", raw)
-	t.Logf("conversation message rows examined with 20,000 room messages: %.0f", examined)
+	markers := examine("question after read markers")
+	require.GreaterOrEqual(t, markers, float64(2000), "the whole window is read when it admits no turn")
+	t.Logf("conversation message rows examined with 20,000 newer read markers: %.0f", markers)
 }
 
 func TestVCInvocationEffectiveKnowledge(t *testing.T) {

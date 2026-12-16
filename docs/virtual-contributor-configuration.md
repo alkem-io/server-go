@@ -192,11 +192,21 @@ knowledge. These end-to-end worker/index checks remain operator actions.
 
 Direct and group questions include at most 20 prior turns in chronological order,
 with human and assistant roles, edits applied and redacted, owner-only, state,
-future and pre-reset rows excluded. Core reads only the 200 newest candidate
-messages before the question through the room's scope/timestamp index before
-running redaction and edit checks; when more than 180 of those candidates are
-excluded, fewer than 20 turns are returned. Comment-chain history keeps its
-chain-scoped query.
+future and pre-reset rows excluded.
+
+Core looks for those turns only among the 2,000 newest stored rows of the room
+before the question, read through the room's scope/timestamp index, and runs the
+redaction and edit checks on those rows alone. Every stored row of the room
+counts towards the 2,000, not only messages: each edit, redaction, reaction,
+membership or call event and each read marker is a row. A read marker is added
+each time a reader's position advances, up to three kinds per reader, so a group
+where many people read along fills the window faster than its messages do.
+
+An earlier turn that lies outside those 2,000 rows is never sent to the engine,
+even when fewer than 20 turns were found inside them. When fewer than 20 of the
+2,000 rows can be admitted, the engine receives only those; when none can, it
+receives no history.
+Comment-chain history is not windowed: it keeps its chain-scoped query.
 
 ## Verification on disposable services
 
@@ -219,8 +229,9 @@ make check-gates drift-checks lint
 `make schema-check` must also use a disposable database (its `LEDGER_DB` option
 recreates the public schema). Inspect the verbose test output for skips. The
 history tests cover direct and group conversations, comment chains, the twenty
-turn bound, the fixed candidate window, ordering and roles, another room, private
-messages, redactions, future turns, retries and resets. The configuration test verifies an explicit identifier
+turn bound, the fixed window of the newest rows with redactions and read markers
+in it, ordering and roles, another room, private messages, redactions, future
+turns, retries and resets. The configuration test verifies an explicit identifier
 clear preserves the ciphertext, preserves partial legacy graph updates, saves the
 actual workshop graph to a `libra-flow`
 persona, and creates a keyless generic contributor.

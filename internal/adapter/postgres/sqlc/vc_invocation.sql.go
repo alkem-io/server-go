@@ -257,12 +257,13 @@ SELECT agent_id,on_behalf_of,body,persona,config,engine,knowledge_entity_id,exte
   SELECT CASE WHEN COALESCE(parked.parked_from,sender.entity_type)='virtual_contributor' THEN 'assistant' ELSE 'human' END AS role,
    (CASE WHEN NOT removed.redacted THEN COALESCE(edit.payload, m.payload) END)::jsonb->>'body' AS body, m.origin_server_ts
   FROM (
-   -- Conversation history reads a fixed window of the room's newest messages through the scope/timestamp index
+   -- Conversation history reads a fixed window of the room's newest rows through the scope/timestamp index
    -- before running redaction and edit checks; older admissible turns beyond that window are not returned.
+   -- Read markers, reactions, edits and state events are rows of the room too and count towards the window.
    SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at FROM (
     SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at FROM message m
     WHERE input.conversation AND m.scope_id=input.room AND m.origin_server_ts<input.question_ts
-    ORDER BY m.origin_server_ts DESC LIMIT 200
+    ORDER BY m.origin_server_ts DESC LIMIT 2000
    ) m
    UNION ALL
    SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at FROM message m WHERE NOT input.conversation AND m.id=input.chain AND m.scope_id=input.room
