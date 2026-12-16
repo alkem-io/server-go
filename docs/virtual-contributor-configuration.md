@@ -123,6 +123,11 @@ Spaces are bounded only by the shared 1,000-candidate budget; each parent admits
 most 100 readable posts. A complete empty `documents` array is valid and lets the
 worker remove previously indexed material.
 
+These limits bound what is captured, not every row read on the way. The probe that
+looks for a parent's spaces or posts returns at most one key past the budget, and
+to find them it may read all of one parent's direct children, because the planner
+plans for an average parent and cannot know which one it is given.
+
 Expert, generic and Libra Flow contributors use the selected space or owned base.
 Guidance queues one website command containing the ordered `baseUrls` snapshot
 `["https://alkem.io","https://welcome.alkem.io","https://www.alkemio.org"]`,
