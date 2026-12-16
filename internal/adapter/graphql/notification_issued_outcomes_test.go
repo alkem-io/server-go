@@ -424,6 +424,16 @@ func TestIssuedPollNotifications(t *testing.T) {
 	const vote = `mutation($id:UUID!,$choices:[UUID!]!){vote(post:$id,options:$choices){id}}`
 	require.Empty(t, f.do(t, first, vote, map[string]any{"id": poll, "choices": []uuid.UUID{morning}}).Errors)
 	firstVote := pump("post.poll_voted.v1", poll, 0)
+	// A voter's flags are the same on every read of the post: a second vote answers the flags its page load read.
+	const flags = `mutation($id:UUID!,$choices:[UUID!]!){
+ vote(post:$id,options:$choices){can{respond vote}} }`
+	const reads = `query($id:UUID!){node(id:$id){... on Post{can{respond vote}}} post(id:$id){can{respond vote}}}`
+	voted := f.do(t, first, flags, map[string]any{"id": poll, "choices": []uuid.UUID{morning}})
+	require.Empty(t, voted.Errors)
+	require.JSONEq(t, `{"vote":{"can":{"respond":true,"vote":true}}}`, string(voted.Data))
+	read := f.do(t, first, reads, map[string]any{"id": poll})
+	require.Empty(t, read.Errors)
+	require.JSONEq(t, `{"node":{"can":{"respond":true,"vote":true}},"post":{"can":{"respond":true,"vote":true}}}`, string(read.Data))
 	require.Empty(t, f.do(t, second, vote, map[string]any{"id": poll, "choices": []uuid.UUID{afternoon}}).Errors)
 	secondVote := pump("post.poll_voted.v1", poll, firstVote)
 	assertIssuedNotice(t, ctx, f, secondVote, "space_collaboration_poll_vote_cast_on_own_poll", f.admin,
