@@ -15,12 +15,8 @@ import (
 const AppendAuditEntry = `-- name: AppendAuditEntry :one
 INSERT INTO audit_entry (id, category, action, subject_id, initiator_id, effective_actor_id, initiator_role, outcome, correlation_id, payload)
 VALUES (COALESCE($1::uuid,uuidv7()),$2, $3, $4::uuid, $5::uuid,
- $6::uuid, COALESCE($7::text,
-  (SELECT 'platform_'||translate(c.role::text,'-','_') FROM credential c
-   WHERE c.actor_id=$6::uuid AND c.resource_id=platform_id()
-    AND c.role::authz_relation=ANY($8::text[]::authz_relation[]) AND (c.expires_at IS NULL OR c.expires_at>now())
-   ORDER BY array_position($8::text[],c.role::text) LIMIT 1)),
- $9::text, $10::uuid, $11::jsonb)
+ $6::uuid, $7::text,
+ $8::text, $9::uuid, $10::jsonb)
 ON CONFLICT (id) DO NOTHING
 RETURNING id, category, action, subject_id, initiator_id, initiator_role, outcome, correlation_id, payload, created_at, effective_actor_id
 `
@@ -33,7 +29,6 @@ type AppendAuditEntryParams struct {
 	InitiatorID      uuid.UUID
 	EffectiveActorID uuid.UUID
 	InitiatorRole    *string
-	RoleOwners       []string
 	Outcome          *string
 	CorrelationID    *uuid.UUID
 	Payload          []byte
@@ -62,7 +57,6 @@ func (q *Queries) AppendAuditEntry(ctx context.Context, arg AppendAuditEntryPara
 		arg.InitiatorID,
 		arg.EffectiveActorID,
 		arg.InitiatorRole,
-		arg.RoleOwners,
 		arg.Outcome,
 		arg.CorrelationID,
 		arg.Payload,

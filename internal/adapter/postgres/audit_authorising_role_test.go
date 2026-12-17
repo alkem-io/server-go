@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
@@ -60,18 +59,6 @@ func TestAuditAuthorisingRoleNamesTheHeldOwningPlatformRole(t *testing.T) {
 				return err
 			}))
 			require.Equal(t, tc.want, got)
-			if tc.subject == "self" { // the caller asks no role for an action on oneself
-				return
-			}
-			// the same answer, written by the statement that appends the entry
-			entry := &audit.Write{Category: "platform_role_assignment", Action: "set_service_profile", SubjectID: subject,
-				Outcome: audit.OutcomeCommitted, Payload: json.RawMessage(`{}`), RoleOwners: tc.owners}
-			require.NoError(t, store.WithTx(callCtx, func(ctx context.Context, port app.Transaction) error {
-				return port.(*transaction).Audit().Append(ctx, entry)
-			}))
-			var recorded string
-			require.NoError(t, pool.QueryRow(ctx, `SELECT COALESCE(initiator_role,'') FROM audit_entry WHERE id=$1`, entry.ID).Scan(&recorded))
-			require.Equal(t, string(tc.want), recorded)
 		})
 	}
 }
