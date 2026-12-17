@@ -55,7 +55,7 @@ func TestReauthorizeIncludesPendingMembersAndSkipsUnrelatedActors(t *testing.T) 
 	require.True(t, told, "the pending member receives the session end before closing")
 }
 
-func TestReauthorizeSkipsARoomThatDoesNotAnswer(t *testing.T) {
+func TestReauthorizeFinishesTheOtherRoomsAndReturnsAnErrorForASilentOne(t *testing.T) {
 	previous := roomAnswerTimeout
 	roomAnswerTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { roomAnswerTimeout = previous })
@@ -85,7 +85,7 @@ func TestReauthorizeSkipsARoomThatDoesNotAnswer(t *testing.T) {
 	// The room's loop is busy for far longer than the pass waits for it.
 	require.True(t, mgr.rooms[model.DocumentID(stuckDoc.String())].enqueue(command{kind: cmdRun, done2: make(chan error, 1), run: func(*Room, func()) { time.Sleep(10 * roomAnswerTimeout) }}))
 
-	require.NoError(t, mgr.Reauthorize(ctx, domain.AccessScope{Kind: "actor", ID: actor}))
+	require.Error(t, mgr.Reauthorize(ctx, domain.AccessScope{Kind: "actor", ID: actor}), "the silent room's fact comes back")
 	end, _ := clients[otherDoc].sessionEnd()
 	require.NotNil(t, end, "the room that answered still ends its revoked session")
 	require.Equal(t, model.CodeForbidden, end.Code)

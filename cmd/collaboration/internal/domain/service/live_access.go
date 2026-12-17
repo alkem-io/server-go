@@ -2,12 +2,13 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
-	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 	"github.com/alkem-io/server-go/internal/domain"
@@ -24,7 +25,8 @@ type sessionGrant struct {
 var roomAnswerTimeout = 5 * time.Second
 
 // Reauthorize checks the modes held by the snapshotted members, including pending joins.
-// A room whose loop does not answer in time is skipped, so one stuck room does not hold back the others.
+// A room whose loop does not answer in time does not hold back the others; the pass finishes them and then returns
+// an error for the silent ones, so the fact is delivered again and a revocation is not lost.
 func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) error {
 	m.mu.Lock()
 	rooms := maps.Clone(m.rooms)
@@ -33,6 +35,7 @@ func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) err
 		doc     uuid.UUID
 		members []sessionGrant
 	}
+	var silent error
 	snapshots := make(map[*Room]snapshot, len(rooms))
 	pairs := map[domain.LiveAccessPair]struct{}{}
 	for id, room := range rooms {
@@ -53,7 +56,7 @@ func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) err
 		}})
 		cancel()
 		if err != nil {
-			m.logger.Warn("access recheck skipped a room that did not answer", zap.String("document", string(id)), zap.Error(err))
+			silent = errors.Join(silent, fmt.Errorf("room %s did not answer: %w", id, err))
 			continue
 		}
 		for _, session := range snap.members {
@@ -62,7 +65,7 @@ func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) err
 		snapshots[room] = snap
 	}
 	if len(pairs) == 0 {
-		return nil
+		return silent
 	}
 	levels, err := m.deps.LiveAccess(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: slices.Collect(maps.Keys(pairs))})
 	if err != nil {
@@ -89,10 +92,10 @@ func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) err
 		}})
 		cancel()
 		if err != nil {
-			m.logger.Warn("access recheck could not end a revoked session in a room that did not answer", zap.Stringer("document", snap.doc), zap.Error(err))
+			silent = errors.Join(silent, fmt.Errorf("room %s did not end a revoked session: %w", snap.doc, err))
 		}
 	}
-	return nil
+	return silent
 }
 
 // roomCall waits for the room loop or its teardown.
