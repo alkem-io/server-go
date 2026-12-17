@@ -150,3 +150,5 @@ design:Support rejects organization applications	membership_request	membership_a
 design:Support cancels organization invitations	membership_request	membership_invitation		PLATFORM_SUPPORT_ORG_MEMBERSHIP	DELETE	auth_source.entity_type in (organization)		
 design:Organization deleters park the organization	organization			DELETE	PARK_ACTOR_SCRUB			
 design:Support parks an organization it may delete	organization			DELETE_ORGANIZATION	PARK_ACTOR_SCRUB			
+design:membership_request INVITE implies READ	membership_request			INVITE	READ			
+design:membership_request INVITE implies READ_META	membership_request			INVITE	READ_META			

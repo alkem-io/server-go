@@ -259,16 +259,16 @@ stamped:grant_rule#292	innovation_hub			admin@account:account	UPDATE	true
 stamped:grant_rule#293	innovation_hub			admin@account:account	DELETE	true			
 stamped:grant_rule#294	innovation_hub			admin@account:account	GRANT	true			
 stamped:grant_rule#295	innovation_hub			audience:anonymous	READ	true			
-stamped:grant_rule#350	space			admin@self	INVITE	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#350	space			admin@self	INVITE	true	root.visibility in (active,demo,inactive)		
 stamped:grant_rule#351	space			admin@self	ASSIGN_VC_FROM_ACCOUNT	false	root.visibility in (active,demo,inactive)		
 stamped:grant_rule#352	space			admin@self	ASSIGN	false	auth_source.entity_type in (space) & root.visibility in (active,demo,inactive)		
-stamped:grant_rule#353	space			admin@parent_spaces:space	INVITE	false	root.visibility in (active,demo,inactive)		
+stamped:grant_rule#353	space			admin@parent_spaces:space	INVITE	true	root.visibility in (active,demo,inactive)		
 stamped:grant_rule#354	space			admin@parent_spaces:space	ASSIGN_VC_FROM_ACCOUNT	false	root.visibility in (active,demo,inactive)		
 stamped:grant_rule#355	space			admin@parent_spaces:space	ASSIGN	false	auth_source.entity_type in (space) & root.visibility in (active,demo,inactive)		
-stamped:grant_rule#356	space			support@platform	INVITE	false	root.allow_platform_support_as_admin in (true)		
+stamped:grant_rule#356	space			support@platform	INVITE	true	root.allow_platform_support_as_admin in (true)		
 stamped:grant_rule#357	space			support@platform	ASSIGN_VC_FROM_ACCOUNT	false	root.allow_platform_support_as_admin in (true)		
 stamped:grant_rule#358	space			support@platform	ASSIGN	false	auth_source.entity_type in (space) & root.allow_platform_support_as_admin in (true)		
-stamped:grant_rule#359	space			inviter@self	INVITE	false	root.visibility in (active,demo,inactive) & self.subspace_invites in (true)		
+stamped:grant_rule#359	space			inviter@self	INVITE	true	root.visibility in (active,demo,inactive) & self.subspace_invites in (true)		
 stamped:grant_rule#360	space			inviter@self	ASSIGN_VC_FROM_ACCOUNT	false	root.visibility in (active,demo,inactive) & self.subspace_invites in (true)		
 stamped:grant_rule#361	space			resource-admin@platform	READ	false	root.visibility in (active,demo,inactive)		
 stamped:grant_rule#362	space			audience:registered	APPLY	false	auth_source.entity_type in (platform) & root.visibility in (active,demo,inactive) & self.membership_policy in (applications)		
@@ -372,8 +372,8 @@ design:S24 Form READ_RESPONSES by opted-in support	post	form		support@platform	R
 design:Security authentication disclosure self	user			identity:self	READ_USER_AUTHENTICATION	false			
 design:org-invitee/READ	membership_request	membership_invitation		admin@invited_account:account	READ	true	auth_source.entity_type in (organization)		
 design:org-applicant/READ	membership_request	membership_application		owner@applicant:user	READ	true	auth_source.entity_type in (organization)		
-design:S25-AUTHZ-REQUEST-READ inviter/membership_invitation	membership_request	membership_invitation		inviter@auth_source:space	READ	true	root.visibility in (active,demo,inactive) & auth_source.subspace_invites in (true)		
-design:S25-AUTHZ-REQUEST-READ inviter/platform_invitation	membership_request	platform_invitation		inviter@auth_source:space	READ	true	root.visibility in (active,demo,inactive) & auth_source.subspace_invites in (true)		
+retired:inviter/membership_invitation									
+retired:inviter/platform_invitation									
 design:W7A remove-vc/virtual_contributor	virtual_contributor			admin@account:account	GRANT	false			
 design:S19 e-mail contact/user	user			audience:registered	SEND_CONTACT_MESSAGE	false	self.email_contact in (true)		
 design:OFF1 guest reads own viewer face	guest			identity:self	READ_META	false			

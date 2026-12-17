@@ -7132,7 +7132,7 @@ INSERT INTO public.criterion_requirement (criterion,required) VALUES
  (39,7),
  (40,7);
 
--- grant_rule: rules/grant_rule.tsv (410 rows)
+-- grant_rule: rules/grant_rule.tsv (408 rows)
 INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,privilege,cascade,condition) VALUES
  (1,'user',DEFAULT,DEFAULT,1,'CREATE','true',DEFAULT),
  (2,'user',DEFAULT,DEFAULT,1,'READ','true',DEFAULT),
@@ -7393,16 +7393,16 @@ INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,pr
  (258,'innovation_hub',DEFAULT,DEFAULT,31,'DELETE','true',DEFAULT),
  (259,'innovation_hub',DEFAULT,DEFAULT,31,'GRANT','true',DEFAULT),
  (260,'innovation_hub',DEFAULT,DEFAULT,14,'READ','true',DEFAULT),
- (261,'space',DEFAULT,DEFAULT,16,'INVITE','false',3),
+ (261,'space',DEFAULT,DEFAULT,16,'INVITE','true',3),
  (262,'space',DEFAULT,DEFAULT,16,'ASSIGN_VC_FROM_ACCOUNT','false',3),
  (263,'space',DEFAULT,DEFAULT,16,'ASSIGN','false',62),
- (264,'space',DEFAULT,DEFAULT,25,'INVITE','false',3),
+ (264,'space',DEFAULT,DEFAULT,25,'INVITE','true',3),
  (265,'space',DEFAULT,DEFAULT,25,'ASSIGN_VC_FROM_ACCOUNT','false',3),
  (266,'space',DEFAULT,DEFAULT,25,'ASSIGN','false',62),
- (267,'space',DEFAULT,DEFAULT,7,'INVITE','false',38),
+ (267,'space',DEFAULT,DEFAULT,7,'INVITE','true',38),
  (268,'space',DEFAULT,DEFAULT,7,'ASSIGN_VC_FROM_ACCOUNT','false',38),
  (269,'space',DEFAULT,DEFAULT,7,'ASSIGN','false',39),
- (270,'space',DEFAULT,DEFAULT,21,'INVITE','false',63),
+ (270,'space',DEFAULT,DEFAULT,21,'INVITE','true',63),
  (271,'space',DEFAULT,DEFAULT,21,'ASSIGN_VC_FROM_ACCOUNT','false',63),
  (272,'space',DEFAULT,DEFAULT,6,'READ','false',3),
  (273,'space',DEFAULT,DEFAULT,13,'APPLY','false',40),
@@ -7504,8 +7504,6 @@ INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,pr
  (371,'user',DEFAULT,DEFAULT,41,'READ_USER_AUTHENTICATION','false',DEFAULT),
  (372,'membership_request','membership_invitation',DEFAULT,33,'READ','true',1),
  (373,'membership_request','membership_application',DEFAULT,34,'READ','true',1),
- (374,'membership_request','membership_invitation',DEFAULT,53,'READ','true',93),
- (375,'membership_request','platform_invitation',DEFAULT,53,'READ','true',93),
  (376,'virtual_contributor',DEFAULT,DEFAULT,31,'GRANT','false',DEFAULT),
  (377,'user',DEFAULT,DEFAULT,13,'SEND_CONTACT_MESSAGE','false',95),
  (378,'guest',DEFAULT,DEFAULT,41,'READ_META','false',DEFAULT),
@@ -7554,25 +7552,25 @@ INSERT INTO public.inheritance (id,target_type,target_kind,target_id,edge,exclud
  (5,'post',DEFAULT,DEFAULT,'forum','{UPDATE,DELETE}',25),
  (6,'room',DEFAULT,DEFAULT,'forum','{GRANT}',DEFAULT),
  (7,'forum_category',DEFAULT,DEFAULT,'auth_source','{ACCESS_INTERACTIVE_GUIDANCE,ACCESS_VIRTUAL_ASSISTANT,ACCOUNT_LICENSE_MANAGE,ACTOR_API_KEY_MINT,APPLY,ASSIGN,ASSIGN_VC_FROM_ACCOUNT,CONTRIBUTE,CREATE,CREATE_CALLOUT,CREATE_INNOVATION_HUB,CREATE_INNOVATION_PACK,CREATE_MESSAGE,CREATE_MESSAGE_REACTION,CREATE_MESSAGE_REPLY,CREATE_ORGANIZATION,CREATE_SPACE,CREATE_SUBSPACE,CREATE_VIRTUAL,DELETE,DELETE_MESSAGE,DELETE_ORGANIZATION,FEATURE_ROLE_ASSIGN,FEATURE_ROLE_HOLDERS_READ,FILE_DELETE,FILE_UPLOAD,GRANT,INVITE,JOIN,MOVE,MOVE_POST,MOVE_TASK,PARK_ACTOR_SCRUB,PLATFORM_AUDIT_READ,PLATFORM_CONTENT_FULL_ACCESS,PLATFORM_FORUM_MANAGE,PLATFORM_LICENSING_LISTS_READ,PLATFORM_LIST_INNOVATION_HUBS,PLATFORM_LIST_INNOVATION_PACKS,PLATFORM_LIST_ORGANIZATIONS,PLATFORM_LIST_SPACES,PLATFORM_LIST_USERS,PLATFORM_LIST_VIRTUAL_CONTRIBUTORS,PLATFORM_OPERATIONS_ADMIN,PLATFORM_PROMOTE_MANAGE,PLATFORM_ROLES_ASSIGN,PLATFORM_ROLE_HOLDERS_READ,PLATFORM_SECOND_FACTOR_RESET,PLATFORM_SECTION_AUTHORIZATION,PLATFORM_SECTION_AUTHORIZATION_POLICIES,PLATFORM_SECTION_ORGANIZATIONS,PLATFORM_SECTION_SPACES,PLATFORM_SECTION_TRANSFER,PLATFORM_SECTION_USERS,PLATFORM_SETTINGS_ADMIN,PLATFORM_SUPPORT_LISTS_READ,PLATFORM_SUPPORT_ORG_MEMBERSHIP,PLATFORM_SUPPORT_ORG_RESOURCES,PLATFORM_USERS_ADMIN,PUBLIC_SHARE,READ_ACTOR_ACCOUNT,READ_LICENSE,READ_META,READ_ORGANIZATION_DETAILS,READ_RESPONSES,READ_USERS,READ_USER_AUTHENTICATION,READ_USER_PII,READ_USER_SETTINGS,REQUEST_ORGANIZATION_VERIFICATION,ROLESET_ENTRY_ROLE_ASSIGN_ORGANIZATION,ROLESET_ENTRY_ROLE_INVITE_ACCEPT,SELF_ACCEPT,SELF_DECLINE,SELF_LEAVE,SELF_WITHDRAW,SEND_CONTACT_MESSAGE,SET_SERVICE_PROFILE,TRANSFER_RESOURCE_ACCEPT,TRANSFER_RESOURCE_OFFER,UPDATE,UPDATE_CALLOUT_PUBLISHER,UPDATE_CONTENT,UPDATE_INNOVATION_FLOW,UPDATE_NAMEID,VERIFY_ORGANIZATION}',DEFAULT),
- (8,'membership_request','membership_offer',DEFAULT,'auth_source','{}',DEFAULT),
+ (8,'membership_request','membership_offer',DEFAULT,'auth_source','{INVITE}',DEFAULT),
  (9,'innovation_pack',DEFAULT,DEFAULT,'auth_source','{}',DEFAULT),
  (10,'innovation_hub',DEFAULT,DEFAULT,'auth_source','{}',DEFAULT),
- (11,'template',DEFAULT,DEFAULT,'auth_source','{PUBLIC_SHARE}',DEFAULT),
+ (11,'template',DEFAULT,DEFAULT,'auth_source','{PUBLIC_SHARE,INVITE}',DEFAULT),
  (12,'space',DEFAULT,DEFAULT,'auth_source','{}',35),
- (13,'space',DEFAULT,DEFAULT,'auth_source','{MOVE,MOVE_POST,PUBLIC_SHARE}',36),
- (14,'room',DEFAULT,DEFAULT,'auth_source','{GRANT}',2),
- (15,'membership_request','membership_application',DEFAULT,'auth_source','{READ}',DEFAULT),
+ (13,'space',DEFAULT,DEFAULT,'auth_source','{MOVE,MOVE_POST,PUBLIC_SHARE,INVITE}',36),
+ (14,'room',DEFAULT,DEFAULT,'auth_source','{GRANT,INVITE}',2),
+ (15,'membership_request','membership_application',DEFAULT,'auth_source','{READ,INVITE}',DEFAULT),
  (16,'membership_request','membership_invitation',DEFAULT,'auth_source','{READ}',DEFAULT),
  (17,'membership_request','platform_invitation',DEFAULT,'auth_source','{READ}',DEFAULT),
- (18,'post',DEFAULT,DEFAULT,'auth_source','{}',52),
- (19,'post',DEFAULT,DEFAULT,'auth_source','{READ}',47),
- (20,'post',DEFAULT,DEFAULT,'auth_source','{}',53),
+ (18,'post',DEFAULT,DEFAULT,'auth_source','{INVITE}',52),
+ (19,'post',DEFAULT,DEFAULT,'auth_source','{READ,INVITE}',47),
+ (20,'post',DEFAULT,DEFAULT,'auth_source','{INVITE}',53),
  (21,'post',DEFAULT,DEFAULT,'auth_source','{}',48),
- (22,'post','event',DEFAULT,'auth_source','{}',DEFAULT),
- (23,'document',DEFAULT,DEFAULT,'auth_source','{}',DEFAULT),
+ (22,'post','event',DEFAULT,'auth_source','{INVITE}',DEFAULT),
+ (23,'document',DEFAULT,DEFAULT,'auth_source','{INVITE}',DEFAULT),
  (24,'post','task',DEFAULT,'auth_source','{}',87);
 
--- implication: rules/implication.tsv (151 rows)
+-- implication: rules/implication.tsv (153 rows)
 INSERT INTO public.implication (id,target_type,target_kind,target_id,source,output,condition) VALUES
  (1,'user',DEFAULT,DEFAULT,'UPDATE','READ_USER_SETTINGS',DEFAULT),
  (2,'virtual_contributor',DEFAULT,DEFAULT,'READ','READ_META',DEFAULT),
@@ -7724,7 +7722,9 @@ INSERT INTO public.implication (id,target_type,target_kind,target_id,source,outp
  (148,'membership_request','membership_application',DEFAULT,'PLATFORM_SUPPORT_ORG_MEMBERSHIP','UPDATE',1),
  (149,'membership_request','membership_invitation',DEFAULT,'PLATFORM_SUPPORT_ORG_MEMBERSHIP','DELETE',1),
  (150,'organization',DEFAULT,DEFAULT,'DELETE','PARK_ACTOR_SCRUB',DEFAULT),
- (151,'organization',DEFAULT,DEFAULT,'DELETE_ORGANIZATION','PARK_ACTOR_SCRUB',DEFAULT);
+ (151,'organization',DEFAULT,DEFAULT,'DELETE_ORGANIZATION','PARK_ACTOR_SCRUB',DEFAULT),
+ (152,'membership_request',DEFAULT,DEFAULT,'INVITE','READ',DEFAULT),
+ (153,'membership_request',DEFAULT,DEFAULT,'INVITE','READ_META',DEFAULT);
 
 -- eligibility_rule: rules/eligibility_rule.tsv (0 rows)
 

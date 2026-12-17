@@ -677,6 +677,26 @@ func TestSupportAnswersOnlyOrganizationRequests(t *testing.T) {
 	require.Equal(t, 1, associates, "only the approved applicant joins the organization")
 }
 
+// A Space's invitations are read by whoever may invite there and its applications by GRANT: on an archived Space that lets
+// Platform Support act as admin, Support may invite but holds no GRANT, so with Content Full Access it reads the two
+// invitations and not the application (#209, legacy role.set.resolver.fields.ts:476-540).
+func TestSpaceInvitationsReadByInviteHolders(t *testing.T) {
+	f := newInviteFixture(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications"}`)
+	invitee, _ := inviteUser(t, f.pool, "Archived invitee")
+	applicant, _ := inviteUser(t, f.pool, "Archived applicant")
+	f.invite(t, f.admin, map[string]any{"emails": []string{"archived@example.test"}})
+	f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{invitee}})
+	submitMembershipApplication(t, f, applicant, f.space)
+	holder, _ := inviteUser(t, f.pool, "Support and content")
+	f.grant(t, holder, entity.PlatformID, "support", "content-full-access")
+	membershipSpaceFacts(t, f, f.space, `{"allow_platform_support_as_admin":true,"visibility":"archived"}`)
+
+	answer := f.do(t, holder, `query($r:UUID){requests(resource:$r){totalCount}}`, map[string]any{"r": f.space})
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	require.JSONEq(t, `{"requests":{"totalCount":2}}`, string(answer.Data))
+}
+
 func (f *inviteFixture) subspace(t *testing.T) uuid.UUID {
 	t.Helper()
 	var sub uuid.UUID
