@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 
@@ -12,11 +13,13 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 )
 
 const roomTagType = "m.tag"
 
 type MatrixRoomTags interface {
+	ReadMatrixMutedRooms(context.Context) ([]uuid.UUID, error)
 	ReadMatrixRoomTags(context.Context, uuid.UUID) (json.RawMessage, error)
 	SetMatrixRoomTag(context.Context, uuid.UUID, string, *app.MatrixRoomTag) error
 }
@@ -57,7 +60,7 @@ func (s *SyncRoutes) roomTag(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = s.RoomTags.SetMatrixRoomTag(ctx, room, tag, value)
 	}
-	if err != nil {
+	if err != nil && (r.Method != http.MethodDelete || !errors.Is(err, domain.ErrNotFound)) {
 		WriteError(w, messageError(ctx, s.Logger, err))
 		return
 	}

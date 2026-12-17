@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
@@ -39,7 +40,12 @@ func (s *Store) SetMatrixRoomTag(ctx context.Context, room uuid.UUID, tag string
 		if err != nil {
 			return err
 		}
-		return bound.changeMatrixRoomTag(ctx, room, kind, tag, value)
+		if err := bound.changeMatrixRoomTag(ctx, room, kind, tag, value); err != nil || tag != app.MatrixMutedTag {
+			return err
+		}
+		return bound.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{
+			RoomID: app.VerdictActor(ctx), WakeChannel: pgscope.NativeStreamChannel,
+		})
 	})
 }
 
@@ -73,7 +79,7 @@ func (s *BoundStore) changeMatrixRoomTag(ctx context.Context, room, kind uuid.UU
 		}
 		if value == nil {
 			if _, exists := tags.Tags[tag]; !exists {
-				return nil
+				return domain.ErrNotFound
 			}
 			delete(tags.Tags, tag)
 		} else {

@@ -315,10 +315,13 @@ func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.Conve
 	if err := s.removals(sess, page.Left, rooms, selection, delivery); err != nil {
 		return nil, false, err
 	}
-	preferences := preferencesHash(page.Preferences)
+	preferences := preferencesHash(page)
 	pos, err := delivery.seal(ctx, s.Tokens, slidingPosition, conversationCursor{ConversationSnapshot: page.Next, PreferencesHash: preferences})
 	if err != nil {
 		return nil, false, err
+	}
+	if preferences == priorPreferences {
+		page.MutedRooms = nil
 	}
 	extensions, changed, err := s.extensions(sess, page, selection, pos, aux)
 	if err != nil {
@@ -567,6 +570,13 @@ func (s *slidingRoutes) slidingAccountData(sess Session, page app.ConversationSy
 	selection *slidingSelection, rooms map[string][]any,
 ) (map[string]any, bool, error) {
 	global := []any{map[string]any{"type": directAccountDataType, "content": s.directRooms(selection.eligibleConversations)}}
+	if page.MutedRooms != nil {
+		rules, err := s.IDs.pushRules(sess.ActorID, page.MutedRooms)
+		if err != nil {
+			return nil, false, err
+		}
+		global = append(global, map[string]any{"type": pushRulesType, "content": rules})
+	}
 	for _, binding := range preferenceBindings {
 		content, found := page.Preferences[binding.name]
 		if !found {

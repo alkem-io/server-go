@@ -90,6 +90,7 @@ func (s *Store) MaterializeNotification(ctx context.Context, outboxID int64, ori
 type notificationPurposePlan struct {
 	render      kind.NotificationRenderer
 	replaceKey  *uuid.UUID
+	muteRoom    *uuid.UUID
 	excludePush *uuid.UUID
 	app.NotificationPurpose
 	Debounce        app.NotificationTimings `json:"debounce"`
@@ -140,7 +141,7 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 			return nil, nil, err
 		}
 		plan := notificationPurposePlan{render: render,
-			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush}
+			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, muteRoom: audience.MuteRoom}
 		if err := json.Unmarshal(purpose.Options, &plan); err != nil {
 			return nil, nil, err
 		}
@@ -153,7 +154,44 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 	rows, err := s.q.NotificationRecipientDecisions(ctx, sqlc.NotificationRecipientDecisionsParams{
 		Selectors: selectorsJSON, SourceID: event.AggregateID, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()),
 	})
-	return rows, plans, err
+	if err != nil {
+		return nil, nil, err
+	}
+	var actors, rooms []uuid.UUID
+	for _, row := range rows {
+		if room := plans[row.PurposeID].muteRoom; room != nil {
+			actors, rooms = append(actors, row.RecipientID), append(rooms, *room)
+		}
+	}
+	muted, err := s.mutedRoomPairs(ctx, actors, rooms)
+	if err != nil {
+		return nil, nil, err
+	}
+	return slices.DeleteFunc(rows, func(row sqlc.NotificationRecipientDecisionsRow) bool {
+		room := plans[row.PurposeID].muteRoom
+		return room != nil && muted[[2]uuid.UUID{row.RecipientID, *room}]
+	}), plans, nil
+}
+
+func (s *BoundStore) mutedRoomPairs(ctx context.Context, actors, rooms []uuid.UUID) (map[[2]uuid.UUID]bool, error) {
+	if len(rooms) == 0 {
+		return nil, nil
+	}
+	rows, err := s.q.MatrixRoomTagsForPairs(ctx, sqlc.MatrixRoomTagsForPairsParams{Actors: actors, Rooms: rooms})
+	if err != nil {
+		return nil, err
+	}
+	muted := make(map[[2]uuid.UUID]bool, len(rows))
+	for _, row := range rows {
+		tags, err := decodeMatrixRoomTags(row.Value)
+		if err != nil {
+			return nil, err
+		}
+		if _, mutedTag := tags.Tags[app.MatrixMutedTag]; mutedTag {
+			muted[[2]uuid.UUID{row.ActorID, row.RoomID}] = true
+		}
+	}
+	return muted, nil
 }
 
 func (s *BoundStore) notificationReads() kind.NotificationReads {
@@ -654,9 +692,21 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 	if !settings.ChannelEnabled(channel, override) {
 		return nil, "", nil
 	}
-	ids, names := make([]uuid.UUID, 0, len(rooms)), make(map[uuid.UUID]string, len(rooms))
+	actors, ids := make([]uuid.UUID, len(rooms)), make([]uuid.UUID, len(rooms))
+	for i, room := range rooms {
+		actors[i], ids[i] = recipient, room.ID
+	}
+	muted, err := s.mutedRoomPairs(ctx, actors, ids)
+	if err != nil {
+		return nil, "", err
+	}
+	names := make(map[uuid.UUID]string, len(rooms))
 	for _, room := range rooms {
-		ids, names[room.ID] = append(ids, room.ID), room.Name
+		names[room.ID] = room.Name
+	}
+	ids = slices.DeleteFunc(ids, func(room uuid.UUID) bool { return muted[[2]uuid.UUID{recipient, room}] })
+	if len(ids) == 0 {
+		return nil, "", nil
 	}
 	var mentionChannel *string
 	if roomKind == "group" {

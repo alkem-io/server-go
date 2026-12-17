@@ -365,13 +365,6 @@ WITH selectors AS MATERIALIZED (
     JOIN entity_type_config et ON et.entity_type=e.entity_type
     WHERE et.is_actor AND c.id IS DISTINCT FROM s.excluded AND NOT c.id=ANY(s.excluded_others)
       AND (s.only_actor IS NULL OR s.only_actor=e.id) AND (s.actor_type IS NULL OR s.actor_type=e.entity_type::text) AND NOT EXISTS (SELECT FROM parked_actor parked WHERE parked.id=e.id)
-      AND (t.name NOT IN ('user_conversation_message_direct','user_conversation_message_group') OR
-           -- A recipient's io.alkemio.muted room tag (specs/149-per-chat-mute/contracts/muted-room-tag.md).
-           NOT EXISTS (SELECT FROM entity_actor_attribute muted
-                       JOIN attribute_type tags ON tags.id=muted.attribute_type_id
-                        AND tags.namespace='native' AND tags.kind='actor_state' AND tags.name='room_tags'
-                       WHERE muted.entity_id=e.id AND muted.actor_id=e.id
-                         AND muted.state_key=s.resource_id::text AND muted.value->'tags' ? 'io.alkemio.muted'))
 ), readable AS MATERIALIZED (
     SELECT a.recipient_id,a.privilege
     FROM (SELECT DISTINCT recipient_id,privilege FROM candidates) a

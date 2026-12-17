@@ -27,12 +27,12 @@ const NativeMatrixPreferences = `-- name: NativeMatrixPreferences :many
 WITH kinds AS MATERIALIZED (
   SELECT t.id,t.name FROM attribute_type t WHERE t.namespace='native' AND t.kind='actor_state'
   AND (($1::boolean AND t.name IN ('breadcrumbs','recent_emoji','web_settings','chat_presence','device_notifications'))
-    OR (cardinality($2::uuid[])>0 AND t.name='room_tags'))
+    OR (($2::boolean OR cardinality($3::uuid[])>0) AND t.name='room_tags'))
 ), keys AS (
-  SELECT k.id,k.name,CASE WHEN k.name='device_notifications' THEN $3::text ELSE '' END AS state_key,NULL::uuid AS room
+  SELECT k.id,k.name,CASE WHEN k.name='device_notifications' THEN $4::text ELSE '' END AS state_key,NULL::uuid AS room
   FROM kinds k WHERE k.name<>'room_tags'
   UNION ALL
-  SELECT k.id,k.name,r.id::text,r.id FROM kinds k CROSS JOIN unnest($2::uuid[]) r(id) WHERE k.name='room_tags'
+  SELECT k.id,k.name,r.id::text,r.id FROM kinds k CROSS JOIN unnest($3::uuid[]) r(id) WHERE k.name='room_tags' AND NOT $2::boolean
 )
 SELECT k.name,k.room,a.value FROM keys k
 CROSS JOIN LATERAL (
@@ -40,13 +40,20 @@ CROSS JOIN LATERAL (
     AND a.attribute_type_id=k.id AND a.state_key=k.state_key OFFSET 0
 ) a
 UNION ALL
+SELECT k.name,a.state_key::uuid AS room,a.value
+FROM kinds k
+JOIN entity_actor_attribute a ON a.entity_id=bound_actor() AND a.actor_id=bound_actor() AND a.attribute_type_id=k.id
+WHERE k.name='room_tags' AND $2::boolean
+UNION ALL
 SELECT 'room_tags',NULL::uuid,NULL::jsonb
-WHERE cardinality($2::uuid[])>0 AND NOT EXISTS(SELECT FROM kinds k WHERE k.name='room_tags')
+WHERE ($2::boolean OR cardinality($3::uuid[])>0)
+  AND NOT EXISTS(SELECT FROM kinds k WHERE k.name='room_tags')
 ORDER BY 1,2
 `
 
 type NativeMatrixPreferencesParams struct {
 	Preferences bool
+	GlobalTags  bool
 	TagRooms    []uuid.UUID
 	Device      string
 }
@@ -58,7 +65,12 @@ type NativeMatrixPreferencesRow struct {
 }
 
 func (q *Queries) NativeMatrixPreferences(ctx context.Context, arg NativeMatrixPreferencesParams) ([]NativeMatrixPreferencesRow, error) {
-	rows, err := q.db.Query(ctx, NativeMatrixPreferences, arg.Preferences, arg.TagRooms, arg.Device)
+	rows, err := q.db.Query(ctx, NativeMatrixPreferences,
+		arg.Preferences,
+		arg.GlobalTags,
+		arg.TagRooms,
+		arg.Device,
+	)
 	if err != nil {
 		return nil, err
 	}

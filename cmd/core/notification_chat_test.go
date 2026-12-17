@@ -276,6 +276,8 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 	comments := peekForumRoom(t, pool, sender)
 	var post uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `SELECT parent_id FROM entity WHERE id=$1`, comments).Scan(&post))
+	stack.call(t, stack.core, http.MethodPut, "/_matrix/client/v3/user/"+url.PathEscape(stack.ids.User(recipient))+
+		"/rooms/"+url.PathEscape(stack.ids.Room(comments))+"/tags/"+app.MatrixMutedTag, "recipient", "application/json", []byte("{}"), http.StatusOK)
 	stack.send(t, comments, "q6-post-mention", body, http.StatusOK)
 	intake(comments)
 	assertNoticePath(comments, post, "mention", "")

@@ -27,3 +27,20 @@ UPDATE entity_actor_attribute
 SET value=sqlc.arg(value)::jsonb,updated_at=now()
 WHERE entity_id=bound_actor() AND actor_id=bound_actor() AND attribute_type_id=sqlc.arg(kind)::uuid
   AND state_key=sqlc.arg(key)::uuid::text AND value=sqlc.arg(previous)::jsonb;
+
+-- name: MatrixRoomTagsForPairs :many
+SELECT pair.actor_id::uuid AS actor_id, pair.room_id::uuid AS room_id, tags.value
+FROM attribute_type kind
+CROSS JOIN ROWS FROM (unnest(sqlc.arg(actors)::uuid[]), unnest(sqlc.arg(rooms)::uuid[])) pair(actor_id, room_id)
+JOIN entity_actor_attribute tags ON tags.entity_id=pair.actor_id AND tags.actor_id=pair.actor_id
+  AND tags.attribute_type_id=kind.id AND tags.state_key=pair.room_id::text
+WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name='room_tags';
+
+-- name: RemoveMatrixMemberRoomTag :exec
+UPDATE entity_actor_attribute tags
+SET value=tags.value #- ARRAY['tags',sqlc.arg(tag)::text],updated_at=now()
+FROM attribute_type kind
+WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name='room_tags'
+  AND tags.attribute_type_id=kind.id AND tags.entity_id=sqlc.arg(member)::uuid
+  AND tags.actor_id=sqlc.arg(member)::uuid AND tags.state_key=sqlc.arg(room)::uuid::text
+  AND tags.value->'tags' ? sqlc.arg(tag)::text;

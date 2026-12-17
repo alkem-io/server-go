@@ -17,60 +17,67 @@ import (
 
 func (s *Store) ReadMatrixPreferences(ctx context.Context) (map[string]json.RawMessage, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (map[string]json.RawMessage, error) {
-		return readMatrixAccountData(ctx, bound, nil, true, false)
+		var page app.ConversationSyncPage
+		err := bound.readMatrixAccountData(ctx, &page, sqlc.NativeMatrixPreferencesParams{Preferences: true})
+		return page.Preferences, err
 	})
 }
 
-func readMatrixAccountData(ctx context.Context, bound *BoundStore, rooms []app.ConversationSyncRoom,
-	preferences, tags bool,
-) (map[string]json.RawMessage, error) {
-	var params sqlc.NativeMatrixPreferencesParams
-	params.Preferences = preferences
-	if preferences {
+func (s *Store) ReadMatrixMutedRooms(ctx context.Context) ([]uuid.UUID, error) {
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]uuid.UUID, error) {
+		var page app.ConversationSyncPage
+		err := bound.readMatrixAccountData(ctx, &page, sqlc.NativeMatrixPreferencesParams{GlobalTags: true})
+		return page.MutedRooms, err
+	})
+}
+
+func (s *BoundStore) readMatrixAccountData(ctx context.Context, page *app.ConversationSyncPage, params sqlc.NativeMatrixPreferencesParams) error {
+	if params.Preferences {
 		device, err := matrixPreferenceDevice(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		params.Device = device
 	}
-	indices := make(map[uuid.UUID]int)
-	if tags {
-		for i, room := range rooms {
-			params.TagRooms = append(params.TagRooms, room.ID)
-			indices[room.ID] = i
-		}
-	}
-	if !preferences && len(params.TagRooms) == 0 {
-		return nil, nil
-	}
-	rows, err := bound.q.NativeMatrixPreferences(ctx, params)
+	rows, err := s.q.NativeMatrixPreferences(ctx, params)
 	if err != nil {
-		return nil, fmt.Errorf("read matrix preferences and room tags: %w", err)
+		return fmt.Errorf("read matrix preferences and room tags: %w", err)
 	}
-	var out map[string]json.RawMessage
-	if preferences {
-		out = make(map[string]json.RawMessage, len(rows))
+	if params.Preferences {
+		page.Preferences = make(map[string]json.RawMessage, len(rows))
+	}
+	if params.GlobalTags {
+		page.MutedRooms = []uuid.UUID{}
+	}
+	indices := make(map[uuid.UUID]int, len(page.Rooms))
+	for i, room := range page.Rooms {
+		indices[room.ID] = i
 	}
 	for _, row := range rows {
 		if row.Name != "room_tags" {
-			out[row.Name] = row.Value
+			page.Preferences[row.Name] = row.Value
 			continue
 		}
 		if row.Room == nil {
-			return nil, fmt.Errorf("matrix room tags: %w", domain.ErrKindUnbound)
+			return fmt.Errorf("matrix room tags: %w", domain.ErrKindUnbound)
 		}
 		value, err := decodeMatrixRoomTags(row.Value)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		room := &rooms[indices[*row.Room]]
-		room.TagData = row.Value
-		room.Tags = make(map[string]bool, len(value.Tags))
-		for tag := range value.Tags {
-			room.Tags[tag] = true
+		if _, muted := value.Tags[app.MatrixMutedTag]; params.GlobalTags && muted {
+			page.MutedRooms = append(page.MutedRooms, *row.Room)
+		}
+		if i, joined := indices[*row.Room]; joined {
+			room := &page.Rooms[i]
+			room.TagData = row.Value
+			room.Tags = make(map[string]bool, len(value.Tags))
+			for tag := range value.Tags {
+				room.Tags[tag] = true
+			}
 		}
 	}
-	return out, nil
+	return nil
 }
 
 func matrixPreferenceDevice(ctx context.Context) (string, error) {
@@ -162,9 +169,16 @@ func (s *Store) ReadConversationSync(ctx context.Context, req app.ConversationSy
 		if req.WatchRooms != nil {
 			req.WatchRooms(page.Rooms)
 		}
-		page.Preferences, err = readMatrixAccountData(ctx, bound, page.Rooms, req.Preferences, req.RoomTags)
-		if err != nil {
-			return err
+		params := sqlc.NativeMatrixPreferencesParams{Preferences: req.Preferences, GlobalTags: req.Preferences && req.RoomTags}
+		if req.RoomTags && !params.GlobalTags {
+			for _, room := range page.Rooms {
+				params.TagRooms = append(params.TagRooms, room.ID)
+			}
+		}
+		if req.Preferences || len(params.TagRooms) > 0 {
+			if err := bound.readMatrixAccountData(ctx, &page, params); err != nil {
+				return err
+			}
 		}
 		var previous *string
 		if page.Next.SameCluster(req.Since) {

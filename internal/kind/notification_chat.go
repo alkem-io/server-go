@@ -107,8 +107,10 @@ func chatNoticeFor(recipients chatRecipients, needsPost bool, render chatRendere
 
 func chatParticipants(roomKind string) chatRecipients {
 	return func(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
-		return recipientsAt(fact.Room, "member", "admin").users().except(room.Author).
+		audience := recipientsAt(fact.Room, "member", "admin").users().except(room.Author).
 			when(room.Kind == roomKind && room.AuthorType != "virtual_contributor" && room.AuthorType != "agent")
+		audience.MuteRoom = audience.ResourceID
+		return audience
 	}
 }
 
