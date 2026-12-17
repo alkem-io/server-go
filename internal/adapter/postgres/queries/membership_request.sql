@@ -349,8 +349,9 @@ WHERE message_budget_usage.used+EXCLUDED.used<=sqlc.arg(budget_limit)::bigint;
 -- readable total. Offers are no request row here,
 -- so every state served is a RequestState value.
 WITH candidates AS MATERIALIZED (
- SELECT r.id,r.state,re.created_at,re.parent_id AS resource FROM membership_request r JOIN entity re ON re.id=r.id
+ SELECT r.id,re.created_at,re.parent_id AS resource FROM membership_request r JOIN entity re ON re.id=r.id
  WHERE r.kind<>'membership_offer' AND (sqlc.narg(state)::text IS NULL OR r.state=sqlc.narg(state)::text)
+  AND (sqlc.narg(state)::text IS NOT NULL OR r.state NOT IN ('archived','cancelled'))
   AND (re.parent_id=sqlc.narg(resource)::uuid OR r.actor_id=sqlc.narg(actor)::uuid)
 ), allowed AS MATERIALIZED (
  SELECT d.target,d.privilege FROM authz_evaluate(ARRAY(
@@ -362,7 +363,6 @@ WITH candidates AS MATERIALIZED (
 ), readable AS MATERIALIZED (
  SELECT c.id,c.created_at FROM candidates c JOIN allowed a ON a.target=c.id AND a.privilege='READ'
  WHERE EXISTS(SELECT FROM allowed m WHERE m.target=c.resource AND m.privilege='READ_META')
-  AND (sqlc.narg(state)::text IS NOT NULL OR c.state NOT IN ('archived','cancelled'))
 ), gate AS (
  SELECT EXISTS(SELECT FROM allowed a WHERE (a.target=sqlc.narg(resource)::uuid AND a.privilege='READ')
    OR (sqlc.narg(actor)::uuid IS NOT NULL AND a.target=platform_id() AND a.privilege='PLATFORM_USERS_ADMIN')) AS admitted

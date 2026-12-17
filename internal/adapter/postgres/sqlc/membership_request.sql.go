@@ -946,8 +946,9 @@ func (q *Queries) MembershipRequestRows(ctx context.Context, arg MembershipReque
 
 const MembershipRequestsPage = `-- name: MembershipRequestsPage :many
 WITH candidates AS MATERIALIZED (
- SELECT r.id,r.state,re.created_at,re.parent_id AS resource FROM membership_request r JOIN entity re ON re.id=r.id
+ SELECT r.id,re.created_at,re.parent_id AS resource FROM membership_request r JOIN entity re ON re.id=r.id
  WHERE r.kind<>'membership_offer' AND ($1::text IS NULL OR r.state=$1::text)
+  AND ($1::text IS NOT NULL OR r.state NOT IN ('archived','cancelled'))
   AND (re.parent_id=$2::uuid OR r.actor_id=$3::uuid)
 ), allowed AS MATERIALIZED (
  SELECT d.target,d.privilege FROM authz_evaluate(ARRAY(
@@ -959,7 +960,6 @@ WITH candidates AS MATERIALIZED (
 ), readable AS MATERIALIZED (
  SELECT c.id,c.created_at FROM candidates c JOIN allowed a ON a.target=c.id AND a.privilege='READ'
  WHERE EXISTS(SELECT FROM allowed m WHERE m.target=c.resource AND m.privilege='READ_META')
-  AND ($1::text IS NOT NULL OR c.state NOT IN ('archived','cancelled'))
 ), gate AS (
  SELECT EXISTS(SELECT FROM allowed a WHERE (a.target=$2::uuid AND a.privilege='READ')
    OR ($3::uuid IS NOT NULL AND a.target=platform_id() AND a.privilege='PLATFORM_USERS_ADMIN')) AS admitted
