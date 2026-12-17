@@ -21,12 +21,13 @@ import (
 type matrixWakePollKey struct{}
 
 type matrixWakePoll struct {
-	snapshots  atomic.Int32
-	statements atomic.Int32
-	first      chan struct{}
-	done       chan struct{}
-	recorder   *httptest.ResponseRecorder
-	cancel     context.CancelFunc
+	snapshots   atomic.Int32
+	projections atomic.Int32
+	statements  atomic.Int32
+	first       chan struct{}
+	done        chan struct{}
+	recorder    *httptest.ResponseRecorder
+	cancel      context.CancelFunc
 }
 
 type matrixWakeTracer struct{}
@@ -37,6 +38,8 @@ func (matrixWakeTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data p
 		switch {
 		case strings.HasPrefix(data.SQL, "-- name: NativeSyncConversationSnapshot "):
 			poll.snapshots.Add(1)
+		case strings.HasPrefix(data.SQL, "-- name: NativeProjectedNodes "):
+			poll.projections.Add(1)
 		case data.SQL == "commit" && poll.snapshots.Load() == 1:
 			select {
 			case poll.first <- struct{}{}:
@@ -267,6 +270,54 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	}
 	require.Empty(t, typists(poll))
 	require.EqualValues(t, 1, poll.snapshots.Load(), "a typing-only wake reads no snapshot")
+}
+
+// Another member's private read marker is no change for a waiter: its room wake checks the waiter's rooms in one new
+// snapshot, projects no room and keeps waiting. A message then answers it after projecting only its own room.
+func TestMatrixSyncPrivateMarkerWakeReadsNoRoom(t *testing.T) {
+	f := newProducerFixture(t)
+	alice, aSubject := convOtherActor(t, f.pool, "marker-alice", "Marker Alice")
+	writer, wSubject := convOtherActor(t, f.pool, "marker-writer", "Marker Writer")
+	room := convRoom(t, f.pool, writer, alice, false)
+	other := convRoom(t, f.pool, writer, alice, false)
+	cfg := f.pool.Config().Copy()
+	cfg.ConnConfig.Tracer = matrixWakeTracer{}
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
+		"alice":    {Subject: aSubject, RequesterID: alice, EffectiveID: alice, DeviceID: "MARKER-ALICE"},
+		"uploader": {Subject: wSubject, RequesterID: writer, EffectiveID: writer, DeviceID: "MARKER-WRITER"},
+	})
+	require.Eventually(t, func() bool {
+		var n int
+		err := f.pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_stat_activity
+ WHERE datname=current_database() AND query='LISTEN "native_stream"'`).Scan(&n)
+		return err == nil && n == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	text := []byte(`{"msgtype":"m.text","body":"marker witness"}`)
+	event := stack.send(t, room, "marker-original", text, http.StatusOK)
+
+	poll := startMatrixWakePoll(t, stack, "alice")
+	marker := fmt.Appendf(nil, `{"m.fully_read":%q,"m.read.private":%q}`, event, event)
+	stack.call(t, stack.core, http.MethodPost, "/_matrix/client/v3/rooms/"+url.PathEscape(stack.ids.Room(room))+"/read_markers",
+		"uploader", "application/json", marker, http.StatusOK)
+	require.Eventually(t, func() bool { return poll.snapshots.Load() == 2 }, time.Second, 10*time.Millisecond,
+		"the marker's room wake checks the waiter's rooms")
+	require.Never(t, func() bool {
+		select {
+		case <-poll.done:
+			return true
+		default:
+			return false
+		}
+	}, 200*time.Millisecond, 10*time.Millisecond, "another member's private marker answers no waiter")
+	require.EqualValues(t, 1, poll.projections.Load(), "the check projects no room")
+
+	finish := time.Now()
+	stack.send(t, other, "marker-message", text, http.StatusOK)
+	poll.expectRoom(t, stack.ids.Room(other), finish)
+	require.EqualValues(t, 2, poll.projections.Load(), "the message re-reads only its own room")
 }
 
 func inviteMatrixWakeHolder(t *testing.T, f *producerFixture, holder uuid.UUID, role string) uuid.UUID {

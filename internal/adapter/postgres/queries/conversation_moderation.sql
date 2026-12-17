@@ -27,9 +27,10 @@ WITH granted AS (
   ON CONFLICT (actor_id,role,resource_id) DO UPDATE
   SET expires_at=NULL,issued_by=EXCLUDED.issued_by
   WHERE credential.expires_at<=now()
-  RETURNING actor_id, actor_type
+  RETURNING actor_id
 )
-SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted;
+-- A conversation joins a sync only through the reader's own credential, so only the grantee's syncs wake.
+SELECT pg_notify('native_stream', actor_id::text) FROM granted;
 
 -- name: ConversationMembershipChanged :exec
 UPDATE entity SET updated_at=now() WHERE id=sqlc.arg(room_id)::uuid;
@@ -54,4 +55,7 @@ WITH renamed AS (
 UPDATE entity SET updated_at=now() WHERE id IN (SELECT entity_id FROM renamed);
 
 -- name: NotifyConversationUpdate :exec
-SELECT pg_notify(sqlc.arg(wake_channel)::text,sqlc.arg(room_id)::uuid::text);
+-- The conversation changed beyond its rows, which a room wake checks: wake its participants to read everything again.
+SELECT pg_notify(sqlc.arg(wake_channel)::text,c.actor_id::text)
+FROM credential c WHERE c.resource_id=sqlc.arg(room_id)::uuid AND c.role::text IN ('member','admin')
+GROUP BY c.actor_id;

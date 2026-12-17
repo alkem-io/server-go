@@ -73,18 +73,25 @@ func (s *Store) SetMatrixPresence(ctx context.Context, mode, text string, wait t
 }
 
 func readMatrixPresence(ctx context.Context, bound *BoundStore, rosters []app.RoomMembership, wait time.Duration) ([]app.MatrixPresence, error) {
-	viewer := app.VerdictActor(ctx)
-	peers := map[uuid.UUID]app.MatrixPresence{viewer: {Actor: viewer, Mode: "offline"}}
+	peers := map[uuid.UUID]struct{}{app.VerdictActor(ctx): {}}
 	for _, roster := range rosters {
 		if roster.IsConversation && roster.Joined {
 			for _, member := range roster.Members {
 				if member.Membership == "join" {
-					peers[member.ActorID] = app.MatrixPresence{Actor: member.ActorID, Mode: "offline"}
+					peers[member.ActorID] = struct{}{}
 				}
 			}
 		}
 	}
-	ids := slices.SortedFunc(maps.Keys(peers), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	return readPeerPresence(ctx, bound, slices.SortedFunc(maps.Keys(peers), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }), wait)
+}
+
+// readPeerPresence reads the presence of the sorted peers, each offline unless a live session says otherwise.
+func readPeerPresence(ctx context.Context, bound *BoundStore, ids []uuid.UUID, wait time.Duration) ([]app.MatrixPresence, error) {
+	peers := make(map[uuid.UUID]app.MatrixPresence, len(ids))
+	for _, id := range ids {
+		peers[id] = app.MatrixPresence{Actor: id, Mode: "offline"}
+	}
 	idle := bound.deployment.Matrix.Session.DeviceIdle
 	rows, err := bound.q.NativeMatrixPeerPresence(ctx, sqlc.NativeMatrixPeerPresenceParams{
 		Actors: ids, IdleSeconds: idle.Seconds(), ActivitySeconds: presenceActivity(idle, wait),

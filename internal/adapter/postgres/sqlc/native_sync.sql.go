@@ -89,6 +89,49 @@ func (q *Queries) NativeMatrixPreferences(ctx context.Context, arg NativeMatrixP
 	return items, nil
 }
 
+const NativeSyncChangedRooms = `-- name: NativeSyncChangedRooms :many
+SELECT m.scope_id::uuid AS room_id, bool_or(t.namespace = 'native' AND t.name = 'member')::boolean AS membership
+FROM unnest($1::uuid[]) r(id)
+JOIN message m ON m.scope_id = r.id
+ AND m.tx >= pg_snapshot_xmin($2::text::pg_snapshot)
+ AND NOT pg_visible_in_snapshot(m.tx, $2::text::pg_snapshot)
+ AND (m.owner_actor_id IS NULL OR m.owner_actor_id = bound_actor())
+JOIN attribute_type t ON t.id = m.kind_id
+GROUP BY m.scope_id
+`
+
+type NativeSyncChangedRoomsParams struct {
+	Rooms            []uuid.UUID
+	PreviousSnapshot string
+}
+
+type NativeSyncChangedRoomsRow struct {
+	RoomID     uuid.UUID
+	Membership bool
+}
+
+// The rooms of a sync's last read with a row its snapshot does not show, and whether one is a membership change.
+// Another actor's private row is no change for this reader.
+func (q *Queries) NativeSyncChangedRooms(ctx context.Context, arg NativeSyncChangedRoomsParams) ([]NativeSyncChangedRoomsRow, error) {
+	rows, err := q.db.Query(ctx, NativeSyncChangedRooms, arg.Rooms, arg.PreviousSnapshot)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []NativeSyncChangedRoomsRow
+	for rows.Next() {
+		var i NativeSyncChangedRoomsRow
+		if err := rows.Scan(&i.RoomID, &i.Membership); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const NativeSyncConversationEventPosition = `-- name: NativeSyncConversationEventPosition :one
 SELECT m.origin_server_ts
 FROM message m JOIN attribute_type t ON t.id = m.kind_id
@@ -110,21 +153,24 @@ func (q *Queries) NativeSyncConversationEventPosition(ctx context.Context, arg N
 
 const NativeSyncConversationLeaves = `-- name: NativeSyncConversationLeaves :many
 SELECT DISTINCT ON (m.scope_id) m.id, m.scope_id, m.origin_server_ts, m.sender_id, m.state_key, m.payload
-FROM message m
-JOIN attribute_type t ON t.id = m.kind_id
-JOIN room r ON r.id = m.scope_id AND r.kind IN ('direct', 'group')
-JOIN entity e ON e.id = r.id
-JOIN entity parent ON parent.id = e.parent_id AND parent.entity_type = 'messaging'
-WHERE t.namespace = 'native' AND t.name = 'member' AND t.kind = 'message'
-  AND m.owner_actor_id IS NULL AND m.state_key = bound_actor()::text
-  AND m.payload ->> 'membership' IN ('leave', 'ban')
-  AND NOT pg_visible_in_snapshot(m.tx, $1::text::pg_snapshot)
+FROM unnest($1::uuid[]) served(id)
+JOIN room r ON r.id = served.id AND r.kind IN ('direct', 'group')
+CROSS JOIN LATERAL (SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at FROM message m JOIN attribute_type t ON t.id = m.kind_id
+  AND t.namespace = 'native' AND t.name = 'member' AND t.kind = 'message'
+  WHERE m.scope_id = r.id AND m.owner_actor_id IS NULL AND m.state_key = bound_actor()::text OFFSET 0) m
+WHERE m.payload ->> 'membership' IN ('leave', 'ban')
+  AND NOT pg_visible_in_snapshot(m.tx, $2::text::pg_snapshot)
   AND NOT EXISTS (
     SELECT FROM credential c WHERE c.resource_id = m.scope_id AND c.actor_id = bound_actor() AND c.role::text IN ('member','admin')
       AND (c.expires_at IS NULL OR c.expires_at > now())
   )
 ORDER BY m.scope_id, m.origin_server_ts DESC
 `
+
+type NativeSyncConversationLeavesParams struct {
+	Served           []uuid.UUID
+	PreviousSnapshot string
+}
 
 type NativeSyncConversationLeavesRow struct {
 	ID             uuid.UUID
@@ -135,9 +181,10 @@ type NativeSyncConversationLeavesRow struct {
 	Payload        []byte
 }
 
-// Report the viewer's departure only until its writing transaction is in the client's snapshot.
-func (q *Queries) NativeSyncConversationLeaves(ctx context.Context, previousSnapshot string) ([]NativeSyncConversationLeavesRow, error) {
-	rows, err := q.db.Query(ctx, NativeSyncConversationLeaves, previousSnapshot)
+// Report the viewer's departure from a room the device was served, only until its writing transaction is in the
+// client's snapshot.
+func (q *Queries) NativeSyncConversationLeaves(ctx context.Context, arg NativeSyncConversationLeavesParams) ([]NativeSyncConversationLeavesRow, error) {
+	rows, err := q.db.Query(ctx, NativeSyncConversationLeaves, arg.Served, arg.PreviousSnapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +426,15 @@ CROSS JOIN LATERAL (
          COALESCE(media.size, 0)::bigint AS size,
          media.content_metadata,
          COALESCE(media.name, '')::text AS name
-  FROM message m
+  FROM (
+    -- After a position, only rows its snapshot does not show: a tx range, not a walk back through the history.
+    SELECT id, scope_id, tx, origin_server_ts, kind, kind_id, sender_id, owner_actor_id, state_key, relation_id, relation_kind, reply_root_id, media_file_id, media_locator_id, payload, dedupe_key, request_hash, created_at FROM message m WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
+      AND $5::text IS NOT NULL AND room.fresh IS NOT TRUE
+      AND m.tx >= pg_snapshot_xmin($5::text::pg_snapshot)
+    UNION ALL
+    SELECT id, scope_id, tx, origin_server_ts, kind, kind_id, sender_id, owner_actor_id, state_key, relation_id, relation_kind, reply_root_id, media_file_id, media_locator_id, payload, dedupe_key, request_hash, created_at FROM message m WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
+      AND ($5::text IS NULL OR room.fresh IS TRUE)
+  ) m
   JOIN attribute_type t ON t.id = m.kind_id
   CROSS JOIN LATERAL (
     SELECT CASE WHEN t.name IN ('text', 'media', 'replace')
@@ -396,11 +451,10 @@ CROSS JOIN LATERAL (
       AND m.media_file_id = (m.payload->>'file_id')::uuid
       AND m.media_locator_id = (m.payload->>'locator_id')::uuid
   ) media ON true
-  WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
-    AND t.namespace = 'native' AND t.options->>'channel' = 'timeline'
-    AND ($5::uuid[] IS NULL OR m.id = ANY($5::uuid[]))
-    AND ($6::text IS NULL OR room.fresh IS TRUE
-      OR NOT pg_visible_in_snapshot(m.tx, $6::text::pg_snapshot))
+  WHERE t.namespace = 'native' AND t.options->>'channel' = 'timeline'
+    AND ($6::uuid[] IS NULL OR m.id = ANY($6::uuid[]))
+    AND ($5::text IS NULL OR room.fresh IS TRUE
+      OR NOT pg_visible_in_snapshot(m.tx, $5::text::pg_snapshot))
     AND ($7::bigint IS NULL OR m.origin_server_ts < $7::bigint)
   ORDER BY m.origin_server_ts DESC
   LIMIT COALESCE(room.event_limit,$8::bigint)
@@ -413,8 +467,8 @@ type NativeSyncConversationTimelineParams struct {
 	Rooms            []uuid.UUID
 	RoomLimits       []int64
 	FreshWindows     []bool
-	EventIds         []uuid.UUID
 	PreviousSnapshot *string
+	EventIds         []uuid.UUID
 	BeforeTs         *int64
 	LimitPerRoom     int64
 }
@@ -447,8 +501,8 @@ func (q *Queries) NativeSyncConversationTimeline(ctx context.Context, arg Native
 		arg.Rooms,
 		arg.RoomLimits,
 		arg.FreshWindows,
-		arg.EventIds,
 		arg.PreviousSnapshot,
+		arg.EventIds,
 		arg.BeforeTs,
 		arg.LimitPerRoom,
 	)

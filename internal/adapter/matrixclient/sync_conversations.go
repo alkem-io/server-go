@@ -237,7 +237,7 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 	wait time.Duration, delivery *syncDelivery, prior conversationCursor,
 ) (app.ConversationSyncPage, error) {
 	if req.Since == nil || wait <= 0 {
-		return c.readClassicPage(ctx, req, app.ConversationSyncPage{}, true)
+		return c.readClassicPage(ctx, req, app.ConversationSyncPage{}, app.WakeAccess)
 	}
 	ready, watch, unsubscribe := c.wakes.SubscribeActor(sess.ActorID)
 	req.WatchRooms = watch
@@ -246,10 +246,10 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 	defer timer.Stop()
 
 	var page app.ConversationSyncPage
-	reread := true
+	kind := app.WakeAccess
 	for {
 		var err error
-		page, err = c.readClassicPage(ctx, req, page, reread)
+		page, err = c.readClassicPage(ctx, req, page, kind)
 		if err != nil || wait == 0 || !page.Next.SameCluster(req.Since) || len(page.Left) != 0 || slices.ContainsFunc(page.Rooms, hasConversationEvents) {
 			return page, err
 		}
@@ -261,7 +261,7 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 			return page, err
 		}
 		var timedOut bool
-		if timedOut, reread, err = waitForSync(ctx, ready, timer.C); err != nil {
+		if timedOut, kind, err = waitForSync(ctx, ready, timer.C); err != nil {
 			return app.ConversationSyncPage{}, err
 		}
 		if timedOut {

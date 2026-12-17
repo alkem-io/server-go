@@ -15,27 +15,35 @@ import (
 
 const typingEventType = "m.typing"
 
-// waitForSync reports whether the wait timed out and whether the snapshot must be read again: a wake for typing
-// alone leaves it current.
-func waitForSync(ctx context.Context, wake <-chan bool, expiry <-chan time.Time) (timedOut, reread bool, err error) {
+// waitForSync reports whether the wait timed out and what the wake may have changed. A timeout reads everything
+// again: an unchanged room's time-only expiry shows there.
+func waitForSync(ctx context.Context, wake <-chan app.SyncWake, expiry <-chan time.Time) (timedOut bool, kind app.SyncWake, err error) {
 	select {
 	case <-ctx.Done():
-		return false, false, ctx.Err()
-	case reread = <-wake:
-		return false, reread, nil
+		return false, 0, ctx.Err()
+	case kind = <-wake:
+		return false, kind, nil
 	case <-expiry:
-		return true, true, nil
+		return true, app.WakeAccess, nil
 	}
 }
 
-// readClassicPage reads the snapshot and the typists of its conversation rooms. After a wake for typing alone
-// (reread false) the snapshot in page stands and only the typists are read, from the typing store.
+// readAfter is the read a wake asks for: after a room wake, only the rooms of the last page with new rows.
+func readAfter(req app.ConversationSyncRead, page *app.ConversationSyncPage, kind app.SyncWake) app.ConversationSyncRead {
+	if kind == app.WakeRooms {
+		req.Prior = page
+	}
+	return req
+}
+
+// readClassicPage reads what the wake may have changed, then the typists of the conversation rooms: everything after
+// an access wake, the rooms with new rows after a room wake, and the typists alone after a typing wake.
 func (c *conversationRoutes) readClassicPage(ctx context.Context, req app.ConversationSyncRead, page app.ConversationSyncPage,
-	reread bool,
+	kind app.SyncWake,
 ) (app.ConversationSyncPage, error) {
-	if reread {
+	if kind > app.WakeTyping {
 		var err error
-		if page, err = c.reader.ReadConversationSync(ctx, req); err != nil {
+		if page, err = c.reader.ReadConversationSync(ctx, readAfter(req, &page, kind)); err != nil {
 			return page, err
 		}
 	}

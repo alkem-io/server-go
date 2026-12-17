@@ -284,9 +284,9 @@ func TestSlidingRejectsInvalidRequestBeforeReadingTheRoomList(t *testing.T) {
 	require.Nil(t, reader.windows, "rejected requests never read room data")
 }
 
-type slidingTestWake chan bool
+type slidingTestWake chan app.SyncWake
 
-func (w slidingTestWake) SubscribeActor(uuid.UUID) (<-chan bool, func([]app.ConversationSyncRoom), func()) {
+func (w slidingTestWake) SubscribeActor(uuid.UUID) (<-chan app.SyncWake, func([]app.ConversationSyncRoom), func()) {
 	return w, func([]app.ConversationSyncRoom) {}, func() {}
 }
 
@@ -333,7 +333,7 @@ func TestSlidingKeepsTheAdmissionForTheDurationOfThePoll(t *testing.T) {
 		resolver.result = app.SessionResolution{State: app.SessionInvalid}
 		reader.afterRead = nil
 	}
-	wakes <- false
+	wakes <- app.WakeTyping
 	idle := post("?timeout=10&pos="+url.QueryEscape(response.Pos), http.StatusOK)
 	require.Empty(t, idle.Rooms, "an idle poll does not repeat state")
 	require.Empty(t, wakes)
@@ -346,7 +346,7 @@ func TestSlidingKeepsTheAdmissionForTheDurationOfThePoll(t *testing.T) {
 	reader.afterRead = func() {
 		reader.rooms[0].State.Name = renamed
 		reader.afterRead = nil
-		wakes <- true
+		wakes <- app.WakeAccess // a rename wakes the participants by their own keys
 	}
 	changed := post("?timeout=1000&pos="+url.QueryEscape(idle.Pos), http.StatusOK)
 	require.Contains(t, string(changed.Rooms[ids.Room(room)]), renamed)

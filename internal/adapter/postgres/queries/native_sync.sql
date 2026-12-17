@@ -69,22 +69,33 @@ LEFT JOIN profile hero ON hero.entity_id = allowed.target
 ORDER BY r.id, h.joined_at, h.actor_id;
 
 -- name: NativeSyncConversationLeaves :many
--- Report the viewer's departure only until its writing transaction is in the client's snapshot.
+-- Report the viewer's departure from a room the device was served, only until its writing transaction is in the
+-- client's snapshot.
 SELECT DISTINCT ON (m.scope_id) m.id, m.scope_id, m.origin_server_ts, m.sender_id, m.state_key, m.payload
-FROM message m
-JOIN attribute_type t ON t.id = m.kind_id
-JOIN room r ON r.id = m.scope_id AND r.kind IN ('direct', 'group')
-JOIN entity e ON e.id = r.id
-JOIN entity parent ON parent.id = e.parent_id AND parent.entity_type = 'messaging'
-WHERE t.namespace = 'native' AND t.name = 'member' AND t.kind = 'message'
-  AND m.owner_actor_id IS NULL AND m.state_key = bound_actor()::text
-  AND m.payload ->> 'membership' IN ('leave', 'ban')
+FROM unnest(sqlc.arg(served)::uuid[]) served(id)
+JOIN room r ON r.id = served.id AND r.kind IN ('direct', 'group')
+CROSS JOIN LATERAL (SELECT m.* FROM message m JOIN attribute_type t ON t.id = m.kind_id
+  AND t.namespace = 'native' AND t.name = 'member' AND t.kind = 'message'
+  WHERE m.scope_id = r.id AND m.owner_actor_id IS NULL AND m.state_key = bound_actor()::text OFFSET 0) m
+WHERE m.payload ->> 'membership' IN ('leave', 'ban')
   AND NOT pg_visible_in_snapshot(m.tx, sqlc.arg(previous_snapshot)::text::pg_snapshot)
   AND NOT EXISTS (
     SELECT FROM credential c WHERE c.resource_id = m.scope_id AND c.actor_id = bound_actor() AND c.role::text IN ('member','admin')
       AND (c.expires_at IS NULL OR c.expires_at > now())
   )
 ORDER BY m.scope_id, m.origin_server_ts DESC;
+
+-- name: NativeSyncChangedRooms :many
+-- The rooms of a sync's last read with a row its snapshot does not show, and whether one is a membership change.
+-- Another actor's private row is no change for this reader.
+SELECT m.scope_id::uuid AS room_id, bool_or(t.namespace = 'native' AND t.name = 'member')::boolean AS membership
+FROM unnest(sqlc.arg(rooms)::uuid[]) r(id)
+JOIN message m ON m.scope_id = r.id
+ AND m.tx >= pg_snapshot_xmin(sqlc.arg(previous_snapshot)::text::pg_snapshot)
+ AND NOT pg_visible_in_snapshot(m.tx, sqlc.arg(previous_snapshot)::text::pg_snapshot)
+ AND (m.owner_actor_id IS NULL OR m.owner_actor_id = bound_actor())
+JOIN attribute_type t ON t.id = m.kind_id
+GROUP BY m.scope_id;
 
 -- name: NativeSyncConversationTimeline :many
 -- The caller supplies only rooms authorized in this same read transaction.
@@ -107,7 +118,15 @@ CROSS JOIN LATERAL (
          COALESCE(media.size, 0)::bigint AS size,
          media.content_metadata,
          COALESCE(media.name, '')::text AS name
-  FROM message m
+  FROM (
+    -- After a position, only rows its snapshot does not show: a tx range, not a walk back through the history.
+    SELECT * FROM message m WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
+      AND sqlc.narg(previous_snapshot)::text IS NOT NULL AND room.fresh IS NOT TRUE
+      AND m.tx >= pg_snapshot_xmin(sqlc.narg(previous_snapshot)::text::pg_snapshot)
+    UNION ALL
+    SELECT * FROM message m WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
+      AND (sqlc.narg(previous_snapshot)::text IS NULL OR room.fresh IS TRUE)
+  ) m
   JOIN attribute_type t ON t.id = m.kind_id
   CROSS JOIN LATERAL (
     SELECT CASE WHEN t.name IN ('text', 'media', 'replace')
@@ -124,8 +143,7 @@ CROSS JOIN LATERAL (
       AND m.media_file_id = (m.payload->>'file_id')::uuid
       AND m.media_locator_id = (m.payload->>'locator_id')::uuid
   ) media ON true
-  WHERE m.scope_id = room.id AND m.owner_actor_id IS NULL
-    AND t.namespace = 'native' AND t.options->>'channel' = 'timeline'
+  WHERE t.namespace = 'native' AND t.options->>'channel' = 'timeline'
     AND (sqlc.narg(event_ids)::uuid[] IS NULL OR m.id = ANY(sqlc.narg(event_ids)::uuid[]))
     AND (sqlc.narg(previous_snapshot)::text IS NULL OR room.fresh IS TRUE
       OR NOT pg_visible_in_snapshot(m.tx, sqlc.narg(previous_snapshot)::text::pg_snapshot))

@@ -18,17 +18,17 @@ type NativeStreamWakes struct {
 	source *pgscope.Source
 	logger *zap.Logger
 	mu     sync.Mutex
-	subs   map[chan bool]struct{}
-	byID   map[uuid.UUID]map[chan bool]struct{}
+	subs   map[chan app.SyncWake]uuid.UUID // each sync with its actor
+	byID   map[uuid.UUID]map[chan app.SyncWake]struct{}
 }
 
 func NewNativeStreamWakes(source *pgscope.Source, logger *zap.Logger) *NativeStreamWakes {
-	return &NativeStreamWakes{source: source, logger: logger, subs: map[chan bool]struct{}{},
-		byID: map[uuid.UUID]map[chan bool]struct{}{}}
+	return &NativeStreamWakes{source: source, logger: logger, subs: map[chan app.SyncWake]uuid.UUID{},
+		byID: map[uuid.UUID]map[chan app.SyncWake]struct{}{}}
 }
 
-func (w *NativeStreamWakes) SubscribeActor(actor uuid.UUID) (<-chan bool, func([]app.ConversationSyncRoom), func()) {
-	ch := make(chan bool, 1)
+func (w *NativeStreamWakes) SubscribeActor(actor uuid.UUID) (<-chan app.SyncWake, func([]app.ConversationSyncRoom), func()) {
+	ch := make(chan app.SyncWake, 1)
 	var keys []uuid.UUID
 	set := func(next []uuid.UUID) {
 		w.mu.Lock()
@@ -41,14 +41,14 @@ func (w *NativeStreamWakes) SubscribeActor(actor uuid.UUID) (<-chan bool, func([
 		}
 		for _, id := range next {
 			if w.byID[id] == nil {
-				w.byID[id] = map[chan bool]struct{}{}
+				w.byID[id] = map[chan app.SyncWake]struct{}{}
 			}
 			w.byID[id][ch] = struct{}{}
 		}
 		if len(next) == 0 {
 			delete(w.subs, ch)
 		} else {
-			w.subs[ch] = struct{}{}
+			w.subs[ch] = actor
 		}
 		keys = next
 	}
@@ -64,39 +64,44 @@ func (w *NativeStreamWakes) SubscribeActor(actor uuid.UUID) (<-chan bool, func([
 	}, func() { set(nil) }
 }
 
-func (w *NativeStreamWakes) broadcast(payload string) { w.wake(payload, true) }
+func (w *NativeStreamWakes) broadcast(payload string) { w.wake(payload, app.WakeRooms) }
 
-// WakeTyping wakes the syncs watching the room whose typists changed. Typing is not on the stream, so the wake
-// carries false and the waiter re-reads the typists only.
-func (w *NativeStreamWakes) WakeTyping(room string) { w.wake(room, false) }
+// WakeTyping wakes the syncs watching the room whose typists changed. Typing is not on the stream, so the waiter
+// re-reads the typists only.
+func (w *NativeStreamWakes) WakeTyping(room string) { w.wake(room, app.WakeTyping) }
 
-func (w *NativeStreamWakes) wake(payload string, stream bool) {
+func (w *NativeStreamWakes) wake(payload string, kind app.SyncWake) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if payload == "" {
-		wakeStreams(w.subs, stream)
+		for ch := range w.subs {
+			signal(ch, app.WakeAccess)
+		}
 		return
 	}
-	if id, err := uuid.Parse(payload); err == nil && id != uuid.Nil {
-		wakeStreams(w.byID[id], stream)
-		wakeStreams(w.byID[uuid.Nil], stream)
+	id, err := uuid.Parse(payload)
+	if err != nil || id == uuid.Nil {
+		return
 	}
-}
-
-func wakeStreams(subs map[chan bool]struct{}, stream bool) {
-	for ch := range subs {
-		select {
-		case ch <- stream:
-		default: // a pending hint covers this one, unless it is typing-only and this one is a stream change
-			if stream {
-				select {
-				case <-ch:
-				default:
-				}
-				ch <- true // every sender holds w.mu, so the slot stays free
+	for _, subs := range []map[chan app.SyncWake]struct{}{w.byID[id], w.byID[uuid.Nil]} {
+		for ch := range subs {
+			if kind > app.WakeTyping && w.subs[ch] == id { // the actor's own key: its grants or a new room
+				signal(ch, app.WakeAccess)
+			} else {
+				signal(ch, kind)
 			}
 		}
 	}
+}
+
+// signal leaves the widest pending wake in the one-slot channel. Every sender holds w.mu, so the slot stays free.
+func signal(ch chan app.SyncWake, kind app.SyncWake) {
+	select {
+	case pending := <-ch:
+		kind = max(kind, pending)
+	default:
+	}
+	ch <- kind
 }
 
 // Run listens until ctx ends, reconnecting after a failure. Every (re)connect broadcasts once, so a waiter that

@@ -103,9 +103,9 @@ WITH granted AS (
   ON CONFLICT (actor_id,role,resource_id) DO UPDATE
   SET expires_at=NULL,issued_by=EXCLUDED.issued_by
   WHERE credential.expires_at<=now()
-  RETURNING actor_id, actor_type
+  RETURNING actor_id
 )
-SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
+SELECT pg_notify('native_stream', actor_id::text) FROM granted
 `
 
 type GrantConversationRoleParams struct {
@@ -114,13 +114,16 @@ type GrantConversationRoleParams struct {
 	Role   AuthzRelation
 }
 
+// A conversation joins a sync only through the reader's own credential, so only the grantee's syncs wake.
 func (q *Queries) GrantConversationRole(ctx context.Context, arg GrantConversationRoleParams) error {
 	_, err := q.db.Exec(ctx, GrantConversationRole, arg.Target, arg.RoomID, arg.Role)
 	return err
 }
 
 const NotifyConversationUpdate = `-- name: NotifyConversationUpdate :exec
-SELECT pg_notify($1::text,$2::uuid::text)
+SELECT pg_notify($1::text,c.actor_id::text)
+FROM credential c WHERE c.resource_id=$2::uuid AND c.role::text IN ('member','admin')
+GROUP BY c.actor_id
 `
 
 type NotifyConversationUpdateParams struct {
@@ -128,6 +131,7 @@ type NotifyConversationUpdateParams struct {
 	RoomID      uuid.UUID
 }
 
+// The conversation changed beyond its rows, which a room wake checks: wake its participants to read everything again.
 func (q *Queries) NotifyConversationUpdate(ctx context.Context, arg NotifyConversationUpdateParams) error {
 	_, err := q.db.Exec(ctx, NotifyConversationUpdate, arg.WakeChannel, arg.RoomID)
 	return err

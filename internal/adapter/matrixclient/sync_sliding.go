@@ -249,7 +249,7 @@ func unknownSlidingPosition() *Error {
 func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.ConversationSyncRead,
 	selection *slidingSelection, delivery *syncDelivery, wait time.Duration, priorPreferences string,
 ) (map[string]any, error) {
-	var ready <-chan bool
+	var ready <-chan app.SyncWake
 	if req.Since != nil && wait > 0 {
 		wake, watch, cancel := s.wakes.SubscribeActor(sess.ActorID)
 		ready, req.WatchRooms = wake, watch
@@ -261,11 +261,11 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	var page app.ConversationSyncPage
-	reread := true
+	kind := app.WakeAccess
 	for {
-		if reread { // a typing-only wake renders the snapshot already read with the current typists
+		if kind > app.WakeTyping { // a typing wake renders the snapshot already read with the current typists
 			var err error
-			if page, err = s.reader.ReadConversationSync(ctx, req); err != nil {
+			if page, err = s.reader.ReadConversationSync(ctx, readAfter(req, &page, kind)); err != nil {
 				return nil, err
 			}
 			if req.Since != nil && !page.Next.SameCluster(req.Since) {
@@ -281,7 +281,7 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 			return out, delivery.save(ctx)
 		}
 		var timedOut bool
-		if timedOut, reread, err = waitForSync(ctx, ready, timer.C); err != nil {
+		if timedOut, kind, err = waitForSync(ctx, ready, timer.C); err != nil {
 			return nil, err
 		}
 		if timedOut {

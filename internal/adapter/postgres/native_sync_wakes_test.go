@@ -18,7 +18,8 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-// Committed hints reach only an indexed actor/room, with a broadcast on connect or empty payload.
+// Committed hints reach only an indexed actor/room, with a broadcast on connect or empty payload. A room key asks
+// for the rooms with new rows; the actor's own key and an unkeyed hint ask for everything, and absorb a pending room wake.
 func TestNativeStreamWakesRouteNotifications(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -40,41 +41,45 @@ func TestNativeStreamWakesRouteNotifications(t *testing.T) {
 		_, err := pool.Exec(ctx, "SELECT pg_notify('native_stream', $1)", payload)
 		require.NoError(t, err)
 	}
-	awaitWake(t, a, "connect broadcast")
-	awaitWake(t, b, "connect broadcast")
+	awaitWake(t, a, app.WakeAccess, "connect broadcast")
+	awaitWake(t, b, app.WakeAccess, "connect broadcast")
 	notify(roomA.String())
-	awaitWake(t, a, "room A notification")
+	awaitWake(t, a, app.WakeRooms, "room A notification")
 	require.Empty(t, b, "room B did not receive room A's hint")
 	notify(actorB.String())
-	awaitWake(t, b, "actor B notification")
+	awaitWake(t, b, app.WakeAccess, "actor B notification")
 	require.Empty(t, a, "actor A did not receive actor B's hint")
 	watchB([]app.ConversationSyncRoom{{ID: roomA}})
 	notify(roomA.String())
-	awaitWake(t, a, "room A notification")
-	awaitWake(t, b, "changed room subscription")
+	awaitWake(t, a, app.WakeRooms, "room A notification")
+	awaitWake(t, b, app.WakeRooms, "changed room subscription")
+	wakes.wake(roomA.String(), app.WakeRooms)
+	wakes.wake(actorA.String(), app.WakeRooms)
+	awaitWake(t, a, app.WakeAccess, "the actor's own key absorbs a pending room wake")
+	awaitWake(t, b, app.WakeRooms, "room A notification")
 	notify("")
-	awaitWake(t, a, "empty payload")
-	awaitWake(t, b, "empty payload")
+	awaitWake(t, a, app.WakeAccess, "empty payload")
+	awaitWake(t, b, app.WakeAccess, "empty payload")
 	cancelB()
 	_, err := pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
  WHERE datname = current_database() AND query = 'LISTEN "native_stream"'`)
 	require.NoError(t, err)
-	awaitWake(t, a, "re-established after the listen connection dropped")
+	awaitWake(t, a, app.WakeAccess, "re-established after the listen connection dropped")
 	require.Empty(t, b, "a cancelled waiter must not be woken")
 }
 
-func awaitWake(t *testing.T, wake <-chan bool, what string) {
+func awaitWake(t *testing.T, wake <-chan app.SyncWake, want app.SyncWake, what string) {
 	t.Helper()
 	select {
-	case reread := <-wake:
-		require.True(t, reread, "a stream hint asks for a snapshot read: %s", what)
+	case kind := <-wake:
+		require.Equal(t, want, kind, what)
 	case <-time.After(5 * time.Second):
 		t.Fatalf("no wake: %s", what)
 	}
 }
 
-// A typing change wakes only the syncs watching its room and asks for no snapshot read; a stream hint arriving
-// while that typing hint is pending still asks for one.
+// A typing change wakes only the syncs watching its room and asks for no snapshot read; a room hint arriving
+// while that typing hint is pending still asks for its rooms.
 func TestNativeStreamWakesRouteTypingByRoom(t *testing.T) {
 	wakes := NewNativeStreamWakes(nil, zap.NewNop())
 	roomA, roomB := uuid.New(), uuid.New()
@@ -86,12 +91,12 @@ func TestNativeStreamWakesRouteTypingByRoom(t *testing.T) {
 	watchB([]app.ConversationSyncRoom{{ID: roomB}})
 	wakes.WakeTyping(roomA.String())
 	require.Len(t, a, 1)
-	require.False(t, <-a, "typing alone leaves the snapshot current")
+	require.Equal(t, app.WakeTyping, <-a, "typing alone leaves the snapshot current")
 	require.Empty(t, b, "typing in room A does not wake a sync of room B")
 	wakes.WakeTyping(roomA.String())
 	wakes.broadcast(roomA.String())
 	require.Len(t, a, 1)
-	require.True(t, <-a, "a pending typing hint does not absorb a stream change")
+	require.Equal(t, app.WakeRooms, <-a, "a pending typing hint does not absorb a stream change")
 }
 
 // An unreachable database fails every sync read, and the LISTEN loop keeps retrying until shutdown instead
@@ -150,20 +155,20 @@ func TestPresenceChangesWakeSharedConversationSyncs(t *testing.T) {
 	watchPeer([]app.ConversationSyncRoom{{ID: shared}, {ID: unrelated}})
 	watchOther([]app.ConversationSyncRoom{{ID: unrelated}})
 	go wakes.Run(ctx)
-	for _, wake := range []<-chan bool{own, peers, other} {
-		awaitWake(t, wake, "connect broadcast")
+	for _, wake := range []<-chan app.SyncWake{own, peers, other} {
+		awaitWake(t, wake, app.WakeAccess, "connect broadcast")
 	}
 
 	actorCtx := app.WithMessageIdentity(app.WithActor(ctx, app.ActorContext{Requester: actor, Effective: actor}),
 		app.MessageIdentity{DeviceID: "presence-device", Transport: app.MessageTransportMatrix, Authority: app.MessageAuthorityPlatformSession})
 	require.NoError(t, store.SetMatrixPresence(actorCtx, "online", "In a workshop", time.Second))
-	awaitWake(t, own, "the actor's own sync after a status change")
-	awaitWake(t, peers, "a peer's sync after a status change")
+	awaitWake(t, own, app.WakeAccess, "the actor's own sync after a status change")
+	awaitWake(t, peers, app.WakeRooms, "a peer's sync after a status change")
 	require.Empty(t, other, "a sync without a shared conversation is not woken")
 
 	require.NoError(t, store.SetMatrixPreference(actorCtx, "chat_presence", []byte(`{"show_online":false}`)))
-	awaitWake(t, own, "the actor's own sync after hiding presence")
-	awaitWake(t, peers, "a peer's sync after hiding presence")
+	awaitWake(t, own, app.WakeAccess, "the actor's own sync after hiding presence")
+	awaitWake(t, peers, app.WakeRooms, "a peer's sync after hiding presence")
 	require.Empty(t, other, "a sync without a shared conversation is not woken")
 }
 

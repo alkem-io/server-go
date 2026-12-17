@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -161,30 +163,42 @@ func (s *Store) ReadConversationSync(ctx context.Context, req app.ConversationSy
 		if req.SnapshotOnly {
 			return nil // the encryption-only connection asks for no room data
 		}
-		var err error
-		page.Rooms, err = readConversationSyncRooms(ctx, bound, req)
-		if err != nil {
-			return err
+		if req.Prior != nil {
+			if read, err := readChangedRooms(ctx, bound, req, &page, limit); read || err != nil {
+				return err
+			}
 		}
-		if req.WatchRooms != nil {
-			req.WatchRooms(page.Rooms)
-		}
-		var previous *string
-		if page.Next.SameCluster(req.Since) {
-			previous = &req.Since.Snapshot
-		} else if req.After != nil && req.Since != nil {
-			return domain.ErrInvalid
-		}
-		page.Left, err = readConversationLeaves(ctx, bound, req.Room, previous)
-		if err != nil {
-			return err
-		}
-		if req.SelectRooms != nil {
-			return readSlidingRooms(ctx, bound, req, &page, previous)
-		}
-		return readClassicRoomData(ctx, bound, req, &page, previous, limit)
+		return readConversationPage(ctx, bound, req, &page, limit)
 	})
 	return page, err
+}
+
+func readConversationPage(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, page *app.ConversationSyncPage, limit int) error {
+	var err error
+	page.Rooms, err = readConversationSyncRooms(ctx, bound, req, nil)
+	if err != nil {
+		return err
+	}
+	for _, room := range page.Rooms {
+		page.Watched = append(page.Watched, room.ID)
+	}
+	if req.WatchRooms != nil {
+		req.WatchRooms(page.Rooms)
+	}
+	var previous *string
+	if page.Next.SameCluster(req.Since) {
+		previous = &req.Since.Snapshot
+	} else if req.After != nil && req.Since != nil {
+		return domain.ErrInvalid
+	}
+	page.Left, err = readConversationLeaves(ctx, bound, req, previous)
+	if err != nil {
+		return err
+	}
+	if req.SelectRooms != nil {
+		return readSlidingRooms(ctx, bound, req, page, previous)
+	}
+	return readClassicRoomData(ctx, bound, req, page, previous, limit)
 }
 
 func readConversationAccountData(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, page *app.ConversationSyncPage) error {
@@ -433,7 +447,8 @@ func syncRosterQuery(viewer uuid.UUID, rooms []app.ConversationSyncRoom, lazy bo
 	return q
 }
 
-func readConversationSyncRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead) ([]app.ConversationSyncRoom, error) {
+// readConversationSyncRooms projects the request's rooms, or exactly the given rooms when nodes is not nil.
+func readConversationSyncRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, nodes []uuid.UUID) ([]app.ConversationSyncRoom, error) {
 	if req.Room != nil {
 		err := readableTimelineRoom(ctx, bound, *req.Room)
 		if errors.Is(err, domain.ErrNotFound) {
@@ -444,14 +459,16 @@ func readConversationSyncRooms(ctx context.Context, bound *BoundStore, req app.C
 		}
 		return []app.ConversationSyncRoom{{ID: *req.Room}}, nil
 	}
-	nodes, err := bound.ProjectedNodes(ctx, app.ProjectionQuery{
-		ActorID: app.VerdictActor(ctx), ConversationRooms: req.ConversationRooms,
-	})
+	query := app.ProjectionQuery{ActorID: app.VerdictActor(ctx), ConversationRooms: req.ConversationRooms}
+	if nodes != nil {
+		query = app.ProjectionQuery{ActorID: query.ActorID, IDs: nodes}
+	}
+	projected, err := bound.ProjectedNodes(ctx, query)
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]uuid.UUID, 0, len(nodes))
-	for _, node := range nodes {
+	ids := make([]uuid.UUID, 0, len(projected))
+	for _, node := range projected {
 		if node.Joined {
 			ids = append(ids, node.ID)
 		}
@@ -459,7 +476,7 @@ func readConversationSyncRooms(ctx context.Context, bound *BoundStore, req app.C
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	states := app.ProjectedRoomStates(nodes, ids)
+	states := app.ProjectedRoomStates(projected, ids)
 	summaries, err := bound.q.NativeSyncConversationRooms(ctx, sqlc.NativeSyncConversationRoomsParams{JoinedIds: ids, Sliding: req.SelectRooms != nil})
 	if err != nil {
 		return nil, fmt.Errorf("read conversation summaries: %w", err)
@@ -504,11 +521,13 @@ func readConversationTimelines(ctx context.Context, bound *BoundStore, params sq
 	return bundleConversationRecords(ctx, bound, params.Rooms, batches...)
 }
 
-func readConversationLeaves(ctx context.Context, bound *BoundStore, room *uuid.UUID, previous *string) ([]app.MessageRecord, error) {
-	if room != nil || previous == nil {
+func readConversationLeaves(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, previous *string) ([]app.MessageRecord, error) {
+	if req.Room != nil || previous == nil {
 		return nil, nil
 	}
-	rows, err := bound.q.NativeSyncConversationLeaves(ctx, *previous)
+	rows, err := bound.q.NativeSyncConversationLeaves(ctx, sqlc.NativeSyncConversationLeavesParams{
+		Served: slices.Collect(maps.Keys(req.DeliveredMembers)), PreviousSnapshot: *previous,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read conversation leaves: %w", err)
 	}
