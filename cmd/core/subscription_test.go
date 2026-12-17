@@ -319,6 +319,7 @@ func TestCoreSubscriptionsPushTheSubscribersOwnRead(t *testing.T) {
 		member.quiet(t, "responses")
 		_, err = f.pool.Exec(t.Context(), `DELETE FROM grant_rule WHERE target_id=$1 AND id=(SELECT max(id) FROM grant_rule)`, f.space)
 		require.NoError(t, err)
+		member.next(t, "followed") // the followed scope did deliver, so the quiet check below proves a silence
 		for len(member.byID["followed"]) > 0 {
 			<-member.byID["followed"]
 		}

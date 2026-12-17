@@ -21,6 +21,7 @@ import (
 type mockFileService struct {
 	docs  map[string]*model.Document
 	files map[string][]byte
+	saver string // the actor the last write was made for
 }
 
 func newMockFileService() *mockFileService {
@@ -42,7 +43,8 @@ func (m *mockFileService) ReadFile(_ context.Context, documentID string) (io.Rea
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
-func (m *mockFileService) WriteFile(_ context.Context, documentID string, content io.Reader) (*port.FileWriteResult, error) {
+func (m *mockFileService) WriteFile(ctx context.Context, documentID string, content io.Reader) (*port.FileWriteResult, error) {
+	m.saver, _ = port.SaverFrom(ctx)
 	data, err := io.ReadAll(content)
 	if err != nil {
 		return nil, err
@@ -345,6 +347,9 @@ func TestPutFile_Success_NoLock(t *testing.T) {
 	}
 	if result.Version == "" {
 		t.Error("expected non-empty version")
+	}
+	if fileSvc.saver != token.ActorID {
+		t.Errorf("the save is made for %q, want the token's actor %q", fileSvc.saver, token.ActorID)
 	}
 }
 
