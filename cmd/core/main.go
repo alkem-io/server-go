@@ -218,10 +218,7 @@ func buildRouter(ctx context.Context, d routerDeps) (chi.Router, error) {
 		d.matrix(r)
 	}
 	r.Get("/healthz", func(w http.ResponseWriter, req *http.Request) {
-		if err := d.pool.Ping(req.Context()); err != nil {
-			http.Error(w, "db unavailable", http.StatusServiceUnavailable)
-			return
-		}
+		// Core checks the database when it starts and exits if that fails, so readiness only asks Redis.
 		if err := d.rdb.Ping(req.Context()).Err(); err != nil {
 			http.Error(w, "redis unavailable", http.StatusServiceUnavailable)
 			return
