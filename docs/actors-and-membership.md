@@ -262,7 +262,11 @@ On spaces, the application form and membership preview use `READ_META`, the lega
 
 Acceptance grants the entry role, then each extra role. An extra role that cannot be granted is recorded in `withheld_roles` with a reason (`role_limits`, `standing_lost`, `self_offer`, `offerer_deleted`) and the acceptance still succeeds. On an organization the offered extra roles are granted only while the offering actor still holds `INVITE` on it (its admins and owners, and Support); otherwise they are withheld as `standing_lost`. The seeded rules give the accept privilege to the admins of the invited actor's account: a user for itself, an organization's admins and owners for the organization.
 
-`resendInvitation(id)` sends a pending email invitation again, under `INVITE` and a per recipient rate limit. `requests(resource | actor, state)` pages requests, and `Viewer.pendingInvitations` and `Viewer.pendingApplications` list the caller's own open ones, including invitations to actors the caller acts for.
+`resendInvitation(id)` sends a pending email invitation again, under `INVITE` and a per recipient rate limit. `requests(resource | actor, state)` pages readable requests. By default, applications in `new`, `approving`, `approved` or `rejected` and invitations in `invited`, `accepting`, `accepted` or `rejected` remain visible. Archived and cancelled requests are omitted from both the page and the total. An explicit `state` selects that state under the same read permissions.
+
+Parking an applicant rejects and archives their pending application, preserving the row. Scrub clears the application's answers, email and message.
+
+`Viewer.pendingInvitations` and `Viewer.pendingApplications` list the caller's own open requests, including invitations to actors the caller acts for.
 
 An organization invitation to an unregistered address uses an email-only purpose. The initial send and the resend name the inviting actor, the organization and the offered roles, and link to pending invitations.
 
