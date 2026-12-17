@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/google/uuid"
@@ -165,13 +166,34 @@ func writeSpaceContentUpdate(ctx context.Context, tx Transaction, id uuid.UUID, 
 	return tx.Enqueue(ctx, events)
 }
 
-// settings validates the patch and writes a direct subspace-sidebar edit to the first phase.
+// settings validates the patch and writes a direct subspace-sidebar edit to the first phase, which stores the list;
+// the space keeps no copy of it.
 func (u *SpaceUpdate) settings(ctx context.Context, tx Transaction, owner uuid.UUID, settings *SpaceSettings) error {
 	schemas := tx.Attributes().Schemas()
 	if readOnly := slices.DeleteFunc(schemas.ReadOnly("core", "space_settings"), func(k string) bool { return settings.Core[k] == nil }); len(readOnly) > 0 {
 		return fmt.Errorf("settings %v are system-owned: %w", readOnly, domain.ErrInvalid)
 	}
-	raw, err := json.Marshal(settings.Core)
+	core := maps.Clone(settings.Core)
+	if sidebar := core["subspace_sidebar"]; sidebar != nil {
+		stages := tx.Stages()
+		set, err := stages.StageSet(ctx, &owner, nil)
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return err
+		}
+		if err == nil && set.Subspace {
+			phases, err := stages.Choices(ctx, set.ID)
+			if err != nil {
+				return err
+			}
+			if len(phases) > 0 {
+				delete(core, "subspace_sidebar")
+				if err := stages.PatchStage(ctx, phases[0].ID, nil, nil, fmt.Appendf(nil, `{"sidebar":%s}`, sidebar)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	raw, err := json.Marshal(core)
 	if err != nil {
 		return err
 	}
@@ -179,21 +201,5 @@ func (u *SpaceUpdate) settings(ctx context.Context, tx Transaction, owner uuid.U
 		return fmt.Errorf("settings: %w: %w", domain.ErrInvalid, err)
 	}
 	u.Facts = settings.Facts
-	sidebar := settings.Core["subspace_sidebar"]
-	if sidebar == nil {
-		return nil
-	}
-	stages := tx.Stages()
-	set, err := stages.StageSet(ctx, &owner, nil)
-	if errors.Is(err, domain.ErrNotFound) {
-		return nil
-	}
-	if err != nil || !set.Subspace {
-		return err
-	}
-	phases, err := stages.Choices(ctx, set.ID)
-	if err != nil || len(phases) == 0 {
-		return err
-	}
-	return stages.PatchStage(ctx, phases[0].ID, nil, nil, fmt.Appendf(nil, `{"sidebar":%s}`, sidebar))
+	return nil
 }

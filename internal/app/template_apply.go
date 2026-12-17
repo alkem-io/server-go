@@ -288,14 +288,5 @@ func (f *templateFlow) write(ctx context.Context, tx Transaction, set StageWrite
 		return err
 	}
 	f.reflowed = changes.reflowed
-	if !set.Subspace {
-		return repo.Touch(ctx, set.Owner)
-	}
-	// The first phase may be protected and absent from the source template.
-	phases := slices.Concat(changes.updates, changes.inserts, current)
-	first := slices.IndexFunc(phases, func(phase ChoiceWriteValue) bool { return phase.ID == f.order[0] })
-	if first < 0 {
-		return domain.ErrInvalid
-	}
-	return writeStageSidebar(ctx, tx, set.Owner, phases[first].Settings)
+	return repo.Touch(ctx, set.Owner)
 }

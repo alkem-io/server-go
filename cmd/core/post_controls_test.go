@@ -920,7 +920,9 @@ func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 		})
 	}
 	var sidebar json.RawMessage
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, subspace).Scan(&sidebar))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
+ JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+ WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id LIMIT 1)`, subspace).Scan(&sidebar))
 	require.JSONEq(t, sharedSidebar, string(sidebar))
 }
 
@@ -980,10 +982,14 @@ func TestCoreSubspaceStageUpdatesClearSharedSidebar(t *testing.T) {
 	update(map[string]any{"sidebar": []string{"about"}})
 	update(map[string]any{"allow_new_posts": true})
 	var sidebar json.RawMessage
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child).Scan(&sidebar))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
+ JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+ WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id LIMIT 1)`, child).Scan(&sidebar))
 	require.JSONEq(t, `["about"]`, string(sidebar))
 	update(map[string]any{"sidebar": nil})
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child).Scan(&sidebar))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
+ JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+ WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id LIMIT 1)`, child).Scan(&sidebar))
 	require.Nil(t, sidebar)
 }
 

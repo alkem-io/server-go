@@ -6,6 +6,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+
+	"github.com/alkem-io/server-go/internal/app"
 )
 
 func TestSpaceStageSettingsAndCurrentStageOverHTTP(t *testing.T) {
@@ -128,6 +130,10 @@ func TestSubspacePhaseSidebarsOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	first, later := sidebarPhases(t, f, f.first)
+	for _, resource := range []uuid.UUID{f.space, f.first} { // the subspace as an actor may read its own card
+		_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,role,resource_id,issued_by) VALUES($1,'member',$2,$1)`, f.first, resource)
+		require.NoError(t, err)
+	}
 	const write = `mutation($owner:UUID!,$id:UUID!,$sidebar:JSON){
  upsertStage(owner:$owner,input:{id:$id,settings:{sidebar:$sidebar}}){id}}`
 	set := func(id uuid.UUID, sidebar []string) {
@@ -154,6 +160,16 @@ func TestSubspacePhaseSidebarsOverHTTP(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(result.Data["node"], &node))
 		require.Equal(t, firstList, node.Settings.Sidebar)
+		// the actor card of the subspace itself serves the same list
+		actor := app.WithActor(t.Context(), app.ActorContext{Requester: f.first, Effective: f.first})
+		card, err := f.store.ReadSubtreePage(actor, app.SubtreeQuery{Viewer: true, Actors: []uuid.UUID{f.first},
+			Selection: app.SpaceSelection{ActorFields: []string{"settings"}}}, nil, nil, 1)
+		require.NoError(t, err)
+		served, err := json.Marshal(card.Headers[f.first].Details.Settings["subspace_sidebar"])
+		require.NoError(t, err)
+		want, err := json.Marshal(firstList)
+		require.NoError(t, err)
+		require.JSONEq(t, string(want), string(served))
 		require.Len(t, node.Stages, 2)
 		require.Equal(t, firstID, node.Stages[0].ID)
 		require.Equal(t, laterID, node.Stages[1].ID)

@@ -81,7 +81,7 @@ WITH RECURSIVE input AS MATERIALIZED (
   CASE WHEN COALESCE(rr.fixed_handle,h.handle) IS NOT NULL THEN rr.prefix||ARRAY[COALESCE(rr.fixed_handle,h.handle)] END::text[] AS url_parts,
   COALESCE(CASE WHEN COALESCE(rr.fixed_handle,h.handle) IS NOT NULL AND rr.prefix IS NOT NULL
    THEN par.root OR rr.global_handle END,false)::boolean AS url_root,
-  CASE WHEN h.ref='actor' AND 'settings'=ANY(h.allowed_fields) THEN COALESCE(h.actor_settings,sv.settings) END::jsonb AS settings,
+  CASE WHEN h.ref='actor' AND 'settings'=ANY(h.allowed_fields) THEN COALESCE(h.actor_settings,ss.settings) END::jsonb AS settings,
   CASE WHEN h.ref='actor' AND 'url'=ANY(h.allowed_fields) THEN h.handle_policy END::text AS handle_policy,
   CASE WHEN h.ref='actor' THEN ARRAY(SELECT b.field::text FROM bound_field b
    WHERE b.entity_type=h.entity_type AND (b.read_privilege IS NULL OR NOT b.allowed_type)) END::text[] AS undeclared_fields,
@@ -93,6 +93,16 @@ WITH RECURSIVE input AS MATERIALIZED (
  LEFT JOIN root_status st ON st.root=h.root
  LEFT JOIN LATERAL (SELECT s.settings FROM space s WHERE h.ref='actor' AND h.entity_type='space'
   AND s.id=h.id AND h.actor_settings IS NULL AND 'settings'=ANY(h.allowed_fields) OFFSET 0) sv ON true
+ -- a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does
+ LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice_set cs
+  JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
+  JOIN choice c ON c.choice_set_id=cs.id
+  WHERE cs.owner_entity_id=h.id AND sv.settings IS NOT NULL AND h.parent<>public.platform_id()
+   AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0')
+  ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
+ CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN sv.settings
+  WHEN jsonb_typeof(fp.sidebar)='array' THEN jsonb_set(sv.settings,'{subspace_sidebar}',fp.sidebar)
+  ELSE sv.settings-'subspace_sidebar' END AS settings) ss
  LEFT JOIN LATERAL (SELECT CASE WHEN 'firstName'=ANY(h.allowed_fields) THEN u.first_name END::text AS first_name,
   CASE WHEN 'lastName'=ANY(h.allowed_fields) THEN u.last_name END::text AS last_name
   FROM "user" u WHERE u.id=h.id AND h.ref='actor' AND h.allowed_fields&&'{firstName,lastName}' OFFSET 0) un ON true
