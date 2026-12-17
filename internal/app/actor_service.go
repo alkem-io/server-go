@@ -15,7 +15,7 @@ import (
 // ActorRepository writes actor profiles, labels and link cleanup in one transaction per intent.
 type ActorRepository interface {
 	UpdateActor(ctx context.Context, in UpdateActorInput) error
-	HandleRenameRequires(ctx context.Context, id uuid.UUID) ([]string, error)
+	HandleRenameRequires(ctx context.Context, id uuid.UUID, handle string) ([]string, error) // none for the stored handle
 	SetLabels(ctx context.Context, in SetLabelsInput) error
 	LinkOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	DeleteLink(ctx context.Context, id, owner uuid.UUID) error
@@ -116,7 +116,7 @@ func (s *ActorService) UpdateActor(ctx context.Context, in UpdateActorInput) err
 		return err
 	}
 	if in.Handle != nil {
-		required, err := s.Repo.HandleRenameRequires(ctx, in.ID)
+		required, err := s.Repo.HandleRenameRequires(ctx, in.ID, *in.Handle)
 		if err != nil {
 			return err
 		}

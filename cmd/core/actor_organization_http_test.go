@@ -125,6 +125,11 @@ func TestActorRenameNeedsUpdateNameIDOverHTTP(t *testing.T) {
 	var saved struct{ UpdateActor struct{ ID uuid.UUID } }
 	require.Empty(t, f.call(t, f.outsider, `mutation($id:UUID!,$about:UpdateAboutInput){updateActor(id:$id,about:$about){id}}`,
 		map[string]any{"id": f.member, "about": map[string]any{"tagline": "Edited with full access"}}, &saved))
+	// resending the stored handle is no rename, so UPDATE alone saves it
+	var current string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT handle FROM entity WHERE id=$1`, f.member).Scan(&current))
+	require.Empty(t, f.call(t, f.outsider, `mutation($id:UUID!,$handle:String,$about:UpdateAboutInput){updateActor(id:$id,handle:$handle,about:$about){id}}`,
+		map[string]any{"id": f.member, "handle": current, "about": map[string]any{"tagline": "Saved with its own handle"}}, &saved))
 }
 
 func TestCreateOrganizationThroughPublicGraphQL(t *testing.T) {
