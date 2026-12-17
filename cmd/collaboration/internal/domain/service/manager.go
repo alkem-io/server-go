@@ -149,6 +149,10 @@ type Manager struct {
 	// transient retry for one connecting client, never a false admission.
 	deleteEpoch uint64
 
+	// accessEpoch counts revocation passes. A pass sees only the members already in
+	// a room, so a join that overlaps one is admitted again (see Join).
+	accessEpoch atomic.Uint64
+
 	// sf collapses concurrent first-connects for the same document onto ONE
 	// materialization, so newRoom runs OFF mu (no lock across I/O).
 	sf singleflight.Group
@@ -293,6 +297,21 @@ type JoinRequest struct {
 // enforces the connection cap. A join can therefore be refused
 // (ErrForbidden / errRoomFull) or fail closed on an authZ error.
 func (m *Manager) Join(ctx context.Context, req JoinRequest) (*Session, [][]byte, error) {
+	// A revocation pass snapshots members already in a room, so a join admitted
+	// under the mode read before the pass would keep it. Admit again if a pass
+	// started in between; the second attempt reads the committed access.
+	for range 2 {
+		epoch := m.accessEpoch.Load()
+		session, frames, err := m.join(ctx, req)
+		if err != nil || m.accessEpoch.Load() == epoch {
+			return session, frames, err
+		}
+		session.Leave()
+	}
+	return nil, nil, errRoomUnavailable
+}
+
+func (m *Manager) join(ctx context.Context, req JoinRequest) (*Session, [][]byte, error) {
 	// AUTHORIZE FIRST — before acquire, which materializes the room: it loads the
 	// document from durable storage, opens a fan-out subscription, and takes a
 	// registry slot. Evaluating after that let an actor with no read access make

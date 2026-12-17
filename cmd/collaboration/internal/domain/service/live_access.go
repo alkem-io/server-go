@@ -20,6 +20,7 @@ type sessionGrant struct {
 
 // Reauthorize checks the modes held by the snapshotted members, including pending joins.
 func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) error {
+	m.accessEpoch.Add(1)
 	m.mu.Lock()
 	rooms := maps.Clone(m.rooms)
 	m.mu.Unlock()
