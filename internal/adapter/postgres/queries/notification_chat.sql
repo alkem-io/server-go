@@ -47,4 +47,10 @@ WHERE r.kind::text=sqlc.arg(room_kind)::text
               AND c.role::text IN ('member','admin') AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()))
   AND (SELECT v.allowed FROM authz_native_check(authz_subject_of(viewer.id,viewer.id),
        ARRAY[ROW(r.id,sqlc.arg(privilege)::authz_privilege)::authz_demand],false) v)
+  -- A recipient's io.alkemio.muted room tag (specs/149-per-chat-mute/contracts/muted-room-tag.md).
+  AND NOT EXISTS (SELECT FROM entity_actor_attribute muted
+                  JOIN attribute_type tags ON tags.id=muted.attribute_type_id
+                   AND tags.namespace='native' AND tags.kind='actor_state' AND tags.name='room_tags'
+                  WHERE muted.entity_id=viewer.id AND muted.actor_id=viewer.id
+                    AND muted.state_key=r.id::text AND muted.value->'tags' ? 'io.alkemio.muted')
 ORDER BY r.id;
