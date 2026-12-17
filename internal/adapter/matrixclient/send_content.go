@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -257,6 +258,9 @@ func (h *SendHandler) editText(ctx context.Context, room uuid.UUID, txn string, 
 	format, err := textFormat(replacement, fields)
 	if err != nil {
 		return app.MessageWriteResult{}, err
+	}
+	if strings.TrimSpace(replacement.Body) == "" {
+		return app.MessageWriteResult{}, InvalidParam("empty replacement")
 	}
 	newMentions, err := h.mentions(replacement.Mentions)
 	if err != nil {
