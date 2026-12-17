@@ -98,8 +98,7 @@ type profileAnswer struct {
 type relationTrace struct {
 	postgres.SQLTracer
 	relations     atomic.Int64
-	relationArgs  atomic.Pointer[[]any] // the last ActorPlatformFieldRows arguments
-	accountReads  atomic.Int64          // ReadActorAccounts statements run
+	accountReads  atomic.Int64 // ReadActorAccounts statements run
 	forumReads    atomic.Int64
 	accountOwners atomic.Pointer[[]uuid.UUID]             // the owners the last ReadActorAccounts read
 	accountHosted atomic.Pointer[[]uuid.UUID]             // the owners whose hosted it read
@@ -110,7 +109,6 @@ func (trace *relationTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 	switch pgscope.StatementName(data.SQL) {
 	case "ActorPlatformFieldRows":
 		trace.relations.Add(1)
-		trace.relationArgs.Store(&data.Args)
 	case "ReadSubtreePage":
 		trace.page.Store(&data)
 	case "ReadForumPage":
@@ -497,8 +495,6 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 		{"associate outside the host spaces: own_organization items", &f.hidden, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC, ownVC}, []uuid.UUID{public, own}, []uuid.UUID{hub}},
 		{"host space member, not associated: public items and the hub", &spaceMember, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, []uuid.UUID{hub}},
 		{"registered outsider: public items and the hub", &f.outsider, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, []uuid.UUID{hub}},
-		{"anonymous: public items only, the private space at face level", nil, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, nil},
-		{"guest, not a registered user: public items only", &guest, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, nil},
 		{"the user's own packs, direct_link included", &f.subject, f.subject, nil, nil, []uuid.UUID{subjectPack, subjectHidden}, nil},
 		{"a platform users admin reads the account: every pack", &usersAdmin, f.subject, nil, nil, []uuid.UUID{subjectPack, subjectHidden}, nil},
 		{"another user's own_organization and direct_link packs are omitted", &f.outsider, f.subject, nil, nil, nil, nil},
@@ -507,7 +503,6 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 		answer, relations := f.ask(t, c.viewer, document, map[string]any{"id": c.actor})
 		require.Empty(t, answer.Errors, c.name)
 		require.EqualValues(t, 1, relations, c.name)
-		require.Equal(t, c.viewer == nil, (*f.trace.relationArgs.Load())[3], "%s: signed out, the account privilege is not asked", c.name)
 		require.Equal(t, 3, answer.Extensions.SQL, "%s: SET, the relation rows, the one page", c.name)
 		got := nodeOf[hosted](t, answer).Hosted
 		require.NotNil(t, got, c.name)
@@ -523,10 +518,21 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 		require.EqualValues(t, 1, relations, shape)
 		require.Equal(t, 3, answer.Extensions.SQL, shape)
 	}
-	answer, _ := f.ask(t, nil, document, map[string]any{"id": f.subject})
-	require.Empty(t, answer.Errors)
-	require.JSONEq(t, `{"node":{"hosted":null}}`, string(answer.Data), "(hosted,READ) on the user refused: null, not an empty list")
-	answer, _ = f.ask(t, &f.admin, `query($id:UUID!){node(id:$id){... on Organization{hosted{packs{__typename}}}}}`, map[string]any{"id": f.org})
+	for _, viewer := range []struct {
+		name string
+		id   *uuid.UUID
+	}{{"signed-out", nil}, {"guest", &guest}} {
+		t.Run(viewer.name, func(t *testing.T) {
+			for _, profile := range []uuid.UUID{f.org, f.subject} {
+				answer, relations := f.ask(t, viewer.id, document, map[string]any{"id": profile})
+				require.Empty(t, answer.Errors)
+				require.EqualValues(t, 1, relations)
+				require.Equal(t, 3, answer.Extensions.SQL)
+				require.JSONEq(t, `{"node":{"hosted":null}}`, string(answer.Data))
+			}
+		})
+	}
+	answer, _ := f.ask(t, &f.admin, `query($id:UUID!){node(id:$id){... on Organization{hosted{packs{__typename}}}}}`, map[string]any{"id": f.org})
 	require.Contains(t, string(answer.Data), `"InnovationPack"`)
 	answer, _ = f.ask(t, &f.outsider, `query($id:UUID!){node(id:$id){... on Organization{hosted{agents{about{displayName}}}}}}`, map[string]any{"id": f.org})
 	require.Empty(t, answer.Errors)

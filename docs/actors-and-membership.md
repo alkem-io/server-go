@@ -98,6 +98,8 @@ An account hosts:
 - top-level spaces, through `space.account_id` on the root space;
 - virtual contributors, innovation packs and innovation hubs, as child entities of the account.
 
+`User.hosted` and `Organization.hosted` require `READ_USERS` on the platform and return `null` to signed-out viewers and guests. Registered viewers get the profile’s hosted resources according to its discovery scope and account-read rules.
+
 `AccountSummary` in `internal/adapter/graphql/schema/viewer.graphql` exposes the host, the hosted resources, the plan assignments, the entitlements with their usage, and `canCreate` answers per creatable kind.
 
 `transfer(id, account)` moves a hosted root space, pack, hub or virtual contributor to another account (`SpaceWriteService.Transfer` in `internal/app/transfer.go`). It needs `TRANSFER_RESOURCE_OFFER` on the source account and `TRANSFER_RESOURCE_ACCEPT` on the target account, and it is refused when the target account has no capacity for the resource.
