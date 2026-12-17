@@ -266,6 +266,8 @@ Capture (`internal/app/template_capture.go`) reads the source in one `REPEATABLE
 
 Every use makes an independent copy; nothing links an instance back to its template except the `origin_template_id` and `origin_captured_at` history columns.
 
+Polls and Forms in a captured template or a Space made from it start open. Copies carry the definitions, mint fresh Form question IDs, and start with no votes or answers. The copy includes a starting whiteboard when the destination post admits whiteboard responses. An incompatible default stays on the source post.
+
 | Use | Entry point | Requirements |
 |---|---|---|
 | New space | `createSpace(template)` | See Space creation |

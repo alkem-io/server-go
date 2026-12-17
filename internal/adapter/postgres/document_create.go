@@ -60,6 +60,13 @@ func (r *documentCreationRepository) PostCopySnapshots(ctx context.Context, sour
 	}
 	snapshots := make([]app.PostCopySnapshot, 0, len(rows))
 	for _, row := range rows {
+		admitted, err := copyableDocumentSlot(row.Role, row.DocType, row.ResponseKind, row.ResponsePolicy)
+		if err != nil {
+			return nil, err
+		}
+		if !admitted {
+			continue
+		}
 		snapshots = append(snapshots, app.PostCopySnapshot{Document: row.ID, Bucket: row.Bucket, DocType: row.DocType, Readable: row.Readable,
 			File: app.DocumentContentFile{ID: row.FileID, Hash: row.ContentHash, Size: row.Size, MIME: row.Mime, Name: row.Name}})
 	}
@@ -75,6 +82,13 @@ func (r *documentCreationRepository) CaptureDocumentSlots(ctx context.Context, p
 	var slots []app.CapturedSlot
 	for _, row := range rows {
 		if len(slots) == 0 || slots[len(slots)-1].Document != row.ID {
+			admitted, err := copyableDocumentSlot(row.Role, row.DocType, row.ResponseKind, row.ResponsePolicy)
+			if err != nil {
+				return nil, err
+			}
+			if !admitted {
+				continue
+			}
 			slot := app.CapturedSlot{Post: row.Post, Document: row.ID, DocType: row.DocType, ContentVersion: row.ContentVersion, Yjs: row.Yjs, Readable: row.Readable,
 				File: row.FileID, Hash: row.ContentHash, Title: row.Title}
 			if row.FileID != nil {
@@ -88,6 +102,18 @@ func (r *documentCreationRepository) CaptureDocumentSlots(ctx context.Context, p
 		}
 	}
 	return slots, nil
+}
+
+// Stage only the slots the copied post can use, before reading or copying their files.
+func copyableDocumentSlot(role, docType, responseKind string, raw json.RawMessage) (bool, error) {
+	if role != string(app.PostDocumentResponseDefault) {
+		return true, nil
+	}
+	policy := app.PostDocumentPolicy{ResponseKind: responseKind}
+	if err := json.Unmarshal(raw, &policy); err != nil {
+		return false, err
+	}
+	return policy.AdmitsResponseDefault(docType), nil
 }
 
 func (r *documentCreationRepository) ContentFile(ctx context.Context, parent, file uuid.UUID) (app.DocumentContentFile, error) {

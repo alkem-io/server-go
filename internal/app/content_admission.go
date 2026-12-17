@@ -12,6 +12,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 type creationAttribute struct {
@@ -76,7 +77,7 @@ func validateBlueprintCarriers(ctx context.Context, schemas *kind.Schemas, raw j
 				return domain.ErrInvalid
 			}
 			if err := validate(ns, name, attribute.Value); err != nil {
-				return invalidCarrier(attribute.Type, err)
+				return invalidCarrier("attribute value", err)
 			}
 		}
 	}
@@ -134,7 +135,7 @@ func validateCreationChoiceSets(schemas *kind.Schemas, choiceSets []creationChoi
 }
 
 func invalidCarrier(name string, err error) error {
-	return fmt.Errorf("%s: %w: %w", name, domain.ErrInvalid, err)
+	return logging.Diagnostic(name).Annotate(fmt.Errorf("%s: %w: %w", name, domain.ErrInvalid, err))
 }
 
 func invalidResponseDefaults(err error) error {

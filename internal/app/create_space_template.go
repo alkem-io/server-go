@@ -14,6 +14,7 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/fileref"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 func (s Creation) CreateTemplate(ctx context.Context, owner, author uuid.UUID, input NewTemplate) (uuid.UUID, error) {
@@ -516,10 +517,11 @@ func (c *spaceCopier) copyPost(ctx context.Context, space, stage uuid.UUID, post
 	id, err := CreateSpaceBodyPostInTx(ctx, c.tx, SpaceBodyPostInput{
 		Parent: space, Stage: stage, Author: c.author, Body: post, Template: c.origin, Source: &source, Documents: c.documents,
 	})
-	if err == nil {
-		c.copies[post.Source] = id
+	if err != nil {
+		return logging.Diagnostic("copying space body post").Annotate(err)
 	}
-	return err
+	c.copies[post.Source] = id
+	return nil
 }
 
 type spacePostCopy func(context.Context, uuid.UUID, uuid.UUID, SpaceBodyPost) error
@@ -543,7 +545,7 @@ func writeSpaceBody(ctx context.Context, tx CreationTx, root NewEntity, account,
 	if body.CurrentStage != nil {
 		stage, ok := stages[*body.CurrentStage]
 		if !ok {
-			return nil, fmt.Errorf("current stage %q: %w", *body.CurrentStage, domain.ErrInvalid)
+			return nil, logging.Diagnostic("current stage is outside the copied stage set").Wrap(domain.ErrInvalid)
 		}
 		if err := tx.SetCurrentStage(ctx, root.ID, stage); err != nil {
 			return nil, err
@@ -557,7 +559,7 @@ func writeSpaceBody(ctx context.Context, tx CreationTx, root NewEntity, account,
 	for _, post := range body.Posts {
 		stage, ok := stages[post.Stage]
 		if !ok {
-			return nil, fmt.Errorf("post %q stage %q: %w", post.Handle, post.Stage, domain.ErrInvalid)
+			return nil, logging.Diagnostic("post stage is outside the copied stage set").Wrap(domain.ErrInvalid)
 		}
 		if copyPost != nil {
 			if err := copyPost(ctx, root.ID, stage, post); err != nil {

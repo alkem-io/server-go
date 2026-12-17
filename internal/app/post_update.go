@@ -394,7 +394,7 @@ func (s *PostService) updatePostPolicy(ctx context.Context, r PostCreationReposi
 	if err != nil {
 		return err
 	}
-	audience, stored, err := splitResponseAudience(state.Kind, raw)
+	audience, stored, err := splitResponseAudience(state.Kind, raw, false)
 	if err != nil {
 		return err
 	}
