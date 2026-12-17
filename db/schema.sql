@@ -7130,7 +7130,7 @@ INSERT INTO public.criterion_requirement (criterion,required) VALUES
  (39,7),
  (40,7);
 
--- grant_rule: rules/grant_rule.tsv (410 rows)
+-- grant_rule: rules/grant_rule.tsv (409 rows)
 INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,privilege,cascade,condition) VALUES
  (1,'user',DEFAULT,DEFAULT,1,'CREATE','true',DEFAULT),
  (2,'user',DEFAULT,DEFAULT,1,'READ','true',DEFAULT),
@@ -7466,7 +7466,6 @@ INSERT INTO public.grant_rule (id,target_type,target_kind,target_id,criterion,pr
  (333,'organization',DEFAULT,DEFAULT,14,'READ','false',DEFAULT),
  (334,'organization',DEFAULT,DEFAULT,13,'READ_ORGANIZATION_DETAILS','false',DEFAULT),
  (335,'user',DEFAULT,DEFAULT,18,'PARK_ACTOR_SCRUB','false',DEFAULT),
- (336,'organization',DEFAULT,DEFAULT,18,'PARK_ACTOR_SCRUB','false',DEFAULT),
  (337,'guest',DEFAULT,DEFAULT,41,'PARK_ACTOR_SCRUB','false',DEFAULT),
  (338,'user',DEFAULT,DEFAULT,3,'PARK_ACTOR_SCRUB','false',DEFAULT),
  (339,'organization',DEFAULT,DEFAULT,3,'PARK_ACTOR_SCRUB','false',DEFAULT),
@@ -7570,7 +7569,7 @@ INSERT INTO public.inheritance (id,target_type,target_kind,target_id,edge,exclud
  (23,'document',DEFAULT,DEFAULT,'auth_source','{}',DEFAULT),
  (24,'post','task',DEFAULT,'auth_source','{}',87);
 
--- implication: rules/implication.tsv (149 rows)
+-- implication: rules/implication.tsv (151 rows)
 INSERT INTO public.implication (id,target_type,target_kind,target_id,source,output,condition) VALUES
  (1,'user',DEFAULT,DEFAULT,'UPDATE','READ_USER_SETTINGS',DEFAULT),
  (2,'virtual_contributor',DEFAULT,DEFAULT,'READ','READ_META',DEFAULT),
@@ -7720,7 +7719,9 @@ INSERT INTO public.implication (id,target_type,target_kind,target_id,source,outp
  (146,'organization',DEFAULT,DEFAULT,'GRANT','PLATFORM_SUPPORT_ORG_MEMBERSHIP',DEFAULT),
  (147,'membership_request','membership_application',DEFAULT,'PLATFORM_SUPPORT_ORG_MEMBERSHIP','GRANT',1),
  (148,'membership_request','membership_application',DEFAULT,'PLATFORM_SUPPORT_ORG_MEMBERSHIP','UPDATE',1),
- (149,'membership_request','membership_invitation',DEFAULT,'PLATFORM_SUPPORT_ORG_MEMBERSHIP','DELETE',1);
+ (149,'membership_request','membership_invitation',DEFAULT,'PLATFORM_SUPPORT_ORG_MEMBERSHIP','DELETE',1),
+ (150,'organization',DEFAULT,DEFAULT,'DELETE','PARK_ACTOR_SCRUB',DEFAULT),
+ (151,'organization',DEFAULT,DEFAULT,'DELETE_ORGANIZATION','PARK_ACTOR_SCRUB',DEFAULT);
 
 -- eligibility_rule: rules/eligibility_rule.tsv (0 rows)
 

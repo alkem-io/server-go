@@ -148,3 +148,5 @@ design:Organization managers retain membership role administration	organization	
 design:Support approves organization applications	membership_request	membership_application		PLATFORM_SUPPORT_ORG_MEMBERSHIP	GRANT	auth_source.entity_type in (organization)		
 design:Support rejects organization applications	membership_request	membership_application		PLATFORM_SUPPORT_ORG_MEMBERSHIP	UPDATE	auth_source.entity_type in (organization)		
 design:Support cancels organization invitations	membership_request	membership_invitation		PLATFORM_SUPPORT_ORG_MEMBERSHIP	DELETE	auth_source.entity_type in (organization)		
+design:Organization deleters park the organization	organization			DELETE	PARK_ACTOR_SCRUB			
+design:Support parks an organization it may delete	organization			DELETE_ORGANIZATION	PARK_ACTOR_SCRUB			

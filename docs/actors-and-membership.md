@@ -312,7 +312,7 @@ Both modes remove the actor's credentials, API keys and the credentials others h
 
 Authority:
 
-- A live user or organization is scrubbed by whoever holds `PARK_ACTOR_SCRUB` on it. The rules give it to the user for itself, to an organization's owner, and to the platform role `users-admin`. A user deleting their own account must choose `SCRUB` and needs a fresh sign-in.
+- A live user or organization is scrubbed by whoever holds `PARK_ACTOR_SCRUB` on it. The rules give it to the user for itself, to an organization's admins and owners and to Content Full Access (through `DELETE` on it), to Platform Support (through `DELETE_ORGANIZATION`), and to the platform role `users-admin`. A user deleting their own account must choose `SCRUB` and needs a fresh sign-in.
 - Parking another user or an organization in `KEPT` mode requires `PLATFORM_USERS_ADMIN` on the platform.
 - A live guest is parked by whoever holds `PARK_ACTOR_SCRUB` on it. A live account or virtual contributor is parked by whoever holds `DELETE` on it.
 - Changing an actor that is already parked needs the platform privilege declared for its original type: `PLATFORM_USERS_ADMIN` for users, guests and organizations, `PLATFORM_CONTENT_FULL_ACCESS` for accounts and virtual contributors. The same holds for `restoreActor(id)` once it is available.

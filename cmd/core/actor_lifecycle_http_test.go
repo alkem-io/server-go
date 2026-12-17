@@ -366,6 +366,60 @@ func TestActorLifecycleUserAndOrganizationParkingModes(t *testing.T) {
 	assertMode(adminOrg, "scrub")
 }
 
+// An organization is deleted by its admins and owners, by Content Full Access (DELETE) and by platform support
+// (DELETE_ORGANIZATION), as the previous server allowed; another role on it is not enough.
+func TestActorLifecycleOrganizationDeleters(t *testing.T) {
+	f := newParkingDocumentFixture(t)
+	ctx := t.Context()
+	orgs := map[string]uuid.UUID{}
+	for _, by := range []string{"admin", "support", "full access"} {
+		orgs[by] = uuid.New()
+		// The creation path gives its caller the associate and admin roles, never the owner role.
+		_, err := f.pool.Exec(ctx, `SELECT create_organization(NULL,$4,
+		 p_created_by=>$1,p_id=>$2,p_account_id=>$3,p_creator_roles=>true)`, f.member, orgs[by], uuid.New(), "Deleted by "+by)
+		require.NoError(t, err)
+	}
+	offered := func(caller, org uuid.UUID) []string {
+		t.Helper()
+		var result struct {
+			Node struct{ Can struct{ Privileges []string } }
+		}
+		require.Empty(t, f.call(t, caller, `query($id:UUID!){node(id:$id){... on Organization{can{privileges}}}}`,
+			map[string]any{"id": org}, &result))
+		return result.Node.Can.Privileges
+	}
+	park := func(caller, org uuid.UUID) []string {
+		t.Helper()
+		var result map[string]any
+		return f.call(t, caller, parkActorWitness, map[string]any{"id": org, "mode": "SCRUB"}, &result)
+	}
+	parked := func(org uuid.UUID) bool {
+		t.Helper()
+		var parked bool
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM parked_actor WHERE id=$1 AND mode='scrub')`, org).Scan(&parked))
+		return parked
+	}
+
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'associate')`, f.outsider, orgs["admin"])
+	require.NoError(t, err)
+	require.NotContains(t, offered(f.outsider, orgs["admin"]), "PARK_ACTOR_SCRUB")
+	require.Equal(t, []string{"FORBIDDEN"}, park(f.outsider, orgs["admin"]))
+	require.False(t, parked(orgs["admin"]))
+	require.Contains(t, offered(f.member, orgs["admin"]), "PARK_ACTOR_SCRUB")
+	require.Empty(t, park(f.member, orgs["admin"]))
+	require.True(t, parked(orgs["admin"]))
+
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
+ VALUES($1,platform_id(),'support'),($2,platform_id(),'content-full-access')`, f.outsider, f.admin)
+	require.NoError(t, err)
+	require.Contains(t, offered(f.outsider, orgs["support"]), "PARK_ACTOR_SCRUB")
+	require.Empty(t, park(f.outsider, orgs["support"]))
+	require.True(t, parked(orgs["support"]))
+	require.Contains(t, offered(f.admin, orgs["full access"]), "PARK_ACTOR_SCRUB")
+	require.Empty(t, park(f.admin, orgs["full access"]))
+	require.True(t, parked(orgs["full access"]))
+}
+
 func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 	// Serial: sets the environment for the test.
 	for _, order := range []struct {

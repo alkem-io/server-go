@@ -334,7 +334,7 @@ design:FC-S4 registered READ/sub	space			audience:registered	READ	true	auth_sour
 design:FC-P1 anonymous READ organization	organization			audience:anonymous	READ	false			
 design:FC-P1 registered READ_ORGANIZATION_DETAILS	organization			audience:registered	READ_ORGANIZATION_DETAILS	false			
 design:PARK_ACTOR_SCRUB user self	user			owner@self	PARK_ACTOR_SCRUB	false			
-design:PARK_ACTOR_SCRUB organization owner	organization			owner@self	PARK_ACTOR_SCRUB	false			
+retired:design:PARK_ACTOR_SCRUB organization owner									
 design:PARK_ACTOR_SCRUB guest self	guest			identity:self	PARK_ACTOR_SCRUB	false			
 design:PARK_ACTOR_SCRUB user by users admin	user			users-admin@platform	PARK_ACTOR_SCRUB	false			
 design:PARK_ACTOR_SCRUB organization by users admin	organization			users-admin@platform	PARK_ACTOR_SCRUB	false			
