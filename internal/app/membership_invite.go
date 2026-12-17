@@ -54,7 +54,7 @@ type MembershipTx interface {
 	AdmitMessageBudgets(ctx context.Context, kind string, actor, resource uuid.UUID, recipient *string, units int) error
 	CreateRequest(context.Context, NewMembershipRequest) error
 	Request(context.Context, uuid.UUID) (*MembershipRequestRecord, error)
-	ClaimVerifiedEmailInvitations(context.Context, uuid.UUID) ([]*MembershipRequestRecord, error)
+	ClaimVerifiedEmailInvitations(context.Context, uuid.UUID) ([]ClaimedEmailInvitation, error)
 	SeedInvitationLanguage(ctx context.Context, actor uuid.UUID, language string) error
 	RequestTransitions(context.Context, []string) (map[string][]RequestTransition, error)
 	// SetRequestState moves the request from the state the flow read; a request that moved meanwhile is a conflict.
@@ -500,6 +500,13 @@ const InvitationClaimHandlerName = "membership.invitation_claim"
 const invitationClaimVerifiedFact = "identity.email_verified.v1"
 const invitationClaimRegisteredFact = "identity.registered.v1"
 
+// ClaimedEmailInvitation keeps the original send's attribution with the claimed request.
+type ClaimedEmailInvitation struct {
+	*MembershipRequestRecord
+	Offerer     *uuid.UUID
+	OffererRole audit.InitiatorRole
+}
+
 type InvitationClaimConsumer struct {
 	Repo  MembershipRepository
 	Actor uuid.UUID
@@ -519,7 +526,7 @@ func (c *InvitationClaimConsumer) Handle(ctx context.Context, event OutboxMessag
 		if err != nil {
 			return err
 		}
-		slices.SortFunc(requests, func(a, b *MembershipRequestRecord) int {
+		slices.SortFunc(requests, func(a, b ClaimedEmailInvitation) int {
 			if order := b.CreatedAt.Compare(a.CreatedAt); order != 0 {
 				return order
 			}
@@ -553,7 +560,7 @@ func (c *InvitationClaimConsumer) Handle(ctx context.Context, event OutboxMessag
 	})
 }
 
-func addressClaimedInvitation(ctx context.Context, tx MembershipTx, actor uuid.UUID, request *MembershipRequestRecord) (*string, error) {
+func addressClaimedInvitation(ctx context.Context, tx MembershipTx, actor uuid.UUID, request ClaimedEmailInvitation) (*string, error) {
 	res, err := tx.MembershipResource(ctx, request.Resource)
 	if err != nil {
 		return nil, err
@@ -575,13 +582,18 @@ func addressClaimedInvitation(ctx context.Context, tx MembershipTx, actor uuid.U
 	// CreatedBy records the effective issuer, whose INVITE covered the email address before it resolved.
 	selfClaim := res.Type == "organization" && request.CreatedBy == actor
 	if target := addresses[0]; !selfClaim && !target.Invited && !target.Member {
-		err = createAddressedInvitation(ctx, tx, res, NewMembershipRequest{
+		addressed := NewMembershipRequest{
 			ID: uuid.Must(uuid.NewV7()), Resource: res.ID, Author: request.CreatedBy, Kind: "membership_invitation",
 			Actor: &actor, Roles: request.Roles, Message: request.Message, Language: request.Language,
 			InvitedToParent: request.InvitedToParent,
-		})
-		if err != nil {
+		}
+		if err := createAddressedInvitation(ctx, tx, res, addressed); err != nil {
 			return nil, err
+		}
+		if res.Type == "organization" && request.Offerer != nil {
+			return language, recordMembership(ctx, tx, &MembershipRequestRecord{ID: addressed.ID, Resource: res.ID,
+				Kind: addressed.Kind, Actor: addressed.Actor, Roles: addressed.Roles}, "claim", request.OffererRole,
+				request.Offerer, map[string]any{"sourceRequest": request.ID})
 		}
 	}
 	return language, nil

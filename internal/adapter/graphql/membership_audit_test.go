@@ -7,7 +7,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain/entity"
+	"github.com/alkem-io/server-go/internal/testkit/consumers"
 )
 
 type membershipAuditEntry struct {
@@ -119,6 +121,27 @@ func TestSupportOrganizationMembershipIsAudited(t *testing.T) {
 		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM audit_entry
  WHERE correlation_id=$1 AND strpos(payload::text,$2)>0)`, request, email).Scan(&exposesEmail))
 		require.False(t, exposesEmail)
+	})
+	t.Run("claim_and_accept_audited_email_invitation", func(t *testing.T) {
+		email := uuid.NewString() + "@example.test"
+		source := inviteToOrg(t, support, map[string]any{"emails": []string{email}})
+		invitee, _ := inviteUser(t, f.pool, "Claimed Invitee")
+		_, err := f.pool.Exec(t.Context(), `UPDATE "user" SET email=$2,email_verified=true WHERE id=$1`, invitee, email)
+		require.NoError(t, err)
+		claim := consumers.Core(t.Context(), t, f.store)[app.InvitationClaimHandlerName]
+		require.NoError(t, claim.Handle(t.Context(), app.OutboxMessage{Kind: "identity.email_verified.v1", AggregateID: invitee}))
+
+		var addressed uuid.UUID
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT r.id FROM membership_request r JOIN entity e USING(id)
+ WHERE e.parent_id=$1 AND r.actor_id=$2 AND r.kind='membership_invitation'`, org, invitee).Scan(&addressed))
+		require.NotEqual(t, source, addressed)
+		require.Equal(t, "ACCEPTED", f.respond(t, invitee, addressed, "accept").RespondToRequest.Request.State)
+		require.Len(t, correlated(t, source), 1)
+		entries := correlated(t, addressed)
+		require.Len(t, entries, 2)
+		requireSupportEntry(t, entries[0], "claim_membership_invitation", invitee)
+		requireSupportEntry(t, entries[1], "accept_membership_invitation", invitee)
+		require.Equal(t, &invitee, entries[1].Effective)
 	})
 	t.Run("organization_admin_email_writes_nothing", func(t *testing.T) {
 		request := inviteToOrg(t, orgAdmin, map[string]any{"emails": []string{uuid.NewString() + "@example.test"}})

@@ -84,25 +84,41 @@ WITH changed AS (
 ), reflected AS (
  UPDATE entity_fact f SET value=ROW('string',NULL,NULL,c.state)::public.authz_scalar
  FROM changed c WHERE f.entity_id=c.id AND f.fact_id='lifecycle_state'
+), claimed AS (
+ UPDATE entity e SET updated_at=now() FROM changed c WHERE e.id=c.id RETURNING e.id
+), offers AS (
+ SELECT DISTINCT ON (a.correlation_id) a.correlation_id,a.initiator_id,a.initiator_role
+ FROM audit_entry a
+ WHERE a.correlation_id=ANY(ARRAY(SELECT id FROM claimed))
+   AND a.category='organization_administration' AND a.action='send_platform_invitation' AND a.subject_id IS NULL
+ ORDER BY a.correlation_id,a.created_at,a.id
 )
-UPDATE entity e SET updated_at=now() FROM changed c WHERE e.id=c.id RETURNING e.id
+SELECT claimed.id,offers.initiator_id,COALESCE(offers.initiator_role,'')::text AS initiator_role
+FROM claimed LEFT JOIN offers ON offers.correlation_id=claimed.id
 `
+
+type ClaimVerifiedEmailInvitationsRow struct {
+	ID            uuid.UUID
+	InitiatorID   *uuid.UUID
+	InitiatorRole string
+}
 
 // Claim all matching invitations against one snapshot of the actor's verified address.
 // Each source stays addressed by email. Its state, claimed flag and evaluator fact move together.
-func (q *Queries) ClaimVerifiedEmailInvitations(ctx context.Context, actor uuid.UUID) ([]uuid.UUID, error) {
+// Read original send attribution for those claimed IDs as a set.
+func (q *Queries) ClaimVerifiedEmailInvitations(ctx context.Context, actor uuid.UUID) ([]ClaimVerifiedEmailInvitationsRow, error) {
 	rows, err := q.db.Query(ctx, ClaimVerifiedEmailInvitations, actor)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ClaimVerifiedEmailInvitationsRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i ClaimVerifiedEmailInvitationsRow
+		if err := rows.Scan(&i.ID, &i.InitiatorID, &i.InitiatorRole); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
