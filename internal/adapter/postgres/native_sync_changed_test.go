@@ -133,7 +133,7 @@ func countName(names []string, name string) int {
 }
 
 // A conversation joins a sync only through the reader's own credential, so granting a participant that is not a
-// user wakes that participant's own key, never every waiting sync.
+// user wakes that participant's own syncs to read everything, never every waiting sync.
 func TestConversationGrantWakesTheParticipantKey(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -157,5 +157,5 @@ func TestConversationGrantWakesTheParticipantKey(t *testing.T) {
 	defer cancel()
 	notification, err := listener.Conn().WaitForNotification(wait)
 	require.NoError(t, err)
-	require.Equal(t, guest.String(), notification.Payload)
+	require.Equal(t, pgscope.NativeAccessHint+guest.String(), notification.Payload)
 }

@@ -53,6 +53,6 @@ WITH granted AS (
   RETURNING actor_id
 ), notified AS MATERIALIZED (
   -- A conversation joins a sync only through the reader's own credential, so each participant's own syncs wake.
-  SELECT pg_notify(sqlc.arg(wake_channel)::text, actor_id::text) FROM granted
+  SELECT pg_notify(sqlc.arg(wake_channel)::text, 'access:'||actor_id::text) FROM granted
 )
 SELECT (SELECT count(*) FROM granted)::bigint AS granted FROM (SELECT count(*) FROM notified) wake;

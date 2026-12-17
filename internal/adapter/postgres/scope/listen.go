@@ -12,6 +12,10 @@ import (
 // NativeStreamChannel carries a room or actor key, or an empty broadcast hint.
 const NativeStreamChannel = "native_stream"
 
+// NativeAccessHint prefixes an actor key whose rooms or access changed beyond its rows, so its syncs read everything
+// again. A bare actor key is the actor's own private row, which a read of its changed rooms answers.
+const NativeAccessHint = "access:"
+
 // listenChannels is the declared set of channels a process may LISTEN on.
 var listenChannels = []string{NativeStreamChannel}
 

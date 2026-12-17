@@ -69,7 +69,7 @@ WITH granted AS (
          $3::uuid, $4::uuid, $5::uuid, $6::timestamptz)
  RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, resource_type::text AS resource_type, issued_by, expires_at, created_at
 ), notified AS MATERIALIZED (
- SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
+ SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN 'access:'||actor_id::text ELSE '' END) FROM granted
 )
 SELECT id, actor_id, role, resource_id, resource_type, issued_by, expires_at, created_at FROM granted
 OFFSET (SELECT count(*) * 0 FROM notified)
@@ -237,7 +237,7 @@ WITH refreshed AS (
   expires_at=$3::timestamptz
  WHERE id=$4::uuid RETURNING actor_id,actor_type
 )
-SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM refreshed
+SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN 'access:'||actor_id::text ELSE '' END) FROM refreshed
 `
 
 type RefreshSubspaceInviterParams struct {

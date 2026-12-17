@@ -49,7 +49,7 @@ func toggleShowOnline(stored *map[string]json.RawMessage, wakes slidingTestWake,
 	return func() {
 		*stored = showOnline(show)
 		select {
-		case wakes <- app.WakeAccess: // an account-data change wakes the actor's own key
+		case wakes <- app.WakeAccess: // an account-data change sends the actor an access hint
 		default: // a pending hint already covers this one
 		}
 	}

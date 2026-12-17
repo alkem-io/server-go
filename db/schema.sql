@@ -4521,8 +4521,8 @@ ALTER TABLE attribute_type ADD CONSTRAINT ck_attribute_schema_target
 
 CREATE FUNCTION trg_message_wake() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
- -- Scope hints reach listeners only on commit.
- PERFORM pg_notify('native_stream',NEW.scope_id::text);
+ -- Room or owner hints reach listeners only on commit.
+ PERFORM pg_notify('native_stream',COALESCE(NEW.owner_actor_id,NEW.scope_id)::text);
  RETURN NULL;
 END $$;
 CREATE TRIGGER message_wake AFTER INSERT ON message FOR EACH ROW EXECUTE FUNCTION trg_message_wake();

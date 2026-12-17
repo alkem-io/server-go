@@ -18,8 +18,9 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-// Committed hints reach only an indexed actor/room, with a broadcast on connect or empty payload. A room key asks
-// for the rooms with new rows; the actor's own key and an unkeyed hint ask for everything, and absorb a pending room wake.
+// Committed hints reach only an indexed actor/room, with a broadcast on connect or empty payload. A room key or a bare
+// actor key asks for the rooms with new rows; an access hint and an unkeyed hint ask for everything, and absorb a
+// pending room wake.
 func TestNativeStreamWakesRouteNotifications(t *testing.T) {
 	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
@@ -47,15 +48,17 @@ func TestNativeStreamWakesRouteNotifications(t *testing.T) {
 	awaitWake(t, a, app.WakeRooms, "room A notification")
 	require.Empty(t, b, "room B did not receive room A's hint")
 	notify(actorB.String())
-	awaitWake(t, b, app.WakeAccess, "actor B notification")
-	require.Empty(t, a, "actor A did not receive actor B's hint")
+	awaitWake(t, b, app.WakeRooms, "actor B's own private row")
+	notify(pgscope.NativeAccessHint + actorB.String())
+	awaitWake(t, b, app.WakeAccess, "actor B's access changed")
+	require.Empty(t, a, "actor A did not receive actor B's hints")
 	watchB([]app.ConversationSyncRoom{{ID: roomA}})
 	notify(roomA.String())
 	awaitWake(t, a, app.WakeRooms, "room A notification")
 	awaitWake(t, b, app.WakeRooms, "changed room subscription")
-	wakes.wake(roomA.String(), app.WakeRooms)
-	wakes.wake(actorA.String(), app.WakeRooms)
-	awaitWake(t, a, app.WakeAccess, "the actor's own key absorbs a pending room wake")
+	wakes.broadcast(roomA.String())
+	wakes.broadcast(pgscope.NativeAccessHint + actorA.String())
+	awaitWake(t, a, app.WakeAccess, "an access hint absorbs a pending room wake")
 	awaitWake(t, b, app.WakeRooms, "room A notification")
 	notify("")
 	awaitWake(t, a, app.WakeAccess, "empty payload")
@@ -66,6 +69,63 @@ func TestNativeStreamWakesRouteNotifications(t *testing.T) {
 	require.NoError(t, err)
 	awaitWake(t, a, app.WakeAccess, "re-established after the listen connection dropped")
 	require.Empty(t, b, "a cancelled waiter must not be woken")
+}
+
+// A private row (a read marker or a private receipt) wakes only its owner's syncs, for their rooms; a public receipt
+// or a message wakes every sync watching its room.
+func TestMessageRowsWakeTheirRoomOrTheirOwner(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	owner, peer, _ := creationTestActors(t, pool)
+	conversations := app.ConversationService{Rooms: registeredStore(t, pgscope.New(pool))}
+	room, err := conversations.CreateConversation(conversationCreateActor(ctx, peer), app.CreateConversationInput{Invitees: []uuid.UUID{owner}})
+	require.NoError(t, err)
+	wakes := NewNativeStreamWakes(pgscope.New(pool), zap.NewNop())
+	own, watchOwn, cancelOwn := wakes.SubscribeActor(owner)
+	defer cancelOwn()
+	other, watchOther, cancelOther := wakes.SubscribeActor(peer)
+	defer cancelOther()
+	fence, watchFence, cancelFence := wakes.SubscribeActor(uuid.New())
+	defer cancelFence()
+	fenceRoom := uuid.New()
+	watchOwn([]app.ConversationSyncRoom{{ID: room}})
+	watchOther([]app.ConversationSyncRoom{{ID: room}})
+	watchFence([]app.ConversationSyncRoom{{ID: fenceRoom}})
+	go wakes.Run(ctx)
+	for _, wake := range []<-chan app.SyncWake{own, other, fence} {
+		awaitWake(t, wake, app.WakeAccess, "connect broadcast")
+	}
+	at := int64(0)
+	write := func(kind, relation string, owned bool, anchor *uuid.UUID, payload string) uuid.UUID {
+		t.Helper()
+		at++
+		var id uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,owner_actor_id,
+ state_key,relation_id,relation_kind,payload)
+ SELECT $1,$2,id,$3,CASE WHEN $4 THEN $3::uuid END,CASE WHEN $5::uuid IS NULL THEN NULL ELSE $6 END,$5,NULLIF($7,''),
+ $8::jsonb || '{"refs":{"actors":[],"subjects":[]}}'
+ FROM attribute_type WHERE namespace='native' AND kind='message' AND name=$6 RETURNING id`,
+			room, at, owner, owned, anchor, kind, relation, payload).Scan(&id))
+		return id
+	}
+	anchor := write("text", "", false, nil, `{"body":"Message"}`)
+	awaitWake(t, own, app.WakeRooms, "a message wakes its room")
+	awaitWake(t, other, app.WakeRooms, "a message wakes its room")
+	for _, mark := range []struct{ kind, relation, payload string }{
+		{"fully_read", "fully_read", `{}`}, {"private_receipt", "receipt", `{"category":"unthreaded"}`},
+	} {
+		write(mark.kind, mark.relation, true, &anchor, mark.payload)
+		_, err := pool.Exec(ctx, "SELECT pg_notify('native_stream',$1)", fenceRoom.String())
+		require.NoError(t, err)
+		awaitWake(t, fence, app.WakeRooms, "hints arrive in commit order")
+		awaitWake(t, own, app.WakeRooms, mark.kind+" wakes its owner for its rooms")
+		require.Empty(t, other, mark.kind+" does not wake another member")
+	}
+	write("receipt", "receipt", false, &anchor, `{"category":"unthreaded"}`)
+	awaitWake(t, own, app.WakeRooms, "a public receipt wakes its room")
+	awaitWake(t, other, app.WakeRooms, "a public receipt wakes its room")
 }
 
 func awaitWake(t *testing.T, wake <-chan app.SyncWake, want app.SyncWake, what string) {

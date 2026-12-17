@@ -154,7 +154,7 @@ All sends go through `NativeMessageService` (`internal/app/native_message_write.
 2. The client transaction ID is required. It yields the row's `dedupe_key`, and a hash of the request is stored beside it; a retry with the same request returns the original event ID, and the same transaction ID with a different request is refused.
 3. Admission, insert, room summary update and any outbox rows (notifications, activity) commit together.
 4. The stored event, rendered as a client would receive it, may not exceed 65,536 bytes; a larger event rolls the write back (`M_TOO_LARGE`). In comment rooms, user-authored text, captions, replies and edits also have a 2,000-character limit (`M_INVALID_PARAM`). This uses the composer's UTF-16 count and counts each mention by its displayed label.
-5. An insert trigger issues `pg_notify('native_stream', room)` so waiting syncs wake on commit.
+5. An insert trigger issues `pg_notify('native_stream', …)` with the room, or with the owner for a private row such as a read marker, so waiting syncs wake on commit.
 
 ### Replies, threads and edits
 
@@ -221,7 +221,7 @@ Each sync read runs inside one read-only repeatable-read transaction, so room li
 
 Long-polling works as follows. If a read finds nothing new and the client sent a timeout, the request registers its actor and the rooms of that read, and waits until a hint for one of them arrives or the timeout passes. Hints come from two sources:
 
-- one process-wide `LISTEN native_stream` connection, fed by the message insert trigger and by membership and room-profile changes; such a hint reads the snapshot again;
+- one process-wide `LISTEN native_stream` connection. The message insert trigger sends the room, or the owner of a private row; such a hint reads, in a new snapshot, only the rooms of the last read with rows it did not show, and a membership row reads everything. Grants, conversation changes and the actor's own presence send `access:` and the actor, and an empty hint wakes every request; these read everything again. Unchanged rooms are not authorized again on a room hint, so a time-only expiry shows as a leave at the next full read, at most one timeout later;
 - a Redis channel for typing changes, which names the room; such a hint wakes only the requests waiting on that room, and they read the current typists from Redis while the snapshot they already read stands.
 
 The wait is capped by `MATRIX_SYNC_MAX_WAIT`. A lost notification is harmless: the timeout ends the wait with an empty, well-formed response and the client polls again.

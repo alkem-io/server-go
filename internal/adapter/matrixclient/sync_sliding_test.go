@@ -346,7 +346,7 @@ func TestSlidingKeepsTheAdmissionForTheDurationOfThePoll(t *testing.T) {
 	reader.afterRead = func() {
 		reader.rooms[0].State.Name = renamed
 		reader.afterRead = nil
-		wakes <- app.WakeAccess // a rename wakes the participants by their own keys
+		wakes <- app.WakeAccess // a rename sends the participants an access hint
 	}
 	changed := post("?timeout=1000&pos="+url.QueryEscape(idle.Pos), http.StatusOK)
 	require.Contains(t, string(changed.Rooms[ids.Room(room)]), renamed)

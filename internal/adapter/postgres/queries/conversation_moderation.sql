@@ -30,7 +30,7 @@ WITH granted AS (
   RETURNING actor_id
 )
 -- A conversation joins a sync only through the reader's own credential, so only the grantee's syncs wake.
-SELECT pg_notify('native_stream', actor_id::text) FROM granted;
+SELECT pg_notify('native_stream', 'access:'||actor_id::text) FROM granted;
 
 -- name: ConversationMembershipChanged :exec
 UPDATE entity SET updated_at=now() WHERE id=sqlc.arg(room_id)::uuid;
@@ -56,6 +56,6 @@ UPDATE entity SET updated_at=now() WHERE id IN (SELECT entity_id FROM renamed);
 
 -- name: NotifyConversationUpdate :exec
 -- The conversation changed beyond its rows, which a room wake checks: wake its participants to read everything again.
-SELECT pg_notify(sqlc.arg(wake_channel)::text,c.actor_id::text)
+SELECT pg_notify(sqlc.arg(wake_channel)::text,'access:'||c.actor_id::text)
 FROM credential c WHERE c.resource_id=sqlc.arg(room_id)::uuid AND c.role::text IN ('member','admin')
 GROUP BY c.actor_id;

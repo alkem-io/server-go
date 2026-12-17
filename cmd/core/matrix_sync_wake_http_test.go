@@ -272,9 +272,10 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	require.EqualValues(t, 1, poll.snapshots.Load(), "a typing-only wake reads no snapshot")
 }
 
-// Another member's private read marker is no change for a waiter: its room wake checks the waiter's rooms in one new
-// snapshot, projects no room and keeps waiting. A message then answers it after projecting only its own room.
-func TestMatrixSyncPrivateMarkerWakeReadsNoRoom(t *testing.T) {
+// A private read marker wakes only its owner: the owner's waiting sync reads the marker's room again and answers, and
+// another member's waiting sync reads nothing and keeps waiting. A message then answers that member after projecting
+// only its own room.
+func TestMatrixSyncPrivateMarkerWakesOnlyItsOwner(t *testing.T) {
 	f := newProducerFixture(t)
 	alice, aSubject := convOtherActor(t, f.pool, "marker-alice", "Marker Alice")
 	writer, wSubject := convOtherActor(t, f.pool, "marker-writer", "Marker Writer")
@@ -299,22 +300,17 @@ func TestMatrixSyncPrivateMarkerWakeReadsNoRoom(t *testing.T) {
 	event := stack.send(t, room, "marker-original", text, http.StatusOK)
 
 	poll := startMatrixWakePoll(t, stack, "alice")
+	owner := startMatrixWakePoll(t, stack, "uploader")
+	finish := time.Now()
 	marker := fmt.Appendf(nil, `{"m.fully_read":%q,"m.read.private":%q}`, event, event)
 	stack.call(t, stack.core, http.MethodPost, "/_matrix/client/v3/rooms/"+url.PathEscape(stack.ids.Room(room))+"/read_markers",
 		"uploader", "application/json", marker, http.StatusOK)
-	require.Eventually(t, func() bool { return poll.snapshots.Load() == 2 }, time.Second, 10*time.Millisecond,
-		"the marker's room wake checks the waiter's rooms")
-	require.Never(t, func() bool {
-		select {
-		case <-poll.done:
-			return true
-		default:
-			return false
-		}
-	}, 200*time.Millisecond, 10*time.Millisecond, "another member's private marker answers no waiter")
-	require.EqualValues(t, 1, poll.projections.Load(), "the check projects no room")
+	owner.expectRoom(t, stack.ids.Room(room), finish)
+	require.EqualValues(t, 2, owner.projections.Load(), "the owner reads only the marker's room again")
+	require.Never(t, func() bool { return poll.snapshots.Load() > 1 }, 200*time.Millisecond, 10*time.Millisecond,
+		"another member's private marker wakes no other sync")
 
-	finish := time.Now()
+	finish = time.Now()
 	stack.send(t, other, "marker-message", text, http.StatusOK)
 	poll.expectRoom(t, stack.ids.Room(other), finish)
 	require.EqualValues(t, 2, poll.projections.Load(), "the message re-reads only its own room")

@@ -142,7 +142,7 @@ WITH source AS (
  WHERE c.actor_id=source.id AND NOT EXISTS(SELECT FROM duplicate_credentials d WHERE d.id=c.id)
  RETURNING c.actor_id
 ), notified AS MATERIALIZED (
- SELECT pg_notify('native_stream',sqlc.arg(member)::uuid::text)
+ SELECT pg_notify('native_stream','access:'||sqlc.arg(member)::uuid::text)
  WHERE EXISTS(SELECT FROM reassigned_credentials)
 ), duplicate_labels AS (
  DELETE FROM label l USING source

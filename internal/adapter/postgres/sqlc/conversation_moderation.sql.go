@@ -105,7 +105,7 @@ WITH granted AS (
   WHERE credential.expires_at<=now()
   RETURNING actor_id
 )
-SELECT pg_notify('native_stream', actor_id::text) FROM granted
+SELECT pg_notify('native_stream', 'access:'||actor_id::text) FROM granted
 `
 
 type GrantConversationRoleParams struct {
@@ -121,7 +121,7 @@ func (q *Queries) GrantConversationRole(ctx context.Context, arg GrantConversati
 }
 
 const NotifyConversationUpdate = `-- name: NotifyConversationUpdate :exec
-SELECT pg_notify($1::text,c.actor_id::text)
+SELECT pg_notify($1::text,'access:'||c.actor_id::text)
 FROM credential c WHERE c.resource_id=$2::uuid AND c.role::text IN ('member','admin')
 GROUP BY c.actor_id
 `

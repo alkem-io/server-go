@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,12 +19,12 @@ type NativeStreamWakes struct {
 	source *pgscope.Source
 	logger *zap.Logger
 	mu     sync.Mutex
-	subs   map[chan app.SyncWake]uuid.UUID // each sync with its actor
+	subs   map[chan app.SyncWake]struct{}
 	byID   map[uuid.UUID]map[chan app.SyncWake]struct{}
 }
 
 func NewNativeStreamWakes(source *pgscope.Source, logger *zap.Logger) *NativeStreamWakes {
-	return &NativeStreamWakes{source: source, logger: logger, subs: map[chan app.SyncWake]uuid.UUID{},
+	return &NativeStreamWakes{source: source, logger: logger, subs: map[chan app.SyncWake]struct{}{},
 		byID: map[uuid.UUID]map[chan app.SyncWake]struct{}{}}
 }
 
@@ -48,7 +49,7 @@ func (w *NativeStreamWakes) SubscribeActor(actor uuid.UUID) (<-chan app.SyncWake
 		if len(next) == 0 {
 			delete(w.subs, ch)
 		} else {
-			w.subs[ch] = actor
+			w.subs[ch] = struct{}{}
 		}
 		keys = next
 	}
@@ -64,7 +65,13 @@ func (w *NativeStreamWakes) SubscribeActor(actor uuid.UUID) (<-chan app.SyncWake
 	}, func() { set(nil) }
 }
 
-func (w *NativeStreamWakes) broadcast(payload string) { w.wake(payload, app.WakeRooms) }
+func (w *NativeStreamWakes) broadcast(payload string) {
+	if actor, access := strings.CutPrefix(payload, pgscope.NativeAccessHint); access {
+		w.wake(actor, app.WakeAccess)
+		return
+	}
+	w.wake(payload, app.WakeRooms)
+}
 
 // WakeTyping wakes the syncs watching the room whose typists changed. Typing is not on the stream, so the waiter
 // re-reads the typists only.
@@ -85,11 +92,7 @@ func (w *NativeStreamWakes) wake(payload string, kind app.SyncWake) {
 	}
 	for _, subs := range []map[chan app.SyncWake]struct{}{w.byID[id], w.byID[uuid.Nil]} {
 		for ch := range subs {
-			if kind > app.WakeTyping && w.subs[ch] == id { // the actor's own key: its grants or a new room
-				signal(ch, app.WakeAccess)
-			} else {
-				signal(ch, kind)
-			}
+			signal(ch, kind)
 		}
 	}
 }
