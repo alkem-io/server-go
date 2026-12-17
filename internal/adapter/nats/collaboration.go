@@ -3,7 +3,7 @@ package nats
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -78,8 +78,12 @@ func (c *Client) ConsumeKind(ctx context.Context, kind, durable string, handle f
 				delivery := app.WithRequestLogger(context.WithValue(ctx, logging.CorrelationKey{}, trace), c.logger)
 				if handleErr := handle(delivery, event); handleErr != nil {
 					logging.Logger(delivery).Warn("handle "+kind, zap.Stringer("entityId", event.AggregateID), zap.Error(handleErr))
-					_ = msg.NakWithDelay(time.Second)
-					retry = true
+					retry = !errors.Is(handleErr, errInvalidFact)
+					if retry {
+						_ = msg.NakWithDelay(time.Second)
+					} else {
+						_ = msg.Term()
+					}
 				} else {
 					retry = msg.Ack() != nil
 				}
@@ -106,12 +110,14 @@ func (c *Client) ConsumeKind(ctx context.Context, kind, durable string, handle f
 
 const AccessChangedKind = "access.changed.v1"
 
+var errInvalidFact = errors.New("invalid fact payload")
+
 func (e Envelope) AccessScope() (domain.AccessScope, error) {
 	var scope domain.AccessScope
 	err := json.Unmarshal(e.Payload, &scope)
 	scope.ID = e.AggregateID
 	if err != nil || !scope.Valid() {
-		return domain.AccessScope{}, fmt.Errorf("invalid access change scope")
+		return domain.AccessScope{}, errInvalidFact
 	}
 	return scope, nil
 }

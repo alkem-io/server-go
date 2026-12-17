@@ -32,7 +32,7 @@ func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) err
 	for id, room := range rooms {
 		document, err := uuid.Parse(string(id))
 		if err != nil {
-			return err
+			continue
 		}
 		snap := snapshot{doc: document}
 		err = roomCall(ctx, room, command{kind: cmdRun, run: func(r *Room, _ func()) {

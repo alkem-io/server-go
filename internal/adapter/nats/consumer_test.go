@@ -293,3 +293,29 @@ func TestAccessChangeDeliveryUsesConsumerDeadline(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 }
+
+func TestMalformedAccessChangeTerminatesDelivery(t *testing.T) {
+	ctx, _, client, js := infrastructure(t)
+	durable := "access-scope-" + uuid.NewString()
+	kind := "test." + durable + ".v1"
+	nc, err := natsgo.Connect(deploymentconfig.IntegrationNATSURL())
+	require.NoError(t, err)
+	defer nc.Close()
+	terminal, err := nc.SubscribeSync("$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED." + adapter.StreamName + "." + durable)
+	require.NoError(t, err)
+	require.NoError(t, nc.FlushWithContext(ctx))
+
+	stop, err := client.ConsumeKind(ctx, kind, durable, func(_ context.Context, event adapter.Envelope) error {
+		_, err := event.AccessScope()
+		return err
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		stop()
+		require.NoError(t, js.DeleteConsumer(ctx, adapter.StreamName, durable))
+	})
+	require.NoError(t, client.Publish(ctx, app.OutboxMessage{ID: time.Now().UnixNano(), Kind: kind,
+		AggregateID: uuid.New(), Payload: []byte(`{"scope":"space"}`), CreatedAt: time.Now()}))
+	_, err = terminal.NextMsgWithContext(ctx)
+	require.NoError(t, err)
+}

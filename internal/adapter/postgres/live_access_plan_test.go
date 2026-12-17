@@ -43,8 +43,11 @@ func TestLiveAccessPlanWalksRequestedDocuments(t *testing.T) {
 	boardPair := domain.LiveAccessPair{Document: board, Actor: other}
 	missing := domain.LiveAccessPair{Document: uuid.New(), Actor: owner}
 	platform := domain.LiveAccessPair{Document: entity.PlatformID, Actor: owner}
-	pairs := []domain.LiveAccessPair{platform, deepPair, boardPair, missing}
 	for _, scope := range []domain.AccessScope{{Kind: "subtree", ID: entity.PlatformID}, {Kind: "subtree", ID: post}, {Kind: "actor", ID: owner}} {
+		pairs := []domain.LiveAccessPair{platform, deepPair, missing}
+		if scope.Kind == "subtree" {
+			pairs = append(pairs, boardPair)
+		}
 		verdicts, err := store.LiveAccess(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: pairs})
 		require.NoError(t, err)
 		got := make(map[domain.LiveAccessPair]domain.LiveAccessLevel, len(verdicts))
@@ -57,7 +60,7 @@ func TestLiveAccessPlanWalksRequestedDocuments(t *testing.T) {
 		require.Equal(t, domain.AccessNone, got[missing])
 		if scope.ID == entity.PlatformID {
 			require.Equal(t, domain.AccessNone, got[boardPair])
-		} else {
+		} else if scope.Kind == "subtree" {
 			require.Equal(t, domain.AccessUnchanged, got[boardPair])
 		}
 	}

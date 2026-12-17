@@ -22,7 +22,7 @@ type LiveAccessPair struct {
 
 type LiveAccessRequest struct {
 	Scope AccessScope      `json:"scope"`
-	Pairs []LiveAccessPair `json:"pairs"`
+	Pairs []LiveAccessPair `json:"pairs"` // For actor scope, every pair belongs to that actor.
 }
 
 type LiveAccessLevel string

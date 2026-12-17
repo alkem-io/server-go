@@ -23,8 +23,10 @@ func (s *Store) DocumentSessionState(ctx context.Context, id uuid.UUID) (app.Doc
 
 func (s *Store) LiveAccess(ctx context.Context, request domain.LiveAccessRequest) ([]domain.LiveAccessVerdict, error) {
 	arg := sqlc.ReadLiveAccessParams{
-		ActorScope: request.Scope.Kind == "actor", ScopeID: request.Scope.ID,
 		DocumentIds: make([]uuid.UUID, 0, len(request.Pairs)), ActorIds: make([]uuid.UUID, 0, len(request.Pairs)),
+	}
+	if request.Scope.Kind == "subtree" {
+		arg.SubtreeID = &request.Scope.ID
 	}
 	for _, pair := range request.Pairs {
 		arg.DocumentIds = append(arg.DocumentIds, pair.Document)

@@ -104,7 +104,7 @@ func TestLiveAccessMatchesAdmission(t *testing.T) {
 
 	_, err = f.pool.Exec(ctx, `DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2`, f.admin, f.space)
 	require.NoError(t, err)
-	scoped := batch(domain.AccessScope{Kind: "actor", ID: f.admin}, full)
+	scoped := batch(domain.AccessScope{Kind: "actor", ID: f.admin}, []domain.LiveAccessPair{pair(f.office, f.admin), pair(f.memo, f.admin)})
 	require.Equal(t, domain.AccessEdit, scoped[pair(f.office, f.admin)], "the document creator retains edit")
-	require.Equal(t, domain.AccessUnchanged, scoped[pair(f.office, f.member)])
+	require.Equal(t, got[pair(f.memo, f.admin)], scoped[pair(f.memo, f.admin)])
 }
