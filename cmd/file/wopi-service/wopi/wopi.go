@@ -60,8 +60,11 @@ func (s *Service) Start(ctx context.Context) { s.start(ctx) }
 
 func New(d Deps) *Service {
 	cfg, logger := d.Config, d.Logger
-	authSvc := authbreaker.Wrap(coreauth.New(d.CoreInternalURL, d.CoreTimeout, d.Documents, d.System), authbreaker.BreakerConfig{
-		FailureThreshold: 3, TimeoutSeconds: 15, HalfOpenMax: 2})
+	coreClient, breaker := coreauth.New(d.CoreInternalURL, d.CoreTimeout, d.Documents, d.System), authbreaker.BreakerConfig{
+		FailureThreshold: 3, TimeoutSeconds: 15, HalfOpenMax: 2}
+	authSvc := authbreaker.Wrap(coreClient, breaker)
+	stored := *coreClient // re-checks a stored token: every answer is a fresh verdict
+	stored.FreshReads = true
 	tokenRepo := postgres.NewTokenRepository(d.Pool)
 	lockRepo := postgres.NewDocumentLockRepository(d.Pool)
 	svc := &Service{previews: make(chan previewRequest, cfg.PreviewQueueCapacity), logger: logger, collabora: collabora.NewThumbnailClient(cfg.CollaboraURL)}
@@ -73,7 +76,8 @@ func New(d Deps) *Service {
 	if callback == "" {
 		callback = cfg.BaseURL
 	}
-	token := service.NewTokenService(tokenRepo, fileSvc, wopihttp.TokenIssueAuth{AuthService: authSvc}, authSvc, discovery,
+	token := service.NewTokenService(tokenRepo, fileSvc, wopihttp.TokenIssueAuth{AuthService: authSvc},
+		authbreaker.Wrap(&stored, breaker), discovery,
 		cfg.TokenSecret, cfg.BaseURL, callback, logger)
 	wopiSvc := service.NewWOPIService(fileSvc, lockRepo, cfg.BaseURL, cfg.FrontendOrigin, cfg.MaxLockLifetime, logger)
 	cleanup := service.NewCleanupService(tokenRepo, lockRepo, logger)
