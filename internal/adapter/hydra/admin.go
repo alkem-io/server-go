@@ -72,7 +72,7 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any) (ht
 	case resp.StatusCode == http.StatusConflict:
 		return nil, fmt.Errorf("hydra %s %s: %w", method, path, domain.ErrConflict)
 	case resp.StatusCode < 200 || resp.StatusCode > 299:
-		return nil, fmt.Errorf("hydra %s %s: unexpected status %d", method, path, resp.StatusCode)
+		return nil, statusError{method: method, path: path, status: resp.StatusCode}
 	}
 	if out == nil {
 		return resp.Header, nil
@@ -82,6 +82,17 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any) (ht
 	}
 	return resp.Header, nil
 }
+
+// statusError is an unexpected admin answer; a support reset's failure audit names its status (http_<code>).
+type statusError struct {
+	method, path string
+	status       int
+}
+
+func (e statusError) Error() string {
+	return fmt.Sprintf("hydra %s %s: unexpected status %d", e.method, e.path, e.status)
+}
+func (e statusError) HTTPStatus() int { return e.status }
 
 const challengeRequests = "/admin/oauth2/auth/requests/"
 
