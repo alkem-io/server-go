@@ -69,7 +69,8 @@ version 1 ingestion commands and completion contract before a refresh can finish
 
 ## Refreshing knowledge
 
-Apply the pending migrations before starting Core; the last one this needs is named
+Apply all pending migrations before starting Core: it starts only on a database at
+its newest migration. Knowledge refresh comes with the migration named
 `vc_ingestion_commands` (the numbers follow `develop`, the names are stable). A manager queues a refresh through
 the authenticated private API.
 
