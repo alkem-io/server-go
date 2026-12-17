@@ -14,6 +14,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -309,16 +310,16 @@ func TestActorLifecycleUserAndOrganizationParkingModes(t *testing.T) {
 	 p_created_by=>$1,p_id=>$2,p_account_id=>$3,p_creator_roles=>false)`, f.member, adminOrg, uuid.New())
 	require.NoError(t, err)
 
-	// The organization profile can offer parking through the direct actor read.
+	// The organization profile offers parking through the direct actor read to its owner, never to the Users Admin.
 	const profile = `query($id:UUID!){node(id:$id){... on Organization{can{privileges}}}}`
-	for _, caller := range []uuid.UUID{f.member, f.admin} {
+	for caller, offered := range map[uuid.UUID]bool{f.member: true, f.admin: false} {
 		var result struct {
 			Node struct {
 				Can struct{ Privileges []string }
 			}
 		}
 		require.Empty(t, f.call(t, caller, profile, map[string]any{"id": org}, &result))
-		require.Contains(t, result.Node.Can.Privileges, "PARK_ACTOR_SCRUB")
+		require.Equal(t, offered, slices.Contains(result.Node.Can.Privileges, "PARK_ACTOR_SCRUB"))
 	}
 
 	park := func(caller, target uuid.UUID, mode string) []string {
@@ -360,10 +361,10 @@ func TestActorLifecycleUserAndOrganizationParkingModes(t *testing.T) {
 	require.Empty(t, park(f.admin, f.member, "SCRUB"))
 	assertMode(f.member, "scrub")
 
-	require.Empty(t, park(f.admin, adminOrg, "KEPT"))
-	assertMode(adminOrg, "kept")
-	require.Empty(t, park(f.admin, adminOrg, "SCRUB"))
-	assertMode(adminOrg, "scrub")
+	// An organization has no kept mode, and the Users Admin no organization delete path.
+	require.Equal(t, []string{"VALIDATION"}, park(f.admin, adminOrg, "KEPT"))
+	require.Equal(t, []string{"FORBIDDEN"}, park(f.admin, adminOrg, "SCRUB"))
+	assertLive(adminOrg)
 }
 
 // An organization is deleted by its admins and owners, by Content Full Access (DELETE) and by platform support
@@ -584,7 +585,16 @@ func TestActorLifecycleRetainsOrganizationVerification(t *testing.T) {
 	require.NoError(t, err)
 	vars := map[string]any{"id": organization}
 	var result map[string]any
-	require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!){parkActor(id:$id,mode:KEPT){id}}`, vars, &result))
+	require.Equal(t, []string{"VALIDATION"}, f.call(t, f.admin, `mutation($id:UUID!){parkActor(id:$id,mode:KEPT){id}}`, vars, &result))
+	// An organization has no kept mode; one parked kept before that keeps its verification for a later restore.
+	require.NoError(t, f.store.WithActorLifecycle(app.WithActor(ctx, app.ActorContext{Requester: f.admin, Effective: f.admin}),
+		func(ctx context.Context, tx app.ActorLifecycleTx) error {
+			state, err := tx.LifecycleState(ctx, organization, app.ParkKept)
+			if err == nil {
+				_, err = tx.ParkActor(ctx, organization, state, app.ParkKept, f.admin, nil)
+			}
+			return err
+		}))
 	var verifier uuid.UUID
 	var recordedName string
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT verified_by,retained->>'legal_name' FROM parked_actor WHERE id=$1`, organization).

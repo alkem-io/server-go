@@ -337,7 +337,7 @@ design:PARK_ACTOR_SCRUB user self	user			owner@self	PARK_ACTOR_SCRUB	false
 retired:design:PARK_ACTOR_SCRUB organization owner									
 design:PARK_ACTOR_SCRUB guest self	guest			identity:self	PARK_ACTOR_SCRUB	false			
 design:PARK_ACTOR_SCRUB user by users admin	user			users-admin@platform	PARK_ACTOR_SCRUB	false			
-design:PARK_ACTOR_SCRUB organization by users admin	organization			users-admin@platform	PARK_ACTOR_SCRUB	false			
+retired:design:PARK_ACTOR_SCRUB organization by users admin									
 design:PARK_ACTOR_SCRUB guest by users admin	guest			users-admin@platform	PARK_ACTOR_SCRUB	false			
 design:FC-PL forum moderation	room			support@platform	DELETE_MESSAGE	false	forum.entity_type in (forum)		
 design:C-10 form responses READ by owning-space admins	post	form_response		admin@ancestors:space	READ	true	auth_source.response_readers in (admin,member) & root.visibility in (active,demo,inactive)		
