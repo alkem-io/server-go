@@ -410,3 +410,5 @@ design:self-leave/platform/settings-admin	platform			settings-admin@platform	SEL
 design:self-leave/platform/spaces-reader	platform			spaces-reader@platform	SELF_LEAVE	false			
 design:self-leave/platform/support	platform			support@platform	SELF_LEAVE	false			
 design:self-leave/platform/users-admin	platform			users-admin@platform	SELF_LEAVE	false			
+design:org-applicant/UPDATE	membership_request	membership_application		owner@applicant:user	UPDATE	true	auth_source.entity_type in (organization)		
+design:org-applicant/DELETE	membership_request	membership_application		owner@applicant:user	DELETE	true	auth_source.entity_type in (organization)		

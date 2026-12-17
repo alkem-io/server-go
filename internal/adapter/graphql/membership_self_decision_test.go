@@ -2,6 +2,7 @@ package graphql_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -257,6 +258,29 @@ func TestSupportCannotApproveOwnOrganizationApplication(t *testing.T) {
 	otherRequest := submitMembershipApplication(t, f, other, org)
 	require.Contains(t, membershipDecisionEvents(t, f, support, org, otherRequest), "approve")
 	require.Equal(t, "APPROVED", f.respond(t, support, otherRequest, "approve").RespondToRequest.Request.State)
+}
+
+// An applicant sees and takes the withdrawal of their own application to an organization as to a Space, through the
+// client's pending applications (legacy application.service.authorization.ts:43-60, #198).
+func TestApplicantWithdrawsOwnApplication(t *testing.T) {
+	f := newInviteFixture(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications"}`)
+	org := inviteOrganization(t, f.pool, f.admin, "Organization withdrawals")
+	for i, resource := range []uuid.UUID{org, f.space} {
+		applicant, _ := inviteUser(t, f.pool, fmt.Sprintf("Withdrawing applicant %d", i))
+		request := submitMembershipApplication(t, f, applicant, resource)
+		answer := f.do(t, applicant, clientPendingMemberships, nil)
+		require.Empty(t, answer.Errors)
+		var data struct {
+			Viewer struct {
+				PendingApplications []struct{ AvailableEvents []string }
+			}
+		}
+		require.NoError(t, json.Unmarshal(answer.Data, &data))
+		require.Len(t, data.Viewer.PendingApplications, 1)
+		require.Contains(t, data.Viewer.PendingApplications[0].AvailableEvents, "cancel")
+		require.Equal(t, "CANCELLED", f.respond(t, applicant, request, "cancel").RespondToRequest.Request.State)
+	}
 }
 
 func TestSupportCannotCancelOwnOrganizationInvitation(t *testing.T) {
