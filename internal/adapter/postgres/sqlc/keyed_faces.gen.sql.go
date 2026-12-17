@@ -783,7 +783,8 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  SELECT h.id,(h.stored_profile).* FROM faces h
  WHERE h.pr_c
 ), banner_metadata AS MATERIALIZED (
- -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot.
+ -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot. IS TRUE keeps
+ -- the banner targets a hashed lookup: a bare IN becomes a nested-loop semi-join that rescans the CTE for each profile.
  SELECT f.id,f.content_metadata FROM file f
  WHERE f.id=ANY(ARRAY(SELECT p.banner_file_id FROM profile_of p
   WHERE (p.id IN (SELECT m.id FROM meta_target m WHERE m.banner)) IS TRUE AND p.banner_file_id IS NOT NULL

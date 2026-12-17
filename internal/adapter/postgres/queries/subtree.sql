@@ -982,7 +982,8 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  SELECT h.id,(h.stored_profile).* FROM faces h
  WHERE h.pr_c
 ), banner_metadata AS MATERIALIZED (
- -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot.
+ -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot. IS TRUE keeps
+ -- the banner targets a hashed lookup: a bare IN becomes a nested-loop semi-join that rescans the CTE for each profile.
  SELECT f.id,f.content_metadata FROM file f
  WHERE f.id=ANY(ARRAY(SELECT p.banner_file_id FROM profile_of p
   WHERE (p.id IN (SELECT m.id FROM meta_target m WHERE m.banner)) IS TRUE AND p.banner_file_id IS NOT NULL
@@ -1786,7 +1787,8 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.ent
  CROSS JOIN LATERAL public.authz_evaluate(
   ARRAY[ROW(i.platform,'READ_USERS')::public.authz_demand],false) v(target,privilege,allowed,proofs)
 ), poll_actor AS MATERIALIZED (
- -- the polls whose voters are shown, one hashed set read once for the page's ballots
+ -- the polls whose voters are shown, one hashed set read once for the page's ballots (IS TRUE keeps it a hashed
+ -- lookup: a bare IN becomes a nested-loop semi-join that rescans the CTE for each ballot)
  SELECT DISTINCT b.actor_id AS id FROM poll_ballot b
  WHERE (SELECT allowed FROM poll_read_users) AND b.actor_id IS NOT NULL
   AND (b.owner IN (SELECT s.owner FROM poll_set s WHERE s.name='default'
@@ -2318,7 +2320,8 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  SELECT h.id,(h.stored_profile).* FROM faces h
  WHERE h.pr_c
 ), banner_metadata AS MATERIALIZED (
- -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot.
+ -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot. IS TRUE keeps
+ -- the banner targets a hashed lookup: a bare IN becomes a nested-loop semi-join that rescans the CTE for each profile.
  SELECT f.id,f.content_metadata FROM file f
  WHERE f.id=ANY(ARRAY(SELECT p.banner_file_id FROM profile_of p
   WHERE (p.id IN (SELECT m.id FROM meta_target m WHERE m.banner)) IS TRUE AND p.banner_file_id IS NOT NULL

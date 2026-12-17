@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -207,6 +209,15 @@ func TestPostStatementReadsByKeyAndLeavesTheSharedPlan(t *testing.T) {
 	shared := plan(sqlc.ReadSubtreePage, ", FORMAT JSON")
 	require.Equal(t, sharedStatementPlanNodes, strings.Count(strings.Join(shared, ""), `"Node Type"`),
 		"the shared statement has the reviewed generic plan node count")
+	// the poll page's three IS TRUE filters (polls, voter polls, banner targets) stay hashed lookups, read once
+	hashed := regexp.MustCompile(`\(ANY \((?:\w+\.)?(\w+) = \(hashed SubPlan \d+\)\.col1\)\) IS TRUE`).FindAllStringSubmatch(
+		strings.Join(plan(sqlc.ReadPollPage, ""), "\n"), -1)
+	columns := make([]string, len(hashed))
+	for i, match := range hashed {
+		columns[i] = match[1]
+	}
+	slices.Sort(columns)
+	require.Equal(t, []string{"id", "id", "owner"}, columns, "the poll page's membership filters are hashed subplans")
 }
 
 func TestRegistryRefusesUnsupportedPageReferenceSource(t *testing.T) {
