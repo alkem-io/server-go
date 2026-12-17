@@ -866,6 +866,33 @@ FROM public.authz_evaluate(ARRAY[ROW($1::uuid,'MOVE_TASK')::authz_demand,ROW($2:
 	require.Equal(t, done, retainedStage)
 }
 
+func TestTaskCardCreatorCommentsWithoutContributing(t *testing.T) {
+	t.Parallel()
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	ctx := t.Context()
+	var open uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT parent_id FROM entity WHERE id=$1`, f.publicBoard).Scan(&open))
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, f.member, open)
+	require.NoError(t, err)
+	f.space = open // the open Space takes the fixture phase and the posts
+	postControlsStage(t, f)
+	board, codes := postControlsCreate(t, f, f.admin, open, postControlsBlueprint("task_board", "Task board", map[string]any{}, nil))
+	require.Empty(t, codes)
+	card, codes := postControlsCreate(t, f, f.member, board, postControlsBlueprint("task", "Task card", map[string]any{}, nil))
+	require.Empty(t, codes)
+	// The creator leaves the open Space and keeps reading it, now without CONTRIBUTE: a contribution's creator still
+	// comments on it (callout.contribution.service.authorization.ts:241-257).
+	_, err = f.pool.Exec(ctx, `DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2`, f.member, open)
+	require.NoError(t, err)
+	var data struct {
+		Post struct{ Can struct{ Read, Comment bool } }
+	}
+	require.Empty(t, f.call(t, f.member, `query($id:UUID!){post(id:$id){room{id} can{read comment}}}`, map[string]any{"id": card}, &data))
+	require.True(t, data.Post.Can.Read)
+	require.True(t, data.Post.Can.Comment)
+}
+
 func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newDocumentFixture(t)
