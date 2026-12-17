@@ -386,26 +386,7 @@ func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 			require.NoError(t, err)
 
 			var deletes, revocations, loginRevocations atomic.Int32
-			const consentPath = "/admin/oauth2/auth/sessions/consent"
-			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case r.Method == http.MethodDelete && r.URL.Path == "/admin/identities/"+external.String():
-					deletes.Add(1)
-					w.WriteHeader(http.StatusNoContent)
-				case r.Method == http.MethodGet && r.URL.Path == consentPath && r.URL.Query().Get("subject") == external.String():
-					_, _ = fmt.Fprintf(w, `[{"consent_request":{"consent_request_id":%q}}]`, consent)
-				case r.Method == http.MethodDelete && r.URL.Path == consentPath &&
-					r.URL.Query().Get("consent_request_id") == strings.ReplaceAll(consent.String(), "-", ""):
-					revocations.Add(1)
-					w.WriteHeader(http.StatusNoContent)
-				case r.Method == http.MethodDelete && r.URL.Path == "/admin/oauth2/auth/sessions/login" && r.URL.Query().Get("subject") == external.String():
-					loginRevocations.Add(1)
-					w.WriteHeader(http.StatusNoContent)
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			t.Cleanup(provider.Close)
+			provider := lifecycleProvider(t, external, consent, &deletes, &revocations, &loginRevocations)
 			consumer := app.ActorLifecycleConsumer{
 				CoreServiceActor: f.coreActor, Repository: f.store,
 				Provider: kratos.NewClient(provider.URL, provider.URL), Hydra: hydra.NewClient(provider.URL, provider.URL),
@@ -454,6 +435,33 @@ func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 			}
 		})
 	}
+}
+
+// lifecycleProvider answers the provider calls of a parked actor's deletion: the identity delete, the consent
+// lookup and revocation, and the login session revocation, each counted.
+func lifecycleProvider(t *testing.T, external, consent uuid.UUID, deletes, revocations, loginRevocations *atomic.Int32) *httptest.Server {
+	t.Helper()
+	const consentPath = "/admin/oauth2/auth/sessions/consent"
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete && r.URL.Path == "/admin/identities/"+external.String():
+			deletes.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == consentPath && r.URL.Query().Get("subject") == external.String():
+			_, _ = fmt.Fprintf(w, `[{"consent_request":{"consent_request_id":%q}}]`, consent)
+		case r.Method == http.MethodDelete && r.URL.Path == consentPath &&
+			r.URL.Query().Get("consent_request_id") == strings.ReplaceAll(consent.String(), "-", ""):
+			revocations.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/admin/oauth2/auth/sessions/login" && r.URL.Query().Get("subject") == external.String():
+			loginRevocations.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(provider.Close)
+	return provider
 }
 
 func TestActorLifecycleDoesNotWriteForHostedAccountsOrStaleSelf(t *testing.T) {

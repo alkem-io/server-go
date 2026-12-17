@@ -212,7 +212,7 @@ func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
 	hydraAdmin := hydra.NewClient(admin, issuer)
 	redirectURI := origin + "/callback"
 	_, err = hydraAdmin.CreateClient(ctx, &app.HydraClient{
-		ClientID: "reset-fixture", ClientSecret: "reset-fixture-secret", Scope: "openid",
+		ClientID: "reset-fixture", ClientSecret: uuid.NewString(), Scope: "openid",
 		RedirectURIs: []string{redirectURI}, GrantTypes: []string{"authorization_code"}, ResponseTypes: []string{"code"},
 	})
 	require.NoError(t, err)
