@@ -3,11 +3,16 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	schemakind "github.com/santhosh-tekuri/jsonschema/v6/kind"
+
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 type creationAttribute struct {
@@ -72,7 +77,7 @@ func validateBlueprintCarriers(ctx context.Context, schemas *kind.Schemas, raw j
 				return domain.ErrInvalid
 			}
 			if err := validate(ns, name, attribute.Value); err != nil {
-				return invalidCarrier(attribute.Type, err)
+				return invalidCarrier("attribute value", err)
 			}
 		}
 	}
@@ -92,7 +97,7 @@ func validateCreationPostData(schemas *kind.Schemas, raw json.RawMessage) error 
 	}
 	if len(data.ResponseDefaults) > 0 && string(data.ResponseDefaults) != "null" {
 		if err := kind.ValidatePostResponseDefaults(schemas, data.Kind, data.ResponseDefaults); err != nil {
-			return invalidCarrier("response defaults", err)
+			return invalidResponseDefaults(err)
 		}
 	}
 	if len(data.ResponsePolicy) == 0 {
@@ -130,5 +135,16 @@ func validateCreationChoiceSets(schemas *kind.Schemas, choiceSets []creationChoi
 }
 
 func invalidCarrier(name string, err error) error {
-	return fmt.Errorf("%s: %w: %w", name, domain.ErrInvalid, err)
+	return logging.Diagnostic(name).Annotate(fmt.Errorf("%s: %w: %w", name, domain.ErrInvalid, err))
+}
+
+func invalidResponseDefaults(err error) error {
+	if validation, ok := errors.AsType[*jsonschema.ValidationError](err); ok {
+		for _, cause := range validation.Causes {
+			if limit, ok := cause.ErrorKind.(*schemakind.MaxLength); ok && len(cause.InstanceLocation) == 1 {
+				return &ValidationError{Message: fmt.Sprintf("response defaults %s may have at most %d characters", cause.InstanceLocation[0], limit.Want), Cause: err}
+			}
+		}
+	}
+	return invalidCarrier("response defaults", err)
 }

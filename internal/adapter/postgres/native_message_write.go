@@ -183,7 +183,7 @@ func (s *Store) writeScopeMessage(ctx context.Context, write func(context.Contex
 	}
 	for {
 		err := s.inTx(ctx, s.source, func(ctx context.Context, tx *pgscope.View) error {
-			return write(ctx, s.BindView(tx))
+			return s.BindView(tx).writeAccessChanges(ctx, write)
 		})
 		if s.view == nil && errors.Is(err, errMatrixMediaRetry) {
 			continue

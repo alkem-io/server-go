@@ -179,7 +179,7 @@ func (s *PostService) UpdatePollOptions(ctx context.Context, id uuid.UUID, input
 				return pollWriteChange{}, err
 			}
 		}
-		return pollWriteChange{changed: changed, affected: affected}, r.ReorderChoices(ctx, set, ids)
+		return pollWriteChange{changed: changed, affected: affected}, r.ReorderChoices(ctx, set, ids, nil)
 	})
 }
 

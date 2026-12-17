@@ -90,6 +90,7 @@ func (r *postCreationRepository) FirstOrder(ctx context.Context, parent uuid.UUI
 }
 
 func (r *postCreationRepository) ReaderAudience(ctx context.Context, id uuid.UUID, audience string) error {
+	r.t.recordAccessChange(accessSubtree, id)
 	if audience == "" {
 		return mapErr(r.t.q.ClearPostResponseReaderFact(ctx, id))
 	}

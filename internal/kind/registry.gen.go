@@ -38,6 +38,7 @@ var PostKinds = []PostKind{
 // AttributeTypes mirrors the seeded attribute_type rows.
 var AttributeTypes = []AttributeType{
 	{Namespace: "about", Name: "location.changed.v1", Kind: "outbox", Governs: "payload"},
+	{Namespace: "access", Name: "changed.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "activity", Name: "calendar.event.created.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "activity", Name: "callout.link.added.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "activity", Name: "discussion.comment.v1", Kind: "outbox", Governs: "payload"},

@@ -166,20 +166,18 @@ same transaction as the domain change. Core's relay polls unpublished rows and p
 each to the JetStream stream `ALKEMIO` on subject `alkemio.<kind>.<aggregate id>`, with the
 outbox id as the deduplication key (`internal/adapter/nats/jetstream.go`).
 
-Consumers are durable JetStream consumers grouped by capability. The registry binds each
-event kind to a capability and a handler; Core runs the consumers whose owner is `core`
+Core runs a durable JetStream consumer for each capability registered with owner `core`
 (`cmd/core/outbox.go`). They cover activity, notifications, invitation claims, actor
 lifecycle, the search projection, reindexing and contribution reporting. Failed deliveries
 retry on the configured backoff (`core.capability_consumer_backoff`) and are then
 dead-lettered.
 
-Two lighter uses share the same connection:
-
-- **Live signals.** Loss-tolerant signals are published on plain NATS subjects under
-  `live.` and are not stored in the stream. GraphQL subscriptions follow them, so an event
-  reaches only the pods with a subscriber (`internal/adapter/nats/live.go`).
-- **Document deletions.** Collaboration consumes `document.deleted.v1` events to close the
-  room of a deleted document (`internal/adapter/nats/collaboration.go`).
+- **Live signals.** GraphQL subscriptions follow transient signals on plain NATS subjects
+  under `live.`. Signals reach only pods with a subscriber (`internal/adapter/nats/live.go`).
+- **Document lifecycle.** Each Collaboration instance consumes `document.deleted.v1` and
+  `access.changed.v1` from JetStream to close deleted rooms and recheck live sessions
+  (`internal/adapter/nats/collaboration.go`). File replicas share one durable
+  `access.changed.v1` consumer to recheck WOPI tokens.
 
 ### Redis
 

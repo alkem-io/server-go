@@ -27,6 +27,7 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/session"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
@@ -37,6 +38,9 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 	pool := testkit.RegistryDatabase(t)
 	source := pgscope.New(pool)
 	store := postgres.NewStore(source, config.DefaultCorePolicy())
+	registry, err := postgres.LoadRegistryDeclarations(ctx, source, kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
 	alice, aliceSubject := convOtherActor(t, pool, "creator", "Room creator")
 	bob, bobSubject := convOtherActor(t, pool, "recipient", "Room recipient")
 	declining, _ := convOtherActor(t, pool, "declining", "Declining recipient")

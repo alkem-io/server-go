@@ -95,7 +95,7 @@ func (r membershipRoles) RevokeEntryDependents(ctx context.Context, actor, resou
 		deleted[i] = row.ID
 		changes.write(ctx, row.ActorID, row.ResourceID, row.Role, row.ResourceType)
 	}
-	return deleted, mapErr(changes.follow(ctx, r.q))
+	return deleted, mapErr(changes.follow(ctx, r.BoundStore))
 }
 
 func (r membershipRoles) OffererCanInvite(ctx context.Context, resource, offerer uuid.UUID) (bool, error) {

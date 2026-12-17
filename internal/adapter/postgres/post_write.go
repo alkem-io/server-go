@@ -88,6 +88,9 @@ func (r *postWriteRepository) Update(ctx context.Context, id uuid.UUID, input ap
 	if input.StoredDefaults == nil {
 		defaults = nil
 	}
+	if input.ContentKind != "" || input.CommentsEnabled != nil {
+		r.t.recordAccessChange(accessSubtree, id)
+	}
 	// PostgreSQL fires column-specific triggers based on the SET list, even when the value stays the same.
 	if input.ContentKind != "" || input.ChangeResponseKind {
 		if err := r.t.q.SetTemplatePostKinds(ctx, sqlc.SetTemplatePostKindsParams{ID: id, ChangeResponseKind: input.ChangeResponseKind,
@@ -147,6 +150,9 @@ func (r *postWriteRepository) SetPublisher(ctx context.Context, id uuid.UUID, pu
 
 func (r *postWriteRepository) ApplyStatus(ctx context.Context, id, actor uuid.UUID, status string) (bool, error) {
 	rows, err := r.t.q.ApplyPostStatus(ctx, sqlc.ApplyPostStatusParams{ID: id, Actor: actor, Status: status})
+	if rows != 0 {
+		r.t.recordAccessChange(accessSubtree, id)
+	}
 	return rows != 0, mapErr(err)
 }
 
@@ -191,6 +197,9 @@ func (r *postWriteRepository) Move(ctx context.Context, id, parent uuid.UUID, st
 		if err := r.t.q.MovePostParent(ctx, sqlc.MovePostParentParams{ID: id, Parent: parent}); err != nil {
 			return mapErr(err)
 		}
+	}
+	if reparent {
+		r.t.recordAccessChange(accessSubtree, id)
 	}
 	if err := r.t.q.MovePostPlacement(ctx, sqlc.MovePostPlacementParams{ID: id, Parent: parent, Stage: stage}); err != nil {
 		return mapErr(err)
@@ -253,6 +262,12 @@ func (r *postWriteRepository) Tombstone(ctx context.Context, nodes []app.PostRet
 			return domain.ErrConflict
 		}
 		return mapErr(err)
+	}
+	// The root tombstones still cover the retired descendants.
+	for _, node := range nodes {
+		if node.Depth == 0 {
+			r.t.recordAccessChange(accessSubtree, node.ID)
+		}
 	}
 	return mapErr(r.t.q.ClearRetiredPostChoices(ctx, ids))
 }

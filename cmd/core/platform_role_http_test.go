@@ -44,8 +44,11 @@ func TestSetPlatformRoleOverHTTP(t *testing.T) {
 		if len(codes) == 0 {
 			require.Equal(t, actor, data.SetPlatformRole)
 		}
-		// 15: A committed change includes the audit entry’s authorising-role read.
-		require.LessOrEqual(t, trace.sends, 15, "setPlatformRole %s held=%v", role, held)
+		budget := 15 // A committed change includes the audit entry’s authorising-role read.
+		if !held {
+			budget += 2 // Stamp and insert the access change on removal.
+		}
+		require.LessOrEqual(t, trace.sends, budget, "setPlatformRole %s held=%v", role, held)
 		return codes
 	}
 	const featurePrivilege = "FEATURE_ROLE_ASSIGN"
@@ -121,7 +124,13 @@ func TestSetPlatformRoleOverHTTP(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM credential WHERE actor_id=$1 AND resource_id=platform_id()
  AND role::text=$2)`, member, campaign).Scan(&preserved))
 	require.True(t, preserved)
+	var lastFact int64
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT COALESCE(max(id),0) FROM outbox`).Scan(&lastFact))
 	require.Empty(t, set(operator, member, campaign, false, featurePrivilege))
+	var scope string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload->>'scope' FROM outbox
+ WHERE kind='access.changed.v1' AND aggregate_id=$1 AND id>$2`, member, lastFact).Scan(&scope))
+	require.Equal(t, "actor", scope)
 	require.Equal(t, uuid.Nil, assignment())
 
 	var organization uuid.UUID

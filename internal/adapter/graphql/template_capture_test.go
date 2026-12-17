@@ -822,7 +822,7 @@ func TestTemplateCaptureDocumentRechecks(t *testing.T) {
 	_, err = f.pool.Exec(t.Context(), `DELETE FROM entity WHERE id=$1`, incomplete)
 	require.NoError(t, err)
 	refusedBetween("a document added to a captured post", "CONFLICT", -1, `INSERT INTO document(id,doc_type,role,content_version)
- SELECT create_entity_with_profile('document',$1,NULL,'Late default',NULL,NULL,$2,'richtext'),'richtext','response_default',1`, f.post, f.admin)
+ SELECT create_entity_with_profile('document',$1,NULL,'Late default',NULL,NULL,$2,'office_text'),'office_text','response_default',1`, f.post, f.admin)
 }
 
 // TestTemplateCaptureNeedsTheFileContainer: a Yjs document is copied only from bytes the File container

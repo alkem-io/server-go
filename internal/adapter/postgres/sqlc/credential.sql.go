@@ -260,13 +260,18 @@ func (q *Queries) RefreshSubspaceInviter(ctx context.Context, arg RefreshSubspac
 const RevokeCredentials = `-- name: RevokeCredentials :many
 WITH by_id AS (
  DELETE FROM credential WHERE id=ANY($1::uuid[])
- RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role
+ RETURNING id,actor_id,actor_type,resource_id,resource_type::text AS resource_type,role::text AS role
 ), by_source AS (
  DELETE FROM credential
  WHERE granted_via=$2::uuid AND NOT COALESCE(id=ANY($1::uuid[]),false)
- RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role
+ RETURNING id,actor_id,actor_type,resource_id,resource_type::text AS resource_type,role::text AS role
+), removed AS (
+ SELECT by_id.id, by_id.actor_id, by_id.actor_type, by_id.resource_id, by_id.resource_type, by_id.role,NULL::uuid AS offer_target FROM by_id
+ UNION ALL
+ SELECT by_source.id, by_source.actor_id, by_source.actor_type, by_source.resource_id, by_source.resource_type, by_source.role,offer.parent_id AS offer_target FROM by_source
+ LEFT JOIN entity offer ON offer.id=$2::uuid AND offer.entity_type='membership_request'
 )
-SELECT id, actor_id, resource_id, resource_type, role FROM by_id UNION ALL SELECT id, actor_id, resource_id, resource_type, role FROM by_source
+SELECT id,actor_id,resource_id,resource_type,role,offer_target,actor_type::text AS actor_type FROM removed
 `
 
 type RevokeCredentialsParams struct {
@@ -280,6 +285,8 @@ type RevokeCredentialsRow struct {
 	ResourceID   uuid.UUID
 	ResourceType string
 	Role         string
+	OfferTarget  *uuid.UUID
+	ActorType    string
 }
 
 func (q *Queries) RevokeCredentials(ctx context.Context, arg RevokeCredentialsParams) ([]RevokeCredentialsRow, error) {
@@ -297,6 +304,8 @@ func (q *Queries) RevokeCredentials(ctx context.Context, arg RevokeCredentialsPa
 			&i.ResourceID,
 			&i.ResourceType,
 			&i.Role,
+			&i.OfferTarget,
+			&i.ActorType,
 		); err != nil {
 			return nil, err
 		}
@@ -362,12 +371,14 @@ WITH pairs AS MATERIALIZED (
   AND child.parent_id=ANY($2::uuid[]) AND (c.expires_at IS NULL OR c.expires_at>now())
  ORDER BY c.actor_id,child.parent_id,c.expires_at DESC NULLS FIRST,c.created_at,c.id
 ), held AS MATERIALIZED (
- SELECT i.actor_id,i.resource_id,i.id,i.expires_at
+ SELECT i.actor_id,i.resource_id,i.id,i.expires_at,i.actor_type
  FROM credential i
  WHERE i.actor_id=ANY($1::uuid[]) AND i.role::public.authz_relation='inviter' AND i.resource_type='space'
   AND i.resource_id=ANY($2::uuid[])
 )
 SELECT pairs.actor_id::uuid AS actor_id,pairs.parent_id::uuid AS parent_id,
+ (admins.expires_at IS NOT NULL AND (held.expires_at IS NULL OR admins.expires_at<held.expires_at))::boolean AS shortens,
+ COALESCE(held.actor_type::text,'')::text AS inviter_type,
  COALESCE(held.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS inviter, -- the nil UUID when none is held
  (admins.actor_id IS NOT NULL)::boolean AS admin,admins.issued_by,admins.expires_at,admins.granted_via,
  (held.id IS NOT NULL AND held.expires_at IS DISTINCT FROM admins.expires_at)::boolean AS refresh
@@ -381,14 +392,16 @@ type SubspaceInviterChangesParams struct {
 }
 
 type SubspaceInviterChangesRow struct {
-	ActorID    uuid.UUID
-	ParentID   uuid.UUID
-	Inviter    uuid.UUID
-	Admin      bool
-	IssuedBy   *uuid.UUID
-	ExpiresAt  *time.Time
-	GrantedVia *uuid.UUID
-	Refresh    bool
+	ActorID     uuid.UUID
+	ParentID    uuid.UUID
+	Shortens    bool
+	InviterType string
+	Inviter     uuid.UUID
+	Admin       bool
+	IssuedBy    *uuid.UUID
+	ExpiresAt   *time.Time
+	GrantedVia  *uuid.UUID
+	Refresh     bool
 }
 
 // For each (actor, parent space): the inviter credential the actor holds on the parent, and whether the actor is admin of a
@@ -407,6 +420,8 @@ func (q *Queries) SubspaceInviterChanges(ctx context.Context, arg SubspaceInvite
 		if err := rows.Scan(
 			&i.ActorID,
 			&i.ParentID,
+			&i.Shortens,
+			&i.InviterType,
 			&i.Inviter,
 			&i.Admin,
 			&i.IssuedBy,

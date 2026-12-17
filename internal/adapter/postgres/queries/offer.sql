@@ -94,14 +94,27 @@ SELECT create_guest_graph('Guest','',sqlc.arg(deadline)::timestamptz)::uuid AS i
 -- name: LinkOfferGuestSession :exec
 UPDATE guest SET session_ref=sqlc.arg(handle)::text WHERE id=sqlc.arg(id)::uuid;
 
--- name: SweepOffers :exec
+-- name: SweepOffers :one
 WITH expired AS (
  DELETE FROM entity e USING membership_request r
  WHERE e.id=r.id AND r.kind='membership_offer'
    AND (r.state='cancelled' OR r.expires_at<=statement_timestamp())
- RETURNING e.id
+ RETURNING e.id,e.parent_id
+), removed AS (
+ DELETE FROM credential c USING expired
+ WHERE c.granted_via=expired.id
+ RETURNING c.actor_id,c.actor_type,c.resource_id<>expired.parent_id AS outside_target
+), deadlines AS (
+ SELECT actor_id,actor_type FROM credential
+ WHERE expires_at>sqlc.narg(previous)::timestamptz AND expires_at<=statement_timestamp()
+ UNION ALL
+ SELECT id,'guest'::authz_entity_type FROM guest
+ WHERE expires_at>sqlc.narg(previous)::timestamptz AND expires_at<=statement_timestamp()
 )
-DELETE FROM credential WHERE granted_via IN (SELECT id FROM expired);
+SELECT statement_timestamp()::timestamptz AS swept_at,
+ ARRAY(SELECT DISTINCT parent_id FROM expired)::uuid[] AS targets,
+ ARRAY(SELECT actor_id FROM deadlines UNION SELECT actor_id FROM removed WHERE outside_target)::uuid[] AS actors,
+ ARRAY(SELECT actor_type::text FROM removed UNION SELECT actor_type::text FROM deadlines)::text[] AS holder_types;
 
 -- name: ListLiveOffers :many
 SELECT r.id,e.created_by AS issuer,e.created_at,r.roles[1]::text AS role,r.expires_at

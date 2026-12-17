@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -221,7 +222,14 @@ func TestAdminSpaceMovePreservesSpineAndHosting(t *testing.T) {
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT parent_id FROM entity WHERE id=$1`, child).Scan(&parent))
 		require.Equal(t, f.space, parent)
 	}
-	require.Empty(t, run(target))
+	const moveWithMessage = `mutation($id:UUID!,$parent:UUID!,$message:String!){moveSpace(id:$id,parent:$parent,autoInvite:true,message:$message){id url}}`
+	moveArgs := map[string]any{"id": child, "parent": target, "message": strings.Repeat("é", 501)}
+	require.Equal(t, []string{"VALIDATION"}, f.call(t, f.admin, moveWithMessage, moveArgs, &result))
+	var beforeParent uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT parent_id FROM entity WHERE id=$1`, child).Scan(&beforeParent))
+	require.Equal(t, f.space, beforeParent)
+	moveArgs["message"] = strings.Repeat("é", 500)
+	require.Empty(t, f.call(t, f.admin, moveWithMessage, moveArgs, &result))
 	require.Equal(t, child, result.MoveSpace.ID)
 	var requestState string
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT r.state,(SELECT count(*) FROM credential c

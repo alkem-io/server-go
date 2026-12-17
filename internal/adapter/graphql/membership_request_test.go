@@ -212,3 +212,48 @@ func TestRequestsHideUnfacedResources(t *testing.T) {
 	total, edges = count()
 	require.Equal(t, []int{0, 0}, []int{total, edges}, "decided before the count and the page")
 }
+
+func TestRequestsPageDefaultStates(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	org := inviteOrganization(t, f.pool, f.admin, "Requesting organization")
+	for role, resource := range map[string]uuid.UUID{"member": f.space, "associate": org} {
+		t.Run(role, func(t *testing.T) {
+			var visible []uuid.UUID
+			for kind, paths := range map[string][][]string{
+				"membership_application": {{"new"}, {"new", "approving"}, {"new", "approving", "approved"}, {"new", "rejected"},
+					{"new", "rejected", "archived"}, {"new", "cancelled"}},
+				"membership_invitation": {{"invited"}, {"invited", "accepting"}, {"invited", "accepting", "accepted"}, {"invited", "rejected"},
+					{"invited", "rejected", "archived"}, {"invited", "cancelled"}},
+			} {
+				for _, path := range paths {
+					state := path[len(path)-1]
+					actor, _ := inviteUser(t, f.pool, "Actor "+state)
+					id := uuid.New()
+					_, err := f.pool.Exec(t.Context(), `SELECT create_membership_request($1,$2,$3,$4,NULL,
+ ARRAY[$5]::authz_credential_role[],NULL,NULL,NULL,$4,now(),NULL,CASE WHEN $3::authz_entity_kind='membership_invitation' THEN false END)`,
+						id, resource, kind, actor, role)
+					require.NoError(t, err)
+					for _, step := range path[1:] {
+						_, err = f.pool.Exec(t.Context(), `WITH changed AS (UPDATE membership_request SET state=$2 WHERE id=$1 RETURNING id)
+ UPDATE entity_fact SET value=ROW('string',NULL,NULL,$2)::authz_scalar WHERE entity_id IN (SELECT id FROM changed) AND fact_id='lifecycle_state'`, id, step)
+						require.NoError(t, err)
+					}
+					if state != "archived" && state != "cancelled" {
+						visible = append(visible, id)
+					}
+				}
+			}
+			answer := f.do(t, f.admin, requestsPageQuery, map[string]any{"resource": resource})
+			require.Empty(t, answer.Errors)
+			var data requestsPage
+			require.NoError(t, json.Unmarshal(answer.Data, &data))
+			require.Equal(t, len(visible), *data.Requests.TotalCount)
+			got := make([]uuid.UUID, 0, len(data.Requests.Edges))
+			for _, edge := range data.Requests.Edges {
+				got = append(got, edge.Node.ID)
+			}
+			require.ElementsMatch(t, visible, got)
+		})
+	}
+}

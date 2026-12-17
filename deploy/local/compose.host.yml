@@ -58,6 +58,7 @@ services:
 
   file:
     depends_on: !override
+      nats: { condition: service_healthy }
       core-config: { condition: service_completed_successfully }
       core-migrate: { condition: service_completed_successfully }
     environment:

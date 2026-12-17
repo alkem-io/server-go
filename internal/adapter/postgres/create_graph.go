@@ -24,7 +24,7 @@ func (s *Store) WithCreation(ctx context.Context, fn func(context.Context, app.C
 		if err := fn(ctx, &graphCreationTx{&transaction{BoundStore: bound}}); err != nil {
 			return err
 		}
-		return mapErr(bound.subspaceAdmins.follow(ctx, bound.q))
+		return mapErr(bound.subspaceAdmins.follow(ctx, bound))
 	})
 }
 

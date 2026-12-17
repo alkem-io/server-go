@@ -21,5 +21,6 @@ func (r spaceWrites) TransferParent(ctx context.Context, id, source, target uuid
 	if err == nil && n != 1 {
 		return domain.ErrConflict
 	}
+	r.recordAccessChange(accessSubtree, id)
 	return mapErr(err)
 }

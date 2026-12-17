@@ -112,8 +112,7 @@ func (s *Store) ReadViewerCredentials(ctx context.Context, actor uuid.UUID) (app
 // targets it lists with their live roles and earliest grant, or their authorized count.
 func (s *Store) ReadActorPlatformFields(ctx context.Context, actors []uuid.UUID, fields, targetFields []string) (map[uuid.UUID]map[string]*app.PlatformField, error) {
 	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ActorPlatformFieldRowsRow, error) {
-		return bound.q.ActorPlatformFieldRows(ctx, sqlc.ActorPlatformFieldRowsParams{Actors: actors, Fields: fields, TargetFields: targetFields,
-			SignedOut: app.ActorFrom(ctx).Anonymous})
+		return bound.q.ActorPlatformFieldRows(ctx, sqlc.ActorPlatformFieldRowsParams{Actors: actors, Fields: fields, TargetFields: targetFields})
 	})
 	if err != nil {
 		return nil, mapErr(err)

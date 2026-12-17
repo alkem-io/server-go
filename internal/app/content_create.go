@@ -12,11 +12,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
 	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 // PostFactoryTx is implemented by both bound transaction views used to construct posts.
@@ -316,7 +318,7 @@ func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, sou
 	if err != nil {
 		return nil, err
 	}
-	post, audience, err := newPost(r.Schemas(), in.Publish, parent, body, data, order)
+	post, audience, err := newPost(r.Schemas(), in.Publish, parent, body, data, order, source != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -332,7 +334,7 @@ func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, sou
 	if err := writePostRoot(ctx, tx.Graph(), entity, stage, post, declaration.HasRoom && parent.AuthoringScope == nil); err != nil {
 		return nil, err
 	}
-	docs, err := writePostDocuments(ctx, tx, documents, entity.ID, post.Kind, plan, source, in, profile.Name)
+	docs, err := writePostDocuments(ctx, tx, documents, entity.ID, post, plan, source, in, profile.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -519,7 +521,7 @@ func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePo
 	return body, plan, decl, err
 }
 
-func newPost(schemas *kind.Schemas, publish *bool, parent *PostCreationParent, body postBlueprint, data creationPostData, order int32) (SpaceBodyPost, *string, error) {
+func newPost(schemas *kind.Schemas, publish *bool, parent *PostCreationParent, body postBlueprint, data creationPostData, order int32, copied bool) (SpaceBodyPost, *string, error) {
 	node := body.Nodes[0]
 	post := SpaceBodyPost{
 		Kind: data.Kind, SortOrder: order, Settings: node.Data.Settings, ResponseKind: node.Data.ResponseKind,
@@ -529,14 +531,14 @@ func newPost(schemas *kind.Schemas, publish *bool, parent *PostCreationParent, b
 	}
 	if response := kind.PostFixedResponse(post.Kind); response != "" {
 		if post.ResponseKind != nil && *post.ResponseKind != response {
-			return post, nil, domain.ErrInvalid
+			return post, nil, logging.Diagnostic("response kind does not match the fixed kind for the post framing").Wrap(domain.ErrInvalid)
 		}
 		post.ResponseKind = &response
 	}
 	if err := normalizeNewPost(schemas, &post); err != nil {
 		return post, nil, err
 	}
-	audience, policy, err := splitResponseAudience(post.Kind, post.ResponsePolicy)
+	audience, policy, err := splitResponseAudience(post.Kind, post.ResponsePolicy, copied && post.Kind == "form")
 	if err != nil {
 		return post, nil, err
 	}
@@ -629,7 +631,7 @@ func stageForPost(ctx context.Context, tx PostFactoryTx, parent uuid.UUID, selec
 	}
 	stage := postStageChoice(stages, selected)
 	if stage == nil {
-		return nil, domain.ErrInvalid
+		return nil, logging.Diagnostic("post stage is outside the destination stage set").Wrap(domain.ErrInvalid)
 	}
 	if creating {
 		var settings struct {
@@ -727,7 +729,7 @@ func responseCapacity(ctx context.Context, r PostCreationRepository, parentID, a
 	return nil
 }
 
-func splitResponseAudience(postKind string, raw json.RawMessage) (*string, json.RawMessage, error) {
+func splitResponseAudience(postKind string, raw json.RawMessage, openForm bool) (*string, json.RawMessage, error) {
 	var policy map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &policy); err != nil {
 		return nil, nil, err
@@ -748,6 +750,9 @@ func splitResponseAudience(postKind string, raw json.RawMessage) (*string, json.
 		return nil, nil, domain.ErrInvalid
 	}
 	delete(policy, "read")
+	if openForm {
+		policy["accept_new"] = json.RawMessage("true")
+	}
 	stored, err := json.Marshal(policy)
 	return &audience, stored, err
 }
@@ -1103,7 +1108,7 @@ func validatePollBlueprint(schemas *kind.Schemas, set postBlueprintChoiceSet) er
 	return nil
 }
 
-func writePostDocuments(ctx context.Context, tx Transaction, service *DocumentService, post uuid.UUID, postKind string, plan CopyPlan,
+func writePostDocuments(ctx context.Context, tx Transaction, service *DocumentService, post uuid.UUID, body SpaceBodyPost, plan CopyPlan,
 	source *PostTemplateSource, in CreatePostInput, name string) ([]domain.ReceiptDocument, error) {
 	if in.board != nil {
 		input := CreateDocumentInput{Parent: post, DisplayName: &name, DocType: "excalidraw", Role: "content"}
@@ -1123,9 +1128,20 @@ func writePostDocuments(ctx context.Context, tx Transaction, service *DocumentSe
 		}
 		return []domain.ReceiptDocument{{ID: id, Engine: engineYjs, DocType: input.DocType}}, nil
 	}
-	needsContent := kind.PostContentProjection(postKind) == kind.ContentDocument
+	needsContent := kind.PostContentProjection(body.Kind) == kind.ContentDocument
 	if source != nil && source.HasDocuments {
-		return nil, copyPostDocumentSlots(ctx, tx, service, source, post, postKind)
+		policy := PostDocumentPolicy{}
+		if body.ResponseKind != nil {
+			policy.ResponseKind = *body.ResponseKind
+		}
+		if err := json.Unmarshal(body.ResponsePolicy, &policy); err != nil {
+			return nil, err
+		}
+		slots, err := tx.Documents().PostDocumentSlots(ctx, source.ID, PostDocumentContent, PostDocumentResponseDefault)
+		if err != nil {
+			return nil, err
+		}
+		return nil, copyPostDocumentSlots(ctx, tx, service, source, post, slots, policy, needsContent)
 	}
 	if len(plan.Nodes) > 1 {
 		return nil, writePostBlueprintDocuments(ctx, tx, service, post, plan, needsContent)
@@ -1184,20 +1200,21 @@ func writePostBlueprintDocuments(ctx context.Context, tx Transaction, service *D
 	return nil
 }
 
-func copyPostDocumentSlots(ctx context.Context, tx Transaction, service *DocumentService, source *PostTemplateSource, post uuid.UUID, postKind string) error {
-	if service == nil {
-		return domain.ErrUnavailable
-	}
-	slots, err := tx.Documents().PostDocumentSlots(ctx, source.ID, PostDocumentContent, PostDocumentResponseDefault)
-	if err != nil {
-		return err
-	}
-	if kind.PostContentProjection(postKind) == kind.ContentDocument && !slices.ContainsFunc(slots, func(slot PostDocumentSlot) bool {
+func copyPostDocumentSlots(ctx context.Context, tx Transaction, service *DocumentService, source *PostTemplateSource, post uuid.UUID, slots []PostDocumentSlot, policy PostDocumentPolicy, needsContent bool) error {
+	if needsContent && !slices.ContainsFunc(slots, func(slot PostDocumentSlot) bool {
 		return slot.Role == PostDocumentContent
 	}) {
 		return ErrTemplateNotReady
 	}
 	for _, slot := range slots {
+		if slot.Role == PostDocumentResponseDefault && !policy.AdmitsResponseDefault(slot.DocType) {
+			logging.Logger(ctx).Info("Template response default skipped: the copied post does not accept its type",
+				zap.String("post", post.String()), zap.String("docType", slot.DocType))
+			continue
+		}
+		if service == nil {
+			return domain.ErrUnavailable
+		}
 		title, observed := source.blankOffice[slot.ID]
 		if _, office := officeBlank[slot.DocType]; observed && office && slot.Role == PostDocumentContent {
 			if _, err := service.CreateInTx(ctx, tx, CreateDocumentInput{Parent: post, Role: string(slot.Role),

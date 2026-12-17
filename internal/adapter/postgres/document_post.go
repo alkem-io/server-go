@@ -29,6 +29,7 @@ func (r documentWrites) AdoptDraft(ctx context.Context, draft, post, space uuid.
 	if err != nil {
 		return false, mapErr(err)
 	}
+	r.recordAccessChange(accessSubtree, draft)
 	if origin != "" && role == app.PostDocumentContent {
 		return true, r.Enqueue(ctx, []kind.OutboxEvent{app.ContributionFact(ctx, kind.OfficeCreated, draft, origin)})
 	}

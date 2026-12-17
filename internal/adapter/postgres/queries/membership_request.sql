@@ -350,7 +350,9 @@ WHERE message_budget_usage.used+EXCLUDED.used<=sqlc.arg(budget_limit)::bigint;
 -- so every state served is a RequestState value.
 WITH candidates AS MATERIALIZED (
  SELECT r.id,re.created_at,re.parent_id AS resource FROM membership_request r JOIN entity re ON re.id=r.id
- WHERE r.kind<>'membership_offer' AND (sqlc.narg(state)::text IS NULL OR r.state=sqlc.narg(state)::text)
+ WHERE r.kind<>'membership_offer'
+  AND CASE WHEN sqlc.narg(state)::text IS NULL THEN r.state NOT IN ('archived','cancelled')
+           ELSE r.state=sqlc.narg(state)::text END
   AND (re.parent_id=sqlc.narg(resource)::uuid OR r.actor_id=sqlc.narg(actor)::uuid)
 ), allowed AS MATERIALIZED (
  SELECT d.target,d.privilege FROM authz_evaluate(ARRAY(

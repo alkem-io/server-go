@@ -2,6 +2,7 @@ package scope
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -129,4 +130,12 @@ func (u Unbound) LegacyFileByID(ctx context.Context, id uuid.UUID) (sqlc.File, e
 
 func (u Unbound) LegacyBlobByHash(ctx context.Context, hash []byte) (sqlc.LegacyBlobByHashRow, error) {
 	return u.q.LegacyBlobByHash(ctx, hash)
+}
+
+func (u Unbound) SnapshotWOPIAccessTokens(ctx context.Context, now time.Time) ([]sqlc.SnapshotWOPIAccessTokensRow, error) {
+	return u.q.SnapshotWOPIAccessTokens(ctx, now)
+}
+
+func (u Unbound) DeleteWOPIAccessTokens(ctx context.Context, ids []uuid.UUID) error {
+	return u.q.DeleteWOPIAccessTokens(ctx, ids)
 }

@@ -29,7 +29,7 @@ NULL,NULL,$1,p_detail=>'{"kind":"post"}')`, actor.UserID).Scan(&template))
 	require.NoError(t, pool.QueryRow(ctx, `SELECT create_entity_with_profile('post',$1,NULL,'Form body',
 NULL,NULL,$2,p_detail=>'{"content_kind":"form","response_policy":{"accept_new":true}}')`, template, actor.UserID).Scan(&body))
 
-	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
+	store := registeredStore(t, pgscope.New(pool))
 	for _, sample := range []struct{ stored, exported string }{{"", "own"}, {"admin", "admins"}, {"member", "all"}} {
 		want := map[string]any{"accept_new": true, "read": sample.exported}
 		require.NoError(t, store.WithTx(ctx, func(ctx context.Context, tx app.Transaction) error {

@@ -468,7 +468,7 @@ func applyTemplateChoices(ctx context.Context, tx Transaction, id uuid.UUID, pla
 		}
 		order[i] = edit.ID
 	}
-	return stages.ReorderChoices(ctx, plan.set, order)
+	return stages.ReorderChoices(ctx, plan.set, order, nil)
 }
 
 type TemplateMetadataUpdate struct {

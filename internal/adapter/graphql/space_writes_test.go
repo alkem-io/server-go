@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -147,7 +148,7 @@ func newSpaceWritesFixture(t *testing.T) *spaceWritesFixture {
 	f.writes = &app.SpaceWriteService{Tx: store}
 	boot := &app.BootService{Reader: reader, Repository: store}
 	svc := &app.Services{Subtree: reader, Boot: boot, ActivityRead: &app.ActivityRead{Repo: store, Reader: reader}, SpaceWrites: f.writes, References: &app.ReferenceService{Tx: store},
-		Post:        &app.PostService{Repository: store, Boot: boot},
+		Post:        &app.PostService{Repository: store, Boot: boot, Tx: store, Schemas: registry.Schemas},
 		SpaceTags:   store,
 		SpaceEvents: &app.SpaceEvents{Repo: store, Reader: reader},
 		Membership:  &app.MembershipService{Repository: store, Repo: store, Reader: store, Boot: boot},
@@ -521,4 +522,28 @@ func TestDashboardActivityFiltersSelectedSpaceByRole(t *testing.T) {
 	var page struct{ Edges []json.RawMessage }
 	require.NoError(t, json.Unmarshal(response.Data["spaceActivity"], &page))
 	require.Len(t, page.Edges, 1)
+}
+
+func TestUpdateSubspaceHandleLengthOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newSpaceWritesFixture(t)
+	legacy := strings.Repeat("x", 29)
+	_, err := f.pool.Exec(t.Context(), `UPDATE entity SET handle=$2 WHERE id=$1`, f.first, legacy)
+	require.NoError(t, err)
+
+	const edit = `mutation($id:UUID!,$handle:String,$about:UpdateAboutInput){updateSpace(id:$id,handle:$handle,about:$about){handle}}`
+	in := map[string]any{"id": f.first, "about": map[string]any{"displayName": "Edited legacy subspace"}}
+	require.Empty(t, f.do(t, f.subAdmin, edit, in).Errors)
+	in["handle"] = legacy
+	require.Empty(t, f.do(t, f.subAdmin, edit, in).Errors, "resending the stored handle leaves it eligible for other edits")
+	in["about"] = map[string]any{"displayName": "Refused name"}
+	for _, handle := range []string{"dd", strings.Repeat("a", 29)} {
+		in["handle"] = handle
+		f.refused(t, f.do(t, f.subAdmin, edit, in), "VALIDATION")
+		require.Equal(t, legacy, f.value(t, `SELECT handle FROM entity WHERE id=$1`, f.first))
+		require.Equal(t, "Edited legacy subspace", f.value(t, `SELECT display_name FROM profile WHERE entity_id=$1`, f.first))
+	}
+	in["handle"] = strings.Repeat("b", 28)
+	require.Empty(t, f.do(t, f.subAdmin, edit, in).Errors)
+	require.Equal(t, in["handle"], f.value(t, `SELECT handle FROM entity WHERE id=$1`, f.first))
 }

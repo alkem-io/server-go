@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -84,6 +85,13 @@ type SpaceUpdate struct {
 	Core    json.RawMessage
 }
 
+func checkSubspaceHandle(handle *string, changingSubspace bool) error {
+	if changingSubspace && handle != nil && (len(*handle) < 3 || len(*handle) > 28) {
+		return &ValidationError{Message: "a subspace handle must have 3 to 28 characters", Cause: domain.ErrInvalid}
+	}
+	return nil
+}
+
 // UpdateSpace edits a space under UPDATE (legacy updateSpace/updateSpaceSettings); a handle also needs the type's
 // handle_rename_requires (UPDATE_NAMEID), each attribute its declared write privilege. A display-name change renames
 // the space's content rooms in the same transaction (in the adapter).
@@ -116,8 +124,10 @@ func (s *SpaceWriteService) UpdateSpace(ctx context.Context, in UpdateSpaceInput
 			return err
 		}
 		privileges := append([]string{privilegeUpdate}, declared...)
+		var changingSubspace bool
 		if in.Handle != nil {
-			required, err := repo.HandleRenameRequires(ctx, in.ID)
+			var required []string
+			required, changingSubspace, err = repo.SpaceHandleChange(ctx, in.ID, *in.Handle)
 			if err != nil {
 				return err
 			}
@@ -126,8 +136,11 @@ func (s *SpaceWriteService) UpdateSpace(ctx context.Context, in UpdateSpaceInput
 		if err := requireDemands(ctx, repo, in.ID, privileges...); err != nil {
 			return err
 		}
+		if err := checkSubspaceHandle(in.Handle, changingSubspace); err != nil {
+			return err
+		}
 		if settings != nil {
-			if err := update.settings(tx.Attributes().Schemas(), settings); err != nil {
+			if err := update.settings(ctx, tx, in.ID, settings); err != nil {
 				return err
 			}
 		}
@@ -152,9 +165,9 @@ func writeSpaceContentUpdate(ctx context.Context, tx Transaction, id uuid.UUID, 
 	return tx.Enqueue(ctx, events)
 }
 
-// settings refuses system-owned keys, then normalizes the supplied core keys, which the write merges over the stored
-// value per key (legacy merges per field), and carries the facts.
-func (u *SpaceUpdate) settings(schemas *kind.Schemas, settings *SpaceSettings) error {
+// settings validates the patch and writes a direct subspace-sidebar edit to the first phase.
+func (u *SpaceUpdate) settings(ctx context.Context, tx Transaction, owner uuid.UUID, settings *SpaceSettings) error {
+	schemas := tx.Attributes().Schemas()
 	if readOnly := slices.DeleteFunc(schemas.ReadOnly("core", "space_settings"), func(k string) bool { return settings.Core[k] == nil }); len(readOnly) > 0 {
 		return fmt.Errorf("settings %v are system-owned: %w", readOnly, domain.ErrInvalid)
 	}
@@ -166,5 +179,21 @@ func (u *SpaceUpdate) settings(schemas *kind.Schemas, settings *SpaceSettings) e
 		return fmt.Errorf("settings: %w: %w", domain.ErrInvalid, err)
 	}
 	u.Facts = settings.Facts
-	return nil
+	sidebar := settings.Core["subspace_sidebar"]
+	if sidebar == nil {
+		return nil
+	}
+	stages := tx.Stages()
+	set, err := stages.StageSet(ctx, &owner, nil)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil || !set.Subspace {
+		return err
+	}
+	phases, err := stages.Choices(ctx, set.ID)
+	if err != nil || len(phases) == 0 {
+		return err
+	}
+	return stages.PatchStage(ctx, phases[0].ID, nil, nil, fmt.Appendf(nil, `{"sidebar":%s}`, sidebar))
 }

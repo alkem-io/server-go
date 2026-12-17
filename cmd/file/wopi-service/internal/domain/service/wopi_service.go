@@ -188,7 +188,7 @@ func (s *WOPIService) PutFile(ctx context.Context, token *model.AccessToken, loc
 		}
 	}
 
-	result, err := s.fileSvc.WriteFile(ctx, token.FileID, content)
+	result, err := s.fileSvc.WriteFile(port.WithSaver(ctx, token.ActorID), token.FileID, content)
 	if err != nil {
 		return nil, fmt.Errorf("write file: %w: %w", ErrFileWrite, err)
 	}

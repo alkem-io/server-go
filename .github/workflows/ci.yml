@@ -583,6 +583,9 @@ jobs:
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start NATS with JetStream
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash .github/ci/sidecar.sh nats mirror.gcr.io/library/nats:2.11-alpine -js
       - name: Start native PostgreSQL
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/native-postgres.sh alkemio_test

@@ -24,10 +24,7 @@ WITH extra AS MATERIALIZED (
 ), asked AS MATERIALIZED (
  SELECT s.id AS actor,s.name AS field,f.privilege,CASE WHEN f.field=ANY(c.platform_read_fields) THEN platform_id() ELSE s.id END AS gate,
   CASE WHEN r.control IS DISTINCT FROM 'no_requirement' THEN COALESCE(r.privilege,'READ') END AS target_privilege,
-  -- never asked for a signed-out caller: no rule gives the anonymous actor READ_ACTOR_ACCOUNT on a user or organization
-  -- (only held roles and the READ_USER_PII and UPDATE implications reach it, and it holds no credential); a rule that
-  -- does must drop this skip
-  CASE WHEN s.name='hosted' AND NOT $4::boolean THEN (SELECT p.privilege
+  CASE WHEN s.name='hosted' THEN (SELECT p.privilege
    FROM unnest(c.read_field_privileges) p(field,privilege) WHERE p.field='account') END AS account_privilege
  FROM subjects s JOIN entity a ON a.id=s.id JOIN entity_type_config c ON c.entity_type=a.entity_type
  CROSS JOIN LATERAL unnest(c.read_field_privileges) f(field,privilege)
@@ -106,7 +103,6 @@ type ActorPlatformFieldRowsParams struct {
 	Fields       []string
 	Actors       []uuid.UUID
 	TargetFields []string
-	SignedOut    bool
 }
 
 type ActorPlatformFieldRowsRow struct {
@@ -126,17 +122,12 @@ type ActorPlatformFieldRowsRow struct {
 // the field's declared reference privilege (READ when none is declared, the count's associates; none when the declared
 // control is no_requirement, the targets' own faces answering). target_fields ride the same statement for the actors the
 // organizations and associate lists name. A detail field lists its values, not targets. hosted lists the
-// actor's account's root spaces, and its agents, packs and hubs by discovery scope: public for everyone,
+// actor's account's root spaces and its agents, packs and hubs by discovery scope for signed-in viewers:
 // own_organization when the caller is the host or its associate, admin or owner (library_catalogue.sql), every hub for
 // a registered user (not a guest or signed-out caller), and every one for a caller who may read the actor's account
 // (its account read field's privilege), as that account lists them.
 func (q *Queries) ActorPlatformFieldRows(ctx context.Context, arg ActorPlatformFieldRowsParams) ([]ActorPlatformFieldRowsRow, error) {
-	rows, err := q.db.Query(ctx, ActorPlatformFieldRows,
-		arg.Fields,
-		arg.Actors,
-		arg.TargetFields,
-		arg.SignedOut,
-	)
+	rows, err := q.db.Query(ctx, ActorPlatformFieldRows, arg.Fields, arg.Actors, arg.TargetFields)
 	if err != nil {
 		return nil, err
 	}

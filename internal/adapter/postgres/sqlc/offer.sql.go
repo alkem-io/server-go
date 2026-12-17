@@ -330,19 +330,46 @@ func (q *Queries) OfferedRoleAdmission(ctx context.Context, arg OfferedRoleAdmis
 	return i, err
 }
 
-const SweepOffers = `-- name: SweepOffers :exec
+const SweepOffers = `-- name: SweepOffers :one
 WITH expired AS (
  DELETE FROM entity e USING membership_request r
  WHERE e.id=r.id AND r.kind='membership_offer'
    AND (r.state='cancelled' OR r.expires_at<=statement_timestamp())
- RETURNING e.id
+ RETURNING e.id,e.parent_id
+), removed AS (
+ DELETE FROM credential c USING expired
+ WHERE c.granted_via=expired.id
+ RETURNING c.actor_id,c.actor_type,c.resource_id<>expired.parent_id AS outside_target
+), deadlines AS (
+ SELECT actor_id,actor_type FROM credential
+ WHERE expires_at>$1::timestamptz AND expires_at<=statement_timestamp()
+ UNION ALL
+ SELECT id,'guest'::authz_entity_type FROM guest
+ WHERE expires_at>$1::timestamptz AND expires_at<=statement_timestamp()
 )
-DELETE FROM credential WHERE granted_via IN (SELECT id FROM expired)
+SELECT statement_timestamp()::timestamptz AS swept_at,
+ ARRAY(SELECT DISTINCT parent_id FROM expired)::uuid[] AS targets,
+ ARRAY(SELECT actor_id FROM deadlines UNION SELECT actor_id FROM removed WHERE outside_target)::uuid[] AS actors,
+ ARRAY(SELECT actor_type::text FROM removed UNION SELECT actor_type::text FROM deadlines)::text[] AS holder_types
 `
 
-func (q *Queries) SweepOffers(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, SweepOffers)
-	return err
+type SweepOffersRow struct {
+	SweptAt     time.Time
+	Targets     []uuid.UUID
+	Actors      []uuid.UUID
+	HolderTypes []string
+}
+
+func (q *Queries) SweepOffers(ctx context.Context, previous *time.Time) (SweepOffersRow, error) {
+	row := q.db.QueryRow(ctx, SweepOffers, previous)
+	var i SweepOffersRow
+	err := row.Scan(
+		&i.SweptAt,
+		&i.Targets,
+		&i.Actors,
+		&i.HolderTypes,
+	)
+	return i, err
 }
 
 const UpgradeOfferGuest = `-- name: UpgradeOfferGuest :one

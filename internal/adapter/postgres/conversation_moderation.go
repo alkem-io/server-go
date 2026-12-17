@@ -141,6 +141,7 @@ func (s *BoundStore) removeConversationParticipant(ctx context.Context, in app.C
 	if err := s.clearConversationMute(ctx, in.Room, in.Target); err != nil {
 		return err
 	}
+	s.recordAccessChange(accessActor, in.Target)
 	return s.recordConversationMembership(ctx, in.Room, in.Target, membership)
 }
 
@@ -244,6 +245,9 @@ func (s *BoundStore) setConversationRole(ctx context.Context, room, target uuid.
 	if err := s.q.GrantConversationRole(ctx, sqlc.GrantConversationRoleParams{RoomID: room, Target: target, Role: next}); err != nil {
 		return err
 	}
-	_, err := s.q.RevokeConversationRole(ctx, sqlc.RevokeConversationRoleParams{RoomID: room, Target: target, Role: previous})
+	removed, err := s.q.RevokeConversationRole(ctx, sqlc.RevokeConversationRoleParams{RoomID: room, Target: target, Role: previous})
+	if removed != 0 {
+		s.recordAccessChange(accessActor, target)
+	}
 	return err
 }

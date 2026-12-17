@@ -34,7 +34,7 @@ apply	20	500
 joinSpace	26	500	
 joinOrganization	15	500	
 setPlatformRoles	33	500	Includes the audit entry’s authorising-role read
-setPlatformRole	15	500	Includes the audit entry’s authorising-role read
+setPlatformRole	17	500	Includes the audit entry’s authorising-role read and, on removal, the access change.
 subtree	4	50	
 walk	4	50	
 requests	15	50	
@@ -43,11 +43,11 @@ createCatalogue	23	500
 deleteCatalogue	37	500	
 deleteTemplate	20	500	
 updateTemplate	100	500	
-transfer	8	500	
+transfer	10	500	
 updateCatalogue	14	500	
 deletePreflight	4	500	
 parkActor	58	50	
-deleteSpace	28	500	
+deleteSpace	30	500	Includes one batched access change.
 auditEntries	3	500	
 identities	2	500	
 activityCreated	6	47	
@@ -56,6 +56,6 @@ postChanged	3	188
 forumDiscussionCreated	3	188	
 notificationsUnreadCount	2	4	
 search	6	200	
-movePost	20	20	
+movePost	22	20	Includes one batched access change.
 ops	11	3	
 setPostPublisher	8	12	

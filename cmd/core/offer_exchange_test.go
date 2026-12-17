@@ -25,6 +25,7 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/devtoken"
+	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/session"
 )
 
@@ -68,7 +69,11 @@ func TestOfferExchangeUsesDeclaredRoleAndGuestSession(t *testing.T) {
 	require.NoError(t, rdb.Ping(ctx).Err())
 	sc := &middleware.SessionConfig{Store: redisadapter.NewStore(rdb, time.Minute, time.Minute),
 		Key: []byte(strings.Repeat("g", 32)), CookieName: "alkemio_session", IdleTTL: time.Minute, GuestIdleTTL: time.Minute, GuestAbsoluteTTL: time.Hour}
-	store := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy())
+	source := pgscope.New(f.pool)
+	store := postgres.NewStore(source, config.DefaultCorePolicy())
+	registry, err := postgres.LoadRegistryDeclarations(ctx, source, kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
 	svc := &app.OfferService{Repository: store, Sessions: sc.Store, Policy: session.Policy{GuestAbsoluteTTL: sc.GuestAbsoluteTTL}}
 	handler := httpadapter.OfferExchangeHandler(svc, buildAuthConfig(ctx, &config.Config{}, store, sc), zap.NewNop())
 
@@ -86,7 +91,7 @@ func TestOfferExchangeUsesDeclaredRoleAndGuestSession(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, f.call(t, f.admin, create, vars, nil))
-	_, err := f.pool.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
+	_, err = f.pool.Exec(ctx, `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
 	  VALUES($1,'space','allow_guests',ROW('boolean',true,NULL,NULL)::authz_scalar)
 	  ON CONFLICT (entity_id,fact_id) DO UPDATE SET value=EXCLUDED.value`, f.space)
 	require.NoError(t, err)
@@ -176,7 +181,7 @@ func TestOfferExchangeUsesDeclaredRoleAndGuestSession(t *testing.T) {
 	var remaining int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM credential WHERE granted_via=$1`, offer.ID).Scan(&remaining))
 	require.Zero(t, remaining, "revocation removes grants before the sweeper")
-	require.NoError(t, store.SweepOffers(ctx))
+	require.NoError(t, store.SweepOffers(app.WithActor(ctx, app.ActorContext{Requester: f.coreActor, Effective: f.coreActor})))
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM entity WHERE id=$1`, offer.ID).Scan(&remaining))
 	require.Zero(t, remaining)
 
