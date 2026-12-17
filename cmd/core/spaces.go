@@ -202,8 +202,9 @@ func (s *spacesServices) bootstrap(ctx context.Context, store *postgres.Store, c
 	if err := bootstrap.Run(ctx, store, cfg.Bootstrap, s.CoreServiceActor, logger); err != nil {
 		return logging.Diagnostic("database bootstrap").Wrap(err)
 	}
+	// A temporary repair must not keep Core from starting: it runs again at the next start.
 	if err := store.RepairImportedGroupAdmins(ctx, s.CoreServiceActor, logger); err != nil {
-		return logging.Diagnostic("imported group admins").Wrap(err)
+		logger.Error("imported group admin sweep failed", zap.Error(err))
 	}
 	return s.loadPublicConfig(ctx, store, cfg)
 }
