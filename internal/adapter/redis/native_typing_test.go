@@ -13,27 +13,34 @@ import (
 )
 
 // Typing is ephemeral — current typists until their expiry, a change log that names a room on every
-// write and again when a typist expires, and a wake for waiters on every change.
+// write and again when a typist expires, and a wake naming the room on every change.
 func TestTypingStoreSetsExpiresClearsAndWakes(t *testing.T) {
 	_, rdb := newTestStore(t, 2*time.Minute) // only the client is used
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	typing := NewTyping(rdb, time.Minute)
-	wakes := NewTypingWakes(rdb, zap.NewNop())
-	wake, unsubscribe := wakes.Subscribe()
-	defer unsubscribe()
-	go wakes.Run(ctx)
+	room, a, b := uuid.New(), uuid.New(), uuid.New()
+	wake := make(chan struct{}, 2)
+	go RunTypingWakes(ctx, rdb, func(changed string) {
+		if changed == room.String() { // only the changed room is named; other tests may share the server
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+	}, zap.NewNop())
 	time.Sleep(100 * time.Millisecond) // the subscription is live before the first publish
 
-	room, a, b := uuid.New(), uuid.New(), uuid.New()
 	t.Cleanup(func() { _ = rdb.Del(context.Background(), typingKey(room)).Err() })
 	before := time.Now()
 	require.NoError(t, typing.Set(ctx, room, a, before.Add(time.Hour)))
 	require.NoError(t, typing.Set(ctx, room, b, before.Add(300*time.Millisecond)))
-	select {
-	case <-wake:
-	case <-time.After(5 * time.Second):
-		t.Fatal("a typing change wakes waiters")
+	for range 2 {
+		select {
+		case <-wake:
+		case <-time.After(5 * time.Second):
+			t.Fatal("each typing change wakes its room")
+		}
 	}
 
 	now := time.Now()
