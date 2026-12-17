@@ -99,10 +99,22 @@ type ActorService struct {
 // UpdateActor patches an actor's own profile/identity/handle/tags. UPDATE on
 // the actor, a handle also its type's handle_rename_requires (UPDATE_NAMEID); email/kratos id are read-only here and
 // never in Fields.
-// The service-profile marker is written through SettingsService, asked on the platform and audited; alone it asks
-// nothing of the actor, beside other changes it is written with them, in one transaction, once they are admitted
+// The service-profile marker is written through SettingsService, asked on the platform and audited; alone (a resent stored handle
+// is no change) it asks nothing of the actor, beside other changes it is written with them, in one transaction, once they are admitted
 // (legacy user.resolver.mutations.ts:41-95).
 func (s *ActorService) UpdateActor(ctx context.Context, in UpdateActorInput) error {
+	var renames []string
+	if in.Handle != nil { // before the marker is taken: the stored handle is no change, so the marker may still be alone
+		required, changing, err := s.Repo.HandleRenameRequires(ctx, in.ID, *in.Handle)
+		if err != nil {
+			return err
+		}
+		if changing {
+			renames = required
+		} else {
+			in.Handle = nil // the stored handle is no rename and is not written, so a rename committed meanwhile stands
+		}
+	}
 	marker, alone, err := takeMarker(&in)
 	if err != nil {
 		return err
@@ -115,17 +127,7 @@ func (s *ActorService) UpdateActor(ctx context.Context, in UpdateActorInput) err
 	if err != nil {
 		return err
 	}
-	if in.Handle != nil {
-		required, changing, err := s.Repo.HandleRenameRequires(ctx, in.ID, *in.Handle)
-		if err != nil {
-			return err
-		}
-		if changing {
-			declared = append(declared, required...)
-		} else {
-			in.Handle = nil // the stored handle is no rename and is not written, so a rename committed meanwhile stands
-		}
-	}
+	declared = append(declared, renames...)
 	also := make([]credential.Privilege, 0, len(declared))
 	undeclared := false
 	for _, label := range declared {

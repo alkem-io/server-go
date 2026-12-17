@@ -103,6 +103,17 @@ func TestServiceProfileMarkerOverHTTP(t *testing.T) {
 	audited("committed", `{"previous":true,"service_profile":false}`)
 	require.JSONEq(t, `false`, string(marker()))
 	require.Equal(t, 2, changes(member), "clearing it returns the user to search")
+
+	// The stored handle resent beside the marker is no change, so the marker is still alone and asks nothing of the
+	// user; another handle is a rename, which a Roles Admin may not make, and it refuses the marker with it.
+	var handle string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT handle FROM entity WHERE id=$1`, member).Scan(&handle))
+	const withHandle = `mutation($user:UUID!,$handle:String,$value:JSON!){updateActor(id:$user,handle:$handle,
+ about:{facets:[{namespace:"core",name:"service_profile",value:$value}]}){id}}`
+	require.Empty(t, write(rolesAdmin, withHandle, map[string]any{"user": member, "handle": handle, "value": true}))
+	require.JSONEq(t, `true`, string(marker()))
+	require.Equal(t, []string{"FORBIDDEN"}, write(rolesAdmin, withHandle, map[string]any{"user": member, "handle": handle + "-renamed", "value": false}))
+	require.JSONEq(t, `true`, string(marker()))
 }
 
 // An update naming the service-profile marker twice is refused before anything is written, so no second, unaudited copy
