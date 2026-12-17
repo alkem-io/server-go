@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -23,6 +24,7 @@ func TestSecondFactorResetNamesTheAuthorisingRoleOverHTTP(t *testing.T) {
 	provider := testkit.KratosCapture(t)
 	f.services.SupportReset = &app.SecondFactorResetService{
 		Repository: f.store, Provider: kratos.NewClient(provider.AdminURL, provider.PublicURL),
+		RevokeProviderSessions: func(context.Context, uuid.UUID) error { return nil },
 	}
 	const reset = `mutation($user:UUID!){adminResetUserSecondFactor(resetData:{userID:$user,invalidatePassword:false}){sessionsRevoked}}`
 	for role, want := range map[string]string{"support": "platform_support", "users-admin": "platform_users_admin"} {
