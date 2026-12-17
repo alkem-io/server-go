@@ -1826,11 +1826,12 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 			}
 		}
 	}
-	masked, _ := read(entity.AnonymousActorID, post, `content{... on ContributorsContent{settings contributors{id} contributorDetails{roleLabel joinedDate} counts{type count}}}`)
-	require.NotEmpty(t, masked.Settings, "the post is readable without platform READ_USERS")
-	require.Nil(t, masked.Contributors)
-	require.Nil(t, masked.ContributorDetails)
-	require.Nil(t, masked.Counts)
+	// A signed-out visitor reads the roster under the post's READ and each contributor's READ_META, as it reads the
+	// space's members (#172).
+	public, _ := read(entity.AnonymousActorID, post, selected)
+	require.Equal(t, auto.Contributors, public.Contributors)
+	require.Equal(t, auto.Counts, public.Counts)
+	require.Len(t, public.ContributorDetails, len(auto.ContributorDetails))
 	counts, countTrace := read(f.member, post, `content{... on ContributorsContent{counts{type count}}}`)
 	require.Equal(t, auto.Counts, counts.Counts)
 	require.Equal(t, countTrace.statements["ReadSubtreePage"].Calls+1, listTrace.statements["ReadSubtreePage"].Calls)
