@@ -73,4 +73,8 @@ type Repository interface {
 	HasOutcome(ctx context.Context, category Category, action string, correlation uuid.UUID, outcome Outcome) (bool, error)
 	// FindBySubject pages newest-first; before = nil starts at the newest.
 	FindBySubject(ctx context.Context, subjectID uuid.UUID, category Category, before *time.Time, limit int32) ([]*Entry, error)
+	// AuthorisingRole names, for the bound effective actor, the first of owners (platform role names, by name) it
+	// holds unexpired on the platform, as "platform_" + the role with '-' as '_'. It is "" when subject is that
+	// actor (an action on oneself) or when it holds none. Ask it only after the action was admitted.
+	AuthorisingRole(ctx context.Context, subject *uuid.UUID, owners ...string) (InitiatorRole, error)
 }

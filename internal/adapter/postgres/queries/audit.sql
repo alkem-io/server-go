@@ -35,3 +35,10 @@ WHERE subject_id = sqlc.arg('subject') AND category = sqlc.arg('category')
   AND (sqlc.narg('before')::timestamptz IS NULL OR created_at < sqlc.narg('before')::timestamptz)
 ORDER BY created_at DESC
 LIMIT sqlc.arg('limit');
+
+-- name: AuditHeldPlatformRole :one
+SELECT COALESCE(min(c.role::text), '')::text AS role
+FROM credential c
+WHERE c.actor_id = sqlc.arg(actor)::uuid AND c.resource_id = platform_id()
+  AND c.role::text = ANY(sqlc.arg(owners)::text[])
+  AND (c.expires_at IS NULL OR c.expires_at > now());

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -74,6 +75,20 @@ func (r *auditRepo) HasOutcome(ctx context.Context, category audit.Category, act
 			Category: string(category), Action: action, Correlation: correlation, Outcome: string(outcome),
 		})
 		return present, mapErr(err)
+	})
+}
+
+func (r *auditRepo) AuthorisingRole(ctx context.Context, subject *uuid.UUID, owners ...string) (audit.InitiatorRole, error) {
+	actor := app.ActorFrom(ctx).Effective
+	if len(owners) == 0 || (subject != nil && *subject == actor) {
+		return "", nil
+	}
+	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) (audit.InitiatorRole, error) {
+		role, err := bound.q.AuditHeldPlatformRole(ctx, sqlc.AuditHeldPlatformRoleParams{Actor: actor, Owners: owners})
+		if err != nil || role == "" {
+			return "", mapErr(err)
+		}
+		return audit.InitiatorRole("platform_" + strings.ReplaceAll(role, "-", "_")), nil
 	})
 }
 

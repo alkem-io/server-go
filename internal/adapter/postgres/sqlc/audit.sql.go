@@ -140,6 +140,26 @@ func (q *Queries) AuditHasOutcome(ctx context.Context, arg AuditHasOutcomeParams
 	return present, err
 }
 
+const AuditHeldPlatformRole = `-- name: AuditHeldPlatformRole :one
+SELECT COALESCE(min(c.role::text), '')::text AS role
+FROM credential c
+WHERE c.actor_id = $1::uuid AND c.resource_id = platform_id()
+  AND c.role::text = ANY($2::text[])
+  AND (c.expires_at IS NULL OR c.expires_at > now())
+`
+
+type AuditHeldPlatformRoleParams struct {
+	Actor  uuid.UUID
+	Owners []string
+}
+
+func (q *Queries) AuditHeldPlatformRole(ctx context.Context, arg AuditHeldPlatformRoleParams) (string, error) {
+	row := q.db.QueryRow(ctx, AuditHeldPlatformRole, arg.Actor, arg.Owners)
+	var role string
+	err := row.Scan(&role)
+	return role, err
+}
+
 const BeginAuditIntent = `-- name: BeginAuditIntent :one
 WITH identity AS MATERIALIZED (SELECT uuidv7() AS id)
 INSERT INTO audit_entry (id, category, action, subject_id, initiator_id, effective_actor_id, initiator_role, outcome, correlation_id, payload)
