@@ -355,3 +355,16 @@ func TestRawRequestGuardDoesNotReplaceCanonicalAdmission(t *testing.T) {
 	require.Len(t, m.inputs, 1)
 	assert.Equal(t, "hello", m.inputs[0].(app.SendMessageInput).Body)
 }
+
+func TestDecodeContentKeepsAnExtensionKeyThatDiffersOnlyInCase(t *testing.T) {
+	read := []string{"msgtype", "body"}
+	content, fields, err := decodeContent([]byte(`{"msgtype":"m.text","body":"real","Body":"extension"}`), read...)
+	require.NoError(t, err)
+	require.Equal(t, "real", content.Body)
+	require.Equal(t, json.RawMessage(`"extension"`), content.Extra["Body"])
+	require.Len(t, content.Extra, 1)
+	require.Contains(t, fields, "Body")
+	content, _, err = decodeContent([]byte(`{"Body":"extension","body":"real"}`), read...)
+	require.NoError(t, err)
+	require.Equal(t, "real", content.Body)
+}

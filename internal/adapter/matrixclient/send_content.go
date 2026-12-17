@@ -31,7 +31,21 @@ type sendContent struct {
 // (Element's m.url_previews, MSC3245 voice markers).
 func decodeContent(raw []byte, read ...string) (sendContent, map[string]json.RawMessage, error) {
 	var content sendContent
-	fields, err := app.DecodeJSONObject(raw, &content)
+	fields, err := app.DecodeJSONObject(raw, &struct{}{})
+	if err != nil {
+		return content, fields, err
+	}
+	// Only the exact keys are decoded: encoding/json would also match "Body" to body, and an extra key must not overwrite it.
+	exact := make(map[string]json.RawMessage, len(read))
+	for _, key := range read {
+		if value, ok := fields[key]; ok {
+			exact[key] = value
+		}
+	}
+	known, err := json.Marshal(exact)
+	if err == nil {
+		err = json.Unmarshal(known, &content)
+	}
 	content.Extra = maps.Clone(fields)
 	for _, key := range read {
 		delete(content.Extra, key)
