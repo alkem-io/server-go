@@ -29,13 +29,13 @@ import (
 	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	"github.com/alkem-io/server-go/internal/adapter/imaging"
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
-	"github.com/alkem-io/server-go/internal/adapter/nats"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/storage"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/app/fileverdict"
 	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/logging"
 )
@@ -185,23 +185,15 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 	documents := wopiDocuments(ctx, cfg, wopi.Deps{Pool: pool, Download: download, Ingest: upload.ingest, Renames: renames,
 		Events: &app.DocumentEventService{Transactor: store, Documents: store}, Documents: store, Previews: store, System: actor, Logger: logger})
 	if documents != nil {
-		broker, err := nats.Connect(ctx, cfg.NATSURL, logger)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = broker.Close(ctx) }()
-		// The platform-wide startup fact covers tokens issued before rollout.
-		stopAccess, err := broker.ConsumeKind(ctx, nats.AccessChangedKind, "wopi-access-change", func(ctx context.Context, event nats.Envelope) error {
-			scope, err := event.AccessScope()
-			if err != nil {
-				return err
-			}
-			return store.RecheckWOPITokens(ctx, scope, core.LiveAccess)
-		})
-		if err != nil {
-			return fmt.Errorf("WOPI access change consumer: %w", err)
-		}
-		defer stopAccess()
+		consuming, stopConsuming := context.WithCancel(ctx)
+		consumerDone := make(chan struct{})
+		defer func() { stopConsuming(); <-consumerDone }()
+		go func() {
+			defer close(consumerDone)
+			serveAccessChanges(consuming, cfg.NATSURL, logger, func(ctx context.Context, scope domain.AccessScope) error {
+				return store.RecheckWOPITokens(ctx, scope, core.LiveAccess)
+			})
+		}()
 		upload.preview = documents.SchedulePreview
 		recovery, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
