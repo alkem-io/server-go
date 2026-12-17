@@ -23,6 +23,7 @@ import (
 )
 
 func TestContactNotificationOverHTTP(t *testing.T) {
+	t.Parallel()
 	const source = "contact.message.v1"
 	f := newInviteFixture(t)
 	svc := &app.Services{

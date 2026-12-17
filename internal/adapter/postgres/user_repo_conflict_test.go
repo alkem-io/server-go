@@ -16,6 +16,7 @@ import (
 )
 
 func TestUserBindingLookupAndRetirement(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	lookups := NewIdentityLookups(pgscope.NewIdentityQueries(store.source), store)

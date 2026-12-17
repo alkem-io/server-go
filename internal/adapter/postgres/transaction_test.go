@@ -28,6 +28,7 @@ func transactionPool(t *testing.T) *pgxpool.Pool {
 }
 
 func TestTransactionAtomicityAndCommitMapping(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := sweeperServiceContext(t, pool)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
@@ -68,6 +69,7 @@ func TestTransactionAtomicityAndCommitMapping(t *testing.T) {
 }
 
 func TestTransactionDeadlockRetryExactlyOnce(t *testing.T) {
+	// Serial: it writes to the database DATABASE_URL names, which every package shares.
 	pool := transactionPool(t)
 	ctx := sweeperServiceContext(t, pool)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())

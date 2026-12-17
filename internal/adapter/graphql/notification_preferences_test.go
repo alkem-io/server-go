@@ -9,6 +9,7 @@ import (
 )
 
 func TestNotificationPreferencesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newNotificationHTTPFixture(t)
 	owner, outsider := f.user(t), f.user(t)
 	type channels map[string]map[string]bool

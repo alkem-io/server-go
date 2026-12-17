@@ -98,7 +98,8 @@ type profileAnswer struct {
 type relationTrace struct {
 	postgres.SQLTracer
 	relations     atomic.Int64
-	accountReads  atomic.Int64 // ReadActorAccounts statements run
+	relationArgs  atomic.Pointer[[]any] // the last ActorPlatformFieldRows arguments
+	accountReads  atomic.Int64          // ReadActorAccounts statements run
 	forumReads    atomic.Int64
 	accountOwners atomic.Pointer[[]uuid.UUID]             // the owners the last ReadActorAccounts read
 	accountHosted atomic.Pointer[[]uuid.UUID]             // the owners whose hosted it read
@@ -109,6 +110,7 @@ func (trace *relationTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 	switch pgscope.StatementName(data.SQL) {
 	case "ActorPlatformFieldRows":
 		trace.relations.Add(1)
+		trace.relationArgs.Store(&data.Args)
 	case "ReadSubtreePage":
 		trace.page.Store(&data)
 	case "ReadForumPage":
@@ -296,6 +298,7 @@ func idsOf(rows []identified) []uuid.UUID {
 // User.organizations and User.memberships: each with its roles, a
 // membership with joinedAt, under the field's verdict; refused, both answer [] and the face stays.
 func TestUserProfileOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	anonymous, relations := f.ask(t, nil, userProfileDocument, map[string]any{"id": f.subject})
 	require.Empty(t, anonymous.Errors)
@@ -349,6 +352,7 @@ func TestUserProfileOverHTTP(t *testing.T) {
 // count over the readable associates only; spacesLed and spacesMemberOf disjoint; admins and owners under READ_USERS;
 // the detail fields under their own privileges.
 func TestOrganizationProfileOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	for name, viewer := range map[string]*uuid.UUID{"anonymous": nil, "registered": &f.outsider, "platform admin": &f.operator, "org admin": &f.admin} {
 		t.Run(name, func(t *testing.T) {
@@ -398,6 +402,7 @@ func TestOrganizationProfileOverHTTP(t *testing.T) {
 }
 
 func TestContributorKnowledgeBaseChildPrivilegesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	var agent, knowledgeBase uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (graph->>'agent_id')::uuid,(graph->>'knowledge_base_id')::uuid
@@ -438,6 +443,7 @@ func TestContributorKnowledgeBaseChildPrivilegesOverHTTP(t *testing.T) {
 // (public, or own_organization for the host and its associates, admins and owners),
 // never direct_link, whoever may READ a VC (legacy account.lookup.service.ts:124-149).
 func TestProfileHostedDiscoveryOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	vc := func(scope, reader string) (id uuid.UUID) {
@@ -501,6 +507,7 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 		answer, relations := f.ask(t, c.viewer, document, map[string]any{"id": c.actor})
 		require.Empty(t, answer.Errors, c.name)
 		require.EqualValues(t, 1, relations, c.name)
+		require.Equal(t, c.viewer == nil, (*f.trace.relationArgs.Load())[3], "%s: signed out, the account privilege is not asked", c.name)
 		require.Equal(t, 3, answer.Extensions.SQL, "%s: SET, the relation rows, the one page", c.name)
 		got := nodeOf[hosted](t, answer).Hosted
 		require.NotNil(t, got, c.name)
@@ -538,6 +545,7 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 
 // The user profile reads 3 statements whatever its organization and space count.
 func TestUserProfileStatements(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	busy, _ := inviteUser(t, f.pool, "Busy user")
 	for i := range 8 {
@@ -560,6 +568,7 @@ func TestUserProfileStatements(t *testing.T) {
 // One relation batch per root: a mixed actors(ids) page with aliased relation fields
 // reads the relation statement once, and two node roots each read their own.
 func TestActorFaceBatchOnePerRoot(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	users, orgs := make([]uuid.UUID, 0, 5), make([]uuid.UUID, 0, 5)
 	users, orgs = append(users, f.subject, f.hidden), append(orgs, f.org)
@@ -611,6 +620,7 @@ func TestActorFaceBatchOnePerRoot(t *testing.T) {
 // Nesting: the listed organizations' relation fields ride the root's one relation statement; a revisit
 // of User relations below them answers the not-built marker and the rest is served.
 func TestNestedRevisitStatements(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	nested, _ := inviteUser(t, f.pool, "Nested user")
 	for i := range 3 {
@@ -662,6 +672,7 @@ func TestNestedRevisitStatements(t *testing.T) {
 // Every profile relation read fails closed when one of its statements fails: a real database state, a relation
 // or column only that statement reads made unreadable, refuses the root with INTERNAL and serves nothing in its place.
 func TestReadsFailClosed(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin')`, f.member, f.public)
 	require.NoError(t, err)
@@ -722,6 +733,7 @@ func TestReadsFailClosed(t *testing.T) {
 // Relation lists are ordered by display name then id, where that disagrees with id order: each later
 // target sorts first by name.
 func TestRelationListsOrderByDisplayName(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	user, _ := inviteUser(t, f.pool, "Ordered user")
 	zulu, alpha := f.organization(t, "Zulu organization"), f.organization(t, "Alpha organization")
@@ -750,6 +762,7 @@ func TestRelationListsOrderByDisplayName(t *testing.T) {
 // A listed space is faced under its READ_META. The seeded rule lists a private space's face to anonymous
 // (TestOrganizationProfileOverHTTP); here the test's own database withholds that rule, and the private space is absent.
 func TestListedSpaceNeedsReadMeta(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	tag, err := f.pool.Exec(t.Context(), `DELETE FROM grant_rule g USING criterion c WHERE c.id=g.criterion AND g.target_type='space'
  AND g.privilege='READ_META' AND c.subject_match='audience' AND c.audience='anonymous'`)
@@ -767,6 +780,7 @@ func TestListedSpaceNeedsReadMeta(t *testing.T) {
 // The ordinary directory decides each candidate's READ_META before its page boundary: a face the viewer
 // may not read never takes a slot, and the continuation pages the readable faces only.
 func TestDirectoryPagesReadableFaces(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	term := "Directory face " + uuid.NewString()[:6]
@@ -818,6 +832,7 @@ func TestDirectoryPagesReadableFaces(t *testing.T) {
 // A relation list is complete past the public page size: the node's listed ids are a keyed face set,
 // bounded by their own number, never by SpacesPageSize.
 func TestNodeListsPastPageSize(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	public := strings.Replace(inviteSpaceFacts, `"parent_rights_policy":"closed"`, `"parent_rights_policy":"inherit"`, 1)
 	for batch := range (app.SpacesPageSize + 1 + 49) / 50 { // short statements: one long one grows its deferred checks

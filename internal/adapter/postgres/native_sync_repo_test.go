@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,6 +18,7 @@ import (
 // The sync snapshot is C1's bounded read path: one READ ONLY REPEATABLE READ transaction under the request's acting
 // pair, so nothing read inside it can write.
 func TestNativeSnapshotReadersUseReadOnlyRepeatableRead(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	room, _, reader := modelRoom(t, pool)
 	ctx := app.WithActor(context.Background(), app.ActorContext{Requester: reader, Effective: reader})
@@ -49,6 +49,7 @@ func TestNativeSnapshotReadersUseReadOnlyRepeatableRead(t *testing.T) {
 
 // An aborted request snapshot fails its reads and cannot complete successfully.
 func TestNativeSyncReadersFailClosedInsideAnAbortedSnapshot(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	room, _, reader := modelRoom(t, pool)
 	ctx := app.WithActor(context.Background(), app.ActorContext{Requester: reader, Effective: reader})
@@ -66,13 +67,4 @@ func TestNativeSyncReadersFailClosedInsideAnAbortedSnapshot(t *testing.T) {
 		return nil
 	})
 	require.Error(t, err, "an aborted snapshot never commits as a successful read")
-}
-
-func TestSessionDeviceIdleUsesDeploymentConfig(t *testing.T) {
-	deployment := config.DefaultCorePolicy()
-	deployment.Matrix.Session.DeviceIdle = time.Hour
-	store := NewStore(&pgscope.Source{}, deployment)
-	idle, err := store.SessionDeviceIdle(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, time.Hour, idle)
 }

@@ -23,6 +23,7 @@ import (
 )
 
 func TestMatrixClassicUnreadUsesCurrentRoomAndThreadReceipts(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	trace := &profileTrace{}

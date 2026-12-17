@@ -16,6 +16,7 @@ import (
 // the cursor; types reached only through stop types spend no visit; the cursor obeys the scoped kind filter; a welcome walk
 // spends no visit on an intermediary of an unrequested type. Row 0 follows ROW0-CONTRACT 67025eb3.
 func TestSubtreeAdmissionAndBudgetOnTheGraphCore(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	pool := testkit.RegistryDatabase(t)

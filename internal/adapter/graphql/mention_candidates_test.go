@@ -21,6 +21,7 @@ import (
 )
 
 func TestRoomMentionCandidatesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	var guest uuid.UUID
@@ -115,6 +116,7 @@ func TestRoomMentionCandidatesOverHTTP(t *testing.T) {
 }
 
 func TestCommentMentionsUseTheNearestPrivateCommunityOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	var post, room uuid.UUID

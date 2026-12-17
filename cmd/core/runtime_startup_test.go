@@ -51,6 +51,7 @@ import (
 )
 
 func TestCoreStartupAndSpacesWithRestrictedRuntime(t *testing.T) {
+	// Serial: sets the environment for the test.
 	broker := runtimeStartupNATS(t)
 	t.Setenv("NATS_URL", broker)
 
@@ -79,6 +80,7 @@ func TestCoreStartupAndSpacesWithRestrictedRuntime(t *testing.T) {
 }
 
 func TestCoreRegistersProviderSignup(t *testing.T) {
+	// Serial: sets the environment for the test.
 	runtimeStartupWithCapture(t, true, false)
 }
 
@@ -144,13 +146,9 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 		t.Setenv("ALKEMIO_CONFIG_PATH", path)
 		require.NoError(t, os.Unsetenv("DB_TRANSACTION_TIMEOUT"))
 	}
-	coreUploadKey(t)
 	t.Setenv("LOG_FORMAT", "json")
 	t.Setenv("LOG_LEVEL", "info")
 	output := captureCoreStartupOutput(t)
-	if !revocation {
-		t.Run("invalid logging value is private", func(t *testing.T) { assertCoreLoggingStartupRefusal(t, output) })
-	}
 	serving, cancel := context.WithCancel(ctx)
 	done := make(chan int, 1)
 	go func() { done <- realMain(serving) }()

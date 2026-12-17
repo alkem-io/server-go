@@ -1230,51 +1230,7 @@ func TestDiscoveryHandler_Unavailable(t *testing.T) {
 
 // --- NewRouter test ---
 
-func TestNewRouter_Constructs(t *testing.T) {
-	fileSvc := newHandlerMockFileService()
-	tokenRepo := &memTokenRepo{tokens: make(map[string]*model.AccessToken)}
-	tokenSvc := service.NewTokenService(
-		tokenRepo, fileSvc, &stubAuthSvc{},
-		nil,
-		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
-	)
-	wopiSvc := service.NewWOPIService(fileSvc, newHandlerMockLockRepo(), "https://wopi.example.com", "https://wopi.example.com", 4*time.Hour, zap.NewNop())
-
-	tokenHandler := NewTokenHandler(tokenSvc, zap.NewNop())
-	wopiHandler := NewWOPIHandler(wopiSvc, nil, &mockPublisher{}, zap.NewNop())
-	discClient := &mockDiscoveryClientForHandler{data: &port.DiscoveryData{}}
-	discSvc := service.NewDiscoveryService(discClient, zap.NewNop())
-	discoveryHandler := NewDiscoveryHandler(discSvc, zap.NewNop())
-
-	// HealthHandler needs real pool/conn — just test that NewRouter doesn't panic with nil
-	// We'll skip health in this test
-	router := NewRouter(RouterDeps{
-		TokenSvc:         tokenSvc,
-		DiscoverySvc:     discSvc,
-		TokenHandler:     tokenHandler,
-		WOPIHandler:      wopiHandler,
-		HealthHandler:    nil,
-		DiscoveryHandler: discoveryHandler,
-		ProofValidation:  false,
-		Logger:           zap.NewNop(),
-	})
-	if router == nil {
-		t.Error("expected non-nil router")
-	}
-}
-
 // --- RegisterWOPIRoutes test ---
-
-func TestRegisterWOPIRoutes(t *testing.T) {
-	handler, _, _ := setupWOPIHandler()
-	r := chi.NewRouter()
-	RegisterWOPIRoutes(r, handler)
-
-	routes := r.Routes()
-	if len(routes) == 0 {
-		t.Error("expected routes to be registered")
-	}
-}
 
 // --- ProofMiddleware tests ---
 

@@ -46,6 +46,7 @@ func writePostDocuments(t *testing.T, f *documentFixture, actor uuid.UUID, write
 }
 
 func TestCorePostCopiesCollaborativeSnapshotsOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	configureCollab(t)
 	files := &ingestingFileContainer{}
@@ -222,6 +223,7 @@ func TestCorePostCopiesCollaborativeSnapshotsOverHTTP(t *testing.T) {
 }
 
 func TestCoreSubspaceTemplateCopiesWhiteboardImages(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	files := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", files.serve(t))
@@ -282,6 +284,7 @@ FROM file n CROSS JOIN file s WHERE n.id=$1 AND s.id=$2`, newImage, imageID).Sca
 }
 
 func TestCoreCreateDocumentCopiesSavedWhiteboardOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	files := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", files.serve(t))
@@ -335,6 +338,7 @@ func TestCoreCreateDocumentCopiesSavedWhiteboardOverHTTP(t *testing.T) {
 }
 
 func TestCoreUpdatePostCopiesSavedWhiteboardSlotsOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	files := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", files.serve(t))
@@ -396,6 +400,7 @@ func TestCoreUpdatePostCopiesSavedWhiteboardSlotsOverHTTP(t *testing.T) {
 }
 
 func TestCoreCreatePostAdoptsCopiedDocumentDraftsOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	files := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", files.serve(t))
@@ -498,6 +503,7 @@ func readPostCopySnapshot(t *testing.T, f *documentFixture, ctx context.Context,
 }
 
 func TestPostDocumentsAdoptAnUnexpiredSameSpaceDraft(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	configureCollab(t)
 	f := newDocumentFixture(t)
@@ -572,6 +578,7 @@ func TestPostDocumentsAdoptAnUnexpiredSameSpaceDraft(t *testing.T) {
 }
 
 func TestPostDocumentsCopyAndRetireOfficeFiles(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	container := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", container.serve(t))
@@ -712,6 +719,7 @@ func TestPostDocumentsCopyAndRetireOfficeFiles(t *testing.T) {
 }
 
 func TestPostDocumentsMoveInheritedBucketUsesAndTransferQuota(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	post := seedDocumentPost(t, f, f.space, `{}`)

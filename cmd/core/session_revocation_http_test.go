@@ -25,6 +25,7 @@ import (
 )
 
 func TestCoreRevokesSignedInCredentialsOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	runtimeStartupWithCapture(t, false, true)
 }
 

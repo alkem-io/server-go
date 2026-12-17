@@ -27,6 +27,7 @@ import (
 //
 //nolint:gocyclo // One concurrent failure scenario exposes the lock-loss ordering.
 func TestDestinationFenceAfterLockLossAndPendingPrerequisite(t *testing.T) {
+	t.Parallel()
 	ctx, pool, broker, js := infrastructure(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	aggregate := uuid.New()

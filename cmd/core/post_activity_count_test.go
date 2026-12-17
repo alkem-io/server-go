@@ -101,6 +101,7 @@ func countMove(t *testing.T, f *documentFixture, post uuid.UUID, argument string
 // Branch A (S:callout.service.ts:972-975): the post takes responses, so its count is responseCount over the
 // responses the reader may READ (post_read.sql:141-142,293-295), in the post's own statement.
 func TestPostActivityCountContributionsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := documentFixtureWithSQLStats(t, true)
 	stage := postControlsStage(t, f)
 	text := "text"
@@ -130,6 +131,7 @@ func TestPostActivityCountContributionsOverHTTP(t *testing.T) {
 // Branch B (S:callout.service.ts:976-977): the post takes no contributions (NULL or form_response), so its count is
 // the comment room's stored messageCount behind room READ; a reader without room READ sees room null (resolver/posts.go:509-514).
 func TestPostActivityCountCommentsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := documentFixtureWithSQLStats(t, true)
 	stage := postControlsStage(t, f)
 	subject := uuid.New() // the admin's sign-in, as create_user_graph binds it

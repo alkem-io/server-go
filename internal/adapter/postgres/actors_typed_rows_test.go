@@ -12,6 +12,7 @@ import (
 )
 
 func TestActorAdminTypedRowsPreserveOptionalKind(t *testing.T) {
+	t.Parallel()
 	admitted, created, id := true, time.Now(), uuid.New()
 	row := sqlc.ListActorsAdminRow{Admitted: &admitted, ID: &id, CreatedAt: &created, TotalCount: 1,
 		EntityType: sqlc.NullAuthzEntityType{AuthzEntityType: sqlc.AuthzEntityTypeVirtualContributor, Valid: true},
@@ -31,6 +32,7 @@ func TestActorAdminTypedRowsPreserveOptionalKind(t *testing.T) {
 }
 
 func TestActorAdminTypedRowsRequireAdmissionForEmptyPage(t *testing.T) {
+	t.Parallel()
 	admitted := false
 	_, _, err := actorAdminRows([]sqlc.ListActorsAdminRow{{Admitted: &admitted}})
 	require.ErrorIs(t, err, domain.ErrForbidden)

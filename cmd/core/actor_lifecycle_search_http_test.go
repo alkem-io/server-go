@@ -17,6 +17,7 @@ import (
 )
 
 func TestActorLifecycleRemovesVCFromSearchOverHTTP(t *testing.T) {
+	// Serial: starts its own service containers.
 	endpoint := config.IntegrationElasticsearchURL()
 	require.NotEmpty(t, endpoint, "ELASTICSEARCH_URL required")
 	index := newSearchIndex(t, endpoint, "vc-parking-"+uuid.NewString())

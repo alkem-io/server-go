@@ -37,6 +37,7 @@ import (
 )
 
 func TestMatrixChatNotificationOverHTTP(t *testing.T) {
+	// Serial: starts its own service containers.
 	const source, origin = "chat.message.changed.v1", "https://platform.test"
 	pool := testkit.RegistryDatabase(t)
 	sender, senderSubject := convOtherActor(t, pool, "q6-sender", "Q6 sender")

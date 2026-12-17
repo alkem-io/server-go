@@ -10,6 +10,7 @@ import (
 )
 
 func TestFileArtifactMetadata(t *testing.T) {
+	t.Parallel()
 	f, ctx := newActorFactsFixture(t)
 	tx := f.begin(t, ctx)
 	defer func() { _ = tx.Rollback(context.Background()) }()

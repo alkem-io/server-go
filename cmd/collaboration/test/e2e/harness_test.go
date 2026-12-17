@@ -24,7 +24,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -322,23 +321,6 @@ func (c *wsClient) memoText() string {
 	return c.doc.GetXMLFragment("default").ToString()
 }
 
-// addElement sets an id-keyed element on the whiteboard's "elements" Y.Map.
-func (c *wsClient) addElement(id string, x float64) {
-	c.lock()
-	defer c.unlock()
-	elements := c.doc.GetMap("elements")
-	el := ycrdt.NewYMap(nil)
-	elements.Set(id, el)
-	el.Set("x", x)
-}
-
-// hasElement reports whether the whiteboard holds an element with id.
-func (c *wsClient) hasElement(id string) bool {
-	c.lock()
-	defer c.unlock()
-	return c.doc.GetMap("elements").Has(id)
-}
-
 // setAwareness sets the client's local awareness state and broadcasts it framed
 // canonically (the same framing real yjs clients send).
 func (c *wsClient) setAwareness(state ycrdt.Object) {
@@ -350,20 +332,6 @@ func (c *wsClient) setAwareness(state ycrdt.Object) {
 	// is: the harness must not carry its own copy of the wire layout.
 	_ = c.conn.Write(context.Background(), websocket.MessageBinary,
 		protocol.EncodeAwarenessUpdateMessage(update))
-}
-
-// awarenessClientCount returns how many awareness client states this client
-// currently holds (its own + peers it has learned).
-func (c *wsClient) awarenessClientCount() int {
-	c.lock()
-	defer c.unlock()
-	return len(c.awareness.GetStates())
-}
-
-// close tears the client's socket down (to simulate a disconnect).
-func (c *wsClient) close() {
-	c.cancel()
-	_ = c.conn.Close(websocket.StatusNormalClosure, "bye")
 }
 
 // eventually polls cond up to 5s; cross-pod and persistence delivery are async.
@@ -384,31 +352,3 @@ func eventuallyWithin(timeout time.Duration, cond func() bool) bool {
 
 // contains is a readable alias for strings.Contains.
 func contains(haystack, needle string) bool { return strings.Contains(haystack, needle) }
-
-// secondConnectionRefused dials a raw second connection to documentID and reports
-// whether the server refused it: either the dial fails, or the upgraded socket is
-// closed by the server so the first read returns an error. Used to assert the
-// connection-cap limit without the dial helper's t.Fatal.
-func secondConnectionRefused(t *testing.T, base, documentID string) bool {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	conn, resp, err := websocket.Dial(ctx, base+"/collab/"+documentID, nil)
-	if err != nil {
-		// Some stacks surface the immediate server close as a dial error — a valid
-		// "refused" outcome.
-		return true
-	}
-	if resp != nil && resp.Body != nil {
-		_ = resp.Body.Close()
-	}
-	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
-	_, _, readErr := conn.Read(ctx)
-	// A genuine server-side refusal closes the socket; a context-deadline timeout
-	// means the read hung (the connection was NOT refused) — do not count that as
-	// a refusal, or a regression that fails to shed the connection would pass.
-	if readErr == nil || errors.Is(readErr, context.DeadlineExceeded) {
-		return false
-	}
-	return true
-}

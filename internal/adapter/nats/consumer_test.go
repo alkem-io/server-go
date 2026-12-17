@@ -27,6 +27,7 @@ type handlerFunc func(context.Context, app.OutboxMessage) error
 func (f handlerFunc) Handle(ctx context.Context, event app.OutboxMessage) error { return f(ctx, event) }
 
 func TestMalformedEnvelopeQuarantine(t *testing.T) {
+	t.Parallel()
 	ctx, pool, client, js := infrastructure(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	aggregate := uuid.New()
@@ -61,6 +62,7 @@ func TestMalformedEnvelopeQuarantine(t *testing.T) {
 }
 
 func TestConsumerTransactionCommitsStateAndOutboxTogether(t *testing.T) {
+	t.Parallel()
 	ctx, pool, client, js := infrastructure(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	source := app.ActorFrom(ctx).Requester
@@ -173,6 +175,7 @@ func TestConsumerTransactionCommitsStateAndOutboxTogether(t *testing.T) {
 }
 
 func TestDocumentDeletionConsumerRestoresOnlyPresentCorrelation(t *testing.T) {
+	t.Parallel()
 	ctx, _, client, _ := infrastructure(t)
 	type observed struct {
 		document    uuid.UUID

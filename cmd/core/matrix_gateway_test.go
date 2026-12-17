@@ -16,6 +16,7 @@ import (
 )
 
 func TestMatrixGatewayKeepsQueryCredentialsOffFileRequests(t *testing.T) {
+	t.Parallel()
 	gateway, err := matrixclient.NewGateway(nil, nil, "https://platform.test")
 	require.NoError(t, err)
 	runtime := &matrixRuntime{gateway: gateway, routes: func(chi.Router) {}, peek: func(chi.Router) {}}

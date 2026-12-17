@@ -23,6 +23,7 @@ func queryBoundaryStore(t *testing.T) (*Store, context.Context) {
 }
 
 func TestActorAdminEmptyKindsRetainsAdmission(t *testing.T) {
+	t.Parallel()
 	store, ctx := queryBoundaryStore(t)
 	rows, _, err := store.ListActorsAdmin(ctx, app.ActorAdminFilter{Types: []app.AuthorizationEntityType{}}, 1, nil)
 	require.NoError(t, err)
@@ -30,6 +31,7 @@ func TestActorAdminEmptyKindsRetainsAdmission(t *testing.T) {
 }
 
 func TestActorAdminUnfilteredPage(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	operator := createTestUser(t, ctx, pool, "actor-admin-operator", uuid.NewString()+"@example.test")
@@ -45,6 +47,7 @@ func TestActorAdminUnfilteredPage(t *testing.T) {
 }
 
 func TestPostWriteMissingTargetIsNotFound(t *testing.T) {
+	t.Parallel()
 	store, ctx := queryBoundaryStore(t)
 	require.NoError(t, store.WithTx(ctx, func(ctx context.Context, tx app.Transaction) error {
 		state, err := tx.Posts().State(ctx, app.ActorFrom(ctx).Effective, uuid.New())

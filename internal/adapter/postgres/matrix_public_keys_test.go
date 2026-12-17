@@ -65,6 +65,7 @@ func storedMatrixDeviceKeys(t *testing.T, f nativeIdentityFixture, actor uuid.UU
 }
 
 func TestMatrixPublicKeysPersistOnlyForTheVerifiedDevice(t *testing.T) {
+	t.Parallel()
 	f := newNativeIdentityFixture(t)
 	other, _ := modelUser(t, f.pool)
 	reader := f.withBearer(t, other)

@@ -12,6 +12,7 @@ import (
 )
 
 func TestSpaceRetirementPlannerReadsCompleteKnowledgeSet(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	owner := createTestUser(t, ctx, pool, "retirement-plan", "retirement-plan@example.test")

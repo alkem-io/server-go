@@ -32,6 +32,7 @@ import (
 )
 
 func TestSecondFactorResetCutsEverySignInOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	memberID, unaffectedID := uuid.New(), uuid.New()
@@ -152,6 +153,7 @@ func (g *resetMatrixGrant) DeviceGrant(context.Context, uuid.UUID, string) (*app
 }
 
 func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
+	// Serial: starts its own service containers.
 	f := newDocumentFixture(t)
 	provider := testkit.KratosCapture(t)
 	ctx := t.Context()

@@ -24,6 +24,7 @@ import (
 )
 
 func TestNativeProjectedNodesAdmitRootAndCollapseHiddenAncestors(t *testing.T) {
+	t.Parallel()
 	f, ctx := newActorFactsFixture(t)
 	viewer, owner := f.actors[0], f.actors[1]
 	var platform, forum uuid.UUID

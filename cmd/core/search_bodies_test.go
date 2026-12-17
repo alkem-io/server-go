@@ -22,6 +22,7 @@ import (
 )
 
 func TestSearchDocumentBodiesOverHTTP(t *testing.T) {
+	t.Parallel()
 	endpoint := config.IntegrationElasticsearchURL()
 	require.NotEmpty(t, endpoint, "ELASTICSEARCH_URL required")
 	index := newSearchIndex(t, endpoint, "search-bodies-"+uuid.NewString())

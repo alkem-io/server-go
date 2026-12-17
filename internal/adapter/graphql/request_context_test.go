@@ -38,6 +38,7 @@ func (c *requestContextConfig) Config(ctx context.Context) (*app.ConfigDocument,
 }
 
 func TestRequestContextSurvivesAdmittedGraphQLRefusals(t *testing.T) {
+	t.Parallel()
 	actorID := uuid.New()
 	for _, tc := range []struct {
 		name, query, code string
@@ -103,6 +104,7 @@ func requestContextServer(configuration *requestContextConfig) http.Handler {
 }
 
 func TestRequestContextUsesAdmissionForConfigOnlyOperations(t *testing.T) {
+	t.Parallel()
 	requester, effective, guest, forged := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	matrix := app.ConfigMatrix{
 		HomeserverURL:  "https://matrix.example.test",
@@ -190,6 +192,7 @@ func TestRequestContextUsesAdmissionForConfigOnlyOperations(t *testing.T) {
 }
 
 func TestRequestContextDoesNotInventAdmissionForAnUnboundHandler(t *testing.T) {
+	t.Parallel()
 	configuration := &requestContextConfig{}
 	request := httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewBufferString(`{"query":"{config{platformId}}"}`))
 	request.Header.Set("Content-Type", "application/json")

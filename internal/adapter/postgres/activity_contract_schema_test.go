@@ -20,6 +20,7 @@ import (
 )
 
 func TestActivityEventFactSchemas(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	registry, err := LoadRegistry(context.Background(), pgscope.New(pool), kind.GeneratedMirror(), consumers.Core(context.Background(), t, NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())))
 	require.NoError(t, err)
@@ -86,6 +87,7 @@ func TestActivityEventFactSchemas(t *testing.T) {
 
 // Two facts share one legacy activity type, which the public configuration lists once.
 func TestActivityKindsListASharedLegacyKindOnce(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	_, err := pool.Exec(t.Context(), "ANALYZE public.attribute_type")
 	require.NoError(t, err)
@@ -99,6 +101,7 @@ func TestActivityKindsListASharedLegacyKindOnce(t *testing.T) {
 }
 
 func TestActivityProducerRoutesReadDeclaredIntent(t *testing.T) {
+	t.Parallel()
 	f := newSearchFixture(t)
 	_, err := f.pool.Exec(f.ctx, "ANALYZE public.attribute_type")
 	require.NoError(t, err)
@@ -114,6 +117,7 @@ func TestActivityProducerRoutesReadDeclaredIntent(t *testing.T) {
 }
 
 func TestActivityReferenceFoundations(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	room, actor := nativeWriterRoom(t, pool)
 	ctx := t.Context()

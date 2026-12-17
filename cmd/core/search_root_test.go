@@ -47,6 +47,7 @@ type opsResult struct {
 const opsDocument = `mutation($c:String!){ops(command:$c){command ok auditEntryId}}`
 
 func TestOpsReindexCommitsAuditAndOutboxCommand(t *testing.T) {
+	t.Parallel()
 	var ops *app.OpsService
 	f := newFileFixture(t, func(s *app.Services, _ *postgres.Store) { ops = s.Ops })
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'operations-admin')`, f.outsider)
@@ -117,6 +118,7 @@ func TestOpsReindexCommitsAuditAndOutboxCommand(t *testing.T) {
 }
 
 func TestCoreOpsRefreshGeoOverHTTP(t *testing.T) {
+	// Serial: asserts a latency budget.
 	var ops *app.OpsService
 	var store *postgres.Store
 	f := newFileFixture(t, func(s *app.Services, p *postgres.Store) { ops, store = s.Ops, p })
@@ -247,6 +249,7 @@ func TestCoreOpsRefreshGeoOverHTTP(t *testing.T) {
 }
 
 func TestCoreOpsRefreshAvatarOverHTTP(t *testing.T) {
+	// Serial: starts its own service containers.
 	var ops *app.OpsService
 	var store *postgres.Store
 	f := newFileFixture(t, func(s *app.Services, p *postgres.Store) { ops, store = s.Ops, p })

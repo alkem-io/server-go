@@ -23,6 +23,7 @@ import (
 // committed blobs; a row backs off between attempts and is terminal after its eighth; an open circuit leaves a used count
 // unchanged; lag and terminal rows are counted per target.
 func TestReplicationLedgerClaimsRepairsAndReports(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	actor := uuid.MustParse("00000000-0000-0000-0000-00000000000b")
@@ -115,6 +116,7 @@ func TestReplicationLedgerClaimsRepairsAndReports(t *testing.T) {
 }
 
 func TestReplicaGapRepairKeepsTargetOrderAcrossWindows(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	actor := uuid.MustParse("00000000-0000-0000-0000-00000000000b")
@@ -156,6 +158,7 @@ func TestReplicaGapRepairKeepsTargetOrderAcrossWindows(t *testing.T) {
 // is started by a second worker too; the second confirms it, the slow one then finds the row no longer due and begins no put,
 // and neither reports an error.
 func TestReplicaStartedTwiceIsHarmless(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	actor := uuid.MustParse("00000000-0000-0000-0000-00000000000b")
@@ -199,6 +202,7 @@ func TestReplicaStartedTwiceIsHarmless(t *testing.T) {
 // TestAnOlderReplicaFailureNeverUndoesANewerSuccess: a slow worker whose copy fails after another worker confirmed the row leaves
 // it present; a source that cannot be read uses no attempt.
 func TestAnOlderReplicaFailureNeverUndoesANewerSuccess(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	actor := uuid.MustParse("00000000-0000-0000-0000-00000000000b")
@@ -251,6 +255,7 @@ func TestAnOlderReplicaFailureNeverUndoesANewerSuccess(t *testing.T) {
 // TestAReplicaThatStoppedBeingDueStartsNoPut: a worker whose row stopped being due between its start and its put (another worker
 // confirmed it, or a purge was requested for the blob) records no attempt and begins no put.
 func TestAReplicaThatStoppedBeingDueStartsNoPut(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	actor := uuid.MustParse("00000000-0000-0000-0000-00000000000b")

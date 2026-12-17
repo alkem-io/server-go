@@ -16,6 +16,7 @@ import (
 // before the native check; the owner of an organization acts for it). The expiry is committed by another session
 // between the two clocks.
 func TestGraphEvaluatorClockFollowsTheTransactionMode(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)

@@ -17,6 +17,7 @@ import (
 )
 
 func TestNativeSyncAssemblesBoundedHeroesAndRelationBundles(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))

@@ -7,6 +7,7 @@ import (
 )
 
 func TestAccountCreationDocumentKeepsReasonsAndUnlimited(t *testing.T) {
+	t.Parallel()
 	var options accountCreation
 	empty, err := options.document()
 	require.NoError(t, err)

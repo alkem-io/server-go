@@ -29,6 +29,7 @@ import (
 )
 
 func TestSearchFoundationOverHTTP(t *testing.T) {
+	// Serial: writes to the shard's Elasticsearch.
 	ctx := t.Context()
 	poolConfig := testkit.RegistryDatabase(t).Config()
 	faults := &fileFaults{}
@@ -37,7 +38,6 @@ func TestSearchFoundationOverHTTP(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	logger := zaptest.NewLogger(t)
-	coreUploadKey(t)
 	store := postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	endpoint := config.IntegrationElasticsearchURL()
 	require.NotEmpty(t, endpoint, "ELASTICSEARCH_URL required")
@@ -220,8 +220,8 @@ func TestSearchFoundationOverHTTP(t *testing.T) {
 	require.Equal(t, parent, roots.Hits[0].Node.ID)
 	params["types"] = []string{"SUBSPACE"}
 
-	samples := make([]testkit.BudgetSample, 0, 55)
-	for range 55 {
+	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
+	for range testkit.BudgetWarmups + testkit.BudgetMeasurements {
 		start := time.Now()
 		_, reply := open(ctx, outsider, params)
 		require.Empty(t, reply.Errors)

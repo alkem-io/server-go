@@ -24,6 +24,7 @@ import (
 )
 
 func TestSubscriptionSocketKeepsTheHandshakeAndLogsFrameErrors(t *testing.T) {
+	t.Parallel()
 	core, logs := observer.New(zap.InfoLevel)
 	actor := uuid.New()
 	es := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{}, Directives: resolver.Directives()})
@@ -110,6 +111,7 @@ func TestSubscriptionSocketKeepsTheHandshakeAndLogsFrameErrors(t *testing.T) {
 }
 
 func TestLegacySocketAdmissionRefusalCarriesLoggedReference(t *testing.T) {
+	t.Parallel()
 	core, logs := observer.New(zap.ErrorLevel)
 	es := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{}, Directives: resolver.Directives()})
 	graphql := adapter.NewServer(es, false, false)
@@ -144,6 +146,7 @@ func TestLegacySocketAdmissionRefusalCarriesLoggedReference(t *testing.T) {
 }
 
 func TestSocketUpgradeRefusalCarriesLoggedHeader(t *testing.T) {
+	t.Parallel()
 	core, logs := observer.New(zap.ErrorLevel)
 	es := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{}, Directives: resolver.Directives()})
 	server := httptest.NewServer(logging.HTTP(zap.New(core), false)(adapter.NewServer(es, false, false)))

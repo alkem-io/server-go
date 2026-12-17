@@ -84,6 +84,7 @@ func requireParkingSQLState(t *testing.T, err error, code string) {
 }
 
 func TestParkingShapeRejectsLeftoverCredential(t *testing.T) {
+	t.Parallel()
 	f := newParkedCredentialFixture(t)
 	tx := f.begin(t)
 	require.NoError(t, f.grant(t.Context(), tx, entity.PlatformID, "users-admin"))
@@ -92,6 +93,7 @@ func TestParkingShapeRejectsLeftoverCredential(t *testing.T) {
 }
 
 func TestParkedCredentialShapeRefusesInsert(t *testing.T) {
+	t.Parallel()
 	f := newParkedCredentialFixture(t)
 	f.park(t)
 	t.Run("platform wildcard", func(t *testing.T) {
@@ -103,6 +105,7 @@ func TestParkedCredentialShapeRefusesInsert(t *testing.T) {
 }
 
 func TestParkedActorCannotHoldAnyDeclaredCredentialRole(t *testing.T) {
+	t.Parallel()
 	f := newParkedCredentialFixture(t)
 	f.park(t)
 	tx := f.begin(t)

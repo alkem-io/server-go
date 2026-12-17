@@ -21,6 +21,7 @@ import (
 )
 
 func TestNativeRosterHoldersFollowConversationCredentials(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool)).WithNativeRoster(ReadNativeRosterHolders)
 	creator, viewer, outsider := creationTestActors(t, pool)
@@ -48,6 +49,7 @@ func TestNativeRosterHoldersFollowConversationCredentials(t *testing.T) {
 }
 
 func TestNativePublicForumRosterFollowsLiveParticipationAndCurrentRead(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool)).WithNativeRoster(ReadNativeRosterHolders)

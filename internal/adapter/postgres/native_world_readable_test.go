@@ -13,6 +13,7 @@ import (
 )
 
 func TestNativeWorldReadableAnnotatesOnlyRequestedRooms(t *testing.T) {
+	t.Parallel()
 	fixture, ctx := newActorFactsFixture(t)
 	actor := fixture.actors[0]
 	viewer := app.WithActor(ctx, app.ActorContext{Requester: actor, Effective: actor})

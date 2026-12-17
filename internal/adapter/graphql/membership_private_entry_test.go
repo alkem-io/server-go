@@ -9,6 +9,7 @@ import (
 )
 
 func TestPrivateSpaceApplicationFormAndRequiredAnswerOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "Private space applicant")
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications"}`)
@@ -37,6 +38,7 @@ func TestPrivateSpaceApplicationFormAndRequiredAnswerOverHTTP(t *testing.T) {
 }
 
 func TestPrivateSpaceJoinPreviewAndMembershipOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "Private space joiner")
 	subspace := f.subspace(t)

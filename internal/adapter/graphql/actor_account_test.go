@@ -56,6 +56,7 @@ type viewerAccountResult struct {
 // with canCreate from account_can_create_from_grants; admitted exactly as the create-space dialog selects it, one statement
 // beside the bound session.
 func TestViewerAccountOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	configuration := f.pool.Config().Copy()
 	configuration.ConnConfig.Tracer = postgres.SQLTracer{} // the server's sqlQueries extension counts through it
@@ -123,6 +124,7 @@ func TestViewerAccountOverHTTP(t *testing.T) {
 }
 
 func TestViewerCredentialMethodsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newReadRulesFixture(t)
 	self, other, usersAdmin := f.actors["member"], f.actors["non-member"], f.actors["platform"]
 	_, err := f.owner.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role)
@@ -243,6 +245,7 @@ func TestViewerCredentialMethodsOverHTTP(t *testing.T) {
 }
 
 func TestUserCredentialPointWithAccountAndDirectory(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	f.hold(t, f.admin, entity.PlatformID, "users-admin")
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO identity_binding
@@ -282,6 +285,7 @@ func TestUserCredentialPointWithAccountAndDirectory(t *testing.T) {
 }
 
 func TestSpaceHostAccountIdentityUsesPageVerdictOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	// Exercise the proposed declaration in this test's private database before the paired seed change folds.
 	declared, err := f.pool.Exec(t.Context(), `UPDATE attribute_type
@@ -378,6 +382,7 @@ func TestSpaceHostAccountIdentityUsesPageVerdictOverHTTP(t *testing.T) {
 // S:domain/community/organization/organization.resolver.fields.ts:242-253, 294-305): an outsider gets null, and the typed
 // fragment's account selection is admitted exactly as Viewer.account's.
 func TestOrganizationAccountOverNodeOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	configuration := f.pool.Config().Copy()
 	configuration.ConnConfig.Tracer = postgres.SQLTracer{}
@@ -441,6 +446,7 @@ func TestOrganizationAccountOverNodeOverHTTP(t *testing.T) {
 // actor face, its live platform credentials and its privileges on the platform node, and its account with entitlements,
 // which the account's own admin reads (READ_LICENSE); one bound session.
 func TestViewerBootDocumentOverHTTP(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newCreateSpaceFixture(t)
 	configuration := f.pool.Config().Copy()
 	configuration.ConnConfig.Tracer = postgres.SQLTracer{}
@@ -535,6 +541,7 @@ func TestViewerBootDocumentOverHTTP(t *testing.T) {
 // (`... on User { firstName email }`) and the settings profile tab selects phone: the space's admin
 // reads its member's email and phone, an outsider gets null beside the readable face.
 func TestUserEmailUnderReadUserPIIOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	var email string
 	const phone = "+31201234567"
@@ -574,6 +581,7 @@ func TestUserEmailUnderReadUserPIIOverHTTP(t *testing.T) {
 // assistant_capabilities' READ_USER_SETTINGS (legacy User.settings, S:user.resolver.fields.ts:270-282): the user reads
 // their enabled capabilities in order, [] when none is enabled, and anyone without the privilege reads null.
 func TestUserAssistantCapabilitiesUnderReadUserSettingsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	rows, err := f.pool.Query(t.Context(), `SELECT c.id,c.value FROM choice c JOIN choice_set s ON s.id=c.choice_set_id
  JOIN attribute_type a ON a.id=s.attribute_type_id WHERE a.namespace='core' AND a.name='assistant_capabilities'
@@ -700,6 +708,7 @@ fragment V2DashboardSpaceCard on Space {
 // declared hosted privilege (READ) by the page statement; here the organisation's admin acting for it reads its account.
 // A pack and a hub are each read by their declared face (read_meta_fields {about,displayName}).
 func TestViewerAccountHostedOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	created := f.create(t, f.admin, map[string]any{"account": f.account.String(), "blueprint": blueprint("Hosted space", nil)})
 	require.Empty(t, created.Errors)
