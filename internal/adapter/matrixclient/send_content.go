@@ -265,7 +265,7 @@ func (h *SendHandler) editText(ctx context.Context, room uuid.UUID, txn string, 
 	if err != nil {
 		return app.MessageWriteResult{}, InvalidParam("invalid replacement target")
 	}
-	replacement, fields, err := decodeContent(content.NewContent, "msgtype", "body", "format", "formatted_body", "m.mentions", "m.relates_to")
+	replacement, fields, err := decodeContent(content.NewContent, "msgtype", "body", "format", "formatted_body", "m.mentions", "m.relates_to", "url", "info")
 	if err != nil {
 		return app.MessageWriteResult{}, BadJSON("invalid replacement content")
 	}

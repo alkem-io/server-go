@@ -254,6 +254,7 @@ func TestSendRejectsMalformedOrUnsupportedContentBeforeWrite(t *testing.T) {
 		{"orphan replacement", "m.room.message", `{"msgtype":"m.text","body":"x","m.new_content":{"body":"changed"}}`},
 		{"bad edit target", "m.room.message", `{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":"$opaque"},"m.new_content":{}}`},
 		{"bad replacement JSON", "m.room.message", fmt.Sprintf(`{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":%q},"m.new_content":[]}`, target)},
+		{"replacement with a url", "m.room.message", fmt.Sprintf(`{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":%q},"m.new_content":{"msgtype":"m.text","body":"x","url":"mxc://example/x"}}`, target)},
 		{"invalid replacement body", "m.room.message", fmt.Sprintf(`{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":%q},"m.new_content":{"msgtype":"m.image","body":"x"}}`, target)},
 		{"reaction missing key", "m.reaction", fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":%q}}`, target)},
 		{"reaction target invalid", "m.reaction", `{"m.relates_to":{"rel_type":"m.annotation","event_id":"$opaque","key":"x"}}`},
