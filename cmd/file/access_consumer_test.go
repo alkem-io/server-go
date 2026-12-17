@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -85,4 +86,43 @@ func TestAccessConsumerSkipsHistoryAndRechecksEverythingOnStart(t *testing.T) {
 	scopes, stop = serve()
 	defer stop()
 	until(scopes, pending)
+}
+
+// A start recheck that fails, such as one made while Core is not up yet, is tried again by the same loop that registers the
+// consumer, so the tokens issued before the consumer existed are checked once Core answers.
+func TestAccessConsumerRetriesItsStartRecheckUntilItSucceeds(t *testing.T) {
+	ctx, url := t.Context(), config.IntegrationNATSURL()
+	conn, err := natsgo.Connect(url)
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	require.NoError(t, err)
+	remove := func() { _ = js.DeleteConsumer(context.WithoutCancel(ctx), nats.StreamName, "wopi-access-change") }
+	remove()
+	t.Cleanup(remove)
+	served, cancel := context.WithCancel(ctx)
+	done, rechecked := make(chan struct{}), make(chan struct{})
+	attempts := 0
+	go func() {
+		defer close(done)
+		serveAccessChanges(served, url, zap.NewNop(), func(_ context.Context, scope domain.AccessScope) error {
+			if scope.ID != entity.PlatformID {
+				return nil
+			}
+			if attempts++; attempts == 1 {
+				return errors.New("core is not up")
+			}
+			if attempts == 2 {
+				close(rechecked)
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-rechecked:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the start recheck was not tried again")
+	}
+	cancel()
+	<-done
 }

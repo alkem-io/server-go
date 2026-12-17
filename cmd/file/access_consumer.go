@@ -30,15 +30,15 @@ func serveAccessChanges(ctx context.Context, url string, logger *zap.Logger, rec
 			})
 			if err == nil {
 				// The consumer starts at the facts published after it was created; one recheck of every stored token
-				// covers those issued before. A failure is logged and does not stop File.
-				if failed := recheck(ctx, domain.AccessScope{Kind: "subtree", ID: entity.PlatformID}); failed != nil && ctx.Err() == nil {
-					logger.Error("WOPI token recheck at start failed", zap.Error(failed))
+				// covers those issued before. A failed recheck, such as Core not being up yet, closes the consumer and
+				// retries below, so the tokens issued before it existed are not left unchecked.
+				if err = recheck(ctx, domain.AccessScope{Kind: "subtree", ID: entity.PlatformID}); err == nil {
+					<-ctx.Done()
 				}
-				<-ctx.Done()
 				stop()
 			}
 			_ = broker.Close(context.WithoutCancel(ctx))
-			if err == nil {
+			if err == nil || ctx.Err() != nil {
 				return
 			}
 		}
