@@ -43,7 +43,7 @@ type secondFactorReset struct {
 func (s *SecondFactorResetService) Reset(ctx context.Context, subject uuid.UUID, invalidatePassword bool) (SecondFactorResetResult, error) {
 	outcome := secondFactorReset{SecondFactorResetResult: SecondFactorResetResult{RemovedCredentialTypes: []identity.SecondFactorCredential{}}}
 	intent := audit.Write{Category: audit.CategoryAuthentication, Action: "second_factor_reset_started",
-		SubjectID: &subject, InitiatorRole: audit.InitiatorPlatformAdmin}
+		SubjectID: &subject}
 	err := s.Repository.WithIdentityWrite(ctx, subject, func(ctx context.Context, tx IdentityProjectionTx) error {
 		actor := ActorFrom(ctx)
 		allowed, err := tx.Credentials().HasPrivilege(ctx, actor.Effective, entity.PlatformID, "PLATFORM_SECOND_FACTOR_RESET")
@@ -52,6 +52,9 @@ func (s *SecondFactorResetService) Reset(ctx context.Context, subject uuid.UUID,
 		}
 		if !allowed || subject == actor.Requester || subject == actor.Effective {
 			return domain.ErrForbidden
+		}
+		if intent.InitiatorRole, err = tx.Audit().AuthorisingRole(ctx, &subject, "support", "users-admin"); err != nil {
+			return err
 		}
 		target, err := tx.IdentityProjection(ctx)
 		if err != nil {

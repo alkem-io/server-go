@@ -26,6 +26,7 @@ type resetFixture struct {
 	operator, subject uuid.UUID
 	authID, intentID  uuid.UUID
 	allow             bool
+	role              audit.InitiatorRole
 	order             []string
 	audits            []audit.Write
 	facts             []kind.OutboxEvent
@@ -62,6 +63,11 @@ func (f *resetFixture) BeginIntent(_ context.Context, entry *audit.Write) error 
 	entry.ID, entry.CorrelationID, entry.Outcome = f.intentID, &f.intentID, audit.OutcomeRequested
 	f.audits = append(f.audits, *entry)
 	return nil
+}
+func (f *resetFixture) AuthorisingRole(_ context.Context, subject *uuid.UUID, owners ...string) (audit.InitiatorRole, error) {
+	require.Equal(f.t, &f.subject, subject)
+	require.Equal(f.t, []string{"support", "users-admin"}, owners)
+	return f.role, nil
 }
 func (f *resetFixture) Append(_ context.Context, entry *audit.Write) error {
 	f.order = append(f.order, string(entry.Outcome))
@@ -121,7 +127,7 @@ func (resetStatusError) HTTPStatus() int { return 503 }
 func TestSupportFactorResetRecordsTheProviderSequenceAndOneCompletion(t *testing.T) {
 	create := func(t *testing.T) (*SecondFactorResetService, *resetFixture, context.Context) {
 		t.Helper()
-		f := &resetFixture{t: t, operator: uuid.New(), subject: uuid.New(), authID: uuid.New(), intentID: uuid.New(), allow: true, now: time.Now().UTC()}
+		f := &resetFixture{t: t, operator: uuid.New(), subject: uuid.New(), authID: uuid.New(), intentID: uuid.New(), allow: true, role: "platform_users_admin", now: time.Now().UTC()}
 		return &SecondFactorResetService{Repository: f, Provider: f}, f,
 			WithActor(t.Context(), ActorContext{Requester: f.operator, Effective: f.operator})
 	}
@@ -136,6 +142,9 @@ func TestSupportFactorResetRecordsTheProviderSequenceAndOneCompletion(t *testing
 			"totp", "webauthn", "lookup_secret", "password", "cutoff", "completed", "notice"}, f.order)
 		require.Len(t, f.audits, 2)
 		require.Equal(t, f.audits[0].CorrelationID, f.audits[1].CorrelationID)
+		for _, entry := range f.audits {
+			require.Equal(t, f.role, entry.InitiatorRole)
+		}
 		var completed secondFactorReset
 		require.NoError(t, json.Unmarshal(f.audits[1].Payload, &completed))
 		require.Equal(t, new(2), completed.SessionsRevoked)
@@ -177,6 +186,7 @@ func TestSupportFactorResetRecordsTheProviderSequenceAndOneCompletion(t *testing
 			require.Empty(t, f.facts)
 			require.Len(t, f.audits, 2)
 			failure := f.audits[1]
+			require.Equal(t, f.role, failure.InitiatorRole)
 			require.Equal(t, audit.OutcomeFailed, failure.Outcome)
 			require.Equal(t, f.audits[0].CorrelationID, failure.CorrelationID)
 			var body secondFactorReset
