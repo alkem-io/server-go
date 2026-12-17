@@ -39,6 +39,7 @@ func TestRepairImportedGroupAdmins(t *testing.T) {
 		{name: "earliest", imported: true, authors: []uuid.UUID{member, creator}, wantAdmin: []uuid.UUID{member}},
 		{name: "departed", imported: true, authors: []uuid.UUID{departed, member}},
 		{name: "tie", imported: true, authors: []uuid.UUID{creator, member}, tie: true},
+		{name: "same author tie", imported: true, authors: []uuid.UUID{member, member}, tie: true, wantAdmin: []uuid.UUID{member}},
 		{name: "bot", imported: true, authors: []uuid.UUID{core, member}},
 		{name: "empty", imported: true, wantAdmin: []uuid.UUID{creator, member}},
 		{name: "already managed", imported: true, managed: true, authors: []uuid.UUID{member}, wantAdmin: []uuid.UUID{creator}},

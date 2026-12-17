@@ -18,7 +18,7 @@ SELECT r.room_id,r.human_members::uuid[] AS human_members,
   coalesce(actor.entity_type='user',false)::boolean AS human_author
 FROM unmanaged r
 CROSS JOIN LATERAL (
-  SELECT count(*) AS first_count,(array_agg(first.sender_id))[1] AS author_id
+  SELECT count(DISTINCT first.sender_id) AS first_count,(array_agg(first.sender_id))[1] AS author_id
   FROM (
     SELECT m.sender_id FROM message m
     WHERE m.scope_id=r.room_id AND m.state_key IS NULL AND m.owner_actor_id IS NULL
