@@ -14,14 +14,11 @@ import (
 	"github.com/alkem-io/server-go/cmd/file/wopi-service/internal/domain/port"
 )
 
-// RecheckMiddleware asks core, for the actor the token was issued to, before each change the editor makes: a save needs
-// UPDATE_CONTENT on the document and a rename UPDATE;
-// one required call each, fail closed. Reads are not re-checked.
+// RecheckMiddleware checks the rename privilege, which the editor token does not carry.
 func RecheckMiddleware(auth port.AuthService, logger *zap.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			privilege := changePrivilege(r)
-			if privilege == "" {
+			if r.Method != http.MethodPost || r.Header.Get("X-WOPI-Override") != "RENAME_FILE" || strings.HasSuffix(r.URL.Path, "/contents") {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -30,9 +27,9 @@ func RecheckMiddleware(auth port.AuthService, logger *zap.Logger) func(http.Hand
 				http.Error(w, `{"error":"not authorized"}`, http.StatusForbidden)
 				return
 			}
-			result, err := auth.CheckPrivilege(r.Context(), token.ActorID, privilege, token.FileID)
+			result, err := auth.CheckPrivilege(r.Context(), token.ActorID, "update", token.FileID)
 			if err != nil {
-				logger.Warn("change re-check unavailable", zap.String("documentId", token.FileID), zap.String("privilege", privilege), zap.Error(err))
+				logger.Warn("rename re-check unavailable", zap.String("documentId", token.FileID), zap.Error(err))
 				http.Error(w, `{"error":"authorization unavailable"}`, http.StatusServiceUnavailable)
 				return
 			}
@@ -40,21 +37,9 @@ func RecheckMiddleware(auth port.AuthService, logger *zap.Logger) func(http.Hand
 				http.Error(w, `{"error":"not authorized"}`, http.StatusForbidden)
 				return
 			}
-			next.ServeHTTP(w, r.WithContext(port.WithSaver(r.Context(), token.ActorID)))
+			next.ServeHTTP(w, r)
 		})
 	}
-}
-
-func changePrivilege(r *http.Request) string {
-	switch {
-	case r.Method != http.MethodPost:
-		return ""
-	case strings.HasSuffix(r.URL.Path, "/contents"):
-		return "update-content"
-	case r.Header.Get("X-WOPI-Override") == "RENAME_FILE":
-		return "update"
-	}
-	return ""
 }
 
 const tokenEditorModeKey contextKey = "tokenEditorMode"

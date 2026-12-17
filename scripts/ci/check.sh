@@ -129,7 +129,7 @@ PY
         ;;
     vips)
         DATABASE_URL='postgres://x:x@postgres/alkemio_test?sslmode=disable' \
-            TRUST_REFMOCK_URL=http://refmock:9000 make vips-check VIPS_TAGS=vips,musl
+            NATS_URL='nats://nats:4222' TRUST_REFMOCK_URL=http://refmock:9000 make vips-check VIPS_TAGS=vips,musl
         ;;
     *) exit 2 ;;
 esac

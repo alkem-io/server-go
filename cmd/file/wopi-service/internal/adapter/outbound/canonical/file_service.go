@@ -87,7 +87,7 @@ func (s *FileService) ReadFile(ctx context.Context, documentID string) (io.ReadC
 }
 
 // WriteFile replaces the document's content file in place through the file container's content replace (the imported
-// store-and-link), as the system actor: the save re-check already asked core for the token's actor.
+// store-and-link), as the system actor, attributing draft renewal to the admitted editor.
 func (s *FileService) WriteFile(ctx context.Context, documentID string, content io.Reader) (*port.FileWriteResult, error) {
 	id, err := uuid.Parse(documentID)
 	if err != nil {

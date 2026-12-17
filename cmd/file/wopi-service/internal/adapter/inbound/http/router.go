@@ -19,9 +19,9 @@ type RouterDeps struct {
 	DiscoveryHandler *DiscoveryHandler
 	ContributionWnd  *service.ContributionWindow
 	ProofValidation  bool
-	// SaveAuth re-checks every save and rename; nil refuses both.
-	SaveAuth port.AuthService
-	Logger   *zap.Logger
+	// RenameAuth checks the rename privilege.
+	RenameAuth port.AuthService
+	Logger     *zap.Logger
 }
 
 // NewRouter creates and configures the chi router with all routes.
@@ -57,7 +57,7 @@ func NewRouter(deps RouterDeps) chi.Router {
 		// Record active actors per document for contribution windowing.
 		// Runs after auth so the validated token is in context.
 		sub.Use(ContributionMiddleware(deps.ContributionWnd))
-		sub.Use(RecheckMiddleware(deps.SaveAuth, deps.Logger))
+		sub.Use(RecheckMiddleware(deps.RenameAuth, deps.Logger))
 		RegisterWOPIRoutes(sub, deps.WOPIHandler)
 	})
 

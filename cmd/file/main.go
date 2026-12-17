@@ -184,6 +184,11 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 	documents := wopiDocuments(ctx, cfg, wopi.Deps{Pool: pool, Download: download, Ingest: upload.ingest, Renames: renames,
 		Events: &app.DocumentEventService{Transactor: store, Documents: store}, Documents: store, Previews: store, System: actor, Logger: logger})
 	if documents != nil {
+		stopAccess, err := startWOPIAccess(ctx, cfg.NATSURL, store, core, logger)
+		if err != nil {
+			return err
+		}
+		defer stopAccess()
 		upload.preview = documents.SchedulePreview
 		recovery, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})

@@ -246,6 +246,8 @@ services:
     build:
       context: ../..
       target: file
+    depends_on:
+      nats: { condition: service_healthy }
     extra_hosts: ['host.docker.internal:host-gateway']
     environment:
       DATABASE_URL: postgres://${DEV_DB_USER}:${DEV_DB_PASSWORD}@postgres:5432/alkemio?sslmode=disable
@@ -253,6 +255,7 @@ services:
       FILE_CACHE_RECONCILE_INTERVAL:
       ALKEMIO_CONFIG_PATH: /etc/alkemio.yml
       CORE_INTERNAL_URL: http://host.docker.internal:8443
+      NATS_URL: nats://nats:4222
       FILE_CACHE_DIR: /cache
       FILE_CACHE_BYTES: '1073741824'
       FILE_REPLICA_INTERVAL: 10s
