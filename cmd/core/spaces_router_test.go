@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	redisadapter "github.com/alkem-io/server-go/internal/adapter/redis"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/testkit"
 )
 
 func spacesRouterFixture(t *testing.T) routerDeps {
@@ -201,4 +203,35 @@ func TestSpacesRouterRejectsWholeGraphQLOperationBeforeResolvers(t *testing.T) {
 			require.Nil(t, result.Data)
 		}
 	}
+}
+
+// Concurrent readiness probes hold at most one connection outside the request pool, and it stays open for reuse.
+func TestHealthzReusesOneProbeConnection(t *testing.T) {
+	d := spacesRouterFixture(t)
+	observer := testkit.EmptyDatabase(t)
+	cfg := observer.Config()
+	cfg.MinConns = 0 // the request pool opens nothing, so every named connection is the probe's
+	cfg.ConnConfig.RuntimeParams["application_name"] = "healthz-probe"
+	d.pool, _ = pgxpool.NewWithConfig(t.Context(), cfg)
+	t.Cleanup(d.pool.Close)
+	d.rdb = goredis.NewClient(&goredis.Options{Addr: config.IntegrationRedisAddr()})
+	t.Cleanup(func() { _ = d.rdb.Close() })
+	router, err := buildRouter(t.Context(), d)
+	require.NoError(t, err)
+	probes := func() (n int) {
+		require.NoError(t, observer.QueryRow(t.Context(), `SELECT count(*) FROM pg_stat_activity
+ WHERE datname=current_database() AND application_name='healthz-probe'`).Scan(&n))
+		return n
+	}
+	var requests sync.WaitGroup
+	for range 20 {
+		requests.Go(func() {
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", nil))
+			assert.Equal(t, http.StatusOK, response.Code)
+			assert.LessOrEqual(t, probes(), 1, "concurrent probes hold at most one connection")
+		})
+	}
+	requests.Wait()
+	require.Equal(t, 1, probes(), "the probe connection stays open for the next probe")
 }

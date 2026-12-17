@@ -206,8 +206,17 @@ func buildRouter(ctx context.Context, d routerDeps) (chi.Router, error) {
 	if d.matrix != nil {
 		d.matrix(r)
 	}
+	// One reused connection outside the request pool: a busy pool never fails readiness, an unreachable database
+	// does, and concurrent probes share that connection.
+	probeConfig := d.pool.Config()
+	probeConfig.MinConns, probeConfig.MaxConns = 0, 1
+	probe, err := pgxpool.NewWithConfig(ctx, probeConfig)
+	if err != nil {
+		return nil, err
+	}
+	context.AfterFunc(ctx, probe.Close)
 	r.Get("/healthz", func(w http.ResponseWriter, req *http.Request) {
-		if err := d.pool.Ping(req.Context()); err != nil {
+		if err := probe.Ping(req.Context()); err != nil {
 			http.Error(w, "db unavailable", http.StatusServiceUnavailable)
 			return
 		}
