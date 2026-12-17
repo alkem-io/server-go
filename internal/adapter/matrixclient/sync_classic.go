@@ -31,6 +31,7 @@ type SyncRoutes struct {
 	RoomTags        MatrixRoomTags
 	Deliveries      matrixDeliveryStore
 	Typing          app.SyncTyping
+	TypingWakes     app.SyncWakes
 	Tokens          *SyncTokens
 	Calling         CallProtocol
 	MaxTimeout      time.Duration

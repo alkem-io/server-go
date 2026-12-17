@@ -18,17 +18,17 @@ type NativeStreamWakes struct {
 	source *pgscope.Source
 	logger *zap.Logger
 	mu     sync.Mutex
-	subs   map[chan bool]struct{}
-	byID   map[uuid.UUID]map[chan bool]struct{}
+	subs   map[chan struct{}]struct{}
+	byID   map[uuid.UUID]map[chan struct{}]struct{}
 }
 
 func NewNativeStreamWakes(source *pgscope.Source, logger *zap.Logger) *NativeStreamWakes {
-	return &NativeStreamWakes{source: source, logger: logger, subs: map[chan bool]struct{}{},
-		byID: map[uuid.UUID]map[chan bool]struct{}{}}
+	return &NativeStreamWakes{source: source, logger: logger, subs: map[chan struct{}]struct{}{},
+		byID: map[uuid.UUID]map[chan struct{}]struct{}{}}
 }
 
-func (w *NativeStreamWakes) SubscribeActor(actor uuid.UUID) (<-chan bool, func([]app.ConversationSyncRoom), func()) {
-	ch := make(chan bool, 1)
+func (w *NativeStreamWakes) SubscribeActor(actor uuid.UUID) (<-chan struct{}, func([]app.ConversationSyncRoom), func()) {
+	ch := make(chan struct{}, 1)
 	var keys []uuid.UUID
 	set := func(next []uuid.UUID) {
 		w.mu.Lock()
@@ -41,7 +41,7 @@ func (w *NativeStreamWakes) SubscribeActor(actor uuid.UUID) (<-chan bool, func([
 		}
 		for _, id := range next {
 			if w.byID[id] == nil {
-				w.byID[id] = map[chan bool]struct{}{}
+				w.byID[id] = map[chan struct{}]struct{}{}
 			}
 			w.byID[id][ch] = struct{}{}
 		}
@@ -64,37 +64,24 @@ func (w *NativeStreamWakes) SubscribeActor(actor uuid.UUID) (<-chan bool, func([
 	}, func() { set(nil) }
 }
 
-func (w *NativeStreamWakes) broadcast(payload string) { w.wake(payload, true) }
-
-// WakeTyping wakes the syncs watching the room whose typists changed. Typing is not on the stream, so the wake
-// carries false and the waiter re-reads the typists only.
-func (w *NativeStreamWakes) WakeTyping(room string) { w.wake(room, false) }
-
-func (w *NativeStreamWakes) wake(payload string, stream bool) {
+func (w *NativeStreamWakes) broadcast(payload string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if payload == "" {
-		wakeStreams(w.subs, stream)
+		wakeStreams(w.subs)
 		return
 	}
 	if id, err := uuid.Parse(payload); err == nil && id != uuid.Nil {
-		wakeStreams(w.byID[id], stream)
-		wakeStreams(w.byID[uuid.Nil], stream)
+		wakeStreams(w.byID[id])
+		wakeStreams(w.byID[uuid.Nil])
 	}
 }
 
-func wakeStreams(subs map[chan bool]struct{}, stream bool) {
+func wakeStreams(subs map[chan struct{}]struct{}) {
 	for ch := range subs {
 		select {
-		case ch <- stream:
-		default: // a pending hint covers this one, unless it is typing-only and this one is a stream change
-			if stream {
-				select {
-				case <-ch:
-				default:
-				}
-				ch <- true // every sender holds w.mu, so the slot stays free
-			}
+		case ch <- struct{}{}:
+		default: // a pending hint already covers this one
 		}
 	}
 }

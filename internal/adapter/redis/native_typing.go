@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -131,13 +132,48 @@ func (t *Typing) Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) 
 	return out, nil
 }
 
-// RunTypingWakes passes each published typing change's room to wake until ctx ends; a lost subscription is
-// re-established by the client, and waiters time out anyway.
-func RunTypingWakes(ctx context.Context, rdb *goredis.Client, wake func(room string), logger *zap.Logger) {
-	sub := rdb.Subscribe(ctx, typingChannel)
+// TypingWakes implements app.SyncWakes for typing changes, which advance no stream position: one subscription
+// fans every published change out to the current waiters.
+type TypingWakes struct {
+	rdb    *goredis.Client
+	logger *zap.Logger
+	mu     sync.Mutex
+	subs   map[chan struct{}]struct{}
+}
+
+func NewTypingWakes(rdb *goredis.Client, logger *zap.Logger) *TypingWakes {
+	return &TypingWakes{rdb: rdb, logger: logger, subs: map[chan struct{}]struct{}{}}
+}
+
+func (w *TypingWakes) Subscribe() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	w.mu.Lock()
+	w.subs[ch] = struct{}{}
+	w.mu.Unlock()
+	return ch, func() {
+		w.mu.Lock()
+		delete(w.subs, ch)
+		w.mu.Unlock()
+	}
+}
+
+func (w *TypingWakes) broadcast() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for ch := range w.subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Run subscribes until ctx ends; a lost subscription is re-established by the client, and waiters poll anyway.
+func (w *TypingWakes) Run(ctx context.Context) {
+	sub := w.rdb.Subscribe(ctx, typingChannel)
 	defer func() {
 		if err := sub.Close(); err != nil {
-			logger.Debug("typing wake close", zap.Error(err))
+			w.logger.Debug("typing wake close", zap.Error(err))
 		}
 	}()
 	ch := sub.Channel()
@@ -145,11 +181,11 @@ func RunTypingWakes(ctx context.Context, rdb *goredis.Client, wake func(room str
 		select {
 		case <-ctx.Done():
 			return
-		case msg, ok := <-ch:
+		case _, ok := <-ch:
 			if !ok {
 				return
 			}
-			wake(msg.Payload)
+			w.broadcast()
 		}
 	}
 }
