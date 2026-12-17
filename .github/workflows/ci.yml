@@ -767,10 +767,10 @@ jobs:
   # One result for the whole run, so branch protection can require a single check and a job added later is covered
   # by it. It fails when any job above failed or was cancelled. A skipped job passes: a draft pull request skips the
   # tests, and build-image and postgres-image run only when their inputs or the branch call for them. A job skipped
-  # because one it needs failed is caught by that failure. sonarqube is advisory and the cache jobs are housekeeping.
+  # because one it needs failed is caught by that failure. sonarqube and trivy are advisory and the cache jobs are housekeeping.
   ci-ok:
     if: ${{ always() }}
-    needs: [lint, drift, schema, gate-selftests, gates, test, coverage, vips, govulncheck, trivy, build-image, postgres-image]
+    needs: [lint, drift, schema, gate-selftests, gates, test, coverage, vips, govulncheck, build-image, postgres-image]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

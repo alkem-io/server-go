@@ -477,7 +477,7 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `govulncheck` | Scans the CGO-free build and the libvips build of `cmd/file`. |
 | `trivy` | Scans the tree for dependency, secret and configuration findings. Advisory. |
 | `build-image` | Builds the `core`, `file` and `migration` images without pushing, when a pull request changes `Dockerfile`, `.dockerignore`, `go.mod` or `go.sum`. |
-| `ci-ok` | Fails when any job above, the advisory `sonarqube` aside, failed or was cancelled. The one check to require in branch protection. |
+| `ci-ok` | Fails when any job above, the advisory `sonarqube` and `trivy` aside, failed or was cancelled. The one check to require in branch protection. |
 | `nightly-issue` | After a failed nightly run, opens the issue "The nightly CI run on develop failed" or comments on it while it is open. |
 
 `lint`, `test` and `vips` start together with `gates`, `schema` and `drift`; `build-image` waits for the last three.
