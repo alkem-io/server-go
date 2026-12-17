@@ -211,13 +211,14 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.ent
   SELECT id,content_kind,sort_order,stage_id,published_by FROM collection_parent
   UNION ALL
   SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM (
-   SELECT p.id FROM reference_owners p CROSS JOIN want w WHERE p.entity_type='post'
-    AND (w.post OR EXISTS(SELECT FROM self_reference_bindings b WHERE b.entity_type=p.entity_type AND b.table_name='post'))
+   -- the request's want and the post bindings are read once, and the collection parents are one hashed set
+   SELECT p.id FROM reference_owners p WHERE p.entity_type='post'
+    AND ((SELECT w.post FROM want w) OR EXISTS(SELECT FROM self_reference_bindings b WHERE b.entity_type='post' AND b.table_name='post'))
    UNION SELECT c.id FROM collection_child c
   ) k CROSS JOIN LATERAL (
    SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM post po
    WHERE po.id=k.id OFFSET 0
-  ) po WHERE NOT EXISTS(SELECT FROM collection_parent p WHERE p.id=k.id)
+  ) po WHERE k.id NOT IN (SELECT p.id FROM collection_parent p)
  ) po LEFT JOIN LATERAL (SELECT c.value FROM choice c WHERE c.id=po.stage_id
   AND (SELECT 'stage'=ANY(i.fields) FROM input i) OFFSET 0) ch ON true
 ), post_publishers AS MATERIALIZED (
@@ -771,8 +772,8 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
 ), banner_metadata AS MATERIALIZED (
  -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot.
  SELECT f.id,f.content_metadata FROM file f
- WHERE f.id=ANY(ARRAY(SELECT p.banner_file_id FROM profile_of p JOIN meta_target m ON m.id=p.id
-  WHERE m.banner AND p.banner_file_id IS NOT NULL
+ WHERE f.id=ANY(ARRAY(SELECT p.banner_file_id FROM profile_of p
+  WHERE (p.id IN (SELECT m.id FROM meta_target m WHERE m.banner)) IS TRUE AND p.banner_file_id IS NOT NULL
    AND (sqlc.arg(banner_meta)::boolean OR sqlc.arg(actor_banner_meta)::boolean)))
 ), meta_link AS MATERIALIZED (
  SELECT h.id,l.id AS link_id,l.role,l.sort_order,l.title,l.description,l.uri,

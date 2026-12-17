@@ -427,13 +427,14 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.ent
   SELECT id,content_kind,sort_order,stage_id,published_by FROM collection_parent
   UNION ALL
   SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM (
-   SELECT p.id FROM reference_owners p CROSS JOIN want w WHERE p.entity_type='post'
-    AND (w.post OR EXISTS(SELECT FROM self_reference_bindings b WHERE b.entity_type=p.entity_type AND b.table_name='post'))
+   -- the request's want and the post bindings are read once, and the collection parents are one hashed set
+   SELECT p.id FROM reference_owners p WHERE p.entity_type='post'
+    AND ((SELECT w.post FROM want w) OR EXISTS(SELECT FROM self_reference_bindings b WHERE b.entity_type='post' AND b.table_name='post'))
    UNION SELECT c.id FROM collection_child c
   ) k CROSS JOIN LATERAL (
    SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM post po
    WHERE po.id=k.id OFFSET 0
-  ) po WHERE NOT EXISTS(SELECT FROM collection_parent p WHERE p.id=k.id)
+  ) po WHERE k.id NOT IN (SELECT p.id FROM collection_parent p)
  ) po LEFT JOIN LATERAL (SELECT c.value FROM choice c WHERE c.id=po.stage_id
   AND (SELECT 'stage'=ANY(i.fields) FROM input i) OFFSET 0) ch ON true
 ), post_publishers AS MATERIALIZED (
@@ -983,8 +984,8 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
 ), banner_metadata AS MATERIALIZED (
  -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot.
  SELECT f.id,f.content_metadata FROM file f
- WHERE f.id=ANY(ARRAY(SELECT p.banner_file_id FROM profile_of p JOIN meta_target m ON m.id=p.id
-  WHERE m.banner AND p.banner_file_id IS NOT NULL
+ WHERE f.id=ANY(ARRAY(SELECT p.banner_file_id FROM profile_of p
+  WHERE (p.id IN (SELECT m.id FROM meta_target m WHERE m.banner)) IS TRUE AND p.banner_file_id IS NOT NULL
    AND (sqlc.arg(banner_meta)::boolean OR sqlc.arg(actor_banner_meta)::boolean)))
 ), meta_link AS MATERIALIZED (
  SELECT h.id,l.id AS link_id,l.role,l.sort_order,l.title,l.description,l.uri,
@@ -1708,13 +1709,14 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.ent
   SELECT id,content_kind,sort_order,stage_id,published_by FROM collection_parent
   UNION ALL
   SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM (
-   SELECT p.id FROM reference_owners p CROSS JOIN want w WHERE p.entity_type='post'
-    AND (w.post OR EXISTS(SELECT FROM self_reference_bindings b WHERE b.entity_type=p.entity_type AND b.table_name='post'))
+   -- the request's want and the post bindings are read once, and the collection parents are one hashed set
+   SELECT p.id FROM reference_owners p WHERE p.entity_type='post'
+    AND ((SELECT w.post FROM want w) OR EXISTS(SELECT FROM self_reference_bindings b WHERE b.entity_type='post' AND b.table_name='post'))
    UNION SELECT c.id FROM collection_child c
   ) k CROSS JOIN LATERAL (
    SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM post po
    WHERE po.id=k.id OFFSET 0
-  ) po WHERE NOT EXISTS(SELECT FROM collection_parent p WHERE p.id=k.id)
+  ) po WHERE k.id NOT IN (SELECT p.id FROM collection_parent p)
  ) po LEFT JOIN LATERAL (SELECT c.value FROM choice c WHERE c.id=po.stage_id
   AND (SELECT 'stage'=ANY(i.fields) FROM input i) OFFSET 0) ch ON true
 ), post_publishers AS MATERIALIZED (
@@ -1752,10 +1754,11 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.ent
 ), poll_target AS MATERIALIZED (
  -- Walked posts already carry their verdict. Read their selected poll metadata
  -- and ballots before collecting actor keys, using the same rows for the tally.
- -- The page's polls are taken from the stored posts once, never rescanned per walked post.
+ -- The page's polls are one hashed set read once (IS TRUE keeps it a hashed subplan: a bare IN becomes a semi-join
+ -- that can rescan the set for each walked post).
  SELECT b.id FROM base b
  JOIN reference_declaration d ON d.entity_type=b.entity_type
- WHERE b.id=ANY(ARRAY(SELECT p.id FROM stored_posts p WHERE p.content_kind='poll')) AND 'READ'=ANY(b.held)
+ WHERE (b.id IN (SELECT p.id FROM stored_posts p WHERE p.content_kind='poll')) IS TRUE AND 'READ'=ANY(b.held)
   AND NOT EXISTS(SELECT FROM unnest(d.read_field_privileges) f
    WHERE f.field='content' AND NOT f.privilege=ANY(b.held))
 ), poll_set AS MATERIALIZED (
@@ -1766,25 +1769,31 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=k.ent
  CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
   WHERE s.attribute_type_id=t.id AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=p.id OFFSET 0) s
 ), poll_choice AS MATERIALIZED (
- SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description
+ SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description,s.name='default' AS ballots_loaded
  FROM poll_set s CROSS JOIN LATERAL (SELECT c.id,c.sort_order,c.settings,c.value,c.description
   FROM choice c WHERE c.choice_set_id=s.set_id OFFSET 0) c
 ), poll_option AS MATERIALIZED (
- SELECT c.owner,c.id FROM poll_choice c JOIN poll_set s ON s.set_id=c.set_id WHERE s.name='default'
+ SELECT c.owner,c.id,c.set_id FROM poll_choice c WHERE c.ballots_loaded
 ), poll_ballot AS MATERIALIZED (
- SELECT c.owner,c.id AS option,l.actor_id,l.sort_order FROM poll_option c
- CROSS JOIN LATERAL (SELECT l.actor_id,l.sort_order FROM label l WHERE l.entity_id=c.owner AND l.value_id=c.id OFFSET 0) l
+ -- each poll's labels are read once by its post, and each label finds its option by key in the poll's default set
+ SELECT p.owner,c.id AS option,l.actor_id,l.sort_order,p.set_id
+ FROM poll_set p
+ JOIN label l ON l.entity_id=p.owner
+ JOIN choice c ON c.id=l.value_id AND c.choice_set_id=p.set_id
+ WHERE p.name='default'
 ), poll_read_users AS MATERIALIZED (
  SELECT v.allowed FROM (SELECT platform FROM input WHERE EXISTS(SELECT FROM poll_option) OFFSET 0) i
  CROSS JOIN LATERAL public.authz_evaluate(
   ARRAY[ROW(i.platform,'READ_USERS')::public.authz_demand],false) v(target,privilege,allowed,proofs)
 ), poll_actor AS MATERIALIZED (
- SELECT DISTINCT b.actor_id AS id FROM poll_ballot b JOIN poll_set s ON s.owner=b.owner AND s.name='default'
+ -- the polls whose voters are shown, one hashed set read once for the page's ballots
+ SELECT DISTINCT b.actor_id AS id FROM poll_ballot b
  WHERE (SELECT allowed FROM poll_read_users) AND b.actor_id IS NOT NULL
-  AND COALESCE(s.settings->>'results_detail','full')='full'
-  AND (COALESCE(s.settings->>'results_visibility','visible')='visible'
-   OR s.settings->>'results_visibility' IN ('hidden','total-only')
-    AND b.owner IN (SELECT m.owner FROM poll_ballot m WHERE m.actor_id=(SELECT actor FROM input)))
+  AND (b.owner IN (SELECT s.owner FROM poll_set s WHERE s.name='default'
+   AND COALESCE(s.settings->>'results_detail','full')='full'
+   AND (COALESCE(s.settings->>'results_visibility','visible')='visible'
+    OR s.settings->>'results_visibility' IN ('hidden','total-only')
+     AND s.owner IN (SELECT m.owner FROM poll_ballot m WHERE m.actor_id=(SELECT actor FROM input))))) IS TRUE
 ), ordinary_actor_key AS MATERIALIZED (
  -- the actor faces: the page's leads and hosts, a listed actor and an explicit id (the viewer, the Matrix profiles)
  SELECT x.id FROM input i
@@ -2294,13 +2303,13 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  CROSS JOIN LATERAL (SELECT s.id,s.attribute_type_id,s.settings,s.name FROM choice_set s
   WHERE s.attribute_type_id=k.attribute_id
    AND COALESCE(s.owner_entity_id,'00000000-0000-0000-0000-000000000000'::uuid)=h.id OFFSET 0) s
- WHERE NOT EXISTS(SELECT FROM poll_set p WHERE p.owner=h.id AND p.attribute_type_id=k.attribute_id)
+ WHERE (h.id,k.attribute_id) NOT IN (SELECT p.owner,p.attribute_type_id FROM poll_set p)
  UNION ALL SELECT p.*,true FROM poll_set p
 ), meta_choice AS MATERIALIZED (
  SELECT s.owner,s.set_id,c.id,c.sort_order,c.settings,c.value,c.description,false AS ballots_loaded
  FROM meta_set s CROSS JOIN LATERAL (SELECT c.id,c.sort_order,c.settings,c.value,c.description
   FROM choice c WHERE NOT s.poll_loaded AND c.choice_set_id=s.set_id OFFSET 0) c
- UNION ALL SELECT c.*,s.name='default' FROM poll_choice c JOIN poll_set s ON s.set_id=c.set_id
+ UNION ALL SELECT c.* FROM poll_choice c
 ), profile_of AS MATERIALIZED (
  -- The alphabetic list carries its stored profile. Seek the remaining distinct face keys.
  SELECT k.id,p.* FROM (SELECT DISTINCT h.id FROM faces h WHERE NOT h.pr_c) k
@@ -2311,8 +2320,8 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
 ), banner_metadata AS MATERIALIZED (
  -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot.
  SELECT f.id,f.content_metadata FROM file f
- WHERE f.id=ANY(ARRAY(SELECT p.banner_file_id FROM profile_of p JOIN meta_target m ON m.id=p.id
-  WHERE m.banner AND p.banner_file_id IS NOT NULL
+ WHERE f.id=ANY(ARRAY(SELECT p.banner_file_id FROM profile_of p
+  WHERE (p.id IN (SELECT m.id FROM meta_target m WHERE m.banner)) IS TRUE AND p.banner_file_id IS NOT NULL
    AND (sqlc.arg(banner_meta)::boolean OR sqlc.arg(actor_banner_meta)::boolean)))
 ), meta_link AS MATERIALIZED (
  SELECT h.id,l.id AS link_id,l.role,l.sort_order,l.title,l.description,l.uri,
@@ -2348,8 +2357,8 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  UNION ALL SELECT c.owner,'label',c.set_id::text,c.id,b.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
  FROM meta_choice c CROSS JOIN LATERAL (SELECT b.sort_order FROM label b
   WHERE NOT c.ballots_loaded AND b.entity_id=c.owner AND b.value_id=c.id AND b.actor_id IS NULL OFFSET 0) b
- UNION ALL SELECT b.owner,'label',c.set_id::text,b.option,b.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
- FROM poll_ballot b JOIN poll_choice c ON c.id=b.option WHERE b.actor_id IS NULL
+ UNION ALL SELECT b.owner,'label',b.set_id::text,b.option,b.sort_order,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+ FROM poll_ballot b WHERE b.actor_id IS NULL
  UNION ALL SELECT b.owner,'poll_ballot',b.option::text,b.actor_id,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
   ARRAY[COALESCE(b.actor_id=(SELECT actor FROM input),false)] FROM poll_ballot b
  UNION ALL SELECT l.id,'link_role',l.role::text,l.link_id,l.sort_order,NULL,l.title,l.description,l.uri,f.id,f.mime,f.size,NULL

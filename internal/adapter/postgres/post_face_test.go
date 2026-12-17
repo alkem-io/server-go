@@ -162,7 +162,9 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // 1234: a one-time filter skips the participation scan when the request does not select the recent list.
 // 1245: a subspace's sidebar is read from its first phase by key (one lateral over the stage set's first choice) adds eleven.
 // 1243: the first phase is the first entry of the set's (set, sort order) index, found by the set's id: two joins fewer.
-const sharedStatementPlanNodes = 1243
+// 1242: the banner metadata takes its profiles by the banner targets' ids instead of joining the two sets.
+// 1241: the stored posts drop the collection parents through one hashed set instead of an anti-join per post.
+const sharedStatementPlanNodes = 1241
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.
