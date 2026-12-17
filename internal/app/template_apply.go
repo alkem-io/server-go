@@ -279,6 +279,9 @@ func (f *templateFlow) write(ctx context.Context, tx Transaction, set StageWrite
 	if err := checkStageCapacity(policy, len(current), len(f.order)); err != nil {
 		return err
 	}
+	if len(f.order) == 0 {
+		return domain.ErrInvalid
+	}
 	changes.order = f.order
 	changes.reflow = f.order[0]
 	changes.removed = slices.Collect(maps.Keys(unmatched))
@@ -294,5 +297,8 @@ func (f *templateFlow) write(ctx context.Context, tx Transaction, set StageWrite
 	// The first phase may be protected and absent from the source template.
 	phases := slices.Concat(changes.updates, changes.inserts, current)
 	first := slices.IndexFunc(phases, func(phase ChoiceWriteValue) bool { return phase.ID == f.order[0] })
+	if first < 0 {
+		return domain.ErrInvalid
+	}
 	return writeStageSidebar(ctx, tx, set.Owner, phases[first].Settings)
 }
