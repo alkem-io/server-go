@@ -56,11 +56,9 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 	require.NoError(t, err)
 	resolver := &app.ActorResolver{Actors: store}
 	logger := zap.NewNop()
-	policy, err := store.MatrixSessionPolicy(app.WithActor(ctx, app.ActorContext{Requester: core, Effective: core}))
-	require.NoError(t, err)
 	admission := &matrixclient.SessionAuth{
 		Resolver: middleware.NewSessionResolver(middleware.AuthConfig{Session: cookies, Resolve: resolver.Resolve}),
-		Devices:  &app.MatrixSessionDeviceService{Policy: policy, Instances: sessions},
+		Devices:  &app.MatrixSessionDeviceService{},
 		Logger:   logger,
 	}
 	matrixConfig := config.Matrix{ServerName: "platform.test", PublicHomeserverURL: "https://platform.test", MaxRequestBytes: 64 << 10}

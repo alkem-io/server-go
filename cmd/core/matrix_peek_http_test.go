@@ -117,8 +117,9 @@ func TestMatrixPeekHTTP(t *testing.T) {
 		res := request(strict.method, strict.path, nil, tab)
 		require.Equal(t, http.StatusUnauthorized, res.Code, "%s: %s", strict.path, res.Body)
 	}
+	// The instance header is not read: an anonymous web peek without one reads the public room as any peek does.
 	res := request(http.MethodGet, publicPath+"/messages?dir=b", nil, "")
-	require.Equal(t, http.StatusBadRequest, res.Code, res.Body.String())
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
 	for _, value := range []string{"invalid", middleware.SignSession(uuid.NewString(), cookies.Key)} {
 		res = request(http.MethodGet, publicPath+"/messages?dir=b", cookies.SessionCookie(value, 3600), tab)
 		require.Equal(t, http.StatusUnauthorized, res.Code, res.Body.String())
