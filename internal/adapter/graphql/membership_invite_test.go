@@ -610,6 +610,24 @@ func TestSupportAnswersOnlyOrganizationRequests(t *testing.T) {
 	}
 	approved, rejected, spaceApplication := application(org, "associate"), application(org, "associate"), application(f.space, "member")
 
+	// An organization's requests are read by its admins and support; Content Full Access, holding UPDATE on every
+	// organization, reads them no more, and still reads a space's (#209 part 3, legacy role.set.resolver.fields.ts:516-540).
+	contentAdmin, _ := inviteUser(t, f.pool, "Content Full Access")
+	_, err = f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,role,resource_id) VALUES($1,'content-full-access',$2)`, contentAdmin, entity.PlatformID)
+	require.NoError(t, err)
+	listed := func(actor, resource uuid.UUID) int {
+		answer := f.do(t, actor, `query($r:UUID){requests(resource:$r){totalCount}}`, map[string]any{"r": resource})
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		var page struct{ Requests struct{ TotalCount int } }
+		require.NoError(t, json.Unmarshal(answer.Data, &page))
+		return page.Requests.TotalCount
+	}
+	require.Equal(t, 4, listed(orgAdmin, org))
+	require.Equal(t, 4, listed(support, org))
+	require.Zero(t, listed(contentAdmin, org))
+	require.Equal(t, 3, listed(f.admin, f.space))
+	require.Equal(t, 3, listed(contentAdmin, f.space))
+
 	for _, denied := range []struct {
 		actor, request uuid.UUID
 		event, state   string

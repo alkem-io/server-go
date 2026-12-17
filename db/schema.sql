@@ -6731,7 +6731,7 @@ INSERT INTO public.choice (choice_set_id,value,description,sort_order,settings,c
  ((SELECT s.id FROM public.choice_set s JOIN public.attribute_type a ON a.id=s.attribute_type_id WHERE a.namespace='core' AND a.name='assistant_capabilities' AND s.owner_entity_id IS NULL AND s.name='default'),'import_whiteboard_scene',DEFAULT,'9','{"display_name":"Import Whiteboard Scene","kind":"WRITE_ADDITIVE"}','00000000-0000-0000-0000-00000000000b'),
  ((SELECT s.id FROM public.choice_set s JOIN public.attribute_type a ON a.id=s.attribute_type_id WHERE a.namespace='core' AND a.name='assistant_capabilities' AND s.owner_entity_id IS NULL AND s.name='default'),'search_content',DEFAULT,'10','{"display_name":"Search Content","kind":"READ"}','00000000-0000-0000-0000-00000000000b');
 
--- condition_group: rules/condition_group.tsv (99 rows)
+-- condition_group: rules/condition_group.tsv (100 rows)
 INSERT INTO public.condition_group (id) VALUES
  (1),
  (2),
@@ -6831,9 +6831,10 @@ INSERT INTO public.condition_group (id) VALUES
  (97),
  (98),
  (99),
- (100);
+ (100),
+ (101);
 
--- predicate: rules/predicate.tsv (230 rows)
+-- predicate: rules/predicate.tsv (231 rows)
 INSERT INTO public.predicate (id,group_id,node,edge,fact,"values") VALUES
  (1,1,'edge','auth_source','entity_type',ARRAY[ROW('string',NULL,NULL,'organization')::public.authz_scalar]),
  (2,2,'edge','auth_source','entity_type',ARRAY[ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'post')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar]),
@@ -7064,7 +7065,8 @@ INSERT INTO public.predicate (id,group_id,node,edge,fact,"values") VALUES
  (229,99,'self',DEFAULT,'entity_kind',ARRAY[ROW('string',NULL,NULL,'text')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'cta')::public.authz_scalar,ROW('string',NULL,NULL,'gallery')::public.authz_scalar,ROW('string',NULL,NULL,'poll')::public.authz_scalar,ROW('string',NULL,NULL,'contributors')::public.authz_scalar,ROW('string',NULL,NULL,'spaces')::public.authz_scalar,ROW('string',NULL,NULL,'form')::public.authz_scalar,ROW('string',NULL,NULL,'task_board')::public.authz_scalar]),
  (230,99,'edge','platform_child','entity_type',ARRAY[ROW('string',NULL,NULL,'user')::public.authz_scalar,ROW('string',NULL,NULL,'organization')::public.authz_scalar,ROW('string',NULL,NULL,'service_actor')::public.authz_scalar,ROW('string',NULL,NULL,'guest')::public.authz_scalar,ROW('string',NULL,NULL,'parked_actor')::public.authz_scalar,ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar,ROW('string',NULL,NULL,'template')::public.authz_scalar,ROW('string',NULL,NULL,'membership_request')::public.authz_scalar,ROW('string',NULL,NULL,'forum')::public.authz_scalar,ROW('string',NULL,NULL,'messaging')::public.authz_scalar,ROW('string',NULL,NULL,'ai_server')::public.authz_scalar,ROW('string',NULL,NULL,'licensing')::public.authz_scalar,ROW('string',NULL,NULL,'anonymous')::public.authz_scalar]),
  (231,100,'edge','auth_source','entity_type',ARRAY[ROW('string',NULL,NULL,'organization')::public.authz_scalar]),
- (232,100,'self',DEFAULT,'lifecycle_state',ARRAY[ROW('string',NULL,NULL,'invited')::public.authz_scalar]);
+ (232,100,'self',DEFAULT,'lifecycle_state',ARRAY[ROW('string',NULL,NULL,'invited')::public.authz_scalar]),
+ (233,101,'edge','auth_source','entity_type',ARRAY[ROW('string',NULL,NULL,'platform')::public.authz_scalar,ROW('string',NULL,NULL,'space')::public.authz_scalar,ROW('string',NULL,NULL,'document')::public.authz_scalar]);
 
 -- criterion: rules/criterion.tsv (56 rows)
 INSERT INTO public.criterion (id,subject_match,relation,audience,mode,resource,edge,resource_type,view,condition) VALUES
@@ -7699,10 +7701,10 @@ INSERT INTO public.implication (id,target_type,target_kind,target_id,source,outp
  (127,'tombstone',DEFAULT,DEFAULT,'READ','READ_META',DEFAULT),
  (128,'user',DEFAULT,DEFAULT,'PLATFORM_USERS_ADMIN','READ_USER_AUTHENTICATION',DEFAULT),
  (129,'membership_request',DEFAULT,DEFAULT,'GRANT','READ',DEFAULT),
- (130,'membership_request',DEFAULT,DEFAULT,'UPDATE','READ',DEFAULT),
+ (130,'membership_request',DEFAULT,DEFAULT,'UPDATE','READ',101),
  (131,'membership_request',DEFAULT,DEFAULT,'PLATFORM_SUPPORT_ORG_MEMBERSHIP','READ',DEFAULT),
  (132,'membership_request',DEFAULT,DEFAULT,'GRANT','READ_META',DEFAULT),
- (133,'membership_request',DEFAULT,DEFAULT,'UPDATE','READ_META',DEFAULT),
+ (133,'membership_request',DEFAULT,DEFAULT,'UPDATE','READ_META',101),
  (134,'membership_request',DEFAULT,DEFAULT,'PLATFORM_SUPPORT_ORG_MEMBERSHIP','READ_META',DEFAULT),
  (135,'platform',DEFAULT,DEFAULT,'PLATFORM_ROLE_HOLDERS_READ','READ',DEFAULT),
  (136,'platform',DEFAULT,DEFAULT,'FEATURE_ROLE_HOLDERS_READ','READ',DEFAULT),
