@@ -483,6 +483,11 @@ Runs on pull requests and on pushes to `develop` and `main`.
 `lint`, `test` and `vips` start together with `gates`, `schema` and `drift`; `build-image` waits for the last three.
 Draft pull requests skip `lint`, `test` and `vips`. The Go version comes from `go.mod` in every job.
 
+Every pull request starts CI, so the required checks always report. `tools/gates/docs_only.py` keeps the heavy steps
+off for a pull request that changes only Markdown, files under `docs/`, workflows other than `ci.yml`, or
+`.coderabbit.yaml`, with nothing under `db/`: the jobs start, skip those steps and pass. A push, the nightly run and
+anything the script cannot decide run everything.
+
 Every run runs every shard. Every night CI runs them again on `develop`: it repeats what a pull request's run
 already ran and is kept to show flaky tests. A newer push cancels the run of an older one, on `develop` as on a
 pull request.

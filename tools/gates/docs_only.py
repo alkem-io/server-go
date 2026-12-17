@@ -1,12 +1,21 @@
-"""Tell CI whether a pull request changes documentation only, so its jobs can skip their heavy steps.
+"""Tell CI whether a pull request changes only files no job reads, so its jobs can skip their heavy steps.
 
 usage: docs_only.py <event name> <base sha>   (prints heavy=… and gate_selftests=… for $GITHUB_OUTPUT)
-A change is documentation-only when every changed path is Markdown or under docs/, and none is under db/ (the gates
-read db/proofs.md). Anything the script cannot decide runs the full CI.
+A change is light when every changed path is Markdown, under docs/, a workflow other than ci.yml (the others only
+ever run from develop) or .coderabbit.yaml, and none is under db/ (the gates read db/proofs.md). Anything the script
+cannot decide runs the full CI.
 """
+import posixpath
 import subprocess
 import sys
 import re
+
+CI_WORKFLOW = ".github/workflows/ci.yml"
+
+
+def light(path):
+    return (path.lower().endswith(".md") or path.startswith("docs/") or path == ".coderabbit.yaml"
+            or (posixpath.dirname(path) == posixpath.dirname(CI_WORKFLOW) and path != CI_WORKFLOW))
 
 
 def classify(raw):
@@ -19,9 +28,9 @@ def classify(raw):
     for path in paths[:-1]:
         if path.startswith("/") or path.startswith("db/"):
             return False, "FULL: path read by the gates"
-        if not path.lower().endswith(".md") and not path.startswith("docs/"):
-            return False, "FULL: path outside documentation"
-    return True, "FAST: the PR diff contains only documentation"
+        if not light(path):
+            return False, "FULL: path outside documentation, other workflows and the review bot's configuration"
+    return True, "FAST: the PR diff contains only documentation, other workflows and the review bot's configuration"
 
 
 def main(args):

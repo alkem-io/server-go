@@ -3,14 +3,12 @@
 # tries it before Docker Hub. NATS, native PostgreSQL and the vips file-image check also use the mirror inside their jobs.
 name: CI
 on:
-  # Skipped for a change to nothing but files no job below reads: every workflow except this one (the others are
-  # GitHub-only and only ever run from develop) and the review bot's configuration. Any other file in the same change
-  # runs everything. The patterns are read in order: everything counts, the workflows directory does not, this file
-  # does again. Markdown counts on purpose: tools/gates/docs_only.py keeps the heavy
-  # steps off for a documentation-only change.
+  # Every pull request runs, so the required checks always report. tools/gates/docs_only.py keeps the heavy steps off
+  # for a change to nothing but files no job reads: documentation, the workflows other than this one (the others are
+  # GitHub-only and only ever run from develop) and the review bot's configuration. A push skips the same files by
+  # path: the patterns are read in order, everything counts, the workflows directory does not, this file does again.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: ['**', '!.github/workflows/**', '.github/workflows/ci.yml', '!.coderabbit.yaml']
   push:
     branches: [develop, main]
     paths: ['**', '!.github/workflows/**', '.github/workflows/ci.yml', '!.coderabbit.yaml']
