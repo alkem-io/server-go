@@ -14,7 +14,7 @@ stamped:implication#13	platform			ASSIGN	INVITE
 stamped:implication#46	space			ASSIGN	INVITE			
 stamped:implication#47	organization			ASSIGN	INVITE			
 stamped:implication#48	space			GRANT	ASSIGN_VC_FROM_ACCOUNT			
-stamped:implication#29/callout	post			CREATE	CONTRIBUTE	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:implication#29/callout	post			CREATE	CONTRIBUTE	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board) & space_terminal.entity_type in (platform,knowledge_base)		
 stamped:implication#37	post			CONTRIBUTE	MOVE_TASK	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (task_board)		
 stamped:implication#38	post			UPDATE	MOVE_TASK	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (task_board)		
 stamped:implication#39	document			UPDATE	UPDATE_CONTENT	self.content_update in (admins)		

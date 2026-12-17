@@ -108,8 +108,8 @@ WHERE s.owner_entity_id=$1 AND c.value='Later'`, live).Scan(&option))
 			if body == instance {
 				require.Empty(t, f.call(t, f.admin, vote, input, new(any)))
 			} else {
-				require.Equal(t, []string{"VALIDATION"}, f.call(t, f.admin, vote, input, new(any)))
-				require.Equal(t, []string{"VALIDATION"}, f.call(t, f.admin, react, map[string]any{"id": body, "emoji": "heart"}, new(any)))
+				require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.admin, vote, input, new(any)))
+				require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.admin, react, map[string]any{"id": body, "emoji": "heart"}, new(any)))
 				require.NoError(t, f.pool.QueryRow(ctx, participationCount, body).Scan(&votes))
 				require.Zero(t, votes)
 			}
@@ -191,7 +191,7 @@ WHERE s.owner_entity_id=$1 AND c.value='Later'`, live).Scan(&option))
 			if body == instance {
 				require.Empty(t, codes)
 			} else {
-				require.Equal(t, []string{"VALIDATION"}, codes)
+				require.Equal(t, []string{"FORBIDDEN"}, codes)
 				require.NoError(t, f.pool.QueryRow(ctx, responses, body).Scan(&children))
 				require.Zero(t, children)
 			}
