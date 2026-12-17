@@ -426,10 +426,8 @@ func (m *Manager) requireDocument(ctx context.Context, id model.DocumentID) (mod
 // write"), and answering half of it before materialization and half after would
 // put the expensive work between the two halves for no benefit.
 //
-// The result is the SESSION's capability and stays valid until the socket closes.
-// That is the product contract, not an optimization: authorization is established
-// per connection, and a permission revoked elsewhere takes effect when the client
-// next connects. A reconnect is a new session and is evaluated again.
+// The session holds this mode until it closes. An access-change event can end
+// the session, and a reconnect is evaluated again.
 //
 // Fail-closed: a port error is returned as-is, NOT as
 // ErrForbidden, so the handshake closes with a transient/internal status and the

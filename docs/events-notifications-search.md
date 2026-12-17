@@ -73,7 +73,7 @@ The seed declares these families:
 | Messaging | `chat.message.changed.v1`, `chat.message.text.changed.v1`, `contact.message.v1` |
 | Identity | `identity.registered.v1`, `identity.email_verified.v1`, `identity.email_changed.v1`, `identity.password_changed.v1`, `identity.second_factor_changed.v1`, `identity.user_profile_removed.v1`, `identity.deactivate.v1`, `identity.reactivate.v1`, `identity.delete.v1`, `identity.matrix_device.revoke.v1` |
 | Platform | `space.created.v1`, `platform.role.changed.v1`, `platform.settings.changed.v1`, `template.defaults_cleared.v1` |
-| Documents | `document.opened.v1`, `document.viewed.v1`, `document.edited.v1`, `document.deleted.v1`, `collab.seed.v1`, `collab.reset.v1`, `file.copy.v1` |
+| Documents | `access.changed.v1`, `document.opened.v1`, `document.viewed.v1`, `document.edited.v1`, `document.deleted.v1`, `collab.seed.v1`, `collab.reset.v1`, `file.copy.v1` |
 | Search | `entity.changed.v1`, `search.reindex.v1` |
 
 ## The relay
@@ -142,7 +142,9 @@ At startup `serveWithOutbox` groups the registry's bindings by capability and cr
 
 Consumer settings: explicit acknowledgement, `MaxAckPending = 1`, unlimited broker redelivery, and the backoff list from `capability_consumer_backoff` in `alkemio.yml` (default `[1s, 5s, 30s, 2m, 10m]`). A binding with `deliver_new` starts at messages published after the consumer was created; the others start from the beginning of the stream.
 
-The collaboration service additionally uses an ephemeral consumer on `alkemio.document.deleted.v1.*` to close the live editing room of a deleted document (`internal/adapter/nats/collaboration.go`).
+Each Collaboration instance has ephemeral consumers for `document.deleted.v1` and `access.changed.v1`.
+The first closes the deleted document’s room. The second rechecks live sessions for the affected actor or subtree through a single private Core request per instance and ends sessions that lose their held mode. If an ephemeral consumer is recreated, it resumes from its previous position.
+File replicas share the durable `wopi-access-change` consumer and acknowledge after committing token deletions.
 
 ### Delivery guarantees
 

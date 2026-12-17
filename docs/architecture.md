@@ -173,13 +173,15 @@ lifecycle, the search projection, reindexing and contribution reporting. Failed 
 retry on the configured backoff (`core.capability_consumer_backoff`) and are then
 dead-lettered.
 
-Two lighter uses share the same connection:
+Live delivery uses the same stream and connection.
 
 - **Live signals.** Loss-tolerant signals are published on plain NATS subjects under
   `live.` and are not stored in the stream. GraphQL subscriptions follow them, so an event
   reaches only the pods with a subscriber (`internal/adapter/nats/live.go`).
 - **Document deletions.** Collaboration consumes `document.deleted.v1` events to close the
-  room of a deleted document (`internal/adapter/nats/collaboration.go`).
+  room of a deleted document (`internal/adapter/nats/collaboration.go`). Each instance also follows
+  `access.changed.v1` to recheck its live sessions. File replicas share one durable consumer of
+  the same fact to recheck WOPI tokens.
 
 ### Redis
 

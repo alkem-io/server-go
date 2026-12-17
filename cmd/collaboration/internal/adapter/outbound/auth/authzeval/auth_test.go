@@ -1,13 +1,17 @@
 package authzeval
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sony/gobreaker/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
@@ -69,4 +73,71 @@ func TestCoreAuthorization(t *testing.T) {
 			require.False(t, result.Allowed)
 		})
 	}
+}
+
+// TestEvaluateCallerCancellationDoesNotTripTheBreaker: a call that fails because
+// the caller's own context ended says nothing about Core, so the breaker every
+// admission shares counts it neither as a failure nor as a success. Core errors
+// under a live context still open it, even with a cancellation between them.
+func TestEvaluateCallerCancellationDoesNotTripTheBreaker(t *testing.T) {
+	const (
+		slow = iota
+		healthy
+		failing
+	)
+	var phase, hits atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch phase.Load() {
+		case slow:
+			select {
+			case <-r.Context().Done():
+			case <-time.After(time.Second):
+			}
+		case healthy:
+			_, _ = w.Write([]byte(`{"allowed":true}`))
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"code":"INTERNAL"}`))
+		}
+	}))
+	server.Config.Protocols = new(http.Protocols)
+	server.Config.Protocols.SetUnencryptedHTTP2(true)
+	server.Start()
+	defer server.Close()
+	core, err := corehttp.NewFileCoreClient(server.URL, 5*time.Second)
+	require.NoError(t, err)
+	defer core.Close()
+	adapter := New(core, 3, time.Minute, 1)
+	actor := uuid.New()
+	document := model.DocumentID(uuid.New().String())
+	evaluate := func(ctx context.Context) error {
+		_, err := adapter.Evaluate(ctx, model.Identity{ActorID: &actor}, document, model.PrivilegeRead)
+		return err
+	}
+
+	cancelled := func() {
+		phase.Store(slow)
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		require.ErrorIs(t, evaluate(ctx), context.DeadlineExceeded)
+	}
+	for range 4 {
+		cancelled()
+	}
+	phase.Store(healthy)
+	require.NoError(t, evaluate(t.Context()), "caller cancellations opened the breaker")
+	require.Equal(t, int32(5), hits.Load())
+
+	coreFails := func() {
+		phase.Store(failing)
+		require.Error(t, evaluate(t.Context()))
+	}
+	coreFails()
+	coreFails()
+	cancelled()
+	coreFails()
+	err = evaluate(t.Context())
+	require.True(t, errors.Is(err, gobreaker.ErrOpenState), "a cancellation between three Core errors kept the breaker closed: %v", err)
+	require.Equal(t, int32(9), hits.Load())
 }

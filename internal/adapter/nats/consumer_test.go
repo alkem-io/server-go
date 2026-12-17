@@ -184,7 +184,8 @@ func TestDocumentDeletionConsumerRestoresOnlyPresentCorrelation(t *testing.T) {
 	delivered := make(chan observed, 3)
 	documents := [2]uuid.UUID{uuid.New(), uuid.New()}
 	var failedOnce atomic.Bool
-	stop, err := client.ConsumeDocumentDeletions(ctx, func(ctx context.Context, document uuid.UUID) error {
+	stop, err := client.ConsumeKind(ctx, "document.deleted.v1", "", func(ctx context.Context, event adapter.Envelope) error {
+		document := event.AggregateID
 		if document == documents[0] || document == documents[1] {
 			delivered <- observed{document, logging.CorrelationID(ctx)}
 		}
@@ -214,4 +215,56 @@ func TestDocumentDeletionConsumerRestoresOnlyPresentCorrelation(t *testing.T) {
 			}
 		}
 	}
+}
+func TestKindConsumerResumesAfterItsConsumerIsDeleted(t *testing.T) {
+	ctx, _, client, js := infrastructure(t)
+	eventKind := "test.resume." + uuid.NewString() + ".v1"
+	retried, missed := uuid.New(), uuid.New()
+	failed := make(chan struct{})
+	var failures atomic.Int32
+	delivered := make(chan uuid.UUID, 4)
+	stop, err := client.ConsumeKind(ctx, eventKind, "", func(_ context.Context, event adapter.Envelope) error {
+		aggregate := event.AggregateID
+		if aggregate == retried && failures.Add(1) == 1 {
+			close(failed)
+			return errors.New("first delivery fails")
+		}
+		delivered <- aggregate
+		return nil
+	})
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	publish := func(aggregate uuid.UUID) {
+		require.NoError(t, client.Publish(ctx, app.OutboxMessage{ID: time.Now().UnixNano(), Kind: eventKind,
+			AggregateID: aggregate, Payload: []byte(`{}`), CreatedAt: time.Now()}))
+	}
+	publish(retried)
+	select {
+	case <-failed:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	stream, err := js.Stream(ctx, adapter.StreamName)
+	require.NoError(t, err)
+	consumers := stream.ListConsumers(ctx)
+	deleted := 0
+	for info := range consumers.Info() {
+		if info.Config.FilterSubject == "alkemio."+eventKind+".*" {
+			require.NoError(t, js.DeleteConsumer(ctx, adapter.StreamName, info.Name))
+			deleted++
+		}
+	}
+	require.NoError(t, consumers.Err())
+	require.Equal(t, 1, deleted)
+	publish(missed)
+	got := map[uuid.UUID]bool{}
+	for len(got) < 2 {
+		select {
+		case id := <-delivered:
+			got[id] = true
+		case <-ctx.Done():
+			t.Fatalf("delivered %v, want the retried and the missed fact: %v", got, ctx.Err())
+		}
+	}
+	require.True(t, got[retried] && got[missed], "delivered %v", got)
 }

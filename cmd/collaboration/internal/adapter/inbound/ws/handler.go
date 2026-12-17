@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
@@ -92,6 +93,11 @@ func (h *Handler) credential(r *http.Request) string {
 // client disconnects.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	documentID := model.DocumentID(chi.URLParam(r, "documentId"))
+	// One spelling per document: a UUID in any form uuid.Parse accepts keys the
+	// room by its canonical string, the id deletion and revocation look it up by.
+	if parsed, err := uuid.Parse(string(documentID)); err == nil {
+		documentID = model.DocumentID(parsed.String())
+	}
 	if documentID == "" {
 		http.Error(w, "missing document id", http.StatusBadRequest)
 		return

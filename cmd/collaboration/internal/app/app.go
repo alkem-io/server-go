@@ -197,6 +197,7 @@ func buildDeps(ctx context.Context, cfg *config.Config, logger *zap.Logger) (ser
 	}
 	if core, ok := authz.(*authzeval.Adapter); ok {
 		deps.PlaceFiles = core.PlaceFiles
+		deps.LiveAccess = core.LiveAccess
 	}
 	if cfg.CheckpointStore == config.CheckpointStoreFileService {
 		bounded := *cfg
@@ -288,13 +289,26 @@ func startLifecycle(ctx context.Context, cfg *config.Config, manager *service.Ma
 			logger.Warn("close NATS", zap.Error(err))
 		}
 	})
-	stop, err := broker.ConsumeDocumentDeletions(ctx, func(ctx context.Context, id uuid.UUID) error {
-		return manager.CloseDeleted(ctx, model.DocumentID(id.String()))
+	stop, err := broker.ConsumeKind(ctx, "document.deleted.v1", "", func(ctx context.Context, event nats.Envelope) error {
+		return manager.CloseDeleted(ctx, model.DocumentID(event.AggregateID.String()))
 	})
 	if err != nil {
 		return fmt.Errorf("document deletion consumer: %w", err)
 	}
 	*closers = append(*closers, stop)
+	if cfg.AuthZMode == config.AuthZModeEval {
+		stop, err = broker.ConsumeKind(ctx, nats.AccessChangedKind, "", func(ctx context.Context, event nats.Envelope) error {
+			scope, err := event.AccessScope()
+			if err != nil {
+				return err
+			}
+			return manager.Reauthorize(ctx, scope)
+		})
+		if err != nil {
+			return fmt.Errorf("access change consumer: %w", err)
+		}
+		*closers = append(*closers, stop)
+	}
 	return nil
 }
 
