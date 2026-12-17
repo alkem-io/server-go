@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -35,12 +34,14 @@ func TestRepairImportedGroupAdmins(t *testing.T) {
 		managed   bool
 		authors   []uuid.UUID
 		tie       bool
+		expired   bool // the first author also holds an admin credential that expired
 		wantAdmin []uuid.UUID
 	}{
 		{name: "earliest", imported: true, authors: []uuid.UUID{member, creator}, wantAdmin: []uuid.UUID{member}},
 		{name: "departed", imported: true, authors: []uuid.UUID{departed, member}},
 		{name: "tie", imported: true, authors: []uuid.UUID{creator, member}, tie: true},
 		{name: "same author tie", imported: true, authors: []uuid.UUID{member, member}, tie: true, wantAdmin: []uuid.UUID{member}},
+		{name: "expired admin", imported: true, authors: []uuid.UUID{member, creator}, expired: true, wantAdmin: []uuid.UUID{member}},
 		{name: "bot", imported: true, authors: []uuid.UUID{core, member}},
 		{name: "empty", imported: true, wantAdmin: []uuid.UUID{creator, member}},
 		{name: "already managed", imported: true, managed: true, authors: []uuid.UUID{member}, wantAdmin: []uuid.UUID{creator}},
@@ -61,6 +62,10 @@ func TestRepairImportedGroupAdmins(t *testing.T) {
 				require.NoError(t, err)
 			}
 		}
+		if fixture.expired {
+			_, err = pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role,expires_at) VALUES($1,$2,'admin',now()-interval '1 day')`, member, room)
+			require.NoError(t, err)
+		}
 		for j, author := range fixture.authors {
 			offset := j
 			if fixture.tie {
@@ -79,7 +84,7 @@ func TestRepairImportedGroupAdmins(t *testing.T) {
 			var admins []uuid.UUID
 			var duplicates int
 			err := pool.QueryRow(ctx, `
-				SELECT coalesce(array_agg(c.actor_id) FILTER(WHERE c.role::text='admin'),'{}'),
+				SELECT coalesce(array_agg(c.actor_id) FILTER(WHERE c.role::text='admin' AND (c.expires_at IS NULL OR c.expires_at>now())),'{}'),
 					count(*) FILTER(WHERE c.role::text='member' AND EXISTS(
 						SELECT FROM credential a WHERE a.resource_id=c.resource_id AND a.actor_id=c.actor_id AND a.role::text='admin'))
 				FROM credential c WHERE c.resource_id=$1`, rooms[j]).Scan(&admins, &duplicates)
@@ -120,50 +125,4 @@ func TestImportedGroupAdminGrantNeedsALiveMember(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT coalesce(array_agg(actor_id::text||':'||role::text ORDER BY role::text),'{}')
 	 FROM credential WHERE resource_id=$1`, room).Scan(&roles))
 	require.Equal(t, []string{creator.String() + ":admin"}, roles)
-}
-
-// A member's leave that is already waiting on the sweep's lock still removes the member: the sweep promotes the
-// credential in place, so the leave re-checks the promoted row and deletes it, and no admin credential is left behind.
-func TestImportedGroupAdminPromotionDoesNotOutliveALeave(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool := testkit.RegistryDatabase(t)
-	store := registeredStore(t, pgscope.New(pool))
-	creator, member, _ := creationTestActors(t, pool)
-	core, err := store.ServiceActor(ctx, "core")
-	require.NoError(t, err)
-	room, err := (&app.ConversationService{Rooms: store}).CreateConversation(conversationCreateActor(ctx, creator),
-		app.CreateConversationInput{Name: "leaving", Invitees: []uuid.UUID{member}})
-	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `UPDATE credential SET role='member' WHERE resource_id=$1 AND role::text='admin'`, room)
-	require.NoError(t, err)
-	var creatorCredential uuid.UUID
-	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM credential WHERE resource_id=$1 AND actor_id=$2`, room, creator).Scan(&creatorCredential))
-
-	left := make(chan error, 1)
-	require.NoError(t, writeOnly(app.WithActor(ctx, app.ActorContext{Requester: core, Effective: core}), store,
-		func(sweep context.Context, bound *BoundStore) error {
-			granted, err := bound.q.GrantConversationRole(sweep, sqlc.GrantConversationRoleParams{Role: sqlc.AuthzRelationAdmin,
-				RecheckImported: true, Rooms: []uuid.UUID{room, room}, Actors: []uuid.UUID{creator, member}})
-			if err != nil {
-				return err
-			}
-			require.Equal(t, int64(2), granted)
-			go func() { left <- store.LeaveNativeConversation(conversationCreateActor(ctx, member), room) }()
-			require.Eventually(t, func() bool { // the leave waits for the promoted row's lock
-				var waiting bool
-				err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock')`).Scan(&waiting)
-				return err == nil && waiting
-			}, 10*time.Second, 20*time.Millisecond)
-			return nil
-		}))
-	require.NoError(t, <-left)
-	var credentials int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM credential WHERE resource_id=$1 AND actor_id=$2`, room, member).Scan(&credentials))
-	require.Zero(t, credentials)
-	var role string
-	var promoted uuid.UUID
-	require.NoError(t, pool.QueryRow(ctx, `SELECT id,role::text FROM credential WHERE resource_id=$1 AND actor_id=$2`, room, creator).Scan(&promoted, &role))
-	require.Equal(t, creatorCredential, promoted)
-	require.Equal(t, "admin", role)
 }

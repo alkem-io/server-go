@@ -26,30 +26,29 @@ WITH live AS MATERIALIZED (
   WHERE sqlc.arg(recheck_imported)::boolean AND resource_id=ANY(sqlc.arg(rooms)::uuid[])
     AND (expires_at IS NULL OR expires_at>now())
 ), promoted AS (
-  -- the recheck promotes the live member credential in place, so a leave that commits meanwhile either removed the
-  -- row first (nothing is promoted) or waits on its lock and then deletes the promoted row
-  UPDATE credential SET role=sqlc.arg(role)::public.authz_relation::public.authz_credential_role,issued_by=bound_actor()
-  WHERE id=ANY(ARRAY(
+  -- the recheck deletes the member credential first and grants only for the rows it deleted, so a member whose leave
+  -- commits meanwhile is skipped and gets no admin
+  DELETE FROM credential WHERE id=ANY(ARRAY(
     SELECT member.id FROM ROWS FROM (unnest(sqlc.arg(actors)::uuid[]),unnest(sqlc.arg(rooms)::uuid[])) AS target(actor_id,room_id)
     JOIN live member ON member.resource_id=target.room_id AND member.actor_id=target.actor_id AND member.role='member'
     LEFT JOIN (SELECT DISTINCT resource_id FROM live WHERE role='admin') admin ON admin.resource_id=target.room_id
     WHERE admin.resource_id IS NULL
   ))
-  RETURNING actor_id,actor_type,resource_id
+  RETURNING actor_id,resource_id
 ), granted AS (
   INSERT INTO credential(actor_id,resource_id,role,issued_by)
   SELECT target.actor_id,target.room_id,sqlc.arg(role)::public.authz_relation::public.authz_credential_role,bound_actor()
   FROM ROWS FROM (unnest(sqlc.arg(actors)::uuid[]),unnest(sqlc.arg(rooms)::uuid[])) AS target(actor_id,room_id)
-  WHERE NOT sqlc.arg(recheck_imported)::boolean
+  WHERE NOT sqlc.arg(recheck_imported)::boolean OR (target.actor_id,target.room_id) IN (SELECT actor_id,resource_id FROM promoted)
   ON CONFLICT (actor_id,role,resource_id) DO UPDATE
   SET expires_at=NULL,issued_by=EXCLUDED.issued_by
   WHERE credential.expires_at<=now()
   RETURNING actor_id, actor_type, resource_id
 ), changed AS (
-  UPDATE entity SET updated_at=now() WHERE id=ANY(ARRAY(SELECT resource_id FROM promoted))
+  UPDATE entity SET updated_at=now() WHERE sqlc.arg(recheck_imported)::boolean
+    AND id=ANY(ARRAY(SELECT resource_id FROM granted))
 )
-SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END)
-FROM (SELECT * FROM granted UNION ALL SELECT * FROM promoted) AS moved;
+SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted;
 
 -- name: ConversationMembershipChanged :exec
 UPDATE entity SET updated_at=now() WHERE id=sqlc.arg(room_id)::uuid;
