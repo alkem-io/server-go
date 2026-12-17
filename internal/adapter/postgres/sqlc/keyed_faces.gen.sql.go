@@ -942,11 +942,11 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  LEFT JOIN LATERAL (SELECT v.value FROM entity_attribute v
   WHERE v.entity_id=h.id AND v.attribute_type_id=a.settings_attribute AND h.ref='actor' OFFSET 0) actor_settings ON true
  -- a subspace serves its first phase's sidebar as Space.settings.subspace_sidebar: the phase is the one place it is stored
- LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice_set cs
-  JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
-  JOIN choice c ON c.choice_set_id=cs.id
-  WHERE cs.owner_entity_id=h.id AND cs.name='default' AND h.entity_type='space' AND h.parent<>public.platform_id() AND 'settings'=ANY(q.asked)
-   AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0')
+ LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
+  WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
+   JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
+   WHERE cs.owner_entity_id=h.id AND cs.name='default' AND h.entity_type='space' AND h.parent<>public.platform_id() AND 'settings'=ANY(q.asked)
+    AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))
   ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
  CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN s.settings
   WHEN jsonb_typeof(fp.sidebar)='array' THEN jsonb_set(s.settings,'{subspace_sidebar}',fp.sidebar)
@@ -1651,11 +1651,11 @@ LEFT JOIN fact_of f ON f.id=n.id AND 'settings'=ANY(t.allowed_fields)
 LEFT JOIN LATERAL (SELECT CASE WHEN 'settings'=ANY(t.allowed_fields) THEN s.settings END AS settings,
  CASE WHEN 'sortOrder'=ANY(t.allowed_fields) THEN s.sort_order END AS sort_order
  FROM space s WHERE s.id=n.id AND n.entity_type='space' AND t.allowed_fields&&'{settings,sortOrder}' OFFSET 0) s ON true
-LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice_set cs
- JOIN attribute_type sa ON sa.id=cs.attribute_type_id AND sa.namespace='core' AND sa.name='stage'
- JOIN choice c ON c.choice_set_id=cs.id
- WHERE cs.owner_entity_id=n.id AND cs.name='default' AND s.settings IS NOT NULL AND n.parent<>public.platform_id()
-  AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=n.parent AND tp.settings->>'level'='0')
+LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
+ WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
+  JOIN attribute_type sa ON sa.id=cs.attribute_type_id AND sa.namespace='core' AND sa.name='stage'
+  WHERE cs.owner_entity_id=n.id AND cs.name='default' AND s.settings IS NOT NULL AND n.parent<>public.platform_id()
+   AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=n.parent AND tp.settings->>'level'='0'))
  ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
 CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN s.settings
  WHEN jsonb_typeof(fp.sidebar)='array' THEN jsonb_set(s.settings,'{subspace_sidebar}',fp.sidebar)
