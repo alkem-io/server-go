@@ -46,12 +46,11 @@ func RevokeSubjectSessions(ctx context.Context, redis *goredis.Client, subject u
 	members := make([]any, 0, len(sessions.Val()))
 	for _, sid := range sessions.Val() {
 		cleanup.SetXX(ctx, keyPrefix+sid, tombstone, tombstoneTTL)
-		cleanup.Del(ctx, instancesKey(sid))
 		members = append(members, sid)
 	}
 	if len(members) != 0 {
 		cleanup.ZRem(ctx, index, members...)
 	}
 	_, err = cleanup.Exec(ctx)
-	return logging.Diagnostic("clear indexed browser sessions and client instances").Wrap(err)
+	return logging.Diagnostic("clear indexed browser sessions").Wrap(err)
 }

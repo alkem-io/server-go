@@ -160,7 +160,7 @@ All sends go through `NativeMessageService` (`internal/app/native_message_write.
 
 - A reply names its target in `relation_id` with relation kind `reply`. The target must be an unredacted `text` or `media` message in the same room.
 - A threaded reply also sets `reply_root_id`. The root must be a top-level `text` or `media` message of the same room; a composite foreign key keeps a root and its replies in one room.
-- An edit is a `replace` record pointing at the original. Only the sender can edit, only `text` messages can be edited, and a redacted message cannot be edited. Readers receive the original event with the latest replacement bundled.
+- An edit is a `replace` record pointing at the original. Only the sender can edit, only `text` messages can be edited, and a redacted message cannot be edited. Single-event reads (`/context`, `/event`) bundle the newest unredacted replacement in `unsigned.m.relations.m.replace`; timelines (`/sync`, `/messages`) carry every edit as its own event. An edit whose new body is blank after trimming is refused (`M_INVALID_PARAM`).
 
 ### Reactions
 
@@ -313,16 +313,16 @@ A request is admitted through exactly one of three paths (`internal/adapter/matr
 
 | Path | Credential | Conditions |
 |---|---|---|
-| Platform session | the platform session cookie | header `X-Alkemio-Client: web`; header `X-Alkemio-Client-Instance` with a canonical UUID; `Origin`, when present, equal to the platform origin |
+| Platform session | the platform session cookie | exactly one header `X-Alkemio-Client: web`; `Origin`, when present, equal to the platform origin |
 | Bearer | `Authorization: Bearer <token>` or `access_token` query parameter | the token is introspected at the OAuth provider on every request, and the device grant it belongs to must be live |
-| Anonymous peek | no session cookie and no token, with the same two `X-Alkemio-*` headers | read-only routes only |
+| Anonymous peek | no session cookie and no token, with the same `X-Alkemio-Client: web` header | read-only routes only |
 
 Rules that apply across the paths:
 
 - A valid platform session takes precedence; a bearer token is considered only when no valid session is present.
 - A presented but invalid session, a session awaiting its second factor, or an unknown token is refused with `M_UNKNOWN_TOKEN`. It is never downgraded to anonymous.
 - If session or token verification cannot be performed, the answer is a retryable `503`, not a denial and not an admission.
-- On the session path, all tabs of one platform session share one device ID. Each tab identifies itself with its instance UUID; the number of concurrently admitted instances per session is capped, idle instances are reclaimed, and `DELETE /api/auth/matrix/instance` releases one explicitly.
+- On the session path, all tabs of one platform session share one device ID, derived from the session. Web clients still send `X-Alkemio-Client-Instance`; the server neither reads, counts nor stores it, and it stays in the CORS allowed headers so their preflight passes. `DELETE /api/auth/matrix/instance` answers `204` for the platform origin (`403` for any other) and does nothing else; it remains until the web client stops calling it when a tab closes.
 - On the bearer path, the token must belong to a declared OAuth client and to one device grant. Each (actor, device) pair holds one grant with a declared lifecycle; `POST /v3/logout` revokes it.
 - Media requests must carry credentials in the `Authorization` header; an `access_token` query parameter is refused there, because the query string is forwarded to the file service.
 - Cross-origin rules differ by path: session requests allow only the platform origin with credentials; bearer requests allow any origin without credentials.

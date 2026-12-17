@@ -3,7 +3,6 @@ package matrixclient
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
-	"github.com/alkem-io/server-go/internal/session"
 )
 
 type platformResolverWitness struct {
@@ -35,17 +33,12 @@ func (r *platformResolverWitness) ApplyRenewal(_ http.ResponseWriter, renewal ap
 }
 
 type platformDevicesWitness struct {
-	err     error
-	calls   int
-	actor   app.ActorContext
-	release func(context.Context, app.SessionResolution, uuid.UUID) error
+	err   error
+	calls int
+	actor app.ActorContext
 }
 
-func (d *platformDevicesWitness) Release(ctx context.Context, resolved app.SessionResolution, instance uuid.UUID) error {
-	return d.release(ctx, resolved, instance)
-}
-
-func (d *platformDevicesWitness) Admit(ctx context.Context, resolved app.SessionResolution, _ uuid.UUID) (uuid.UUID, error) {
+func (d *platformDevicesWitness) Admit(ctx context.Context, resolved app.SessionResolution) (uuid.UUID, error) {
 	d.calls++
 	d.actor = app.ActorFrom(ctx)
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(resolved.SessionID)), d.err
@@ -58,11 +51,10 @@ func livePlatformResolution() app.SessionResolution {
 		SessionID: uuid.NewString(), ExpiresAt: time.Now().Add(time.Hour), AbsoluteExpiresAt: time.Now().Add(24 * time.Hour)}
 }
 
-func sessionRequest(t *testing.T, h http.Handler, instance uuid.UUID) *httptest.ResponseRecorder {
+func sessionRequest(t *testing.T, h http.Handler) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/_matrix/client/v3/account/whoami", nil)
 	req.Header.Set("X-Alkemio-Client", "web")
-	req.Header.Set("X-Alkemio-Client-Instance", instance.String())
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	return w
@@ -105,7 +97,7 @@ func TestSessionEntryKeepsAbsentInvalidAndUnavailableDistinct(t *testing.T) {
 			require.False(t, bound)
 			w.WriteHeader(http.StatusNoContent)
 		}))
-		response := sessionRequest(t, h, uuid.New())
+		response := sessionRequest(t, h)
 		require.Equal(t, tc.status, response.Code, response.Body.String())
 		require.Equal(t, tc.status == http.StatusNoContent, called)
 		require.Zero(t, devices.calls, "anonymous, invalid and unavailable entries allocate no device")
@@ -127,10 +119,9 @@ func TestSessionEntryWhoamiSharesTheDeviceAndBindsTheResolvedPair(t *testing.T) 
 	require.NoError(t, err)
 	Mount(router, RouteGroup{Authenticate: func(next http.Handler) http.Handler { return gateway.Admit(next, false) }, Routes: (CallProtocol{}).clientRoutes(MatrixIDs{Server: "test"})})
 	boundary := gateway.Boundary
-	first, second := uuid.New(), uuid.New()
 	seen := make([]string, 0, 3)
-	for _, instance := range []uuid.UUID{first, second, first} {
-		response := sessionRequest(t, boundary(router), instance)
+	for range 3 {
+		response := sessionRequest(t, boundary(router))
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		var body map[string]string
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
@@ -150,10 +141,6 @@ func TestSessionAdmissionRacesNeverBecomeAnonymousOrAReset(t *testing.T) {
 		status int
 		code   string
 	}{
-		{domain.ErrNotFound, http.StatusUnauthorized, "M_UNKNOWN_TOKEN"},
-		{&session.TerminatedError{Reason: "logout"}, http.StatusUnauthorized, "M_UNKNOWN_TOKEN"},
-		{app.ErrMatrixClientInstanceLimit, http.StatusForbidden, "io.alkemio.client_instance_limit"},
-		{errors.New("store outage"), http.StatusServiceUnavailable, "M_UNKNOWN"},
 		{domain.ErrKindUnbound, http.StatusInternalServerError, "M_UNKNOWN"},
 	} {
 		resolver := &platformResolverWitness{result: livePlatformResolution()}
@@ -162,7 +149,7 @@ func TestSessionAdmissionRacesNeverBecomeAnonymousOrAReset(t *testing.T) {
 		h := platformTestRouter(t, entry, true, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 			t.Fatal("refused admission reached a peek")
 		}))
-		response := sessionRequest(t, h, uuid.New())
+		response := sessionRequest(t, h)
 		require.Equal(t, tc.status, response.Code, response.Body.String())
 		require.Contains(t, response.Body.String(), tc.code)
 		require.NotContains(t, response.Body.String(), "sync_reset")
@@ -176,14 +163,14 @@ func TestSessionEntryRefusesMissingBoundaryAndExpiredSession(t *testing.T) {
 	operation := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("invalid entry reached an operation") })
 	response := httptest.NewRecorder()
 	missing := httptest.NewRequest(http.MethodGet, "/_matrix/client/v3/account/whoami", nil)
-	missing.Header.Set("X-Alkemio-Client", "web")
+	missing.Header.Set("X-Alkemio-Client", "external")
 	platformTestRouter(t, entry, false, operation).ServeHTTP(response, missing)
-	require.Equal(t, http.StatusBadRequest, response.Code)
+	require.Equal(t, http.StatusForbidden, response.Code)
 	require.Equal(t, 1, resolver.calls, "resolve the platform session before selecting its authentication path")
-	require.Zero(t, devices.calls, "invalid instances never reach device admission")
+	require.Zero(t, devices.calls, "a request without the web marker never reaches device admission")
 	resolver.result = livePlatformResolution()
 	resolver.result.ExpiresAt = time.Now().Add(-time.Second)
-	response = sessionRequest(t, platformTestRouter(t, entry, false, operation), uuid.New())
+	response = sessionRequest(t, platformTestRouter(t, entry, false, operation))
 	require.Equal(t, http.StatusUnauthorized, response.Code)
 	require.Zero(t, devices.calls)
 }
