@@ -12,6 +12,10 @@ WHERE l.id=sqlc.arg(locator)::uuid AND l.role=public.link_protocol_role('mxc')
   AND l.created_by=bound_actor() AND l.owner_entity_id=bound_actor() AND l.file_id=sqlc.arg(source_file)::uuid
   AND EXISTS (SELECT FROM profile p WHERE p.entity_id=sqlc.arg(room)::uuid AND p.avatar_file_id=sqlc.arg(avatar_file)::uuid);
 
+-- name: AddMatrixRoomProfile :exec
+-- An unnamed group has no profile until a photo needs one.
+INSERT INTO profile(entity_id,entity_type) VALUES(sqlc.arg(room)::uuid,'room') ON CONFLICT (entity_id) DO NOTHING;
+
 -- name: CurrentMatrixRoomAvatar :one
 SELECT p.avatar_file_id AS file, COALESCE(l.id, '00000000-0000-0000-0000-000000000000')::uuid AS locator
 FROM profile p LEFT JOIN link l ON l.owner_entity_id=p.entity_id AND l.file_id=p.avatar_file_id

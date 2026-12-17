@@ -65,7 +65,7 @@ func beginFrameClip(paint *paintBuffer, i int, e savedElement, frames map[string
 			return false
 		}
 	}
-	fmt.Fprintf(paint, `<defs><clipPath id="clip%d" clipPathUnits="userSpaceOnUse"><rect x="%g" y="%g" width="%g" height="%g" rx="%d"/></clipPath></defs><g clip-path="url(#clip%d)">`,
+	paint.writef(`<defs><clipPath id="clip%d" clipPathUnits="userSpaceOnUse"><rect x="%g" y="%g" width="%g" height="%g" rx="%d"/></clipPath></defs><g clip-path="url(#clip%d)">`,
 		i, f.X, f.Y, f.Width, f.Height, frameRadius, i)
 	return true
 }
@@ -90,7 +90,7 @@ func paintFrame(paint *paintBuffer, e savedElement) {
 		}
 	}
 	name = clipFrameTitle(name, frameNameSize, e.Width)
-	fmt.Fprintf(paint, `<text x="%g" y="%g" font-family="Liberation Sans" font-size="%d" fill="#999999">%s</text><rect x="%g" y="%g" width="%g" height="%g" rx="%d" fill="none" stroke="%s" stroke-width="2" opacity="%g"/>`,
+	paint.writef(`<text x="%g" y="%g" font-family="Liberation Sans" font-size="%d" fill="#999999">%s</text><rect x="%g" y="%g" width="%g" height="%g" rx="%d" fill="none" stroke="%s" stroke-width="2" opacity="%g"/>`,
 		e.X, y, frameNameSize, html.EscapeString(name),
 		e.X, e.Y, e.Width, e.Height, frameRadius, stroke, e.Opacity/100)
 }
@@ -157,18 +157,18 @@ func paintLinear(paint *paintBuffer, i int, e, label savedElement, background st
 		l, t, r, b := linearBounds(e)
 		x, y := min(l, label.X)-20, min(t, label.Y)-20
 		w, h := max(r, label.X+label.Width)-x+20, max(b, label.Y+label.Height)-y+20
-		fmt.Fprintf(paint, `<defs><mask id="label%d" maskUnits="userSpaceOnUse" x="%g" y="%g" width="%g" height="%g"><rect x="%g" y="%g" width="%g" height="%g" fill="white"/><rect x="%g" y="%g" width="%g" height="%g" fill="black"/></mask></defs><g mask="url(#label%d)">`,
+		paint.writef(`<defs><mask id="label%d" maskUnits="userSpaceOnUse" x="%g" y="%g" width="%g" height="%g"><rect x="%g" y="%g" width="%g" height="%g" fill="white"/><rect x="%g" y="%g" width="%g" height="%g" fill="black"/></mask></defs><g mask="url(#label%d)">`,
 			i, x, y, w, h, x, y, w, h, label.X, label.Y, label.Width, label.Height, i)
 	}
 	cx, cy := shaftCenter(d)
-	fmt.Fprintf(paint, `<g transform="translate(%g %g) rotate(%g %g %g)">`,
+	paint.writef(`<g transform="translate(%g %g) rotate(%g %g %g)">`,
 		e.X, e.Y, e.Angle*180/math.Pi, cx, cy)
 	paintPaths(paint, g.ToPaths(d), e.Opacity, dashes)
 	paintHead(paint, g, d, options, e, background, e.StartArrowhead, true)
 	paintHead(paint, g, d, options, e, background, e.EndArrowhead, false)
-	paint.WriteString("</g>")
+	paint.writeString("</g>")
 	if label.ID != "" {
-		paint.WriteString("</g>")
+		paint.writeString("</g>")
 		paintText(paint, label)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -185,7 +186,8 @@ func postMovePlacement(ctx context.Context, tx Transaction, state *PostWriteStat
 	}
 	stages := tx.Stages()
 	var set uuid.UUID
-	var destinationRoot *uuid.UUID
+	var destinationRoot, current *uuid.UUID
+	var from *PostStage
 	if destination == state.Parent {
 		if state.Authoring {
 			return nil, nil, nil, domain.ErrInvalid
@@ -212,13 +214,23 @@ func postMovePlacement(ctx context.Context, tx Transaction, state *PostWriteStat
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		set = target.Set
+		set, current = target.Set, target.Current
+		if from, err = mutationStage(ctx, stages, state.Stage, nil); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	choices, err := stages.Choices(ctx, set)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	choice := postStageChoice(choices, stage)
+	// A reparented post without a chosen phase keeps the destination's phase of its own phase's name, case-insensitively
+	// (empty without one), else takes the destination's current phase, else the first (legacy classification.service.ts:198-224,
+	// resolveDefaultTags :217-221 with resolveDefaultSelectedValue).
+	name := cmp.Or(from, &PostStage{}).Name
+	if i := slices.IndexFunc(choices, func(c ChoiceWriteValue) bool { return strings.EqualFold(c.Value, name) }); i >= 0 {
+		stage = cmp.Or(stage, &choices[i].ID)
+	}
+	choice := postStageChoice(choices, cmp.Or(stage, current))
 	if choice == nil {
 		return nil, nil, nil, domain.ErrInvalid
 	}

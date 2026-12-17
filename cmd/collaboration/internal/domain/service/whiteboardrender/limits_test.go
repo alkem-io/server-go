@@ -53,9 +53,8 @@ func TestAssetSVGRejectsUnsupportedAndExternalReferencesBeforeRendering(t *testi
 }
 
 func TestPaintBoundRejectsGrowthBeforeWriting(t *testing.T) {
-	buffer := &paintBuffer{data: make([]byte, paintCapacity-1, paintCapacity-1)}
-	_, err := buffer.WriteString("x")
-	require.NoError(t, err)
+	buffer := &paintBuffer{data: make([]byte, paintCapacity-1)}
+	buffer.writeString("x")
 	require.Equal(t, paintCapacity, buffer.Len())
 	require.Equal(t, paintCapacity, cap(buffer.data))
 	require.Panics(t, func() { _, _ = buffer.Write([]byte("x")) })

@@ -318,13 +318,13 @@ WITH source AS MATERIALIZED (
 SELECT e.id,p.content_kind,p.response_kind,p.settings,p.response_policy,p.response_defaults,p.due_at,
  p.starts_at,p.ends_at,COALESCE(to_char(p.starts_on,'YYYY-MM-DD'),'')::text AS starts_on,
  COALESCE(to_char(p.ends_on,'YYYY-MM-DD'),'')::text AS ends_on,p.timezone,p.roll_up,
- pr.display_name,pr.tagline,pr.description,pr.location,t.captured_at,
+ pr.display_name::text AS display_name,pr.tagline,pr.description,pr.location,t.captured_at,
  COALESCE((comments.value).boolean_value,true)::boolean AS comments_enabled,
  COALESCE((audience.value).string_value,'')::text AS audience,
  EXISTS(SELECT FROM entity de WHERE de.parent_id=e.id AND de.entity_type='document')::boolean AS has_documents
 FROM body e
 CROSS JOIN LATERAL (SELECT p.id, p.stage_id, p.content_kind, p.response_kind, p.response_policy, p.response_defaults, p.sort_order, p.published_at, p.published_by, p.starts_at, p.ends_at, p.starts_on, p.ends_on, p.timezone, p.due_at, p.location, p.roll_up, p.origin_template_id, p.origin_captured_at, p.settings, p.updated_at, p.entity_type FROM post p WHERE p.id=e.id OFFSET 0) p
-CROSS JOIN LATERAL (SELECT pr.entity_id, pr.display_name, pr.tagline, pr.description, pr.location, pr.updated_at, pr.avatar_file_id, pr.avatar_alt, pr.banner_file_id, pr.banner_alt, pr.banner_wide_file_id, pr.banner_wide_alt, pr.card_file_id, pr.card_alt FROM profile pr WHERE pr.entity_id=e.id OFFSET 0) pr
+CROSS JOIN LATERAL (SELECT pr.entity_id, pr.display_name, pr.tagline, pr.description, pr.location, pr.updated_at, pr.avatar_file_id, pr.avatar_alt, pr.banner_file_id, pr.banner_alt, pr.banner_wide_file_id, pr.banner_wide_alt, pr.card_file_id, pr.card_alt, pr.entity_type FROM profile pr WHERE pr.entity_id=e.id OFFSET 0) pr
 LEFT JOIN source t ON true
 LEFT JOIN entity_fact comments ON comments.entity_id=e.id AND comments.fact_id='comments_enabled'
 LEFT JOIN entity_fact audience ON audience.entity_id=e.id AND audience.fact_id='response_readers'

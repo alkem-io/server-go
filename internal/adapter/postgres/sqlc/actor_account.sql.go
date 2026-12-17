@@ -23,14 +23,16 @@ WITH extra AS MATERIALIZED (
  UNION SELECT e.id,f.name FROM extra e CROSS JOIN unnest($3::text[]) f(name)
 ), asked AS MATERIALIZED (
  SELECT s.id AS actor,s.name AS field,f.privilege,CASE WHEN f.field=ANY(c.platform_read_fields) THEN platform_id() ELSE s.id END AS gate,
-  CASE WHEN r.control IS DISTINCT FROM 'no_requirement' THEN COALESCE(r.privilege,'READ') END AS target_privilege
+  CASE WHEN r.control IS DISTINCT FROM 'no_requirement' THEN COALESCE(r.privilege,'READ') END AS target_privilege,
+  CASE WHEN s.name='hosted' THEN (SELECT p.privilege FROM unnest(c.read_field_privileges) p(field,privilege)
+   WHERE p.field='account') END AS account_privilege
  FROM subjects s JOIN entity a ON a.id=s.id JOIN entity_type_config c ON c.entity_type=a.entity_type
  CROSS JOIN LATERAL unnest(c.read_field_privileges) f(field,privilege)
  LEFT JOIN LATERAL unnest(c.read_reference_privileges) r(field,control,privilege) ON r.field=f.field
  WHERE f.field::text=s.name
 ), rel AS MATERIALIZED (
  -- Use the actor and resource indexes. A materialized credential set made each card rescan every other card's credentials.
- SELECT q.actor,q.field,h.resource_id AS target,h.role,h.created_at FROM asked q
+ SELECT q.actor,q.field,h.resource_id AS target,h.role,h.created_at,true AS shown FROM asked q
  CROSS JOIN LATERAL (SELECT c.resource_id,c.role::text AS role,c.created_at FROM credential c
   WHERE c.actor_id=q.actor AND (c.expires_at IS NULL OR c.expires_at>now()) AND (
    q.field='organizations' AND c.resource_type='organization' OR c.resource_type='space' AND (
@@ -41,26 +43,30 @@ WITH extra AS MATERIALIZED (
      AND m.role::public.authz_relation=(SELECT membership_entry_role FROM entity_type_config WHERE entity_type='space')
      AND (m.expires_at IS NULL OR m.expires_at>now()) OFFSET 0))) OFFSET 0) h
  WHERE q.field IN ('organizations','spacesLed','spacesMemberOf','memberships')
- UNION ALL SELECT q.actor,q.field,h.actor_id,h.role,h.created_at FROM asked q
+ UNION ALL SELECT q.actor,q.field,h.actor_id,h.role,h.created_at,true FROM asked q
  CROSS JOIN LATERAL (SELECT c.actor_id,c.role::text AS role,c.created_at FROM credential c
   WHERE c.resource_id=q.actor AND c.actor_type='user' AND (c.expires_at IS NULL OR c.expires_at>now())
    AND c.role::public.authz_relation=CASE q.field WHEN 'admins' THEN 'admin'::public.authz_relation
     WHEN 'owners' THEN 'owner'::public.authz_relation ELSE 'associate'::public.authz_relation END OFFSET 0) h
  WHERE q.field IN ('associates','associateCount','admins','owners')
- UNION ALL SELECT q.actor,q.field,h.id,h.kind,NULL::timestamptz FROM asked q
+ UNION ALL SELECT q.actor,q.field,h.id,h.kind,NULL::timestamptz,h.shown FROM asked q
  JOIN LATERAL (SELECT id FROM entity WHERE parent_id=q.actor AND entity_type='account' OFFSET 0) a ON q.field='hosted'
- CROSS JOIN LATERAL (SELECT s.id,'space' AS kind FROM space s WHERE s.account_id=a.id
-  UNION ALL SELECT c.id,d.kind FROM entity c
+ CROSS JOIN LATERAL (SELECT s.id,'space' AS kind,true AS shown FROM space s WHERE s.account_id=a.id
+  UNION ALL SELECT c.id,d.kind,d.kind='innovation_hub' AND EXISTS(SELECT FROM entity u WHERE u.id=bound_actor() AND u.entity_type='user')
+   OR d.discovery_scope='public'
+   OR d.discovery_scope='own_organization' AND (q.actor=bound_actor() OR EXISTS(
+    SELECT FROM credential m WHERE m.actor_id=bound_actor() AND m.resource_id=q.actor AND m.resource_type='organization'
+     AND m.role::public.authz_relation IN ('associate','admin','owner') AND (m.expires_at IS NULL OR m.expires_at>now())))
+  FROM entity c
   CROSS JOIN LATERAL (SELECT 'agent' AS kind,discovery_scope FROM agent WHERE id=c.id
    UNION ALL SELECT 'innovation_pack',discovery_scope FROM innovation_pack WHERE id=c.id
    UNION ALL SELECT 'innovation_hub',discovery_scope FROM innovation_hub WHERE id=c.id OFFSET 0) d
-  WHERE c.parent_id=a.id AND (d.discovery_scope='public'
-   OR d.discovery_scope='own_organization' AND (q.actor=bound_actor() OR EXISTS(
-    SELECT FROM credential m WHERE m.actor_id=bound_actor() AND m.resource_id=q.actor AND m.resource_type='organization'
-     AND m.role::public.authz_relation IN ('associate','admin','owner') AND (m.expires_at IS NULL OR m.expires_at>now()))))) h
+  WHERE c.parent_id=a.id) h
 ), verdict AS MATERIALIZED (
  SELECT v.target,v.privilege FROM public.authz_evaluate(ARRAY(
    SELECT ROW(q.gate,q.privilege)::public.authz_demand FROM asked q
+   UNION SELECT ROW(q.actor,q.account_privilege)::public.authz_demand FROM asked q WHERE q.account_privilege IS NOT NULL
+    AND q.actor IN (SELECT r.actor FROM rel r WHERE NOT r.shown)
    UNION SELECT ROW(r.target,q.target_privilege)::public.authz_demand FROM rel r JOIN asked q USING (actor,field)
    WHERE q.target_privilege IS NOT NULL),false)
   v(target,privilege,allowed,proofs) WHERE v.allowed
@@ -74,8 +80,9 @@ WITH extra AS MATERIALIZED (
  JOIN choice c ON c.id=l.value_id JOIN choice_set s ON s.id=c.choice_set_id
  JOIN attribute_type t ON t.id=s.attribute_type_id AND t.namespace='core' AND t.kind='choice_set' AND t.name=q.field
 ), visible AS MATERIALIZED (
- SELECT r.actor, r.field, r.target, r.role, r.created_at FROM rel r JOIN asked q USING (actor,field)
- WHERE q.target_privilege IS NULL OR ((r.target,q.target_privilege) IN (SELECT v.target,v.privilege FROM verdict v)) IS TRUE
+ SELECT r.actor, r.field, r.target, r.role, r.created_at, r.shown FROM rel r JOIN asked q USING (actor,field)
+ WHERE (q.target_privilege IS NULL OR ((r.target,q.target_privilege) IN (SELECT v.target,v.privilege FROM verdict v)) IS TRUE)
+  AND (r.shown OR ((q.actor,q.account_privilege) IN (SELECT v.target,v.privilege FROM verdict v)) IS TRUE)
 ), listed AS (
  -- Lists need display order. An aggregate only needs the number of admitted targets.
  SELECT r.actor,r.field,r.target,r.role,r.created_at,NULL::text AS value,NULL::bigint AS count,0 AS ord,p.display_name
@@ -115,8 +122,10 @@ type ActorPlatformFieldRowsRow struct {
 // the field's declared reference privilege (READ when none is declared, the count's associates; none when the declared
 // control is no_requirement, the targets' own faces answering). target_fields ride the same statement for the actors the
 // organizations and associate lists name. A detail field lists its values, not targets. hosted lists the
-// actor's account's root spaces, and its agents, packs and hubs inside the discovery scope: public,
-// or own_organization when the caller is the host or its associate, admin or owner (library_catalogue.sql).
+// actor's account's root spaces, and its agents, packs and hubs by discovery scope: public for everyone,
+// own_organization when the caller is the host or its associate, admin or owner (library_catalogue.sql), every hub for
+// a registered user (not a guest or signed-out caller), and every one for a caller who may read the actor's account
+// (its account read field's privilege), as that account lists them.
 func (q *Queries) ActorPlatformFieldRows(ctx context.Context, arg ActorPlatformFieldRowsParams) ([]ActorPlatformFieldRowsRow, error) {
 	rows, err := q.db.Query(ctx, ActorPlatformFieldRows, arg.Fields, arg.Actors, arg.TargetFields)
 	if err != nil {

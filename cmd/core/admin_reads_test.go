@@ -291,6 +291,28 @@ func TestAdminReadsMountedInCore(t *testing.T) {
 		}
 	})
 
+	t.Run("a filtered page carries each face without admin", func(t *testing.T) {
+		var email string
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT email FROM "user" WHERE id=$1`, supporter).Scan(&email))
+		var page struct {
+			Actors struct {
+				Edges []struct {
+					Node struct {
+						ID                  uuid.UUID
+						About               struct{ DisplayName string }
+						FirstName, LastName string
+					}
+				}
+			}
+		}
+		require.Empty(t, f.call(t, operator, `query($email:String){actors(filter:{types:["user"], email:$email}, first: 20){
+ edges{node{id about{displayName} ... on User{firstName lastName}}}}}`, map[string]any{"email": email}, &page))
+		require.Len(t, page.Actors.Edges, 1)
+		node := page.Actors.Edges[0].Node
+		require.Equal(t, []string{supporter.String(), "Support holder", "Admin", "Reads"},
+			[]string{node.ID.String(), node.About.DisplayName, node.FirstName, node.LastName})
+	})
+
 	t.Run("platformRole lists that role's holders only", func(t *testing.T) {
 		roles := user("Role holders reader")
 		platform(roles, "users-admin", "roles-admin")

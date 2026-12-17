@@ -133,7 +133,7 @@ SELECT e.parent_id, parent.entity_type::text AS parent_type, p.content_kind::tex
                AND a.namespace='core' AND a.name='poll_option')::uuid[] AS voters,
        p.starts_at,p.ends_at,p.starts_on,p.ends_on,
        COALESCE(profile.display_name,'')::text AS title,profile.description,
-       COALESCE(profile.location->>'city','')::text AS city,COALESCE(profile.location->>'country','')::text AS country,
+       profile.location,
        COALESCE((SELECT c.value FROM label l JOIN choice c ON c.id=l.value_id JOIN choice_set cs ON cs.id=c.choice_set_id
                  JOIN attribute_type a ON a.id=cs.attribute_type_id
                  WHERE l.entity_id=e.id AND a.namespace='core' AND a.name='event_type' LIMIT 1),'event')::text AS event_type
@@ -162,8 +162,7 @@ type NotificationContentSourceRow struct {
 	EndsOn       pgtype.Date
 	Title        string
 	Description  *string
-	City         string
-	Country      string
+	Location     []byte
 	EventType    string
 }
 
@@ -187,8 +186,7 @@ func (q *Queries) NotificationContentSource(ctx context.Context, postID uuid.UUI
 		&i.EndsOn,
 		&i.Title,
 		&i.Description,
-		&i.City,
-		&i.Country,
+		&i.Location,
 		&i.EventType,
 	)
 	return i, err
@@ -227,7 +225,7 @@ func (q *Queries) NotificationEventPurposes(ctx context.Context, sourceKind stri
 }
 
 const NotificationFaceValues = `-- name: NotificationFaceValues :many
-SELECT e.id,e.entity_type::text AS type,p.display_name,COALESCE(u.first_name,'')::text AS first_name,COALESCE(u.email,'')::text AS email
+SELECT e.id,e.entity_type::text AS type,p.display_name::text AS display_name,COALESCE(u.first_name,'')::text AS first_name,COALESCE(u.email,'')::text AS email
 FROM entity e JOIN profile p ON p.entity_id=e.id LEFT JOIN "user" u ON u.id=e.id
 WHERE e.id=ANY($1::uuid[]) AND NOT EXISTS (SELECT FROM parked_actor a WHERE a.id=e.id)
 `

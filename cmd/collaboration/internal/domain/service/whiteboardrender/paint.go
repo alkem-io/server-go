@@ -128,10 +128,10 @@ func paintImage(paint *paintBuffer, i int, e savedElement, content preparedAsset
 		panic(logging.Diagnostic("invalid saved image flip"))
 	}
 	cx, cy := e.Width/2, e.Height/2
-	fmt.Fprintf(paint, `<g transform="translate(%g %g) rotate(%g %g %g) translate(%g %g) scale(%g %g) translate(%g %g)">`,
+	paint.writef(`<g transform="translate(%g %g) rotate(%g %g %g) translate(%g %g) scale(%g %g) translate(%g %g)">`,
 		e.X, e.Y, e.Angle*180/math.Pi, cx, cy, cx, cy, sx, sy, -cx, -cy)
 	if content.key == "" {
-		fmt.Fprintf(paint, `<rect width="%g" height="%g" opacity="%g" fill="#eeeeee" stroke="#777777" stroke-dasharray="4 4"/></g>`, e.Width, e.Height, e.Opacity/100)
+		paint.writef(`<rect width="%g" height="%g" opacity="%g" fill="#eeeeee" stroke="#777777" stroke-dasharray="4 4"/></g>`, e.Width, e.Height, e.Opacity/100)
 		return
 	}
 	ix, iy, iw, ih := 0.0, 0.0, e.Width, e.Height
@@ -147,15 +147,15 @@ func paintImage(paint *paintBuffer, i int, e savedElement, content preparedAsset
 		ix, iy = -crop.X*scaleX, -crop.Y*scaleY
 		iw, ih = crop.NaturalWidth*scaleX, crop.NaturalHeight*scaleY
 		validateImageTransform(ix, iy, iw, ih)
-		fmt.Fprintf(paint, `<defs><clipPath id="image%d"><rect width="%g" height="%g"/></clipPath></defs><g clip-path="url(#image%d)">`,
+		paint.writef(`<defs><clipPath id="image%d"><rect width="%g" height="%g"/></clipPath></defs><g clip-path="url(#image%d)">`,
 			i, e.Width, e.Height, i)
 	}
-	fmt.Fprintf(paint, `<image x="%g" y="%g" width="%g" height="%g" opacity="%g" preserveAspectRatio="none" href="%s"/>`,
+	paint.writef(`<image x="%g" y="%g" width="%g" height="%g" opacity="%g" preserveAspectRatio="none" href="%s"/>`,
 		ix, iy, iw, ih, e.Opacity/100, content.key)
 	if e.Crop != nil {
-		paint.WriteString("</g>")
+		paint.writeString("</g>")
 	}
-	paint.WriteString("</g>")
+	paint.writeString("</g>")
 }
 
 func validateImageTransform(values ...float64) {
@@ -185,13 +185,13 @@ func paintText(paint *paintBuffer, e savedElement) {
 	// line height. These are stored lines, not a layout engine or rewrap.
 	lineHeight := e.FontSize * e.LineHeight
 	baseline := e.Y + (lineHeight+e.FontSize*font.vertical)/2
-	fmt.Fprintf(paint, `<g transform="rotate(%g %g %g)">`, e.Angle*180/math.Pi, e.X+e.Width/2, e.Y+e.Height/2)
+	paint.writef(`<g transform="rotate(%g %g %g)">`, e.Angle*180/math.Pi, e.X+e.Width/2, e.Y+e.Height/2)
 	for line := range strings.SplitSeq(e.Text, "\n") {
-		fmt.Fprintf(paint, `<text x="%g" y="%g" text-anchor="%s" font-family="%s" font-size="%g" fill="%s" opacity="%g" xml:space="preserve">%s</text>`,
+		paint.writef(`<text x="%g" y="%g" text-anchor="%s" font-family="%s" font-size="%g" fill="%s" opacity="%g" xml:space="preserve">%s</text>`,
 			e.X+dx, baseline, anchor, font.name, e.FontSize, e.StrokeColor, e.Opacity/100, html.EscapeString(line))
 		baseline += lineHeight
 	}
-	paint.WriteString("</g>")
+	paint.writeString("</g>")
 }
 
 func paintShape(paint *paintBuffer, e savedElement) {
@@ -227,10 +227,10 @@ func paintShape(paint *paintBuffer, e savedElement) {
 	default:
 		panic(logging.Diagnostic("element is outside the fixture subset"))
 	}
-	fmt.Fprintf(paint, `<g transform="translate(%g %g) rotate(%g %g %g)">`,
+	paint.writef(`<g transform="translate(%g %g) rotate(%g %g %g)">`,
 		e.X, e.Y, e.Angle*180/math.Pi, e.Width/2, e.Height/2)
 	paintPaths(paint, g.ToPaths(d), e.Opacity, dashes)
-	paint.WriteString("</g>")
+	paint.writeString("</g>")
 }
 
 func roughStyle(e savedElement) (*rough.Options, string) {
@@ -275,12 +275,13 @@ func (p *paintBuffer) requireHatch(e savedElement, options *rough.Options) {
 	}
 	w, h, pairs := e.Width, e.Height, 1
 	if e.Type == "line" {
-		if e.Elbowed {
+		switch {
+		case e.Elbowed:
 			// A patterned Rough path with no surface uses a 100×100 rectangle.
 			w, h, pairs = 100, 100, 1
-		} else if e.Roundness != nil {
+		case e.Roundness != nil:
 			return // Rough's open curve does not fill.
-		} else {
+		default:
 			left, top, right, bottom := pointBounds(e.Points)
 			w, h, pairs = right-left, bottom-top, len(e.Points)/2
 		}
@@ -348,20 +349,20 @@ func paintPaths(paint *paintBuffer, paths []rough.PathInfo, opacity float64, das
 			// and a separate sketch. The sketch spans this element's own
 			// surface; serializing only p.D produces a black shape.
 			id := paint.Len()
-			fmt.Fprintf(paint, `<defs><clipPath id="sketch%d"><path d="`, id)
-			paint.WriteString(p.D)
-			fmt.Fprintf(paint, `"/></clipPath></defs><g clip-path="url(#sketch%d)">`, id)
+			paint.writef(`<defs><clipPath id="sketch%d"><path d="`, id)
+			paint.writeString(p.D)
+			paint.writef(`"/></clipPath></defs><g clip-path="url(#sketch%d)">`, id)
 			paintPaths(paint, []rough.PathInfo{p.Pattern.Path}, opacity, "")
-			paint.WriteString("</g>")
+			paint.writeString("</g>")
 			continue
 		}
 		dash := ""
 		if i == len(paths)-1 {
 			dash = dashes
 		}
-		paint.WriteString(`<path d="`)
-		paint.WriteString(p.D)
-		fmt.Fprintf(paint, `" fill="%s" stroke="%s" stroke-width="%g" stroke-linecap="round" stroke-linejoin="round" opacity="%g"%s/>`,
+		paint.writeString(`<path d="`)
+		paint.writeString(p.D)
+		paint.writef(`" fill="%s" stroke="%s" stroke-width="%g" stroke-linecap="round" stroke-linejoin="round" opacity="%g"%s/>`,
 			p.Fill, p.Stroke, p.StrokeWidth, opacity/100, dash)
 	}
 }

@@ -123,3 +123,19 @@ func TestEventCalendarFromItsOneSchedulePair(t *testing.T) {
 	_, err = app.EventDocument{StartsOn: &bad}.Calendar()
 	require.Error(t, err)
 }
+
+// Legacy formatLocation (calendar.event.calendar-links.ts): the non-blank address parts in order, joined by ", ".
+func TestEventLocationJoinsTheAddressPartsAsLegacy(t *testing.T) {
+	full := app.EventLocation([]byte(`{"addressLine1":"Main 1","addressLine2":" ","city":"Amsterdam","stateOrProvince":"",` +
+		`"postalCode":"1011","country":"NL","geoLocation":{"latitude":52.37}}`))
+	require.Equal(t, "Main 1, Amsterdam, 1011, NL", *full)
+	// the column holds any JSON its writers accept: another shape gives no location, never an error
+	for _, stored := range []string{"", `{}`, `{"city":"  "}`, `{"city":7}`, `"Amsterdam"`, `[1]`, `null`} {
+		require.Nil(t, app.EventLocation([]byte(stored)), stored)
+	}
+	require.Equal(t, "NL", *app.EventLocation([]byte(`{"city":7,"postalCode":1011,"country":"NL"}`)))
+	city := "Utrecht"
+	event, err := app.EventDocument{StartsAt: new(time.Now()), Location: &city}.Calendar()
+	require.NoError(t, err)
+	require.Equal(t, city, event.Location)
+}
