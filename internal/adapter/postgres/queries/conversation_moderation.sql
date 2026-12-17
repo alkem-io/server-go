@@ -19,15 +19,31 @@ JOIN entity a ON a.id=sqlc.arg(target)::uuid
 JOIN entity_type_config cfg ON cfg.entity_type=a.entity_type AND cfg.is_actor
 WHERE r.id=sqlc.arg(room_id)::uuid;
 
--- name: GrantConversationRole :exec
-WITH granted AS (
+-- name: GrantConversationRole :execrows
+WITH live AS MATERIALIZED (
+  SELECT id,resource_id,actor_id,role::text AS role
+  FROM credential
+  WHERE sqlc.arg(recheck_imported)::boolean AND resource_id=ANY(sqlc.arg(rooms)::uuid[])
+    AND (expires_at IS NULL OR expires_at>now())
+), granted AS (
   INSERT INTO credential(actor_id,resource_id,role,issued_by)
-  VALUES (sqlc.arg(target)::uuid,sqlc.arg(room_id)::uuid,
-          sqlc.arg(role)::public.authz_relation::public.authz_credential_role,bound_actor())
+  SELECT target.actor_id,target.room_id,sqlc.arg(role)::public.authz_relation::public.authz_credential_role,bound_actor()
+  FROM ROWS FROM (unnest(sqlc.arg(actors)::uuid[]),unnest(sqlc.arg(rooms)::uuid[])) AS target(actor_id,room_id)
+  LEFT JOIN live member ON member.resource_id=target.room_id AND member.actor_id=target.actor_id AND member.role='member'
+  LEFT JOIN (SELECT DISTINCT resource_id FROM live WHERE role='admin') admin ON admin.resource_id=target.room_id
+  WHERE NOT sqlc.arg(recheck_imported)::boolean OR (member.id IS NOT NULL AND admin.resource_id IS NULL)
   ON CONFLICT (actor_id,role,resource_id) DO UPDATE
   SET expires_at=NULL,issued_by=EXCLUDED.issued_by
   WHERE credential.expires_at<=now()
-  RETURNING actor_id, actor_type
+  RETURNING actor_id, actor_type, resource_id
+), promoted AS (
+  DELETE FROM credential WHERE id=ANY(ARRAY(
+    SELECT member.id FROM live member JOIN granted g USING (resource_id,actor_id)
+    WHERE member.role='member'
+  ))
+), changed AS (
+  UPDATE entity SET updated_at=now() WHERE sqlc.arg(recheck_imported)::boolean
+    AND id=ANY(ARRAY(SELECT resource_id FROM granted))
 )
 SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted;
 

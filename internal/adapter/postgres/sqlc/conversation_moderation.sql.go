@@ -95,28 +95,53 @@ func (q *Queries) ConversationTargetCanGrant(ctx context.Context, arg Conversati
 	return can_grant, err
 }
 
-const GrantConversationRole = `-- name: GrantConversationRole :exec
-WITH granted AS (
+const GrantConversationRole = `-- name: GrantConversationRole :execrows
+WITH live AS MATERIALIZED (
+  SELECT id,resource_id,actor_id,role::text AS role
+  FROM credential
+  WHERE $1::boolean AND resource_id=ANY($2::uuid[])
+    AND (expires_at IS NULL OR expires_at>now())
+), granted AS (
   INSERT INTO credential(actor_id,resource_id,role,issued_by)
-  VALUES ($1::uuid,$2::uuid,
-          $3::public.authz_relation::public.authz_credential_role,bound_actor())
+  SELECT target.actor_id,target.room_id,$3::public.authz_relation::public.authz_credential_role,bound_actor()
+  FROM ROWS FROM (unnest($4::uuid[]),unnest($2::uuid[])) AS target(actor_id,room_id)
+  LEFT JOIN live member ON member.resource_id=target.room_id AND member.actor_id=target.actor_id AND member.role='member'
+  LEFT JOIN (SELECT DISTINCT resource_id FROM live WHERE role='admin') admin ON admin.resource_id=target.room_id
+  WHERE NOT $1::boolean OR (member.id IS NOT NULL AND admin.resource_id IS NULL)
   ON CONFLICT (actor_id,role,resource_id) DO UPDATE
   SET expires_at=NULL,issued_by=EXCLUDED.issued_by
   WHERE credential.expires_at<=now()
-  RETURNING actor_id, actor_type
+  RETURNING actor_id, actor_type, resource_id
+), promoted AS (
+  DELETE FROM credential WHERE id=ANY(ARRAY(
+    SELECT member.id FROM live member JOIN granted g USING (resource_id,actor_id)
+    WHERE member.role='member'
+  ))
+), changed AS (
+  UPDATE entity SET updated_at=now() WHERE $1::boolean
+    AND id=ANY(ARRAY(SELECT resource_id FROM granted))
 )
 SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
 `
 
 type GrantConversationRoleParams struct {
-	Target uuid.UUID
-	RoomID uuid.UUID
-	Role   AuthzRelation
+	RecheckImported bool
+	Rooms           []uuid.UUID
+	Role            AuthzRelation
+	Actors          []uuid.UUID
 }
 
-func (q *Queries) GrantConversationRole(ctx context.Context, arg GrantConversationRoleParams) error {
-	_, err := q.db.Exec(ctx, GrantConversationRole, arg.Target, arg.RoomID, arg.Role)
-	return err
+func (q *Queries) GrantConversationRole(ctx context.Context, arg GrantConversationRoleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, GrantConversationRole,
+		arg.RecheckImported,
+		arg.Rooms,
+		arg.Role,
+		arg.Actors,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const NotifyConversationUpdate = `-- name: NotifyConversationUpdate :exec

@@ -1,0 +1,87 @@
+package postgres
+
+import (
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/testkit"
+)
+
+func TestRepairImportedGroupAdmins(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := testkit.RegistryDatabase(t)
+	store := registeredStore(t, pgscope.New(pool))
+	creator, member, departed := creationTestActors(t, pool)
+	_, err := pool.Exec(ctx, `INSERT INTO entity_marker(name,entity_id) VALUES('legacy-unrecorded-creator',$1)`, departed)
+	require.NoError(t, err)
+	core, err := store.ServiceActor(ctx, "core")
+	require.NoError(t, err)
+	conversations := &app.ConversationService{Rooms: store}
+
+	// The first two rows can share their original timestamp even though Matrix's
+	// native stream gave them different positions at import.
+	fixtures := []struct {
+		name      string
+		imported  bool
+		managed   bool
+		authors   []uuid.UUID
+		tie       bool
+		wantAdmin []uuid.UUID
+	}{
+		{name: "earliest", imported: true, authors: []uuid.UUID{member, creator}, wantAdmin: []uuid.UUID{member}},
+		{name: "departed", imported: true, authors: []uuid.UUID{departed, member}},
+		{name: "tie", imported: true, authors: []uuid.UUID{creator, member}, tie: true},
+		{name: "bot", imported: true, authors: []uuid.UUID{core, member}},
+		{name: "empty", imported: true, wantAdmin: []uuid.UUID{creator, member}},
+		{name: "already managed", imported: true, managed: true, authors: []uuid.UUID{member}, wantAdmin: []uuid.UUID{creator}},
+		{name: "native empty", wantAdmin: []uuid.UUID{creator}},
+	}
+	rooms := make([]uuid.UUID, len(fixtures))
+	for i, fixture := range fixtures {
+		room, err := conversations.CreateConversation(conversationCreateActor(ctx, creator), app.CreateConversationInput{
+			Name: fixture.name, Invitees: []uuid.UUID{member},
+		})
+		require.NoError(t, err)
+		rooms[i] = room
+		if fixture.imported {
+			_, err = pool.Exec(ctx, `UPDATE entity SET created_by=(SELECT entity_id FROM entity_marker WHERE name='legacy-unrecorded-creator') WHERE id=$1`, room)
+			require.NoError(t, err)
+			if !fixture.managed {
+				_, err = pool.Exec(ctx, `UPDATE credential SET role='member' WHERE resource_id=$1 AND role::text='admin'`, room)
+				require.NoError(t, err)
+			}
+		}
+		for j, author := range fixture.authors {
+			offset := j
+			if fixture.tie {
+				offset = 0
+			}
+			_, err = pool.Exec(ctx, `
+				INSERT INTO message(scope_id,kind_id,sender_id,origin_server_ts,payload,created_at)
+				SELECT $1,id,$2,$3,'{"body":"fixture"}',TIMESTAMPTZ '2000-01-01 00:00:00Z' + $4::integer * INTERVAL '1 second'
+				FROM attribute_type WHERE namespace='native' AND kind='message' AND name='text'`, room, author, j+1, offset)
+			require.NoError(t, err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		require.NoError(t, store.RepairImportedGroupAdmins(ctx, core, zap.NewNop()))
+		for j, fixture := range fixtures {
+			var admins []uuid.UUID
+			var duplicates int
+			err := pool.QueryRow(ctx, `
+				SELECT coalesce(array_agg(c.actor_id) FILTER(WHERE c.role::text='admin'),'{}'),
+					count(*) FILTER(WHERE c.role::text='member' AND EXISTS(
+						SELECT FROM credential a WHERE a.resource_id=c.resource_id AND a.actor_id=c.actor_id AND a.role::text='admin'))
+				FROM credential c WHERE c.resource_id=$1`, rooms[j]).Scan(&admins, &duplicates)
+			require.NoError(t, err)
+			require.ElementsMatch(t, fixture.wantAdmin, admins, fixture.name)
+			require.Zero(t, duplicates, fixture.name)
+		}
+	}
+}
