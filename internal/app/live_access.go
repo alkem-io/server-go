@@ -1,0 +1,40 @@
+package app
+
+import "github.com/google/uuid"
+
+type AccessScope struct {
+	Kind string    `json:"scope"`
+	ID   uuid.UUID `json:"id"`
+}
+
+func (s AccessScope) Valid() bool {
+	return s.ID != uuid.Nil && (s.Kind == "actor" || s.Kind == "subtree")
+}
+
+type LiveAccessPair struct {
+	Document uuid.UUID `json:"document"`
+	Actor    uuid.UUID `json:"actor"`
+}
+
+type LiveAccessRequest struct {
+	Scope AccessScope      `json:"scope"`
+	Pairs []LiveAccessPair `json:"pairs"`
+}
+
+type LiveAccessLevel string
+
+const (
+	AccessNone      LiveAccessLevel = "none"
+	AccessRead      LiveAccessLevel = "read"
+	AccessEdit      LiveAccessLevel = "edit"
+	AccessUnchanged LiveAccessLevel = "unchanged"
+)
+
+type LiveAccessVerdict struct {
+	LiveAccessPair
+	Level LiveAccessLevel `json:"level"`
+}
+
+func (l LiveAccessLevel) Loses(write bool) bool {
+	return l == AccessNone || l == AccessRead && write
+}

@@ -19,3 +19,30 @@ func (s *Store) DocumentSessionState(ctx context.Context, id uuid.UUID) (app.Doc
 			Editable: row.Editable, FormatWritable: row.FormatWritable, OwnedDraft: row.OwnedDraft, MultiUser: row.MultiUser, ActorName: row.ActorName, Language: row.Language}, nil
 	})
 }
+
+func (s *Store) LiveAccess(ctx context.Context, request app.LiveAccessRequest) ([]app.LiveAccessVerdict, error) {
+	arg := sqlc.ReadLiveAccessParams{
+		ActorScope: request.Scope.Kind == "actor", ScopeID: request.Scope.ID,
+		DocumentIds: make([]uuid.UUID, 0, len(request.Pairs)), ActorIds: make([]uuid.UUID, 0, len(request.Pairs)),
+	}
+	for _, pair := range request.Pairs {
+		arg.DocumentIds = append(arg.DocumentIds, pair.Document)
+		arg.ActorIds = append(arg.ActorIds, pair.Actor)
+	}
+	ctx = context.WithValue(ctx, app.SingleStatementReadKey{}, true)
+	var verdicts []app.LiveAccessVerdict
+	err := s.WithQueryRead(ctx, func(ctx context.Context) error {
+		return s.WithReadTransaction(ctx, func(ctx context.Context, bound *BoundStore) error {
+			rows, err := bound.q.ReadLiveAccess(ctx, arg)
+			verdicts = make([]app.LiveAccessVerdict, 0, len(rows))
+			for _, row := range rows {
+				verdicts = append(verdicts, app.LiveAccessVerdict{
+					LiveAccessPair: app.LiveAccessPair{Document: row.PDocumentID, Actor: row.PActorID},
+					Level:          app.LiveAccessLevel(row.Level),
+				})
+			}
+			return err
+		})
+	})
+	return verdicts, err
+}
