@@ -7,12 +7,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
@@ -44,6 +46,8 @@ func TestWOPIAccessChangeAfterRestart(t *testing.T) {
 	file := plantLegacyRepairFile(t, pool, document, target, "notes.docx", officeMIME, previewOfficeBytes(t, "original"), true)
 	_, err = pool.Exec(ctx, `UPDATE document SET content_file_id=$2 WHERE id=$1`, document, file)
 	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE file SET owner_entity_id=$1 WHERE id=$2`, document, file) // a content file's owner is its document
+	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO criterion(id,subject_match,mode,resource,view)
  VALUES(500000,'identity','exact',$1,'direct'),(500001,'identity','exact',$2,'direct'),(500002,'identity','exact',$3,'direct')`, reader, editor, owner)
 	require.NoError(t, err)
@@ -56,20 +60,25 @@ func TestWOPIAccessChangeAfterRestart(t *testing.T) {
 	system, err := store.ServiceActor(ctx, "core")
 	require.NoError(t, err)
 	routes := chi.NewRouter()
-	var updates atomic.Int32
+	var updates, rechecks atomic.Int32
 	routes.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/internal/authz/entity" {
 				raw, err := io.ReadAll(r.Body)
 				require.NoError(t, err)
-				require.Contains(t, string(raw), `"privilege":"UPDATE"`)
-				updates.Add(1)
+				if strings.Contains(string(raw), `"privilege":"UPDATE_CONTENT"`) {
+					rechecks.Add(1)
+				} else {
+					assert.Contains(t, string(raw), `"privilege":"UPDATE"`)
+					updates.Add(1)
+				}
 				r.Body = io.NopCloser(bytes.NewReader(raw))
 			}
 			next.ServeHTTP(w, r)
 		})
 	})
 	httpadapter.EntityCheckRoutes(routes, &app.EntityAuthzCheckService{Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: zap.NewNop()}})
+	httpadapter.AuthzCheckRoutes(routes, &app.FileAccessService{Repository: store}, func(next http.Handler) http.Handler { return next })
 	routes.Post(httpadapter.LiveAccessRoute(system, store.LiveAccess))
 	t.Setenv("CORE_INTERNAL_URL", "http://"+startCore(t, routes))
 	discovery := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +117,7 @@ func TestWOPIAccessChangeAfterRestart(t *testing.T) {
 			return token
 		}
 		viewed, written, readOnly, surviving = issue(reader, false), issue(editor, true), issue(editor, false), issue(owner, true)
+		require.EqualValues(t, 2, rechecks.Load(), "each editable token is re-checked once, when issued")
 		require.Equal(t, http.StatusOK, callback(t, base, http.MethodGet, "", viewed.AccessToken, ""))
 		require.Equal(t, http.StatusOK, callback(t, base, http.MethodPost, "/contents", written.AccessToken, ""))
 		require.Zero(t, updates.Load(), "PutFile uses the admitted token mode")
@@ -133,4 +143,5 @@ func TestWOPIAccessChangeAfterRestart(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, callback(t, base, http.MethodPost, "/contents", readOnly.AccessToken, ""))
 	require.Equal(t, http.StatusOK, callback(t, base, http.MethodPost, "/contents", surviving.AccessToken, ""))
 	require.EqualValues(t, 1, updates.Load())
+	require.EqualValues(t, 2, rechecks.Load(), "PutFile uses the admitted token mode")
 }
