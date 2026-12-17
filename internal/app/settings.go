@@ -108,10 +108,15 @@ func setServiceProfile(ctx context.Context, tx SettingsTx, id uuid.UUID, value j
 	}
 	// the write returns the value it replaced, so a concurrent change cannot make the audited previous value stale
 	previous, err := storeDeclaredSetting(ctx, tx, id, st, "core", "service_profile", value)
-	if err == nil {
-		err = tx.Audit().Append(ctx, serviceProfileEntry(id, audit.OutcomeCommitted, map[string]any{"previous": previous, "service_profile": value}))
-	}
 	if err != nil {
+		return err
+	}
+	entry := serviceProfileEntry(id, audit.OutcomeCommitted, map[string]any{"previous": previous, "service_profile": value})
+	// a Roles Admin changing another user's marker is audited with the role that authorised it
+	if entry.InitiatorRole, err = tx.Audit().AuthorisingRole(ctx, &id, "roles-admin"); err != nil {
+		return err
+	}
+	if err = tx.Audit().Append(ctx, entry); err != nil {
 		return err
 	}
 	return EntityChanged(ctx, tx, id)

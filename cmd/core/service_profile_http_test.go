@@ -86,6 +86,10 @@ func TestServiceProfileMarkerOverHTTP(t *testing.T) {
 		map[string]any{"actor": member}), "an unmarked user")
 	require.Empty(t, write(rolesAdmin, settings, map[string]any{"user": member, "value": true}))
 	audited("committed", `{"previous":null,"service_profile":true}`)
+	var role string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT coalesce(initiator_role,'') FROM audit_entry WHERE action='set_service_profile'
+ AND subject_id=$1 AND outcome='committed' ORDER BY created_at DESC,id DESC LIMIT 1`, member).Scan(&role))
+	require.Equal(t, "platform_roles_admin", role, "another user's marker is audited with the authorising role")
 	require.JSONEq(t, `true`, string(marker()))
 	require.Equal(t, 1, changes(member), "setting the marker takes the user out of search")
 	require.Empty(t, write(rolesAdmin, `mutation($actor:UUID!){setPlatformRole(actor:$actor,role:"spaces-reader",held:true)}`,

@@ -89,6 +89,9 @@ func (r *actorWriteRefused) EvaluateAuthorization(_ context.Context, demands []A
 	return decisions, nil
 }
 func (r *actorWriteRefused) Audit() audit.Repository { return r }
+func (r *actorWriteRefused) AuthorisingRole(context.Context, *uuid.UUID, ...string) (audit.InitiatorRole, error) {
+	return "", nil
+}
 func (r *actorWriteRefused) Append(_ context.Context, entry *audit.Write) error {
 	r.outcomes = append(r.outcomes, entry.Outcome)
 	return nil
