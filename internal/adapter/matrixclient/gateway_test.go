@@ -20,7 +20,9 @@ import (
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
-func TestGatewayReleasesOnlyTheResolvedPlatformSessionInstance(t *testing.T) {
+// Web clients release their instance when a tab closes. Nothing is kept per instance, so the release only
+// answers: 204 for the platform origin whatever the session state, and it never touches the session.
+func TestGatewayAnswersInstanceReleaseWithoutTouchingTheSession(t *testing.T) {
 	const origin = "https://platform.test"
 	const endpoint = "/api/auth/matrix/instance"
 	instance := uuid.New()
@@ -28,27 +30,19 @@ func TestGatewayReleasesOnlyTheResolvedPlatformSessionInstance(t *testing.T) {
 		name, origin, header string
 		state                app.SessionState
 		want                 int
-		released             bool
 	}{
-		{"signed in", origin, instance.String(), app.SessionValid, http.StatusNoContent, true},
-		{"foreign origin", "https://element.test", instance.String(), app.SessionValid, http.StatusForbidden, false},
-		{"malformed tab", origin, "invalid", app.SessionValid, http.StatusBadRequest, false},
-		{"signed out", origin, instance.String(), app.SessionAbsent, http.StatusNoContent, false},
-		{"expired cookie", origin, instance.String(), app.SessionInvalid, http.StatusNoContent, false},
-		{"unavailable", origin, instance.String(), app.SessionUnavailable, http.StatusServiceUnavailable, false},
+		{"signed in", origin, instance.String(), app.SessionValid, http.StatusNoContent},
+		{"foreign origin", "https://element.test", instance.String(), app.SessionValid, http.StatusForbidden},
+		{"malformed tab", origin, "invalid", app.SessionValid, http.StatusBadRequest},
+		{"signed out", origin, instance.String(), app.SessionAbsent, http.StatusNoContent},
+		{"expired cookie", origin, instance.String(), app.SessionInvalid, http.StatusNoContent},
+		{"unavailable", origin, instance.String(), app.SessionUnavailable, http.StatusNoContent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolved := livePlatformResolution()
 			resolved.State = tc.state
 			resolver := &platformResolverWitness{result: resolved}
-			releases := 0
-			devices := &platformDevicesWitness{release: func(ctx context.Context, session app.SessionResolution, id uuid.UUID) error {
-				releases++
-				require.Equal(t, resolved.SessionID, session.SessionID)
-				require.Equal(t, resolved.Actor.Effective, app.ActorFrom(ctx).Effective)
-				require.Equal(t, instance, id)
-				return nil
-			}}
+			devices := &platformDevicesWitness{}
 			gateway, err := NewGateway(&SessionAuth{Resolver: resolver, Devices: devices, Logger: zap.NewNop()}, nil, origin)
 			require.NoError(t, err)
 			router := chi.NewRouter()
@@ -60,8 +54,11 @@ func TestGatewayReleasesOnlyTheResolvedPlatformSessionInstance(t *testing.T) {
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
 			require.Equal(t, tc.want, response.Code, response.Body.String())
-			require.Equal(t, tc.released, releases == 1)
-			require.Zero(t, devices.calls, "release cannot claim a slot")
+			if tc.want != http.StatusBadRequest {
+				require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+			}
+			require.Zero(t, devices.calls, "release admits nothing")
+			require.Zero(t, resolver.calls, "release reads no session")
 			require.Empty(t, resolver.renew)
 		})
 	}
@@ -205,40 +202,33 @@ func TestGatewayLogsWhySessionResolutionFailedUnlessTheClientLeft(t *testing.T) 
 		{"client left", logging.Diagnostic("redis session read").Wrap(context.Canceled), true,
 			middleware.StatusClientClosedRequest, ""},
 	} {
-		for _, route := range []string{"admit", "release"} {
-			t.Run(tc.name+"/"+route, func(t *testing.T) {
-				core, logs := observer.New(zap.DebugLevel)
-				resolver := &platformResolverWitness{result: app.SessionResolution{State: app.SessionUnavailable, Err: tc.cause}}
-				platform := &SessionAuth{Resolver: resolver, Devices: &platformDevicesWitness{}, Logger: zap.New(core)}
-				gateway, err := NewGateway(platform, nil, "https://platform.test")
-				require.NoError(t, err)
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				if tc.cancel {
-					cancel()
-				}
-				router := chi.NewRouter()
-				router.Get("/_matrix/client/v3/account/whoami", gateway.Admit(http.NotFoundHandler(), false).ServeHTTP)
-				router.With(SessionInstanceBoundary).Delete("/api/auth/matrix/instance", gateway.ReleaseInstance)
-				req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client/v3/account/whoami", nil)
-				if route == "release" {
-					req = httptest.NewRequestWithContext(ctx, http.MethodDelete, "/api/auth/matrix/instance", nil)
-					req.Header.Set("Origin", "https://platform.test")
-				}
-				req.Header.Set("X-Alkemio-Client", "web")
-				req.Header.Set("X-Alkemio-Client-Instance", uuid.NewString())
-				res := httptest.NewRecorder()
-				router.ServeHTTP(res, req)
-				require.Equal(t, tc.want, res.Code, res.Body.String())
-				if tc.logged == "" {
-					require.Zero(t, logs.Len(), "a request the client abandoned logs nothing")
-					return
-				}
-				entries := logs.All()
-				require.Len(t, entries, 1)
-				require.Equal(t, "session resolution", entries[0].ContextMap()["stage"])
-				require.Equal(t, tc.logged, entries[0].ContextMap()["error"], "the step is named, the Redis text is not")
-			})
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.DebugLevel)
+			resolver := &platformResolverWitness{result: app.SessionResolution{State: app.SessionUnavailable, Err: tc.cause}}
+			platform := &SessionAuth{Resolver: resolver, Devices: &platformDevicesWitness{}, Logger: zap.New(core)}
+			gateway, err := NewGateway(platform, nil, "https://platform.test")
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			router := chi.NewRouter()
+			router.Get("/_matrix/client/v3/account/whoami", gateway.Admit(http.NotFoundHandler(), false).ServeHTTP)
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client/v3/account/whoami", nil)
+			req.Header.Set("X-Alkemio-Client", "web")
+			req.Header.Set("X-Alkemio-Client-Instance", uuid.NewString())
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, req)
+			require.Equal(t, tc.want, res.Code, res.Body.String())
+			if tc.logged == "" {
+				require.Zero(t, logs.Len(), "a request the client abandoned logs nothing")
+				return
+			}
+			entries := logs.All()
+			require.Len(t, entries, 1)
+			require.Equal(t, "session resolution", entries[0].ContextMap()["stage"])
+			require.Equal(t, tc.logged, entries[0].ContextMap()["error"], "the step is named, the Redis text is not")
+		})
 	}
 }

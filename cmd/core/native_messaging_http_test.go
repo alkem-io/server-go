@@ -113,7 +113,7 @@ func TestConversationMatrixHTTP(t *testing.T) {
 		unbound := auth
 		unbound.Session = &middleware.SessionConfig{}
 		routes, err := conversationMatrixRoutes(ctx, cfg, unbound, store, source, redis, core, bearer, nil, logger)
-		require.ErrorContains(t, err, "does not admit Matrix client instances")
+		require.ErrorContains(t, err, "matrix platform session store is required")
 		require.Nil(t, routes)
 
 		badOrigin := *cfg
@@ -132,21 +132,19 @@ func TestConversationMatrixHTTP(t *testing.T) {
 		require.ErrorContains(t, err, "sync token key must be at least 32 bytes")
 		require.Nil(t, routes)
 
-		query := "LoadMatrixSessionPolicy"
-		faults.query.Store(&query)
-		defer faults.query.Store(nil)
 		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, logger)
-		require.NoError(t, err, "Matrix startup uses the loaded config")
+		require.NoError(t, err)
 		require.NotNil(t, routes)
 
 		disabled := *cfg
 		disabled.Matrix.ServerName = ""
 		routes, err = conversationMatrixRoutes(ctx, &disabled, auth, store, source, redis, core, bearer, nil, logger)
-		require.NoError(t, err, "Matrix-disabled startup does not read the policy")
+		require.NoError(t, err, "Matrix-disabled startup builds no routes")
 		require.Nil(t, routes)
 
 		markersQuery := "MatrixReadMarkerKinds"
 		faults.query.Store(&markersQuery)
+		defer faults.query.Store(nil)
 		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, logger)
 		require.ErrorContains(t, err, "bind Matrix read markers")
 		require.Nil(t, routes)
@@ -241,9 +239,6 @@ func TestConversationMatrixHTTP(t *testing.T) {
 		testMatrixMatrixPresence(t, pool, router, cookie, faults)
 	})
 	t.Run("browser tabs share a device and resume their own sync", func(t *testing.T) {
-		query := "LoadMatrixSessionPolicy"
-		faults.query.Store(&query)
-		defer faults.query.Store(nil)
 		browser := cookie(member, memberSub)
 		device := testMatrixSharedBrowserDevice(t, router, browser, actorID)
 		sid, valid := middleware.VerifySessionCookie(browser.Value, sc.Key)
@@ -1130,6 +1125,11 @@ func testMatrixSharedBrowserDevice(t *testing.T, router http.Handler, cookie *ht
 	device := convJSONString(t, identity["device_id"])
 	require.NotEmpty(t, device)
 	require.Equal(t, identity, request(right, whoami))
+	// Tabs closed without a release and app cold starts each bring a new instance; however many a session has
+	// seen, the next one is admitted to the same device.
+	for range 40 {
+		require.Equal(t, identity, request(uuid.NewString(), whoami))
+	}
 	leftSince := convJSONString(t, request(left, syncPath)["next_batch"])
 	rightSince := convJSONString(t, request(right, syncPath)["next_batch"])
 	require.NotEqual(t, leftSince, rightSince)

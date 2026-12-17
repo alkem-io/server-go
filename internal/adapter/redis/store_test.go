@@ -54,11 +54,6 @@ func TestScrubRevokesIndexedAndOlderBrowserSessions(t *testing.T) {
 	raw, err := (payload{actor}).MarshalBinary()
 	require.NoError(t, err)
 	require.NoError(t, rdb.Set(ctx, keyPrefix+legacy, raw, time.Hour).Err())
-	for _, sid := range []string{first, second} {
-		admission, err := store.AdmitInstance(ctx, sid, uuid.New(), 5, time.Hour)
-		require.NoError(t, err)
-		require.Equal(t, session.InstanceAdmitted, admission)
-	}
 	for range 2 {
 		require.NoError(t, RevokeSubjectSessions(ctx, rdb, actor.Sub, time.Hour))
 	}
@@ -68,9 +63,6 @@ func TestScrubRevokesIndexedAndOlderBrowserSessions(t *testing.T) {
 		require.ErrorAs(t, err, &terminated)
 		require.Equal(t, "account_deleted", terminated.Reason)
 	}
-	remaining, err := rdb.Exists(ctx, instancesKey(first), instancesKey(second)).Result()
-	require.NoError(t, err)
-	require.Zero(t, remaining)
 	current, err := store.Get(ctx, other)
 	require.NoError(t, err)
 	require.Equal(t, foreign.ActorID, current.ActorID)

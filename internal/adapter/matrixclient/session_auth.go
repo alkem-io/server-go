@@ -24,7 +24,6 @@ type SessionResolver interface {
 
 type SessionDevices interface {
 	Admit(context.Context, app.SessionResolution, uuid.UUID) (uuid.UUID, error)
-	Release(context.Context, app.SessionResolution, uuid.UUID) error
 }
 
 type SessionAuth struct {
@@ -91,8 +90,6 @@ func (a *SessionAuth) admissionError(ctx context.Context, err error) error {
 	switch {
 	case errors.Is(err, domain.ErrNotFound), errors.As(err, &terminated):
 		return UnknownToken(false)
-	case errors.Is(err, app.ErrMatrixClientInstanceLimit):
-		return &Error{Status: http.StatusForbidden, Code: "io.alkemio.client_instance_limit", Message: "too many active chat tabs"}
 	case errors.Is(err, domain.ErrKindUnbound), errors.Is(err, domain.ErrInvalid):
 		return a.invariant(ctx, "session device declaration refused")
 	default:

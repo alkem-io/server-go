@@ -322,7 +322,7 @@ Rules that apply across the paths:
 - A valid platform session takes precedence; a bearer token is considered only when no valid session is present.
 - A presented but invalid session, a session awaiting its second factor, or an unknown token is refused with `M_UNKNOWN_TOKEN`. It is never downgraded to anonymous.
 - If session or token verification cannot be performed, the answer is a retryable `503`, not a denial and not an admission.
-- On the session path, all tabs of one platform session share one device ID. Each tab identifies itself with its instance UUID; the number of concurrently admitted instances per session is capped, idle instances are reclaimed, and `DELETE /api/auth/matrix/instance` releases one explicitly.
+- On the session path, all tabs of one platform session share one device ID. Each tab still sends its instance UUID, which must be well formed, but the server neither counts nor stores instances: any number of tabs or app launches is admitted. `DELETE /api/auth/matrix/instance` answers `204` for the platform origin and does nothing else; it remains for the clients that send it when a tab closes.
 - On the bearer path, the token must belong to a declared OAuth client and to one device grant. Each (actor, device) pair holds one grant with a declared lifecycle; `POST /v3/logout` revokes it.
 - Media requests must carry credentials in the `Authorization` header; an `access_token` query parameter is refused there, because the query string is forwarded to the file service.
 - Cross-origin rules differ by path: session requests allow only the platform origin with credentials; bearer requests allow any origin without credentials.

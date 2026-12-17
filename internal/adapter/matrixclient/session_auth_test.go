@@ -35,14 +35,9 @@ func (r *platformResolverWitness) ApplyRenewal(_ http.ResponseWriter, renewal ap
 }
 
 type platformDevicesWitness struct {
-	err     error
-	calls   int
-	actor   app.ActorContext
-	release func(context.Context, app.SessionResolution, uuid.UUID) error
-}
-
-func (d *platformDevicesWitness) Release(ctx context.Context, resolved app.SessionResolution, instance uuid.UUID) error {
-	return d.release(ctx, resolved, instance)
+	err   error
+	calls int
+	actor app.ActorContext
 }
 
 func (d *platformDevicesWitness) Admit(ctx context.Context, resolved app.SessionResolution, _ uuid.UUID) (uuid.UUID, error) {
@@ -152,7 +147,6 @@ func TestSessionAdmissionRacesNeverBecomeAnonymousOrAReset(t *testing.T) {
 	}{
 		{domain.ErrNotFound, http.StatusUnauthorized, "M_UNKNOWN_TOKEN"},
 		{&session.TerminatedError{Reason: "logout"}, http.StatusUnauthorized, "M_UNKNOWN_TOKEN"},
-		{app.ErrMatrixClientInstanceLimit, http.StatusForbidden, "io.alkemio.client_instance_limit"},
 		{errors.New("store outage"), http.StatusServiceUnavailable, "M_UNKNOWN"},
 		{domain.ErrKindUnbound, http.StatusInternalServerError, "M_UNKNOWN"},
 	} {
