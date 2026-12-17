@@ -13,6 +13,7 @@ import (
 
 	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
@@ -41,9 +42,9 @@ func TestLiveAccessMatchesAdmission(t *testing.T) {
 	client, err := httpadapter.NewFileCoreClient(server.URL, 5*time.Second)
 	require.NoError(t, err)
 	defer client.Close()
-	batch := func(scope app.AccessScope, pairs []app.LiveAccessPair) map[app.LiveAccessPair]app.LiveAccessLevel {
+	batch := func(scope domain.AccessScope, pairs []domain.LiveAccessPair) map[domain.LiveAccessPair]domain.LiveAccessLevel {
 		t.Helper()
-		got, err := client.LiveAccess(ctx, app.LiveAccessRequest{Scope: scope, Pairs: pairs})
+		got, err := client.LiveAccess(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: pairs})
 		require.NoError(t, err)
 		select {
 		case count := <-counts:
@@ -54,8 +55,10 @@ func TestLiveAccessMatchesAdmission(t *testing.T) {
 		return got
 	}
 
-	pair := func(doc, actor uuid.UUID) app.LiveAccessPair { return app.LiveAccessPair{Document: doc, Actor: actor} }
-	full := []app.LiveAccessPair{pair(f.office, f.admin), pair(f.office, f.member), pair(f.office, f.outsider), pair(f.office, inactive)}
+	pair := func(doc, actor uuid.UUID) domain.LiveAccessPair {
+		return domain.LiveAccessPair{Document: doc, Actor: actor}
+	}
+	full := []domain.LiveAccessPair{pair(f.office, f.admin), pair(f.office, f.member), pair(f.office, f.outsider), pair(f.office, inactive)}
 	rows, err := f.pool.Query(ctx, `SELECT (create_user_graph(name,name||'@test.invalid',name,'Example',name)->>'user_id')::uuid
  FROM (SELECT 'live-reader-'||n||'-'||gen_random_uuid() AS name FROM generate_series(1,46) n) users`)
 	require.NoError(t, err)
@@ -66,7 +69,7 @@ func TestLiveAccessMatchesAdmission(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	require.Len(t, full, 50)
-	platform := app.AccessScope{Kind: "subtree", ID: entity.PlatformID}
+	platform := domain.AccessScope{Kind: "subtree", ID: entity.PlatformID}
 	require.Len(t, batch(platform, full), len(full))
 
 	missing := uuid.New()
@@ -75,8 +78,8 @@ func TestLiveAccessMatchesAdmission(t *testing.T) {
 		pair(missing, f.member), pair(f.publicBoard, inactive), pair(f.office, f.admin))
 	got := batch(platform, many)
 	require.Len(t, got, len(many)-1)
-	require.Equal(t, app.AccessNone, got[pair(missing, f.member)])
-	require.Equal(t, app.AccessNone, got[pair(f.publicBoard, inactive)])
+	require.Equal(t, domain.AccessNone, got[pair(missing, f.member)])
+	require.Equal(t, domain.AccessNone, got[pair(f.publicBoard, inactive)])
 	for _, p := range many {
 		if p.Actor == inactive || p.Document == missing {
 			continue
@@ -84,24 +87,24 @@ func TestLiveAccessMatchesAdmission(t *testing.T) {
 		actor := app.WithActor(ctx, app.ActorContext{Requester: p.Actor, Effective: p.Actor})
 		state, err := f.store.DocumentSessionState(actor, p.Document)
 		require.NoError(t, err)
-		want := app.AccessNone
+		want := domain.AccessNone
 		if state.Readable {
-			want = app.AccessRead
+			want = domain.AccessRead
 			if state.Editable {
-				want = app.AccessEdit
+				want = domain.AccessEdit
 			}
 		}
 		require.Equal(t, want, got[p], p)
 	}
-	deep := batch(app.AccessScope{Kind: "subtree", ID: f.officePost}, many)
+	deep := batch(domain.AccessScope{Kind: "subtree", ID: f.officePost}, many)
 	require.Equal(t, got[pair(f.office, f.admin)], deep[pair(f.office, f.admin)])
-	require.Equal(t, app.AccessUnchanged, deep[pair(f.whiteboard, f.member)])
-	root := batch(app.AccessScope{Kind: "subtree", ID: f.office}, full)
+	require.Equal(t, domain.AccessUnchanged, deep[pair(f.whiteboard, f.member)])
+	root := batch(domain.AccessScope{Kind: "subtree", ID: f.office}, full)
 	require.Equal(t, got[pair(f.office, f.admin)], root[pair(f.office, f.admin)])
 
 	_, err = f.pool.Exec(ctx, `DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2`, f.admin, f.space)
 	require.NoError(t, err)
-	scoped := batch(app.AccessScope{Kind: "actor", ID: f.admin}, full)
-	require.Equal(t, app.AccessEdit, scoped[pair(f.office, f.admin)], "the document creator retains edit")
-	require.Equal(t, app.AccessUnchanged, scoped[pair(f.office, f.member)])
+	scoped := batch(domain.AccessScope{Kind: "actor", ID: f.admin}, full)
+	require.Equal(t, domain.AccessEdit, scoped[pair(f.office, f.admin)], "the document creator retains edit")
+	require.Equal(t, domain.AccessUnchanged, scoped[pair(f.office, f.member)])
 }

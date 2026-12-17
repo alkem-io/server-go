@@ -20,7 +20,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
-	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
 // connID is a room-local identifier for a connected client, assigned on join.
@@ -90,13 +89,9 @@ type command struct {
 	isMultiUser *bool
 	data        []byte
 	done        chan joinResult
-	// done2 acknowledges a cmdActivate, cmdCloseDeleted, cmdSessions or cmdForbid
-	// that ran on the room loop.
+	// done2 acknowledges a command that ran on the room loop.
 	done2 chan error
-	// sessions receives the member snapshot a cmdSessions takes.
-	sessions *[]sessionGrant
-	// forbid lists the members a cmdForbid ends.
-	forbid []connID
+	run   func(*Room, func())
 	// contribution completion is produced by the one bounded off-loop periodic
 	// emit and reconciled on the room loop.
 	contribution       *contributionFlight
@@ -125,21 +120,8 @@ const (
 	cmdContributionDone
 	cmdWhiteboardEdit
 	cmdWhiteboardSnapshot
-	// cmdSessions snapshots the members for Manager.Reauthorize, which asks Core
-	// off the loop; cmdForbid then ends, on the loop, the members that lost access.
-	cmdSessions
-	cmdForbid
+	cmdRun
 )
-
-// sessionGrant is one member with an actor, as cmdSessions reports it: the
-// capability the member was admitted with, for Manager.Reauthorize to compare
-// with a fresh verdict.
-type sessionGrant struct {
-	id       connID
-	actor    uuid.UUID
-	document uuid.UUID
-	mode     model.CollaboratorMode
-}
 
 type contributionFlight struct {
 	actors map[uuid.UUID]struct{}
@@ -1121,12 +1103,9 @@ func (r *Room) dispatch(cmd command, armSave, armIdle func(), idleTimer *time.Ti
 	case cmdContributionDone:
 		r.finishContributionFlush(cmd.contribution)
 
-	case cmdSessions:
-		r.handleSessions(cmd)
-
-	case cmdForbid:
-		r.handleForbid(cmd)
-		r.armIdleIfEmpty(armIdle)
+	case cmdRun:
+		cmd.run(r, armIdle)
+		cmd.done2 <- nil
 	}
 	return true
 }
@@ -1137,35 +1116,6 @@ func (r *Room) armIdleIfEmpty(armIdle func()) {
 	if len(r.members) == 0 {
 		armIdle()
 	}
-}
-
-// handleSessions reports every member that has an actor, pending ones included,
-// with the capability it was admitted with.
-func (r *Room) handleSessions(cmd command) {
-	snapshot := make([]sessionGrant, 0, len(r.members))
-	for id, m := range r.members {
-		if m.actorID != nil {
-			actor := *m.actorID
-			if actor == uuid.Nil {
-				actor = entity.AnonymousActorID
-			}
-			snapshot = append(snapshot, sessionGrant{id: id, actor: actor, mode: m.mode})
-		}
-	}
-	*cmd.sessions = snapshot
-	cmd.done2 <- nil
-}
-
-// handleForbid ends each listed member whose access was revoked while it was
-// connected. Its outstanding durability request is answered as failed first, as
-// the update-rejection paths do, so the client is never left without an answer.
-// A member already gone is skipped.
-func (r *Room) handleForbid(cmd command) {
-	for _, id := range cmd.forbid {
-		r.failMemberBarrier(id, "access to this document was revoked")
-		r.disconnect(id, model.CodeForbidden)
-	}
-	cmd.done2 <- nil
 }
 
 // handleJoin registers a connection after enforcing the connection cap.

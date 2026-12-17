@@ -26,6 +26,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/config"
+	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/service"
 	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
@@ -50,24 +51,12 @@ import (
 func TestWhiteboardContentModifiedActivityOverWebSocket(t *testing.T) {
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
-	dbURL, err := url.Parse(coreconfig.IntegrationDatabaseURL())
-	require.NoError(t, err)
-	dbURL.Path = "/" + pool.Config().ConnConfig.Database
 	f := seedBoards(t, pool)
 	editorA, editorB, viewer, space, board, framing, template := f.editorA, f.editorB, f.viewer, f.space, f.board, f.framing, f.template
 	guest, verdicts := guestContributor(t, pool, space, board)
 
 	core := authzStub(t, viewer, guest, verdicts)
-	cfg := standaloneConfig()
-	cfg.Limits.SaveDebounceMillis = 100
-	cfg.MetadataStore = config.MetadataStorePostgres
-	cfg.DB = coreconfig.DB{URL: dbURL.String(), TransactionTimeout: 10 * time.Second}
-	cfg.NATSURL = os.Getenv("NATS_URL")
-	cfg.AuthMode, cfg.AuthZMode, cfg.Auth.ActorIDHeader = config.AuthModeHeader, config.AuthZModeEval, "X-Alkemio-Actor-Id"
-	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: core.URL, BreakerFailureThreshold: 3, BreakerTimeoutSeconds: 5, BreakerHalfOpenMaxReqs: 1}
-	collab, err := New(ctx, cfg, zap.NewNop())
-	require.NoError(t, err)
-	t.Cleanup(collab.Close)
+	collab := newEvalCollaboration(t, pool, core.URL)
 	public, private := httptest.NewServer(collab.Handler), httptest.NewServer(collab.MemoHandler)
 	t.Cleanup(public.Close)
 	t.Cleanup(private.Close)
@@ -254,6 +243,45 @@ func seedBoards(t *testing.T, pool *pgxpool.Pool) (f boardFixture) {
 		return err
 	}))
 	return f
+}
+
+func readNativeControl(t *testing.T, ctx context.Context, conn *websocket.Conn, kind model.ControlKind) model.ControlMessage {
+	t.Helper()
+	for {
+		typ, frame, err := conn.Read(ctx)
+		require.NoError(t, err, "waiting for %s", kind)
+		if typ != websocket.MessageBinary {
+			continue
+		}
+		msgType, payload, err := protocol.ReadMessage(bytes.NewBuffer(frame))
+		require.NoError(t, err)
+		if model.WireMessageType(msgType) != model.WireControl {
+			continue
+		}
+		var control model.ControlMessage
+		require.NoError(t, json.Unmarshal(payload, &control))
+		if control.Kind == kind {
+			return control
+		}
+	}
+}
+
+func newEvalCollaboration(t *testing.T, pool *pgxpool.Pool, coreURL string) *App {
+	t.Helper()
+	dbURL, err := url.Parse(pool.Config().ConnString())
+	require.NoError(t, err)
+	dbURL.Path = "/" + pool.Config().ConnConfig.Database
+	cfg := standaloneConfig()
+	cfg.Limits.SaveDebounceMillis = 100
+	cfg.MetadataStore = config.MetadataStorePostgres
+	cfg.DB = coreconfig.DB{URL: dbURL.String(), TransactionTimeout: 10 * time.Second}
+	cfg.NATSURL = coreconfig.IntegrationNATSURL()
+	cfg.AuthMode, cfg.AuthZMode, cfg.Auth.ActorIDHeader = config.AuthModeHeader, config.AuthZModeEval, "X-Alkemio-Actor-Id"
+	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: coreURL, BreakerFailureThreshold: 3, BreakerTimeoutSeconds: 5, BreakerHalfOpenMaxReqs: 1}
+	collab, err := New(t.Context(), cfg, zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(collab.Close)
+	return collab
 }
 
 // authzStub answers core's /internal/authz/entity: every member reads, the editors also update, the viewer only reads,

@@ -93,8 +93,7 @@ func (h *Handler) credential(r *http.Request) string {
 // client disconnects.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	documentID := model.DocumentID(chi.URLParam(r, "documentId"))
-	// One spelling per document: a UUID in any form uuid.Parse accepts keys the
-	// room by its canonical string, the id deletion and revocation look it up by.
+	// Canonical UUIDs keep every spelling of a document in the same room.
 	if parsed, err := uuid.Parse(string(documentID)); err == nil {
 		documentID = model.DocumentID(parsed.String())
 	}

@@ -853,27 +853,6 @@ func checkNativeStartupPreviews(t *testing.T) {
 	}, 5*time.Second, 20*time.Millisecond)
 }
 
-func readNativeControl(t *testing.T, ctx context.Context, conn *websocket.Conn, kind model.ControlKind) model.ControlMessage {
-	t.Helper()
-	for {
-		typ, frame, err := conn.Read(ctx)
-		require.NoError(t, err, "waiting for %s", kind)
-		if typ != websocket.MessageBinary {
-			continue
-		}
-		msgType, payload, err := protocol.ReadMessage(bytes.NewBuffer(frame))
-		require.NoError(t, err)
-		if model.WireMessageType(msgType) != model.WireControl {
-			continue
-		}
-		var control model.ControlMessage
-		require.NoError(t, json.Unmarshal(payload, &control))
-		if control.Kind == kind {
-			return control
-		}
-	}
-}
-
 func testAddress(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

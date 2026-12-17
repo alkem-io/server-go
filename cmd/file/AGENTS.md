@@ -29,12 +29,11 @@ Read the root [AGENTS.md](../../AGENTS.md) first; its rules apply here. This pag
   after changing this directory.
 - **Own configuration packages.** The sub-services keep their own `config` packages (root rule 9 names the
   exception). Do not read environment variables anywhere else.
-- **Authorization is asked of Core.** File receives the actor from the gateway and calls Core's internal
-  listener for the verdict: `POST /internal/authz/file` for access to a file, `POST /internal/authz/entity`
-  for a privilege on an entity, which is what the WOPI save check asks. It does not decide access itself.
-  One route takes Core's word instead of asking: the trusted internal WOPI token route
-  (`/internal/wopi/token`) receives the actor and the editor mode from Core and issues the token on them
-  without a second request. A save made with that token is still checked with Core.
+- **Authorization is asked of Core.** File takes the gateway actor's file verdict from Core at
+  `POST /internal/authz/file`. The trusted internal WOPI token route (`/internal/wopi/token`)
+  issues a token with the actor and editor mode supplied by Core at open. Saves require a valid write
+  token. Access-change events recheck live tokens through Core's batch verdict. Renames ask
+  `POST /internal/authz/entity` for `UPDATE` on the document.
 - **`openapi.yaml` files are generated**, not written: the `openapi` target of a sub-service's `Makefile` runs
   `apispec` over its routes and handler code, tuned by the `apispec.yaml` beside it. The request and
   response types define the schemas, whichever file declares them. After a change to a route, a handler, one

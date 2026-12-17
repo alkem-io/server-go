@@ -301,9 +301,7 @@ func (m *Manager) Join(ctx context.Context, req JoinRequest) (*Session, [][]byte
 	// never a disclosure — but the work, the memory, the Redis subscription and
 	// the timing signal were all reachable without authorization.
 	//
-	// The grant is evaluated ONCE per connection and travels with the join. It is
-	// the session's capability for as long as the socket is open; see
-	// authorizeSession.
+	// The admitted mode travels with the join. An access-change event can end the session.
 	mode, err := m.authorizeSession(ctx, req.ID, req.Identity)
 	if err != nil {
 		return nil, nil, err
@@ -497,41 +495,8 @@ func (m *Manager) CloseDeleted(ctx context.Context, id model.DocumentID) error {
 	})
 
 	if live {
-		done := make(chan error, 1)
-		if !room.enqueueCtx(ctx, command{kind: cmdCloseDeleted, done2: done}) {
-			// enqueueCtx refuses for two opposite reasons, and they must not be
-			// conflated. A room that is no longer active is the outcome we wanted —
-			// it already tore down. A room that is STILL active means the caller's
-			// deadline elapsed against a wedged run loop, which is transient and must
-			// be retried, or the document keeps a live room nobody will ever close.
-			if room.lc.is(stateActive) {
-				// TWO different reasons land here, and only one of them has a ctx
-				// error. enqueueCtx also gives up on its OWN enqueueDeadline while the
-				// caller's context is still perfectly healthy — wrapping a nil
-				// ctx.Err() there would render as %!w(<nil>) and wrap nothing.
-				if cerr := ctx.Err(); cerr != nil {
-					return fmt.Errorf("close for %s: a live room did not accept it: %w", id, cerr)
-				}
-				return fmt.Errorf("close for %s: %w", id, errRoomUnavailable)
-			}
-			return nil
-		}
-		select {
-		case err := <-done:
-			return err
-		case <-room.done:
-			// The room tore down without running our command — its run loop exited
-			// after our enqueue won the buffered-send race, so `done` is never
-			// written and a bare `<-done` would block forever. The room is gone,
-			// which is the outcome we wanted.
-		case <-ctx.Done():
-			// Accepted but not completed inside the deadline. Transient: the broker
-			// redelivers, and this same deadline is what paces that retry — no sleep
-			// and no retry state of our own.
-			return fmt.Errorf("close for %s: accepted but not completed: %w", id, ctx.Err())
-		}
+		return roomCall(ctx, room, command{kind: cmdCloseDeleted})
 	}
-	// No live room: nothing to close, and nothing durable to delete.
 	return nil
 }
 

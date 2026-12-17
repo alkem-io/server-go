@@ -1,26 +1,21 @@
 package app
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/antst/go-yjs/protocol"
 	"github.com/coder/websocket"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"github.com/alkem-io/server-go/cmd/collaboration/internal/config"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 	corehttp "github.com/alkem-io/server-go/internal/adapter/http"
 	natsadapter "github.com/alkem-io/server-go/internal/adapter/nats"
@@ -28,6 +23,7 @@ import (
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	coreconfig "github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -35,10 +31,14 @@ func TestAccessChangeFanout(t *testing.T) {
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	f := seedBoards(t, pool)
-	var memo uuid.UUID
+	var private, memo, viewer uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph($1,'private-office','Private office',
+ '{"allow_subspaces":false,"allow_callouts":true,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"closed","allow_platform_support_as_admin":false,"visibility":"active"}',
+ NULL,$2)`, f.space, f.editorA).Scan(&private))
 	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO document(id,doc_type,role)
  SELECT create_entity_with_profile('document',$1,NULL,'Memo',NULL,NULL,$2,'richtext'),'richtext','standalone' RETURNING id`,
-		f.space, f.editorA).Scan(&memo))
+		private, f.editorA).Scan(&memo))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT (create_user_graph(NULL,'viewer@live.test','Room','Viewer','Room viewer')->>'user_id')::uuid`).Scan(&viewer))
 	_, err := pool.Exec(ctx, `INSERT INTO criterion(id,subject_match,mode,resource,view)
  VALUES(500000,'identity','exact',$1,'direct')`, f.editorB)
 	require.NoError(t, err)
@@ -48,9 +48,6 @@ func TestAccessChangeFanout(t *testing.T) {
 	store := postgres.NewStore(pgscope.New(pool), coreconfig.DefaultCorePolicy())
 	system, err := store.ServiceActor(ctx, "core")
 	require.NoError(t, err)
-	connection, err := url.Parse(pool.Config().ConnString())
-	require.NoError(t, err)
-	connection.Path = "/" + pool.Config().ConnConfig.Database
 	origin := coreconfig.IntegrationNATSURL()
 	require.NotEmpty(t, origin)
 	broker, err := natsadapter.Connect(ctx, origin, zap.NewNop())
@@ -59,7 +56,7 @@ func TestAccessChangeFanout(t *testing.T) {
 
 	var attempts atomic.Int32
 	snapshot, release := make(chan struct{}), make(chan struct{})
-	start := func(check func(context.Context, app.LiveAccessRequest) ([]app.LiveAccessVerdict, error)) string {
+	start := func(check func(context.Context, domain.LiveAccessRequest) ([]domain.LiveAccessVerdict, error)) (string, *App) {
 		t.Helper()
 		router := chi.NewRouter()
 		corehttp.EntityCheckRoutes(router, &app.EntityAuthzCheckService{Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: zap.NewNop()}})
@@ -70,20 +67,12 @@ func TestAccessChangeFanout(t *testing.T) {
 		core.Start()
 		t.Cleanup(core.Close)
 
-		cfg := standaloneConfig()
-		cfg.MetadataStore = config.MetadataStorePostgres
-		cfg.DB = coreconfig.DB{URL: connection.String(), TransactionTimeout: 10 * time.Second}
-		cfg.NATSURL = origin
-		cfg.AuthMode, cfg.AuthZMode, cfg.Auth.ActorIDHeader = config.AuthModeHeader, config.AuthZModeEval, "X-Alkemio-Actor-Id"
-		cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: core.URL, BreakerFailureThreshold: 3, BreakerTimeoutSeconds: 5, BreakerHalfOpenMaxReqs: 1}
-		collab, err := New(ctx, cfg, zap.NewNop())
-		require.NoError(t, err)
-		t.Cleanup(collab.Close)
+		collab := newEvalCollaboration(t, pool, core.URL)
 		public := httptest.NewServer(collab.Handler)
 		t.Cleanup(public.Close)
-		return public.URL
+		return public.URL, collab
 	}
-	left := start(func(ctx context.Context, req app.LiveAccessRequest) ([]app.LiveAccessVerdict, error) {
+	left, leftApp := start(func(ctx context.Context, req domain.LiveAccessRequest) ([]domain.LiveAccessVerdict, error) {
 		attempt := attempts.Add(1)
 		if attempt == 1 {
 			return nil, errors.New("test verdict unavailable")
@@ -99,12 +88,14 @@ func TestAccessChangeFanout(t *testing.T) {
 		}
 		return verdicts, err
 	})
-	right := start(store.LiveAccess)
-	leftBoard := dialAccessSocket(t, left, f.editorB, strings.ToUpper(f.board.String()), "whiteboard")
-	leftMemo := dialAccessSocket(t, left, f.editorB, memo.String(), "memo")
-	rightBoard := dialAccessSocket(t, right, f.editorB, f.board.String(), "whiteboard")
-	rightMemo := dialAccessSocket(t, right, f.editorB, strings.ReplaceAll(memo.String(), "-", ""), "memo")
-	survivor := dialAccessSocket(t, left, f.editorA, f.board.String(), "whiteboard")
+	right, _ := start(store.LiveAccess)
+	leftBoard := dialAccessSocket(t, left, f.editorB, strings.ToUpper(f.board.String()), "whiteboard", model.AdmissionWrite)
+	leftMemo := dialAccessSocket(t, left, f.editorB, memo.String(), "memo", model.AdmissionWrite)
+	rightBoard := dialAccessSocket(t, right, f.editorB, f.board.String(), "whiteboard", model.AdmissionWrite)
+	rightMemo := dialAccessSocket(t, right, f.editorB, strings.ReplaceAll(memo.String(), "-", ""), "memo", model.AdmissionWrite)
+	dialAccessSocket(t, left, f.editorA, f.board.String(), "whiteboard", model.AdmissionWrite)
+	dialAccessSocket(t, left, viewer, f.board.String(), "whiteboard", model.AdmissionRead)
+	require.Equal(t, 2, leftApp.Manager.RoomCount(), "the uppercase spelling shares the board room")
 
 	_, err = pool.Exec(ctx, `DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2`, f.editorB, f.space)
 	require.NoError(t, err)
@@ -112,8 +103,17 @@ func TestAccessChangeFanout(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, broker.Publish(ctx, app.OutboxMessage{ID: time.Now().UnixNano(), Kind: natsadapter.AccessChangedKind,
 		AggregateID: f.space, Payload: []byte(`{"scope":"subtree"}`), CreatedAt: time.Now()}))
-	rightBoard.awaitEnd(t)
-	rightMemo.awaitEnd(t)
+	ended := func(conns ...*websocket.Conn) {
+		t.Helper()
+		wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		for _, conn := range conns {
+			end := readNativeControl(t, wait, conn, model.ControlSessionEnd)
+			require.Equal(t, model.CodeForbidden, end.Code)
+			require.Equal(t, model.DispositionTerminal, end.Disposition)
+		}
+	}
+	ended(rightBoard, rightMemo)
 	select {
 	case <-snapshot:
 	case <-time.After(5 * time.Second):
@@ -121,25 +121,21 @@ func TestAccessChangeFanout(t *testing.T) {
 	}
 	_, err = pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, f.editorB, f.space)
 	require.NoError(t, err)
-	fresh := dialAccessSocket(t, left, f.editorB, f.board.String(), "whiteboard")
+	dialAccessSocket(t, left, f.editorB, f.board.String(), "whiteboard", model.AdmissionWrite)
 	close(release)
-	leftBoard.awaitEnd(t)
-	leftMemo.awaitEnd(t)
+	ended(leftBoard, leftMemo)
 	require.EqualValues(t, 2, attempts.Load())
-	ping, cancel := context.WithTimeout(ctx, 3*time.Second)
+	probe := dialAccessSocket(t, left, viewer, f.board.String(), "whiteboard", model.AdmissionRead)
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	require.NoError(t, survivor.conn.Ping(ping))
-	require.NoError(t, fresh.conn.Ping(ping), "a session admitted after the snapshot remains connected")
+	require.Equal(t, 4, readNativeControl(t, wait, probe, model.ControlRoomUserChange).Users,
+		"the unaffected writer, viewer, and session admitted during the recheck stayed connected")
 }
 
-type accessSocket struct {
-	conn *websocket.Conn
-	end  <-chan model.ControlMessage
-}
-
-func dialAccessSocket(t *testing.T, server string, actor uuid.UUID, document, kind string) accessSocket {
+func dialAccessSocket(t *testing.T, server string, actor uuid.UUID, document, kind, mode string) *websocket.Conn {
 	t.Helper()
-	ctx := t.Context()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	conn, upgrade, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server, "http")+"/collab/"+document+"?type="+kind,
 		&websocket.DialOptions{HTTPHeader: http.Header{"X-Alkemio-Actor-Id": {actor.String()}}})
 	require.NoError(t, err)
@@ -147,48 +143,6 @@ func dialAccessSocket(t *testing.T, server string, actor uuid.UUID, document, ki
 		require.NoError(t, upgrade.Body.Close())
 	}
 	t.Cleanup(func() { _ = conn.CloseNow() })
-	sync := make(chan struct{}, 1)
-	end := make(chan model.ControlMessage, 1)
-	go func() {
-		for {
-			_, frame, err := conn.Read(ctx)
-			if err != nil {
-				return
-			}
-			msgType, payload, err := protocol.ReadMessage(bytes.NewBuffer(frame))
-			if err != nil {
-				continue
-			}
-			switch model.WireMessageType(msgType) {
-			case model.WireSync:
-				select {
-				case sync <- struct{}{}:
-				default:
-				}
-			case model.WireControl:
-				var control model.ControlMessage
-				if json.Unmarshal(payload, &control) == nil && control.Kind == model.ControlSessionEnd {
-					end <- control
-					return
-				}
-			}
-		}
-	}()
-	select {
-	case <-sync:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no initial room sync")
-	}
-	return accessSocket{conn, end}
-}
-
-func (s accessSocket) awaitEnd(t *testing.T) {
-	t.Helper()
-	select {
-	case control := <-s.end:
-		require.Equal(t, model.CodeForbidden, control.Code)
-		require.Equal(t, model.DispositionTerminal, control.Disposition)
-	case <-time.After(5 * time.Second):
-		t.Fatal("no session end")
-	}
+	require.Equal(t, mode, readNativeControl(t, ctx, conn, model.ControlAdmission).Mode)
+	return conn
 }

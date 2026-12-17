@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -18,7 +17,7 @@ import (
 func RecheckMiddleware(auth port.AuthService, logger *zap.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodPost || r.Header.Get("X-WOPI-Override") != "RENAME_FILE" || strings.HasSuffix(r.URL.Path, "/contents") {
+			if r.Header.Get("X-WOPI-Override") != "RENAME_FILE" {
 				next.ServeHTTP(w, r)
 				return
 			}

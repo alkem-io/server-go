@@ -21,7 +21,7 @@ import (
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/port"
-	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 )
 
 // Deps is the set of outbound ports the collaboration core is wired against.
@@ -45,7 +45,7 @@ type Deps struct {
 	// AuthZ evaluates per-document grants (auth-evaluation-service / open).
 	AuthZ      port.AuthZ
 	FileOrigin string
-	LiveAccess func(context.Context, app.LiveAccessRequest) (map[app.LiveAccessPair]app.LiveAccessLevel, error)
+	LiveAccess func(context.Context, domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error)
 	PlaceFiles func(context.Context, uuid.UUID, uuid.UUID, []uuid.UUID) (map[uuid.UUID]uuid.UUID, error)
 	// Contributor emits the north-star contribution event in Alkemio mode
 	// (rabbitmq); nil defaults to a no-op so a no-bus run pays nothing.

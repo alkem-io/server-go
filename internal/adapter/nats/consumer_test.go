@@ -268,3 +268,28 @@ func TestKindConsumerResumesAfterItsConsumerIsDeleted(t *testing.T) {
 	}
 	require.True(t, got[retried] && got[missed], "delivered %v", got)
 }
+
+func TestAccessChangeDeliveryUsesConsumerDeadline(t *testing.T) {
+	ctx, _, client, _ := infrastructure(t)
+	deadline, ok := ctx.Deadline()
+	require.True(t, ok)
+	document := uuid.New()
+	received := make(chan time.Time, 1)
+	stop, err := client.ConsumeKind(ctx, adapter.AccessChangedKind, "", func(ctx context.Context, event adapter.Envelope) error {
+		if event.AggregateID == document {
+			deadline, _ := ctx.Deadline()
+			received <- deadline
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	defer stop()
+	require.NoError(t, client.Publish(ctx, app.OutboxMessage{ID: time.Now().UnixNano(), Kind: adapter.AccessChangedKind,
+		AggregateID: document, Payload: []byte(`{"scope":"subtree"}`), CreatedAt: time.Now()}))
+	select {
+	case got := <-received:
+		require.Equal(t, deadline, got)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}

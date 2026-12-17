@@ -7,6 +7,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 )
 
 func (s *Store) DocumentSessionState(ctx context.Context, id uuid.UUID) (app.DocumentSessionState, error) {
@@ -20,7 +21,7 @@ func (s *Store) DocumentSessionState(ctx context.Context, id uuid.UUID) (app.Doc
 	})
 }
 
-func (s *Store) LiveAccess(ctx context.Context, request app.LiveAccessRequest) ([]app.LiveAccessVerdict, error) {
+func (s *Store) LiveAccess(ctx context.Context, request domain.LiveAccessRequest) ([]domain.LiveAccessVerdict, error) {
 	arg := sqlc.ReadLiveAccessParams{
 		ActorScope: request.Scope.Kind == "actor", ScopeID: request.Scope.ID,
 		DocumentIds: make([]uuid.UUID, 0, len(request.Pairs)), ActorIds: make([]uuid.UUID, 0, len(request.Pairs)),
@@ -30,19 +31,20 @@ func (s *Store) LiveAccess(ctx context.Context, request app.LiveAccessRequest) (
 		arg.ActorIds = append(arg.ActorIds, pair.Actor)
 	}
 	ctx = context.WithValue(ctx, app.SingleStatementReadKey{}, true)
-	var verdicts []app.LiveAccessVerdict
+	var rows []sqlc.ReadLiveAccessRow
 	err := s.WithQueryRead(ctx, func(ctx context.Context) error {
-		return s.WithReadTransaction(ctx, func(ctx context.Context, bound *BoundStore) error {
-			rows, err := bound.q.ReadLiveAccess(ctx, arg)
-			verdicts = make([]app.LiveAccessVerdict, 0, len(rows))
-			for _, row := range rows {
-				verdicts = append(verdicts, app.LiveAccessVerdict{
-					LiveAccessPair: app.LiveAccessPair{Document: row.PDocumentID, Actor: row.PActorID},
-					Level:          app.LiveAccessLevel(row.Level),
-				})
-			}
-			return err
+		var err error
+		rows, err = readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ReadLiveAccessRow, error) {
+			return bound.q.ReadLiveAccess(ctx, arg)
 		})
+		return err
 	})
+	verdicts := make([]domain.LiveAccessVerdict, 0, len(rows))
+	for _, row := range rows {
+		verdicts = append(verdicts, domain.LiveAccessVerdict{
+			LiveAccessPair: domain.LiveAccessPair{Document: row.PDocumentID, Actor: row.PActorID},
+			Level:          domain.LiveAccessLevel(row.Level),
+		})
+	}
 	return verdicts, err
 }

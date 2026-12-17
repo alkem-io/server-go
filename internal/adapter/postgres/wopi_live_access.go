@@ -5,42 +5,44 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 )
 
 // RecheckWOPITokens invalidates only the token IDs in this snapshot.
-func (s *Store) RecheckWOPITokens(ctx context.Context, scope app.AccessScope,
-	check func(context.Context, app.LiveAccessRequest) (map[app.LiveAccessPair]app.LiveAccessLevel, error),
+func (s *Store) RecheckWOPITokens(ctx context.Context, scope domain.AccessScope,
+	check func(context.Context, domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error),
 ) error {
-	var actor *uuid.UUID
-	if scope.Kind == "actor" {
-		actor = &scope.ID
-	}
 	q := unboundQueries(s.source)
-	tokens, err := q.SnapshotWOPIAccessTokens(ctx, actor)
+	tokens, err := q.SnapshotWOPIAccessTokens(ctx, time.Now())
 	if err != nil {
 		return err
 	}
 	var remove []uuid.UUID
-	pairs := map[app.LiveAccessPair]struct{}{}
+	pairs := map[domain.LiveAccessPair]struct{}{}
+	candidates := tokens[:0]
 	for _, token := range tokens {
-		if token.DocumentID == uuid.Nil {
-			remove = append(remove, token.ID)
-		} else {
-			pairs[app.LiveAccessPair{Document: token.DocumentID, Actor: token.ActorID}] = struct{}{}
+		if !scope.MatchesActor(token.ActorID) {
+			continue
 		}
+		if token.DocumentID == nil {
+			remove = append(remove, token.ID)
+			continue
+		}
+		pairs[domain.LiveAccessPair{Document: *token.DocumentID, Actor: token.ActorID}] = struct{}{}
+		candidates = append(candidates, token)
 	}
 	if len(pairs) > 0 {
-		levels, err := check(ctx, app.LiveAccessRequest{Scope: scope, Pairs: slices.Collect(maps.Keys(pairs))})
+		levels, err := check(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: slices.Collect(maps.Keys(pairs))})
 		if err != nil {
 			return err
 		}
-		for _, token := range tokens {
-			level := levels[app.LiveAccessPair{Document: token.DocumentID, Actor: token.ActorID}]
-			if level.Loses(slices.Contains(strings.Split(token.Permissions, ","), "write")) {
+		for _, token := range candidates {
+			level := levels[domain.LiveAccessPair{Document: *token.DocumentID, Actor: token.ActorID}]
+			if level.Loses(strings.Contains(token.Permissions, "write")) {
 				remove = append(remove, token.ID)
 			}
 		}

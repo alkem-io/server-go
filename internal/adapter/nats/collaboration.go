@@ -10,31 +10,9 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/logging"
 )
-
-// resumePoint tracks the oldest pending redelivery or the next stream sequence.
-type resumePoint struct {
-	next     uint64
-	retrying map[uint64]struct{}
-}
-
-func (r *resumePoint) seen(seq uint64, retry bool) {
-	r.next = max(r.next, seq+1)
-	if retry {
-		r.retrying[seq] = struct{}{}
-	} else {
-		delete(r.retrying, seq)
-	}
-}
-
-func (r *resumePoint) from() uint64 {
-	from := r.next
-	for seq := range r.retrying {
-		from = min(from, seq)
-	}
-	return from
-}
 
 func (c *Client) kindMessages(ctx context.Context, kind, durable string, from uint64) (jetstream.MessagesContext, uint64, error) {
 	cfg := jetstream.ConsumerConfig{FilterSubject: subjectPrefix + kind + ".*", AckPolicy: jetstream.AckExplicitPolicy}
@@ -65,7 +43,7 @@ func (c *Client) ConsumeKind(ctx context.Context, kind, durable string, handle f
 	if err != nil {
 		return nil, err
 	}
-	resume := &resumePoint{next: next, retrying: map[uint64]struct{}{}}
+	retrying := map[uint64]struct{}{}
 	ctx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func(ctx context.Context) {
@@ -78,7 +56,11 @@ func (c *Client) ConsumeKind(ctx context.Context, kind, durable string, handle f
 					return
 				case <-time.After(time.Second):
 				}
-				messages, _, err = c.kindMessages(ctx, kind, durable, resume.from())
+				from := next
+				for seq := range retrying {
+					from = min(from, seq)
+				}
+				messages, _, err = c.kindMessages(ctx, kind, durable, from)
 				continue
 			}
 			msg, nextErr := messages.Next(jetstream.NextContext(ctx))
@@ -87,9 +69,37 @@ func (c *Client) ConsumeKind(ctx context.Context, kind, durable string, handle f
 				err = nextErr
 				continue
 			}
-			retry := c.deliver(ctx, kind, msg, handle)
+			var event Envelope
+			var retry bool
+			if err := json.Unmarshal(msg.Data(), &event); err != nil {
+				_ = msg.Term()
+			} else {
+				trace := logging.ParseCorrelation(msg.Headers().Values(logging.CorrelationHeader))
+				delivery := app.WithRequestLogger(context.WithValue(ctx, logging.CorrelationKey{}, trace), c.logger)
+				var handleErr error
+				if kind == "document.deleted.v1" {
+					attempt, cancel := context.WithTimeout(delivery, 5*time.Second)
+					handleErr = handle(attempt, event)
+					cancel()
+				} else {
+					handleErr = handle(delivery, event)
+				}
+				if handleErr != nil {
+					logging.Logger(delivery).Warn("handle "+kind, zap.Stringer("entityId", event.AggregateID), zap.Error(handleErr))
+					_ = msg.NakWithDelay(time.Second)
+					retry = true
+				} else {
+					retry = msg.Ack() != nil
+				}
+			}
 			if meta, metaErr := msg.Metadata(); durable == "" && metaErr == nil {
-				resume.seen(meta.Sequence.Stream, retry)
+				seq := meta.Sequence.Stream
+				next = max(next, seq+1)
+				if retry {
+					retrying[seq] = struct{}{}
+				} else {
+					delete(retrying, seq)
+				}
 			}
 		}
 		if err == nil {
@@ -102,33 +112,14 @@ func (c *Client) ConsumeKind(ctx context.Context, kind, durable string, handle f
 	}, nil
 }
 
-// deliver settles one message and reports whether it was handed back for a redelivery.
-func (c *Client) deliver(ctx context.Context, kind string, msg jetstream.Msg, handle func(context.Context, Envelope) error) bool {
-	var event Envelope
-	if err := json.Unmarshal(msg.Data(), &event); err != nil {
-		_ = msg.Term()
-		return false
-	}
-	trace := logging.ParseCorrelation(msg.Headers().Values(logging.CorrelationHeader))
-	delivery := app.WithRequestLogger(context.WithValue(ctx, logging.CorrelationKey{}, trace), c.logger)
-	attempt, cancel := context.WithTimeout(delivery, 5*time.Second)
-	defer cancel()
-	if err := handle(attempt, event); err != nil {
-		logging.Logger(delivery).Warn("handle "+kind, zap.Stringer("entityId", event.AggregateID), zap.Error(err))
-		_ = msg.NakWithDelay(time.Second)
-		return true
-	}
-	return msg.Ack() != nil
-}
-
 const AccessChangedKind = "access.changed.v1"
 
-func (e Envelope) AccessScope() (app.AccessScope, error) {
-	var scope app.AccessScope
+func (e Envelope) AccessScope() (domain.AccessScope, error) {
+	var scope domain.AccessScope
 	err := json.Unmarshal(e.Payload, &scope)
 	scope.ID = e.AggregateID
 	if err != nil || !scope.Valid() {
-		return app.AccessScope{}, fmt.Errorf("invalid access change scope")
+		return domain.AccessScope{}, fmt.Errorf("invalid access change scope")
 	}
 	return scope, nil
 }

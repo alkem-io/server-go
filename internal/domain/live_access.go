@@ -1,4 +1,4 @@
-package app
+package domain
 
 import "github.com/google/uuid"
 
@@ -9,6 +9,10 @@ type AccessScope struct {
 
 func (s AccessScope) Valid() bool {
 	return s.ID != uuid.Nil && (s.Kind == "actor" || s.Kind == "subtree")
+}
+
+func (s AccessScope) MatchesActor(actor uuid.UUID) bool {
+	return s.Kind != "actor" || actor == s.ID
 }
 
 type LiveAccessPair struct {

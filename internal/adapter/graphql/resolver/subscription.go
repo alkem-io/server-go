@@ -94,10 +94,7 @@ func (r *subscriptionResolver) posts(ctx context.Context, target uuid.UUID, foll
 		if err != nil || id == uuid.Nil {
 			return nil, false, err
 		}
-		filter := app.PostFilter{ID: &id, Order: "MANUAL"}
-		if id != target {
-			filter.Parent = &target
-		}
+		filter := app.PostFilter{ID: &id, Parent: &target, Order: "MANUAL"}
 		pushed, err := (&queryResolver{r.Resolver}).readPost(ctx, filter, fields.PostSelections, selectedPostReadFields(ctx, false))
 		if errors.Is(err, domain.ErrForbidden) {
 			return nil, false, nil
