@@ -1,0 +1,17 @@
+{{define "current_message_payload"}}(CASE WHEN NOT removed.redacted THEN COALESCE(edit.payload, m.payload) END)::jsonb{{end}}
+{{define "current_message_edits"}}CROSS JOIN LATERAL (
+  SELECT m.payload - 'refs' = '{}'::jsonb OR message_redacted(m.id) AS redacted
+) removed
+LEFT JOIN LATERAL (
+  SELECT e.payload
+  FROM message e
+  JOIN attribute_type et ON et.id = e.kind_id AND et.namespace = 'native' AND et.kind = 'message' AND et.name = 'replace'
+  WHERE NOT removed.redacted AND e.scope_id = m.scope_id AND e.relation_id = m.id AND e.relation_kind = 'replace'
+    AND e.owner_actor_id IS NULL AND e.payload - 'refs' <> '{}'::jsonb AND NOT message_redacted(e.id)
+{{if .}}    AND e.sender_id=m.sender_id
+    AND (e.created_at<=input.captured_at OR (input.reset_at IS NULL AND e.tx<input.question_tx))
+    AND e.origin_server_ts<input.question_ts
+{{end}}  ORDER BY e.origin_server_ts DESC
+  LIMIT 1
+ ) edit ON true
+{{end}}

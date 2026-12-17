@@ -44,6 +44,7 @@ type agentWriteRows interface {
 	StorePersonaSecret(context.Context, uuid.UUID, uuid.UUID, string, []byte) error
 	AgentEngineEnabled(context.Context, string) (bool, error)
 	UpdateContributor(context.Context, AgentWrite) error
+	QueueAgentKnowledge(context.Context, uuid.UUID, VCIngestionJob) error
 }
 
 func (s Creation) UpdateContributor(ctx context.Context, input AgentWrite) error {

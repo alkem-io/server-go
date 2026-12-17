@@ -48,6 +48,8 @@ var AttributeTypes = []AttributeType{
 	{Namespace: "activity", Name: "whiteboard.content.modified.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "activity", Name: "whiteboard.created.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "activity", Name: "whiteboard.framing.content.modified.v1", Kind: "outbox", Governs: "payload"},
+	{Namespace: "ai", Name: "ingest.space", Kind: "outbox", Governs: "payload"},
+	{Namespace: "ai", Name: "ingest.website", Kind: "outbox", Governs: "payload"},
 	{Namespace: "ai", Name: "result.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "attribute_type_settings", Name: "core/agent_initial_state", Kind: "setting", Governs: "value"},
 	{Namespace: "attribute_type_settings", Name: "core/assignee", Kind: "setting", Governs: "value"},

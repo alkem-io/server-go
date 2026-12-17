@@ -762,12 +762,14 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  FROM meta_set s CROSS JOIN LATERAL (SELECT c.id,c.sort_order,c.settings,c.value,c.description
   FROM choice c WHERE c.choice_set_id=s.set_id OFFSET 0) c
 ), profile_of AS MATERIALIZED (
+ -- Bounded capture excludes profiles without content access before counting bytes.
  -- The alphabetic list carries its stored profile. Seek the remaining distinct face keys.
- SELECT k.id,p.* FROM (SELECT DISTINCT h.id FROM faces h WHERE NOT h.pr_c) k
+ SELECT k.id,p.* FROM (SELECT DISTINCT h.id FROM faces h WHERE NOT h.pr_c
+  AND (sqlc.arg(profile_byte_limit)::bigint<=0 OR 'READ'=ANY(h.privileges))) k
  CROSS JOIN LATERAL (SELECT p.* FROM profile p WHERE p.entity_id=k.id OFFSET 0) p
  UNION ALL
  SELECT h.id,(h.stored_profile).* FROM faces h
- WHERE h.pr_c
+ WHERE h.pr_c AND (sqlc.arg(profile_byte_limit)::bigint<=0 OR 'READ'=ANY(h.privileges))
 ), banner_metadata AS MATERIALIZED (
  -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot.
  SELECT f.id,f.content_metadata FROM file f
@@ -1014,18 +1016,24 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  SELECT f.*,m.id AS meta_owner,m.carrier AS meta_carrier,m.key AS meta_key,m.item AS meta_item,m.item_order AS meta_order,
   m.value AS meta_value,m.text_value AS meta_text,m.detail AS meta_detail,m.uri AS meta_uri,m.flags AS meta_flags,
   m.file_id AS meta_file_id,m.file_mime AS meta_file_mime,m.file_size AS meta_file_size,
-  pr.display_name,pr.tagline,pr.description AS profile_description,pr.location AS profile_location,
-  pr.avatar_file_id,pr.avatar_alt,pr.banner_file_id,pr.banner_alt,pr.banner_wide_file_id,pr.banner_wide_alt,pr.card_file_id,pr.card_alt,
+  CASE WHEN NOT COALESCE(f.profile_overflow,false) THEN f.raw_name END::text AS display_name,
+  CASE WHEN NOT COALESCE(f.profile_overflow,false) THEN f.raw_description END::text AS profile_description,
   a.id::uuid AS avatar_locator
- FROM (SELECT f.*,row_number() OVER () AS slot FROM face_output f) f
+ -- The existing slot window also measures the selected profiles for a bounded read.
+ -- Ordinary pages skip the byte calculation. Withhold titles and descriptions if the page is too large.
+ FROM (SELECT f.*,row_number() OVER () AS slot,
+  pr.display_name AS raw_name,pr.tagline,pr.description AS raw_description,pr.location AS profile_location,
+  pr.avatar_file_id,pr.avatar_alt,pr.banner_file_id,pr.banner_alt,pr.banner_wide_file_id,pr.banner_wide_alt,pr.card_file_id,pr.card_alt,
+  sum(COALESCE(octet_length(pr.description),0)::bigint+octet_length(pr.display_name))
+   FILTER (WHERE sqlc.arg(profile_byte_limit)::bigint>0) OVER () > sqlc.arg(profile_byte_limit)::bigint AS profile_overflow
+  FROM face_output f LEFT JOIN profile_of pr ON pr.id=f.id AND f.ref IS NOT NULL) f
  FULL JOIN (SELECT m.*,row_number() OVER () AS slot FROM (SELECT * FROM meta_value UNION ALL SELECT * FROM catalogue_value) m) m USING (slot)
- LEFT JOIN profile_of pr ON pr.id=f.id AND f.ref IS NOT NULL
  -- Probe the selected actor's own avatar key and resolve the protocol role once.
  LEFT JOIN LATERAL (SELECT l.id FROM link l WHERE f.ref='actor' AND 'avatar'=ANY(f.allowed_fields)
-  AND l.owner_entity_id=f.id AND l.file_id=pr.avatar_file_id
+  AND l.owner_entity_id=f.id AND l.file_id=f.avatar_file_id
   AND l.role=(SELECT public.link_protocol_role('mxc_avatar')) OFFSET 0) a ON true
 )
-SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,false)::boolean AS root_visible,s.ended,COALESCE(s.order_name,'preorder')::text AS order_name,
+SELECT COALESCE(l.profile_overflow,false)::boolean AS profile_overflow,i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,false)::boolean AS root_visible,s.ended,COALESCE(s.order_name,'preorder')::text AS order_name,
  l.rank,l.id,l.link,l.held,l.entity_type,l.ref,l.handle,l.created_at,
  l.display_name,l.tagline,l.profile_description,l.profile_location,
  l.avatar_file_id,l.avatar_alt,l.banner_file_id,l.banner_alt,l.banner_wide_file_id,l.banner_wide_alt,l.card_file_id,l.card_alt,

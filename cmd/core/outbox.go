@@ -9,6 +9,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
 
@@ -24,12 +25,13 @@ const outboxBatchTimeout = 5 * time.Second
 const outboxStartupMaxBackoff = 30 * time.Second
 
 type coreOutbox struct {
-	bindings     []kind.Binding
-	handlers     map[string]app.ConsumerHandler
-	deadLetters  app.DeadLetterStore
-	backoff      []time.Duration
-	vcCompletion func(context.Context, app.VCCompletion) error
-	search       *search.Service
+	bindings           []kind.Binding
+	handlers           map[string]app.ConsumerHandler
+	deadLetters        app.DeadLetterStore
+	backoff            []time.Duration
+	vcCompletion       func(context.Context, app.VCCompletion) error
+	vcIngestCompletion func(context.Context, app.VCIngestionCompletion) error
+	search             *search.Service
 }
 
 // connectBroker connects the one NATS client the outbox relay, its consumers and the live subscriptions share; the caller
@@ -83,14 +85,28 @@ func serveWithOutbox(ctx context.Context, store app.RelayStore, outbox coreOutbo
 	running, stop := context.WithCancel(ctx)
 	defer stop()
 	group, running := errgroup.WithContext(running)
-	if outbox.vcCompletion != nil {
-		consumer, err := retryBrokerStartup(ctx, "register VC completion consumer", logger, broker.VCCompletionConsumer)
-		if err != nil {
-			return logging.Diagnostic("start VC completion consumer").Wrap(err)
+	completions := []struct {
+		name     string
+		enabled  bool
+		consumer func(context.Context) (jetstream.Consumer, error)
+		run      func(context.Context, jetstream.Consumer) error
+	}{
+		{"VC", outbox.vcCompletion != nil, broker.VCCompletionConsumer, func(ctx context.Context, c jetstream.Consumer) error {
+			return broker.RunVCCompletions(ctx, c, outbox.vcCompletion)
+		}},
+		{"VC ingestion", outbox.vcIngestCompletion != nil, broker.VCIngestionCompletionConsumer, func(ctx context.Context, c jetstream.Consumer) error {
+			return broker.RunVCIngestionCompletions(ctx, c, outbox.vcIngestCompletion)
+		}},
+	}
+	for _, completion := range completions {
+		if !completion.enabled {
+			continue
 		}
-		group.Go(func() error {
-			return outboxRunError(running, broker.RunVCCompletions(running, consumer, outbox.vcCompletion))
-		})
+		consumer, err := retryBrokerStartup(ctx, "register "+completion.name+" completion consumer", logger, completion.consumer)
+		if err != nil {
+			return logging.Diagnostic("start " + completion.name + " completion consumer").Wrap(err)
+		}
+		group.Go(func() error { return outboxRunError(running, completion.run(running, consumer)) })
 	}
 	for capability, consumer := range consumers {
 		group.Go(func() error {
