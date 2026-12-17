@@ -128,6 +128,9 @@ func canonicalFormAnswers(questions []formQuestion, raw json.RawMessage, limits 
 			result = append(result, snapshot)
 		}
 	}
+	if len(result) == 0 {
+		return nil, domain.ErrInvalid
+	}
 	return result, nil
 }
 

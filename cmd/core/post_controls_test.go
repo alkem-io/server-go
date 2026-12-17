@@ -680,7 +680,7 @@ func TestFormResponseCapacityIsCheckedAtInsertOverHTTP(t *testing.T) {
 	question := uuid.New()
 	form := postControlsBlueprint("form", "Limited form", map[string]any{
 		"response_defaults": map[string]any{"title": "Feedback", "questions": []any{
-			map[string]any{"id": question, "prompt": "How was it?", "type": "short_text", "required": true},
+			map[string]any{"id": question, "prompt": "How was it?", "type": "short_text"},
 		}},
 		"response_policy": map[string]any{"read": "all", "max_per_contributor": 2},
 	}, nil)
@@ -689,7 +689,17 @@ func TestFormResponseCapacityIsCheckedAtInsertOverHTTP(t *testing.T) {
 	answer := postControlsBlueprint("form_response", "", map[string]any{"acknowledged_visibility": "members"}, nil)
 	node := answer["nodes"].([]any)[0].(map[string]any)
 	delete(node, "profile")
-	node["attributes"] = []any{map[string]any{"type": "core.form_answers", "value": []any{map[string]any{"questionID": question, "text": "Good"}}}}
+	answers := map[string]any{"type": "core.form_answers"}
+	node["attributes"] = []any{answers}
+	for _, value := range [][]any{{}, {map[string]any{"questionID": question, "text": " \t "}}} {
+		answers["value"] = value
+		_, codes := postControlsCreate(t, f, f.member, parent, answer)
+		require.Equal(t, []string{"VALIDATION"}, codes)
+	}
+	var stored int
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM entity WHERE parent_id=$1 AND entity_type='post'`, parent).Scan(&stored))
+	require.Zero(t, stored)
+	answers["value"] = []any{map[string]any{"questionID": question, "text": "Good"}}
 	for range 2 {
 		trace := f.tracePostMutation(t, postControlsCreateMutation, map[string]any{
 			"in": map[string]any{"parent": parent, "blueprint": answer},

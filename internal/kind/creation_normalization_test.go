@@ -131,13 +131,14 @@ func TestFormSnapshotRejectsAmbiguousOrMismatchedAnswers(t *testing.T) {
 		})
 	}
 	// Missing optional answers are absent snapshots; unrelated attributes survive.
-	parent, err := json.Marshal(map[string]any{"questions": []any{textQuestion}})
+	parent, err := json.Marshal(map[string]any{"questions": questions})
 	require.NoError(t, err)
 	result, err := Post("form_response").Validate(context.Background(), ValidateInput{
 		Operation: OperationCreate, Parent: &Node{EntityType: "post", Kind: "form", Data: parent},
 		Options: json.RawMessage(`{"form":{"answer_max_utf16":{"short_text":8}}}`),
 		Blueprint: creationBlueprint(t, map[string]any{"content_kind": "form_response"}, []any{
-			map[string]any{"type": "core.about", "value": "Retained"}, attribute([]any{map[string]any{"questionID": question}}),
+			map[string]any{"type": "core.about", "value": "Retained"},
+			attribute([]any{textAnswer, map[string]any{"questionID": choice}}),
 		}),
 	})
 	require.NoError(t, err)
