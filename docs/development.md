@@ -488,6 +488,11 @@ off for a pull request that changes only Markdown, files under `docs/`, workflow
 `.coderabbit.yaml`, with nothing under `db/`: the jobs start, skip those steps and pass. A push, the nightly run and
 anything the script cannot decide run everything.
 
+Each job restores the newest Go build and module cache of its kind, and a push to `develop` or `main` saves a new one
+under the commit's SHA only when the job passed: a failed or cancelled run saves nothing. Go itself drops entries
+unused for five days. `cache-prune` and `cache-prune-early` keep the newest cache of each kind and delete the older
+ones. In `test`, `core-2` restores the cache `core-1` saves; every other shard saves its own. Pull requests only restore.
+
 Every run runs every shard. Every night CI runs them again on `develop`: it repeats what a pull request's run
 already ran and is kept to show flaky tests. A newer push cancels the run of an older one, on `develop` as on a
 pull request.
