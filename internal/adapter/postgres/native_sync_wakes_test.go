@@ -63,13 +63,35 @@ func TestNativeStreamWakesRouteNotifications(t *testing.T) {
 	require.Empty(t, b, "a cancelled waiter must not be woken")
 }
 
-func awaitWake(t *testing.T, wake <-chan struct{}, what string) {
+func awaitWake(t *testing.T, wake <-chan bool, what string) {
 	t.Helper()
 	select {
-	case <-wake:
+	case reread := <-wake:
+		require.True(t, reread, "a stream hint asks for a snapshot read: %s", what)
 	case <-time.After(5 * time.Second):
 		t.Fatalf("no wake: %s", what)
 	}
+}
+
+// A typing change wakes only the syncs watching its room and asks for no snapshot read; a stream hint arriving
+// while that typing hint is pending still asks for one.
+func TestNativeStreamWakesRouteTypingByRoom(t *testing.T) {
+	wakes := NewNativeStreamWakes(nil, zap.NewNop())
+	roomA, roomB := uuid.New(), uuid.New()
+	a, watchA, cancelA := wakes.SubscribeActor(uuid.New())
+	defer cancelA()
+	b, watchB, cancelB := wakes.SubscribeActor(uuid.New())
+	defer cancelB()
+	watchA([]app.ConversationSyncRoom{{ID: roomA}})
+	watchB([]app.ConversationSyncRoom{{ID: roomB}})
+	wakes.WakeTyping(roomA.String())
+	require.Len(t, a, 1)
+	require.False(t, <-a, "typing alone leaves the snapshot current")
+	require.Empty(t, b, "typing in room A does not wake a sync of room B")
+	wakes.WakeTyping(roomA.String())
+	wakes.broadcast(roomA.String())
+	require.Len(t, a, 1)
+	require.True(t, <-a, "a pending typing hint does not absorb a stream change")
 }
 
 // An unreachable database fails every sync read, and the LISTEN loop keeps retrying until shutdown instead
@@ -128,7 +150,7 @@ func TestPresenceChangesWakeSharedConversationSyncs(t *testing.T) {
 	watchPeer([]app.ConversationSyncRoom{{ID: shared}, {ID: unrelated}})
 	watchOther([]app.ConversationSyncRoom{{ID: unrelated}})
 	go wakes.Run(ctx)
-	for _, wake := range []<-chan struct{}{own, peers, other} {
+	for _, wake := range []<-chan bool{own, peers, other} {
 		awaitWake(t, wake, "connect broadcast")
 	}
 
