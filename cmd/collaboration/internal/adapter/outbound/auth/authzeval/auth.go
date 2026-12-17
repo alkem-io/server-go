@@ -56,11 +56,5 @@ func (a *Adapter) PlaceFiles(ctx context.Context, document, actor uuid.UUID, fil
 }
 
 func (a *Adapter) LiveAccess(ctx context.Context, req domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
-	var levels map[domain.LiveAccessPair]domain.LiveAccessLevel
-	_, err := a.breaker.Execute(func() (bool, error) {
-		var err error
-		levels, err = a.core.LiveAccess(ctx, req)
-		return false, err
-	})
-	return levels, err
+	return a.core.LiveAccess(ctx, req)
 }

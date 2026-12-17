@@ -73,6 +73,9 @@ func TestAccessChangeFanout(t *testing.T) {
 		return public.URL, collab
 	}
 	left, leftApp := start(func(ctx context.Context, req domain.LiveAccessRequest) ([]domain.LiveAccessVerdict, error) {
+		if req.Scope.ID != f.space {
+			return store.LiveAccess(ctx, req)
+		}
 		attempt := attempts.Add(1)
 		if attempt == 1 {
 			return nil, errors.New("test verdict unavailable")
