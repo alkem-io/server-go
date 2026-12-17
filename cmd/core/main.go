@@ -617,6 +617,6 @@ func internalRouter(store *postgres.Store, logger *zap.Logger) chi.Router {
 		return middleware.RequestID(logger, next)
 	})
 	httpadapter.CollaborationFileRoutes(router, store.PlaceCollaborationFiles)
-	httpadapter.EntityCheckRoutes(router, &app.EntityAuthzCheckService{Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: logger}})
+	httpadapter.EntityCheckRoutes(router, &app.EntityAuthzCheckService{Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: logger}, Read: store.WithQueryRead})
 	return router
 }
