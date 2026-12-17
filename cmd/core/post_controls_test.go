@@ -1894,13 +1894,14 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 	require.NoError(t, err)
 	_, err = f.pool.Exec(t.Context(), `UPDATE post SET settings='{"types":["user","organization","virtual_contributor"]}' WHERE id=$1`, post)
 	require.NoError(t, err)
+	// Members only hides the member users from a non-member, signed in or not; organizations and agents stay, as legacy (#172 B).
 	restricted, _ := read(f.outsider, post, selected)
-	require.NotNil(t, restricted.Contributors)
-	require.Empty(t, restricted.Contributors)
-	require.Equal(t, []count{{"user", 0}, {"organization", 0}, {"virtual_contributor", 0}}, restricted.Counts)
-	// Members only hides every contributor kind from a signed-out visitor too (#172 B kept as it is).
+	require.Equal(t, append(auto.Contributors[:0:0], auto.Contributors[0], auto.Contributors[3]), restricted.Contributors)
+	require.Len(t, restricted.ContributorDetails, 2)
+	require.Equal(t, []count{{"user", 0}, {"organization", 1}, {"virtual_contributor", 1}}, restricted.Counts)
 	hidden, _ := read(entity.AnonymousActorID, post, selected)
-	require.Equal(t, restricted, hidden)
+	require.Equal(t, restricted.Contributors, hidden.Contributors)
+	require.Equal(t, restricted.Counts, hidden.Counts)
 	stillMember, _ := read(f.member, post, selected)
 	require.Equal(t, auto, stillMember)
 
