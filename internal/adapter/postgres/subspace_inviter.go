@@ -74,7 +74,7 @@ func spaceAdminPairs(ctx context.Context, q *sqlc.Queries, space uuid.UUID) ([]s
 	return q.SubspaceAdminParents(ctx, space)
 }
 
-func (b *BoundStore) followSubspaceAdmins(ctx context.Context, pairs []sqlc.SubspaceAdminParentsRow) error {
+func (s *BoundStore) followSubspaceAdmins(ctx context.Context, pairs []sqlc.SubspaceAdminParentsRow) error {
 	if len(pairs) == 0 {
 		return nil
 	}
@@ -86,7 +86,7 @@ func (b *BoundStore) followSubspaceAdmins(ctx context.Context, pairs []sqlc.Subs
 			actors, parents = append(actors, pair.ActorID), append(parents, pair.ParentID)
 		}
 	}
-	rows, err := b.q.SubspaceInviterChanges(ctx, sqlc.SubspaceInviterChangesParams{Actors: actors, Parents: parents})
+	rows, err := s.q.SubspaceInviterChanges(ctx, sqlc.SubspaceInviterChangesParams{Actors: actors, Parents: parents})
 	if err != nil {
 		return err
 	}
@@ -94,16 +94,16 @@ func (b *BoundStore) followSubspaceAdmins(ctx context.Context, pairs []sqlc.Subs
 	for _, row := range rows {
 		switch {
 		case row.Admin && row.Inviter == uuid.Nil:
-			_, err = b.q.GrantCredential(ctx, sqlc.GrantCredentialParams{ActorID: row.ActorID, Role: sqlc.AuthzRelation(credential.RoleInviter),
+			_, err = s.q.GrantCredential(ctx, sqlc.GrantCredentialParams{ActorID: row.ActorID, Role: sqlc.AuthzRelation(credential.RoleInviter),
 				ResourceID: row.ParentID, IssuedBy: row.IssuedBy, GrantedVia: row.GrantedVia, ExpiresAt: row.ExpiresAt})
 		case row.Admin && row.Refresh:
-			err = b.q.RefreshSubspaceInviter(ctx, sqlc.RefreshSubspaceInviterParams{ID: row.Inviter, IssuedBy: row.IssuedBy,
+			err = s.q.RefreshSubspaceInviter(ctx, sqlc.RefreshSubspaceInviterParams{ID: row.Inviter, IssuedBy: row.IssuedBy,
 				GrantedVia: row.GrantedVia, ExpiresAt: row.ExpiresAt})
 			if row.Shortens {
-				b.recordCredentialLoss(row.ActorID, row.InviterType)
+				s.recordCredentialLoss(row.ActorID, row.InviterType)
 			}
 		case !row.Admin && row.Inviter != uuid.Nil:
-			b.recordCredentialLoss(row.ActorID, row.InviterType)
+			s.recordCredentialLoss(row.ActorID, row.InviterType)
 			revoke = append(revoke, row.Inviter)
 		}
 		if err != nil {
@@ -113,5 +113,5 @@ func (b *BoundStore) followSubspaceAdmins(ctx context.Context, pairs []sqlc.Subs
 	if len(revoke) == 0 {
 		return nil
 	}
-	return b.q.RevokeCredentialsByID(ctx, revoke)
+	return s.q.RevokeCredentialsByID(ctx, revoke)
 }
