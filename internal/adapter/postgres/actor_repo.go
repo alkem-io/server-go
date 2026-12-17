@@ -199,7 +199,8 @@ func (s *Store) WithLinks(ctx context.Context, apply func(context.Context, app.L
 
 func (r *actorRepo) HandleRenameRequires(ctx context.Context, id uuid.UUID) ([]string, error) {
 	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) ([]string, error) {
-		return bound.q.HandleRenameRequires(ctx, id)
+		row, err := bound.q.SpaceHandleChange(ctx, sqlc.SpaceHandleChangeParams{ID: id})
+		return row.Privileges, err
 	})
 }
 
