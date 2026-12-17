@@ -522,9 +522,10 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
 ), poll_target AS MATERIALIZED (
  -- Walked posts already carry their verdict. Read their selected poll metadata
  -- and ballots before collecting actor keys, using the same rows for the tally.
- SELECT b.id FROM base b JOIN stored_posts p ON p.id=b.id
+ -- The page's polls are taken from the stored posts once, never rescanned per walked post.
+ SELECT b.id FROM base b
  JOIN reference_declaration d ON d.entity_type=b.entity_type
- WHERE p.content_kind='poll' AND 'READ'=ANY(b.held)
+ WHERE b.id=ANY(ARRAY(SELECT p.id FROM stored_posts p WHERE p.content_kind='poll')) AND 'READ'=ANY(b.held)
   AND NOT EXISTS(SELECT FROM unnest(d.read_field_privileges) f
    WHERE f.field='content' AND NOT f.privilege=ANY(b.held))
 ), poll_set AS MATERIALIZED (
