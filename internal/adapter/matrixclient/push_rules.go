@@ -19,8 +19,11 @@ const pushRulesType = "m.push_rules"
 //go:embed default_push_rules.json
 var defaultPushRules []byte
 
+// pushRuleID is the Matrix wire key for a default rule or room override.
+type pushRuleID string
+
 type pushRule struct {
-	ID         string            `json:"rule_id"`
+	ID         pushRuleID        `json:"rule_id"`
 	Default    bool              `json:"default"`
 	Enabled    bool              `json:"enabled"`
 	Actions    []any             `json:"actions"`
@@ -46,7 +49,7 @@ func (ids MatrixIDs) pushRules(actor uuid.UUID, muted []uuid.UUID) (pushRulesCon
 	overrides = append(overrides, defaults[0]) // The master rule is first, before user overrides.
 	for _, room := range muted {
 		id := ids.Room(room)
-		overrides = append(overrides, pushRule{ID: id, Enabled: true, Actions: []any{},
+		overrides = append(overrides, pushRule{ID: pushRuleID(id), Enabled: true, Actions: []any{},
 			Conditions: &[]map[string]any{{"kind": "event_match", "key": "room_id", "pattern": id}}})
 	}
 	rules.Global["override"] = append(overrides, defaults[1:]...)
@@ -95,7 +98,7 @@ func (s *SyncRoutes) getPushRules(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, group)
 		return
 	}
-	index := slices.IndexFunc(group, func(rule pushRule) bool { return rule.ID == id })
+	index := slices.IndexFunc(group, func(rule pushRule) bool { return rule.ID == pushRuleID(id) })
 	if index >= 0 {
 		rule := group[index]
 		switch PathParam(r, "attribute") {
