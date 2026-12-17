@@ -82,13 +82,23 @@ func (s *SettingsService) serviceProfile(ctx context.Context, id uuid.UUID, valu
 		return tx.UpdateActor(ctx, *update)
 	})
 	if refused {
-		if failed := s.Tx.WithSettings(ctx, func(ctx context.Context, tx SettingsTx) error {
-			return tx.Audit().Append(ctx, serviceProfileEntry(id, audit.OutcomeRefused, map[string]any{"rejected_rule": "SET_SERVICE_PROFILE", "service_profile": value}))
-		}); failed != nil {
-			return failed
-		}
+		return s.refusedServiceProfile(ctx, id, value, "SET_SERVICE_PROFILE", err)
 	}
 	return err
+}
+
+// refusedServiceProfile audits a forbidden marker change under the rule that refused it, and returns the refusal. An
+// update without a marker, or one that failed otherwise, is returned as it is.
+func (s *SettingsService) refusedServiceProfile(ctx context.Context, id uuid.UUID, value json.RawMessage, rule string, refusal error) error {
+	if value == nil || !errors.Is(refusal, domain.ErrForbidden) {
+		return refusal
+	}
+	if failed := s.Tx.WithSettings(ctx, func(ctx context.Context, tx SettingsTx) error {
+		return tx.Audit().Append(ctx, serviceProfileEntry(id, audit.OutcomeRefused, map[string]any{"rejected_rule": rule, "service_profile": value}))
+	}); failed != nil {
+		return failed
+	}
+	return refusal
 }
 
 // setServiceProfile writes a user's service-profile marker, the precondition of a Platform Spaces Reader grant that keeps

@@ -65,6 +65,11 @@ func TestServiceProfileMarkerOverHTTP(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT display_name FROM profile WHERE entity_id=$1`, member).Scan(&name))
 	require.NotEqual(t, "Renamed", name)
 
+	// a caller who may not update the actor at all is refused the whole update, and the marker attempt is audited
+	require.Equal(t, []string{"FORBIDDEN"}, write(rolesAdmin, mixed, map[string]any{"user": member, "value": true}))
+	audited("refused", `{"rejected_rule":"UPDATE","service_profile":true}`)
+	require.Nil(t, marker())
+
 	require.Zero(t, changes(member), "a refused marker tells search nothing")
 
 	// The marker commits with the rest of its update: an unwritable field beside it leaves the marker and its audit unwritten.

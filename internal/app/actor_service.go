@@ -137,15 +137,16 @@ func (s *ActorService) UpdateActor(ctx context.Context, in UpdateActorInput) err
 		also = append(also, privilege)
 	}
 	answers, err := checkVisibleAction(ctx, s.Guard, in.ID, credential.PrivilegeUpdate(), also...)
-	if err != nil {
-		return err
-	}
+	switch {
+	case err != nil:
 	// No one holds a privilege the schema does not declare, so a write under one is denied once the actor is visible.
-	if undeclared {
-		return fmt.Errorf("attribute write under an undeclared privilege: %w", domain.ErrForbidden)
+	case undeclared:
+		err = fmt.Errorf("attribute write under an undeclared privilege: %w", domain.ErrForbidden)
+	case slices.Contains(answers, false):
+		err = fmt.Errorf("attribute write on %s: %w", in.ID, domain.ErrForbidden)
 	}
-	if slices.Contains(answers, false) {
-		return fmt.Errorf("attribute write on %s: %w", in.ID, domain.ErrForbidden)
+	if err != nil { // a marker change refused with the rest of its update is a refused marker change too
+		return s.Settings.refusedServiceProfile(ctx, in.ID, marker, "UPDATE", err)
 	}
 	in.Facets, in.Author = admitted, ActorFrom(ctx).Effective
 	if marker != nil {
