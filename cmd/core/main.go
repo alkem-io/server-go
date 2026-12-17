@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/99designs/gqlgen/graphql/playground"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -148,6 +149,7 @@ type routerDeps struct {
 	rdb          *goredis.Client
 	sessionCfg   *middleware.SessionConfig
 	private      http.Handler
+	auth         middleware.AuthConfig
 	ics          http.Handler
 	kratosLogin  http.Handler
 	offers       http.Handler
@@ -169,7 +171,16 @@ func buildRouter(ctx context.Context, d routerDeps) (chi.Router, error) {
 	// Internal routes are served only on the internal listener; the public mux answers 404 for them.
 	r.HandleFunc("/internal/*", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "not_found", http.StatusNotFound) })
 	boundary := entryCORS(d.cfg.Identity)
-	r.With(boundary).Handle("/api/private/graphql", d.private)
+	const privateGraphQL = "/api/private/graphql"
+	r.With(boundary).Handle(privateGraphQL, d.private)
+	graphiql := playground.Handler("Alkemio GraphiQL", privateGraphQL)
+	r.With(boundary).Method(http.MethodGet, "/api/private/graphiql", middleware.Auth(d.auth, d.logger, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !app.ActorFrom(req.Context()).Authentication.Authenticated {
+			http.Error(w, "Sign in to use GraphiQL.", http.StatusUnauthorized)
+			return
+		}
+		graphiql(w, req)
+	})))
 	// The stripped public mount must never become the private GraphQL surface.
 	r.With(boundary).Handle("/graphql", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("X-Forwarded-Prefix") == "/api/public" {
@@ -548,7 +559,7 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 	deps := routerDeps{
 		cfg: cfg, pool: pool, rdb: rdb,
 		sessionCfg: sessionCfg,
-		private:    private, logger: logger,
+		private:    private, auth: authCfg, logger: logger,
 		ics:          middleware.Auth(authCfg, logger, httpadapter.CalendarICS(svc.Boot, logger)),
 		kratosLogin:  kratosLogin,
 		offers:       httpadapter.OfferExchangeHandler(svc.Offers, authCfg, logger),
