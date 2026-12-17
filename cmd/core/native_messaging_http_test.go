@@ -367,11 +367,12 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 	require.Nil(t, convMatrixMetadata(t, router, nil).Viewer.Matrix)
 	versions := request(t, "GET", "/versions", "", nil, http.StatusOK)
 	require.JSONEq(t, `{"org.matrix.simplified_msc3575":true}`, string(versions["unstable_features"]))
+	// The instance header is no longer read: a web request without one is served like any other.
 	noInstance := newRequest("GET", "/v3/sync", "", memberCookie)
 	noInstance.Header.Del("X-Alkemio-Client-Instance")
-	refused := httptest.NewRecorder()
-	router.ServeHTTP(refused, noInstance)
-	require.Equal(t, http.StatusBadRequest, refused.Code)
+	served := httptest.NewRecorder()
+	router.ServeHTTP(served, noInstance)
+	require.Equal(t, http.StatusOK, served.Code, served.Body.String())
 
 	request(t, "GET", "/v3/sync", "", nil, 401)
 	request(t, "GET", "/v3/sync?timeout=-1", "", memberCookie, 400)

@@ -63,7 +63,8 @@ func (g *Gateway) Admit(next http.Handler, allowAnonymous bool) http.Handler {
 }
 
 // ReleaseInstance answers the release web clients send when a tab closes. The server keeps no per-instance
-// state, so there is nothing to release; the route stays so those clients keep getting 204.
+// state and reads no instance header, so there is nothing to release or check; the route stays so those
+// clients keep getting 204.
 func (g *Gateway) ReleaseInstance(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !g.allowPlatformOrigin(w, r) {
@@ -105,9 +106,8 @@ func (g *Gateway) platformEntry(w http.ResponseWriter, r *http.Request, next htt
 	if !g.allowPlatformOrigin(w, r) {
 		return
 	}
-	SessionInstanceBoundary(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		instance, _ := ClientInstanceFrom(r.Context())
-		g.platform.serveResolved(r.Context(), w, r, next, resolved, instance, peek)
+	webClientBoundary(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.platform.serveResolved(r.Context(), w, r, next, resolved, peek)
 	})).ServeHTTP(w, r)
 }
 

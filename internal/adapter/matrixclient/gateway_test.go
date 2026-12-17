@@ -33,7 +33,8 @@ func TestGatewayAnswersInstanceReleaseWithoutTouchingTheSession(t *testing.T) {
 	}{
 		{"signed in", origin, instance.String(), app.SessionValid, http.StatusNoContent},
 		{"foreign origin", "https://element.test", instance.String(), app.SessionValid, http.StatusForbidden},
-		{"malformed tab", origin, "invalid", app.SessionValid, http.StatusBadRequest},
+		{"malformed tab", origin, "invalid", app.SessionValid, http.StatusNoContent},
+		{"no tab", origin, "", app.SessionValid, http.StatusNoContent},
 		{"signed out", origin, instance.String(), app.SessionAbsent, http.StatusNoContent},
 		{"expired cookie", origin, instance.String(), app.SessionInvalid, http.StatusNoContent},
 		{"unavailable", origin, instance.String(), app.SessionUnavailable, http.StatusNoContent},
@@ -46,17 +47,17 @@ func TestGatewayAnswersInstanceReleaseWithoutTouchingTheSession(t *testing.T) {
 			gateway, err := NewGateway(&SessionAuth{Resolver: resolver, Devices: devices, Logger: zap.NewNop()}, nil, origin)
 			require.NoError(t, err)
 			router := chi.NewRouter()
-			router.With(SessionInstanceBoundary).Delete(endpoint, gateway.ReleaseInstance)
+			router.Delete(endpoint, gateway.ReleaseInstance)
 			request := httptest.NewRequest(http.MethodDelete, endpoint, nil)
 			request.Header.Set("Origin", tc.origin)
 			request.Header.Set("X-Alkemio-Client", "web")
-			request.Header.Set("X-Alkemio-Client-Instance", tc.header)
+			if tc.header != "" {
+				request.Header.Set("X-Alkemio-Client-Instance", tc.header)
+			}
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
 			require.Equal(t, tc.want, response.Code, response.Body.String())
-			if tc.want != http.StatusBadRequest {
-				require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
-			}
+			require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
 			require.Zero(t, devices.calls, "release admits nothing")
 			require.Zero(t, resolver.calls, "release reads no session")
 			require.Empty(t, resolver.renew)
@@ -77,7 +78,7 @@ func TestGatewayUsesOneAdmissionForPlatformAndBearerOnTheSameURL(t *testing.T) {
 		{"bearer without platform", app.SessionAbsent, false, true, "https://app.element.io", http.StatusOK},
 		{"web marker cannot select platform authentication", app.SessionInvalid, true, true, "https://platform.test", http.StatusOK},
 		{"platform origin refused", app.SessionValid, true, true, "https://app.element.io", http.StatusForbidden},
-		{"platform tab marker required", app.SessionValid, false, true, "https://platform.test", http.StatusBadRequest},
+		{"platform web marker required", app.SessionValid, false, true, "https://platform.test", http.StatusForbidden},
 		{"no credential", app.SessionAbsent, false, false, "", http.StatusUnauthorized},
 		{"session store down", app.SessionUnavailable, true, true, "", http.StatusServiceUnavailable},
 		{"invalid resolver state", app.SessionState(255), true, true, "", http.StatusInternalServerError},
@@ -133,7 +134,6 @@ func TestGatewayUsesOneAdmissionForPlatformAndBearerOnTheSameURL(t *testing.T) {
 			}
 			if tc.marker {
 				req.Header.Set("X-Alkemio-Client", "web")
-				req.Header.Set("X-Alkemio-Client-Instance", uuid.NewString())
 			}
 			if tc.bearer {
 				req.Header.Set("Authorization", "Bearer device-token")

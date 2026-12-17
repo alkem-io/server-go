@@ -313,16 +313,16 @@ A request is admitted through exactly one of three paths (`internal/adapter/matr
 
 | Path | Credential | Conditions |
 |---|---|---|
-| Platform session | the platform session cookie | header `X-Alkemio-Client: web`; header `X-Alkemio-Client-Instance` with a canonical UUID; `Origin`, when present, equal to the platform origin |
+| Platform session | the platform session cookie | exactly one header `X-Alkemio-Client: web`; `Origin`, when present, equal to the platform origin |
 | Bearer | `Authorization: Bearer <token>` or `access_token` query parameter | the token is introspected at the OAuth provider on every request, and the device grant it belongs to must be live |
-| Anonymous peek | no session cookie and no token, with the same two `X-Alkemio-*` headers | read-only routes only |
+| Anonymous peek | no session cookie and no token, with the same `X-Alkemio-Client: web` header | read-only routes only |
 
 Rules that apply across the paths:
 
 - A valid platform session takes precedence; a bearer token is considered only when no valid session is present.
 - A presented but invalid session, a session awaiting its second factor, or an unknown token is refused with `M_UNKNOWN_TOKEN`. It is never downgraded to anonymous.
 - If session or token verification cannot be performed, the answer is a retryable `503`, not a denial and not an admission.
-- On the session path, all tabs of one platform session share one device ID. Each tab still sends its instance UUID, which must be well formed, but the server neither counts nor stores instances: any number of tabs or app launches is admitted. `DELETE /api/auth/matrix/instance` answers `204` for the platform origin and does nothing else; it remains for the clients that send it when a tab closes.
+- On the session path, all tabs of one platform session share one device ID, derived from the session. Web clients still send `X-Alkemio-Client-Instance`; the server neither reads, counts nor stores it, and it stays in the CORS allowed headers so their preflight passes. `DELETE /api/auth/matrix/instance` answers `204` for the platform origin (`403` for any other) and does nothing else; it remains until the web client stops calling it when a tab closes.
 - On the bearer path, the token must belong to a declared OAuth client and to one device grant. Each (actor, device) pair holds one grant with a declared lifecycle; `POST /v3/logout` revokes it.
 - Media requests must carry credentials in the `Authorization` header; an `access_token` query parameter is refused there, because the query string is forwarded to the file service.
 - Cross-origin rules differ by path: session requests allow only the platform origin with credentials; bearer requests allow any origin without credentials.
