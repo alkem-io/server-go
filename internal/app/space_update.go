@@ -93,6 +93,17 @@ func checkSubspaceHandle(handle *string, changingSubspace bool) error {
 	return nil
 }
 
+// renameDemands asks what the handle edit asks of the caller: nothing for the stored handle, which is no rename and
+// is left out of the write.
+func renameDemands(ctx context.Context, repo SpaceWriteRepository, id uuid.UUID, update *SpaceUpdate) (required []string, changingSubspace bool, err error) {
+	required, changingSubspace, changing, err := repo.SpaceHandleChange(ctx, id, *update.Handle)
+	if err != nil || !changing {
+		update.Handle = nil
+		return nil, false, err
+	}
+	return required, changingSubspace, nil
+}
+
 // UpdateSpace edits a space under UPDATE (legacy updateSpace/updateSpaceSettings); a handle also needs the type's
 // handle_rename_requires (UPDATE_NAMEID), each attribute its declared write privilege. A display-name change renames
 // the space's content rooms in the same transaction (in the adapter).
@@ -128,7 +139,7 @@ func (s *SpaceWriteService) UpdateSpace(ctx context.Context, in UpdateSpaceInput
 		var changingSubspace bool
 		if in.Handle != nil {
 			var required []string
-			required, changingSubspace, err = repo.SpaceHandleChange(ctx, in.ID, *in.Handle)
+			required, changingSubspace, err = renameDemands(ctx, repo, in.ID, &update)
 			if err != nil {
 				return err
 			}

@@ -92,9 +92,9 @@ func (r spaceWrites) BindTemplateDefault(ctx context.Context, owner uuid.UUID, s
 	return mapErr(r.q.BindTemplateDefault(ctx, sqlc.BindTemplateDefaultParams{Owner: owner, Slot: slot, Template: *template}))
 }
 
-func (r spaceWrites) SpaceHandleChange(ctx context.Context, id uuid.UUID, handle string) ([]string, bool, error) {
+func (r spaceWrites) SpaceHandleChange(ctx context.Context, id uuid.UUID, handle string) ([]string, bool, bool, error) {
 	row, err := r.q.SpaceHandleChange(ctx, sqlc.SpaceHandleChangeParams{ID: id, Handle: handle})
-	return row.Privileges, row.ChangingSubspace, mapErr(err)
+	return row.Privileges, row.ChangingSubspace, row.Changing, mapErr(err)
 }
 
 // Update writes a validated space edit; the settings split back into fact rows and core.space_settings here, the one

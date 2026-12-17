@@ -555,3 +555,20 @@ func TestUpdateSpaceHandleOnATemplateIsRefusedOverHTTP(t *testing.T) {
 	const rename = `mutation($id:UUID!){updateSpace(id:$id,handle:"template-handle"){id}}`
 	f.refused(t, f.do(t, f.admin, rename, map[string]any{"id": f.template}), "NOT_FOUND")
 }
+
+// Resending the stored handle is no rename, so it asks for no rename privilege.
+func TestUpdateSpaceResentHandleNeedsNoRenamePrivilegeOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newSpaceWritesFixture(t)
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO criterion(id,subject_match,mode,resource,view) VALUES(700000,'identity','exact',$1,'direct')`, f.stranger)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(t.Context(), `INSERT INTO grant_rule(id,target_id,criterion,privilege,cascade) VALUES(700000,$1,700000,'READ',false),(700001,$1,700000,'UPDATE',false)`, f.first)
+	require.NoError(t, err)
+	const edit = `mutation($id:UUID!,$handle:String,$about:UpdateAboutInput){updateSpace(id:$id,handle:$handle,about:$about){id}}`
+	in := map[string]any{"id": f.first, "about": map[string]any{"displayName": "Edited by an updater"},
+		"handle": f.value(t, `SELECT handle FROM entity WHERE id=$1`, f.first)}
+	require.Empty(t, f.do(t, f.stranger, edit, in).Errors)
+	require.Equal(t, "Edited by an updater", f.value(t, `SELECT display_name FROM profile WHERE entity_id=$1`, f.first))
+	in["handle"] = "another-handle"
+	f.refused(t, f.do(t, f.stranger, edit, in), "FORBIDDEN")
+}
