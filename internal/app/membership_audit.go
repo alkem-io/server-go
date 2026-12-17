@@ -31,7 +31,7 @@ func recordAnswer(ctx context.Context, tx MembershipTx, plan *respondPlan) error
 	if request.ResourceType != "organization" || (request.Actor == nil && (request.Kind != "platform_invitation" || plan.step.Event != "CANCEL")) {
 		return nil
 	}
-	answer := map[string]any{"event": plan.step.Event, "state": plan.step.To}
+	answer := map[string]any{"event": plan.step.Event, "state": plan.settledState()}
 	verb := strings.ToLower(plan.step.Event)
 	role, err := tx.Audit().AuthorisingRole(ctx, request.Actor, organizationRequestOwners...)
 	if err != nil {

@@ -90,6 +90,16 @@ type respondPlan struct {
 	handler     kind.MembershipHandler
 }
 
+// settledState is the state the response leaves the request in: an intermediate state's declared completion, otherwise the step's own.
+func (p *respondPlan) settledState() string {
+	if p.handler != nil && p.step.To == p.handler.State() {
+		if done, ok := requestTransition(p.transitions, p.step.To, p.handler.Completion()); ok {
+			return done.To
+		}
+	}
+	return p.step.To
+}
+
 func planResponse(ctx context.Context, tx MembershipTx, id uuid.UUID, event, expectedKind string) (*respondPlan, error) {
 	request, err := tx.Request(ctx, id)
 	if err != nil {
