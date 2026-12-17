@@ -3131,3 +3131,73 @@ VALUES($1,platform_id(),'content-full-access'),($2,platform_id(),'resource-admin
 	}
 	testkit.AssertBudget(t, operation, "publisher correction", samples)
 }
+
+func TestFormPresentationLengthLimitsOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	questions := []any{map[string]any{"id": uuid.New(), "prompt": "Why?", "type": "short_text"}}
+	const name = "Form presentation limit"
+	call := func(query string, in map[string]any) fileAnswer {
+		t.Helper()
+		var result fileAnswer
+		response := f.graphql(t, t.Context(), f.admin, query, in)
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		return result
+	}
+	create := func(title, description string) fileAnswer {
+		t.Helper()
+		blueprint := postControlsBlueprint("form", name, map[string]any{
+			"response_defaults": map[string]any{"title": title, "description": description, "questions": questions},
+			"response_policy":   map[string]any{"read": "all"},
+		}, nil)
+		return call(postControlsCreateMutation, map[string]any{"in": map[string]any{"parent": f.space, "blueprint": blueprint}})
+	}
+	title, description := strings.Repeat("é", 512), strings.Repeat("é", 2048)
+	over := []struct{ title, description, guidance string }{
+		{title + "x", description, "title may have at most 512 characters"},
+		{title, description + "x", "description may have at most 2048 characters"},
+	}
+	refused := func(answer fileAnswer, guidance string) {
+		t.Helper()
+		require.Equal(t, []string{"VALIDATION"}, answer.codes())
+		require.Contains(t, answer.Errors[0].Message, guidance)
+	}
+	for _, values := range over {
+		refused(create(values.title, values.description), values.guidance)
+	}
+	var count int
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM profile WHERE display_name=$1`, name).Scan(&count))
+	require.Zero(t, count)
+	created := create(title, description)
+	require.Empty(t, created.Errors)
+	var data struct {
+		CreatePost struct{ Node struct{ ID uuid.UUID } }
+	}
+	require.NoError(t, json.Unmarshal(created.Data, &data))
+	form := data.CreatePost.Node.ID
+
+	const edit = `mutation($id:UUID!,$defaults:JSON,$about:UpdateAboutInput){updatePost(id:$id,responseDefaults:$defaults,about:$about){node{id}}}`
+	update := func(title, description, name string) fileAnswer {
+		t.Helper()
+		return call(edit, map[string]any{"id": form, "about": map[string]any{"displayName": name},
+			"defaults": map[string]any{"title": title, "description": description, "questions": questions}})
+	}
+	require.Empty(t, update(title, description, "Edited form").Errors)
+	for _, values := range over {
+		refused(update(values.title, values.description, "Refused form"), values.guidance)
+	}
+	var storedTitle, storedDescription, storedName string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT p.response_defaults->>'title',p.response_defaults->>'description',profile.display_name
+ FROM post p JOIN profile ON profile.entity_id=p.id WHERE p.id=$1`, form).
+		Scan(&storedTitle, &storedDescription, &storedName))
+	require.Equal(t, "Edited form", storedName)
+	require.Equal(t, title, storedTitle)
+	require.Equal(t, description, storedDescription)
+
+	_, err := f.pool.Exec(t.Context(), `UPDATE post SET response_defaults=jsonb_set(response_defaults,'{title}',to_jsonb($2::text)) WHERE id=$1`, form, title+"x")
+	require.NoError(t, err)
+	require.Empty(t, f.call(t, f.admin, edit, map[string]any{"id": form, "about": map[string]any{"displayName": "Edited legacy form"}}, &map[string]any{}))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT response_defaults->>'title' FROM post WHERE id=$1`, form).Scan(&storedTitle))
+	require.Equal(t, title+"x", storedTitle)
+}

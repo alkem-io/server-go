@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -291,6 +292,25 @@ func TestCreateSubspaceOverHTTP(t *testing.T) {
 		}
 	}
 	require.Equal(t, -3, f.count(t, `SELECT sort_order FROM space WHERE id=$1`, siblings[2]))
+}
+
+func TestCreateSubspaceHandleLengthOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newCreateSpaceFixture(t)
+	const count = `SELECT count(*) FROM entity WHERE parent_id=$1 AND entity_type='space'`
+	before := f.count(t, count, f.eco1)
+	in := map[string]any{"parent": f.eco1, "blueprint": blueprint("Subspace handle limit", nil)}
+	for _, handle := range []string{"dd", strings.Repeat("a", 29)} {
+		in["handle"] = handle
+		f.refused(t, f.member, in, "VALIDATION")
+		require.Equal(t, before, f.count(t, count, f.eco1))
+	}
+	for _, handle := range []string{"ddd", strings.Repeat("b", 28)} {
+		in["handle"] = handle
+		created := f.create(t, f.member, in)
+		require.Empty(t, created.Errors)
+		require.Equal(t, handle, created.Data.CreateSpace.Node.Handle)
+	}
 }
 
 func TestCreateSubspaceUsesDefaultSidebarWhenTemplateOmitsIt(t *testing.T) {

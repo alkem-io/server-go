@@ -45,7 +45,7 @@ type SpaceWriteRepository interface {
 	SetSortOrders(ctx context.Context, ids []uuid.UUID, orders []int32) error
 	TemplateSlot(ctx context.Context, owner uuid.UUID, slot string, stage *uuid.UUID) (TemplateSlotRule, error)
 	BindTemplateDefault(ctx context.Context, owner uuid.UUID, slot string, stage, template *uuid.UUID) error
-	HandleRenameRequires(ctx context.Context, id uuid.UUID) ([]string, error)
+	SpaceHandleChange(ctx context.Context, id uuid.UUID, handle string) (required []string, changingSubspace bool, err error)
 	// SetAudience writes a space's privacy fact for the audience; a target that is not a space is not found.
 	SetAudience(ctx context.Context, id uuid.UUID, audience string) error
 	Update(ctx context.Context, id uuid.UUID, update SpaceUpdate) ([]kind.OutboxEvent, error)

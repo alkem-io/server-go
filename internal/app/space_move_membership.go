@@ -3,8 +3,11 @@ package app
 import (
 	"context"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
+
+	"github.com/alkem-io/server-go/internal/domain"
 )
 
 type SpaceMoveRoleHolder struct {
@@ -18,6 +21,9 @@ type SpaceMoveRequest struct {
 }
 
 func moveSpaceMembership(ctx context.Context, tx Transaction, id uuid.UUID, placement SpaceMovePlacement, promoting, autoInvite bool, message *string) error {
+	if message != nil && utf8.RuneCountInString(*message) > 500 {
+		return &ValidationError{Message: "the invitation message may have at most 500 characters", Cause: domain.ErrInvalid}
+	}
 	crossRoot := !promoting && placement.SourceRoot != placement.DestinationRoot
 	demoting := placement.NewDepth > placement.OldDepth
 	if !crossRoot && placement.NewDepth == placement.OldDepth {

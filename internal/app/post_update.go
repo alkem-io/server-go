@@ -273,7 +273,7 @@ func (s *PostService) normalizeEdit(ctx context.Context, tx Transaction, state *
 		}
 		input.StoredDefaults, err = kind.NormalizePostResponseDefaults(s.Schemas, state.Kind, raw)
 		if err != nil {
-			return invalidCarrier("response defaults", err)
+			return invalidResponseDefaults(err)
 		}
 	}
 	return nil

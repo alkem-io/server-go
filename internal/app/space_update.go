@@ -85,6 +85,13 @@ type SpaceUpdate struct {
 	Core    json.RawMessage
 }
 
+func checkSubspaceHandle(handle *string, changingSubspace bool) error {
+	if changingSubspace && handle != nil && (len(*handle) < 3 || len(*handle) > 28) {
+		return &ValidationError{Message: "a subspace handle must have 3 to 28 characters", Cause: domain.ErrInvalid}
+	}
+	return nil
+}
+
 // UpdateSpace edits a space under UPDATE (legacy updateSpace/updateSpaceSettings); a handle also needs the type's
 // handle_rename_requires (UPDATE_NAMEID), each attribute its declared write privilege. A display-name change renames
 // the space's content rooms in the same transaction (in the adapter).
@@ -117,14 +124,19 @@ func (s *SpaceWriteService) UpdateSpace(ctx context.Context, in UpdateSpaceInput
 			return err
 		}
 		privileges := append([]string{privilegeUpdate}, declared...)
+		var changingSubspace bool
 		if in.Handle != nil {
-			required, err := repo.HandleRenameRequires(ctx, in.ID)
+			var required []string
+			required, changingSubspace, err = repo.SpaceHandleChange(ctx, in.ID, *in.Handle)
 			if err != nil {
 				return err
 			}
 			privileges = append(privileges, required...)
 		}
 		if err := requireDemands(ctx, repo, in.ID, privileges...); err != nil {
+			return err
+		}
+		if err := checkSubspaceHandle(in.Handle, changingSubspace); err != nil {
 			return err
 		}
 		if settings != nil {
