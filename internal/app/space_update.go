@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -186,26 +185,16 @@ func (u *SpaceUpdate) settings(ctx context.Context, tx Transaction, owner uuid.U
 	}
 	core := maps.Clone(settings.Core)
 	if sidebar := core["subspace_sidebar"]; sidebar != nil {
-		stages := tx.Stages()
-		set, err := stages.StageSet(ctx, &owner, nil)
-		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		// the key may leave the patch below, so it is validated here
+		if _, err := schemas.NormalizePatch("core", "space_settings", fmt.Appendf(nil, `{"subspace_sidebar":%s}`, sidebar)); err != nil {
+			return fmt.Errorf("settings: %w: %w", domain.ErrInvalid, err)
+		}
+		patched, err := tx.Stages().PatchFirstSubspaceStage(ctx, owner, fmt.Appendf(nil, `{"sidebar":%s}`, sidebar))
+		if err != nil {
 			return err
 		}
-		if err == nil && set.Subspace {
-			phases, err := stages.Choices(ctx, set.ID)
-			if err != nil {
-				return err
-			}
-			if len(phases) > 0 {
-				// the key leaves the patch below, so it is validated here
-				if _, err := schemas.NormalizePatch("core", "space_settings", fmt.Appendf(nil, `{"subspace_sidebar":%s}`, sidebar)); err != nil {
-					return fmt.Errorf("settings: %w: %w", domain.ErrInvalid, err)
-				}
-				delete(core, "subspace_sidebar")
-				if err := stages.PatchStage(ctx, phases[0].ID, nil, nil, fmt.Appendf(nil, `{"sidebar":%s}`, sidebar)); err != nil {
-					return err
-				}
-			}
+		if patched {
+			delete(core, "subspace_sidebar")
 		}
 	}
 	raw, err := json.Marshal(core)

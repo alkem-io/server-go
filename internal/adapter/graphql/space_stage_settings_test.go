@@ -1,6 +1,7 @@
 package graphql_test
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -251,4 +252,35 @@ func sidebarPhases(t *testing.T, f *spaceWritesFixture, owner uuid.UUID) (uuid.U
  ('First phase',0,'{"visible":true}'),('Later phase',1,'{"visible":false}')) p(value,rank,settings)
  RETURNING id,sort_order) SELECT array_agg(id ORDER BY sort_order) FROM phases`, owner).Scan(&ids))
 	return ids[0], ids[1]
+}
+
+// A direct sidebar edit patches the first phase of a subspace's own stage set in one statement, and writes nothing for a
+// space that is no subspace.
+func TestPatchFirstSubspaceStagePicksTheFirstPhaseInTheStatement(t *testing.T) {
+	t.Parallel()
+	f := newSpaceWritesFixture(t)
+	first, later := sidebarPhases(t, f, f.first)
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.subAdmin, Effective: f.subAdmin})
+	patch := func(owner uuid.UUID) (patched bool) {
+		t.Helper()
+		require.NoError(t, f.store.WithTx(ctx, func(ctx context.Context, tx app.Transaction) (err error) {
+			patched, err = tx.Stages().PatchFirstSubspaceStage(ctx, owner, json.RawMessage(`{"sidebar":["intent"]}`))
+			return err
+		}))
+		return patched
+	}
+	sidebar := func(id uuid.UUID) (value string) {
+		t.Helper()
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT COALESCE(settings->>'sidebar','none') FROM choice WHERE id=$1`, id).Scan(&value))
+		return value
+	}
+	require.True(t, patch(f.first))
+	require.Equal(t, `["intent"]`, sidebar(first))
+	require.Equal(t, "none", sidebar(later))
+	_, err := f.pool.Exec(t.Context(), `UPDATE choice SET sort_order=sort_order*-1 WHERE id IN ($1,$2)`, first, later)
+	require.NoError(t, err)
+	require.True(t, patch(f.first))
+	require.Equal(t, `["intent"]`, sidebar(later), "the phase that is first now takes it")
+	require.False(t, patch(f.space), "a top-level space has no subspace stage to patch")
+	require.False(t, patch(f.second), "a subspace with no phases has none either")
 }

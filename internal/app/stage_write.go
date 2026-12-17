@@ -103,6 +103,9 @@ type StageWriteRepository interface {
 	UpdateChoice(ctx context.Context, choice ChoiceWriteValue) error
 	VacateChoiceValues(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error
 	PatchStage(ctx context.Context, id uuid.UUID, name, description *string, settings json.RawMessage) error
+	// PatchFirstSubspaceStage patches the first phase of a subspace's own stage set in one statement, reporting whether
+	// there was one.
+	PatchFirstSubspaceStage(ctx context.Context, owner uuid.UUID, settings json.RawMessage) (bool, error)
 	DeleteChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error
 	ReorderChoices(ctx context.Context, set uuid.UUID, ids, sidebarSources []uuid.UUID) error
 	Reflow(ctx context.Context, source, destination uuid.UUID) ([]uuid.UUID, error)
