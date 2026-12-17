@@ -373,6 +373,7 @@ type Config struct {
 	VisualConstraints     []VisualConstraint     `json:"visualConstraints"`
 	Links                 []ConfigLink           `json:"links"`
 	IframeAllowlist       []string               `json:"iframeAllowlist"`
+	Logo                  string                 `json:"logo"`
 	Geo                   *ConfigGeo             `json:"geo,omitempty"`
 	VapidPublicKey        *string                `json:"vapidPublicKey,omitempty"`
 	Versions              *ConfigVersions        `json:"versions,omitempty"`
