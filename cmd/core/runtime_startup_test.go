@@ -163,6 +163,7 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 		}
 	})
 	client := &http.Client{Timeout: time.Second}
+	// Boot checks the schema, runs the seed and connects the broker before serving; a busy CI runner needed over 5 s.
 	require.Eventually(t, func() bool {
 		response, err := client.Get(address + "/healthz")
 		if err != nil {
@@ -170,7 +171,7 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 		}
 		defer func() { _ = response.Body.Close() }()
 		return response.StatusCode == http.StatusOK
-	}, 5*time.Second, 20*time.Millisecond)
+	}, 30*time.Second, 20*time.Millisecond)
 	if revocation {
 		assertCoreCredentialRevocation(t, owner, capture, address, internal, issuer, admin)
 		return
