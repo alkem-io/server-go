@@ -95,3 +95,28 @@ func TestServiceProfileMarkerOverHTTP(t *testing.T) {
 	require.JSONEq(t, `false`, string(marker()))
 	require.Equal(t, 2, changes(member), "clearing it returns the user to search")
 }
+
+// An update naming the service-profile marker twice is refused before anything is written, so no second, unaudited copy
+// lands beside the audited one (#304).
+func TestServiceProfileMarkerNamedTwiceOverHTTP(t *testing.T) {
+	t.Parallel()
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	ctx := t.Context()
+	rolesAdmin := f.outsider
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'roles-admin')`, rolesAdmin)
+	require.NoError(t, err)
+	var before string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT display_name FROM profile WHERE entity_id=$1`, rolesAdmin).Scan(&before))
+	var data any
+	require.Equal(t, []string{"VALIDATION"}, f.call(t, rolesAdmin, `mutation($user:UUID!){updateActor(id:$user,about:{displayName:"Twice",
+ facets:[{namespace:"core",name:"service_profile",value:true},{namespace:"core",name:"service_profile",value:false}]}){id}}`,
+		map[string]any{"user": rolesAdmin}, &data))
+	var marker json.RawMessage
+	var name string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (SELECT a.value FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+ WHERE a.entity_id=$1 AND t.namespace='core' AND t.name='service_profile'),(SELECT display_name FROM profile WHERE entity_id=$1)`,
+		rolesAdmin).Scan(&marker, &name))
+	require.Nil(t, marker)
+	require.Equal(t, before, name)
+}

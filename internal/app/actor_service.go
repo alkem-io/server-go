@@ -103,7 +103,10 @@ type ActorService struct {
 // nothing of the actor, beside other changes it is written with them, in one transaction, once they are admitted
 // (legacy user.resolver.mutations.ts:41-95).
 func (s *ActorService) UpdateActor(ctx context.Context, in UpdateActorInput) error {
-	marker, alone := takeMarker(&in)
+	marker, alone, err := takeMarker(&in)
+	if err != nil {
+		return err
+	}
 	if alone {
 		_, err := s.Settings.SetSetting(ctx, in.ID, "core", "service_profile", marker)
 		return err
@@ -147,17 +150,22 @@ func (s *ActorService) UpdateActor(ctx context.Context, in UpdateActorInput) err
 	return s.Repo.UpdateActor(ctx, in)
 }
 
-// takeMarker removes the service-profile marker facet from an update, reporting whether it was the only change.
-func takeMarker(in *UpdateActorInput) (json.RawMessage, bool) {
-	i := slices.IndexFunc(in.Facets, func(a AttributeInput) bool { return a.Namespace == "core" && a.Name == "service_profile" })
+// takeMarker removes the service-profile marker facet from an update, reporting whether it was the only change. A second
+// marker facet is refused: it would otherwise be written as a plain facet beside the audited one.
+func takeMarker(in *UpdateActorInput) (json.RawMessage, bool, error) {
+	marker := func(a AttributeInput) bool { return a.Namespace == "core" && a.Name == "service_profile" }
+	i := slices.IndexFunc(in.Facets, marker)
 	if i < 0 {
-		return nil, false
+		return nil, false, nil
 	}
 	value := in.Facets[i].Value
 	in.Facets = slices.Delete(slices.Clone(in.Facets), i, i+1)
+	if slices.ContainsFunc(in.Facets, marker) {
+		return nil, false, &ValidationError{Message: "the service-profile marker is given more than once", Cause: domain.ErrInvalid}
+	}
 	p := in.Profile
 	return value, (p == nil || p.DisplayName == nil && p.Tagline == nil && p.Description == nil && p.Location == nil) &&
-		in.Handle == nil && in.Tags == nil && len(in.Fields) == 0 && len(in.Facets) == 0
+		in.Handle == nil && in.Tags == nil && len(in.Fields) == 0 && len(in.Facets) == 0, nil
 }
 
 // SetLabels replaces an entity's values for one choice set (tags/skills/keywords
