@@ -658,7 +658,7 @@ func postStageChoice(stages []ChoiceWriteValue, selected *uuid.UUID) *ChoiceWrit
 
 func admitResponse(ctx context.Context, r PostCreationRepository, parentID uuid.UUID, parent *PostCreationParent,
 	child, acknowledged string, author uuid.UUID, moving bool) error {
-	if parent.ResponseKind != child || child == "task" && !kind.PostOwnsColumns(parent.Kind) {
+	if parent.AuthoringScope != nil || parent.ResponseKind != child || child == "task" && !kind.PostOwnsColumns(parent.Kind) {
 		return domain.ErrInvalid
 	}
 	var policy struct {
