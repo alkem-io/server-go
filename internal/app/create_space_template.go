@@ -407,6 +407,9 @@ func (body *SpaceBody) preparePhaseSidebars(subspace bool) error {
 			first = sidebar
 		}
 	}
+	if first == nil {
+		return nil
+	}
 	var settings map[string]json.RawMessage
 	if err := json.Unmarshal(body.Settings, &settings); err != nil {
 		return err
