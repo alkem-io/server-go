@@ -268,7 +268,12 @@ SELECT agent_id,on_behalf_of,body,persona,config,engine,knowledge_entity_id,exte
    UNION ALL
    SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at FROM message m WHERE NOT input.conversation AND m.id=input.chain AND m.scope_id=input.room
    UNION ALL
-   SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at FROM message m WHERE NOT input.conversation AND m.reply_root_id=input.chain AND m.scope_id=input.room
+   -- A comment chain reads the same kind of window over its own replies, through the root/timestamp index.
+   SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at FROM (
+    SELECT m.id, m.scope_id, m.tx, m.origin_server_ts, m.kind, m.kind_id, m.sender_id, m.owner_actor_id, m.state_key, m.relation_id, m.relation_kind, m.reply_root_id, m.media_file_id, m.media_locator_id, m.payload, m.dedupe_key, m.request_hash, m.created_at FROM message m
+    WHERE NOT input.conversation AND m.reply_root_id=input.chain AND m.scope_id=input.room AND m.origin_server_ts<input.question_ts
+    ORDER BY m.origin_server_ts DESC LIMIT 2000
+   ) m
   ) m JOIN entity sender ON sender.id=m.sender_id
   LEFT JOIN parked_actor parked ON parked.id=sender.id AND sender.entity_type='parked_actor'
   CROSS JOIN LATERAL (
@@ -295,6 +300,10 @@ LEFT JOIN LATERAL (
    AND (m.relation_kind IS NULL OR m.relation_kind='reply')
    AND m.kind_id IN (SELECT id FROM attribute_type WHERE namespace='native' AND kind='message' AND name IN ('text','media'))
    AND NOT removed.redacted AND length(trim((CASE WHEN NOT removed.redacted THEN COALESCE(edit.payload, m.payload) END)::jsonb->>'body'))>0
+   -- An attachment's body is its file name unless a separate file name is stored beside it, the rule the activity
+   -- card applies: only a body that differs from that file name is a caption, and only a caption is a turn.
+   AND (m.payload->>'media_type' IS NULL OR (m.payload->>'filename' IS NOT NULL
+        AND (CASE WHEN NOT removed.redacted THEN COALESCE(edit.payload, m.payload) END)::jsonb->>'body' IS DISTINCT FROM m.payload->>'filename'))
    -- Keep human text intact and omit the reserved service notice before counting turns.
    AND (COALESCE(parked.parked_from,sender.entity_type)<>'virtual_contributor'
         OR m.payload->>'body' IS DISTINCT FROM $1::text)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
@@ -77,12 +78,12 @@ func TestVCInvocationConfigurationAndHistory(t *testing.T) {
 	require.Equal(t, "asst_retired", retired.External.AssistantID)
 }
 
-func TestVCInvocationSparseChainCandidateWork(t *testing.T) {
-	pool := testkit.RegistryDatabase(t)
+// vcCommentChain makes a post's comments room with a contributor that may reply there, and the root of one chain.
+func vcCommentChain(t *testing.T, pool *pgxpool.Pool) (room, author, account, agent, root uuid.UUID) {
+	t.Helper()
 	ctx := t.Context()
-	room, author, _ := modelRoom(t, pool)
+	room, author, _ = modelRoom(t, pool)
 	owner, account := modelUser(t, pool)
-	var agent uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `SELECT (create_agent_graph($1,NULL,'Chain contributor','generic','{}','none',p_created_by=>$2)->>'agent_id')::uuid`, account, owner).Scan(&agent))
 	_, err := pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) SELECT $1,parent_id,'member' FROM entity WHERE id=$2`, agent, room)
 	require.NoError(t, err)
@@ -98,14 +99,16 @@ func TestVCInvocationSparseChainCandidateWork(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO room(id,kind)
  VALUES(create_entity_with_profile('room',$1,NULL,'Comments',p_created_by=>$2),'comments') RETURNING id`, post, author).Scan(&room))
-	root, err := writeModelMessage(pool, modelMessageWrite{actor: author, scope: room, kind: "text", txn: "root", body: `{"body":"Selected root"}`})
+	root, err = writeModelMessage(pool, modelMessageWrite{actor: author, scope: room, kind: "text", txn: "root", body: `{"body":"Selected root"}`})
 	require.NoError(t, err)
-	// The selected chain stays sparse while unrelated chains fill the same room.
-	_, err = pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
- SELECT $1,g+1,t.id,$2,'{"body":"Unrelated chain"}' FROM generate_series(1,20000) g
- CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.name='text'`, room, author)
-	require.NoError(t, err)
-	question, err := writeModelMessage(pool, modelMessageWrite{actor: author, scope: room, kind: "text", txn: "question", root: &root, body: `{"body":"Follow up"}`})
+	return room, author, account, agent, root
+}
+
+// vcChainMessageWork asks a follow-up on the chain and returns the message rows its history read examines.
+func vcChainMessageWork(t *testing.T, pool *pgxpool.Pool, room, author, account, agent, root uuid.UUID, txn string) (float64, bool) {
+	t.Helper()
+	ctx := t.Context()
+	question, err := writeModelMessage(pool, modelMessageWrite{actor: author, scope: room, kind: "text", txn: txn, root: &root, body: `{"body":"Follow up"}`})
 	require.NoError(t, err)
 	invocation := app.VCInvocationID(question, agent)
 	_, err = pool.Exec(ctx, `INSERT INTO ai_invocation(id,agent_id,on_behalf_of,operation,target_id,account_id)
@@ -121,11 +124,48 @@ func TestVCInvocationSparseChainCandidateWork(t *testing.T) {
 	require.NoError(t, tx.QueryRow(ctx, `EXPLAIN (ANALYZE,FORMAT JSON) `+sqlc.StartVCInvocationInput, vcFailureNotice, invocation, question).Scan(&raw))
 	var plan []struct{ Plan vcHistoryPlan }
 	require.NoError(t, json.Unmarshal(raw, &plan))
-	require.Equal(t, float64(1), plan[0].Plan.Rows, "the admitted invocation must return one input")
-	examined, indexed := plan[0].Plan.messageWork()
-	require.True(t, indexed, "the executed sparse-chain branch uses idx_message_root: %s", raw)
-	require.Less(t, examined, float64(50), "unrelated room chains must not be filtered as candidates: %s", raw)
+	require.Equal(t, float64(1), plan[0].Plan.Rows, "the admitted invocation must return one input: %s", raw)
+	return plan[0].Plan.messageWork()
+}
+
+func TestVCInvocationSparseChainCandidateWork(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	room, author, account, agent, root := vcCommentChain(t, pool)
+	// The selected chain stays sparse while unrelated chains fill the same room.
+	_, err := pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,g+1,t.id,$2,'{"body":"Unrelated chain"}' FROM generate_series(1,20000) g
+ CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.name='text'`, room, author)
+	require.NoError(t, err)
+	examined, indexed := vcChainMessageWork(t, pool, room, author, account, agent, root, "question")
+	require.True(t, indexed, "the executed sparse-chain branch uses idx_message_root")
+	require.Less(t, examined, float64(50), "unrelated room chains must not be filtered as candidates")
 	t.Logf("message candidate rows examined with 20,000 unrelated chains: %.0f", examined)
+}
+
+// A long chain is read through a window of its newest replies, so the rows examined stop growing with its length.
+func TestVCInvocationLongChainCandidateWork(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	room, author, account, agent, root := vcCommentChain(t, pool)
+	// Replies that can never be turns: nothing is admitted, so the read goes as far as it is allowed to.
+	// Even timestamps leave room for each question, which is written one past the newest row.
+	grow := func(from, to int) {
+		t.Helper()
+		_, err := pool.Exec(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,reply_root_id,payload)
+ SELECT $1,g*2,t.id,$2,$3,'{"body":" "}' FROM generate_series($4::int,$5::int) g
+ CROSS JOIN attribute_type t WHERE t.namespace='native' AND t.name='text'`, room, author, root, from, to)
+		require.NoError(t, err)
+	}
+	grow(1, 5000)
+	shorter, indexed := vcChainMessageWork(t, pool, room, author, account, agent, root, "after 5,000")
+	require.True(t, indexed, "the chain window walks idx_message_root")
+	grow(5001, 20000)
+	longer, indexed := vcChainMessageWork(t, pool, room, author, account, agent, root, "after 20,000")
+	require.True(t, indexed, "the chain window walks idx_message_root")
+	require.Less(t, shorter, float64(2100), "the chain window bounds the replies read")
+	require.Equal(t, shorter, longer, "four times the replies, the same rows examined")
+	t.Logf("chain message rows examined with 5,000 replies: %.0f, with 20,000: %.0f", shorter, longer)
 }
 
 type vcHistoryPlan struct {
