@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
@@ -23,6 +24,8 @@ func LiveAccessRoute(actor uuid.UUID, check func(context.Context, domain.LiveAcc
 		ctx := app.WithActor(r.Context(), app.ActorContext{Requester: actor, Effective: actor})
 		verdicts, err := check(ctx, request)
 		if err != nil {
+			app.RequestLogger(ctx).Error("live access check failed", zap.String("scope", request.Scope.Kind),
+				zap.Int("pairs", len(request.Pairs)), zap.Error(err))
 			writeJSON(w, http.StatusServiceUnavailable, app.FileCoreError{Code: "UNAVAILABLE"})
 			return
 		}
