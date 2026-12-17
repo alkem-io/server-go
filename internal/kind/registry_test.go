@@ -14,3 +14,12 @@ func TestDefaultsForUnhandledKinds(t *testing.T) {
 		t.Error("unknown kind must fall back to Default")
 	}
 }
+
+func TestPostContentDocumentSlot(t *testing.T) {
+	cardinality := map[string]ContentDocumentSlot{"document": RequiredContentDocument, "task_board": OptionalContentDocument}
+	for _, pk := range PostKinds {
+		if got, want := PostContentDocumentSlot(pk.Kind), cardinality[pk.Kind]; got != want {
+			t.Errorf("PostContentDocumentSlot(%q) = %v, want %v", pk.Kind, got, want)
+		}
+	}
+}

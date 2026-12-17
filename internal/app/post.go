@@ -76,6 +76,7 @@ type PostDocument struct {
 	Responses        map[string]*PostPage `json:"-"`
 	BoardTasks       []*PostDocument      `json:"-"`
 	BoardColumns     *TaskColumnSet       `json:"-"`
+	BoardFraming     uuid.UUID            `json:"-"` // set only after the document is admitted
 	ContentDocument  uuid.UUID            `json:"-"`
 	BoardChild       bool                 `json:"-"`
 	ReferenceOnly    bool                 `json:"-"`
@@ -186,6 +187,7 @@ type PostSelection struct {
 
 type PostReadFields struct {
 	Content, Rooms, Reactions, Reactors, Columns, Tasks bool
+	BoardFraming                                        bool // TaskBoardContent.framing
 	Selected, TaskSelected, DocumentFields              []string
 	ParentSelected                                      []string `json:",omitempty"`
 	ReactionFields                                      []string
@@ -348,7 +350,7 @@ func postFaceSelection(posts map[uuid.UUID]*PostDocument, fields PostReadFields)
 	}
 	parentContent := slices.Contains(fields.ParentSelected, "content")
 	for _, post := range posts {
-		if parentContent || kind.PostContentProjection(post.ContentKind) != kind.ContentNone {
+		if parentContent || kind.PostContentProjection(post.ContentKind) != kind.ContentNone || fields.BoardFraming && kind.PostContentDocumentSlot(post.ContentKind) == kind.OptionalContentDocument {
 			selection.Fields = append(append(selection.Fields, "content"), fields.DocumentFields...)
 			break
 		}

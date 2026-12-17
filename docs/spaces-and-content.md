@@ -152,7 +152,7 @@ Kinds are rows of `post_kind` (`db/seed/types/post_kind.tsv`). `role` says wheth
 | `spaces` | content | Computed at read time | Blueprint holds display settings only |
 | `form` | content | Question set | Fixed response kind `form_response`; default of one response per contributor |
 | `form_response` | response | `core.form_answers` section | Not templatable; has no comments room |
-| `task_board` | content | Its own stage set (columns) | Fixed response kind `task` |
+| `task_board` | content | Its own stage set (columns); optionally one child `document` (role `content`) as its framing, served as `TaskBoardContent.framing` | Fixed response kind `task` |
 | `task` | response | Columns `due_at`, assignee labels | Only under a task board; always in a column |
 
 Kind-specific behaviour lives only in `internal/kind/`: each kind registers a `PostHandler` (`Validate`, `BeforeCreate`, `SideEffects`, `Export`, `Upgrade`, `Resolve`), and kinds without one use the default handler. The app layer looks the handler up by kind rather than branching on it. Kind metadata is also served to clients through `Config.postKinds`, including each kind's blueprint and settings schemas.

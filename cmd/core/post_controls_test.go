@@ -3131,3 +3131,263 @@ VALUES($1,platform_id(),'content-full-access'),($2,platform_id(),'resource-admin
 	}
 	testkit.AssertBudget(t, operation, "publisher correction", samples)
 }
+
+// taskBoardWithFraming is a task board blueprint holding one more document node: its framing.
+func taskBoardWithFraming(name string, framing map[string]any) map[string]any {
+	blueprint := postControlsBlueprint("task_board", name, map[string]any{}, nil)
+	blueprint["nodes"] = append(blueprint["nodes"].([]any), framing)
+	return blueprint
+}
+
+func newBoardFraming() map[string]any {
+	return map[string]any{"key": "content", "parent": "post", "type": "document", "profile": map[string]any{"display_name": "Framing"},
+		"attributes": []any{}, "data": map[string]any{"doc_type": "excalidraw", "engine": "yjs", "role": "content", "has_content": false}}
+}
+
+// boardFramings are the post's content documents.
+func boardFramings(t *testing.T, f *documentFixture, post uuid.UUID) []uuid.UUID {
+	t.Helper()
+	var ids []uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT ARRAY(SELECT d.id FROM document d JOIN entity e USING(id)
+ WHERE e.parent_id=$1 AND d.role='content' ORDER BY d.id)`, post).Scan(&ids))
+	return ids
+}
+
+func framedBoardFixture(t *testing.T) *documentFixture {
+	t.Helper()
+	unsetDocumentOpen(t)
+	files := &ingestingFileContainer{}
+	t.Setenv("FILE_INTERNAL_URL", files.serve(t))
+	f := newDocumentFixture(t, postPageTracer{})
+	files.bind(t, f.pool)
+	officeFlag(t, f)
+	postControlsStage(t, f)
+	_, err := f.pool.Exec(t.Context(), `UPDATE file SET owner_entity_id=$1 WHERE id=$2`, f.office, f.content)
+	require.NoError(t, err)
+	return f
+}
+
+// Every creation path admits a task board's framing document: a new node, adopted memo and office drafts, a slot
+// replacement, createDocument, and a post made from a template that holds a framed board.
+func TestCoreTaskBoardAdmitsItsFramingDocument(t *testing.T) {
+	f := framedBoardFixture(t)
+	ctx := t.Context()
+	framed, codes := postControlsCreate(t, f, f.admin, f.space, taskBoardWithFraming("Framed board", newBoardFraming()))
+	require.Empty(t, codes)
+	first := boardFramings(t, f, framed)
+	require.Len(t, first, 1)
+
+	memo, codes := f.createDocument(t, f.admin, map[string]any{
+		"parent": f.space, "docType": "RICHTEXT", "displayName": "Memo framing", "draft": true, "draftPurpose": "CALLOUT_DRAFT",
+	})
+	require.Empty(t, codes)
+	office, codes := f.createDocument(t, f.admin, map[string]any{
+		"parent": f.space, "sourceDocument": f.office, "docType": "OFFICE_TEXT", "draft": true, "draftPurpose": "CALLOUT_DRAFT",
+	})
+	require.Empty(t, codes)
+	var officeBoard uuid.UUID
+	for _, draft := range []uuid.UUID{memo, office} {
+		board, codes := postControlsCreate(t, f, f.admin, f.space, taskBoardWithFraming("Adopted framing",
+			map[string]any{"key": "body", "parent": "post", "type": "document", "role": "CONTENT", "adopt": draft}))
+		require.Empty(t, codes)
+		var parent uuid.UUID
+		var role string
+		var permanent bool
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT e.parent_id,d.role,d.draft_expires_at IS NULL
+			FROM document d JOIN entity e USING(id) WHERE d.id=$1`, draft).Scan(&parent, &role, &permanent))
+		require.Equal(t, board, parent)
+		require.Equal(t, "content", role)
+		require.True(t, permanent)
+		officeBoard = board
+	}
+
+	const update = `mutation($id:UUID!,$content:JSON!){updatePost(id:$id,content:$content){node{id}}}`
+	var result map[string]any
+	require.Empty(t, f.call(t, f.admin, update, map[string]any{"id": framed, "content": map[string]any{
+		"document": map[string]any{"docType": "EXCALIDRAW", "displayName": "Replaced framing"},
+	}}, &result))
+	replaced := boardFramings(t, f, framed)
+	require.Len(t, replaced, 1)
+	require.NotEqual(t, first[0], replaced[0])
+
+	for role, admitted := range map[string]bool{"CONTENT": true, "RESPONSE_DEFAULT": false} {
+		plain, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("task_board", "Plain board", map[string]any{}, nil))
+		require.Empty(t, codes)
+		_, codes = f.createDocument(t, f.admin, map[string]any{"parent": plain, "docType": "EXCALIDRAW", "displayName": "Framing", "role": role})
+		require.Equal(t, admitted, len(codes) == 0, role, codes)
+	}
+
+	_, err := f.pool.Exec(ctx, `WITH plan AS (
+ INSERT INTO license_plan(name,scope) VALUES('Framed board templates','space') RETURNING id
+), entitlement AS (
+ INSERT INTO plan_entitlement(plan_id,entitlement,quantity) SELECT id,'space-flag-save-as-template',1 FROM plan
+) INSERT INTO plan_assignment(plan_id,target_entity_id) SELECT id,$1 FROM plan`, f.space)
+	require.NoError(t, err)
+	var captured struct {
+		CreateTemplate struct{ Node struct{ ID uuid.UUID } }
+	}
+	require.Empty(t, f.call(t, f.admin, `mutation($scope:UUID!,$source:UUID!){createTemplate(scope:$scope,kind:POST,source:$source,
+about:{displayName:"Framed board"}){node{id}}}`, map[string]any{"scope": f.space, "source": officeBoard}, &captured))
+	require.Empty(t, f.call(t, f.admin, postControlsCreateMutation, map[string]any{"in": map[string]any{
+		"parent": f.space, "template": captured.CreateTemplate.Node.ID,
+		"blueprint": map[string]any{"root": "post", "nodes": []any{map[string]any{"key": "post", "parent": nil,
+			"profile": map[string]any{"display_name": "Board from a template"}}}},
+	}}, &result))
+	copied := createdPostID(t, result)
+	var kind string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT content_kind FROM post WHERE id=$1`, copied).Scan(&kind))
+	require.Equal(t, "task_board", kind)
+	require.Len(t, boardFramings(t, f, copied), 1)
+}
+
+// A task board serves its framing document only when TaskBoardContent.framing is selected, through every read path,
+// with one batched document face read per page.
+func TestCoreTaskBoardServesItsFramingDocument(t *testing.T) {
+	f := framedBoardFixture(t)
+	ctx := t.Context()
+	created, codes := postControlsCreate(t, f, f.admin, f.space, taskBoardWithFraming("Framed board", newBoardFraming()))
+	require.Empty(t, codes)
+	document := postControlsBlueprint("document", "Imported board", map[string]any{}, nil)
+	document["nodes"] = append(document["nodes"].([]any), newBoardFraming())
+	imported, codes := postControlsCreate(t, f, f.admin, f.space, document)
+	require.Empty(t, codes)
+	// The importer's shape: a document post converted to a board that keeps its content document.
+	_, err := f.pool.Exec(ctx, `UPDATE post SET content_kind='task_board' WHERE id=$1`, imported)
+	require.NoError(t, err)
+	var set uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO choice_set(attribute_type_id,owner_entity_id)
+SELECT id,$1 FROM attribute_type WHERE namespace='core' AND name='stage' RETURNING id`, imported).Scan(&set))
+	_, err = f.pool.Exec(ctx, `INSERT INTO choice(choice_set_id,value,sort_order,created_by)
+VALUES($1,'To Do',0,$2),($1,'In Progress',1,$2),($1,'Done',2,$2)`, set, f.admin)
+	require.NoError(t, err)
+	plain, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("task_board", "Plain board", map[string]any{}, nil))
+	require.Empty(t, codes)
+	// Two concurrent creates can leave two content documents. All read paths choose the lowest ID.
+	_, err = f.pool.Exec(ctx, `INSERT INTO document(id,doc_type,role)
+ SELECT create_entity_with_profile('document',$1,NULL,'Second framing',NULL,NULL,$2,'excalidraw'),'excalidraw','content'`,
+		imported, f.admin)
+	require.NoError(t, err)
+	createdFraming := boardFramings(t, f, created)
+	importedFramings := boardFramings(t, f, imported)
+	require.Len(t, createdFraming, 1)
+	require.Len(t, importedFramings, 2)
+	framings := map[uuid.UUID]*uuid.UUID{plain: nil, created: &createdFraming[0], imported: &importedFramings[0]}
+
+	type board struct {
+		ID      uuid.UUID
+		Content struct {
+			Columns []struct{ ID uuid.UUID }
+			Tasks   []struct{ ID uuid.UUID }
+			Framing *struct {
+				ID      uuid.UUID
+				DocType string
+			}
+		}
+	}
+	read := func(t *testing.T, query string, variables map[string]any, into any) *postPageTrace {
+		t.Helper()
+		trace := &postPageTrace{statements: map[string]postPageStatement{}}
+		response := f.graphql(t, context.WithValue(ctx, postPageTraceKey{}, trace), f.member, query, variables)
+		var answer struct {
+			Data   json.RawMessage
+			Errors []json.RawMessage
+		}
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &answer))
+		require.Empty(t, answer.Errors, response.Body.String())
+		require.NoError(t, json.Unmarshal(answer.Data, into))
+		return trace
+	}
+	one := func(query string) func(uuid.UUID, string) (board, *postPageTrace) {
+		return func(id uuid.UUID, selected string) (board, *postPageTrace) {
+			var data map[string]board
+			trace := read(t, strings.ReplaceAll(query, "BOARD", selected), map[string]any{"id": id}, &data)
+			for _, answer := range data {
+				return answer, trace
+			}
+			return board{}, trace
+		}
+	}
+	singles := map[string]func(uuid.UUID, string) (board, *postPageTrace){
+		"post": one(`query($id:UUID!){post(id:$id){id content{... on TaskBoardContent{BOARD}}}}`),
+		"node": one(`query($id:UUID!){node(id:$id){id ... on Post{content{... on TaskBoardContent{BOARD}}}}}`),
+	}
+	pages := map[string]string{
+		"spacePosts": `query($id:UUID!){page:spacePosts(space:$id,kinds:["task_board"]){edges{node{id content{... on TaskBoardContent{BOARD}}}}}}`,
+		"subtree": `query($id:UUID!){page:subtree(root:$id,maxDepth:1,types:["post"],kinds:["task_board"],kindTypes:["post"]){
+			edges{node{id ... on Post{content{... on TaskBoardContent{BOARD}}}}}}}`,
+	}
+	page := func(name, selected string) (map[uuid.UUID]board, *postPageTrace) {
+		var data struct {
+			Page struct{ Edges []struct{ Node board } }
+		}
+		trace := read(t, strings.ReplaceAll(pages[name], "BOARD", selected), map[string]any{"id": f.space}, &data)
+		boards := map[uuid.UUID]board{}
+		for _, edge := range data.Page.Edges {
+			boards[edge.Node.ID] = edge.Node
+		}
+		return boards, trace
+	}
+	assertFraming := func(t *testing.T, id uuid.UUID, answer board) {
+		t.Helper()
+		if want := framings[id]; want == nil {
+			require.Nil(t, answer.Content.Framing)
+		} else {
+			require.NotNil(t, answer.Content.Framing)
+			require.Equal(t, *want, answer.Content.Framing.ID)
+			require.Equal(t, "EXCALIDRAW", answer.Content.Framing.DocType)
+		}
+		if id == imported {
+			require.Len(t, answer.Content.Columns, 3)
+		}
+	}
+
+	const selected, unselected = `columns{id} tasks{id} framing{id docType}`, `columns{id} tasks{id}`
+	t.Run("selected", func(t *testing.T) {
+		for name, serve := range singles {
+			for id := range framings {
+				answer, _ := serve(id, selected)
+				require.Equal(t, id, answer.ID, name)
+				assertFraming(t, id, answer)
+			}
+		}
+		for name := range pages {
+			boards, trace := page(name, selected)
+			for id := range framings {
+				require.Contains(t, boards, id, name)
+				assertFraming(t, id, boards[id])
+			}
+			require.Equal(t, 1, trace.statements["ReadDocumentFaces"].Calls, name)
+		}
+	})
+	t.Run("unselected", func(t *testing.T) {
+		for name, serve := range singles {
+			answer, trace := serve(imported, unselected)
+			require.Len(t, answer.Content.Columns, 3, name)
+			require.NotContains(t, trace.statements, "ReadDocumentFaces", name)
+		}
+		for name := range pages {
+			boards, trace := page(name, unselected)
+			require.Len(t, boards[imported].Content.Columns, 3, name)
+			require.NotContains(t, trace.statements, "ReadDocumentFaces", name)
+		}
+	})
+	t.Run("reader without document READ", func(t *testing.T) {
+		// In this isolated fixture the post stays readable, but documents no longer inherit READ.
+		_, err := f.pool.Exec(ctx, `UPDATE inheritance SET excluded=array_append(excluded,'READ')
+ WHERE target_type='document' AND edge='auth_source'`)
+		require.NoError(t, err)
+		f.serving.Reset()
+		for name, serve := range singles {
+			answer, _ := serve(imported, selected)
+			require.Equal(t, imported, answer.ID, name)
+			require.Len(t, answer.Content.Columns, 3, name)
+			require.Nil(t, answer.Content.Framing, name)
+		}
+		for name := range pages {
+			boards, _ := page(name, selected)
+			require.Contains(t, boards, imported, name)
+			require.Len(t, boards[imported].Content.Columns, 3, name)
+			require.Nil(t, boards[imported].Content.Framing, name)
+		}
+	})
+}

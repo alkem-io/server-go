@@ -1123,7 +1123,7 @@ func writePostDocuments(ctx context.Context, tx Transaction, service *DocumentSe
 		}
 		return []domain.ReceiptDocument{{ID: id, Engine: engineYjs, DocType: input.DocType}}, nil
 	}
-	needsContent := kind.PostContentProjection(postKind) == kind.ContentDocument
+	needsContent := kind.PostContentDocumentSlot(postKind) == kind.RequiredContentDocument
 	if source != nil && source.HasDocuments {
 		return nil, copyPostDocumentSlots(ctx, tx, service, source, post, postKind)
 	}
@@ -1192,7 +1192,7 @@ func copyPostDocumentSlots(ctx context.Context, tx Transaction, service *Documen
 	if err != nil {
 		return err
 	}
-	if kind.PostContentProjection(postKind) == kind.ContentDocument && !slices.ContainsFunc(slots, func(slot PostDocumentSlot) bool {
+	if kind.PostContentDocumentSlot(postKind) == kind.RequiredContentDocument && !slices.ContainsFunc(slots, func(slot PostDocumentSlot) bool {
 		return slot.Role == PostDocumentContent
 	}) {
 		return ErrTemplateNotReady

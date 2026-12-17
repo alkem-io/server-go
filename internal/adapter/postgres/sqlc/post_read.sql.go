@@ -296,7 +296,7 @@ WITH requests AS MATERIALIZED (
  (b.batch[input.position]).after_created_at::timestamptz AS after_created_at,
  (b.batch[input.position]).after_last_message_at::timestamptz AS after_last_message_at,
  input.ordinality::bigint AS position
- FROM (SELECT $7::public.post_read_batch AS batch) b
+ FROM (SELECT $8::public.post_read_batch AS batch) b
  CROSS JOIN LATERAL generate_subscripts(b.batch,1) WITH ORDINALITY input(position,ordinality)
 ), candidates AS MATERIALIZED (
  SELECT r.key,e.id,e.parent_id,e.created_at,p.sort_order,p.content_kind,
@@ -324,7 +324,7 @@ WITH requests AS MATERIALIZED (
    WHERE e.parent_id=c.id AND e.entity_type='post' OFFSET 0) child
  CROSS JOIN LATERAL (SELECT p.content_kind,p.sort_order FROM post p WHERE p.id=child.id OFFSET 0) p
  WHERE $1::boolean
-    OR ($8::boolean AND c.content_kind='task_board')
+    OR ($9::boolean AND c.content_kind='task_board')
 ), targets AS MATERIALIZED (
  SELECT id FROM candidates
  UNION SELECT parent FROM requests WHERE parent IS NOT NULL
@@ -366,7 +366,7 @@ WITH requests AS MATERIALIZED (
  FROM ranked c JOIN requests r ON r.key=c.key AND c.rank<=r.first
  JOIN children t ON t.parent_id=c.id
  JOIN grants g ON g.origin=t.id AND 'READ'=ANY(g.privileges)
- WHERE $8::boolean AND c.content_kind='task_board'
+ WHERE $9::boolean AND c.content_kind='task_board'
 ), served_state AS MATERIALIZED (
  SELECT p.id,(f.value).string_value AS status FROM (SELECT DISTINCT id FROM served) p
  LEFT JOIN LATERAL (SELECT value FROM entity_fact WHERE entity_id=p.id AND fact_id='draft_filter' OFFSET 0) f ON true
@@ -376,15 +376,15 @@ WITH requests AS MATERIALIZED (
   SELECT ROW(c.id,p.privilege)::public.authz_demand
   FROM served c JOIN requests r ON r.key=c.key AND c.rank<=r.first
   CROSS JOIN LATERAL unnest(CASE
-   WHEN CASE WHEN c.task THEN $9::boolean ELSE $10::boolean END
+   WHEN CASE WHEN c.task THEN $10::boolean ELSE $11::boolean END
     THEN enum_range(NULL::public.authz_privilege)
-   WHEN c.task THEN $11::text[]::public.authz_privilege[]
-   ELSE $12::text[]::public.authz_privilege[] END) p(privilege)
+   WHEN c.task THEN $12::text[]::public.authz_privilege[]
+   ELSE $13::text[]::public.authz_privilege[] END) p(privilege)
   WHERE p.privilege<>'READ'
   UNION SELECT ROW(c.id,t.privilege)::public.authz_demand
    FROM served c JOIN requests r ON r.key=c.key AND c.rank<=r.first JOIN served_state s ON s.id=c.id
    JOIN lifecycle_transition t ON t.kind='post' AND t.from_state=s.status AND t.control='privilege'
-   WHERE $4::boolean AND (NOT c.task OR $5::boolean)
+   WHERE $5::boolean AND (NOT c.task OR $6::boolean)
     AND t.privilege IS NOT NULL
  ) AS demands
 ), projected_grants AS MATERIALIZED (
@@ -397,7 +397,7 @@ WITH requests AS MATERIALIZED (
  ) r GROUP BY r.id
 ), column_posts AS MATERIALIZED (
  SELECT array_agg(DISTINCT id) AS ids FROM served WHERE content_kind='task_board'
- HAVING $13::boolean AND count(*)>0
+ HAVING $14::boolean AND count(*)>0
 ), board_sets AS MATERIALIZED (
  -- Read the selected boards' stage sets once. An unselected columns field leaves the lookup without input.
  SELECT cs.owner_entity_id,cs.id,cs.settings FROM column_posts p
@@ -440,18 +440,19 @@ LEFT JOIN choice v ON v.id=p.stage_id
 LEFT JOIN board_sets sets ON sets.owner_entity_id=p.id
 LEFT JOIN LATERAL (
  SELECT e.id FROM entity e JOIN document d ON d.id=e.id AND d.role='content'
- WHERE e.parent_id=p.id AND e.id<>p.id ORDER BY e.id LIMIT 1
-) doc ON $3::boolean AND p.content_kind='document'
+ WHERE $3::boolean AND p.content_kind=ANY($4::public.authz_entity_kind[])
+  AND e.entity_type='document' AND e.parent_id=p.id ORDER BY e.id LIMIT 1
+) doc ON true
 LEFT JOIN served_state state ON state.id=p.id
 CROSS JOIN LATERAL (
  SELECT 'base'::text AS kind,NULL::uuid AS id,NULL::text AS value,NULL::text AS uri,NULL::text AS title,NULL::text AS description,NULL::integer AS sort_order,NULL::jsonb AS settings
  UNION ALL
  SELECT 'transition',NULL,t.event,NULL,NULL,NULL,NULL,NULL FROM lifecycle_transition t
- WHERE $4::boolean AND (NOT c.task OR $5::boolean)
+ WHERE $5::boolean AND (NOT c.task OR $6::boolean)
  AND t.kind='post' AND t.from_state=state.status AND (t.control='read' OR (t.control='privilege' AND t.privilege=ANY(g.privileges)))
  UNION ALL
  SELECT 'link',l.id,d.name,l.uri,l.title,l.description,l.sort_order,NULL FROM link l JOIN attribute_type d ON d.id=l.role AND d.kind='link_role'
- WHERE $6::boolean AND l.owner_entity_id=p.id AND link_role_user_visible(l.role)
+ WHERE $7::boolean AND l.owner_entity_id=p.id AND link_role_user_visible(l.role)
  UNION ALL
  SELECT 'column',v.id,v.value,NULL,NULL,v.description,v.sort_order,v.settings FROM choice v WHERE v.choice_set_id=sets.id
 ) item
@@ -463,6 +464,7 @@ type ReadPostsParams struct {
 	IncludeResponseCount    bool
 	IncludeTaskDetails      bool
 	IncludeContent          bool
+	DocumentKinds           []AuthzEntityKind
 	IncludeEvents           bool
 	IncludeTaskEvents       bool
 	IncludeLinks            bool
@@ -522,6 +524,7 @@ func (q *Queries) ReadPosts(ctx context.Context, arg ReadPostsParams) ([]ReadPos
 		arg.IncludeResponseCount,
 		arg.IncludeTaskDetails,
 		arg.IncludeContent,
+		arg.DocumentKinds,
 		arg.IncludeEvents,
 		arg.IncludeTaskEvents,
 		arg.IncludeLinks,

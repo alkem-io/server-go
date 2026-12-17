@@ -335,6 +335,7 @@ func (c *spaceSelectionCollector) collect(fields *[]string, facets *app.FacetFil
 			c.collect(&selection.Fields, &selection.Facets, field.Selections, "Space", "Node")
 		case "content": // a post's content: its document is read by its own verdict; the other arms are the post's own values
 			c.collect(fields, facets, contentArmSelection(operation, field.Selections, "DocumentContent", "document"), "Document", "Node")
+			c.collect(fields, facets, contentArmSelection(operation, field.Selections, "TaskBoardContent", "framing"), "Document", "Node")
 			c.collect(fields, facets, contentArmSelection(operation, field.Selections, "TaskBoardContent", "tasks"), "Post", "Node")
 			c.collectContributorFaces(c.actorReferences(fields, facets, field))
 			c.collect(fields, facets, contentArmSelection(operation, field.Selections, "SpacesContent", "spaces"), "Space", "Node")

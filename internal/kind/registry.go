@@ -206,3 +206,36 @@ const PollMinOptions = 2
 
 // PostOwnsColumns identifies a post that owns the stage choice set for its children.
 func PostOwnsColumns(name string) bool { return name == "task_board" }
+
+// ContentDocumentSlot is the cardinality of a post's content-document slot.
+type ContentDocumentSlot uint8
+
+const (
+	NoContentDocument ContentDocumentSlot = iota
+	OptionalContentDocument
+	RequiredContentDocument
+)
+
+var postDocumentSlots = [...]struct {
+	kind string
+	slot ContentDocumentSlot
+}{{"document", RequiredContentDocument}, {"task_board", OptionalContentDocument}}
+
+func PostContentDocumentSlot(name string) ContentDocumentSlot {
+	for _, definition := range postDocumentSlots {
+		if definition.kind == name {
+			return definition.slot
+		}
+	}
+	return NoContentDocument
+}
+
+func PostContentDocumentKinds(allowOptional bool) []string {
+	kinds := make([]string, 0, len(postDocumentSlots))
+	for _, definition := range postDocumentSlots {
+		if definition.slot == RequiredContentDocument || allowOptional {
+			kinds = append(kinds, definition.kind)
+		}
+	}
+	return kinds
+}

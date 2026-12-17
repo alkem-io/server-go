@@ -853,7 +853,7 @@ func collectPostReadFields(op *graphql.OperationContext, selections ast.Selectio
 		Payloads: slices.Contains(fields["Attestation"], "payloadFile"),
 		Content:  contains("content"), Rooms: contains("room"), Reactions: contains("reactions"),
 		Columns: contains("columns") || contains("columnPolicy") || slices.Contains(board, "columns"),
-		Tasks:   slices.Contains(board, "tasks"), Reactors: slices.Contains(react, "reactors"), ReactionFields: react,
+		Tasks:   slices.Contains(board, "tasks"), BoardFraming: slices.Contains(board, "framing"), Reactors: slices.Contains(react, "reactors"), ReactionFields: react,
 		Spaces: slices.Contains(fields["SpacesContent"], "spaces"), SpacesStatus: selectsField(op, selectedChildren(op, spaces, "membership"), "status"),
 		PollVoters: slices.Contains(options, "voters"),
 		PollVotes: slices.Contains(poll, "totalVotes") || slices.Contains(poll, "myVotes") ||
@@ -945,6 +945,18 @@ func (r *postResolver) Content(ctx context.Context, post *model.Post) (model.Pos
 				}
 				if node != nil {
 					board.Tasks = append(board.Tasks, *node)
+				}
+			}
+		case "framing":
+			details := postReadDetails(post)
+			if details != nil {
+				header := post.Document[details.BoardFraming]
+				if header.Has("READ") {
+					var err error
+					board.Framing, err = bootDocument(header, post.Document)
+					if err != nil {
+						return nil, err
+					}
 				}
 			}
 		}

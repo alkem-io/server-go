@@ -11,11 +11,13 @@ WITH input AS MATERIALIZED (
   COALESCE((i.item->>'content_owner')::boolean,false) AS content_owner,i.item->'tiers' AS tiers
  FROM jsonb_array_elements(sqlc.arg(selection)::jsonb) AS i(item)
 ), content AS MATERIALIZED (
- SELECT d.id,e.parent_id AS owner,e.handle,o.tiers
+ SELECT e.id,o.id AS owner,e.handle,o.tiers
  FROM input o
- CROSS JOIN LATERAL (SELECT e.id,e.parent_id,e.handle FROM entity e
-  WHERE o.content_owner AND e.parent_id=o.id AND e.entity_type='document' OFFSET 0) e
- JOIN document d ON d.id=e.id AND d.role='content'
+ CROSS JOIN LATERAL (
+  SELECT e.id,e.handle FROM entity e JOIN document d ON d.id=e.id AND d.role='content'
+  WHERE o.content_owner AND e.parent_id=o.id AND e.entity_type='document'
+  ORDER BY e.id LIMIT 1
+ ) e
 ), needed AS MATERIALIZED (
  SELECT c.id,f.field,f.tier::public.authz_privilege AS privilege
  FROM content c CROSS JOIN LATERAL jsonb_each_text(c.tiers) f(field,tier)
@@ -47,10 +49,8 @@ WITH input AS MATERIALIZED (
  -- The full join prevents a generic plan from rescanning the entire verdict set per document.
  SELECT i.id,i.parent,i.handle,COALESCE(i.allowed,v.fields) AS allowed,v.held
  FROM (
-  SELECT d.id,NULL::uuid AS parent,NULL::text AS handle,d.allowed FROM direct d
-  UNION ALL
-  SELECT c.id,c.owner,c.handle,NULL::text[] FROM content c
-  WHERE (c.id IN (SELECT d.id FROM direct d)) IS NOT TRUE
+  SELECT COALESCE(d.id,c.id) AS id,c.owner AS parent,c.handle,d.allowed
+  FROM direct d FULL JOIN content c ON c.id=d.id
  ) i FULL JOIN verdict v ON v.target=i.id
 ), requested AS MATERIALIZED (
  SELECT v.* FROM joined_verdict v WHERE v.id IS NOT NULL AND (v.parent IS NULL OR 'READ'=ANY(v.held))
