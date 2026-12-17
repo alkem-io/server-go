@@ -385,7 +385,7 @@ func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 			_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, f.admin)
 			require.NoError(t, err)
 
-			var deletes, revocations atomic.Int32
+			var deletes, revocations, loginRevocations atomic.Int32
 			const consentPath = "/admin/oauth2/auth/sessions/consent"
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
@@ -398,6 +398,9 @@ func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 					r.URL.Query().Get("consent_request_id") == strings.ReplaceAll(consent.String(), "-", ""):
 					revocations.Add(1)
 					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodDelete && r.URL.Path == "/admin/oauth2/auth/sessions/login" && r.URL.Query().Get("subject") == external.String():
+					loginRevocations.Add(1)
+					w.WriteHeader(http.StatusNoContent)
 				default:
 					http.NotFound(w, r)
 				}
@@ -405,7 +408,7 @@ func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 			t.Cleanup(provider.Close)
 			consumer := app.ActorLifecycleConsumer{
 				CoreServiceActor: f.coreActor, Repository: f.store,
-				Provider: kratos.NewClient(provider.URL, provider.URL), Consents: hydra.NewClient(provider.URL, provider.URL),
+				Provider: kratos.NewClient(provider.URL, provider.URL), Hydra: hydra.NewClient(provider.URL, provider.URL),
 			}
 			park := func(mode string) {
 				t.Helper()
@@ -443,6 +446,7 @@ func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 			}
 			require.Equal(t, int32(1), deletes.Load())
 			require.Equal(t, int32(1), revocations.Load())
+			require.Equal(t, int32(1), loginRevocations.Load())
 			if order.deleteBeforeUpgrade {
 				require.Len(t, commands, 1, "completed provider deletion needs no replacement command")
 			} else {

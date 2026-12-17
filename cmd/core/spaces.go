@@ -60,7 +60,7 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 	vcInvocations := app.VCInvocations{Repository: vcStore, Actor: coreActor}
 	issuer := hydra.NewClient(cfg.Identity.HydraAdminURL, cfg.Identity.OIDC.IssuerURL)
 	lifecycle := &app.ActorLifecycleConsumer{
-		CoreServiceActor: coreActor, Repository: store, Provider: provider, Consents: issuer,
+		CoreServiceActor: coreActor, Repository: store, Provider: provider, Hydra: issuer,
 	}
 	ops := &app.OpsService{Store: store, Access: store.Credentials(), GeocodingEnabled: geocoding.Find != nil,
 		LookupIdentityBinding: store.IdentityCaptureBinding, DeleteIdentity: lifecycle.DeleteProviderIdentity}

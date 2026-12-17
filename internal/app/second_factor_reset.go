@@ -18,8 +18,9 @@ import (
 )
 
 type SecondFactorResetService struct {
-	Repository IdentityProjectionRepository
-	Provider   interface {
+	Repository             IdentityProjectionRepository
+	RevokeProviderSessions func(context.Context, uuid.UUID) error
+	Provider               interface {
 		DeleteSecondFactor(context.Context, uuid.UUID, identity.SecondFactorCredential) (bool, error)
 		ReplaceResetPassword(context.Context, uuid.UUID) (bool, *time.Time, error)
 		RevokeResetSessions(context.Context, uuid.UUID) (int, error)
@@ -136,7 +137,7 @@ func (s *SecondFactorResetService) applyProviderReset(ctx context.Context, outco
 			return "kratos_password", err
 		}
 	}
-	return "", nil
+	return "hydra_sessions", s.RevokeProviderSessions(ctx, outcome.IdentityID)
 }
 
 func (s *SecondFactorResetService) completeReset(ctx context.Context, terminal *audit.Write, outcome secondFactorReset) error {

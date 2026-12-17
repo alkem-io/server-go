@@ -206,6 +206,10 @@ func (c *Client) DeleteConsentSession(ctx context.Context, consentRequestID uuid
 	return c.do(ctx, http.MethodDelete, "/admin/oauth2/auth/sessions/consent?consent_request_id="+consentRequestParam(consentRequestID), nil, nil)
 }
 
+func (c *Client) DeleteLoginSessions(ctx context.Context, subject uuid.UUID) error {
+	return c.do(ctx, http.MethodDelete, "/admin/oauth2/auth/sessions/login?subject="+url.QueryEscape(subject.String()), nil, nil)
+}
+
 // consentRequestParam is the one encoding of a consent request id toward Hydra: 32 hex characters. Hydra accepts the
 // dashed form and deletes nothing with it (evidence 6f2d1776 run4); reading, uuid.UUID parses both forms.
 func consentRequestParam(id uuid.UUID) string { return hex.EncodeToString(id[:]) }

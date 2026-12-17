@@ -507,7 +507,9 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 		return err
 	}
 	svc.EmailChange = &app.EmailChangeService{Repository: store, Identities: identity.kratos, Audit: store.Audit()}
-	svc.SupportReset = &app.SecondFactorResetService{Repository: store, Provider: identity.kratos}
+	svc.SupportReset = &app.SecondFactorResetService{
+		Repository: store, Provider: identity.kratos, RevokeProviderSessions: svc.actorLifecycle.RevokeProviderSessions,
+	}
 	if err := svc.bootstrap(ctx, store, cfg, logger); err != nil {
 		return err
 	}
