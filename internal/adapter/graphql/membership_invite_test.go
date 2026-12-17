@@ -610,9 +610,14 @@ func TestSupportAnswersOnlyOrganizationRequests(t *testing.T) {
 	}
 	approved, rejected, spaceApplication := application(org, "associate"), application(org, "associate"), application(f.space, "member")
 
-	// An organization's requests are read by its admins and support; Content Full Access, holding UPDATE on every
-	// organization, reads them no more, and still reads a space's (#209 part 3, legacy role.set.resolver.fields.ts:516-540).
+	// Requests are read as legacy listed them: applications by GRANT, invitations by whoever may invite, an organization's
+	// by platform support too; Content Full Access's UPDATE reads neither (#209, legacy role.set.resolver.fields.ts:476-540).
 	contentAdmin, _ := inviteUser(t, f.pool, "Content Full Access")
+	inviter, _ := inviteUser(t, f.pool, "Subspace Inviter")
+	f.grant(t, inviter, f.space, "member", "inviter")
+	_, err = f.pool.Exec(t.Context(), `UPDATE entity_fact SET value=ROW('boolean',true,NULL,NULL)::authz_scalar
+	 WHERE entity_id=$1 AND fact_id='subspace_invites'`, f.space)
+	require.NoError(t, err)
 	_, err = f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,role,resource_id) VALUES($1,'content-full-access',$2)`, contentAdmin, entity.PlatformID)
 	require.NoError(t, err)
 	listed := func(actor, resource uuid.UUID) int {
@@ -626,7 +631,10 @@ func TestSupportAnswersOnlyOrganizationRequests(t *testing.T) {
 	require.Equal(t, 4, listed(support, org))
 	require.Zero(t, listed(contentAdmin, org))
 	require.Equal(t, 3, listed(f.admin, f.space))
-	require.Equal(t, 3, listed(contentAdmin, f.space))
+	require.Equal(t, 2, listed(inviter, f.space), "the space's e-mail and registered-user invitations, not its application")
+	require.Zero(t, listed(contentAdmin, f.space))
+	// Support reads a space's requests only where the space lets it act as admin; this private space does not.
+	require.Equal(t, "NOT_FOUND", f.do(t, support, `query($r:UUID){requests(resource:$r){totalCount}}`, map[string]any{"r": f.space}).code(t))
 
 	for _, denied := range []struct {
 		actor, request uuid.UUID
