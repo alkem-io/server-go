@@ -46,7 +46,7 @@ ON CONFLICT (owner_entity_id,slot) DO UPDATE SET template_id=EXCLUDED.template_i
 DELETE FROM template_default WHERE owner_entity_id=sqlc.arg(owner)::uuid AND slot=sqlc.arg(slot)::text;
 
 -- name: SpaceHandleChange :one
-SELECT ARRAY(SELECT jsonb_array_elements_text(COALESCE(c.options->'handle_rename_requires','[]')))::text[] AS privileges,
+SELECT ARRAY(SELECT jsonb_array_elements_text(COALESCE(NULLIF(c.options->'handle_rename_requires','null'::jsonb),'[]')))::text[] AS privileges,
  (e.entity_type='space' AND e.parent_id<>platform_id() AND e.handle IS DISTINCT FROM sqlc.arg(handle)::text)::boolean AS changing_subspace,
  (e.handle IS DISTINCT FROM sqlc.arg(handle)::text)::boolean AS changing
 FROM entity e JOIN entity_type_config c ON c.entity_type=e.entity_type WHERE e.id=sqlc.arg(id)::uuid;
