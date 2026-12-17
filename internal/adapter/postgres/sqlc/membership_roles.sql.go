@@ -16,20 +16,23 @@ WITH resource AS MATERIALIZED (
  SELECT r.id,r.parent_id,s.account_id FROM entity r LEFT JOIN space s ON s.id=r.id WHERE r.id=$1::uuid
 ), sources AS (
  SELECT c.actor_id AS id FROM credential c JOIN resource r ON c.resource_id IN (r.id,r.parent_id)
- UNION SELECT e.id FROM entity e JOIN resource r ON e.parent_id=r.account_id
+ UNION SELECT e.id FROM resource r
+ CROSS JOIN LATERAL (SELECT id FROM entity WHERE parent_id=r.account_id ORDER BY id OFFSET 0) e
 ), actors AS MATERIALIZED (
  SELECT a.id,a.entity_type,COALESCE(p.display_name,'') AS display_name
- FROM sources s JOIN entity a ON a.id=s.id JOIN entity_type_config tc ON tc.entity_type=a.entity_type AND tc.is_actor
- LEFT JOIN profile p ON p.entity_id=a.id
+ FROM sources s CROSS JOIN LATERAL (SELECT id,entity_type FROM entity WHERE id=s.id OFFSET 0) a
+ JOIN entity_type_config tc ON tc.entity_type=a.entity_type AND tc.is_actor
+ LEFT JOIN LATERAL (SELECT display_name FROM profile WHERE entity_id=a.id OFFSET 0) p ON true
  WHERE ($2::text IS NULL OR a.entity_type::text=$2::text)
    AND ($3::text IS NULL OR p.display_name ILIKE '%'||$3::text||'%')
 ), rules AS MATERIALIZED (
- SELECT ((k.demand).actor_type).entity_type AS entity_type,k.admits,(k.policy).grant_privilege AS grant_privilege,
+ SELECT ((k.demand).actor_type).entity_type AS entity_type,k.admits,COALESCE((k.policy).direct_grant_privilege,(k.policy).grant_privilege) AS grant_privilege,
   (k.policy).direct_grant_new_holder AS direct_grant_new_holder,(k.policy).requires_entry_role AS requires_entry_role,
   (k.policy).requires_same_role_in_parent AS requires_same_role_in_parent,(k.policy).role AS role
  FROM authz_credential_role_selection(ARRAY(
   SELECT DISTINCT ROW($1::uuid,d.role,ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
-  FROM actors a CROSS JOIN (SELECT DISTINCT role FROM credential_allowed_role WHERE role::text=$4::text) d
+  FROM actors a CROSS JOIN unnest(enum_range(NULL::public.authz_relation)) d(role)
+  WHERE d.role::text=$4::text
  ),false) AS k(demand,policy,admits)
 )
 SELECT a.id,a.display_name,k.grant_privilege::text AS grant_privilege,
@@ -272,7 +275,7 @@ WITH requested AS (
   (c.resource_id<>platform_id() OR public.actor_active(c.actor_id) AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())) AS live
  FROM credential c WHERE c.actor_id=$1::uuid AND c.resource_id=$2::uuid
 ), labels AS MATERIALIZED (SELECT label FROM requested UNION SELECT label FROM held WHERE live), rules AS (
- SELECT (k.demand).role AS requested_role,k.admits,(k.policy).grant_privilege AS grant_privilege,(k.policy).revoke_privilege AS revoke_privilege,
+ SELECT (k.demand).role AS requested_role,k.admits,COALESCE((k.policy).direct_grant_privilege,(k.policy).grant_privilege) AS grant_privilege,(k.policy).revoke_privilege AS revoke_privilege,
   (k.policy).requires_entry_role AS requires_entry_role,(k.policy).count_scope AS count_scope,(k.policy).max_holders::integer AS max_holders,
   (k.policy).holder_floor AS holder_floor,(k.policy).min_holders::integer AS min_holders,(k.policy).direct_grant_new_holder AS direct_grant_new_holder
  FROM authz_credential_role_selection(ARRAY(
@@ -405,19 +408,33 @@ func (q *Queries) RoleChangeSubject(ctx context.Context, arg RoleChangeSubjectPa
 }
 
 const RoleGrantPrivileges = `-- name: RoleGrantPrivileges :many
-SELECT DISTINCT d.grant_privilege::text AS grant_privilege
-FROM credential_allowed_role d JOIN entity r ON r.id=$1::uuid
-WHERE d.resource_type=r.entity_type AND (d.resource_id IS NULL OR d.resource_id=r.id) AND d.role::text=$2::text
+WITH requested AS MATERIALIZED (
+ SELECT role FROM unnest(enum_range(NULL::public.authz_relation)) r(role) WHERE role::text=$2::text
+), direct AS (
+ SELECT (k.policy).direct_grant_privilege AS privilege
+ FROM authz_credential_role_selection(ARRAY(
+  SELECT ROW($1::uuid,d.role,ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM requested d CROSS JOIN unnest(enum_range(NULL::public.authz_entity_type)) a(entity_type)
+  WHERE a.entity_type::text=$3::text
+ ),false) AS k(demand,policy,admits) WHERE k.admits
+)
+SELECT DISTINCT COALESCE((SELECT privilege FROM direct),d.grant_privilege)::text AS grant_privilege
+FROM credential_allowed_role d
+WHERE d.resource_type=(SELECT entity_type FROM entity WHERE id=$1::uuid)
+ AND d.role::public.authz_relation=(SELECT role FROM requested)
+ AND (d.resource_id IS NULL OR d.resource_id=$1::uuid)
 `
 
 type RoleGrantPrivilegesParams struct {
-	Resource uuid.UUID
-	Role     string
+	Resource  uuid.UUID
+	Role      string
+	ActorType *string
 }
 
-// The picker's gate: the grant privileges the role's declarations on the resource name, read even for an empty picker.
+// Resolve a typed direct override through the winning declaration, even for an empty picker.
+// Without an override, retain the existing role-wide gate, including untyped requests.
 func (q *Queries) RoleGrantPrivileges(ctx context.Context, arg RoleGrantPrivilegesParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, RoleGrantPrivileges, arg.Resource, arg.Role)
+	rows, err := q.db.Query(ctx, RoleGrantPrivileges, arg.Resource, arg.Role, arg.ActorType)
 	if err != nil {
 		return nil, err
 	}
