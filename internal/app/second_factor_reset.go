@@ -91,7 +91,8 @@ func (s *SecondFactorResetService) Reset(ctx context.Context, subject uuid.UUID,
 		terminal.Payload, _ = json.Marshal(outcome)
 		auditErr := s.Repository.WithIdentityWrite(record, subject, func(ctx context.Context, tx IdentityProjectionTx) error {
 			if step == "hydra_sessions" { // the Kratos reset is done, so earlier platform sign-ins end with it
-				if _, err := tx.CutoffPlatformSessions(ctx, outcome.IdentityID); err != nil {
+				// no binding left (the account was parked meanwhile) leaves nothing to cut, and the failure is still audited
+				if _, err := tx.CutoffPlatformSessions(ctx, outcome.IdentityID); err != nil && !errors.Is(err, domain.ErrNotFound) {
 					return err
 				}
 			}

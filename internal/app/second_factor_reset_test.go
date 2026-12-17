@@ -32,6 +32,7 @@ type resetFixture struct {
 	facts             []kind.OutboxEvent
 	now               time.Time
 	providerFailure   string
+	bindingGone       bool
 }
 
 type resetPrivileges struct {
@@ -83,6 +84,9 @@ func (f *resetFixture) HasOutcome(_ context.Context, category audit.Category, ac
 func (f *resetFixture) CutoffPlatformSessions(_ context.Context, id uuid.UUID) (time.Time, error) {
 	require.Equal(f.t, f.authID, id)
 	f.order = append(f.order, "cutoff")
+	if f.bindingGone {
+		return time.Time{}, domain.ErrNotFound
+	}
 	return f.now, nil
 }
 func (f *resetFixture) Enqueue(_ context.Context, events []kind.OutboxEvent) error {
@@ -188,6 +192,13 @@ func TestSupportFactorResetRecordsTheProviderSequenceAndOneCompletion(t *testing
 		require.NoError(t, s.completeReset(ctx, &f.audits[1], secondFactorReset{IdentityID: f.authID, SecondFactorResetResult: result}))
 		require.Len(t, f.audits, 2)
 		require.Len(t, f.facts, 1)
+	})
+	t.Run("binding gone before a Hydra failure", func(t *testing.T) {
+		s, f, ctx := create(t)
+		f.providerFailure, f.bindingGone = "consent", true // the account was parked while Hydra was in flight
+		_, err := s.Reset(ctx, f.subject, false)
+		require.Error(t, err)
+		require.Equal(t, audit.OutcomeFailed, f.audits[len(f.audits)-1].Outcome)
 	})
 	t.Run("refused and self targets", func(t *testing.T) {
 		s, f, ctx := create(t)
