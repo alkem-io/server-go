@@ -90,6 +90,11 @@ func (s *SecondFactorResetService) Reset(ctx context.Context, subject uuid.UUID,
 		terminal.Action, terminal.Outcome = "second_factor_reset_failed", audit.OutcomeFailed
 		terminal.Payload, _ = json.Marshal(outcome)
 		auditErr := s.Repository.WithIdentityWrite(record, subject, func(ctx context.Context, tx IdentityProjectionTx) error {
+			if step == "hydra_sessions" { // the Kratos reset is done, so earlier platform sign-ins end with it
+				if _, err := tx.CutoffPlatformSessions(ctx, outcome.IdentityID); err != nil {
+					return err
+				}
+			}
 			return tx.Audit().Append(ctx, &terminal)
 		})
 		return SecondFactorResetResult{}, fmt.Errorf("support second-factor reset %s: %w", step, errors.Join(err, auditErr))

@@ -207,7 +207,12 @@ func TestSupportFactorResetRecordsTheProviderSequenceAndOneCompletion(t *testing
 			f.providerFailure = method
 			_, err := s.Reset(ctx, f.subject, method == "password")
 			require.Error(t, err)
-			require.NotContains(t, f.order, "cutoff")
+			// after a Hydra failure the Kratos reset stands: earlier platform sign-ins end in the failure audit's transaction
+			if failedStep == "hydra_sessions" {
+				require.Equal(t, []string{"cutoff", string(audit.OutcomeFailed)}, f.order[len(f.order)-2:])
+			} else {
+				require.NotContains(t, f.order, "cutoff")
+			}
 			require.Empty(t, f.facts)
 			require.Len(t, f.audits, 2)
 			failure := f.audits[1]
