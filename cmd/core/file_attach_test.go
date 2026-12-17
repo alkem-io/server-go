@@ -683,7 +683,7 @@ func TestInlineWritesKeepEachNewFileUse(t *testing.T) {
 	// Exercise the audited writer entry points without activating currently unmounted services in Core.
 	f := newFileFixture(t, func(services *app.Services, store *postgres.Store) {
 		guard := &app.AuthzGuard{Access: store.Credentials(), Logger: zap.NewNop()}
-		services.Actor = &app.ActorService{Repo: store.Actors(), Guard: guard, Attributes: store}
+		services.Actor = &app.ActorService{Repo: store.Actors(), Guard: guard, Attributes: store, Settings: &app.SettingsService{Tx: store}}
 		services.Post = &app.PostService{Repository: store, Tx: store, Boot: services.Boot, Schemas: store.Schemas()}
 	})
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO attribute_type(namespace,name,kind,allowed_entity_types) VALUES

@@ -2,8 +2,10 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -13,6 +15,7 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
 	"github.com/alkem-io/server-go/internal/domain/credential"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -32,6 +35,7 @@ type SettingsTx interface {
 	SetEntitySetting(context.Context, uuid.UUID, uuid.UUID, json.RawMessage, *uuid.UUID) error
 	PatchPlatformSettings(context.Context, uuid.UUID, uuid.UUID, json.RawMessage) error
 	SetWellKnownVirtualContributor(context.Context, string, uuid.UUID, []string) ([]WellKnownVirtualContributor, error)
+	UpdateActor(context.Context, UpdateActorInput) error // the rest of an update that sets the service-profile marker
 	Enqueue(context.Context, []kind.OutboxEvent) error
 	Audit() audit.Repository
 	Credentials() credential.Repository
@@ -50,6 +54,9 @@ func (s *SettingsService) SetSetting(ctx context.Context, id uuid.UUID, namespac
 	if err := writer(ctx); err != nil {
 		return uuid.Nil, err
 	}
+	if namespace == "core" && name == "service_profile" {
+		return id, s.serviceProfile(ctx, id, value, nil)
+	}
 	err := s.Tx.WithSettings(ctx, func(ctx context.Context, tx SettingsTx) error {
 		if namespace == "core" && name == "notification_prefs" {
 			return setNotificationPreferences(ctx, tx, id, value)
@@ -60,6 +67,58 @@ func (s *SettingsService) SetSetting(ctx context.Context, id uuid.UUID, namespac
 		return uuid.Nil, err
 	}
 	return id, nil
+}
+
+// serviceProfile writes a user's service-profile marker, and the rest of an update that comes with it, in one
+// transaction; a refused change is recorded too, after that transaction (legacy user.service.ts:1132-1167).
+func (s *SettingsService) serviceProfile(ctx context.Context, id uuid.UUID, value json.RawMessage, update *UpdateActorInput) error {
+	err := s.Tx.WithSettings(ctx, func(ctx context.Context, tx SettingsTx) error {
+		if err := setServiceProfile(ctx, tx, id, value); err != nil || update == nil {
+			return err
+		}
+		return tx.UpdateActor(ctx, *update)
+	})
+	if errors.Is(err, domain.ErrForbidden) {
+		if failed := s.Tx.WithSettings(ctx, func(ctx context.Context, tx SettingsTx) error {
+			return tx.Audit().Append(ctx, serviceProfileEntry(id, audit.OutcomeRefused, map[string]any{"rejected_rule": "SET_SERVICE_PROFILE", "service_profile": value}))
+		}); failed != nil {
+			return failed
+		}
+	}
+	return err
+}
+
+// setServiceProfile writes a user's service-profile marker, the precondition of a Platform Spaces Reader grant that keeps
+// the user out of search, and records the change with the previous value in its transaction (legacy
+// user.service.ts:1168-1214). Its write privilege is asked on the platform, non-cascading (legacy user.service.ts:1126-1131).
+func setServiceProfile(ctx context.Context, tx SettingsTx, id uuid.UUID, value json.RawMessage) error {
+	st, ok, err := tx.GetSettingType(ctx, "core", "service_profile")
+	if err != nil || !ok {
+		return cmp.Or(err, domain.ErrInvalid)
+	}
+	read := AuthorizationPrivilege(credential.PrivilegeRead().String())
+	if err := requireDecisions(ctx, tx, []AuthorizationDemand{{id, read}, {entity.PlatformID, AuthorizationPrivilege(st.WritePrivilege)}}); err != nil {
+		return err
+	}
+	if etype, err := tx.SettingTargetType(ctx, id); err != nil || !slices.Contains(st.Etype, etype) {
+		return cmp.Or(err, domain.ErrInvalid)
+	}
+	previous, err := tx.StoredSetting(ctx, id, st.ID)
+	if err == nil {
+		err = storeDeclaredSetting(ctx, tx, id, st, "core", "service_profile", value)
+	}
+	if err == nil {
+		err = tx.Audit().Append(ctx, serviceProfileEntry(id, audit.OutcomeCommitted, map[string]any{"previous": previous, "service_profile": value}))
+	}
+	if err != nil {
+		return err
+	}
+	return EntityChanged(ctx, tx, id)
+}
+
+func serviceProfileEntry(user uuid.UUID, outcome audit.Outcome, details map[string]any) *audit.Write {
+	payload, _ := json.Marshal(details) // a marker value and its previous one were decoded from valid JSON
+	return &audit.Write{Category: "platform_role_assignment", Action: "set_service_profile", SubjectID: &user, Outcome: outcome, Payload: payload}
 }
 
 func admitDeclaredSetting(ctx context.Context, tx SettingsTx, id uuid.UUID, namespace, name string, requireVisibility bool) (SettingType, error) {
@@ -105,7 +164,12 @@ func writeDeclaredSetting(ctx context.Context, tx SettingsTx, id uuid.UUID, name
 	if err != nil {
 		return err
 	}
+	return storeDeclaredSetting(ctx, tx, id, st, namespace, name, value)
+}
+
+func storeDeclaredSetting(ctx context.Context, tx SettingsTx, id uuid.UUID, st SettingType, namespace, name string, value json.RawMessage) error {
 	author := VerdictActor(ctx)
+	var err error
 	raw := value
 	if len(raw) == 0 {
 		raw = json.RawMessage("{}")

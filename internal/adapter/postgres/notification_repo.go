@@ -873,6 +873,10 @@ func (s *Store) WithSettings(ctx context.Context, apply func(context.Context, ap
 	})
 }
 
+func (t settingsTx) UpdateActor(ctx context.Context, in app.UpdateActorInput) error {
+	return t.Actors().UpdateActor(ctx, in)
+}
+
 func (r *notificationRepo) GetSettingType(ctx context.Context, namespace, name string) (app.SettingType, bool, error) {
 	var result0 app.SettingType
 	var result1 bool

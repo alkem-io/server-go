@@ -189,7 +189,7 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 		SpaceEvents:    &app.SpaceEvents{Repo: store, Reader: reader},
 		MyTasks:        &app.MyTasks{Repo: store, Reader: reader},
 	}
-	services.Actor = &app.ActorService{Repo: store.Actors(), Guard: services.Guard, Attributes: store}
+	services.Actor = &app.ActorService{Repo: store.Actors(), Guard: services.Guard, Attributes: store, Settings: services.Settings}
 	ops.Guard = services.Guard
 	ops.SearchEnabled = indexing != nil
 	return &spacesServices{Services: services, actorLifecycle: lifecycle, vcInvocations: vcInvocations, notificationOptions: registry.TypeOption("platform", "notifications"), outbox: coreOutbox{

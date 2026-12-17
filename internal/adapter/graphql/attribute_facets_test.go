@@ -38,7 +38,8 @@ func TestAboutFacetsFollowTheAttributeRowsOnEveryOwner(t *testing.T) {
 		return n
 	}
 
-	actors := &app.ActorService{Repo: store.Actors(), Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: zaptest.NewLogger(t)}, Attributes: store}
+	actors := &app.ActorService{Repo: store.Actors(), Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: zaptest.NewLogger(t)}, Attributes: store,
+		Settings: &app.SettingsService{Tx: store}}
 	self := app.WithActor(ctx, as(f.member))
 	require.ErrorIs(t, actors.UpdateActor(self, app.UpdateActorInput{ID: f.member, Facets: facet("purpose", map[string]any{"why": "x", "who": "y"})}), domain.ErrInvalid,
 		"core.purpose applies to spaces only")

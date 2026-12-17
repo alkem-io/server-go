@@ -93,12 +93,21 @@ type ActorService struct {
 	Repo       ActorRepository
 	Guard      Guard
 	Attributes AttributeAdmission
+	Settings   *SettingsService // the service-profile marker's one write path
 }
 
 // UpdateActor patches an actor's own profile/identity/handle/tags. UPDATE on
 // the actor, a handle also its type's handle_rename_requires (UPDATE_NAMEID); email/kratos id are read-only here and
 // never in Fields.
+// The service-profile marker is written through SettingsService, asked on the platform and audited; alone it asks
+// nothing of the actor, beside other changes it is written with them, in one transaction, once they are admitted
+// (legacy user.resolver.mutations.ts:41-95).
 func (s *ActorService) UpdateActor(ctx context.Context, in UpdateActorInput) error {
+	marker, alone := takeMarker(&in)
+	if alone {
+		_, err := s.Settings.SetSetting(ctx, in.ID, "core", "service_profile", marker)
+		return err
+	}
 	admitted, declared, err := admitAttributes(ctx, s.Attributes, in.ID, in.Facets)
 	if err != nil {
 		return err
@@ -132,7 +141,23 @@ func (s *ActorService) UpdateActor(ctx context.Context, in UpdateActorInput) err
 		return fmt.Errorf("attribute write on %s: %w", in.ID, domain.ErrForbidden)
 	}
 	in.Facets, in.Author = admitted, ActorFrom(ctx).Effective
+	if marker != nil {
+		return s.Settings.serviceProfile(ctx, in.ID, marker, &in)
+	}
 	return s.Repo.UpdateActor(ctx, in)
+}
+
+// takeMarker removes the service-profile marker facet from an update, reporting whether it was the only change.
+func takeMarker(in *UpdateActorInput) (json.RawMessage, bool) {
+	i := slices.IndexFunc(in.Facets, func(a AttributeInput) bool { return a.Namespace == "core" && a.Name == "service_profile" })
+	if i < 0 {
+		return nil, false
+	}
+	value := in.Facets[i].Value
+	in.Facets = slices.Delete(slices.Clone(in.Facets), i, i+1)
+	p := in.Profile
+	return value, (p == nil || p.DisplayName == nil && p.Tagline == nil && p.Description == nil && p.Location == nil) &&
+		in.Handle == nil && in.Tags == nil && len(in.Fields) == 0 && len(in.Facets) == 0
 }
 
 // SetLabels replaces an entity's values for one choice set (tags/skills/keywords
