@@ -418,9 +418,17 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 	require.Contains(t, timeline.Events[0].EventID, second.String())
 	require.Contains(t, string(initial["rooms"]), "!"+directRoom.String()+":platform.test")
 	require.Contains(t, string(initial["rooms"]), `"displayname":"Direct peer"`)
-	require.JSONEq(t, fmt.Sprintf(`{"events":[{"type":"m.direct","content":{"@%s:platform.test":["!%s:platform.test"]}}]}`, peer, directRoom), string(initial["account_data"]))
-	require.JSONEq(t, `{"events":[{"type":"m.direct","content":{}}]}`,
-		string(request(t, "GET", "/v3/sync", "", outsiderCookie, 200)["account_data"]))
+	checkAccountData := func(accountData json.RawMessage, direct string, cookie *http.Cookie) {
+		t.Helper()
+		rules := request(t, "GET", "/v3/pushrules/", "", cookie, http.StatusOK)
+		require.Contains(t, string(rules["global"]), `".m.rule.room_one_to_one"`)
+		content, err := json.Marshal(rules)
+		require.NoError(t, err)
+		want := fmt.Sprintf(`{"events":[{"type":"m.direct","content":%s},{"type":"m.push_rules","content":%s}]}`, direct, content)
+		require.JSONEq(t, want, string(accountData))
+	}
+	checkAccountData(initial["account_data"], fmt.Sprintf(`{"@%s:platform.test":["!%s:platform.test"]}`, peer, directRoom), memberCookie)
+	checkAccountData(request(t, "GET", "/v3/sync", "", outsiderCookie, http.StatusOK)["account_data"], `{}`, outsiderCookie)
 	t.Run("m.direct stays computed after client account data writes", func(t *testing.T) {
 		path := "/v3/user/" + url.PathEscape(actorID) + "/account_data/m.direct"
 		peerID := "@" + peer.String() + ":platform.test"
