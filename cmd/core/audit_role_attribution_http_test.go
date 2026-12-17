@@ -16,7 +16,7 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-// Both entries of a second-factor reset name the platform role it was made under (US3-AS5).
+// Both entries of a second-factor reset name the platform role it was made under.
 func TestSecondFactorResetNamesTheAuthorisingRoleOverHTTP(t *testing.T) {
 	// Serial: starts its own service containers.
 	f := newDocumentFixture(t)
@@ -57,7 +57,7 @@ type formResponseAuditEntry struct {
 	Payload                         json.RawMessage
 }
 
-// A deleted form response is audited only when an owning platform role moderated it (US3-AS1..AS4).
+// A deleted form response is audited only when an owning platform role moderated it.
 func TestFormResponseDeletionIsAuditedOnlyUnderAPlatformRoleOverHTTP(t *testing.T) {
 	t.Parallel()
 	unsetDocumentOpen(t)

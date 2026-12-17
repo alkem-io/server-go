@@ -102,7 +102,7 @@ func roleAuditRaiseRolesAdminMinimum(t *testing.T, f *documentFixture) {
 	require.NoError(t, err)
 }
 
-// A committed platform-role change names the platform role that authorised it (US2-AS1).
+// A committed platform-role change names the platform role that authorised it.
 func TestPlatformRoleAuditNamesTheAuthorisingRoleOverHTTP(t *testing.T) {
 	t.Parallel()
 	unsetDocumentOpen(t)
@@ -121,8 +121,8 @@ func TestPlatformRoleAuditNamesTheAuthorisingRoleOverHTTP(t *testing.T) {
 	}, roleAuditEntries(t, f, member, "platform_role_assignment"))
 }
 
-// The four rule refusals of a platform-role change are recorded, alone, with the error returned as before (US2-AS2);
-// a refusal by privilege and a leave of an unheld role write nothing (US2-AS3, FR-003).
+// The four rule refusals of a platform-role change are recorded, alone, with the error returned as before.
+// A refusal by privilege and a leave of an unheld role write nothing.
 func TestRefusedPlatformRoleChangeIsRecordedOverHTTP(t *testing.T) {
 	t.Parallel()
 	unsetDocumentOpen(t)
@@ -176,8 +176,7 @@ func TestRefusedPlatformRoleChangeIsRecordedOverHTTP(t *testing.T) {
 	})
 }
 
-// An organisation role change names Support when Support made it, and nothing when the organisation's own admin did
-// (US2-AS4, US2-AS5).
+// An organisation role change names Support when Support made it, and nothing when the organisation's own admin did.
 func TestOrganizationRoleChangeNamesSupportOverHTTP(t *testing.T) {
 	t.Parallel()
 	unsetDocumentOpen(t)

@@ -214,10 +214,17 @@ func (s *MembershipService) inviteIntent(ctx context.Context, tx MembershipTx, r
 			return nil, err
 		}
 	}
+	var role audit.InitiatorRole
+	if res.Type == "organization" && slices.ContainsFunc(plan.outcomes, func(outcome InviteOutcome) bool { return outcome.Outcome == inviteSent }) {
+		role, err = tx.Audit().AuthorisingRole(ctx, nil, organizationRequestOwners...)
+		if err != nil {
+			return nil, err
+		}
+	}
 	outcomes := make(map[inviteKey]InviteOutcome, len(plan.outcomes))
 	for i, outcome := range plan.outcomes {
 		if outcome.Outcome == inviteSent {
-			id, err := sendInvitation(ctx, tx, res, roles, in, addresses[i], res.ParentType == "space")
+			id, err := sendInvitation(ctx, tx, res, roles, in, addresses[i], res.ParentType == "space", role)
 			if err != nil {
 				return nil, err
 			}
@@ -446,7 +453,7 @@ func vcInvitationEntitled(ctx context.Context, tx MembershipTx, res MembershipRe
 
 // sendInvitation writes one request (an actor invitation, or a platform invitation for an unregistered e-mail),
 // the actor's invitee credential through the one grant path, and its membership.requested.v1 fact.
-func sendInvitation(ctx context.Context, tx MembershipTx, res MembershipResource, roles []string, in InviteInput, address inviteAddress, toParent bool) (uuid.UUID, error) {
+func sendInvitation(ctx context.Context, tx MembershipTx, res MembershipResource, roles []string, in InviteInput, address inviteAddress, toParent bool, role audit.InitiatorRole) (uuid.UUID, error) {
 	inviter := VerdictActor(ctx)
 	request := NewMembershipRequest{ID: uuid.Must(uuid.NewV7()), Resource: res.ID, Author: inviter, Kind: "membership_invitation",
 		Actor: address.actor, Roles: roles, Message: in.Message, Language: in.Language, InvitedToParent: &toParent}
@@ -456,7 +463,7 @@ func sendInvitation(ctx context.Context, tx MembershipTx, res MembershipResource
 	if err := createAddressedInvitation(ctx, tx, res, request); err != nil {
 		return uuid.Nil, err
 	}
-	if err := recordInvitation(ctx, tx, res, request); err != nil {
+	if err := recordInvitation(ctx, tx, res, request, role); err != nil {
 		return uuid.Nil, err
 	}
 	attribution := map[string]uuid.UUID{"effective": inviter}

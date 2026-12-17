@@ -5703,6 +5703,7 @@ CREATE INDEX idx_plan_assignment_plan_target ON plan_assignment(plan_id,target_e
 CREATE INDEX idx_space_current_stage ON space(current_stage_id) WHERE current_stage_id IS NOT NULL;
 CREATE INDEX idx_gallery_item_creator ON gallery_item(created_by);
 CREATE INDEX idx_membership_request_all_actor ON membership_request(actor_id) WHERE actor_id IS NOT NULL;
+CREATE INDEX idx_audit_entry_correlation ON audit_entry(correlation_id) WHERE correlation_id IS NOT NULL;
 CREATE INDEX idx_audit_entry_effective_actor ON audit_entry(effective_actor_id) WHERE effective_actor_id IS NOT NULL;
 CREATE INDEX idx_audit_entry_initiator ON audit_entry(initiator_id) WHERE initiator_id IS NOT NULL;
 

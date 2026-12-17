@@ -29,6 +29,7 @@ func TestAuditAuthorisingRoleNamesTheHeldOwningPlatformRole(t *testing.T) {
 		{"support", []string{"support"}, false, "other", operators, "platform_support"},
 		{"users_admin", []string{"users-admin"}, false, "other", operators, "platform_users_admin"},
 		{"two_owners", []string{"users-admin", "support"}, false, "other", operators, "platform_support"},
+		{"two_owners_reverse_order", []string{"users-admin", "support"}, false, "other", []string{"users-admin", "support"}, "platform_users_admin"},
 		{"hyphen_spelling", []string{"roles-admin"}, false, "other", []string{"roles-admin", "users-admin"}, "platform_roles_admin"},
 		{"not_an_owner", []string{"audit-reader"}, false, "other", operators, ""},
 		{"plain_user", nil, false, "other", operators, ""},

@@ -37,11 +37,15 @@ ORDER BY created_at DESC
 LIMIT sqlc.arg('limit');
 
 -- name: AuditHeldPlatformRole :one
-SELECT COALESCE(min(c.role::text), '')::text AS role
-FROM credential c
-WHERE c.actor_id = sqlc.arg(actor)::uuid AND c.resource_id = platform_id()
-  AND c.role::text = ANY(sqlc.arg(owners)::text[])
-  AND (c.expires_at IS NULL OR c.expires_at > now());
+SELECT COALESCE((
+  SELECT c.role::text
+  FROM credential c
+  WHERE c.actor_id = sqlc.arg(actor)::uuid AND c.resource_id = platform_id()
+    AND c.role::authz_relation = ANY(sqlc.arg(owners)::text[]::authz_relation[])
+    AND (c.expires_at IS NULL OR c.expires_at > now())
+  ORDER BY array_position(sqlc.arg(owners)::text[], c.role::text)
+  LIMIT 1
+), '')::text AS role;
 
 -- name: AuditFirstCorrelated :one
 SELECT *

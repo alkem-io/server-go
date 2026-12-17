@@ -48,6 +48,8 @@ type PostMove struct {
 
 type PostMoveFields struct{ From, To bool }
 
+var formResponseDeleteOwners = []string{"content-full-access", "support"}
+
 func (s *PostService) Delete(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
 	var parent uuid.UUID
 	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
@@ -70,7 +72,7 @@ func (s *PostService) Delete(ctx context.Context, id uuid.UUID) (uuid.UUID, erro
 				InitiatorRole: audit.InitiatorSelf, Outcome: audit.OutcomeCommitted})
 		}
 		// A form response is recorded only when an owning platform role moderated it, never its submitter's withdrawal.
-		role, err := tx.Audit().AuthorisingRole(ctx, &state.Author, "content-full-access", "support")
+		role, err := tx.Audit().AuthorisingRole(ctx, &state.Author, formResponseDeleteOwners...)
 		if err != nil || role == "" {
 			return err
 		}

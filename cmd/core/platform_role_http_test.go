@@ -44,7 +44,7 @@ func TestSetPlatformRoleOverHTTP(t *testing.T) {
 		if len(codes) == 0 {
 			require.Equal(t, actor, data.SetPlatformRole)
 		}
-		// 15: 148-audit-authorising-role added the authorising-role read to a committed change (14 before).
+		// 15: A committed change includes the audit entry’s authorising-role read.
 		require.LessOrEqual(t, trace.sends, 15, "setPlatformRole %s held=%v", role, held)
 		return codes
 	}

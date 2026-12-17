@@ -17,7 +17,7 @@ type membershipAuditEntry struct {
 
 // Platform Support's invitations into an organisation, their answers and the answers to applications are in the trail
 // under platform_support, correlated by the request; the acceptance of a Support invitation is credited to Support
-// (spec 148 US1, D-2, D-3). An organisation admin's, a space's and an e-mail invitation's write nothing.
+// while the accepting actor remains the effective actor. Organization admins and space requests leave no entry.
 func TestSupportOrganizationMembershipIsAudited(t *testing.T) {
 	f := newInviteFixture(t)
 	support, _ := inviteUser(t, f.pool, "Support User")
@@ -102,9 +102,27 @@ func TestSupportOrganizationMembershipIsAudited(t *testing.T) {
 		require.Len(t, entries, 1)
 		requireSupportEntry(t, entries[0], "reject_membership_application", applicant)
 	})
-	t.Run("email_invitation_writes_nothing", func(t *testing.T) {
-		request := inviteToOrg(t, support, map[string]any{"emails": []string{uuid.NewString() + "@example.test"}})
+	const resend = `mutation($id:UUID!){resendInvitation(id:$id){id}}`
+	t.Run("support_email_invitation", func(t *testing.T) {
+		email := uuid.NewString() + "@example.test"
+		request := inviteToOrg(t, support, map[string]any{"emails": []string{email}})
+		require.Empty(t, f.do(t, support, resend, map[string]any{"id": request}).Errors)
 		require.Equal(t, "CANCELLED", f.respond(t, support, request, "cancel").RespondToRequest.Request.State)
+		entries := correlated(t, request)
+		require.Len(t, entries, 3)
+		for i, action := range []string{"send_platform_invitation", "resend_platform_invitation", "cancel_platform_invitation"} {
+			entry := entries[i]
+			require.Equal(t, membershipAuditEntry{Category: "organization_administration", Action: action,
+				Outcome: "committed", Role: "platform_support", Resource: org.String(), Initiator: &support, Effective: &support}, entry)
+		}
+		var exposesEmail bool
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM audit_entry
+ WHERE correlation_id=$1 AND strpos(payload::text,$2)>0)`, request, email).Scan(&exposesEmail))
+		require.False(t, exposesEmail)
+	})
+	t.Run("organization_admin_email_writes_nothing", func(t *testing.T) {
+		request := inviteToOrg(t, orgAdmin, map[string]any{"emails": []string{uuid.NewString() + "@example.test"}})
+		require.Empty(t, f.do(t, orgAdmin, resend, map[string]any{"id": request}).Errors)
 		require.Empty(t, correlated(t, request))
 	})
 	t.Run("organization_admin_writes_nothing", func(t *testing.T) {

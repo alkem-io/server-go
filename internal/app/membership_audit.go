@@ -13,31 +13,27 @@ import (
 	"github.com/alkem-io/server-go/internal/domain/audit"
 )
 
-// recordInvitation writes send_<kind> for an organisation invitation to an actor sent under Platform Support
-// (FR-006); an e-mail invitation writes nothing (OD-3).
-func recordInvitation(ctx context.Context, tx MembershipTx, res MembershipResource, request NewMembershipRequest) error {
-	if res.Type != "organization" || request.Actor == nil {
+var organizationRequestOwners = []string{"support"}
+
+// recordInvitation writes send_<kind> for an organization invitation sent under Platform Support.
+func recordInvitation(ctx context.Context, tx MembershipTx, res MembershipResource, request NewMembershipRequest, role audit.InitiatorRole) error {
+	if role == "" || isRequestActor(ActorFrom(ctx), request.Actor) {
 		return nil
-	}
-	role, err := tx.Audit().AuthorisingRole(ctx, request.Actor, "support")
-	if err != nil || role == "" {
-		return err
 	}
 	return recordMembership(ctx, tx, &MembershipRequestRecord{ID: request.ID, Resource: res.ID, Kind: request.Kind,
 		Actor: request.Actor, Roles: request.Roles}, "send", role, nil, nil)
 }
 
-// recordAnswer writes <event>_<kind> for an answer to an organisation request addressed to an actor given under
-// Platform Support (FR-006); an acceptance otherwise is credited to the audited offer's initiator and role, when there
-// is one and its initiator still exists (FR-007, spec D-2).
+// recordAnswer audits an organization request answered under Platform Support. An acceptance otherwise
+// credits the audited offer's initiator and role when its initiator still exists.
 func recordAnswer(ctx context.Context, tx MembershipTx, plan *respondPlan) error {
 	request := plan.request
-	if request.ResourceType != "organization" || request.Actor == nil {
+	if request.ResourceType != "organization" || (request.Actor == nil && (request.Kind != "platform_invitation" || plan.step.Event != "CANCEL")) {
 		return nil
 	}
 	answer := map[string]any{"event": plan.step.Event, "state": plan.step.To}
 	verb := strings.ToLower(plan.step.Event)
-	role, err := tx.Audit().AuthorisingRole(ctx, request.Actor, "support")
+	role, err := tx.Audit().AuthorisingRole(ctx, request.Actor, organizationRequestOwners...)
 	if err != nil {
 		return err
 	}
@@ -57,7 +53,7 @@ func recordAnswer(ctx context.Context, tx MembershipTx, plan *respondPlan) error
 	return recordMembership(ctx, tx, request, verb, offer.InitiatorRole, offer.InitiatorID, answer)
 }
 
-// recordMembership appends one organization_administration entry for the request (spec D-3), correlated by its id:
+// recordMembership appends one organization_administration entry for the request, correlated by its id:
 // ids and role names only, never an e-mail address, a message or an answer.
 func recordMembership(ctx context.Context, tx MembershipTx, request *MembershipRequestRecord, verb string, role audit.InitiatorRole, initiator *uuid.UUID, extra map[string]any) error {
 	detail := map[string]any{"resource": request.Resource, "request": request.ID, "kind": request.Kind, "roles": request.Roles}

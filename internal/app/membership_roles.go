@@ -122,7 +122,7 @@ var roleChangeTypes = map[string]audit.Category{
 	"platform": "platform_role_assignment",
 }
 
-// roleChangeOwners are the platform roles owning a role change per scope (FR-002); a space or an account has none.
+// roleChangeOwners are the platform roles owning a role change per scope; a space or an account has none.
 var roleChangeOwners = map[string][]string{"platform": {"roles-admin", "users-admin"}, "organization": {"support"}}
 
 // SetRoles makes the target's roles on the resource exactly the requested set.
@@ -177,7 +177,7 @@ func (s *MembershipRoleService) Leave(ctx context.Context, resource uuid.UUID, s
 }
 
 // run applies the change, or refuses it. A rule refusal of a platform change commits its refused entry alone and is
-// returned after the transaction (FR-003).
+// returned after the transaction.
 func (s *MembershipRoleService) run(ctx context.Context, change *roleChange) error {
 	var refused error
 	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {

@@ -176,11 +176,15 @@ func (q *Queries) AuditHasOutcome(ctx context.Context, arg AuditHasOutcomeParams
 }
 
 const AuditHeldPlatformRole = `-- name: AuditHeldPlatformRole :one
-SELECT COALESCE(min(c.role::text), '')::text AS role
-FROM credential c
-WHERE c.actor_id = $1::uuid AND c.resource_id = platform_id()
-  AND c.role::text = ANY($2::text[])
-  AND (c.expires_at IS NULL OR c.expires_at > now())
+SELECT COALESCE((
+  SELECT c.role::text
+  FROM credential c
+  WHERE c.actor_id = $1::uuid AND c.resource_id = platform_id()
+    AND c.role::authz_relation = ANY($2::text[]::authz_relation[])
+    AND (c.expires_at IS NULL OR c.expires_at > now())
+  ORDER BY array_position($2::text[], c.role::text)
+  LIMIT 1
+), '')::text AS role
 `
 
 type AuditHeldPlatformRoleParams struct {

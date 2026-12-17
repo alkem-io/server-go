@@ -40,6 +40,8 @@ type secondFactorReset struct {
 	FailureReason   string     `json:"failure_reason,omitempty"`
 }
 
+var secondFactorResetOwners = []string{"support", "users-admin"}
+
 func (s *SecondFactorResetService) Reset(ctx context.Context, subject uuid.UUID, invalidatePassword bool) (SecondFactorResetResult, error) {
 	outcome := secondFactorReset{SecondFactorResetResult: SecondFactorResetResult{RemovedCredentialTypes: []identity.SecondFactorCredential{}}}
 	intent := audit.Write{Category: audit.CategoryAuthentication, Action: "second_factor_reset_started",
@@ -53,7 +55,7 @@ func (s *SecondFactorResetService) Reset(ctx context.Context, subject uuid.UUID,
 		if !allowed || subject == actor.Requester || subject == actor.Effective {
 			return domain.ErrForbidden
 		}
-		if intent.InitiatorRole, err = tx.Audit().AuthorisingRole(ctx, &subject, "support", "users-admin"); err != nil {
+		if intent.InitiatorRole, err = tx.Audit().AuthorisingRole(ctx, &subject, secondFactorResetOwners...); err != nil {
 			return err
 		}
 		target, err := tx.IdentityProjection(ctx)

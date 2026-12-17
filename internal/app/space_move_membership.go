@@ -95,7 +95,7 @@ func inviteMovedSpaceMembers(ctx context.Context, tx MembershipTx, id uuid.UUID,
 	}
 	for i, outcome := range plan.outcomes {
 		if outcome.Outcome == inviteSent {
-			if _, err := sendInvitation(ctx, tx, resource, roles, input, addresses[i], false); err != nil {
+			if _, err := sendInvitation(ctx, tx, resource, roles, input, addresses[i], false, ""); err != nil {
 				return err
 			}
 		}
