@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -422,6 +423,15 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		t.Helper()
 		rules := request(t, "GET", "/v3/pushrules/", "", cookie, http.StatusOK)
 		require.Contains(t, string(rules["global"]), `".m.rule.room_one_to_one"`)
+		type pushRule struct {
+			RuleID  string `json:"rule_id"`
+			Actions []any  `json:"actions"`
+		}
+		var global struct{ Override []pushRule }
+		require.NoError(t, json.Unmarshal(rules["global"], &global))
+		tombstone := slices.IndexFunc(global.Override, func(rule pushRule) bool { return rule.RuleID == ".m.rule.tombstone" })
+		require.NotEqual(t, -1, tombstone)
+		require.Equal(t, []any{"notify", map[string]any{"set_tweak": "highlight"}}, global.Override[tombstone].Actions, "a tombstone highlights, as in the spec")
 		content, err := json.Marshal(rules)
 		require.NoError(t, err)
 		want := fmt.Sprintf(`{"events":[{"type":"m.direct","content":%s},{"type":"m.push_rules","content":%s}]}`, direct, content)
