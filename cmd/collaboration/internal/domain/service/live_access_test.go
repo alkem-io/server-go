@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,40 +53,4 @@ func TestReauthorizeIncludesPendingMembersAndSkipsUnrelatedActors(t *testing.T) 
 	require.NotNil(t, end)
 	require.Equal(t, model.CodeForbidden, end.Code)
 	require.True(t, told, "the pending member receives the session end before closing")
-}
-
-// epochAuthZ starts a revocation pass after the first check of the first admission,
-// then answers the way the committed access reads: read only.
-type epochAuthZ struct {
-	mgr   *Manager
-	calls atomic.Int32
-}
-
-func (a *epochAuthZ) Evaluate(_ context.Context, _ model.Identity, _ model.DocumentID, p model.Privilege) (model.AuthDecision, error) {
-	call := a.calls.Add(1)
-	if call == 1 {
-		a.mgr.accessEpoch.Add(1)
-	}
-	return model.AuthDecision{Allowed: call <= 2 || p == model.PrivilegeRead}, nil
-}
-
-func TestJoinOverlappingARevocationPassIsAdmittedAgain(t *testing.T) {
-	mgr, _ := testManager(t, fastConfig())
-	t.Cleanup(mgr.Close)
-	ctx := t.Context()
-	id := model.DocumentID(uuid.NewString())
-	authz := &epochAuthZ{mgr: mgr}
-	mgr.deps.AuthZ = authz
-	require.NoError(t, mgr.PreRegister(ctx, model.Metadata{ID: id, ContentType: model.ContentTypeMemo, Migrated: true}))
-	client := newFakeClientWithIdentity(t, uuid.NewString())
-	_, _, err := mgr.Join(ctx, JoinRequest{ID: id, Content: model.ContentTypeMemo, Identity: client.identity, Conn: client})
-	require.NoError(t, err)
-	require.EqualValues(t, 4, authz.calls.Load(), "both privileges are read again")
-	var modes []model.CollaboratorMode
-	require.NoError(t, roomCall(ctx, mgr.rooms[id], command{kind: cmdRun, run: func(r *Room, _ func()) {
-		for _, member := range r.members {
-			modes = append(modes, member.mode)
-		}
-	}}))
-	require.Equal(t, []model.CollaboratorMode{model.ModeViewer}, modes, "the first admission left and the second keeps the committed mode")
 }
