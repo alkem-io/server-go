@@ -58,10 +58,10 @@ func (r *actorRepo) UpdateActor(ctx context.Context, in app.UpdateActorInput) er
 				return err
 			}
 		}
-		if in.Profile == nil && in.Tags == nil {
-			return nil
+		if (in.Profile != nil || in.Tags != nil) && r.s.view == nil { // inside another intent's transaction, that intent's own fact covers the actor
+			events = append(events, app.EntityChangedEvent(in.ID, nil, nil))
 		}
-		return (&transaction{BoundStore: bound}).Enqueue(ctx, append(events, app.EntityChangedEvent(in.ID, nil, nil)))
+		return (&transaction{BoundStore: bound}).Enqueue(ctx, events)
 	})
 	return mapErr(err)
 }

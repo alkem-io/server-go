@@ -34,9 +34,9 @@ func (r *settingTargetRepository) FactSettings(context.Context, uuid.UUID, strin
 	return nil, nil
 }
 
-func (r *settingTargetRepository) SetEntitySetting(context.Context, uuid.UUID, uuid.UUID, json.RawMessage, *uuid.UUID) error {
+func (r *settingTargetRepository) SetEntitySetting(context.Context, uuid.UUID, uuid.UUID, json.RawMessage, *uuid.UUID) (json.RawMessage, error) {
 	r.writes++
-	return nil
+	return nil, nil
 }
 
 func TestNewAuthzSettingTargetTypes(t *testing.T) {

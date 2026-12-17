@@ -80,6 +80,7 @@ func TestServiceProfileMarkerOverHTTP(t *testing.T) {
 	require.JSONEq(t, `true`, string(markerOf(rolesAdmin)))
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT display_name FROM profile WHERE entity_id=$1`, rolesAdmin).Scan(&name))
 	require.Equal(t, "Renamed", name)
+	require.Equal(t, 1, changes(rolesAdmin), "the marker and the rest of its update tell search once")
 
 	require.Equal(t, []string{"VALIDATION"}, write(rolesAdmin, `mutation($actor:UUID!){setPlatformRole(actor:$actor,role:"spaces-reader",held:true)}`,
 		map[string]any{"actor": member}), "an unmarked user")

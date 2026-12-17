@@ -32,7 +32,7 @@ type SettingsTx interface {
 	GetSettingType(context.Context, string, string) (SettingType, bool, error)
 	SettingTargetType(context.Context, uuid.UUID) (AuthorizationEntityType, error)
 	StoredSetting(context.Context, uuid.UUID, uuid.UUID) (json.RawMessage, error)
-	SetEntitySetting(context.Context, uuid.UUID, uuid.UUID, json.RawMessage, *uuid.UUID) error
+	SetEntitySetting(context.Context, uuid.UUID, uuid.UUID, json.RawMessage, *uuid.UUID) (json.RawMessage, error) // returns the replaced value
 	PatchPlatformSettings(context.Context, uuid.UUID, uuid.UUID, json.RawMessage) error
 	SetWellKnownVirtualContributor(context.Context, string, uuid.UUID, []string) ([]WellKnownVirtualContributor, error)
 	UpdateActor(context.Context, UpdateActorInput) error // the rest of an update that sets the service-profile marker
@@ -103,10 +103,8 @@ func setServiceProfile(ctx context.Context, tx SettingsTx, id uuid.UUID, value j
 	if etype, err := tx.SettingTargetType(ctx, id); err != nil || !slices.Contains(st.Etype, etype) {
 		return cmp.Or(err, domain.ErrInvalid)
 	}
-	previous, err := tx.StoredSetting(ctx, id, st.ID)
-	if err == nil {
-		err = storeDeclaredSetting(ctx, tx, id, st, "core", "service_profile", value)
-	}
+	// the write returns the value it replaced, so a concurrent change cannot make the audited previous value stale
+	previous, err := storeDeclaredSetting(ctx, tx, id, st, "core", "service_profile", value)
 	if err == nil {
 		err = tx.Audit().Append(ctx, serviceProfileEntry(id, audit.OutcomeCommitted, map[string]any{"previous": previous, "service_profile": value}))
 	}
@@ -164,10 +162,11 @@ func writeDeclaredSetting(ctx context.Context, tx SettingsTx, id uuid.UUID, name
 	if err != nil {
 		return err
 	}
-	return storeDeclaredSetting(ctx, tx, id, st, namespace, name, value)
+	_, err = storeDeclaredSetting(ctx, tx, id, st, namespace, name, value)
+	return err
 }
 
-func storeDeclaredSetting(ctx context.Context, tx SettingsTx, id uuid.UUID, st SettingType, namespace, name string, value json.RawMessage) error {
+func storeDeclaredSetting(ctx context.Context, tx SettingsTx, id uuid.UUID, st SettingType, namespace, name string, value json.RawMessage) (json.RawMessage, error) {
 	author := VerdictActor(ctx)
 	var err error
 	raw := value
@@ -176,18 +175,18 @@ func storeDeclaredSetting(ctx context.Context, tx SettingsTx, id uuid.UUID, st S
 	}
 	submitted := raw
 	if raw, err = splitFactSettings(ctx, tx, id, namespace, raw); err != nil {
-		return err
+		return nil, err
 	}
 	if st.HasSchema {
 		raw, err = normalizeSetting(ctx, tx, id, st.ID, namespace, name, submitted, raw)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if namespace == "core" && (name == "user_settings" || name == "org_settings") {
 		raw, err = tx.Schemas().Overrides(namespace, name, raw)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	return tx.SetEntitySetting(ctx, id, st.ID, raw, &author)
