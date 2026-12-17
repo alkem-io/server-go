@@ -160,8 +160,8 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // 1234: test membership in the live, entitled source set for saveAsTemplate.
 // 1233: with a 26th entity type (tombstones) promote_default hashes its distinct types instead of sort and unique.
 // 1234: a one-time filter skips the participation scan when the request does not select the recent list.
-// 1246: a subspace's sidebar is read from its first phase by key (one lateral over the stage set's first choice) adds twelve.
-const sharedStatementPlanNodes = 1246
+// 1245: a subspace's sidebar is read from its first phase by key (one lateral over the stage set's first choice) adds eleven.
+const sharedStatementPlanNodes = 1245
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.

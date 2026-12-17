@@ -141,12 +141,13 @@ func TestSubspacePhaseSidebarsOverHTTP(t *testing.T) {
 		result := f.do(t, f.subAdmin, write, map[string]any{"owner": f.first, "id": id, "sidebar": sidebar})
 		require.Empty(t, result.Errors)
 	}
-	const query = `query($id:UUID!){node(id:$id){... on Space{settings stages{id settings}}}}`
+	const query = `query($id:UUID!){node(id:$id){... on Space{url settings stages{id settings}}}}`
 	check := func(firstID, laterID uuid.UUID, firstList, laterList []string) {
 		t.Helper()
 		result := f.do(t, f.subAdmin, query, map[string]any{"id": f.first})
 		require.Empty(t, result.Errors)
 		var node struct {
+			URL      string
 			Settings struct {
 				Sidebar []string `json:"subspace_sidebar"`
 			}
@@ -160,6 +161,18 @@ func TestSubspacePhaseSidebarsOverHTTP(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(result.Data["node"], &node))
 		require.Equal(t, firstList, node.Settings.Sidebar)
+		// resolving the subspace's url serves the same list
+		routed := f.do(t, f.subAdmin, `query($url:String!){resolve(url:$url){node{... on Space{settings}}}}`, map[string]any{"url": node.URL})
+		require.Empty(t, routed.Errors)
+		var resolved struct {
+			Node struct {
+				Settings struct {
+					Sidebar []string `json:"subspace_sidebar"`
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(routed.Data["resolve"], &resolved))
+		require.Equal(t, firstList, resolved.Node.Settings.Sidebar)
 		// the actor card of the subspace itself serves the same list
 		actor := app.WithActor(t.Context(), app.ActorContext{Requester: f.first, Effective: f.first})
 		card, err := f.store.ReadSubtreePage(actor, app.SubtreeQuery{Viewer: true, Actors: []uuid.UUID{f.first},

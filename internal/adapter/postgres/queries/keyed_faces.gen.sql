@@ -932,7 +932,7 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice_set cs
   JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
   JOIN choice c ON c.choice_set_id=cs.id
-  WHERE cs.owner_entity_id=h.id AND h.entity_type='space' AND h.parent<>public.platform_id() AND 'settings'=ANY(q.asked)
+  WHERE cs.owner_entity_id=h.id AND cs.name='default' AND h.entity_type='space' AND h.parent<>public.platform_id() AND 'settings'=ANY(q.asked)
    AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0')
   ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
  CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN s.settings
@@ -1274,7 +1274,7 @@ SELECT n.id,n.link,n.entity_type,n.terminal,
  COALESCE((p.root OR rr.global_handle) AND rr.prefix IS NOT NULL,false)::boolean AS url_root,
  COALESCE(t.handle_policy,'')::text AS handle_policy,
  COALESCE(tk.kind::text,'')::text AS template_kind,r.depth::integer AS locator_depth,
- s.settings::jsonb AS settings,COALESCE(s.sort_order,po.sort_order,0)::integer AS sort_order,
+ ss.settings::jsonb AS settings,COALESCE(s.sort_order,po.sort_order,0)::integer AS sort_order,
  (COALESCE(s.sort_order,po.sort_order) IS NOT NULL)::boolean AS has_sort_order,
  f.allow_callouts,f.allow_guests,f.allow_platform_support_as_admin,f.allow_subspaces,
  f.inherit_membership,COALESCE(f.membership_policy,'')::text AS membership_policy,f.subspace_invites,
@@ -1293,6 +1293,16 @@ LEFT JOIN fact_of f ON f.id=n.id AND 'settings'=ANY(t.allowed_fields)
 LEFT JOIN LATERAL (SELECT CASE WHEN 'settings'=ANY(t.allowed_fields) THEN s.settings END AS settings,
  CASE WHEN 'sortOrder'=ANY(t.allowed_fields) THEN s.sort_order END AS sort_order
  FROM space s WHERE s.id=n.id AND n.entity_type='space' AND t.allowed_fields&&'{settings,sortOrder}' OFFSET 0) s ON true
+-- a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does
+LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice_set cs
+ JOIN attribute_type sa ON sa.id=cs.attribute_type_id AND sa.namespace='core' AND sa.name='stage'
+ JOIN choice c ON c.choice_set_id=cs.id
+ WHERE cs.owner_entity_id=n.id AND cs.name='default' AND s.settings IS NOT NULL AND n.parent<>public.platform_id()
+  AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=n.parent AND tp.settings->>'level'='0')
+ ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
+CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN s.settings
+ WHEN jsonb_typeof(fp.sidebar)='array' THEN jsonb_set(s.settings,'{subspace_sidebar}',fp.sidebar)
+ ELSE s.settings-'subspace_sidebar' END AS settings) ss
 LEFT JOIN LATERAL (SELECT CASE WHEN 'contentKind'=ANY(t.allowed_fields) THEN po.content_kind END AS content_kind,
  CASE WHEN 'sortOrder'=ANY(t.allowed_fields) THEN po.sort_order END AS sort_order
  FROM post po WHERE po.id=n.id AND n.entity_type='post' AND t.allowed_fields&&'{contentKind,sortOrder}' OFFSET 0) po ON true
