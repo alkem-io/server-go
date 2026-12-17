@@ -17,7 +17,6 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
@@ -207,14 +206,17 @@ func buildRouter(ctx context.Context, d routerDeps) (chi.Router, error) {
 	if d.matrix != nil {
 		d.matrix(r)
 	}
+	// One reused connection outside the request pool: a busy pool never fails readiness, an unreachable database
+	// does, and concurrent probes share that connection.
+	probeConfig := d.pool.Config()
+	probeConfig.MinConns, probeConfig.MaxConns = 0, 1
+	probe, err := pgxpool.NewWithConfig(ctx, probeConfig)
+	if err != nil {
+		return nil, err
+	}
+	context.AfterFunc(ctx, probe.Close)
 	r.Get("/healthz", func(w http.ResponseWriter, req *http.Request) {
-		// Its own connection, outside the request pool: a busy pool never fails readiness, an unreachable database does.
-		conn, err := pgx.ConnectConfig(req.Context(), d.pool.Config().ConnConfig)
-		if err == nil {
-			err = conn.Ping(req.Context())
-			_ = conn.Close(req.Context())
-		}
-		if err != nil {
+		if err := probe.Ping(req.Context()); err != nil {
 			http.Error(w, "db unavailable", http.StatusServiceUnavailable)
 			return
 		}
