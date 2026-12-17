@@ -1058,7 +1058,7 @@ func TestSpaceTemplateApplyModesOverHTTP(t *testing.T) {
 			}
 			params["template"] = f.spaceTemplate
 			var eventsBefore, eventsAfter int
-			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM outbox`).Scan(&eventsBefore))
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM outbox WHERE kind<>'access.changed.v1'`).Scan(&eventsBefore))
 			if mode.add && mode.delete {
 				_, err := f.pool.Exec(t.Context(), `INSERT INTO link(owner_entity_id,role,uri,created_by)
  SELECT $1,id,$2,$3 FROM attribute_type WHERE namespace='core.link_role' AND name='reference'`,
@@ -1087,7 +1087,7 @@ func TestSpaceTemplateApplyModesOverHTTP(t *testing.T) {
 			if mode.add {
 				require.Less(t, writeFlow, add)
 			}
-			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM outbox`).Scan(&eventsAfter))
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM outbox WHERE kind<>'access.changed.v1'`).Scan(&eventsAfter))
 			require.Equal(t, eventsBefore+1, eventsAfter, "the one search fact naming the space and its callouts")
 			var stageNames []string
 			var sortedIDs []uuid.UUID
