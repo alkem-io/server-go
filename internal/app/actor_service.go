@@ -15,7 +15,7 @@ import (
 // ActorRepository writes actor profiles, labels and link cleanup in one transaction per intent.
 type ActorRepository interface {
 	UpdateActor(ctx context.Context, in UpdateActorInput) error
-	HandleRenameRequires(ctx context.Context, id uuid.UUID, handle string) ([]string, error) // none for the stored handle
+	HandleRenameRequires(ctx context.Context, id uuid.UUID, handle string) (required []string, changing bool, err error)
 	SetLabels(ctx context.Context, in SetLabelsInput) error
 	LinkOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	DeleteLink(ctx context.Context, id, owner uuid.UUID) error
@@ -116,11 +116,15 @@ func (s *ActorService) UpdateActor(ctx context.Context, in UpdateActorInput) err
 		return err
 	}
 	if in.Handle != nil {
-		required, err := s.Repo.HandleRenameRequires(ctx, in.ID, *in.Handle)
+		required, changing, err := s.Repo.HandleRenameRequires(ctx, in.ID, *in.Handle)
 		if err != nil {
 			return err
 		}
-		declared = append(declared, required...)
+		if changing {
+			declared = append(declared, required...)
+		} else {
+			in.Handle = nil // the stored handle is no rename and is not written, so a rename committed meanwhile stands
+		}
 	}
 	also := make([]credential.Privilege, 0, len(declared))
 	undeclared := false

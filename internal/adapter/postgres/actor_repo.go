@@ -122,7 +122,7 @@ func renameActor(ctx context.Context, tx *pgscope.View, id uuid.UUID, handle *st
 	if handle == nil {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `UPDATE entity SET handle=$2 WHERE id=$1 AND handle IS DISTINCT FROM $2`, id, *handle) // the stored handle is no rename
+	_, err := tx.Exec(ctx, `UPDATE entity SET handle=$2 WHERE id=$1`, id, *handle)
 	return err
 }
 
@@ -197,15 +197,12 @@ func (s *Store) WithLinks(ctx context.Context, apply func(context.Context, app.L
 	})
 }
 
-// HandleRenameRequires answers the rename privileges, none when the handle is the stored one.
-func (r *actorRepo) HandleRenameRequires(ctx context.Context, id uuid.UUID, handle string) ([]string, error) {
-	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) ([]string, error) {
-		row, err := bound.q.SpaceHandleChange(ctx, sqlc.SpaceHandleChangeParams{ID: id, Handle: handle})
-		if err != nil || !row.Changing {
-			return nil, err
-		}
-		return row.Privileges, nil
+// HandleRenameRequires answers the rename privileges and whether the handle differs from the stored one.
+func (r *actorRepo) HandleRenameRequires(ctx context.Context, id uuid.UUID, handle string) ([]string, bool, error) {
+	row, err := readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) (sqlc.SpaceHandleChangeRow, error) {
+		return bound.q.SpaceHandleChange(ctx, sqlc.SpaceHandleChangeParams{ID: id, Handle: handle})
 	})
+	return row.Privileges, row.Changing, err
 }
 
 func (r *actorRepo) LinkOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
