@@ -58,7 +58,7 @@ The schema also accepts the prior graph format. Partial updates to that legacy
 graph preserve omitted fields. Saving a complete graph replaces the previous graph
 when switching formats in either direction. A partial patch that would mix the two
 formats is refused. Apply migrations before restarting Core. The declaration update
-is migration `0016`.
+is the migration named `vc_prompt_graph_schema`.
 
 The worker must support typed nodes, conditional edges and the public workshop
 graph before enabling this configuration in the client. Verify the workshop over
@@ -69,7 +69,8 @@ version 1 ingestion commands and completion contract before a refresh can finish
 
 ## Refreshing knowledge
 
-Apply migrations through `0017` before starting Core. A manager queues a refresh through
+Apply the pending migrations before starting Core; the last one this needs is named
+`vc_ingestion_commands` (the numbers follow `develop`, the names are stable). A manager queues a refresh through
 the authenticated private API.
 
 ```graphql
@@ -197,7 +198,9 @@ knowledge. These end-to-end worker/index checks remain operator actions.
 
 Direct and group questions include at most 20 prior turns in chronological order,
 with human and assistant roles, edits applied and redacted, owner-only, state,
-future and pre-reset rows excluded.
+future and pre-reset rows excluded. An attachment is a turn only for its caption:
+its body is sent when a separate file name is stored beside it and the two differ,
+and a file name is never sent.
 
 Core looks for those turns only among the 2,000 newest stored rows of the room
 before the question, read through the room's scope/timestamp index, and runs the
@@ -211,7 +214,8 @@ An earlier turn that lies outside those 2,000 rows is never sent to the engine,
 even when fewer than 20 turns were found inside them. When fewer than 20 of the
 2,000 rows can be admitted, the engine receives only those; when none can, it
 receives no history.
-Comment-chain history is not windowed: it keeps its chain-scoped query.
+A comment chain is read the same way over its own replies: the 2,000 newest rows
+of the chain before the question.
 
 ## Verification on disposable services
 

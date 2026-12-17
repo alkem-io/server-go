@@ -332,7 +332,7 @@ func TestVCInvocationHistoryMediaCaption(t *testing.T) {
 	service, _, _ := testVCInvocationService(t, pool, stack.ids, postgres.QueryTracer(false))
 	upload := stack.call(t, stack.file, http.MethodPost, "/_matrix/media/v3/upload?filename=brief.pdf",
 		"uploader", "application/pdf", []byte("%PDF-1.7\nProject brief"), http.StatusOK)
-	content := fmt.Appendf(nil, `{"msgtype":"m.file","body":"My project is ORION-173","url":%q,"m.mentions":{"user_ids":[%q]}}`,
+	content := fmt.Appendf(nil, `{"msgtype":"m.file","body":"My project is ORION-173","filename":"brief.pdf","url":%q,"m.mentions":{"user_ids":[%q]}}`,
 		mediaStackField(t, upload, "content_uri"), stack.ids.User(vc))
 	caption, err := matrixclient.ParseEvent(stack.send(t, room, "caption", content, http.StatusOK))
 	require.NoError(t, err)
@@ -411,4 +411,47 @@ func TestVCInvocationHistorySendsPlainTextOfFormattedContent(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM message WHERE scope_id=$1
  AND (payload ? 'formatted_body' OR payload ? 'extra' OR payload ? 'text_type')`, room).Scan(&kept))
 	require.Equal(t, 4, kept)
+}
+
+// An attachment is a turn only when it carries a caption. A client sends a caption as the body beside the file
+// name; without a separate file name, or when the two are equal, the body is the file name and is not sent.
+func TestVCInvocationHistorySendsCaptionsNotFileNames(t *testing.T) {
+	pool := testkit.RegistryDatabase(t)
+	ctx := t.Context()
+	user, subject := convOtherActor(t, pool, "attach-user", "Attach user")
+	peer, _ := convOtherActor(t, pool, "attach-peer", "Attach peer")
+	room := convRoom(t, pool, user, peer, false)
+	vc := testVCInvocationAgent(t, pool, user, room)
+	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
+		"uploader": {Subject: subject, RequesterID: user, EffectiveID: user, DeviceID: "HISTORY-ATTACH"},
+	})
+	service, _, _ := testVCInvocationService(t, pool, stack.ids, postgres.QueryTracer(false))
+	for i, attachment := range []string{
+		// The platform's own client: the typed text as body, empty without a caption, and always the file name.
+		`"body":"","filename":"notes.pdf"`,
+		`"body":"The signed contract","filename":"contract.pdf"`,
+		// A stock client without a caption: the file name as body, with or without repeating it.
+		`"body":"photo.jpg"`,
+		`"body":"scan.pdf","filename":"scan.pdf"`,
+		// A stock client with a caption.
+		`"body":"Minutes of the kickoff","filename":"minutes.pdf"`,
+	} {
+		upload := stack.call(t, stack.file, http.MethodPost, "/_matrix/media/v3/upload?filename=upload.pdf",
+			"uploader", "application/pdf", fmt.Appendf(nil, "%%PDF-1.7\nAttachment %d", i), http.StatusOK)
+		stack.send(t, room, fmt.Sprintf("attach-%d", i),
+			fmt.Appendf(nil, `{"msgtype":"m.file",%s,"url":%q}`, attachment, mediaStackField(t, upload, "content_uri")), http.StatusOK)
+	}
+	question, err := matrixclient.ParseEvent(stack.send(t, room, "attach-question",
+		fmt.Appendf(nil, `{"msgtype":"m.text","body":"What did I attach?","m.mentions":{"user_ids":[%q]}}`, stack.ids.User(vc)), http.StatusOK))
+	require.NoError(t, err)
+	var event app.OutboxMessage
+	require.NoError(t, pool.QueryRow(ctx, `SELECT kind,payload,created_at FROM outbox
+ WHERE aggregate_id=$1 AND kind='chat.message.changed.v1' AND payload->>'message_id'=$2`, room, question.String()).Scan(&event.Kind, &event.Payload, &event.CreatedAt))
+	require.NoError(t, service.Handle(ctx, event))
+	input := testVCInvocationInput(t, service, app.VCInvocationRef{InvocationID: app.VCInvocationID(question, vc), MessageID: question})
+	require.Equal(t, "What did I attach?", input.Message)
+	require.Equal(t, []app.VCHistoryTurn{
+		{Role: "human", Content: "The signed contract"},
+		{Role: "human", Content: "Minutes of the kickoff"},
+	}, input.History)
 }
