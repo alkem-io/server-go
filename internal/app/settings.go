@@ -72,13 +72,16 @@ func (s *SettingsService) SetSetting(ctx context.Context, id uuid.UUID, namespac
 // serviceProfile writes a user's service-profile marker, and the rest of an update that comes with it, in one
 // transaction; a refused change is recorded too, after that transaction (legacy user.service.ts:1132-1167).
 func (s *SettingsService) serviceProfile(ctx context.Context, id uuid.UUID, value json.RawMessage, update *UpdateActorInput) error {
+	refused := false // the marker's own check refused, not the rest of the update
 	err := s.Tx.WithSettings(ctx, func(ctx context.Context, tx SettingsTx) error {
-		if err := setServiceProfile(ctx, tx, id, value); err != nil || update == nil {
+		err := setServiceProfile(ctx, tx, id, value)
+		refused = errors.Is(err, domain.ErrForbidden)
+		if err != nil || update == nil {
 			return err
 		}
 		return tx.UpdateActor(ctx, *update)
 	})
-	if errors.Is(err, domain.ErrForbidden) {
+	if refused {
 		if failed := s.Tx.WithSettings(ctx, func(ctx context.Context, tx SettingsTx) error {
 			return tx.Audit().Append(ctx, serviceProfileEntry(id, audit.OutcomeRefused, map[string]any{"rejected_rule": "SET_SERVICE_PROFILE", "service_profile": value}))
 		}); failed != nil {
