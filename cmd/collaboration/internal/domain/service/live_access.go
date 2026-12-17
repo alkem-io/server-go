@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,13 +29,12 @@ var roomAnswerTimeout = 5 * time.Second
 type roomSnapshot struct {
 	doc     uuid.UUID
 	members []sessionGrant
-	done    <-chan error
 }
 
 // Reauthorize checks the modes held by the snapshotted members, including pending joins.
-// Each pass asks every room first and then waits for all of them under one deadline, so silent rooms delay a pass
-// once, not once each. A room whose loop does not answer in time does not hold back the others; the pass finishes
-// them and then returns an error for the silent ones, so the fact is delivered again and a revocation is not lost.
+// Every room is asked at once under one deadline, so silent rooms delay a pass once, not once each. A room whose loop
+// does not answer in time does not hold back the others; the pass finishes them and then returns an error for the
+// silent ones, so the fact is delivered again and a revocation is not lost.
 func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) error {
 	m.mu.Lock()
 	rooms := maps.Clone(m.rooms)
@@ -56,79 +56,81 @@ func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) err
 	return errors.Join(silent, endRevoked(ctx, snapshots, levels))
 }
 
-// snapshotRooms collects the matching members of every room, asking all rooms before waiting for any.
-func snapshotRooms(ctx context.Context, scope domain.AccessScope, rooms map[model.DocumentID]*Room) (map[*Room]*roomSnapshot, error) {
+// askRooms runs one command in each room from its own goroutine, all under one deadline. Its answers are in the order of
+// rooms: nil for a room that answered or is gone.
+func askRooms(ctx context.Context, rooms []*Room, command func(int) command) []error {
 	wait, cancel := context.WithTimeout(ctx, roomAnswerTimeout)
 	defer cancel()
-	var silent error
-	asked := make(map[*Room]*roomSnapshot, len(rooms))
-	for id, room := range rooms {
-		document, err := uuid.Parse(string(id))
-		if err != nil {
-			continue
-		}
-		snap := &roomSnapshot{doc: document}
-		snap.done, err = roomSend(wait, room, command{kind: cmdRun, run: func(r *Room, _ func()) {
-			for id, member := range r.members {
-				actor := entity.ActorOrAnonymous(*member.actorID)
-				if !scope.MatchesActor(actor) {
-					continue
-				}
-				snap.members = append(snap.members, sessionGrant{id, actor, member.mode})
-			}
-		}})
-		if err != nil {
-			silent = errors.Join(silent, fmt.Errorf("room %s did not answer: %w", id, err))
-			continue
-		}
-		asked[room] = snap
+	answers := make([]error, len(rooms))
+	var asked sync.WaitGroup
+	for i, room := range rooms {
+		asked.Go(func() { answers[i] = roomCall(wait, room, command(i)) })
 	}
-	for room, snap := range asked {
-		if err := roomWait(wait, room, snap.done); err != nil {
-			silent = errors.Join(silent, fmt.Errorf("room %s did not answer: %w", snap.doc, err))
-			delete(asked, room) // its loop may still fill the snapshot later, so it is no longer read
-		}
-	}
-	return asked, silent
+	asked.Wait()
+	return answers
 }
 
-// endRevoked ends the sessions whose level lost their mode, asking all rooms before waiting for any.
-func endRevoked(ctx context.Context, snapshots map[*Room]*roomSnapshot, levels map[domain.LiveAccessPair]domain.LiveAccessLevel) error {
-	wait, cancel := context.WithTimeout(ctx, roomAnswerTimeout)
-	defer cancel()
-	var silent error
-	type ending struct {
-		doc  uuid.UUID
-		done <-chan error
+// snapshotRooms collects the matching members of every room that answers.
+func snapshotRooms(ctx context.Context, scope domain.AccessScope, rooms map[model.DocumentID]*Room) (map[*Room]*roomSnapshot, error) {
+	var asked []*Room
+	var snaps []*roomSnapshot
+	for id, room := range rooms {
+		if document, err := uuid.Parse(string(id)); err == nil {
+			asked, snaps = append(asked, room), append(snaps, &roomSnapshot{doc: document})
+		}
 	}
-	asked := make(map[*Room]ending, len(snapshots))
+	answers := askRooms(ctx, asked, func(i int) command {
+		return command{kind: cmdRun, run: func(r *Room, _ func()) {
+			for id, member := range r.members {
+				actor := entity.ActorOrAnonymous(*member.actorID)
+				if scope.MatchesActor(actor) {
+					snaps[i].members = append(snaps[i].members, sessionGrant{id, actor, member.mode})
+				}
+			}
+		}}
+	})
+	var silent error
+	snapshots := make(map[*Room]*roomSnapshot, len(asked))
+	for i, room := range asked {
+		if answers[i] != nil { // its loop may still fill the snapshot later, so it is no longer read
+			silent = errors.Join(silent, fmt.Errorf("room %s did not answer: %w", snaps[i].doc, answers[i]))
+			continue
+		}
+		snapshots[room] = snaps[i]
+	}
+	return snapshots, silent
+}
+
+// endRevoked ends the sessions whose level lost their mode.
+func endRevoked(ctx context.Context, snapshots map[*Room]*roomSnapshot, levels map[domain.LiveAccessPair]domain.LiveAccessLevel) error {
+	var asked []*Room
+	var docs []uuid.UUID
+	var ended [][]connID
 	for room, snap := range snapshots {
-		var ended []connID
+		var revoked []connID
 		for _, session := range snap.members {
 			level := levels[domain.LiveAccessPair{Document: snap.doc, Actor: session.actor}]
 			if level.Loses(session.mode == model.ModeCollaborator) {
-				ended = append(ended, session.id)
+				revoked = append(revoked, session.id)
 			}
 		}
-		if len(ended) == 0 {
-			continue
+		if len(revoked) > 0 {
+			asked, docs, ended = append(asked, room), append(docs, snap.doc), append(ended, revoked)
 		}
-		done, err := roomSend(wait, room, command{kind: cmdRun, run: func(r *Room, armIdle func()) {
-			for _, id := range ended {
+	}
+	answers := askRooms(ctx, asked, func(i int) command {
+		return command{kind: cmdRun, run: func(r *Room, armIdle func()) {
+			for _, id := range ended[i] {
 				r.failMemberBarrier(id, "access to this document was revoked")
 				r.disconnect(id, model.CodeForbidden)
 			}
 			r.armIdleIfEmpty(armIdle)
-		}})
+		}}
+	})
+	var silent error
+	for i, err := range answers {
 		if err != nil {
-			silent = errors.Join(silent, fmt.Errorf("room %s did not end a revoked session: %w", snap.doc, err))
-			continue
-		}
-		asked[room] = ending{snap.doc, done}
-	}
-	for room, end := range asked {
-		if err := roomWait(wait, room, end.done); err != nil {
-			silent = errors.Join(silent, fmt.Errorf("room %s did not end a revoked session: %w", end.doc, err))
+			silent = errors.Join(silent, fmt.Errorf("room %s did not end a revoked session: %w", docs[i], err))
 		}
 	}
 	return silent
@@ -136,40 +138,16 @@ func endRevoked(ctx context.Context, snapshots map[*Room]*roomSnapshot, levels m
 
 // roomCall waits for the room loop or its teardown.
 func roomCall(ctx context.Context, room *Room, cmd command) error {
-	done, err := roomSend(ctx, room, cmd)
-	if err != nil {
-		return err
-	}
-	return roomWait(ctx, room, done)
-}
-
-// roomSend queues a command for the room's loop. The answer arrives on the returned channel, which is nil when the
-// room is already gone.
-func roomSend(ctx context.Context, room *Room, cmd command) (<-chan error, error) {
 	done := make(chan error, 1)
 	cmd.done2 = done
-	if room.enqueueCtx(ctx, cmd) {
-		return done, nil
-	}
-	if !room.lc.is(stateActive) {
-		return nil, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return nil, errRoomUnavailable
-}
-
-// roomWait waits for the answer to a sent command, the room's teardown or ctx. An answer that is already there counts
-// even when ctx has ended, so rooms collected after the shared deadline are not taken for silent ones.
-func roomWait(ctx context.Context, room *Room, done <-chan error) error {
-	if done == nil {
-		return nil
-	}
-	select {
-	case err := <-done:
-		return err
-	default:
+	if !room.enqueueCtx(ctx, cmd) {
+		if !room.lc.is(stateActive) {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return errRoomUnavailable
 	}
 	select {
 	case err := <-done:
