@@ -21,17 +21,19 @@ import (
 type matrixWakePollKey struct{}
 
 type matrixWakePoll struct {
-	snapshots atomic.Int32
-	first     chan struct{}
-	done      chan struct{}
-	recorder  *httptest.ResponseRecorder
-	cancel    context.CancelFunc
+	snapshots  atomic.Int32
+	statements atomic.Int32
+	first      chan struct{}
+	done       chan struct{}
+	recorder   *httptest.ResponseRecorder
+	cancel     context.CancelFunc
 }
 
 type matrixWakeTracer struct{}
 
 func (matrixWakeTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if poll, ok := ctx.Value(matrixWakePollKey{}).(*matrixWakePoll); ok {
+		poll.statements.Add(1)
 		switch {
 		case strings.HasPrefix(data.SQL, "-- name: NativeSyncConversationSnapshot "):
 			poll.snapshots.Add(1)
@@ -178,6 +180,93 @@ func TestMatrixSyncTargetsCommitWakes(t *testing.T) {
 	acceptMatrixWakeInvite(t, f, bob, invite)
 	require.Eventually(t, func() bool { return b.snapshots.Load() == 2 }, time.Second, 10*time.Millisecond,
 		"an organization grant must wake a waiting principal for a current verdict")
+}
+
+// A typing change wakes only the syncs watching its room, and a wake for typing alone reads no snapshot: the
+// waiter answers from the typists in the typing store.
+func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
+	f := newProducerFixture(t)
+	alice, aSubject := convOtherActor(t, f.pool, "typing-alice", "Typing Alice")
+	writer, wSubject := convOtherActor(t, f.pool, "typing-writer", "Typing Writer")
+	roomA := convRoom(t, f.pool, writer, f.member, false)
+	roomB := convRoom(t, f.pool, writer, alice, false)
+	cfg := f.pool.Config().Copy()
+	cfg.ConnConfig.Tracer = matrixWakeTracer{}
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
+		"alice":    {Subject: aSubject, RequesterID: alice, EffectiveID: alice, DeviceID: "TYPING-ALICE"},
+		"uploader": {Subject: wSubject, RequesterID: writer, EffectiveID: writer, DeviceID: "TYPING-WRITER"},
+	})
+	typing := func(room uuid.UUID, on bool) {
+		path := "/_matrix/client/v3/rooms/" + url.PathEscape(stack.ids.Room(room)) + "/typing/" + url.PathEscape(stack.ids.User(writer))
+		stack.call(t, stack.core, http.MethodPut, path, "uploader", "application/json", fmt.Appendf(nil, `{"typing":%t,"timeout":30000}`, on), http.StatusOK)
+	}
+	typists := func(p *matrixWakePoll) []string {
+		var result struct {
+			Rooms struct {
+				Join map[string]struct {
+					Ephemeral struct {
+						Events []struct {
+							Type    string
+							Content struct {
+								UserIDs []string `json:"user_ids"`
+							}
+						}
+					}
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(p.recorder.Body.Bytes(), &result))
+		for _, event := range result.Rooms.Join[stack.ids.Room(roomB)].Ephemeral.Events {
+			if event.Type == "m.typing" {
+				return event.Content.UserIDs
+			}
+		}
+		t.Fatalf("no typing for room B: %s", p.recorder.Body)
+		return nil
+	}
+	waiting := func(p *matrixWakePoll, what string) {
+		statements := p.statements.Load()
+		require.Never(t, func() bool {
+			select {
+			case <-p.done:
+				return true
+			default:
+				return p.statements.Load() != statements
+			}
+		}, 200*time.Millisecond, 10*time.Millisecond, what)
+	}
+
+	// The first typing answer also shows the typing subscription is live before room A is tried.
+	first := startMatrixWakePoll(t, stack, "alice")
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		require.True(t, time.Now().Before(deadline), "typing in the waiter's room answers it")
+		typing(roomB, true)
+		select {
+		case <-first.done:
+		case <-time.After(100 * time.Millisecond):
+			continue
+		}
+		break
+	}
+	require.Equal(t, []string{stack.ids.User(writer)}, typists(first))
+	require.EqualValues(t, 1, first.snapshots.Load(), "a typing-only wake reads no snapshot")
+
+	poll := startMatrixWakePoll(t, stack, "alice")
+	typing(roomA, true)
+	waiting(poll, "typing in room A neither wakes nor reads for a waiter of room B")
+	typing(roomB, true)
+	waiting(poll, "an unchanged typist in room B reads no statement and keeps waiting")
+	typing(roomB, false)
+	select {
+	case <-poll.done:
+	case <-time.After(time.Second):
+		t.Fatal("a typist leaving room B answers its waiter")
+	}
+	require.Empty(t, typists(poll))
+	require.EqualValues(t, 1, poll.snapshots.Load(), "a typing-only wake reads no snapshot")
 }
 
 func inviteMatrixWakeHolder(t *testing.T, f *producerFixture, holder uuid.UUID, role string) uuid.UUID {
