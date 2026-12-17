@@ -851,3 +851,58 @@ func TestNodeListsPastPageSize(t *testing.T) {
 	require.Empty(t, answer.Errors)
 	require.Len(t, nodeOf[struct{ Memberships []struct{ Space identified } }](t, answer).Memberships, app.SpacesPageSize+3, "every space, with the fixture's public and private ones")
 }
+
+// The directory lists an agent by its discovery scope, never by its READ: an own_organization one for its host and the
+// host organization's associates, admins and owners, a direct_link one only for UPDATE on it (its account's admins and
+// the platform roles that administer it).
+func TestDirectoryAgentDiscoveryOverHTTP(t *testing.T) {
+	f := newProfileFixture(t)
+	ctx := t.Context()
+	terms := "Scoped agent " + uuid.NewString()[:8]
+	vc := func(account uuid.UUID, scope string) (id uuid.UUID) {
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_agent_graph($1,NULL,$2,'generic','{}','none',p_created_by=>$3)->>'agent_id')::uuid`,
+			account, terms+" "+scope, f.admin).Scan(&id))
+		_, err := f.pool.Exec(ctx, `UPDATE agent SET discovery_scope=$2::text::public.discovery_scope WHERE id=$1`, id, scope)
+		require.NoError(t, err)
+		return id
+	}
+	var personal uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='account' AND parent_id=$1`, f.subject).Scan(&personal))
+	public, own, direct := vc(f.account, "public"), vc(f.account, "own_organization"), vc(f.account, "direct_link")
+	mine, mineOwn := vc(personal, "direct_link"), vc(personal, "own_organization")
+	spaceMember, _ := inviteUser(t, f.pool, "Host space member")
+	f.hold(t, spaceMember, f.public, "member")
+	var guest uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_guest_graph('Directory guest',$1,now()+interval '1 hour')`, uuid.NewString()).Scan(&guest))
+	const document = `query($terms:String){actors(filter:{types:["virtual_contributor"],terms:$terms}){edges{node{id}}}}`
+	type listed struct {
+		Actors struct{ Edges []struct{ Node identified } }
+	}
+	for _, c := range []struct {
+		name   string
+		viewer *uuid.UUID
+		want   []uuid.UUID
+	}{
+		{"organization admin: its account's agents, direct_link included", &f.admin, []uuid.UUID{public, own, direct}},
+		{"associate and personal host: the organization's own_organization one and its own", &f.subject, []uuid.UUID{public, own, mine, mineOwn}},
+		{"associate: own_organization", &f.hidden, []uuid.UUID{public, own}},
+		{"host space member, not associated: public", &spaceMember, []uuid.UUID{public}},
+		{"registered outsider: public", &f.outsider, []uuid.UUID{public}},
+		{"guest: public", &guest, []uuid.UUID{public}},
+		{"anonymous: public", nil, []uuid.UUID{public}},
+		{"platform administration roles: every one", &f.operator, []uuid.UUID{public, own, direct, mine, mineOwn}},
+	} {
+		answer, _ := f.ask(t, c.viewer, document, map[string]any{"terms": terms})
+		require.Empty(t, answer.Errors, c.name)
+		var data listed
+		require.NoError(t, json.Unmarshal(answer.Data, &data), c.name)
+		got := make([]uuid.UUID, 0, len(data.Actors.Edges))
+		for _, edge := range data.Actors.Edges {
+			got = append(got, edge.Node.ID)
+		}
+		require.Equal(t, c.want, got, c.name)
+	}
+	answer, _ := f.ask(t, &f.outsider, `query($id:[UUID!]){actors(filter:{ids:$id}){edges{node{id}}}}`, map[string]any{"id": []uuid.UUID{direct}})
+	require.Empty(t, answer.Errors)
+	require.Contains(t, string(answer.Data), direct.String(), "the scope filters the listing, never READ")
+}
