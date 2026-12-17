@@ -219,10 +219,10 @@ The sync position is a PostgreSQL snapshot, not a counter. Each response's `next
 
 Each sync read runs inside one read-only repeatable-read transaction, so room list, authorization verdicts, rosters and timelines are mutually consistent. The transaction ends before any waiting begins.
 
-Long-polling works as follows. If a read finds nothing new and the client sent a timeout, the request registers its actor and the rooms of that read, and waits until a hint for one of them arrives or the timeout passes. Hints come from two sources:
+Long-polling works as follows. If a read finds nothing new and the client sent a timeout, the request subscribes to two wake sources and reads again when either fires or the timeout passes:
 
-- one process-wide `LISTEN native_stream` connection, fed by the message insert trigger and by membership and room-profile changes; such a hint reads the snapshot again;
-- a Redis channel for typing changes, which names the room; such a hint wakes only the requests waiting on that room, and they read the current typists from Redis while the snapshot they already read stands.
+- one process-wide `LISTEN native_stream` connection, fed by the message insert trigger and by membership and room-profile changes;
+- a Redis channel for typing changes.
 
 The wait is capped by `MATRIX_SYNC_MAX_WAIT`. A lost notification is harmless: the timeout ends the wait with an empty, well-formed response and the client polls again.
 

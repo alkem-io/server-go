@@ -49,7 +49,7 @@ func toggleShowOnline(stored *map[string]json.RawMessage, wakes slidingTestWake,
 	return func() {
 		*stored = showOnline(show)
 		select {
-		case wakes <- true:
+		case wakes <- struct{}{}:
 		default: // a pending hint already covers this one
 		}
 	}
@@ -122,7 +122,7 @@ func TestClassicSyncReturnsChangedAccountDataWhileWaiting(t *testing.T) {
 		require.Equal(t, 2, reader.reads, "the wake re-read the changed account data and returned it")
 	}
 
-	wakes <- true
+	wakes <- struct{}{}
 	unchanged, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet,
