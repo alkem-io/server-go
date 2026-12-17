@@ -122,9 +122,8 @@ func setServiceProfile(ctx context.Context, tx SettingsTx, id uuid.UUID, value j
 		return err
 	}
 	entry := serviceProfileEntry(id, audit.OutcomeCommitted, map[string]any{"previous": previous, "service_profile": value})
-	// a Roles Admin changing another user's marker is audited with the role that authorised it
-	if entry.InitiatorRole, err = tx.Audit().AuthorisingRole(ctx, &id, "roles-admin"); err != nil {
-		return err
+	if id != VerdictActor(ctx) { // a Roles Admin changing another user's marker is audited with the role that authorised it
+		entry.RoleOwners = []string{"roles-admin"}
 	}
 	if err = tx.Audit().Append(ctx, entry); err != nil {
 		return err

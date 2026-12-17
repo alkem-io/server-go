@@ -60,6 +60,10 @@ type Write struct {
 	// Initiator credits this actor instead of the bound requester; the effective actor stays the bound one.
 	// Honoured by Append.
 	Initiator *uuid.UUID
+	// RoleOwners asks Append to record as the initiator role the first of these platform roles the effective actor
+	// holds unexpired, named as AuthorisingRole names it, within the statement that writes the entry. An
+	// InitiatorRole already set wins. Honoured by Append.
+	RoleOwners []string
 }
 
 type Entry struct {
