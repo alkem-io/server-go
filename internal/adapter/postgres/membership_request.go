@@ -12,6 +12,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/audit"
 	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
@@ -162,12 +163,28 @@ func (t *membershipTx) admitBudget(ctx context.Context, budget sqlc.MessageBudge
 	return mapErr(err)
 }
 
-func (t *membershipTx) ClaimVerifiedEmailInvitations(ctx context.Context, actor uuid.UUID) ([]*app.MembershipRequestRecord, error) {
-	ids, err := t.q.ClaimVerifiedEmailInvitations(ctx, actor)
-	if err != nil {
+func (t *membershipTx) ClaimVerifiedEmailInvitations(ctx context.Context, actor uuid.UUID) ([]app.ClaimedEmailInvitation, error) {
+	rows, err := t.q.ClaimVerifiedEmailInvitations(ctx, actor)
+	if err != nil || len(rows) == 0 {
 		return nil, mapErr(err)
 	}
-	return membershipRequests(ctx, t.q, sqlc.MembershipRequestRowsParams{Ids: ids})
+	ids := make([]uuid.UUID, 0, len(rows))
+	offers := make(map[uuid.UUID]sqlc.ClaimVerifiedEmailInvitationsRow, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+		offers[row.ID] = row
+	}
+	requests, err := membershipRequests(ctx, t.q, sqlc.MembershipRequestRowsParams{Ids: ids})
+	if err != nil {
+		return nil, err
+	}
+	claims := make([]app.ClaimedEmailInvitation, 0, len(requests))
+	for _, request := range requests {
+		offer := offers[request.ID]
+		claims = append(claims, app.ClaimedEmailInvitation{MembershipRequestRecord: request,
+			Offerer: offer.InitiatorID, OffererRole: audit.InitiatorRole(offer.InitiatorRole)})
+	}
+	return claims, nil
 }
 
 func (t *membershipTx) SeedInvitationLanguage(ctx context.Context, actor uuid.UUID, language string) error {

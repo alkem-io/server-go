@@ -301,7 +301,7 @@ func TestSearchScopeSelectsContentByAncestryAndActorsByMembership(t *testing.T) 
 	require.Len(t, buckets[2].Hits, 1)
 	require.Equal(t, member, buckets[2].Hits[0].ID)
 	require.Equal(t, 1.0, buckets[2].Hits[0].Score)
-	require.Nil(t, buckets[2].Total, "a scoped bucket has no total")
+	require.Equal(t, new(1), buckets[2].Total, "a scoped bucket counts the scope's members the caller may read, not every match")
 }
 
 // hungIndex answers only when its caller gives up, as a cluster that accepts a connection and never answers.

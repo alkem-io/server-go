@@ -70,7 +70,10 @@ func (s *MembershipService) respond(ctx context.Context, id uuid.UUID, event, ex
 			return err
 		}
 		result.Resource = plan.request.Resource
-		return s.respondIntent(ctx, tx, plan)
+		if err := s.respondIntent(ctx, tx, plan); err != nil {
+			return err
+		}
+		return recordAnswer(ctx, tx, plan)
 	})
 	if err != nil {
 		return nil, err

@@ -64,7 +64,7 @@ func (f failingMembershipTx) ApplicationForm(context.Context, uuid.UUID, uuid.UU
 	return ApplicationForm{}, nil
 }
 
-func (f failingMembershipTx) ClaimVerifiedEmailInvitations(context.Context, uuid.UUID) ([]*MembershipRequestRecord, error) {
+func (f failingMembershipTx) ClaimVerifiedEmailInvitations(context.Context, uuid.UUID) ([]ClaimedEmailInvitation, error) {
 	return nil, nil
 }
 

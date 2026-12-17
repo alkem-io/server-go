@@ -57,6 +57,9 @@ type Write struct {
 	CorrelationID *uuid.UUID
 	Payload       json.RawMessage // details incl. failure_reason
 	CreatedAt     time.Time
+	// Initiator credits this actor instead of the bound requester; the effective actor stays the bound one.
+	// Honoured by Append.
+	Initiator *uuid.UUID
 }
 
 type Entry struct {
@@ -73,4 +76,11 @@ type Repository interface {
 	HasOutcome(ctx context.Context, category Category, action string, correlation uuid.UUID, outcome Outcome) (bool, error)
 	// FindBySubject pages newest-first; before = nil starts at the newest.
 	FindBySubject(ctx context.Context, subjectID uuid.UUID, category Category, before *time.Time, limit int32) ([]*Entry, error)
+	// FindCorrelated is the earliest entry for the subject in the category with the correlation; domain.ErrNotFound
+	// when there is none.
+	FindCorrelated(ctx context.Context, subject uuid.UUID, category Category, correlation uuid.UUID) (*Entry, error)
+	// AuthorisingRole names, for the bound effective actor, the first of owners (platform role names, by name) it
+	// holds unexpired on the platform, as "platform_" + the role with '-' as '_'. It is "" when subject is that
+	// actor (an action on oneself) or when it holds none. Ask it only after the action was admitted.
+	AuthorisingRole(ctx context.Context, subject *uuid.UUID, owners ...string) (InitiatorRole, error)
 }

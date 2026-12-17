@@ -97,6 +97,7 @@ SELECT EXISTS(SELECT FROM space_entitlements(sqlc.arg(space)::uuid) x WHERE x.en
 -- name: ClaimVerifiedEmailInvitations :many
 -- Claim all matching invitations against one snapshot of the actor's verified address.
 -- Each source stays addressed by email. Its state, claimed flag and evaluator fact move together.
+-- Read original send attribution for those claimed IDs as a set.
 WITH changed AS (
  UPDATE membership_request r SET state=edge.to_state,profile_created=true
  FROM "user" u,lifecycle_transition edge
@@ -109,8 +110,17 @@ WITH changed AS (
 ), reflected AS (
  UPDATE entity_fact f SET value=ROW('string',NULL,NULL,c.state)::public.authz_scalar
  FROM changed c WHERE f.entity_id=c.id AND f.fact_id='lifecycle_state'
+), claimed AS (
+ UPDATE entity e SET updated_at=now() FROM changed c WHERE e.id=c.id RETURNING e.id
+), offers AS (
+ SELECT DISTINCT ON (a.correlation_id) a.correlation_id,a.initiator_id,a.initiator_role
+ FROM audit_entry a
+ WHERE a.correlation_id=ANY(ARRAY(SELECT id FROM claimed))
+   AND a.category='organization_administration' AND a.action='send_platform_invitation' AND a.subject_id IS NULL
+ ORDER BY a.correlation_id,a.created_at,a.id
 )
-UPDATE entity e SET updated_at=now() FROM changed c WHERE e.id=c.id RETURNING e.id;
+SELECT claimed.id,offers.initiator_id,COALESCE(offers.initiator_role,'')::text AS initiator_role
+FROM claimed LEFT JOIN offers ON offers.correlation_id=claimed.id;
 
 -- name: SeedInvitationLanguage :exec
 WITH written AS (

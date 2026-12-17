@@ -33,8 +33,8 @@ readMeta	3	50
 apply	20	500	
 joinSpace	26	500	
 joinOrganization	15	500	
-setPlatformRoles	32	500	
-setPlatformRole	14	500	
+setPlatformRoles	33	500	Includes the audit entry’s authorising-role read
+setPlatformRole	15	500	Includes the audit entry’s authorising-role read
 subtree	4	50	
 walk	4	50	
 requests	15	50	
