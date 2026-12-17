@@ -309,7 +309,8 @@ WITH activity AS (
     OR (m.owner_actor_id IS NULL AND m.sender_id IS DISTINCT FROM sqlc.arg(recipient)::uuid
       AND (sqlc.arg(include_threads)::boolean OR m.reply_root_id IS NULL) AND NOT message_redacted(m.id)
       AND (kind.name='call_notify' AND m.payload->>'type'=ANY(sqlc.arg(call_types)::text[])
-        OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs'))))
+        OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
+          AND m.payload->>'text_type' IS DISTINCT FROM 'notice')))
 ), advanced AS (
   SELECT *,max(receipt_ts) FILTER (WHERE lane IS NULL) OVER (PARTITION BY scope_id) AS whole,
     max(receipt_ts) OVER (PARTITION BY scope_id,lane) AS lane_ts

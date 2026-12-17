@@ -30,6 +30,7 @@ type ChatNotificationSource struct {
 	Kind, Body, AuthorType, ParentType string
 	Parent, Author                     uuid.UUID
 	ReplyAuthor                        *uuid.UUID
+	Notice                             bool // an m.notice is never counted or digested, as in Matrix's suppress_notices rule
 }
 
 type NotificationUnreadRoom struct {
@@ -108,7 +109,7 @@ func chatNoticeFor(recipients chatRecipients, needsPost bool, render chatRendere
 func chatParticipants(roomKind string) chatRecipients {
 	return func(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
 		audience := recipientsAt(fact.Room, "member", "admin").users().except(room.Author).
-			when(room.Kind == roomKind && room.AuthorType != "virtual_contributor" && room.AuthorType != "agent")
+			when(room.Kind == roomKind && room.AuthorType != "virtual_contributor" && room.AuthorType != "agent" && !room.Notice)
 		audience.MuteRoom = fact.Room
 		return audience
 	}

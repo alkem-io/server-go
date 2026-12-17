@@ -14,7 +14,8 @@ import (
 const NotificationChatSource = `-- name: NotificationChatSource :one
 SELECT r.kind::text AS room_kind, parent.id AS parent_id, parent.entity_type::text AS parent_type,
        author.id AS author_id, author.entity_type::text AS author_type,
-       COALESCE(m.payload->>'body','')::text AS body, reply.sender_id AS reply_author
+       COALESCE(m.payload->>'body','')::text AS body, reply.sender_id AS reply_author,
+       COALESCE(m.payload->>'text_type'='notice',false)::boolean AS notice
 FROM message m JOIN room r ON r.id=m.scope_id
 JOIN entity room_entity ON room_entity.id=r.id
 JOIN entity parent ON parent.id=room_entity.parent_id
@@ -39,6 +40,7 @@ type NotificationChatSourceRow struct {
 	AuthorType  string
 	Body        string
 	ReplyAuthor *uuid.UUID
+	Notice      bool
 }
 
 func (q *Queries) NotificationChatSource(ctx context.Context, arg NotificationChatSourceParams) (NotificationChatSourceRow, error) {
@@ -52,6 +54,7 @@ func (q *Queries) NotificationChatSource(ctx context.Context, arg NotificationCh
 		&i.AuthorType,
 		&i.Body,
 		&i.ReplyAuthor,
+		&i.Notice,
 	)
 	return i, err
 }

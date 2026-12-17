@@ -23,3 +23,12 @@ func TestChatMentionRecipients(t *testing.T) {
 		})
 	}
 }
+
+func TestChatParticipantsLeaveNoticesOut(t *testing.T) {
+	author := uuid.New()
+	fact := ChatNotificationFact{Room: uuid.New()}
+	room := ChatNotificationSource{Kind: "group", Author: author, AuthorType: "user"}
+	require.True(t, chatParticipants("group")(fact, room, ContentNotificationSource{}).hasRecipients())
+	room.Notice = true
+	require.False(t, chatParticipants("group")(fact, room, ContentNotificationSource{}).hasRecipients(), "an m.notice is not digested")
+}

@@ -712,7 +712,8 @@ WITH activity AS (
     OR (m.owner_actor_id IS NULL AND m.sender_id IS DISTINCT FROM $2::uuid
       AND ($4::boolean OR m.reply_root_id IS NULL) AND NOT message_redacted(m.id)
       AND (kind.name='call_notify' AND m.payload->>'type'=ANY($5::text[])
-        OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs'))))
+        OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
+          AND m.payload->>'text_type' IS DISTINCT FROM 'notice')))
 ), advanced AS (
   SELECT id, scope_id, reply_root_id, payload, origin_server_ts, name, is_receipt, lane, receipt_ts,max(receipt_ts) FILTER (WHERE lane IS NULL) OVER (PARTITION BY scope_id) AS whole,
     max(receipt_ts) OVER (PARTITION BY scope_id,lane) AS lane_ts
