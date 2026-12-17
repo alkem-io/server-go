@@ -16,6 +16,7 @@ import (
 
 	"github.com/alkem-io/server-go/cmd/file/wopi-service/internal/domain/model"
 	"github.com/alkem-io/server-go/cmd/file/wopi-service/internal/domain/port"
+	"github.com/alkem-io/server-go/cmd/file/wopi-service/internal/domain/service"
 )
 
 type recheckAuth struct {
@@ -114,4 +115,24 @@ func TestInternalTokenIssueUsesTheAdmittedActorAndEditorMode(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, read.Allowed)
 	require.Equal(t, []string{actor.String() + " read d"}, probe.asked, "public token issue still checks READ")
+}
+
+// The stated editor mode admits the issue; the re-check of the stored token asks Core, which may have revoked since.
+func TestInternalTokenIssueRechecksCoreAfterStoring(t *testing.T) {
+	actor, probe, files := uuid.New(), &recheckAuth{}, newHandlerMockFileService()
+	files.docs["d"] = &model.Document{ID: "d", AuthorizationPolicyID: "p",
+		MimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+	tokens := service.NewTokenService(&memTokenRepo{tokens: map[string]*model.AccessToken{}}, files,
+		TokenIssueAuth{AuthService: probe}, testHandlerDiscoverySvc(), "secret", "https://wopi.example.com",
+		"https://wopi.example.com", zap.NewNop())
+	tokens.Core = probe // as wopi.New
+
+	body := fmt.Sprintf(`{"actor":%q,"editable":true,"documentId":"d"}`, actor.String())
+	recorder := httptest.NewRecorder()
+	StatedActorMiddleware(NewTokenHandler(tokens, zap.NewNop())).ServeHTTP(recorder,
+		httptest.NewRequest(http.MethodPost, "/internal/wopi/token", strings.NewReader(body)))
+
+	require.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
+	require.NotContains(t, recorder.Body.String(), "accessToken")
+	require.Equal(t, []string{actor.String() + " update-content p"}, probe.asked)
 }

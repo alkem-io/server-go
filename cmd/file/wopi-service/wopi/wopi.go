@@ -75,6 +75,7 @@ func New(d Deps) *Service {
 	}
 	token := service.NewTokenService(tokenRepo, fileSvc, wopihttp.TokenIssueAuth{AuthService: authSvc}, discovery,
 		cfg.TokenSecret, cfg.BaseURL, callback, logger)
+	token.Core = authSvc
 	wopiSvc := service.NewWOPIService(fileSvc, lockRepo, cfg.BaseURL, cfg.FrontendOrigin, cfg.MaxLockLifetime, logger)
 	cleanup := service.NewCleanupService(tokenRepo, lockRepo, logger)
 	contribution := service.NewContributionWindow(publisher, cfg.ContributionWindow, logger)

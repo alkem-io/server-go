@@ -39,6 +39,10 @@ type TokenService struct {
 	baseURL      string // Browser-facing URL (editor iframe src)
 	callbackURL  string // Collabora server-side callback URL (WOPISrc)
 	logger       *zap.Logger
+
+	// Core answers the re-check of a stored token. New sets it to the same port; wopi.New sets the one from
+	// before TokenIssueAuth, whose stated editor mode would answer without asking Core.
+	Core port.AuthService
 }
 
 // NewTokenService creates a new TokenService.
@@ -56,6 +60,7 @@ func NewTokenService(
 		tokenRepo:    tokenRepo,
 		fileSvc:      fileSvc,
 		authSvc:      authSvc,
+		Core:         authSvc,
 		discoverySvc: discoverySvc,
 		secret:       secret,
 		baseURL:      strings.TrimSuffix(baseURL, "/"),
@@ -153,7 +158,7 @@ func (s *TokenService) IssueToken(ctx context.Context, actorID, actorName, docum
 
 	// An access change rechecks only the tokens stored when it runs. Read the strongest granted privilege again
 	// now that the token is stored, so a revocation committed since the first check does not keep it.
-	recheck, err := s.authSvc.CheckPrivilege(ctx, actorID, privilege, doc.AuthorizationPolicyID)
+	recheck, err := s.Core.CheckPrivilege(ctx, actorID, privilege, doc.AuthorizationPolicyID)
 	if err != nil || !recheck.Allowed {
 		if delErr := s.tokenRepo.DeleteByID(context.WithoutCancel(ctx), accessToken.ID.String()); delErr != nil {
 			s.logger.Warn("failed to delete a token whose access changed during issuance", zap.Error(delErr), zap.String("documentId", documentID))
