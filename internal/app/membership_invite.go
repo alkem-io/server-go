@@ -493,8 +493,9 @@ type InvitationClaimConsumer struct {
 	Actor uuid.UUID
 }
 
-// Handle claims invitations for the fact's actor's current verified address.
-// Claiming converts the request, leaving membership to the normal acceptance intent.
+// Handle claims invitations for the fact's actor's current verified address and joins the organizations
+// whose domain rule that address satisfies. Claiming converts the request, leaving membership to the normal
+// acceptance intent.
 func (c *InvitationClaimConsumer) Handle(ctx context.Context, event OutboxMessage) error {
 	if event.AggregateID == uuid.Nil || (event.Kind != invitationClaimVerifiedFact && event.Kind != invitationClaimRegisteredFact) {
 		return domain.ErrInvalid
@@ -522,15 +523,15 @@ func (c *InvitationClaimConsumer) Handle(ctx context.Context, event OutboxMessag
 				language = suggested
 			}
 		}
-		if event.Kind == invitationClaimRegisteredFact {
-			organizations, err := tx.DomainOrganizations(ctx, actor, nil)
-			if err != nil {
+		// The domain rule follows the verified address, not the registration: an address verified after the
+		// registration fact was handled is joined by its own verified fact. Joining an existing member is a no-op.
+		organizations, err := tx.DomainOrganizations(ctx, actor, nil)
+		if err != nil {
+			return err
+		}
+		for _, organization := range organizations {
+			if err := joinMembership(ctx, tx, actor, organization, "organization", "", false); err != nil {
 				return err
-			}
-			for _, organization := range organizations {
-				if err := joinMembership(ctx, tx, actor, organization, "organization", "", false); err != nil {
-					return err
-				}
 			}
 		}
 		if language != nil {
