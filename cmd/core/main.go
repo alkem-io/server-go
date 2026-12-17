@@ -265,11 +265,7 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 	if err != nil {
 		return nil, logging.Diagnostic("initialize Matrix sync tokens").Annotate(err)
 	}
-	policy, err := store.MatrixSessionPolicy(app.WithActor(ctx, app.ActorContext{Requester: coreActor, Effective: coreActor}))
-	if err != nil {
-		return nil, logging.Diagnostic("load Matrix session policy").Wrap(err)
-	}
-	auth, bearer, err := matrixGuards(authCfg, store, provider, policy, logger)
+	auth, bearer, err := matrixGuards(authCfg, store, provider, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -583,18 +579,17 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 }
 
 func matrixGuards(authCfg middleware.AuthConfig, store *postgres.Store, provider matrixclient.MatrixAuthenticator,
-	policy app.MatrixSessionPolicy, logger *zap.Logger,
+	logger *zap.Logger,
 ) (*matrixclient.SessionAuth, *matrixclient.Auth, error) {
-	instances, ok := authCfg.Session.Store.(session.InstanceStore)
-	if !ok {
-		return nil, nil, logging.Diagnostic("platform session store does not admit Matrix client instances")
+	if authCfg.Session == nil || authCfg.Session.Store == nil {
+		return nil, nil, logging.Diagnostic("matrix platform session store is required")
 	}
 	if provider == nil || authCfg.Resolve == nil {
 		return nil, nil, logging.Diagnostic("matrix bearer authority is required")
 	}
 	auth := &matrixclient.SessionAuth{
 		Resolver: middleware.NewSessionResolver(authCfg), Logger: logger, CookieName: authCfg.Session.CookieName,
-		Devices: &app.MatrixSessionDeviceService{Policy: policy, Instances: instances},
+		Devices: &app.MatrixSessionDeviceService{},
 	}
 	bearer := &matrixclient.Auth{Provider: provider, Grants: store.DeviceGrants(), Resolve: authCfg.Resolve, Logger: logger}
 	return auth, bearer, nil

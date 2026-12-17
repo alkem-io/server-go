@@ -187,7 +187,6 @@ Redis holds state that is shared between Core replicas and may expire
 (`internal/adapter/redis/`):
 
 - browser and guest sessions, including tombstones for terminated sessions;
-- the per-session list of admitted Matrix client instances;
 - login backoff counters;
 - one-time codes for the mobile app sign-in handoff;
 - Matrix typing indicators and the wake-up channel for them.
