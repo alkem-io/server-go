@@ -115,6 +115,41 @@ func (q *Queries) AuditEntryByID(ctx context.Context, id uuid.UUID) (AuditEntry,
 	return i, err
 }
 
+const AuditFirstCorrelated = `-- name: AuditFirstCorrelated :one
+SELECT recorded_tx, id, category, action, initiator_id, initiator_role, effective_actor_id, subject_id, correlation_id, outcome, payload, created_at
+FROM audit_entry
+WHERE subject_id = $1::uuid AND category = $2::text
+  AND correlation_id = $3::uuid
+ORDER BY created_at, id
+LIMIT 1
+`
+
+type AuditFirstCorrelatedParams struct {
+	Subject     uuid.UUID
+	Category    string
+	Correlation uuid.UUID
+}
+
+func (q *Queries) AuditFirstCorrelated(ctx context.Context, arg AuditFirstCorrelatedParams) (AuditEntry, error) {
+	row := q.db.QueryRow(ctx, AuditFirstCorrelated, arg.Subject, arg.Category, arg.Correlation)
+	var i AuditEntry
+	err := row.Scan(
+		&i.RecordedTx,
+		&i.ID,
+		&i.Category,
+		&i.Action,
+		&i.InitiatorID,
+		&i.InitiatorRole,
+		&i.EffectiveActorID,
+		&i.SubjectID,
+		&i.CorrelationID,
+		&i.Outcome,
+		&i.Payload,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const AuditHasOutcome = `-- name: AuditHasOutcome :one
 SELECT EXISTS(SELECT 1 FROM audit_entry WHERE category=$1::text
  AND action=$2::text AND correlation_id=$3::uuid
@@ -138,6 +173,30 @@ func (q *Queries) AuditHasOutcome(ctx context.Context, arg AuditHasOutcomeParams
 	var present bool
 	err := row.Scan(&present)
 	return present, err
+}
+
+const AuditHeldPlatformRole = `-- name: AuditHeldPlatformRole :one
+SELECT COALESCE((
+  SELECT c.role::text
+  FROM credential c
+  WHERE c.actor_id = $1::uuid AND c.resource_id = platform_id()
+    AND c.role::authz_relation = ANY($2::text[]::authz_relation[])
+    AND (c.expires_at IS NULL OR c.expires_at > now())
+  ORDER BY array_position($2::text[], c.role::text)
+  LIMIT 1
+), '')::text AS role
+`
+
+type AuditHeldPlatformRoleParams struct {
+	Actor  uuid.UUID
+	Owners []string
+}
+
+func (q *Queries) AuditHeldPlatformRole(ctx context.Context, arg AuditHeldPlatformRoleParams) (string, error) {
+	row := q.db.QueryRow(ctx, AuditHeldPlatformRole, arg.Actor, arg.Owners)
+	var role string
+	err := row.Scan(&role)
+	return role, err
 }
 
 const BeginAuditIntent = `-- name: BeginAuditIntent :one
