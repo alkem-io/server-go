@@ -49,8 +49,8 @@ on the `generic` engine and save the JSON object in
 source using the existing knowledge configuration before asking it a question.
 There is no separate workshop engine: `libra-flow` stays in the catalogue,
 disabled and without a route, and no contributor can be created on it. The
-migration that retired it moved its contributors to `generic`, giving the
-workshop graph to any that had no saved graph and leaving a saved one as it was.
+migration named `vc_retire_libra_flow` moved its contributors to `generic`, giving
+the workshop graph to any that had no saved graph and leaving a saved one as it was.
 The graph retrieves `{bok_id}-knowledge`. It cannot select an unrelated collection.
 Typed graphs may contain at most 50 nodes and 100 edges. Each `retrieve` node
 accepts an optional integer `n_results` from 1 through 50 (worker default 10) and
@@ -75,8 +75,9 @@ version 1 ingestion commands and completion contract before a refresh can finish
 ## Refreshing knowledge
 
 Apply all pending migrations before starting Core: it starts only on a database at
-its newest migration. Knowledge refresh comes with the migration named
-`vc_ingestion_commands` (the numbers follow `develop`, the names are stable). A manager queues a refresh through
+its newest migration, which is the one named `vc_retire_libra_flow`. Knowledge
+refresh comes with the migration named `vc_ingestion_commands` (the numbers follow
+`develop`, the names are stable). A manager queues a refresh through
 the authenticated private API.
 
 ```graphql
