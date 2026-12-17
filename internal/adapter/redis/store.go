@@ -222,8 +222,5 @@ func (s *Store) Destroy(ctx context.Context, sid string, reason string) error {
 	if err := s.rdb.Set(ctx, keyPrefix+sid, payload, tombstoneTTL).Err(); err != nil {
 		return fmt.Errorf("session destroy: %w", err)
 	}
-	if err := s.rdb.Del(ctx, instancesKey(sid)).Err(); err != nil {
-		return fmt.Errorf("session destroy instances: %w", err)
-	}
 	return nil
 }

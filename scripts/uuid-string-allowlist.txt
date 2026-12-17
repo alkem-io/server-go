@@ -39,12 +39,6 @@ internal/adapter/http/oidc_handlers.go:bffHandlers.refreshFailed.sid
 internal/adapter/http/upload_token.go:NewUploadTokenSigner.kid
 # Reason: OAuth client_id is an opaque protocol identifier.
 internal/adapter/hydra/admin.go:Client.Client.id
-# Reason: Pinned opaque random Redis and cookie session token; the client instance is the UUID.
-internal/adapter/redis/instances.go:Store.AdmitInstance.sid
-# Reason: The same opaque base64url Redis session handle used by AdmitInstance. The tab instance is a typed UUID.
-internal/adapter/redis/instances.go:Store.ReleaseInstance.sid
-# Reason: Pinned opaque random Redis and cookie session token used to name its instances hash.
-internal/adapter/redis/instances.go:instancesKey.sid
 # Reason: Opaque random Redis and cookie session token, not a UUID.
 internal/adapter/redis/store.go:Store.Destroy.sid
 # Reason: Opaque random Redis and cookie session token, not a UUID.
