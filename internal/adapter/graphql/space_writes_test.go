@@ -572,3 +572,26 @@ func TestUpdateSpaceResentHandleNeedsNoRenamePrivilegeOverHTTP(t *testing.T) {
 	in["handle"] = "another-handle"
 	f.refused(t, f.do(t, f.stranger, edit, in), "FORBIDDEN")
 }
+
+// The 3 to 28 character limit is a subspace's: the body of a top-level Space template keeps the handle it is given.
+func TestUpdateTemplateBodyHandleLimitOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newSpaceWritesFixture(t)
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO criterion(id,subject_match,mode,resource,view) VALUES(700100,'identity','exact',$1,'direct')`, f.stranger)
+	require.NoError(t, err)
+	rule := 700100
+	body := func(template uuid.UUID) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT id FROM entity WHERE parent_id=$1 AND entity_type='space'`, template).Scan(&id))
+		for _, privilege := range []string{"READ", "UPDATE", "UPDATE_NAMEID"} {
+			_, err := f.pool.Exec(t.Context(), `INSERT INTO grant_rule(id,target_id,criterion,privilege,cascade) VALUES($1,$2,700100,$3,false)`, rule, id, privilege)
+			require.NoError(t, err)
+			rule++
+		}
+		return id
+	}
+	const rename = `mutation($id:UUID!){updateSpace(id:$id,handle:"ab"){id}}`
+	require.Empty(t, f.do(t, f.stranger, rename, map[string]any{"id": body(f.rootTemplate)}).Errors, "a top-level template body is no subspace")
+	f.refused(t, f.do(t, f.stranger, rename, map[string]any{"id": body(f.template)}), "VALIDATION")
+}
