@@ -208,6 +208,9 @@ func TestSubspacePhaseSidebarsOverHTTP(t *testing.T) {
 	require.Empty(t, f.do(t, f.subAdmin, writeSpace, map[string]any{"id": f.first}).Errors)
 	head = []string{"community", "about"}
 	check(first, later, head, []string{})
+	const invalid = `mutation($id:UUID!){updateSpace(id:$id,settings:{subspace_sidebar:"about"}){id}}`
+	require.NotEmpty(t, f.do(t, f.subAdmin, invalid, map[string]any{"id": f.first}).Errors)
+	check(first, later, head, []string{})
 	const reorder = `mutation($owner:UUID!,$ids:[UUID!]!){reorderStages(input:{parent:$owner,ids:$ids}){id}}`
 	require.Empty(t, f.do(t, f.subAdmin, reorder, map[string]any{"owner": f.first, "ids": []uuid.UUID{later, first}}).Errors)
 	check(later, first, head, []string{})

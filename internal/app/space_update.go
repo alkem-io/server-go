@@ -186,6 +186,10 @@ func (u *SpaceUpdate) settings(ctx context.Context, tx Transaction, owner uuid.U
 				return err
 			}
 			if len(phases) > 0 {
+				// the key leaves the patch below, so it is validated here
+				if _, err := schemas.NormalizePatch("core", "space_settings", fmt.Appendf(nil, `{"subspace_sidebar":%s}`, sidebar)); err != nil {
+					return fmt.Errorf("settings: %w: %w", domain.ErrInvalid, err)
+				}
 				delete(core, "subspace_sidebar")
 				if err := stages.PatchStage(ctx, phases[0].ID, nil, nil, fmt.Appendf(nil, `{"sidebar":%s}`, sidebar)); err != nil {
 					return err
