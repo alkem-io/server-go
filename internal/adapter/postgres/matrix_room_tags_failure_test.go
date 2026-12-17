@@ -138,3 +138,23 @@ func (b *matrixTagWriteBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 }
 
 func (*matrixTagWriteBarrier) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestMatrixRoomTagCanBeRemovedAfterTheRoomBecomesUnreadable(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := testkit.RegistryDatabase(t)
+	store := registeredStore(t, pgscope.New(pool))
+	viewer, peer, _ := creationTestActors(t, pool)
+	viewerCtx := conversationCreateActor(ctx, viewer)
+	room, err := (&app.ConversationService{Rooms: store}).CreateConversation(viewerCtx, app.CreateConversationInput{Direct: true, Invitees: []uuid.UUID{peer}})
+	require.NoError(t, err)
+	require.NoError(t, store.SetMatrixRoomTag(viewerCtx, room, app.MatrixMutedTag, &app.MatrixRoomTag{}))
+	_, err = pool.Exec(ctx, `DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2`, viewer, room)
+	require.NoError(t, err)
+
+	require.ErrorIs(t, store.SetMatrixRoomTag(viewerCtx, room, "u.other", &app.MatrixRoomTag{}), domain.ErrForbidden)
+	require.NoError(t, store.SetMatrixRoomTag(viewerCtx, room, app.MatrixMutedTag, nil), "a stale mute can still be removed")
+	var tags json.RawMessage
+	require.NoError(t, pool.QueryRow(ctx, `SELECT value FROM entity_actor_attribute WHERE entity_id=$1 AND actor_id=$1 AND state_key=$2`, viewer, room.String()).Scan(&tags))
+	require.JSONEq(t, `{"tags":{}}`, string(tags))
+}
