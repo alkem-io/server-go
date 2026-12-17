@@ -60,7 +60,10 @@ func TestCreateSubspaceFromRepairedTaskBoardTemplate(t *testing.T) {
 	require.Empty(t, result.Errors)
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM post p JOIN entity e ON e.id=p.id
  WHERE e.parent_id=$1 AND p.content_kind='task_board' AND p.response_kind='task'`, result.Data.CreateSpace.Node.ID))
+	// The migration repaired the template's own card. A copy carries the board and starts with no cards.
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM post WHERE id=$1 AND stage_id=$2 AND content_kind='task'`, card, column))
+	require.Zero(t, f.count(t, `SELECT count(*) FROM post p JOIN entity e ON e.id=p.id JOIN entity b ON b.id=e.parent_id WHERE b.parent_id=$1`,
+		result.Data.CreateSpace.Node.ID))
 }
 
 func TestCreateSpaceSkipsInadmissibleWhiteboardDefault(t *testing.T) {
