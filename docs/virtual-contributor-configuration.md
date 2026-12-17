@@ -5,7 +5,7 @@ with saved configuration. Omitting the API key preserves its sealed secret. Neve
 put a key in a script, a query document, a commit, or an outbox message. Supply it
 only through the private API over the deployment's authenticated connection.
 
-Use provider model identifiers, for example `gpt-5.4-mini`, in `config.model` for
+Use provider model identifiers, for example `gpt-6-luna`, in `config.model` for
 `generic` and `openai-assistant`. Omitting the model on creation, or setting it to
 `null` on update, leaves model selection to the provider worker. A generic persona
 with no external key continues to use the platform model.
@@ -29,7 +29,7 @@ UUID and the instructions the owner approved.
 {
   "id": "<contributor UUID>",
   "config": {
-    "model": "gpt-5.4-mini",
+    "model": "gpt-6-luna",
     "prompts": ["<owner-approved instructions>"],
     "external": {"assistant_id": null}
   }
