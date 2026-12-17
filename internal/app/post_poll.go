@@ -66,7 +66,7 @@ func (s *PostService) pollTransaction(ctx context.Context, id uuid.UUID, privile
 		gate := privilege
 		if gate == "" {
 			gate = "UPDATE"
-			if settings.AllowAdd {
+			if settings.AllowAdd && !settings.authoring { // a template's options are its editors' to write
 				gate = "CONTRIBUTE"
 			}
 		}
@@ -92,13 +92,13 @@ func (s *PostService) Vote(ctx context.Context, id uuid.UUID, ids []uuid.UUID) e
 	if _, duplicate := firstDuplicate(ids); duplicate {
 		return domain.ErrInvalid
 	}
-	notice := ""
+	notice, privilege := "", "READ" // withdrawing one's own ballot asks READ, as a reaction's withdrawal does
 	if len(ids) != 0 {
-		notice = "post.poll_voted.v1"
+		notice, privilege = "post.poll_voted.v1", "CONTRIBUTE"
 	}
-	return s.pollTransaction(ctx, id, "CONTRIBUTE", notice, func(ctx context.Context, r StageWriteRepository, _ uuid.UUID,
+	return s.pollTransaction(ctx, id, privilege, notice, func(ctx context.Context, r StageWriteRepository, _ uuid.UUID,
 		options []ChoiceWriteValue, p pollWriteSettings, _ map[string]any) (pollWriteChange, error) {
-		if p.authoring && len(ids) != 0 || p.Status != "open" || p.Deadline != nil && !time.Now().Before(*p.Deadline) {
+		if p.Status != "open" || p.Deadline != nil && !time.Now().Before(*p.Deadline) {
 			return pollWriteChange{}, domain.ErrInvalid
 		}
 		if len(ids) > 0 && (len(ids) < p.Min || p.Max > 0 && len(ids) > p.Max) {
@@ -269,7 +269,7 @@ func (s *PostService) React(ctx context.Context, id uuid.UUID, emoji *string) er
 		r := tx.Stages()
 		var ids []uuid.UUID
 		if emoji != nil {
-			if state.Authoring || state.Status != "published" {
+			if state.Status != "published" {
 				return domain.ErrInvalid
 			}
 			user, err := r.ActingUser(ctx)

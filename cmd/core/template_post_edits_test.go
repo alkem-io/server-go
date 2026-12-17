@@ -342,4 +342,59 @@ func TestTemplatePostEditorAuthorsWithoutContributingOverHTTP(t *testing.T) {
 	require.Empty(t, f.call(t, f.admin, `query($id:UUID!){post(id:$id){`+fields+`}}`, map[string]any{"id": read.Template.Body.ID}, &body))
 	require.Equal(t, can{Update: true}, body.Post.Can.can, "the template's post read")
 	require.NotContains(t, body.Post.Can.Privileges, "CONTRIBUTE")
+
+	// The privilege refuses responding, voting and reacting on a template's post, while its editor still adds options to
+	// an allow-add template poll, as the client's template save does; a live post admits all of them.
+	ctx := t.Context()
+	respond := func(parent uuid.UUID) []string {
+		_, codes := postControlsCreate(t, f, f.admin, parent, postControlsBlueprint("text", "Response", map[string]any{}, nil))
+		return codes
+	}
+	require.Equal(t, []string{"FORBIDDEN"}, respond(read.Template.Body.ID))
+	require.Empty(t, respond(live))
+	poll, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("poll", "Poll", map[string]any{}, []any{map[string]any{
+		"key": "answers", "owner": "post", "type": "core.poll_option", "name": "default",
+		"settings": map[string]any{"question": "When?", "allow_add": true},
+		"values": []any{map[string]any{"key": "first", "value": "Later", "sort_order": 0, "settings": map[string]any{}},
+			map[string]any{"key": "second", "value": "Tomorrow", "sort_order": 1, "settings": map[string]any{}}},
+	}}))
+	require.Empty(t, codes)
+	var captured struct {
+		CreateTemplate struct {
+			Node struct{ Body struct{ ID uuid.UUID } }
+		}
+	}
+	require.Empty(t, f.call(t, f.admin, `mutation($scope:UUID!,$source:UUID!){createTemplate(scope:$scope,kind:POST,source:$source,
+ about:{displayName:"Captured poll"}){node{... on Template{body{id}}}}}`, map[string]any{"scope": f.space, "source": poll}, &captured))
+	templatePoll := captured.CreateTemplate.Node.Body.ID
+	option := func(post uuid.UUID) (id uuid.UUID, allowAdd string) {
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT c.id,s.settings->>'allow_add' FROM choice c JOIN choice_set s ON s.id=c.choice_set_id
+ WHERE s.owner_entity_id=$1 AND c.value='Later'`, post).Scan(&id, &allowAdd))
+		return id, allowAdd
+	}
+	templateOption, allowAdd := option(templatePoll)
+	require.Equal(t, "true", allowAdd)
+	liveOption, _ := option(poll)
+	const vote = `mutation($id:UUID!,$options:[UUID!]!){vote(post:$id,options:$options){id}}`
+	const react = `mutation($id:UUID!,$emoji:String){react(post:$id,emoji:$emoji){id}}`
+	const add = `mutation($id:UUID!){addPollOption(post:$id,value:"Third"){id}}`
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.admin, vote, map[string]any{"id": templatePoll, "options": []uuid.UUID{templateOption}}, new(any)))
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.admin, react, map[string]any{"id": templatePoll, "emoji": "heart"}, new(any)))
+	require.Empty(t, f.call(t, f.admin, add, map[string]any{"id": templatePoll}, new(any)), "the template's editor adds an option")
+	require.Empty(t, f.call(t, f.admin, vote, map[string]any{"id": poll, "options": []uuid.UUID{liveOption}}, new(any)))
+	require.Empty(t, f.call(t, f.admin, react, map[string]any{"id": poll, "emoji": "heart"}, new(any)))
+
+	// A live ballot's owner who keeps READ but holds no CONTRIBUTE withdraws it, as a reaction is withdrawn, but casts none.
+	_, err = f.pool.Exec(ctx, `WITH reader AS (INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'spaces-reader'))
+ INSERT INTO label(entity_id,value_id,actor_id) VALUES($2,$3,$1)`, f.outsider, poll, liveOption)
+	require.NoError(t, err)
+	var reader struct{ Post post }
+	require.Empty(t, f.call(t, f.outsider, `query($id:UUID!){post(id:$id){`+fields+`}}`, map[string]any{"id": poll}, &reader))
+	require.Contains(t, reader.Post.Can.Privileges, "READ")
+	require.NotContains(t, reader.Post.Can.Privileges, "CONTRIBUTE")
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, vote, map[string]any{"id": poll, "options": []uuid.UUID{liveOption}}, new(any)))
+	require.Empty(t, f.call(t, f.outsider, vote, map[string]any{"id": poll, "options": []uuid.UUID{}}, new(any)))
+	var ballots int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM label WHERE entity_id=$1 AND actor_id=$2`, poll, f.outsider).Scan(&ballots))
+	require.Zero(t, ballots, "the withdrawn ballot")
 }
