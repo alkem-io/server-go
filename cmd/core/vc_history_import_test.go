@@ -130,8 +130,8 @@ func TestVCInvocationHistoryImportedChronology(t *testing.T) {
 }
 
 // A reset removes the conversation's turns in the transaction that sets its boundary. A turn imported before the
-// reset, whose source clock runs ahead of it, is removed with the rest and cannot return once the clock passes
-// its source time.
+// reset, whose source clock runs ahead of it, is removed with the rest and cannot return when a later question is
+// captured after its source time. The three times are set explicitly: reset, then source time, then the question.
 func TestVCInvocationHistoryResetRemovesImportedTurnWithLeadingClock(t *testing.T) {
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
@@ -143,9 +143,10 @@ func TestVCInvocationHistoryResetRemovesImportedTurnWithLeadingClock(t *testing.
 	_, err = pool.Exec(ctx, `INSERT INTO room_agent(room_id,agent_id) VALUES($1,$2)`, room, vc)
 	require.NoError(t, err)
 	service, store, _ := testVCInvocationService(t, pool, matrixclient.MatrixIDs{Server: "matrix.test"}, postgres.QueryTracer(false))
+	// The source clock leads by an hour, far more than a reset can take.
 	var source time.Time
 	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload,created_at)
- SELECT $1,10,id,$2,'{"body":"Imported before the reset"}',clock_timestamp()+interval '700 milliseconds'
+ SELECT $1,10,id,$2,'{"body":"Imported before the reset"}',clock_timestamp()+interval '1 hour'
  FROM attribute_type WHERE namespace='native' AND name='text' RETURNING created_at`, room, user).Scan(&source))
 
 	require.NoError(t, store.ResetConversation(app.WithActor(ctx, app.ActorContext{Requester: user, Effective: user}), room))
@@ -156,14 +157,15 @@ func TestVCInvocationHistoryResetRemovesImportedTurnWithLeadingClock(t *testing.
 	require.True(t, source.After(reset), "the imported turn's source time is later than the reset")
 	require.Zero(t, left, "the reset removed the imported turn")
 
-	time.Sleep(time.Until(source) + 100*time.Millisecond)
+	// A question captured after the source time: its own time is written, not waited for.
+	asked := source.Add(time.Second)
 	var question uuid.UUID
-	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
- SELECT $1,20,id,$2,'{"body":"A question after the reset"}' FROM attribute_type WHERE namespace='native' AND name='text'
- RETURNING id`, room, user).Scan(&question))
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload,created_at)
+ SELECT $1,20,id,$2,'{"body":"A question after the reset"}',$3 FROM attribute_type WHERE namespace='native' AND name='text'
+ RETURNING id`, room, user, asked).Scan(&question))
 	payload, err := json.Marshal(app.VCMessageFact{RoomID: room, MessageID: question, Operation: "sent", MentionedActorIDs: []uuid.UUID{vc}})
 	require.NoError(t, err)
-	require.NoError(t, service.Handle(ctx, app.OutboxMessage{Payload: payload, CreatedAt: time.Now()}))
+	require.NoError(t, service.Handle(ctx, app.OutboxMessage{Payload: payload, CreatedAt: asked}))
 	input := testVCInvocationInput(t, service, app.VCInvocationRef{InvocationID: app.VCInvocationID(question, vc), MessageID: question})
 	require.Equal(t, "A question after the reset", input.Message)
 	require.Empty(t, input.History)
