@@ -4,8 +4,10 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 	"github.com/alkem-io/server-go/internal/domain"
@@ -18,7 +20,11 @@ type sessionGrant struct {
 	mode  model.CollaboratorMode
 }
 
+// roomAnswerTimeout is how long a pass waits for one room's loop, the same wait the document-deleted consumer gives a room.
+var roomAnswerTimeout = 5 * time.Second
+
 // Reauthorize checks the modes held by the snapshotted members, including pending joins.
+// A room whose loop does not answer in time is skipped, so one stuck room does not hold back the others.
 func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) error {
 	m.mu.Lock()
 	rooms := maps.Clone(m.rooms)
@@ -35,7 +41,8 @@ func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) err
 			continue
 		}
 		snap := snapshot{doc: document}
-		err = roomCall(ctx, room, command{kind: cmdRun, run: func(r *Room, _ func()) {
+		callCtx, cancel := context.WithTimeout(ctx, roomAnswerTimeout)
+		err = roomCall(callCtx, room, command{kind: cmdRun, run: func(r *Room, _ func()) {
 			for id, member := range r.members {
 				actor := entity.ActorOrAnonymous(*member.actorID)
 				if !scope.MatchesActor(actor) {
@@ -44,8 +51,10 @@ func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) err
 				snap.members = append(snap.members, sessionGrant{id, actor, member.mode})
 			}
 		}})
+		cancel()
 		if err != nil {
-			return err
+			m.logger.Warn("access recheck skipped a room that did not answer", zap.String("document", string(id)), zap.Error(err))
+			continue
 		}
 		for _, session := range snap.members {
 			pairs[domain.LiveAccessPair{Document: document, Actor: session.actor}] = struct{}{}
@@ -70,14 +79,17 @@ func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) err
 		if len(ended) == 0 {
 			continue
 		}
-		if err := roomCall(ctx, room, command{kind: cmdRun, run: func(r *Room, armIdle func()) {
+		callCtx, cancel := context.WithTimeout(ctx, roomAnswerTimeout)
+		err := roomCall(callCtx, room, command{kind: cmdRun, run: func(r *Room, armIdle func()) {
 			for _, id := range ended {
 				r.failMemberBarrier(id, "access to this document was revoked")
 				r.disconnect(id, model.CodeForbidden)
 			}
 			r.armIdleIfEmpty(armIdle)
-		}}); err != nil {
-			return err
+		}})
+		cancel()
+		if err != nil {
+			m.logger.Warn("access recheck could not end a revoked session in a room that did not answer", zap.Stringer("document", snap.doc), zap.Error(err))
 		}
 	}
 	return nil

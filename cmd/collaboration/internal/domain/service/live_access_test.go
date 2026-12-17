@@ -54,3 +54,39 @@ func TestReauthorizeIncludesPendingMembersAndSkipsUnrelatedActors(t *testing.T) 
 	require.Equal(t, model.CodeForbidden, end.Code)
 	require.True(t, told, "the pending member receives the session end before closing")
 }
+
+func TestReauthorizeSkipsARoomThatDoesNotAnswer(t *testing.T) {
+	previous := roomAnswerTimeout
+	roomAnswerTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { roomAnswerTimeout = previous })
+	cfg := fastConfig()
+	cfg.SaveDebounce = time.Hour
+	mgr, _ := testManager(t, cfg)
+	t.Cleanup(mgr.Close)
+	ctx := t.Context()
+	actor := uuid.New()
+	stuckDoc, otherDoc := uuid.New(), uuid.New()
+	mgr.deps.LiveAccess = func(_ context.Context, req domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
+		levels := map[domain.LiveAccessPair]domain.LiveAccessLevel{}
+		for _, pair := range req.Pairs {
+			levels[pair] = domain.AccessNone
+		}
+		return levels, nil
+	}
+	clients := map[uuid.UUID]*fakeClient{}
+	for _, document := range []uuid.UUID{stuckDoc, otherDoc} {
+		id := model.DocumentID(document.String())
+		require.NoError(t, mgr.PreRegister(ctx, model.Metadata{ID: id, ContentType: model.ContentTypeMemo, Migrated: true}))
+		client := newFakeClientWithIdentity(t, actor.String())
+		_, _, err := mgr.Join(ctx, JoinRequest{ID: id, Content: model.ContentTypeMemo, Identity: client.identity, Conn: client})
+		require.NoError(t, err)
+		clients[document] = client
+	}
+	// The room's loop is busy for far longer than the pass waits for it.
+	require.True(t, mgr.rooms[model.DocumentID(stuckDoc.String())].enqueue(command{kind: cmdRun, done2: make(chan error, 1), run: func(*Room, func()) { time.Sleep(10 * roomAnswerTimeout) }}))
+
+	require.NoError(t, mgr.Reauthorize(ctx, domain.AccessScope{Kind: "actor", ID: actor}))
+	end, _ := clients[otherDoc].sessionEnd()
+	require.NotNil(t, end, "the room that answered still ends its revoked session")
+	require.Equal(t, model.CodeForbidden, end.Code)
+}
