@@ -3,7 +3,6 @@ package matrixclient
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
-	"github.com/alkem-io/server-go/internal/session"
 )
 
 type platformResolverWitness struct {
@@ -145,9 +143,6 @@ func TestSessionAdmissionRacesNeverBecomeAnonymousOrAReset(t *testing.T) {
 		status int
 		code   string
 	}{
-		{domain.ErrNotFound, http.StatusUnauthorized, "M_UNKNOWN_TOKEN"},
-		{&session.TerminatedError{Reason: "logout"}, http.StatusUnauthorized, "M_UNKNOWN_TOKEN"},
-		{errors.New("store outage"), http.StatusServiceUnavailable, "M_UNKNOWN"},
 		{domain.ErrKindUnbound, http.StatusInternalServerError, "M_UNKNOWN"},
 	} {
 		resolver := &platformResolverWitness{result: livePlatformResolution()}

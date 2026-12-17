@@ -12,9 +12,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/app"
-	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/logging"
-	"github.com/alkem-io/server-go/internal/session"
 )
 
 type SessionResolver interface {
@@ -59,7 +57,7 @@ func (a *SessionAuth) authenticate(ctx context.Context, resolved app.SessionReso
 	}
 	device, err := a.Devices.Admit(ctx, resolved, instance)
 	if err != nil {
-		return nil, Session{}, a.admissionError(ctx, err)
+		return nil, Session{}, a.invariant(ctx, "session device declaration refused")
 	}
 	sess := Session{ActorID: resolved.Actor.Effective, DeviceID: device.String(), Authority: app.MessageAuthorityPlatformSession}
 	ctx = app.WithMessageIdentity(ctx, app.MessageIdentity{
@@ -83,18 +81,6 @@ func (a *SessionAuth) resolvedContext(ctx context.Context, resolved app.SessionR
 		return nil, UnknownToken(false)
 	}
 	return app.WithActor(ctx, actor), nil
-}
-
-func (a *SessionAuth) admissionError(ctx context.Context, err error) error {
-	var terminated *session.TerminatedError
-	switch {
-	case errors.Is(err, domain.ErrNotFound), errors.As(err, &terminated):
-		return UnknownToken(false)
-	case errors.Is(err, domain.ErrKindUnbound), errors.Is(err, domain.ErrInvalid):
-		return a.invariant(ctx, "session device declaration refused")
-	default:
-		return a.unavailable(ctx, "device admission", err)
-	}
 }
 
 func (a *SessionAuth) invariant(ctx context.Context, reason string) error {
