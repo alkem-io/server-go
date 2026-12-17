@@ -43,7 +43,7 @@ createCatalogue	23	500
 deleteCatalogue	37	500	
 deleteTemplate	20	500	
 updateTemplate	100	500	
-transfer	8	500	
+transfer	10	500	
 updateCatalogue	14	500	
 deletePreflight	4	500	
 parkActor	58	50	

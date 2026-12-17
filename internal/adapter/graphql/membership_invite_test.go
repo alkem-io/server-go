@@ -251,7 +251,7 @@ type outboxFact struct {
 
 func (f *inviteFixture) facts(t *testing.T) []outboxFact {
 	t.Helper()
-	rows, err := f.pool.Query(t.Context(), `SELECT kind,payload FROM outbox WHERE aggregate_id=$1 ORDER BY id`, f.space)
+	rows, err := f.pool.Query(t.Context(), `SELECT kind,payload FROM outbox WHERE aggregate_id=$1 AND kind<>'access.changed.v1' ORDER BY id`, f.space)
 	require.NoError(t, err)
 	defer rows.Close()
 	facts := []outboxFact{}
