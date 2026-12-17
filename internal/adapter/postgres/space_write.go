@@ -11,6 +11,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -27,11 +28,13 @@ func (r spaceWrites) RelocateDeletedSpace(ctx context.Context, space uuid.UUID, 
 	if err != nil {
 		return nil, mapErr(err)
 	}
+	// A retiring space can hold roles outside its tree.
+	r.recordAccessChange(accessSubtree, entity.PlatformID)
 	var changes adminChanges
 	for _, admin := range row.Admins {
 		changes.pair(admin, row.ParentID)
 	}
-	return row.AccountID, mapErr(changes.follow(ctx, r.q))
+	return row.AccountID, mapErr(changes.follow(ctx, r.BoundStore))
 }
 
 func (r spaceWrites) Subspace(ctx context.Context, id uuid.UUID) (*uuid.UUID, error) {
@@ -150,6 +153,7 @@ func (r spaceWrites) facts(ctx context.Context, id uuid.UUID, f app.SpaceFacts) 
 	if written != int64(want) {
 		return fmt.Errorf("space settings: %d of %d facts are declared values: %w", written, want, domain.ErrInvalid)
 	}
+	r.recordAccessChange(accessSubtree, id)
 	return nil
 }
 
@@ -168,5 +172,6 @@ func (r spaceWrites) SetAudience(ctx context.Context, id uuid.UUID, audience str
 	if err == nil && n != 1 {
 		return fmt.Errorf("audience of %s: not a space: %w", id, domain.ErrNotFound)
 	}
+	r.recordAccessChange(accessSubtree, id)
 	return mapErr(err)
 }

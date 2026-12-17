@@ -105,7 +105,7 @@ func (r *credentialRepo) Grant(ctx context.Context, c *credential.Credential) er
 		c.CreatedAt = row.CreatedAt
 		var changes adminChanges
 		changes.write(ctx, c.ActorID, c.ResourceID, string(c.Role), row.ResourceType)
-		return changes.follow(ctx, bound.q)
+		return changes.follow(ctx, bound)
 	})
 }
 
@@ -118,6 +118,12 @@ func (r *credentialRepo) Revoke(ctx context.Context, ids []uuid.UUID, grantedVia
 		}
 		var changes adminChanges
 		for _, row := range rows {
+			if row.OfferTarget != nil {
+				bound.recordAccessChange(accessSubtree, *row.OfferTarget)
+			}
+			if row.OfferTarget == nil || row.ResourceID != *row.OfferTarget || bound.registry.lendingTypes[row.ActorType] {
+				bound.recordCredentialLoss(row.ActorID, row.ActorType)
+			}
 			revoked = append(revoked, row.ID)
 			if grantedVia != nil && row.Role == string(credential.RoleInviter) && row.ResourceType == "space" {
 				changes.pair(row.ActorID, row.ResourceID)
@@ -125,7 +131,7 @@ func (r *credentialRepo) Revoke(ctx context.Context, ids []uuid.UUID, grantedVia
 			}
 			changes.write(ctx, row.ActorID, row.ResourceID, row.Role, row.ResourceType)
 		}
-		return changes.follow(ctx, bound.q)
+		return changes.follow(ctx, bound)
 	})
 	return revoked, err
 }

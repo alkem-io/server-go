@@ -10,7 +10,6 @@ import (
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
-	"github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
@@ -54,7 +53,7 @@ func TestSubspaceWalksReadSpacesOnly(t *testing.T) {
 	 WHERE resource_id IN ($1,$2) AND role::authz_relation IN ('member','lead','admin')`, sub, deep).Scan(&roles))
 	require.NotEmpty(t, roles)
 
-	store := NewStore(pgscope.New(pool), config.DefaultCorePolicy())
+	store := registeredStore(t, pgscope.New(pool))
 	actor := app.WithActor(ctx, app.ActorContext{Requester: user.UserID, Effective: user.UserID})
 	bounded, cancel := context.WithTimeout(actor, 10*time.Second)
 	defer cancel()

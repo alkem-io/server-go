@@ -67,13 +67,18 @@ OFFSET (SELECT count(*) * 0 FROM notified);
 -- name: RevokeCredentials :many
 WITH by_id AS (
  DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[])
- RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role
+ RETURNING id,actor_id,actor_type,resource_id,resource_type::text AS resource_type,role::text AS role
 ), by_source AS (
  DELETE FROM credential
  WHERE granted_via=sqlc.narg(granted_via)::uuid AND NOT COALESCE(id=ANY(sqlc.arg(ids)::uuid[]),false)
- RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role
+ RETURNING id,actor_id,actor_type,resource_id,resource_type::text AS resource_type,role::text AS role
+), removed AS (
+ SELECT by_id.*,NULL::uuid AS offer_target FROM by_id
+ UNION ALL
+ SELECT by_source.*,offer.parent_id AS offer_target FROM by_source
+ LEFT JOIN entity offer ON offer.id=sqlc.narg(granted_via)::uuid AND offer.entity_type='membership_request'
 )
-SELECT * FROM by_id UNION ALL SELECT * FROM by_source;
+SELECT id,actor_id,resource_id,resource_type,role,offer_target,actor_type::text AS actor_type FROM removed;
 
 -- name: RevokeCredentialsByID :exec
 -- Delete known credential IDs without looking up a grant source.
@@ -107,12 +112,14 @@ WITH pairs AS MATERIALIZED (
   AND child.parent_id=ANY(sqlc.arg(parents)::uuid[]) AND (c.expires_at IS NULL OR c.expires_at>now())
  ORDER BY c.actor_id,child.parent_id,c.expires_at DESC NULLS FIRST,c.created_at,c.id
 ), held AS MATERIALIZED (
- SELECT i.actor_id,i.resource_id,i.id,i.expires_at
+ SELECT i.actor_id,i.resource_id,i.id,i.expires_at,i.actor_type
  FROM credential i
  WHERE i.actor_id=ANY(sqlc.arg(actors)::uuid[]) AND i.role::public.authz_relation='inviter' AND i.resource_type='space'
   AND i.resource_id=ANY(sqlc.arg(parents)::uuid[])
 )
 SELECT pairs.actor_id::uuid AS actor_id,pairs.parent_id::uuid AS parent_id,
+ (admins.expires_at IS NOT NULL AND (held.expires_at IS NULL OR admins.expires_at<held.expires_at))::boolean AS shortens,
+ COALESCE(held.actor_type::text,'')::text AS inviter_type,
  COALESCE(held.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS inviter, -- the nil UUID when none is held
  (admins.actor_id IS NOT NULL)::boolean AS admin,admins.issued_by,admins.expires_at,admins.granted_via,
  (held.id IS NOT NULL AND held.expires_at IS DISTINCT FROM admins.expires_at)::boolean AS refresh

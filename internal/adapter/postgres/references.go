@@ -9,6 +9,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
 type references struct{ *transaction }
@@ -46,5 +47,13 @@ func (r references) ReferenceTargets(ctx context.Context, owner uuid.UUID, role 
 }
 
 func (r references) Replace(ctx context.Context, owner uuid.UUID, role string, targets []uuid.UUID) error {
-	return mapErr(r.q.ReplaceOwnerReferences(ctx, sqlc.ReplaceOwnerReferencesParams{Owner: owner, Role: role, Targets: targets}))
+	if err := r.q.ReplaceOwnerReferences(ctx, sqlc.ReplaceOwnerReferencesParams{Owner: owner, Role: role, Targets: targets}); err != nil {
+		return mapErr(err)
+	}
+	if role == "host" {
+		r.recordAccessChange(accessSubtree, entity.PlatformID)
+	} else {
+		r.recordAccessChange(accessSubtree, owner)
+	}
+	return nil
 }

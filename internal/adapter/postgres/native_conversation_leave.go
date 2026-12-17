@@ -26,6 +26,7 @@ func (s *Store) LeaveNativeConversation(ctx context.Context, room uuid.UUID) err
 		if err := bound.clearConversationMute(ctx, room, member); err != nil {
 			return err
 		}
+		bound.recordAccessChange(accessActor, member)
 		return bound.recordConversationMembership(ctx, room, member, "leave")
 	}))
 }

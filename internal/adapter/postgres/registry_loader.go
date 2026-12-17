@@ -37,6 +37,7 @@ type RegistryData struct {
 	Schemas             *kind.Schemas  // every attribute_type.value_schema, compiled
 	meta                *metaCatalog   // ReadMeta's definitions per entity type
 	typeOptions         map[app.AuthorizationEntityType]map[string]json.RawMessage
+	lendingTypes        map[string]bool
 	actorTypes          map[string]bool
 	adminActorKinds     map[app.AuthorizationEntityType]app.AuthorizationPrivilege
 	fieldPolicy         map[app.AuthorizationEntityType]app.NodeDetails
@@ -176,6 +177,7 @@ func (r *RegistryData) loadEntityDeclarations(ctx context.Context, q pgscope.Unb
 	r.referenceSources = make(map[string][]selfReferenceSource)
 	r.typeOptions = make(map[app.AuthorizationEntityType]map[string]json.RawMessage, len(types))
 	r.fieldPolicy = make(map[app.AuthorizationEntityType]app.NodeDetails)
+	r.lendingTypes = make(map[string]bool)
 	r.actorTypes = make(map[string]bool)
 	r.adminActorKinds = make(map[app.AuthorizationEntityType]app.AuthorizationPrivilege)
 	for _, row := range types {
@@ -194,6 +196,7 @@ func (r *RegistryData) loadEntityDeclarations(ctx context.Context, q pgscope.Unb
 			r.fieldPolicy[entityType] = policy
 			continue
 		}
+		r.lendingTypes[string(row.EntityType)] = row.CanLend
 		r.actorTypes[string(row.EntityType)] = row.IsActor
 		if row.IsActor && row.AdminListPrivilege.Valid {
 			r.adminActorKinds[entityType] = app.AuthorizationPrivilege(row.AdminListPrivilege.AuthzPrivilege)

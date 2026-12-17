@@ -923,6 +923,9 @@ func (r *notificationRepo) SetEntitySetting(ctx context.Context, entity, attrTyp
 		if !result.Written {
 			return domain.ErrInvalid
 		}
+		if !result.Attribute {
+			bound.recordAccessChange(accessSubtree, entity)
+		}
 		return nil
 	})
 }

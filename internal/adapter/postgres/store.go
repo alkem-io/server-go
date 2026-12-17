@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,6 +32,8 @@ type Store struct {
 	deployment          config.CorePolicy
 	source              *pgscope.Source
 	view                *pgscope.View
+	offerSweepAt        *atomic.Pointer[time.Time]
+	accessChanges       map[accessChange]struct{}
 	registry            RegistryData
 	producerKinds       map[string]struct{} // set at startup from registry; nil = all kinds rejected
 	schemas             *kind.Schemas       // set at startup from registry; nil = every schema validation fails closed
@@ -44,7 +47,7 @@ type Store struct {
 }
 
 func NewStore(source *pgscope.Source, deployment config.CorePolicy) *Store {
-	return &Store{source: source, transactionBound: source.TransactionBound(), deployment: deployment}
+	return &Store{source: source, transactionBound: source.TransactionBound(), deployment: deployment, offerSweepAt: new(atomic.Pointer[time.Time])}
 }
 
 func (s *Store) SetFileOrigin(origin string) { s.fileOrigin = origin }
