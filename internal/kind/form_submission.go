@@ -211,13 +211,17 @@ func ValidatePostResponseDefaults(schemas *Schemas, name string, raw json.RawMes
 	return nil
 }
 
-// NormalizePostResponseDefaults validates and normalizes the new defaults in an edit.
+// NormalizePostResponseDefaults normalizes and validates the new defaults in an edit: the form's text is trimmed first,
+// so its length caps count what is stored, as they do when the form is created.
 func NormalizePostResponseDefaults(schemas *Schemas, name string, raw json.RawMessage) (json.RawMessage, error) {
+	if name == "form" {
+		var err error
+		if raw, err = normalizeFormQuestions(raw, false); err != nil {
+			return nil, err
+		}
+	}
 	if err := ValidatePostResponseDefaults(schemas, name, raw); err != nil {
 		return nil, err
-	}
-	if name == "form" {
-		return normalizeFormQuestions(raw, false)
 	}
 	return raw, nil
 }

@@ -615,11 +615,17 @@ FROM post p JOIN entity_attribute a ON a.entity_id=$2 WHERE p.id=$1`, form, resp
 	postWriteAcrossCohorts(t, f, "edit form definition", editForm, input, "FORBIDDEN")
 	var updatedPrompt string
 	var collapsed bool
+	var promptLength int
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT response_defaults->>'title',
  response_defaults->'questions'->0->>'prompt',(response_defaults->>'default_collapsed')::boolean FROM post WHERE id=$1`, form).Scan(&title, &updatedPrompt, &collapsed))
 	require.Equal(t, "Feedback", title)
 	require.Equal(t, "Updated prompt", updatedPrompt)
 	require.True(t, collapsed)
+	// the length cap counts the trimmed prompt, as it does when a form is created
+	definition["questions"].([]any)[0].(map[string]any)["prompt"] = strings.Repeat("p", 512) + "   "
+	require.Empty(t, f.call(t, f.admin, editForm, input, &data))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT length(response_defaults->'questions'->0->>'prompt') FROM post WHERE id=$1`, form).Scan(&promptLength))
+	require.Equal(t, 512, promptLength)
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT value->0->>'prompt' FROM entity_attribute WHERE entity_id=$1`, response).Scan(&answer))
 	require.Equal(t, "How was it?", answer)
 
