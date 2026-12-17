@@ -67,7 +67,7 @@ Handles are unique per entity type and parent. Virtual contributor handles are u
 
 ## Updating and renaming
 
-`updateActor(id, about, handle, tags, fields)` patches any actor (`ActorService.UpdateActor` in `internal/app/actor_service.go`). It requires `UPDATE` on the actor, plus the declared write privilege of each attribute it sets. One transaction applies the profile patch, the identity fields the type declares in `options.identity_fields`, the handle, the tags and the attributes.
+`updateActor(id, about, handle, tags, fields)` patches any actor (`ActorService.UpdateActor` in `internal/app/actor_service.go`). It requires `UPDATE` on the actor, plus the declared write privilege of each attribute it sets; a new handle also needs the type's `UPDATE_NAMEID`. One transaction applies the profile patch, the identity fields the type declares in `options.identity_fields`, the handle, the tags and the attributes.
 
 - A null profile field is left unchanged; it does not clear the value.
 - A user's email is not writable through this mutation.

@@ -1,6 +1,6 @@
 id	target_type	target_kind	target_id	edge	excluded	condition	needs	basis
 stamped:inheritance#32	ai_persona			auth_source	{}			
-stamped:inheritance#24	licensing			auth_source	{}			
+stamped:inheritance#24	licensing			auth_source	{CREATE,UPDATE,DELETE}			
 stamped:inheritance#25	messaging			auth_source	{}			
 stamped:inheritance#23	forum			auth_source	{}			
 stamped:inheritance#29	post			forum	{UPDATE,DELETE}	auth_source.entity_type in (forum_category)		

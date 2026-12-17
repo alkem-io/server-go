@@ -253,3 +253,25 @@ func TestLicensingWritesUseDeclaredPrivilegesAndKeepTheAccountPlanFloor(t *testi
 	require.Empty(t, f.call(t, f.admin, drop, unused, &result))
 	require.True(t, result.DeletePlan)
 }
+
+// Licence plans are defined by the Platform Settings Admin only: Content Full Access, which holds platform-wide CRUD,
+// neither creates, renames nor deletes one.
+func TestLicensingPlansAreNotContentFullAccessOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role)
+ VALUES($1,platform_id(),'settings-admin'),($2,platform_id(),'content-full-access')`, f.admin, f.outsider)
+	require.NoError(t, err)
+	const upsert = `mutation($input:PlanInput!){upsertPlan(input:$input){id}}`
+	const drop = `mutation($id:UUID!){deletePlan(id:$id)}`
+	var result struct{ UpsertPlan struct{ ID uuid.UUID } }
+	plan := map[string]any{"name": "Settings fixture plan", "scope": "SPACE"}
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, upsert, map[string]any{"input": plan}, &result))
+	require.Empty(t, f.call(t, f.admin, upsert, map[string]any{"input": plan}, &result))
+	id := result.UpsertPlan.ID
+	plan["id"], plan["name"] = id, "Renamed settings fixture plan"
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, upsert, map[string]any{"input": plan}, &result))
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, drop, map[string]any{"id": id}, &result))
+	require.Empty(t, f.call(t, f.admin, upsert, map[string]any{"input": plan}, &result))
+	require.Empty(t, f.call(t, f.admin, drop, map[string]any{"id": id}, &result))
+}

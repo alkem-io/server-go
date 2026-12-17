@@ -197,6 +197,12 @@ func (s *Store) WithLinks(ctx context.Context, apply func(context.Context, app.L
 	})
 }
 
+func (r *actorRepo) HandleRenameRequires(ctx context.Context, id uuid.UUID) ([]string, error) {
+	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) ([]string, error) {
+		return bound.q.HandleRenameRequires(ctx, id)
+	})
+}
+
 func (r *actorRepo) LinkOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
 	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) (uuid.UUID, error) {
 		return bound.q.LinkOwner(ctx, id)

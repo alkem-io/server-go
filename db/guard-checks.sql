@@ -1765,7 +1765,7 @@ DECLARE actual jsonb;
 BEGIN
  SELECT jsonb_object_agg(entity_type,options->'handle_rename_requires') INTO actual
  FROM entity_type_config WHERE entity_type IN ('user','virtual_contributor','organization','service_actor');
- IF actual IS DISTINCT FROM '{"user":["UPDATE"],"virtual_contributor":["UPDATE"],"organization":null,"service_actor":null}'::jsonb
+ IF actual IS DISTINCT FROM '{"user":["UPDATE_NAMEID"],"virtual_contributor":["UPDATE_NAMEID"],"organization":["UPDATE_NAMEID"],"service_actor":null}'::jsonb
  THEN RAISE EXCEPTION 'actor handle rename declaration widened or omitted'; END IF;
  RAISE NOTICE 'ok actor_handle_rename_legacy_gate_set';
 END $$;

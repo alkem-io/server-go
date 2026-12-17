@@ -15,6 +15,7 @@ import (
 // ActorRepository writes actor profiles, labels and link cleanup in one transaction per intent.
 type ActorRepository interface {
 	UpdateActor(ctx context.Context, in UpdateActorInput) error
+	HandleRenameRequires(ctx context.Context, id uuid.UUID) ([]string, error)
 	SetLabels(ctx context.Context, in SetLabelsInput) error
 	LinkOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	DeleteLink(ctx context.Context, id, owner uuid.UUID) error
@@ -95,11 +96,19 @@ type ActorService struct {
 }
 
 // UpdateActor patches an actor's own profile/identity/handle/tags. UPDATE on
-// the actor; email/kratos id are read-only here and never in Fields.
+// the actor, a handle also its type's handle_rename_requires (UPDATE_NAMEID); email/kratos id are read-only here and
+// never in Fields.
 func (s *ActorService) UpdateActor(ctx context.Context, in UpdateActorInput) error {
 	admitted, declared, err := admitAttributes(ctx, s.Attributes, in.ID, in.Facets)
 	if err != nil {
 		return err
+	}
+	if in.Handle != nil {
+		required, err := s.Repo.HandleRenameRequires(ctx, in.ID)
+		if err != nil {
+			return err
+		}
+		declared = append(declared, required...)
 	}
 	also := make([]credential.Privilege, 0, len(declared))
 	undeclared := false
