@@ -279,9 +279,6 @@ func (f *templateFlow) write(ctx context.Context, tx Transaction, set StageWrite
 	if err := checkStageCapacity(policy, len(current), len(f.order)); err != nil {
 		return err
 	}
-	if len(f.order) == 0 {
-		return domain.ErrInvalid
-	}
 	changes.order = f.order
 	changes.reflow = f.order[0]
 	changes.removed = slices.Collect(maps.Keys(unmatched))
