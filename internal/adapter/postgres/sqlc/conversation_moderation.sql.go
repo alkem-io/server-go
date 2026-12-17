@@ -102,44 +102,45 @@ WITH live AS MATERIALIZED (
   WHERE $1::boolean AND resource_id=ANY($2::uuid[])
     AND (expires_at IS NULL OR expires_at>now())
 ), promoted AS (
-  -- the recheck deletes the member credential first and grants only for the rows it deleted, so a member whose leave
-  -- commits meanwhile is skipped and gets no admin
-  DELETE FROM credential WHERE id=ANY(ARRAY(
-    SELECT member.id FROM ROWS FROM (unnest($3::uuid[]),unnest($2::uuid[])) AS target(actor_id,room_id)
+  -- the recheck promotes the live member credential in place, so a leave that commits meanwhile either removed the
+  -- row first (nothing is promoted) or waits on its lock and then deletes the promoted row
+  UPDATE credential SET role=$3::public.authz_relation::public.authz_credential_role,issued_by=bound_actor()
+  WHERE id=ANY(ARRAY(
+    SELECT member.id FROM ROWS FROM (unnest($4::uuid[]),unnest($2::uuid[])) AS target(actor_id,room_id)
     JOIN live member ON member.resource_id=target.room_id AND member.actor_id=target.actor_id AND member.role='member'
     LEFT JOIN (SELECT DISTINCT resource_id FROM live WHERE role='admin') admin ON admin.resource_id=target.room_id
     WHERE admin.resource_id IS NULL
   ))
-  RETURNING actor_id,resource_id
+  RETURNING actor_id,actor_type,resource_id
 ), granted AS (
   INSERT INTO credential(actor_id,resource_id,role,issued_by)
-  SELECT target.actor_id,target.room_id,$4::public.authz_relation::public.authz_credential_role,bound_actor()
-  FROM ROWS FROM (unnest($3::uuid[]),unnest($2::uuid[])) AS target(actor_id,room_id)
-  WHERE NOT $1::boolean OR (target.actor_id,target.room_id) IN (SELECT actor_id,resource_id FROM promoted)
+  SELECT target.actor_id,target.room_id,$3::public.authz_relation::public.authz_credential_role,bound_actor()
+  FROM ROWS FROM (unnest($4::uuid[]),unnest($2::uuid[])) AS target(actor_id,room_id)
+  WHERE NOT $1::boolean
   ON CONFLICT (actor_id,role,resource_id) DO UPDATE
   SET expires_at=NULL,issued_by=EXCLUDED.issued_by
   WHERE credential.expires_at<=now()
   RETURNING actor_id, actor_type, resource_id
 ), changed AS (
-  UPDATE entity SET updated_at=now() WHERE $1::boolean
-    AND id=ANY(ARRAY(SELECT resource_id FROM granted))
+  UPDATE entity SET updated_at=now() WHERE id=ANY(ARRAY(SELECT resource_id FROM promoted))
 )
-SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
+SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END)
+FROM (SELECT actor_id, actor_type, resource_id FROM granted UNION ALL SELECT actor_id, actor_type, resource_id FROM promoted) AS moved
 `
 
 type GrantConversationRoleParams struct {
 	RecheckImported bool
 	Rooms           []uuid.UUID
-	Actors          []uuid.UUID
 	Role            AuthzRelation
+	Actors          []uuid.UUID
 }
 
 func (q *Queries) GrantConversationRole(ctx context.Context, arg GrantConversationRoleParams) (int64, error) {
 	result, err := q.db.Exec(ctx, GrantConversationRole,
 		arg.RecheckImported,
 		arg.Rooms,
-		arg.Actors,
 		arg.Role,
+		arg.Actors,
 	)
 	if err != nil {
 		return 0, err
