@@ -34,7 +34,7 @@ apply	20	500
 joinSpace	26	500	
 joinOrganization	15	500	
 setPlatformRoles	32	500	
-setPlatformRole	14	500	
+setPlatformRole	15	500	148-audit-authorising-role: +1 statement, the authorising-role read of the audit entry
 subtree	4	50	
 walk	4	50	
 requests	15	50	

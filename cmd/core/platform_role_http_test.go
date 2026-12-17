@@ -44,7 +44,8 @@ func TestSetPlatformRoleOverHTTP(t *testing.T) {
 		if len(codes) == 0 {
 			require.Equal(t, actor, data.SetPlatformRole)
 		}
-		require.LessOrEqual(t, trace.sends, 14, "setPlatformRole %s held=%v", role, held)
+		// 15: 148-audit-authorising-role added the authorising-role read to a committed change (14 before).
+		require.LessOrEqual(t, trace.sends, 15, "setPlatformRole %s held=%v", role, held)
 		return codes
 	}
 	const featurePrivilege = "FEATURE_ROLE_ASSIGN"

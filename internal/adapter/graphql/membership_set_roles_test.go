@@ -553,7 +553,10 @@ func TestLeaveDeclaredRolesAndLastHolderFloors(t *testing.T) {
 	} {
 		require.Contains(t, f.roles(t, retained.actor, retained.resource), retained.role)
 	}
-	require.Zero(t, f.count(t, `SELECT count(*) FROM audit_entry WHERE action='leave'`))
+	// Only the platform step-down refused by the holder minimum is recorded, alone (148-audit-authorising-role FR-003).
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM audit_entry WHERE action='leave'`))
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM audit_entry WHERE action='leave' AND outcome='refused'
+	 AND category='platform_role_assignment' AND subject_id=$1 AND initiator_id=$1`, f.admin))
 
 	grant(f.stranger, f.space, admin)
 	requireCode(t, leave(f.stranger, f.space, nil, nil), "FORBIDDEN")
