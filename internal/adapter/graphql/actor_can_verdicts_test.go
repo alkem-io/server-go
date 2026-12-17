@@ -93,6 +93,7 @@ func (f *profileFixture) verdict(t *testing.T, viewer *uuid.UUID, target uuid.UU
 // owners), answered by the organization's own face: true for its admin, false for a registered outsider and an anonymous
 // caller, and the page's whole selection serves with it.
 func TestOrganizationCanInviteOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	type face struct {
 		Can *struct{ Invite bool }
@@ -131,6 +132,7 @@ func TestOrganizationCanInviteOverHTTP(t *testing.T) {
 // ActorCan.read, update and delete are the READ, UPDATE and DELETE verdicts on the actor, answered by its own face as
 // invite is (dev issue 43): on a user and on an agent (a virtual contributor), for the one who owns it and for an outsider.
 func TestActorCanReadUpdateDeleteOnFaces(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	var account, agent uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT id FROM entity WHERE entity_type='account' AND parent_id=$1`, f.admin).Scan(&account))

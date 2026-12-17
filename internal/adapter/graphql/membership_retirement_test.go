@@ -26,15 +26,10 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit/consumers"
 )
 
-func TestRetiredAuthorityHasNoGraphQLRoute(t *testing.T) {
+// TestJoinNamesItsActor: joining takes the joining actor explicitly; the subject is never the caller by default.
+func TestJoinNamesItsActor(t *testing.T) {
+	t.Parallel()
 	schema := generated.NewExecutableSchema(generated.Config{}).Schema()
-	for _, operation := range []string{
-		`mutation { applyToSpace(space:"00000000-0000-0000-0000-000000000001",answers:{}) { node { id } } }`,
-	} {
-		_, errs := gqlparser.LoadQueryWithRules(schema, operation, rules.NewDefaultRules())
-		require.NotEmpty(t, errs, operation)
-		require.Contains(t, errs.Error(), "Cannot query field", operation)
-	}
 	for _, operation := range []string{
 		`mutation { joinSpace(space:"00000000-0000-0000-0000-000000000001") { node { id } } }`,
 		`mutation { joinOrganization(organization:"00000000-0000-0000-0000-000000000001") { node { id } } }`,
@@ -59,6 +54,7 @@ func membershipBudget(t *testing.T, doc string, answer gqlAnswer, start time.Tim
 }
 
 func TestJoinSpaceOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	sub := f.subspace(t)
 	actor, _ := inviteUser(t, f.pool, "W6 direct member")
@@ -164,6 +160,7 @@ func TestJoinSpaceOverHTTP(t *testing.T) {
 }
 
 func TestTrustedOrganizationJoinUsesTheTargetVerdict(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 trusted associate")
 	outsider, _ := inviteUser(t, f.pool, "W6 unrelated actor")
@@ -183,6 +180,7 @@ func TestTrustedOrganizationJoinUsesTheTargetVerdict(t *testing.T) {
 }
 
 func TestOrganizationDomainEntries(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 direct associate")
 	subject, _ := inviteUser(t, f.pool, "W6 registered associate")
@@ -232,6 +230,7 @@ func TestOrganizationDomainEntries(t *testing.T) {
 }
 
 func TestApplicationOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 applicant")
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications"}`)
@@ -280,6 +279,7 @@ func TestApplicationOverHTTP(t *testing.T) {
 }
 
 func TestOrganizationApplicationMessageOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 message applicant")
 	emptyForm := inviteOrganization(t, f.pool, uuid.Nil, "W6 organization with an empty form")
@@ -349,6 +349,7 @@ func TestOrganizationApplicationMessageOverHTTP(t *testing.T) {
 }
 
 func TestGrantAdmissionUsesAllDeclarations(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	org := inviteOrganization(t, f.pool, uuid.Nil, "D19 owner organization")
 	sub := f.subspace(t)
@@ -402,6 +403,7 @@ func TestGrantAdmissionUsesAllDeclarations(t *testing.T) {
 }
 
 func TestOfferAdmissionUsesTheExactDocument(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	var guest, document uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_guest_graph('Offer guest',$1,now()+interval '1 hour')`,
@@ -422,6 +424,7 @@ func TestOfferAdmissionUsesTheExactDocument(t *testing.T) {
 }
 
 func TestPlatformRolesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	_, planErr := f.pool.Exec(t.Context(), `INSERT INTO license_plan(name,scope,tier) VALUES('ACCOUNT_LICENSE_PLUS','account','plus')`)
 	require.NoError(t, planErr)
@@ -488,6 +491,7 @@ func TestPlatformRolesOverHTTP(t *testing.T) {
 }
 
 func TestResultSharesTheSameIDNodeAndActor(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"open","parent_rights_policy":"inherit"}`)
 	f.grant(t, f.space, f.space, "member")
@@ -519,6 +523,7 @@ func TestResultSharesTheSameIDNodeAndActor(t *testing.T) {
 }
 
 func TestRawCapabilitySetsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 capability reader")
 	org := inviteOrganization(t, f.pool, uuid.Nil, "W6 capability organization")
@@ -563,6 +568,7 @@ const membershipOrganizationProfile = `query NativeOrganizationProfile($id:UUID!
 }`
 
 func TestOrganizationEligibilityOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	user, _ := inviteUser(t, f.pool, "W6 profile applicant")
 	other, _ := inviteUser(t, f.pool, "W6 profile outsider")

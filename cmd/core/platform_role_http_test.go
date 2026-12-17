@@ -15,6 +15,7 @@ import (
 )
 
 func TestSetPlatformRoleOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	trace := &platformRoleTrace{}
 	f := newDocumentFixture(t, trace)
@@ -51,6 +52,8 @@ func TestSetPlatformRoleOverHTTP(t *testing.T) {
 	require.Equal(t, []string{"NOT_FOUND"}, set(operator, member, "support", true, platformPrivilege))
 	require.Equal(t, []string{"NOT_FOUND"}, set(operator, member, "support", false, platformPrivilege))
 	require.Equal(t, []string{"VALIDATION"}, set(operator, member, "absent-role", true, ""))
+	require.Equal(t, []string{"NOT_FOUND"}, set(member, rolesAdmin, "feature-virtual-assistant", true, featurePrivilege), "a caller who may assign no role")
+	require.Equal(t, []string{"FORBIDDEN"}, set(entity.AnonymousActorID, member, "feature-virtual-assistant", true, ""))
 	require.Equal(t, []string{"FORBIDDEN"}, set(operator, operator, "feature-virtual-assistant", true, featurePrivilege))
 	require.Empty(t, set(operator, member, "feature-virtual-assistant", true, featurePrivilege))
 	require.Empty(t, set(operator, member, "feature-virtual-assistant", true, featurePrivilege))

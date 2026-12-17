@@ -17,6 +17,7 @@ import (
 // recipient's READ this way. An unknown target answers nobody; a non-actor candidate never
 // enters; matches select grants by their head criterion, whose required criteria are decided as usual.
 func TestHoldersCandidatesAreEachActorAsItself(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)

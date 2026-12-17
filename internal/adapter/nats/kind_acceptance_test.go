@@ -19,6 +19,7 @@ import (
 )
 
 func TestSeededKindValidationThroughConsumer(t *testing.T) {
+	t.Parallel()
 	ctx, pool, client, js := infrastructure(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	capability := "validation-" + uuid.NewString()

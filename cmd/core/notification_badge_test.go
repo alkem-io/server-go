@@ -23,6 +23,7 @@ import (
 )
 
 func TestIOSPushBadgeOverHTTP(t *testing.T) {
+	// Serial: asserts wall time.
 	faults := &badgeResetTrace{}
 	config := testkit.RegistryDatabase(t).Config().Copy()
 	config.ConnConfig.Tracer = faults

@@ -21,6 +21,7 @@ import (
 // every extension row the type configures, present with a null value when the entity has none, each under its declared
 // tier (an undeclared tier needs READ); a denied extension is absent.
 func TestReadMetaCarriesEveryConfiguredExtensionUnderItsTier(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	for _, step := range []struct {

@@ -27,6 +27,7 @@ import (
 )
 
 func TestGraphQLHTTPErrorReferenceMatchesBodyAndLog(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, method, target, requestBody string
 		status                            int
@@ -130,6 +131,7 @@ func TestGraphQLHTTPErrorReferenceMatchesBodyAndLog(t *testing.T) {
 }
 
 func TestResolverPanicKeepsFramesAndErrorReference(t *testing.T) {
+	t.Parallel()
 	const private = "private-resolver-panic@example.test"
 	var output bytes.Buffer
 	logger := logging.New(&output, "core", logging.Settings{})
@@ -164,6 +166,7 @@ func TestResolverPanicKeepsFramesAndErrorReference(t *testing.T) {
 }
 
 func TestGraphQLPartialErrorsAreOnTheHTTPCompletion(t *testing.T) {
+	t.Parallel()
 	var stream bytes.Buffer
 	schema := generated.NewExecutableSchema(generated.Config{Resolvers: scalarTestRoot{}})
 	router := chi.NewRouter()
@@ -229,6 +232,7 @@ func TestGraphQLPartialErrorsAreOnTheHTTPCompletion(t *testing.T) {
 }
 
 func TestGraphQLLogsWhatRanAndWhyItFailed(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, method, query, phase, code, roots, shape, rule string
 		status                                               int
@@ -345,6 +349,7 @@ func (m loggedMutation) DeletePost(_ context.Context, id uuid.UUID) (*model.Dele
 }
 
 func TestPlainScalarFieldsRespectResolversInterceptorsAndInvalidNulls(t *testing.T) {
+	t.Parallel()
 	schema := generated.NewExecutableSchema(generated.Config{Resolvers: scalarTestRoot{}})
 	read := func(additional ...graphql.HandlerExtension) (string, uuid.UUID) {
 		t.Helper()

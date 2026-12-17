@@ -28,6 +28,7 @@ import (
 )
 
 func TestSecondFactorCoverageOnMountedGatewayAndStatus(t *testing.T) {
+	// Serial: starts its own service containers.
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	ctx := t.Context()

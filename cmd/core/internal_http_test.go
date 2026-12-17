@@ -14,6 +14,7 @@ import (
 )
 
 func TestCoreServesSeparateH2CInternalListenerAndStopsBothServers(t *testing.T) {
+	// Serial: reserves a local port.
 	public := &http.Server{Addr: unusedCoreAddress(t), Handler: http.NotFoundHandler(), ReadHeaderTimeout: time.Second}
 	internal := buildInternalServer(unusedCoreAddress(t), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor != 2 || r.TLS != nil {
@@ -74,6 +75,7 @@ func unusedCoreAddress(t *testing.T) string {
 }
 
 func TestCoreBindFailureNeverLeavesTheOtherListenerOpen(t *testing.T) {
+	// Serial: reserves a local port.
 	for _, busySide := range []string{"public", "internal"} {
 		t.Run(busySide, func(t *testing.T) {
 			occupied, err := net.Listen("tcp", "127.0.0.1:0")
@@ -98,6 +100,7 @@ func TestCoreBindFailureNeverLeavesTheOtherListenerOpen(t *testing.T) {
 }
 
 func TestCancelledCoreDoesNotOpenListeners(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	public := &http.Server{Addr: "invalid address", ReadHeaderTimeout: time.Second}

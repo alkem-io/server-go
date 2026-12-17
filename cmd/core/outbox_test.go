@@ -36,6 +36,7 @@ func (f testRelayStore) PublishBatch(ctx context.Context, limit int32, publish f
 }
 
 func TestCoreOutboxRegistrationRecoversAfterTwentySeconds(t *testing.T) {
+	// Serial: uses the shard's NATS, whose stream and consumer names are fixed.
 	synctest.Test(t, func(t *testing.T) {
 		logCore, logs := observer.New(zap.WarnLevel)
 		consumer := &natsadapter.Consumer{}
@@ -62,6 +63,7 @@ func TestCoreOutboxRegistrationRecoversAfterTwentySeconds(t *testing.T) {
 }
 
 func TestCoreOutboxRegistrationCapsBackoffUntilShutdown(t *testing.T) {
+	// Serial: uses the shard's NATS, whose stream and consumer names are fixed.
 	synctest.Test(t, func(t *testing.T) {
 		startup, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -81,6 +83,7 @@ func TestCoreOutboxRegistrationCapsBackoffUntilShutdown(t *testing.T) {
 }
 
 func TestCoreOutboxRegistrationRejectsPermanentError(t *testing.T) {
+	// Serial: uses the shard's NATS, whose stream and consumer names are fixed.
 	attempts := 0
 	got, err := retryBrokerStartup(t.Context(), "register consumer notifications", zap.NewNop(), func(context.Context) (*natsadapter.Consumer, error) {
 		attempts++
@@ -92,6 +95,7 @@ func TestCoreOutboxRegistrationRejectsPermanentError(t *testing.T) {
 }
 
 func TestCoreRemainsUnreadyUntilLateNATSRegisters(t *testing.T) {
+	// Serial: starts its own service containers.
 	if config.IntegrationNATSURL() == "" {
 		t.Skip("NATS_URL required for JetStream integration")
 	}
@@ -176,6 +180,7 @@ func testBroker(t *testing.T, url string) *natsadapter.Client {
 }
 
 func TestOutboxDeclaredExpiry(t *testing.T) {
+	// Serial: uses the shard's NATS, whose stream and consumer names are fixed.
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	source := pgscope.New(pool)
@@ -301,6 +306,7 @@ FROM audit_entry WHERE subject_id=$1 AND category='outbox' AND action='abandoned
 }
 
 func TestCoreOutboxRelayPublishesOnceAndRetainsSource(t *testing.T) {
+	// Serial: uses the shard's NATS, whose stream and consumer names are fixed.
 	pool := testkit.RegistryDatabase(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()

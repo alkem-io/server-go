@@ -18,6 +18,7 @@ var accountLicensingSQL string
 var accountLicensingConfigsSQL string
 
 func TestAccountLicensingGrantSet(t *testing.T) {
+	t.Parallel()
 	db := testkit.RegistryDatabase(t)
 	var account uuid.UUID
 	require.NoError(t, db.QueryRow(t.Context(), `SELECT

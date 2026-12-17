@@ -48,6 +48,7 @@ func (e fixedExecutor) DispatchError(context.Context, gqlerror.List) *graphql.Re
 // The written-once response is the bytes json.Marshal writes for the same graphql.Response (gqlgen POST's writeJson),
 // HTML escaping included; a JSON scalar adds no newline of its own.
 func TestWrittenOnceIsWhatJSONMarshalWrites(t *testing.T) {
+	t.Parallel()
 	yes := true
 	for name, response := range map[string]*graphql.Response{
 		"plain data":          {Data: json.RawMessage(`{"a":[1,2,3]}`)},
@@ -78,6 +79,7 @@ func TestWrittenOnceIsWhatJSONMarshalWrites(t *testing.T) {
 }
 
 func TestWrittenOnceAlternatesLargeAndSmallBodies(t *testing.T) {
+	t.Parallel()
 	large := json.RawMessage(`{"text":"` + strings.Repeat("x", 466900) + `"}`)
 	for _, data := range []json.RawMessage{large, json.RawMessage(`{"text":"<small>&"}`), large, json.RawMessage(`{}`)} {
 		response := &graphql.Response{Data: data}

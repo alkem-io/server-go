@@ -14,6 +14,7 @@ import (
 )
 
 func TestLicensingUmbrellaPrivilegesOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := documentFixtureWithSQLStats(t, true)
 	ctx := t.Context()
@@ -101,6 +102,7 @@ func TestLicensingUmbrellaPrivilegesOverHTTP(t *testing.T) {
 }
 
 func TestLicensingWritesUseDeclaredPrivilegesAndKeepTheAccountPlanFloor(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	faults := &fileFaults{}
 	f := newDocumentFixture(t, faults)
@@ -159,6 +161,7 @@ func TestLicensingWritesUseDeclaredPrivilegesAndKeepTheAccountPlanFloor(t *testi
 	assignmentVars := map[string]any{"input": assignmentInput}
 	baseVars := map[string]any{"id": baseAssignment}
 	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, assign, assignmentVars, &result))
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, revoke, baseVars, &result), "the account's owner reads it and may not revoke its plan")
 	assignmentInput["target"] = uuid.New()
 	require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.member, assign, assignmentVars, &result))
 	assignmentInput["target"] = f.space

@@ -22,6 +22,7 @@ import (
 )
 
 func TestMatrixMediaSelectsTheExactRoomLocator(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
@@ -161,6 +162,7 @@ func TestMatrixMediaSelectsTheExactRoomLocator(t *testing.T) {
 }
 
 func TestMatrixMediaValidatesStagedFilesAndAssociatesConcurrentSends(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))

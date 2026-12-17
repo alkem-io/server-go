@@ -18,6 +18,7 @@ import (
 )
 
 func TestRegistryLoaderStartup(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	data, err := LoadRegistry(context.Background(), pgscope.New(pool), kind.GeneratedMirror(), consumers.Core(context.Background(), t, NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())))
 	require.NoError(t, err)
@@ -52,6 +53,7 @@ func TestRegistryLoaderStartup(t *testing.T) {
 }
 
 func TestRegistryLoaderPublishMaxAgeValidation(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	mirror := testkit.DeclareOutbox(t, ctx, pool, "fixture", "fact", false, "fixture.maxage.v1")
@@ -89,6 +91,7 @@ func TestRegistryLoaderPublishMaxAgeValidation(t *testing.T) {
 }
 
 func TestRegistryLoaderRefusesUnknownHandler(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	_, err := pool.Exec(ctx, `INSERT INTO attribute_type(namespace,name,kind,options) VALUES('fixture','unknown','setting','{"handler":"unregistered-fixture"}')`)
@@ -100,6 +103,7 @@ func TestRegistryLoaderRefusesUnknownHandler(t *testing.T) {
 }
 
 func TestRegistryLoaderCoreCapabilityHandlers(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	_, err := LoadRegistry(ctx, pgscope.New(pool), kind.GeneratedMirror(), nil)

@@ -41,6 +41,7 @@ func requireActorContextInvariant(t *testing.T, err error) {
 }
 
 func TestWriteEntryBindsOnceBeforeReadsAndReusesOnlyTheSamePair(t *testing.T) {
+	t.Parallel()
 	base := testkit.RegistryDatabase(t)
 	actor, _ := modelUser(t, base)
 	requester, _ := modelUser(t, base)
@@ -119,6 +120,7 @@ func TestWriteEntryBindsOnceBeforeReadsAndReusesOnlyTheSamePair(t *testing.T) {
 }
 
 func TestSettingWriterRollsBack(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	actor, _ := modelUser(t, pool)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor})

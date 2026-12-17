@@ -14,13 +14,20 @@ on:
   push:
     branches: [develop, main]
     paths: ['**', '!.github/workflows/**', '.github/workflows/ci.yml', '!.coderabbit.yaml']
+  # The nightly run on develop. It repeats what a pull request's run already ran, and is kept to show flaky tests.
+  schedule:
+    - cron: '17 2 * * *'
+# A newer commit cancels the run of an older one, on a pull request and on develop or main alike: merges do not queue
+# behind each other. The nightly run has a group of its own and is never cancelled by a push.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 permissions:
   contents: read
 env:
-  GOFLAGS: -count=1 -p=1
+  # No -p=1 here: it would compile one package at a time in every job. scripts/ci/check.sh adds it where tests
+  # share services.
+  GOFLAGS: -count=1
   CGO_ENABLED: "1"
   PGOPTIONS: -c jit=off
   CAPABILITY_CONSUMER_BACKOFF: 1s,5s,30s,2m,10m
@@ -28,11 +35,14 @@ env:
   DOCKER_BUILD_SUMMARY: 'false'
 jobs:
   lint:
-    needs: [gates, schema, drift]
     if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
-      CGO_ENABLED: ${{ github.event_name == 'push' && '0' || '1' }}
+      # The same on a pull request and on develop, which saves the cache: with 1 here a pull request compiled
+      # everything again for vet and golangci-lint. No file outside the vips tag needs cgo, and the vips job lints
+      # that tag with cgo on.
+      CGO_ENABLED: '0'
       LINT_FULL: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -49,16 +59,20 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-            /tmp/alkemio-go-build
-            /tmp/alkemio-go-mod
-          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
-          restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
+            ~/.cache/golangci-lint
+          key: go-lint-${{ github.sha }}
+          restore-keys: go-lint-
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         if: ${{ steps.docs.outputs.heavy == 'true' }}
-        with: { version: v2.15.0, install-only: true }
+        # skip-cache: the action's own cache was saved once, nearly empty, and never again; golangci-lint's cache is
+        # in the cache above instead, which develop saves on every push.
+        with: { version: v2.15.0, install-only: true, skip-cache: true }
       - name: Lint the Go module
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/check.sh lint
+      - name: Drop the cache entries this run did not use
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
         if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -66,15 +80,15 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-            /tmp/alkemio-go-build
-            /tmp/alkemio-go-mod
-          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+            ~/.cache/golangci-lint
+          key: go-lint-${{ github.sha }}
 
 
   # make drift-checks is the one definition of the generator checks; the self-hosted runner image has no make,
   # so drift runs on GitHub-hosted runners.
   drift:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       images: ${{ steps.images.outputs.changed }}
     env:
@@ -112,6 +126,9 @@ jobs:
       - name: Generated code is fresh (make drift-checks)
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: make drift-checks
+      - name: Drop the cache entries this run did not use
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
         if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -126,10 +143,12 @@ jobs:
 
   schema:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     steps:
-      - run: apk add --no-cache bash git python3 tar
+      # zstd: without the binary actions/cache packs and unpacks its archives with single-threaded gzip.
+      - run: apk add --no-cache bash git python3 tar zstd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
       - run: git config --global --add safe.directory '*'
@@ -172,6 +191,9 @@ jobs:
       - name: Stop native PostgreSQL
         if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/native-postgres.sh stop
+      - name: Drop the cache entries this run did not use
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
         if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -186,10 +208,12 @@ jobs:
 
   gate-selftests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     steps:
-      - run: apk add --no-cache bash git python3 tar
+      # zstd: without the binary actions/cache packs and unpacks its archives with single-threaded gzip.
+      - run: apk add --no-cache bash git python3 tar zstd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
       - run: git config --global --add safe.directory '*'
@@ -224,6 +248,9 @@ jobs:
         env:
           GATE_BASE: origin/${{ github.base_ref || 'develop' }}
           GATE_BRANCH: ${{ github.head_ref || github.ref_name }}
+      - name: Drop the cache entries this run did not use
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.gate_selftests == 'true' }}
+        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
         if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.gate_selftests == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -240,29 +267,40 @@ jobs:
     needs: [gate-selftests]
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     steps:
       - name: Require gate self-tests
         if: ${{ needs.gate-selftests.result != 'success' }}
         run: exit 1
-      - run: apk add --no-cache bash git python3 tar
+      # zstd: without the binary actions/cache packs and unpacks its archives with single-threaded gzip.
+      - run: apk add --no-cache bash git python3 tar zstd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
-      - run: bash scripts/ci/check.sh deps gates
       - run: git config --global --add safe.directory '*'
+      # A documentation-only pull request skips the gates: the one Markdown file they read is db/proofs.md, and
+      # docs_only.py never calls a change under db/ documentation.
+      - id: docs
+        run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+      - run: bash scripts/ci/check.sh deps gates
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
       - name: Log in to Docker Hub
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
         # Fork PRs get no secrets: pull anonymously then.
         run: if [ -n "$DOCKERHUB_USERNAME" ]; then printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin; fi
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
       - run: git fetch origin develop "$BASE_REF"
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
         env:
           BASE_REF: ${{ github.base_ref }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
         with: { go-version-file: go.mod, cache: false }
       - name: Restore the Go build and module cache
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -273,14 +311,18 @@ jobs:
           key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
           restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
       - name: Run gates on the published base and candidate
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: |
           git merge-base HEAD "$GATE_BASE"
           make check-gates
         env:
           GATE_BASE: origin/${{ github.base_ref || 'develop' }}
           GATE_BRANCH: ${{ github.head_ref || github.ref_name }}
+      - name: Drop the cache entries this run did not use
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
-        if: ${{ always() && github.event_name == 'push' }}
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -291,17 +333,26 @@ jobs:
           key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
 
   # The suite runs one package at a time against one database, so it is split across parallel jobs, each with its own
-  # Postgres, NATS and Redis; `coverage` merges their profiles and applies the baseline.
+  # Postgres, NATS and Redis; `coverage` merges their profiles and applies the baseline. cmd/core is the largest
+  # package and is split by test name.
   test:
     name: test (${{ matrix.shard }})
-    needs: [gates, schema, drift]
     # Draft PRs skip the suite; marking the PR ready for review runs it.
-    if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        shard: [postgres-graphql, rest]
+        shard: [core-1, core-2, postgres, graphql, rest]
+        # The shards that build the same packages share one Go cache, saved by one of them: both halves of cmd/core
+        # build one test binary, and the graphql shard's binary contains the postgres package.
+        include:
+          - { shard: core-1, cache: core, saves: true }
+          - { shard: core-2, cache: core, saves: false }
+          - { shard: postgres, cache: database, saves: false }
+          - { shard: graphql, cache: database, saves: true }
+          - { shard: rest, cache: rest, saves: true }
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     env:
@@ -312,21 +363,9 @@ jobs:
     services:
       redis:
         image: mirror.gcr.io/library/redis:7-alpine
-      elasticsearch:
-        image: docker.elastic.co/elasticsearch/elasticsearch:9.5.7@sha256:8aa3b18f6a26880f4c2fa1ffb37a48213e201b0b6a1a47412c66b1f5d533de91
-        env:
-          discovery.type: single-node
-          xpack.security.enabled: 'false'
-          node.store.allow_mmap: 'false'
-          cluster.routing.allocation.disk.threshold_enabled: 'false'
-          ES_JAVA_OPTS: -Xms512m -Xmx512m
-        options: >-
-          --memory 2g
-          --tmpfs /usr/share/elasticsearch/data:rw,size=512m,uid=1000,gid=0,mode=0770
-          --health-cmd curl${IFS}-fsS${IFS}http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow
-          --health-interval 3s --health-timeout 4s --health-retries 40
     steps:
-      - run: apk add --no-cache bash git python3 tar
+      # zstd: without the binary actions/cache packs and unpacks its archives with single-threaded gzip.
+      - run: apk add --no-cache bash git python3 tar zstd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
       - run: git config --global --add safe.directory '*'
@@ -334,6 +373,11 @@ jobs:
         run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
       - run: bash scripts/ci/check.sh deps test "${{ matrix.shard }}"
         if: ${{ steps.docs.outputs.heavy == 'true' }}
+      # Not a service container: the job would wait for its image and its start before the first step. It starts
+      # here in the background and "Wait for Elasticsearch" below collects it.
+      - name: Start Elasticsearch in the background
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/check.sh elasticsearch start
       - run: bash .github/ci/free-disk.sh
         if: ${{ steps.docs.outputs.heavy == 'true' }}
       - name: Log in to Docker Hub
@@ -365,10 +409,13 @@ jobs:
             ~/go/pkg/mod
             /tmp/alkemio-go-build
             /tmp/alkemio-go-mod
-          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
-          restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
+          key: go-test-${{ matrix.cache }}-${{ github.sha }}
+          restore-keys: go-test-${{ matrix.cache }}-
       - run: bash scripts/ci/check.sh migrate
         if: ${{ steps.docs.outputs.heavy == 'true' }}
+      - name: Wait for Elasticsearch
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/check.sh elasticsearch wait
       - name: Select the shard
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/test-shard.sh "${{ matrix.shard }}" >> "$GITHUB_ENV"
@@ -383,6 +430,9 @@ jobs:
       - name: Stop native PostgreSQL
         if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/native-postgres.sh stop
+      - name: Report the disk room left
+        if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
+        run: bash .github/ci/free-disk.sh report
       - name: Summarize coverage failure
         if: ${{ failure() && steps.docs.outputs.heavy == 'true' }}
         run: python3 -B scripts/ci/coverage-diagnostics.py --coverage-outcome '${{ steps.coverage.outcome }}'
@@ -398,6 +448,18 @@ jobs:
             .cache/*-cover.err
             .cache/failed-test-names.txt
             .cache/coverage-diagnostics.md
+      - name: List the time of every test
+        if: ${{ !cancelled() && steps.docs.outputs.heavy == 'true' }}
+        run: bash scripts/ci/check.sh test-times "${{ matrix.shard }}"
+      - name: Upload the test times
+        if: ${{ !cancelled() && steps.docs.outputs.heavy == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-times-${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+          path: .cache/${{ matrix.shard }}-test-times.tsv
       - name: Upload coverage profile
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -406,8 +468,11 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           path: .cache/${{ matrix.shard }}-cover.out
+      - name: Drop the cache entries this run did not use
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' && matrix.saves }}
+        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' && matrix.saves }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -415,13 +480,14 @@ jobs:
             ~/go/pkg/mod
             /tmp/alkemio-go-build
             /tmp/alkemio-go-mod
-          key: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-${{ github.sha }}
+          key: go-test-${{ matrix.cache }}-${{ github.sha }}
 
 
   coverage:
     needs: [test]
-    if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
@@ -449,6 +515,7 @@ jobs:
   sonarqube:
     needs: [coverage]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: write  # the PR comment
@@ -489,16 +556,17 @@ jobs:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
 
   vips:
-    needs: [gates, schema, drift]
     if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     container:
       image: mirror.gcr.io/library/node:24-alpine3.24
     services:
       refmock:
         image: ghcr.io/alkem-io/cleverbase-refmock@sha256:271f70ee82e8114c0fc03f45788512d5d8f54a9a4fb3c3d7b33057781233fee2
     steps:
-      - run: apk add --no-cache bash git python3 tar
+      # zstd: without the binary actions/cache packs and unpacks its archives with single-threaded gzip.
+      - run: apk add --no-cache bash git python3 tar zstd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
       - run: git config --global --add safe.directory '*'
@@ -535,7 +603,7 @@ jobs:
           restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ env.CGO_ENABLED }}-
       - run: bash scripts/ci/check.sh migrate
         if: ${{ steps.docs.outputs.heavy == 'true' }}
-      - name: Compare the built file image's Alpine with this job's
+      - name: Compare the file image's Alpine with this job's
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/check.sh vips-image
       - name: Install golangci-lint
@@ -547,6 +615,9 @@ jobs:
       - name: Stop native PostgreSQL
         if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/native-postgres.sh stop
+      - name: Drop the cache entries this run did not use
+        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
         if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -562,6 +633,7 @@ jobs:
   # Go vulnerabilities the code actually reaches, blocking. Use the same Go patch release as the image builders.
   govulncheck:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
@@ -585,6 +657,7 @@ jobs:
   # govulncheck is the blocking check for Go and Renovate opens the fixes.
   trivy:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
@@ -604,6 +677,7 @@ jobs:
     needs: [gates, schema, drift]
     if: ${{ needs.drift.outputs.images == 'true' && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -634,12 +708,31 @@ jobs:
           # repository's 10 GB.
           cache-from: type=gha,scope=${{ matrix.target }}
 
+  # Publishes the CI PostgreSQL image for the current integration/authz/native tree, once per tree: every job that
+  # starts PostgreSQL pulls it instead of building it (scripts/ci/native-postgres.sh). Only develop publishes, so a
+  # pull request cannot replace the image other runs pull.
+  postgres-image:
+    if: ${{ github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Log in to the GitHub container registry
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: bash scripts/ci/native-postgres.sh publish
+
   # develop writes one Go cache per job and commit; PRs only restore the newest. This keeps that newest entry per job and
   # deletes the older ones, so the 10 GB repository cache holds the current set instead of evicting it.
   cache-prune:
     if: ${{ always() && github.event_name == 'push' }}
     needs: [lint, drift, schema, gate-selftests, gates, test, vips]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       actions: write
     steps:
@@ -649,3 +742,63 @@ jobs:
           gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key go- --limit 1000 --sort created_at --order desc --json key \
             | jq -r 'group_by(.key | sub("-[0-9a-f]{40}$"; "")) | .[] | .[1:][] | .key' \
             | while read -r key; do gh cache delete "$key" -R "$GITHUB_REPOSITORY"; done
+
+  # The same pruning as soon as the first jobs have saved their caches. Waiting for the test shards left two
+  # generations of every cache in the repository for most of an hour, and GitHub then evicted by last use: the
+  # freshly saved gates, drift and schema caches went first.
+  cache-prune-early:
+    if: ${{ always() && github.event_name == 'push' }}
+    needs: [drift, schema, gate-selftests, gates]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key go- --limit 1000 --sort created_at --order desc --json key \
+            | jq -r 'group_by(.key | sub("-[0-9a-f]{40}$"; "")) | .[] | .[1:][] | .key' \
+            | while read -r key; do gh cache delete "$key" -R "$GITHUB_REPOSITORY"; done
+
+  # One result for the whole run, so branch protection can require a single check and a job added later is covered
+  # by it. It fails when any job above failed or was cancelled. A skipped job passes: a draft pull request skips the
+  # tests, and build-image and postgres-image run only when their inputs or the branch call for them. A job skipped
+  # because one it needs failed is caught by that failure. sonarqube is advisory and the cache jobs are housekeeping.
+  ci-ok:
+    if: ${{ always() }}
+    needs: [lint, drift, schema, gate-selftests, gates, test, coverage, vips, govulncheck, trivy, build-image, postgres-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          printf '%s' "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          printf '%s' "$RESULTS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' > /dev/null
+
+  # A failed nightly run has no pull request to show it on: it goes to one issue, opened on the first failure and
+  # commented on while it stays open.
+  nightly-issue:
+    needs: [ci-ok]
+    if: ${{ always() && github.event_name == 'schedule' && needs.ci-ok.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title='The nightly CI run on develop failed'
+          body="The nightly run of every test shard failed at ${GITHUB_SHA}: ${RUN_URL}
+
+          It repeats what a pull request's run already ran, so a failure here that no pull request showed points at a flaky test."
+          number=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          if [ -n "$number" ]; then
+            gh issue comment "$number" -R "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi

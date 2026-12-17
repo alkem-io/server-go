@@ -28,6 +28,7 @@ const activityFacts = `{"allow_subspaces":true,"allow_callouts":true,"inherit_me
 // The space and membership feeds, counted and page-only, read their scope keys through the covering index;
 // this package's plan guard audits the statement on every path, the cursor and several time windows included.
 func TestActivityPageReadsScopeKeys(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	user := createTestUser(t, ctx, pool, "activity-plan", "activity-plan@example.test")
@@ -152,28 +153,29 @@ type activityRead struct{ keys, buffers, probes, seq, pkey, bound int64 }
 // rows becomes a deeper index. The space's newer rows are the first page's answer and the exact total's,
 // so they are held flat on the page-only cursor pages only.
 func TestActivityPageInvariantMatrix(t *testing.T) {
-	table := make([]string, 1, 1+16*len(activityShapes))
-	table[0] = "shape\tpage\tfeed\ttotal\tplan\tkeys\tbuffers\tprobes\tkeys_unrelated\tbuffers_unrelated\tkeys_newer\tbuffers_newer\tbound\tverdict"
-	var failed []string
+	t.Parallel()
+	t.Log("matrix\tshape\tpage\tfeed\ttotal\tplan\tkeys\tbuffers\tprobes\tkeys_unrelated\tbuffers_unrelated\tkeys_newer\tbuffers_newer\tbound\tverdict")
 	for _, shape := range activityShapes {
-		reads := activityShapeReads(t, shape.rows, shape.past)
-		for c := range 16 {
-			f, p, w, k := c>>3, c>>2&1, c>>1&1, c&1
-			r := [3]activityRead{reads[0][f][p][w][k], reads[1][f][p][w][k], reads[2][f][p][w][k]}
-			verdict := activityVerdict(r, p, w)
-			line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s", shape.name, []string{"first", "cursor"}[p],
-				[]string{"space", "membership"}[f], []string{"off", "on"}[w], []string{"generic", "custom"}[k],
-				r[0].keys, r[0].buffers, r[0].probes, r[1].keys, r[1].buffers, r[2].keys, r[2].buffers, r[0].bound, verdict)
-			table = append(table, line)
-			if verdict[0] == 'N' {
-				failed = append(failed, line)
+		// Each shape builds its own database, so the five run side by side.
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			var failed []string
+			reads := activityShapeReads(t, shape.rows, shape.past)
+			for c := range 16 {
+				f, p, w, k := c>>3, c>>2&1, c>>1&1, c&1
+				r := [3]activityRead{reads[0][f][p][w][k], reads[1][f][p][w][k], reads[2][f][p][w][k]}
+				verdict := activityVerdict(r, p, w)
+				line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s", shape.name, []string{"first", "cursor"}[p],
+					[]string{"space", "membership"}[f], []string{"off", "on"}[w], []string{"generic", "custom"}[k],
+					r[0].keys, r[0].buffers, r[0].probes, r[1].keys, r[1].buffers, r[2].keys, r[2].buffers, r[0].bound, verdict)
+				t.Log("matrix\t" + line)
+				if verdict[0] == 'N' {
+					failed = append(failed, line)
+				}
 			}
-		}
+			require.Empty(t, failed)
+		})
 	}
-	for _, line := range table {
-		t.Log("matrix\t" + line)
-	}
-	require.Empty(t, failed)
 }
 
 // activityVerdict holds one cell to the invariant over its three reads (before growth, after unrelated rows, after the
@@ -428,6 +430,7 @@ func activitySteps(t *testing.T, tx pgx.Tx, read func()) (steps map[string][2]in
 }
 
 func TestCardTextTreatsAnAttachmentBodyAsACaptionOnlyBesideItsFilename(t *testing.T) {
+	t.Parallel()
 	text := func(s string) *string { return &s }
 	for _, tc := range []struct {
 		name                      string

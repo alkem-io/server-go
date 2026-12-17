@@ -65,6 +65,7 @@ func listedIDs(tab storageTab) []uuid.UUID {
 // the sender of a chat attachment has can.delete false; a deleted file and a document's content are not listed; a subspace's
 // files only when asked; pages follow upload order with opaque cursors and a stable total; an outsider sees the space absent.
 func TestStorageTabListsFilesUnderTheirItems(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	var sub, room uuid.UUID
 	require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
@@ -82,7 +83,21 @@ func TestStorageTabListsFilesUnderTheirItems(t *testing.T) {
 	staged := f.upload(t, f.post, f.admin, "image/png", 400, 400)
 	deleted := f.upload(t, f.space, f.member, "application/pdf", 0, 0)
 	require.Empty(t, f.attach(t, f.member, f.space, deleted, "attachment", nil))
-	require.Empty(t, f.do(t, f.member, `mutation($id:UUID!){deleteFile(id:$id){deletedId}}`, map[string]any{"id": deleted}).Errors)
+	const deleteFile = `mutation($id:UUID!){deleteFile(id:$id){deletedId parent{id}}}`
+	require.Equal(t, []string{"NOT_FOUND"}, f.do(t, f.outsider, deleteFile, map[string]any{"id": deleted}).codes(), "a reader without READ")
+	removed := f.do(t, f.member, deleteFile, map[string]any{"id": deleted})
+	require.Empty(t, removed.Errors)
+	var deletion struct {
+		DeleteFile struct {
+			DeletedID uuid.UUID `json:"deletedId"`
+			Parent    *struct{ ID uuid.UUID }
+		}
+	}
+	require.NoError(t, json.Unmarshal(removed.Data, &deletion))
+	require.Equal(t, deleted, deletion.DeleteFile.DeletedID)
+	require.NotNil(t, deletion.DeleteFile.Parent)
+	require.Equal(t, f.space, deletion.DeleteFile.Parent.ID, "the item the file was listed under")
+	require.Equal(t, []string{"NOT_FOUND"}, f.do(t, f.member, deleteFile, map[string]any{"id": deleted}).codes(), "a deleted file is closed to its creator too")
 	content := f.upload(t, f.space, f.admin, "application/pdf", 0, 0)
 	inSubspace := f.upload(t, sub, f.admin, "application/pdf", 0, 0)
 	require.Empty(t, f.attach(t, f.admin, sub, inSubspace, "attachment", nil))
@@ -141,6 +156,8 @@ func TestStorageTabListsFilesUnderTheirItems(t *testing.T) {
 	require.Equal(t, []uuid.UUID{notes, chat, reattached}, listedIDs(tab))
 	require.Nil(t, tab.Files.Edges[2].Node.Name, "another's upload name is masked")
 	require.False(t, tab.Files.Edges[2].Node.Can.Delete)
+	require.Equal(t, []string{"FORBIDDEN"}, f.do(t, f.member, deleteFile, map[string]any{"id": reattached}).codes(),
+		"a reader who neither uploaded the file nor holds FILE_DELETE")
 
 	_, answer = f.storageTab(t, f.outsider, map[string]any{"resource": f.space})
 	require.Equal(t, []string{"NOT_FOUND"}, answer.codes())
@@ -169,6 +186,7 @@ func TestStorageTabListsFilesUnderTheirItems(t *testing.T) {
 // TestStorageTabBudget measures the files root (budgets.tsv files): the resource's READ, one listing statement over the whole
 // scope with the file verdict, and one face batch for the folders and uploaders, whatever the page size.
 func TestStorageTabBudget(t *testing.T) {
+	// Serial: asserts a latency budget.
 	f := newFileFixture(t)
 	for i := range 30 {
 		owner, uploader := f.space, f.member

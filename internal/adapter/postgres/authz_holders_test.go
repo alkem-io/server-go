@@ -84,6 +84,7 @@ func (w holderWitness) holders(t *testing.T, ctx context.Context, q interface {
 }
 
 func TestHoldersAreForwardVerdictsThroughCredentials(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -142,6 +143,7 @@ func TestHoldersAreForwardVerdictsThroughCredentials(t *testing.T) {
 }
 
 func TestHoldersRefuseWhatWouldBeEveryActorOfAType(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -191,6 +193,7 @@ func TestHoldersRefuseWhatWouldBeEveryActorOfAType(t *testing.T) {
 
 // The entry checks the caller's bound acting identity itself (public.authz_bound_identity): unbound, nothing is answered.
 func TestHoldersNeedTheBoundIdentity(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -216,6 +219,7 @@ func TestHoldersNeedTheBoundIdentity(t *testing.T) {
 }
 
 func TestHoldersAnswerEachAskedPrivilegeOnce(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -246,6 +250,7 @@ func TestHoldersAnswerEachAskedPrivilegeOnce(t *testing.T) {
 // user) reads every credential of that role its actor holds: the holders call refuses it rather than read data outside
 // the question.
 func TestHoldersTargetSetMatchesSingletons(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	w := newHolderWitness(t, ctx)
 	tx := w.bound(t, ctx, w.pool)
@@ -286,6 +291,7 @@ func TestHoldersTargetSetMatchesSingletons(t *testing.T) {
 }
 
 func TestHoldersRefuseAPathThroughAnActorsCredentials(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -302,6 +308,7 @@ func TestHoldersRefuseAPathThroughAnActorsCredentials(t *testing.T) {
 // are never read. Twenty other organizations hold the platform feature role before the lending organization, so a read
 // that walks the candidate's own admin credentials alongside them would grow with them (2f558b68's lockstep did).
 func TestHoldersReadNothingOfACandidatesOtherActingCredentials(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -350,6 +357,7 @@ func TestHoldersReadNothingOfACandidatesOtherActingCredentials(t *testing.T) {
 // the call's reads grow by the same amount per added pair (the 2f558b68 / f0e3831b kernels read 1+2+...+N chain rows,
 // one full chain range per lifted candidate).
 func TestHoldersReadLinearlyInTheLiftedCandidates(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -447,6 +455,7 @@ func (w holderWitness) holderCounts(t *testing.T, ctx context.Context, query str
 // is one level (triage 91944530 Q18: a required criterion is a leaf): the seeded rows that require support go first in
 // this test's database, and putting one back makes support a required criterion with its own requirement, refused 0A000.
 func TestHoldersReadLinearlyInRequiredLifts(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -528,6 +537,7 @@ func TestHoldersReadLinearlyInRequiredLifts(t *testing.T) {
 // (organization, admin) on it with acts_for false wins for its user admins): its admins can never hold the feature
 // through it, so the holders call never reads them, however many there are (v5 read every one and verified each).
 func TestHoldersReadNoActingRangeThatCannotLend(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -573,6 +583,7 @@ func TestHoldersReadNoActingRangeThatCannotLend(t *testing.T) {
 // (member@host_community:space). On the holders path the hosted spaces are the answer's own sources: each one adds a
 // constant number of reads, and nothing the members hold elsewhere is read, however much they hold.
 func TestHoldersThroughTheHostCommunity(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)

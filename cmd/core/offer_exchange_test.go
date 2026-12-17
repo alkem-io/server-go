@@ -59,6 +59,7 @@ func grantTestOfferIssuer(t *testing.T, f *documentFixture) {
 }
 
 func TestOfferExchangeUsesDeclaredRoleAndGuestSession(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	grantTestOfferIssuer(t, f)
 	ctx := t.Context()

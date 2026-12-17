@@ -12,6 +12,7 @@ import (
 )
 
 func TestNotificationInboxOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newNotificationHTTPFixture(t)
 	owner, other := f.user(t), f.user(t)
 	ctx := t.Context()
@@ -104,6 +105,7 @@ SELECT $1,$2,500,id,$3 FROM attribute_type WHERE namespace='core' AND name='ment
 }
 
 func TestNotificationReadFailureIsVisibleOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newNotificationHTTPFixture(t)
 	owner := f.user(t)
 	var anonymous struct {

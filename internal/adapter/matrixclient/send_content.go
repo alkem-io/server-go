@@ -3,6 +3,7 @@ package matrixclient
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -13,16 +14,29 @@ import (
 )
 
 type sendContent struct {
-	MsgType       string          `json:"msgtype"`
-	Body          string          `json:"body"`
-	Filename      *string         `json:"filename"`
-	Format        string          `json:"format"`
-	FormattedBody string          `json:"formatted_body"`
-	Mentions      json.RawMessage `json:"m.mentions"`
-	Relation      json.RawMessage `json:"m.relates_to"`
-	NewContent    json.RawMessage `json:"m.new_content"`
-	URL           json.RawMessage `json:"url"`
-	Info          json.RawMessage `json:"info"`
+	MsgType       string                     `json:"msgtype"`
+	Body          string                     `json:"body"`
+	Filename      *string                    `json:"filename"`
+	Format        string                     `json:"format"`
+	FormattedBody string                     `json:"formatted_body"`
+	Mentions      json.RawMessage            `json:"m.mentions"`
+	Relation      json.RawMessage            `json:"m.relates_to"`
+	NewContent    json.RawMessage            `json:"m.new_content"`
+	URL           json.RawMessage            `json:"url"`
+	Info          json.RawMessage            `json:"info"`
+	Extra         map[string]json.RawMessage `json:"-"`
+}
+
+// decodeContent returns the keys Core reads; every other key is kept as sent, as Synapse keeps event content
+// (Element's m.url_previews, MSC3245 voice markers).
+func decodeContent(raw []byte, read ...string) (sendContent, map[string]json.RawMessage, error) {
+	var content sendContent
+	fields, err := app.DecodeJSONObject(raw, &content)
+	content.Extra = maps.Clone(fields)
+	for _, key := range read {
+		delete(content.Extra, key)
+	}
+	return content, fields, err
 }
 
 type sendRelation struct {
@@ -34,8 +48,11 @@ type sendRelation struct {
 }
 
 func (h *SendHandler) sendEvent(ctx context.Context, room uuid.UUID, eventType, txn string, body []byte) (app.MessageWriteResult, error) {
-	var content sendContent
-	fields, err := app.DecodeStrictJSON(body, &content, "msgtype", "body", "format", "formatted_body", "m.mentions", "m.relates_to", "m.new_content", "url", "info", "filename")
+	read := []string{"msgtype", "body", "format", "formatted_body", "m.mentions", "m.relates_to", "m.new_content", "url", "info", "filename"}
+	if eventType == "m.reaction" {
+		read = []string{"m.relates_to"} // e.g. a custom emoji's shortcode is kept
+	}
+	content, fields, err := decodeContent(body, read...)
 	if err != nil {
 		return app.MessageWriteResult{}, BadJSON("invalid event content")
 	}
@@ -51,7 +68,7 @@ func (h *SendHandler) sendEvent(ctx context.Context, room uuid.UUID, eventType, 
 	case "m.room.message":
 		return h.sendText(ctx, room, txn, content, fields, relation, relationFields)
 	case "m.reaction":
-		if len(fields) != 1 || len(relationFields) != 3 || relation.Type != "m.annotation" || relationFields["key"] == nil || string(relationFields["key"]) == "null" {
+		if len(relationFields) != 3 || relation.Type != "m.annotation" || relationFields["key"] == nil || string(relationFields["key"]) == "null" {
 			return app.MessageWriteResult{}, InvalidParam("invalid reaction")
 		}
 		if utf8.RuneCountInString(relation.Key) > 500 {
@@ -61,14 +78,17 @@ func (h *SendHandler) sendEvent(ctx context.Context, room uuid.UUID, eventType, 
 		if err != nil {
 			return app.MessageWriteResult{}, InvalidParam("invalid reaction target")
 		}
-		return h.Messages.AddReaction(ctx, app.AddReactionInput{RoomID: room, MessageID: target, Key: relation.Key, TransactionID: txn})
+		return h.Messages.AddReaction(ctx, app.AddReactionInput{RoomID: room, MessageID: target, Key: relation.Key, Extra: content.Extra, TransactionID: txn})
 	default:
 		return app.MessageWriteResult{}, InvalidParam("unsupported event type")
 	}
 }
 
+// textTypes are the text msgtypes Core stores, by wire name; m.text is stored as none. Element sends m.emote for /me.
+var textTypes = map[string]string{"m.text": "", "m.emote": "emote", "m.notice": "notice"}
+
 func (h *SendHandler) sendText(ctx context.Context, room uuid.UUID, txn string, content sendContent, fields map[string]json.RawMessage, relation sendRelation, relationFields map[string]json.RawMessage) (app.MessageWriteResult, error) {
-	if content.MsgType != "m.text" {
+	if _, text := textTypes[content.MsgType]; !text {
 		return h.sendMedia(ctx, room, txn, content, fields, relation, relationFields)
 	}
 	format, err := textFormat(content, fields)
@@ -85,7 +105,7 @@ func (h *SendHandler) sendText(ctx context.Context, room uuid.UUID, txn string, 
 	if content.NewContent != nil {
 		return app.MessageWriteResult{}, InvalidParam("unsupported message relation")
 	}
-	in := app.SendMessageInput{RoomID: room, Body: content.Body, Format: format, FormattedBody: content.FormattedBody, Mentions: mentions, TransactionID: txn}
+	in := app.SendMessageInput{RoomID: room, Body: content.Body, TextType: textTypes[content.MsgType], Format: format, FormattedBody: content.FormattedBody, Mentions: mentions, Extra: content.Extra, TransactionID: txn}
 	if err := decodeMessageRelation(&in, relation, relationFields); err != nil {
 		return app.MessageWriteResult{}, err
 	}
@@ -93,11 +113,15 @@ func (h *SendHandler) sendText(ctx context.Context, room uuid.UUID, txn string, 
 }
 
 func (h *SendHandler) sendMedia(ctx context.Context, room uuid.UUID, txn string, content sendContent, fields map[string]json.RawMessage, relation sendRelation, relationFields map[string]json.RawMessage) (app.MessageWriteResult, error) {
-	attachment, err := h.mediaAttachment(content, fields)
+	format, err := bodyFormat(content, fields) // a caption may be formatted, as Element X sends it
 	if err != nil {
 		return app.MessageWriteResult{}, err
 	}
-	in := app.SendMessageInput{RoomID: room, Body: content.Body, Attachment: &attachment, TransactionID: txn}
+	attachment, err := h.mediaAttachment(content)
+	if err != nil {
+		return app.MessageWriteResult{}, err
+	}
+	in := app.SendMessageInput{RoomID: room, Body: content.Body, Format: format, FormattedBody: content.FormattedBody, Attachment: &attachment, Extra: content.Extra, TransactionID: txn}
 	if err := decodeMessageRelation(&in, relation, relationFields); err != nil {
 		return app.MessageWriteResult{}, err
 	}
@@ -108,14 +132,14 @@ func (h *SendHandler) sendMedia(ctx context.Context, room uuid.UUID, txn string,
 	return h.Messages.Send(ctx, in)
 }
 
-func (h *SendHandler) mediaAttachment(content sendContent, fields map[string]json.RawMessage) (app.SendMessageAttachment, error) {
+func (h *SendHandler) mediaAttachment(content sendContent) (app.SendMessageAttachment, error) {
 	mediaType := ""
 	for native, wire := range mediaMsgTypes {
 		if content.MsgType == wire {
 			mediaType = native
 		}
 	}
-	if mediaType == "" || fields["body"] == nil || string(fields["body"]) == "null" || fields["format"] != nil || fields["formatted_body"] != nil || content.NewContent != nil {
+	if mediaType == "" || content.NewContent != nil {
 		return app.SendMessageAttachment{}, InvalidParam("unsupported media content")
 	}
 	var uri string
@@ -127,27 +151,34 @@ func (h *SendHandler) mediaAttachment(content sendContent, fields map[string]jso
 		return app.SendMessageAttachment{}, InvalidParam("foreign or invalid media URI")
 	}
 	attachment := app.SendMessageAttachment{LocatorID: locator, ContentURI: h.IDs.Media, MediaType: mediaType, Filename: content.Filename}
-	attachment.Info, err = decodeMediaAssertions(content.Info)
+	attachment.Info, err = decodeMediaAssertions(content.Info, content.Extra)
 	return attachment, err
 }
 
-func decodeMediaAssertions(raw json.RawMessage) (app.MessageMediaAssertions, error) {
+// decodeMediaAssertions checks the info a client asserts and adds the info keys Core does not write to keep.
+func decodeMediaAssertions(raw json.RawMessage, keep map[string]json.RawMessage) (app.MessageMediaAssertions, error) {
 	var info app.MessageMediaAssertions
 	if raw != nil {
-		asserted, err := app.DecodeStrictJSON(raw, &info, "mimetype", "size", "w", "h",
-			"duration", "thumbnail_url", "thumbnail_info", "xyz.amorgan.blurhash", "org.matrix.msc4230.is_animated")
+		asserted, err := app.DecodeJSONObject(raw, &info)
 		if err != nil {
 			return app.MessageMediaAssertions{}, BadJSON("invalid media info")
-		}
-		for _, value := range asserted {
-			if string(value) == "null" {
-				return app.MessageMediaAssertions{}, InvalidParam("null media assertion")
-			}
 		}
 		if info.Size != nil && *info.Size < 0 ||
 			info.Width != nil && *info.Width <= 0 || info.Height != nil && *info.Height <= 0 {
 			return app.MessageMediaAssertions{}, InvalidParam("invalid media assertion")
 		}
+		// Core writes the file's own type, size and dimensions; a thumbnail the client uploaded is never attached to
+		// the room, so its readers could not load it. Every other key is kept as sent, a null included.
+		for _, key := range []string{"mimetype", "size", "w", "h", "thumbnail_url", "thumbnail_info", "thumbnail_file"} {
+			if string(asserted[key]) == "null" {
+				return app.MessageMediaAssertions{}, InvalidParam("null media assertion")
+			}
+			delete(asserted, key)
+		}
+		if len(asserted) > 0 {
+			keep["info"], err = json.Marshal(asserted)
+		}
+		return info, err
 	}
 	return info, nil
 }
@@ -192,7 +223,15 @@ func replyTarget(raw json.RawMessage) (*uuid.UUID, error) {
 }
 
 func textFormat(content sendContent, fields map[string]json.RawMessage) (string, error) {
-	if content.MsgType != "m.text" || fields["body"] == nil || string(fields["body"]) == "null" || content.URL != nil || content.Info != nil {
+	if _, text := textTypes[content.MsgType]; !text || content.URL != nil || content.Info != nil {
+		return "", InvalidParam("unsupported message content")
+	}
+	return bodyFormat(content, fields)
+}
+
+// bodyFormat checks a body and its optional HTML form, of a text message or a media caption.
+func bodyFormat(content sendContent, fields map[string]json.RawMessage) (string, error) {
+	if fields["body"] == nil || string(fields["body"]) == "null" {
 		return "", InvalidParam("unsupported message content")
 	}
 	if fields["format"] == nil && fields["formatted_body"] == nil {
@@ -212,8 +251,7 @@ func (h *SendHandler) editText(ctx context.Context, room uuid.UUID, txn string, 
 	if err != nil {
 		return app.MessageWriteResult{}, InvalidParam("invalid replacement target")
 	}
-	var replacement sendContent
-	fields, err := app.DecodeStrictJSON(content.NewContent, &replacement, "msgtype", "body", "format", "formatted_body", "m.mentions", "m.relates_to")
+	replacement, fields, err := decodeContent(content.NewContent, "msgtype", "body", "format", "formatted_body", "m.mentions", "m.relates_to")
 	if err != nil {
 		return app.MessageWriteResult{}, BadJSON("invalid replacement content")
 	}
@@ -229,7 +267,7 @@ func (h *SendHandler) editText(ctx context.Context, room uuid.UUID, txn string, 
 		return app.MessageWriteResult{}, err
 	}
 	// Matrix replacements preserve the original relation; m.new_content.m.relates_to is ignored (CS §Applying m.new_content).
-	return h.Messages.Edit(ctx, app.EditMessageInput{RoomID: room, MessageID: target, Body: replacement.Body, Format: format, FormattedBody: replacement.FormattedBody, Mentions: mentions, NewMentions: newMentions, TransactionID: txn})
+	return h.Messages.Edit(ctx, app.EditMessageInput{RoomID: room, MessageID: target, Body: replacement.Body, TextType: textTypes[replacement.MsgType], Format: format, FormattedBody: replacement.FormattedBody, Mentions: mentions, NewMentions: newMentions, Extra: replacement.Extra, TransactionID: txn})
 }
 
 func (h *SendHandler) mentions(raw json.RawMessage) (*app.MessageMentions, error) {

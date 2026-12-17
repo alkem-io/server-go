@@ -9,6 +9,7 @@ import (
 )
 
 func TestSpaceStageSettingsAndCurrentStageOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	const settings = `{"visible":false,"sidebar":["activity","about"],"layout":"board","description_display_mode":"collapsed","show_publish_details":false}`
 	for _, target := range []uuid.UUID{f.space, f.first, f.grandchild} {
@@ -87,6 +88,7 @@ func TestSpaceStageSettingsAndCurrentStageOverHTTP(t *testing.T) {
 }
 
 func TestSpaceStagePolicyOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	const query = `query($id:UUID!){node(id:$id){id ... on Space{stagePolicy{min max protectedFirst}}}}`
 	args := map[string]any{"id": f.space}

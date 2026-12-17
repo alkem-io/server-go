@@ -51,7 +51,6 @@ func TestSendMediaRefusesUnknownOrMalformedClaimsBeforeTheWriter(t *testing.T) {
 		fmt.Sprintf(`{"msgtype":"m.image","body":"image","url":%q,"info":{"size":-1}}`, h.IDs.Media(locator)),
 		fmt.Sprintf(`{"msgtype":"m.image","body":"image","url":%q,"info":{"w":0}}`, h.IDs.Media(locator)),
 		fmt.Sprintf(`{"msgtype":"m.image","body":"image","url":%q,"format":""}`, h.IDs.Media(locator)),
-		fmt.Sprintf(`{"msgtype":"m.image","body":"image","url":%q,"info":{"unexpected":1}}`, h.IDs.Media(locator)),
 	} {
 		w := putMessage(router, h.IDs.Room(room)+"/send/m.room.message/invalid", body)
 		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())

@@ -187,6 +187,7 @@ func TestIdentityPaginationRejectsMalformedProviderPages(t *testing.T) {
 }
 
 func TestSecondFactorWaysReadsOnlyKeyMetadataAndKeepsCountBounded(t *testing.T) {
+	t.Parallel()
 	id := uuid.New()
 	for _, tc := range []struct {
 		name, credentials string

@@ -14,6 +14,7 @@ import (
 )
 
 func TestNewAuthzPlanOwnerArrayUsesTypedInput(t *testing.T) {
+	t.Parallel()
 	pool := testkit.EmptyDatabase(t)
 	ctx := t.Context()
 	schema, err := os.ReadFile("../../../db/schema.sql")

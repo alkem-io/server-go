@@ -20,6 +20,7 @@ import (
 )
 
 func TestMatrixRoomTagsRefuseMissingBindingAndInvalidStoredValue(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
@@ -73,6 +74,7 @@ func TestMatrixRoomTagsRefuseMissingBindingAndInvalidStoredValue(t *testing.T) {
 }
 
 func TestConcurrentMatrixRoomTagsPreserveBothDevicesChanges(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
 	viewer, peer, _ := creationTestActors(t, pool)

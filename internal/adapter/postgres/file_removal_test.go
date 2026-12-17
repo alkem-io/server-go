@@ -17,6 +17,7 @@ import (
 // TestNeverAttachedRemovalTakesOnlyOldNeverAttachedUploads is the witness for core's 24-hour removal.
 // Old never-attached file rows go, while their blob and present replica rows stay.
 func TestNeverAttachedRemovalTakesOnlyOldNeverAttachedUploads(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	owner := publicationUsers(t, pool, 1)[0]

@@ -21,6 +21,7 @@ import (
 // while its content goes, including an unshared preview in the parent's bucket.
 // All blobs are retained. The result returns the document's parent.
 func TestDeleteDocumentLeavesATombstoneAndPurgesItsContent(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	remove := func(actor, document uuid.UUID) (*uuid.UUID, []string) {
@@ -168,6 +169,7 @@ func TestDeleteDocumentLeavesATombstoneAndPurgesItsContent(t *testing.T) {
 // deleted document's attestations go with it in any status, and the signed copies with them, whether the copy lies in the
 // document's own bucket or, as an imported one may, in its parent's; a post's retirement does the same; another document's stay.
 func TestDeletingASignedDocumentTakesItsAttestationsAndCopies(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	ctx := t.Context()
@@ -218,6 +220,7 @@ func TestDeletingASignedDocumentTakesItsAttestationsAndCopies(t *testing.T) {
 // the same attempt meet on the attestation, never on the bucket. Whichever is first, both end and neither deadlocks: after a deletion
 // the publication stores nothing, after a publication the deletion takes its file too.
 func TestDeletingADocumentAndPublishingItsResultTakeTheAttestationFirst(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	ctx := t.Context()

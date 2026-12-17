@@ -12,6 +12,7 @@ import (
 )
 
 func TestHandleMintRejectsStaleSnapshotIsolation(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	for _, isolation := range []pgx.TxIsoLevel{pgx.RepeatableRead, pgx.Serializable} {

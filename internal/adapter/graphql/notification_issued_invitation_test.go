@@ -25,6 +25,7 @@ import (
 )
 
 func TestIssuedInvitationEmail(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -139,6 +140,7 @@ func TestIssuedInvitationEmail(t *testing.T) {
 }
 
 func TestIssuedOrganizationInvitationEmail(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	org := inviteOrganization(t, f.pool, f.admin, "Invite organization")
 	ctx, pump := issuedNoticePump(t, f, requestNoticeFact)

@@ -223,36 +223,6 @@ func TestVerifyPDFContract(t *testing.T) {
 	}
 }
 
-func TestVerifyPDFUsesTheConfiguredPrivateAuthBoundary(t *testing.T) {
-	document := base64.StdEncoding.EncodeToString([]byte("%PDF-signed"))
-	body := `{"document":"` + document + `"}`
-
-	protected := newService(happySteps(), true)
-	protected.Engine.SDK.(*scriptSDK).verification = flow.PDFVerification{Reasons: []string{"malformed_pdf"}}
-	if rec := do(t, protected.Handler(), http.MethodPost, "/v1/verify", body, ""); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("verify without API key = %d, want 401", rec.Code)
-	} else {
-		requireNoStore(t, rec)
-	}
-	if rec := do(t, protected.Handler(), http.MethodPost, "/v1/verify", body, "test-key"); rec.Code != http.StatusOK {
-		t.Fatalf("verify with API key = %d %s, want 200", rec.Code, rec.Body)
-	}
-
-	isolated := newService(happySteps(), false)
-	isolated.Engine.SDK.(*scriptSDK).verification = flow.PDFVerification{Reasons: []string{"malformed_pdf"}}
-	if rec := do(t, isolated.Handler(), http.MethodPost, "/v1/verify", body, ""); rec.Code != http.StatusOK {
-		t.Fatalf("verify with explicit network-isolation auth mode = %d %s, want 200", rec.Code, rec.Body)
-	}
-}
-
-func TestPrivateAPINotFoundIsNotCacheable(t *testing.T) {
-	rec := do(t, newService(happySteps(), false).Handler(), http.MethodGet, "/v1/not-registered", "", "")
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("unregistered private route = %d, want 404", rec.Code)
-	}
-	requireNoStore(t, rec)
-}
-
 func TestVerifyPDFRejectsInvalidInputBeforeCallingTheSDK(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -282,6 +252,36 @@ func TestVerifyPDFRejectsInvalidInputBeforeCallingTheSDK(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVerifyPDFUsesTheConfiguredPrivateAuthBoundary(t *testing.T) {
+	document := base64.StdEncoding.EncodeToString([]byte("%PDF-signed"))
+	body := `{"document":"` + document + `"}`
+
+	protected := newService(happySteps(), true)
+	protected.Engine.SDK.(*scriptSDK).verification = flow.PDFVerification{Reasons: []string{"malformed_pdf"}}
+	if rec := do(t, protected.Handler(), http.MethodPost, "/v1/verify", body, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("verify without API key = %d, want 401", rec.Code)
+	} else {
+		requireNoStore(t, rec)
+	}
+	if rec := do(t, protected.Handler(), http.MethodPost, "/v1/verify", body, "test-key"); rec.Code != http.StatusOK {
+		t.Fatalf("verify with API key = %d %s, want 200", rec.Code, rec.Body)
+	}
+
+	isolated := newService(happySteps(), false)
+	isolated.Engine.SDK.(*scriptSDK).verification = flow.PDFVerification{Reasons: []string{"malformed_pdf"}}
+	if rec := do(t, isolated.Handler(), http.MethodPost, "/v1/verify", body, ""); rec.Code != http.StatusOK {
+		t.Fatalf("verify with explicit network-isolation auth mode = %d %s, want 200", rec.Code, rec.Body)
+	}
+}
+
+func TestPrivateAPINotFoundIsNotCacheable(t *testing.T) {
+	rec := do(t, newService(happySteps(), false).Handler(), http.MethodGet, "/v1/not-registered", "", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unregistered private route = %d, want 404", rec.Code)
+	}
+	requireNoStore(t, rec)
 }
 
 func TestJSONEndpointsRejectTrailingValuesBeforeAdvancing(t *testing.T) {

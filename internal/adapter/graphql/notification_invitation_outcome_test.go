@@ -9,6 +9,7 @@ import (
 )
 
 func TestInvitationOutcomeExcludesTheAnsweringAdmin(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	enableIssuedNotificationGraph(t, f, nil)
 	invitee, _ := inviteUser(t, f.pool, "Invited admin")
@@ -35,6 +36,7 @@ func TestInvitationOutcomeExcludesTheAnsweringAdmin(t *testing.T) {
 }
 
 func TestSubspaceInvitationAnnouncesTheAncestorJoin(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	enableIssuedNotificationGraph(t, f, nil)
 	subspace := f.subspace(t)

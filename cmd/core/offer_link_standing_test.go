@@ -30,6 +30,7 @@ import (
 // the entry role of its space or organization: the entry role comes with it, and the offered role only while the link's
 // issuer still holds INVITE on the target, as for an accepted invitation.
 func TestOfferLinkGrantsTheEntryRoleWithTheOfferedRoleOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	rdb := goredis.NewClient(&goredis.Options{Addr: config.IntegrationRedisAddr()})

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -141,7 +142,6 @@ func documentFixtureWithSQLStats(t *testing.T, stats bool, tracers ...pgx.QueryT
 
 func documentFixtureWithPool(t *testing.T, pool *pgxpool.Pool, stats bool, tracers ...pgx.QueryTracer) *documentFixture {
 	t.Helper()
-	coreUploadKey(t)
 	serving := pool
 	if stats || len(tracers) > 0 {
 		cfg := pool.Config().Copy()
@@ -313,22 +313,30 @@ func collabRole(t *testing.T, public ed25519.PublicKey, token string) string {
 	return claims.Role
 }
 
+// documentTestConfig loads Core's configuration from the settings TestMain gave the process. It sets one for the
+// test only where an earlier step of the test changed it. Search is off: search tests configure their own services.
 func documentTestConfig(t *testing.T) (*config.Config, error) {
 	t.Helper()
-	t.Setenv("ELASTICSEARCH_URL", "") // Search integration tests configure their own services.
-	for key, value := range map[string]string{
-		"IDENTITY_ENABLED": "true", "KRATOS_OIDC_ENABLED_PROVIDERS": "", "DB_TRANSACTION_TIMEOUT": "30s", "CAPABILITY_CONSUMER_BACKOFF": "1s",
-		"OIDC_HTTP_TIMEOUT": "5s", "OIDC_SESSION_COOKIE_IDLE_TTL_S": "60", "OIDC_SESSION_COOKIE_ABSOLUTE_TTL_S": "120",
-		"SESSION_SIGNING_KEY": strings.Repeat("ab", 32), "PRE_AUTH_COOKIE_SIGNING_KEY": strings.Repeat("cd", 32),
-	} {
-		t.Setenv(key, value)
+	for name, value := range documentTestSettings {
+		if current, set := os.LookupEnv(name); !set || current != value {
+			t.Setenv(name, value)
+		}
 	}
-	return config.LoadCore()
+	cfg, err := config.LoadCore()
+	if err != nil {
+		return nil, err
+	}
+	cfg.Search = nil
+	return cfg, nil
 }
 
+// unsetDocumentOpen takes away the file container and the collab signer a step of the test configured. TestMain
+// leaves the process without them.
 func unsetDocumentOpen(t *testing.T) {
-	for _, name := range []string{"FILE_INTERNAL_URL", "COLLAB_PUBLIC_BASE_URL", "COLLAB_SESSION_TTL", "COLLAB_SESSION_KEY_ID", "COLLAB_SESSION_SIGNING_KEY"} {
-		t.Setenv(name, "")
+	for _, name := range documentOpenSettings {
+		if os.Getenv(name) != "" {
+			t.Setenv(name, "")
+		}
 	}
 }
 
@@ -338,6 +346,7 @@ func unsetDocumentOpen(t *testing.T) {
 // document's session is core's signed token with the reader's role, and a reader without READ gets NOT_FOUND.
 // Covers WOPI and collab availability without minting a session.
 func TestDocumentCreatorIsServedOnStandaloneAndPostDocument(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	type document struct {
 		CreatedBy *struct {
@@ -382,6 +391,7 @@ func TestDocumentCreatorIsServedOnStandaloneAndPostDocument(t *testing.T) {
 }
 
 func TestDocumentPreviewSettingsOfferARenderAfterCommit(t *testing.T) {
+	// Serial: sets the environment for the test.
 	var pool *pgxpool.Pool
 	observed, release := make(chan string, 1), make(chan struct{})
 	defer close(release)
@@ -454,6 +464,7 @@ WHERE a.entity_id=$1 AND t.namespace='core' AND t.name='preview_settings'`, id).
 }
 
 func TestOpenDocumentIsServedForWOPIAndCollabDocuments(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	container := &fakeFileContainer{status: http.StatusOK, healthy: true}
 	t.Setenv("FILE_INTERNAL_URL", container.serve(t))
@@ -555,11 +566,48 @@ func TestOpenDocumentIsServedForWOPIAndCollabDocuments(t *testing.T) {
 	require.Nil(t, value, "a collab document has no save-service probe")
 	require.Equal(t, 2, container.healthRequests())
 	require.Len(t, container.requests(), 9, "the availability read issues no token")
+	// TestOpenDocumentForwardsAGuestsOwnName: a guest reader's WOPI token carries the guest's own name, as legacy forwarded the
+	// guest name to the editor (collabora.document.resolver.queries.ts:115-119).
+	t.Run("a guest opens under their own name", func(t *testing.T) {
+		container.set(http.StatusOK, true)
+		var guest, document uuid.UUID
+		file, hash := uuid.New(), sha256.Sum256([]byte("public office "+uuid.NewString()))
+		require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(t.Context(), `SELECT create_guest_graph('Visiting Reviewer',$1,now()+interval '1 day')`, uuid.NewString()).Scan(&guest); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(t.Context(), `INSERT INTO document(id,doc_type,role) SELECT create_entity_with_profile('document',
+	 (SELECT parent_id FROM entity WHERE id=$1),NULL,'Public plan',NULL,NULL,$2,'office_text'),'office_text','standalone' RETURNING id`,
+				f.publicBoard, f.admin).Scan(&document); err != nil {
+				return err
+			}
+			for _, statement := range []struct {
+				sql  string
+				args []any
+			}{
+				{`SET LOCAL session_replication_role=replica`, nil},
+				{`INSERT INTO blob(content_hash,name,size,committed) VALUES($1,replace(gen_random_uuid()::text,'-','')||replace(gen_random_uuid()::text,'-',''),1,true)`, []any{hash[:]}},
+				{`INSERT INTO file(id,bucket_id,content_hash,mime,size,name,content_metadata,created_by,attachment_state)
+	 VALUES($1,$2,$3,'text/plain',1,'plan.txt','{"format":"text/plain","format_version":1}',$4,'attached')`, []any{file, document, hash[:], f.admin}},
+				{`UPDATE document SET content_file_id=$1 WHERE id=$2`, []any{file, document}},
+			} {
+				if _, err := tx.Exec(t.Context(), statement.sql, statement.args...); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		_, codes := f.open(t, guest, document)
+		require.Empty(t, codes)
+		requests := container.requests()
+		require.Equal(t, "Visiting Reviewer", requests[len(requests)-1]["actorName"])
+	})
 }
 
 // TestOpenDocumentFailsClosedWithoutItsServices: an unconfigured file container or collab signer opens nothing and an
 // unreachable save path is not available.
 func TestOpenDocumentFailsClosedWithoutItsServices(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	t.Setenv("FILE_INTERNAL_URL", "https://file.example")
 	_, err := documentTestConfig(t)
@@ -590,6 +638,7 @@ func ptr[T any](v T) *T { return &v }
 
 // Covers lazy READ-gated availability with one probe per request.
 func TestDocumentSaveAvailabilityBudget(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	files := &fakeFileContainer{healthy: true}
 	t.Setenv("FILE_INTERNAL_URL", files.serve(t))
