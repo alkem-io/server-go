@@ -169,17 +169,6 @@ func (s *Store) ReadConversationSync(ctx context.Context, req app.ConversationSy
 		if req.WatchRooms != nil {
 			req.WatchRooms(page.Rooms)
 		}
-		params := sqlc.NativeMatrixPreferencesParams{Preferences: req.Preferences, GlobalTags: req.Preferences && req.RoomTags}
-		if req.RoomTags && !params.GlobalTags {
-			for _, room := range page.Rooms {
-				params.TagRooms = append(params.TagRooms, room.ID)
-			}
-		}
-		if req.Preferences || len(params.TagRooms) > 0 {
-			if err := bound.readMatrixAccountData(ctx, &page, params); err != nil {
-				return err
-			}
-		}
 		var previous *string
 		if page.Next.SameCluster(req.Since) {
 			previous = &req.Since.Snapshot
@@ -198,7 +187,23 @@ func (s *Store) ReadConversationSync(ctx context.Context, req app.ConversationSy
 	return page, err
 }
 
+func readConversationAccountData(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, page *app.ConversationSyncPage) error {
+	params := sqlc.NativeMatrixPreferencesParams{Preferences: req.Preferences, GlobalTags: req.Preferences && req.RoomTags}
+	if req.RoomTags && !params.GlobalTags {
+		for _, room := range page.Rooms {
+			params.TagRooms = append(params.TagRooms, room.ID)
+		}
+	}
+	if req.Preferences || len(params.TagRooms) > 0 {
+		return bound.readMatrixAccountData(ctx, page, params)
+	}
+	return nil
+}
+
 func readClassicRoomData(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, page *app.ConversationSyncPage, since *string, limit int) error {
+	if err := readConversationAccountData(ctx, bound, req, page); err != nil {
+		return err
+	}
 	if req.After != nil {
 		if len(page.Rooms) == 0 || limit == 0 {
 			return nil
@@ -267,6 +272,9 @@ func readSyncTimelines(ctx context.Context, bound *BoundStore, req app.Conversat
 // readSlidingRooms reads only the windows chosen from this snapshot. A room
 // appearing or expanding into a window needs history even before the last pos.
 func readSlidingRooms(ctx context.Context, bound *BoundStore, req app.ConversationSyncRead, page *app.ConversationSyncPage, since *string) error {
+	if err := readConversationAccountData(ctx, bound, req, page); err != nil {
+		return err
+	}
 	windows := req.SelectRooms(page.Rooms)
 	selected := make([]app.ConversationSyncRoom, 0, len(windows))
 	var fresh []uuid.UUID

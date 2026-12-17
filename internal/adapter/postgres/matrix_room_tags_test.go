@@ -35,7 +35,7 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 	tokens, err := matrixclient.NewSyncTokens(make([]byte, 32))
 	require.NoError(t, err)
 	routes := &matrixclient.SyncRoutes{Envelopes: matrixclient.Envelopes{IDs: ids}, Tokens: tokens,
-		Logger: zap.NewNop(), MaxRequestBytes: 65536, RoomTags: store, Deliveries: store}
+		Logger: zap.NewNop(), MaxRequestBytes: 65536, RoomTags: store, Preferences: store, Deliveries: store}
 	router := chi.NewRouter()
 	router.Route("/_matrix/client", func(r chi.Router) {
 		routes.ConversationStrictRoutes(store, nil)(r)
@@ -106,6 +106,8 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 	request(outsider, http.MethodPut, rulePath, elementWeb, http.StatusForbidden)
 	request(writer, http.MethodPut, rulePath, strings.Replace(elementWeb, "dont_notify", "notify", 1), http.StatusMethodNotAllowed)
 	request(writer, http.MethodPut, "/v3/pushrules/global/room/"+url.PathEscape(roomID), `{"actions":[]}`, http.StatusMethodNotAllowed)
+	request(writer, http.MethodDelete, "/v3/pushrules/global/room/"+url.PathEscape(roomID), "", http.StatusMethodNotAllowed)
+	request(writer, http.MethodDelete, "/v3/pushrules/global/override/.m.rule.master", "", http.StatusMethodNotAllowed)
 	request(writer, http.MethodPut, rulePath+"/enabled", `{"enabled":false}`, http.StatusMethodNotAllowed)
 	request(writer, http.MethodPut, rulePath+"/actions", `{"actions":["notify"]}`, http.StatusMethodNotAllowed)
 	request(writer, http.MethodGet, rulePath, "", http.StatusMethodNotAllowed)

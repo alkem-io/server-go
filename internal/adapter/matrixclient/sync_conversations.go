@@ -148,7 +148,7 @@ func (c *conversationRoutes) sync(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	req := app.ConversationSyncRead{Limit: filter.Limit, Preferences: c.Preferences != nil || c.RoomTags != nil, Markers: true,
+	req := app.ConversationSyncRead{Limit: filter.Limit, Preferences: c.Preferences != nil, Markers: true,
 		Roster: c.Sync != nil, Lazy: filter.Lazy, RoomTags: c.RoomTags != nil, Unread: true, ThreadUnread: filter.ThreadUnread,
 		ConversationRooms: rooms}
 	var position conversationCursor

@@ -90,7 +90,7 @@ func (s *Store) MaterializeNotification(ctx context.Context, outboxID int64, ori
 type notificationPurposePlan struct {
 	render      kind.NotificationRenderer
 	replaceKey  *uuid.UUID
-	muteRoom    *uuid.UUID
+	muteRoom    uuid.UUID
 	excludePush *uuid.UUID
 	app.NotificationPurpose
 	Debounce        app.NotificationTimings `json:"debounce"`
@@ -159,8 +159,8 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 	}
 	var actors, rooms []uuid.UUID
 	for _, row := range rows {
-		if room := plans[row.PurposeID].muteRoom; room != nil {
-			actors, rooms = append(actors, row.RecipientID), append(rooms, *room)
+		if room := plans[row.PurposeID].muteRoom; room != uuid.Nil {
+			actors, rooms = append(actors, row.RecipientID), append(rooms, room)
 		}
 	}
 	muted, err := s.mutedRoomPairs(ctx, actors, rooms)
@@ -168,8 +168,7 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 		return nil, nil, err
 	}
 	return slices.DeleteFunc(rows, func(row sqlc.NotificationRecipientDecisionsRow) bool {
-		room := plans[row.PurposeID].muteRoom
-		return room != nil && muted[[2]uuid.UUID{row.RecipientID, *room}]
+		return muted[[2]uuid.UUID{row.RecipientID, plans[row.PurposeID].muteRoom}]
 	}), plans, nil
 }
 

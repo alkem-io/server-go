@@ -34,8 +34,8 @@ type pushRulesContent struct {
 	Global map[string][]pushRule `json:"global"`
 }
 
-func (ids MatrixIDs) pushRules(actor uuid.UUID, muted []uuid.UUID) (pushRulesContent, error) {
-	user, _ := json.Marshal(ids.User(actor))
+func (m MatrixIDs) pushRules(actor uuid.UUID, muted []uuid.UUID) (pushRulesContent, error) {
+	user, _ := json.Marshal(m.User(actor))
 	localpart, _ := json.Marshal(actor.String())
 	var rules pushRulesContent
 	raw := bytes.ReplaceAll(defaultPushRules, []byte(`"__user__"`), user)
@@ -47,7 +47,7 @@ func (ids MatrixIDs) pushRules(actor uuid.UUID, muted []uuid.UUID) (pushRulesCon
 	overrides := make([]pushRule, 0, len(defaults)+len(muted))
 	overrides = append(overrides, defaults[0]) // The master rule is first, before user overrides.
 	for _, room := range muted {
-		id := ids.Room(room)
+		id := m.Room(room)
 		overrides = append(overrides, pushRule{ID: pushRuleID(id), Enabled: true, Actions: []any{},
 			Conditions: &[]map[string]any{{"kind": "event_match", "key": "room_id", "pattern": id}}})
 	}
@@ -108,18 +108,19 @@ func (s *SyncRoutes) writeRoomMuteRule(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, err)
 			return
 		}
+		type condition struct {
+			Kind, Key, Pattern string
+		}
 		var rule struct {
-			Actions    []any `json:"actions"`
-			Conditions []struct {
-				Kind, Key, Pattern string
-			} `json:"conditions"`
+			Actions    []any       `json:"actions"`
+			Conditions []condition `json:"conditions"`
 		}
 		if _, err := app.DecodeStrictJSON(raw, &rule, "actions", "conditions"); err != nil || rule.Actions == nil || rule.Conditions == nil {
 			WriteError(w, BadJSON("invalid push rule"))
 			return
 		}
-		if len(rule.Conditions) != 1 || rule.Conditions[0].Kind != "event_match" || rule.Conditions[0].Key != "room_id" ||
-			rule.Conditions[0].Pattern != id || len(rule.Actions) > 1 ||
+		roomMatch := condition{Kind: "event_match", Key: "room_id", Pattern: id}
+		if len(rule.Conditions) != 1 || rule.Conditions[0] != roomMatch || len(rule.Actions) > 1 ||
 			(len(rule.Actions) == 1 && rule.Actions[0] != "dont_notify") {
 			unrecognized(http.StatusMethodNotAllowed).ServeHTTP(w, r)
 			return
