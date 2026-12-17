@@ -133,7 +133,7 @@ func bootPost(header *app.NodeHeader, headers app.BootDocument) (*model.Post, er
 	}
 	has := func(field string) bool { return slices.Contains(post.Privileges, app.PostCanPrivilege(field)) }
 	result := &model.Post{ID: post.ID, EntityType: "post", Handle: *header.Handle, URL: address, About: bootAbout(header), Tags: orEmpty(header.Tags), Links: bootLinks(post.Links), SortOrder: post.SortOrder, Status: model.PostStatus(strings.ToUpper(post.Status)), AvailableEvents: orEmpty(post.Events), PublishedAt: post.PublishedAt, CreatedAt: post.CreatedAt, UpdatedAt: post.UpdatedAt, ContentKind: post.ContentKind, ResponseKind: post.ResponseKind, ResponsePolicy: post.ResponsePolicy, ResponseDefaults: post.ResponseDefaults, ResponseCount: post.ResponseCount, CommentsEnabled: post.CommentsEnabled, Space: space, Document: headers,
-		Can: &model.PostCan{Privileges: post.Privileges, Read: has("read"), Update: has("update"), Delete: has("delete"), Respond: has("respond") && post.ResponseKind != nil, React: has("react"), Vote: has("vote"), Move: has("move"), MoveTask: has("moveTask"), Publish: has("publish"), Share: has("share"), ManageColumns: has("manageColumns")}}
+		Can: &model.PostCan{Privileges: post.Privileges, Read: has("read"), Update: has("update"), Delete: has("delete"), Respond: has("respond"), React: has("react"), Vote: has("vote"), Move: has("move"), MoveTask: has("moveTask"), Publish: has("publish"), Share: has("share"), ManageColumns: has("manageColumns")}}
 	if post.ContentKind == "form" {
 		result.ResponsePolicy = header.Details.ResponsePolicy
 		result.Can.ReadAllResponses = header.Details.ReadFieldVerdicts["can.readAllResponses"]
