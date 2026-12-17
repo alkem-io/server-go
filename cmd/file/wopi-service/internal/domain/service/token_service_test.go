@@ -131,7 +131,7 @@ func TestIssueToken_Success_ReadWrite(t *testing.T) {
 
 	tokenRepo := newMockTokenRepo()
 	svc := NewTokenService(
-		tokenRepo, fileSvc, authSvc,
+		tokenRepo, fileSvc, authSvc, authSvc,
 		testDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
@@ -177,7 +177,7 @@ func TestIssueToken_Success_ReadOnly(t *testing.T) {
 
 	tokenRepo := newMockTokenRepo()
 	svc := NewTokenService(
-		tokenRepo, fileSvc, authSvc,
+		tokenRepo, fileSvc, authSvc, authSvc,
 		testDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
@@ -218,7 +218,7 @@ func TestIssueToken_PDF_AlwaysReadOnly_EvenWithWritePrivilege(t *testing.T) {
 
 	tokenRepo := newMockTokenRepo()
 	svc := NewTokenService(
-		tokenRepo, fileSvc, authSvc,
+		tokenRepo, fileSvc, authSvc, authSvc,
 		testDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
@@ -274,8 +274,9 @@ func TestIssueToken_RevokedBetweenCheckAndStoreLeavesNoToken(t *testing.T) {
 	inner.results[actorID+":update-content"] = true
 
 	tokenRepo := newMockTokenRepo()
+	auth := &revokeAfterAuth{mockAuthSvc: inner, revokeOn: 2}
 	svc := NewTokenService(
-		tokenRepo, fileSvc, &revokeAfterAuth{mockAuthSvc: inner, revokeOn: 2},
+		tokenRepo, fileSvc, auth, auth,
 		testDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
@@ -310,7 +311,7 @@ func TestIssueToken_Lang_AppendedWhenPresent(t *testing.T) {
 	authSvc.results[actorID+":read"] = true
 
 	svc := NewTokenService(
-		newMockTokenRepo(), fileSvc, authSvc,
+		newMockTokenRepo(), fileSvc, authSvc, authSvc,
 		testDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
@@ -339,7 +340,7 @@ func TestIssueToken_Lang_OmittedWhenAbsent(t *testing.T) {
 	authSvc.results[actorID+":read"] = true
 
 	svc := NewTokenService(
-		newMockTokenRepo(), fileSvc, authSvc,
+		newMockTokenRepo(), fileSvc, authSvc, authSvc,
 		testDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
@@ -355,7 +356,7 @@ func TestIssueToken_Lang_OmittedWhenAbsent(t *testing.T) {
 
 func TestIssueToken_DocumentNotFound(t *testing.T) {
 	svc := NewTokenService(
-		newMockTokenRepo(), newMockFileSvcForToken(), newMockAuthSvc(),
+		newMockTokenRepo(), newMockFileSvcForToken(), newMockAuthSvc(), newMockAuthSvc(),
 		testDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
@@ -379,7 +380,7 @@ func TestIssueToken_NotAuthorized(t *testing.T) {
 	// read not granted
 
 	svc := NewTokenService(
-		newMockTokenRepo(), fileSvc, authSvc,
+		newMockTokenRepo(), fileSvc, authSvc, authSvc,
 		testDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
@@ -404,7 +405,7 @@ func TestValidateToken_Valid(t *testing.T) {
 	tokenRepo.tokens["valid-token"] = token
 
 	svc := NewTokenService(
-		tokenRepo, newMockFileSvcForToken(), newMockAuthSvc(),
+		tokenRepo, newMockFileSvcForToken(), newMockAuthSvc(), newMockAuthSvc(),
 		testDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
@@ -429,7 +430,7 @@ func TestValidateToken_Expired(t *testing.T) {
 	}
 
 	svc := NewTokenService(
-		tokenRepo, newMockFileSvcForToken(), newMockAuthSvc(),
+		tokenRepo, newMockFileSvcForToken(), newMockAuthSvc(), newMockAuthSvc(),
 		testDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
@@ -445,7 +446,7 @@ func TestValidateToken_Expired(t *testing.T) {
 
 func TestValidateToken_NotFound(t *testing.T) {
 	svc := NewTokenService(
-		newMockTokenRepo(), newMockFileSvcForToken(), newMockAuthSvc(),
+		newMockTokenRepo(), newMockFileSvcForToken(), newMockAuthSvc(), newMockAuthSvc(),
 		testDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)

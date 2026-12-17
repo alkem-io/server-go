@@ -123,9 +123,8 @@ func TestInternalTokenIssueRechecksCoreAfterStoring(t *testing.T) {
 	files.docs["d"] = &model.Document{ID: "d", AuthorizationPolicyID: "p",
 		MimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
 	tokens := service.NewTokenService(&memTokenRepo{tokens: map[string]*model.AccessToken{}}, files,
-		TokenIssueAuth{AuthService: probe}, testHandlerDiscoverySvc(), "secret", "https://wopi.example.com",
+		TokenIssueAuth{AuthService: probe}, probe, testHandlerDiscoverySvc(), "secret", "https://wopi.example.com",
 		"https://wopi.example.com", zap.NewNop())
-	tokens.Core = probe // as wopi.New
 
 	body := fmt.Sprintf(`{"actor":%q,"editable":true,"documentId":"d"}`, actor.String())
 	recorder := httptest.NewRecorder()
