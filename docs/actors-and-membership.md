@@ -153,6 +153,7 @@ Which roles exist on which resource type, and for which actor types, is declared
 | `actor_type` | An exact actor type, or any. An exact row wins over the any row. |
 | `entry_modes` | How an actor may obtain the role itself: `join`, `apply`, `invite`. |
 | `grant_privilege`, `revoke_privilege` | The privilege needed on the resource to add or remove the role. |
+| `direct_grant_privilege` | When set, the privilege needed to give the role to an actor directly, through the picker and `setRoles`, in place of `grant_privilege`. Null uses `grant_privilege`. Offers and invitations always use `grant_privilege`. |
 | `min_holders`, `max_holders`, `count_scope` | Holder limits, counted per actor type or across the role. |
 | `requires_entry_role` | The role the holder must already have on the same resource. |
 | `requires_same_role_in_parent` | The holder must hold the same role on the parent resource. |
@@ -166,7 +167,7 @@ Seeded roles on the main resource types:
 
 | Resource | Role | Notes |
 |---|---|---|
-| space | `member` | Entry role. Users may join, apply or be invited; other actor types are invited. In a subspace the holder must also be a member of the parent. Grant `ASSIGN`, revoke `GRANT`. |
+| space | `member` | Entry role. Users may join, apply or be invited; other actor types are invited. In a subspace the holder must also be a member of the parent. Grant `ASSIGN`, revoke `GRANT`. One declaration differs: a virtual contributor is added directly to a top-level space with `ASSIGN_VC_FROM_ACCOUNT`, its `direct_grant_privilege`, while inviting one still needs `ASSIGN`. |
 | space | `lead` | Requires `member`. Maximum 2 users, 1 virtual contributor, and 2 organizations at top level or 9 in a subspace. |
 | space | `admin` | Requires `member`. |
 | space | `invitee`, `inviter` | `invitee` is given with an open invitation. `inviter` is given to an admin of a subspace on its parent space, with the first admin credential on a child of that parent, and removed with the last. The parent's `subspace_invites` setting decides whether it lets the holder invite. |
