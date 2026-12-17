@@ -369,3 +369,13 @@ func TestDecodeContentKeepsAnExtensionKeyThatDiffersOnlyInCase(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "real", content.Body)
 }
+
+func TestDecodeMediaAssertionsReadsOnlyExactKeys(t *testing.T) {
+	_, err := decodeMediaAssertions(json.RawMessage(`{"size":-5,"Size":10}`), map[string]json.RawMessage{})
+	require.Error(t, err, "the exact size is read, not the later Size")
+	keep := map[string]json.RawMessage{}
+	info, err := decodeMediaAssertions(json.RawMessage(`{"Size":10,"size":7}`), keep)
+	require.NoError(t, err)
+	require.EqualValues(t, 7, *info.Size)
+	require.JSONEq(t, `{"Size":10}`, string(keep["info"]))
+}
