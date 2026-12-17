@@ -227,6 +227,21 @@ func TestOrganizationDomainEntries(t *testing.T) {
 		subject, organizations).Scan(&grants, &facts))
 	require.Equal(t, 2, grants)
 	require.Equal(t, 2, facts)
+
+	// An address verified after its registration fact was handled is joined by its own verified fact.
+	late, _ := inviteUser(t, f.pool, "W6 late-verified associate")
+	require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.registered.v1", AggregateID: late}))
+	associates := func() int {
+		var n int
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM credential
+		  WHERE actor_id=$1 AND role::text='associate' AND resource_id=ANY($2)`, late, organizations).Scan(&n))
+		return n
+	}
+	require.Zero(t, associates(), "an unverified address joins nothing")
+	_, err = f.pool.Exec(t.Context(), `UPDATE "user" SET email_verified=true WHERE id=$1`, late)
+	require.NoError(t, err)
+	require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.email_verified.v1", AggregateID: late}))
+	require.Equal(t, 2, associates())
 }
 
 func TestApplicationOverHTTP(t *testing.T) {
