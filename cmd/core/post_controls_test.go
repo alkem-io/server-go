@@ -1898,6 +1898,9 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 	require.NotNil(t, restricted.Contributors)
 	require.Empty(t, restricted.Contributors)
 	require.Equal(t, []count{{"user", 0}, {"organization", 0}, {"virtual_contributor", 0}}, restricted.Counts)
+	// Members only hides every contributor kind from a signed-out visitor too (#172 B kept as it is).
+	hidden, _ := read(entity.AnonymousActorID, post, selected)
+	require.Equal(t, restricted, hidden)
 	stillMember, _ := read(f.member, post, selected)
 	require.Equal(t, auto, stillMember)
 
