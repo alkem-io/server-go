@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -57,15 +56,14 @@ func (ids MatrixIDs) pushRules(actor uuid.UUID, muted []uuid.UUID) (pushRulesCon
 }
 
 func (s *SyncRoutes) pushRuleRoutes(r chi.Router) {
-	const global = "/v3/pushrules/global"
-	r.Get("/v3/pushrules/", s.getPushRules)
-	r.Get(global, s.getPushRules)
-	r.Get(global+"/", s.getPushRules)
-	r.Get(global+"/{kind}", s.getPushRules)
-	r.Get(global+"/{kind}/{ruleId}", s.getPushRules)
-	r.Get(global+"/{kind}/{ruleId}/{attribute}", s.getPushRules)
-	r.Put(global+"/override/{ruleId}", s.writeRoomMuteRule)
-	r.Delete(global+"/override/{ruleId}", s.writeRoomMuteRule)
+	const base = "/v3/pushrules"
+	const mute = base + "/global/override/{ruleId}"
+	r.Get(base+"/", s.getPushRules)
+	r.Put(mute, s.writeRoomMuteRule)
+	r.Delete(mute, s.writeRoomMuteRule)
+	unsupported := unrecognized(http.StatusMethodNotAllowed).ServeHTTP
+	r.Put(base+"/*", unsupported)
+	r.Delete(base+"/*", unsupported)
 }
 
 func (s *SyncRoutes) getPushRules(w http.ResponseWriter, r *http.Request) {
@@ -84,36 +82,7 @@ func (s *SyncRoutes) getPushRules(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, messageError(ctx, s.Logger, err))
 		return
 	}
-	kind, id := PathParam(r, "kind"), PathParam(r, "ruleId")
-	if kind == "" {
-		if strings.HasSuffix(r.URL.Path, "/pushrules/") {
-			WriteJSON(w, http.StatusOK, rules)
-		} else {
-			WriteJSON(w, http.StatusOK, rules.Global)
-		}
-		return
-	}
-	group := rules.Global[kind]
-	if id == "" && group != nil {
-		WriteJSON(w, http.StatusOK, group)
-		return
-	}
-	index := slices.IndexFunc(group, func(rule pushRule) bool { return rule.ID == pushRuleID(id) })
-	if index >= 0 {
-		rule := group[index]
-		switch PathParam(r, "attribute") {
-		case "":
-			WriteJSON(w, http.StatusOK, rule)
-			return
-		case "enabled":
-			WriteJSON(w, http.StatusOK, map[string]bool{"enabled": rule.Enabled})
-			return
-		case "actions":
-			WriteJSON(w, http.StatusOK, map[string][]any{"actions": rule.Actions})
-			return
-		}
-	}
-	WriteError(w, NotFound("push rule not found"))
+	WriteJSON(w, http.StatusOK, rules)
 }
 
 func (s *SyncRoutes) writeRoomMuteRule(w http.ResponseWriter, r *http.Request) {
@@ -123,6 +92,10 @@ func (s *SyncRoutes) writeRoomMuteRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := PathParam(r, "ruleId")
+	if !strings.HasPrefix(id, "!") {
+		unrecognized(http.StatusMethodNotAllowed).ServeHTTP(w, r)
+		return
+	}
 	room, err := s.IDs.ParseRoom(id)
 	if err != nil {
 		WriteError(w, InvalidParam("room ID"))
@@ -136,19 +109,19 @@ func (s *SyncRoutes) writeRoomMuteRule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var rule struct {
-			Actions    []string `json:"actions"`
+			Actions    []any `json:"actions"`
 			Conditions []struct {
 				Kind, Key, Pattern string
 			} `json:"conditions"`
 		}
-		if _, err := app.DecodeStrictJSON(raw, &rule, "actions", "conditions"); err != nil {
+		if _, err := app.DecodeStrictJSON(raw, &rule, "actions", "conditions"); err != nil || rule.Actions == nil || rule.Conditions == nil {
 			WriteError(w, BadJSON("invalid push rule"))
 			return
 		}
 		if len(rule.Conditions) != 1 || rule.Conditions[0].Kind != "event_match" || rule.Conditions[0].Key != "room_id" ||
-			rule.Conditions[0].Pattern != id || rule.Actions == nil || len(rule.Actions) > 1 ||
+			rule.Conditions[0].Pattern != id || len(rule.Actions) > 1 ||
 			(len(rule.Actions) == 1 && rule.Actions[0] != "dont_notify") {
-			WriteError(w, InvalidParam("only whole-room mute overrides are supported"))
+			unrecognized(http.StatusMethodNotAllowed).ServeHTTP(w, r)
 			return
 		}
 		tag = &app.MatrixRoomTag{}
