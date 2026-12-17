@@ -52,6 +52,10 @@ func preferencesHash(page app.ConversationSyncPage) string {
 		return ""
 	}
 	h := sha256.New()
+	if page.MutedRooms != nil {
+		// Existing sessions need the default rules even when no rooms are muted.
+		_, _ = h.Write([]byte("m.push_rules.v1\x00"))
+	}
 	for _, name := range slices.Sorted(maps.Keys(page.Preferences)) {
 		_, _ = h.Write([]byte(name))
 		_, _ = h.Write([]byte{0})
