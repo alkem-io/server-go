@@ -140,10 +140,12 @@ Spaces are bounded only by the shared 1,000-candidate budget; each parent admits
 most 100 readable posts. A complete empty `documents` array is valid and lets the
 worker remove previously indexed material.
 
-These limits bound what is captured, not every row read on the way. The probe that
-looks for a parent's spaces or posts returns at most one key past the budget, and
-to find them it may read all of one parent's direct children, because the planner
-plans for an average parent and cannot know which one it is given.
+These limits bound what is captured and what a probe returns, not the rows read on
+the way. The probe that looks for a parent's spaces or posts returns at most one key
+past the budget. How many rows the database reads to find those keys depends on the
+plan it chooses and is not bounded by the budget: when it walks the parent's children
+in index order it stops one key past the budget, and with other plans it can read all
+of a parent's children or more.
 
 Expert and generic contributors use the selected space or owned base.
 Guidance queues one website command containing the ordered `baseUrls` snapshot
