@@ -636,6 +636,20 @@ func TestSupportAnswersOnlyOrganizationRequests(t *testing.T) {
 	// Support reads a space's requests only where the space lets it act as admin; this private space does not.
 	require.Equal(t, "NOT_FOUND", f.do(t, support, `query($r:UUID){requests(resource:$r){totalCount}}`, map[string]any{"r": f.space}).code(t))
 
+	// Its UPDATE still rejects an organization's or a space's application it cannot read, as legacy did
+	// (application.service.lifecycle.ts:62-69), with no request in the result; a stranger still finds nothing, and a
+	// reader without the event's privilege (support accepting another's invitation) is forbidden.
+	require.Equal(t, "FORBIDDEN", f.do(t, support, respondMutation, map[string]any{"id": organizationInvitation, "event": "accept"}).code(t))
+	for resource, role := range map[uuid.UUID]string{org: "associate", f.space: "member"} {
+		unread := application(resource, role)
+		require.Equal(t, "NOT_FOUND", f.do(t, stranger, respondMutation, map[string]any{"id": unread, "event": "reject"}).code(t))
+		require.Nil(t, f.respond(t, contentAdmin, unread, "reject").RespondToRequest.Request)
+		var state string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT state FROM membership_request WHERE id=$1`, unread).Scan(&state))
+		require.Equal(t, "rejected", state)
+		require.Zero(t, listed(contentAdmin, resource))
+	}
+
 	for _, denied := range []struct {
 		actor, request uuid.UUID
 		event, state   string

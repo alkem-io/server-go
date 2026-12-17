@@ -111,9 +111,23 @@ func planResponse(ctx context.Context, tx MembershipTx, id uuid.UUID, event, exp
 			offered = step
 		}
 	}
-	privilege := cmp.Or(offered.Privilege, credential.PrivilegeRead().String()) // an unavailable event is refused only to a reader
-	if err := requireDemands(ctx, tx, id, privilege); err != nil {
+	read := AuthorizationDemand{id, AuthorizationPrivilege(credential.PrivilegeRead().String())}
+	act := AuthorizationDemand{id, cmp.Or(AuthorizationPrivilege(offered.Privilege), read.Privilege)} // an unavailable event is refused only to a reader
+	decisions, err := tx.EvaluateAuthorization(ctx, []AuthorizationDemand{read, act}, false)
+	if err != nil {
 		return nil, err
+	}
+	allowed := map[AuthorizationDemand]bool{}
+	for _, d := range decisions {
+		allowed[AuthorizationDemand{d.Target, d.Privilege}] = d.Allowed
+	}
+	// The event's privilege admits without READ, as legacy gated each request event on its privilege alone; a reader
+	// without the privilege is forbidden, anyone else finds nothing.
+	switch {
+	case !allowed[act] && allowed[read]:
+		return nil, domain.ErrForbidden
+	case !allowed[act]:
+		return nil, domain.ErrNotFound
 	}
 	if offered.Event == "" {
 		return nil, fmt.Errorf("event %q from %q: %w", event, plan.request.State, domain.ErrInvalid)
