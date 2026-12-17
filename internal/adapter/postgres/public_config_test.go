@@ -148,3 +148,54 @@ func TestPublicConfigRestrictedRuntimeAndAnonymousHTTP(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicConfigServesThePlatformLogo(t *testing.T) {
+	t.Parallel()
+	ctx, owner, _, _, _ := captureFixture(t)
+	configuration := owner.Config().Copy()
+	configuration.ConnConfig.Tracer = SQLTracer{}
+	runtime, err := pgxpool.NewWithConfig(ctx, configuration)
+	require.NoError(t, err)
+	defer runtime.Close()
+	store := NewStore(pgscope.New(runtime), deploymentconfig.DefaultCorePolicy())
+	declaration, err := store.LoadPublicConfig(ctx)
+	require.NoError(t, err)
+	require.Empty(t, declaration.Logo)
+
+	_, err = runtime.Exec(ctx, `UPDATE entity_attribute a SET value=jsonb_set(a.value,'{logo}','"halloween"')
+	 FROM attribute_type t WHERE a.attribute_type_id=t.id AND a.entity_id=platform_id() AND t.namespace='core' AND t.name='platform_settings'`)
+	require.NoError(t, err)
+	declaration, err = store.LoadPublicConfig(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "halloween", declaration.Logo)
+
+	options := app.ConfigOptions{
+		Authentication: app.ConfigAuthentication{KratosPublicURL: "https://platform.test/ory/kratos/public"},
+		AuthProviders:  []string{},
+		Links:          json.RawMessage(`[{"key":"terms","url":"https://public.test/terms"},{"key":"privacy","url":"https://public.test/privacy"},{"key":"support","url":"https://public.test/support"},{"key":"documentation","url":"https://public.test/docs"},{"key":"domain","url":"https://platform.test"}]`),
+	}
+	service, err := app.NewPublicConfig(t.Context(), store, options)
+	require.NoError(t, err)
+	executable := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{Svc: &app.Services{Config: service}}, Directives: resolver.Directives()})
+	handler := middleware.Auth(middleware.AuthConfig{}, zap.NewNop(), graphadapter.NewServer(executable, true, false))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/private/graphql", bytes.NewBufferString(`{"query":"query PublicLogo {config{logo}}"}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code)
+	var result struct {
+		Data struct {
+			Config struct {
+				Logo string `json:"logo"`
+			} `json:"config"`
+		} `json:"data"`
+		Errors     json.RawMessage `json:"errors"`
+		Extensions struct {
+			SQLQueries int `json:"sqlQueries"`
+		} `json:"extensions"`
+	}
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+	require.Empty(t, result.Errors, response.Body.String())
+	require.Equal(t, "halloween", result.Data.Config.Logo)
+	require.Zero(t, result.Extensions.SQLQueries)
+}
