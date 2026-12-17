@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
 	"github.com/alkem-io/server-go/internal/domain/user"
 	"github.com/alkem-io/server-go/internal/testkit"
@@ -59,4 +60,41 @@ func TestAuditAuthorisingRoleNamesTheHeldOwningPlatformRole(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestAuditCreditsTheGivenInitiatorAndFindsTheFirstCorrelatedEntry(t *testing.T) {
+	t.Parallel()
+	store, subject, pool, ctx := auditAdmissionFixture(t)
+	bound := &user.User{Email: "bound@credit.test"}
+	_, err := testkit.SeedUserGraph(ctx, pool, bound, "Bound actor")
+	require.NoError(t, err)
+	offerer := &user.User{Email: "offerer@credit.test"}
+	_, err = testkit.SeedUserGraph(ctx, pool, offerer, "Offerer")
+	require.NoError(t, err)
+	callCtx := app.WithActor(ctx, app.ActorContext{Requester: bound.ID, Effective: bound.ID})
+	category := audit.Category("organization_administration")
+	correlation := uuid.New()
+	appendEntry := func(initiator *uuid.UUID) *audit.Write {
+		entry := &audit.Write{Category: category, Action: "accept_membership_invitation", SubjectID: &subject,
+			InitiatorRole: "platform_support", Initiator: initiator, Outcome: audit.OutcomeCommitted, CorrelationID: &correlation}
+		require.NoError(t, store.Audit().Append(callCtx, entry))
+		return entry
+	}
+	credited, plain := appendEntry(&offerer.ID), appendEntry(nil)
+	for _, want := range []struct{ id, initiator uuid.UUID }{{credited.ID, offerer.ID}, {plain.ID, bound.ID}} {
+		var initiatorID, effectiveID uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `SELECT initiator_id,effective_actor_id FROM audit_entry WHERE id=$1`, want.id).Scan(&initiatorID, &effectiveID))
+		require.Equal(t, want.initiator, initiatorID)
+		require.Equal(t, bound.ID, effectiveID)
+	}
+
+	found, err := store.Audit().FindCorrelated(callCtx, subject, category, correlation)
+	require.NoError(t, err)
+	require.Equal(t, credited.ID, found.ID)
+	require.Equal(t, &offerer.ID, found.InitiatorID)
+	require.Equal(t, audit.InitiatorRole("platform_support"), found.InitiatorRole)
+	_, err = store.Audit().FindCorrelated(callCtx, subject, category, uuid.New())
+	require.ErrorIs(t, err, domain.ErrNotFound)
+	_, err = store.Audit().FindCorrelated(callCtx, bound.ID, category, correlation)
+	require.ErrorIs(t, err, domain.ErrNotFound)
 }

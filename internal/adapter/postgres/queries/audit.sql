@@ -42,3 +42,11 @@ FROM credential c
 WHERE c.actor_id = sqlc.arg(actor)::uuid AND c.resource_id = platform_id()
   AND c.role::text = ANY(sqlc.arg(owners)::text[])
   AND (c.expires_at IS NULL OR c.expires_at > now());
+
+-- name: AuditFirstCorrelated :one
+SELECT *
+FROM audit_entry
+WHERE subject_id = sqlc.arg(subject)::uuid AND category = sqlc.arg(category)::text
+  AND correlation_id = sqlc.arg(correlation)::uuid
+ORDER BY created_at, id
+LIMIT 1;

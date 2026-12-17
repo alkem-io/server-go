@@ -383,9 +383,9 @@ Administrative and identity operations append rows to `audit_entry` (`internal/d
 | Column | Content |
 |---|---|
 | `category`, `action` | What happened. Categories are declared in `db/seed/attributes/audit_category.tsv`. |
-| `initiator_id` | The requester of the bound acting pair. |
+| `initiator_id` | The requester of the bound acting pair, unless the writer credits another actor (`audit.Write.Initiator`): the acceptance of an audited organization invitation is credited to the offerer. |
 | `effective_actor_id` | The effective actor of the bound acting pair. |
-| `initiator_role` | `self`, `system`, `service` or `platform_admin`. |
+| `initiator_role` | `self`, `system`, `service`, `platform_admin`, or `platform_<role>` (for example `platform_support`, `platform_users_admin`): the owning platform role that authorised the action, from `audit.Repository.AuthorisingRole`. Empty when the action is on oneself or no owning role is held. |
 | `subject_id` | The entity the entry is about. |
 | `outcome` | For example `requested`, `completed`, `committed`, `failed`, `created`, `linked`, `refused`. |
 | `correlation_id` | Links the outcome of a multi-step operation to its request entry. |
@@ -396,12 +396,15 @@ Categories used by the features on this page:
 | Category | Written by |
 |---|---|
 | `identity_provisioning` | User creation or identity binding at registration |
-| `space`, `organization_administration`, `platform_role_assignment` | Role changes on a space, on an organization or account, and on the platform |
+| `space`, `organization_administration`, `platform_role_assignment` | Role changes on a space, on an organization or account, and on the platform; a platform change refused by an assignment rule writes one `refused` entry with `payload.rejectedRule` |
+| `organization_administration` | Platform Support's membership actions on an organization's requests addressed to an actor (below) |
 | `actor_parked`, `actor_restored` | Parking and restoring an actor |
-| `platform_resource` | Promotion changes, resource transfers, pack and hub deletion by a platform operator |
+| `platform_resource` | Promotion changes, resource transfers, pack and hub deletion by a platform operator; `delete_form_response` / `resource_deleted` when a holder of `content-full-access` or `support` deletes another's form response |
 | `platform_operations` | `ops` commands and reindex requests |
 | `email_change`, `password_change`, `authentication` | Identity operations |
 | `mcp_api_key` | API key minting and revocation |
+
+Membership entries on an organization are named `<verb>_<request kind>` and carry the request id as `correlation_id`, outcome `committed`, and a payload of ids and role names only (`resource`, `request`, `kind`, `roles`, and for an answer `event` and `state`). An invitation sent to an actor under Platform Support writes `send_<kind>` (for example `send_membership_invitation`); an answer given under Platform Support writes the answered event in lower case (`cancel_membership_invitation`, `approve_membership_application`, `reject_membership_application`, …). An acceptance of an invitation whose first correlated entry exists writes `accept_<kind>` credited to that entry's initiator and role, while `effective_actor_id` stays the accepting actor; it writes nothing when that initiator was deleted. E-mail invitations, space requests and actions without an owning platform role write no membership entry.
 
 Operations that also call the identity provider write two entries: one with outcome `requested` before the call, and one with the final outcome that carries the first entry's id as `correlation_id`.
 

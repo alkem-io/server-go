@@ -115,6 +115,41 @@ func (q *Queries) AuditEntryByID(ctx context.Context, id uuid.UUID) (AuditEntry,
 	return i, err
 }
 
+const AuditFirstCorrelated = `-- name: AuditFirstCorrelated :one
+SELECT recorded_tx, id, category, action, initiator_id, initiator_role, effective_actor_id, subject_id, correlation_id, outcome, payload, created_at
+FROM audit_entry
+WHERE subject_id = $1::uuid AND category = $2::text
+  AND correlation_id = $3::uuid
+ORDER BY created_at, id
+LIMIT 1
+`
+
+type AuditFirstCorrelatedParams struct {
+	Subject     uuid.UUID
+	Category    string
+	Correlation uuid.UUID
+}
+
+func (q *Queries) AuditFirstCorrelated(ctx context.Context, arg AuditFirstCorrelatedParams) (AuditEntry, error) {
+	row := q.db.QueryRow(ctx, AuditFirstCorrelated, arg.Subject, arg.Category, arg.Correlation)
+	var i AuditEntry
+	err := row.Scan(
+		&i.RecordedTx,
+		&i.ID,
+		&i.Category,
+		&i.Action,
+		&i.InitiatorID,
+		&i.InitiatorRole,
+		&i.EffectiveActorID,
+		&i.SubjectID,
+		&i.CorrelationID,
+		&i.Outcome,
+		&i.Payload,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const AuditHasOutcome = `-- name: AuditHasOutcome :one
 SELECT EXISTS(SELECT 1 FROM audit_entry WHERE category=$1::text
  AND action=$2::text AND correlation_id=$3::uuid

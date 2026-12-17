@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/audit"
 	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/kind"
 )
@@ -42,6 +43,7 @@ type MembershipTx interface {
 	ValidateApplicationAnswers(json.RawMessage) (json.RawMessage, error)
 	MembershipRoles() MembershipRoleRepository
 	Credentials() credential.Repository
+	Audit() audit.Repository
 	Enqueue(context.Context, []kind.OutboxEvent) error
 	MembershipResource(context.Context, uuid.UUID) (MembershipResource, error)
 	EmailActors(context.Context, []string) (map[string]uuid.UUID, error)
@@ -452,6 +454,9 @@ func sendInvitation(ctx context.Context, tx MembershipTx, res MembershipResource
 		request.Kind, request.Email = "platform_invitation", address.email
 	}
 	if err := createAddressedInvitation(ctx, tx, res, request); err != nil {
+		return uuid.Nil, err
+	}
+	if err := recordInvitation(ctx, tx, res, request); err != nil {
 		return uuid.Nil, err
 	}
 	attribution := map[string]uuid.UUID{"effective": inviter}
