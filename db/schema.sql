@@ -2500,7 +2500,8 @@ CREATE INDEX idx_message_private_state ON message(owner_actor_id,scope_id,kind_i
   WHERE owner_actor_id IS NOT NULL AND state_key IS NOT NULL;
 CREATE INDEX idx_message_room_state ON message(scope_id,kind_id,state_key,origin_server_ts DESC)
   WHERE owner_actor_id IS NULL AND state_key IS NOT NULL;
-CREATE INDEX idx_message_relation ON message(relation_id,origin_server_ts) WHERE relation_id IS NOT NULL;
+-- A message's newest edit, reactions and redactions are read by (relation, kind), newest first.
+CREATE INDEX idx_message_relation ON message(relation_id,relation_kind,origin_server_ts) WHERE relation_id IS NOT NULL;
 CREATE INDEX idx_message_root ON message(reply_root_id,origin_server_ts) WHERE reply_root_id IS NOT NULL;
 CREATE INDEX idx_message_sender ON message(sender_id) WHERE sender_id IS NOT NULL;
 CREATE INDEX idx_message_actor_refs ON message USING gin ((payload#>'{refs,actors}') jsonb_path_ops);

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	deploymentconfig "github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/testkit"
@@ -87,4 +88,45 @@ func TestConversationContextFindsTheNewestEditByKey(t *testing.T) {
 	replacement, _ = read()
 	require.NotNil(t, replacement)
 	require.Equal(t, older, replacement.ID, "a redacted newest edit falls back to the previous one")
+}
+
+// The newest-edit lookup reads the event's edits through the relation index led by (relation, kind), so the reactions of
+// the same event, newer than the edit or not, are never visited.
+func TestNewestEditLookupNeverVisitsTheEventsReactions(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
+	room, author, member := modelRoom(t, pool)
+	ctx := conversationCreateActor(t.Context(), member)
+	body := `{"body":"x","refs":{"actors":[],"subjects":[]}}`
+	root, err := writeModelMessage(pool, modelMessageWrite{actor: author, scope: room, kind: "text", txn: uuid.NewString(), body: body})
+	require.NoError(t, err)
+	replace := "replace"
+	edit, err := writeModelMessage(pool, modelMessageWrite{actor: author, scope: room, kind: "replace", txn: uuid.NewString(), body: body,
+		target: &root, relation: &replace})
+	require.NoError(t, err)
+	require.NoError(t, pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `SET LOCAL session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,relation_id,relation_kind,payload)
+ SELECT $1,(SELECT max(origin_server_ts) FROM message WHERE scope_id=$1)+n,t.id,$2,$3,'reaction',jsonb_build_object('key','k'||n,'refs','{"actors":[],"subjects":[]}'::jsonb)
+ FROM attribute_type t CROSS JOIN generate_series(1,300) n WHERE t.namespace='native' AND t.kind='message' AND t.name='reaction'`, room, author, root)
+		return err
+	}))
+	_, err = pool.Exec(t.Context(), `ANALYZE message`)
+	require.NoError(t, err)
+	require.NoError(t, store.WithReadTransactionOptions(ctx, pgx.TxOptions{}, func(ctx context.Context, b *BoundStore) error {
+		// the key is what finds the edit, not the planner's choice for a table this small
+		_, err := b.db.Exec(ctx, `SET LOCAL enable_seqscan=off; SET LOCAL enable_bitmapscan=off`)
+		require.NoError(t, err)
+		found, err := b.q.NativeSyncLatestEdit(ctx, sqlc.NativeSyncLatestEditParams{RoomID: room, EventID: root})
+		require.NoError(t, err)
+		require.Equal(t, edit, found)
+		var fetched int64
+		require.NoError(t, b.db.QueryRow(ctx, `SELECT COALESCE(sum(idx_tup_fetch+seq_tup_read),0)::bigint FROM pg_stat_xact_user_tables
+ WHERE relname='message'`).Scan(&fetched))
+		require.LessOrEqual(t, fetched, int64(6), "the edit and its redaction probes, never the 300 reactions")
+		return nil
+	}))
 }
