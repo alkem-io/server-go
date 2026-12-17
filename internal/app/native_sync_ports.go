@@ -183,6 +183,7 @@ type MatrixPresence struct {
 type ConversationSyncPage struct {
 	Next        ConversationSnapshot
 	Preferences map[string]json.RawMessage
+	MutedRooms  []uuid.UUID
 	Rooms       []ConversationSyncRoom
 	RoomFacts   *SyncRoomFacts
 	Left        []MessageRecord

@@ -47,16 +47,23 @@ type conversationCursor struct {
 	PreferencesHash string `json:"preferences_hash,omitempty"`
 }
 
-func preferencesHash(preferences map[string]json.RawMessage) string {
-	if len(preferences) == 0 {
+func preferencesHash(page app.ConversationSyncPage) string {
+	if len(page.Preferences) == 0 && page.MutedRooms == nil {
 		return ""
 	}
 	h := sha256.New()
-	for _, name := range slices.Sorted(maps.Keys(preferences)) {
+	if page.MutedRooms != nil {
+		// Existing sessions need the default rules even when no rooms are muted.
+		_, _ = h.Write([]byte("m.push_rules.v1\x00"))
+	}
+	for _, name := range slices.Sorted(maps.Keys(page.Preferences)) {
 		_, _ = h.Write([]byte(name))
 		_, _ = h.Write([]byte{0})
-		_, _ = h.Write(preferences[name])
+		_, _ = h.Write(page.Preferences[name])
 		_, _ = h.Write([]byte{0})
+	}
+	for _, room := range page.MutedRooms {
+		_, _ = h.Write(room[:])
 	}
 	return b64.EncodeToString(h.Sum(nil))
 }
@@ -75,6 +82,7 @@ func (s *SyncRoutes) ConversationStrictRoutes(reader ConversationReader, wakes a
 		}
 		if s.RoomTags != nil {
 			s.roomTagRoutes(r)
+			s.pushRuleRoutes(r)
 		}
 		r.Post("/v3/user/{userId}/filter", s.createFilter)
 		r.Get("/v3/user/{userId}/filter/{filterId}", s.getFilter)
@@ -176,7 +184,7 @@ func (c *conversationRoutes) sync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reset := token != "" && !page.Next.SameCluster(req.Since)
-	c.writeSync(w, r, sess, page, roomScope, reset, delivery, position.PresenceHash)
+	c.writeSync(w, r, sess, page, roomScope, reset, delivery, position)
 }
 
 // joinedRooms answers the rooms a full sync shows as joined: it reads them through the sync's own room read and room
@@ -244,7 +252,7 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 		if err != nil || wait == 0 || !page.Next.SameCluster(req.Since) || len(page.Left) != 0 || slices.ContainsFunc(page.Rooms, hasConversationEvents) {
 			return page, err
 		}
-		if presenceHash(page.RoomFacts) != prior.PresenceHash || preferencesHash(page.Preferences) != prior.PreferencesHash {
+		if presenceHash(page.RoomFacts) != prior.PresenceHash || preferencesHash(page) != prior.PreferencesHash {
 			return page, nil
 		}
 		changed, err := c.hasClassicChanges(sess.ActorID, page, delivery)
@@ -283,7 +291,7 @@ func (c *conversationRoutes) hasClassicChanges(actor uuid.UUID, page app.Convers
 }
 
 func (c *conversationRoutes) writeSync(w http.ResponseWriter, r *http.Request, session Session,
-	page app.ConversationSyncPage, roomScope string, reset bool, delivery *syncDelivery, priorPresence string,
+	page app.ConversationSyncPage, roomScope string, reset bool, delivery *syncDelivery, prior conversationCursor,
 ) {
 	join := make(map[string]any, len(page.Rooms))
 	refresh := reset || r.URL.Query().Get("full_state") == "true"
@@ -302,7 +310,7 @@ func (c *conversationRoutes) writeSync(w http.ResponseWriter, r *http.Request, s
 			join[c.IDs.Room(room.ID)] = body
 		}
 	}
-	account, err := c.syncAccountData(session.DeviceID, page)
+	account, err := c.syncAccountData(session, page, refresh || preferencesHash(page) != prior.PreferencesHash)
 	if err != nil {
 		c.fail(w, "render recent emoji", err)
 		return
@@ -316,10 +324,10 @@ func (c *conversationRoutes) writeSync(w http.ResponseWriter, r *http.Request, s
 		c.appendRevokedRooms(leave, session, delivery.lostRooms())
 	}
 	version := presenceHash(page.RoomFacts)
-	events := c.presenceEvents(page.RoomFacts, refresh || version != priorPresence)
+	events := c.presenceEvents(page.RoomFacts, refresh || version != prior.PresenceHash)
 	next, err := delivery.seal(r.Context(), c.Tokens, tokenConversationSnapshot,
 		conversationCursor{ConversationSnapshot: page.Next, RoomScope: roomScope, PresenceHash: version,
-			PreferencesHash: preferencesHash(page.Preferences)})
+			PreferencesHash: preferencesHash(page)})
 	if err != nil {
 		c.fail(w, "seal conversation snapshot", err)
 		return
@@ -333,11 +341,18 @@ func (c *conversationRoutes) writeSync(w http.ResponseWriter, r *http.Request, s
 	WriteJSON(w, http.StatusOK, classicBody(next, join, leave, account, events))
 }
 
-func (c *conversationRoutes) syncAccountData(device string, page app.ConversationSyncPage) ([]any, error) {
+func (c *conversationRoutes) syncAccountData(session Session, page app.ConversationSyncPage, changed bool) ([]any, error) {
 	account := []any{map[string]any{"type": directAccountDataType, "content": c.directRooms(page.Rooms)}}
+	if page.MutedRooms != nil && changed {
+		rules, err := c.IDs.pushRules(session.ActorID, page.MutedRooms)
+		if err != nil {
+			return nil, err
+		}
+		account = append(account, map[string]any{"type": pushRulesType, "content": rules})
+	}
 	for _, binding := range preferenceBindings {
 		if content, present := page.Preferences[binding.name]; present {
-			typ := binding.wireType(device)
+			typ := binding.wireType(session.DeviceID)
 			account = append(account, map[string]any{"type": typ, "content": content})
 			if binding.name == "recent_emoji" {
 				alias, err := recentEmojiTupleContent(content)

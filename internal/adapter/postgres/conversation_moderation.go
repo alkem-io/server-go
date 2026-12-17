@@ -138,6 +138,9 @@ func (s *BoundStore) removeConversationParticipant(ctx context.Context, in app.C
 	if err := s.q.ConversationMembershipChanged(ctx, in.Room); err != nil {
 		return err
 	}
+	if err := s.clearConversationMute(ctx, in.Room, in.Target); err != nil {
+		return err
+	}
 	return s.recordConversationMembership(ctx, in.Room, in.Target, membership)
 }
 

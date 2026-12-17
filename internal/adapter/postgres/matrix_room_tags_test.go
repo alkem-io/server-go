@@ -35,7 +35,7 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 	tokens, err := matrixclient.NewSyncTokens(make([]byte, 32))
 	require.NoError(t, err)
 	routes := &matrixclient.SyncRoutes{Envelopes: matrixclient.Envelopes{IDs: ids}, Tokens: tokens,
-		Logger: zap.NewNop(), MaxRequestBytes: 65536, RoomTags: store, Deliveries: store}
+		Logger: zap.NewNop(), MaxRequestBytes: 65536, RoomTags: store, Preferences: store, Deliveries: store}
 	router := chi.NewRouter()
 	router.Route("/_matrix/client", func(r chi.Router) {
 		routes.ConversationStrictRoutes(store, nil)(r)
@@ -79,14 +79,68 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 		Pos        string `json:"pos"`
 		Lists      map[string]struct{ Count int }
 		Extensions struct {
-			AccountData struct{ Rooms map[string][]json.RawMessage } `json:"account_data"`
+			AccountData struct {
+				Rooms  map[string][]json.RawMessage
+				Global []json.RawMessage
+			} `json:"account_data"`
 		}
 	}
+	roomID := ids.Room(room)
+	rulePath := "/v3/pushrules/global/override/" + url.PathEscape(roomID)
+	readRule := func() string {
+		t.Helper()
+		var rules struct {
+			Global struct{ Override []json.RawMessage }
+		}
+		raw := request(writer, http.MethodGet, "/v3/pushrules/", "", http.StatusOK)
+		require.NoError(t, json.Unmarshal(raw, &rules))
+		for _, rule := range rules.Global.Override {
+			if strings.Contains(string(rule), fmt.Sprintf(`"rule_id":%q`, roomID)) {
+				return string(rule)
+			}
+		}
+		return ""
+	}
+	elementWeb := fmt.Sprintf(`{"actions":["dont_notify"],"conditions":[{"kind":"event_match","key":"room_id","pattern":%q}]}`, roomID)
+	elementX := strings.Replace(elementWeb, `"dont_notify"`, "", 1)
+	request(outsider, http.MethodPut, rulePath, elementWeb, http.StatusForbidden)
+	request(writer, http.MethodPut, rulePath, strings.Replace(elementWeb, "dont_notify", "notify", 1), http.StatusMethodNotAllowed)
+	request(writer, http.MethodPut, "/v3/pushrules/global/room/"+url.PathEscape(roomID), `{"actions":[]}`, http.StatusMethodNotAllowed)
+	request(writer, http.MethodDelete, "/v3/pushrules/global/room/"+url.PathEscape(roomID), "", http.StatusMethodNotAllowed)
+	request(writer, http.MethodDelete, "/v3/pushrules/global/override/.m.rule.master", "", http.StatusMethodNotAllowed)
+	request(writer, http.MethodPut, rulePath+"/enabled", `{"enabled":false}`, http.StatusMethodNotAllowed)
+	request(writer, http.MethodPut, rulePath+"/actions", `{"actions":["notify"]}`, http.StatusMethodNotAllowed)
+	request(writer, http.MethodGet, rulePath, "", http.StatusMethodNotAllowed)
+	request(writer, http.MethodPut, rulePath, elementWeb, http.StatusOK)
+	rule := fmt.Sprintf(`{"rule_id":%q,"default":false,"enabled":true,"actions":[],"conditions":[{"kind":"event_match","key":"room_id","pattern":%q}]}`, roomID, roomID)
+	require.JSONEq(t, rule, readRule())
+	require.Contains(t, string(request(writer, http.MethodGet, "/v3/pushrules/", "", http.StatusOK)), `".m.rule.room_one_to_one"`)
+	require.NotContains(t, string(request(peer, http.MethodGet, "/v3/pushrules/", "", http.StatusOK)), roomID)
+	require.Contains(t, string(request(writer, http.MethodGet, authorTags, "", http.StatusOK)), app.MatrixMutedTag)
+	var classicPos struct {
+		NextBatch string `json:"next_batch"`
+	}
+	require.NoError(t, json.Unmarshal(classic, &classicPos))
+	classic = request(writer, http.MethodGet, "/v3/sync?since="+url.QueryEscape(classicPos.NextBatch), "", http.StatusOK)
+	require.Contains(t, string(classic), `"type":"m.push_rules"`)
+	require.Contains(t, string(classic), `"rule_id":"`+roomID+`"`)
 	var initial slidingTagsReply
 	require.NoError(t, json.Unmarshal(request(writer, http.MethodPost, sliding, body, http.StatusOK), &initial))
 	require.Equal(t, 1, initial.Lists["fav"].Count)
 	require.Len(t, initial.Extensions.AccountData.Rooms[ids.Room(room)], 1)
 
+	global, err := json.Marshal(initial.Extensions.AccountData.Global)
+	require.NoError(t, err)
+	require.Contains(t, string(global), `"rule_id":"`+roomID+`"`)
+	request(writer, http.MethodDelete, rulePath, "", http.StatusOK)
+	request(writer, http.MethodDelete, rulePath, "", http.StatusNotFound)
+	require.Empty(t, readRule())
+	request(writer, http.MethodPut, rulePath, elementX, http.StatusOK)
+	require.JSONEq(t, rule, readRule())
+	request(writer, http.MethodDelete, rulePath, "", http.StatusOK)
+	request(writer, http.MethodPut, authorTags+"/"+app.MatrixMutedTag, "{}", http.StatusOK)
+	require.JSONEq(t, rule, readRule())
+	request(writer, http.MethodDelete, rulePath, "", http.StatusOK)
 	request(writer, http.MethodDelete, authorTags+"/m.favourite", "", http.StatusOK)
 	request(writer, http.MethodDelete, authorTags+"/u.project", "", http.StatusOK)
 	var next slidingTagsReply
