@@ -595,9 +595,11 @@ func TestActorLifecycleRetainsOrganizationVerification(t *testing.T) {
 			}
 			return err
 		}))
+	// Its kind declares no kept mode, so no mode change reaches it: the Users Admin cannot scrub it.
+	require.Equal(t, []string{"VALIDATION"}, f.call(t, f.admin, `mutation($id:UUID!){parkActor(id:$id,mode:SCRUB){id}}`, vars, &result))
 	var verifier uuid.UUID
 	var recordedName string
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT verified_by,retained->>'legal_name' FROM parked_actor WHERE id=$1`, organization).
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT verified_by,retained->>'legal_name' FROM parked_actor WHERE id=$1 AND mode='kept'`, organization).
 		Scan(&verifier, &recordedName))
 	require.Equal(t, f.member, verifier)
 	require.Equal(t, "Verification fixture", recordedName)
