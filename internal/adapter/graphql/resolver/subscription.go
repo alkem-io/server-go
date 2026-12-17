@@ -39,7 +39,7 @@ func (r *subscriptionResolver) ActivityCreated(ctx context.Context, scope uuid.U
 		if err := json.Unmarshal(payload, &created); err != nil || created.Kind != "activity" {
 			return nil, false, err
 		}
-		page, err := r.Svc.ActivityRead.Page(ctx, app.ActivityQuery{Space: &scope, RequireSpaceRead: true, Types: types, MessageText: messageText}, selection, 1, nil)
+		page, err := r.Svc.ActivityRead.Page(ctx, app.ActivityQuery{Space: &scope, SpaceRead: true, Types: types, MessageText: messageText}, selection, 1, nil)
 		if err != nil || len(page.Rows) == 0 || page.Rows[0].ID == last {
 			return nil, false, err
 		}
@@ -94,8 +94,7 @@ func (r *subscriptionResolver) posts(ctx context.Context, target uuid.UUID, foll
 		if err != nil || id == uuid.Nil {
 			return nil, false, err
 		}
-		filter := app.PostFilter{ID: &id, Parent: &target, Order: "MANUAL"}
-		pushed, err := (&queryResolver{r.Resolver}).readPost(ctx, filter, fields.PostSelections, selectedPostReadFields(ctx, false))
+		pushed, err := (&queryResolver{r.Resolver}).readPost(ctx, id, &target, fields.PostSelections, selectedPostReadFields(ctx, false))
 		if errors.Is(err, domain.ErrForbidden) {
 			return nil, false, nil
 		}

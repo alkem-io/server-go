@@ -29,17 +29,17 @@ type ActivityRow struct {
 }
 
 type ActivityQuery struct {
-	RequireSpaceRead bool
-	Space            *uuid.UUID
-	Mine             *bool
-	Roles            []string
-	Types            []string
-	ExcludeTypes     []string
-	AfterCreated     *time.Time
-	AfterRow         *int64
-	Limit            int32
-	MessageText      bool
-	Total            bool // count the cursor-free readable filtered rows in the same statement
+	Space        *uuid.UUID
+	Mine         *bool
+	Roles        []string
+	Types        []string
+	ExcludeTypes []string
+	AfterCreated *time.Time
+	AfterRow     *int64
+	Limit        int32
+	MessageText  bool
+	Total        bool // count the cursor-free readable filtered rows in the same statement
+	SpaceRead    bool // require READ on Space itself in the same statement
 }
 
 type ActivityItem struct {

@@ -106,20 +106,15 @@ WITH RECURSIVE roots AS (
     UNION SELECT $3::uuid WHERE $11::boolean
    ) s
  ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
-), scope_gate AS MATERIALIZED (
- SELECT NOT $11::boolean OR EXISTS(
-  SELECT FROM readable WHERE id=$3::uuid
- ) AS allowed
 ), total AS (
  SELECT count(*) AS n FROM filtered f JOIN readable scope ON scope.id=f.scope_id JOIN readable subject ON subject.id=f.subject_id
- WHERE (SELECT allowed FROM scope_gate)
 ), page AS (
  -- only the page rows are read from the table, by their own scope, time and row keys within the months they lie in. Every
  -- index that can serve this read is bound to those keys; the primary key, the one index led by time, by its time and row
  -- pair. row_id is the table's identity, so the key arrays name only the candidates. Read in the scope index's order under
  -- a run-time limit (NULL: none), as the total, so a month of a few rows is read through its keys too, never whole.
  SELECT a.created_at,a.row_id,a.subject_id,a.scope_id,a.id,a.type,a.actor_id,a.payload FROM activity a
- WHERE (SELECT allowed FROM scope_gate)
+ WHERE (NOT $11::boolean OR EXISTS(SELECT FROM readable WHERE id=$3::uuid))
   AND a.scope_id=ANY(ARRAY(SELECT scope_id FROM candidates)) AND a.visibility
   AND a.created_at>=(SELECT min(created_at) FROM candidates) AND a.created_at<=(SELECT max(created_at) FROM candidates)
   AND a.created_at=ANY(ARRAY(SELECT created_at FROM candidates)) AND a.row_id=ANY(ARRAY(SELECT row_id FROM candidates))
