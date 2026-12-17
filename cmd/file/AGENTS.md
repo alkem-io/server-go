@@ -32,8 +32,8 @@ Read the root [AGENTS.md](../../AGENTS.md) first; its rules apply here. This pag
 - **Authorization is asked of Core.** File takes the gateway actor's file verdict from Core at
   `POST /internal/authz/file`. The trusted internal WOPI token route (`/internal/wopi/token`)
   issues a token with the actor and editor mode supplied by Core at open. Saves require a valid write
-  token. Access-change events recheck live tokens through Core's batch verdict. Renames ask
-  `POST /internal/authz/entity` for `UPDATE` on the document.
+  token. Access-change events recheck live tokens through Core's batch verdict. Renames require
+  `UPDATE` on the document, checked via `POST /internal/authz/entity`.
 - **`openapi.yaml` files are generated**, not written: the `openapi` target of a sub-service's `Makefile` runs
   `apispec` over its routes and handler code, tuned by the `apispec.yaml` beside it. The request and
   response types define the schemas, whichever file declares them. After a change to a route, a handler, one

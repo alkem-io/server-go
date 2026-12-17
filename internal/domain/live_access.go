@@ -40,5 +40,5 @@ type LiveAccessVerdict struct {
 }
 
 func (l LiveAccessLevel) Loses(write bool) bool {
-	return l == AccessNone || l == AccessRead && write
+	return l != AccessUnchanged && l != AccessEdit && (l != AccessRead || write)
 }

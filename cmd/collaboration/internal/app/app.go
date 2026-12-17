@@ -290,6 +290,8 @@ func startLifecycle(ctx context.Context, cfg *config.Config, manager *service.Ma
 		}
 	})
 	stop, err := broker.ConsumeKind(ctx, "document.deleted.v1", "", func(ctx context.Context, event nats.Envelope) error {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
 		return manager.CloseDeleted(ctx, model.DocumentID(event.AggregateID.String()))
 	})
 	if err != nil {

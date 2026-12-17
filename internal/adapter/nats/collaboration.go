@@ -76,15 +76,7 @@ func (c *Client) ConsumeKind(ctx context.Context, kind, durable string, handle f
 			} else {
 				trace := logging.ParseCorrelation(msg.Headers().Values(logging.CorrelationHeader))
 				delivery := app.WithRequestLogger(context.WithValue(ctx, logging.CorrelationKey{}, trace), c.logger)
-				var handleErr error
-				if kind == "document.deleted.v1" {
-					attempt, cancel := context.WithTimeout(delivery, 5*time.Second)
-					handleErr = handle(attempt, event)
-					cancel()
-				} else {
-					handleErr = handle(delivery, event)
-				}
-				if handleErr != nil {
+				if handleErr := handle(delivery, event); handleErr != nil {
 					logging.Logger(delivery).Warn("handle "+kind, zap.Stringer("entityId", event.AggregateID), zap.Error(handleErr))
 					_ = msg.NakWithDelay(time.Second)
 					retry = true

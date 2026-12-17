@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
 // RecheckWOPITokens invalidates only the token IDs in this snapshot.
@@ -25,6 +26,7 @@ func (s *Store) RecheckWOPITokens(ctx context.Context, scope domain.AccessScope,
 	pairs := map[domain.LiveAccessPair]struct{}{}
 	candidates := tokens[:0]
 	for _, token := range tokens {
+		token.ActorID = entity.ActorOrAnonymous(token.ActorID)
 		if !scope.MatchesActor(token.ActorID) {
 			continue
 		}

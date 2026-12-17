@@ -55,11 +55,9 @@ type Auth interface {
 	Authenticate(ctx context.Context, actorIDCredential string) (model.Identity, error)
 }
 
-// AuthZ evaluates per-document authorization for an authenticated identity via
-// the authorization-evaluation-service (h2c HTTP/2 POST /internal/auth/evaluate,
-// or NATS). It is evaluated ONCE per WebSocket
-// session, before the room is materialized, and holds until that socket closes. The 'open' adapter
-// grants everything, for tests and local development only.
+// AuthZ checks document access before a WebSocket joins the room.
+// An access recheck can end the session. The 'open' adapter grants everything
+// for tests and local development.
 type AuthZ interface {
 	// Evaluate decides whether the identity holds the privilege on the
 	// document. A non-nil error means the question could not be answered;
