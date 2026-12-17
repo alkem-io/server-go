@@ -91,8 +91,7 @@ func (s *SecondFactorResetService) Reset(ctx context.Context, subject uuid.UUID,
 		terminal.Payload, _ = json.Marshal(outcome)
 		auditErr := s.Repository.WithIdentityWrite(record, subject, func(ctx context.Context, tx IdentityProjectionTx) error {
 			if step == "hydra_sessions" { // the Kratos reset is done, so earlier platform sign-ins end with it
-				// no binding left (the account was parked meanwhile) leaves nothing to cut, and the failure is still audited
-				if _, err := tx.CutoffPlatformSessions(ctx, outcome.IdentityID); err != nil && !errors.Is(err, domain.ErrNotFound) {
+				if err := endSignInsAndAnnounce(ctx, tx, subject, outcome.IdentityID); err != nil {
 					return err
 				}
 			}
@@ -161,10 +160,28 @@ func (s *SecondFactorResetService) completeReset(ctx context.Context, terminal *
 		if err := tx.Audit().Append(ctx, terminal); err != nil {
 			return err
 		}
-		event, err := identityProjectionFact(IdentityProjection{ActorID: *terminal.SubjectID}, "identity.second_factor_changed.v1", confirmedAt, nil)
-		if err != nil {
-			return err
-		}
-		return tx.Enqueue(ctx, []kind.OutboxEvent{event})
+		return announceFactorChange(ctx, tx, *terminal.SubjectID, confirmedAt)
 	})
+}
+
+// endSignInsAndAnnounce ends earlier platform sign-ins and tells the person. No binding left (the account was parked
+// meanwhile) leaves nothing to cut, and the failure is still audited.
+func endSignInsAndAnnounce(ctx context.Context, tx IdentityProjectionTx, subject, identityID uuid.UUID) error {
+	confirmedAt, err := tx.CutoffPlatformSessions(ctx, identityID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return announceFactorChange(ctx, tx, subject, confirmedAt)
+}
+
+// announceFactorChange tells the person their second factors changed.
+func announceFactorChange(ctx context.Context, tx IdentityProjectionTx, subject uuid.UUID, confirmedAt time.Time) error {
+	event, err := identityProjectionFact(IdentityProjection{ActorID: subject}, "identity.second_factor_changed.v1", confirmedAt, nil)
+	if err != nil {
+		return err
+	}
+	return tx.Enqueue(ctx, []kind.OutboxEvent{event})
 }

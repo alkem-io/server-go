@@ -220,11 +220,14 @@ func TestSupportFactorResetRecordsTheProviderSequenceAndOneCompletion(t *testing
 			require.Error(t, err)
 			// after a Hydra failure the Kratos reset stands: earlier platform sign-ins end in the failure audit's transaction
 			if failedStep == "hydra_sessions" {
-				require.Equal(t, []string{"cutoff", string(audit.OutcomeFailed)}, f.order[len(f.order)-2:])
+				require.Equal(t, []string{"cutoff", "notice", string(audit.OutcomeFailed)}, f.order[len(f.order)-3:])
+				require.Len(t, f.facts, 1)
+				require.Equal(t, "identity.second_factor_changed.v1", f.facts[0].Kind)
+				require.Equal(t, f.subject, f.facts[0].AggregateID)
 			} else {
 				require.NotContains(t, f.order, "cutoff")
+				require.Empty(t, f.facts)
 			}
-			require.Empty(t, f.facts)
 			require.Len(t, f.audits, 2)
 			failure := f.audits[1]
 			require.Equal(t, f.role, failure.InitiatorRole)
