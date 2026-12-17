@@ -23,6 +23,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
 // organizationProfileRelations is client-web's NativeOrganizationProfile (OrganizationProfile.v2.graphql) as
@@ -521,6 +522,17 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 		require.EqualValues(t, 1, relations, shape)
 		require.Equal(t, 3, answer.Extensions.SQL, shape)
 	}
+	// the signed-out skip of the account privilege holds only while no rule gives the anonymous actor READ_ACTOR_ACCOUNT
+	anonymous := app.WithActor(ctx, app.ActorContext{Requester: entity.AnonymousActorID, Effective: entity.AnonymousActorID, Anonymous: true})
+	for _, profile := range []uuid.UUID{f.org, f.subject, f.operator} {
+		allowed, err := f.store.Credentials().HasPrivilege(anonymous, entity.AnonymousActorID, profile, "READ_ACTOR_ACCOUNT")
+		require.NoError(t, err)
+		require.False(t, allowed, "the anonymous actor reads no account")
+	}
+	admin := app.WithActor(ctx, app.ActorContext{Requester: f.admin, Effective: f.admin})
+	allowed, err := f.store.Credentials().HasPrivilege(admin, f.admin, f.org, "READ_ACTOR_ACCOUNT")
+	require.NoError(t, err)
+	require.True(t, allowed, "the privilege exists and the organization's admin holds it")
 	for _, viewer := range []struct {
 		name string
 		id   *uuid.UUID
