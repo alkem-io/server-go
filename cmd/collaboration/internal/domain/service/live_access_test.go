@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -55,9 +56,9 @@ func TestReauthorizeIncludesPendingMembersAndSkipsUnrelatedActors(t *testing.T) 
 	require.True(t, told, "the pending member receives the session end before closing")
 }
 
-func TestReauthorizeFinishesTheOtherRoomsAndReturnsAnErrorForASilentOne(t *testing.T) {
+func TestReauthorizeFinishesTheOtherRoomsAndReturnsAnErrorForSilentOnes(t *testing.T) {
 	previous := roomAnswerTimeout
-	roomAnswerTimeout = 50 * time.Millisecond
+	roomAnswerTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { roomAnswerTimeout = previous })
 	cfg := fastConfig()
 	cfg.SaveDebounce = time.Hour
@@ -65,7 +66,7 @@ func TestReauthorizeFinishesTheOtherRoomsAndReturnsAnErrorForASilentOne(t *testi
 	t.Cleanup(mgr.Close)
 	ctx := t.Context()
 	actor := uuid.New()
-	stuckDoc, otherDoc := uuid.New(), uuid.New()
+	stuckDocs, otherDoc := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}, uuid.New()
 	mgr.deps.LiveAccess = func(_ context.Context, req domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
 		levels := map[domain.LiveAccessPair]domain.LiveAccessLevel{}
 		for _, pair := range req.Pairs {
@@ -74,7 +75,7 @@ func TestReauthorizeFinishesTheOtherRoomsAndReturnsAnErrorForASilentOne(t *testi
 		return levels, nil
 	}
 	clients := map[uuid.UUID]*fakeClient{}
-	for _, document := range []uuid.UUID{stuckDoc, otherDoc} {
+	for _, document := range append(slices.Clone(stuckDocs), otherDoc) {
 		id := model.DocumentID(document.String())
 		require.NoError(t, mgr.PreRegister(ctx, model.Metadata{ID: id, ContentType: model.ContentTypeMemo, Migrated: true}))
 		client := newFakeClientWithIdentity(t, actor.String())
@@ -82,10 +83,14 @@ func TestReauthorizeFinishesTheOtherRoomsAndReturnsAnErrorForASilentOne(t *testi
 		require.NoError(t, err)
 		clients[document] = client
 	}
-	// The room's loop is busy for far longer than the pass waits for it.
-	require.True(t, mgr.rooms[model.DocumentID(stuckDoc.String())].enqueue(command{kind: cmdRun, done2: make(chan error, 1), run: func(*Room, func()) { time.Sleep(10 * roomAnswerTimeout) }}))
+	// These rooms' loops are busy for longer than the pass waits for them.
+	for _, document := range stuckDocs {
+		require.True(t, mgr.rooms[model.DocumentID(document.String())].enqueue(command{kind: cmdRun, done2: make(chan error, 1), run: func(*Room, func()) { time.Sleep(3 * roomAnswerTimeout) }}))
+	}
 
-	require.Error(t, mgr.Reauthorize(ctx, domain.AccessScope{Kind: "actor", ID: actor}), "the silent room's fact comes back")
+	start := time.Now()
+	require.Error(t, mgr.Reauthorize(ctx, domain.AccessScope{Kind: "actor", ID: actor}), "the silent rooms' fact comes back")
+	require.Less(t, time.Since(start), 2*roomAnswerTimeout, "silent rooms are waited for together, not one after another")
 	end, _ := clients[otherDoc].sessionEnd()
 	require.NotNil(t, end, "the room that answered still ends its revoked session")
 	require.Equal(t, model.CodeForbidden, end.Code)
