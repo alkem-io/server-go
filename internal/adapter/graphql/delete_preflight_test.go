@@ -157,7 +157,7 @@ func TestDeletePreflightOverHTTP(t *testing.T) {
 			f.account, "dp-hub-"+uuid.NewString()[:8], core, "dphub"+uuid.NewString()[:6]).Scan(&hub))
 		_, err = creation.CreateInnovationPack(bound, f.account, core, app.NewPack{Profile: app.CreationProfile{Name: "Hosted pack"}, DiscoveryScope: "public"})
 		require.NoError(t, err)
-		result := ask(usersAdmin, f.org)
+		result := ask(owner, f.org) // an organization is preflighted by its deleters, not the Users Admin
 		counts := blockers(t, result)
 		require.GreaterOrEqual(t, counts["HOSTED/space"], 1)
 		require.Equal(t, 1, counts["HOSTED/virtual_contributor"])
