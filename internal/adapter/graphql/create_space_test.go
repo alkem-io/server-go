@@ -339,8 +339,8 @@ func TestCreateSubspaceUsesDefaultSidebarWhenTemplateOmitsIt(t *testing.T) {
 	_, err = f.pool.Exec(t.Context(), `UPDATE space s SET settings=settings||'{"subspace_sidebar":["events"]}'
  FROM entity e WHERE e.id=s.id AND e.parent_id=$1`, template)
 	require.NoError(t, err)
-	shared, firstPhase = create("With a template-wide sidebar", &template)
-	require.Equal(t, []string{"events"}, shared)
+	shared, firstPhase = create("With a template-wide sidebar left over", &template)
+	require.Equal(t, generic, shared)
 	require.Equal(t, generic, firstPhase)
 }
 

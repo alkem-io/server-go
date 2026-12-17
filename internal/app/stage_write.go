@@ -52,7 +52,7 @@ func (p *stageChoicePatch) write(ctx context.Context, repo StageWriteRepository,
 		return err
 	}
 	if p.order != nil {
-		if err := repo.ReorderChoices(ctx, set.ID, p.order); err != nil {
+		if err := repo.ReorderChoices(ctx, set.ID, p.order, nil); err != nil {
 			return err
 		}
 		if set.Current == nil {
@@ -102,9 +102,9 @@ type StageWriteRepository interface {
 	InsertChoice(ctx context.Context, set uuid.UUID, choice ChoiceWriteValue) error
 	UpdateChoice(ctx context.Context, choice ChoiceWriteValue) error
 	VacateChoiceValues(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error
-	PatchStage(ctx context.Context, id uuid.UUID, name, description *string, settings json.RawMessage, clearSidebar bool) error
+	PatchStage(ctx context.Context, id uuid.UUID, name, description *string, settings json.RawMessage) error
 	DeleteChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error
-	ReorderChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error
+	ReorderChoices(ctx context.Context, set uuid.UUID, ids, sidebarSources []uuid.UUID) error
 	Reflow(ctx context.Context, source, destination uuid.UUID) ([]uuid.UUID, error)
 	SetCurrent(ctx context.Context, space, stage uuid.UUID) error
 	Touch(ctx context.Context, ids ...uuid.UUID) error
@@ -204,15 +204,21 @@ func (s *PostService) UpsertStage(ctx context.Context, owner uuid.UUID, in Stage
 		if err != nil {
 			return err
 		}
-		stage.Settings, err = s.stageSettings(ctx, tx, set, previous, in.Settings, in.ID != nil)
+		updatesDisplayedSidebar := set.Subspace && (len(stages) == 0 || stages[0].ID == stage.ID)
+		stage.Settings, err = s.stageSettings(previous, in.Settings, in.ID != nil)
 		if err != nil {
 			return err
 		}
 		if in.ID == nil {
-			return r.InsertChoice(ctx, set.ID, stage)
+			err = r.InsertChoice(ctx, set.ID, stage)
+		} else {
+			err = r.PatchStage(ctx, stage.ID, in.Name, in.Description, stage.Settings)
 		}
 		_, hasSidebar := in.Settings["sidebar"]
-		return r.PatchStage(ctx, stage.ID, in.Name, in.Description, stage.Settings, set.Subspace && hasSidebar)
+		if err == nil && updatesDisplayedSidebar && (in.ID == nil || hasSidebar) {
+			return writeStageSidebar(ctx, tx, set.Owner, stage.Settings)
+		}
+		return err
 	})
 	return err
 }
@@ -260,7 +266,7 @@ func stageWriteValue(schemas *kind.Schemas, set StageWriteSet, stages []ChoiceWr
 	return stage, previous, nil
 }
 
-func (s *PostService) stageSettings(ctx context.Context, tx Transaction, set StageWriteSet, previous, patch map[string]any, partial bool) (json.RawMessage, error) {
+func (s *PostService) stageSettings(previous, patch map[string]any, partial bool) (json.RawMessage, error) {
 	changed := make(map[string]any, len(patch))
 	for key, value := range patch {
 		switch {
@@ -270,15 +276,6 @@ func (s *PostService) stageSettings(ctx context.Context, tx Transaction, set Sta
 			if !ok || protected != wasProtected {
 				return nil, invalidCarrier("stage protection is system-owned", domain.ErrInvalid)
 			}
-		case key == "sidebar" && set.Subspace:
-			sidebar, err := json.Marshal(value)
-			if err != nil {
-				return nil, err
-			}
-			if err := writeStageSidebar(ctx, tx, set.Owner, sidebar); err != nil {
-				return nil, err
-			}
-			delete(previous, "sidebar")
 		case value == nil:
 			delete(previous, key)
 			changed[key] = nil
@@ -301,17 +298,22 @@ func (s *PostService) stageSettings(ctx context.Context, tx Transaction, set Sta
 	return normalized, nil
 }
 
-func writeStageSidebar(ctx context.Context, tx Transaction, owner uuid.UUID, sidebar json.RawMessage) error {
-	if sidebar == nil {
-		return tx.Stages().Touch(ctx, owner)
+func stageSidebar(settings json.RawMessage) (json.RawMessage, error) {
+	var phase struct{ Sidebar json.RawMessage }
+	err := json.Unmarshal(settings, &phase)
+	if phase.Sidebar == nil {
+		phase.Sidebar = json.RawMessage("null")
 	}
-	var update SpaceUpdate
-	if string(sidebar) == "null" {
-		update.Core = json.RawMessage(`{"subspace_sidebar":null}`)
-	} else if err := update.settings(tx.Attributes().Schemas(), &SpaceSettings{Core: map[string]json.RawMessage{"subspace_sidebar": sidebar}}); err != nil {
+	return phase.Sidebar, err
+}
+
+// Keep the first-phase value available to clients that select only Space.settings.
+func writeStageSidebar(ctx context.Context, tx Transaction, owner uuid.UUID, settings json.RawMessage) error {
+	sidebar, err := stageSidebar(settings)
+	if err != nil {
 		return err
 	}
-	_, err := tx.SpaceWrites().Update(ctx, owner, update)
+	_, err = tx.SpaceWrites().Update(ctx, owner, SpaceUpdate{Core: fmt.Appendf(nil, `{"subspace_sidebar":%s}`, sidebar)})
 	return err
 }
 
@@ -338,6 +340,15 @@ func (s *PostService) DeleteStage(ctx context.Context, id uuid.UUID) (uuid.UUID,
 		first := stages[0].ID
 		if first == id {
 			first = stages[1].ID
+			if set.Subspace {
+				sidebar, err := stageSidebar(stages[0].Settings)
+				if err != nil {
+					return err
+				}
+				if err := r.PatchStage(ctx, first, nil, nil, fmt.Appendf(nil, `{"sidebar":%s}`, sidebar)); err != nil {
+					return err
+				}
+			}
 		}
 		patch := stageChoicePatch{removed: []uuid.UUID{id}, reflow: first}
 		if err := patch.write(ctx, r, set); err != nil || len(patch.reflowed) == 0 {
@@ -360,7 +371,15 @@ func (s *PostService) ReorderStages(ctx context.Context, owner uuid.UUID, ids []
 				return domain.ErrNotFound
 			}
 		}
-		return r.ReorderChoices(ctx, set.ID, ids)
+		var sidebarSources []uuid.UUID
+		if set.Subspace {
+			// The list of each rank stays at that rank while phases move.
+			sidebarSources = make([]uuid.UUID, len(stages))
+			for i, stage := range stages {
+				sidebarSources[i] = stage.ID
+			}
+		}
+		return r.ReorderChoices(ctx, set.ID, ids, sidebarSources)
 	})
 	return err
 }

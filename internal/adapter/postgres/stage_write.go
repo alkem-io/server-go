@@ -80,12 +80,12 @@ func (r stageWrites) VacateChoiceValues(ctx context.Context, set uuid.UUID, ids 
 	return mapErr(r.q.VacateTemplateChoiceValues(ctx, sqlc.VacateTemplateChoiceValuesParams{Owner: set, Ids: ids}))
 }
 
-func (r stageWrites) PatchStage(ctx context.Context, id uuid.UUID, name, description *string, settings json.RawMessage, clearSidebar bool) error {
+func (r stageWrites) PatchStage(ctx context.Context, id uuid.UUID, name, description *string, settings json.RawMessage) error {
 	name, description, settings, err := r.admitChoiceText(ctx, r.q.ChoiceOwner, id, name, description, settings)
 	if err != nil {
 		return err
 	}
-	return mapErr(r.q.PatchWriteStage(ctx, sqlc.PatchWriteStageParams{ID: id, Name: name, Description: description, Settings: settings, ClearSidebar: clearSidebar}))
+	return mapErr(r.q.PatchWriteStage(ctx, sqlc.PatchWriteStageParams{ID: id, Name: name, Description: description, Settings: settings}))
 }
 
 func (r stageWrites) admitChoiceText(ctx context.Context, ownerOf func(context.Context, uuid.UUID) (*uuid.UUID, error),
@@ -116,8 +116,8 @@ func (r stageWrites) DeleteChoices(ctx context.Context, set uuid.UUID, ids []uui
 	return mapErr(r.q.DeleteWriteChoices(ctx, sqlc.DeleteWriteChoicesParams{SetID: set, Ids: ids}))
 }
 
-func (r stageWrites) ReorderChoices(ctx context.Context, set uuid.UUID, ids []uuid.UUID) error {
-	return mapErr(r.q.ReorderWriteChoices(ctx, sqlc.ReorderWriteChoicesParams{SetID: set, Ids: ids}))
+func (r stageWrites) ReorderChoices(ctx context.Context, set uuid.UUID, ids, sidebarSources []uuid.UUID) error {
+	return mapErr(r.q.ReorderWriteChoices(ctx, sqlc.ReorderWriteChoicesParams{SetID: set, Ids: ids, SidebarSources: sidebarSources}))
 }
 
 func (r stageWrites) Reflow(ctx context.Context, source, destination uuid.UUID) ([]uuid.UUID, error) {

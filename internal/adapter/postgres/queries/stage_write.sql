@@ -24,7 +24,7 @@ UPDATE choice SET value=sqlc.arg(value)::text,description=sqlc.narg(description)
 
 -- name: PatchWriteStage :exec
 UPDATE choice SET value=COALESCE(sqlc.narg(name)::text,value),description=COALESCE(sqlc.narg(description)::text,description),
- settings=((CASE WHEN sqlc.arg(clear_sidebar)::boolean THEN settings-'sidebar' ELSE settings END)||sqlc.arg(settings)::jsonb)
+ settings=(settings||sqlc.arg(settings)::jsonb)
           -ARRAY(SELECT key FROM jsonb_each(sqlc.arg(settings)::jsonb) WHERE value='null'::jsonb)
 WHERE id=sqlc.arg(id)::uuid;
 
@@ -32,9 +32,13 @@ WHERE id=sqlc.arg(id)::uuid;
 DELETE FROM choice WHERE choice_set_id=sqlc.arg(set_id)::uuid AND id=ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: ReorderWriteChoices :exec
-UPDATE choice c SET sort_order=(o.position-1)::integer
+UPDATE choice c SET sort_order=(o.position-1)::integer,
+ settings=CASE WHEN source.id IS NULL THEN c.settings WHEN source.settings->'sidebar' IS NULL THEN c.settings-'sidebar'
+               ELSE jsonb_set(c.settings,'{sidebar}',source.settings->'sidebar') END
 FROM unnest(sqlc.arg(ids)::uuid[]) WITH ORDINALITY o(id,position)
-WHERE c.id=o.id AND c.choice_set_id=sqlc.arg(set_id)::uuid AND c.sort_order<>(o.position-1);
+LEFT JOIN choice source ON source.id=(sqlc.narg(sidebar_sources)::uuid[])[o.position] AND source.choice_set_id=sqlc.arg(set_id)::uuid
+WHERE c.id=o.id AND c.choice_set_id=sqlc.arg(set_id)::uuid
+ AND (c.sort_order<>(o.position-1) OR (source.id IS NOT NULL AND c.settings->'sidebar' IS DISTINCT FROM source.settings->'sidebar'));
 
 -- name: ReflowStagePosts :many
 WITH changed AS (

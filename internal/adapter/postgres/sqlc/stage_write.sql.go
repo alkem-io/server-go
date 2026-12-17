@@ -121,24 +121,22 @@ func (q *Queries) InsertWriteChoice(ctx context.Context, arg InsertWriteChoicePa
 
 const PatchWriteStage = `-- name: PatchWriteStage :exec
 UPDATE choice SET value=COALESCE($1::text,value),description=COALESCE($2::text,description),
- settings=((CASE WHEN $3::boolean THEN settings-'sidebar' ELSE settings END)||$4::jsonb)
-          -ARRAY(SELECT key FROM jsonb_each($4::jsonb) WHERE value='null'::jsonb)
-WHERE id=$5::uuid
+ settings=(settings||$3::jsonb)
+          -ARRAY(SELECT key FROM jsonb_each($3::jsonb) WHERE value='null'::jsonb)
+WHERE id=$4::uuid
 `
 
 type PatchWriteStageParams struct {
-	Name         *string
-	Description  *string
-	ClearSidebar bool
-	Settings     []byte
-	ID           uuid.UUID
+	Name        *string
+	Description *string
+	Settings    []byte
+	ID          uuid.UUID
 }
 
 func (q *Queries) PatchWriteStage(ctx context.Context, arg PatchWriteStageParams) error {
 	_, err := q.db.Exec(ctx, PatchWriteStage,
 		arg.Name,
 		arg.Description,
-		arg.ClearSidebar,
 		arg.Settings,
 		arg.ID,
 	)
@@ -289,18 +287,23 @@ func (q *Queries) RemoveActorChoices(ctx context.Context, arg RemoveActorChoices
 }
 
 const ReorderWriteChoices = `-- name: ReorderWriteChoices :exec
-UPDATE choice c SET sort_order=(o.position-1)::integer
+UPDATE choice c SET sort_order=(o.position-1)::integer,
+ settings=CASE WHEN source.id IS NULL THEN c.settings WHEN source.settings->'sidebar' IS NULL THEN c.settings-'sidebar'
+               ELSE jsonb_set(c.settings,'{sidebar}',source.settings->'sidebar') END
 FROM unnest($2::uuid[]) WITH ORDINALITY o(id,position)
-WHERE c.id=o.id AND c.choice_set_id=$1::uuid AND c.sort_order<>(o.position-1)
+LEFT JOIN choice source ON source.id=($3::uuid[])[o.position] AND source.choice_set_id=$1::uuid
+WHERE c.id=o.id AND c.choice_set_id=$1::uuid
+ AND (c.sort_order<>(o.position-1) OR (source.id IS NOT NULL AND c.settings->'sidebar' IS DISTINCT FROM source.settings->'sidebar'))
 `
 
 type ReorderWriteChoicesParams struct {
-	SetID uuid.UUID
-	Ids   []uuid.UUID
+	SetID          uuid.UUID
+	Ids            []uuid.UUID
+	SidebarSources []uuid.UUID
 }
 
 func (q *Queries) ReorderWriteChoices(ctx context.Context, arg ReorderWriteChoicesParams) error {
-	_, err := q.db.Exec(ctx, ReorderWriteChoices, arg.SetID, arg.Ids)
+	_, err := q.db.Exec(ctx, ReorderWriteChoices, arg.SetID, arg.Ids, arg.SidebarSources)
 	return err
 }
 

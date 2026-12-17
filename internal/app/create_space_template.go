@@ -339,8 +339,8 @@ func (c *spaceCopier) write(ctx context.Context, node *sourceNode, parent uuid.U
 		placed = c.plans
 	}
 	body := node.Body
-	if c.origin != nil && account == nil {
-		if _, err := body.prepareSubspaceSidebar(); err != nil {
+	if c.origin != nil {
+		if err := body.preparePhaseSidebars(account == nil); err != nil {
 			return err
 		}
 	}
@@ -376,15 +376,18 @@ func (c *spaceCopier) writeChildren(ctx context.Context, node *sourceNode, level
 	return nil
 }
 
-// Subspace phases inherit the template's sidebar or receive the generic stage default. A
-// template without a space-wide sidebar uses the first phase's list for the shared sidebar.
-func (body *SpaceBody) prepareSubspaceSidebar() (json.RawMessage, error) {
+// Each copied subspace phase keeps its sidebar or receives the generic default.
+// The subspace page displays the first phase's list.
+func (body *SpaceBody) preparePhaseSidebars(subspace bool) error {
+	if !subspace {
+		return nil
+	}
 	body.Stages = slices.Clone(body.Stages)
 	var first json.RawMessage
 	for i, stage := range body.Stages {
 		var settings map[string]json.RawMessage
 		if err := json.Unmarshal(stage.Settings, &settings); err != nil {
-			return nil, err
+			return err
 		}
 		sidebar := settings["sidebar"]
 		if sidebar == nil || string(sidebar) == "null" {
@@ -395,7 +398,7 @@ func (body *SpaceBody) prepareSubspaceSidebar() (json.RawMessage, error) {
 			settings["sidebar"] = sidebar
 			encoded, err := json.Marshal(settings)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			body.Stages[i].Settings = encoded
 		}
@@ -405,10 +408,7 @@ func (body *SpaceBody) prepareSubspaceSidebar() (json.RawMessage, error) {
 	}
 	var settings map[string]json.RawMessage
 	if err := json.Unmarshal(body.Settings, &settings); err != nil {
-		return nil, err
-	}
-	if sidebar, explicit := settings["subspace_sidebar"]; explicit || first == nil {
-		return sidebar, nil
+		return err
 	}
 	if settings == nil {
 		settings = make(map[string]json.RawMessage)
@@ -416,7 +416,7 @@ func (body *SpaceBody) prepareSubspaceSidebar() (json.RawMessage, error) {
 	settings["subspace_sidebar"] = first
 	var err error
 	body.Settings, err = json.Marshal(settings)
-	return first, err
+	return err
 }
 
 // visit calls fn on node and on every descendant write copies: admitted and readable.
