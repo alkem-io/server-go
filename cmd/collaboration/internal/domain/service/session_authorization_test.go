@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -217,15 +218,15 @@ func TestAnAuthZOutageFailsClosedWithoutMaterializing(t *testing.T) {
 	}
 }
 
-// TestASessionCostsExactlyTwoEvaluations pins the shape of the contract: both
-// privileges are decided ONCE, at establishment, and nothing re-evaluates while
-// the session runs.
+// TestASessionCostsExactlyTwoEvaluationsAtEachOfTwoMoments pins the shape of the contract: both privileges are decided
+// at establishment, before the room exists, and once more when the connection is registered in the room, and nothing
+// re-evaluates while the session runs.
 //
 // The count is the assertion. One evaluation would mean write capability was
-// guessed; more than two, or any growth while traffic flows, would mean the
+// guessed; more than four, or any growth while traffic flows, would mean the
 // service was re-authorizing per frame — which is a different contract with a
 // different cost, and not the one chosen.
-func TestASessionCostsExactlyTwoEvaluations(t *testing.T) {
+func TestASessionCostsExactlyTwoEvaluationsAtEachOfTwoMoments(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		write bool
@@ -244,14 +245,15 @@ func TestASessionCostsExactlyTwoEvaluations(t *testing.T) {
 			client.observeUpdates()
 
 			seen := authz.seen()
-			if len(seen) != 2 || seen[0] != model.PrivilegeRead || seen[1] != model.PrivilegeUpdateContent {
-				t.Fatalf("establishment evaluations = %v, want exactly [read, update-content]", seen)
+			want := []model.Privilege{model.PrivilegeRead, model.PrivilegeUpdateContent, model.PrivilegeRead, model.PrivilegeUpdateContent}
+			if !slices.Equal(seen, want) {
+				t.Fatalf("establishment evaluations = %v, want %v", seen, want)
 			}
 
 			// Traffic must not cost further evaluations.
 			client.insertText("hello ")
 			waitFor(t, "the edit to be applied", func() bool { return mgr.RoomCount() == 1 })
-			if got := authz.seen(); len(got) != 2 {
+			if got := authz.seen(); len(got) != 4 {
 				t.Fatalf("evaluations grew to %v during document traffic; authorization is established per session, not per frame", got)
 			}
 
@@ -313,4 +315,34 @@ func TestASessionFailsClosedOnEitherEvaluation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A revocation committed after the first check and before the join is registered is seen by the check made once the
+// connection is a member: the recheck pass only knows registered members, so it could not have caught it.
+func TestAJoinRevokedBetweenItsChecksIsDropped(t *testing.T) {
+	const doc model.DocumentID = "raced-doc"
+	authz := &scriptedAuthZ{decide: func(_ model.Privilege, nth int) (model.AuthDecision, error) {
+		return model.AuthDecision{Allowed: nth <= 2}, nil // the first check admits; access is gone by the second
+	}}
+	mgr, _ := admissionManager(t, authz, doc)
+
+	client := newFakeClient(t)
+	session, frames, err := mgr.Join(context.Background(), JoinRequest{ID: doc, Content: model.ContentTypeMemo, Identity: testIdentity("editor"), Conn: client})
+	if !errors.Is(err, ErrForbidden) {
+		t.Fatalf("join = %v, want ErrForbidden", err)
+	}
+	if session != nil || len(frames) != 0 {
+		t.Fatalf("a revoked join returned session=%v frames=%d", session, len(frames))
+	}
+	members := func() int {
+		mgr.mu.Lock()
+		room := mgr.rooms[doc]
+		mgr.mu.Unlock()
+		n := 0
+		if room != nil {
+			_ = roomCall(context.Background(), room, command{kind: cmdRun, run: func(r *Room, _ func()) { n = len(r.members) }})
+		}
+		return n
+	}
+	waitFor(t, "the dropped connection to leave its room", func() bool { return members() == 0 })
 }
