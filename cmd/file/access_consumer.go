@@ -8,6 +8,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/adapter/nats"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
 const accessConsumerMaxBackoff = 30 * time.Second
@@ -19,7 +20,6 @@ func serveAccessChanges(ctx context.Context, url string, logger *zap.Logger, rec
 	for backoff := time.Second; ctx.Err() == nil; backoff = min(2*backoff, accessConsumerMaxBackoff) {
 		broker, err := nats.Connect(ctx, url, logger)
 		if err == nil {
-			// The platform-wide startup fact covers tokens issued before rollout.
 			var stop func()
 			stop, err = broker.ConsumeKind(ctx, nats.AccessChangedKind, "wopi-access-change", func(ctx context.Context, event nats.Envelope) error {
 				scope, err := event.AccessScope()
@@ -29,6 +29,11 @@ func serveAccessChanges(ctx context.Context, url string, logger *zap.Logger, rec
 				return recheck(ctx, scope)
 			})
 			if err == nil {
+				// The consumer starts at the facts published after it was created; one recheck of every stored token
+				// covers those issued before. A failure is logged and does not stop File.
+				if failed := recheck(ctx, domain.AccessScope{Kind: "subtree", ID: entity.PlatformID}); failed != nil && ctx.Err() == nil {
+					logger.Error("WOPI token recheck at start failed", zap.Error(failed))
+				}
 				<-ctx.Done()
 				stop()
 			}

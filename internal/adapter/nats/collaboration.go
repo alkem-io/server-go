@@ -20,8 +20,11 @@ func (c *Client) kindMessages(ctx context.Context, kind, durable string, from ui
 	var err error
 	switch {
 	case durable != "":
-		cfg.Durable, cfg.DeliverPolicy = durable, jetstream.DeliverAllPolicy
-		consumer, err = c.js.CreateOrUpdateConsumer(ctx, StreamName, cfg)
+		// JetStream cannot change a durable's delivery policy, so a durable that exists is used as it is.
+		cfg.Durable, cfg.DeliverPolicy = durable, jetstream.DeliverNewPolicy
+		if consumer, err = c.js.Consumer(ctx, StreamName, durable); errors.Is(err, jetstream.ErrConsumerNotFound) {
+			consumer, err = c.js.CreateConsumer(ctx, StreamName, cfg)
+		}
 	case from == 0:
 		cfg.DeliverPolicy = jetstream.DeliverNewPolicy
 		consumer, err = c.js.CreateConsumer(ctx, StreamName, cfg)
@@ -37,7 +40,8 @@ func (c *Client) kindMessages(ctx context.Context, kind, durable string, from ui
 }
 
 // ConsumeKind hands each fact to handle and acknowledges it after handle succeeds.
-// An ephemeral consumer starts with new facts and resumes from its last position.
+// Both kinds of consumer start with the facts published after they are created; an ephemeral one resumes from its last
+// position, a durable one keeps its own.
 func (c *Client) ConsumeKind(ctx context.Context, kind, durable string, handle func(context.Context, Envelope) error) (func(), error) {
 	messages, next, err := c.kindMessages(ctx, kind, durable, 0)
 	if err != nil {

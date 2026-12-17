@@ -144,7 +144,7 @@ Consumer settings: explicit acknowledgement, `MaxAckPending = 1`, unlimited brok
 
 Each Collaboration instance has ephemeral consumers for `document.deleted.v1` and `access.changed.v1`.
 The first closes the deleted document’s room. The second rechecks live sessions for the affected actor or subtree through a single private Core request per instance and ends sessions that lose their held mode. If an ephemeral consumer is recreated, it resumes from its previous position.
-File replicas share the durable `wopi-access-change` consumer and acknowledge after committing token deletions.
+File replicas share the durable `wopi-access-change` consumer, created to receive only the facts published after it, and acknowledge after committing token deletions. Each File start also rechecks every stored token once, which covers the tokens issued before the consumer existed.
 
 ### Delivery guarantees
 
