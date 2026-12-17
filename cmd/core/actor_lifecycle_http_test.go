@@ -146,11 +146,11 @@ func TestActorLifecycleKeptUserSignsUpAgain(t *testing.T) {
  SELECT $1,id,'{"language":"nl"}',$1 FROM attribute_type WHERE namespace='core' AND name='user_settings'`, f.outsider)
 	require.NoError(t, err)
 	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/admin/oauth2/auth/sessions/consent" {
-			http.NotFound(w, r)
-			return
-		}
 		switch {
+		case r.URL.Path == "/admin/oauth2/auth/sessions/login" && r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path != "/admin/oauth2/auth/sessions/consent":
+			http.NotFound(w, r)
 		case r.Method == http.MethodDelete && r.URL.Query().Get("consent_request_id") == strings.ReplaceAll(grant.String(), "-", ""):
 			revocations.Add(1)
 			w.WriteHeader(http.StatusNoContent)

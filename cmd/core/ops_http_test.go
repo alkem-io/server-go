@@ -41,6 +41,8 @@ func TestDeleteProviderIdentityOverGraphQL(t *testing.T) {
 	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		const consents = "/admin/oauth2/auth/sessions/consent"
 		switch {
+		case r.URL.Path == "/admin/oauth2/auth/sessions/login" && r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
 		case r.URL.Path == consents && r.Method == http.MethodGet && r.URL.Query().Get("subject") == id.String():
 			_ = json.NewEncoder(w).Encode([]any{map[string]any{"consent_request": map[string]uuid.UUID{"consent_request_id": grant}}})
 		case r.URL.Path == consents && r.Method == http.MethodDelete && r.URL.Query().Get("consent_request_id") == strings.ReplaceAll(grant.String(), "-", ""):
