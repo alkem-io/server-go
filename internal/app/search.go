@@ -379,7 +379,7 @@ func (b searchBucket) page(req SearchRequest, verdicts map[uuid.UUID]SearchVerdi
 	readable := slices.DeleteFunc(b.ranks, func(rank SearchRank) bool {
 		return !verdicts[rank.ID].Visible || members != nil && b.category.Members && !slices.Contains(members, rank.ID)
 	})
-	if req.Count && req.Scope == nil {
+	if req.Count {
 		out.Total = new(len(readable))
 	}
 	first := 0

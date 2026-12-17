@@ -193,7 +193,7 @@ func TestSearchFoundationOverHTTP(t *testing.T) {
 	scoped, reply := open(ctx, outsider, params)
 	require.Empty(t, reply.Errors)
 	require.Len(t, scoped.Hits, 1)
-	require.Nil(t, scoped.Total)
+	require.Equal(t, 2, *scoped.Total, "a scoped search counts what the caller may read under the scope, beyond the page")
 	delete(params, "scope")
 	params["categories"] = []string{"ACTORS"}
 	refused := call(ctx, outsider, document, map[string]any{"input": params})
