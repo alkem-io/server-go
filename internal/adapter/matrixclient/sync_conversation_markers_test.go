@@ -33,7 +33,7 @@ func (*classicMarkerPage) ReadConversationContext(context.Context, app.RoomConte
 
 type classicMarkerIdleWakes struct{}
 
-func (classicMarkerIdleWakes) SubscribeActor(uuid.UUID) (<-chan struct{}, func([]app.ConversationSyncRoom), func()) {
+func (classicMarkerIdleWakes) SubscribeActor(uuid.UUID) (<-chan bool, func([]app.ConversationSyncRoom), func()) {
 	return nil, func([]app.ConversationSyncRoom) {}, func() {}
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
@@ -207,7 +208,13 @@ func buildRouter(ctx context.Context, d routerDeps) (chi.Router, error) {
 		d.matrix(r)
 	}
 	r.Get("/healthz", func(w http.ResponseWriter, req *http.Request) {
-		if err := d.pool.Ping(req.Context()); err != nil {
+		// Its own connection, outside the request pool: a busy pool never fails readiness, an unreachable database does.
+		conn, err := pgx.ConnectConfig(req.Context(), d.pool.Config().ConnConfig)
+		if err == nil {
+			err = conn.Ping(req.Context())
+			_ = conn.Close(req.Context())
+		}
+		if err != nil {
 			http.Error(w, "db unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -286,14 +293,13 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 	wakes := postgres.NewNativeStreamWakes(source, logger)
 	go wakes.Run(ctx)
 	typing := redisadapter.NewTyping(rdb, cfg.Matrix.Sync.MaxWait)
-	typingWakes := redisadapter.NewTypingWakes(rdb, logger)
-	go typingWakes.Run(ctx)
+	go redisadapter.RunTypingWakes(ctx, rdb, wakes.WakeTyping, logger)
 	wire := &matrixclient.SyncRoutes{
 		Envelopes: envelopes, Tokens: tokens, Sync: matrixRoomState(store, envelopes.IDs, callsEnabled),
 		Calling:    matrixclient.CallProtocol{MatrixCalling: cfg.Matrix.Calling, Tokens: tokens},
 		MaxTimeout: cfg.Matrix.Sync.MaxWait, Logger: logger,
 		MaxRequestBytes: cfg.Matrix.MaxRequestBytes, Preferences: store, ThreadReads: store, Presence: store,
-		Deliveries: store, RoomTags: store, Typing: typing, TypingWakes: typingWakes,
+		Deliveries: store, RoomTags: store, Typing: typing,
 	}
 	hierarchy := &app.NativeHierarchyService{
 		Projection: &app.NativeProjectionService{Repository: store},

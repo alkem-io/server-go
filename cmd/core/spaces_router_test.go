@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,7 @@ import (
 	redisadapter "github.com/alkem-io/server-go/internal/adapter/redis"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/testkit"
 )
 
 func spacesRouterFixture(t *testing.T) routerDeps {
@@ -146,6 +148,45 @@ func TestSpacesRouterMountsBFFAndPrivateHookWithoutMatrix(t *testing.T) {
 	response = httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+}
+
+// Readiness pings the database over a connection of its own: with the request pool fully acquired it still
+// answers within the probe's one second, and an unreachable database answers 503.
+func TestHealthzPingsOutsideTheRequestPool(t *testing.T) {
+	d := spacesRouterFixture(t)
+	cfg := testkit.EmptyDatabase(t).Config()
+	cfg.MinConns, cfg.MaxConns = 0, 2
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	for range 2 {
+		conn, err := pool.Acquire(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(conn.Release)
+	}
+	busy, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, pool.Ping(busy), context.DeadlineExceeded, "the request pool is fully acquired")
+	d.rdb = goredis.NewClient(&goredis.Options{Addr: config.IntegrationRedisAddr()})
+	t.Cleanup(func() { _ = d.rdb.Close() })
+	health := func(pool *pgxpool.Pool) int {
+		d.pool = pool
+		router, err := buildRouter(t.Context(), d)
+		require.NoError(t, err)
+		probe, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequestWithContext(probe, http.MethodGet, "/healthz", nil))
+		return response.Code
+	}
+	require.Equal(t, http.StatusOK, health(pool))
+
+	cfg = pool.Config()
+	cfg.ConnConfig.Host, cfg.ConnConfig.Port, cfg.ConnConfig.Fallbacks = "127.0.0.1", 1, nil
+	unreachable, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(unreachable.Close)
+	require.Equal(t, http.StatusServiceUnavailable, health(unreachable))
 }
 
 func TestIssuerRevocationForwardsToHydraWithoutMatrix(t *testing.T) {

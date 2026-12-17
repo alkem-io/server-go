@@ -15,29 +15,32 @@ import (
 
 const typingEventType = "m.typing"
 
-func (s *SyncRoutes) subscribeTyping() (<-chan struct{}, func()) {
-	if s.TypingWakes == nil {
-		return nil, func() {}
-	}
-	return s.TypingWakes.Subscribe()
-}
-
-func waitForSync(ctx context.Context, messages, typing <-chan struct{}, expiry <-chan time.Time) (bool, error) {
+// waitForSync reports whether the wait timed out and whether the snapshot must be read again: a wake for typing
+// alone leaves it current.
+func waitForSync(ctx context.Context, wake <-chan bool, expiry <-chan time.Time) (timedOut, reread bool, err error) {
 	select {
 	case <-ctx.Done():
-		return false, ctx.Err()
-	case <-messages:
-	case <-typing:
+		return false, false, ctx.Err()
+	case reread = <-wake:
+		return false, reread, nil
 	case <-expiry:
-		return true, nil
+		return true, true, nil
 	}
-	return false, nil
 }
 
-func (c *conversationRoutes) readClassicPage(ctx context.Context, req app.ConversationSyncRead) (app.ConversationSyncPage, error) {
-	page, err := c.reader.ReadConversationSync(ctx, req)
-	if err != nil || c.Typing == nil {
-		return page, err
+// readClassicPage reads the snapshot and the typists of its conversation rooms. After a wake for typing alone
+// (reread false) the snapshot in page stands and only the typists are read, from the typing store.
+func (c *conversationRoutes) readClassicPage(ctx context.Context, req app.ConversationSyncRead, page app.ConversationSyncPage,
+	reread bool,
+) (app.ConversationSyncPage, error) {
+	if reread {
+		var err error
+		if page, err = c.reader.ReadConversationSync(ctx, req); err != nil {
+			return page, err
+		}
+	}
+	if c.Typing == nil {
+		return page, nil
 	}
 	ids := make([]uuid.UUID, 0, len(page.Rooms))
 	for _, room := range page.Rooms {
@@ -45,6 +48,7 @@ func (c *conversationRoutes) readClassicPage(ctx context.Context, req app.Conver
 			ids = append(ids, room.ID)
 		}
 	}
+	var err error
 	page.Typing, err = currentTyping(ctx, c.Typing, c.IDs, ids)
 	return page, err
 }
