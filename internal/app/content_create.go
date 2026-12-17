@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
@@ -1207,6 +1208,8 @@ func copyPostDocumentSlots(ctx context.Context, tx Transaction, service *Documen
 	}
 	for _, slot := range slots {
 		if slot.Role == PostDocumentResponseDefault && !policy.AdmitsResponseDefault(slot.DocType) {
+			logging.Logger(ctx).Info("Template response default skipped: the copied post does not accept its type",
+				zap.String("post", post.String()), zap.String("docType", slot.DocType))
 			continue
 		}
 		if service == nil {
