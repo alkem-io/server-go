@@ -12,7 +12,7 @@ func (s *Store) ActivityPage(ctx context.Context, q app.ActivityQuery) ([]app.Ac
 	total := 0
 	rows, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.ActivityRow, error) {
 		rows, err := bound.q.ReadActivityPage(ctx, sqlc.ReadActivityPageParams{
-			Space: q.Space, Roles: q.Roles, Mine: q.Mine, Types: q.Types, ExcludeTypes: q.ExcludeTypes,
+			Space: q.Space, RequireSpaceRead: q.RequireSpaceRead, Roles: q.Roles, Mine: q.Mine, Types: q.Types, ExcludeTypes: q.ExcludeTypes,
 			AfterCreated: q.AfterCreated, AfterRow: q.AfterRow, PageLimit: q.Limit, WithTotal: q.Total, WithMessageText: q.MessageText,
 		})
 		if err != nil {

@@ -21,17 +21,18 @@ import (
 )
 
 func (r *queryResolver) Post(ctx context.Context, id uuid.UUID) (*model.Post, error) {
-	return r.readPost(ctx, id, app.BootFieldsFrom(ctx).PostSelections, selectedPostReadFields(ctx, false))
+	return r.readPost(ctx, app.PostFilter{ID: &id, Order: "MANUAL"}, app.BootFieldsFrom(ctx).PostSelections, selectedPostReadFields(ctx, false))
 }
 
-func (r *queryResolver) readPost(ctx context.Context, id uuid.UUID, responses []app.PostSelection, fields app.PostReadFields) (*model.Post, error) {
+func (r *queryResolver) readPost(ctx context.Context, filter app.PostFilter, responses []app.PostSelection, fields app.PostReadFields) (*model.Post, error) {
 	if err := mounted(r.Svc.Post); err != nil {
 		return nil, err
 	}
-	result, err := r.Svc.Post.Read(ctx, app.PostFilter{ID: &id, Order: "MANUAL"}, 1, nil, responses, fields)
+	result, err := r.Svc.Post.Read(ctx, filter, 1, nil, responses, fields)
 	if err != nil {
 		return nil, err
 	}
+	id := *filter.ID
 	if result.Posts[id] == nil {
 		return nil, nil
 	}
@@ -710,7 +711,7 @@ func (r *mutationResolver) MovePost(ctx context.Context, id uuid.UUID, parent, s
 		if !selected || read.id == nil {
 			continue
 		}
-		*read.result, err = query.readPost(ctx, *read.id, selection.responses, postReadFields(operation, selection.fields, false))
+		*read.result, err = query.readPost(ctx, app.PostFilter{ID: read.id, Order: "MANUAL"}, selection.responses, postReadFields(operation, selection.fields, false))
 		if err != nil {
 			return nil, err
 		}
