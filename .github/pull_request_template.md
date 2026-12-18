@@ -11,6 +11,7 @@
 - [ ] `make schema-check` (the schema or the rows under `db/seed/` changed)
 - [ ] Tests of the packages touched: <!-- the command, for example scripts/dev-test.sh ./internal/app/... -->
 - [ ] `make vips-check` (`cmd/file` or the imaging adapter changed)
+- [ ] Every commit is signed off (`git commit -s`; see [GOVERNANCE.md](https://github.com/alkem-io/server-go/blob/develop/GOVERNANCE.md#pull-requests))
 
 ## Needs a maintainer's eye
 
