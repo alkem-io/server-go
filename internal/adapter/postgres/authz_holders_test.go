@@ -84,6 +84,7 @@ func (w holderWitness) holders(t *testing.T, ctx context.Context, q interface {
 }
 
 func TestHoldersAreForwardVerdictsThroughCredentials(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -142,6 +143,7 @@ func TestHoldersAreForwardVerdictsThroughCredentials(t *testing.T) {
 }
 
 func TestHoldersRefuseWhatWouldBeEveryActorOfAType(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -191,6 +193,7 @@ func TestHoldersRefuseWhatWouldBeEveryActorOfAType(t *testing.T) {
 
 // The entry checks the caller's bound acting identity itself (public.authz_bound_identity): unbound, nothing is answered.
 func TestHoldersNeedTheBoundIdentity(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -216,6 +219,7 @@ func TestHoldersNeedTheBoundIdentity(t *testing.T) {
 }
 
 func TestHoldersAnswerEachAskedPrivilegeOnce(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -246,6 +250,7 @@ func TestHoldersAnswerEachAskedPrivilegeOnce(t *testing.T) {
 // user) reads every credential of that role its actor holds: the holders call refuses it rather than read data outside
 // the question.
 func TestHoldersTargetSetMatchesSingletons(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	w := newHolderWitness(t, ctx)
 	tx := w.bound(t, ctx, w.pool)
@@ -286,6 +291,7 @@ func TestHoldersTargetSetMatchesSingletons(t *testing.T) {
 }
 
 func TestHoldersRefuseAPathThroughAnActorsCredentials(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -302,6 +308,7 @@ func TestHoldersRefuseAPathThroughAnActorsCredentials(t *testing.T) {
 // are never read. Twenty other organizations hold the platform feature role before the lending organization, so a read
 // that walks the candidate's own admin credentials alongside them would grow with them (2f558b68's lockstep did).
 func TestHoldersReadNothingOfACandidatesOtherActingCredentials(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -322,16 +329,13 @@ func TestHoldersReadNothingOfACandidatesOtherActingCredentials(t *testing.T) {
 	_, err = tx.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role,actor_type,resource_type) VALUES ($1,platform_id(),'feature-virtual-assistant','organization','platform'),($2,$1,'admin','user','organization')`, lender, w.other)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
-	conn, err := w.pool.Acquire(ctx)
-	require.NoError(t, err)
-	defer conn.Release()
-	held, base := w.holderCounts(t, ctx, conn, featureHolders)
+	held, base := w.holderCounts(t, ctx, featureHolders)
 	require.True(t, held[w.other], "the lending organization's admin holds the feature through it")
 	require.True(t, held[lender])
 	// the candidate's other admin credentials sort before the lender's (their resource ids are older), so a walk of the
 	// candidate's own range meets every one of them before the lender
 	for _, times := range []int{10, 100} {
-		tx, err := conn.Begin(ctx)
+		tx, err := w.pool.Begin(ctx)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 		_, err = tx.Exec(ctx, `SET LOCAL session_replication_role = replica`)
@@ -342,7 +346,7 @@ func TestHoldersReadNothingOfACandidatesOtherActingCredentials(t *testing.T) {
  INSERT INTO credential(actor_id,resource_id,role,actor_type,resource_type) SELECT $2::uuid,id,'admin','user','organization' FROM o`, times, w.other)
 		require.NoError(t, err)
 		require.NoError(t, tx.Commit(ctx))
-		again, counts := w.holderCounts(t, ctx, conn, featureHolders)
+		again, counts := w.holderCounts(t, ctx, featureHolders)
 		require.Equal(t, held, again)
 		require.Equal(t, base, counts, "the candidate's admin credentials elsewhere, %dx", times)
 	}
@@ -353,12 +357,10 @@ func TestHoldersReadNothingOfACandidatesOtherActingCredentials(t *testing.T) {
 // the call's reads grow by the same amount per added pair (the 2f558b68 / f0e3831b kernels read 1+2+...+N chain rows,
 // one full chain range per lifted candidate).
 func TestHoldersReadLinearlyInTheLiftedCandidates(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
-	conn, err := w.pool.Acquire(ctx)
-	require.NoError(t, err)
-	defer conn.Release()
 	var lent []uuid.UUID
 	reads := map[int]map[string][2]int64{}
 	for _, n := range []int{5, 10, 20} {
@@ -388,7 +390,7 @@ func TestHoldersReadLinearlyInTheLiftedCandidates(t *testing.T) {
 		require.NoError(t, rows.Err())
 		lent = append(lent, admins...)
 		require.NoError(t, tx.Commit(ctx))
-		held, counts := w.holderCounts(t, ctx, conn, featureHolders)
+		held, counts := w.holderCounts(t, ctx, featureHolders)
 		for _, a := range lent {
 			require.True(t, held[a], "every lending organization and its admin hold the feature")
 		}
@@ -402,22 +404,14 @@ func TestHoldersReadLinearlyInTheLiftedCandidates(t *testing.T) {
 	}
 }
 
-// Compare complete censuses of calls using the cached program. Catalog invalidation can force a rebuild even on a
-// connection that already evaluated the query. Only build_edges reads authz_path_step, so its scan identifies a rebuild.
-func (w holderWitness) holderCounts(t *testing.T, ctx context.Context, conn *pgxpool.Conn, query string, args ...any) (map[uuid.UUID]bool, map[string][2]int64) {
+// Each census starts on a fresh backend and includes one rule-program build. PostgreSQL can
+// discard a warm program when catalog changes overflow the shared invalidation queue.
+// Each test holds declarations fixed, so the build adds the same work to every sample.
+func (w holderWitness) holderCounts(t *testing.T, ctx context.Context, query string, args ...any) (map[uuid.UUID]bool, map[string][2]int64) {
 	t.Helper()
-	for range 3 {
-		holders, counts := w.sampleHolderCounts(t, ctx, conn, query, args...)
-		if counts["authz_path_step"][0] == 0 {
-			return holders, counts
-		}
-	}
-	t.Fatal("the holders rule program rebuilt in every census sample")
-	return nil, nil
-}
-
-func (w holderWitness) sampleHolderCounts(t *testing.T, ctx context.Context, conn *pgxpool.Conn, query string, args ...any) (map[uuid.UUID]bool, map[string][2]int64) {
-	t.Helper()
+	conn, err := pgx.ConnectConfig(ctx, w.pool.Config().ConnConfig)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(context.Background()) }()
 	tx := w.bound(t, ctx, conn)
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	counts := map[string][2]int64{}
@@ -450,6 +444,7 @@ func (w holderWitness) sampleHolderCounts(t *testing.T, ctx context.Context, con
 	}()
 	add(byIndex, 1)
 	add(`SELECT input,scans,rows_read FROM public.authz_native_stats() WHERE input NOT IN ('shared buffers hit/read','@us_compile')`, 1)
+	require.EqualValues(t, 1, counts["authz_path_step"][0], "the census includes one rule-program build")
 	return holders, counts
 }
 
@@ -460,6 +455,7 @@ func (w holderWitness) sampleHolderCounts(t *testing.T, ctx context.Context, con
 // is one level (triage 91944530 Q18: a required criterion is a leaf): the seeded rows that require support go first in
 // this test's database, and putting one back makes support a required criterion with its own requirement, refused 0A000.
 func TestHoldersReadLinearlyInRequiredLifts(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -484,9 +480,6 @@ func TestHoldersReadLinearlyInRequiredLifts(t *testing.T) {
   AND f.subject_match='held' AND f.mode='exact' AND f.relation::text='feature-virtual-assistant'`)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
-	conn, err := w.pool.Acquire(ctx)
-	require.NoError(t, err)
-	defer conn.Release()
 	var support []uuid.UUID
 	reads := map[int]map[string][2]int64{}
 	for _, n := range []int{5, 10, 20} {
@@ -508,7 +501,7 @@ func TestHoldersReadLinearlyInRequiredLifts(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, tx.Commit(ctx))
 		support = append(support, added...)
-		held, counts := w.holderCounts(t, ctx, conn, `SELECT actor FROM public.authz_holders(ARRAY[$1::uuid],'{READ}','{held}')`, w.target)
+		held, counts := w.holderCounts(t, ctx, `SELECT actor FROM public.authz_holders(ARRAY[$1::uuid],'{READ}','{held}')`, w.target)
 		for _, s := range support {
 			require.False(t, held[s], "support holds READ on the organization only with the feature it requires")
 		}
@@ -544,6 +537,7 @@ func TestHoldersReadLinearlyInRequiredLifts(t *testing.T) {
 // (organization, admin) on it with acts_for false wins for its user admins): its admins can never hold the feature
 // through it, so the holders call never reads them, however many there are (v5 read every one and verified each).
 func TestHoldersReadNoActingRangeThatCannotLend(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -563,9 +557,6 @@ func TestHoldersReadNoActingRangeThatCannotLend(t *testing.T) {
  invitation_target_binding,direct_grant_new_holder) VALUES ('organization',$1,'admin','(exact,user)',false,'{}','immediate','none','never')`, org)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
-	conn, err := w.pool.Acquire(ctx)
-	require.NoError(t, err)
-	defer conn.Release()
 	var base map[string][2]int64
 	for _, n := range []int{1, 10, 100} {
 		tx, err := w.pool.Begin(ctx)
@@ -578,7 +569,7 @@ func TestHoldersReadNoActingRangeThatCannotLend(t *testing.T) {
  INSERT INTO credential(actor_id,resource_id,role,actor_type,resource_type) SELECT id,$1,'admin','user','organization' FROM u`, org, n)
 		require.NoError(t, err)
 		require.NoError(t, tx.Commit(ctx))
-		held, counts := w.holderCounts(t, ctx, conn, featureHolders)
+		held, counts := w.holderCounts(t, ctx, featureHolders)
 		require.True(t, held[org], "the organization holds its feature")
 		if base == nil {
 			base = counts
@@ -592,6 +583,7 @@ func TestHoldersReadNoActingRangeThatCannotLend(t *testing.T) {
 // (member@host_community:space). On the holders path the hosted spaces are the answer's own sources: each one adds a
 // constant number of reads, and nothing the members hold elsewhere is read, however much they hold.
 func TestHoldersThroughTheHostCommunity(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	w := newHolderWitness(t, ctx)
@@ -617,11 +609,8 @@ func TestHoldersThroughTheHostCommunity(t *testing.T) {
 	_, err = tx.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role,actor_type,resource_type) SELECT unnest($1::uuid[]),$2,'member','user','space'`, members, hosted)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
-	conn, err := w.pool.Acquire(ctx)
-	require.NoError(t, err)
-	defer conn.Release()
 	ask := func() (map[uuid.UUID]bool, map[string][2]int64) {
-		return w.holderCounts(t, ctx, conn, `SELECT actor FROM public.authz_holders(ARRAY[$1::uuid],'{READ}','{held}')`, vc)
+		return w.holderCounts(t, ctx, `SELECT actor FROM public.authz_holders(ARRAY[$1::uuid],'{READ}','{held}')`, vc)
 	}
 	held, base := ask()
 	for _, m := range members {

@@ -2,6 +2,7 @@ package http_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 type actorVerdicts struct{ asked []uuid.UUID }
@@ -24,21 +26,30 @@ func (v *actorVerdicts) FileOccurrenceAccess(ctx context.Context, _, _ uuid.UUID
 
 type actorGuard struct{ asked []string }
 
-func (g *actorGuard) CheckPrivilege(ctx context.Context, subject, target uuid.UUID, privilege string) (bool, error) {
+func (g *actorGuard) CheckPrivilege(ctx context.Context, subject, target uuid.UUID, privilege credential.Privilege) (bool, error) {
 	if a := app.ActorFrom(ctx); a.Effective != subject || a.Requester != subject {
 		return false, app.ErrActorUnbound
 	}
-	g.asked = append(g.asked, subject.String()+" "+target.String()+" "+privilege)
-	return privilege == "UPDATE_CONTENT", nil
+	g.asked = append(g.asked, subject.String()+" "+target.String()+" "+privilege.String())
+	return privilege == credential.PrivilegeUpdateContent(), nil
 }
 
-func (g *actorGuard) CheckPrivileges(context.Context, uuid.UUID, []uuid.UUID, []string) ([]bool, error) {
+// CheckPrivileges answers a batch with no declared question: the evaluation binds the actor and asks nothing.
+func (g *actorGuard) CheckPrivileges(ctx context.Context, subject uuid.UUID, targets []uuid.UUID, privileges []credential.Privilege) ([]bool, error) {
+	if a := app.ActorFrom(ctx); a.Effective != subject || a.Requester != subject {
+		return nil, app.ErrActorUnbound
+	}
+	if len(targets) != 1 || len(privileges) != 0 {
+		return nil, errors.New("unexpected batch")
+	}
+	g.asked = append(g.asked, subject.String()+" "+targets[0].String()+" (none)")
 	return nil, nil
 }
 
 // TestStatedActorChecks: /internal/authz/entity asks the ordinary verdict for exactly the stated actor, bound as requester and
-// effective, and refuses a missing actor; /internal/authz/file also requires the actor; a stated actor sent together with
-// a forwarded Cookie or Authorization is INVALID on both routes (one identity source per call).
+// effective, and refuses a missing actor or privilege; an undeclared privilege is a denial from that verdict, not a
+// refusal; /internal/authz/file also requires the actor; a stated actor sent together with a forwarded Cookie or
+// Authorization is INVALID on both routes (one identity source per call).
 func TestStatedActorChecks(t *testing.T) {
 	verdicts, guard := &actorVerdicts{}, &actorGuard{}
 	router := chi.NewRouter()
@@ -60,7 +71,14 @@ func TestStatedActorChecks(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	response = post("/internal/authz/entity", `{"entity":"`+document.String()+`","privilege":"UPDATE","actor":"`+actor.String()+`"}`)
 	require.Equal(t, http.StatusForbidden, response.Code)
-	require.Equal(t, []string{actor.String() + " " + document.String() + " UPDATE_CONTENT", actor.String() + " " + document.String() + " UPDATE"}, guard.asked)
+	response = post("/internal/authz/entity", `{"entity":"`+document.String()+`","privilege":"update-content","actor":"`+actor.String()+`"}`)
+	require.Equal(t, http.StatusForbidden, response.Code, "an undeclared privilege is denied by the bound verdict")
+	require.JSONEq(t, `{"code":"FORBIDDEN"}`, response.Body.String())
+	require.Equal(t, []string{
+		actor.String() + " " + document.String() + " UPDATE_CONTENT",
+		actor.String() + " " + document.String() + " UPDATE",
+		actor.String() + " " + document.String() + " (none)",
+	}, guard.asked)
 
 	response = post("/internal/authz/file", `{"file":"`+file.String()+`","actor":"`+actor.String()+`"}`)
 	require.Equal(t, http.StatusOK, response.Code)
@@ -77,10 +95,12 @@ func TestStatedActorChecks(t *testing.T) {
 		"file without actor":              {"/internal/authz/file", `{"file":"` + file.String() + `"}`, nil},
 		"file with a nil actor":           {"/internal/authz/file", `{"file":"` + file.String() + `","actor":"` + uuid.Nil.String() + `"}`, nil},
 		"entity with an unknown key":      {"/internal/authz/entity", `{"entity":"` + document.String() + `","privilege":"UPDATE","actor":"` + actor.String() + `","x":1}`, nil},
+		"entity without a privilege":      {"/internal/authz/entity", `{"entity":"` + document.String() + `","actor":"` + actor.String() + `"}`, nil},
+		"entity with an empty privilege":  {"/internal/authz/entity", `{"entity":"` + document.String() + `","privilege":"","actor":"` + actor.String() + `"}`, nil},
 	} {
 		response := post(refused.path, refused.body, refused.header...)
 		require.Equal(t, http.StatusBadRequest, response.Code, name)
 		require.JSONEq(t, `{"code":"INVALID"}`, response.Body.String(), name)
 	}
-	require.Len(t, guard.asked, 2, "no refused call reaches a verdict")
+	require.Len(t, guard.asked, 3, "no refused call reaches a verdict")
 }

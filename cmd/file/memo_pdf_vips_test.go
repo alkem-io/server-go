@@ -74,9 +74,10 @@ func TestMemoPDFEmbedsItsOwnImagesThroughLibvips(t *testing.T) {
 		vector: []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><rect width="120" height="60" fill="#00aa00"/></svg>`),
 		glass:  transparent.Bytes(),
 	}
-	html := `<p>pictures <img alt="vector" src="https://alkem.io/api/private/rest/storage/document/` + vector.String() + `">` +
+	const origin = "https://memo.example.test"
+	html := `<p>pictures <img alt="vector" src="` + origin + `/api/private/rest/storage/document/` + vector.String() + `">` +
 		`<img alt="clear" src="/api/files/` + glass.String() + `"><img alt="broken" src="https://example.org/%zz.png"></p>`
-	page, images, err := memoPage(t.Context(), []byte(html), []uuid.UUID{vector, glass}, memoTestFiles(files), memoTestImaging(t))
+	page, images, err := memoPage(t.Context(), []byte(html), []uuid.UUID{vector, glass}, memoTestFiles(files), memoTestImaging(t), origin)
 	require.NoError(t, err)
 	require.Len(t, images, 2)
 	pdf, err := memoPDF(t.Context(), page, images)

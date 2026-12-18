@@ -11,12 +11,21 @@ import (
 	"github.com/google/uuid"
 )
 
-const DeleteNotificationPreferences = `-- name: DeleteNotificationPreferences :exec
-DELETE FROM notification_preference WHERE user_id=$1::uuid
+const DeleteDefaultNotificationPreferences = `-- name: DeleteDefaultNotificationPreferences :exec
+DELETE FROM notification_preference n USING jsonb_each($1::jsonb) edit
+WHERE n.user_id=$2::uuid AND n.purpose_id=edit.key::uuid
+ AND n.in_app=COALESCE((edit.value#>>'{defaults,inapp}')::boolean,false)
+ AND n.email=COALESCE((edit.value#>>'{defaults,email}')::boolean,false)
+ AND n.push=COALESCE((edit.value#>>'{defaults,push}')::boolean,false)
 `
 
-func (q *Queries) DeleteNotificationPreferences(ctx context.Context, userID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, DeleteNotificationPreferences, userID)
+type DeleteDefaultNotificationPreferencesParams struct {
+	Patch  []byte
+	UserID uuid.UUID
+}
+
+func (q *Queries) DeleteDefaultNotificationPreferences(ctx context.Context, arg DeleteDefaultNotificationPreferencesParams) error {
+	_, err := q.db.Exec(ctx, DeleteDefaultNotificationPreferences, arg.Patch, arg.UserID)
 	return err
 }
 
@@ -69,22 +78,6 @@ func (q *Queries) GetSettingType(ctx context.Context, arg GetSettingTypeParams) 
 		&i.HasSchema,
 	)
 	return i, err
-}
-
-const InsertNotificationPreferences = `-- name: InsertNotificationPreferences :exec
-INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
-SELECT $1::uuid,p.purpose_id,p.in_app,p.email,p.push
-FROM jsonb_to_recordset($2::jsonb) p(purpose_id uuid,in_app boolean,email boolean,push boolean)
-`
-
-type InsertNotificationPreferencesParams struct {
-	UserID    uuid.UUID
-	Overrides []byte
-}
-
-func (q *Queries) InsertNotificationPreferences(ctx context.Context, arg InsertNotificationPreferencesParams) error {
-	_, err := q.db.Exec(ctx, InsertNotificationPreferences, arg.UserID, arg.Overrides)
-	return err
 }
 
 const NotificationPreferencePurposes = `-- name: NotificationPreferencePurposes :many
@@ -150,6 +143,10 @@ WITH actors AS MATERIALIZED (
  FROM (SELECT r.id,array_agg(DISTINCT r.fact_id) AS facts FROM requested r GROUP BY r.id) k
  CROSS JOIN LATERAL (SELECT f.fact_id,f.value FROM entity_fact f
   WHERE f.entity_id=k.id AND f.fact_id=ANY(k.facts) OFFSET 0) f
+), platform AS MATERIALIZED (
+ -- Resolve the shared target once for roles and the privilege demands.
+ SELECT p.actor,platform_id() AS id
+ FROM (SELECT $3::uuid AS actor) p WHERE p.actor IS NOT NULL
 )
 SELECT e.id AS owner,e.path::text[] AS path,e.value_kind,
  COALESCE((f.value).kind::text,'')::text AS stored_kind,
@@ -164,11 +161,11 @@ SELECT e.id AS owner,e.path::text[] AS path,e.value_kind,
 FROM requested e LEFT JOIN stored f ON f.id=e.id AND f.fact_id=e.fact_id
 UNION ALL
 SELECT p.actor,'{}'::text[],'string'::public.authz_value_kind,'',false,'','','',false,'','',
- ARRAY(SELECT c.role::text FROM credential c WHERE c.actor_id=p.actor AND c.resource_id=platform_id()
+ ARRAY(SELECT c.role::text FROM credential c WHERE c.actor_id=p.actor AND c.resource_id=p.id
   AND (c.expires_at IS NULL OR c.expires_at>now()) ORDER BY 1)::text[],
- ARRAY(SELECT v.privilege::text FROM authz_evaluate(ARRAY(SELECT ROW(platform_id(),r)::public.authz_demand
+ ARRAY(SELECT v.privilege::text FROM authz_evaluate(ARRAY(SELECT ROW(p.id,r)::public.authz_demand
   FROM unnest(enum_range(NULL::public.authz_privilege)) r),false) v(target,privilege,allowed,proofs) WHERE v.allowed ORDER BY 1)::text[]
-FROM (SELECT $3::uuid AS actor) p WHERE p.actor IS NOT NULL
+FROM platform p
 `
 
 type ReadActorSettingFactsParams struct {
@@ -367,4 +364,29 @@ func (q *Queries) SetEntitySetting(ctx context.Context, arg SetEntitySettingPara
 	var i SetEntitySettingRow
 	err := row.Scan(&i.Written, &i.Attribute)
 	return i, err
+}
+
+const UpsertNotificationPreferences = `-- name: UpsertNotificationPreferences :exec
+INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
+SELECT $1::uuid,edit.key::uuid,
+ COALESCE((edit.value#>>'{channels,inapp}')::boolean,(edit.value#>>'{defaults,inapp}')::boolean,false),
+ COALESCE((edit.value#>>'{channels,email}')::boolean,(edit.value#>>'{defaults,email}')::boolean,false),
+ COALESCE((edit.value#>>'{channels,push}')::boolean,(edit.value#>>'{defaults,push}')::boolean,false)
+FROM jsonb_each($2::jsonb) edit
+ORDER BY edit.key::uuid
+ON CONFLICT (user_id,purpose_id) DO UPDATE SET
+ in_app=COALESCE(($2::jsonb#>>ARRAY[excluded.purpose_id::text,'channels','inapp'])::boolean,notification_preference.in_app),
+ email=COALESCE(($2::jsonb#>>ARRAY[excluded.purpose_id::text,'channels','email'])::boolean,notification_preference.email),
+ push=COALESCE(($2::jsonb#>>ARRAY[excluded.purpose_id::text,'channels','push'])::boolean,notification_preference.push)
+`
+
+type UpsertNotificationPreferencesParams struct {
+	UserID uuid.UUID
+	Patch  []byte
+}
+
+// A first choice inherits the purpose's defaults. Conflicting writes change only the supplied channels.
+func (q *Queries) UpsertNotificationPreferences(ctx context.Context, arg UpsertNotificationPreferencesParams) error {
+	_, err := q.db.Exec(ctx, UpsertNotificationPreferences, arg.UserID, arg.Patch)
+	return err
 }

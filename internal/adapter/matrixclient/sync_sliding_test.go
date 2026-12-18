@@ -49,6 +49,7 @@ type slidingReaderFixture struct {
 	viewer      uuid.UUID
 	profiles    map[uuid.UUID]app.SyncProfile
 	preferences map[string]json.RawMessage
+	mutedRooms  []uuid.UUID
 	left        []app.MessageRecord
 	afterRead   func()
 }
@@ -58,7 +59,7 @@ func (f *slidingReaderFixture) ReadConversationSync(_ context.Context, req app.C
 		defer f.afterRead()
 	}
 	f.windows = req.SelectRooms(f.rooms)
-	page := app.ConversationSyncPage{Next: f.page, Preferences: f.preferences, Left: f.left,
+	page := app.ConversationSyncPage{Next: f.page, Preferences: f.preferences, MutedRooms: f.mutedRooms, Left: f.left,
 		RoomFacts: &app.SyncRoomFacts{Members: make(map[uuid.UUID]app.RoomMembership), Profiles: f.profiles}}
 	for _, r := range f.rooms {
 		cfg, selected := f.windows[r.ID]
@@ -100,6 +101,23 @@ type slidingTestReply struct {
 			RoomIDs []string `json:"room_ids"`
 		}
 	}
+}
+
+func TestSlidingSyncDeliversPushRulesOnceToAnExistingCursor(t *testing.T) {
+	ctx, sess := platformEntryContext()
+	reader := &slidingReaderFixture{viewer: sess.ActorID, preferences: showOnline(true),
+		page: app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: "8:8:"}}
+	post := slidingFixture(t, MatrixIDs{Server: "fixture.test", System: uuid.New()}, ctx, reader, nil)
+	const request = `{"extensions":{"account_data":{"enabled":true}}}`
+	before := post("", request, http.StatusOK)
+	require.Contains(t, string(before.Extensions["account_data"]), `"type":"io.alkemio.chat.presence"`)
+	require.NotContains(t, string(before.Extensions["account_data"]), pushRulesType)
+
+	reader.mutedRooms = []uuid.UUID{} // Push rules are available after the server upgrades.
+	first := post(before.Pos, request, http.StatusOK)
+	require.Equal(t, 1, strings.Count(string(first.Extensions["account_data"]), `"type":"m.push_rules"`))
+	unchanged := post(first.Pos, request, http.StatusOK)
+	require.NotContains(t, string(unchanged.Extensions["account_data"]), pushRulesType)
 }
 
 func TestSimplifiedSlidingUsesOnlyCurrentRequestAndAuthorizedWindows(t *testing.T) {

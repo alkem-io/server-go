@@ -11,6 +11,13 @@ type identityLookups interface {
 	LinkedActor(context.Context, uuid.UUID) (uuid.UUID, error)
 }
 
+// LinkedIdentity is a Kratos identity's linked actor and its projected address, read with the actor's admission.
+type LinkedIdentity struct {
+	Actor         uuid.UUID
+	Email         string
+	EmailVerified bool
+}
+
 type LinkedIdentityService struct {
 	lookups identityLookups
 }

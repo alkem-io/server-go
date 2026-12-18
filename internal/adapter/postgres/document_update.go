@@ -38,7 +38,10 @@ func (r documentWrites) UpdateDocument(ctx context.Context, id uuid.UUID, profil
 	if found == 0 {
 		return domain.ErrNotFound
 	}
-	return r.referenceMentionedFiles(ctx, id, texts(params.Description)...)
+	if policy != nil {
+		r.recordAccessChange(accessSubtree, id)
+	}
+	return nil
 }
 
 func (r documentWrites) DeleteDocuments(ctx context.Context, ids []uuid.UUID, mode app.DocumentRemoval) ([]uuid.UUID, error) {
@@ -91,6 +94,7 @@ func (r documentWrites) DeleteDocuments(ctx context.Context, ids []uuid.UUID, mo
 	if err := r.q.DeleteDocumentFiles(ctx, sqlc.DeleteDocumentFilesParams{Ids: ids, Files: append(owned, previews...)}); err != nil {
 		return nil, mapErr(err)
 	}
+	r.recordAccessChange(accessSubtree, ids...)
 	return parents, nil
 }
 
@@ -99,6 +103,10 @@ func documentRemovalError(err error, expiredOnly bool) error {
 		return app.ErrDraftNotExpired
 	}
 	return mapErr(err)
+}
+
+func (r documentWrites) ClearCollaborationPreview(ctx context.Context, id uuid.UUID) error {
+	return mapErr(r.q.ClearCollaborationPreview(ctx, id))
 }
 
 func (r documentWrites) RenewDraft(ctx context.Context, id uuid.UUID) error {
@@ -112,7 +120,10 @@ func (r documentWrites) CreateDocument(ctx context.Context, document app.NewDocu
 		params.DraftTtl = r.draftTTL()
 	}
 	id, err := r.q.CreateDocument(ctx, params)
-	return id, mapErr(err)
+	if err != nil {
+		return id, mapErr(err)
+	}
+	return id, r.referenceCreatedFiles(ctx, id, string(document.Settings))
 }
 
 func (r documentWrites) ExpiredDrafts(ctx context.Context) ([]uuid.UUID, error) {

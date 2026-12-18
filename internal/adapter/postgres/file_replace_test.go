@@ -24,6 +24,7 @@ import (
 // TestReplaceFileContentRepointsTheFileInPlace: a WOPI save keeps the file's id and format, re-points it to the new blob, bumps
 // its document's content version, renews it when it is a draft and retains the previous blob. A stale replacement fails with a conflict.
 func TestReplaceFileContentRepointsTheFileInPlace(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	registry, err := postgres.LoadRegistryDeclarations(t.Context(), pgscope.New(pool), kind.GeneratedMirror())
@@ -157,6 +158,7 @@ func TestReplaceFileContentRepointsTheFileInPlace(t *testing.T) {
 // TestRenameContentDocumentNamesTheOneDocumentAndItsFile: both names change together, only for the one document whose content
 // the file is.
 func TestRenameContentDocumentNamesTheOneDocumentAndItsFile(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	registry, err := postgres.LoadRegistryDeclarations(t.Context(), pgscope.New(pool), kind.GeneratedMirror())
@@ -177,7 +179,7 @@ func TestRenameContentDocumentNamesTheOneDocumentAndItsFile(t *testing.T) {
 		require.NoError(t, pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 			_, err := tx.Exec(t.Context(), `SET LOCAL session_replication_role=replica;
  INSERT INTO document(id,doc_type,content_file_id) VALUES('`+document.String()+`','office_text','`+file.String()+`');
- INSERT INTO profile(entity_id,display_name) VALUES('`+document.String()+`','Old')`)
+ INSERT INTO profile(entity_id,entity_type,display_name) VALUES('`+document.String()+`','document','Old')`)
 			return err
 		}))
 		return document
@@ -217,6 +219,7 @@ func TestRenameContentDocumentNamesTheOneDocumentAndItsFile(t *testing.T) {
 }
 
 func TestOfficePreviewPublicationLeavesTheLastPreviewOnRefusal(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	owner := publicationUsers(t, pool, 1)[0]
@@ -286,4 +289,30 @@ func TestOfficePreviewPublicationLeavesTheLastPreviewOnRefusal(t *testing.T) {
 	var count int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM file WHERE bucket_id=$1`, doc).Scan(&count))
 	require.Equal(t, 2, count, "failed and stale renders cannot add preview rows")
+
+	// A content save that commits while the preview write waits on the document row discards the render of the old bytes.
+	quota(nil)
+	pending, err := store.OfficePreviewTarget(ctx, doc, uuid.Nil)
+	require.NoError(t, err)
+	saved := staged("saved content " + uuid.NewString())
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `WITH b AS (INSERT INTO blob(content_hash,name,size,committed) VALUES($2,$3,$4,true) RETURNING content_hash)
+ UPDATE file SET content_hash=(SELECT content_hash FROM b) WHERE id=$1`, file.ID, saved.Blob.Hash[:], saved.Blob.Name, saved.Blob.Size)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `UPDATE document SET content_version=content_version+1,updated_at=now() WHERE id=$1`, doc)
+	require.NoError(t, err)
+	published := make(chan error, 1)
+	go func() {
+		published <- store.PublishOfficePreview(ctx, pending, staged("render of the old content "+uuid.NewString()), owner)
+	}()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity
+ WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%name: SetOfficePreview%')`).Scan(&waiting)
+		return err == nil && waiting
+	}, 5*time.Second, 20*time.Millisecond)
+	require.NoError(t, tx.Commit(ctx))
+	require.ErrorIs(t, <-published, domain.ErrConflict)
 }

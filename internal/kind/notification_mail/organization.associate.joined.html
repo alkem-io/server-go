@@ -1,0 +1,7 @@
+{{define "organization_admin_associate_joined"}}{{template "email_open" .}}{{if .FirstName}}Hi {{.FirstName}},{{else}}Hello,{{end}}<br>
+          <a href="{{.Origin}}{{.Target.Path}}">{{.Target.DisplayName}}</a> has joined <a href="{{.Origin}}{{.Scope.Path}}">{{.Scope.DisplayName}}</a> as an associate.
+          <br>
+          No further action is needed from you.
+          <br><br>
+          <a class="action-button" href="{{.SubjectURL}}">Have a look</a><br><br>
+        {{template "email_footer" .}}{{end}}

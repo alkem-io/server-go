@@ -17,6 +17,7 @@ import (
 )
 
 func TestNativeCommentsReadCurrentMessages(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	cfg := pool.Config()
 	cfg.ConnConfig.Tracer = SQLTracer{}

@@ -11,6 +11,7 @@ import (
 // memo post's /collaboration, a standalone memo's /memos and whiteboard's /whiteboards); resolve answers each post's url
 // with that post (legacy /:space/collaboration/:callout).
 func TestKindRoutedURLsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	var space string

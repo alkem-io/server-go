@@ -30,6 +30,7 @@ import (
 	ycrdt "github.com/antst/go-yjs/crdt"
 	"github.com/antst/go-yjs/protocol"
 	"github.com/coder/websocket"
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
@@ -42,7 +43,10 @@ import (
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/config"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/service"
+	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	natsadapter "github.com/alkem-io/server-go/internal/adapter/nats"
+	"github.com/alkem-io/server-go/internal/adapter/postgres"
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	coreconfig "github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/testkit"
@@ -83,16 +87,20 @@ func newNativeCollaborationFixture(t *testing.T) nativeCollaborationFixture {
 	_, err = pool.Exec(ctx, `INSERT INTO storage_target(name,kind,endpoint) VALUES('fixture','fs',$1)`, t.TempDir())
 	require.NoError(t, err)
 
-	core := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	coreRoutes := chi.NewRouter()
+	coreRoutes.Post("/internal/authz/entity", func(w http.ResponseWriter, r *http.Request) {
 		var check app.EntityAuthzCheckRequest
 		if err := json.NewDecoder(r.Body).Decode(&check); err != nil || (check.Entity != document && check.Entity != board) || check.Actor != actor ||
-			(check.Privilege != "READ" && check.Privilege != "UPDATE_CONTENT") || r.URL.Path != "/internal/authz/entity" {
+			(check.Privilege != "READ" && check.Privilege != "UPDATE_CONTENT") {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = io.WriteString(w, `{"code":"FORBIDDEN"}`)
 			return
 		}
 		_, _ = io.WriteString(w, `{"allowed":true}`)
-	}))
+	})
+	store := postgres.NewStore(pgscope.New(pool), coreconfig.DefaultCorePolicy())
+	httpadapter.CollaborationFileRoutes(coreRoutes, store.PlaceCollaborationFiles)
+	core := httptest.NewUnstartedServer(coreRoutes)
 	core.Config.Protocols = new(http.Protocols)
 	core.Config.Protocols.SetUnencryptedHTTP2(true)
 	core.Start()
@@ -128,6 +136,7 @@ func newNativeCollaborationFixture(t *testing.T) nativeCollaborationFixture {
 	cfg.DB = coreconfig.DB{URL: dbURL, TransactionTimeout: 10 * time.Second}
 	cfg.NATSURL = brokerURL
 	cfg.FileService.BaseURL = "http://" + fileAddress
+	cfg.FileOrigin = "https://old.fixture"
 	cfg.AuthMode, cfg.AuthZMode, cfg.Auth.ActorIDHeader = config.AuthModeHeader, config.AuthZModeEval, "X-Alkemio-Actor-Id"
 	cfg.AuthZEval = config.AuthZEvalConfig{ServiceURL: core.URL, BreakerFailureThreshold: 3, BreakerTimeoutSeconds: 5, BreakerHalfOpenMaxReqs: 1}
 	cfg.Limits.SaveDebounceMillis, cfg.Limits.IdleReleaseSeconds = 20, 0
@@ -138,6 +147,138 @@ func TestNativeCollaborationRoundTrip(t *testing.T) {
 	t.Run("live rooms", checkNativeLiveRooms)
 	t.Run("startup preview recovery", checkNativeStartupPreviews)
 	t.Run("initial previews", checkNativeInitialPreviews)
+	t.Run("whiteboard preview settings", checkNativeWhiteboardPreviewSettings)
+}
+
+func checkNativeWhiteboardPreviewSettings(t *testing.T) {
+	native := newNativeCollaborationFixture(t)
+	ctx := t.Context()
+	core, logs := observer.New(zap.InfoLevel)
+	mounted, err := New(ctx, native.cfg, zap.New(core))
+	require.NoError(t, err)
+	t.Cleanup(mounted.Close)
+	require.Eventually(t, func() bool { // startup recovery must not attach a preview of its own during the test
+		return logs.FilterMessage("collaboration preview recovery completed").Len() == 1
+	}, 5*time.Second, 20*time.Millisecond)
+	peer := httptest.NewServer(mounted.MemoHandler)
+	t.Cleanup(peer.Close)
+	deps, cleanup, err := buildDeps(ctx, native.cfg, zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	doc := ycrdt.NewDoc("colored-board")
+	defer doc.Destroy()
+	for i, c := range []struct {
+		id, color string
+		x         float64
+	}{{"left", "#ff0000", 0}, {"right", "#0000ff", 300}} {
+		elem := ycrdt.NewYMap(nil)
+		doc.GetMap("elements").Set(c.id, elem)
+		for key, value := range map[string]any{
+			"id": c.id, "index": []string{"a0", "a1"}[i], "type": "rectangle", "x": c.x, "y": 0.,
+			"width": 200., "height": 200., "opacity": 100., "strokeWidth": 1., "strokeStyle": "solid",
+			"fillStyle": "solid", "strokeColor": c.color, "backgroundColor": c.color,
+		} {
+			elem.Set(key, value)
+		}
+	}
+	save := func() {
+		t.Helper()
+		content, err := ycrdt.EncodeStateAsUpdateV2(doc, nil)
+		require.NoError(t, err)
+		_, err = deps.Checkpoint.SaveCheckpoint(ctx, persistence.SaveCheckpointRequest{
+			DocumentID: backend.DocumentID(native.board.String()), Encoding: persistence.EncodingV2, Update: content,
+		})
+		require.NoError(t, err)
+	}
+	var file, previous uuid.UUID
+	set := func(settings string) { // as Core's updateDocument: store the settings and detach the preview
+		t.Helper()
+		_, err := native.pool.Exec(ctx, `INSERT INTO entity_attribute(entity_id,attribute_type_id,value,updated_by)
+SELECT $1,id,$2,$3 FROM attribute_type WHERE namespace='core' AND name='preview_settings'
+ON CONFLICT(entity_id,attribute_type_id) DO UPDATE SET value=excluded.value`, native.board, settings, native.actor)
+		require.NoError(t, err)
+		_, err = native.pool.Exec(ctx, `UPDATE document SET preview_file_id=NULL WHERE id=$1`, native.board)
+		require.NoError(t, err)
+		previous, file = file, uuid.Nil
+	}
+	offer := func() { // Core's settings-change offer
+		t.Helper()
+		response, err := peer.Client().Post(peer.URL+"/internal/documents/"+native.board.String()+"/missing-preview", "", nil)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+		require.Equal(t, http.StatusAccepted, response.StatusCode)
+	}
+	center := func() color.NRGBA {
+		t.Helper()
+		var current *uuid.UUID
+		require.NoError(t, native.pool.QueryRow(ctx, `SELECT preview_file_id FROM document WHERE id=$1`, native.board).Scan(&current))
+		if current == nil {
+			return color.NRGBA{}
+		}
+		if file != uuid.Nil {
+			require.Equal(t, file, *current, "content saves keep the preview's file id")
+		} else {
+			require.NotEqual(t, previous, *current, "a settings change draws a new preview file")
+		}
+		file = *current
+		img, err := png.Decode(strings.NewReader(readNativeTestFile(t, native.fileAddress, file)))
+		require.NoError(t, err)
+		return color.NRGBAModel.Convert(img.At(900, 360)).(color.NRGBA)
+	}
+	shows := func(want color.NRGBA) {
+		t.Helper()
+		require.Eventually(t, func() bool { return center() == want }, 5*time.Second, 25*time.Millisecond)
+	}
+	boardSocket := httptest.NewServer(mounted.Handler)
+	t.Cleanup(boardSocket.Close)
+	edit := func(element, nextColor string) {
+		t.Helper()
+		elem := doc.GetMap("elements").Get(element).(*ycrdt.YMap)
+		elem.Set("backgroundColor", nextColor)
+		elem.Set("strokeColor", nextColor)
+		update, err := ycrdt.EncodeStateAsUpdate(doc, nil)
+		require.NoError(t, err)
+		url := "ws" + strings.TrimPrefix(boardSocket.URL, "http") + "/collab/" + native.board.String() + "?type=whiteboard"
+		conn, response, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: http.Header{
+			"X-Alkemio-Actor-Id": {native.actor.String()},
+		}})
+		if response != nil && response.Body != nil {
+			require.NoError(t, response.Body.Close())
+		}
+		require.NoError(t, err)
+		defer func() { _ = conn.CloseNow() }()
+		var before int
+		require.NoError(t, native.pool.QueryRow(ctx, `SELECT content_version FROM document WHERE id=$1`, native.board).Scan(&before))
+		require.NoError(t, conn.Write(ctx, websocket.MessageBinary, protocol.EncodeUpdate(update)))
+		require.Eventually(t, func() bool {
+			var version int
+			return native.pool.QueryRow(ctx, `SELECT content_version FROM document WHERE id=$1`, native.board).Scan(&version) == nil && version > before
+		}, 5*time.Second, 25*time.Millisecond)
+		require.NoError(t, conn.Close(websocket.StatusNormalClosure, ""))
+		require.Eventually(t, func() bool { return mounted.Manager.RoomCount() == 0 }, 5*time.Second, 25*time.Millisecond)
+	}
+
+	red, green, blue, magenta := color.NRGBA{R: 255, A: 255}, color.NRGBA{G: 255, A: 255}, color.NRGBA{B: 255, A: 255}, color.NRGBA{R: 255, B: 255, A: 255}
+	save()
+	// Custom crops the left square, on the settings offer and on every save.
+	set(`{"mode":"custom","coordinates":{"x":35,"y":30,"width":150,"height":60}}`)
+	offer()
+	shows(red)
+	edit("left", "#00ff00")
+	require.Equal(t, green, center())
+
+	// Fixed draws the right square on the settings change, then keeps its image across content saves.
+	set(`{"mode":"fixed","coordinates":{"x":350,"y":30,"width":150,"height":60}}`)
+	offer()
+	shows(blue)
+	edit("right", "#ffff00")
+	require.Equal(t, blue, center())
+
+	// A lost offer: the next save draws the fixed preview, because none exists.
+	set(`{"mode":"fixed","coordinates":{"x":35,"y":30,"width":150,"height":60}}`)
+	edit("left", "#ff00ff")
+	require.Equal(t, magenta, center())
 }
 
 func checkNativeInitialPreviews(t *testing.T) {
@@ -253,7 +394,7 @@ func checkNativeLiveRooms(t *testing.T) {
 		require.NoError(t, err)
 		assets[owner] = asset
 	}
-	oldImageURL := "https://old.fixture/api/private/rest/storage/document/" + assets[document].String()
+	oldImageURL := cfg.FileOrigin + "/api/private/rest/storage/document/" + assets[document].String()
 
 	var content, preview uuid.UUID
 	for i, input := range []string{"first memo", "second edit"} {
@@ -318,6 +459,7 @@ func checkNativeLiveRooms(t *testing.T) {
 	for i := range 2 {
 		if i == 1 {
 			element.Set("isDeleted", true)
+			scene.GetMap("files").Delete("asset")
 		}
 		socket, _, err := websocket.Dial(ctx, boardURL, &websocket.DialOptions{HTTPHeader: header})
 		require.NoError(t, err)
@@ -404,7 +546,7 @@ func checkNativeLiveRooms(t *testing.T) {
 		names := listDeletionConsumers()
 		return len(names) == 1 && names[0] != original[0]
 	}, 5*time.Second, 50*time.Millisecond, "collaboration should replace its deleted JetStream consumer")
-	reported := logs.FilterMessage("document deletion subscription failed").All()
+	reported := logs.FilterMessage("document.deleted.v1 subscription failed").All()
 	require.NotEmpty(t, reported)
 	require.Contains(t, reported[0].ContextMap()["error"], jetstream.ErrConsumerDeleted.Error())
 	assertDeletion(board, boardURL)
@@ -649,10 +791,27 @@ func checkNativeStartupPreviews(t *testing.T) {
 	require.Equal(t, 1, uses)
 	_, err = png.Decode(strings.NewReader(readNativeTestFile(t, fileAddress, boardFile)))
 	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `UPDATE document SET content_file_id=NULL WHERE id=ANY($1)`, []uuid.UUID{failed, unreadable, stale, raced})
+	// A restart does not retry the same failed sources before their retry time.
+	var deferred int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM document
+ WHERE id=ANY($1) AND preview_retry_at>now() AND isfinite(preview_retry_at)`, []uuid.UUID{failed, unreadable}).Scan(&deferred))
+	require.Equal(t, 2, deferred)
+	_, err = pool.Exec(ctx, `UPDATE document SET content_file_id=NULL WHERE id=ANY($1)`, []uuid.UUID{stale, raced})
 	require.NoError(t, err)
 	second := start(false).FilterMessage("collaboration preview recovery completed").All()
 	require.EqualValues(t, 0, second[0].ContextMap()["candidates"])
+	failedID := model.DocumentID(failed.String())
+	observed, err := deps.Metadata.Load(ctx, failedID)
+	require.NoError(t, err)
+	require.NoError(t, deps.PreviewMetadata.DeferPreview(ctx, failed, observed, time.Time{}))
+	var permanentlyDeferred bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT preview_retry_at='infinity' FROM document WHERE id=$1`, failed).Scan(&permanentlyDeferred))
+	require.True(t, permanentlyDeferred)
+	require.NoError(t, deps.Metadata.Save(ctx, model.Metadata{ID: failedID, Version: observed.Version + 1}))
+	require.NoError(t, deps.PreviewMetadata.DeferPreview(ctx, failed, observed, time.Time{}))
+	var eligible bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT preview_retry_at IS NULL FROM document WHERE id=$1`, failed).Scan(&eligible))
+	require.True(t, eligible, "a refusal for the old revision cannot defer a new save")
 	for _, want := range []struct {
 		doc, file uuid.UUID
 		changed   time.Time
@@ -692,27 +851,6 @@ func checkNativeStartupPreviews(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return logs.FilterMessage("list missing collaboration previews").Len() == 1
 	}, 5*time.Second, 20*time.Millisecond)
-}
-
-func readNativeControl(t *testing.T, ctx context.Context, conn *websocket.Conn, kind model.ControlKind) model.ControlMessage {
-	t.Helper()
-	for {
-		typ, frame, err := conn.Read(ctx)
-		require.NoError(t, err, "waiting for %s", kind)
-		if typ != websocket.MessageBinary {
-			continue
-		}
-		msgType, payload, err := protocol.ReadMessage(bytes.NewBuffer(frame))
-		require.NoError(t, err)
-		if model.WireMessageType(msgType) != model.WireControl {
-			continue
-		}
-		var control model.ControlMessage
-		require.NoError(t, json.Unmarshal(payload, &control))
-		if control.Kind == kind {
-			return control
-		}
-	}
 }
 
 func testAddress(t *testing.T) string {

@@ -34,7 +34,6 @@ type DocumentPolicy struct {
 
 type MatrixPolicy struct {
 	Session struct {
-		MaxDevices int64         `yaml:"max_devices"`
 		DeviceIdle time.Duration `yaml:"device_idle"`
 	} `yaml:"session"`
 	TypingTimeoutMax      time.Duration `yaml:"typing_timeout_max"`
@@ -70,9 +69,7 @@ type publicYAML struct {
 		Enabled  *bool  `yaml:"enabled" json:"enabled,omitempty"`
 		Endpoint string `yaml:"endpoint" json:"endpoint,omitempty"`
 	} `yaml:"geo" json:"geo"`
-	Versions *struct {
-		Server string `yaml:"server" json:"server,omitempty"`
-	} `yaml:"versions" json:"versions"`
+	Versions  *publicVersions `yaml:"versions" json:"versions"`
 	Telemetry *struct {
 		Environment string `yaml:"environment" json:"environment,omitempty"`
 		APM         *struct {
@@ -135,7 +132,6 @@ func DefaultCorePolicy() CorePolicy {
 	policy.Inbox = DefaultInbox()
 	policy.Public = defaultPublicPolicy()
 	policy.Documents = DocumentPolicy{VersionsKeep: 20}
-	policy.Matrix.Session.MaxDevices = 30
 	policy.Matrix.Session.DeviceIdle = 72 * time.Hour
 	policy.Matrix.TypingTimeoutMax = 120 * time.Second
 	policy.Matrix.MentionableActorKinds = []string{"user", "organization", "virtual_contributor", "guest"}
@@ -176,6 +172,9 @@ func loadCorePolicy(inputs *Inputs, cfg *Config) error {
 	if err := public.apply(inputs.Get("PUBLIC_CONFIG"), cfg.Identity.PublicBaseURL); err != nil {
 		return err
 	}
+	if Version != "" && (public.Versions == nil || public.Versions.Server == "") {
+		public.Versions = &publicVersions{Server: strings.TrimPrefix(Version, "v")} // the client shows "v" + the number
+	}
 	boot := &cfg.Public.Boot
 	boot.AuthProviders, boot.VAPIDPublicKey = public.AuthProviders, public.VAPIDPublicKey
 	boot.Storage.MaxFileSize = public.Storage.MaxFileSize
@@ -194,6 +193,14 @@ func loadCorePolicy(inputs *Inputs, cfg *Config) error {
 		}
 	}
 	return nil
+}
+
+// Version is the server release the build stamps in (-ldflags -X), a release tag such as v1.2.3; a configured
+// versions.server overrides it.
+var Version string
+
+type publicVersions struct {
+	Server string `yaml:"server" json:"server,omitempty"`
 }
 
 func (p *publicYAML) apply(raw, origin string) error {
@@ -269,7 +276,7 @@ func validateCorePolicy(p CorePolicy) error {
 	if p.Documents.VersionsKeep <= 0 {
 		return logging.Diagnostic("core.documents.versions_keep must be positive")
 	}
-	if p.Matrix.Session.MaxDevices <= 0 || p.Matrix.TypingTimeoutMax < time.Millisecond || p.Matrix.Session.DeviceIdle < time.Second || p.Matrix.Session.DeviceIdle%time.Second != 0 {
+	if p.Matrix.TypingTimeoutMax < time.Millisecond || p.Matrix.Session.DeviceIdle < time.Second || p.Matrix.Session.DeviceIdle%time.Second != 0 {
 		return logging.Diagnostic("core.matrix requires positive session limits and typing_timeout_max")
 	}
 	for _, duration := range []time.Duration{p.Identity.SessionFreshness, p.Identity.GuestSession.Idle, p.Identity.GuestSession.Absolute} {

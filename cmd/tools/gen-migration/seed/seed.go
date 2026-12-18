@@ -185,6 +185,9 @@ func (r *renderer) loadIDs() error {
 		}
 		m := map[string]int{}
 		for i, row := range f.rows {
+			if retired(row) {
+				continue
+			}
 			if _, dup := m[row[0]]; dup {
 				return fmt.Errorf("seed: %s: duplicate key %q", t, row[0])
 			}
@@ -194,6 +197,10 @@ func (r *renderer) loadIDs() error {
 	}
 	return nil
 }
+
+// retired is an ordinal row deleted by a migration after release: it keeps its id, so later rows keep theirs, and renders
+// nothing.
+func retired(row []string) bool { return strings.HasPrefix(row[0], "retired:") }
 
 // tableFile reads the one row file of a table (entity_type_config's audit-category file is a
 // second view of its platform options, checked equal in auditCategories).
@@ -276,6 +283,9 @@ func (r *renderer) table(s, c *bytes.Buffer, t string) (string, error) {
 	}
 	values := make([]string, 0, len(f.rows))
 	for i, row := range f.rows {
+		if ordinal[t] && retired(row) {
+			continue
+		}
 		cells := make([]string, 0, len(cols)+1)
 		for _, ci := range cols {
 			v, err := r.cell(t, f.header[ci], row, f.header, i)
@@ -293,7 +303,7 @@ func (r *renderer) table(s, c *bytes.Buffer, t string) (string, error) {
 		}
 		values = append(values, "("+strings.Join(cells, ",")+")")
 	}
-	fmt.Fprintf(s, "\n-- %s: %s (%d rows)\n", t, strings.Join(r.files[t], ", "), len(f.rows))
+	fmt.Fprintf(s, "\n-- %s: %s (%d rows)\n", t, strings.Join(r.files[t], ", "), len(values))
 	writeCheck(c, t, names, values)
 	if len(values) == 0 {
 		return "", nil

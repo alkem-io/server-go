@@ -3,6 +3,7 @@ package graphql_test
 import (
 	"crypto/sha256"
 	"fmt"
+	"strings"
 	"testing"
 
 	yjs "github.com/antst/go-yjs/crdt"
@@ -18,6 +19,7 @@ const residueCreate = `mutation($scope:UUID!,$kind:TemplateKind!,$source:UUID,$b
  }}`
 
 func TestTemplateResidueDuplicateAndWhiteboard(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	board, originalImage := f.contentfulStandaloneBoard(t)
 	officePost := f.documentPost(t, f.space)
@@ -71,6 +73,45 @@ WHERE e.parent_id=$1 AND d.content_version=0 AND d.draft_expires_at IS NULL`, bl
 	require.Equal(t, "false", f.text(t, `SELECT template_ready($1)::text`, blank.ID))
 }
 
+func TestCreateTemplateFromMemoOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newCaptureFixture(t)
+	ctx := t.Context()
+	memo := f.document(t, f.space, "Source memo", "richtext", "standalone")
+	var bucket uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT entity_bucket($1)`, memo).Scan(&bucket))
+	image, err := f.files.store(ctx, bucket, f.admin, &memo, "memo-image.png", "image/png", []byte("memo image"))
+	require.NoError(t, err)
+
+	source := yjs.NewDoc("source memo")
+	defer source.Destroy()
+	text := yjs.NewYXmlText()
+	text.Insert(0, "Original memo text", yjs.Object{})
+	picture := yjs.NewYXmlElement("image")
+	picture.SetAttribute("src", "/api/files/"+image.String())
+	source.GetXMLFragment("default").Push(yjs.ArrayAny{text, picture})
+	data, err := yjs.EncodeStateAsUpdateV2(source, nil)
+	require.NoError(t, err)
+	checkpoint := f.content(t, memo, "memo.yjs", "application/octet-stream", data)
+
+	result := f.capture(t, f.admin, map[string]any{"scope": f.space, "kind": "DOCUMENT",
+		"init": map[string]any{"document": map[string]any{"docType": "RICHTEXT", "sourceDocument": memo}}})
+	require.Empty(t, result.Codes, result.Messages)
+	require.Empty(t, result.Omissions)
+
+	document, copiedCheckpoint, hash := f.bodyDocument(t, result.ID, "Captured template")
+	require.NotEqual(t, checkpoint, copiedCheckpoint)
+	body := f.boardSnapshot(t, hash).GetXMLFragment("default")
+	require.Equal(t, "Original memo text", body.Get(0).(*yjs.YXmlText).ToDelta(nil, nil, nil)[0].InsertText)
+	copiedSrc := body.Get(1).(*yjs.YXmlElement).GetAttribute("src").(string)
+	require.Contains(t, copiedSrc, "/api/files/")
+	copiedImage, err := uuid.Parse(strings.TrimPrefix(copiedSrc, "/api/files/"))
+	require.NoError(t, err)
+	require.NotEqual(t, image, copiedImage)
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM file f JOIN file src ON src.id=$1 AND f.content_hash=src.content_hash
+WHERE f.id=$2 AND f.owner_entity_id=$3 AND src.owner_entity_id=$4`, image, copiedImage, document, memo))
+}
+
 func (f *captureFixture) contentfulStandaloneBoard(t *testing.T) (uuid.UUID, uuid.UUID) {
 	t.Helper()
 	id := f.document(t, f.space, "Standalone source", "excalidraw", "standalone")
@@ -94,6 +135,7 @@ func residueBlueprint(kind string, data map[string]any) map[string]any {
 }
 
 func TestTemplateResidueBlueprint(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newCaptureFixture(t)
 	desc := residueBlueprint("post", map[string]any{"content_kind": "text", "settings": map[string]any{}, "response_policy": map[string]any{}})
 	imageDigest := fmt.Sprintf("%x", sha256.Sum256([]byte("png bytes")))
@@ -161,6 +203,7 @@ JOIN file src ON src.id=$2 AND src.content_hash=cp.content_hash WHERE e.parent_i
 }
 
 func TestTemplateResidueOfficeBlueprint(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	const office = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 	bytes := []byte("Blueprint Office bytes")
@@ -183,6 +226,7 @@ func TestTemplateResidueOfficeBlueprint(t *testing.T) {
 }
 
 func TestTemplateResidueSpaceBlueprint(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	board, image := f.contentfulStandaloneBoard(t)
 	var snapshot uuid.UUID
@@ -222,6 +266,7 @@ func TestTemplateResidueSpaceBlueprint(t *testing.T) {
 	blueprint["stage_defaults"] = []any{map[string]any{"stage": "child-stage", "target": defaultPost.ID.String()}}
 	child := blueprint["nodes"].([]any)[1].(map[string]any)
 	child["profile"].(map[string]any)["description"] = "![Hero](blueprint-asset://" + imageDigest + ")"
+	child["data"].(map[string]any)["settings"] = map[string]any{"form": map[string]any{"instructions": "blueprint-asset://" + imageDigest}}
 	args := map[string]any{"scope": f.space, "kind": "SPACE", "blueprint": blueprint}
 	missing := f.writeTemplate(t, f.admin, residueCreate, args)
 	require.Equal(t, []string{"VALIDATION"}, missing.Codes, missing.Messages)
@@ -246,8 +291,9 @@ func TestTemplateResidueSpaceBlueprint(t *testing.T) {
  JOIN entity child ON child.id=cs.owner_entity_id JOIN entity root ON root.id=child.parent_id
  WHERE root.parent_id=$1 AND c.value='Child phase' AND td.template_id=$2`, created.ID, defaultPost.ID))
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM entity child JOIN entity root ON root.id=child.parent_id
- JOIN profile p ON p.entity_id=child.id JOIN file file ON file.owner_entity_id=child.id
- WHERE root.parent_id=$1 AND file.id<>$2 AND p.description='![Hero](/api/files/'||file.id::text||')'`, created.ID, image))
+ JOIN space s ON s.id=child.id JOIN profile p ON p.entity_id=child.id JOIN file file ON file.owner_entity_id=child.id
+ WHERE root.parent_id=$1 AND file.id<>$2 AND p.description='![Hero](/api/files/'||file.id::text||')'
+ AND s.settings#>>'{form,instructions}'='/api/files/'||file.id::text`, created.ID, image))
 	newBoard, _, copiedDigest := f.bodyDocument(t, created.ID, "Wire body")
 	copied, err := f.files.ReadBlob(t.Context(), [sha256.Size]byte(copiedDigest), 0)
 	require.NoError(t, err)

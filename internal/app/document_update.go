@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
 )
@@ -33,6 +35,8 @@ type DocumentWriteRepository interface {
 	// UpdateDocument writes the About text, a WOPI document's content file name and the policy fact; ErrNotFound when id is
 	// not a document.
 	UpdateDocument(ctx context.Context, id uuid.UUID, profile *ProfilePatch, policy *string) error
+	// ClearCollaborationPreview detaches a whiteboard or memo preview, so it is drawn again with changed preview settings.
+	ClearCollaborationPreview(ctx context.Context, id uuid.UUID) error
 	// DeleteDocuments tombstones the documents and answers their parents in input order. In sweep mode ErrDraftNotExpired rolls back a
 	// removal when the draft is gone or its expiry and inactivity predicates no longer hold.
 	DeleteDocuments(ctx context.Context, ids []uuid.UUID, mode DocumentRemoval) ([]uuid.UUID, error)
@@ -71,6 +75,20 @@ func (s *DocumentService) Update(ctx context.Context, in UpdateDocumentInput) er
 		}
 		if err := documents.UpdateDocument(ctx, in.ID, in.Profile, in.UpdatePolicy); err != nil {
 			return fmt.Errorf("update document %s: %w", in.ID, err)
+		}
+		if s.CollabContent != nil && slices.ContainsFunc(in.Facets, func(f AttributeInput) bool { return f.Namespace == "core" && f.Name == "preview_settings" }) {
+			// The collaboration service draws the cleared preview with the committed settings: on this offer, else on the
+			// next save or its startup recovery. The response does not wait for the offer.
+			if err := documents.ClearCollaborationPreview(ctx, in.ID); err != nil {
+				return err
+			}
+			tx.DocumentCreation().AfterCommit(func(ctx context.Context) {
+				go func(ctx context.Context) {
+					if err := s.CollabContent.PublishMissingPreview(ctx, in.ID); err != nil {
+						RequestLogger(ctx).Error("offer collaboration preview", zap.Stringer("document_id", in.ID), zap.Error(err))
+					}
+				}(context.WithoutCancel(ctx))
+			})
 		}
 		if err := tx.Attributes().WriteAttributes(ctx, in.ID, ActorFrom(ctx).Effective, admitted); err != nil || in.Profile == nil {
 			return err

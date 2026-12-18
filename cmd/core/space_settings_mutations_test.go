@@ -34,6 +34,7 @@ func (f *fileFixture) doAnonymous(t *testing.T, query string, variables map[stri
 }
 
 func TestDashboardActivityPreferenceOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	const save = `mutation V2DashboardSaveUserSettings($id: UUID!, $value: JSON!) {
 		setSettings(id: $id, namespace: "core", name: "user_settings", value: $value) { id settings }
@@ -81,6 +82,7 @@ func TestDashboardActivityPreferenceOverHTTP(t *testing.T) {
 }
 
 func TestSecondFactorSettingsAndAuditOverHTTP(t *testing.T) {
+	t.Parallel()
 	var services *app.Services
 	var store *postgres.Store
 	f := newFileFixture(t, func(svc *app.Services, db *postgres.Store) { services, store = svc, db })
@@ -231,6 +233,7 @@ func TestSecondFactorSettingsAndAuditOverHTTP(t *testing.T) {
 }
 
 func TestDeclaredConsentSettingsFlipContactVerdictOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	ctx := t.Context()
 	var factBacked bool
@@ -320,6 +323,7 @@ func TestDeclaredConsentSettingsFlipContactVerdictOverHTTP(t *testing.T) {
 // The chat contact (legacy allowOtherUsersToSendMessages) is core/user_contact, carried by the user's contact fact,
 // the one copy: legacy updateUserSettings grants UPDATE on the user (user.resolver.mutations.ts:111-116).
 func TestUserContactSettingWritesTheContactFactOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	ctx := t.Context()
 	const save = `mutation($id:UUID!,$value:JSON!){
@@ -366,6 +370,7 @@ func TestUserContactSettingWritesTheContactFactOverHTTP(t *testing.T) {
 // written back splits each key to its own setting (schema, privilege, fact) in one transaction; an unchanged key asks
 // nothing, a changed one asks its own setting's privilege.
 func TestWholeUserSettingsWriteSplitsFactSettingsOverHTTP(t *testing.T) {
+	t.Parallel()
 	var store *postgres.Store
 	f := newFileFixture(t, func(_ *app.Services, db *postgres.Store) { store = db })
 	ctx := t.Context()
@@ -457,6 +462,7 @@ func TestWholeUserSettingsWriteSplitsFactSettingsOverHTTP(t *testing.T) {
 }
 
 func TestImportedSecuritySettingsSurviveActorSettingsWritesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	ctx := t.Context()
 	var org uuid.UUID
@@ -563,6 +569,7 @@ func TestImportedSecuritySettingsSurviveActorSettingsWritesOverHTTP(t *testing.T
 }
 
 func TestApplyUsesAndFreezesTheCurrentFormOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	audience := f.do(t, f.admin, `mutation($id:UUID!){setSpaceAudience(id:$id,audience:PUBLIC){id}}`, map[string]any{"id": f.space})
 	require.Empty(t, audience.Errors)
@@ -594,11 +601,14 @@ func TestApplyUsesAndFreezesTheCurrentFormOverHTTP(t *testing.T) {
 	require.Equal(t, []string{"FORBIDDEN"}, f.doAnonymous(t, apply, map[string]any{
 		"actor": f.outsider, "target": f.space, "answers": []map[string]any{answer("Why?", "Yes", 2)},
 	}).codes())
+	// Legacy uses FORM_ANSWER_REQUIRED for missing answers (callout.form.response.service.spec.ts:259-266).
+	missing := submit(f.outsider, f.outsider)
+	require.Equal(t, []string{"FORM_ANSWER_REQUIRED"}, missing.codes())
+	require.NotContains(t, missing.Errors[0].Message, "applicationForm.questions")
 	for _, tc := range []struct {
 		path    string
 		answers []map[string]any
 	}{
-		{"applicationForm.questions[0]", nil},
 		{"answers[0].value", []map[string]any{answer("Why?", "Too long", 2)}},
 		{"answers[1].question", []map[string]any{answer("Why?", "Yes", 2), answer("Why?", "Yes", 2)}},
 		{"answers[1].question", []map[string]any{answer("Why?", "Yes", 2), answer("Why?", "Yes", 1)}},
@@ -625,6 +635,7 @@ func TestApplyUsesAndFreezesTheCurrentFormOverHTTP(t *testing.T) {
 }
 
 func TestSpaceLinksWriteThroughTheModelOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	const upsert = `mutation($owner:UUID!,$id:UUID,$role:String!,$uri:String!,$title:String,$file:UUID){
 		upsertLink(owner:$owner,id:$id,role:$role,uri:$uri,title:$title,file:$file){id entityType}
@@ -689,6 +700,7 @@ func TestSpaceLinksWriteThroughTheModelOverHTTP(t *testing.T) {
 }
 
 func TestLinkedFileUsesStayWithTheirOwnerOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	configureFileApplication(t, f, "Why?")
 	application, _ := submitFileApplication(t, f, "First application")
@@ -744,7 +756,9 @@ func TestLinkedFileUsesStayWithTheirOwnerOverHTTP(t *testing.T) {
 	assertOnlyFileOwner(t, f, reused, application)
 
 	private := f.upload(t, f.admin, f.admin, "image/png", 400, 400)
-	require.Equal(t, []string{"NOT_FOUND"}, write(nil, "Unreadable", nil, "/api/files/"+private.String()).codes())
+	refused := write(nil, "Unreadable", nil, "/api/files/"+private.String())
+	require.Equal(t, []string{"VALIDATION"}, refused.codes())
+	require.Contains(t, refused.Errors[0].Message, private.String())
 	external := "https://external.example" + parentURI
 	require.Empty(t, write(nil, "External", nil, external).Errors)
 	var savedURI string
@@ -756,6 +770,7 @@ func TestLinkedFileUsesStayWithTheirOwnerOverHTTP(t *testing.T) {
 }
 
 func TestMembershipAnswersKeepTheirOwnFileUsesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	configureFileApplication(t, f, "Why?")
 	store := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy())
@@ -786,7 +801,7 @@ func TestMembershipAnswersKeepTheirOwnFileUsesOverHTTP(t *testing.T) {
 	setApplicationCopyQuota(t, f, true)
 	require.Equal(t, []string{"VALIDATION"}, applyWithFileAnswer(t, f, "Why?", answerURI).codes())
 	setApplicationCopyQuota(t, f, false)
-	failedWrite := "SaveMembershipAnswerFiles"
+	failedWrite := "SaveMembershipRequestText"
 	f.faults.fail.Store(&failedWrite)
 	failed := applyWithFileAnswer(t, f, "Why?", answerURI)
 	f.faults.fail.Store(nil)
@@ -825,7 +840,8 @@ func TestMembershipAnswersKeepTheirOwnFileUsesOverHTTP(t *testing.T) {
 	assertOnlyFileOwner(t, f, thirdFile, third)
 }
 
-func TestMembershipAnswerFilesIgnoreTheQuestionTextOverHTTP(t *testing.T) {
+func TestMembershipQuestionSnapshotsOwnTheirFilesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	source := f.upload(t, f.space, f.admin, "image/png", 400, 400)
 	require.Empty(t, f.attach(t, f.admin, f.space, source, "attachment", nil))
@@ -837,15 +853,19 @@ func TestMembershipAnswerFilesIgnoreTheQuestionTextOverHTTP(t *testing.T) {
 
 	setApplicationCopyQuota(t, f, true)
 	response := applyWithFileAnswer(t, f, question, "Plain text answer")
-	require.Empty(t, response.Errors, "the question does not copy a file or charge quota")
+	require.Equal(t, []string{"VALIDATION"}, response.codes(), "the question copy is charged to the request's bucket")
+	setApplicationCopyQuota(t, f, false)
+	require.Empty(t, applyWithFileAnswer(t, f, question, "Plain text answer").Errors)
 	var stored []byte
-	var count int
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT r.answers, (SELECT count(*) FROM file WHERE owner_entity_id=r.id)
- FROM membership_request r WHERE r.actor_id=$1`, f.outsider).Scan(&stored, &count))
-	expected, err := json.Marshal([]map[string]any{{"question": question, "sort_order": 1, "value": "Plain text answer"}})
+	var request, copied uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT r.answers, r.id, f.id
+ FROM membership_request r JOIN file f ON f.owner_entity_id=r.id WHERE r.actor_id=$1`, f.outsider).Scan(&stored, &request, &copied))
+	require.NotEqual(t, source, copied)
+	require.Equal(t, f.fileHash(t, source), f.fileHash(t, copied))
+	assertOnlyFileOwner(t, f, copied, request)
+	expected, err := json.Marshal([]map[string]any{{"question": "Explain /api/files/" + copied.String(), "sort_order": 1, "value": "Plain text answer"}})
 	require.NoError(t, err)
 	require.JSONEq(t, string(expected), string(stored))
-	require.Zero(t, count)
 }
 
 func setApplicationCopyQuota(t *testing.T, f *fileFixture, full bool) {

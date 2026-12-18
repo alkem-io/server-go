@@ -304,12 +304,14 @@ services:
     image: phoenix-local/file
     build: { context: ../.., target: file }
     depends_on:
+      nats: { condition: service_healthy }
       core: { condition: service_healthy }
     env_file: ../dev/dev.env  # upload verification keys and WOPI token secret
     environment:
       ALKEMIO_CONFIG_PATH: /etc/alkemio.yml
       DATABASE_URL: postgres://alkemio@postgres:5432/alkemio?sslmode=disable
       CORE_INTERNAL_URL: http://traefik:8443
+      NATS_URL: nats://nats:4222
       COLLAB_INTERNAL_URL: http://collaboration:4016
       FILE_CACHE_DIR: /cache
       FILE_CACHE_BYTES: '1073741824'
@@ -355,6 +357,7 @@ services:
       HUB_MODE: inmemory
       METADATA_STORE: postgres
       CHECKPOINT_STORE: file-service
+      PUBLIC_BASE_URL: http://localhost:${HTTP_PORT:-3400}
       AUTH_MODE: header
       AUTH_TOKEN_HEADER: X-Alkemio-Actor-Id
       AUTH_SERVICE_URL: http://core-internal:8443

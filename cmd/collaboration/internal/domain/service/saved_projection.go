@@ -49,29 +49,31 @@ func (s savedProjection) load(ctx context.Context, id model.DocumentID, kind mod
 	}
 	snapshot, err := s.checkpoints.LoadCheckpoint(ctx, backend.DocumentID(id))
 	if errors.Is(err, persistence.ErrNotFound) || errors.Is(err, persistence.ErrCorrupt) {
-		return model.Metadata{}, nil, fmt.Errorf("%w: %w", ErrSavedContent, err)
+		return meta, nil, fmt.Errorf("%w: %w", ErrSavedContent, err)
 	}
 	if err != nil {
-		return model.Metadata{}, nil, err
+		return meta, nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return model.Metadata{}, nil, err
+		return meta, nil, err
 	}
-	if len(snapshot.Update) > s.maxBytes {
-		return model.Metadata{}, nil, logging.Diagnostic("saved checkpoint exceeded byte limit").Annotate(ErrSavedContent)
+	if !withinDocBytes(len(snapshot.Update), s.maxBytes) {
+		return meta, nil, logging.Diagnostic("saved checkpoint exceeded byte limit").Annotate(errors.Join(ErrSavedContent, persistence.ErrCorrupt))
 	}
 	if snapshot.Encoding != persistence.EncodingV2 || len(snapshot.Update) == 0 {
-		return model.Metadata{}, nil, logging.Diagnostic("saved checkpoint has no V2 update").Annotate(ErrSavedContent)
+		return meta, nil, logging.Diagnostic("saved checkpoint has no V2 update").Annotate(errors.Join(ErrSavedContent, persistence.ErrCorrupt))
 	}
 	return meta, snapshot.Update, nil
 }
+
+func withinDocBytes(n, limit int) bool { return limit <= 0 || n <= limit }
 
 func decodeProjection(ctx context.Context, id model.DocumentID, update []byte) (*ycrdt.Doc, error) {
 	doc := ycrdt.NewDoc(string(id))
 	if len(update) > 0 {
 		if err := ycrdt.ApplyUpdateV2(doc, update, nil); err != nil {
 			doc.Destroy()
-			return nil, logging.Diagnostic("apply saved V2 update").Annotate(fmt.Errorf("%w: %w", ErrSavedContent, err))
+			return nil, logging.Diagnostic("apply saved V2 update").Annotate(errors.Join(ErrSavedContent, persistence.ErrCorrupt, err))
 		}
 	}
 	if err := ctx.Err(); err != nil {

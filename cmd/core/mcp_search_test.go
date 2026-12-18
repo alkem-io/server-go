@@ -23,6 +23,7 @@ import (
 )
 
 func TestMCPSearchOverHTTP(t *testing.T) {
+	t.Parallel()
 	endpoint := config.IntegrationElasticsearchURL()
 	require.NotEmpty(t, endpoint, "ELASTICSEARCH_URL required")
 	prefix := "mcp-search-" + strings.ReplaceAll(uuid.NewString(), "-", "")

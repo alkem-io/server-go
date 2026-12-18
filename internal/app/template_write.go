@@ -17,6 +17,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -44,7 +45,6 @@ type TemplateWriteRepository interface {
 	WireArtifactSources(context.Context, uuid.UUID, []uuid.UUID) (map[uuid.UUID]DocumentContentFile, uuid.UUID, error)
 	ReplaceTemplateSection(context.Context, uuid.UUID, uuid.UUID, AttributeInput, []LinkInput) error
 	TemplateOwnedChoiceSet(context.Context, uuid.UUID, string) (uuid.UUID, json.RawMessage, error)
-	VacateTemplateChoiceValues(context.Context, uuid.UUID, []uuid.UUID) error
 	GuidelineSection(context.Context, uuid.UUID) (AttributeInput, error)
 	ReplaceGuidelineSection(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, AttributeInput) error
 	UpdateTemplateMetadata(context.Context, TemplateMetadataUpdate) error
@@ -222,6 +222,10 @@ func (s *TemplateWriteService) CreateTemplate(ctx context.Context, scope uuid.UU
 	if err != nil {
 		return nil, err
 	}
+	snapshot, err := s.prepareTemplateDocumentCopy(ctx, scope, kind, in)
+	if err != nil {
+		return nil, err
+	}
 	var result *CopyResult
 	err = s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
 		result = &CopyResult{Root: id}
@@ -239,7 +243,11 @@ func (s *TemplateWriteService) CreateTemplate(ctx context.Context, scope uuid.UU
 		case in.Init.Document != nil:
 			doc := *in.Init.Document
 			doc.Parent, doc.DisplayName = id, cmp.Or(doc.DisplayName, &profile.Name)
+			doc.postSnapshot = snapshot
 			_, err = s.Documents.CreateInTx(ctx, tx, doc)
+			if snapshot != nil {
+				recordFileOmissions(result, snapshot.removed)
+			}
 		case in.Init.Section != nil:
 			err = writeTemplateSection(ctx, tx, in, shape.Section, false)
 		default:
@@ -332,7 +340,8 @@ func writeTemplateSection(ctx context.Context, tx Transaction, in TemplateMetada
 	}
 	for _, link := range input.Links {
 		address, err := url.ParseRequestURI(link.URI)
-		if err != nil || address.Scheme == "" && !strings.HasPrefix(address.Path, "/api/files/") {
+		_, managed := fileref.Parse(link.URI, tx.FileOrigin())
+		if err != nil || address.Scheme == "" && !managed {
 			return fmt.Errorf("template section link needs a URI: %w", domain.ErrInvalid)
 		}
 	}
@@ -441,7 +450,7 @@ func applyTemplateChoices(ctx context.Context, tx Transaction, id uuid.UUID, pla
 		}
 	}
 	if len(plan.renamed) > 0 {
-		if err := tx.TemplateWrites().VacateTemplateChoiceValues(ctx, plan.set, plan.renamed); err != nil {
+		if err := stages.VacateChoiceValues(ctx, plan.set, plan.renamed); err != nil {
 			return err
 		}
 	}
@@ -459,7 +468,7 @@ func applyTemplateChoices(ctx context.Context, tx Transaction, id uuid.UUID, pla
 		}
 		order[i] = edit.ID
 	}
-	return stages.ReorderChoices(ctx, plan.set, order)
+	return stages.ReorderChoices(ctx, plan.set, order, nil)
 }
 
 type TemplateMetadataUpdate struct {

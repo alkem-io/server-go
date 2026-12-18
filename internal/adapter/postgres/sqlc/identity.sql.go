@@ -55,9 +55,8 @@ func (q *Queries) IdentityProjection(ctx context.Context, id uuid.UUID) (Identit
 }
 
 const LinkedActorByKratosID = `-- name: LinkedActorByKratosID :one
-SELECT r.actor_id::uuid AS actor_id
-FROM public.authz_identity_find($1::uuid) r
-WHERE r.entity_type::public.authz_entity_type='user'::public.authz_entity_type AND r.binding_state::text<>'deleted'
+SELECT u.id::uuid AS actor_id FROM identity_binding b JOIN "user" u ON u.id=b.actor_id
+WHERE b.provider='kratos' AND b.external_id=$1::uuid::text AND b.state<>'deleted'
 `
 
 func (q *Queries) LinkedActorByKratosID(ctx context.Context, authenticationID uuid.UUID) (uuid.UUID, error) {

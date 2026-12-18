@@ -20,6 +20,7 @@ import (
 )
 
 func TestConversationCreationCommitsCanonicalPairAndRoles(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	conversations := &app.ConversationService{Rooms: store}
@@ -70,6 +71,18 @@ func TestConversationCreationCommitsCanonicalPairAndRoles(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM profile WHERE entity_id=$1)`, unnamed).Scan(&profileless))
 	require.True(t, profileless)
+	topical, err := conversations.CreateConversation(ctx, app.CreateConversationInput{
+		Invitees: []uuid.UUID{recipient, member}, Name: "  ", Topic: "Unnamed decisions",
+	})
+	require.NoError(t, err, "a group's topic needs no name")
+	var storedName *string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT display_name, tagline FROM profile WHERE entity_id=$1`, topical).Scan(&storedName, &topic))
+	require.Nil(t, storedName)
+	require.Equal(t, "Unnamed decisions", topic)
+	read, err := store.Profiles().FindByEntityID(ctx, topical)
+	require.NoError(t, err, "an unnamed room's profile reads")
+	require.Equal(t, "", read.DisplayName)
+	require.Equal(t, &topic, read.Tagline)
 
 	for viewer, peer := range map[uuid.UUID]uuid.UUID{creator: recipient, recipient: creator} {
 		page, err := store.ReadConversationSync(conversationCreateActor(t.Context(), viewer), app.ConversationSyncRead{})
@@ -80,24 +93,46 @@ func TestConversationCreationCommitsCanonicalPairAndRoles(t *testing.T) {
 		require.True(t, slices.ContainsFunc(page.Rooms, func(room app.ConversationSyncRoom) bool {
 			return room.ID == group && room.DirectPeer == uuid.Nil && room.State.Name == name
 		}), "named group projects as a group")
+		at := slices.IndexFunc(page.Rooms, func(room app.ConversationSyncRoom) bool { return room.ID == topical })
+		require.GreaterOrEqual(t, at, 0)
+		require.Equal(t, "", page.Rooms[at].State.Name)
+		require.Equal(t, topic, page.Rooms[at].State.Topic)
+		var heroes []uuid.UUID
+		for _, hero := range page.Rooms[at].Heroes {
+			heroes = append(heroes, hero.ActorID)
+		}
+		require.ElementsMatch(t, slices.DeleteFunc([]uuid.UUID{creator, recipient, member}, func(id uuid.UUID) bool { return id == viewer }),
+			heroes, "an unnamed group is named after the other members")
 	}
 }
 
 func TestConversationCreationFactoryStillRequiresUserProfile(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	creator, _, _ := creationTestActors(t, pool)
-	err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `SELECT create_entity_with_profile('user', platform_id(), $1, NULL, p_created_by => $2)`,
-			"missing-profile-"+uuid.NewString(), creator)
-		return err
-	})
-	var pgErr *pgconn.PgError
-	require.ErrorAs(t, err, &pgErr)
-	require.Equal(t, "23502", pgErr.Code)
-	require.Equal(t, "display_name", pgErr.ColumnName)
+	refused := func(statement string, args ...any) *pgconn.PgError {
+		t.Helper()
+		err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), statement, args...)
+			return err
+		})
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, err, &pgErr)
+		return pgErr
+	}
+	// Only a room may have no name.
+	pgErr := refused(`SELECT create_entity_with_profile('user', platform_id(), $1, NULL, p_tagline => 'Tagline', p_created_by => $2)`,
+		"missing-profile-"+uuid.NewString(), creator)
+	require.Equal(t, "23514", pgErr.Code)
+	require.Equal(t, "ck_profile_display_name_required", pgErr.ConstraintName)
+	// A profile's entity type is its entity's.
+	pgErr = refused(`UPDATE profile SET entity_type='room',display_name=NULL,updated_at=now() WHERE entity_id=$1`, creator)
+	require.Equal(t, "23503", pgErr.Code)
+	require.Equal(t, "profile_entity_id_entity_type_fkey", pgErr.ConstraintName)
 }
 
 func TestConversationCreationAllowsOneDirectRoomPerPair(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	conversations := &app.ConversationService{Rooms: store}
@@ -137,6 +172,7 @@ func TestConversationCreationAllowsOneDirectRoomPerPair(t *testing.T) {
 }
 
 func TestConversationCreationDenialLeavesNoRoom(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	conversations := &app.ConversationService{Rooms: store}

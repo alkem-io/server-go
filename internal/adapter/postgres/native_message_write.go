@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
+	"unicode/utf16"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -15,6 +17,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -26,6 +29,10 @@ type nativeMessageWriter struct {
 func (s *Store) NativeMessageWriter(renderer app.NativeEventRenderer) app.NativeMessageWriteRepository {
 	return &nativeMessageWriter{store: s, renderer: renderer}
 }
+
+const maxCommentLength = 2000
+
+var commentMentionMarkup = regexp.MustCompile(`\[(@[^\]]+)\]\([^)]+\)`)
 
 type nativeRoomMessage struct {
 	room              uuid.UUID
@@ -49,8 +56,8 @@ func prepareRoomMessage(command app.NativeMessageCommand) (nativeRoomMessage, er
 		}
 		out = nativeRoomMessage{
 			room: in.RoomID, transaction: in.TransactionID, path: "send/m.room.message",
-			intent: kind.NativeMessageIntent{Action: "send", Body: in.Body, Format: in.Format, FormattedBody: in.FormattedBody,
-				Mentions: in.Mentions, FallingBack: in.FallingBack},
+			intent: kind.NativeMessageIntent{Action: "send", Body: in.Body, TextType: in.TextType, Format: in.Format, FormattedBody: in.FormattedBody,
+				Mentions: in.Mentions, FallingBack: in.FallingBack, Extra: in.Extra},
 			target: in.ReplyTo, root: in.ThreadRoot, privilege: sqlc.AuthzPrivilegeCREATEMESSAGE,
 			attachment: in.Attachment,
 			invocation: in.VCInvocation,
@@ -65,15 +72,15 @@ func prepareRoomMessage(command app.NativeMessageCommand) (nativeRoomMessage, er
 		in := command.Edit
 		out = nativeRoomMessage{
 			room: in.RoomID, transaction: in.TransactionID, path: "send/m.room.message",
-			intent: kind.NativeMessageIntent{Action: "edit", Body: in.Body, Format: in.Format, FormattedBody: in.FormattedBody,
-				Mentions: in.Mentions, NewMentions: in.NewMentions},
+			intent: kind.NativeMessageIntent{Action: "edit", Body: in.Body, TextType: in.TextType, Format: in.Format, FormattedBody: in.FormattedBody,
+				Mentions: in.Mentions, NewMentions: in.NewMentions, Extra: in.Extra},
 			target: &in.MessageID, relation: new("replace"), privilege: sqlc.AuthzPrivilegeCREATEMESSAGE,
 		}
 	case command.AddReaction != nil:
 		in := command.AddReaction
 		out = nativeRoomMessage{
 			room: in.RoomID, transaction: in.TransactionID, path: "send/m.reaction",
-			intent: kind.NativeMessageIntent{Action: "reaction", Key: in.Key},
+			intent: kind.NativeMessageIntent{Action: "reaction", Key: in.Key, Extra: in.Extra},
 			target: &in.MessageID, relation: new("reaction"), privilege: sqlc.AuthzPrivilegeCREATEMESSAGEREACTION,
 		}
 	case command.Redact != nil:
@@ -143,6 +150,9 @@ func nativeMessageFingerprint(in nativeRoomMessage, payload, key []byte) sqlc.Na
 	}
 	if in.attachment != nil {
 		encoded = append(encoded, in.attachment.MediaType...)
+		if in.attachment.Filename != nil {
+			encoded = append(append(encoded, 0), (*in.attachment.Filename)...)
+		}
 	}
 	sum := sha256.Sum256(encoded)
 	return sqlc.NativeMessageRetryParams{RetryKey: key, RequestHash: sum[:]}
@@ -173,7 +183,7 @@ func (s *Store) writeScopeMessage(ctx context.Context, write func(context.Contex
 	}
 	for {
 		err := s.inTx(ctx, s.source, func(ctx context.Context, tx *pgscope.View) error {
-			return write(ctx, s.BindView(tx))
+			return s.BindView(tx).writeAccessChanges(ctx, write)
 		})
 		if s.view == nil && errors.Is(err, errMatrixMediaRetry) {
 			continue
@@ -203,6 +213,13 @@ func (s *BoundStore) insertNativeMessage(ctx context.Context, in nativeRoomMessa
 	}
 	if err != nil {
 		return app.MessageWriteResult{}, err
+	}
+	if admission.RoomKind == "comments" && in.invocation == nil && len(in.intent.Body) > maxCommentLength {
+		// Match the composer: count the displayed mention label and use UTF-16 code units.
+		body := commentMentionMarkup.ReplaceAllString(in.intent.Body, "$1")
+		if len(utf16.Encode([]rune(body))) > maxCommentLength {
+			return app.MessageWriteResult{}, domain.ErrInvalid
+		}
 	}
 	in.admission = admission
 	reactionRetry, err := s.checkDuplicateReaction(ctx, in, retryParams)
@@ -239,13 +256,14 @@ func (s *BoundStore) commitNativeMessage(ctx context.Context, in nativeRoomMessa
 		}
 		media = &admitted
 		in.intent.FileID, in.intent.LocatorID, in.intent.MediaType = &media.FileID, &media.LocatorID, in.attachment.MediaType
+		in.intent.Filename = in.attachment.Filename
 		_, params.Payload, err = kind.PrepareNativeMessage(in.intent)
 		if err != nil {
 			return app.MessageWriteResult{}, err
 		}
 		params.MediaFile, params.MediaLocator = &media.FileID, &media.LocatorID
 	}
-	result, origin, err := s.persistNativeEvent(ctx, params)
+	result, origin, err := s.persistNativeEvent(ctx, &params)
 	if err != nil || result.Outcome == app.MessageReplayed {
 		return result, err
 	}
@@ -266,8 +284,15 @@ func (s *BoundStore) commitNativeMessage(ctx context.Context, in nativeRoomMessa
 	return result, nil
 }
 
-func (s *BoundStore) persistNativeEvent(ctx context.Context, params sqlc.InsertNativeMessageParams) (app.MessageWriteResult, int64, error) {
-	event, err := s.q.InsertNativeMessage(ctx, params)
+func (s *BoundStore) persistNativeEvent(ctx context.Context, params *sqlc.InsertNativeMessageParams) (app.MessageWriteResult, int64, error) {
+	// The retry fingerprint remains that of the request. The stored event uses room-owned files.
+	ids := fileref.IDs(func(visit func(uuid.UUID) uuid.UUID) { fileref.Message(params.Payload, s.fileOrigin, visit) })
+	copies, err := s.copyTextFiles(ctx, params.Room, ids)
+	if err != nil {
+		return app.MessageWriteResult{}, 0, err
+	}
+	params.Payload = fileref.Message(params.Payload, s.fileOrigin, fileref.Mapped(copies))
+	event, err := s.q.InsertNativeMessage(ctx, *params)
 	if err == nil && event.InvocationStale {
 		err = pgx.ErrNoRows
 	}
@@ -282,7 +307,7 @@ func (s *BoundStore) persistNativeEvent(ctx context.Context, params sqlc.InsertN
 		if event.InvocationStale && retry.EventID == uuid.Nil {
 			return app.MessageWriteResult{}, 0, pgx.ErrNoRows
 		}
-		if params.MediaFile != nil && retry.EventID != uuid.Nil {
+		if (params.MediaFile != nil || len(copies) != 0) && retry.EventID != uuid.Nil {
 			// Roll back the losing copy and locator before replaying the stored event.
 			return app.MessageWriteResult{}, 0, errMatrixMediaRetry
 		}

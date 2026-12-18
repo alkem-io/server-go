@@ -58,6 +58,7 @@ func viewerDocumentRequest(t *testing.T, repository *viewerDocumentRepository, a
 }
 
 func TestFoundationViewerHTTPKeepsAdmittedActorAndRequesterSession(t *testing.T) {
+	t.Parallel()
 	requester, subject, parentID, homeID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	name, handle, parentHandle, homeHandle := "Organization", "organization", "community", "home"
 	kind, status, order := "space", "active", int32(0)
@@ -92,6 +93,7 @@ func TestFoundationViewerHTTPKeepsAdmittedActorAndRequesterSession(t *testing.T)
 }
 
 func TestFoundationViewerHTTPAnonymousAndGuestAreDifferent(t *testing.T) {
+	t.Parallel()
 	guest := uuid.New()
 	for _, tc := range []struct {
 		name  string
@@ -126,6 +128,7 @@ func TestFoundationViewerHTTPAnonymousAndGuestAreDifferent(t *testing.T) {
 }
 
 func TestFoundationViewerHTTPRefusalNeverReturnsEmptyPreferences(t *testing.T) {
+	t.Parallel()
 	actorID := uuid.New()
 	actor := app.ActorContext{Requester: actorID, Effective: actorID}
 	for _, tc := range []struct {
@@ -149,6 +152,7 @@ func TestFoundationViewerHTTPRefusalNeverReturnsEmptyPreferences(t *testing.T) {
 }
 
 func TestFoundationViewerHTTPUsesTheActorURLVerdict(t *testing.T) {
+	t.Parallel()
 	for _, fixture := range []struct {
 		kind  string
 		parts []string

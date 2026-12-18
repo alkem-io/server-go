@@ -1,4 +1,4 @@
-input StageInput { id: UUID, name: String!, description: String, settings: JSON }
+input StageInput { id: UUID, name: String, description: String, settings: JSON }
 
 extend type Mutation {
  upsertStage(owner: UUID!, input: StageInput!): Node!

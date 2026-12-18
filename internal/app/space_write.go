@@ -20,6 +20,8 @@ type SpaceWriteService struct {
 
 type SpaceWriteRepository interface {
 	BoundAuthorization
+	DeleteSpacePlan(ctx context.Context, id uuid.UUID) (DeleteBlockerRows, error)
+	RelocateDeletedSpace(ctx context.Context, space uuid.UUID, subtree []uuid.UUID, actor uuid.UUID) (*uuid.UUID, error)
 	TransferAdmission(ctx context.Context, id, account uuid.UUID) (TransferAdmission, error)
 	TransferParent(ctx context.Context, id, source, target uuid.UUID) error
 	SpaceMovePlacement(ctx context.Context, space, parent uuid.UUID) (SpaceMovePlacement, error)
@@ -43,7 +45,7 @@ type SpaceWriteRepository interface {
 	SetSortOrders(ctx context.Context, ids []uuid.UUID, orders []int32) error
 	TemplateSlot(ctx context.Context, owner uuid.UUID, slot string, stage *uuid.UUID) (TemplateSlotRule, error)
 	BindTemplateDefault(ctx context.Context, owner uuid.UUID, slot string, stage, template *uuid.UUID) error
-	HandleRenameRequires(ctx context.Context, id uuid.UUID) ([]string, error)
+	SpaceHandleChange(ctx context.Context, id uuid.UUID, handle string) (required []string, changingSubspace bool, err error)
 	// SetAudience writes a space's privacy fact for the audience; a target that is not a space is not found.
 	SetAudience(ctx context.Context, id uuid.UUID, audience string) error
 	Update(ctx context.Context, id uuid.UUID, update SpaceUpdate) ([]kind.OutboxEvent, error)
@@ -233,7 +235,7 @@ func writer(ctx context.Context) error {
 // is forbidden.
 func requireDemands(ctx context.Context, auth BoundAuthorization, target uuid.UUID, privileges ...string) error {
 	demands := make([]AuthorizationDemand, 0, 1+len(privileges))
-	demands = append(demands, AuthorizationDemand{target, AuthorizationPrivilege(credential.PrivilegeRead)})
+	demands = append(demands, AuthorizationDemand{target, AuthorizationPrivilege(credential.PrivilegeRead().String())})
 	for _, p := range privileges {
 		demands = append(demands, AuthorizationDemand{target, AuthorizationPrivilege(p)})
 	}

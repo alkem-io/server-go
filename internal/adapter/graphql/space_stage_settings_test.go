@@ -9,6 +9,7 @@ import (
 )
 
 func TestSpaceStageSettingsAndCurrentStageOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	const settings = `{"visible":false,"sidebar":["activity","about"],"layout":"board","description_display_mode":"collapsed","show_publish_details":false}`
 	for _, target := range []uuid.UUID{f.space, f.first, f.grandchild} {
@@ -87,6 +88,7 @@ func TestSpaceStageSettingsAndCurrentStageOverHTTP(t *testing.T) {
 }
 
 func TestSpaceStagePolicyOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	const query = `query($id:UUID!){node(id:$id){id ... on Space{stagePolicy{min max protectedFirst}}}}`
 	args := map[string]any{"id": f.space}
@@ -120,4 +122,101 @@ func TestSpaceStagePolicyOverHTTP(t *testing.T) {
 	_, err = f.pool.Exec(t.Context(), `UPDATE choice_set SET settings='{}' WHERE id=$1`, set)
 	require.NoError(t, err)
 	require.JSONEq(t, withPolicy(`{"min":1,"max":8,"protectedFirst":0}`), node(f.member))
+}
+
+func TestSubspacePhaseSidebarsOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newSpaceWritesFixture(t)
+	first, later := sidebarPhases(t, f, f.first)
+	const write = `mutation($owner:UUID!,$id:UUID!,$sidebar:JSON){
+ upsertStage(owner:$owner,input:{id:$id,settings:{sidebar:$sidebar}}){id}}`
+	set := func(id uuid.UUID, sidebar []string) {
+		t.Helper()
+		result := f.do(t, f.subAdmin, write, map[string]any{"owner": f.first, "id": id, "sidebar": sidebar})
+		require.Empty(t, result.Errors)
+	}
+	const query = `query($id:UUID!){node(id:$id){... on Space{settings stages{id settings}}}}`
+	check := func(firstID, laterID uuid.UUID, firstList, laterList []string) {
+		t.Helper()
+		result := f.do(t, f.subAdmin, query, map[string]any{"id": f.first})
+		require.Empty(t, result.Errors)
+		var node struct {
+			Settings struct {
+				Sidebar []string `json:"subspace_sidebar"`
+			}
+			Stages []struct {
+				ID       uuid.UUID
+				Settings struct {
+					Sidebar []string
+					Visible bool
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(result.Data["node"], &node))
+		require.Equal(t, firstList, node.Settings.Sidebar)
+		require.Len(t, node.Stages, 2)
+		require.Equal(t, firstID, node.Stages[0].ID)
+		require.Equal(t, laterID, node.Stages[1].ID)
+		require.Equal(t, firstList, node.Stages[0].Settings.Sidebar)
+		require.Equal(t, laterList, node.Stages[1].Settings.Sidebar)
+		for _, stage := range node.Stages {
+			require.Equal(t, stage.ID == first, stage.Settings.Visible)
+		}
+	}
+	head, tail := []string{"intent", "about"}, []string{"events"}
+	set(first, head)
+	set(later, tail)
+	check(first, later, head, tail)
+	set(first, nil)
+	check(first, later, nil, tail)
+	set(first, []string{"about", "intent"})
+	set(later, nil)
+	head = []string{"about", "intent"}
+	check(first, later, head, nil)
+	set(later, []string{})
+	check(first, later, head, []string{})
+	const writeSpace = `mutation($id:UUID!){updateSpace(id:$id,settings:{subspace_sidebar:["community","about"]}){id}}`
+	require.Empty(t, f.do(t, f.subAdmin, writeSpace, map[string]any{"id": f.first}).Errors)
+	head = []string{"community", "about"}
+	check(first, later, head, []string{})
+	const reorder = `mutation($owner:UUID!,$ids:[UUID!]!){reorderStages(input:{parent:$owner,ids:$ids}){id}}`
+	require.Empty(t, f.do(t, f.subAdmin, reorder, map[string]any{"owner": f.first, "ids": []uuid.UUID{later, first}}).Errors)
+	check(later, first, head, []string{})
+	const deleteFirst = `mutation($id:UUID!){deleteStage(id:$id){... on Space{stages{id settings}}}}`
+	result := f.do(t, f.subAdmin, deleteFirst, map[string]any{"id": later})
+	require.Empty(t, result.Errors)
+	require.JSONEq(t, `{"stages":[{"id":"`+first.String()+`","settings":{"sidebar":["community","about"],"visible":true}}]}`, string(result.Data["deleteStage"]))
+}
+
+func TestRootTemplatePhaseSidebarsFollowThePhaseOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newSpaceWritesFixture(t)
+	var body uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT id FROM entity WHERE parent_id=$1 AND entity_type='space'`, f.rootTemplate).Scan(&body))
+	first, later := sidebarPhases(t, f, body)
+	const write = `mutation($owner:UUID!,$id:UUID!,$sidebar:JSON){upsertStage(owner:$owner,input:{id:$id,settings:{sidebar:$sidebar}}){id}}`
+	for id, sidebar := range map[uuid.UUID][]string{first: {"intent"}, later: {"events"}} {
+		result := f.do(t, f.admin, write, map[string]any{"owner": body, "id": id, "sidebar": sidebar})
+		require.Empty(t, result.Errors)
+	}
+	const reorder = `mutation($owner:UUID!,$ids:[UUID!]!){reorderStages(input:{parent:$owner,ids:$ids}){id}}`
+	require.Empty(t, f.do(t, f.admin, reorder, map[string]any{"owner": body, "ids": []uuid.UUID{later, first}}).Errors)
+	var order []uuid.UUID
+	var lists []string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT array_agg(c.id ORDER BY sort_order), array_agg(c.settings->'sidebar' ORDER BY sort_order)::text[]
+ FROM choice c WHERE c.id=ANY($1)`, []uuid.UUID{first, later}).Scan(&order, &lists))
+	require.Equal(t, []uuid.UUID{later, first}, order)
+	require.Equal(t, []string{`["events"]`, `["intent"]`}, lists)
+}
+
+func sidebarPhases(t *testing.T, f *spaceWritesFixture, owner uuid.UUID) (uuid.UUID, uuid.UUID) {
+	t.Helper()
+	var ids []uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `WITH cs AS (INSERT INTO choice_set(owner_entity_id,attribute_type_id)
+ SELECT $1,id FROM attribute_type WHERE namespace='core' AND name='stage' RETURNING id), phases AS (
+ INSERT INTO choice(choice_set_id,value,sort_order,settings)
+ SELECT cs.id,p.value,p.rank,p.settings::jsonb FROM cs CROSS JOIN (VALUES
+ ('First phase',0,'{"visible":true}'),('Later phase',1,'{"visible":false}')) p(value,rank,settings)
+ RETURNING id,sort_order) SELECT array_agg(id ORDER BY sort_order) FROM phases`, owner).Scan(&ids))
+	return ids[0], ids[1]
 }

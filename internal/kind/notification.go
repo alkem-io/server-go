@@ -51,6 +51,7 @@ type NotificationReads struct {
 }
 
 type NotificationAudience struct {
+	MuteRoom    uuid.UUID         `json:"-"`
 	Recipients  []uuid.UUID       `json:"recipients,omitempty"`
 	ResourceID  *uuid.UUID        `json:"resource_id,omitempty"`
 	Roles       []credential.Role `json:"roles,omitempty"`
@@ -65,7 +66,6 @@ type NotificationAudience struct {
 	ResourceIDs       []uuid.UUID `json:"resource_ids,omitempty"`
 	ResourceType      string      `json:"resource_type,omitempty"`
 	FallbackToSupport bool        `json:"-"`
-	SupersededBy      string      `json:"-"`
 }
 
 func recipientsNamed(ids ...uuid.UUID) NotificationAudience {

@@ -111,24 +111,33 @@ func (r *request) finish(ctx context.Context, access *zap.Logger, requestFields 
 	case w.failureID != uuid.Nil || r.graphqlError.Load():
 		outcome = "error"
 	}
-	if w.failureID != uuid.Nil && !r.graphqlError.Load() {
-		fields := []zap.Field{zap.String("code", w.code), zap.Stringer("errorId", w.failureID),
-			zap.Int("status", w.status), zap.String("route", route), zap.String("method", r.method)}
-		if panicValue != nil {
-			const detail = Diagnostic("HTTP handler panicked")
-			var diagnostic error = detail
-			if !abortRequested {
-				diagnostic = RecoveredPanic(detail)
-			}
-			fields = append(fields, ErrorDetails(diagnostic))
-		}
-		Logger(ctx).Named("nest-filter").Error("request failed", fields...)
-	}
+	r.logFailure(ctx, route, panicValue, abortRequested)
 	r.logCompletion(ctx, access, requestFields, started, action, route, outcome)
 	r.observe(started, route, outcome)
 	if aborted {
 		panic(http.ErrAbortHandler)
 	}
+}
+
+func (r *request) logFailure(ctx context.Context, route string, panicValue any, abortRequested bool) {
+	w := r.writer
+	// The signed-in probe uses unauthenticated as a normal result.
+	expectedProbe := r.method == http.MethodGet && route == "/api/auth/oidc/id-token-hint" &&
+		w.status == http.StatusUnauthorized && w.code == "unauthenticated" && panicValue == nil
+	if w.failureID == uuid.Nil || r.graphqlError.Load() || expectedProbe {
+		return
+	}
+	fields := []zap.Field{zap.String("code", w.code), zap.Stringer("errorId", w.failureID),
+		zap.Int("status", w.status), zap.String("route", route), zap.String("method", r.method)}
+	if panicValue != nil {
+		const detail = Diagnostic("HTTP handler panicked")
+		var diagnostic error = detail
+		if !abortRequested {
+			diagnostic = RecoveredPanic(detail)
+		}
+		fields = append(fields, ErrorDetails(diagnostic))
+	}
+	Logger(ctx).Named("nest-filter").Error("request failed", fields...)
 }
 
 func (r *request) logCompletion(ctx context.Context, access *zap.Logger, requestFields []zap.Field, started time.Time, action, route, outcome string) {

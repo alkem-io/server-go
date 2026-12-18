@@ -18,6 +18,7 @@ import (
 )
 
 func TestCommittedFormResponseReceiptThroughSMTP(t *testing.T) {
+	// Serial: starts its own service containers.
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.coreActor, Effective: f.coreActor})

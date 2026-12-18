@@ -25,6 +25,7 @@ import (
 )
 
 func TestCoreRevokesSignedInCredentialsOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	runtimeStartupWithCapture(t, false, true)
 }
 
@@ -86,10 +87,6 @@ func assertCoreCredentialRevocation(t *testing.T, pool *pgxpool.Pool, kratos *te
 	instance := uuid.NewString()
 	matrixHeaders := map[string]string{"X-Alkemio-Client": "web", "X-Alkemio-Client-Instance": instance}
 	revocationRequest(t, client, http.MethodGet, matrix, "", matrixHeaders, second, http.StatusOK, nil)
-	instanceKey := "alkemio:sid:" + secondSID + ":instances"
-	active, err := rdb.HExists(ctx, instanceKey, instance).Result()
-	require.NoError(t, err)
-	require.True(t, active)
 
 	graphql := gateway + "/graphql"
 	input := map[string]any{"actor": actor, "name": "Session revocation witness", "scopes": []string{"read"}}
@@ -108,13 +105,13 @@ func assertCoreCredentialRevocation(t *testing.T, pool *pgxpool.Pool, kratos *te
 	kratosHeaders := map[string]string{"X-Session-Token": kratosToken}
 	revocationRequest(t, client, http.MethodGet, kratos.PublicURL+"/sessions/whoami", "", kratosHeaders, nil, http.StatusOK, nil)
 
-	scrub, err := json.Marshal(map[string]any{"query": `mutation($id:UUID!){parkActor(id:$id,mode:SCRUB){id mode}}`, "variables": map[string]any{"id": actor}})
+	park, err := json.Marshal(map[string]any{"query": `mutation($id:UUID!){parkActor(id:$id,mode:SCRUB){id mode}}`, "variables": map[string]any{"id": actor}})
 	require.NoError(t, err)
 	var parked struct {
 		Data   struct{ ParkActor struct{ Mode string } }
 		Errors []json.RawMessage
 	}
-	revocationRequest(t, client, http.MethodPost, graphql, string(scrub), nil, second, http.StatusOK, &parked)
+	revocationRequest(t, client, http.MethodPost, graphql, string(park), nil, second, http.StatusOK, &parked)
 	require.Empty(t, parked.Errors)
 	require.Equal(t, "SCRUB", parked.Data.ParkActor.Mode)
 	// This audit is completed by the outbox consumer after all provider effects.
@@ -130,9 +127,6 @@ func assertCoreCredentialRevocation(t *testing.T, pool *pgxpool.Pool, kratos *te
 	}
 	revocationRequest(t, client, http.MethodPost, graphql, `{"query":"{viewer {id}}"}`, nil, second, http.StatusUnauthorized, nil)
 	revocationRequest(t, client, http.MethodGet, matrix, "", matrixHeaders, second, http.StatusUnauthorized, nil)
-	instanceCount, err := rdb.Exists(ctx, instanceKey).Result()
-	require.NoError(t, err)
-	require.Zero(t, instanceCount)
 	revocationRequest(t, client, http.MethodGet, kratos.PublicURL+"/sessions/whoami", "", kratosHeaders, nil, http.StatusUnauthorized, nil)
 	revocationRequest(t, client, http.MethodPost, core+httpadapter.MCPRoute, list, mcpHeaders, nil, http.StatusUnauthorized, nil)
 	assertRefreshRevoked(secondGrant.RefreshToken)

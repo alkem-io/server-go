@@ -60,12 +60,13 @@ are in `db/seed/types/entity_type_allowed_hierarchy.tsv`:
 
 | Child type | Allowed parent types |
 |---|---|
-| `space` | `platform`, `space` (`max_depth` 2), `template` |
+| `space` | `platform`, `space` (`max_depth` 2), `template`, `tombstones` |
 | `post` | `space`, `post` (`max_depth` 1), `knowledge_base`, `forum_category`, `template` |
 | `document` | `space`, `post`, `room`, `account`, `user`, `organization`, `virtual_contributor`, `knowledge_base`, `innovation_pack`, `platform`, `template` |
 | `room` | `space`, `post`, `document`, `messaging` |
 | `template` | `platform`, `space`, `innovation_pack` |
-| `user`, `organization`, `guest`, `parked_actor`, `anonymous`, `service_actor` | `platform` |
+| `user`, `organization`, `guest`, `anonymous`, `service_actor` | `platform` |
+| `parked_actor` | `platform`, `user`, `organization`, `account` (a parked account or virtual contributor stays under its owner) |
 | `account` | `user`, `organization` |
 | `virtual_contributor`, `innovation_pack`, `innovation_hub` | `account` |
 | `knowledge_base` | `virtual_contributor` |
@@ -74,6 +75,7 @@ are in `db/seed/types/entity_type_allowed_hierarchy.tsv`:
 | `forum_category` | `forum` |
 | `messaging`, `ai_server`, `licensing` | `platform` |
 | `ai_persona` | `ai_server` |
+| `tombstones` | `platform` |
 | `tombstone` | most content and actor types |
 
 A few consequences of these rows:
@@ -132,13 +134,26 @@ The seeded types (`db/seed/types/entity_type_config.tsv`):
 | `ai_server` | no | no | none | none |
 | `licensing` | no | no | none | none |
 | `tombstone` | no | no | none | none |
+| `tombstones` | no | no | none | none |
 
 A type with no specialization table exists as `entity` rows only.
 
 An entity can change type in place: an actor that is parked becomes a `parked_actor`, and a removed entity can
-become a `tombstone`. The id stays the same. On such a change the trigger `entity_validate` removes the
+become a `tombstone`. The id stays the same. A space removed with `deleteSpace` is the exception: it keeps its `space`
+type and moves under the `tombstones` umbrella (see below). A space in a template's body still becomes a `tombstone`
+when the template is retired. On such a change the trigger `entity_validate` removes the
 entity's `entity_fact` rows, and the composite foreign keys of `credential` follow the new type through `ON
 UPDATE CASCADE`.
+
+### The tombstones umbrella
+
+`tombstones` is a seeded entity (`db/seed/platform/entity.tsv`) that is a child of the platform and has no handle.
+Deleting a space re-parents it, with its whole subtree, under this node. The subtree keeps its types, ids, content
+and files, and the former parent and account are recorded in the audit entry, which is what moving the space back
+needs. No grant, inheritance or implication row names the umbrella, and the grant rules that reach a node through
+the `platform_child` path (see [Authorization](authorization.md)) do not apply under it, so nobody holds a
+privilege on anything below it. The one exception for now is a file's own uploader, who keeps reading what they
+uploaded.
 
 ## Kinds
 
@@ -226,7 +241,9 @@ row is written by the code that sets or changes a space's account, in the same t
 The table `profile` holds the presentation of an entity: `display_name` (1 to 128 characters after trimming),
 `tagline`, `description` (Markdown), `location` (JSON), and four image slots with alt texts: `avatar_file_id`,
 `banner_file_id`, `banner_wide_file_id`, `card_file_id`. Its primary key is the entity id, so an entity has at
-most one profile and there is no profile entity between an owner and its fields.
+most one profile and there is no profile entity between an owner and its fields. It also carries the entity's
+`entity_type`, held equal to the entity's by the foreign key `(entity_id, entity_type)`, so that a room's profile
+may leave `display_name` NULL while every other type's profile must have one.
 
 `entity_type_config.requires_profile` states whether an entity of the type is created with a profile. For the
 other types a profile is optional and is created only when a name, tagline or description is supplied. A room
@@ -348,7 +365,7 @@ when an `UPDATE` of a table with a retained `updated_at` does not set it.
 |---|---|
 | `db/schema.sql` | The canonical schema: types, tables, indexes, functions, triggers, and a generated seed section. Edited by hand, except the seed section. |
 | `db/seed/` | Tab-separated row files for the declaration tables and the fixed root rows, plus `vocab-*.tsv` files listing the labels of each enum. |
-| `migrations/0001_initial.up.sql` | The one migration: a generated copy of `db/schema.sql`. Never edited. |
+| `migrations/*.up.sql` | The frozen initial release schema followed by numbered migrations. |
 | `db/guard-checks.sql` | Assertions run against a freshly loaded schema. |
 | `db/type-counts.json` | Baseline of tables, GraphQL types and domain packages for `check-types`. |
 | `db/proofs.md` | The written argument for each table beyond the baseline. |
@@ -368,10 +385,10 @@ the grouping, filtering, sorting and JSON assembly.
 1. It renders the row files under `db/seed/` into `INSERT` statements and writes them into `db/schema.sql`
    between the markers `-- BEGIN GENERATED SEED` and `-- END GENERATED SEED`. To change a seeded row, edit the
    row file and rerun the generator.
-2. It writes `db/schema.sql` out as `migrations/0001_initial.up.sql`. The down file drops and recreates the
-   `public` schema.
+2. It refreshes the Go bootstrap catalogue from `db/seed/platform/bootstrap/`.
 
-`go run ./cmd/tools/gen-migration -check` fails when either copy is stale; it is part of `make drift-checks`.
+`go run ./cmd/tools/gen-migration -check` fails when either output is stale. Put schema and declaration
+changes in a new numbered up migration and keep the released files unchanged.
 
 The migration contains the schema and the declarations: entity types and their configuration, the hierarchy,
 the attribute registry, the authorization rule rows, the other declaration tables, and the fixed root rows
@@ -380,8 +397,8 @@ listed above. It contains no user data.
 A database is initialized with `make migrate-up DATABASE_URL=... MIGRATE_TIMEOUT=30s`, which runs the embedded
 golang-migrate runner in `migrations/` (`cmd/tools/migrate`). The runner records a SHA-256 stamp of the
 applied migration bodies as the comment on the `public` schema and checks it against the embedded files.
-`migrate-down` and `migrate-create` are refused: the schema is one generated migration, and a disposable
-database is recreated rather than rolled back.
+The SQL, fingerprint and version row commit in one transaction per migration. Use a new up migration
+for corrections.
 
 Initial data beyond the declarations is created by Go code in `internal/bootstrap`, which the core binary runs
 at start (`cmd/core`).
@@ -391,8 +408,8 @@ at start (`cmd/core`).
 `make schema-check` runs `scripts/schema-check.sh`. It needs Docker (a throwaway PostgreSQL container) or a
 database given in `LEDGER_DB`. The script:
 
-1. verifies the generated migration is current;
-2. loads `db/schema.sql` in a single transaction;
+1. verifies the generated declarations are current;
+2. compares normalized schema dumps from loading `db/schema.sql` and applying the full migration chain;
 3. compares every seeded table and enum with its row file under `db/seed/`;
 4. runs `db/guard-checks.sql`, in which each named check goes through `assert_ok(name, condition)` and a false
    or `NULL` condition aborts the run;

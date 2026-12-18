@@ -74,6 +74,8 @@ func Routes(ctx context.Context, r chi.Router, d Deps) error {
 	r.Get("/api/auth/oidc/callback", bff.callback)
 	r.Get("/api/auth/oidc/refresh", bff.refresh)
 	r.Get("/api/auth/oidc/logout", bff.logout)
+	r.Get("/oidc/end_session", bff.endSession)
+	r.Get("/v1/oidc/end_session", bff.endSession)
 	r.Get("/api/auth/oidc/id-token-hint", bff.idTokenHint)
 	r.Get("/api/auth/oidc/app-handoff", bff.redeemAppHandoff)
 
@@ -85,9 +87,11 @@ func Routes(ctx context.Context, r chi.Router, d Deps) error {
 		if err != nil {
 			return err
 		}
-		op := &oidcProviderHandlers{svc: d.OIDCProvider, logger: d.Logger, matrixAccount: account}
+		op := &oidcProviderHandlers{svc: d.OIDCProvider, logger: d.Logger, matrixAccount: account,
+			sc: d.Session, kratosCookieName: d.KratosSessionCookieName}
 		r.Get("/api/oidc/login", op.login)
 		r.Get("/api/oidc/consent", op.consent)
+		r.Post("/api/oidc/consent", op.consentDecision)
 		r.Get("/api/oidc/logout", op.logout)
 		r.Get("/_matrix/client/v1/auth_metadata", op.authMetadata)
 		r.Get("/_matrix/client/unstable/org.matrix.msc2965/auth_metadata", op.authMetadata)

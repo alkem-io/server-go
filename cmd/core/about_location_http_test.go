@@ -25,6 +25,7 @@ import (
 )
 
 func TestAboutLocationReconcilesThroughCoreOutbox(t *testing.T) {
+	// Serial: starts its own service containers.
 	brokerURL := runtimeStartupNATS(t)
 	started, release, completed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var delftRequests atomic.Int32

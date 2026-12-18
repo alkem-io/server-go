@@ -162,7 +162,6 @@ type MessageView struct {
 	Original       MessageRecord
 	CurrentPayload json.RawMessage
 	Replacement    *MessageRecord
-	Edited         bool
 	Redacted       bool
 	Capabilities   MessageCapabilities
 	ReactionEvents []MessageReaction

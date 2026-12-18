@@ -22,6 +22,7 @@ import (
 // extension and an attestation subject's name with .pdf; a document whose profile is missing is still the occurrence core
 // counts, with no name; two matching carriers are ambiguous, none is absent; no occurrence serves bytes with no name.
 func TestDownloadNamesComeOnlyFromTheOccurrenceCarrier(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -52,7 +53,7 @@ func TestDownloadNamesComeOnlyFromTheOccurrenceCarrier(t *testing.T) {
 			{`UPDATE file SET owner_entity_id=$1 WHERE id=$2`, []any{attached, file}},
 			{`INSERT INTO gallery_item(owner_entity_id,file_id,display_name) VALUES($1,$2,'Shown name')`, []any{attached, file}},
 			{`INSERT INTO document(id,doc_type,content_file_id) VALUES($1,'office_text',$3),($2,'office_text',$3)`, []any{document, nameless, file}},
-			{`INSERT INTO profile(entity_id,display_name) VALUES($1,'Quarterly'),($2,'Signed deal')`, []any{document, attested}},
+			{`INSERT INTO profile(entity_id,entity_type,display_name) VALUES($1,'document','Quarterly'),($2,'document','Signed deal')`, []any{document, attested}},
 			{`INSERT INTO link(owner_entity_id,role,uri,title,file_id) VALUES($1,gen_random_uuid(),'https://example.test','Agenda',$3),
  ($2,gen_random_uuid(),'https://example.test','One',$3),($2,gen_random_uuid(),'https://example.test','Two',$3)`, []any{linked, twice, file}},
 			{`INSERT INTO attestation(kind_id,subject_entity_id,format,payload_file_id) VALUES(gen_random_uuid(),$1,'pades',$2)`, []any{attested, file}},

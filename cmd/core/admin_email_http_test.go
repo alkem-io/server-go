@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/quotedprintable"
 	"net/http"
@@ -38,6 +39,7 @@ import (
 )
 
 func TestAdminEmailChangeEmitsOneConfirmedFact(t *testing.T) {
+	// Serial: starts its own service containers.
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	capture := testkit.KratosCaptureWithMail(t)
@@ -208,9 +210,7 @@ func TestAdminEmailChangeEmitsOneConfirmedFact(t *testing.T) {
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT purpose FROM notification_delivery WHERE outbox_id=$1)`, live.ID).Scan(&purposes))
 		require.ElementsMatch(t, []string{"identity_email_changed_old_address", "identity_email_changed_new_address", "platform_admin_user_email_changed"}, purposes)
 		event := changeEmail("discarded-final@example.test")
-		const scrub = `mutation($id:UUID!){parkActor(id:$id,mode:SCRUB){id}}`
-		var parked map[string]any
-		require.Empty(t, f.call(t, f.admin, scrub, map[string]any{"id": subject}, &parked))
+		scrubActorForTest(t, store, f.admin, subject)
 		require.NoError(t, consumer.Handle(ctx, event))
 		var complete bool
 		var copies int
@@ -355,6 +355,7 @@ func verifyConfirmedNotificationReceipts(t *testing.T, ctx context.Context, f *d
 }
 
 func TestIssuedProfileRemovalNotifications(t *testing.T) {
+	// Serial: starts its own service containers.
 	unsetDocumentOpen(t)
 	const source = "identity.user_profile_removed.v1"
 	const purpose = "platform_admin_user_profile_removed"
@@ -395,11 +396,12 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 	var result struct{ ParkActor struct{ Mode string } }
 	vars := map[string]any{"id": f.outsider, "mode": "KEPT"}
 	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.member, park, vars, &result))
-	for _, mode := range []string{"KEPT", "KEPT", "SCRUB", "SCRUB"} {
-		vars["mode"] = mode
+	for range 2 {
 		require.Empty(t, f.call(t, f.admin, park, vars, &result))
-		require.Equal(t, mode, result.ParkActor.Mode)
+		require.Equal(t, "KEPT", result.ParkActor.Mode)
 	}
+	scrubActorForTest(t, store, f.admin, f.outsider)
+	scrubActorForTest(t, store, f.admin, f.outsider)
 
 	var outboxID int64
 	var count int
@@ -500,7 +502,7 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 		var push map[string]string
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload FROM notification_delivery
  WHERE outbox_id=$1 AND recipient_id=$2 AND channel='push'`, outboxID, recipient).Scan(&push))
-		require.Equal(t, map[string]string{"title": title, "body": "A " + detail, "url": "/"}, push)
+		require.Equal(t, map[string]string{"title": "User profile removed", "body": "A user profile has been removed from the platform", "url": "/"}, push)
 		return worker.Drain(ctx)
 	}))
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
@@ -510,4 +512,15 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
  WHERE outbox_id=$1 AND recipient_id=$2`, outboxID, f.admin).Scan(&count))
 	require.Zero(t, count)
+
+	// a SCRUB with no KEPT before it, over GraphQL, emits the same single fact; a repeat emits none
+	vars = map[string]any{"id": f.member, "mode": "SCRUB"}
+	for range 2 {
+		require.Empty(t, f.call(t, f.admin, park, vars, &result))
+	}
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload,count(*) OVER () FROM outbox
+ WHERE kind=$1 AND aggregate_id=platform_id() AND payload->>'removed_user_id'=$2`, source, f.member.String()).Scan(&payload, &count))
+	require.Equal(t, 1, count)
+	require.JSONEq(t, fmt.Sprintf(`{"removed_user_id":%q,"operator_id":%q,"refs":{"actors":[],"subjects":[%q]},"authoring":false}`,
+		f.member, f.admin, f.member), string(payload))
 }

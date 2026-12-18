@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/google/uuid"
@@ -18,6 +19,7 @@ type SendMessageAttachment struct {
 	LocatorID  uuid.UUID
 	ContentURI func(uuid.UUID) string
 	MediaType  string
+	Filename   *string
 	Info       MessageMediaAssertions
 }
 
@@ -31,9 +33,11 @@ type MessageMediaAssertions struct {
 type SendMessageInput struct {
 	RoomID        uuid.UUID
 	Body          string
+	TextType      string // "" for m.text, "emote" or "notice"
 	Format        string
 	FormattedBody string
 	Mentions      *MessageMentions
+	Extra         map[string]json.RawMessage // content keys Core does not read, kept as the client sent them
 	Attachment    *SendMessageAttachment
 	ReplyTo       *uuid.UUID
 	ThreadRoot    *uuid.UUID
@@ -46,10 +50,12 @@ type EditMessageInput struct {
 	RoomID        uuid.UUID
 	MessageID     uuid.UUID
 	Body          string
+	TextType      string
 	Format        string
 	FormattedBody string
 	Mentions      *MessageMentions
 	NewMentions   *MessageMentions
+	Extra         map[string]json.RawMessage
 	TransactionID string
 }
 
@@ -57,6 +63,7 @@ type AddReactionInput struct {
 	RoomID        uuid.UUID
 	MessageID     uuid.UUID
 	Key           string
+	Extra         map[string]json.RawMessage
 	TransactionID string
 }
 

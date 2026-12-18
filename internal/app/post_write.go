@@ -3,8 +3,10 @@ package app
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -46,6 +48,8 @@ type PostMove struct {
 
 type PostMoveFields struct{ From, To bool }
 
+var formResponseDeleteOwners = []string{"content-full-access", "support"}
+
 func (s *PostService) Delete(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
 	var parent uuid.UUID
 	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
@@ -54,7 +58,7 @@ func (s *PostService) Delete(ctx context.Context, id uuid.UUID) (uuid.UUID, erro
 			return err
 		}
 		parent = state.Parent
-		if err := retirePostInTx(ctx, tx, id); err != nil {
+		if err := RetireOwnedContent(ctx, tx, id); err != nil {
 			return err
 		}
 		if err := EntityChanged(ctx, tx, id); err != nil { // the projection removes the entries under the tombstone
@@ -63,8 +67,18 @@ func (s *PostService) Delete(ctx context.Context, id uuid.UUID) (uuid.UUID, erro
 		if err := tx.Stages().Touch(ctx, parent); err != nil {
 			return err
 		}
-		return tx.Audit().Append(ctx, &audit.Write{Category: "entity_tombstoned", Action: "deletePost", SubjectID: &id,
-			InitiatorRole: audit.InitiatorSelf, Outcome: audit.OutcomeCommitted})
+		if state.Kind != "form_response" {
+			return tx.Audit().Append(ctx, &audit.Write{Category: "entity_tombstoned", Action: "deletePost", SubjectID: &id,
+				InitiatorRole: audit.InitiatorSelf, Outcome: audit.OutcomeCommitted})
+		}
+		// A form response is recorded only when an owning platform role moderated it, never its submitter's withdrawal.
+		role, err := tx.Audit().AuthorisingRole(ctx, &state.Author, formResponseDeleteOwners...)
+		if err != nil || role == "" {
+			return err
+		}
+		payload, _ := json.Marshal(map[string]uuid.UUID{"formId": parent})
+		return tx.Audit().Append(ctx, &audit.Write{Category: "platform_resource", Action: "delete_form_response", SubjectID: &id,
+			InitiatorRole: role, Outcome: "resource_deleted", Payload: payload})
 	})
 	return parent, err
 }
@@ -95,7 +109,7 @@ func authorizePostDeletion(ctx context.Context, tx Transaction, id uuid.UUID) (*
 	return state, nil
 }
 
-func retirePostInTx(ctx context.Context, tx Transaction, ids ...uuid.UUID) error {
+func RetireOwnedContent(ctx context.Context, tx Transaction, ids ...uuid.UUID) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -113,7 +127,7 @@ func retireContentInTx(ctx context.Context, tx Transaction, tree []PostRetiremen
 		switch node.Type {
 		case "document":
 			documents = append(documents, node.ID)
-		case "post", "room", "space", "template", "innovation_pack", "innovation_hub":
+		case "post", "room", "space", "template", "innovation_pack", "innovation_hub", "knowledge_base":
 			retired = append(retired, node)
 		default:
 			return domain.ErrInvalid
@@ -185,7 +199,8 @@ func postMovePlacement(ctx context.Context, tx Transaction, state *PostWriteStat
 	}
 	stages := tx.Stages()
 	var set uuid.UUID
-	var destinationRoot *uuid.UUID
+	var destinationRoot, current *uuid.UUID
+	var from *PostStage
 	if destination == state.Parent {
 		if state.Authoring {
 			return nil, nil, nil, domain.ErrInvalid
@@ -212,13 +227,23 @@ func postMovePlacement(ctx context.Context, tx Transaction, state *PostWriteStat
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		set = target.Set
+		set, current = target.Set, target.Current
+		if from, err = mutationStage(ctx, stages, state.Stage, nil); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	choices, err := stages.Choices(ctx, set)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	choice := postStageChoice(choices, stage)
+	// A reparented post without a chosen phase keeps the destination's phase of its own phase's name, case-insensitively
+	// (empty without one), else takes the destination's current phase, else the first (legacy classification.service.ts:198-224,
+	// resolveDefaultTags :217-221 with resolveDefaultSelectedValue).
+	name := cmp.Or(from, &PostStage{}).Name
+	if i := slices.IndexFunc(choices, func(c ChoiceWriteValue) bool { return strings.EqualFold(c.Value, name) }); i >= 0 {
+		stage = cmp.Or(stage, &choices[i].ID)
+	}
+	choice := postStageChoice(choices, cmp.Or(stage, current))
 	if choice == nil {
 		return nil, nil, nil, domain.ErrInvalid
 	}

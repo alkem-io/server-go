@@ -29,6 +29,7 @@ import (
 )
 
 func TestSearchFoundationOverHTTP(t *testing.T) {
+	// Serial: writes to the shard's Elasticsearch.
 	ctx := t.Context()
 	poolConfig := testkit.RegistryDatabase(t).Config()
 	faults := &fileFaults{}
@@ -37,7 +38,6 @@ func TestSearchFoundationOverHTTP(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	logger := zaptest.NewLogger(t)
-	coreUploadKey(t)
 	store := postgres.NewStore(pgscope.New(pool), config.DefaultCorePolicy())
 	endpoint := config.IntegrationElasticsearchURL()
 	require.NotEmpty(t, endpoint, "ELASTICSEARCH_URL required")
@@ -193,7 +193,7 @@ func TestSearchFoundationOverHTTP(t *testing.T) {
 	scoped, reply := open(ctx, outsider, params)
 	require.Empty(t, reply.Errors)
 	require.Len(t, scoped.Hits, 1)
-	require.Nil(t, scoped.Total)
+	require.Equal(t, 2, *scoped.Total, "a scoped search counts what the caller may read under the scope, beyond the page")
 	delete(params, "scope")
 	params["categories"] = []string{"ACTORS"}
 	refused := call(ctx, outsider, document, map[string]any{"input": params})
@@ -220,8 +220,8 @@ func TestSearchFoundationOverHTTP(t *testing.T) {
 	require.Equal(t, parent, roots.Hits[0].Node.ID)
 	params["types"] = []string{"SUBSPACE"}
 
-	samples := make([]testkit.BudgetSample, 0, 55)
-	for range 55 {
+	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
+	for range testkit.BudgetWarmups + testkit.BudgetMeasurements {
 		start := time.Now()
 		_, reply := open(ctx, outsider, params)
 		require.Empty(t, reply.Errors)

@@ -6,6 +6,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/antst/go-yjs/backend"
+
+	"github.com/alkem-io/server-go/internal/fileref"
+
 	"github.com/antst/go-yjs/backend/hub"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -35,6 +39,7 @@ import (
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	coreconfig "github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 // App is the assembled, ready-to-serve collaboration service: the HTTP handler
@@ -71,7 +76,7 @@ func New(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*App, err
 
 	private := buildMemoHandler(deps, manager)
 	httpAdapter.MountWhiteboardEdit(private, manager)
-	httpAdapter.MountMemoInitialization(private, manager.OfferMissingPreview)
+	httpAdapter.MountMemoInitialization(private, manager.OfferMissingPreview, cfg.Limits.MaxDocBytes)
 	a := &App{Handler: handler, MemoHandler: private, Manager: manager}
 	// Order matters on Close: stop the lifecycle consumer, then release rooms
 	// (Manager.Close), then close the durable backends. We append in that reverse
@@ -97,16 +102,24 @@ func (a *App) startPreviewRecovery(ctx context.Context, deps service.Deps, logge
 	a.closers = append(a.closers, func() { cancel(); <-done })
 	go func() {
 		defer close(done)
-		documents, err := metadata.MissingPreviews(recovery)
-		if err != nil {
-			if recovery.Err() == nil {
-				logger.Error("list missing collaboration previews", zap.Error(err))
+		for recovery.Err() == nil {
+			documents, err := metadata.MissingPreviews(recovery)
+			if err != nil {
+				if recovery.Err() == nil {
+					logger.Error("list missing collaboration previews", logging.ErrorDetails(err))
+				}
+			} else {
+				service.RecoverPreviews(recovery, deps, documents, logger)
+				if recovery.Err() == nil {
+					logger.Info("collaboration preview recovery completed", zap.Int("candidates", len(documents)))
+				}
 			}
-			return
-		}
-		service.RecoverPreviews(recovery, deps, documents, logger)
-		if recovery.Err() == nil {
-			logger.Info("collaboration preview recovery completed", zap.Int("candidates", len(documents)))
+			timer := time.NewTimer(service.PreviewRecoveryInterval)
+			select {
+			case <-recovery.Done():
+			case <-timer.C:
+			}
+			timer.Stop()
 		}
 	}()
 }
@@ -178,14 +191,17 @@ func buildDeps(ctx context.Context, cfg *config.Config, logger *zap.Logger) (ser
 		Checkpoint:        checkpoint,
 		Auth:              auth,
 		AuthZ:             authz,
+		FileOrigin:        cfg.FileOrigin,
 		Contributor:       contributor,
 		PreviewCheckpoint: checkpoint,
 	}
+	if core, ok := authz.(*authzeval.Adapter); ok {
+		deps.PlaceFiles = core.PlaceFiles
+		deps.LiveAccess = core.LiveAccess
+	}
 	if cfg.CheckpointStore == config.CheckpointStoreFileService {
 		bounded := *cfg
-		if n := bounded.FileService.MaxUploadSize; n <= 0 || n > service.PreviewSnapshotLimit {
-			bounded.FileService.MaxUploadSize = service.PreviewSnapshotLimit
-		}
+		bounded.FileService.MaxUploadSize = int64(cfg.Limits.MaxDocBytes)
 		deps.PreviewCheckpoint, err = buildCheckpoint(&bounded, metadata)
 		if err != nil {
 			cleanup()
@@ -273,13 +289,28 @@ func startLifecycle(ctx context.Context, cfg *config.Config, manager *service.Ma
 			logger.Warn("close NATS", zap.Error(err))
 		}
 	})
-	stop, err := broker.ConsumeDocumentDeletions(ctx, func(ctx context.Context, id uuid.UUID) error {
-		return manager.CloseDeleted(ctx, model.DocumentID(id.String()))
+	stop, err := broker.ConsumeKind(ctx, "document.deleted.v1", "", func(ctx context.Context, event nats.Envelope) error {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return manager.CloseDeleted(ctx, model.DocumentID(event.AggregateID.String()))
 	})
 	if err != nil {
 		return fmt.Errorf("document deletion consumer: %w", err)
 	}
 	*closers = append(*closers, stop)
+	if cfg.AuthZMode == config.AuthZModeEval {
+		stop, err = broker.ConsumeKind(ctx, nats.AccessChangedKind, "", func(ctx context.Context, event nats.Envelope) error {
+			scope, err := event.AccessScope()
+			if err != nil {
+				return err
+			}
+			return manager.Reauthorize(ctx, scope)
+		})
+		if err != nil {
+			return fmt.Errorf("access change consumer: %w", err)
+		}
+		*closers = append(*closers, stop)
+	}
 	return nil
 }
 
@@ -298,7 +329,9 @@ func buildCheckpoint(cfg *config.Config, metadata port.MetadataStore) (persisten
 	if cfg.CheckpointStore == config.CheckpointStoreFileService {
 		return persistfileservice.New(collaborationFileConfig(cfg, metadata), metapointer.New(metadata))
 	}
-	return persistinprocess.New(), nil
+	store := persistinprocess.New()
+	store.MaxReadBytes = cfg.Limits.MaxDocBytes
+	return store, nil
 }
 
 func collaborationFileConfig(cfg *config.Config, metadata port.MetadataStore) persistfileservice.Config {
@@ -307,6 +340,17 @@ func collaborationFileConfig(cfg *config.Config, metadata port.MetadataStore) pe
 		protocols := new(http.Protocols)
 		protocols.SetUnencryptedHTTP2(true)
 		files.Actor = durable.Actor
+		files.CheckInitialReferences = func(ctx context.Context, id backend.DocumentID, data []byte) error {
+			document, err := uuid.Parse(string(id))
+			if err != nil {
+				return err
+			}
+			owned, err := durable.FileIDs(ctx, document)
+			if err != nil {
+				return err
+			}
+			return fileref.ValidateSnapshot(data, "", cfg.FileOrigin, owned)
+		}
 		files.HTTPClient = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Protocols: protocols},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}

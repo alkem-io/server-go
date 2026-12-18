@@ -39,6 +39,7 @@ type BoundStore struct {
 	q              *sqlc.Queries
 	sourceRead     map[uuid.UUID]bool
 	textFileCopies map[textFileCopyKey]uuid.UUID
+	subspaceAdmins adminChanges // the creators of the subspaces a creation wrote: their inviter credentials follow once, at its end
 }
 
 func (s *Store) BindView(view *pgscope.View) *BoundStore {
@@ -49,9 +50,10 @@ func (s *Store) BindView(view *pgscope.View) *BoundStore {
 
 func (s *Store) WithTx(ctx context.Context, fn func(context.Context, app.Transaction) error) error {
 	for attempt := 0; attempt < 2; attempt++ {
-		err := s.inTx(ctx, s.source, func(ctx context.Context, tx *pgscope.View) error {
-			scoped := s.BindView(tx)
-			return fn(ctx, &transaction{BoundStore: scoped})
+		err := s.inTx(ctx, s.source, func(ctx context.Context, view *pgscope.View) error {
+			return s.BindView(view).writeAccessChanges(ctx, func(ctx context.Context, scoped *BoundStore) error {
+				return fn(ctx, &transaction{BoundStore: scoped})
+			})
 		})
 		var pgErr *pgconn.PgError
 		if attempt == 0 && errors.As(err, &pgErr) && pgErr.Code == "40P01" {
@@ -97,6 +99,7 @@ func (t *transaction) enqueue(ctx context.Context, events []kind.OutboxEvent, au
 	}
 	if err := t.q.InsertOutbox(ctx, sqlc.InsertOutboxParams{
 		Kinds: kinds, Subjects: subjects, Payloads: stamped, CorrelationID: logging.CorrelationID(ctx),
+		TraceParent: logging.TraceParent(ctx),
 	}); err != nil {
 		return fmt.Errorf("enqueue outbox: %w", mapErr(err))
 	}

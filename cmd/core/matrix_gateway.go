@@ -33,7 +33,7 @@ func matrixDiscovery(cfg *config.Config, calling matrixclient.CallProtocol, ids 
 			r.Get("/.well-known/matrix/client", func(w http.ResponseWriter, _ *http.Request) {
 				discovery := map[string]any{
 					"m.homeserver":    map[string]string{"base_url": cfg.Matrix.PublicHomeserverURL},
-					"io.element.e2ee": map[string]bool{"force_disable": true},
+					"io.element.e2ee": map[string]bool{"default": false},
 				}
 				if calling.LiveKitServiceURL != "" {
 					discovery["org.matrix.msc4143.rtc_foci"] = calling.LiveKitTransports()
@@ -49,7 +49,7 @@ func matrixDiscovery(cfg *config.Config, calling matrixclient.CallProtocol, ids 
 func (m *matrixRuntime) mountPublic(r chi.Router) {
 	if m != nil {
 		m.public(r)
-		r.With(matrixclient.SessionInstanceBoundary).Delete("/api/auth/matrix/instance", m.gateway.ReleaseInstance)
+		r.Delete("/api/auth/matrix/instance", m.gateway.ReleaseInstance)
 	}
 }
 

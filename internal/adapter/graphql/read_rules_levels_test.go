@@ -184,6 +184,7 @@ func (f *readRulesFixture) answered(t *testing.T, actor app.ActorContext, id uui
 var readRulesActors = []string{"visitor", "admin", "member", "non-member", "platform"}
 
 func TestReadRulesEveryLevelOverHTTPAsRuntime(t *testing.T) {
+	t.Parallel()
 	f := newReadRulesFixture(t)
 	for target, allowed := range map[string][]bool{
 		"L0 space":         {true, true, true, true, true},
@@ -200,6 +201,7 @@ func TestReadRulesEveryLevelOverHTTPAsRuntime(t *testing.T) {
 
 // The reader declares no Post node fields yet, so posts are asked at the evaluator entry the product uses.
 func TestReadRulesPostsAsRuntime(t *testing.T) {
+	t.Parallel()
 	f := newReadRulesFixture(t)
 	for _, test := range []struct {
 		target    string
@@ -221,6 +223,7 @@ func TestReadRulesPostsAsRuntime(t *testing.T) {
 }
 
 func TestReadRulesUsesDeclaredDefaultForMissingPostFact(t *testing.T) {
+	t.Parallel()
 	f := newReadRulesFixture(t)
 	post := f.targets["L0 post"]
 	require.True(t, f.answered(t, f.actors["visitor"], post, "READ"))
@@ -272,6 +275,7 @@ func readMissingPostFactOnFreshBackend(t *testing.T, config *pgx.ConnConfig, vis
 // The inputs the stamp keeps as a stored per-space flag are read live: a private level-2 space under a public parent
 // and top space shows its face to everyone but stays unreadable; platform support reads below a top space that opted in.
 func TestReadRulesTopSpaceInputsAsRuntime(t *testing.T) {
+	t.Parallel()
 	f := newReadRulesFixture(t)
 	for _, test := range []struct {
 		target    string
@@ -303,6 +307,7 @@ func TestReadRulesTopSpaceInputsAsRuntime(t *testing.T) {
 // Spaces nest two levels as seeded, so its fourth level is posts, served at their face
 // (post read_meta_fields '{}'), each by the actor's own READ; limited to spaces it is the pre-order space page.
 func TestReadRulesSubtreeFourLevelsOverHTTPAsRuntime(t *testing.T) {
+	t.Parallel()
 	f := newReadRulesFixture(t)
 	const query = `query($root:UUID!,$types:[String!]){subtree(root:$root,maxDepth:3,includeRoot:true,types:$types,first:20){edges{node{id entityType}}}}`
 	for _, actor := range []string{"visitor", "member", "admin", "platform"} {
@@ -375,6 +380,7 @@ func TestReadRulesSubtreeFourLevelsOverHTTPAsRuntime(t *testing.T) {
 }
 
 func TestWalkAndScopedKindsOverHTTPAsRuntime(t *testing.T) {
+	t.Parallel()
 	f := newReadRulesFixture(t)
 	root := f.targets["L0 space"]
 	room := func(parent uuid.UUID, kind string) (id uuid.UUID) {
@@ -444,6 +450,7 @@ func TestWalkAndScopedKindsOverHTTPAsRuntime(t *testing.T) {
 }
 
 func TestRoomSummariesOverHTTPAsRuntime(t *testing.T) {
+	// Serial: it asserts on elapsed wall time.
 	f := newReadRulesFixture(t)
 	actor := f.actors["member"]
 	root := f.targets["L0 space"]
@@ -641,6 +648,7 @@ const nativeFoundationDocument = `query V2Foundation($origin: String!, $resolveH
 // as visitor, member and platform; ancestors root first,
 // never a hidden one nor any above it; the walk ends at the platform ("/") and terminates from level 2.
 func TestReadRulesResolveClientRouteOverHTTPAsRuntime(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newReadRulesFixture(t)
 	up := func(id uuid.UUID) (parent uuid.UUID) {
 		require.NoError(t, f.runtime.QueryRow(t.Context(), `SELECT parent_id FROM entity WHERE id=$1`, id).Scan(&parent))
@@ -854,6 +862,7 @@ func TestReadRulesResolveClientRouteOverHTTPAsRuntime(t *testing.T) {
 // Today's read keeps the custom-host and non-space shapes of resolve, and the client's foundation query
 // resolves its absolute platform origin through the first statement only, as a visitor and as a registered viewer.
 func TestReadRulesResolveTodaysReadShapesOverHTTPAsRuntime(t *testing.T) {
+	t.Parallel()
 	f := newReadRulesFixture(t)
 	var rootHandle string
 	root := f.targets["L0 space"]
@@ -1138,7 +1147,7 @@ func newSpaceDialogFixture(t *testing.T) *spaceDialogFixture {
 		`INSERT INTO entity_reference(owner_entity_id,target_entity_id,role) VALUES($1,$2,'host')`,
 		`INSERT INTO storage_bucket(entity_id,allowed_mime,max_file_size) SELECT $1,c.default_allowed_mime,
  (c.options#>>'{storage,default_bucket,max_file_size}')::bigint FROM entity_type_config c WHERE c.entity_type='space'`,
-		`INSERT INTO profile(entity_id,display_name,tagline,description) VALUES($1,'Imported space','Imported tagline','Imported description')`,
+		`INSERT INTO profile(entity_id,entity_type,display_name,tagline,description) VALUES($1,'space','Imported space','Imported tagline','Imported description')`,
 	} {
 		args := []any{imported}
 		if strings.Contains(statement, "$2") {
@@ -1210,6 +1219,7 @@ func (f *spaceDialogFixture) stored(t *testing.T, id uuid.UUID) (settings map[st
 }
 
 func TestNodeSpaceAboutClientPageOverHTTPAsRuntime(t *testing.T) {
+	t.Parallel()
 	f := newSpaceDialogFixture(t)
 	handler, trace, eco1, imported, member := f.handler, f.trace, f.eco1, f.imported, f.member
 	for _, space := range []struct {
@@ -1241,6 +1251,7 @@ func TestNodeSpaceAboutClientPageOverHTTPAsRuntime(t *testing.T) {
 
 // The client's whole Subspaces dialog (both halves) as visitor, member and lead, in both sort modes.
 func TestSubspacesClientDialogOverHTTPAsRuntime(t *testing.T) {
+	t.Parallel()
 	f := newSpaceDialogFixture(t)
 	ctx := t.Context()
 	pool, handler, trace, eco1, imported, lead, hiddenParent, pinnedFirst, pinnedSecond, unpinnedLowOrder, unpinnedAlpha, actors := f.pool, f.handler, f.trace, f.eco1, f.imported, f.lead, f.hiddenParent, f.pinnedFirst, f.pinnedSecond, f.unpinnedLowOrder, f.unpinnedAlpha, f.actors
@@ -1336,6 +1347,7 @@ func TestSubspacesClientDialogOverHTTPAsRuntime(t *testing.T) {
 // the private top's sixteen children are not listed for its face-only visitor, even at first 1, where walking them would
 // spend the visit budget (7(first+1) = 14), and are listed for its owner, each child keeping its own verdict.
 func TestSubspacesNeedTheParentsReadOverHTTPAsRuntime(t *testing.T) {
+	t.Parallel()
 	f := newSpaceDialogFixture(t)
 	ctx := t.Context()
 	tx, err := f.pool.Begin(ctx)
@@ -1393,6 +1405,7 @@ func TestSubspacesNeedTheParentsReadOverHTTPAsRuntime(t *testing.T) {
 
 // Cut 1 serves the subspace list as one complete page.
 func TestSubspacesContinueInTheParentsOrderOverHTTPAsRuntime(t *testing.T) {
+	t.Parallel()
 	f := newSpaceDialogFixture(t)
 	ctx := t.Context()
 	type page struct {
@@ -1543,6 +1556,7 @@ func TestSubspacesContinueInTheParentsOrderOverHTTPAsRuntime(t *testing.T) {
 // in the top level's ACTIVE and ARCHIVED (rows 115/118 need an active, demo or inactive root). The witness moved off the
 // subspaces, where a private child keeps its face card wherever its parent is read.
 func TestSpacesVisitBudgetOverHTTPAsRuntime(t *testing.T) {
+	t.Parallel()
 	f := newSpaceDialogFixture(t)
 	ctx := t.Context()
 	tx, err := f.pool.Begin(ctx)
@@ -1601,6 +1615,7 @@ func TestSpacesVisitBudgetOverHTTPAsRuntime(t *testing.T) {
 // the space's own node and covering the client's NativeSpaceAbout parent selection, can included; its leads, member count
 // and membership are page-only and answer null, never empty.
 func TestSpaceReferencesServeTheirOwnValuesOverHTTPAsRuntime(t *testing.T) {
+	t.Parallel()
 	f := newSpaceDialogFixture(t)
 	card := `id entityType handle url kind status createdAt tags depth isContentPublic pinned sortOrder settings about{displayName}`
 	for actor, context := range f.actors {
@@ -1666,6 +1681,7 @@ func TestSpaceReferencesServeTheirOwnValuesOverHTTPAsRuntime(t *testing.T) {
 
 // Space.settings by each space's own tier on parents and resolve ancestors.
 func TestSpaceSettingsOnReferencesOverHTTPAsRuntime(t *testing.T) {
+	t.Parallel()
 	f := newSpaceDialogFixture(t)
 	ctx := t.Context()
 	pool, handler, imported, pinnedFirst, actors := f.pool, f.handler, f.imported, f.pinnedFirst, f.actors
@@ -1707,12 +1723,10 @@ func TestSpaceSettingsOnReferencesOverHTTPAsRuntime(t *testing.T) {
 	}
 }
 
-// A space tree's post cards and a post read by node(id) answer their can flags from the post's declared read_can_rules in the
-// one shared statement (comment through the post's comments room), each equal to the evaluator's own verdict for the actor,
-// never nulling the tree; PostCan.privileges, which the card does not read in full, and Post.space, which the card has no
-// producer for, answer UNAVAILABLE rather than a partial or built value. A subspace's parent answers its own declared join
-// and apply.
+// Post cards and node(id) answer the declared can flags, including comment through the post's room.
+// The selected privileges agree with the evaluator, and the post's space and a subspace's parent use their own read.
 func TestPostCardsAndParentsAnswerTheirCanOverHTTPAsRuntime(t *testing.T) {
+	t.Parallel()
 	f := newReadRulesFixture(t)
 	// an open root, so a registered non-member may join it (grant rows 104/107) and join is decided both ways
 	_, err := f.owner.Exec(t.Context(), `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value) VALUES($1,'space','membership_policy',
@@ -1725,8 +1739,11 @@ func TestPostCardsAndParentsAnswerTheirCanOverHTTPAsRuntime(t *testing.T) {
 	type card struct {
 		ID         uuid.UUID
 		EntityType string
-		Can        *struct{ Read, Update, Delete, Respond, Move, MoveTask, ManageColumns, Comment, Join, Apply bool }
-		Parent     *struct {
+		Can        *struct {
+			Read, Update, Delete, Respond, Move, MoveTask, ManageColumns, Comment, Join, Apply bool
+			Privileges                                                                         []string
+		}
+		Parent *struct {
 			ID  uuid.UUID
 			Can *struct{ Join, Apply bool }
 		}
@@ -1756,13 +1773,17 @@ func TestPostCardsAndParentsAnswerTheirCanOverHTTPAsRuntime(t *testing.T) {
 		t.Helper()
 		require.NotNil(t, post.Can, post.ID)
 		require.Equal(t, f.answered(t, actor, post.ID, "READ"), post.Can.Read, post.ID)
+		require.Contains(t, post.Can.Privileges, "READ", post.ID)
+		require.Equal(t, f.answered(t, actor, post.ID, "FILE_UPLOAD"), slices.Contains(post.Can.Privileges, "FILE_UPLOAD"), post.ID)
 		// each flag by the privilege its declared read_can_rules row names (self operands)
 		for privilege, flag := range map[app.AuthorizationPrivilege]map[string]bool{
 			"UPDATE": {"update": post.Can.Update, "manageColumns": post.Can.ManageColumns}, "DELETE": {"delete": post.Can.Delete},
 			"CONTRIBUTE": {"respond": post.Can.Respond}, "MOVE": {"move": post.Can.Move}, "MOVE_TASK": {"moveTask": post.Can.MoveTask},
 		} {
+			allowed := f.answered(t, actor, post.ID, privilege)
+			require.Equal(t, allowed, slices.Contains(post.Can.Privileges, string(privilege)), "%s %s", post.ID, privilege)
 			for name, value := range flag {
-				require.Equal(t, f.answered(t, actor, post.ID, privilege), value, "%s %s", post.ID, name)
+				require.Equal(t, allowed, value, "%s %s", post.ID, name)
 			}
 		}
 		var room *uuid.UUID
@@ -1772,8 +1793,8 @@ func TestPostCardsAndParentsAnswerTheirCanOverHTTPAsRuntime(t *testing.T) {
 	}
 	// the client's tree read names its row types (rooms in the tree are not served: no bootNode case)
 	const cards = `query($root:UUID!){subtree(root:$root,maxDepth:3,includeRoot:true,types:["space","post"],first:20){edges{node{id entityType
- ... on Post{can{read update delete respond move moveTask manageColumns comment}}}}}}`
-	const node = `query($id:UUID!){node(id:$id){id entityType ... on Post{can{read update delete respond move moveTask manageColumns comment}}}}`
+ ... on Post{can{read update delete respond move moveTask manageColumns comment privileges}}}}}}`
+	const node = `query($id:UUID!){node(id:$id){id entityType ... on Post{can{read update delete respond move moveTask manageColumns comment privileges}}}}`
 	const parent = `query($id:UUID!){node(id:$id){id ... on Space{parent{id can{join apply}}}}}`
 	seen := map[string]map[bool]bool{"update": {}, "comment": {}, "join": {}}
 	for _, name := range readRulesActors {
@@ -1815,12 +1836,14 @@ func TestPostCardsAndParentsAnswerTheirCanOverHTTPAsRuntime(t *testing.T) {
 			require.Equal(t, f.answered(t, actor, f.targets["L0 space"], "APPLY"), sub.Node.Parent.Can.Apply)
 			seen["join"][sub.Node.Parent.Can.Join] = true
 
-			codes, _ = read(t, actor, `query($root:UUID!){subtree(root:$root,maxDepth:3,includeRoot:true,types:["space","post"],first:20){edges{node{id ... on Post{can{privileges}}}}}}`,
-				map[string]any{"root": f.targets["L0 space"]})
-			require.Contains(t, codes, "UNAVAILABLE")
-			require.NotContains(t, codes, "INTERNAL")
-			codes, _ = read(t, actor, `query($id:UUID!){node(id:$id){id ... on Post{space{id}}}}`, map[string]any{"id": f.targets["L1 post"]})
-			require.Equal(t, []string{"UNAVAILABLE"}, codes, "a card post's space has no producer")
+			codes, data = read(t, actor, `query($id:UUID!){node(id:$id){id ... on Post{space{id}}}}`, map[string]any{"id": f.targets["L1 post"]})
+			require.Empty(t, codes)
+			var placement struct {
+				Node struct{ Space *struct{ ID uuid.UUID } }
+			}
+			require.NoError(t, json.Unmarshal(data, &placement))
+			require.NotNil(t, placement.Node.Space)
+			require.Equal(t, f.targets["L1 space"], placement.Node.Space.ID)
 		})
 	}
 	for flag, values := range seen {
@@ -1830,6 +1853,7 @@ func TestPostCardsAndParentsAnswerTheirCanOverHTTPAsRuntime(t *testing.T) {
 
 // The can flags use the Form and its nearest space, even before any responses exist.
 func TestEmptyFormCanFlagsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newReadRulesFixture(t)
 	ctx := t.Context()
 	publicChild, optedInChild := f.targets["L1 space"], f.targets["opted-in L1 private space"]

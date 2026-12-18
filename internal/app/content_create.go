@@ -12,14 +12,18 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/audit"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 // PostFactoryTx is implemented by both bound transaction views used to construct posts.
 type PostFactoryTx interface {
+	FileOrigin() string
 	Graph() CreationTx
 	PostCreation() PostCreationRepository
 	Stages() StageWriteRepository
@@ -47,6 +51,7 @@ type CreatePostInput struct {
 	Publish, Notify *bool
 	board           *whiteboardPost
 	templatePlan    *CopyPlan
+	responseDefault map[string]*preparedPostDocumentCopy // blueprint document key → what its blank document starts from
 }
 
 type whiteboardPost struct {
@@ -91,6 +96,7 @@ type PostCreationParent struct {
 	KindOptions        json.RawMessage
 	ResponsePolicy     json.RawMessage
 	ResponseDefaults   json.RawMessage
+	responseLimit      *int64
 }
 
 type PostCreationKind struct {
@@ -146,7 +152,7 @@ type PostCreationRepository interface {
 	TemplateRows(ctx context.Context, owners []uuid.UUID, post, references bool) (map[uuid.UUID]any, error)
 	// CopyTemplateRows copies a source's rows; a nil template (a capture) records no template use.
 	CopyTemplateRows(ctx context.Context, source PostTemplateSource, template *uuid.UUID, destination NewEntity) error
-	// CopyFiles requires a readable copy of every source.
+	// CopyFiles owns the source placements for a post. Automated copies omit unavailable assets.
 	CopyFiles(ctx context.Context, owner uuid.UUID, sources []uuid.UUID) (map[uuid.UUID]uuid.UUID, error)
 	Location(ctx context.Context, owner uuid.UUID, location json.RawMessage) error
 	Schemas() *kind.Schemas
@@ -218,6 +224,9 @@ func (s *PostService) CreatePost(ctx context.Context, input CreatePostInput) (*C
 	if err != nil {
 		return nil, err
 	}
+	if input.responseDefault, err = s.prepareResponseDefault(ctx, input, documents); err != nil {
+		return nil, err
+	}
 	var result *CopyResult
 	err = s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
 		if err := writer(ctx); err != nil {
@@ -286,12 +295,15 @@ func CreateSpaceBodyPostInTx(ctx context.Context, tx Transaction, in SpaceBodyPo
 }
 
 func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, source *PostTemplateSource, embedded *SpaceBodyPostInput, documents *DocumentService) (*CopyResult, error) {
-	data, acknowledged, err := postCreationInput(&in)
-	if err != nil {
-		return nil, err
+	var removed int
+	copying := source != nil && embedded == nil
+	if copying {
+		removed = stagedFileOmissions(source.documentCopies)
+		ctx = fileref.Automated(ctx, &removed)
 	}
 	r := tx.PostCreation()
-	if in.Blueprint, err = resolveBlueprintLinkRoles(ctx, r, in.Blueprint); err != nil {
+	data, acknowledged, err := preparePostInput(ctx, r, &in)
+	if err != nil {
 		return nil, err
 	}
 	parent, err := in.admit(ctx, r, data.Kind, acknowledged, embedded != nil)
@@ -302,28 +314,15 @@ func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, sou
 	if err != nil {
 		return nil, err
 	}
-	// A space's posts take a flow state, except its calendar events: legacy kept events on the space's calendar, never in
-	// an innovation flow state (calendar.service.ts:128-169), and the importer gives them none.
-	stage, err := stageForPost(ctx, tx, in.Parent, in.Stage, postNeedsStage(parent.Type, data.Kind), embedded == nil)
+	stage, author, order, err := placeCreatedPost(ctx, tx, in, parent.Type, data.Kind, embedded)
 	if err != nil {
 		return nil, err
 	}
-	var author uuid.UUID
-	var order int32
-	if embedded != nil {
-		author, order = embedded.Author, embedded.Body.SortOrder
-	} else {
-		author = VerdictActor(ctx)
-		first, err := r.FirstOrder(ctx, in.Parent, stage)
-		if err != nil {
-			return nil, err
-		}
-		order = first - 1
-	}
-	post, audience, err := newPost(r.Schemas(), in.Publish, parent, body, data, order)
+	post, audience, err := newPost(r.Schemas(), in.Publish, parent, body, data, order, source != nil)
 	if err != nil {
 		return nil, err
 	}
+	post.ResponseLimit = parent.responseLimit
 	profile, err := postCreationProfile(parent, body, post.Kind)
 	if err != nil {
 		return nil, err
@@ -335,14 +334,41 @@ func createPostInTx(ctx context.Context, tx Transaction, in CreatePostInput, sou
 	if err := writePostRoot(ctx, tx.Graph(), entity, stage, post, declaration.HasRoom && parent.AuthoringScope == nil); err != nil {
 		return nil, err
 	}
-	docs, err := writePostDocuments(ctx, tx, documents, entity.ID, post.Kind, plan, source, in, profile.Name)
+	docs, err := writePostDocuments(ctx, tx, documents, entity.ID, post, plan, source, in, profile.Name)
 	if err != nil {
 		return nil, err
 	}
 	if err := finishPostCreation(ctx, tx, in, entity, post, parent, body, plan, source, audience, embedded); err != nil {
 		return nil, err
 	}
-	return &CopyResult{Root: entity.ID, Documents: docs}, nil
+	result := &CopyResult{Root: entity.ID, Documents: docs}
+	if in.board != nil {
+		removed += stagedFileOmissions(in.board.staged)
+	}
+	recordFileOmissions(result, removed+stagedFileOmissions(in.responseDefault))
+	return result, nil
+}
+
+func preparePostInput(ctx context.Context, r PostCreationRepository, in *CreatePostInput) (creationPostData, string, error) {
+	data, acknowledged, err := postCreationInput(in)
+	if err != nil {
+		return data, acknowledged, err
+	}
+	in.Blueprint, err = resolveBlueprintLinkRoles(ctx, r, in.Blueprint)
+	return data, acknowledged, err
+}
+
+func placeCreatedPost(ctx context.Context, tx Transaction, in CreatePostInput, parentType, kind string, embedded *SpaceBodyPostInput) (*uuid.UUID, uuid.UUID, int32, error) {
+	// Calendar events sit outside innovation flow stages, as they do on the space calendar.
+	stage, err := stageForPost(ctx, tx, in.Parent, in.Stage, postNeedsStage(parentType, kind), embedded == nil)
+	if err != nil {
+		return nil, uuid.Nil, 0, err
+	}
+	if embedded != nil {
+		return stage, embedded.Author, embedded.Body.SortOrder, nil
+	}
+	first, err := tx.PostCreation().FirstOrder(ctx, in.Parent, stage)
+	return stage, VerdictActor(ctx), first - 1, err
 }
 
 func spaceBodyPostBlueprint(post SpaceBodyPost) (json.RawMessage, error) {
@@ -460,7 +486,7 @@ func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePo
 		return body, plan, decl, domain.ErrInvalid
 	}
 	normalized, err := kind.Post(name).Validate(ctx, kind.ValidateInput{
-		Operation: kind.OperationCreate, Blueprint: in.Blueprint, Options: decl.Options,
+		Operation: kind.OperationCreate, Blueprint: in.Blueprint, Options: decl.Options, Copy: source != nil,
 		Parent: &kind.Node{ID: in.Parent, EntityType: parent.Type, Kind: parent.Kind, Data: parent.ResponseDefaults},
 	})
 	if err != nil {
@@ -474,6 +500,7 @@ func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePo
 		if err != nil {
 			return body, plan, decl, err
 		}
+		plan.staged = in.responseDefault
 	} else {
 		plan = *cmp.Or(in.templatePlan, &CopyPlan{Mode: CopyModeCreate, Nodes: []CopyPlanNode{{ID: uuid.Must(uuid.NewV7())}}})
 		plan.Blueprint = normalized.Blueprint
@@ -494,7 +521,7 @@ func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePo
 	return body, plan, decl, err
 }
 
-func newPost(schemas *kind.Schemas, publish *bool, parent *PostCreationParent, body postBlueprint, data creationPostData, order int32) (SpaceBodyPost, *string, error) {
+func newPost(schemas *kind.Schemas, publish *bool, parent *PostCreationParent, body postBlueprint, data creationPostData, order int32, copied bool) (SpaceBodyPost, *string, error) {
 	node := body.Nodes[0]
 	post := SpaceBodyPost{
 		Kind: data.Kind, SortOrder: order, Settings: node.Data.Settings, ResponseKind: node.Data.ResponseKind,
@@ -504,14 +531,14 @@ func newPost(schemas *kind.Schemas, publish *bool, parent *PostCreationParent, b
 	}
 	if response := kind.PostFixedResponse(post.Kind); response != "" {
 		if post.ResponseKind != nil && *post.ResponseKind != response {
-			return post, nil, domain.ErrInvalid
+			return post, nil, logging.Diagnostic("response kind does not match the fixed kind for the post framing").Wrap(domain.ErrInvalid)
 		}
 		post.ResponseKind = &response
 	}
 	if err := normalizeNewPost(schemas, &post); err != nil {
 		return post, nil, err
 	}
-	audience, policy, err := splitResponseAudience(post.Kind, post.ResponsePolicy)
+	audience, policy, err := splitResponseAudience(post.Kind, post.ResponsePolicy, copied && post.Kind == "form")
 	if err != nil {
 		return post, nil, err
 	}
@@ -566,6 +593,9 @@ func writePostRoot(ctx context.Context, tx CreationTx, entity NewEntity, stage *
 	if err := validCreation(entity.Parent, entity.Author, entity.Profile); err != nil {
 		return err
 	}
+	if entity.Handle == nil && post.Kind == "form_response" { // every response has the same name, so a minted handle would collide
+		entity.Handle = new(entity.ID.String())
+	}
 	if err := tx.BodyPost(ctx, entity, stage, post); err != nil {
 		return err
 	}
@@ -601,7 +631,7 @@ func stageForPost(ctx context.Context, tx PostFactoryTx, parent uuid.UUID, selec
 	}
 	stage := postStageChoice(stages, selected)
 	if stage == nil {
-		return nil, domain.ErrInvalid
+		return nil, logging.Diagnostic("post stage is outside the destination stage set").Wrap(domain.ErrInvalid)
 	}
 	if creating {
 		var settings struct {
@@ -652,7 +682,7 @@ func admitResponse(ctx context.Context, r PostCreationRepository, parentID uuid.
 			return err
 		}
 	}
-	return responseCapacity(ctx, r, parentID, author, policy.Max, parent.KindOptions)
+	return responseCapacity(ctx, r, parentID, author, policy.Max, parent, moving)
 }
 
 func admitFormVisibility(parent *PostCreationParent, acknowledged string) error {
@@ -665,12 +695,13 @@ func admitFormVisibility(parent *PostCreationParent, acknowledged string) error 
 	return nil
 }
 
-func responseCapacity(ctx context.Context, r PostCreationRepository, parentID, author uuid.UUID, maximum, options json.RawMessage) error {
+func responseCapacity(ctx context.Context, r PostCreationRepository, parentID, author uuid.UUID, maximum json.RawMessage,
+	parent *PostCreationParent, moving bool) error {
 	if maximum == nil {
 		var defaults struct {
 			Max json.RawMessage `json:"max_per_contributor_default"`
 		}
-		if err := json.Unmarshal(options, &defaults); err != nil {
+		if err := json.Unmarshal(parent.KindOptions, &defaults); err != nil {
 			return err
 		}
 		maximum = defaults.Max
@@ -684,6 +715,10 @@ func responseCapacity(ctx context.Context, r PostCreationRepository, parentID, a
 	if limit == nil {
 		return nil
 	}
+	if !moving {
+		parent.responseLimit = limit
+		return nil
+	}
 	count, err := r.CountActorResponses(ctx, parentID, author)
 	if err != nil {
 		return err
@@ -694,7 +729,7 @@ func responseCapacity(ctx context.Context, r PostCreationRepository, parentID, a
 	return nil
 }
 
-func splitResponseAudience(postKind string, raw json.RawMessage) (*string, json.RawMessage, error) {
+func splitResponseAudience(postKind string, raw json.RawMessage, openForm bool) (*string, json.RawMessage, error) {
 	var policy map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &policy); err != nil {
 		return nil, nil, err
@@ -715,6 +750,9 @@ func splitResponseAudience(postKind string, raw json.RawMessage) (*string, json.
 		return nil, nil, domain.ErrInvalid
 	}
 	delete(policy, "read")
+	if openForm {
+		policy["accept_new"] = json.RawMessage("true")
+	}
 	stored, err := json.Marshal(policy)
 	return &audience, stored, err
 }
@@ -759,7 +797,7 @@ func persistPostBody(ctx context.Context, tx PostFactoryTx, entity NewEntity, pl
 	if err := persistPostChoices(ctx, tx, entity, plan, body.ChoiceSets); err != nil {
 		return err
 	}
-	if err := persistPostFiles(ctx, r, entity.ID, body, plan.Mode == CopyModeCreate, !plan.templateWire); err != nil {
+	if err := persistPostFiles(ctx, r, entity.ID, body, tx.FileOrigin(), plan.Mode == CopyModeCreate, !plan.templateWire); err != nil {
 		return err
 	}
 	return persistPostReferences(ctx, tx, entity.ID, plan.Mode, body)
@@ -795,8 +833,8 @@ func persistPostChoices(ctx context.Context, tx PostFactoryTx, entity NewEntity,
 	return tx.PostCreation().Labels(ctx, entity.ID, ids)
 }
 
-func persistPostFiles(ctx context.Context, r PostCreationRepository, owner uuid.UUID, body postBlueprint, reportGallery, copyLinks bool) error {
-	assets, occurrences, err := postFileSources(body)
+func persistPostFiles(ctx context.Context, r PostCreationRepository, owner uuid.UUID, body postBlueprint, origin string, reportGallery, copyLinks bool) error {
+	assets, occurrences, err := postFileSources(body, origin)
 	if err != nil {
 		return err
 	}
@@ -811,6 +849,9 @@ func persistPostFiles(ctx context.Context, r PostCreationRepository, owner uuid.
 		var file *uuid.UUID
 		if link.Asset != "" {
 			id := copies[assets[link.Asset]]
+			if id == uuid.Nil {
+				continue
+			}
 			file = &id
 			if link.URI == body.Bindings.Assets[link.Asset] || link.URI == "blueprint-asset://"+link.Asset {
 				link.URI = "/api/files/" + id.String()
@@ -887,14 +928,14 @@ func createTaskColumns(ctx context.Context, tx CreationTx, node NewEntity) error
 }
 
 // postFileSources separates explicit occurrences from assets with a use in the rest of the post.
-func postFileSources(body postBlueprint) (map[string]uuid.UUID, []uuid.UUID, error) {
+func postFileSources(body postBlueprint, origin string) (map[string]uuid.UUID, []uuid.UUID, error) {
 	assets := make(map[string]uuid.UUID, len(body.Bindings.Assets))
 	for key, address := range body.Bindings.Assets {
-		id, err := uuid.Parse(strings.TrimPrefix(address, "/api/files/"))
-		if err != nil {
+		locator, ok := fileref.Parse(address, origin)
+		if !ok {
 			return nil, nil, domain.ErrInvalid
 		}
-		assets[key] = id
+		assets[key] = locator.ID
 	}
 	files := make([]uuid.UUID, len(body.Files))
 	onlyOccurrences := make(map[string]bool, len(body.Files))
@@ -1043,6 +1084,8 @@ func validateBlueprintLink(ctx context.Context, r PostCreationRepository, role s
 	return nil
 }
 
+var ErrDuplicatePollOption = errors.New("poll options must be unique")
+
 func validatePollBlueprint(schemas *kind.Schemas, set postBlueprintChoiceSet) error {
 	normalized, err := schemas.Normalize("attribute_type_settings", "core/poll_option", set.Settings)
 	if err != nil {
@@ -1055,10 +1098,17 @@ func validatePollBlueprint(schemas *kind.Schemas, set postBlueprintChoiceSet) er
 	if settings.Max != 0 && settings.Max < settings.Min {
 		return domain.ErrInvalid
 	}
+	options := make(map[string]bool, len(set.Values))
+	for _, option := range set.Values {
+		if options[option.Value] {
+			return ErrDuplicatePollOption
+		}
+		options[option.Value] = true
+	}
 	return nil
 }
 
-func writePostDocuments(ctx context.Context, tx Transaction, service *DocumentService, post uuid.UUID, postKind string, plan CopyPlan,
+func writePostDocuments(ctx context.Context, tx Transaction, service *DocumentService, post uuid.UUID, body SpaceBodyPost, plan CopyPlan,
 	source *PostTemplateSource, in CreatePostInput, name string) ([]domain.ReceiptDocument, error) {
 	if in.board != nil {
 		input := CreateDocumentInput{Parent: post, DisplayName: &name, DocType: "excalidraw", Role: "content"}
@@ -1078,9 +1128,20 @@ func writePostDocuments(ctx context.Context, tx Transaction, service *DocumentSe
 		}
 		return []domain.ReceiptDocument{{ID: id, Engine: engineYjs, DocType: input.DocType}}, nil
 	}
-	needsContent := kind.PostContentProjection(postKind) == kind.ContentDocument
+	needsContent := kind.PostContentProjection(body.Kind) == kind.ContentDocument
 	if source != nil && source.HasDocuments {
-		return nil, copyPostDocumentSlots(ctx, tx, service, source, post, postKind)
+		policy := PostDocumentPolicy{}
+		if body.ResponseKind != nil {
+			policy.ResponseKind = *body.ResponseKind
+		}
+		if err := json.Unmarshal(body.ResponsePolicy, &policy); err != nil {
+			return nil, err
+		}
+		slots, err := tx.Documents().PostDocumentSlots(ctx, source.ID, PostDocumentContent, PostDocumentResponseDefault)
+		if err != nil {
+			return nil, err
+		}
+		return nil, copyPostDocumentSlots(ctx, tx, service, source, post, slots, policy, needsContent)
 	}
 	if len(plan.Nodes) > 1 {
 		return nil, writePostBlueprintDocuments(ctx, tx, service, post, plan, needsContent)
@@ -1139,20 +1200,21 @@ func writePostBlueprintDocuments(ctx context.Context, tx Transaction, service *D
 	return nil
 }
 
-func copyPostDocumentSlots(ctx context.Context, tx Transaction, service *DocumentService, source *PostTemplateSource, post uuid.UUID, postKind string) error {
-	if service == nil {
-		return domain.ErrUnavailable
-	}
-	slots, err := tx.Documents().PostDocumentSlots(ctx, source.ID, PostDocumentContent, PostDocumentResponseDefault)
-	if err != nil {
-		return err
-	}
-	if kind.PostContentProjection(postKind) == kind.ContentDocument && !slices.ContainsFunc(slots, func(slot PostDocumentSlot) bool {
+func copyPostDocumentSlots(ctx context.Context, tx Transaction, service *DocumentService, source *PostTemplateSource, post uuid.UUID, slots []PostDocumentSlot, policy PostDocumentPolicy, needsContent bool) error {
+	if needsContent && !slices.ContainsFunc(slots, func(slot PostDocumentSlot) bool {
 		return slot.Role == PostDocumentContent
 	}) {
 		return ErrTemplateNotReady
 	}
 	for _, slot := range slots {
+		if slot.Role == PostDocumentResponseDefault && !policy.AdmitsResponseDefault(slot.DocType) {
+			logging.Logger(ctx).Info("Template response default skipped: the copied post does not accept its type",
+				zap.String("post", post.String()), zap.String("docType", slot.DocType))
+			continue
+		}
+		if service == nil {
+			return domain.ErrUnavailable
+		}
 		title, observed := source.blankOffice[slot.ID]
 		if _, office := officeBlank[slot.DocType]; observed && office && slot.Role == PostDocumentContent {
 			if _, err := service.CreateInTx(ctx, tx, CreateDocumentInput{Parent: post, Role: string(slot.Role),

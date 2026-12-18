@@ -37,3 +37,4 @@ content_terminal	1	1	parent	forward	terminal	true	false	\N	\N	\N	\N	\N	self.enti
 lead_space	1	1	credential	forward	each	false	false	\N	lead	space	\N	\N	\N	
 hosted_space	1	1	credential	forward	each	false	false	\N	owner	account	\N	\N	\N	
 hosted_space	1	2	reference	backward	each	false	false	host	\N	space	\N	\N	\N	
+platform_child	1	1	parent	forward	nearest	true	true	\N	\N	\N	platform	\N	\N	

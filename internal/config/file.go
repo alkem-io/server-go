@@ -24,11 +24,13 @@ type File struct {
 	// ReplicaInterval paces the replication passes; it has no code default (legacy's 10 s floor is the deployments' value).
 	ReplicaInterval time.Duration
 	// WOPI configures the moved WOPI service; it is mounted only when its Collabora URL is set.
-	WOPI WOPI
+	WOPI    WOPI
+	NATSURL string
 	// Trust configures the imported trust gateway; with no TRUST_GATEWAY_* setting the deployment has no signer.
 	Trust Trust
 	// CollabInternalURL is collab's private h2c origin, the whiteboard PDF's source; unset, a whiteboard has no PDF.
 	CollabInternalURL string
+	PublicFileOrigin  string
 }
 
 func LoadFile() (File, error) {
@@ -64,7 +66,7 @@ func LoadFile() (File, error) {
 	if err != nil {
 		return File{}, err
 	}
-	collab, err := internalOrigin("COLLAB_INTERNAL_URL", inputs.Get("COLLAB_INTERNAL_URL"))
+	collab, publicOrigin, err := loadFileCollaboration(inputs, wopi.BaseURL)
 	if err != nil {
 		return File{}, err
 	}
@@ -76,7 +78,19 @@ func LoadFile() (File, error) {
 		return File{}, errors.New("file.cache.max_residence must be a positive duration")
 	}
 	return File{Logging: inputs.Logging(), Imaging: imaging, CacheMaxResidence: cache.MaxResidence, Shared: inputs.Shared, FileServe: serve, InternalAddress: inputs.String("FILE_INTERNAL_ADDRESS", ":8443"), UploadPublicKeys: keys, UploadStallTimeout: stall, InternalUploadLimit: internalUploadLimit,
-		ReplicaInterval: replicaInterval, WOPI: wopi, Trust: loadTrust(inputs), CollabInternalURL: collab}, inputs.Err()
+		ReplicaInterval: replicaInterval, WOPI: wopi, NATSURL: inputs.String("NATS_URL", "nats://localhost:4222"), Trust: loadTrust(inputs), CollabInternalURL: collab, PublicFileOrigin: publicOrigin}, inputs.Err()
+}
+
+func loadFileCollaboration(inputs *Inputs, fallback string) (internal, public string, err error) {
+	internal, err = internalOrigin("COLLAB_INTERNAL_URL", inputs.Get("COLLAB_INTERNAL_URL"))
+	if err != nil {
+		return "", "", err
+	}
+	public = inputs.String("PUBLIC_BASE_URL", fallback)
+	if internal != "" || public != "" {
+		err = ValidatePublicOrigin(public)
+	}
+	return internal, public, err
 }
 
 func positiveFileDuration(inputs *Inputs, name, fallback string) (time.Duration, error) {

@@ -31,15 +31,33 @@ func structuralElements(items []savedElement) (map[string]savedElement, map[stri
 	return frames, labels
 }
 
+// Drop unsupported arrow labels before bounds calculation. Keep the parent ID
+// so the isolated label is also skipped during painting.
+func sceneElementIDs(items []savedElement, labels map[string]savedElement, report func(error)) (map[string]bool, error) {
+	ids := make(map[string]bool, len(items))
+	for _, e := range items {
+		ids[e.ID] = true
+		if e.Type == "arrow" && labels[e.ID].Angle != 0 {
+			err := logging.Diagnostic("rotated arrow label is unsupported").Annotate(ErrInvalidScene)
+			if report == nil {
+				return nil, err
+			}
+			report(err)
+			delete(labels, e.ID)
+		}
+	}
+	return ids, nil
+}
+
 func isFrame(e savedElement) bool { return e.Type == "frame" || e.Type == "magicframe" }
 
-func beginFrameClip(paint *strings.Builder, i int, e savedElement, frames map[string]savedElement) bool {
+func beginFrameClip(paint *paintBuffer, i int, e savedElement, frames map[string]savedElement) bool {
 	f, ok := frames[e.FrameID]
 	if !ok {
 		return false
 	}
 	if f.Angle != 0 {
-		panic("frame clipping outside this probe")
+		panic(logging.Diagnostic("frame clipping outside this probe"))
 	}
 	if len(e.GroupIds) == 0 {
 		x0, y0, x1, y1 := elementBounds(e)
@@ -47,14 +65,14 @@ func beginFrameClip(paint *strings.Builder, i int, e savedElement, frames map[st
 			return false
 		}
 	}
-	fmt.Fprintf(paint, `<defs><clipPath id="clip%d" clipPathUnits="userSpaceOnUse"><rect x="%g" y="%g" width="%g" height="%g" rx="%d"/></clipPath></defs><g clip-path="url(#clip%d)">`,
+	paint.writef(`<defs><clipPath id="clip%d" clipPathUnits="userSpaceOnUse"><rect x="%g" y="%g" width="%g" height="%g" rx="%d"/></clipPath></defs><g clip-path="url(#clip%d)">`,
 		i, f.X, f.Y, f.Width, f.Height, frameRadius, i)
 	return true
 }
 
-func paintFrame(paint *strings.Builder, e savedElement) {
+func paintFrame(paint *paintBuffer, e savedElement) {
 	if e.Angle != 0 {
-		panic("frame title/geometry outside this probe")
+		panic(logging.Diagnostic("frame title/geometry outside this probe"))
 	}
 	// A short title (no truncation) with the editor's declared Helvetica
 	// metrics. Use Liberation Sans rather than a host-installed face.
@@ -72,14 +90,14 @@ func paintFrame(paint *strings.Builder, e savedElement) {
 		}
 	}
 	name = clipFrameTitle(name, frameNameSize, e.Width)
-	fmt.Fprintf(paint, `<text x="%g" y="%g" font-family="Liberation Sans" font-size="%d" fill="#999999">%s</text><rect x="%g" y="%g" width="%g" height="%g" rx="%d" fill="none" stroke="%s" stroke-width="2" opacity="%g"/>`,
+	paint.writef(`<text x="%g" y="%g" font-family="Liberation Sans" font-size="%d" fill="#999999">%s</text><rect x="%g" y="%g" width="%g" height="%g" rx="%d" fill="none" stroke="%s" stroke-width="2" opacity="%g"/>`,
 		e.X, y, frameNameSize, html.EscapeString(name),
 		e.X, e.Y, e.Width, e.Height, frameRadius, stroke, e.Opacity/100)
 }
 
 func arrowLabel(e, label savedElement) savedElement {
 	if len(e.Points) < 2 || label.Angle != 0 {
-		panic("line transform outside this probe")
+		panic(logging.Diagnostic("line transform outside this probe"))
 	}
 	n := len(e.Points)
 	center := e.Points[n/2]
@@ -123,11 +141,12 @@ func roundedSegmentMidpoint(e savedElement, segment int) rough.Point {
 	return a // The saved segment has zero arc length.
 }
 
-func paintLinear(paint *strings.Builder, i int, e, label savedElement, background string) {
+func paintLinear(paint *paintBuffer, i int, e, label savedElement, background string) {
 	if len(e.Points) < 2 {
 		panic(logging.Diagnostic("line or arrow has fewer than two points"))
 	}
 	options, dashes := roughStyle(e)
+	paint.requireHatch(e, options)
 	g := rough.NewGenerator(nil)
 	d := linearShaft(g, options, e)
 	if label.ID != "" {
@@ -138,18 +157,18 @@ func paintLinear(paint *strings.Builder, i int, e, label savedElement, backgroun
 		l, t, r, b := linearBounds(e)
 		x, y := min(l, label.X)-20, min(t, label.Y)-20
 		w, h := max(r, label.X+label.Width)-x+20, max(b, label.Y+label.Height)-y+20
-		fmt.Fprintf(paint, `<defs><mask id="label%d" maskUnits="userSpaceOnUse" x="%g" y="%g" width="%g" height="%g"><rect x="%g" y="%g" width="%g" height="%g" fill="white"/><rect x="%g" y="%g" width="%g" height="%g" fill="black"/></mask></defs><g mask="url(#label%d)">`,
+		paint.writef(`<defs><mask id="label%d" maskUnits="userSpaceOnUse" x="%g" y="%g" width="%g" height="%g"><rect x="%g" y="%g" width="%g" height="%g" fill="white"/><rect x="%g" y="%g" width="%g" height="%g" fill="black"/></mask></defs><g mask="url(#label%d)">`,
 			i, x, y, w, h, x, y, w, h, label.X, label.Y, label.Width, label.Height, i)
 	}
 	cx, cy := shaftCenter(d)
-	fmt.Fprintf(paint, `<g transform="translate(%g %g) rotate(%g %g %g)">`,
+	paint.writef(`<g transform="translate(%g %g) rotate(%g %g %g)">`,
 		e.X, e.Y, e.Angle*180/math.Pi, cx, cy)
 	paintPaths(paint, g.ToPaths(d), e.Opacity, dashes)
 	paintHead(paint, g, d, options, e, background, e.StartArrowhead, true)
 	paintHead(paint, g, d, options, e, background, e.EndArrowhead, false)
-	paint.WriteString("</g>")
+	paint.writeString("</g>")
 	if label.ID != "" {
-		paint.WriteString("</g>")
+		paint.writeString("</g>")
 		paintText(paint, label)
 	}
 }
@@ -162,7 +181,7 @@ func linearShaft(g *rough.Generator, opts *rough.Options, e savedElement) rough.
 		return g.Path(elbowPath(e.Points), &elbowOpts)
 	case e.Roundness != nil:
 		return g.Curve(e.Points, opts)
-	case opts.Fill != nil:
+	case roughFillStyle(e) != "":
 		return g.Polygon(e.Points, opts)
 	default:
 		return g.LinearPath(e.Points, opts)
@@ -241,6 +260,7 @@ func lineCoordinates(e savedElement) func(rough.Point) rough.Point {
 	var cx, cy float64
 	if e.Angle != 0 {
 		opts, _ := roughStyle(e)
+		opts.Fill = nil
 		cx, cy = shaftCenter(linearShaft(rough.NewGenerator(nil), opts, e))
 	}
 	return func(p rough.Point) rough.Point {
@@ -251,6 +271,7 @@ func lineCoordinates(e savedElement) func(rough.Point) rough.Point {
 
 func linearBounds(e savedElement) (float64, float64, float64, float64) {
 	opts, _ := roughStyle(e)
+	opts.Fill = nil
 	return shaftBounds(linearShaft(rough.NewGenerator(nil), opts, e), lineCoordinates(e))
 }
 
@@ -275,7 +296,7 @@ func elbowPath(points []rough.Point) string {
 }
 
 //nolint:gocyclo // The cases are a direct mapping of the editor's supported arrowhead enum.
-func paintHead(paint *strings.Builder, g *rough.Generator, shaft rough.Drawable, options *rough.Options, e savedElement, background, kind string, start bool) {
+func paintHead(paint *paintBuffer, g *rough.Generator, shaft rough.Drawable, options *rough.Options, e savedElement, background, kind string, start bool) {
 	if kind == "" {
 		return
 	}
@@ -370,7 +391,7 @@ func arrowDirection(e savedElement, shaft rough.Drawable, start bool) (rough.Poi
 		p, q = e.Points[1], e.Points[0]
 	}
 	if i < 1 || i >= len(ops) || ops[i].Op != rough.OpBCurveTo {
-		panic("arrow curve does not end in a cubic")
+		panic(logging.Diagnostic("arrow curve does not end in a cubic"))
 	}
 	last, prev := ops[i].Data, ops[i-1].Data
 	tip := rough.Point{last[4], last[5]}
@@ -387,7 +408,7 @@ func arrowDirection(e savedElement, shaft rough.Drawable, start bool) (rough.Poi
 	}
 	d := math.Hypot(direction[0], direction[1])
 	if d == 0 {
-		panic("degenerate arrow tangent")
+		panic(logging.Diagnostic("degenerate arrow tangent"))
 	}
 	return tip, rough.Point{direction[0] / d, direction[1] / d}, math.Hypot(q[0]-p[0], q[1]-p[1])
 }

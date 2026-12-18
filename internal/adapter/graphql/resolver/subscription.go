@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync/atomic"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/graphql/model"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 // socketSubscriptions bounds one socket: each subscription holds a goroutine and a NATS subscription.
@@ -28,14 +30,16 @@ func (r *Resolver) Subscription() generated.SubscriptionResolver { return &subsc
 type subscriptionResolver struct{ *Resolver }
 
 func (r *subscriptionResolver) ActivityCreated(ctx context.Context, scope uuid.UUID, types []string) (<-chan *model.Activity, error) {
-	selection := activitySelection(ctx, graphql.GetFieldContext(ctx).Field.Selections)
+	fields := graphql.GetFieldContext(ctx).Field.Selections
+	selection := activitySelection(ctx, fields)
+	messageText := selectsField(graphql.GetOperationContext(ctx), fields, "messageText")
 	var last uuid.UUID
 	return live(ctx, r, scope, r.created(scope), func(ctx context.Context, payload json.RawMessage) (*model.Activity, bool, error) {
 		var created app.LiveCreation
 		if err := json.Unmarshal(payload, &created); err != nil || created.Kind != "activity" {
 			return nil, false, err
 		}
-		page, err := r.Svc.ActivityRead.Page(ctx, app.ActivityQuery{Space: &scope, Types: types}, selection, 1, nil)
+		page, err := r.Svc.ActivityRead.Page(ctx, app.ActivityQuery{Space: &scope, SpaceRead: true, Types: types, MessageText: messageText}, selection, 1, nil)
 		if err != nil || len(page.Rows) == 0 || page.Rows[0].ID == last {
 			return nil, false, err
 		}
@@ -90,7 +94,10 @@ func (r *subscriptionResolver) posts(ctx context.Context, target uuid.UUID, foll
 		if err != nil || id == uuid.Nil {
 			return nil, false, err
 		}
-		pushed, err := (&queryResolver{r.Resolver}).Post(ctx, id)
+		pushed, err := (&queryResolver{r.Resolver}).readPost(ctx, id, &target, fields.PostSelections, selectedPostReadFields(ctx, false))
+		if errors.Is(err, domain.ErrForbidden) {
+			return nil, false, nil
+		}
 		return pushed, pushed != nil, err
 	})
 }
@@ -117,7 +124,7 @@ func live[T any](ctx context.Context, r *subscriptionResolver, target uuid.UUID,
 		return nil, fmt.Errorf("subscriptions are served over the WebSocket transport only: %w", domain.ErrInvalid)
 	}
 	if target != uuid.Nil {
-		if allowed, err := r.Svc.Guard.CheckPrivilege(ctx, app.VerdictActor(ctx), target, "READ"); err != nil || !allowed {
+		if allowed, err := r.Svc.Guard.CheckPrivilege(ctx, app.VerdictActor(ctx), target, credential.PrivilegeRead()); err != nil || !allowed {
 			return nil, cmp.Or(err, domain.ErrForbidden)
 		}
 	}

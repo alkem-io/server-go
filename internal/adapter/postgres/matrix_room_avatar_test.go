@@ -26,6 +26,7 @@ import (
 )
 
 func TestMatrixCreateRoomAdoptsOnlyItsCreatorsStagedImage(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
@@ -80,7 +81,6 @@ func TestMatrixCreateRoomAdoptsOnlyItsCreatorsStagedImage(t *testing.T) {
 		{uuid.New(), "Missing locator", http.StatusNotFound},
 		{otherLocator, "Foreign upload", http.StatusNotFound},
 		{notImage, "PDF as avatar", http.StatusBadRequest},
-		{locator, "", http.StatusBadRequest},
 	} {
 		got := roomRequest(creator, peer, tc.locator, tc.name, false)
 		require.Equal(t, tc.status, got.Code, got.Body.String())
@@ -224,11 +224,38 @@ func TestMatrixCreateRoomAdoptsOnlyItsCreatorsStagedImage(t *testing.T) {
 	require.ErrorIs(t, store.writeRoomMessage(creatorCtx, func(ctx context.Context, bound *BoundStore) error {
 		_, err := bound.SetMatrixRoomAvatar(ctx, unnamed, &otherLocator)
 		return err
-	}), domain.ErrInvalid)
+	}), domain.ErrNotFound)
 	require.NoError(t, store.writeRoomMessage(creatorCtx, func(ctx context.Context, bound *BoundStore) error {
 		_, err := bound.SetMatrixRoomAvatar(ctx, unnamed, nil)
 		return err
 	}))
 	require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM profile WHERE entity_id=$1)`, unnamed).Scan(&profile))
-	require.False(t, profile, "an unnamed group stays profileless")
+	require.False(t, profile, "an unnamed group without a photo stays profileless")
+	photo, _ := stage(creator, "image/png", "png")
+	set = func(source *uuid.UUID, expected uuid.UUID) {
+		t.Helper()
+		require.NoError(t, store.writeRoomMessage(creatorCtx, func(ctx context.Context, bound *BoundStore) error {
+			canonical, err := bound.SetMatrixRoomAvatar(ctx, unnamed, source)
+			require.Equal(t, expected, canonical)
+			return err
+		}))
+	}
+	set(&photo, photo)
+	found, err = store.ProjectedNodes(peerCtx, app.ProjectionQuery{ActorID: peer, IDs: []uuid.UUID{unnamed}})
+	require.NoError(t, err)
+	require.Len(t, found, 1)
+	require.Equal(t, "", found[0].Name, "a photo needs no name")
+	require.Equal(t, &photo, found[0].AvatarLocatorID)
+
+	photo, _ = stage(creator, "image/png", "png")
+	got = roomRequest(creator, peer, photo, "", false)
+	require.Equal(t, http.StatusOK, got.Code, got.Body.String())
+	require.NoError(t, json.Unmarshal(got.Body.Bytes(), &formed))
+	created, err := ids.ParseRoom(formed.RoomID)
+	require.NoError(t, err)
+	var name *string
+	var hasPhoto bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT display_name,avatar_file_id IS NOT NULL FROM profile WHERE entity_id=$1`, created).Scan(&name, &hasPhoto))
+	require.Nil(t, name)
+	require.True(t, hasPhoto, "a group created with a photo and no name keeps the photo")
 }

@@ -20,7 +20,56 @@ import (
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
+func TestIssuedMemberJoinedExcludesActingAdmin(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"ApproveApplication", "DirectAdd"} {
+		t.Run(path, func(t *testing.T) {
+			f := newInviteFixture(t)
+			enableIssuedNotificationGraph(t, f, nil)
+			member, _ := inviteUser(t, f.pool, "Joining member")
+			observer, _ := inviteUser(t, f.pool, "Other admin")
+			f.grant(t, observer, f.space, "member", "admin")
+			ctx, pump := issuedNoticePump(t, f, joinedNoticeFact)
+
+			scope := f.space
+			if path == "DirectAdd" {
+				scope = f.subspace(t)
+				f.grant(t, member, f.space, "member")
+				f.grant(t, observer, scope, "member", "admin")
+				require.Empty(t, f.do(t, f.admin, setRolesMutation, map[string]any{
+					"resource": scope, "actor": member, "roles": []string{"member"},
+				}).Errors)
+			} else {
+				membershipSpaceFacts(t, f, scope, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
+				const apply = `mutation($actor:UUID!,$target:UUID!){apply(actor:$actor,target:$target,answers:[]){request{id}}}`
+				require.Empty(t, f.do(t, member, apply, map[string]any{"actor": member, "target": scope}).Errors)
+				request := pendingOutcomeRequest(t, f, member, scope)
+				require.Equal(t, "APPROVED", f.respond(t, f.admin, request, "approve").RespondToRequest.Request.State)
+			}
+			event := pump(joinedNoticeFact, scope, 0)
+			all := []string{"inapp", "email", "push"}
+			for _, want := range []struct {
+				recipient uuid.UUID
+				purpose   string
+				channels  []string
+			}{
+				{observer, "member_joined", all},
+				{member, "user_membership_space_community_joined", all},
+				{f.admin, "member_joined", nil},
+			} {
+				var channels []string
+				require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(
+ SELECT d.channel FROM notification_delivery d WHERE d.outbox_id=$1 AND d.recipient_id=$2 AND d.purpose=$3
+ UNION ALL SELECT 'inapp' FROM notification n JOIN attribute_type a ON a.id=n.type_id
+ WHERE n.outbox_id=$1 AND n.recipient_id=$2 AND a.name=$3)`, event, want.recipient, want.purpose).Scan(&channels))
+				require.ElementsMatch(t, want.channels, channels, "%s for %s", want.purpose, want.recipient)
+			}
+		})
+	}
+}
+
 func TestIssuedMembershipOutcomes(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	enableIssuedNotificationGraph(t, f, nil)
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
@@ -36,6 +85,7 @@ func TestIssuedMembershipOutcomes(t *testing.T) {
 	declined := pump("membership.decided.v1", f.space, 0)
 	assertIssuedNotice(t, ctx, f, declined, "user_membership_space_community_joined", alice,
 		"Ada Admin declined your application for Invite space", "declined your application")
+	assertApplicationOutcome(t, f, alice, new("declined"))
 
 	require.Empty(t, f.do(t, bob, apply, map[string]any{"actor": bob, "resource": f.space}).Errors)
 	application = pendingOutcomeRequest(t, f, bob, f.space)
@@ -47,18 +97,27 @@ func TestIssuedMembershipOutcomes(t *testing.T) {
 	require.Equal(t, application, requestID)
 	assertIssuedNotice(t, ctx, f, joined, "user_membership_space_community_joined", bob,
 		"Invite space - Welcome to the Community!", "Thank you for joining")
+	assertApplicationOutcome(t, f, bob, new("accepted"))
+
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"open"}`)
+	plain, _ := inviteUser(t, f.pool, "Plain join")
+	const join = `mutation($actor:UUID!,$space:UUID!){joinSpace(actor:$actor,space:$space){node{id}}}`
+	require.Empty(t, f.do(t, plain, join, map[string]any{"actor": plain, "space": f.space}).Errors)
+	plainJoin := pump("member.joined.v1", f.space, joined)
+	assertApplicationOutcome(t, f, plain, nil)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications"}`)
 
 	answer := f.do(t, f.admin, inviteMutation, map[string]any{"resource": f.space, "input": map[string]any{"actors": []uuid.UUID{nancy}}})
 	require.Empty(t, answer.Errors)
 	request := pendingOutcomeRequest(t, f, nancy, f.space)
 	f.grant(t, nancy, f.space, "member")
 	require.Equal(t, "ACCEPTED", f.respond(t, nancy, request, "accept").RespondToRequest.Request.State)
-	accepted := pump("membership.decided.v1", f.space, joined)
+	accepted := pump("membership.decided.v1", f.space, plainJoin)
 	assertIssuedNotice(t, ctx, f, accepted, "space_admin_community_invitation_response", f.admin,
 		"Nancy invitee accepted the invitation to Invite space", "accepted the invitation to join")
 	var count int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND id>$2 AND kind='member.joined.v1'`,
-		f.space, joined).Scan(&count))
+		f.space, plainJoin).Scan(&count))
 	require.Zero(t, count)
 
 	deferred, _ := inviteUser(t, f.pool, "Deferred invitee")
@@ -88,7 +147,37 @@ func TestIssuedMembershipOutcomes(t *testing.T) {
 	require.Zero(t, count, "an invitation that expires before intake delivers no copies")
 }
 
+func assertApplicationOutcome(t *testing.T, f *inviteFixture, recipient uuid.UUID, want *string) {
+	t.Helper()
+	reply := f.do(t, recipient, `{notifications{edges{node{type payload}}}}`, nil)
+	require.Empty(t, reply.Errors)
+	var data struct {
+		Notifications struct {
+			Edges []struct {
+				Node struct {
+					Type    string
+					Payload map[string]any
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(reply.Data, &data))
+	for _, edge := range data.Notifications.Edges {
+		if edge.Node.Type != "user_membership_space_community_joined" {
+			continue
+		}
+		if want == nil {
+			require.NotContains(t, edge.Node.Payload, "outcome")
+		} else {
+			require.Equal(t, *want, edge.Node.Payload["outcome"])
+		}
+		return
+	}
+	t.Fatal("space membership notification missing")
+}
+
 func TestIssuedOrganizationMembershipOutcomes(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	enableIssuedNotificationGraph(t, f, nil)
 	admin, _ := inviteUser(t, f.pool, "Organization decision admin")
@@ -108,6 +197,7 @@ func TestIssuedOrganizationMembershipOutcomes(t *testing.T) {
 		assertIssuedNotice(t, ctx, f, last, "user_membership_organization_associate_application_decided", actor,
 			"Your application to associate with Decision organization was "+decision.copy, "was "+decision.copy)
 	}
+	const inbox = `{notifications(first:50){edges{node{type payload}}}}`
 	for _, decision := range []struct{ action, state, copy string }{
 		{"accept", "ACCEPTED", "accepted"},
 		{"reject", "REJECTED", "declined"},
@@ -121,6 +211,12 @@ func TestIssuedOrganizationMembershipOutcomes(t *testing.T) {
 		last = pump("membership.decided.v1", org, last)
 		assertIssuedNotice(t, ctx, f, last, "organization_admin_associate_invitation_response", admin,
 			name+" "+decision.copy+" the invitation to associate with Decision organization", "the invitation to associate")
+		answer = f.do(t, admin, inbox, nil)
+		require.Empty(t, answer.Errors)
+		require.Contains(t, string(answer.Data), `"outcome":"`+decision.copy+`"`)
+		applicantInbox := f.do(t, actor, inbox, nil)
+		require.Empty(t, applicantInbox.Errors)
+		require.NotContains(t, string(applicantInbox.Data), `"outcome"`)
 	}
 	require.Positive(t, deliverIssuedNotices(t, ctx, f)["organization_admin_associate_invitation_response:email"])
 }
@@ -134,6 +230,7 @@ func pendingOutcomeRequest(t *testing.T, f *inviteFixture, actor, resource uuid.
 }
 
 func TestIssuedPlatformRoleNotifications(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	operator, _ := inviteUser(t, f.pool, "Roles observer")
 	target, _ := inviteUser(t, f.pool, "Role recipient")
@@ -152,21 +249,26 @@ func TestIssuedPlatformRoleNotifications(t *testing.T) {
 	}), false, false)
 	ctx, pump := issuedNoticePump(t, f, "platform.role.changed.v1")
 	const change = `mutation($actor:UUID!,$roles:[String!]!){setPlatformRoles(actor:$actor,roles:$roles){id}}`
-	args := map[string]any{"actor": target, "roles": []string{"support"}}
+	args := map[string]any{"actor": target, "roles": []string{"feature-virtual-assistant"}}
+	require.Empty(t, f.do(t, f.admin, change, args).Errors)
+	feature := pump("platform.role.changed.v1", target, 0)
+	assertNoOutcomeCopies(t, ctx, f, feature)
+
+	args["roles"] = []string{"support", "feature-virtual-assistant", "feature-organization-creator"}
 	require.Empty(t, f.do(t, f.admin, change, args).Errors)
 	assertOutcomeRetriedAfterFaceReadFailure(t, ctx, f, "platform.role.changed.v1", target)
-	event := pump("platform.role.changed.v1", target, 0)
+	event := pump("platform.role.changed.v1", target, feature)
 	assertOutcomeEmail(t, ctx, f, event, "platform_admin_user_global_role_changed", operator,
-		"Global role change on Alkemio: Role recipient - added - support", "Action carried out by: Ada Admin.")
+		"Global role change on Alkemio: Role recipient - added - Platform Support", "Action carried out by: Ada Admin.")
 	require.Empty(t, f.do(t, f.admin, change, args).Errors)
 	args["roles"] = []string{}
 	require.Empty(t, f.do(t, f.admin, change, args).Errors)
 	removed := pump("platform.role.changed.v1", target, event)
 	assertOutcomeEmail(t, ctx, f, removed, "platform_admin_user_global_role_changed", operator,
-		"Global role change on Alkemio: Role recipient - removed - support", "removed - support")
+		"Global role change on Alkemio: Role recipient - removed - Platform Support", "removed - Platform Support")
 	var count int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND kind='platform.role.changed.v1'`, target).Scan(&count))
-	require.Equal(t, 2, count)
+	require.Equal(t, 3, count)
 	require.Positive(t, deliverIssuedNotices(t, ctx, f)["platform_admin_user_global_role_changed:email"])
 
 	args["roles"] = []string{"support"}
@@ -179,7 +281,35 @@ func TestIssuedPlatformRoleNotifications(t *testing.T) {
 	require.Zero(t, count)
 }
 
+func TestPostReactorIdentitiesUsePlatformReadUsers(t *testing.T) {
+	t.Parallel()
+	f := newOutcomePostFixture(t)
+	member, _ := inviteUser(t, f.pool, "Reactor")
+	f.grant(t, member, f.space, "member")
+	post := createOutcomePost(t, f, f.admin, f.space, "text", "Reaction post", nil, true)
+	const react = `mutation($id:UUID!){react(post:$id,emoji:"heart"){id}}`
+	require.Empty(t, f.do(t, member, react, map[string]any{"id": post}).Errors)
+	const reactions = `reactions{total reactors{emoji actor{id}}}`
+	const read = `query($id:UUID!){post(id:$id){` + reactions + `}}`
+	const node = `query($id:UUID!){node(id:$id){... on Post{` + reactions + `}}}`
+	const subtree = `query($id:UUID!){subtree(root:$id,maxDepth:0,includeRoot:true){edges{node{... on Post{` + reactions + `}}}}}`
+	face := `{"reactions":{"total":1,"reactors":[{"emoji":"heart","actor":{"id":"` + member.String() + `"}}]}}`
+	for _, entry := range []struct{ query, want string }{
+		{read, `{"post":` + face + `}`},
+		{node, `{"node":` + face + `}`},
+		{subtree, `{"subtree":{"edges":[{"node":` + face + `}]}}`},
+	} {
+		answer := f.do(t, f.admin, entry.query, map[string]any{"id": post})
+		require.Empty(t, answer.Errors)
+		require.JSONEq(t, entry.want, string(answer.Data))
+	}
+	answer := f.do(t, entity.AnonymousActorID, read, map[string]any{"id": post})
+	require.Empty(t, answer.Errors)
+	require.JSONEq(t, `{"post":{"reactions":{"total":1,"reactors":null}}}`, string(answer.Data))
+}
+
 func TestIssuedForumAndReactionNotifications(t *testing.T) {
+	t.Parallel()
 	f := newOutcomePostFixture(t)
 	member, _ := inviteUser(t, f.pool, "Reaction member")
 	f.grant(t, member, f.space, "member")
@@ -228,6 +358,8 @@ func TestIssuedForumAndReactionNotifications(t *testing.T) {
 	require.Zero(t, suppressedCopies)
 	post := createOutcomePost(t, f, f.admin, f.space, "text", "Reaction post", nil, true)
 	const react = `mutation($id:UUID!,$reaction:String){react(post:$id,emoji:$reaction){id}}`
+	require.Empty(t, f.do(t, member, react, map[string]any{"id": discussion, "reaction": "heart"}).Errors)
+	assertNoOutcomeCopies(t, ctx, f, pump("post.reaction_added.v1", discussion, 0))
 	require.Empty(t, f.do(t, member, react, map[string]any{"id": post, "reaction": "clapping-hands"}).Errors)
 	fact := pump("post.reaction_added.v1", post, 0)
 	assertOutcomeEmail(t, ctx, f, fact, "space_collaboration_callout_reaction", f.admin,
@@ -241,6 +373,15 @@ func TestIssuedForumAndReactionNotifications(t *testing.T) {
 	channels := deliverIssuedNotices(t, ctx, f)
 	require.Positive(t, channels["forum_discussion:email"])
 	require.Positive(t, channels["space_collaboration_callout_reaction:email"])
+}
+
+func assertNoOutcomeCopies(t *testing.T, ctx context.Context, f *inviteFixture, id int64) {
+	t.Helper()
+	var copies int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM notification WHERE outbox_id=$1) +
+		(SELECT count(*) FROM notification_delivery WHERE outbox_id=$1)`, id).Scan(&copies))
+	require.Zero(t, copies)
 }
 
 func assertOutcomeRetriedAfterFaceReadFailure(t *testing.T, ctx context.Context, f *inviteFixture, source string, subject uuid.UUID) {
@@ -263,6 +404,7 @@ func assertOutcomeRetriedAfterFaceReadFailure(t *testing.T, ctx context.Context,
 }
 
 func TestIssuedPollNotifications(t *testing.T) {
+	t.Parallel()
 	f := newOutcomePostFixture(t)
 	first, _ := inviteUser(t, f.pool, "First voter")
 	second, _ := inviteUser(t, f.pool, "Second voter")
@@ -270,7 +412,7 @@ func TestIssuedPollNotifications(t *testing.T) {
 	f.grant(t, second, f.space, "member")
 	setOutcomePreferences(t, f, f.admin, "space_collaboration_poll_vote_cast_on_own_poll")
 	setOutcomePreferences(t, f, first, "space_collaboration_poll_vote_cast_on_poll_i_voted_on", "space_collaboration_poll_vote_affected_by_option_change")
-	setOutcomePreferences(t, f, second, "space_collaboration_poll_modified_on_poll_i_voted_on")
+	setOutcomePreferences(t, f, second, "space_collaboration_poll_modified_on_poll_i_voted_on", "space_collaboration_poll_vote_affected_by_option_change")
 	options := []any{map[string]any{
 		"key": "options", "owner": "post", "type": "core.poll_option", "name": "default",
 		"settings": map[string]any{"question": "When?", "allow_add": true},
@@ -289,6 +431,16 @@ func TestIssuedPollNotifications(t *testing.T) {
 	const vote = `mutation($id:UUID!,$choices:[UUID!]!){vote(post:$id,options:$choices){id}}`
 	require.Empty(t, f.do(t, first, vote, map[string]any{"id": poll, "choices": []uuid.UUID{morning}}).Errors)
 	firstVote := pump("post.poll_voted.v1", poll, 0)
+	// A voter's flags are the same on every read of the post: a second vote answers the flags its page load read.
+	const flags = `mutation($id:UUID!,$choices:[UUID!]!){
+ vote(post:$id,options:$choices){can{respond vote}} }`
+	const reads = `query($id:UUID!){node(id:$id){... on Post{can{respond vote}}} post(id:$id){can{respond vote}}}`
+	voted := f.do(t, first, flags, map[string]any{"id": poll, "choices": []uuid.UUID{morning}})
+	require.Empty(t, voted.Errors)
+	require.JSONEq(t, `{"vote":{"can":{"respond":true,"vote":true}}}`, string(voted.Data))
+	read := f.do(t, first, reads, map[string]any{"id": poll})
+	require.Empty(t, read.Errors)
+	require.JSONEq(t, `{"node":{"can":{"respond":true,"vote":true}},"post":{"can":{"respond":true,"vote":true}}}`, string(read.Data))
 	require.Empty(t, f.do(t, second, vote, map[string]any{"id": poll, "choices": []uuid.UUID{afternoon}}).Errors)
 	secondVote := pump("post.poll_voted.v1", poll, firstVote)
 	assertIssuedNotice(t, ctx, f, secondVote, "space_collaboration_poll_vote_cast_on_own_poll", f.admin,
@@ -322,49 +474,55 @@ func TestIssuedPollNotifications(t *testing.T) {
 		map[string]any{"id": morning, "value": "Early morning", "sortOrder": 0},
 		map[string]any{"id": afternoon, "value": "Afternoon", "sortOrder": 1},
 	}}
-	_, err := f.pool.Exec(ctx, `ALTER TABLE choice ADD CONSTRAINT fixture_poll_rename_unavailable CHECK (value<>'Early morning')`)
+	replaceOption := map[string]any{"id": poll, "options": []any{
+		map[string]any{"id": afternoon, "value": "Afternoon"},
+		map[string]any{"value": "Early morning"},
+	}}
+	const hasBallot = `SELECT EXISTS(SELECT FROM label l JOIN choice c ON c.id=l.value_id
+		WHERE l.entity_id=$1 AND l.actor_id=$2 AND l.value_id=$3 AND c.value=$4)`
+	_, err := f.pool.Exec(ctx, `ALTER TABLE choice ADD CONSTRAINT fixture_poll_choice_unavailable CHECK (value<>'Early morning')`)
 	require.NoError(t, err)
-	require.NotEmpty(t, f.do(t, f.admin, edit, changedOptions).Errors)
-	_, err = f.pool.Exec(ctx, `ALTER TABLE choice DROP CONSTRAINT fixture_poll_rename_unavailable`)
+	require.NotEmpty(t, f.do(t, f.admin, edit, replaceOption).Errors)
+	_, err = f.pool.Exec(ctx, `ALTER TABLE choice DROP CONSTRAINT fixture_poll_choice_unavailable`)
 	require.NoError(t, err)
 	var retainedVote bool
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM label WHERE entity_id=$1 AND actor_id=$2 AND value_id=$3)`,
-		poll, first, morning).Scan(&retainedVote))
-	require.True(t, retainedVote, "a failed option rename must retain the ballot it tried to clear")
+	require.NoError(t, f.pool.QueryRow(ctx, hasBallot, poll, first, morning, "Morning").Scan(&retainedVote))
+	require.True(t, retainedVote, "a failed replacement insert must restore the removed option and its ballot")
 	_, err = f.pool.Exec(ctx, `ALTER TABLE outbox ADD CONSTRAINT fixture_poll_edit_unavailable CHECK (kind<>'post.poll_edited.v1')`)
 	require.NoError(t, err)
-	require.NotEmpty(t, f.do(t, f.admin, edit, changedOptions).Errors)
+	require.NotEmpty(t, f.do(t, f.admin, edit, replaceOption).Errors)
 	_, err = f.pool.Exec(ctx, `ALTER TABLE outbox DROP CONSTRAINT fixture_poll_edit_unavailable`)
 	require.NoError(t, err)
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM label l JOIN choice c ON c.id=l.value_id
-		WHERE l.entity_id=$1 AND l.actor_id=$2 AND l.value_id=$3 AND c.value='Morning')`, poll, first, morning).Scan(&retainedVote))
+	require.NoError(t, f.pool.QueryRow(ctx, hasBallot, poll, first, morning, "Morning").Scan(&retainedVote))
 	require.True(t, retainedVote, "a failed notice write must retain the option and its ballot")
 	require.Empty(t, f.do(t, f.admin, edit, changedOptions).Errors)
 	edited := pump("post.poll_edited.v1", poll, secondVote)
-	var affected []uuid.UUID
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT jsonb_array_elements_text(payload->'affected_actor_ids')::uuid) FROM outbox WHERE id=$1`,
-		edited).Scan(&affected))
-	require.Equal(t, []uuid.UUID{first}, affected)
-	assertIssuedNotice(t, ctx, f, edited, "space_collaboration_poll_vote_affected_by_option_change", first,
-		`Invite space: Your vote on "Meeting poll" was affected`, "Review and re-vote")
 	assertIssuedNotice(t, ctx, f, edited, "space_collaboration_poll_modified_on_poll_i_voted_on", second,
 		"Invite space: A poll you voted on was updated", "review the changes")
 	require.Empty(t, f.do(t, f.admin, add, map[string]any{"id": poll}).Errors)
 	added := pump("post.poll_edited.v1", poll, edited)
 	assertIssuedNotice(t, ctx, f, added, "space_collaboration_poll_modified_on_poll_i_voted_on", second,
 		"Invite space: A poll you voted on was updated", "Review poll")
-	require.Empty(t, f.do(t, first, vote, map[string]any{"id": poll, "choices": []uuid.UUID{morning}}).Errors)
-	votedAgain := pump("post.poll_voted.v1", poll, added)
+	var revoked int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
+		WHERE outbox_id IN ($1,$2) AND purpose='space_collaboration_poll_vote_affected_by_option_change'`, edited, added).Scan(&revoked))
+	require.Zero(t, revoked, "renaming or adding an option must not issue vote revocations")
 	var evening uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT c.id FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
 		WHERE cs.owner_entity_id=$1 AND c.value='Evening'`, poll).Scan(&evening))
 	require.Empty(t, f.do(t, f.admin, edit, map[string]any{"id": poll, "options": []any{
-		map[string]any{"id": afternoon, "value": "Afternoon", "sortOrder": 0},
+		map[string]any{"id": afternoon, "value": "Late afternoon", "sortOrder": 0},
 		map[string]any{"id": evening, "value": "Evening", "sortOrder": 1},
 	}}).Errors)
-	removed := pump("post.poll_edited.v1", poll, votedAgain)
+	removed := pump("post.poll_edited.v1", poll, added)
+	var affected []uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT jsonb_array_elements_text(payload->'affected_actor_ids')::uuid) FROM outbox WHERE id=$1`,
+		removed).Scan(&affected))
+	require.Equal(t, []uuid.UUID{first}, affected, "only the removed option's voter is affected")
 	assertIssuedNotice(t, ctx, f, removed, "space_collaboration_poll_vote_affected_by_option_change", first,
 		`Invite space: Your vote on "Meeting poll" was affected`, "Review and re-vote")
+	assertIssuedNotice(t, ctx, f, removed, "space_collaboration_poll_modified_on_poll_i_voted_on", second,
+		"Invite space: A poll you voted on was updated", "review the changes")
 	const question = `mutation($id:UUID!){updatePost(id:$id,content:{question:"When should we meet?"}){node{id}}}`
 	require.Empty(t, f.do(t, f.admin, question, map[string]any{"id": poll}).Errors)
 	questionEdited := pump("post.poll_edited.v1", poll, removed)
@@ -377,6 +535,13 @@ func TestIssuedPollNotifications(t *testing.T) {
 		"Invite space: A poll you voted on was updated", "Review poll")
 	require.Empty(t, f.do(t, f.admin, closePoll, map[string]any{"id": poll}).Errors)
 	require.NotEmpty(t, f.do(t, first, vote, map[string]any{"id": poll, "choices": []uuid.UUID{afternoon}}).Errors)
+	for _, option := range []map[string]any{{"id": afternoon, "value": "After lunch"}, {"value": "After lunch"}} {
+		require.Equal(t, "VALIDATION", f.do(t, f.admin, edit, map[string]any{"id": poll, "options": []any{
+			option, map[string]any{"id": evening, "value": "Evening"},
+		}}).code(t))
+	}
+	require.NoError(t, f.pool.QueryRow(ctx, hasBallot, poll, second, afternoon, "Late afternoon").Scan(&retainedVote))
+	require.True(t, retainedVote, "a closed poll keeps the option and its ballot")
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE aggregate_id=$1 AND kind IN ('post.poll_voted.v1','post.poll_edited.v1') AND id>$2`,
 		poll, closed).Scan(&laterNotices))
 	require.Zero(t, laterNotices)

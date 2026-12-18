@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,7 +17,6 @@ import (
 	"github.com/alkem-io/server-go/internal/devtoken"
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/entity"
-	"github.com/alkem-io/server-go/internal/logging"
 	"github.com/alkem-io/server-go/internal/session"
 )
 
@@ -55,11 +53,10 @@ type ResolveActor func(ctx context.Context, actorID, kratosID uuid.UUID) (app.Ac
 // AuthConfig assembles the chain: cookie session → Hydra bearer →
 // dev HS256 → anonymous. Nil strategy fields disable that strategy.
 type AuthConfig struct {
-	BFFClientID app.OAuthClientID
-	Session     *SessionConfig
-	Bearer      BearerVerifier
-	Dev         config.NonInteractive
-	Resolve     ResolveActor
+	Session *SessionConfig
+	Bearer  BearerVerifier
+	Dev     config.NonInteractive
+	Resolve ResolveActor
 }
 
 // Auth admits anonymous requests only when credentials are absent.
@@ -76,14 +73,13 @@ func Auth(cfg AuthConfig, logger *zap.Logger, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(app.WithSessionResolution(app.WithActor(r.Context(), resolved.Actor), resolved)))
 			return
 		case app.SessionUnavailable:
-			logging.LoggerOr(r.Context(), logger).Warn("session store unavailable", zap.Error(resolved.Err))
-			writeSessionUnavailable(w)
+			writeSessionFailure(w, r, logger, "session store unavailable", resolved.Err)
 			return
 		case app.SessionSecondFactorRequired:
 			writeAdmissionError(w, http.StatusForbidden, "SECOND_FACTOR_REQUIRED", app.ErrSecondFactorRequired.Error())
 			return
 		case app.SessionInvalid:
-			http.SetCookie(w, cfg.Session.ClearSessionCookie())
+			cfg.Session.ClearSessionCookie(w, r)
 			writeUnauthenticated(w)
 			return
 		}
@@ -101,8 +97,7 @@ func Auth(cfg AuthConfig, logger *zap.Logger, next http.Handler) http.Handler {
 				case errors.Is(err, app.ErrSecondFactorRequired):
 					writeAdmissionError(w, http.StatusForbidden, "SECOND_FACTOR_REQUIRED", app.ErrSecondFactorRequired.Error())
 				default:
-					logging.LoggerOr(r.Context(), logger).Warn("authentication unavailable", zap.Error(err))
-					writeSessionUnavailable(w)
+					writeSessionFailure(w, r, logger, "authentication unavailable", err)
 				}
 				return
 			}
@@ -127,11 +122,8 @@ func (cfg AuthConfig) bearerActor(ctx context.Context, raw string, devKey []byte
 	if err != nil {
 		return app.ActorContext{}, app.ErrUnauthenticated
 	}
-	authentication := app.SessionInfo{Authenticated: true, IssuedAt: identity.IssuedAt, AuthenticatedAt: identity.AuthenticatedAt, AAL2: identity.AAL2}
-	if identity.ClientID == cfg.BFFClientID {
-		// An older platform token without original proof predates a reset.
-		authentication.FirstPartyAuthAt = cmp.Or(identity.AuthenticatedAt, new(time.Time))
-	}
+	authentication := app.SessionInfo{Authenticated: true, IssuedAt: identity.IssuedAt, AuthenticatedAt: identity.AuthenticatedAt,
+		SignedInAt: identity.AuthenticatedAt, AAL2: identity.AAL2}
 	actor, err := cfg.resolve(ctx, identity.ActorID, identity.KratosID, authentication)
 	if err != nil {
 		return app.ActorContext{}, err
@@ -174,6 +166,16 @@ func verifyNonInteractive(raw string, key []byte) (BearerIdentity, error) {
 		return BearerIdentity{}, err
 	}
 	identity := BearerIdentity{ActorID: id}
+	subject, err := claims.GetSubject()
+	if err != nil {
+		return BearerIdentity{}, err
+	}
+	if subject != "" && subject != id.String() {
+		identity.KratosID, err = uuid.Parse(subject)
+		if err != nil || identity.KratosID == uuid.Nil {
+			return BearerIdentity{}, jwt.ErrTokenInvalidClaims
+		}
+	}
 	if iat != nil {
 		issued := iat.Time
 		identity.IssuedAt = &issued

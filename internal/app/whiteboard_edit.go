@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/whiteboard"
 )
 
@@ -115,7 +116,7 @@ func (s WhiteboardEditService) admit(ctx context.Context, board uuid.UUID) error
 	if board == uuid.Nil {
 		return domain.ErrInvalid
 	}
-	allowed, err := s.Guard.CheckPrivilege(ctx, VerdictActor(ctx), board, "UPDATE_CONTENT")
+	allowed, err := s.Guard.CheckPrivilege(ctx, VerdictActor(ctx), board, credential.PrivilegeUpdateContent())
 	if err != nil {
 		return err
 	}

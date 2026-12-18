@@ -21,6 +21,7 @@ import (
 // every extension row the type configures, present with a null value when the entity has none, each under its declared
 // tier (an undeclared tier needs READ); a denied extension is absent.
 func TestReadMetaCarriesEveryConfiguredExtensionUnderItsTier(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	for _, step := range []struct {
@@ -29,7 +30,7 @@ func TestReadMetaCarriesEveryConfiguredExtensionUnderItsTier(t *testing.T) {
 	}{
 		{`UPDATE profile SET location='{"city":"Delft","country":"NL"}',tagline='Learn together',description='About us' WHERE entity_id=$1`, []any{f.space}},
 		// the registry's tiers map onto the stored keys: with its own location.lat entry gone, a user's stored lat takes
-		// location.geoLocation.latitude's (declared READ here), its lng location.lng's (READ_USER_SETTINGS as seeded)
+		// location.geoLocation.latitude's tier (declared READ here). The stored lng retains its seeded READ_META tier.
 		{`UPDATE entity_type_config SET read_field_privileges=ARRAY(SELECT ROW(r.field,CASE WHEN r.field='location.geoLocation.latitude'
 		 THEN 'READ'::authz_privilege ELSE r.privilege END)::authz_read_field_privilege FROM unnest(read_field_privileges) r
 		 WHERE r.field<>'location.lat') WHERE entity_type='user'`, nil},
@@ -54,9 +55,12 @@ func TestReadMetaCarriesEveryConfiguredExtensionUnderItsTier(t *testing.T) {
 	_, err = f.pool.Exec(ctx, `INSERT INTO label(entity_id,value_id) VALUES($1,$2)`, f.space, picked)
 	require.NoError(t, err)
 
-	// the registry decides which extensions a space has: its configured rows of the three carrier kinds, with their tiers
+	// Shared extension tiers apply unless the Space face declares its own tier.
 	tiers := map[string]string{}
-	rows, err := f.pool.Query(ctx, `SELECT t.namespace||'.'||t.name,COALESCE(t.read_privilege::text,'READ') FROM attribute_type t
+	rows, err := f.pool.Query(ctx, `SELECT t.namespace||'.'||t.name,
+	 CASE WHEN t.namespace='core.link_role' AND t.name IN ('bsky','cta','github','guidelines','item','linkedin','reference','website')
+	      OR t.namespace='core' AND t.name='classification'
+	      THEN 'READ_META' ELSE COALESCE(t.read_privilege::text,'READ') END FROM attribute_type t
 	 WHERE t.kind IN ('section','choice_set','link_role') AND (cardinality(t.allowed_entity_types)=0 OR 'space'=ANY(t.allowed_entity_types))
 	  AND (t.kind<>'link_role' OR (t.link_behavior).user_visible)`)
 	require.NoError(t, err)
@@ -171,12 +175,10 @@ func TestReadMetaCarriesEveryConfiguredExtensionUnderItsTier(t *testing.T) {
 		_, address := location["addressLine1"]
 		require.Equal(t, who.private, address, "the street address only for a holder of its tier")
 		require.Equal(t, who.private, user.Details.Actor.Identity.Email != nil, "the email only for a holder of its tier")
-		// each stored location key by its mapped tier: the READ lat to a READ holder, the lng only with its tier; the
-		// location is served as stored, no geoLocation object
+		// The READ holder gets the lat via the alias and the lng via its seeded READ_META tier.
 		require.True(t, user.Has("READ"))
 		require.Equal(t, 52.01, location["lat"])
-		_, lng := location["lng"]
-		require.Equal(t, who.private, lng)
+		require.Equal(t, 4.36, location["lng"])
 		require.NotContains(t, location, "geoLocation")
 	}
 	// the user's stored avatar: its alt by its declared READ_USER_PII, from the full meta alone (no image leaf selected)
@@ -218,7 +220,7 @@ func TestReadMetaCarriesEveryConfiguredExtensionUnderItsTier(t *testing.T) {
 	face := readAs(app.ActorContext{Anonymous: true}, f.member, "about", "displayName", "location")
 	require.False(t, face.Has("READ"), "the face reader holds READ_META only")
 	location := served(face.Details.Meta.Location).(map[string]any)
-	require.Equal(t, map[string]any{"city": "Delft", "country": "NL"}, location, "a READ lat never reaches a READ_META reader")
+	require.Equal(t, map[string]any{"city": "Delft", "country": "NL", "lng": 4.36}, location, "a READ lat never reaches a READ_META reader")
 
 	anonymous := read(app.ActorContext{Anonymous: true}, f.space)
 	require.ElementsMatch(t, expect("READ_META"), keys(meta(anonymous)), "a face reader holds READ_META only: the READ extensions are absent")

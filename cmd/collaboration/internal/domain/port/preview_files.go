@@ -3,6 +3,7 @@ package port
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -43,4 +44,5 @@ type PreviewMetadata interface {
 	FileIDs(ctx context.Context, document uuid.UUID) ([]uuid.UUID, error)
 	AttachPreview(ctx context.Context, document, file uuid.UUID, observed model.Metadata, hash [32]byte) error
 	RetireFiles(ctx context.Context, document uuid.UUID, keep []uuid.UUID) error
+	DeferPreview(ctx context.Context, document uuid.UUID, observed model.Metadata, retryAt time.Time) error
 }

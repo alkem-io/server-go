@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -30,6 +31,8 @@ type MembershipRoleRepository interface {
 	// RevokeEntryDependents removes what a removed entry role takes with it (the subtree below, the roles requiring it)
 	// and returns the deleted credentials.
 	RevokeEntryDependents(ctx context.Context, actor, resource uuid.UUID, role string) ([]uuid.UUID, error)
+	// OffererCanInvite is whether the offering actor still holds INVITE on the resource.
+	OffererCanInvite(ctx context.Context, resource, offerer uuid.UUID) (bool, error)
 	ActorFacts(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]ActorFact, error)
 	ServiceRoleEligible(context.Context, uuid.UUID) (bool, error)
 	ReadAccountProgramPlan(context.Context, uuid.UUID, string) (AccountProgramPlan, error)
@@ -45,6 +48,7 @@ type AccountProgramPlan struct {
 
 type RoleChangeSubject struct {
 	ResourceType, TargetType, Shortcut, EntryRole string
+	Parent                                        uuid.UUID // the resource's parent entity
 	TargetActive                                  bool
 	Accounts                                      []uuid.UUID
 	AccountPlans                                  map[string]string
@@ -57,6 +61,27 @@ type RoleDeclaration struct {
 	MaxHolders                                                           *int32
 	MinHolders                                                           int32      // 0: no floor
 	Credential                                                           *uuid.UUID // stored credential, including an explicitly requested expired role
+}
+
+// OrganizationRoleLimitError identifies a refused change to an organization's Admin or Owner count.
+type OrganizationRoleLimitError struct {
+	Role    string
+	Limit   int32
+	Minimum bool
+}
+
+func (e *OrganizationRoleLimitError) Error() string {
+	if e.Minimum {
+		return fmt.Sprintf("the minimum for organization role %q is %d", e.Role, e.Limit)
+	}
+	return fmt.Sprintf("the maximum for organization role %q is %d", e.Role, e.Limit)
+}
+
+func (e *OrganizationRoleLimitError) Unwrap() []error {
+	if e.Minimum {
+		return []error{domain.ErrInvalid}
+	}
+	return []error{ErrMembershipRoleLimit, domain.ErrConflict}
 }
 
 type HeldCredential struct {
@@ -96,6 +121,9 @@ var roleChangeTypes = map[string]audit.Category{
 	"space": "space", "organization": "organization_administration", "account": "organization_administration",
 	"platform": "platform_role_assignment",
 }
+
+// roleChangeOwners are the platform roles owning a role change per scope; a space or an account has none.
+var roleChangeOwners = map[string][]string{"platform": {"roles-admin", "users-admin"}, "organization": {"support"}}
 
 // SetRoles makes the target's roles on the resource exactly the requested set.
 func (s *MembershipRoleService) SetRoles(ctx context.Context, resource, target uuid.UUID, roles []string) error {
@@ -148,8 +176,12 @@ func (s *MembershipRoleService) Leave(ctx context.Context, resource uuid.UUID, s
 	return s.run(ctx, change)
 }
 
+// run applies the change, or refuses it. A rule refusal of a platform change commits its refused entry alone and is
+// returned after the transaction.
 func (s *MembershipRoleService) run(ctx context.Context, change *roleChange) error {
-	return s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+	var refused error
+	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
+		refused = nil // a retry re-runs the callback
 		c := *change
 		c.tx, c.repo = tx, tx.MembershipRoles()
 		resource, target := c.resource, c.target
@@ -167,15 +199,12 @@ func (s *MembershipRoleService) run(ctx context.Context, change *roleChange) err
 		if err := c.authorize(ctx); err != nil {
 			return err
 		}
-		if err := c.place(ctx); err != nil || c.action != "leave" && len(c.plan.adds)+len(c.plan.removes) == 0 {
-			return err
+		changed, refusal, err := c.admit(ctx)
+		if refusal != nil {
+			refused = refusal
+			return c.record(ctx, audit.OutcomeRefused, map[string]any{"rejectedRule": refusal.Error()})
 		}
-		if c.action == setPlatformRoles {
-			if err := c.admitPlatform(ctx); err != nil {
-				return err
-			}
-		}
-		if err := c.floor(ctx); err != nil {
+		if err != nil || !changed {
 			return err
 		}
 		if c.action == "leave" && len(c.plan.removes) == 0 {
@@ -183,6 +212,34 @@ func (s *MembershipRoleService) run(ctx context.Context, change *roleChange) err
 		}
 		return c.apply(ctx)
 	})
+	if err == nil {
+		err = refused
+	}
+	return err
+}
+
+// admit runs the rule steps after authorization; changed is false for a change with nothing to do. refusal is a
+// refusal the trail keeps: on a platform change, one by admitPlatform or by floor's holder minimum.
+func (c *roleChange) admit(ctx context.Context) (changed bool, refusal, err error) {
+	if err := c.place(ctx); err != nil || c.action != "leave" && len(c.plan.adds)+len(c.plan.removes) == 0 {
+		return false, nil, err
+	}
+	if c.action == "leave" && c.removeRole == "" && c.target == ActorFrom(ctx).Effective && !slices.ContainsFunc(c.declarations, func(d RoleDeclaration) bool {
+		return d.Role == c.subject.EntryRole && d.Unexpired
+	}) {
+		return false, nil, domain.ErrForbidden
+	}
+	if c.action == setPlatformRoles {
+		err = c.admitPlatform(ctx)
+	}
+	if err == nil {
+		err = c.floor(ctx)
+	}
+	// Only a rule refusal is recorded: a database failure in these steps still rolls back.
+	if c.subject.ResourceType == "platform" && (errors.Is(err, domain.ErrInvalid) || errors.Is(err, domain.ErrForbidden)) {
+		return false, err, nil
+	}
+	return err == nil, nil, err
 }
 
 type roleChange struct {
@@ -295,16 +352,18 @@ func planRoleChange(declarations []RoleDeclaration) (roleChangePlan, error) {
 func (c *roleChange) authorize(ctx context.Context) error {
 	var demands []AuthorizationDemand
 	if c.subject.ResourceType != "platform" {
-		demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(credential.PrivilegeRead)})
+		demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(credential.PrivilegeRead().String())})
 	}
 	switch {
-	case c.action == "leave" && c.target != ActorFrom(ctx).Effective:
+	case c.action == "leave":
+		if c.target == ActorFrom(ctx).Effective {
+			demands = append(demands, AuthorizationDemand{c.resource, "SELF_LEAVE"})
+			break
+		}
 		if c.removeRole != "" && c.subject.ResourceType != "organization" {
 			return domain.ErrForbidden
 		}
-		demands = []AuthorizationDemand{{c.target, AuthorizationPrivilege(credential.PrivilegeRead)}, {c.target, "GRANT"}}
-	case c.action == "leave":
-		demands = append(demands, AuthorizationDemand{c.resource, "SELF_LEAVE"})
+		demands = []AuthorizationDemand{{c.target, AuthorizationPrivilege(credential.PrivilegeRead().String())}, {c.target, "GRANT"}}
 	case c.singleRoleHeld != nil:
 		selected := c.declarations[0]
 		privilege := selected.GrantPrivilege
@@ -314,6 +373,10 @@ func (c *roleChange) authorize(ctx context.Context) error {
 		}
 		demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(privilege)})
 	default:
+		actor := ActorFrom(ctx)
+		if c.subject.ResourceType == "organization" && slices.Contains([]uuid.UUID{actor.Requester, actor.Effective}, c.target) {
+			demands = append(demands, AuthorizationDemand{c.resource, "GRANT"})
+		}
 		for _, d := range c.plan.adds {
 			if d.GrantPrivilege == "" {
 				return fmt.Errorf("role %q has no grant declaration: %w", d.Role, domain.ErrForbidden)
@@ -327,18 +390,16 @@ func (c *roleChange) authorize(ctx context.Context) error {
 			demands = append(demands, AuthorizationDemand{c.resource, AuthorizationPrivilege(d.RevokePrivilege)})
 		}
 	}
-	if len(demands) != 0 {
-		if err := requireDecisions(ctx, c.repo, demands); err != nil {
-			return err
-		}
+	if len(demands) == 0 {
+		return nil
 	}
-	return nil
+	return requireDecisions(ctx, c.repo, demands)
 }
 
 func (c *roleChange) admitPlatform(ctx context.Context) error {
 	actor := ActorFrom(ctx)
 	if c.target == actor.Requester || c.target == actor.Effective {
-		return domain.ErrForbidden
+		return fmt.Errorf("a platform role change on oneself: %w", domain.ErrForbidden)
 	}
 	auditRole := slices.IndexFunc(c.declarations, func(d RoleDeclaration) bool { return d.Requested && d.Role == "audit-reader" })
 	if auditRole >= 0 && slices.ContainsFunc(c.declarations, func(d RoleDeclaration) bool {
@@ -358,11 +419,6 @@ func (c *roleChange) admitPlatform(ctx context.Context) error {
 
 // floor refuses removing a holder a role's min_holders still needs: the holders left besides the target must reach it.
 func (c *roleChange) floor(ctx context.Context) error {
-	if c.action == "leave" && c.removeRole == "" && c.target == ActorFrom(ctx).Effective && !slices.ContainsFunc(c.declarations, func(d RoleDeclaration) bool {
-		return d.Role == c.subject.EntryRole && d.Unexpired
-	}) {
-		return domain.ErrForbidden
-	}
 	var floored, scopes []string
 	var minima []int32
 	for _, d := range c.plan.removes {
@@ -383,7 +439,7 @@ func (c *roleChange) floor(ctx context.Context) error {
 	}
 	for i, n := range holders {
 		if n < int64(minima[i]) {
-			return fmt.Errorf("at least %d holder(s) of %s required: %w", minima[i], floored[i], domain.ErrInvalid)
+			return c.roleLimitError(floored[i], minima[i], true)
 		}
 	}
 	return nil
@@ -420,15 +476,26 @@ func (c *roleChange) place(ctx context.Context) error {
 	}
 	for i, n := range holders {
 		if n >= int64(maxima[i]) {
-			return fmt.Errorf("%s: %w: %w", capped[i], ErrMembershipRoleLimit, domain.ErrConflict)
+			return c.roleLimitError(capped[i], maxima[i], false)
 		}
 	}
 	return nil
 }
 
+func (c *roleChange) roleLimitError(role string, limit int32, minimum bool) error {
+	if c.subject.ResourceType == "organization" && (role == "owner" || role == "admin" && !minimum) {
+		return &OrganizationRoleLimitError{Role: role, Limit: limit, Minimum: minimum}
+	}
+	if minimum {
+		return fmt.Errorf("at least %d holder(s) of %s required: %w", limit, role, domain.ErrInvalid)
+	}
+	return fmt.Errorf("%s: %w: %w", role, ErrMembershipRoleLimit, domain.ErrConflict)
+}
+
 // apply writes the difference, keeps the organisation's account admin aligned with its admins
 // and owners, and records the committed receipt, the audit and the member fact in the same transaction.
 func (c *roleChange) apply(ctx context.Context) error {
+	ctx = credential.WithResourceParent(ctx, c.resource, c.subject.Parent) // an admin credential on a subspace then needs no lookup
 	issuer := ActorFrom(ctx).Effective
 	removed, added := roleNames(c.plan.removes), roleNames(c.plan.adds)
 	ids := make([]uuid.UUID, len(c.plan.removes))
@@ -507,14 +574,7 @@ func (c *roleChange) alignAccountProgram(ctx context.Context, issuer uuid.UUID, 
 }
 
 func (c *roleChange) recordChange(ctx context.Context, added, removed []string) error {
-	revoked := c.receipt()
-	payload, err := json.Marshal(map[string]any{"resource": c.resource, "actor": c.target, "requested": c.requested,
-		"granted": added, "removed": removed, "revoked": revoked})
-	if err != nil {
-		return err
-	}
-	if err := c.tx.Audit().Append(ctx, &audit.Write{Category: c.category, Action: c.action, SubjectID: &c.target,
-		Outcome: audit.OutcomeCommitted, Payload: payload}); err != nil {
+	if err := c.record(ctx, audit.OutcomeCommitted, map[string]any{"granted": added, "removed": removed, "revoked": c.receipt()}); err != nil {
 		return err
 	}
 	if c.action == setPlatformRoles && len(added)+len(removed) != 0 {
@@ -533,6 +593,21 @@ func (c *roleChange) recordChange(ctx context.Context, added, removed []string) 
 		return err
 	}
 	return c.tx.Enqueue(ctx, []kind.OutboxEvent{fact})
+}
+
+// record appends this change's audit entry with the detail, naming the owning platform role that authorised it.
+func (c *roleChange) record(ctx context.Context, outcome audit.Outcome, detail map[string]any) error {
+	role, err := c.tx.Audit().AuthorisingRole(ctx, &c.target, roleChangeOwners[c.subject.ResourceType]...)
+	if err != nil {
+		return err
+	}
+	detail["resource"], detail["actor"], detail["requested"] = c.resource, c.target, c.requested
+	payload, err := json.Marshal(detail)
+	if err != nil {
+		return err
+	}
+	return c.tx.Audit().Append(ctx, &audit.Write{Category: c.category, Action: c.action, SubjectID: &c.target,
+		InitiatorRole: role, Outcome: outcome, Payload: payload})
 }
 
 // receipt is what this intent's deletes returned among the sources.

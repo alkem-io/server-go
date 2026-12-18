@@ -42,6 +42,10 @@ CREATE TEMP TABLE import_inbox ON COMMIT DROP AS
  ('USER_ORGANIZATION_ASSOCIATE_APPLICATION_APPROVED,USER_ORGANIZATION_ASSOCIATE_APPLICATION_DECLINED','user_membership_organization_associate_application_decided'),
  ('VIRTUAL_ADMIN_SPACE_COMMUNITY_INVITATION','vc_invited'))
  SELECT n.*,p.name purpose,p.id type_id,
+  CASE WHEN n.type='USER_ORGANIZATION_ASSOCIATE_APPLICATION_APPROVED' THEN 'accepted'
+   WHEN c.purpose IN ('organization_admin_associate_invitation_response','space_admin_community_invitation_response',
+                      'user_membership_organization_associate_application_decided')
+    OR n.type='USER_SPACE_COMMUNITY_APPLICATION_DECLINED' THEN lower(right(n.type,8)) END outcome,
   CASE WHEN n.type='SPACE_LEAD_COMMUNICATION_MESSAGE' THEN 'space_lead_message_dropped'
    WHEN p.id IS NULL THEN 'unmapped_purpose'
    WHEN n.state NOT IN ('unread','read','archived') THEN 'unknown_state'

@@ -25,11 +25,11 @@ JOIN attribute_type a ON a.id=cs.attribute_type_id
 WHERE cs.owner_entity_id=sqlc.arg(owner)::uuid AND a.namespace='core' AND a.name=sqlc.arg(attribute)::text;
 
 -- name: VacateTemplateChoiceValues :exec
--- Reserve a namespace that the public input forbids so renaming can swap labels in one transaction.
-UPDATE choice SET value=chr(1)||id::text WHERE choice_set_id=sqlc.arg(owner)::uuid AND id=ANY(sqlc.arg(ids)::uuid[]);
+-- Give the affected choices temporary labels until their final values are written in this transaction.
+UPDATE choice SET value=chr(1)||uuidv7()::text WHERE choice_set_id=sqlc.arg(owner)::uuid AND id=ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: TemplateBodyClassification :many
-SELECT c.id,p.display_name,c.settings
+SELECT c.id,p.display_name::text AS display_name,c.settings
 FROM template t JOIN profile p ON p.entity_id=t.id
 JOIN template_kind k ON k.kind=t.kind
 JOIN attribute_type a ON a.kind='choice_set' AND a.namespace||'.'||a.name=k.choice_set_name
@@ -57,7 +57,8 @@ WITH target AS (
 ), choices AS (
  INSERT INTO choice(choice_set_id,value,description,settings,sort_order,created_by)
  SELECT target.id,v.value,v.description,v.settings,v.sort_order,sqlc.arg(author)::uuid
- FROM choice v CROSS JOIN target WHERE v.choice_set_id=sqlc.arg(source)::uuid
+ FROM jsonb_to_recordset(sqlc.arg(choices)::jsonb) AS v(value text,description text,sort_order integer,settings jsonb)
+ CROSS JOIN target
 )
 UPDATE entity SET updated_at=now() FROM target WHERE entity.id=sqlc.arg(owner)::uuid;
 

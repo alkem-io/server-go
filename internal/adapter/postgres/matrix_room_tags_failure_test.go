@@ -20,6 +20,7 @@ import (
 )
 
 func TestMatrixRoomTagsRefuseMissingBindingAndInvalidStoredValue(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
@@ -56,7 +57,7 @@ func TestMatrixRoomTagsRefuseMissingBindingAndInvalidStoredValue(t *testing.T) {
 	require.Empty(t, page.Rooms[0].TagData)
 	require.ErrorIs(t, store.SetMatrixRoomTag(viewerCtx, room, tag, &app.MatrixRoomTag{}), domain.ErrInvalid)
 	changeStored(`{"tags":{"u.fixture":{}}}`)
-	require.NoError(t, store.SetMatrixRoomTag(viewerCtx, room, "u.missing", nil))
+	require.ErrorIs(t, store.SetMatrixRoomTag(viewerCtx, room, "u.missing", nil), domain.ErrNotFound)
 
 	changed, err := pool.Exec(ctx, `UPDATE attribute_type SET name='room_tags_unavailable'
  WHERE namespace='native' AND name='room_tags' AND kind='actor_state'`)
@@ -73,6 +74,7 @@ func TestMatrixRoomTagsRefuseMissingBindingAndInvalidStoredValue(t *testing.T) {
 }
 
 func TestConcurrentMatrixRoomTagsPreserveBothDevicesChanges(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
 	viewer, peer, _ := creationTestActors(t, pool)

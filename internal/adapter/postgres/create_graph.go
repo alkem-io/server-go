@@ -21,7 +21,10 @@ func (t *graphCreationTx) ActorWrites() app.ActorGraphWrites { return t.Actors()
 
 func (s *Store) WithCreation(ctx context.Context, fn func(context.Context, app.CreationTx) error) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
-		return fn(ctx, &graphCreationTx{&transaction{BoundStore: bound}})
+		if err := fn(ctx, &graphCreationTx{&transaction{BoundStore: bound}}); err != nil {
+			return err
+		}
+		return mapErr(bound.subspaceAdmins.follow(ctx, bound))
 	})
 }
 
@@ -97,9 +100,6 @@ func (t *graphCreationTx) Attribute(ctx context.Context, id, author uuid.UUID, n
 		return err
 	}
 	n, err := t.q.InsertGraphAttribute(ctx, sqlc.InsertGraphAttributeParams{ID: id, Author: author, Attribute: name, Value: owned[0]})
-	if err == nil && n > 0 {
-		err = t.referenceMentionedFiles(ctx, id, string(owned[0]))
-	}
 	if err == nil && n != 1 {
 		return fmt.Errorf("core.%s: %w", name, domain.ErrNotFound)
 	}
@@ -150,12 +150,14 @@ func (t *graphCreationTx) Choices(ctx context.Context, owner, author uuid.UUID, 
 	if err != nil {
 		return nil, err
 	}
-	if err := t.referenceMentionedFiles(ctx, owner, string(settings), string(data)); err != nil {
-		return nil, err
-	}
 	result := make(map[string]uuid.UUID, len(rows))
 	for _, row := range rows {
 		result[row.Value] = row.ID
+	}
+	for _, choice := range values {
+		if alias := t.rewriteFileText(owner, choice.Value); alias != choice.Value {
+			result[choice.Value] = result[alias]
+		}
 	}
 	return result, nil
 }
@@ -236,6 +238,9 @@ func (t *graphCreationTx) Space(ctx context.Context, in app.NewEntity, account, 
 	}); err != nil {
 		return err
 	}
+	if creatorRoles && account == nil { // the creator of a subspace administers it, so it holds inviter on its parent
+		t.subspaceAdmins.pair(in.Author, in.Parent)
+	}
 	return t.referenceCreatedFiles(ctx, in.ID, string(body.Settings))
 }
 
@@ -250,7 +255,7 @@ func (t *graphCreationTx) SpaceCopy(ctx context.Context, id, parent uuid.UUID, d
 	if err := t.q.SetGraphSpaceCopy(ctx, sqlc.SetGraphSpaceCopyParams{ID: id, Parent: parent, Description: description}); err != nil {
 		return err
 	}
-	return t.referenceMentionedFiles(ctx, id, texts(description)...)
+	return nil
 }
 
 func (t *graphCreationTx) Labels(ctx context.Context, entity uuid.UUID, tags []string) error {
@@ -335,16 +340,20 @@ func (t *graphCreationTx) BodyPost(ctx context.Context, in app.NewEntity, stage 
 	if err != nil {
 		return err
 	}
-	if err := t.q.InsertGraphBodyPost(ctx, sqlc.InsertGraphBodyPostParams{ID: in.ID, Parent: in.Parent, Author: in.Author, Handle: in.Handle,
-		DisplayName: &in.Profile.Name, Tagline: in.Profile.Tagline, Description: in.Profile.Description, Detail: raw}); err != nil {
+	rows, err := t.q.InsertGraphBodyPost(ctx, sqlc.InsertGraphBodyPostParams{ID: in.ID, Parent: in.Parent, Author: in.Author, Handle: in.Handle,
+		DisplayName: &in.Profile.Name, Tagline: in.Profile.Tagline, Description: in.Profile.Description, Detail: raw, ResponseLimit: post.ResponseLimit})
+	if err != nil {
 		return mapErr(err)
+	}
+	if rows == 0 {
+		return domain.ErrForbidden
 	}
 	if post.Draft {
 		if _, err := t.q.ApplyPostStatus(ctx, sqlc.ApplyPostStatusParams{ID: in.ID, Actor: in.Author, Status: "draft"}); err != nil {
 			return mapErr(err)
 		}
 	}
-	return t.referenceCreatedFiles(ctx, in.ID, append(texts(in.Profile.Description), string(post.ResponseDefaults))...)
+	return t.referenceCreatedFiles(ctx, in.ID, append(texts(in.Profile.Description), string(post.Settings), string(post.ResponseDefaults))...)
 }
 
 func (t *transaction) Graph() app.CreationTx { return &graphCreationTx{t} }

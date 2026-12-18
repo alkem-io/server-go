@@ -30,6 +30,7 @@ type PostGalleryItem struct {
 }
 
 type PostContributorsContent struct {
+	SelectedIDs    []uuid.UUID // ordered custom references, for an editor only
 	Settings       json.RawMessage
 	Entries        []PostContributor
 	Counts         []PostContributorCount
@@ -51,6 +52,7 @@ type PostContributorCount struct {
 // PostSpacesContent is a spaces post's collection: the admitted space ids in order, and whether a CUSTOM selection
 // withheld a space of the host's account from the reader.
 type PostSpacesContent struct {
+	SelectedIDs     []uuid.UUID // ordered custom references, for an editor only
 	Settings        json.RawMessage
 	Spaces          []uuid.UUID
 	HasHiddenSpaces bool
@@ -82,7 +84,7 @@ type PollChoice struct {
 	Value     string      `json:"value"`
 	SortOrder int         `json:"sort_order"`
 	Votes     int         `json:"votes"`
-	VoterIDs  []uuid.UUID `json:"voter_ids"`
+	VoterIDs  []uuid.UUID `json:"voter_ids"` // nil unless the reader may name voters
 }
 
 // PollOptionResult is one option as the reading actor may see it; nil means hidden.
@@ -168,7 +170,7 @@ func CalendarLinks(e CalendarEvent) []CalendarLink {
 }
 
 // EventDocument is an event post's stored schedule: exactly one pair, a timed instant pair with its IANA zone or an
-// all-day date pair (post CHECK), its roll-up flag and type, and the post's title and description for the calendar.
+// all-day date pair (post CHECK), its roll-up flag and type, and the post's title, description and location for the calendar.
 type EventDocument struct {
 	StartsAt    *time.Time `json:"starts_at"`
 	EndsAt      *time.Time `json:"ends_at"`
@@ -179,6 +181,26 @@ type EventDocument struct {
 	Type        *string    `json:"type"`
 	Title       string     `json:"title"`
 	Description *string    `json:"description"`
+	Location    *string    `json:"location"`
+}
+
+// EventLocation is legacy's formatLocation (calendar.event.calendar-links.ts): the stored profile location's address
+// parts that are non-blank strings, joined by ", "; nil when none is. The column holds whatever JSON its writers
+// accept, so a value of another shape gives no location rather than a failed read.
+func EventLocation(stored []byte) *string {
+	var l map[string]any
+	_ = json.Unmarshal(stored, &l) // not an object: no parts
+	parts := []string{}
+	for _, key := range []string{"addressLine1", "addressLine2", "city", "stateOrProvince", "postalCode", "country"} {
+		if part, ok := l[key].(string); ok && strings.TrimSpace(part) != "" {
+			parts = append(parts, part)
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	location := strings.Join(parts, ", ")
+	return &location
 }
 
 // Days reads an all-day event's first and last day; an event without an end covers its first day only.
@@ -200,7 +222,7 @@ func (e EventDocument) Days() (first, last *time.Time, err error) {
 }
 
 // Calendar is the event as its add-to-calendar links carry it: the description as plain text, a timed event without an
-// end lasting no time; the location is not carried (About.location is the carrier).
+// end lasting no time.
 func (e EventDocument) Calendar() (CalendarEvent, error) {
 	description := ""
 	if e.Description != nil {
@@ -211,6 +233,9 @@ func (e EventDocument) Calendar() (CalendarEvent, error) {
 		description = plain
 	}
 	event := CalendarEvent{Title: e.Title, Description: description}
+	if e.Location != nil {
+		event.Location = *e.Location
+	}
 	first, last, err := e.Days()
 	switch {
 	case err != nil:

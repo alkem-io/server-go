@@ -29,6 +29,7 @@ import (
 	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	"github.com/alkem-io/server-go/internal/adapter/imaging"
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
+	"github.com/alkem-io/server-go/internal/adapter/nats"
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/storage"
@@ -184,6 +185,23 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 	documents := wopiDocuments(ctx, cfg, wopi.Deps{Pool: pool, Download: download, Ingest: upload.ingest, Renames: renames,
 		Events: &app.DocumentEventService{Transactor: store, Documents: store}, Documents: store, Previews: store, System: actor, Logger: logger})
 	if documents != nil {
+		broker, err := nats.Connect(ctx, cfg.NATSURL, logger)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = broker.Close(ctx) }()
+		// The platform-wide startup fact covers tokens issued before rollout.
+		stopAccess, err := broker.ConsumeKind(ctx, nats.AccessChangedKind, "wopi-access-change", func(ctx context.Context, event nats.Envelope) error {
+			scope, err := event.AccessScope()
+			if err != nil {
+				return err
+			}
+			return store.RecheckWOPITokens(ctx, scope, core.LiveAccess)
+		})
+		if err != nil {
+			return fmt.Errorf("WOPI access change consumer: %w", err)
+		}
+		defer stopAccess()
 		upload.preview = documents.SchedulePreview
 		recovery, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -206,7 +224,7 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 	internalRoutes(internal, documents)
 	imaging, _ := upload.ingest.Images.(memoImaging) // libvips in the vips build; none otherwise
 	pdfs := documentPDFs(cfg, store, download, documents, imaging, logger)
-	files := &legacyHandler{store: store, ingest: upload.ingest, stall: cfg.UploadStallTimeout, maxUploadSize: cfg.InternalUploadLimit, deletes: deletes,
+	files := &legacyHandler{fileOrigin: cfg.PublicFileOrigin, store: store, ingest: upload.ingest, stall: cfg.UploadStallTimeout, maxUploadSize: cfg.InternalUploadLimit, deletes: deletes,
 		download: download, system: actor, logger: logger, metrics: metrics}
 	legacyRoutes(internal, files)
 	signatureRoutes(internal, files, pdfs, signer)
@@ -390,7 +408,7 @@ func documentPDFs(cfg config.File, store *postgres.Store, download *app.FileDown
 			if err != nil {
 				return nil, err
 			}
-			page, images, err := memoPage(ctx, body, owned, download.OpenInternalFile, imaging)
+			page, images, err := memoPage(ctx, body, owned, download.OpenInternalFile, imaging, cfg.PublicFileOrigin)
 			if err != nil {
 				return nil, err
 			}

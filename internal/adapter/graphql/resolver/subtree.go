@@ -402,6 +402,8 @@ func (c *spaceSelectionCollector) collectCan(fields *[]string, field graphql.Col
 		case actor:
 		case name == "privileges" && field.Definition.Type.Name() == "ForumCan":
 			c.selection.Can = appendSelectionField(c.selection.Can, app.ForumPrivilegeSet)
+		case name == "privileges" && field.Definition.Type.Name() == "PostCan":
+			c.selection.Can = appendSelectionField(c.selection.Can, app.PostPrivilegeSet)
 		case name == "privileges" && field.Definition.Type.Name() == "SpaceCan":
 			c.selection.Can = appendSelectionField(c.selection.Can, app.PagePrivilegeSet)
 		default:
@@ -427,7 +429,9 @@ func (c *spaceSelectionCollector) actorReferences(fields *[]string, facets *app.
 	case "content":
 		var contributors contributorSelection
 		contributors.collect(operation, field.Selections)
-		actors := contributors.actors
+		// a poll's voters are actor faces too, read with the fields selected under them
+		actors := slices.Concat(contributors.actors, contentArmSelection(operation,
+			contentArmSelection(operation, field.Selections, "PollContent", "options"), "PollOption", "voters"))
 		if len(actors) > 0 {
 			selection.ActorFields = appendSelectionField(selection.ActorFields, "displayName")
 			selectAccount(operation, actors, selection)
@@ -511,6 +515,13 @@ func contentArmSelection(operation *graphql.OperationContext, selections ast.Sel
 // nodeSelection is a node(id) read's selection: a space's, and an actor face's fields should the node be an actor.
 func nodeSelection(operation *graphql.OperationContext, selections ast.SelectionSet) app.SpaceSelection {
 	selection := spaceSelection(operation, selections)
+	selection.Parents = selection.Parents || slices.Contains(selection.Fields, "space")
+	for _, field := range graphql.CollectFields(operation, selections, []string{"Document", "Post"}) {
+		if field.Name == "url" {
+			selection.Parents = true
+			break
+		}
+	}
 	selectActorFace(operation, selections, &selection)
 	selectPageMembership(operation, selections, &selection)
 	return selection

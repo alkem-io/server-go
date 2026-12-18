@@ -22,6 +22,7 @@ import (
 // kernel takes when it reads the subject, after decoding the demands and before the subject's mask and the demand
 // loop; so the cancel lands inside the kernel, never in the argument handling before it.
 func TestNativeEvaluatorIsLinearAndStopsOnCancel(t *testing.T) {
+	// Serial: it bounds a kernel call by wall time and holds two million rows in one backend.
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	pool := testkit.RegistryDatabase(t)
@@ -117,6 +118,7 @@ func cancelInsideKernel(t *testing.T, ctx context.Context, pool *pgxpool.Pool, s
 }
 
 func TestNativeCredentialRangeReadsNoRowTwice(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	pool := testkit.RegistryDatabase(t)
@@ -153,6 +155,7 @@ func TestNativeCredentialRangeReadsNoRowTwice(t *testing.T) {
 // A call over many targets keeps live index scans and reads a role's credentials in one array-keyed range: it answers
 // exactly what the same demands answer one by one.
 func TestNativeBatchAnswersAsSingleDemands(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	pool := testkit.RegistryDatabase(t)

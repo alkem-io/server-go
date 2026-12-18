@@ -64,7 +64,7 @@ func (f failingMembershipTx) ApplicationForm(context.Context, uuid.UUID, uuid.UU
 	return ApplicationForm{}, nil
 }
 
-func (f failingMembershipTx) ClaimVerifiedEmailInvitations(context.Context, uuid.UUID) ([]*MembershipRequestRecord, error) {
+func (f failingMembershipTx) ClaimVerifiedEmailInvitations(context.Context, uuid.UUID) ([]ClaimedEmailInvitation, error) {
 	return nil, nil
 }
 
@@ -101,11 +101,13 @@ func TestApplyPropagatesAdmissionFailures(t *testing.T) {
 }
 
 func TestRegistrationPropagatesMembershipFailures(t *testing.T) {
-	event := OutboxMessage{Kind: invitationClaimRegisteredFact, AggregateID: uuid.New()}
-	for _, step := range []string{"domains", "resource"} {
-		t.Run(step, func(t *testing.T) {
-			c := InvitationClaimConsumer{Repo: failingMembershipTx{step: step}, Actor: uuid.New()}
-			require.ErrorIs(t, c.Handle(t.Context(), event), errMembershipStorage)
-		})
+	for _, kind := range []string{invitationClaimRegisteredFact, invitationClaimVerifiedFact} {
+		event := OutboxMessage{Kind: kind, AggregateID: uuid.New()}
+		for _, step := range []string{"domains", "resource"} {
+			t.Run(kind+"/"+step, func(t *testing.T) {
+				c := InvitationClaimConsumer{Repo: failingMembershipTx{step: step}, Actor: uuid.New()}
+				require.ErrorIs(t, c.Handle(t.Context(), event), errMembershipStorage)
+			})
+		}
 	}
 }

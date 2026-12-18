@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -76,7 +76,7 @@ func (r *postCreationRepository) EvaluateAuthorization(ctx context.Context, dema
 
 func (r *postCreationRepository) Plan(ctx context.Context, parent uuid.UUID, mode app.CopyMode, gate app.VerifiedOperation, blueprint json.RawMessage) (app.CopyPlan, error) {
 	plan, err := r.t.q.PlanCopy(ctx, sqlc.PlanCopyParams{Parent: parent, Mode: mode,
-		Operation: sqlc.AuthzPrivilege(gate.Operation), OperationResource: gate.Resource, Blueprint: blueprint})
+		Operation: sqlc.AuthzPrivilege(gate.Operation), OperationResource: gate.Resource, Blueprint: fileref.BlueprintForStorage(blueprint, r.t.fileOrigin)})
 	var state interface{ SQLState() string }
 	if errors.As(err, &state) && state.SQLState() == "AKB02" {
 		return plan, app.ErrInvalidDraftAdoption
@@ -90,6 +90,7 @@ func (r *postCreationRepository) FirstOrder(ctx context.Context, parent uuid.UUI
 }
 
 func (r *postCreationRepository) ReaderAudience(ctx context.Context, id uuid.UUID, audience string) error {
+	r.t.recordAccessChange(accessSubtree, id)
 	if audience == "" {
 		return mapErr(r.t.q.ClearPostResponseReaderFact(ctx, id))
 	}
@@ -102,15 +103,12 @@ func (r *postCreationRepository) LinkRole(ctx context.Context, role string) (uui
 }
 
 func (r *postCreationRepository) Link(ctx context.Context, owner uuid.UUID, link app.PostBlueprintLink, file *uuid.UUID) error {
-	if file == nil {
-		in := []app.LinkInput{{URI: link.URI}}
-		if err := r.t.admitLinkedFiles(ctx, owner, in); err != nil {
-			return err
-		}
-		file, link.URI = in[0].File, in[0].URI
+	input := []app.LinkInput{{URI: link.URI, Title: link.Title, Description: link.Description, File: file}}
+	if err := r.t.admitLinkedFiles(ctx, owner, input); err != nil {
+		return err
 	}
-	n, err := r.t.q.CreatePostLink(ctx, sqlc.CreatePostLinkParams{Owner: owner, Role: link.Role, Uri: link.URI,
-		Title: link.Title, Description: link.Description, File: file, SortOrder: link.SortOrder})
+	n, err := r.t.q.CreatePostLink(ctx, sqlc.CreatePostLinkParams{Owner: owner, Role: link.Role, Uri: input[0].URI,
+		Title: input[0].Title, Description: input[0].Description, File: input[0].File, SortOrder: link.SortOrder})
 	if err == nil && n != 1 {
 		return fmt.Errorf("link role %q: %w", link.Role, domain.ErrInvalid)
 	}
@@ -263,6 +261,7 @@ func (r *postCreationRepository) TemplateRows(ctx context.Context, owners []uuid
 // CopyTemplateRows writes a source's rows by value: those a capture observed, else those read here, in a
 // template copy's own write.
 func (r *postCreationRepository) CopyTemplateRows(ctx context.Context, source app.PostTemplateSource, template *uuid.UUID, destination app.NewEntity) error {
+	ctx = fileref.AsCopy(ctx)
 	post := destination.Type != "space"
 	if source.Rows == nil {
 		read, err := r.TemplateRows(ctx, []uuid.UUID{source.ID}, post, post && !source.DeferReferences)
@@ -346,7 +345,21 @@ func (r *postCreationRepository) copyTemplateChoices(ctx context.Context, sets [
 				values = append(values, app.ChoiceInput{Value: *c.Title, Description: c.Description, SortOrder: c.SortOrder, Settings: c.Settings})
 			}
 		}
-		stored, err := r.t.Graph().Choices(ctx, destination.ID, destination.Author, *sets[first].Name, sets[first].Value, values)
+		name, settings := *sets[first].Name, sets[first].Value
+		if name == "poll_option" {
+			var definition map[string]json.RawMessage
+			if err := json.Unmarshal(settings, &definition); err != nil {
+				return nil, err
+			}
+			delete(definition, "status")
+			delete(definition, "deadline")
+			var err error
+			settings, err = json.Marshal(definition)
+			if err != nil {
+				return nil, err
+			}
+		}
+		stored, err := r.t.Graph().Choices(ctx, destination.ID, destination.Author, name, settings, values)
 		if err != nil {
 			return nil, err
 		}
@@ -360,54 +373,30 @@ func (r *postCreationRepository) copyTemplateChoices(ctx context.Context, sets [
 }
 
 func (r *postCreationRepository) copyTemplateLinkRows(ctx context.Context, destination, author uuid.UUID, links []sqlc.ReadTemplateLinksRow, text string) (func(string) string, error) {
-	files := mentionedFiles(text)
-	for i := range links {
-		link := &links[i]
-		if link.FileID == nil {
-			link.Uri, link.FileID = managedLinkURI(link.Uri)
-		}
-		files = append(files, mentionedFiles(texts(link.Title, link.Description)...)...)
-		if link.FileID != nil {
-			files = append(files, *link.FileID)
-		}
-	}
-	copies, err := r.t.copyTextFiles(ctx, destination, files)
-	if err != nil {
+	// The section and the links share the same per-owner placements.
+	if _, err := r.t.ownFileTexts(ctx, destination, []string{text}); err != nil {
 		return nil, err
 	}
-	for _, file := range files {
-		if _, found := copies[file]; !found {
-			return nil, domain.ErrForbidden
-		}
+	inputs := make([]app.LinkInput, len(links))
+	for i, link := range links {
+		inputs[i] = app.LinkInput{URI: link.Uri, File: link.FileID, Title: link.Title, Description: link.Description}
 	}
-	rewrite := func(text string) string {
-		return r.t.rewriteFileText(destination, text)
+	if err := r.t.admitLinkedFiles(ctx, destination, inputs); err != nil {
+		return nil, err
 	}
-	rewriteText := func(text *string) *string {
-		if text == nil {
-			return nil
+	for i, link := range links {
+		in := inputs[i]
+		if in.URI == "" {
+			continue
 		}
-		copied := rewrite(*text)
-		return &copied
-	}
-	for _, link := range links {
-		in := sqlc.InsertTemplateCopiedLinkParams{Owner: destination, Author: author, Role: link.Role,
-			Uri: link.Uri, Title: rewriteText(link.Title), Description: rewriteText(link.Description), SortOrder: link.SortOrder}
-		if link.FileID != nil {
-			copied := copies[*link.FileID]
-			in.FileID = &copied
-			in.Uri = rewrite(link.Uri)
-		}
-		if err := r.t.q.InsertTemplateCopiedLink(ctx, in); err != nil {
+		if err := r.t.q.InsertTemplateCopiedLink(ctx, sqlc.InsertTemplateCopiedLinkParams{
+			Owner: destination, Author: author, Role: link.Role, Uri: in.URI, Title: in.Title,
+			Description: in.Description, SortOrder: link.SortOrder, FileID: in.File,
+		}); err != nil {
 			return nil, mapErr(err)
 		}
 	}
-	if len(copies) == 0 {
-		return rewrite, nil
-	}
-	return rewrite, ownFiles(ctx, r.t.q, sqlc.ReferenceAdmittedFilesParams{
-		Owner: destination, Files: slices.Collect(maps.Values(copies)),
-	})
+	return func(text string) string { return r.t.rewriteFileText(destination, text) }, nil
 }
 
 func (r *postCreationRepository) AttachFiles(ctx context.Context, owner uuid.UUID, sources []uuid.UUID, files []app.PostBlueprintFile, reportGallery bool) error {

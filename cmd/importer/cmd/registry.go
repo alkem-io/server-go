@@ -28,7 +28,7 @@ var registry = []struct {
 	name string
 	load actors.Family
 }{
-	{"actors", actors.PlanActors},
+	{"actors", nil},
 	{"spaces", spaces.Import},
 	{"catalogues", catalogues.Import},
 	{"templates", templates.Import},
@@ -94,8 +94,10 @@ func registeredFamilies(inputs actors.Inputs, timezone string, inbox config.Inbo
 	families := make([]actors.Family, 0, len(registry))
 	for _, family := range registry {
 		switch family.name {
+		case "actors":
+			family.load = inputs.PlanActors
 		case "virtualcontributors":
-			family.load = inputs.PersonaKeys.Import
+			family.load = inputs.PersonaKey.Import
 		case "files":
 			family.load = func(ctx context.Context, source, target pgx.Tx, report actors.Report) error {
 				if inputs.Synapse != nil {
@@ -103,7 +105,7 @@ func registeredFamilies(inputs actors.Inputs, timezone string, inbox config.Inbo
 						return err
 					}
 				}
-				copied, err := files.Import(ctx, source, target, inputs.FileStorage, inputs.LegacyStorage, inputs.Synapse != nil)
+				copied, err := files.Import(ctx, source, target, inputs.FileStorage, inputs.LegacyStorage, inputs.PreparedStorage, inputs.Synapse != nil)
 				if err != nil {
 					return err
 				}
@@ -124,26 +126,30 @@ func registeredFamilies(inputs actors.Inputs, timezone string, inbox config.Inbo
 		case "notification_inbox":
 			family.load = notifications.Inbox(inbox)
 		case "room_history":
-			family.load = func(ctx context.Context, _, target pgx.Tx, report actors.Report) error {
-				if inputs.Synapse != nil {
-					return rooms.History(ctx, target, report)
-				}
-				rows, err := target.Query(ctx, `SELECT source_id FROM import_entity_ids WHERE source_table='room' ORDER BY source_id`)
-				if err != nil {
-					return err
-				}
-				ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-				if err != nil {
-					return err
-				}
-				report["EXT01/capture"] = actors.Count{Read: int64(len(ids))}
-				report.Refuse("EXT01/capture", "missing_synapse_capture", ids...)
-				return nil
-			}
+			family.load = importRoomHistory(inputs.Synapse != nil)
 		}
 		if family.load != nil {
 			families = append(families, family.load)
 		}
 	}
 	return families
+}
+
+func importRoomHistory(hasCapture bool) actors.Family {
+	return func(ctx context.Context, _, target pgx.Tx, report actors.Report) error {
+		if hasCapture {
+			return rooms.History(ctx, target, report)
+		}
+		rows, err := target.Query(ctx, `SELECT source_id FROM import_entity_ids WHERE source_table='room' ORDER BY source_id`)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		report["EXT01/capture"] = actors.Count{Read: int64(len(ids))}
+		report.Refuse("EXT01/capture", "missing_synapse_capture", ids...)
+		return nil
+	}
 }

@@ -44,6 +44,7 @@ import (
 )
 
 func TestConversationMatrixHTTP(t *testing.T) {
+	// Serial: writes to the shard's Elasticsearch.
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	space, member, memberSub := runtimeStartupSpace(t, pool)
@@ -96,7 +97,6 @@ func TestConversationMatrixHTTP(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrInvalid)
 	logger := zap.NewNop()
 	configureCoreNotificationFixture(t, cfg, "")
-	coreUploadKey(t)
 	services, err := buildSpacesServices(ctx, requestPool, store, cfg, logger)
 	require.NoError(t, err)
 	require.NoError(t, services.loadPublicConfig(ctx, store, cfg))
@@ -113,7 +113,7 @@ func TestConversationMatrixHTTP(t *testing.T) {
 		unbound := auth
 		unbound.Session = &middleware.SessionConfig{}
 		routes, err := conversationMatrixRoutes(ctx, cfg, unbound, store, source, redis, core, bearer, nil, logger)
-		require.ErrorContains(t, err, "does not admit Matrix client instances")
+		require.ErrorContains(t, err, "matrix platform session store is required")
 		require.Nil(t, routes)
 
 		badOrigin := *cfg
@@ -132,21 +132,19 @@ func TestConversationMatrixHTTP(t *testing.T) {
 		require.ErrorContains(t, err, "sync token key must be at least 32 bytes")
 		require.Nil(t, routes)
 
-		query := "LoadMatrixSessionPolicy"
-		faults.query.Store(&query)
-		defer faults.query.Store(nil)
 		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, logger)
-		require.NoError(t, err, "Matrix startup uses the loaded config")
+		require.NoError(t, err)
 		require.NotNil(t, routes)
 
 		disabled := *cfg
 		disabled.Matrix.ServerName = ""
 		routes, err = conversationMatrixRoutes(ctx, &disabled, auth, store, source, redis, core, bearer, nil, logger)
-		require.NoError(t, err, "Matrix-disabled startup does not read the policy")
+		require.NoError(t, err, "Matrix-disabled startup builds no routes")
 		require.Nil(t, routes)
 
 		markersQuery := "MatrixReadMarkerKinds"
 		faults.query.Store(&markersQuery)
+		defer faults.query.Store(nil)
 		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, logger)
 		require.ErrorContains(t, err, "bind Matrix read markers")
 		require.Nil(t, routes)
@@ -241,9 +239,6 @@ func TestConversationMatrixHTTP(t *testing.T) {
 		testMatrixMatrixPresence(t, pool, router, cookie, faults)
 	})
 	t.Run("browser tabs share a device and resume their own sync", func(t *testing.T) {
-		query := "LoadMatrixSessionPolicy"
-		faults.query.Store(&query)
-		defer faults.query.Store(nil)
 		browser := cookie(member, memberSub)
 		device := testMatrixSharedBrowserDevice(t, router, browser, actorID)
 		sid, valid := middleware.VerifySessionCookie(browser.Value, sc.Key)
@@ -372,11 +367,12 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 	require.Nil(t, convMatrixMetadata(t, router, nil).Viewer.Matrix)
 	versions := request(t, "GET", "/versions", "", nil, http.StatusOK)
 	require.JSONEq(t, `{"org.matrix.simplified_msc3575":true}`, string(versions["unstable_features"]))
+	// The instance header is no longer read: a web request without one is served like any other.
 	noInstance := newRequest("GET", "/v3/sync", "", memberCookie)
 	noInstance.Header.Del("X-Alkemio-Client-Instance")
-	refused := httptest.NewRecorder()
-	router.ServeHTTP(refused, noInstance)
-	require.Equal(t, http.StatusBadRequest, refused.Code)
+	served := httptest.NewRecorder()
+	router.ServeHTTP(served, noInstance)
+	require.Equal(t, http.StatusOK, served.Code, served.Body.String())
 
 	request(t, "GET", "/v3/sync", "", nil, 401)
 	request(t, "GET", "/v3/sync?timeout=-1", "", memberCookie, 400)
@@ -422,9 +418,17 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 	require.Contains(t, timeline.Events[0].EventID, second.String())
 	require.Contains(t, string(initial["rooms"]), "!"+directRoom.String()+":platform.test")
 	require.Contains(t, string(initial["rooms"]), `"displayname":"Direct peer"`)
-	require.JSONEq(t, fmt.Sprintf(`{"events":[{"type":"m.direct","content":{"@%s:platform.test":["!%s:platform.test"]}}]}`, peer, directRoom), string(initial["account_data"]))
-	require.JSONEq(t, `{"events":[{"type":"m.direct","content":{}}]}`,
-		string(request(t, "GET", "/v3/sync", "", outsiderCookie, 200)["account_data"]))
+	checkAccountData := func(accountData json.RawMessage, direct string, cookie *http.Cookie) {
+		t.Helper()
+		rules := request(t, "GET", "/v3/pushrules/", "", cookie, http.StatusOK)
+		require.Contains(t, string(rules["global"]), `".m.rule.room_one_to_one"`)
+		content, err := json.Marshal(rules)
+		require.NoError(t, err)
+		want := fmt.Sprintf(`{"events":[{"type":"m.direct","content":%s},{"type":"m.push_rules","content":%s}]}`, direct, content)
+		require.JSONEq(t, want, string(accountData))
+	}
+	checkAccountData(initial["account_data"], fmt.Sprintf(`{"@%s:platform.test":["!%s:platform.test"]}`, peer, directRoom), memberCookie)
+	checkAccountData(request(t, "GET", "/v3/sync", "", outsiderCookie, http.StatusOK)["account_data"], `{}`, outsiderCookie)
 	t.Run("m.direct stays computed after client account data writes", func(t *testing.T) {
 		path := "/v3/user/" + url.PathEscape(actorID) + "/account_data/m.direct"
 		peerID := "@" + peer.String() + ":platform.test"
@@ -657,6 +661,56 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		require.NotContains(t, string(chunk["chunk"]), secondReaction)
 		restored := request(t, "PUT", path+"/send/m.reaction/react-after-removal", annotation, peerCookie, http.StatusOK)
 		require.NotEqual(t, reaction, convJSONString(t, restored["event_id"]))
+	})
+
+	t.Run("content keys Core does not read reach the other client as sent", func(t *testing.T) {
+		room := convRoom(t, pool, member, peer, false)
+		path := "/v3/rooms/" + url.PathEscape("!"+room.String()+":platform.test")
+		previews := `[{"matrix:matched_url":"https://example.com"}]`
+		// Element Web 1.12.37 bundles URL previews (MSC4095) into every message with a link, edits included.
+		link := `{"msgtype":"m.text","body":"see https://example.com for details","m.mentions":{},"m.url_previews":` + previews + `}`
+		id := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/link", link, memberCookie, http.StatusOK)["event_id"])
+		edit := fmt.Sprintf(`{"msgtype":"m.text","body":"* see https://example.com","m.new_content":{"msgtype":"m.text","body":"see https://example.com","m.mentions":{},"m.url_previews":%s},"m.mentions":{},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, previews, id)
+		editID := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/link-edit", edit, memberCookie, http.StatusOK)["event_id"])
+		var sent, edited struct {
+			Body       string          `json:"body"`
+			Previews   json.RawMessage `json:"m.url_previews"`
+			NewContent struct {
+				Previews json.RawMessage `json:"m.url_previews"`
+			} `json:"m.new_content"`
+		}
+		require.NoError(t, json.Unmarshal(request(t, "GET", path+"/event/"+url.PathEscape(id), "", peerCookie, http.StatusOK)["content"], &sent))
+		require.Equal(t, "see https://example.com for details", sent.Body)
+		require.JSONEq(t, previews, string(sent.Previews))
+		require.NoError(t, json.Unmarshal(request(t, "GET", path+"/event/"+url.PathEscape(editID), "", peerCookie, http.StatusOK)["content"], &edited))
+		require.JSONEq(t, previews, string(edited.NewContent.Previews))
+		require.Nil(t, edited.Previews, "the edit's fallback carries no keys of its own")
+		// A custom emoji reaction (MSC4027) keeps its shortcode.
+		emoji := fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":%q,"key":"mxc://platform.test/party"},"com.beeper.reaction.shortcode":":party:"}`, id)
+		reaction := convJSONString(t, request(t, "PUT", path+"/send/m.reaction/emoji", emoji, peerCookie, http.StatusOK)["event_id"])
+		var reacted map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(request(t, "GET", path+"/event/"+url.PathEscape(reaction), "", memberCookie, http.StatusOK)["content"], &reacted))
+		require.JSONEq(t, `":party:"`, string(reacted["com.beeper.reaction.shortcode"]))
+		// Element sends /me as m.emote, its edit included; bots send m.notice.
+		emote := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/emote", `{"msgtype":"m.emote","body":"waves","m.mentions":{}}`, memberCookie, http.StatusOK)["event_id"])
+		notice := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/notice", `{"msgtype":"m.notice","body":"Build passed"}`, memberCookie, http.StatusOK)["event_id"])
+		emoteEdit := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/emote-edit", fmt.Sprintf(`{"msgtype":"m.emote","body":"* waves again","m.new_content":{"msgtype":"m.emote","body":"waves again","m.mentions":{}},"m.mentions":{},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, emote), memberCookie, http.StatusOK)["event_id"])
+		msgtype := func(event string) (string, string) {
+			var typed struct {
+				MsgType    string `json:"msgtype"`
+				NewContent struct {
+					MsgType string `json:"msgtype"`
+				} `json:"m.new_content"`
+			}
+			require.NoError(t, json.Unmarshal(request(t, "GET", path+"/event/"+url.PathEscape(event), "", peerCookie, http.StatusOK)["content"], &typed))
+			return typed.MsgType, typed.NewContent.MsgType
+		}
+		got, _ := msgtype(emote)
+		require.Equal(t, "m.emote", got)
+		got, _ = msgtype(notice)
+		require.Equal(t, "m.notice", got)
+		got, replaced := msgtype(emoteEdit)
+		require.Equal(t, [2]string{"m.emote", "m.emote"}, [2]string{got, replaced})
 	})
 
 	t.Run("redaction keeps the room summary current", func(t *testing.T) {
@@ -1080,6 +1134,11 @@ func testMatrixSharedBrowserDevice(t *testing.T, router http.Handler, cookie *ht
 	device := convJSONString(t, identity["device_id"])
 	require.NotEmpty(t, device)
 	require.Equal(t, identity, request(right, whoami))
+	// Tabs closed without a release and app cold starts each bring a new instance; however many a session has
+	// seen, the next one is admitted to the same device.
+	for range 40 {
+		require.Equal(t, identity, request(uuid.NewString(), whoami))
+	}
 	leftSince := convJSONString(t, request(left, syncPath)["next_batch"])
 	rightSince := convJSONString(t, request(right, syncPath)["next_batch"])
 	require.NotEqual(t, leftSince, rightSince)
@@ -1236,6 +1295,52 @@ func testMatrixMatrixPresence(t *testing.T, pool *pgxpool.Pool, router http.Hand
 	remaining := view()
 	require.Contains(t, string(remaining["rooms"]), ids.Room(room))
 	require.Empty(t, presence(remaining), "an old direct pair does not reveal the departed peer’s presence")
+	testMatrixPresenceWritesDuringWaitingSync(t, ctx, router, actorCookie, syncPath, statusPath, setting)
+}
+
+// A presence or show-online PUT made while the same device's sync is waiting does not supersede that sync. The
+// waiting sync asks for a different presence mode than the one stored, so it must save its delivery when it returns.
+func testMatrixPresenceWritesDuringWaitingSync(t *testing.T, ctx context.Context, router http.Handler, cookie *http.Cookie,
+	syncPath, statusPath, setting string,
+) {
+	t.Helper()
+	tab := uuid.NewString()
+	send := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, method, "/_matrix/client"+path, strings.NewReader(body))
+		r.Header.Set("X-Alkemio-Client", "web")
+		r.Header.Set("X-Alkemio-Client-Instance", tab)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w
+	}
+	next := func(w *httptest.ResponseRecorder) string {
+		t.Helper()
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var body map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		return convJSONString(t, body["next_batch"])
+	}
+	since := next(send(http.MethodGet, syncPath+"online", ""))
+	for _, step := range []struct{ mode, method, path, body string }{
+		{"unavailable", http.MethodPut, statusPath, `{"presence":"offline","status_msg":"Concurrent"}`},
+		{"online", http.MethodPut, setting, `{"show_online":false}`},
+		{"unavailable", http.MethodPut, statusPath, `{"presence":"unavailable","status_msg":"Back soon"}`},
+		{"online", http.MethodPut, setting, `{"show_online":true}`},
+	} {
+		waiting := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			waiting <- send(http.MethodGet, syncPath+step.mode+"&timeout=1000&since="+url.QueryEscape(since), "")
+		}()
+		time.Sleep(200 * time.Millisecond) // the waiting sync has read its delivery
+		require.Equal(t, http.StatusOK, send(step.method, step.path, step.body).Code)
+		select {
+		case w := <-waiting:
+			since = next(w)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the waiting sync did not return")
+		}
+	}
 }
 
 func testMatrixPresenceStatusFailures(t *testing.T, pool *pgxpool.Pool, faults *convStorageFaults,
@@ -1281,9 +1386,10 @@ func testMatrixPresenceStatusFailures(t *testing.T, pool *pgxpool.Pool, faults *
 	missingKind("presence_status")
 	missingKind("sync_delivery")
 	device := convJSONString(t, active(http.MethodGet, "/v3/account/whoami", "", http.StatusOK)["device_id"])
+	// A sync that saved its delivery meanwhile supersedes the presence write; a competing presence mode alone does not.
 	competingUpdate := func() {
 		changed, err := pool.Exec(t.Context(), `UPDATE entity_actor_attribute a
- SET value=jsonb_set(a.value,'{presence}','"unavailable"'),updated_at=now()
+ SET value=jsonb_set(a.value,'{expires_at_unix}',to_jsonb(floor(extract(epoch FROM now()))::bigint+86400)),updated_at=now()
  FROM attribute_type k WHERE a.actor_id=$1 AND a.attribute_type_id=k.id AND k.namespace='native'
    AND k.name='sync_delivery' AND a.value->>'device'=$2`, actor, device)
 		require.NoError(t, err)
@@ -1522,7 +1628,7 @@ func convRoom(t *testing.T, pool *pgxpool.Pool, member, peer uuid.UUID, direct b
 			if _, err := tx.Exec(ctx, `INSERT INTO room(id,kind) VALUES($1,'group')`, room); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO profile(entity_id,display_name) VALUES($1,'Cut 1 probe')`, room); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO profile(entity_id,entity_type,display_name) VALUES($1,'room','Cut 1 probe')`, room); err != nil {
 				return err
 			}
 		}
@@ -1705,7 +1811,7 @@ func testMatrixProjectedRoomWrites(t *testing.T, pool *pgxpool.Pool, space, memb
 	t.Run("projected room writes use current room privileges", func(t *testing.T) {
 		var post, comments, updates uuid.UUID
 		require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin') ON CONFLICT DO NOTHING`, member, space); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin'),($1,$2,'member') ON CONFLICT DO NOTHING`, member, space); err != nil {
 				return err
 			}
 			if err := tx.QueryRow(ctx, `INSERT INTO post(id,content_kind)
@@ -1773,6 +1879,22 @@ func testMatrixProjectedRoomWrites(t *testing.T, pool *pgxpool.Pool, space, memb
 		readerUpdates := request(t, http.MethodGet, "/v3/sync?"+readerSelection.Encode(), "", outsiderCookie, http.StatusOK)
 		require.Contains(t, string(readerUpdates["rooms"]), update)
 		comment := convJSONString(t, send(comments, "comment", message, memberCookie, http.StatusOK)["event_id"])
+		t.Run("comment length uses displayed characters", func(t *testing.T) {
+			send := func(room uuid.UUID, txn, body string, status int) map[string]json.RawMessage {
+				return request(t, "PUT", path(room)+"/send/m.room.message/"+txn, body, memberCookie, status)
+			}
+			wrappedMention := "[@Ada](https://example.test/user/ada)"
+			atLimit := strings.Repeat("😀", 998) + wrappedMention
+			tooLong := atLimit + "!"
+			boundary := fmt.Sprintf(`{"msgtype":"m.text","body":%q}`, atLimit)
+			send(comments, "at-comment-limit", boundary, http.StatusOK)
+			over := fmt.Sprintf(`{"msgtype":"m.text","body":%q}`, tooLong)
+			result := send(comments, "over-comment-limit", over, http.StatusBadRequest)
+			require.Equal(t, "M_INVALID_PARAM", convJSONString(t, result["errcode"]))
+			edit := fmt.Sprintf(`{"msgtype":"m.text","body":"* edit","m.new_content":{"msgtype":"m.text","body":%q},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, tooLong, comment)
+			send(comments, "over-edit-limit", edit, http.StatusBadRequest)
+			send(updates, "long-update", over, http.StatusOK)
+		})
 		reply := fmt.Sprintf(`{"msgtype":"m.text","body":"reply","m.relates_to":{"m.in_reply_to":{"event_id":%q}}}`, comment)
 		replyID := convJSONString(t, send(comments, "reply", reply, memberCookie, http.StatusOK)["event_id"])
 		reaction := fmt.Sprintf(`{"m.relates_to":{"event_id":%q,"rel_type":"m.annotation","key":"+1"}}`, comment)
@@ -1875,7 +1997,7 @@ func testMatrixHostedBearer(t *testing.T, pool *pgxpool.Pool, router http.Handle
 			return w
 		}
 		discovery := request("GET", "/.well-known/matrix/client", "", "", http.StatusOK)
-		require.JSONEq(t, `{"m.homeserver":{"base_url":"https://platform.test"},"io.element.e2ee":{"force_disable":true}}`, discovery.Body.String())
+		require.JSONEq(t, `{"m.homeserver":{"base_url":"https://platform.test"},"io.element.e2ee":{"default":false}}`, discovery.Body.String())
 		request("GET", "/_matrix/client/versions", "", "", http.StatusOK)
 		request("OPTIONS", "/_matrix/client/v3/sync", "", "", http.StatusOK)
 		request("GET", "/_matrix/client/v3/account/whoami", "", "", http.StatusUnauthorized)

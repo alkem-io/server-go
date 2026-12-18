@@ -35,6 +35,7 @@ import (
 
 // TestAdminUsersConsoleOverHTTP covers the C8 Users and Licensing Users workloads on the mounted actor listing.
 func TestAdminUsersConsoleOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	configureCollab(t)
 	f := documentFixtureWithSQLStats(t, true)
@@ -123,6 +124,7 @@ func TestAdminUsersConsoleOverHTTP(t *testing.T) {
 }
 
 func TestAdminVirtualContributorsOverHTTP(t *testing.T) {
+	t.Parallel()
 	faults := &fileFaults{}
 	f := documentFixtureWithSQLStats(t, true, faults)
 	ctx := t.Context()
@@ -218,6 +220,7 @@ func TestAdminVirtualContributorsOverHTTP(t *testing.T) {
 // TestAdminReadsMountedInCore: the admin listing and inspectAccess through core's own
 // wiring, so a spaces.go that mounts neither service fails here; one case per filter key and the organization picker.
 func TestAdminReadsMountedInCore(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	configureCollab(t)
 	f := documentFixtureWithSQLStats(t, true)
@@ -289,6 +292,28 @@ func TestAdminReadsMountedInCore(t *testing.T) {
 			_, codes = list(t, supporter, `{types:["user"], email:"`+email+`"}`)
 			require.Equal(t, []string{"FORBIDDEN"}, codes, "support holds no READ_USER_PII: refused whatever the filter matches")
 		}
+	})
+
+	t.Run("a filtered page carries each face without admin", func(t *testing.T) {
+		var email string
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT email FROM "user" WHERE id=$1`, supporter).Scan(&email))
+		var page struct {
+			Actors struct {
+				Edges []struct {
+					Node struct {
+						ID                  uuid.UUID
+						About               struct{ DisplayName string }
+						FirstName, LastName string
+					}
+				}
+			}
+		}
+		require.Empty(t, f.call(t, operator, `query($email:String){actors(filter:{types:["user"], email:$email}, first: 20){
+ edges{node{id about{displayName} ... on User{firstName lastName}}}}}`, map[string]any{"email": email}, &page))
+		require.Len(t, page.Actors.Edges, 1)
+		node := page.Actors.Edges[0].Node
+		require.Equal(t, []string{supporter.String(), "Support holder", "Admin", "Reads"},
+			[]string{node.ID.String(), node.About.DisplayName, node.FirstName, node.LastName})
 	})
 
 	t.Run("platformRole lists that role's holders only", func(t *testing.T) {
@@ -996,6 +1021,7 @@ func clientOperation(t *testing.T, document, name string) string {
 // native pages, each client operation run verbatim through core's handler as the fixture entitled to it and once as a
 // caller without the privilege, SpaceCommunityAdmin's SpaceCan.privileges (the verdict-set projection) included.
 func TestCreditedNativeDocumentsInCore(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	configureCollab(t)
 	f := newDocumentFixture(t)

@@ -90,9 +90,6 @@ func canField(ctx context.Context, obj any, next graphql.Resolver) (any, error) 
 		if can.Header == nil { // a hydrated post (posts.go bootPost) carries its flags from its whole privilege set
 			return next(ctx)
 		}
-		if field == "privileges" {
-			return nil, domain.ErrUnavailable
-		}
 		header = can.Header
 	}
 	if header == nil {

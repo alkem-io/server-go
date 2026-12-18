@@ -66,16 +66,57 @@ func (q *Queries) ClearTemplateDefault(ctx context.Context, arg ClearTemplateDef
 	return err
 }
 
-const HandleRenameRequires = `-- name: HandleRenameRequires :one
-SELECT ARRAY(SELECT jsonb_array_elements_text(COALESCE(c.options->'handle_rename_requires','[]')))::text[] AS privileges
-FROM entity e JOIN entity_type_config c ON c.entity_type=e.entity_type WHERE e.id=$1::uuid
+const RelocateDeletedSpace = `-- name: RelocateDeletedSpace :one
+WITH moved AS (
+ UPDATE entity SET parent_id=(SELECT t.id FROM entity t WHERE t.entity_type='tombstones' AND t.parent_id=platform_id()),
+  handle=NULL,updated_at=now()
+ WHERE entity.id=$1::uuid
+), unhosted AS (
+ UPDATE space SET account_id=NULL,updated_at=now() WHERE space.id=$1::uuid
+), host AS (
+ DELETE FROM entity_reference WHERE owner_entity_id=$1::uuid AND role='host'
+), permissions AS (
+ DELETE FROM credential WHERE resource_id=ANY($2::uuid[]) OR actor_id=ANY($2::uuid[])
+ RETURNING actor_id,resource_id,role
+), closed AS (
+ UPDATE membership_request SET state=CASE kind WHEN 'membership_application' THEN 'rejected' ELSE 'cancelled' END,
+  decided_by=$3::uuid,decided_at=transaction_timestamp()
+ WHERE membership_request.id=ANY($2::uuid[]) AND state IN ('new','approving','invited','accepting','open')
+ RETURNING membership_request.id,state
+), facts AS (
+ UPDATE entity_fact SET value=ROW('string',NULL,NULL,c.state)::public.authz_scalar FROM closed c
+ WHERE entity_fact.entity_id=c.id AND fact_id='lifecycle_state' RETURNING entity_fact.entity_id
+), touched AS (
+ UPDATE entity SET updated_at=now() WHERE entity.id IN (SELECT entity_id FROM facts)
+)
+SELECT space.account_id,s.parent_id::uuid AS parent_id, ARRAY(
+ SELECT d.actor_id FROM permissions d JOIN credential i ON i.actor_id=d.actor_id
+ WHERE d.resource_id=s.id AND d.role::public.authz_relation='admin'
+  AND i.resource_id=s.parent_id AND i.resource_type='space' AND i.role::public.authz_relation='inviter'
+)::uuid[] AS admins
+FROM space JOIN entity s ON s.id=space.id WHERE space.id=$1::uuid
 `
 
-func (q *Queries) HandleRenameRequires(ctx context.Context, id uuid.UUID) ([]string, error) {
-	row := q.db.QueryRow(ctx, HandleRenameRequires, id)
-	var privileges []string
-	err := row.Scan(&privileges)
-	return privileges, err
+type RelocateDeletedSpaceParams struct {
+	Space uuid.UUID
+	Ids   []uuid.UUID
+	Actor uuid.UUID
+}
+
+type RelocateDeletedSpaceRow struct {
+	AccountID *uuid.UUID
+	ParentID  uuid.UUID
+	Admins    []uuid.UUID
+}
+
+// The space moves under the tombstones node with its content. Its handle and host leave it,
+// every credential held by or on its subtree goes, and the subtree's open membership requests close with their facts.
+// The statement's snapshot supplies the former account and parent, and only inviter rows already held there.
+func (q *Queries) RelocateDeletedSpace(ctx context.Context, arg RelocateDeletedSpaceParams) (RelocateDeletedSpaceRow, error) {
+	row := q.db.QueryRow(ctx, RelocateDeletedSpace, arg.Space, arg.Ids, arg.Actor)
+	var i RelocateDeletedSpaceRow
+	err := row.Scan(&i.AccountID, &i.ParentID, &i.Admins)
+	return i, err
 }
 
 const RenameContentRooms = `-- name: RenameContentRooms :exec
@@ -127,6 +168,29 @@ type SetSubspaceSortOrdersParams struct {
 func (q *Queries) SetSubspaceSortOrders(ctx context.Context, arg SetSubspaceSortOrdersParams) error {
 	_, err := q.db.Exec(ctx, SetSubspaceSortOrders, arg.Ids, arg.Orders)
 	return err
+}
+
+const SpaceHandleChange = `-- name: SpaceHandleChange :one
+SELECT ARRAY(SELECT jsonb_array_elements_text(COALESCE(c.options->'handle_rename_requires','[]')))::text[] AS privileges,
+ (e.entity_type='space' AND e.parent_id<>platform_id() AND e.handle IS DISTINCT FROM $1::text)::boolean AS changing_subspace
+FROM entity e JOIN entity_type_config c ON c.entity_type=e.entity_type WHERE e.id=$2::uuid
+`
+
+type SpaceHandleChangeParams struct {
+	Handle string
+	ID     uuid.UUID
+}
+
+type SpaceHandleChangeRow struct {
+	Privileges       []string
+	ChangingSubspace bool
+}
+
+func (q *Queries) SpaceHandleChange(ctx context.Context, arg SpaceHandleChangeParams) (SpaceHandleChangeRow, error) {
+	row := q.db.QueryRow(ctx, SpaceHandleChange, arg.Handle, arg.ID)
+	var i SpaceHandleChangeRow
+	err := row.Scan(&i.Privileges, &i.ChangingSubspace)
+	return i, err
 }
 
 const SpaceStatusEdge = `-- name: SpaceStatusEdge :one
@@ -240,7 +304,10 @@ func (q *Queries) TemplateSlotRule(ctx context.Context, arg TemplateSlotRulePara
 }
 
 const TouchSpace = `-- name: TouchSpace :exec
-WITH changed AS (UPDATE space SET settings=settings||COALESCE($1::jsonb,'{}'::jsonb),updated_at=now()
+WITH changed AS (UPDATE space SET
+ settings=(settings||COALESCE($1::jsonb,'{}'::jsonb))
+          -ARRAY(SELECT key FROM jsonb_each($1::jsonb) WHERE value='null'::jsonb),
+ updated_at=now()
  WHERE id=$2::uuid RETURNING id)
 UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM changed)
 `
@@ -250,7 +317,7 @@ type TouchSpaceParams struct {
 	ID       uuid.UUID
 }
 
-// The supplied settings keys merge over the stored ones in the UPDATE itself.
+// Merge supplied keys into the stored settings. An explicit JSON null removes a key.
 func (q *Queries) TouchSpace(ctx context.Context, arg TouchSpaceParams) error {
 	_, err := q.db.Exec(ctx, TouchSpace, arg.Settings, arg.ID)
 	return err

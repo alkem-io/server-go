@@ -39,6 +39,7 @@ func publishOne(t *testing.T, ctx context.Context, store *postgres.Store, pool *
 // An unreadable attempt counter must redeliver with backoff and never invoke
 // the handler: the projection cannot decide supersession from a failed read.
 func TestConsumerAuditReadFailureNaksWithoutInvokingHandler(t *testing.T) {
+	t.Parallel()
 	ctx, pool, client, js := infrastructure(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	capability := "read-failure-" + uuid.NewString()
@@ -82,6 +83,7 @@ func TestConsumerAuditReadFailureNaksWithoutInvokingHandler(t *testing.T) {
 // A delivery that fails after the handler (here the ack, because the run was
 // stopped mid-delivery) is returned by Run, never swallowed into another fetch.
 func TestConsumerRunSurfacesDeliveryFailure(t *testing.T) {
+	t.Parallel()
 	ctx, pool, client, js := infrastructure(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	capability := "delivery-failure-" + uuid.NewString()

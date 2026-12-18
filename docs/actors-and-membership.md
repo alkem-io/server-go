@@ -76,6 +76,8 @@ Handles are unique per entity type and parent. Virtual contributor handles are u
 
 Related mutations in the same schema file: `setLabels` (tags, skills, keywords), `upsertLink` and `deleteLink` (profile links), `updateAgent` (agent configuration, knowledge source, `listed`, search visibility) and `setOrganizationVerification`.
 
+A contributor's manager can read and set `knowledgeContentsVisible` when the selected source is the contributor's own knowledge base. The setting uses the existing `contents_visible` fact and the contributor's `UPDATE` privilege. An omitted setting preserves the current value.
+
 Organization verification is a state machine in `lifecycle_transition` (kind `organization:verification`). `OrganizationVerification.Apply` in `internal/app/actor_verification.go` reads the edge for the event and checks that edge's one privilege on the organization.
 
 | From | Event | To | Privilege |
@@ -95,6 +97,8 @@ An account hosts:
 
 - top-level spaces, through `space.account_id` on the root space;
 - virtual contributors, innovation packs and innovation hubs, as child entities of the account.
+
+`User.hosted` and `Organization.hosted` require `READ_USERS` on the platform and return `null` to signed-out viewers and guests. Registered viewers get the profile’s hosted resources according to its discovery scope and account-read rules.
 
 `AccountSummary` in `internal/adapter/graphql/schema/viewer.graphql` exposes the host, the hosted resources, the plan assignments, the entitlements with their usage, and `canCreate` answers per creatable kind.
 
@@ -167,7 +171,7 @@ Seeded roles on the main resource types:
 | space | `member` | Entry role. Users may join, apply or be invited; other actor types are invited. In a subspace the holder must also be a member of the parent. Grant `ASSIGN`, revoke `GRANT`. |
 | space | `lead` | Requires `member`. Maximum 2 users, 1 virtual contributor, and 2 organizations at top level or 9 in a subspace. |
 | space | `admin` | Requires `member`. |
-| space | `invitee`, `inviter` | `invitee` is given with an open invitation. |
+| space | `invitee`, `inviter` | `invitee` is given with an open invitation. `inviter` is given to an admin of a subspace on its parent space, with the first admin credential on a child of that parent, and removed with the last. The parent's `subspace_invites` setting decides whether it lets the holder invite. |
 | space, post, document | `guest-viewer`, `guest-contributor` | Guest actors only. |
 | organization | `associate` | Entry role. Users apply or are invited. |
 | organization | `admin` | Requires `associate`. Maximum 6. |
@@ -192,6 +196,16 @@ Seeded roles on the main resource types:
 
 Reads: `members(resource, ...)` pages the holders, `rolePolicies(resource)` returns the limits and current holder counts per role and actor type, and `candidates(resource, role, entry)` lists the actors a role could be given to directly (`DIRECT`) or invited to (`INVITE`).
 
+#### Organization role-limit errors
+
+Read the GraphQL error code from `extensions.code`. Each refusal also returns the lowercase role name in `extensions.role` and the numeric holder limit in `extensions.limit`. The table shows the default limits.
+
+| Code | `role` | `limit` | When it is returned |
+|---|---|---:|---|
+| `ORGANIZATION_ADMIN_LIMIT_REACHED` | `admin` | 6 | `setRoles` would add a seventh Admin. |
+| `ORGANIZATION_OWNER_LIMIT_REACHED` | `owner` | 3 | `setRoles` would add a fourth Owner. |
+| `ORGANIZATION_OWNER_REQUIRED` | `owner` | 1 | `setRoles` or `leave` would remove the last Owner. |
+
 ## Membership
 
 All membership flows use one table, `membership_request`. A request is an entity whose parent is the resource it targets. Its `kind` selects a lifecycle machine from `lifecycle_transition`.
@@ -214,6 +228,8 @@ A request stores the roles it is for (the entry role first), a welcome message o
 ### Applications
 
 `apply(actor, target, answers)` needs `APPLY` on the target; the seeded rules give it on a space whose `membership_policy` is `applications`. The answers are validated against the target's current application form (attribute `core.application_form`) and stored on the request as a frozen copy, so later edits of the form do not change the history. An actor that is already a member, or already has an open application or invitation, is refused.
+
+On spaces, the application form and membership preview use `READ_META`, the legacy About visibility tier. The join preview also checks `JOIN` before returning placements for a new direct join. An omitted or blank required application answer returns `FORM_ANSWER_REQUIRED`.
 
 `respondToRequest(id, event)` then runs one transition:
 
@@ -246,13 +262,21 @@ A request stores the roles it is for (the entry role first), a welcome message o
 | `invited`, `accepting` | `CANCEL` | `cancelled` | `DELETE` |
 | `rejected` | `ARCHIVE` | `archived` | `UPDATE` |
 
-Acceptance grants the entry role, then each extra role. An extra role that cannot be granted is recorded in `withheld_roles` with a reason (`role_limits`, `standing_lost`, `self_offer`, `offerer_deleted`) and the acceptance still succeeds. The seeded rules give the accept privilege to the admins of the invited actor's account: a user for itself, an organization's admins and owners for the organization.
+Acceptance grants the entry role, then each extra role. An extra role that cannot be granted is recorded in `withheld_roles` with a reason (`role_limits`, `standing_lost`, `self_offer`, `offerer_deleted`) and the acceptance still succeeds. On an organization the offered extra roles are granted only while the offering actor still holds `INVITE` on it (its admins and owners, and Support); otherwise they are withheld as `standing_lost`. The seeded rules give the accept privilege to the admins of the invited actor's account: a user for itself, an organization's admins and owners for the organization.
 
-`resendInvitation(id)` sends a pending email invitation again, under `INVITE` and a per recipient rate limit. `requests(resource | actor, state)` pages requests, and `Viewer.pendingInvitations` and `Viewer.pendingApplications` list the caller's own open ones, including invitations to actors the caller acts for.
+`resendInvitation(id)` sends a pending email invitation again, under `INVITE` and a per recipient rate limit. `requests(resource | actor, state)` pages readable requests. By default, applications in `new`, `approving`, `approved` or `rejected` and invitations in `invited`, `accepting`, `accepted` or `rejected` remain visible. Archived and cancelled requests are omitted from both the page and the total. An explicit `state` selects that state under the same read permissions.
+
+Parking an applicant rejects and archives their pending application, preserving the row. Scrub clears the application's answers, email and message.
+
+`Viewer.pendingInvitations` and `Viewer.pendingApplications` list the caller's own open requests, including invitations to actors the caller acts for.
+
+An organization invitation to an unregistered address uses an email-only purpose. The initial send and the resend name the inviting actor, the organization and the offered roles, and link to pending invitations.
+
+An applicant may withdraw a new application through `respondToRequest(id, "cancel")` using `DELETE` on their request. The runner records `cancelled`, removes the request from pending lists and allows a new application.
 
 ### Offers
 
-An offer is a bearer invitation (`OfferService` in `internal/app/offer.go`). `createOffer(target, role, expiresAt, useLimit)` returns a token once; only its SHA-256 hash is stored. Whoever presents the token receives the role on the target, with the offer's expiry and within its use limit. An anonymous bearer first gets a `guest` actor and a guest session. When that visitor later signs in, the guest's grants move to the user. `revokeOffer(id)` cancels the offer under `DELETE` on it.
+An offer is a bearer invitation (`OfferService` in `internal/app/offer.go`). `createOffer(target, role, expiresAt, useLimit)` returns a token once; only its SHA-256 hash is stored. Whoever presents the token receives the role on the target, with the offer's expiry and within its use limit. A role that requires the target's entry role (an admin, lead or owner) comes with it, as in an accepted invitation, and only while the offer's issuer still holds `INVITE` on the target; otherwise, when the role's maximum is reached, or when the bearer is the issuer, the bearer gets the entry role alone. A bearer's roles from one offer count as one use. An anonymous bearer first gets a `guest` actor and a guest session. When that visitor later signs in, the guest's grants move to the user. `revokeOffer(id)` cancels the offer under `DELETE` on it.
 
 ### A space as a member of another space
 
@@ -273,23 +297,27 @@ Mutations that accept an `onBehalfOf` argument use this path, for example `sendC
 
 ## Deactivation and deletion
 
-Deleting or deactivating a user, organization or guest is called parking (`ActorLifecycle` in `internal/app/actor_lifecycle.go`). The entity id is kept for ever, so references from content and history stay valid. The entity's type changes to `parked_actor`, its handle is cleared, its specialization row is removed, and a `parked_actor` row records the original type, the mode, the time and who parked it.
+Deleting or deactivating a user, organization, guest, account or virtual contributor is called parking (`ActorLifecycle` in `internal/app/actor_lifecycle.go`). The entity id is kept for ever, so references from content and history stay valid. The entity's type changes to `parked_actor`, its handle is cleared, its specialization row is removed, and a `parked_actor` row records the original type, the mode, the time and who parked it. Parking a user or an organization parks the account it owns in the same transaction.
 
 | Mode | Available for | Effect | Reversible |
 |---|---|---|---|
-| `SCRUB` | user, organization, guest | Personal data is erased. | No |
-| `KEPT` | user, organization | The specialization row is saved in `parked_actor.retained`. | Yes |
+| `SCRUB` | user, organization | Personal data is erased. | No |
+| `KEPT` | user, guest, organization, account, virtual contributor | The specialization row is saved in `parked_actor.retained`. | Not yet (see below) |
 
-Both modes remove the actor's credentials, API keys and the credentials others hold on it, and end its sessions. A parked actor is left out of search, directory, member and mention listings, and its privileges are capped at `READ_META`. Its public face is "Deleted user" or "Deleted organization".
+GraphQL exposes both modes for users and organizations. Guests, accounts and virtual contributors expose `KEPT` only. `restoreActor(id)` still answers `RESTORE_NOT_AVAILABLE`.
 
-`SCRUB` also resets the profile to that face, removes profile links, attributes and labels, clears message bodies the actor sent, clears email, answers and message on its membership requests, removes its notifications, and nulls the declared personal keys in audit entries about it.
+Both modes remove the actor's credentials, API keys and the credentials others hold on it, and end its sessions. A parked actor is left out of search, directory, member and mention listings, and its privileges are capped at `READ_META`. Its public face is "Deleted user", "Deleted organization", "Deleted account" or "Deleted virtual contributor". Open invitations and applications of the parked actor leave their actionable states through the declared transitions.
+
+`SCRUB` also resets the profile to that face, removes profile links, attributes, labels, gallery items and file rows (with their document-editing tokens; the stored bytes stay), clears message bodies the actor sent, clears email, answers and message on its membership requests, removes its notifications, and nulls the declared personal keys in audit entries about it.
 
 Authority:
 
-- `parkActor(id, SCRUB)` needs `PARK_ACTOR_SCRUB` on the actor. The seeded rules give it to a user for itself, to an organization's owner, to a guest for itself, and to the platform role `users-admin`. A user parking itself needs a fresh sign-in.
-- `parkActor(id, KEPT)` and `restoreActor(id)` need `PLATFORM_USERS_ADMIN` on the platform.
+- A live user or organization is scrubbed by whoever holds `PARK_ACTOR_SCRUB` on it. The rules give it to the user for itself, to an organization's owner, and to the platform role `users-admin`. A user deleting their own account must choose `SCRUB` and needs a fresh sign-in.
+- Parking another user or an organization in `KEPT` mode requires `PLATFORM_USERS_ADMIN` on the platform.
+- A live guest is parked by whoever holds `PARK_ACTOR_SCRUB` on it. A live account or virtual contributor is parked by whoever holds `DELETE` on it.
+- Changing an actor that is already parked needs the platform privilege declared for its original type: `PLATFORM_USERS_ADMIN` for users, guests and organizations, `PLATFORM_CONTENT_FULL_ACCESS` for accounts and virtual contributors. The same holds for `restoreActor(id)` once it is available.
 
-Parking is refused while a blocker exists. `deletePreflight(id)` returns the same decision in advance, with counts and samples per blocker (`internal/app/delete_preflight.go`). The query serves every deletable node, so the blocker kinds in `delete_blocker_kind` cover spaces too:
+Parking is refused with `ACCOUNT_DELETION_BLOCKED` while a blocker exists. `deletePreflight(id)` returns the same decision in advance, with counts and samples per blocker (`internal/app/delete_preflight.go`). It can be stricter than `parkActor` for a guest, who may hold the self-parking privilege without `READ`: `parkActor` treats that privilege as enough to read the guest for the check, the preview does not. The query serves every deletable node, so the blocker kinds in `delete_blocker_kind` cover spaces too:
 
 | Blocker | Applies to | Meaning |
 |---|---|---|
@@ -300,9 +328,9 @@ Parking is refused while a blocker exists. `deletePreflight(id)` returns the sam
 
 Restoring recreates the specialization row and the handle from the retained snapshot. It does not bring back roles or memberships; the actor has to join again.
 
-The identity provider is updated after the commit through the outbox: `SCRUB` deletes the provider identity, `KEPT` deactivates it, restore reactivates it (`ActorLifecycleConsumer`). In the other direction, an identity that is deactivated or reactivated at the provider parks or restores the actor.
+The identity provider is updated after the commit through the outbox: parking an actor from GraphQL deletes the provider identity and its browser sessions and consent grants (`ActorLifecycleConsumer`). Restoring the actor in the service recreates its rows but cannot bring a deleted identity back, so no reactivation is queued for it; reactivation happens only for an identity that still exists, as after a park that came from the provider. In the other direction, an identity that is deactivated at the provider parks the actor as `KEPT` and keeps the identity, inactive and still bound; its sessions and device grants are revoked in the same transaction. A later reactivation at the provider restores nothing. Signing up again with the same email waits until the provider has processed the deletion command.
 
-Virtual contributors and service actors do not park (`options.parking = "not_supported"`). An agent has its own states in `lifecycle_transition` (kind `agent`): `initializing`, `ready`, `failed`, `disabled`, with the events `enable`, `disable` and `reingest` under `UPDATE`.
+Virtual contributors are parked like other actors, and a space deletion parks the virtual contributors that use the space as their knowledge source (see [Deletion](spaces-and-content.md#deletion)). Service actors do not park. An agent has its own states in `lifecycle_transition` (kind `agent`): `initializing`, `ready`, `failed`, `disabled`, with the events `enable`, `disable` and `reingest` under `UPDATE`.
 
 ## Platform roles and administration
 
@@ -361,9 +389,9 @@ Administrative and identity operations append rows to `audit_entry` (`internal/d
 | Column | Content |
 |---|---|
 | `category`, `action` | What happened. Categories are declared in `db/seed/attributes/audit_category.tsv`. |
-| `initiator_id` | The requester of the bound acting pair. |
+| `initiator_id` | The requester of the bound acting pair, unless the writer credits another actor (`audit.Write.Initiator`): the acceptance of an audited organization invitation is credited to the offerer. |
 | `effective_actor_id` | The effective actor of the bound acting pair. |
-| `initiator_role` | `self`, `system`, `service` or `platform_admin`. |
+| `initiator_role` | `self`, `system`, `service`, `platform_admin`, or `platform_<role>` (for example `platform_support`, `platform_users_admin`): the owning platform role that authorised the action, from `audit.Repository.AuthorisingRole`. Empty when the action is on oneself or no owning role is held. |
 | `subject_id` | The entity the entry is about. |
 | `outcome` | For example `requested`, `completed`, `committed`, `failed`, `created`, `linked`, `refused`. |
 | `correlation_id` | Links the outcome of a multi-step operation to its request entry. |
@@ -374,12 +402,15 @@ Categories used by the features on this page:
 | Category | Written by |
 |---|---|
 | `identity_provisioning` | User creation or identity binding at registration |
-| `space`, `organization_administration`, `platform_role_assignment` | Role changes on a space, on an organization or account, and on the platform |
+| `space`, `organization_administration`, `platform_role_assignment` | Role changes on a space, on an organization or account, and on the platform; a platform change refused by an assignment rule writes one `refused` entry with `payload.rejectedRule` |
+| `organization_administration` | Platform Support's membership actions on an organization's actor and e-mail requests (below) |
 | `actor_parked`, `actor_restored` | Parking and restoring an actor |
-| `platform_resource` | Promotion changes, resource transfers, pack and hub deletion by a platform operator |
+| `platform_resource` | Promotion changes, resource transfers, pack and hub deletion by a platform operator; `delete_form_response` / `resource_deleted` when a holder of `content-full-access` or `support` deletes another's form response |
 | `platform_operations` | `ops` commands and reindex requests |
 | `email_change`, `password_change`, `authentication` | Identity operations |
 | `mcp_api_key` | API key minting and revocation |
+
+Membership entries on an organization are named `<verb>_<request kind>` and carry the request id as `correlation_id`, outcome `committed`, and a payload of ids and role names only (`resource`, `request`, `kind`, `roles`, and for an answer `event` and `state`). An invitation sent under Platform Support writes `send_<kind>` (for example `send_membership_invitation`); an answer given under Platform Support writes the answered event in lower case (`cancel_membership_invitation`, `approve_membership_application`, `reject_membership_application`, …). An acceptance of an invitation whose first correlated entry exists writes `accept_<kind>` credited to that entry's initiator and role, while `effective_actor_id` stays the accepting actor; it writes nothing when that initiator was deleted. An organization e-mail invitation sent, resent or revoked under Platform Support writes `send_platform_invitation`, `resend_platform_invitation` or `cancel_platform_invitation`. The request ID links those entries, and neither the payload nor the subject exposes the recipient's address. Claiming an invitation with an audited send links its attribution to the new addressed request so acceptance credits the original offerer. Space requests and actions by organization admins without an owning platform role write no membership entry.
 
 Operations that also call the identity provider write two entries: one with outcome `requested` before the call, and one with the final outcome that carries the first entry's id as `correlation_id`.
 

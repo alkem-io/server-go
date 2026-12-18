@@ -54,7 +54,7 @@ Membership of a `direct` or `group` room is a `credential` row: actor, room, and
 |---|---|---|
 | Members | exactly two | creator plus 1 to 99 invitees (100 at most) |
 | Roles at creation | both `admin` | creator `admin`, invitees `member` |
-| Name, topic, avatar | none; clients show the other party | optional; a name is 3 to 128 characters |
+| Name, topic, avatar | none; clients show the other party | each optional; a name is 3 to 128 characters |
 | Second room for the same pair | refused | not applicable |
 
 Creation requires `CREATE` on the `messaging` entity, and every invitee must be an actor on which the creator holds `CREATE_MESSAGE`. That second check is the recipient's own contact rule, so an actor who does not accept messages from the creator cannot be put in a conversation by them. A creator may act on behalf of another actor (`onBehalfOf`) when a delegation allows it.
@@ -103,6 +103,8 @@ A room's name, topic and avatar are its entity profile: `profile.display_name`, 
 
 - A content room is created with the name of the content it belongs to.
 - A group conversation gets its name, topic and avatar from `createRoom`, and later from `PUT …/state/m.room.name` and `PUT …/state/m.room.avatar`.
+- A group's name, topic and avatar are independent: a group can be created with a topic or an avatar and no name, and an avatar can be set on a group that has no name.
+- An empty name (`{"name":""}`, or only spaces) clears a group's name and keeps its topic and avatar. Clients then name the group after its members again, from the room heroes: sync sends the room summary (`m.heroes`, the other members, and the member counts), so each member sees the group named after the members other than themselves. Clearing a group that has no name succeeds and changes nothing.
 - A direct conversation has no profile fields. Clients name it after the other party, which sync supplies as room heroes and in the `m.direct` account data.
 
 An avatar is an uploaded media item. Setting it re-points the upload's `link` row to the room with the role `mxc_avatar`, and superseded avatar links are removed in the same write.
@@ -151,14 +153,14 @@ All sends go through `NativeMessageService` (`internal/app/native_message_write.
 1. The caller must be an authenticated actor with a verified message identity (a Matrix device, or a trusted server-side sender). Anonymous actors cannot write.
 2. The client transaction ID is required. It yields the row's `dedupe_key`, and a hash of the request is stored beside it; a retry with the same request returns the original event ID, and the same transaction ID with a different request is refused.
 3. Admission, insert, room summary update and any outbox rows (notifications, activity) commit together.
-4. The stored event, rendered as a client would receive it, may not exceed 65,536 bytes; a larger event rolls the write back (`M_TOO_LARGE`).
+4. The stored event, rendered as a client would receive it, may not exceed 65,536 bytes; a larger event rolls the write back (`M_TOO_LARGE`). In comment rooms, user-authored text, captions, replies and edits also have a 2,000-character limit (`M_INVALID_PARAM`). This uses the composer's UTF-16 count and counts each mention by its displayed label.
 5. An insert trigger issues `pg_notify('native_stream', room)` so waiting syncs wake on commit.
 
 ### Replies, threads and edits
 
 - A reply names its target in `relation_id` with relation kind `reply`. The target must be an unredacted `text` or `media` message in the same room.
 - A threaded reply also sets `reply_root_id`. The root must be a top-level `text` or `media` message of the same room; a composite foreign key keeps a root and its replies in one room.
-- An edit is a `replace` record pointing at the original. Only the sender can edit, only `text` messages can be edited, and a redacted message cannot be edited. Readers receive the original event with the latest replacement bundled.
+- An edit is a `replace` record pointing at the original. Only the sender can edit, only `text` messages can be edited, and a redacted message cannot be edited. Single-event reads (`/context`, `/event`) bundle the newest unredacted replacement in `unsigned.m.relations.m.replace`; timelines (`/sync`, `/messages`) carry every edit as its own event. An edit whose new body is blank after trimming is refused (`M_INVALID_PARAM`).
 
 ### Reactions
 
@@ -170,7 +172,9 @@ A `redaction` record points at its target. An insert trigger then strips the pay
 
 ### Mentions
 
-`text`, `media` and `replace` payloads may declare mentions: a list of actor UUIDs and a room-wide flag. The kinds of actor that can be mentioned are set by `matrix.mentionable_actor_kinds` in `alkemio.yml`. The GraphQL query `mentionCandidates(room, prefix, …)` returns the actors eligible to read a room, filtered by name prefix, for a client's autocomplete.
+`text`, `media` and `replace` payloads may declare mentions: a list of actor UUIDs and a room-wide flag. The kinds of actor that can be mentioned are set by `matrix.mentionable_actor_kinds` in `alkemio.yml`. The GraphQL query `mentionCandidates(room, prefix, …)` returns the actors eligible to read a room, filtered by name prefix, for a client's autocomplete. For a space's comment room, the nearest private space in its ancestry further limits suggestions to its current members. Open space trees and rooms outside spaces use the room-read scope.
+
+Mentioning someone in a group chat follows the usual unread-chat digest. It sends no separate mention email, inbox notice or push.
 
 ## Attachments
 
@@ -250,7 +254,7 @@ Target clients:
 |---|---|---|
 | Element Web | OAuth 2.0 bearer token (Matrix native OIDC) | classic or sliding |
 | Element X | OAuth 2.0 bearer token (Matrix native OIDC) | sliding |
-| Element Classic (Android) | `m.login.sso` then `m.login.token`, yielding the same kind of bearer token | classic |
+| Element Classic (Web, Desktop, iOS, Android) | `m.login.sso` then `m.login.token`, yielding the same kind of bearer token | classic |
 | Platform web client | the platform session cookie | classic, scoped to conversations |
 
 The clients are used unmodified. The platform web client runs a stock Matrix SDK against the same routes.
@@ -276,7 +280,7 @@ All paths are under `/_matrix/client` unless shown otherwise. Legacy `r0` paths 
 | Area | Endpoints |
 |---|---|
 | Discovery (no authentication) | `GET /.well-known/matrix/client`, `GET /versions`, `GET /v1/auth_metadata` (and its `unstable/org.matrix.msc2965` alias); `POST /v3/register` answers `M_FORBIDDEN` and any other method `M_UNRECOGNIZED` |
-| Login | `GET`/`POST /v3/login`, `GET /v3/login/sso/redirect`, `GET /v3/login/sso/callback`, `POST /v3/logout` |
+| Login | `GET`/`POST /v3/login`, `GET`/`POST /v3/login/sso/redirect`, `GET /v3/login/sso/callback`, `POST /v3/logout` |
 | Session | `GET /v3/account/whoami`, `GET /v3/capabilities`, `GET /v3/account/3pid` (always empty), `GET /v3/devices`, `GET /v3/pushers`, `GET /v3/pushrules/`, `GET /v3/thirdparty/protocols` |
 | Sync | `GET /v3/sync`, `POST /unstable/org.matrix.simplified_msc3575/sync`, `POST /v3/user/{userId}/filter`, `GET /v3/user/{userId}/filter/{filterId}` |
 | Timeline reads | `GET /v3/rooms/{roomId}/messages`, `…/event/{eventId}`, `…/context/{eventId}`, `GET /v1/rooms/{roomId}/relations/{eventId}[/{relType}[/{eventType}]]`, `GET /v1/rooms/{roomId}/threads` |
@@ -288,14 +292,15 @@ All paths are under `/_matrix/client` unless shown otherwise. Legacy `r0` paths 
 | Account data | `GET`/`PUT /v3/user/{userId}/account_data/{type}`, `GET /v3/user/{userId}/rooms/{roomId}/account_data/m.fully_read`, `GET`/`PUT`/`DELETE /v3/user/{userId}/rooms/{roomId}/tags[/{tag}]` |
 | Profiles and directory | `GET /v3/profile/{userId}`, `POST /v3/user_directory/search` |
 | Presence | `PUT /v3/presence/{userId}/status` |
-| Device keys | `POST /v3/keys/upload`, `POST /v3/keys/query`; `GET /v3/room_keys/version` answers `M_NOT_FOUND` |
+| Device keys | `POST /v3/keys/upload`, `POST /v3/keys/query`, `POST /v3/keys/claim`, `POST /v3/keys/device_signing/upload`, `POST /v3/keys/signatures/upload`; `GET /v3/room_keys/version` answers `M_NOT_FOUND` |
 | Media | `POST /_matrix/media/v3/upload`, `GET /v1/media/download/{server}/{id}[/{name}]`, `GET /v1/media/thumbnail/{server}/{id}`, `GET /v1/media/config` |
 | Calls (only when configured) | `GET /v3/voip/turnServer`, `GET /unstable/org.matrix.msc4143/rtc/transports`, `POST /v3/user/{userId}/openid/request_token`, call-member state and delayed-event routes, `GET /_matrix/federation/v1/openid/userinfo` |
 
 Notes on behaviour that differs from a homeserver:
 
 - `createRoom` only creates private conversations. It accepts `is_direct`, `invite`, `name`, `topic`, the matching private preset, and an initial avatar. Third-party invites, public visibility, federation and encryption are refused.
-- Rooms are not end-to-end encrypted. Discovery sets `io.element.e2ee.force_disable`, and an `m.room.encryption` initial state is refused. Device public keys can be uploaded and queried; there is no key backup.
+- Rooms are not end-to-end encrypted. Discovery sets `io.element.e2ee.default` to `false`, so Element Web, Element Desktop and Element Classic create rooms unencrypted. An `m.room.encryption` initial state or state event is refused; Element X ignores the discovery setting and always creates direct chats encrypted, so it gets this refusal and new direct chats start on the web. Device public keys can be uploaded and queried; one-time keys are not stored, so `keys/claim` returns none, and there is no key backup.
+- Element sets up cross-signing for every new device and stops at device setup until the upload succeeds. `keys/device_signing/upload` therefore answers `{}` with no user-interactive authentication step and stores nothing, and `keys/query` returns no master, self-signing or user-signing keys. `keys/signatures/upload` adds the signatures the calling device publishes for its own device keys to the stored keys, so `keys/query` returns them (Element X counts its device as verified only then). The signed object must equal the stored device keys apart from its signatures; otherwise that key is reported in `failures` and the stored keys stay unchanged. Every other entry is ignored, and the server does not verify a signature. Element Web then fails to create a key backup and shows "Unable to set up keys"; Cancel continues to the room list. Each device has its own cross-signing identity, so a user's devices show one another as unverified.
 - Room state is read-only except for the conversation name, avatar and power levels listed above. Name, topic, avatar, hierarchy edges, membership and power levels are otherwise computed from platform data.
 - Request bodies are decoded strictly: unknown fields are rejected, and bodies are limited to `MATRIX_MAX_REQUEST_BYTES`.
 - Errors use the Matrix envelope (`errcode`, `error`, and `retry_after_ms` with a `Retry-After` header when the condition is temporary).
@@ -308,16 +313,16 @@ A request is admitted through exactly one of three paths (`internal/adapter/matr
 
 | Path | Credential | Conditions |
 |---|---|---|
-| Platform session | the platform session cookie | header `X-Alkemio-Client: web`; header `X-Alkemio-Client-Instance` with a canonical UUID; `Origin`, when present, equal to the platform origin |
+| Platform session | the platform session cookie | exactly one header `X-Alkemio-Client: web`; `Origin`, when present, equal to the platform origin |
 | Bearer | `Authorization: Bearer <token>` or `access_token` query parameter | the token is introspected at the OAuth provider on every request, and the device grant it belongs to must be live |
-| Anonymous peek | no session cookie and no token, with the same two `X-Alkemio-*` headers | read-only routes only |
+| Anonymous peek | no session cookie and no token, with the same `X-Alkemio-Client: web` header | read-only routes only |
 
 Rules that apply across the paths:
 
 - A valid platform session takes precedence; a bearer token is considered only when no valid session is present.
 - A presented but invalid session, a session awaiting its second factor, or an unknown token is refused with `M_UNKNOWN_TOKEN`. It is never downgraded to anonymous.
 - If session or token verification cannot be performed, the answer is a retryable `503`, not a denial and not an admission.
-- On the session path, all tabs of one platform session share one device ID. Each tab identifies itself with its instance UUID; the number of concurrently admitted instances per session is capped, idle instances are reclaimed, and `DELETE /api/auth/matrix/instance` releases one explicitly.
+- On the session path, all tabs of one platform session share one device ID, derived from the session. Web clients still send `X-Alkemio-Client-Instance`; the server neither reads, counts nor stores it, and it stays in the CORS allowed headers so their preflight passes. `DELETE /api/auth/matrix/instance` answers `204` for the platform origin (`403` for any other) and does nothing else; it remains until the web client stops calling it when a tab closes.
 - On the bearer path, the token must belong to a declared OAuth client and to one device grant. Each (actor, device) pair holds one grant with a declared lifecycle; `POST /v3/logout` revokes it.
 - Media requests must carry credentials in the `Authorization` header; an `access_token` query parameter is refused there, because the query string is forwarded to the file service.
 - Cross-origin rules differ by path: session requests allow only the platform origin with credentials; bearer requests allow any origin without credentials.
@@ -330,7 +335,7 @@ After admission, every handler authorizes its own read or write against current 
 
 Stock clients sign in against the platform's OAuth 2.0 provider. `GET /_matrix/client/v1/auth_metadata` republishes the provider's metadata after verifying the issuer and the capabilities the Matrix SDK requires, and adds the core service's own client registration endpoint (`POST /api/oidc/register`).
 
-Element Classic does not speak OAuth natively, so `/_matrix/client/v3/login` offers `m.login.sso` and `m.login.token`: the SSO redirect runs an authorization-code flow with PKCE on the client's behalf and hands the app a short-lived login token, which the app exchanges for the bearer token. The device ID travels in the requested scope. This path is mounted only when the corresponding OAuth client is declared.
+Element Classic does not speak OAuth natively, so `/_matrix/client/v3/login` offers `m.login.sso` and `m.login.token`: the SSO redirect runs an authorization-code flow with PKCE on the client's behalf through the one declared `element-classic-android` OAuth client and hands the app a login token, which the app exchanges for the bearer token. The client's `redirectUrl` is taken as given (one absolute URL; Element Classic Android `element://connect`, iOS `element://connect?transaction_id=…`, Desktop `element://vector/webapp/?element-desktop-ssoid=…`, Web its own page); the token is appended with the client's query and fragment kept. Before the token is handed over, a sign-in consent screen names the destination (its host for an https address, otherwise scheme, host and path); Cancel stops the sign-in. The token is signed by core, valid for one minute and usable once. The device ID travels in the requested scope; a requested `device_id` is answered with the assigned one. This path is mounted only when that client is declared.
 
 The platform web client needs none of this. The GraphQL field `viewer.matrix` gives it its Matrix user ID, the base URL to use and the session expiry, and `GET /v3/account/whoami` returns its device ID.
 

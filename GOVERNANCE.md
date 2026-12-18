@@ -15,14 +15,21 @@ CI runs on every pull request and on pushes to `develop` and `main`. It runs the
 | `drift` | `make drift-checks`: generated code is current |
 | `schema` | `scripts/schema-check.sh`: the schema loads and the guard checks pass |
 | `lint` | Full build, `go vet` and golangci-lint over the whole module |
-| `test` | The test suite with the race detector, in parallel shards with live services |
+| `test` | The test suite with the race detector, in parallel shards with live services. Every run runs every shard, and they run again nightly on `develop` |
 | `coverage` | The coverage ratchet against `coverage.baseline` |
 | `vips` | `make vips-check`: the libvips-tagged code |
 | `govulncheck` | Vulnerability scan of the builds |
+| `ci-ok` | One result for the run: it fails when any job failed or was cancelled |
 
-`lint`, `test` and `vips` start only after `gates`, `schema` and `drift` pass. Draft pull requests skip them.
+`lint`, `test` and `vips` start together with `gates`, `schema` and `drift`, not after them. `ci-ok` is green only
+when every job passes; once it is a required check, a pull request with a red job cannot merge. Draft pull requests
+skip `lint`, `test` and `vips`.
 The `sonarqube` and `trivy` jobs are advisory. A pull request that changes `Dockerfile`, `.dockerignore`,
 `go.mod` or `go.sum` also builds the images.
+
+A pull request that changes the authorization rules under `db/seed/rules/` or the native extension under
+`integration/authz/native/` also needs the maintainer's approval of its head commit: the `authz-approval`
+workflow fails until then. Propose such a change as an issue first; see rule 5 in [AGENTS.md](AGENTS.md).
 
 Run the same checks locally before you push:
 
@@ -42,12 +49,12 @@ See [Code generators](docs/development.md#code-generators).
 
 ## Schema and migrations
 
-- `db/schema.sql` and the row files under `db/seed/` are the source of the schema. `make gen-migration` writes
-  the single migration in `migrations/` from them.
-- Do not edit the files in `migrations/`. `make migrate-create`, `make migrate-down` and `make migrate-down-all`
-  are refused.
-- `make schema-check` loads the schema into a throwaway PostgreSQL, compares every seeded table with its row
-  file and runs the assertions in `db/guard-checks.sql`.
+- `db/schema.sql` and `db/seed/` describe the resulting schema and declarations. `make gen-migration` refreshes
+  their generated seed and bootstrap catalogue.
+- Add numbered up migrations for schema and declaration changes. The released-migrations gate protects
+  released files. The runner commits each version's SQL, fingerprint and version row together.
+- `make schema-check` applies the migration chain to disposable PostgreSQL, compares the result with
+  `db/schema.sql` and `db/seed/`, and runs `db/guard-checks.sql`.
 
 See [Database lifecycle](docs/development.md#database-lifecycle).
 

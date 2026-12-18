@@ -5,13 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"mime/quotedprintable"
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ import (
 )
 
 func TestMatrixChatNotificationOverHTTP(t *testing.T) {
+	// Serial: starts its own service containers.
 	const source, origin = "chat.message.changed.v1", "https://platform.test"
 	pool := testkit.RegistryDatabase(t)
 	sender, senderSubject := convOtherActor(t, pool, "q6-sender", "Q6 sender")
@@ -101,7 +103,7 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 	inbox := func(actor uuid.UUID) []byte {
 		t.Helper()
 		request := httptest.NewRequestWithContext(app.WithActor(ctx, app.ActorContext{Requester: actor, Effective: actor}),
-			http.MethodPost, "/graphql", bytes.NewBufferString(`{"query":"{notifications{edges{node{type payload}}} viewer{unread{notifications}}}"}`))
+			http.MethodPost, "/graphql", bytes.NewBufferString(`{"query":"{notifications{edges{node{type messageText messageMediaKind payload}}} viewer{unread{notifications}}}"}`))
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		graph.ServeHTTP(response, request)
@@ -166,6 +168,9 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 	html, err := io.ReadAll(quotedprintable.NewReader(digest.Body))
 	require.NoError(t, err)
 	require.Contains(t, string(html), origin+"/?chat="+direct.String())
+	require.Contains(t, string(html), "https://welcome.alkem.io/email/alkemio-logo.png")
+	require.Contains(t, string(html), "<!--[if mso]>")
+	require.Contains(t, string(html), "<b>Q6 sender</b> — 1")
 	require.NotContains(t, string(html), "synthetic text")
 
 	read := stack.send(t, direct, "q6-direct-then-read", body, http.StatusOK)
@@ -232,7 +237,7 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 	intake(updates)
 	assertNoticePath(updates, space, "space_communication_updates", "/updates")
 	require.Contains(t, string(inbox(recipient)), `"type":"space_communication_updates"`)
-	require.Contains(t, string(inbox(recipient)), `"type":"mention"`)
+	require.Contains(t, string(inbox(recipient)), `"type":"mention","messageText":"synthetic text","messageMediaKind":null`)
 	require.Contains(t, string(inbox(stranger)), `"notifications":0`)
 	var mention []byte
 	require.NoError(t, pool.QueryRow(ctx, `SELECT payload FROM notification_delivery
@@ -266,11 +271,13 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 	reply := []byte(fmt.Sprintf(`{"msgtype":"m.text","body":"synthetic reply","m.relates_to":{"m.in_reply_to":{"event_id":%q}}}`, matrixclient.Event(parent)))
 	stack.send(t, updates, "q6-reply", reply, http.StatusOK)
 	intake(updates)
-	require.Contains(t, string(inbox(recipient)), `"type":"comment_reply"`)
+	require.Contains(t, string(inbox(recipient)), `"type":"comment_reply","messageText":"synthetic reply"`)
 
 	comments := peekForumRoom(t, pool, sender)
 	var post uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `SELECT parent_id FROM entity WHERE id=$1`, comments).Scan(&post))
+	stack.call(t, stack.core, http.MethodPut, "/_matrix/client/v3/user/"+url.PathEscape(stack.ids.User(recipient))+
+		"/rooms/"+url.PathEscape(stack.ids.Room(comments))+"/tags/"+app.MatrixMutedTag, "recipient", "application/json", []byte("{}"), http.StatusOK)
 	stack.send(t, comments, "q6-post-mention", body, http.StatusOK)
 	intake(comments)
 	assertNoticePath(comments, post, "mention", "")
@@ -318,6 +325,223 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 	verifyGroupChatMentions(t, ctx, pool, store, stack, graph, sender, stranger, intake, inbox)
 
 	verifyContentRoomNotifications(t, ctx, pool, store, stack, article, space, recipient, intake, inbox)
+
+	var pngBytes bytes.Buffer
+	require.NoError(t, png.Encode(&pngBytes, image.NewGray(image.Rect(0, 0, 32, 32))))
+	var captioned uuid.UUID
+	for _, file := range []struct {
+		name, mime, wireKind, mediaKind string
+		body                            string
+		filename, caption               *string
+		data                            []byte
+	}{
+		{"notice.png", "image/png", "m.image", "IMAGE", "legacy.png", nil, nil, pngBytes.Bytes()},
+		{"notice.pdf", "application/pdf", "m.file", "FILE", "notice.pdf", new("notice.pdf"), nil, []byte("%PDF-1.7\n")},
+		{"caption.png", "image/png", "m.image", "IMAGE", "A caption", new("caption.png"), new("A caption"), pngBytes.Bytes()},
+	} {
+		raw := stack.call(t, stack.file, http.MethodPost, "/_matrix/media/v3/upload?filename="+file.name,
+			"uploader", file.mime, file.data, http.StatusOK)
+		uri := mediaStackField(t, raw, "content_uri")
+		content := struct {
+			MsgType  string              `json:"msgtype"`
+			Body     string              `json:"body"`
+			URL      string              `json:"url"`
+			Filename *string             `json:"filename,omitempty"`
+			Mentions map[string][]string `json:"m.mentions"`
+		}{file.wireKind, file.body, uri, file.filename, map[string][]string{"user_ids": {stack.ids.User(recipient)}}}
+		raw, err = json.Marshal(content)
+		require.NoError(t, err)
+		event := stack.send(t, group, file.name, raw, http.StatusOK)
+		message, err := matrixclient.ParseEvent(event)
+		require.NoError(t, err)
+		intake(group)
+		// Older group-chat mentions can remain in the inbox after new ones move to the digest.
+		require.NotContains(t, string(inbox(recipient)), message.String())
+		tag, err := pool.Exec(ctx, `INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload)
+ SELECT uuidv7(),$1,o.id,t.id,jsonb_build_object('refs',jsonb_build_object('rooms',ARRAY[$2::uuid],'messages',ARRAY[$3::uuid]))
+ FROM outbox o CROSS JOIN attribute_type t
+ WHERE o.aggregate_id=$2 AND o.kind=$4 AND t.namespace='core' AND t.kind='notification' AND t.name='mention'
+ ORDER BY o.id DESC LIMIT 1`, recipient, group, message, source)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+		assertMediaNotice(t, inbox(recipient), message, file.mediaKind, file.caption)
+		if file.caption != nil {
+			captioned = message
+			require.Equal(t, event, stack.send(t, group, file.name, raw, http.StatusOK))
+			content.Filename = new("different.png")
+			changed, err := json.Marshal(content)
+			require.NoError(t, err)
+			stack.send(t, group, file.name, changed, http.StatusBadRequest)
+		}
+	}
+	// Historical replacements are read even though native Matrix edits are text-only.
+	for _, edit := range []struct {
+		body    string
+		caption *string
+	}{{"caption.png", nil}, {"Updated caption", new("Updated caption")}} {
+		_, err := pool.Exec(ctx, `INSERT INTO message(scope_id,kind_id,sender_id,origin_server_ts,payload,relation_id,relation_kind)
+ SELECT $1,id,$2,(SELECT max(origin_server_ts)+1 FROM message WHERE scope_id=$1),
+        jsonb_build_object('body',$3::text,'refs',jsonb_build_object('actors','[]'::jsonb,'subjects','[]'::jsonb)),$4,'replace'
+ FROM attribute_type WHERE namespace='native' AND kind='message' AND name='replace'`, group, sender, edit.body, captioned)
+		require.NoError(t, err)
+		assertMediaNotice(t, inbox(recipient), captioned, "IMAGE", edit.caption)
+	}
+}
+
+func TestMatrixChatMuteOverHTTP(t *testing.T) {
+	// Serial: starts its own service containers.
+	const source, origin = "chat.message.changed.v1", "https://platform.test"
+	pool := testkit.RegistryDatabase(t)
+	sender, senderSubject := convOtherActor(t, pool, "mute-sender", "Mute sender")
+	recipient, recipientSubject := convOtherActor(t, pool, "mute-recipient", "Mute recipient")
+	direct, group := convRoom(t, pool, sender, recipient, true), convRoom(t, pool, sender, recipient, false)
+	otherGroup := convRoom(t, pool, sender, recipient, false)
+	stack := newMatrixMediaStack(t, pool, matrixMediaStackPrincipals{
+		"uploader":  {Subject: senderSubject, RequesterID: sender, EffectiveID: sender, DeviceID: "MUTE-SEND"},
+		"recipient": {Subject: recipientSubject, RequesterID: recipient, EffectiveID: recipient, DeviceID: "MUTE-READ"},
+	})
+	dbSource := pgscope.New(pool)
+	store := postgres.NewStore(dbSource, config.DefaultCorePolicy())
+	registry, err := postgres.LoadRegistryDeclarations(t.Context(), dbSource, kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
+	workerActor, err := store.ServiceActor(t.Context(), "core")
+	require.NoError(t, err)
+	broker := testBroker(t, runtimeStartupNATS(t))
+	ctx, cancel := context.WithTimeout(app.WithActor(t.Context(), app.ActorContext{Requester: workerActor, Effective: workerActor}), 30*time.Second)
+	defer cancel()
+	worker := &app.NotificationConsumer{Apply: store.MaterializeNotification, Actor: workerActor, Logger: zap.NewNop(), Origin: origin}
+	consumer, err := broker.Consumer(ctx, "chat-mute-"+uuid.NewString(), []kind.Binding{{Kind: source}}, worker, store, []time.Duration{time.Second})
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { done <- consumer.Run(ctx) }()
+	defer func() {
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	}()
+	intake := func(room uuid.UUID) {
+		t.Helper()
+		_, err := store.PublishBatch(ctx, 100, broker.Publish)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			var pending int
+			err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind=$1 AND aggregate_id=$2
+				AND NOT notification_intake_complete`, source, room).Scan(&pending)
+			return err == nil && pending == 0
+		}, 5*time.Second, 20*time.Millisecond)
+	}
+	tag := func(room uuid.UUID, name, method string, body []byte) {
+		t.Helper()
+		stack.call(t, stack.core, method, "/_matrix/client/v3/user/"+url.PathEscape(stack.ids.User(recipient))+
+			"/rooms/"+url.PathEscape(stack.ids.Room(room))+"/tags/"+name, "recipient", "application/json", body, http.StatusOK)
+	}
+	settle := func(actor uuid.UUID) {
+		t.Helper()
+		_, err := pool.Exec(ctx, `UPDATE entity_actor_attribute a SET value=jsonb_set(a.value,'{quiet_until}',to_jsonb(now() - interval '1 second'))
+			FROM attribute_type t WHERE t.id=a.attribute_type_id AND t.name='notification_debounce' AND a.actor_id=$1`, actor)
+		require.NoError(t, err)
+		worked := true
+		for worked {
+			worked, err = store.MaterializeDueNotification(ctx, origin)
+			require.NoError(t, err)
+		}
+	}
+	deliveries := func(actor uuid.UUID, purpose, channel string) (int, string) {
+		t.Helper()
+		var count int
+		var path string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*)::int,COALESCE((array_agg(payload->>'url' ORDER BY outbox_id DESC))[1],'')
+			FROM notification_delivery WHERE recipient_id=$1 AND purpose=$2 AND channel=$3`,
+			actor, "user_conversation_message_"+purpose, channel).Scan(&count, &path))
+		return count, path
+	}
+	_, err = pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
+		SELECT $1,id,false,true,true FROM attribute_type WHERE namespace='core' AND name='user_conversation_message_direct'`, recipient)
+	require.NoError(t, err)
+	plain := []byte(`{"msgtype":"m.text","body":"synthetic text"}`)
+
+	stack.send(t, otherGroup, "mute-control", plain, http.StatusOK)
+	intake(otherGroup)
+	settle(recipient)
+	pushes, path := deliveries(recipient, "group", "push")
+	require.Equal(t, 1, pushes, "an unmuted group alerts")
+	require.Equal(t, "/?chat="+otherGroup.String(), path)
+
+	tag(group, "io.alkemio.muted", http.MethodPut, []byte("{}"))
+	stack.send(t, group, "mute-muted-only", plain, http.StatusOK)
+	intake(group)
+	settle(recipient)
+	count, _ := deliveries(recipient, "group", "push")
+	require.Equal(t, pushes, count, "a message in a muted room starts no digest, even with another group unread")
+
+	stack.send(t, otherGroup, "mute-both-unmuted", plain, http.StatusOK)
+	stack.send(t, group, "mute-both-muted", plain, http.StatusOK)
+	intake(otherGroup)
+	intake(group)
+	settle(recipient)
+	count, path = deliveries(recipient, "group", "push")
+	require.Equal(t, pushes+1, count)
+	require.Equal(t, "/?chat="+otherGroup.String(), path, "the digest names only the unmuted room")
+
+	before, _ := deliveries(sender, "group", "push")
+	stack.call(t, stack.core, http.MethodPut, "/_matrix/client/v3/rooms/"+url.PathEscape(stack.ids.Room(group))+"/send/m.room.message/mute-own",
+		"recipient", "application/json", plain, http.StatusOK)
+	intake(group)
+	settle(sender)
+	count, path = deliveries(sender, "group", "push")
+	require.Equal(t, before+1, count, "the recipient's mute does not silence the sender")
+	require.Equal(t, "/?chat="+group.String(), path)
+
+	directPushes, _ := deliveries(recipient, "direct", "push")
+	directEmails, _ := deliveries(recipient, "direct", "email")
+	stack.send(t, direct, "mute-direct-pending", plain, http.StatusOK)
+	intake(direct)
+	tag(direct, "io.alkemio.muted", http.MethodPut, []byte("{}"))
+	stack.send(t, direct, "mute-direct-after", plain, http.StatusOK)
+	intake(direct)
+	settle(recipient)
+	count, _ = deliveries(recipient, "direct", "push")
+	require.Equal(t, directPushes, count, "a digest pending before the mute is not delivered")
+	count, _ = deliveries(recipient, "direct", "email")
+	require.Equal(t, directEmails, count, "a muted direct room sends no email digest")
+
+	tag(direct, "io.alkemio.muted", http.MethodDelete, nil)
+	tag(direct, "m.favourite", http.MethodPut, []byte("{}"))
+	stack.send(t, direct, "mute-direct-unmuted", plain, http.StatusOK)
+	intake(direct)
+	settle(recipient)
+	count, path = deliveries(recipient, "direct", "push")
+	require.Equal(t, directPushes+1, count, "unmuting a pinned room restores its alerts")
+	require.Equal(t, "/?chat="+direct.String(), path)
+}
+
+func assertMediaNotice(t *testing.T, data []byte, message uuid.UUID, mediaKind string, caption *string) {
+	t.Helper()
+	var reply struct {
+		Data struct {
+			Notifications struct {
+				Edges []struct {
+					Node struct {
+						MessageText      *string
+						MessageMediaKind string
+						Payload          struct {
+							Refs struct{ Messages []uuid.UUID }
+						}
+					}
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(data, &reply))
+	for _, edge := range reply.Data.Notifications.Edges {
+		node := edge.Node
+		if refs := node.Payload.Refs.Messages; len(refs) > 0 && refs[0] == message {
+			require.Equal(t, mediaKind, node.MessageMediaKind)
+			require.Equal(t, caption, node.MessageText)
+			return
+		}
+	}
+	t.Fatal("media notification missing")
 }
 
 func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Pool, store *postgres.Store,
@@ -381,28 +605,21 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	id := outboxID()
 	_, err = store.MaterializeNotification(ctx, id, origin)
 	require.NoError(t, err)
-	notice := mentioned.String() + " mention "
-	partial := mixed.String() + " mention "
-	expected := map[string]string{notice + "email": "", notice + "push": "Q6 sender mentioned you", partial + "push": "Q6 sender mentioned you"}
-	require.Equal(t, expected, deliveries(id), "only admitted mentioned peers receive their immediate channels once")
-	var path string
-	require.NoError(t, pool.QueryRow(ctx, `SELECT payload->>'url' FROM notification_delivery
-		WHERE outbox_id=$1 AND recipient_id=$2 AND purpose='mention' AND channel='push'`, id, mentioned).Scan(&path))
-	require.Equal(t, "/?chat="+room.String(), path)
-	for _, actor := range []uuid.UUID{mentioned, mixed} {
-		read := string(inbox(actor))
-		require.Equal(t, 1, strings.Count(read, `"type":"mention"`))
-		require.Contains(t, read, `"rooms":["`+room.String()+`"]`)
+	require.Empty(t, deliveries(id), "a group-chat mention schedules a regular digest")
+	for _, actor := range members {
+		require.NotContains(t, string(inbox(actor)), `"type":"mention"`)
 	}
 	require.NotContains(t, string(inbox(sender)), `"type":"mention"`)
 	require.Contains(t, string(inbox(stranger)), `"notifications":0`)
 
-	fire(3)
-	expected[mixed.String()+" "+purpose+" email"] = ""
-	expected[other.String()+" "+purpose+" email"] = ""
-	expected[other.String()+" "+purpose+" push"] = "1 new message"
-	require.Equal(t, expected, deliveries(id), "digest email reaches the peer with mention email off and the unmentioned peer")
-	assertDigestPreview(t, ctx, pool, graph, sender, room, id, purpose, []uuid.UUID{mixed, other}, []uuid.UUID{other})
+	fire(2 * len(members))
+	expected := make(map[string]string, 2*len(members))
+	for _, member := range members {
+		expected[member.String()+" "+purpose+" email"] = ""
+		expected[member.String()+" "+purpose+" push"] = "1 new message"
+	}
+	require.Equal(t, expected, deliveries(id), "each member receives the normal digest in their enabled channels")
+	assertDigestPreview(t, ctx, pool, graph, sender, room, id, purpose, members, members)
 
 	stack.send(t, room, "q6-group-after-mention", []byte(`{"msgtype":"m.text","body":"ordinary group message"}`), http.StatusOK)
 	intake(room)
@@ -410,9 +627,9 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	fire(6)
 	counts := deliveries(id)
 	require.Len(t, counts, 6)
-	require.Equal(t, "1 new message", counts[mentioned.String()+" "+purpose+" push"])
-	require.Equal(t, "1 new message", counts[mixed.String()+" "+purpose+" push"])
-	require.Equal(t, "2 new messages", counts[other.String()+" "+purpose+" push"])
+	for _, member := range members {
+		require.Equal(t, "2 new messages", counts[member.String()+" "+purpose+" push"])
+	}
 
 	stack.redact(t, room, event, "q6-remove-group-mention")
 	intake(room)

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Source gates: SQL object growth, kernel loops, query-plan exceptions.
+"""Source gates: migration history, SQL object growth, kernel loops, query-plan exceptions, direct evaluator calls.
 
-usage: gates.py [all|sql-objects|kernel-loops|sql-plan-baseline] ...   (exit 1 on any FAIL)
+usage: gates.py [all|released-migrations|sql-objects|kernel-loops|sql-plan-baseline|authz-single-path] ...
 Each gate prints 'PASS <gate>' or one 'FAIL <gate>: …' line per violation. Inputs and their provenance are
 described in gatelib.py.
 """
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -307,8 +308,148 @@ def gate_sql_plan_baseline(ctx):
             for line in sorted(after_rows - allowed)]
 
 
-GATES = {'sql-objects': gate_sql_objects, 'kernel-loops': gate_kernel_loops,
-         'sql-plan-baseline': gate_sql_plan_baseline}
+# Only the files listed here reach the authorization evaluator; everything else asks the guard (AGENTS.md rule 5).
+AUTHZ_SINGLE_PATH = 'tools/gates/authz-single-path.tsv'
+# The SQL entry points count in any file type, Go strings included (sqlc output and the scope package hold their SQL
+# there); the Go entry point counts in Go code only.
+EVALUATOR_SQL = re.compile(r'\b(?:authz_evaluate|authz_evaluate_bound|authz_subtree_batch|authz_holders'
+                           r'|authz_file_access|matrix_media_access|authz_native_check)\s*\(', re.I)
+EVALUATOR_GO = re.compile(r'\.Decide\s*\(')
+SQL_COMMENT = re.compile(r'--[^\n]*|/\*.*?(?:\*/|\Z)', re.S)
+GO_LITERAL = re.compile(r'//[^\n]*|/\*.*?(?:\*/|\Z)|`[^`]*`?|"(?:\\.|[^"\\\n])*"?|\'(?:\\.|[^\'\\\n])*\'?', re.S)
+
+
+def go_blanked(text):
+    """Two copies of Go source with every character but a newline blanked: (comments, comments and literals)."""
+    comments, literals = [], []
+    last = 0
+    for m in GO_LITERAL.finditer(text):
+        blank = re.sub(r'[^\n]', ' ', m.group())
+        comments += [text[last:m.start()], blank if m.group()[0] == '/' else m.group()]
+        literals += [text[last:m.start()], blank]
+        last = m.end()
+    return ''.join(comments + [text[last:]]), ''.join(literals + [text[last:]])
+
+
+def evaluator_calls():
+    """Find evaluator calls in the tracked snapshot, apart from tests and Markdown."""
+    where = ['--cached'] if g.INDEX else []
+    r = subprocess.run(['git', '-C', str(g.ROOT), 'grep', '-l', '-z', '-I', '-i', '-F', '-e', 'authz_',
+                        '-e', 'matrix_media_access', '-e', '.Decide', *where], capture_output=True, env=g.GIT_ENV)
+    if r.returncode not in (0, 1):
+        raise g.GateError(f"git grep: {r.stderr.decode('utf-8', 'surrogateescape').strip()}")
+    calls = []
+    for path in filter(None, r.stdout.decode('utf-8', 'surrogateescape').split('\0')):
+        name = path.rsplit('/', 1)[-1]
+        if name.endswith(('_test.go', '.md')) or (name.startswith('test_') and name.endswith('.py')):
+            continue
+        text = g.head_text(path)
+        sql_text, code = go_blanked(text) if name.endswith(('.go', '.c', '.h')) else (text, text)
+        sql_text = SQL_COMMENT.sub(lambda comment: re.sub(r'[^\n]', ' ', comment.group()), sql_text)
+        found = list(EVALUATOR_SQL.finditer(sql_text))
+        if name.endswith('.go'):
+            found.extend(EVALUATOR_GO.finditer(code))
+        calls += sorted((path, text.count('\n', 0, m.start()) + 1) for m in found)
+    return calls
+
+
+def authz_single_path_entries(text):
+    listed = []
+    for row in g.read_tsv(text, AUTHZ_SINGLE_PATH, ('path', 'reason')):
+        if not (row['path'] or '').strip() or not (row['reason'] or '').strip():
+            raise g.GateError(f'{AUTHZ_SINGLE_PATH}: entry {row["path"]!r} without a reason')
+        listed.append(row['path'])
+    return listed
+
+
+def covers(entry, path):
+    return path == entry or (entry.endswith('/') and path.startswith(entry))
+
+
+def gate_authz_single_path(ctx):
+    """Only the listed paths call the evaluator, and the list can shrink or narrow."""
+    text = g.head_text(AUTHZ_SINGLE_PATH)
+    if text is None:
+        raise g.GateError(f'{AUTHZ_SINGLE_PATH}: missing')
+    listed = authz_single_path_entries(text)
+    calls = evaluator_calls()
+    fails = [f'{path}:{line}: calls the authorization evaluator directly; only the files in {AUTHZ_SINGLE_PATH} '
+             'may, everything else asks the guard (AGENTS.md rule 5)'
+             for path, line in calls if not any(covers(entry, path) for entry in listed)]
+    fails += [f'{AUTHZ_SINGLE_PATH}: {entry} no longer calls the evaluator; remove it from the list'
+              for entry in listed if not any(covers(entry, path) for path, _ in calls)]
+    before = g.base_text(ctx.mb, AUTHZ_SINGLE_PATH)
+    if before is not None:
+        base = authz_single_path_entries(before)
+        fails += [f'{AUTHZ_SINGLE_PATH}: added or widened entry {entry}'
+                  for entry in listed if not any(covers(old, entry) for old in base)]
+    return fails
+
+MIGRATION_FILE = re.compile(r'migrations/([0-9]+)_[^/]*\.(?:up|down)\.sql')
+NEW_UP_MIGRATION = re.compile(r'migrations/([0-9]{4})_[^/\r\n]+\.up\.sql')
+
+
+def migration_versions(ref):
+    files = g.git('ls-tree', '-r', '-z', '--name-only', ref, '--', 'migrations').split('\0')
+    return {int(match[1]) for path in files if (match := MIGRATION_FILE.fullmatch(path))}
+
+
+def gate_released_migrations(ctx):
+    """A stable release freezes its migration bytes and version numbers."""
+    tags = g.git('tag', '--merged', ctx.mb, '--sort=-version:refname', '--list', 'v[0-9]*').splitlines()
+    release = next((tag for tag in tags if re.fullmatch(r'v\d+\.\d+\.\d+', tag)), None)
+    if release is None:
+        raise g.GateError('no stable release tag in the base history; fetch the release tags')
+    last = max(migration_versions(release))
+    changes = g.git('diff', *g.cached(), '--name-only', '--no-renames', '-z', release, '--', 'migrations').split('\0')
+    faults = [f'{path}: cannot change migration history through version {last} ({release})'
+              for path in sorted(set(changes) | set(g.untracked()))
+              if (match := MIGRATION_FILE.fullmatch(path)) and int(match[1]) <= last]
+    return faults + new_migration_faults(ctx.mb)
+
+
+def new_migration_faults(merge_base):
+    # Identify the PR's additions from its fork point, but number them against the current target branch.
+    entries = g.git('diff', *g.cached(), '--diff-filter=AD', '--no-renames', '--name-status', '-z',
+                    merge_base, '--', 'migrations').split('\0')[:-1]
+    changes = dict(zip(entries[1::2], entries[::2], strict=True))
+    # Preserving the base's up migrations also prevents a rename from punching a hole in the chain.
+    faults = [f'{path}: cannot remove an existing up migration'
+              for path, status in changes.items()
+              if status == 'D' and path.endswith('.up.sql') and MIGRATION_FILE.fullmatch(path)]
+    added = {path for path, status in changes.items() if status == 'A'}
+    paths = sorted(path for path in added | set(g.untracked())
+                   if path.startswith('migrations/') and path.endswith('.sql'))
+    if not paths:
+        return faults
+    base = g.base_ref()
+    versions = migration_versions(base)
+    last = max(versions, default=0)
+    expected, seen = last + 1, set()
+    for path in paths:
+        name = Path(path).stem.removesuffix('.up')
+        match = NEW_UP_MIGRATION.fullmatch(path)
+        if not match:
+            faults.append(f'{path}: new migration files must use NNNN_name.up.sql')
+            continue
+        version = int(match[1])
+        if version <= last:
+            branch = base.rsplit('/', 1)[-1]
+            head = f'{branch} already has {version:04}' if version in versions else f'{branch} is already at {last:04}'
+            faults.append(f'migration {name} collides: {head}; renumber to {last + 1:04}')
+        elif version in seen:
+            faults.append(f'migration {name} duplicates version {version:04}')
+        else:
+            if version != expected:
+                faults.append(f'migration {name} leaves a gap: expected {expected:04}')
+            expected = version + 1
+            seen.add(version)
+    return faults
+
+
+GATES = {'released-migrations': gate_released_migrations,
+         'sql-objects': gate_sql_objects, 'kernel-loops': gate_kernel_loops,
+         'sql-plan-baseline': gate_sql_plan_baseline, 'authz-single-path': gate_authz_single_path}
 
 
 def gate_names(argv):

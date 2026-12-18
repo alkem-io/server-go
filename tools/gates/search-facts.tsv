@@ -37,6 +37,7 @@ internal/adapter/postgres/queries/file.sql:RenameContentDocument:profile	entity.
 internal/adapter/postgres/queries/file.sql:ReplaceFileContent:document	entity.changed.v1	current Office or PDF revision; Collaboration emits at metadata commit	TestReplaceFileContentRepointsTheFileInPlace
 internal/adapter/postgres/queries/file.sql:ReplaceFileContent:file	entity.changed.v1	current Office or PDF revision; preview and unrelated file bytes have no search target	TestReplaceFileContentRepointsTheFileInPlace
 internal/adapter/postgres/queries/file.sql:RewriteOwnerTexts:profile	exempt	no-text-change: rewrites file links inside a description	
+internal/adapter/postgres/queries/matrix_room_avatar.sql:AddMatrixRoomProfile:profile	exempt	not-indexed-type: a room's profile	
 internal/adapter/postgres/queries/membership_request.sql:CreateMembershipRequest:entity	exempt	not-indexed-type: a membership request	
 internal/adapter/postgres/queries/offer.sql:InsertOffer:entity	exempt	not-indexed-type: an offer	
 internal/adapter/postgres/queries/offer.sql:InsertOfferGuest:entity	exempt	not-indexed-type: a guest	
@@ -54,6 +55,7 @@ internal/adapter/postgres/queries/post_write.sql:SetTemplatePostKinds:post	exemp
 internal/adapter/postgres/queries/post_write.sql:TombstoneRetiredPosts:entity	entity.changed.v1	post and catalogue retirement reconcile their roots	TestEntityChangedPosts
 internal/adapter/postgres/queries/post_write.sql:UpdatePostProfile:profile	entity.changed.v1	post update	TestEntityChangedPosts
 internal/adapter/postgres/queries/space_move.sql:ReparentSpace:entity	entity.changed.v1	moveSpace names the moved space; the projection brings what is under it	TestEntityChangedSpaceMove
+internal/adapter/postgres/queries/space_write.sql:RelocateDeletedSpace:entity	entity.changed.v1	deleteSpace names the moved space; the projection brings what is under it	TestSpaceDeletionLeavesSearchOverHTTP
 internal/adapter/postgres/queries/space_write.sql:RenameContentRooms:profile	exempt	not-indexed-type: rooms' profiles	
 internal/adapter/postgres/queries/stage_write.sql:AddActorChoices:label	exempt	not-indexed-type: reaction and vote labels, never tags	
 internal/adapter/postgres/queries/stage_write.sql:ClearChoiceVotes:label	exempt	not-indexed-type: vote labels, never tags	

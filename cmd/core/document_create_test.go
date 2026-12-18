@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -14,6 +17,7 @@ import (
 // memo is created under its role's creation rule on the parent (READ masks as NOT_FOUND), standalone in a space or as a
 // post's content; a draft expires after documents/draft_ttl; an office document needs the space's office flag.
 func TestCreateDocumentMakesCollaborativeDocuments(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	create := func(actor uuid.UUID, input map[string]any) (uuid.UUID, []string) {
@@ -59,13 +63,41 @@ func TestCreateDocumentMakesCollaborativeDocuments(t *testing.T) {
 	read(id)
 	require.True(t, row.Draft, "a draft expires after documents/draft_ttl (P7D)")
 
-	id, codes = create(f.admin, map[string]any{"parent": f.officePost, "displayName": "Post memo", "docType": "RICHTEXT", "role": "CONTENT"})
+	_, codes = create(f.admin, map[string]any{"parent": f.officePost, "displayName": "Post memo", "docType": "RICHTEXT", "role": "CONTENT"})
+	require.Equal(t, []string{"CONFLICT"}, codes, "a post's content slot already holding a document takes no second one")
+	var post uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind)
+ SELECT create_entity_with_profile('post',$1,NULL,'Vacant post',NULL,NULL,$2),'document' RETURNING id`, f.space, f.admin).Scan(&post))
+	memo := map[string]any{"parent": post, "displayName": "Post memo", "docType": "RICHTEXT", "role": "CONTENT"}
+	id, codes = create(f.admin, memo)
 	require.Empty(t, codes)
 	read(id)
-	require.Equal(t, []any{"richtext", "content", f.officePost}, []any{row.DocType, row.Role, row.Parent})
+	require.Equal(t, []any{"richtext", "content", post}, []any{row.DocType, row.Role, row.Parent})
+	_, codes = create(f.admin, memo)
+	require.Equal(t, []string{"CONFLICT"}, codes, "the post keeps one content document")
+
+	name := "Replacement memo"
+	input := app.CreateDocumentInput{Parent: post, Role: string(app.PostDocumentContent), DocType: "richtext", DisplayName: &name}
+	require.ErrorIs(t, writePostDocuments(t, f, f.admin, func(ctx context.Context, tx app.Transaction) error {
+		_, err := f.documents.CreateInTx(ctx, tx, input)
+		return err
+	}), domain.ErrConflict)
+
+	var replacement uuid.UUID
+	require.NoError(t, writePostDocuments(t, f, f.admin, func(ctx context.Context, tx app.Transaction) error {
+		var err error
+		replacement, err = f.documents.ReplacePostDocument(ctx, tx, post, app.PostDocumentContent, &input, nil)
+		return err
+	}))
+	require.NotEqual(t, id, replacement)
+	var replaced bool
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*)=1 AND bool_and(d.id=$2)
+ FROM document d JOIN entity e USING(id) WHERE e.parent_id=$1 AND d.role='content'`, post, replacement).Scan(&replaced))
+	require.True(t, replaced, "the replacement is the only content document")
 }
 
 func TestTemplateDraftUsesOwnerCreationOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	var account, pack uuid.UUID
@@ -105,6 +137,7 @@ func TestTemplateDraftUsesOwnerCreationOverHTTP(t *testing.T) {
 // served GraphQL handler: the default is the post's child document with role RESPONSE_DEFAULT, which the subtree reader serves
 // under its READ, and createDocument copies it as a draft under the space.
 func TestResponseDefaultSeedsACalloutDraft(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := documentFixtureWithSQLStats(t, true)
 	officeFlag(t, f)
@@ -169,4 +202,28 @@ func TestResponseDefaultSeedsACalloutDraft(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT e.parent_id,d.draft_expires_at IS NOT NULL FROM document d JOIN entity e USING(id)
  WHERE d.id=$1`, draft).Scan(&parent, &expires))
 	require.Equal(t, []any{f.space, true}, []any{parent, expires}, "a callout draft under the space")
+}
+
+// TestCreatedDocumentIsEditableByContributors drives createDocument and openDocument over core's served GraphQL handler: a
+// post's whiteboard or memo created without an update policy starts under the contributors policy, as the legacy server
+// created them, so a member who contributes in the space edits it and is not held to a viewer session.
+func TestCreatedDocumentIsEditableByContributors(t *testing.T) {
+	// Serial: sets the environment for the test.
+	unsetDocumentOpen(t)
+	public := configureCollab(t)
+	f := newDocumentFixture(t)
+	for _, docType := range []string{"EXCALIDRAW", "RICHTEXT"} {
+		var post uuid.UUID
+		require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind)
+ SELECT create_entity_with_profile('post',$1,NULL,'Members post',NULL,NULL,$2),'document' RETURNING id`, f.space, f.admin).Scan(&post))
+		id, codes := f.createDocument(t, f.admin, map[string]any{"parent": post, "displayName": "Members " + docType, "docType": docType, "role": "CONTENT"})
+		require.Empty(t, codes)
+		var policy string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (value).string_value FROM entity_fact WHERE entity_id=$1 AND fact_id='content_update'`,
+			id).Scan(&policy))
+		require.Equal(t, "contributors", policy, docType)
+		opened, codes := f.open(t, f.member, id)
+		require.Empty(t, codes)
+		require.Equal(t, "edit", collabRole(t, public, opened.Token), "a contributing member edits the %s", docType)
+	}
 }

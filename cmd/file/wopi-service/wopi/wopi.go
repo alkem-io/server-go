@@ -88,7 +88,7 @@ func New(d Deps) *Service {
 		DiscoveryHandler: wopihttp.NewDiscoveryHandler(discovery, logger),
 		ContributionWnd:  contribution,
 		ProofValidation:  cfg.ProofValidation,
-		SaveAuth:         authSvc,
+		RenameAuth:       authSvc,
 		Logger:           logger,
 	})
 	svc.Router, svc.Token, svc.Health = router, wopihttp.StatedActorMiddleware(wopihttp.NewTokenHandler(token, logger)), health

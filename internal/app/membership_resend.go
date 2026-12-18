@@ -51,7 +51,14 @@ func (s *MembershipService) ResendInvitation(ctx context.Context, id uuid.UUID) 
 		if err != nil {
 			return err
 		}
-		return tx.Enqueue(ctx, fact)
+		if err := tx.Enqueue(ctx, fact); err != nil || request.ResourceType != "organization" {
+			return err
+		}
+		role, err := tx.Audit().AuthorisingRole(ctx, nil, organizationRequestOwners...)
+		if err != nil || role == "" {
+			return err
+		}
+		return recordMembership(ctx, tx, request, "resend", role, nil, nil)
 	})
 	if err != nil {
 		return uuid.Nil, err

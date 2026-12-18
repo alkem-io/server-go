@@ -92,8 +92,7 @@ func buildIdentityRuntime(ctx context.Context, cfg *config.Config, store *postgr
 	kc := kratos.NewClient(cfg.Identity.KratosAdminURL, cfg.Identity.KratosPublicURL, cfg.Policy.Identity.OIDCProviders...)
 	identitySvc := app.NewLinkedIdentityService(lookups)
 	oidcProvider := &app.OIDCProvider{
-		BFFClientID: app.OAuthClientID(cfg.Identity.OIDC.ClientID),
-		Hydra:       hydra.NewClient(cfg.Identity.HydraAdminURL, cfg.Identity.OIDC.IssuerURL), Sessions: kc, Identities: kc, Identity: identitySvc,
+		Hydra: hydra.NewClient(cfg.Identity.HydraAdminURL, cfg.Identity.OIDC.IssuerURL), Sessions: kc, Identities: kc, Identity: identitySvc,
 		Admission:      store,
 		Clients:        store.OIDCClients(cfg.Identity.OIDCPlaceholders),
 		Devices:        store.DeviceGrants(),
@@ -133,6 +132,12 @@ func mountIdentity(ctx context.Context, r chi.Router, cfg *config.Config, identi
 	}); err != nil {
 		return logging.Diagnostic("identity routes").Wrap(err)
 	}
+	login := http.NotFoundHandler()
+	if cfg.NonInteractive.Enabled && !cfg.Server.Production {
+		login = httpadapter.NonInteractiveLogin(cfg.NonInteractive, identity.kratos.NativePasswordLogin,
+			identity.provider.Identity.Linked, logger)
+	}
+	r.Method(http.MethodPost, "/api/auth/non-interactive-login", login)
 	return nil
 }
 
@@ -260,11 +265,7 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 	if err != nil {
 		return nil, logging.Diagnostic("initialize Matrix sync tokens").Annotate(err)
 	}
-	policy, err := store.MatrixSessionPolicy(app.WithActor(ctx, app.ActorContext{Requester: coreActor, Effective: coreActor}))
-	if err != nil {
-		return nil, logging.Diagnostic("load Matrix session policy").Wrap(err)
-	}
-	auth, bearer, err := matrixGuards(authCfg, store, provider, policy, logger)
+	auth, bearer, err := matrixGuards(authCfg, store, provider, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -357,9 +358,8 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 func buildAuthConfig(ctx context.Context, cfg *config.Config, store *postgres.Store, sessionCfg *middleware.SessionConfig) middleware.AuthConfig {
 	actorResolver := &app.ActorResolver{Actors: store}
 	authCfg := middleware.AuthConfig{
-		BFFClientID: app.OAuthClientID(cfg.Identity.OIDC.ClientID),
-		Session:     sessionCfg,
-		Dev:         cfg.NonInteractive,
+		Session: sessionCfg,
+		Dev:     cfg.NonInteractive,
 		Resolve: func(ctx context.Context, actorID, kratosID uuid.UUID) (app.ActorContext, error) {
 			// Return Core's retryable 503 before Traefik's 30-second ForwardAuth timeout.
 			admission, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -484,6 +484,7 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 	source := pgscope.New(pool)
 	store := postgres.NewStore(source, cfg.Policy)
 	store.SetLive(broker)
+	store.SetFileOrigin(cfg.Identity.PublicBaseURL)
 	lookups := postgres.NewIdentityLookups(pgscope.NewIdentityQueries(source), store)
 	svc, err := buildSpacesServices(ctx, pool, store, cfg, logger)
 	if err != nil {
@@ -516,6 +517,7 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 	if err := capture.initialize(ctx, store, identity.kratos, svc.CoreServiceActor, cfg.DB.TransactionTimeout, logger); err != nil {
 		return logging.Diagnostic("kratos capture bootstrap").Wrap(err)
 	}
+	identity.provider.Capture = capture.service // before serving: sign-in runs one capture attempt for an unlinked or stale identity
 	go svc.NeverAttachedFiles.Run(ctx)
 	go runSearchMaintenance(ctx, store, svc.outbox.search, logger)
 	interval := time.Duration(cfg.Sweep.IntervalS) * time.Second
@@ -563,6 +565,7 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 	}
 
 	internal := internalRouter(store, logger)
+	internal.Post(httpadapter.LiveAccessRoute(svc.CoreServiceActor, store.LiveAccess))
 	internal.Get("/internal/ai/invocations/{invocation}", httpadapter.VCInvocationInput(svc.vcInvocations))
 	internal.Method(http.MethodGet, "/metrics", coreMetrics(ctx, pool))
 	if err := mountCoreInternalGateway(internal, cfg, authCfg, store, svc.Upload, matrix, graphql, logger); err != nil {
@@ -577,18 +580,17 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 }
 
 func matrixGuards(authCfg middleware.AuthConfig, store *postgres.Store, provider matrixclient.MatrixAuthenticator,
-	policy app.MatrixSessionPolicy, logger *zap.Logger,
+	logger *zap.Logger,
 ) (*matrixclient.SessionAuth, *matrixclient.Auth, error) {
-	instances, ok := authCfg.Session.Store.(session.InstanceStore)
-	if !ok {
-		return nil, nil, logging.Diagnostic("platform session store does not admit Matrix client instances")
+	if authCfg.Session == nil || authCfg.Session.Store == nil {
+		return nil, nil, logging.Diagnostic("matrix platform session store is required")
 	}
 	if provider == nil || authCfg.Resolve == nil {
 		return nil, nil, logging.Diagnostic("matrix bearer authority is required")
 	}
 	auth := &matrixclient.SessionAuth{
 		Resolver: middleware.NewSessionResolver(authCfg), Logger: logger, CookieName: authCfg.Session.CookieName,
-		Devices: &app.MatrixSessionDeviceService{Policy: policy, Instances: instances},
+		Devices: &app.MatrixSessionDeviceService{},
 	}
 	bearer := &matrixclient.Auth{Provider: provider, Grants: store.DeviceGrants(), Resolve: authCfg.Resolve, Logger: logger}
 	return auth, bearer, nil
@@ -604,6 +606,7 @@ func internalRouter(store *postgres.Store, logger *zap.Logger) chi.Router {
 	httpadapter.AuthzCheckRoutes(router, files, func(next http.Handler) http.Handler {
 		return middleware.RequestID(logger, next)
 	})
+	httpadapter.CollaborationFileRoutes(router, store.PlaceCollaborationFiles)
 	httpadapter.EntityCheckRoutes(router, &app.EntityAuthzCheckService{Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: logger}})
 	return router
 }

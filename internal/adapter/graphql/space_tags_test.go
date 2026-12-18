@@ -9,6 +9,7 @@ import (
 )
 
 func TestSpaceTagsCountsTheReadableStageAndContributionsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	var stages uuid.UUID

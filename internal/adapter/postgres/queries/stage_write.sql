@@ -1,8 +1,9 @@
 -- name: StageWriteSet :one
 SELECT cs.id, cs.owner_entity_id, cs.settings, e.entity_type,
- s.current_stage_id,(e.entity_type='space' AND e.parent_id<>platform_id())::boolean AS subspace
+ s.current_stage_id,(e.entity_type='space' AND e.parent_id<>platform_id() AND t.settings->>'level' IS DISTINCT FROM '0')::boolean AS subspace
 FROM choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id
 JOIN entity e ON e.id=cs.owner_entity_id LEFT JOIN post p ON p.id=e.id LEFT JOIN space s ON s.id=e.id
+LEFT JOIN template t ON e.entity_type='space' AND t.id=e.parent_id
 WHERE a.namespace='core' AND a.name='stage' AND cs.name='default'
  AND (e.entity_type='space' OR p.content_kind='task_board')
  AND (cs.owner_entity_id=sqlc.narg(owner)::uuid OR cs.id=(
@@ -21,13 +22,23 @@ VALUES(sqlc.arg(id)::uuid,sqlc.arg(set_id)::uuid,sqlc.arg(value)::text,sqlc.narg
 UPDATE choice SET value=sqlc.arg(value)::text,description=sqlc.narg(description)::text,
  settings=sqlc.arg(settings)::jsonb WHERE id=sqlc.arg(id)::uuid;
 
+-- name: PatchWriteStage :exec
+UPDATE choice SET value=COALESCE(sqlc.narg(name)::text,value),description=COALESCE(sqlc.narg(description)::text,description),
+ settings=(settings||sqlc.arg(settings)::jsonb)
+          -ARRAY(SELECT key FROM jsonb_each(sqlc.arg(settings)::jsonb) WHERE value='null'::jsonb)
+WHERE id=sqlc.arg(id)::uuid;
+
 -- name: DeleteWriteChoices :exec
 DELETE FROM choice WHERE choice_set_id=sqlc.arg(set_id)::uuid AND id=ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: ReorderWriteChoices :exec
-UPDATE choice c SET sort_order=(o.position-1)::integer
+UPDATE choice c SET sort_order=(o.position-1)::integer,
+ settings=CASE WHEN source.id IS NULL THEN c.settings WHEN source.settings->'sidebar' IS NULL THEN c.settings-'sidebar'
+               ELSE jsonb_set(c.settings,'{sidebar}',source.settings->'sidebar') END
 FROM unnest(sqlc.arg(ids)::uuid[]) WITH ORDINALITY o(id,position)
-WHERE c.id=o.id AND c.choice_set_id=sqlc.arg(set_id)::uuid AND c.sort_order<>(o.position-1);
+LEFT JOIN choice source ON source.id=(sqlc.narg(sidebar_sources)::uuid[])[o.position] AND source.choice_set_id=sqlc.arg(set_id)::uuid
+WHERE c.id=o.id AND c.choice_set_id=sqlc.arg(set_id)::uuid
+ AND (c.sort_order<>(o.position-1) OR (source.id IS NOT NULL AND c.settings->'sidebar' IS DISTINCT FROM source.settings->'sidebar'));
 
 -- name: ReflowStagePosts :many
 WITH changed AS (
@@ -48,10 +59,12 @@ UPDATE space SET current_stage_id=sqlc.arg(stage)::uuid,updated_at=now() WHERE i
 UPDATE entity SET updated_at=now() WHERE id=ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: PostPlacementSet :one
-SELECT cs.owner_entity_id,cs.id,e.entity_type,t.options
+-- The owning space's current phase rides along when it is one of this set's phases (the column ties it to no set).
+SELECT cs.owner_entity_id,cs.id,e.entity_type,t.options,cur.id AS current_stage_id
 FROM entity_ancestors(sqlc.arg(parent)::uuid) a JOIN entity e ON e.id=a.id
 JOIN entity_type_config t ON t.entity_type=e.entity_type
 JOIN choice_set cs ON cs.owner_entity_id=e.id JOIN attribute_type at ON at.id=cs.attribute_type_id
+LEFT JOIN space s ON s.id=cs.owner_entity_id LEFT JOIN choice cur ON cur.id=s.current_stage_id AND cur.choice_set_id=cs.id
 WHERE at.namespace='core' AND at.name='stage' AND cs.name='default'
 ORDER BY a.depth LIMIT 1;
 
@@ -91,3 +104,9 @@ UPDATE choice_set SET settings=sqlc.arg(settings)::jsonb WHERE id=sqlc.arg(id)::
 
 -- name: ActingUser :one
 SELECT EXISTS(SELECT FROM entity e WHERE e.id=bound_actor() AND e.entity_type='user')::boolean;
+
+-- name: ChoiceSetOwner :one
+SELECT owner_entity_id FROM choice_set WHERE id=sqlc.arg(id)::uuid;
+
+-- name: ChoiceOwner :one
+SELECT s.owner_entity_id FROM choice c JOIN choice_set s ON s.id=c.choice_set_id WHERE c.id=sqlc.arg(id)::uuid;

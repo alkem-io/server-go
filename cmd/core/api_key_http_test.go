@@ -59,6 +59,7 @@ func mcpHandler(cfg *config.Config, auth middleware.AuthConfig, store *postgres.
 }
 
 func TestMountMCPRefusesUnavailableActivityConfig(t *testing.T) {
+	t.Parallel()
 	missingConfig := errors.New("public configuration read failed")
 	handler, err := mountMCP(t.Context(), nil, middleware.AuthConfig{}, nil, nil, nil,
 		func(context.Context) (*app.ConfigDocument, error) { return nil, missingConfig })
@@ -122,6 +123,7 @@ func assertMCPStructuredResult(t *testing.T, schema *jsonschema.Resolved, text s
 }
 
 func TestMCPResourcesThroughPublicHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	faults := &fileFaults{}
 	f := newDocumentFixture(t, faults)
@@ -383,6 +385,7 @@ func TestMCPResourcesThroughPublicHTTP(t *testing.T) {
 }
 
 func TestAPIKeysThroughPublicGraphQL(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	description := "Laptop integration"
@@ -433,6 +436,7 @@ func TestAPIKeysThroughPublicGraphQL(t *testing.T) {
 }
 
 func TestAPIKeyMintRollsBackWhenAuditFails(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	input := map[string]any{"actor": f.member, "name": "Rollback fixture", "scopes": []string{"read"}}
@@ -469,6 +473,7 @@ func createMCPAssistant(t *testing.T, f *documentFixture) uuid.UUID {
 }
 
 func TestAPIKeyAssistantMintUsesDeclaredActorGrant(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	assistant := createMCPAssistant(t, f)
@@ -486,6 +491,7 @@ func TestAPIKeyAssistantMintUsesDeclaredActorGrant(t *testing.T) {
 }
 
 func TestAPIKeyMountedScopesAndUsage(t *testing.T) {
+	// Serial: reserves a local port.
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	forwarded := make(chan app.WhiteboardEdit, 4)
@@ -649,6 +655,7 @@ func TestAPIKeyMountedScopesAndUsage(t *testing.T) {
 }
 
 func TestMCPListWhiteboardsOverHTTP(t *testing.T) {
+	t.Parallel()
 	faults := &mcpChoiceTrace{}
 	f := newDocumentFixture(t, faults)
 	ctx := t.Context()
@@ -951,6 +958,7 @@ func assertMCPWhiteboardContinuation(t *testing.T, f *documentFixture, faults *m
 }
 
 func TestMCPAnalyzeContributionsOverHTTP(t *testing.T) {
+	t.Parallel()
 	trace := &mcpChoiceTrace{}
 	f := newDocumentFixture(t, trace)
 	ctx := t.Context()
@@ -1178,6 +1186,7 @@ func (t *communityActivityTrace) TraceQueryStart(ctx context.Context, conn *pgx.
 }
 
 func TestMCPCommunityActivityOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	faults := &communityActivityTrace{}
 	f := newDocumentFixture(t, faults)
@@ -1586,6 +1595,7 @@ func (t *templateNavigationTrace) TraceQueryStart(ctx context.Context, conn *pgx
 }
 
 func TestMCPNavigateTemplatesOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	t.Setenv("ELASTICSEARCH_URL", "") // This fixture covers list/details and the unavailable-search response.
 	unsetDocumentOpen(t)
 	files := &ingestingFileContainer{}
@@ -1801,6 +1811,7 @@ func TestMCPNavigateTemplatesOverHTTP(t *testing.T) {
 }
 
 func TestMCPCreateWhiteboardsOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	files := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", files.serve(t))
@@ -2067,6 +2078,7 @@ func TestMCPCreateWhiteboardsOverHTTP(t *testing.T) {
 }
 
 func TestMCPAnalyzeAuditLogOverHTTP(t *testing.T) {
+	t.Parallel()
 	trace := &mcpChoiceTrace{}
 	f := newDocumentFixture(t, trace)
 	ctx := t.Context()

@@ -75,7 +75,7 @@ func (s *MembershipService) requestViews(ctx context.Context, records []*Members
 		allowed[AuthorizationDemand{decision.Target, decision.Privilege}] = decision.Allowed
 	}
 	for _, record := range records {
-		if !allowed[AuthorizationDemand{record.ID, AuthorizationPrivilege(credential.PrivilegeRead)}] {
+		if !allowed[AuthorizationDemand{record.ID, AuthorizationPrivilege(credential.PrivilegeRead().String())}] {
 			continue
 		}
 		view := &RequestView{Record: record, Events: []string{}}
@@ -427,9 +427,12 @@ func (s *MembershipService) requestSteps(ctx context.Context, records []*Members
 	}
 	steps := make(map[uuid.UUID][]RequestTransition, len(records))
 	var demands []AuthorizationDemand
+	actor := ActorFrom(ctx)
 	for _, record := range records {
-		steps[record.ID] = clientSteps(record, machines[record.Kind])
-		privileges := []string{credential.PrivilegeRead}
+		steps[record.ID] = slices.DeleteFunc(clientSteps(record, machines[record.Kind]), func(step RequestTransition) bool {
+			return forbidsOrganizationSelfDecision(actor, record, step.Event)
+		})
+		privileges := []string{credential.PrivilegeRead().String()}
 		for _, step := range steps[record.ID] {
 			if !slices.Contains(privileges, step.Privilege) {
 				privileges = append(privileges, step.Privilege)

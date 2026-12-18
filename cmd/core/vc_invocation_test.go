@@ -38,6 +38,7 @@ import (
 const vcFixtureProviderKey = "synthetic-vc-provider-key"
 
 func TestMatrixVCInvocationOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	user, subject := convOtherActor(t, pool, "vc-mention-sender", "VC mention sender")
@@ -101,6 +102,7 @@ func TestMatrixVCInvocationOverHTTP(t *testing.T) {
 }
 
 func TestVCReplyDropsResetBetweenAdmissionAndInsert(t *testing.T) {
+	// Serial: sets the environment for the test.
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	user, _ := convOtherActor(t, pool, "vc-reset-sender", "VC reset sender")
@@ -150,6 +152,7 @@ func (t vcResetOnInsert) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 }
 
 func TestVCInvocationSQLSends(t *testing.T) {
+	// Serial: sets the environment for the test.
 	pool := testkit.RegistryDatabase(t)
 	user, subject := convOtherActor(t, pool, "vc-budget-sender", "VC budget sender")
 	peer, _ := convOtherActor(t, pool, "vc-budget-peer", "VC budget peer")
@@ -233,8 +236,7 @@ func testVCInvocationAgent(t *testing.T, pool *pgxpool.Pool, user, room uuid.UUI
 
 func testVCInvocationPersona(t *testing.T, pool *pgxpool.Pool, user uuid.UUID) uuid.UUID {
 	t.Helper()
-	t.Setenv("SECRETBOX_ACTIVE_VERSION", "1")
-	t.Setenv("SECRETBOX_KEYS", `{"1":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	t.Setenv("ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 	ctx := t.Context()
 	var agent, persona uuid.UUID
 	key := uuid.New()

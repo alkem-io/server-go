@@ -11,6 +11,7 @@ import (
 	"time"
 
 	ycrdt "github.com/antst/go-yjs/crdt"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/config"
@@ -19,6 +20,7 @@ import (
 )
 
 const testSavedMemo = "76beed5a-307a-4baf-8f23-b350efc6ea94"
+const testMemoMaxBytes = 1 << 20
 const testMemoRoute = "/internal/memos/" + testSavedMemo + "/markdown"
 
 func TestMemoReaderCapsBlobBeforeDecoding(t *testing.T) {
@@ -27,7 +29,7 @@ func TestMemoReaderCapsBlobBeforeDecoding(t *testing.T) {
 	deps, cfg := memoFixtureDeps(t, func(w http.ResponseWriter, r *http.Request) {
 		// A chunked stream that never ends would stall any reader that tries
 		// to buffer the blob before checking its size.
-		_, _ = w.Write(make([]byte, service.PreviewSnapshotLimit+1))
+		_, _ = w.Write(make([]byte, testMemoMaxBytes+1))
 		if err := http.NewResponseController(w).Flush(); err != nil {
 			t.Error(err)
 			return
@@ -99,6 +101,7 @@ func memoFixtureDeps(t testing.TB, reply http.HandlerFunc) (service.Deps, *confi
 	}))
 	t.Cleanup(fs.Close)
 	cfg := standaloneConfig()
+	cfg.Limits.MaxDocBytes = testMemoMaxBytes
 	cfg.CheckpointStore = config.CheckpointStoreFileService
 	cfg.FileService = config.FileServiceConfig{BaseURL: fs.URL, MaxUploadSize: 30 << 20}
 	deps, cleanup, err := buildDeps(t.Context(), cfg, zap.NewNop())
@@ -116,7 +119,7 @@ func memoFixtureDeps(t testing.TB, reply http.HandlerFunc) (service.Deps, *confi
 
 // TestWhiteboardPDFServesTheSavedScene is the whiteboard and memo paths on the private listener:
 // with no room open, the saved scene as one PDF page and the saved memo as HTML; a memo is no whiteboard (404),
-// unreadable saved content is 502.
+// unreadable saved content is 502 and unrenderable content is 422.
 func TestWhiteboardPDFServesTheSavedScene(t *testing.T) {
 	scene := ycrdt.NewDoc("saved-board")
 	scene.GetMap("appState").Set("viewBackgroundColor", "#ffffff")
@@ -164,11 +167,18 @@ func TestWhiteboardPDFServesTheSavedScene(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, saved := range [][]byte{[]byte("not a saved update"), unrenderable} {
-		reply = saved
-		if code := read(testSavedBoard).Code; code != http.StatusBadGateway {
-			t.Fatalf("unreadable or unrenderable saved content answered %d", code)
-		}
+	for _, failure := range []struct {
+		checkpoint []byte
+		status     int
+		message    string
+	}{
+		{[]byte("not a saved update"), http.StatusBadGateway, "saved content is unavailable"},
+		{unrenderable, http.StatusUnprocessableEntity, "remove unreadable content"},
+	} {
+		reply = failure.checkpoint
+		res := read(testSavedBoard)
+		require.Equal(t, failure.status, res.Code)
+		require.Contains(t, res.Body.String(), failure.message)
 	}
 	memo := ycrdt.NewDoc("saved-memo")
 	paragraph, text := ycrdt.NewYXmlElement("paragraph"), ycrdt.NewYXmlText()

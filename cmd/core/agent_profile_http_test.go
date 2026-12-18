@@ -6,13 +6,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zaptest"
 
+	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/secretbox"
 )
 
 func TestContributorProfileDetailsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	var agent uuid.UUID
@@ -85,8 +88,7 @@ func TestContributorProfileDetailsOverHTTP(t *testing.T) {
 
 func contributorWriteFixture(t *testing.T, seats int) (*documentFixture, uuid.UUID) {
 	t.Helper()
-	t.Setenv("SECRETBOX_ACTIVE_VERSION", "1")
-	t.Setenv("SECRETBOX_KEYS", `{"1":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	t.Setenv("ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	var account uuid.UUID
@@ -111,6 +113,7 @@ func contributorInput(account uuid.UUID, name string, data map[string]any) map[s
 }
 
 func TestCreateAndUpdateAgentOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f, account := contributorWriteFixture(t, 4)
 	ctx := t.Context()
 	const create = createContributorDocument
@@ -129,7 +132,7 @@ func TestCreateAndUpdateAgentOverHTTP(t *testing.T) {
 	external := vars("External contributor", map[string]any{"engine": "openai-assistant", "knowledge_source": "none", "config": map[string]any{
 		"external": map[string]any{"assistant_id": "fixture-assistant", "api_key": "synthetic-first"},
 	}})
-	require.NotEmpty(t, f.call(t, f.outsider, create, external, &result))
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, create, external, &result))
 	require.Empty(t, f.call(t, f.admin, create, external, &result))
 	id := result.CreateAgent.Node.ID
 	require.NotEqual(t, uuid.Nil, id)
@@ -162,7 +165,7 @@ func TestCreateAndUpdateAgentOverHTTP(t *testing.T) {
 			Knowledge     struct{ ID uuid.UUID }
 		}
 	}
-	require.NotEmpty(t, f.call(t, f.outsider, update, changes, &updated))
+	require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.outsider, update, changes, &updated))
 	require.Empty(t, f.call(t, f.admin, update, changes, &updated))
 	require.False(t, updated.UpdateAgent.Listed)
 	require.Equal(t, f.space, updated.UpdateAgent.Knowledge.ID)
@@ -187,10 +190,41 @@ func TestCreateAndUpdateAgentOverHTTP(t *testing.T) {
 	 WHERE kb.parent_id=$1 AND kb.entity_type='knowledge_base'`, result.CreateAgent.Node.ID).Scan(&posts, &links))
 	require.Equal(t, 2, posts)
 	require.Equal(t, 1, links)
+	ownedID := result.CreateAgent.Node.ID
+	const visible = `query($id:UUID!){node(id:$id){... on Agent{knowledgeContentsVisible}}}`
+	const changeVisible = `mutation($id:UUID!,$visible:Boolean!){updateAgent(id:$id,knowledgeContentsVisible:$visible){knowledgeContentsVisible}}`
+	readVisibility := func(actor, id uuid.UUID) *bool {
+		t.Helper()
+		ctx := app.WithRequestLogger(t.Context(), zaptest.NewLogger(t))
+		answer := f.graphql(t, ctx, actor, visible, map[string]any{"id": id})
+		var result struct {
+			Errors []json.RawMessage
+			Data   struct {
+				Node struct{ KnowledgeContentsVisible *bool }
+			}
+		}
+		require.NoError(t, json.Unmarshal(answer.Body.Bytes(), &result))
+		require.Empty(t, result.Errors, answer.Body.String())
+		return result.Data.Node.KnowledgeContentsVisible
+	}
+	require.Equal(t, new(false), readVisibility(f.admin, ownedID))
+	require.Nil(t, readVisibility(f.outsider, ownedID))
+	for _, value := range []bool{true, false} {
+		input := map[string]any{"id": ownedID, "visible": value}
+		var result struct {
+			UpdateAgent struct{ KnowledgeContentsVisible *bool }
+		}
+		require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.outsider, changeVisible, input, &result))
+		require.Empty(t, f.call(t, f.admin, changeVisible, input, &result))
+		require.Equal(t, &value, result.UpdateAgent.KnowledgeContentsVisible)
+		require.Equal(t, &value, readVisibility(f.admin, ownedID))
+	}
 	require.Empty(t, f.call(t, f.admin, create, vars("Space contributor", map[string]any{"engine": "expert", "knowledge_source": "space", "knowledge": f.space}), &result))
+	require.Nil(t, readVisibility(f.admin, result.CreateAgent.Node.ID))
 }
 
 func TestAgentIntentsRefuseInvalidInputOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	f, account := contributorWriteFixture(t, 1)
 	ctx := t.Context()
 	created := struct {

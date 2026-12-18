@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"time"
 
@@ -16,14 +17,16 @@ import (
 )
 
 // PostFaces reads the admitted rows in one bound statement and folds their related rows in Core.
-func (s *Store) PostFaces(ctx context.Context, rows []app.PostFaceRow, fields []string) (map[uuid.UUID]app.PostFaceValues, error) {
+func (s *Store) PostFaces(ctx context.Context, rows []app.PostFaceRow, fields []string, readUsers *bool) (map[uuid.UUID]app.PostFaceValues, error) {
 	params := make([]postFaceInput, 0, len(rows))
 	groups := make(map[uuid.UUID]*postFaceGroup, len(rows))
 	votes := slices.Contains(fields, "pollVotes")
 	for _, row := range rows {
 		input := postFaceInput{PostFaceRow: row}
 		group := &postFaceGroup{source: row}
-		if votes && slices.Contains(row.Allowed, "content") {
+		if row.PollBallots != nil {
+			readUsers = cmp.Or(readUsers, row.PollBallots.ReadUsers)
+		} else if votes && slices.Contains(row.Allowed, "content") {
 			input.PollOptions = postPollOptionIDs(row.Meta)
 		}
 		if slices.Contains(row.Allowed, "links") {
@@ -37,7 +40,7 @@ func (s *Store) PostFaces(ctx context.Context, rows []app.PostFaceRow, fields []
 		return nil, err
 	}
 	result, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]sqlc.ReadPostFaceRow, error) {
-		return bound.readPostFaces(ctx, rows, raw, fields)
+		return bound.readPostFaces(ctx, rows, raw, fields, readUsers)
 	})
 	if err != nil {
 		return nil, err
@@ -64,14 +67,14 @@ func (s *Store) PostFaces(ctx context.Context, rows []app.PostFaceRow, fields []
 	return values, nil
 }
 
-func (s *BoundStore) readPostFaces(ctx context.Context, rows []app.PostFaceRow, raw []byte, fields []string) ([]sqlc.ReadPostFaceRow, error) {
+func (s *BoundStore) readPostFaces(ctx context.Context, rows []app.PostFaceRow, raw []byte, fields []string, readUsers *bool) ([]sqlc.ReadPostFaceRow, error) {
 	if slices.ContainsFunc(rows, func(row app.PostFaceRow) bool {
 		return slices.Contains(row.Allowed, "content") &&
 			(row.ContentKind == "" || row.ContentKind == "contributors" || row.ContentKind == "spaces")
 	}) {
-		return s.q.ReadPostFace(ctx, sqlc.ReadPostFaceParams{Selection: raw, Fields: fields})
+		return s.q.ReadPostFace(ctx, sqlc.ReadPostFaceParams{Selection: raw, Fields: fields, ReadUsers: readUsers})
 	}
-	plain, err := s.q.ReadPlainPostFace(ctx, sqlc.ReadPlainPostFaceParams{Selection: raw, Fields: fields})
+	plain, err := s.q.ReadPlainPostFace(ctx, sqlc.ReadPlainPostFaceParams{Selection: raw, Fields: fields, ReadUsers: readUsers})
 	result := make([]sqlc.ReadPostFaceRow, len(plain))
 	for i, row := range plain {
 		result[i] = sqlc.ReadPostFaceRow(row)
@@ -94,6 +97,9 @@ type postFaceGroup struct {
 func assembleFaces(row *sqlc.ReadPostFaceRow, source app.PostFaceRow, items map[string][]*sqlc.ReadPostFaceRow, knownLinks []app.ActorLink) (app.PostFaceValues, error) {
 	allowed := source.Allowed
 	var faces app.PostFaceValues
+	if row.ReadUsersKnown {
+		faces.ReadUsers = &row.ReadUsers
+	}
 	if slices.Contains(allowed, "reactions") && row.HasPost {
 		reactions := assemblePostReactions(items["reaction"])
 		reactions.ReadActors = row.ReactionActors
@@ -244,12 +250,16 @@ func (s *Store) DocumentFaces(ctx context.Context, rows []app.PostFaceRow, read 
 		return nil, err
 	}
 	faces := make(map[uuid.UUID]*app.DocumentFace, len(result.faces))
+	var invalid error // a stored preview setting that does not parse
 	for _, row := range result.faces {
 		face := &app.DocumentFace{StoredRole: row.Role, Engine: row.Engine, Parent: row.Parent,
 			UpdatePolicy: row.UpdatePolicy, Writable: row.Writable, SigningEntitled: row.SigningEntitled, Privileges: row.Privileges}
 		if row.Handle != "" {
 			face.Handle = &row.Handle
 		}
+		face.CreatedBy = documentCreator(row.CreatedBy)
+		settings, err := previewSettings(row.PreviewSettings)
+		face.PreviewSettings, invalid = faceField(row.Allowed, "previewSettings", &settings), errors.Join(invalid, err)
 		face.DocType = faceField(row.Allowed, "docType", row.DocType)
 		face.Role = faceField(row.Allowed, "role", row.Role)
 		if slices.Contains(row.Allowed, "about") {
@@ -274,7 +284,14 @@ func (s *Store) DocumentFaces(ctx context.Context, rows []app.PostFaceRow, read 
 		slices.Sort(face.Privileges)
 		faces[row.ID] = face
 	}
-	return faces, nil
+	return faces, invalid
+}
+
+func documentCreator(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
 }
 
 type documentFaceRead struct {
@@ -328,12 +345,13 @@ func assemblePostContent(row *sqlc.ReadPostFaceRow, source app.PostFaceRow, item
 		return faceGallery(items["gallery"]), nil
 	case kind.ContentPoll:
 		if set := pollOptionSet(meta); set != nil {
-			return facePoll(set, items["poll_vote"]).WithSettings()
+			ballots, mayName := postPollBallots(source, items["poll_vote"], row.PollVoterActors)
+			return facePoll(set, ballots, mayName).WithSettings()
 		}
 	case kind.ContentContributors:
 		return faceContributors(row, source), nil
 	case kind.ContentSpaces:
-		return faceSpaces(row.PostSettings, items["space"]), nil
+		return faceSpaces(row.PostSettings, row.SelectedIds, items["space"]), nil
 	case kind.ContentForm:
 		return faceForm(row.ResponseDefaults, items["response"], kind.PostFixedResponse(row.ContentKind))
 	case kind.ContentFormAnswers:
@@ -348,13 +366,14 @@ func assemblePostContent(row *sqlc.ReadPostFaceRow, source app.PostFaceRow, item
 		if item := firstFaceItem(items["event_type"]); item != nil {
 			event.Type = item.ItemValue
 		}
+		event.Location = app.EventLocation(row.EventLocation)
 		return event, nil
 	}
 	return nil, nil
 }
 
 func faceContributors(row *sqlc.ReadPostFaceRow, source app.PostFaceRow) app.PostContributorsContent {
-	content := app.PostContributorsContent{Settings: row.PostSettings, ReferencesOnly: source.ContributorRefsOnly}
+	content := app.PostContributorsContent{Settings: row.PostSettings, SelectedIDs: row.SelectedIds, ReferencesOnly: source.ContributorRefsOnly}
 	if slices.Contains(source.Allowed, "contributors") {
 		content.Entries = make([]app.PostContributor, len(row.ContributorIds))
 		for i, id := range row.ContributorIds {
@@ -442,24 +461,43 @@ func pollOptionSet(meta *app.Meta) *app.MetaChoiceSetRef {
 	return nil
 }
 
-func facePoll(set *app.MetaChoiceSetRef, votes []*sqlc.ReadPostFaceRow) app.PollDocument {
+func postPollBallots(source app.PostFaceRow, rows []*sqlc.ReadPostFaceRow, mayName bool) ([]app.PollBallot, bool) {
+	if p := source.PollBallots; p != nil {
+		return p.Votes, p.ReadUsers != nil && *p.ReadUsers
+	}
+	ballots := make([]app.PollBallot, 0, len(rows))
+	for _, row := range rows {
+		ballots = append(ballots, app.PollBallot{Option: faceValue(row.ItemID), Actor: row.ItemActor, Mine: row.ItemMine})
+	}
+	return ballots, mayName
+}
+
+func facePoll(set *app.MetaChoiceSetRef, votes []app.PollBallot, mayNameVoters bool) app.PollDocument {
 	poll := app.PollDocument{Settings: set.Settings, Options: make([]app.PollChoice, 0, len(set.Values)), MyVotes: []uuid.UUID{}}
 	tallies := make(map[uuid.UUID]int, len(set.Values))
 	voters := make(map[uuid.UUID]struct{})
+	named := make(map[uuid.UUID][]uuid.UUID)
 	for _, vote := range votes {
-		id := faceValue(vote.ItemID)
+		id := vote.Option
 		tallies[id]++
-		if vote.ItemActor != nil {
-			voters[*vote.ItemActor] = struct{}{}
+		if vote.Actor != nil {
+			voters[*vote.Actor] = struct{}{}
+			if mayNameVoters {
+				named[id] = append(named[id], *vote.Actor)
+			}
 		}
-		if vote.ItemMine {
+		if vote.Mine {
 			poll.MyVotes = append(poll.MyVotes, id)
 		}
 	}
 	for _, choice := range set.Values {
 		id := faceValue(choice.ID)
-		poll.Options = append(poll.Options, app.PollChoice{ID: id, Value: faceValue(choice.Value),
-			SortOrder: faceValue(choice.SortOrder), Votes: tallies[id]})
+		option := app.PollChoice{ID: id, Value: faceValue(choice.Value), SortOrder: faceValue(choice.SortOrder), Votes: tallies[id]}
+		if mayNameVoters {
+			option.VoterIDs = append([]uuid.UUID{}, named[id]...)
+			slices.SortFunc(option.VoterIDs, compareFaceIDs)
+		}
+		poll.Options = append(poll.Options, option)
 	}
 	poll.Voters = len(voters)
 	slices.SortFunc(poll.MyVotes, compareFaceIDs)
@@ -478,9 +516,9 @@ func faceGallery(items []*sqlc.ReadPostFaceRow) []app.PostGalleryItem {
 	return gallery
 }
 
-func faceSpaces(settings json.RawMessage, items []*sqlc.ReadPostFaceRow) app.PostSpacesContent {
+func faceSpaces(settings json.RawMessage, selectedIDs []uuid.UUID, items []*sqlc.ReadPostFaceRow) app.PostSpacesContent {
 	slices.SortFunc(items, func(a, b *sqlc.ReadPostFaceRow) int { return cmp.Compare(*a.ItemSortOrder, *b.ItemSortOrder) })
-	content := app.PostSpacesContent{Settings: settings, Spaces: []uuid.UUID{}}
+	content := app.PostSpacesContent{Settings: settings, SelectedIDs: selectedIDs, Spaces: []uuid.UUID{}}
 	for _, item := range items {
 		if item.ItemReadable {
 			content.Spaces = append(content.Spaces, *item.ItemID)

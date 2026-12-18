@@ -9,11 +9,16 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
 func (t settingsTx) PatchPlatformSettings(ctx context.Context, attribute, author uuid.UUID, patch json.RawMessage) error {
-	rows, err := t.q.PatchPlatformSettings(ctx, sqlc.PatchPlatformSettingsParams{Setting: attribute, Author: author, Patch: patch})
+	owned, err := ownTexts(ctx, t.BoundStore, entity.PlatformID, patch)
+	if err != nil {
+		return err
+	}
+	rows, err := t.q.PatchPlatformSettings(ctx, sqlc.PatchPlatformSettingsParams{Setting: attribute, Author: author, Patch: owned[0]})
 	if err == nil && rows == 0 {
 		return domain.ErrNotFound
 	}

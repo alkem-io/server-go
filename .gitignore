@@ -12,6 +12,9 @@ bin/
 # Database dumps (bench insurance lives outside the repo)
 *.dump
 
+# Kratos provider profiles with real client secrets (deploy/poc/kratos-entrypoint.sh)
+deploy/dev/kratos/oidc/*.local.json
+
 # poc-up derived artifacts (traefik config, dev secrets)
 deploy/poc/.generated/
 

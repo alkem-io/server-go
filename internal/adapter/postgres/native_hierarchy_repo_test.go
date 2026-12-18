@@ -13,6 +13,7 @@ import (
 )
 
 func TestProjectedDescendantsListsTheSpacesAndRoomsBelowEachRoot(t *testing.T) {
+	t.Parallel()
 	f, ctx := newActorFactsFixture(t)
 	actor := f.actors[0]
 	var root, sub, deep, post, comments uuid.UUID

@@ -92,6 +92,78 @@ func TestRenderMissingAssetInvalidSVGAndCancellationAreNotPartial(t *testing.T) 
 	}
 }
 
+func TestPreviewKeepsArrowWhenItsLabelIsRotated(t *testing.T) {
+	doc := yjs.NewDoc("rotated-label")
+	defer doc.Destroy()
+	addRenderElement(doc, map[string]any{
+		"id": "arrow", "index": "a0", "type": "arrow", "width": 100., "height": 80.,
+		"points":  yjs.ArrayAny{yjs.ArrayAny{0., 0.}, yjs.ArrayAny{100., 80.}},
+		"opacity": 100., "strokeWidth": 2., "strokeStyle": "solid", "seed": 58.,
+		"strokeColor": "#000000", "backgroundColor": "transparent", "endArrowhead": "arrow",
+	})
+	addRenderElement(doc, map[string]any{
+		"id": "label", "index": "a1", "type": "text", "containerId": "arrow",
+		"width": 60., "height": 20., "angle": .2, "text": "Label", "fontSize": 20., "fontFamily": 2.,
+		"opacity": 100., "strokeColor": "#000000", "backgroundColor": "transparent",
+	})
+	var reasons []error
+	out, err := RenderPreview(t.Context(), doc, nil, nil, func(err error) {
+		reasons = append(reasons, err)
+	})
+	if err != nil || len(reasons) != 1 || !errors.Is(reasons[0], ErrInvalidScene) {
+		t.Fatalf("preview did not recover from the rotated label: %v, %v", err, reasons)
+	}
+	if pdfScene, err := Render(t.Context(), doc, nil); !errors.Is(err, ErrInvalidScene) || pdfScene != nil {
+		t.Fatalf("signing accepted a board with an unsupported rotated label: %v", err)
+	}
+	doc.GetMap("elements").Delete("label")
+	want, err := Render(t.Context(), doc, nil)
+	if err != nil || !bytes.Equal(out, want) {
+		t.Fatalf("preview changed more than the unsupported label: %v", err)
+	}
+}
+
+func TestUnreadableImagePlaceholderKeepsFrameClipTransformAndOpacity(t *testing.T) {
+	doc := yjs.NewDoc("framed-image")
+	defer doc.Destroy()
+	doc.GetMap("files").Set("asset", "locator")
+	addRenderElement(doc, map[string]any{
+		"id": "frame", "index": "a0", "type": "frame", "width": 100., "height": 100.,
+		"opacity": 50., "strokeColor": "#000000", "backgroundColor": "transparent",
+	})
+	addRenderElement(doc, map[string]any{
+		"id": "neighbor", "index": "a1", "type": "rectangle", "x": 100., "width": 70., "height": 100.,
+		"opacity": 100., "strokeStyle": "solid", "fillStyle": "solid", "seed": 58.,
+		"strokeColor": "#ff0000", "backgroundColor": "#ff0000",
+	})
+	addRenderElement(doc, map[string]any{
+		"id": "photo", "index": "a2", "type": "image", "fileId": "asset", "frameId": "frame",
+		"x": 60., "y": 30., "width": 80., "height": 20., "angle": math.Pi / 2,
+		"opacity": 50., "strokeColor": "transparent", "backgroundColor": "transparent", "scale": yjs.ArrayAny{1., 1.},
+	})
+	failures := 0
+	out, err := render(t.Context(), doc, nil, func(context.Context, string, int64) (string, []byte, error) {
+		return "image/png", []byte("unreadable"), nil
+	}, 190, 140, func(error) { failures++ })
+	if err != nil || failures != 1 {
+		t.Fatalf("expected a preview with one placeholder, got %d diagnostics and %v", failures, err)
+	}
+	pngImage, err := png.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(x, y int) color.NRGBA { return color.NRGBAModel.Convert(pngImage.At(x+10, y+31)).(color.NRGBA) }
+	if got := at(105, 40); got != (color.NRGBA{255, 0, 0, 255}) {
+		t.Fatalf("placeholder escaped its frame and covered the neighbor: %v", got)
+	}
+	if got := at(70, 40); got != (color.NRGBA{255, 255, 255, 255}) {
+		t.Fatalf("placeholder ignored rotation: %v", got)
+	}
+	if got := at(95, 65); got.R < 249 || got.R > 252 || got.R != got.G || got.G != got.B || got.A != 255 {
+		t.Fatalf("placeholder ignored image and frame opacity: %v", got)
+	}
+}
+
 func TestMinimalAndSharpFreehandStrokesStayVisible(t *testing.T) {
 	point := func(x, y float64) yjs.ArrayAny { return yjs.ArrayAny{x, y} }
 	for _, tc := range []struct {
@@ -164,7 +236,7 @@ func TestInvalidSavedGeometryDoesNotReturnImages(t *testing.T) {
 			}
 			addRenderElement(doc, props)
 			out, err := Render(t.Context(), doc, nil)
-			if !errors.Is(err, errInvalidScene) || out != nil {
+			if !errors.Is(err, ErrInvalidScene) || out != nil {
 				t.Fatalf("invalid saved geometry returned output: %v", err)
 			}
 		})
@@ -299,7 +371,7 @@ func TestFrameOnlyCJKTitlesRenderDifferentGlyphs(t *testing.T) {
 		// this checks glyph selection, not the production request deadline.
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 		defer cancel()
-		out, err := render(ctx, doc, nil, 500, 200)
+		out, err := render(ctx, doc, nil, nil, 500, 200, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

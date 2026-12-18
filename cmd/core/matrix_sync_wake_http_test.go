@@ -97,6 +97,7 @@ func (p *matrixWakePoll) expectRoom(t *testing.T, room string, start time.Time) 
 }
 
 func TestMatrixSyncTargetsCommitWakes(t *testing.T) {
+	// Serial: asserts wall time.
 	f := newProducerFixture(t)
 	ctx := t.Context()
 	alice, aSubject := convOtherActor(t, f.pool, "wake-alice", "Wake Alice")

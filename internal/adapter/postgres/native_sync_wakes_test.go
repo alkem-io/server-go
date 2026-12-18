@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +20,7 @@ import (
 
 // Committed hints reach only an indexed actor/room, with a broadcast on connect or empty payload.
 func TestNativeStreamWakesRouteNotifications(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -73,6 +75,7 @@ func awaitWake(t *testing.T, wake <-chan struct{}, what string) {
 // An unreachable database fails every sync read, and the LISTEN loop keeps retrying until shutdown instead
 // of exiting or spinning.
 func TestNativeSyncReadsAndWakesUnderDatabaseOutage(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	closed, err := pgxpool.New(context.Background(), pool.Config().ConnString())
 	require.NoError(t, err)
@@ -97,4 +100,68 @@ func TestNativeSyncReadsAndWakesUnderDatabaseOutage(t *testing.T) {
 		t.Fatal("the listener stops at shutdown")
 	}
 	assert.ErrorIs(t, runCtx.Err(), context.DeadlineExceeded, "it retried until shutdown rather than exiting early")
+}
+
+// A presence or show-online change wakes the actor's own waiting syncs and the syncs of every peer sharing a
+// conversation with it, so they return the new state at once instead of at their long-poll timeout. A sync
+// with no shared conversation is not woken.
+func TestPresenceChangesWakeSharedConversationSyncs(t *testing.T) {
+	pool, _, _ := matrixDeliveryFixture(t, deploymentconfig.DefaultCorePolicy())
+	store := registeredStore(t, pgscope.New(pool))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	actor, _ := modelUser(t, pool)
+	peer, _ := modelUser(t, pool)
+	stranger, _ := modelUser(t, pool)
+	shared := wakeConversationRoom(t, pool, actor, peer)
+	unrelated := wakeConversationRoom(t, pool, peer, stranger)
+
+	wakes := NewNativeStreamWakes(pgscope.New(pool), zap.NewNop())
+	own, watchOwn, cancelOwn := wakes.SubscribeActor(actor)
+	defer cancelOwn()
+	peers, watchPeer, cancelPeer := wakes.SubscribeActor(peer)
+	defer cancelPeer()
+	other, watchOther, cancelOther := wakes.SubscribeActor(stranger)
+	defer cancelOther()
+	// The actor's own sync watches no room, so only the hint keyed by the actor itself can wake it.
+	watchOwn(nil)
+	watchPeer([]app.ConversationSyncRoom{{ID: shared}, {ID: unrelated}})
+	watchOther([]app.ConversationSyncRoom{{ID: unrelated}})
+	go wakes.Run(ctx)
+	for _, wake := range []<-chan struct{}{own, peers, other} {
+		awaitWake(t, wake, "connect broadcast")
+	}
+
+	actorCtx := app.WithMessageIdentity(app.WithActor(ctx, app.ActorContext{Requester: actor, Effective: actor}),
+		app.MessageIdentity{DeviceID: "presence-device", Transport: app.MessageTransportMatrix, Authority: app.MessageAuthorityPlatformSession})
+	require.NoError(t, store.SetMatrixPresence(actorCtx, "online", "In a workshop", time.Second))
+	awaitWake(t, own, "the actor's own sync after a status change")
+	awaitWake(t, peers, "a peer's sync after a status change")
+	require.Empty(t, other, "a sync without a shared conversation is not woken")
+
+	require.NoError(t, store.SetMatrixPreference(actorCtx, "chat_presence", []byte(`{"show_online":false}`)))
+	awaitWake(t, own, "the actor's own sync after hiding presence")
+	awaitWake(t, peers, "a peer's sync after hiding presence")
+	require.Empty(t, other, "a sync without a shared conversation is not woken")
+}
+
+func wakeConversationRoom(t *testing.T, pool *pgxpool.Pool, members ...uuid.UUID) uuid.UUID {
+	t.Helper()
+	var room uuid.UUID
+	require.NoError(t, pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `SET LOCAL session_replication_role = replica`); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(t.Context(), `INSERT INTO entity(entity_type,parent_id,created_by)
+ SELECT 'room', id, $1 FROM entity WHERE entity_type='messaging' AND parent_id=platform_id() RETURNING id`, members[0]).Scan(&room); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(t.Context(), `INSERT INTO room(id,kind) VALUES($1,'group')`, room); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role,actor_type,resource_type)
+ SELECT actor,$2,'member','user','room' FROM unnest($1::uuid[]) actor`, members, room)
+		return err
+	}))
+	return room
 }

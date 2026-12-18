@@ -8,9 +8,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/alkem-io/server-go/internal/fileref"
+
 	"github.com/antst/go-yjs/backend/persistence"
 	ycrdt "github.com/antst/go-yjs/crdt"
-	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/port"
@@ -233,8 +234,8 @@ func (m *memoMarkdown) inlineElement(out *strings.Builder, node *ycrdt.YXmlEleme
 		if m.collect != nil {
 			m.collect(src)
 		}
-		if id, err := uuid.Parse(src); err == nil && id != uuid.Nil {
-			src = "/api/files/" + id.String()
+		if locator, ok := fileref.ParseAsset(src, ""); ok && len(src) == 36 {
+			src = fileref.Prefix + locator.ID.String()
 		}
 		return m.append(out, "![", memoAttribute(a, "alt", "null"), "](", src, ")")
 	default:

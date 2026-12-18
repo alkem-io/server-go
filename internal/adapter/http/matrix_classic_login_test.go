@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -23,21 +24,79 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
-func TestClassicSSOBindsStateAndOnlyRedirectsToTheStockApp(t *testing.T) {
+func TestClassicSSOBindsStateAndReturnsToTheClientsOwnURL(t *testing.T) {
 	h := classicLogin{key: make([]byte, 32), secure: true, maxBody: 16 << 10,
 		oauth: oauth2.Config{ClientID: classicClient, RedirectURL: "https://matrix.test" + classicCallback,
 			Endpoint: oauth2.Endpoint{AuthURL: "https://issuer.test/authorize"}}, devicePrefix: "urn:matrix:client:device:"}
-	start := func(redirect string) *httptest.ResponseRecorder {
+	page := func(redirect string) *httptest.ResponseRecorder {
 		t.Helper()
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, classicLoginPath+"/sso/redirect?redirectUrl="+url.QueryEscape(redirect), nil)
 		h.redirect(w, r)
 		return w
 	}
-	wrong := start("https://matrix.test/redirect")
-	require.Equal(t, http.StatusBadRequest, wrong.Code)
-	require.Empty(t, wrong.Header().Get("Location"))
-	begun := start(classicApp)
+	// decide shows the sign-in consent screen naming the destination, then posts the user's decision from it.
+	decide := func(redirect, decision string) *httptest.ResponseRecorder {
+		t.Helper()
+		shown := page(redirect)
+		require.Equal(t, http.StatusOK, shown.Code, redirect)
+		require.Contains(t, shown.Body.String(), "Continue to "+signinDestination(redirect)+"?")
+		require.Contains(t, shown.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'")
+		require.Contains(t, shown.Body.String(), "Only continue if you started this sign-in and recognise this site.")
+		require.NotContains(t, shown.Header().Get("Content-Security-Policy"), "form-action", "the sign-in must be able to end at the client's own redirect")
+		require.Empty(t, shown.Header().Get("Location"), "nothing starts before the user decides")
+		token := regexp.MustCompile(`name="csrf" value="([0-9a-f]+)"`).FindStringSubmatch(shown.Body.String())
+		require.Len(t, token, 2)
+		form := url.Values{"redirectUrl": {redirect}, "csrf": {token[1]}, "decision": {decision}}
+		r := httptest.NewRequest(http.MethodPost, classicLoginPath+"/sso/redirect", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.AddCookie(&http.Cookie{Name: signinConsentCookieName(token[1]), Value: token[1]}) //nolint:gosec // a request cookie in a test.
+		w := httptest.NewRecorder()
+		h.start(w, r)
+		return w
+	}
+	start := func(redirect string) *httptest.ResponseRecorder { return decide(redirect, "continue") }
+	stateCookie := func(w *httptest.ResponseRecorder) []*http.Cookie {
+		var out []*http.Cookie
+		for _, c := range w.Result().Cookies() {
+			if c.Name == classicCookie {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	cancelled := decide("element://connect", "cancel")
+	require.Equal(t, http.StatusOK, cancelled.Code)
+	require.Contains(t, cancelled.Body.String(), "Sign-in cancelled")
+	require.Empty(t, stateCookie(cancelled), "a cancel starts no sign-in")
+	require.Empty(t, cancelled.Header().Get("Location"))
+	// Two consent pages loaded at the same time in a fresh browser: each has its own token, and both can be answered.
+	first, second := page("element://connect?transaction_id=one"), page("element://connect?transaction_id=two")
+	jar := append(first.Result().Cookies(), second.Result().Cookies()...)
+	require.Len(t, jar, 2)
+	require.NotEqual(t, jar[0].Name, jar[1].Name, "one cookie per page")
+	for i, shown := range []*httptest.ResponseRecorder{first, second} {
+		token := regexp.MustCompile(`name="csrf" value="([0-9a-f]+)"`).FindStringSubmatch(shown.Body.String())
+		form := url.Values{"redirectUrl": {[]string{"element://connect?transaction_id=one", "element://connect?transaction_id=two"}[i]}, "csrf": {token[1]}, "decision": {"continue"}}
+		r := httptest.NewRequest(http.MethodPost, classicLoginPath+"/sso/redirect", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for _, c := range jar {
+			r.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		h.start(w, r)
+		require.Equal(t, http.StatusFound, w.Code, "page %d of two loaded together", i+1)
+	}
+	unconfirmed := httptest.NewRecorder()
+	h.start(unconfirmed, httptest.NewRequest(http.MethodPost, classicLoginPath+"/sso/redirect",
+		strings.NewReader(url.Values{"redirectUrl": {"element://connect"}, "decision": {"continue"}}.Encode())))
+	require.Equal(t, http.StatusBadRequest, unconfirmed.Code, "a decision without the page's token is refused")
+	for _, malformed := range []string{"", "/relative", "no-scheme"} {
+		wrong := page(malformed)
+		require.Equal(t, http.StatusBadRequest, wrong.Code, malformed)
+		require.Empty(t, wrong.Header().Get("Location"), malformed)
+	}
+	begun := start("element://connect")
 	require.Equal(t, http.StatusFound, begun.Code)
 	location, err := url.Parse(begun.Header().Get("Location"))
 	require.NoError(t, err)
@@ -47,7 +106,7 @@ func TestClassicSSOBindsStateAndOnlyRedirectsToTheStockApp(t *testing.T) {
 	require.Equal(t, "S256", q.Get("code_challenge_method"))
 	require.NotContains(t, begun.Header().Get("Location"), h.verifier(state))
 	require.Equal(t, h.devicePrefix+h.device(state), q.Get("scope"))
-	cookies := begun.Result().Cookies()
+	cookies := stateCookie(begun)
 	require.Len(t, cookies, 1)
 	require.True(t, cookies[0].HttpOnly && cookies[0].Secure)
 	require.Equal(t, classicCallback, cookies[0].Path)
@@ -70,7 +129,7 @@ func TestClassicSSOBindsStateAndOnlyRedirectsToTheStockApp(t *testing.T) {
 	}
 	require.Equal(t, http.StatusForbidden, callback(state, nil).Code)
 	require.Equal(t, http.StatusForbidden, callback("different-state", cookies[0]).Code)
-	lapsed, err := h.sign(state, "browser", "", -time.Minute)
+	lapsed, err := h.sign(classicState{App: "element://connect"}, state, "browser", -time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusForbidden, callback(state, h.cookie(lapsed, 60)).Code)
 	completed := callback(state, cookies[0])
@@ -90,6 +149,24 @@ func TestClassicSSOBindsStateAndOnlyRedirectsToTheStockApp(t *testing.T) {
 	_, err = h.parse(cookies[0].Value, "login")
 	require.Error(t, err)
 
+	// Every stock Classic client's own link, taken as given: the token joins it with its query and fragment kept.
+	for _, link := range []string{"element://connect?transaction_id=3F2504E0", "element://vector/webapp/?element-desktop-ssoid=6dfb8668",
+		"https://app.element.io/#/room/!r:server", "https://chat.example.org/element/", "element://connect?transaction_id=a;b#finish"} {
+		s := start(link)
+		require.Equal(t, http.StatusFound, s.Code, link)
+		at, err := url.Parse(s.Header().Get("Location"))
+		require.NoError(t, err)
+		done := callback(at.Query().Get("state"), stateCookie(s)[0])
+		require.Equal(t, http.StatusFound, done.Code, link)
+		target, err := url.Parse(done.Header().Get("Location"))
+		require.NoError(t, err)
+		original, _ := url.Parse(link)
+		require.Equal(t, original.Scheme+original.Host+original.Path+original.Fragment, target.Scheme+target.Host+target.Path+target.Fragment)
+		kept, token, _ := strings.Cut(target.RawQuery, "loginToken=")
+		require.Equal(t, original.RawQuery, strings.TrimSuffix(kept, "&"), "the client's own query is kept byte for byte")
+		require.NotEmpty(t, token)
+	}
+
 	login := func(body string) int {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -97,8 +174,7 @@ func TestClassicSSOBindsStateAndOnlyRedirectsToTheStockApp(t *testing.T) {
 		return w.Code
 	}
 	require.Equal(t, http.StatusBadRequest, login(`{"type":"m.login.password","password":"invalid"}`))
-	require.Equal(t, http.StatusBadRequest, login(`{"type":"m.login.token","token":"`+token+`","device_id":"another-device"}`))
-	expired, err := h.sign(state, "login", "provider-code", -time.Minute)
+	expired, err := h.sign(classicState{Code: "provider-code"}, state, "login", -time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusForbidden, login(`{"type":"m.login.token","token":"`+expired+`"}`))
 }
@@ -116,7 +192,7 @@ func TestClassicLoginExchangesTheCodeForItsBoundDevice(t *testing.T) {
 		ids:   matrixclient.MatrixIDs{Server: "matrix.test"},
 		key:   make([]byte, 32), maxBody: 16 << 10,
 	}
-	loginToken, err := h.sign("browser-state", "login", "oidc-code", time.Minute)
+	loginToken, err := h.sign(classicState{Code: "oidc-code"}, "browser-state", "login", time.Minute)
 	require.NoError(t, err)
 	device := h.device("browser-state")
 	actor := uuid.New()
@@ -238,4 +314,32 @@ func TestMountedClassicLoginRejectsAnInvalidCallbackDeclaration(t *testing.T) {
 	}
 	deps.Matrix.ServerName = "matrix.test"
 	require.ErrorIs(t, Routes(t.Context(), chi.NewRouter(), deps), domain.ErrInvalid)
+}
+
+func TestSigninDestinationNamesWhereTheBrowserReturns(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://app.element.io/#/room/!x:localhost":              "app.element.io",
+		"element://vector/webapp/?element-desktop-ssoid=6dfb8668": "element://vector/webapp/",
+		"element://connect?transaction_id=3F2504E0":               "element://connect",
+		"io.element.android:/":                                    "io.element.android:/",
+		"io.element:/callback?x=1":                                "io.element:/callback",
+	} {
+		require.Equal(t, want, signinDestination(raw), raw)
+	}
+}
+
+func TestSigninConsentCookieIsPerPageAndFollowsTheSecureSetting(t *testing.T) {
+	render := func(secure bool) *http.Cookie {
+		w := httptest.NewRecorder()
+		renderSigninConsent(w, signinConsentView{Heading: "Continue to x?", Action: "/api/oidc/consent"}, secure)
+		require.Len(t, w.Result().Cookies(), 1)
+		return w.Result().Cookies()[0]
+	}
+	require.True(t, render(true).Secure)
+	require.False(t, render(false).Secure)
+	a, b := render(true), render(true)
+	require.NotEqual(t, a.Value, b.Value, "each page view has its own token")
+	require.Equal(t, signinConsentCookieName(a.Value), a.Name)
+	require.NotEqual(t, a.Name, b.Name, "and its own cookie, so neither overwrites the other")
+	require.Zero(t, a.MaxAge, "a session cookie: no expiry of its own")
 }

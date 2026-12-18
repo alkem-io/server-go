@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -18,7 +19,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -293,13 +296,36 @@ func get(url string) int {
 	return response.StatusCode
 }
 
+// freeAddress returns a loopback address nothing listens on, for a server the test starts later. The port comes
+// from below the ephemeral range (32768+ on Linux, 49152+ on macOS and Windows): a port the kernel hands out for
+// ":0" is also the pool of outgoing connections' source ports, so one of the test's own database connections could
+// take it between this check and the server's bind ("address already in use").
 func freeAddress(t *testing.T) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
+	listener := listenBelowEphemeral(t)
 	address := listener.Addr().String()
 	require.NoError(t, listener.Close())
 	return address
+}
+
+// handedOut holds every port listenBelowEphemeral returned. A test closes its probe and its server binds the port
+// later, so another probe in between must not pick the same port.
+var handedOut sync.Map
+
+func listenBelowEphemeral(t *testing.T) net.Listener {
+	t.Helper()
+	for range 100 {
+		port := 20000 + rand.IntN(12768) //nolint:gosec // a test port, not a secret
+		if _, taken := handedOut.LoadOrStore(port, true); taken {
+			continue
+		}
+		listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err == nil {
+			return listener
+		}
+	}
+	t.Fatal("no free port below the ephemeral range")
+	return nil
 }
 
 // startCore serves the core internal routes over plain h2c, as the in-cluster listener does.

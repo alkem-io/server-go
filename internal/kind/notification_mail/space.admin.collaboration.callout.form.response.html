@@ -1,0 +1,5 @@
+{{define "form"}}{{template "email_open" .}}Hi {{.FirstName}},<br><br>
+        <b>{{.Author.DisplayName}}</b> responded to the Form "<a style="color:#1d384a; text-decoration: none;" href={{.SubjectURL}}>{{.Subject.DisplayName}}</a>" in {{.Scope.DisplayName}}.
+        <br><br>
+        <a class="action-button" href="{{.SubjectURL}}">HAVE A LOOK!</a><br><br>
+        {{template "email_footer" .}}{{end}}

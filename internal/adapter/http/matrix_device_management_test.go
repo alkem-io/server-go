@@ -173,6 +173,7 @@ func TestMatrixAccountDeviceDirectoryAndMetadata(t *testing.T) {
 	require.Equal(t, "no-store", list.Header().Get("Cache-Control"))
 	require.Equal(t, "no-referrer", list.Header().Get("Referrer-Policy"))
 	require.Contains(t, list.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'")
+	require.Contains(t, list.Header().Get("Content-Security-Policy"), "form-action 'self'", "the device page keeps its form-action")
 	require.Contains(t, list.Body.String(), "OWN&lt;DEVICE&gt;")
 	require.NotContains(t, list.Body.String(), "FOREIGN-")
 	path := deviceAction(matrixDeviceViewAction, "OWN<DEVICE>")

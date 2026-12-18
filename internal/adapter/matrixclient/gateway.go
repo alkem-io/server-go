@@ -62,23 +62,13 @@ func (g *Gateway) Admit(next http.Handler, allowAnonymous bool) http.Handler {
 	})
 }
 
+// ReleaseInstance answers the release web clients send when a tab closes. The server keeps no per-instance
+// state and reads no instance header, so there is nothing to release or check; the route stays so those
+// clients keep getting 204.
 func (g *Gateway) ReleaseInstance(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !g.allowPlatformOrigin(w, r) {
 		return
-	}
-	resolved := g.platform.Resolver.Resolve(r.Context(), r)
-	if resolved.State != app.SessionAbsent && resolved.State != app.SessionInvalid {
-		ctx, err := g.platform.resolvedContext(r.Context(), resolved)
-		if err != nil {
-			WriteError(w, err)
-			return
-		}
-		instance, _ := ClientInstanceFrom(ctx)
-		if err := g.platform.Devices.Release(ctx, resolved, instance); err != nil {
-			WriteError(w, g.platform.admissionError(ctx, err))
-			return
-		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -90,7 +80,7 @@ func (g *Gateway) admit(w http.ResponseWriter, r *http.Request, next http.Handle
 	case app.SessionValid:
 		g.platformEntry(w, r, next, resolved, false)
 	case app.SessionUnavailable:
-		WriteError(w, g.platform.unavailable(ctx, "session resolution"))
+		WriteError(w, g.platform.unavailable(ctx, "session resolution", resolved.Err))
 	case app.SessionSecondFactorRequired:
 		WriteError(w, UnknownToken(false))
 	case app.SessionAbsent, app.SessionInvalid:
@@ -116,9 +106,8 @@ func (g *Gateway) platformEntry(w http.ResponseWriter, r *http.Request, next htt
 	if !g.allowPlatformOrigin(w, r) {
 		return
 	}
-	SessionInstanceBoundary(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		instance, _ := ClientInstanceFrom(r.Context())
-		g.platform.serveResolved(r.Context(), w, r, next, resolved, instance, peek)
+	webClientBoundary(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.platform.serveResolved(r.Context(), w, r, next, resolved, peek)
 	})).ServeHTTP(w, r)
 }
 

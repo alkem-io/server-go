@@ -36,6 +36,46 @@ func (q *Queries) MatrixRoomTagReadable(ctx context.Context, room uuid.UUID) (bo
 	return allowed, err
 }
 
+const MatrixRoomTagsForPairs = `-- name: MatrixRoomTagsForPairs :many
+SELECT pair.actor_id::uuid AS actor_id, pair.room_id::uuid AS room_id, tags.value
+FROM attribute_type kind
+CROSS JOIN ROWS FROM (unnest($1::uuid[]), unnest($2::uuid[])) pair(actor_id, room_id)
+JOIN entity_actor_attribute tags ON tags.entity_id=pair.actor_id AND tags.actor_id=pair.actor_id
+  AND tags.attribute_type_id=kind.id AND tags.state_key=pair.room_id::text
+WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name='room_tags'
+`
+
+type MatrixRoomTagsForPairsParams struct {
+	Actors []uuid.UUID
+	Rooms  []uuid.UUID
+}
+
+type MatrixRoomTagsForPairsRow struct {
+	ActorID uuid.UUID
+	RoomID  uuid.UUID
+	Value   []byte
+}
+
+func (q *Queries) MatrixRoomTagsForPairs(ctx context.Context, arg MatrixRoomTagsForPairsParams) ([]MatrixRoomTagsForPairsRow, error) {
+	rows, err := q.db.Query(ctx, MatrixRoomTagsForPairs, arg.Actors, arg.Rooms)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MatrixRoomTagsForPairsRow
+	for rows.Next() {
+		var i MatrixRoomTagsForPairsRow
+		if err := rows.Scan(&i.ActorID, &i.RoomID, &i.Value); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ReadNativeRoomTags = `-- name: ReadNativeRoomTags :many
 SELECT r.id::uuid AS room_id, tags.value
 FROM unnest($1::uuid[]) r(id)
@@ -72,6 +112,27 @@ func (q *Queries) ReadNativeRoomTags(ctx context.Context, arg ReadNativeRoomTags
 		return nil, err
 	}
 	return items, nil
+}
+
+const RemoveMatrixMemberRoomTag = `-- name: RemoveMatrixMemberRoomTag :exec
+UPDATE entity_actor_attribute tags
+SET value=tags.value #- ARRAY['tags',$1::text],updated_at=now()
+FROM attribute_type kind
+WHERE kind.namespace='native' AND kind.kind='actor_state' AND kind.name='room_tags'
+  AND tags.attribute_type_id=kind.id AND tags.entity_id=$2::uuid
+  AND tags.actor_id=$2::uuid AND tags.state_key=$3::uuid::text
+  AND tags.value->'tags' ? $1::text
+`
+
+type RemoveMatrixMemberRoomTagParams struct {
+	Tag    string
+	Member uuid.UUID
+	Room   uuid.UUID
+}
+
+func (q *Queries) RemoveMatrixMemberRoomTag(ctx context.Context, arg RemoveMatrixMemberRoomTagParams) error {
+	_, err := q.db.Exec(ctx, RemoveMatrixMemberRoomTag, arg.Tag, arg.Member, arg.Room)
+	return err
 }
 
 const UpdateMatrixActorState = `-- name: UpdateMatrixActorState :execrows

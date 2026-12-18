@@ -163,7 +163,8 @@ func (q *Queries) ListLiveOffers(ctx context.Context, target uuid.UUID) ([]ListL
 const OfferAdmission = `-- name: OfferAdmission :one
 WITH offered_role AS (
  SELECT e.id,min(r.grant_privilege::text)::text AS privilege,e.entity_type::text AS target_type,
-  COALESCE(bool_and((r.actor_type).entity_type IS NOT DISTINCT FROM 'guest'),false)::boolean AS guest_only
+  COALESCE(bool_and((r.actor_type).entity_type IS NOT DISTINCT FROM 'guest'),false)::boolean AS guest_only,
+  COALESCE(max(r.requires_entry_role::text),'')::text AS entry_role -- the entry role the offered role requires, as declared on its rows
  FROM entity e JOIN entity p ON p.id=e.parent_id
  JOIN credential_allowed_role r ON r.resource_type=e.entity_type AND r.resource_id IS NULL
  WHERE e.id=$1::uuid AND r.role::text=$2::text AND 'invite'=ANY(r.entry_modes)
@@ -173,7 +174,8 @@ WITH offered_role AS (
  GROUP BY e.id
  HAVING count(DISTINCT r.grant_privilege)=1
 )
-SELECT offered_role.privilege,offered_role.target_type,offered_role.guest_only FROM offered_role
+SELECT offered_role.privilege,offered_role.target_type,offered_role.guest_only,offered_role.entry_role
+FROM offered_role
 WHERE NOT guest_only OR COALESCE((
  SELECT (f.value).boolean_value FROM entity_ancestors(offered_role.id) a
  JOIN entity_fact f ON f.entity_id=a.id AND f.fact_id='allow_guests'
@@ -190,12 +192,56 @@ type OfferAdmissionRow struct {
 	Privilege  string
 	TargetType string
 	GuestOnly  bool
+	EntryRole  string
 }
 
 func (q *Queries) OfferAdmission(ctx context.Context, arg OfferAdmissionParams) (OfferAdmissionRow, error) {
 	row := q.db.QueryRow(ctx, OfferAdmission, arg.Target, arg.Role)
 	var i OfferAdmissionRow
-	err := row.Scan(&i.Privilege, &i.TargetType, &i.GuestOnly)
+	err := row.Scan(
+		&i.Privilege,
+		&i.TargetType,
+		&i.GuestOnly,
+		&i.EntryRole,
+	)
+	return i, err
+}
+
+const OfferBearersGrantState = `-- name: OfferBearersGrantState :one
+SELECT count(c.id) FILTER (WHERE c.actor_id=$1::uuid
+ AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()))>0 AS held,
+ COALESCE(r.use_limit<=count(DISTINCT c.actor_id),false)::boolean AS used_up,
+ EXISTS(SELECT FROM credential h WHERE h.actor_id=$1::uuid AND h.resource_id=$2::uuid
+   AND h.role::public.authz_relation=$3::text::public.authz_relation)::boolean AS entry_held
+FROM membership_request r LEFT JOIN credential c ON c.granted_via=$4::uuid
+WHERE r.id=$4::uuid AND r.state='open'
+ AND (r.expires_at IS NULL OR r.expires_at>statement_timestamp())
+GROUP BY r.id
+`
+
+type OfferBearersGrantStateParams struct {
+	Actor     uuid.UUID
+	Target    uuid.UUID
+	EntryRole string
+	Offer     uuid.UUID
+}
+
+type OfferBearersGrantStateRow struct {
+	Held      bool
+	UsedUp    bool
+	EntryHeld bool
+}
+
+// A use is a bearer. Read their entry credential by key alongside counts from the offer.
+func (q *Queries) OfferBearersGrantState(ctx context.Context, arg OfferBearersGrantStateParams) (OfferBearersGrantStateRow, error) {
+	row := q.db.QueryRow(ctx, OfferBearersGrantState,
+		arg.Actor,
+		arg.Target,
+		arg.EntryRole,
+		arg.Offer,
+	)
+	var i OfferBearersGrantStateRow
+	err := row.Scan(&i.Held, &i.UsedUp, &i.EntryHeld)
 	return i, err
 }
 
@@ -227,19 +273,103 @@ func (q *Queries) OfferGrantState(ctx context.Context, arg OfferGrantStateParams
 	return i, err
 }
 
-const SweepOffers = `-- name: SweepOffers :exec
+const OfferedRoleAdmission = `-- name: OfferedRoleAdmission :one
+WITH standing AS MATERIALIZED (
+ SELECT EXISTS(SELECT FROM public.authz_holders(ARRAY[$2::uuid],
+  ARRAY['INVITE']::public.authz_privilege[],ARRAY['held']::public.authz_subject_match[],ARRAY[$5::uuid])) AS can_invite
+)
+SELECT standing.can_invite::boolean AS can_invite,COALESCE(r.declared,false)::boolean AS declared,
+ COALESCE(r.max_holders,0)::integer AS max_holders,(r.max_holders IS NOT NULL)::boolean AS limited,
+ COALESCE(r.usage,0)::bigint AS usage
+FROM standing LEFT JOIN LATERAL (
+ SELECT true AS declared,(k.policy).max_holders,
+  CASE WHEN (k.policy).max_holders IS NOT NULL THEN membership_role_usage((k.demand).resource,
+   (k.demand).role,((k.demand).actor_type).entity_type,(k.policy).count_scope,true,NULL,$1::uuid) END AS usage
+ FROM public.authz_credential_role_selection(ARRAY(
+  SELECT ROW($2::uuid,$3::text::public.authz_credential_role,
+   ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM entity a WHERE standing.can_invite AND a.id=$4::uuid AND actor_active(a.id)
+ ),false,false) k
+ WHERE k.admits AND 'invite'=ANY((k.policy).entry_modes)
+) r ON standing.can_invite
+`
+
+type OfferedRoleAdmissionParams struct {
+	Offer  uuid.UUID
+	Target uuid.UUID
+	Role   string
+	Actor  uuid.UUID
+	Issuer uuid.UUID
+}
+
+type OfferedRoleAdmissionRow struct {
+	CanInvite  bool
+	Declared   bool
+	MaxHolders int32
+	Limited    bool
+	Usage      int64
+}
+
+// After the entry grant, check the issuer's current INVITE and the bearer-specific role admission in one snapshot.
+func (q *Queries) OfferedRoleAdmission(ctx context.Context, arg OfferedRoleAdmissionParams) (OfferedRoleAdmissionRow, error) {
+	row := q.db.QueryRow(ctx, OfferedRoleAdmission,
+		arg.Offer,
+		arg.Target,
+		arg.Role,
+		arg.Actor,
+		arg.Issuer,
+	)
+	var i OfferedRoleAdmissionRow
+	err := row.Scan(
+		&i.CanInvite,
+		&i.Declared,
+		&i.MaxHolders,
+		&i.Limited,
+		&i.Usage,
+	)
+	return i, err
+}
+
+const SweepOffers = `-- name: SweepOffers :one
 WITH expired AS (
  DELETE FROM entity e USING membership_request r
  WHERE e.id=r.id AND r.kind='membership_offer'
    AND (r.state='cancelled' OR r.expires_at<=statement_timestamp())
- RETURNING e.id
+ RETURNING e.id,e.parent_id
+), removed AS (
+ DELETE FROM credential c USING expired
+ WHERE c.granted_via=expired.id
+ RETURNING c.actor_id,c.actor_type,c.resource_id<>expired.parent_id AS outside_target
+), deadlines AS (
+ SELECT actor_id,actor_type FROM credential
+ WHERE expires_at>$1::timestamptz AND expires_at<=statement_timestamp()
+ UNION ALL
+ SELECT id,'guest'::authz_entity_type FROM guest
+ WHERE expires_at>$1::timestamptz AND expires_at<=statement_timestamp()
 )
-DELETE FROM credential WHERE granted_via IN (SELECT id FROM expired)
+SELECT statement_timestamp()::timestamptz AS swept_at,
+ ARRAY(SELECT DISTINCT parent_id FROM expired)::uuid[] AS targets,
+ ARRAY(SELECT actor_id FROM deadlines UNION SELECT actor_id FROM removed WHERE outside_target)::uuid[] AS actors,
+ ARRAY(SELECT actor_type::text FROM removed UNION SELECT actor_type::text FROM deadlines)::text[] AS holder_types
 `
 
-func (q *Queries) SweepOffers(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, SweepOffers)
-	return err
+type SweepOffersRow struct {
+	SweptAt     time.Time
+	Targets     []uuid.UUID
+	Actors      []uuid.UUID
+	HolderTypes []string
+}
+
+func (q *Queries) SweepOffers(ctx context.Context, previous *time.Time) (SweepOffersRow, error) {
+	row := q.db.QueryRow(ctx, SweepOffers, previous)
+	var i SweepOffersRow
+	err := row.Scan(
+		&i.SweptAt,
+		&i.Targets,
+		&i.Actors,
+		&i.HolderTypes,
+	)
+	return i, err
 }
 
 const UpgradeOfferGuest = `-- name: UpgradeOfferGuest :one

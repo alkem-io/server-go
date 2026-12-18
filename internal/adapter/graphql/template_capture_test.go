@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	yjs "github.com/antst/go-yjs/crdt"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -114,6 +115,7 @@ type captureFixture struct {
 	files                    *memoryFiles
 	space, sub, post, board  uuid.UUID
 	asset, office, unrelated uuid.UUID
+	boardHash                [sha256.Size]byte
 }
 
 func newCaptureFixture(t *testing.T) *captureFixture {
@@ -146,7 +148,15 @@ func newCaptureFixture(t *testing.T) *captureFixture {
 	f.asset, err = f.files.store(ctx, bucket, f.admin, &f.board, "image.png", "image/png", []byte("png bytes"))
 	require.NoError(t, err)
 	f.unrelated = uuid.New()
-	f.content(t, f.board, "board.yjs", "application/octet-stream", []byte("board "+f.asset.String()+" "+f.unrelated.String()))
+	board := yjs.NewDoc("source board")
+	defer board.Destroy()
+	board.GetMap("files").Set("image", f.asset.String())
+	board.GetMap("elements").Set("image", yjs.NewYMap(map[string]any{"type": "image", "fileId": "image"}))
+	board.GetMap("elements").Set("label", yjs.NewYMap(map[string]any{"type": "text", "text": f.unrelated.String()}))
+	snapshot, err := yjs.EncodeStateAsUpdateV2(board, nil)
+	require.NoError(t, err)
+	f.boardHash = sha256.Sum256(snapshot)
+	f.content(t, f.board, "board.yjs", "application/octet-stream", snapshot)
 	f.office = f.document(t, f.post, "Memo", "office_text", "response_default")
 	f.content(t, f.office, "memo.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", []byte("docx bytes"))
 	return f
@@ -222,6 +232,18 @@ func (f *captureFixture) content(t *testing.T, document uuid.UUID, name, mime st
 	return file
 }
 
+func (f *captureFixture) boardSnapshot(t *testing.T, hash []byte) *yjs.Doc {
+	t.Helper()
+	f.files.mu.Lock()
+	data := f.files.blobs[[sha256.Size]byte(hash)]
+	f.files.mu.Unlock()
+	require.NotEmpty(t, data)
+	snapshot := yjs.NewDoc("captured board")
+	t.Cleanup(snapshot.Destroy)
+	require.NoError(t, yjs.ApplyUpdateV2(snapshot, data, nil))
+	return snapshot
+}
+
 type captureResult struct {
 	ID        uuid.UUID
 	Omissions []struct{ Path, Code string }
@@ -280,6 +302,7 @@ func (f *captureFixture) writeTemplate(t *testing.T, actor uuid.UUID, query stri
 }
 
 func TestTemplateSourceRefresh(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newCaptureFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `INSERT INTO criterion(id,subject_match,mode,resource,view)
@@ -394,6 +417,7 @@ func (f *captureFixture) bodyDocument(t *testing.T, root uuid.UUID, name string)
 }
 
 func TestTemplateCaptureAdmission(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	ctx := t.Context()
 	space := map[string]any{"scope": f.space, "kind": "SPACE", "source": f.space}
@@ -411,13 +435,12 @@ func TestTemplateCaptureAdmission(t *testing.T) {
 	require.JSONEq(t, `{"level":0}`, settings)
 	require.Equal(t, 2, f.count(t, `SELECT count(*) FROM entity_subtree($1) x JOIN entity e ON e.id=x.id WHERE e.entity_type='space'`, captured.ID), "the body and the subspace")
 	board, boardFile, boardHash := f.bodyDocument(t, captured.ID, "Board")
-	f.files.mu.Lock()
-	text := string(f.files.blobs[[sha256.Size]byte(boardHash)])
-	f.files.mu.Unlock()
+	snapshot := f.boardSnapshot(t, boardHash)
 	var copiedAsset uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT id FROM file WHERE owner_entity_id=$1 AND id<>$2`, board, boardFile).Scan(&copiedAsset))
 	require.NotEqual(t, f.asset, copiedAsset)
-	require.Equal(t, "board "+copiedAsset.String()+" "+f.unrelated.String(), text, "only the bound asset is rebound")
+	require.Equal(t, copiedAsset.String(), snapshot.GetMap("files").Get("image"), "the bound asset is rebound")
+	require.Equal(t, f.unrelated.String(), snapshot.GetMap("elements").Get("label").(*yjs.YMap).Get("text"), "unrelated text is preserved")
 	_, _, officeHash := f.bodyDocument(t, captured.ID, "Memo")
 	require.Equal(t, sha256.Sum256([]byte("docx bytes")), [sha256.Size]byte(officeHash), "the Office response default on its observed blob")
 
@@ -458,33 +481,38 @@ func TestTemplateCaptureAdmission(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.pool.Exec(ctx, `UPDATE document SET preview_file_id=$2 WHERE id=$1`, f.board, preview)
 	require.NoError(t, err)
-	newBlob := sha256.Sum256([]byte("edited in place"))
+	changed := f.boardSnapshot(t, f.boardHash[:])
+	changed.GetMap("elements").Set("added", yjs.NewYMap(map[string]any{"type": "text", "text": "edited in place"}))
+	changedBytes, err := yjs.EncodeStateAsUpdateV2(changed, nil)
+	require.NoError(t, err)
+	newBlob := sha256.Sum256(changedBytes)
 	f.files.mu.Lock()
-	f.files.blobs[newBlob] = []byte("edited in place")
+	f.files.blobs[newBlob] = changedBytes
 	f.files.mu.Unlock()
 	edited := f.betweenPhases(t, space, `WITH b AS (INSERT INTO blob(content_hash,name,size,committed)
- VALUES($2,replace(gen_random_uuid()::text,'-','')||replace(gen_random_uuid()::text,'-',''),15,true) ON CONFLICT DO NOTHING),
- f AS (UPDATE file SET content_hash=$2,size=15 WHERE id IN ((SELECT content_file_id FROM document WHERE id=$1),(SELECT content_file_id FROM document WHERE id=$3)))
- UPDATE document SET preview_file_id=NULL WHERE id=$1`, f.board, newBlob[:], f.office)
+ VALUES($2,replace(gen_random_uuid()::text,'-','')||replace(gen_random_uuid()::text,'-',''),$4,true) ON CONFLICT DO NOTHING),
+ f AS (UPDATE file SET content_hash=$2,size=$4 WHERE id IN ((SELECT content_file_id FROM document WHERE id=$1),(SELECT content_file_id FROM document WHERE id=$3)))
+ UPDATE document SET preview_file_id=NULL WHERE id=$1`, f.board, newBlob[:], f.office, len(changedBytes))
 	require.Empty(t, edited.Codes, edited.Messages)
 	_, _, editedOffice := f.bodyDocument(t, edited.ID, "Memo")
 	require.Equal(t, sha256.Sum256([]byte("docx bytes")), [sha256.Size]byte(editedOffice), "the observed Office version")
 	editedBoard, editedFile, editedHash := f.bodyDocument(t, edited.ID, "Board")
-	f.files.mu.Lock()
-	editedText := string(f.files.blobs[[sha256.Size]byte(editedHash)])
-	f.files.mu.Unlock()
-	require.True(t, strings.HasPrefix(editedText, "board "), "the observed Yjs version, rebound")
+	editedSnapshot := f.boardSnapshot(t, editedHash)
+	require.Equal(t, f.unrelated.String(), editedSnapshot.GetMap("elements").Get("label").(*yjs.YMap).Get("text"), "the observed Yjs version")
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM file WHERE owner_entity_id=$1 AND id<>$2`, editedBoard, editedFile), "the bound asset only, no preview")
 
-	// between the phases: a released bound asset fails, a structural edit (an edit of a captured space, a post added to
-	// it) is a CONFLICT; nothing is written
-	templates := f.count(t, `SELECT count(*) FROM template`)
+	// A released asset is omitted. Structural edits during capture still refuse the write.
 	var asset string
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT to_jsonb(f) FROM file f WHERE id=$1`, f.asset).Scan(&asset))
 	released := f.betweenPhases(t, space, `DELETE FROM file WHERE id=$1`, f.asset)
-	require.Equal(t, []string{"NOT_FOUND"}, released.Codes)
+	require.Empty(t, released.Codes, released.Messages)
+	require.Len(t, released.Omissions, 1)
+	require.Equal(t, "REFERENCE_UNAVAILABLE", released.Omissions[0].Code)
+	_, _, releasedHash := f.bodyDocument(t, released.ID, "Board")
+	require.Nil(t, f.boardSnapshot(t, releasedHash).GetMap("files").Get("image"))
 	_, err = f.pool.Exec(ctx, `INSERT INTO file SELECT * FROM jsonb_populate_record(NULL::file,$1::jsonb)`, asset)
 	require.NoError(t, err)
+	templates := f.count(t, `SELECT count(*) FROM template`)
 	renamed := f.betweenPhases(t, space, `UPDATE profile SET display_name='Renamed child' WHERE entity_id=$1`, f.sub)
 	require.Equal(t, []string{"CONFLICT"}, renamed.Codes)
 	added := f.betweenPhases(t, space, `INSERT INTO post(id,stage_id,content_kind,sort_order,settings,response_policy)
@@ -637,6 +665,7 @@ func (f *captureFixture) text(t *testing.T, query string, args ...any) (value st
 // but not READ part of it. The denial is a type-level inheritance row excluding READ in this test's own database, the
 // pattern of cmd/core/post_controls_test.go; those rows are built once per backend, so the pool is reset after the edit.
 func TestTemplateCaptureReadDenied(t *testing.T) {
+	t.Parallel()
 	deny := func(t *testing.T, f *captureFixture, types ...string) {
 		t.Helper()
 		_, err := f.pool.Exec(t.Context(), `UPDATE inheritance SET excluded=array_append(excluded,'READ'::authz_privilege)
@@ -655,6 +684,7 @@ func TestTemplateCaptureReadDenied(t *testing.T) {
 		return capturer
 	}
 	t.Run("unreadable posts are omitted, nothing of them copied or read", func(t *testing.T) {
+		t.Parallel()
 		f := newCaptureFixture(t)
 		capturer := newCapturer(t, f)
 		deny(t, f, "post")
@@ -674,6 +704,7 @@ func TestTemplateCaptureReadDenied(t *testing.T) {
 		require.False(t, read, "no byte of an omitted post's documents is read")
 	})
 	t.Run("an unreadable subspace is omitted, nothing of it written or read", func(t *testing.T) {
+		t.Parallel()
 		f := newCaptureFixture(t)
 		post := f.documentPost(t, f.sub)
 		board := f.document(t, post, "Child board", "excalidraw", "content")
@@ -699,9 +730,10 @@ func TestTemplateCaptureReadDenied(t *testing.T) {
 		f.files.mu.Lock()
 		defer f.files.mu.Unlock()
 		require.False(t, f.files.read[sha256.Sum256([]byte("child board bytes"))], "no byte of the subspace is read")
-		require.True(t, f.files.read[sha256.Sum256([]byte("board "+f.asset.String()+" "+f.unrelated.String()))], "the root's board is staged")
+		require.True(t, f.files.read[f.boardHash], "the root's board is staged")
 	})
 	t.Run("a template document its creator cannot READ fails createSpace NOT_FOUND", func(t *testing.T) {
+		t.Parallel()
 		f := newCaptureFixture(t)
 		captured := f.capture(t, f.admin, map[string]any{"scope": f.space, "kind": "SPACE", "source": f.space})
 		require.Empty(t, captured.Codes, captured.Messages)
@@ -711,11 +743,13 @@ func TestTemplateCaptureReadDenied(t *testing.T) {
 			"blueprint": blueprint("Unreadable documents", nil)}, "NOT_FOUND")
 	})
 	t.Run("an unreadable document under a readable post fails the capture", func(t *testing.T) {
+		t.Parallel()
 		f := newCaptureFixture(t)
 		deny(t, f, "document")
 		f.refusedCapture(t, f.admin, map[string]any{"scope": f.space, "kind": "SPACE", "source": f.space}, "NOT_FOUND")
 	})
 	t.Run("a bound asset denied under a readable post fails the capture, nothing written or read", func(t *testing.T) {
+		t.Parallel()
 		f := newCaptureFixture(t)
 		capturer := newCapturer(t, f)
 		deny(t, f, "document") // a bound asset's READ is its owner document's: the asset is denied with it
@@ -738,6 +772,7 @@ func TestTemplateCaptureReadDenied(t *testing.T) {
 // since the observation, or one whose content it never pinned, fails the capture NOT_FOUND, one it never saw is a CONFLICT,
 // and each writes nothing; an unnamed template is refused before reading, a template handle is unique.
 func TestTemplateCaptureDocumentRechecks(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	space := map[string]any{"scope": f.space, "kind": "SPACE", "source": f.space}
 	refusedBetween := func(name, code string, removed int, change string, args ...any) { // removed: entities the change itself deletes
@@ -765,20 +800,19 @@ func TestTemplateCaptureDocumentRechecks(t *testing.T) {
 	f.refusedCapture(t, f.admin, map[string]any{"scope": f.space, "kind": "SPACE", "source": f.space, "handle": "captured-once"}, "CONFLICT")
 	var bucket uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT entity_bucket($1)`, empty).Scan(&bucket))
-	late, err := f.files.store(t.Context(), bucket, f.admin, nil, "late.yjs", "application/octet-stream", []byte("late board bytes"))
+	late, err := f.files.store(t.Context(), bucket, f.admin, nil, "late.yjs", "application/octet-stream", f.files.blobs[f.boardHash])
 	require.NoError(t, err)
 	refusedBetween("content saved into an observed-empty Yjs document", "NOT_FOUND", 0, `WITH attached AS (UPDATE file SET owner_entity_id=$1,
  attachment_state='attached' WHERE id=$2) UPDATE document SET content_file_id=$2 WHERE id=$1`, empty, late)
 
 	// a blob the File container cannot read fails the capture at its staging
-	board := sha256.Sum256([]byte("board " + f.asset.String() + " " + f.unrelated.String()))
 	f.files.mu.Lock()
-	content := f.files.blobs[board]
-	delete(f.files.blobs, board)
+	content := f.files.blobs[f.boardHash]
+	delete(f.files.blobs, f.boardHash)
 	f.files.mu.Unlock()
 	f.refusedCapture(t, f.admin, space, "NOT_FOUND")
 	f.files.mu.Lock()
-	f.files.blobs[board] = content
+	f.files.blobs[f.boardHash] = content
 	f.files.mu.Unlock()
 
 	// a subspace document post with a response default but no content document: its copy is not ready, so the capture
@@ -788,7 +822,7 @@ func TestTemplateCaptureDocumentRechecks(t *testing.T) {
 	_, err = f.pool.Exec(t.Context(), `DELETE FROM entity WHERE id=$1`, incomplete)
 	require.NoError(t, err)
 	refusedBetween("a document added to a captured post", "CONFLICT", -1, `INSERT INTO document(id,doc_type,role,content_version)
- SELECT create_entity_with_profile('document',$1,NULL,'Late default',NULL,NULL,$2,'richtext'),'richtext','response_default',1`, f.post, f.admin)
+ SELECT create_entity_with_profile('document',$1,NULL,'Late default',NULL,NULL,$2,'office_text'),'office_text','response_default',1`, f.post, f.admin)
 }
 
 // TestTemplateCaptureNeedsTheFileContainer: a Yjs document is copied only from bytes the File container
@@ -796,6 +830,7 @@ func TestTemplateCaptureDocumentRechecks(t *testing.T) {
 // UNAVAILABLE, as does a creation without a document service (the seed's, bootstrap.go:64); a captured blob it cannot
 // read fails the createSpace NOT_FOUND; none of them writes anything.
 func TestTemplateCaptureNeedsTheFileContainer(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	space := map[string]any{"scope": f.space, "kind": "SPACE", "source": f.space}
 	captured := f.capture(t, f.admin, space)
@@ -839,6 +874,7 @@ func (f *captureFixture) graphql(t *testing.T, document string, variables map[st
 // callout template and a subspace created from the space template, each copy's own value labelled in its own copied
 // vocabulary (legacy copies tagsets as values, input.creator.service.ts:789-796).
 func TestTemplateCaptureKeepsTagLabels(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	stage := f.text(t, `SELECT c.id::text FROM choice c JOIN choice_set cs ON cs.id=c.choice_set_id WHERE cs.owner_entity_id=$1`, f.sub)
 	const create = `mutation($input: CreatePostInput!) { createPost(input: $input) { node { id } } }`

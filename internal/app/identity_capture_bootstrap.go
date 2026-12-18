@@ -75,7 +75,7 @@ func (s *IdentityCaptureService) bootstrap(ctx context.Context, installed time.T
 	for _, id := range ids {
 		binding, exists := known[id]
 		if !exists {
-			if err := s.provisionUnbound(ctx, id); err != nil {
+			if err := s.provisionUnbound(ctx, id, false); err != nil {
 				return err
 			}
 			continue
@@ -140,8 +140,10 @@ func (s *IdentityCaptureService) projectKnownIdentity(ctx context.Context, bindi
 		if err != nil || observed == nil {
 			return err
 		}
-		if hint != nil && (observed.State == "inactive" && current.ParkedMode == "" ||
-			observed.State == "active" && current.ParkedMode == string(ParkKept)) {
+		if hint != nil && observed.State == "active" && current.ParkedMode == string(ParkKept) {
+			return ErrActorRestoreUnavailable
+		}
+		if hint != nil && observed.State == "inactive" && current.ParkedMode == "" {
 			return tx.ApplyCapturedLifecycle(ctx, *hint, observed.State, s.Registration.CoreServiceActor)
 		}
 		if current.ParkedMode != "" {

@@ -48,35 +48,25 @@ type persona struct {
 	Refusal    string         `json:"refusal,omitempty"`
 }
 
-var (
-	errLegacyKeyRequired = errors.New("import: --legacy-encryption-key-file is required for encrypted persona configuration")
-	errTargetKeyRequired = errors.New("import: --target-secretbox-key-file is required for encrypted persona API keys")
-)
+var errLegacyKeyRequired = errors.New("import: --legacy-encryption-key-file is required for encrypted persona configuration")
 
-func (keys Keys) Preflight(ctx context.Context, source pgx.Tx) error {
-	if len(keys.Legacy) == 32 && keys.Target != nil {
+func (key LegacyKey) Preflight(ctx context.Context, source pgx.Tx) error {
+	if len(key) == 32 {
 		return nil
 	}
-	var assistant, apiKey bool
+	var encrypted bool
 	if err := source.QueryRow(ctx, personasSQL+`
-SELECT EXISTS(SELECT FROM personas WHERE refusal IS NULL AND nullif(external->>'assistantId','') IS NOT NULL),
-       EXISTS(SELECT FROM personas WHERE refusal IS NULL AND nullif(external->>'apiKey','') IS NOT NULL)`).Scan(&assistant, &apiKey); err != nil {
+SELECT EXISTS(SELECT FROM personas WHERE refusal IS NULL
+ AND (nullif(external->>'assistantId','') IS NOT NULL OR nullif(external->>'apiKey','') IS NOT NULL))`).Scan(&encrypted); err != nil {
 		return err
 	}
-	return keys.require(assistant, apiKey)
-}
-
-func (keys Keys) require(assistant, apiKey bool) error {
-	if (assistant || apiKey) && len(keys.Legacy) != 32 {
+	if encrypted {
 		return errLegacyKeyRequired
-	}
-	if apiKey && keys.Target == nil {
-		return errTargetKeyRequired
 	}
 	return nil
 }
 
-func (keys Keys) Import(ctx context.Context, source, target pgx.Tx, report receipt.Report) error {
+func (key LegacyKey) Import(ctx context.Context, source, target pgx.Tx, report receipt.Report) error {
 	var projection struct {
 		Contributors   json.RawMessage `json:"contributors"`
 		Assistants     json.RawMessage `json:"assistants"`
@@ -93,7 +83,7 @@ func (keys Keys) Import(ctx context.Context, source, target pgx.Tx, report recei
 			p.External = nil
 			continue
 		}
-		if err := p.prepare(keys); err != nil {
+		if err := p.prepare(key); err != nil {
 			return err
 		}
 	}
@@ -121,7 +111,7 @@ UNION ALL SELECT 'TPL02',id,refusal IS NULL,refusal FROM import_b_kb
 UNION ALL SELECT 'SPC05/knowledge_base',id,refusal IS NULL,refusal FROM import_b_kb`)
 }
 
-func (p *persona) prepare(keys Keys) error {
+func (p *persona) prepare(key LegacyKey) error {
 	p.Config = map[string]any{"prompts": p.Prompts}
 	if p.PromptGraph != nil {
 		p.Config["prompt_graph"] = p.PromptGraph
@@ -136,7 +126,7 @@ func (p *persona) prepare(keys Keys) error {
 		p.Config["model"] = *in.Model
 	}
 	if in.AssistantID != "" {
-		assistant, err := openLegacy(keys.Legacy, in.AssistantID)
+		assistant, err := openLegacy(key, in.AssistantID)
 		if err != nil {
 			p.Refusal = "invalid_persona_assistant_envelope"
 			return nil
@@ -145,20 +135,23 @@ func (p *persona) prepare(keys Keys) error {
 		clear(assistant)
 	}
 	if in.APIKey != "" {
-		plain, err := openLegacy(keys.Legacy, in.APIKey)
+		plain, err := openLegacy(key, in.APIKey)
 		if err != nil {
 			p.Refusal = "invalid_persona_key_envelope"
 			return nil
 		}
+		defer clear(plain)
+		sealingKey, err := secretbox.NewKey(1, key)
+		if err != nil {
+			return err
+		}
 		id, err := uuid.NewV7()
 		if err != nil {
-			clear(plain)
 			return err
 		}
 		p.SecretID = &id
-		p.Ciphertext = hex.EncodeToString(secretbox.Seal(*keys.Target, id, plain))
+		p.Ciphertext = hex.EncodeToString(secretbox.Seal(sealingKey, id, plain))
 		external["secret_id"] = id
-		clear(plain)
 	}
 	if len(external) != 0 {
 		p.Config["external"] = external

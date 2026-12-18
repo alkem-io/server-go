@@ -15,6 +15,8 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
+var ErrFormAnswerRequired = errors.New("a required form answer is missing")
+
 // Apply submits the current form under the subject's APPLY verdict. The bound
 // identity already proves that the requester can act for the effective actor.
 func (s *MembershipService) Apply(ctx context.Context, actor, target uuid.UUID, answers json.RawMessage) (*RespondResult, error) {
@@ -154,14 +156,14 @@ func validateCurrentAnswers(questions []applicationQuestion, answers []applicati
 		position, present := positions[question.applicationQuestionKey]
 		if !present {
 			if question.Required {
-				return &ValidationError{Message: fmt.Sprintf("applicationForm.questions[%d]: answer is required", i), Cause: domain.ErrInvalid}
+				return &ValidationError{Message: fmt.Sprintf("applicationForm.questions[%d]", i), Cause: errors.Join(ErrFormAnswerRequired, domain.ErrInvalid)}
 			}
 			continue
 		}
 		matched[position] = true
 		value := answers[position].Value
 		if question.Required && strings.TrimSpace(value) == "" {
-			return applicationAnswerError(position, "value", "answer is required")
+			return &ValidationError{Message: fmt.Sprintf("answers[%d].value", position), Cause: errors.Join(ErrFormAnswerRequired, domain.ErrInvalid)}
 		}
 		if utf8.RuneCountInString(value) > question.MaxLength {
 			return applicationAnswerError(position, "value", "answer exceeds the current maximum length")

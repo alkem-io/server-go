@@ -22,6 +22,7 @@ func (f *searchFixture) tag(t *testing.T, owner uuid.UUID, values ...string) {
 }
 
 func TestSearchRowsReadEachIndexedTypeAsStored(t *testing.T) {
+	t.Parallel()
 	f := newSearchFixture(t)
 	var deep uuid.UUID // a response's document: four levels below the platform
 	require.NoError(t, f.pool.QueryRow(f.ctx, `INSERT INTO document(id,doc_type,role)
@@ -29,6 +30,8 @@ func TestSearchRowsReadEachIndexedTypeAsStored(t *testing.T) {
 	_, err := f.pool.Exec(f.ctx, `UPDATE profile SET tagline='Tag line',description='Body',location='{"city":"Delft","country":"NL"}' WHERE entity_id=$1`, f.callout)
 	require.NoError(t, err)
 	f.tag(t, f.callout, "Zebra", "Bee")
+	_, err = f.pool.Exec(f.ctx, "ANALYZE public.choice, public.choice_set")
+	require.NoError(t, err)
 	var template, templatePost uuid.UUID
 	require.NoError(t, f.pool.QueryRow(f.ctx, `INSERT INTO template(id,kind,settings) VALUES(create_entity_with_profile('template',$1,NULL,'Search template',p_created_by=>$2),'post','{}') RETURNING id`, f.space, f.user).Scan(&template))
 	require.NoError(t, f.pool.QueryRow(f.ctx, `INSERT INTO post(id,content_kind) VALUES(create_entity_with_profile('post',$1,NULL,'Template body',NULL,NULL,$2),'text') RETURNING id`, template, f.user).Scan(&templatePost))
@@ -81,7 +84,11 @@ func TestSearchRowsReadEachIndexedTypeAsStored(t *testing.T) {
 }
 
 func TestSearchRowsDeclarationsAndKeysetWalk(t *testing.T) {
+	t.Parallel()
 	f := newSearchFixture(t)
+	// With real statistics PostgreSQL can choose a sequential scan for the small startup catalogue.
+	_, err := f.pool.Exec(f.ctx, "ANALYZE entity_type_allowed_hierarchy")
+	require.NoError(t, err)
 	declarations, err := f.store.SearchDeclarations(f.ctx)
 	require.NoError(t, err)
 	names := make([]string, len(declarations.Categories))

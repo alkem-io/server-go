@@ -140,9 +140,18 @@ type gqlAnswer struct {
 
 func (f *inviteFixture) do(t *testing.T, actor uuid.UUID, query string, variables map[string]any) gqlAnswer {
 	t.Helper()
+	return f.doAs(t, app.ActorContext{Requester: actor, Effective: actor}, query, variables)
+}
+
+func (f *inviteFixture) doAs(t *testing.T, actor app.ActorContext, query string, variables map[string]any) gqlAnswer {
+	t.Helper()
+	return f.doWithContext(t, app.WithActor(t.Context(), actor), query, variables)
+}
+
+func (f *inviteFixture) doWithContext(t *testing.T, ctx context.Context, query string, variables map[string]any) gqlAnswer {
+	t.Helper()
 	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	require.NoError(t, err)
-	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor})
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/graphql", bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
@@ -242,7 +251,7 @@ type outboxFact struct {
 
 func (f *inviteFixture) facts(t *testing.T) []outboxFact {
 	t.Helper()
-	rows, err := f.pool.Query(t.Context(), `SELECT kind,payload FROM outbox WHERE aggregate_id=$1 ORDER BY id`, f.space)
+	rows, err := f.pool.Query(t.Context(), `SELECT kind,payload FROM outbox WHERE aggregate_id=$1 AND kind<>'access.changed.v1' ORDER BY id`, f.space)
 	require.NoError(t, err)
 	defer rows.Close()
 	facts := []outboxFact{}
@@ -257,6 +266,7 @@ func (f *inviteFixture) facts(t *testing.T) []outboxFact {
 
 // An admin invites a user as member and lead; the user accepts and holds both roles and the space's room.
 func TestInviteThenAcceptGrantsMembershipAndRoom(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invitee, _ := inviteUser(t, f.pool, "Ivy Invitee")
 	require.False(t, f.canRead(t, invitee, f.room))
@@ -318,6 +328,7 @@ func TestInviteThenAcceptGrantsMembershipAndRoom(t *testing.T) {
 
 // A refusal and a cancellation both retire the invitee credential and grant nothing.
 func TestInviteRejectAndCancelRetireTheInvitation(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	rejecting, _ := inviteUser(t, f.pool, "Rex Rejecting")
 	cancelled, _ := inviteUser(t, f.pool, "Cal Cancelled")
@@ -330,12 +341,14 @@ func TestInviteRejectAndCancelRetireTheInvitation(t *testing.T) {
 	twice := f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{cancelled}})
 	require.Equal(t, "ALREADY_INVITED", twice[0].Outcome)
 
+	answer := f.do(t, f.admin, respondMutation, map[string]any{"id": outcomes[0].Request.ID, "event": "reject"})
+	require.Equal(t, "FORBIDDEN", answer.code(t))
 	rejected := f.respond(t, rejecting, outcomes[0].Request.ID, "reject")
 	require.Equal(t, "REJECTED", rejected.RespondToRequest.Request.State)
 	require.Empty(t, f.roles(t, rejecting))
 	require.False(t, f.canRead(t, rejecting, f.room))
 
-	answer := f.do(t, cancelled, respondMutation, map[string]any{"id": outcomes[1].Request.ID, "event": "cancel"})
+	answer = f.do(t, cancelled, respondMutation, map[string]any{"id": outcomes[1].Request.ID, "event": "cancel"})
 	require.Contains(t, []string{"FORBIDDEN", "NOT_FOUND"}, answer.code(t))
 	revoked := f.respond(t, f.admin, outcomes[1].Request.ID, "cancel")
 	require.Equal(t, "CANCELLED", revoked.RespondToRequest.Request.State)
@@ -353,6 +366,7 @@ func TestInviteRejectAndCancelRetireTheInvitation(t *testing.T) {
 // binding, is a RequestState value, so they never answer a state the API cannot name nor filter. Offers are not served
 // (TestRequestsNeverListAnOffer), so their machine is not.
 func TestRequestStatesAreRequestStateValues(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	rows, err := pool.Query(t.Context(), `SELECT (b).entity_kind::text,s.state FROM entity_type_config c
 	 CROSS JOIN unnest(c.lifecycle_bindings) b JOIN lifecycle_state s ON s.kind=(b).machine_kind
@@ -377,6 +391,7 @@ func TestRequestStatesAreRequestStateValues(t *testing.T) {
 // requests never lists an offer, a role-carrying one on the space included: no screen lists offers, as legacy,
 // while the space's invitation beside it is listed.
 func TestRequestsNeverListAnOffer(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invitee, _ := inviteUser(t, f.pool, "Ian Invitee")
 	sent := f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{invitee}})
@@ -414,6 +429,7 @@ func TestRequestsNeverListAnOffer(t *testing.T) {
 // createdBy as its actor face, with no UNAVAILABLE, in exactly two page statements (the second reads only the ids named
 // both ways), in one page statement for every invitation.
 func TestRequestNamingOneIDAsResourceAndActorAnswersBothFaces(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invitee, _ := inviteUser(t, f.pool, "Ike Invitee")
 	orgAdmin, _ := inviteUser(t, f.pool, "Orla Orgadmin")
@@ -469,6 +485,7 @@ func TestRequestNamingOneIDAsResourceAndActorAnswersBothFaces(t *testing.T) {
 // is no client event: an invitation whose machine declares one is still answered,
 // lists only its privileged events, and refuses the system edge as an event.
 func TestSystemEdgeIsNoClientEvent(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invitee, _ := inviteUser(t, f.pool, "Sid System")
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO lifecycle_transition(kind,from_state,event,to_state,privilege,control)
@@ -498,6 +515,7 @@ func TestSystemEdgeIsNoClientEvent(t *testing.T) {
 // Without INVITE nothing is written; an undeclared role and a malformed e-mail are refused; another actor
 // cannot answer an invitation addressed to someone else.
 func TestInviteRefusals(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	outsider, _ := inviteUser(t, f.pool, "Otto Outsider")
 	invitee, _ := inviteUser(t, f.pool, "Ivy Invitee")
@@ -523,6 +541,7 @@ func TestInviteRefusals(t *testing.T) {
 // E-mail targets: a registered user's address becomes an actor invitation, an unknown one a platform invitation
 // charged to both hourly invitation budgets.
 func TestInviteByEmail(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	known, _ := inviteUser(t, f.pool, "Kim Known")
 	var address string
@@ -556,6 +575,68 @@ func TestInviteByEmail(t *testing.T) {
 	require.Zero(t, requests)
 }
 
+// Platform support answers an organization's requests as its admin does: it cancels e-mail and registered-user
+// invitations and approves or rejects applications. A space's requests and other users stay refused.
+func TestSupportAnswersOnlyOrganizationRequests(t *testing.T) {
+	f := newInviteFixture(t)
+	support, _ := inviteUser(t, f.pool, "Support User")
+	stranger, _ := inviteUser(t, f.pool, "Ordinary User")
+	orgAdmin, _ := inviteUser(t, f.pool, "Org Admin")
+	org := inviteOrganization(t, f.pool, orgAdmin, "Email invitations")
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,role,resource_id) VALUES($1,'support',$2)`, support, entity.PlatformID)
+	require.NoError(t, err)
+
+	answer := f.do(t, orgAdmin, inviteMutation, map[string]any{"resource": org, "input": map[string]any{"emails": []string{"associate@example.test"}}})
+	require.Empty(t, answer.Errors)
+	var sent struct{ Invite []inviteOutcome }
+	require.NoError(t, json.Unmarshal(answer.Data, &sent))
+	require.Equal(t, "SENT", sent.Invite[0].Outcome)
+	organizationRequest := sent.Invite[0].Request.ID
+	invitee, _ := inviteUser(t, f.pool, "Registered Invitee")
+	answer = f.do(t, orgAdmin, inviteMutation, map[string]any{"resource": org, "input": map[string]any{"actors": []uuid.UUID{invitee}}})
+	require.Empty(t, answer.Errors)
+	require.NoError(t, json.Unmarshal(answer.Data, &sent))
+	require.Equal(t, "SENT", sent.Invite[0].Outcome)
+	organizationInvitation := sent.Invite[0].Request.ID
+	spaceRequest := f.invite(t, f.admin, map[string]any{"emails": []string{"member@example.test"}})[0].Request.ID
+	spaceInvitation := f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{stranger}})[0].Request.ID
+	application := func(resource uuid.UUID, role string) uuid.UUID {
+		applicant, _ := inviteUser(t, f.pool, "Applicant "+role)
+		id := uuid.Must(uuid.NewV7())
+		_, err := f.pool.Exec(t.Context(), `SELECT create_membership_request($1,$2,'membership_application',$3,NULL,ARRAY[$4]::public.authz_credential_role[],
+		 NULL,'[]'::jsonb,NULL,$3,now(),NULL,NULL)`, id, resource, applicant, role)
+		require.NoError(t, err)
+		return id
+	}
+	approved, rejected, spaceApplication := application(org, "associate"), application(org, "associate"), application(f.space, "member")
+
+	for _, denied := range []struct {
+		actor, request uuid.UUID
+		event, state   string
+	}{
+		{stranger, organizationRequest, "cancel", "invited"},
+		{stranger, approved, "approve", "new"},
+		{support, spaceRequest, "cancel", "invited"},
+		{support, spaceInvitation, "cancel", "invited"},
+		{support, spaceApplication, "approve", "new"},
+		{support, spaceApplication, "reject", "new"},
+	} {
+		answer := f.do(t, denied.actor, respondMutation, map[string]any{"id": denied.request, "event": denied.event})
+		require.Contains(t, []string{"FORBIDDEN", "NOT_FOUND"}, answer.code(t))
+		var state string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT state FROM membership_request WHERE id=$1`, denied.request).Scan(&state))
+		require.Equal(t, denied.state, state)
+	}
+	require.Equal(t, "CANCELLED", f.respond(t, support, organizationRequest, "cancel").RespondToRequest.Request.State)
+	require.Equal(t, "CANCELLED", f.respond(t, support, organizationInvitation, "cancel").RespondToRequest.Request.State)
+	require.Equal(t, "APPROVED", f.respond(t, support, approved, "approve").RespondToRequest.Request.State)
+	require.Equal(t, "REJECTED", f.respond(t, support, rejected, "reject").RespondToRequest.Request.State)
+	var associates int
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM credential c JOIN membership_request r ON r.actor_id=c.actor_id
+	 WHERE c.resource_id=$1 AND c.role::text='associate' AND r.id=ANY($2::uuid[])`, org, []uuid.UUID{approved, rejected}).Scan(&associates))
+	require.Equal(t, 1, associates, "only the approved applicant joins the organization")
+}
+
 func (f *inviteFixture) subspace(t *testing.T) uuid.UUID {
 	t.Helper()
 	var sub uuid.UUID
@@ -575,6 +656,7 @@ func (f *inviteFixture) grant(t *testing.T, actor, resource uuid.UUID, roles ...
 // A subspace invitation by an admin of the parent joins the missing parent on acceptance (invited_to_parent,
 // f155 role.set.service.ts:2352-2422); an admin of the subspace alone cannot invite a non-member of the parent.
 func TestInviteToSubspaceJoinsTheParentChain(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	sub := f.subspace(t)
 	invitee, _ := inviteUser(t, f.pool, "Sue Subspace")
@@ -611,6 +693,7 @@ func TestInviteToSubspaceJoinsTheParentChain(t *testing.T) {
 // Organization outcomes: an organization that refuses space invitations, the lead-organization maximum and the
 // no-administrator advisory; an organization's invitation is answered by its administrator acting for it.
 func TestInviteOrganizations(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	orgAdmin, _ := inviteUser(t, f.pool, "Olga Orgadmin")
 	organization := func(name string) uuid.UUID { return inviteOrganization(t, f.pool, orgAdmin, name) }
@@ -658,6 +741,7 @@ func TestInviteOrganizations(t *testing.T) {
 // The lead maximum (two users, the creating admin holding one) refuses an invitation beyond it, pending ones counted;
 // an extra role whose maximum filled while the invitation waited is withheld on acceptance with role_limits.
 func TestInviteRoleLimits(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	first, _ := inviteUser(t, f.pool, "First Lead")
 	second, _ := inviteUser(t, f.pool, "Second Lead")
@@ -677,7 +761,31 @@ func TestInviteRoleLimits(t *testing.T) {
 // An application answered through the same runner: an open one blocks an invitation (OPEN_APPLICATION); approve
 // grants the entry role with member.joined.v1 origin direct; reject, reopen (membership.requested.v1 inbound) and
 // archive follow the declared machine; the applicant cannot approve itself.
+func TestApplicantCanWithdrawAndReapply(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
+	applicant, _ := inviteUser(t, f.pool, "Applicant")
+	other, _ := inviteUser(t, f.pool, "Other applicant")
+	const apply = `mutation($actor:UUID!,$space:UUID!){apply(actor:$actor,target:$space,answers:[]){request{id availableEvents}}}`
+	input := map[string]any{"actor": applicant, "space": f.space}
+	first := f.do(t, applicant, apply, input)
+	require.Empty(t, first.Errors)
+	require.Contains(t, string(first.Data), `"cancel"`)
+	request := pendingOutcomeRequest(t, f, applicant, f.space)
+	cancel := map[string]any{"id": request, "event": "cancel"}
+	require.Contains(t, []string{"FORBIDDEN", "NOT_FOUND"}, f.do(t, other, respondMutation, cancel).code(t))
+	require.Equal(t, "CANCELLED", f.respond(t, applicant, request, "cancel").RespondToRequest.Request.State)
+	require.Equal(t, "VALIDATION", f.do(t, applicant, respondMutation, cancel).code(t))
+	answer := f.do(t, applicant, `{viewer{pendingApplications{id}}}`, nil)
+	require.Empty(t, answer.Errors)
+	require.JSONEq(t, `{"viewer":{"pendingApplications":[]}}`, string(answer.Data))
+	require.Empty(t, f.do(t, applicant, apply, input).Errors)
+	require.NotEqual(t, request, pendingOutcomeRequest(t, f, applicant, f.space))
+}
+
 func TestApplicationEvents(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	application := func(applicant uuid.UUID) uuid.UUID {
 		id := uuid.Must(uuid.NewV7())
@@ -716,6 +824,7 @@ func TestApplicationEvents(t *testing.T) {
 // The invitee finds its invitation (and the joining preview) on the viewer, the admin sees the resource's requests;
 // an outsider sees neither.
 func TestPendingInvitationsAndRequests(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	sub := f.subspace(t)
 	invitee, _ := inviteUser(t, f.pool, "Pia Pending")
@@ -788,7 +897,7 @@ func TestPendingInvitationsAndRequests(t *testing.T) {
 	require.NoError(t, json.Unmarshal(answer.Data, &listed))
 	require.Equal(t, 1, listed.Requests.TotalCount)
 	require.Equal(t, "NEW", listed.Requests.Edges[0].Node.State)
-	require.ElementsMatch(t, []string{"approve", "reject"}, listed.Requests.Edges[0].Node.AvailableEvents)
+	require.ElementsMatch(t, []string{"approve", "cancel", "reject"}, listed.Requests.Edges[0].Node.AvailableEvents)
 	require.Nil(t, listed.Requests.Edges[0].Node.WouldJoin)
 	require.Equal(t, applicant, listed.Requests.Edges[0].Node.Actor.ID)
 	answer = f.do(t, f.admin, requests, map[string]any{"resource": sub, "state": "INVITED"})
@@ -833,6 +942,7 @@ func TestPendingInvitationsAndRequests(t *testing.T) {
 // requests reads one gate, one listing, one view batch (records, the machine, the decisions) and one face batch,
 // whatever the page size.
 func TestRequestsBudget(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newInviteFixture(t)
 	actors := make([]uuid.UUID, 0, 12)
 	for i := range 12 {
@@ -860,6 +970,7 @@ func TestRequestsBudget(t *testing.T) {
 // The invite dialog's picker lists, by name, exactly the actors an invitation would be sent to: not members, not
 // already invited, faces visible; an actor without INVITE gets no picker.
 func TestInviteCandidates(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invited, _ := inviteUser(t, f.pool, "Candidate Invited")
 	open, _ := inviteUser(t, f.pool, "Candidate Open")
@@ -891,6 +1002,7 @@ func TestInviteCandidates(t *testing.T) {
 // Promoted virtual contributors are listed first, then every candidate by name as before (legacy
 // library.service.ts:65-72 at 77fb57b60); a page of one crosses from the promoted to the unpromoted group exactly.
 func TestInviteCandidatesListPromotedFirst(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	_, account := inviteUser(t, f.pool, "P248 Mia")
 	amy, bob, zed := p248VirtualContributor(t, f.pool, account, f.admin, "P248 Amy"), p248VirtualContributor(t, f.pool, account, f.admin, "P248 Bob"),
@@ -951,6 +1063,7 @@ func p248Promote(t *testing.T, pool *pgxpool.Pool, id uuid.UUID, promote bool) {
 // An acceptance that fails before commit (here the cumulative membership guard, the parent not joined)
 // leaves the request, its invitee credential and the outbox exactly as they were.
 func TestFailedAcceptanceLeavesNoPartialChange(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	sub := f.subspace(t)
 	invitee, _ := inviteUser(t, f.pool, "Fay Failed")
@@ -980,34 +1093,38 @@ func TestFailedAcceptanceLeavesNoPartialChange(t *testing.T) {
 	require.Zero(t, joined)
 }
 
-// An existing holder is refused (ALREADY_MEMBER), on a space and as an organization associate. An extra role is
-// invitable only when its (role, actor) row admits the invite entry mode; the
-// organization admin row does not admit it yet, so an organization invitation offering admin is NOT_ALLOWED.
+// An existing holder is refused on a space and as an organization associate. An organization admin can
+// invite a new user as an associate or offer admin or owner alongside the entry role.
 func TestInviteExistingHolderAndOrganizationExtraRole(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	self := f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{f.admin}, "roles": []string{"lead"}})
 	require.Equal(t, "ALREADY_MEMBER", self[0].Outcome)
 	orgAdmin, _ := inviteUser(t, f.pool, "Oona Orgadmin")
 	org := inviteOrganization(t, f.pool, orgAdmin, "Associates org")
-	inviteOrg := func(actor uuid.UUID, input map[string]any) []inviteOutcome {
-		answer := f.do(t, actor, inviteMutation, map[string]any{"resource": org, "input": input})
+	inviteOrg := func(input map[string]any) inviteOutcome {
+		t.Helper()
+		answer := f.do(t, orgAdmin, inviteMutation, map[string]any{"resource": org, "input": input})
 		require.Empty(t, answer.Errors, "%+v", answer.Errors)
 		var data struct{ Invite []inviteOutcome }
 		require.NoError(t, json.Unmarshal(answer.Data, &data))
-		return data.Invite
+		require.Len(t, data.Invite, 1)
+		return data.Invite[0]
 	}
-	require.Equal(t, "ALREADY_MEMBER", inviteOrg(orgAdmin, map[string]any{"actors": []uuid.UUID{orgAdmin}})[0].Outcome)
-	associate, _ := inviteUser(t, f.pool, "Asa Associate")
-	extra := inviteOrg(orgAdmin, map[string]any{"actors": []uuid.UUID{associate}, "roles": []string{"admin"}})
-	require.Equal(t, "NOT_ALLOWED", extra[0].Outcome)
-	sent := inviteOrg(orgAdmin, map[string]any{"actors": []uuid.UUID{associate}})
-	require.Equal(t, "SENT", sent[0].Outcome)
-	require.Equal(t, []string{"associate"}, sent[0].Request.Roles)
+	require.Equal(t, "ALREADY_MEMBER", inviteOrg(map[string]any{"actors": []uuid.UUID{orgAdmin}}).Outcome)
+	for _, roles := range [][]string{{"associate"}, {"associate", "admin"}, {"associate", "owner"}} {
+		invitee, _ := inviteUser(t, f.pool, "Asa Invitee")
+		sent := inviteOrg(map[string]any{"actors": []uuid.UUID{invitee}, "roles": roles[1:]})
+		require.Equal(t, "SENT", sent.Outcome)
+		require.NotNil(t, sent.Request)
+		require.Equal(t, roles, sent.Request.Roles)
+	}
 }
 
 // An application to a subspace whose applicant lacks the parent membership is refused at commit (AKR04) until seed
 // lands combined_application_grant_allowed; nothing is applied.
 func TestSubspaceApplicationWithoutParentIsRefusedAtomically(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	sub := f.subspace(t)
 	applicant, _ := inviteUser(t, f.pool, "Pat Parentless")
@@ -1030,6 +1147,7 @@ func TestSubspaceApplicationWithoutParentIsRefusedAtomically(t *testing.T) {
 // Space.membership answers the viewer's standing from one read per operation: INVITED with the invitation and its
 // joining preview, MEMBER after accepting, APPLIED for an open application, NONE otherwise.
 func TestSpaceMembershipStatus(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	invitee, _ := inviteUser(t, f.pool, "Sid Status")
 	applicant, _ := inviteUser(t, f.pool, "Abe Applicant")
@@ -1077,6 +1195,7 @@ func TestSpaceMembershipStatus(t *testing.T) {
 // An e-mail invitation resends immediately, a second resend inside 300 s is refused and charges nothing,
 // an actor invitation is no resend target, and an actor without INVITE cannot resend.
 func TestResendInvitation(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	outsider, _ := inviteUser(t, f.pool, "Otto Outsider")
 	invitee, _ := inviteUser(t, f.pool, "Ivy Invitee")

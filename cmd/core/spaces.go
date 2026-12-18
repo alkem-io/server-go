@@ -93,6 +93,9 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 	if cfg.Reporting == nil {
 		disabled = append(disabled, reporting.Capability)
 	}
+	if cfg.Notifications.Disabled {
+		disabled = append(disabled, app.NotificationCapability)
+	}
 	if indexing == nil {
 		disabled = append(disabled, search.ProjectionCapability, search.ReindexCapability)
 	}
@@ -109,13 +112,16 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 	}
 	reader := &app.SubtreeService{Repository: store, Faces: store, Accounts: store}
 	viewer.Subtree = reader
-	documents, err := documentService(store, cfg.DocumentOpen, logger)
+	documents, err := documentService(store, cfg.DocumentOpen, cfg.Identity.PublicBaseURL, logger)
 	if err != nil {
 		return nil, logging.Diagnostic("initialize document services").Wrap(err)
 	}
 	attachments := &app.FileAttachService{Repository: store}
 	ops.AvatarRepairTarget, ops.AvatarAttachments = store.AvatarRepairTarget, attachments
 	ops.AvatarPicture, ops.AvatarFiles = provider.AvatarPicture, documents.Files
+	ops.RepairFileReferences = func(ctx context.Context) (map[string]app.FileReferenceRepairCount, error) {
+		return store.RepairFileReferences(ctx, documents.Files)
+	}
 	documents.Identities = provider
 	upload, err := uploadService(store, cfg)
 	if err != nil {
@@ -236,8 +242,8 @@ func (s *spacesServices) loadPublicConfig(ctx context.Context, store *postgres.S
 
 // documentService composes openDocument and the document faces: the file container's moved wopi-service for WOPI documents
 // and core's collab session signer, each answering UNAVAILABLE while unconfigured.
-func documentService(store *postgres.Store, settings config.DocumentOpen, logger *zap.Logger) (*app.DocumentService, error) {
-	documents := &app.DocumentService{Tx: store, Sessions: store, Signing: store, Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: logger}}
+func documentService(store *postgres.Store, settings config.DocumentOpen, origin string, logger *zap.Logger) (*app.DocumentService, error) {
+	documents := &app.DocumentService{FileOrigin: origin, Tx: store, Sessions: store, Signing: store, Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: logger}}
 	if settings.CollabEditURL != "" {
 		documents.CollabContent = collab.NewWhiteboardEditor(settings.CollabEditURL)
 	}

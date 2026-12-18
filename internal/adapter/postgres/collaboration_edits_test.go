@@ -21,8 +21,11 @@ import (
 // in a transaction bound as the core service actor; a later connection of the same editor records again, and a refused
 // save records nothing.
 func TestCollaborationSaveRecordsItsEditors(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
+	_, err := pool.Exec(ctx, "ANALYZE public.attribute_type")
+	require.NoError(t, err)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	registry, err := postgres.LoadRegistryDeclarations(ctx, pgscope.New(pool), kind.GeneratedMirror())
 	require.NoError(t, err)

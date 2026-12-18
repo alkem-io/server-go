@@ -63,8 +63,9 @@ type Conn interface {
 // local members but MUST NOT be re-published to the bus, or pods would ping-pong
 // the same update forever.
 type updateOrigin struct {
-	src  connID
-	peer bool
+	src   connID
+	peer  bool
+	actor uuid.UUID
 }
 
 // command is a unit of work serialized onto the room's single run-loop
@@ -78,7 +79,9 @@ type command struct {
 	identity model.Identity
 	// mode is the session capability the Manager evaluated BEFORE this room was
 	// materialized. The room does not re-derive it: authorization is established
-	// once per connection and holds for the life of the socket.
+	// once per connection and holds until the socket closes, or until a revocation
+	// the server announces re-checks it (Manager.Reauthorize), which ends a session
+	// that lost access and never changes its mode in place.
 	mode model.CollaboratorMode
 	// isMultiUser is the latest optional license decision from this join's
 	// existence read. Nil means an older producer omitted it, so the room keeps
@@ -86,8 +89,9 @@ type command struct {
 	isMultiUser *bool
 	data        []byte
 	done        chan joinResult
-	// done2 acknowledges a cmdCloseDeleted that ran on the room loop.
+	// done2 acknowledges a command that ran on the room loop.
 	done2 chan error
+	run   func(*Room, func())
 	// contribution completion is produced by the one bounded off-loop periodic
 	// emit and reconciled on the room loop.
 	contribution       *contributionFlight
@@ -116,6 +120,7 @@ const (
 	cmdContributionDone
 	cmdWhiteboardEdit
 	cmdWhiteboardSnapshot
+	cmdRun
 )
 
 type contributionFlight struct {
@@ -143,7 +148,8 @@ type joinResult struct {
 
 // roomMember is the room-side bookkeeping for one connection: its outbound port,
 // the authenticated actor behind it, its immutable collaborator mode (viewer vs.
-// collaborator), the per-connection update-rate
+// collaborator; a revocation re-check ends the member rather than changing it),
+// the per-connection update-rate
 // token bucket, and the y-awareness client id (learned from the member's first
 // awareness frame) used for server-forced eviction on leave.
 type roomMember struct {
@@ -187,9 +193,10 @@ type roomMember struct {
 // to the others, throttles snapshot persistence, and is released — persisting a
 // final snapshot — when the last client leaves or after an idle timeout.
 type Room struct {
-	id      model.DocumentID
-	content model.ContentType
-	doc     *ycrdt.Doc
+	fileRefusal error
+	id          model.DocumentID
+	content     model.ContentType
+	doc         *ycrdt.Doc
 	// shadow is a candidate document kept in lockstep with doc, used to validate an
 	// update BEFORE the live document is mutated. Nil for content types with no
 	// assets-root contract (memos), where there is nothing to validate and the
@@ -1058,9 +1065,7 @@ func (r *Room) dispatch(cmd command, armSave, armIdle func(), idleTimer *time.Ti
 		// AND a join that returned success but whose presence broadcast immediately
 		// dropped the just-added member (a Send failure re-enters dropMember, leaving
 		// the room empty with res.err == nil — the gap that the old res.err gate missed).
-		if len(r.members) == 0 {
-			armIdle()
-		}
+		r.armIdleIfEmpty(armIdle)
 
 	case cmdActivate:
 		if cmd.done2 != nil {
@@ -1069,9 +1074,7 @@ func (r *Room) dispatch(cmd command, armSave, armIdle func(), idleTimer *time.Ti
 
 	case cmdLeave:
 		r.handleLeave(cmd.src)
-		if len(r.members) == 0 {
-			armIdle()
-		}
+		r.armIdleIfEmpty(armIdle)
 
 	case cmdMessage:
 		r.handleMessageCmd(cmd, armSave, armIdle)
@@ -1099,8 +1102,20 @@ func (r *Room) dispatch(cmd command, armSave, armIdle func(), idleTimer *time.Ti
 
 	case cmdContributionDone:
 		r.finishContributionFlush(cmd.contribution)
+
+	case cmdRun:
+		cmd.run(r, armIdle)
+		cmd.done2 <- nil
 	}
 	return true
+}
+
+// armIdleIfEmpty arms the idle release once the last member is gone, so an
+// emptied room never leaks its goroutine.
+func (r *Room) armIdleIfEmpty(armIdle func()) {
+	if len(r.members) == 0 {
+		armIdle()
+	}
 }
 
 // handleJoin registers a connection after enforcing the connection cap.
@@ -1776,6 +1791,7 @@ const (
 // and accepting it to preserve convergence would converge every pod on an unusable
 // document.
 func (r *Room) applyUpdate(update []byte, origin updateOrigin) applyResult {
+	r.fileRefusal = nil
 	if r.applyWouldExceedMaxDocBytes(update) {
 		if !origin.peer {
 			return applyRejectedTooLarge
@@ -1801,6 +1817,20 @@ func (r *Room) applyUpdate(update []byte, origin updateOrigin) applyResult {
 			// The shadow now holds the poison. Rebuild from the still-clean live doc.
 			r.rebuildShadow("after a schema rejection")
 			return applyRejectedSchema
+		}
+		placed, err := r.placeCandidateFiles(origin)
+		if err != nil {
+			r.fileRefusal = err
+			r.rebuildShadow("after a file admission refusal")
+			return applyRejectedSchema
+		}
+		if placed != nil {
+			if r.applyWouldExceedMaxDocBytes(placed) {
+				r.rebuildShadow("after file locator placement exceeded the document size limit")
+				return applyRejectedTooLarge
+			}
+			update = placed
+			origin.src = 0 // the author also receives the authoritative locator
 		}
 	}
 
@@ -1990,9 +2020,13 @@ func (r *Room) handleSync(src connID, payload []byte) (mutated bool) {
 		//
 		r.poisonDurability(src)
 		r.failMemberBarrier(src, "the update this request covered was rejected")
+		message := "update rejected: file locators must be references, not inline data"
+		if r.fileRefusal != nil {
+			message = r.fileRefusal.Error()
+		}
 		if ctrl := encodeControl(model.ControlMessage{
 			Kind:  model.ControlUpdateRejected,
-			Error: "update rejected: file locators must be references, not inline data",
+			Error: message,
 		}); ctrl != nil {
 			r.sendTo(src, ctrl)
 		}

@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-ARG GO_VERSION=1.26
+ARG GO_VERSION=1.27.5
 # The one Alpine release of every image, at the current stable release; the CI vips job runs on the same release and
 # fails when the built file image reports another.
 ARG ALPINE_VERSION=3.24
@@ -21,11 +21,12 @@ COPY . .
 FROM source AS builder
 
 # Pure Go (no CGO) → cross-compile for the target platform from the build host
-ARG TARGETOS TARGETARCH
+# VERSION is the release the help dialog reports as the server version; config versions.server overrides it.
+ARG TARGETOS TARGETARCH VERSION=
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags "-s -w" -o /out/alkemio-server ./cmd/core
+    go build -trimpath -ldflags "-s -w -X github.com/alkem-io/server-go/internal/config.Version=${VERSION}" -o /out/alkemio-server ./cmd/core
 
 FROM source AS collaboration-builder
 
@@ -38,6 +39,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM ${DOCKERHUB_LIBRARY}alpine:${ALPINE_VERSION} AS collaboration
 
 COPY --from=collaboration-builder /out/alkemio-collaboration /bin/alkemio-collaboration
+COPY --from=source /src/cmd/collaboration/internal/domain/service/whiteboardrender/notices/ /usr/share/licenses/alkemio-collaboration/
 USER 65532:65532
 EXPOSE 4006
 ENTRYPOINT ["/bin/alkemio-collaboration"]
@@ -116,25 +118,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
         PKG_CONFIG_LIBDIR=/sysroot/usr/lib/pkgconfig:/sysroot/usr/share/pkgconfig CGO_LDFLAGS=-fuse-ld=lld; \
       mode=-buildmode=pie; \
     fi; \
-    go build $mode -tags vips,musl -trimpath -ldflags "-s -w" -o /out/alkemio-file ./cmd/file; \
-    # The importer normalizes images like the file container, so it takes the same libvips build.
-    go build $mode -tags vips,musl -trimpath -ldflags "-s -w" -o /out/alkemio-importer ./cmd/importer/cmd
-
-# ── Importer (target: importer). The single-use legacy importer with its source-preparation SQL and the Kratos
-# archive restore. The restore steps themselves need pg_restore 18, so a deployment runs them from the
-# PostgreSQL image and takes the scripts from /import here.
-FROM ${DOCKERHUB_LIBRARY}alpine:${ALPINE_VERSION} AS importer
-
-COPY --from=file-target /runtime/ /
-COPY --from=core-runtime-data /etc/passwd /etc/group /etc/shadow /etc/
-COPY --from=core-runtime-data /etc/ssl /etc/ssl
-COPY --from=core-runtime-data /usr/share/ca-certificates /usr/share/ca-certificates
-COPY --from=core-runtime-data /usr/share/zoneinfo /usr/share/zoneinfo
-COPY --from=file-builder /out/alkemio-importer /bin/alkemio-importer
-COPY deploy/import/f155-replay.sql deploy/import/post-details-source-preparation.sql cmd/importer/restore-kratos.sh /import/
-
-USER nonroot:nonroot
-ENTRYPOINT ["/bin/alkemio-importer"]
+    go build $mode -tags vips,musl -trimpath -ldflags "-s -w" -o /out/alkemio-file ./cmd/file
 
 # ── File container (target: file). The binary links libvips dynamically, so the runtime carries it (legacy file-service), copied
 # in from the target's unpacked packages: nothing runs on the target platform while the image builds.

@@ -47,6 +47,8 @@ type planNode struct {
 	Discarded    float64    `json:"Rows Removed by Filter"`
 	Rechecked    float64    `json:"Rows Removed by Index Recheck"`
 	Children     []planNode `json:"Plans"`
+	SharedHit    int64      `json:"Shared Hit Blocks"`
+	SharedRead   int64      `json:"Shared Read Blocks"`
 	coveredRead  bool
 }
 
@@ -96,6 +98,7 @@ var completeSetReads = map[string]string{
 	"ReadPublicAIEngines": "ai_engine",
 	"FileStorageTargets":  "storage_target",
 	"SearchTypeRows":      "entity_type_config",
+	"SearchHierarchyRows": "entity_type_allowed_hierarchy",
 }
 
 func (n planNode) returnsDeclaredSet(name string, generic bool) bool {
@@ -138,11 +141,17 @@ func (n planNode) cataloguePath(relation string) bool {
 	case "Seq Scan", "Index Scan", "Index Only Scan":
 		return len(n.Children) == 0 && (relation != "storage_target" || n.Index == enabledIndex)
 	case "Bitmap Heap Scan":
-		if relation != "storage_target" || n.RecheckCond != n.Alias+".enabled" || len(n.Children) != 1 {
+		if len(n.Children) != 1 {
 			return false
 		}
 		index := n.Children[0]
-		return index.Kind == "Bitmap Index Scan" && index.Index == enabledIndex && index.IndexCond == "" && len(index.Children) == 0
+		if index.Kind != "Bitmap Index Scan" || index.IndexCond != "" || len(index.Children) != 0 {
+			return false
+		}
+		if relation == "storage_target" {
+			return n.RecheckCond == n.Alias+".enabled" && index.Index == enabledIndex
+		}
+		return n.RecheckCond == ""
 	default:
 		return false
 	}
@@ -233,6 +242,7 @@ func (n planNode) inspect(name string, generic, subplan, limited bool, hit func(
 func planLoops(n float64) *float64 { return &n }
 
 func TestSQLPlanScanPatterns(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	seq := planNode{Kind: "Seq Scan", Schema: "public", Relation: "entity", Loops: planLoops(1)}
 	cte := planNode{Kind: "CTE Scan", CTE: "faces", Loops: planLoops(2)}
 	array := planNode{Kind: "Function Scan", Function: "unnest", Loops: planLoops(2)}
@@ -395,10 +405,10 @@ func planIdentifier(ident string) string {
 	return ident
 }
 
-func (n planNode) bindsLeadingRequest(alias, key string) bool {
+func (n planNode) bindsLeadingRequest(alias, key string, allowRange bool) bool {
 	for _, cond := range planConjuncts(n.IndexCond) {
 		column, op, value := indexComparison(cond, alias)
-		if column == key && slices.Contains([]string{"=", "<", "<=", ">", ">="}, op) && hasRequestOperand(value, alias) {
+		if column == key && (op == "=" || allowRange && slices.Contains([]string{"<", "<=", ">", ">="}, op)) && hasRequestOperand(value, alias) {
 			return true
 		}
 	}
@@ -406,7 +416,8 @@ func (n planNode) bindsLeadingRequest(alias, key string) bool {
 }
 
 // A bounded proof uses a plain B-tree index scan or one bitmap index leaf.
-// An unfiltered scan must bind the index's sole key with a request comparison.
+// An unfiltered scan may bind the leading key with request equality or ANY.
+// Range comparisons still require a single-key index.
 // A unique probe may retain a filter when equality or ANY binds every key,
 // including the leading one. All other shapes are offenders by design.
 func (n planNode) provesKey(keys indexKeyLookup) bool {
@@ -434,7 +445,7 @@ func (n planNode) provesKey(keys indexKeyLookup) bool {
 	if len(info.columns) == 0 {
 		return false
 	}
-	if len(info.columns) == 1 && n.Filter == "" && index.bindsLeadingRequest(n.Alias, info.columns[0]) {
+	if n.Filter == "" && index.bindsLeadingRequest(n.Alias, info.columns[0], len(info.columns) == 1) {
 		return true
 	}
 	return info.unique && index.bindsUniqueKeys(n.Alias, info.columns)
@@ -442,7 +453,8 @@ func (n planNode) provesKey(keys indexKeyLookup) bool {
 
 func (n planNode) matchingScans(id scanIdentity) []planNode {
 	var matches []planNode
-	if id == (scanIdentity{n.Schema, n.Relation, n.Alias}) {
+	// ModifyTable names the target as well as its child scan. Only the child reads it.
+	if strings.HasSuffix(n.Kind, " Scan") && id == (scanIdentity{n.Schema, n.Relation, n.Alias}) {
 		matches = append(matches, n)
 	}
 	for _, child := range n.Children {
@@ -499,6 +511,7 @@ func (a *planAudit) record(key string, loops float64) bool {
 }
 
 func TestSQLPlanStartupException(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	configScan := planNode{Kind: "Seq Scan", Schema: "public", Relation: "entity_type_config", Loops: planLoops(1), Rows: 25}
 	arrayScan := planNode{Kind: "Function Scan", Function: "unnest", Loops: planLoops(2)}
 	for _, tc := range []struct {
@@ -523,7 +536,18 @@ func TestSQLPlanStartupException(t *testing.T) {
 }
 
 func TestSQLPlanDeclaredSetReads(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	types := planNode{Kind: "Seq Scan", Schema: "public", Relation: "entity_type_config", Loops: planLoops(1), Rows: 25}
+	hierarchy := planNode{Kind: "Seq Scan", Schema: "public", Relation: "entity_type_allowed_hierarchy", Loops: planLoops(1), Rows: 68}
+	genericHierarchy, filteredHierarchy, repeatedHierarchy := hierarchy, hierarchy, hierarchy
+	genericHierarchy.Kind = "Index Only Scan"
+	filteredHierarchy.Filter = "h.parent_type >= (InitPlan 1).col1"
+	repeatedHierarchy.Loops = planLoops(2)
+	bitmapHierarchy := hierarchy
+	bitmapHierarchy.Kind = "Bitmap Heap Scan"
+	bitmapHierarchy.Children = []planNode{{Kind: "Bitmap Index Scan", Index: "entity_type_allowed_hierarchy_pkey"}}
+	recheckedHierarchy := bitmapHierarchy
+	recheckedHierarchy.RecheckCond = "h.parent_type = 'space'::authz_entity_type"
 	engine := planNode{Kind: "Seq Scan", Schema: "public", Relation: "ai_engine", Loops: planLoops(1), Rows: 3}
 	targets := planNode{Kind: "Seq Scan", Schema: "public", Relation: "storage_target", Alias: "storage_target",
 		Loops: planLoops(1), Rows: 2, Discarded: 1, Filter: "storage_target.enabled"}
@@ -543,6 +567,12 @@ func TestSQLPlanDeclaredSetReads(t *testing.T) {
 		{"complete engine set", "ReadPublicAIEngines", engine, false, true},
 		{"complete search type set", "SearchTypeRows", types, false, true},
 		{"generic complete search type set", "SearchTypeRows", types, true, true},
+		{"complete search hierarchy", "SearchHierarchyRows", hierarchy, false, true},
+		{"generic complete search hierarchy", "SearchHierarchyRows", genericHierarchy, true, true},
+		{"generic bitmap search hierarchy", "SearchHierarchyRows", bitmapHierarchy, true, true},
+		{"partial bitmap search hierarchy", "SearchHierarchyRows", recheckedHierarchy, true, false},
+		{"filtered search hierarchy", "SearchHierarchyRows", filteredHierarchy, true, false},
+		{"repeated search hierarchy", "SearchHierarchyRows", repeatedHierarchy, false, false},
 		{"unnamed type read", "SearchNearby", types, false, false},
 		{"complete active target set", "FileStorageTargets", targets, false, true},
 		{"enabled target generic index", "FileStorageTargets", partial, true, true},
@@ -562,6 +592,7 @@ func TestSQLPlanDeclaredSetReads(t *testing.T) {
 }
 
 func TestSQLPlanCompleteEngineCatalogueOverPostgres(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	pool := testkit.RegistryDatabase(t)
 	if _, err := sqlc.New(pool).ReadPublicAIEngines(t.Context()); err != nil {
 		t.Fatal(err)
@@ -864,6 +895,7 @@ func (n planNode) unexecutedIndex(scope string, neverRan map[scanBranch]bool, ge
 }
 
 func TestSQLPlanFileTargetArrayProof(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	target := planNode{Kind: "Index Only Scan", Schema: "public", Relation: "storage_target",
 		Index: "idx_storage_target_enabled", Subplan: "InitPlan 1", Relationship: "InitPlan",
 		Loops: planLoops(1), Rows: 2}
@@ -886,6 +918,7 @@ func TestSQLPlanFileTargetArrayProof(t *testing.T) {
 }
 
 func TestSQLPlanGenericIndexNeedsExecutedPlanEvidence(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	actual := planNode{Kind: "Seq Scan", Schema: "public", Alias: "p", Relation: "profile", Filter: "p.visible", Loops: planLoops(0)}
 	index := actual
 	index.Kind, index.Loops = "Index Scan", nil
@@ -929,6 +962,7 @@ func TestSQLPlanGenericIndexNeedsExecutedPlanEvidence(t *testing.T) {
 }
 
 func TestSQLPlanUnexecutedIndexOverPostgres(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	pool := testkit.RegistryDatabase(t)
 	rows, err := pool.Query(t.Context(), `-- name: FixtureUnexecutedIndex :many
  SELECT name FROM ai_engine WHERE $1::boolean ORDER BY name`, false)
@@ -945,13 +979,18 @@ func TestSQLPlanUnexecutedIndexOverPostgres(t *testing.T) {
 }
 
 func TestSQLPlanStructuralKeyProof(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	const tenant = "(w.tenant_id = $1)"
 	const event = "(w.event_name = $2)"
 	keyed := planNode{Kind: "Index Scan", Schema: "public", Relation: "widget", Alias: "w", Index: "widgets_tenant", IndexCond: tenant}
+	write := planNode{Kind: "ModifyTable", Schema: keyed.Schema, Relation: keyed.Relation, Alias: keyed.Alias, Children: []planNode{keyed}}
 	residual, composite, unique, array, broad, constant, outer := keyed, keyed, keyed, keyed, keyed, keyed, keyed
 	residual.Filter = event
 	composite.Index, composite.IndexCond = "widgets_tenant_event", "("+tenant+" AND "+event+")"
-	trailing, compositeRange := composite, composite
+	leading, leadingSet, trailing, compositeRange := composite, composite, composite, composite
+	leading.IndexCond, leadingSet.IndexCond = tenant, "(w.tenant_id = ANY ($1))"
+	leadingResidual := leading
+	leadingResidual.Filter = event
 	trailing.IndexCond = event
 	compositeRange.IndexCond = "((w.tenant_id >= $1) AND " + event + ")"
 	unique.Index, unique.IndexCond, unique.Filter = "widgets_pkey", "(w.id = $1)", event
@@ -1009,8 +1048,11 @@ func TestSQLPlanStructuralKeyProof(t *testing.T) {
 		{"constant-only nonunique", constant, false}, {"audit singleton literal", audit, true}, {"outer value", outer, true},
 		{"some OR leaves keyed", bitmap, false}, {"nested OR leaf unkeyed", or, false}, {"all OR leaves keyed", allOr, false},
 		{"AND with unbounded sibling", and, false}, {"single keyed bitmap leaf", single, true}, {"trailing composite key only", trailing, false},
+		{"leading composite equality", leading, true}, {"leading composite set", leadingSet, true},
+		{"leading composite key with residual filter", leadingResidual, false},
 		{"composite range with trailing equality", compositeRange, false},
 		{"GetPlans scope range", getPlans, true}, {"CheckConversationCreation bitmap", conversation, true}, {"MaterializeActivity bitmap", activity, true},
+		{"write with one keyed scan", write, true},
 		{"ambiguous scan identity", planNode{Children: []planNode{keyed, keyed}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1031,6 +1073,7 @@ func TestSQLPlanStructuralKeyProof(t *testing.T) {
 }
 
 func TestSQLPlanSingleScanRequiresGenericPlanOfItsQuery(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	const name = "raw-fixture"
 	const first = "SELECT w.id FROM widget w WHERE w.id = $1 AND w.kind = 1"
 	const second = "SELECT w.id FROM widget w WHERE w.id = $1 AND w.kind = 2"
@@ -1056,6 +1099,7 @@ func TestSQLPlanSingleScanRequiresGenericPlanOfItsQuery(t *testing.T) {
 }
 
 func TestSQLPlanStructuralKeyOverPostgres(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	ctx := t.Context()
 	c, err := testkit.RegistryDatabase(t).Acquire(ctx)
 	require.NoError(t, err)
@@ -1078,14 +1122,18 @@ func TestSQLPlanStructuralKeyOverPostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.want, plan.provesKey(keys), "%s: index=%q filter=%q", tc.query, plan.Index, plan.Filter)
 	}
-	_, err = c.Exec(ctx, `CREATE UNIQUE INDEX ON guard_key_fixture (tenant,event)`)
+	_, err = c.Exec(ctx, `DROP INDEX guard_key_fixture_tenant_idx; CREATE UNIQUE INDEX ON guard_key_fixture (tenant,event)`)
 	require.NoError(t, err)
 	plan, err := explainGeneric(ctx, c.Conn(), query)
+	require.NoError(t, err)
+	require.True(t, plan.provesKey(keys))
+	plan, err = explainGeneric(ctx, c.Conn(), `SELECT * FROM guard_key_fixture w WHERE tenant=ANY($1)`)
 	require.NoError(t, err)
 	require.True(t, plan.provesKey(keys))
 }
 
 func TestSQLPlanGenericGapFailsAudit(t *testing.T) {
+	// Serial: it exercises the package-wide SQL plan audit.
 	cfg := testkit.RegistryDatabase(t).Config().ConnConfig.Copy()
 	a := planAudit{offenders: map[string]float64{}, seen: map[string]observedPlan{
 		"SELECT id FROM public.entity WHERE id=$1":                 {name: "FixtureKeyedQuery"},

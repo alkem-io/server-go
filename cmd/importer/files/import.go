@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 
@@ -33,6 +32,8 @@ type Result struct {
 	Losses                          map[string][]uuid.UUID
 }
 
+const svgMIME = "image/svg+xml"
+
 //go:embed files_write.sql
 var writeSQL string
 
@@ -45,7 +46,7 @@ var ProfileAvatarLocatorsSQL string
 const fileUseInputSQL = `
  CREATE TEMP TABLE import_file_uses(
   source_id uuid NOT NULL,owner_id uuid NOT NULL,bucket_id uuid,used_at timestamptz,carrier_kind text NOT NULL,
-  owns_file boolean GENERATED ALWAYS AS (carrier_kind NOT IN ('markdown_link','matrix_text')) STORED
+  owns_file boolean NOT NULL DEFAULT true
  ) ON COMMIT DROP`
 
 type fileUse struct{ Owner, Bucket, ID uuid.UUID }
@@ -100,17 +101,36 @@ func CheckOneOwner(ctx context.Context, target pgx.Tx) error {
 	if shared != 0 {
 		return fmt.Errorf("%d imported files have multiple owners", shared)
 	}
-	_, err := target.Exec(ctx, `UPDATE file f SET owner_entity_id=o.owner_id FROM import_file_owners o WHERE f.id=o.file_id`)
-	return err
+	if _, err := target.Exec(ctx, `UPDATE file f SET owner_entity_id=o.owner_id FROM import_file_owners o WHERE f.id=o.file_id`); err != nil {
+		return err
+	}
+	var invalid int
+	if err := target.QueryRow(ctx, `SELECT count(*) FROM import_decoded_file_uses u
+ LEFT JOIN file f ON f.id=u.file_id WHERE f.owner_entity_id IS DISTINCT FROM u.owner_id`).Scan(&invalid); err != nil {
+		return err
+	}
+	if invalid != 0 {
+		return fmt.Errorf("%d decoded file references do not have the owning entity as their file owner", invalid)
+	}
+	return nil
 }
 
 //nolint:gocyclo // one linear files pass: read, locate, copy, publish, write, count
-func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStoragePath string, hasHistory bool) (result Result, err error) {
-	locator, err := prepareLegacyLocator(ctx, target, legacyStoragePath)
-	if err != nil {
+func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStoragePath string, prepared *PreparedStorage, hasHistory bool) (result Result, err error) {
+	var origins []string
+	if prepared == nil {
+		settings, err := readLegacySettings(legacyStoragePath)
+		if err != nil {
+			return result, err
+		}
+		origins = settings.LegacyOrigins
+	} else {
+		origins = prepared.config.LegacyOrigins
+	}
+	if err := validateLegacyOrigins(origins); err != nil {
 		return result, err
 	}
-	sourceRows, err := read(ctx, source, target, locator)
+	sourceRows, err := read(ctx, source, target, origins)
 	if err != nil {
 		return result, err
 	}
@@ -122,7 +142,7 @@ func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStora
 	if _, err := target.Exec(ctx, fileUseInputSQL); err != nil {
 		return result, err
 	}
-	if err := deriveCarrierUses(ctx, target, sourceRows); err != nil {
+	if err := deriveCarrierUses(ctx, target, sourceRows, origins, hasHistory); err != nil {
 		return result, err
 	}
 	if err := readDocumentAssets(ctx, source, target); err != nil {
@@ -133,16 +153,20 @@ func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStora
 		return result, err
 	}
 	sourceRows.Files = append(sourceRows.Files, named...)
+	if err := markFileInventory(ctx, target, sourceRows, named); err != nil {
+		return result, err
+	}
 	result.Counts = receipt.Report{}
 	result.Counts["FIL04/nameless_room_avatar"] = receipt.Count{Read: sourceRows.NamelessRoomAvatars, Skipped: sourceRows.NamelessRoomAvatars}
 	result.SourceFiles, result.SourceReferences, result.Losses = len(sourceRows.Files), len(sourceRows.References), map[string][]uuid.UUID{}
-	settings, err := os.ReadFile(storagePath) //nolint:gosec // offline operator configuration
-	if err != nil {
-		return result, err
-	}
 	var targets []app.FileStorageTarget
-	if err := json.Unmarshal(settings, &targets); err != nil {
-		return result, err
+	if prepared == nil {
+		targets, err = readStorageTargets(storagePath)
+		if err != nil {
+			return result, err
+		}
+	} else {
+		targets = prepared.targets
 	}
 	store, err := openStorage(ctx, targets)
 	if err != nil {
@@ -152,7 +176,12 @@ func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStora
 	for _, original := range sourceRows.Files {
 		recordKeys[original.Key] = true
 	}
-	if err := store.migrateLegacy(ctx, legacyStoragePath, recordKeys, result.Counts); err != nil {
+	if prepared == nil {
+		err = store.migrateLegacy(ctx, legacyStoragePath, recordKeys, result.Counts)
+	} else {
+		err = store.adoptPrepared(ctx, prepared, recordKeys, result.Counts)
+	}
+	if err != nil {
 		return result, err
 	}
 	if hasHistory {
@@ -206,7 +235,7 @@ func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStora
 		result.InlineIDs = append(result.InlineIDs, f.ID)
 	}
 	files, refs = append(files, inlineFiles...), append(refs, inlineRefs...)
-	if err := publishDocumentRewrites(ctx, target, store, files, refs, placed); err != nil {
+	if err := publishDocumentRewrites(ctx, target, store, files, refs, placed, origins); err != nil {
 		return result, err
 	}
 	result.FilesWritten = len(files) - staged
@@ -226,6 +255,9 @@ func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStora
 		return result, err
 	}
 	if err = target.QueryRow(ctx, "SELECT count(*) FROM import_file_owners").Scan(&result.ReferencesWritten); err != nil {
+		return result, err
+	}
+	if err := prepareContentRewrites(ctx, target, origins); err != nil {
 		return result, err
 	}
 	var documentCounts receipt.Report
@@ -269,19 +301,30 @@ func Import(ctx context.Context, source, target pgx.Tx, storagePath, legacyStora
 	return result, nil
 }
 
+func markFileInventory(ctx context.Context, target pgx.Tx, input projection, named []file) error {
+	known := make(map[uuid.UUID]bool, len(input.Files))
+	for _, f := range input.Files {
+		known[f.ID] = true
+	}
+	for i := range input.References {
+		ref := &input.References[i]
+		if ref.File != nil {
+			ref.Missing = !known[*ref.File]
+		}
+	}
+	_, err := target.CopyFrom(ctx, pgx.Identifier{"import_legacy_files"}, []string{"source_id"}, pgx.CopyFromSlice(len(named), func(i int) ([]any, error) {
+		return []any{named[i].ID}, nil
+	}))
+	return err
+}
+
 func readOriginals(store *importStorage, originals []file, result *Result) ([]file, map[uuid.UUID]string) {
 	lost := map[uuid.UUID]string{}
-	blobs := map[string]file{}
 	files := []file{}
 	for _, original := range originals {
 		if original.Refusal != "" {
 			lost[original.ID] = original.Refusal
 			result.Losses[original.Refusal+"/files"] = append(result.Losses[original.Refusal+"/files"], original.ID)
-			continue
-		}
-		if blob, found := blobs[original.Key]; found {
-			original.Hash, original.Size = blob.Hash, blob.Size
-			files = append(files, original)
 			continue
 		}
 		object, found := store.blob(original.Key)
@@ -292,7 +335,9 @@ func readOriginals(store *importStorage, originals []file, result *Result) ([]fi
 			continue
 		}
 		original.Hash, original.Size = object.Hash, object.Size
-		blobs[original.Key] = original
+		if object.svg && app.NormalizeMIME(original.MIME) != svgMIME {
+			original.MIME, original.CorrectedSVGMIME = svgMIME, true
+		}
 		files = append(files, original)
 	}
 	return files, lost

@@ -16,7 +16,7 @@ func (c *countedFaces) WithReadScope(ctx context.Context, read func(context.Cont
 	return read(ctx)
 }
 
-func (c *countedFaces) PostFaces(_ context.Context, rows []PostFaceRow, _ []string) (map[uuid.UUID]PostFaceValues, error) {
+func (c *countedFaces) PostFaces(_ context.Context, rows []PostFaceRow, _ []string, _ *bool) (map[uuid.UUID]PostFaceValues, error) {
 	c.calls = append(c.calls, rows)
 	return nil, nil
 }

@@ -20,6 +20,7 @@ import (
 )
 
 func TestActivityEventFactSchemas(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	registry, err := LoadRegistry(context.Background(), pgscope.New(pool), kind.GeneratedMirror(), consumers.Core(context.Background(), t, NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())))
 	require.NoError(t, err)
@@ -86,7 +87,11 @@ func TestActivityEventFactSchemas(t *testing.T) {
 
 // Two facts share one legacy activity type, which the public configuration lists once.
 func TestActivityKindsListASharedLegacyKindOnce(t *testing.T) {
-	config, err := NewStore(pgscope.New(testkit.RegistryDatabase(t)), deploymentconfig.DefaultCorePolicy()).LoadPublicConfig(t.Context())
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	_, err := pool.Exec(t.Context(), "ANALYZE public.attribute_type")
+	require.NoError(t, err)
+	config, err := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy()).LoadPublicConfig(t.Context())
 	require.NoError(t, err)
 	types := make([]string, 0, len(config.ActivityKinds))
 	for _, kind := range config.ActivityKinds {
@@ -95,7 +100,24 @@ func TestActivityKindsListASharedLegacyKindOnce(t *testing.T) {
 	require.Equal(t, 1, strings.Count(strings.Join(types, ","), "whiteboard-content-modified"), types)
 }
 
+func TestActivityProducerRoutesReadDeclaredIntent(t *testing.T) {
+	t.Parallel()
+	f := newSearchFixture(t)
+	_, err := f.pool.Exec(f.ctx, "ANALYZE public.attribute_type")
+	require.NoError(t, err)
+	q := sqlc.New(f.pool)
+	rows, err := q.ActivityProducerRoutes(f.ctx, sqlc.ActivityProducerRoutesParams{Intent: "createSpace", Subject: f.space})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "space.created.v1", rows[0].Kind)
+	require.Equal(t, f.space, rows[0].AggregateID)
+	rows, err = q.ActivityProducerRoutes(f.ctx, sqlc.ActivityProducerRoutesParams{Intent: "createPost", Subject: f.space})
+	require.NoError(t, err)
+	require.Empty(t, rows)
+}
+
 func TestActivityReferenceFoundations(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	room, actor := nativeWriterRoom(t, pool)
 	ctx := t.Context()

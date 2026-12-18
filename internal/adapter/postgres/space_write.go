@@ -11,12 +11,31 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
 type spaceWrites struct{ *transaction }
 
 func (t *transaction) SpaceWrites() app.SpaceWriteRepository { return spaceWrites{t} }
+
+func (r spaceWrites) DeleteSpacePlan(ctx context.Context, id uuid.UUID) (app.DeleteBlockerRows, error) {
+	return r.readDeleteBlockers(ctx, sqlc.DeletePreflightRowsParams{Node: id, SpaceRetirement: true})
+}
+
+func (r spaceWrites) RelocateDeletedSpace(ctx context.Context, space uuid.UUID, subtree []uuid.UUID, actor uuid.UUID) (*uuid.UUID, error) {
+	row, err := r.q.RelocateDeletedSpace(ctx, sqlc.RelocateDeletedSpaceParams{Space: space, Ids: subtree, Actor: actor})
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	// A retiring space can hold roles outside its tree.
+	r.recordAccessChange(accessSubtree, entity.PlatformID)
+	var changes adminChanges
+	for _, admin := range row.Admins {
+		changes.pair(admin, row.ParentID)
+	}
+	return row.AccountID, mapErr(changes.follow(ctx, r.BoundStore))
+}
 
 func (r spaceWrites) Subspace(ctx context.Context, id uuid.UUID) (*uuid.UUID, error) {
 	row, err := r.q.SpaceWriteParent(ctx, id)
@@ -73,9 +92,9 @@ func (r spaceWrites) BindTemplateDefault(ctx context.Context, owner uuid.UUID, s
 	return mapErr(r.q.BindTemplateDefault(ctx, sqlc.BindTemplateDefaultParams{Owner: owner, Slot: slot, Template: *template}))
 }
 
-func (r spaceWrites) HandleRenameRequires(ctx context.Context, id uuid.UUID) ([]string, error) {
-	privileges, err := r.q.HandleRenameRequires(ctx, id)
-	return privileges, mapErr(err)
+func (r spaceWrites) SpaceHandleChange(ctx context.Context, id uuid.UUID, handle string) ([]string, bool, error) {
+	row, err := r.q.SpaceHandleChange(ctx, sqlc.SpaceHandleChangeParams{ID: id, Handle: handle})
+	return row.Privileges, row.ChangingSubspace, mapErr(err)
 }
 
 // Update writes a validated space edit; the settings split back into fact rows and core.space_settings here, the one
@@ -90,7 +109,11 @@ func (r spaceWrites) Update(ctx context.Context, id uuid.UUID, u app.SpaceUpdate
 		func(ctx context.Context) error { return replaceTags(ctx, r.db, id, u.Tags) },
 		func(ctx context.Context) error { return r.facts(ctx, id, u.Facts) },
 		func(ctx context.Context) error {
-			return r.q.TouchSpace(ctx, sqlc.TouchSpaceParams{ID: id, Settings: u.Core})
+			owned, err := ownTexts(ctx, r.BoundStore, id, u.Core)
+			if err != nil {
+				return err
+			}
+			return r.q.TouchSpace(ctx, sqlc.TouchSpaceParams{ID: id, Settings: owned[0]})
 		},
 	}
 	if u.Profile != nil && u.Profile.DisplayName != nil {
@@ -130,6 +153,7 @@ func (r spaceWrites) facts(ctx context.Context, id uuid.UUID, f app.SpaceFacts) 
 	if written != int64(want) {
 		return fmt.Errorf("space settings: %d of %d facts are declared values: %w", written, want, domain.ErrInvalid)
 	}
+	r.recordAccessChange(accessSubtree, id)
 	return nil
 }
 
@@ -148,5 +172,6 @@ func (r spaceWrites) SetAudience(ctx context.Context, id uuid.UUID, audience str
 	if err == nil && n != 1 {
 		return fmt.Errorf("audience of %s: not a space: %w", id, domain.ErrNotFound)
 	}
+	r.recordAccessChange(accessSubtree, id)
 	return mapErr(err)
 }

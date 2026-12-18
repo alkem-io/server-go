@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,11 +13,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
-func TestGatewayReleasesOnlyTheResolvedPlatformSessionInstance(t *testing.T) {
+// Web clients release their instance when a tab closes. Nothing is kept per instance, so the release only
+// answers: 204 for the platform origin whatever the session state, and it never touches the session.
+func TestGatewayAnswersInstanceReleaseWithoutTouchingTheSession(t *testing.T) {
 	const origin = "https://platform.test"
 	const endpoint = "/api/auth/matrix/instance"
 	instance := uuid.New()
@@ -24,40 +30,36 @@ func TestGatewayReleasesOnlyTheResolvedPlatformSessionInstance(t *testing.T) {
 		name, origin, header string
 		state                app.SessionState
 		want                 int
-		released             bool
 	}{
-		{"signed in", origin, instance.String(), app.SessionValid, http.StatusNoContent, true},
-		{"foreign origin", "https://element.test", instance.String(), app.SessionValid, http.StatusForbidden, false},
-		{"malformed tab", origin, "invalid", app.SessionValid, http.StatusBadRequest, false},
-		{"signed out", origin, instance.String(), app.SessionAbsent, http.StatusNoContent, false},
-		{"expired cookie", origin, instance.String(), app.SessionInvalid, http.StatusNoContent, false},
-		{"unavailable", origin, instance.String(), app.SessionUnavailable, http.StatusServiceUnavailable, false},
+		{"signed in", origin, instance.String(), app.SessionValid, http.StatusNoContent},
+		{"foreign origin", "https://element.test", instance.String(), app.SessionValid, http.StatusForbidden},
+		{"malformed tab", origin, "invalid", app.SessionValid, http.StatusNoContent},
+		{"no tab", origin, "", app.SessionValid, http.StatusNoContent},
+		{"signed out", origin, instance.String(), app.SessionAbsent, http.StatusNoContent},
+		{"expired cookie", origin, instance.String(), app.SessionInvalid, http.StatusNoContent},
+		{"unavailable", origin, instance.String(), app.SessionUnavailable, http.StatusNoContent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolved := livePlatformResolution()
 			resolved.State = tc.state
 			resolver := &platformResolverWitness{result: resolved}
-			releases := 0
-			devices := &platformDevicesWitness{release: func(ctx context.Context, session app.SessionResolution, id uuid.UUID) error {
-				releases++
-				require.Equal(t, resolved.SessionID, session.SessionID)
-				require.Equal(t, resolved.Actor.Effective, app.ActorFrom(ctx).Effective)
-				require.Equal(t, instance, id)
-				return nil
-			}}
+			devices := &platformDevicesWitness{}
 			gateway, err := NewGateway(&SessionAuth{Resolver: resolver, Devices: devices, Logger: zap.NewNop()}, nil, origin)
 			require.NoError(t, err)
 			router := chi.NewRouter()
-			router.With(SessionInstanceBoundary).Delete(endpoint, gateway.ReleaseInstance)
+			router.Delete(endpoint, gateway.ReleaseInstance)
 			request := httptest.NewRequest(http.MethodDelete, endpoint, nil)
 			request.Header.Set("Origin", tc.origin)
 			request.Header.Set("X-Alkemio-Client", "web")
-			request.Header.Set("X-Alkemio-Client-Instance", tc.header)
+			if tc.header != "" {
+				request.Header.Set("X-Alkemio-Client-Instance", tc.header)
+			}
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
 			require.Equal(t, tc.want, response.Code, response.Body.String())
-			require.Equal(t, tc.released, releases == 1)
-			require.Zero(t, devices.calls, "release cannot claim a slot")
+			require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+			require.Zero(t, devices.calls, "release admits nothing")
+			require.Zero(t, resolver.calls, "release reads no session")
 			require.Empty(t, resolver.renew)
 		})
 	}
@@ -76,7 +78,7 @@ func TestGatewayUsesOneAdmissionForPlatformAndBearerOnTheSameURL(t *testing.T) {
 		{"bearer without platform", app.SessionAbsent, false, true, "https://app.element.io", http.StatusOK},
 		{"web marker cannot select platform authentication", app.SessionInvalid, true, true, "https://platform.test", http.StatusOK},
 		{"platform origin refused", app.SessionValid, true, true, "https://app.element.io", http.StatusForbidden},
-		{"platform tab marker required", app.SessionValid, false, true, "https://platform.test", http.StatusBadRequest},
+		{"platform web marker required", app.SessionValid, false, true, "https://platform.test", http.StatusForbidden},
 		{"no credential", app.SessionAbsent, false, false, "", http.StatusUnauthorized},
 		{"session store down", app.SessionUnavailable, true, true, "", http.StatusServiceUnavailable},
 		{"invalid resolver state", app.SessionState(255), true, true, "", http.StatusInternalServerError},
@@ -132,7 +134,6 @@ func TestGatewayUsesOneAdmissionForPlatformAndBearerOnTheSameURL(t *testing.T) {
 			}
 			if tc.marker {
 				req.Header.Set("X-Alkemio-Client", "web")
-				req.Header.Set("X-Alkemio-Client-Instance", uuid.NewString())
 			}
 			if tc.bearer {
 				req.Header.Set("Authorization", "Bearer device-token")
@@ -182,6 +183,52 @@ func TestGatewayRejectsMissingAndMixedForwardedDeviceAssertions(t *testing.T) {
 			gateway.Forwarded(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("an invalid assertion reached the Matrix API") }), false).ServeHTTP(w, r)
 			require.Equal(t, http.StatusUnauthorized, w.Code)
 			require.Contains(t, w.Body.String(), "M_UNKNOWN_TOKEN")
+		})
+	}
+}
+
+func TestGatewayLogsWhySessionResolutionFailedUnlessTheClientLeft(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cause  error
+		cancel bool
+		want   int
+		logged string
+	}{
+		{"store read failed", logging.Diagnostic("redis session read").Wrap(errors.New("dial tcp 10.0.0.9:6379: refused")), false,
+			http.StatusServiceUnavailable, "redis session read"},
+		{"renewal failed", logging.Diagnostic("redis session update").Wrap(errors.New("READONLY replica")), false,
+			http.StatusServiceUnavailable, "redis session update"},
+		{"client left", logging.Diagnostic("redis session read").Wrap(context.Canceled), true,
+			middleware.StatusClientClosedRequest, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.DebugLevel)
+			resolver := &platformResolverWitness{result: app.SessionResolution{State: app.SessionUnavailable, Err: tc.cause}}
+			platform := &SessionAuth{Resolver: resolver, Devices: &platformDevicesWitness{}, Logger: zap.New(core)}
+			gateway, err := NewGateway(platform, nil, "https://platform.test")
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			router := chi.NewRouter()
+			router.Get("/_matrix/client/v3/account/whoami", gateway.Admit(http.NotFoundHandler(), false).ServeHTTP)
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client/v3/account/whoami", nil)
+			req.Header.Set("X-Alkemio-Client", "web")
+			req.Header.Set("X-Alkemio-Client-Instance", uuid.NewString())
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, req)
+			require.Equal(t, tc.want, res.Code, res.Body.String())
+			if tc.logged == "" {
+				require.Zero(t, logs.Len(), "a request the client abandoned logs nothing")
+				return
+			}
+			entries := logs.All()
+			require.Len(t, entries, 1)
+			require.Equal(t, "session resolution", entries[0].ContextMap()["stage"])
+			require.Equal(t, tc.logged, entries[0].ContextMap()["error"], "the step is named, the Redis text is not")
 		})
 	}
 }

@@ -88,10 +88,10 @@ func (s *Store) MaterializeNotification(ctx context.Context, outboxID int64, ori
 }
 
 type notificationPurposePlan struct {
-	render       kind.NotificationRenderer
-	replaceKey   *uuid.UUID
-	excludePush  *uuid.UUID
-	supersededBy string
+	render      kind.NotificationRenderer
+	replaceKey  *uuid.UUID
+	muteRoom    uuid.UUID
+	excludePush *uuid.UUID
 	app.NotificationPurpose
 	Debounce        app.NotificationTimings `json:"debounce"`
 	ActorKinds      map[string][]string     `json:"channels_by_actor_kind"`
@@ -141,7 +141,7 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 			return nil, nil, err
 		}
 		plan := notificationPurposePlan{render: render,
-			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, supersededBy: audience.SupersededBy}
+			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, muteRoom: audience.MuteRoom}
 		if err := json.Unmarshal(purpose.Options, &plan); err != nil {
 			return nil, nil, err
 		}
@@ -152,9 +152,45 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 	}
 	selectorsJSON, _ := json.Marshal(selectors)
 	rows, err := s.q.NotificationRecipientDecisions(ctx, sqlc.NotificationRecipientDecisionsParams{
-		Selectors: selectorsJSON, SourceID: event.AggregateID, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead),
+		Selectors: selectorsJSON, SourceID: event.AggregateID, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()),
 	})
-	return rows, plans, err
+	if err != nil {
+		return nil, nil, err
+	}
+	var actors, rooms []uuid.UUID
+	for _, row := range rows {
+		if room := plans[row.PurposeID].muteRoom; room != uuid.Nil {
+			actors, rooms = append(actors, row.RecipientID), append(rooms, room)
+		}
+	}
+	muted, err := s.mutedRoomPairs(ctx, actors, rooms)
+	if err != nil {
+		return nil, nil, err
+	}
+	return slices.DeleteFunc(rows, func(row sqlc.NotificationRecipientDecisionsRow) bool {
+		return muted[[2]uuid.UUID{row.RecipientID, plans[row.PurposeID].muteRoom}]
+	}), plans, nil
+}
+
+func (s *BoundStore) mutedRoomPairs(ctx context.Context, actors, rooms []uuid.UUID) (map[[2]uuid.UUID]bool, error) {
+	if len(rooms) == 0 {
+		return nil, nil
+	}
+	rows, err := s.q.MatrixRoomTagsForPairs(ctx, sqlc.MatrixRoomTagsForPairsParams{Actors: actors, Rooms: rooms})
+	if err != nil {
+		return nil, err
+	}
+	muted := make(map[[2]uuid.UUID]bool, len(rows))
+	for _, row := range rows {
+		tags, err := decodeMatrixRoomTags(row.Value)
+		if err != nil {
+			return nil, err
+		}
+		if _, mutedTag := tags.Tags[app.MatrixMutedTag]; mutedTag {
+			muted[[2]uuid.UUID{row.ActorID, row.RoomID}] = true
+		}
+	}
+	return muted, nil
 }
 
 func (s *BoundStore) notificationReads() kind.NotificationReads {
@@ -369,35 +405,12 @@ type notificationTarget struct {
 	channel string
 }
 
-// A digest target gives way only when the same recipient has an immediate
-// target on the same channel, after the shared preference and admission checks.
 func notificationTargets(rows []sqlc.NotificationRecipientDecisionsRow, plans map[uuid.UUID]notificationPurposePlan) []notificationTarget {
 	var targets []notificationTarget
 	for _, row := range rows {
 		targets = plans[row.PurposeID].appendTargets(targets, row)
 	}
-	return preferImmediateNotices(targets, plans)
-}
-
-func preferImmediateNotices(targets []notificationTarget, plans map[uuid.UUID]notificationPurposePlan) []notificationTarget {
-	if !slices.ContainsFunc(targets, func(t notificationTarget) bool { return plans[t.row.PurposeID].supersededBy != "" }) {
-		return targets
-	}
-	type key struct {
-		recipient        uuid.UUID
-		channel, purpose string
-	}
-	immediate := make(map[key]bool)
-	for _, target := range targets {
-		plan := plans[target.row.PurposeID]
-		if plan.render != nil && plan.Debounce[target.channel].Mode == "immediate" &&
-			(target.channel != "push" || target.row.Remaining > 0) {
-			immediate[key{target.row.RecipientID, target.channel, target.row.Purpose}] = true
-		}
-	}
-	return slices.DeleteFunc(targets, func(target notificationTarget) bool {
-		return immediate[key{target.row.RecipientID, target.channel, plans[target.row.PurposeID].supersededBy}]
-	})
+	return targets
 }
 
 func (p notificationPurposePlan) appendTargets(targets []notificationTarget, row sqlc.NotificationRecipientDecisionsRow) []notificationTarget {
@@ -424,12 +437,12 @@ func (s *BoundStore) notificationRouteHeaders(ctx context.Context, ids []uuid.UU
 }
 
 func notificationCalendar(id uuid.UUID, row sqlc.NotificationContentSourceRow) (kind.NotificationCalendar, error) {
-	doc := app.EventDocument{StartsAt: row.StartsAt, EndsAt: row.EndsAt, StartsOn: faceDate(row.StartsOn), EndsOn: faceDate(row.EndsOn), Title: row.Title, Description: row.Description}
+	doc := app.EventDocument{StartsAt: row.StartsAt, EndsAt: row.EndsAt, StartsOn: faceDate(row.StartsOn), EndsOn: faceDate(row.EndsOn), Title: row.Title,
+		Description: row.Description, Location: app.EventLocation(row.Location)}
 	event, err := doc.Calendar()
 	if err != nil {
 		return kind.NotificationCalendar{}, err
 	}
-	event.Location = strings.Trim(strings.Join([]string{row.City, row.Country}, ", "), ", ")
 	start, end := event.Start, event.End
 	layout := "2 January 2006 (CET)"
 	if !event.AllDay {
@@ -476,7 +489,8 @@ func (s *Store) ReadNotificationInvitation(ctx context.Context, outboxID int64) 
 		if err != nil {
 			return mapErr(err)
 		}
-		invite = kind.NotificationInvitation{Resource: row.Resource, Author: row.Author, Address: row.Address, Message: row.Message}
+		invite = kind.NotificationInvitation{Resource: row.Resource, Author: row.Author, Type: row.ResourceType,
+			Roles: row.Roles, Address: row.Address, Message: row.Message}
 		faces, err = bound.notificationFaces(ctx, invite.Author, invite.Resource)
 		if err == nil && (faces[invite.Author].DisplayName == "" || faces[invite.Resource].DisplayName == "") {
 			return domain.ErrNotFound
@@ -486,12 +500,12 @@ func (s *Store) ReadNotificationInvitation(ctx context.Context, outboxID int64) 
 	return invite, faces, err
 }
 
-func (s *BoundStore) PendingNotificationInvitation(ctx context.Context, outboxID int64) (bool, error) {
-	_, err := s.q.PendingNotificationInvitation(ctx, outboxID)
+func (s *BoundStore) PendingNotificationInvitation(ctx context.Context, outboxID int64) (string, error) {
+	row, err := s.q.PendingNotificationInvitation(ctx, outboxID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return "", nil
 	}
-	return err == nil, err
+	return row.ResourceType, err
 }
 
 func renderNotification(ctx context.Context, render kind.NotificationRenderer, input kind.NotificationRenderInput, purpose string, address *string) (notificationDraft, error) {
@@ -662,7 +676,7 @@ func (s *Store) MaterializeDueNotification(ctx context.Context, origin string) (
 
 func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid.UUID, roomKind, purpose, channel string) ([]kind.NotificationUnreadRoom, string, error) {
 	rooms, err := s.q.NotificationDigestRooms(ctx, sqlc.NotificationDigestRoomsParams{Recipient: recipient, RoomKind: roomKind, Purpose: purpose,
-		Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead)})
+		Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String())})
 	if err != nil || len(rooms) == 0 {
 		return nil, "", err
 	}
@@ -677,9 +691,21 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 	if !settings.ChannelEnabled(channel, override) {
 		return nil, "", nil
 	}
-	ids, names := make([]uuid.UUID, 0, len(rooms)), make(map[uuid.UUID]string, len(rooms))
+	actors, ids := make([]uuid.UUID, len(rooms)), make([]uuid.UUID, len(rooms))
+	for i, room := range rooms {
+		actors[i], ids[i] = recipient, room.ID
+	}
+	muted, err := s.mutedRoomPairs(ctx, actors, ids)
+	if err != nil {
+		return nil, "", err
+	}
+	names := make(map[uuid.UUID]string, len(rooms))
 	for _, room := range rooms {
-		ids, names[room.ID] = append(ids, room.ID), room.Name
+		names[room.ID] = room.Name
+	}
+	ids = slices.DeleteFunc(ids, func(room uuid.UUID) bool { return muted[[2]uuid.UUID{recipient, room}] })
+	if len(ids) == 0 {
+		return nil, "", nil
 	}
 	var mentionChannel *string
 	if roomKind == "group" {
@@ -708,16 +734,18 @@ func (s *BoundStore) insertNotificationRows(ctx context.Context, outboxID int64,
 	return err
 }
 
-func (s *BoundStore) notificationInbox(ctx context.Context, recipient uuid.UUID) ([]sqlc.NotificationInboxRow, error) {
+func (s *BoundStore) notificationInbox(ctx context.Context, recipient uuid.UUID, query app.NotificationInboxQuery) ([]sqlc.NotificationInboxRow, error) {
 	rows, err := s.q.NotificationInbox(ctx, sqlc.NotificationInboxParams{
-		Recipient: recipient, InboxDays: s.deployment.Inbox.Days, InboxCap: s.deployment.Inbox.Cap, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead), ContactSource: kind.ContactNotificationSourceKind,
+		Recipient: recipient, InboxDays: s.deployment.Inbox.Days, InboxCap: s.deployment.Inbox.Cap, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()), ContactSource: kind.ContactNotificationSourceKind,
+		PageLimit: query.Limit, Categories: query.Categories, AfterCreated: query.AfterCreated, AfterID: query.AfterID, WithMessageText: query.MessageText,
+		WithMessageMediaKind: query.MessageMediaKind, WithPayload: query.Payload,
 	})
 	return rows, mapErr(err)
 }
 
-func (r *notificationRepo) NotificationInbox(ctx context.Context, recipient uuid.UUID) ([]app.NotificationRow, error) {
+func (r *notificationRepo) NotificationInbox(ctx context.Context, recipient uuid.UUID, query app.NotificationInboxQuery) ([]app.NotificationRow, error) {
 	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) ([]app.NotificationRow, error) {
-		rows, err := bound.notificationInbox(ctx, recipient)
+		rows, err := bound.notificationInbox(ctx, recipient, query)
 		if err != nil {
 			return nil, err
 		}
@@ -731,8 +759,10 @@ func (r *notificationRepo) NotificationInbox(ctx context.Context, recipient uuid
 				payload["message"], _ = json.Marshal(row.ContactBody)
 				row.Payload, _ = json.Marshal(payload)
 			}
+			messageText := cardText(row.HasMessageText, row.MessageText, row.MessageMediaType, row.MessageFilename)
 			result[i] = app.NotificationRow{ID: row.ID, Type: row.Type, Category: row.Category,
-				Payload: row.Payload, State: row.State, CreatedAt: row.CreatedAt, ReadAt: row.ReadAt}
+				Payload: row.Payload, MessageText: messageText, MessageMediaType: row.MessageMediaType,
+				State: row.State, CreatedAt: row.CreatedAt, ReadAt: row.ReadAt}
 		}
 		return result, nil
 	})
@@ -740,7 +770,7 @@ func (r *notificationRepo) NotificationInbox(ctx context.Context, recipient uuid
 
 func (r *notificationRepo) MarkNotifications(ctx context.Context, recipient uuid.UUID, ids []uuid.UUID, categories []string, state string) error {
 	return writeOnly(ctx, r.s, func(ctx context.Context, bound *BoundStore) error {
-		rows, err := bound.notificationInbox(ctx, recipient)
+		rows, err := bound.notificationInbox(ctx, recipient, app.NotificationInboxQuery{})
 		if err != nil {
 			return err
 		}
@@ -893,8 +923,8 @@ func (r *notificationRepo) SetEntitySetting(ctx context.Context, entity, attrTyp
 		if !result.Written {
 			return domain.ErrInvalid
 		}
-		if result.Attribute {
-			return bound.referenceMentionedFiles(ctx, entity, string(owned[0]))
+		if !result.Attribute {
+			bound.recordAccessChange(accessSubtree, entity)
 		}
 		return nil
 	})
@@ -930,7 +960,7 @@ func (s *BoundStore) FactSettings(ctx context.Context, id uuid.UUID, namespace s
 	return values, nil
 }
 
-func (s *BoundStore) ReplaceNotificationPreferences(ctx context.Context, user uuid.UUID, selectOverrides func([]app.NotificationPurpose) ([]app.NotificationPreference, error)) error {
+func (s *BoundStore) PatchNotificationPreferences(ctx context.Context, user uuid.UUID, selectPatch func([]app.NotificationPurpose) (map[uuid.UUID]app.NotificationPreferencePatch, error)) error {
 	etype, err := s.q.GetTargetEntityType(ctx, user)
 	if err != nil {
 		return err
@@ -949,13 +979,18 @@ func (s *BoundStore) ReplaceNotificationPreferences(ctx context.Context, user uu
 		}
 		purposes[i].ID, purposes[i].Name = row.ID, row.Name
 	}
-	overrides, err := selectOverrides(purposes)
+	patch, err := selectPatch(purposes)
+	if err != nil || len(patch) == 0 {
+		return err
+	}
+	raw, err := json.Marshal(patch)
 	if err != nil {
 		return err
 	}
-	if err := s.q.DeleteNotificationPreferences(ctx, user); err != nil || len(overrides) == 0 {
+	if err := s.q.UpsertNotificationPreferences(ctx, sqlc.UpsertNotificationPreferencesParams{UserID: user, Patch: raw}); err != nil {
 		return err
 	}
-	raw, _ := json.Marshal(overrides)
-	return s.q.InsertNotificationPreferences(ctx, sqlc.InsertNotificationPreferencesParams{UserID: user, Overrides: raw})
+	return s.q.DeleteDefaultNotificationPreferences(ctx, sqlc.DeleteDefaultNotificationPreferencesParams{
+		UserID: user, Patch: raw,
+	})
 }

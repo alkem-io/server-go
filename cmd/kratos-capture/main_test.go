@@ -39,6 +39,11 @@ func TestCapture(t *testing.T) {
 	var installed string
 	require.NoError(t, db.QueryRow(ctx, `SELECT value FROM kratos_capture_state WHERE key='installed_at'`).Scan(&installed))
 	require.Equal(t, "already installed", invoke("install"))
+	execSQL(t, db, "DROP INDEX kratos_outbox_identity_id_id") // an install from before the hint index gains it on its next start
+	require.Equal(t, "already installed", invoke("install"))
+	var indexed bool
+	require.NoError(t, db.QueryRow(ctx, `SELECT to_regclass('public.kratos_outbox_identity_id_id') IS NOT NULL`).Scan(&indexed))
+	require.True(t, indexed)
 	require.Equal(t, "verified", invoke("verify"))
 	var same string
 	require.NoError(t, db.QueryRow(ctx, `SELECT value FROM kratos_capture_state WHERE key='installed_at'`).Scan(&same))
@@ -279,4 +284,31 @@ printf '%s %s\n' "$(basename "$0")" "$1" >> "$CAPTURE_TEST_LOG"
 			require.Equal(t, expected, string(raw))
 		})
 	}
+}
+
+func TestEntrypointPrefersLocalProviderProfile(t *testing.T) {
+	bin, profiles := t.TempDir(), t.TempDir()
+	stub := `#!/bin/sh
+[ "$1" = serve ] && printf '%s' "$SELFSERVICE_METHODS_OIDC_CONFIG_PROVIDERS" > "$CAPTURE_TEST_LOG"
+exit 0
+`
+	for _, command := range []string{"kratos", "kratos-capture"} {
+		require.NoError(t, os.WriteFile(filepath.Join(bin, command), []byte(stub), 0700)) // #nosec G306 -- executable test stub contains no secrets.
+	}
+	for name, body := range map[string]string{
+		"microsoft.json":       `{"id":"microsoft","client_secret":"REPLACE_WITH_YOUR_CLIENT_SECRET"}`,
+		"microsoft.local.json": `{"id":"microsoft","client_secret":"real"}`,
+		"github.json":          `{"id":"github","client_secret":"REPLACE_WITH_YOUR_CLIENT_SECRET"}`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(profiles, name), []byte(body), 0600))
+	}
+	log := filepath.Join(t.TempDir(), "log")
+	command := exec.CommandContext(context.Background(), "/bin/sh", "../../deploy/poc/kratos-entrypoint.sh")
+	command.Env = append(os.Environ(), "PATH="+bin+":/usr/bin:/bin", "CAPTURE_TEST_LOG="+log,
+		"KRATOS_OIDC_PROFILE_DIR="+profiles, "KRATOS_OIDC_ENABLED_PROVIDERS=microsoft, github")
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	raw, err := os.ReadFile(log) // #nosec G304 -- log is inside this test's temporary directory.
+	require.NoError(t, err)
+	require.JSONEq(t, `[{"id":"microsoft","client_secret":"real"},{"id":"github","client_secret":"REPLACE_WITH_YOUR_CLIENT_SECRET"}]`, string(raw))
 }

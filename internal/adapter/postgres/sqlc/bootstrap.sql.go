@@ -134,6 +134,26 @@ func (q *Queries) InsertSeedPlan(ctx context.Context, arg InsertSeedPlanParams) 
 	return id, err
 }
 
+const RepairSeedSDGChoices = `-- name: RepairSeedSDGChoices :exec
+UPDATE choice c SET value=goal.value,description=NULL,settings=goal.settings
+FROM choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='classification',
+ jsonb_to_recordset($2::jsonb) goal(key text,value text,settings jsonb)
+WHERE cs.owner_entity_id=$1::uuid AND c.choice_set_id=cs.id
+ AND c.value=goal.key AND c.description=goal.value AND c.settings='{}'::jsonb
+ AND NOT EXISTS (SELECT FROM choice existing WHERE existing.choice_set_id=cs.id AND existing.value=goal.value)
+`
+
+type RepairSeedSDGChoicesParams struct {
+	Template uuid.UUID
+	Choices  []byte
+}
+
+// Upgrade exact old seed tuples in place so their choice IDs and selections survive.
+func (q *Queries) RepairSeedSDGChoices(ctx context.Context, arg RepairSeedSDGChoicesParams) error {
+	_, err := q.db.Exec(ctx, RepairSeedSDGChoices, arg.Template, arg.Choices)
+	return err
+}
+
 const SeedApplicationFormExists = `-- name: SeedApplicationFormExists :one
 SELECT EXISTS(SELECT FROM entity_attribute v JOIN attribute_type a ON a.id=v.attribute_type_id
  WHERE v.entity_id=$1::uuid AND a.namespace='core' AND a.name='application_form')::boolean

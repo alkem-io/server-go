@@ -713,6 +713,56 @@ func (q *Queries) FileBucketQuota(ctx context.Context, bucket uuid.UUID) (FileBu
 	return i, err
 }
 
+const FileRepairSnapshots = `-- name: FileRepairSnapshots :many
+SELECT d.id AS owner,d.doc_type::text AS kind,d.content_version,f.id AS file,f.bucket_id AS bucket,
+ f.content_hash AS hash,f.size,f.name,f.mime
+FROM document d JOIN file f ON f.id=d.content_file_id
+WHERE d.id>$1::uuid AND public.document_engine(d.doc_type)='yjs'
+ORDER BY d.id LIMIT 100
+`
+
+type FileRepairSnapshotsRow struct {
+	Owner          uuid.UUID
+	Kind           string
+	ContentVersion int64
+	File           uuid.UUID
+	Bucket         uuid.UUID
+	Hash           []byte
+	Size           int64
+	Name           string
+	Mime           string
+}
+
+func (q *Queries) FileRepairSnapshots(ctx context.Context, after uuid.UUID) ([]FileRepairSnapshotsRow, error) {
+	rows, err := q.db.Query(ctx, FileRepairSnapshots, after)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FileRepairSnapshotsRow
+	for rows.Next() {
+		var i FileRepairSnapshotsRow
+		if err := rows.Scan(
+			&i.Owner,
+			&i.Kind,
+			&i.ContentVersion,
+			&i.File,
+			&i.Bucket,
+			&i.Hash,
+			&i.Size,
+			&i.Name,
+			&i.Mime,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const FileReplacementQuota = `-- name: FileReplacementQuota :one
 SELECT f.bucket_id,f.size,b.quota_bytes,
  CASE WHEN $1::bigint>f.size AND b.quota_bytes IS NOT NULL THEN
@@ -998,7 +1048,7 @@ func (q *Queries) MissingOfficePreviews(ctx context.Context) ([]uuid.UUID, error
 }
 
 const OfficePreviewTarget = `-- name: OfficePreviewTarget :one
-SELECT d.id,d.content_file_id::uuid AS source_id,f.bucket_id,d.preview_file_id,d.updated_at,
+SELECT d.id,d.content_file_id::uuid AS source_id,f.bucket_id,d.preview_file_id,d.content_version,
  f.content_hash AS source_hash,COALESCE(p.content_hash,''::bytea) AS preview_hash,f.mime
 FROM document d JOIN file f ON f.id=d.content_file_id
 LEFT JOIN file p ON p.id=d.preview_file_id
@@ -1014,14 +1064,14 @@ type OfficePreviewTargetParams struct {
 }
 
 type OfficePreviewTargetRow struct {
-	ID            uuid.UUID
-	SourceID      uuid.UUID
-	BucketID      uuid.UUID
-	PreviewFileID *uuid.UUID
-	UpdatedAt     time.Time
-	SourceHash    []byte
-	PreviewHash   []byte
-	Mime          string
+	ID             uuid.UUID
+	SourceID       uuid.UUID
+	BucketID       uuid.UUID
+	PreviewFileID  *uuid.UUID
+	ContentVersion int64
+	SourceHash     []byte
+	PreviewHash    []byte
+	Mime           string
 }
 
 // One Office document owns the source. Only an automatic preview is eligible for background rendering.
@@ -1033,12 +1083,41 @@ func (q *Queries) OfficePreviewTarget(ctx context.Context, arg OfficePreviewTarg
 		&i.SourceID,
 		&i.BucketID,
 		&i.PreviewFileID,
-		&i.UpdatedAt,
+		&i.ContentVersion,
 		&i.SourceHash,
 		&i.PreviewHash,
 		&i.Mime,
 	)
 	return i, err
+}
+
+const OwnerFileSources = `-- name: OwnerFileSources :many
+SELECT id FROM file WHERE owner_entity_id=$1::uuid AND id=ANY($2::uuid[])
+`
+
+type OwnerFileSourcesParams struct {
+	Owner uuid.UUID
+	Files []uuid.UUID
+}
+
+func (q *Queries) OwnerFileSources(ctx context.Context, arg OwnerFileSourcesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, OwnerFileSources, arg.Owner, arg.Files)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const OwnerNamedFileUses = `-- name: OwnerNamedFileUses :many
@@ -1095,8 +1174,9 @@ UNION ALL SELECT 'template','00000000-0000-0000-0000-000000000000'::uuid,t.setti
 UNION ALL SELECT 'space','00000000-0000-0000-0000-000000000000'::uuid,s.settings::text FROM space s WHERE s.id=$2::uuid
 UNION ALL SELECT text.place,'00000000-0000-0000-0000-000000000000'::uuid,text.body FROM post p
 CROSS JOIN LATERAL (VALUES ('post',p.settings::text),
- ('reference',CASE WHEN $1::boolean THEN p.response_defaults::text END)) text(place,body)
+ ('response_defaults',p.response_defaults::text)) text(place,body)
 WHERE p.id=$2::uuid AND text.body IS NOT NULL
+UNION ALL SELECT 'document','00000000-0000-0000-0000-000000000000'::uuid,d.settings::text FROM document d WHERE d.id=$2::uuid
 UNION ALL SELECT 'attribute',a.attribute_type_id,a.value::text FROM entity_attribute a WHERE a.entity_id=$2::uuid
 UNION ALL SELECT 'reference','00000000-0000-0000-0000-000000000000'::uuid,extra.body FROM (
  SELECT s.settings::text AS body FROM owned_sets s
@@ -1105,9 +1185,10 @@ UNION ALL SELECT 'reference','00000000-0000-0000-0000-000000000000'::uuid,extra.
  UNION ALL SELECT text.body FROM link l
  CROSS JOIN LATERAL unnest(ARRAY[l.uri,l.title,l.description]) AS text(body)
  WHERE l.owner_entity_id=$2::uuid AND text.body IS NOT NULL
- UNION ALL SELECT item.answer->>'value' FROM membership_request r
- CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(r.answers)='array' THEN r.answers ELSE '[]'::jsonb END) AS item(answer)
- WHERE r.id=$2::uuid AND jsonb_typeof(item.answer->'value')='string'
+ UNION ALL SELECT jsonb_build_object('message',r.message,'answers',r.answers)::text FROM membership_request r
+ WHERE r.id=$2::uuid AND (r.message IS NOT NULL OR r.answers IS NOT NULL)
+ UNION ALL SELECT jsonb_build_object('body',m.payload->>'body','formatted_body',m.payload->>'formatted_body')::text FROM message m
+ WHERE m.scope_id=$2::uuid AND (m.payload->>'body' IS NOT NULL OR m.payload->>'formatted_body' IS NOT NULL)
 ) extra WHERE $1::boolean
 `
 
@@ -1647,7 +1728,13 @@ WITH text AS (
 ), spaces AS (
  UPDATE space x SET settings=t.body::jsonb,updated_at=now() FROM text t WHERE t.place='space' AND x.id=$1::uuid
 ), posts AS (
- UPDATE post x SET settings=t.body::jsonb,updated_at=now() FROM text t WHERE t.place='post' AND x.id=$1::uuid
+ UPDATE post x SET
+ settings=COALESCE((SELECT t.body::jsonb FROM text t WHERE t.place='post'),x.settings),
+ response_defaults=COALESCE((SELECT t.body::jsonb FROM text t WHERE t.place='response_defaults'),x.response_defaults),
+ updated_at=now()
+ WHERE x.id=$1::uuid AND EXISTS (SELECT FROM text t WHERE t.place IN ('post','response_defaults'))
+), documents AS (
+ UPDATE document d SET settings=t.body::jsonb,updated_at=now() FROM text t WHERE t.place='document' AND d.id=$1::uuid
 )
 UPDATE entity_attribute x SET value=t.body::jsonb,updated_at=now() FROM text t
 WHERE t.place='attribute' AND x.entity_id=$1::uuid AND x.attribute_type_id=t.attribute
@@ -1724,18 +1811,19 @@ func (q *Queries) SampleFileReplicaMetrics(ctx context.Context, openTargets []st
 	return i, err
 }
 
-const SaveMembershipAnswerFiles = `-- name: SaveMembershipAnswerFiles :exec
-UPDATE membership_request SET answers=$1::jsonb WHERE id=$2::uuid
+const SaveMembershipRequestText = `-- name: SaveMembershipRequestText :exec
+UPDATE membership_request SET message=$1::text,answers=$2::jsonb
+WHERE id=$3::uuid
 `
 
-type SaveMembershipAnswerFilesParams struct {
+type SaveMembershipRequestTextParams struct {
+	Message *string
 	Answers []byte
 	Request uuid.UUID
 }
 
-// Go rewrites only submitted answer values on the request created in this transaction.
-func (q *Queries) SaveMembershipAnswerFiles(ctx context.Context, arg SaveMembershipAnswerFilesParams) error {
-	_, err := q.db.Exec(ctx, SaveMembershipAnswerFiles, arg.Answers, arg.Request)
+func (q *Queries) SaveMembershipRequestText(ctx context.Context, arg SaveMembershipRequestTextParams) error {
+	_, err := q.db.Exec(ctx, SaveMembershipRequestText, arg.Message, arg.Answers, arg.Request)
 	return err
 }
 
@@ -1863,28 +1951,32 @@ func (q *Queries) SetImageAspectRatio(ctx context.Context, arg SetImageAspectRat
 
 const SetOfficePreview = `-- name: SetOfficePreview :execrows
 UPDATE document d SET preview_file_id=$1::uuid,updated_at=now()
-WHERE d.id=$2::uuid AND d.content_file_id=$3::uuid AND d.updated_at=$4::timestamptz
+WHERE d.id=$2::uuid AND d.content_file_id=$3::uuid
+ AND d.content_version=$4::bigint
  AND d.preview_file_id IS NOT DISTINCT FROM $5::uuid
  AND EXISTS (SELECT FROM file f WHERE f.id=d.content_file_id AND f.content_hash=$6::bytea)
+ AND COALESCE((SELECT a.value->>'mode' FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+  WHERE a.entity_id=d.id AND t.namespace='core' AND t.name='preview_settings'),'auto')='auto'
 `
 
 type SetOfficePreviewParams struct {
-	NewPreview uuid.UUID
-	Document   uuid.UUID
-	SourceID   uuid.UUID
-	ObservedAt time.Time
-	OldPreview *uuid.UUID
-	SourceHash []byte
+	NewPreview     uuid.UUID
+	Document       uuid.UUID
+	SourceID       uuid.UUID
+	ContentVersion int64
+	OldPreview     *uuid.UUID
+	SourceHash     []byte
 }
 
-// The source and document revision still match the render. The preview write maintains the document timestamp and leaves
-// its content version unchanged. A settings write moves the date before writing the settings in that transaction.
+// The rendered source is still the content, the preview is still automatic and nothing replaced it meanwhile. Other writes
+// to the document, such as a post adopting it, leave the render valid. The version is the document row's own check: a save
+// committed while this write waits bumps it, and the hash covers the repairs that change the bytes without it.
 func (q *Queries) SetOfficePreview(ctx context.Context, arg SetOfficePreviewParams) (int64, error) {
 	result, err := q.db.Exec(ctx, SetOfficePreview,
 		arg.NewPreview,
 		arg.Document,
 		arg.SourceID,
-		arg.ObservedAt,
+		arg.ContentVersion,
 		arg.OldPreview,
 		arg.SourceHash,
 	)

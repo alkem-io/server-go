@@ -13,6 +13,8 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/credential"
+	"github.com/alkem-io/server-go/internal/fileref"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 func (s Creation) CreateTemplate(ctx context.Context, owner, author uuid.UUID, input NewTemplate) (uuid.UUID, error) {
@@ -78,7 +80,7 @@ func createSpace(ctx context.Context, tx CreationTx, parent, author uuid.UUID, i
 	}
 	copier := spaceCopier{tx: tx, documents: documents, author: author, origin: &admitted.template, admission: admitted.admission,
 		result: &CopyResult{Root: root.Target}, public: input.Public, topLevel: input.Account != nil, explicit: input.Template != nil,
-		keys: root.keys, copies: map[uuid.UUID]uuid.UUID{}, staged: input.staged}
+		strictRootDescription: input.Profile.Description != nil, keys: root.keys, copies: map[uuid.UUID]uuid.UUID{}, staged: input.staged}
 	if input.Account != nil {
 		copier.plans = func(ctx context.Context) error { return tx.AssignSpacePlans(ctx, root.Target, author, admitted.plan) }
 	}
@@ -312,6 +314,7 @@ type spaceCopier struct {
 	origin                     *uuid.UUID // the template copied; nil for a capture, whose source is live
 	admission                  SpaceAdmission
 	public, topLevel, explicit bool
+	strictRootDescription      bool
 	result                     *CopyResult
 	keys                       map[uuid.UUID]string
 	copies                     map[uuid.UUID]uuid.UUID                 // source entity → its copy
@@ -328,6 +331,7 @@ func (c *spaceCopier) admitted(level int) bool {
 // write copies one source space and its admitted children in source order; a child past max_depth is an omission,
 // as is a capture's unreadable subspace. Documents copy from their prepared entries.
 func (c *spaceCopier) write(ctx context.Context, node *sourceNode, parent uuid.UUID, handle *string, account *uuid.UUID, level int) error {
+	ctx = fileref.AsCopy(ctx)
 	entity := NewEntity{node.Target, parent, c.author, "space", handle, node.Body.Profile}
 	// Every created space of a top-level create; a subspace's root only, when its creator is a parent member
 	roles := c.public && (c.topLevel || level == 0 && c.admission.Member)
@@ -335,28 +339,85 @@ func (c *spaceCopier) write(ctx context.Context, node *sourceNode, parent uuid.U
 	if level == 0 {
 		placed = c.plans
 	}
-	if _, err := writeSpaceBody(ctx, c.tx, entity, account, c.origin, node.Body, roles, placed, c.copyPost); err != nil {
+	body := node.Body
+	if c.origin != nil {
+		if err := body.preparePhaseSidebars(account == nil); err != nil {
+			return err
+		}
+	}
+	if _, err := writeSpaceBody(ctx, c.tx, entity, account, c.origin, body, roles, placed, c.copyPost); err != nil {
 		return err
 	}
-	if err := c.tx.SpaceCopy(ctx, node.Target, parent, node.Body.Profile.Description); err != nil {
+	descriptionCtx := ctx
+	if level == 0 && c.strictRootDescription {
+		descriptionCtx = fileref.Strict(ctx)
+	}
+	if err := c.tx.SpaceCopy(descriptionCtx, node.Target, parent, node.Body.Profile.Description); err != nil {
 		return err
 	}
 	if err := c.content(ctx, node.ID, node.Target, node.Body.Tags); err != nil {
 		return err
 	}
+	return c.writeChildren(ctx, node, level+1)
+}
+
+func (c *spaceCopier) writeChildren(ctx context.Context, node *sourceNode, level int) error {
 	for _, child := range node.Children {
 		switch {
-		case !c.admitted(level + 1):
+		case !c.admitted(level):
 			c.result.Omissions = append(c.result.Omissions, Omission{Path: child.Key, Code: "DEPTH_EXCEEDED"})
 		case c.unreadable[child.ID]:
 			c.result.Omissions = append(c.result.Omissions, Omission{Path: child.Key, Code: "SUBSPACE_UNAVAILABLE"})
 		default:
-			if err := c.write(ctx, child, node.Target, nil, nil, level+1); err != nil {
+			if err := c.write(ctx, child, node.Target, nil, nil, level); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// Each copied subspace phase keeps its sidebar or receives the generic default.
+// The subspace page displays the first phase's list.
+func (body *SpaceBody) preparePhaseSidebars(subspace bool) error {
+	if !subspace {
+		return nil
+	}
+	body.Stages = slices.Clone(body.Stages)
+	var first json.RawMessage
+	for i, stage := range body.Stages {
+		var settings map[string]json.RawMessage
+		if err := json.Unmarshal(stage.Settings, &settings); err != nil {
+			return err
+		}
+		sidebar := settings["sidebar"]
+		if sidebar == nil || string(sidebar) == "null" {
+			sidebar = json.RawMessage(genericStageSidebar)
+			if settings == nil {
+				settings = make(map[string]json.RawMessage)
+			}
+			settings["sidebar"] = sidebar
+			encoded, err := json.Marshal(settings)
+			if err != nil {
+				return err
+			}
+			body.Stages[i].Settings = encoded
+		}
+		if i == 0 {
+			first = sidebar
+		}
+	}
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(body.Settings, &settings); err != nil {
+		return err
+	}
+	if settings == nil {
+		settings = make(map[string]json.RawMessage)
+	}
+	settings["subspace_sidebar"] = first
+	var err error
+	body.Settings, err = json.Marshal(settings)
+	return err
 }
 
 // visit calls fn on node and on every descendant write copies: admitted and readable.
@@ -456,10 +517,11 @@ func (c *spaceCopier) copyPost(ctx context.Context, space, stage uuid.UUID, post
 	id, err := CreateSpaceBodyPostInTx(ctx, c.tx, SpaceBodyPostInput{
 		Parent: space, Stage: stage, Author: c.author, Body: post, Template: c.origin, Source: &source, Documents: c.documents,
 	})
-	if err == nil {
-		c.copies[post.Source] = id
+	if err != nil {
+		return logging.Diagnostic("copying space body post").Annotate(err)
 	}
-	return err
+	c.copies[post.Source] = id
+	return nil
 }
 
 type spacePostCopy func(context.Context, uuid.UUID, uuid.UUID, SpaceBodyPost) error
@@ -483,7 +545,7 @@ func writeSpaceBody(ctx context.Context, tx CreationTx, root NewEntity, account,
 	if body.CurrentStage != nil {
 		stage, ok := stages[*body.CurrentStage]
 		if !ok {
-			return nil, fmt.Errorf("current stage %q: %w", *body.CurrentStage, domain.ErrInvalid)
+			return nil, logging.Diagnostic("current stage is outside the copied stage set").Wrap(domain.ErrInvalid)
 		}
 		if err := tx.SetCurrentStage(ctx, root.ID, stage); err != nil {
 			return nil, err
@@ -497,7 +559,7 @@ func writeSpaceBody(ctx context.Context, tx CreationTx, root NewEntity, account,
 	for _, post := range body.Posts {
 		stage, ok := stages[post.Stage]
 		if !ok {
-			return nil, fmt.Errorf("post %q stage %q: %w", post.Handle, post.Stage, domain.ErrInvalid)
+			return nil, logging.Diagnostic("post stage is outside the copied stage set").Wrap(domain.ErrInvalid)
 		}
 		if copyPost != nil {
 			if err := copyPost(ctx, root.ID, stage, post); err != nil {

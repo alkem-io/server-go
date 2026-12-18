@@ -42,6 +42,7 @@ func publicationOf(owner, actor uuid.UUID, content []byte, name string) app.File
 }
 
 func TestPublishFileWritesTheTicketIDOnTheFirstAcceptingTarget(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	users := publicationUsers(t, pool, 2)
@@ -169,6 +170,7 @@ func TestPublishFileWritesTheTicketIDOnTheFirstAcceptingTarget(t *testing.T) {
 // TestPublishFileLeavesNoRowWhenAnyStepFails forces each step of the publication protocol to fail in its own database: the
 // upload returns the failure and writes no file row.
 func TestPublishFileLeavesNoRowWhenAnyStepFails(t *testing.T) {
+	t.Parallel()
 	for _, step := range []struct {
 		name, sabotage string
 	}{
@@ -200,6 +202,7 @@ func TestPublishFileLeavesNoRowWhenAnyStepFails(t *testing.T) {
 }
 
 func TestConcurrentPublishesOfOneTicketReturnTheWinner(t *testing.T) {
+	t.Parallel()
 	for _, atLimit := range []bool{false, true} {
 		name := "primary key conflict"
 		if atLimit {
@@ -261,6 +264,7 @@ func TestConcurrentPublishesOfOneTicketReturnTheWinner(t *testing.T) {
 }
 
 func TestFileBucketLimitsReadTheLedger(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	owner := publicationUsers(t, pool, 1)[0]

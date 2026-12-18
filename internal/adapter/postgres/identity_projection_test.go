@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
+	"github.com/alkem-io/server-go/internal/adapter/kratos"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	deploymentconfig "github.com/alkem-io/server-go/internal/config"
@@ -22,10 +25,11 @@ import (
 )
 
 func TestIdentityProjectionSuppressesHistoricalFacts(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
 	first := time.Date(2026, 10, 22, 9, 0, 0, 0, time.UTC)
 	second := first.Add(time.Second)
-	observed := &identity.Identity{ID: binding.IdentityID, Email: email, EmailVerified: true, Terms: true, UpdatedAt: first, PasswordCredentialUpdatedAt: &first}
+	observed := &identity.Identity{ID: binding.IdentityID, Email: email, EmailVerified: true, Terms: new(true), UpdatedAt: first, PasswordCredentialUpdatedAt: &first}
 	project := func(ctx context.Context, initial bool) error {
 		return store.WithIdentityCaptureWrite(ctx, binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
 			return tx.ProjectIdentity(ctx, func(context.Context) (*identity.Identity, error) {
@@ -48,12 +52,12 @@ func TestIdentityProjectionSuppressesHistoricalFacts(t *testing.T) {
 	require.True(t, initial.Terms)
 	require.True(t, initial.PasswordCredentialUpdatedAt.Equal(first))
 	factCount(ctx, 0)
-	observed.EmailVerified, observed.Terms = false, false
+	observed.EmailVerified, observed.Terms = false, new(false)
 	require.NoError(t, project(ctx, false))
 	require.False(t, snapshot(ctx).EmailVerified)
 	require.False(t, snapshot(ctx).Terms)
 	factCount(ctx, 0)
-	observed.Email, observed.EmailVerified, observed.Terms = "changed@example.test", true, true
+	observed.Email, observed.EmailVerified, observed.Terms = "changed@example.test", true, new(true)
 	observed.UpdatedAt = second
 	observed.PasswordCredentialUpdatedAt = &second
 	require.NoError(t, project(ctx, false))
@@ -93,7 +97,7 @@ func TestIdentityProjectionSuppressesHistoricalFacts(t *testing.T) {
 	require.NoError(t, project(ctx, false))
 	store.SetRegistry(RegistryData{})
 	observed.EmailVerified = true
-	observed.Terms = false
+	observed.Terms = new(false)
 	err = project(ctx, false)
 	require.ErrorIs(t, err, domain.ErrKindUnbound)
 	require.False(t, snapshot(ctx).EmailVerified)
@@ -101,7 +105,38 @@ func TestIdentityProjectionSuppressesHistoricalFacts(t *testing.T) {
 	factCount(ctx, 2)
 }
 
+func TestIdentityProjectionPreservesLegacyTerms(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name        string
+		traits      string
+		storedTerms bool
+	}{
+		{name: "accepted string", traits: `" YeS "`},
+		{name: "unknown value", traits: `"unknown"`, storedTerms: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, pool, store, binding, email := captureFixture(t)
+			_, err := pool.Exec(ctx, `UPDATE "user" SET terms=$1 WHERE id=$2`, tt.storedTerms, binding.ActorID)
+			require.NoError(t, err)
+			kratosServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"id":%q,"traits":{"email":%q,"accepted_terms":%s}}`, binding.IdentityID, email, tt.traits)
+			}))
+			defer kratosServer.Close()
+			provider := kratos.NewClient(kratosServer.URL, kratosServer.URL)
+			require.NoError(t, store.WithIdentityCaptureWrite(ctx, binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
+				return tx.ProjectIdentity(ctx, func(ctx context.Context) (*identity.Identity, error) {
+					return provider.Identity(ctx, binding.IdentityID)
+				}, false)
+			}))
+			_, _, terms, _, _ := captureSnapshot(t, ctx, pool, binding.ActorID)
+			require.True(t, terms)
+		})
+	}
+}
+
 func TestIdentityProjectionEmitsOnceForAChangedVerifiedAddress(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
 	position := time.Date(2026, 10, 22, 9, 0, 0, 0, time.UTC)
 	observed := identity.Identity{ID: binding.IdentityID, Email: email, EmailVerified: true, UpdatedAt: position}
@@ -137,8 +172,9 @@ func TestIdentityProjectionEmitsOnceForAChangedVerifiedAddress(t *testing.T) {
 }
 
 func TestIdentityCaptureRejectsInvalidStampedFactsAtomically(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
-	observed := &identity.Identity{ID: binding.IdentityID, Email: email, EmailVerified: true, Terms: true, UpdatedAt: time.Now().UTC()}
+	observed := &identity.Identity{ID: binding.IdentityID, Email: email, EmailVerified: true, Terms: new(true), UpdatedAt: time.Now().UTC()}
 	for _, test := range []struct {
 		name, event, fields string
 	}{
@@ -169,6 +205,7 @@ func TestIdentityCaptureRejectsInvalidStampedFactsAtomically(t *testing.T) {
 }
 
 func TestIdentityProjectionCheckedObservationRefusalsAreAtomic(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
 	for _, test := range []struct {
 		name string
@@ -225,6 +262,7 @@ func TestIdentityProjectionCheckedObservationRefusalsAreAtomic(t *testing.T) {
 }
 
 func TestIdentityIDReadsBindingWithoutLockingLiveUser(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	source := pgscope.New(pool)
 	store := NewStore(source, deploymentconfig.DefaultCorePolicy())

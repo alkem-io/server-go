@@ -3,46 +3,64 @@ package nats
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
-func (c *Client) documentDeletionMessages(ctx context.Context) (jetstream.MessagesContext, error) {
-	consumer, err := c.js.CreateConsumer(ctx, StreamName, jetstream.ConsumerConfig{
-		FilterSubject: subjectPrefix + "document.deleted.v1.*",
-		DeliverPolicy: jetstream.DeliverNewPolicy,
-		AckPolicy:     jetstream.AckExplicitPolicy,
-	})
-	if err != nil {
-		return nil, err
+func (c *Client) kindMessages(ctx context.Context, kind, durable string, from uint64) (jetstream.MessagesContext, uint64, error) {
+	cfg := jetstream.ConsumerConfig{FilterSubject: subjectPrefix + kind + ".*", AckPolicy: jetstream.AckExplicitPolicy}
+	var consumer jetstream.Consumer
+	var err error
+	switch {
+	case durable != "":
+		cfg.Durable, cfg.DeliverPolicy = durable, jetstream.DeliverAllPolicy
+		consumer, err = c.js.CreateOrUpdateConsumer(ctx, StreamName, cfg)
+	case from == 0:
+		cfg.DeliverPolicy = jetstream.DeliverNewPolicy
+		consumer, err = c.js.CreateConsumer(ctx, StreamName, cfg)
+	default:
+		cfg.DeliverPolicy, cfg.OptStartSeq = jetstream.DeliverByStartSequencePolicy, from
+		consumer, err = c.js.CreateConsumer(ctx, StreamName, cfg)
 	}
-	return consumer.Messages()
+	if err != nil {
+		return nil, from, err
+	}
+	messages, err := consumer.Messages()
+	return messages, consumer.CachedInfo().Delivered.Stream + 1, err
 }
 
-func (c *Client) ConsumeDocumentDeletions(ctx context.Context, closeRoom func(context.Context, uuid.UUID) error) (func(), error) {
-	messages, err := c.documentDeletionMessages(ctx)
+// ConsumeKind hands each fact to handle and acknowledges it after handle succeeds.
+// An ephemeral consumer starts with new facts and resumes from its last position.
+func (c *Client) ConsumeKind(ctx context.Context, kind, durable string, handle func(context.Context, Envelope) error) (func(), error) {
+	messages, next, err := c.kindMessages(ctx, kind, durable, 0)
 	if err != nil {
 		return nil, err
 	}
+	retrying := map[uint64]struct{}{}
 	ctx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func(ctx context.Context) {
 		defer close(done)
 		for ctx.Err() == nil {
 			if err != nil {
-				c.logger.Error("document deletion subscription failed", zap.Error(err))
+				c.logger.Error(kind+" subscription failed", zap.Error(err))
 				select {
 				case <-ctx.Done():
 					return
 				case <-time.After(time.Second):
 				}
-				messages, err = c.documentDeletionMessages(ctx)
+				from := next
+				for seq := range retrying {
+					from = min(from, seq)
+				}
+				messages, _, err = c.kindMessages(ctx, kind, durable, from)
 				continue
 			}
 			msg, nextErr := messages.Next(jetstream.NextContext(ctx))
@@ -52,21 +70,33 @@ func (c *Client) ConsumeDocumentDeletions(ctx context.Context, closeRoom func(co
 				continue
 			}
 			var event Envelope
+			var retry bool
 			if err := json.Unmarshal(msg.Data(), &event); err != nil {
 				_ = msg.Term()
-				continue
+			} else {
+				trace := logging.ParseCorrelation(msg.Headers().Values(logging.CorrelationHeader))
+				delivery := app.WithRequestLogger(context.WithValue(ctx, logging.CorrelationKey{}, trace), c.logger)
+				if handleErr := handle(delivery, event); handleErr != nil {
+					logging.Logger(delivery).Warn("handle "+kind, zap.Stringer("entityId", event.AggregateID), zap.Error(handleErr))
+					retry = !errors.Is(handleErr, errInvalidFact)
+					if retry {
+						_ = msg.NakWithDelay(time.Second)
+					} else {
+						_ = msg.Term()
+					}
+				} else {
+					retry = msg.Ack() != nil
+				}
 			}
-			trace := logging.ParseCorrelation(msg.Headers().Values(logging.CorrelationHeader))
-			delivery := app.WithRequestLogger(context.WithValue(ctx, logging.CorrelationKey{}, trace), c.logger)
-			attempt, cancel := context.WithTimeout(delivery, 5*time.Second)
-			closeErr := closeRoom(attempt, event.AggregateID)
-			cancel()
-			if closeErr != nil {
-				logging.Logger(delivery).Warn("close deleted collaboration document", zap.Stringer("entityId", event.AggregateID), zap.Error(closeErr))
-				_ = msg.NakWithDelay(time.Second)
-				continue
+			if meta, metaErr := msg.Metadata(); durable == "" && metaErr == nil {
+				seq := meta.Sequence.Stream
+				next = max(next, seq+1)
+				if retry {
+					retrying[seq] = struct{}{}
+				} else {
+					delete(retrying, seq)
+				}
 			}
-			_ = msg.Ack()
 		}
 		if err == nil {
 			messages.Stop()
@@ -76,4 +106,18 @@ func (c *Client) ConsumeDocumentDeletions(ctx context.Context, closeRoom func(co
 		stop()
 		<-done
 	}, nil
+}
+
+const AccessChangedKind = "access.changed.v1"
+
+var errInvalidFact = errors.New("invalid fact payload")
+
+func (e Envelope) AccessScope() (domain.AccessScope, error) {
+	var scope domain.AccessScope
+	err := json.Unmarshal(e.Payload, &scope)
+	scope.ID = e.AggregateID
+	if err != nil || !scope.Valid() {
+		return domain.AccessScope{}, errInvalidFact
+	}
+	return scope, nil
 }

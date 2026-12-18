@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 )
 
 func TestWriteBoundaryPreservesDeviceBindingRefusal(t *testing.T) {
+	t.Parallel()
 	pool := poolWithBound(t, ampleBound)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	for _, wrapped := range []bool{false, true} {
@@ -40,6 +42,7 @@ func TestWriteBoundaryPreservesDeviceBindingRefusal(t *testing.T) {
 }
 
 func TestReadBoundaryPreservesDeviceBindingRefusal(t *testing.T) {
+	t.Parallel()
 	store := NewStore(pgscope.New(poolWithBound(t, ampleBound)), deploymentconfig.DefaultCorePolicy())
 	var original *pgconn.PgError
 	err := store.WithReadTransactionOptions(app.WithActor(context.Background(), app.ActorContext{Anonymous: true}), pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, scoped *BoundStore) error {
@@ -56,8 +59,10 @@ func TestReadBoundaryPreservesDeviceBindingRefusal(t *testing.T) {
 }
 
 func TestMappedErrorsRetainTheirOriginalChain(t *testing.T) {
+	t.Parallel()
 	for code, sentinel := range map[string]error{
 		"22003": domain.ErrInvalid,
+		"25P04": domain.ErrUnavailable,
 		"23502": domain.ErrInvalid,
 		"23514": domain.ErrInvalid,
 		"23505": domain.ErrConflict,
@@ -96,6 +101,8 @@ func TestMappedErrorsRetainTheirOriginalChain(t *testing.T) {
 			}
 		})
 	}
+	require.ErrorIs(t, mapErr(context.DeadlineExceeded), domain.ErrUnavailable)
+	require.NotErrorIs(t, mapErr(errors.New("other")), domain.ErrUnavailable)
 	original := fmt.Errorf("lookup context: %w", pgx.ErrNoRows)
 	mapped := mapErr(original)
 	require.ErrorIs(t, mapped, domain.ErrNotFound)

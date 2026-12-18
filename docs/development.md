@@ -5,9 +5,8 @@ This page describes how to build, run, test and ship the Alkemio Go server (modu
 code generators, the database lifecycle, the legacy importer, the quality gates, CI, the container images and
 the Go conventions the checks enforce.
 
-One module builds six binaries: Core (`cmd/core`, the API server), File (`cmd/file`), Collaboration
-(`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`), the legacy importer (`cmd/importer/cmd`)
-and the Kratos capture installer (`cmd/kratos-capture`).
+One module ships five binaries: Core (`cmd/core`, the API server), File (`cmd/file`), Collaboration
+(`cmd/collaboration/cmd/server`), the migrator (`cmd/tools/migrate`) and the Kratos capture installer (`cmd/kratos-capture`).
 
 ## Prerequisites and toolchain
 
@@ -20,13 +19,13 @@ and the Kratos capture installer (`cmd/kratos-capture`).
 | sqlc | pinned in `scripts/ci/check.sh` (`sqlc` case) | `make sqlc` |
 | gqlgen | pinned in `go.mod`, run through `tools/gqlgen` | `make gqlgen` |
 | golangci-lint v2 | pinned in `scripts/ci/check.sh` and `.github/workflows/ci.yml` | `make lint`, `make vips-check` |
-| libvips with HEIF, JPEG XL and Poppler support, `pkg-config`, a C compiler | — | building or testing `cmd/file`, `internal/adapter/imaging` and the importer with the `vips` build tag |
+| libvips with HEIF, JPEG XL and Poppler support, `pkg-config`, a C compiler | — | building or testing `cmd/file` and `internal/adapter/imaging` with the `vips` build tag |
 
 gqlgen needs no separate installation: `make gqlgen` runs it with `go run`. sqlc and golangci-lint must be on
 `PATH`.
 
 Core, Collaboration and the migrator build with `CGO_ENABLED=0`. Code that needs libvips is behind the `vips`
-build tag, so `go build ./...` works without libvips installed. To build the tagged code, set `CGO_ENABLED=1`
+build tag, so `make build` works without libvips installed. To build the tagged code, set `CGO_ENABLED=1`
 and pass `-tags vips` (on Alpine also `musl`, as in the `Dockerfile`).
 
 The database is PostgreSQL 18 with a native authorization extension, `authz_v01_native`, whose sources live in
@@ -84,7 +83,7 @@ containers. In host mode, add `-f deploy/local/compose.host.yml` and start Core 
 `deploy/local/update.sh` pulls, migrates and restarts the stack. Elasticsearch is opt-in through the Compose
 profile `search`.
 
-`deploy/import` holds the SQL and restore script that prepare a legacy database as importer input, and
+`deploy/import` holds the restore of the sealed f155 legacy archive with its replay and curation SQL, and
 `deploy/elasticsearch` the API key definition for the search alias and its indices.
 
 ## Configuration
@@ -143,16 +142,17 @@ Run `make <target>` from the repository root.
 | `test` | The full test suite with the race detector, then the Python tests under `bench/etl`. Requires live services (see [Tests](#tests)). |
 | `test-coverage`, `check-coverage` | The suite with a coverage profile; `check-coverage` also applies the ratchet. |
 | `test-collaboration` | Builds the File binary and runs the Collaboration round-trip integration test against it. |
+| `test-collaboration-e2e` | Installs the JavaScript client's packages and runs the `e2e`-tagged Collaboration tests; fails when one is skipped. Needs Node. |
 | `lint` | `go vet` and golangci-lint through `scripts/lint-go.py`. |
-| `generate` | All generators in dependency order: `gen-migration`, `gen-registry`, `gen-connections`, `sqlc`, `gqlgen`. |
+| `generate` | All generators in dependency order: `gen-migration`, `gen-registry`, `gen-privileges`, `gen-connections`, `sqlc`, `gqlgen`. |
 | `drift-checks` | Fails when any generated file differs from what its generator produces. |
 | `check-gates` | All source gates that need no database. |
 | `check-gate-selftests` | Unit tests of the gate scripts in `tools/gates`. |
-| `schema-check` | Loads the schema into a throwaway PostgreSQL and runs the guard checks. |
+| `schema-check` | Compares the applied migrations with the schema and seed rows in a disposable database, then runs the guards. |
 | `vips-check` | Builds, vets, lints and tests the `vips`-tagged code with CGO. |
-| `migrate-up` | Applies the embedded migration. Requires `MIGRATE_TIMEOUT` (for example `30s`) and uses `DATABASE_URL`. |
+| `migrate-up` | Applies pending embedded migrations. Requires `MIGRATE_TIMEOUT` (for example `30s`) and uses `DATABASE_URL`. |
 | `migrate-version` | Prints the version and dirty flag from `schema_migrations`. |
-| `migrate-down`, `migrate-down-all`, `migrate-create` | Refused with an explanation: the schema is one generated migration. |
+| `migrate-down`, `migrate-down-all`, `migrate-create` | Refused. Write the next numbered up SQL file by hand. |
 | `docker`, `docker-collaboration`, `build-collaboration` | Build the Core image, the Collaboration image and the Collaboration binary. |
 | `dev-up`, `dev-down` and variants | The development stack, described above. |
 | `poc-seed`, `poc-fixtures` | Load the proof-of-concept seed and client fixtures from `bench/etl` and `bench/fixtures`. |
@@ -163,33 +163,34 @@ Generated files are never edited by hand. Change the source, run the generator, 
 
 | Generator | Source of truth | Output |
 |---|---|---|
-| `make gen-migration` (`cmd/tools/gen-migration`) | `db/schema.sql`, the TSV row files under `db/seed/`, `db/seed/platform/bootstrap/` | the seed section inside `db/schema.sql`, `migrations/0001_initial.up.sql`, `migrations/0001_initial.down.sql`, `internal/bootstrap/catalog.gen.go` |
+| `make gen-migration` (`cmd/tools/gen-migration`) | `db/schema.sql`, the TSV row files under `db/seed/`, `db/seed/platform/bootstrap/` | the seed section inside `db/schema.sql` and `internal/bootstrap/catalog.gen.go` |
 | `make gen-registry` (`cmd/tools/gen-registry`) | row files under `db/seed/` (post kinds, attribute types, entity types) | `internal/kind/registry.gen.go` |
+| `make gen-privileges` (`cmd/tools/gen-privileges`) | the `authz_privilege` enum in `db/schema.sql` | `internal/domain/credential/privilege.gen.go` (one `credential.Privilege` accessor function per label) |
 | `make gen-connections` (`cmd/tools/gen-connections`) | `cmd/tools/gen-connections/manifest.txt`, one paginated type name per line | `internal/adapter/graphql/schema/connections.gen.graphql` (Relay connection and edge types) |
 | `make sqlc` | `internal/adapter/postgres/page_queries/*.sql.in` and `*.sql.tmpl` (rendered first by `cmd/tools/gen-page-reads` into `queries/`), `internal/adapter/postgres/queries/*.sql`, the schema in `migrations/` | `internal/adapter/postgres/sqlc/` |
 | `make gqlgen` (`tools/gqlgen`, configured by `gqlgen.yml`) | `internal/adapter/graphql/schema/*.graphql` | `internal/adapter/graphql/generated/generated.go`, `internal/adapter/graphql/model/models_gen.go` |
 
-The order in `make generate` matters: sqlc reads its schema from `migrations/`, so the migration must be
-regenerated before sqlc runs, and gqlgen reads the generated connection types.
+Add the migration SQL before running `make generate`. sqlc reads the migration files and gqlgen reads the
+generated connection types.
 
 ### Drift check
 
-`make drift-checks` proves that generated code is current. It runs `gen-migration -check`, regenerates the
-connection schema, the sqlc output and the gqlgen output, and fails on any `git diff` in the generated paths.
+`make drift-checks` proves that generated code is current. It runs `gen-migration -check` and `gen-privileges -check`,
+regenerates the connection schema, the sqlc output and the gqlgen output, and fails on any `git diff` in the generated paths.
 CI runs the same target.
 
 ## Database lifecycle
 
-### One generated migration
+### Append-only migrations
 
 `db/schema.sql` is the canonical schema. It holds the DDL (tables, types, functions, triggers, the native
 extension) and a generated seed section between the markers `-- BEGIN GENERATED SEED` and `-- END GENERATED
 SEED`.
 
-`make gen-migration` renders the seed section from the row files in `db/seed/` and writes the whole file as
-the single migration `migrations/0001_initial.up.sql`. The down migration drops and recreates the `public`
-schema. To change the schema, edit `db/schema.sql` or a row file and run `make gen-migration`; never edit the
-files in `migrations/`.
+`make gen-migration` renders the seed section from the row files in `db/seed/` and refreshes the bootstrap
+catalogue. For a structural or declaration change, update those sources and add the next numbered
+`migrations/NNNN_description.up.sql` file. Keep released migrations byte-for-byte unchanged. Put a new enum
+label and the first SQL that uses it in two successive migrations so PostgreSQL can commit the label first.
 
 ### Seed tables in `db/seed`
 
@@ -215,11 +216,10 @@ make migrate-up DATABASE_URL='postgres://…' MIGRATE_TIMEOUT=30s
 This runs `cmd/tools/migrate`, which applies the migrations embedded in the `migrations` package through
 golang-migrate. The same binary is shipped as the `migration` image.
 
-Each applied version leaves a stamp in the comment of the `public` schema: a SHA-256 digest over every
-migration body up to that version (`migrations/ledger.go`). Core does not migrate. At startup it compares the
-stamp with the fingerprint of its own embedded migrations and refuses to start on a mismatch
-(`migrations.Check`, called from `cmd/core/boot.go`). Because the initial migration is regenerated in place
-when the schema changes, a database created from an older schema fails this check and has to be recreated.
+Each version commits its SQL, clean version row and cumulative SHA-256 fingerprint in one transaction
+(`migrations/runner.go`). A failed version leaves the last committed version intact so the migrator can be
+retried. Run migrations before starting the new Core. Core verifies the fingerprint in the `public` schema
+comment against its embedded chain and refuses to start on a mismatch.
 
 ### The Go seed in Core
 
@@ -236,18 +236,51 @@ rejects that list in production mode.
 
 ## Legacy data importer
 
-`cmd/importer` copies data from the legacy Alkemio platform into an empty database of this server. It is an
-offline tool: Core never imports or runs it.
+The legacy importer (`cmd/importer`) was retired after the production migration and is kept for historical reference.
 
-The source is a disposable PostgreSQL restore of a legacy database, prepared with the scripts in
-`deploy/import`. The target is a database that has had only the migration applied. The single subcommand is
-`importer import`; its flags name files that hold the source and target connection strings, the file storage
-configuration and the encryption keys (see `cmd/importer/actors/command.go`).
+The source is a PostgreSQL copy of a legacy Core database at 144 or more TypeORM migrations. It can be a restore of
+a capture or of a distilled capture; the dev and acceptance imports use a distilled one, whose dropped rows never
+reach the receipt. The import writes to its source (the space preparation, the whiteboard and memo preparation and
+the migration map), so give each run a copy of its own. `importer import` takes an empty target database and runs
+its migration. Flags name files holding the source and target connection strings, storage configuration and
+encryption keys (see `cmd/importer/actors/command.go`).
+
+The scripts in `deploy/import` fit one source only. `restore-f155.sh` restores the sealed acceptance archive and
+brings it from 140 to 144 migrations with `f155-replay.sql`. `post-details-source-preparation.sql` then curates
+that archive's phase names: it checks that archive's exact counts and stops on any other source. Do not run it on
+another capture; the importer's classification refuses a flow-state tag that names no state of its flow
+(`classify/rules/tagset.sql`).
+
+Virtual contributors can carry encrypted settings: an assistant id or an API key. When any does, pass
+`--legacy-encryption-key-file` with mode `0600`. The file holds the 32 raw bytes obtained by base64-decoding
+legacy's `ENCRYPTION_KEY` or the default `security.encryption_key` from its `alkemio.yml`. The importer reseals
+API keys with those same bytes. Set Core's `ENCRYPTION_KEY` to the same base64 value that legacy used.
+
+Pass `--kratos-database` or set `KRATOS_DATABASE_URL` to the migrated Kratos database the environment will serve.
+If the run restores a Kratos archive, restore and run Kratos migrations before `importer import`. The importer keeps
+imported authentication-ID bindings, otherwise links the newest matching identity by lowercased email, and deletes the
+remaining identities. Production uses the same invocation and points it at that migration's Kratos database.
 
 The import runs as an ordered list of families defined in `cmd/importer/cmd/registry.go`: actors, spaces,
 catalogues, templates, accounts, membership, credentials, posts, rooms, audit entries, profiles, files, room
 history, notifications, API keys and final content rewrites. Each family has its own package under
-`cmd/importer/`. The run writes a report with counts and the identifiers of skipped or altered rows.
+`cmd/importer/`. The run writes a private report (`--out`) with counts and the identifiers of skipped or altered
+rows, and prints each area's counts and refusal counts, without identifiers, to standard output for the job log.
+
+Before the families, `importer import` runs the whiteboard and memo preparation when the source has no
+`import_preparation.document_rewrite` table: it runs `node` on `cmd/importer/offline/wb-rehome/rehome.cjs`, which
+reads every whiteboard and memo body under its legacy key and records the embedded images each document uses.
+Without that record, every embedded image would be dropped as unused. The preparer also removes each reference to a
+file that can never exist: one whose legacy file record is absent, or whose object the complete volume and replica
+inventories (or the pre-migrated mapping's `missing` status) prove absent. The import gives the preparer the list of
+those keys; an incomplete inventory or a read error fails the import as before. A whiteboard keeps the image element,
+which Excalidraw draws as its missing-image placeholder; a memo image becomes its alt text; external URLs are kept.
+`FIL03/<kind>_removed_image_refs` counts the removed references by reason, and the private receipt names the documents.
+
+`--document-preparer` names the script; the default is `/opt/wb-rehome/rehome.cjs`, where the importer image carries
+it with Node. To run from a checkout, run `npm ci` in that directory and pass
+`--document-preparer cmd/importer/offline/wb-rehome/rehome.cjs`. If Node or the script is missing or the preparer
+fails, the import stops before it touches the target. A preparation table that already exists is used as it is.
 
 Chats are imported as far as they are valid (`cmd/importer/rooms/`). A group chat is kept while it has at
 least one member and a non-empty title; a title that is too long is shortened and reported. When the legacy
@@ -256,6 +289,66 @@ room is kept, every source room maps to it, and their histories are merged in ti
 or redaction never placed before the message it refers to. Merged rooms are listed in the report.
 
 The importer normalizes images the same way the File service does, so it is built with the `vips` tag.
+
+### Import using pre-migrated storage
+
+Use `--pre-migrated-storage-config` in place of `--legacy-storage-file`. Supply the native targets through
+`--file-storage-config` in either mode. The operator config has `manifest_file`, `mapping_dsn_file`, `capture_id`,
+and optional `legacy_origins` for resolving links. Set `capture_id` to the final legacy Core capture's exact name,
+such as `acceptance-20260101T000000Z`. Relative manifest and DSN file paths are resolved from the operator config.
+The auxiliary database grants the importer read access to `file_migration.name_map`.
+
+The manifest is JSON with `version: 1`, `capture_id`, `mapping_sha256`, the `ready` and `missing` row counts,
+and `targets` in the same format as the existing target list. Copy the bulk data ahead of cutover, then reconcile
+the final delta against the legacy database capture being imported. Publish the manifest once every target is
+complete. Keep the seal and the prepared objects immutable across import retries. The importer compares the
+destination names, adapter kinds, roots/endpoints and buckets with the manifest. Reads use the configured target order.
+
+`file_migration.name_map` has the following columns.
+
+| Column | Meaning |
+| --- | --- |
+| `legacy_key text PRIMARY KEY` | Exact legacy SHA3-256 name or CIDv0 key. Include legacy objects covered by the current import inventory, even without a file row, and explicitly account for final capture file keys with no bytes. |
+| `status text NOT NULL` | `ready` after every target is verified. `missing` after complete legacy inventories establish absence. |
+| `sha256 bytea` | The 32-byte digest of the stored bytes. The object lives at `aa/bb/<sha256-hex>` on each target. |
+| `size_bytes bigint` | Byte count of the stored data. |
+| `is_svg boolean` | Apply the importer's existing SVG sniff to the first 3072 bytes of the data stored on the target. |
+| `legacy_sha3_matches boolean` | For SHA3 names, record whether the old name matched the data. A mismatch is admissible for a volume object. Use null for CIDv0 objects. |
+
+Copy volume objects as stored and use verified plaintext from legacy replicas. For `missing`, leave the digest,
+size, SVG result and SHA3 observation null. The manifest hash is the lowercase SHA-256 of exactly this PostgreSQL
+COPY text stream, which encodes the binary digest as lowercase hex for transport.
+
+```sql
+COPY (
+  SELECT legacy_key,status,encode(sha256,'hex'),size_bytes,is_svg,legacy_sha3_matches
+  FROM file_migration.name_map ORDER BY legacy_key COLLATE "C"
+) TO STDOUT WITH (FORMAT text);
+```
+
+The importer registers the ready blobs and marks their replicas present in the file import transaction. The bulk
+path uses the mapping without downloading, hashing or copying ready objects. Confirmed missing objects follow
+the existing missing-bytes disposition. A missing map entry for a SHA3 or CIDv0 key used in the import, a seal
+mismatch, or an invalid ready row fails the run. The report counts prepared keys in the existing legacy inventory
+categories and counts distinct reused blobs under `EXT02/pre_migrated_unique_blobs`.
+
+With prepared storage, the import first stages the document bodies from the prepared replicas into a private
+temporary directory for the preparer. The import is one command:
+
+```sh
+importer import --source-dsn-file source.dsn --target-dsn-file target.dsn \
+  --kratos-database "$KRATOS_DATABASE_URL" \
+  --file-storage-config targets.json --pre-migrated-storage-config prepared.json --out receipt.json
+```
+
+The separate steps remain valid as a manual alternative: `importer stage-document-snapshots` with the same source DSN,
+storage targets and prepared config and `--out-dir snapshot-bodies`, then `node rehome.cjs source.dsn source.dsn
+snapshot-bodies prepared.json`, then the import above. Run by hand without the key list, the preparer removes
+only references to files with no legacy record.
+
+Pass the usual capture-specific Synapse and encryption inputs when needed. A ready snapshot that cannot be
+read or verified stops staging. The importer still writes any new bytes it generates, including rewritten bodies.
+A retry takes fresh database restores and a new staging directory and can reuse the same sealed handoff.
 
 ## Quality gates
 
@@ -270,8 +363,37 @@ the Makefile and the CI workflow). CI always runs the full lint.
 
 `make test` runs `go test -race -count=1` over the module. It requires `DATABASE_URL` (a migrated PostgreSQL
 with the native extension), `NATS_URL` (NATS with JetStream) and `REDIS_ADDR`, and refuses to start without
-them. Skipped tests count as failures, with the exception of a short list of latency tests that need dedicated
-fixtures. Some packages also use Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store.
+them. The CI coverage run (`scripts/coverage.sh`) counts a skipped test as a failure. Some packages also use
+Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store.
+
+Most integration tests take a private database from `testkit.RegistryDatabase`. It is a copy of one migrated
+template named after the migration fingerprint, which the first fixture on a PostgreSQL server builds; no test
+runs the migration itself. The build sessions disable change counting to keep the seed rows below the
+autoanalyze threshold, and close the database to connections before publishing its name. Setting `track_counts`
+needs a superuser, so the role in `DATABASE_URL` must be one (the development stack's and CI's are). Nothing drops a
+template: on a long-lived server, list the `registry_template_*` databases of earlier migrations and any
+`registry_build_*` an interrupted build left
+(`SELECT datname FROM pg_database WHERE datname ~ '^registry_(template|build)_'`) and drop each by hand with
+`DROP DATABASE "<name>"` while no test run uses them.
+
+`scripts/dev-test.sh <go test arguments>` runs chosen packages without that setup, for example
+`scripts/dev-test.sh -run '^TestInvite' ./internal/app`. It starts the `postgres` and `nats` services of
+`deploy/dev/compose.yml` when they are not running, creates and migrates a database for this run on that
+PostgreSQL (`alkemio_test_<time>_<pid>`), starts a Redis container for this run, and runs
+`go test -race -count=1` with the three variables set. The database and the Redis are removed when the run
+ends, also when it is interrupted. Each run gets its own because several tests write rows straight into the
+database `DATABASE_URL` names and some assert on fixed Redis keys, so two runs at once, or a run beside a
+running Core, would otherwise disturb each other; the development database `alkemio` and the stack's Redis are
+not touched. NATS is shared with a running Core.
+
+The script starts neither Elasticsearch nor an object store. A package that requires one fails without it:
+`cmd/core` needs Elasticsearch. Start the service and pass its address, both taken from
+`deploy/dev/dev.env`:
+
+```sh
+(source deploy/dev/load-env.sh && docker compose --env-file "$env_file" -f deploy/dev/compose.yml up -d --wait elasticsearch)
+ELASTICSEARCH_URL=http://127.0.0.1:<DEV_ELASTICSEARCH_PORT> scripts/dev-test.sh ./cmd/core/...
+```
 
 ### Coverage ratchet
 
@@ -297,17 +419,31 @@ below the number in `coverage.baseline`. The baseline is raised as coverage impr
 | `sql-objects` | `tools/gates/gates.py` | The number of SQL functions and triggers and the total function body lines may not grow compared with the merge base. |
 | `kernel-loops` | `tools/gates/gates.py` | Every loop in `integration/authz/native/kernel.c` uses one of the pinned loop macros, so data-dependent loops check for query cancellation on each iteration. |
 | `sql-plan-baseline` | `tools/gates/gates.py` | `internal/adapter/postgres/sql-plan-baseline.tsv`, an optional list of query-plan exceptions, may not gain or widen entries compared with the merge base. The file does not exist today, so there are no exceptions. |
+| `authz-single-path` | `tools/gates/gates.py` | Only the files in `tools/gates/authz-single-path.tsv` (a path or a directory ending in `/`, each with a reason) may call the authorization evaluator directly: in any file type through one of its SQL entry points `authz_evaluate`, `authz_evaluate_bound`, `authz_subtree_batch`, `authz_holders`, `authz_file_access`, `matrix_media_access` or `authz_native_check`, and in Go code through `.Decide(`. SQL names are matched case-insensitively and a call may span lines; comments never count, and Go string contents count only for the SQL entry points, which sqlc output and the scope package hold in strings. Tracked files only, test files and Markdown aside. A listed file or prefix that no longer has a call fails, and the list can only shrink or narrow against the merge base. |
 
-The three `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`.
+The `gates.py` gates compare the working tree with `merge-base(HEAD, GATE_BASE)`.
+
+`python3 tools/gates/authz_classify.py [--base <ref>]` is not a gate: it prints, as JSON, which authorization
+changes the committed diff from the merge base to `HEAD` carries — privilege checks (lines inside a call of a named
+evaluator entry point, or holding an `authz_privilege` value in a file under the two query directories or in a file
+that calls an entry point), rule rows, enum and guard lines, kernel files, evaluator functions in `db/schema.sql`, the
+actor binding, and other changed code. The `.go`, `.sql`, `.in` and `.tmpl` extension filter applies to ordinary code.
+Rule rows under `db/seed/rules/` and files under `integration/authz/native/` are classified by path, including rule
+TSVs and `kernel.c`. Generated files (sqlc and gqlgen output, `*.gen.*`, `migrations/`) are excluded from every list.
+The report deliberately over-reports to support future checks and route changes to the evaluator's code owner.
+SQL, including SQL in Go strings and in dollar-quoted function bodies, is read with the gates' lexer (`sqlstmt`).
+A changed `.sql`, `.in` or `.tmpl` source it cannot read fails the run, and so does a `db/schema.sql` it cannot read;
+`db/guard-checks.sql` is listed by hunk without being read. A Go string or dollar-quoted body it cannot read does
+not: it is skipped, unless it names an entry point, in which case its lines are reported as checks (a Go string's
+through the end of the file).
 
 ### Schema check
 
-`make schema-check` (`scripts/schema-check.sh`) needs Docker, or `LEDGER_DB` set to `psql` arguments for an
-existing server. It:
+`make schema-check` (`scripts/schema-check.sh`) uses Docker or a disposable PostgreSQL database URL supplied
+in `LEDGER_DB`. It recreates the `public` schema during the comparison.
 
-1. verifies the migration is current (`gen-migration -check`);
-2. starts a throwaway PostgreSQL with the native extension and loads
-   `db/schema.sql` in a single transaction;
+1. verifies generated declarations are current with `gen-migration -check`;
+2. compares schema dumps from `db/schema.sql` and from applying the full embedded migration chain;
 3. checks that every seeded table equals its row file and every instance table
    is empty, then runs the assertions in `db/guard-checks.sql`;
 4. reruns the guard file with one assertion flipped to false and requires that
@@ -334,24 +470,33 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `drift` | `make drift-checks`. |
 | `schema` | `scripts/schema-check.sh` against a PostgreSQL built with the native extension. |
 | `lint` | Full build, `go vet` and golangci-lint. |
-| `test` | The suite in four parallel shards (`importer-1`, `importer-2`, `postgres-graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. |
+| `test` | The suite in five parallel shards (`core-1`, `core-2`, `postgres`, `graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. In `rest`, the packages `tools/gates/service_free.py` proves to use no shared service run beside each other; all others run one at a time. The `graphql` shard, the shortest, also runs `make test-collaboration test-collaboration-e2e`. Each shard uploads the time of every test (`test-times-<shard>`). |
 | `coverage` | Merges the shard profiles and applies the `coverage.baseline` ratchet. |
 | `sonarqube` | Static analysis scan using `sonar-project.properties`. Advisory. |
-| `vips` | Checks that the built File image uses the same Alpine release as the job, then runs `make vips-check`. |
+| `vips` | Checks that the File image's Alpine release (the base of the Dockerfile's `file` stage) is the job's, then runs `make vips-check`. |
 | `govulncheck` | Scans the CGO-free build and the libvips build of `cmd/file`. |
 | `trivy` | Scans the tree for dependency, secret and configuration findings. Advisory. |
 | `build-image` | Builds the `core`, `file` and `migration` images without pushing, when a pull request changes `Dockerfile`, `.dockerignore`, `go.mod` or `go.sum`. |
+| `ci-ok` | Fails when any job above, the advisory `sonarqube` aside, failed or was cancelled. The one check to require in branch protection. |
+| `nightly-issue` | After a failed nightly run, opens the issue "The nightly CI run on develop failed" or comments on it while it is open. |
 
-`lint`, `test`, `vips` and `build-image` wait for `gates`, `schema` and `drift`. Draft pull requests skip
-`lint`, `test` and `vips`. The Go version comes from `go.mod` in every job.
+`lint`, `test` and `vips` start together with `gates`, `schema` and `drift`; `build-image` waits for the last three.
+Draft pull requests skip `lint`, `test` and `vips`. The Go version comes from `go.mod` in every job.
+
+Every run runs every shard. Every night CI runs them again on `develop`: it repeats what a pull request's run
+already ran and is kept to show flaky tests. A newer push cancels the run of an older one, on `develop` as on a
+pull request.
+Every job has a time limit.
 
 ### Other workflows
 
 | Workflow | Trigger | Effect |
 |---|---|---|
-| `build-push-deploy.yml` | push to `develop`, or manual | Builds and pushes six images tagged with the commit SHA, optionally runs the legacy import in the target environment, then moves Core, File and Collaboration to the new images. A manual run selects the environment (`dev`, `test` or `sandbox`) and the import mode. |
-| `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension. |
-| `build-release-registry.yml` | a published GitHub release | Builds and pushes the release images. |
+| `build-push-deploy.yml` | push to `develop`, or manual | Pushes five images tagged with the commit SHA to the Scaleway registry and rolls out Core, File and Collaboration. Manual runs select dev, test or sandbox. |
+| `build-push-postgres.yml` | push to `develop` that changes `integration/authz/native/**`, or manual | Builds and pushes PostgreSQL with the native extension to the Scaleway registry. |
+| `authz-approval.yml` | a pull request opened or updated, or a review submitted or dismissed | Fails a pull request that changes `db/seed/rules/` or `integration/authz/native/` until the maintainer has approved its current head commit. A pull request the maintainer opened passes. Runs the workflow file as it is in the pull request and checks out no code. |
+| `build-release-docker-hub.yml` | a published GitHub release | Builds and pushes the release images to Docker Hub as `alkemio/server-go-<image>` (core, file, migration, collaboration, kratos-capture). |
+| `build-release-postgres-docker-hub.yml` | manual, with a tag such as `18.6-1` | Builds PostgreSQL with the native extension from the chosen branch or tag and pushes it to Docker Hub as `alkemio/server-go-postgres:<tag>`. Refuses a tag that exists. |
 
 ## Container images and releases
 
@@ -364,10 +509,9 @@ user `65532`.
 | `file` | `/bin/alkemio-file` | Linked dynamically against libvips, which the runtime layer carries. Port 4003. |
 | `collaboration` | `/bin/alkemio-collaboration` | CGO-free. Port 4006. |
 | `migration` | `/bin/alkemio-migrate` | Built `FROM scratch` with CA certificates. |
-| `importer` | `/bin/alkemio-importer` | libvips runtime, plus the import SQL and the Kratos restore script under `/import`. |
 | `kratos-capture` | `/bin/kratos-capture` | Distroless static runtime. |
 
-The CGO-free binaries are cross-compiled on the build platform. The File and importer binaries are
+The CGO-free binaries are cross-compiled on the build platform. The File binary is
 cross-linked against a target sysroot when host and target architecture differ, so no emulation is needed.
 
 PostgreSQL with the native extension is a separate image, built from `integration/authz/native/Dockerfile`.
@@ -375,12 +519,19 @@ PostgreSQL with the native extension is a separate image, built from `integratio
 Release flow:
 
 1. Every merge to `develop` publishes images named `alkemio-phoenix-<image>`
-   tagged with the commit SHA and deploys them to the development environment.
+   to the Scaleway registry, tagged with the commit SHA, and deploys them to
+   the development environment. These are temporary build images.
 2. Publishing a GitHub release with a tag of the form `vX.Y.Z` builds the
-   `core`, `file`, `migration` and `collaboration` images for `linux/amd64`
-   and tags them `vX.Y.Z`, `vX.Y`, `vX` and `latest`. A pre-release
+   `core`, `file`, `migration`, `collaboration` and `kratos-capture`
+   images for `linux/amd64`,
+   pushes them to the public Docker Hub as `alkemio/server-go-<image>` and
+   tags them `vX.Y.Z`, `vX.Y`, `vX` and `latest`. A pre-release
    (`vX.Y.Z-suffix`) gets only its full tag. A tag that is not semver fails
    the workflow. Releases do not deploy.
+3. PostgreSQL with the native extension is not part of a release: a new tag of it restarts the database of
+   whoever takes it. Run `build-release-postgres-docker-hub.yml` by hand with a tag such as `18.6-1` when
+   `integration/authz/native/` changed since the last one; it pushes `alkemio/server-go-postgres:<tag>` and no
+   `latest`.
 
 ## Go conventions
 
@@ -401,5 +552,5 @@ sub-services keep their own `config` packages under `cmd/`.
 
 **Generated code is never edited.** Files under `internal/adapter/postgres/sqlc/`,
 `internal/adapter/graphql/generated/`, `internal/adapter/graphql/model/models_gen.go`, `*.gen.go`,
-`connections.gen.graphql` and `migrations/0001_initial.*.sql` are generator output. The drift check fails any
+`connections.gen.graphql` are generator output. The drift check fails any
 change that does not come from their sources.

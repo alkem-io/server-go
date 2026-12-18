@@ -67,6 +67,7 @@ func TestSessionTTLDiscipline(t *testing.T) {
 	}
 
 	t.Run("idle expiry", func(t *testing.T) {
+		t.Parallel()
 		h := newTTLHarness(t, 3*time.Second, 60*time.Second, 3*time.Second)
 		h.login("/")
 		if res := h.get("/api/auth/oidc/id-token-hint"); res.status != http.StatusOK {
@@ -79,6 +80,7 @@ func TestSessionTTLDiscipline(t *testing.T) {
 	})
 
 	t.Run("sliding then absolute ceiling", func(t *testing.T) {
+		t.Parallel()
 		const idle, absolute = 4 * time.Second, 8 * time.Second
 		h := newTTLHarness(t, idle, absolute, idle)
 		h.login("/")

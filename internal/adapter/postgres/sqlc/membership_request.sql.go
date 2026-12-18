@@ -84,25 +84,41 @@ WITH changed AS (
 ), reflected AS (
  UPDATE entity_fact f SET value=ROW('string',NULL,NULL,c.state)::public.authz_scalar
  FROM changed c WHERE f.entity_id=c.id AND f.fact_id='lifecycle_state'
+), claimed AS (
+ UPDATE entity e SET updated_at=now() FROM changed c WHERE e.id=c.id RETURNING e.id
+), offers AS (
+ SELECT DISTINCT ON (a.correlation_id) a.correlation_id,a.initiator_id,a.initiator_role
+ FROM audit_entry a
+ WHERE a.correlation_id=ANY(ARRAY(SELECT id FROM claimed))
+   AND a.category='organization_administration' AND a.action='send_platform_invitation' AND a.subject_id IS NULL
+ ORDER BY a.correlation_id,a.created_at,a.id
 )
-UPDATE entity e SET updated_at=now() FROM changed c WHERE e.id=c.id RETURNING e.id
+SELECT claimed.id,offers.initiator_id,COALESCE(offers.initiator_role,'')::text AS initiator_role
+FROM claimed LEFT JOIN offers ON offers.correlation_id=claimed.id
 `
+
+type ClaimVerifiedEmailInvitationsRow struct {
+	ID            uuid.UUID
+	InitiatorID   *uuid.UUID
+	InitiatorRole string
+}
 
 // Claim all matching invitations against one snapshot of the actor's verified address.
 // Each source stays addressed by email. Its state, claimed flag and evaluator fact move together.
-func (q *Queries) ClaimVerifiedEmailInvitations(ctx context.Context, actor uuid.UUID) ([]uuid.UUID, error) {
+// Read original send attribution for those claimed IDs as a set.
+func (q *Queries) ClaimVerifiedEmailInvitations(ctx context.Context, actor uuid.UUID) ([]ClaimVerifiedEmailInvitationsRow, error) {
 	rows, err := q.db.Query(ctx, ClaimVerifiedEmailInvitations, actor)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ClaimVerifiedEmailInvitationsRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i ClaimVerifiedEmailInvitationsRow
+		if err := rows.Scan(&i.ID, &i.InitiatorID, &i.InitiatorRole); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -339,7 +355,7 @@ WITH target AS MATERIALIZED (
     OR (r.kind='membership_application' AND r.state IN ('new','approving')))
  GROUP BY r.actor_id
 )
-SELECT p.id,p.display_name,p.unpromoted::boolean AS unpromoted,p.entity_type::text AS actor_type,
+SELECT p.id,p.display_name::text AS display_name,p.unpromoted::boolean AS unpromoted,p.entity_type::text AS actor_type,
  (parent_member.actor_id IS NOT NULL)::boolean AS parent_member,
  COALESCE(pending.invited,false)::boolean AS invited,COALESCE(pending.applied,false)::boolean AS applied,
  COALESCE(COALESCE(setting.value#>>'{membership,allow_space_invitations}',p.default_value)::boolean,false)::boolean AS accepts_space_invitations,
@@ -589,6 +605,113 @@ func (q *Queries) MembershipInviteTargets(ctx context.Context, arg MembershipInv
 	return items, nil
 }
 
+const MembershipJoinPreview = `-- name: MembershipJoinPreview :many
+WITH admitted AS MATERIALIZED (
+ SELECT a.target FROM public.authz_evaluate(
+  ARRAY[ROW($1::uuid,'JOIN')::public.authz_demand],false) a(target,privilege,allowed,proofs)
+ WHERE a.allowed LIMIT 1
+), resource AS MATERIALIZED (
+ SELECT e.id,cfg.membership_entry_role AS role,p.entity_type='space' AS subspace,
+  EXISTS(SELECT FROM credential c WHERE c.actor_id=$2::uuid AND c.resource_id=e.id
+   AND c.role::public.authz_relation=cfg.membership_entry_role) AS member,
+  EXISTS(SELECT FROM credential c WHERE c.actor_id=$2::uuid AND c.resource_id=p.id
+   AND c.role::public.authz_relation=cfg.membership_entry_role) AS parent_member,
+  EXISTS(SELECT FROM membership_request r JOIN entity re ON re.id=r.id
+   WHERE re.parent_id=e.id AND r.actor_id=$2::uuid
+    AND r.kind='membership_invitation' AND r.state IN ('invited','accepting')) AS invited
+ FROM admitted a JOIN entity e ON e.id=a.target JOIN entity p ON p.id=e.parent_id
+ JOIN entity_type_config cfg ON cfg.entity_type=e.entity_type
+ WHERE e.entity_type='space' AND cfg.membership_entry_role IS NOT NULL
+), path AS MATERIALIZED (
+ SELECT a.id AS space_id,a.depth,face.handle,face.display_name,
+  (a.depth=0 OR (r.subspace AND NOT r.parent_member AND held.id IS NULL)) AS placement,
+  (a.depth=0 OR COALESCE((policy.value).string_value='inherit' AND (optin.value).boolean_value,false)) AS open
+ FROM (SELECT id, role, subspace, member, parent_member, invited FROM resource WHERE NOT member AND NOT invited) r
+ CROSS JOIN LATERAL public.entity_ancestors(r.id) a(id,entity_type,depth)
+ JOIN LATERAL (
+  SELECT e.handle,p.display_name FROM entity e LEFT JOIN profile p ON p.entity_id=e.id WHERE e.id=a.id OFFSET 0
+ ) face ON true
+ LEFT JOIN LATERAL (
+  SELECT c.id FROM credential c WHERE c.resource_id=a.id AND c.actor_id=$2::uuid
+   AND c.role::public.authz_relation=r.role
+   AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) LIMIT 1
+ ) held ON a.depth>0 AND r.subspace AND NOT r.parent_member
+ LEFT JOIN LATERAL (
+  SELECT value FROM entity_fact WHERE entity_id=a.id AND fact_id='parent_rights_policy' OFFSET 0
+ ) policy ON a.depth>0
+ LEFT JOIN LATERAL (
+  SELECT value FROM entity_fact WHERE entity_id=a.id AND fact_id='subspace_invites' OFFSET 0
+ ) optin ON a.depth>0
+ WHERE a.entity_type='space'
+), capacity AS MATERIALIZED (
+ SELECT step.space_id,(k.policy).max_holders,
+  CASE WHEN (k.policy).max_holders IS NULL THEN 0 ELSE membership_role_usage(
+   step.space_id,(k.demand).role,((k.demand).actor_type).entity_type,(k.policy).count_scope,true,NULL,NULL) END AS usage
+ FROM public.authz_credential_role_selection(ARRAY(
+  SELECT ROW(s.space_id,r.role::text::public.authz_credential_role,
+   ROW('exact',a.entity_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM path s CROSS JOIN resource r CROSS JOIN entity a
+  WHERE s.placement AND a.id=$2::uuid AND actor_active(a.id)
+ ),false,false) k(demand,policy,admits)
+ JOIN path step ON step.space_id=(k.demand).resource
+ WHERE k.admits AND (step.depth>0 OR 'join'=ANY((k.policy).entry_modes::text[]))
+)
+SELECT COALESCE(p.handle,'')::text AS handle,COALESCE(p.display_name,'')::text AS display_name,r.invited::boolean AS invited,
+ COALESCE(p.placement,false)::boolean AS placement,COALESCE(p.open,false)::boolean AS open,(c.space_id IS NOT NULL)::boolean AS admits,
+ COALESCE(c.max_holders,0)::integer AS max_holders,(c.max_holders IS NOT NULL)::boolean AS limited,
+ COALESCE(c.usage,0)::bigint AS usage
+FROM resource r LEFT JOIN path p ON true LEFT JOIN capacity c ON c.space_id=p.space_id
+WHERE r.invited OR p.space_id IS NOT NULL ORDER BY p.depth DESC
+`
+
+type MembershipJoinPreviewParams struct {
+	Resource uuid.UUID
+	Actor    uuid.UUID
+}
+
+type MembershipJoinPreviewRow struct {
+	Handle      string
+	DisplayName string
+	Invited     bool
+	Placement   bool
+	Open        bool
+	Admits      bool
+	MaxHolders  int32
+	Limited     bool
+	Usage       int64
+}
+
+// A direct-join preview shares one snapshot for the JOIN verdict, path and grant admission.
+func (q *Queries) MembershipJoinPreview(ctx context.Context, arg MembershipJoinPreviewParams) ([]MembershipJoinPreviewRow, error) {
+	rows, err := q.db.Query(ctx, MembershipJoinPreview, arg.Resource, arg.Actor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MembershipJoinPreviewRow
+	for rows.Next() {
+		var i MembershipJoinPreviewRow
+		if err := rows.Scan(
+			&i.Handle,
+			&i.DisplayName,
+			&i.Invited,
+			&i.Placement,
+			&i.Open,
+			&i.Admits,
+			&i.MaxHolders,
+			&i.Limited,
+			&i.Usage,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const MembershipJoiningSpaces = `-- name: MembershipJoiningSpaces :many
 WITH RECURSIVE requests AS MATERIALIZED (
  SELECT r.id,r.actor_id,r.invited_to_parent,res.id AS resource,res.parent_id,res.entity_type,res.handle,cfg.membership_entry_role
@@ -605,7 +728,7 @@ WITH RECURSIVE requests AS MATERIALIZED (
 ), names AS (
  SELECT p.entity_id,p.display_name FROM profile p WHERE p.entity_id=ANY(ARRAY(SELECT DISTINCT s.id FROM spaces s))
 )
-SELECT a.request::uuid AS request,a.id::uuid AS space,COALESCE(a.handle,'')::text AS handle,p.display_name,
+SELECT a.request::uuid AS request,a.id::uuid AS space,COALESCE(a.handle,'')::text AS handle,p.display_name::text AS display_name,
  (a.depth=0 OR (COALESCE(r.invited_to_parent,false) AND NOT EXISTS(SELECT FROM credential c WHERE c.actor_id=r.actor_id
    AND c.resource_id=a.id AND c.role::text=r.membership_entry_role::text)))::boolean AS joining
 FROM spaces a JOIN requests r ON r.id=a.request JOIN names p ON p.entity_id=a.id
@@ -824,7 +947,9 @@ func (q *Queries) MembershipRequestRows(ctx context.Context, arg MembershipReque
 const MembershipRequestsPage = `-- name: MembershipRequestsPage :many
 WITH candidates AS MATERIALIZED (
  SELECT r.id,re.created_at,re.parent_id AS resource FROM membership_request r JOIN entity re ON re.id=r.id
- WHERE r.kind<>'membership_offer' AND ($1::text IS NULL OR r.state=$1::text)
+ WHERE r.kind<>'membership_offer'
+  AND CASE WHEN $1::text IS NULL THEN r.state NOT IN ('archived','cancelled')
+           ELSE r.state=$1::text END
   AND (re.parent_id=$2::uuid OR r.actor_id=$3::uuid)
 ), allowed AS MATERIALIZED (
  SELECT d.target,d.privilege FROM authz_evaluate(ARRAY(

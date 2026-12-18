@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/audit"
 	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
@@ -20,12 +20,6 @@ type membershipTx struct{ *transaction }
 
 func (s *Store) WithMembership(ctx context.Context, fn func(context.Context, app.MembershipTx) error) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
-		return fn(ctx, &membershipTx{&transaction{BoundStore: bound}})
-	})
-}
-
-func (s *Store) WithMembershipRead(ctx context.Context, fn func(context.Context, app.MembershipTx) error) error {
-	return s.WithReadTransactionOptions(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, bound *BoundStore) error {
 		return fn(ctx, &membershipTx{&transaction{BoundStore: bound}})
 	})
 }
@@ -169,12 +163,28 @@ func (t *membershipTx) admitBudget(ctx context.Context, budget sqlc.MessageBudge
 	return mapErr(err)
 }
 
-func (t *membershipTx) ClaimVerifiedEmailInvitations(ctx context.Context, actor uuid.UUID) ([]*app.MembershipRequestRecord, error) {
-	ids, err := t.q.ClaimVerifiedEmailInvitations(ctx, actor)
-	if err != nil {
+func (t *membershipTx) ClaimVerifiedEmailInvitations(ctx context.Context, actor uuid.UUID) ([]app.ClaimedEmailInvitation, error) {
+	rows, err := t.q.ClaimVerifiedEmailInvitations(ctx, actor)
+	if err != nil || len(rows) == 0 {
 		return nil, mapErr(err)
 	}
-	return membershipRequests(ctx, t.q, sqlc.MembershipRequestRowsParams{Ids: ids})
+	ids := make([]uuid.UUID, 0, len(rows))
+	offers := make(map[uuid.UUID]sqlc.ClaimVerifiedEmailInvitationsRow, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+		offers[row.ID] = row
+	}
+	requests, err := membershipRequests(ctx, t.q, sqlc.MembershipRequestRowsParams{Ids: ids})
+	if err != nil {
+		return nil, err
+	}
+	claims := make([]app.ClaimedEmailInvitation, 0, len(requests))
+	for _, request := range requests {
+		offer := offers[request.ID]
+		claims = append(claims, app.ClaimedEmailInvitation{MembershipRequestRecord: request,
+			Offerer: offer.InitiatorID, OffererRole: audit.InitiatorRole(offer.InitiatorRole)})
+	}
+	return claims, nil
 }
 
 func (t *membershipTx) SeedInvitationLanguage(ctx context.Context, actor uuid.UUID, language string) error {
@@ -202,42 +212,25 @@ func (t *membershipTx) CreateRequest(ctx context.Context, in app.NewMembershipRe
 		Answers: in.Answers, Language: in.Language, Author: author, InvitedToParent: in.InvitedToParent}); err != nil {
 		return mapErr(err)
 	}
-	return t.referenceAnswerFiles(ctx, in.ID, in.Answers)
+	return t.referenceRequestFiles(ctx, in.ID, in.Message, in.Answers)
 }
 
-func (t *membershipTx) referenceAnswerFiles(ctx context.Context, request uuid.UUID, snapshot json.RawMessage) error {
-	if len(snapshot) == 0 {
-		return nil
-	}
-	var answers []struct {
-		Question  json.RawMessage `json:"question"`
-		SortOrder json.RawMessage `json:"sort_order"`
-		Value     string          `json:"value"`
-	}
-	if err := json.Unmarshal(snapshot, &answers); err != nil {
+func (t *membershipTx) referenceRequestFiles(ctx context.Context, request uuid.UUID, message *string, snapshot json.RawMessage) error {
+	original := append([]string{string(snapshot)}, texts(message)...)
+	owned, err := t.ownFileTexts(ctx, request, original)
+	if err != nil || slices.Equal(original, owned) {
 		return err
 	}
-	values := make([]string, len(answers))
-	for i, answer := range answers {
-		values[i] = answer.Value
+	var answer json.RawMessage
+	if snapshot != nil {
+		answer = json.RawMessage(owned[0])
 	}
-	owned, err := t.ownFileTexts(ctx, request, values)
-	if err != nil {
-		return err
+	if message != nil {
+		message = &owned[1]
 	}
-	if !slices.Equal(values, owned) {
-		for i, value := range owned {
-			answers[i].Value = value
-		}
-		updated, err := json.Marshal(answers)
-		if err == nil {
-			err = t.q.SaveMembershipAnswerFiles(ctx, sqlc.SaveMembershipAnswerFilesParams{Request: request, Answers: updated})
-		}
-		if err != nil {
-			return mapErr(err)
-		}
-	}
-	return t.referenceMentionedFiles(ctx, request, owned...)
+	return mapErr(t.q.SaveMembershipRequestText(ctx, sqlc.SaveMembershipRequestTextParams{
+		Request: request, Answers: answer, Message: message,
+	}))
 }
 
 func (t *membershipTx) Request(ctx context.Context, id uuid.UUID) (*app.MembershipRequestRecord, error) {
@@ -329,15 +322,22 @@ func (t *membershipTx) MissingAncestors(ctx context.Context, resource, actor uui
 	return ids, mapErr(err)
 }
 
-func (t *membershipTx) MembershipJoinPath(ctx context.Context, resource, actor uuid.UUID, entryRole string) ([]app.MembershipJoinStep, error) {
-	rows, err := t.q.MembershipMissingAncestors(ctx, sqlc.MembershipMissingAncestorsParams{
-		Resource: resource, Actor: actor, EntryRole: entryRole, IncludePath: true,
+func (s *Store) MembershipJoinPreview(ctx context.Context, resource, actor uuid.UUID) ([]app.MembershipJoinStep, error) {
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.MembershipJoinStep, error) {
+		rows, err := bound.q.MembershipJoinPreview(ctx, sqlc.MembershipJoinPreviewParams{Resource: resource, Actor: actor})
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		path := make([]app.MembershipJoinStep, len(rows))
+		for i, row := range rows {
+			path[i] = app.MembershipJoinStep{
+				Handle: row.Handle, DisplayName: row.DisplayName, Placement: row.Placement, Open: row.Open,
+				Invited: row.Invited, Admits: row.Admits,
+				Capacity: app.MembershipRoleUsage{Limit: row.MaxHolders, Limited: row.Limited, Usage: row.Usage},
+			}
+		}
+		return path, nil
 	})
-	path := make([]app.MembershipJoinStep, len(rows))
-	for i, row := range rows {
-		path[i] = app.MembershipJoinStep{ID: row.ID, Handle: row.Handle, DisplayName: row.DisplayName, Missing: row.Missing, Open: row.Open}
-	}
-	return path, mapErr(err)
 }
 
 func (t *transaction) RoleCapacity(ctx context.Context, actor, request uuid.UUID, role string, placements []app.MembershipPlacement) (map[uuid.UUID]app.MembershipRoleUsage, error) {
@@ -515,7 +515,7 @@ func pageMembershipRows(ctx context.Context, bound *BoundStore, query app.Subtre
 		}
 	}
 	if scope.MembershipRequestFields != nil {
-		params.SummaryPrivilege = sqlc.NullAuthzPrivilege{AuthzPrivilege: credential.PrivilegeRead, Valid: true}
+		params.SummaryPrivilege = sqlc.NullAuthzPrivilege{AuthzPrivilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()), Valid: true}
 	}
 	open, err := readViewerOpenRequests(ctx, bound.q, params)
 	if err != nil {

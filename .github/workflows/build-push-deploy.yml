@@ -1,0 +1,133 @@
+# On every merge to develop: pushes the images built from the Go sources to the Scaleway registry (REGISTRY_* secrets),
+# tagged with the commit sha, then moves the services on the dev cluster (core, file, collaboration) to that commit, as the legacy
+# service repositories do. Run by hand, it does the same for the environment chosen (dev, test or sandbox), from the
+# branch the run is started on: a feature branch can be tried on an environment before it merges, and the next merge to
+# develop moves dev back to develop. The environment is set up from alkem-io/dev-orchestration, phoenix/.
+# PostgreSQL has its own build workflow (build-push-postgres.yml).
+#
+# One run at a time holds an environment. On dev a newer run can cancel the older one once its images are built.
+name: Build, Push & Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to deploy to
+        type: choice
+        default: dev
+        options: [dev, test, sandbox]
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+# No Docker build summary and no .dockerbuild artifact.
+env:
+  DOCKER_BUILD_SUMMARY: 'false'
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/develop' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: core }
+          - { image: file, target: file }
+          - { image: migration, target: migration }
+          - { image: collaboration, target: collaboration }
+          - { image: kratos-capture, target: kratos-capture }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ${{ secrets.REGISTRY_LOGIN_SERVER }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+      # The tag is the commit SHA. A manual run can reuse the images already built for that commit.
+      - name: Check whether this commit's image is already pushed
+        id: pushed
+        env:
+          IMAGE: ${{ secrets.REGISTRY_LOGIN_SERVER }}/alkemio-phoenix-${{ matrix.image }}:${{ github.sha }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE" > /dev/null 2>&1; then
+            echo "already pushed: alkemio-phoenix-${{ matrix.image }}:${{ github.sha }}, build skipped"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Short commit
+        id: commit
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        if: steps.pushed.outputs.exists != 'true'
+        with:
+          context: .
+          target: ${{ matrix.target || '' }}
+          push: true
+          tags: ${{ secrets.REGISTRY_LOGIN_SERVER }}/alkemio-phoenix-${{ matrix.image }}:${{ github.sha }}
+          # The help dialog's server version on dev, test and sandbox: a pre-release of the commit, e.g. 0.0.0-a6493c5.
+          build-args: VERSION=0.0.0-${{ steps.commit.outputs.short }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  # Outside the concurrency group, which would make it wait for the very run it may cancel. After the builds, so a commit
+  # that does not build cancels nothing.
+  preempt:
+    needs: push
+    if: (inputs.environment || 'dev') == 'dev'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write # cancels the older run
+    # A run that cannot be cancelled is waited for.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up the cluster's kubeconfig
+        env:
+          KUBECONFIG_DEV: ${{ secrets.KUBECONFIG_SECRET_HETZNER_DEV }}
+        run: |
+          [ -n "$KUBECONFIG_DEV" ] || { echo "::error::no kubeconfig secret for dev"; exit 1; }
+          mkdir -p "$HOME/.kube"
+          printf '%s\n' "$KUBECONFIG_DEV" > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+          kubectl config set-context --current --namespace=default
+      - name: Cancel the older run that holds dev, if it may be
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/deploy.sh preempt
+
+  # Serialize service rollouts in each environment.
+  deploy:
+    needs: [push, preempt]
+    if: ${{ !cancelled() && needs.push.result == 'success' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-${{ inputs.environment || 'dev' }}
+      cancel-in-progress: false
+    env:
+      REGISTRY: ${{ secrets.REGISTRY_LOGIN_SERVER }}
+      ENVIRONMENT: ${{ inputs.environment || 'dev' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up the cluster's kubeconfig
+        # Only the chosen environment's secret reaches the job; a missing one stops it and never falls back to dev.
+        env:
+          KUBECONFIG_DEV: ${{ (inputs.environment || 'dev') == 'dev' && secrets.KUBECONFIG_SECRET_HETZNER_DEV || '' }}
+          KUBECONFIG_TEST: ${{ inputs.environment == 'test' && secrets.KUBECONFIG_SECRET_HETZNER_TEST || '' }}
+          KUBECONFIG_SANDBOX: ${{ inputs.environment == 'sandbox' && secrets.KUBECONFIG_SECRET_HETZNER_SANDBOX || '' }}
+        run: |
+          kubeconfig="$KUBECONFIG_DEV$KUBECONFIG_TEST$KUBECONFIG_SANDBOX"
+          [ -n "$kubeconfig" ] || { echo "::error::no kubeconfig secret for $ENVIRONMENT"; exit 1; }
+          mkdir -p "$HOME/.kube"
+          printf '%s\n' "$kubeconfig" > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+          kubectl config set-context --current --namespace=default
+      - name: Take the environment
+        id: lock
+        run: scripts/ci/deploy.sh lock
+      - name: Start the services
+        if: steps.lock.outputs.proceed == 'true'
+        run: scripts/ci/deploy.sh start

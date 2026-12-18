@@ -17,6 +17,7 @@ import (
 )
 
 func TestPlatformSettingsAndWellKnownContributorRefreshOtherCoreOverHTTP(t *testing.T) {
+	// Serial: starts its own service containers.
 	brokerURL := runtimeStartupNATS(t)
 	var store *postgres.Store
 	var writerSnapshot *app.PublicConfig
@@ -103,6 +104,7 @@ SELECT (SELECT count(*) FROM audit_entry WHERE category='platform_configuration'
 }
 
 func TestGenericSettingsCannotWritePlatformSettingsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newFileFixture(t)
 	ctx := t.Context()
 	// Exercise the actor-target check after both privilege checks pass.
@@ -120,4 +122,41 @@ WHERE a.entity_id=$1 AND t.namespace='core' AND t.name='platform_settings'`
 	require.Equal(t, []string{"VALIDATION"}, bypass.codes())
 	require.NoError(t, f.pool.QueryRow(ctx, stored, entity.PlatformID).Scan(&after))
 	require.JSONEq(t, string(before), string(after))
+}
+
+func TestPlatformLogoIsAPlatformSettingOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newFileFixture(t)
+	ctx := t.Context()
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'settings-admin')`, f.admin)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(ctx, `
+UPDATE entity_attribute a SET value=a.value || '{"iframe_allowlist":["https://seeded.example.test"],"notificationEmailBlacklist":["seeded@example.test"]}'
+FROM attribute_type t WHERE a.attribute_type_id=t.id AND t.namespace='core' AND t.name='platform_settings'`)
+	require.NoError(t, err)
+	const setting = `mutation($id:UUID!,$setting:JSON!){setAttribute(input:{entity:$id,namespace:"core",name:"platform_settings",value:$setting}){id entityType}}`
+	save := func(actor uuid.UUID, value string) fileAnswer {
+		return f.do(t, actor, setting, map[string]any{"id": entity.PlatformID, "setting": json.RawMessage(value)})
+	}
+	stored := func() map[string]json.RawMessage {
+		var value map[string]json.RawMessage
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT a.value FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+WHERE a.entity_id=$1 AND t.namespace='core' AND t.name='platform_settings'`, entity.PlatformID).Scan(&value))
+		return value
+	}
+	before := stored()
+
+	require.Equal(t, []string{"FORBIDDEN"}, save(f.outsider, `{"logo":"pride"}`).codes())
+	require.NotContains(t, stored(), "logo")
+	t.Run("a_logo_save_keeps_the_other_settings", func(t *testing.T) {
+		require.Empty(t, save(f.admin, `{"logo":"halloween"}`).Errors)
+		after := stored()
+		require.JSONEq(t, `"halloween"`, string(after["logo"]))
+		require.JSONEq(t, string(before["iframe_allowlist"]), string(after["iframe_allowlist"]))
+		require.JSONEq(t, string(before["notificationEmailBlacklist"]), string(after["notificationEmailBlacklist"]))
+	})
+	t.Run("another_settings_save_keeps_the_logo", func(t *testing.T) {
+		require.Empty(t, save(f.admin, `{"iframe_allowlist":["https://embed.example.test"]}`).Errors)
+		require.JSONEq(t, `"halloween"`, string(stored()["logo"]))
+	})
 }

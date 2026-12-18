@@ -24,7 +24,10 @@ JOIN entity new_parent ON new_parent.id=sqlc.arg(parent)::uuid AND new_parent.en
 CROSS JOIN LATERAL (SELECT id,account_id FROM space WHERE id=(SELECT id FROM origin ORDER BY depth DESC LIMIT 1) OFFSET 0) root
 LEFT JOIN entity_fact visibility ON visibility.entity_id=root.id AND visibility.fact_id='visibility' AND new_parent.entity_type='platform'
 WHERE item.id=sqlc.arg(space)::uuid AND item.entity_type='space'
- AND item.authoring_scope_id IS NULL AND new_parent.authoring_scope_id IS NULL AND root.account_id IS NOT NULL;
+ AND item.authoring_scope_id IS NULL AND new_parent.authoring_scope_id IS NULL AND root.account_id IS NOT NULL
+ -- A space moves only into a hosted tree: a deleted space keeps no account.
+ AND (new_parent.entity_type='platform' OR EXISTS(SELECT FROM space d
+  WHERE d.id=(SELECT id FROM target ORDER BY depth DESC LIMIT 1) AND d.account_id IS NOT NULL));
 
 -- name: SetSpaceMoveAccount :execrows
 WITH changed AS (
@@ -107,6 +110,10 @@ UPDATE entity SET updated_at=now() WHERE id IN (SELECT id FROM switched);
 
 -- name: ReadAgentKnowledge :one
 SELECT (CASE WHEN p.entity_type='knowledge_base' THEN 'knowledge_base' ELSE a.knowledge_kind END)::text AS kind,
+ ((p.entity_type='knowledge_base' AND p.parent_id=a.id) IS TRUE)::boolean AS owned_knowledge,
+ COALESCE((SELECT (f.value).boolean_value FROM entity_fact f WHERE f.entity_id=p.id AND f.fact_id='contents_visible'
+  AND p.entity_type='knowledge_base' AND p.parent_id=a.id),
+  (SELECT (t.default_value).boolean_value FROM fact_type t WHERE t.entity_type='knowledge_base' AND t.fact_id='contents_visible'))::boolean AS contents_visible,
  COALESCE(CASE WHEN p.entity_type='space' THEN p.id END,'00000000-0000-0000-0000-000000000000')::uuid AS space,
  COALESCE((SELECT r.privilege::text FROM unnest(cfg.read_reference_privileges) r(field,control,privilege)
   WHERE r.field='knowledge' AND r.control='privilege'),'')::text AS reference_privilege

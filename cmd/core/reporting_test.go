@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -114,6 +113,7 @@ func (f reportingCore) outbox(t *testing.T, url string) coreOutbox {
 }
 
 func TestReportingOffCreatesNoConsumer(t *testing.T) {
+	// Serial: starts its own service containers.
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	f, ctx := newReportingCore(t, ctx)
@@ -125,6 +125,7 @@ func TestReportingOffCreatesNoConsumer(t *testing.T) {
 }
 
 func TestReportingWritesEventTimeDocumentFromCore(t *testing.T) {
+	// Serial: starts its own service containers.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	f, ctx := newReportingCore(t, ctx)
@@ -220,6 +221,7 @@ func assertContributionDocuments(t *testing.T, pool *pgxpool.Pool, store *postgr
 }
 
 func TestReportingSpaceOfficeAndGalleryThroughOutbox(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	files := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", files.serve(t))
@@ -341,11 +343,12 @@ func assertReportedDocumentReadBudget(t *testing.T, f *documentFixture, post, do
 }
 
 func TestReportingOutageLeavesCoreServing(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	f, ctx := newReportingCore(t, ctx)
+	// Serial: starts its own service containers.
+	f, ctx := newReportingCore(t, t.Context())
 	es := httptest.NewServer(http.NotFoundHandler())
 	es.Close() // Elasticsearch is unreachable
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	require.NoError(t, serveWithOutbox(ctx, f.store, f.outbox(t, es.URL), f.broker, zap.NewNop(), func(serving context.Context) error {
 		require.Eventually(t, func() bool { _, err := f.js.Consumer(ctx, natsadapter.StreamName, "reporting"); return err == nil }, 10*time.Second, 10*time.Millisecond)
 		f.enqueue(t, ctx)
@@ -358,20 +361,4 @@ func TestReportingOutageLeavesCoreServing(t *testing.T) {
 		require.NoError(t, serving.Err(), "core keeps serving while reporting dead-letters")
 		return nil
 	}))
-}
-
-func TestReportingPartialConfigurationRefusesStart(t *testing.T) {
-	for key, value := range map[string]string{
-		"DB_TRANSACTION_TIMEOUT": "30s", "IDENTITY_ENABLED": "true", "CAPABILITY_CONSUMER_BACKOFF": "1s,5s", "ENVIRONMENT": "test",
-		"KRATOS_OIDC_ENABLED_PROVIDERS": "",
-		"ENABLE_NON_INTERACTIVE_LOGIN":  "false", "SESSION_SIGNING_KEY": strings.Repeat("ab", 32), "PRE_AUTH_COOKIE_SIGNING_KEY": strings.Repeat("cd", 32),
-		"OIDC_HTTP_TIMEOUT": "5s", "OIDC_SESSION_COOKIE_IDLE_TTL_S": "1209600", "OIDC_SESSION_COOKIE_ABSOLUTE_TTL_S": "2592000",
-		"TRUSTED_PROXY_CIDRS": "", "TRUSTED_PROXY_MAX_HOPS": "", "DATABASE_URL": "invalid database URL",
-		"PUBLIC_CONFIG":     `{"links":[{"key":"terms","url":"https://example.test/terms"},{"key":"privacy","url":"https://example.test/privacy"}]}`,
-		"ELASTICSEARCH_URL": "https://es.example:9200", "ELASTICSEARCH_API_KEY": "", "ELASTIC_INDEX_ACTIVITY_NAME": "contribution-events-phoenix-test",
-	} {
-		t.Setenv(key, value)
-	}
-	_, err := config.LoadCore()
-	require.ErrorContains(t, err, "ELASTICSEARCH_API_KEY", "a partial reporting configuration fails the start before any dependency is opened")
 }

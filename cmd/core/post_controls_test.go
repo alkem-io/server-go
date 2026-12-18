@@ -120,6 +120,7 @@ func createPostAcrossCohorts(t *testing.T, f *documentFixture, name string, pare
 }
 
 func TestCoreEventCreateUsesCalendarCreateAcrossCohorts(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	stage := postControlsStage(t, f)
@@ -182,6 +183,7 @@ FROM post p JOIN profile ON profile.entity_id=p.id WHERE p.id=$1`, id).Scan(&tim
 }
 
 func TestCorePostStagesResponsesAndReactions(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	faults := &fileFaults{}
 	f := documentFixtureWithSQLStats(t, true, faults)
@@ -322,6 +324,7 @@ JOIN attribute_type a ON a.id=cs.attribute_type_id WHERE a.namespace='core' AND 
 }
 
 func TestCoreLinkResponseUsesCurrentAdmissionAndEditsItsLink(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -359,6 +362,7 @@ func TestCoreLinkResponseUsesCurrentAdmissionAndEditsItsLink(t *testing.T) {
 }
 
 func TestCorePostManagedLinkCopiesOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -411,7 +415,7 @@ WHERE l.owner_entity_id=$1`, owner, source, f.space).Scan(&copied, &uri, &ownCop
 	}
 	require.Empty(t, edit(map[string]any{"title": "New title"}))
 	require.Equal(t, responseFile, check(response, source, ""))
-	require.Equal(t, []string{"NOT_FOUND"}, edit(map[string]any{"uri": "/api/files/" + uuid.NewString()}))
+	require.Equal(t, []string{"VALIDATION"}, edit(map[string]any{"uri": "/api/files/" + uuid.NewString()}))
 	require.Equal(t, responseFile, check(response, source, ""))
 	replacement := attach("Replacement image")
 	// The attachment was opened in Collabora: its WOPI token goes with its row.
@@ -427,7 +431,76 @@ WHERE l.owner_entity_id=$1`, owner, source, f.space).Scan(&copied, &uri, &ownCop
 	require.True(t, released, "the replaced link file's row and token go; the shared blob stays")
 }
 
+func TestCorePollOptionSwapAndChain(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t, postPageTracer{})
+	postControlsStage(t, f)
+	const vote = `mutation($id:UUID!,$options:[UUID!]!){vote(post:$id,options:$options){id}}`
+	const update = `mutation($id:UUID!,$options:[PollOptionInput!]!){updatePollOptions(post:$id,options:$options){content{... on PollContent{options{id value votes}}}}}`
+	const ballot = `query($id:UUID!){post(id:$id){content{... on PollContent{myVotes}}}}`
+	for _, edit := range []struct {
+		name   string
+		values [3]string
+	}{{"swap", [3]string{"B", "A", "C"}}, {"chain", [3]string{"B", "C", "D"}}} {
+		t.Run(edit.name, func(t *testing.T) {
+			values := make([]any, 0, 3)
+			for i, value := range []string{"A", "B", "C"} {
+				values = append(values, map[string]any{"key": value, "value": value, "sort_order": i, "settings": map[string]any{}})
+			}
+			blueprint := postControlsBlueprint("poll", "Poll "+edit.name, map[string]any{}, []any{map[string]any{
+				"key": "options", "owner": "post", "type": "core.poll_option", "name": "default",
+				"settings": map[string]any{"question": "Which?", "max": 2}, "values": values,
+			}})
+			poll, codes := postControlsCreate(t, f, f.admin, f.space, blueprint)
+			require.Empty(t, codes)
+			var ids []uuid.UUID
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT ARRAY(SELECT c.id FROM choice c WHERE c.choice_set_id=cs.id ORDER BY c.sort_order)
+ FROM choice_set cs WHERE cs.owner_entity_id=$1`, poll).Scan(&ids))
+			require.Len(t, ids, 3)
+			require.Empty(t, f.call(t, f.admin, vote, map[string]any{"id": poll, "options": ids[:1]}, new(any)))
+			require.Empty(t, f.call(t, f.member, vote, map[string]any{"id": poll, "options": ids[1:]}, new(any)))
+			options := make([]map[string]any, len(ids))
+			for i, id := range ids {
+				options[i] = map[string]any{"id": id, "value": edit.values[i]}
+			}
+			input := map[string]any{"id": poll, "options": options}
+			var result struct {
+				UpdatePollOptions struct {
+					Content struct {
+						Options []struct {
+							ID    uuid.UUID
+							Value string
+							Votes int
+						}
+					}
+				}
+			}
+			require.Empty(t, f.call(t, f.admin, update, input, &result))
+			got := result.UpdatePollOptions.Content.Options
+			require.Len(t, got, len(ids))
+			for i, option := range got {
+				require.Equal(t, ids[i], option.ID)
+				require.Equal(t, edit.values[i], option.Value)
+				require.Equal(t, 1, option.Votes)
+			}
+			options[0]["value"] = edit.values[1]
+			require.Equal(t, []string{"VALIDATION"}, f.call(t, f.admin, update, input, new(any)))
+			for _, voter := range []struct {
+				actor uuid.UUID
+				ids   []uuid.UUID
+			}{{f.admin, ids[:1]}, {f.member, ids[1:]}} {
+				var data struct {
+					Post struct{ Content struct{ MyVotes []uuid.UUID } }
+				}
+				require.Empty(t, f.call(t, voter.actor, ballot, map[string]any{"id": poll}, &data))
+				require.ElementsMatch(t, voter.ids, data.Post.Content.MyVotes)
+			}
+		})
+	}
+}
+
 func TestCorePostPollAndFormControls(t *testing.T) {
+	// Serial: asserts a latency budget.
 	unsetDocumentOpen(t)
 	f := documentFixtureWithSQLStats(t, true)
 	postControlsStage(t, f)
@@ -442,6 +515,12 @@ func TestCorePostPollAndFormControls(t *testing.T) {
 	}}
 	_, createdPoll := createPostAcrossCohorts(t, f, "create poll", f.space,
 		postControlsBlueprint("poll", "Meeting poll", map[string]any{}, choiceSet), "")
+	options := choiceSet[0].(map[string]any)["values"].([]any)
+	options[1].(map[string]any)["value"] = "First"
+	duplicate, duplicateCodes := postControlsCreate(t, f, f.admin, f.space,
+		postControlsBlueprint("poll", "Duplicate poll answers", map[string]any{}, choiceSet))
+	require.Equal(t, []string{"DUPLICATE_POLL_OPTION"}, duplicateCodes)
+	require.Equal(t, uuid.Nil, duplicate)
 	poll := createdPostID(t, createdPoll)
 	var option uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT c.id FROM choice c JOIN choice_set s ON s.id=c.choice_set_id
@@ -457,17 +536,15 @@ WHERE s.owner_entity_id=$1 AND c.value='First'`, poll).Scan(&option))
 	var second uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT c.id FROM choice c JOIN choice_set s ON s.id=c.choice_set_id
 WHERE s.owner_entity_id=$1 AND c.value='Second'`, poll).Scan(&second))
-	editOptions := `mutation($id:UUID!,$options:[PollOptionInput!]!){updatePollOptions(post:$id,options:$options){id content{... on PollContent{options{value} myVotes}}}}`
+	editOptions := `mutation($id:UUID!,$options:[PollOptionInput!]!){updatePollOptions(post:$id,options:$options){id content{... on PollContent{options{id value} myVotes}}}}`
 	editInput := map[string]any{"id": poll, "options": []map[string]any{
 		{"id": option, "value": "Revised first", "sortOrder": 1}, {"id": second, "value": "Second", "sortOrder": 0},
 	}}
 	_, edited := postWriteAcrossCohorts(t, f, "edit poll options", editOptions, editInput, "FORBIDDEN")
 	require.Equal(t, map[string]any{
-		"options": []any{map[string]any{"value": "Second"}, map[string]any{"value": "Revised first"}}, "myVotes": []any{},
+		"options": []any{map[string]any{"id": second.String(), "value": "Second"}, map[string]any{"id": option.String(), "value": "Revised first"}},
+		"myVotes": []any{option.String()},
 	}, edited["updatePollOptions"].(map[string]any)["content"])
-	var votes int
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM label WHERE entity_id=$1 AND value_id=$2`, poll, option).Scan(&votes))
-	require.Zero(t, votes)
 
 	closePoll := `mutation($id:UUID!){setPollStatus(post:$id,event:"close"){id}}`
 	postWriteAcrossCohorts(t, f, "close poll", closePoll, map[string]any{"id": poll}, "FORBIDDEN")
@@ -505,6 +582,32 @@ WHERE s.owner_entity_id=$1 AND c.value='Second'`, poll).Scan(&second))
 FROM post p JOIN entity_attribute a ON a.entity_id=$2 WHERE p.id=$1`, form, response).Scan(&title, &answer))
 	require.Equal(t, "Feedback", title)
 	require.Equal(t, "How was it?", answer)
+	t.Run("Form moderation flags agree on the post and card", func(t *testing.T) {
+		const query = `query($id:UUID!){
+ post(id:$id){can{readAllResponses moderateResponses}}
+ node(id:$id){... on Post{can{readAllResponses moderateResponses}}}
+}`
+		type capabilities struct {
+			Can struct{ ReadAllResponses, ModerateResponses bool }
+		}
+		for _, sample := range []struct {
+			actor    uuid.UUID
+			moderate bool
+		}{{f.admin, true}, {f.member, false}} {
+			var values struct{ Post, Node capabilities }
+			require.Empty(t, f.call(t, sample.actor, query, formID, &values))
+			require.True(t, values.Post.Can.ReadAllResponses)
+			require.Equal(t, sample.moderate, values.Post.Can.ModerateResponses)
+			require.Equal(t, values.Node, values.Post)
+		}
+	})
+	t.Run("Form response URL without other selections", func(t *testing.T) {
+		const query = `query($id:UUID!){post(id:$id){url} node(id:$id){... on Post{url}}}`
+		var values struct{ Post, Node struct{ URL string } }
+		require.Empty(t, f.call(t, f.member, query, map[string]any{"id": response}, &values))
+		require.NotEmpty(t, values.Post.URL)
+		require.Equal(t, values.Post.URL, values.Node.URL)
+	})
 	editForm := `mutation($id:UUID!,$defaults:JSON!){updatePost(id:$id,responseDefaults:$defaults){node{id}}}`
 	definition["questions"].([]any)[0].(map[string]any)["prompt"] = "  Updated prompt  "
 	definition["default_collapsed"] = true
@@ -569,7 +672,93 @@ FROM post p JOIN entity_attribute a ON a.entity_id=$2 WHERE p.id=$1`, form, resp
 	require.Equal(t, "tombstone", tombstoned)
 }
 
+func TestFormResponseCapacityIsCheckedAtInsertOverHTTP(t *testing.T) {
+	t.Parallel()
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t, postPageTracer{})
+	postControlsStage(t, f)
+	question := uuid.New()
+	form := postControlsBlueprint("form", "Limited form", map[string]any{
+		"response_defaults": map[string]any{"title": "Feedback", "questions": []any{
+			map[string]any{"id": question, "prompt": "How was it?", "type": "short_text", "required": true},
+		}},
+		"response_policy": map[string]any{"read": "all", "max_per_contributor": 2},
+	}, nil)
+	parent, codes := postControlsCreate(t, f, f.admin, f.space, form)
+	require.Empty(t, codes)
+	answer := postControlsBlueprint("form_response", "", map[string]any{"acknowledged_visibility": "members"}, nil)
+	node := answer["nodes"].([]any)[0].(map[string]any)
+	delete(node, "profile")
+	node["attributes"] = []any{map[string]any{"type": "core.form_answers", "value": []any{map[string]any{"questionID": question, "text": "Good"}}}}
+	for range 2 {
+		trace := f.tracePostMutation(t, postControlsCreateMutation, map[string]any{
+			"in": map[string]any{"parent": parent, "blueprint": answer},
+		}, nil)
+		require.NotContains(t, trace.statements, "PostCreationResponseCount")
+		require.Equal(t, 1, trace.statements["InsertGraphBodyPost"].Calls)
+	}
+	_, codes = postControlsCreate(t, f, f.admin, parent, answer)
+	require.Equal(t, []string{"FORBIDDEN"}, codes)
+	_, codes = postControlsCreate(t, f, f.member, parent, answer)
+	require.Empty(t, codes)
+}
+
+// Concurrent responses to one form all commit: each response's handle is its own id, never minted from the shared name.
+func TestConcurrentFormResponsesOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	question := uuid.New()
+	parent, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("form", "Open form", map[string]any{
+		"response_defaults": map[string]any{"questions": []any{map[string]any{"id": question, "prompt": "Why?", "type": "short_text"}}},
+		"response_policy":   map[string]any{"read": "all", "max_per_contributor": 10},
+	}, nil))
+	require.Empty(t, codes)
+	answer := postControlsBlueprint("form_response", "", map[string]any{"acknowledged_visibility": "members"}, nil)
+	node := answer["nodes"].([]any)[0].(map[string]any)
+	delete(node, "profile")
+	node["attributes"] = []any{map[string]any{"type": "core.form_answers", "value": []any{map[string]any{"questionID": question, "text": "Because"}}}}
+	refusals := make([][]string, 6)
+	var responses sync.WaitGroup
+	for i := range refusals {
+		responses.Go(func() { _, refusals[i] = postControlsCreate(t, f, []uuid.UUID{f.admin, f.member}[i%2], parent, answer) })
+	}
+	responses.Wait()
+	require.Equal(t, [][]string{{}, {}, {}, {}, {}, {}}, refusals)
+	var stored, ownHandle int
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*),count(*) FILTER (WHERE handle=id::text) FROM entity
+ WHERE parent_id=$1 AND entity_type='post'`, parent).Scan(&stored, &ownHandle))
+	require.Equal(t, len(refusals), stored)
+	require.Equal(t, stored, ownHandle)
+}
+
+// A form's title and description are stored trimmed, a blank one as none, on create and on edit
+// (legacy callout.form.service.ts:52-53, 82-83, 252-255).
+func TestFormTitleAndDescriptionAreTrimmedOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	questions := []any{map[string]any{"id": uuid.New(), "prompt": "Why?", "type": "short_text"}}
+	form, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("form", "Trimmed form", map[string]any{
+		"response_defaults": map[string]any{"title": "  Event sign-up  ", "description": "   ", "questions": questions},
+		"response_policy":   map[string]any{"read": "all"},
+	}, nil))
+	require.Empty(t, codes)
+	stored := func() map[string]any {
+		var defaults map[string]any
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT response_defaults FROM post WHERE id=$1`, form).Scan(&defaults))
+		delete(defaults, "questions")
+		return defaults
+	}
+	require.Equal(t, map[string]any{"title": "Event sign-up"}, stored())
+	var edited map[string]any
+	require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!,$defaults:JSON!){updatePost(id:$id,responseDefaults:$defaults){node{id}}}`,
+		map[string]any{"id": form, "defaults": map[string]any{"title": "   ", "description": " Bring a friend ", "questions": questions}}, &edited))
+	require.Equal(t, map[string]any{"description": "Bring a friend"}, stored())
+}
+
 func TestCorePostLifecycleAndSharedFileEviction(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -601,6 +790,7 @@ FROM outbox WHERE aggregate_id=$1 AND kind='post.published.v1'`, id).Scan(&publi
 }
 
 func TestCoreTaskStageGateUsesTheBoard(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -666,7 +856,129 @@ FROM public.authz_evaluate(ARRAY[ROW($1::uuid,'MOVE_TASK')::authz_demand,ROW($2:
 	require.Equal(t, done, retainedStage)
 }
 
+func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	var subspace uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,'sidebar-child','Sidebar child',
+ '{"allow_callouts":true,"parent_rights_policy":"closed","visibility":"active"}',NULL,$2)`, f.space, f.admin).Scan(&subspace))
+	child := *f
+	child.space = subspace
+	childStage := postControlsStage(t, &child)
+	type stageView struct {
+		Name     string
+		Settings struct {
+			Sidebar       []string
+			AllowNewPosts bool `json:"allow_new_posts"`
+		}
+	}
+	const upsert = `mutation($owner:UUID!,$input:StageInput!){
+ upsertStage(owner:$owner,input:$input){... on Space{stages{name settings}}}
+}`
+	const sharedSidebar = `["events","about"]`
+	require.Empty(t, f.call(t, f.admin, upsert, map[string]any{
+		"owner": subspace,
+		"input": map[string]any{"id": childStage, "settings": map[string]any{"sidebar": json.RawMessage(sharedSidebar)}},
+	}, new(any)))
+	wantGeneric := []string{"intent", "createPost", "applicationButton", "search", "index"}
+	for _, tc := range []struct {
+		name     string
+		owner    uuid.UUID
+		settings map[string]any
+		want     []string
+	}{
+		{"omitted", f.space, map[string]any{"allow_new_posts": true}, wantGeneric},
+		{"empty", f.space, map[string]any{"allow_new_posts": true, "sidebar": []string{}}, []string{}},
+		{"custom", f.space, map[string]any{"allow_new_posts": true, "sidebar": []string{"events", "about"}}, []string{"events", "about"}},
+		{"subspace", subspace, map[string]any{"allow_new_posts": true}, wantGeneric},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var data struct {
+				UpsertStage struct {
+					Stages []stageView
+				}
+			}
+			require.Empty(t, f.call(t, f.admin, upsert, map[string]any{
+				"owner": tc.owner, "input": map[string]any{"name": tc.name, "settings": tc.settings},
+			}, &data))
+			stages := data.UpsertStage.Stages
+			i := slices.IndexFunc(stages, func(stage stageView) bool { return stage.Name == tc.name })
+			require.NotEqual(t, -1, i)
+			require.True(t, stages[i].Settings.AllowNewPosts)
+			require.Equal(t, tc.want, stages[i].Settings.Sidebar)
+		})
+	}
+	var sidebar json.RawMessage
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, subspace).Scan(&sidebar))
+	require.JSONEq(t, sharedSidebar, string(sidebar))
+}
+
+func TestCoreStageUpdatesKeepOmittedFields(t *testing.T) {
+	t.Parallel()
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	const save = `mutation($owner:UUID!,$input:StageInput!){upsertStage(owner:$owner,input:$input){id}}`
+	update := func(input map[string]any) []string {
+		var result json.RawMessage
+		return f.call(t, f.admin, save, map[string]any{"owner": f.space, "input": input}, &result)
+	}
+	require.Empty(t, update(map[string]any{"name": "Original tab", "description": "Keep this", "settings": map[string]any{"allow_new_posts": true}}))
+	var id uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT c.id FROM choice c JOIN choice_set s ON s.id=c.choice_set_id
+ WHERE s.owner_entity_id=$1 AND c.value='Original tab'`, f.space).Scan(&id))
+	var renameErrors, sidebarErrors []string
+	var edits sync.WaitGroup
+	edits.Go(func() { renameErrors = update(map[string]any{"id": id, "name": "Renamed tab"}) })
+	edits.Go(func() {
+		sidebarErrors = update(map[string]any{"id": id, "settings": map[string]any{"sidebar": []string{"about"}}})
+	})
+	edits.Wait()
+	require.Empty(t, renameErrors)
+	require.Empty(t, sidebarErrors)
+	var name, description string
+	var settings json.RawMessage
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT value,description,settings FROM choice WHERE id=$1`, id).Scan(&name, &description, &settings))
+	require.Equal(t, "Renamed tab", name)
+	require.Equal(t, "Keep this", description)
+	require.JSONEq(t, `{"allow_new_posts":true,"sidebar":["about"]}`, string(settings))
+	require.Empty(t, update(map[string]any{"id": id, "settings": map[string]any{"allow_new_posts": nil}}))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings FROM choice WHERE id=$1`, id).Scan(&settings))
+	require.JSONEq(t, `{"sidebar":["about"]}`, string(settings))
+	require.Empty(t, update(map[string]any{"id": id, "description": ""}))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT description FROM choice WHERE id=$1`, id).Scan(&description))
+	require.Empty(t, description)
+	require.Equal(t, []string{"VALIDATION"}, update(map[string]any{"settings": map[string]any{"sidebar": []string{"about"}}}))
+}
+
+func TestCoreSubspaceStageUpdatesClearSharedSidebar(t *testing.T) {
+	t.Parallel()
+	f := newDocumentFixture(t)
+	var child uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,'sidebar-clear','Sidebar clear',
+ '{"allow_callouts":true,"parent_rights_policy":"closed","visibility":"active"}',NULL,$2)`, f.space, f.admin).Scan(&child))
+	f.space = child
+	stage := postControlsStage(t, f)
+	const save = `mutation($owner:UUID!,$input:StageInput!){upsertStage(owner:$owner,input:$input){id}}`
+	update := func(settings map[string]any) {
+		t.Helper()
+		var result json.RawMessage
+		require.Empty(t, f.call(t, f.admin, save, map[string]any{
+			"owner": child, "input": map[string]any{"id": stage, "settings": settings},
+		}, &result))
+	}
+	update(map[string]any{"sidebar": []string{"about"}})
+	update(map[string]any{"allow_new_posts": true})
+	var sidebar json.RawMessage
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child).Scan(&sidebar))
+	require.JSONEq(t, `["about"]`, string(sidebar))
+	update(map[string]any{"sidebar": nil})
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child).Scan(&sidebar))
+	require.Nil(t, sidebar)
+}
+
 func TestCoreStageWritesUseDeclaredOwnerPolicy(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -719,7 +1031,39 @@ JOIN attribute_type a ON a.id=s.attribute_type_id WHERE s.owner_entity_id=$1 AND
 	})
 }
 
+func TestTaskCardServesItsFullPrivilegeSetOverHTTP(t *testing.T) {
+	t.Parallel()
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	board, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("task_board", "Board", map[string]any{}, nil))
+	require.Empty(t, codes)
+	var task uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,stage_id)
+SELECT create_entity_with_profile('post',$1,NULL,'Task',NULL,NULL,$2),'task',c.id
+FROM choice c JOIN choice_set s ON s.id=c.choice_set_id
+WHERE s.owner_entity_id=$1 ORDER BY c.sort_order LIMIT 1 RETURNING id`, board, f.member).Scan(&task))
+	type taskCard struct {
+		ID  uuid.UUID
+		Can struct{ Privileges []string }
+	}
+	var nested struct {
+		Node struct{ Content struct{ Tasks []taskCard } }
+	}
+	const query = `query($id:UUID!){node(id:$id){... on Post{content{... on TaskBoardContent{tasks{id can{privileges}}}}}}}`
+	require.Empty(t, f.call(t, f.member, query, map[string]any{"id": board}, &nested))
+	require.Len(t, nested.Node.Content.Tasks, 1)
+	var direct struct{ Node taskCard }
+	const directQuery = `query($id:UUID!){node(id:$id){... on Post{id can{privileges}}}}`
+	require.Empty(t, f.call(t, f.member, directQuery, map[string]any{"id": task}, &direct))
+	require.Subset(t, direct.Node.Can.Privileges, []string{"READ", "UPDATE", "DELETE"})
+	child := nested.Node.Content.Tasks[0]
+	require.Equal(t, task, child.ID)
+	require.ElementsMatch(t, direct.Node.Can.Privileges, child.Can.Privileges)
+}
+
 func TestCorePostPageBatchesTaskBoards(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	postControlsStage(t, f)
@@ -1018,6 +1362,7 @@ func (f *documentFixture) tracePostMutation(t *testing.T, query string, values m
 }
 
 func TestSpaceStageFeedReadsOnlyTheSelectedPostFieldsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t, postPageTracer{})
 	const document = `query($space:UUID!,$phase:Boolean!){
 	  spacePosts(space:$space,order:MANUAL,first:100){
@@ -1087,6 +1432,7 @@ func TestSpaceStageFeedReadsOnlyTheSelectedPostFieldsOverHTTP(t *testing.T) {
 }
 
 func TestSpaceStageFeedDoesNotExposeMetaOnlyDraft(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	const stored = "Fixture description for a READ_META-only draft"
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
@@ -1138,6 +1484,7 @@ func TestSpaceStageFeedDoesNotExposeMetaOnlyDraft(t *testing.T) {
 }
 
 func TestCorePostFaceReadsEveryKindInOnePass(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	pool := testkit.RegistryDatabase(t)
 	_, err := pool.Exec(t.Context(), `INSERT INTO attribute_type(namespace,name,kind,link_behavior,allowed_entity_types,governs)
@@ -1291,7 +1638,31 @@ SELECT $1,id,'[]',$2 FROM attribute_type WHERE namespace='core' AND name='form_a
 	}
 }
 
+func assertContributorCardWebsites(t *testing.T, f *documentFixture, org uuid.UUID, readWebsite func() *string) {
+	t.Helper()
+	for _, website := range []struct{ raw, trimmed string }{
+		{"  HTTPS://example.test/contributor  ", "HTTPS://example.test/contributor"},
+		{"www.example.test", ""},
+		{"javascript:void(0)", ""},
+	} {
+		_, err := f.pool.Exec(t.Context(), `UPDATE organization SET website=$2 WHERE id=$1`, org, website.raw)
+		require.NoError(t, err)
+		card := readWebsite()
+		if website.trimmed == "" {
+			require.Nil(t, card)
+		} else {
+			require.Equal(t, &website.trimmed, card)
+		}
+		var raw struct{ Node struct{ Website string } }
+		require.Empty(t, f.call(t, f.member, `query($id:UUID!){node(id:$id){... on Organization{website}}}`, map[string]any{"id": org}, &raw))
+		require.Equal(t, website.raw, raw.Node.Website)
+	}
+	_, err := f.pool.Exec(t.Context(), `UPDATE organization SET website='https://example.test/contributor' WHERE id=$1`, org)
+	require.NoError(t, err)
+}
+
 func TestContributorsContentOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	var host, post, org, vc uuid.UUID
@@ -1341,6 +1712,7 @@ ON CONFLICT DO NOTHING`, []any{f.member, org, vc, host, f.outsider}},
 			Typename  string `json:"__typename"`
 			About     struct{ DisplayName string }
 		}
+		SelectedIDs         []uuid.UUID
 		ContributorDetails  []contributorDetail
 		OrganizationDetails []contributorDetail
 		UserDetails         []contributorDetail
@@ -1375,6 +1747,11 @@ ON CONFLICT DO NOTHING`, []any{f.member, org, vc, host, f.outsider}},
 	require.Equal(t, 2, *auto.ContributorDetails[0].Actor.AssociateCount, "the creator and the added associate")
 	require.NotNil(t, auto.ContributorDetails[0].Actor.Website)
 	require.Equal(t, "https://example.test/contributor", *auto.ContributorDetails[0].Actor.Website)
+	assertContributorCardWebsites(t, f, org, func() *string {
+		card, _ := read(f.member, post, `content{... on ContributorsContent{contributorDetails(actorType:"organization"){actor{... on Organization{website}}}}}`)
+		require.Len(t, card.ContributorDetails, 1)
+		return card.ContributorDetails[0].Actor.Website
+	})
 	for i, entry := range auto.ContributorDetails {
 		require.Equal(t, auto.Contributors[i].ID, entry.Actor.ID)
 		switch entry.Actor.ID {
@@ -1486,6 +1863,16 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 	require.Len(t, custom.Contributors, 1)
 	require.Equal(t, vc, custom.Contributors[0].ID)
 	require.Equal(t, []count{{"user", 0}, {"organization", 0}, {"virtual_contributor", 1}}, custom.Counts)
+	const selection = `content{... on ContributorsContent{selectedIds}}`
+	editor, _ := read(f.admin, post, selection)
+	require.ElementsMatch(t, []uuid.UUID{vc, f.outsider}, editor.SelectedIDs, "the former member remains in the editable selection")
+	viewer, _ := read(f.member, post, selection)
+	require.Nil(t, viewer.SelectedIDs)
+	var removed json.RawMessage
+	require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!,$targets:[UUID!]!){setReferences(owner:$id,role:"item",targets:$targets){id}}`,
+		map[string]any{"id": post, "targets": []uuid.UUID{vc}}, &removed))
+	editor, _ = read(f.admin, post, selection)
+	require.Equal(t, []uuid.UUID{vc}, editor.SelectedIDs)
 	_, err = f.pool.Exec(t.Context(), `UPDATE post SET settings=jsonb_set(settings,'{types}','["user"]') WHERE id=$1`, post)
 	require.NoError(t, err)
 	deselected, _ := read(f.member, post, selected)
@@ -1542,6 +1929,7 @@ SELECT create_entity_with_profile('post',t.id,'hostless-collection','Hostless co
 }
 
 func TestCorePostFactoryCopiesTheAuthorizedTemplateBody(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -1588,6 +1976,7 @@ WHERE l.owner_entity_id=$1`, post, source).Scan(&file, &uri, &owned))
 }
 
 func TestCorePostActorReferencesUseTargetVerdicts(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	pool := testkit.RegistryDatabase(t)
 	f := documentFixtureWithPool(t, pool, false, postPageTracer{})
@@ -1754,6 +2143,7 @@ tasks{id author{id about{displayName}}}
 }
 
 func TestCorePostContentUsesTheDocumentFieldTier(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	pool := testkit.RegistryDatabase(t)
 	_, err := pool.Exec(t.Context(), `UPDATE entity_type_config SET read_field_privileges=read_field_privileges ||
@@ -1789,6 +2179,7 @@ ARRAY[ROW('draftExpiresAt','UPDATE')::authz_read_field_privilege] WHERE entity_t
 }
 
 func TestCorePostWritesOwnDocumentSlotsOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -1868,28 +2259,25 @@ func TestCorePostWritesOwnDocumentSlotsOverHTTP(t *testing.T) {
 	var exists bool
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM file WHERE id=$1)`, file).Scan(&exists))
 	require.True(t, exists)
-}
-
-func TestCorePostCreatesBlankDocumentFromBlueprint(t *testing.T) {
-	unsetDocumentOpen(t)
-	f := newDocumentFixture(t)
-	postControlsStage(t, f)
-	blueprint := postControlsBlueprint("document", "Post with a new whiteboard", map[string]any{}, nil)
-	blueprint["nodes"] = append(blueprint["nodes"].([]any), map[string]any{
-		"key": "whiteboard", "parent": "post", "type": "document",
-		"profile": map[string]any{"display_name": "Whiteboard"}, "attributes": []any{},
-		"data": map[string]any{"doc_type": "excalidraw", "engine": "yjs", "role": "content", "has_content": false},
+	t.Run("a blueprint creates a blank document", func(t *testing.T) {
+		blueprint := postControlsBlueprint("document", "Post with a new whiteboard", map[string]any{}, nil)
+		blueprint["nodes"] = append(blueprint["nodes"].([]any), map[string]any{
+			"key": "whiteboard", "parent": "post", "type": "document",
+			"profile": map[string]any{"display_name": "Whiteboard"}, "attributes": []any{},
+			"data": map[string]any{"doc_type": "excalidraw", "engine": "yjs", "role": "content", "has_content": false},
+		})
+		post, codes := postControlsCreate(t, f, f.admin, f.space, blueprint)
+		require.Empty(t, codes)
+		var kind, role string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT d.doc_type,d.role FROM document d JOIN entity e USING(id)
+	WHERE e.parent_id=$1`, post).Scan(&kind, &role))
+		require.Equal(t, "excalidraw", kind)
+		require.Equal(t, "content", role)
 	})
-	post, codes := postControlsCreate(t, f, f.admin, f.space, blueprint)
-	require.Empty(t, codes)
-	var kind, role string
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT d.doc_type,d.role FROM document d JOIN entity e USING(id)
-WHERE e.parent_id=$1`, post).Scan(&kind, &role))
-	require.Equal(t, "excalidraw", kind)
-	require.Equal(t, "content", role)
 }
 
 func TestCorePostDocumentMoveAndDeleteOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	officeFlag(t, f)
@@ -1942,6 +2330,7 @@ func TestCorePostDocumentMoveAndDeleteOverHTTP(t *testing.T) {
 }
 
 func TestCorePostCopiesOfficeDocumentSlotsOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	postControlsStage(t, f)
@@ -2050,6 +2439,7 @@ WHERE e.parent_id=$1 AND d.role::text=$2`, copiedPost, role).Scan(&copied))
 }
 
 func TestCoreSpaceTemplateAppliesOfficePost(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	postControlsStage(t, f)
@@ -2111,6 +2501,7 @@ WHERE e.parent_id=$1 AND p.origin_template_id=$2 AND p.content_kind='text'`, f.s
 // as the new response's content document in createPost (a draft is adopted within its own space). A PDF has no blank to create into (collabora.document.service.ts:731-750), so a response
 // whose document node carries no content is refused and leaves nothing.
 func TestCorePDFDocumentResponseImportsThroughADraft(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -2187,6 +2578,7 @@ func TestCorePDFDocumentResponseImportsThroughADraft(t *testing.T) {
 // account (CUSTOM, reference order), each CUSTOM space under the reader's READ, hasHiddenSpaces naming only in-account spaces the
 // reader may not READ (legacy space.collection.service.ts:118-251).
 func TestSpacesContentOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	var host, alpha, beta, other, post, closed uuid.UUID
@@ -2217,6 +2609,7 @@ SELECT create_entity_with_profile('post',$1,'c-'||left(gen_random_uuid()::text,8
 	type content struct {
 		Settings        json.RawMessage
 		HasHiddenSpaces bool
+		SelectedIDs     []uuid.UUID
 		Spaces          []struct {
 			ID     uuid.UUID
 			Pinned bool
@@ -2264,6 +2657,11 @@ SELECT create_entity_with_profile('post',$1,'c-'||left(gen_random_uuid()::text,8
 	_, err = f.pool.Exec(t.Context(), `INSERT INTO entity_reference(owner_entity_id,target_entity_id,role,sort_order)
 VALUES($1,$2,'item',0),($1,$3,'item',1),($1,$4,'item',2),($1,$5,'item',3)`, post, other, f.space, alpha, beta)
 	require.NoError(t, err)
+	const selection = `content{... on SpacesContent{selectedIds}}`
+	editor, _ := read(f.admin, post, selection)
+	require.Equal(t, []uuid.UUID{other, f.space, alpha, beta}, editor.SelectedIDs, "the unavailable out-of-account target is editable")
+	viewer, _ := read(f.outsider, post, selection)
+	require.Nil(t, viewer.SelectedIDs)
 	for _, reader := range []struct {
 		name   string
 		actor  uuid.UUID
@@ -2340,6 +2738,7 @@ VALUES($1,$2,'item',0),($1,$3,'item',1),($1,$4,'item',2),($1,$5,'item',3)`, post
 // The continuation page's +2 are a spaces post's face read and the
 // viewer's open requests, both only for a page whose spaces post lists spaces it does not hold.
 func TestSpacesContentAddsNoSendsWithoutASpacesPost(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO post(id,content_kind)
@@ -2381,6 +2780,7 @@ SELECT create_entity_with_profile('post',$1,'w-'||g,'Post '||g,p_created_by=>$2)
 // selected targets with its own rows (budgets.tsv subtree Q15), so no face read by id follows it. A selected
 // membership status adds only the operation's one open-requests read, the one the page's own space rows use.
 func TestSpacesContentContinuationAddsNoSends(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	children := make([]uuid.UUID, 2)
@@ -2497,6 +2897,7 @@ VALUES($1,$2,'item',0),($1,$3,'item',1)`, post, children[1], children[0])
 // one in the platform's; updatePost(tags:) replaces that one set, as legacy replaces the tagset's tags
 // (tagset.service.ts:115-124), keeping the post's other vocabularies; a member without UPDATE changes nothing.
 func TestCorePostTagsEditReplacesEveryVocabulary(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	stage := postControlsStage(t, f)
@@ -2561,6 +2962,7 @@ func TestCorePostTagsEditReplacesEveryVocabulary(t *testing.T) {
 }
 
 func TestResolvedSpacePageMatchesDirectNodeOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
 	var handle string
@@ -2596,6 +2998,7 @@ func TestResolvedSpacePageMatchesDirectNodeOverHTTP(t *testing.T) {
 }
 
 func TestCoreSetPostPublisherOverHTTP(t *testing.T) {
+	// Serial: asserts a latency budget.
 	f := newFileFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
@@ -2727,4 +3130,74 @@ VALUES($1,platform_id(),'content-full-access'),($2,platform_id(),'resource-admin
 		samples = append(samples, testkit.BudgetSample{SQLQueries: answer.Extensions.SQLQueries, SQLControls: answer.Extensions.SQLControls, Elapsed: time.Since(start)})
 	}
 	testkit.AssertBudget(t, operation, "publisher correction", samples)
+}
+
+func TestFormPresentationLengthLimitsOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	questions := []any{map[string]any{"id": uuid.New(), "prompt": "Why?", "type": "short_text"}}
+	const name = "Form presentation limit"
+	call := func(query string, in map[string]any) fileAnswer {
+		t.Helper()
+		var result fileAnswer
+		response := f.graphql(t, t.Context(), f.admin, query, in)
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		return result
+	}
+	create := func(title, description string) fileAnswer {
+		t.Helper()
+		blueprint := postControlsBlueprint("form", name, map[string]any{
+			"response_defaults": map[string]any{"title": title, "description": description, "questions": questions},
+			"response_policy":   map[string]any{"read": "all"},
+		}, nil)
+		return call(postControlsCreateMutation, map[string]any{"in": map[string]any{"parent": f.space, "blueprint": blueprint}})
+	}
+	title, description := strings.Repeat("é", 512), strings.Repeat("é", 2048)
+	over := []struct{ title, description, guidance string }{
+		{title + "x", description, "title may have at most 512 characters"},
+		{title, description + "x", "description may have at most 2048 characters"},
+	}
+	refused := func(answer fileAnswer, guidance string) {
+		t.Helper()
+		require.Equal(t, []string{"VALIDATION"}, answer.codes())
+		require.Contains(t, answer.Errors[0].Message, guidance)
+	}
+	for _, values := range over {
+		refused(create(values.title, values.description), values.guidance)
+	}
+	var count int
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM profile WHERE display_name=$1`, name).Scan(&count))
+	require.Zero(t, count)
+	created := create(title, description)
+	require.Empty(t, created.Errors)
+	var data struct {
+		CreatePost struct{ Node struct{ ID uuid.UUID } }
+	}
+	require.NoError(t, json.Unmarshal(created.Data, &data))
+	form := data.CreatePost.Node.ID
+
+	const edit = `mutation($id:UUID!,$defaults:JSON,$about:UpdateAboutInput){updatePost(id:$id,responseDefaults:$defaults,about:$about){node{id}}}`
+	update := func(title, description, name string) fileAnswer {
+		t.Helper()
+		return call(edit, map[string]any{"id": form, "about": map[string]any{"displayName": name},
+			"defaults": map[string]any{"title": title, "description": description, "questions": questions}})
+	}
+	require.Empty(t, update(title, description, "Edited form").Errors)
+	for _, values := range over {
+		refused(update(values.title, values.description, "Refused form"), values.guidance)
+	}
+	var storedTitle, storedDescription, storedName string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT p.response_defaults->>'title',p.response_defaults->>'description',profile.display_name
+ FROM post p JOIN profile ON profile.entity_id=p.id WHERE p.id=$1`, form).
+		Scan(&storedTitle, &storedDescription, &storedName))
+	require.Equal(t, "Edited form", storedName)
+	require.Equal(t, title, storedTitle)
+	require.Equal(t, description, storedDescription)
+
+	_, err := f.pool.Exec(t.Context(), `UPDATE post SET response_defaults=jsonb_set(response_defaults,'{title}',to_jsonb($2::text)) WHERE id=$1`, form, title+"x")
+	require.NoError(t, err)
+	require.Empty(t, f.call(t, f.admin, edit, map[string]any{"id": form, "about": map[string]any{"displayName": "Edited legacy form"}}, &map[string]any{}))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT response_defaults->>'title' FROM post WHERE id=$1`, form).Scan(&storedTitle))
+	require.Equal(t, title+"x", storedTitle)
 }

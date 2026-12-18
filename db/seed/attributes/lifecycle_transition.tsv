@@ -28,6 +28,7 @@ identity_binding	unconfirmed	delete	deleted		read
 membership_request:application	approving	APPROVED	approved	GRANT	privilege	
 membership_request:application	approving	REJECT	rejected	UPDATE	privilege	
 membership_request:application	new	APPROVE	approving	GRANT	privilege	
+membership_request:application	new	CANCEL	cancelled	DELETE	privilege	
 membership_request:application	new	REJECT	rejected	UPDATE	privilege	
 membership_request:application	rejected	ARCHIVE	archived	UPDATE	privilege	
 membership_request:application	rejected	REOPEN	new	UPDATE	privilege	
@@ -35,7 +36,7 @@ membership_request:invitation	accepting	ACCEPTED	accepted	ROLESET_ENTRY_ROLE_INV
 membership_request:invitation	accepting	CANCEL	cancelled	DELETE	privilege	
 membership_request:invitation	invited	ACCEPT	accepting	ROLESET_ENTRY_ROLE_INVITE_ACCEPT	privilege	
 membership_request:invitation	invited	CANCEL	cancelled	DELETE	privilege	
-membership_request:invitation	invited	REJECT	rejected	UPDATE	privilege	
+membership_request:invitation	invited	REJECT	rejected	ROLESET_ENTRY_ROLE_INVITE_ACCEPT	privilege	
 membership_request:invitation	rejected	ARCHIVE	archived	UPDATE	privilege	
 membership_request:offer	open	CANCEL	cancelled	DELETE	privilege	
 membership_request:platform_invitation	invited	CANCEL	cancelled	DELETE	privilege	

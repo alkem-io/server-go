@@ -106,6 +106,26 @@ func (q *Queries) DirectCandidates(ctx context.Context, arg DirectCandidatesPara
 	return items, nil
 }
 
+const OffererCanInvite = `-- name: OffererCanInvite :one
+SELECT EXISTS(
+  SELECT FROM public.authz_holders(ARRAY[$1::uuid],
+         ARRAY['INVITE']::public.authz_privilege[],ARRAY['held']::public.authz_subject_match[],ARRAY[$2::uuid])
+)::boolean AS can_invite
+`
+
+type OffererCanInviteParams struct {
+	Resource uuid.UUID
+	Offerer  uuid.UUID
+}
+
+// The offer's standing on an organization: the offering actor still holds INVITE on it (legacy role.set.service.ts:2582-2643).
+func (q *Queries) OffererCanInvite(ctx context.Context, arg OffererCanInviteParams) (bool, error) {
+	row := q.db.QueryRow(ctx, OffererCanInvite, arg.Resource, arg.Offerer)
+	var can_invite bool
+	err := row.Scan(&can_invite)
+	return can_invite, err
+}
+
 const RevokeEntryDependents = `-- name: RevokeEntryDependents :many
 WITH dependents AS MATERIALIZED (
  SELECT (k.demand).role AS role FROM authz_credential_role_selection(ARRAY(
@@ -121,7 +141,7 @@ WHERE r.id=$1::uuid
   AND h.role::public.authz_relation=$2::text::public.authz_relation)
  AND c.actor_id=$3::uuid AND c.resource_id=subtree.id AND below.entity_type=r.entity_type
  AND (subtree.depth>0 OR c.role::public.authz_relation IN (SELECT role::public.authz_relation FROM dependents))
-RETURNING c.id
+RETURNING c.id,c.actor_id,c.resource_id,c.resource_type::text AS resource_type,c.role::text AS role
 `
 
 type RevokeEntryDependentsParams struct {
@@ -130,22 +150,36 @@ type RevokeEntryDependentsParams struct {
 	Actor    uuid.UUID
 }
 
+type RevokeEntryDependentsRow struct {
+	ID           uuid.UUID
+	ActorID      uuid.UUID
+	ResourceID   uuid.UUID
+	ResourceType string
+	Role         string
+}
+
 // Was trg_credential_entry_removal: once the target no longer holds an entry role (the resource
 // type's revoke_dependents_roles) on the resource, its credentials on the same-type resources below go, and on the
 // resource the roles that require that entry role. The deleted ids are the intent's receipt and audit.
-func (q *Queries) RevokeEntryDependents(ctx context.Context, arg RevokeEntryDependentsParams) ([]uuid.UUID, error) {
+func (q *Queries) RevokeEntryDependents(ctx context.Context, arg RevokeEntryDependentsParams) ([]RevokeEntryDependentsRow, error) {
 	rows, err := q.db.Query(ctx, RevokeEntryDependents, arg.Resource, arg.Role, arg.Actor)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []RevokeEntryDependentsRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i RevokeEntryDependentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ActorID,
+			&i.ResourceID,
+			&i.ResourceType,
+			&i.Role,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -154,7 +188,7 @@ func (q *Queries) RevokeEntryDependents(ctx context.Context, arg RevokeEntryDepe
 }
 
 const RoleChangeActorFacts = `-- name: RoleChangeActorFacts :many
-SELECT e.id, e.entity_type::text AS actor_type, p.display_name, e.handle
+SELECT e.id, e.entity_type::text AS actor_type, p.display_name::text AS display_name, e.handle
 FROM entity e JOIN profile p ON p.entity_id=e.id
 WHERE e.id=ANY($1::uuid[])
 `
@@ -331,7 +365,8 @@ SELECT r.entity_type::text AS resource_type, t.entity_type::text AS target_type,
  COALESCE(rc.direct_grant_existing_role::text,'')::text AS shortcut,
  COALESCE(rc.membership_entry_role::text,'')::text AS entry_role,
  ARRAY(SELECT a.id FROM entity a WHERE a.parent_id=r.id AND a.entity_type='account' AND r.entity_type='organization')::uuid[] AS accounts,
- (CASE WHEN r.entity_type='platform' THEN tc.options->'account_plan_by_platform_role' END)::jsonb AS account_plans
+ (CASE WHEN r.entity_type='platform' THEN tc.options->'account_plan_by_platform_role' END)::jsonb AS account_plans,
+ r.parent_id::uuid AS parent_id
 FROM entity r JOIN entity_type_config rc ON rc.entity_type=r.entity_type
 CROSS JOIN entity t JOIN entity_type_config tc ON tc.entity_type=t.entity_type
 WHERE r.id=$1::uuid AND t.id=$2::uuid
@@ -350,6 +385,7 @@ type RoleChangeSubjectRow struct {
 	EntryRole    string
 	Accounts     []uuid.UUID
 	AccountPlans []byte
+	ParentID     uuid.UUID
 }
 
 func (q *Queries) RoleChangeSubject(ctx context.Context, arg RoleChangeSubjectParams) (RoleChangeSubjectRow, error) {
@@ -363,6 +399,7 @@ func (q *Queries) RoleChangeSubject(ctx context.Context, arg RoleChangeSubjectPa
 		&i.EntryRole,
 		&i.Accounts,
 		&i.AccountPlans,
+		&i.ParentID,
 	)
 	return i, err
 }

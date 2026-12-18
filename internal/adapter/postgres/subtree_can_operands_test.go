@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 // same facts for a post listed under its space. The witness reads the statement through the store. PostCan.comment's seeded rule is Post-context and no listed row is
 // a post, so its operand is witnessed by a test-only Space-context rule (comments, CREATE_MESSAGE).
 func TestReadSubtreePageCanOperandsAndTemplateCapture(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	owner := testkit.RegistryDatabase(t)
 	tx, err := owner.Begin(ctx)
@@ -205,6 +207,7 @@ func TestReadSubtreePageCanOperandsAndTemplateCapture(t *testing.T) {
 // The statement is the shipped text sqlc generated; the padding rows are planted with triggers off in this
 // test's own database.
 func TestReadSubtreePageGenericPlanReadsEntitiesByKey(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	owner := testkit.RegistryDatabase(t)
 	tx, err := owner.Begin(ctx)
@@ -234,9 +237,20 @@ func TestReadSubtreePageGenericPlanReadsEntitiesByKey(t *testing.T) {
 	require.Len(t, results, 2)
 	plan := results[1].Rows
 	require.Greater(t, len(plan), 100, "the whole statement's plan")
+	var text strings.Builder
 	for _, line := range plan {
 		require.NotRegexp(t, `Seq Scan on (entity|credential|entity_reference)\b`, string(line[0]), "a row read by its key is an index probe")
+		text.Write(line[0])
+		text.WriteByte('\n')
 	}
+	_, participation, found := strings.Cut(text.String(), "  CTE participation\n")
+	require.True(t, found, "the shared plan contains the recent participation read")
+	participation, _, _ = strings.Cut(participation, "\n  CTE ")
+	recent := regexp.MustCompile(`CASE WHEN (\$[0-9]+)::boolean THEN '-infinity'`).FindStringSubmatch(sqlc.ReadSubtreePage)
+	require.Len(t, recent, 2, "the participation date bound identifies the recent parameter")
+	_, underFilter, found := strings.Cut(participation, "One-Time Filter: "+recent[1]+"\n")
+	require.True(t, found, "participation is gated by the recent parameter")
+	require.Regexp(t, `Scan (?:using \S+ )?on activity_default\b`, underFilter, "the gate precedes the default partition scan")
 }
 
 // A page space's activity score counts its events over the platform policy's 7-day window, and reads only the
@@ -245,6 +259,7 @@ func TestReadSubtreePageGenericPlanReadsEntitiesByKey(t *testing.T) {
 // generic plan the core serves, the policy row's window prunes the partitions while executing: an old month stays
 // unread in the statement's own transaction counters, the window's month is read, and the score counts its events.
 func TestReadSubtreePageActivityScoreReadsOnlyTheWindowPartitions(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	owner := testkit.RegistryDatabase(t)
 	tx, err := owner.Begin(ctx)

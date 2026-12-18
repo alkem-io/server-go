@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gabriel-vasile/mimetype"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/alkem-io/server-go/cmd/importer/receipt"
@@ -188,15 +189,22 @@ func (s *importStorage) migrateObject(ctx context.Context, source legacySource, 
 		return false, err
 	}
 	defer func() { _ = stage.Discard() }()
+	// Match the upload MIME probe. Only the bytes that reach the committed stage count, including after a replica retry.
+	var prefix [3072]byte
+	var prefixSize int
 	// A zstd-magic object read raw restarts in a fresh stage (decodeLegacy's reset).
 	reset := func() error {
 		if err := stage.Discard(); err != nil {
 			return err
 		}
 		stage, err = s.stager.Stage(ctx)
+		prefixSize = 0
 		return err
 	}
-	write := writerFunc(func(p []byte) (int, error) { return stage.Write(p) })
+	write := writerFunc(func(p []byte) (int, error) {
+		prefixSize += copy(prefix[prefixSize:], p)
+		return stage.Write(p)
+	})
 	fetch := func() (io.ReadCloser, error) { return source.fetch(ctx, name) }
 	matches = true
 	if source.volume {
@@ -210,6 +218,10 @@ func (s *importStorage) migrateObject(ctx context.Context, source legacySource, 
 	blob, err := s.store(ctx, stage)
 	if err != nil {
 		return false, err
+	}
+	if !blob.svg && mimetype.Detect(prefix[:prefixSize]).Is(svgMIME) {
+		blob.svg = true
+		s.blobs[blob.Hash] = blob
 	}
 	s.legacy[name] = blob.Hash
 	return matches, nil

@@ -24,11 +24,17 @@ func (q *Queries) LoadFileProcessingPolicy(ctx context.Context) ([]byte, error) 
 }
 
 const LoadMetaDefinitions = `-- name: LoadMetaDefinitions :many
+WITH owner_tiers AS MATERIALIZED (
+ SELECT c.entity_type,p.field::text AS field,p.privilege::text AS privilege
+ FROM entity_type_config c CROSS JOIN unnest(c.read_field_privileges) p
+ WHERE p.field::text LIKE 'core.%'
+)
 SELECT c.entity_type::text AS entity_type,(t.namespace||'.'||t.name)::text AS key,t.kind::text AS kind,
- COALESCE(t.read_privilege::text,'READ')::text AS tier,t.value_schema,
+ COALESCE(l.privilege,t.read_privilege::text,'READ')::text AS tier,t.value_schema,
  t.id AS attribute_id,t.namespace,t.name,COALESCE(t.options->>'mode','')::text AS mode
 FROM entity_type_config c JOIN attribute_type t ON t.kind IN ('section','choice_set','link_role')
  AND (cardinality(t.allowed_entity_types)=0 OR c.entity_type=ANY(t.allowed_entity_types)) AND (t.kind<>'link_role' OR (t.link_behavior).user_visible)
+LEFT JOIN owner_tiers l ON l.entity_type=c.entity_type AND l.field=t.namespace||'.'||t.name
 UNION ALL
 SELECT c.entity_type::text,l.path,'profile',COALESCE(d.privilege,
  CASE WHEN l.fields[cardinality(l.fields)]=ANY(c.read_meta_fields::text[]) THEN 'READ_META' ELSE 'READ' END)::text,NULL::jsonb,'00000000-0000-0000-0000-000000000000'::uuid,''::text,''::text,''::text
@@ -74,7 +80,7 @@ type LoadMetaDefinitionsRow struct {
 }
 
 // Profile keys come from storage. Field aliases below carry the existing read policy onto those keys.
-// Every applicable extension has its declared tier, defaulting to READ.
+// An owner type can override an extension's tier without changing it for other owners. Extension keys are core.* names.
 func (q *Queries) LoadMetaDefinitions(ctx context.Context, profileSlots []string) ([]LoadMetaDefinitionsRow, error) {
 	rows, err := q.db.Query(ctx, LoadMetaDefinitions, profileSlots)
 	if err != nil {
@@ -242,11 +248,12 @@ const LoadRegistryTypeOptions = `-- name: LoadRegistryTypeOptions :many
 SELECT entity_type,is_actor,options,admin_list_privilege,
  (CASE WHEN entity_type::text=ANY($1::text[]) THEN read_meta_fields END)::text[] AS read_meta_fields,
  ''::text AS field,''::text AS privilege,
- ((options#>'{messaging,matrix_space}'='true'::jsonb) IS TRUE)::boolean AS matrix_space
-FROM entity_type_config
+ ((options#>'{messaging,matrix_space}'='true'::jsonb) IS TRUE)::boolean AS matrix_space,
+ EXISTS(SELECT FROM credential_allowed_role r WHERE r.resource_type=c.entity_type AND r.acts_for)::boolean AS can_lend
+FROM entity_type_config c
 UNION ALL
 SELECT c.entity_type,c.is_actor,NULL,NULL,NULL,r.field::text,r.privilege::text,
- ((c.options#>'{messaging,matrix_space}'='true'::jsonb) IS TRUE)::boolean
+ ((c.options#>'{messaging,matrix_space}'='true'::jsonb) IS TRUE)::boolean,false
 FROM entity_type_config c CROSS JOIN unnest(c.read_field_privileges) r(field,privilege)
 WHERE c.entity_type::text=ANY($1::text[])
  OR (c.options#>'{messaging,matrix_space}'='true'::jsonb AND r.field IN ('displayName','tagline','avatar'))
@@ -261,6 +268,7 @@ type LoadRegistryTypeOptionsRow struct {
 	Field              string
 	Privilege          string
 	MatrixSpace        bool
+	CanLend            bool
 }
 
 func (q *Queries) LoadRegistryTypeOptions(ctx context.Context, fieldPolicyTypes []string) ([]LoadRegistryTypeOptionsRow, error) {
@@ -281,6 +289,7 @@ func (q *Queries) LoadRegistryTypeOptions(ctx context.Context, fieldPolicyTypes 
 			&i.Field,
 			&i.Privilege,
 			&i.MatrixSpace,
+			&i.CanLend,
 		); err != nil {
 			return nil, err
 		}

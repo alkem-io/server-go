@@ -57,19 +57,20 @@ func (s *Store) IdentityCaptureBinding(ctx context.Context, external uuid.UUID) 
 
 func (s *Store) WithIdentityCaptureWrite(ctx context.Context, external uuid.UUID, fn func(context.Context, app.IdentityCaptureTx) error) error {
 	return mapErr(s.source.PlatformWrite(ctx, s.transactionBound, func(ctx context.Context, view *pgscope.View) error {
-		bound := s.BindView(view)
-		row, err := bound.q.IdentityCaptureRead(ctx, external)
-		if err != nil {
-			return err
-		}
-		binding := app.IdentityCaptureBinding{ActorID: row.ActorID, IdentityID: row.ExternalID, State: row.BindingState,
-			EntityType: app.AuthorizationEntityType(row.EntityType), ParkedMode: row.ParkedMode}
-		projection := app.IdentityProjection{ActorID: row.ActorID, IdentityID: row.ExternalID, Email: row.Email,
-			EmailVerified: row.EmailVerified, Terms: row.Terms}
-		if row.PasswordCursor.Valid {
-			projection.PasswordCredentialUpdatedAt = &row.PasswordCursor.Time
-		}
-		return fn(ctx, &identityCaptureTx{store: bound, binding: binding, projection: projection, live: row.EntityType == sqlc.AuthzEntityTypeUser})
+		return s.BindView(view).writeAccessChanges(ctx, func(ctx context.Context, bound *BoundStore) error {
+			row, err := bound.q.IdentityCaptureRead(ctx, external)
+			if err != nil {
+				return err
+			}
+			binding := app.IdentityCaptureBinding{ActorID: row.ActorID, IdentityID: row.ExternalID, State: row.BindingState,
+				EntityType: app.AuthorizationEntityType(row.EntityType), ParkedMode: row.ParkedMode}
+			projection := app.IdentityProjection{ActorID: row.ActorID, IdentityID: row.ExternalID, Email: row.Email,
+				EmailVerified: row.EmailVerified, Terms: row.Terms}
+			if row.PasswordCursor.Valid {
+				projection.PasswordCredentialUpdatedAt = &row.PasswordCursor.Time
+			}
+			return fn(ctx, &identityCaptureTx{store: bound, binding: binding, projection: projection, live: row.EntityType == sqlc.AuthzEntityTypeUser})
+		})
 	}))
 }
 
@@ -220,7 +221,10 @@ func (t *transaction) parkFromProvider(ctx context.Context, id uuid.UUID, state 
 	if err != nil || len(blockers.Groups) > 0 {
 		return len(blockers.Groups) > 0, err
 	}
-	_, err = t.ParkActor(ctx, id, state, app.ParkKept, contributor, &reason)
+	if err := pgscope.SetActorContext(ctx, t.db, app.ActingIdentity{Requester: contributor, Effective: contributor}); err != nil {
+		return false, err
+	}
+	_, err = t.parkActor(ctx, id, state, app.ParkKept, contributor, &reason, false)
 	return false, err
 }
 

@@ -40,6 +40,8 @@ room	document	\N
 platform	ai_server	\N		
 ai_server	ai_persona	\N		
 platform	licensing	\N		
+platform	tombstones	\N		
+tombstones	space	\N		
 innovation_pack	document	\N		
 platform	document	\N		
 knowledge_base	document	\N		
@@ -61,3 +63,7 @@ innovation_pack	tombstone	\N
 forum_category	tombstone	\N		
 messaging	tombstone	\N		
 room	tombstone	\N		
+user	parked_actor	\N		
+organization	parked_actor	\N		
+account	parked_actor	\N		
+parked_actor	tombstone	\N		

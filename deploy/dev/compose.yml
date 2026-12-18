@@ -213,6 +213,7 @@ services:
     ports: ['127.0.0.1:${DEV_COLLAB_PRIVATE_PORT:-4016}:4016']
     environment:
       PORT: '4006'
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}
       HUB_MODE: inmemory
       METADATA_STORE: postgres
       CHECKPOINT_STORE: file-service
@@ -245,6 +246,8 @@ services:
     build:
       context: ../..
       target: file
+    depends_on:
+      nats: { condition: service_healthy }
     extra_hosts: ['host.docker.internal:host-gateway']
     environment:
       DATABASE_URL: postgres://${DEV_DB_USER}:${DEV_DB_PASSWORD}@postgres:5432/alkemio?sslmode=disable
@@ -252,6 +255,7 @@ services:
       FILE_CACHE_RECONCILE_INTERVAL:
       ALKEMIO_CONFIG_PATH: /etc/alkemio.yml
       CORE_INTERNAL_URL: http://host.docker.internal:8443
+      NATS_URL: nats://nats:4222
       FILE_CACHE_DIR: /cache
       FILE_CACHE_BYTES: '1073741824'
       FILE_REPLICA_INTERVAL: 10s
@@ -280,14 +284,12 @@ services:
       TRUST_GATEWAY_PUBLIC_BASE_URL: http://localhost:9000
       TRUST_GATEWAY_TSA_URL: http://cleverbase-refmock:9000/tsr
       # a development-only key sealing the signing sessions' SDK handle at rest
-      SECRETBOX_ACTIVE_VERSION: '1'
-      SECRETBOX_KEYS: '{"1":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="}'
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=}
     # the internal h2c listener (FILE_INTERNAL_ADDRESS :8443) for a host-run core's openDocument and saveServiceAvailable
     ports: ['127.0.0.1:${DEV_FILE_INTERNAL_PORT}:8443']
     tmpfs: ['/cache:uid=65532,gid=65532,mode=0700,size=1g']
-    # Set DEV_FILE_STORAGE_SOURCE to the restored store path to serve imported files; uploads are written to it.
     volumes:
-      - '${DEV_FILE_STORAGE_SOURCE:-storage}:/storage'
+      - storage:/storage
     configs:
       - {source: dev-config, target: /etc/alkemio.yml}
     healthcheck:

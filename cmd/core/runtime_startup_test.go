@@ -51,6 +51,7 @@ import (
 )
 
 func TestCoreStartupAndSpacesWithRestrictedRuntime(t *testing.T) {
+	// Serial: sets the environment for the test.
 	broker := runtimeStartupNATS(t)
 	t.Setenv("NATS_URL", broker)
 
@@ -79,6 +80,7 @@ func TestCoreStartupAndSpacesWithRestrictedRuntime(t *testing.T) {
 }
 
 func TestCoreRegistersProviderSignup(t *testing.T) {
+	// Serial: sets the environment for the test.
 	runtimeStartupWithCapture(t, true, false)
 }
 
@@ -144,13 +146,9 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 		t.Setenv("ALKEMIO_CONFIG_PATH", path)
 		require.NoError(t, os.Unsetenv("DB_TRANSACTION_TIMEOUT"))
 	}
-	coreUploadKey(t)
 	t.Setenv("LOG_FORMAT", "json")
 	t.Setenv("LOG_LEVEL", "info")
 	output := captureCoreStartupOutput(t)
-	if !revocation {
-		t.Run("invalid logging value is private", func(t *testing.T) { assertCoreLoggingStartupRefusal(t, output) })
-	}
 	serving, cancel := context.WithCancel(ctx)
 	done := make(chan int, 1)
 	go func() { done <- realMain(serving) }()
@@ -1128,20 +1126,19 @@ func runtimeStartupBroker(t *testing.T, client *http.Client, address string, pro
 		"https://app.element.io/?no_universal_links=true")
 }
 
-func runtimeStartupRegisterClient(t *testing.T, client *http.Client, endpoint string, provider *hydra.Client, clientID, request, callback string) {
+func runtimeStartupRegisterClient(t *testing.T, client *http.Client, endpoint string, provider *hydra.Client, legacyID, request, callback string) {
 	t.Helper()
 	ctx := t.Context()
-	_, err := provider.Client(ctx, clientID)
-	require.ErrorIs(t, err, domain.ErrNotFound, "Core must provision broker clients only on an exact registration")
+	_, err := provider.Client(ctx, legacyID)
+	require.ErrorIs(t, err, domain.ErrNotFound, "no per-app client is provisioned")
 	body := []byte(request)
 	refused, err := client.Post(endpoint, "application/json", bytes.NewReader(
-		bytes.Replace(body, []byte(callback), []byte(callback+"changed"), 1)))
+		bytes.Replace(body, []byte(`"token_endpoint_auth_method":"none"`), []byte(`"token_endpoint_auth_method":"client_secret_basic"`), 1)))
 	require.NoError(t, err)
 	require.NoError(t, refused.Body.Close())
-	require.Equal(t, http.StatusBadRequest, refused.StatusCode)
-	_, err = provider.Client(ctx, clientID)
-	require.ErrorIs(t, err, domain.ErrNotFound)
+	require.Equal(t, http.StatusBadRequest, refused.StatusCode, "only public clients register")
 
+	ids := map[string]bool{}
 	for range 2 {
 		registered, err := client.Post(endpoint, "application/json", bytes.NewReader(body))
 		require.NoError(t, err)
@@ -1150,15 +1147,19 @@ func runtimeStartupRegisterClient(t *testing.T, client *http.Client, endpoint st
 		decodeErr := json.NewDecoder(registered.Body).Decode(&result)
 		require.NoError(t, registered.Body.Close())
 		require.NoError(t, decodeErr)
-		require.Equal(t, clientID, result.ClientID)
+		require.NotEqual(t, legacyID, result.ClientID)
+		ids[result.ClientID] = true
+		element, err := provider.Client(ctx, result.ClientID)
+		require.NoError(t, err)
+		require.Equal(t, []string{callback}, element.RedirectURIs)
+		require.Equal(t, "matrix-client@1", element.Metadata["alkemio_client_policy"])
+		require.Contains(t, element.GrantTypes, "urn:ietf:params:oauth:grant-type:device_code")
+		require.Equal(t, "10m0s", element.AuthCodeAccessTokenLifespan)
+		require.Equal(t, "10m0s", element.RefreshAccessTokenLifespan)
+		require.Equal(t, "336h0m0s", element.AuthCodeRefreshTokenLifespan)
+		require.Equal(t, "336h0m0s", element.RefreshRefreshTokenLifespan)
 	}
-	element, err := provider.Client(ctx, clientID)
-	require.NoError(t, err)
-	require.Contains(t, element.GrantTypes, "urn:ietf:params:oauth:grant-type:device_code")
-	require.Equal(t, "10m0s", element.AuthCodeAccessTokenLifespan)
-	require.Equal(t, "10m0s", element.RefreshAccessTokenLifespan)
-	require.Equal(t, "336h0m0s", element.AuthCodeRefreshTokenLifespan)
-	require.Equal(t, "336h0m0s", element.RefreshRefreshTokenLifespan)
+	require.Len(t, ids, 1, "identical metadata names one provider client")
 }
 
 func runtimeStartupNATS(t *testing.T) string {

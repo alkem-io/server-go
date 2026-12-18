@@ -9,6 +9,7 @@ import (
 
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/entity"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
@@ -63,8 +64,11 @@ func refusal(sess Session, authenticated *Error) *Error {
 // 500, which the caller logs. Routes that must not disclose existence collapse not-found into forbidden first.
 func WriteError(w http.ResponseWriter, err error) {
 	var me *Error
+	var reference *fileref.UnavailableReference
 	switch {
 	case errors.As(err, &me):
+	case errors.As(err, &reference):
+		me = InvalidParam(reference.Error())
 	case errors.Is(err, domain.ErrForbidden):
 		me = Forbidden("forbidden")
 	case errors.Is(err, domain.ErrNotFound):

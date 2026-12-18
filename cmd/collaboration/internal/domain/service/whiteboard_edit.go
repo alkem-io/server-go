@@ -251,7 +251,7 @@ func (r *Room) editWhiteboard(edit *whiteboardEditCommand) WhiteboardEditResult 
 	if err := edit.requestErr(); err != nil {
 		return WhiteboardEditResult{Outcome: whiteboardContextOutcome(err)}
 	}
-	if r.applyUpdate(edit.delta, updateOrigin{}) != applyOK {
+	if r.applyUpdate(edit.delta, updateOrigin{actor: edit.actor}) != applyOK {
 		return WhiteboardEditResult{Outcome: "resource-exhausted-before-go"}
 	}
 	if r.contributionEnabled() {

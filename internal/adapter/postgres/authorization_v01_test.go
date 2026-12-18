@@ -11,15 +11,17 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
 func TestV01AccessCannotOverrideBoundEffectiveActor(t *testing.T) {
+	t.Parallel()
 	actor, target := uuid.New(), uuid.New()
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor})
 	// No source is available: identity rejection must precede acquisition.
 	repository := &credentialRepo{s: &Store{}}
 	for _, other := range []uuid.UUID{uuid.Nil, uuid.New()} {
-		if _, err := repository.Decide(ctx, other, []uuid.UUID{target}, []string{"READ", "UPDATE"}); !errors.Is(err, app.ErrActorUnbound) {
+		if _, err := repository.Decide(ctx, other, []uuid.UUID{target}, []credential.Privilege{credential.PrivilegeRead(), credential.PrivilegeUpdate()}); !errors.Is(err, app.ErrActorUnbound) {
 			t.Fatalf("decision accepted subject override: %v", err)
 		}
 		if _, err := repository.HasPrivilege(ctx, other, target, "READ"); !errors.Is(err, app.ErrActorUnbound) {
@@ -29,6 +31,7 @@ func TestV01AccessCannotOverrideBoundEffectiveActor(t *testing.T) {
 }
 
 func TestV01IdentityAdmissionCannotRebindExistingScope(t *testing.T) {
+	t.Parallel()
 	requester, candidate := uuid.New(), uuid.New()
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: requester, Effective: requester})
 	cases := []struct {
@@ -53,6 +56,7 @@ func TestV01IdentityAdmissionCannotRebindExistingScope(t *testing.T) {
 }
 
 func TestV01ActingAdmissionKeepsInstallationAndBindingErrors(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		code, detail string
 		forbidden    bool

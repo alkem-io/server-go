@@ -85,7 +85,7 @@ WITH source AS MATERIALIZED (
 SELECT e.id,p.content_kind,p.response_kind,p.settings,p.response_policy,p.response_defaults,p.due_at,
  p.starts_at,p.ends_at,COALESCE(to_char(p.starts_on,'YYYY-MM-DD'),'')::text AS starts_on,
  COALESCE(to_char(p.ends_on,'YYYY-MM-DD'),'')::text AS ends_on,p.timezone,p.roll_up,
- pr.display_name,pr.tagline,pr.description,pr.location,t.captured_at,
+ pr.display_name::text AS display_name,pr.tagline,pr.description,pr.location,t.captured_at,
  COALESCE((comments.value).boolean_value,true)::boolean AS comments_enabled,
  COALESCE((audience.value).string_value,'')::text AS audience,
  EXISTS(SELECT FROM entity de WHERE de.parent_id=e.id AND de.entity_type='document')::boolean AS has_documents
@@ -119,6 +119,7 @@ WITH rows AS (
  UNION ALL
  SELECT l.owner_entity_id,'link',l.role,l.file_id,l.sort_order,l.uri,l.title,l.description,NULL,NULL,NULL,l.id
  FROM link l WHERE l.owner_entity_id=ANY(sqlc.arg(owners)::uuid[])
+  AND l.role<>(SELECT public.link_protocol_role('mxc_avatar')) -- setting the copied avatar creates its own locator
  UNION ALL
  SELECT p.entity_id,'visual',v.file_id,NULL,0,v.slot,v.alt,NULL,NULL,NULL,NULL,NULL
  FROM profile p CROSS JOIN LATERAL (VALUES ('avatar',p.avatar_file_id,p.avatar_alt),('banner',p.banner_file_id,p.banner_alt),

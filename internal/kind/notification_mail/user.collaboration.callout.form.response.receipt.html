@@ -1,0 +1,9 @@
+{{define "form_receipt"}}{{template "email_open" .}}Hi {{.FirstName}},<br><br>
+        We received your response to "<a style="color:#1d384a; text-decoration: none;" href={{.SubjectURL}}>{{.Subject.DisplayName}}</a>" in {{.Scope.DisplayName}} on {{.Date}}.
+        <br><br>
+        {{if eq .ResponseVisibility "members"}}Members of {{.Scope.DisplayName}} can read your response{{else if eq .ResponseVisibility "admins"}}Only the admins of {{.Scope.DisplayName}} can read your response{{else}}This form is set to show responses to their authors{{end}}.
+        <br><br>
+        You can view or withdraw your response at any time.
+        <br><br>
+        <a class="action-button" href="{{.SubjectURL}}">HAVE A LOOK!</a><br><br>
+        {{template "email_footer" .}}{{end}}

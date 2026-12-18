@@ -467,6 +467,7 @@ const (
 	AuthzEdgeNameContentTerminal              AuthzEdgeName = "content_terminal"
 	AuthzEdgeNameLeadSpace                    AuthzEdgeName = "lead_space"
 	AuthzEdgeNameHostedSpace                  AuthzEdgeName = "hosted_space"
+	AuthzEdgeNamePlatformChild                AuthzEdgeName = "platform_child"
 )
 
 func (e *AuthzEdgeName) Scan(src interface{}) error {
@@ -609,6 +610,7 @@ const (
 	AuthzEntityTypeAiServer           AuthzEntityType = "ai_server"
 	AuthzEntityTypeLicensing          AuthzEntityType = "licensing"
 	AuthzEntityTypeAnonymous          AuthzEntityType = "anonymous"
+	AuthzEntityTypeTombstones         AuthzEntityType = "tombstones"
 )
 
 func (e *AuthzEntityType) Scan(src interface{}) error {
@@ -1508,6 +1510,7 @@ const (
 	AuthzReadFieldKeywords                                               AuthzReadField = "keywords"
 	AuthzReadFieldKind                                                   AuthzReadField = "kind"
 	AuthzReadFieldKnowledge                                              AuthzReadField = "knowledge"
+	AuthzReadFieldKnowledgeContentsVisible                               AuthzReadField = "knowledgeContentsVisible"
 	AuthzReadFieldKnowledgeDescription                                   AuthzReadField = "knowledgeDescription"
 	AuthzReadFieldKnowledgeKind                                          AuthzReadField = "knowledgeKind"
 	AuthzReadFieldLastName                                               AuthzReadField = "lastName"
@@ -1639,6 +1642,7 @@ const (
 	AuthzReadFieldDocType                                                AuthzReadField = "docType"
 	AuthzReadFieldContentVersion                                         AuthzReadField = "contentVersion"
 	AuthzReadFieldContentFile                                            AuthzReadField = "contentFile"
+	AuthzReadFieldPreviewSettings                                        AuthzReadField = "previewSettings"
 	AuthzReadFieldPreview                                                AuthzReadField = "preview"
 	AuthzReadFieldVersions                                               AuthzReadField = "versions"
 	AuthzReadFieldUpdatePolicy                                           AuthzReadField = "updatePolicy"
@@ -2225,6 +2229,15 @@ const (
 	AuthzReadFieldWouldJoin                                              AuthzReadField = "wouldJoin"
 	AuthzReadFieldActors                                                 AuthzReadField = "actors"
 	AuthzReadFieldPromote                                                AuthzReadField = "promote"
+	AuthzReadFieldCorelinkRolebsky                                       AuthzReadField = "core.link_role.bsky"
+	AuthzReadFieldCorelinkRolecta                                        AuthzReadField = "core.link_role.cta"
+	AuthzReadFieldCorelinkRolegithub                                     AuthzReadField = "core.link_role.github"
+	AuthzReadFieldCorelinkRoleguidelines                                 AuthzReadField = "core.link_role.guidelines"
+	AuthzReadFieldCorelinkRoleitem                                       AuthzReadField = "core.link_role.item"
+	AuthzReadFieldCorelinkRolelinkedin                                   AuthzReadField = "core.link_role.linkedin"
+	AuthzReadFieldCorelinkRolereference                                  AuthzReadField = "core.link_role.reference"
+	AuthzReadFieldCorelinkRolewebsite                                    AuthzReadField = "core.link_role.website"
+	AuthzReadFieldCoreclassification                                     AuthzReadField = "core.classification"
 )
 
 func (e *AuthzReadField) Scan(src interface{}) error {
@@ -2939,23 +2952,25 @@ type Attestation struct {
 }
 
 type AttributeType struct {
-	ID                 uuid.UUID
-	Namespace          string
-	Name               string
-	Kind               interface{}
-	LinkRoleKey        NullLinkRoleKey
-	LinkBehavior       *string
-	Description        *string
-	AllowedEntityTypes []AuthzEntityType
-	ValueSchema        []byte
-	Governs            string
-	ReadPrivilege      NullAuthzPrivilege
-	Options            []byte
-	AuthzFactName      NullAuthzFactName
-	AuthzFactDomain    []string
-	ActorOnly          bool
-	AuthzMasksActing   bool
-	AllowedPostKinds   []AuthzEntityKind
+	ID                     uuid.UUID
+	Namespace              string
+	Name                   string
+	Kind                   interface{}
+	LinkRoleKey            NullLinkRoleKey
+	LinkBehavior           *string
+	Description            *string
+	AllowedEntityTypes     []AuthzEntityType
+	ValueSchema            []byte
+	Governs                string
+	ReadPrivilege          NullAuthzPrivilege
+	Options                []byte
+	AuthzFactName          NullAuthzFactName
+	AuthzFactDomain        []string
+	ActorOnly              bool
+	AuthzMasksActing       bool
+	AllowedPostKinds       []AuthzEntityKind
+	ActivityProducerIntent *string
+	PublicEventKind        *string
 }
 
 type AuditEntry struct {
@@ -3108,6 +3123,7 @@ type Document struct {
 	WopiLockAcquiredAt *time.Time
 	UpdatedAt          time.Time
 	EntityType         AuthzEntityType
+	PreviewRetryAt     *time.Time
 }
 
 type EligibilityRule struct {
@@ -3518,6 +3534,7 @@ type Outbox struct {
 	Kind                       string
 	AggregateID                uuid.UUID
 	CorrelationID              *uuid.UUID
+	TraceParent                *string
 	Payload                    []byte
 	CreatedAt                  time.Time
 	Redelivery                 int16
@@ -3609,7 +3626,7 @@ type Predicate struct {
 
 type Profile struct {
 	EntityID         uuid.UUID
-	DisplayName      string
+	DisplayName      *string
 	Tagline          *string
 	Description      *string
 	Location         []byte
@@ -3622,6 +3639,7 @@ type Profile struct {
 	BannerWideAlt    *string
 	CardFileID       *uuid.UUID
 	CardAlt          *string
+	EntityType       AuthzEntityType
 }
 
 type PushSubscription struct {

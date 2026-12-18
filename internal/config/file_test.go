@@ -35,9 +35,14 @@ func TestFileConfigurationRequiresKeysStorageAndCore(t *testing.T) {
 	require.Equal(t, ":8443", cfg.InternalAddress)
 	require.Equal(t, 10*time.Second, cfg.ReplicaInterval)
 	t.Setenv("COLLAB_INTERNAL_URL", "http://collaboration:4016/")
+	t.Setenv("PUBLIC_BASE_URL", "")
+	_, err = LoadFile()
+	require.ErrorContains(t, err, "PUBLIC_BASE_URL")
+	t.Setenv("PUBLIC_BASE_URL", "https://example.test")
 	cfg, err = LoadFile()
 	require.NoError(t, err)
 	require.Equal(t, "http://collaboration:4016", cfg.CollabInternalURL)
+	require.Equal(t, "https://example.test", cfg.PublicFileOrigin)
 	t.Run("UPLOAD_PUBLIC_KEYS", func(t *testing.T) {
 		for _, value := range []string{"", `{}`, `{"fixture":"bad"}`, `{"":"YQ=="}`} {
 			t.Setenv("UPLOAD_PUBLIC_KEYS", value)

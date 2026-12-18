@@ -15,6 +15,7 @@ import (
 // Cancellation is surfaced to the caller: a stopped pass must never look like
 // a completed maintenance round (startup/shutdown report success only on nil).
 func TestSweeperRunReportsCanceledContext(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx, cancel := context.WithCancel(sweeperServiceContext(t, pool))
 	cancel()

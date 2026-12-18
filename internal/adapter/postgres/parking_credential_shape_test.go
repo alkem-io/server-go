@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -62,77 +63,93 @@ func (f parkedCredentialFixture) finishParking(ctx context.Context, tx pgx.Tx) e
 	return err
 }
 
-// credential inserts the fixture's grant: users-admin on the platform as holder, or, with resource, the one role a user
-// resource admits (the user owning itself; R2-AUTHZ-6 refuses any undeclared role at insert with AKR01).
-func (f parkedCredentialFixture) credential(t *testing.T, tx pgx.Tx, resource bool) (uuid.UUID, error) {
+func (f parkedCredentialFixture) park(t *testing.T) {
 	t.Helper()
-	actor, target, role := f.actor, uuid.MustParse("00000000-0000-0000-0000-000000000001"), "users-admin"
-	if resource {
-		target, role = f.actor, "owner"
-	}
-	var id uuid.UUID
-	err := tx.QueryRow(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,$3::public.authz_credential_role) RETURNING id`, actor, target, role).Scan(&id)
-	return id, err
+	tx := f.begin(t)
+	f.snapshot(t, tx)
+	require.NoError(t, f.finishParking(t.Context(), tx))
+	require.NoError(t, tx.Commit(t.Context()))
 }
 
-func parkedShapeRefused(t *testing.T, err error) {
+func (f parkedCredentialFixture) grant(ctx context.Context, tx pgx.Tx, target uuid.UUID, role string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,$3::public.authz_credential_role)`, f.actor, target, role)
+	return err
+}
+
+func requireParkingSQLState(t *testing.T, err error, code string) {
 	t.Helper()
 	var refusal *pgconn.PgError
 	require.ErrorAs(t, err, &refusal)
-	// The parking shape refuses (AKE05); a role the resource does not declare is refused at insert (AKR01); a credential
-	// that waited on the entity row while its holder was parked is refused by the typed credential's composite key,
-	// whose filled holder type no longer matches the entity (23503).
-	require.Contains(t, []string{"AKE05", "AKR01", "23503"}, refusal.Code)
+	require.Equal(t, code, refusal.Code)
 }
 
-func TestParkedCredentialShapeConstraintBoundary(t *testing.T) {
-	for _, resource := range []bool{false, true} {
-		name := "holder"
-		if resource {
-			name = "resource"
-		}
-		for _, immediate := range []bool{false, true} {
-			boundary := "commit"
-			if immediate {
-				boundary = "immediate"
-			}
-			t.Run(name+"/"+boundary, func(t *testing.T) {
-				f := newParkedCredentialFixture(t)
-				park := f.begin(t)
-				f.snapshot(t, park)
-				require.NoError(t, f.finishParking(t.Context(), park))
-				require.NoError(t, park.Commit(t.Context()))
-				tx := f.begin(t)
-				if _, err := f.credential(t, tx, resource); err != nil {
-					parkedShapeRefused(t, err)
-					require.NoError(t, tx.Rollback(t.Context()))
-				} else if immediate {
-					_, err := tx.Exec(t.Context(), `SET CONSTRAINTS credential_parking_shape IMMEDIATE`)
-					parkedShapeRefused(t, err)
-					require.NoError(t, tx.Rollback(t.Context()))
-				} else {
-					parkedShapeRefused(t, tx.Commit(t.Context()))
-				}
-				var count int
-				require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM credential WHERE actor_id=$1 OR resource_id=$1`, f.actor).Scan(&count))
-				require.Zero(t, count)
-			})
-		}
-	}
-}
-
-func TestParkedCredentialShapeAllowsAtomicCleanup(t *testing.T) {
+func TestParkingShapeRejectsLeftoverCredential(t *testing.T) {
+	t.Parallel()
 	f := newParkedCredentialFixture(t)
-	park := f.begin(t)
-	f.snapshot(t, park)
-	require.NoError(t, f.finishParking(t.Context(), park))
-	require.NoError(t, park.Commit(t.Context()))
 	tx := f.begin(t)
-	id, err := f.credential(t, tx, false)
+	require.NoError(t, f.grant(t.Context(), tx, entity.PlatformID, "users-admin"))
+	f.snapshot(t, tx)
+	requireParkingSQLState(t, f.finishParking(t.Context(), tx), "AKE05")
+}
+
+func TestParkedCredentialShapeRefusesInsert(t *testing.T) {
+	t.Parallel()
+	f := newParkedCredentialFixture(t)
+	f.park(t)
+	t.Run("platform wildcard", func(t *testing.T) {
+		requireParkingSQLState(t, f.grant(t.Context(), f.begin(t), entity.PlatformID, "users-admin"), "AKR01")
+	})
+	t.Run("parked resource", func(t *testing.T) {
+		requireParkingSQLState(t, f.grant(t.Context(), f.begin(t), f.actor, "owner"), "AKR01")
+	})
+}
+
+func TestParkedActorCannotHoldAnyDeclaredCredentialRole(t *testing.T) {
+	t.Parallel()
+	f := newParkedCredentialFixture(t)
+	f.park(t)
+	tx := f.begin(t)
+	ctx := t.Context()
+	// Role admission uses the resource's entity and parent. These fixture spines provide each declared scope.
+	target := func(kind string, parent uuid.UUID) uuid.UUID {
+		var id uuid.UUID
+		require.NoError(t, tx.QueryRow(ctx, `SELECT create_entity_with_profile($1::public.authz_entity_type,$2,NULL,
+ 'Credential target',p_created_by=>bound_actor(),p_doc_type=>'richtext')`, kind, parent).Scan(&id))
+		return id
+	}
+	var messaging uuid.UUID
+	require.NoError(t, tx.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='messaging'`).Scan(&messaging))
+	platform := entity.PlatformID
+	user := target("user", platform)
+	space := target("space", platform)
+	post := target("post", space)
+	resources := []uuid.UUID{platform, user, space, post, target("organization", platform),
+		target("account", user), target("space", space), target("document", post), target("room", messaging)}
+
+	rows, err := tx.Query(ctx, `SELECT d.role::text,d.resource_type::text,picked.id
+ FROM (SELECT DISTINCT role,resource_type,resource_id,parent_types FROM credential_allowed_role) d
+ LEFT JOIN LATERAL (
+  SELECT e.id FROM entity e JOIN entity p ON p.id=e.parent_id
+  WHERE e.id=ANY($1::uuid[]) AND e.entity_type=d.resource_type AND (d.resource_id IS NULL OR e.id=d.resource_id)
+    AND (d.parent_types IS NULL OR p.entity_type=ANY(d.parent_types))
+  ORDER BY e.id LIMIT 1
+ ) picked ON true ORDER BY d.resource_type,d.role,d.parent_types`, resources)
 	require.NoError(t, err)
-	_, err = tx.Exec(t.Context(), `UPDATE credential SET expires_at=now()+interval '1 day' WHERE id=$1`, id)
+	type grant struct {
+		Role, ResourceType string
+		Resource           *uuid.UUID
+	}
+	grants, err := pgx.CollectRows(rows, pgx.RowToStructByPos[grant])
 	require.NoError(t, err)
-	_, err = tx.Exec(t.Context(), `DELETE FROM credential WHERE id=$1`, id)
-	require.NoError(t, err)
-	require.NoError(t, tx.Commit(t.Context()))
+	require.NotEmpty(t, grants)
+	for _, g := range grants {
+		t.Run(g.ResourceType+"/"+g.Role, func(t *testing.T) {
+			require.NotNil(t, g.Resource, "fixture must supply a resource for this declaration")
+			attempt, err := tx.Begin(t.Context())
+			require.NoError(t, err)
+			err = f.grant(t.Context(), attempt, *g.Resource, g.Role)
+			require.NoError(t, attempt.Rollback(t.Context()))
+			requireParkingSQLState(t, err, "AKR01")
+		})
+	}
 }

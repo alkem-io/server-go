@@ -97,7 +97,8 @@ WITH target AS (
 ), choices AS (
  INSERT INTO choice(choice_set_id,value,description,settings,sort_order,created_by)
  SELECT target.id,v.value,v.description,v.settings,v.sort_order,$5::uuid
- FROM choice v CROSS JOIN target WHERE v.choice_set_id=$4::uuid
+ FROM jsonb_to_recordset($6::jsonb) AS v(value text,description text,sort_order integer,settings jsonb)
+ CROSS JOIN target
 )
 UPDATE entity SET updated_at=now() FROM target WHERE entity.id=$1::uuid
 `
@@ -108,6 +109,7 @@ type CopySpaceClassificationParams struct {
 	Settings []byte
 	Source   uuid.UUID
 	Author   uuid.UUID
+	Choices  []byte
 }
 
 func (q *Queries) CopySpaceClassification(ctx context.Context, arg CopySpaceClassificationParams) (int64, error) {
@@ -117,6 +119,7 @@ func (q *Queries) CopySpaceClassification(ctx context.Context, arg CopySpaceClas
 		arg.Settings,
 		arg.Source,
 		arg.Author,
+		arg.Choices,
 	)
 	if err != nil {
 		return 0, err
@@ -238,7 +241,7 @@ func (q *Queries) SetTemplateSource(ctx context.Context, arg SetTemplateSourcePa
 }
 
 const TemplateBodyClassification = `-- name: TemplateBodyClassification :many
-SELECT c.id,p.display_name,c.settings
+SELECT c.id,p.display_name::text AS display_name,c.settings
 FROM template t JOIN profile p ON p.entity_id=t.id
 JOIN template_kind k ON k.kind=t.kind
 JOIN attribute_type a ON a.kind='choice_set' AND a.namespace||'.'||a.name=k.choice_set_name
@@ -501,7 +504,7 @@ func (q *Queries) UpdateTemplateMetadata(ctx context.Context, arg UpdateTemplate
 }
 
 const VacateTemplateChoiceValues = `-- name: VacateTemplateChoiceValues :exec
-UPDATE choice SET value=chr(1)||id::text WHERE choice_set_id=$1::uuid AND id=ANY($2::uuid[])
+UPDATE choice SET value=chr(1)||uuidv7()::text WHERE choice_set_id=$1::uuid AND id=ANY($2::uuid[])
 `
 
 type VacateTemplateChoiceValuesParams struct {
@@ -509,7 +512,7 @@ type VacateTemplateChoiceValuesParams struct {
 	Ids   []uuid.UUID
 }
 
-// Reserve a namespace that the public input forbids so renaming can swap labels in one transaction.
+// Give the affected choices temporary labels until their final values are written in this transaction.
 func (q *Queries) VacateTemplateChoiceValues(ctx context.Context, arg VacateTemplateChoiceValuesParams) error {
 	_, err := q.db.Exec(ctx, VacateTemplateChoiceValues, arg.Owner, arg.Ids)
 	return err

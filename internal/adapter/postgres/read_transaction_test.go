@@ -22,6 +22,7 @@ import (
 )
 
 func TestReadTransactionBindsBothActorsAndDoesNotLeakContext(t *testing.T) {
+	t.Parallel()
 	base := testkit.RegistryDatabase(t)
 	cfg := base.Config().Copy()
 	cfg.MaxConns = 1
@@ -65,6 +66,7 @@ func TestReadTransactionBindsBothActorsAndDoesNotLeakContext(t *testing.T) {
 }
 
 func TestRootReadScopeReusesOnePairAndTransactionAcrossRepositories(t *testing.T) {
+	t.Parallel()
 	base := testkit.RegistryDatabase(t)
 	cfg := base.Config().Copy()
 	cfg.ConnConfig.Tracer = SQLTracer{}
@@ -95,6 +97,7 @@ func TestRootReadScopeReusesOnePairAndTransactionAcrossRepositories(t *testing.T
 }
 
 func TestReadSnapshotBindsPairBeforeTheFirstStatementAndReusesItsScope(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	ctx := app.WithActor(context.Background(), app.ActorContext{Anonymous: true})
@@ -116,6 +119,7 @@ func TestReadSnapshotBindsPairBeforeTheFirstStatementAndReusesItsScope(t *testin
 }
 
 func TestWriteTransactionBindsThePairBeforeDomainQueries(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	actor := createTestUser(t, context.Background(), pool, "write-pair-"+uuid.NewString(), uuid.NewString()+"@example.test")
@@ -132,6 +136,7 @@ func TestWriteTransactionBindsThePairBeforeDomainQueries(t *testing.T) {
 }
 
 func TestReadTransactionKeepsTheIntentDeadlineThroughComposedReads(t *testing.T) {
+	// Serial: it asserts on elapsed wall time.
 	pool := boundedPool(t)
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	ctx := app.WithActor(context.Background(), app.ActorContext{Anonymous: true})
@@ -146,6 +151,7 @@ func TestReadTransactionKeepsTheIntentDeadlineThroughComposedReads(t *testing.T)
 }
 
 func TestMissingSQLViewerContextRemainsAnInternalProgrammingError(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	var actor uuid.UUID
 	err := pool.QueryRow(context.Background(), `SELECT bound_actor()`).Scan(&actor)
@@ -160,6 +166,7 @@ func TestMissingSQLViewerContextRemainsAnInternalProgrammingError(t *testing.T) 
 }
 
 func TestPublicReadCallbackRefusesNestedPoolAcquisition(t *testing.T) {
+	t.Parallel()
 	base := testkit.RegistryDatabase(t)
 	cfg := base.Config().Copy()
 	cfg.MaxConns = 1

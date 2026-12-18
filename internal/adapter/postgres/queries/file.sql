@@ -371,6 +371,9 @@ SELECT d.id FROM document d WHERE d.content_file_id=sqlc.arg(file)::uuid LIMIT 2
 SELECT verdict.id::uuid FROM public.file_read_set(bound_actor(),sqlc.arg(files)::uuid[]) AS verdict(id,can_read)
 WHERE verdict.can_read;
 
+-- name: OwnerFileSources :many
+SELECT id FROM file WHERE owner_entity_id=sqlc.arg(owner)::uuid AND id=ANY(sqlc.arg(files)::uuid[]);
+
 -- name: ReferenceAdmittedFiles :one
 -- The caller has admitted these IDs: each becomes the owner's file and records attachment.
 -- It returns the files refused for sitting outside the owner's bucket (AKF01; a text mention
@@ -649,8 +652,9 @@ UNION ALL SELECT 'template','00000000-0000-0000-0000-000000000000'::uuid,t.setti
 UNION ALL SELECT 'space','00000000-0000-0000-0000-000000000000'::uuid,s.settings::text FROM space s WHERE s.id=sqlc.arg(owner)::uuid
 UNION ALL SELECT text.place,'00000000-0000-0000-0000-000000000000'::uuid,text.body FROM post p
 CROSS JOIN LATERAL (VALUES ('post',p.settings::text),
- ('reference',CASE WHEN sqlc.arg(include_reference_texts)::boolean THEN p.response_defaults::text END)) text(place,body)
+ ('response_defaults',p.response_defaults::text)) text(place,body)
 WHERE p.id=sqlc.arg(owner)::uuid AND text.body IS NOT NULL
+UNION ALL SELECT 'document','00000000-0000-0000-0000-000000000000'::uuid,d.settings::text FROM document d WHERE d.id=sqlc.arg(owner)::uuid
 UNION ALL SELECT 'attribute',a.attribute_type_id,a.value::text FROM entity_attribute a WHERE a.entity_id=sqlc.arg(owner)::uuid
 UNION ALL SELECT 'reference','00000000-0000-0000-0000-000000000000'::uuid,extra.body FROM (
  SELECT s.settings::text AS body FROM owned_sets s
@@ -659,9 +663,10 @@ UNION ALL SELECT 'reference','00000000-0000-0000-0000-000000000000'::uuid,extra.
  UNION ALL SELECT text.body FROM link l
  CROSS JOIN LATERAL unnest(ARRAY[l.uri,l.title,l.description]) AS text(body)
  WHERE l.owner_entity_id=sqlc.arg(owner)::uuid AND text.body IS NOT NULL
- UNION ALL SELECT item.answer->>'value' FROM membership_request r
- CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(r.answers)='array' THEN r.answers ELSE '[]'::jsonb END) AS item(answer)
- WHERE r.id=sqlc.arg(owner)::uuid AND jsonb_typeof(item.answer->'value')='string'
+ UNION ALL SELECT jsonb_build_object('message',r.message,'answers',r.answers)::text FROM membership_request r
+ WHERE r.id=sqlc.arg(owner)::uuid AND (r.message IS NOT NULL OR r.answers IS NOT NULL)
+ UNION ALL SELECT jsonb_build_object('body',m.payload->>'body','formatted_body',m.payload->>'formatted_body')::text FROM message m
+ WHERE m.scope_id=sqlc.arg(owner)::uuid AND (m.payload->>'body' IS NOT NULL OR m.payload->>'formatted_body' IS NOT NULL)
 ) extra WHERE sqlc.arg(include_reference_texts)::boolean;
 
 -- name: RewriteOwnerTexts :exec
@@ -676,14 +681,20 @@ WITH text AS (
 ), spaces AS (
  UPDATE space x SET settings=t.body::jsonb,updated_at=now() FROM text t WHERE t.place='space' AND x.id=sqlc.arg(owner)::uuid
 ), posts AS (
- UPDATE post x SET settings=t.body::jsonb,updated_at=now() FROM text t WHERE t.place='post' AND x.id=sqlc.arg(owner)::uuid
+ UPDATE post x SET
+ settings=COALESCE((SELECT t.body::jsonb FROM text t WHERE t.place='post'),x.settings),
+ response_defaults=COALESCE((SELECT t.body::jsonb FROM text t WHERE t.place='response_defaults'),x.response_defaults),
+ updated_at=now()
+ WHERE x.id=sqlc.arg(owner)::uuid AND EXISTS (SELECT FROM text t WHERE t.place IN ('post','response_defaults'))
+), documents AS (
+ UPDATE document d SET settings=t.body::jsonb,updated_at=now() FROM text t WHERE t.place='document' AND d.id=sqlc.arg(owner)::uuid
 )
 UPDATE entity_attribute x SET value=t.body::jsonb,updated_at=now() FROM text t
 WHERE t.place='attribute' AND x.entity_id=sqlc.arg(owner)::uuid AND x.attribute_type_id=t.attribute;
 
--- name: SaveMembershipAnswerFiles :exec
--- Go rewrites only submitted answer values on the request created in this transaction.
-UPDATE membership_request SET answers=sqlc.arg(answers)::jsonb WHERE id=sqlc.arg(request)::uuid;
+-- name: SaveMembershipRequestText :exec
+UPDATE membership_request SET message=sqlc.narg(message)::text,answers=sqlc.narg(answers)::jsonb
+WHERE id=sqlc.arg(request)::uuid;
 
 -- name: LegacyFileByID :one
 SELECT * FROM file WHERE id=sqlc.arg(id)::uuid;
@@ -723,7 +734,7 @@ RETURNING f.id AS file_id;
 
 -- name: OfficePreviewTarget :one
 -- One Office document owns the source. Only an automatic preview is eligible for background rendering.
-SELECT d.id,d.content_file_id::uuid AS source_id,f.bucket_id,d.preview_file_id,d.updated_at,
+SELECT d.id,d.content_file_id::uuid AS source_id,f.bucket_id,d.preview_file_id,d.content_version,
  f.content_hash AS source_hash,COALESCE(p.content_hash,''::bytea) AS preview_hash,f.mime
 FROM document d JOIN file f ON f.id=d.content_file_id
 LEFT JOIN file p ON p.id=d.preview_file_id
@@ -739,9 +750,20 @@ WHERE public.document_engine(d.doc_type)='wopi' AND d.preview_file_id IS NULL
 ORDER BY d.id;
 
 -- name: SetOfficePreview :execrows
--- The source and document revision still match the render. The preview write maintains the document timestamp and leaves
--- its content version unchanged. A settings write moves the date before writing the settings in that transaction.
+-- The rendered source is still the content, the preview is still automatic and nothing replaced it meanwhile. Other writes
+-- to the document, such as a post adopting it, leave the render valid. The version is the document row's own check: a save
+-- committed while this write waits bumps it, and the hash covers the repairs that change the bytes without it.
 UPDATE document d SET preview_file_id=sqlc.arg(new_preview)::uuid,updated_at=now()
-WHERE d.id=sqlc.arg(document)::uuid AND d.content_file_id=sqlc.arg(source_id)::uuid AND d.updated_at=sqlc.arg(observed_at)::timestamptz
+WHERE d.id=sqlc.arg(document)::uuid AND d.content_file_id=sqlc.arg(source_id)::uuid
+ AND d.content_version=sqlc.arg(content_version)::bigint
  AND d.preview_file_id IS NOT DISTINCT FROM sqlc.narg(old_preview)::uuid
- AND EXISTS (SELECT FROM file f WHERE f.id=d.content_file_id AND f.content_hash=sqlc.arg(source_hash)::bytea);
+ AND EXISTS (SELECT FROM file f WHERE f.id=d.content_file_id AND f.content_hash=sqlc.arg(source_hash)::bytea)
+ AND COALESCE((SELECT a.value->>'mode' FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id
+  WHERE a.entity_id=d.id AND t.namespace='core' AND t.name='preview_settings'),'auto')='auto';
+
+-- name: FileRepairSnapshots :many
+SELECT d.id AS owner,d.doc_type::text AS kind,d.content_version,f.id AS file,f.bucket_id AS bucket,
+ f.content_hash AS hash,f.size,f.name,f.mime
+FROM document d JOIN file f ON f.id=d.content_file_id
+WHERE d.id>sqlc.arg(after)::uuid AND public.document_engine(d.doc_type)='yjs'
+ORDER BY d.id LIMIT 100;

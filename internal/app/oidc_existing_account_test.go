@@ -25,6 +25,11 @@ func (*existingIdentityLookup) AdmitActor(context.Context, uuid.UUID, *uuid.UUID
 	return nil, nil
 }
 
+func (p *existingIdentityLookup) AdmitLinkedActor(ctx context.Context, subject uuid.UUID) (app.LinkedIdentity, bool, error) {
+	actor, err := p.LinkedActor(ctx, subject)
+	return app.LinkedIdentity{Actor: actor}, true, err
+}
+
 func (*existingIdentityLookup) FindByEmail(context.Context, string) (*user.User, error) {
 	return nil, errors.New("email linking is outside existing-account login")
 }
@@ -231,7 +236,7 @@ func TestExistingAccountOIDCLogin(t *testing.T) {
 
 func TestExistingAccountOIDCConsentAndRefresh(t *testing.T) {
 	s, p, l := existingOIDC(t)
-	redirect, err := s.Consent(t.Context(), "consent")
+	redirect, err := s.Consent(t.Context(), "consent", false)
 	require.NoError(t, err)
 	require.Equal(t, "consented", redirect)
 	require.Equal(t, l.actor, p.consentAccepted.Session.AccessToken[app.ClaimActorID])
@@ -241,7 +246,7 @@ func TestExistingAccountOIDCConsentAndRefresh(t *testing.T) {
 
 	l.err = domain.ErrNotFound
 	p.consentAccepted = nil
-	redirect, err = s.Consent(t.Context(), "unbound")
+	redirect, err = s.Consent(t.Context(), "unbound", false)
 	require.NoError(t, err)
 	require.Equal(t, "rejected", redirect)
 	require.Nil(t, p.consentAccepted)
@@ -286,7 +291,7 @@ func TestExistingAccountOIDCDeviceClientsRefuseMissingDependencies(t *testing.T)
 			require.NoError(t, err)
 			require.Equal(t, "rejected", redirect)
 			require.Nil(t, p.loginAccepted)
-			redirect, err = s.Consent(t.Context(), "consent")
+			redirect, err = s.Consent(t.Context(), "consent", false)
 			require.NoError(t, err)
 			require.Equal(t, "rejected", redirect)
 			require.Nil(t, p.consentAccepted)
@@ -371,10 +376,10 @@ func TestExistingAccountOIDCVerifyAndLogout(t *testing.T) {
 
 func TestExistingAccountOIDCBindingFailsClosed(t *testing.T) {
 	s, p, _ := existingOIDC(t)
-	s.Identity = nil
+	s.Identity, s.Admission = nil, nil
 	_, err := s.Login(t.Context(), "login", "cookie")
 	require.ErrorIs(t, err, domain.ErrInvalid)
-	_, err = s.Consent(t.Context(), "consent")
+	_, err = s.Consent(t.Context(), "consent", false)
 	require.ErrorIs(t, err, domain.ErrInvalid)
 	in := &app.HydraHookRequest{}
 	in.Request.ClientID, in.Request.GrantTypes = "web", []string{"refresh_token"}

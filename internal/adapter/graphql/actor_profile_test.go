@@ -91,6 +91,7 @@ type profileAnswer struct {
 	Extensions struct {
 		SQL int `json:"sqlQueries"`
 	}
+	accountReads int64
 }
 
 // relationTrace counts the relation statement beside the request's statement count.
@@ -197,8 +198,63 @@ func (f *profileFixture) hold(t *testing.T, actor, resource uuid.UUID, role stri
 	require.NoError(t, err)
 }
 
+func TestPrivateSpaceLinkRolesFollowTheFaceTierOverHTTP(t *testing.T) {
+	f := newProfileFixture(t)
+	ctx := t.Context()
+	var agent uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_agent_graph($1,NULL,'Private agent','generic','{}','none',p_created_by=>$2)->>'agent_id')::uuid`,
+		f.account, f.admin).Scan(&agent))
+	_, err := f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,'admins_only')::authz_scalar
+ WHERE entity_id=$1 AND fact_id='who_may_read'`, agent)
+	require.NoError(t, err)
+	tag, err := f.pool.Exec(ctx, `INSERT INTO link(owner_entity_id,role,uri,sort_order)
+ SELECT o.id,t.id,'https://example.test/'||t.name,0
+ FROM unnest($1::uuid[]) o(id) CROSS JOIN attribute_type t
+ WHERE t.namespace='core.link_role' AND t.name IN ('reference','linkedin','guidelines')`, []uuid.UUID{f.private, agent, f.subject})
+	require.NoError(t, err)
+	require.EqualValues(t, 9, tag.RowsAffected())
+
+	const query = `query($space:UUID!,$agent:UUID!,$user:UUID!){
+ space:node(id:$space){... on Space{can{read} links{role} about{...links}}}
+ agent:node(id:$agent){... on Agent{can{read} about{...links}}}
+ user:node(id:$user){... on User{can{read} links{role} about{...links}}}
+ }
+ fragment links on About { facets(namespace:"core",names:["link_role.reference","link_role.linkedin","link_role.guidelines"]){name value} }`
+	response, _ := f.ask(t, nil, query, map[string]any{"space": f.private, "agent": agent, "user": f.subject})
+	require.Empty(t, response.Errors)
+	var nodes map[string]struct {
+		Can   *struct{ Read bool }
+		Links []struct{ Role string }
+		About struct{ Facets metaResponseFacets }
+	}
+	require.NoError(t, json.Unmarshal(response.Data, &nodes))
+	for _, kind := range []string{"space", "agent", "user"} {
+		node := nodes[kind]
+		require.NotNil(t, node.Can, kind)
+		require.False(t, node.Can.Read, kind)
+	}
+	space := nodes["space"]
+	roles := make([]string, 0, len(space.Links))
+	facets := make([]string, 0, len(space.About.Facets))
+	for _, link := range space.Links {
+		roles = append(roles, link.Role)
+	}
+	for _, facet := range space.About.Facets {
+		require.NotEmpty(t, facet.Value)
+		facets = append(facets, facet.Name)
+	}
+	require.ElementsMatch(t, []string{"reference", "linkedin", "guidelines"}, roles)
+	require.ElementsMatch(t, []string{"link_role.reference", "link_role.linkedin", "link_role.guidelines"}, facets)
+	require.Empty(t, nodes["user"].Links)
+	require.Empty(t, nodes["user"].About.Facets)
+	require.Empty(t, nodes["agent"].About.Facets)
+	refused, _ := f.ask(t, nil, `query($agent:UUID!){node(id:$agent){... on Agent{links{role}}}}`, map[string]any{"agent": agent})
+	require.Len(t, refused.Errors, 1)
+	require.Equal(t, "UNAVAILABLE", refused.Errors[0].Extensions.Code)
+}
+
 // ask runs a document as the viewer (nil is anonymous) after one warm-up, so the counts exclude a cold connection's codec
-// load, and returns the answer with the relation statements it ran.
+// load, and returns the answer and statement counts for the measured request.
 func (f *profileFixture) ask(t *testing.T, viewer *uuid.UUID, document string, variables map[string]any) (profileAnswer, int64) {
 	t.Helper()
 	actor := app.ActorContext{Anonymous: true}
@@ -213,10 +269,10 @@ func (f *profileFixture) ask(t *testing.T, viewer *uuid.UUID, document string, v
 		request := httptest.NewRequestWithContext(app.WithActor(t.Context(), actor), http.MethodPost, "/api/private/graphql", bytes.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
-		before := f.trace.relations.Load()
+		beforeRelations, beforeAccounts := f.trace.relations.Load(), f.trace.accountReads.Load()
 		f.server.ServeHTTP(response, request)
-		relations = f.trace.relations.Load() - before
-		result = profileAnswer{}
+		relations = f.trace.relations.Load() - beforeRelations
+		result = profileAnswer{accountReads: f.trace.accountReads.Load() - beforeAccounts}
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result), response.Body.String())
 	}
 	return result, relations
@@ -240,6 +296,7 @@ func idsOf(rows []identified) []uuid.UUID {
 // User.organizations and User.memberships: each with its roles, a
 // membership with joinedAt, under the field's verdict; refused, both answer [] and the face stays.
 func TestUserProfileOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	anonymous, relations := f.ask(t, nil, userProfileDocument, map[string]any{"id": f.subject})
 	require.Empty(t, anonymous.Errors)
@@ -293,6 +350,7 @@ func TestUserProfileOverHTTP(t *testing.T) {
 // count over the readable associates only; spacesLed and spacesMemberOf disjoint; admins and owners under READ_USERS;
 // the detail fields under their own privileges.
 func TestOrganizationProfileOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	for name, viewer := range map[string]*uuid.UUID{"anonymous": nil, "registered": &f.outsider, "platform admin": &f.operator, "org admin": &f.admin} {
 		t.Run(name, func(t *testing.T) {
@@ -341,11 +399,49 @@ func TestOrganizationProfileOverHTTP(t *testing.T) {
 	}
 }
 
+func TestContributorKnowledgeBaseChildPrivilegesOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newProfileFixture(t)
+	var agent, knowledgeBase uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (graph->>'agent_id')::uuid,(graph->>'knowledge_base_id')::uuid
+	 FROM create_agent_graph($1,NULL,'Contributor with a knowledge base','generic','{}','owned',p_created_by=>$2) graph`,
+		f.account, f.admin).Scan(&agent, &knowledgeBase))
+	const document = `query($root:UUID!){
+		subtree(root:$root,maxDepth:1,types:["knowledge_base"],first:1){
+			edges{node{id ... on GenericNode{privileges}}}
+		}
+	}`
+	read := func(viewer *uuid.UUID) profileAnswer {
+		t.Helper()
+		answer, _ := f.ask(t, viewer, document, map[string]any{"root": agent})
+		require.Empty(t, answer.Errors)
+		return answer
+	}
+	host := read(&f.admin)
+	var page struct {
+		Subtree struct {
+			Edges []struct {
+				Node struct {
+					ID         uuid.UUID
+					Privileges []string
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(host.Data, &page))
+	require.Len(t, page.Subtree.Edges, 1)
+	child := page.Subtree.Edges[0].Node
+	require.Equal(t, knowledgeBase, child.ID)
+	require.Contains(t, child.Privileges, "CREATE_CALLOUT")
+	require.JSONEq(t, `{"subtree":{"edges":[]}}`, string(read(&f.outsider).Data))
+}
+
 // User.hosted and Organization.hosted ride the relation statement under (hosted,READ) on
 // the actor: the account's spaces at their faces, its VCs, packs and hubs at their faces inside the discovery scope
 // (public, or own_organization for the host and its associates, admins and owners),
 // never direct_link, whoever may READ a VC (legacy account.lookup.service.ts:124-149).
 func TestProfileHostedDiscoveryOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	vc := func(scope, reader string) (id uuid.UUID) {
@@ -372,10 +468,16 @@ func TestProfileHostedDiscoveryOverHTTP(t *testing.T) {
 			kind, account, handle, kind+" "+scope, f.admin, scope).Scan(&id))
 		return id
 	}
-	public, own, _ := catalogue("innovation_pack", f.account, "public"), catalogue("innovation_pack", f.account, "own_organization"),
+	public, own, direct := catalogue("innovation_pack", f.account, "public"), catalogue("innovation_pack", f.account, "own_organization"),
 		catalogue("innovation_pack", f.account, "direct_link")
-	hub, subjectPack := catalogue("innovation_hub", f.account, "own_organization"), catalogue("innovation_pack", personal, "own_organization")
+	hub, subjectPack := catalogue("innovation_hub", f.account, "direct_link"), catalogue("innovation_pack", personal, "own_organization")
+	subjectHidden := catalogue("innovation_pack", personal, "direct_link")
 	empty := f.organization(t, "Hosts nothing")
+	usersAdmin, _ := inviteUser(t, f.pool, "Users admin")
+	var guest uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_guest_graph('Hosted guest',$1,now()+interval '1 hour')`, uuid.NewString()).Scan(&guest))
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, usersAdmin)
+	require.NoError(t, err)
 	const document = `query($id:UUID!){node(id:$id){... on Organization{hosted{...H}} ... on User{hosted{...H}}}}
 fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepages{__typename id}}`
 	type hosted struct {
@@ -388,14 +490,14 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 		spaces, agents, packs []uuid.UUID
 		homepages             []uuid.UUID
 	}{
-		{"organization admin: own_organization items", &f.admin, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC, ownVC}, []uuid.UUID{public, own}, []uuid.UUID{hub}},
+		{"organization admin: every item, direct_link included", &f.admin, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC, ownVC, directVC}, []uuid.UUID{public, own, direct}, []uuid.UUID{hub}},
 		{"associate: own_organization items", &f.subject, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC, ownVC}, []uuid.UUID{public, own}, []uuid.UUID{hub}},
 		{"associate outside the host spaces: own_organization items", &f.hidden, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC, ownVC}, []uuid.UUID{public, own}, []uuid.UUID{hub}},
-		{"host space member, not associated: public only", &spaceMember, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, nil},
-		{"registered outsider: public only", &f.outsider, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, nil},
-		{"anonymous: public only, the private space at face level", nil, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, nil},
-		{"the user's own own_organization pack", &f.subject, f.subject, nil, nil, []uuid.UUID{subjectPack}, nil},
-		{"another user's own_organization pack is omitted", &f.outsider, f.subject, nil, nil, nil, nil},
+		{"host space member, not associated: public items and the hub", &spaceMember, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, []uuid.UUID{hub}},
+		{"registered outsider: public items and the hub", &f.outsider, f.org, []uuid.UUID{f.public, f.private}, []uuid.UUID{publicVC}, []uuid.UUID{public}, []uuid.UUID{hub}},
+		{"the user's own packs, direct_link included", &f.subject, f.subject, nil, nil, []uuid.UUID{subjectPack, subjectHidden}, nil},
+		{"a platform users admin reads the account: every pack", &usersAdmin, f.subject, nil, nil, []uuid.UUID{subjectPack, subjectHidden}, nil},
+		{"another user's own_organization and direct_link packs are omitted", &f.outsider, f.subject, nil, nil, nil, nil},
 		{"an authorized empty list", &f.outsider, empty, nil, nil, nil, nil},
 	} {
 		answer, relations := f.ask(t, c.viewer, document, map[string]any{"id": c.actor})
@@ -416,17 +518,28 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 		require.EqualValues(t, 1, relations, shape)
 		require.Equal(t, 3, answer.Extensions.SQL, shape)
 	}
-	answer, _ := f.ask(t, nil, document, map[string]any{"id": f.subject})
-	require.Empty(t, answer.Errors)
-	require.JSONEq(t, `{"node":{"hosted":null}}`, string(answer.Data), "(hosted,READ) on the user refused: null, not an empty list")
-	answer, _ = f.ask(t, &f.admin, `query($id:UUID!){node(id:$id){... on Organization{hosted{packs{__typename}}}}}`, map[string]any{"id": f.org})
+	for _, viewer := range []struct {
+		name string
+		id   *uuid.UUID
+	}{{"signed-out", nil}, {"guest", &guest}} {
+		t.Run(viewer.name, func(t *testing.T) {
+			for _, profile := range []uuid.UUID{f.org, f.subject} {
+				answer, relations := f.ask(t, viewer.id, document, map[string]any{"id": profile})
+				require.Empty(t, answer.Errors)
+				require.EqualValues(t, 1, relations)
+				require.Equal(t, 3, answer.Extensions.SQL)
+				require.JSONEq(t, `{"node":{"hosted":null}}`, string(answer.Data))
+			}
+		})
+	}
+	answer, _ := f.ask(t, &f.admin, `query($id:UUID!){node(id:$id){... on Organization{hosted{packs{__typename}}}}}`, map[string]any{"id": f.org})
 	require.Contains(t, string(answer.Data), `"InnovationPack"`)
 	answer, _ = f.ask(t, &f.outsider, `query($id:UUID!){node(id:$id){... on Organization{hosted{agents{about{displayName}}}}}}`, map[string]any{"id": f.org})
 	require.Empty(t, answer.Errors)
 	require.JSONEq(t, `{"node":{"hosted":{"agents":[{"about":{"displayName":"VC public"}}]}}}`, string(answer.Data), "an admins_only VC listed at its face")
 	// the admitted Account tab stays unfiltered: a license manager who may READ only the direct-link VC sees all three
 	manager, _ := inviteUser(t, f.pool, "License manager")
-	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'license-manager')`, manager)
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'license-manager')`, manager)
 	require.NoError(t, err)
 	answer, _ = f.ask(t, &manager, `query($id:UUID!){node(id:$id){... on Organization{account{hosted{agents{id}}}}}}`, map[string]any{"id": f.org})
 	require.Empty(t, answer.Errors)
@@ -438,6 +551,7 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 
 // The user profile reads 3 statements whatever its organization and space count.
 func TestUserProfileStatements(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	busy, _ := inviteUser(t, f.pool, "Busy user")
 	for i := range 8 {
@@ -460,6 +574,7 @@ func TestUserProfileStatements(t *testing.T) {
 // One relation batch per root: a mixed actors(ids) page with aliased relation fields
 // reads the relation statement once, and two node roots each read their own.
 func TestActorFaceBatchOnePerRoot(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	users, orgs := make([]uuid.UUID, 0, 5), make([]uuid.UUID, 0, 5)
 	users, orgs = append(users, f.subject, f.hidden), append(orgs, f.org)
@@ -511,6 +626,7 @@ func TestActorFaceBatchOnePerRoot(t *testing.T) {
 // Nesting: the listed organizations' relation fields ride the root's one relation statement; a revisit
 // of User relations below them answers the not-built marker and the rest is served.
 func TestNestedRevisitStatements(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	nested, _ := inviteUser(t, f.pool, "Nested user")
 	for i := range 3 {
@@ -562,6 +678,7 @@ func TestNestedRevisitStatements(t *testing.T) {
 // Every profile relation read fails closed when one of its statements fails: a real database state, a relation
 // or column only that statement reads made unreadable, refuses the root with INTERNAL and serves nothing in its place.
 func TestReadsFailClosed(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin')`, f.member, f.public)
 	require.NoError(t, err)
@@ -622,6 +739,7 @@ func TestReadsFailClosed(t *testing.T) {
 // Relation lists are ordered by display name then id, where that disagrees with id order: each later
 // target sorts first by name.
 func TestRelationListsOrderByDisplayName(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	user, _ := inviteUser(t, f.pool, "Ordered user")
 	zulu, alpha := f.organization(t, "Zulu organization"), f.organization(t, "Alpha organization")
@@ -650,6 +768,7 @@ func TestRelationListsOrderByDisplayName(t *testing.T) {
 // A listed space is faced under its READ_META. The seeded rule lists a private space's face to anonymous
 // (TestOrganizationProfileOverHTTP); here the test's own database withholds that rule, and the private space is absent.
 func TestListedSpaceNeedsReadMeta(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	tag, err := f.pool.Exec(t.Context(), `DELETE FROM grant_rule g USING criterion c WHERE c.id=g.criterion AND g.target_type='space'
  AND g.privilege='READ_META' AND c.subject_match='audience' AND c.audience='anonymous'`)
@@ -667,6 +786,7 @@ func TestListedSpaceNeedsReadMeta(t *testing.T) {
 // The ordinary directory decides each candidate's READ_META before its page boundary: a face the viewer
 // may not read never takes a slot, and the continuation pages the readable faces only.
 func TestDirectoryPagesReadableFaces(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	ctx := t.Context()
 	term := "Directory face " + uuid.NewString()[:6]
@@ -718,6 +838,7 @@ func TestDirectoryPagesReadableFaces(t *testing.T) {
 // A relation list is complete past the public page size: the node's listed ids are a keyed face set,
 // bounded by their own number, never by SpacesPageSize.
 func TestNodeListsPastPageSize(t *testing.T) {
+	t.Parallel()
 	f := newProfileFixture(t)
 	public := strings.Replace(inviteSpaceFacts, `"parent_rights_policy":"closed"`, `"parent_rights_policy":"inherit"`, 1)
 	for batch := range (app.SpacesPageSize + 1 + 49) / 50 { // short statements: one long one grows its deferred checks

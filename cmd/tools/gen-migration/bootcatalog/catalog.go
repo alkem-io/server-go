@@ -84,7 +84,11 @@ var platformUsers = []app.NewUser{
 		if err != nil {
 			return nil, fmt.Errorf("classification_value.tsv %q sort_order: %w", r[0], err)
 		}
-		fmt.Fprintf(&out, "{Value:%q, Description:new(%q), SortOrder:%d, Settings:json.RawMessage(`{}`)},\n", r[0], r[1], order)
+		settings, err := json.Marshal(map[string]string{"key": r[0]})
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(&out, "{Key:%q, Value:%q, SortOrder:%d, Settings:json.RawMessage(%q)},\n", r[0], r[1], order, settings)
 	}
 
 	out.WriteString("}\n\nvar licensePlans = []LicensePlan{\n")

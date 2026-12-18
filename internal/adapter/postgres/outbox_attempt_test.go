@@ -18,6 +18,7 @@ import (
 )
 
 func TestOutboxRelayKeepsUnconfirmedAndNewerAttemptsPending(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
@@ -74,6 +75,7 @@ func TestOutboxRelayKeepsUnconfirmedAndNewerAttemptsPending(t *testing.T) {
 }
 
 func TestCurrentOutboxAttemptsRequireDeclaredBrokerDelivery(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	_, err := pool.Exec(ctx, `
@@ -113,6 +115,7 @@ RETURNING id;`)
 }
 
 func TestOutboxRelayAbandonsExpiredRowsWithAudit(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	source := pgscope.New(pool)

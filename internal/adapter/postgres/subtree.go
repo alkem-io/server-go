@@ -14,6 +14,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
 )
 
@@ -32,7 +33,12 @@ func (s *Store) ReadSubtreePage(ctx context.Context, query app.SubtreeQuery, aft
 	if viewerFaceQuery(query, after, app.VerdictActor(ctx)) {
 		return s.readViewerFace(ctx, query.Selection)
 	}
-	if spaceNavigationOnly(query) {
+	navigation := spaceNavigationOnly(query)
+	if query.Root == entity.PlatformID && slices.Equal(query.Types, []string{"space"}) && !slices.Contains(query.StopAt, "tombstones") {
+		// Live platform space walks skip the branch that holds deleted spaces.
+		query.StopAt = append(slices.Clone(query.StopAt), "tombstones")
+	}
+	if navigation {
 		return s.readSpaceNavigation(ctx, query, after, first)
 	}
 	if after == nil && order == nil && first == 1 && forumPageOnly(query) {
@@ -49,14 +55,22 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 			return nil, err
 		}
 		var rows []sqlc.ReadSubtreePageRow
-		if query.Keyed {
+		switch {
+		case query.Keyed:
 			var keyed []sqlc.ReadKeyedFacesRow
 			keyed, err = bound.q.ReadKeyedFaces(ctx, sqlc.ReadKeyedFacesParams(params))
 			rows = make([]sqlc.ReadSubtreePageRow, len(keyed))
 			for i, row := range keyed {
 				rows[i] = sqlc.ReadSubtreePageRow(row)
 			}
-		} else {
+		case query.Root != uuid.Nil && query.Selection.PostFields.PollVoters && query.Selection.PostFields.Content:
+			var polls []sqlc.ReadPollPageRow
+			polls, err = bound.q.ReadPollPage(ctx, sqlc.ReadPollPageParams(params))
+			rows = make([]sqlc.ReadSubtreePageRow, len(polls))
+			for i, row := range polls {
+				rows[i] = sqlc.ReadSubtreePageRow(row)
+			}
+		default:
 			rows, err = bound.q.ReadSubtreePage(ctx, params)
 		}
 		if err != nil {
@@ -421,11 +435,38 @@ func (s *Store) decodeSubtreePage(rows []sqlc.ReadSubtreePageRow, fields []strin
 	}
 	for _, header := range listing.Headers {
 		rows := values[header.ID]
+		if err := foldPollBallots(header, rows); err != nil {
+			return nil, err
+		}
 		s.foldPageFields(header, rows, listing.Headers)
 		s.foldBoardPage(header, rows, selection.PostFields)
 		foldCatalogue(header, rows, values, fields)
 	}
 	return listing, nil
+}
+
+func foldPollBallots(header *app.NodeHeader, rows []metaValue) error {
+	var ballots app.PollBallots
+	loaded := false
+	for _, row := range rows {
+		switch {
+		case row.carrier == "choice_set" && len(row.flags) == 2:
+			loaded = true
+			if row.flags[1] {
+				ballots.ReadUsers = &row.flags[0]
+			}
+		case row.carrier == "poll_ballot":
+			option, err := uuid.Parse(row.key)
+			if err != nil {
+				return fmt.Errorf("poll ballot option: %w", err)
+			}
+			ballots.Votes = append(ballots.Votes, app.PollBallot{Option: option, Actor: row.item, Mine: row.flags[0]})
+		}
+	}
+	if loaded {
+		header.Details.PollBallots = &ballots
+	}
+	return nil
 }
 
 // foldCatalogue sets a pack's or hub's catalogue fields from its carriers, the host from its account's, each only when

@@ -19,21 +19,17 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
 	"github.com/alkem-io/server-go/internal/testkit/consumers"
 )
 
-func TestRetiredAuthorityHasNoGraphQLRoute(t *testing.T) {
+// TestJoinNamesItsActor: joining takes the joining actor explicitly; the subject is never the caller by default.
+func TestJoinNamesItsActor(t *testing.T) {
+	t.Parallel()
 	schema := generated.NewExecutableSchema(generated.Config{}).Schema()
-	for _, operation := range []string{
-		`mutation { applyToSpace(space:"00000000-0000-0000-0000-000000000001",answers:{}) { node { id } } }`,
-	} {
-		_, errs := gqlparser.LoadQueryWithRules(schema, operation, rules.NewDefaultRules())
-		require.NotEmpty(t, errs, operation)
-		require.Contains(t, errs.Error(), "Cannot query field", operation)
-	}
 	for _, operation := range []string{
 		`mutation { joinSpace(space:"00000000-0000-0000-0000-000000000001") { node { id } } }`,
 		`mutation { joinOrganization(organization:"00000000-0000-0000-0000-000000000001") { node { id } } }`,
@@ -58,6 +54,7 @@ func membershipBudget(t *testing.T, doc string, answer gqlAnswer, start time.Tim
 }
 
 func TestJoinSpaceOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	sub := f.subspace(t)
 	actor, _ := inviteUser(t, f.pool, "W6 direct member")
@@ -105,12 +102,17 @@ func TestJoinSpaceOverHTTP(t *testing.T) {
 	require.Empty(t, visible.Errors)
 	require.JSONEq(t, fmt.Sprintf(`{"node":{"id":%q}}`, bottom), string(visible.Data))
 	denied := read(actor, bottom)
-	require.Equal(t, "NOT_FOUND", denied.code(t))
-	require.Equal(t, denied.code(t), f.do(t, actor, doc, args).code(t))
-	require.NotContains(t, string(denied.Data), "displayName")
+	require.Empty(t, denied.Errors)
+	require.JSONEq(t, `{"node":{"membership":{"wouldJoin":[]}}}`, string(denied.Data))
+	require.Equal(t, "NOT_FOUND", f.do(t, actor, doc, args).code(t))
 	membershipSpaceFacts(t, f, bottom, `{"membership_policy":"open"}`)
 	membershipSpaceFacts(t, f, sub, `{"subspace_invites":false}`)
-	require.NotEmpty(t, read(actor, bottom).Errors, "a readable target still refuses a blocked placement")
+	blockedAncestor := f.do(t, actor, `query($space:UUID!){node(id:$space){... on Space{
+	  can{join} membership{wouldJoin{displayName url}}
+	}}}`, map[string]any{"space": bottom})
+	require.Empty(t, blockedAncestor.Errors)
+	require.JSONEq(t, `{"node":{"can":{"join":false},"membership":{"wouldJoin":[]}}}`, string(blockedAncestor.Data))
+	require.Equal(t, "NOT_FOUND", f.do(t, actor, doc, args).code(t))
 	membershipSpaceFacts(t, f, sub, `{"subspace_invites":true}`)
 	proposed := read(actor, bottom)
 	require.Empty(t, proposed.Errors)
@@ -158,6 +160,7 @@ func TestJoinSpaceOverHTTP(t *testing.T) {
 }
 
 func TestTrustedOrganizationJoinUsesTheTargetVerdict(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 trusted associate")
 	outsider, _ := inviteUser(t, f.pool, "W6 unrelated actor")
@@ -177,6 +180,7 @@ func TestTrustedOrganizationJoinUsesTheTargetVerdict(t *testing.T) {
 }
 
 func TestOrganizationDomainEntries(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 direct associate")
 	subject, _ := inviteUser(t, f.pool, "W6 registered associate")
@@ -223,9 +227,25 @@ func TestOrganizationDomainEntries(t *testing.T) {
 		subject, organizations).Scan(&grants, &facts))
 	require.Equal(t, 2, grants)
 	require.Equal(t, 2, facts)
+
+	// An address verified after its registration fact was handled is joined by its own verified fact.
+	late, _ := inviteUser(t, f.pool, "W6 late-verified associate")
+	require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.registered.v1", AggregateID: late}))
+	associates := func() int {
+		var n int
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM credential
+		  WHERE actor_id=$1 AND role::text='associate' AND resource_id=ANY($2)`, late, organizations).Scan(&n))
+		return n
+	}
+	require.Zero(t, associates(), "an unverified address joins nothing")
+	_, err = f.pool.Exec(t.Context(), `UPDATE "user" SET email_verified=true WHERE id=$1`, late)
+	require.NoError(t, err)
+	require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.email_verified.v1", AggregateID: late}))
+	require.Equal(t, 2, associates())
 }
 
 func TestApplicationOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 applicant")
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications"}`)
@@ -257,7 +277,7 @@ func TestApplicationOverHTTP(t *testing.T) {
 		org, `{"description":"About you","questions":[{"question":"Goal","explanation":"","required":true,"max_length":4,"sort_order":0}]}`, f.admin)
 	require.NoError(t, err)
 	args["target"] = org
-	require.Contains(t, f.do(t, actor, doc, args).Errors[0].Message, "applicationForm.questions[0]")
+	require.Equal(t, "FORM_ANSWER_REQUIRED", f.do(t, actor, doc, args).code(t))
 	answer := map[string]any{"question": "Goal", "sort_order": 0, "value": "Testing"}
 	args["answers"] = []any{answer}
 	require.Contains(t, f.do(t, actor, doc, args).Errors[0].Message, "answers[0].value")
@@ -274,6 +294,7 @@ func TestApplicationOverHTTP(t *testing.T) {
 }
 
 func TestOrganizationApplicationMessageOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 message applicant")
 	emptyForm := inviteOrganization(t, f.pool, uuid.Nil, "W6 organization with an empty form")
@@ -343,6 +364,7 @@ func TestOrganizationApplicationMessageOverHTTP(t *testing.T) {
 }
 
 func TestGrantAdmissionUsesAllDeclarations(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	org := inviteOrganization(t, f.pool, uuid.Nil, "D19 owner organization")
 	sub := f.subspace(t)
@@ -396,6 +418,7 @@ func TestGrantAdmissionUsesAllDeclarations(t *testing.T) {
 }
 
 func TestOfferAdmissionUsesTheExactDocument(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	var guest, document uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_guest_graph('Offer guest',$1,now()+interval '1 hour')`,
@@ -416,6 +439,7 @@ func TestOfferAdmissionUsesTheExactDocument(t *testing.T) {
 }
 
 func TestPlatformRolesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	_, planErr := f.pool.Exec(t.Context(), `INSERT INTO license_plan(name,scope,tier) VALUES('ACCOUNT_LICENSE_PLUS','account','plus')`)
 	require.NoError(t, planErr)
@@ -482,6 +506,7 @@ func TestPlatformRolesOverHTTP(t *testing.T) {
 }
 
 func TestResultSharesTheSameIDNodeAndActor(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"open","parent_rights_policy":"inherit"}`)
 	f.grant(t, f.space, f.space, "member")
@@ -513,12 +538,13 @@ func TestResultSharesTheSameIDNodeAndActor(t *testing.T) {
 }
 
 func TestRawCapabilitySetsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 capability reader")
 	org := inviteOrganization(t, f.pool, uuid.Nil, "W6 capability organization")
 	membershipSpaceFacts(t, f, f.space, `{"parent_rights_policy":"inherit","membership_policy":"open"}`)
 	const doc = `query($id:UUID!){node(id:$id){... on Space{can{privileges}} ... on Organization{can{privileges}}}}`
-	privileges := []string{"READ", "APPLY", "ASSIGN", "ASSIGN_VC_FROM_ACCOUNT"}
+	privileges := []credential.Privilege{credential.PrivilegeRead(), credential.PrivilegeApply(), credential.PrivilegeAssign(), credential.PrivilegeAssignVcFromAccount()}
 	for _, pair := range [][2]uuid.UUID{{f.admin, f.space}, {actor, f.space}, {actor, org}} {
 		ctx := app.WithActor(t.Context(), app.ActorContext{Requester: pair[0], Effective: pair[0]})
 		verdicts, err := f.store.Credentials().Decide(ctx, pair[0], []uuid.UUID{pair[1]}, privileges)
@@ -537,9 +563,9 @@ func TestRawCapabilitySetsOverHTTP(t *testing.T) {
 		require.Contains(t, result.Node.Can.Privileges, "READ")
 		for i, privilege := range privileges {
 			if verdicts[i] {
-				require.Contains(t, result.Node.Can.Privileges, privilege)
+				require.Contains(t, result.Node.Can.Privileges, privilege.String())
 			} else {
-				require.NotContains(t, result.Node.Can.Privileges, privilege)
+				require.NotContains(t, result.Node.Can.Privileges, privilege.String())
 			}
 		}
 	}
@@ -557,6 +583,7 @@ const membershipOrganizationProfile = `query NativeOrganizationProfile($id:UUID!
 }`
 
 func TestOrganizationEligibilityOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	user, _ := inviteUser(t, f.pool, "W6 profile applicant")
 	other, _ := inviteUser(t, f.pool, "W6 profile outsider")

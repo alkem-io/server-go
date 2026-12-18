@@ -121,6 +121,7 @@ func walkedEntries(pages []activityTotalPage) (n int) {
 }
 
 func TestActivityTotalCountMatchesPageWalkOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,role,resource_id,issued_by) VALUES($1,'member',$2,$1)`, f.member, f.first)
@@ -220,6 +221,7 @@ func TestActivityTotalCountMatchesPageWalkOverHTTP(t *testing.T) {
 // The total is folded into the feed statement, so selecting it adds no send, for actor/space subjects
 // and for the mixed Document/Post hydration shape (budgets.tsv:76-77, max_sql 6).
 func TestActivityTotalCountAddsNoStatementOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	var post, document uuid.UUID
@@ -258,6 +260,7 @@ func TestActivityTotalCountAddsNoStatementOverHTTP(t *testing.T) {
 // A cursor is the whole decoded input. A valid cursor followed by more JSON or by other bytes is refused as
 // VALIDATION before any SQL runs.
 func TestActivityRejectsTrailingCursorDataOverHTTP(t *testing.T) {
+	t.Parallel()
 	fixture := newSpaceWritesFixture(t)
 	server := activityTotalHandler(t, fixture)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: fixture.admin, Effective: fixture.admin})

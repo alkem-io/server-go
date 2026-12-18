@@ -71,6 +71,7 @@ func visible(verdicts map[uuid.UUID]app.SearchVerdict) map[uuid.UUID]bool {
 }
 
 func TestSearchVisibilityAdmitsByTheDatabaseVerdict(t *testing.T) {
+	t.Parallel()
 	f := newVerdictFixture(t)
 	content := []uuid.UUID{f.publicCallout, f.publicResponse, f.draft, f.reply, f.privateCallout}
 	spaces := []uuid.UUID{f.public, f.private}
@@ -127,6 +128,7 @@ func (f *verdictFixture) as(actor uuid.UUID) context.Context {
 }
 
 func TestSearchStageOwnerIsTheStageSetsOwner(t *testing.T) {
+	t.Parallel()
 	f := newVerdictFixture(t)
 	stage := func(owner uuid.UUID, attribute string) (id uuid.UUID) {
 		require.NoError(t, f.pool.QueryRow(f.ctx, `WITH s AS (INSERT INTO choice_set(owner_entity_id,attribute_type_id,name)
@@ -135,6 +137,8 @@ func TestSearchStageOwnerIsTheStageSetsOwner(t *testing.T) {
 		return id
 	}
 	publicStage, tag := stage(f.publicCallout, "stage"), stage(f.privateCallout, "tags")
+	_, err := f.pool.Exec(f.ctx, "ANALYZE public.choice, public.choice_set")
+	require.NoError(t, err)
 	owner, err := f.store.SearchStageOwner(f.as(f.stranger), publicStage)
 	require.NoError(t, err)
 	require.Equal(t, &f.publicCallout, owner)
@@ -146,6 +150,7 @@ func TestSearchStageOwnerIsTheStageSetsOwner(t *testing.T) {
 }
 
 func TestSearchTemplateCandidatesUseOnlyRankedKeysAndCurrentPack(t *testing.T) {
+	t.Parallel()
 	f := newSearchFixture(t)
 	pack := func(name string) (id uuid.UUID) {
 		t.Helper()

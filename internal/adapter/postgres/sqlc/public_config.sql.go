@@ -19,8 +19,12 @@ SELECT e.id AS platform_id,
  ''::text AS activity_kind,''::text AS notification_kind,NULL::jsonb AS payload_schema,NULL::jsonb AS notification_options,
  NULL::text AS capability_value,NULL::text AS capability_description,NULL::jsonb AS capability_settings,
  NULL::text AS capability_set,NULL::int AS capability_order,
- COALESCE(settings.value->'notificationEmailBlacklist','[]'::jsonb)::jsonb AS notification_email_blacklist
+ COALESCE(settings.value->'notificationEmailBlacklist','[]'::jsonb)::jsonb AS notification_email_blacklist,
+ bucket.default_allowed_mime AS storage_allowed_mime,
+ (bucket.options#>>'{storage,default_bucket,max_file_size}')::bigint AS storage_max_file_size,
+ COALESCE(settings.value->>'logo','')::text AS logo
 FROM entity e JOIN entity_type_config c ON c.entity_type=e.entity_type
+JOIN entity_type_config bucket ON bucket.entity_type='user'
 JOIN attribute_type t ON t.namespace='core' AND t.name='platform_settings' AND t.kind='setting'
 JOIN entity_attribute settings ON settings.entity_id=e.id AND settings.attribute_type_id=t.id
 LEFT JOIN entity f ON f.parent_id=e.id AND f.entity_type=(SELECT 'forum'::public.authz_entity_type)
@@ -31,16 +35,14 @@ UNION ALL
 SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,
  CASE WHEN a.kind='outbox' THEN a.options#>>'{activity,legacy_kind}' ELSE '' END,
  CASE WHEN a.kind='notification' THEN a.name ELSE '' END,a.value_schema,
- CASE WHEN a.kind='notification' THEN a.options END,NULL,NULL,NULL,NULL,NULL,NULL
+ CASE WHEN a.kind='notification' THEN a.options END,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0::bigint,''
 FROM attribute_type a
-WHERE a.kind IN ('outbox','notification') AND
- (a.kind='notification' OR a.options#>>'{activity,legacy_kind}' IS NOT NULL
-  AND (a.options->'bindings' ? 'activity' OR a.options->'pending_capabilities' ? 'activity'))
+WHERE a.public_event_kind=ANY($1::text[])
 UNION ALL
-SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,'','',NULL,NULL,vv.value,vv.description,vv.settings,v.name,vv.sort_order,NULL
+SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,'','',NULL,NULL,vv.value,vv.description,vv.settings,v.name,vv.sort_order,NULL,NULL,0::bigint,''
 FROM choice_set v JOIN choice vv ON vv.choice_set_id=v.id
-JOIN attribute_type a ON a.id=v.attribute_type_id
-WHERE a.namespace='core' AND a.name='assistant_capabilities' AND a.kind='choice_set' AND v.owner_entity_id IS NULL
+WHERE v.owner_entity_id IS NULL AND v.attribute_type_id=(
+ SELECT a.id FROM attribute_type a WHERE a.namespace='core' AND a.name='assistant_capabilities' AND a.kind='choice_set')
 ORDER BY capability_set,capability_order,capability_value
 `
 
@@ -62,11 +64,14 @@ type LoadPublicConfigRow struct {
 	CapabilitySet              *string
 	CapabilityOrder            *int32
 	NotificationEmailBlacklist []byte
+	StorageAllowedMime         []string
+	StorageMaxFileSize         int64
+	Logo                       string
 }
 
 // Public catalogue pointers and the imported platform iframe allowlist.
-func (q *Queries) LoadPublicConfig(ctx context.Context) ([]LoadPublicConfigRow, error) {
-	rows, err := q.db.Query(ctx, LoadPublicConfig)
+func (q *Queries) LoadPublicConfig(ctx context.Context, eventKinds []string) ([]LoadPublicConfigRow, error) {
+	rows, err := q.db.Query(ctx, LoadPublicConfig, eventKinds)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +97,9 @@ func (q *Queries) LoadPublicConfig(ctx context.Context) ([]LoadPublicConfigRow, 
 			&i.CapabilitySet,
 			&i.CapabilityOrder,
 			&i.NotificationEmailBlacklist,
+			&i.StorageAllowedMime,
+			&i.StorageMaxFileSize,
+			&i.Logo,
 		); err != nil {
 			return nil, err
 		}

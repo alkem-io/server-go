@@ -11,6 +11,7 @@ import (
 )
 
 func TestOfferGraphQLListingAndDenials(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	configureCollab(t)
 	f := newDocumentFixture(t)

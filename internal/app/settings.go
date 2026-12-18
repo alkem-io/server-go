@@ -36,7 +36,7 @@ type SettingsTx interface {
 	Audit() audit.Repository
 	Credentials() credential.Repository
 	FactSettings(context.Context, uuid.UUID, string) (map[string]json.RawMessage, error)
-	ReplaceNotificationPreferences(context.Context, uuid.UUID, func([]NotificationPurpose) ([]NotificationPreference, error)) error
+	PatchNotificationPreferences(context.Context, uuid.UUID, func([]NotificationPurpose) (map[uuid.UUID]NotificationPreferencePatch, error)) error
 }
 
 type SettingsTransactor interface {

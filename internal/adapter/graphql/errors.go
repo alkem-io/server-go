@@ -17,13 +17,14 @@ import (
 
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/fileref"
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
 // ErrorPresenter exposes only classified client text; diagnostics stay in the request log.
 func ErrorPresenter(ctx context.Context, err error) *gqlerror.Error {
 	gqlErr := graphql.DefaultErrorPresenter(ctx, err)
-	code, message := "INTERNAL", "internal error"
+	var code, message string
 	switch {
 	case errors.Is(err, app.ErrDelegationUnsupported):
 		code, message = "DELEGATION_UNSUPPORTED", app.ErrDelegationUnsupported.Error()
@@ -49,17 +50,28 @@ func ErrorPresenter(ctx context.Context, err error) *gqlerror.Error {
 		code, message = "CONFLICT", domain.ErrConflict.Error()
 	case errors.Is(err, app.ErrFileQuota):
 		code, message = "VALIDATION", "QUOTA_EXCEEDED"
-	case errors.Is(err, app.ErrValidation), errors.Is(err, domain.ErrInvalid),
-		errcode.GetErrorKind(gqlerror.List{gqlErr}) == errcode.KindProtocol:
-		code, message = "VALIDATION", domain.ErrInvalid.Error()
-	case errors.Is(err, domain.ErrUnavailable):
-		code, message = "UNAVAILABLE", domain.ErrUnavailable.Error()
+	case errors.Is(err, app.ErrFormAnswerRequired):
+		code, message = "FORM_ANSWER_REQUIRED", app.ErrFormAnswerRequired.Error()
+	default:
+		code, message = fallbackError(err, gqlErr)
 	}
 	gqlErr = &gqlerror.Error{Message: message, Path: gqlErr.Path, Locations: gqlErr.Locations,
 		Extensions: map[string]any{"code": code}}
 	code = presentTypedError(err, gqlErr, code)
 	gqlErr.Extensions["errorId"] = logRefusal(ctx, err, code)
 	return gqlErr
+}
+
+func fallbackError(err error, gqlErr *gqlerror.Error) (code, message string) {
+	switch {
+	case errors.Is(err, app.ErrValidation), errors.Is(err, domain.ErrInvalid),
+		errcode.GetErrorKind(gqlerror.List{gqlErr}) == errcode.KindProtocol:
+		return "VALIDATION", domain.ErrInvalid.Error()
+	case errors.Is(err, domain.ErrUnavailable):
+		return "UNAVAILABLE", domain.ErrUnavailable.Error()
+	default:
+		return "INTERNAL", "internal error"
+	}
 }
 
 // Field contexts provide schema names even when the response path uses aliases.
@@ -109,6 +121,10 @@ func logRefusal(ctx context.Context, err error, code string) uuid.UUID {
 }
 
 func presentTypedError(err error, gqlErr *gqlerror.Error, code string) string {
+	if errors.Is(err, app.ErrDuplicatePollOption) {
+		gqlErr.Message, gqlErr.Extensions["code"] = app.ErrDuplicatePollOption.Error(), "DUPLICATE_POLL_OPTION"
+		return "DUPLICATE_POLL_OPTION"
+	}
 	if errors.Is(err, app.ErrOfficeDocumentsNotAllowed) {
 		gqlErr.Message, gqlErr.Extensions["code"] = app.ErrOfficeDocumentsNotAllowed.Error(), "OFFICE_DOCUMENTS_NOT_ALLOWED"
 		return "OFFICE_DOCUMENTS_NOT_ALLOWED"
@@ -139,11 +155,50 @@ func presentTypedError(err error, gqlErr *gqlerror.Error, code string) string {
 		gqlErr.Message, gqlErr.Extensions["code"] = budget.Message, budget.Code
 		return budget.Code
 	}
-	var validation *app.ValidationError
-	if code == "VALIDATION" && gqlErr.Message == domain.ErrInvalid.Error() && errors.As(err, &validation) {
-		gqlErr.Message = validation.Message
+	var parking *app.ParkingRefusal
+	if errors.As(err, &parking) {
+		gqlErr.Message, gqlErr.Extensions["code"] = parking.Message, parking.Code
+		return parking.Code
+	}
+	var roleLimit *app.OrganizationRoleLimitError
+	if errors.As(err, &roleLimit) {
+		code := "ORGANIZATION_OWNER_LIMIT_REACHED"
+		switch {
+		case roleLimit.Minimum:
+			code = "ORGANIZATION_OWNER_REQUIRED"
+		case roleLimit.Role == "admin":
+			code = "ORGANIZATION_ADMIN_LIMIT_REACHED"
+		}
+		gqlErr.Message, gqlErr.Extensions["code"] = roleLimit.Error(), code
+		gqlErr.Extensions["role"], gqlErr.Extensions["limit"] = roleLimit.Role, roleLimit.Limit
+		return code
+	}
+	if code == "VALIDATION" {
+		return presentValidationError(err, gqlErr)
 	}
 	return code
+}
+
+func presentValidationError(err error, gqlErr *gqlerror.Error) string {
+	if refusal, ok := errors.AsType[app.PDFSigningRefusal](err); ok {
+		gqlErr.Message = refusal.Error()
+		if refusal == app.PDFCosigningNotAvailable {
+			gqlErr.Extensions["code"] = string(refusal)
+			return string(refusal)
+		}
+		gqlErr.Extensions["details"] = map[string]string{"code": string(refusal)}
+		return "VALIDATION"
+	}
+	var reference *fileref.UnavailableReference
+	if errors.As(err, &reference) {
+		gqlErr.Message = reference.Error()
+		return "VALIDATION"
+	}
+	var validation *app.ValidationError
+	if gqlErr.Message == domain.ErrInvalid.Error() && errors.As(err, &validation) {
+		gqlErr.Message = validation.Message
+	}
+	return "VALIDATION"
 }
 
 func operationFields(op *ast.OperationDefinition) []zap.Field {
@@ -195,18 +250,7 @@ func diagnosticFields(ctx context.Context, err error, code string) []zap.Field {
 		fields = append(fields, zap.String("resolverField", field.Object+"."+field.Field.Name))
 	}
 	if source, ok := ctx.Value(diagnosticSourceKey{}).(diagnosticTransport); ok {
-		schema := source.schema
-		root := schema.Query
-		switch op.Operation {
-		case ast.Mutation:
-			root = schema.Mutation
-		case ast.Subscription:
-			root = schema.Subscription
-		}
-		var shape strings.Builder
-		var rootNames []string
-		writeQueryShape(&shape, &rootNames, schema, doc, root, op.SelectionSet, 0, true)
-		fields = append(fields, zap.String("operationFields", strings.Join(rootNames, ",")), zap.String("queryShape", shape.String()))
+		fields = append(fields, queryOutline(source.schema, doc, op)...)
 	}
 	return fields
 }
@@ -231,8 +275,30 @@ func transportReason(err *gqlerror.Error, code string) string {
 	}
 }
 
-// Only field names from the schema enter the outline. In particular, we never
-// render aliases, arguments, values, directives or fragment labels from the AST.
+func queryOutline(schema *ast.Schema, doc *ast.QueryDocument, op *ast.OperationDefinition) []zap.Field {
+	root := schema.Query
+	switch op.Operation {
+	case ast.Mutation:
+		root = schema.Mutation
+	case ast.Subscription:
+		root = schema.Subscription
+	}
+	var shape strings.Builder
+	for _, variable := range op.VariableDefinitions {
+		if name := variable.Type.Name(); schema.Types[name] == nil {
+			if !writeQueryName(&shape, "type "+name) {
+				break
+			}
+			shape.WriteByte(' ')
+		}
+	}
+	var roots []string
+	writeQueryShape(&shape, &roots, schema, doc, root, op.SelectionSet, 0, true)
+	return []zap.Field{zap.String("operationFields", strings.Join(roots, ",")), zap.String("queryShape", shape.String())}
+}
+
+// Render only field names and unknown type names, including on refused queries.
+// Never render aliases, arguments, values, directives or fragment labels.
 func writeQueryShape(out *strings.Builder, roots *[]string, schema *ast.Schema, doc *ast.QueryDocument, parent *ast.Definition, selections ast.SelectionSet, depth int, root bool) {
 	if parent == nil || len(selections) == 0 || depth == 4 || out.Len() >= 480 {
 		return
@@ -245,27 +311,43 @@ func writeQueryShape(out *strings.Builder, roots *[]string, schema *ast.Schema, 
 		switch field := selection.(type) {
 		case *ast.Field:
 			def := parent.Fields.ForName(field.Name)
-			if def == nil || out.Len()+len(def.Name) >= 480 {
-				out.WriteString("? ")
-				continue
+			if writeQueryName(out, field.Name) && def != nil {
+				if root {
+					*roots = append(*roots, def.Name)
+				}
+				writeQueryShape(out, roots, schema, doc, schema.Types[def.Type.Name()], field.SelectionSet, depth+1, false)
 			}
-			if root {
-				*roots = append(*roots, def.Name)
-			}
-			out.WriteString(def.Name)
-			writeQueryShape(out, roots, schema, doc, schema.Types[def.Type.Name()], field.SelectionSet, depth+1, false)
 			out.WriteByte(' ')
 		case *ast.InlineFragment:
-			target := parent
-			if field.TypeCondition != "" {
-				target = schema.Types[field.TypeCondition]
-			}
-			writeQueryShape(out, roots, schema, doc, target, field.SelectionSet, depth+1, root)
+			writeQueryFragmentShape(out, roots, schema, doc, parent, field.TypeCondition, field.SelectionSet, depth, root)
 		case *ast.FragmentSpread:
 			if fragment := doc.Fragments.ForName(field.Name); fragment != nil {
-				writeQueryShape(out, roots, schema, doc, schema.Types[fragment.TypeCondition], fragment.SelectionSet, depth+1, root)
+				writeQueryFragmentShape(out, roots, schema, doc, parent, fragment.TypeCondition, fragment.SelectionSet, depth, root)
 			}
 		}
 	}
 	out.WriteByte('}')
+}
+
+// GraphQL names are ASCII identifier tokens. The existing shape budget also
+// bounds names that are not declared in the schema.
+func writeQueryName(out *strings.Builder, name string) bool {
+	if out.Len()+len(name) >= 480 {
+		out.WriteByte('?')
+		return false
+	}
+	out.WriteString(name)
+	return true
+}
+
+func writeQueryFragmentShape(out *strings.Builder, roots *[]string, schema *ast.Schema, doc *ast.QueryDocument, parent *ast.Definition, condition string, selections ast.SelectionSet, depth int, root bool) {
+	if condition != "" {
+		parent = schema.Types[condition]
+		if parent == nil {
+			writeQueryName(out, "... on "+condition)
+			out.WriteByte(' ')
+			return
+		}
+	}
+	writeQueryShape(out, roots, schema, doc, parent, selections, depth+1, root)
 }

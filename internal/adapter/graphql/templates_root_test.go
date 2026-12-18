@@ -222,6 +222,7 @@ func (f *templatesFixture) within(t *testing.T, document string, result template
 }
 
 func TestTemplateDefaultsReturnsAllSlotsAndMasksUnreadableStageTargetsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	ctx := t.Context()
 	var hiddenPost uuid.UUID
@@ -264,6 +265,7 @@ func TestTemplateDefaultsReturnsAllSlotsAndMasksUnreadableStageTargetsOverHTTP(t
 
 // The create-subspace dialog preselects its root's subspace default; a default its caller may not read is template: null.
 func TestTemplateDefaultsPreselectAndMaskOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var defaults []struct {
 		Slot     string
@@ -287,10 +289,20 @@ func TestTemplateDefaultsPreselectAndMaskOverHTTP(t *testing.T) {
 	require.Equal(t, "NOT_FOUND", unknown.Errors[0].Extensions.Code, "an unknown scope")
 }
 
+// These five only read what the fixture seeded, so they share one fixture: it is the most expensive in the package.
+func TestTemplateReadsOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newTemplatesFixture(t)
+	t.Run("mounted space kind and body banner", func(t *testing.T) { templatesMountedSpaceKindAndBodyBanner(t, f) })
+	t.Run("library picker sources and continuation", func(t *testing.T) { templatesLibraryPickerSourcesAndContinuation(t, f) })
+	t.Run("content preview", func(t *testing.T) { templatesContentPreview(t, f) })
+	t.Run("roots serve only selected scope fields", func(t *testing.T) { templatesRootsServeOnlySelectedScopeFields(t, f) })
+	t.Run("can uses seeded node rules", func(t *testing.T) { templatesCanUsesSeededNodeRules(t, f) })
+}
+
 // The space templates of a mounted root: SPACE only, each card with its body's card (the banner's first choice) and the
 // template's own; a body without a card leaves the banner to the template's.
-func TestTemplatesMountedSpaceKindAndBodyBannerOverHTTP(t *testing.T) {
-	f := newTemplatesFixture(t)
+func templatesMountedSpaceKindAndBodyBanner(t *testing.T, f *templatesFixture) {
 	var templates []pickerTemplate
 	f.within(t, pickerSpaceTemplates, f.request(t, f.owner, pickerSpaceTemplates, map[string]any{"space": f.root}), "templates", &templates)
 	require.Len(t, templates, 1, "the post template is not a SPACE template")
@@ -332,8 +344,7 @@ func (f *templatesFixture) libraryPage(t *testing.T, actor app.ActorContext, sco
 // The picker's two sources: the account's packs (every pack it hosts, its own picker) and the public library (listed
 // public packs only, legacy library.service.ts:131-138), each followed by its continuation; the pack names the scope,
 // its hosting account's owner the provider.
-func TestLibraryPickerSourcesAndContinuationOverHTTP(t *testing.T) {
-	f := newTemplatesFixture(t)
+func templatesLibraryPickerSourcesAndContinuation(t *testing.T, f *templatesFixture) {
 	read := func(actor app.ActorContext, scope any) (names map[uuid.UUID]string, providers map[uuid.UUID]*string) {
 		names, providers = map[uuid.UUID]string{}, map[uuid.UUID]*string{}
 		var after *string
@@ -370,8 +381,7 @@ func TestLibraryPickerSourcesAndContinuationOverHTTP(t *testing.T) {
 }
 
 // One rooted preview returns the catalogue, the body space, its child space and its starter post.
-func TestTemplateContentPreviewOverHTTP(t *testing.T) {
-	f := newTemplatesFixture(t)
+func templatesContentPreview(t *testing.T, f *templatesFixture) {
 	type content struct {
 		Subtree *struct {
 			Edges []struct {
@@ -436,6 +446,7 @@ func TestTemplateContentPreviewOverHTTP(t *testing.T) {
 
 // The settings picker includes the captured post and response-default documents in the rooted walk.
 func TestPostTemplateContentPreviewOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var body, responseDefault uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO post(id,content_kind,response_kind,response_policy,response_defaults)
@@ -505,8 +516,7 @@ func TestPostTemplateContentPreviewOverHTTP(t *testing.T) {
 	require.NotContains(t, raw, body.String())
 }
 
-func TestTemplateRootsServeOnlySelectedScopeFieldsOverHTTP(t *testing.T) {
-	f := newTemplatesFixture(t)
+func templatesRootsServeOnlySelectedScopeFields(t *testing.T, f *templatesFixture) {
 	params := map[string]any{"root": f.root}
 	library := f.request(t, f.owner,
 		`query($root: UUID!) { library(filter: { itemType: INNOVATION_HUB, scope: $root }) { edges { node { id } } } }`, params)
@@ -528,6 +538,7 @@ func TestTemplateRootsServeOnlySelectedScopeFieldsOverHTTP(t *testing.T) {
 }
 
 func TestTemplateSettingsAndReadinessOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	query := `query($id: UUID!) { node(id: $id) { ... on Template { settings ready documents { id } } } }`
 	params := map[string]any{"id": f.spaceTemplate}
@@ -563,6 +574,7 @@ func TestTemplateSettingsAndReadinessOverHTTP(t *testing.T) {
 }
 
 func TestTemplateDocumentsSingleRootOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	addDocument := func(parent, creator uuid.UUID) (id uuid.UUID) {
 		t.Helper()
@@ -664,6 +676,7 @@ func TestTemplateDocumentsSingleRootOverHTTP(t *testing.T) {
 }
 
 func TestStageDefaultsBindClearAndRejectForeignChoicesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var stage uuid.UUID
 	err := f.pool.QueryRow(t.Context(), `WITH set AS (
@@ -708,8 +721,7 @@ INSERT INTO choice(choice_set_id,value) SELECT id,'Choice for default' FROM set 
 	require.Zero(t, count)
 }
 
-func TestTemplateCanUsesSeededNodeRulesOverHTTP(t *testing.T) {
-	f := newTemplatesFixture(t)
+func templatesCanUsesSeededNodeRules(t *testing.T, f *templatesFixture) {
 	catalogue := `query($scope: UUID!) { templates(scope:$scope, kind:SPACE) { id can { read update delete use } } }`
 	list := f.request(t, f.owner, catalogue, map[string]any{"scope": f.root})
 	require.Empty(t, list.Errors)
@@ -727,6 +739,7 @@ func TestTemplateCanUsesSeededNodeRulesOverHTTP(t *testing.T) {
 }
 
 func TestTemplateCanUseKeepsDestinationCreateGateOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var template uuid.UUID
 	db := f.pool
@@ -762,6 +775,7 @@ func TestTemplateCanUseKeepsDestinationCreateGateOverHTTP(t *testing.T) {
 }
 
 func TestClassificationCopyRenameSelectRemoveOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var template, sourceChoice uuid.UUID
 	err := f.pool.QueryRow(t.Context(), `WITH e AS (
@@ -835,6 +849,7 @@ SELECT cs.owner_entity_id,c.id FROM cs CROSS JOIN c`, f.root, f.owner.Effective)
 // A CLASSIFICATION template's body is its one choice set with its ordered values and settings, the cardinality the
 // pickers need, and nothing selected; a caller without READ gets no template.
 func TestClassificationTemplateBodyOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var template, set, value uuid.UUID
 	err := f.pool.QueryRow(t.Context(), `WITH e AS (
@@ -861,7 +876,7 @@ SELECT cs.owner_entity_id,cs.id,c.id FROM cs CROSS JOIN c`, f.privateRoot, f.str
 		}
 		Selected []struct{ ID uuid.UUID }
 	}
-	const fields = `id kind body { id entityType ... on Classification { label settings values { id value } selected { id } } }`
+	const fields = `id body { id entityType ... on Classification { label settings values { id value } selected { id } } }`
 	list := f.request(t, f.stranger, `query($space: UUID!) { templates(scope: $space, kind: CLASSIFICATION) { `+fields+` } }`, map[string]any{"space": f.privateRoot})
 	require.Empty(t, list.Errors)
 	var listed []struct {
@@ -894,6 +909,7 @@ SELECT cs.owner_entity_id,cs.id,c.id FROM cs CROSS JOIN c`, f.privateRoot, f.str
 }
 
 func TestClassificationReadUsesFoldedChoicesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var first, second uuid.UUID
 	err := f.pool.QueryRow(t.Context(), `WITH set AS (
@@ -927,6 +943,7 @@ SELECT a.id,b.id FROM choices a CROSS JOIN choices b WHERE a.sort_order=0 AND b.
 }
 
 func TestTemplateMetadataOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	const mutation = `mutation($id: UUID!) {
  updateTemplate(input:{id:$id, about:{displayName:"Edited template"}, tags:["layout"], settings:{level:1}}) {
@@ -984,11 +1001,13 @@ func (trace *templateApplyTrace) drain() []string {
 }
 
 func TestSpaceTemplateApplyModesOverHTTP(t *testing.T) {
+	t.Parallel()
 	const mutation = `mutation SpaceApplyFlowTemplate($space: UUID!, $template: UUID!, $mode: String!) {
   applyTemplate(target: $space, template: $template, mode: $mode) {
     node {
       id
     }
+    omissions { code }
   }
 }
 `
@@ -999,6 +1018,7 @@ func TestSpaceTemplateApplyModesOverHTTP(t *testing.T) {
 		{"flow", false, false}, {"add", true, false}, {"replace", true, true}, {"delete", false, true},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
 			tracer := &templateApplyTrace{}
 			f := newTemplatesFixture(t, tracer)
 			var match, removed, oldPost uuid.UUID
@@ -1038,27 +1058,24 @@ func TestSpaceTemplateApplyModesOverHTTP(t *testing.T) {
 			}
 			params["template"] = f.spaceTemplate
 			var eventsBefore, eventsAfter int
-			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM outbox`).Scan(&eventsBefore))
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM outbox WHERE kind<>'access.changed.v1'`).Scan(&eventsBefore))
 			if mode.add && mode.delete {
-				var link uuid.UUID
-				require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO link(owner_entity_id,role,uri,created_by)
- SELECT $1,id,$2,$3 FROM attribute_type WHERE namespace='core.link_role' AND name='reference' RETURNING id`,
-					f.post, "/api/files/"+uuid.NewString(), f.owner.Effective).Scan(&link))
-				failed := f.request(t, f.owner, mutation, params)
-				require.Len(t, failed.Errors, 1)
-				require.Equal(t, "FORBIDDEN", failed.Errors[0].Extensions.Code)
-				var stillCurrent, stillPlaced uuid.UUID
-				require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT s.current_stage_id,p.stage_id
- FROM space s CROSS JOIN post p WHERE s.id=$1 AND p.id=$2`, f.root, oldPost).Scan(&stillCurrent, &stillPlaced))
-				require.Equal(t, removed, stillCurrent)
-				require.Equal(t, removed, stillPlaced)
-				_, err := f.pool.Exec(t.Context(), `DELETE FROM link WHERE id=$1`, link)
+				_, err := f.pool.Exec(t.Context(), `INSERT INTO link(owner_entity_id,role,uri,created_by)
+ SELECT $1,id,$2,$3 FROM attribute_type WHERE namespace='core.link_role' AND name='reference'`,
+					f.post, "/api/files/"+uuid.NewString(), f.owner.Effective)
 				require.NoError(t, err)
 			}
 			tracer.drain()
 			result := f.request(t, f.owner, mutation, params)
 			require.Empty(t, result.Errors)
 			require.Contains(t, string(result.Data["applyTemplate"]), f.root.String())
+			if mode.add && mode.delete {
+				require.Contains(t, string(result.Data["applyTemplate"]), `"code":"REFERENCE_UNAVAILABLE"`)
+				var links int
+				require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM link l
+ JOIN post p ON p.id=l.owner_entity_id JOIN entity e ON e.id=p.id WHERE e.parent_id=$1 AND l.uri=''`, f.root).Scan(&links))
+				require.Zero(t, links, "a missing managed destination leaves no empty link")
+			}
 			statements := tracer.drain()
 			retire, writeFlow, add := slices.Index(statements, "TombstoneRetiredPosts"), slices.Index(statements, "InsertWriteChoice"), slices.Index(statements, "InsertGraphBodyPost")
 			require.NotEqual(t, -1, writeFlow)
@@ -1070,7 +1087,7 @@ func TestSpaceTemplateApplyModesOverHTTP(t *testing.T) {
 			if mode.add {
 				require.Less(t, writeFlow, add)
 			}
-			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM outbox`).Scan(&eventsAfter))
+			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM outbox WHERE kind<>'access.changed.v1'`).Scan(&eventsAfter))
 			require.Equal(t, eventsBefore+1, eventsAfter, "the one search fact naming the space and its callouts")
 			var stageNames []string
 			var sortedIDs []uuid.UUID
@@ -1111,7 +1128,29 @@ func TestSpaceTemplateApplyModesOverHTTP(t *testing.T) {
 	}
 }
 
-func TestTemplateGuidelinesApplyRehomesFilesAtomicallyOverHTTP(t *testing.T) {
+func TestApplyTemplateFlowDefaultsMissingSubspacePhaseSidebarOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newTemplatesFixture(t)
+	var child uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,NULL,'Subspace sidebar',
+ '{"allow_callouts":true,"parent_rights_policy":"inherit","visibility":"active"}',NULL,$2)`, f.root, f.owner.Effective).Scan(&child))
+	_, err := f.pool.Exec(t.Context(), `WITH cs AS (INSERT INTO choice_set(attribute_type_id,owner_entity_id)
+ SELECT id,$1 FROM attribute_type WHERE namespace='core' AND name='stage' RETURNING id)
+ INSERT INTO choice(choice_set_id,value) SELECT id,'Previous phase' FROM cs`, child)
+	require.NoError(t, err)
+	const apply = `mutation($target:UUID!,$source:UUID!){applyTemplate(target:$target,template:$source,mode:"flow"){node{id}}}`
+	result := f.request(t, f.owner, apply, map[string]any{"target": child, "source": f.spaceTemplate})
+	require.Empty(t, result.Errors)
+	var shared, first []string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT s.settings->'subspace_sidebar',c.settings->'sidebar'
+ FROM space s JOIN choice_set cs ON cs.owner_entity_id=s.id JOIN choice c ON c.choice_set_id=cs.id
+ WHERE s.id=$1 AND c.value='Explore'`, child).Scan(&shared, &first))
+	require.Equal(t, []string{"intent", "createPost", "applicationButton", "search", "index"}, shared)
+	require.Equal(t, shared, first)
+}
+
+func TestTemplateGuidelinesApplyRehomesFilesAndOmitsMissingOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	ctx := t.Context()
 	var template uuid.UUID
@@ -1138,7 +1177,7 @@ func TestTemplateGuidelinesApplyRehomesFilesAtomicallyOverHTTP(t *testing.T) {
 	exec(`UPDATE storage_bucket b SET quota_bytes=(SELECT COALESCE(sum(size),0) FROM file WHERE bucket_id=b.entity_id)
  +(SELECT size FROM file WHERE id=$2) WHERE b.entity_id=entity_bucket($1)`, f.root, source)
 	const apply = `mutation($target:UUID!,$template:UUID!) {
- applyTemplate(target:$target,template:$template,mode:"replace") { node { ... on Space { guidelines } } }
+ applyTemplate(target:$target,template:$template,mode:"replace") { node { ... on Space { guidelines } } omissions { code } }
 }`
 	params := map[string]any{"target": f.root, "template": template}
 	for _, actor := range []app.ActorContext{{Anonymous: true}, f.stranger, f.member} {
@@ -1175,16 +1214,16 @@ func TestTemplateGuidelinesApplyRehomesFilesAtomicallyOverHTTP(t *testing.T) {
 	exec(`UPDATE entity_attribute SET value=$2::jsonb WHERE entity_id=$1`, template,
 		fmt.Sprintf(`{"text":"Missing /api/files/%s"}`, uuid.New()))
 	exec(`UPDATE link SET uri='https://example.test/uncommitted',file_id=NULL WHERE owner_entity_id=$1`, template)
-	failed := f.request(t, f.owner, apply, params)
-	require.NotEmpty(t, failed.Errors)
-	require.Equal(t, "FORBIDDEN", failed.Errors[0].Extensions.Code)
-	require.Equal(t, []string{"https://example.test/new"}, links())
+	exec(`UPDATE profile SET description=$2 WHERE entity_id=$1`, f.root, "/api/files/"+copied.String())
+	repaired := f.request(t, f.owner, apply, params)
+	require.Empty(t, repaired.Errors)
+	require.Contains(t, string(repaired.Data["applyTemplate"]), `"code":"REFERENCE_UNAVAILABLE"`)
+	require.Equal(t, []string{"https://example.test/uncommitted"}, links())
 	var text string
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT v.value->>'text' FROM entity_attribute v JOIN attribute_type a ON a.id=v.attribute_type_id
  WHERE v.entity_id=$1 AND a.namespace='core' AND a.name='guidelines'`, f.root).Scan(&text))
-	require.Equal(t, guideline.Node.Guidelines.Text, text)
+	require.Equal(t, "Missing", strings.TrimSpace(text))
 
-	exec(`UPDATE profile SET description=$2 WHERE entity_id=$1`, f.root, "/api/files/"+copied.String())
 	exec(`UPDATE entity_attribute SET value='{"text":"New guidelines"}'::jsonb WHERE entity_id=$1`, template)
 	require.Empty(t, f.request(t, f.owner, apply, params).Errors)
 	require.Equal(t, []string{"https://example.test/uncommitted"}, links())
@@ -1194,6 +1233,7 @@ func TestTemplateGuidelinesApplyRehomesFilesAtomicallyOverHTTP(t *testing.T) {
 }
 
 func TestTemplateDeclaredBodiesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	const create = `mutation($scope:UUID!,$kind:TemplateKind!,$init:TemplateInitInput,$facets:[AboutFacetInput!]) {
  createTemplate(scope:$scope,kind:$kind,about:{displayName:"Authored template",facets:$facets},init:$init){node{id}}
@@ -1230,13 +1270,14 @@ func TestTemplateDeclaredBodiesOverHTTP(t *testing.T) {
 		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM entity WHERE parent_id=$1 AND entity_type='template'`, subspace).Scan(&children))
 		require.Zero(t, children)
 	})
+	missingFile := uuid.New()
 	for _, tc := range []struct {
 		kind                   string
 		init, updated, invalid map[string]any
 		want                   string
 	}{
 		{"GUIDELINES", section(map[string]string{"displayName": "Code of conduct", "description": "Guideline " + f.cards[0]}, map[string]any{"uri": f.cards[0], "file": strings.TrimPrefix(f.cards[0], "/api/files/"), "title": "Handbook"}),
-			section(map[string]string{"displayName": "Updated conduct", "description": "Revised guideline"}, map[string]any{"uri": "https://example.test/guide"}), section("Fail /api/files/" + uuid.NewString()), "Revised guideline"},
+			section(map[string]string{"displayName": "Updated conduct", "description": "Revised guideline"}, map[string]any{"uri": "https://example.test/guide"}), section("Fail /api/files/" + missingFile.String()), "Revised guideline"},
 		{"RESPONSE_DEFAULT", section("Default reply"), section("Revised reply"), choices(choice("foreign", "Wrong body")), "Revised reply"},
 		{"CLASSIFICATION", choices(choice("first", "Alpha"), choice("second", "Beta")),
 			choices(choice("second", "Alpha"), choice("first", "Beta"), choice("third", "Gamma")),
@@ -1304,11 +1345,11 @@ func TestTemplateDeclaredBodiesOverHTTP(t *testing.T) {
 			for _, caller := range []app.ActorContext{{Anonymous: true}, f.stranger, f.member} {
 				expectError(f.request(t, caller, update, params), "FORBIDDEN")
 			}
-			refusal := "VALIDATION"
+			invalid := f.request(t, f.owner, update, map[string]any{"id": id, "init": tc.invalid})
+			expectError(invalid, "VALIDATION")
 			if tc.kind == "GUIDELINES" {
-				refusal = "FORBIDDEN"
+				require.Contains(t, invalid.Errors[0].Message, missingFile.String())
 			}
-			expectError(f.request(t, f.owner, update, map[string]any{"id": id, "init": tc.invalid}), refusal)
 			require.JSONEq(t, before, readBody(), "a refused edit keeps the entire body")
 			changed := f.request(t, f.owner, update, params)
 			require.Empty(t, changed.Errors)
@@ -1344,6 +1385,7 @@ func TestTemplateDeclaredBodiesOverHTTP(t *testing.T) {
 // The space-scoped create-dialog picker serves each template's scope, the space, whatever the page holds: an id reached as
 // several references takes its root, and so its status, from the parent chain (subtree.sql node).
 func TestSpaceScopedPickerServesTheScopeOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	var older uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `WITH e AS (SELECT create_entity_with_profile('template',$1,$2,'Older',NULL,NULL,$3) AS id)

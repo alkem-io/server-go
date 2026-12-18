@@ -61,32 +61,33 @@ type nodeAboutTrace struct {
 	keyed      atomic.Int64
 	viewer     atomic.Int64
 	navigation atomic.Int64
+	page       atomic.Pointer[pgx.TraceQueryStartData]
 	oldReads   atomic.Int64
 	cause      atomic.Pointer[pgconn.PgError]
 }
 
 func (trace *nodeAboutTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	trace.count(data.SQL)
+	trace.count(data.SQL, data.Args)
 	return trace.SQLTracer.TraceQueryStart(ctx, conn, data)
 }
 func (trace *nodeAboutTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
-	trace.count(data.SQL)
+	trace.count(data.SQL, data.Args)
 	trace.recordError(data.Err)
 	trace.SQLTracer.TraceBatchQuery(ctx, conn, data)
 }
-func (trace *nodeAboutTrace) count(sql string) {
+func (trace *nodeAboutTrace) count(sql string, args []any) {
 	switch pgscope.StatementName(sql) {
-	case "ReadSubtreePage":
+	case "ReadSubtreePage", "ReadKeyedFaces":
+		trace.page.Store(&pgx.TraceQueryStartData{SQL: sql, Args: args})
 		trace.reads.Add(1)
 	case "ReadRouteResolution":
 		trace.reads.Add(1)
 		trace.keyed.Add(1)
-	case "ReadKeyedFaces":
-		trace.reads.Add(1)
 	case "ReadViewerFace":
 		trace.reads.Add(1)
 		trace.viewer.Add(1)
 	case "ReadSpaceNavigation":
+		trace.page.Store(&pgx.TraceQueryStartData{SQL: sql, Args: args})
 		trace.reads.Add(1)
 		trace.navigation.Add(1)
 	case "ResolveBootPath":
@@ -172,6 +173,7 @@ type nodeAboutReadRepository struct {
 }
 
 func TestQueryRootSQLFailureDoesNotAbortSibling(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	source := pgscope.New(f.runtime)
 	reader := &app.SubtreeService{Repository: f.store, Faces: f.store}
@@ -301,6 +303,7 @@ func (f *nodeAboutFixture) request(t *testing.T, actor app.ActorContext, id uuid
 	return result
 }
 func TestNodeAboutRestrictedRuntimePublicData(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	for _, role := range []struct {
 		name  string
@@ -339,6 +342,7 @@ func TestNodeAboutRestrictedRuntimePublicData(t *testing.T) {
 }
 
 func TestNodeAboutRestrictedRuntimePrivateDescriptionMask(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, true)
 	for _, test := range []struct {
 		name        string
@@ -372,6 +376,7 @@ func TestNodeAboutRestrictedRuntimePrivateDescriptionMask(t *testing.T) {
 }
 
 func TestSubtreeRestrictedRuntimePopulatedDepthOne(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	tx, err := f.owner.Begin(t.Context())
 	require.NoError(t, err)
@@ -516,6 +521,7 @@ func (r subtreeResponse) refused(t *testing.T) string {
 }
 
 func TestSpaceNavigationKeepsTheRankedCursor(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var ids []uuid.UUID
 	f.write(t, func(ctx context.Context, tx pgx.Tx) {
@@ -542,9 +548,116 @@ func TestSpaceNavigationKeepsTheRankedCursor(t *testing.T) {
 	require.Equal(t, int64(2), f.trace.navigation.Load(), "an additional profile field uses the general statement")
 }
 
+func TestPlatformSpaceNavigationStopsAtTombstones(t *testing.T) {
+	t.Parallel()
+	f := newNodeAboutFixture(t, false)
+	var child, deleted uuid.UUID
+	f.write(t, func(ctx context.Context, tx pgx.Tx) {
+		child = f.addSpace(t, ctx, tx, &f.root, nil, "inherit")
+		deleted = f.addSpace(t, ctx, tx, nil, nil, "inherit")
+	})
+	ctx := app.WithActor(t.Context(), f.actor)
+	require.NoError(t, f.store.WithTx(ctx, func(ctx context.Context, tx app.Transaction) error {
+		_, err := tx.SpaceWrites().RelocateDeletedSpace(ctx, deleted, []uuid.UUID{deleted}, f.actor.Effective)
+		return err
+	}))
+	var parentType string
+	require.NoError(t, f.owner.QueryRow(ctx, `SELECT p.entity_type FROM entity e JOIN entity p ON p.id=e.parent_id WHERE e.id=$1`, deleted).Scan(&parentType))
+	require.Equal(t, "tombstones", parentType)
+
+	const query = `query($root:UUID!,$after:String){subtree(root:$root,maxDepth:2,types:["space"],stopAt:["template"],first:1,after:$after){
+ pageInfo{hasNextPage endCursor} edges{node{id %s}}}}`
+	for _, shape := range []struct{ statement, fields string }{
+		{"ReadSpaceNavigation", ""},
+		{"ReadSubtreePage", "... on Space{about{description}}"},
+	} {
+		t.Run(shape.statement, func(t *testing.T) {
+			vars := map[string]any{"root": entity.PlatformID}
+			for i, id := range []uuid.UUID{f.root, child} {
+				var result subtreeResponse
+				f.post(t, f.actor, fmt.Sprintf(query, shape.fields), vars, &result)
+				require.Equal(t, []uuid.UUID{id}, result.ids(t))
+				require.Equal(t, i == 0, result.Data.Subtree.PageInfo.HasNext)
+				require.NotNil(t, result.Data.Subtree.PageInfo.After)
+				vars["after"] = result.Data.Subtree.PageInfo.After
+
+				sent := f.trace.page.Load()
+				require.NotNil(t, sent)
+				require.Equal(t, shape.statement, pgscope.StatementName(sent.SQL))
+				require.Contains(t, sent.Args, []string{"template", "tombstones"}, "the native walk stops at the deleted branch on both pages")
+			}
+		})
+	}
+	require.Equal(t, int64(2), f.trace.navigation.Load())
+}
+
+func TestSpaceChildHierarchyRunsOnlyWhenSelected(t *testing.T) {
+	t.Parallel()
+	f := newNodeAboutFixture(t, false)
+	var child uuid.UUID
+	f.write(t, func(ctx context.Context, tx pgx.Tx) {
+		child = f.addSpace(t, ctx, tx, &f.root, nil, "inherit")
+		_, err := tx.Exec(ctx, `UPDATE entity_fact SET value=ROW('boolean',true,NULL,NULL)::authz_scalar
+ WHERE entity_id=ANY($1::uuid[]) AND fact_id='allow_subspaces'`, []uuid.UUID{f.root, child})
+		require.NoError(t, err)
+	})
+	ctx := t.Context()
+	tx, err := f.owner.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	_, err = tx.Exec(ctx, `SELECT set_config('app.requester',$1,true),set_config('app.actor',$1,true)`, f.actor.Effective.String())
+	require.NoError(t, err)
+	for _, shape := range []struct {
+		statement string
+		id        uuid.UUID
+		query     string
+	}{
+		{"ReadSubtreePage", f.root, `query($root:UUID!){node(id:$root){id ... on Space{depth can{read %s}}}}`},
+		{"ReadSubtreePage", child, `query($root:UUID!){spaces(filter:{parent:$root,kind:SPACE}){edges{node{id depth can{read %s}}}}}`},
+		{"ReadKeyedFaces", f.root, `query($url:String!){resolve(url:$url){node{id ... on Space{depth can{read %s}}}}}`},
+	} {
+		for _, field := range []string{"", "createSubspace"} {
+			var result struct {
+				Data   json.RawMessage
+				Errors []json.RawMessage
+			}
+			f.post(t, f.actor, fmt.Sprintf(shape.query, field), map[string]any{"root": f.root, "url": "/" + f.rootHandle}, &result)
+			require.Empty(t, result.Errors)
+			require.Contains(t, string(result.Data), shape.id.String())
+			want := 0
+			if field != "" {
+				want = 1
+				require.Contains(t, string(result.Data), `"createSubspace":true`)
+			} else {
+				require.NotContains(t, string(result.Data), `"createSubspace"`)
+			}
+
+			sent := f.trace.page.Load()
+			require.NotNil(t, sent)
+			require.Equal(t, shape.statement, pgscope.StatementName(sent.SQL))
+			rows, err := tx.Query(ctx, "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) "+sent.SQL, sent.Args...)
+			require.NoError(t, err)
+			plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			require.NoError(t, err)
+			scans := 0
+			for _, line := range plan {
+				if strings.Contains(line, "Scan") && strings.Contains(line, "entity_type_allowed_hierarchy") {
+					t.Logf("%s (createSubspace selected: %t): %s", shape.statement, want == 1, strings.TrimSpace(line))
+					if !strings.Contains(line, "never executed") {
+						require.Regexp(t, `rows=1(\.0+)? loops=1\)`, line)
+						scans++
+					}
+				}
+			}
+			require.Equal(t, want, scans, "%s lookup, createSubspace selected: %t", shape.statement, want == 1)
+		}
+	}
+}
+
 // A cursor is bound to its actor, request and order and names a listed row: once the viewer may no longer see that
 // row it is refused, never resumed elsewhere; and a level-2 node answers its whole parent chain in one statement.
 func TestSubtreeRestrictedRuntimeCursorBindingAndParentChain(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var children []uuid.UUID
 	var grandchild uuid.UUID
@@ -627,6 +740,7 @@ func TestSubtreeRestrictedRuntimeCursorBindingAndParentChain(t *testing.T) {
 // creation order; one statement walks past hidden runs before and after a listed row, and a walk that spends its visit
 // budget before first+1 listed rows is refused explicitly, never cut short.
 func TestSubtreeRestrictedRuntimePreorderRefillAndBudget(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	prefix := uuid.New()
 	id := func(branch, n byte) *uuid.UUID {
@@ -689,6 +803,7 @@ func TestSubtreeRestrictedRuntimePreorderRefillAndBudget(t *testing.T) {
 // With a kinds filter and a cursor, F2's admission-only batch of 0 decides the root and the cursor first; the cursor
 // row's kind is read after it: a row outside the kinds is refused with nothing walked, a row inside them walks on.
 func TestSubtreeRestrictedRuntimeCursorOutsideKinds(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	prefix := uuid.New()
 	id := func(n byte) *uuid.UUID {
@@ -723,15 +838,24 @@ func TestSubtreeRestrictedRuntimeCursorOutsideKinds(t *testing.T) {
 	}
 }
 
-// The seed's own Space tiers (entity_type_config space row, no override): the visitor's face of a private subspace
-// keeps the READ_META fields, leads among them (the space face set, one face privilege READ_META),
-// and answers null for the READ-only memberCount and membership roles its creator reads.
+// The anonymous viewer can read the public parent and has READ_META on its private child.
+// Legacy exposes membership on About (space.about.resolver.fields.ts:107-117).
+// The face includes the member count and leads; the visitor sees their own empty role list.
 func TestNodeRestrictedRuntimeSeedFaceMasks(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var child uuid.UUID
-	f.write(t, func(ctx context.Context, tx pgx.Tx) { child = f.addSpace(t, ctx, tx, &f.root, nil, "closed") })
+	f.write(t, func(ctx context.Context, tx pgx.Tx) {
+		child = f.addSpace(t, ctx, tx, &f.root, nil, "closed")
+		_, err := tx.Exec(ctx, `WITH s AS (INSERT INTO choice_set(attribute_type_id,owner_entity_id,name,settings)
+ SELECT t.id,$1,'phase','{"display_label":"Phase","selection":"one","visible":true,"order":0}'
+ FROM attribute_type t WHERE t.namespace='core' AND t.name='classification' RETURNING id),
+ c AS (INSERT INTO choice(choice_set_id,value,sort_order) SELECT s.id,v.value,v.o FROM s,(VALUES('Explore',0),('Build',1)) v(value,o) RETURNING id,value)
+ INSERT INTO label(entity_id,value_id) SELECT $1,c.id FROM c WHERE c.value='Build'`, child)
+		require.NoError(t, err)
+	})
 	query := `query($id:UUID!){node(id:$id){... on Space{id handle url kind status depth tags isContentPublic about{displayName tagline}
- parent{id} memberCount membership{roles} leads{id} can{read}}}}`
+ parent{id} memberCount membership{roles} leads{id} can{read} classifications{label values{value} selected{value}}}}}`
 	read := func(actor app.ActorContext) map[string]any {
 		var result struct {
 			Data struct {
@@ -755,12 +879,24 @@ func TestNodeRestrictedRuntimeSeedFaceMasks(t *testing.T) {
 	}
 	require.Equal(t, false, face["can"].(map[string]any)["read"], "the face holds READ_META, not READ")
 	require.Equal(t, true, full["can"].(map[string]any)["read"])
-	for _, field := range []string{"memberCount", "membership"} {
-		require.Nil(t, face[field], "%s is READ-only in the seed", field)
-		require.NotNil(t, full[field], "%s is read by the creator", field)
-	}
+	require.Equal(t, float64(1), face["memberCount"])
+	require.Equal(t, full["memberCount"], face["memberCount"])
+	require.Equal(t, map[string]any{"roles": []any{}}, face["membership"])
+	require.NotNil(t, full["membership"])
 	require.Equal(t, full["leads"], face["leads"], "leads sit at the face privilege READ_META")
 	require.NotEmpty(t, face["leads"])
+	require.Equal(t, []any{map[string]any{"label": "Phase", "values": []any{map[string]any{"value": "Explore"}, map[string]any{"value": "Build"}},
+		"selected": []any{map[string]any{"value": "Build"}}}}, face["classifications"], "classifications sit at the face privilege READ_META")
+	require.Equal(t, full["classifications"], face["classifications"])
+
+	f.write(t, func(ctx context.Context, tx pgx.Tx) {
+		tag, err := tx.Exec(ctx, `DELETE FROM grant_rule g USING criterion c WHERE g.criterion=c.id
+ AND g.target_type='space' AND g.privilege='READ_META' AND c.subject_match='audience' AND c.audience='anonymous'`)
+		require.NoError(t, err)
+		require.Positive(t, tag.RowsAffected())
+	})
+	f.runtime.Reset()
+	require.Nil(t, read(app.ActorContext{Anonymous: true}), "without READ_META the visitor cannot read the space or count")
 }
 
 // The declared nesting is data: with the (space, space) max_depth raised to 3, a level-3 space answers its own depth,
@@ -769,6 +905,7 @@ func TestNodeRestrictedRuntimeSeedFaceMasks(t *testing.T) {
 // anonymous grants on levels 2 and 3 below an undisclosed level 1, the visitor's chain stops at level 1: level 2 has no
 // parent and no url, level 3 keeps its disclosed parent but gets neither url nor root banner.
 func TestNodeRestrictedRuntimeDeeperNestingRootBannerAndUndisclosedParent(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var chain []uuid.UUID
 	var banner uuid.UUID
@@ -895,6 +1032,7 @@ func TestNodeRestrictedRuntimeDeeperNestingRootBannerAndUndisclosedParent(t *tes
 // Each row's images by its own tiers (ReadMeta's image ids): a parent's image beside the child's answers the parent's own,
 // and an unset configured slot on the parent is null.
 func TestNodeRestrictedRuntimeImageLeavesStayOnTheirOwner(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var root, child, avatar uuid.UUID
 	f.write(t, func(ctx context.Context, tx pgx.Tx) {
@@ -935,6 +1073,7 @@ func TestNodeRestrictedRuntimeImageLeavesStayOnTheirOwner(t *testing.T) {
 // post at its face since the seed declares post read_meta_fields '{}'); a space under a hidden top is
 // null for the visitor, and the hidden top's subtree is a disclosed empty page.
 func TestNodeRestrictedRuntimeMixedTypesAndHiddenContext(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	var organization, post, top, hidden uuid.UUID
 	f.write(t, func(ctx context.Context, tx pgx.Tx) {
@@ -988,6 +1127,7 @@ func TestNodeRestrictedRuntimeMixedTypesAndHiddenContext(t *testing.T) {
 // sibling the request did not ask for cannot fail the read; without the filter a Post is served at its face
 // (post read_meta_fields '{}').
 func TestSubtreeRestrictedRuntimeTypeFilterBeforeFaults(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	tx, err := f.owner.Begin(t.Context())
 	require.NoError(t, err)
@@ -1072,6 +1212,7 @@ func TestSubtreeRestrictedRuntimeTypeFilterBeforeFaults(t *testing.T) {
 // A private top-level space shows the visitor its face (the face tier, as legacy's explorer shows a private space's
 // card), never what lies under it; a member reads its private ones. Every other root keeps the hidden-and-unknown null.
 func TestSubtreeFromThePlatformRootListsTheReadableSpacesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, true)
 	var publicChild, privateChild, privateRootChild uuid.UUID
 	f.write(t, func(ctx context.Context, tx pgx.Tx) {
@@ -1128,6 +1269,7 @@ func TestSubtreeFromThePlatformRootListsTheReadableSpacesOverHTTP(t *testing.T) 
 // with stopAt: ["space"] a space's subtree answers its own posts and each child space as its
 // face row, never a child space's posts; without stopAt the same read enters the child space.
 func TestSubtreeStopAtListsAChildSpaceAsItsFaceAndNeverItsContents(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	prefix := uuid.New()
 	id := func(last byte) *uuid.UUID {
@@ -1171,6 +1313,7 @@ func TestSubtreeStopAtListsAChildSpaceAsItsFaceAndNeverItsContents(t *testing.T)
 }
 
 func TestWelcomeWalkSkipsIntermediaryAndKeepsItsOwnCursor(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, false)
 	prefix := uuid.New()
 	id := func(last byte) *uuid.UUID {

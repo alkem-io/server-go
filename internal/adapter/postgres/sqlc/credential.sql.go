@@ -67,11 +67,11 @@ WITH granted AS (
  INSERT INTO credential (actor_id, role, resource_id, issued_by, granted_via, expires_at)
  VALUES ($1::uuid, $2::public.authz_credential_role,
          $3::uuid, $4::uuid, $5::uuid, $6::timestamptz)
- RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, issued_by, expires_at, created_at
+ RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, resource_type::text AS resource_type, issued_by, expires_at, created_at
 ), notified AS MATERIALIZED (
  SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
 )
-SELECT id, actor_id, role, resource_id, issued_by, expires_at, created_at FROM granted
+SELECT id, actor_id, role, resource_id, resource_type, issued_by, expires_at, created_at FROM granted
 OFFSET (SELECT count(*) * 0 FROM notified)
 `
 
@@ -85,13 +85,14 @@ type GrantCredentialParams struct {
 }
 
 type GrantCredentialRow struct {
-	ID         uuid.UUID
-	ActorID    uuid.UUID
-	Role       AuthzRelation
-	ResourceID uuid.UUID
-	IssuedBy   *uuid.UUID
-	ExpiresAt  *time.Time
-	CreatedAt  time.Time
+	ID           uuid.UUID
+	ActorID      uuid.UUID
+	Role         AuthzRelation
+	ResourceID   uuid.UUID
+	ResourceType string
+	IssuedBy     *uuid.UUID
+	ExpiresAt    *time.Time
+	CreatedAt    time.Time
 }
 
 func (q *Queries) GrantCredential(ctx context.Context, arg GrantCredentialParams) (GrantCredentialRow, error) {
@@ -109,6 +110,7 @@ func (q *Queries) GrantCredential(ctx context.Context, arg GrantCredentialParams
 		&i.ActorID,
 		&i.Role,
 		&i.ResourceID,
+		&i.ResourceType,
 		&i.IssuedBy,
 		&i.ExpiresAt,
 		&i.CreatedAt,
@@ -117,20 +119,24 @@ func (q *Queries) GrantCredential(ctx context.Context, arg GrantCredentialParams
 }
 
 const ReadActorAdmission = `-- name: ReadActorAdmission :many
-WITH admitted AS MATERIALIZED (
-  SELECT $2::uuid AS actor_id
+WITH binding AS MATERIALIZED (
+  SELECT b.actor_id,b.sessions_not_before,b.platform_sessions_not_before,u.email,u.email_verified
+  FROM identity_binding b JOIN "user" u ON u.id=b.actor_id
+  WHERE b.provider='kratos' AND b.external_id=$2::uuid::text AND b.state<>'deleted'
+), subject AS MATERIALIZED (
+  SELECT COALESCE($3::uuid,(SELECT actor_id FROM binding)) AS actor_id
+), admitted AS MATERIALIZED (
+  SELECT s.actor_id FROM subject s
   WHERE CASE
-    WHEN NOT $3::boolean THEN true
-    WHEN $4::uuid IS NULL OR EXISTS (
-      SELECT FROM public.authz_identity_find($4::uuid) binding
-      WHERE binding.actor_id=$2::uuid
-        AND binding.entity_type='user'::public.authz_entity_type AND binding.binding_state<>'deleted'
+    WHEN NOT $4::boolean THEN true
+    WHEN $2::uuid IS NULL OR EXISTS (
+      SELECT FROM binding
+      WHERE binding.actor_id=s.actor_id
         AND (binding.sessions_not_before IS NULL
           OR $5::bigint>floor(EXTRACT(epoch FROM binding.sessions_not_before)))
-        AND (binding.platform_sessions_not_before IS NULL OR $6::timestamptz IS NULL
+        AND (binding.platform_sessions_not_before IS NULL
           OR $6::timestamptz>binding.platform_sessions_not_before)
-    ) THEN $2::uuid<>'00000000-0000-0000-0000-000000000008'::uuid
-      AND actor_active($2::uuid)
+    ) THEN s.actor_id<>'00000000-0000-0000-0000-000000000008'::uuid AND actor_active(s.actor_id)
     ELSE false
   END
 ), declared AS MATERIALIZED (
@@ -156,38 +162,46 @@ WITH admitted AS MATERIALIZED (
   LEFT JOIN entity_attribute setting ON setting.attribute_type_id=target.attribute_type_id AND setting.entity_id=target.resource_id
   WHERE setting.entity_id IS NOT NULL OR (target.resource_id<>$1::uuid AND target.default_required)
 )
-SELECT (r.resource_id IS NOT NULL)::boolean AS has_setting,
+SELECT s.actor_id::uuid AS actor_id,(a.actor_id IS NOT NULL)::boolean AS admitted,
+  COALESCE(b.email,'')::text AS email,COALESCE(b.email_verified,false)::boolean AS email_verified,
+  (r.resource_id IS NOT NULL)::boolean AS has_setting,
   COALESCE(r.resource_id=$1::uuid,false)::boolean AS platform,
   r.value,COALESCE(r.default_required,false)::boolean AS default_required
-FROM admitted a LEFT JOIN rules r ON true
+FROM subject s LEFT JOIN binding b ON b.actor_id=s.actor_id LEFT JOIN admitted a ON true LEFT JOIN rules r ON true
+WHERE s.actor_id IS NOT NULL
 `
 
 type ReadActorAdmissionParams struct {
-	PlatformID                uuid.UUID
-	ActorID                   uuid.UUID
-	VerifyActor               bool
-	AuthenticationID          *uuid.UUID
-	IssuedAtSeconds           *int64
-	FirstPartyAuthenticatedAt *time.Time
-	ReadRules                 bool
+	PlatformID       uuid.UUID
+	AuthenticationID *uuid.UUID
+	ActorID          *uuid.UUID
+	VerifyActor      bool
+	IssuedAtSeconds  *int64
+	SignedInAt       *time.Time
+	ReadRules        bool
 }
 
 type ReadActorAdmissionRow struct {
+	ActorID         uuid.UUID
+	Admitted        bool
+	Email           string
+	EmailVerified   bool
 	HasSetting      bool
 	Platform        bool
 	Value           []byte
 	DefaultRequired bool
 }
 
-// A session that needs a second-factor rule reads it only after the same statement admits its actor.
+// A session that needs a second-factor rule reads it only after the same statement admits its actor. Without an actor the
+// statement admits the authentication's linked user and returns its projected address, or no row when it is linked to none.
 func (q *Queries) ReadActorAdmission(ctx context.Context, arg ReadActorAdmissionParams) ([]ReadActorAdmissionRow, error) {
 	rows, err := q.db.Query(ctx, ReadActorAdmission,
 		arg.PlatformID,
+		arg.AuthenticationID,
 		arg.ActorID,
 		arg.VerifyActor,
-		arg.AuthenticationID,
 		arg.IssuedAtSeconds,
-		arg.FirstPartyAuthenticatedAt,
+		arg.SignedInAt,
 		arg.ReadRules,
 	)
 	if err != nil {
@@ -198,6 +212,10 @@ func (q *Queries) ReadActorAdmission(ctx context.Context, arg ReadActorAdmission
 	for rows.Next() {
 		var i ReadActorAdmissionRow
 		if err := rows.Scan(
+			&i.ActorID,
+			&i.Admitted,
+			&i.Email,
+			&i.EmailVerified,
 			&i.HasSetting,
 			&i.Platform,
 			&i.Value,
@@ -213,8 +231,47 @@ func (q *Queries) ReadActorAdmission(ctx context.Context, arg ReadActorAdmission
 	return items, nil
 }
 
+const RefreshSubspaceInviter = `-- name: RefreshSubspaceInviter :exec
+WITH refreshed AS (
+ UPDATE credential SET issued_by=$1::uuid,granted_via=$2::uuid,
+  expires_at=$3::timestamptz
+ WHERE id=$4::uuid RETURNING actor_id,actor_type
+)
+SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM refreshed
+`
+
+type RefreshSubspaceInviterParams struct {
+	IssuedBy   *uuid.UUID
+	GrantedVia *uuid.UUID
+	ExpiresAt  *time.Time
+	ID         uuid.UUID
+}
+
+func (q *Queries) RefreshSubspaceInviter(ctx context.Context, arg RefreshSubspaceInviterParams) error {
+	_, err := q.db.Exec(ctx, RefreshSubspaceInviter,
+		arg.IssuedBy,
+		arg.GrantedVia,
+		arg.ExpiresAt,
+		arg.ID,
+	)
+	return err
+}
+
 const RevokeCredentials = `-- name: RevokeCredentials :many
-DELETE FROM credential WHERE id=ANY($1::uuid[]) OR granted_via=$2::uuid RETURNING id
+WITH by_id AS (
+ DELETE FROM credential WHERE id=ANY($1::uuid[])
+ RETURNING id,actor_id,actor_type,resource_id,resource_type::text AS resource_type,role::text AS role
+), by_source AS (
+ DELETE FROM credential
+ WHERE granted_via=$2::uuid AND NOT COALESCE(id=ANY($1::uuid[]),false)
+ RETURNING id,actor_id,actor_type,resource_id,resource_type::text AS resource_type,role::text AS role
+), removed AS (
+ SELECT by_id.id, by_id.actor_id, by_id.actor_type, by_id.resource_id, by_id.resource_type, by_id.role,NULL::uuid AS offer_target FROM by_id
+ UNION ALL
+ SELECT by_source.id, by_source.actor_id, by_source.actor_type, by_source.resource_id, by_source.resource_type, by_source.role,offer.parent_id AS offer_target FROM by_source
+ LEFT JOIN entity offer ON offer.id=$2::uuid AND offer.entity_type='membership_request'
+)
+SELECT id,actor_id,resource_id,resource_type,role,offer_target,actor_type::text AS actor_type FROM removed
 `
 
 type RevokeCredentialsParams struct {
@@ -222,19 +279,191 @@ type RevokeCredentialsParams struct {
 	GrantedVia *uuid.UUID
 }
 
-func (q *Queries) RevokeCredentials(ctx context.Context, arg RevokeCredentialsParams) ([]uuid.UUID, error) {
+type RevokeCredentialsRow struct {
+	ID           uuid.UUID
+	ActorID      uuid.UUID
+	ResourceID   uuid.UUID
+	ResourceType string
+	Role         string
+	OfferTarget  *uuid.UUID
+	ActorType    string
+}
+
+func (q *Queries) RevokeCredentials(ctx context.Context, arg RevokeCredentialsParams) ([]RevokeCredentialsRow, error) {
 	rows, err := q.db.Query(ctx, RevokeCredentials, arg.Ids, arg.GrantedVia)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []RevokeCredentialsRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i RevokeCredentialsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ActorID,
+			&i.ResourceID,
+			&i.ResourceType,
+			&i.Role,
+			&i.OfferTarget,
+			&i.ActorType,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const RevokeCredentialsByID = `-- name: RevokeCredentialsByID :exec
+DELETE FROM credential WHERE id=ANY($1::uuid[])
+`
+
+// Delete known credential IDs without looking up a grant source.
+func (q *Queries) RevokeCredentialsByID(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, RevokeCredentialsByID, ids)
+	return err
+}
+
+const SubspaceAdminParents = `-- name: SubspaceAdminParents :many
+SELECT c.actor_id::uuid AS actor_id,s.parent_id::uuid AS parent_id
+FROM credential c JOIN entity s ON s.id=c.resource_id AND s.entity_type='space'
+JOIN entity p ON p.id=s.parent_id AND p.entity_type='space'
+WHERE c.resource_id=$1::uuid AND c.role::public.authz_relation='admin'
+`
+
+type SubspaceAdminParentsRow struct {
+	ActorID  uuid.UUID
+	ParentID uuid.UUID
+}
+
+// The admins of a space that sits under a space, with that parent: the pairs a move leaves behind.
+func (q *Queries) SubspaceAdminParents(ctx context.Context, space uuid.UUID) ([]SubspaceAdminParentsRow, error) {
+	rows, err := q.db.Query(ctx, SubspaceAdminParents, space)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SubspaceAdminParentsRow
+	for rows.Next() {
+		var i SubspaceAdminParentsRow
+		if err := rows.Scan(&i.ActorID, &i.ParentID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const SubspaceInviterChanges = `-- name: SubspaceInviterChanges :many
+WITH pairs AS MATERIALIZED (
+ SELECT a.actor_id,p.parent_id
+ FROM unnest($1::uuid[]) WITH ORDINALITY AS a(actor_id,n) JOIN unnest($2::uuid[]) WITH ORDINALITY AS p(parent_id,n) USING(n)
+), admins AS MATERIALIZED (
+ SELECT DISTINCT ON (c.actor_id,child.parent_id) c.actor_id,child.parent_id,c.issued_by,c.expires_at,c.granted_via
+ FROM credential c JOIN entity child ON child.id=c.resource_id JOIN entity pe ON pe.id=child.parent_id AND pe.entity_type='space'
+ WHERE c.actor_id=ANY($1::uuid[]) AND c.role::public.authz_relation='admin' AND c.resource_type='space'
+  AND child.parent_id=ANY($2::uuid[]) AND (c.expires_at IS NULL OR c.expires_at>now())
+ ORDER BY c.actor_id,child.parent_id,c.expires_at DESC NULLS FIRST,c.created_at,c.id
+), held AS MATERIALIZED (
+ SELECT i.actor_id,i.resource_id,i.id,i.expires_at,i.actor_type
+ FROM credential i
+ WHERE i.actor_id=ANY($1::uuid[]) AND i.role::public.authz_relation='inviter' AND i.resource_type='space'
+  AND i.resource_id=ANY($2::uuid[])
+)
+SELECT pairs.actor_id::uuid AS actor_id,pairs.parent_id::uuid AS parent_id,
+ (admins.expires_at IS NOT NULL AND (held.expires_at IS NULL OR admins.expires_at<held.expires_at))::boolean AS shortens,
+ COALESCE(held.actor_type::text,'')::text AS inviter_type,
+ COALESCE(held.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS inviter, -- the nil UUID when none is held
+ (admins.actor_id IS NOT NULL)::boolean AS admin,admins.issued_by,admins.expires_at,admins.granted_via,
+ (held.id IS NOT NULL AND held.expires_at IS DISTINCT FROM admins.expires_at)::boolean AS refresh
+FROM pairs LEFT JOIN admins ON admins.actor_id=pairs.actor_id AND admins.parent_id=pairs.parent_id
+LEFT JOIN held ON held.actor_id=pairs.actor_id AND held.resource_id=pairs.parent_id
+`
+
+type SubspaceInviterChangesParams struct {
+	Actors  []uuid.UUID
+	Parents []uuid.UUID
+}
+
+type SubspaceInviterChangesRow struct {
+	ActorID     uuid.UUID
+	ParentID    uuid.UUID
+	Shortens    bool
+	InviterType string
+	Inviter     uuid.UUID
+	Admin       bool
+	IssuedBy    *uuid.UUID
+	ExpiresAt   *time.Time
+	GrantedVia  *uuid.UUID
+	Refresh     bool
+}
+
+// For each (actor, parent space): the inviter credential the actor holds on the parent, and whether the actor is admin of a
+// child space of it, with that admin credential's issuer, expiry and source for a new inviter credential. The admin and inviter
+// credentials are read as keyed sets, once, for all the distinct pairs a creation or a change collected; an admin of a child
+// counts only where the parent is a space.
+func (q *Queries) SubspaceInviterChanges(ctx context.Context, arg SubspaceInviterChangesParams) ([]SubspaceInviterChangesRow, error) {
+	rows, err := q.db.Query(ctx, SubspaceInviterChanges, arg.Actors, arg.Parents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SubspaceInviterChangesRow
+	for rows.Next() {
+		var i SubspaceInviterChangesRow
+		if err := rows.Scan(
+			&i.ActorID,
+			&i.ParentID,
+			&i.Shortens,
+			&i.InviterType,
+			&i.Inviter,
+			&i.Admin,
+			&i.IssuedBy,
+			&i.ExpiresAt,
+			&i.GrantedVia,
+			&i.Refresh,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const SubspaceParents = `-- name: SubspaceParents :many
+SELECT e.id::uuid AS id,e.parent_id::uuid AS parent_id FROM entity e
+WHERE e.id=ANY($1::uuid[]) AND e.entity_type='space'
+`
+
+type SubspaceParentsRow struct {
+	ID       uuid.UUID
+	ParentID uuid.UUID
+}
+
+// The parent of each of the given spaces: where an admin credential was written or removed on a space whose parent the caller
+// has not read, the inviter step reads it here, for admin credentials only.
+func (q *Queries) SubspaceParents(ctx context.Context, ids []uuid.UUID) ([]SubspaceParentsRow, error) {
+	rows, err := q.db.Query(ctx, SubspaceParents, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SubspaceParentsRow
+	for rows.Next() {
+		var i SubspaceParentsRow
+		if err := rows.Scan(&i.ID, &i.ParentID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

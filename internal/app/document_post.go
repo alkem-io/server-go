@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 type PostDocumentRole string
@@ -40,11 +41,15 @@ type PostDocumentPolicy struct {
 	SlotOccupied              bool
 }
 
+func (p PostDocumentPolicy) AdmitsResponseDefault(docType string) bool {
+	return p.ResponseKind == "document" && slices.Contains(p.ResponseDocumentTypes, docType)
+}
+
 func (p PostDocumentPolicy) admit(role PostDocumentRole, docType string, requireVacancy bool) error {
 	switch {
 	case role == PostDocumentContent && p.ContentKind != "document":
 		return invalidPostDocument()
-	case role == PostDocumentResponseDefault && (p.ResponseKind != "document" || !slices.Contains(p.ResponseDocumentTypes, docType)):
+	case role == PostDocumentResponseDefault && !p.AdmitsResponseDefault(docType):
 		return invalidPostDocument()
 	case p.SlotOccupied && requireVacancy:
 		return domain.ErrConflict
@@ -54,7 +59,8 @@ func (p PostDocumentPolicy) admit(role PostDocumentRole, docType string, require
 }
 
 func invalidPostDocument() error {
-	return &ValidationError{Message: "the destination post does not admit this document type and role", Cause: domain.ErrInvalid}
+	const detail = logging.Diagnostic("the destination post does not admit this document type and role")
+	return &ValidationError{Message: detail.Error(), Cause: detail.Annotate(domain.ErrInvalid)}
 }
 
 // AdoptDraft installs the existing draft in a slot of the post being created in tx.
@@ -124,6 +130,7 @@ func (s *DocumentService) ReplacePostDocument(ctx context.Context, tx Transactio
 	if input != nil {
 		in := *input
 		in.Parent, in.Role, in.Draft = post, string(role), false
+		in.replacesSlot = true
 		id, err = s.CreateInTx(ctx, tx, in)
 		if err != nil {
 			return uuid.Nil, err

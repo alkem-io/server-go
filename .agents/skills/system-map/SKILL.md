@@ -16,15 +16,18 @@ this page is the short index. When the code and this map disagree, the code wins
 | `file` | `/bin/alkemio-file` | `cmd/file` | port 4003; CGO and libvips (`vips` tag); WOPI and the signing trust gateway inside |
 | `collaboration` | `/bin/alkemio-collaboration` | `cmd/collaboration/cmd/server` | port 4006; Yjs co-editing of whiteboards and memos |
 | `migration` | `/bin/alkemio-migrate` | `cmd/tools/migrate` | the only path that applies migrations; Core only checks them |
-| `importer` | `/bin/alkemio-importer` | `cmd/importer/cmd` | offline load from the previous platform; CGO and libvips |
 | `kratos-capture` | `/bin/kratos-capture` | `cmd/kratos-capture` | installs and verifies the identity-change capture in the Kratos database |
 
 The other `cmd/tools/*` mains are build-time generators and gates run by the Makefile.
 
 ## Listeners and calls between processes
 
-- Core serves a public router (GraphQL at `/api/private/graphql`) and an internal router on a separate
-  address. File and Collaboration follow the same public/internal split.
+- Core serves a public router and an internal router on a separate address. File and Collaboration follow
+  the same public/internal split.
+- GraphQL has one endpoint under two public paths, `/api/private/graphql` and `/graphql`. The gateway admits
+  both, attaches the caller's identity and forwards to `/internal/app/graphql` on Core's internal listener
+  (`deploy/dev/traefik.yml`). Core's public router mounts both too (`cmd/core/main.go`) and refuses `/graphql`
+  when it arrives with `X-Forwarded-Prefix: /api/public`.
 - Core calls File at `FILE_INTERNAL_URL` and Collaboration at `COLLAB_EDIT_URL`.
 - File calls Core at `CORE_INTERNAL_URL`; Collaboration calls Core at `AUTH_SERVICE_URL`. Both ask Core's
   internal listener for verdicts: `POST /internal/authz/file` and `POST /internal/authz/entity`.
@@ -32,8 +35,8 @@ The other `cmd/tools/*` mains are build-time generators and gates run by the Mak
 
 ## Data stores
 
-- **PostgreSQL 18** with the native extension `authz_v01_native` (`integration/authz/native/`). One generated
-  migration from `db/schema.sql`. Core refuses an unmigrated database and runs with JIT off and
+- **PostgreSQL 18** with the native extension `authz_v01_native` (`integration/authz/native/`). Numbered
+  migrations lead to the state in `db/schema.sql`. Core refuses an unmigrated database and runs with JIT off and
   `plan_cache_mode=force_generic_plan`. When running verdict SQL by hand, prefix `PGOPTIONS='-c jit=off'`.
 - **Authorization rules** are rows seeded from `db/seed/rules/` and evaluated in the database. See
   `docs/authorization.md`.
@@ -70,7 +73,8 @@ only `internal/config` reads the environment.
 
 ## Generate, gate, test
 
-- `make generate` runs `gen-migration`, `gen-registry`, `gen-connections`, `sqlc`, `gqlgen` in that order.
+- `make generate` runs `gen-migration`, `gen-registry`, `gen-privileges`, `gen-connections`, `sqlc`, `gqlgen` in that
+  order.
   The order matters: sqlc reads its schema from `migrations/`, gqlgen reads the generated connection types.
 - `make drift-checks` regenerates and fails on any diff in generated paths.
 - `make check-gates` runs the source gates under `cmd/tools/check-*`, `scripts/check-*.py` and
@@ -78,14 +82,16 @@ only `internal/config` reads the environment.
 - `make schema-check` loads the schema into a throwaway PostgreSQL and runs `db/guard-checks.sql`.
 - `make test` needs `DATABASE_URL`, `NATS_URL` and `REDIS_ADDR` exported; the Makefile's default database URL
   does not satisfy it. `make dev-up` starts the services and runs Core on the host.
+- `scripts/dev-test.sh <go test arguments>` tests chosen packages: it starts PostgreSQL and NATS from the
+  development stack if needed and gives each run a database and a Redis of its own.
 - `make check-coverage` applies the ratchet in `coverage.baseline` to handwritten code.
 
 ## CI and delivery
 
 `.github/workflows/ci.yml` runs on pull requests and on pushes to `develop` and `main`: gate self-tests,
-gates, drift, schema, lint, tests in four shards, coverage, the libvips check and vulnerability scans.
-`build-push-deploy.yml` builds and pushes the six images on a push to `develop`;
-`build-release-registry.yml` publishes release images for a `vX.Y.Z` tag. Shared job commands are in
+gates, drift, schema, lint, tests in five shards, coverage, the libvips check and vulnerability scans.
+`build-push-deploy.yml` builds and pushes the six images to the Scaleway registry on a push to `develop`;
+`build-release-docker-hub.yml` publishes release images to Docker Hub for a `vX.Y.Z` tag. Shared job commands are in
 `scripts/ci/check.sh`.
 
 ## Where to read more
