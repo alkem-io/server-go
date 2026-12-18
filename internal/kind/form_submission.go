@@ -240,9 +240,6 @@ func normalizeFormQuestions(raw json.RawMessage, copyDefinition bool) (json.RawM
 	if json.Unmarshal(raw, &definition) != nil || json.Unmarshal(definition["questions"], &questions) != nil {
 		return nil, domain.ErrInvalid
 	}
-	if !formIdentitiesNamed(definition["questions"], copyDefinition) {
-		return nil, domain.ErrInvalid
-	}
 	for _, key := range []string{"title", "description"} { // trimmed, blank stored as none (legacy callout.form.service.ts:52-53)
 		var text string
 		if json.Unmarshal(definition[key], &text) != nil {
@@ -256,7 +253,7 @@ func normalizeFormQuestions(raw json.RawMessage, copyDefinition bool) (json.RawM
 	seen := make(map[uuid.UUID]bool, len(questions))
 	for index := range questions {
 		question := &questions[index]
-		if seen[question.ID] {
+		if seen[question.ID] || unnamed(question.ID, copyDefinition) {
 			return nil, domain.ErrInvalid
 		}
 		seen[question.ID] = true
@@ -268,7 +265,7 @@ func normalizeFormQuestions(raw json.RawMessage, copyDefinition bool) (json.RawM
 				question.Explanation = &trimmed
 			}
 		}
-		if err := normalizeFormOptions(question.Options); err != nil {
+		if err := normalizeFormOptions(question.Options, copyDefinition); err != nil {
 			return nil, err
 		}
 		if copyDefinition {
@@ -286,43 +283,17 @@ func normalizeFormQuestions(raw json.RawMessage, copyDefinition bool) (json.RawM
 	return json.Marshal(definition)
 }
 
-// formIdentitiesNamed reports whether every question and option of an edited definition names its id; a copy is given new
-// ones and needs none. The typed decode turns an absent id into the zero id, which the schema then takes for a valid one,
-// so the key is checked here.
-func formIdentitiesNamed(raw json.RawMessage, copyDefinition bool) bool {
-	if copyDefinition {
-		return true
-	}
-	var questions []struct {
-		ID      json.RawMessage `json:"id"`
-		Options []struct {
-			ID json.RawMessage `json:"id"`
-		} `json:"options"`
-	}
-	if json.Unmarshal(raw, &questions) != nil {
-		return false
-	}
-	named := func(id json.RawMessage) bool { return len(id) != 0 && string(id) != "null" }
-	for _, question := range questions {
-		if !named(question.ID) {
-			return false
-		}
-		for _, option := range question.Options {
-			if !named(option.ID) {
-				return false
-			}
-		}
-	}
-	return true
-}
+// unnamed reports an id an edit left out: an absent id decodes to the zero id, which the schema would take for a valid one.
+// A copy is given new ids and needs none.
+func unnamed(id uuid.UUID, copyDefinition bool) bool { return !copyDefinition && id == uuid.Nil }
 
-func normalizeFormOptions(options []formOption) error {
+func normalizeFormOptions(options []formOption, copyDefinition bool) error {
 	ids := make(map[uuid.UUID]bool, len(options))
 	labels := make(map[string]bool, len(options))
 	for index := range options {
 		option := &options[index]
 		option.Label = strings.TrimSpace(option.Label)
-		if ids[option.ID] || labels[option.Label] {
+		if ids[option.ID] || labels[option.Label] || unnamed(option.ID, copyDefinition) {
 			return domain.ErrInvalid
 		}
 		ids[option.ID] = true

@@ -214,12 +214,13 @@ func TestFormCreationAndSubmissionUseTypedParentSnapshot(t *testing.T) {
 }
 
 // An edited form names the id of every question and option: an absent id would decode to the zero id, which the schema takes
-// for a valid one. A copy is given new ids, so it needs none.
+// for a valid one, so the zero id is refused. A copy is given new ids, so it needs none.
 func TestFormEditRefusesAQuestionOrOptionWithoutItsID(t *testing.T) {
 	question, option := uuid.New(), uuid.New()
 	for name, raw := range map[string]string{
-		"question without an id":  `{"questions":[{"prompt":"Q","type":"short_text"}]}`,
-		"question with a null id": `{"questions":[{"id":null,"prompt":"Q","type":"short_text"}]}`,
+		"question without an id":    `{"questions":[{"prompt":"Q","type":"short_text"}]}`,
+		"question with a null id":   `{"questions":[{"id":null,"prompt":"Q","type":"short_text"}]}`,
+		"question with the zero id": `{"questions":[{"id":"` + uuid.Nil.String() + `","prompt":"Q","type":"short_text"}]}`,
 		"option without an id": `{"questions":[{"id":"` + question.String() + `","prompt":"Q","type":"single_choice","options":[{"label":"A"},{"id":"` +
 			option.String() + `","label":"B"}]}]}`,
 	} {
