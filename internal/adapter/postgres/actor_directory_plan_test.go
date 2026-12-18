@@ -2,12 +2,14 @@ package postgres
 
 import (
 	"context"
+	"regexp"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
@@ -26,6 +28,16 @@ func TestDirectoryActorsReadAgentsOncePerSpanAndNotForUsers(t *testing.T) {
 	for range 7 {
 		_, err := pool.Exec(t.Context(), `SELECT create_agent_graph($1,NULL,'Directory VC '||gen_random_uuid(),'generic','{}','none',p_created_by=>$2)`, account, viewer)
 		require.NoError(t, err)
+	}
+	// the statement names the kinds that have an agent: they are the kinds the agent table allows, so a kind added to its
+	// check must be added to the statement too
+	var constraint string
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c
+ WHERE c.conrelid='agent'::regclass AND c.contype='c' AND pg_get_constraintdef(c.oid) LIKE '%virtual_contributor%'`).Scan(&constraint))
+	kinds := regexp.MustCompile(`'([a-z_]+)'::`).FindAllStringSubmatch(constraint, -1)
+	require.NotEmpty(t, kinds, constraint)
+	for _, kind := range kinds {
+		require.Contains(t, sqlc.DirectoryActors, "'"+kind[1]+"'", "the directory reads the agents of every kind the agent table allows")
 	}
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: viewer, Effective: viewer})
 	require.NoError(t, store.WithReadTransactionOptions(ctx, pgx.TxOptions{}, func(ctx context.Context, b *BoundStore) error {
