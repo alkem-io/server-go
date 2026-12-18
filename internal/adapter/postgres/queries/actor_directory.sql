@@ -26,7 +26,7 @@ WITH RECURSIVE asked AS MATERIALIZED (
   COALESCE(array_agg(c.entity_type) FILTER (WHERE 'directory'=ANY(c.service_profile_listing_exclusions)),'{}') AS service_kinds
  FROM entity_type_config c WHERE c.entity_type=ANY(sqlc.arg(types)::public.authz_entity_type[])
 ), candidates AS MATERIALIZED (
- SELECT row_number() OVER (ORDER BY e.created_at,e.id) AS pos,e.id,e.created_at,e.parent_id
+ SELECT row_number() OVER (ORDER BY e.created_at,e.id) AS pos,e.id,e.created_at,e.parent_id,e.entity_type
  FROM entity e
  WHERE (SELECT allowed FROM gate) AND e.entity_type=ANY(sqlc.arg(types)::public.authz_entity_type[])
   AND e.entity_type<>ALL((SELECT kinds FROM hidden)::public.authz_entity_type[]) AND NOT (e.entity_type=ANY((SELECT service_kinds FROM hidden)::public.authz_entity_type[])
@@ -42,11 +42,13 @@ WITH RECURSIVE asked AS MATERIALIZED (
  FROM chunk w CROSS JOIN LATERAL (
   SELECT NULL::bigint AS pos
   UNION ALL
-  SELECT c.pos FROM (SELECT array_agg(c.id) AS ids,array_agg(c.parent_id) AS parents FROM candidates c
+  SELECT c.pos FROM (SELECT array_agg(c.id) AS ids,array_agg(c.parent_id) AS parents,
+    array_agg(c.id) FILTER (WHERE c.entity_type IN ('virtual_contributor','service_actor')) AS agent_ids FROM candidates c
     WHERE c.pos>w.hi AND c.pos<=w.hi+(sqlc.arg(page_size)::integer::bigint<<w.k)) span
-  -- the span's agents are read once as a set, never probed per candidate
+  -- the span's agents are read once as a set, and only when it holds an agent-backed kind: users and organizations have no agent
   CROSS JOIN LATERAL (SELECT array_agg(g.id) FILTER (WHERE g.discovery_scope='direct_link') AS direct,
-    array_agg(g.id) FILTER (WHERE g.discovery_scope='own_organization') AS own FROM agent g WHERE g.id=ANY(span.ids)) agents
+    array_agg(g.id) FILTER (WHERE g.discovery_scope='own_organization') AS own FROM agent g
+    WHERE span.agent_ids IS NOT NULL AND g.id=ANY(span.agent_ids)) agents
   CROSS JOIN LATERAL authz_evaluate(ARRAY(SELECT ROW(u.id,CASE WHEN u.id=ANY(agents.direct) OR u.id=ANY(agents.own)
     AND u.parent<>ALL((SELECT accounts FROM hosted)::uuid[]) THEN 'UPDATE' ELSE 'READ_META' END::public.authz_privilege)::public.authz_demand
     FROM ROWS FROM(unnest(span.ids),unnest(span.parents)) u(id,parent)),false) v(target,privilege,allowed,proofs)
