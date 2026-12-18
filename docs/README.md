@@ -15,3 +15,10 @@ These pages describe the Alkemio server as it is built. Each statement was check
 | [Events, notifications and search](events-notifications-search.md) | The outbox, the event stream and its consumers, notifications, activity and search |
 | [Identity and sessions](identity-and-sessions.md) | Kratos and Hydra, sessions and tokens, gateway admission, API keys and configuration |
 | [Development](development.md) | Toolchain, local stack, Makefile targets, generators, database lifecycle, quality gates and CI |
+
+Decisions are recorded in two separate places:
+
+| Registry | Holds |
+|---|---|
+| [Architecture decision records](adr/README.md) | Choices about how the server is built |
+| [Decision registry](decisions/README.md) | Every other choice worth remembering: product, policy, scope, process |
