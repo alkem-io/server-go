@@ -81,6 +81,8 @@ WHERE s.owner_entity_id=$1 AND c.value='Later'`, live).Scan(&option))
 		source, standalone := writeTemplate(t, "POST", &live, nil)
 		_, duplicate := writeTemplate(t, "POST", &source, nil)
 		captured, instance := spaceCopies(t, "poll")
+		const react = `mutation($id:UUID!,$emoji:String){react(post:$id,emoji:$emoji){id}}`
+		const participationCount = `SELECT count(*) FROM label WHERE entity_id=$1 AND actor_id IS NOT NULL`
 		seen := map[uuid.UUID]bool{option: true}
 		for _, body := range []uuid.UUID{standalone, duplicate, captured, instance} {
 			var values []string
@@ -102,10 +104,32 @@ WHERE s.owner_entity_id=$1 AND c.value='Later'`, live).Scan(&option))
 				require.False(t, seen[id], "every copy has new choices")
 				seen[id] = true
 			}
+			input := map[string]any{"id": body, "options": []uuid.UUID{ids[0]}}
 			if body == instance {
-				require.Empty(t, f.call(t, f.admin, vote, map[string]any{"id": body, "options": []uuid.UUID{ids[0]}}, new(any)))
+				require.Empty(t, f.call(t, f.admin, vote, input, new(any)))
+			} else {
+				require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.admin, vote, input, new(any)))
+				require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.admin, react, map[string]any{"id": body, "emoji": "heart"}, new(any)))
+				require.NoError(t, f.pool.QueryRow(ctx, participationCount, body).Scan(&votes))
+				require.Zero(t, votes)
 			}
 		}
+		seeded, err := f.pool.Exec(ctx, `INSERT INTO label(entity_id,value_id,actor_id)
+ SELECT $1,c.id,$2 FROM choice c JOIN choice_set cs ON cs.id=c.choice_set_id WHERE cs.owner_entity_id=$1 AND c.value='Later'`, standalone, f.admin)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, seeded.RowsAffected())
+		require.Empty(t, f.call(t, f.admin, vote, map[string]any{"id": standalone, "options": []uuid.UUID{}}, new(any)))
+		var count int
+		require.NoError(t, f.pool.QueryRow(ctx, participationCount, standalone).Scan(&count))
+		require.Zero(t, count, "an existing template ballot can be withdrawn")
+		seeded, err = f.pool.Exec(ctx, `INSERT INTO label(entity_id,value_id,actor_id)
+ SELECT $1,c.id,$2 FROM choice c JOIN choice_set cs ON cs.id=c.choice_set_id JOIN attribute_type a ON a.id=cs.attribute_type_id
+ WHERE cs.owner_entity_id=platform_id() AND a.namespace='core' AND a.name='reaction' AND c.value='heart'`, standalone, f.admin)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, seeded.RowsAffected())
+		require.Empty(t, f.call(t, f.admin, react, map[string]any{"id": standalone}, new(any)))
+		require.NoError(t, f.pool.QueryRow(ctx, participationCount, standalone).Scan(&count))
+		require.Zero(t, count, "a template reaction can be withdrawn")
 	})
 	t.Run("Form definition without submissions", func(t *testing.T) {
 		question, second, choice := uuid.New(), uuid.New(), uuid.New()
@@ -162,10 +186,14 @@ WHERE s.owner_entity_id=$1 AND c.value='Later'`, live).Scan(&option))
 			}
 			require.Equal(t, expected, definition)
 			require.Zero(t, children)
+			node["attributes"] = []any{map[string]any{"type": "core.form_answers", "value": []any{map[string]any{"questionID": first, "text": "Good"}}}}
+			_, codes := postControlsCreate(t, f, f.admin, body, response)
 			if body == instance {
-				node["attributes"] = []any{map[string]any{"type": "core.form_answers", "value": []any{map[string]any{"questionID": first, "text": "Good"}}}}
-				_, codes := postControlsCreate(t, f, f.admin, body, response)
 				require.Empty(t, codes)
+			} else {
+				require.Equal(t, []string{"FORBIDDEN"}, codes)
+				require.NoError(t, f.pool.QueryRow(ctx, responses, body).Scan(&children))
+				require.Zero(t, children)
 			}
 		}
 	})

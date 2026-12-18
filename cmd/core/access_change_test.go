@@ -515,7 +515,8 @@ func (f accessFixture) policyWrites(run func(string, string, func(accessFixture)
 	run("Fact setting", "SetEntitySetting", func(f accessFixture) {
 		id := f.id(`SELECT id FROM attribute_type WHERE namespace='authz' AND name='inherit_membership'`)
 		f.write([]accessChange{subtree}, func(s *postgres.Store) error {
-			return s.Notifications().SetEntitySetting(f.ctx(), f.root, id, []byte(`false`), &f.owner.UserID)
+			_, err := s.Notifications().SetEntitySetting(f.ctx(), f.root, id, []byte(`false`), &f.owner.UserID)
+			return err
 		})
 	})
 	run("Document editing policy", "UpdateDocument", func(f accessFixture) {

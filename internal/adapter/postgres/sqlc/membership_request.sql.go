@@ -947,9 +947,8 @@ func (q *Queries) MembershipRequestRows(ctx context.Context, arg MembershipReque
 const MembershipRequestsPage = `-- name: MembershipRequestsPage :many
 WITH candidates AS MATERIALIZED (
  SELECT r.id,re.created_at,re.parent_id AS resource FROM membership_request r JOIN entity re ON re.id=r.id
- WHERE r.kind<>'membership_offer'
-  AND CASE WHEN $1::text IS NULL THEN r.state NOT IN ('archived','cancelled')
-           ELSE r.state=$1::text END
+ WHERE r.kind<>'membership_offer' AND ($1::text IS NULL OR r.state=$1::text)
+  AND ($1::text IS NOT NULL OR r.state NOT IN ('archived','cancelled'))
   AND (re.parent_id=$2::uuid OR r.actor_id=$3::uuid)
 ), allowed AS MATERIALIZED (
  SELECT d.target,d.privilege FROM authz_evaluate(ARRAY(

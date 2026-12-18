@@ -149,11 +149,12 @@ func TestMatrixRoomTagsUseOwnReadableRoomAndSelectSlidingLists(t *testing.T) {
 	require.Len(t, next.Extensions.AccountData.Rooms[ids.Room(room)], 1)
 	require.JSONEq(t, `{"type":"m.tag","content":{"tags":{}}}`, string(next.Extensions.AccountData.Rooms[ids.Room(room)][0]))
 
-	// Losing room READ hides an already stored tag in both the direct and sync reads.
+	// Losing room READ hides an already stored tag in both the direct and sync reads, and stops new tags; the actor can still remove their own.
 	request(writer, http.MethodPut, authorTags+"/u.project", "{}", http.StatusOK)
 	_, err = pool.Exec(ctx, `DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2`, writer, room)
 	require.NoError(t, err)
 	request(writer, http.MethodGet, authorTags, "", http.StatusForbidden)
-	request(writer, http.MethodDelete, authorTags+"/u.project", "", http.StatusForbidden)
+	request(writer, http.MethodPut, authorTags+"/u.other", "{}", http.StatusForbidden)
+	request(writer, http.MethodDelete, authorTags+"/u.project", "", http.StatusOK) // a tag the actor holds goes with the access
 	require.NotContains(t, string(request(writer, http.MethodGet, "/v3/sync", "", http.StatusOK)), `"u.project"`)
 }

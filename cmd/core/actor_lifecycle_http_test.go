@@ -14,6 +14,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -146,11 +147,11 @@ func TestActorLifecycleKeptUserSignsUpAgain(t *testing.T) {
  SELECT $1,id,'{"language":"nl"}',$1 FROM attribute_type WHERE namespace='core' AND name='user_settings'`, f.outsider)
 	require.NoError(t, err)
 	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/admin/oauth2/auth/sessions/consent" {
-			http.NotFound(w, r)
-			return
-		}
 		switch {
+		case r.URL.Path == "/admin/oauth2/auth/sessions/login" && r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path != "/admin/oauth2/auth/sessions/consent":
+			http.NotFound(w, r)
 		case r.Method == http.MethodDelete && r.URL.Query().Get("consent_request_id") == strings.ReplaceAll(grant.String(), "-", ""):
 			revocations.Add(1)
 			w.WriteHeader(http.StatusNoContent)
@@ -309,16 +310,16 @@ func TestActorLifecycleUserAndOrganizationParkingModes(t *testing.T) {
 	 p_created_by=>$1,p_id=>$2,p_account_id=>$3,p_creator_roles=>false)`, f.member, adminOrg, uuid.New())
 	require.NoError(t, err)
 
-	// The organization profile can offer parking through the direct actor read.
+	// The organization profile offers parking through the direct actor read to its owner, never to the Users Admin.
 	const profile = `query($id:UUID!){node(id:$id){... on Organization{can{privileges}}}}`
-	for _, caller := range []uuid.UUID{f.member, f.admin} {
+	for caller, offered := range map[uuid.UUID]bool{f.member: true, f.admin: false} {
 		var result struct {
 			Node struct {
 				Can struct{ Privileges []string }
 			}
 		}
 		require.Empty(t, f.call(t, caller, profile, map[string]any{"id": org}, &result))
-		require.Contains(t, result.Node.Can.Privileges, "PARK_ACTOR_SCRUB")
+		require.Equal(t, offered, slices.Contains(result.Node.Can.Privileges, "PARK_ACTOR_SCRUB"))
 	}
 
 	park := func(caller, target uuid.UUID, mode string) []string {
@@ -360,10 +361,64 @@ func TestActorLifecycleUserAndOrganizationParkingModes(t *testing.T) {
 	require.Empty(t, park(f.admin, f.member, "SCRUB"))
 	assertMode(f.member, "scrub")
 
-	require.Empty(t, park(f.admin, adminOrg, "KEPT"))
-	assertMode(adminOrg, "kept")
-	require.Empty(t, park(f.admin, adminOrg, "SCRUB"))
-	assertMode(adminOrg, "scrub")
+	// An organization has no kept mode, and the Users Admin no organization delete path.
+	require.Equal(t, []string{"VALIDATION"}, park(f.admin, adminOrg, "KEPT"))
+	require.Equal(t, []string{"FORBIDDEN"}, park(f.admin, adminOrg, "SCRUB"))
+	assertLive(adminOrg)
+}
+
+// An organization is deleted by its admins and owners, by Content Full Access (DELETE) and by platform support
+// (DELETE_ORGANIZATION), as the previous server allowed; another role on it is not enough.
+func TestActorLifecycleOrganizationDeleters(t *testing.T) {
+	f := newParkingDocumentFixture(t)
+	ctx := t.Context()
+	orgs := map[string]uuid.UUID{}
+	for _, by := range []string{"admin", "support", "full access"} {
+		orgs[by] = uuid.New()
+		// The creation path gives its caller the associate and admin roles, never the owner role.
+		_, err := f.pool.Exec(ctx, `SELECT create_organization(NULL,$4,
+		 p_created_by=>$1,p_id=>$2,p_account_id=>$3,p_creator_roles=>true)`, f.member, orgs[by], uuid.New(), "Deleted by "+by)
+		require.NoError(t, err)
+	}
+	offered := func(caller, org uuid.UUID) []string {
+		t.Helper()
+		var result struct {
+			Node struct{ Can struct{ Privileges []string } }
+		}
+		require.Empty(t, f.call(t, caller, `query($id:UUID!){node(id:$id){... on Organization{can{privileges}}}}`,
+			map[string]any{"id": org}, &result))
+		return result.Node.Can.Privileges
+	}
+	park := func(caller, org uuid.UUID) []string {
+		t.Helper()
+		var result map[string]any
+		return f.call(t, caller, parkActorWitness, map[string]any{"id": org, "mode": "SCRUB"}, &result)
+	}
+	parked := func(org uuid.UUID) bool {
+		t.Helper()
+		var parked bool
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM parked_actor WHERE id=$1 AND mode='scrub')`, org).Scan(&parked))
+		return parked
+	}
+
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'associate')`, f.outsider, orgs["admin"])
+	require.NoError(t, err)
+	require.NotContains(t, offered(f.outsider, orgs["admin"]), "PARK_ACTOR_SCRUB")
+	require.Equal(t, []string{"FORBIDDEN"}, park(f.outsider, orgs["admin"]))
+	require.False(t, parked(orgs["admin"]))
+	require.Contains(t, offered(f.member, orgs["admin"]), "PARK_ACTOR_SCRUB")
+	require.Empty(t, park(f.member, orgs["admin"]))
+	require.True(t, parked(orgs["admin"]))
+
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
+ VALUES($1,platform_id(),'support'),($2,platform_id(),'content-full-access')`, f.outsider, f.admin)
+	require.NoError(t, err)
+	require.Contains(t, offered(f.outsider, orgs["support"]), "PARK_ACTOR_SCRUB")
+	require.Empty(t, park(f.outsider, orgs["support"]))
+	require.True(t, parked(orgs["support"]))
+	require.Contains(t, offered(f.admin, orgs["full access"]), "PARK_ACTOR_SCRUB")
+	require.Empty(t, park(f.admin, orgs["full access"]))
+	require.True(t, parked(orgs["full access"]))
 }
 
 func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
@@ -385,27 +440,11 @@ func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 			_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, f.admin)
 			require.NoError(t, err)
 
-			var deletes, revocations atomic.Int32
-			const consentPath = "/admin/oauth2/auth/sessions/consent"
-			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case r.Method == http.MethodDelete && r.URL.Path == "/admin/identities/"+external.String():
-					deletes.Add(1)
-					w.WriteHeader(http.StatusNoContent)
-				case r.Method == http.MethodGet && r.URL.Path == consentPath && r.URL.Query().Get("subject") == external.String():
-					_, _ = fmt.Fprintf(w, `[{"consent_request":{"consent_request_id":%q}}]`, consent)
-				case r.Method == http.MethodDelete && r.URL.Path == consentPath &&
-					r.URL.Query().Get("consent_request_id") == strings.ReplaceAll(consent.String(), "-", ""):
-					revocations.Add(1)
-					w.WriteHeader(http.StatusNoContent)
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			t.Cleanup(provider.Close)
+			var deletes, revocations, loginRevocations atomic.Int32
+			provider := lifecycleProvider(t, external, consent, &deletes, &revocations, &loginRevocations)
 			consumer := app.ActorLifecycleConsumer{
 				CoreServiceActor: f.coreActor, Repository: f.store,
-				Provider: kratos.NewClient(provider.URL, provider.URL), Consents: hydra.NewClient(provider.URL, provider.URL),
+				Provider: kratos.NewClient(provider.URL, provider.URL), Hydra: hydra.NewClient(provider.URL, provider.URL),
 			}
 			park := func(mode string) {
 				t.Helper()
@@ -443,6 +482,7 @@ func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 			}
 			require.Equal(t, int32(1), deletes.Load())
 			require.Equal(t, int32(1), revocations.Load())
+			require.Equal(t, int32(1), loginRevocations.Load())
 			if order.deleteBeforeUpgrade {
 				require.Len(t, commands, 1, "completed provider deletion needs no replacement command")
 			} else {
@@ -450,6 +490,33 @@ func TestActorLifecycleUpgradePreservesProviderDeletion(t *testing.T) {
 			}
 		})
 	}
+}
+
+// lifecycleProvider answers the provider calls of a parked actor's deletion: the identity delete, the consent
+// lookup and revocation, and the login session revocation, each counted.
+func lifecycleProvider(t *testing.T, external, consent uuid.UUID, deletes, revocations, loginRevocations *atomic.Int32) *httptest.Server {
+	t.Helper()
+	const consentPath = "/admin/oauth2/auth/sessions/consent"
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete && r.URL.Path == "/admin/identities/"+external.String():
+			deletes.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == consentPath && r.URL.Query().Get("subject") == external.String():
+			_, _ = fmt.Fprintf(w, `[{"consent_request":{"consent_request_id":%q}}]`, consent)
+		case r.Method == http.MethodDelete && r.URL.Path == consentPath &&
+			r.URL.Query().Get("consent_request_id") == strings.ReplaceAll(consent.String(), "-", ""):
+			revocations.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/admin/oauth2/auth/sessions/login" && r.URL.Query().Get("subject") == external.String():
+			loginRevocations.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(provider.Close)
+	return provider
 }
 
 func TestActorLifecycleDoesNotWriteForHostedAccountsOrStaleSelf(t *testing.T) {
@@ -518,10 +585,21 @@ func TestActorLifecycleRetainsOrganizationVerification(t *testing.T) {
 	require.NoError(t, err)
 	vars := map[string]any{"id": organization}
 	var result map[string]any
-	require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!){parkActor(id:$id,mode:KEPT){id}}`, vars, &result))
+	require.Equal(t, []string{"VALIDATION"}, f.call(t, f.admin, `mutation($id:UUID!){parkActor(id:$id,mode:KEPT){id}}`, vars, &result))
+	// An organization has no kept mode; one parked kept before that keeps its verification for a later restore.
+	require.NoError(t, f.store.WithActorLifecycle(app.WithActor(ctx, app.ActorContext{Requester: f.admin, Effective: f.admin}),
+		func(ctx context.Context, tx app.ActorLifecycleTx) error {
+			state, err := tx.LifecycleState(ctx, organization, app.ParkKept)
+			if err == nil {
+				_, err = tx.ParkActor(ctx, organization, state, app.ParkKept, f.admin, nil)
+			}
+			return err
+		}))
+	// Its kind declares no kept mode, so no mode change reaches it: the Users Admin cannot scrub it.
+	require.Equal(t, []string{"VALIDATION"}, f.call(t, f.admin, `mutation($id:UUID!){parkActor(id:$id,mode:SCRUB){id}}`, vars, &result))
 	var verifier uuid.UUID
 	var recordedName string
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT verified_by,retained->>'legal_name' FROM parked_actor WHERE id=$1`, organization).
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT verified_by,retained->>'legal_name' FROM parked_actor WHERE id=$1 AND mode='kept'`, organization).
 		Scan(&verifier, &recordedName))
 	require.Equal(t, f.member, verifier)
 	require.Equal(t, "Verification fixture", recordedName)

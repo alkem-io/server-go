@@ -254,6 +254,7 @@ func TestSendRejectsMalformedOrUnsupportedContentBeforeWrite(t *testing.T) {
 		{"orphan replacement", "m.room.message", `{"msgtype":"m.text","body":"x","m.new_content":{"body":"changed"}}`},
 		{"bad edit target", "m.room.message", `{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":"$opaque"},"m.new_content":{}}`},
 		{"bad replacement JSON", "m.room.message", fmt.Sprintf(`{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":%q},"m.new_content":[]}`, target)},
+		{"replacement with a url", "m.room.message", fmt.Sprintf(`{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":%q},"m.new_content":{"msgtype":"m.text","body":"x","url":"mxc://example/x"}}`, target)},
 		{"invalid replacement body", "m.room.message", fmt.Sprintf(`{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":%q},"m.new_content":{"msgtype":"m.image","body":"x"}}`, target)},
 		{"reaction missing key", "m.reaction", fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":%q}}`, target)},
 		{"reaction target invalid", "m.reaction", `{"m.relates_to":{"rel_type":"m.annotation","event_id":"$opaque","key":"x"}}`},
@@ -354,4 +355,27 @@ func TestRawRequestGuardDoesNotReplaceCanonicalAdmission(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Len(t, m.inputs, 1)
 	assert.Equal(t, "hello", m.inputs[0].(app.SendMessageInput).Body)
+}
+
+func TestDecodeContentKeepsAnExtensionKeyThatDiffersOnlyInCase(t *testing.T) {
+	read := []string{"msgtype", "body"}
+	content, fields, err := decodeContent([]byte(`{"msgtype":"m.text","body":"real","Body":"extension"}`), read...)
+	require.NoError(t, err)
+	require.Equal(t, "real", content.Body)
+	require.Equal(t, json.RawMessage(`"extension"`), content.Extra["Body"])
+	require.Len(t, content.Extra, 1)
+	require.Contains(t, fields, "Body")
+	content, _, err = decodeContent([]byte(`{"Body":"extension","body":"real"}`), read...)
+	require.NoError(t, err)
+	require.Equal(t, "real", content.Body)
+}
+
+func TestDecodeMediaAssertionsReadsOnlyExactKeys(t *testing.T) {
+	_, err := decodeMediaAssertions(json.RawMessage(`{"size":-5,"Size":10}`), map[string]json.RawMessage{})
+	require.Error(t, err, "the exact size is read, not the later Size")
+	keep := map[string]json.RawMessage{}
+	info, err := decodeMediaAssertions(json.RawMessage(`{"Size":10,"size":7}`), keep)
+	require.NoError(t, err)
+	require.EqualValues(t, 7, *info.Size)
+	require.JSONEq(t, `{"Size":10}`, string(keep["info"]))
 }

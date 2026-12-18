@@ -155,6 +155,101 @@ func TestCoreTemplatePostEditsAreAtomicOverHTTP(t *testing.T) {
 	})
 }
 
+// A template's content is authored, not answered: its editor, a member and Platform Support (admitted as admin by the
+// Space) hold no CONTRIBUTE on a post of any kind inside a Space template or a post template, nor Support on the Space
+// template's Space, while members and Support contribute to the live Space and its callouts and events of every kind.
+func TestTemplateContentTakesNoContributionOverHTTP(t *testing.T) {
+	t.Parallel()
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	ctx := t.Context()
+	_, err := f.pool.Exec(ctx, `WITH plan AS (
+ INSERT INTO license_plan(name,scope) VALUES('Template contribution','space') RETURNING id
+), entitlement AS (
+ INSERT INTO plan_entitlement(plan_id,entitlement,quantity) SELECT id,'space-flag-save-as-template',1 FROM plan
+) INSERT INTO plan_assignment(plan_id,target_entity_id) SELECT id,$1 FROM plan`, f.space)
+	require.NoError(t, err)
+	support, err := f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('boolean',true,NULL,NULL)::authz_scalar
+ WHERE entity_id=$1 AND fact_id='allow_platform_support_as_admin'`, f.space)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, support.RowsAffected())
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'support')`, f.outsider)
+	require.NoError(t, err)
+	var created struct {
+		CreateTemplate struct {
+			Node struct{ Body struct{ ID uuid.UUID } }
+		}
+	}
+	require.Empty(t, f.call(t, f.admin, `mutation($scope:UUID!,$source:UUID!){createTemplate(scope:$scope,kind:SPACE,source:$source,
+ recursive:false,about:{displayName:"Captured Space"}){node{... on Template{body{id}}}}}`, map[string]any{"scope": f.space, "source": f.space}, &created))
+	var postTemplate uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `WITH e AS (SELECT create_entity_with_profile('template',$1,NULL,'Post template',p_created_by=>$2) AS id)
+ INSERT INTO template(id,kind) SELECT id,'post' FROM e RETURNING id`, f.space, f.admin).Scan(&postTemplate))
+	post := func(parent uuid.UUID, kind, response string) uuid.UUID {
+		var id uuid.UUID
+		require.NoError(t, f.pool.QueryRow(ctx, `WITH e AS (SELECT create_entity_with_profile('post',$1,NULL,$2,p_created_by=>$4) AS id)
+ INSERT INTO post(id,content_kind,response_kind,response_policy,published_at,published_by,starts_on)
+ SELECT id,$2::authz_entity_kind,NULLIF($3,'')::authz_entity_kind,
+  CASE WHEN $3='document' THEN '{"allowed_document_types":["excalidraw"]}' ELSE '{}' END::jsonb,
+  now(),$4,CASE WHEN $2='event' THEN current_date END FROM e RETURNING id`, parent, kind, response, f.admin).Scan(&id), kind)
+		return id
+	}
+	privileges := func(actor, node uuid.UUID) []string {
+		var read struct {
+			Node struct{ Can struct{ Privileges []string } }
+		}
+		codes := f.call(t, actor, `query($id:UUID!){node(id:$id){... on Post{can{privileges}} ... on Space{can{privileges}}}}`,
+			map[string]any{"id": node}, &read)
+		for _, code := range codes {
+			require.Contains(t, []string{"NOT_FOUND", "FORBIDDEN"}, code)
+		}
+		return read.Node.Can.Privileges
+	}
+	cohorts := map[string]uuid.UUID{"editor": f.admin, "member": f.member, "support": f.outsider}
+	hosts := map[string]string{"task": "task_board", "form_response": "form"}
+	rows, err := f.pool.Query(ctx, `SELECT kind::text,role::text FROM post_kind ORDER BY kind`)
+	require.NoError(t, err)
+	type kind struct{ name, role string }
+	var kinds []kind
+	for rows.Next() {
+		var k kind
+		require.NoError(t, rows.Scan(&k.name, &k.role))
+		kinds = append(kinds, k)
+	}
+	require.NoError(t, rows.Err())
+	for scope, parent := range map[string]uuid.UUID{"live": f.space, "space template": created.CreateTemplate.Node.Body.ID, "post template": postTemplate} {
+		for _, k := range kinds {
+			var content, response uuid.UUID
+			if k.role != "response" {
+				content = post(parent, k.name, "")
+			}
+			if k.role != "content" {
+				host := hosts[k.name]
+				if host == "" {
+					host = "text"
+				}
+				response = post(post(parent, host, k.name), k.name, "")
+			}
+			for name, actor := range cohorts {
+				if scope == "live" {
+					if content != uuid.Nil && name != "editor" {
+						require.Contains(t, privileges(actor, content), "CONTRIBUTE", "%s %s %s", scope, k.name, name)
+					}
+					continue
+				}
+				for _, id := range []uuid.UUID{content, response} {
+					if id != uuid.Nil {
+						require.NotContains(t, privileges(actor, id), "CONTRIBUTE", "%s %s %s", scope, k.name, name)
+					}
+				}
+			}
+		}
+	}
+	require.Contains(t, privileges(f.outsider, f.space), "CONTRIBUTE", "support on the live Space")
+	require.NotContains(t, privileges(f.outsider, created.CreateTemplate.Node.Body.ID), "CONTRIBUTE", "support on the Space template's Space")
+}
+
 func TestCoreClearingPostFramingReleasesOnlyUnusedFilesOverHTTP(t *testing.T) {
 	t.Parallel()
 	unsetDocumentOpen(t)
@@ -201,4 +296,105 @@ func TestCoreClearingPostFramingReleasesOnlyUnusedFilesOverHTTP(t *testing.T) {
 	require.Equal(t, "/api/files/"+inline.String(), description)
 	require.Equal(t, "text", framing)
 	require.Zero(t, gallery)
+}
+
+// A template's post is authored, not answered: its editor keeps UPDATE but holds no CONTRIBUTE there, so respond, react
+// and vote are false on the template's body card and on the post read, while a live post keeps all three.
+func TestTemplatePostEditorAuthorsWithoutContributingOverHTTP(t *testing.T) {
+	t.Parallel()
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	_, err := f.pool.Exec(t.Context(), `WITH plan AS (
+ INSERT INTO license_plan(name,scope) VALUES('Template post authoring','space') RETURNING id
+), entitlement AS (
+ INSERT INTO plan_entitlement(plan_id,entitlement,quantity) SELECT id,'space-flag-save-as-template',1 FROM plan
+) INSERT INTO plan_assignment(plan_id,target_entity_id) SELECT id,$1 FROM plan`, f.space)
+	require.NoError(t, err)
+	live, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("text", "Live",
+		map[string]any{"response_kind": "text", "response_policy": map[string]any{"who": "members", "accept_new": true}}, nil))
+	require.Empty(t, codes)
+	var created struct {
+		CreateTemplate struct{ Node struct{ ID uuid.UUID } }
+	}
+	require.Empty(t, f.call(t, f.admin, `mutation($scope:UUID!,$source:UUID!){createTemplate(scope:$scope,kind:POST,source:$source,
+ about:{displayName:"Captured"}){node{id}}}`, map[string]any{"scope": f.space, "source": live}, &created))
+	type can struct{ Update, Respond, React, Vote bool }
+	type post struct {
+		ID  uuid.UUID
+		Can struct {
+			can
+			Privileges []string
+		}
+	}
+	const fields = `... on Post{id can{update respond react vote privileges}}`
+	var read struct {
+		Live     post
+		Template struct{ Body post }
+	}
+	require.Empty(t, f.call(t, f.admin, `query($live:UUID!,$template:UUID!){live:node(id:$live){`+fields+`}
+ template:node(id:$template){... on Template{body{`+fields+`}}}}`, map[string]any{"live": live, "template": created.CreateTemplate.Node.ID}, &read))
+	require.Equal(t, can{true, true, true, true}, read.Live.Can.can)
+	require.Contains(t, read.Live.Can.Privileges, "CONTRIBUTE")
+	require.Equal(t, can{Update: true}, read.Template.Body.Can.can, "the template's body card")
+	require.NotContains(t, read.Template.Body.Can.Privileges, "CONTRIBUTE")
+	var body struct{ Post post }
+	require.Empty(t, f.call(t, f.admin, `query($id:UUID!){post(id:$id){`+fields+`}}`, map[string]any{"id": read.Template.Body.ID}, &body))
+	require.Equal(t, can{Update: true}, body.Post.Can.can, "the template's post read")
+	require.NotContains(t, body.Post.Can.Privileges, "CONTRIBUTE")
+
+	// The privilege refuses responding, voting and reacting on a template's post, while its editor still adds options to
+	// an allow-add template poll, as the client's template save does; a live post admits all of them.
+	ctx := t.Context()
+	respond := func(parent uuid.UUID) []string {
+		_, codes := postControlsCreate(t, f, f.admin, parent, postControlsBlueprint("text", "Response", map[string]any{}, nil))
+		return codes
+	}
+	require.Equal(t, []string{"FORBIDDEN"}, respond(read.Template.Body.ID))
+	require.Empty(t, respond(live))
+	poll, codes := postControlsCreate(t, f, f.admin, f.space, postControlsBlueprint("poll", "Poll", map[string]any{}, []any{map[string]any{
+		"key": "answers", "owner": "post", "type": "core.poll_option", "name": "default",
+		"settings": map[string]any{"question": "When?", "allow_add": true},
+		"values": []any{map[string]any{"key": "first", "value": "Later", "sort_order": 0, "settings": map[string]any{}},
+			map[string]any{"key": "second", "value": "Tomorrow", "sort_order": 1, "settings": map[string]any{}}},
+	}}))
+	require.Empty(t, codes)
+	var captured struct {
+		CreateTemplate struct {
+			Node struct{ Body struct{ ID uuid.UUID } }
+		}
+	}
+	require.Empty(t, f.call(t, f.admin, `mutation($scope:UUID!,$source:UUID!){createTemplate(scope:$scope,kind:POST,source:$source,
+ about:{displayName:"Captured poll"}){node{... on Template{body{id}}}}}`, map[string]any{"scope": f.space, "source": poll}, &captured))
+	templatePoll := captured.CreateTemplate.Node.Body.ID
+	option := func(post uuid.UUID) (id uuid.UUID, allowAdd string) {
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT c.id,s.settings->>'allow_add' FROM choice c JOIN choice_set s ON s.id=c.choice_set_id
+ WHERE s.owner_entity_id=$1 AND c.value='Later'`, post).Scan(&id, &allowAdd))
+		return id, allowAdd
+	}
+	templateOption, allowAdd := option(templatePoll)
+	require.Equal(t, "true", allowAdd)
+	liveOption, _ := option(poll)
+	const vote = `mutation($id:UUID!,$options:[UUID!]!){vote(post:$id,options:$options){id}}`
+	const react = `mutation($id:UUID!,$emoji:String){react(post:$id,emoji:$emoji){id}}`
+	const add = `mutation($id:UUID!){addPollOption(post:$id,value:"Third"){id}}`
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.admin, vote, map[string]any{"id": templatePoll, "options": []uuid.UUID{templateOption}}, new(any)))
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.admin, react, map[string]any{"id": templatePoll, "emoji": "heart"}, new(any)))
+	require.Empty(t, f.call(t, f.admin, add, map[string]any{"id": templatePoll}, new(any)), "the template's editor adds an option")
+	require.Empty(t, f.call(t, f.admin, vote, map[string]any{"id": poll, "options": []uuid.UUID{liveOption}}, new(any)))
+	require.Empty(t, f.call(t, f.admin, react, map[string]any{"id": poll, "emoji": "heart"}, new(any)))
+
+	// A live ballot's owner who keeps READ but holds no CONTRIBUTE withdraws it, as a reaction is withdrawn, but casts none.
+	_, err = f.pool.Exec(ctx, `WITH reader AS (INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'spaces-reader'))
+ INSERT INTO label(entity_id,value_id,actor_id) VALUES($2,$3,$1)`, f.outsider, poll, liveOption)
+	require.NoError(t, err)
+	var reader struct{ Post post }
+	require.Empty(t, f.call(t, f.outsider, `query($id:UUID!){post(id:$id){`+fields+`}}`, map[string]any{"id": poll}, &reader))
+	require.Contains(t, reader.Post.Can.Privileges, "READ")
+	require.NotContains(t, reader.Post.Can.Privileges, "CONTRIBUTE")
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, vote, map[string]any{"id": poll, "options": []uuid.UUID{liveOption}}, new(any)))
+	require.Empty(t, f.call(t, f.outsider, vote, map[string]any{"id": poll, "options": []uuid.UUID{}}, new(any)))
+	var ballots int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM label WHERE entity_id=$1 AND actor_id=$2`, poll, f.outsider).Scan(&ballots))
+	require.Zero(t, ballots, "the withdrawn ballot")
 }

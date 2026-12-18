@@ -1141,12 +1141,11 @@ func TestApplyTemplateFlowDefaultsMissingSubspacePhaseSidebarOverHTTP(t *testing
 	const apply = `mutation($target:UUID!,$source:UUID!){applyTemplate(target:$target,template:$source,mode:"flow"){node{id}}}`
 	result := f.request(t, f.owner, apply, map[string]any{"target": child, "source": f.spaceTemplate})
 	require.Empty(t, result.Errors)
-	var shared, first []string
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT s.settings->'subspace_sidebar',c.settings->'sidebar'
+	var first []string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT c.settings->'sidebar'
  FROM space s JOIN choice_set cs ON cs.owner_entity_id=s.id JOIN choice c ON c.choice_set_id=cs.id
- WHERE s.id=$1 AND c.value='Explore'`, child).Scan(&shared, &first))
-	require.Equal(t, []string{"intent", "createPost", "applicationButton", "search", "index"}, shared)
-	require.Equal(t, shared, first)
+ WHERE s.id=$1 AND c.value='Explore'`, child).Scan(&first))
+	require.Equal(t, []string{"intent", "createPost", "applicationButton", "search", "index"}, first)
 }
 
 func TestTemplateGuidelinesApplyRehomesFilesAndOmitsMissingOverHTTP(t *testing.T) {

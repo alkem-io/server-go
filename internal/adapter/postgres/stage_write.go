@@ -88,6 +88,11 @@ func (r stageWrites) PatchStage(ctx context.Context, id uuid.UUID, name, descrip
 	return mapErr(r.q.PatchWriteStage(ctx, sqlc.PatchWriteStageParams{ID: id, Name: name, Description: description, Settings: settings}))
 }
 
+func (r stageWrites) PatchFirstSubspaceStage(ctx context.Context, owner uuid.UUID, settings json.RawMessage) (bool, error) {
+	patched, err := r.q.PatchFirstSubspaceStage(ctx, sqlc.PatchFirstSubspaceStageParams{Owner: owner, Settings: settings})
+	return patched > 0, mapErr(err)
+}
+
 func (r stageWrites) admitChoiceText(ctx context.Context, ownerOf func(context.Context, uuid.UUID) (*uuid.UUID, error),
 	id uuid.UUID, value, description *string, settings json.RawMessage,
 ) (*string, *string, json.RawMessage, error) {

@@ -245,6 +245,15 @@ ORDER BY CASE WHEN sqlc.arg(forward)::boolean THEN origin_server_ts END,
          CASE WHEN NOT sqlc.arg(forward)::boolean THEN origin_server_ts END DESC
 LIMIT sqlc.arg(page_size)::bigint;
 
+-- name: NativeSyncLatestEdit :one
+-- The newest unredacted edit of an event by its relation key: the replies and reactions of a thread root are never visited.
+SELECT e.id FROM message e
+WHERE e.relation_id = sqlc.arg(event_id)::uuid AND e.relation_kind = 'replace' AND e.scope_id = sqlc.arg(room_id)::uuid
+  AND e.owner_actor_id IS NULL AND e.payload IS DISTINCT FROM jsonb_build_object('refs', e.payload->'refs')
+  AND NOT message_redacted(e.id)
+ORDER BY e.origin_server_ts DESC
+LIMIT 1;
+
 -- name: NativeSyncRelationBundles :many
 SELECT root.id,
        COALESCE(threads.latest_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS latest_id,
@@ -309,7 +318,8 @@ WITH activity AS (
     OR (m.owner_actor_id IS NULL AND m.sender_id IS DISTINCT FROM sqlc.arg(recipient)::uuid
       AND (sqlc.arg(include_threads)::boolean OR m.reply_root_id IS NULL) AND NOT message_redacted(m.id)
       AND (kind.name='call_notify' AND m.payload->>'type'=ANY(sqlc.arg(call_types)::text[])
-        OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs'))))
+        OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
+          AND m.payload->>'text_type' IS DISTINCT FROM 'notice')))
 ), advanced AS (
   SELECT *,max(receipt_ts) FILTER (WHERE lane IS NULL) OVER (PARTITION BY scope_id) AS whole,
     max(receipt_ts) OVER (PARTITION BY scope_id,lane) AS lane_ts

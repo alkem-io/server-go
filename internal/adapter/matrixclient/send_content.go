@@ -31,12 +31,32 @@ type sendContent struct {
 // (Element's m.url_previews, MSC3245 voice markers).
 func decodeContent(raw []byte, read ...string) (sendContent, map[string]json.RawMessage, error) {
 	var content sendContent
-	fields, err := app.DecodeJSONObject(raw, &content)
+	fields, err := decodeExact(raw, &content, read...)
 	content.Extra = maps.Clone(fields)
 	for _, key := range read {
 		delete(content.Extra, key)
 	}
 	return content, fields, err
+}
+
+// decodeExact decodes only the exact keys into target and returns every key as sent: encoding/json would also match a key that
+// differs only in case, and an extension key must not overwrite the one Core reads.
+func decodeExact(raw []byte, target any, keys ...string) (map[string]json.RawMessage, error) {
+	fields, err := app.DecodeJSONObject(raw, &struct{}{})
+	if err != nil {
+		return fields, err
+	}
+	exact := make(map[string]json.RawMessage, len(keys))
+	for _, key := range keys {
+		if value, ok := fields[key]; ok {
+			exact[key] = value
+		}
+	}
+	known, err := json.Marshal(exact)
+	if err == nil {
+		err = json.Unmarshal(known, target)
+	}
+	return fields, err
 }
 
 type sendRelation struct {
@@ -159,7 +179,7 @@ func (h *SendHandler) mediaAttachment(content sendContent) (app.SendMessageAttac
 func decodeMediaAssertions(raw json.RawMessage, keep map[string]json.RawMessage) (app.MessageMediaAssertions, error) {
 	var info app.MessageMediaAssertions
 	if raw != nil {
-		asserted, err := app.DecodeJSONObject(raw, &info)
+		asserted, err := decodeExact(raw, &info, "mimetype", "size", "w", "h")
 		if err != nil {
 			return app.MessageMediaAssertions{}, BadJSON("invalid media info")
 		}
@@ -251,7 +271,7 @@ func (h *SendHandler) editText(ctx context.Context, room uuid.UUID, txn string, 
 	if err != nil {
 		return app.MessageWriteResult{}, InvalidParam("invalid replacement target")
 	}
-	replacement, fields, err := decodeContent(content.NewContent, "msgtype", "body", "format", "formatted_body", "m.mentions", "m.relates_to")
+	replacement, fields, err := decodeContent(content.NewContent, "msgtype", "body", "format", "formatted_body", "m.mentions", "m.relates_to", "url", "info")
 	if err != nil {
 		return app.MessageWriteResult{}, BadJSON("invalid replacement content")
 	}

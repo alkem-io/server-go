@@ -95,6 +95,9 @@ func TestSupportOrganizationMembershipIsAudited(t *testing.T) {
 		entries := correlated(t, request)
 		require.Len(t, entries, 1)
 		requireSupportEntry(t, entries[0], "approve_membership_application", applicant)
+		var settled string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT payload->>'state' FROM audit_entry WHERE correlation_id=$1`, request).Scan(&settled))
+		require.Equal(t, "approved", settled, "the audit names the state the request was left in, not the step before it")
 	})
 	t.Run("reject_application", func(t *testing.T) {
 		applicant, _ := inviteUser(t, f.pool, "Rejected Applicant")

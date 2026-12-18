@@ -224,13 +224,14 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   SELECT id,content_kind,sort_order,stage_id,published_by FROM collection_parent
   UNION ALL
   SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM (
-   SELECT p.id FROM reference_owners p CROSS JOIN want w WHERE p.entity_type='post'
-    AND (w.post OR EXISTS(SELECT FROM self_reference_bindings b WHERE b.entity_type=p.entity_type AND b.table_name='post'))
+   -- the request's want and the post bindings are read once, and the collection parents are one hashed set
+   SELECT p.id FROM reference_owners p WHERE p.entity_type='post'
+    AND ((SELECT w.post FROM want w) OR EXISTS(SELECT FROM self_reference_bindings b WHERE b.entity_type='post' AND b.table_name='post'))
    UNION SELECT c.id FROM collection_child c
   ) k CROSS JOIN LATERAL (
    SELECT po.id,po.content_kind,po.sort_order,po.stage_id,po.published_by FROM post po
    WHERE po.id=k.id OFFSET 0
-  ) po WHERE NOT EXISTS(SELECT FROM collection_parent p WHERE p.id=k.id)
+  ) po WHERE k.id NOT IN (SELECT p.id FROM collection_parent p)
  ) po LEFT JOIN LATERAL (SELECT c.value FROM choice c WHERE c.id=po.stage_id
   AND (SELECT 'stage'=ANY(i.fields) FROM input i) OFFSET 0) ch ON true
 ), post_publishers AS MATERIALIZED (
@@ -782,10 +783,11 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  SELECT h.id,(h.stored_profile).* FROM faces h
  WHERE h.pr_c
 ), banner_metadata AS MATERIALIZED (
- -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot.
+ -- Banner is the only variable-ratio image. One set read for the distinct selected files in this snapshot. IS TRUE keeps
+ -- the banner targets a hashed lookup: a bare IN can become a nested-loop semi-join that rescans the CTE for each profile.
  SELECT f.id,f.content_metadata FROM file f
- WHERE f.id=ANY(ARRAY(SELECT p.banner_file_id FROM profile_of p JOIN meta_target m ON m.id=p.id
-  WHERE m.banner AND p.banner_file_id IS NOT NULL
+ WHERE f.id=ANY(ARRAY(SELECT p.banner_file_id FROM profile_of p
+  WHERE (p.id IN (SELECT m.id FROM meta_target m WHERE m.banner)) IS TRUE AND p.banner_file_id IS NOT NULL
    AND ($54::boolean OR $58::boolean)))
 ), meta_link AS MATERIALIZED (
  SELECT h.id,l.id AS link_id,l.role,l.sort_order,l.title,l.description,l.uri,
@@ -877,8 +879,8 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
   (COALESCE(CASE WHEN COALESCE(rr.fixed_handle,h.handle) IS NOT NULL AND rr.prefix IS NOT NULL THEN up.root OR rr.global_handle END,false))::boolean AS url_root,
   -- Space.settings, the core.space_settings value, for every listed or referenced space; an actor's
   -- settings are its bound attribute value, a space actor's its core.space_settings value; each row's own tier masks it
-  CASE WHEN h.ref='actor' THEN COALESCE(actor_settings.value,CASE WHEN 'settings'=ANY(i.actor_fields) THEN s.settings END)
-   WHEN 'settings'=ANY(i.fields) THEN s.settings END AS settings,
+  CASE WHEN h.ref='actor' THEN COALESCE(actor_settings.value,CASE WHEN 'settings'=ANY(i.actor_fields) THEN ss.settings END)
+   WHEN 'settings'=ANY(i.fields) THEN ss.settings END AS settings,
   -- the actor-only values below are guarded outside their reads, so a space card runs none of them
   CASE WHEN requested_actor.id IS NOT NULL THEN
    ((SELECT u.fields FROM undeclared_by_type u)->>h.entity_type::text)::text[] END AS undeclared_fields,
@@ -941,6 +943,16 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  LEFT JOIN tier a ON a.lead=(h.ref='actor') AND a.entity_type=h.entity_type AND a.privileges=h.privileges
  LEFT JOIN LATERAL (SELECT v.value FROM entity_attribute v
   WHERE v.entity_id=h.id AND v.attribute_type_id=a.settings_attribute AND h.ref='actor' OFFSET 0) actor_settings ON true
+ -- a subspace serves its first phase's sidebar as Space.settings.subspace_sidebar: the phase is the one place it is stored
+ LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
+  WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
+   JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
+   WHERE cs.owner_entity_id=h.id AND cs.name='default' AND h.entity_type='space' AND h.parent<>public.platform_id() AND 'settings'=ANY(q.asked)
+    AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))
+  ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
+ CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN s.settings
+  WHEN jsonb_typeof(fp.sidebar)='array' THEN jsonb_set(s.settings,'{subspace_sidebar}',fp.sidebar)
+  ELSE s.settings-'subspace_sidebar' END AS settings) ss
  LEFT JOIN LATERAL (SELECT f.value FROM entity_fact f WHERE f.entity_id=s.id AND f.fact_id='parent_rights_policy'
   AND (('isContentPublic'=ANY(q.asked) AND (h.ref IS DISTINCT FROM 'page' OR i.list_public IS NULL))
    OR 'audience'=ANY(a.allowed_fields)) OFFSET 0) parent_rights_policy ON true
@@ -1622,7 +1634,7 @@ SELECT n.id,n.link,n.entity_type,n.terminal,
  COALESCE((p.root OR rr.global_handle) AND rr.prefix IS NOT NULL,false)::boolean AS url_root,
  COALESCE(t.handle_policy,'')::text AS handle_policy,
  COALESCE(tk.kind::text,'')::text AS template_kind,r.depth::integer AS locator_depth,
- s.settings::jsonb AS settings,COALESCE(s.sort_order,po.sort_order,0)::integer AS sort_order,
+ ss.settings::jsonb AS settings,COALESCE(s.sort_order,po.sort_order,0)::integer AS sort_order,
  (COALESCE(s.sort_order,po.sort_order) IS NOT NULL)::boolean AS has_sort_order,
  f.allow_callouts,f.allow_guests,f.allow_platform_support_as_admin,f.allow_subspaces,
  f.inherit_membership,COALESCE(f.membership_policy,'')::text AS membership_policy,f.subspace_invites,
@@ -1641,6 +1653,15 @@ LEFT JOIN fact_of f ON f.id=n.id AND 'settings'=ANY(t.allowed_fields)
 LEFT JOIN LATERAL (SELECT CASE WHEN 'settings'=ANY(t.allowed_fields) THEN s.settings END AS settings,
  CASE WHEN 'sortOrder'=ANY(t.allowed_fields) THEN s.sort_order END AS sort_order
  FROM space s WHERE s.id=n.id AND n.entity_type='space' AND t.allowed_fields&&'{settings,sortOrder}' OFFSET 0) s ON true
+LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
+ WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
+  JOIN attribute_type sa ON sa.id=cs.attribute_type_id AND sa.namespace='core' AND sa.name='stage'
+  WHERE cs.owner_entity_id=n.id AND cs.name='default' AND s.settings IS NOT NULL AND n.parent<>public.platform_id()
+   AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=n.parent AND tp.settings->>'level'='0'))
+ ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
+CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN s.settings
+ WHEN jsonb_typeof(fp.sidebar)='array' THEN jsonb_set(s.settings,'{subspace_sidebar}',fp.sidebar)
+ ELSE s.settings-'subspace_sidebar' END AS settings) ss
 LEFT JOIN LATERAL (SELECT CASE WHEN 'contentKind'=ANY(t.allowed_fields) THEN po.content_kind END AS content_kind,
  CASE WHEN 'sortOrder'=ANY(t.allowed_fields) THEN po.sort_order END AS sort_order
  FROM post po WHERE po.id=n.id AND n.entity_type='post' AND t.allowed_fields&&'{contentKind,sortOrder}' OFFSET 0) po ON true
@@ -1701,6 +1722,7 @@ type ReadRouteResolutionRow struct {
 }
 
 // A route selects the face of a terminal node and its ancestors.
+// a subspace serves its first phase's sidebar as subspace_sidebar, as every Space.settings read does
 func (q *Queries) ReadRouteResolution(ctx context.Context, arg ReadRouteResolutionParams) ([]ReadRouteResolutionRow, error) {
 	rows, err := q.db.Query(ctx, ReadRouteResolution,
 		arg.Handles,

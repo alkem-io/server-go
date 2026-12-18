@@ -128,6 +128,9 @@ func canonicalFormAnswers(questions []formQuestion, raw json.RawMessage, limits 
 			result = append(result, snapshot)
 		}
 	}
+	if len(result) == 0 {
+		return nil, domain.ErrInvalid
+	}
 	return result, nil
 }
 
@@ -208,13 +211,17 @@ func ValidatePostResponseDefaults(schemas *Schemas, name string, raw json.RawMes
 	return nil
 }
 
-// NormalizePostResponseDefaults validates and normalizes the new defaults in an edit.
+// NormalizePostResponseDefaults normalizes and validates the new defaults in an edit: the form's text is trimmed first,
+// so its length caps count what is stored, as they do when the form is created.
 func NormalizePostResponseDefaults(schemas *Schemas, name string, raw json.RawMessage) (json.RawMessage, error) {
+	if name == "form" {
+		var err error
+		if raw, err = normalizeFormQuestions(raw, false); err != nil {
+			return nil, err
+		}
+	}
 	if err := ValidatePostResponseDefaults(schemas, name, raw); err != nil {
 		return nil, err
-	}
-	if name == "form" {
-		return normalizeFormQuestions(raw, false)
 	}
 	return raw, nil
 }
@@ -246,7 +253,7 @@ func normalizeFormQuestions(raw json.RawMessage, copyDefinition bool) (json.RawM
 	seen := make(map[uuid.UUID]bool, len(questions))
 	for index := range questions {
 		question := &questions[index]
-		if seen[question.ID] {
+		if seen[question.ID] || unnamed(question.ID, copyDefinition) {
 			return nil, domain.ErrInvalid
 		}
 		seen[question.ID] = true
@@ -258,7 +265,7 @@ func normalizeFormQuestions(raw json.RawMessage, copyDefinition bool) (json.RawM
 				question.Explanation = &trimmed
 			}
 		}
-		if err := normalizeFormOptions(question.Options); err != nil {
+		if err := normalizeFormOptions(question.Options, copyDefinition); err != nil {
 			return nil, err
 		}
 		if copyDefinition {
@@ -276,13 +283,17 @@ func normalizeFormQuestions(raw json.RawMessage, copyDefinition bool) (json.RawM
 	return json.Marshal(definition)
 }
 
-func normalizeFormOptions(options []formOption) error {
+// unnamed reports an id an edit left out: an absent id decodes to the zero id, which the schema would take for a valid one.
+// A copy is given new ids and needs none.
+func unnamed(id uuid.UUID, copyDefinition bool) bool { return !copyDefinition && id == uuid.Nil }
+
+func normalizeFormOptions(options []formOption, copyDefinition bool) error {
 	ids := make(map[uuid.UUID]bool, len(options))
 	labels := make(map[string]bool, len(options))
 	for index := range options {
 		option := &options[index]
 		option.Label = strings.TrimSpace(option.Label)
-		if ids[option.ID] || labels[option.Label] {
+		if ids[option.ID] || labels[option.Label] || unnamed(option.ID, copyDefinition) {
 			return domain.ErrInvalid
 		}
 		ids[option.ID] = true

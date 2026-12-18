@@ -108,13 +108,14 @@ func (s *Store) ReadConversationContext(ctx context.Context, req app.RoomContext
 		if records[0].Redacted {
 			return nil
 		}
-		rows, err := b.q.NativeSyncEventRelations(ctx, sqlc.NativeSyncEventRelationsParams{
-			RoomID: req.Room, EventID: req.Event, Depth: 1, Forward: false, Kinds: []string{"replace"}, PageSize: 1,
-		})
-		if err != nil || len(rows) == 0 {
+		edit, err := b.q.NativeSyncLatestEdit(ctx, sqlc.NativeSyncLatestEditParams{RoomID: req.Room, EventID: req.Event})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		replaced, err := materializeConversationEdges(ctx, b, req.Room, []conversationEventEdge{{id: rows[0].ID}})
+		replaced, err := materializeConversationEdges(ctx, b, req.Room, []conversationEventEdge{{id: edit}})
 		if err != nil {
 			return err
 		}

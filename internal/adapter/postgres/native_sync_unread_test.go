@@ -64,6 +64,11 @@ func TestMatrixClassicUnreadUsesCurrentRoomAndThreadReceipts(t *testing.T) {
 	redacted := write(room, sender, 10, &rootA, &viewer)
 	latest := write(room, sender, 11, &rootB, &viewer)
 	write(hidden, sender, 1, nil, &viewer)
+	// a notice that names the viewer counts for nothing
+	require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,12,id,$2,jsonb_build_object('body','notice','text_type','notice','refs',jsonb_build_object('actors','[]'::jsonb,'subjects','[]'::jsonb),
+  'mentions',jsonb_build_object('actors',ARRAY[$3::uuid]))
+ FROM attribute_type WHERE namespace='native' AND kind='message' AND name='text' RETURNING id`, room, sender, viewer).Scan(new(uuid.UUID)))
 
 	ids := matrixclient.MatrixIDs{Server: "test.invalid"}
 	envelopes := matrixclient.Envelopes{IDs: ids}

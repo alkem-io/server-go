@@ -324,6 +324,26 @@ func TestAdminReadsMountedInCore(t *testing.T) {
 		require.Equal(t, []uuid.UUID{supporter}, ids(page))
 		_, codes = list(t, operator, `{types:["user"], platformRole:"support"}`)
 		require.Equal(t, []string{"FORBIDDEN"}, codes, "the users admin without the role's holders-read privilege")
+		// The role's holders-read privilege alone admits the list, without the kind's admin list privilege.
+		var tester uuid.UUID
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_organization($1,$2,p_created_by=>$3,p_creator_roles=>false)->>'organization_id')::uuid`,
+			"tester-"+uuid.NewString()[:8], "Beta tester org", f.admin).Scan(&tester))
+		platform(tester, "feature-beta-tester")
+		for _, reader := range []string{"roles-admin", "audit-reader"} {
+			holder := user("Only " + reader)
+			platform(holder, reader)
+			page, codes := list(t, holder, `{types:["user"], platformRole:"support"}`)
+			require.Empty(t, codes, reader)
+			require.Equal(t, []uuid.UUID{supporter}, ids(page))
+			page, codes = list(t, holder, `{types:["organization"], platformRole:"feature-beta-tester"}`)
+			require.Empty(t, codes, reader)
+			require.Equal(t, []uuid.UUID{tester}, ids(page))
+		}
+		page, codes = list(t, operator, `{types:["organization"], platformRole:"feature-beta-tester"}`)
+		require.Empty(t, codes, "the users admin reads feature role holders")
+		require.Equal(t, []uuid.UUID{tester}, ids(page))
+		_, codes = list(t, plain, `{types:["organization"], platformRole:"feature-beta-tester"}`)
+		require.Equal(t, []string{"FORBIDDEN"}, codes)
 	})
 
 	t.Run("canAcceptTransfer filters before paging", func(t *testing.T) {

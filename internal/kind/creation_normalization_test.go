@@ -131,13 +131,14 @@ func TestFormSnapshotRejectsAmbiguousOrMismatchedAnswers(t *testing.T) {
 		})
 	}
 	// Missing optional answers are absent snapshots; unrelated attributes survive.
-	parent, err := json.Marshal(map[string]any{"questions": []any{textQuestion}})
+	parent, err := json.Marshal(map[string]any{"questions": questions})
 	require.NoError(t, err)
 	result, err := Post("form_response").Validate(context.Background(), ValidateInput{
 		Operation: OperationCreate, Parent: &Node{EntityType: "post", Kind: "form", Data: parent},
 		Options: json.RawMessage(`{"form":{"answer_max_utf16":{"short_text":8}}}`),
 		Blueprint: creationBlueprint(t, map[string]any{"content_kind": "form_response"}, []any{
-			map[string]any{"type": "core.about", "value": "Retained"}, attribute([]any{map[string]any{"questionID": question}}),
+			map[string]any{"type": "core.about", "value": "Retained"},
+			attribute([]any{textAnswer, map[string]any{"questionID": choice}}),
 		}),
 	})
 	require.NoError(t, err)
@@ -210,4 +211,26 @@ func TestFormCreationAndSubmissionUseTypedParentSnapshot(t *testing.T) {
 	input.Parent, input.Options = parent, nil
 	_, err = Post("form_response").Validate(ctx, input)
 	require.ErrorIs(t, err, domain.ErrInvalid, "missing declared answer bounds fail closed")
+}
+
+// An edited form names the id of every question and option: an absent id would decode to the zero id, which the schema takes
+// for a valid one, so the zero id is refused. A copy is given new ids, so it needs none.
+func TestFormEditRefusesAQuestionOrOptionWithoutItsID(t *testing.T) {
+	question, option := uuid.New(), uuid.New()
+	for name, raw := range map[string]string{
+		"question without an id":    `{"questions":[{"prompt":"Q","type":"short_text"}]}`,
+		"question with a null id":   `{"questions":[{"id":null,"prompt":"Q","type":"short_text"}]}`,
+		"question with the zero id": `{"questions":[{"id":"` + uuid.Nil.String() + `","prompt":"Q","type":"short_text"}]}`,
+		"option without an id": `{"questions":[{"id":"` + question.String() + `","prompt":"Q","type":"single_choice","options":[{"label":"A"},{"id":"` +
+			option.String() + `","label":"B"}]}]}`,
+	} {
+		_, err := normalizeFormQuestions(json.RawMessage(raw), false)
+		require.ErrorIs(t, err, domain.ErrInvalid, name)
+		_, err = normalizeFormQuestions(json.RawMessage(raw), true)
+		require.NoError(t, err, name+" in a copy")
+	}
+	named := `{"questions":[{"id":"` + question.String() + `","prompt":" Q ","type":"single_choice","options":[{"id":"` + option.String() + `","label":" A "}]}]}`
+	normalized, err := normalizeFormQuestions(json.RawMessage(named), false)
+	require.NoError(t, err)
+	require.Contains(t, string(normalized), `"prompt":"Q"`)
 }

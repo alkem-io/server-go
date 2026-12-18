@@ -368,29 +368,25 @@ func TestEntityChangedActors(t *testing.T) {
 	p.failsWhole(t, probeTags, p.member, inSet)
 	require.Equal(t, changed(p.member), p.facts(t, inSet), "setLabels with a choice set")
 
-	organizations := make([]uuid.UUID, 2)
-	for i := range organizations {
-		var err error
-		organizations[i], _, err = (app.Creation{Repo: p.store}).CreateOrganization(p.as(p.svc.CoreServiceActor), entity.PlatformID,
-			p.svc.CoreServiceActor, nil, app.CreationProfile{Name: "Parked organization " + uuid.NewString()[:8]})
-		require.NoError(t, err)
-	}
-	organization := organizations[0]
-	_, err := p.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, p.admin)
+	organization, _, err := (app.Creation{Repo: p.store}).CreateOrganization(p.as(p.svc.CoreServiceActor), entity.PlatformID,
+		p.svc.CoreServiceActor, nil, app.CreationProfile{Name: "Parked organization " + uuid.NewString()[:8]})
+	require.NoError(t, err)
+	_, err = p.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role)
+ VALUES($1,platform_id(),'users-admin'),($1,platform_id(),'support')`, p.admin)
 	require.NoError(t, err)
 	park := func() error {
-		return p.svc.ActorLifecycle.Park(p.as(p.admin), organization, app.ParkActorRequest{Mode: app.ParkKept})
+		return p.svc.ActorLifecycle.Park(p.as(p.admin), p.outsider, app.ParkActorRequest{Mode: app.ParkKept})
 	}
-	p.failsWhole(t, probeType, organization, park)
-	require.Equal(t, changed(organization), p.facts(t, park), "a parked actor leaves the index")
-	restore := func() error { return p.svc.ActorLifecycle.Restore(p.as(p.admin), organization) }
-	p.failsWhole(t, probeType, organization, restore)
-	require.Equal(t, changed(organization), p.facts(t, restore), "a restored actor returns to it")
+	p.failsWhole(t, probeType, p.outsider, park)
+	require.Equal(t, changed(p.outsider), p.facts(t, park), "a parked actor leaves the index")
+	restore := func() error { return p.svc.ActorLifecycle.Restore(p.as(p.admin), p.outsider) }
+	p.failsWhole(t, probeType, p.outsider, restore)
+	require.Equal(t, changed(p.outsider), p.facts(t, restore), "a restored actor returns to it")
 	scrub := func() error {
-		return p.svc.ActorLifecycle.Park(p.as(p.admin), organizations[1], app.ParkActorRequest{Mode: app.ParkScrub})
+		return p.svc.ActorLifecycle.Park(p.as(p.admin), organization, app.ParkActorRequest{Mode: app.ParkScrub})
 	}
-	p.failsWhole(t, probeName, organizations[1], scrub)
-	require.Equal(t, changed(organizations[1]), p.facts(t, scrub), "a scrubbed actor's profile and labels are erased")
+	p.failsWhole(t, probeName, organization, scrub)
+	require.Equal(t, changed(organization), p.facts(t, scrub), "a scrubbed actor's profile and labels are erased")
 }
 
 // TestEntityChangedSpaceMove: a moved space is named alone; the projection brings what is under it along.

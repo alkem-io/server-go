@@ -179,8 +179,8 @@ func TestCatalogueHostAccountByIDOverHTTP(t *testing.T) {
  p_created_by=>$3,p_detail=>$4::jsonb)`, kind, f.account, f.admin, detail)
 		require.NoError(t, err)
 	}
-	usersAdmin, _ := inviteUser(t, f.pool, "Users admin")
-	f.hold(t, usersAdmin, entity.PlatformID, "users-admin")
+	support, _ := inviteUser(t, f.pool, "Platform support") // deletes organizations, reads no organization account
+	f.hold(t, support, entity.PlatformID, "support")
 	read := func(viewer uuid.UUID, host string) (string, int, int64) {
 		t.Helper()
 		answer, _ := f.ask(t, &viewer, `query($id:UUID!){deletePreflight(id:$id){blockers{samples{node{id
@@ -196,7 +196,7 @@ func TestCatalogueHostAccountByIDOverHTTP(t *testing.T) {
 	require.Equal(t, 2, strings.Count(data, `"host":{"id":"`+f.org.String()+`"}`), data)
 	require.Zero(t, accounts)
 	require.Equal(t, 3, sends, "SET, preflight, sample page with the host's face: unchanged without host.account")
-	data, sends, accounts = read(usersAdmin, "id account{id}")
+	data, sends, accounts = read(support, "id account{id}")
 	require.Equal(t, 2, strings.Count(data, `"host":{"id":"`+f.org.String()+`","account":null}`), data)
 	require.Zero(t, accounts, "a refused account field reads no account")
 	require.Equal(t, 3, sends, "SET, preflight, sample page with the host's face")

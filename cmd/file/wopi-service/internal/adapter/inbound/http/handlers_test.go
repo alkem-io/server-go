@@ -678,7 +678,7 @@ func TestTokenHandler_Success(t *testing.T) {
 	tokenRepo := &memTokenRepo{tokens: make(map[string]*model.AccessToken)}
 	discSvc := testHandlerDiscoverySvc()
 	tokenSvc := service.NewTokenService(
-		tokenRepo, fileSvc, &stubAuthSvc{},
+		tokenRepo, fileSvc, &stubAuthSvc{}, &stubAuthSvc{},
 		discSvc,
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
@@ -723,7 +723,7 @@ func setupTokenHandler(t *testing.T) (*TokenHandler, *memTokenRepo, string) {
 	}
 	tokenRepo := &memTokenRepo{tokens: make(map[string]*model.AccessToken)}
 	tokenSvc := service.NewTokenService(
-		tokenRepo, fileSvc, &stubAuthSvc{},
+		tokenRepo, fileSvc, &stubAuthSvc{}, &stubAuthSvc{},
 		testHandlerDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
@@ -1143,7 +1143,7 @@ func TestTokenHandler_DocumentNotFound(t *testing.T) {
 	fileSvc := newHandlerMockFileService()
 	tokenRepo := &memTokenRepo{tokens: make(map[string]*model.AccessToken)}
 	tokenSvc := service.NewTokenService(
-		tokenRepo, fileSvc, &stubAuthSvc{},
+		tokenRepo, fileSvc, &stubAuthSvc{}, &stubAuthSvc{},
 		nil,
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
@@ -1173,7 +1173,7 @@ func TestTokenHandler_NotAuthorized(t *testing.T) {
 	denyAuth := &denyAuthSvc{}
 	tokenRepo := &memTokenRepo{tokens: make(map[string]*model.AccessToken)}
 	tokenSvc := service.NewTokenService(
-		tokenRepo, fileSvc, denyAuth,
+		tokenRepo, fileSvc, denyAuth, denyAuth,
 		nil,
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)

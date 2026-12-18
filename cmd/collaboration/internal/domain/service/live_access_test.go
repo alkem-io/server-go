@@ -2,7 +2,7 @@ package service
 
 import (
 	"context"
-	"sync/atomic"
+	"slices"
 	"testing"
 	"time"
 
@@ -56,38 +56,42 @@ func TestReauthorizeIncludesPendingMembersAndSkipsUnrelatedActors(t *testing.T) 
 	require.True(t, told, "the pending member receives the session end before closing")
 }
 
-// epochAuthZ starts a revocation pass after the first check of the first admission,
-// then answers the way the committed access reads: read only.
-type epochAuthZ struct {
-	mgr   *Manager
-	calls atomic.Int32
-}
-
-func (a *epochAuthZ) Evaluate(_ context.Context, _ model.Identity, _ model.DocumentID, p model.Privilege) (model.AuthDecision, error) {
-	call := a.calls.Add(1)
-	if call == 1 {
-		a.mgr.accessEpoch.Add(1)
-	}
-	return model.AuthDecision{Allowed: call <= 2 || p == model.PrivilegeRead}, nil
-}
-
-func TestJoinOverlappingARevocationPassIsAdmittedAgain(t *testing.T) {
-	mgr, _ := testManager(t, fastConfig())
+func TestReauthorizeFinishesTheOtherRoomsAndReturnsAnErrorForSilentOnes(t *testing.T) {
+	previous := roomAnswerTimeout
+	roomAnswerTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { roomAnswerTimeout = previous })
+	cfg := fastConfig()
+	cfg.SaveDebounce = time.Hour
+	mgr, _ := testManager(t, cfg)
 	t.Cleanup(mgr.Close)
 	ctx := t.Context()
-	id := model.DocumentID(uuid.NewString())
-	authz := &epochAuthZ{mgr: mgr}
-	mgr.deps.AuthZ = authz
-	require.NoError(t, mgr.PreRegister(ctx, model.Metadata{ID: id, ContentType: model.ContentTypeMemo, Migrated: true}))
-	client := newFakeClientWithIdentity(t, uuid.NewString())
-	_, _, err := mgr.Join(ctx, JoinRequest{ID: id, Content: model.ContentTypeMemo, Identity: client.identity, Conn: client})
-	require.NoError(t, err)
-	require.EqualValues(t, 4, authz.calls.Load(), "both privileges are read again")
-	var modes []model.CollaboratorMode
-	require.NoError(t, roomCall(ctx, mgr.rooms[id], command{kind: cmdRun, run: func(r *Room, _ func()) {
-		for _, member := range r.members {
-			modes = append(modes, member.mode)
+	actor := uuid.New()
+	stuckDocs, otherDoc := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}, uuid.New()
+	mgr.deps.LiveAccess = func(_ context.Context, req domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
+		levels := map[domain.LiveAccessPair]domain.LiveAccessLevel{}
+		for _, pair := range req.Pairs {
+			levels[pair] = domain.AccessNone
 		}
-	}}))
-	require.Equal(t, []model.CollaboratorMode{model.ModeViewer}, modes, "the first admission left and the second keeps the committed mode")
+		return levels, nil
+	}
+	clients := map[uuid.UUID]*fakeClient{}
+	for _, document := range append(slices.Clone(stuckDocs), otherDoc) {
+		id := model.DocumentID(document.String())
+		require.NoError(t, mgr.PreRegister(ctx, model.Metadata{ID: id, ContentType: model.ContentTypeMemo, Migrated: true}))
+		client := newFakeClientWithIdentity(t, actor.String())
+		_, _, err := mgr.Join(ctx, JoinRequest{ID: id, Content: model.ContentTypeMemo, Identity: client.identity, Conn: client})
+		require.NoError(t, err)
+		clients[document] = client
+	}
+	// These rooms' loops are busy for longer than the pass waits for them.
+	for _, document := range stuckDocs {
+		require.True(t, mgr.rooms[model.DocumentID(document.String())].enqueue(command{kind: cmdRun, done2: make(chan error, 1), run: func(*Room, func()) { time.Sleep(3 * roomAnswerTimeout) }}))
+	}
+
+	start := time.Now()
+	require.Error(t, mgr.Reauthorize(ctx, domain.AccessScope{Kind: "actor", ID: actor}), "the silent rooms' fact comes back")
+	require.Less(t, time.Since(start), 2*roomAnswerTimeout, "silent rooms are waited for together, not one after another")
+	end, _ := clients[otherDoc].sessionEnd()
+	require.NotNil(t, end, "the room that answered still ends its revoked session")
+	require.Equal(t, model.CodeForbidden, end.Code)
 }

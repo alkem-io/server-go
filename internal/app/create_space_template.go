@@ -384,7 +384,6 @@ func (body *SpaceBody) preparePhaseSidebars(subspace bool) error {
 		return nil
 	}
 	body.Stages = slices.Clone(body.Stages)
-	var first json.RawMessage
 	for i, stage := range body.Stages {
 		var settings map[string]json.RawMessage
 		if err := json.Unmarshal(stage.Settings, &settings); err != nil {
@@ -403,21 +402,8 @@ func (body *SpaceBody) preparePhaseSidebars(subspace bool) error {
 			}
 			body.Stages[i].Settings = encoded
 		}
-		if i == 0 {
-			first = sidebar
-		}
 	}
-	var settings map[string]json.RawMessage
-	if err := json.Unmarshal(body.Settings, &settings); err != nil {
-		return err
-	}
-	if settings == nil {
-		settings = make(map[string]json.RawMessage)
-	}
-	settings["subspace_sidebar"] = first
-	var err error
-	body.Settings, err = json.Marshal(settings)
-	return err
+	return nil
 }
 
 // visit calls fn on node and on every descendant write copies: admitted and readable.

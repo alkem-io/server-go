@@ -67,7 +67,7 @@ Handles are unique per entity type and parent. Virtual contributor handles are u
 
 ## Updating and renaming
 
-`updateActor(id, about, handle, tags, fields)` patches any actor (`ActorService.UpdateActor` in `internal/app/actor_service.go`). It requires `UPDATE` on the actor, plus the declared write privilege of each attribute it sets. One transaction applies the profile patch, the identity fields the type declares in `options.identity_fields`, the handle, the tags and the attributes.
+`updateActor(id, about, handle, tags, fields)` patches any actor (`ActorService.UpdateActor` in `internal/app/actor_service.go`). It requires `UPDATE` on the actor, plus the declared write privilege of each attribute it sets; a new handle also needs the type's `UPDATE_NAMEID`. One transaction applies the profile patch, the identity fields the type declares in `options.identity_fields`, the handle, the tags and the attributes.
 
 - A null profile field is left unchanged; it does not clear the value.
 - A user's email is not writable through this mutation.
@@ -302,9 +302,9 @@ Deleting or deactivating a user, organization, guest, account or virtual contrib
 | Mode | Available for | Effect | Reversible |
 |---|---|---|---|
 | `SCRUB` | user, organization | Personal data is erased. | No |
-| `KEPT` | user, guest, organization, account, virtual contributor | The specialization row is saved in `parked_actor.retained`. | Not yet (see below) |
+| `KEPT` | user, guest, account, virtual contributor | The specialization row is saved in `parked_actor.retained`. | Not yet (see below) |
 
-GraphQL exposes both modes for users and organizations. Guests, accounts and virtual contributors expose `KEPT` only. `restoreActor(id)` still answers `RESTORE_NOT_AVAILABLE`.
+GraphQL exposes both modes for users and `SCRUB` only for organizations. Guests, accounts and virtual contributors expose `KEPT` only. `restoreActor(id)` still answers `RESTORE_NOT_AVAILABLE`.
 
 Both modes remove the actor's credentials, API keys and the credentials others hold on it, and end its sessions. A parked actor is left out of search, directory, member and mention listings, and its privileges are capped at `READ_META`. Its public face is "Deleted user", "Deleted organization", "Deleted account" or "Deleted virtual contributor". Open invitations and applications of the parked actor leave their actionable states through the declared transitions.
 
@@ -312,8 +312,8 @@ Both modes remove the actor's credentials, API keys and the credentials others h
 
 Authority:
 
-- A live user or organization is scrubbed by whoever holds `PARK_ACTOR_SCRUB` on it. The rules give it to the user for itself, to an organization's owner, and to the platform role `users-admin`. A user deleting their own account must choose `SCRUB` and needs a fresh sign-in.
-- Parking another user or an organization in `KEPT` mode requires `PLATFORM_USERS_ADMIN` on the platform.
+- A live user or organization is scrubbed by whoever holds `PARK_ACTOR_SCRUB` on it. The rules give it to the user for itself, to an organization's admins and owners and to Content Full Access (through `DELETE` on it), to Platform Support (through `DELETE_ORGANIZATION`), and for users to the platform role `users-admin`, which has no organization delete path. A user deleting their own account must choose `SCRUB` and needs a fresh sign-in.
+- Parking another user in `KEPT` mode requires `PLATFORM_USERS_ADMIN` on the platform. An organization has no `KEPT` mode.
 - A live guest is parked by whoever holds `PARK_ACTOR_SCRUB` on it. A live account or virtual contributor is parked by whoever holds `DELETE` on it.
 - Changing an actor that is already parked needs the platform privilege declared for its original type: `PLATFORM_USERS_ADMIN` for users, guests and organizations, `PLATFORM_CONTENT_FULL_ACCESS` for accounts and virtual contributors. The same holds for `restoreActor(id)` once it is available.
 
@@ -368,8 +368,8 @@ Administrative operations and the privilege each one checks:
 
 | Operation | Privilege |
 |---|---|
-| `actors(filter)` admin listing | The listed type's `admin_list_privilege` (`PLATFORM_LIST_USERS`, `PLATFORM_LIST_ORGANIZATIONS`, `PLATFORM_LIST_VIRTUAL_CONTRIBUTORS`); email needs `READ_USER_PII` on the user |
-| `actors(filter)` ordinary directory | `READ_USERS` on the platform |
+| `actors(filter)` admin listing | The listed type's `admin_list_privilege` (`PLATFORM_LIST_USERS`, `PLATFORM_LIST_ORGANIZATIONS`, `PLATFORM_LIST_VIRTUAL_CONTRIBUTORS`), or, with a `platformRole` filter, only the role's holders-read privilege (`PLATFORM_ROLE_HOLDERS_READ`, `FEATURE_ROLE_HOLDERS_READ` for a feature role); email needs `READ_USER_PII` on the user |
+| `actors(filter)` ordinary directory | `READ_USERS` on the platform; a virtual contributor under a discovery scope other than public is listed only to a viewer who may update it (a direct link, or the host's own organization for anyone outside that account) |
 | `identities(...)`, `adminChangeEmail`, `ops("delete-identity")` | `PLATFORM_USERS_ADMIN` |
 | `adminResetUserSecondFactor` | `PLATFORM_SECOND_FACTOR_RESET` |
 | `setAttribute` on the platform, `setPlatformWellKnownVirtualContributor` | `PLATFORM_SETTINGS_ADMIN` |

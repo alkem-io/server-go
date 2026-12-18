@@ -14,7 +14,7 @@ stamped:implication#13	platform			ASSIGN	INVITE
 stamped:implication#46	space			ASSIGN	INVITE			
 stamped:implication#47	organization			ASSIGN	INVITE			
 stamped:implication#48	space			GRANT	ASSIGN_VC_FROM_ACCOUNT			
-stamped:implication#29/callout	post			CREATE	CONTRIBUTE	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board)		
+stamped:implication#29/callout	post			CREATE	CONTRIBUTE	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (text,document,cta,gallery,poll,contributors,spaces,form,task_board) & space_terminal.entity_type in (platform,knowledge_base)		
 stamped:implication#37	post			CONTRIBUTE	MOVE_TASK	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (task_board)		
 stamped:implication#38	post			UPDATE	MOVE_TASK	auth_source.entity_type in (space,knowledge_base,template) & self.entity_kind in (task_board)		
 stamped:implication#39	document			UPDATE	UPDATE_CONTENT	self.content_update in (admins)		
@@ -128,10 +128,10 @@ design:READ implies READ_META on user	user			READ	READ_META
 design:READ implies READ_META on tombstone	tombstone			READ	READ_META			
 design:Security authentication disclosure users admin	user			PLATFORM_USERS_ADMIN	READ_USER_AUTHENTICATION			
 design:S25-AUTHZ-REQUEST-READ GRANT implies READ	membership_request			GRANT	READ			
-design:S25-AUTHZ-REQUEST-READ UPDATE implies READ	membership_request			UPDATE	READ			
+design:S25-AUTHZ-REQUEST-READ UPDATE implies READ	membership_request			UPDATE	READ	auth_source.entity_type in (platform,document)		
 design:S25-AUTHZ-REQUEST-READ support implies READ	membership_request			PLATFORM_SUPPORT_ORG_MEMBERSHIP	READ			
 design:S25-AUTHZ-REQUEST-READ GRANT implies READ_META	membership_request			GRANT	READ_META			
-design:S25-AUTHZ-REQUEST-READ UPDATE implies READ_META	membership_request			UPDATE	READ_META			
+design:S25-AUTHZ-REQUEST-READ UPDATE implies READ_META	membership_request			UPDATE	READ_META	auth_source.entity_type in (platform,document)		
 design:S25-AUTHZ-REQUEST-READ PLATFORM_SUPPORT_ORG_MEMBERSHIP implies READ_META	membership_request			PLATFORM_SUPPORT_ORG_MEMBERSHIP	READ_META			
 design:platform roster READ by PLATFORM_ROLE_HOLDERS_READ	platform			PLATFORM_ROLE_HOLDERS_READ	READ			
 design:platform roster READ by FEATURE_ROLE_HOLDERS_READ	platform			FEATURE_ROLE_HOLDERS_READ	READ			
@@ -148,3 +148,7 @@ design:Organization managers retain membership role administration	organization	
 design:Support approves organization applications	membership_request	membership_application		PLATFORM_SUPPORT_ORG_MEMBERSHIP	GRANT	auth_source.entity_type in (organization)		
 design:Support rejects organization applications	membership_request	membership_application		PLATFORM_SUPPORT_ORG_MEMBERSHIP	UPDATE	auth_source.entity_type in (organization)		
 design:Support cancels organization invitations	membership_request	membership_invitation		PLATFORM_SUPPORT_ORG_MEMBERSHIP	DELETE	auth_source.entity_type in (organization)		
+design:Organization deleters park the organization	organization			DELETE	PARK_ACTOR_SCRUB			
+design:Support parks an organization it may delete	organization			DELETE_ORGANIZATION	PARK_ACTOR_SCRUB			
+design:membership_request INVITE implies READ	membership_request			INVITE	READ			
+design:membership_request INVITE implies READ_META	membership_request			INVITE	READ_META			

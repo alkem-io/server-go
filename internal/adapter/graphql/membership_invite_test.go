@@ -610,6 +610,46 @@ func TestSupportAnswersOnlyOrganizationRequests(t *testing.T) {
 	}
 	approved, rejected, spaceApplication := application(org, "associate"), application(org, "associate"), application(f.space, "member")
 
+	// Requests are read as legacy listed them: applications by GRANT, invitations by whoever may invite, an organization's
+	// by platform support too; Content Full Access's UPDATE reads neither (#209, legacy role.set.resolver.fields.ts:476-540).
+	contentAdmin, _ := inviteUser(t, f.pool, "Content Full Access")
+	inviter, _ := inviteUser(t, f.pool, "Subspace Inviter")
+	f.grant(t, inviter, f.space, "member", "inviter")
+	_, err = f.pool.Exec(t.Context(), `UPDATE entity_fact SET value=ROW('boolean',true,NULL,NULL)::authz_scalar
+	 WHERE entity_id=$1 AND fact_id='subspace_invites'`, f.space)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,role,resource_id) VALUES($1,'content-full-access',$2)`, contentAdmin, entity.PlatformID)
+	require.NoError(t, err)
+	listed := func(actor, resource uuid.UUID) int {
+		answer := f.do(t, actor, `query($r:UUID){requests(resource:$r){totalCount}}`, map[string]any{"r": resource})
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		var page struct{ Requests struct{ TotalCount int } }
+		require.NoError(t, json.Unmarshal(answer.Data, &page))
+		return page.Requests.TotalCount
+	}
+	require.Equal(t, 4, listed(orgAdmin, org))
+	require.Equal(t, 4, listed(support, org))
+	require.Zero(t, listed(contentAdmin, org))
+	require.Equal(t, 3, listed(f.admin, f.space))
+	require.Equal(t, 2, listed(inviter, f.space), "the space's e-mail and registered-user invitations, not its application")
+	require.Zero(t, listed(contentAdmin, f.space))
+	// Support reads a space's requests only where the space lets it act as admin; this private space does not.
+	require.Equal(t, "NOT_FOUND", f.do(t, support, `query($r:UUID){requests(resource:$r){totalCount}}`, map[string]any{"r": f.space}).code(t))
+
+	// Its UPDATE still rejects an organization's or a space's application it cannot read, as legacy did
+	// (application.service.lifecycle.ts:62-69), with no request in the result; a stranger still finds nothing, and a
+	// reader without the event's privilege (support accepting another's invitation) is forbidden.
+	require.Equal(t, "FORBIDDEN", f.do(t, support, respondMutation, map[string]any{"id": organizationInvitation, "event": "accept"}).code(t))
+	for resource, role := range map[uuid.UUID]string{org: "associate", f.space: "member"} {
+		unread := application(resource, role)
+		require.Equal(t, "NOT_FOUND", f.do(t, stranger, respondMutation, map[string]any{"id": unread, "event": "reject"}).code(t))
+		require.Nil(t, f.respond(t, contentAdmin, unread, "reject").RespondToRequest.Request)
+		var state string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT state FROM membership_request WHERE id=$1`, unread).Scan(&state))
+		require.Equal(t, "rejected", state)
+		require.Zero(t, listed(contentAdmin, resource))
+	}
+
 	for _, denied := range []struct {
 		actor, request uuid.UUID
 		event, state   string
@@ -635,6 +675,26 @@ func TestSupportAnswersOnlyOrganizationRequests(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM credential c JOIN membership_request r ON r.actor_id=c.actor_id
 	 WHERE c.resource_id=$1 AND c.role::text='associate' AND r.id=ANY($2::uuid[])`, org, []uuid.UUID{approved, rejected}).Scan(&associates))
 	require.Equal(t, 1, associates, "only the approved applicant joins the organization")
+}
+
+// A Space's invitations are read by whoever may invite there and its applications by GRANT: on an archived Space that lets
+// Platform Support act as admin, Support may invite but holds no GRANT, so with Content Full Access it reads the two
+// invitations and not the application (#209, legacy role.set.resolver.fields.ts:476-540).
+func TestSpaceInvitationsReadByInviteHolders(t *testing.T) {
+	f := newInviteFixture(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications"}`)
+	invitee, _ := inviteUser(t, f.pool, "Archived invitee")
+	applicant, _ := inviteUser(t, f.pool, "Archived applicant")
+	f.invite(t, f.admin, map[string]any{"emails": []string{"archived@example.test"}})
+	f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{invitee}})
+	submitMembershipApplication(t, f, applicant, f.space)
+	holder, _ := inviteUser(t, f.pool, "Support and content")
+	f.grant(t, holder, entity.PlatformID, "support", "content-full-access")
+	membershipSpaceFacts(t, f, f.space, `{"allow_platform_support_as_admin":true,"visibility":"archived"}`)
+
+	answer := f.do(t, holder, `query($r:UUID){requests(resource:$r){totalCount}}`, map[string]any{"r": f.space})
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	require.JSONEq(t, `{"requests":{"totalCount":2}}`, string(answer.Data))
 }
 
 func (f *inviteFixture) subspace(t *testing.T) uuid.UUID {

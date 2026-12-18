@@ -52,7 +52,7 @@ func (s *stubAuthSvc) CheckPrivilege(_ context.Context, _, _, _ string) (*port.A
 
 func makeTokenService(repo *memTokenRepo) *service.TokenService {
 	return service.NewTokenService(
-		repo, &stubFileService{}, &stubAuthSvc{},
+		repo, &stubFileService{}, &stubAuthSvc{}, &stubAuthSvc{},
 		nil,
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)

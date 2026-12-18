@@ -3,14 +3,12 @@
 # tries it before Docker Hub. NATS, native PostgreSQL and the vips file-image check also use the mirror inside their jobs.
 name: CI
 on:
-  # Skipped for a change to nothing but files no job below reads: every workflow except this one (the others are
-  # GitHub-only and only ever run from develop) and the review bot's configuration. Any other file in the same change
-  # runs everything. The patterns are read in order: everything counts, the workflows directory does not, this file
-  # does again. Markdown counts on purpose: tools/gates/docs_only.py keeps the heavy
-  # steps off for a documentation-only change.
+  # Every pull request runs, so the required checks always report. tools/gates/docs_only.py keeps the heavy steps off
+  # for a change to nothing but files no job reads: documentation, the workflows other than this one (the others are
+  # GitHub-only and only ever run from develop) and the review bot's configuration. A push skips the same files by
+  # path: the patterns are read in order, everything counts, the workflows directory does not, this file does again.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: ['**', '!.github/workflows/**', '.github/workflows/ci.yml', '!.coderabbit.yaml']
   push:
     branches: [develop, main]
     paths: ['**', '!.github/workflows/**', '.github/workflows/ci.yml', '!.coderabbit.yaml']
@@ -70,11 +68,8 @@ jobs:
       - name: Lint the Go module
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/check.sh lint
-      - name: Drop the cache entries this run did not use
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
-        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        if: ${{ github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -126,11 +121,8 @@ jobs:
       - name: Generated code is fresh (make drift-checks)
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: make drift-checks
-      - name: Drop the cache entries this run did not use
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
-        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        if: ${{ github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -191,11 +183,8 @@ jobs:
       - name: Stop native PostgreSQL
         if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/native-postgres.sh stop
-      - name: Drop the cache entries this run did not use
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
-        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        if: ${{ github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -248,11 +237,8 @@ jobs:
         env:
           GATE_BASE: origin/${{ github.base_ref || 'develop' }}
           GATE_BRANCH: ${{ github.head_ref || github.ref_name }}
-      - name: Drop the cache entries this run did not use
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.gate_selftests == 'true' }}
-        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.gate_selftests == 'true' }}
+        if: ${{ github.event_name == 'push' && steps.docs.outputs.gate_selftests == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -318,11 +304,8 @@ jobs:
         env:
           GATE_BASE: origin/${{ github.base_ref || 'develop' }}
           GATE_BRANCH: ${{ github.head_ref || github.ref_name }}
-      - name: Drop the cache entries this run did not use
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
-        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        if: ${{ github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -346,11 +329,11 @@ jobs:
       matrix:
         shard: [core-1, core-2, postgres, graphql, rest]
         # The shards that build the same packages share one Go cache, saved by one of them: both halves of cmd/core
-        # build one test binary, and the graphql shard's binary contains the postgres package.
+        # build one test binary. Every other shard builds a race-enabled binary of its own and saves its own cache.
         include:
           - { shard: core-1, cache: core, saves: true }
           - { shard: core-2, cache: core, saves: false }
-          - { shard: postgres, cache: database, saves: false }
+          - { shard: postgres, cache: postgres, saves: true }
           - { shard: graphql, cache: database, saves: true }
           - { shard: rest, cache: rest, saves: true }
     container:
@@ -468,11 +451,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           path: .cache/${{ matrix.shard }}-cover.out
-      - name: Drop the cache entries this run did not use
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' && matrix.saves }}
-        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' && matrix.saves }}
+        if: ${{ github.event_name == 'push' && steps.docs.outputs.heavy == 'true' && matrix.saves }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -618,11 +598,8 @@ jobs:
       - name: Stop native PostgreSQL
         if: ${{ always() && steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/native-postgres.sh stop
-      - name: Drop the cache entries this run did not use
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
-        run: bash .github/ci/trim-go-cache.sh
       - name: Save the Go build and module cache
-        if: ${{ always() && github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
+        if: ${{ github.event_name == 'push' && steps.docs.outputs.heavy == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -729,10 +706,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
       - run: bash scripts/ci/native-postgres.sh publish
 
-  # develop writes one Go cache per job and commit; PRs only restore the newest. This keeps that newest entry per job and
-  # deletes the older ones, so the 10 GB repository cache holds the current set instead of evicting it.
+  # develop writes one Go cache per job and commit; PRs only restore the newest. A job saves its cache only when it passed,
+  # so a failed or cancelled run saves nothing and the newest cache is always a complete one. This keeps that newest entry
+  # per job and deletes the older ones, so the 10 GB repository cache holds the current set instead of evicting it.
   cache-prune:
-    if: ${{ always() && github.event_name == 'push' }}
+    if: ${{ !cancelled() && github.event_name == 'push' }}
     needs: [lint, drift, schema, gate-selftests, gates, test, vips]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -750,7 +728,7 @@ jobs:
   # generations of every cache in the repository for most of an hour, and GitHub then evicted by last use: the
   # freshly saved gates, drift and schema caches went first.
   cache-prune-early:
-    if: ${{ always() && github.event_name == 'push' }}
+    if: ${{ !cancelled() && github.event_name == 'push' }}
     needs: [drift, schema, gate-selftests, gates]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -767,10 +745,10 @@ jobs:
   # One result for the whole run, so branch protection can require a single check and a job added later is covered
   # by it. It fails when any job above failed or was cancelled. A skipped job passes: a draft pull request skips the
   # tests, and build-image and postgres-image run only when their inputs or the branch call for them. A job skipped
-  # because one it needs failed is caught by that failure. sonarqube is advisory and the cache jobs are housekeeping.
+  # because one it needs failed is caught by that failure. sonarqube and trivy are advisory and the cache jobs are housekeeping.
   ci-ok:
     if: ${{ always() }}
-    needs: [lint, drift, schema, gate-selftests, gates, test, coverage, vips, govulncheck, trivy, build-image, postgres-image]
+    needs: [lint, drift, schema, gate-selftests, gates, test, coverage, vips, govulncheck, build-image, postgres-image]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

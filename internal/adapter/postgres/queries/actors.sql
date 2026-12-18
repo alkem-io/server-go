@@ -15,7 +15,8 @@ SELECT EXISTS (
 -- name: ListActorsAdmin :many
 -- The admin listing, each listed kind admitted by its declared
 -- admin_list_privilege. terms matches the display, first and last name; platform_role joins that role's live platform
--- credentials, admitted by its declared holders_read_privilege; listed and search visibility select agents. One evaluator
+-- credentials, admitted by its declared holders_read_privilege alone, in place of the kinds' admin list privileges;
+-- listed and search visibility select agents. One evaluator
 -- call answers admission, READ_USER_PII on each windowed user and, when the transfer filter is asked,
 -- TRANSFER_RESOURCE_ACCEPT on each candidate's account before paging, so a page of 20 stays 20. An email filter is
 -- admitted by READ_USER_PII on every user the other filters cover, decided before the email match, so neither the
@@ -95,7 +96,7 @@ WITH requested AS MATERIALIZED (
     SELECT result.* FROM public.authz_evaluate(ARRAY(
         SELECT ROW(d.target,d.privilege)::public.authz_demand FROM (
             SELECT platform_id() AS target,r.admin_list_privilege AS privilege
-            FROM requested r WHERE r.is_actor AND r.admin_list_privilege IS NOT NULL
+            FROM requested r WHERE r.is_actor AND r.admin_list_privilege IS NOT NULL AND sqlc.narg('platform_role')::text IS NULL
             UNION SELECT platform_id(),q.privilege FROM role_question q
             UNION SELECT w.id,'READ_USER_PII'::public.authz_privilege FROM windowed w WHERE w.window_email IS NOT NULL
             UNION SELECT c.id,'READ_USER_PII'::public.authz_privilege FROM candidates c
@@ -108,7 +109,8 @@ WITH requested AS MATERIALIZED (
     -- Enter the checked boundary even when no kinds or candidates remain.
     SELECT (SELECT count(*) FROM answers)>=0 AND NOT EXISTS (
         SELECT FROM requested r LEFT JOIN answers a ON a.target=platform_id() AND a.privilege=r.admin_list_privilege
-        WHERE r.is_actor IS DISTINCT FROM true OR r.admin_list_privilege IS NULL OR a.allowed IS DISTINCT FROM true
+        WHERE r.is_actor IS DISTINCT FROM true OR sqlc.narg('platform_role')::text IS NULL
+          AND (r.admin_list_privilege IS NULL OR a.allowed IS DISTINCT FROM true)
     ) AND (sqlc.narg('platform_role')::text IS NULL OR EXISTS(SELECT FROM role_question q JOIN answers a
         ON a.target=platform_id() AND a.privilege=q.privilege AND a.allowed))
       AND (sqlc.narg('email')::text IS NULL AND NULLIF(sqlc.narg(name_or_email)::text,'') IS NULL

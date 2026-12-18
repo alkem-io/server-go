@@ -60,7 +60,7 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 	vcInvocations := app.VCInvocations{Repository: vcStore, Actor: coreActor}
 	issuer := hydra.NewClient(cfg.Identity.HydraAdminURL, cfg.Identity.OIDC.IssuerURL)
 	lifecycle := &app.ActorLifecycleConsumer{
-		CoreServiceActor: coreActor, Repository: store, Provider: provider, Consents: issuer,
+		CoreServiceActor: coreActor, Repository: store, Provider: provider, Hydra: issuer,
 	}
 	ops := &app.OpsService{Store: store, Access: store.Credentials(), GeocodingEnabled: geocoding.Find != nil,
 		LookupIdentityBinding: store.IdentityCaptureBinding, DeleteIdentity: lifecycle.DeleteProviderIdentity}
@@ -189,7 +189,7 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 		SpaceEvents:    &app.SpaceEvents{Repo: store, Reader: reader},
 		MyTasks:        &app.MyTasks{Repo: store, Reader: reader},
 	}
-	services.Actor = &app.ActorService{Repo: store.Actors(), Guard: services.Guard, Attributes: store}
+	services.Actor = &app.ActorService{Repo: store.Actors(), Guard: services.Guard, Attributes: store, Settings: services.Settings}
 	ops.Guard = services.Guard
 	ops.SearchEnabled = indexing != nil
 	return &spacesServices{Services: services, actorLifecycle: lifecycle, vcInvocations: vcInvocations, notificationOptions: registry.TypeOption("platform", "notifications"), outbox: coreOutbox{
@@ -201,6 +201,10 @@ func buildSpacesServices(ctx context.Context, pool *pgxpool.Pool, store *postgre
 func (s *spacesServices) bootstrap(ctx context.Context, store *postgres.Store, cfg *config.Config, logger *zap.Logger) error {
 	if err := bootstrap.Run(ctx, store, cfg.Bootstrap, s.CoreServiceActor, logger); err != nil {
 		return logging.Diagnostic("database bootstrap").Wrap(err)
+	}
+	// A temporary repair must not keep Core from starting: it runs again at the next start.
+	if err := store.RepairImportedGroupAdmins(ctx, s.CoreServiceActor, logger); err != nil {
+		logger.Error("imported group admin sweep failed", zap.Error(err))
 	}
 	return s.loadPublicConfig(ctx, store, cfg)
 }

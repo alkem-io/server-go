@@ -23,6 +23,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres"
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
 // organizationProfileRelations is client-web's NativeOrganizationProfile (OrganizationProfile.v2.graphql) as
@@ -98,7 +99,8 @@ type profileAnswer struct {
 type relationTrace struct {
 	postgres.SQLTracer
 	relations     atomic.Int64
-	accountReads  atomic.Int64 // ReadActorAccounts statements run
+	relationArgs  atomic.Pointer[[]any] // the last ActorPlatformFieldRows arguments
+	accountReads  atomic.Int64          // ReadActorAccounts statements run
 	forumReads    atomic.Int64
 	accountOwners atomic.Pointer[[]uuid.UUID]             // the owners the last ReadActorAccounts read
 	accountHosted atomic.Pointer[[]uuid.UUID]             // the owners whose hosted it read
@@ -109,6 +111,7 @@ func (trace *relationTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 	switch pgscope.StatementName(data.SQL) {
 	case "ActorPlatformFieldRows":
 		trace.relations.Add(1)
+		trace.relationArgs.Store(&data.Args)
 	case "ReadSubtreePage":
 		trace.page.Store(&data)
 	case "ReadForumPage":
@@ -503,6 +506,7 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 		answer, relations := f.ask(t, c.viewer, document, map[string]any{"id": c.actor})
 		require.Empty(t, answer.Errors, c.name)
 		require.EqualValues(t, 1, relations, c.name)
+		require.Equal(t, c.viewer == nil, (*f.trace.relationArgs.Load())[3], "%s: signed out, the account privilege is not asked", c.name)
 		require.Equal(t, 3, answer.Extensions.SQL, "%s: SET, the relation rows, the one page", c.name)
 		got := nodeOf[hosted](t, answer).Hosted
 		require.NotNil(t, got, c.name)
@@ -518,6 +522,17 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 		require.EqualValues(t, 1, relations, shape)
 		require.Equal(t, 3, answer.Extensions.SQL, shape)
 	}
+	// the signed-out skip of the account privilege holds only while no rule gives the anonymous actor READ_ACTOR_ACCOUNT
+	anonymous := app.WithActor(ctx, app.ActorContext{Requester: entity.AnonymousActorID, Effective: entity.AnonymousActorID, Anonymous: true})
+	for _, profile := range []uuid.UUID{f.org, f.subject, f.operator} {
+		allowed, err := f.store.Credentials().HasPrivilege(anonymous, entity.AnonymousActorID, profile, "READ_ACTOR_ACCOUNT")
+		require.NoError(t, err)
+		require.False(t, allowed, "the anonymous actor reads no account")
+	}
+	admin := app.WithActor(ctx, app.ActorContext{Requester: f.admin, Effective: f.admin})
+	allowed, err := f.store.Credentials().HasPrivilege(admin, f.admin, f.org, "READ_ACTOR_ACCOUNT")
+	require.NoError(t, err)
+	require.True(t, allowed, "the privilege exists and the organization's admin holds it")
 	for _, viewer := range []struct {
 		name string
 		id   *uuid.UUID
@@ -527,6 +542,7 @@ fragment H on HostedResources{spaces{id} agents{id} packs{__typename id} homepag
 				answer, relations := f.ask(t, viewer.id, document, map[string]any{"id": profile})
 				require.Empty(t, answer.Errors)
 				require.EqualValues(t, 1, relations)
+				require.Equal(t, viewer.id == nil, (*f.trace.relationArgs.Load())[3], "only a signed-out caller skips the account privilege")
 				require.Equal(t, 3, answer.Extensions.SQL)
 				require.JSONEq(t, `{"node":{"hosted":null}}`, string(answer.Data))
 			}
@@ -850,4 +866,59 @@ func TestNodeListsPastPageSize(t *testing.T) {
 	answer, _ := f.ask(t, &f.subject, `query($id:UUID!){node(id:$id){... on User{memberships{space{id}}}}}`, map[string]any{"id": f.subject})
 	require.Empty(t, answer.Errors)
 	require.Len(t, nodeOf[struct{ Memberships []struct{ Space identified } }](t, answer).Memberships, app.SpacesPageSize+3, "every space, with the fixture's public and private ones")
+}
+
+// The directory lists an agent by its discovery scope, never by its READ: an own_organization one for its host and the
+// host organization's associates, admins and owners, a direct_link one only for UPDATE on it (its account's admins and
+// the platform roles that administer it).
+func TestDirectoryAgentDiscoveryOverHTTP(t *testing.T) {
+	f := newProfileFixture(t)
+	ctx := t.Context()
+	terms := "Scoped agent " + uuid.NewString()[:8]
+	vc := func(account uuid.UUID, scope string) (id uuid.UUID) {
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_agent_graph($1,NULL,$2,'generic','{}','none',p_created_by=>$3)->>'agent_id')::uuid`,
+			account, terms+" "+scope, f.admin).Scan(&id))
+		_, err := f.pool.Exec(ctx, `UPDATE agent SET discovery_scope=$2::text::public.discovery_scope WHERE id=$1`, id, scope)
+		require.NoError(t, err)
+		return id
+	}
+	var personal uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='account' AND parent_id=$1`, f.subject).Scan(&personal))
+	public, own, direct := vc(f.account, "public"), vc(f.account, "own_organization"), vc(f.account, "direct_link")
+	mine, mineOwn := vc(personal, "direct_link"), vc(personal, "own_organization")
+	spaceMember, _ := inviteUser(t, f.pool, "Host space member")
+	f.hold(t, spaceMember, f.public, "member")
+	var guest uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_guest_graph('Directory guest',$1,now()+interval '1 hour')`, uuid.NewString()).Scan(&guest))
+	const document = `query($terms:String){actors(filter:{types:["virtual_contributor"],terms:$terms}){edges{node{id}}}}`
+	type listed struct {
+		Actors struct{ Edges []struct{ Node identified } }
+	}
+	for _, c := range []struct {
+		name   string
+		viewer *uuid.UUID
+		want   []uuid.UUID
+	}{
+		{"organization admin: its account's agents, direct_link included", &f.admin, []uuid.UUID{public, own, direct}},
+		{"associate and personal host: the organization's own_organization one and its own", &f.subject, []uuid.UUID{public, own, mine, mineOwn}},
+		{"associate: own_organization", &f.hidden, []uuid.UUID{public, own}},
+		{"host space member, not associated: public", &spaceMember, []uuid.UUID{public}},
+		{"registered outsider: public", &f.outsider, []uuid.UUID{public}},
+		{"guest: public", &guest, []uuid.UUID{public}},
+		{"anonymous: public", nil, []uuid.UUID{public}},
+		{"platform administration roles: every one", &f.operator, []uuid.UUID{public, own, direct, mine, mineOwn}},
+	} {
+		answer, _ := f.ask(t, c.viewer, document, map[string]any{"terms": terms})
+		require.Empty(t, answer.Errors, c.name)
+		var data listed
+		require.NoError(t, json.Unmarshal(answer.Data, &data), c.name)
+		got := make([]uuid.UUID, 0, len(data.Actors.Edges))
+		for _, edge := range data.Actors.Edges {
+			got = append(got, edge.Node.ID)
+		}
+		require.Equal(t, c.want, got, c.name)
+	}
+	answer, _ := f.ask(t, &f.outsider, `query($id:[UUID!]){actors(filter:{ids:$id}){edges{node{id}}}}`, map[string]any{"id": []uuid.UUID{direct}})
+	require.Empty(t, answer.Errors)
+	require.Contains(t, string(answer.Data), direct.String(), "the scope filters the listing, never READ")
 }
