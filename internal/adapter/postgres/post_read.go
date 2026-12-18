@@ -84,7 +84,8 @@ func selectPostFeed(ctx context.Context, q *sqlc.Queries, params sqlc.ReadPostsP
 	rows, err := q.ReadManualPostFeed(ctx, sqlc.ReadManualPostFeedParams{
 		Requests: params.Requests, IncludeResponseCount: params.IncludeResponseCount, CanPrivileges: params.CanPrivileges,
 		IncludeTagCounts: fields.TagCounts,
-		IncludeDetails:   !fields.OrderOnly,
+		IncludeDetails:   !fields.OrderOnly && !fields.ParentOnly,
+		ParentOnly:       fields.ParentOnly,
 	})
 	out := make([]sqlc.ReadPostsRow, len(rows))
 	for i, row := range rows {
