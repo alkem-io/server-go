@@ -262,8 +262,7 @@ WITH admitted AS MATERIALIZED (
  WHERE e.entity_type='space' AND cfg.membership_entry_role IS NOT NULL
 ), path AS MATERIALIZED (
  SELECT a.id AS space_id,a.depth,face.handle,face.display_name,
-  (a.depth=0 OR (r.subspace AND NOT r.parent_member AND held.id IS NULL)) AS placement,
-  (a.depth=0 OR COALESCE((policy.value).string_value='inherit' AND (optin.value).boolean_value,false)) AS open
+  (a.depth=0 OR (r.subspace AND NOT r.parent_member AND held.id IS NULL)) AS placement
  FROM (SELECT * FROM resource WHERE NOT member AND NOT invited) r
  CROSS JOIN LATERAL public.entity_ancestors(r.id) a(id,entity_type,depth)
  JOIN LATERAL (
@@ -274,13 +273,12 @@ WITH admitted AS MATERIALIZED (
    AND c.role::public.authz_relation=r.role
    AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) LIMIT 1
  ) held ON a.depth>0 AND r.subspace AND NOT r.parent_member
- LEFT JOIN LATERAL (
-  SELECT value FROM entity_fact WHERE entity_id=a.id AND fact_id='parent_rights_policy' OFFSET 0
- ) policy ON a.depth>0
- LEFT JOIN LATERAL (
-  SELECT value FROM entity_fact WHERE entity_id=a.id AND fact_id='subspace_invites' OFFSET 0
- ) optin ON a.depth>0
  WHERE a.entity_type='space'
+), joinable AS MATERIALIZED (
+ -- a missing ancestor is open to the joiner only by its own JOIN verdict on it
+ SELECT a.target FROM public.authz_evaluate(ARRAY(SELECT ROW(s.space_id,'JOIN')::public.authz_demand FROM path s
+  WHERE s.placement AND s.depth>0),false) a(target,privilege,allowed,proofs)
+ WHERE a.allowed
 ), capacity AS MATERIALIZED (
  SELECT step.space_id,(k.policy).max_holders,
   CASE WHEN (k.policy).max_holders IS NULL THEN 0 ELSE membership_role_usage(
@@ -295,10 +293,11 @@ WITH admitted AS MATERIALIZED (
  WHERE k.admits AND (step.depth>0 OR 'join'=ANY((k.policy).entry_modes::text[]))
 )
 SELECT COALESCE(p.handle,'')::text AS handle,COALESCE(p.display_name,'')::text AS display_name,r.invited::boolean AS invited,
- COALESCE(p.placement,false)::boolean AS placement,COALESCE(p.open,false)::boolean AS open,(c.space_id IS NOT NULL)::boolean AS admits,
+ COALESCE(p.placement,false)::boolean AS placement,COALESCE(p.depth=0 OR j.target IS NOT NULL,false)::boolean AS open,
+ (c.space_id IS NOT NULL)::boolean AS admits,
  COALESCE(c.max_holders,0)::integer AS max_holders,(c.max_holders IS NOT NULL)::boolean AS limited,
  COALESCE(c.usage,0)::bigint AS usage
-FROM resource r LEFT JOIN path p ON true LEFT JOIN capacity c ON c.space_id=p.space_id
+FROM resource r LEFT JOIN path p ON true LEFT JOIN capacity c ON c.space_id=p.space_id LEFT JOIN joinable j ON j.target=p.space_id
 WHERE r.invited OR p.space_id IS NOT NULL ORDER BY p.depth DESC;
 
 -- name: RoleCapacity :many

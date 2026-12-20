@@ -221,7 +221,7 @@ A request stores the roles it is for (the entry role first), a welcome message o
 
 ### Joining
 
-`joinSpace(actor, space)` grants the entry role at once when the actor holds `JOIN` on the space. The seeded rules give `JOIN` when the space's `membership_policy` fact is `open`, and to an associate of a top-level space's trusted organization. A subspace join also grants the entry role on the ancestor spaces the actor is not yet in.
+`joinSpace(actor, space)` grants the entry role at once when the actor holds `JOIN` on the space. The seeded rules give `JOIN` when the space's `membership_policy` fact is `open`, and to an associate of a top-level space's trusted organization. A subspace join also grants the entry role on the ancestor spaces the actor is not yet in, and only when the actor holds `JOIN` on every one of them: otherwise it grants nothing and is refused with `joining requires membership on the parent` (`VALIDATION`). Approving an application to a subspace still adds the missing ancestor spaces when each of them inherits parent rights and allows subspace invitations, and accepting an invitation made for the parent chain adds them too.
 
 `joinOrganization(actor, organization)` needs `READ` on the organization and a domain match: the user's email is verified, its domain equals the organization's `domain`, the organization is `manually_verified`, and the organization's setting `allow_domain_join` is true.
 
@@ -229,7 +229,7 @@ A request stores the roles it is for (the entry role first), a welcome message o
 
 `apply(actor, target, answers)` needs `APPLY` on the target; the seeded rules give it on a space whose `membership_policy` is `applications`. The answers are validated against the target's current application form (attribute `core.application_form`) and stored on the request as a frozen copy, so later edits of the form do not change the history. An actor that is already a member, or already has an open application or invitation, is refused.
 
-On spaces, the application form and membership preview use `READ_META`, the legacy About visibility tier. The join preview also checks `JOIN` before returning placements for a new direct join. An omitted or blank required application answer returns `FORM_ANSWER_REQUIRED`.
+On spaces, the application form and membership preview use `READ_META`, the legacy About visibility tier. The join preview also checks `JOIN` before returning placements for a new direct join: it offers them only when the viewer holds `JOIN` on the space and on every ancestor space it would add, and otherwise returns the same refusal as the join. An omitted or blank required application answer returns `FORM_ANSWER_REQUIRED`.
 
 `respondToRequest(id, event)` then runs one transition:
 

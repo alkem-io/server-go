@@ -159,6 +159,43 @@ func TestJoinSpaceOverHTTP(t *testing.T) {
 	require.JSONEq(t, `{"node":{"membership":{"wouldJoin":[]}}}`, string(member.Data))
 }
 
+// A self-join and its preview admit a missing ancestor only by the joiner's JOIN verdict on it: an open subspace does
+// not let a registered user into an application-only parent, while an approved application and an open parent still
+// join the chain.
+func TestSelfJoinNeedsJoinOnEachMissingAncestor(t *testing.T) {
+	f := newInviteFixture(t)
+	sub := f.subspace(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit","subspace_invites":true}`)
+	membershipSpaceFacts(t, f, sub, `{"membership_policy":"open"}`)
+	const preview = `query($space:UUID!){node(id:$space){... on Space{membership{wouldJoin{displayName}}}}}`
+	const join = `mutation($actor:UUID!,$space:UUID!){joinSpace(actor:$actor,space:$space){node{id}}}`
+	held := func(actor uuid.UUID) int {
+		var n int
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM credential WHERE actor_id=$1 AND resource_id IN ($2,$3)`,
+			actor, sub, f.space).Scan(&n))
+		return n
+	}
+	joiner, _ := inviteUser(t, f.pool, "Registered joiner")
+	require.Equal(t, "VALIDATION", f.do(t, joiner, preview, map[string]any{"space": sub}).code(t))
+	require.Equal(t, "VALIDATION", f.do(t, joiner, join, map[string]any{"actor": joiner, "space": sub}).code(t))
+	require.Zero(t, held(joiner))
+
+	request := uuid.Must(uuid.NewV7())
+	_, err := f.pool.Exec(t.Context(), `SELECT create_membership_request($1,$2,'membership_application',$3,NULL,ARRAY['member']::public.authz_credential_role[],
+	 NULL,'[]'::jsonb,NULL,$3,now(),NULL,NULL)`, request, sub, joiner)
+	require.NoError(t, err)
+	require.Equal(t, "APPROVED", f.respond(t, f.admin, request, "approve").RespondToRequest.Request.State)
+	require.Equal(t, 2, held(joiner))
+
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"open"}`)
+	opener, _ := inviteUser(t, f.pool, "Open parent joiner")
+	offered := f.do(t, opener, preview, map[string]any{"space": sub})
+	require.Empty(t, offered.Errors)
+	require.JSONEq(t, `{"node":{"membership":{"wouldJoin":[{"displayName":"Invite space"},{"displayName":"Invite subspace"}]}}}`, string(offered.Data))
+	require.Empty(t, f.do(t, opener, join, map[string]any{"actor": opener, "space": sub}).Errors)
+	require.Equal(t, 2, held(opener))
+}
+
 func TestTrustedOrganizationJoinUsesTheTargetVerdict(t *testing.T) {
 	t.Parallel()
 	f := newInviteFixture(t)

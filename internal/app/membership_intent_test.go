@@ -53,7 +53,7 @@ func (f failingMembershipTx) InviteTargets(context.Context, MembershipResource, 
 }
 
 func (f failingMembershipTx) MissingAncestors(context.Context, uuid.UUID, uuid.UUID, string, bool) ([]uuid.UUID, error) {
-	return nil, f.failure("ancestors")
+	return []uuid.UUID{uuid.New()}, f.failure("ancestors") // the parent the target's actor is not a member of
 }
 
 func (f failingMembershipTx) RoleCapacity(_ context.Context, _, _ uuid.UUID, _ string, placements []MembershipPlacement) (map[uuid.UUID]MembershipRoleUsage, error) {
