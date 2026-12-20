@@ -69,7 +69,7 @@ WITH granted AS (
          $3::uuid, $4::uuid, $5::uuid, $6::timestamptz)
  ON CONFLICT (actor_id, role, resource_id) DO UPDATE -- an expired credential is renewed; a live one returns no row
  SET expires_at=EXCLUDED.expires_at, issued_by=EXCLUDED.issued_by, granted_via=EXCLUDED.granted_via
- WHERE credential.expires_at<=statement_timestamp()
+ WHERE credential.expires_at<=now()
  RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, resource_type::text AS resource_type, issued_by, expires_at, created_at
 ), notified AS MATERIALIZED (
  SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted

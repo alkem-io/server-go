@@ -146,7 +146,7 @@ Creating a hosted resource checks the creation privilege first and the entitleme
 
 ## Roles and credentials
 
-A role held by an actor on a resource is one row in `credential`: `actor_id`, `resource_id`, `role`, the issuer, an optional `granted_via` (the membership request or attestation that produced it) and an optional expiry. A triple (actor, role, resource) is unique. Expired credentials do not count.
+A role held by an actor on a resource is one row in `credential`: `actor_id`, `resource_id`, `role`, the issuer, an optional `granted_via` (the membership request or attestation that produced it) and an optional expiry. A triple (actor, role, resource) is unique. Expired credentials do not count. Granting a triple whose row has expired renews that row in place; granting one that is still live is refused as a conflict.
 
 Which roles exist on which resource type, and for which actor types, is declared in `credential_allowed_role` (seeded from `db/seed/types/credential_allowed_role.tsv`). A row with a `resource_id` overrides the type-level row for that one resource.
 
