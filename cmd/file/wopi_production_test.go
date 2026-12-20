@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math/big"
@@ -28,6 +29,7 @@ import (
 
 	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 )
 
 const (
@@ -64,11 +66,27 @@ func newMountedWOPI(t *testing.T) *mountedWOPI {
 	t.Setenv("WOPI_TOKEN_SECRET", "mounted-wopi-fixture")
 	port := fileContainerEnv(t, pool, t.TempDir(), t.TempDir())
 	core := startCore(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/internal/authz/live-access" {
+			// File's recheck of the stored tokens at start can land at any moment, and is no issuance check: it keeps
+			// every token unless access is denied.
+			var request domain.LiveAccessRequest
+			_ = json.NewDecoder(r.Body).Decode(&request)
+			level := domain.AccessUnchanged
+			if f.coreDenies.Load() {
+				level = domain.AccessNone
+			}
+			verdicts := make([]domain.LiveAccessVerdict, 0, len(request.Pairs))
+			for _, pair := range request.Pairs {
+				verdicts = append(verdicts, domain.LiveAccessVerdict{LiveAccessPair: pair, Level: level})
+			}
+			_ = json.NewEncoder(w).Encode(verdicts)
+			return
+		}
 		f.coreChecks.Add(1)
 		if r.URL.Path != "/internal/authz/file" && r.URL.Path != "/internal/authz/entity" {
 			t.Errorf("unexpected Core verdict request: %s", r.URL.Path)
 		}
-		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"allowed":%t}`, !f.coreDenies.Load())
 	}))
 	t.Setenv("CORE_INTERNAL_URL", "http://"+core)
