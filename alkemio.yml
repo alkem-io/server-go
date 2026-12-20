@@ -9,7 +9,6 @@ core:
   matrix_server_name: localhost:3000
   matrix_homeserver_url: http://localhost:3000
   matrix_max_request_bytes: 1048576
-  matrix_excluded_content_room_categories: [post, callout]
   matrix_sync_max_wait: 30s
   matrix_sync_poll: 1s
   matrix_sync_typing_horizon: 10m

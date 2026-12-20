@@ -12,26 +12,14 @@ OFFSET (SELECT count(*)*0 FROM readable);
 
 -- name: NativeProjectedNodes :many
 -- Admit an explicit root before descending. An exact-ID read still evaluates its projected ancestors.
-WITH RECURSIVE excluded AS MATERIALIZED (
- SELECT e.id FROM entity e
- CROSS JOIN LATERAL (SELECT kind FROM room WHERE id=e.id AND kind IN ('updates','comments') OFFSET 0) r
- CROSS JOIN LATERAL (SELECT id,parent_id FROM entity WHERE id=e.parent_id OFFSET 0) owner
- LEFT JOIN post p ON p.id=owner.id
- LEFT JOIN LATERAL (SELECT entity_type FROM entity WHERE id=owner.parent_id OFFSET 0) container ON true
- WHERE cardinality(sqlc.narg(excluded_content_categories)::text[])>0 AND e.entity_type='room'
- AND (CASE WHEN r.kind='updates' THEN 'updates'
-           WHEN p.content_kind='event' THEN 'calendar_event'
-           WHEN container.entity_type='forum_category' THEN 'discussion_forum'
-           WHEN container.entity_type='post' THEN 'post'
-           ELSE 'callout' END)=ANY(sqlc.narg(excluded_content_categories)::text[])
-), root AS MATERIALIZED (
+WITH RECURSIVE root AS MATERIALIZED (
  SELECT e.id
  FROM entity e LEFT JOIN LATERAL (SELECT r.id FROM room r WHERE r.id=e.id OFFSET 0) r ON true
- WHERE e.id=sqlc.narg(root_id)::uuid AND NOT EXISTS(SELECT FROM excluded x WHERE x.id=e.id)
+ WHERE e.id=sqlc.narg(root_id)::uuid
  AND (r.id IS NOT NULL OR e.entity_type=ANY(sqlc.arg(space_types)::public.authz_entity_type[]))
  AND EXISTS(SELECT FROM public.authz_evaluate(ARRAY[ROW(e.id,'READ')::public.authz_demand],false) v WHERE v.allowed)
 ), conversation_scope AS (
- -- Native web asks for its joined conversations plus explicitly open rooms. Take the same live credential
+ -- Matrix sync asks for the reader's joined conversations plus the rooms it names. Take the same live credential
  -- used by the Joined test below, then authorize all candidates through the ordinary projection.
  SELECT r.id
  FROM credential c JOIN room r ON r.id=c.resource_id AND r.kind IN ('direct','group')
@@ -55,7 +43,6 @@ WITH RECURSIVE excluded AS MATERIALIZED (
 ), targets AS MATERIALIZED (
  SELECT s.id FROM source s LEFT JOIN LATERAL (SELECT r.id FROM room r WHERE r.id=s.id OFFSET 0) r ON true
  WHERE (r.id IS NOT NULL OR s.entity_type=ANY(sqlc.arg(space_types)::public.authz_entity_type[]))
- AND NOT EXISTS(SELECT FROM excluded x WHERE x.id=s.id)
 ), path(target,id,entity_type,parent_id,created_at,depth) AS (
  SELECT t.id,e.id,e.entity_type,e.parent_id,e.created_at,0 FROM targets t
  CROSS JOIN LATERAL (SELECT e.* FROM entity e WHERE e.id=t.id OFFSET 0) e

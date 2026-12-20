@@ -72,13 +72,13 @@ func TestMatrixJoinedRoomsAreTheRoomsAFullSyncJoins(t *testing.T) {
 		return joined.JoinedRooms
 	}
 
-	joined := joinedOf(matrixclient.Session{ActorID: viewer})
-	for _, room := range []uuid.UUID{direct, group, space, forum} {
-		require.Contains(t, joined, ids.Room(room))
+	// Every session naming no room syncs the viewer's conversations only, so joined_rooms answers those too: no space
+	// (space, forum) and no conversation the user is not in (foreign).
+	for _, authority := range []app.MessageAuthority{app.MessageAuthorityBearer, app.MessageAuthorityPlatformSession} {
+		joined := joinedOf(matrixclient.Session{ActorID: viewer, Authority: authority})
+		require.ElementsMatch(t, []string{ids.Room(direct), ids.Room(group)}, joined)
+		for _, room := range []uuid.UUID{space, forum, foreign} {
+			require.NotContains(t, joined, ids.Room(room))
+		}
 	}
-	require.NotContains(t, joined, ids.Room(foreign), "a conversation the user is not in")
-
-	// The web client's platform session syncs the viewer's conversations only, so joined_rooms answers those too.
-	web := joinedOf(matrixclient.Session{ActorID: viewer, Authority: app.MessageAuthorityPlatformSession})
-	require.ElementsMatch(t, []string{ids.Room(direct), ids.Room(group)}, web)
 }

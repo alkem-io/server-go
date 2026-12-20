@@ -40,7 +40,7 @@ Matrix clients see a tree of spaces and rooms. The server computes that tree fro
 - Entities between a room and its nearest space ancestor (a post, for example) are collapsed: the room's `m.space.parent` points at the nearest readable, joined space above it, and that space lists the room in `m.space.child`.
 - A content room also carries an `io.alkemio.room_context` state event naming its owning space.
 
-The projection query is `internal/adapter/postgres/queries/native_projection.sql`. The setting `MATRIX_EXCLUDED_CONTENT_ROOM_CATEGORIES` removes whole categories of content rooms from this Matrix view; the accepted values are `post`, `callout`, `calendar_event`, `discussion_forum` and `updates`, and the default excludes `post` and `callout`. Excluded rooms still exist and still serve the rest of the product.
+The projection query is `internal/adapter/postgres/queries/native_projection.sql`. Hierarchy, room state and search read this graph room by room under the reader's current `READ`; sync serves only the reader's conversations and the rooms the client names (see [Sync](#sync)).
 
 ## Participants
 
@@ -215,6 +215,15 @@ Two sync protocols are served from the same reads:
 | Classic sync | `GET /_matrix/client/v3/sync` | Element Web, Element Classic, the platform web client |
 | Simplified sliding sync | `POST /_matrix/client/unstable/org.matrix.simplified_msc3575/sync` | Element X, Element Web with sliding sync enabled |
 
+Every session, the platform web client's and a bearer client's alike, syncs one room set: the reader's direct and group conversations (the rooms where it holds a live `member` or `admin` credential) plus the rooms the client names.
+
+- Classic sync names rooms with the query parameter `io.alkemio.rooms=<room ID>`, repeated once per room; an empty value names nothing.
+- Sliding sync names them in the top-level request field `"io.alkemio.rooms": [<room ID>, …]`, which may be empty or absent. The rooms in `room_subscriptions` are added for that request, and the lists window over the whole set.
+- A client that names nothing gets its conversations only. Stock clients such as Element therefore see direct and group chats, and no space or content room.
+- A named room is served only while the reader can `READ` it. A malformed room ID is refused with `400 M_INVALID_PARAM` before anything is read.
+- The position (`next_batch`, `pos`) records the named rooms. A request naming a different set starts again from an initial sync instead of reporting rooms as left. Sliding subscriptions are not recorded: a room that was only subscribed leaves the set when the subscription ends, and the client gets the usual removal.
+- `GET /v3/joined_rooms` and the `m.direct` account data cover the conversations alone. Reads of a room by ID (history, events, relations, state, hierarchy, search) are not limited by the set; each is authorized on its own.
+
 The sync position is a PostgreSQL snapshot, not a counter. Each response's `next_batch` seals the database's system identifier, its recovery timeline and `pg_current_snapshot()`. The next request returns the messages whose writing transaction (`message.tx`) was not visible in that snapshot. This is why each message records its `xid8`: a transaction that commits late is still delivered, because visibility, not insertion order, decides what is new. If the token comes from a different database cluster or timeline, the server answers with a full state reset instead of an incremental page.
 
 Each sync read runs inside one read-only repeatable-read transaction, so room list, authorization verdicts, rosters and timelines are mutually consistent. The transaction ends before any waiting begins.
@@ -255,7 +264,7 @@ Target clients:
 | Element Web | OAuth 2.0 bearer token (Matrix native OIDC) | classic or sliding |
 | Element X | OAuth 2.0 bearer token (Matrix native OIDC) | sliding |
 | Element Classic (Web, Desktop, iOS, Android) | `m.login.sso` then `m.login.token`, yielding the same kind of bearer token | classic |
-| Platform web client | the platform session cookie | classic, scoped to conversations |
+| Platform web client | the platform session cookie | classic |
 
 The clients are used unmodified. The platform web client runs a stock Matrix SDK against the same routes.
 
@@ -363,7 +372,6 @@ Live updates for rooms and conversations are delivered through Matrix sync, not 
 | `MATRIX_SYNC_TOKEN_KEY` | secret (at least 32 bytes) that signs sync, history and filter tokens |
 | `MATRIX_SYNC_MAX_WAIT` | upper bound of a sync long-poll |
 | `MATRIX_SYNC_POLL`, `MATRIX_SYNC_TYPING_HORIZON` | sync probe interval and retention of the typing change log |
-| `MATRIX_EXCLUDED_CONTENT_ROOM_CATEGORIES` | content-room categories hidden from the Matrix view |
 | `MATRIX_LIVEKIT_SERVICE_URL`, `MATRIX_TURN_URIS`, `MATRIX_TURN_SHARED_SECRET` | enable the call routes |
 | `matrix.mentionable_actor_kinds` (`alkemio.yml`) | actor kinds that can be mentioned |
 
