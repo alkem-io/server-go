@@ -831,29 +831,30 @@ func (q *Queries) MembershipMissingAncestors(ctx context.Context, arg Membership
 }
 
 const MembershipMissingJoinAncestors = `-- name: MembershipMissingJoinAncestors :many
-SELECT t.id::uuid AS target,a.id::uuid AS ancestor
-FROM unnest($1::uuid[]) t(id)
-CROSS JOIN LATERAL entity_ancestors(t.id) a(id,entity_type,depth)
+SELECT p.id::uuid AS parent,a.id::uuid AS ancestor
+FROM unnest($1::uuid[]) p(id)
+CROSS JOIN LATERAL entity_ancestors(p.id) a(id,entity_type,depth)
 JOIN entity_type_config cfg ON cfg.entity_type=a.entity_type
-WHERE a.depth>0 AND a.entity_type='space' AND NOT EXISTS (
+WHERE a.entity_type='space' AND NOT EXISTS (
  SELECT FROM credential c WHERE c.resource_id=a.id AND c.actor_id=$2::uuid
   AND c.role::public.authz_relation=cfg.membership_entry_role AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))
 ORDER BY a.depth DESC
 `
 
 type MembershipMissingJoinAncestorsParams struct {
-	Targets []uuid.UUID
+	Parents []uuid.UUID
 	Actor   uuid.UUID
 }
 
 type MembershipMissingJoinAncestorsRow struct {
-	Target   uuid.UUID
+	Parent   uuid.UUID
 	Ancestor uuid.UUID
 }
 
-// Each target's ancestor spaces where the actor holds no live entry role: the spaces a self-join would also join.
+// Each parent and its ancestor spaces where the actor holds no live entry role: the spaces a self-join of any of its
+// children would also join.
 func (q *Queries) MembershipMissingJoinAncestors(ctx context.Context, arg MembershipMissingJoinAncestorsParams) ([]MembershipMissingJoinAncestorsRow, error) {
-	rows, err := q.db.Query(ctx, MembershipMissingJoinAncestors, arg.Targets, arg.Actor)
+	rows, err := q.db.Query(ctx, MembershipMissingJoinAncestors, arg.Parents, arg.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -861,7 +862,7 @@ func (q *Queries) MembershipMissingJoinAncestors(ctx context.Context, arg Member
 	var items []MembershipMissingJoinAncestorsRow
 	for rows.Next() {
 		var i MembershipMissingJoinAncestorsRow
-		if err := rows.Scan(&i.Target, &i.Ancestor); err != nil {
+		if err := rows.Scan(&i.Parent, &i.Ancestor); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

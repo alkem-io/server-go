@@ -45,14 +45,14 @@ func joinMembership(ctx context.Context, tx MembershipTx, actor, target uuid.UUI
 	fx := &membershipEffects{tx: tx, entryRole: res.EntryRole, joined: map[uuid.UUID][]string{}}
 	req := kind.MembershipRequest{Actor: actor, Resource: target, EntryRole: res.EntryRole}
 	if res.ParentType == "space" {
-		missing, refused, err := tx.RefusedJoinTargets(ctx, actor, []uuid.UUID{target})
+		missing, refused, err := tx.RefusedJoinTargets(ctx, actor, []uuid.UUID{res.Parent})
 		if err != nil {
 			return err
 		}
-		if refused[target] {
+		if refused[res.Parent] {
 			return fmt.Errorf("joining requires membership on the parent: %w", domain.ErrInvalid)
 		}
-		for _, id := range missing[target] {
+		for _, id := range missing[res.Parent] {
 			if err := fx.grant(ctx, req, id, res.EntryRole, ""); err != nil {
 				return err
 			}
@@ -92,11 +92,11 @@ type MembershipJoinStep struct {
 
 // JoinPreview reads the effective actor's direct-join placements. Without JOIN
 // there are no placements, even when the caller can read the membership preview.
-func (s *MembershipService) JoinPreview(ctx context.Context, target uuid.UUID) ([]JoiningSpace, error) {
+func (s *MembershipService) JoinPreview(ctx context.Context, space *NodeHeader) ([]JoiningSpace, error) {
 	if writer(ctx) != nil {
 		return nil, nil
 	}
-	rows, refused, err := s.Repository.MembershipJoinPreview(ctx, target, VerdictActor(ctx))
+	rows, refused, err := s.Repository.MembershipJoinPreview(ctx, space, VerdictActor(ctx))
 	if err != nil {
 		return nil, err
 	}

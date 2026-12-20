@@ -20,8 +20,8 @@ type MembershipReadRepository interface {
 	MembershipRequestsPage(context.Context, RequestPageInput) (admitted bool, total int, page []uuid.UUID, err error)
 	PlatformFieldReader
 	ReadScope
-	// MembershipJoinPreview also reports whether the self-join's ancestor check refuses the space.
-	MembershipJoinPreview(context.Context, uuid.UUID, uuid.UUID) ([]MembershipJoinStep, bool, error)
+	// MembershipJoinPreview also reports whether the self-join's ancestor check refuses the space of the face.
+	MembershipJoinPreview(context.Context, *NodeHeader, uuid.UUID) ([]MembershipJoinStep, bool, error)
 	ViewerPendingRequests(context.Context, uuid.UUID, *string) ([]*MembershipRequestRecord, error)
 	MembershipRequestDecisions(context.Context, []AuthorizationDemand) ([]AuthorizationDecision, error)
 	MembershipJoiningSpaces(context.Context, []uuid.UUID) (map[uuid.UUID][]JoiningSpace, error)
