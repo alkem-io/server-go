@@ -322,16 +322,49 @@ func (t *membershipTx) MissingAncestors(ctx context.Context, resource, actor uui
 	return ids, mapErr(err)
 }
 
+// RefusedJoinTargets demands the actor's own JOIN on every ancestor space of each target it is not a member of, so an
+// open subspace opens no parent the actor could not join itself; one read and one evaluator call for all targets.
+func (s *BoundStore) RefusedJoinTargets(ctx context.Context, actor uuid.UUID, targets []uuid.UUID) (map[uuid.UUID][]uuid.UUID, map[uuid.UUID]bool, error) {
+	rows, err := s.q.MembershipMissingJoinAncestors(ctx, sqlc.MembershipMissingJoinAncestorsParams{Targets: targets, Actor: actor})
+	if err != nil {
+		return nil, nil, mapErr(err)
+	}
+	missing, refused := map[uuid.UUID][]uuid.UUID{}, map[uuid.UUID]bool{}
+	var demands []app.AuthorizationDemand
+	for _, row := range rows {
+		missing[row.Target] = append(missing[row.Target], row.Ancestor)
+		if demand := (app.AuthorizationDemand{Target: row.Ancestor, Privilege: "JOIN"}); !slices.Contains(demands, demand) {
+			demands = append(demands, demand)
+		}
+	}
+	if len(demands) == 0 {
+		return missing, refused, nil
+	}
+	decisions, err := s.EvaluateAuthorization(ctx, demands, false)
+	allowed := map[uuid.UUID]bool{}
+	for _, decision := range decisions {
+		allowed[decision.Target] = decision.Allowed
+	}
+	for target, ancestors := range missing {
+		refused[target] = slices.ContainsFunc(ancestors, func(id uuid.UUID) bool { return !allowed[id] })
+	}
+	return missing, refused, err
+}
+
 func (s *Store) MembershipJoinPreview(ctx context.Context, resource, actor uuid.UUID) ([]app.MembershipJoinStep, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.MembershipJoinStep, error) {
 		rows, err := bound.q.MembershipJoinPreview(ctx, sqlc.MembershipJoinPreviewParams{Resource: resource, Actor: actor})
-		if err != nil {
+		if err != nil || len(rows) == 0 {
 			return nil, mapErr(err)
+		}
+		_, refused, err := bound.RefusedJoinTargets(ctx, actor, []uuid.UUID{resource})
+		if err != nil {
+			return nil, err
 		}
 		path := make([]app.MembershipJoinStep, len(rows))
 		for i, row := range rows {
 			path[i] = app.MembershipJoinStep{
-				Handle: row.Handle, DisplayName: row.DisplayName, Placement: row.Placement, Open: row.Open,
+				Handle: row.Handle, DisplayName: row.DisplayName, Placement: row.Placement, Open: !refused[resource],
 				Invited: row.Invited, Admits: row.Admits,
 				Capacity: app.MembershipRoleUsage{Limit: row.MaxHolders, Limited: row.Limited, Usage: row.Usage},
 			}
@@ -564,6 +597,24 @@ func (selected selectedPageMembership) standing(space *app.NodeHeader, request b
 func membershipDomainOrganizations(ctx context.Context, q *sqlc.Queries, actor uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
 	matches, err := q.MembershipDomainOrganizations(ctx, sqlc.MembershipDomainOrganizationsParams{Actor: actor, Organizations: ids})
 	return matches, mapErr(err)
+}
+
+// readSpaceJoin keeps a space's selected can.join only where the self-join's ancestor check admits it.
+func readSpaceJoin(ctx context.Context, bound *BoundStore, headers app.BootDocument) error {
+	var ids []uuid.UUID
+	for id, face := range headers {
+		if face.Type == "space" && face.Details.ReadFieldVerdicts["can.join"] {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	_, refused, err := bound.RefusedJoinTargets(ctx, app.VerdictActor(ctx), ids)
+	for id, denied := range refused {
+		headers[id].Details.ReadFieldVerdicts["can.join"] = !denied
+	}
+	return err
 }
 
 func readActorJoin(ctx context.Context, bound *BoundStore, headers app.BootDocument, fields []string) error {

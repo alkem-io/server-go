@@ -196,6 +196,102 @@ func TestSelfJoinNeedsJoinOnEachMissingAncestor(t *testing.T) {
 	require.Equal(t, 2, held(opener))
 }
 
+// A self-join needs the joiner's own JOIN on every ancestor space it is not a member of; can.join, the preview and the
+// join itself take that one check, so each case below is offered and completed, or refused everywhere with no write.
+func TestSelfJoinAncestorCases(t *testing.T) {
+	t.Parallel()
+	const (
+		open     = `{"membership_policy":"open","parent_rights_policy":"inherit","subspace_invites":true}`
+		apps     = `{"membership_policy":"applications","parent_rights_policy":"inherit","subspace_invites":true}`
+		private  = `{"membership_policy":"applications","parent_rights_policy":"closed","subspace_invites":true}`
+		archived = `{"membership_policy":"open","parent_rights_policy":"inherit","subspace_invites":true,"visibility":"archived"}`
+		optOut   = `{"membership_policy":"open","parent_rights_policy":"inherit","subspace_invites":false}`
+		read     = `query($space:UUID!){node(id:$space){... on Space{can{join} membership{wouldJoin{displayName}}}}}`
+		join     = `mutation($actor:UUID!,$space:UUID!){joinSpace(actor:$actor,space:$space){node{id}}}`
+	)
+	for _, c := range []struct {
+		name           string
+		facts, roles   []string // top first, the target last; "expired" is a lapsed member
+		trusted, joins bool
+	}{
+		{name: "fresh user under an application-only parent", facts: []string{apps, open}},
+		{name: "guest of an application-only top", facts: []string{apps, open}, roles: []string{"guest-contributor"}},
+		{name: "expired membership of a private stop", facts: []string{open, private, open}, roles: []string{"member", "expired"}},
+		{name: "trusted organization associate", facts: []string{apps, open}, trusted: true, joins: true},
+		{name: "lapsed above a live parent", facts: []string{apps, apps, open}, roles: []string{"expired", "member"}},
+		{name: "archived top", facts: []string{archived, open}},
+		{name: "opted-out top", facts: []string{optOut, open}},
+		{name: "open chain", facts: []string{open, open, open}, joins: true},
+		{name: "lapsed above the stop", facts: []string{private, apps, apps, open, open}, roles: []string{"member", "expired", "member"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newInviteFixture(t)
+			_, err := f.pool.Exec(t.Context(), `UPDATE entity_type_allowed_hierarchy SET max_depth=4 WHERE parent_type='space' AND child_type='space'`)
+			require.NoError(t, err)
+			chain := []uuid.UUID{f.space}
+			for len(chain) < len(c.facts) {
+				var id uuid.UUID
+				require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,$2,'Chain space',$3::jsonb,NULL,$4)`,
+					chain[len(chain)-1], "sub-"+uuid.NewString(), inviteSpaceFacts, f.admin).Scan(&id))
+				chain = append(chain, id)
+			}
+			actor, _ := inviteUser(t, f.pool, "Chain joiner")
+			for i, space := range chain {
+				membershipSpaceFacts(t, f, space, c.facts[i])
+				if i < len(c.roles) && c.roles[i] != "" {
+					f.grant(t, actor, space, strings.Replace(c.roles[i], "expired", "member", 1))
+				}
+			}
+			for i, role := range c.roles {
+				if role == "expired" {
+					_, err = f.pool.Exec(t.Context(), `UPDATE credential SET expires_at=now()-interval '1 day' WHERE actor_id=$1 AND resource_id=$2`, actor, chain[i])
+					require.NoError(t, err)
+				}
+			}
+			if c.trusted {
+				org := inviteOrganization(t, f.pool, uuid.Nil, "Trusted organization")
+				f.grant(t, actor, org, "associate")
+				_, err = f.pool.Exec(t.Context(), `INSERT INTO entity_reference(owner_entity_id,target_entity_id,role) VALUES($1,$2,'trusted_org')`, chain[0], org)
+				require.NoError(t, err)
+			}
+			target := chain[len(chain)-1]
+			credentials := func() (n int) {
+				require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM credential WHERE actor_id=$1 AND resource_id=ANY($2)`, actor, chain).Scan(&n))
+				return n
+			}
+			before := credentials()
+			answer := f.do(t, actor, read, map[string]any{"space": target})
+			var got struct {
+				Node *struct {
+					Can        struct{ Join bool }
+					Membership *struct {
+						WouldJoin []struct{ DisplayName string }
+					}
+				}
+			}
+			require.NoError(t, json.Unmarshal(answer.Data, &got))
+			offered := 0
+			if got.Node != nil && got.Node.Membership != nil {
+				offered = len(got.Node.Membership.WouldJoin)
+			}
+			joined := f.do(t, actor, join, map[string]any{"actor": actor, "space": target})
+			if c.joins {
+				require.Empty(t, answer.Errors)
+				require.True(t, got.Node.Can.Join)
+				require.Equal(t, len(chain), offered, "every space of the chain is offered")
+				require.Empty(t, joined.Errors)
+				require.Equal(t, before+offered, credentials(), "the join adds exactly the offered spaces")
+				return
+			}
+			require.False(t, got.Node != nil && got.Node.Can.Join, "can.join")
+			require.Zero(t, offered, "preview")
+			require.NotEmpty(t, joined.Errors, "join")
+			require.Equal(t, before, credentials(), "nothing is written")
+		})
+	}
+}
+
 func TestTrustedOrganizationJoinUsesTheTargetVerdict(t *testing.T) {
 	t.Parallel()
 	f := newInviteFixture(t)

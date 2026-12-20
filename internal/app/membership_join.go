@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -45,22 +44,15 @@ func joinMembership(ctx context.Context, tx MembershipTx, actor, target uuid.UUI
 	}
 	fx := &membershipEffects{tx: tx, entryRole: res.EntryRole, joined: map[uuid.UUID][]string{}}
 	req := kind.MembershipRequest{Actor: actor, Resource: target, EntryRole: res.EntryRole}
-	if res.ParentType == "space" && !address.ParentMember {
-		// the joiner's own JOIN verdict on each missing ancestor admits it, so an open subspace opens no closed parent
-		ancestors, err := tx.MissingAncestors(ctx, target, actor, res.EntryRole, false)
+	if res.ParentType == "space" {
+		missing, refused, err := tx.RefusedJoinTargets(ctx, actor, []uuid.UUID{target})
 		if err != nil {
 			return err
 		}
-		demands := make([]AuthorizationDemand, len(ancestors))
-		for i, id := range ancestors {
-			demands[i] = AuthorizationDemand{id, privilegeJoin}
-		}
-		if err := requireDecisions(ctx, tx, demands); errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrForbidden) {
+		if refused[target] {
 			return fmt.Errorf("joining requires membership on the parent: %w", domain.ErrInvalid)
-		} else if err != nil {
-			return err
 		}
-		for _, id := range ancestors {
+		for _, id := range missing[target] {
 			if err := fx.grant(ctx, req, id, res.EntryRole, ""); err != nil {
 				return err
 			}
