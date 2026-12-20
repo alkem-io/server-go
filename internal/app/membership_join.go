@@ -85,7 +85,7 @@ func membershipJoinTarget(ctx context.Context, tx MembershipTx, actor, target uu
 
 type MembershipJoinStep struct {
 	Handle, DisplayName string
-	Placement, Open     bool
+	Placement           bool
 	Invited, Admits     bool
 	Capacity            MembershipRoleUsage
 }
@@ -96,9 +96,12 @@ func (s *MembershipService) JoinPreview(ctx context.Context, target uuid.UUID) (
 	if writer(ctx) != nil {
 		return nil, nil
 	}
-	rows, err := s.Repository.MembershipJoinPreview(ctx, target, VerdictActor(ctx))
+	rows, refused, err := s.Repository.MembershipJoinPreview(ctx, target, VerdictActor(ctx))
 	if err != nil {
 		return nil, err
+	}
+	if refused {
+		return nil, fmt.Errorf("joining requires membership on the parent: %w", domain.ErrInvalid)
 	}
 	var path []string
 	var joining []JoiningSpace
@@ -109,9 +112,6 @@ func (s *MembershipService) JoinPreview(ctx context.Context, target uuid.UUID) (
 		path = SpaceRouteParts(path, row.Handle)
 		if !row.Placement {
 			continue
-		}
-		if !row.Open {
-			return nil, fmt.Errorf("joining requires membership on the parent: %w", domain.ErrInvalid)
 		}
 		joining = append(joining, JoiningSpace{DisplayName: row.DisplayName, Path: path})
 	}

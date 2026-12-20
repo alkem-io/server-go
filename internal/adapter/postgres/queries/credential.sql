@@ -57,6 +57,9 @@ WITH granted AS (
  INSERT INTO credential (actor_id, role, resource_id, issued_by, granted_via, expires_at)
  VALUES (sqlc.arg(actor_id)::uuid, sqlc.arg(role)::public.authz_credential_role,
          sqlc.arg(resource_id)::uuid, sqlc.narg(issued_by)::uuid, sqlc.narg(granted_via)::uuid, sqlc.narg(expires_at)::timestamptz)
+ ON CONFLICT (actor_id, role, resource_id) DO UPDATE -- an expired credential is renewed; a live one returns no row
+ SET expires_at=EXCLUDED.expires_at, issued_by=EXCLUDED.issued_by, granted_via=EXCLUDED.granted_via
+ WHERE credential.expires_at<=statement_timestamp()
  RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, resource_type::text AS resource_type, issued_by, expires_at, created_at
 ), notified AS MATERIALIZED (
  SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted

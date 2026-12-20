@@ -13,10 +13,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/vektah/gqlparser/v2"
 	"github.com/vektah/gqlparser/v2/validator/rules"
+	"go.uber.org/zap/zaptest"
 
 	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
+	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/credential"
@@ -210,19 +212,23 @@ func TestSelfJoinAncestorCases(t *testing.T) {
 		join     = `mutation($actor:UUID!,$space:UUID!){joinSpace(actor:$actor,space:$space){node{id}}}`
 	)
 	for _, c := range []struct {
-		name           string
-		facts, roles   []string // top first, the target last; "expired" is a lapsed member
-		trusted, joins bool
+		name         string
+		facts, roles []string // top first, the target last; "expired" is a lapsed member
+		trusted      bool
+		offered      int    // spaces a permitted join offers and adds
+		refusal      string // the refused join's code; VALIDATION is the ancestor check's refusal
 	}{
-		{name: "fresh user under an application-only parent", facts: []string{apps, open}},
-		{name: "guest of an application-only top", facts: []string{apps, open}, roles: []string{"guest-contributor"}},
-		{name: "expired membership of a private stop", facts: []string{open, private, open}, roles: []string{"member", "expired"}},
-		{name: "trusted organization associate", facts: []string{apps, open}, trusted: true, joins: true},
-		{name: "lapsed above a live parent", facts: []string{apps, apps, open}, roles: []string{"expired", "member"}},
-		{name: "archived top", facts: []string{archived, open}},
-		{name: "opted-out top", facts: []string{optOut, open}},
-		{name: "open chain", facts: []string{open, open, open}, joins: true},
-		{name: "lapsed above the stop", facts: []string{private, apps, apps, open, open}, roles: []string{"member", "expired", "member"}},
+		{name: "fresh user under an application-only parent", facts: []string{apps, open}, refusal: "VALIDATION"},
+		{name: "guest of an application-only top", facts: []string{apps, open}, roles: []string{"guest-contributor"}, refusal: "VALIDATION"},
+		{name: "expired membership of a private stop", facts: []string{open, private, open}, roles: []string{"member", "expired"}, refusal: "NOT_FOUND"},
+		{name: "trusted organization associate", facts: []string{apps, open}, trusted: true, offered: 2},
+		{name: "lapsed above a live parent", facts: []string{apps, apps, open}, roles: []string{"expired", "member"}, refusal: "VALIDATION"},
+		{name: "archived top", facts: []string{archived, open}, refusal: "VALIDATION"},
+		{name: "opted-out top", facts: []string{optOut, open}, refusal: "NOT_FOUND"},
+		{name: "open chain", facts: []string{open, open, open}, offered: 3},
+		{name: "lapsed above the stop", facts: []string{private, apps, apps, open, open}, roles: []string{"member", "expired", "member"}, refusal: "VALIDATION"},
+		{name: "expired open top above a live parent", facts: []string{open, open, open}, roles: []string{"expired", "member"}, offered: 2},
+		{name: "expired open top", facts: []string{open, open}, roles: []string{"expired"}, offered: 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -256,11 +262,12 @@ func TestSelfJoinAncestorCases(t *testing.T) {
 				require.NoError(t, err)
 			}
 			target := chain[len(chain)-1]
-			credentials := func() (n int) {
-				require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM credential WHERE actor_id=$1 AND resource_id=ANY($2)`, actor, chain).Scan(&n))
-				return n
+			credentials := func() (n, live int) {
+				require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*),count(*) FILTER (WHERE expires_at IS NULL)
+				 FROM credential WHERE actor_id=$1 AND resource_id=ANY($2)`, actor, chain).Scan(&n, &live))
+				return n, live
 			}
-			before := credentials()
+			before, _ := credentials()
 			answer := f.do(t, actor, read, map[string]any{"space": target})
 			var got struct {
 				Node *struct {
@@ -276,20 +283,61 @@ func TestSelfJoinAncestorCases(t *testing.T) {
 				offered = len(got.Node.Membership.WouldJoin)
 			}
 			joined := f.do(t, actor, join, map[string]any{"actor": actor, "space": target})
-			if c.joins {
+			if c.refusal == "" {
 				require.Empty(t, answer.Errors)
 				require.True(t, got.Node.Can.Join)
-				require.Equal(t, len(chain), offered, "every space of the chain is offered")
+				require.Equal(t, c.offered, offered)
 				require.Empty(t, joined.Errors)
-				require.Equal(t, before+offered, credentials(), "the join adds exactly the offered spaces")
+				_, live := credentials()
+				require.Equal(t, len(chain), live, "a live membership on every space of the chain")
 				return
 			}
 			require.False(t, got.Node != nil && got.Node.Can.Join, "can.join")
 			require.Zero(t, offered, "preview")
-			require.NotEmpty(t, joined.Errors, "join")
-			require.Equal(t, before, credentials(), "nothing is written")
+			require.Equal(t, c.refusal, joined.code(t), "join") // the reason text stays server-side; the code is public
+			after, _ := credentials()
+			require.Equal(t, before, after, "nothing is written")
 		})
 	}
+}
+
+// One read answers can.join for each space of a page through one batched ancestor check: the open top and its open
+// subspace join, the subspace of an application-only space does not.
+func TestSpaceCanJoinPageTakesTheAncestorCheckPerSpace(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	open := `{"membership_policy":"open","parent_rights_policy":"inherit","subspace_invites":true}`
+	membershipSpaceFacts(t, f, f.space, open)
+	gated, joinable := f.subspace(t), f.subspace(t)
+	membershipSpaceFacts(t, f, gated, `{"membership_policy":"applications","parent_rights_policy":"inherit","subspace_invites":true}`)
+	membershipSpaceFacts(t, f, joinable, open)
+	var below uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,$2,'Below gated',$3::jsonb,NULL,$4)`,
+		gated, "sub-"+uuid.NewString(), inviteSpaceFacts, f.admin).Scan(&below))
+	membershipSpaceFacts(t, f, below, open)
+	actor, _ := inviteUser(t, f.pool, "Page joiner")
+	reader := &app.SubtreeService{Repository: f.store, Faces: f.store, Accounts: f.store} // the subtree page, which this fixture leaves out
+	f.handler = middleware.RequestID(zaptest.NewLogger(t), graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
+		Resolvers: &resolver.Resolver{Svc: &app.Services{Subtree: reader}}, Directives: resolver.Directives()}), true, false))
+	page := f.do(t, actor, `query($id:UUID!){subtree(root:$id,maxDepth:2,includeRoot:true,types:["space"]){edges{node{id ... on Space{can{join}}}}}}`,
+		map[string]any{"id": f.space})
+	require.Empty(t, page.Errors)
+	var got struct {
+		Subtree struct {
+			Edges []struct {
+				Node struct {
+					ID  uuid.UUID
+					Can struct{ Join bool }
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(page.Data, &got))
+	joins := map[uuid.UUID]bool{}
+	for _, edge := range got.Subtree.Edges {
+		joins[edge.Node.ID] = edge.Node.Can.Join
+	}
+	require.Equal(t, map[uuid.UUID]bool{f.space: true, joinable: true, gated: false, below: false}, joins)
 }
 
 func TestTrustedOrganizationJoinUsesTheTargetVerdict(t *testing.T) {

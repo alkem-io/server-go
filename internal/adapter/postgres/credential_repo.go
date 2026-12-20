@@ -3,8 +3,11 @@ package postgres
 import (
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
@@ -85,7 +88,7 @@ func secondFactorSettings(rows []sqlc.ReadActorAdmissionRow) []app.SecondFactorS
 
 // Grant validates the role against credential_allowed_role for the
 // resource's entity type (the config table is the single source of truth),
-// then inserts. Duplicate grants surface as domain.ErrConflict.
+// then inserts. A live duplicate surfaces as domain.ErrConflict; an expired credential is renewed in place.
 // Grant is a single INSERT — the credential_allowed_role check is a DB
 // trigger now (0050, AKC01 → domain.ErrInvalid), single source of truth.
 func (r *credentialRepo) Grant(ctx context.Context, c *credential.Credential) error {
@@ -98,6 +101,9 @@ func (r *credentialRepo) Grant(ctx context.Context, c *credential.Credential) er
 			GrantedVia: c.GrantedVia,
 			ExpiresAt:  c.ExpiresAt,
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("credential already held: %w", domain.ErrConflict)
+		}
 		if err != nil {
 			return mapErr(err)
 		}

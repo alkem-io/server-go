@@ -351,26 +351,30 @@ func (s *BoundStore) RefusedJoinTargets(ctx context.Context, actor uuid.UUID, ta
 	return missing, refused, err
 }
 
-func (s *Store) MembershipJoinPreview(ctx context.Context, resource, actor uuid.UUID) ([]app.MembershipJoinStep, error) {
-	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.MembershipJoinStep, error) {
+func (s *Store) MembershipJoinPreview(ctx context.Context, resource, actor uuid.UUID) ([]app.MembershipJoinStep, bool, error) {
+	var refused map[uuid.UUID]bool
+	path, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.MembershipJoinStep, error) {
 		rows, err := bound.q.MembershipJoinPreview(ctx, sqlc.MembershipJoinPreviewParams{Resource: resource, Actor: actor})
-		if err != nil || len(rows) == 0 {
+		if err != nil {
 			return nil, mapErr(err)
 		}
-		_, refused, err := bound.RefusedJoinTargets(ctx, actor, []uuid.UUID{resource})
-		if err != nil {
-			return nil, err
+		// rows run top-down to the space itself, so a placement before the last row is an ancestor the join would add
+		if i := slices.IndexFunc(rows, func(row sqlc.MembershipJoinPreviewRow) bool { return row.Placement }); i >= 0 && i < len(rows)-1 {
+			if _, refused, err = bound.RefusedJoinTargets(ctx, actor, []uuid.UUID{resource}); err != nil {
+				return nil, err
+			}
 		}
 		path := make([]app.MembershipJoinStep, len(rows))
 		for i, row := range rows {
 			path[i] = app.MembershipJoinStep{
-				Handle: row.Handle, DisplayName: row.DisplayName, Placement: row.Placement, Open: !refused[resource],
+				Handle: row.Handle, DisplayName: row.DisplayName, Placement: row.Placement,
 				Invited: row.Invited, Admits: row.Admits,
 				Capacity: app.MembershipRoleUsage{Limit: row.MaxHolders, Limited: row.Limited, Usage: row.Usage},
 			}
 		}
 		return path, nil
 	})
+	return path, refused[resource], err
 }
 
 func (t *transaction) RoleCapacity(ctx context.Context, actor, request uuid.UUID, role string, placements []app.MembershipPlacement) (map[uuid.UUID]app.MembershipRoleUsage, error) {
@@ -603,7 +607,7 @@ func membershipDomainOrganizations(ctx context.Context, q *sqlc.Queries, actor u
 func readSpaceJoin(ctx context.Context, bound *BoundStore, headers app.BootDocument) error {
 	var ids []uuid.UUID
 	for id, face := range headers {
-		if face.Type == "space" && face.Details.ReadFieldVerdicts["can.join"] {
+		if face.Type == "space" && face.Details.ReadFieldVerdicts["can.join"] && (face.Details.Depth == nil || *face.Details.Depth > 0) {
 			ids = append(ids, id)
 		}
 	}
