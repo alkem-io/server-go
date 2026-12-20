@@ -9,6 +9,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/nats"
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/entity"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 const accessConsumerMaxBackoff = 30 * time.Second
@@ -19,7 +20,9 @@ const accessConsumerMaxBackoff = 30 * time.Second
 func serveAccessChanges(ctx context.Context, url string, logger *zap.Logger, recheck func(context.Context, domain.AccessScope) error) {
 	for backoff := time.Second; ctx.Err() == nil; backoff = min(2*backoff, accessConsumerMaxBackoff) {
 		broker, err := nats.Connect(ctx, url, logger)
-		if err == nil {
+		if err != nil {
+			err = logging.Diagnostic("NATS connection").Wrap(err)
+		} else {
 			var stop func()
 			stop, err = broker.ConsumeKind(ctx, nats.AccessChangedKind, "wopi-access-change", func(ctx context.Context, event nats.Envelope) error {
 				scope, err := event.AccessScope()
@@ -28,12 +31,16 @@ func serveAccessChanges(ctx context.Context, url string, logger *zap.Logger, rec
 				}
 				return recheck(ctx, scope)
 			})
-			if err == nil {
+			if err != nil {
+				err = logging.Diagnostic("WOPI access change consumer").Wrap(err)
+			} else {
 				// The consumer starts at the facts published after it was created; one recheck of every stored token
 				// covers those issued before. A failed recheck, such as Core not being up yet, closes the consumer and
 				// retries below, so the tokens issued before it existed are not left unchecked.
 				if err = recheck(ctx, domain.AccessScope{Kind: "subtree", ID: entity.PlatformID}); err == nil {
 					<-ctx.Done()
+				} else {
+					err = logging.Diagnostic("WOPI token recheck").Wrap(err)
 				}
 				stop()
 			}
@@ -42,7 +49,7 @@ func serveAccessChanges(ctx context.Context, url string, logger *zap.Logger, rec
 				return
 			}
 		}
-		logger.Warn("WOPI access change consumer unavailable, retrying", zap.Error(err), zap.Duration("in", backoff))
+		logger.Warn("WOPI access change consumer unavailable, retrying", logging.ErrorDetails(err), zap.Duration("in", backoff))
 		select {
 		case <-ctx.Done():
 		case <-time.After(backoff):

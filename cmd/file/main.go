@@ -74,49 +74,49 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 		defer restoreLogger()
 		defer func() {
 			if err != nil {
-				logger.Error("file server exited with error", zap.Error(err))
+				logger.Error("file server exited with error", logging.ErrorDetails(err))
 			}
 			_ = logger.Sync()
 		}()
 	}
 	if err != nil {
-		return err
+		return logging.Diagnostic("file configuration").Wrap(err)
 	}
 	stopTracing, err := config.StartTracing(ctx, "file", logger)
 	if err != nil {
-		return err
+		return logging.Diagnostic("tracing").Wrap(err)
 	}
 	defer stopTracing()
 	poolConfig, err := cfg.DB.PoolConfig()
 	if err != nil {
-		return err
+		return logging.Diagnostic("database configuration").Wrap(err)
 	}
 	poolConfig.ConnConfig.Tracer = postgres.QueryTracer(false)
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
-		return err
+		return logging.Diagnostic("database").Wrap(err)
 	}
 	defer pool.Close()
 	if err := pool.Ping(ctx); err != nil {
-		return fmt.Errorf("database: %w", err)
+		return logging.Diagnostic("database").Wrap(err)
 	}
 	source := pgscope.New(pool)
 	// The file process compiles declarations. Core validates its own consumer handlers.
 	registry, err := postgres.LoadRegistryDeclarations(ctx, source, kind.GeneratedMirror())
 	if err != nil {
-		return err
+		return logging.Diagnostic("registry").Wrap(err)
 	}
 	store := postgres.NewStore(source, config.CorePolicy{Shared: cfg.Shared})
 	store.SetRegistry(registry)
 	actor, err := store.ServiceActor(ctx, "core")
 	if err != nil {
-		return fmt.Errorf("system actor: %w", err)
+		return logging.Diagnostic("system actor").Wrap(err)
 	}
 	ctx = app.WithActor(ctx, app.ActorContext{Requester: actor, Effective: actor})
 
 	staging, reaper, err := storage.OpenStages(ctx, filepath.Join(cfg.CacheDirectory, "stage"))
 	if err != nil {
-		return fmt.Errorf("upload staging: %w", err)
+		return logging.Diagnostic("upload staging").Wrap(err)
 	}
 	metrics := &app.FileMetrics{}
 	targets, err := storageTargets(ctx, store, staging, metrics)
@@ -125,16 +125,16 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 	}
 	cache, err := storage.NewCache(ctx, filepath.Join(cfg.CacheDirectory, "cache"), cfg.CacheBytes, app.FileCachePolicy{MaxResidence: cfg.CacheMaxResidence, ReconcileInterval: cfg.Shared.FileCache.ReconcileInterval}, store)
 	if err != nil {
-		return fmt.Errorf("file cache: %w", err)
+		return logging.Diagnostic("file cache").Wrap(err)
 	}
 	core, err := httpadapter.NewFileCoreClient(cfg.CoreInternalURL, cfg.CoreTimeout)
 	if err != nil {
-		return err
+		return logging.Diagnostic("core client").Wrap(err)
 	}
 	defer core.Close()
 	verdicts, err := fileverdict.NewCoreVerdictClient(core)
 	if err != nil {
-		return err
+		return logging.Diagnostic("core client").Wrap(err)
 	}
 	download := &app.FileDownloadService{Verdicts: verdicts, Repository: store, Cache: cache, Targets: targets, System: actor, Metrics: metrics}
 	upload, err := uploads(ctx, cfg, store, staging, targets, registry.FileProcessing, logger)
@@ -159,7 +159,7 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 		logger.Error("file MIME repair ended before the scan completed", zap.Error(err))
 	}
 	if err := reapStages(ctx, reaper, registry.FileStagingGrace, registry.FileProcessing.StageCleanup, cfg.Shared.FileCache.ReconcileInterval, logger); err != nil {
-		return err
+		return logging.Diagnostic("stage cleanup").Wrap(err)
 	}
 	go reconcileCache(ctx, actor, cache, cfg.Shared.FileCache.ReconcileInterval, logger)
 	replication := app.NewFileReplicationService(store, staging, targets, logger)
@@ -209,7 +209,7 @@ func runFileMode(ctx context.Context, logger *zap.Logger, sweepDims bool) (err e
 	signer, err := alkemio.Mount(cfg.Trust, &alkemio.Store{Context: app.WithActor(ctx, app.ActorContext{Requester: actor, Effective: actor}),
 		Rows: store, Stage: upload.ingest.StageTrustedFile}, slog.New(zapslog.NewHandler(logger.Core())))
 	if err != nil {
-		return err
+		return logging.Diagnostic("trust gateway").Wrap(err)
 	}
 	internal := chi.NewRouter()
 	serveChain(internal, logger, true)
@@ -241,9 +241,12 @@ func serveFileHTTP(ctx context.Context, cfg config.File, logger *zap.Logger, pub
 		},
 		Logger: logger, Thumbnails: thumbnails,
 	}); err != nil {
-		return err
+		return logging.Diagnostic("media routes").Wrap(err)
 	}
-	return serveAll(ctx, logger, newHTTPServer(fmt.Sprintf(":%d", cfg.Port), public), newHTTPServer(cfg.InternalAddress, internal))
+	if err := serveAll(ctx, logger, newHTTPServer(fmt.Sprintf(":%d", cfg.Port), public), newHTTPServer(cfg.InternalAddress, internal)); err != nil {
+		return logging.Diagnostic("listeners").Wrap(err)
+	}
+	return nil
 }
 
 // uploads composes the browser upload: core's upload token verified locally, bytes staged on the cache volume, images
@@ -252,7 +255,7 @@ func serveFileHTTP(ctx context.Context, cfg config.File, logger *zap.Logger, pub
 func uploads(ctx context.Context, cfg config.File, store *postgres.Store, staging *storage.Local, targets map[string]app.BlobStorage, processing app.FileProcessing, logger *zap.Logger) (*uploadHandler, error) {
 	verifier, err := httpadapter.NewUploadTokenVerifier(cfg.UploadPublicKeys)
 	if err != nil {
-		return nil, err
+		return nil, logging.Diagnostic("upload token verifier").Wrap(err)
 	}
 	processor, err := imaging.New(ctx, logger, cfg.Imaging)
 	var images app.ImageProcessor
@@ -260,7 +263,7 @@ func uploads(ctx context.Context, cfg config.File, store *postgres.Store, stagin
 	case errors.Is(err, app.ErrImagingUnavailable):
 		logger.Warn("file imaging unavailable: uploaded images are stored as received")
 	case err != nil:
-		return nil, err
+		return nil, logging.Diagnostic("image processing").Wrap(err)
 	default:
 		images = processor
 	}
@@ -277,11 +280,11 @@ type targetLister interface {
 func storageTargets(ctx context.Context, store targetLister, staging *storage.Local, metrics *app.FileMetrics) (map[string]app.BlobStorage, error) {
 	rows, err := store.FileStorageTargets(ctx)
 	if err != nil {
-		return nil, err
+		return nil, logging.Diagnostic("storage targets").Wrap(err)
 	}
 	credentials, err := config.LoadFileStorageCredentials()
 	if err != nil {
-		return nil, err
+		return nil, logging.Diagnostic("storage credentials").Wrap(err)
 	}
 	targets := make(map[string]app.BlobStorage, len(rows))
 	for _, target := range rows {
@@ -290,12 +293,12 @@ func storageTargets(ctx context.Context, store targetLister, staging *storage.Lo
 			err = adapter.WriteProbe(ctx)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("storage target %s: %w", target.Name, err)
+			return nil, logging.Diagnostic("storage target " + target.Name).Wrap(err)
 		}
 		targets[target.Name] = observedStorage{probedStorage: adapter, metrics: metrics}
 	}
 	if len(targets) == 0 {
-		return nil, errors.New("no enabled storage target")
+		return nil, logging.Diagnostic("no enabled storage target")
 	}
 	return targets, nil
 }
@@ -310,29 +313,29 @@ var targetKinds = map[string]targetKind{"fs": openFilesystemTarget, "s3": openS3
 func openTarget(ctx context.Context, target app.FileStorageTarget, credentials map[string]config.FileStorageCredential, staging *storage.Local) (probedStorage, error) {
 	open, ok := targetKinds[target.Kind]
 	if !ok {
-		return nil, fmt.Errorf("storage target %s has unknown kind %s (want fs|s3)", target.Name, target.Kind)
+		return nil, logging.Diagnostic("storage target " + target.Name + " has an unknown kind (want fs|s3)")
 	}
 	return open(ctx, target, credentials, staging)
 }
 
 func openFilesystemTarget(ctx context.Context, target app.FileStorageTarget, _ map[string]config.FileStorageCredential, _ *storage.Local) (probedStorage, error) {
 	if !filepath.IsAbs(target.Endpoint) {
-		return nil, fmt.Errorf("storage target %s (fs) needs an absolute filesystem endpoint", target.Name)
+		return nil, logging.Diagnostic("storage target " + target.Name + " (fs) needs an absolute filesystem endpoint")
 	}
 	return storage.OpenLocal(ctx, target.Endpoint)
 }
 
 func openS3Target(ctx context.Context, target app.FileStorageTarget, credentials map[string]config.FileStorageCredential, staging *storage.Local) (probedStorage, error) {
 	if target.Endpoint == "" || target.Bucket == "" {
-		return nil, fmt.Errorf("storage target %s (s3) requires endpoint and bucket", target.Name)
+		return nil, logging.Diagnostic("storage target " + target.Name + " (s3) requires endpoint and bucket")
 	}
 	credential, ok := credentials[target.Name]
 	if !ok {
-		return nil, fmt.Errorf("storage target %s (s3) missing FILE_STORAGE_CREDENTIALS entry", target.Name)
+		return nil, logging.Diagnostic("storage target " + target.Name + " (s3) missing FILE_STORAGE_CREDENTIALS entry")
 	}
 	// static credentials sign every request; an empty key or region fails every put, so it fails start-up instead
 	if credential.AccessKey == "" || credential.SecretKey == "" || credential.Region == "" {
-		return nil, fmt.Errorf("storage target %s (s3) credentials require access_key, secret_key and region", target.Name)
+		return nil, logging.Diagnostic("storage target " + target.Name + " (s3) credentials require access_key, secret_key and region")
 	}
 	return storage.NewS3(ctx, target.Endpoint, target.Bucket, credential, staging)
 }
