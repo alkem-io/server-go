@@ -384,7 +384,7 @@ func TestTemplatePostEditorAuthorsWithoutContributingOverHTTP(t *testing.T) {
 	require.Empty(t, f.call(t, f.admin, vote, map[string]any{"id": poll, "options": []uuid.UUID{liveOption}}, new(any)))
 	require.Empty(t, f.call(t, f.admin, react, map[string]any{"id": poll, "emoji": "heart"}, new(any)))
 
-	// A live ballot's owner who keeps READ but holds no CONTRIBUTE withdraws it, as a reaction is withdrawn, but casts none.
+	// A live ballot's owner who keeps READ but holds no CONTRIBUTE neither casts nor withdraws a ballot.
 	_, err = f.pool.Exec(ctx, `WITH reader AS (INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'spaces-reader'))
  INSERT INTO label(entity_id,value_id,actor_id) VALUES($2,$3,$1)`, f.outsider, poll, liveOption)
 	require.NoError(t, err)
@@ -393,8 +393,8 @@ func TestTemplatePostEditorAuthorsWithoutContributingOverHTTP(t *testing.T) {
 	require.Contains(t, reader.Post.Can.Privileges, "READ")
 	require.NotContains(t, reader.Post.Can.Privileges, "CONTRIBUTE")
 	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, vote, map[string]any{"id": poll, "options": []uuid.UUID{liveOption}}, new(any)))
-	require.Empty(t, f.call(t, f.outsider, vote, map[string]any{"id": poll, "options": []uuid.UUID{}}, new(any)))
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, vote, map[string]any{"id": poll, "options": []uuid.UUID{}}, new(any)))
 	var ballots int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM label WHERE entity_id=$1 AND actor_id=$2`, poll, f.outsider).Scan(&ballots))
-	require.Zero(t, ballots, "the withdrawn ballot")
+	require.EqualValues(t, 1, ballots, "the ballot stays")
 }

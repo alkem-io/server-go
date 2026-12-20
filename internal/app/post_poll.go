@@ -92,11 +92,11 @@ func (s *PostService) Vote(ctx context.Context, id uuid.UUID, ids []uuid.UUID) e
 	if _, duplicate := firstDuplicate(ids); duplicate {
 		return domain.ErrInvalid
 	}
-	notice, privilege := "", "READ" // withdrawing one's own ballot asks READ, as a reaction's withdrawal does
+	notice := ""
 	if len(ids) != 0 {
-		notice, privilege = "post.poll_voted.v1", "CONTRIBUTE"
+		notice = "post.poll_voted.v1"
 	}
-	return s.pollTransaction(ctx, id, privilege, notice, func(ctx context.Context, r StageWriteRepository, _ uuid.UUID,
+	return s.pollTransaction(ctx, id, "CONTRIBUTE", notice, func(ctx context.Context, r StageWriteRepository, _ uuid.UUID,
 		options []ChoiceWriteValue, p pollWriteSettings, _ map[string]any) (pollWriteChange, error) {
 		if p.Status != "open" || p.Deadline != nil && !time.Now().Before(*p.Deadline) {
 			return pollWriteChange{}, domain.ErrInvalid
