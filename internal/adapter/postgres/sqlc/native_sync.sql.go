@@ -26,7 +26,7 @@ func (q *Queries) NativeMatrixPreferenceBinding(ctx context.Context, name string
 const NativeMatrixPreferences = `-- name: NativeMatrixPreferences :many
 WITH kinds AS MATERIALIZED (
   SELECT t.id,t.name FROM attribute_type t WHERE t.namespace='native' AND t.kind='actor_state'
-  AND (($1::boolean AND t.name IN ('breadcrumbs','recent_emoji','web_settings','chat_presence','device_notifications'))
+  AND (($1::boolean AND t.name IN ('breadcrumbs','recent_emoji','web_settings','chat_presence','chat_folders','device_notifications'))
     OR (($2::boolean OR cardinality($3::uuid[])>0) AND t.name='room_tags'))
 ), keys AS (
   SELECT k.id,k.name,CASE WHEN k.name='device_notifications' THEN $4::text ELSE '' END AS state_key,NULL::uuid AS room

@@ -103,7 +103,7 @@ func callRaw(t *testing.T, h http.Handler, target string) *httptest.ResponseReco
 func TestClassicSyncDeliversPushRulesOnceToAnExistingCursor(t *testing.T) {
 	_, sess := platformEntryContext()
 	reader := &fakeClassic{page: app.ConversationSyncPage{
-		Next: app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: "8:8:"}, Preferences: showOnline(true),
+		Next: app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: "8:8:"}, Preferences: chatFolders(showOnline(true)),
 	}}
 	_, router := syncServer(t, reader, sess)
 	sync := func(since string) (string, string) {
@@ -120,6 +120,7 @@ func TestClassicSyncDeliversPushRulesOnceToAnExistingCursor(t *testing.T) {
 
 	since, before := sync("")
 	require.Contains(t, before, `"type":"io.alkemio.chat.presence"`)
+	require.Contains(t, before, `"type":"io.alkemio.chat_folders"`)
 	require.NotContains(t, before, pushRulesType)
 	reader.page.MutedRooms = []uuid.UUID{} // Push rules are available after the server upgrades.
 	next, first := sync(since)
