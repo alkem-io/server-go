@@ -51,50 +51,37 @@ func (q *Queries) GetNativeWorldReadable(ctx context.Context, ids []uuid.UUID) (
 }
 
 const NativeProjectedNodes = `-- name: NativeProjectedNodes :many
-WITH RECURSIVE excluded AS MATERIALIZED (
- SELECT e.id FROM entity e
- CROSS JOIN LATERAL (SELECT kind FROM room WHERE id=e.id AND kind IN ('updates','comments') OFFSET 0) r
- CROSS JOIN LATERAL (SELECT id,parent_id FROM entity WHERE id=e.parent_id OFFSET 0) owner
- LEFT JOIN post p ON p.id=owner.id
- LEFT JOIN LATERAL (SELECT entity_type FROM entity WHERE id=owner.parent_id OFFSET 0) container ON true
- WHERE cardinality($1::text[])>0 AND e.entity_type='room'
- AND (CASE WHEN r.kind='updates' THEN 'updates'
-           WHEN p.content_kind='event' THEN 'calendar_event'
-           WHEN container.entity_type='forum_category' THEN 'discussion_forum'
-           WHEN container.entity_type='post' THEN 'post'
-           ELSE 'callout' END)=ANY($1::text[])
-), root AS MATERIALIZED (
+WITH RECURSIVE root AS MATERIALIZED (
  SELECT e.id
  FROM entity e LEFT JOIN LATERAL (SELECT r.id FROM room r WHERE r.id=e.id OFFSET 0) r ON true
- WHERE e.id=$2::uuid AND NOT EXISTS(SELECT FROM excluded x WHERE x.id=e.id)
- AND (r.id IS NOT NULL OR e.entity_type=ANY($3::public.authz_entity_type[]))
+ WHERE e.id=$1::uuid
+ AND (r.id IS NOT NULL OR e.entity_type=ANY($2::public.authz_entity_type[]))
  AND EXISTS(SELECT FROM public.authz_evaluate(ARRAY[ROW(e.id,'READ')::public.authz_demand],false) v WHERE v.allowed)
 ), conversation_scope AS (
- -- Native web asks for its joined conversations plus explicitly open rooms. Take the same live credential
+ -- Matrix sync asks for the reader's joined conversations plus the rooms it names. Take the same live credential
  -- used by the Joined test below, then authorize all candidates through the ordinary projection.
  SELECT r.id
  FROM credential c JOIN room r ON r.id=c.resource_id AND r.kind IN ('direct','group')
  JOIN entity e ON e.id=r.id
  JOIN entity umbrella ON umbrella.id=e.parent_id AND umbrella.entity_type='messaging' AND umbrella.parent_id=platform_id()
- WHERE $2::uuid IS NULL AND $4::uuid[] IS NOT NULL
+ WHERE $1::uuid IS NULL AND $3::uuid[] IS NOT NULL
  AND c.actor_id=bound_actor() AND c.role::text IN ('member','admin') AND (c.expires_at IS NULL OR c.expires_at>now())
  UNION
- SELECT id FROM unnest($4::uuid[]) requested(id)
- WHERE $2::uuid IS NULL
+ SELECT id FROM unnest($3::uuid[]) requested(id)
+ WHERE $1::uuid IS NULL
 ), source AS (
  SELECT d.id,d.entity_type FROM root CROSS JOIN LATERAL entity_subtree(root.id) d(id,entity_type,depth)
- WHERE $5::uuid[] IS NULL OR d.id=ANY($5::uuid[])
- UNION ALL SELECT e.id,e.entity_type FROM entity e WHERE $2::uuid IS NULL
- AND $4::uuid[] IS NULL AND e.id=ANY($5::uuid[])
- UNION ALL SELECT e.id,e.entity_type FROM entity e WHERE $2::uuid IS NULL
- AND $4::uuid[] IS NULL AND $5::uuid[] IS NULL
- AND (e.entity_type='room' OR e.entity_type=ANY($3::public.authz_entity_type[]))
+ WHERE $4::uuid[] IS NULL OR d.id=ANY($4::uuid[])
+ UNION ALL SELECT e.id,e.entity_type FROM entity e WHERE $1::uuid IS NULL
+ AND $3::uuid[] IS NULL AND e.id=ANY($4::uuid[])
+ UNION ALL SELECT e.id,e.entity_type FROM entity e WHERE $1::uuid IS NULL
+ AND $3::uuid[] IS NULL AND $4::uuid[] IS NULL
+ AND (e.entity_type='room' OR e.entity_type=ANY($2::public.authz_entity_type[]))
  UNION ALL SELECT e.id,e.entity_type FROM conversation_scope s
  CROSS JOIN LATERAL (SELECT e.id,e.entity_type FROM entity e WHERE e.id=s.id OFFSET 0) e
 ), targets AS MATERIALIZED (
  SELECT s.id FROM source s LEFT JOIN LATERAL (SELECT r.id FROM room r WHERE r.id=s.id OFFSET 0) r ON true
- WHERE (r.id IS NOT NULL OR s.entity_type=ANY($3::public.authz_entity_type[]))
- AND NOT EXISTS(SELECT FROM excluded x WHERE x.id=s.id)
+ WHERE (r.id IS NOT NULL OR s.entity_type=ANY($2::public.authz_entity_type[]))
 ), path(target,id,entity_type,parent_id,created_at,depth) AS (
  SELECT t.id,e.id,e.entity_type,e.parent_id,e.created_at,0 FROM targets t
  CROSS JOIN LATERAL (SELECT e.id, e.entity_type, e.parent_id, e.handle, e.authoring_scope_id, e.created_by, e.created_at, e.updated_at FROM entity e WHERE e.id=t.id OFFSET 0) e
@@ -103,14 +90,14 @@ WITH RECURSIVE excluded AS MATERIALIZED (
  CROSS JOIN LATERAL (SELECT e.id, e.entity_type, e.parent_id, e.handle, e.authoring_scope_id, e.created_by, e.created_at, e.updated_at FROM entity e WHERE e.id=p.parent_id AND p.parent_id<>p.id OFFSET 0) e
 ), nodes AS MATERIALIZED (
  SELECT e.id,e.entity_type,e.parent_id,e.created_at,r.kind,
-  (e.entity_type=ANY($3::public.authz_entity_type[])) IS TRUE AS is_space
+  (e.entity_type=ANY($2::public.authz_entity_type[])) IS TRUE AS is_space
  FROM (SELECT DISTINCT p.id,p.entity_type,p.parent_id,p.created_at FROM path p) e
  LEFT JOIN LATERAL (SELECT r.id,r.kind FROM room r WHERE r.id=e.id OFFSET 0) r ON true
- WHERE r.id IS NOT NULL OR e.entity_type=ANY($3::public.authz_entity_type[])
+ WHERE r.id IS NOT NULL OR e.entity_type=ANY($2::public.authz_entity_type[])
 ), fields AS MATERIALIZED (
  SELECT n.id,f.field,f.privilege::public.authz_privilege AS privilege
- FROM nodes n JOIN ROWS FROM(unnest($6::public.authz_entity_type[]),
-  unnest($7::text[]),unnest($8::text[]))
+ FROM nodes n JOIN ROWS FROM(unnest($5::public.authz_entity_type[]),
+  unnest($6::text[]),unnest($7::text[]))
  AS f(entity_type,field,privilege) USING(entity_type)
  WHERE f.field IN ('displayName','tagline','avatar')
 ), demands AS (
@@ -125,7 +112,7 @@ WITH RECURSIVE excluded AS MATERIALIZED (
  WHERE v.allowed
 ), readable AS MATERIALIZED (
  SELECT n.id, n.entity_type, n.parent_id, n.created_at, n.kind, n.is_space,
-  NOT $9::boolean AND (n.kind IS NULL OR n.kind NOT IN ('direct','group') OR EXISTS (
+  NOT $8::boolean AND (n.kind IS NULL OR n.kind NOT IN ('direct','group') OR EXISTS (
    SELECT FROM credential c WHERE c.resource_id=n.id AND c.actor_id=bound_actor() AND c.role::text IN ('member','admin')
    AND (c.expires_at IS NULL OR c.expires_at>now()))) AS joined
  FROM nodes n JOIN verdict v ON v.target=n.id AND v.privilege='READ'
@@ -165,15 +152,14 @@ ORDER BY n.id
 `
 
 type NativeProjectedNodesParams struct {
-	ExcludedContentCategories []string
-	RootID                    *uuid.UUID
-	SpaceTypes                []AuthzEntityType
-	ConversationRooms         []uuid.UUID
-	NodeIds                   []uuid.UUID
-	FieldTypes                []AuthzEntityType
-	SpaceFields               []string
-	SpaceFieldPrivileges      []string
-	Anonymous                 bool
+	RootID               *uuid.UUID
+	SpaceTypes           []AuthzEntityType
+	ConversationRooms    []uuid.UUID
+	NodeIds              []uuid.UUID
+	FieldTypes           []AuthzEntityType
+	SpaceFields          []string
+	SpaceFieldPrivileges []string
+	Anonymous            bool
 }
 
 type NativeProjectedNodesRow struct {
@@ -194,7 +180,6 @@ type NativeProjectedNodesRow struct {
 // Admit an explicit root before descending. An exact-ID read still evaluates its projected ancestors.
 func (q *Queries) NativeProjectedNodes(ctx context.Context, arg NativeProjectedNodesParams) ([]NativeProjectedNodesRow, error) {
 	rows, err := q.db.Query(ctx, NativeProjectedNodes,
-		arg.ExcludedContentCategories,
 		arg.RootID,
 		arg.SpaceTypes,
 		arg.ConversationRooms,

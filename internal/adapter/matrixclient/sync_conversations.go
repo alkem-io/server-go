@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"time"
@@ -33,7 +34,7 @@ type conversationRoutes struct {
 const (
 	tokenConversationSnapshot   = "snapshot"
 	conversationAccountDataPath = "/v3/user/{userId}/account_data/{type}"
-	platformSyncRoomsParam      = "io.alkemio.rooms"
+	syncRoomsParam              = "io.alkemio.rooms"
 )
 
 type conversationCursor struct {
@@ -110,13 +111,15 @@ func (s *SyncRoutes) ConversationPeekRoutes(reader ConversationReader) func(chi.
 	}
 }
 
-func (c *conversationRoutes) platformSyncRooms(sess Session, requested []string) ([]uuid.UUID, string, error) {
-	if sess.Authority != app.MessageAuthorityPlatformSession {
-		return nil, "", nil
-	}
+// syncRoomScope is every session's sync room set: the reader's direct and group chats plus the named rooms, sorted
+// and deduplicated, with the hash a position keeps so a changed set restarts the sync. Nothing named means chats only.
+func syncRoomScope(ids MatrixIDs, requested []string) ([]uuid.UUID, string, error) {
 	rooms := make([]uuid.UUID, 0, len(requested))
 	for _, raw := range requested {
-		id, err := c.IDs.ParseRoom(raw)
+		if raw == "" {
+			continue
+		}
+		id, err := ids.ParseRoom(raw)
 		if err != nil {
 			return nil, "", InvalidParam("room ID")
 		}
@@ -147,7 +150,7 @@ func (c *conversationRoutes) sync(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	rooms, roomScope, err := c.platformSyncRooms(sess, query[platformSyncRoomsParam])
+	rooms, roomScope, err := syncRoomScope(c.IDs, query[syncRoomsParam])
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -167,14 +170,10 @@ func (c *conversationRoutes) sync(w http.ResponseWriter, r *http.Request) {
 		c.fail(w, "read Matrix delivery state", err)
 		return
 	}
-	var wait time.Duration
-	if raw := query.Get("timeout"); raw != "" {
-		ms, err := strconv.ParseInt(raw, 10, 32)
-		if err != nil || ms < 0 {
-			WriteError(w, InvalidParam("timeout"))
-			return
-		}
-		wait = min(time.Duration(ms)*time.Millisecond, c.MaxTimeout)
+	wait, err := c.syncWait(query)
+	if err != nil {
+		WriteError(w, err)
+		return
 	}
 	page, err := c.poll(r.Context(), req, sess, wait, delivery, position)
 	if err != nil {
@@ -187,19 +186,26 @@ func (c *conversationRoutes) sync(w http.ResponseWriter, r *http.Request) {
 	c.writeSync(w, r, sess, page, roomScope, reset, delivery, position)
 }
 
-// joinedRooms answers the rooms a full sync shows as joined: it reads them through the sync's own room read and room
-// scope, asking for no timeline, markers or other room data.
+// syncWait is the long poll the request's timeout asks for, capped by the configured maximum.
+func (s *SyncRoutes) syncWait(query url.Values) (time.Duration, error) {
+	raw := query.Get("timeout")
+	if raw == "" {
+		return 0, nil
+	}
+	ms, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || ms < 0 {
+		return 0, InvalidParam("timeout")
+	}
+	return min(time.Duration(ms)*time.Millisecond, s.MaxTimeout), nil
+}
+
+// joinedRooms answers the rooms a full sync naming no rooms shows as joined, the reader's chats: it reads them through the
+// sync's own room read and room scope, asking for no timeline, markers or other room data.
 func (c *conversationRoutes) joinedRooms(w http.ResponseWriter, r *http.Request) {
-	sess, ok := c.session(w, r)
-	if !ok {
+	if _, ok := c.session(w, r); !ok {
 		return
 	}
-	scope, _, err := c.platformSyncRooms(sess, nil)
-	if err != nil {
-		WriteError(w, err)
-		return
-	}
-	page, err := c.reader.ReadConversationSync(r.Context(), app.ConversationSyncRead{OmitPosition: true, ConversationRooms: scope})
+	page, err := c.reader.ReadConversationSync(r.Context(), app.ConversationSyncRead{OmitPosition: true, ConversationRooms: []uuid.UUID{}})
 	if err != nil {
 		c.fail(w, "read joined rooms", err)
 		return
@@ -421,7 +427,7 @@ func (c *conversationRoutes) getConversationAccountData(w http.ResponseWriter, r
 	}
 	typ := PathParam(r, "type")
 	if typ == directAccountDataType {
-		page, err := c.reader.ReadConversationSync(ctx, app.ConversationSyncRead{})
+		page, err := c.reader.ReadConversationSync(ctx, app.ConversationSyncRead{ConversationRooms: []uuid.UUID{}})
 		if err != nil {
 			c.fail(w, "read direct account data", err)
 			return

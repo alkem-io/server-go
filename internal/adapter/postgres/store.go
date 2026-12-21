@@ -42,8 +42,6 @@ type Store struct {
 	nativeRosterHolders NativeRosterHolders
 	matrixCalls         bool
 	live                app.LiveEvents
-
-	excludedMatrixContentCategories []string
 }
 
 func NewStore(source *pgscope.Source, deployment config.CorePolicy) *Store {

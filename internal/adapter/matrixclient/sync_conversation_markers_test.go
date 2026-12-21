@@ -44,7 +44,7 @@ func TestClassicMarkerOnlySyncReturnsBothReceiptCategories(t *testing.T) {
 	tokens, err := NewSyncTokens(make([]byte, 32))
 	require.NoError(t, err)
 	before := app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: "8:8:"}
-	_, scope, err := (&conversationRoutes{}).platformSyncRooms(sess, nil)
+	_, scope, err := syncRoomScope(ids, nil)
 	require.NoError(t, err)
 	since, err := tokens.seal(tokenConversationSnapshot, conversationCursor{ConversationSnapshot: before, RoomScope: scope})
 	require.NoError(t, err)

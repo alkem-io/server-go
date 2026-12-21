@@ -88,52 +88,6 @@ func TestMatrixSyncDurationsMustParse(t *testing.T) {
 	}
 }
 
-func TestMatrixRoomExclusionsOnlyAcceptContentCategories(t *testing.T) {
-	t.Setenv("MATRIX_MAX_REQUEST_BYTES", "1048576")
-	t.Setenv("MATRIX_SERVER_NAME", "matrix.example.test")
-	t.Setenv("MATRIX_HOMESERVER_URL", "https://matrix.example.test")
-	const setting = "MATRIX_EXCLUDED_CONTENT_ROOM_CATEGORIES"
-	t.Setenv(setting, "")
-	require.NoError(t, os.Unsetenv(setting))
-	m, err := loadMatrix(&Inputs{})
-	require.NoError(t, err)
-	require.Equal(t, []string{"post", "callout"}, m.ExcludedContentCategories)
-
-	path := filepath.Join(t.TempDir(), "alkemio.yml")
-	t.Setenv("ALKEMIO_CONFIG_PATH", path)
-	for _, tc := range []struct {
-		list string
-		want []string
-	}{
-		{"[post, callout]", []string{"post", "callout"}},
-		{"[updates]", []string{"updates"}},
-		{"[]", nil},
-	} {
-		require.NoError(t, os.WriteFile(path, []byte("core: {matrix_excluded_content_room_categories: "+tc.list+"}\n"), 0o600))
-		inputs, err := OpenInputs("core")
-		require.NoError(t, err)
-		m, err := loadMatrix(inputs)
-		require.NoError(t, err)
-		require.Equal(t, tc.want, m.ExcludedContentCategories)
-	}
-
-	t.Setenv(setting, "")
-	m, err = loadMatrix(&Inputs{})
-	require.NoError(t, err)
-	require.Empty(t, m.ExcludedContentCategories)
-
-	t.Setenv(setting, "post, callout, calendar_event, discussion_forum, updates")
-	m, err = loadMatrix(&Inputs{})
-	require.NoError(t, err)
-	require.Equal(t, []string{"post", "callout", "calendar_event", "discussion_forum", "updates"}, m.ExcludedContentCategories)
-
-	for _, invalid := range []string{"conversation", "conversations", "direct", "group", "comments", "unknown", "updates,"} {
-		t.Setenv(setting, invalid)
-		_, err := loadMatrix(&Inputs{})
-		require.ErrorContains(t, err, setting)
-	}
-}
-
 func TestMatrixCallingConfigurationRequiresAUsableEndpoint(t *testing.T) {
 	matrixEnvironment(t)
 	t.Setenv("MATRIX_LIVEKIT_SERVICE_URL", "")

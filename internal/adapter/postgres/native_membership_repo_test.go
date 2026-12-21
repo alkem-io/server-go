@@ -234,10 +234,11 @@ func TestNativePublicForumRosterFollowsLiveParticipationAndCurrentRead(t *testin
 		}
 	}
 	var memberSync, outsiderSync classicSync
-	getAs(member, "/v3/sync", http.StatusOK, &memberSync)
+	named := "/v3/sync?" + url.Values{"io.alkemio.rooms": {ids.Room(space), ids.Room(updates), ids.Room(room)}}.Encode()
+	getAs(member, named, http.StatusOK, &memberSync)
 	require.Contains(t, memberSync.Rooms.Join, ids.Room(space))
 	require.Contains(t, memberSync.Rooms.Join, ids.Room(updates))
-	get("/v3/sync", http.StatusOK, &outsiderSync)
+	get(named, http.StatusOK, &outsiderSync)
 	require.Contains(t, outsiderSync.Rooms.Join, ids.Room(room))
 	require.NotContains(t, outsiderSync.Rooms.Join, ids.Room(space))
 	require.NotContains(t, outsiderSync.Rooms.Join, ids.Room(updates))

@@ -104,7 +104,7 @@ func TestRulesMaintenance0006(t *testing.T) {
 	reads := func(who, space string, readable bool) {
 		t.Helper()
 		room, text := ids.Room(rooms[space]), "fixture text "+space
-		_, sync := matrix(who, "/v3/sync?timeout=0")
+		_, sync := matrix(who, "/v3/sync?timeout=0&io.alkemio.rooms="+url.QueryEscape(room))
 		require.Equal(t, readable, strings.Contains(sync, room), "%s sync lists %s", who, space)
 		require.Equal(t, readable, strings.Contains(sync, text), "%s sync carries %s text", who, space)
 		path := "/v3/rooms/" + url.PathEscape(room)

@@ -1,12 +1,13 @@
 package matrixclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -50,6 +51,7 @@ type slidingRequest struct {
 	Lists             map[string]slidingList       `json:"lists"`
 	RoomSubscriptions map[string]slidingRoomConfig `json:"room_subscriptions"`
 	Extensions        map[string]slidingExtension  `json:"extensions"`
+	Rooms             []string                     `json:"io.alkemio.rooms"`
 }
 
 type slidingRoutes struct {
@@ -122,6 +124,11 @@ func (r slidingRequest) request(ids MatrixIDs) (*slidingSelection, error) {
 		}
 		request.lists[name] = entry
 	}
+	named, scope, err := syncRoomScope(ids, r.Rooms)
+	if err != nil {
+		return nil, err
+	}
+	request.named, request.roomScope = named, scope
 	for wire, cfg := range r.RoomSubscriptions {
 		if err := cfg.validate(); err != nil {
 			return nil, err
@@ -152,6 +159,8 @@ type slidingSelection struct {
 	request               slidingRequest
 	lists                 map[string]app.SyncListRequest
 	subscriptions         map[uuid.UUID]slidingRoomConfig
+	named                 []uuid.UUID // sorted; with the subscriptions, the rooms added to the reader's chats
+	roomScope             string      // the named rooms' hash the position keeps
 	eligible              map[uuid.UUID]bool
 	eligibleConversations []app.ConversationSyncRoom
 	selected              map[uuid.UUID]slidingRoomConfig
@@ -164,7 +173,13 @@ func (s *slidingSelection) choose(rooms []app.ConversationSyncRoom, delivery *sy
 	list := make([]app.SyncListRoom, 0, len(rooms))
 	for _, room := range rooms {
 		s.eligible[room.ID] = true
-		list = append(list, app.SyncListRoom{ID: room.ID, Activity: room.Activity, Space: room.State.IsSpace, DM: room.DirectPeer != uuid.Nil, Tags: room.Tags})
+		// A room read only because this connection holds it stays deliverable but out of the lists.
+		_, held := delivery.old[room.ID]
+		_, subscribed := s.subscriptions[room.ID]
+		_, named := slices.BinarySearchFunc(s.named, room.ID, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+		if !held || room.IsConversation || subscribed || named {
+			list = append(list, app.SyncListRoom{ID: room.ID, Activity: room.Activity, Space: room.State.IsSpace, DM: room.DirectPeer != uuid.Nil, Tags: room.Tags})
+		}
 	}
 	s.windows = app.SyncListWindows(list, s.lists)
 	s.selected = make(map[uuid.UUID]slidingRoomConfig)
@@ -211,23 +226,26 @@ func (s *slidingRoutes) read(ctx context.Context, r *http.Request, sess Session,
 	if token != "" && (s.Tokens.open(token, slidingPosition, &cursor) != nil || cursor.Snapshot == "" || cursor.Delivery == uuid.Nil) {
 		return nil, unknownSlidingPosition()
 	}
-	var wait time.Duration
-	if raw := query.Get("timeout"); raw != "" {
-		ms, err := strconv.ParseInt(raw, 10, 32)
-		if err != nil || ms < 0 {
-			return nil, InvalidParam("timeout")
-		}
-		wait = min(time.Duration(ms)*time.Millisecond, s.MaxTimeout)
+	if cursor.RoomScope != selection.roomScope {
+		cursor, token = conversationCursor{}, "" // a changed room set restarts the connection, as classic does
+	}
+	wait, err := s.syncWait(query)
+	if err != nil {
+		return nil, err
 	}
 	delivery, err := startSyncDelivery(ctx, s.Deliveries, cursor, sess.DeviceID, slidingPosition, selection.request.ConnID)
 	if err != nil {
 		return nil, err
 	}
 	delivery.presence = mode
+	// The read also covers the rooms this connection already holds, so a dropped subscription is not taken for lost access.
+	rooms := append(make([]uuid.UUID, 0, len(selection.named)+len(selection.subscriptions)+len(delivery.old)), selection.named...)
+	rooms = slices.AppendSeq(slices.AppendSeq(rooms, maps.Keys(selection.subscriptions)), maps.Keys(delivery.old))
 	req := app.ConversationSyncRead{
 		RoomTags: s.RoomTags != nil,
 		Roster:   true, Lazy: true, Markers: selection.request.Extensions["receipts"].Enabled || selection.request.Extensions["account_data"].Enabled,
 		Preferences: selection.request.Extensions["account_data"].Enabled, DeliveredMembers: delivery.deliveredMembers(s.IDs),
+		ConversationRooms: rooms,
 		SelectRooms: func(rooms []app.ConversationSyncRoom) map[uuid.UUID]app.ConversationSyncWindow {
 			return selection.choose(rooms, delivery)
 		},
@@ -316,7 +334,8 @@ func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.Conve
 		return nil, false, err
 	}
 	preferences := preferencesHash(page)
-	pos, err := delivery.seal(ctx, s.Tokens, slidingPosition, conversationCursor{ConversationSnapshot: page.Next, PreferencesHash: preferences})
+	pos, err := delivery.seal(ctx, s.Tokens, slidingPosition, conversationCursor{ConversationSnapshot: page.Next, RoomScope: selection.roomScope,
+		PreferencesHash: preferences})
 	if err != nil {
 		return nil, false, err
 	}
