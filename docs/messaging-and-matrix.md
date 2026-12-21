@@ -174,7 +174,7 @@ A `redaction` record points at its target. An insert trigger then strips the pay
 
 `text`, `media` and `replace` payloads may declare mentions: a list of actor UUIDs and a room-wide flag. The kinds of actor that can be mentioned are set by `matrix.mentionable_actor_kinds` in `alkemio.yml`. The GraphQL query `mentionCandidates(room, prefix, …)` returns the actors eligible to read a room, filtered by name prefix, for a client's autocomplete. For a space's comment room, the nearest private space in its ancestry further limits suggestions to its current members. Open space trees and rooms outside spaces use the room-read scope.
 
-Mentioning someone in a group chat notifies them at once under "You are mentioned", naming the chat, and their group-chat digest leaves that message out on each channel the mention reached. A member who muted the group chat gets no mention notices from it; a muted comment or update room still sends them.
+Mentioning someone in a group chat notifies them at once under "You are mentioned", naming the chat, and their group-chat digest leaves that message out on each channel the mention reached. A member who muted the group chat gets no mention notices from it; a muted comment or update room still sends them. Editing a message notifies the people its top-level `m.mentions` names, which Matrix clients fill with the newly mentioned only, under the same rules.
 
 ## Attachments
 
@@ -204,7 +204,7 @@ Pagination tokens are opaque envelopes signed with an HMAC key (`MATRIX_SYNC_TOK
 - **Admission.** Each candidate is read again from the database. It is returned only when its room is still one the caller may search, the message still exists unredacted, and the indexed text is that of its current revision. Events, context and sender profiles are rendered from the database; profiles are the senders' current ones.
 - **Answer.** `results`, `highlights`, an approximate `count`, and `next_batch` when more remain. The `next_batch` token is sealed and bound to the actor and the query.
 
-The index is kept current by the `search` consumer from `chat.message.changed.v1` (sent and removed messages) and `chat.message.text.changed.v1` (an edit, or the removal of one). When Elasticsearch is not configured, is unreachable, or the search alias does not yet point at the current index, the route answers `503` with `M_UNKNOWN`.
+The index is kept current by the `search` consumer from `chat.message.changed.v1` (sent and removed messages) and `chat.message.text.changed.v1` (an edit, or the removal of one); notifications also consume the edit event, for the `mention` purpose. When Elasticsearch is not configured, is unreachable, or the search alias does not yet point at the current index, the route answers `503` with `M_UNKNOWN`.
 
 ### Sync
 
