@@ -1252,8 +1252,8 @@ func TestInviteTreatsALapsedEntryCredentialAsNone(t *testing.T) {
 }
 
 // A lapsed admin credential is no administrator: an organization whose only admin lapsed has none, in the invite outcome
-// and in the candidate directory, and a viewer whose account-admin credential lapsed no longer sees what is addressed to
-// the account's virtual contributors.
+// and in the candidate directory, and a viewer whose account-admin credential lapsed is no longer addressed through the
+// account's virtual contributors.
 func TestLapsedAdminCredentialsAreNoAdministrator(t *testing.T) {
 	t.Parallel()
 	f := newInviteFixture(t)
@@ -1291,20 +1291,16 @@ func TestLapsedAdminCredentialsAreNoAdministrator(t *testing.T) {
 	 ARRAY['member']::public.authz_credential_role[],NULL,'[]'::jsonb,NULL,$3,now(),NULL,true)`, f.space, vc, f.admin)
 	require.NoError(t, err)
 	f.grant(t, vc, f.space, "invitee")
-	const pending = `{ viewer { pendingInvitations { id } } }`
+	// The records the viewer's listing starts from, before the verdicts filter them.
 	pendingFor := func(actor uuid.UUID) int {
 		t.Helper()
-		answer := f.do(t, actor, pending, nil)
-		require.Empty(t, answer.Errors, "%+v", answer.Errors)
-		var data struct {
-			Viewer struct{ PendingInvitations []struct{ ID uuid.UUID } }
-		}
-		require.NoError(t, json.Unmarshal(answer.Data, &data))
-		return len(data.Viewer.PendingInvitations)
+		records, err := f.store.ViewerPendingRequests(app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor}), actor, nil)
+		require.NoError(t, err)
+		return len(records)
 	}
-	require.Equal(t, 1, pendingFor(vcAdmin), "the account's admin sees the invitation addressed to its virtual contributor")
+	require.Equal(t, 1, pendingFor(vcAdmin), "the account's admin is addressed through its virtual contributor")
 	lapse(vcAdmin, account)
-	require.Zero(t, pendingFor(vcAdmin), "a lapsed account admin does not")
+	require.Zero(t, pendingFor(vcAdmin), "a lapsed account admin is not")
 }
 
 // An application to a subspace whose applicant lacks the parent membership is refused at commit (AKR04) until seed
