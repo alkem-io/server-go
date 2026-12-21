@@ -398,6 +398,7 @@ File container (`internal/config/file.go` and neighbours):
 | `MAX_UPLOAD_SIZE` | 32 MiB | Body limit of internal uploads. |
 | `IMAGE_PIXEL_BUDGET` | 100,000,000 | Largest decoded image. |
 | `WOPI_COLLABORA_URL`, `WOPI_BASE_URL`, `WOPI_TOKEN_SECRET` | unset | Enable and configure WOPI. |
+| `NATS_URL` | unset | Broker of the access changes that revoke Office tokens; required when `WOPI_COLLABORA_URL` is set. |
 | `COLLAB_INTERNAL_URL` | unset | Collaboration service's private origin, for whiteboard and memo PDFs. |
 | `TRUST_GATEWAY_*` | unset | Enable and configure the signer. |
 

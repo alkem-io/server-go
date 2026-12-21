@@ -60,6 +60,10 @@ func LoadFile() (File, error) {
 	if err != nil {
 		return File{}, err
 	}
+	natsURL, err := fileBroker(inputs, wopi)
+	if err != nil {
+		return File{}, err
+	}
 	imaging, err := loadFileImaging(inputs)
 	if err != nil {
 		return File{}, err
@@ -76,7 +80,16 @@ func LoadFile() (File, error) {
 		return File{}, logging.Diagnostic("file.cache.max_residence must be a positive duration")
 	}
 	return File{Logging: inputs.Logging(), Imaging: imaging, CacheMaxResidence: cache.MaxResidence, Shared: inputs.Shared, FileServe: serve, InternalAddress: inputs.String("FILE_INTERNAL_ADDRESS", ":8443"), UploadPublicKeys: keys, UploadStallTimeout: stall, InternalUploadLimit: internalUploadLimit,
-		ReplicaInterval: replicaInterval, WOPI: wopi, NATSURL: inputs.String("NATS_URL", "nats://localhost:4222"), Trust: loadTrust(inputs), CollabInternalURL: collab, PublicFileOrigin: publicOrigin}, inputs.Err()
+		ReplicaInterval: replicaInterval, WOPI: wopi, NATSURL: natsURL, Trust: loadTrust(inputs), CollabInternalURL: collab, PublicFileOrigin: publicOrigin}, inputs.Err()
+}
+
+// fileBroker is the broker of the access changes that revoke Office tokens: with Office configured it has no default.
+func fileBroker(inputs *Inputs, wopi WOPI) (string, error) {
+	url := inputs.Get("NATS_URL")
+	if wopi.CollaboraURL != "" && url == "" {
+		return "", logging.Diagnostic("NATS_URL is required when WOPI_COLLABORA_URL is set")
+	}
+	return url, nil
 }
 
 func loadFileCollaboration(inputs *Inputs, fallback string) (internal, public string, err error) {
