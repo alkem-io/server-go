@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
@@ -23,6 +25,7 @@ import (
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/testkit"
@@ -254,5 +257,45 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		}
 		require.Empty(t, digests(mentioned), "the only unread message reached the member as a mention")
 		require.Equal(t, map[string]string{"email": "", "push": "1 new message"}, digests(other))
+	})
+
+	// Last: it erases the shared author.
+	t.Run("erasing_the_author_suppresses_the_edit_mention_delivery", func(t *testing.T) {
+		mentioned, _ := convOtherActor(t, pool, "edit-erased-b", "Edit erased mentioned")
+		room := convRoom(t, pool, author, mentioned, false)
+		event := original(room, "edit-erased-original")
+		id := edit(room, event, "edit-erased-edit", "edited before erasure", []uuid.UUID{mentioned}, []uuid.UUID{mentioned})
+		require.Equal(t, mentionDeliveries(mentioned, pushed), deliveries(id))
+
+		require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role=replica`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO parked_actor(id,parked_from,mode,parked_at,parked_by)
+				VALUES($1,'user','scrub',now(),$2)`, author, workerActor); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `UPDATE entity SET entity_type='parked_actor',handle='erased-'||id::text WHERE id=$1`, author)
+			return err
+		}))
+		policy := app.NotificationDeliveryPolicy{Attempts: 5, MaxAgeSeconds: 86400}
+		for {
+			_, err := store.ClaimNotificationDelivery(ctx, policy)
+			if errors.Is(err, domain.ErrNotFound) {
+				break
+			}
+			require.NoError(t, err)
+		}
+		rows, err := pool.Query(ctx, `SELECT channel,state||' '||COALESCE(outcome,'') FROM notification_delivery WHERE outbox_id=$1`, id)
+		require.NoError(t, err)
+		defer rows.Close()
+		claimed := make(map[string]string)
+		for rows.Next() {
+			var channel, state string
+			require.NoError(t, rows.Scan(&channel, &state))
+			claimed[channel] = state
+		}
+		require.NoError(t, rows.Err())
+		require.Equal(t, map[string]string{"email": "suppressed source_or_actor_erased", "push": "suppressed source_or_actor_erased"}, claimed)
 	})
 }
