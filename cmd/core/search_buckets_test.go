@@ -235,7 +235,7 @@ func TestSearchBucketsOverHTTP(t *testing.T) {
 		for _, b := range buckets {
 			require.Empty(t, b.Hits, name)
 			require.Nil(t, b.Cursor, name)
-			require.Nil(t, b.Total, name)
+			require.Equal(t, new(0), b.Total, "counts as an empty scope: "+name)
 		}
 	}
 
