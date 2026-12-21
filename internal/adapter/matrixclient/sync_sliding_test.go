@@ -52,12 +52,14 @@ type slidingReaderFixture struct {
 	mutedRooms  []uuid.UUID
 	left        []app.MessageRecord
 	afterRead   func()
+	last        app.ConversationSyncRead
 }
 
 func (f *slidingReaderFixture) ReadConversationSync(_ context.Context, req app.ConversationSyncRead) (app.ConversationSyncPage, error) {
 	if f.afterRead != nil {
 		defer f.afterRead()
 	}
+	f.last = req
 	f.windows = req.SelectRooms(f.rooms)
 	page := app.ConversationSyncPage{Next: f.page, Preferences: f.preferences, MutedRooms: f.mutedRooms, Left: f.left,
 		RoomFacts: &app.SyncRoomFacts{Members: make(map[uuid.UUID]app.RoomMembership), Profiles: f.profiles}}
@@ -259,6 +261,45 @@ func TestSlidingFiltersReceiptAndAccountDataToRequestedRooms(t *testing.T) {
 	fake.page.SystemIdentifier++
 	post(response.Pos, body, http.StatusBadRequest)
 	post("", body, http.StatusOK)
+}
+
+func TestSlidingSyncsChatsPlusNamedAndSubscribedRooms(t *testing.T) {
+	ctx, sess := platformEntryContext()
+	sess.Authority = app.MessageAuthorityBearer
+	ids := MatrixIDs{Server: "fixture.test", System: uuid.New()}
+	chat, named, subscribed := uuid.New(), uuid.New(), uuid.New()
+	reader := &slidingReaderFixture{viewer: sess.ActorID, page: app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: "8:8:"},
+		rooms: []app.ConversationSyncRoom{{ID: chat, Activity: 1, IsConversation: true}}}
+	post := slidingFixture(t, ids, WithSession(ctx, sess), reader, nil)
+	const list = `"lists":{"all":{"ranges":[[0,9]]}}`
+	chats := post("", `{"conn_id":"c",`+list+`}`, http.StatusOK)
+	require.Equal(t, []uuid.UUID{}, reader.last.ConversationRooms, "naming no room syncs the chats only")
+	require.Equal(t, 1, chats.Lists["all"].Count)
+
+	reader.rooms = append(reader.rooms, app.ConversationSyncRoom{ID: named, Activity: 2}, app.ConversationSyncRoom{ID: subscribed, Activity: 3})
+	body := fmt.Sprintf(`{"conn_id":"c",%s,"io.alkemio.rooms":[%q,%q],"room_subscriptions":{%q:{}}}`, list, ids.Room(named), ids.Room(named), ids.Room(subscribed))
+	scoped := post(chats.Pos, body, http.StatusOK)
+	require.ElementsMatch(t, []uuid.UUID{named, subscribed}, reader.last.ConversationRooms)
+	require.Nil(t, reader.last.Since, "a changed room set restarts the connection")
+	require.Contains(t, string(scoped.Rooms[ids.Room(chat)]), `"initial":true`)
+	require.Equal(t, 3, scoped.Lists["all"].Count)
+
+	same := post(scoped.Pos, body, http.StatusOK)
+	require.NotNil(t, reader.last.Since, "the same room set keeps the position")
+	unsubscribed := fmt.Sprintf(`{"conn_id":"c",%s,"io.alkemio.rooms":[%q]}`, list, ids.Room(named))
+	dropped := post(same.Pos, unsubscribed, http.StatusOK)
+	require.NotNil(t, reader.last.Since, "subscriptions do not reset the position")
+	require.Contains(t, reader.last.ConversationRooms, subscribed, "a room the connection holds stays in the read")
+	require.NotContains(t, dropped.Rooms, ids.Room(subscribed), "dropping a subscription is not a leave")
+	require.Equal(t, 2, dropped.Lists["all"].Count, "a room held only by the connection is out of the lists")
+	reader.rooms = reader.rooms[:2]
+	revoked := post(dropped.Pos, unsubscribed, http.StatusOK)
+	require.Contains(t, string(revoked.Rooms[ids.Room(subscribed)]), `"membership":"leave"`, "lost access is still a leave")
+
+	reader.last = app.ConversationSyncRead{}
+	require.Equal(t, "M_INVALID_PARAM", post("", `{"io.alkemio.rooms":["not-a-room"]}`, http.StatusBadRequest).ErrCode)
+	require.Equal(t, "M_BAD_JSON", post("", `{"io.alkemio.rooms":"`+ids.Room(named)+`"}`, http.StatusBadRequest).ErrCode)
+	require.Nil(t, reader.last.SelectRooms, "a rejected room set never reads room data")
 }
 
 func TestSlidingRejectsInvalidRequestBeforeReadingTheRoomList(t *testing.T) {

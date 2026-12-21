@@ -15,7 +15,7 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
-func TestClassicPlatformKeepsConversationsAndRequestsSelectedRooms(t *testing.T) {
+func TestClassicSyncKeepsConversationsAndRequestsSelectedRooms(t *testing.T) {
 	ctx, sess := platformEntryContext()
 	ids := MatrixIDs{Server: "fixture.test", System: uuid.New()}
 	chat, first, second := uuid.New(), uuid.New(), uuid.New()
@@ -30,7 +30,7 @@ func TestClassicPlatformKeepsConversationsAndRequestsSelectedRooms(t *testing.T)
 	Mount(router, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: routes.ConversationStrictRoutes(reader, nil)}, RouteGroup{Authenticate: entryMiddleware(ctx), Routes: routes.ConversationPeekRoutes(reader)})
 	get := func(since string, status int, requested ...string) (string, string) {
 		t.Helper()
-		q := url.Values{"since": {since}, platformSyncRoomsParam: requested}
+		q := url.Values{"since": {since}, syncRoomsParam: requested}
 		out := httptest.NewRecorder()
 		router.ServeHTTP(out, httptest.NewRequest(http.MethodGet, "/_matrix/client/v3/sync?"+q.Encode(), nil))
 		require.Equal(t, status, out.Code, out.Body.String())
@@ -63,8 +63,18 @@ func TestClassicPlatformKeepsConversationsAndRequestsSelectedRooms(t *testing.T)
 	bearer := chi.NewRouter()
 	sess.Authority = app.MessageAuthorityBearer
 	Mount(bearer, RouteGroup{Authenticate: entryMiddleware(WithSession(ctx, sess)), Routes: routes.ConversationStrictRoutes(reader, nil)}, RouteGroup{Authenticate: entryMiddleware(WithSession(ctx, sess)), Routes: routes.ConversationPeekRoutes(reader)})
+	for i, query := range []string{"", "?" + syncRoomsParam + "=", "?" + url.Values{syncRoomsParam: {ids.Room(first)}}.Encode()} {
+		w := httptest.NewRecorder()
+		bearer.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/_matrix/client/v3/sync"+query, nil))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		if i < 2 {
+			require.Equal(t, []uuid.UUID{}, reader.requests[4+i].ConversationRooms, "a Bearer client naming no room syncs its chats only")
+		}
+	}
+	require.Equal(t, []uuid.UUID{first}, reader.requests[6].ConversationRooms, "a Bearer client adds the rooms it names")
 	w := httptest.NewRecorder()
-	bearer.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/_matrix/client/v3/sync", nil))
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	require.Nil(t, reader.requests[4].ConversationRooms, "Element requests the full READ-visible projection")
+	bearer.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/_matrix/client/v3/sync?"+syncRoomsParam+"=not-a-room", nil))
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "M_INVALID_PARAM")
+	require.Len(t, reader.requests, 7, "a malformed room ID is rejected before reads")
 }

@@ -47,9 +47,12 @@ func (matrixWakeTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data p
 
 func (matrixWakeTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func startMatrixWakePoll(t *testing.T, stack matrixMediaStack, token string) *matrixWakePoll {
+func startMatrixWakePoll(t *testing.T, stack matrixMediaStack, token string, named ...uuid.UUID) *matrixWakePoll {
 	t.Helper()
-	const path = "/_matrix/client/v3/sync?set_presence=offline"
+	path := "/_matrix/client/v3/sync?set_presence=offline"
+	for _, room := range named {
+		path += "&io.alkemio.rooms=" + url.QueryEscape(stack.ids.Room(room))
+	}
 	initial := stack.call(t, stack.core, http.MethodGet, path, token, "", nil, http.StatusOK)
 	var position struct {
 		Next string `json:"next_batch"`
@@ -151,27 +154,13 @@ func TestMatrixSyncTargetsCommitWakes(t *testing.T) {
 	a.expectRoom(t, stack.ids.Room(roomA), finishRoomInvite)
 
 	invite := inviteMatrixWakeHolder(t, f, alice, "member")
-	a, b = startMatrixWakePoll(t, stack, "alice"), startMatrixWakePoll(t, stack, "bob")
+	a, b = startMatrixWakePoll(t, stack, "alice", updates), startMatrixWakePoll(t, stack, "bob")
 	finishInvite := time.Now()
 	acceptMatrixWakeInvite(t, f, alice, invite)
 	a.expectRoom(t, stack.ids.Room(updates), finishInvite)
 	require.EqualValues(t, 1, b.snapshots.Load(), "the user grant only wakes that user")
 	b.cancel()
 	<-b.done
-
-	a = startMatrixWakePoll(t, stack, "alice")
-	finishPost := time.Now()
-	post := f.createPost(t, "Wake post", map[string]any{})
-	var comments uuid.UUID
-	require.NoError(t, f.pool.QueryRow(ctx, "SELECT id FROM entity WHERE parent_id=$1 AND entity_type='room'", post).Scan(&comments))
-	a.expectRoom(t, stack.ids.Room(comments), finishPost)
-
-	a = startMatrixWakePoll(t, stack, "alice")
-	finishSubspace := time.Now()
-	child := createExplorerSearchSpace(t, f)
-	require.NoError(t, f.pool.QueryRow(ctx, `SELECT r.id FROM room r JOIN entity e USING (id)
- WHERE e.parent_id=$1 AND r.kind='updates'`, child).Scan(&updates))
-	a.expectRoom(t, stack.ids.Room(updates), finishSubspace)
 
 	invite = inviteMatrixWakeHolder(t, f, org, "lead")
 	b = startMatrixWakePoll(t, stack, "bob")
