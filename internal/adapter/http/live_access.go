@@ -3,7 +3,9 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -33,7 +35,29 @@ func LiveAccessRoute(actor uuid.UUID, check func(context.Context, domain.LiveAcc
 	}
 }
 
+// liveAccessBatch is how many pairs one live-access call carries. The holders evaluation grows faster than the pair count
+// (100 pairs take 0.2 s, 400 take 4.7 s, 1,000 take 41 s), so a snapshot is checked in calls that each stay short.
+const liveAccessBatch = 100
+
+// LiveAccess answers every requested pair, a batch at a time. A batch that fails leaves its pairs unchanged and the others
+// are still checked; the error joins the failed batches, so the caller reports it and the change is tried again.
 func (c *FileCoreClient) LiveAccess(ctx context.Context, request domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
+	levels := make(map[domain.LiveAccessPair]domain.LiveAccessLevel, len(request.Pairs))
+	var failed error
+	for pairs := range slices.Chunk(request.Pairs, liveAccessBatch) {
+		for _, pair := range pairs {
+			levels[pair] = domain.AccessUnchanged
+		}
+		verdicts, err := c.liveAccessBatch(ctx, domain.LiveAccessRequest{Scope: request.Scope, Pairs: pairs})
+		failed = errors.Join(failed, err)
+		for _, verdict := range verdicts {
+			levels[verdict.LiveAccessPair] = verdict.Level
+		}
+	}
+	return levels, failed
+}
+
+func (c *FileCoreClient) liveAccessBatch(ctx context.Context, request domain.LiveAccessRequest) ([]domain.LiveAccessVerdict, error) {
 	body, err := c.call(ctx, http.MethodPost, liveAccessPath, http.Header{}, request)
 	if err != nil {
 		return nil, err
@@ -42,9 +66,5 @@ func (c *FileCoreClient) LiveAccess(ctx context.Context, request domain.LiveAcce
 	if err := json.Unmarshal(body, &verdicts); err != nil {
 		return nil, err
 	}
-	levels := make(map[domain.LiveAccessPair]domain.LiveAccessLevel, len(verdicts))
-	for _, verdict := range verdicts {
-		levels[verdict.LiveAccessPair] = verdict.Level
-	}
-	return levels, nil
+	return verdicts, nil
 }

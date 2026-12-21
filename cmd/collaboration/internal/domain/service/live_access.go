@@ -50,10 +50,10 @@ func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) err
 		return silent
 	}
 	levels, err := m.deps.LiveAccess(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: slices.Collect(maps.Keys(pairs))})
-	if err != nil {
-		return err
+	if levels == nil {
+		return errors.Join(silent, err)
 	}
-	return errors.Join(silent, endRevoked(ctx, snapshots, levels))
+	return errors.Join(silent, err, endRevoked(ctx, snapshots, levels)) // a failed batch left its pairs unchanged
 }
 
 // askRooms runs one command in each room from its own goroutine, all under one deadline. Its answers are in the order of

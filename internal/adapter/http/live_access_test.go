@@ -5,8 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -33,4 +36,78 @@ func TestLiveAccessRouteLogsAFailedCheck(t *testing.T) {
 	require.Len(t, entries, 1)
 	require.Equal(t, "subtree", entries[0].ContextMap()["scope"])
 	require.EqualValues(t, 1, entries[0].ContextMap()["pairs"])
+}
+
+// liveAccessClient serves the live-access route over h2c from a check that answers every pair 'none' and fails the calls
+// named in failing (counted from 1); the returned sizes list the pairs of each call.
+func liveAccessClient(t *testing.T, failing ...int) (*httpadapter.FileCoreClient, func() []int) {
+	t.Helper()
+	var mu sync.Mutex
+	var sizes []int
+	path, handler := httpadapter.LiveAccessRoute(uuid.New(), func(_ context.Context, request domain.LiveAccessRequest) ([]domain.LiveAccessVerdict, error) {
+		mu.Lock()
+		sizes = append(sizes, len(request.Pairs))
+		call := len(sizes)
+		mu.Unlock()
+		if slices.Contains(failing, call) {
+			return nil, errors.New("database unavailable")
+		}
+		verdicts := make([]domain.LiveAccessVerdict, len(request.Pairs))
+		for i, pair := range request.Pairs {
+			verdicts[i] = domain.LiveAccessVerdict{LiveAccessPair: pair, Level: domain.AccessNone}
+		}
+		return verdicts, nil
+	})
+	mux := http.NewServeMux()
+	mux.HandleFunc(path, handler)
+	server := httptest.NewUnstartedServer(mux)
+	server.Config.Protocols = new(http.Protocols)
+	server.Config.Protocols.SetUnencryptedHTTP2(true)
+	server.Start()
+	t.Cleanup(server.Close)
+	client, err := httpadapter.NewFileCoreClient(server.URL, 5*time.Second)
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+	return client, func() []int {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(sizes)
+	}
+}
+
+func liveAccessRequest(n int) domain.LiveAccessRequest {
+	request := domain.LiveAccessRequest{Scope: domain.AccessScope{Kind: "subtree", ID: uuid.New()}}
+	for range n {
+		request.Pairs = append(request.Pairs, domain.LiveAccessPair{Document: uuid.New(), Actor: uuid.New()})
+	}
+	return request
+}
+
+// A snapshot larger than one batch is asked in fixed batches and every pair is answered, in one answer.
+func TestLiveAccessCarriesASnapshotInBatches(t *testing.T) {
+	client, sizes := liveAccessClient(t)
+	request := liveAccessRequest(250)
+	levels, err := client.LiveAccess(t.Context(), request)
+	require.NoError(t, err)
+	require.Equal(t, []int{100, 100, 50}, sizes())
+	require.Len(t, levels, 250)
+	for _, pair := range request.Pairs {
+		require.Equal(t, domain.AccessNone, levels[pair])
+	}
+}
+
+// A batch that fails leaves its own pairs unchanged, the others are still checked, and the failure is returned.
+func TestLiveAccessFailedBatchLeavesItsPairsAndChecksTheOthers(t *testing.T) {
+	client, sizes := liveAccessClient(t, 2)
+	request := liveAccessRequest(250)
+	levels, err := client.LiveAccess(t.Context(), request)
+	require.Error(t, err)
+	require.Equal(t, []int{100, 100, 50}, sizes())
+	for i, pair := range request.Pairs {
+		if i >= 100 && i < 200 {
+			require.Equal(t, domain.AccessUnchanged, levels[pair], "the failed batch")
+		} else {
+			require.Equal(t, domain.AccessNone, levels[pair], "pair %d", i)
+		}
+	}
 }

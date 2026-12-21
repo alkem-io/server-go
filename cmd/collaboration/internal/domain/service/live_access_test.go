@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -94,4 +95,39 @@ func TestReauthorizeFinishesTheOtherRoomsAndReturnsAnErrorForSilentOnes(t *testi
 	end, _ := clients[otherDoc].sessionEnd()
 	require.NotNil(t, end, "the room that answered still ends its revoked session")
 	require.Equal(t, model.CodeForbidden, end.Code)
+}
+
+// A failed batch leaves its pairs unchanged: the other pairs' revocations are still applied and the failure is returned.
+func TestReauthorizeActsOnTheBatchesThatAnsweredAndReturnsTheFailure(t *testing.T) {
+	cfg := fastConfig()
+	cfg.SaveDebounce = time.Hour
+	mgr, _ := testManager(t, cfg)
+	t.Cleanup(mgr.Close)
+	ctx := t.Context()
+	actor, revoked, failed := uuid.New(), uuid.New(), uuid.New()
+	mgr.deps.LiveAccess = func(_ context.Context, req domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
+		levels := map[domain.LiveAccessPair]domain.LiveAccessLevel{}
+		for _, pair := range req.Pairs {
+			levels[pair] = domain.AccessNone
+			if pair.Document == failed {
+				levels[pair] = domain.AccessUnchanged
+			}
+		}
+		return levels, errors.New("one batch failed")
+	}
+	clients := map[uuid.UUID]*fakeClient{}
+	for _, document := range []uuid.UUID{revoked, failed} {
+		id := model.DocumentID(document.String())
+		require.NoError(t, mgr.PreRegister(ctx, model.Metadata{ID: id, ContentType: model.ContentTypeMemo, Migrated: true}))
+		client := newFakeClientWithIdentity(t, actor.String())
+		_, _, err := mgr.Join(ctx, JoinRequest{ID: id, Content: model.ContentTypeMemo, Identity: client.identity, Conn: client})
+		require.NoError(t, err)
+		clients[document] = client
+	}
+	require.Error(t, mgr.Reauthorize(ctx, domain.AccessScope{Kind: "actor", ID: actor}), "the fact comes back for the failed batch")
+	end, _ := clients[revoked].sessionEnd()
+	require.NotNil(t, end, "the batch that answered still ends its revoked session")
+	require.Equal(t, model.CodeForbidden, end.Code)
+	end, _ = clients[failed].sessionEnd()
+	require.Nil(t, end, "the failed batch's session is left alone")
 }
