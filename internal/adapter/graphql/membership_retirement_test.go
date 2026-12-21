@@ -229,6 +229,7 @@ func TestSelfJoinAncestorCases(t *testing.T) {
 		{name: "lapsed above the stop", facts: []string{private, apps, apps, open, open}, roles: []string{"member", "expired", "member"}, refusal: "VALIDATION"},
 		{name: "expired open top above a live parent", facts: []string{open, open, open}, roles: []string{"expired", "member"}, offered: 2},
 		{name: "expired open top", facts: []string{open, open}, roles: []string{"expired"}, offered: 2},
+		{name: "expired member of the target", facts: []string{open, open}, roles: []string{"member", "expired"}, offered: 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1179,6 +1180,75 @@ func TestInviteExistingHolderAndOrganizationExtraRole(t *testing.T) {
 		require.NotNil(t, sent.Request)
 		require.Equal(t, roles, sent.Request.Roles)
 	}
+}
+
+// A lapsed entry credential is no membership: its holder is listed and invited again and the acceptance renews it, and a
+// lapsed parent membership does not stand for the parent of a subspace invitation, which accepting re-joins.
+func TestInviteTreatsALapsedEntryCredentialAsNone(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	sub := f.subspace(t)
+	lapse := func(actor, resource uuid.UUID) {
+		t.Helper()
+		f.grant(t, actor, resource, "member")
+		_, err := f.pool.Exec(t.Context(), `UPDATE credential SET expires_at=now()-interval '1 day' WHERE actor_id=$1 AND resource_id=$2`, actor, resource)
+		require.NoError(t, err)
+	}
+	const picker = `query Picker($resource: UUID!, $terms: String) { candidates(resource: $resource, role: "member", entry: INVITE, terms: $terms, first: 10) {
+	  edges { node { id } } } }`
+	listed := func(actor, resource uuid.UUID, terms string, want uuid.UUID) bool {
+		t.Helper()
+		answer := f.do(t, actor, picker, map[string]any{"resource": resource, "terms": terms})
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		var data struct {
+			Candidates struct {
+				Edges []struct{ Node struct{ ID uuid.UUID } }
+			}
+		}
+		require.NoError(t, json.Unmarshal(answer.Data, &data))
+		return slices.ContainsFunc(data.Candidates.Edges, func(edge struct{ Node struct{ ID uuid.UUID } }) bool { return edge.Node.ID == want })
+	}
+	live := func(actor, resource uuid.UUID) (n int) {
+		t.Helper()
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM credential WHERE actor_id=$1 AND resource_id=$2 AND role::text='member'
+		 AND (expires_at IS NULL OR expires_at>now())`, actor, resource).Scan(&n))
+		return n
+	}
+	associate, _ := inviteUser(t, f.pool, "Lena Lapsed")
+	lapse(associate, f.space)
+	require.True(t, listed(f.admin, f.space, "Lena", associate), "a lapsed holder is a candidate")
+	sent := f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{associate}})
+	require.Equal(t, "SENT", sent[0].Outcome)
+	require.Equal(t, "ACCEPTED", f.respond(t, associate, sent[0].Request.ID, "accept").RespondToRequest.Request.State)
+	require.Equal(t, 1, live(associate, f.space), "accepting renews the lapsed credential")
+
+	subAdmin, _ := inviteUser(t, f.pool, "Sam Subadmin")
+	f.grant(t, subAdmin, f.space, "member")
+	f.grant(t, subAdmin, sub, "member", "admin")
+	outsider, _ := inviteUser(t, f.pool, "Pia Parentlapsed")
+	lapse(outsider, f.space)
+	holder, _ := inviteUser(t, f.pool, "Quinn Parentlive")
+	f.grant(t, holder, f.space, "member")
+	require.False(t, listed(f.admin, sub, "Quinn", holder), "a live parent member is granted directly, not invited")
+	require.True(t, listed(f.admin, sub, "Pia", outsider), "a lapsed parent member is invited, and joins the parent again")
+	answer := f.do(t, subAdmin, inviteMutation, map[string]any{"resource": sub, "input": map[string]any{"actors": []uuid.UUID{outsider}}})
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	var refused struct{ Invite []inviteOutcome }
+	require.NoError(t, json.Unmarshal(answer.Data, &refused))
+	require.Equal(t, "PARENT_NOT_AUTHORIZED", refused.Invite[0].Outcome)
+
+	answer = f.do(t, f.admin, inviteMutation, map[string]any{"resource": sub, "input": map[string]any{"actors": []uuid.UUID{outsider}}})
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	var invited struct{ Invite []inviteOutcome }
+	require.NoError(t, json.Unmarshal(answer.Data, &invited))
+	require.Equal(t, "SENT", invited.Invite[0].Outcome)
+	const preview = `query($space:UUID!){node(id:$space){... on Space{membership{request{wouldJoin{displayName}}}}}}`
+	shown := f.do(t, outsider, preview, map[string]any{"space": sub})
+	require.Empty(t, shown.Errors, "%+v", shown.Errors)
+	require.Contains(t, string(shown.Data), `"Invite space"`, "the lapsed parent is among the spaces accepting joins")
+	require.Equal(t, "ACCEPTED", f.respond(t, outsider, invited.Invite[0].Request.ID, "accept").RespondToRequest.Request.State)
+	require.Equal(t, 1, live(outsider, f.space), "the parent is joined again")
+	require.Equal(t, 1, live(outsider, sub))
 }
 
 // An application to a subspace whose applicant lacks the parent membership is refused at commit (AKR04) until seed

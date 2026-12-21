@@ -46,9 +46,9 @@ SELECT t.position,
  COALESCE(e.entity_type::text,'')::text AS actor_type,
  (t.actor IS NULL OR COALESCE(cfg.is_actor AND actor_active(t.actor),false))::boolean AS active,
  EXISTS(SELECT FROM credential c WHERE c.actor_id=t.actor AND c.resource_id=sqlc.arg(resource)::uuid
-   AND c.role::text=sqlc.arg(entry_role)::text)::boolean AS member,
+   AND c.role::text=sqlc.arg(entry_role)::text AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))::boolean AS member,
  EXISTS(SELECT FROM credential c WHERE c.actor_id=t.actor AND c.resource_id=sqlc.arg(parent)::uuid
-   AND c.role::text=sqlc.arg(entry_role)::text)::boolean AS parent_member,
+   AND c.role::text=sqlc.arg(entry_role)::text AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))::boolean AS parent_member,
  EXISTS(SELECT FROM membership_request r JOIN entity re ON re.id=r.id
    WHERE re.parent_id=sqlc.arg(resource)::uuid AND (
     (r.kind='membership_invitation' AND r.state IN ('invited','accepting') AND (r.actor_id=t.actor OR (t.actor IS NULL AND r.actor_id IS NULL AND r.email=t.email)))
@@ -252,7 +252,8 @@ WHERE a.entity_type='space' AND NOT EXISTS (
 ORDER BY a.depth DESC;
 
 -- name: HeldRoles :many
-SELECT c.role::text AS role FROM credential c WHERE c.actor_id=sqlc.arg(actor)::uuid AND c.resource_id=sqlc.arg(resource)::uuid;
+SELECT c.role::text AS role FROM credential c WHERE c.actor_id=sqlc.arg(actor)::uuid AND c.resource_id=sqlc.arg(resource)::uuid
+ AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp());
 
 -- name: MembershipJoinPreview :many
 -- A direct-join preview shares one snapshot for the JOIN verdict, path and grant admission.
@@ -263,7 +264,8 @@ WITH admitted AS MATERIALIZED (
 ), resource AS MATERIALIZED (
  SELECT e.id,cfg.membership_entry_role AS role,p.entity_type='space' AS subspace,
   EXISTS(SELECT FROM credential c WHERE c.actor_id=sqlc.arg(actor)::uuid AND c.resource_id=e.id
-   AND c.role::public.authz_relation=cfg.membership_entry_role) AS member,
+   AND c.role::public.authz_relation=cfg.membership_entry_role
+   AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())) AS member,
   EXISTS(SELECT FROM membership_request r JOIN entity re ON re.id=r.id
    WHERE re.parent_id=e.id AND r.actor_id=sqlc.arg(actor)::uuid
     AND r.kind='membership_invitation' AND r.state IN ('invited','accepting')) AS invited
@@ -397,7 +399,7 @@ WITH RECURSIVE requests AS MATERIALIZED (
 )
 SELECT a.request::uuid AS request,a.id::uuid AS space,COALESCE(a.handle,'')::text AS handle,p.display_name::text AS display_name,
  (a.depth=0 OR (COALESCE(r.invited_to_parent,false) AND NOT EXISTS(SELECT FROM credential c WHERE c.actor_id=r.actor_id
-   AND c.resource_id=a.id AND c.role::text=r.membership_entry_role::text)))::boolean AS joining
+   AND c.resource_id=a.id AND c.role::text=r.membership_entry_role::text AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))))::boolean AS joining
 FROM spaces a JOIN requests r ON r.id=a.request JOIN names p ON p.entity_id=a.id
 ORDER BY a.request,a.depth DESC;
 
@@ -432,7 +434,7 @@ WITH target AS MATERIALIZED (
   AND (sqlc.narg(terms)::text IS NULL OR p.display_name ILIKE '%'||sqlc.narg(terms)::text||'%') OFFSET 0) p ON true
  LEFT JOIN LATERAL (SELECT entity_id FROM entity_fact f WHERE f.entity_id=e.id AND f.fact_id='promote' AND (f.value).boolean_value OFFSET 0) f ON true
  LEFT JOIN LATERAL (SELECT actor_id FROM credential c WHERE c.actor_id=e.id AND c.resource_id=t.id
-  AND c.role::public.authz_relation=sqlc.arg(entry_role)::text::public.authz_relation OFFSET 0) member ON true
+  AND c.role::public.authz_relation=sqlc.arg(entry_role)::text::public.authz_relation AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) OFFSET 0) member ON true
  WHERE 'invite'=ANY((k.rule).entry_modes) AND k.admits
   AND member.actor_id IS NULL
   AND (f.entity_id IS NULL,p.display_name,e.id)>(COALESCE(sqlc.narg(after_unpromoted)::boolean,false),
@@ -453,7 +455,7 @@ SELECT p.id,p.display_name::text AS display_name,p.unpromoted::boolean AS unprom
  (admin.resource_id IS NOT NULL)::boolean AS has_admin,p.same_account::boolean AS same_account
 FROM page p LEFT JOIN pending ON pending.actor_id=p.id
 LEFT JOIN LATERAL (SELECT actor_id FROM credential c WHERE c.actor_id=p.id AND c.resource_id=p.parent_id
- AND c.role::public.authz_relation=sqlc.arg(entry_role)::text::public.authz_relation OFFSET 0) parent_member ON true
+ AND c.role::public.authz_relation=sqlc.arg(entry_role)::text::public.authz_relation AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) OFFSET 0) parent_member ON true
 LEFT JOIN LATERAL (SELECT value FROM entity_attribute a
  WHERE a.entity_id=p.id AND a.attribute_type_id=p.settings_type OFFSET 0) setting ON true
 LEFT JOIN LATERAL (SELECT resource_id FROM credential c WHERE c.resource_id=p.id
