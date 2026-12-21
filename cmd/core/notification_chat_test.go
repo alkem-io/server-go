@@ -644,7 +644,7 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	// Element's shape: a plain body, an HTML pill per person and m.mentions naming them.
 	elementMention := func(text string, actors ...uuid.UUID) []byte {
 		t.Helper()
-		var users, pills []string
+		users, pills := make([]string, 0, len(actors)), make([]string, 0, len(actors))
 		for _, actor := range actors {
 			users = append(users, stack.ids.User(actor))
 			pills = append(pills, `<a href="https://matrix.to/#/`+stack.ids.User(actor)+`">`+stack.ids.User(actor)+`</a>`)
