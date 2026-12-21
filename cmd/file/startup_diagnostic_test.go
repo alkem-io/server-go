@@ -82,16 +82,25 @@ func TestFileStartupLogsTheDatabaseStepWithoutConnectionValues(t *testing.T) {
 func TestFileStartupNamesTheSettingAndTheStorageTargetThatStopIt(t *testing.T) {
 	pool := testkitPool(t)
 	fileContainerEnv(t, pool, t.TempDir(), t.TempDir())
-	t.Run("a setting", func(t *testing.T) {
-		t.Setenv("FILE_REPLICA_INTERVAL", "0s")
-		require.Contains(t, captureFileStartupOutput(t),
-			`"errorMessage":"file configuration: FILE_REPLICA_INTERVAL is required: a positive duration such as 10s"`)
-	})
+	for name, setting := range map[string]struct{ env, value, message string }{
+		"a replica interval":      {"FILE_REPLICA_INTERVAL", "0s", "FILE_REPLICA_INTERVAL is required: a positive duration such as 10s"},
+		"a port":                  {"FILE_PORT", "abc", "FILE_PORT must be a valid port"},
+		"a core timeout":          {"FILE_CORE_TIMEOUT", "0s", "FILE_CORE_TIMEOUT must be positive"},
+		"a cache size":            {"FILE_CACHE_BYTES", "0", "FILE_CACHE_BYTES must be positive"},
+		"a transaction timeout":   {"DB_TRANSACTION_TIMEOUT", "0s", "DB_TRANSACTION_TIMEOUT is required: a duration of at least 1ms such as 30s"},
+		"an office service value": {"WOPI_COLLABORA_URL", "http://127.0.0.1:1", "WOPI_BASE_URL and WOPI_TOKEN_SECRET are required when WOPI_COLLABORA_URL is set"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(setting.env, setting.value)
+			t.Setenv("WOPI_BASE_URL", "")
+			require.Contains(t, captureFileStartupOutput(t), `"errorMessage":"file configuration: `+setting.message+`"`)
+		})
+	}
 	t.Run("a storage target", func(t *testing.T) {
 		_, err := pool.Exec(t.Context(), `INSERT INTO storage_target(name,kind,endpoint,priority) VALUES('aaa-broken','fs','relative/private-path',-1)`)
 		require.NoError(t, err)
 		data := captureFileStartupOutput(t)
-		require.Contains(t, data, `"errorMessage":"storage target aaa-broken: storage target aaa-broken (fs) needs an absolute filesystem endpoint"`)
+		require.Contains(t, data, `"errorMessage":"storage target aaa-broken (fs) needs an absolute filesystem endpoint"`)
 		require.NotContains(t, data, "private-path")
 	})
 }

@@ -292,6 +292,9 @@ func storageTargets(ctx context.Context, store targetLister, staging *storage.Lo
 		if err == nil {
 			err = adapter.WriteProbe(ctx)
 		}
+		if reason := logging.Diagnostic(""); errors.As(err, &reason) {
+			return nil, err // an authored reason already names the target
+		}
 		if err != nil {
 			return nil, logging.Diagnostic("storage target " + target.Name).Wrap(err)
 		}

@@ -1,9 +1,10 @@
 package config
 
 import (
-	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 // WOPI configures the WOPI/Collabora service moved into the file container, under the imported service's own variable
@@ -27,21 +28,21 @@ func loadWOPI(inputs *Inputs) (WOPI, error) {
 		return w, nil
 	}
 	if w.BaseURL == "" || w.TokenSecret == "" {
-		return WOPI{}, fmt.Errorf("WOPI_BASE_URL and WOPI_TOKEN_SECRET are required when WOPI_COLLABORA_URL is set")
+		return WOPI{}, logging.Diagnostic("WOPI_BASE_URL and WOPI_TOKEN_SECRET are required when WOPI_COLLABORA_URL is set")
 	}
 	proof, err := strconv.ParseBool(inputs.String("WOPI_PROOF_VALIDATION", "true"))
 	if err != nil {
-		return WOPI{}, fmt.Errorf("WOPI_PROOF_VALIDATION must be true or false: %w", err)
+		return WOPI{}, logging.Diagnostic("WOPI_PROOF_VALIDATION must be true or false").Wrap(err)
 	}
 	w.ProofValidation = proof
 	if w.MaxLockLifetime, err = time.ParseDuration(inputs.String("WOPI_MAX_LOCK_LIFETIME", "4h")); err != nil || w.MaxLockLifetime < 0 {
-		return WOPI{}, fmt.Errorf("WOPI_MAX_LOCK_LIFETIME must be a non-negative duration")
+		return WOPI{}, logging.Diagnostic("WOPI_MAX_LOCK_LIFETIME must be a non-negative duration")
 	}
 	if w.ContributionWindow, err = time.ParseDuration(inputs.String("CONTRIBUTION_WINDOW", "600s")); err != nil || w.ContributionWindow <= 0 {
-		return WOPI{}, fmt.Errorf("CONTRIBUTION_WINDOW must be a positive duration")
+		return WOPI{}, logging.Diagnostic("CONTRIBUTION_WINDOW must be a positive duration")
 	}
 	if w.PreviewQueueCapacity, err = strconv.Atoi(inputs.String("WOPI_PREVIEW_RENDER_QUEUE_CAPACITY", "8")); err != nil || w.PreviewQueueCapacity < 0 {
-		return WOPI{}, fmt.Errorf("WOPI_PREVIEW_RENDER_QUEUE_CAPACITY must be a non-negative integer")
+		return WOPI{}, logging.Diagnostic("WOPI_PREVIEW_RENDER_QUEUE_CAPACITY must be a non-negative integer")
 	}
 	return w, nil
 }
