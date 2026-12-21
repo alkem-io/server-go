@@ -1,9 +1,11 @@
 package matrixclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -126,14 +128,13 @@ func (r slidingRequest) request(ids MatrixIDs) (*slidingSelection, error) {
 	if err != nil {
 		return nil, err
 	}
-	request.rooms, request.roomScope = named, scope
+	request.named, request.roomScope = named, scope
 	for wire, cfg := range r.RoomSubscriptions {
 		if err := cfg.validate(); err != nil {
 			return nil, err
 		}
 		if id, err := ids.ParseRoom(wire); err == nil {
 			request.subscriptions[id] = cfg
-			request.rooms = append(request.rooms, id)
 		}
 	}
 	return request, nil
@@ -158,7 +159,7 @@ type slidingSelection struct {
 	request               slidingRequest
 	lists                 map[string]app.SyncListRequest
 	subscriptions         map[uuid.UUID]slidingRoomConfig
-	rooms                 []uuid.UUID // the named and subscribed rooms added to the reader's chats
+	named                 []uuid.UUID // sorted; with the subscriptions, the rooms added to the reader's chats
 	roomScope             string      // the named rooms' hash the position keeps
 	eligible              map[uuid.UUID]bool
 	eligibleConversations []app.ConversationSyncRoom
@@ -172,7 +173,13 @@ func (s *slidingSelection) choose(rooms []app.ConversationSyncRoom, delivery *sy
 	list := make([]app.SyncListRoom, 0, len(rooms))
 	for _, room := range rooms {
 		s.eligible[room.ID] = true
-		list = append(list, app.SyncListRoom{ID: room.ID, Activity: room.Activity, Space: room.State.IsSpace, DM: room.DirectPeer != uuid.Nil, Tags: room.Tags})
+		// A room read only because this connection holds it stays deliverable but out of the lists.
+		_, held := delivery.old[room.ID]
+		_, subscribed := s.subscriptions[room.ID]
+		_, named := slices.BinarySearchFunc(s.named, room.ID, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+		if !held || room.IsConversation || subscribed || named {
+			list = append(list, app.SyncListRoom{ID: room.ID, Activity: room.Activity, Space: room.State.IsSpace, DM: room.DirectPeer != uuid.Nil, Tags: room.Tags})
+		}
 	}
 	s.windows = app.SyncListWindows(list, s.lists)
 	s.selected = make(map[uuid.UUID]slidingRoomConfig)
@@ -231,11 +238,14 @@ func (s *slidingRoutes) read(ctx context.Context, r *http.Request, sess Session,
 		return nil, err
 	}
 	delivery.presence = mode
+	// The read also covers the rooms this connection already holds, so a dropped subscription is not taken for lost access.
+	rooms := append(make([]uuid.UUID, 0, len(selection.named)+len(selection.subscriptions)+len(delivery.old)), selection.named...)
+	rooms = slices.AppendSeq(slices.AppendSeq(rooms, maps.Keys(selection.subscriptions)), maps.Keys(delivery.old))
 	req := app.ConversationSyncRead{
 		RoomTags: s.RoomTags != nil,
 		Roster:   true, Lazy: true, Markers: selection.request.Extensions["receipts"].Enabled || selection.request.Extensions["account_data"].Enabled,
 		Preferences: selection.request.Extensions["account_data"].Enabled, DeliveredMembers: delivery.deliveredMembers(s.IDs),
-		ConversationRooms: selection.rooms,
+		ConversationRooms: rooms,
 		SelectRooms: func(rooms []app.ConversationSyncRoom) map[uuid.UUID]app.ConversationSyncWindow {
 			return selection.choose(rooms, delivery)
 		},

@@ -287,9 +287,14 @@ func TestSlidingSyncsChatsPlusNamedAndSubscribedRooms(t *testing.T) {
 	same := post(scoped.Pos, body, http.StatusOK)
 	require.NotNil(t, reader.last.Since, "the same room set keeps the position")
 	unsubscribed := fmt.Sprintf(`{"conn_id":"c",%s,"io.alkemio.rooms":[%q]}`, list, ids.Room(named))
-	post(same.Pos, unsubscribed, http.StatusOK)
+	dropped := post(same.Pos, unsubscribed, http.StatusOK)
 	require.NotNil(t, reader.last.Since, "subscriptions do not reset the position")
-	require.Equal(t, []uuid.UUID{named}, reader.last.ConversationRooms)
+	require.Contains(t, reader.last.ConversationRooms, subscribed, "a room the connection holds stays in the read")
+	require.NotContains(t, dropped.Rooms, ids.Room(subscribed), "dropping a subscription is not a leave")
+	require.Equal(t, 2, dropped.Lists["all"].Count, "a room held only by the connection is out of the lists")
+	reader.rooms = reader.rooms[:2]
+	revoked := post(dropped.Pos, unsubscribed, http.StatusOK)
+	require.Contains(t, string(revoked.Rooms[ids.Room(subscribed)]), `"membership":"leave"`, "lost access is still a leave")
 
 	reader.last = app.ConversationSyncRead{}
 	require.Equal(t, "M_INVALID_PARAM", post("", `{"io.alkemio.rooms":["not-a-room"]}`, http.StatusBadRequest).ErrCode)

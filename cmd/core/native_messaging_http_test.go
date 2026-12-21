@@ -1921,7 +1921,14 @@ func testMatrixSyncRoomSet(t *testing.T, pool *pgxpool.Pool, router http.Handler
 		named := url.Values{"io.alkemio.rooms": {updateID}}
 		require.Contains(t, bearer(http.MethodGet, "/v3/sync?"+named.Encode(), "", http.StatusOK), updateID)
 		require.Contains(t, bearer(http.MethodPost, sliding, fmt.Sprintf(`{%s,"io.alkemio.rooms":[%q]}`, list, updateID), http.StatusOK), updateID)
-		require.Contains(t, bearer(http.MethodPost, sliding, fmt.Sprintf(`{"room_subscriptions":{%q:{}}}`, updateID), http.StatusOK), updateID)
+		subscribed := bearer(http.MethodPost, sliding, fmt.Sprintf(`{"conn_id":"held",%s,"room_subscriptions":{%q:{}}}`, list, updateID), http.StatusOK)
+		require.Contains(t, subscribed, updateID)
+		var held struct {
+			Pos string `json:"pos"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(subscribed), &held))
+		dropped := bearer(http.MethodPost, sliding+"?pos="+url.QueryEscape(held.Pos), `{"conn_id":"held",`+list+`}`, http.StatusOK)
+		require.NotContains(t, dropped, updateID, "dropping a subscription neither lists the room nor reports a leave")
 		require.Contains(t, bearer(http.MethodGet, "/v3/sync?io.alkemio.rooms=not-a-room", "", http.StatusBadRequest), "M_INVALID_PARAM")
 		require.Contains(t, bearer(http.MethodPost, sliding, `{"io.alkemio.rooms":["not-a-room"]}`, http.StatusBadRequest), "M_INVALID_PARAM")
 
