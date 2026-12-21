@@ -39,6 +39,7 @@
 {{define "email_changed_new"}}Your Alkemio login email address was updated{{end}}
 {{define "email_changed_old"}}Security alert: your Alkemio login email was changed{{end}}
 {{define "mention"}}{{.Author.DisplayName}} mentioned you in a comment on Alkemio{{end}}
+{{define "chat_mention"}}{{.Author.DisplayName}} mentioned you in {{.Subject.DisplayName}} on Alkemio{{end}}
 {{define "user_contact"}}{{.Author.DisplayName}} sent you a message!{{end}}
 {{define "associate_application_approved"}}Your application to associate with {{.Scope.DisplayName}} was approved{{end}}
 {{define "associate_application_declined"}}Your application to associate with {{.Scope.DisplayName}} was declined{{end}}

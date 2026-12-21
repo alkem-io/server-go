@@ -88,10 +88,11 @@ func (s *Store) MaterializeNotification(ctx context.Context, outboxID int64, ori
 }
 
 type notificationPurposePlan struct {
-	render      kind.NotificationRenderer
-	replaceKey  *uuid.UUID
-	muteRoom    uuid.UUID
-	excludePush *uuid.UUID
+	render       kind.NotificationRenderer
+	replaceKey   *uuid.UUID
+	muteRoom     uuid.UUID
+	excludePush  *uuid.UUID
+	supersededBy string
 	app.NotificationPurpose
 	Debounce        app.NotificationTimings `json:"debounce"`
 	ActorKinds      map[string][]string     `json:"channels_by_actor_kind"`
@@ -141,7 +142,7 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 			return nil, nil, err
 		}
 		plan := notificationPurposePlan{render: render,
-			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, muteRoom: audience.MuteRoom}
+			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, muteRoom: audience.MuteRoom, supersededBy: audience.SupersededBy}
 		if err := json.Unmarshal(purpose.Options, &plan); err != nil {
 			return nil, nil, err
 		}
@@ -255,7 +256,7 @@ func (s *BoundStore) notificationReads() kind.NotificationReads {
 				RoomID: fact.Room, MessageID: fact.Message, ReplyTo: fact.ReplyTo,
 			})
 			chatSource = kind.ChatNotificationSource{Kind: row.RoomKind, Parent: row.ParentID, ParentType: row.ParentType,
-				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, ReplyAuthor: row.ReplyAuthor, Notice: row.Notice}
+				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, ReplyAuthor: row.ReplyAuthor, Notice: row.Notice, RoomName: row.RoomName}
 			chatErr, chatLoaded = mapErr(err), true
 		}
 		return chatSource, chatErr
@@ -405,12 +406,35 @@ type notificationTarget struct {
 	channel string
 }
 
+// A digest target gives way only when the same recipient has an immediate
+// target on the same channel, after the shared preference and admission checks.
 func notificationTargets(rows []sqlc.NotificationRecipientDecisionsRow, plans map[uuid.UUID]notificationPurposePlan) []notificationTarget {
 	var targets []notificationTarget
 	for _, row := range rows {
 		targets = plans[row.PurposeID].appendTargets(targets, row)
 	}
-	return targets
+	return preferImmediateNotices(targets, plans)
+}
+
+func preferImmediateNotices(targets []notificationTarget, plans map[uuid.UUID]notificationPurposePlan) []notificationTarget {
+	if !slices.ContainsFunc(targets, func(t notificationTarget) bool { return plans[t.row.PurposeID].supersededBy != "" }) {
+		return targets
+	}
+	type key struct {
+		recipient        uuid.UUID
+		channel, purpose string
+	}
+	immediate := make(map[key]bool)
+	for _, target := range targets {
+		plan := plans[target.row.PurposeID]
+		if plan.render != nil && plan.Debounce[target.channel].Mode == "immediate" &&
+			(target.channel != "push" || target.row.Remaining > 0) {
+			immediate[key{target.row.RecipientID, target.channel, target.row.Purpose}] = true
+		}
+	}
+	return slices.DeleteFunc(targets, func(target notificationTarget) bool {
+		return immediate[key{target.row.RecipientID, target.channel, plans[target.row.PurposeID].supersededBy}]
+	})
 }
 
 func (p notificationPurposePlan) appendTargets(targets []notificationTarget, row sqlc.NotificationRecipientDecisionsRow) []notificationTarget {

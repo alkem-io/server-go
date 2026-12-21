@@ -2,8 +2,10 @@
 SELECT r.kind::text AS room_kind, parent.id AS parent_id, parent.entity_type::text AS parent_type,
        author.id AS author_id, author.entity_type::text AS author_type,
        COALESCE(m.payload->>'body','')::text AS body, reply.sender_id AS reply_author,
-       COALESCE(m.payload->>'text_type'='notice',false)::boolean AS notice
+       COALESCE(m.payload->>'text_type'='notice',false)::boolean AS notice,
+       COALESCE(room_profile.display_name,'')::text AS room_name
 FROM message m JOIN room r ON r.id=m.scope_id
+LEFT JOIN profile room_profile ON room_profile.entity_id=r.id
 JOIN entity room_entity ON room_entity.id=r.id
 JOIN entity parent ON parent.id=room_entity.parent_id
 JOIN entity author ON author.id=m.sender_id
