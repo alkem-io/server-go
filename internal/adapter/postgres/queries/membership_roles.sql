@@ -54,23 +54,30 @@ WHERE c.actor_id=sqlc.arg(target)::uuid
 ORDER BY c.id;
 
 -- name: RevokeEntryDependents :many
--- Was trg_credential_entry_removal: once the target no longer holds an entry role (the resource
--- type's revoke_dependents_roles) on the resource, its credentials on the same-type resources below go, and on the
+-- Was trg_credential_entry_removal: once an actor no longer holds an entry role (the resource
+-- type's revoke_dependents_roles) on a resource, its credentials on the same-type resources below go, and on the
 -- resource the roles that require that entry role. The deleted ids are the intent's receipt and audit.
-WITH dependents AS MATERIALIZED (
- SELECT (k.demand).role AS role FROM authz_credential_role_selection(ARRAY(
-  SELECT ROW(c.resource_id,c.role,ROW('exact',c.actor_type)::public.authz_actor_selector)::public.authz_credential_role_key
-  FROM credential c WHERE c.actor_id=sqlc.arg(actor)::uuid AND c.resource_id=sqlc.arg(resource)::uuid
- ),false) AS k(demand,policy,admits) WHERE (k.policy).requires_entry_role=sqlc.arg(role)::text::public.authz_relation
+WITH lost AS MATERIALIZED (
+ SELECT a.actor_id,r.id AS resource_id,r.entity_type,l.role::public.authz_relation AS role
+ FROM unnest(sqlc.arg(actors)::uuid[]) WITH ORDINALITY a(actor_id,n) JOIN unnest(sqlc.arg(resources)::uuid[]) WITH ORDINALITY t(resource_id,n) USING(n)
+ JOIN unnest(sqlc.arg(roles)::text[]) WITH ORDINALITY l(role,n) USING(n)
+ JOIN entity r ON r.id=t.resource_id JOIN entity_type_config cfg ON cfg.entity_type=r.entity_type
+ WHERE l.role::public.authz_relation=ANY(cfg.revoke_dependents_roles::public.authz_relation[])
+  AND NOT EXISTS(SELECT FROM credential h WHERE h.actor_id=a.actor_id AND h.resource_id=r.id
+   AND h.role::public.authz_relation=l.role::public.authz_relation)
+), dependents AS MATERIALIZED (
+ SELECT k.demand,(k.policy).requires_entry_role AS entry_role FROM authz_credential_role_selection(ARRAY(
+  SELECT DISTINCT ROW(c.resource_id,c.role,ROW('exact',c.actor_type)::public.authz_actor_selector)::public.authz_credential_role_key
+  FROM lost JOIN credential c ON c.actor_id=lost.actor_id AND c.resource_id=lost.resource_id
+ ),false) AS k(demand,policy,admits)
+), below AS MATERIALIZED (
+ SELECT r.resource_id AS lost_id,subtree.id,subtree.depth FROM (SELECT DISTINCT resource_id,entity_type FROM lost) r
+ CROSS JOIN LATERAL entity_subtree(r.resource_id) AS subtree(id,entity_type,depth) WHERE subtree.entity_type=r.entity_type
 )
-DELETE FROM credential c USING entity r JOIN entity_type_config cfg ON cfg.entity_type=r.entity_type,
- entity_subtree(sqlc.arg(resource)::uuid) subtree JOIN entity below ON below.id=subtree.id
-WHERE r.id=sqlc.arg(resource)::uuid
- AND sqlc.arg(role)::text::public.authz_relation=ANY(cfg.revoke_dependents_roles::public.authz_relation[])
- AND NOT EXISTS(SELECT FROM credential h WHERE h.actor_id=sqlc.arg(actor)::uuid AND h.resource_id=r.id
-  AND h.role::public.authz_relation=sqlc.arg(role)::text::public.authz_relation)
- AND c.actor_id=sqlc.arg(actor)::uuid AND c.resource_id=subtree.id AND below.entity_type=r.entity_type
- AND (subtree.depth>0 OR c.role::public.authz_relation IN (SELECT role::public.authz_relation FROM dependents))
+DELETE FROM credential c USING lost JOIN below ON below.lost_id=lost.resource_id
+WHERE c.actor_id=lost.actor_id AND c.resource_id=below.id
+ AND (below.depth>0 OR EXISTS(SELECT FROM dependents d WHERE d.entry_role=lost.role
+  AND d.demand=ROW(c.resource_id,c.role,ROW('exact',c.actor_type)::public.authz_actor_selector)::public.authz_credential_role_key))
 RETURNING c.id,c.actor_id,c.resource_id,c.resource_type::text AS resource_type,c.role::text AS role;
 
 -- name: OffererCanInvite :one

@@ -44,10 +44,13 @@ const liveAccessBatch = 100
 // run one after another, never together: a long evaluation holds a core and an old snapshot on the shared database.
 func (c *FileCoreClient) LiveAccess(ctx context.Context, request domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
 	levels := make(map[domain.LiveAccessPair]domain.LiveAccessLevel, len(request.Pairs))
+	for _, pair := range request.Pairs {
+		levels[pair] = domain.AccessUnchanged
+	}
 	var failed error
 	for pairs := range slices.Chunk(request.Pairs, liveAccessBatch) {
-		for _, pair := range pairs {
-			levels[pair] = domain.AccessUnchanged
+		if err := ctx.Err(); err != nil { // the remaining pairs stay unchanged and the change is tried again
+			return levels, errors.Join(failed, err)
 		}
 		verdicts, err := c.liveAccessBatch(ctx, domain.LiveAccessRequest{Scope: request.Scope, Pairs: pairs})
 		failed = errors.Join(failed, err)

@@ -1251,6 +1251,62 @@ func TestInviteTreatsALapsedEntryCredentialAsNone(t *testing.T) {
 	require.Equal(t, 1, live(outsider, sub))
 }
 
+// A lapsed admin credential is no administrator: an organization whose only admin lapsed has none, in the invite outcome
+// and in the candidate directory, and a viewer whose account-admin credential lapsed no longer sees what is addressed to
+// the account's virtual contributors.
+func TestLapsedAdminCredentialsAreNoAdministrator(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	lapse := func(actor, resource uuid.UUID) {
+		t.Helper()
+		_, err := f.pool.Exec(t.Context(), `UPDATE credential SET expires_at=now()-interval '1 day' WHERE actor_id=$1 AND resource_id=$2 AND role::text='admin'`, actor, resource)
+		require.NoError(t, err)
+	}
+	firstAdmin, _ := inviteUser(t, f.pool, "Dora Directoryadmin")
+	secondAdmin, _ := inviteUser(t, f.pool, "Lars Lapsedadmin")
+	liveAdmin := inviteOrganization(t, f.pool, firstAdmin, "Directory live org")
+	lapsedAdmin := inviteOrganization(t, f.pool, secondAdmin, "Directory lapsed org")
+	lapse(secondAdmin, lapsedAdmin)
+	outcomes := f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{liveAdmin, lapsedAdmin}})
+	require.False(t, outcomes[0].NoOrganizationAdmin)
+	require.True(t, outcomes[1].NoOrganizationAdmin, "the lapsed admin is no administrator")
+
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.admin, Effective: f.admin})
+	res, err := f.store.MembershipResourceRead(ctx, f.space)
+	require.NoError(t, err)
+	terms := "Directory"
+	chunk, err := f.store.InviteCandidates(ctx, res, "member", app.MembershipListInput{Terms: &terms, First: 10}, 10)
+	require.NoError(t, err)
+	hasAdmin := map[uuid.UUID]bool{}
+	for i, member := range chunk.Members {
+		hasAdmin[member.ActorID] = chunk.Targets[i].HasAdmin
+	}
+	require.Contains(t, hasAdmin, lapsedAdmin)
+	require.True(t, hasAdmin[liveAdmin])
+	require.False(t, hasAdmin[lapsedAdmin], "the directory reads the same")
+
+	vcAdmin, account := inviteUser(t, f.pool, "Lapsing VC admin")
+	vc := p248VirtualContributor(t, f.pool, account, vcAdmin, "Lapsing VC")
+	_, err = f.pool.Exec(t.Context(), `SELECT create_membership_request(uuidv7(),$1,'membership_invitation',$2,NULL,
+	 ARRAY['member']::public.authz_credential_role[],NULL,'[]'::jsonb,NULL,$3,now(),NULL,true)`, f.space, vc, f.admin)
+	require.NoError(t, err)
+	f.grant(t, vc, f.space, "invitee")
+	const pending = `{ viewer { pendingInvitations { id } } }`
+	pendingFor := func(actor uuid.UUID) int {
+		t.Helper()
+		answer := f.do(t, actor, pending, nil)
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		var data struct {
+			Viewer struct{ PendingInvitations []struct{ ID uuid.UUID } }
+		}
+		require.NoError(t, json.Unmarshal(answer.Data, &data))
+		return len(data.Viewer.PendingInvitations)
+	}
+	require.Equal(t, 1, pendingFor(vcAdmin), "the account's admin sees the invitation addressed to its virtual contributor")
+	lapse(vcAdmin, account)
+	require.Zero(t, pendingFor(vcAdmin), "a lapsed account admin does not")
+}
+
 // An application to a subspace whose applicant lacks the parent membership is refused at commit (AKR04) until seed
 // lands combined_application_grant_allowed; nothing is applied.
 func TestSubspaceApplicationWithoutParentIsRefusedAtomically(t *testing.T) {

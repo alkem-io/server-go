@@ -1,10 +1,16 @@
 package matrixclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"io"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -47,9 +53,11 @@ func decodeExact(raw []byte, target any, keys ...string) (map[string]json.RawMes
 		return fields, err
 	}
 	exact := make(map[string]json.RawMessage, len(keys))
-	for _, key := range keys {
-		if value, ok := fields[key]; ok {
+	for key, value := range fields {
+		if slices.Contains(keys, key) {
 			exact[key] = value
+		} else if !storable(key, value) {
+			return fields, fmt.Errorf("text of JSON key %q cannot be stored", key)
 		}
 	}
 	known, err := json.Marshal(exact)
@@ -57,6 +65,20 @@ func decodeExact(raw []byte, target any, keys ...string) (map[string]json.RawMes
 		err = json.Unmarshal(known, target)
 	}
 	return fields, err
+}
+
+// storable reports whether jsonb takes a key kept as sent. It refuses a NUL, and what encoding/json reads as U+FFFD:
+// invalid UTF-8 and half a surrogate pair.
+func storable(key string, value json.RawMessage) bool {
+	tokens := jsontext.NewDecoder(bytes.NewReader(value), jsontext.AllowDuplicateNames(true))
+	for text := key; !strings.ContainsRune(text, 0); {
+		token, err := tokens.ReadToken()
+		if err != nil {
+			return errors.Is(err, io.EOF)
+		}
+		text = token.String()
+	}
+	return false
 }
 
 type sendRelation struct {

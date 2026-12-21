@@ -61,7 +61,7 @@ SELECT t.position,
    at.value_schema#>>'{properties,membership,properties,allow_space_invitations,default}')::boolean FROM attribute_type at
    LEFT JOIN entity_attribute a ON a.attribute_type_id=at.id AND a.entity_id=t.actor
    WHERE at.namespace='core' AND at.name='org_settings'),false)::boolean AS accepts_space_invitations,
- EXISTS(SELECT FROM credential c WHERE c.resource_id=t.actor AND c.role::text='admin')::boolean AS has_admin,
+ EXISTS(SELECT FROM credential c WHERE c.resource_id=t.actor AND c.role::text='admin' AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))::boolean AS has_admin,
  EXISTS(SELECT FROM space s WHERE s.id=sqlc.arg(resource)::uuid AND s.account_id=e.parent_id)::boolean AS same_account
 FROM targets t LEFT JOIN entity e ON e.id=t.actor LEFT JOIN entity_type_config cfg ON cfg.entity_type=e.entity_type
 ORDER BY t.position;
@@ -161,7 +161,7 @@ SELECT create_membership_request(sqlc.arg(id)::uuid,sqlc.arg(resource)::uuid,sql
 -- name: MembershipRequestRows :many
 WITH viewer_accounts AS MATERIALIZED (
  SELECT account.id,account.parent_id FROM credential c JOIN entity account ON account.id=c.resource_id
- WHERE c.actor_id=sqlc.narg(viewer)::uuid AND c.role::text='admin' AND c.resource_type='account'
+ WHERE c.actor_id=sqlc.narg(viewer)::uuid AND c.role::text='admin' AND c.resource_type='account' AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())
 ), viewer_addressees AS (
  SELECT parent_id AS id FROM viewer_accounts
  UNION
@@ -459,7 +459,7 @@ LEFT JOIN LATERAL (SELECT actor_id FROM credential c WHERE c.actor_id=p.id AND c
 LEFT JOIN LATERAL (SELECT value FROM entity_attribute a
  WHERE a.entity_id=p.id AND a.attribute_type_id=p.settings_type OFFSET 0) setting ON true
 LEFT JOIN LATERAL (SELECT resource_id FROM credential c WHERE c.resource_id=p.id
- AND c.role::public.authz_relation='admin' LIMIT 1) admin ON true
+ AND c.role::public.authz_relation='admin' AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) LIMIT 1) admin ON true
 ORDER BY p.unpromoted,p.display_name,p.id;
 
 -- name: ViewerOpenRequests :many

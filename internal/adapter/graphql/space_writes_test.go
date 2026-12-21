@@ -548,12 +548,16 @@ func TestUpdateSubspaceHandleLengthOverHTTP(t *testing.T) {
 	require.Equal(t, in["handle"], f.value(t, `SELECT handle FROM entity WHERE id=$1`, f.first))
 }
 
-// Entity types that declare no rename privileges carry an explicit JSON null; a handle change on one is refused.
+// updateSpace writes spaces only: another entity the caller may update is not found, and nothing of it changes.
 func TestUpdateSpaceHandleOnATemplateIsRefusedOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newSpaceWritesFixture(t)
-	const rename = `mutation($id:UUID!){updateSpace(id:$id,handle:"template-handle"){id}}`
-	f.refused(t, f.do(t, f.admin, rename, map[string]any{"id": f.template}), "NOT_FOUND")
+	const stored = `SELECT concat_ws('|',e.handle,p.display_name,e.updated_at) FROM entity e JOIN profile p ON p.entity_id=e.id WHERE e.id=$1`
+	before := f.value(t, stored, f.template)
+	for _, change := range []string{`handle:"template-handle"`, `about:{displayName:"Renamed template"}`} {
+		f.refused(t, f.do(t, f.admin, `mutation($id:UUID!){updateSpace(id:$id,`+change+`){id}}`, map[string]any{"id": f.template}), "NOT_FOUND")
+		require.Equal(t, before, f.value(t, stored, f.template), change)
+	}
 }
 
 // Resending the stored handle is no rename, so it asks for no rename privilege.

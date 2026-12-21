@@ -85,7 +85,15 @@ func (r membershipRoles) Usage(ctx context.Context, resource uuid.UUID, actorTyp
 }
 
 func (r membershipRoles) RevokeEntryDependents(ctx context.Context, actor, resource uuid.UUID, role string) ([]uuid.UUID, error) {
-	rows, err := r.q.RevokeEntryDependents(ctx, sqlc.RevokeEntryDependentsParams{Actor: actor, Resource: resource, Role: role})
+	return r.revokeEntryDependents(ctx, []uuid.UUID{actor}, []uuid.UUID{resource}, []string{role})
+}
+
+// revokeEntryDependents takes the removed credentials as parallel actors, resources and roles.
+func (s *BoundStore) revokeEntryDependents(ctx context.Context, actors, resources []uuid.UUID, roles []string) ([]uuid.UUID, error) {
+	if len(actors) == 0 {
+		return nil, nil
+	}
+	rows, err := s.q.RevokeEntryDependents(ctx, sqlc.RevokeEntryDependentsParams{Actors: actors, Resources: resources, Roles: roles})
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -95,7 +103,7 @@ func (r membershipRoles) RevokeEntryDependents(ctx context.Context, actor, resou
 		deleted[i] = row.ID
 		changes.write(ctx, row.ActorID, row.ResourceID, row.Role, row.ResourceType)
 	}
-	return deleted, mapErr(changes.follow(ctx, r.BoundStore))
+	return deleted, mapErr(changes.follow(ctx, s))
 }
 
 func (r membershipRoles) OffererCanInvite(ctx context.Context, resource, offerer uuid.UUID) (bool, error) {

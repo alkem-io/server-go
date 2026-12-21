@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"errors"
-	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -45,6 +45,8 @@ func TestReauthorizeIncludesPendingMembersAndSkipsUnrelatedActors(t *testing.T) 
 	require.Nil(t, barrierOutcome(editor, "pending-edit"))
 	require.NoError(t, mgr.Reauthorize(ctx, domain.AccessScope{Kind: "actor", ID: actor}))
 	require.Equal(t, 1, calls)
+	waitForEnd(t, client)
+	waitForEnd(t, editor)
 	outcome := barrierOutcome(editor, "pending-edit")
 	require.NotNil(t, outcome)
 	require.Equal(t, model.ControlPersistFailed, outcome.Kind)
@@ -57,17 +59,18 @@ func TestReauthorizeIncludesPendingMembersAndSkipsUnrelatedActors(t *testing.T) 
 	require.True(t, told, "the pending member receives the session end before closing")
 }
 
-func TestReauthorizeFinishesTheOtherRoomsAndReturnsAnErrorForSilentOnes(t *testing.T) {
-	previous := roomAnswerTimeout
-	roomAnswerTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { roomAnswerTimeout = previous })
+// A busy room delays only itself: while its loop is busy and its queue full, the pass succeeds and the other room ends its
+// revoked session. The busy room ends its own once its loop turns.
+func TestReauthorizeDoesNotWaitForABusyRoom(t *testing.T) {
+	previous := enqueueDeadline
+	enqueueDeadline = 10 * time.Millisecond
+	t.Cleanup(func() { enqueueDeadline = previous })
 	cfg := fastConfig()
 	cfg.SaveDebounce = time.Hour
 	mgr, _ := testManager(t, cfg)
 	t.Cleanup(mgr.Close)
 	ctx := t.Context()
-	actor := uuid.New()
-	stuckDocs, otherDoc := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}, uuid.New()
+	actor, busyDoc, otherDoc := uuid.New(), uuid.New(), uuid.New()
 	mgr.deps.LiveAccess = func(_ context.Context, req domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
 		levels := map[domain.LiveAccessPair]domain.LiveAccessLevel{}
 		for _, pair := range req.Pairs {
@@ -76,7 +79,7 @@ func TestReauthorizeFinishesTheOtherRoomsAndReturnsAnErrorForSilentOnes(t *testi
 		return levels, nil
 	}
 	clients := map[uuid.UUID]*fakeClient{}
-	for _, document := range append(slices.Clone(stuckDocs), otherDoc) {
+	for _, document := range []uuid.UUID{busyDoc, otherDoc} {
 		id := model.DocumentID(document.String())
 		require.NoError(t, mgr.PreRegister(ctx, model.Metadata{ID: id, ContentType: model.ContentTypeMemo, Migrated: true}))
 		client := newFakeClientWithIdentity(t, actor.String())
@@ -84,16 +87,27 @@ func TestReauthorizeFinishesTheOtherRoomsAndReturnsAnErrorForSilentOnes(t *testi
 		require.NoError(t, err)
 		clients[document] = client
 	}
-	// These rooms' loops are busy for longer than the pass waits for them.
-	for _, document := range stuckDocs {
-		require.True(t, mgr.rooms[model.DocumentID(document.String())].enqueue(command{kind: cmdRun, done2: make(chan error, 1), run: func(*Room, func()) { time.Sleep(3 * roomAnswerTimeout) }}))
-	}
+	busy, release := make(chan struct{}), make(chan struct{})
+	turn := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(turn)
+	room := mgr.rooms[model.DocumentID(busyDoc.String())]
+	require.True(t, room.enqueue(command{kind: cmdRun, done2: make(chan error, 1), run: func(*Room, func()) { close(busy); <-release }}))
+	<-busy
+	saturateCommandBuffer(room)
 
-	start := time.Now()
-	require.Error(t, mgr.Reauthorize(ctx, domain.AccessScope{Kind: "actor", ID: actor}), "the silent rooms' fact comes back")
-	require.Less(t, time.Since(start), 2*roomAnswerTimeout, "silent rooms are waited for together, not one after another")
-	end, _ := clients[otherDoc].sessionEnd()
-	require.NotNil(t, end, "the room that answered still ends its revoked session")
+	require.NoError(t, mgr.Reauthorize(ctx, domain.AccessScope{Kind: "actor", ID: actor}), "the fact is acknowledged")
+	waitForEnd(t, clients[otherDoc])
+	time.Sleep(5 * enqueueDeadline) // the full queue refuses the end more than once
+	end, _ := clients[busyDoc].sessionEnd()
+	require.Nil(t, end, "the busy room has not turned yet")
+	turn()
+	waitForEnd(t, clients[busyDoc])
+}
+
+func waitForEnd(t *testing.T, client *fakeClient) {
+	t.Helper()
+	waitFor(t, "the revoked session to end", func() bool { end, _ := client.sessionEnd(); return end != nil })
+	end, _ := client.sessionEnd()
 	require.Equal(t, model.CodeForbidden, end.Code)
 }
 
@@ -125,9 +139,7 @@ func TestReauthorizeActsOnTheBatchesThatAnsweredAndReturnsTheFailure(t *testing.
 		clients[document] = client
 	}
 	require.Error(t, mgr.Reauthorize(ctx, domain.AccessScope{Kind: "actor", ID: actor}), "the fact comes back for the failed batch")
-	end, _ := clients[revoked].sessionEnd()
-	require.NotNil(t, end, "the batch that answered still ends its revoked session")
-	require.Equal(t, model.CodeForbidden, end.Code)
-	end, _ = clients[failed].sessionEnd()
-	require.Nil(t, end, "the failed batch's session is left alone")
+	waitForEnd(t, clients[revoked]) // the batch that answered still ends its revoked session
+	require.Never(t, func() bool { end, _ := clients[failed].sessionEnd(); return end != nil }, 100*time.Millisecond,
+		5*time.Millisecond, "the failed batch's session is left alone")
 }

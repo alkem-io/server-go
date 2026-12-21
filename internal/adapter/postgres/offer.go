@@ -104,7 +104,8 @@ func (s *Store) SweepOffers(ctx context.Context) error {
 				bound.recordAccessChange(accessSubtree, swept.Targets...)
 				bound.recordAccessChange(accessActor, swept.Actors...)
 			}
-			return nil
+			_, err = bound.revokeEntryDependents(ctx, swept.LostActors, swept.LostResources, swept.LostRoles)
+			return err
 		})
 	})
 	if err != nil {

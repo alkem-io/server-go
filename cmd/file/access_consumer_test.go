@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net"
+	"net/url"
 	"slices"
 	"testing"
 	"time"
@@ -12,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/alkem-io/server-go/internal/adapter/nats"
 	"github.com/alkem-io/server-go/internal/app"
@@ -125,4 +130,41 @@ func TestAccessConsumerRetriesItsStartRecheckUntilItSucceeds(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// Closing the broker waits until the server has read what the client sent, the last acknowledgements included: the flush
+// is a second PING on the wire, after the one that opened the connection.
+func TestAccessConsumerFlushesItsBrokerOnClose(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	target, err := url.Parse(config.IntegrationNATSURL())
+	require.NoError(t, err)
+	relay, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = relay.Close() }()
+	var sent bytes.Buffer
+	relayed := make(chan error, 1)
+	go func() {
+		client, err := relay.Accept()
+		if err != nil {
+			relayed <- err
+			return
+		}
+		server, err := net.Dial("tcp", target.Host)
+		if err != nil {
+			relayed <- err
+			return
+		}
+		go func() { _, _ = io.Copy(client, server) }()
+		_, err = io.Copy(io.MultiWriter(server, &sent), client)
+		relayed <- errors.Join(err, server.Close(), client.Close())
+	}()
+	observed, logs := observer.New(zap.WarnLevel)
+	serveAccessChanges(ctx, "nats://"+relay.Addr().String(), zap.New(observed), func(context.Context, domain.AccessScope) error {
+		cancel()
+		return nil
+	})
+	require.NoError(t, <-relayed)
+	require.Equal(t, 2, bytes.Count(sent.Bytes(), []byte("PING\r\n")), "one round trip to connect and one to flush before the close")
+	require.Empty(t, logs.FilterMessage("close NATS").All())
 }

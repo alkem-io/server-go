@@ -723,6 +723,15 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		require.Equal(t, [2]string{"m.emote", "m.emote"}, [2]string{got, replaced})
 	})
 
+	t.Run("content the database cannot store is the client's error", func(t *testing.T) {
+		path := "/v3/rooms/" + url.PathEscape("!"+convRoom(t, pool, member, peer, false).String()+":platform.test")
+		refused := request(t, "PUT", path+"/send/m.room.message/unstorable", `{"msgtype":"m.text","body":"hi","org.example.note":"\ud83d"}`, memberCookie, http.StatusBadRequest)
+		require.Equal(t, "M_BAD_JSON", convJSONString(t, refused["errcode"]))
+		refused = request(t, "PUT", path+"/send/m.room.message/unstorable", `{"msgtype":"m.text","body":"hi\u0000"}`, memberCookie, http.StatusBadRequest)
+		require.Equal(t, "M_INVALID_PARAM", convJSONString(t, refused["errcode"]))
+		request(t, "PUT", path+"/send/m.room.message/unstorable", `{"msgtype":"m.text","body":"hi","org.example.note":"\ud83d\ude00 C:\\u0000"}`, memberCookie, http.StatusOK)
+	})
+
 	t.Run("redaction keeps the room summary current", func(t *testing.T) {
 		room := convRoom(t, pool, member, peer, false)
 		path := "/v3/rooms/" + url.PathEscape("!"+room.String()+":platform.test")

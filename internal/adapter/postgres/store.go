@@ -86,7 +86,7 @@ func mapErr(err error) error {
 			return fmt.Errorf("SQL model invariant violated: %w", err)
 		case "AKL01", "AKX06", "AKE06":
 			return fmt.Errorf("%w: %w", domain.ErrForbidden, err)
-		case "22003", "23502", "23514": // not_null_violation, check_violation
+		case "22003", "22021", "22P05", "23502", "23514": // out of range, unstorable character (a NUL), not_null, check
 			return fmt.Errorf("%w: %w", domain.ErrInvalid, err)
 		case "23505": // unique_violation
 			return fmt.Errorf("%w: %w", domain.ErrConflict, err)

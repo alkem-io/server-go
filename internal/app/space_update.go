@@ -92,9 +92,12 @@ func checkSubspaceHandle(handle *string, changingSubspace bool) error {
 	return nil
 }
 
-// renameDemands asks what the handle edit asks of the caller: nothing for the stored handle, which is no rename and
-// is left out of the write.
+// renameDemands asks what the handle edit asks of the caller: nothing without one, nor for the stored handle, which is
+// no rename and is left out of the write.
 func renameDemands(ctx context.Context, repo SpaceWriteRepository, id uuid.UUID, update *SpaceUpdate) (required []string, changingSubspace bool, err error) {
+	if update.Handle == nil {
+		return nil, false, nil
+	}
 	required, changingSubspace, changing, err := repo.SpaceHandleChange(ctx, id, *update.Handle)
 	if err != nil || !changing {
 		update.Handle = nil
@@ -129,22 +132,19 @@ func (s *SpaceWriteService) UpdateSpace(ctx context.Context, in UpdateSpaceInput
 		if err := writer(ctx); err != nil {
 			return err
 		}
+		if _, err := repo.Subspace(ctx, in.ID); err != nil { // not a space: not found, before anything is written
+			return err
+		}
 		update := SpaceUpdate{Profile: in.Profile, Handle: in.Handle, Tags: in.Tags}
 		admitted, declared, err := admitAttributes(ctx, tx.Attributes(), in.ID, attributes)
 		if err != nil {
 			return err
 		}
-		privileges := append([]string{privilegeUpdate}, declared...)
-		var changingSubspace bool
-		if in.Handle != nil {
-			var required []string
-			required, changingSubspace, err = renameDemands(ctx, repo, in.ID, &update)
-			if err != nil {
-				return err
-			}
-			privileges = append(privileges, required...)
+		required, changingSubspace, err := renameDemands(ctx, repo, in.ID, &update)
+		if err != nil {
+			return err
 		}
-		if err := requireDemands(ctx, repo, in.ID, privileges...); err != nil {
+		if err := requireDemands(ctx, repo, in.ID, slices.Concat([]string{privilegeUpdate}, declared, required)...); err != nil {
 			return err
 		}
 		if err := checkSubspaceHandle(in.Handle, changingSubspace); err != nil {

@@ -117,3 +117,18 @@ func TestLiveAccessFailedBatchLeavesItsPairsAndChecksTheOthers(t *testing.T) {
 		}
 	}
 }
+
+// Once the context has ended no further batch is asked: every remaining pair stays unchanged and the end is returned.
+func TestLiveAccessStopsAskingOnceTheContextEnds(t *testing.T) {
+	client, sizes, _ := liveAccessClient(t)
+	request := liveAccessRequest(250)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	levels, err := client.LiveAccess(ctx, request)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, sizes(), "no batch is asked")
+	require.Len(t, levels, 250)
+	for _, pair := range request.Pairs {
+		require.Equal(t, domain.AccessUnchanged, levels[pair])
+	}
+}

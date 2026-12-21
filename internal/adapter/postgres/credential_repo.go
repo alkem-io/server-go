@@ -123,21 +123,26 @@ func (r *credentialRepo) Revoke(ctx context.Context, ids []uuid.UUID, grantedVia
 			return mapErr(err)
 		}
 		var changes adminChanges
+		var actors, resources []uuid.UUID
+		var roles []string
 		for _, row := range rows {
 			if row.OfferTarget != nil {
 				bound.recordAccessChange(accessSubtree, *row.OfferTarget)
 			}
-			if row.OfferTarget == nil || row.ResourceID != *row.OfferTarget || bound.registry.lendingTypes[row.ActorType] {
-				bound.recordCredentialLoss(row.ActorID, row.ActorType)
-			}
+			bound.recordCredentialLoss(row.ActorID, row.ActorType) // a member's reach extends beyond the offer's target
 			revoked = append(revoked, row.ID)
+			actors, resources, roles = append(actors, row.ActorID), append(resources, row.ResourceID), append(roles, row.Role)
 			if grantedVia != nil && row.Role == string(credential.RoleInviter) && row.ResourceType == "space" {
 				changes.pair(row.ActorID, row.ResourceID)
 				continue
 			}
 			changes.write(ctx, row.ActorID, row.ResourceID, row.Role, row.ResourceType)
 		}
-		return changes.follow(ctx, bound)
+		if err := changes.follow(ctx, bound); err != nil || grantedVia == nil {
+			return err
+		}
+		_, err = bound.revokeEntryDependents(ctx, actors, resources, roles)
+		return err
 	})
 	return revoked, err
 }

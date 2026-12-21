@@ -114,6 +114,12 @@ func TestServiceProfileMarkerOverHTTP(t *testing.T) {
 	require.JSONEq(t, `true`, string(marker()))
 	require.Equal(t, []string{"FORBIDDEN"}, write(rolesAdmin, withHandle, map[string]any{"user": member, "handle": handle + "-renamed", "value": false}))
 	require.JSONEq(t, `true`, string(marker()))
+
+	// The audit names the privilege that refused: full content access updates any user but renames none.
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'content-full-access')`, admin)
+	require.NoError(t, err)
+	require.Equal(t, []string{"FORBIDDEN"}, write(admin, withHandle, map[string]any{"user": member, "handle": handle + "-renamed", "value": false}))
+	audited("refused", `{"rejected_rule":"UPDATE_NAMEID","service_profile":false}`)
 }
 
 // An update naming the service-profile marker twice is refused before anything is written, so no second, unaudited copy

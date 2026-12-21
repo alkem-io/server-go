@@ -62,6 +62,8 @@ func TestMappedErrorsRetainTheirOriginalChain(t *testing.T) {
 	t.Parallel()
 	for code, sentinel := range map[string]error{
 		"22003": domain.ErrInvalid,
+		"22021": domain.ErrInvalid,
+		"22P05": domain.ErrInvalid,
 		"25P04": domain.ErrUnavailable,
 		"23502": domain.ErrInvalid,
 		"23514": domain.ErrInvalid,
