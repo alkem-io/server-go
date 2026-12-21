@@ -492,7 +492,7 @@ func preparePostGraph(ctx context.Context, r PostCreationRepository, in CreatePo
 	if err != nil {
 		return body, plan, decl, err
 	}
-	if err := validateBlueprintCarriers(ctx, r.Schemas(), normalized.Blueprint, false); err != nil {
+	if err := validateBlueprintCarriers(ctx, r.Schemas(), normalized.Blueprint, false, source != nil); err != nil {
 		return body, plan, decl, err
 	}
 	if source == nil && !embedded {
