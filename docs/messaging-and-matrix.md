@@ -168,7 +168,7 @@ A reaction is a `reaction` record whose `relation_id` is the target message and 
 
 ### Redaction
 
-A `redaction` record points at its target. An insert trigger then strips the payload of the target, and of every edit of it, down to its reference list, so the removed content no longer exists in the database. Redacting a `text` or `media` message decrements the room's `message_count` and, if it was the newest, recomputes `last_message_at`.
+A `redaction` record points at its target. An insert trigger then strips the payload of the target, and of every edit of it, down to its reference list, so the removed content no longer exists in the database. Matrix clients then receive the target with empty content and `unsigned.redacted_because`. A redacted edit also keeps its `m.relates_to`, whether it was removed on its own or with its original, so a client does not take it for a deleted message. Redacting a `text` or `media` message decrements the room's `message_count` and, if it was the newest, recomputes `last_message_at`.
 
 ### Mentions
 

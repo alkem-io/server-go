@@ -143,6 +143,11 @@ func TestMatrixChatMessageEditOverHTTP(t *testing.T) {
 		}
 
 		stack.redact(t, room, second, "bundle-redact-second")
+		removed := readEvent(room, second, "peer")
+		require.NotEmpty(t, removed.Unsigned.RedactedBecause)
+		require.Empty(t, removed.Content.Body+removed.Content.NewContent.Body)
+		require.Equal(t, "m.replace", removed.Content.RelatesTo.RelType, "a removed edit still says what it edited")
+		require.Equal(t, original, removed.Content.RelatesTo.EventID)
 		for _, ev := range singleReads(room, original, "uploader") {
 			bundled := ev.replacement(t)
 			require.NotNil(t, bundled)
