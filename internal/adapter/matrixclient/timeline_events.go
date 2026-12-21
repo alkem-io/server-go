@@ -110,9 +110,16 @@ func (e Envelopes) mentionsContent(m *nativeMentions) map[string]any {
 
 var mediaMsgTypes = map[string]string{"image": "m.image", "file": "m.file", "audio": "m.audio", "video": "m.video"}
 
-// content maps a native timeline kind (D3-A text/media/reaction/replace/redaction) to its Matrix event. A redacted
-// record keeps only its type, as the redaction algorithm leaves it; a redacted edit also keeps what it edited, or a
-// client would take it for a deleted message.
+// redactedContent is what a redacted record keeps: nothing, as the redaction algorithm leaves it, but for an edit what
+// it edited, or a client would take it for a deleted message.
+func redactedContent(rec app.MessageRecord) map[string]any {
+	if rec.Kind == "replace" {
+		return map[string]any{"m.relates_to": replaceRelation(Event(*rec.RelationID))}
+	}
+	return map[string]any{}
+}
+
+// content maps a native timeline kind (D3-A text/media/reaction/replace/redaction) to its Matrix event.
 func (e Envelopes) content(rec app.MessageRecord) (string, map[string]any, error) {
 	switch rec.Kind {
 	case "call_member", "call_notify":
@@ -125,10 +132,7 @@ func (e Envelopes) content(rec app.MessageRecord) (string, map[string]any, error
 		return "", nil, fmt.Errorf("undeclared timeline kind %q", rec.Kind)
 	}
 	if rec.Redacted {
-		if rec.Kind == "replace" {
-			return typ, map[string]any{"m.relates_to": replaceRelation(Event(*rec.RelationID))}, nil
-		}
-		return typ, map[string]any{}, nil
+		return typ, redactedContent(rec), nil
 	}
 	var p nativePayload
 	if err := json.Unmarshal(rec.Payload, &p); err != nil {
