@@ -158,7 +158,7 @@ func chatCopy(route string, spec chatNotice) chatRenderer {
 			if source.Kind == "group" {
 				chatName = groupChatName(source.RoomName)
 				subject.DisplayName = cmp.Or(chatName, "a group chat")
-				path, body, email = "/?chat="+fact.Room.String(), body+" in "+subject.DisplayName, "chat_mention"
+				path, body, email, replyTo = "/?chat="+fact.Room.String(), body+" in "+subject.DisplayName, "chat_mention", ""
 			}
 		case "updates":
 			path += "/updates"

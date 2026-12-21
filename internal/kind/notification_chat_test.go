@@ -70,6 +70,7 @@ func TestGroupChatMentionReplacesTheDigestForTheMentioned(t *testing.T) {
 	email, err := mail.ReadMessage(strings.NewReader(string(raw)))
 	require.NoError(t, err)
 	require.Equal(t, "Ada mentioned you in Design team on Alkemio", email.Header.Get("Subject"))
+	require.Empty(t, email.Header.Get("Reply-To"), "the author's address stays private")
 	html, err := io.ReadAll(quotedprintable.NewReader(email.Body))
 	require.NoError(t, err)
 	require.Contains(t, string(html), "<b>Ada</b>")
