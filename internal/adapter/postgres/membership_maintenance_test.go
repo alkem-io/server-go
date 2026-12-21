@@ -12,6 +12,7 @@ import (
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
@@ -67,4 +68,15 @@ func TestMembershipMaintenanceReads(t *testing.T) {
 	one := scans(1)
 	require.Positive(t, one)
 	require.Equal(t, one, scans(len(children)), "entity index scans")
+}
+
+// The navigation read answers only can.read; a selection that asks for can.join takes the full page, whose readSpaceJoin
+// applies the ancestor check, and the join preview trusts a can.join that page read.
+func TestSpaceNavigationNeverServesCanJoin(t *testing.T) {
+	t.Parallel()
+	query := app.SubtreeQuery{Root: entity.PlatformID, MaxDepth: 2, Types: []string{"space"}, StopAt: []string{"template"},
+		Selection: app.SpaceSelection{Fields: []string{"id", "can"}, Can: []string{"read"}}}
+	require.True(t, spaceNavigationOnly(query))
+	query.Selection.Can = []string{"read", "join"}
+	require.False(t, spaceNavigationOnly(query))
 }
