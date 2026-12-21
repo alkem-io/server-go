@@ -233,6 +233,7 @@ func officeFlag(t *testing.T, f *documentFixture) {
 // share a row; a PDF is import-only; a refused ingest creates nothing; a failed transaction leaves only the never-attached
 // ingest, for the 24-hour removal.
 func TestCreateDocumentMakesABlankOfficeDocument(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	container := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", container.serve(t))
@@ -302,6 +303,7 @@ func TestCreateDocumentMakesABlankOfficeDocument(t *testing.T) {
 }
 
 func TestCreateBlankOfficeUnderExistingPostUsesPostBucket(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	container := &ingestingFileContainer{}
 	t.Setenv("FILE_INTERNAL_URL", container.serve(t))
@@ -365,6 +367,7 @@ func (f *documentFixture) displayName(t *testing.T, document uuid.UUID) string {
 // READ and gives its type and name; a blueprint's document follows the source rules, its bound file matching its digest, or is
 // declared blank; a whiteboard from content needs the collaboration room; at most one content case is given.
 func TestCreateDocumentFromAnUploadASourceOrABlueprint(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	const publicOrigin = "https://files.example.test"
 	t.Setenv("PUBLIC_BASE_URL", publicOrigin)

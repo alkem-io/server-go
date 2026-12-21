@@ -18,8 +18,9 @@ import (
 )
 
 type SecondFactorResetService struct {
-	Repository IdentityProjectionRepository
-	Provider   interface {
+	Repository             IdentityProjectionRepository
+	RevokeProviderSessions func(context.Context, uuid.UUID) error
+	Provider               interface {
 		DeleteSecondFactor(context.Context, uuid.UUID, identity.SecondFactorCredential) (bool, error)
 		ReplaceResetPassword(context.Context, uuid.UUID) (bool, *time.Time, error)
 		RevokeResetSessions(context.Context, uuid.UUID) (int, error)
@@ -40,10 +41,12 @@ type secondFactorReset struct {
 	FailureReason   string     `json:"failure_reason,omitempty"`
 }
 
+var secondFactorResetOwners = []string{"support", "users-admin"}
+
 func (s *SecondFactorResetService) Reset(ctx context.Context, subject uuid.UUID, invalidatePassword bool) (SecondFactorResetResult, error) {
 	outcome := secondFactorReset{SecondFactorResetResult: SecondFactorResetResult{RemovedCredentialTypes: []identity.SecondFactorCredential{}}}
 	intent := audit.Write{Category: audit.CategoryAuthentication, Action: "second_factor_reset_started",
-		SubjectID: &subject, InitiatorRole: audit.InitiatorPlatformAdmin}
+		SubjectID: &subject}
 	err := s.Repository.WithIdentityWrite(ctx, subject, func(ctx context.Context, tx IdentityProjectionTx) error {
 		actor := ActorFrom(ctx)
 		allowed, err := tx.Credentials().HasPrivilege(ctx, actor.Effective, entity.PlatformID, "PLATFORM_SECOND_FACTOR_RESET")
@@ -52,6 +55,9 @@ func (s *SecondFactorResetService) Reset(ctx context.Context, subject uuid.UUID,
 		}
 		if !allowed || subject == actor.Requester || subject == actor.Effective {
 			return domain.ErrForbidden
+		}
+		if intent.InitiatorRole, err = tx.Audit().AuthorisingRole(ctx, &subject, secondFactorResetOwners...); err != nil {
+			return err
 		}
 		target, err := tx.IdentityProjection(ctx)
 		if err != nil {
@@ -84,6 +90,11 @@ func (s *SecondFactorResetService) Reset(ctx context.Context, subject uuid.UUID,
 		terminal.Action, terminal.Outcome = "second_factor_reset_failed", audit.OutcomeFailed
 		terminal.Payload, _ = json.Marshal(outcome)
 		auditErr := s.Repository.WithIdentityWrite(record, subject, func(ctx context.Context, tx IdentityProjectionTx) error {
+			if step == "hydra_sessions" { // the Kratos reset is done, so earlier platform sign-ins end with it
+				if err := endSignInsAndAnnounce(ctx, tx, subject, outcome.IdentityID); err != nil {
+					return err
+				}
+			}
 			return tx.Audit().Append(ctx, &terminal)
 		})
 		return SecondFactorResetResult{}, fmt.Errorf("support second-factor reset %s: %w", step, errors.Join(err, auditErr))
@@ -131,7 +142,7 @@ func (s *SecondFactorResetService) applyProviderReset(ctx context.Context, outco
 			return "kratos_password", err
 		}
 	}
-	return "", nil
+	return "hydra_sessions", s.RevokeProviderSessions(ctx, outcome.IdentityID)
 }
 
 func (s *SecondFactorResetService) completeReset(ctx context.Context, terminal *audit.Write, outcome secondFactorReset) error {
@@ -149,10 +160,28 @@ func (s *SecondFactorResetService) completeReset(ctx context.Context, terminal *
 		if err := tx.Audit().Append(ctx, terminal); err != nil {
 			return err
 		}
-		event, err := identityProjectionFact(IdentityProjection{ActorID: *terminal.SubjectID}, "identity.second_factor_changed.v1", confirmedAt, nil)
-		if err != nil {
-			return err
-		}
-		return tx.Enqueue(ctx, []kind.OutboxEvent{event})
+		return announceFactorChange(ctx, tx, *terminal.SubjectID, confirmedAt)
 	})
+}
+
+// endSignInsAndAnnounce ends earlier platform sign-ins and tells the person. No binding left (the account was parked
+// meanwhile) leaves nothing to cut, and the failure is still audited.
+func endSignInsAndAnnounce(ctx context.Context, tx IdentityProjectionTx, subject, identityID uuid.UUID) error {
+	confirmedAt, err := tx.CutoffPlatformSessions(ctx, identityID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return announceFactorChange(ctx, tx, subject, confirmedAt)
+}
+
+// announceFactorChange tells the person their second factors changed.
+func announceFactorChange(ctx context.Context, tx IdentityProjectionTx, subject uuid.UUID, confirmedAt time.Time) error {
+	event, err := identityProjectionFact(IdentityProjection{ActorID: subject}, "identity.second_factor_changed.v1", confirmedAt, nil)
+	if err != nil {
+		return err
+	}
+	return tx.Enqueue(ctx, []kind.OutboxEvent{event})
 }

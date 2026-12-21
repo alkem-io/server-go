@@ -27,15 +27,20 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/kind"
 	"github.com/alkem-io/server-go/internal/session"
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
 func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
+	// Serial: it asserts that no sync re-read arrives within 100 ms, which load from other tests would hide.
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	source := pgscope.New(pool)
 	store := postgres.NewStore(source, config.DefaultCorePolicy())
+	registry, err := postgres.LoadRegistryDeclarations(ctx, source, kind.GeneratedMirror())
+	require.NoError(t, err)
+	store.SetRegistry(registry)
 	alice, aliceSubject := convOtherActor(t, pool, "creator", "Room creator")
 	bob, bobSubject := convOtherActor(t, pool, "recipient", "Room recipient")
 	declining, _ := convOtherActor(t, pool, "declining", "Declining recipient")
@@ -55,11 +60,9 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 	require.NoError(t, err)
 	resolver := &app.ActorResolver{Actors: store}
 	logger := zap.NewNop()
-	policy, err := store.MatrixSessionPolicy(app.WithActor(ctx, app.ActorContext{Requester: core, Effective: core}))
-	require.NoError(t, err)
 	admission := &matrixclient.SessionAuth{
 		Resolver: middleware.NewSessionResolver(middleware.AuthConfig{Session: cookies, Resolve: resolver.Resolve}),
-		Devices:  &app.MatrixSessionDeviceService{Policy: policy, Instances: sessions},
+		Devices:  &app.MatrixSessionDeviceService{},
 		Logger:   logger,
 	}
 	matrixConfig := config.Matrix{ServerName: "platform.test", PublicHomeserverURL: "https://platform.test", MaxRequestBytes: 64 << 10}

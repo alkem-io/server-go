@@ -14,6 +14,7 @@ import (
 )
 
 func TestCardMessageTextProbesFollowPageAndSelection(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	user := createTestUser(t, ctx, pool, "card-plan", "card-plan@example.test")
@@ -101,6 +102,7 @@ func TestCardMessageTextProbesFollowPageAndSelection(t *testing.T) {
 }
 
 func TestContactBodyProbesFollowPageAndSelection(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	user := createTestUser(t, ctx, pool, "contact-plan", "contact-plan@example.test")

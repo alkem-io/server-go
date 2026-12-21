@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/antst/go-yjs/backend/persistence"
@@ -79,7 +80,9 @@ type command struct {
 	identity model.Identity
 	// mode is the session capability the Manager evaluated BEFORE this room was
 	// materialized. The room does not re-derive it: authorization is established
-	// once per connection and holds for the life of the socket.
+	// once per connection and holds until the socket closes, or until a revocation
+	// the server announces re-checks it (Manager.Reauthorize), which ends a session
+	// that lost access and never changes its mode in place.
 	mode model.CollaboratorMode
 	// isMultiUser is the latest optional license decision from this join's
 	// existence read. Nil means an older producer omitted it, so the room keeps
@@ -87,8 +90,9 @@ type command struct {
 	isMultiUser *bool
 	data        []byte
 	done        chan joinResult
-	// done2 acknowledges a cmdCloseDeleted that ran on the room loop.
+	// done2 acknowledges a command that ran on the room loop.
 	done2 chan error
+	run   func(*Room, func())
 	// contribution completion is produced by the one bounded off-loop periodic
 	// emit and reconciled on the room loop.
 	contribution       *contributionFlight
@@ -117,6 +121,7 @@ const (
 	cmdContributionDone
 	cmdWhiteboardEdit
 	cmdWhiteboardSnapshot
+	cmdRun
 )
 
 type contributionFlight struct {
@@ -144,7 +149,8 @@ type joinResult struct {
 
 // roomMember is the room-side bookkeeping for one connection: its outbound port,
 // the authenticated actor behind it, its immutable collaborator mode (viewer vs.
-// collaborator), the per-connection update-rate
+// collaborator; a revocation re-check ends the member rather than changing it),
+// the per-connection update-rate
 // token bucket, and the y-awareness client id (learned from the member's first
 // awareness frame) used for server-forced eviction on leave.
 type roomMember struct {
@@ -223,7 +229,9 @@ type Room struct {
 	// never block on commands after the room is gone.
 	done    chan struct{}
 	members map[connID]roomMember
-	nextID  connID
+	// grants is members as of the last join or leave, for an access recheck (Manager.Reauthorize).
+	grants atomic.Pointer[[]sessionGrant]
+	nextID connID
 	// awarenessOwners records which current connection owns each y-awareness
 	// client id. A replacement may reuse an id; an older disconnect must not
 	// evict the replacement's presence.
@@ -1060,9 +1068,7 @@ func (r *Room) dispatch(cmd command, armSave, armIdle func(), idleTimer *time.Ti
 		// AND a join that returned success but whose presence broadcast immediately
 		// dropped the just-added member (a Send failure re-enters dropMember, leaving
 		// the room empty with res.err == nil — the gap that the old res.err gate missed).
-		if len(r.members) == 0 {
-			armIdle()
-		}
+		r.armIdleIfEmpty(armIdle)
 
 	case cmdActivate:
 		if cmd.done2 != nil {
@@ -1071,9 +1077,7 @@ func (r *Room) dispatch(cmd command, armSave, armIdle func(), idleTimer *time.Ti
 
 	case cmdLeave:
 		r.handleLeave(cmd.src)
-		if len(r.members) == 0 {
-			armIdle()
-		}
+		r.armIdleIfEmpty(armIdle)
 
 	case cmdMessage:
 		r.handleMessageCmd(cmd, armSave, armIdle)
@@ -1101,8 +1105,22 @@ func (r *Room) dispatch(cmd command, armSave, armIdle func(), idleTimer *time.Ti
 
 	case cmdContributionDone:
 		r.finishContributionFlush(cmd.contribution)
+
+	case cmdRun:
+		cmd.run(r, armIdle)
+		if cmd.done2 != nil {
+			cmd.done2 <- nil
+		}
 	}
 	return true
+}
+
+// armIdleIfEmpty arms the idle release once the last member is gone, so an
+// emptied room never leaks its goroutine.
+func (r *Room) armIdleIfEmpty(armIdle func()) {
+	if len(r.members) == 0 {
+		armIdle()
+	}
 }
 
 // handleJoin registers a connection after enforcing the connection cap.
@@ -1149,6 +1167,7 @@ func (r *Room) handleJoin(
 		return joinResult{err: errRoomUnavailable}
 	}
 	r.members[id] = member
+	r.publishGrants()
 	frames := r.initialJoinFrames(admission, mode, readOnlyReason)
 
 	return joinResult{id: id, frames: frames}
@@ -1342,6 +1361,7 @@ func (r *Room) dropMember(id connID) bool {
 	// drop per member. Safe on the single-writer run loop (no concurrent r.members
 	// access); evictAwareness only needs the already-captured member value.
 	delete(r.members, id)
+	r.publishGrants()
 	if !m.pending {
 		r.metrics.ConnClosed()
 	}

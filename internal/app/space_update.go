@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/google/uuid"
@@ -84,6 +85,27 @@ type SpaceUpdate struct {
 	Core    json.RawMessage
 }
 
+func checkSubspaceHandle(handle *string, changingSubspace bool) error {
+	if changingSubspace && handle != nil && (len(*handle) < 3 || len(*handle) > 28) {
+		return &ValidationError{Message: "a subspace handle must have 3 to 28 characters", Cause: domain.ErrInvalid}
+	}
+	return nil
+}
+
+// renameDemands asks what the handle edit asks of the caller: nothing without one, nor for the stored handle, which is
+// no rename and is left out of the write.
+func renameDemands(ctx context.Context, repo SpaceWriteRepository, id uuid.UUID, update *SpaceUpdate) (required []string, changingSubspace bool, err error) {
+	if update.Handle == nil {
+		return nil, false, nil
+	}
+	required, changingSubspace, changing, err := repo.SpaceHandleChange(ctx, id, *update.Handle)
+	if err != nil || !changing {
+		update.Handle = nil
+		return nil, false, err
+	}
+	return required, changingSubspace, nil
+}
+
 // UpdateSpace edits a space under UPDATE (legacy updateSpace/updateSpaceSettings); a handle also needs the type's
 // handle_rename_requires (UPDATE_NAMEID), each attribute its declared write privilege. A display-name change renames
 // the space's content rooms in the same transaction (in the adapter).
@@ -110,24 +132,26 @@ func (s *SpaceWriteService) UpdateSpace(ctx context.Context, in UpdateSpaceInput
 		if err := writer(ctx); err != nil {
 			return err
 		}
+		if _, err := repo.Subspace(ctx, in.ID); err != nil { // not a space: not found, before anything is written
+			return err
+		}
 		update := SpaceUpdate{Profile: in.Profile, Handle: in.Handle, Tags: in.Tags}
 		admitted, declared, err := admitAttributes(ctx, tx.Attributes(), in.ID, attributes)
 		if err != nil {
 			return err
 		}
-		privileges := append([]string{privilegeUpdate}, declared...)
-		if in.Handle != nil {
-			required, err := repo.HandleRenameRequires(ctx, in.ID)
-			if err != nil {
-				return err
-			}
-			privileges = append(privileges, required...)
+		required, changingSubspace, err := renameDemands(ctx, repo, in.ID, &update)
+		if err != nil {
+			return err
 		}
-		if err := requireDemands(ctx, repo, in.ID, privileges...); err != nil {
+		if err := requireDemands(ctx, repo, in.ID, slices.Concat([]string{privilegeUpdate}, declared, required)...); err != nil {
+			return err
+		}
+		if err := checkSubspaceHandle(in.Handle, changingSubspace); err != nil {
 			return err
 		}
 		if settings != nil {
-			if err := update.settings(tx.Attributes().Schemas(), settings); err != nil {
+			if err := update.settings(ctx, tx, in.ID, settings); err != nil {
 				return err
 			}
 		}
@@ -152,13 +176,28 @@ func writeSpaceContentUpdate(ctx context.Context, tx Transaction, id uuid.UUID, 
 	return tx.Enqueue(ctx, events)
 }
 
-// settings refuses system-owned keys, then normalizes the supplied core keys, which the write merges over the stored
-// value per key (legacy merges per field), and carries the facts.
-func (u *SpaceUpdate) settings(schemas *kind.Schemas, settings *SpaceSettings) error {
+// settings validates the patch and writes a direct subspace-sidebar edit to the first phase, which stores the list;
+// the space keeps no copy of it.
+func (u *SpaceUpdate) settings(ctx context.Context, tx Transaction, owner uuid.UUID, settings *SpaceSettings) error {
+	schemas := tx.Attributes().Schemas()
 	if readOnly := slices.DeleteFunc(schemas.ReadOnly("core", "space_settings"), func(k string) bool { return settings.Core[k] == nil }); len(readOnly) > 0 {
 		return fmt.Errorf("settings %v are system-owned: %w", readOnly, domain.ErrInvalid)
 	}
-	raw, err := json.Marshal(settings.Core)
+	core := maps.Clone(settings.Core)
+	if sidebar := core["subspace_sidebar"]; sidebar != nil {
+		// the key may leave the patch below, so it is validated here
+		if _, err := schemas.NormalizePatch("core", "space_settings", fmt.Appendf(nil, `{"subspace_sidebar":%s}`, sidebar)); err != nil {
+			return fmt.Errorf("settings: %w: %w", domain.ErrInvalid, err)
+		}
+		patched, err := tx.Stages().PatchFirstSubspaceStage(ctx, owner, fmt.Appendf(nil, `{"sidebar":%s}`, sidebar))
+		if err != nil {
+			return err
+		}
+		if patched {
+			delete(core, "subspace_sidebar")
+		}
+	}
+	raw, err := json.Marshal(core)
 	if err != nil {
 		return err
 	}

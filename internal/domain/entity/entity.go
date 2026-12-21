@@ -57,6 +57,14 @@ var (
 	RegisteredActorID = uuid.MustParse("00000000-0000-0000-0000-000000000009")
 )
 
+// ActorOrAnonymous resolves the gateway's anonymous actor sentinel.
+func ActorOrAnonymous(actor uuid.UUID) uuid.UUID {
+	if actor == uuid.Nil {
+		return AnonymousActorID
+	}
+	return actor
+}
+
 // System organization + account (migration 0054): the orphan-adoption anchor
 // for L0 space hosting; referenced by tests and seeds.
 var (

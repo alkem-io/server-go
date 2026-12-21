@@ -346,7 +346,7 @@ func (r *membershipResolver) WouldJoin(ctx context.Context, obj *model.Membershi
 	if view := views.Requests[id]; view != nil && view.WouldJoin != nil {
 		return joiningSpaces(view.WouldJoin), nil
 	}
-	spaces, err := r.Svc.Membership.JoinPreview(ctx, obj.SpaceID)
+	spaces, err := r.Svc.Membership.JoinPreview(ctx, obj.Header)
 	return joiningSpaces(spaces), err
 }
 

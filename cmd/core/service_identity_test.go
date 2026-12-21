@@ -18,7 +18,7 @@ import (
 )
 
 func TestStartupResolvesOnlyDeclaredActiveCoreServiceActor(t *testing.T) {
-	coreUploadKey(t)
+	// Serial: sets the environment for the test.
 	cfg := &config.Config{}
 	cfg.Public.KratosPublicBaseURL = "https://example.test/ory/kratos/public"
 	cfg.Public.Boot.AuthProviders = []string{}

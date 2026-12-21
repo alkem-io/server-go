@@ -15,28 +15,16 @@ import (
 var _ app.NativeSyncProfiles = (*nativeSyncProfiles)(nil)
 var _ app.NativeProjectionRepository = (*Store)(nil)
 
-// WithMatrixContentExclusions scopes stock Matrix discovery without limiting the web client's explicit room reads.
-func (s *Store) WithMatrixContentExclusions(categories []string) *Store {
-	configured := *s
-	configured.excludedMatrixContentCategories = categories
-	return &configured
-}
-
 func (s *Store) ProjectedNodes(ctx context.Context, query app.ProjectionQuery) ([]app.ProjectedNode, error) {
 	actor := app.VerdictActor(ctx)
 	anonymous := actor == entity.AnonymousActorID
 	if actor == uuid.Nil || actor != query.ActorID || anonymous && query.RootID == nil && query.IDs == nil {
 		return nil, domain.ErrForbidden
 	}
-	var excluded []string
-	if identity, ok := app.MessageIdentityFrom(ctx); ok && identity.Authority == app.MessageAuthorityBearer {
-		excluded = s.excludedMatrixContentCategories
-	}
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.ProjectedNode, error) {
 		rows, err := bound.q.NativeProjectedNodes(ctx, sqlc.NativeProjectedNodesParams{
 			RootID: query.RootID, NodeIds: query.IDs, Anonymous: anonymous, ConversationRooms: query.ConversationRooms,
-			ExcludedContentCategories: excluded,
-			SpaceTypes:                bound.registry.matrixSpaceTypes, FieldTypes: bound.registry.matrixFieldTypes,
+			SpaceTypes: bound.registry.matrixSpaceTypes, FieldTypes: bound.registry.matrixFieldTypes,
 			SpaceFields: bound.registry.matrixFields, SpaceFieldPrivileges: bound.registry.matrixPrivileges,
 		})
 		if err != nil {

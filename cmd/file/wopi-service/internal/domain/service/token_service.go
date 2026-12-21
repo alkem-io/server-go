@@ -39,13 +39,16 @@ type TokenService struct {
 	baseURL      string // Browser-facing URL (editor iframe src)
 	callbackURL  string // Collabora server-side callback URL (WOPISrc)
 	logger       *zap.Logger
+	core         port.AuthService
 }
 
-// NewTokenService creates a new TokenService.
+// NewTokenService creates a new TokenService. core answers the re-check of a stored token and must always ask Core:
+// authSvc may answer from the request's stated editor mode instead (TokenIssueAuth).
 func NewTokenService(
 	tokenRepo port.TokenRepository,
 	fileSvc port.FileService,
 	authSvc port.AuthService,
+	core port.AuthService,
 	discoverySvc *DiscoveryService,
 	secret string,
 	baseURL string,
@@ -56,6 +59,7 @@ func NewTokenService(
 		tokenRepo:    tokenRepo,
 		fileSvc:      fileSvc,
 		authSvc:      authSvc,
+		core:         core,
 		discoverySvc: discoverySvc,
 		secret:       secret,
 		baseURL:      strings.TrimSuffix(baseURL, "/"),
@@ -94,7 +98,7 @@ func (s *TokenService) IssueToken(ctx context.Context, actorID, actorName, docum
 	}
 
 	// Check write permission (optional — determines token permissions)
-	permissions := "read"
+	permissions, privilege := "read", "read"
 	if doc.MimeType == model.MimeTypePDF {
 		// PDF is forced read-only regardless of the actor's actual privilege.
 		// Annotating a PDF and letting Collabora save it corrupts the document —
@@ -113,7 +117,7 @@ func (s *TokenService) IssueToken(ctx context.Context, actorID, actorName, docum
 			s.logger.Warn("failed to check write privilege, defaulting to read-only",
 				zap.Error(err), zap.String("actorId", actorID))
 		} else if writeResult.Allowed {
-			permissions = "read,write"
+			permissions, privilege = "read,write", "update-content"
 		}
 	}
 
@@ -149,6 +153,19 @@ func (s *TokenService) IssueToken(ctx context.Context, actorID, actorName, docum
 
 	if err := s.tokenRepo.Create(ctx, accessToken); err != nil {
 		return nil, fmt.Errorf("store token: %w: %w", ErrTokenPersist, err)
+	}
+
+	// An access change rechecks only the tokens stored when it runs. Read the strongest granted privilege again
+	// now that the token is stored, so a revocation committed since the first check does not keep it.
+	recheck, err := s.core.CheckPrivilege(ctx, actorID, privilege, doc.AuthorizationPolicyID)
+	if err != nil || !recheck.Allowed {
+		if delErr := s.tokenRepo.DeleteByID(context.WithoutCancel(ctx), accessToken.ID.String()); delErr != nil {
+			s.logger.Warn("failed to delete a token whose access changed during issuance", zap.Error(delErr), zap.String("documentId", documentID))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("recheck %s privilege: %w", privilege, err)
+		}
+		return nil, ErrNotAuthorized
 	}
 
 	return &TokenIssuanceResult{

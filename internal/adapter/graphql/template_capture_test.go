@@ -302,6 +302,7 @@ func (f *captureFixture) writeTemplate(t *testing.T, actor uuid.UUID, query stri
 }
 
 func TestTemplateSourceRefresh(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newCaptureFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `INSERT INTO criterion(id,subject_match,mode,resource,view)
@@ -416,6 +417,7 @@ func (f *captureFixture) bodyDocument(t *testing.T, root uuid.UUID, name string)
 }
 
 func TestTemplateCaptureAdmission(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	ctx := t.Context()
 	space := map[string]any{"scope": f.space, "kind": "SPACE", "source": f.space}
@@ -663,6 +665,7 @@ func (f *captureFixture) text(t *testing.T, query string, args ...any) (value st
 // but not READ part of it. The denial is a type-level inheritance row excluding READ in this test's own database, the
 // pattern of cmd/core/post_controls_test.go; those rows are built once per backend, so the pool is reset after the edit.
 func TestTemplateCaptureReadDenied(t *testing.T) {
+	t.Parallel()
 	deny := func(t *testing.T, f *captureFixture, types ...string) {
 		t.Helper()
 		_, err := f.pool.Exec(t.Context(), `UPDATE inheritance SET excluded=array_append(excluded,'READ'::authz_privilege)
@@ -681,6 +684,7 @@ func TestTemplateCaptureReadDenied(t *testing.T) {
 		return capturer
 	}
 	t.Run("unreadable posts are omitted, nothing of them copied or read", func(t *testing.T) {
+		t.Parallel()
 		f := newCaptureFixture(t)
 		capturer := newCapturer(t, f)
 		deny(t, f, "post")
@@ -700,6 +704,7 @@ func TestTemplateCaptureReadDenied(t *testing.T) {
 		require.False(t, read, "no byte of an omitted post's documents is read")
 	})
 	t.Run("an unreadable subspace is omitted, nothing of it written or read", func(t *testing.T) {
+		t.Parallel()
 		f := newCaptureFixture(t)
 		post := f.documentPost(t, f.sub)
 		board := f.document(t, post, "Child board", "excalidraw", "content")
@@ -728,6 +733,7 @@ func TestTemplateCaptureReadDenied(t *testing.T) {
 		require.True(t, f.files.read[f.boardHash], "the root's board is staged")
 	})
 	t.Run("a template document its creator cannot READ fails createSpace NOT_FOUND", func(t *testing.T) {
+		t.Parallel()
 		f := newCaptureFixture(t)
 		captured := f.capture(t, f.admin, map[string]any{"scope": f.space, "kind": "SPACE", "source": f.space})
 		require.Empty(t, captured.Codes, captured.Messages)
@@ -737,11 +743,13 @@ func TestTemplateCaptureReadDenied(t *testing.T) {
 			"blueprint": blueprint("Unreadable documents", nil)}, "NOT_FOUND")
 	})
 	t.Run("an unreadable document under a readable post fails the capture", func(t *testing.T) {
+		t.Parallel()
 		f := newCaptureFixture(t)
 		deny(t, f, "document")
 		f.refusedCapture(t, f.admin, map[string]any{"scope": f.space, "kind": "SPACE", "source": f.space}, "NOT_FOUND")
 	})
 	t.Run("a bound asset denied under a readable post fails the capture, nothing written or read", func(t *testing.T) {
+		t.Parallel()
 		f := newCaptureFixture(t)
 		capturer := newCapturer(t, f)
 		deny(t, f, "document") // a bound asset's READ is its owner document's: the asset is denied with it
@@ -764,6 +772,7 @@ func TestTemplateCaptureReadDenied(t *testing.T) {
 // since the observation, or one whose content it never pinned, fails the capture NOT_FOUND, one it never saw is a CONFLICT,
 // and each writes nothing; an unnamed template is refused before reading, a template handle is unique.
 func TestTemplateCaptureDocumentRechecks(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	space := map[string]any{"scope": f.space, "kind": "SPACE", "source": f.space}
 	refusedBetween := func(name, code string, removed int, change string, args ...any) { // removed: entities the change itself deletes
@@ -813,7 +822,7 @@ func TestTemplateCaptureDocumentRechecks(t *testing.T) {
 	_, err = f.pool.Exec(t.Context(), `DELETE FROM entity WHERE id=$1`, incomplete)
 	require.NoError(t, err)
 	refusedBetween("a document added to a captured post", "CONFLICT", -1, `INSERT INTO document(id,doc_type,role,content_version)
- SELECT create_entity_with_profile('document',$1,NULL,'Late default',NULL,NULL,$2,'richtext'),'richtext','response_default',1`, f.post, f.admin)
+ SELECT create_entity_with_profile('document',$1,NULL,'Late default',NULL,NULL,$2,'office_text'),'office_text','response_default',1`, f.post, f.admin)
 }
 
 // TestTemplateCaptureNeedsTheFileContainer: a Yjs document is copied only from bytes the File container
@@ -821,6 +830,7 @@ func TestTemplateCaptureDocumentRechecks(t *testing.T) {
 // UNAVAILABLE, as does a creation without a document service (the seed's, bootstrap.go:64); a captured blob it cannot
 // read fails the createSpace NOT_FOUND; none of them writes anything.
 func TestTemplateCaptureNeedsTheFileContainer(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	space := map[string]any{"scope": f.space, "kind": "SPACE", "source": f.space}
 	captured := f.capture(t, f.admin, space)
@@ -864,6 +874,7 @@ func (f *captureFixture) graphql(t *testing.T, document string, variables map[st
 // callout template and a subspace created from the space template, each copy's own value labelled in its own copied
 // vocabulary (legacy copies tagsets as values, input.creator.service.ts:789-796).
 func TestTemplateCaptureKeepsTagLabels(t *testing.T) {
+	t.Parallel()
 	f := newCaptureFixture(t)
 	stage := f.text(t, `SELECT c.id::text FROM choice c JOIN choice_set cs ON cs.id=c.choice_set_id WHERE cs.owner_entity_id=$1`, f.sub)
 	const create = `mutation($input: CreatePostInput!) { createPost(input: $input) { node { id } } }`

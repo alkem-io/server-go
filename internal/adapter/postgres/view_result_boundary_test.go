@@ -29,6 +29,7 @@ func (s *viewResultScanner) ScanRow(rows pgx.Rows) error {
 }
 
 func TestViewResultsCannotExposeTheHeldConnection(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	source := pgscope.New(pool)
 	store := NewStore(source, deploymentconfig.DefaultCorePolicy())
@@ -106,6 +107,7 @@ func TestViewResultsCannotExposeTheHeldConnection(t *testing.T) {
 }
 
 func TestViewDataOnlyQueryOptionsPreserveOrdinaryArguments(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	source := pgscope.New(pool)
 	ctx := provisioningFixtureContext(t, NewStore(source, deploymentconfig.DefaultCorePolicy()))

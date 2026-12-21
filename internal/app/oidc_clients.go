@@ -316,11 +316,8 @@ func (s *OIDCProvider) refreshGrant(ctx context.Context, row *OIDCClientRow, in 
 	if err := s.recheck(ctx, row, in); err != nil || (!actorClaim && row.Consent.DevicePrefix == "") {
 		return nil, err
 	}
-	actor, err := s.linkedTokenActor(ctx, in.Session.IDToken.Subject)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.admitTokenGrant(ctx, in, actor); err != nil || !actorClaim {
+	actor, err := s.admitLinkedGrant(ctx, in)
+	if err != nil || !actorClaim {
 		return nil, err
 	}
 	if in.Session.Extra[ClaimActorID] == actor {
@@ -349,17 +346,33 @@ func (s *OIDCProvider) refreshGrant(ctx context.Context, row *OIDCClientRow, in 
 	return &session, nil
 }
 
+// admitTokenGrant admits the actor a grant names: only the token subject's linked actor, admitted at the grant's sign-in.
 func (s *OIDCProvider) admitTokenGrant(ctx context.Context, in *HydraHookRequest, actor uuid.UUID) error {
-	subject := in.Session.IDToken.Subject
-	if actor == uuid.Nil || subject == uuid.Nil {
-		return fmt.Errorf("token grant identity missing: %w", ErrTokenDenied)
-	}
-	seconds, _ := in.Session.Extra[ClaimAuthenticatedAt].(int64)
-	err := s.admitProviderAuthentication(ctx, actor, subject, seconds)
-	if errors.Is(err, domain.ErrNotFound) {
-		return fmt.Errorf("token grant requires new authentication: %w", ErrTokenDenied)
+	linked, err := s.admitLinkedGrant(ctx, in)
+	if err == nil && linked != actor {
+		err = fmt.Errorf("token grant names an actor the subject is not linked to: %w", ErrTokenDenied)
 	}
 	return err
+}
+
+// admitLinkedGrant admits the token subject's linked actor with the grant's sign-in instant, in the statement that finds
+// it, and returns it. A subject linked to no actor, or a grant without one, is denied with domain.ErrNotFound.
+func (s *OIDCProvider) admitLinkedGrant(ctx context.Context, in *HydraHookRequest) (uuid.UUID, error) {
+	if in.Session.IDToken.Subject == uuid.Nil {
+		return uuid.Nil, fmt.Errorf("hook without a subject: %w: %w", ErrTokenDenied, domain.ErrNotFound)
+	}
+	if s.Admission == nil {
+		return uuid.Nil, fmt.Errorf("identity binding unavailable: %w", ErrTokenDenied)
+	}
+	seconds, _ := in.Session.Extra[ClaimAuthenticatedAt].(int64)
+	linked, admitted, err := s.admitLinked(ctx, in.Session.IDToken.Subject, seconds)
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		return uuid.Nil, fmt.Errorf("subject no longer linked to an actor: %w: %w", ErrTokenDenied, err)
+	case err == nil && !admitted:
+		return uuid.Nil, fmt.Errorf("token grant requires new authentication: %w", ErrTokenDenied)
+	}
+	return linked.Actor, err
 }
 
 // recheck applies the declared rule to a refresh: the provider client still carries core's provenance and

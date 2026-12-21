@@ -14,13 +14,15 @@ import (
 
 const CaptureDocumentSlots = `-- name: CaptureDocumentSlots :many
 WITH slots AS MATERIALIZED (
- SELECT e.parent_id AS post,d.id,d.doc_type,public.document_engine(d.doc_type)='yjs' AS yjs,d.preview_file_id,d.content_version,
-  f.id AS file_id,f.content_hash,f.size,f.mime,f.name,p.display_name AS title
+ SELECT e.parent_id AS post,d.id,d.doc_type,d.role,public.document_engine(d.doc_type)='yjs' AS yjs,d.preview_file_id,d.content_version,
+  f.id AS file_id,f.content_hash,f.size,f.mime,f.name,p.display_name AS title,
+  COALESCE(parent.response_kind::text,'') AS response_kind,COALESCE(parent.response_policy,'{}') AS response_policy
  FROM entity e JOIN document d USING(id) LEFT JOIN file f ON f.id=d.content_file_id LEFT JOIN profile p ON p.entity_id=d.id
+ LEFT JOIN post parent ON parent.id=e.parent_id AND d.role='response_default'
  WHERE (e.parent_id=ANY($1::uuid[]) AND d.role IN ('content','response_default'))
     OR (e.id=ANY($1::uuid[]) AND d.role='standalone')
 ), bound AS MATERIALIZED (
- SELECT s.post, s.id, s.doc_type, s.yjs, s.preview_file_id, s.content_version, s.file_id, s.content_hash, s.size, s.mime, s.name, s.title,a.id AS asset,a.content_hash AS asset_hash,a.size AS asset_size FROM slots s
+ SELECT s.post, s.id, s.doc_type, s.role, s.yjs, s.preview_file_id, s.content_version, s.file_id, s.content_hash, s.size, s.mime, s.name, s.title, s.response_kind, s.response_policy,a.id AS asset,a.content_hash AS asset_hash,a.size AS asset_size FROM slots s
  LEFT JOIN file a ON a.owner_entity_id=s.id AND a.id IS DISTINCT FROM s.file_id AND a.id IS DISTINCT FROM s.preview_file_id
 ), documents AS MATERIALIZED (
  SELECT a.target FROM public.authz_evaluate(ARRAY(SELECT ROW(s.id,'READ'::public.authz_privilege)::public.authz_demand FROM slots s),false)
@@ -28,7 +30,7 @@ WITH slots AS MATERIALIZED (
 ), files AS MATERIALIZED (
  SELECT v.id FROM public.file_read_set(bound_actor(),ARRAY(SELECT b.asset FROM bound b WHERE b.asset IS NOT NULL)) AS v(id,can_read) WHERE v.can_read
 )
-SELECT s.post,s.id,s.doc_type::text AS doc_type,s.yjs,s.content_version,s.file_id,s.content_hash,s.size,s.mime,s.name,s.title,
+SELECT s.post,s.id,s.doc_type::text AS doc_type,s.role,s.response_kind::text AS response_kind,s.response_policy::jsonb AS response_policy,s.yjs,s.content_version,s.file_id,s.content_hash,s.size,s.mime,s.name,s.title,
  (s.id=ANY(ARRAY(SELECT target FROM documents)))::boolean AS readable,
  s.asset,s.asset_hash,s.asset_size,COALESCE(s.asset=ANY(ARRAY(SELECT id FROM files)),false)::boolean AS asset_readable
 FROM bound s ORDER BY s.id,s.asset
@@ -38,6 +40,9 @@ type CaptureDocumentSlotsRow struct {
 	Post           uuid.UUID
 	ID             uuid.UUID
 	DocType        string
+	Role           string
+	ResponseKind   string
+	ResponsePolicy []byte
 	Yjs            bool
 	ContentVersion int64
 	FileID         *uuid.UUID
@@ -70,6 +75,9 @@ func (q *Queries) CaptureDocumentSlots(ctx context.Context, posts []uuid.UUID) (
 			&i.Post,
 			&i.ID,
 			&i.DocType,
+			&i.Role,
+			&i.ResponseKind,
+			&i.ResponsePolicy,
 			&i.Yjs,
 			&i.ContentVersion,
 			&i.FileID,
@@ -274,8 +282,10 @@ func (q *Queries) DocumentCreationState(ctx context.Context, arg DocumentCreatio
 
 const PostCopySnapshots = `-- name: PostCopySnapshots :many
 WITH slots AS MATERIALIZED (
- SELECT d.id,d.doc_type,f.id AS file_id,f.content_hash,f.size,f.mime,f.name
+ SELECT d.id,d.doc_type,d.role,f.id AS file_id,f.content_hash,f.size,f.mime,f.name,
+  COALESCE(p.response_kind::text,'') AS response_kind,COALESCE(p.response_policy,'{}') AS response_policy
  FROM entity e JOIN document d USING(id) JOIN file f ON f.id=d.content_file_id
+ LEFT JOIN post p ON p.id=e.parent_id AND d.role='response_default'
  WHERE e.parent_id=ANY($2::uuid[]) AND public.document_engine(d.doc_type)='yjs'
   AND (CASE WHEN $3::public.authz_entity_kind IS NULL THEN d.role IN ('content','response_default')
             ELSE d.doc_type=$3::public.authz_entity_kind END)
@@ -283,7 +293,7 @@ WITH slots AS MATERIALIZED (
  SELECT a.target FROM public.authz_evaluate(ARRAY(SELECT ROW(s.id,'READ'::public.authz_privilege)::public.authz_demand FROM slots s),false)
   AS a(target,privilege,allowed,proofs) WHERE a.allowed
 )
-SELECT s.id,s.doc_type::text AS doc_type,s.file_id,s.content_hash,s.size,s.mime,s.name,
+SELECT s.id,s.doc_type::text AS doc_type,s.role,s.response_kind::text AS response_kind,s.response_policy::jsonb AS response_policy,s.file_id,s.content_hash,s.size,s.mime,s.name,
  COALESCE(entity_bucket($1::uuid),'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS bucket,
  EXISTS(SELECT FROM answers a WHERE a.target=s.id)::boolean AS readable
 FROM slots s ORDER BY s.id
@@ -296,15 +306,18 @@ type PostCopySnapshotsParams struct {
 }
 
 type PostCopySnapshotsRow struct {
-	ID          uuid.UUID
-	DocType     string
-	FileID      uuid.UUID
-	ContentHash []byte
-	Size        int64
-	Mime        string
-	Name        string
-	Bucket      uuid.UUID
-	Readable    bool
+	ID             uuid.UUID
+	DocType        string
+	Role           string
+	ResponseKind   string
+	ResponsePolicy []byte
+	FileID         uuid.UUID
+	ContentHash    []byte
+	Size           int64
+	Mime           string
+	Name           string
+	Bucket         uuid.UUID
+	Readable       bool
 }
 
 // Native content for the source posts' collaborative slots, with the actor's READ on each in one evaluator call: no byte
@@ -321,6 +334,9 @@ func (q *Queries) PostCopySnapshots(ctx context.Context, arg PostCopySnapshotsPa
 		if err := rows.Scan(
 			&i.ID,
 			&i.DocType,
+			&i.Role,
+			&i.ResponseKind,
+			&i.ResponsePolicy,
 			&i.FileID,
 			&i.ContentHash,
 			&i.Size,

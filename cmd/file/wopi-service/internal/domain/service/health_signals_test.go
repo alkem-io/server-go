@@ -120,7 +120,7 @@ func TestIssueToken_WrapsDocumentLookupError(t *testing.T) {
 	svc := NewTokenService(
 		newMockTokenRepo(),
 		&failFileService{findErr: errors.New("alkemio db down")},
-		newMockAuthSvc(), testDiscoverySvc(),
+		newMockAuthSvc(), newMockAuthSvc(), testDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
 
@@ -146,7 +146,7 @@ func TestIssueToken_WrapsTokenPersistError(t *testing.T) {
 
 	svc := NewTokenService(
 		&failTokenRepo{createErr: errors.New("own db down")},
-		fileSvc, authSvc, testDiscoverySvc(),
+		fileSvc, authSvc, authSvc, testDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", zap.NewNop(),
 	)
 

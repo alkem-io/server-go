@@ -26,6 +26,7 @@ import (
 )
 
 func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool)).WithNativeRoster(ReadNativeRosterHolders)
@@ -269,6 +270,10 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	req(admin, http.MethodPut, powerPath, setPower(member, 0), http.StatusOK)
 	assertConversationRole(t, pool, group, member, "member")
 	req(member, http.MethodPost, invite, membership(candidate), http.StatusForbidden)
+	candidateCtx := conversationCreateActor(ctx, candidate)
+	for _, tag := range []string{app.MatrixMutedTag, "m.favourite"} {
+		require.NoError(t, store.SetMatrixRoomTag(candidateCtx, group, tag, &app.MatrixRoomTag{}))
+	}
 	req(admin, http.MethodPost, kick, membership(candidate), http.StatusOK)
 	req(admin, http.MethodPost, kick, membership(candidate), http.StatusForbidden)
 	var after struct {
@@ -289,6 +294,9 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 	req(admin, http.MethodPost, unban, membership(candidate), http.StatusForbidden)
 	req(admin, http.MethodPost, unban, membership(uuid.New()), http.StatusForbidden)
 	req(admin, http.MethodPost, invite, membership(candidate), http.StatusOK)
+	tags, err := store.ReadMatrixRoomTags(candidateCtx, group)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"tags":{"m.favourite":{}}}`, string(tags))
 	initial = req(candidate, http.MethodGet, "/sync", "", http.StatusOK)
 	require.NoError(t, json.Unmarshal(initial, &snapshot))
 	req(member, http.MethodPost, ban, membership(candidate), http.StatusForbidden)
@@ -308,7 +316,11 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 
 	req(admin, http.MethodPost, roomPath(direct, "/kick"), membership(candidate), http.StatusForbidden)
 	req(admin, http.MethodPost, roomPath(direct, "/invite"), membership(member), http.StatusForbidden)
+	require.NoError(t, store.SetMatrixRoomTag(candidateCtx, direct, app.MatrixMutedTag, &app.MatrixRoomTag{}))
 	req(candidate, http.MethodPost, roomPath(direct, "/leave"), `{}`, http.StatusOK)
+	muted, err := store.ReadMatrixMutedRooms(candidateCtx)
+	require.NoError(t, err)
+	require.Empty(t, muted)
 	req(admin, http.MethodPost, roomPath(direct, "/invite"), membership(candidate), http.StatusOK)
 	assertConversationRole(t, pool, direct, candidate, "admin")
 	var profiles int
@@ -317,6 +329,7 @@ func TestMatrixConversationModerationProjectsCanonicalStateAndCredentials(t *tes
 }
 
 func TestMatrixGroupInviteCountsAllLiveCredentialHoldersAtLimit(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
@@ -364,6 +377,7 @@ func TestMatrixGroupInviteCountsAllLiveCredentialHoldersAtLimit(t *testing.T) {
 }
 
 func TestMatrixModerationRollsBackStateAndCredentialsOnPersistenceFailure(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool)).WithNativeRoster(ReadNativeRosterHolders)

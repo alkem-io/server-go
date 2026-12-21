@@ -17,6 +17,7 @@ import (
 )
 
 func TestNotificationSettingsPatchOverrides(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	owner, err := testkit.SeedUserGraph(ctx, pool, &user.User{Email: "preference-owner@example.test", FirstName: "Preference", LastName: "Owner"}, "Preference owner")

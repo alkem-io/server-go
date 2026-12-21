@@ -12,6 +12,7 @@ import (
 )
 
 func TestPostTransferStatementsReadByKey(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	user := createTestUser(t, ctx, pool, "transfer-plan", "transfer-plan@example.test")

@@ -71,18 +71,25 @@ WITH input AS MATERIALIZED (
  FROM row r
  WHERE r.content_kind='contributors' AND 'content'=ANY(r.allowed) AND r.allowed&&ARRAY['contributors','counts']
 ), contributor_host AS MATERIALIZED (
- SELECT h.host FROM (SELECT DISTINCT p.host FROM contributor_post p) h
- JOIN space s ON s.id=h.host
- WHERE s.settings->>'user_information_visibility' IS DISTINCT FROM 'members' OR EXISTS(
-  SELECT FROM credential c WHERE c.actor_id=bound_actor() AND c.resource_id=h.host
-   AND c.role::public.authz_relation=(SELECT membership_entry_role FROM entity_type_config WHERE entity_type='space')
-   AND (c.expires_at IS NULL OR c.expires_at>now()))
+ -- The actor kinds a host's posts select key its roster read. "Members only" drops the member users for a non-member, and
+ -- organizations and virtual contributors stay, as legacy (contributor.collection.service.ts:142-166; #172 B, user
+ -- 2026-12-17), so hidden members are never read.
+ SELECT h.host,array_agg(DISTINCT k.type::public.authz_entity_type) FILTER (WHERE k.type<>'user' OR h.users_hidden IS NOT TRUE) AS types
+ FROM (SELECT d.host,s.settings->>'user_information_visibility'='members' AND NOT EXISTS(
+   SELECT FROM credential c WHERE c.actor_id=bound_actor() AND c.resource_id=d.host
+    AND c.role::public.authz_relation=(SELECT membership_entry_role FROM entity_type_config WHERE entity_type='space')
+    AND (c.expires_at IS NULL OR c.expires_at>now())) AS users_hidden
+  FROM (SELECT DISTINCT p.host FROM contributor_post p) d JOIN space s ON s.id=d.host OFFSET 0) h -- once per host
+ JOIN (SELECT p.host,unnest(p.types) AS type FROM contributor_post p) k
+  ON k.host=h.host AND k.type=ANY(enum_range(NULL::public.authz_entity_type)::text[])
+ GROUP BY h.host,h.users_hidden
 ), contributor_roster AS MATERIALIZED (
  SELECT h.host,c.actor_id,c.actor_type::text AS type,bool_or(c.role='lead') AS lead,
   date_trunc('month',min(c.created_at) FILTER(WHERE c.role='member' AND c.actor_type='user') AT TIME ZONE 'UTC')::date AS joined
  FROM contributor_host h
  CROSS JOIN LATERAL (SELECT c.actor_id,c.actor_type,c.role::public.authz_relation,c.created_at FROM credential c WHERE c.resource_id=h.host
-  AND c.role::public.authz_relation IN ('lead','admin','member') AND (c.expires_at IS NULL OR c.expires_at>now()) OFFSET 0) c
+  AND c.role::public.authz_relation IN ('lead','admin','member') AND c.actor_type=ANY(h.types)
+  AND (c.expires_at IS NULL OR c.expires_at>now()) OFFSET 0) c
  GROUP BY h.host,c.actor_id,c.actor_type
 ), contributor_candidate AS MATERIALIZED (
  SELECT p.id AS post,r.actor_id,r.type,r.lead,r.joined,f.entries

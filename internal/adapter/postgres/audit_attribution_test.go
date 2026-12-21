@@ -16,6 +16,7 @@ import (
 )
 
 func TestAuditAttributionRoundTripsBothInsertPaths(t *testing.T) {
+	t.Parallel()
 	store, subject, pool, ctx := auditAdmissionFixture(t)
 	requester := &user.User{Email: "requester@example.test"}
 	_, err := testkit.SeedUserGraph(ctx, pool, requester, "Requester")
@@ -60,6 +61,7 @@ func TestAuditAttributionRoundTripsBothInsertPaths(t *testing.T) {
 }
 
 func TestAuditAttributionPreservesDeadLetterActorPair(t *testing.T) {
+	t.Parallel()
 	store, subject, pool, ctx := auditAdmissionFixture(t)
 	requester := app.ActorFrom(ctx).Requester
 	callCtx := app.WithActor(ctx, app.ActorContext{Requester: requester, Effective: subject})
@@ -78,6 +80,7 @@ func TestAuditAttributionPreservesDeadLetterActorPair(t *testing.T) {
 }
 
 func TestAuditAttributionRefusesMissingBoundIdentity(t *testing.T) {
+	t.Parallel()
 	store, subject, pool, ctx := auditAdmissionFixture(t)
 	for _, insert := range []func(context.Context, *audit.Write) error{store.Audit().BeginIntent, store.Audit().Append} {
 		entry := emailAuditEntry(subject)
@@ -90,6 +93,7 @@ func TestAuditAttributionRefusesMissingBoundIdentity(t *testing.T) {
 }
 
 func TestAuditIntentProofRequiresADurableOutcome(t *testing.T) {
+	t.Parallel()
 	store, subject, _, ctx := auditAdmissionFixture(t)
 	_, err := store.Audit().FindByID(ctx, uuid.New())
 	require.ErrorIs(t, err, domain.ErrNotFound)

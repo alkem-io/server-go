@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -44,6 +45,7 @@ import (
 )
 
 func TestConversationMatrixHTTP(t *testing.T) {
+	// Serial: writes to the shard's Elasticsearch.
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	space, member, memberSub := runtimeStartupSpace(t, pool)
@@ -78,8 +80,7 @@ func TestConversationMatrixHTTP(t *testing.T) {
 			IssuerURL: issuer.URL, ClientID: "alkemio-web-go", RedirectURI: "https://platform.test/api/auth/oidc/callback", HTTPTimeout: time.Second,
 		}},
 		Matrix: config.Matrix{ServerName: "platform.test", PublicHomeserverURL: "https://platform.test",
-			MaxRequestBytes: 1 << 20, Sync: config.MatrixSync{TokenKey: strings.Repeat("ab", 32), MaxWait: time.Second},
-			ExcludedContentCategories: []string{"updates"}},
+			MaxRequestBytes: 1 << 20, Sync: config.MatrixSync{TokenKey: strings.Repeat("ab", 32), MaxWait: time.Second}},
 	}
 	faults := &convStorageFaults{}
 	requestConfig := pool.Config()
@@ -96,7 +97,6 @@ func TestConversationMatrixHTTP(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrInvalid)
 	logger := zap.NewNop()
 	configureCoreNotificationFixture(t, cfg, "")
-	coreUploadKey(t)
 	services, err := buildSpacesServices(ctx, requestPool, store, cfg, logger)
 	require.NoError(t, err)
 	require.NoError(t, services.loadPublicConfig(ctx, store, cfg))
@@ -113,7 +113,7 @@ func TestConversationMatrixHTTP(t *testing.T) {
 		unbound := auth
 		unbound.Session = &middleware.SessionConfig{}
 		routes, err := conversationMatrixRoutes(ctx, cfg, unbound, store, source, redis, core, bearer, nil, logger)
-		require.ErrorContains(t, err, "does not admit Matrix client instances")
+		require.ErrorContains(t, err, "matrix platform session store is required")
 		require.Nil(t, routes)
 
 		badOrigin := *cfg
@@ -132,21 +132,19 @@ func TestConversationMatrixHTTP(t *testing.T) {
 		require.ErrorContains(t, err, "sync token key must be at least 32 bytes")
 		require.Nil(t, routes)
 
-		query := "LoadMatrixSessionPolicy"
-		faults.query.Store(&query)
-		defer faults.query.Store(nil)
 		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, logger)
-		require.NoError(t, err, "Matrix startup uses the loaded config")
+		require.NoError(t, err)
 		require.NotNil(t, routes)
 
 		disabled := *cfg
 		disabled.Matrix.ServerName = ""
 		routes, err = conversationMatrixRoutes(ctx, &disabled, auth, store, source, redis, core, bearer, nil, logger)
-		require.NoError(t, err, "Matrix-disabled startup does not read the policy")
+		require.NoError(t, err, "Matrix-disabled startup builds no routes")
 		require.Nil(t, routes)
 
 		markersQuery := "MatrixReadMarkerKinds"
 		faults.query.Store(&markersQuery)
+		defer faults.query.Store(nil)
 		routes, err = conversationMatrixRoutes(ctx, cfg, auth, store, source, redis, core, bearer, nil, logger)
 		require.ErrorContains(t, err, "bind Matrix read markers")
 		require.Nil(t, routes)
@@ -241,9 +239,6 @@ func TestConversationMatrixHTTP(t *testing.T) {
 		testMatrixMatrixPresence(t, pool, router, cookie, faults)
 	})
 	t.Run("browser tabs share a device and resume their own sync", func(t *testing.T) {
-		query := "LoadMatrixSessionPolicy"
-		faults.query.Store(&query)
-		defer faults.query.Store(nil)
 		browser := cookie(member, memberSub)
 		device := testMatrixSharedBrowserDevice(t, router, browser, actorID)
 		sid, valid := middleware.VerifySessionCookie(browser.Value, sc.Key)
@@ -333,35 +328,7 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 	t.Run("calendar event comments", func(t *testing.T) {
 		testCalendarEventCommentRoom(t, pool, space, member, memberCookie, request, router)
 	})
-	t.Run("the stock room category setting keeps chats and web Updates", func(t *testing.T) {
-		var updates uuid.UUID
-		require.NoError(t, pool.QueryRow(ctx, `SELECT r.id FROM room r JOIN entity e ON e.id=r.id
- WHERE e.parent_id=$1 AND r.kind='updates'`, space).Scan(&updates))
-		updateID := "!" + updates.String() + ":platform.test"
-		stock := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client/v3/sync?filter="+
-			url.QueryEscape(`{"room":{"timeline":{"limit":0},"state":{"lazy_load_members":true}}}`), nil)
-		stock.Header.Set("Authorization", "Bearer hosted-token")
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, stock)
-		require.Equal(t, http.StatusOK, w.Code, "%s", w.Body)
-		require.Contains(t, w.Body.String(), roomID)
-		require.NotContains(t, w.Body.String(), updateID)
-
-		subscriptions := fmt.Sprintf(`{"room_subscriptions":{%q:{},%q:{}}}`, roomID, updateID)
-		sliding := httptest.NewRequestWithContext(ctx, http.MethodPost,
-			"/_matrix/client/unstable/org.matrix.simplified_msc3575/sync", strings.NewReader(subscriptions))
-		sliding.Header.Set("Authorization", "Bearer hosted-token")
-		sliding.Header.Set("Content-Type", "application/json")
-		w = httptest.NewRecorder()
-		router.ServeHTTP(w, sliding)
-		require.Equal(t, http.StatusOK, w.Code, "%s", w.Body)
-		require.Contains(t, w.Body.String(), roomID)
-		require.NotContains(t, w.Body.String(), updateID)
-
-		selection := url.Values{"io.alkemio.rooms": {updateID}}
-		web := request(t, http.MethodGet, "/v3/sync?"+selection.Encode(), "", memberCookie, http.StatusOK)
-		require.Contains(t, string(web["rooms"]), updateID)
-	})
+	testMatrixSyncRoomSet(t, pool, router, space, roomID, memberCookie, request)
 	metadata := convMatrixMetadata(t, router, memberCookie)
 	require.Equal(t, actorID, metadata.Viewer.Matrix.UserID)
 	require.Equal(t, "https://platform.test", metadata.Viewer.Matrix.SessionBaseURL)
@@ -372,11 +339,12 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 	require.Nil(t, convMatrixMetadata(t, router, nil).Viewer.Matrix)
 	versions := request(t, "GET", "/versions", "", nil, http.StatusOK)
 	require.JSONEq(t, `{"org.matrix.simplified_msc3575":true}`, string(versions["unstable_features"]))
+	// The instance header is no longer read: a web request without one is served like any other.
 	noInstance := newRequest("GET", "/v3/sync", "", memberCookie)
 	noInstance.Header.Del("X-Alkemio-Client-Instance")
-	refused := httptest.NewRecorder()
-	router.ServeHTTP(refused, noInstance)
-	require.Equal(t, http.StatusBadRequest, refused.Code)
+	served := httptest.NewRecorder()
+	router.ServeHTTP(served, noInstance)
+	require.Equal(t, http.StatusOK, served.Code, served.Body.String())
 
 	request(t, "GET", "/v3/sync", "", nil, 401)
 	request(t, "GET", "/v3/sync?timeout=-1", "", memberCookie, 400)
@@ -422,9 +390,26 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 	require.Contains(t, timeline.Events[0].EventID, second.String())
 	require.Contains(t, string(initial["rooms"]), "!"+directRoom.String()+":platform.test")
 	require.Contains(t, string(initial["rooms"]), `"displayname":"Direct peer"`)
-	require.JSONEq(t, fmt.Sprintf(`{"events":[{"type":"m.direct","content":{"@%s:platform.test":["!%s:platform.test"]}}]}`, peer, directRoom), string(initial["account_data"]))
-	require.JSONEq(t, `{"events":[{"type":"m.direct","content":{}}]}`,
-		string(request(t, "GET", "/v3/sync", "", outsiderCookie, 200)["account_data"]))
+	checkAccountData := func(accountData json.RawMessage, direct string, cookie *http.Cookie) {
+		t.Helper()
+		rules := request(t, "GET", "/v3/pushrules/", "", cookie, http.StatusOK)
+		require.Contains(t, string(rules["global"]), `".m.rule.room_one_to_one"`)
+		type pushRule struct {
+			RuleID  string `json:"rule_id"`
+			Actions []any  `json:"actions"`
+		}
+		var global struct{ Override []pushRule }
+		require.NoError(t, json.Unmarshal(rules["global"], &global))
+		tombstone := slices.IndexFunc(global.Override, func(rule pushRule) bool { return rule.RuleID == ".m.rule.tombstone" })
+		require.NotEqual(t, -1, tombstone)
+		require.Equal(t, []any{"notify", map[string]any{"set_tweak": "highlight"}}, global.Override[tombstone].Actions, "a tombstone highlights, as in the spec")
+		content, err := json.Marshal(rules)
+		require.NoError(t, err)
+		want := fmt.Sprintf(`{"events":[{"type":"m.direct","content":%s},{"type":"m.push_rules","content":%s}]}`, direct, content)
+		require.JSONEq(t, want, string(accountData))
+	}
+	checkAccountData(initial["account_data"], fmt.Sprintf(`{"@%s:platform.test":["!%s:platform.test"]}`, peer, directRoom), memberCookie)
+	checkAccountData(request(t, "GET", "/v3/sync", "", outsiderCookie, http.StatusOK)["account_data"], `{}`, outsiderCookie)
 	t.Run("m.direct stays computed after client account data writes", func(t *testing.T) {
 		path := "/v3/user/" + url.PathEscape(actorID) + "/account_data/m.direct"
 		peerID := "@" + peer.String() + ":platform.test"
@@ -659,6 +644,65 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		require.NotEqual(t, reaction, convJSONString(t, restored["event_id"]))
 	})
 
+	t.Run("content keys Core does not read reach the other client as sent", func(t *testing.T) {
+		room := convRoom(t, pool, member, peer, false)
+		path := "/v3/rooms/" + url.PathEscape("!"+room.String()+":platform.test")
+		previews := `[{"matrix:matched_url":"https://example.com"}]`
+		// Element Web 1.12.37 bundles URL previews (MSC4095) into every message with a link, edits included.
+		link := `{"msgtype":"m.text","body":"see https://example.com for details","m.mentions":{},"m.url_previews":` + previews + `}`
+		id := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/link", link, memberCookie, http.StatusOK)["event_id"])
+		edit := fmt.Sprintf(`{"msgtype":"m.text","body":"* see https://example.com","m.new_content":{"msgtype":"m.text","body":"see https://example.com","m.mentions":{},"m.url_previews":%s},"m.mentions":{},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, previews, id)
+		editID := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/link-edit", edit, memberCookie, http.StatusOK)["event_id"])
+		var sent, edited struct {
+			Body       string          `json:"body"`
+			Previews   json.RawMessage `json:"m.url_previews"`
+			NewContent struct {
+				Previews json.RawMessage `json:"m.url_previews"`
+			} `json:"m.new_content"`
+		}
+		require.NoError(t, json.Unmarshal(request(t, "GET", path+"/event/"+url.PathEscape(id), "", peerCookie, http.StatusOK)["content"], &sent))
+		require.Equal(t, "see https://example.com for details", sent.Body)
+		require.JSONEq(t, previews, string(sent.Previews))
+		require.NoError(t, json.Unmarshal(request(t, "GET", path+"/event/"+url.PathEscape(editID), "", peerCookie, http.StatusOK)["content"], &edited))
+		require.JSONEq(t, previews, string(edited.NewContent.Previews))
+		require.Nil(t, edited.Previews, "the edit's fallback carries no keys of its own")
+		// A custom emoji reaction (MSC4027) keeps its shortcode.
+		emoji := fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":%q,"key":"mxc://platform.test/party"},"com.beeper.reaction.shortcode":":party:"}`, id)
+		reaction := convJSONString(t, request(t, "PUT", path+"/send/m.reaction/emoji", emoji, peerCookie, http.StatusOK)["event_id"])
+		var reacted map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(request(t, "GET", path+"/event/"+url.PathEscape(reaction), "", memberCookie, http.StatusOK)["content"], &reacted))
+		require.JSONEq(t, `":party:"`, string(reacted["com.beeper.reaction.shortcode"]))
+		// Element sends /me as m.emote, its edit included; bots send m.notice.
+		emote := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/emote", `{"msgtype":"m.emote","body":"waves","m.mentions":{}}`, memberCookie, http.StatusOK)["event_id"])
+		notice := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/notice", `{"msgtype":"m.notice","body":"Build passed"}`, memberCookie, http.StatusOK)["event_id"])
+		emoteEdit := convJSONString(t, request(t, "PUT", path+"/send/m.room.message/emote-edit", fmt.Sprintf(`{"msgtype":"m.emote","body":"* waves again","m.new_content":{"msgtype":"m.emote","body":"waves again","m.mentions":{}},"m.mentions":{},"m.relates_to":{"rel_type":"m.replace","event_id":%q}}`, emote), memberCookie, http.StatusOK)["event_id"])
+		msgtype := func(event string) (string, string) {
+			var typed struct {
+				MsgType    string `json:"msgtype"`
+				NewContent struct {
+					MsgType string `json:"msgtype"`
+				} `json:"m.new_content"`
+			}
+			require.NoError(t, json.Unmarshal(request(t, "GET", path+"/event/"+url.PathEscape(event), "", peerCookie, http.StatusOK)["content"], &typed))
+			return typed.MsgType, typed.NewContent.MsgType
+		}
+		got, _ := msgtype(emote)
+		require.Equal(t, "m.emote", got)
+		got, _ = msgtype(notice)
+		require.Equal(t, "m.notice", got)
+		got, replaced := msgtype(emoteEdit)
+		require.Equal(t, [2]string{"m.emote", "m.emote"}, [2]string{got, replaced})
+	})
+
+	t.Run("content the database cannot store is the client's error", func(t *testing.T) {
+		path := "/v3/rooms/" + url.PathEscape("!"+convRoom(t, pool, member, peer, false).String()+":platform.test")
+		refused := request(t, "PUT", path+"/send/m.room.message/unstorable", `{"msgtype":"m.text","body":"hi","org.example.note":"\ud83d"}`, memberCookie, http.StatusBadRequest)
+		require.Equal(t, "M_BAD_JSON", convJSONString(t, refused["errcode"]))
+		refused = request(t, "PUT", path+"/send/m.room.message/unstorable", `{"msgtype":"m.text","body":"hi\u0000"}`, memberCookie, http.StatusBadRequest)
+		require.Equal(t, "M_INVALID_PARAM", convJSONString(t, refused["errcode"]))
+		request(t, "PUT", path+"/send/m.room.message/unstorable", `{"msgtype":"m.text","body":"hi","org.example.note":"\ud83d\ude00 C:\\u0000"}`, memberCookie, http.StatusOK)
+	})
+
 	t.Run("redaction keeps the room summary current", func(t *testing.T) {
 		room := convRoom(t, pool, member, peer, false)
 		path := "/v3/rooms/" + url.PathEscape("!"+room.String()+":platform.test")
@@ -859,16 +903,19 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		request(t, "GET", path+"m.recent_emoji", "", peerCookie, http.StatusForbidden)
 		request(t, "PUT", path+localNotifications+"wrong-device", `{"is_silenced":true}`, memberCookie, http.StatusNotFound)
 
+		testChatFoldersPreference(t, path, request, memberCookie, peerCookie)
+
 		initial := request(t, "GET", "/v3/sync", "", memberCookie, http.StatusOK)
-		for _, typ := range []string{"m.recent_emoji", "io.element.recent_emoji", "im.vector.web.settings", "im.vector.setting.breadcrumbs", localNotifications + device} {
+		for _, typ := range []string{"m.recent_emoji", "io.element.recent_emoji", "im.vector.web.settings", "im.vector.setting.breadcrumbs", "io.alkemio.chat_folders", localNotifications + device} {
 			require.Contains(t, string(initial["account_data"]), typ)
 		}
 		peerInitial := request(t, "GET", "/v3/sync", "", peerCookie, http.StatusOK)
 		require.NotContains(t, string(peerInitial["account_data"]), localNotifications)
 		require.NotContains(t, string(peerInitial["account_data"]), "m.recent_emoji")
+		require.NotContains(t, string(peerInitial["account_data"]), "io.alkemio.chat_folders")
 		var stray int
 		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM message m JOIN attribute_type t ON t.id=m.kind_id
- WHERE t.namespace='native' AND t.name IN ('breadcrumbs','web_settings','recent_emoji','device_notifications')`).Scan(&stray))
+ WHERE t.namespace='native' AND t.name IN ('breadcrumbs','web_settings','recent_emoji','device_notifications','chat_folders')`).Scan(&stray))
 		require.Zero(t, stray)
 	})
 
@@ -1080,6 +1127,11 @@ func testMatrixSharedBrowserDevice(t *testing.T, router http.Handler, cookie *ht
 	device := convJSONString(t, identity["device_id"])
 	require.NotEmpty(t, device)
 	require.Equal(t, identity, request(right, whoami))
+	// Tabs closed without a release and app cold starts each bring a new instance; however many a session has
+	// seen, the next one is admitted to the same device.
+	for range 40 {
+		require.Equal(t, identity, request(uuid.NewString(), whoami))
+	}
 	leftSince := convJSONString(t, request(left, syncPath)["next_batch"])
 	rightSince := convJSONString(t, request(right, syncPath)["next_batch"])
 	require.NotEqual(t, leftSince, rightSince)
@@ -1857,6 +1909,57 @@ func testMatrixProjectedRoomWrites(t *testing.T, pool *pgxpool.Pool, space, memb
 	})
 }
 
+// Every session syncs the reader's chats plus the rooms it names; Element names none.
+func testMatrixSyncRoomSet(t *testing.T, pool *pgxpool.Pool, router http.Handler, space uuid.UUID, roomID string,
+	memberCookie *http.Cookie, request convMatrixRequest,
+) {
+	t.Helper()
+	ctx := t.Context()
+	t.Run("every Matrix session syncs its chats plus the rooms it names", func(t *testing.T) {
+		var updates uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `SELECT r.id FROM room r JOIN entity e ON e.id=r.id
+ WHERE e.parent_id=$1 AND r.kind='updates'`, space).Scan(&updates))
+		updateID, spaceID := "!"+updates.String()+":platform.test", "!"+space.String()+":platform.test"
+		bearer := func(method, path, body string, status int) string {
+			t.Helper()
+			r := httptest.NewRequestWithContext(ctx, method, "/_matrix/client"+path, strings.NewReader(body))
+			r.Header.Set("Authorization", "Bearer hosted-token")
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, r)
+			require.Equal(t, status, w.Code, "%s", w.Body)
+			return w.Body.String()
+		}
+		const sliding, list = "/unstable/org.matrix.simplified_msc3575/sync", `"lists":{"all":{"ranges":[[0,99]]}}`
+		for _, body := range []string{
+			bearer(http.MethodGet, "/v3/sync", "", http.StatusOK),
+			bearer(http.MethodGet, "/v3/joined_rooms", "", http.StatusOK),
+			bearer(http.MethodPost, sliding, `{`+list+`}`, http.StatusOK),
+		} {
+			require.Contains(t, body, roomID)
+			require.NotContains(t, body, spaceID, "a client naming no room gets no space")
+			require.NotContains(t, body, updateID, "a client naming no room gets no content room")
+		}
+		named := url.Values{"io.alkemio.rooms": {updateID}}
+		require.Contains(t, bearer(http.MethodGet, "/v3/sync?"+named.Encode(), "", http.StatusOK), updateID)
+		require.Contains(t, bearer(http.MethodPost, sliding, fmt.Sprintf(`{%s,"io.alkemio.rooms":[%q]}`, list, updateID), http.StatusOK), updateID)
+		subscribed := bearer(http.MethodPost, sliding, fmt.Sprintf(`{"conn_id":"held",%s,"room_subscriptions":{%q:{}}}`, list, updateID), http.StatusOK)
+		require.Contains(t, subscribed, updateID)
+		var held struct {
+			Pos string `json:"pos"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(subscribed), &held))
+		dropped := bearer(http.MethodPost, sliding+"?pos="+url.QueryEscape(held.Pos), `{"conn_id":"held",`+list+`}`, http.StatusOK)
+		require.NotContains(t, dropped, updateID, "dropping a subscription neither lists the room nor reports a leave")
+		require.Contains(t, bearer(http.MethodGet, "/v3/sync?io.alkemio.rooms=not-a-room", "", http.StatusBadRequest), "M_INVALID_PARAM")
+		require.Contains(t, bearer(http.MethodPost, sliding, `{"io.alkemio.rooms":["not-a-room"]}`, http.StatusBadRequest), "M_INVALID_PARAM")
+
+		require.NotContains(t, string(request(t, http.MethodGet, "/v3/sync", "", memberCookie, http.StatusOK)["rooms"]), updateID)
+		web := request(t, http.MethodGet, "/v3/sync?"+named.Encode(), "", memberCookie, http.StatusOK)
+		require.Contains(t, string(web["rooms"]), updateID)
+	})
+}
+
 func testMatrixForumScope(t *testing.T, pool *pgxpool.Pool, memberCookie *http.Cookie, request convMatrixRequest) {
 	t.Helper()
 	ctx := t.Context()
@@ -1880,6 +1983,8 @@ func testMatrixForumScope(t *testing.T, pool *pgxpool.Pool, memberCookie *http.C
 			require.Equal(t, "m.space", node.Kind)
 			selection.Add("io.alkemio.rooms", node.ID)
 		}
+		named, err := json.Marshal(selection["io.alkemio.rooms"])
+		require.NoError(t, err)
 		classic := request(t, "GET", "/v3/sync?"+selection.Encode(), "", memberCookie, http.StatusOK)
 		var rooms struct {
 			Join map[string]json.RawMessage `json:"join"`
@@ -1890,7 +1995,7 @@ func testMatrixForumScope(t *testing.T, pool *pgxpool.Pool, memberCookie *http.C
 			require.Contains(t, rooms.Join, node.ID)
 		}
 		sliding := request(t, "POST", "/unstable/org.matrix.simplified_msc3575/sync",
-			fmt.Sprintf(`{"room_subscriptions":{%q:{"required_state":[["m.room.create",""],["m.space.child","*"]]}}}`, forumID),
+			fmt.Sprintf(`{"io.alkemio.rooms":%s,"room_subscriptions":{%q:{"required_state":[["m.room.create",""],["m.space.child","*"]]}}}`, named, forumID),
 			memberCookie, http.StatusOK)
 		var window map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(sliding["rooms"], &window))
@@ -1997,8 +2102,7 @@ func testMatrixHostedBearer(t *testing.T, pool *pgxpool.Pool, router http.Handle
  WHERE a.actor_id=$1 AND k.namespace='native' AND k.name='sync_delivery' AND a.value->>'device'=$2`,
 			p.EffectiveID, p.DeviceID).Scan(&deliveryCount, &deliveryBytes, &deliveredRooms, &deliveryWrittenAt))
 		require.Equal(t, 1, deliveryCount)
-		require.Greater(t, deliveryBytes, 1<<20)
-		require.GreaterOrEqual(t, deliveredRooms, publicRooms)
+		require.Less(t, deliveredRooms, publicRooms, "Element syncs its chats, not the public content rooms")
 		var initial map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(sync.Body.Bytes(), &initial))
 		next := request("GET", "/_matrix/client/v3/sync?since="+url.QueryEscape(convJSONString(t, initial["next_batch"])), token, "", http.StatusOK)
@@ -2027,7 +2131,14 @@ func testMatrixHostedBearer(t *testing.T, pool *pgxpool.Pool, router http.Handle
 		require.Equal(t, 1, quietDeliveries, "an offline stock connection omits both connection activity and browser expiry")
 		var forum uuid.UUID
 		require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='forum'`).Scan(&forum))
-		require.Contains(t, sync.Body.String(), "!"+forum.String()+":platform.test", "Element's default sync includes projected rooms")
+		require.NotContains(t, sync.Body.String(), "!"+forum.String()+":platform.test", "Element's default sync holds no space or content room")
+		var public uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `SELECT r.id FROM room r JOIN profile p ON p.entity_id=r.id
+ WHERE p.display_name='Projected room' LIMIT 1`).Scan(&public))
+		publicID := "!" + public.String() + ":platform.test"
+		require.NotContains(t, sync.Body.String(), publicID)
+		require.Contains(t, request("GET", "/_matrix/client/v3/sync?"+url.Values{"io.alkemio.rooms": {publicID}}.Encode(), token, "", http.StatusOK).Body.String(),
+			publicID, "a named public content room is served")
 
 		organization := createRoomOrganization(t, pool, p.RequesterID)
 		_, err := pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin') ON CONFLICT DO NOTHING`, p.RequesterID, organization)
@@ -2198,4 +2309,36 @@ func testCalendarEventCommentRoom(t *testing.T, pool *pgxpool.Pool, space, membe
 	require.Equal(t, postFace{ID: event}, detail.Node)
 	require.Equal(t, detail.Node, detail.Post)
 	require.Equal(t, detail.Node, page("room{id kind}", nil, nil).Edges[0].Node)
+}
+
+// testChatFoldersPreference covers the chat folders account data: a stored value reads back as written, any shape the schema
+// refuses is a 400, and only the owner reaches the path.
+func testChatFoldersPreference(t *testing.T, path string, request func(*testing.T, string, string, string, *http.Cookie, int) map[string]json.RawMessage, owner, other *http.Cookie) {
+	t.Helper()
+	const folders = `{"version":1,"folders":[{"id":"all","kind":"all","position":0,"is_hidden":false,"shows_unread_count":true},` +
+		`{"id":"fld_1-A","kind":"custom","title":"Clients","icon":"💼","position":1,"is_hidden":false,"shows_unread_count":true,` +
+		`"rules":{"include_people":false,"include_groups":true,"unread_only":false,"exclude_muted":true}}],"deleted_ids":["fld_0"]}`
+	request(t, "PUT", path+"io.alkemio.chat_folders", folders, owner, http.StatusOK)
+	stored, err := json.Marshal(request(t, "GET", path+"io.alkemio.chat_folders", "", owner, http.StatusOK))
+	require.NoError(t, err)
+	require.JSONEq(t, folders, string(stored))
+	for _, invalid := range []string{
+		`{"version":1,"folders":[],"extra":true}`,
+		`{"version":2,"folders":[]}`,
+		`{"version":1}`,
+		`{"version":1,"folders":[{"id":"x","kind":"other","position":0,"is_hidden":false,"shows_unread_count":true}]}`,
+		`{"version":1,"folders":[{"id":"x y","kind":"all","position":0,"is_hidden":false,"shows_unread_count":true}]}`,
+		`{"version":1,"folders":[{"id":"","kind":"all","position":0,"is_hidden":false,"shows_unread_count":true}]}`,
+		`{"version":1,"folders":[{"id":"x","kind":"custom","position":0,"is_hidden":false,"shows_unread_count":true}]}`,
+		`{"version":1,"folders":[{"id":"x","kind":"all","position":0,"is_hidden":false,"shows_unread_count":true,"rules":{"other":true}}]}`,
+		`{"version":1,"folders":[{"id":"x","kind":"all","position":"0","is_hidden":false,"shows_unread_count":true}]}`,
+		`{"version":1,"folders":[],"deleted_ids":["a b"]}`,
+	} {
+		refused := request(t, "PUT", path+"io.alkemio.chat_folders", invalid, owner, http.StatusBadRequest)
+		require.Equal(t, "M_INVALID_PARAM", convJSONString(t, refused["errcode"]), invalid) // the other preferences answer a schema refusal so
+	}
+	malformed := request(t, "PUT", path+"io.alkemio.chat_folders", `{"version":`, owner, http.StatusBadRequest)
+	require.Equal(t, "M_BAD_JSON", convJSONString(t, malformed["errcode"]))
+	request(t, "GET", path+"io.alkemio.chat_folders", "", other, http.StatusForbidden)
+	request(t, "PUT", path+"io.alkemio.chat_folders", folders, other, http.StatusForbidden)
 }

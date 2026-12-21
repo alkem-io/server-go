@@ -15,6 +15,7 @@ import (
 )
 
 func TestServiceActorRespectsStatusAndBoundTransaction(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())

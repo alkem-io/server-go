@@ -34,7 +34,6 @@ type DocumentPolicy struct {
 
 type MatrixPolicy struct {
 	Session struct {
-		MaxDevices int64         `yaml:"max_devices"`
 		DeviceIdle time.Duration `yaml:"device_idle"`
 	} `yaml:"session"`
 	TypingTimeoutMax      time.Duration `yaml:"typing_timeout_max"`
@@ -133,7 +132,6 @@ func DefaultCorePolicy() CorePolicy {
 	policy.Inbox = DefaultInbox()
 	policy.Public = defaultPublicPolicy()
 	policy.Documents = DocumentPolicy{VersionsKeep: 20}
-	policy.Matrix.Session.MaxDevices = 30
 	policy.Matrix.Session.DeviceIdle = 72 * time.Hour
 	policy.Matrix.TypingTimeoutMax = 120 * time.Second
 	policy.Matrix.MentionableActorKinds = []string{"user", "organization", "virtual_contributor", "guest"}
@@ -278,7 +276,7 @@ func validateCorePolicy(p CorePolicy) error {
 	if p.Documents.VersionsKeep <= 0 {
 		return logging.Diagnostic("core.documents.versions_keep must be positive")
 	}
-	if p.Matrix.Session.MaxDevices <= 0 || p.Matrix.TypingTimeoutMax < time.Millisecond || p.Matrix.Session.DeviceIdle < time.Second || p.Matrix.Session.DeviceIdle%time.Second != 0 {
+	if p.Matrix.TypingTimeoutMax < time.Millisecond || p.Matrix.Session.DeviceIdle < time.Second || p.Matrix.Session.DeviceIdle%time.Second != 0 {
 		return logging.Diagnostic("core.matrix requires positive session limits and typing_timeout_max")
 	}
 	for _, duration := range []time.Duration{p.Identity.SessionFreshness, p.Identity.GuestSession.Idle, p.Identity.GuestSession.Absolute} {

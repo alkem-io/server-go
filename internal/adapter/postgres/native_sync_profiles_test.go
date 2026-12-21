@@ -34,6 +34,7 @@ func (p *profileTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryE
 // The Matrix sync profiles are the viewer's actor faces from the one page statement (no boot header read): display
 // name and the avatar's mxc locator; an unknown id or a non-actor has no face; another viewer is refused.
 func TestNativeSyncProfilesReadTheActorFace(t *testing.T) {
+	t.Parallel()
 	ctx, owner, _, first, _ := captureFixture(t)
 	var other, platform, parked uuid.UUID
 	locator := uuid.Must(uuid.NewV7())

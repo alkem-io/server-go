@@ -74,7 +74,12 @@ func (s MessageSearch) Search(ctx context.Context, req MessageSearchQuery) (Mess
 		return result, domain.ErrUnavailable
 	}
 	actor := VerdictActor(ctx)
-	nodes, err := s.Repo.ProjectedNodes(ctx, ProjectionQuery{ActorID: actor, IDs: req.Rooms})
+	// A room filter names the rooms; without one, search covers what a sync naming no room carries: the reader's chats.
+	scope := ProjectionQuery{ActorID: actor, IDs: req.Rooms}
+	if req.Rooms == nil {
+		scope.ConversationRooms = []uuid.UUID{}
+	}
+	nodes, err := s.Repo.ProjectedNodes(ctx, scope)
 	if err != nil {
 		return result, err
 	}

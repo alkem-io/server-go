@@ -5,8 +5,8 @@ description: Run the checks CI runs on the Alkemio Go server before pushing or o
 
 # Check a change before the pull request
 
-CI starts `lint`, `test` and `vips` only after `gates`, `schema` and `drift` pass. Run them locally in the same
-order, so the cheap refusals come first.
+CI runs `gates`, `schema` and `drift` beside `lint`, `test` and `vips`. Run them locally in this order, so the cheap
+refusals come first.
 
 ## The run
 
@@ -26,8 +26,8 @@ libvips and CGO. It builds, vets and lints the tagged code, then tests the imagi
 `make lint` compares with `origin/develop`: fetch first. CI lints the whole module (`LINT_FULL=1`), so a
 finding in a package you did not touch appears only there.
 
-A pull request that changes only Markdown or files under `docs/`, and nothing under `db/`, skips the heavy
-jobs in CI (`tools/gates/docs_only.py`).
+A pull request that changes only Markdown, files under `docs/`, workflows other than `ci.yml` or `.coderabbit.yaml`,
+and nothing under `db/`, skips the heavy steps of the CI jobs (`tools/gates/docs_only.py`); the jobs still report.
 
 ## Reading a failure
 

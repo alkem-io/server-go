@@ -36,6 +36,7 @@ func (p issuedIdentityProvider) Identity(context.Context, uuid.UUID) (*identity.
 }
 
 func TestIssuedNotificationFacts(t *testing.T) {
+	t.Parallel()
 	t.Run("Identity", testIssuedIdentityNotifications)
 	t.Run("TopLevelSpace", testIssuedSpaceNotification)
 }

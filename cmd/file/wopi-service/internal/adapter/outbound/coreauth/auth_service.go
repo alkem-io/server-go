@@ -19,6 +19,7 @@ import (
 	"github.com/alkem-io/server-go/cmd/file/wopi-service/internal/domain/port"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
@@ -31,6 +32,9 @@ type AuthService struct {
 	// system is the file container's actor: a WOPI callback carries its token's actor, not an app actor, so the content
 	// document lookup reads as the container.
 	system uuid.UUID
+	// FreshReads asks "read" as the ordinary verdict on the content document as well: core reuses a file verdict for
+	// a few seconds, which the re-check of a stored token must not be answered from.
+	FreshReads bool
 }
 
 func New(origin string, timeout time.Duration, documents app.ContentDocuments, system uuid.UUID) *AuthService {
@@ -45,15 +49,19 @@ func New(origin string, timeout time.Duration, documents app.ContentDocuments, s
 var anonymous = uuid.Nil.String()
 
 func (s *AuthService) CheckPrivilege(ctx context.Context, actorID, privilege, file string) (*port.AuthResult, error) {
+	cached := privilege == "read" && !s.FreshReads // core may answer from a file verdict it holds
 	switch {
-	case privilege == "read" && actorID == anonymous:
+	case cached && actorID == anonymous:
 		// no stated actor: core answers for the anonymous actor
 		return s.ask(ctx, "/internal/authz/file", map[string]string{"file": file})
-	case privilege == "read":
+	case cached:
 		return s.ask(ctx, "/internal/authz/file", map[string]string{"file": file, "actor": actorID})
 	case actorID == anonymous && (privilege == "update-content" || privilege == "update"):
 		return &port.AuthResult{Allowed: false, Reason: "an anonymous actor changes nothing"}, nil
-	case privilege == "update-content" || privilege == "update":
+	case privilege == "update-content" || privilege == "update" || privilege == "read":
+		if actorID == anonymous { // only "read" reaches here without a stated actor
+			actorID = entity.AnonymousActorID.String()
+		}
 		id, err := uuid.Parse(file)
 		if err != nil {
 			return &port.AuthResult{Allowed: false, Reason: "not a file id"}, nil

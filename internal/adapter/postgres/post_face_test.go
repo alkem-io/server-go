@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +18,7 @@ import (
 )
 
 func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
+	// Serial: testing.AllocsPerRun refuses to run during a parallel test.
 	for _, sample := range []struct {
 		statement string
 		name      string
@@ -159,11 +162,16 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // 1234: test membership in the live, entitled source set for saveAsTemplate.
 // 1233: with a 26th entity type (tombstones) promote_default hashes its distinct types instead of sort and unique.
 // 1234: a one-time filter skips the participation scan when the request does not select the recent list.
-const sharedStatementPlanNodes = 1234
+// 1245: a subspace's sidebar is read from its first phase by key (one lateral over the stage set's first choice) adds eleven.
+// 1243: the first phase is the first entry of the set's (set, sort order) index, found by the set's id: two joins fewer.
+// 1242: the banner metadata takes its profiles by the banner targets' ids instead of joining the two sets.
+// 1241: the stored posts drop the collection parents through one hashed set instead of an anti-join per post.
+const sharedStatementPlanNodes = 1241
 
 // The Post statement reads by key at the acceptance scale, and the shared page statement keeps its plan: both planned
 // generically from sqlc's generated text on a copy padded to 56,541 entities under one parent.
 func TestPostStatementReadsByKeyAndLeavesTheSharedPlan(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	owner := testkit.RegistryDatabase(t)
 	tx, err := owner.Begin(ctx)
@@ -201,9 +209,19 @@ func TestPostStatementReadsByKeyAndLeavesTheSharedPlan(t *testing.T) {
 	shared := plan(sqlc.ReadSubtreePage, ", FORMAT JSON")
 	require.Equal(t, sharedStatementPlanNodes, strings.Count(strings.Join(shared, ""), `"Node Type"`),
 		"the shared statement has the reviewed generic plan node count")
+	// the poll page's three IS TRUE filters (polls, voter polls, banner targets) stay hashed lookups, read once
+	hashed := regexp.MustCompile(`\(ANY \((?:\w+\.)?(\w+) = \(hashed SubPlan \d+\)\.col1\)\) IS TRUE`).FindAllStringSubmatch(
+		strings.Join(plan(sqlc.ReadPollPage, ""), "\n"), -1)
+	columns := make([]string, len(hashed))
+	for i, match := range hashed {
+		columns[i] = match[1]
+	}
+	slices.Sort(columns)
+	require.Equal(t, []string{"id", "id", "owner"}, columns, "the poll page's membership filters are hashed subplans")
 }
 
 func TestRegistryRefusesUnsupportedPageReferenceSource(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	_, err := pool.Exec(ctx, `UPDATE entity_type_config SET options=jsonb_set(options,'{reference_sources}',
@@ -215,6 +233,7 @@ func TestRegistryRefusesUnsupportedPageReferenceSource(t *testing.T) {
 }
 
 func TestPageSelectedReferencesFromStoredForeignKeys(t *testing.T) {
+	t.Parallel()
 	f, ctx := newActorFactsFixture(t)
 	owner, outsider := f.actors[0], f.actors[1]
 	_, err := f.pool.Exec(ctx, `UPDATE entity_type_config c SET

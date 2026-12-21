@@ -119,6 +119,7 @@ func newReportingTree(t *testing.T) reportingTree {
 }
 
 func TestReportingFreezesProducerFacts(t *testing.T) {
+	t.Parallel()
 	tree := newReportingTree(t)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: tree.owner, Effective: tree.org})
 	makePost := func(name string, id, parent uuid.UUID, kind string) kind.OutboxEvent {
@@ -174,6 +175,7 @@ func TestReportingFreezesProducerFacts(t *testing.T) {
 }
 
 func TestReportingContributionWritePlans(t *testing.T) {
+	t.Parallel()
 	tree := newReportingTree(t)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: tree.owner, Effective: tree.owner})
 	var draft, post, gallery, file uuid.UUID
@@ -212,6 +214,7 @@ func TestReportingContributionWritePlans(t *testing.T) {
 }
 
 func TestUpsertEntityAttributesMatchesRequestedPairs(t *testing.T) {
+	t.Parallel()
 	tree := newReportingTree(t)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: tree.owner, Effective: tree.owner})
 	_, err := tree.pool.Exec(ctx, `INSERT INTO attribute_type(namespace,name,kind) VALUES
@@ -233,6 +236,7 @@ func TestUpsertEntityAttributesMatchesRequestedPairs(t *testing.T) {
 }
 
 func TestRetainedOutboxSourceChecksTheDeliveryGeneration(t *testing.T) {
+	t.Parallel()
 	tree := newReportingTree(t)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: tree.owner, Effective: tree.owner})
 	fact, err := app.DocumentOpened(tree.whiteboard, tree.owner)
@@ -273,6 +277,7 @@ func (reportingTestRenderer) ClientEventBytes(record app.MessageRecord) (int, er
 // TestReportingChatFactForContentRooms proves the producer reporting relies on: a message (a reply included) in a
 // comments or updates room writes chat.message.changed.v1 with operation sent, and an edit writes none.
 func TestReportingChatFactForContentRooms(t *testing.T) {
+	t.Parallel()
 	tree := newReportingTree(t)
 	f := (nativeIdentityFixture{pool: tree.pool, store: tree.store}).withBearer(t, tree.owner)
 	ctx := f.context(t.Context())

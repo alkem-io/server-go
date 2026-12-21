@@ -85,6 +85,7 @@ func assertIssuedNotice(t *testing.T, ctx context.Context, f *inviteFixture, id 
 }
 
 func TestIssuedMembershipNotifications(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	enableIssuedNotificationGraph(t, f, nil)
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
@@ -265,6 +266,7 @@ func deliverIssuedNotices(t *testing.T, ctx context.Context, f *inviteFixture) m
 }
 
 func TestOrganizationAdminNoticesHideAfterRoleLoss(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	enableIssuedNotificationGraph(t, f, nil)
 	org := inviteOrganization(t, f.pool, f.admin, "Membership notice organization")
@@ -294,6 +296,7 @@ func TestOrganizationAdminNoticesHideAfterRoleLoss(t *testing.T) {
 // A top-level space is closed to its parent rights: an invitee or a declined applicant holds READ_META on it,
 // never READ, and must still receive the notices addressed to them (by email and in the inbox).
 func TestIssuedMembershipNoticesReachOutsidersOfClosedSpace(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	enableIssuedNotificationGraph(t, f, nil)
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"closed"}`)

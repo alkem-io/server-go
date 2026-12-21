@@ -288,8 +288,9 @@ type JoinRequest struct {
 // Join attaches a pending connection to the room for the request's document
 // (materializing it on first connect) and returns the session plus the complete
 // initial frame batch. The handler activates it only after that batch is queued,
-// so no room broadcast can overtake admission. The Manager evaluates per-document authZ ONCE,
-// before the room is materialized, to set the session's collaborator mode; the room
+// so no room broadcast can overtake admission. The Manager evaluates per-document authZ before the room is
+// materialized, to set the session's collaborator mode, and again once the connection is registered in the room, so
+// an access change that raced the join is not lost; the room
 // enforces the connection cap. A join can therefore be refused
 // (ErrForbidden / errRoomFull) or fail closed on an authZ error.
 func (m *Manager) Join(ctx context.Context, req JoinRequest) (*Session, [][]byte, error) {
@@ -301,9 +302,7 @@ func (m *Manager) Join(ctx context.Context, req JoinRequest) (*Session, [][]byte
 	// never a disclosure — but the work, the memory, the Redis subscription and
 	// the timing signal were all reachable without authorization.
 	//
-	// The grant is evaluated ONCE per connection and travels with the join. It is
-	// the session's capability for as long as the socket is open; see
-	// authorizeSession.
+	// The admitted mode travels with the join. An access-change event can end the session.
 	mode, err := m.authorizeSession(ctx, req.ID, req.Identity)
 	if err != nil {
 		return nil, nil, err
@@ -346,7 +345,12 @@ func (m *Manager) Join(ctx context.Context, req JoinRequest) (*Session, [][]byte
 			if jr.err != nil {
 				return nil, nil, jr.err
 			}
-			return &Session{room: room, id: jr.id, conn: req.Conn}, jr.frames, nil
+			session := &Session{room: room, id: jr.id, conn: req.Conn}
+			if err := m.recheckJoined(ctx, req, mode); err != nil {
+				session.Leave()
+				return nil, nil, err
+			}
+			return session, jr.frames, nil
 		case <-room.done:
 			// The room tore down after our enqueue won the buffered-send race but
 			// before processing the join: its run loop has exited and nothing will
@@ -358,6 +362,17 @@ func (m *Manager) Join(ctx context.Context, req JoinRequest) (*Session, [][]byte
 		}
 	}
 	return nil, nil, errRoomUnavailable
+}
+
+// recheckJoined asks again, once the connection is a member of its room. An access change made after the first check and
+// before the join was registered was not seen by the recheck pass, which only knows registered members; this answer
+// has it. A join whose access or mode has been lost since is dropped.
+func (m *Manager) recheckJoined(ctx context.Context, req JoinRequest, admitted model.CollaboratorMode) error {
+	mode, err := m.authorizeSession(ctx, req.ID, req.Identity)
+	if err == nil && admitted == model.ModeCollaborator && mode != admitted {
+		err = ErrForbidden
+	}
+	return err
 }
 
 func (m *Manager) openDocument(ctx context.Context, id model.DocumentID) (uint64, model.Metadata, error) {
@@ -426,10 +441,8 @@ func (m *Manager) requireDocument(ctx context.Context, id model.DocumentID) (mod
 // write"), and answering half of it before materialization and half after would
 // put the expensive work between the two halves for no benefit.
 //
-// The result is the SESSION's capability and stays valid until the socket closes.
-// That is the product contract, not an optimization: authorization is established
-// per connection, and a permission revoked elsewhere takes effect when the client
-// next connects. A reconnect is a new session and is evaluated again.
+// The session holds this mode until it closes. An access-change event can end
+// the session, and a reconnect is evaluated again.
 //
 // Fail-closed: a port error is returned as-is, NOT as
 // ErrForbidden, so the handshake closes with a transient/internal status and the
@@ -499,41 +512,8 @@ func (m *Manager) CloseDeleted(ctx context.Context, id model.DocumentID) error {
 	})
 
 	if live {
-		done := make(chan error, 1)
-		if !room.enqueueCtx(ctx, command{kind: cmdCloseDeleted, done2: done}) {
-			// enqueueCtx refuses for two opposite reasons, and they must not be
-			// conflated. A room that is no longer active is the outcome we wanted —
-			// it already tore down. A room that is STILL active means the caller's
-			// deadline elapsed against a wedged run loop, which is transient and must
-			// be retried, or the document keeps a live room nobody will ever close.
-			if room.lc.is(stateActive) {
-				// TWO different reasons land here, and only one of them has a ctx
-				// error. enqueueCtx also gives up on its OWN enqueueDeadline while the
-				// caller's context is still perfectly healthy — wrapping a nil
-				// ctx.Err() there would render as %!w(<nil>) and wrap nothing.
-				if cerr := ctx.Err(); cerr != nil {
-					return fmt.Errorf("close for %s: a live room did not accept it: %w", id, cerr)
-				}
-				return fmt.Errorf("close for %s: %w", id, errRoomUnavailable)
-			}
-			return nil
-		}
-		select {
-		case err := <-done:
-			return err
-		case <-room.done:
-			// The room tore down without running our command — its run loop exited
-			// after our enqueue won the buffered-send race, so `done` is never
-			// written and a bare `<-done` would block forever. The room is gone,
-			// which is the outcome we wanted.
-		case <-ctx.Done():
-			// Accepted but not completed inside the deadline. Transient: the broker
-			// redelivers, and this same deadline is what paces that retry — no sleep
-			// and no retry state of our own.
-			return fmt.Errorf("close for %s: accepted but not completed: %w", id, ctx.Err())
-		}
+		return roomCall(ctx, room, command{kind: cmdCloseDeleted})
 	}
-	// No live room: nothing to close, and nothing durable to delete.
 	return nil
 }
 

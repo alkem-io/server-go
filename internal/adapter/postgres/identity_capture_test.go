@@ -68,6 +68,7 @@ func captureSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool, acto
 }
 
 func TestIdentityCaptureCheckedProjectionAndFactRollback(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
 	first := time.Date(2026, 10, 31, 1, 0, 0, 0, time.UTC)
 	second := first.Add(time.Second)
@@ -127,6 +128,7 @@ func TestIdentityCaptureCheckedProjectionAndFactRollback(t *testing.T) {
 }
 
 func TestIdentityCaptureProjectsCredentialMethodsWithoutAnAccountChange(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
 	store.deployment.Identity.OIDCProviders = []string{"partner-SSO", "apple", "github"}
 	observed := &identity.Identity{ID: binding.IdentityID, Email: email, State: "active",
@@ -169,6 +171,7 @@ func TestIdentityCaptureProjectsCredentialMethodsWithoutAnAccountChange(t *testi
 }
 
 func TestIdentityCaptureCheckedReconcileAuditAndRollback(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, _ := captureFixture(t)
 	reconcile := func(present, rollback bool, contributor uuid.UUID) error {
 		return store.WithIdentityCaptureWrite(t.Context(), binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
@@ -203,6 +206,7 @@ func TestIdentityCaptureCheckedReconcileAuditAndRollback(t *testing.T) {
 }
 
 func TestIdentityCaptureRefusesStaleWritesAndForeignFacts(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
 	captureWrite := func(write func(context.Context, *identityCaptureTx) error) error {
 		return store.WithIdentityCaptureWrite(t.Context(), binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {
@@ -282,6 +286,7 @@ func TestIdentityCaptureRefusesStaleWritesAndForeignFacts(t *testing.T) {
 }
 
 func TestIdentityCaptureNullableBindingsAndBootstrapMarker(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, _ := captureFixture(t)
 	completed, err := store.IdentityCaptureBootstrap(t.Context())
 	require.NoError(t, err)
@@ -377,6 +382,7 @@ func (p currentCaptureProvider) Identity(context.Context, uuid.UUID) (*identity.
 }
 
 func TestIdentityCaptureBootstrapThroughCheckedCurrentStore(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
 	installed := time.Date(2026, 10, 31, 3, 0, 0, 0, time.UTC)
 	observed := &identity.Identity{ID: binding.IdentityID, Email: email, EmailVerified: true, Terms: new(true), State: "active", UpdatedAt: installed, PasswordCredentialUpdatedAt: &installed}
@@ -398,6 +404,7 @@ func TestIdentityCaptureBootstrapThroughCheckedCurrentStore(t *testing.T) {
 }
 
 func TestIdentityCaptureRejectsMalformedOrMissingBootstrapMarker(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, _, _ := captureFixture(t)
 	now := time.Date(2026, 10, 31, 1, 0, 0, 0, time.UTC)
 	require.ErrorIs(t, store.CompleteIdentityCaptureBootstrap(ctx, now, now, uuid.New()), domain.ErrNotFound)
@@ -435,6 +442,7 @@ func TestIdentityCaptureRejectsMalformedOrMissingBootstrapMarker(t *testing.T) {
 }
 
 func TestIdentityCaptureReconcileRequiresPolicyOnlyForFirstAbsence(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, _ := captureFixture(t)
 	reconcile := func(present bool) error {
 		return store.WithIdentityCaptureWrite(ctx, binding.IdentityID, func(ctx context.Context, tx app.IdentityCaptureTx) error {

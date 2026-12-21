@@ -21,6 +21,7 @@ const transferDocument = `mutation NativeTransferResource($id: UUID!, $account: 
 }`
 
 func TestTransferResourceOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	config := f.pool.Config().Copy()
@@ -106,5 +107,5 @@ func TestTransferResourceOverHTTP(t *testing.T) {
 		AND payload->>'fromAccountId'=$2 AND payload->>'toAccountId'=$3`, secondPack, f.hostAccount.String(), target.String()))
 	result = move(f.admin, f.space, f.hostAccount)
 	require.Empty(t, result.Errors)
-	require.Equal(t, 8, result.Extensions.SQLQueries, "audited root transfer with the host reference")
+	require.Equal(t, 10, result.Extensions.SQLQueries, "audited root transfer with the host reference")
 }

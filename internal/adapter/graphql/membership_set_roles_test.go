@@ -195,6 +195,7 @@ func requireCode(t *testing.T, response setRolesResponse, code string) {
 }
 
 func TestSetRolesTopLevelSpaceRefusesDirectMembership(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	requireCode(t, f.setRoles(t, f.admin, f.space, f.stranger, "member"), "FORBIDDEN")
 	require.Empty(t, f.roles(t, f.stranger, f.space))
@@ -203,6 +204,7 @@ func TestSetRolesTopLevelSpaceRefusesDirectMembership(t *testing.T) {
 // A role's min_holders keeps its last holder (checked by setRoles, not a trigger): the organisation's
 // only owner cannot drop the role.
 func TestSetRolesKeepsTheRoleFloor(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	refusal := f.setRoles(t, f.oowner, f.org, f.oowner, "associate")
 	requireCode(t, refusal, "ORGANIZATION_OWNER_REQUIRED")
@@ -216,6 +218,7 @@ func TestSetRolesKeepsTheRoleFloor(t *testing.T) {
 // cap. Two such overlays of one space's lead that disagree leave no cap to admit by: adding a lead is invalid and grants
 // nothing, while the type's own agreeing rows keep admitting it on another space.
 func TestSetRolesRefusesARoleWhoseRoleScopedCapsDisagree(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	require.NoError(t, pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
 		for _, statement := range []string{
@@ -236,6 +239,7 @@ func TestSetRolesRefusesARoleWhoseRoleScopedCapsDisagree(t *testing.T) {
 }
 
 func TestSetRolesNonAdminIsRefusedAndWritesNothing(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	requireCode(t, f.setRoles(t, f.outsider, f.space, f.member, "member", "lead"), "FORBIDDEN")
 	require.Len(t, f.roles(t, f.member, f.space), 1)
@@ -243,6 +247,7 @@ func TestSetRolesNonAdminIsRefusedAndWritesNothing(t *testing.T) {
 }
 
 func TestSetRolesSubspaceMembershipGivesRoomAccessAndTheMemberFact(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	require.False(t, f.reads(t, f.member, f.room))
 	response := f.setRoles(t, f.admin, f.subspace, f.member, "member")
@@ -267,6 +272,7 @@ func TestSetRolesSubspaceMembershipGivesRoomAccessAndTheMemberFact(t *testing.T)
 }
 
 func TestSetRolesRefusesUndeclaredRolesAndMissingEntryRole(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	requireCode(t, f.setRoles(t, f.admin, f.space, f.member, "member", "overlord"), "VALIDATION")
 	requireCode(t, f.setRoles(t, f.admin, f.subspace, f.member, "lead"), "VALIDATION")
@@ -346,6 +352,7 @@ func (f *setRolesFixture) candidateIDs(t *testing.T, caller, resource uuid.UUID,
 }
 
 func TestDirectCandidatesListExactlyTheActorsSetRolesWouldAccept(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	members := f.candidateIDs(t, f.admin, f.subspace, "member")
 	require.ElementsMatch(t, []uuid.UUID{f.admin, f.member, f.outsider}, members)
@@ -361,6 +368,7 @@ func TestDirectCandidatesListExactlyTheActorsSetRolesWouldAccept(t *testing.T) {
 // The role-set picker lists promoted virtual contributors first (legacy virtual.contributor.lookup.service.ts:205-208
 // at 77fb57b60); every other candidate keeps its order, and a page of one crosses from the promoted to the unpromoted.
 func TestDirectCandidatesListPromotedFirst(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	amy, zed := p248VirtualContributor(t, f.pool, f.orgAccount, f.admin, "zz amy"), p248VirtualContributor(t, f.pool, f.orgAccount, f.admin, "zz zed")
 	f.grant(t, amy, f.space, "member")
@@ -374,6 +382,7 @@ func TestDirectCandidatesListPromotedFirst(t *testing.T) {
 }
 
 func TestDirectCandidatesRefuseCallersWithoutTheGrantPrivilegeAndUndeclaredRoles(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	page := f.candidates(t, f.outsider, f.subspace, "member", 10, nil, nil)
 	require.Len(t, page.Errors, 1)
@@ -396,6 +405,7 @@ func (f *setRolesFixture) grant(t *testing.T, actor, resource uuid.UUID, roles .
 }
 
 func TestSetRolesSubspaceAdminAndParentAdminAddAParentMemberAndOthersAreRefused(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	subAdmin, _ := f.user(t, "subadmin")
 	f.grant(t, subAdmin, f.space, "member")
@@ -424,6 +434,7 @@ const leaveMutation = `mutation Leave($resource: UUID!) { leave(resource: $resou
 // leave is gated by SELF_LEAVE, which the seed grants to a space member on itself (as legacy): the
 // member leaves, its member role is gone and the leave is audited; an actor holding no role there is refused and nothing is written.
 func TestLeaveRemovesTheMembersOwnRoleAndRefusesANonMember(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	leave := func(actor uuid.UUID) setRolesResponse {
 		body, err := json.Marshal(map[string]any{"query": leaveMutation, "variables": map[string]any{"resource": f.space}})
@@ -446,6 +457,7 @@ func TestLeaveRemovesTheMembersOwnRoleAndRefusesANonMember(t *testing.T) {
 }
 
 func TestOrganizationDisassociatePreservesStewardsAndAccountRoles(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	ctx := t.Context()
 	for _, grant := range []struct {
@@ -491,6 +503,7 @@ func TestOrganizationDisassociatePreservesStewardsAndAccountRoles(t *testing.T) 
 }
 
 func TestLeaveDeclaredRolesAndLastHolderFloors(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	ctx := t.Context()
 	grant := func(actor, resource uuid.UUID, role string) {
@@ -540,7 +553,10 @@ func TestLeaveDeclaredRolesAndLastHolderFloors(t *testing.T) {
 	} {
 		require.Contains(t, f.roles(t, retained.actor, retained.resource), retained.role)
 	}
-	require.Zero(t, f.count(t, `SELECT count(*) FROM audit_entry WHERE action='leave'`))
+	// Only the platform step-down refused by the holder minimum is recorded.
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM audit_entry WHERE action='leave'`))
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM audit_entry WHERE action='leave' AND outcome='refused'
+	 AND category='platform_role_assignment' AND subject_id=$1 AND initiator_id=$1`, f.admin))
 
 	grant(f.stranger, f.space, admin)
 	requireCode(t, leave(f.stranger, f.space, nil, nil), "FORBIDDEN")
@@ -559,6 +575,7 @@ func TestLeaveDeclaredRolesAndLastHolderFloors(t *testing.T) {
 // Self-leave runs the role change's one removal path: leaving the space takes the member's subspace role with it,
 // and the leave audit's receipt names both credentials, read from the deletes' own results.
 func TestLeaveReceiptCountsWhatTheEntryRemovalTookBelow(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	require.Empty(t, f.setRoles(t, f.admin, f.subspace, f.member, "member").Errors)
 	body, err := json.Marshal(map[string]any{"query": leaveMutation, "variables": map[string]any{"resource": f.space}})
@@ -580,6 +597,7 @@ func TestLeaveReceiptCountsWhatTheEntryRemovalTookBelow(t *testing.T) {
 // Removal uses the declared revoke privilege. Assigning root membership remains
 // a different privilege.
 func TestSetRolesMemberRemovalUsesRevokeAuthority(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	require.Empty(t, f.setRoles(t, f.admin, f.subspace, f.member, "member").Errors)
 	require.True(t, f.reads(t, f.member, f.room))
@@ -597,6 +615,7 @@ func TestSetRolesMemberRemovalUsesRevokeAuthority(t *testing.T) {
 // Removing an entry role takes the target's roles below the resource with it (the role change
 // removes them, not a trigger), and the receipt counts them.
 func TestSetRolesEntryRemovalTakesTheSubtreeWithIt(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	require.Empty(t, f.setRoles(t, f.admin, f.subspace, f.member, "member").Errors)
 	ctx := t.Context()
@@ -674,6 +693,7 @@ func (f *setRolesFixture) community(t *testing.T, caller, space uuid.UUID) commu
 }
 
 func TestCommunityRosterAndRolePoliciesServeTheClientsSelection(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	page := f.community(t, f.admin, f.space)
 	require.Empty(t, page.Errors)
@@ -717,6 +737,7 @@ func TestCommunityRosterAndRolePoliciesServeTheClientsSelection(t *testing.T) {
 // the organization owner removes the organization, the admin of a VC's hosting account removes that VC and not another
 // account's VC; an associate, a plain member removing another member and a stranger are refused and nothing changes.
 func TestLeaveRemovesAnotherSubjectOnlyUnderGrantOnIt(t *testing.T) {
+	t.Parallel()
 	f := newSetRolesFixture(t)
 	ctx := t.Context()
 	user := func(name string) (uuid.UUID, uuid.UUID) {

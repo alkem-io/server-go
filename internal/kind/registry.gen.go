@@ -38,6 +38,7 @@ var PostKinds = []PostKind{
 // AttributeTypes mirrors the seeded attribute_type rows.
 var AttributeTypes = []AttributeType{
 	{Namespace: "about", Name: "location.changed.v1", Kind: "outbox", Governs: "payload"},
+	{Namespace: "access", Name: "changed.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "activity", Name: "calendar.event.created.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "activity", Name: "callout.link.added.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "activity", Name: "discussion.comment.v1", Kind: "outbox", Governs: "payload"},
@@ -218,6 +219,7 @@ var AttributeTypes = []AttributeType{
 	{Namespace: "native", Name: "breadcrumbs", Kind: "actor_state", Governs: "value"},
 	{Namespace: "native", Name: "call_member", Kind: "message", Governs: "value"},
 	{Namespace: "native", Name: "call_notify", Kind: "message", Governs: "value"},
+	{Namespace: "native", Name: "chat_folders", Kind: "actor_state", Governs: "value"},
 	{Namespace: "native", Name: "chat_presence", Kind: "actor_state", Governs: "value"},
 	{Namespace: "native", Name: "contact", Kind: "message", Governs: "value"},
 	{Namespace: "native", Name: "delayed_call_leave", Kind: "actor_state", Governs: "value"},

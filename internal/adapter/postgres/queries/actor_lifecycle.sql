@@ -2,7 +2,10 @@
 -- The declared source kind and modes are kept on the common parking declaration.
 SELECT COALESCE(p.parked_from,e.entity_type)::public.authz_entity_type AS parked_from,
  COALESCE(p.mode,'')::text AS mode,
- COALESCE(c.options->'modes'->(COALESCE(p.parked_from,e.entity_type)::text) ? sqlc.arg(mode)::text,false)::boolean AS allows_mode,
+ -- A parked actor whose mode its kind no longer declares (an organization parked kept before it lost that mode) changes
+ -- mode no more; restore does not read this.
+ COALESCE(c.options->'modes'->(COALESCE(p.parked_from,e.entity_type)::text) ? sqlc.arg(mode)::text
+  AND (p.mode IS NULL OR c.options->'modes'->(p.parked_from::text) ? p.mode),false)::boolean AS allows_mode,
  COALESCE(c.options->'authority'->COALESCE(p.parked_from,e.entity_type)::text->>'admin','')::text AS admin_privilege,
  COALESCE(parent.entity_type='parked_actor',false)::boolean AS parked_parent,
  live.id AS live_account, COALESCE(paired.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS paired_account

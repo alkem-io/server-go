@@ -24,6 +24,7 @@ import (
 )
 
 func TestWave2DashboardActivityHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	ids := make([]uuid.UUID, 4)
@@ -102,6 +103,7 @@ func TestWave2DashboardActivityHTTP(t *testing.T) {
 }
 
 func TestWave2SpaceStorageHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `UPDATE storage_bucket SET max_file_size=123456, allowed_mime='{image/png}', quota_bytes=654321 WHERE entity_id=$1`, f.space)
@@ -121,6 +123,7 @@ func TestWave2SpaceStorageHTTP(t *testing.T) {
 }
 
 func TestSpacePlanAssignmentsOverHTTP(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	poolConfig := f.pool.Config()

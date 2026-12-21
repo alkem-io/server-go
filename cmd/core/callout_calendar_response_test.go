@@ -15,40 +15,8 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
-func TestCalloutUploadPrivilegesOverHTTP(t *testing.T) {
-	unsetDocumentOpen(t)
-	f := newDocumentFixture(t)
-	postControlsStage(t, f)
-	callout, codes := postControlsCreate(t, f, f.admin, f.space,
-		postControlsBlueprint("text", "Upload references", map[string]any{}, nil))
-	require.Empty(t, codes)
-
-	const query = `query($id:UUID!){
- node(id:$id){id ... on Post{can{privileges}} ... on Template{can{privileges}}
-   ... on User{can{privileges}} ... on Organization{can{privileges}} ... on Agent{can{privileges}}}
-}`
-	for _, actor := range []uuid.UUID{f.admin, f.member} {
-		response := f.graphql(t, t.Context(), actor, query, map[string]any{"id": callout})
-		var result struct {
-			Errors []json.RawMessage
-			Data   struct {
-				Node struct {
-					ID  uuid.UUID
-					Can struct{ Privileges []string }
-				}
-			}
-		}
-		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
-		require.Empty(t, result.Errors, response.Body.String())
-		require.Equal(t, callout, result.Data.Node.ID)
-		require.Contains(t, result.Data.Node.Can.Privileges, "FILE_UPLOAD")
-	}
-	var outsider struct{ Node any }
-	require.Empty(t, f.call(t, f.outsider, query, map[string]any{"id": callout}, &outsider))
-	require.Nil(t, outsider.Node)
-}
-
 func TestCalendarCreateResponseServesOwningSpaceOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -119,4 +87,33 @@ func TestCalendarCreateResponseServesOwningSpaceOverHTTP(t *testing.T) {
 	router.ServeHTTP(download, request.WithContext(app.WithActor(t.Context(), caller)))
 	require.Equal(t, http.StatusOK, download.Code, download.Body.String())
 	require.Contains(t, download.Body.String(), "\r\nLOCATION:Amsterdam\\, Netherlands\r\n")
+	t.Run("a callout serves FILE_UPLOAD to its admin and members", func(t *testing.T) {
+		callout, codes := postControlsCreate(t, f, f.admin, f.space,
+			postControlsBlueprint("text", "Upload references", map[string]any{}, nil))
+		require.Empty(t, codes)
+
+		const query = `query($id:UUID!){
+	 node(id:$id){id ... on Post{can{privileges}} ... on Template{can{privileges}}
+	   ... on User{can{privileges}} ... on Organization{can{privileges}} ... on Agent{can{privileges}}}
+	}`
+		for _, actor := range []uuid.UUID{f.admin, f.member} {
+			response := f.graphql(t, t.Context(), actor, query, map[string]any{"id": callout})
+			var result struct {
+				Errors []json.RawMessage
+				Data   struct {
+					Node struct {
+						ID  uuid.UUID
+						Can struct{ Privileges []string }
+					}
+				}
+			}
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+			require.Empty(t, result.Errors, response.Body.String())
+			require.Equal(t, callout, result.Data.Node.ID)
+			require.Contains(t, result.Data.Node.Can.Privileges, "FILE_UPLOAD")
+		}
+		var outsider struct{ Node any }
+		require.Empty(t, f.call(t, f.outsider, query, map[string]any{"id": callout}, &outsider))
+		require.Nil(t, outsider.Node)
+	})
 }

@@ -56,6 +56,10 @@ func (f failingMembershipTx) MissingAncestors(context.Context, uuid.UUID, uuid.U
 	return nil, f.failure("ancestors")
 }
 
+func (f failingMembershipTx) RefusedJoinTargets(_ context.Context, _ uuid.UUID, parents []uuid.UUID) (map[uuid.UUID][]uuid.UUID, map[uuid.UUID]bool, error) {
+	return map[uuid.UUID][]uuid.UUID{parents[0]: {uuid.New()}}, nil, f.failure("ancestors") // one missing ancestor
+}
+
 func (f failingMembershipTx) RoleCapacity(_ context.Context, _, _ uuid.UUID, _ string, placements []MembershipPlacement) (map[uuid.UUID]MembershipRoleUsage, error) {
 	return map[uuid.UUID]MembershipRoleUsage{placements[0].Resource: {}}, f.failure("capacity")
 }
@@ -64,7 +68,7 @@ func (f failingMembershipTx) ApplicationForm(context.Context, uuid.UUID, uuid.UU
 	return ApplicationForm{}, nil
 }
 
-func (f failingMembershipTx) ClaimVerifiedEmailInvitations(context.Context, uuid.UUID) ([]*MembershipRequestRecord, error) {
+func (f failingMembershipTx) ClaimVerifiedEmailInvitations(context.Context, uuid.UUID) ([]ClaimedEmailInvitation, error) {
 	return nil, nil
 }
 
@@ -101,11 +105,13 @@ func TestApplyPropagatesAdmissionFailures(t *testing.T) {
 }
 
 func TestRegistrationPropagatesMembershipFailures(t *testing.T) {
-	event := OutboxMessage{Kind: invitationClaimRegisteredFact, AggregateID: uuid.New()}
-	for _, step := range []string{"domains", "resource"} {
-		t.Run(step, func(t *testing.T) {
-			c := InvitationClaimConsumer{Repo: failingMembershipTx{step: step}, Actor: uuid.New()}
-			require.ErrorIs(t, c.Handle(t.Context(), event), errMembershipStorage)
-		})
+	for _, kind := range []string{invitationClaimRegisteredFact, invitationClaimVerifiedFact} {
+		event := OutboxMessage{Kind: kind, AggregateID: uuid.New()}
+		for _, step := range []string{"domains", "resource"} {
+			t.Run(kind+"/"+step, func(t *testing.T) {
+				c := InvitationClaimConsumer{Repo: failingMembershipTx{step: step}, Actor: uuid.New()}
+				require.ErrorIs(t, c.Handle(t.Context(), event), errMembershipStorage)
+			})
+		}
 	}
 }

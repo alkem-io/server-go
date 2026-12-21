@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,6 +11,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain/credential"
+	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
 type offerTransaction struct{ *transaction }
@@ -86,9 +88,31 @@ func (t *offerTransaction) LinkOfferGuestSession(ctx context.Context, guest uuid
 }
 
 func (s *Store) SweepOffers(ctx context.Context) error {
-	return s.source.PlatformWrite(ctx, s.transactionBound, func(ctx context.Context, view *pgscope.View) error {
-		return mapErr(s.BindView(view).q.SweepOffers(ctx))
+	previous := s.offerSweepAt.Load()
+	var sweptAt time.Time
+	err := s.source.Write(ctx, s.transactionBound, func(ctx context.Context, view *pgscope.View) error {
+		return s.BindView(view).writeAccessChanges(ctx, func(ctx context.Context, bound *BoundStore) error {
+			swept, err := bound.q.SweepOffers(ctx, previous)
+			if err != nil {
+				return err
+			}
+			sweptAt = swept.SweptAt
+			if previous == nil || slices.ContainsFunc(swept.HolderTypes, func(holder string) bool { return s.registry.lendingTypes[holder] }) {
+				// The first sweep of this process catches deadlines crossed during downtime.
+				bound.recordAccessChange(accessSubtree, entity.PlatformID)
+			} else {
+				bound.recordAccessChange(accessSubtree, swept.Targets...)
+				bound.recordAccessChange(accessActor, swept.Actors...)
+			}
+			_, err = bound.revokeEntryDependents(ctx, swept.LostActors, swept.LostResources, swept.LostRoles)
+			return err
+		})
 	})
+	if err != nil {
+		return mapErr(err)
+	}
+	s.offerSweepAt.Store(&sweptAt)
+	return nil
 }
 
 func (t *offerTransaction) ListLiveOffers(ctx context.Context, target uuid.UUID) ([]app.Offer, error) {
@@ -105,11 +129,12 @@ func (t *offerTransaction) ListLiveOffers(ctx context.Context, target uuid.UUID)
 }
 
 func (s *Store) UpgradeOfferGuest(ctx context.Context, guest, user uuid.UUID) (bool, error) {
-	var upgraded bool
-	err := s.source.PlatformWrite(ctx, s.transactionBound, func(ctx context.Context, view *pgscope.View) error {
-		var err error
-		upgraded, err = s.BindView(view).q.UpgradeOfferGuest(ctx, sqlc.UpgradeOfferGuestParams{Guest: guest, Member: user})
-		return mapErr(err)
+	ctx = app.WithActor(ctx, app.ActorContext{Requester: user, Effective: user})
+	return writeValue(ctx, s, func(ctx context.Context, bound *BoundStore) (bool, error) {
+		upgraded, err := bound.q.UpgradeOfferGuest(ctx, sqlc.UpgradeOfferGuestParams{Guest: guest, Member: user})
+		if upgraded {
+			bound.recordAccessChange(accessActor, guest)
+		}
+		return upgraded, err
 	})
-	return upgraded, err
 }

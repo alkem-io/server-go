@@ -58,9 +58,9 @@ Every account's password is `DEV_ACCOUNT_PASSWORD` in `deploy/dev/dev.env`. The 
   `/api/auth/oidc/login?return_to=/` with the same jar. `login` in the script does exactly this.
 - A refusal reads `not found` when the caller may not see the target and `forbidden` when it may see it but
   not act on it. Neither means the id is wrong.
-- Schema introspection is disabled. Read `internal/adapter/graphql/schema/*.graphql`.
-- Matrix routes (`/_matrix/client/v3/…`) use the same cookie plus two headers: `X-Alkemio-Client: web` and
-  `X-Alkemio-Client-Instance: <a canonical UUID>`. The rooms of a space are entities below it:
+- The private endpoint answers introspection; GraphiQL at `/api/private/graphiql` needs a signed-in session; the public endpoint refuses introspection. The schema is also in `internal/adapter/graphql/schema/*.graphql`.
+- Matrix routes (`/_matrix/client/v3/…`) use the same cookie plus the header `X-Alkemio-Client: web`. The rooms
+  of a space are entities below it:
   walk `entity.parent_id` from the space and join `room`.
 
 ## Limits

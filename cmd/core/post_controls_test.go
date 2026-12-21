@@ -120,6 +120,7 @@ func createPostAcrossCohorts(t *testing.T, f *documentFixture, name string, pare
 }
 
 func TestCoreEventCreateUsesCalendarCreateAcrossCohorts(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	stage := postControlsStage(t, f)
@@ -182,6 +183,7 @@ FROM post p JOIN profile ON profile.entity_id=p.id WHERE p.id=$1`, id).Scan(&tim
 }
 
 func TestCorePostStagesResponsesAndReactions(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	faults := &fileFaults{}
 	f := documentFixtureWithSQLStats(t, true, faults)
@@ -322,6 +324,7 @@ JOIN attribute_type a ON a.id=cs.attribute_type_id WHERE a.namespace='core' AND 
 }
 
 func TestCoreLinkResponseUsesCurrentAdmissionAndEditsItsLink(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -359,6 +362,7 @@ func TestCoreLinkResponseUsesCurrentAdmissionAndEditsItsLink(t *testing.T) {
 }
 
 func TestCorePostManagedLinkCopiesOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -496,6 +500,7 @@ func TestCorePollOptionSwapAndChain(t *testing.T) {
 }
 
 func TestCorePostPollAndFormControls(t *testing.T) {
+	// Serial: asserts a latency budget.
 	unsetDocumentOpen(t)
 	f := documentFixtureWithSQLStats(t, true)
 	postControlsStage(t, f)
@@ -610,11 +615,17 @@ FROM post p JOIN entity_attribute a ON a.entity_id=$2 WHERE p.id=$1`, form, resp
 	postWriteAcrossCohorts(t, f, "edit form definition", editForm, input, "FORBIDDEN")
 	var updatedPrompt string
 	var collapsed bool
+	var promptLength int
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT response_defaults->>'title',
  response_defaults->'questions'->0->>'prompt',(response_defaults->>'default_collapsed')::boolean FROM post WHERE id=$1`, form).Scan(&title, &updatedPrompt, &collapsed))
 	require.Equal(t, "Feedback", title)
 	require.Equal(t, "Updated prompt", updatedPrompt)
 	require.True(t, collapsed)
+	// the length cap counts the trimmed prompt, as it does when a form is created
+	definition["questions"].([]any)[0].(map[string]any)["prompt"] = strings.Repeat("p", 512) + "   "
+	require.Empty(t, f.call(t, f.admin, editForm, input, &data))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT length(response_defaults->'questions'->0->>'prompt') FROM post WHERE id=$1`, form).Scan(&promptLength))
+	require.Equal(t, 512, promptLength)
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT value->0->>'prompt' FROM entity_attribute WHERE entity_id=$1`, response).Scan(&answer))
 	require.Equal(t, "How was it?", answer)
 
@@ -668,13 +679,14 @@ FROM post p JOIN entity_attribute a ON a.entity_id=$2 WHERE p.id=$1`, form, resp
 }
 
 func TestFormResponseCapacityIsCheckedAtInsertOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	postControlsStage(t, f)
 	question := uuid.New()
 	form := postControlsBlueprint("form", "Limited form", map[string]any{
 		"response_defaults": map[string]any{"title": "Feedback", "questions": []any{
-			map[string]any{"id": question, "prompt": "How was it?", "type": "short_text", "required": true},
+			map[string]any{"id": question, "prompt": "How was it?", "type": "short_text"},
 		}},
 		"response_policy": map[string]any{"read": "all", "max_per_contributor": 2},
 	}, nil)
@@ -683,7 +695,17 @@ func TestFormResponseCapacityIsCheckedAtInsertOverHTTP(t *testing.T) {
 	answer := postControlsBlueprint("form_response", "", map[string]any{"acknowledged_visibility": "members"}, nil)
 	node := answer["nodes"].([]any)[0].(map[string]any)
 	delete(node, "profile")
-	node["attributes"] = []any{map[string]any{"type": "core.form_answers", "value": []any{map[string]any{"questionID": question, "text": "Good"}}}}
+	answers := map[string]any{"type": "core.form_answers"}
+	node["attributes"] = []any{answers}
+	for _, value := range [][]any{{}, {map[string]any{"questionID": question, "text": " \t "}}} {
+		answers["value"] = value
+		_, codes := postControlsCreate(t, f, f.member, parent, answer)
+		require.Equal(t, []string{"VALIDATION"}, codes)
+	}
+	var stored int
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM entity WHERE parent_id=$1 AND entity_type='post'`, parent).Scan(&stored))
+	require.Zero(t, stored)
+	answers["value"] = []any{map[string]any{"questionID": question, "text": "Good"}}
 	for range 2 {
 		trace := f.tracePostMutation(t, postControlsCreateMutation, map[string]any{
 			"in": map[string]any{"parent": parent, "blueprint": answer},
@@ -752,6 +774,7 @@ func TestFormTitleAndDescriptionAreTrimmedOverHTTP(t *testing.T) {
 }
 
 func TestCorePostLifecycleAndSharedFileEviction(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -783,6 +806,7 @@ FROM outbox WHERE aggregate_id=$1 AND kind='post.published.v1'`, id).Scan(&publi
 }
 
 func TestCoreTaskStageGateUsesTheBoard(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -848,7 +872,35 @@ FROM public.authz_evaluate(ARRAY[ROW($1::uuid,'MOVE_TASK')::authz_demand,ROW($2:
 	require.Equal(t, done, retainedStage)
 }
 
+func TestTaskCardCreatorCommentsWithoutContributing(t *testing.T) {
+	t.Parallel()
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	ctx := t.Context()
+	var open uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT parent_id FROM entity WHERE id=$1`, f.publicBoard).Scan(&open))
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, f.member, open)
+	require.NoError(t, err)
+	f.space = open // the open Space takes the fixture phase and the posts
+	postControlsStage(t, f)
+	board, codes := postControlsCreate(t, f, f.admin, open, postControlsBlueprint("task_board", "Task board", map[string]any{}, nil))
+	require.Empty(t, codes)
+	card, codes := postControlsCreate(t, f, f.member, board, postControlsBlueprint("task", "Task card", map[string]any{}, nil))
+	require.Empty(t, codes)
+	// The creator leaves the open Space and keeps reading it, now without CONTRIBUTE: a contribution's creator still
+	// comments on it (callout.contribution.service.authorization.ts:241-257).
+	_, err = f.pool.Exec(ctx, `DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2`, f.member, open)
+	require.NoError(t, err)
+	var data struct {
+		Post struct{ Can struct{ Read, Comment bool } }
+	}
+	require.Empty(t, f.call(t, f.member, `query($id:UUID!){post(id:$id){room{id} can{read comment}}}`, map[string]any{"id": card}, &data))
+	require.True(t, data.Post.Can.Read)
+	require.True(t, data.Post.Can.Comment)
+}
+
 func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
 	var subspace uuid.UUID
@@ -901,11 +953,14 @@ func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 		})
 	}
 	var sidebar json.RawMessage
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, subspace).Scan(&sidebar))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
+ JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+ WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id LIMIT 1)`, subspace).Scan(&sidebar))
 	require.JSONEq(t, sharedSidebar, string(sidebar))
 }
 
 func TestCoreStageUpdatesKeepOmittedFields(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
 	const save = `mutation($owner:UUID!,$input:StageInput!){upsertStage(owner:$owner,input:$input){id}}`
@@ -942,6 +997,7 @@ func TestCoreStageUpdatesKeepOmittedFields(t *testing.T) {
 }
 
 func TestCoreSubspaceStageUpdatesClearSharedSidebar(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	var child uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,'sidebar-clear','Sidebar clear',
@@ -959,14 +1015,19 @@ func TestCoreSubspaceStageUpdatesClearSharedSidebar(t *testing.T) {
 	update(map[string]any{"sidebar": []string{"about"}})
 	update(map[string]any{"allow_new_posts": true})
 	var sidebar json.RawMessage
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child).Scan(&sidebar))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
+ JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+ WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id LIMIT 1)`, child).Scan(&sidebar))
 	require.JSONEq(t, `["about"]`, string(sidebar))
 	update(map[string]any{"sidebar": nil})
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child).Scan(&sidebar))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
+ JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+ WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id LIMIT 1)`, child).Scan(&sidebar))
 	require.Nil(t, sidebar)
 }
 
 func TestCoreStageWritesUseDeclaredOwnerPolicy(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -1020,6 +1081,7 @@ JOIN attribute_type a ON a.id=s.attribute_type_id WHERE s.owner_entity_id=$1 AND
 }
 
 func TestTaskCardServesItsFullPrivilegeSetOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -1050,6 +1112,7 @@ WHERE s.owner_entity_id=$1 ORDER BY c.sort_order LIMIT 1 RETURNING id`, board, f
 }
 
 func TestCorePostPageBatchesTaskBoards(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	postControlsStage(t, f)
@@ -1348,6 +1411,7 @@ func (f *documentFixture) tracePostMutation(t *testing.T, query string, values m
 }
 
 func TestSpaceStageFeedReadsOnlyTheSelectedPostFieldsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t, postPageTracer{})
 	const document = `query($space:UUID!,$phase:Boolean!){
 	  spacePosts(space:$space,order:MANUAL,first:100){
@@ -1417,6 +1481,7 @@ func TestSpaceStageFeedReadsOnlyTheSelectedPostFieldsOverHTTP(t *testing.T) {
 }
 
 func TestSpaceStageFeedDoesNotExposeMetaOnlyDraft(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	const stored = "Fixture description for a READ_META-only draft"
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
@@ -1468,6 +1533,7 @@ func TestSpaceStageFeedDoesNotExposeMetaOnlyDraft(t *testing.T) {
 }
 
 func TestCorePostFaceReadsEveryKindInOnePass(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	pool := testkit.RegistryDatabase(t)
 	_, err := pool.Exec(t.Context(), `INSERT INTO attribute_type(namespace,name,kind,link_behavior,allowed_entity_types,governs)
@@ -1645,6 +1711,7 @@ func assertContributorCardWebsites(t *testing.T, f *documentFixture, org uuid.UU
 }
 
 func TestContributorsContentOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	var host, post, org, vc uuid.UUID
@@ -1798,11 +1865,12 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 			}
 		}
 	}
-	masked, _ := read(entity.AnonymousActorID, post, `content{... on ContributorsContent{settings contributors{id} contributorDetails{roleLabel joinedDate} counts{type count}}}`)
-	require.NotEmpty(t, masked.Settings, "the post is readable without platform READ_USERS")
-	require.Nil(t, masked.Contributors)
-	require.Nil(t, masked.ContributorDetails)
-	require.Nil(t, masked.Counts)
+	// A signed-out visitor reads the roster under the post's READ and each contributor's READ_META, as it reads the
+	// space's members (#172).
+	public, _ := read(entity.AnonymousActorID, post, selected)
+	require.Equal(t, auto.Contributors, public.Contributors)
+	require.Equal(t, auto.Counts, public.Counts)
+	require.Len(t, public.ContributorDetails, len(auto.ContributorDetails))
 	counts, countTrace := read(f.member, post, `content{... on ContributorsContent{counts{type count}}}`)
 	require.Equal(t, auto.Counts, counts.Counts)
 	require.Equal(t, countTrace.statements["ReadSubtreePage"].Calls+1, listTrace.statements["ReadSubtreePage"].Calls)
@@ -1865,10 +1933,14 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 	require.NoError(t, err)
 	_, err = f.pool.Exec(t.Context(), `UPDATE post SET settings='{"types":["user","organization","virtual_contributor"]}' WHERE id=$1`, post)
 	require.NoError(t, err)
+	// Members only hides the member users from a non-member, signed in or not; organizations and agents stay, as legacy (#172 B).
 	restricted, _ := read(f.outsider, post, selected)
-	require.NotNil(t, restricted.Contributors)
-	require.Empty(t, restricted.Contributors)
-	require.Equal(t, []count{{"user", 0}, {"organization", 0}, {"virtual_contributor", 0}}, restricted.Counts)
+	require.Equal(t, append(auto.Contributors[:0:0], auto.Contributors[0], auto.Contributors[3]), restricted.Contributors)
+	require.Len(t, restricted.ContributorDetails, 2)
+	require.Equal(t, []count{{"user", 0}, {"organization", 1}, {"virtual_contributor", 1}}, restricted.Counts)
+	hidden, _ := read(entity.AnonymousActorID, post, selected)
+	require.Equal(t, restricted.Contributors, hidden.Contributors)
+	require.Equal(t, restricted.Counts, hidden.Counts)
 	stillMember, _ := read(f.member, post, selected)
 	require.Equal(t, auto, stillMember)
 
@@ -1911,6 +1983,7 @@ SELECT create_entity_with_profile('post',t.id,'hostless-collection','Hostless co
 }
 
 func TestCorePostFactoryCopiesTheAuthorizedTemplateBody(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -1957,6 +2030,7 @@ WHERE l.owner_entity_id=$1`, post, source).Scan(&file, &uri, &owned))
 }
 
 func TestCorePostActorReferencesUseTargetVerdicts(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	pool := testkit.RegistryDatabase(t)
 	f := documentFixtureWithPool(t, pool, false, postPageTracer{})
@@ -2123,6 +2197,7 @@ tasks{id author{id about{displayName}}}
 }
 
 func TestCorePostContentUsesTheDocumentFieldTier(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	pool := testkit.RegistryDatabase(t)
 	_, err := pool.Exec(t.Context(), `UPDATE entity_type_config SET read_field_privileges=read_field_privileges ||
@@ -2158,6 +2233,7 @@ ARRAY[ROW('draftExpiresAt','UPDATE')::authz_read_field_privilege] WHERE entity_t
 }
 
 func TestCorePostWritesOwnDocumentSlotsOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -2237,28 +2313,25 @@ func TestCorePostWritesOwnDocumentSlotsOverHTTP(t *testing.T) {
 	var exists bool
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM file WHERE id=$1)`, file).Scan(&exists))
 	require.True(t, exists)
-}
-
-func TestCorePostCreatesBlankDocumentFromBlueprint(t *testing.T) {
-	unsetDocumentOpen(t)
-	f := newDocumentFixture(t)
-	postControlsStage(t, f)
-	blueprint := postControlsBlueprint("document", "Post with a new whiteboard", map[string]any{}, nil)
-	blueprint["nodes"] = append(blueprint["nodes"].([]any), map[string]any{
-		"key": "whiteboard", "parent": "post", "type": "document",
-		"profile": map[string]any{"display_name": "Whiteboard"}, "attributes": []any{},
-		"data": map[string]any{"doc_type": "excalidraw", "engine": "yjs", "role": "content", "has_content": false},
+	t.Run("a blueprint creates a blank document", func(t *testing.T) {
+		blueprint := postControlsBlueprint("document", "Post with a new whiteboard", map[string]any{}, nil)
+		blueprint["nodes"] = append(blueprint["nodes"].([]any), map[string]any{
+			"key": "whiteboard", "parent": "post", "type": "document",
+			"profile": map[string]any{"display_name": "Whiteboard"}, "attributes": []any{},
+			"data": map[string]any{"doc_type": "excalidraw", "engine": "yjs", "role": "content", "has_content": false},
+		})
+		post, codes := postControlsCreate(t, f, f.admin, f.space, blueprint)
+		require.Empty(t, codes)
+		var kind, role string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT d.doc_type,d.role FROM document d JOIN entity e USING(id)
+	WHERE e.parent_id=$1`, post).Scan(&kind, &role))
+		require.Equal(t, "excalidraw", kind)
+		require.Equal(t, "content", role)
 	})
-	post, codes := postControlsCreate(t, f, f.admin, f.space, blueprint)
-	require.Empty(t, codes)
-	var kind, role string
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT d.doc_type,d.role FROM document d JOIN entity e USING(id)
-WHERE e.parent_id=$1`, post).Scan(&kind, &role))
-	require.Equal(t, "excalidraw", kind)
-	require.Equal(t, "content", role)
 }
 
 func TestCorePostDocumentMoveAndDeleteOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	officeFlag(t, f)
@@ -2311,6 +2384,7 @@ func TestCorePostDocumentMoveAndDeleteOverHTTP(t *testing.T) {
 }
 
 func TestCorePostCopiesOfficeDocumentSlotsOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	postControlsStage(t, f)
@@ -2419,6 +2493,7 @@ WHERE e.parent_id=$1 AND d.role::text=$2`, copiedPost, role).Scan(&copied))
 }
 
 func TestCoreSpaceTemplateAppliesOfficePost(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	postControlsStage(t, f)
@@ -2480,6 +2555,7 @@ WHERE e.parent_id=$1 AND p.origin_template_id=$2 AND p.content_kind='text'`, f.s
 // as the new response's content document in createPost (a draft is adopted within its own space). A PDF has no blank to create into (collabora.document.service.ts:731-750), so a response
 // whose document node carries no content is refused and leaves nothing.
 func TestCorePDFDocumentResponseImportsThroughADraft(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -2556,6 +2632,7 @@ func TestCorePDFDocumentResponseImportsThroughADraft(t *testing.T) {
 // account (CUSTOM, reference order), each CUSTOM space under the reader's READ, hasHiddenSpaces naming only in-account spaces the
 // reader may not READ (legacy space.collection.service.ts:118-251).
 func TestSpacesContentOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	var host, alpha, beta, other, post, closed uuid.UUID
@@ -2715,6 +2792,7 @@ VALUES($1,$2,'item',0),($1,$3,'item',1),($1,$4,'item',2),($1,$5,'item',3)`, post
 // The continuation page's +2 are a spaces post's face read and the
 // viewer's open requests, both only for a page whose spaces post lists spaces it does not hold.
 func TestSpacesContentAddsNoSendsWithoutASpacesPost(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO post(id,content_kind)
@@ -2756,6 +2834,7 @@ SELECT create_entity_with_profile('post',$1,'w-'||g,'Post '||g,p_created_by=>$2)
 // selected targets with its own rows (budgets.tsv subtree Q15), so no face read by id follows it. A selected
 // membership status adds only the operation's one open-requests read, the one the page's own space rows use.
 func TestSpacesContentContinuationAddsNoSends(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	children := make([]uuid.UUID, 2)
@@ -2872,6 +2951,7 @@ VALUES($1,$2,'item',0),($1,$3,'item',1)`, post, children[1], children[0])
 // one in the platform's; updatePost(tags:) replaces that one set, as legacy replaces the tagset's tags
 // (tagset.service.ts:115-124), keeping the post's other vocabularies; a member without UPDATE changes nothing.
 func TestCorePostTagsEditReplacesEveryVocabulary(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	stage := postControlsStage(t, f)
@@ -2936,6 +3016,7 @@ func TestCorePostTagsEditReplacesEveryVocabulary(t *testing.T) {
 }
 
 func TestResolvedSpacePageMatchesDirectNodeOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
 	var handle string
@@ -2971,6 +3052,7 @@ func TestResolvedSpacePageMatchesDirectNodeOverHTTP(t *testing.T) {
 }
 
 func TestCoreSetPostPublisherOverHTTP(t *testing.T) {
+	// Serial: asserts a latency budget.
 	f := newFileFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role)
@@ -3102,4 +3184,74 @@ VALUES($1,platform_id(),'content-full-access'),($2,platform_id(),'resource-admin
 		samples = append(samples, testkit.BudgetSample{SQLQueries: answer.Extensions.SQLQueries, SQLControls: answer.Extensions.SQLControls, Elapsed: time.Since(start)})
 	}
 	testkit.AssertBudget(t, operation, "publisher correction", samples)
+}
+
+func TestFormPresentationLengthLimitsOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	postControlsStage(t, f)
+	questions := []any{map[string]any{"id": uuid.New(), "prompt": "Why?", "type": "short_text"}}
+	const name = "Form presentation limit"
+	call := func(query string, in map[string]any) fileAnswer {
+		t.Helper()
+		var result fileAnswer
+		response := f.graphql(t, t.Context(), f.admin, query, in)
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		return result
+	}
+	create := func(title, description string) fileAnswer {
+		t.Helper()
+		blueprint := postControlsBlueprint("form", name, map[string]any{
+			"response_defaults": map[string]any{"title": title, "description": description, "questions": questions},
+			"response_policy":   map[string]any{"read": "all"},
+		}, nil)
+		return call(postControlsCreateMutation, map[string]any{"in": map[string]any{"parent": f.space, "blueprint": blueprint}})
+	}
+	title, description := strings.Repeat("é", 512), strings.Repeat("é", 2048)
+	over := []struct{ title, description, guidance string }{
+		{title + "x", description, "title may have at most 512 characters"},
+		{title, description + "x", "description may have at most 2048 characters"},
+	}
+	refused := func(answer fileAnswer, guidance string) {
+		t.Helper()
+		require.Equal(t, []string{"VALIDATION"}, answer.codes())
+		require.Contains(t, answer.Errors[0].Message, guidance)
+	}
+	for _, values := range over {
+		refused(create(values.title, values.description), values.guidance)
+	}
+	var count int
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM profile WHERE display_name=$1`, name).Scan(&count))
+	require.Zero(t, count)
+	created := create(title, description)
+	require.Empty(t, created.Errors)
+	var data struct {
+		CreatePost struct{ Node struct{ ID uuid.UUID } }
+	}
+	require.NoError(t, json.Unmarshal(created.Data, &data))
+	form := data.CreatePost.Node.ID
+
+	const edit = `mutation($id:UUID!,$defaults:JSON,$about:UpdateAboutInput){updatePost(id:$id,responseDefaults:$defaults,about:$about){node{id}}}`
+	update := func(title, description, name string) fileAnswer {
+		t.Helper()
+		return call(edit, map[string]any{"id": form, "about": map[string]any{"displayName": name},
+			"defaults": map[string]any{"title": title, "description": description, "questions": questions}})
+	}
+	require.Empty(t, update(title, description, "Edited form").Errors)
+	for _, values := range over {
+		refused(update(values.title, values.description, "Refused form"), values.guidance)
+	}
+	var storedTitle, storedDescription, storedName string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT p.response_defaults->>'title',p.response_defaults->>'description',profile.display_name
+ FROM post p JOIN profile ON profile.entity_id=p.id WHERE p.id=$1`, form).
+		Scan(&storedTitle, &storedDescription, &storedName))
+	require.Equal(t, "Edited form", storedName)
+	require.Equal(t, title, storedTitle)
+	require.Equal(t, description, storedDescription)
+
+	_, err := f.pool.Exec(t.Context(), `UPDATE post SET response_defaults=jsonb_set(response_defaults,'{title}',to_jsonb($2::text)) WHERE id=$1`, form, title+"x")
+	require.NoError(t, err)
+	require.Empty(t, f.call(t, f.admin, edit, map[string]any{"id": form, "about": map[string]any{"displayName": "Edited legacy form"}}, &map[string]any{}))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT response_defaults->>'title' FROM post WHERE id=$1`, form).Scan(&storedTitle))
+	require.Equal(t, title+"x", storedTitle)
 }

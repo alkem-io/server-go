@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,6 +32,8 @@ type Store struct {
 	deployment          config.CorePolicy
 	source              *pgscope.Source
 	view                *pgscope.View
+	offerSweepAt        *atomic.Pointer[time.Time]
+	accessChanges       map[accessChange]struct{}
 	registry            RegistryData
 	producerKinds       map[string]struct{} // set at startup from registry; nil = all kinds rejected
 	schemas             *kind.Schemas       // set at startup from registry; nil = every schema validation fails closed
@@ -39,12 +42,10 @@ type Store struct {
 	nativeRosterHolders NativeRosterHolders
 	matrixCalls         bool
 	live                app.LiveEvents
-
-	excludedMatrixContentCategories []string
 }
 
 func NewStore(source *pgscope.Source, deployment config.CorePolicy) *Store {
-	return &Store{source: source, transactionBound: source.TransactionBound(), deployment: deployment}
+	return &Store{source: source, transactionBound: source.TransactionBound(), deployment: deployment, offerSweepAt: new(atomic.Pointer[time.Time])}
 }
 
 func (s *Store) SetFileOrigin(origin string) { s.fileOrigin = origin }
@@ -83,7 +84,7 @@ func mapErr(err error) error {
 			return fmt.Errorf("SQL model invariant violated: %w", err)
 		case "AKL01", "AKX06", "AKE06":
 			return fmt.Errorf("%w: %w", domain.ErrForbidden, err)
-		case "22003", "23502", "23514": // not_null_violation, check_violation
+		case "22003", "22021", "22P05", "23502", "23514": // out of range, unstorable character (a NUL), not_null, check
 			return fmt.Errorf("%w: %w", domain.ErrInvalid, err)
 		case "23505": // unique_violation
 			return fmt.Errorf("%w: %w", domain.ErrConflict, err)

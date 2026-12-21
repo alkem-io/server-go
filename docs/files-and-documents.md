@@ -286,13 +286,15 @@ The mutation `openDocument` (`internal/app/document_open.go`) requires `READ` on
 
 ### Office documents: WOPI
 
-The WOPI service lives in `cmd/file/wopi-service` and is mounted in the file container when `WOPI_COLLABORA_URL` is set (`cmd/file/wopi-service/wopi/wopi.go`). It talks to a Collabora Online server. `WOPI_BASE_URL` and `WOPI_TOKEN_SECRET` are then required.
+The WOPI service lives in `cmd/file/wopi-service` and is mounted in the file container when `WOPI_COLLABORA_URL` is set (`cmd/file/wopi-service/wopi/wopi.go`). It talks to a Collabora Online server and uses the deployment’s `NATS_URL` for access change events. `WOPI_BASE_URL` and `WOPI_TOKEN_SECRET` are then required.
 
 1. Core calls `POST /internal/wopi/token` with the actor, the content file and whether editing is admitted. The service stores an access token in `access_tokens` (valid 8 hours) and builds the editor URL from Collabora's discovery document.
 2. The browser loads the editor. Collabora calls back on `/wopi/files/{fileID}` (CheckFileInfo, lock operations, rename) and `/wopi/files/{fileID}/contents` (GetFile, PutFile).
 3. Every callback is authenticated by the access token and, unless `WOPI_PROOF_VALIDATION` is `false`, by Collabora's proof-key signature.
-4. Before every save the service asks core whether the token's actor still has `UPDATE_CONTENT` on the document, and before a rename whether it has `UPDATE`. A denial answers 403; if core cannot answer, the change is refused with 503. Reads are not re-checked.
+4. A save requires a valid write token and uses its actor for draft renewal. A rename also asks Core for `UPDATE`. A denied rename answers 403, and an unavailable verdict answers 503.
 5. A save stores the new bytes as a blob and re-points the content file with a compare-and-set on the content the editor last read. A file changed or deleted meanwhile answers a conflict.
+
+The file replicas share the durable `wopi-access-change` consumer. It rechecks active tokens on access changes and deletes tokens that lose `READ` or write tokens that lose `UPDATE_CONTENT`. An acknowledged event has committed its token deletions. The platform startup recheck covers existing tokens when the consumer is introduced.
 
 Locks are kept on the document row (`wopi_lock`, `wopi_lock_expires_at`, `wopi_lock_acquired_at`); a lock held longer than `WOPI_MAX_LOCK_LIFETIME` (default 4 h) can be taken over. Expired tokens and locks are cleaned up in the background.
 
@@ -396,6 +398,7 @@ File container (`internal/config/file.go` and neighbours):
 | `MAX_UPLOAD_SIZE` | 32 MiB | Body limit of internal uploads. |
 | `IMAGE_PIXEL_BUDGET` | 100,000,000 | Largest decoded image. |
 | `WOPI_COLLABORA_URL`, `WOPI_BASE_URL`, `WOPI_TOKEN_SECRET` | unset | Enable and configure WOPI. |
+| `NATS_URL` | unset | Broker of the access changes that revoke Office tokens; required when `WOPI_COLLABORA_URL` is set. |
 | `COLLAB_INTERNAL_URL` | unset | Collaboration service's private origin, for whiteboard and memo PDFs. |
 | `TRUST_GATEWAY_*` | unset | Enable and configure the signer. |
 

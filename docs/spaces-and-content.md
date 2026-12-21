@@ -64,9 +64,9 @@ A top-level space has a status: `active`, `demo`, `archived` or `inactive`. It i
 `Space.settings` is served as one flat JSON object, but stored in two places (`internal/app/space_update.go`):
 
 - Settings that authorization rules read are `entity_fact` rows. The space facts declared in `db/seed/attributes/fact_type.tsv` are `allow_callouts`, `allow_subspaces`, `allow_guests`, `allow_platform_support_as_admin`, `inherit_membership`, `membership_policy`, `parent_rights_policy`, `subspace_invites`, `visibility` and `promote`.
-- Everything else is the `core.space_settings` attribute. Its JSON schema declares `sort_mode` (`custom` or `alphabetical`), `permissions`, `subspace_sidebar` (an ordered list of widget names), `events_from_subspaces`, `user_information_visibility`, `form` and `limits`.
+- Everything else is the `core.space_settings` attribute. Its JSON schema declares `sort_mode` (`custom` or `alphabetical`), `permissions`, `subspace_sidebar` (the first phase sidebar shown on the subspace page), `events_from_subspaces`, `user_information_visibility`, `form` and `limits`.
 
-`updateSpace` edits the profile, handle, tags, guidelines, settings and application form under `UPDATE`. A handle change also needs the type's declared rename privilege (`UPDATE_NAMEID` for spaces), and each attribute needs its own declared write privilege. `setSpaceAudience` writes the `parent_rights_policy` fact under `UPDATE`; read verdicts follow from that one fact.
+`updateSpace` edits the profile, handle, tags, guidelines, settings and application form under `UPDATE`. A handle change also needs the type's declared rename privilege (`UPDATE_NAMEID` for spaces), and each attribute needs its own declared write privilege. A Subspace handle must have 3 to 28 characters when supplied on creation or changed on update. `setSpaceAudience` writes the `parent_rights_policy` fact under `UPDATE`; read verdicts follow from that one fact.
 
 Subspaces are ordered with `reorderSubspaces` and `pinSubspace`, both gated by `UPDATE` on the parent. Reordering renumbers the listed children in steps of ten and writes only the rows that change.
 
@@ -112,11 +112,13 @@ A stage is the unit that divides a page: a tab of a top-level space, a phase of 
 
 The bounds come from `stage_settings` in the type's options (`db/seed/types/entity_type_config.tsv`) and can be overridden per set in `choice_set.settings` (`min`, `max`, `protected_first`). A set that already exceeds its maximum stays editable and can shrink.
 
-Each stage has a name (unique within its set), a description, a sort order and settings validated by the `core.stage` schema: `visible`, `description_display_mode`, `show_publish_details`, `sidebar`, `allow_new_posts` and the system-owned `protected` flag. A stage with `allow_new_posts: false` refuses new posts. The shared subspace sidebar is stored on the space as `subspace_sidebar`. A new subspace phase stores the generic list in its own settings when the request omits `sidebar`. Supplying `sidebar` when adding or updating a subspace phase writes the shared list and clears the phase's own list.
+Each stage has a name (unique within its set), a description, a sort order and settings validated by the `core.stage` schema: `visible`, `description_display_mode`, `show_publish_details`, `sidebar`, `allow_new_posts` and the system-owned `protected` flag. A stage with `allow_new_posts: false` refuses new posts. Every phase stores its own ordered `sidebar` list. A new phase in a space receives the generic list when the request omits it. The subspace page reads the first phase’s list through `Space.settings.subspace_sidebar`; the space stores no copy of it, and the read serves the first phase’s list. Updating a later phase leaves that field and the earlier lists alone. An `updateSpace` edit to `subspace_sidebar` also updates the first phase.
 
-Mutations (`internal/app/stage_write.go`): `upsertStage`, `deleteStage`, `reorderStages`, `setCurrentStage`. Deleting a stage first moves its posts to the first remaining stage; a protected stage cannot be deleted. A stage may also carry a default post template (see Template defaults).
+Mutations (`internal/app/stage_write.go`): `upsertStage`, `deleteStage`, `reorderStages`, `setCurrentStage`. Deleting a stage first moves its posts to the first remaining stage. When the first phase of a subspace is deleted, the new first phase inherits its sidebar. On reorder, subspace sidebars stay at their positions while the phases move. Top-level spaces and their templates keep sidebars attached to phase identity. A protected stage cannot be deleted. A stage may also carry a default post template (see Template defaults).
 
-On update, omitted stage settings retain their stored values. An explicit JSON null removes a supplied setting, including the shared sidebar on a subspace.
+On update, omitted stage settings retain their stored values. An explicit JSON null removes a supplied setting. Removing the first subspace phase’s `sidebar` clears `Space.settings.subspace_sidebar` in the same transaction. An empty array stores an empty list.
+
+On upgrade, an existing subspace sidebar is copied to every phase of that subspace, including subspace template bodies. Existing top-level phase lists are preserved.
 
 ## Posts
 
@@ -196,7 +198,7 @@ Post status is `draft`, `published` or `archived`, moved by `setPostStatus(id, e
 
 ### Forms
 
-A `form` post holds an ordered question set. Its response policy carries who may read submissions: `all`, `admins` or `own`. That audience is stored as a fact rather than in `response_policy`, so that read rules can use it.
+A `form` post holds an ordered question set. On create and update, the form title may have up to 512 characters and the description up to 2048. Both are stored trimmed, and blank values are omitted. Its response policy carries who may read submissions: `all`, `admins` or `own`. That audience is stored as a fact rather than in `response_policy`, so that read rules can use it.
 
 A submission is a `form_response` post under the form. It is accepted only while the form is published, and the submitter must acknowledge the audience (`members` or `admins`) that will see the answers. The handler replaces the submitted answers with a snapshot that includes each question's prompt and type and the selected option labels, so later edits of the form do not change what was submitted (`internal/kind/form_submission.go`). Answer length limits (512 UTF-16 units for short text, 2048 for long text) are declared in the kind's options. A form cannot be created in a knowledge base.
 
@@ -263,6 +265,8 @@ Capture (`internal/app/template_capture.go`) reads the source in one `REPEATABLE
 ### Using a template
 
 Every use makes an independent copy; nothing links an instance back to its template except the `origin_template_id` and `origin_captured_at` history columns.
+
+Polls and Forms in a captured template or a Space made from it start open. Copies carry the definitions, mint fresh Form question IDs, and start with no votes or answers. The copy includes a starting whiteboard when the destination post admits whiteboard responses. An incompatible default stays on the source post.
 
 | Use | Entry point | Requirements |
 |---|---|---|
@@ -332,7 +336,7 @@ The whole creation is one transaction, including the outbox events it emits.
 | `transfer(id, account)` | The hosting account of a top-level space, pack, hub or virtual contributor | `TRANSFER_RESOURCE_OFFER` on the source account and `TRANSFER_RESOURCE_ACCEPT` on the destination |
 | `convertAgentKnowledge(agent)` | Where a virtual contributor's knowledge lives | `TRANSFER_RESOURCE_OFFER` on the platform |
 
-`moveSpace` (`internal/app/space_move.go`) covers every change of kind between space levels. Moving under another space makes the space a subspace of it; moving under the platform promotes it to a top-level space, on the given account or on the account of its former root, with a license plan assigned. The move is refused if it would create a cycle, change nothing, or push the space or its subtree past the level limit. When the level or the root changes, pending membership requests of the moved space are closed. When the space moves to another root, role credentials on it and its descendants are revoked, and with `autoInvite` the former holders who are members of the destination root are invited to the moved space. When it moves deeper under the same root, role credentials on it are revoked except those of its admins. The move is audited and search is told to re-read the subtree.
+`moveSpace` (`internal/app/space_move.go`) moves an existing subspace. Moving under another space changes its parent. Moving under the platform promotes it to a top-level space, on the given account or on the account of its former root, with a license plan assigned. The move is refused if it would create a cycle, change nothing, or push the space or its subtree past the level limit. When the level or the root changes, pending membership requests of the moved space are closed. When the space moves to another root, role credentials on it and its descendants are revoked, and with `autoInvite` the former holders who are members of the destination root are invited to the moved space. When it moves deeper under the same root, role credentials on it are revoked except those of its admins. An invitation message longer than 500 characters returns `VALIDATION` and leaves the space where it was. The move is audited and search is told to re-read the subtree.
 
 `transfer` requires capacity on the destination account, unless the caller holds `ACCOUNT_LICENSE_MANAGE` there. For a space it rewrites `account_id` and the `host` reference; for the other types it re-parents the entity.
 

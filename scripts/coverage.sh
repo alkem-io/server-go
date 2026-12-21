@@ -3,7 +3,9 @@
 # Requires DATABASE_URL (migration-loaded PG18), NATS_URL and REDIS_ADDR — a skipped suite is not coverage.
 # Usage: scripts/coverage.sh [--check]   (--check fails below coverage.baseline; target 95%)
 # COVERAGE_BINARY_DIRS optionally adds native Go binary coverage from real process witnesses.
-# COVERAGE_PACKAGES narrows the run to one CI shard (default: active packages except the trust-gateway e2e).
+# COVERAGE_PARALLEL names the packages that may run beside each other.
+# COVERAGE_PACKAGES with COVERAGE_RUN or COVERAGE_SKIP narrow the run to one CI shard (default: active packages except the
+# trust-gateway e2e).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${DATABASE_URL:?coverage: DATABASE_URL must point at a migration-loaded database (no skips)}"
@@ -13,20 +15,51 @@ OUT=${COVERAGE_OUT:-.cache/cover.out}; mkdir -p "$(dirname "$OUT")"
 EVENTS="${OUT%.out}.json"
 packages=$(bash scripts/go-packages.sh)
 cover_packages=$(printf '%s\n' "$packages" | grep -E '^\./(internal|cmd|migrations)(/|$)' | paste -sd, -)
-test_packages=${COVERAGE_PACKAGES:-$(printf '%s\n' "$packages" | grep -v '/cmd/file/trust-gateway/e2e$')}
-python3 -B tools/gates/evaluator_pending.py go "$EVENTS" \
-  go test -count=1 -race -timeout=30m -json -coverprofile="$OUT" -coverpkg="$cover_packages" \
-  $test_packages \
-  || { echo "coverage: tests failed — see $EVENTS and ${OUT%.out}.err"; exit 1; }
+PACKAGES=${COVERAGE_PACKAGES:-$(printf '%s\n' "$packages" | grep -v '/cmd/file/trust-gateway/e2e$')}
+# go vet runs in lint (make lint, the CI lint job), not once more per test binary.
+BUILD=(-count=1 -race -vet=off -coverpkg="$cover_packages")
+# CI runs one package at a time (-p=1 in GOFLAGS), which would also compile one package at a time. Build the test
+# binaries with every CPU first, running none (-exec true); the run below finds them in the build cache.
+case " ${GOFLAGS:-} " in *" -p=1 "*)
+  # shellcheck disable=SC2086 # PACKAGES is a list of package paths
+  GOFLAGS=$(printf '%s' " $GOFLAGS " | sed 's/ -p=1 / /') go test "${BUILD[@]}" -cover -exec true $PACKAGES >/dev/null \
+    || echo 'coverage: the parallel build failed; the run below reports why' >&2 ;;
+esac
+# run <events file> <profile> <packages>: one go test invocation under the waiting-list check.
+run() {
+  local events=$1 profile=$2; shift 2
+  python3 -B tools/gates/evaluator_pending.py go "$events" \
+    go test "${BUILD[@]}" -timeout=30m -json -coverprofile="$profile" ${COVERAGE_RUN:+-run "$COVERAGE_RUN"} \
+    ${COVERAGE_SKIP:+-skip "$COVERAGE_SKIP"} "$@" \
+    || { echo "coverage: tests failed — see $events and ${events%.json}.err"; exit 1; }
+}
+# COVERAGE_PARALLEL names the packages of PACKAGES proven to use no service the others share
+# (tools/gates/service_free.py). They run first, beside each other and without the services' addresses, so one that
+# does reach for a service fails here; the others then run under the caller's GOFLAGS, one at a time in CI.
+serial=$PACKAGES
+if [ -n "${COVERAGE_PARALLEL:-}" ]; then
+  # shellcheck disable=SC2086 # both are lists of package paths
+  serial=$(printf '%s\n' $PACKAGES | grep -vxF "$(printf '%s\n' $COVERAGE_PARALLEL)" | paste -sd' ' -)
+  # shellcheck disable=SC2086
+  (unset DATABASE_URL NATS_URL REDIS_ADDR FILE_TEST_MINIO_URL FILE_TEST_MINIO_ACCESS FILE_TEST_MINIO_SECRET \
+     ELASTICSEARCH_URL TRUST_REFMOCK_URL
+   GOFLAGS=$(printf '%s' " ${GOFLAGS:-} " | sed 's/ -p=1 / /') run "${EVENTS%-cover.json}-parallel-cover.json" \
+     "${OUT%-cover.out}-parallel-cover.out" $COVERAGE_PARALLEL)
+fi
+# shellcheck disable=SC2086 # a list of package paths
+run "$EVENTS" "$OUT" $serial
+if [ -n "${COVERAGE_PARALLEL:-}" ]; then  # one profile and one event stream per shard, as the callers expect
+  tail -n +2 "${OUT%-cover.out}-parallel-cover.out" >> "$OUT"
+  cat "${EVENTS%-cover.json}-parallel-cover.json" >> "$EVENTS"
+  rm -f "${OUT%-cover.out}-parallel-cover.out" "${EVENTS%-cover.json}-parallel-cover.json"
+fi
 python3 - "$EVENTS" <<'PY' || exit 1
 import sys, json
-# Dedicated-fixture gates select themselves with LATENCY_CREDENTIALS and run in their own CI step;
-# every other skipped test means a suite did not run.
-DEDICATED_GATES = {"TestBootLatency", "TestBootTemplateLatency", "TestBootHeavyLatency", "TestNotificationActivityLatency", "TestMembershipListLatency"}
+# A skipped test means a suite did not run.
 skipped = set()
 for line in open(sys.argv[1]):
     e = json.loads(line)
-    if e["Action"] == "skip" and e.get("Test") and e["Test"].split("/")[0] not in DEDICATED_GATES:
+    if e["Action"] == "skip" and e.get("Test"):
         skipped.add(f'{e["Package"]} {e["Test"]}')
 if skipped:
     print("coverage: skipped tests are not measurable —", *sorted(skipped), sep="\n  "); sys.exit(1)

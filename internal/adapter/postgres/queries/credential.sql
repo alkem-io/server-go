@@ -1,19 +1,24 @@
 -- name: ReadActorAdmission :many
--- A session that needs a second-factor rule reads it only after the same statement admits its actor.
-WITH admitted AS MATERIALIZED (
-  SELECT sqlc.arg(actor_id)::uuid AS actor_id
+-- A session that needs a second-factor rule reads it only after the same statement admits its actor. Without an actor the
+-- statement admits the authentication's linked user and returns its projected address, or no row when it is linked to none.
+WITH binding AS MATERIALIZED (
+  SELECT b.actor_id,b.sessions_not_before,b.platform_sessions_not_before,u.email,u.email_verified
+  FROM identity_binding b JOIN "user" u ON u.id=b.actor_id
+  WHERE b.provider='kratos' AND b.external_id=sqlc.narg(authentication_id)::uuid::text AND b.state<>'deleted'
+), subject AS MATERIALIZED (
+  SELECT COALESCE(sqlc.narg(actor_id)::uuid,(SELECT actor_id FROM binding)) AS actor_id
+), admitted AS MATERIALIZED (
+  SELECT s.actor_id FROM subject s
   WHERE CASE
     WHEN NOT sqlc.arg(verify_actor)::boolean THEN true
     WHEN sqlc.narg(authentication_id)::uuid IS NULL OR EXISTS (
-      SELECT FROM public.authz_identity_find(sqlc.narg(authentication_id)::uuid) binding
-      WHERE binding.actor_id=sqlc.arg(actor_id)::uuid
-        AND binding.entity_type='user'::public.authz_entity_type AND binding.binding_state<>'deleted'
+      SELECT FROM binding
+      WHERE binding.actor_id=s.actor_id
         AND (binding.sessions_not_before IS NULL
           OR sqlc.narg(issued_at_seconds)::bigint>floor(EXTRACT(epoch FROM binding.sessions_not_before)))
         AND (binding.platform_sessions_not_before IS NULL
           OR sqlc.narg(signed_in_at)::timestamptz>binding.platform_sessions_not_before)
-    ) THEN sqlc.arg(actor_id)::uuid<>'00000000-0000-0000-0000-000000000008'::uuid
-      AND actor_active(sqlc.arg(actor_id)::uuid)
+    ) THEN s.actor_id<>'00000000-0000-0000-0000-000000000008'::uuid AND actor_active(s.actor_id)
     ELSE false
   END
 ), declared AS MATERIALIZED (
@@ -39,16 +44,22 @@ WITH admitted AS MATERIALIZED (
   LEFT JOIN entity_attribute setting ON setting.attribute_type_id=target.attribute_type_id AND setting.entity_id=target.resource_id
   WHERE setting.entity_id IS NOT NULL OR (target.resource_id<>sqlc.arg(platform_id)::uuid AND target.default_required)
 )
-SELECT (r.resource_id IS NOT NULL)::boolean AS has_setting,
+SELECT s.actor_id::uuid AS actor_id,(a.actor_id IS NOT NULL)::boolean AS admitted,
+  COALESCE(b.email,'')::text AS email,COALESCE(b.email_verified,false)::boolean AS email_verified,
+  (r.resource_id IS NOT NULL)::boolean AS has_setting,
   COALESCE(r.resource_id=sqlc.arg(platform_id)::uuid,false)::boolean AS platform,
   r.value,COALESCE(r.default_required,false)::boolean AS default_required
-FROM admitted a LEFT JOIN rules r ON true;
+FROM subject s LEFT JOIN binding b ON b.actor_id=s.actor_id LEFT JOIN admitted a ON true LEFT JOIN rules r ON true
+WHERE s.actor_id IS NOT NULL;
 
 -- name: GrantCredential :one
 WITH granted AS (
  INSERT INTO credential (actor_id, role, resource_id, issued_by, granted_via, expires_at)
  VALUES (sqlc.arg(actor_id)::uuid, sqlc.arg(role)::public.authz_credential_role,
          sqlc.arg(resource_id)::uuid, sqlc.narg(issued_by)::uuid, sqlc.narg(granted_via)::uuid, sqlc.narg(expires_at)::timestamptz)
+ ON CONFLICT (actor_id, role, resource_id) DO UPDATE -- an expired credential is renewed; a live one returns no row
+ SET expires_at=EXCLUDED.expires_at, issued_by=EXCLUDED.issued_by, granted_via=EXCLUDED.granted_via
+ WHERE credential.expires_at<=now()
  RETURNING id, actor_id, actor_type, role::public.authz_relation AS role, resource_id, resource_type::text AS resource_type, issued_by, expires_at, created_at
 ), notified AS MATERIALIZED (
  SELECT pg_notify('native_stream', CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
@@ -59,13 +70,18 @@ OFFSET (SELECT count(*) * 0 FROM notified);
 -- name: RevokeCredentials :many
 WITH by_id AS (
  DELETE FROM credential WHERE id=ANY(sqlc.arg(ids)::uuid[])
- RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role
+ RETURNING id,actor_id,actor_type,resource_id,resource_type::text AS resource_type,role::text AS role
 ), by_source AS (
  DELETE FROM credential
  WHERE granted_via=sqlc.narg(granted_via)::uuid AND NOT COALESCE(id=ANY(sqlc.arg(ids)::uuid[]),false)
- RETURNING id,actor_id,resource_id,resource_type::text AS resource_type,role::text AS role
+ RETURNING id,actor_id,actor_type,resource_id,resource_type::text AS resource_type,role::text AS role
+), removed AS (
+ SELECT by_id.*,NULL::uuid AS offer_target FROM by_id
+ UNION ALL
+ SELECT by_source.*,offer.parent_id AS offer_target FROM by_source
+ LEFT JOIN entity offer ON offer.id=sqlc.narg(granted_via)::uuid AND offer.entity_type='membership_request'
 )
-SELECT * FROM by_id UNION ALL SELECT * FROM by_source;
+SELECT id,actor_id,resource_id,resource_type,role,offer_target,actor_type::text AS actor_type FROM removed;
 
 -- name: RevokeCredentialsByID :exec
 -- Delete known credential IDs without looking up a grant source.
@@ -99,12 +115,14 @@ WITH pairs AS MATERIALIZED (
   AND child.parent_id=ANY(sqlc.arg(parents)::uuid[]) AND (c.expires_at IS NULL OR c.expires_at>now())
  ORDER BY c.actor_id,child.parent_id,c.expires_at DESC NULLS FIRST,c.created_at,c.id
 ), held AS MATERIALIZED (
- SELECT i.actor_id,i.resource_id,i.id,i.expires_at
+ SELECT i.actor_id,i.resource_id,i.id,i.expires_at,i.actor_type
  FROM credential i
  WHERE i.actor_id=ANY(sqlc.arg(actors)::uuid[]) AND i.role::public.authz_relation='inviter' AND i.resource_type='space'
   AND i.resource_id=ANY(sqlc.arg(parents)::uuid[])
 )
 SELECT pairs.actor_id::uuid AS actor_id,pairs.parent_id::uuid AS parent_id,
+ (admins.expires_at IS NOT NULL AND (held.expires_at IS NULL OR admins.expires_at<held.expires_at))::boolean AS shortens,
+ COALESCE(held.actor_type::text,'')::text AS inviter_type,
  COALESCE(held.id,'00000000-0000-0000-0000-000000000000'::uuid)::uuid AS inviter, -- the nil UUID when none is held
  (admins.actor_id IS NOT NULL)::boolean AS admin,admins.issued_by,admins.expires_at,admins.granted_via,
  (held.id IS NOT NULL AND held.expires_at IS DISTINCT FROM admins.expires_at)::boolean AS refresh

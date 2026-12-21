@@ -3,11 +3,16 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	schemakind "github.com/santhosh-tekuri/jsonschema/v6/kind"
+
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/kind"
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 type creationAttribute struct {
@@ -45,10 +50,10 @@ type creationPostData struct {
 
 // ValidateBlueprintCarriers checks stored carrier shapes for every node, independently of the root type.
 func ValidateBlueprintCarriers(ctx context.Context, tx Transaction, blueprint json.RawMessage) error {
-	return validateBlueprintCarriers(ctx, tx.PostCreation().Schemas(), blueprint, false)
+	return validateBlueprintCarriers(ctx, tx.PostCreation().Schemas(), blueprint, false, false)
 }
 
-func validateBlueprintCarriers(ctx context.Context, schemas *kind.Schemas, raw json.RawMessage, input bool) error {
+func validateBlueprintCarriers(ctx context.Context, schemas *kind.Schemas, raw json.RawMessage, input, copied bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -62,7 +67,7 @@ func validateBlueprintCarriers(ctx context.Context, schemas *kind.Schemas, raw j
 	}
 	for _, node := range envelope.Nodes {
 		if node.Type == "post" {
-			if err := validateCreationPostData(schemas, node.Data); err != nil {
+			if err := validateCreationPostData(schemas, node.Data, copied); err != nil {
 				return err
 			}
 		}
@@ -72,14 +77,14 @@ func validateBlueprintCarriers(ctx context.Context, schemas *kind.Schemas, raw j
 				return domain.ErrInvalid
 			}
 			if err := validate(ns, name, attribute.Value); err != nil {
-				return invalidCarrier(attribute.Type, err)
+				return invalidCarrier("attribute value", err)
 			}
 		}
 	}
 	return validateCreationChoiceSets(schemas, envelope.ChoiceSets)
 }
 
-func validateCreationPostData(schemas *kind.Schemas, raw json.RawMessage) error {
+func validateCreationPostData(schemas *kind.Schemas, raw json.RawMessage, copied bool) error {
 	var data creationPostData
 	if json.Unmarshal(raw, &data) != nil {
 		return domain.ErrInvalid
@@ -91,8 +96,16 @@ func validateCreationPostData(schemas *kind.Schemas, raw json.RawMessage) error 
 		return invalidCarrier("post settings", err)
 	}
 	if len(data.ResponseDefaults) > 0 && string(data.ResponseDefaults) != "null" {
-		if err := kind.ValidatePostResponseDefaults(schemas, data.Kind, data.ResponseDefaults); err != nil {
-			return invalidCarrier("response defaults", err)
+		defaults := data.ResponseDefaults
+		var form map[string]json.RawMessage
+		if copied && data.Kind == "form" && json.Unmarshal(defaults, &form) == nil {
+			// A copy keeps the stored form title and description as written; their length caps apply when they are written.
+			delete(form, "title")
+			delete(form, "description")
+			defaults, _ = json.Marshal(form)
+		}
+		if err := kind.ValidatePostResponseDefaults(schemas, data.Kind, defaults); err != nil {
+			return invalidResponseDefaults(err)
 		}
 	}
 	if len(data.ResponsePolicy) == 0 {
@@ -130,5 +143,16 @@ func validateCreationChoiceSets(schemas *kind.Schemas, choiceSets []creationChoi
 }
 
 func invalidCarrier(name string, err error) error {
-	return fmt.Errorf("%s: %w: %w", name, domain.ErrInvalid, err)
+	return logging.Diagnostic(name).Annotate(fmt.Errorf("%s: %w: %w", name, domain.ErrInvalid, err))
+}
+
+func invalidResponseDefaults(err error) error {
+	if validation, ok := errors.AsType[*jsonschema.ValidationError](err); ok {
+		for _, cause := range validation.Causes {
+			if limit, ok := cause.ErrorKind.(*schemakind.MaxLength); ok && len(cause.InstanceLocation) == 1 {
+				return &ValidationError{Message: fmt.Sprintf("response defaults %s may have at most %d characters", cause.InstanceLocation[0], limit.Want), Cause: err}
+			}
+		}
+	}
+	return invalidCarrier("response defaults", err)
 }

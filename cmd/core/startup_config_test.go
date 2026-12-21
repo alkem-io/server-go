@@ -36,6 +36,7 @@ func assertCoreLoggingStartupRefusal(t *testing.T, output *os.File) {
 }
 
 func TestCoreStartupRefusesMissingBFFBeforeDependencies(t *testing.T) {
+	// Serial: sets the environment for the test.
 	t.Setenv("DB_TRANSACTION_TIMEOUT", "30s")
 	t.Setenv("DATABASE_URL", "invalid database URL")
 	t.Setenv("MATRIX_MAX_REQUEST_BYTES", "1048576")
@@ -55,6 +56,7 @@ func TestCoreStartupRefusesMissingBFFBeforeDependencies(t *testing.T) {
 }
 
 func TestCoreStartupReportsDatabaseExitWithoutConnectionValues(t *testing.T) {
+	// Serial: sets the environment for the test.
 	for key, value := range map[string]string{
 		"ALKEMIO_CONFIG_PATH": "", "DB_TRANSACTION_TIMEOUT": "30s",
 		"DATABASE_URL":     "postgres://core:private-password@localhost:invalid/db",

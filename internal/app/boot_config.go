@@ -38,6 +38,7 @@ type ConfigDocument struct {
 	Features                   json.RawMessage          `json:"features"`
 	Links                      json.RawMessage          `json:"links"`
 	IframeAllowlist            []string                 `json:"iframeAllowlist"`
+	Logo                       string                   `json:"logo"`
 	NotificationEmailBlacklist []string                 `json:"-"`
 	Geo                        json.RawMessage          `json:"geo"`
 	VAPIDPublicKey             *string                  `json:"vapidPublicKey"`

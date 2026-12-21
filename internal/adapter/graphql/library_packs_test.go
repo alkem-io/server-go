@@ -21,6 +21,7 @@ const libraryPacks = `query($terms: [String!], $first: Int, $after: String) {
 // the description or a tag, promoted first, then newest (legacy library.service.ts:202-223 at 77fb57b60), for an anonymous
 // and a signed-in viewer; a page of one crosses from the promoted to the unpromoted group exactly.
 func TestLibraryPacksOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	pack := func(name, description, scope string, created time.Time, tags ...string) uuid.UUID {
 		t.Helper()
@@ -121,6 +122,7 @@ const libraryTemplates = `query($terms: [String!], $first: Int, $after: String) 
 // The library's templates are the listed public packs' templates, each term in the display name, the description
 // or a tag, newest first (legacy library.service.ts:233-262,326-352 at 77fb57b60); a page of one walks the exact order.
 func TestLibraryTemplatesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	template := func(name, description string, created time.Time, tags ...string) uuid.UUID {
 		t.Helper()

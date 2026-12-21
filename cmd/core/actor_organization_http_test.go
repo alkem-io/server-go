@@ -19,6 +19,7 @@ import (
 )
 
 func TestActorProfileSaveOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	const update = `mutation($id:UUID!,$about:UpdateAboutInput){updateActor(id:$id,about:$about){id about{displayName}}}`
@@ -37,7 +38,7 @@ func TestActorProfileSaveOverHTTP(t *testing.T) {
 		}
 		return codes
 	}
-	require.NotEmpty(t, save(f.member, f.outsider, "Unauthorized rename"))
+	require.Equal(t, []string{"FORBIDDEN"}, save(f.member, f.outsider, "Unauthorized rename"))
 	require.Empty(t, save(f.admin, f.admin, "Shared profile name"))
 	require.Empty(t, save(f.member, f.member, "Shared profile name"))
 	t.Run("user reads and clears a saved phone", func(t *testing.T) {
@@ -87,7 +88,52 @@ func TestActorProfileSaveOverHTTP(t *testing.T) {
 	})
 }
 
+// Renaming a user, organization or virtual contributor needs UPDATE_NAMEID on it, held by the actor's own admins:
+// the user itself, the organization's admins, the hosting account's admins. Content Full Access, holding UPDATE
+// everywhere, edits the profile but renames none of them.
+func TestActorRenameNeedsUpdateNameIDOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	ctx := t.Context()
+	org := uuid.New()
+	_, err := f.pool.Exec(ctx, `SELECT create_organization(NULL,'Rename fixture',
+	 p_created_by=>$1,p_id=>$2,p_account_id=>$3,p_creator_roles=>true)`, f.member, org, uuid.New())
+	require.NoError(t, err)
+	var contributor uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_agent_graph(
+ (SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'),NULL,
+ 'Rename contributor','generic','{}','none',p_created_by=>$1)->>'agent_id')::uuid`, f.admin).Scan(&contributor))
+	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'content-full-access')`, f.outsider)
+	require.NoError(t, err)
+	rename := func(caller, target uuid.UUID) []string {
+		t.Helper()
+		handle := "renamed-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
+		var result struct{ UpdateActor struct{ ID uuid.UUID } }
+		codes := f.call(t, caller, `mutation($id:UUID!,$handle:String){updateActor(id:$id,handle:$handle){id}}`,
+			map[string]any{"id": target, "handle": handle}, &result)
+		var stored string
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT handle FROM entity WHERE id=$1`, target).Scan(&stored))
+		require.Equal(t, len(codes) == 0, stored == handle)
+		return codes
+	}
+	for _, target := range []uuid.UUID{f.member, org, contributor} {
+		require.Equal(t, []string{"FORBIDDEN"}, rename(f.outsider, target))
+	}
+	require.Empty(t, rename(f.member, f.member))
+	require.Empty(t, rename(f.member, org))
+	require.Empty(t, rename(f.admin, contributor))
+	var saved struct{ UpdateActor struct{ ID uuid.UUID } }
+	require.Empty(t, f.call(t, f.outsider, `mutation($id:UUID!,$about:UpdateAboutInput){updateActor(id:$id,about:$about){id}}`,
+		map[string]any{"id": f.member, "about": map[string]any{"tagline": "Edited with full access"}}, &saved))
+	// resending the stored handle is no rename, so UPDATE alone saves it
+	var current string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT handle FROM entity WHERE id=$1`, f.member).Scan(&current))
+	require.Empty(t, f.call(t, f.outsider, `mutation($id:UUID!,$handle:String,$about:UpdateAboutInput){updateActor(id:$id,handle:$handle,about:$about){id}}`,
+		map[string]any{"id": f.member, "handle": current, "about": map[string]any{"tagline": "Saved with its own handle"}}, &saved))
+}
+
 func TestCreateOrganizationThroughPublicGraphQL(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	ctx := t.Context()
@@ -285,7 +331,7 @@ func TestCreateOrganizationThroughPublicGraphQL(t *testing.T) {
 		variables := map[string]any{"id": org, "about": about, "fields": fields}
 		var ignored any
 		require.Equal(t, []string{"CONFLICT"}, f.call(t, f.admin, update, variables, &ignored))
-		require.NotEmpty(t, f.call(t, f.outsider, update, variables, &ignored))
+		require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, update, variables, &ignored))
 		var unchanged bool
 		require.NoError(t, f.pool.QueryRow(ctx, `SELECT p.display_name='Native Organization' AND p.tagline='The tagline' AND o.contact_email='contact@example.test'
  FROM profile p JOIN organization o ON o.id=p.entity_id WHERE o.id=$1`, org).Scan(&unchanged))

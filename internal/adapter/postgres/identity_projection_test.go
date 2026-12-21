@@ -25,6 +25,7 @@ import (
 )
 
 func TestIdentityProjectionSuppressesHistoricalFacts(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
 	first := time.Date(2026, 10, 22, 9, 0, 0, 0, time.UTC)
 	second := first.Add(time.Second)
@@ -105,6 +106,7 @@ func TestIdentityProjectionSuppressesHistoricalFacts(t *testing.T) {
 }
 
 func TestIdentityProjectionPreservesLegacyTerms(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name        string
 		traits      string
@@ -134,6 +136,7 @@ func TestIdentityProjectionPreservesLegacyTerms(t *testing.T) {
 }
 
 func TestIdentityProjectionEmitsOnceForAChangedVerifiedAddress(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
 	position := time.Date(2026, 10, 22, 9, 0, 0, 0, time.UTC)
 	observed := identity.Identity{ID: binding.IdentityID, Email: email, EmailVerified: true, UpdatedAt: position}
@@ -169,6 +172,7 @@ func TestIdentityProjectionEmitsOnceForAChangedVerifiedAddress(t *testing.T) {
 }
 
 func TestIdentityCaptureRejectsInvalidStampedFactsAtomically(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
 	observed := &identity.Identity{ID: binding.IdentityID, Email: email, EmailVerified: true, Terms: new(true), UpdatedAt: time.Now().UTC()}
 	for _, test := range []struct {
@@ -201,6 +205,7 @@ func TestIdentityCaptureRejectsInvalidStampedFactsAtomically(t *testing.T) {
 }
 
 func TestIdentityProjectionCheckedObservationRefusalsAreAtomic(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, binding, email := captureFixture(t)
 	for _, test := range []struct {
 		name string
@@ -257,6 +262,7 @@ func TestIdentityProjectionCheckedObservationRefusalsAreAtomic(t *testing.T) {
 }
 
 func TestIdentityIDReadsBindingWithoutLockingLiveUser(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	source := pgscope.New(pool)
 	store := NewStore(source, deploymentconfig.DefaultCorePolicy())

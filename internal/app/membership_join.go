@@ -42,11 +42,20 @@ func joinMembership(ctx context.Context, tx MembershipTx, actor, target uuid.UUI
 	if err != nil || address.Member {
 		return err
 	}
-	fx := &membershipEffects{tx: tx, entryRole: res.EntryRole, joined: map[uuid.UUID][]string{}, openOnly: true}
+	fx := &membershipEffects{tx: tx, entryRole: res.EntryRole, joined: map[uuid.UUID][]string{}}
 	req := kind.MembershipRequest{Actor: actor, Resource: target, EntryRole: res.EntryRole}
-	if res.ParentType == "space" && !address.ParentMember {
-		if err := fx.JoinAncestors(ctx, req); err != nil {
+	if res.ParentType == "space" {
+		missing, refused, err := tx.RefusedJoinTargets(ctx, actor, []uuid.UUID{res.Parent})
+		if err != nil {
 			return err
+		}
+		if refused[res.Parent] {
+			return fmt.Errorf("joining requires membership on the parent: %w", domain.ErrInvalid)
+		}
+		for _, id := range missing[res.Parent] {
+			if err := fx.grant(ctx, req, id, res.EntryRole, ""); err != nil {
+				return err
+			}
 		}
 	}
 	if err := fx.grant(ctx, req, target, res.EntryRole, mode); err != nil {
@@ -76,20 +85,23 @@ func membershipJoinTarget(ctx context.Context, tx MembershipTx, actor, target uu
 
 type MembershipJoinStep struct {
 	Handle, DisplayName string
-	Placement, Open     bool
+	Placement           bool
 	Invited, Admits     bool
 	Capacity            MembershipRoleUsage
 }
 
 // JoinPreview reads the effective actor's direct-join placements. Without JOIN
 // there are no placements, even when the caller can read the membership preview.
-func (s *MembershipService) JoinPreview(ctx context.Context, target uuid.UUID) ([]JoiningSpace, error) {
+func (s *MembershipService) JoinPreview(ctx context.Context, space *NodeHeader) ([]JoiningSpace, error) {
 	if writer(ctx) != nil {
 		return nil, nil
 	}
-	rows, err := s.Repository.MembershipJoinPreview(ctx, target, VerdictActor(ctx))
+	rows, refused, err := s.Repository.MembershipJoinPreview(ctx, space, VerdictActor(ctx))
 	if err != nil {
 		return nil, err
+	}
+	if refused {
+		return nil, fmt.Errorf("joining requires membership on the parent: %w", domain.ErrInvalid)
 	}
 	var path []string
 	var joining []JoiningSpace
@@ -100,9 +112,6 @@ func (s *MembershipService) JoinPreview(ctx context.Context, target uuid.UUID) (
 		path = SpaceRouteParts(path, row.Handle)
 		if !row.Placement {
 			continue
-		}
-		if !row.Open {
-			return nil, fmt.Errorf("joining requires membership on the parent: %w", domain.ErrInvalid)
 		}
 		joining = append(joining, JoiningSpace{DisplayName: row.DisplayName, Path: path})
 	}

@@ -15,12 +15,14 @@ import (
 )
 
 func TestDocumentCreatorOmitsMissingID(t *testing.T) {
+	t.Parallel()
 	require.Nil(t, documentCreator(uuid.Nil))
 	id := uuid.New()
 	require.Equal(t, &id, documentCreator(id))
 }
 
 func TestDocumentReadsRequireTheRequesterAndReuseTheBoundStore(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	base := context.Background()
 	owner := createTestUser(t, base, pool, "document-read-"+uuid.NewString(), uuid.NewString()+"@example.test").UserID

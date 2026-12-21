@@ -21,6 +21,7 @@ import (
 )
 
 func TestIdentityProvisionWithoutActorScope(t *testing.T) {
+	t.Parallel()
 	ctx, pool, store, _, _ := captureFixture(t)
 	observed := identity.Identity{ID: uuid.New(), Email: "registration@example.test", State: "active", FirstName: "New", LastName: "Registrant", Terms: new(true)}
 	service := app.IdentityProvisioner{Repository: store, Provider: currentCaptureProvider{observed: &observed}, Timeout: 5 * time.Second, CoreServiceActor: captureCore}
@@ -113,6 +114,7 @@ func requireReadAssistantDefaults(t *testing.T, ctx context.Context, pool *pgxpo
 }
 
 func TestCreateUserSelectsTheReadAssistantCapabilities(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	creator := app.Creation{Repo: NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())}

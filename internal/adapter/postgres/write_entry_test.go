@@ -41,6 +41,7 @@ func requireActorContextInvariant(t *testing.T, err error) {
 }
 
 func TestWriteEntryBindsOnceBeforeReadsAndReusesOnlyTheSamePair(t *testing.T) {
+	t.Parallel()
 	base := testkit.RegistryDatabase(t)
 	actor, _ := modelUser(t, base)
 	requester, _ := modelUser(t, base)
@@ -119,16 +120,18 @@ func TestWriteEntryBindsOnceBeforeReadsAndReusesOnlyTheSamePair(t *testing.T) {
 }
 
 func TestSettingWriterRollsBack(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	actor, _ := modelUser(t, pool)
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor})
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	var attr uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM attribute_type WHERE namespace='core' AND name='user_settings'`).Scan(&attr))
-	require.NoError(t, store.Notifications().SetEntitySetting(ctx, actor, attr, []byte(`{"communication":{"allow_other_users_to_send_messages":false}}`), &actor))
+	_, err := store.Notifications().SetEntitySetting(ctx, actor, attr, []byte(`{"communication":{"allow_other_users_to_send_messages":false}}`), &actor)
+	require.NoError(t, err)
 	rollback := errors.New("after settings")
-	err := store.WithTx(ctx, func(ctx context.Context, tx app.Transaction) error {
-		if err := tx.(*transaction).Notifications().SetEntitySetting(ctx, actor, attr, []byte(`{}`), &actor); err != nil {
+	err = store.WithTx(ctx, func(ctx context.Context, tx app.Transaction) error {
+		if _, err := tx.(*transaction).Notifications().SetEntitySetting(ctx, actor, attr, []byte(`{}`), &actor); err != nil {
 			return err
 		}
 		return rollback

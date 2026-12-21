@@ -118,8 +118,8 @@ type ConversationSyncRead struct {
 	Preferences  bool
 	PresenceWait time.Duration
 	Room         *uuid.UUID
-	// ConversationRooms adds requested rooms to the web client's default conversations.
-	// Nil uses the full readable projection.
+	// ConversationRooms scopes the read to the reader's conversations plus these rooms. Matrix sync always sets it,
+	// and an empty slice reads the conversations alone. Nil reads the full readable projection.
 	ConversationRooms []uuid.UUID
 	Before            *int64
 	After             *int64 // Explicit forward history boundary for Room.
@@ -183,6 +183,7 @@ type MatrixPresence struct {
 type ConversationSyncPage struct {
 	Next        ConversationSnapshot
 	Preferences map[string]json.RawMessage
+	MutedRooms  []uuid.UUID
 	Rooms       []ConversationSyncRoom
 	RoomFacts   *SyncRoomFacts
 	Left        []MessageRecord

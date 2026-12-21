@@ -93,6 +93,7 @@ WITH RECURSIVE roots AS (
    SELECT ROW(s.id,'READ')::public.authz_demand FROM (
     SELECT scope_id AS id FROM candidates UNION SELECT subject_id FROM candidates
     UNION SELECT scope_id FROM filtered UNION SELECT subject_id FROM filtered
+    UNION SELECT sqlc.narg(space)::uuid WHERE sqlc.arg(require_space_read)::boolean
    ) s
  ),false) v(target,privilege,allowed,proofs) WHERE v.allowed
 ), total AS (
@@ -103,7 +104,8 @@ WITH RECURSIVE roots AS (
  -- pair. row_id is the table's identity, so the key arrays name only the candidates. Read in the scope index's order under
  -- a run-time limit (NULL: none), as the total, so a month of a few rows is read through its keys too, never whole.
  SELECT a.created_at,a.row_id,a.subject_id,a.scope_id,a.id,a.type,a.actor_id,a.payload FROM activity a
- WHERE a.scope_id=ANY(ARRAY(SELECT scope_id FROM candidates)) AND a.visibility
+ WHERE (NOT sqlc.arg(require_space_read)::boolean OR EXISTS(SELECT FROM readable WHERE id=sqlc.narg(space)::uuid))
+  AND a.scope_id=ANY(ARRAY(SELECT scope_id FROM candidates)) AND a.visibility
   AND a.created_at>=(SELECT min(created_at) FROM candidates) AND a.created_at<=(SELECT max(created_at) FROM candidates)
   AND a.created_at=ANY(ARRAY(SELECT created_at FROM candidates)) AND a.row_id=ANY(ARRAY(SELECT row_id FROM candidates))
  ORDER BY a.scope_id,a.created_at DESC,a.row_id DESC LIMIT (SELECT NULL::bigint)

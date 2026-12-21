@@ -21,8 +21,18 @@ import (
 var TestPoolProbe func(*testing.T, *pgxpool.Config, bool)
 var TestDatabaseSetup func(context.Context, *pgx.Conn, string) error
 
-func PoolConfig(t *testing.T) (*pgxpool.Config, error) {
+// integrationPool is the pool of a test database. It opens one connection up front, not the sixteen a serving Core
+// keeps warm: every test has its own database, so the floor multiplies by the tests that run at once.
+func integrationPool() (*pgxpool.Config, error) {
 	cfg, err := config.IntegrationDB().PoolConfig()
+	if err == nil {
+		cfg.MinConns = 1
+	}
+	return cfg, err
+}
+
+func PoolConfig(t *testing.T) (*pgxpool.Config, error) {
+	cfg, err := integrationPool()
 	if err == nil && TestPoolProbe != nil {
 		TestPoolProbe(t, cfg, false)
 	}
@@ -41,7 +51,8 @@ func Database(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// RegistryDatabase isolates transient declarations from other packages' startup checks.
+// RegistryDatabase isolates transient declarations from other packages' startup checks. It is a copy of one migrated
+// template, so a test never runs the migration.
 func RegistryDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	return fixtureDatabase(t.Context(), t, true)
@@ -61,15 +72,20 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 	t.Helper()
 	url := config.IntegrationDatabaseURL()
 	require.NotEmpty(t, url, "DATABASE_URL required")
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	configuration, err := config.IntegrationDB().PoolConfig()
+	configuration, err := integrationPool()
 	require.NoError(t, err)
 	maintenance := configuration.ConnConfig.Copy()
 	maintenance.Database = "postgres"
 	admin, err := pgx.ConnectConfig(ctx, maintenance)
 	require.NoError(t, err)
 	defer closeFixtureConnection(ctx, t, admin)
+	template := ""
+	if initialized {
+		// A fixture that has to build the template does so outside the budget of its own copy.
+		template = registryTemplate(ctx, t, admin, configuration)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	name := "registry_fixture_" + uuid.New().String()
 	quoted := pgx.Identifier{name}.Sanitize()
 	t.Cleanup(func() {
@@ -81,14 +97,17 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 		_, err = connection.Exec(cleanup, "DROP DATABASE IF EXISTS "+quoted+" WITH (FORCE)")
 		require.NoError(t, err)
 	})
-	_, err = admin.Exec(ctx, "CREATE DATABASE "+quoted)
+	statement := "CREATE DATABASE " + quoted
+	if initialized {
+		statement += " TEMPLATE " + template
+	}
+	_, err = admin.Exec(ctx, statement)
 	require.NoError(t, err)
 	configuration.ConnConfig.Database = name
 	pool, err := pgxpool.NewWithConfig(ctx, configuration)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	if initialized {
-		require.NoError(t, migrations.Up(ctx, pool))
 		RequireSchema(t, ctx, pool)
 	}
 	if TestPoolProbe != nil {
@@ -101,6 +120,60 @@ func fixtureDatabase(ctx context.Context, t *testing.T, initialized bool) *pgxpo
 		t.Cleanup(pool.Close)
 	}
 	return pool
+}
+
+// registryTemplate names the migrated database that every RegistryDatabase copies. The name carries the migration
+// fingerprint, so an edited migration gets a new template. A fixture that finds no template builds one; when fixtures
+// build at once, the first rename publishes, and a failed rename is success once the name exists.
+func registryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, cfg *pgxpool.Config) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	fingerprint, err := migrations.Fingerprint()
+	require.NoError(t, err)
+	name := "registry_template_" + fingerprint[:16]
+	published := func() (exists bool) {
+		require.NoError(t, admin.QueryRow(ctx, "SELECT EXISTS(SELECT FROM pg_database WHERE datname=$1)", name).Scan(&exists))
+		return exists
+	}
+	if !published() {
+		if err := buildRegistryTemplate(ctx, t, admin, cfg, name); err != nil && !published() {
+			require.NoError(t, err)
+		}
+	}
+	return pgx.Identifier{name}.Sanitize()
+}
+
+// buildRegistryTemplate migrates a build database and publishes it under name only once it is closed to connections,
+// so a published name is always a complete template that no session can hold open. The deferred drop removes a build
+// that did not publish.
+func buildRegistryTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, cfg *pgxpool.Config, name string) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	build := cfg.Copy()
+	build.ConnConfig.Database = "registry_build_" + uuid.NewString()
+	// Copies of an analysed template plan differently from a fresh database. The migration sessions therefore never
+	// report the seed inserts, which keeps autoanalyze away from the template.
+	build.ConnConfig.RuntimeParams["track_counts"] = "off"
+	building := pgx.Identifier{build.ConnConfig.Database}.Sanitize()
+	_, err := admin.Exec(ctx, "CREATE DATABASE "+building)
+	require.NoError(t, err)
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, err := admin.Exec(cleanup, "DROP DATABASE IF EXISTS "+building+" WITH (FORCE)")
+		require.NoError(t, err)
+	}()
+	pool, err := pgxpool.NewWithConfig(ctx, build)
+	require.NoError(t, err)
+	defer pool.Close()
+	require.NoError(t, migrations.Up(ctx, pool))
+	pool.Close()
+	_, err = admin.Exec(ctx, "ALTER DATABASE "+building+" ALLOW_CONNECTIONS false")
+	require.NoError(t, err)
+	_, err = admin.Exec(ctx, "ALTER DATABASE "+building+" RENAME TO "+pgx.Identifier{name}.Sanitize())
+	return err
 }
 
 func closeFixtureConnection(ctx context.Context, t *testing.T, connection *pgx.Conn) {

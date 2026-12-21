@@ -23,6 +23,7 @@ import (
 )
 
 func TestActorFacesByIDOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	ctx := t.Context()
 	var public, hidden uuid.UUID
@@ -178,6 +179,7 @@ const chatRecipientDirectoryDocument = `query ChatRecipientDirectory($terms: Str
 // substring when terms is given, minus the declared directory exclusions (a service profile: the bootstrap's
 // spaces-reader), each face's location by its leaves' declared privileges; anonymous is refused.
 func TestUserDirectoryOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	configuration := f.pool.Config().Copy()
 	configuration.ConnConfig.Tracer = postgres.SQLTracer{}

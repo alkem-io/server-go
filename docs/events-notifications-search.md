@@ -73,7 +73,7 @@ The seed declares these families:
 | Messaging | `chat.message.changed.v1`, `chat.message.text.changed.v1`, `contact.message.v1` |
 | Identity | `identity.registered.v1`, `identity.email_verified.v1`, `identity.email_changed.v1`, `identity.password_changed.v1`, `identity.second_factor_changed.v1`, `identity.user_profile_removed.v1`, `identity.deactivate.v1`, `identity.reactivate.v1`, `identity.delete.v1`, `identity.matrix_device.revoke.v1` |
 | Platform | `space.created.v1`, `platform.role.changed.v1`, `platform.settings.changed.v1`, `template.defaults_cleared.v1` |
-| Documents | `document.opened.v1`, `document.viewed.v1`, `document.edited.v1`, `document.deleted.v1`, `collab.seed.v1`, `collab.reset.v1`, `file.copy.v1` |
+| Documents | `access.changed.v1`, `document.opened.v1`, `document.viewed.v1`, `document.edited.v1`, `document.deleted.v1`, `collab.seed.v1`, `collab.reset.v1`, `file.copy.v1` |
 | Search | `entity.changed.v1`, `search.reindex.v1` |
 
 ## The relay
@@ -142,7 +142,9 @@ At startup `serveWithOutbox` groups the registry's bindings by capability and cr
 
 Consumer settings: explicit acknowledgement, `MaxAckPending = 1`, unlimited broker redelivery, and the backoff list from `capability_consumer_backoff` in `alkemio.yml` (default `[1s, 5s, 30s, 2m, 10m]`). A binding with `deliver_new` starts at messages published after the consumer was created; the others start from the beginning of the stream.
 
-The collaboration service additionally uses an ephemeral consumer on `alkemio.document.deleted.v1.*` to close the live editing room of a deleted document (`internal/adapter/nats/collaboration.go`).
+Each Collaboration instance has ephemeral consumers for `document.deleted.v1` and `access.changed.v1`.
+The first closes the deleted document’s room. The second rechecks live sessions for the affected actor or subtree through private Core requests of at most 100 pairs each and ends sessions that lose their held mode. If an ephemeral consumer is recreated, it resumes from its previous position.
+File replicas share the durable `wopi-access-change` consumer, created to receive only the facts published after it, and acknowledge after committing token deletions. Each File start also rechecks every stored token once, which covers the tokens issued before the consumer existed.
 
 ### Delivery guarantees
 
@@ -416,7 +418,7 @@ A changed mapping changes the index name, so a new mapping version starts from a
 - `types` takes `SearchResultType` values: `SPACE`, `SUBSPACE`, `CALLOUT`, `POST`, `WHITEBOARD`, `MEMO`, `COLLABORA_DOCUMENT`, `USER`, `ORGANIZATION` (`internal/app/search_types.go`). A type only narrows a category's declared tuples and never adds to them: `CALLOUT` and `POST` select posts by position, `WHITEBOARD` and `MEMO` select those document kinds, `COLLABORA_DOCUMENT` selects every other document kind, and `SPACE` and `SUBSPACE` select spaces by depth. A category that none of the given types applies to is left unrestricted.
 - Terms are matched as plain text with a `multi_match` over display name (weight 3), tags (weight 2), tagline, description, location, content and a space's purpose texts. They are never parsed as a query language.
 - Elasticsearch returns up to 1,000 ranked candidate ids per bucket and no content.
-- The database then judges every candidate as the requesting actor in one evaluation: `READ_META` on a space or actor candidate; for content, `READ` on the candidate and on each of its ancestors. Only admitted candidates are returned, and paging and totals count admitted candidates only. A `scope` or `stage` the caller cannot read answers as one with no matches.
+- The database then judges every candidate as the requesting actor in one evaluation: `READ_META` on a space or actor candidate; for content, `READ` on the candidate and on each of its ancestors. Only admitted candidates are returned, and paging and totals count admitted candidates only. A total is answered with a `scope` too: it counts the admitted candidates under that scope, and for a contributor bucket those who hold the scope's entry role. A `scope` or `stage` the caller cannot read answers as one with no matches.
 - Returned hits are rendered from the database, not from the index. A second index query supplies the matched terms.
 - Bucket cursors are sealed and bound to the request's terms, scope, stage, types and category.
 

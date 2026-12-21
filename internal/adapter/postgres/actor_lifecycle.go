@@ -24,9 +24,9 @@ import (
 )
 
 func (s *Store) WithActorLifecycle(ctx context.Context, work func(context.Context, app.ActorLifecycleTx) error) error {
-	return mapErr(s.inTx(ctx, s.source, func(ctx context.Context, view *pgscope.View) error {
-		return work(ctx, &transaction{BoundStore: s.BindView(view)})
-	}))
+	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
+		return work(ctx, &transaction{BoundStore: bound})
+	})
 }
 
 func (t *transaction) LifecycleState(ctx context.Context, id uuid.UUID, mode app.ParkMode) (app.ActorLifecycleState, error) {
@@ -167,6 +167,8 @@ func (t *transaction) parkLiveActors(ctx context.Context, ids []uuid.UUID, from 
 	if err := t.q.DropParkedActorRows(ctx, ids); err != nil {
 		return err
 	}
+	// Parking retires credentials on and held by the actor.
+	t.recordAccessChange(accessSubtree, entity.PlatformID)
 	if from == "virtual_contributor" {
 		rows, err := t.q.DeleteParkedVCAgents(ctx, sqlc.DeleteParkedVCAgentsParams{Actors: ids, ExpectedSource: expectedSource})
 		return lifecycleRowsChanged(rows, len(ids), err)

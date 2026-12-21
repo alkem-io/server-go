@@ -27,7 +27,6 @@ func TestProtocolBootstrapResponses(t *testing.T) {
 		status int
 		body   string
 	}{
-		{"/v3/pushrules/", http.StatusOK, `{"global":{}}`},
 		{"/v3/account/3pid", http.StatusOK, `{"threepids":[]}`},
 		{"/v3/capabilities", http.StatusOK, `{"capabilities":{
 			"m.change_password":{"enabled":false},"m.set_displayname":{"enabled":false},"m.set_avatar_url":{"enabled":false},

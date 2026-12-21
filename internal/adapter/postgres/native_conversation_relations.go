@@ -105,6 +105,21 @@ func (s *Store) ReadConversationContext(ctx context.Context, req app.RoomContext
 			return err
 		}
 		page = conversationContextPage(position, records)
+		if records[0].Redacted {
+			return nil
+		}
+		edit, err := b.q.NativeSyncLatestEdit(ctx, sqlc.NativeSyncLatestEditParams{RoomID: req.Room, EventID: req.Event})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		replaced, err := materializeConversationEdges(ctx, b, req.Room, []conversationEventEdge{{id: edit}})
+		if err != nil {
+			return err
+		}
+		page.Event.Replacement = &replaced[0]
 		return nil
 	})
 	return page, err

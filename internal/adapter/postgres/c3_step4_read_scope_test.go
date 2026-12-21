@@ -17,6 +17,7 @@ import (
 )
 
 func TestC3Step4ReadOnlyEntriesRefuseWriteOptionsBeforeAcquisition(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	source := pgscope.New(pool)
 	store := NewStore(source, deploymentconfig.DefaultCorePolicy())
@@ -35,6 +36,7 @@ func TestC3Step4ReadOnlyEntriesRefuseWriteOptionsBeforeAcquisition(t *testing.T)
 }
 
 func TestC3Step4HeldReadRefusesForeignPoolAndChangedPair(t *testing.T) {
+	t.Parallel()
 	base := testkit.RegistryDatabase(t)
 	configuration := base.Config().Copy()
 	configuration.ConnConfig.Tracer = SQLTracer{}
@@ -76,6 +78,7 @@ func TestC3Step4HeldReadRefusesForeignPoolAndChangedPair(t *testing.T) {
 }
 
 func TestC3Step4BoundEntriesCannotReplaceAnExistingSQLPair(t *testing.T) {
+	t.Parallel()
 	base := testkit.RegistryDatabase(t)
 	configuration := base.Config().Copy()
 	configuration.ConnConfig.Tracer = SQLTracer{}

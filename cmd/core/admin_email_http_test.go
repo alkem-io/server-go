@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/quotedprintable"
 	"net/http"
@@ -38,6 +39,7 @@ import (
 )
 
 func TestAdminEmailChangeEmitsOneConfirmedFact(t *testing.T) {
+	// Serial: starts its own service containers.
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	capture := testkit.KratosCaptureWithMail(t)
@@ -353,6 +355,7 @@ func verifyConfirmedNotificationReceipts(t *testing.T, ctx context.Context, f *d
 }
 
 func TestIssuedProfileRemovalNotifications(t *testing.T) {
+	// Serial: starts its own service containers.
 	unsetDocumentOpen(t)
 	const source = "identity.user_profile_removed.v1"
 	const purpose = "platform_admin_user_profile_removed"
@@ -509,4 +512,15 @@ func TestIssuedProfileRemovalNotifications(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
  WHERE outbox_id=$1 AND recipient_id=$2`, outboxID, f.admin).Scan(&count))
 	require.Zero(t, count)
+
+	// a SCRUB with no KEPT before it, over GraphQL, emits the same single fact; a repeat emits none
+	vars = map[string]any{"id": f.member, "mode": "SCRUB"}
+	for range 2 {
+		require.Empty(t, f.call(t, f.admin, park, vars, &result))
+	}
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT payload,count(*) OVER () FROM outbox
+ WHERE kind=$1 AND aggregate_id=platform_id() AND payload->>'removed_user_id'=$2`, source, f.member.String()).Scan(&payload, &count))
+	require.Equal(t, 1, count)
+	require.JSONEq(t, fmt.Sprintf(`{"removed_user_id":%q,"operator_id":%q,"refs":{"actors":[],"subjects":[%q]},"authoring":false}`,
+		f.member, f.admin, f.member), string(payload))
 }

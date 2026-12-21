@@ -13,10 +13,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/vektah/gqlparser/v2"
 	"github.com/vektah/gqlparser/v2/validator/rules"
+	"go.uber.org/zap/zaptest"
 
 	graphadapter "github.com/alkem-io/server-go/internal/adapter/graphql"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/generated"
 	"github.com/alkem-io/server-go/internal/adapter/graphql/resolver"
+	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/credential"
@@ -26,15 +28,10 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit/consumers"
 )
 
-func TestRetiredAuthorityHasNoGraphQLRoute(t *testing.T) {
+// TestJoinNamesItsActor: joining takes the joining actor explicitly; the subject is never the caller by default.
+func TestJoinNamesItsActor(t *testing.T) {
+	t.Parallel()
 	schema := generated.NewExecutableSchema(generated.Config{}).Schema()
-	for _, operation := range []string{
-		`mutation { applyToSpace(space:"00000000-0000-0000-0000-000000000001",answers:{}) { node { id } } }`,
-	} {
-		_, errs := gqlparser.LoadQueryWithRules(schema, operation, rules.NewDefaultRules())
-		require.NotEmpty(t, errs, operation)
-		require.Contains(t, errs.Error(), "Cannot query field", operation)
-	}
 	for _, operation := range []string{
 		`mutation { joinSpace(space:"00000000-0000-0000-0000-000000000001") { node { id } } }`,
 		`mutation { joinOrganization(organization:"00000000-0000-0000-0000-000000000001") { node { id } } }`,
@@ -59,6 +56,7 @@ func membershipBudget(t *testing.T, doc string, answer gqlAnswer, start time.Tim
 }
 
 func TestJoinSpaceOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	sub := f.subspace(t)
 	actor, _ := inviteUser(t, f.pool, "W6 direct member")
@@ -163,7 +161,188 @@ func TestJoinSpaceOverHTTP(t *testing.T) {
 	require.JSONEq(t, `{"node":{"membership":{"wouldJoin":[]}}}`, string(member.Data))
 }
 
+// A self-join and its preview admit a missing ancestor only by the joiner's JOIN verdict on it: an open subspace does
+// not let a registered user into an application-only parent, while an approved application and an open parent still
+// join the chain.
+func TestSelfJoinNeedsJoinOnEachMissingAncestor(t *testing.T) {
+	f := newInviteFixture(t)
+	sub := f.subspace(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit","subspace_invites":true}`)
+	membershipSpaceFacts(t, f, sub, `{"membership_policy":"open"}`)
+	const preview = `query($space:UUID!){node(id:$space){... on Space{membership{wouldJoin{displayName}}}}}`
+	const join = `mutation($actor:UUID!,$space:UUID!){joinSpace(actor:$actor,space:$space){node{id}}}`
+	held := func(actor uuid.UUID) int {
+		var n int
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM credential WHERE actor_id=$1 AND resource_id IN ($2,$3)`,
+			actor, sub, f.space).Scan(&n))
+		return n
+	}
+	joiner, _ := inviteUser(t, f.pool, "Registered joiner")
+	require.Equal(t, "VALIDATION", f.do(t, joiner, preview, map[string]any{"space": sub}).code(t))
+	require.Equal(t, "VALIDATION", f.do(t, joiner, join, map[string]any{"actor": joiner, "space": sub}).code(t))
+	require.Zero(t, held(joiner))
+
+	request := uuid.Must(uuid.NewV7())
+	_, err := f.pool.Exec(t.Context(), `SELECT create_membership_request($1,$2,'membership_application',$3,NULL,ARRAY['member']::public.authz_credential_role[],
+	 NULL,'[]'::jsonb,NULL,$3,now(),NULL,NULL)`, request, sub, joiner)
+	require.NoError(t, err)
+	require.Equal(t, "APPROVED", f.respond(t, f.admin, request, "approve").RespondToRequest.Request.State)
+	require.Equal(t, 2, held(joiner))
+
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"open"}`)
+	opener, _ := inviteUser(t, f.pool, "Open parent joiner")
+	offered := f.do(t, opener, preview, map[string]any{"space": sub})
+	require.Empty(t, offered.Errors)
+	require.JSONEq(t, `{"node":{"membership":{"wouldJoin":[{"displayName":"Invite space"},{"displayName":"Invite subspace"}]}}}`, string(offered.Data))
+	require.Empty(t, f.do(t, opener, join, map[string]any{"actor": opener, "space": sub}).Errors)
+	require.Equal(t, 2, held(opener))
+}
+
+// A self-join needs the joiner's own JOIN on every ancestor space it is not a member of; can.join, the preview and the
+// join itself take that one check, so each case below is offered and completed, or refused everywhere with no write.
+func TestSelfJoinAncestorCases(t *testing.T) {
+	t.Parallel()
+	const (
+		open     = `{"membership_policy":"open","parent_rights_policy":"inherit","subspace_invites":true}`
+		apps     = `{"membership_policy":"applications","parent_rights_policy":"inherit","subspace_invites":true}`
+		private  = `{"membership_policy":"applications","parent_rights_policy":"closed","subspace_invites":true}`
+		archived = `{"membership_policy":"open","parent_rights_policy":"inherit","subspace_invites":true,"visibility":"archived"}`
+		optOut   = `{"membership_policy":"open","parent_rights_policy":"inherit","subspace_invites":false}`
+		read     = `query($space:UUID!){node(id:$space){... on Space{can{join} membership{wouldJoin{displayName}}}}}`
+		join     = `mutation($actor:UUID!,$space:UUID!){joinSpace(actor:$actor,space:$space){node{id}}}`
+	)
+	for _, c := range []struct {
+		name         string
+		facts, roles []string // top first, the target last; "expired" is a lapsed member
+		trusted      bool
+		offered      int    // spaces a permitted join offers and adds
+		refusal      string // the refused join's code; VALIDATION is the ancestor check's refusal
+	}{
+		{name: "fresh user under an application-only parent", facts: []string{apps, open}, refusal: "VALIDATION"},
+		{name: "guest of an application-only top", facts: []string{apps, open}, roles: []string{"guest-contributor"}, refusal: "VALIDATION"},
+		{name: "expired membership of a private stop", facts: []string{open, private, open}, roles: []string{"member", "expired"}, refusal: "NOT_FOUND"},
+		{name: "trusted organization associate", facts: []string{apps, open}, trusted: true, offered: 2},
+		{name: "lapsed above a live parent", facts: []string{apps, apps, open}, roles: []string{"expired", "member"}, refusal: "VALIDATION"},
+		{name: "archived top", facts: []string{archived, open}, refusal: "VALIDATION"},
+		{name: "opted-out top", facts: []string{optOut, open}, refusal: "NOT_FOUND"},
+		{name: "open chain", facts: []string{open, open, open}, offered: 3},
+		{name: "lapsed above the stop", facts: []string{private, apps, apps, open, open}, roles: []string{"member", "expired", "member"}, refusal: "VALIDATION"},
+		{name: "expired open top above a live parent", facts: []string{open, open, open}, roles: []string{"expired", "member"}, offered: 2},
+		{name: "expired open top", facts: []string{open, open}, roles: []string{"expired"}, offered: 2},
+		{name: "expired member of the target", facts: []string{open, open}, roles: []string{"member", "expired"}, offered: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newInviteFixture(t)
+			_, err := f.pool.Exec(t.Context(), `UPDATE entity_type_allowed_hierarchy SET max_depth=4 WHERE parent_type='space' AND child_type='space'`)
+			require.NoError(t, err)
+			chain := []uuid.UUID{f.space}
+			for len(chain) < len(c.facts) {
+				var id uuid.UUID
+				require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,$2,'Chain space',$3::jsonb,NULL,$4)`,
+					chain[len(chain)-1], "sub-"+uuid.NewString(), inviteSpaceFacts, f.admin).Scan(&id))
+				chain = append(chain, id)
+			}
+			actor, _ := inviteUser(t, f.pool, "Chain joiner")
+			for i, space := range chain {
+				membershipSpaceFacts(t, f, space, c.facts[i])
+				if i < len(c.roles) && c.roles[i] != "" {
+					f.grant(t, actor, space, strings.Replace(c.roles[i], "expired", "member", 1))
+				}
+			}
+			for i, role := range c.roles {
+				if role == "expired" {
+					_, err = f.pool.Exec(t.Context(), `UPDATE credential SET expires_at=now()-interval '1 day' WHERE actor_id=$1 AND resource_id=$2`, actor, chain[i])
+					require.NoError(t, err)
+				}
+			}
+			if c.trusted {
+				org := inviteOrganization(t, f.pool, uuid.Nil, "Trusted organization")
+				f.grant(t, actor, org, "associate")
+				_, err = f.pool.Exec(t.Context(), `INSERT INTO entity_reference(owner_entity_id,target_entity_id,role) VALUES($1,$2,'trusted_org')`, chain[0], org)
+				require.NoError(t, err)
+			}
+			target := chain[len(chain)-1]
+			credentials := func() (n, live int) {
+				require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*),count(*) FILTER (WHERE expires_at IS NULL)
+				 FROM credential WHERE actor_id=$1 AND resource_id=ANY($2)`, actor, chain).Scan(&n, &live))
+				return n, live
+			}
+			before, _ := credentials()
+			answer := f.do(t, actor, read, map[string]any{"space": target})
+			var got struct {
+				Node *struct {
+					Can        struct{ Join bool }
+					Membership *struct {
+						WouldJoin []struct{ DisplayName string }
+					}
+				}
+			}
+			require.NoError(t, json.Unmarshal(answer.Data, &got))
+			offered := 0
+			if got.Node != nil && got.Node.Membership != nil {
+				offered = len(got.Node.Membership.WouldJoin)
+			}
+			joined := f.do(t, actor, join, map[string]any{"actor": actor, "space": target})
+			if c.refusal == "" {
+				require.Empty(t, answer.Errors)
+				require.True(t, got.Node.Can.Join)
+				require.Equal(t, c.offered, offered)
+				require.Empty(t, joined.Errors)
+				_, live := credentials()
+				require.Equal(t, len(chain), live, "a live membership on every space of the chain")
+				return
+			}
+			require.False(t, got.Node != nil && got.Node.Can.Join, "can.join")
+			require.Zero(t, offered, "preview")
+			require.Equal(t, c.refusal, joined.code(t), "join") // the reason text stays server-side; the code is public
+			after, _ := credentials()
+			require.Equal(t, before, after, "nothing is written")
+		})
+	}
+}
+
+// One read answers can.join for each space of a page through one batched ancestor check: the open top and its open
+// subspace join, the subspace of an application-only space does not.
+func TestSpaceCanJoinPageTakesTheAncestorCheckPerSpace(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	open := `{"membership_policy":"open","parent_rights_policy":"inherit","subspace_invites":true}`
+	membershipSpaceFacts(t, f, f.space, open)
+	gated, joinable := f.subspace(t), f.subspace(t)
+	membershipSpaceFacts(t, f, gated, `{"membership_policy":"applications","parent_rights_policy":"inherit","subspace_invites":true}`)
+	membershipSpaceFacts(t, f, joinable, open)
+	var below uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,$2,'Below gated',$3::jsonb,NULL,$4)`,
+		gated, "sub-"+uuid.NewString(), inviteSpaceFacts, f.admin).Scan(&below))
+	membershipSpaceFacts(t, f, below, open)
+	actor, _ := inviteUser(t, f.pool, "Page joiner")
+	reader := &app.SubtreeService{Repository: f.store, Faces: f.store, Accounts: f.store} // the subtree page, which this fixture leaves out
+	f.handler = middleware.RequestID(zaptest.NewLogger(t), graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{
+		Resolvers: &resolver.Resolver{Svc: &app.Services{Subtree: reader}}, Directives: resolver.Directives()}), true, false))
+	page := f.do(t, actor, `query($id:UUID!){subtree(root:$id,maxDepth:2,includeRoot:true,types:["space"]){edges{node{id ... on Space{can{join}}}}}}`,
+		map[string]any{"id": f.space})
+	require.Empty(t, page.Errors)
+	var got struct {
+		Subtree struct {
+			Edges []struct {
+				Node struct {
+					ID  uuid.UUID
+					Can struct{ Join bool }
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(page.Data, &got))
+	joins := map[uuid.UUID]bool{}
+	for _, edge := range got.Subtree.Edges {
+		joins[edge.Node.ID] = edge.Node.Can.Join
+	}
+	require.Equal(t, map[uuid.UUID]bool{f.space: true, joinable: true, gated: false, below: false}, joins)
+}
+
 func TestTrustedOrganizationJoinUsesTheTargetVerdict(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 trusted associate")
 	outsider, _ := inviteUser(t, f.pool, "W6 unrelated actor")
@@ -183,6 +362,7 @@ func TestTrustedOrganizationJoinUsesTheTargetVerdict(t *testing.T) {
 }
 
 func TestOrganizationDomainEntries(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 direct associate")
 	subject, _ := inviteUser(t, f.pool, "W6 registered associate")
@@ -229,9 +409,25 @@ func TestOrganizationDomainEntries(t *testing.T) {
 		subject, organizations).Scan(&grants, &facts))
 	require.Equal(t, 2, grants)
 	require.Equal(t, 2, facts)
+
+	// An address verified after its registration fact was handled is joined by its own verified fact.
+	late, _ := inviteUser(t, f.pool, "W6 late-verified associate")
+	require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.registered.v1", AggregateID: late}))
+	associates := func() int {
+		var n int
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM credential
+		  WHERE actor_id=$1 AND role::text='associate' AND resource_id=ANY($2)`, late, organizations).Scan(&n))
+		return n
+	}
+	require.Zero(t, associates(), "an unverified address joins nothing")
+	_, err = f.pool.Exec(t.Context(), `UPDATE "user" SET email_verified=true WHERE id=$1`, late)
+	require.NoError(t, err)
+	require.NoError(t, consumer.Handle(t.Context(), app.OutboxMessage{Kind: "identity.email_verified.v1", AggregateID: late}))
+	require.Equal(t, 2, associates())
 }
 
 func TestApplicationOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 applicant")
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications"}`)
@@ -280,6 +476,7 @@ func TestApplicationOverHTTP(t *testing.T) {
 }
 
 func TestOrganizationApplicationMessageOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 message applicant")
 	emptyForm := inviteOrganization(t, f.pool, uuid.Nil, "W6 organization with an empty form")
@@ -349,6 +546,7 @@ func TestOrganizationApplicationMessageOverHTTP(t *testing.T) {
 }
 
 func TestGrantAdmissionUsesAllDeclarations(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	org := inviteOrganization(t, f.pool, uuid.Nil, "D19 owner organization")
 	sub := f.subspace(t)
@@ -402,6 +600,7 @@ func TestGrantAdmissionUsesAllDeclarations(t *testing.T) {
 }
 
 func TestOfferAdmissionUsesTheExactDocument(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	var guest, document uuid.UUID
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_guest_graph('Offer guest',$1,now()+interval '1 hour')`,
@@ -422,6 +621,7 @@ func TestOfferAdmissionUsesTheExactDocument(t *testing.T) {
 }
 
 func TestPlatformRolesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	_, planErr := f.pool.Exec(t.Context(), `INSERT INTO license_plan(name,scope,tier) VALUES('ACCOUNT_LICENSE_PLUS','account','plus')`)
 	require.NoError(t, planErr)
@@ -488,6 +688,7 @@ func TestPlatformRolesOverHTTP(t *testing.T) {
 }
 
 func TestResultSharesTheSameIDNodeAndActor(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"open","parent_rights_policy":"inherit"}`)
 	f.grant(t, f.space, f.space, "member")
@@ -519,6 +720,7 @@ func TestResultSharesTheSameIDNodeAndActor(t *testing.T) {
 }
 
 func TestRawCapabilitySetsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	actor, _ := inviteUser(t, f.pool, "W6 capability reader")
 	org := inviteOrganization(t, f.pool, uuid.Nil, "W6 capability organization")
@@ -563,6 +765,7 @@ const membershipOrganizationProfile = `query NativeOrganizationProfile($id:UUID!
 }`
 
 func TestOrganizationEligibilityOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	user, _ := inviteUser(t, f.pool, "W6 profile applicant")
 	other, _ := inviteUser(t, f.pool, "W6 profile outsider")

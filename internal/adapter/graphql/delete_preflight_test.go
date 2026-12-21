@@ -56,6 +56,7 @@ type deletePreflightResult struct {
 // resource_kinds type its blocking targets; the decision covers every member, the samples are capped at 25 and named
 // only with a face and URL; the gate is the delete's own, masked as checkVisibleAction masks it.
 func TestDeletePreflightOverHTTP(t *testing.T) {
+	// Serial: it measures a latency budget; wall time is gated outside -race runs.
 	f := newCreateSpaceFixture(t)
 	configuration := f.pool.Config().Copy()
 	configuration.ConnConfig.Tracer = postgres.SQLTracer{}
@@ -125,9 +126,9 @@ func TestDeletePreflightOverHTTP(t *testing.T) {
 		for range 30 {
 			space(parent, nil)
 		}
-		samples := make([]testkit.BudgetSample, 0, 55)
+		samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
 		var result deletePreflightResult
-		for range 55 {
+		for range testkit.BudgetWarmups + testkit.BudgetMeasurements {
 			start := time.Now()
 			result = ask(admin, parent)
 			samples = append(samples, testkit.BudgetSample{SQLQueries: result.Extensions.SQL, Elapsed: time.Since(start)})
@@ -156,7 +157,7 @@ func TestDeletePreflightOverHTTP(t *testing.T) {
 			f.account, "dp-hub-"+uuid.NewString()[:8], core, "dphub"+uuid.NewString()[:6]).Scan(&hub))
 		_, err = creation.CreateInnovationPack(bound, f.account, core, app.NewPack{Profile: app.CreationProfile{Name: "Hosted pack"}, DiscoveryScope: "public"})
 		require.NoError(t, err)
-		result := ask(usersAdmin, f.org)
+		result := ask(owner, f.org) // an organization is preflighted by its deleters, not the Users Admin
 		counts := blockers(t, result)
 		require.GreaterOrEqual(t, counts["HOSTED/space"], 1)
 		require.Equal(t, 1, counts["HOSTED/virtual_contributor"])

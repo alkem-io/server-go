@@ -16,6 +16,7 @@ import (
 )
 
 func TestOrganizationVerificationThroughPublicGraphQL(t *testing.T) {
+	t.Parallel()
 	tracer := &verificationQueryHook{}
 	f := newDocumentFixture(t, tracer)
 	ctx := t.Context()

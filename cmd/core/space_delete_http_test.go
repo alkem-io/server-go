@@ -17,6 +17,7 @@ import (
 
 // TestSpaceDeletionOverHTTP deletes spaces through GraphQL and checks what moves, what is cleared and what stays.
 func TestSpaceDeletionOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	t.Setenv("ELASTICSEARCH_URL", "")
 	faults := &fileFaults{}
@@ -240,6 +241,7 @@ func TestSpaceDeletionOverHTTP(t *testing.T) {
 
 // TestSpaceDeletionParksSoleSourceContributorsOverHTTP checks that a deletion parks the contributors whose only source was the space.
 func TestSpaceDeletionParksSoleSourceContributorsOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	t.Setenv("ELASTICSEARCH_URL", "")
 	faults := &fileFaults{}
 	f := documentFixtureWithSQLStats(t, true, faults)

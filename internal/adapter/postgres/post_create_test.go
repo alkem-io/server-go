@@ -18,6 +18,7 @@ import (
 )
 
 func TestPostTemplateExportRestoresFormReaderPolicy(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	actor := createTestUser(t, ctx, pool, "form-"+uuid.NewString(), uuid.NewString()+"@example.test")
@@ -28,7 +29,7 @@ NULL,NULL,$1,p_detail=>'{"kind":"post"}')`, actor.UserID).Scan(&template))
 	require.NoError(t, pool.QueryRow(ctx, `SELECT create_entity_with_profile('post',$1,NULL,'Form body',
 NULL,NULL,$2,p_detail=>'{"content_kind":"form","response_policy":{"accept_new":true}}')`, template, actor.UserID).Scan(&body))
 
-	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
+	store := registeredStore(t, pgscope.New(pool))
 	for _, sample := range []struct{ stored, exported string }{{"", "own"}, {"admin", "admins"}, {"member", "all"}} {
 		want := map[string]any{"accept_new": true, "read": sample.exported}
 		require.NoError(t, store.WithTx(ctx, func(ctx context.Context, tx app.Transaction) error {
@@ -58,6 +59,7 @@ NULL,NULL,$2,p_detail=>'{"content_kind":"form","response_policy":{"accept_new":t
 }
 
 func TestPostCreationStateRetainsMissingParentAndSchemas(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	registry, err := LoadRegistry(ctx, pgscope.New(pool), kind.GeneratedMirror(), consumers.Core(ctx, t, NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())))

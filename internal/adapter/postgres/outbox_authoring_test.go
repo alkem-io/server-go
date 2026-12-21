@@ -19,6 +19,7 @@ import (
 )
 
 func TestEnqueueStampsSubjectAuthoringOverCallerValue(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	mirror := testkit.DeclareOutbox(t, ctx, pool, "fixture", "command", false, "fixture.authoring.v1")

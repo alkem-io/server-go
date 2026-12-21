@@ -17,6 +17,7 @@ import (
 const transferPost = `mutation($id:UUID!,$space:UUID!){movePost(id:$id,parent:$space){post{id} to{id}}}`
 
 func TestTaskCreationAppearsInSpaceActivityOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -40,6 +41,7 @@ func TestTaskCreationAppearsInSpaceActivityOverHTTP(t *testing.T) {
 }
 
 func TestCorePendingCalloutActivityFollowsTransferOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	ctx := t.Context()
@@ -147,6 +149,7 @@ func TestCorePendingCalloutActivityFollowsTransferOverHTTP(t *testing.T) {
 }
 
 func TestCoreCrossSpacePostTransferOverHTTP(t *testing.T) {
+	// Serial: asserts a latency budget.
 	unsetDocumentOpen(t)
 	faults := &fileFaults{}
 	f := documentFixtureWithSQLStats(t, true, faults)
@@ -380,6 +383,7 @@ func TestCoreCrossSpacePostTransferOverHTTP(t *testing.T) {
 }
 
 func TestCoreCrossSpaceTransferReturnsMaskedPostAfterMove(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	ctx := t.Context()

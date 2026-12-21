@@ -20,6 +20,7 @@ func (vcCompletionLogMessage) Metadata() (*jetstream.MsgMetadata, error) {
 }
 
 func TestVCCompletionWarningKeepsSafeFields(t *testing.T) {
+	t.Parallel()
 	var output bytes.Buffer
 	client := Client{logger: logging.New(&output, "core", logging.Settings{})}
 	invocation := uuid.New()

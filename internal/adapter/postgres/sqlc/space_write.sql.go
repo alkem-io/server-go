@@ -66,18 +66,6 @@ func (q *Queries) ClearTemplateDefault(ctx context.Context, arg ClearTemplateDef
 	return err
 }
 
-const HandleRenameRequires = `-- name: HandleRenameRequires :one
-SELECT ARRAY(SELECT jsonb_array_elements_text(COALESCE(c.options->'handle_rename_requires','[]')))::text[] AS privileges
-FROM entity e JOIN entity_type_config c ON c.entity_type=e.entity_type WHERE e.id=$1::uuid
-`
-
-func (q *Queries) HandleRenameRequires(ctx context.Context, id uuid.UUID) ([]string, error) {
-	row := q.db.QueryRow(ctx, HandleRenameRequires, id)
-	var privileges []string
-	err := row.Scan(&privileges)
-	return privileges, err
-}
-
 const RelocateDeletedSpace = `-- name: RelocateDeletedSpace :one
 WITH moved AS (
  UPDATE entity SET parent_id=(SELECT t.id FROM entity t WHERE t.entity_type='tombstones' AND t.parent_id=platform_id()),
@@ -180,6 +168,33 @@ type SetSubspaceSortOrdersParams struct {
 func (q *Queries) SetSubspaceSortOrders(ctx context.Context, arg SetSubspaceSortOrdersParams) error {
 	_, err := q.db.Exec(ctx, SetSubspaceSortOrders, arg.Ids, arg.Orders)
 	return err
+}
+
+const SpaceHandleChange = `-- name: SpaceHandleChange :one
+SELECT ARRAY(SELECT jsonb_array_elements_text(COALESCE(NULLIF(c.options->'handle_rename_requires','null'::jsonb),'[]')))::text[] AS privileges,
+ (e.entity_type='space' AND e.parent_id<>platform_id() AND t.settings->>'level' IS DISTINCT FROM '0'
+  AND e.handle IS DISTINCT FROM $1::text)::boolean AS changing_subspace,
+ (e.handle IS DISTINCT FROM $1::text)::boolean AS changing
+FROM entity e JOIN entity_type_config c ON c.entity_type=e.entity_type
+LEFT JOIN template t ON e.entity_type='space' AND t.id=e.parent_id WHERE e.id=$2::uuid
+`
+
+type SpaceHandleChangeParams struct {
+	Handle string
+	ID     uuid.UUID
+}
+
+type SpaceHandleChangeRow struct {
+	Privileges       []string
+	ChangingSubspace bool
+	Changing         bool
+}
+
+func (q *Queries) SpaceHandleChange(ctx context.Context, arg SpaceHandleChangeParams) (SpaceHandleChangeRow, error) {
+	row := q.db.QueryRow(ctx, SpaceHandleChange, arg.Handle, arg.ID)
+	var i SpaceHandleChangeRow
+	err := row.Scan(&i.Privileges, &i.ChangingSubspace, &i.Changing)
+	return i, err
 }
 
 const SpaceStatusEdge = `-- name: SpaceStatusEdge :one

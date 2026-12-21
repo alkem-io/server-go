@@ -38,6 +38,9 @@ func (r documentWrites) UpdateDocument(ctx context.Context, id uuid.UUID, profil
 	if found == 0 {
 		return domain.ErrNotFound
 	}
+	if policy != nil {
+		r.recordAccessChange(accessSubtree, id)
+	}
 	return nil
 }
 
@@ -91,6 +94,7 @@ func (r documentWrites) DeleteDocuments(ctx context.Context, ids []uuid.UUID, mo
 	if err := r.q.DeleteDocumentFiles(ctx, sqlc.DeleteDocumentFilesParams{Ids: ids, Files: append(owned, previews...)}); err != nil {
 		return nil, mapErr(err)
 	}
+	r.recordAccessChange(accessSubtree, ids...)
 	return parents, nil
 }
 

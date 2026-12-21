@@ -26,6 +26,7 @@ import (
 )
 
 func TestIdentityCaptureRegistrationAcknowledgesOnlyObservedHints(t *testing.T) {
+	// Serial: it starts a Kratos container.
 	fixture := testkit.KratosCapture(t)
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
@@ -98,6 +99,7 @@ func (s captureAckThenStop) Ack(ctx context.Context, id uuid.UUID, hints []int64
 }
 
 func TestIdentityCaptureWorkerAcknowledgesProviderDeletionAndRetainsTheActor(t *testing.T) {
+	// Serial: it starts a Kratos container.
 	providerFixture := testkit.KratosCapture(t)
 	pool := testkit.RegistryDatabase(t)
 	ctx := app.WithServiceCaller(app.WithActor(t.Context(), app.ActorContext{Requester: captureCore, Effective: captureCore}))

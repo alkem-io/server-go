@@ -86,6 +86,7 @@ func nativeActivityRooms(t *testing.T, f reportingCore) (uuid.UUID, uuid.UUID, [
 }
 
 func TestMatrixRoomActivityThroughOutbox(t *testing.T) {
+	// Serial: starts its own service containers.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	f, ctx := newReportingCore(t, ctx)

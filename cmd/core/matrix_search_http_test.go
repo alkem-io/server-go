@@ -104,6 +104,7 @@ func testMatrixSearch(t *testing.T, pool *pgxpool.Pool, store *postgres.Store, m
 		require.Equal(t, 1, commentPage.Count)
 		require.Len(t, commentPage.Results, 1)
 		require.Contains(t, string(commentPage.Results[0]), matrixclient.Event(comment))
+		require.Zero(t, lookup(commentTerm, "").Count, "a search without a room filter covers the chats, not the content rooms")
 		page := lookup(term, "")
 		const maxMatrixSearchSends = 17 // include_profile adds one set read of the returned senders' faces
 		firstSends := sample.sends

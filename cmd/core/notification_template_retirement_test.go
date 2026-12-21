@@ -16,6 +16,7 @@ import (
 )
 
 func TestTemplateRetirementNoticeOverHTTP(t *testing.T) {
+	// Serial: starts its own service containers.
 	f := newDocumentFixture(t)
 	const factKind, purpose = "template.defaults_cleared.v1", "template_defaults_cleared"
 	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.admin, Effective: f.admin})

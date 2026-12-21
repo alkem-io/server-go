@@ -39,6 +39,12 @@ func (*classicPreferencePage) ReadConversationContext(context.Context, app.RoomC
 	return app.RoomContextPage{}, nil
 }
 
+// chatFolders is a stored chat folders preference, delivered beside the others.
+func chatFolders(preferences map[string]json.RawMessage) map[string]json.RawMessage {
+	preferences["chat_folders"] = json.RawMessage(`{"version":1,"folders":[{"id":"all","kind":"all","position":0,"is_hidden":false,"shows_unread_count":true}]}`)
+	return preferences
+}
+
 func showOnline(show bool) map[string]json.RawMessage {
 	return map[string]json.RawMessage{"chat_presence": json.RawMessage(fmt.Sprintf(`{"show_online":%t}`, show))}
 }

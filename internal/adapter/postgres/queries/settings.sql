@@ -31,7 +31,7 @@ WITH input AS MATERIALIZED (
  SELECT owner,attribute_type_id,value,author,now() FROM input WHERE authz_fact_name IS NULL
  ON CONFLICT (entity_id,attribute_type_id)
  DO UPDATE SET value=EXCLUDED.value,updated_by=EXCLUDED.updated_by,updated_at=now()
- RETURNING entity_id
+ RETURNING entity_id,(old).value AS previous -- (old): sqlc cannot resolve old.value in a CTE insert
 ), fact AS (
  INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
  SELECT i.owner,i.entity_type,f.fact_id,ROW(f.value_kind,
@@ -47,7 +47,9 @@ WITH input AS MATERIALIZED (
  WHERE id IN (SELECT entity_id FROM attribute UNION ALL SELECT entity_id FROM fact)
  RETURNING id
 )
-SELECT EXISTS(SELECT FROM touched)::boolean AS written,EXISTS(SELECT FROM attribute)::boolean AS attribute;
+-- previous: the attribute value this write replaced, NULL on a first write or for a fact-backed setting
+SELECT EXISTS(SELECT FROM touched)::boolean AS written,EXISTS(SELECT FROM attribute)::boolean AS attribute,
+ (SELECT a.previous FROM attribute a)::jsonb AS previous;
 
 -- name: ReadFactSettings :many
 -- For setSettings: the namespace's fact-backed settings declared for the entity's type,

@@ -143,6 +143,90 @@ func TestSendRoutesBindVerifiedTransportAndReturnIdentityOnly(t *testing.T) {
 	}
 }
 
+// Each stock client's exact content: the keys Core does not read are kept as sent, as Synapse keeps event content.
+func TestSendKeepsContentKeysCoreDoesNotRead(t *testing.T) {
+	room, target := uuid.New(), uuid.New()
+	h, _, m, router := sendRouter()
+	media := h.IDs.Media(uuid.New())
+	previews := `[{"matrix:matched_url":"https://example.com"}]`
+	audio := `{"duration":2140,"waveform":[0,256,1024]}`
+	voice := map[string]string{"org.matrix.msc1767.audio": audio, "org.matrix.msc3245.voice": `{}`, "info": `{"duration":2140}`}
+	iosFile := fmt.Sprintf(`{"size":7,"name":"a.pdf","url":%q,"mimetype":"application/pdf"}`, media)
+	for _, tc := range []struct {
+		name, body, format string
+		kept               map[string]string
+	}{
+		{"Element Web link", `{"msgtype":"m.text","body":"see https://example.com for details","m.mentions":{},"m.url_previews":` + previews + `}`,
+			"", map[string]string{"m.url_previews": previews}},
+		{"Element Web link edit", fmt.Sprintf(`{"msgtype":"m.text","body":"* see https://example.com","m.new_content":{"msgtype":"m.text","body":"see https://example.com","m.mentions":{},"m.url_previews":%s},"m.mentions":{},"m.relates_to":{"rel_type":"m.replace","event_id":"$%s"}}`, previews, target),
+			"", map[string]string{"m.url_previews": previews}},
+		{"Element X voice", fmt.Sprintf(`{"msgtype":"m.audio","body":"voice.ogg","url":%q,"info":{"duration":2140,"mimetype":"audio/ogg","size":7},"org.matrix.msc1767.audio":%s,"org.matrix.msc3245.voice":{},"m.mentions":{}}`, media, audio),
+			"", voice},
+		{"Element Classic Android voice", fmt.Sprintf(`{"msgtype":"m.audio","body":"Voice message","url":%q,"info":{"mimetype":"audio/ogg","size":7,"duration":2140},"org.matrix.msc1767.audio":%s,"org.matrix.msc3245.voice":{}}`, media, audio),
+			"", voice},
+		{"Element X image", fmt.Sprintf(`{"msgtype":"m.image","body":"photo.jpg","url":%q,"info":{"mimetype":"image/jpeg","size":7,"w":64,"h":32,"thumbnail_url":%[1]q,"thumbnail_info":{"mimetype":"image/jpeg","size":3,"w":32,"h":16},"xyz.amorgan.blurhash":"LEHV6nWB2yk8","is_animated":false}}`, media),
+			"", map[string]string{"info": `{"xyz.amorgan.blurhash":"LEHV6nWB2yk8","is_animated":false}`}},
+		{"null on an unread info key", fmt.Sprintf(`{"msgtype":"m.file","body":"a.pdf","url":%q,"info":{"mimetype":"application/pdf","size":7,"org.example.note":null}}`, media),
+			"", map[string]string{"info": `{"org.example.note":null}`}},
+		{"custom emoji reaction", fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":"$%s","key":%q},"com.beeper.reaction.shortcode":":party:"}`, target, media),
+			"", map[string]string{"com.beeper.reaction.shortcode": `":party:"`}},
+		{"Element Classic iOS voice", fmt.Sprintf(`{"msgtype":"m.audio","body":"Voice message","url":%q,"info":{"mimetype":"audio/ogg","size":7},"org.matrix.msc1767.text":"Voice message","org.matrix.msc1767.file":%s,"org.matrix.msc1767.audio":%s,"org.matrix.msc3245.voice":{}}`, media, iosFile, audio),
+			"", map[string]string{"org.matrix.msc1767.text": `"Voice message"`, "org.matrix.msc1767.file": iosFile, "org.matrix.msc1767.audio": audio, "org.matrix.msc3245.voice": `{}`}},
+		{"Element Classic iOS file", fmt.Sprintf(`{"msgtype":"m.file","body":"a.pdf","url":%q,"info":{"mimetype":"application/pdf","size":7},"org.matrix.msc1767.text":"a.pdf","org.matrix.msc1767.file":%s}`, media, iosFile),
+			"", map[string]string{"org.matrix.msc1767.text": `"a.pdf"`, "org.matrix.msc1767.file": iosFile}},
+		{"Element X formatted caption", fmt.Sprintf(`{"msgtype":"m.image","body":"look *here*","format":"org.matrix.custom.html","formatted_body":"look <em>here</em>","filename":"photo.jpg","url":%q,"info":{"mimetype":"image/jpeg","size":7,"w":64,"h":32,"xyz.amorgan.blurhash":"LEHV6nWB2yk8"},"m.mentions":{}}`, media),
+			"html", map[string]string{"info": `{"xyz.amorgan.blurhash":"LEHV6nWB2yk8"}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m.inputs = nil
+			event := "m.room.message"
+			if strings.HasSuffix(tc.name, "reaction") {
+				event = "m.reaction"
+			}
+			w := putMessage(router, h.IDs.Room(room)+"/send/"+event+"/txn", tc.body)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			require.Len(t, m.inputs, 1)
+			var kept map[string]json.RawMessage
+			var format string
+			switch in := m.inputs[0].(type) {
+			case app.SendMessageInput:
+				kept, format = in.Extra, in.Format
+			case app.EditMessageInput:
+				kept, format = in.Extra, in.Format
+			case app.AddReactionInput:
+				kept = in.Extra
+			}
+			assert.Equal(t, tc.format, format)
+			require.Len(t, kept, len(tc.kept))
+			for key, value := range tc.kept {
+				assert.JSONEq(t, value, string(kept[key]), key)
+			}
+		})
+	}
+}
+
+// Element sends /me as m.emote, its edit included; bots send m.notice. Each is a text message that keeps its type.
+func TestSendKeepsTextMessageTypes(t *testing.T) {
+	room, target := uuid.New(), uuid.New()
+	h, _, m, router := sendRouter()
+	for body, want := range map[string]string{
+		`{"msgtype":"m.emote","body":"waves","m.mentions":{}}`: "emote",
+		`{"msgtype":"m.notice","body":"Build passed"}`:         "notice",
+		fmt.Sprintf(`{"msgtype":"m.emote","body":"* waves again","m.new_content":{"msgtype":"m.emote","body":"waves again","m.mentions":{}},"m.mentions":{},"m.relates_to":{"rel_type":"m.replace","event_id":"$%s"}}`, target): "emote",
+	} {
+		m.inputs = nil
+		w := putMessage(router, h.IDs.Room(room)+"/send/m.room.message/txn", body)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.Len(t, m.inputs, 1)
+		switch in := m.inputs[0].(type) {
+		case app.SendMessageInput:
+			assert.Equal(t, want, in.TextType, body)
+		case app.EditMessageInput:
+			assert.Equal(t, want, in.TextType, body)
+		}
+	}
+}
+
 func TestSendRejectsMalformedOrUnsupportedContentBeforeWrite(t *testing.T) {
 	target := "$" + uuid.NewString()
 	for _, tc := range []struct {
@@ -154,7 +238,6 @@ func TestSendRejectsMalformedOrUnsupportedContentBeforeWrite(t *testing.T) {
 		{"not object", "m.room.message", `[]`},
 		{"trailing object", "m.room.message", `{} {}`},
 		{"duplicate key", "m.room.message", `{"msgtype":"m.text","body":"one","body":"two"}`},
-		{"sender spoof", "m.room.message", `{"msgtype":"m.text","body":"hello","sender":"other"}`},
 		{"missing body", "m.room.message", `{"msgtype":"m.text"}`},
 		{"null body", "m.room.message", `{"msgtype":"m.text","body":null}`},
 		{"media needs M7", "m.room.message", `{"msgtype":"m.image","body":"image","url":"mxc://example.test/file"}`},
@@ -171,8 +254,8 @@ func TestSendRejectsMalformedOrUnsupportedContentBeforeWrite(t *testing.T) {
 		{"orphan replacement", "m.room.message", `{"msgtype":"m.text","body":"x","m.new_content":{"body":"changed"}}`},
 		{"bad edit target", "m.room.message", `{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":"$opaque"},"m.new_content":{}}`},
 		{"bad replacement JSON", "m.room.message", fmt.Sprintf(`{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":%q},"m.new_content":[]}`, target)},
+		{"replacement with a url", "m.room.message", fmt.Sprintf(`{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":%q},"m.new_content":{"msgtype":"m.text","body":"x","url":"mxc://example/x"}}`, target)},
 		{"invalid replacement body", "m.room.message", fmt.Sprintf(`{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":%q},"m.new_content":{"msgtype":"m.image","body":"x"}}`, target)},
-		{"reaction has content", "m.reaction", fmt.Sprintf(`{"body":"x","m.relates_to":{"rel_type":"m.annotation","event_id":%q,"key":"x"}}`, target)},
 		{"reaction missing key", "m.reaction", fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":%q}}`, target)},
 		{"reaction target invalid", "m.reaction", `{"m.relates_to":{"rel_type":"m.annotation","event_id":"$opaque","key":"x"}}`},
 		{"null mentions", "m.room.message", `{"msgtype":"m.text","body":"x","m.mentions":null}`},
@@ -189,6 +272,42 @@ func TestSendRejectsMalformedOrUnsupportedContentBeforeWrite(t *testing.T) {
 			assert.Empty(t, m.inputs)
 		})
 	}
+}
+
+// The database refuses these characters in a key kept as sent, so the client is told its content is bad and does not retry.
+// An escaped backslash, a whole surrogate pair and a half pair in a key Core reads (stored as U+FFFD) are all accepted.
+func TestSendRefusesKeptTextTheDatabaseCannotStore(t *testing.T) {
+	media, target := MatrixIDs{Server: "example.test"}.Media(uuid.New()), uuid.New()
+	message := `{"msgtype":"m.text","body":"hi","org.example.note":%s}`
+	info := fmt.Sprintf(`{"msgtype":"m.file","body":"a.pdf","url":%q,"info":{"org.example.note":%%s}}`, media)
+	edit := fmt.Sprintf(`{"msgtype":"m.text","body":"* hi","m.new_content":{"msgtype":"m.text","body":"hi","org.example.note":%%s},"m.relates_to":{"rel_type":"m.replace","event_id":"$%s"}}`, target)
+	reaction := fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":"$%s","key":"x"},"org.example.note":%%s}`, target)
+	send := func(event, body string) (int, string, int) {
+		h, _, m, router := sendRouter()
+		w := putMessage(router, h.IDs.Room(uuid.New())+"/send/"+event+"/txn", body)
+		return w.Code, w.Body.String(), len(m.inputs)
+	}
+	for _, content := range []string{message, info, edit, reaction} {
+		event := "m.room.message"
+		if content == reaction {
+			event = "m.reaction"
+		}
+		for _, note := range []string{`"\ud83d"`, `"\ude00"`, `"\ud83d\n"`, `"\u0000"`, "\"\xff\"", `[{"a":["\ud83d"]}]`, `{"\u0000":1}`} {
+			code, body, writes := send(event, fmt.Sprintf(content, note))
+			assert.Equal(t, http.StatusBadRequest, code, "%s in %s", note, content)
+			assert.Contains(t, body, "M_BAD_JSON")
+			assert.Zero(t, writes)
+		}
+		for _, note := range []string{`"\ud83d\ude00"`, `"C:\\ud83d\\u0000"`, `{"a":1,"a":2}`} {
+			code, body, writes := send(event, fmt.Sprintf(content, note))
+			assert.Equal(t, http.StatusOK, code, "%s in %s: %s", note, content, body)
+			assert.Equal(t, 1, writes)
+		}
+	}
+	code, body, _ := send("m.room.message", `{"msgtype":"m.text","body":"hi","org.example\u0000":"x"}`)
+	assert.Equal(t, http.StatusBadRequest, code, body)
+	code, body, _ = send("m.room.message", `{"msgtype":"m.text","body":"cut \ud83d"}`)
+	assert.Equal(t, http.StatusOK, code, body)
 }
 
 func TestEncryptedSendIsUnrecognizedOnTheMountedRoute(t *testing.T) {
@@ -272,4 +391,27 @@ func TestRawRequestGuardDoesNotReplaceCanonicalAdmission(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Len(t, m.inputs, 1)
 	assert.Equal(t, "hello", m.inputs[0].(app.SendMessageInput).Body)
+}
+
+func TestDecodeContentKeepsAnExtensionKeyThatDiffersOnlyInCase(t *testing.T) {
+	read := []string{"msgtype", "body"}
+	content, fields, err := decodeContent([]byte(`{"msgtype":"m.text","body":"real","Body":"extension"}`), read...)
+	require.NoError(t, err)
+	require.Equal(t, "real", content.Body)
+	require.Equal(t, json.RawMessage(`"extension"`), content.Extra["Body"])
+	require.Len(t, content.Extra, 1)
+	require.Contains(t, fields, "Body")
+	content, _, err = decodeContent([]byte(`{"Body":"extension","body":"real"}`), read...)
+	require.NoError(t, err)
+	require.Equal(t, "real", content.Body)
+}
+
+func TestDecodeMediaAssertionsReadsOnlyExactKeys(t *testing.T) {
+	_, err := decodeMediaAssertions(json.RawMessage(`{"size":-5,"Size":10}`), map[string]json.RawMessage{})
+	require.Error(t, err, "the exact size is read, not the later Size")
+	keep := map[string]json.RawMessage{}
+	info, err := decodeMediaAssertions(json.RawMessage(`{"Size":10,"size":7}`), keep)
+	require.NoError(t, err)
+	require.EqualValues(t, 7, *info.Size)
+	require.JSONEq(t, `{"Size":10}`, string(keep["info"]))
 }

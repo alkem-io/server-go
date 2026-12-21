@@ -41,9 +41,6 @@ func (c CallProtocol) clientRoutes(ids MatrixIDs) func(chi.Router) {
 		r.Get("/v3/account/3pid", func(w http.ResponseWriter, _ *http.Request) {
 			WriteJSON(w, http.StatusOK, map[string][]struct{}{"threepids": {}})
 		})
-		r.Get("/v3/pushrules/", func(w http.ResponseWriter, _ *http.Request) {
-			WriteJSON(w, http.StatusOK, map[string]any{"global": struct{}{}})
-		})
 		r.Get("/v3/thirdparty/protocols", func(w http.ResponseWriter, _ *http.Request) {
 			WriteJSON(w, http.StatusOK, struct{}{})
 		})

@@ -546,7 +546,7 @@ func checkNativeLiveRooms(t *testing.T) {
 		names := listDeletionConsumers()
 		return len(names) == 1 && names[0] != original[0]
 	}, 5*time.Second, 50*time.Millisecond, "collaboration should replace its deleted JetStream consumer")
-	reported := logs.FilterMessage("document deletion subscription failed").All()
+	reported := logs.FilterMessage("document.deleted.v1 subscription failed").All()
 	require.NotEmpty(t, reported)
 	require.Contains(t, reported[0].ContextMap()["error"], jetstream.ErrConsumerDeleted.Error())
 	assertDeletion(board, boardURL)
@@ -851,27 +851,6 @@ func checkNativeStartupPreviews(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return logs.FilterMessage("list missing collaboration previews").Len() == 1
 	}, 5*time.Second, 20*time.Millisecond)
-}
-
-func readNativeControl(t *testing.T, ctx context.Context, conn *websocket.Conn, kind model.ControlKind) model.ControlMessage {
-	t.Helper()
-	for {
-		typ, frame, err := conn.Read(ctx)
-		require.NoError(t, err, "waiting for %s", kind)
-		if typ != websocket.MessageBinary {
-			continue
-		}
-		msgType, payload, err := protocol.ReadMessage(bytes.NewBuffer(frame))
-		require.NoError(t, err)
-		if model.WireMessageType(msgType) != model.WireControl {
-			continue
-		}
-		var control model.ControlMessage
-		require.NoError(t, json.Unmarshal(payload, &control))
-		if control.Kind == kind {
-			return control
-		}
-	}
 }
 
 func testAddress(t *testing.T) string {

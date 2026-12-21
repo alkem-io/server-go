@@ -23,6 +23,7 @@ import (
 // reference is detached, the file row is deleted, and the blob stays. A chat
 // attachment is refused and a document's content is absent; a deleted file is absent.
 func TestDeleteFileFollowsTheFileVerdict(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	users := publicationUsers(t, pool, 4)
@@ -137,6 +138,7 @@ func TestDeleteFileFollowsTheFileVerdict(t *testing.T) {
 // DELETED: deleting a file that a profile slot, a gallery item, a document's preview and a link name, with WOPI tokens issued
 // for the same file, clears each of those in the deletion's transaction and deletes the file.
 func TestDeletingAFileClearsEveryConceptsOwnReference(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	creator := publicationUsers(t, pool, 1)[0]

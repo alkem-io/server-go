@@ -46,9 +46,8 @@ type Sweep struct {
 type Server struct {
 	Port            int
 	InternalAddress string
-	// DevMode enables the GraphQL playground, introspection, and the
-	// sqlQueries/dbTimeMs response extension. Never enable
-	// in production.
+	// DevMode enables the GraphQL sqlQueries/dbTimeMs response extension.
+	// Never enable it in production.
 	DevMode bool
 	// Production marks a production deployment; combined with
 	// NonInteractive.Enabled it aborts startup (safety gate).

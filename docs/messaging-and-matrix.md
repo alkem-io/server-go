@@ -40,7 +40,7 @@ Matrix clients see a tree of spaces and rooms. The server computes that tree fro
 - Entities between a room and its nearest space ancestor (a post, for example) are collapsed: the room's `m.space.parent` points at the nearest readable, joined space above it, and that space lists the room in `m.space.child`.
 - A content room also carries an `io.alkemio.room_context` state event naming its owning space.
 
-The projection query is `internal/adapter/postgres/queries/native_projection.sql`. The setting `MATRIX_EXCLUDED_CONTENT_ROOM_CATEGORIES` removes whole categories of content rooms from this Matrix view; the accepted values are `post`, `callout`, `calendar_event`, `discussion_forum` and `updates`, and the default excludes `post` and `callout`. Excluded rooms still exist and still serve the rest of the product.
+The projection query is `internal/adapter/postgres/queries/native_projection.sql`. Hierarchy, room state and search read this graph room by room under the reader's current `READ`; sync serves only the reader's conversations and the rooms the client names (see [Sync](#sync)).
 
 ## Participants
 
@@ -160,7 +160,7 @@ All sends go through `NativeMessageService` (`internal/app/native_message_write.
 
 - A reply names its target in `relation_id` with relation kind `reply`. The target must be an unredacted `text` or `media` message in the same room.
 - A threaded reply also sets `reply_root_id`. The root must be a top-level `text` or `media` message of the same room; a composite foreign key keeps a root and its replies in one room.
-- An edit is a `replace` record pointing at the original. Only the sender can edit, only `text` messages can be edited, and a redacted message cannot be edited. Readers receive the original event with the latest replacement bundled.
+- An edit is a `replace` record pointing at the original. Only the sender can edit, only `text` messages can be edited, and a redacted message cannot be edited. Single-event reads (`/context`, `/event`) bundle the newest unredacted replacement in `unsigned.m.relations.m.replace`; timelines (`/sync`, `/messages`) carry every edit as its own event. An edit whose new body is blank after trimming is refused (`M_INVALID_PARAM`).
 
 ### Reactions
 
@@ -199,7 +199,7 @@ Pagination tokens are opaque envelopes signed with an HMAC key (`MATRIX_SYNC_TOK
 `POST /v3/search` searches message text (`internal/adapter/matrixclient/search.go`, `internal/app/native_message_search.go`). It needs a signed-in Matrix session; an anonymous peek cannot search.
 
 - **Request.** Only the `room_events` category is served, with `search_term`, `keys` limited to `content.body`, `order_by` absent or `recent`, a `filter` with `rooms`, `not_rooms` and `limit` (default 10, at most 100), and an optional `event_context` with `before_limit` and `after_limit` (default 5, at most 100 each) and `include_profile`. Any other field is refused.
-- **Rooms searched.** The rooms the caller has joined and can read, narrowed by `rooms` and `not_rooms`. Spaces are not searched.
+- **Rooms searched.** With a `rooms` filter, the listed rooms the caller can read. Without one, the caller's direct and group conversations, the same rooms a sync naming no room carries. `not_rooms` narrows either set. Spaces are not searched.
 - **Matching.** The term is matched against the message entries of the Elasticsearch index (see [Events, notifications and search](events-notifications-search.md#search)), newest first. The index returns ids only.
 - **Admission.** Each candidate is read again from the database. It is returned only when its room is still one the caller may search, the message still exists unredacted, and the indexed text is that of its current revision. Events, context and sender profiles are rendered from the database; profiles are the senders' current ones.
 - **Answer.** `results`, `highlights`, an approximate `count`, and `next_batch` when more remain. The `next_batch` token is sealed and bound to the actor and the query.
@@ -214,6 +214,16 @@ Two sync protocols are served from the same reads:
 |---|---|---|
 | Classic sync | `GET /_matrix/client/v3/sync` | Element Web, Element Classic, the platform web client |
 | Simplified sliding sync | `POST /_matrix/client/unstable/org.matrix.simplified_msc3575/sync` | Element X, Element Web with sliding sync enabled |
+
+Every session, the platform web client's and a bearer client's alike, syncs one room set: the reader's direct and group conversations (the rooms where it holds a live `member` or `admin` credential) plus the rooms the client names.
+
+- Classic sync names rooms with the query parameter `io.alkemio.rooms=<room ID>`, repeated once per room; an empty value names nothing.
+- Sliding sync names them in the top-level request field `"io.alkemio.rooms": [<room ID>, …]`, which may be empty or absent. The rooms in `room_subscriptions` are added for that request, and the lists window over the whole set.
+- A client that names nothing gets its conversations only. Stock clients such as Element therefore see direct and group chats, and no space or content room.
+- A named room is served only while the reader can `READ` it. A malformed room ID is refused with `400 M_INVALID_PARAM` before anything is read.
+- The position (`next_batch`, `pos`) records the named rooms. A request naming a different set starts again from an initial sync instead of reporting rooms as left.
+- Sliding subscriptions are not recorded. When a subscription ends, the connection keeps the room it was sent: the room leaves the lists and gets no further updates until it is subscribed or named again. A removal is sent only when the reader loses access.
+- `GET /v3/joined_rooms`, the `m.direct` account data and a message search without a room filter cover the conversations alone. Reads of a room by ID (history, events, relations, state, hierarchy, a search filtered to rooms) are not limited by the set; each is authorized on its own.
 
 The sync position is a PostgreSQL snapshot, not a counter. Each response's `next_batch` seals the database's system identifier, its recovery timeline and `pg_current_snapshot()`. The next request returns the messages whose writing transaction (`message.tx`) was not visible in that snapshot. This is why each message records its `xid8`: a transaction that commits late is still delivered, because visibility, not insertion order, decides what is new. If the token comes from a different database cluster or timeline, the server answers with a full state reset instead of an incremental page.
 
@@ -230,7 +240,7 @@ What a sync response contains:
 
 - joined rooms with their new timeline events, a `prev_batch` history token, and the state events that changed since the last response;
 - rooms the actor left or lost access to, reported as left;
-- account data: `m.direct`, plus a fixed set of client preferences (recent emoji, breadcrumbs, web settings, per-device notification settings, chat presence preference);
+- account data: `m.direct`, plus a fixed set of client preferences (recent emoji, breadcrumbs, web settings, per-device notification settings, chat presence preference, custom chat folders `io.alkemio.chat_folders`);
 - read receipts, fully-read markers and unread notification and highlight counts, including per-thread counts when the client asks for them;
 - typing notifications and presence of room peers.
 
@@ -255,7 +265,7 @@ Target clients:
 | Element Web | OAuth 2.0 bearer token (Matrix native OIDC) | classic or sliding |
 | Element X | OAuth 2.0 bearer token (Matrix native OIDC) | sliding |
 | Element Classic (Web, Desktop, iOS, Android) | `m.login.sso` then `m.login.token`, yielding the same kind of bearer token | classic |
-| Platform web client | the platform session cookie | classic, scoped to conversations |
+| Platform web client | the platform session cookie | classic |
 
 The clients are used unmodified. The platform web client runs a stock Matrix SDK against the same routes.
 
@@ -313,16 +323,16 @@ A request is admitted through exactly one of three paths (`internal/adapter/matr
 
 | Path | Credential | Conditions |
 |---|---|---|
-| Platform session | the platform session cookie | header `X-Alkemio-Client: web`; header `X-Alkemio-Client-Instance` with a canonical UUID; `Origin`, when present, equal to the platform origin |
+| Platform session | the platform session cookie | exactly one header `X-Alkemio-Client: web`; `Origin`, when present, equal to the platform origin |
 | Bearer | `Authorization: Bearer <token>` or `access_token` query parameter | the token is introspected at the OAuth provider on every request, and the device grant it belongs to must be live |
-| Anonymous peek | no session cookie and no token, with the same two `X-Alkemio-*` headers | read-only routes only |
+| Anonymous peek | no session cookie and no token, with the same `X-Alkemio-Client: web` header | read-only routes only |
 
 Rules that apply across the paths:
 
 - A valid platform session takes precedence; a bearer token is considered only when no valid session is present.
 - A presented but invalid session, a session awaiting its second factor, or an unknown token is refused with `M_UNKNOWN_TOKEN`. It is never downgraded to anonymous.
 - If session or token verification cannot be performed, the answer is a retryable `503`, not a denial and not an admission.
-- On the session path, all tabs of one platform session share one device ID. Each tab identifies itself with its instance UUID; the number of concurrently admitted instances per session is capped, idle instances are reclaimed, and `DELETE /api/auth/matrix/instance` releases one explicitly.
+- On the session path, all tabs of one platform session share one device ID, derived from the session. Web clients still send `X-Alkemio-Client-Instance`; the server neither reads, counts nor stores it, and it stays in the CORS allowed headers so their preflight passes. `DELETE /api/auth/matrix/instance` answers `204` for the platform origin (`403` for any other) and does nothing else; it remains until the web client stops calling it when a tab closes.
 - On the bearer path, the token must belong to a declared OAuth client and to one device grant. Each (actor, device) pair holds one grant with a declared lifecycle; `POST /v3/logout` revokes it.
 - Media requests must carry credentials in the `Authorization` header; an `access_token` query parameter is refused there, because the query string is forwarded to the file service.
 - Cross-origin rules differ by path: session requests allow only the platform origin with credentials; bearer requests allow any origin without credentials.
@@ -363,7 +373,6 @@ Live updates for rooms and conversations are delivered through Matrix sync, not 
 | `MATRIX_SYNC_TOKEN_KEY` | secret (at least 32 bytes) that signs sync, history and filter tokens |
 | `MATRIX_SYNC_MAX_WAIT` | upper bound of a sync long-poll |
 | `MATRIX_SYNC_POLL`, `MATRIX_SYNC_TYPING_HORIZON` | sync probe interval and retention of the typing change log |
-| `MATRIX_EXCLUDED_CONTENT_ROOM_CATEGORIES` | content-room categories hidden from the Matrix view |
 | `MATRIX_LIVEKIT_SERVICE_URL`, `MATRIX_TURN_URIS`, `MATRIX_TURN_SHARED_SECRET` | enable the call routes |
 | `matrix.mentionable_actor_kinds` (`alkemio.yml`) | actor kinds that can be mentioned |
 

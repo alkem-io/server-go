@@ -19,6 +19,7 @@ import (
 // An About facet is an attribute of the About's owner wherever it is edited: the row decides (applies to the owner's
 // type, value_schema, declared write privilege); a row that does not apply answers VALIDATION by itself.
 func TestAboutFacetsFollowTheAttributeRowsOnEveryOwner(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	store := postgres.NewStore(pgscope.New(f.pool), deploymentconfig.DefaultCorePolicy())
@@ -37,7 +38,8 @@ func TestAboutFacetsFollowTheAttributeRowsOnEveryOwner(t *testing.T) {
 		return n
 	}
 
-	actors := &app.ActorService{Repo: store.Actors(), Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: zaptest.NewLogger(t)}, Attributes: store}
+	actors := &app.ActorService{Repo: store.Actors(), Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: zaptest.NewLogger(t)}, Attributes: store,
+		Settings: &app.SettingsService{Tx: store}}
 	self := app.WithActor(ctx, as(f.member))
 	require.ErrorIs(t, actors.UpdateActor(self, app.UpdateActorInput{ID: f.member, Facets: facet("purpose", map[string]any{"why": "x", "who": "y"})}), domain.ErrInvalid,
 		"core.purpose applies to spaces only")

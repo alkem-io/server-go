@@ -13,6 +13,7 @@ import (
 )
 
 func TestEntityChangedKindIsDeclared(t *testing.T) {
+	t.Parallel()
 	f := newSearchFixture(t)
 	enqueue := func(subject uuid.UUID, payload string) error {
 		return f.store.WithTx(f.ctx, func(ctx context.Context, tx app.Transaction) error {

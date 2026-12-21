@@ -16,6 +16,7 @@ import (
 )
 
 func TestNativeMatrixDeviceDirectoryReadsOneScopedStatement(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	actor, _ := modelUser(t, pool)
 	other, _ := modelUser(t, pool)

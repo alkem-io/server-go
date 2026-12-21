@@ -69,7 +69,7 @@ func TestStorageTargetsOpensEveryEnabledTargetAndRefusesBadRows(t *testing.T) {
 		"read-only fs root":   {fakeTargets{rows: []app.FileStorageTarget{{Name: "local", Kind: "fs", Endpoint: readOnly}}}, "storage target local: storage directory " + readOnly + " is not writable"},
 		"s3 without entry":    {fakeTargets{rows: []app.FileStorageTarget{{Name: "other", Kind: "s3", Endpoint: "https://s3.example", Bucket: "b"}}}, "missing FILE_STORAGE_CREDENTIALS entry"},
 		"s3 invalid endpoint": {fakeTargets{rows: []app.FileStorageTarget{{Name: "remote", Kind: "s3", Endpoint: "ftp://s3.example", Bucket: "b"}}}, "storage target remote"},
-		"unknown adapter":     {fakeTargets{rows: []app.FileStorageTarget{{Name: "odd", Kind: "tape"}}}, "storage target odd has unknown kind tape (want fs|s3)"},
+		"unknown adapter":     {fakeTargets{rows: []app.FileStorageTarget{{Name: "odd", Kind: "tape"}}}, "storage target odd has an unknown kind (want fs|s3)"},
 		"s3 without bucket":   {fakeTargets{rows: []app.FileStorageTarget{{Name: "remote", Kind: "s3", Endpoint: "https://s3.example"}}}, "storage target remote (s3) requires endpoint and bucket"},
 		"s3 without region":   {fakeTargets{rows: []app.FileStorageTarget{{Name: "regionless", Kind: "s3", Endpoint: "https://s3.example", Bucket: "b"}}}, "storage target regionless (s3) credentials require access_key, secret_key and region"},
 	} {

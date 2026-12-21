@@ -11,6 +11,7 @@ import (
 )
 
 func TestCoreMetrics(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	scrape := func() string {
 		response := httptest.NewRecorder()

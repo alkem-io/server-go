@@ -245,9 +245,10 @@ type ActorLifecycleConsumer struct {
 		DeleteIdentity(context.Context, uuid.UUID) error
 		InvalidateSessions(context.Context, uuid.UUID) error
 	}
-	Consents interface {
+	Hydra interface {
 		ConsentSessions(context.Context, uuid.UUID) ([]uuid.UUID, error)
 		DeleteConsentSession(context.Context, uuid.UUID) error
+		DeleteLoginSessions(context.Context, uuid.UUID) error
 	}
 }
 
@@ -289,25 +290,26 @@ func (c *ActorLifecycleConsumer) applyProviderLifecycle(ctx context.Context, int
 	default:
 		return domain.ErrInvalid
 	}
-	return c.revokeConsentSessions(ctx, external)
+	return c.RevokeProviderSessions(ctx, external)
 }
 
 func (c *ActorLifecycleConsumer) DeleteProviderIdentity(ctx context.Context, external uuid.UUID) error {
 	if err := c.Provider.DeleteIdentity(ctx, external); err != nil {
 		return err
 	}
-	return c.revokeConsentSessions(ctx, external)
+	return c.RevokeProviderSessions(ctx, external)
 }
 
-func (c *ActorLifecycleConsumer) revokeConsentSessions(ctx context.Context, external uuid.UUID) error {
-	grants, err := c.Consents.ConsentSessions(ctx, external)
+func (c *ActorLifecycleConsumer) RevokeProviderSessions(ctx context.Context, external uuid.UUID) error {
+	grants, err := c.Hydra.ConsentSessions(ctx, external)
 	if err != nil {
 		return err
 	}
 	for _, grant := range grants {
-		if err := c.Consents.DeleteConsentSession(ctx, grant); err != nil {
+		if err := c.Hydra.DeleteConsentSession(ctx, grant); err != nil {
 			return err
 		}
 	}
-	return nil
+	// A remembered Hydra session would skip sign-in after the Kratos session ends.
+	return c.Hydra.DeleteLoginSessions(ctx, external)
 }

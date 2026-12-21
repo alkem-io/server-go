@@ -14,6 +14,7 @@ type Config {
   visualConstraints: [VisualConstraint!]!
   links: [ConfigLink!]!
   iframeAllowlist: [String!]!
+  logo: String!   # platform top-bar logo id chosen by a settings administrator; "" when unset. client-web owns the ids.
   geo: ConfigGeo
   vapidPublicKey: String
   versions: ConfigVersions
