@@ -234,3 +234,21 @@ func TestFormEditRefusesAQuestionOrOptionWithoutItsID(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(normalized), `"prompt":"Q"`)
 }
+
+// A question or option property the schema does not name is refused, not dropped by the normalization that runs before
+// the schema: a misspelled "required" must not turn into an optional question.
+func TestFormEditRefusesAPropertyTheSchemaDoesNotName(t *testing.T) {
+	question, option := uuid.New(), uuid.New()
+	misspelled := "requ" + "ried"
+	for name, raw := range map[string]string{
+		"misspelled required":   `{"questions":[{"id":"` + question.String() + `","prompt":"Q","type":"short_text","` + misspelled + `":true}]}`,
+		"unknown on a question": `{"questions":[{"id":"` + question.String() + `","prompt":"Q","type":"short_text","mandatory":true}]}`,
+		"unknown on an option": `{"questions":[{"id":"` + question.String() + `","prompt":"Q","type":"single_choice","options":[{"id":"` + option.String() +
+			`","label":"A","lable":"B"},{"id":"` + uuid.NewString() + `","label":"C"}]}]}`,
+	} {
+		for _, copied := range []bool{false, true} {
+			_, err := normalizeFormQuestions(json.RawMessage(raw), copied)
+			require.ErrorIs(t, err, domain.ErrInvalid, name)
+		}
+	}
+}

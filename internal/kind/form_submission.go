@@ -1,6 +1,7 @@
 package kind
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"unicode/utf16"
@@ -237,7 +238,7 @@ func normalizeFormDefinition(input ValidateInput) (Blueprint, error) {
 func normalizeFormQuestions(raw json.RawMessage, copyDefinition bool) (json.RawMessage, error) {
 	var definition map[string]json.RawMessage
 	var questions []formQuestion
-	if json.Unmarshal(raw, &definition) != nil || json.Unmarshal(definition["questions"], &questions) != nil {
+	if json.Unmarshal(raw, &definition) != nil || decodeExact(definition["questions"], &questions) != nil {
 		return nil, domain.ErrInvalid
 	}
 	for _, key := range []string{"title", "description"} { // trimmed, blank stored as none (legacy callout.form.service.ts:52-53)
@@ -281,6 +282,14 @@ func normalizeFormQuestions(raw json.RawMessage, copyDefinition bool) (json.RawM
 		return nil, err
 	}
 	return json.Marshal(definition)
+}
+
+// decodeExact decodes the questions as the schema reads them: a property they do not name is refused, not dropped, so a
+// misspelled "required" cannot leave the question optional.
+func decodeExact(raw json.RawMessage, into any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(into)
 }
 
 // unnamed reports an id an edit left out: an absent id decodes to the zero id, which the schema would take for a valid one.
