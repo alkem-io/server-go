@@ -27,7 +27,7 @@ func TestRepairImportedGroupAdmins(t *testing.T) {
 	conversations := &app.ConversationService{Rooms: store}
 
 	// The first two rows can share their original timestamp even though Matrix's
-	// native stream gave them different positions at import.
+	// native stream gave them different positions at import. The nil uuid stands for a sender the import did not resolve.
 	fixtures := []struct {
 		name      string
 		imported  bool
@@ -43,6 +43,8 @@ func TestRepairImportedGroupAdmins(t *testing.T) {
 		{name: "same author tie", imported: true, authors: []uuid.UUID{member, member}, tie: true, wantAdmin: []uuid.UUID{member}},
 		{name: "expired admin", imported: true, authors: []uuid.UUID{member, creator}, expired: true, wantAdmin: []uuid.UUID{member}},
 		{name: "bot", imported: true, authors: []uuid.UUID{core, member}},
+		{name: "unresolved author", imported: true, authors: []uuid.UUID{uuid.Nil, member}},
+		{name: "unresolved author tie", imported: true, authors: []uuid.UUID{uuid.Nil, member}, tie: true},
 		{name: "empty", imported: true, wantAdmin: []uuid.UUID{creator, member}},
 		{name: "already managed", imported: true, managed: true, authors: []uuid.UUID{member}, wantAdmin: []uuid.UUID{creator}},
 		{name: "native empty", wantAdmin: []uuid.UUID{creator}},
@@ -73,7 +75,7 @@ func TestRepairImportedGroupAdmins(t *testing.T) {
 			}
 			_, err = pool.Exec(ctx, `
 				INSERT INTO message(scope_id,kind_id,sender_id,origin_server_ts,payload,created_at)
-				SELECT $1,id,$2,$3,'{"body":"fixture"}',TIMESTAMPTZ '2000-01-01 00:00:00Z' + $4::integer * INTERVAL '1 second'
+				SELECT $1,id,NULLIF($2::uuid,'00000000-0000-0000-0000-000000000000'),$3,'{"body":"fixture"}',TIMESTAMPTZ '2000-01-01 00:00:00Z' + $4::integer * INTERVAL '1 second'
 				FROM attribute_type WHERE namespace='native' AND kind='message' AND name='text'`, room, author, j+1, offset)
 			require.NoError(t, err)
 		}
