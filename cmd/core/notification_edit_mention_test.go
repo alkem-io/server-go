@@ -170,6 +170,9 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		stack.redact(t, room, event, "edit-group-redact")
 		intake(room)
 		require.NotContains(t, inbox(mentioned), `"type":"mention"`, "the edit's mention goes with the message")
+		require.Equal(t, map[string]string{"email": "suppressed source_removed", "push": "suppressed source_removed"},
+			textPairs(t, ctx, pool, `SELECT channel,state||' '||COALESCE(outcome,'') FROM notification_delivery WHERE outbox_id=$1`, id),
+			"nothing unsent goes out for a deleted message")
 	})
 
 	t.Run("an_already_mentioned_member_is_not_notified_again", func(t *testing.T) {
@@ -196,6 +199,12 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		read := inbox(mentioned)
 		require.Equal(t, 1, strings.Count(read, `"type":"mention"`))
 		require.Contains(t, read, `"type":"mention","messageText":"edited comment"`)
+		var raw, message []byte
+		require.NoError(t, pool.QueryRow(ctx, `SELECT payload FROM notification_delivery
+			WHERE outbox_id=$1 AND recipient_id=$2 AND purpose='mention' AND channel='email'`, id, mentioned).Scan(&raw))
+		require.NoError(t, json.Unmarshal(raw, &message))
+		require.Contains(t, string(message), "edited comment")
+		require.NotContains(t, string(message), "before the edit", "the email quotes no text the edit removed")
 	})
 
 	t.Run("the_pending_digest_leaves_out_an_edit_mention", func(t *testing.T) {

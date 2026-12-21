@@ -78,7 +78,7 @@ func (s *Store) MaterializeNotification(ctx context.Context, outboxID int64, ori
 		}
 		if message != nil {
 			recipients, err := bound.q.RemoveChatNotificationRows(ctx, sqlc.RemoveChatNotificationRowsParams{
-				MessageID: *message, SourceKind: event.Kind,
+				MessageID: *message, SourceKinds: []string{event.Kind, app.NativeMessageTextChangedKind},
 			})
 			bound.SignalAfterCommit(app.LiveInbox, recipients, nil)
 			return false, err

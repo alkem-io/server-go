@@ -9,3 +9,7 @@ SET value_schema=jsonb_set(jsonb_set(jsonb_set(value_schema,'{properties,mention
 WHERE namespace='chat' AND kind='outbox' AND name='message.text.changed.v1';
 UPDATE public.attribute_type SET options=jsonb_set(options,'{source_kinds}',options->'source_kinds'||'["chat.message.text.changed.v1"]')
 WHERE namespace='core' AND kind='notification' AND name='mention';
+-- Edits published before this binding never reach notification intake. Without the mark, the retention sweep would audit
+-- each of them as abandoned.
+UPDATE public.outbox SET notification_intake_complete=true
+WHERE kind='chat.message.text.changed.v1' AND published_at IS NOT NULL;
