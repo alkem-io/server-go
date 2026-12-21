@@ -1146,7 +1146,7 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
   WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
    JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
-   WHERE cs.owner_entity_id=h.id AND cs.name='default' AND h.entity_type='space' AND h.parent<>public.platform_id() AND 'settings'=ANY(q.asked)
+   WHERE 'settings'=ANY(q.asked) AND h.entity_type='space' AND h.parent<>i.platform AND cs.owner_entity_id=h.id AND cs.name='default'
     AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))
   ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
  CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN s.settings
@@ -2490,7 +2490,7 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  LEFT JOIN LATERAL (SELECT c.settings->'sidebar' AS sidebar,true AS found FROM choice c
   WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs
    JOIN attribute_type st ON st.id=cs.attribute_type_id AND st.namespace='core' AND st.name='stage'
-   WHERE cs.owner_entity_id=h.id AND cs.name='default' AND h.entity_type='space' AND h.parent<>public.platform_id() AND 'settings'=ANY(q.asked)
+   WHERE 'settings'=ANY(q.asked) AND h.entity_type='space' AND h.parent<>i.platform AND cs.owner_entity_id=h.id AND cs.name='default'
     AND NOT EXISTS (SELECT FROM template tp WHERE tp.id=h.parent AND tp.settings->>'level'='0'))
   ORDER BY c.sort_order,c.id LIMIT 1 OFFSET 0) fp ON true
  CROSS JOIN LATERAL (SELECT CASE WHEN NOT COALESCE(fp.found,false) THEN s.settings
