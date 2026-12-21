@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/mail"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -322,7 +323,9 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 	intake(articleComments)
 	require.NotContains(t, string(inbox(recipient)), `"type":"organization_mention"`)
 
-	verifyGroupChatMentions(t, ctx, pool, store, stack, graph, sender, stranger, intake, inbox)
+	verifyGroupChatMentions(t, ctx, pool, store, stack, graph, sender, stranger, org, func(actor uuid.UUID) {
+		require.NoError(t, creation.AssignRole(ctx, workerActor, actor, org, "admin"))
+	}, intake, inbox)
 
 	verifyContentRoomNotifications(t, ctx, pool, store, stack, article, space, recipient, intake, inbox)
 
@@ -355,15 +358,6 @@ func TestMatrixChatNotificationOverHTTP(t *testing.T) {
 		message, err := matrixclient.ParseEvent(event)
 		require.NoError(t, err)
 		intake(group)
-		// Older group-chat mentions can remain in the inbox after new ones move to the digest.
-		require.NotContains(t, string(inbox(recipient)), message.String())
-		tag, err := pool.Exec(ctx, `INSERT INTO notification(id,recipient_id,outbox_id,type_id,payload)
- SELECT uuidv7(),$1,o.id,t.id,jsonb_build_object('refs',jsonb_build_object('rooms',ARRAY[$2::uuid],'messages',ARRAY[$3::uuid]))
- FROM outbox o CROSS JOIN attribute_type t
- WHERE o.aggregate_id=$2 AND o.kind=$4 AND t.namespace='core' AND t.kind='notification' AND t.name='mention'
- ORDER BY o.id DESC LIMIT 1`, recipient, group, message, source)
-		require.NoError(t, err)
-		require.EqualValues(t, 1, tag.RowsAffected())
 		assertMediaNotice(t, inbox(recipient), message, file.mediaKind, file.caption)
 		if file.caption != nil {
 			captioned = message
@@ -513,6 +507,31 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 	count, path = deliveries(recipient, "direct", "push")
 	require.Equal(t, directPushes+1, count, "unmuting a pinned room restores its alerts")
 	require.Equal(t, "/?chat="+direct.String(), path)
+
+	t.Run("a_muted_group_silences_its_mentions", func(t *testing.T) {
+		unmuted, _ := convOtherActor(t, pool, "mute-mentioned", "Mute mentioned")
+		_, err := pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, unmuted, group)
+		require.NoError(t, err)
+		tag(group, app.MatrixMutedTag, http.MethodPut, []byte("{}"))
+		stack.send(t, group, "mute-mention", []byte(fmt.Sprintf(`{"msgtype":"m.text","body":"muted mention","m.mentions":{"user_ids":[%q,%q]}}`,
+			stack.ids.User(recipient), stack.ids.User(unmuted))), http.StatusOK)
+		intake(group)
+		mentions := func(actor uuid.UUID) (sent, notices int) {
+			t.Helper()
+			require.NoError(t, pool.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+				 WHERE o.aggregate_id=$1 AND d.purpose='mention' AND d.recipient_id=$2),
+				(SELECT count(*) FROM notification n JOIN attribute_type t ON t.id=n.type_id
+				 WHERE n.recipient_id=$2 AND t.kind='notification' AND t.name='mention')`, group, actor).Scan(&sent, &notices))
+			return sent, notices
+		}
+		sent, notices := mentions(recipient)
+		require.Zero(t, sent, "a muted group chat sends no mention")
+		require.Zero(t, notices)
+		sent, notices = mentions(unmuted)
+		require.Equal(t, 2, sent, "an unmuted member mentioned in the same message gets the mention email and push")
+		require.Equal(t, 1, notices)
+	})
 }
 
 func assertMediaNotice(t *testing.T, data []byte, message uuid.UUID, mediaKind string, caption *string) {
@@ -545,26 +564,34 @@ func assertMediaNotice(t *testing.T, data []byte, message uuid.UUID, mediaKind s
 }
 
 func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Pool, store *postgres.Store,
-	stack matrixMediaStack, graph http.Handler, sender, stranger uuid.UUID, intake func(uuid.UUID), inbox func(uuid.UUID) []byte) {
+	stack matrixMediaStack, graph http.Handler, sender, stranger, org uuid.UUID, orgAdmin func(uuid.UUID),
+	intake func(uuid.UUID), inbox func(uuid.UUID) []byte) {
 	t.Helper()
 	const purpose, origin = "user_conversation_message_group", "https://platform.test"
 	mentioned, _ := convOtherActor(t, pool, "group-mentioned", "Mentioned")
 	mixed, _ := convOtherActor(t, pool, "group-mixed", "Mixed preferences")
 	other, _ := convOtherActor(t, pool, "group-other", "Unmentioned")
+	quiet, _ := convOtherActor(t, pool, "group-quiet", "Group chat off")
+	optedOut, _ := convOtherActor(t, pool, "group-opted-out", "Mentions off")
+	orgAdmin(other)
 	room := convRoom(t, pool, sender, mentioned, false)
-	_, err := pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$3,'member'),($2,$3,'member')`,
-		mixed, other, room)
+	_, err := pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) SELECT member.id,$2,'member' FROM unnest($1::uuid[]) member(id)`,
+		[]uuid.UUID{mixed, other, quiet, optedOut}, room)
 	require.NoError(t, err)
-	members := []uuid.UUID{mentioned, mixed, other}
-	_, err = pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
-		SELECT member.id,p.id,false,true,true FROM unnest($1::uuid[]) member(id)
-		CROSS JOIN attribute_type p WHERE p.namespace='core' AND p.name=$2`, members, purpose)
-	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
-		SELECT $1,id,true,false,true FROM attribute_type WHERE namespace='core' AND name='mention'`, mixed)
-	require.NoError(t, err)
+	members := []uuid.UUID{mentioned, mixed, other, quiet, optedOut}
+	preference := func(purpose string, inApp, email, push bool, actors ...uuid.UUID) {
+		t.Helper()
+		_, err := pool.Exec(ctx, `INSERT INTO notification_preference(user_id,purpose_id,in_app,email,push)
+			SELECT member.id,p.id,$3,$4,$5 FROM unnest($1::uuid[]) member(id)
+			CROSS JOIN attribute_type p WHERE p.namespace='core' AND p.name=$2`, actors, purpose, inApp, email, push)
+		require.NoError(t, err)
+	}
+	preference(purpose, false, true, true, mentioned, mixed, other, optedOut)
+	preference(purpose, false, false, false, quiet)
+	preference(kind.ChatMentionPurpose, true, false, true, mixed)
+	preference(kind.ChatMentionPurpose, false, false, false, optedOut)
 
-	outboxID := func() int64 {
+	outboxID := func(room uuid.UUID) int64 {
 		var id int64
 		require.NoError(t, pool.QueryRow(ctx, `SELECT max(id) FROM outbox WHERE kind=$1 AND aggregate_id=$2`,
 			kind.ChatNotificationSourceKind, room).Scan(&id))
@@ -597,44 +624,126 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 		require.NoError(t, err)
 		require.False(t, due, "each expected digest was already materialized")
 	}
+	mentionMail := func(id int64, actor uuid.UUID) string {
+		t.Helper()
+		var raw, message []byte
+		require.NoError(t, pool.QueryRow(ctx, `SELECT payload FROM notification_delivery
+			WHERE outbox_id=$1 AND recipient_id=$2 AND purpose='mention' AND channel='email'`, id, actor).Scan(&raw))
+		require.NoError(t, json.Unmarshal(raw, &message))
+		parsed, err := mail.ReadMessage(bytes.NewReader(message))
+		require.NoError(t, err)
+		return parsed.Header.Get("Subject")
+	}
+	chatName := func(id int64, actor uuid.UUID) *string {
+		t.Helper()
+		var name *string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT n.payload->>'chat_name' FROM notification n JOIN attribute_type t ON t.id=n.type_id
+			WHERE n.outbox_id=$1 AND n.recipient_id=$2 AND t.name='mention'`, id, actor).Scan(&name))
+		return name
+	}
+	// Element's shape: a plain body, an HTML pill per person and m.mentions naming them.
+	elementMention := func(text string, actors ...uuid.UUID) []byte {
+		t.Helper()
+		var users, pills []string
+		for _, actor := range actors {
+			users = append(users, stack.ids.User(actor))
+			pills = append(pills, `<a href="https://matrix.to/#/`+stack.ids.User(actor)+`">`+stack.ids.User(actor)+`</a>`)
+		}
+		raw, err := json.Marshal(map[string]any{"msgtype": "m.text", "body": strings.Join(users, " ") + ": " + text,
+			"format": "org.matrix.custom.html", "formatted_body": strings.Join(pills, " ") + ": " + text,
+			"m.mentions": map[string][]string{"user_ids": users}})
+		require.NoError(t, err)
+		return raw
+	}
 
-	body := []byte(fmt.Sprintf(`{"msgtype":"m.text","body":"group mention","m.mentions":{"user_ids":[%q,%q,%q,%q]}}`,
-		stack.ids.User(mentioned), stack.ids.User(mixed), stack.ids.User(stranger), stack.ids.User(sender)))
-	event := stack.send(t, room, "q6-group-mention", body, http.StatusOK)
+	event := stack.send(t, room, "q6-group-mention", elementMention("group mention", mentioned, mixed, stranger, sender, quiet, optedOut, org), http.StatusOK)
 	intake(room)
-	id := outboxID()
+	id := outboxID(room)
 	_, err = store.MaterializeNotification(ctx, id, origin)
 	require.NoError(t, err)
-	require.Empty(t, deliveries(id), "a group-chat mention schedules a regular digest")
-	for _, actor := range members {
-		require.NotContains(t, string(inbox(actor)), `"type":"mention"`)
+	const pushed = "Q6 sender mentioned you in Cut 1 probe"
+	expected := map[string]string{}
+	for _, actor := range []uuid.UUID{mentioned, quiet} {
+		expected[actor.String()+" mention email"], expected[actor.String()+" mention push"] = "", pushed
 	}
+	expected[mixed.String()+" mention push"] = pushed
+	require.Equal(t, expected, deliveries(id), "only admitted mentioned peers receive their immediate channels once")
+	require.Equal(t, "Q6 sender mentioned you in Cut 1 probe on Alkemio", mentionMail(id, mentioned))
+	var path string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT payload->>'url' FROM notification_delivery
+		WHERE outbox_id=$1 AND recipient_id=$2 AND purpose='mention' AND channel='push'`, id, mentioned).Scan(&path))
+	require.Equal(t, "/?chat="+room.String(), path)
+	for _, actor := range []uuid.UUID{mentioned, mixed, quiet} {
+		read := string(inbox(actor))
+		require.Equal(t, 1, strings.Count(read, `"type":"mention"`))
+		require.Contains(t, read, `"rooms":["`+room.String()+`"]`)
+	}
+	require.Equal(t, "Cut 1 probe", *chatName(id, mentioned))
 	require.NotContains(t, string(inbox(sender)), `"type":"mention"`)
 	require.Contains(t, string(inbox(stranger)), `"notifications":0`)
 
-	fire(2 * len(members))
-	expected := make(map[string]string, 2*len(members))
-	for _, member := range members {
-		expected[member.String()+" "+purpose+" email"] = ""
-		expected[member.String()+" "+purpose+" push"] = "1 new message"
+	fire(5)
+	expected[mixed.String()+" "+purpose+" email"] = ""
+	for _, actor := range []uuid.UUID{other, optedOut} {
+		expected[actor.String()+" "+purpose+" email"], expected[actor.String()+" "+purpose+" push"] = "", "1 new message"
 	}
-	require.Equal(t, expected, deliveries(id), "each member receives the normal digest in their enabled channels")
-	assertDigestPreview(t, ctx, pool, graph, sender, room, id, purpose, members, members)
+	require.Equal(t, expected, deliveries(id), "digest email reaches the peer with mention email off and the unmentioned peers")
+	assertDigestPreview(t, ctx, pool, graph, sender, room, id, purpose, []uuid.UUID{mixed, other, optedOut}, []uuid.UUID{other, optedOut})
+
+	t.Run("a_member_with_group_chat_off_still_gets_the_mention", func(t *testing.T) {
+		found := deliveries(id)
+		require.Contains(t, found, quiet.String()+" mention email")
+		require.Equal(t, pushed, found[quiet.String()+" mention push"])
+		for _, channel := range []string{"email", "push"} {
+			require.NotContains(t, found, quiet.String()+" "+purpose+" "+channel)
+		}
+		require.Equal(t, 1, strings.Count(string(inbox(quiet)), `"type":"mention"`))
+	})
+	t.Run("a_member_with_mentions_off_gets_only_the_digest", func(t *testing.T) {
+		found := deliveries(id)
+		for _, channel := range []string{"email", "push"} {
+			require.NotContains(t, found, optedOut.String()+" mention "+channel)
+		}
+		require.NotContains(t, string(inbox(optedOut)), `"type":"mention"`)
+		require.Equal(t, "1 new message", found[optedOut.String()+" "+purpose+" push"])
+	})
+	t.Run("an_organisation_admin_gets_no_mention", func(t *testing.T) {
+		var count int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notification_delivery
+			WHERE outbox_id=$1 AND (purpose='organization_mention' OR purpose='mention' AND recipient_id=$2)`, id, other).Scan(&count))
+		require.Zero(t, count)
+		require.NotContains(t, string(inbox(other)), `"type":"organization_mention"`)
+		require.NotContains(t, string(inbox(other)), `"type":"mention"`)
+	})
 
 	stack.send(t, room, "q6-group-after-mention", []byte(`{"msgtype":"m.text","body":"ordinary group message"}`), http.StatusOK)
 	intake(room)
-	id = outboxID()
-	fire(6)
+	id = outboxID(room)
+	fire(8)
 	counts := deliveries(id)
-	require.Len(t, counts, 6)
-	for _, member := range members {
-		require.Equal(t, "2 new messages", counts[member.String()+" "+purpose+" push"])
-	}
+	require.Len(t, counts, 8)
+	require.Equal(t, "1 new message", counts[mentioned.String()+" "+purpose+" push"])
+	require.Equal(t, "1 new message", counts[mixed.String()+" "+purpose+" push"])
+	require.Equal(t, "2 new messages", counts[other.String()+" "+purpose+" push"])
+	require.Equal(t, "2 new messages", counts[optedOut.String()+" "+purpose+" push"])
 
 	stack.redact(t, room, event, "q6-remove-group-mention")
 	intake(room)
-	require.NotContains(t, string(inbox(mentioned)), `"type":"mention"`)
-	require.NotContains(t, string(inbox(mixed)), `"type":"mention"`)
+	for _, actor := range []uuid.UUID{mentioned, mixed, quiet} {
+		require.NotContains(t, string(inbox(actor)), `"type":"mention"`)
+	}
+
+	unnamed := convRoom(t, pool, sender, mentioned, false)
+	_, err = pool.Exec(ctx, `UPDATE profile SET display_name=NULL WHERE entity_id=$1`, unnamed)
+	require.NoError(t, err)
+	stack.send(t, unnamed, "q6-unnamed-group-mention", elementMention("unnamed group mention", mentioned), http.StatusOK)
+	intake(unnamed)
+	id = outboxID(unnamed)
+	_, err = store.MaterializeNotification(ctx, id, origin)
+	require.NoError(t, err)
+	require.Equal(t, "Q6 sender mentioned you in a group chat", deliveries(id)[mentioned.String()+" mention push"])
+	require.Equal(t, "Q6 sender mentioned you in a group chat on Alkemio", mentionMail(id, mentioned))
+	require.Nil(t, chatName(id, mentioned), "an unnamed group sends no chat name")
 }
 
 // A preview narrowed to the digest purpose lists only the recipients intake keeps on it.
