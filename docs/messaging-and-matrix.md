@@ -332,7 +332,7 @@ Rules that apply across the paths:
 - A valid platform session takes precedence; a bearer token is considered only when no valid session is present.
 - A presented but invalid session, a session awaiting its second factor, or an unknown token is refused with `M_UNKNOWN_TOKEN`. It is never downgraded to anonymous.
 - If session or token verification cannot be performed, the answer is a retryable `503`, not a denial and not an admission.
-- On the session path, all tabs of one platform session share one device ID, derived from the session. Web clients still send `X-Alkemio-Client-Instance`; the server neither reads, counts nor stores it, and it stays in the CORS allowed headers so their preflight passes. `DELETE /api/auth/matrix/instance` answers `204` for the platform origin (`403` for any other) and does nothing else; it remains until the web client stops calling it when a tab closes.
+- On the session path, all tabs of one platform session share one device ID, derived from the session. The server keeps nothing per tab: a web client sends `X-Alkemio-Client: web` and no instance header.
 - On the bearer path, the token must belong to a declared OAuth client and to one device grant. Each (actor, device) pair holds one grant with a declared lifecycle; `POST /v3/logout` revokes it.
 - Media requests must carry credentials in the `Authorization` header; an `access_token` query parameter is refused there, because the query string is forwarded to the file service.
 - Cross-origin rules differ by path: session requests allow only the platform origin with credentials; bearer requests allow any origin without credentials.
