@@ -470,8 +470,9 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `drift` | `make drift-checks`. |
 | `schema` | `scripts/schema-check.sh` against a PostgreSQL built with the native extension. |
 | `lint` | Full build, `go vet` and golangci-lint. |
-| `test` | The suite in five parallel shards (`core-1`, `core-2`, `postgres`, `graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. In `rest`, the packages `tools/gates/service_free.py` proves to use no shared service run beside each other; all others run one at a time. The `graphql` shard, the shortest, also runs `make test-collaboration test-collaboration-e2e`. Each shard uploads the time of every test (`test-times-<shard>`). |
-| `coverage` | Merges the shard profiles and applies the `coverage.baseline` ratchet. |
+| `select` | Decides which tests the run needs (`tools/gates/select_tests.py`) and prints, per shard, how many it selected and why each test file is among them. |
+| `test` | The suite in five parallel shards (`core-1`, `core-2`, `postgres`, `graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages, and on a narrowed run the selected tests of each. A shard with no selected test does nothing. In `rest`, the packages `tools/gates/service_free.py` proves to use no shared service run beside each other; all others run one at a time. The `graphql` shard, the shortest, also runs `make test-collaboration test-collaboration-e2e`. Each shard uploads the time of every test (`test-times-<shard>`). |
+| `coverage` | Merges the shard profiles and applies the `coverage.baseline` ratchet, on a run of every test. A narrowed run is not measured and says so. |
 | `sonarqube` | Static analysis scan using `sonar-project.properties`. Advisory. |
 | `vips` | Checks that the File image's Alpine release (the base of the Dockerfile's `file` stage) is the job's, then runs `make vips-check`. |
 | `govulncheck` | Scans the CGO-free build and the libvips build of `cmd/file`. |
@@ -493,9 +494,23 @@ under the commit's SHA only when the job passed: a failed or cancelled run saves
 unused for five days. `cache-prune` and `cache-prune-early` keep the newest cache of each kind and delete the older
 ones. In `test`, `core-2` restores the cache `core-1` saves; every other shard saves its own. Pull requests only restore.
 
-Every run runs every shard. Every night CI runs them again on `develop`: it repeats what a pull request's run
-already ran and is kept to show flaky tests. A newer push cancels the run of an older one, on `develop` as on a
-pull request.
+A pull request into `develop` runs only the tests its change selects; every other run, the push to `develop` and
+the nightly run among them, runs every test. `tools/gates/select_tests.py` holds the rules. A changed test file
+runs its own tests. Any other changed file of a package runs the test files in its directory and those that import
+the package directly. A changed test helper (a test file without tests or with `TestMain`, a file under
+`testdata/`) runs every test in its directory. Files that tests read by path or build have a row in the script,
+and a change to how the tests run, to the schema or its rows, or to a path no rule names runs every test.
+
+Imports are followed one level only. A test that reaches a package through another one, such as a `cmd/core` test
+that calls `internal/app` over HTTP, does not run on a pull request that changes only that package. The push to
+`develop` and the nightly run are the check on this and on the rules: a failure there that no pull request showed
+is such a test or a missing row. A narrowed run does not measure coverage, since it ran part of the tests: the
+`coverage` job says so, and the push to `develop` applies the baseline. A test added to a file needs nothing; a test
+that reads a file outside its package or builds another package needs a row in the script.
+
+A newer push cancels the run of an older one, on `develop` as on a pull request. When a run that should be
+narrowed runs every test because the selection could not be worked out, the `select` job puts a warning on the
+run's page.
 Every job has a time limit.
 
 ### Other workflows

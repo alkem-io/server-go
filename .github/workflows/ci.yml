@@ -12,7 +12,8 @@ on:
   push:
     branches: [develop, main]
     paths: ['**', '!.github/workflows/**', '.github/workflows/ci.yml', '!.coderabbit.yaml']
-  # The nightly run on develop. It repeats what a pull request's run already ran, and is kept to show flaky tests.
+  # The nightly run of everything on develop, whatever the day's changes selected. It is the check on the rules that
+  # decide which tests a change runs: a rule that misses an input shows up here.
   schedule:
     - cron: '17 2 * * *'
 # A newer commit cancels the run of an older one, on a pull request and on develop or main alike: merges do not queue
@@ -318,8 +319,30 @@ jobs:
   # The suite runs one package at a time against one database, so it is split across parallel jobs, each with its own
   # Postgres, NATS and Redis; `coverage` merges their profiles and applies the baseline. cmd/core is the largest
   # package and is split by test name.
+  # Decides which tests this run needs. A pull request into develop runs the tests of the test files its change
+  # selects (tools/gates/select_tests.py): a shard with none still has a job, which does nothing, and a shard with
+  # some runs only those. Every other run, the push to develop and the nightly run among them, runs every test.
+  select:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      shards: ${{ steps.select.outputs.shards }}
+      # The selected test files as a JSON list; empty when the run runs every test.
+      tests: ${{ steps.select.outputs.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0 }
+      - id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 -B tools/gates/select_tests.py >> "$GITHUB_OUTPUT" 2> >(tee -a "$GITHUB_STEP_SUMMARY" >&2)
+
   test:
     name: test (${{ matrix.shard }})
+    needs: [select]
     # Draft PRs skip the suite; marking the PR ready for review runs it.
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
@@ -352,8 +375,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
       - run: git config --global --add safe.directory '*'
+      # heavy is false for a documentation-only pull request and for a shard this run does not need.
       - id: docs
-        run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+        env:
+          SELECTED: ${{ contains(fromJSON(needs.select.outputs.shards), matrix.shard) }}
+        run: |
+          decided=$(python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}")
+          printf '%s\n' "$decided" | sed "s/^heavy=true\$/heavy=$SELECTED/" >> "$GITHUB_OUTPUT"
       - run: bash scripts/ci/check.sh deps test "${{ matrix.shard }}"
         if: ${{ steps.docs.outputs.heavy == 'true' }}
       # Not a service container: the job would wait for its image and its start before the first step. It starts
@@ -401,7 +429,9 @@ jobs:
         run: bash scripts/ci/check.sh elasticsearch wait
       - name: Select the shard
         if: ${{ steps.docs.outputs.heavy == 'true' }}
-        run: bash scripts/ci/test-shard.sh "${{ matrix.shard }}" >> "$GITHUB_ENV"
+        env:
+          TESTS: ${{ needs.select.outputs.tests }}
+        run: bash scripts/ci/test-shard.sh "${{ matrix.shard }}" "$TESTS" >> "$GITHUB_ENV"
       - name: Prepare unprivileged tests
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/unprivileged-tests.sh
@@ -443,8 +473,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
           path: .cache/${{ matrix.shard }}-test-times.tsv
+      # A narrowed run measures no coverage: its profile covers only the tests it ran.
       - name: Upload coverage profile
-        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        if: ${{ steps.docs.outputs.heavy == 'true' && needs.select.outputs.tests == '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage-${{ matrix.shard }}
@@ -463,8 +494,10 @@ jobs:
           key: go-test-${{ matrix.cache }}-${{ github.sha }}
 
 
+  # Merges the shard profiles and applies the baseline, on a run of every test. A pull request whose run was narrowed
+  # is not measured, and says so: a profile of part of the tests would read as a drop. The push to develop measures it.
   coverage:
-    needs: [test]
+    needs: [select, test]
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -474,11 +507,17 @@ jobs:
       - id: docs
         run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        if: ${{ steps.docs.outputs.heavy == 'true' && needs.select.outputs.tests == '' }}
         with: { pattern: coverage-*, path: shards, merge-multiple: true }
       - name: Check merged test coverage
-        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        if: ${{ steps.docs.outputs.heavy == 'true' && needs.select.outputs.tests == '' }}
         run: bash scripts/ci/check.sh coverage shards
+      - name: Say that coverage was not measured
+        if: ${{ steps.docs.outputs.heavy == 'true' && needs.select.outputs.tests != '' }}
+        run: |
+          said='not measured: this pull request ran only the tests its change selects. The push to develop and the nightly run measure coverage and apply the baseline.'
+          echo "coverage: $said" | tee coverage.log
+          echo "::notice title=Coverage::$said"
       - name: Upload the merged profile
         if: ${{ !cancelled() && steps.docs.outputs.heavy == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -491,9 +530,10 @@ jobs:
 
   # Advisory, as in server: SonarQube's analysis and quality gate never block a merge. sonarqube.alkem.io runs the
   # community branch plugin, so pull requests are analysed as pull requests and pushes to develop and main as their
-  # branches; the scanner detects which. It reads the merged coverage profile from the coverage job.
+  # branches; the scanner detects which. It reads the merged coverage profile from the coverage job; a narrowed
+  # run has none, and its analysis leaves coverage out so that the missing profile does not read as no coverage.
   sonarqube:
-    needs: [coverage]
+    needs: [select, coverage]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -511,6 +551,8 @@ jobs:
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         uses: sonarsource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8
         continue-on-error: true
+        with:
+          args: ${{ needs.select.outputs.tests != '' && '-Dsonar.coverage.exclusions=**/*' || '' }}
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
@@ -748,7 +790,7 @@ jobs:
   # because one it needs failed is caught by that failure. sonarqube and trivy are advisory and the cache jobs are housekeeping.
   ci-ok:
     if: ${{ always() }}
-    needs: [lint, drift, schema, gate-selftests, gates, test, coverage, vips, govulncheck, build-image, postgres-image]
+    needs: [lint, drift, schema, gate-selftests, gates, select, test, coverage, vips, govulncheck, build-image, postgres-image]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -775,7 +817,7 @@ jobs:
           title='The nightly CI run on develop failed'
           body="The nightly run of every test shard failed at ${GITHUB_SHA}: ${RUN_URL}
 
-          It repeats what a pull request's run already ran, so a failure here that no pull request showed points at a flaky test."
+          It runs all tests whatever the day's changes selected, so a failure here that no pull request showed means a rule in tools/gates/select_tests.py misses an input of the failing test, or the test is flaky."
           number=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title \
             --jq "[.[] | select(.title == \"$title\")][0].number // empty")
           if [ -n "$number" ]; then
