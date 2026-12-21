@@ -40,7 +40,8 @@ func LiveAccessRoute(actor uuid.UUID, check func(context.Context, domain.LiveAcc
 const liveAccessBatch = 100
 
 // LiveAccess answers every requested pair, a batch at a time. A batch that fails leaves its pairs unchanged and the others
-// are still checked; the error joins the failed batches, so the caller reports it and the change is tried again.
+// are still checked; the error joins the failed batches, so the caller reports it and the change is tried again. The batches
+// run one after another, never together: a long evaluation holds a core and an old snapshot on the shared database.
 func (c *FileCoreClient) LiveAccess(ctx context.Context, request domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
 	levels := make(map[domain.LiveAccessPair]domain.LiveAccessLevel, len(request.Pairs))
 	var failed error

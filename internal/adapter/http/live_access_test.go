@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,11 +41,15 @@ func TestLiveAccessRouteLogsAFailedCheck(t *testing.T) {
 
 // liveAccessClient serves the live-access route over h2c from a check that answers every pair 'none' and fails the calls
 // named in failing (counted from 1); the returned sizes list the pairs of each call.
-func liveAccessClient(t *testing.T, failing ...int) (*httpadapter.FileCoreClient, func() []int) {
+func liveAccessClient(t *testing.T, failing ...int) (*httpadapter.FileCoreClient, func() []int, *atomic.Int32) {
 	t.Helper()
 	var mu sync.Mutex
 	var sizes []int
+	var running, together atomic.Int32 // together is the most calls the core has had at once
 	path, handler := httpadapter.LiveAccessRoute(uuid.New(), func(_ context.Context, request domain.LiveAccessRequest) ([]domain.LiveAccessVerdict, error) {
+		together.Store(max(together.Load(), running.Add(1)))
+		defer running.Add(-1)
+		time.Sleep(5 * time.Millisecond) // long enough for calls made together to overlap
 		mu.Lock()
 		sizes = append(sizes, len(request.Pairs))
 		call := len(sizes)
@@ -72,7 +77,7 @@ func liveAccessClient(t *testing.T, failing ...int) (*httpadapter.FileCoreClient
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(sizes)
-	}
+	}, &together
 }
 
 func liveAccessRequest(n int) domain.LiveAccessRequest {
@@ -83,13 +88,14 @@ func liveAccessRequest(n int) domain.LiveAccessRequest {
 	return request
 }
 
-// A snapshot larger than one batch is asked in fixed batches and every pair is answered, in one answer.
+// A snapshot larger than one batch is asked in fixed batches, one after another, and every pair is answered in one answer.
 func TestLiveAccessCarriesASnapshotInBatches(t *testing.T) {
-	client, sizes := liveAccessClient(t)
+	client, sizes, together := liveAccessClient(t)
 	request := liveAccessRequest(250)
 	levels, err := client.LiveAccess(t.Context(), request)
 	require.NoError(t, err)
 	require.Equal(t, []int{100, 100, 50}, sizes())
+	require.EqualValues(t, 1, together.Load(), "the batches run one after another")
 	require.Len(t, levels, 250)
 	for _, pair := range request.Pairs {
 		require.Equal(t, domain.AccessNone, levels[pair])
@@ -98,7 +104,7 @@ func TestLiveAccessCarriesASnapshotInBatches(t *testing.T) {
 
 // A batch that fails leaves its own pairs unchanged, the others are still checked, and the failure is returned.
 func TestLiveAccessFailedBatchLeavesItsPairsAndChecksTheOthers(t *testing.T) {
-	client, sizes := liveAccessClient(t, 2)
+	client, sizes, _ := liveAccessClient(t, 2)
 	request := liveAccessRequest(250)
 	levels, err := client.LiveAccess(t.Context(), request)
 	require.Error(t, err)
