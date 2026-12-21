@@ -166,6 +166,7 @@ func (q *Queries) CreateMembershipRequest(ctx context.Context, arg CreateMembers
 
 const HeldRoles = `-- name: HeldRoles :many
 SELECT c.role::text AS role FROM credential c WHERE c.actor_id=$1::uuid AND c.resource_id=$2::uuid
+ AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())
 `
 
 type HeldRolesParams struct {
@@ -341,7 +342,7 @@ WITH target AS MATERIALIZED (
   AND ($5::text IS NULL OR p.display_name ILIKE '%'||$5::text||'%') OFFSET 0) p ON true
  LEFT JOIN LATERAL (SELECT entity_id FROM entity_fact f WHERE f.entity_id=e.id AND f.fact_id='promote' AND (f.value).boolean_value OFFSET 0) f ON true
  LEFT JOIN LATERAL (SELECT actor_id FROM credential c WHERE c.actor_id=e.id AND c.resource_id=t.id
-  AND c.role::public.authz_relation=$1::text::public.authz_relation OFFSET 0) member ON true
+  AND c.role::public.authz_relation=$1::text::public.authz_relation AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) OFFSET 0) member ON true
  WHERE 'invite'=ANY((k.rule).entry_modes) AND k.admits
   AND member.actor_id IS NULL
   AND (f.entity_id IS NULL,p.display_name,e.id)>(COALESCE($6::boolean,false),
@@ -362,11 +363,11 @@ SELECT p.id,p.display_name::text AS display_name,p.unpromoted::boolean AS unprom
  (admin.resource_id IS NOT NULL)::boolean AS has_admin,p.same_account::boolean AS same_account
 FROM page p LEFT JOIN pending ON pending.actor_id=p.id
 LEFT JOIN LATERAL (SELECT actor_id FROM credential c WHERE c.actor_id=p.id AND c.resource_id=p.parent_id
- AND c.role::public.authz_relation=$1::text::public.authz_relation OFFSET 0) parent_member ON true
+ AND c.role::public.authz_relation=$1::text::public.authz_relation AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) OFFSET 0) parent_member ON true
 LEFT JOIN LATERAL (SELECT value FROM entity_attribute a
  WHERE a.entity_id=p.id AND a.attribute_type_id=p.settings_type OFFSET 0) setting ON true
 LEFT JOIN LATERAL (SELECT resource_id FROM credential c WHERE c.resource_id=p.id
- AND c.role::public.authz_relation='admin' LIMIT 1) admin ON true
+ AND c.role::public.authz_relation='admin' AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) LIMIT 1) admin ON true
 ORDER BY p.unpromoted,p.display_name,p.id
 `
 
@@ -523,9 +524,9 @@ SELECT t.position,
  COALESCE(e.entity_type::text,'')::text AS actor_type,
  (t.actor IS NULL OR COALESCE(cfg.is_actor AND actor_active(t.actor),false))::boolean AS active,
  EXISTS(SELECT FROM credential c WHERE c.actor_id=t.actor AND c.resource_id=$1::uuid
-   AND c.role::text=$2::text)::boolean AS member,
+   AND c.role::text=$2::text AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))::boolean AS member,
  EXISTS(SELECT FROM credential c WHERE c.actor_id=t.actor AND c.resource_id=$3::uuid
-   AND c.role::text=$2::text)::boolean AS parent_member,
+   AND c.role::text=$2::text AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))::boolean AS parent_member,
  EXISTS(SELECT FROM membership_request r JOIN entity re ON re.id=r.id
    WHERE re.parent_id=$1::uuid AND (
     (r.kind='membership_invitation' AND r.state IN ('invited','accepting') AND (r.actor_id=t.actor OR (t.actor IS NULL AND r.actor_id IS NULL AND r.email=t.email)))
@@ -538,7 +539,7 @@ SELECT t.position,
    at.value_schema#>>'{properties,membership,properties,allow_space_invitations,default}')::boolean FROM attribute_type at
    LEFT JOIN entity_attribute a ON a.attribute_type_id=at.id AND a.entity_id=t.actor
    WHERE at.namespace='core' AND at.name='org_settings'),false)::boolean AS accepts_space_invitations,
- EXISTS(SELECT FROM credential c WHERE c.resource_id=t.actor AND c.role::text='admin')::boolean AS has_admin,
+ EXISTS(SELECT FROM credential c WHERE c.resource_id=t.actor AND c.role::text='admin' AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))::boolean AS has_admin,
  EXISTS(SELECT FROM space s WHERE s.id=$1::uuid AND s.account_id=e.parent_id)::boolean AS same_account
 FROM targets t LEFT JOIN entity e ON e.id=t.actor LEFT JOIN entity_type_config cfg ON cfg.entity_type=e.entity_type
 ORDER BY t.position
@@ -613,20 +614,18 @@ WITH admitted AS MATERIALIZED (
 ), resource AS MATERIALIZED (
  SELECT e.id,cfg.membership_entry_role AS role,p.entity_type='space' AS subspace,
   EXISTS(SELECT FROM credential c WHERE c.actor_id=$2::uuid AND c.resource_id=e.id
-   AND c.role::public.authz_relation=cfg.membership_entry_role) AS member,
-  EXISTS(SELECT FROM credential c WHERE c.actor_id=$2::uuid AND c.resource_id=p.id
-   AND c.role::public.authz_relation=cfg.membership_entry_role) AS parent_member,
+   AND c.role::public.authz_relation=cfg.membership_entry_role
+   AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())) AS member,
   EXISTS(SELECT FROM membership_request r JOIN entity re ON re.id=r.id
    WHERE re.parent_id=e.id AND r.actor_id=$2::uuid
     AND r.kind='membership_invitation' AND r.state IN ('invited','accepting')) AS invited
- FROM admitted a JOIN entity e ON e.id=a.target JOIN entity p ON p.id=e.parent_id
+ FROM admitted a JOIN entity e ON e.id=$1::uuid JOIN entity p ON p.id=e.parent_id
  JOIN entity_type_config cfg ON cfg.entity_type=e.entity_type
  WHERE e.entity_type='space' AND cfg.membership_entry_role IS NOT NULL
 ), path AS MATERIALIZED (
  SELECT a.id AS space_id,a.depth,face.handle,face.display_name,
-  (a.depth=0 OR (r.subspace AND NOT r.parent_member AND held.id IS NULL)) AS placement,
-  (a.depth=0 OR COALESCE((policy.value).string_value='inherit' AND (optin.value).boolean_value,false)) AS open
- FROM (SELECT id, role, subspace, member, parent_member, invited FROM resource WHERE NOT member AND NOT invited) r
+  (a.depth=0 OR (r.subspace AND held.id IS NULL)) AS placement
+ FROM (SELECT id, role, subspace, member, invited FROM resource WHERE NOT member AND NOT invited) r
  CROSS JOIN LATERAL public.entity_ancestors(r.id) a(id,entity_type,depth)
  JOIN LATERAL (
   SELECT e.handle,p.display_name FROM entity e LEFT JOIN profile p ON p.entity_id=e.id WHERE e.id=a.id OFFSET 0
@@ -635,13 +634,7 @@ WITH admitted AS MATERIALIZED (
   SELECT c.id FROM credential c WHERE c.resource_id=a.id AND c.actor_id=$2::uuid
    AND c.role::public.authz_relation=r.role
    AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()) LIMIT 1
- ) held ON a.depth>0 AND r.subspace AND NOT r.parent_member
- LEFT JOIN LATERAL (
-  SELECT value FROM entity_fact WHERE entity_id=a.id AND fact_id='parent_rights_policy' OFFSET 0
- ) policy ON a.depth>0
- LEFT JOIN LATERAL (
-  SELECT value FROM entity_fact WHERE entity_id=a.id AND fact_id='subspace_invites' OFFSET 0
- ) optin ON a.depth>0
+ ) held ON a.depth>0 AND r.subspace
  WHERE a.entity_type='space'
 ), capacity AS MATERIALIZED (
  SELECT step.space_id,(k.policy).max_holders,
@@ -657,7 +650,7 @@ WITH admitted AS MATERIALIZED (
  WHERE k.admits AND (step.depth>0 OR 'join'=ANY((k.policy).entry_modes::text[]))
 )
 SELECT COALESCE(p.handle,'')::text AS handle,COALESCE(p.display_name,'')::text AS display_name,r.invited::boolean AS invited,
- COALESCE(p.placement,false)::boolean AS placement,COALESCE(p.open,false)::boolean AS open,(c.space_id IS NOT NULL)::boolean AS admits,
+ COALESCE(p.placement,false)::boolean AS placement,(c.space_id IS NOT NULL)::boolean AS admits,
  COALESCE(c.max_holders,0)::integer AS max_holders,(c.max_holders IS NOT NULL)::boolean AS limited,
  COALESCE(c.usage,0)::bigint AS usage
 FROM resource r LEFT JOIN path p ON true LEFT JOIN capacity c ON c.space_id=p.space_id
@@ -674,7 +667,6 @@ type MembershipJoinPreviewRow struct {
 	DisplayName string
 	Invited     bool
 	Placement   bool
-	Open        bool
 	Admits      bool
 	MaxHolders  int32
 	Limited     bool
@@ -696,7 +688,6 @@ func (q *Queries) MembershipJoinPreview(ctx context.Context, arg MembershipJoinP
 			&i.DisplayName,
 			&i.Invited,
 			&i.Placement,
-			&i.Open,
 			&i.Admits,
 			&i.MaxHolders,
 			&i.Limited,
@@ -730,7 +721,7 @@ WITH RECURSIVE requests AS MATERIALIZED (
 )
 SELECT a.request::uuid AS request,a.id::uuid AS space,COALESCE(a.handle,'')::text AS handle,p.display_name::text AS display_name,
  (a.depth=0 OR (COALESCE(r.invited_to_parent,false) AND NOT EXISTS(SELECT FROM credential c WHERE c.actor_id=r.actor_id
-   AND c.resource_id=a.id AND c.role::text=r.membership_entry_role::text)))::boolean AS joining
+   AND c.resource_id=a.id AND c.role::text=r.membership_entry_role::text AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))))::boolean AS joining
 FROM spaces a JOIN requests r ON r.id=a.request JOIN names p ON p.entity_id=a.id
 ORDER BY a.request,a.depth DESC
 `
@@ -841,10 +832,53 @@ func (q *Queries) MembershipMissingAncestors(ctx context.Context, arg Membership
 	return items, nil
 }
 
+const MembershipMissingJoinAncestors = `-- name: MembershipMissingJoinAncestors :many
+SELECT p.id::uuid AS parent,a.id::uuid AS ancestor
+FROM unnest($1::uuid[]) p(id)
+CROSS JOIN LATERAL entity_ancestors(p.id) a(id,entity_type,depth)
+JOIN entity_type_config cfg ON cfg.entity_type=a.entity_type
+WHERE a.entity_type='space' AND NOT EXISTS (
+ SELECT FROM credential c WHERE c.resource_id=a.id AND c.actor_id=$2::uuid
+  AND c.role::public.authz_relation=cfg.membership_entry_role AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp()))
+ORDER BY a.depth DESC
+`
+
+type MembershipMissingJoinAncestorsParams struct {
+	Parents []uuid.UUID
+	Actor   uuid.UUID
+}
+
+type MembershipMissingJoinAncestorsRow struct {
+	Parent   uuid.UUID
+	Ancestor uuid.UUID
+}
+
+// Each parent and its ancestor spaces where the actor holds no live entry role: the spaces a self-join of any of its
+// children would also join.
+func (q *Queries) MembershipMissingJoinAncestors(ctx context.Context, arg MembershipMissingJoinAncestorsParams) ([]MembershipMissingJoinAncestorsRow, error) {
+	rows, err := q.db.Query(ctx, MembershipMissingJoinAncestors, arg.Parents, arg.Actor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MembershipMissingJoinAncestorsRow
+	for rows.Next() {
+		var i MembershipMissingJoinAncestorsRow
+		if err := rows.Scan(&i.Parent, &i.Ancestor); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const MembershipRequestRows = `-- name: MembershipRequestRows :many
 WITH viewer_accounts AS MATERIALIZED (
  SELECT account.id,account.parent_id FROM credential c JOIN entity account ON account.id=c.resource_id
- WHERE c.actor_id=$2::uuid AND c.role::text='admin' AND c.resource_type='account'
+ WHERE c.actor_id=$2::uuid AND c.role::text='admin' AND c.resource_type='account' AND (c.expires_at IS NULL OR c.expires_at>transaction_timestamp())
 ), viewer_addressees AS (
  SELECT parent_id AS id FROM viewer_accounts
  UNION
@@ -947,9 +981,8 @@ func (q *Queries) MembershipRequestRows(ctx context.Context, arg MembershipReque
 const MembershipRequestsPage = `-- name: MembershipRequestsPage :many
 WITH candidates AS MATERIALIZED (
  SELECT r.id,re.created_at,re.parent_id AS resource FROM membership_request r JOIN entity re ON re.id=r.id
- WHERE r.kind<>'membership_offer'
-  AND CASE WHEN $1::text IS NULL THEN r.state NOT IN ('archived','cancelled')
-           ELSE r.state=$1::text END
+ WHERE r.kind<>'membership_offer' AND ($1::text IS NULL OR r.state=$1::text)
+  AND ($1::text IS NOT NULL OR r.state NOT IN ('archived','cancelled'))
   AND (re.parent_id=$2::uuid OR r.actor_id=$3::uuid)
 ), allowed AS MATERIALIZED (
  SELECT d.target,d.privilege FROM authz_evaluate(ARRAY(

@@ -50,10 +50,10 @@ type creationPostData struct {
 
 // ValidateBlueprintCarriers checks stored carrier shapes for every node, independently of the root type.
 func ValidateBlueprintCarriers(ctx context.Context, tx Transaction, blueprint json.RawMessage) error {
-	return validateBlueprintCarriers(ctx, tx.PostCreation().Schemas(), blueprint, false)
+	return validateBlueprintCarriers(ctx, tx.PostCreation().Schemas(), blueprint, false, false)
 }
 
-func validateBlueprintCarriers(ctx context.Context, schemas *kind.Schemas, raw json.RawMessage, input bool) error {
+func validateBlueprintCarriers(ctx context.Context, schemas *kind.Schemas, raw json.RawMessage, input, copied bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -67,7 +67,7 @@ func validateBlueprintCarriers(ctx context.Context, schemas *kind.Schemas, raw j
 	}
 	for _, node := range envelope.Nodes {
 		if node.Type == "post" {
-			if err := validateCreationPostData(schemas, node.Data); err != nil {
+			if err := validateCreationPostData(schemas, node.Data, copied); err != nil {
 				return err
 			}
 		}
@@ -84,7 +84,7 @@ func validateBlueprintCarriers(ctx context.Context, schemas *kind.Schemas, raw j
 	return validateCreationChoiceSets(schemas, envelope.ChoiceSets)
 }
 
-func validateCreationPostData(schemas *kind.Schemas, raw json.RawMessage) error {
+func validateCreationPostData(schemas *kind.Schemas, raw json.RawMessage, copied bool) error {
 	var data creationPostData
 	if json.Unmarshal(raw, &data) != nil {
 		return domain.ErrInvalid
@@ -96,7 +96,15 @@ func validateCreationPostData(schemas *kind.Schemas, raw json.RawMessage) error 
 		return invalidCarrier("post settings", err)
 	}
 	if len(data.ResponseDefaults) > 0 && string(data.ResponseDefaults) != "null" {
-		if err := kind.ValidatePostResponseDefaults(schemas, data.Kind, data.ResponseDefaults); err != nil {
+		defaults := data.ResponseDefaults
+		var form map[string]json.RawMessage
+		if copied && data.Kind == "form" && json.Unmarshal(defaults, &form) == nil {
+			// A copy keeps the stored form title and description as written; their length caps apply when they are written.
+			delete(form, "title")
+			delete(form, "description")
+			defaults, _ = json.Marshal(form)
+		}
+		if err := kind.ValidatePostResponseDefaults(schemas, data.Kind, defaults); err != nil {
 			return invalidResponseDefaults(err)
 		}
 	}

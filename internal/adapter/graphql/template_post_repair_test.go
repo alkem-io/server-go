@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -149,11 +150,18 @@ func TestSpaceTemplateCopiesFormOpen(t *testing.T) {
 		require.Zero(t, f.count(t, `SELECT count(*) FROM entity e JOIN post p ON p.id=e.id WHERE e.parent_id=$1`, id))
 		return id
 	}
-	// Previously saved templates may already contain a closed form.
-	closeForm(checkOpen(template.ID))
+	// Previously saved templates may already contain a closed form, and a form description longer than today's cap.
+	saved := checkOpen(template.ID)
+	closeForm(saved)
+	long := strings.Repeat("d", 2100)
+	_, err := f.pool.Exec(t.Context(), `UPDATE post SET response_defaults=jsonb_set(response_defaults,'{description}',to_jsonb($2::text)) WHERE id=$1`, saved, long)
+	require.NoError(t, err)
 	instance := f.create(t, f.admin, map[string]any{"parent": f.space.String(), "template": template.ID.String(), "blueprint": blueprint("A new subspace", nil)})
 	require.Empty(t, instance.Errors)
-	submit(checkOpen(instance.Data.CreateSpace.Node.ID))
+	var copiedForm uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT p.id FROM post p JOIN entity e ON e.id=p.id JOIN entity owner ON owner.id=e.parent_id
+ WHERE (owner.id=$1 OR owner.parent_id=$1) AND p.content_kind='form' AND p.response_defaults->>'description'=$2`, instance.Data.CreateSpace.Node.ID, long).Scan(&copiedForm))
+	submit(copiedForm)
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM post p JOIN entity e ON e.parent_id=p.id JOIN post r ON r.id=e.id
  WHERE p.id=$1 AND p.response_policy->'accept_new'='false' AND r.content_kind='form_response'`, form))
 }

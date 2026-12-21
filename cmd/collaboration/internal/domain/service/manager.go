@@ -149,10 +149,6 @@ type Manager struct {
 	// transient retry for one connecting client, never a false admission.
 	deleteEpoch uint64
 
-	// accessEpoch counts revocation passes. A pass sees only the members already in
-	// a room, so a join that overlaps one is admitted again (see Join).
-	accessEpoch atomic.Uint64
-
 	// sf collapses concurrent first-connects for the same document onto ONE
 	// materialization, so newRoom runs OFF mu (no lock across I/O).
 	sf singleflight.Group
@@ -292,26 +288,12 @@ type JoinRequest struct {
 // Join attaches a pending connection to the room for the request's document
 // (materializing it on first connect) and returns the session plus the complete
 // initial frame batch. The handler activates it only after that batch is queued,
-// so no room broadcast can overtake admission. The Manager evaluates per-document authZ ONCE,
-// before the room is materialized, to set the session's collaborator mode; the room
+// so no room broadcast can overtake admission. The Manager evaluates per-document authZ before the room is
+// materialized, to set the session's collaborator mode, and again once the connection is registered in the room, so
+// an access change that raced the join is not lost; the room
 // enforces the connection cap. A join can therefore be refused
 // (ErrForbidden / errRoomFull) or fail closed on an authZ error.
 func (m *Manager) Join(ctx context.Context, req JoinRequest) (*Session, [][]byte, error) {
-	// A revocation pass snapshots members already in a room, so a join admitted
-	// under the mode read before the pass would keep it. Admit again if a pass
-	// started in between; the second attempt reads the committed access.
-	for range 2 {
-		epoch := m.accessEpoch.Load()
-		session, frames, err := m.join(ctx, req)
-		if err != nil || m.accessEpoch.Load() == epoch {
-			return session, frames, err
-		}
-		session.Leave()
-	}
-	return nil, nil, errRoomUnavailable
-}
-
-func (m *Manager) join(ctx context.Context, req JoinRequest) (*Session, [][]byte, error) {
 	// AUTHORIZE FIRST — before acquire, which materializes the room: it loads the
 	// document from durable storage, opens a fan-out subscription, and takes a
 	// registry slot. Evaluating after that let an actor with no read access make
@@ -363,7 +345,12 @@ func (m *Manager) join(ctx context.Context, req JoinRequest) (*Session, [][]byte
 			if jr.err != nil {
 				return nil, nil, jr.err
 			}
-			return &Session{room: room, id: jr.id, conn: req.Conn}, jr.frames, nil
+			session := &Session{room: room, id: jr.id, conn: req.Conn}
+			if err := m.recheckJoined(ctx, req, mode); err != nil {
+				session.Leave()
+				return nil, nil, err
+			}
+			return session, jr.frames, nil
 		case <-room.done:
 			// The room tore down after our enqueue won the buffered-send race but
 			// before processing the join: its run loop has exited and nothing will
@@ -375,6 +362,17 @@ func (m *Manager) join(ctx context.Context, req JoinRequest) (*Session, [][]byte
 		}
 	}
 	return nil, nil, errRoomUnavailable
+}
+
+// recheckJoined asks again, once the connection is a member of its room. An access change made after the first check and
+// before the join was registered was not seen by the recheck pass, which only knows registered members; this answer
+// has it. A join whose access or mode has been lost since is dropped.
+func (m *Manager) recheckJoined(ctx context.Context, req JoinRequest, admitted model.CollaboratorMode) error {
+	mode, err := m.authorizeSession(ctx, req.ID, req.Identity)
+	if err == nil && admitted == model.ModeCollaborator && mode != admitted {
+		err = ErrForbidden
+	}
+	return err
 }
 
 func (m *Manager) openDocument(ctx context.Context, id model.DocumentID) (uint64, model.Metadata, error) {

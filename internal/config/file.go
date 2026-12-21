@@ -2,8 +2,6 @@ package config
 
 import (
 	"crypto/ed25519"
-	"errors"
-	"fmt"
 	"strconv"
 	"time"
 
@@ -48,17 +46,21 @@ func LoadFile() (File, error) {
 	}
 	stall, err := positiveFileDuration(inputs, "FILE_UPLOAD_STALL_TIMEOUT", "30s")
 	if err != nil {
-		return File{}, errors.New("FILE_UPLOAD_STALL_TIMEOUT must be a positive duration")
+		return File{}, logging.Diagnostic("FILE_UPLOAD_STALL_TIMEOUT must be a positive duration")
 	}
 	internalUploadLimit, err := strconv.ParseInt(inputs.String("MAX_UPLOAD_SIZE", "33554432"), 10, 64)
 	if err != nil || internalUploadLimit <= 0 || internalUploadLimit > 1<<30 {
-		return File{}, errors.New("MAX_UPLOAD_SIZE must be a positive byte count of at most 1 GiB")
+		return File{}, logging.Diagnostic("MAX_UPLOAD_SIZE must be a positive byte count of at most 1 GiB")
 	}
 	replicaInterval, err := time.ParseDuration(inputs.String("FILE_REPLICA_INTERVAL", ""))
 	if err != nil || replicaInterval <= 0 {
-		return File{}, errors.New("FILE_REPLICA_INTERVAL is required: a positive duration such as 10s")
+		return File{}, logging.Diagnostic("FILE_REPLICA_INTERVAL is required: a positive duration such as 10s")
 	}
 	wopi, err := loadWOPI(inputs)
+	if err != nil {
+		return File{}, err
+	}
+	natsURL, err := fileBroker(inputs, wopi)
 	if err != nil {
 		return File{}, err
 	}
@@ -75,10 +77,19 @@ func LoadFile() (File, error) {
 	}{MaxResidence: 7 * 24 * time.Hour}
 	inputs.YAML("cache", &cache)
 	if cache.MaxResidence <= 0 {
-		return File{}, errors.New("file.cache.max_residence must be a positive duration")
+		return File{}, logging.Diagnostic("file.cache.max_residence must be a positive duration")
 	}
 	return File{Logging: inputs.Logging(), Imaging: imaging, CacheMaxResidence: cache.MaxResidence, Shared: inputs.Shared, FileServe: serve, InternalAddress: inputs.String("FILE_INTERNAL_ADDRESS", ":8443"), UploadPublicKeys: keys, UploadStallTimeout: stall, InternalUploadLimit: internalUploadLimit,
-		ReplicaInterval: replicaInterval, WOPI: wopi, NATSURL: inputs.String("NATS_URL", "nats://localhost:4222"), Trust: loadTrust(inputs), CollabInternalURL: collab, PublicFileOrigin: publicOrigin}, inputs.Err()
+		ReplicaInterval: replicaInterval, WOPI: wopi, NATSURL: natsURL, Trust: loadTrust(inputs), CollabInternalURL: collab, PublicFileOrigin: publicOrigin}, inputs.Err()
+}
+
+// fileBroker is the broker of the access changes that revoke Office tokens: with Office configured it has no default.
+func fileBroker(inputs *Inputs, wopi WOPI) (string, error) {
+	url := inputs.Get("NATS_URL")
+	if wopi.CollaboraURL != "" && url == "" {
+		return "", logging.Diagnostic("NATS_URL is required when WOPI_COLLABORA_URL is set")
+	}
+	return url, nil
 }
 
 func loadFileCollaboration(inputs *Inputs, fallback string) (internal, public string, err error) {
@@ -96,7 +107,7 @@ func loadFileCollaboration(inputs *Inputs, fallback string) (internal, public st
 func positiveFileDuration(inputs *Inputs, name, fallback string) (time.Duration, error) {
 	value, err := time.ParseDuration(inputs.String(name, fallback))
 	if err != nil || value <= 0 {
-		return 0, fmt.Errorf("%s must be a positive duration", name)
+		return 0, logging.Diagnostic(name + " must be a positive duration")
 	}
 	return value, nil
 }

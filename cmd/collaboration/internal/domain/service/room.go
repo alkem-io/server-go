@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/antst/go-yjs/backend/persistence"
@@ -228,7 +229,9 @@ type Room struct {
 	// never block on commands after the room is gone.
 	done    chan struct{}
 	members map[connID]roomMember
-	nextID  connID
+	// grants is members as of the last join or leave, for an access recheck (Manager.Reauthorize).
+	grants atomic.Pointer[[]sessionGrant]
+	nextID connID
 	// awarenessOwners records which current connection owns each y-awareness
 	// client id. A replacement may reuse an id; an older disconnect must not
 	// evict the replacement's presence.
@@ -1105,7 +1108,9 @@ func (r *Room) dispatch(cmd command, armSave, armIdle func(), idleTimer *time.Ti
 
 	case cmdRun:
 		cmd.run(r, armIdle)
-		cmd.done2 <- nil
+		if cmd.done2 != nil {
+			cmd.done2 <- nil
+		}
 	}
 	return true
 }
@@ -1162,6 +1167,7 @@ func (r *Room) handleJoin(
 		return joinResult{err: errRoomUnavailable}
 	}
 	r.members[id] = member
+	r.publishGrants()
 	frames := r.initialJoinFrames(admission, mode, readOnlyReason)
 
 	return joinResult{id: id, frames: frames}
@@ -1355,6 +1361,7 @@ func (r *Room) dropMember(id connID) bool {
 	// drop per member. Safe on the single-writer run loop (no concurrent r.members
 	// access); evictAwareness only needs the already-captured member value.
 	delete(r.members, id)
+	r.publishGrants()
 	if !m.pending {
 		r.metrics.ConnClosed()
 	}

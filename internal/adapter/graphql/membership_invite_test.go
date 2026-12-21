@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -610,6 +611,46 @@ func TestSupportAnswersOnlyOrganizationRequests(t *testing.T) {
 	}
 	approved, rejected, spaceApplication := application(org, "associate"), application(org, "associate"), application(f.space, "member")
 
+	// Requests are read as legacy listed them: applications by GRANT, invitations by whoever may invite, an organization's
+	// by platform support too; Content Full Access's UPDATE reads neither (#209, legacy role.set.resolver.fields.ts:476-540).
+	contentAdmin, _ := inviteUser(t, f.pool, "Content Full Access")
+	inviter, _ := inviteUser(t, f.pool, "Subspace Inviter")
+	f.grant(t, inviter, f.space, "member", "inviter")
+	_, err = f.pool.Exec(t.Context(), `UPDATE entity_fact SET value=ROW('boolean',true,NULL,NULL)::authz_scalar
+	 WHERE entity_id=$1 AND fact_id='subspace_invites'`, f.space)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,role,resource_id) VALUES($1,'content-full-access',$2)`, contentAdmin, entity.PlatformID)
+	require.NoError(t, err)
+	listed := func(actor, resource uuid.UUID) int {
+		answer := f.do(t, actor, `query($r:UUID){requests(resource:$r){totalCount}}`, map[string]any{"r": resource})
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		var page struct{ Requests struct{ TotalCount int } }
+		require.NoError(t, json.Unmarshal(answer.Data, &page))
+		return page.Requests.TotalCount
+	}
+	require.Equal(t, 4, listed(orgAdmin, org))
+	require.Equal(t, 4, listed(support, org))
+	require.Zero(t, listed(contentAdmin, org))
+	require.Equal(t, 3, listed(f.admin, f.space))
+	require.Equal(t, 2, listed(inviter, f.space), "the space's e-mail and registered-user invitations, not its application")
+	require.Zero(t, listed(contentAdmin, f.space))
+	// Support reads a space's requests only where the space lets it act as admin; this private space does not.
+	require.Equal(t, "NOT_FOUND", f.do(t, support, `query($r:UUID){requests(resource:$r){totalCount}}`, map[string]any{"r": f.space}).code(t))
+
+	// Its UPDATE still rejects an organization's or a space's application it cannot read, as legacy did
+	// (application.service.lifecycle.ts:62-69), with no request in the result; a stranger still finds nothing, and a
+	// reader without the event's privilege (support accepting another's invitation) is forbidden.
+	require.Equal(t, "FORBIDDEN", f.do(t, support, respondMutation, map[string]any{"id": organizationInvitation, "event": "accept"}).code(t))
+	for resource, role := range map[uuid.UUID]string{org: "associate", f.space: "member"} {
+		unread := application(resource, role)
+		require.Equal(t, "NOT_FOUND", f.do(t, stranger, respondMutation, map[string]any{"id": unread, "event": "reject"}).code(t))
+		require.Nil(t, f.respond(t, contentAdmin, unread, "reject").RespondToRequest.Request)
+		var state string
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT state FROM membership_request WHERE id=$1`, unread).Scan(&state))
+		require.Equal(t, "rejected", state)
+		require.Zero(t, listed(contentAdmin, resource))
+	}
+
 	for _, denied := range []struct {
 		actor, request uuid.UUID
 		event, state   string
@@ -635,6 +676,26 @@ func TestSupportAnswersOnlyOrganizationRequests(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM credential c JOIN membership_request r ON r.actor_id=c.actor_id
 	 WHERE c.resource_id=$1 AND c.role::text='associate' AND r.id=ANY($2::uuid[])`, org, []uuid.UUID{approved, rejected}).Scan(&associates))
 	require.Equal(t, 1, associates, "only the approved applicant joins the organization")
+}
+
+// A Space's invitations are read by whoever may invite there and its applications by GRANT: on an archived Space that lets
+// Platform Support act as admin, Support may invite but holds no GRANT, so with Content Full Access it reads the two
+// invitations and not the application (#209, legacy role.set.resolver.fields.ts:476-540).
+func TestSpaceInvitationsReadByInviteHolders(t *testing.T) {
+	f := newInviteFixture(t)
+	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications"}`)
+	invitee, _ := inviteUser(t, f.pool, "Archived invitee")
+	applicant, _ := inviteUser(t, f.pool, "Archived applicant")
+	f.invite(t, f.admin, map[string]any{"emails": []string{"archived@example.test"}})
+	f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{invitee}})
+	submitMembershipApplication(t, f, applicant, f.space)
+	holder, _ := inviteUser(t, f.pool, "Support and content")
+	f.grant(t, holder, entity.PlatformID, "support", "content-full-access")
+	membershipSpaceFacts(t, f, f.space, `{"allow_platform_support_as_admin":true,"visibility":"archived"}`)
+
+	answer := f.do(t, holder, `query($r:UUID){requests(resource:$r){totalCount}}`, map[string]any{"r": f.space})
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	require.JSONEq(t, `{"requests":{"totalCount":2}}`, string(answer.Data))
 }
 
 func (f *inviteFixture) subspace(t *testing.T) uuid.UUID {
@@ -1119,6 +1180,127 @@ func TestInviteExistingHolderAndOrganizationExtraRole(t *testing.T) {
 		require.NotNil(t, sent.Request)
 		require.Equal(t, roles, sent.Request.Roles)
 	}
+}
+
+// A lapsed entry credential is no membership: its holder is listed and invited again and the acceptance renews it, and a
+// lapsed parent membership does not stand for the parent of a subspace invitation, which accepting re-joins.
+func TestInviteTreatsALapsedEntryCredentialAsNone(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	sub := f.subspace(t)
+	lapse := func(actor, resource uuid.UUID) {
+		t.Helper()
+		f.grant(t, actor, resource, "member")
+		_, err := f.pool.Exec(t.Context(), `UPDATE credential SET expires_at=now()-interval '1 day' WHERE actor_id=$1 AND resource_id=$2`, actor, resource)
+		require.NoError(t, err)
+	}
+	const picker = `query Picker($resource: UUID!, $terms: String) { candidates(resource: $resource, role: "member", entry: INVITE, terms: $terms, first: 10) {
+	  edges { node { id } } } }`
+	listed := func(actor, resource uuid.UUID, terms string, want uuid.UUID) bool {
+		t.Helper()
+		answer := f.do(t, actor, picker, map[string]any{"resource": resource, "terms": terms})
+		require.Empty(t, answer.Errors, "%+v", answer.Errors)
+		var data struct {
+			Candidates struct {
+				Edges []struct{ Node struct{ ID uuid.UUID } }
+			}
+		}
+		require.NoError(t, json.Unmarshal(answer.Data, &data))
+		return slices.ContainsFunc(data.Candidates.Edges, func(edge struct{ Node struct{ ID uuid.UUID } }) bool { return edge.Node.ID == want })
+	}
+	live := func(actor, resource uuid.UUID) (n int) {
+		t.Helper()
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM credential WHERE actor_id=$1 AND resource_id=$2 AND role::text='member'
+		 AND (expires_at IS NULL OR expires_at>now())`, actor, resource).Scan(&n))
+		return n
+	}
+	associate, _ := inviteUser(t, f.pool, "Lena Lapsed")
+	lapse(associate, f.space)
+	require.True(t, listed(f.admin, f.space, "Lena", associate), "a lapsed holder is a candidate")
+	sent := f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{associate}})
+	require.Equal(t, "SENT", sent[0].Outcome)
+	require.Equal(t, "ACCEPTED", f.respond(t, associate, sent[0].Request.ID, "accept").RespondToRequest.Request.State)
+	require.Equal(t, 1, live(associate, f.space), "accepting renews the lapsed credential")
+
+	subAdmin, _ := inviteUser(t, f.pool, "Sam Subadmin")
+	f.grant(t, subAdmin, f.space, "member")
+	f.grant(t, subAdmin, sub, "member", "admin")
+	outsider, _ := inviteUser(t, f.pool, "Pia Parentlapsed")
+	lapse(outsider, f.space)
+	holder, _ := inviteUser(t, f.pool, "Quinn Parentlive")
+	f.grant(t, holder, f.space, "member")
+	require.False(t, listed(f.admin, sub, "Quinn", holder), "a live parent member is granted directly, not invited")
+	require.True(t, listed(f.admin, sub, "Pia", outsider), "a lapsed parent member is invited, and joins the parent again")
+	answer := f.do(t, subAdmin, inviteMutation, map[string]any{"resource": sub, "input": map[string]any{"actors": []uuid.UUID{outsider}}})
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	var refused struct{ Invite []inviteOutcome }
+	require.NoError(t, json.Unmarshal(answer.Data, &refused))
+	require.Equal(t, "PARENT_NOT_AUTHORIZED", refused.Invite[0].Outcome)
+
+	answer = f.do(t, f.admin, inviteMutation, map[string]any{"resource": sub, "input": map[string]any{"actors": []uuid.UUID{outsider}}})
+	require.Empty(t, answer.Errors, "%+v", answer.Errors)
+	var invited struct{ Invite []inviteOutcome }
+	require.NoError(t, json.Unmarshal(answer.Data, &invited))
+	require.Equal(t, "SENT", invited.Invite[0].Outcome)
+	const preview = `query($space:UUID!){node(id:$space){... on Space{membership{request{wouldJoin{displayName}}}}}}`
+	shown := f.do(t, outsider, preview, map[string]any{"space": sub})
+	require.Empty(t, shown.Errors, "%+v", shown.Errors)
+	require.Contains(t, string(shown.Data), `"Invite space"`, "the lapsed parent is among the spaces accepting joins")
+	require.Equal(t, "ACCEPTED", f.respond(t, outsider, invited.Invite[0].Request.ID, "accept").RespondToRequest.Request.State)
+	require.Equal(t, 1, live(outsider, f.space), "the parent is joined again")
+	require.Equal(t, 1, live(outsider, sub))
+}
+
+// A lapsed admin credential is no administrator: an organization whose only admin lapsed has none, in the invite outcome
+// and in the candidate directory, and a viewer whose account-admin credential lapsed is no longer addressed through the
+// account's virtual contributors.
+func TestLapsedAdminCredentialsAreNoAdministrator(t *testing.T) {
+	t.Parallel()
+	f := newInviteFixture(t)
+	lapse := func(actor, resource uuid.UUID) {
+		t.Helper()
+		_, err := f.pool.Exec(t.Context(), `UPDATE credential SET expires_at=now()-interval '1 day' WHERE actor_id=$1 AND resource_id=$2 AND role::text='admin'`, actor, resource)
+		require.NoError(t, err)
+	}
+	firstAdmin, _ := inviteUser(t, f.pool, "Dora Directoryadmin")
+	secondAdmin, _ := inviteUser(t, f.pool, "Lars Lapsedadmin")
+	liveAdmin := inviteOrganization(t, f.pool, firstAdmin, "Directory live org")
+	lapsedAdmin := inviteOrganization(t, f.pool, secondAdmin, "Directory lapsed org")
+	lapse(secondAdmin, lapsedAdmin)
+	outcomes := f.invite(t, f.admin, map[string]any{"actors": []uuid.UUID{liveAdmin, lapsedAdmin}})
+	require.False(t, outcomes[0].NoOrganizationAdmin)
+	require.True(t, outcomes[1].NoOrganizationAdmin, "the lapsed admin is no administrator")
+
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.admin, Effective: f.admin})
+	res, err := f.store.MembershipResourceRead(ctx, f.space)
+	require.NoError(t, err)
+	terms := "Directory"
+	chunk, err := f.store.InviteCandidates(ctx, res, "member", app.MembershipListInput{Terms: &terms, First: 10}, 10)
+	require.NoError(t, err)
+	hasAdmin := map[uuid.UUID]bool{}
+	for i, member := range chunk.Members {
+		hasAdmin[member.ActorID] = chunk.Targets[i].HasAdmin
+	}
+	require.Contains(t, hasAdmin, lapsedAdmin)
+	require.True(t, hasAdmin[liveAdmin])
+	require.False(t, hasAdmin[lapsedAdmin], "the directory reads the same")
+
+	vcAdmin, account := inviteUser(t, f.pool, "Lapsing VC admin")
+	vc := p248VirtualContributor(t, f.pool, account, vcAdmin, "Lapsing VC")
+	_, err = f.pool.Exec(t.Context(), `SELECT create_membership_request(uuidv7(),$1,'membership_invitation',$2,NULL,
+	 ARRAY['member']::public.authz_credential_role[],NULL,'[]'::jsonb,NULL,$3,now(),NULL,true)`, f.space, vc, f.admin)
+	require.NoError(t, err)
+	f.grant(t, vc, f.space, "invitee")
+	// The records the viewer's listing starts from, before the verdicts filter them.
+	pendingFor := func(actor uuid.UUID) int {
+		t.Helper()
+		records, err := f.store.ViewerPendingRequests(app.WithActor(t.Context(), app.ActorContext{Requester: actor, Effective: actor}), actor, nil)
+		require.NoError(t, err)
+		return len(records)
+	}
+	require.Equal(t, 1, pendingFor(vcAdmin), "the account's admin is addressed through its virtual contributor")
+	lapse(vcAdmin, account)
+	require.Zero(t, pendingFor(vcAdmin), "a lapsed account admin is not")
 }
 
 // An application to a subspace whose applicant lacks the parent membership is refused at commit (AKR04) until seed

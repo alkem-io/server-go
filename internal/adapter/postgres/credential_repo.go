@@ -3,8 +3,11 @@ package postgres
 import (
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
@@ -85,7 +88,7 @@ func secondFactorSettings(rows []sqlc.ReadActorAdmissionRow) []app.SecondFactorS
 
 // Grant validates the role against credential_allowed_role for the
 // resource's entity type (the config table is the single source of truth),
-// then inserts. Duplicate grants surface as domain.ErrConflict.
+// then inserts. A live duplicate surfaces as domain.ErrConflict; an expired credential is renewed in place.
 // Grant is a single INSERT — the credential_allowed_role check is a DB
 // trigger now (0050, AKC01 → domain.ErrInvalid), single source of truth.
 func (r *credentialRepo) Grant(ctx context.Context, c *credential.Credential) error {
@@ -98,6 +101,9 @@ func (r *credentialRepo) Grant(ctx context.Context, c *credential.Credential) er
 			GrantedVia: c.GrantedVia,
 			ExpiresAt:  c.ExpiresAt,
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("credential already held: %w", domain.ErrConflict)
+		}
 		if err != nil {
 			return mapErr(err)
 		}
@@ -117,21 +123,26 @@ func (r *credentialRepo) Revoke(ctx context.Context, ids []uuid.UUID, grantedVia
 			return mapErr(err)
 		}
 		var changes adminChanges
+		var actors, resources []uuid.UUID
+		var roles []string
 		for _, row := range rows {
 			if row.OfferTarget != nil {
 				bound.recordAccessChange(accessSubtree, *row.OfferTarget)
 			}
-			if row.OfferTarget == nil || row.ResourceID != *row.OfferTarget || bound.registry.lendingTypes[row.ActorType] {
-				bound.recordCredentialLoss(row.ActorID, row.ActorType)
-			}
+			bound.recordCredentialLoss(row.ActorID, row.ActorType) // a member's reach extends beyond the offer's target
 			revoked = append(revoked, row.ID)
+			actors, resources, roles = append(actors, row.ActorID), append(resources, row.ResourceID), append(roles, row.Role)
 			if grantedVia != nil && row.Role == string(credential.RoleInviter) && row.ResourceType == "space" {
 				changes.pair(row.ActorID, row.ResourceID)
 				continue
 			}
 			changes.write(ctx, row.ActorID, row.ResourceID, row.Role, row.ResourceType)
 		}
-		return changes.follow(ctx, bound)
+		if err := changes.follow(ctx, bound); err != nil || grantedVia == nil {
+			return err
+		}
+		_, err = bound.revokeEntryDependents(ctx, actors, resources, roles)
+		return err
 	})
 	return revoked, err
 }

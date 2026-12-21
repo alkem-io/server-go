@@ -240,7 +240,7 @@ What a sync response contains:
 
 - joined rooms with their new timeline events, a `prev_batch` history token, and the state events that changed since the last response;
 - rooms the actor left or lost access to, reported as left;
-- account data: `m.direct`, plus a fixed set of client preferences (recent emoji, breadcrumbs, web settings, per-device notification settings, chat presence preference);
+- account data: `m.direct`, plus a fixed set of client preferences (recent emoji, breadcrumbs, web settings, per-device notification settings, chat presence preference, custom chat folders `io.alkemio.chat_folders`);
 - read receipts, fully-read markers and unread notification and highlight counts, including per-thread counts when the client asks for them;
 - typing notifications and presence of room peers.
 

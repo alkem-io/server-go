@@ -81,7 +81,7 @@ func (s *TemplateWriteService) writeBlueprintBody(ctx context.Context, tx Transa
 	if err != nil {
 		return err
 	}
-	if err := validateBlueprintCarriers(ctx, repo.Schemas(), expanded, false); err != nil {
+	if err := validateBlueprintCarriers(ctx, repo.Schemas(), expanded, false, false); err != nil {
 		return err
 	}
 	plan.templateWire, plan.staged = true, staged

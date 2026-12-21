@@ -477,11 +477,21 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `govulncheck` | Scans the CGO-free build and the libvips build of `cmd/file`. |
 | `trivy` | Scans the tree for dependency, secret and configuration findings. Advisory. |
 | `build-image` | Builds the `core`, `file` and `migration` images without pushing, when a pull request changes `Dockerfile`, `.dockerignore`, `go.mod` or `go.sum`. |
-| `ci-ok` | Fails when any job above, the advisory `sonarqube` aside, failed or was cancelled. The one check to require in branch protection. |
+| `ci-ok` | Fails when any job above, the advisory `sonarqube` and `trivy` aside, failed or was cancelled. The one check to require in branch protection. |
 | `nightly-issue` | After a failed nightly run, opens the issue "The nightly CI run on develop failed" or comments on it while it is open. |
 
 `lint`, `test` and `vips` start together with `gates`, `schema` and `drift`; `build-image` waits for the last three.
 Draft pull requests skip `lint`, `test` and `vips`. The Go version comes from `go.mod` in every job.
+
+Every pull request starts CI, so the required checks always report. `tools/gates/docs_only.py` keeps the heavy steps
+off for a pull request that changes only Markdown, files under `docs/`, workflows other than `ci.yml`, or
+`.coderabbit.yaml`, with nothing under `db/`: the jobs start, skip those steps and pass. A push, the nightly run and
+anything the script cannot decide run everything.
+
+Each job restores the newest Go build and module cache of its kind, and a push to `develop` or `main` saves a new one
+under the commit's SHA only when the job passed: a failed or cancelled run saves nothing. Go itself drops entries
+unused for five days. `cache-prune` and `cache-prune-early` keep the newest cache of each kind and delete the older
+ones. In `test`, `core-2` restores the cache `core-1` saves; every other shard saves its own. Pull requests only restore.
 
 Every run runs every shard. Every night CI runs them again on `develop`: it repeats what a pull request's run
 already ran and is kept to show flaky tests. A newer push cancels the run of an older one, on `develop` as on a

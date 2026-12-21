@@ -107,6 +107,7 @@ func newReadRulesFixture(t *testing.T) *readRulesFixture {
 			"L0 space": root, "L1 space": child, "L2 private space": private,
 			"opted-in L1 private space": optChild, "opted-in L2 private space": optGrandchild,
 			"L2 private under public L1 under private top": faceUnderPrivateTop, "L2 private under public L1 under archived top": faceUnderArchivedTop,
+			"archived L0 space": archivedTop, "L1 space under archived top": publicUnderArchived,
 			"L0 post": post(root, "published", admin), "L1 post": post(child, "published", admin),
 			"L2 post": post(private, "published", admin),
 		},
@@ -296,11 +297,19 @@ func TestReadRulesTopSpaceInputsAsRuntime(t *testing.T) {
 		{"opted-in L1 private space", "support", "READ", true},
 		{"opted-in L2 private space", "support", "READ", true},
 		{"L2 private space", "support", "READ", false},
+		// An archived top-level space keeps its hosting account admins' profile and licence reads, as legacy did.
+		{"archived L0 space", "admin", "READ_META", true},
+		{"archived L0 space", "admin", "READ_LICENSE", true},
+		{"archived L0 space", "admin", "READ", false},
+		{"archived L0 space", "non-member", "READ_META", false},
+		{"L1 space under archived top", "admin", "READ_META", false},
 	} {
 		t.Run(test.target+"/"+string(test.privilege)+"/"+test.actor, func(t *testing.T) {
 			require.Equal(t, test.allowed, f.answered(t, f.actors[test.actor], f.targets[test.target], test.privilege))
 		})
 	}
+	require.True(t, f.served(t, f.actors["admin"], f.targets["archived L0 space"]))
+	require.False(t, f.served(t, f.actors["non-member"], f.targets["archived L0 space"]))
 }
 
 // The real subtree request as each actor kind over HTTP: one ReadSubtreePage.

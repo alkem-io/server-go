@@ -255,7 +255,7 @@ func (s *BoundStore) notificationReads() kind.NotificationReads {
 				RoomID: fact.Room, MessageID: fact.Message, ReplyTo: fact.ReplyTo,
 			})
 			chatSource = kind.ChatNotificationSource{Kind: row.RoomKind, Parent: row.ParentID, ParentType: row.ParentType,
-				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, ReplyAuthor: row.ReplyAuthor}
+				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, ReplyAuthor: row.ReplyAuthor, Notice: row.Notice}
 			chatErr, chatLoaded = mapErr(err), true
 		}
 		return chatSource, chatErr
@@ -873,6 +873,10 @@ func (s *Store) WithSettings(ctx context.Context, apply func(context.Context, ap
 	})
 }
 
+func (t settingsTx) UpdateActor(ctx context.Context, in app.UpdateActorInput) error {
+	return t.Actors().UpdateActor(ctx, in)
+}
+
 func (r *notificationRepo) GetSettingType(ctx context.Context, namespace, name string) (app.SettingType, bool, error) {
 	var result0 app.SettingType
 	var result1 bool
@@ -908,25 +912,26 @@ func (s *BoundStore) StoredSetting(ctx context.Context, entity, attrTypeID uuid.
 	return value, mapErr(err)
 }
 
-func (r *notificationRepo) SetEntitySetting(ctx context.Context, entity, attrTypeID uuid.UUID, value json.RawMessage, updatedBy *uuid.UUID) error {
-	return writeOnly(ctx, r.s, func(ctx context.Context, bound *BoundStore) error {
+// SetEntitySetting writes a setting and returns the attribute value it replaced.
+func (r *notificationRepo) SetEntitySetting(ctx context.Context, entity, attrTypeID uuid.UUID, value json.RawMessage, updatedBy *uuid.UUID) (json.RawMessage, error) {
+	return writeValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) (json.RawMessage, error) {
 		owned, err := ownTexts(ctx, bound, entity, value)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		result, err := bound.q.SetEntitySetting(ctx, sqlc.SetEntitySettingParams{
 			Entity: entity, AttributeTypeID: attrTypeID, Value: owned[0], UpdatedBy: updatedBy,
 		})
 		if err != nil {
-			return mapErr(err)
+			return nil, mapErr(err)
 		}
 		if !result.Written {
-			return domain.ErrInvalid
+			return nil, domain.ErrInvalid
 		}
 		if !result.Attribute {
 			bound.recordAccessChange(accessSubtree, entity)
 		}
-		return nil
+		return result.Previous, nil
 	})
 }
 

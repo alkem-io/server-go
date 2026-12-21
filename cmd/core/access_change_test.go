@@ -243,7 +243,7 @@ func TestAccessChangeProducerCoverage(t *testing.T) {
 			f.grant(f.owner.UserID, target, "admin", nil, nil)
 			offer := f.offer(target, credential.RoleMember, nil)
 			f.grant(f.member, target, "member", &offer, nil)
-			f.write([]accessChange{{accessSubtree, target}}, func(s *postgres.Store) error {
+			f.write([]accessChange{{accessSubtree, target}, actor}, func(s *postgres.Store) error {
 				service := app.MembershipService{Repo: s}
 				if dedicated {
 					_, err := service.RevokeOffer(f.ctx(), offer)
@@ -298,10 +298,11 @@ func TestAccessChangeProducerCoverage(t *testing.T) {
 		require.NoError(f.T, f.pool.QueryRow(f.ctx(), `SELECT clock_timestamp()`).Scan(&deadline))
 		offerSpace := f.space(entity.PlatformID)
 		offer := f.offer(offerSpace, credential.RoleMember, &deadline)
-		f.grant(f.member, offerSpace, "member", &offer, nil)
+		bearer := f.user("access-bearer").UserID
+		f.grant(bearer, offerSpace, "member", &offer, nil)
 		f.grant(f.member, f.root, "member", nil, &deadline)
 		guest := f.id(`SELECT create_guest_graph('Guest','',$1)`, deadline)
-		f.write([]accessChange{{accessSubtree, offerSpace}, actor, {accessActor, guest}},
+		f.write([]accessChange{{accessSubtree, offerSpace}, {accessActor, bearer}, actor, {accessActor, guest}},
 			func(s *postgres.Store) error { return s.SweepOffers(f.ctx()) })
 		last := f.after()
 		require.NoError(f.T, f.store.SweepOffers(f.ctx()))
@@ -515,7 +516,8 @@ func (f accessFixture) policyWrites(run func(string, string, func(accessFixture)
 	run("Fact setting", "SetEntitySetting", func(f accessFixture) {
 		id := f.id(`SELECT id FROM attribute_type WHERE namespace='authz' AND name='inherit_membership'`)
 		f.write([]accessChange{subtree}, func(s *postgres.Store) error {
-			return s.Notifications().SetEntitySetting(f.ctx(), f.root, id, []byte(`false`), &f.owner.UserID)
+			_, err := s.Notifications().SetEntitySetting(f.ctx(), f.root, id, []byte(`false`), &f.owner.UserID)
+			return err
 		})
 	})
 	run("Document editing policy", "UpdateDocument", func(f accessFixture) {

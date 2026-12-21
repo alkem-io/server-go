@@ -107,12 +107,13 @@ type slidingTestReply struct {
 
 func TestSlidingSyncDeliversPushRulesOnceToAnExistingCursor(t *testing.T) {
 	ctx, sess := platformEntryContext()
-	reader := &slidingReaderFixture{viewer: sess.ActorID, preferences: showOnline(true),
+	reader := &slidingReaderFixture{viewer: sess.ActorID, preferences: chatFolders(showOnline(true)),
 		page: app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: "8:8:"}}
 	post := slidingFixture(t, MatrixIDs{Server: "fixture.test", System: uuid.New()}, ctx, reader, nil)
 	const request = `{"extensions":{"account_data":{"enabled":true}}}`
 	before := post("", request, http.StatusOK)
 	require.Contains(t, string(before.Extensions["account_data"]), `"type":"io.alkemio.chat.presence"`)
+	require.Contains(t, string(before.Extensions["account_data"]), `"type":"io.alkemio.chat_folders"`)
 	require.NotContains(t, string(before.Extensions["account_data"]), pushRulesType)
 
 	reader.mutedRooms = []uuid.UUID{} // Push rules are available after the server upgrades.

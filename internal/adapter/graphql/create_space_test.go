@@ -262,7 +262,9 @@ func TestCreateSubspaceOverHTTP(t *testing.T) {
 	child := first.Data.CreateSpace.Node
 	require.Equal(t, 1, child.Depth)
 	var sidebar []string
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child.ID).Scan(&sidebar))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
+ JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+ WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id LIMIT 1)`, child.ID).Scan(&sidebar))
 	require.Equal(t, []string{"intent", "about", "createPost", "community", "events", "activity", "index", "subspaceLinks", "virtualContributors", "updates"}, sidebar)
 	require.Equal(t, []string{"admin", "lead", "member"}, f.roles(t, f.member, child.ID), "a member of the parent")
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM outbox WHERE kind='activity.subspace.created.v1' AND aggregate_id=$1`, child.ID))
@@ -319,7 +321,7 @@ func TestCreateSubspaceUsesDefaultSidebarWhenTemplateOmitsIt(t *testing.T) {
 	template, _ := f.templateTree(t)
 	_, err := f.pool.Exec(t.Context(), `UPDATE template SET settings='{"level":1}' WHERE id=$1`, template)
 	require.NoError(t, err)
-	create := func(name string, source *uuid.UUID) (shared, firstPhase []string) {
+	create := func(name string, source *uuid.UUID) (firstPhase []string) {
 		t.Helper()
 		input := map[string]any{"parent": f.eco1, "blueprint": blueprint(name, nil)}
 		if source != nil {
@@ -327,20 +329,14 @@ func TestCreateSubspaceUsesDefaultSidebarWhenTemplateOmitsIt(t *testing.T) {
 		}
 		result := f.create(t, f.member, input)
 		require.Empty(t, result.Errors)
-		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT s.settings->'subspace_sidebar',(
- SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
  JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
- WHERE cs.owner_entity_id=s.id ORDER BY c.sort_order,c.id LIMIT 1)
- FROM space s WHERE s.id=$1`, result.Data.CreateSpace.Node.ID).Scan(&shared, &firstPhase))
-		return shared, firstPhase
+ WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id LIMIT 1)`, result.Data.CreateSpace.Node.ID).Scan(&firstPhase))
+		return firstPhase
 	}
-	shared, firstPhase := create("From the platform default", nil)
-	require.Contains(t, shared, "about")
-	require.Equal(t, shared, firstPhase)
+	require.Contains(t, create("From the platform default", nil), "about")
 	generic := []string{"intent", "createPost", "applicationButton", "search", "index"}
-	shared, firstPhase = create("From an unconfigured template", &template)
-	require.Equal(t, generic, shared)
-	require.Equal(t, generic, firstPhase)
+	require.Equal(t, generic, create("From an unconfigured template", &template))
 	for _, variant := range []struct {
 		name, settings string
 		want           []string
@@ -352,16 +348,12 @@ func TestCreateSubspaceUsesDefaultSidebarWhenTemplateOmitsIt(t *testing.T) {
 		_, err := f.pool.Exec(t.Context(), `UPDATE choice c SET settings=$2::jsonb FROM choice_set cs,entity e
  WHERE c.choice_set_id=cs.id AND cs.owner_entity_id=e.id AND e.parent_id=$1 AND e.entity_type='space'`, template, variant.settings)
 		require.NoError(t, err)
-		shared, firstPhase := create(variant.name, &template)
-		require.Equal(t, variant.want, shared)
-		require.Equal(t, variant.want, firstPhase)
+		require.Equal(t, variant.want, create(variant.name, &template))
 	}
 	_, err = f.pool.Exec(t.Context(), `UPDATE space s SET settings=settings||'{"subspace_sidebar":["events"]}'
  FROM entity e WHERE e.id=s.id AND e.parent_id=$1`, template)
 	require.NoError(t, err)
-	shared, firstPhase = create("With a template-wide sidebar left over", &template)
-	require.Equal(t, generic, shared)
-	require.Equal(t, generic, firstPhase)
+	require.Equal(t, generic, create("With a template-wide sidebar left over", &template))
 }
 
 // The parent type's max_children row, counting every child entity, decides whether a child is created, with no code or

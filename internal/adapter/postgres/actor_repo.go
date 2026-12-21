@@ -58,10 +58,10 @@ func (r *actorRepo) UpdateActor(ctx context.Context, in app.UpdateActorInput) er
 				return err
 			}
 		}
-		if in.Profile == nil && in.Tags == nil {
-			return nil
+		if (in.Profile != nil || in.Tags != nil) && r.s.view == nil { // inside another intent's transaction, that intent's own fact covers the actor
+			events = append(events, app.EntityChangedEvent(in.ID, nil, nil))
 		}
-		return (&transaction{BoundStore: bound}).Enqueue(ctx, append(events, app.EntityChangedEvent(in.ID, nil, nil)))
+		return (&transaction{BoundStore: bound}).Enqueue(ctx, events)
 	})
 	return mapErr(err)
 }
@@ -195,6 +195,14 @@ func (s *Store) WithLinks(ctx context.Context, apply func(context.Context, app.L
 		guard := &app.AuthzGuard{Access: bound.Credentials(), Logger: app.RequestLogger(ctx)}
 		return apply(ctx, bound.Actors(), guard)
 	})
+}
+
+// HandleRenameRequires answers the rename privileges and whether the handle differs from the stored one.
+func (r *actorRepo) HandleRenameRequires(ctx context.Context, id uuid.UUID, handle string) ([]string, bool, error) {
+	row, err := readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) (sqlc.SpaceHandleChangeRow, error) {
+		return bound.q.SpaceHandleChange(ctx, sqlc.SpaceHandleChangeParams{ID: id, Handle: handle})
+	})
+	return row.Privileges, row.Changing, err
 }
 
 func (r *actorRepo) LinkOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {

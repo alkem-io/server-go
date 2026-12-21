@@ -68,11 +68,11 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any) (ht
 	case goneChallenge(path, resp):
 		return nil, fmt.Errorf("hydra %s %s: %w: %w", method, path, app.ErrChallengeGone, domain.ErrNotFound)
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
-		return nil, fmt.Errorf("hydra %s %s: %w", method, path, domain.ErrNotFound)
+		return nil, statusError{method: method, path: path, status: resp.StatusCode, cause: domain.ErrNotFound}
 	case resp.StatusCode == http.StatusConflict:
-		return nil, fmt.Errorf("hydra %s %s: %w", method, path, domain.ErrConflict)
+		return nil, statusError{method: method, path: path, status: resp.StatusCode, cause: domain.ErrConflict}
 	case resp.StatusCode < 200 || resp.StatusCode > 299:
-		return nil, fmt.Errorf("hydra %s %s: unexpected status %d", method, path, resp.StatusCode)
+		return nil, statusError{method: method, path: path, status: resp.StatusCode}
 	}
 	if out == nil {
 		return resp.Header, nil
@@ -82,6 +82,23 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any) (ht
 	}
 	return resp.Header, nil
 }
+
+// statusError is a non-2xx admin answer, wrapping domain.ErrNotFound or domain.ErrConflict where do maps one; a support
+// reset's failure audit names its status (http_<code>).
+type statusError struct {
+	method, path string
+	status       int
+	cause        error
+}
+
+func (e statusError) Error() string {
+	if e.cause != nil {
+		return fmt.Sprintf("hydra %s %s: %v", e.method, e.path, e.cause)
+	}
+	return fmt.Sprintf("hydra %s %s: unexpected status %d", e.method, e.path, e.status)
+}
+func (e statusError) Unwrap() error   { return e.cause }
+func (e statusError) HTTPStatus() int { return e.status }
 
 const challengeRequests = "/admin/oauth2/auth/requests/"
 
@@ -204,6 +221,10 @@ func (c *Client) Introspect(ctx context.Context, token string) (*app.HydraIntros
 // by itself.
 func (c *Client) DeleteConsentSession(ctx context.Context, consentRequestID uuid.UUID) error {
 	return c.do(ctx, http.MethodDelete, "/admin/oauth2/auth/sessions/consent?consent_request_id="+consentRequestParam(consentRequestID), nil, nil)
+}
+
+func (c *Client) DeleteLoginSessions(ctx context.Context, subject uuid.UUID) error {
+	return c.do(ctx, http.MethodDelete, "/admin/oauth2/auth/sessions/login?subject="+url.QueryEscape(subject.String()), nil, nil)
 }
 
 // consentRequestParam is the one encoding of a consent request id toward Hydra: 32 hex characters. Hydra accepts the

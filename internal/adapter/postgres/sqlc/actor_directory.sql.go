@@ -19,12 +19,22 @@ WITH RECURSIVE asked AS MATERIALIZED (
 ), gate AS MATERIALIZED (
  SELECT NOT EXISTS(SELECT FROM asked a WHERE a.privilege NOT IN (SELECT v.privilege FROM authz_evaluate(ARRAY(
   SELECT ROW(platform_id(),a.privilege)::public.authz_demand FROM asked a),false) v(target,privilege,allowed,proofs) WHERE v.allowed)) AS allowed
+), hosted AS MATERIALIZED (
+ SELECT COALESCE(array_agg(a.id),'{}') AS accounts FROM entity a WHERE a.entity_type='account' AND a.parent_id IN (
+  SELECT bound_actor() UNION ALL SELECT c.resource_id FROM credential c WHERE c.actor_id=bound_actor() AND c.resource_type='organization'
+   AND c.role::public.authz_relation IN ('associate','admin','owner') AND (c.expires_at IS NULL OR c.expires_at>now()))
+), hidden AS MATERIALIZED (
+ -- the asked kinds' declared exclusions, read once by the requested kinds
+ SELECT COALESCE(array_agg(c.entity_type) FILTER (WHERE 'directory'=ANY(c.listing_exclusions)),'{}') AS kinds,
+  COALESCE(array_agg(c.entity_type) FILTER (WHERE 'directory'=ANY(c.service_profile_listing_exclusions)),'{}') AS service_kinds
+ FROM entity_type_config c WHERE c.entity_type=ANY($1::public.authz_entity_type[])
 ), candidates AS MATERIALIZED (
- SELECT row_number() OVER (ORDER BY e.created_at,e.id) AS pos,e.id,e.created_at FROM entity e
+ SELECT row_number() OVER (ORDER BY e.created_at,e.id) AS pos,e.id,e.created_at,e.parent_id,e.entity_type
+ FROM entity e
  WHERE (SELECT allowed FROM gate) AND e.entity_type=ANY($1::public.authz_entity_type[])
-  AND NOT EXISTS(SELECT FROM entity_type_config c WHERE c.entity_type=e.entity_type AND ('directory'=ANY(c.listing_exclusions)
-   OR 'directory'=ANY(c.service_profile_listing_exclusions) AND EXISTS(SELECT FROM entity_attribute a JOIN attribute_type t
-   ON t.id=a.attribute_type_id AND t.namespace='core' AND t.name='service_profile' WHERE a.entity_id=e.id AND a.value='true'::jsonb)))
+  AND e.entity_type<>ALL((SELECT kinds FROM hidden)::public.authz_entity_type[]) AND NOT (e.entity_type=ANY((SELECT service_kinds FROM hidden)::public.authz_entity_type[])
+   AND EXISTS(SELECT FROM entity_attribute a JOIN attribute_type t ON t.id=a.attribute_type_id AND t.namespace='core'
+    AND t.name='service_profile' WHERE a.entity_id=e.id AND a.value='true'::jsonb))
   AND ($2::text IS NULL OR EXISTS(SELECT FROM profile p WHERE p.entity_id=e.id AND p.display_name ILIKE '%'||$2::text||'%'))
   AND ($3::timestamptz IS NULL OR (e.created_at,e.id)>($3::timestamptz,$4::uuid))
 ), chunk(k,hi,found,pos) AS (
@@ -35,10 +45,18 @@ WITH RECURSIVE asked AS MATERIALIZED (
  FROM chunk w CROSS JOIN LATERAL (
   SELECT NULL::bigint AS pos
   UNION ALL
-  SELECT c.pos FROM authz_evaluate(ARRAY(SELECT ROW(c.id,'READ_META'::public.authz_privilege)::public.authz_demand FROM candidates c
-   WHERE c.pos>w.hi AND c.pos<=w.hi+($5::integer::bigint<<w.k)),false) v(target,privilege,allowed,proofs)
+  SELECT c.pos FROM (SELECT array_agg(c.id) AS ids,array_agg(c.parent_id) AS parents,
+    array_agg(c.id) FILTER (WHERE c.entity_type IN ('virtual_contributor','service_actor')) AS agent_ids FROM candidates c
+    WHERE c.pos>w.hi AND c.pos<=w.hi+($5::integer::bigint<<w.k)) span
+  -- the span's agents are read once as a set, and only when it holds an agent-backed kind: users and organizations have no agent
+  CROSS JOIN LATERAL (SELECT array_agg(g.id) FILTER (WHERE g.discovery_scope='direct_link') AS direct,
+    array_agg(g.id) FILTER (WHERE g.discovery_scope='own_organization') AS own FROM agent g
+    WHERE span.agent_ids IS NOT NULL AND g.id=ANY(span.agent_ids)) agents
+  CROSS JOIN LATERAL authz_evaluate(ARRAY(SELECT ROW(u.id,CASE WHEN u.id=ANY(agents.direct) OR u.id=ANY(agents.own)
+    AND u.parent<>ALL((SELECT accounts FROM hosted)::uuid[]) THEN 'UPDATE' ELSE 'READ_META' END::public.authz_privilege)::public.authz_demand
+    FROM ROWS FROM(unnest(span.ids),unnest(span.parents)) u(id,parent)),false) v(target,privilege,allowed,proofs)
   JOIN candidates c ON c.id=v.target WHERE v.allowed) d
- WHERE w.pos IS NULL AND w.found<$5::integer::bigint AND EXISTS(SELECT FROM candidates c WHERE c.pos>w.hi)
+ WHERE w.pos IS NULL AND w.found<$5::integer::bigint AND w.hi<(SELECT count(*) FROM candidates)
 ), page AS MATERIALIZED (
  SELECT c.id,c.created_at FROM chunk w JOIN candidates c ON c.pos=w.pos ORDER BY c.pos LIMIT $5::integer
 )
@@ -66,7 +84,11 @@ type DirectoryActorsRow struct {
 // declared `actors` field privilege at the platform (users READ_USERS, legacy usersPaginated, user.resolver.queries.ts:45-63);
 // a kind declaring none has no gate. Each candidate's own READ_META decides it before the page boundary, in
 // chunks of page_size doubling until the page is full or the candidates end (subtree.sql's list chunks), so a face the
-// viewer may not read never takes a slot and only the span the page needs is decided.
+// viewer may not read never takes a slot and only the span the page needs is decided. An agent's discovery scope filters
+// the listing, never its READ: an own_organization one listed by its host account's actor or that organization's
+// associates, admins and owners (actor_account.sql's hosted rule) asks READ_META like a public one, any other
+// own_organization or direct_link one asks UPDATE on itself (its account's admins and the platform roles that
+// administer it; legacy virtual.contributor.service.authorization.ts:153-185, virtual.contributor.resolver.queries.ts:27-43).
 func (q *Queries) DirectoryActors(ctx context.Context, arg DirectoryActorsParams) ([]DirectoryActorsRow, error) {
 	rows, err := q.db.Query(ctx, DirectoryActors,
 		arg.Types,

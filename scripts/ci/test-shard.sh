@@ -9,14 +9,14 @@ postgres=./internal/adapter/postgres
 graphql=./internal/adapter/graphql
 # The names of every other test of the package $1, joined for a go test pattern.
 half() {
-    local names
-    names=$(sed -nE 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' "$1"/*_test.go | sort | awk 'NR % 2 == 1' | paste -sd'|' -)
-    test -n "$names"
-    echo "$names"
+    sed -nE 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' "$1"/*_test.go | sort | awk 'NR % 2 == 1' | paste -sd'|' -
 }
 case $1 in
-    core-1) printf 'COVERAGE_PACKAGES=%s\nCOVERAGE_RUN=^(%s)$\n' "$core" "$(half "$core")" ;;
-    core-2) printf 'COVERAGE_PACKAGES=%s\nCOVERAGE_SKIP=^(%s)$\n' "$core" "$(half "$core")" ;;
+    core-1|core-2)
+        names=$(half "$core")
+        test -n "$names" || { echo "test-shard: found no tests in $core to split" >&2; exit 1; }
+        if [ "$1" = core-1 ]; then selection=COVERAGE_RUN; else selection=COVERAGE_SKIP; fi
+        printf 'COVERAGE_PACKAGES=%s\n%s=^(%s)$\n' "$core" "$selection" "$names" ;;
     postgres) echo "COVERAGE_PACKAGES=$postgres" ;;
     graphql) echo "COVERAGE_PACKAGES=$graphql" ;;
     rest)

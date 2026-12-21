@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -37,10 +38,11 @@ func (s *Store) RecheckWOPITokens(ctx context.Context, scope domain.AccessScope,
 		pairs[domain.LiveAccessPair{Document: *token.DocumentID, Actor: token.ActorID}] = struct{}{}
 		candidates = append(candidates, token)
 	}
+	var checked error // a failed batch leaves its pairs unchanged; the others' losses are still removed
 	if len(pairs) > 0 {
-		levels, err := check(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: slices.Collect(maps.Keys(pairs))})
-		if err != nil {
-			return err
+		var levels map[domain.LiveAccessPair]domain.LiveAccessLevel
+		if levels, checked = check(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: slices.Collect(maps.Keys(pairs))}); levels == nil {
+			return checked
 		}
 		for _, token := range candidates {
 			level := levels[domain.LiveAccessPair{Document: *token.DocumentID, Actor: token.ActorID}]
@@ -50,7 +52,7 @@ func (s *Store) RecheckWOPITokens(ctx context.Context, scope domain.AccessScope,
 		}
 	}
 	if len(remove) == 0 {
-		return nil
+		return checked
 	}
-	return q.DeleteWOPIAccessTokens(ctx, remove)
+	return errors.Join(checked, q.DeleteWOPIAccessTokens(ctx, remove))
 }

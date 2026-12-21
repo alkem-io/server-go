@@ -95,7 +95,7 @@ func (s *Store) SetMatrixPreference(ctx context.Context, name string, value json
 	}
 	stateKey := ""
 	switch name {
-	case "breadcrumbs", "recent_emoji", "web_settings", "chat_presence":
+	case "breadcrumbs", "recent_emoji", "web_settings", "chat_presence", "chat_folders":
 	case "device_notifications":
 		stateKey = device
 	default:

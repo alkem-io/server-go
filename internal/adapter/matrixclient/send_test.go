@@ -254,6 +254,7 @@ func TestSendRejectsMalformedOrUnsupportedContentBeforeWrite(t *testing.T) {
 		{"orphan replacement", "m.room.message", `{"msgtype":"m.text","body":"x","m.new_content":{"body":"changed"}}`},
 		{"bad edit target", "m.room.message", `{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":"$opaque"},"m.new_content":{}}`},
 		{"bad replacement JSON", "m.room.message", fmt.Sprintf(`{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":%q},"m.new_content":[]}`, target)},
+		{"replacement with a url", "m.room.message", fmt.Sprintf(`{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":%q},"m.new_content":{"msgtype":"m.text","body":"x","url":"mxc://example/x"}}`, target)},
 		{"invalid replacement body", "m.room.message", fmt.Sprintf(`{"msgtype":"m.text","body":"x","m.relates_to":{"rel_type":"m.replace","event_id":%q},"m.new_content":{"msgtype":"m.image","body":"x"}}`, target)},
 		{"reaction missing key", "m.reaction", fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":%q}}`, target)},
 		{"reaction target invalid", "m.reaction", `{"m.relates_to":{"rel_type":"m.annotation","event_id":"$opaque","key":"x"}}`},
@@ -271,6 +272,42 @@ func TestSendRejectsMalformedOrUnsupportedContentBeforeWrite(t *testing.T) {
 			assert.Empty(t, m.inputs)
 		})
 	}
+}
+
+// The database refuses these characters in a key kept as sent, so the client is told its content is bad and does not retry.
+// An escaped backslash, a whole surrogate pair and a half pair in a key Core reads (stored as U+FFFD) are all accepted.
+func TestSendRefusesKeptTextTheDatabaseCannotStore(t *testing.T) {
+	media, target := MatrixIDs{Server: "example.test"}.Media(uuid.New()), uuid.New()
+	message := `{"msgtype":"m.text","body":"hi","org.example.note":%s}`
+	info := fmt.Sprintf(`{"msgtype":"m.file","body":"a.pdf","url":%q,"info":{"org.example.note":%%s}}`, media)
+	edit := fmt.Sprintf(`{"msgtype":"m.text","body":"* hi","m.new_content":{"msgtype":"m.text","body":"hi","org.example.note":%%s},"m.relates_to":{"rel_type":"m.replace","event_id":"$%s"}}`, target)
+	reaction := fmt.Sprintf(`{"m.relates_to":{"rel_type":"m.annotation","event_id":"$%s","key":"x"},"org.example.note":%%s}`, target)
+	send := func(event, body string) (int, string, int) {
+		h, _, m, router := sendRouter()
+		w := putMessage(router, h.IDs.Room(uuid.New())+"/send/"+event+"/txn", body)
+		return w.Code, w.Body.String(), len(m.inputs)
+	}
+	for _, content := range []string{message, info, edit, reaction} {
+		event := "m.room.message"
+		if content == reaction {
+			event = "m.reaction"
+		}
+		for _, note := range []string{`"\ud83d"`, `"\ude00"`, `"\ud83d\n"`, `"\u0000"`, "\"\xff\"", `[{"a":["\ud83d"]}]`, `{"\u0000":1}`} {
+			code, body, writes := send(event, fmt.Sprintf(content, note))
+			assert.Equal(t, http.StatusBadRequest, code, "%s in %s", note, content)
+			assert.Contains(t, body, "M_BAD_JSON")
+			assert.Zero(t, writes)
+		}
+		for _, note := range []string{`"\ud83d\ude00"`, `"C:\\ud83d\\u0000"`, `{"a":1,"a":2}`} {
+			code, body, writes := send(event, fmt.Sprintf(content, note))
+			assert.Equal(t, http.StatusOK, code, "%s in %s: %s", note, content, body)
+			assert.Equal(t, 1, writes)
+		}
+	}
+	code, body, _ := send("m.room.message", `{"msgtype":"m.text","body":"hi","org.example\u0000":"x"}`)
+	assert.Equal(t, http.StatusBadRequest, code, body)
+	code, body, _ = send("m.room.message", `{"msgtype":"m.text","body":"cut \ud83d"}`)
+	assert.Equal(t, http.StatusOK, code, body)
 }
 
 func TestEncryptedSendIsUnrecognizedOnTheMountedRoute(t *testing.T) {
@@ -354,4 +391,27 @@ func TestRawRequestGuardDoesNotReplaceCanonicalAdmission(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Len(t, m.inputs, 1)
 	assert.Equal(t, "hello", m.inputs[0].(app.SendMessageInput).Body)
+}
+
+func TestDecodeContentKeepsAnExtensionKeyThatDiffersOnlyInCase(t *testing.T) {
+	read := []string{"msgtype", "body"}
+	content, fields, err := decodeContent([]byte(`{"msgtype":"m.text","body":"real","Body":"extension"}`), read...)
+	require.NoError(t, err)
+	require.Equal(t, "real", content.Body)
+	require.Equal(t, json.RawMessage(`"extension"`), content.Extra["Body"])
+	require.Len(t, content.Extra, 1)
+	require.Contains(t, fields, "Body")
+	content, _, err = decodeContent([]byte(`{"Body":"extension","body":"real"}`), read...)
+	require.NoError(t, err)
+	require.Equal(t, "real", content.Body)
+}
+
+func TestDecodeMediaAssertionsReadsOnlyExactKeys(t *testing.T) {
+	_, err := decodeMediaAssertions(json.RawMessage(`{"size":-5,"Size":10}`), map[string]json.RawMessage{})
+	require.Error(t, err, "the exact size is read, not the later Size")
+	keep := map[string]json.RawMessage{}
+	info, err := decodeMediaAssertions(json.RawMessage(`{"Size":10,"size":7}`), keep)
+	require.NoError(t, err)
+	require.EqualValues(t, 7, *info.Size)
+	require.JSONEq(t, `{"Size":10}`, string(keep["info"]))
 }

@@ -171,9 +171,12 @@ func (q *Queries) SetSubspaceSortOrders(ctx context.Context, arg SetSubspaceSort
 }
 
 const SpaceHandleChange = `-- name: SpaceHandleChange :one
-SELECT ARRAY(SELECT jsonb_array_elements_text(COALESCE(c.options->'handle_rename_requires','[]')))::text[] AS privileges,
- (e.entity_type='space' AND e.parent_id<>platform_id() AND e.handle IS DISTINCT FROM $1::text)::boolean AS changing_subspace
-FROM entity e JOIN entity_type_config c ON c.entity_type=e.entity_type WHERE e.id=$2::uuid
+SELECT ARRAY(SELECT jsonb_array_elements_text(COALESCE(NULLIF(c.options->'handle_rename_requires','null'::jsonb),'[]')))::text[] AS privileges,
+ (e.entity_type='space' AND e.parent_id<>platform_id() AND t.settings->>'level' IS DISTINCT FROM '0'
+  AND e.handle IS DISTINCT FROM $1::text)::boolean AS changing_subspace,
+ (e.handle IS DISTINCT FROM $1::text)::boolean AS changing
+FROM entity e JOIN entity_type_config c ON c.entity_type=e.entity_type
+LEFT JOIN template t ON e.entity_type='space' AND t.id=e.parent_id WHERE e.id=$2::uuid
 `
 
 type SpaceHandleChangeParams struct {
@@ -184,12 +187,13 @@ type SpaceHandleChangeParams struct {
 type SpaceHandleChangeRow struct {
 	Privileges       []string
 	ChangingSubspace bool
+	Changing         bool
 }
 
 func (q *Queries) SpaceHandleChange(ctx context.Context, arg SpaceHandleChangeParams) (SpaceHandleChangeRow, error) {
 	row := q.db.QueryRow(ctx, SpaceHandleChange, arg.Handle, arg.ID)
 	var i SpaceHandleChangeRow
-	err := row.Scan(&i.Privileges, &i.ChangingSubspace)
+	err := row.Scan(&i.Privileges, &i.ChangingSubspace, &i.Changing)
 	return i, err
 }
 

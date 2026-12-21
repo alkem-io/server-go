@@ -24,5 +24,6 @@ internal/adapter/postgres/post_write.go:ClearPostCarriers:ClearPostCarriers	Remo
 internal/adapter/postgres/post_write.go:removeRetiredPostFiles:DetachFileReferences	Clears typed file references.
 internal/adapter/postgres/scope/file_deletion.go:DetachFileReferences:DetachFileReferences	Clears typed file references through the trusted deletion capability.
 internal/adapter/postgres/scope/unbound.go:CompleteIdentityCaptureBootstrap:IdentityCaptureCompleteBootstrap	Writes a bootstrap timestamp.
+internal/adapter/postgres/stage_write.go:PatchFirstSubspaceStage:PatchFirstSubspaceStage	Patches the first phase's stored sidebar widget enum values, validated against the Space settings declaration first. No file locators are accepted.
 internal/adapter/postgres/stage_write.go:ReorderChoices:ReorderWriteChoices	Copies the stored sidebar widget enum values within one phase set. No file locators are accepted.
 internal/adapter/postgres/stage_write.go:VacateChoiceValues:VacateTemplateChoiceValues	Writes temporary UUID labels before replacing them in the same transaction.

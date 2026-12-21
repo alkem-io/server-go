@@ -30,6 +30,7 @@ type ChatNotificationSource struct {
 	Kind, Body, AuthorType, ParentType string
 	Parent, Author                     uuid.UUID
 	ReplyAuthor                        *uuid.UUID
+	Notice                             bool // an m.notice, which Matrix's suppress_notices rule keeps out of every notification
 }
 
 type NotificationUnreadRoom struct {
@@ -83,7 +84,7 @@ func init() {
 func chatNoticeFor(recipients chatRecipients, needsPost bool, render chatRenderer) NotificationResolve {
 	return resolveNotificationFact(func(ctx context.Context, _ OutboxEvent, origin string, reads NotificationReads, fact ChatNotificationFact) (NotificationAudience, NotificationRenderer, error) {
 		room, err := readLiveNotificationSource(reads.Chat(ctx, fact))
-		if err != nil {
+		if err != nil || room.Notice { // a notice raises no notification of any kind, mentions and replies included
 			return NotificationAudience{}, nil, err
 		}
 		var post ContentNotificationSource

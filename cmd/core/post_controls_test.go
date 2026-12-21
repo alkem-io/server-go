@@ -615,11 +615,17 @@ FROM post p JOIN entity_attribute a ON a.entity_id=$2 WHERE p.id=$1`, form, resp
 	postWriteAcrossCohorts(t, f, "edit form definition", editForm, input, "FORBIDDEN")
 	var updatedPrompt string
 	var collapsed bool
+	var promptLength int
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT response_defaults->>'title',
  response_defaults->'questions'->0->>'prompt',(response_defaults->>'default_collapsed')::boolean FROM post WHERE id=$1`, form).Scan(&title, &updatedPrompt, &collapsed))
 	require.Equal(t, "Feedback", title)
 	require.Equal(t, "Updated prompt", updatedPrompt)
 	require.True(t, collapsed)
+	// the length cap counts the trimmed prompt, as it does when a form is created
+	definition["questions"].([]any)[0].(map[string]any)["prompt"] = strings.Repeat("p", 512) + "   "
+	require.Empty(t, f.call(t, f.admin, editForm, input, &data))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT length(response_defaults->'questions'->0->>'prompt') FROM post WHERE id=$1`, form).Scan(&promptLength))
+	require.Equal(t, 512, promptLength)
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT value->0->>'prompt' FROM entity_attribute WHERE entity_id=$1`, response).Scan(&answer))
 	require.Equal(t, "How was it?", answer)
 
@@ -680,7 +686,7 @@ func TestFormResponseCapacityIsCheckedAtInsertOverHTTP(t *testing.T) {
 	question := uuid.New()
 	form := postControlsBlueprint("form", "Limited form", map[string]any{
 		"response_defaults": map[string]any{"title": "Feedback", "questions": []any{
-			map[string]any{"id": question, "prompt": "How was it?", "type": "short_text", "required": true},
+			map[string]any{"id": question, "prompt": "How was it?", "type": "short_text"},
 		}},
 		"response_policy": map[string]any{"read": "all", "max_per_contributor": 2},
 	}, nil)
@@ -689,7 +695,17 @@ func TestFormResponseCapacityIsCheckedAtInsertOverHTTP(t *testing.T) {
 	answer := postControlsBlueprint("form_response", "", map[string]any{"acknowledged_visibility": "members"}, nil)
 	node := answer["nodes"].([]any)[0].(map[string]any)
 	delete(node, "profile")
-	node["attributes"] = []any{map[string]any{"type": "core.form_answers", "value": []any{map[string]any{"questionID": question, "text": "Good"}}}}
+	answers := map[string]any{"type": "core.form_answers"}
+	node["attributes"] = []any{answers}
+	for _, value := range [][]any{{}, {map[string]any{"questionID": question, "text": " \t "}}} {
+		answers["value"] = value
+		_, codes := postControlsCreate(t, f, f.member, parent, answer)
+		require.Equal(t, []string{"VALIDATION"}, codes)
+	}
+	var stored int
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM entity WHERE parent_id=$1 AND entity_type='post'`, parent).Scan(&stored))
+	require.Zero(t, stored)
+	answers["value"] = []any{map[string]any{"questionID": question, "text": "Good"}}
 	for range 2 {
 		trace := f.tracePostMutation(t, postControlsCreateMutation, map[string]any{
 			"in": map[string]any{"parent": parent, "blueprint": answer},
@@ -856,6 +872,33 @@ FROM public.authz_evaluate(ARRAY[ROW($1::uuid,'MOVE_TASK')::authz_demand,ROW($2:
 	require.Equal(t, done, retainedStage)
 }
 
+func TestTaskCardCreatorCommentsWithoutContributing(t *testing.T) {
+	t.Parallel()
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	ctx := t.Context()
+	var open uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT parent_id FROM entity WHERE id=$1`, f.publicBoard).Scan(&open))
+	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member')`, f.member, open)
+	require.NoError(t, err)
+	f.space = open // the open Space takes the fixture phase and the posts
+	postControlsStage(t, f)
+	board, codes := postControlsCreate(t, f, f.admin, open, postControlsBlueprint("task_board", "Task board", map[string]any{}, nil))
+	require.Empty(t, codes)
+	card, codes := postControlsCreate(t, f, f.member, board, postControlsBlueprint("task", "Task card", map[string]any{}, nil))
+	require.Empty(t, codes)
+	// The creator leaves the open Space and keeps reading it, now without CONTRIBUTE: a contribution's creator still
+	// comments on it (callout.contribution.service.authorization.ts:241-257).
+	_, err = f.pool.Exec(ctx, `DELETE FROM credential WHERE actor_id=$1 AND resource_id=$2`, f.member, open)
+	require.NoError(t, err)
+	var data struct {
+		Post struct{ Can struct{ Read, Comment bool } }
+	}
+	require.Empty(t, f.call(t, f.member, `query($id:UUID!){post(id:$id){room{id} can{read comment}}}`, map[string]any{"id": card}, &data))
+	require.True(t, data.Post.Can.Read)
+	require.True(t, data.Post.Can.Comment)
+}
+
 func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newDocumentFixture(t)
@@ -910,7 +953,9 @@ func TestCoreNewSpaceStageSidebarOverHTTP(t *testing.T) {
 		})
 	}
 	var sidebar json.RawMessage
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, subspace).Scan(&sidebar))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
+ JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+ WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id LIMIT 1)`, subspace).Scan(&sidebar))
 	require.JSONEq(t, sharedSidebar, string(sidebar))
 }
 
@@ -970,10 +1015,14 @@ func TestCoreSubspaceStageUpdatesClearSharedSidebar(t *testing.T) {
 	update(map[string]any{"sidebar": []string{"about"}})
 	update(map[string]any{"allow_new_posts": true})
 	var sidebar json.RawMessage
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child).Scan(&sidebar))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
+ JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+ WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id LIMIT 1)`, child).Scan(&sidebar))
 	require.JSONEq(t, `["about"]`, string(sidebar))
 	update(map[string]any{"sidebar": nil})
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child).Scan(&sidebar))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
+ JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+ WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id LIMIT 1)`, child).Scan(&sidebar))
 	require.Nil(t, sidebar)
 }
 
@@ -1816,11 +1865,12 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 			}
 		}
 	}
-	masked, _ := read(entity.AnonymousActorID, post, `content{... on ContributorsContent{settings contributors{id} contributorDetails{roleLabel joinedDate} counts{type count}}}`)
-	require.NotEmpty(t, masked.Settings, "the post is readable without platform READ_USERS")
-	require.Nil(t, masked.Contributors)
-	require.Nil(t, masked.ContributorDetails)
-	require.Nil(t, masked.Counts)
+	// A signed-out visitor reads the roster under the post's READ and each contributor's READ_META, as it reads the
+	// space's members (#172).
+	public, _ := read(entity.AnonymousActorID, post, selected)
+	require.Equal(t, auto.Contributors, public.Contributors)
+	require.Equal(t, auto.Counts, public.Counts)
+	require.Len(t, public.ContributorDetails, len(auto.ContributorDetails))
 	counts, countTrace := read(f.member, post, `content{... on ContributorsContent{counts{type count}}}`)
 	require.Equal(t, auto.Counts, counts.Counts)
 	require.Equal(t, countTrace.statements["ReadSubtreePage"].Calls+1, listTrace.statements["ReadSubtreePage"].Calls)
@@ -1883,10 +1933,14 @@ SELECT create_entity_with_profile('post',$1,'second-contributor-list','Second co
 	require.NoError(t, err)
 	_, err = f.pool.Exec(t.Context(), `UPDATE post SET settings='{"types":["user","organization","virtual_contributor"]}' WHERE id=$1`, post)
 	require.NoError(t, err)
+	// Members only hides the member users from a non-member, signed in or not; organizations and agents stay, as legacy (#172 B).
 	restricted, _ := read(f.outsider, post, selected)
-	require.NotNil(t, restricted.Contributors)
-	require.Empty(t, restricted.Contributors)
-	require.Equal(t, []count{{"user", 0}, {"organization", 0}, {"virtual_contributor", 0}}, restricted.Counts)
+	require.Equal(t, append(auto.Contributors[:0:0], auto.Contributors[0], auto.Contributors[3]), restricted.Contributors)
+	require.Len(t, restricted.ContributorDetails, 2)
+	require.Equal(t, []count{{"user", 0}, {"organization", 1}, {"virtual_contributor", 1}}, restricted.Counts)
+	hidden, _ := read(entity.AnonymousActorID, post, selected)
+	require.Equal(t, restricted.Contributors, hidden.Contributors)
+	require.Equal(t, restricted.Counts, hidden.Counts)
 	stillMember, _ := read(f.member, post, selected)
 	require.Equal(t, auto, stillMember)
 

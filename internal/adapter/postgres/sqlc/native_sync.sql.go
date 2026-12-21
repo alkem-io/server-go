@@ -26,7 +26,7 @@ func (q *Queries) NativeMatrixPreferenceBinding(ctx context.Context, name string
 const NativeMatrixPreferences = `-- name: NativeMatrixPreferences :many
 WITH kinds AS MATERIALIZED (
   SELECT t.id,t.name FROM attribute_type t WHERE t.namespace='native' AND t.kind='actor_state'
-  AND (($1::boolean AND t.name IN ('breadcrumbs','recent_emoji','web_settings','chat_presence','device_notifications'))
+  AND (($1::boolean AND t.name IN ('breadcrumbs','recent_emoji','web_settings','chat_presence','chat_folders','device_notifications'))
     OR (($2::boolean OR cardinality($3::uuid[])>0) AND t.name='room_tags'))
 ), keys AS (
   SELECT k.id,k.name,CASE WHEN k.name='device_notifications' THEN $4::text ELSE '' END AS state_key,NULL::uuid AS room
@@ -559,6 +559,28 @@ func (q *Queries) NativeSyncEventRelations(ctx context.Context, arg NativeSyncEv
 	return items, nil
 }
 
+const NativeSyncLatestEdit = `-- name: NativeSyncLatestEdit :one
+SELECT e.id FROM message e
+WHERE e.relation_id = $1::uuid AND e.relation_kind = 'replace' AND e.scope_id = $2::uuid
+  AND e.owner_actor_id IS NULL AND e.payload IS DISTINCT FROM jsonb_build_object('refs', e.payload->'refs')
+  AND NOT message_redacted(e.id)
+ORDER BY e.origin_server_ts DESC
+LIMIT 1
+`
+
+type NativeSyncLatestEditParams struct {
+	EventID uuid.UUID
+	RoomID  uuid.UUID
+}
+
+// The newest unredacted edit of an event by its relation key: the replies and reactions of a thread root are never visited.
+func (q *Queries) NativeSyncLatestEdit(ctx context.Context, arg NativeSyncLatestEditParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, NativeSyncLatestEdit, arg.EventID, arg.RoomID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const NativeSyncRelationBundles = `-- name: NativeSyncRelationBundles :many
 SELECT root.id,
        COALESCE(threads.latest_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS latest_id,
@@ -712,7 +734,8 @@ WITH activity AS (
     OR (m.owner_actor_id IS NULL AND m.sender_id IS DISTINCT FROM $2::uuid
       AND ($4::boolean OR m.reply_root_id IS NULL) AND NOT message_redacted(m.id)
       AND (kind.name='call_notify' AND m.payload->>'type'=ANY($5::text[])
-        OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs'))))
+        OR kind.name IN ('text','media','sticker') AND m.payload IS DISTINCT FROM jsonb_build_object('refs',m.payload->'refs')
+          AND m.payload->>'text_type' IS DISTINCT FROM 'notice')))
 ), advanced AS (
   SELECT id, scope_id, reply_root_id, payload, origin_server_ts, name, is_receipt, lane, receipt_ts,max(receipt_ts) FILTER (WHERE lane IS NULL) OVER (PARTITION BY scope_id) AS whole,
     max(receipt_ts) OVER (PARTITION BY scope_id,lane) AS lane_ts

@@ -21,6 +21,7 @@ import (
 type mockFileService struct {
 	docs  map[string]*model.Document
 	files map[string][]byte
+	saver uuid.UUID // the actor the last write was made for
 }
 
 func newMockFileService() *mockFileService {
@@ -42,7 +43,9 @@ func (m *mockFileService) ReadFile(_ context.Context, documentID string) (io.Rea
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
-func (m *mockFileService) WriteFile(_ context.Context, documentID string, content io.Reader) (*port.FileWriteResult, error) {
+func (m *mockFileService) WriteFile(ctx context.Context, documentID string, content io.Reader) (*port.FileWriteResult, error) {
+	saver, _ := port.SaverFrom(ctx) // the port carries the actor as a string
+	m.saver, _ = uuid.Parse(saver)
 	data, err := io.ReadAll(content)
 	if err != nil {
 		return nil, err
@@ -338,6 +341,8 @@ func TestPutFile_Success_NoLock(t *testing.T) {
 	fileSvc.docs[docID] = &model.Document{ID: docID, ExternalID: "old-ext"}
 	svc := NewWOPIService(fileSvc, newMockLockRepo(), "https://wopi.example.com", "https://wopi.example.com", 4*time.Hour, zap.NewNop())
 	token := makeToken(docID, "read,write")
+	actor := uuid.New()
+	token.ActorID = actor.String()
 
 	result, err := svc.PutFile(context.Background(), token, "", strings.NewReader("new content"))
 	if err != nil {
@@ -345,6 +350,9 @@ func TestPutFile_Success_NoLock(t *testing.T) {
 	}
 	if result.Version == "" {
 		t.Error("expected non-empty version")
+	}
+	if fileSvc.saver != actor {
+		t.Errorf("the save is made for %s, want the token's actor %s", fileSvc.saver, actor)
 	}
 }
 

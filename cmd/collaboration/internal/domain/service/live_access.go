@@ -12,76 +12,84 @@ import (
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
+// sessionGrant is one member's session as its room published it.
 type sessionGrant struct {
-	id    connID
-	actor uuid.UUID
-	mode  model.CollaboratorMode
+	id      connID
+	actorID *uuid.UUID
+	mode    model.CollaboratorMode
 }
 
-// Reauthorize checks the modes held by the snapshotted members, including pending joins.
+// publishGrants lets an access recheck read the members without the room loop. Only the loop calls it.
+func (r *Room) publishGrants() {
+	grants := make([]sessionGrant, 0, len(r.members))
+	for id, member := range r.members {
+		grants = append(grants, sessionGrant{id, member.actorID, member.mode})
+	}
+	r.grants.Store(&grants)
+}
+
+type liveSession struct {
+	room  *Room
+	id    connID
+	pair  domain.LiveAccessPair
+	write bool
+}
+
+// Reauthorize checks the modes held by the members of every room, including pending joins, and hands each room the
+// sessions to end. It waits for no room's loop: a busy room ends its sessions when its loop next turns and delays only
+// itself. A member that joins after its room was read is checked by its own join (recheckJoined). An error means some
+// pairs got no answer, so the fact is delivered again.
 func (m *Manager) Reauthorize(ctx context.Context, scope domain.AccessScope) error {
-	m.accessEpoch.Add(1)
 	m.mu.Lock()
 	rooms := maps.Clone(m.rooms)
 	m.mu.Unlock()
-	type snapshot struct {
-		doc     uuid.UUID
-		members []sessionGrant
-	}
-	snapshots := make(map[*Room]snapshot, len(rooms))
+	var sessions []liveSession
 	pairs := map[domain.LiveAccessPair]struct{}{}
 	for id, room := range rooms {
 		document, err := uuid.Parse(string(id))
-		if err != nil {
+		grants := room.grants.Load()
+		if err != nil || grants == nil { // nil: nobody has joined yet
 			continue
 		}
-		snap := snapshot{doc: document}
-		err = roomCall(ctx, room, command{kind: cmdRun, run: func(r *Room, _ func()) {
-			for id, member := range r.members {
-				actor := entity.ActorOrAnonymous(*member.actorID)
-				if !scope.MatchesActor(actor) {
-					continue
-				}
-				snap.members = append(snap.members, sessionGrant{id, actor, member.mode})
+		for _, grant := range *grants {
+			pair := domain.LiveAccessPair{Document: document, Actor: entity.ActorOrAnonymous(*grant.actorID)}
+			if scope.MatchesActor(pair.Actor) {
+				sessions = append(sessions, liveSession{room, grant.id, pair, grant.mode == model.ModeCollaborator})
+				pairs[pair] = struct{}{}
 			}
-		}})
-		if err != nil {
-			return err
 		}
-		for _, session := range snap.members {
-			pairs[domain.LiveAccessPair{Document: document, Actor: session.actor}] = struct{}{}
-		}
-		snapshots[room] = snap
 	}
 	if len(pairs) == 0 {
 		return nil
 	}
 	levels, err := m.deps.LiveAccess(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: slices.Collect(maps.Keys(pairs))})
-	if err != nil {
+	if levels == nil {
 		return err
 	}
-	for room, snap := range snapshots {
-		var ended []connID
-		for _, session := range snap.members {
-			level := levels[domain.LiveAccessPair{Document: snap.doc, Actor: session.actor}]
-			if level.Loses(session.mode == model.ModeCollaborator) {
-				ended = append(ended, session.id)
-			}
-		}
-		if len(ended) == 0 {
-			continue
-		}
-		if err := roomCall(ctx, room, command{kind: cmdRun, run: func(r *Room, armIdle func()) {
-			for _, id := range ended {
-				r.failMemberBarrier(id, "access to this document was revoked")
-				r.disconnect(id, model.CodeForbidden)
-			}
-			r.armIdleIfEmpty(armIdle)
-		}}); err != nil {
-			return err
+	revoked := map[*Room][]connID{}
+	for _, session := range sessions {
+		if levels[session.pair].Loses(session.write) { // a failed batch left its pairs unchanged
+			revoked[session.room] = append(revoked[session.room], session.id)
 		}
 	}
-	return nil
+	for room, ids := range revoked {
+		go room.endRevoked(ids)
+	}
+	return err
+}
+
+// endRevoked queues the end of these sessions on the room loop, trying again while the queue is full. A room that is no
+// longer active ends every session in its teardown.
+func (r *Room) endRevoked(ids []connID) {
+	end := command{kind: cmdRun, run: func(r *Room, armIdle func()) {
+		for _, id := range ids {
+			r.failMemberBarrier(id, "access to this document was revoked")
+			r.disconnect(id, model.CodeForbidden)
+		}
+		r.armIdleIfEmpty(armIdle)
+	}}
+	for !r.enqueue(end) && r.lc.is(stateActive) {
+	}
 }
 
 // roomCall waits for the room loop or its teardown.

@@ -28,6 +28,18 @@ UPDATE choice SET value=COALESCE(sqlc.narg(name)::text,value),description=COALES
           -ARRAY(SELECT key FROM jsonb_each(sqlc.arg(settings)::jsonb) WHERE value='null'::jsonb)
 WHERE id=sqlc.arg(id)::uuid;
 
+-- name: PatchFirstSubspaceStage :execrows
+-- A direct edit of a subspace's sidebar goes to the first phase of the space's own stage set, picked by the set's order
+-- in the statement that writes it. No row is written for a space that is no subspace or has no phase.
+UPDATE choice SET settings=(settings||sqlc.arg(settings)::jsonb)
+          -ARRAY(SELECT key FROM jsonb_each(sqlc.arg(settings)::jsonb) WHERE value='null'::jsonb)
+WHERE id=(SELECT c.id FROM choice c
+ WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+   WHERE cs.owner_entity_id=sqlc.arg(owner)::uuid AND cs.name='default')
+  AND EXISTS (SELECT FROM entity e LEFT JOIN template t ON t.id=e.parent_id
+   WHERE e.id=sqlc.arg(owner)::uuid AND e.entity_type='space' AND e.parent_id<>platform_id() AND t.settings->>'level' IS DISTINCT FROM '0')
+ ORDER BY c.sort_order,c.id LIMIT 1);
+
 -- name: DeleteWriteChoices :exec
 DELETE FROM choice WHERE choice_set_id=sqlc.arg(set_id)::uuid AND id=ANY(sqlc.arg(ids)::uuid[]);
 

@@ -14,7 +14,8 @@ import (
 const NotificationChatSource = `-- name: NotificationChatSource :one
 SELECT r.kind::text AS room_kind, parent.id AS parent_id, parent.entity_type::text AS parent_type,
        author.id AS author_id, author.entity_type::text AS author_type,
-       COALESCE(m.payload->>'body','')::text AS body, reply.sender_id AS reply_author
+       COALESCE(m.payload->>'body','')::text AS body, reply.sender_id AS reply_author,
+       COALESCE(m.payload->>'text_type'='notice',false)::boolean AS notice
 FROM message m JOIN room r ON r.id=m.scope_id
 JOIN entity room_entity ON room_entity.id=r.id
 JOIN entity parent ON parent.id=room_entity.parent_id
@@ -39,6 +40,7 @@ type NotificationChatSourceRow struct {
 	AuthorType  string
 	Body        string
 	ReplyAuthor *uuid.UUID
+	Notice      bool
 }
 
 func (q *Queries) NotificationChatSource(ctx context.Context, arg NotificationChatSourceParams) (NotificationChatSourceRow, error) {
@@ -52,33 +54,55 @@ func (q *Queries) NotificationChatSource(ctx context.Context, arg NotificationCh
 		&i.AuthorType,
 		&i.Body,
 		&i.ReplyAuthor,
+		&i.Notice,
 	)
 	return i, err
 }
 
 const NotificationDigestRooms = `-- name: NotificationDigestRooms :many
-SELECT r.id, COALESCE(peer.display_name,profile.display_name,'')::text AS name, purpose.options,
-       preference.email, preference.push, COALESCE(viewer.first_name,'')::text AS first_name
-FROM room r JOIN entity e ON e.id=r.id
-JOIN entity parent ON parent.id=e.parent_id AND parent.entity_type='messaging'
-JOIN attribute_type purpose ON purpose.kind='notification' AND purpose.name=$1::text
-JOIN "user" viewer ON viewer.id=$2::uuid
-LEFT JOIN notification_preference preference ON preference.user_id=viewer.id AND preference.purpose_id=purpose.id
-LEFT JOIN profile ON profile.entity_id=r.id
-LEFT JOIN profile peer ON peer.entity_id=CASE WHEN r.kind='direct' AND r.pair_key IS NOT NULL THEN
-    CASE WHEN split_part(r.pair_key,':',1)=viewer.id::text THEN split_part(r.pair_key,':',2)::uuid
-        ELSE split_part(r.pair_key,':',1)::uuid END END
-WHERE r.kind::text=$3::text
-  AND EXISTS (SELECT FROM credential c WHERE c.resource_id=r.id AND c.actor_id=viewer.id
-              AND c.role::text IN ('member','admin') AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp()))
-  AND (SELECT v.allowed FROM authz_native_check(authz_subject_of(viewer.id,viewer.id),
-       ARRAY[ROW(r.id,$4::authz_privilege)::authz_demand],false) v)
+WITH settings AS MATERIALIZED (
+    SELECT viewer.first_name, purpose.options, preference.email, preference.push
+    FROM "user" viewer
+    CROSS JOIN attribute_type purpose
+    LEFT JOIN notification_preference preference ON preference.user_id=viewer.id AND preference.purpose_id=purpose.id
+    WHERE viewer.id=$1::uuid AND purpose.kind='notification' AND purpose.name=$2::text
+), rooms AS MATERIALIZED (
+    SELECT candidate.id,candidate.kind,candidate.pair_key
+    FROM room candidate
+    WHERE EXISTS (SELECT FROM settings) AND candidate.kind::text=$3::text
+      AND candidate.id=ANY(ARRAY(
+          SELECT e.id FROM entity e
+          WHERE e.parent_id=ANY(ARRAY(SELECT id FROM entity WHERE entity_type='messaging'))
+            AND e.id=ANY(ARRAY(
+                SELECT c.resource_id FROM credential c
+                WHERE c.actor_id=$1::uuid AND c.resource_type='room'
+                  AND c.role::public.authz_relation=ANY(ARRAY['member','admin']::public.authz_relation[])
+                  AND (c.expires_at IS NULL OR c.expires_at>statement_timestamp())
+            ))
+      ))
+), readable AS MATERIALIZED (
+    SELECT r.id, CASE WHEN r.kind='direct' AND r.pair_key IS NOT NULL THEN
+        CASE WHEN split_part(r.pair_key,':',1)=$1::uuid::text THEN split_part(r.pair_key,':',2)::uuid
+             ELSE split_part(r.pair_key,':',1)::uuid END END AS peer_id
+    FROM (SELECT array_agg(ROW(id,$4::authz_privilege)::authz_demand) AS demands FROM rooms HAVING count(*)>0) d
+    CROSS JOIN LATERAL authz_native_check(authz_subject_of($1::uuid,$1::uuid),d.demands,false) v
+    JOIN rooms r ON r.id=v.target
+    WHERE v.allowed
+), faces AS MATERIALIZED (
+    SELECT p.entity_id,p.display_name FROM profile p
+    WHERE p.entity_id=ANY(ARRAY(SELECT id FROM readable UNION SELECT peer_id FROM readable WHERE peer_id IS NOT NULL))
+)
+SELECT r.id,COALESCE(peer.display_name,profile.display_name,'')::text AS name,settings.options,
+       settings.email,settings.push,COALESCE(settings.first_name,'')::text AS first_name
+FROM readable r CROSS JOIN settings
+LEFT JOIN faces profile ON profile.entity_id=r.id
+LEFT JOIN faces peer ON peer.entity_id=r.peer_id
 ORDER BY r.id
 `
 
 type NotificationDigestRoomsParams struct {
-	Purpose   string
 	Recipient uuid.UUID
+	Purpose   string
 	RoomKind  string
 	Privilege AuthzPrivilege
 }
@@ -92,10 +116,11 @@ type NotificationDigestRoomsRow struct {
 	FirstName string
 }
 
+// Resolve the recipient's room keys before asking for READ verdicts.
 func (q *Queries) NotificationDigestRooms(ctx context.Context, arg NotificationDigestRoomsParams) ([]NotificationDigestRoomsRow, error) {
 	rows, err := q.db.Query(ctx, NotificationDigestRooms,
-		arg.Purpose,
 		arg.Recipient,
+		arg.Purpose,
 		arg.RoomKind,
 		arg.Privilege,
 	)

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -107,4 +108,51 @@ func TestWOPIAccessSnapshotUsesFileOwners(t *testing.T) {
 	var survives bool
 	require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM access_tokens WHERE id=$1)`, anonymousToken).Scan(&survives))
 	require.True(t, survives)
+}
+
+// A failed batch leaves its pairs unchanged: the other batches' losses are still removed, the failed batch's tokens stay,
+// and the failure is returned so the change is tried again.
+func TestRecheckWOPITokensActsOnTheBatchesThatAnsweredAndReturnsTheFailure(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	store := NewStore(pgscope.New(pool), config.DefaultCorePolicy())
+	ctx := t.Context()
+	var owner, space uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT (create_user_graph(NULL,'batch@wopi.test','Office','User','Office user')->>'user_id')::uuid`).Scan(&owner))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),'wopi-batch','Office',
+ '{"allow_subspaces":false,"allow_callouts":true,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}',
+ (SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'),$1)`, owner).Scan(&space))
+	var lostFile, failedFile, lostDoc, failedDoc uuid.UUID
+	for _, file := range []struct{ file, doc *uuid.UUID }{{&lostFile, &lostDoc}, {&failedFile, &failedDoc}} {
+		require.NoError(t, pool.QueryRow(ctx, `WITH b AS (
+ INSERT INTO blob(content_hash,name,size,committed) VALUES(sha256(gen_random_bytes(32)),replace(gen_random_uuid()::text,'-',''),1,true)
+ RETURNING content_hash)
+ INSERT INTO file(bucket_id,content_hash,mime,size,name,content_metadata,created_by,attachment_state)
+ SELECT entity_bucket(platform_id()),content_hash,'application/rtf',1,'notes.rtf','{"format":"application/rtf","format_version":1}',$1,'attached'
+ FROM b RETURNING id`, owner).Scan(file.file))
+		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO document(id,doc_type,role,content_file_id)
+ SELECT create_entity_with_profile('document',$1,NULL,'Notes',NULL,NULL,$2,'office_text'),'office_text','standalone',$3 RETURNING id`,
+			space, owner, *file.file).Scan(file.doc))
+		_, err := pool.Exec(ctx, `INSERT INTO access_tokens(token,file_id,actor_id,permissions,expires_at)
+ VALUES(gen_random_uuid()::text,$1,$2,'read,write',now()+interval '1 hour')`, *file.file, owner)
+		require.NoError(t, err)
+	}
+	err := store.RecheckWOPITokens(ctx, domain.AccessScope{Kind: "actor", ID: owner},
+		func(_ context.Context, req domain.LiveAccessRequest) (map[domain.LiveAccessPair]domain.LiveAccessLevel, error) {
+			levels := map[domain.LiveAccessPair]domain.LiveAccessLevel{}
+			for _, pair := range req.Pairs {
+				levels[pair] = domain.AccessNone
+				if pair.Document == failedDoc {
+					levels[pair] = domain.AccessUnchanged
+				}
+			}
+			return levels, errors.New("one batch failed")
+		})
+	require.ErrorContains(t, err, "one batch failed")
+	tokens := func(file uuid.UUID) (n int) {
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM access_tokens WHERE file_id=$1`, file).Scan(&n))
+		return n
+	}
+	require.Zero(t, tokens(lostFile), "the batch that answered still removes its lost token")
+	require.Equal(t, 1, tokens(failedFile), "the failed batch's token is left alone")
 }

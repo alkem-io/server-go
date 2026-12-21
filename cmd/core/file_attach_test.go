@@ -683,7 +683,7 @@ func TestInlineWritesKeepEachNewFileUse(t *testing.T) {
 	// Exercise the audited writer entry points without activating currently unmounted services in Core.
 	f := newFileFixture(t, func(services *app.Services, store *postgres.Store) {
 		guard := &app.AuthzGuard{Access: store.Credentials(), Logger: zap.NewNop()}
-		services.Actor = &app.ActorService{Repo: store.Actors(), Guard: guard, Attributes: store}
+		services.Actor = &app.ActorService{Repo: store.Actors(), Guard: guard, Attributes: store, Settings: &app.SettingsService{Tx: store}}
 		services.Post = &app.PostService{Repository: store, Tx: store, Boot: services.Boot, Schemas: store.Schemas()}
 	})
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO attribute_type(namespace,name,kind,allowed_entity_types) VALUES
@@ -1024,8 +1024,8 @@ func TestAttachFileOrdersAGalleryAndAttachesPlainFiles(t *testing.T) {
 	f := newFileFixture(t)
 	images := []uuid.UUID{f.upload(t, f.post, f.admin, "image/png", 800, 400), f.upload(t, f.post, f.admin, "image/jpeg", 400, 400),
 		f.upload(t, f.post, f.admin, "image/webp", 300, 600)}
-	for _, image := range images {
-		require.Empty(t, f.attach(t, f.admin, f.post, image, "gallery", map[string]any{"alt": "an image"}))
+	for i, image := range images {
+		require.Empty(t, f.attach(t, f.admin, f.post, image, "gallery", map[string]any{"name": fmt.Sprintf("photo-%d", i), "alt": "an image"}))
 	}
 	require.Empty(t, f.attach(t, f.admin, f.post, images[2], "gallery", map[string]any{"name": "unknown to the editor", "sort": 0, "alt": "first now", "ratio": 2.5}))
 	type item struct {
@@ -1045,13 +1045,15 @@ func TestAttachFileOrdersAGalleryAndAttachesPlainFiles(t *testing.T) {
 		require.NoError(t, err)
 		return items
 	}
-	text, first, shown := "an image", "first now", "Shown gallery"
+	text, first := "an image", "first now"
+	photo := func(i int) *string { name := fmt.Sprintf("photo-%d", i); return &name }
 	square, wide, given := 1.0, 2.0, 2.5
-	require.Equal(t, []item{{images[2], 0, &first, &shown, &given, f.admin}, {images[0], 1, &text, &shown, &wide, f.admin},
-		{images[1], 2, &text, &shown, &square, f.admin}}, gallery(), "appended from 1, then one moved first in place under the name it had")
+	reordered := []item{{images[2], 0, &first, photo(2), &given, f.admin}, {images[0], 1, &text, photo(0), &wide, f.admin},
+		{images[1], 2, &text, photo(1), &square, f.admin}}
+	require.Equal(t, reordered, gallery(), "appended from 1, then one moved first in place, each under the name it had")
 	require.Equal(t, []string{"FORBIDDEN"}, f.attach(t, f.member, f.post, images[1], "gallery", map[string]any{"sort": -1}), "a member without UPDATE")
 	require.Equal(t, []string{"NOT_FOUND"}, f.attach(t, f.outsider, f.post, images[1], "gallery", map[string]any{"sort": -1}), "a reader without READ")
-	require.Len(t, gallery(), 3, "refused reorders change nothing")
+	require.Equal(t, reordered, gallery(), "refused reorders change nothing")
 	var read struct {
 		Node struct {
 			Content struct {
@@ -1066,7 +1068,9 @@ func TestAttachFileOrdersAGalleryAndAttachesPlainFiles(t *testing.T) {
 	require.Empty(t, answer.Errors, "%+v", answer.Errors)
 	require.NoError(t, json.Unmarshal(answer.Data, &read))
 	require.Len(t, read.Node.Content.Images, 3)
-	require.Equal(t, "/api/files/"+images[2].String(), read.Node.Content.Images[0].File.URL, "the post reads its gallery in order")
+	for i, want := range reordered {
+		require.Equal(t, "/api/files/"+want.File.String(), read.Node.Content.Images[i].File.URL, "the post reads its gallery in the new order")
+	}
 	require.Equal(t, "first now", read.Node.Content.Images[0].Alt)
 	require.Equal(t, []string{"VALIDATION"}, f.attach(t, f.admin, f.post, images[1], "gallery", map[string]any{"ratio": 101}))
 	require.Empty(t, f.detach(t, f.admin, f.post, images[0], "gallery"))

@@ -119,6 +119,32 @@ func (q *Queries) InsertWriteChoice(ctx context.Context, arg InsertWriteChoicePa
 	return err
 }
 
+const PatchFirstSubspaceStage = `-- name: PatchFirstSubspaceStage :execrows
+UPDATE choice SET settings=(settings||$1::jsonb)
+          -ARRAY(SELECT key FROM jsonb_each($1::jsonb) WHERE value='null'::jsonb)
+WHERE id=(SELECT c.id FROM choice c
+ WHERE c.choice_set_id=(SELECT cs.id FROM choice_set cs JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+   WHERE cs.owner_entity_id=$2::uuid AND cs.name='default')
+  AND EXISTS (SELECT FROM entity e LEFT JOIN template t ON t.id=e.parent_id
+   WHERE e.id=$2::uuid AND e.entity_type='space' AND e.parent_id<>platform_id() AND t.settings->>'level' IS DISTINCT FROM '0')
+ ORDER BY c.sort_order,c.id LIMIT 1)
+`
+
+type PatchFirstSubspaceStageParams struct {
+	Settings []byte
+	Owner    uuid.UUID
+}
+
+// A direct edit of a subspace's sidebar goes to the first phase of the space's own stage set, picked by the set's order
+// in the statement that writes it. No row is written for a space that is no subspace or has no phase.
+func (q *Queries) PatchFirstSubspaceStage(ctx context.Context, arg PatchFirstSubspaceStageParams) (int64, error) {
+	result, err := q.db.Exec(ctx, PatchFirstSubspaceStage, arg.Settings, arg.Owner)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const PatchWriteStage = `-- name: PatchWriteStage :exec
 UPDATE choice SET value=COALESCE($1::text,value),description=COALESCE($2::text,description),
  settings=(settings||$3::jsonb)

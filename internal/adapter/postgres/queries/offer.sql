@@ -103,7 +103,7 @@ WITH expired AS (
 ), removed AS (
  DELETE FROM credential c USING expired
  WHERE c.granted_via=expired.id
- RETURNING c.actor_id,c.actor_type,c.resource_id<>expired.parent_id AS outside_target
+ RETURNING c.actor_id,c.actor_type,c.resource_id,c.role::text AS role
 ), deadlines AS (
  SELECT actor_id,actor_type FROM credential
  WHERE expires_at>sqlc.narg(previous)::timestamptz AND expires_at<=statement_timestamp()
@@ -113,8 +113,10 @@ WITH expired AS (
 )
 SELECT statement_timestamp()::timestamptz AS swept_at,
  ARRAY(SELECT DISTINCT parent_id FROM expired)::uuid[] AS targets,
- ARRAY(SELECT actor_id FROM deadlines UNION SELECT actor_id FROM removed WHERE outside_target)::uuid[] AS actors,
- ARRAY(SELECT actor_type::text FROM removed UNION SELECT actor_type::text FROM deadlines)::text[] AS holder_types;
+ ARRAY(SELECT actor_id FROM deadlines UNION SELECT actor_id FROM removed)::uuid[] AS actors,
+ ARRAY(SELECT actor_type::text FROM removed UNION SELECT actor_type::text FROM deadlines)::text[] AS holder_types,
+ lost.actors::uuid[] AS lost_actors,lost.resources::uuid[] AS lost_resources,lost.roles::text[] AS lost_roles
+FROM (SELECT array_agg(actor_id) AS actors,array_agg(resource_id) AS resources,array_agg(role) AS roles FROM removed) lost;
 
 -- name: ListLiveOffers :many
 SELECT r.id,e.created_by AS issuer,e.created_at,r.roles[1]::text AS role,r.expires_at

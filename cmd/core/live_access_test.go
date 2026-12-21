@@ -46,9 +46,13 @@ func TestLiveAccessMatchesAdmission(t *testing.T) {
 		t.Helper()
 		got, err := client.LiveAccess(ctx, domain.LiveAccessRequest{Scope: scope, Pairs: pairs})
 		require.NoError(t, err)
+		documents := map[uuid.UUID]bool{}
+		for _, pair := range pairs {
+			documents[pair.Document] = true
+		}
 		select {
 		case count := <-counts:
-			require.Equal(t, 2, count, "the identity bind and one verdict statement")
+			require.Equal(t, 2*len(documents), count, "the identity bind and one verdict statement for each document")
 		case <-time.After(time.Second):
 			t.Fatal("missing statement count")
 		}

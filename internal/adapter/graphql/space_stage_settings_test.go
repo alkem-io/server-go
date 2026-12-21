@@ -1,11 +1,14 @@
 package graphql_test
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+
+	"github.com/alkem-io/server-go/internal/app"
 )
 
 func TestSpaceStageSettingsAndCurrentStageOverHTTP(t *testing.T) {
@@ -128,6 +131,10 @@ func TestSubspacePhaseSidebarsOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	first, later := sidebarPhases(t, f, f.first)
+	for _, resource := range []uuid.UUID{f.space, f.first} { // the subspace as an actor may read its own card
+		_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,role,resource_id,issued_by) VALUES($1,'member',$2,$1)`, f.first, resource)
+		require.NoError(t, err)
+	}
 	const write = `mutation($owner:UUID!,$id:UUID!,$sidebar:JSON){
  upsertStage(owner:$owner,input:{id:$id,settings:{sidebar:$sidebar}}){id}}`
 	set := func(id uuid.UUID, sidebar []string) {
@@ -135,12 +142,13 @@ func TestSubspacePhaseSidebarsOverHTTP(t *testing.T) {
 		result := f.do(t, f.subAdmin, write, map[string]any{"owner": f.first, "id": id, "sidebar": sidebar})
 		require.Empty(t, result.Errors)
 	}
-	const query = `query($id:UUID!){node(id:$id){... on Space{settings stages{id settings}}}}`
+	const query = `query($id:UUID!){node(id:$id){... on Space{url settings stages{id settings}}}}`
 	check := func(firstID, laterID uuid.UUID, firstList, laterList []string) {
 		t.Helper()
 		result := f.do(t, f.subAdmin, query, map[string]any{"id": f.first})
 		require.Empty(t, result.Errors)
 		var node struct {
+			URL      string
 			Settings struct {
 				Sidebar []string `json:"subspace_sidebar"`
 			}
@@ -154,6 +162,28 @@ func TestSubspacePhaseSidebarsOverHTTP(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(result.Data["node"], &node))
 		require.Equal(t, firstList, node.Settings.Sidebar)
+		// resolving the subspace's url serves the same list
+		routed := f.do(t, f.subAdmin, `query($url:String!){resolve(url:$url){node{... on Space{settings}}}}`, map[string]any{"url": node.URL})
+		require.Empty(t, routed.Errors)
+		var resolved struct {
+			Node struct {
+				Settings struct {
+					Sidebar []string `json:"subspace_sidebar"`
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(routed.Data["resolve"], &resolved))
+		require.Equal(t, firstList, resolved.Node.Settings.Sidebar)
+		// the actor card of the subspace itself serves the same list
+		actor := app.WithActor(t.Context(), app.ActorContext{Requester: f.first, Effective: f.first})
+		card, err := f.store.ReadSubtreePage(actor, app.SubtreeQuery{Viewer: true, Actors: []uuid.UUID{f.first},
+			Selection: app.SpaceSelection{ActorFields: []string{"settings"}}}, nil, nil, 1)
+		require.NoError(t, err)
+		served, err := json.Marshal(card.Headers[f.first].Details.Settings["subspace_sidebar"])
+		require.NoError(t, err)
+		want, err := json.Marshal(firstList)
+		require.NoError(t, err)
+		require.JSONEq(t, string(want), string(served))
 		require.Len(t, node.Stages, 2)
 		require.Equal(t, firstID, node.Stages[0].ID)
 		require.Equal(t, laterID, node.Stages[1].ID)
@@ -178,6 +208,9 @@ func TestSubspacePhaseSidebarsOverHTTP(t *testing.T) {
 	const writeSpace = `mutation($id:UUID!){updateSpace(id:$id,settings:{subspace_sidebar:["community","about"]}){id}}`
 	require.Empty(t, f.do(t, f.subAdmin, writeSpace, map[string]any{"id": f.first}).Errors)
 	head = []string{"community", "about"}
+	check(first, later, head, []string{})
+	const invalid = `mutation($id:UUID!){updateSpace(id:$id,settings:{subspace_sidebar:"about"}){id}}`
+	require.NotEmpty(t, f.do(t, f.subAdmin, invalid, map[string]any{"id": f.first}).Errors)
 	check(first, later, head, []string{})
 	const reorder = `mutation($owner:UUID!,$ids:[UUID!]!){reorderStages(input:{parent:$owner,ids:$ids}){id}}`
 	require.Empty(t, f.do(t, f.subAdmin, reorder, map[string]any{"owner": f.first, "ids": []uuid.UUID{later, first}}).Errors)
@@ -219,4 +252,35 @@ func sidebarPhases(t *testing.T, f *spaceWritesFixture, owner uuid.UUID) (uuid.U
  ('First phase',0,'{"visible":true}'),('Later phase',1,'{"visible":false}')) p(value,rank,settings)
  RETURNING id,sort_order) SELECT array_agg(id ORDER BY sort_order) FROM phases`, owner).Scan(&ids))
 	return ids[0], ids[1]
+}
+
+// A direct sidebar edit patches the first phase of a subspace's own stage set in one statement, and writes nothing for a
+// space that is no subspace.
+func TestPatchFirstSubspaceStagePicksTheFirstPhaseInTheStatement(t *testing.T) {
+	t.Parallel()
+	f := newSpaceWritesFixture(t)
+	first, later := sidebarPhases(t, f, f.first)
+	ctx := app.WithActor(t.Context(), app.ActorContext{Requester: f.subAdmin, Effective: f.subAdmin})
+	patch := func(owner uuid.UUID) (patched bool) {
+		t.Helper()
+		require.NoError(t, f.store.WithTx(ctx, func(ctx context.Context, tx app.Transaction) (err error) {
+			patched, err = tx.Stages().PatchFirstSubspaceStage(ctx, owner, json.RawMessage(`{"sidebar":["intent"]}`))
+			return err
+		}))
+		return patched
+	}
+	sidebar := func(id uuid.UUID) (value string) {
+		t.Helper()
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT COALESCE(settings->>'sidebar','none') FROM choice WHERE id=$1`, id).Scan(&value))
+		return value
+	}
+	require.True(t, patch(f.first))
+	require.Equal(t, `["intent"]`, sidebar(first))
+	require.Equal(t, "none", sidebar(later))
+	_, err := f.pool.Exec(t.Context(), `UPDATE choice SET sort_order=sort_order*-1 WHERE id IN ($1,$2)`, first, later)
+	require.NoError(t, err)
+	require.True(t, patch(f.first))
+	require.Equal(t, `["intent"]`, sidebar(later), "the phase that is first now takes it")
+	require.False(t, patch(f.space), "a top-level space has no subspace stage to patch")
+	require.False(t, patch(f.second), "a subspace with no phases has none either")
 }

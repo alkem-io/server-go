@@ -114,7 +114,9 @@ func (s *BoundStore) inviteConversationParticipant(ctx context.Context, in app.C
 	if direct {
 		role = sqlc.AuthzRelationAdmin
 	}
-	if err := s.q.GrantConversationRole(ctx, sqlc.GrantConversationRoleParams{RoomID: in.Room, Target: in.Target, Role: role}); err != nil {
+	if _, err := s.q.GrantConversationRole(ctx, sqlc.GrantConversationRoleParams{
+		Rooms: []uuid.UUID{in.Room}, Actors: []uuid.UUID{in.Target}, Role: role,
+	}); err != nil {
 		return err
 	}
 	return s.q.ConversationMembershipChanged(ctx, in.Room)
@@ -242,7 +244,9 @@ func (s *BoundStore) setConversationRole(ctx context.Context, room, target uuid.
 	if admin {
 		previous, next = next, previous
 	}
-	if err := s.q.GrantConversationRole(ctx, sqlc.GrantConversationRoleParams{RoomID: room, Target: target, Role: next}); err != nil {
+	if _, err := s.q.GrantConversationRole(ctx, sqlc.GrantConversationRoleParams{
+		Rooms: []uuid.UUID{room}, Actors: []uuid.UUID{target}, Role: next,
+	}); err != nil {
 		return err
 	}
 	removed, err := s.q.RevokeConversationRole(ctx, sqlc.RevokeConversationRoleParams{RoomID: room, Target: target, Role: previous})

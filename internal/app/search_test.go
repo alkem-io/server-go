@@ -277,7 +277,7 @@ func TestSearchHiddenScopeOrStageAnswersWithoutTheIndex(t *testing.T) {
 		for _, b := range buckets {
 			require.Empty(t, b.Hits, name)
 			require.Nil(t, b.Cursor, name)
-			require.Nil(t, b.Total, name)
+			require.Equal(t, new(0), b.Total, "a scope the caller cannot read counts as an empty one: "+name)
 		}
 		require.Empty(t, index.asked, name)
 	}

@@ -127,10 +127,11 @@ func TestSettingWriterRollsBack(t *testing.T) {
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	var attr uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM attribute_type WHERE namespace='core' AND name='user_settings'`).Scan(&attr))
-	require.NoError(t, store.Notifications().SetEntitySetting(ctx, actor, attr, []byte(`{"communication":{"allow_other_users_to_send_messages":false}}`), &actor))
+	_, err := store.Notifications().SetEntitySetting(ctx, actor, attr, []byte(`{"communication":{"allow_other_users_to_send_messages":false}}`), &actor)
+	require.NoError(t, err)
 	rollback := errors.New("after settings")
-	err := store.WithTx(ctx, func(ctx context.Context, tx app.Transaction) error {
-		if err := tx.(*transaction).Notifications().SetEntitySetting(ctx, actor, attr, []byte(`{}`), &actor); err != nil {
+	err = store.WithTx(ctx, func(ctx context.Context, tx app.Transaction) error {
+		if _, err := tx.(*transaction).Notifications().SetEntitySetting(ctx, actor, attr, []byte(`{}`), &actor); err != nil {
 			return err
 		}
 		return rollback

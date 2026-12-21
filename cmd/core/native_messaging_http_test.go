@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -393,6 +394,15 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		t.Helper()
 		rules := request(t, "GET", "/v3/pushrules/", "", cookie, http.StatusOK)
 		require.Contains(t, string(rules["global"]), `".m.rule.room_one_to_one"`)
+		type pushRule struct {
+			RuleID  string `json:"rule_id"`
+			Actions []any  `json:"actions"`
+		}
+		var global struct{ Override []pushRule }
+		require.NoError(t, json.Unmarshal(rules["global"], &global))
+		tombstone := slices.IndexFunc(global.Override, func(rule pushRule) bool { return rule.RuleID == ".m.rule.tombstone" })
+		require.NotEqual(t, -1, tombstone)
+		require.Equal(t, []any{"notify", map[string]any{"set_tweak": "highlight"}}, global.Override[tombstone].Actions, "a tombstone highlights, as in the spec")
 		content, err := json.Marshal(rules)
 		require.NoError(t, err)
 		want := fmt.Sprintf(`{"events":[{"type":"m.direct","content":%s},{"type":"m.push_rules","content":%s}]}`, direct, content)
@@ -684,6 +694,15 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		require.Equal(t, [2]string{"m.emote", "m.emote"}, [2]string{got, replaced})
 	})
 
+	t.Run("content the database cannot store is the client's error", func(t *testing.T) {
+		path := "/v3/rooms/" + url.PathEscape("!"+convRoom(t, pool, member, peer, false).String()+":platform.test")
+		refused := request(t, "PUT", path+"/send/m.room.message/unstorable", `{"msgtype":"m.text","body":"hi","org.example.note":"\ud83d"}`, memberCookie, http.StatusBadRequest)
+		require.Equal(t, "M_BAD_JSON", convJSONString(t, refused["errcode"]))
+		refused = request(t, "PUT", path+"/send/m.room.message/unstorable", `{"msgtype":"m.text","body":"hi\u0000"}`, memberCookie, http.StatusBadRequest)
+		require.Equal(t, "M_INVALID_PARAM", convJSONString(t, refused["errcode"]))
+		request(t, "PUT", path+"/send/m.room.message/unstorable", `{"msgtype":"m.text","body":"hi","org.example.note":"\ud83d\ude00 C:\\u0000"}`, memberCookie, http.StatusOK)
+	})
+
 	t.Run("redaction keeps the room summary current", func(t *testing.T) {
 		room := convRoom(t, pool, member, peer, false)
 		path := "/v3/rooms/" + url.PathEscape("!"+room.String()+":platform.test")
@@ -884,16 +903,19 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		request(t, "GET", path+"m.recent_emoji", "", peerCookie, http.StatusForbidden)
 		request(t, "PUT", path+localNotifications+"wrong-device", `{"is_silenced":true}`, memberCookie, http.StatusNotFound)
 
+		testChatFoldersPreference(t, path, request, memberCookie, peerCookie)
+
 		initial := request(t, "GET", "/v3/sync", "", memberCookie, http.StatusOK)
-		for _, typ := range []string{"m.recent_emoji", "io.element.recent_emoji", "im.vector.web.settings", "im.vector.setting.breadcrumbs", localNotifications + device} {
+		for _, typ := range []string{"m.recent_emoji", "io.element.recent_emoji", "im.vector.web.settings", "im.vector.setting.breadcrumbs", "io.alkemio.chat_folders", localNotifications + device} {
 			require.Contains(t, string(initial["account_data"]), typ)
 		}
 		peerInitial := request(t, "GET", "/v3/sync", "", peerCookie, http.StatusOK)
 		require.NotContains(t, string(peerInitial["account_data"]), localNotifications)
 		require.NotContains(t, string(peerInitial["account_data"]), "m.recent_emoji")
+		require.NotContains(t, string(peerInitial["account_data"]), "io.alkemio.chat_folders")
 		var stray int
 		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM message m JOIN attribute_type t ON t.id=m.kind_id
- WHERE t.namespace='native' AND t.name IN ('breadcrumbs','web_settings','recent_emoji','device_notifications')`).Scan(&stray))
+ WHERE t.namespace='native' AND t.name IN ('breadcrumbs','web_settings','recent_emoji','device_notifications','chat_folders')`).Scan(&stray))
 		require.Zero(t, stray)
 	})
 
@@ -2287,4 +2309,36 @@ func testCalendarEventCommentRoom(t *testing.T, pool *pgxpool.Pool, space, membe
 	require.Equal(t, postFace{ID: event}, detail.Node)
 	require.Equal(t, detail.Node, detail.Post)
 	require.Equal(t, detail.Node, page("room{id kind}", nil, nil).Edges[0].Node)
+}
+
+// testChatFoldersPreference covers the chat folders account data: a stored value reads back as written, any shape the schema
+// refuses is a 400, and only the owner reaches the path.
+func testChatFoldersPreference(t *testing.T, path string, request func(*testing.T, string, string, string, *http.Cookie, int) map[string]json.RawMessage, owner, other *http.Cookie) {
+	t.Helper()
+	const folders = `{"version":1,"folders":[{"id":"all","kind":"all","position":0,"is_hidden":false,"shows_unread_count":true},` +
+		`{"id":"fld_1-A","kind":"custom","title":"Clients","icon":"💼","position":1,"is_hidden":false,"shows_unread_count":true,` +
+		`"rules":{"include_people":false,"include_groups":true,"unread_only":false,"exclude_muted":true}}],"deleted_ids":["fld_0"]}`
+	request(t, "PUT", path+"io.alkemio.chat_folders", folders, owner, http.StatusOK)
+	stored, err := json.Marshal(request(t, "GET", path+"io.alkemio.chat_folders", "", owner, http.StatusOK))
+	require.NoError(t, err)
+	require.JSONEq(t, folders, string(stored))
+	for _, invalid := range []string{
+		`{"version":1,"folders":[],"extra":true}`,
+		`{"version":2,"folders":[]}`,
+		`{"version":1}`,
+		`{"version":1,"folders":[{"id":"x","kind":"other","position":0,"is_hidden":false,"shows_unread_count":true}]}`,
+		`{"version":1,"folders":[{"id":"x y","kind":"all","position":0,"is_hidden":false,"shows_unread_count":true}]}`,
+		`{"version":1,"folders":[{"id":"","kind":"all","position":0,"is_hidden":false,"shows_unread_count":true}]}`,
+		`{"version":1,"folders":[{"id":"x","kind":"custom","position":0,"is_hidden":false,"shows_unread_count":true}]}`,
+		`{"version":1,"folders":[{"id":"x","kind":"all","position":0,"is_hidden":false,"shows_unread_count":true,"rules":{"other":true}}]}`,
+		`{"version":1,"folders":[{"id":"x","kind":"all","position":"0","is_hidden":false,"shows_unread_count":true}]}`,
+		`{"version":1,"folders":[],"deleted_ids":["a b"]}`,
+	} {
+		refused := request(t, "PUT", path+"io.alkemio.chat_folders", invalid, owner, http.StatusBadRequest)
+		require.Equal(t, "M_INVALID_PARAM", convJSONString(t, refused["errcode"]), invalid) // the other preferences answer a schema refusal so
+	}
+	malformed := request(t, "PUT", path+"io.alkemio.chat_folders", `{"version":`, owner, http.StatusBadRequest)
+	require.Equal(t, "M_BAD_JSON", convJSONString(t, malformed["errcode"]))
+	request(t, "GET", path+"io.alkemio.chat_folders", "", other, http.StatusForbidden)
+	request(t, "PUT", path+"io.alkemio.chat_folders", folders, other, http.StatusForbidden)
 }
