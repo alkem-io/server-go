@@ -598,18 +598,8 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 		return id
 	}
 	deliveries := func(id int64) map[string]string {
-		rows, err := pool.Query(ctx, `SELECT recipient_id::text||' '||purpose||' '||channel,COALESCE(payload->>'body','')
+		return textPairs(t, ctx, pool, `SELECT recipient_id::text||' '||purpose||' '||channel,COALESCE(payload->>'body','')
 			FROM notification_delivery WHERE outbox_id=$1`, id)
-		require.NoError(t, err)
-		defer rows.Close()
-		found := make(map[string]string)
-		for rows.Next() {
-			var key, body string
-			require.NoError(t, rows.Scan(&key, &body))
-			found[key] = body
-		}
-		require.NoError(t, rows.Err())
-		return found
 	}
 	fire := func(windows int) {
 		_, err := pool.Exec(ctx, `UPDATE entity_actor_attribute a SET value=jsonb_set(a.value,'{quiet_until}',to_jsonb(now() - interval '1 second'))
@@ -623,16 +613,6 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 		due, err := store.MaterializeDueNotification(ctx, origin)
 		require.NoError(t, err)
 		require.False(t, due, "each expected digest was already materialized")
-	}
-	mentionMail := func(id int64, actor uuid.UUID) string {
-		t.Helper()
-		var raw, message []byte
-		require.NoError(t, pool.QueryRow(ctx, `SELECT payload FROM notification_delivery
-			WHERE outbox_id=$1 AND recipient_id=$2 AND purpose='mention' AND channel='email'`, id, actor).Scan(&raw))
-		require.NoError(t, json.Unmarshal(raw, &message))
-		parsed, err := mail.ReadMessage(bytes.NewReader(message))
-		require.NoError(t, err)
-		return parsed.Header.Get("Subject")
 	}
 	chatName := func(id int64, actor uuid.UUID) *string {
 		t.Helper()
@@ -668,7 +648,7 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	}
 	expected[mixed.String()+" mention push"] = pushed
 	require.Equal(t, expected, deliveries(id), "only admitted mentioned peers receive their immediate channels once")
-	require.Equal(t, "Q6 sender mentioned you in Cut 1 probe on Alkemio", mentionMail(id, mentioned))
+	require.Equal(t, "Q6 sender mentioned you in Cut 1 probe on Alkemio", mentionSubject(t, ctx, pool, id, mentioned))
 	var path string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT payload->>'url' FROM notification_delivery
 		WHERE outbox_id=$1 AND recipient_id=$2 AND purpose='mention' AND channel='push'`, id, mentioned).Scan(&path))
@@ -742,8 +722,34 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	_, err = store.MaterializeNotification(ctx, id, origin)
 	require.NoError(t, err)
 	require.Equal(t, "Q6 sender mentioned you in a group chat", deliveries(id)[mentioned.String()+" mention push"])
-	require.Equal(t, "Q6 sender mentioned you in a group chat on Alkemio", mentionMail(id, mentioned))
+	require.Equal(t, "Q6 sender mentioned you in a group chat on Alkemio", mentionSubject(t, ctx, pool, id, mentioned))
 	require.Nil(t, chatName(id, mentioned), "an unnamed group sends no chat name")
+}
+
+func textPairs(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query string, args ...any) map[string]string {
+	t.Helper()
+	rows, err := pool.Query(ctx, query, args...)
+	require.NoError(t, err)
+	defer rows.Close()
+	found := make(map[string]string)
+	for rows.Next() {
+		var key, value string
+		require.NoError(t, rows.Scan(&key, &value))
+		found[key] = value
+	}
+	require.NoError(t, rows.Err())
+	return found
+}
+
+func mentionSubject(t *testing.T, ctx context.Context, pool *pgxpool.Pool, outboxID int64, recipient uuid.UUID) string {
+	t.Helper()
+	var raw, message []byte
+	require.NoError(t, pool.QueryRow(ctx, `SELECT payload FROM notification_delivery
+		WHERE outbox_id=$1 AND recipient_id=$2 AND purpose='mention' AND channel='email'`, outboxID, recipient).Scan(&raw))
+	require.NoError(t, json.Unmarshal(raw, &message))
+	parsed, err := mail.ReadMessage(bytes.NewReader(message))
+	require.NoError(t, err)
+	return parsed.Header.Get("Subject")
 }
 
 // A preview narrowed to the digest purpose lists only the recipients intake keeps on it.

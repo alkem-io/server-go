@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/mail"
 	"net/url"
 	"strings"
 	"testing"
@@ -134,31 +133,11 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 	}
 	deliveries := func(id int64) map[string]string {
 		t.Helper()
-		rows, err := pool.Query(ctx, `SELECT recipient_id::text||' '||purpose||' '||channel,COALESCE(payload->>'body','')
+		return textPairs(t, ctx, pool, `SELECT recipient_id::text||' '||purpose||' '||channel,COALESCE(payload->>'body','')
 			FROM notification_delivery WHERE outbox_id=$1`, id)
-		require.NoError(t, err)
-		defer rows.Close()
-		found := make(map[string]string)
-		for rows.Next() {
-			var key, body string
-			require.NoError(t, rows.Scan(&key, &body))
-			found[key] = body
-		}
-		require.NoError(t, rows.Err())
-		return found
 	}
 	mentionDeliveries := func(actor uuid.UUID, push string) map[string]string {
 		return map[string]string{actor.String() + " mention email": "", actor.String() + " mention push": push}
-	}
-	mentionSubject := func(id int64, actor uuid.UUID) string {
-		t.Helper()
-		var raw, message []byte
-		require.NoError(t, pool.QueryRow(ctx, `SELECT payload FROM notification_delivery
-			WHERE outbox_id=$1 AND recipient_id=$2 AND purpose='mention' AND channel='email'`, id, actor).Scan(&raw))
-		require.NoError(t, json.Unmarshal(raw, &message))
-		parsed, err := mail.ReadMessage(bytes.NewReader(message))
-		require.NoError(t, err)
-		return parsed.Header.Get("Subject")
 	}
 	const pushed = "Edit author mentioned you in Cut 1 probe"
 
@@ -179,7 +158,7 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		named := []uuid.UUID{mentioned, author, stranger, org, muted}
 		id := edit(room, event, "edit-group-edit", "edited group text", named, named)
 		require.Equal(t, mentionDeliveries(mentioned, pushed), deliveries(id), "only the newly mentioned member who can read the unmuted chat is notified")
-		require.Equal(t, "Edit author mentioned you in Cut 1 probe on Alkemio", mentionSubject(id, mentioned))
+		require.Equal(t, "Edit author mentioned you in Cut 1 probe on Alkemio", mentionSubject(t, ctx, pool, id, mentioned))
 		read := inbox(mentioned)
 		require.Equal(t, 1, strings.Count(read, `"type":"mention"`))
 		require.Contains(t, read, `"type":"mention","messageText":"edited group text"`)
@@ -242,18 +221,8 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		}
 		digests := func(actor uuid.UUID) map[string]string {
 			t.Helper()
-			rows, err := pool.Query(ctx, `SELECT channel,COALESCE(payload->>'body','') FROM notification_delivery
+			return textPairs(t, ctx, pool, `SELECT channel,COALESCE(payload->>'body','') FROM notification_delivery
 				WHERE recipient_id=$1 AND purpose='user_conversation_message_group'`, actor)
-			require.NoError(t, err)
-			defer rows.Close()
-			found := make(map[string]string)
-			for rows.Next() {
-				var channel, body string
-				require.NoError(t, rows.Scan(&channel, &body))
-				found[channel] = body
-			}
-			require.NoError(t, rows.Err())
-			return found
 		}
 		require.Empty(t, digests(mentioned), "the only unread message reached the member as a mention")
 		require.Equal(t, map[string]string{"email": "", "push": "1 new message"}, digests(other))
@@ -286,16 +255,7 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 			}
 			require.NoError(t, err)
 		}
-		rows, err := pool.Query(ctx, `SELECT channel,state||' '||COALESCE(outcome,'') FROM notification_delivery WHERE outbox_id=$1`, id)
-		require.NoError(t, err)
-		defer rows.Close()
-		claimed := make(map[string]string)
-		for rows.Next() {
-			var channel, state string
-			require.NoError(t, rows.Scan(&channel, &state))
-			claimed[channel] = state
-		}
-		require.NoError(t, rows.Err())
+		claimed := textPairs(t, ctx, pool, `SELECT channel,state||' '||COALESCE(outcome,'') FROM notification_delivery WHERE outbox_id=$1`, id)
 		require.Equal(t, map[string]string{"email": "suppressed source_or_actor_erased", "push": "suppressed source_or_actor_erased"}, claimed)
 	})
 }
