@@ -56,10 +56,15 @@ func (s *BoundStore) recordNativeMessageChange(ctx context.Context, in nativeRoo
 }
 
 func (s *BoundStore) recordNativeTextChange(ctx context.Context, in nativeRoomMessage, original uuid.UUID) error {
-	raw, _ := json.Marshal(struct {
-		RoomID    uuid.UUID `json:"room_id"`
-		MessageID uuid.UUID `json:"message_id"`
-	}{RoomID: in.room, MessageID: original})
+	fact := struct {
+		RoomID            uuid.UUID   `json:"room_id"`
+		MessageID         uuid.UUID   `json:"message_id"`
+		MentionedActorIDs []uuid.UUID `json:"mentioned_actor_ids,omitempty"`
+	}{RoomID: in.room, MessageID: original}
+	if in.intent.Mentions != nil { // an edit's top-level m.mentions: the people it newly mentions
+		fact.MentionedActorIDs = in.intent.Mentions.ActorIDs
+	}
+	raw, _ := json.Marshal(fact)
 	tx := transaction{BoundStore: s}
 	return tx.enqueue(ctx, []kind.OutboxEvent{{Kind: app.NativeMessageTextChangedKind, AggregateID: in.room, Payload: raw}}, &in.admission.Authoring, nil)
 }
