@@ -199,7 +199,7 @@ Pagination tokens are opaque envelopes signed with an HMAC key (`MATRIX_SYNC_TOK
 `POST /v3/search` searches message text (`internal/adapter/matrixclient/search.go`, `internal/app/native_message_search.go`). It needs a signed-in Matrix session; an anonymous peek cannot search.
 
 - **Request.** Only the `room_events` category is served, with `search_term`, `keys` limited to `content.body`, `order_by` absent or `recent`, a `filter` with `rooms`, `not_rooms` and `limit` (default 10, at most 100), and an optional `event_context` with `before_limit` and `after_limit` (default 5, at most 100 each) and `include_profile`. Any other field is refused.
-- **Rooms searched.** The rooms the caller has joined and can read, narrowed by `rooms` and `not_rooms`. Spaces are not searched.
+- **Rooms searched.** With a `rooms` filter, the listed rooms the caller can read. Without one, the caller's direct and group conversations, the same rooms a sync naming no room carries. `not_rooms` narrows either set. Spaces are not searched.
 - **Matching.** The term is matched against the message entries of the Elasticsearch index (see [Events, notifications and search](events-notifications-search.md#search)), newest first. The index returns ids only.
 - **Admission.** Each candidate is read again from the database. It is returned only when its room is still one the caller may search, the message still exists unredacted, and the indexed text is that of its current revision. Events, context and sender profiles are rendered from the database; profiles are the senders' current ones.
 - **Answer.** `results`, `highlights`, an approximate `count`, and `next_batch` when more remain. The `next_batch` token is sealed and bound to the actor and the query.
@@ -223,7 +223,7 @@ Every session, the platform web client's and a bearer client's alike, syncs one 
 - A named room is served only while the reader can `READ` it. A malformed room ID is refused with `400 M_INVALID_PARAM` before anything is read.
 - The position (`next_batch`, `pos`) records the named rooms. A request naming a different set starts again from an initial sync instead of reporting rooms as left.
 - Sliding subscriptions are not recorded. When a subscription ends, the connection keeps the room it was sent: the room leaves the lists and gets no further updates until it is subscribed or named again. A removal is sent only when the reader loses access.
-- `GET /v3/joined_rooms` and the `m.direct` account data cover the conversations alone. Reads of a room by ID (history, events, relations, state, hierarchy, search) are not limited by the set; each is authorized on its own.
+- `GET /v3/joined_rooms`, the `m.direct` account data and a message search without a room filter cover the conversations alone. Reads of a room by ID (history, events, relations, state, hierarchy, a search filtered to rooms) are not limited by the set; each is authorized on its own.
 
 The sync position is a PostgreSQL snapshot, not a counter. Each response's `next_batch` seals the database's system identifier, its recovery timeline and `pg_current_snapshot()`. The next request returns the messages whose writing transaction (`message.tx`) was not visible in that snapshot. This is why each message records its `xid8`: a transaction that commits late is still delivered, because visibility, not insertion order, decides what is new. If the token comes from a different database cluster or timeline, the server answers with a full state reset instead of an incremental page.
 
