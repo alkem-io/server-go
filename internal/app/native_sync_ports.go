@@ -1,8 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -47,6 +49,19 @@ type SyncRoomFacts struct {
 	WorldReadable map[uuid.UUID]bool
 	CallStates    map[uuid.UUID][]SyncStateEvent
 	Presence      []MatrixPresence
+	Joined        map[uuid.UUID][]uuid.UUID // the joined members of each direct or group room the viewer has joined
+}
+
+// PresencePeers lists, in ID order, the viewer and everyone it shares one of the joined rooms with.
+func (f *SyncRoomFacts) PresencePeers(viewer uuid.UUID) []uuid.UUID {
+	peers := []uuid.UUID{viewer}
+	if f != nil {
+		for _, joined := range f.Joined {
+			peers = append(peers, joined...)
+		}
+	}
+	slices.SortFunc(peers, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	return slices.Compact(peers)
 }
 
 // SyncStateRenderer renders the complete current state of joined rooms for one wire protocol: M6's computed state

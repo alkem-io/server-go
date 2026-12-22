@@ -42,7 +42,8 @@ type conversationCursor struct {
 	Delivery     uuid.UUID `json:"delivery"`
 	DeliveryHash string    `json:"delivery_hash,omitempty"`
 	RoomScope    string    `json:"room_scope,omitempty"`
-	PresenceHash string    `json:"presence_hash,omitempty"`
+	// PresenceAcks is what the connection was sent of each actor's presence (presenceSince).
+	PresenceAcks string `json:"presence_acks,omitempty"`
 	// PreferencesHash is the global account data the response delivered, so a waiting sync can tell a changed
 	// preference from an unrelated wake.
 	PreferencesHash string `json:"preferences_hash,omitempty"`
@@ -76,7 +77,8 @@ func (s *SyncRoutes) ConversationStrictRoutes(reader ConversationReader, wakes a
 		r.Get("/v3/sync", c.sync)
 		r.Get("/v3/joined_rooms", c.joinedRooms)
 		if s.Presence != nil {
-			r.Put("/v3/presence/{userId}/status", s.putPresence)
+			r.Get(presenceStatusPath, s.getPresence)
+			r.Put(presenceStatusPath, s.putPresence)
 		}
 		if s.Sync != nil {
 			s.memberRoutes(r)
@@ -258,7 +260,7 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 		if err != nil || wait == 0 || !page.Next.SameCluster(req.Since) || len(page.Left) != 0 || slices.ContainsFunc(page.Rooms, hasConversationEvents) {
 			return page, err
 		}
-		if presenceHash(page.RoomFacts) != prior.PresenceHash || preferencesHash(page) != prior.PreferencesHash {
+		if changed, _ := presenceSince(classicPresence(page), prior.PresenceAcks, false); len(changed) != 0 || preferencesHash(page) != prior.PreferencesHash {
 			return page, nil
 		}
 		changed, err := c.hasClassicChanges(sess.ActorID, page, delivery)
@@ -329,10 +331,10 @@ func (c *conversationRoutes) writeSync(w http.ResponseWriter, r *http.Request, s
 	if delivery != nil {
 		c.appendRevokedRooms(leave, session, delivery.lostRooms())
 	}
-	version := presenceHash(page.RoomFacts)
-	events := c.presenceEvents(page.RoomFacts, refresh || version != prior.PresenceHash)
+	// A first sync sends every visible actor, offline ones included.
+	changed, acks := presenceSince(classicPresence(page), prior.PresenceAcks, refresh || prior.ConversationSnapshot == app.ConversationSnapshot{})
 	next, err := delivery.seal(r.Context(), c.Tokens, tokenConversationSnapshot,
-		conversationCursor{ConversationSnapshot: page.Next, RoomScope: roomScope, PresenceHash: version,
+		conversationCursor{ConversationSnapshot: page.Next, RoomScope: roomScope, PresenceAcks: acks,
 			PreferencesHash: preferencesHash(page)})
 	if err != nil {
 		c.fail(w, "seal conversation snapshot", err)
@@ -344,7 +346,7 @@ func (c *conversationRoutes) writeSync(w http.ResponseWriter, r *http.Request, s
 			return
 		}
 	}
-	WriteJSON(w, http.StatusOK, classicBody(next, join, leave, account, events))
+	WriteJSON(w, http.StatusOK, classicBody(next, join, leave, account, c.classicPresenceEvents(changed)))
 }
 
 func (c *conversationRoutes) syncAccountData(session Session, page app.ConversationSyncPage, changed bool) ([]any, error) {

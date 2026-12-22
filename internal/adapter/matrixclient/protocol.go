@@ -100,6 +100,7 @@ func PublicProtocolRoutes(r chi.Router, slidingSync, delayedEvents bool) {
 		features := map[string]bool{}
 		if slidingSync {
 			features["org.matrix.simplified_msc3575"] = true
+			features["org.continuwuity.presence_v2.msc4559"] = true
 		}
 		if delayedEvents {
 			features["org.matrix.msc4140"] = true

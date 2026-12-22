@@ -5,8 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"maps"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -72,21 +70,28 @@ func (s *Store) SetMatrixPresence(ctx context.Context, mode, text string, wait t
 	})
 }
 
-func readMatrixPresence(ctx context.Context, bound *BoundStore, rosters []app.RoomMembership, wait time.Duration) ([]app.MatrixPresence, error) {
-	viewer := app.VerdictActor(ctx)
-	peers := map[uuid.UUID]app.MatrixPresence{viewer: {Actor: viewer, Mode: "offline"}}
-	for _, roster := range rosters {
-		if roster.IsConversation && roster.Joined {
-			for _, member := range roster.Members {
-				if member.Membership == "join" {
-					peers[member.ActorID] = app.MatrixPresence{Actor: member.ActorID, Mode: "offline"}
-				}
-			}
-		}
+// MatrixPresenceVisible reports whether the acting actor may see another's presence. An unknown actor is one it may not.
+func (s *Store) MatrixPresenceVisible(ctx context.Context, actor uuid.UUID) (bool, error) {
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (bool, error) {
+		return bound.q.MatrixPresenceVisible(ctx, actor)
+	})
+}
+
+// ReadMatrixPresence reads the presence of actors the caller has found visible, in one statement.
+func (s *Store) ReadMatrixPresence(ctx context.Context, actors []uuid.UUID, wait time.Duration) ([]app.MatrixPresence, error) {
+	return readMatrixPresence(ctx, unboundQueries(s.source), actors, s.deployment.Matrix.Session.DeviceIdle, wait)
+}
+
+type peerPresenceQueries interface {
+	NativeMatrixPeerPresence(context.Context, sqlc.NativeMatrixPeerPresenceParams) ([]sqlc.NativeMatrixPeerPresenceRow, error)
+}
+
+func readMatrixPresence(ctx context.Context, q peerPresenceQueries, ids []uuid.UUID, idle, wait time.Duration) ([]app.MatrixPresence, error) {
+	peers := make(map[uuid.UUID]app.MatrixPresence, len(ids))
+	for _, id := range ids {
+		peers[id] = app.MatrixPresence{Actor: id, Mode: "offline"}
 	}
-	ids := slices.SortedFunc(maps.Keys(peers), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
-	idle := bound.deployment.Matrix.Session.DeviceIdle
-	rows, err := bound.q.NativeMatrixPeerPresence(ctx, sqlc.NativeMatrixPeerPresenceParams{
+	rows, err := q.NativeMatrixPeerPresence(ctx, sqlc.NativeMatrixPeerPresenceParams{
 		Actors: ids, IdleSeconds: idle.Seconds(), ActivitySeconds: presenceActivity(idle, wait),
 	})
 	if err != nil {
@@ -116,6 +121,22 @@ func readMatrixPresence(ctx context.Context, bound *BoundStore, rosters []app.Ro
 		out = append(out, peer)
 	}
 	return out, nil
+}
+
+// joinedPeers lists the joined members of each direct or group room the viewer has joined. The lazy m.room.member
+// projection can omit some of them.
+func joinedPeers(rosters []app.RoomMembership) map[uuid.UUID][]uuid.UUID {
+	joined := make(map[uuid.UUID][]uuid.UUID, len(rosters))
+	for _, roster := range rosters {
+		if roster.IsConversation && roster.Joined {
+			for _, member := range roster.Members {
+				if member.Membership == "join" {
+					joined[roster.RoomID] = append(joined[roster.RoomID], member.ActorID)
+				}
+			}
+		}
+	}
+	return joined
 }
 
 func presencePriority(mode string) int {
