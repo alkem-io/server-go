@@ -729,6 +729,11 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
    WHERE h.ref<>'actor' OR 'applicationForm'=ANY(sqlc.narg(actor_fields)::text[])))
  WHERE (SELECT w.attributes FROM want w) AND t.namespace='core' AND t.name IN ('guidelines','application_form')
  GROUP BY v.entity_id
+), archived_of AS MATERIALIZED (
+ -- the faces whose archived fact is true, read once by the keys of the faces of the types that declare it
+ SELECT f.entity_id AS id FROM entity_fact f
+ WHERE f.fact_id='archived' AND (f.value).boolean_value AND f.entity_id=ANY(ARRAY(SELECT h.id FROM faces h
+  WHERE h.entity_type=ANY(ARRAY(SELECT t.entity_type FROM fact_type t WHERE t.fact_id='archived'))))
 ), meta_selection AS (
  SELECT false AS actor,i.fields AS asked,i.meta_link_tiers,sqlc.arg(banner_meta)::boolean AS banner,
   sqlc.narg(meta_sections)::uuid[] AS sections,sqlc.narg(meta_choices)::uuid[] AS choices,sqlc.narg(meta_links)::uuid[] AS links FROM input i
@@ -1062,8 +1067,9 @@ SELECT i.filters_valid,s.cursor_valid,COALESCE(cardinality(s.root_privileges)>0,
  l.meta_owner,COALESCE(l.meta_carrier,'')::text AS meta_carrier,l.meta_key,
  l.meta_item,l.meta_order,l.meta_value,l.meta_text,l.meta_detail,l.meta_uri,
  l.meta_file_id,l.meta_file_mime,l.meta_file_size,COALESCE(r.kind::text,'')::text AS room_kind,
- COALESCE(r.message_count,0)::integer AS room_message_count,r.last_message_at AS room_last_message_at,l.promote,labels.tags,labels.profile_names,labels.profile_values
-FROM input i LEFT JOIN status s ON true LEFT JOIN total t ON true LEFT JOIN output l ON true
+ COALESCE(r.message_count,0)::integer AS room_message_count,r.last_message_at AS room_last_message_at,l.promote,labels.tags,labels.profile_names,labels.profile_values,
+ (ar.id IS NOT NULL)::boolean AS archived
+FROM input i LEFT JOIN status s ON true LEFT JOIN total t ON true LEFT JOIN output l ON true LEFT JOIN archived_of ar ON ar.id=l.id
  LEFT JOIN face_labels labels ON labels.entity_id=l.id
  LEFT JOIN participation pa ON pa.id=l.id AND l.ref='page'
  LEFT JOIN banner_metadata bm ON bm.id=l.banner_file_id

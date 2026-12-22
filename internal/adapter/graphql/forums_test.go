@@ -24,7 +24,7 @@ func TestForumTreeOverHTTP(t *testing.T) {
 	// the shipped forum/forum_category READ disclosure serves a signed-in viewer's forum read
 	rows, err := f.pool.Query(ctx, `SELECT id,handle FROM entity WHERE entity_type='forum_category' ORDER BY id`)
 	require.NoError(t, err)
-	var categories []uuid.UUID // the active ones: the type's archived_handles names the other five (client-web#10932)
+	var categories []uuid.UUID // the active ones: the other five carry the archived fact true (client-web#10932)
 	handles := map[string]uuid.UUID{}
 	for rows.Next() {
 		var id uuid.UUID
@@ -155,6 +155,34 @@ func TestForumTreeOverHTTP(t *testing.T) {
 		require.NotNil(t, url, want)
 		require.Equal(t, want, *url, "the boot reader's url")
 	}
+}
+
+// A category's archived state is its own archived fact: the forum leaves out a category whose fact is true and lists one
+// whose fact is false, through the forum page reader and the general reader alike, each in one page.
+func TestForumArchivedIsPerCategory(t *testing.T) {
+	t.Parallel()
+	f := newProfileFixture(t)
+	ctx := t.Context()
+	var forum, help, newsletter uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT f.id,h.id,n.id FROM entity f,entity h,entity n WHERE f.entity_type='forum'
+ AND h.entity_type='forum_category' AND h.handle='help' AND n.entity_type='forum_category' AND n.handle='newsletter'`).Scan(&forum, &help, &newsletter))
+	archived, err := f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('boolean',entity_id=$1,NULL,NULL)::authz_scalar
+ WHERE fact_id='archived' AND entity_id IN ($1,$2)`, help, newsletter)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), archived.RowsAffected(), "every category carries its archived fact")
+	const query = `query($id:UUID!){node(id:$id){... on Forum{categories{handle archived}} %s}}`
+	for _, general := range []string{"", "... on Post { about { tagline } }"} {
+		reads := f.trace.forumReads.Load()
+		answer, _ := f.ask(t, &f.subject, fmt.Sprintf(query, general), map[string]any{"id": forum})
+		require.Empty(t, answer.Errors)
+		require.Equal(t, general == "", f.trace.forumReads.Load() > reads, "the forum page reader serves the narrow read only")
+		require.JSONEq(t, `{"node":{"categories":[{"handle":"releases","archived":false},{"handle":"newsletter","archived":false},
+ {"handle":"tips-and-tricks","archived":false}]}}`, string(answer.Data), general)
+		require.Equal(t, 2, answer.Extensions.SQL, "SET and one page")
+	}
+	direct, _ := f.ask(t, &f.subject, `query($id:UUID!){node(id:$id){... on ForumCategory{handle archived}}}`, map[string]any{"id": help})
+	require.Empty(t, direct.Errors)
+	require.JSONEq(t, `{"node":{"handle":"help","archived":true}}`, string(direct.Data))
 }
 
 // A category's posts are complete past the public page size: the forum lists are unpaginated.

@@ -1,6 +1,7 @@
 package kind
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,10 +28,10 @@ type ChatNotificationFact struct {
 }
 
 type ChatNotificationSource struct {
-	Kind, Body, AuthorType, ParentType string
-	Parent, Author                     uuid.UUID
-	ReplyAuthor                        *uuid.UUID
-	Notice                             bool // an m.notice, which Matrix's suppress_notices rule keeps out of every notification
+	Kind, Body, AuthorType, ParentType, RoomName string
+	Parent, Author                               uuid.UUID
+	ReplyAuthor                                  *uuid.UUID
+	Notice                                       bool // an m.notice, which Matrix's suppress_notices rule keeps out of every notification
 }
 
 type NotificationUnreadRoom struct {
@@ -111,12 +112,19 @@ func chatParticipants(roomKind string) chatRecipients {
 		audience := recipientsAt(fact.Room, "member", "admin").users().except(room.Author).
 			when(room.Kind == roomKind && room.AuthorType != "virtual_contributor" && room.AuthorType != "agent")
 		audience.MuteRoom = fact.Room
+		if room.Kind == roomKind && roomKind == "group" && len(fact.Mentioned) > 0 {
+			audience.SupersededBy = ChatMentionPurpose
+		}
 		return audience
 	}
 }
 
 func mentionedUsers(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
-	return recipientsNamed(fact.Mentioned...).users().except(room.Author).when(room.Kind != "direct" && room.Kind != "group")
+	audience := recipientsNamed(fact.Mentioned...).users().except(room.Author).when(room.Kind != "direct")
+	if room.Kind == "group" { // no setting of its own yet: in-app and push follow "You are mentioned", and it sends no e-mail
+		audience.MuteRoom, audience.NoEmail = fact.Room, true
+	}
+	return audience
 }
 
 func replyRecipient(_ ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
@@ -143,16 +151,20 @@ func chatCopy(route string, spec chatNotice) chatRenderer {
 			refs["posts"] = []uuid.UUID{source.Parent}
 		}
 		path := subject.Path
-		title, body, replyTo := spec.title, author.DisplayName+" "+spec.action, ""
+		title, body, replyTo, chatName := spec.title, author.DisplayName+" "+spec.action, "", ""
 		switch route {
 		case ChatMentionPurpose:
 			body, replyTo = author.DisplayName+" mentioned you", author.Email
+			if source.Kind == "group" {
+				chatName = groupChatName(source.RoomName)
+				path, body = "/?chat="+fact.Room.String(), body+" in "+cmp.Or(chatName, "a group chat")
+			}
 		case "updates":
 			path += "/updates"
 			title, body = spec.title+subject.DisplayName, spec.text+subject.DisplayName
 		}
 		content := liveNoticeMail{noticeCopy: noticeCopy{Author: author, Subject: subject, Action: spec.action, ReplyTo: replyTo,
-			Message: source.Body, SubjectURL: origin + path}}
+			Message: source.Body, SubjectURL: origin + path}, ChatName: chatName}
 		return renderLiveNotice(origin, liveNotice{title, body, path, route}, content, refs), err
 	}
 }
@@ -169,8 +181,8 @@ func chatDigest(roomKind, purpose string) NotificationDue {
 		}
 		for i := range rooms {
 			rooms[i].Name = strings.Join(strings.Fields(rooms[i].Name), " ")
-			if roomKind == "group" && (rooms[i].Name == "" || unnamedGroup.MatchString(rooms[i].Name)) {
-				rooms[i].Name = "a group chat"
+			if roomKind == "group" {
+				rooms[i].Name = cmp.Or(groupChatName(rooms[i].Name), "a group chat")
 			}
 		}
 		room := rooms[0]
@@ -207,6 +219,14 @@ func chatDigest(roomKind, purpose string) NotificationDue {
 }
 
 var unnamedGroup = regexp.MustCompile(`^group-conversation-[0-9]+-members$`)
+
+func groupChatName(name string) string {
+	name = strings.Join(strings.Fields(name), " ")
+	if unnamedGroup.MatchString(name) {
+		return ""
+	}
+	return name
+}
 
 func roomNotice(route string, needsPost bool, recipients chatRecipients) NotificationResolve {
 	return chatNoticeFor(recipients, needsPost, func(ctx context.Context, read NotificationFaces, origin string, fact ChatNotificationFact, room ChatNotificationSource, post ContentNotificationSource) (NotificationRenderer, error) {

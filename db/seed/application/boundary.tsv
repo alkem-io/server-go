@@ -27,7 +27,7 @@ eligibility_rule	migrate		rules
 entity	migrate+instance	2,3,4,5,6,7,11	platform		
 entity_actor_attribute	instance		application		
 entity_attribute	migrate+instance	6,7,10	platform		
-entity_fact	instance	4,5,6,7,11	application		
+entity_fact	instance	4,5,6,7,11,12	application		
 entity_list_order	migrate		types		
 entity_marker	instance	6	application		
 entity_reference	instance	11	application		
