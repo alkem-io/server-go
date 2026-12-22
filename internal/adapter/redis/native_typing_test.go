@@ -68,7 +68,7 @@ func TestTypingStoreSetsExpiresClearsAndWakes(t *testing.T) {
 	woke(0, "a renewal wakes no one")
 	require.Equal(t, before.Add(2*time.Hour).UnixMilli(), expiry(a).UnixMilli(), "a renewal extends the expiry")
 
-	got, until, err := typing.Typists(ctx, []uuid.UUID{room}, time.Now())
+	got, until, err := typing.Typists(ctx, []uuid.UUID{room}, before) // as of the writes, free of wake latency
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []uuid.UUID{a, b}, got[room])
 	assert.Equal(t, before.Add(time.Second).UnixMilli(), until.UnixMilli(), "the earliest typist expiry is named")
