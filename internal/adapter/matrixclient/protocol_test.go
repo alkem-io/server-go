@@ -61,6 +61,7 @@ func TestVersionsBypassAuthenticationAndReflectTheMountedSyncProtocol(t *testing
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 		assert.Equal(t, []string{"v1.1", "v1.2", "v1.3", "v1.4", "v1.5", "v1.6", "v1.7", "v1.8", "v1.9", "v1.10", "v1.11"}, body.Versions)
 		assert.Equal(t, mounted, body.Features["org.matrix.simplified_msc3575"])
+		assert.Equal(t, mounted, body.Features["org.continuwuity.presence_v2.msc4559"], "MSC4559 rides on sliding sync")
 		assert.Equal(t, mounted, body.Features["org.matrix.msc4140"])
 		w = httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/_matrix/client/v3/pushrules/", nil))

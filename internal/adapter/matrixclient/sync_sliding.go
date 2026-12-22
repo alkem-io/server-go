@@ -227,7 +227,8 @@ func (s *slidingRoutes) read(ctx context.Context, r *http.Request, sess Session,
 		return nil, unknownSlidingPosition()
 	}
 	if cursor.RoomScope != selection.roomScope {
-		cursor, token = conversationCursor{}, "" // a changed room set restarts the connection, as classic does
+		// A changed room set restarts the connection, as classic does. The client keeps the presence it was sent.
+		cursor, token = conversationCursor{PresenceAcks: cursor.PresenceAcks}, ""
 	}
 	wait, err := s.syncWait(query)
 	if err != nil {
@@ -257,7 +258,7 @@ func (s *slidingRoutes) read(ctx context.Context, r *http.Request, sess Session,
 		}
 		req.Since = &cursor.ConversationSnapshot
 	}
-	return s.pollSliding(ctx, sess, req, selection, delivery, wait, cursor.PreferencesHash)
+	return s.pollSliding(ctx, sess, req, selection, delivery, wait, cursor)
 }
 
 func unknownSlidingPosition() *Error {
@@ -265,7 +266,7 @@ func unknownSlidingPosition() *Error {
 }
 
 func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.ConversationSyncRead,
-	selection *slidingSelection, delivery *syncDelivery, wait time.Duration, priorPreferences string,
+	selection *slidingSelection, delivery *syncDelivery, wait time.Duration, prior conversationCursor,
 ) (map[string]any, error) {
 	var ready, wakeTyping <-chan struct{}
 	if req.Since != nil && wait > 0 {
@@ -292,12 +293,12 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 			return nil, unknownSlidingPosition()
 		}
 		delivery.next.Rooms = delivery.next.Rooms[:0]
-		out, changed, err := s.render(ctx, sess, page, selection, delivery, priorPreferences)
+		rooms, extensions, changed, err := s.render(ctx, sess, page, selection, delivery, prior.PreferencesHash)
 		if err != nil {
 			return nil, err
 		}
 		if wait == 0 || req.Since == nil || changed {
-			return out, delivery.save(ctx)
+			return s.respond(ctx, sess, page, selection, delivery, prior.PresenceAcks, rooms, extensions)
 		}
 		timedOut, err := waitForSync(ctx, ready, wakeTyping, timer.C)
 		if err != nil {
@@ -311,43 +312,65 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 
 func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.ConversationSyncPage,
 	selection *slidingSelection, delivery *syncDelivery, priorPreferences string,
-) (map[string]any, bool, error) {
+) (rooms, extensions map[string]any, changed bool, err error) {
 	typists, err := s.slidingTyping(ctx, page.Rooms, selection)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	aux := slidingAuxiliary{typing: make(map[string]any), tags: make(map[string][]any)}
-	rooms := make(map[string]any, len(page.Rooms))
+	rooms = make(map[string]any, len(page.Rooms))
 	for _, room := range page.Rooms {
 		if account := selection.request.Extensions["account_data"]; !account.Enabled || !selection.includes(account, room.ID, s.IDs) {
 			room.TagData = nil
 		}
 		roomView, err := s.room(sess, room, page.RoomFacts, selection.selected[room.ID], delivery, typists[room.ID], aux)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
 		if roomView != nil {
 			rooms[s.IDs.Room(room.ID)] = roomView
 		}
 	}
 	if err := s.removals(sess, page.Left, rooms, selection, delivery); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	preferences := preferencesHash(page)
-	pos, err := delivery.seal(ctx, s.Tokens, slidingPosition, conversationCursor{ConversationSnapshot: page.Next, RoomScope: selection.roomScope,
-		PreferencesHash: preferences})
-	if err != nil {
-		return nil, false, err
-	}
 	if preferences == priorPreferences {
 		page.MutedRooms = nil
 	}
-	extensions, changed, err := s.extensions(sess, page, selection, pos, aux)
-	if err != nil {
-		return nil, false, err
+	extensions, changed, err = s.extensions(sess, page, selection, aux)
+	return rooms, extensions, len(rooms) != 0 || changed || preferences != priorPreferences, err
+}
+
+// respond completes a response that goes out, with its position and MSC4559's presence extension. Presence is read for
+// the response alone, so it neither ends a long poll nor costs a wake anything. Its visible users are those the request's
+// rooms show presence of.
+func (s *slidingRoutes) respond(ctx context.Context, sess Session, page app.ConversationSyncPage, selection *slidingSelection,
+	delivery *syncDelivery, priorPresence string, rooms, extensions map[string]any,
+) (map[string]any, error) {
+	next := conversationCursor{ConversationSnapshot: page.Next, RoomScope: selection.roomScope, PreferencesHash: preferencesHash(page),
+		PresenceAcks: priorPresence}
+	if ext := selection.request.Extensions[presenceExtension]; ext.Enabled && s.Presence != nil {
+		if page.RoomFacts != nil {
+			maps.DeleteFunc(page.RoomFacts.Joined, func(room uuid.UUID, _ []uuid.UUID) bool { return !selection.includes(ext, room, s.IDs) })
+		}
+		peers, err := s.Presence.ReadMatrixPresence(ctx, page.RoomFacts.PresencePeers(sess.ActorID), s.MaxTimeout)
+		if err != nil {
+			return nil, err
+		}
+		var changed []app.MatrixPresence
+		if changed, next.PresenceAcks = presenceSince(peers, priorPresence, false); len(changed) != 0 {
+			extensions[presenceExtension] = s.presenceUpdates(changed)
+		}
 	}
-	return map[string]any{"pos": pos, "lists": s.wireLists(selection.windows), "rooms": rooms, "extensions": extensions},
-		len(rooms) != 0 || changed || preferences != priorPreferences, nil
+	pos, err := delivery.seal(ctx, s.Tokens, slidingPosition, next)
+	if err != nil {
+		return nil, err
+	}
+	if selection.request.Extensions["to_device"].Enabled {
+		extensions["to_device"] = map[string]any{"next_batch": pos, "events": []any{}}
+	}
+	return map[string]any{"pos": pos, "lists": s.wireLists(selection.windows), "rooms": rooms, "extensions": extensions}, delivery.save(ctx)
 }
 
 func (s *slidingRoutes) wireLists(windows map[string]app.SyncListWindow) map[string]any {
@@ -526,7 +549,7 @@ func (s *slidingRoutes) removals(sess Session, left []app.MessageRecord, rooms m
 }
 
 func (s *slidingRoutes) extensions(sess Session, page app.ConversationSyncPage,
-	selection *slidingSelection, pos string, aux slidingAuxiliary,
+	selection *slidingSelection, aux slidingAuxiliary,
 ) (map[string]any, bool, error) {
 	out := map[string]any{}
 	ext := selection.request.Extensions
@@ -561,9 +584,6 @@ func (s *slidingRoutes) extensions(sess Session, page app.ConversationSyncPage,
 	if ext["e2ee"].Enabled {
 		out["e2ee"] = map[string]any{"device_one_time_keys_count": map[string]int{}, "device_unused_fallback_key_types": []string{},
 			"device_lists": map[string][]string{"changed": {}, "left": {}}}
-	}
-	if ext["to_device"].Enabled {
-		out["to_device"] = map[string]any{"next_batch": pos, "events": []any{}}
 	}
 	return out, changed, nil
 }
