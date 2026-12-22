@@ -239,7 +239,8 @@ func (t *graphCreationTx) Space(ctx context.Context, in app.NewEntity, account, 
 		Account: account, Origin: origin, Settings: body.Settings, Facts: facts, CreatorRoles: creatorRoles,
 	}); err != nil {
 		// The space is the only handled row this statement inserts, so the handle index names the requested handle.
-		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "uq_entity_handle" {
+		// A minted handle that lost a race is not the caller's to change: it stays a plain conflict.
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && in.Handle != nil && pgErr.ConstraintName == "uq_entity_handle" {
 			return fmt.Errorf("%w: %w", app.ErrSpaceHandleTaken, err)
 		}
 		return err
