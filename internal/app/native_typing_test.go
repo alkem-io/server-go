@@ -32,41 +32,45 @@ func (r *typingPolicyRepo) TypingPolicy(ctx context.Context, room uuid.UUID) (Na
 
 type typingWriter struct {
 	sets      int
-	starts    int // sets that started the actor's typing
+	starts    int // sets that announced the actor's typing
 	clears    int
 	room      uuid.UUID
 	actor     uuid.UUID
+	device    string
 	until     time.Time
-	stored    time.Time // the expiry the store holds, read by Expiry
+	stored    time.Time // the expiry the store holds for the request's device, read by Expiries
 	err       error
 	expiryErr error
 }
 
-func (w *typingWriter) Set(_ context.Context, room, actor uuid.UUID, until time.Time, start bool) error {
+func (w *typingWriter) Set(_ context.Context, room, actor uuid.UUID, device string, until time.Time, announce bool) error {
 	w.sets++
-	if start {
+	if announce {
 		w.starts++
 	}
-	w.room, w.actor, w.until, w.stored = room, actor, until, until
+	w.room, w.actor, w.device, w.until, w.stored = room, actor, device, until, until
 	return w.err
 }
 
-func (w *typingWriter) Clear(_ context.Context, room, actor uuid.UUID) error {
+func (w *typingWriter) Clear(_ context.Context, room, actor uuid.UUID, device string, _ bool) error {
 	w.clears++
-	w.room, w.actor, w.stored = room, actor, time.Time{}
+	w.room, w.actor, w.device, w.stored = room, actor, device, time.Time{}
 	return w.err
 }
 
-func (w *typingWriter) Expiry(context.Context, uuid.UUID, uuid.UUID) (time.Time, error) {
-	return w.stored, w.expiryErr
+func (w *typingWriter) Expiries(context.Context, uuid.UUID, uuid.UUID) (map[string]time.Time, error) {
+	return map[string]time.Time{typingDevice: w.stored}, w.expiryErr
 }
+
+// typingDevice is the device of the fixture's verified Matrix session.
+const typingDevice = "verified"
 
 func typingFixture() (*NativeTypingService, *typingPolicyRepo, *typingWriter, context.Context) {
 	r := &typingPolicyRepo{policy: NativeTypingPolicy{Allowed: true, TimeoutDefault: 30 * time.Second, TimeoutMax: 120 * time.Second}}
 	w := &typingWriter{}
 	s := &NativeTypingService{Repository: r, Store: w}
 	ctx := WithActor(context.Background(), ActorContext{Requester: uuid.New(), Effective: uuid.New()})
-	ctx = WithMessageIdentity(ctx, MessageIdentity{Authority: MessageAuthorityBearer, DeviceID: "verified", Transport: MessageTransportMatrix, GrantRef: &DeviceGrantRef{ClientID: "element", ConsentRequestID: uuid.New()}})
+	ctx = WithMessageIdentity(ctx, MessageIdentity{Authority: MessageAuthorityBearer, DeviceID: typingDevice, Transport: MessageTransportMatrix, GrantRef: &DeviceGrantRef{ClientID: "element", ConsentRequestID: uuid.New()}})
 	return s, r, w, ctx
 }
 
@@ -91,6 +95,7 @@ func TestNativeTypingClampsToTheDeclaredTimeoutAndClears(t *testing.T) {
 			assert.Equal(t, 1, writer.sets)
 			assert.Equal(t, ActorFrom(ctx).Effective, writer.actor)
 			assert.Equal(t, room, writer.room)
+			assert.Equal(t, typingDevice, writer.device, "typing is kept for the session's device")
 			assert.Equal(t, writer.actor, repo.actor)
 			assert.Equal(t, room, repo.room)
 			identity, _ := MessageIdentityFrom(ctx)

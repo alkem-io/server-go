@@ -77,22 +77,25 @@ func (p *typingPolicy) TypingPolicy(context.Context, uuid.UUID) (app.NativeTypin
 
 type typingStore struct {
 	sets, clears int
-	until        time.Time
+	until        map[string]time.Time // per device
 }
 
-func (s *typingStore) Set(_ context.Context, _, _ uuid.UUID, until time.Time, _ bool) error {
+func (s *typingStore) Set(_ context.Context, _, _ uuid.UUID, device string, until time.Time, _ bool) error {
 	s.sets++
-	s.until = until
+	if s.until == nil {
+		s.until = map[string]time.Time{}
+	}
+	s.until[device] = until
 	return nil
 }
 
-func (s *typingStore) Clear(context.Context, uuid.UUID, uuid.UUID) error {
+func (s *typingStore) Clear(_ context.Context, _, _ uuid.UUID, device string, _ bool) error {
 	s.clears++
-	s.until = time.Time{}
+	delete(s.until, device)
 	return nil
 }
 
-func (s *typingStore) Expiry(context.Context, uuid.UUID, uuid.UUID) (time.Time, error) {
+func (s *typingStore) Expiries(context.Context, uuid.UUID, uuid.UUID) (map[string]time.Time, error) {
 	return s.until, nil
 }
 
@@ -107,8 +110,11 @@ func TestTypingHTTPChecksActorShapeAndVerdict(t *testing.T) {
 	w := putControl(router, path, `{"typing":true,"timeout":999999}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Equal(t, 1, store.sets)
-	assert.False(t, store.until.Before(before.Add(120*time.Second)))
-	assert.False(t, store.until.After(time.Now().Add(120*time.Second)))
+	require.NotEmpty(t, provider.principal.DeviceID)
+	until, kept := store.until[provider.principal.DeviceID]
+	require.True(t, kept, "typing is kept for the token's device")
+	assert.False(t, until.Before(before.Add(120*time.Second)))
+	assert.False(t, until.After(time.Now().Add(120*time.Second)))
 	w = putControl(router, path, `{"typing":false}`)
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, 1, store.clears)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,8 +19,9 @@ import (
 
 const typingChannel = "alkemio:ntyping"
 
-// Typing implements app.SyncTyping and app.NativeTypingWriter: a hash of typists and their expiry per room. A write
-// that starts or stops an actor's typing publishes the room on typingChannel, so that only the syncs holding it wake.
+// Typing implements app.SyncTyping and app.NativeTypingWriter: a hash per room of each typing device and its expiry. A
+// write that makes an actor start or stop showing as typing publishes the room on typingChannel, so that only the syncs
+// holding it wake.
 type Typing struct {
 	rdb     *goredis.Client
 	horizon time.Duration
@@ -34,19 +36,25 @@ func NewTyping(rdb *goredis.Client, horizon time.Duration) *Typing {
 	return &Typing{rdb: rdb, horizon: horizon}
 }
 
-func typingKey(room uuid.UUID) string { return "alkemio:ntyping:{" + room.String() + "}" }
+// typingKey names a room's hash of typing devices. The hash holds one field per device, so it is not the per-actor
+// hash earlier Cores wrote, and a Core of either kind never reads the other's.
+func typingKey(room uuid.UUID) string { return "alkemio:ntyping:devices:{" + room.String() + "}" }
 
-// Set records the actor typing until the given time. A start publishes the room in the same transaction; a renewal
-// publishes nothing. A renewal racing its own actor's stop can write the typist back unannounced: a waiting sync shows
-// it at its next wake, at the latest when its wait ends. A new hash gets a lifetime of the horizon past the expiry; an
-// existing one only ever extends.
-func (t *Typing) Set(ctx context.Context, room, actor uuid.UUID, until time.Time, start bool) error {
+// typingField names one device of an actor: the actor, a slash, then the device.
+func typingField(actor uuid.UUID, device string) string { return actor.String() + "/" + device }
+
+// Set records the device typing until the given time. A write that makes the actor show as typing (announce) publishes
+// the room in the same transaction; a renewal publishes nothing. The caller decides announce from its read before the
+// write, so one user's requests in the same instant (a device's renewal overtaking its own stop, or one device starting
+// as another stops) can store the typist unannounced: others see it at their next wake if it is still live then,
+// otherwise not at all. A new hash gets a lifetime of the horizon past the expiry; an existing one only ever extends.
+func (t *Typing) Set(ctx context.Context, room, actor uuid.UUID, device string, until time.Time, announce bool) error {
 	key, ttl := typingKey(room), time.Until(until)+t.horizon
 	pipe := t.rdb.TxPipeline()
-	pipe.HSet(ctx, key, actor.String(), until.UnixMilli())
+	pipe.HSet(ctx, key, typingField(actor, device), until.UnixMilli())
 	pipe.ExpireNX(ctx, key, ttl)
 	pipe.ExpireGT(ctx, key, ttl)
-	if start {
+	if announce {
 		pipe.Publish(ctx, typingChannel, room.String())
 	}
 	if _, err := pipe.Exec(ctx); err != nil {
@@ -55,28 +63,56 @@ func (t *Typing) Set(ctx context.Context, room, actor uuid.UUID, until time.Time
 	return nil
 }
 
-// Clear stops the actor's typing and publishes the room in the same transaction.
-func (t *Typing) Clear(ctx context.Context, room, actor uuid.UUID) error {
+// Clear stops the device's typing. When that drops the actor from the typists (announce), it publishes the room in the
+// same transaction.
+func (t *Typing) Clear(ctx context.Context, room, actor uuid.UUID, device string, announce bool) error {
 	pipe := t.rdb.TxPipeline()
-	pipe.HDel(ctx, typingKey(room), actor.String())
-	pipe.Publish(ctx, typingChannel, room.String())
+	pipe.HDel(ctx, typingKey(room), typingField(actor, device))
+	if announce {
+		pipe.Publish(ctx, typingChannel, room.String())
+	}
 	if _, err := pipe.Exec(ctx); err != nil {
 		return fmt.Errorf("typing clear: %w", err)
 	}
 	return nil
 }
 
-func (t *Typing) Expiry(ctx context.Context, room, actor uuid.UUID) (time.Time, error) {
-	ms, err := t.rdb.HGet(ctx, typingKey(room), actor.String()).Int64()
-	if errors.Is(err, goredis.Nil) {
-		return time.Time{}, nil
-	}
+func (t *Typing) Expiries(ctx context.Context, room, actor uuid.UUID) (map[string]time.Time, error) {
+	fields, err := t.rdb.HGetAll(ctx, typingKey(room)).Result()
 	if err != nil {
-		return time.Time{}, fmt.Errorf("typing expiry: %w", err)
+		return nil, fmt.Errorf("typing expiries: %w", err)
 	}
-	return time.UnixMilli(ms), nil
+	out := make(map[string]time.Time)
+	for field, until := range fields {
+		typist, device, ms, err := typingEntry(field, until)
+		if err != nil {
+			return nil, err
+		}
+		if typist == actor {
+			out[device] = time.UnixMilli(ms)
+		}
+	}
+	return out, nil
 }
 
+// typingEntry reads one field of a room's hash: the actor, the device and its expiry in Unix milliseconds.
+func typingEntry(field, until string) (uuid.UUID, string, int64, error) {
+	ms, err := strconv.ParseInt(until, 10, 64)
+	if err != nil {
+		return uuid.Nil, "", 0, fmt.Errorf("typist expiry %q: %w", until, err)
+	}
+	actor, device, found := strings.Cut(field, "/")
+	id, err := uuid.Parse(actor)
+	if err == nil && !found {
+		err = errors.New("no device")
+	}
+	if err != nil {
+		return uuid.Nil, "", 0, fmt.Errorf("typist %q: %w", field, err)
+	}
+	return id, device, ms, nil
+}
+
+// Typists names each actor once while any of their devices types.
 func (t *Typing) Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) (map[uuid.UUID][]uuid.UUID, time.Time, error) {
 	pipe := t.rdb.Pipeline()
 	cmds := make([]*goredis.MapStringStringCmd, len(rooms))
@@ -89,14 +125,10 @@ func (t *Typing) Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) 
 	out, earliest := make(map[uuid.UUID][]uuid.UUID, len(rooms)), int64(0)
 	for i, room := range rooms {
 		var typists []uuid.UUID
-		for actor, until := range cmds[i].Val() {
-			ms, err := strconv.ParseInt(until, 10, 64)
+		for field, until := range cmds[i].Val() {
+			id, _, ms, err := typingEntry(field, until)
 			if err != nil {
-				return nil, time.Time{}, fmt.Errorf("typist expiry %q: %w", until, err)
-			}
-			id, err := uuid.Parse(actor)
-			if err != nil {
-				return nil, time.Time{}, fmt.Errorf("typist %q: %w", actor, err)
+				return nil, time.Time{}, err
 			}
 			if ms > now.UnixMilli() {
 				typists = append(typists, id)
@@ -106,7 +138,7 @@ func (t *Typing) Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) 
 			}
 		}
 		slices.SortFunc(typists, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
-		out[room] = typists
+		out[room] = slices.Compact(typists)
 	}
 	if earliest == 0 {
 		return out, time.Time{}, nil

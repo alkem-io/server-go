@@ -231,7 +231,7 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	}, zap.NewNop())
 	probes := redisadapter.NewTyping(rdb, time.Minute)
 	require.Eventually(t, func() bool {
-		require.NoError(t, probes.Set(t.Context(), probe, writer, time.Now().Add(time.Second), true))
+		require.NoError(t, probes.Set(t.Context(), probe, writer, "PROBE", time.Now().Add(time.Second), true))
 		return probed.Load() > 0
 	}, 5*time.Second, 50*time.Millisecond, "the counting subscriber is live")
 	typing := func(core http.Handler, room uuid.UUID, on bool) (policies, statements int32) { // of the request

@@ -23,13 +23,14 @@ type NativeTypingRepository interface {
 // NativeTypingTimeoutDefault is the timeout of a typing request that names none, unless the deployment's maximum is lower.
 const NativeTypingTimeoutDefault = 30 * time.Second
 
+// NativeTypingWriter keeps typing per device: an actor types while any of their devices does.
 type NativeTypingWriter interface {
-	// Set records the actor typing until the given time and, for a start, wakes the room's syncs.
-	Set(ctx context.Context, room, actor uuid.UUID, until time.Time, start bool) error
-	// Clear stops the actor's typing and wakes the room's syncs.
-	Clear(ctx context.Context, room, actor uuid.UUID) error
-	// Expiry is the actor's stored typing expiry in the room, zero when it has none.
-	Expiry(ctx context.Context, room, actor uuid.UUID) (time.Time, error)
+	// Set records the device typing until the given time and, when announce is set, wakes the room's syncs.
+	Set(ctx context.Context, room, actor uuid.UUID, device string, until time.Time, announce bool) error
+	// Clear stops the device's typing and, when announce is set, wakes the room's syncs.
+	Clear(ctx context.Context, room, actor uuid.UUID, device string, announce bool) error
+	// Expiries are the stored typing expiries of the actor's devices in the room.
+	Expiries(ctx context.Context, room, actor uuid.UUID) (map[string]time.Time, error)
 }
 
 type NativeTypingService struct {
@@ -54,11 +55,11 @@ func (s *NativeTypingService) SetTyping(ctx context.Context, in SetTypingInput) 
 	if in.RoomID == uuid.Nil || (in.TimeoutMillis != nil && *in.TimeoutMillis <= 0) {
 		return domain.ErrInvalid
 	}
-	actor, err := typingActor(ctx)
+	actor, device, err := typingActor(ctx)
 	if err != nil {
 		return err
 	}
-	changes, starts, err := s.change(ctx, actor, in)
+	changes, flips, err := s.change(ctx, actor, device, in)
 	if err != nil || !changes {
 		return err
 	}
@@ -70,7 +71,7 @@ func (s *NativeTypingService) SetTyping(ctx context.Context, in SetTypingInput) 
 		return domain.ErrForbidden
 	}
 	if !in.Typing {
-		if err := s.Store.Clear(ctx, in.RoomID, actor); err != nil {
+		if err := s.Store.Clear(ctx, in.RoomID, actor, device, flips); err != nil {
 			return fmt.Errorf("clear typing: %w", err)
 		}
 		return nil
@@ -82,37 +83,43 @@ func (s *NativeTypingService) SetTyping(ctx context.Context, in SetTypingInput) 
 			timeout = time.Duration(*in.TimeoutMillis) * time.Millisecond
 		}
 	}
-	if err := s.Store.Set(ctx, in.RoomID, actor, time.Now().Add(timeout), starts); err != nil {
+	if err := s.Store.Set(ctx, in.RoomID, actor, device, time.Now().Add(timeout), flips); err != nil {
 		return fmt.Errorf("set typing: %w", err)
 	}
 	return nil
 }
 
-func typingActor(ctx context.Context) (uuid.UUID, error) {
+// typingActor is the typing actor and the device of the request's verified Matrix session.
+func typingActor(ctx context.Context) (uuid.UUID, string, error) {
 	actor := ActorFrom(ctx)
 	identity, verified := MessageIdentityFrom(ctx)
 	if actor.Anonymous || actor.Requester == uuid.Nil || actor.Effective == uuid.Nil || !verified || identity.Transport != MessageTransportMatrix {
-		return uuid.Nil, domain.ErrForbidden
+		return uuid.Nil, "", domain.ErrForbidden
 	}
-	return actor.Effective, nil
+	return actor.Effective, identity.DeviceID, nil
 }
 
-// change reads the actor's stored expiry, before the authorization read, and answers whether the request changes
-// anything and whether it starts the actor's typing. A stop by an actor who is not typing changes nothing, nor does a
-// start while the stored entry still lasts half the requested timeout, as a client renewing its typing every few
-// seconds sends: such a request writes nothing, and the entry it would have refreshed expires by itself.
-func (s *NativeTypingService) change(ctx context.Context, actor uuid.UUID, in SetTypingInput) (changes, starts bool, err error) {
-	expiry, err := s.Store.Expiry(ctx, in.RoomID, actor)
+// change reads the stored expiries of the actor's devices, before the authorization read, and answers whether the
+// request changes anything and whether it flips the actor's showing as typing. A stop by a device that is not typing
+// changes nothing, nor does a start while the device's entry still lasts half the requested timeout, as a client
+// renewing its typing every few seconds sends: such a request writes nothing, and the entry it would have refreshed
+// expires by itself. A change flips the actor only when none of their other devices is typing.
+func (s *NativeTypingService) change(ctx context.Context, actor uuid.UUID, device string, in SetTypingInput) (changes, flips bool, err error) {
+	expiries, err := s.Store.Expiries(ctx, in.RoomID, actor)
 	if err != nil {
 		return false, false, fmt.Errorf("typing expiry: %w", err)
 	}
-	remaining := time.Until(expiry).Milliseconds()
+	now, others := time.Now(), false
+	for other, until := range expiries {
+		others = others || (other != device && until.After(now))
+	}
+	remaining := expiries[device].Sub(now).Milliseconds()
 	if !in.Typing {
-		return remaining > 0, false, nil
+		return remaining > 0, remaining > 0 && !others, nil
 	}
 	requested := NativeTypingTimeoutDefault.Milliseconds()
 	if in.TimeoutMillis != nil {
 		requested = *in.TimeoutMillis
 	}
-	return remaining*2 < requested, remaining <= 0, nil
+	return remaining*2 < requested, remaining <= 0 && !others, nil
 }
