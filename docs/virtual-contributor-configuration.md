@@ -81,8 +81,17 @@ mutation RefreshKnowledge($id: UUID!) {
 ```
 
 This uses the existing contributor update admission. Refreshes of selected knowledge
-also use the existing selected-source read, just like setting knowledge. A successful
-response confirms queue admission. It does not confirm indexing. The worker fetches its input from Core's internal h2c
+also use the existing selected-source read, just like setting knowledge. Linked-space
+refresh additionally requires the anonymous post reader to read the selected space
+before queue admission, even for an older saved selection. If public read is refused,
+Core returns `KNOWLEDGE_REFRESH_PUBLIC_SPACE_REQUIRED` with the message "Choose a
+public space or write knowledge for this contributor." No job or event is created,
+no previous job is superseded, and the ingestion timestamp and saved selection stay
+unchanged. Dependency failures remain retriable. Owned knowledge and website-backed
+guidance retain their existing admission, including Guidance with a saved private
+selection. Client filtering of wizard choices and translation of this code are
+maintained separately. A successful response confirms queue admission. It does not
+confirm indexing. The worker fetches its input from Core's internal h2c
 listener at `/internal/ai/ingestions/{invocation}?agent_id={agent}`. Source text,
 prompts and keys never appear on the bus. A stale selection returns 404. A temporary read
 failure returns 503 and must be retried, never treated as an empty index. A permanent

@@ -45,15 +45,17 @@ type agentWriteRows interface {
 	AgentEngineEnabled(context.Context, string) (bool, error)
 	UpdateContributor(context.Context, AgentWrite) error
 	QueueAgentKnowledge(context.Context, uuid.UUID, VCIngestionJob) error
+	ReadKnowledgeAudienceVersion(context.Context, uuid.UUID) (string, error)
+	LockKnowledgeAudienceVersion(context.Context, uuid.UUID) (string, error)
 }
 
 func (s Creation) UpdateContributor(ctx context.Context, input AgentWrite) error {
+	if input.RefreshKnowledge {
+		return s.refreshContributorKnowledge(ctx, input.ID)
+	}
 	return s.Repo.WithCreation(ctx, func(ctx context.Context, tx CreationTx) error {
 		if err := requireDemands(ctx, tx.PostCreation(), input.ID, "UPDATE"); err != nil {
 			return err
-		}
-		if input.RefreshKnowledge {
-			return refreshContributorKnowledge(ctx, tx, input.ID)
 		}
 		if input.Knowledge != nil {
 			if err := contributorKnowledge(ctx, tx, input.ID, *input.Knowledge); err != nil {
