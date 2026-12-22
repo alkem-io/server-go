@@ -87,6 +87,9 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 		if err := readActorJoin(ctx, bound, listing.Headers, query.Selection.ActorFields); err != nil {
 			return nil, err
 		}
+		if err := s.markArchivedCategories(listing.Headers); err != nil {
+			return nil, err
+		}
 		return listing, readPageExtras(ctx, bound, listing.Headers, fields, query.Selection)
 	})
 }

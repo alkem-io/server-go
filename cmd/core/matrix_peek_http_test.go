@@ -64,13 +64,9 @@ func TestMatrixPeekHTTP(t *testing.T) {
 	routes.mount(router, zap.NewNop())
 	entry := forwardMatrixTestRequests(router, router, false)
 	ids := matrixclient.MatrixIDs{Server: "platform.test"}
-	tab := uuid.NewString()
-	request := func(method, path string, cookie *http.Cookie, instance string) *httptest.ResponseRecorder {
+	request := func(method, path string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(ctx, method, "/_matrix/client"+path, strings.NewReader(`{}`))
 		r.Header.Set("X-Alkemio-Client", "web")
-		if instance != "" {
-			r.Header.Set("X-Alkemio-Client-Instance", instance)
-		}
 		if cookie != nil {
 			r.AddCookie(cookie)
 		}
@@ -92,16 +88,16 @@ func TestMatrixPeekHTTP(t *testing.T) {
 		{publicPath + "/state", privatePath + "/state", `"world_readable"`},
 		{publicPath + "/state/m.room.history_visibility", privatePath + "/state/m.room.history_visibility", `"world_readable"`},
 	} {
-		res := request(http.MethodGet, read.public, nil, tab)
+		res := request(http.MethodGet, read.public, nil)
 		require.Equal(t, http.StatusOK, res.Code, "%s: %s", read.public, res.Body)
 		require.Contains(t, res.Body.String(), read.contains)
-		res = request(http.MethodGet, read.private, nil, tab)
+		res = request(http.MethodGet, read.private, nil)
 		require.Equal(t, http.StatusNotFound, res.Code, "%s: %s", read.private, res.Body)
 		require.Contains(t, res.Body.String(), `"M_NOT_FOUND"`)
 		require.NotContains(t, res.Body.String(), "private peek fixture")
 	}
 	for _, read := range []string{"/event/", "/context/"} {
-		res := request(http.MethodGet, publicPath+read+privateEventID, nil, tab)
+		res := request(http.MethodGet, publicPath+read+privateEventID, nil)
 		require.Equal(t, http.StatusNotFound, res.Code, res.Body.String())
 		require.Contains(t, res.Body.String(), `"M_NOT_FOUND"`)
 		require.NotContains(t, res.Body.String(), "private peek fixture")
@@ -114,20 +110,18 @@ func TestMatrixPeekHTTP(t *testing.T) {
 		{http.MethodGet, "/v3/user/" + url.PathEscape(ids.User(member)) + "/account_data/m.direct"},
 		{http.MethodPut, publicPath + "/send/m.room.message/peek"},
 	} {
-		res := request(strict.method, strict.path, nil, tab)
+		res := request(strict.method, strict.path, nil)
 		require.Equal(t, http.StatusUnauthorized, res.Code, "%s: %s", strict.path, res.Body)
 	}
-	// The instance header is not read: an anonymous web peek without one reads the public room as any peek does.
-	res := request(http.MethodGet, publicPath+"/messages?dir=b", nil, "")
+	res := request(http.MethodGet, publicPath+"/messages?dir=b", nil)
 	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
 	for _, value := range []string{"invalid", middleware.SignSession(uuid.NewString(), cookies.Key)} {
-		res = request(http.MethodGet, publicPath+"/messages?dir=b", cookies.SessionCookie(value, 3600), tab)
+		res = request(http.MethodGet, publicPath+"/messages?dir=b", cookies.SessionCookie(value, 3600))
 		require.Equal(t, http.StatusUnauthorized, res.Code, res.Body.String())
 		require.Contains(t, res.Body.String(), `"M_UNKNOWN_TOKEN"`)
 	}
 	withAuthorization := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client"+publicPath+"/messages?dir=b", nil)
 	withAuthorization.Header.Set("X-Alkemio-Client", "web")
-	withAuthorization.Header.Set("X-Alkemio-Client-Instance", tab)
 	withAuthorization.Header.Set("Authorization", "invalid")
 	res = httptest.NewRecorder()
 	entry.ServeHTTP(res, withAuthorization)
@@ -138,15 +132,15 @@ func TestMatrixPeekHTTP(t *testing.T) {
 		AbsoluteExpiresAt: now.Add(time.Hour).Unix(), ExpiresAt: now.Add(time.Hour).Unix()})
 	require.NoError(t, err)
 	cookie := cookies.SessionCookie(middleware.SignSession(sid, cookies.Key), 3600)
-	res = request(http.MethodGet, "/v3/account/whoami", cookie, tab)
+	res = request(http.MethodGet, "/v3/account/whoami", cookie)
 	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
 	require.Contains(t, res.Body.String(), ids.User(guest))
-	res = request(http.MethodGet, publicPath+"/messages?dir=b", cookie, tab)
+	res = request(http.MethodGet, publicPath+"/messages?dir=b", cookie)
 	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
 	require.Contains(t, res.Body.String(), "public peek fixture")
-	res = request(http.MethodGet, privatePath+"/messages?dir=b", cookie, tab)
+	res = request(http.MethodGet, privatePath+"/messages?dir=b", cookie)
 	require.Equal(t, http.StatusForbidden, res.Code, res.Body.String())
-	res = request(http.MethodGet, privatePath+"/event/"+privateEventID, cookie, tab)
+	res = request(http.MethodGet, privatePath+"/event/"+privateEventID, cookie)
 	require.Equal(t, http.StatusNotFound, res.Code, res.Body.String())
 }
 

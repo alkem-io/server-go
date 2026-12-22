@@ -9648,7 +9648,7 @@ extend type Mutation {
 `, BuiltIn: false},
 	{Name: "../schema/forums.graphql", Input: `# Forum read: the forum and its categories are
 # Node documents read through node/resolve; a collection is null without its owner's READ, otherwise every readable child
-# (the categories in fixed-id order, all active).
+# (the categories in fixed-id order, an archived one left out; a category read by its id answers archived).
 type Forum implements Node { id: UUID!, entityType: String!, can: ForumCan!, categories: [ForumCategory!] }
 type ForumCategory implements Node { id: UUID!, entityType: String!, handle: String!, archived: Boolean, can: ForumCan!, posts: [Post!] }
 type ForumCan { privileges: [String!]! }
