@@ -13,7 +13,7 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
-// The forum read: node(forumSpace) answers the Forum with every readable category in
+// The forum read: node(forumSpace) answers the Forum with every readable category that is not archived in
 // fixed-id order, each with its readable posts, in one page (SET + 1).
 func TestForumTreeOverHTTP(t *testing.T) {
 	t.Parallel()
@@ -24,16 +24,20 @@ func TestForumTreeOverHTTP(t *testing.T) {
 	// the shipped forum/forum_category READ disclosure serves a signed-in viewer's forum read
 	rows, err := f.pool.Query(ctx, `SELECT id,handle FROM entity WHERE entity_type='forum_category' ORDER BY id`)
 	require.NoError(t, err)
-	var categories []uuid.UUID
+	var categories []uuid.UUID // the active ones: the type's archived_handles names the other five (client-web#10932)
 	handles := map[string]uuid.UUID{}
 	for rows.Next() {
 		var id uuid.UUID
 		var handle string
 		require.NoError(t, rows.Scan(&id, &handle))
-		categories, handles[handle] = append(categories, id), id
+		handles[handle] = id
+		if handle == "releases" || handle == "tips-and-tricks" || handle == "help" {
+			categories = append(categories, id)
+		}
 	}
 	require.NoError(t, rows.Err())
-	require.Len(t, categories, 8)
+	require.Len(t, handles, 8)
+	require.Len(t, categories, 3)
 	discussion := func(name, privacy string) (id uuid.UUID) {
 		require.NoError(t, f.pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,published_at,published_by)
  SELECT create_entity_with_profile('post',$1,NULL,$2,NULL,NULL,$3),'text',now(),$3 RETURNING id`, handles["help"], name, f.subject).Scan(&id))
@@ -88,10 +92,10 @@ func TestForumTreeOverHTTP(t *testing.T) {
 	for _, category := range registered.Node.Categories {
 		listed = append(listed, category.ID)
 		require.NotNil(t, category.Archived)
-		require.False(t, *category.Archived, "no category is archived")
+		require.False(t, *category.Archived, "the forum lists no archived category")
 	}
 	assertForumPageProjection(t, f, forum)
-	require.Equal(t, categories, listed, "every category, in fixed-id order")
+	require.Equal(t, categories, listed, "every active category, in fixed-id order")
 	require.ElementsMatch(t, []uuid.UUID{public, members}, posts(registered)[handles["help"]])
 	require.Equal(t, 2, answer.Extensions.SQL, "SET and one page for the forum, its categories and their posts")
 	require.NotContains(t, string(answer.Data), `"space":{`, "a forum post has no containing space")
@@ -118,6 +122,11 @@ func TestForumTreeOverHTTP(t *testing.T) {
 	require.Empty(t, direct.Errors)
 	require.Contains(t, string(direct.Data), `"handle":"help"`)
 	require.Contains(t, string(direct.Data), public.String())
+
+	// an archived category stays readable by its id and says so
+	archived, _ := f.ask(t, nil, `query($id:UUID!){node(id:$id){... on ForumCategory{handle archived}}}`, map[string]any{"id": handles["newsletter"]})
+	require.Empty(t, archived.Errors)
+	require.JSONEq(t, `{"node":{"handle":"newsletter","archived":true}}`, string(archived.Data))
 
 	// the forum routes, paired both ways (the category-transparent declaration): a discussion's url is
 	// legacy's /forum/discussion/<handle> and resolves to it; /forum/<category> and /forum resolve to their documents
