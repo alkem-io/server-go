@@ -149,3 +149,18 @@ func TestFCMRefusedTokenExchangeBeforeProviderDispatch(t *testing.T) {
 	require.ErrorContains(t, err, "401 Unauthorized")
 	require.NotErrorIs(t, err, app.ErrNotificationSendUnknown)
 }
+
+// On Android a tagged push takes the place of the one with the same tag still in the tray. Without the tag every chat
+// digest stays beside the earlier ones (client-web#10935).
+func TestFCMCarriesThePushTag(t *testing.T) {
+	const tagged = `{"title":"Design team","body":"2 new messages","url":"/?chat=room","tag":"messaging-digest-group"}`
+	server := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		body, err := io.ReadAll(request.Body)
+		assert.NoError(t, err)
+		assert.JSONEq(t, `{"message":{"token":"device-token","notification":{"title":"Design team","body":"2 new messages"},
+			"data":{"url":"/?chat=room"},"android":{"notification":{"tag":"messaging-digest-group"}}}}`, string(body))
+	}))
+	defer server.Close()
+	sender := push.FCM{Client: server.Client(), Endpoint: server.URL, Project: "project", Tokens: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "access-token"})}
+	require.NoError(t, sender.Send(t.Context(), "device-token", "", nil, json.RawMessage(tagged)))
+}

@@ -291,7 +291,7 @@ Core refuses to start when a purpose bound to an active fact uses email and SMTP
 
 Browser subscriptions require base64url keys that decode to a 65-byte `p256dh` public key and a 16-byte `auth` secret. Invalid keys return `VALIDATION` before the subscription is saved. [RFC 8291](https://www.rfc-editor.org/rfc/rfc8291.html)
 
-A push delivery is sent to every active device of the recipient and counts as delivered when at least one device accepts it. A device whose endpoint reports gone is marked accordingly. Push to one recipient is limited per minute (10 in the seed); digest pushes are not counted against the limit. Browser devices that are expired or inactive for the configured period (30 days) are removed by the sweep. iOS pushes carry a badge count of pushes sent since the user last called `resetPushBadgeCount`.
+A push delivery is sent to every active device of the recipient and counts as delivered when at least one device accepts it. A device whose endpoint reports gone is marked accordingly. Push to one recipient is limited per minute (10 in the seed); digest pushes are not counted against the limit. Browser devices that are expired or inactive for the configured period (30 days) are removed by the sweep. iOS pushes carry a badge count of pushes sent since the user last called `resetPushBadgeCount`. A push that names a tag, such as a chat digest, reaches the browser and Android with it, so it takes the place of the earlier push with that tag instead of joining it in the tray.
 
 ## Contribution events
 
