@@ -268,7 +268,7 @@ func unknownSlidingPosition() *Error {
 func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.ConversationSyncRead,
 	selection *slidingSelection, delivery *syncDelivery, wait time.Duration, prior conversationCursor,
 ) (map[string]any, error) {
-	var ready, wakeTyping <-chan struct{}
+	var ready <-chan bool
 	if req.Since != nil && wait > 0 {
 		wake, watch, cancel := s.wakes.SubscribeActor(sess.ActorID)
 		ready, req.WatchRooms = wake, watch
@@ -276,21 +276,20 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 			watch(nil)
 		}
 		defer cancel()
-		if selection.request.Extensions["typing"].Enabled {
-			wake, cancel := s.subscribeTyping()
-			wakeTyping = wake
-			defer cancel()
-		}
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
+	var page app.ConversationSyncPage
+	reread := true
 	for {
-		page, err := s.reader.ReadConversationSync(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		if req.Since != nil && !page.Next.SameCluster(req.Since) {
-			return nil, unknownSlidingPosition()
+		if reread { // a typing-only wake renders the snapshot already read with the current typists
+			var err error
+			if page, err = s.reader.ReadConversationSync(ctx, req); err != nil {
+				return nil, err
+			}
+			if req.Since != nil && !page.Next.SameCluster(req.Since) {
+				return nil, unknownSlidingPosition()
+			}
 		}
 		delivery.next.Rooms = delivery.next.Rooms[:0]
 		rooms, extensions, changed, err := s.render(ctx, sess, page, selection, delivery, prior.PreferencesHash)
@@ -300,8 +299,8 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 		if wait == 0 || req.Since == nil || changed {
 			return s.respond(ctx, sess, page, selection, delivery, prior.PresenceAcks, rooms, extensions)
 		}
-		timedOut, err := waitForSync(ctx, ready, wakeTyping, timer.C)
-		if err != nil {
+		var timedOut bool
+		if timedOut, reread, err = waitForSync(ctx, ready, timer.C); err != nil {
 			return nil, err
 		}
 		if timedOut {
