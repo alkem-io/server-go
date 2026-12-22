@@ -15,20 +15,22 @@ const InsertNativeMessage = `-- name: InsertNativeMessage :one
 WITH candidate AS MATERIALIZED (
  SELECT t.id, ($1::uuid IS NULL OR EXISTS (
   SELECT FROM (
-   SELECT id,target_id,agent_id,status,created_at FROM ai_invocation
+   SELECT id,target_id,agent_id,status,created_at,operation FROM ai_invocation
    WHERE id>=$1::uuid ORDER BY id LIMIT 1
   ) i LEFT JOIN room_agent b ON b.room_id=i.target_id
   WHERE i.id=$1::uuid AND i.target_id=$2::uuid
-    AND i.agent_id=bound_actor() AND i.status='done' AND i.created_at>COALESCE(b.reset_at,'-infinity')
+    AND i.agent_id=bound_actor() AND i.operation='query'
+    AND i.status=CASE WHEN $3::boolean THEN 'failed' ELSE 'done' END
+    AND i.created_at>COALESCE(b.reset_at,'-infinity')
  ))::boolean AS invocation_allowed
- FROM attribute_type t WHERE t.namespace='native' AND t.name=$3::text AND t.kind='message'
+ FROM attribute_type t WHERE t.namespace='native' AND t.name=$4::text AND t.kind='message'
 ), inserted AS (
 INSERT INTO message(scope_id, kind_id, sender_id, state_key, relation_id, relation_kind, reply_root_id, payload, dedupe_key, request_hash,
                     media_file_id, media_locator_id, origin_server_ts)
-SELECT $2::uuid, t.id, bound_actor(), $4::text,
-       $5::uuid, $6::text, $7::uuid,
-       $8::jsonb,
-       $9::bytea, $10::bytea, $11::uuid, $12::uuid,
+SELECT $2::uuid, t.id, bound_actor(), $5::text,
+       $6::uuid, $7::text, $8::uuid,
+       $9::jsonb,
+       $10::bytea, $11::bytea, $12::uuid, $13::uuid,
        greatest(floor(extract(epoch FROM now())*1000)::bigint,
                 (SELECT max(m.origin_server_ts)+1 FROM message m WHERE m.scope_id=$2::uuid))
 FROM candidate t WHERE t.invocation_allowed
@@ -43,6 +45,7 @@ SELECT '00000000-0000-0000-0000-000000000000'::uuid,0::bigint,true FROM candidat
 type InsertNativeMessageParams struct {
 	Invocation     *uuid.UUID
 	Room           uuid.UUID
+	FailureNotice  bool
 	EventKind      string
 	StateKey       *string
 	RelationTarget *uuid.UUID
@@ -65,6 +68,7 @@ func (q *Queries) InsertNativeMessage(ctx context.Context, arg InsertNativeMessa
 	row := q.db.QueryRow(ctx, InsertNativeMessage,
 		arg.Invocation,
 		arg.Room,
+		arg.FailureNotice,
 		arg.EventKind,
 		arg.StateKey,
 		arg.RelationTarget,

@@ -51,7 +51,7 @@ LEFT JOIN LATERAL (
     AND e.owner_actor_id IS NULL AND e.payload - 'refs' <> '{}'::jsonb AND NOT message_redacted(e.id)
   ORDER BY e.origin_server_ts DESC
   LIMIT 1
-) edit ON true
+ ) edit ON true
 `
 
 type NativeCurrentMessagesParams struct {

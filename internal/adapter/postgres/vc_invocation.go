@@ -18,6 +18,10 @@ import (
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
+// This server-authored status is reserved for terminal query failures. Never
+// include the question, source, provider response or an external continuation.
+const vcFailureNotice = "I couldn't answer this time. Try again. If this continues, ask my manager to check my settings and refresh my knowledge."
+
 type VCInvocationStore struct {
 	Store      *Store
 	Renderer   app.NativeEventRenderer
@@ -72,7 +76,9 @@ func (s VCInvocationStore) QueueVCInvocations(ctx context.Context, fact app.VCMe
 
 func (s VCInvocationStore) ReadVCInvocationInput(ctx context.Context, ref app.VCInvocationRef) (app.VCInvocationInput, error) {
 	return writeValue(ctx, s.Store, func(ctx context.Context, bound *BoundStore) (app.VCInvocationInput, error) {
-		row, err := bound.q.StartVCInvocationInput(ctx, sqlc.StartVCInvocationInputParams{ID: ref.InvocationID, Message: ref.MessageID})
+		row, err := bound.q.StartVCInvocationInput(ctx, sqlc.StartVCInvocationInputParams{
+			ID: ref.InvocationID, Message: ref.MessageID, FailureNotice: vcFailureNotice,
+		})
 		if err != nil {
 			return app.VCInvocationInput{}, err
 		}
@@ -93,8 +99,11 @@ func (s VCInvocationStore) ReadVCInvocationInput(ctx context.Context, ref app.VC
 }
 
 func (s VCInvocationStore) vcInvocationInput(row sqlc.StartVCInvocationInputRow) (app.VCInvocationInput, error) {
-	input := app.VCInvocationInput{Engine: row.Engine, UserID: row.OnBehalfOf, PersonaID: row.Persona,
+	input := app.VCInvocationInput{Engine: row.Engine, UserID: row.OnBehalfOf, PersonaID: row.Persona, AgentID: row.AgentID,
 		Message: row.Body, KnowledgeID: (app.AgentPersona{Engine: row.Engine, Knowledge: row.KnowledgeEntityID}).EffectiveKnowledge()}
+	if err := json.Unmarshal(row.History, &input.History); err != nil {
+		return input, err
+	}
 	var config struct {
 		Prompt      []string        `json:"prompts"`
 		PromptGraph json.RawMessage `json:"prompt_graph"`
@@ -177,10 +186,12 @@ func transitionVCInvocation(ctx context.Context, bound *BoundStore, transition s
 
 func (s VCInvocationStore) PostVCReply(ctx context.Context, result app.VCCompletion) error {
 	if result.Failed {
-		return nil
+		result.Body, result.ExternalRef = vcFailureNotice, ""
 	}
 	row, err := readValue(ctx, s.Store, func(ctx context.Context, bound *BoundStore) (sqlc.ReadVCReplyTargetRow, error) {
-		row, err := bound.q.ReadVCReplyTarget(ctx, sqlc.ReadVCReplyTargetParams{ID: result.InvocationID, Message: result.MessageID})
+		row, err := bound.q.ReadVCReplyTarget(ctx, sqlc.ReadVCReplyTargetParams{
+			ID: result.InvocationID, Message: result.MessageID, Failed: result.Failed,
+		})
 		if err == nil && (app.VCInvocationID(result.MessageID, row.AgentID) != result.InvocationID || bound.registry.vcSubjects[row.Engine] == "") {
 			return row, domain.ErrNotFound
 		}
@@ -196,7 +207,7 @@ func (s VCInvocationStore) PostVCReply(ctx context.Context, result app.VCComplet
 	ctx = app.WithActor(ctx, app.ActorContext{Requester: row.AgentID, Effective: row.AgentID})
 	ctx = app.WithMessageIdentity(ctx, app.MessageIdentity{Transport: app.MessageTransportServer, ServiceActorID: system})
 	return writeOnly(ctx, s.Store, func(ctx context.Context, bound *BoundStore) error {
-		writer := nativeMessageWriter{store: bound.Store, renderer: s.Renderer}
+		writer := nativeMessageWriter{store: bound.Store, renderer: s.Renderer, failureNotice: result.Failed}
 		input := app.SendMessageInput{RoomID: row.TargetID, Body: result.Body, ReplyTo: &result.MessageID,
 			TransactionID: result.InvocationID.String(), VCInvocation: &result.InvocationID}
 		if !row.Conversation {
