@@ -37,7 +37,8 @@ func NewTyping(rdb *goredis.Client, horizon time.Duration) *Typing {
 func typingKey(room uuid.UUID) string { return "alkemio:ntyping:{" + room.String() + "}" }
 
 // Set records the actor typing until the given time. A start publishes the room in the same transaction; a renewal
-// changes no typist a sync shows and publishes nothing. A new hash gets a lifetime of the horizon past the expiry; an
+// publishes nothing. A renewal racing its own actor's stop can write the typist back unannounced: a waiting sync shows
+// it at its next wake, at the latest when its wait ends. A new hash gets a lifetime of the horizon past the expiry; an
 // existing one only ever extends.
 func (t *Typing) Set(ctx context.Context, room, actor uuid.UUID, until time.Time, start bool) error {
 	key, ttl := typingKey(room), time.Until(until)+t.horizon
