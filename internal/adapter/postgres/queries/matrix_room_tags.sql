@@ -15,7 +15,7 @@ SELECT EXISTS (
  WHERE verdict.allowed
 )::boolean AS allowed;
 
--- name: ReadNativeRoomTags :many
+-- name: ReadNativeRoomAccountData :many
 -- The caller supplies rooms admitted in the same read snapshot.
 SELECT r.id::uuid AS room_id, tags.value
 FROM unnest(sqlc.arg(rooms)::uuid[]) r(id)

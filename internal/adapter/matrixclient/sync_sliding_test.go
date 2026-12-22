@@ -231,8 +231,9 @@ func TestSlidingFiltersReceiptAndAccountDataToRequestedRooms(t *testing.T) {
 			{ID: room, Activity: 3, IsConversation: true, DirectPeer: peer, Others: 1, State: avatarState,
 				Heroes: []app.ConversationHero{{ActorID: peer, DisplayName: "Conversation partner"}},
 				Unread: &app.ConversationUnread{Notifications: 4, Highlights: 1}, Markers: data(target),
-				TagData: json.RawMessage(`{"tags":{"m.favourite":{"order":0.2}}}`)},
-			{ID: other, Activity: 2, Markers: data(hiddenTarget), TagData: json.RawMessage(`{"tags":{"m.lowpriority":{}}}`)},
+				TagData: json.RawMessage(`{"tags":{"m.favourite":{"order":0.2}}}`), MarkedUnread: json.RawMessage(`{"unread":true}`)},
+			{ID: other, Activity: 2, Markers: data(hiddenTarget), TagData: json.RawMessage(`{"tags":{"m.lowpriority":{}}}`),
+				MarkedUnread: json.RawMessage(`{"unread":false}`)},
 		},
 		profiles:    map[uuid.UUID]app.SyncProfile{peer: {AvatarLocatorID: &avatar}},
 		preferences: map[string]json.RawMessage{"recent_emoji": json.RawMessage(`{"recent_emoji":[{"emoji":"👍","total":2}]}`)},
@@ -259,9 +260,11 @@ func TestSlidingFiltersReceiptAndAccountDataToRequestedRooms(t *testing.T) {
 	require.NotContains(t, receipts, Event(hiddenTarget))
 	require.Contains(t, account, Event(target))
 	require.Contains(t, account, "m.favourite")
+	require.Contains(t, account, `{"content":{"unread":true},"type":"m.marked_unread"}`)
 	require.Contains(t, account, recentEmojiAlias)
 	require.NotContains(t, account, Event(hiddenTarget))
 	require.NotContains(t, account, "m.lowpriority")
+	require.NotContains(t, account, `"unread":false`, "a room outside the extension carries no flag")
 
 	fake.page.SystemIdentifier++
 	post(response.Pos, body, http.StatusBadRequest)

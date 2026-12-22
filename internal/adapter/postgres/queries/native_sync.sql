@@ -161,23 +161,29 @@ ORDER BY room.id, event.origin_server_ts DESC;
 WITH kinds AS MATERIALIZED (
   SELECT t.id,t.name FROM attribute_type t WHERE t.namespace='native' AND t.kind='actor_state'
   AND ((sqlc.arg(preferences)::boolean AND t.name IN ('breadcrumbs','recent_emoji','web_settings','chat_presence','chat_folders','device_notifications'))
-    OR ((sqlc.arg(global_tags)::boolean OR cardinality(sqlc.narg(tag_rooms)::uuid[])>0) AND t.name='room_tags'))
+    OR ((sqlc.arg(global_tags)::boolean OR cardinality(sqlc.narg(tag_rooms)::uuid[])>0) AND t.name IN ('room_tags','marked_unread')))
 ), keys AS (
-  SELECT k.id,k.name,CASE WHEN k.name='device_notifications' THEN sqlc.arg(device)::text ELSE '' END AS state_key,NULL::uuid AS room
-  FROM kinds k WHERE k.name<>'room_tags'
-  UNION ALL
-  SELECT k.id,k.name,r.id::text,r.id FROM kinds k CROSS JOIN unnest(sqlc.narg(tag_rooms)::uuid[]) r(id) WHERE k.name='room_tags' AND NOT sqlc.arg(global_tags)::boolean
+  SELECT k.id,k.name,CASE WHEN k.name='device_notifications' THEN sqlc.arg(device)::text ELSE '' END AS state_key
+  FROM kinds k WHERE k.name NOT IN ('room_tags','marked_unread')
 )
-SELECT k.name,k.room,a.value FROM keys k
+SELECT k.name,NULL::uuid AS room,a.value FROM keys k
 CROSS JOIN LATERAL (
   SELECT a.value FROM entity_actor_attribute a WHERE a.entity_id=bound_actor() AND a.actor_id=bound_actor()
     AND a.attribute_type_id=k.id AND a.state_key=k.state_key OFFSET 0
 ) a
 UNION ALL
+-- Room account data (tags, marked unread): every room's for a read of all tagged rooms,
 SELECT k.name,a.state_key::uuid AS room,a.value
 FROM kinds k
 JOIN entity_actor_attribute a ON a.entity_id=bound_actor() AND a.actor_id=bound_actor() AND a.attribute_type_id=k.id
-WHERE k.name='room_tags' AND sqlc.arg(global_tags)::boolean
+WHERE k.name IN ('room_tags','marked_unread') AND sqlc.arg(global_tags)::boolean
+UNION ALL
+-- else the named rooms', matched in the index condition, so each kind is read once however many rooms are named.
+SELECT k.name,a.state_key::uuid AS room,a.value
+FROM kinds k
+JOIN entity_actor_attribute a ON a.entity_id=bound_actor() AND a.actor_id=bound_actor() AND a.attribute_type_id=k.id
+  AND a.state_key=ANY(sqlc.narg(tag_rooms)::uuid[]::text[])
+WHERE k.name IN ('room_tags','marked_unread') AND NOT sqlc.arg(global_tags)::boolean
 UNION ALL
 SELECT 'room_tags',NULL::uuid,NULL::jsonb
 WHERE (sqlc.arg(global_tags)::boolean OR cardinality(sqlc.narg(tag_rooms)::uuid[])>0)

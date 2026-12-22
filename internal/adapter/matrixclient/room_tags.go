@@ -16,12 +16,17 @@ import (
 	"github.com/alkem-io/server-go/internal/domain"
 )
 
-const roomTagType = "m.tag"
+const (
+	roomTagType      = "m.tag"
+	markedUnreadType = "m.marked_unread"
+)
 
 type MatrixRoomTags interface {
 	ReadMatrixMutedRooms(context.Context) ([]uuid.UUID, error)
 	ReadMatrixRoomTags(context.Context, uuid.UUID) (json.RawMessage, error)
 	SetMatrixRoomTag(context.Context, uuid.UUID, string, *app.MatrixRoomTag) error
+	ReadMatrixMarkedUnread(context.Context, uuid.UUID) (json.RawMessage, error)
+	SetMatrixMarkedUnread(context.Context, uuid.UUID, json.RawMessage) error
 }
 
 func (s *SyncRoutes) roomTagRoutes(r chi.Router) {
@@ -29,6 +34,39 @@ func (s *SyncRoutes) roomTagRoutes(r chi.Router) {
 	r.Get(path, s.roomTag)
 	r.Put(path+"/{tag}", s.roomTag)
 	r.Delete(path+"/{tag}", s.roomTag)
+	const marked = "/v3/user/{userId}/rooms/{roomId}/account_data/" + markedUnreadType
+	r.Get(marked, s.markedUnread)
+	r.Put(marked, s.markedUnread)
+}
+
+// markedUnread serves the reader's m.marked_unread room account data (Matrix v1.12), {"unread": bool}: a manual
+// "mark as unread" that the reader's clients share. It is kept and delivered beside the room's tags.
+func (s *SyncRoutes) markedUnread(w http.ResponseWriter, r *http.Request) {
+	ctx, _, err := verifiedAccountOwner(r, s.IDs)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	room, err := s.IDs.ParseRoom(PathParam(r, "roomId"))
+	if err != nil {
+		WriteError(w, InvalidParam("room ID"))
+		return
+	}
+	var value json.RawMessage
+	if r.Method == http.MethodGet {
+		value, err = s.RoomTags.ReadMatrixMarkedUnread(ctx, room)
+		if err == nil && value == nil {
+			err = NotFound("account data not found")
+		}
+	} else if value, err = readSendBody(w, r, s.MaxRequestBytes); err == nil {
+		err = s.RoomTags.SetMatrixMarkedUnread(ctx, room, value)
+		value = json.RawMessage(`{}`)
+	}
+	if err != nil {
+		WriteError(w, messageError(ctx, s.Logger, err))
+		return
+	}
+	WriteJSON(w, http.StatusOK, value)
 }
 
 func (s *SyncRoutes) roomTag(w http.ResponseWriter, r *http.Request) {
@@ -86,8 +124,9 @@ func parseRoomTag(w http.ResponseWriter, r *http.Request, maxBytes int64) (*app.
 	return value, nil
 }
 
-func roomTagAccountData(value json.RawMessage) map[string]any {
-	return map[string]any{"type": roomTagType, "content": value}
+// roomAccountData renders a room's tags or marked-unread flag as a room account data event.
+func roomAccountData(event app.SyncStateEvent) map[string]any {
+	return map[string]any{"type": event.Type, "content": event.Content}
 }
 
 func hasClassicRoomChanges(rooms []app.ConversationSyncRoom, delivery *syncDelivery) bool {
@@ -98,16 +137,28 @@ func hasClassicRoomChanges(rooms []app.ConversationSyncRoom, delivery *syncDeliv
 		return true
 	}
 	for _, room := range rooms {
-		if room.TagData == nil {
-			continue
-		}
-		sum := sha256.Sum256(room.TagData)
-		hash := hex.EncodeToString(sum[:])
-		if !slices.ContainsFunc(delivery.old[room.ID], func(key deliveredKey) bool {
-			return key.Type == roomTagType && key.Hash == hash
-		}) {
-			return true
+		for _, data := range roomAccountEvents(room) {
+			sum := sha256.Sum256(data.Content)
+			hash := hex.EncodeToString(sum[:])
+			if !slices.ContainsFunc(delivery.old[room.ID], func(key deliveredKey) bool {
+				return key.Type == data.Type && key.Hash == hash
+			}) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// roomAccountEvents are the reader's room account data that ride with the room's state for delivery: its tags and its
+// marked-unread flag, each when set.
+func roomAccountEvents(room app.ConversationSyncRoom) []app.SyncStateEvent {
+	var events []app.SyncStateEvent
+	if room.TagData != nil {
+		events = append(events, app.SyncStateEvent{Type: roomTagType, Content: room.TagData})
+	}
+	if room.MarkedUnread != nil {
+		events = append(events, app.SyncStateEvent{Type: markedUnreadType, Content: room.MarkedUnread})
+	}
+	return events
 }

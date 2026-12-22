@@ -56,27 +56,40 @@ func (s *BoundStore) readMatrixAccountData(ctx context.Context, page *app.Conver
 		indices[room.ID] = i
 	}
 	for _, row := range rows {
-		if row.Name != "room_tags" {
-			page.Preferences[row.Name] = row.Value
-			continue
-		}
-		if row.Room == nil {
-			return fmt.Errorf("matrix room tags: %w", domain.ErrKindUnbound)
-		}
-		value, err := decodeMatrixRoomTags(row.Value)
-		if err != nil {
-			return err
-		}
-		if _, muted := value.Tags[app.MatrixMutedTag]; params.GlobalTags && muted {
-			page.MutedRooms = append(page.MutedRooms, *row.Room)
-		}
-		if i, joined := indices[*row.Room]; joined {
-			room := &page.Rooms[i]
-			room.TagData = row.Value
-			room.Tags = make(map[string]bool, len(value.Tags))
-			for tag := range value.Tags {
-				room.Tags[tag] = true
+		switch row.Name {
+		case "marked_unread":
+			if i, joined := indices[*row.Room]; joined {
+				page.Rooms[i].MarkedUnread = row.Value
 			}
+		case "room_tags":
+			if err := readRoomTagsRow(page, indices, row, params.GlobalTags); err != nil {
+				return err
+			}
+		default:
+			page.Preferences[row.Name] = row.Value
+		}
+	}
+	return nil
+}
+
+// readRoomTagsRow puts one room's tags on its joined room and, for a read of every tagged room, collects a mute.
+func readRoomTagsRow(page *app.ConversationSyncPage, indices map[uuid.UUID]int, row sqlc.NativeMatrixPreferencesRow, global bool) error {
+	if row.Room == nil {
+		return fmt.Errorf("matrix room tags: %w", domain.ErrKindUnbound)
+	}
+	value, err := decodeMatrixRoomTags(row.Value)
+	if err != nil {
+		return err
+	}
+	if _, muted := value.Tags[app.MatrixMutedTag]; global && muted {
+		page.MutedRooms = append(page.MutedRooms, *row.Room)
+	}
+	if i, joined := indices[*row.Room]; joined {
+		room := &page.Rooms[i]
+		room.TagData = row.Value
+		room.Tags = make(map[string]bool, len(value.Tags))
+		for tag := range value.Tags {
+			room.Tags[tag] = true
 		}
 	}
 	return nil

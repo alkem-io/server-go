@@ -27,14 +27,12 @@ const NativeMatrixPreferences = `-- name: NativeMatrixPreferences :many
 WITH kinds AS MATERIALIZED (
   SELECT t.id,t.name FROM attribute_type t WHERE t.namespace='native' AND t.kind='actor_state'
   AND (($1::boolean AND t.name IN ('breadcrumbs','recent_emoji','web_settings','chat_presence','chat_folders','device_notifications'))
-    OR (($2::boolean OR cardinality($3::uuid[])>0) AND t.name='room_tags'))
+    OR (($2::boolean OR cardinality($3::uuid[])>0) AND t.name IN ('room_tags','marked_unread')))
 ), keys AS (
-  SELECT k.id,k.name,CASE WHEN k.name='device_notifications' THEN $4::text ELSE '' END AS state_key,NULL::uuid AS room
-  FROM kinds k WHERE k.name<>'room_tags'
-  UNION ALL
-  SELECT k.id,k.name,r.id::text,r.id FROM kinds k CROSS JOIN unnest($3::uuid[]) r(id) WHERE k.name='room_tags' AND NOT $2::boolean
+  SELECT k.id,k.name,CASE WHEN k.name='device_notifications' THEN $4::text ELSE '' END AS state_key
+  FROM kinds k WHERE k.name NOT IN ('room_tags','marked_unread')
 )
-SELECT k.name,k.room,a.value FROM keys k
+SELECT k.name,NULL::uuid AS room,a.value FROM keys k
 CROSS JOIN LATERAL (
   SELECT a.value FROM entity_actor_attribute a WHERE a.entity_id=bound_actor() AND a.actor_id=bound_actor()
     AND a.attribute_type_id=k.id AND a.state_key=k.state_key OFFSET 0
@@ -43,7 +41,13 @@ UNION ALL
 SELECT k.name,a.state_key::uuid AS room,a.value
 FROM kinds k
 JOIN entity_actor_attribute a ON a.entity_id=bound_actor() AND a.actor_id=bound_actor() AND a.attribute_type_id=k.id
-WHERE k.name='room_tags' AND $2::boolean
+WHERE k.name IN ('room_tags','marked_unread') AND $2::boolean
+UNION ALL
+SELECT k.name,a.state_key::uuid AS room,a.value
+FROM kinds k
+JOIN entity_actor_attribute a ON a.entity_id=bound_actor() AND a.actor_id=bound_actor() AND a.attribute_type_id=k.id
+  AND a.state_key=ANY($3::uuid[]::text[])
+WHERE k.name IN ('room_tags','marked_unread') AND NOT $2::boolean
 UNION ALL
 SELECT 'room_tags',NULL::uuid,NULL::jsonb
 WHERE ($2::boolean OR cardinality($3::uuid[])>0)
@@ -64,6 +68,8 @@ type NativeMatrixPreferencesRow struct {
 	Value []byte
 }
 
+// Room account data (tags, marked unread): every room's for a read of all tagged rooms,
+// else the named rooms', matched in the index condition, so each kind is read once however many rooms are named.
 func (q *Queries) NativeMatrixPreferences(ctx context.Context, arg NativeMatrixPreferencesParams) ([]NativeMatrixPreferencesRow, error) {
 	rows, err := q.db.Query(ctx, NativeMatrixPreferences,
 		arg.Preferences,

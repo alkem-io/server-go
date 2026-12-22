@@ -483,9 +483,7 @@ func (c *conversationRoutes) joinedRoom(actor uuid.UUID, room app.ConversationSy
 	if err != nil {
 		return nil, err
 	}
-	if room.TagData != nil {
-		events = append(events, app.SyncStateEvent{Type: roomTagType, Content: room.TagData})
-	}
+	events = append(events, roomAccountEvents(room)...)
 	if typing != nil {
 		events = append(events, app.SyncStateEvent{Type: "m.typing", Content: typing})
 	}
@@ -496,14 +494,15 @@ func (c *conversationRoutes) joinedRoom(actor uuid.UUID, room app.ConversationSy
 		}
 	}
 	now := time.Now()
-	var tags, typists json.RawMessage
+	var account []any
+	var typists json.RawMessage
 	state := make([]any, 0, len(events))
 	for _, event := range events {
 		switch event.Type {
 		case classicRoomMetadataKey:
 			// The delivery digest tracks metadata rendered below.
-		case roomTagType:
-			tags = event.Content
+		case roomTagType, markedUnreadType:
+			account = append(account, roomAccountData(event))
 		case "m.typing":
 			typists = event.Content
 		default:
@@ -511,7 +510,7 @@ func (c *conversationRoutes) joinedRoom(actor uuid.UUID, room app.ConversationSy
 		}
 	}
 	body["timeline"], body["state"] = timeline, map[string]any{"events": state}
-	if err := c.addRoomMarkers(body, room.Markers, tags, typists); err != nil {
+	if err := c.addRoomMarkers(body, room.Markers, account, typists); err != nil {
 		return nil, err
 	}
 	return body, nil
@@ -548,13 +547,10 @@ func (c *conversationRoutes) classicRoomState(actor uuid.UUID, room app.Conversa
 	return append(events, app.SyncStateEvent{Type: classicRoomMetadataKey, Content: raw}), body, nil
 }
 
-func (c *conversationRoutes) addRoomMarkers(body map[string]any, marks []app.SyncStateRecord, tags, typing json.RawMessage) error {
-	var ephemeral, account []any
+func (c *conversationRoutes) addRoomMarkers(body map[string]any, marks []app.SyncStateRecord, account []any, typing json.RawMessage) error {
+	var ephemeral []any
 	if len(typing) != 0 {
 		ephemeral = append(ephemeral, map[string]any{"type": "m.typing", "content": typing})
-	}
-	if tags != nil {
-		account = append(account, roomTagAccountData(tags))
 	}
 	render := eventRender{Envelopes: c.Envelopes}
 	for _, mark := range marks {
