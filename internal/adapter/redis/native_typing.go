@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,14 +15,10 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
-const (
-	typingChanges = "alkemio:ntyping:changes"
-	typingChannel = "alkemio:ntyping"
-)
+const typingChannel = "alkemio:ntyping"
 
-// Typing implements app.SyncTyping: a hash of typists and their expiry per room, and one change log of write and
-// expiry times that sync reads to find the rooms to re-read. History beyond horizon is pruned; a pull that slept
-// longer re-reads every eligible room.
+// Typing implements app.SyncTyping: a hash of typists and their expiry per room. A write that starts or stops an
+// actor's typing publishes the room on typingChannel, so that only the syncs holding it wake.
 type Typing struct {
 	rdb     *goredis.Client
 	horizon time.Duration
@@ -41,63 +36,40 @@ func NewTyping(rdb *goredis.Client, horizon time.Duration) *Typing {
 func typingKey(room uuid.UUID) string { return "alkemio:ntyping:{" + room.String() + "}" }
 
 func (t *Typing) Set(ctx context.Context, room, actor uuid.UUID, until time.Time) error {
-	now := time.Now()
-	pipe := t.rdb.TxPipeline()
-	ttl := until.Sub(now) + t.horizon
-	pipe.HSet(ctx, typingKey(room), actor.String(), until.UnixMilli())
-	pipe.ExpireNX(ctx, typingKey(room), ttl) // a new hash gets a lifetime; an existing one only ever extends
-	pipe.ExpireGT(ctx, typingKey(room), ttl)
-	t.logChange(ctx, pipe, room, now, until)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return fmt.Errorf("typing set: %w", err)
-	}
-	return nil
+	return t.write(ctx, room, actor, until)
 }
 
 func (t *Typing) Clear(ctx context.Context, room, actor uuid.UUID) error {
-	now := time.Now()
+	return t.write(ctx, room, actor, time.Time{})
+}
+
+// write records the actor typing until the given time, or stopped for the zero time, and reads its previous expiry in
+// the same transaction. Only a start by an actor who was not typing, or a stop by one who was, changes the typists a
+// sync shows; anything else, such as a client renewing its typing every few seconds, publishes nothing and wakes no one.
+func (t *Typing) write(ctx context.Context, room, actor uuid.UUID, until time.Time) error {
+	now, key := time.Now(), typingKey(room)
 	pipe := t.rdb.TxPipeline()
-	pipe.HDel(ctx, typingKey(room), actor.String())
-	t.logChange(ctx, pipe, room, now)
+	prior := pipe.HMGet(ctx, key, actor.String())
+	if until.IsZero() {
+		pipe.HDel(ctx, key, actor.String())
+	} else {
+		ttl := until.Sub(now) + t.horizon
+		pipe.HSet(ctx, key, actor.String(), until.UnixMilli())
+		pipe.ExpireNX(ctx, key, ttl) // a new hash gets a lifetime; an existing one only ever extends
+		pipe.ExpireGT(ctx, key, ttl)
+	}
 	if _, err := pipe.Exec(ctx); err != nil {
-		return fmt.Errorf("typing clear: %w", err)
+		return fmt.Errorf("typing write: %w", err)
+	}
+	entry, _ := prior.Val()[0].(string) // nil when the actor had no entry
+	was, err := strconv.ParseInt(entry, 10, 64)
+	if (err == nil && was > now.UnixMilli()) == !until.IsZero() {
+		return nil
+	}
+	if err := t.rdb.Publish(ctx, typingChannel, room.String()).Err(); err != nil {
+		return fmt.Errorf("typing publish: %w", err)
 	}
 	return nil
-}
-
-// logChange records the change now (and the future expiry), prunes the log behind the horizon and wakes waiters.
-func (t *Typing) logChange(ctx context.Context, pipe goredis.Pipeliner, room uuid.UUID, at ...time.Time) {
-	for _, ts := range at {
-		ms := ts.UnixMilli()
-		pipe.ZAdd(ctx, typingChanges, goredis.Z{Score: float64(ms), Member: room.String() + "|" + strconv.FormatInt(ms, 10)})
-	}
-	pipe.ZRemRangeByScore(ctx, typingChanges, "-inf", "("+strconv.FormatInt(at[0].Add(-t.horizon).UnixMilli(), 10))
-	pipe.Publish(ctx, typingChannel, room.String())
-}
-
-func (t *Typing) Changed(ctx context.Context, since, now time.Time) ([]uuid.UUID, bool, error) {
-	if since.Before(now.Add(-t.horizon)) {
-		return nil, false, nil
-	}
-	members, err := t.rdb.ZRangeArgs(ctx, goredis.ZRangeArgs{Key: typingChanges, ByScore: true,
-		Start: "(" + strconv.FormatInt(since.UnixMilli(), 10), Stop: strconv.FormatInt(now.UnixMilli(), 10)}).Result()
-	if err != nil {
-		return nil, false, fmt.Errorf("typing changes: %w", err)
-	}
-	seen := map[uuid.UUID]bool{}
-	for _, m := range members {
-		raw, _, _ := strings.Cut(m, "|")
-		id, err := uuid.Parse(raw)
-		if err != nil {
-			return nil, false, fmt.Errorf("typing change %q: %w", m, err)
-		}
-		seen[id] = true
-	}
-	out := make([]uuid.UUID, 0, len(seen))
-	for id := range seen {
-		out = append(out, id)
-	}
-	return out, true, nil
 }
 
 func (t *Typing) Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) (map[uuid.UUID][]uuid.UUID, error) {

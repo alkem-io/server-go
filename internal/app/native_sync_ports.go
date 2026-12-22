@@ -86,9 +86,6 @@ type NativeSyncProfiles interface {
 type SyncTyping interface {
 	Set(ctx context.Context, room, actor uuid.UUID, until time.Time) error
 	Clear(ctx context.Context, room, actor uuid.UUID) error
-	// Changed lists the rooms whose typists changed in (since, now]: a write, or a typist's expiry. complete is false
-	// when since lies beyond the retained change log; the caller then re-reads every room it holds.
-	Changed(ctx context.Context, since, now time.Time) (rooms []uuid.UUID, complete bool, err error)
 	// Typists lists each room's current typists (expiry after now), in a stable order.
 	Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) (map[uuid.UUID][]uuid.UUID, error)
 }

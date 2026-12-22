@@ -41,8 +41,8 @@ type MatrixSync struct {
 	// Poll is the interval of the process's one durable probe of the stream, typing and pending capture work (1 s
 	// initial, pending the capture-B liveness harness retune); shorter than MaxWait, or a long-poll would never see it.
 	Poll time.Duration
-	// TypingHorizon is parsed and validated (MATRIX_SYNC_TYPING_HORIZON) but read nowhere else; Core sizes the typing
-	// change log with MaxWait (cmd/core/main.go, redisadapter.NewTyping).
+	// TypingHorizon is parsed and validated (MATRIX_SYNC_TYPING_HORIZON) but read nowhere else; Core keeps a room's
+	// typing entries for MaxWait past their expiry (cmd/core/main.go, redisadapter.NewTyping).
 	TypingHorizon time.Duration
 }
 

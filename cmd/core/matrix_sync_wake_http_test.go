@@ -15,7 +15,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	redisadapter "github.com/alkem-io/server-go/internal/adapter/redis"
+	"github.com/alkem-io/server-go/internal/config"
 )
 
 type matrixWakePollKey struct{}
@@ -61,15 +66,32 @@ func startMatrixWakePoll(t *testing.T, stack matrixMediaStack, token string, nam
 	}
 	require.NoError(t, json.Unmarshal(initial, &position))
 	require.NotEmpty(t, position.Next)
+	return longMatrixWakePoll(t, stack, token, http.MethodGet, path+"&timeout=30000&since="+url.QueryEscape(position.Next), "")
+}
+
+// startSlidingWakePoll is startMatrixWakePoll for a sliding sync with the given request body.
+func startSlidingWakePoll(t *testing.T, stack matrixMediaStack, token, body string) *matrixWakePoll {
+	t.Helper()
+	const path = "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync"
+	initial := stack.call(t, stack.core, http.MethodPost, path, token, "application/json", []byte(body), http.StatusOK)
+	var position struct{ Pos string }
+	require.NoError(t, json.Unmarshal(initial, &position))
+	require.NotEmpty(t, position.Pos)
+	return longMatrixWakePoll(t, stack, token, http.MethodPost, path+"?timeout=30000&pos="+url.QueryEscape(position.Pos), body)
+}
+
+// longMatrixWakePoll sends a waiting sync and returns once it has read its first snapshot.
+func longMatrixWakePoll(t *testing.T, stack matrixMediaStack, token, method, path, body string) *matrixWakePoll {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	poll := &matrixWakePoll{first: make(chan struct{}, 1), done: make(chan struct{}), recorder: httptest.NewRecorder(), cancel: cancel}
 	t.Cleanup(func() {
 		cancel()
 		<-poll.done
 	})
-	request := httptest.NewRequestWithContext(context.WithValue(ctx, matrixWakePollKey{}, poll), http.MethodGet,
-		path+"&timeout=30000&since="+url.QueryEscape(position.Next), http.NoBody)
+	request := httptest.NewRequestWithContext(context.WithValue(ctx, matrixWakePollKey{}, poll), method, path, strings.NewReader(body))
 	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Content-Type", "application/json")
 	go func() {
 		defer close(poll.done)
 		stack.core.ServeHTTP(poll.recorder, request)
@@ -171,8 +193,9 @@ func TestMatrixSyncTargetsCommitWakes(t *testing.T) {
 		"an organization grant must wake a waiting principal for a current verdict")
 }
 
-// A typing change wakes only the syncs watching its room, and a wake for typing alone reads no snapshot: the
-// waiter answers from the typists in the typing store.
+// A typing change wakes only the syncs holding its room, on every Core, and a wake for typing alone reads no
+// snapshot: the waiter answers, classic and sliding, from the typists in the typing store. A typist renewing its
+// typing changes nothing and publishes nothing. The syncs wait on a second Core; typing goes through either.
 func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	f := newProducerFixture(t)
 	alice, aSubject := convOtherActor(t, f.pool, "typing-alice", "Typing Alice")
@@ -188,9 +211,19 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 		"alice":    {Subject: aSubject, RequesterID: alice, EffectiveID: alice, DeviceID: "TYPING-ALICE"},
 		"uploader": {Subject: wSubject, RequesterID: writer, EffectiveID: writer, DeviceID: "TYPING-WRITER"},
 	})
-	typing := func(room uuid.UUID, on bool) {
+	other := stack
+	other.core = stack.replica(t)
+	rdb := goredis.NewClient(&goredis.Options{Addr: config.IntegrationRedisAddr()})
+	t.Cleanup(func() { require.NoError(t, rdb.Close()) })
+	var published atomic.Int32
+	go redisadapter.RunTypingWakes(t.Context(), rdb, func(room string) {
+		if room == roomB.String() {
+			published.Add(1)
+		}
+	}, zap.NewNop())
+	typing := func(core http.Handler, room uuid.UUID, on bool) {
 		path := "/_matrix/client/v3/rooms/" + url.PathEscape(stack.ids.Room(room)) + "/typing/" + url.PathEscape(stack.ids.User(writer))
-		stack.call(t, stack.core, http.MethodPut, path, "uploader", "application/json", fmt.Appendf(nil, `{"typing":%t,"timeout":30000}`, on), http.StatusOK)
+		stack.call(t, core, http.MethodPut, path, "uploader", "application/json", fmt.Appendf(nil, `{"typing":%t,"timeout":30000}`, on), http.StatusOK)
 	}
 	typists := func(p *matrixWakePoll) []string {
 		var result struct {
@@ -216,23 +249,41 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 		t.Fatalf("no typing for room B: %s", p.recorder.Body)
 		return nil
 	}
-	waiting := func(p *matrixWakePoll, what string) {
-		statements := p.statements.Load()
+	waiting := func(what string, polls ...*matrixWakePoll) {
+		statements := make([]int32, len(polls))
+		for i, p := range polls {
+			statements[i] = p.statements.Load()
+		}
 		require.Never(t, func() bool {
-			select {
-			case <-p.done:
-				return true
-			default:
-				return p.statements.Load() != statements
+			for i, p := range polls {
+				select {
+				case <-p.done:
+					return true
+				default:
+					if p.statements.Load() != statements[i] {
+						return true
+					}
+				}
 			}
+			return false
 		}, 200*time.Millisecond, 10*time.Millisecond, what)
 	}
+	answered := func(p *matrixWakePoll, what string) {
+		select {
+		case <-p.done:
+		case <-time.After(time.Second):
+			t.Fatal(what)
+		}
+		require.Equal(t, http.StatusOK, p.recorder.Code, "%s", p.recorder.Body)
+		require.EqualValues(t, 1, p.snapshots.Load(), "a typing-only wake reads no snapshot")
+	}
 
-	// The first typing answer also shows the typing subscription is live before room A is tried.
-	first := startMatrixWakePoll(t, stack, "alice")
+	// The first typing answer also shows the second Core's typing subscription is live before room A is tried.
+	first := startMatrixWakePoll(t, other, "alice")
 	for deadline := time.Now().Add(5 * time.Second); ; {
 		require.True(t, time.Now().Before(deadline), "typing in the waiter's room answers it")
-		typing(roomB, true)
+		typing(stack.core, roomB, false)
+		typing(stack.core, roomB, true)
 		select {
 		case <-first.done:
 		case <-time.After(100 * time.Millisecond):
@@ -240,22 +291,24 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 		}
 		break
 	}
+	answered(first, "typing on one Core answers a waiter of its room on the other")
 	require.Equal(t, []string{stack.ids.User(writer)}, typists(first))
-	require.EqualValues(t, 1, first.snapshots.Load(), "a typing-only wake reads no snapshot")
 
-	poll := startMatrixWakePoll(t, stack, "alice")
-	typing(roomA, true)
-	waiting(poll, "typing in room A neither wakes nor reads for a waiter of room B")
-	typing(roomB, true)
-	waiting(poll, "an unchanged typist in room B reads no statement and keeps waiting")
-	typing(roomB, false)
-	select {
-	case <-poll.done:
-	case <-time.After(time.Second):
-		t.Fatal("a typist leaving room B answers its waiter")
-	}
+	poll := startMatrixWakePoll(t, other, "alice")
+	sliding := startSlidingWakePoll(t, other, "alice",
+		fmt.Sprintf(`{"room_subscriptions":{%q:{}},"extensions":{"typing":{"enabled":true}}}`, stack.ids.Room(roomB)))
+	typing(stack.core, roomA, true)
+	waiting("typing in room A neither wakes nor reads for a waiter of room B", poll, sliding)
+	renewals := published.Load()
+	typing(other.core, roomB, true)
+	waiting("a typist renewing its typing reads no statement and keeps every waiter waiting", poll, sliding)
+	require.Equal(t, renewals, published.Load(), "a renewal publishes nothing")
+	typing(stack.core, roomB, false)
+	answered(poll, "a typist leaving room B answers its classic waiter")
 	require.Empty(t, typists(poll))
-	require.EqualValues(t, 1, poll.snapshots.Load(), "a typing-only wake reads no snapshot")
+	answered(sliding, "a typist leaving room B answers its sliding waiter")
+	require.Contains(t, sliding.recorder.Body.String(), `"user_ids":[]`)
+	require.Equal(t, renewals+1, published.Load(), "a typist leaving publishes once")
 }
 
 func inviteMatrixWakeHolder(t *testing.T, f *producerFixture, holder uuid.UUID, role string) uuid.UUID {

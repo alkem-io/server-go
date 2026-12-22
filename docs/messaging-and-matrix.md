@@ -251,7 +251,7 @@ The one piece of per-connection state the server keeps is a *delivery record* pe
 ### Read position, typing and presence
 
 - **Receipts and read markers** are message records (`receipt`, `private_receipt`, `fully_read`) keyed by actor. They are monotone: a marker that would move the position backwards is not written. A receipt can cover the whole room, the main timeline, or one thread.
-- **Typing** is ephemeral and never stored in PostgreSQL. `PUT …/typing/{userId}` writes an expiring entry in Redis after checking the room's typing policy for the caller; sync delivers current typists to readers.
+- **Typing** is ephemeral and never stored in PostgreSQL. `PUT …/typing/{userId}` writes an expiring entry in Redis after checking the room's typing policy for the caller; sync delivers current typists to readers. Only a request that starts or stops the caller's typing publishes the room; a client renewing its typing wakes no one.
 - **Presence** comes from the delivery records, which all Core replicas share, so it needs no store and no write of its own. A connection counts as online, or as idle with `set_presence=unavailable`, until one minute plus `MATRIX_SYNC_MAX_WAIT` after its record was last written, or until its browser session ends. With `set_presence=offline` it takes no part. An online connection wins over an idle one, and an actor with neither is offline. A record is refreshed about once a minute, so `last_active_ago` is no finer than that.
   - `set_presence`, in classic sync's query or sliding sync's body or query, also takes MSC4532's `org.continuwuity.presence_v2.msc4532.active`, `…idle` and `…busy`, read as `online`, `unavailable` and `unavailable`, as ruma maps them. Any other value is refused with `400 M_INVALID_PARAM`, as Synapse does.
   - `PUT /v3/presence/{userId}/status` sets the actor's own status text, from `status_msg` or else MSC4532's `org.continuwuity.presence_v2.msc4532.status` object, and the mode of that device's connections until they sync again. It takes the same states. The show-online preference hides an actor from everyone.
@@ -382,7 +382,7 @@ Live updates for rooms and conversations are delivered through Matrix sync, not 
 | `MATRIX_MAX_REQUEST_BYTES` | request body limit for Matrix routes |
 | `MATRIX_SYNC_TOKEN_KEY` | secret (at least 32 bytes) that signs sync, history and filter tokens |
 | `MATRIX_SYNC_MAX_WAIT` | upper bound of a sync long-poll |
-| `MATRIX_SYNC_POLL`, `MATRIX_SYNC_TYPING_HORIZON` | sync probe interval and retention of the typing change log |
+| `MATRIX_SYNC_POLL`, `MATRIX_SYNC_TYPING_HORIZON` | sync probe interval; the typing horizon is validated but read nowhere |
 | `MATRIX_LIVEKIT_SERVICE_URL`, `MATRIX_TURN_URIS`, `MATRIX_TURN_SHARED_SECRET` | enable the call routes |
 | `matrix.mentionable_actor_kinds` (`alkemio.yml`) | actor kinds that can be mentioned |
 
