@@ -12,11 +12,15 @@ Duplicate (file, range) lines are the same block measured by different test bina
 sum them or let the last copy win.
 
 Usage:
-  coverage_merge.py UNIT_PROFILE [--check] [--binary BINARY_PROFILE]
+  coverage_merge.py UNIT_PROFILE [--check | --packages JSON_LIST] [--binary BINARY_PROFILE]
+
+--packages reports only the listed package directories, for a run that ran only the tests that link them
+(tools/gates/select_tests.py); the baseline needs every test and is not applied.
 
 Exit status: 0 ok, 1 stale/incompatible profile or below baseline, 2 usage.
 """
 import collections
+import json
 import os
 import sys
 
@@ -72,7 +76,9 @@ def generated(filename):
     )
 
 
-def report(blocks, mode):
+def report(blocks, mode, only=None):
+    if only is not None:
+        blocks = {key: value for key, value in blocks.items() if package_of(key[0]) in only}
     totals = collections.Counter()
     covered = collections.Counter()
     package_totals = collections.Counter()
@@ -82,13 +88,14 @@ def report(blocks, mode):
         totals[kind] += count
         covered[kind] += count if hits else 0
         if kind == "handwritten":
-            package = os.path.dirname(filename).split("server-go/")[-1]
+            package = package_of(filename)
             package_totals[package] += count
             package_covered[package] += count if hits else 0
     handwritten = 100 * covered["handwritten"] / max(1, totals["handwritten"])
     print(
         f"coverage: handwritten {handwritten:.1f}% "
-        f"({covered['handwritten']}/{totals['handwritten']} statements); "
+        f"({covered['handwritten']}/{totals['handwritten']} statements"
+        f"{'' if only is None else f' of the {len(only)} packages this change touches'}); "
         f"generated excluded ({totals['generated']} statements)"
     )
     for package in sorted(package_totals, key=lambda p: package_covered[p] / package_totals[p]):
@@ -110,7 +117,11 @@ def report(blocks, mode):
     return 0
 
 
-def merge_files(unit_path, binary_path, mode):
+def package_of(filename):
+    return os.path.dirname(filename).split("server-go/")[-1]
+
+
+def merge_files(unit_path, binary_path, mode, only=None):
     unit = parse_profile(unit_path)
     blocks = unit
     if binary_path:
@@ -119,7 +130,7 @@ def merge_files(unit_path, binary_path, mode):
             merged.write("mode: atomic\n")
             for (filename, rng), (count, hits) in sorted(blocks.items()):
                 merged.write(f"{filename}:{rng} {count} {hits}\n")
-    return report(blocks, mode)
+    return report(blocks, mode, only)
 
 
 def main(argv):
@@ -129,6 +140,7 @@ def main(argv):
     unit_path = argv[0]
     mode = ""
     binary_path = ""
+    only = None
     rest = argv[1:]
     while rest:
         arg = rest.pop(0)
@@ -136,11 +148,13 @@ def main(argv):
             mode = "--check"
         elif arg == "--binary" and rest:
             binary_path = rest.pop(0)
+        elif arg == "--packages" and rest:
+            only = set(json.loads(rest.pop(0)))
         else:
             print(f"coverage_merge: unknown argument {arg}", file=sys.stderr)
             return 2
     try:
-        return merge_files(unit_path, binary_path, mode)
+        return merge_files(unit_path, binary_path, mode, only)
     except ValueError as err:
         print(f"coverage: {err}", file=sys.stderr)
         return 1

@@ -80,17 +80,21 @@ PY
         wc -l ".cache/$2-test-times.tsv"
         ;;
     coverage)
-        profiles=()
+        # $3, on a narrowed run (tools/gates/select_tests.py), lists the packages whose code changed: every test that
+        # links one ran, so their coverage is what a run of every test measures. The baseline needs every test.
+        profiles=() measure=(--check)
+        if [[ -n ${3:-} ]]; then measure=(--packages "$3"); fi
         for shard in core-1 core-2 postgres graphql rest; do
-            mapfile -t found < <(find "$2" -type f -name "$shard-cover.out")
+            mapfile -t found < <(find "$2" -type f -name "$shard-cover.out" 2>/dev/null)
+            if [[ -n ${3:-} ]] && ((${#found[@]} == 0)); then continue; fi  # a shard the narrowed run skipped
             if ((${#found[@]} != 1)); then
                 echo "expected one coverage profile for $shard, got ${#found[@]}" >&2
                 exit 1
             fi
             profiles+=("${found[0]}")
         done
-        awk 'FNR == 1 && /^mode:/ && NR > 1 { next } 1' "${profiles[@]}" > merged-cover.out
-        python3 -B scripts/coverage_merge.py merged-cover.out --check | tee coverage.log
+        awk 'FNR == 1 && /^mode:/ && NR > 1 { next } 1' "${profiles[@]}" /dev/null > merged-cover.out
+        python3 -B scripts/coverage_merge.py merged-cover.out "${measure[@]}" | tee coverage.log
         python3 -B -m unittest discover -s bench/etl -p 'test_*.py'
         ;;
     elasticsearch)

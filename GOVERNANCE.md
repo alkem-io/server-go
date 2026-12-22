@@ -15,8 +15,8 @@ CI runs on every pull request and on pushes to `develop` and `main`. It runs the
 | `drift` | `make drift-checks`: generated code is current |
 | `schema` | `scripts/schema-check.sh`: the schema loads and the guard checks pass |
 | `lint` | Full build, `go vet` and golangci-lint over the whole module |
-| `test` | The test suite with the race detector, in parallel shards with live services. Every run runs every shard, and they run again nightly on `develop` |
-| `coverage` | The coverage ratchet against `coverage.baseline` |
+| `test` | The test suite with the race detector, in parallel shards with live services. A pull request into `develop` runs the test packages its change can affect (`tools/gates/select_tests.py`); every test runs on each push to `develop` and nightly |
+| `coverage` | The coverage ratchet against `coverage.baseline`, on a run of every test. A pull request whose run was narrowed reports the coverage of the packages it changes, as a run of every test measures them, and is not held to the baseline: the push to `develop` and the nightly run apply it. Until then such a pull request can lower total coverage unseen, through its changed packages, through a removed or changed test that covered a package it only depends on, or through a changed package whose tests now reach less of a package it did not change. A drop below the baseline that a narrowed pull request let through turns `develop` red, and every later run of every test fails on it until it is fixed |
 | `vips` | `make vips-check`: the libvips-tagged code |
 | `govulncheck` | Vulnerability scan of the builds |
 | `ci-ok` | One result for the run: it fails when any job failed or was cancelled |

@@ -470,8 +470,9 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `drift` | `make drift-checks`. |
 | `schema` | `scripts/schema-check.sh` against a PostgreSQL built with the native extension. |
 | `lint` | Full build, `go vet` and golangci-lint. |
-| `test` | The suite in five parallel shards (`core-1`, `core-2`, `postgres`, `graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. In `rest`, the packages `tools/gates/service_free.py` proves to use no shared service run beside each other; all others run one at a time. The `graphql` shard, the shortest, also runs `make test-collaboration test-collaboration-e2e`. Each shard uploads the time of every test (`test-times-<shard>`). |
-| `coverage` | Merges the shard profiles and applies the `coverage.baseline` ratchet. |
+| `select` | Decides which test packages the run needs (`tools/gates/select_tests.py`) and prints each selected package with the changed path that selected it. |
+| `test` | The suite in five parallel shards (`core-1`, `core-2`, `postgres`, `graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages; on a narrowed run `rest` keeps only the selected ones. A shard with no selected package does nothing. In `rest`, the packages `tools/gates/service_free.py` proves to use no shared service run beside each other; all others run one at a time. The `graphql` shard, the shortest, also runs `make test-collaboration test-collaboration-e2e`. Each shard uploads the time of every test (`test-times-<shard>`). |
+| `coverage` | Merges the shard profiles and applies the `coverage.baseline` ratchet, on a run of every test. A narrowed run reports the coverage of the packages its change touches and applies no baseline. |
 | `sonarqube` | Static analysis scan using `sonar-project.properties`. Advisory. |
 | `vips` | Checks that the File image's Alpine release (the base of the Dockerfile's `file` stage) is the job's, then runs `make vips-check`. |
 | `govulncheck` | Scans the CGO-free build and the libvips build of `cmd/file`. |
@@ -493,9 +494,29 @@ under the commit's SHA only when the job passed: a failed or cancelled run saves
 unused for five days. `cache-prune` and `cache-prune-early` keep the newest cache of each kind and delete the older
 ones. In `test`, `core-2` restores the cache `core-1` saves; every other shard saves its own. Pull requests only restore.
 
-Every run runs every shard. Every night CI runs them again on `develop`: it repeats what a pull request's run
-already ran and is kept to show flaky tests. A newer push cancels the run of an older one, on `develop` as on a
-pull request.
+A pull request into `develop` runs only the test packages its change can affect; every other run, the push to
+`develop` and the nightly run among them, runs every test. `tools/gates/select_tests.py` asks the Go toolchain
+(`go list -test`) which packages each test binary links and which files each package embeds. A changed file of a
+package, embedded or under its `testdata/` included, runs that package and every test binary that links it at any
+depth; a changed test file runs its own package's tests. A test that runs `go build` of a main package counts as
+linking it, and a few files tests read by path from packages they do not link name their readers (`BUILDS` and
+`READ_BY` in the script). The migrations and the migrator, which load every test's database, and any path no rule
+names (the schema and seed rows, `go.mod`, CI files and scripts among them) run every test. Documentation and the
+other workflows run nothing.
+
+A narrowed run measures the coverage of the packages its change touches: every test that can run their code links
+them, so it ran, and the figure is the one a run of every test gives. It applies no baseline, since the ratchet is
+over the whole tree. The push to `develop` and the nightly run apply it, so a pull request whose run was narrowed can
+lower total coverage unseen until then: through its changed packages, through a removed or changed test that covered
+a package it only depends on, or through a changed package whose tests now reach less of a package it did not
+change. A drop below the baseline that a narrowed pull request let through turns `develop` red, and every later run
+of every test fails on it until it is fixed.
+
+The push to `develop` and the nightly run are also the check on the rules: a failure there that no pull request
+showed is a test that reads a file by path, or builds a binary, that `BUILDS` and `READ_BY` do not name, or a flaky
+test. A newer push cancels the run of an older one on a pull request; every commit pushed to `develop` or `main`
+gets a full run. When a run that should be narrowed runs every test because the selection could not be worked out,
+the `select` job puts a warning on the run's page.
 Every job has a time limit.
 
 ### Other workflows
