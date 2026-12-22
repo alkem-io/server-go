@@ -383,10 +383,11 @@ func readSyncRoomFacts(ctx context.Context, bound *BoundStore, rooms []app.Conve
 	if err != nil {
 		return nil, err
 	}
-	facts := &app.SyncRoomFacts{Members: make(map[uuid.UUID]app.RoomMembership, len(rosters)), WorldReadable: worldReadable}
+	facts := &app.SyncRoomFacts{Members: make(map[uuid.UUID]app.RoomMembership, len(rosters)), WorldReadable: worldReadable,
+		Joined: joinedPeers(rosters)}
 	if req.PresenceWait > 0 {
-		// The lazy m.room.member projection can omit peers who are still joined.
-		facts.Presence, err = readMatrixPresence(ctx, bound, rosters, req.PresenceWait)
+		facts.Presence, err = readMatrixPresence(ctx, bound.q, facts.PresencePeers(app.VerdictActor(ctx)),
+			bound.deployment.Matrix.Session.DeviceIdle, req.PresenceWait)
 		if err != nil {
 			return nil, err
 		}

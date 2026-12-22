@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -237,6 +238,25 @@ func TestConversationMatrixHTTP(t *testing.T) {
 	t.Run("presence follows live connections and current chat peers", func(t *testing.T) {
 		testMatrixMatrixPresence(t, pool, router, cookie, faults)
 	})
+	t.Run("two Cores share presence and its positions", func(t *testing.T) {
+		otherPool, err := pgxpool.NewWithConfig(ctx, requestPool.Config())
+		require.NoError(t, err)
+		t.Cleanup(otherPool.Close)
+		otherSource := pgscope.New(otherPool)
+		otherStore := postgres.NewStore(otherSource, config.DefaultCorePolicy())
+		otherStore.SetRegistry(registry)
+		otherMatrix, err := conversationMatrixRoutes(ctx, cfg, auth, otherStore, otherSource, redis, core, bearer, nil, logger)
+		require.NoError(t, err)
+		other := chi.NewRouter()
+		otherMatrix.mount(other, logger)
+		testMatrixPresenceAcrossCores(t, pool, router, forwardMatrixTestRequests(other, other, false), cookie)
+	})
+	t.Run("presence GET and sync agree on who is visible", func(t *testing.T) {
+		testMatrixPresenceVisibilityAgrees(t, pool, router, cookie)
+	})
+	t.Run("the presence extension reads fifty peers in one statement", func(t *testing.T) {
+		testMatrixPresenceExtension(t, pool, router, cookie)
+	})
 	t.Run("browser tabs share a device and resume their own sync", func(t *testing.T) {
 		browser := cookie(member, memberSub)
 		device := testMatrixSharedBrowserDevice(t, router, browser, actorID)
@@ -337,7 +357,7 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 	require.Equal(t, metadata.Viewer.Matrix.SessionBaseURL, metadata.Config.Matrix.SessionBaseURL)
 	require.Nil(t, convMatrixMetadata(t, router, nil).Viewer.Matrix)
 	versions := request(t, "GET", "/versions", "", nil, http.StatusOK)
-	require.JSONEq(t, `{"org.matrix.simplified_msc3575":true}`, string(versions["unstable_features"]))
+	require.JSONEq(t, `{"org.matrix.simplified_msc3575":true,"org.continuwuity.presence_v2.msc4559":true}`, string(versions["unstable_features"]))
 	request(t, "GET", "/v3/sync", "", nil, 401)
 	request(t, "GET", "/v3/sync?timeout=-1", "", memberCookie, 400)
 	require.Equal(t, "M_INVALID_PARAM", convJSONString(t, request(t, "GET", "/v3/sync?filter=unknown", "", memberCookie, 400)["errcode"]))
@@ -1186,8 +1206,8 @@ func testMatrixMatrixPresence(t *testing.T, pool *pgxpool.Pool, router http.Hand
 	active(http.MethodPut, setting, `{"show_online":true}`, http.StatusOK)
 	active(http.MethodGet, syncPath+"unknown", "", http.StatusBadRequest)
 	first := active(http.MethodGet, syncPath+"online", "", http.StatusOK)
-	idle := second(http.MethodGet, syncPath+"unavailable", "", http.StatusOK)
-	active(http.MethodPut, statusPath, `{"presence":"online","status_msg":"In a workshop"}`, http.StatusOK)
+	idle := second(http.MethodGet, syncPath+"org.continuwuity.presence_v2.msc4532.idle", "", http.StatusOK)
+	active(http.MethodPut, statusPath, `{"presence":"org.continuwuity.presence_v2.msc4532.active","org.continuwuity.presence_v2.msc4532.status":{"msg":"In a workshop"}}`, http.StatusOK)
 	unrelated(http.MethodPut, statusPath, `{"presence":"offline"}`, http.StatusForbidden)
 	testMatrixPresenceStatusFailures(t, pool, faults, actor, active, statusPath, setting)
 	fault := "NativeMatrixPeerPresence"
@@ -1200,6 +1220,24 @@ func testMatrixMatrixPresence(t *testing.T, pool *pgxpool.Pool, router http.Hand
 	visible := view()
 	require.Equal(t, "online", presence(visible)["presence"])
 	require.Equal(t, "In a workshop", presence(visible)["status_msg"])
+	status := func(client convPresenceRequest) map[string]any {
+		t.Helper()
+		body, err := json.Marshal(client(http.MethodGet, statusPath, "", http.StatusOK))
+		require.NoError(t, err)
+		var content map[string]any
+		require.NoError(t, json.Unmarshal(body, &content))
+		return content
+	}
+	for _, client := range []convPresenceRequest{active, observe} {
+		content := status(client)
+		require.Equal(t, 1, sample.presenceReads)
+		t.Logf("presence GET: %d SQL sends", sample.sends)
+		require.GreaterOrEqual(t, content["last_active_ago"], float64(0))
+		delete(content, "last_active_ago")
+		require.Equal(t, map[string]any{"presence": "online", "currently_active": true, "status_msg": "In a workshop",
+			"org.continuwuity.presence_v2.msc4532.status": map[string]any{"msg": "In a workshop"}}, content)
+	}
+	testMatrixPresenceStatusRefusals(t, ids, faults, observe, unrelated, statusPath)
 	next := convJSONString(t, visible["next_batch"])
 	quiet := observe(http.MethodGet, peerSync+"&since="+url.QueryEscape(next), "", http.StatusOK)
 	require.Empty(t, presence(quiet), "an unchanged poll sends no peer presence")
@@ -1217,7 +1255,7 @@ func testMatrixMatrixPresence(t *testing.T, pool *pgxpool.Pool, router http.Hand
 	second(http.MethodGet, syncPath+"unavailable", "", http.StatusOK)
 	activeSince := convJSONString(t, first["next_batch"])
 	active(http.MethodGet, syncPath+"offline&since="+url.QueryEscape(activeSince), "", http.StatusOK)
-	require.Equal(t, "unavailable", presence(view())["presence"], "only the other live connection remains idle")
+	require.Equal(t, "unavailable", presence(view())["presence"], "only the other live connection remains idle, MSC4532's idle being unavailable")
 
 	active(http.MethodPut, statusPath, `{"presence":"online"}`, http.StatusOK)
 	shown := presence(view())
@@ -1228,6 +1266,7 @@ func testMatrixMatrixPresence(t *testing.T, pool *pgxpool.Pool, router http.Hand
 	require.NotContains(t, hidden, "status_msg")
 	require.NotContains(t, hidden, "currently_active")
 	require.NotContains(t, hidden, "last_active_ago")
+	require.Equal(t, map[string]any{"presence": "offline"}, status(observe), "a hidden actor reads as offline")
 	active(http.MethodPut, setting, `{"show_online":true}`, http.StatusOK)
 	active(http.MethodGet, syncPath+"online", "", http.StatusOK)
 	require.Equal(t, "online", presence(view())["presence"])
@@ -1238,9 +1277,10 @@ func testMatrixMatrixPresence(t *testing.T, pool *pgxpool.Pool, router http.Hand
 	const sliding = "/unstable/org.matrix.simplified_msc3575/sync"
 	bad := active(http.MethodPost, sliding, `{"set_presence":"busy"}`, http.StatusBadRequest)
 	require.Equal(t, "M_INVALID_PARAM", convJSONString(t, bad["errcode"]))
-	ss := active(http.MethodPost, sliding+"?set_presence=offline", `{"conn_id":"presence","set_presence":"unavailable"}`, http.StatusOK)
-	require.NotContains(t, ss, "presence", "Sliding carries the activity input without a presence extension")
-	require.Equal(t, "unavailable", presence(view())["presence"], "the Sliding body sets the shared activity")
+	ss := active(http.MethodPost, sliding+"?set_presence=offline",
+		`{"conn_id":"presence","set_presence":"org.continuwuity.presence_v2.msc4532.busy"}`, http.StatusOK)
+	require.NotContains(t, string(ss["extensions"]), "presence", "without the extension Sliding only takes the activity input")
+	require.Equal(t, "unavailable", presence(view())["presence"], "the Sliding body sets the shared activity, MSC4532's busy being unavailable")
 	active(http.MethodPost, sliding+"?pos="+url.QueryEscape(convJSONString(t, ss["pos"])),
 		`{"conn_id":"presence","set_presence":"offline"}`, http.StatusOK)
 	require.Equal(t, "offline", presence(view())["presence"])
@@ -1266,6 +1306,14 @@ func testMatrixMatrixPresence(t *testing.T, pool *pgxpool.Pool, router http.Hand
 	public := unrelated(http.MethodGet, syncPath+"online"+requestRoom, "", http.StatusOK)
 	require.Contains(t, string(public["rooms"]), ids.Room(publicRoom))
 	require.Empty(t, presence(public), "public content READ reveals no presence")
+	unrelated(http.MethodGet, statusPath, "", http.StatusForbidden)
+	shared := convRoom(t, pool, actor, publicReader, false)
+	unrelated(http.MethodGet, statusPath, "", http.StatusOK)
+	_, err = pool.Exec(ctx, `INSERT INTO message(kind_id,scope_id,sender_id,state_key,payload,origin_server_ts)
+ SELECT id,$1,$2,$3::uuid::text,jsonb_build_object('membership','ban','refs',jsonb_build_object('actors',jsonb_build_array(),'subjects',jsonb_build_array())),1000
+ FROM attribute_type WHERE namespace='native' AND kind='message' AND name='member'`, shared, actor, publicReader)
+	require.NoError(t, err)
+	unrelated(http.MethodGet, statusPath, "", http.StatusForbidden) // the ban counts although the credential is still there
 
 	leave := "/v3/rooms/" + url.PathEscape(ids.Room(room)) + "/leave"
 	active(http.MethodPost, leave, `{}`, http.StatusOK)
@@ -1316,6 +1364,281 @@ func testMatrixPresenceWritesDuringWaitingSync(t *testing.T, ctx context.Context
 			t.Fatal("the waiting sync did not return")
 		}
 	}
+}
+
+// An actor who shares no conversation with the caller gets the answer of an actor who does not exist.
+func testMatrixPresenceStatusRefusals(t *testing.T, ids matrixclient.MatrixIDs, faults *convStorageFaults,
+	peer, unrelated convPresenceRequest, statusPath string,
+) {
+	t.Helper()
+	path := func(user string) string { return "/v3/presence/" + url.PathEscape(user) + "/status" }
+	refused := unrelated(http.MethodGet, statusPath, "", http.StatusForbidden)
+	require.Equal(t, "M_FORBIDDEN", convJSONString(t, refused["errcode"]))
+	require.Equal(t, refused, unrelated(http.MethodGet, path(ids.User(uuid.New())), "", http.StatusForbidden))
+	for _, user := range []string{"nobody", "@nobody:" + ids.Server, "@" + uuid.NewString() + ":elsewhere.test"} {
+		malformed := peer(http.MethodGet, path(user), "", http.StatusBadRequest)
+		require.Equal(t, "M_INVALID_PARAM", convJSONString(t, malformed["errcode"]), user)
+	}
+	access := "MatrixPresenceVisible"
+	faults.query.Store(&access)
+	defer faults.query.Store(nil)
+	failed := peer(http.MethodGet, statusPath, "", http.StatusInternalServerError)
+	require.Equal(t, "M_UNKNOWN", convJSONString(t, failed["errcode"]))
+}
+
+// A client whose requests alternate between two Cores is told of every change once.
+func testMatrixPresenceAcrossCores(t *testing.T, pool *pgxpool.Pool, podA, podB http.Handler, cookie func(uuid.UUID, uuid.UUID) *http.Cookie) {
+	t.Helper()
+	actor, sub := convOtherActor(t, pool, "pods-sender", "Pods sender")
+	viewer, viewerSub := convOtherActor(t, pool, "pods-viewer", "Pods viewer")
+	convRoom(t, pool, actor, viewer, true)
+	actorID := (matrixclient.MatrixIDs{Server: "platform.test"}).User(actor)
+	client := func(sessionCookie *http.Cookie) func(pod http.Handler, method, path, body string) map[string]json.RawMessage {
+		return func(pod http.Handler, method, path, body string) map[string]json.RawMessage {
+			t.Helper()
+			r := httptest.NewRequestWithContext(t.Context(), method, "/_matrix/client"+path, strings.NewReader(body))
+			r.Header.Set("X-Alkemio-Client", "web")
+			r.AddCookie(sessionCookie)
+			w := httptest.NewRecorder()
+			pod.ServeHTTP(w, r)
+			require.Equal(t, http.StatusOK, w.Code, w.Body)
+			var decoded map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &decoded))
+			return decoded
+		}
+	}
+	act, view := client(cookie(actor, sub)), client(cookie(viewer, viewerSub))
+	statusPath := "/v3/presence/" + url.PathEscape(actorID) + "/status"
+	received := func(events json.RawMessage) []string {
+		t.Helper()
+		var section struct {
+			Events []struct {
+				Sender  string
+				Content struct {
+					Presence string
+					Status   string `json:"status_msg"`
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(events, &section))
+		var out []string
+		for _, event := range section.Events {
+			if event.Sender == actorID {
+				out = append(out, event.Content.Presence+" "+event.Content.Status)
+			}
+		}
+		return out
+	}
+	const extension = "org.continuwuity.presence_v2.msc4559.presence"
+	updated := func(extensions json.RawMessage) []string {
+		t.Helper()
+		var section map[string]struct {
+			UserIDs map[string]struct {
+				Presence string
+				Status   struct{ Msg string }
+			} `json:"user_ids"`
+		}
+		require.NoError(t, json.Unmarshal(extensions, &section))
+		update, ok := section[extension].UserIDs[actorID]
+		if !ok {
+			return nil
+		}
+		return []string{cmp.Or(update.Presence, "offline") + " " + update.Status.Msg}
+	}
+	classicSince, slidingPos := "", ""
+	classic := func(pod http.Handler) []string {
+		t.Helper()
+		body := view(pod, http.MethodGet, "/v3/sync?since="+url.QueryEscape(classicSince), "")
+		classicSince = convJSONString(t, body["next_batch"])
+		return received(body["presence"])
+	}
+	sliding := func(pod http.Handler) []string {
+		t.Helper()
+		body := view(pod, http.MethodPost, "/unstable/org.matrix.simplified_msc3575/sync?pos="+url.QueryEscape(slidingPos),
+			`{"lists":{"all":{"ranges":[[0,9]]}},"extensions":{"`+extension+`":{"enabled":true}}}`)
+		slidingPos = convJSONString(t, body["pos"])
+		return updated(body["extensions"])
+	}
+	for _, step := range []struct {
+		served, first, second http.Handler
+		method, path, body    string
+		classic, sliding      []string
+	}{
+		// MSC4559 sends a user who is offline without a status to nobody.
+		{podB, podA, podB, http.MethodGet, statusPath, "", []string{"offline "}, nil},
+		{podB, podB, podA, http.MethodGet, "/v3/sync?set_presence=online", "", []string{"online "}, []string{"online "}},
+		{podA, podB, podA, http.MethodPut, statusPath, `{"presence":"online","status_msg":"On pod A"}`, []string{"online On pod A"}, []string{"online On pod A"}},
+		{podB, podA, podB, http.MethodPut, statusPath, `{"presence":"unavailable","status_msg":"On pod B"}`, []string{"unavailable On pod B"}, []string{"unavailable On pod B"}},
+	} {
+		act(step.served, step.method, step.path, step.body)
+		for name, sync := range map[string]func(http.Handler) []string{"classic": classic, "sliding": sliding} {
+			want := map[string][]string{"classic": step.classic, "sliding": step.sliding}[name]
+			require.Equal(t, want, sync(step.first), "%s misses nothing", name)
+			require.Empty(t, sync(step.second), "%s resends nothing", name)
+			require.Empty(t, sync(step.first), "%s resends nothing", name)
+		}
+		seen := func(pod http.Handler) string {
+			content := view(pod, http.MethodGet, statusPath, "")
+			return string(content["presence"]) + string(content["status_msg"])
+		}
+		require.Equal(t, seen(podA), seen(podB), "both Cores show the same")
+	}
+}
+
+// The GET and sync find who is visible with different statements. They agree for each kind of room member: seen while a
+// current member of a shared conversation, and no longer once the member left, was banned, their credential expired or
+// they became inactive (here a disabled virtual contributor, who keeps the credential).
+func testMatrixPresenceVisibilityAgrees(t *testing.T, pool *pgxpool.Pool, router http.Handler, cookie func(uuid.UUID, uuid.UUID) *http.Cookie) {
+	t.Helper()
+	ctx := t.Context()
+	ids := matrixclient.MatrixIDs{Server: "platform.test"}
+	do := func(session *http.Cookie, method, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, method, "/_matrix/client"+path, strings.NewReader("{}"))
+		r.Header.Set("X-Alkemio-Client", "web")
+		r.AddCookie(session)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w
+	}
+	viewer, viewerSub := convOtherActor(t, pool, "agree-viewer", "Agree viewer")
+	session := cookie(viewer, viewerSub)
+	members := map[string]uuid.UUID{"self": viewer}
+	var leaver *http.Cookie
+	for _, name := range []string{"joined", "left", "banned", "expired", "unrelated"} {
+		actor, sub := convOtherActor(t, pool, "agree-"+name, "Agree "+name)
+		members[name] = actor
+		if name == "left" {
+			leaver = cookie(actor, sub)
+		}
+	}
+	var agent uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `WITH vc AS (
+ SELECT create_entity_with_profile('virtual_contributor',(SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'),
+ 'agree-vc','Agree VC',NULL,NULL,$1) AS id
+) INSERT INTO agent(id,kind,status,entity_type) SELECT id,'vc','ready','virtual_contributor' FROM vc RETURNING id`, viewer).Scan(&agent))
+	members["inactive"] = agent
+	group := convRoom(t, pool, viewer, members["joined"], false)
+	for _, name := range []string{"left", "banned", "expired", "inactive"} {
+		_, err := pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role,actor_type,resource_type)
+ SELECT $1,$2,'member',entity_type,'room' FROM entity WHERE id=$1`, members[name], group)
+		require.NoError(t, err)
+	}
+	agree := func(visible ...string) {
+		t.Helper()
+		sync := do(session, http.MethodGet, "/v3/sync")
+		require.Equal(t, http.StatusOK, sync.Code, sync.Body)
+		var body struct {
+			Presence struct{ Events []struct{ Sender string } }
+		}
+		require.NoError(t, json.Unmarshal(sync.Body.Bytes(), &body))
+		synced := map[string]bool{}
+		for _, event := range body.Presence.Events {
+			synced[event.Sender] = true
+		}
+		for name, actor := range members {
+			status := do(session, http.MethodGet, "/v3/presence/"+url.PathEscape(ids.User(actor))+"/status").Code
+			require.Equal(t, status == http.StatusOK, synced[ids.User(actor)], "%s: the GET answers %d", name, status)
+			require.Equal(t, slices.Contains(visible, name), synced[ids.User(actor)], name)
+		}
+	}
+	agree("self", "joined", "left", "banned", "expired", "inactive")
+
+	left := do(leaver, http.MethodPost, "/v3/rooms/"+url.PathEscape(ids.Room(group))+"/leave")
+	require.Equal(t, http.StatusOK, left.Code, left.Body)
+	_, err := pool.Exec(ctx, `INSERT INTO message(kind_id,scope_id,sender_id,state_key,payload,origin_server_ts)
+ SELECT id,$1,$2,$3::uuid::text,jsonb_build_object('membership','ban','refs',jsonb_build_object('actors',jsonb_build_array(),'subjects',jsonb_build_array())),1000
+ FROM attribute_type WHERE namespace='native' AND kind='message' AND name='member'`, group, viewer, members["banned"])
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE credential SET expires_at=now()-interval '1 minute' WHERE actor_id=$1 AND resource_id=$2`, members["expired"], group)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE agent SET status='disabled' WHERE id=$1`, agent)
+	require.NoError(t, err)
+	agree("self", "joined")
+}
+
+// With the presence extension a sliding sync of fifty peers sends one statement more than without, however long it waits.
+func testMatrixPresenceExtension(t *testing.T, pool *pgxpool.Pool, router http.Handler, cookie func(uuid.UUID, uuid.UUID) *http.Cookie) {
+	t.Helper()
+	const peers = 50
+	viewer, viewerSub := convOtherActor(t, pool, "presence-viewer", "Presence viewer")
+	group := convRoom(t, pool, viewer, convPresencePeer(t, pool, 0), false)
+	for n := 1; n < peers; n++ {
+		peer := convPresencePeer(t, pool, n)
+		if n%2 == 0 {
+			convRoom(t, pool, viewer, peer, true)
+			continue
+		}
+		_, err := pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role,actor_type,resource_type) VALUES($1,$2,'member','user','room')`, peer, group)
+		require.NoError(t, err)
+	}
+	// Every peer has two live connections, ten older ones and a status text.
+	_, err := pool.Exec(t.Context(), `INSERT INTO entity_actor_attribute(entity_id,actor_id,attribute_type_id,state_key,value,updated_at)
+ SELECT u.actor_id,u.actor_id,t.id,CASE t.name WHEN 'sync_delivery' THEN gen_random_uuid()::text ELSE '' END,
+  CASE t.name WHEN 'sync_delivery' THEN '{"protocol":"classic","device":"phone","client_conn_id":"","rooms":[],"presence":"online"}'
+   ELSE '{"status_msg":"In a workshop"}' END::jsonb,
+  CASE WHEN n<=2 THEN now() ELSE now()-interval '1 hour' END
+ FROM (SELECT DISTINCT actor_id FROM credential WHERE resource_type='room' AND actor_id<>$1
+   AND resource_id IN (SELECT resource_id FROM credential WHERE actor_id=$1 AND resource_type='room')) u
+ CROSS JOIN attribute_type t CROSS JOIN generate_series(1,12) n
+ WHERE t.namespace='native' AND t.kind='actor_state' AND (t.name='sync_delivery' OR t.name='presence_status' AND n=1)`, viewer)
+	require.NoError(t, err)
+	session := cookie(viewer, viewerSub)
+	var sample convRequestSample
+	sync := func(query, extensions string) map[string]json.RawMessage {
+		t.Helper()
+		sample = convRequestSample{}
+		started := time.Now()
+		r := httptest.NewRequestWithContext(context.WithValue(t.Context(), convRequestSampleKey{}, &sample), http.MethodPost,
+			"/_matrix/client/unstable/org.matrix.simplified_msc3575/sync"+query,
+			strings.NewReader(`{"lists":{"all":{"ranges":[[0,99]],"timeline_limit":1}},"extensions":{`+extensions+`}}`))
+		r.Header.Set("X-Alkemio-Client", "web")
+		r.AddCookie(session)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		sample.elapsed, sample.bytes = time.Since(started), w.Body.Len()
+		require.Equal(t, http.StatusOK, w.Code, w.Body)
+		var body map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		return body
+	}
+	idle := func(extensions string) (convRequestSample, map[string]json.RawMessage, map[string]json.RawMessage) {
+		t.Helper()
+		first := sync("", extensions)
+		samples := make([]convRequestSample, 0, 15)
+		var next map[string]json.RawMessage
+		for range cap(samples) {
+			next = sync("?pos="+url.QueryEscape(convJSONString(t, first["pos"])), extensions)
+			samples = append(samples, sample)
+		}
+		slices.SortFunc(samples, func(a, b convRequestSample) int { return cmp.Compare(a.elapsed, b.elapsed) })
+		return samples[len(samples)/2], first, next
+	}
+	off, _, quiet := idle(``)
+	require.NotContains(t, string(quiet["extensions"]), "presence")
+	const enabled = `"org.continuwuity.presence_v2.msc4559.presence":{"enabled":true}`
+	on, first, unchanged := idle(enabled)
+	var updates map[string]struct {
+		UserIDs map[string]json.RawMessage `json:"user_ids"`
+	}
+	require.NoError(t, json.Unmarshal(first["extensions"], &updates))
+	sent := updates["org.continuwuity.presence_v2.msc4559.presence"].UserIDs
+	require.Len(t, sent, peers+1, "the viewer and every peer")
+	require.JSONEq(t, `{"presence":"online"}`, string(sent[matrixclient.MatrixIDs{Server: "platform.test"}.User(viewer)]))
+	require.Equal(t, peers, strings.Count(string(first["extensions"]), `{"presence":"online","status":{"msg":"In a workshop"}}`))
+	require.NotContains(t, string(unchanged["extensions"]), "presence")
+	require.Zero(t, off.presenceReads)
+	require.Equal(t, 1, on.presenceReads, "all peers are read together")
+	require.Equal(t, off.sends+1, on.sends)
+	sync("?timeout=1000&pos="+url.QueryEscape(convJSONString(t, unchanged["pos"])), enabled)
+	require.Equal(t, 1, sample.presenceReads, "a long poll reads them for its response alone")
+	t.Logf("sliding sync of %d peers, idle: extension off %d SQL sends, %d bytes, median %s; on %d SQL sends, %d bytes, median %s; first response carries %d bytes of extensions",
+		peers, off.sends, off.bytes, off.elapsed, on.sends, on.bytes, on.elapsed, len(first["extensions"]))
+}
+
+func convPresencePeer(t *testing.T, pool *pgxpool.Pool, n int) uuid.UUID {
+	t.Helper()
+	peer, _ := convOtherActor(t, pool, fmt.Sprintf("presence-peer-%d", n), fmt.Sprintf("Presence peer %d", n))
+	return peer
 }
 
 func testMatrixPresenceStatusFailures(t *testing.T, pool *pgxpool.Pool, faults *convStorageFaults,
