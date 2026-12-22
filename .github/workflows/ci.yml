@@ -16,10 +16,11 @@ on:
   schedule:
     - cron: '17 2 * * *'
 # A newer commit cancels the run of an older one, on a pull request and on develop or main alike: merges do not queue
-# behind each other. The nightly run has a group of its own and is never cancelled by a push. So does a re-run: it is
-# of an older commit as often as not, and in the shared group it would cancel the run of the newest one.
+# behind each other. The nightly run has a group of its own and is never cancelled by a push. So does a re-run of a
+# push: it is of an older commit as often as not, and in the shared group it would cancel the run of the newest one.
+# A re-run on a pull request stays in the pull request's group, so a superseded one never publishes its coverage.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}${{ github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}${{ github.event_name == 'push' && github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 permissions:
   contents: read
