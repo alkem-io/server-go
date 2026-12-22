@@ -45,7 +45,7 @@ func bootForum(n *app.NodeHeader, headers app.BootDocument) (*model.Forum, error
 }
 
 // bootForumCategory is a ForumCategory document: without its READ, archived and posts are null (masked);
-// otherwise archived is its own core.archived value and posts every readable one.
+// otherwise archived is its own archived fact and posts every readable one.
 func bootForumCategory(n *app.NodeHeader, headers app.BootDocument) (*model.ForumCategory, error) {
 	if n.Handle == nil {
 		return nil, domain.ErrUnavailable

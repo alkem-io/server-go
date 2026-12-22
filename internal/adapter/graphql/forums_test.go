@@ -24,7 +24,7 @@ func TestForumTreeOverHTTP(t *testing.T) {
 	// the shipped forum/forum_category READ disclosure serves a signed-in viewer's forum read
 	rows, err := f.pool.Query(ctx, `SELECT id,handle FROM entity WHERE entity_type='forum_category' ORDER BY id`)
 	require.NoError(t, err)
-	var categories []uuid.UUID // the active ones: the other five carry core.archived (client-web#10932)
+	var categories []uuid.UUID // the active ones: the other five carry the archived fact true (client-web#10932)
 	handles := map[string]uuid.UUID{}
 	for rows.Next() {
 		var id uuid.UUID
@@ -157,8 +157,8 @@ func TestForumTreeOverHTTP(t *testing.T) {
 	}
 }
 
-// A category's archived state is its own core.archived value: the forum leaves out a category given true and lists one
-// whose value is false or absent, through the forum page reader and the general reader alike, each in one page.
+// A category's archived state is its own archived fact: the forum leaves out a category whose fact is true and lists one
+// whose fact is false, through the forum page reader and the general reader alike, each in one page.
 func TestForumArchivedIsPerCategory(t *testing.T) {
 	t.Parallel()
 	f := newProfileFixture(t)
@@ -166,12 +166,10 @@ func TestForumArchivedIsPerCategory(t *testing.T) {
 	var forum, help, newsletter uuid.UUID
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT f.id,h.id,n.id FROM entity f,entity h,entity n WHERE f.entity_type='forum'
  AND h.entity_type='forum_category' AND h.handle='help' AND n.entity_type='forum_category' AND n.handle='newsletter'`).Scan(&forum, &help, &newsletter))
-	_, err := f.pool.Exec(ctx, `INSERT INTO entity_attribute(entity_id,attribute_type_id,value,updated_by)
- SELECT $1,a.id,'true',$2 FROM attribute_type a WHERE a.namespace='core' AND a.name='archived'`, help, f.subject)
+	archived, err := f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('boolean',entity_id=$1,NULL,NULL)::authz_scalar
+ WHERE fact_id='archived' AND entity_id IN ($1,$2)`, help, newsletter)
 	require.NoError(t, err)
-	_, err = f.pool.Exec(ctx, `UPDATE entity_attribute v SET value='false',updated_at=now() FROM attribute_type a
- WHERE v.entity_id=$1 AND v.attribute_type_id=a.id AND a.namespace='core' AND a.name='archived'`, newsletter)
-	require.NoError(t, err)
+	require.Equal(t, int64(2), archived.RowsAffected(), "every category carries its archived fact")
 	const query = `query($id:UUID!){node(id:$id){... on Forum{categories{handle archived}} %s}}`
 	for _, general := range []string{"", "... on Post { about { tagline } }"} {
 		reads := f.trace.forumReads.Load()

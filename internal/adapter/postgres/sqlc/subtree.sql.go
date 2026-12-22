@@ -1045,11 +1045,10 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  WHERE (SELECT w.attributes FROM want w) AND t.namespace='core' AND t.name IN ('guidelines','application_form')
  GROUP BY v.entity_id
 ), archived_of AS MATERIALIZED (
- -- the faces whose core.archived value is true, read once by the keys of the faces of the types that declare it
- SELECT v.entity_id AS id FROM attribute_type t
- CROSS JOIN LATERAL (SELECT v.entity_id FROM entity_attribute v WHERE v.attribute_type_id=t.id AND v.value='true'
-  AND v.entity_id=ANY(ARRAY(SELECT h.id FROM faces h WHERE h.entity_type=ANY(t.allowed_entity_types))) OFFSET 0) v
- WHERE t.namespace='core' AND t.name='archived'
+ -- the faces whose archived fact is true, read once by the keys of the faces of the types that declare it
+ SELECT f.entity_id AS id FROM entity_fact f
+ WHERE f.fact_id='archived' AND (f.value).boolean_value AND f.entity_id=ANY(ARRAY(SELECT h.id FROM faces h
+  WHERE h.entity_type=ANY(ARRAY(SELECT t.entity_type FROM fact_type t WHERE t.fact_id='archived'))))
 ), meta_selection AS (
  SELECT false AS actor,i.fields AS asked,i.meta_link_tiers,$54::boolean AS banner,
   $55::uuid[] AS sections,$56::uuid[] AS choices,$57::uuid[] AS links FROM input i
@@ -2690,11 +2689,10 @@ SELECT c.lifecycle_bindings, c.entity_type, c.is_actor, c.allowed_in_template, c
  WHERE (SELECT w.attributes FROM want w) AND t.namespace='core' AND t.name IN ('guidelines','application_form')
  GROUP BY v.entity_id
 ), archived_of AS MATERIALIZED (
- -- the faces whose core.archived value is true, read once by the keys of the faces of the types that declare it
- SELECT v.entity_id AS id FROM attribute_type t
- CROSS JOIN LATERAL (SELECT v.entity_id FROM entity_attribute v WHERE v.attribute_type_id=t.id AND v.value='true'
-  AND v.entity_id=ANY(ARRAY(SELECT h.id FROM faces h WHERE h.entity_type=ANY(t.allowed_entity_types))) OFFSET 0) v
- WHERE t.namespace='core' AND t.name='archived'
+ -- the faces whose archived fact is true, read once by the keys of the faces of the types that declare it
+ SELECT f.entity_id AS id FROM entity_fact f
+ WHERE f.fact_id='archived' AND (f.value).boolean_value AND f.entity_id=ANY(ARRAY(SELECT h.id FROM faces h
+  WHERE h.entity_type=ANY(ARRAY(SELECT t.entity_type FROM fact_type t WHERE t.fact_id='archived'))))
 ), meta_selection AS (
  SELECT false AS actor,i.fields AS asked,i.meta_link_tiers,$54::boolean AS banner,
   $55::uuid[] AS sections,$56::uuid[] AS choices,$57::uuid[] AS links FROM input i

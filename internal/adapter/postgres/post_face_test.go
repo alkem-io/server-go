@@ -166,7 +166,7 @@ func TestStatementPrefixClassifiesQueriesWithoutAllocating(t *testing.T) {
 // 1243: the first phase is the first entry of the set's (set, sort order) index, found by the set's id: two joins fewer.
 // 1242: the banner metadata takes its profiles by the banner targets' ids instead of joining the two sets.
 // 1241: the stored posts drop the collection parents through one hashed set instead of an anti-join per post.
-// 1248: the faces' core.archived values, read once by the requested keys of the types that declare it, add four, and
+// 1248: the faces' archived facts, read once by the requested keys of the types that declare the fact, add four, and
 // their hash join into the output three.
 const sharedStatementPlanNodes = 1248
 
