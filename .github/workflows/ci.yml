@@ -16,9 +16,11 @@ on:
   schedule:
     - cron: '17 2 * * *'
 # A newer commit cancels the run of an older one, on a pull request and on develop or main alike: merges do not queue
-# behind each other. The nightly run has a group of its own and is never cancelled by a push.
+# behind each other. The nightly run has a group of its own and is never cancelled by a push. So does a re-run of a
+# push: it is of an older commit as often as not, and in the shared group it would cancel the run of the newest one.
+# A re-run on a pull request stays in the pull request's group, so a superseded one never publishes its coverage.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}${{ github.event_name == 'push' && github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 permissions:
   contents: read
@@ -431,11 +433,13 @@ jobs:
             .cache/*-cover.err
             .cache/failed-test-names.txt
             .cache/coverage-diagnostics.md
+      # Not when the tests never started, e.g. a sidecar that did not come up: there are no times, and the failure
+      # of this step would hide the one that matters.
       - name: List the time of every test
-        if: ${{ !cancelled() && steps.docs.outputs.heavy == 'true' }}
+        if: ${{ !cancelled() && steps.coverage.outcome != 'skipped' }}
         run: bash scripts/ci/check.sh test-times "${{ matrix.shard }}"
       - name: Upload the test times
-        if: ${{ !cancelled() && steps.docs.outputs.heavy == 'true' }}
+        if: ${{ !cancelled() && steps.coverage.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-times-${{ matrix.shard }}
