@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	ycrdt "github.com/antst/go-yjs/crdt"
@@ -242,12 +243,34 @@ func TestInvActivationIsIdempotentAndRejectsUnknownMember(t *testing.T) {
 }
 
 func TestInvSessionActivationAlwaysSettles(t *testing.T) {
-	t.Run("inactive room refuses before enqueue", func(t *testing.T) {
+	t.Run("closing room settles only after it has told its members", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			room := newBareRoom(t)
+			room.lc.state.Store(int32(stateDraining))
+			session := &Session{room: room, id: 1}
+			result := make(chan error, 1)
+			go func() { result <- session.Activate(t.Context()) }()
+			synctest.Wait()
+			select {
+			case err := <-result:
+				t.Fatalf("Activate = %v before the room finished; the socket would close without a reason", err)
+			default:
+			}
+			close(room.done)
+			if err := <-result; !errors.Is(err, errRoomUnavailable) {
+				t.Fatalf("Activate = %v, want errRoomUnavailable", err)
+			}
+		})
+	})
+
+	t.Run("caller cancellation bounds the wait for a closing room", func(t *testing.T) {
 		room := newBareRoom(t)
 		room.lc.state.Store(int32(stateDraining))
 		session := &Session{room: room, id: 1}
-		if err := session.Activate(context.Background()); !errors.Is(err, errRoomUnavailable) {
-			t.Fatalf("Activate = %v, want errRoomUnavailable", err)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := session.Activate(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Activate = %v, want context.Canceled", err)
 		}
 	})
 

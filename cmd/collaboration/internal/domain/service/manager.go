@@ -803,9 +803,14 @@ func (s *Session) Forward(frame []byte) {
 
 // Activate publishes a joined session to room broadcasts after its transport
 // has accepted the complete initial frame batch.
+//
+// A closing room refuses the command at once but tells its members why only after
+// its final save. The transport closes the socket when Activate fails, so Activate
+// waits for the room to finish: returning earlier would cut the client off without
+// the reason.
 func (s *Session) Activate(ctx context.Context) error {
 	done := make(chan error, 1)
-	if !s.room.enqueueCtx(ctx, command{kind: cmdActivate, src: s.id, done2: done}) {
+	if s.room.enqueueWithReason(ctx, command{kind: cmdActivate, src: s.id, done2: done}) == enqueueRefusedBackpressure {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
