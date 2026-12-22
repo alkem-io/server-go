@@ -17,7 +17,7 @@ import (
 
 func (s *Store) ReadMatrixRoomTags(ctx context.Context, room uuid.UUID) (json.RawMessage, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (json.RawMessage, error) {
-		if err := requireRoomTagRead(ctx, bound, room, false); err != nil {
+		if err := requireRoomAccountDataRead(ctx, bound, room, false); err != nil {
 			return nil, err
 		}
 		rows, err := readNativeRoomTags(ctx, bound, []uuid.UUID{room})
@@ -33,7 +33,7 @@ func (s *Store) ReadMatrixRoomTags(ctx context.Context, room uuid.UUID) (json.Ra
 
 func (s *Store) SetMatrixRoomTag(ctx context.Context, room uuid.UUID, tag string, value *app.MatrixRoomTag) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
-		if err := requireRoomTagRead(ctx, bound, room, value == nil); err != nil {
+		if err := requireRoomAccountDataRead(ctx, bound, room, value == nil); err != nil {
 			return err
 		}
 		kind, err := actorStateKind(ctx, bound, "room_tags")
@@ -52,14 +52,14 @@ func (s *Store) SetMatrixRoomTag(ctx context.Context, room uuid.UUID, tag string
 // ReadMatrixMarkedUnread is the reader's m.marked_unread content for a room it may read, nil when it never set one.
 func (s *Store) ReadMatrixMarkedUnread(ctx context.Context, room uuid.UUID) (json.RawMessage, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (json.RawMessage, error) {
-		if err := requireRoomTagRead(ctx, bound, room, false); err != nil {
+		if err := requireRoomAccountDataRead(ctx, bound, room, false); err != nil {
 			return nil, err
 		}
 		kind, err := actorStateKind(ctx, bound, "marked_unread")
 		if err != nil {
 			return nil, err
 		}
-		rows, err := bound.q.ReadNativeRoomTags(ctx, sqlc.ReadNativeRoomTagsParams{Rooms: []uuid.UUID{room}, Kind: kind})
+		rows, err := bound.q.ReadNativeRoomAccountData(ctx, sqlc.ReadNativeRoomAccountDataParams{Rooms: []uuid.UUID{room}, Kind: kind})
 		if err != nil || len(rows) == 0 {
 			return nil, err
 		}
@@ -71,7 +71,7 @@ func (s *Store) ReadMatrixMarkedUnread(ctx context.Context, room uuid.UUID) (jso
 // syncs, as a mute does, so that its other devices show the flag.
 func (s *Store) SetMatrixMarkedUnread(ctx context.Context, room uuid.UUID, value json.RawMessage) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
-		if err := requireRoomTagRead(ctx, bound, room, false); err != nil {
+		if err := requireRoomAccountDataRead(ctx, bound, room, false); err != nil {
 			return err
 		}
 		if err := bound.setMatrixPreference(ctx, "marked_unread", room.String(), value); err != nil {
@@ -96,9 +96,9 @@ func decodeMatrixRoomTags(raw []byte) (matrixRoomTags, error) {
 }
 
 func (s *BoundStore) changeMatrixRoomTag(ctx context.Context, room, kind uuid.UUID, tag string, value *app.MatrixRoomTag) error {
-	query := sqlc.ReadNativeRoomTagsParams{Rooms: []uuid.UUID{room}, Kind: kind}
+	query := sqlc.ReadNativeRoomAccountDataParams{Rooms: []uuid.UUID{room}, Kind: kind}
 	for {
-		rows, err := s.q.ReadNativeRoomTags(ctx, query)
+		rows, err := s.q.ReadNativeRoomAccountData(ctx, query)
 		if err != nil {
 			return err
 		}
@@ -137,9 +137,10 @@ func (s *BoundStore) changeMatrixRoomTag(ctx context.Context, room, kind uuid.UU
 	}
 }
 
-// requireRoomTagRead asks for READ on the room. Removing a tag the actor holds asks nothing of the room: it may have
-// become unreadable since the tag was set, and a stale tag, a mute above all, must not outlive the access.
-func requireRoomTagRead(ctx context.Context, bound *BoundStore, room uuid.UUID, removing bool) error {
+// requireRoomAccountDataRead asks for READ on the room before the reader's tags or marked-unread flag there are read or
+// written. Removing a tag the actor holds asks nothing of the room: it may have become unreadable since the tag was set,
+// and a stale tag, a mute above all, must not outlive the access.
+func requireRoomAccountDataRead(ctx context.Context, bound *BoundStore, room uuid.UUID, removing bool) error {
 	if app.ActorFrom(ctx).Anonymous {
 		return domain.ErrForbidden
 	}
@@ -156,12 +157,12 @@ func requireRoomTagRead(ctx context.Context, bound *BoundStore, room uuid.UUID, 
 	return nil
 }
 
-func readNativeRoomTags(ctx context.Context, bound *BoundStore, rooms []uuid.UUID) ([]sqlc.ReadNativeRoomTagsRow, error) {
+func readNativeRoomTags(ctx context.Context, bound *BoundStore, rooms []uuid.UUID) ([]sqlc.ReadNativeRoomAccountDataRow, error) {
 	kind, err := actorStateKind(ctx, bound, "room_tags")
 	if err != nil {
 		return nil, err
 	}
-	return bound.q.ReadNativeRoomTags(ctx, sqlc.ReadNativeRoomTagsParams{Rooms: rooms, Kind: kind})
+	return bound.q.ReadNativeRoomAccountData(ctx, sqlc.ReadNativeRoomAccountDataParams{Rooms: rooms, Kind: kind})
 }
 
 // actorStateKind is the declared actor-state kind of a reader's per-room account data: room_tags or marked_unread.
