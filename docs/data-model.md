@@ -261,7 +261,7 @@ The initial migration inserts a fixed set of entities with well-known ids (`db/s
 | `…0002` | `messaging` | umbrella node |
 | `…0003` | `ai_server` | umbrella node |
 | `…0004` | `licensing` | umbrella node |
-| `…0005` | `forum` | the single forum; its eight categories are `…0030` to `…0037`. The forum's list leaves out a category named in the `archived_handles` option of the `forum_category` type |
+| `…0005` | `forum` | the single forum; its eight categories are `…0030` to `…0037`. The forum's list leaves out a category whose own `core.archived` attribute is true |
 | `…0008` | `anonymous` | the one actor that stands for a visitor who is not signed in |
 | `…000b` | `service_actor` (handle `core`) | the system actor recorded as creator of system-created rows |
 

@@ -88,6 +88,7 @@ var AttributeTypes = []AttributeType{
 	{Namespace: "contact", Name: "message.v1", Kind: "outbox", Governs: "payload"},
 	{Namespace: "core", Name: "agent_initial_state", Kind: "choice_set", Governs: "value"},
 	{Namespace: "core", Name: "application_form", Kind: "section", Governs: "value"},
+	{Namespace: "core", Name: "archived", Kind: "setting", Governs: "value"},
 	{Namespace: "core", Name: "assignee", Kind: "choice_set", Governs: "value"},
 	{Namespace: "core", Name: "assistant_capabilities", Kind: "choice_set", Governs: "value"},
 	{Namespace: "core", Name: "capabilities", Kind: "choice_set", Governs: "value"},

@@ -287,6 +287,12 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
  WHERE p.entity_id=ANY(ARRAY(SELECT f.id FROM faces f
   JOIN tier a ON a.lead=(f.ref='actor') AND a.entity_type=f.entity_type AND a.privileges=f.privileges
   WHERE a.allowed_fields&&'{about,displayName,facets}'))
+), archived_of AS MATERIALIZED (
+ -- the faces whose core.archived value is true, read once by the keys of the faces of the types that declare it
+ SELECT v.entity_id AS id FROM attribute_type t
+ CROSS JOIN LATERAL (SELECT v.entity_id FROM entity_attribute v WHERE v.attribute_type_id=t.id AND v.value='true'
+  AND v.entity_id=ANY(ARRAY(SELECT h.id FROM faces h WHERE h.entity_type=ANY(t.allowed_entity_types))) OFFSET 0) v
+ WHERE t.namespace='core' AND t.name='archived'
 ), admitted_refs AS MATERIALIZED (
  SELECT r.owner,any_value(r.target) FILTER (WHERE r.field='author')::uuid AS author,
   any_value(r.target) FILTER (WHERE r.field='room')::uuid AS room
@@ -320,8 +326,9 @@ SELECT c.* FROM (SELECT c.* FROM entity_type_config c WHERE c.entity_type>=t.ent
 SELECT s.cursor_valid,COALESCE(s.root_visible,false)::boolean AS root_visible,s.ended,
  f.rank,f.id,f.link,f.held,f.entity_type,f.ref,f.handle,f.created_at,f.privileges,f.allowed_fields::text[] AS allowed_fields,
  COALESCE(f.handle_policy,'')::text AS handle_policy,f.depth,f.status,f.url_parts,f.url_root,f.display_name,f.avatar_file_id,f.avatar_alt,f.avatar_locator,
- f.author,f.room,COALESCE(r.kind::text,'')::text AS room_kind,COALESCE(r.message_count,0)::integer AS room_message_count
-FROM (SELECT true) anchor LEFT JOIN status s ON true LEFT JOIN face_output f ON true
+ f.author,f.room,COALESCE(r.kind::text,'')::text AS room_kind,COALESCE(r.message_count,0)::integer AS room_message_count,
+ (ar.id IS NOT NULL)::boolean AS archived
+FROM (SELECT true) anchor LEFT JOIN status s ON true LEFT JOIN face_output f ON true LEFT JOIN archived_of ar ON ar.id=f.id
 LEFT JOIN room_values r ON r.id=f.id AND 'READ'=ANY(f.privileges) AND sqlc.arg(room_summary)::boolean
  AND f.allowed_fields&&'{kind,messageCount}'
 ORDER BY f.rank NULLS LAST,f.id;

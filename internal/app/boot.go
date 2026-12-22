@@ -84,7 +84,7 @@ type NodeHeader struct {
 	Kind          *string
 	Status        *string
 	Pinned        *bool
-	Archived      bool `json:"-"` // a forum category its type's archived_handles option names
+	Archived      bool `json:"-"` // its core.archived value (a forum category the forum no longer lists)
 	Promote       *bool
 	Listed        *bool   `json:"-"` // the discovery pair of an agent, pack or hub (013 R4), where its field tier allows
 	Discovery     *string `json:"-"`

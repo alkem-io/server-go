@@ -24,7 +24,7 @@ func TestForumTreeOverHTTP(t *testing.T) {
 	// the shipped forum/forum_category READ disclosure serves a signed-in viewer's forum read
 	rows, err := f.pool.Query(ctx, `SELECT id,handle FROM entity WHERE entity_type='forum_category' ORDER BY id`)
 	require.NoError(t, err)
-	var categories []uuid.UUID // the active ones: the type's archived_handles names the other five (client-web#10932)
+	var categories []uuid.UUID // the active ones: the other five carry core.archived (client-web#10932)
 	handles := map[string]uuid.UUID{}
 	for rows.Next() {
 		var id uuid.UUID
@@ -155,6 +155,36 @@ func TestForumTreeOverHTTP(t *testing.T) {
 		require.NotNil(t, url, want)
 		require.Equal(t, want, *url, "the boot reader's url")
 	}
+}
+
+// A category's archived state is its own core.archived value: the forum leaves out a category given true and lists one
+// whose value is false or absent, through the forum page reader and the general reader alike, each in one page.
+func TestForumArchivedIsPerCategory(t *testing.T) {
+	t.Parallel()
+	f := newProfileFixture(t)
+	ctx := t.Context()
+	var forum, help, newsletter uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT f.id,h.id,n.id FROM entity f,entity h,entity n WHERE f.entity_type='forum'
+ AND h.entity_type='forum_category' AND h.handle='help' AND n.entity_type='forum_category' AND n.handle='newsletter'`).Scan(&forum, &help, &newsletter))
+	_, err := f.pool.Exec(ctx, `INSERT INTO entity_attribute(entity_id,attribute_type_id,value,updated_by)
+ SELECT $1,a.id,'true',$2 FROM attribute_type a WHERE a.namespace='core' AND a.name='archived'`, help, f.subject)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(ctx, `UPDATE entity_attribute v SET value='false',updated_at=now() FROM attribute_type a
+ WHERE v.entity_id=$1 AND v.attribute_type_id=a.id AND a.namespace='core' AND a.name='archived'`, newsletter)
+	require.NoError(t, err)
+	const query = `query($id:UUID!){node(id:$id){... on Forum{categories{handle archived}} %s}}`
+	for _, general := range []string{"", "... on Post { about { tagline } }"} {
+		reads := f.trace.forumReads.Load()
+		answer, _ := f.ask(t, &f.subject, fmt.Sprintf(query, general), map[string]any{"id": forum})
+		require.Empty(t, answer.Errors)
+		require.Equal(t, general == "", f.trace.forumReads.Load() > reads, "the forum page reader serves the narrow read only")
+		require.JSONEq(t, `{"node":{"categories":[{"handle":"releases","archived":false},{"handle":"newsletter","archived":false},
+ {"handle":"tips-and-tricks","archived":false}]}}`, string(answer.Data), general)
+		require.Equal(t, 2, answer.Extensions.SQL, "SET and one page")
+	}
+	direct, _ := f.ask(t, &f.subject, `query($id:UUID!){node(id:$id){... on ForumCategory{handle archived}}}`, map[string]any{"id": help})
+	require.Empty(t, direct.Errors)
+	require.JSONEq(t, `{"node":{"handle":"help","archived":true}}`, string(direct.Data))
 }
 
 // A category's posts are complete past the public page size: the forum lists are unpaginated.

@@ -1,0 +1,6 @@
+), archived_of AS MATERIALIZED (
+ -- the faces whose core.archived value is true, read once by the keys of the faces of the types that declare it
+ SELECT v.entity_id AS id FROM attribute_type t
+ CROSS JOIN LATERAL (SELECT v.entity_id FROM entity_attribute v WHERE v.attribute_type_id=t.id AND v.value='true'
+  AND v.entity_id=ANY(ARRAY(SELECT h.id FROM faces h WHERE h.entity_type=ANY(t.allowed_entity_types))) OFFSET 0) v
+ WHERE t.namespace='core' AND t.name='archived'
