@@ -360,7 +360,6 @@ func TestSlidingKeepsTheAdmissionForTheDurationOfThePoll(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/_matrix/client"+slidingSyncPath+query, strings.NewReader(body))
 		r.Header.Set("X-Alkemio-Client", "web")
-		r.Header.Set("X-Alkemio-Client-Instance", room.String())
 		router.ServeHTTP(w, r)
 		require.Equal(t, status, w.Code, w.Body.String())
 		var response slidingTestReply
