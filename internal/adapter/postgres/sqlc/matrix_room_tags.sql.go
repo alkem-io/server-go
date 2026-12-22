@@ -76,33 +76,33 @@ func (q *Queries) MatrixRoomTagsForPairs(ctx context.Context, arg MatrixRoomTags
 	return items, nil
 }
 
-const ReadNativeRoomTags = `-- name: ReadNativeRoomTags :many
+const ReadNativeRoomAccountData = `-- name: ReadNativeRoomAccountData :many
 SELECT r.id::uuid AS room_id, tags.value
 FROM unnest($1::uuid[]) r(id)
 JOIN entity_actor_attribute tags ON tags.entity_id=bound_actor() AND tags.actor_id=bound_actor()
   AND tags.attribute_type_id=$2::uuid AND tags.state_key=r.id::text
 `
 
-type ReadNativeRoomTagsParams struct {
+type ReadNativeRoomAccountDataParams struct {
 	Rooms []uuid.UUID
 	Kind  uuid.UUID
 }
 
-type ReadNativeRoomTagsRow struct {
+type ReadNativeRoomAccountDataRow struct {
 	RoomID uuid.UUID
 	Value  []byte
 }
 
 // The caller supplies rooms admitted in the same read snapshot.
-func (q *Queries) ReadNativeRoomTags(ctx context.Context, arg ReadNativeRoomTagsParams) ([]ReadNativeRoomTagsRow, error) {
-	rows, err := q.db.Query(ctx, ReadNativeRoomTags, arg.Rooms, arg.Kind)
+func (q *Queries) ReadNativeRoomAccountData(ctx context.Context, arg ReadNativeRoomAccountDataParams) ([]ReadNativeRoomAccountDataRow, error) {
+	rows, err := q.db.Query(ctx, ReadNativeRoomAccountData, arg.Rooms, arg.Kind)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ReadNativeRoomTagsRow
+	var items []ReadNativeRoomAccountDataRow
 	for rows.Next() {
-		var i ReadNativeRoomTagsRow
+		var i ReadNativeRoomAccountDataRow
 		if err := rows.Scan(&i.RoomID, &i.Value); err != nil {
 			return nil, err
 		}

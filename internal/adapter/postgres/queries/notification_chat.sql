@@ -1,14 +1,22 @@
 -- name: NotificationChatSource :one
 SELECT r.kind::text AS room_kind, parent.id AS parent_id, parent.entity_type::text AS parent_type,
        author.id AS author_id, author.entity_type::text AS author_type,
-       COALESCE(m.payload->>'body','')::text AS body, reply.sender_id AS reply_author,
-       COALESCE(m.payload->>'text_type'='notice',false)::boolean AS notice
+       COALESCE(edit.body,m.payload->>'body','')::text AS body, reply.sender_id AS reply_author,
+       COALESCE(m.payload->>'text_type'='notice',false)::boolean AS notice,
+       COALESCE(room_profile.display_name,'')::text AS room_name
 FROM message m JOIN room r ON r.id=m.scope_id
+LEFT JOIN profile room_profile ON room_profile.entity_id=r.id
 JOIN entity room_entity ON room_entity.id=r.id
 JOIN entity parent ON parent.id=room_entity.parent_id
 JOIN entity author ON author.id=m.sender_id
 LEFT JOIN message reply ON reply.id=sqlc.narg(reply_to)::uuid AND reply.scope_id=r.id
                          AND NOT message_redacted(reply.id)
+LEFT JOIN LATERAL (
+    SELECT e.payload->>'body' AS body FROM message e
+    WHERE e.relation_id=m.id AND e.scope_id=m.scope_id AND e.relation_kind='replace'
+      AND e.owner_actor_id IS NULL AND e.payload ? 'body' AND NOT message_redacted(e.id)
+    ORDER BY e.origin_server_ts DESC LIMIT 1
+) edit ON true
 WHERE m.id=sqlc.arg(message_id)::uuid AND r.id=sqlc.arg(room_id)::uuid
   AND NOT message_redacted(m.id) AND public.actor_active(author.id);
 
@@ -20,7 +28,7 @@ WITH target AS MATERIALIZED (
         destination=NULL,payload=NULL,updated_at=now()
     FROM outbox o,attribute_type purpose
     WHERE d.outbox_id=o.id AND purpose.kind='notification' AND purpose.name=d.purpose
-      AND o.kind=sqlc.arg(source_kind)::text AND o.payload->>'message_id'=sqlc.arg(message_id)::uuid::text
+      AND o.kind=ANY(sqlc.arg(source_kinds)::text[]) AND o.payload->>'message_id'=sqlc.arg(message_id)::uuid::text
       AND d.state IN ('sending','sent_unknown')
       AND purpose.options#>>ARRAY['debounce',d.channel,'mode'] IS DISTINCT FROM 'digest'
 ), removed AS (

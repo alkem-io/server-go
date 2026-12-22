@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/antst/go-yjs/backend"
@@ -13,6 +14,7 @@ import (
 	persistinprocess "github.com/alkem-io/server-go/cmd/collaboration/internal/adapter/outbound/persistence/inprocess"
 
 	ycrdt "github.com/antst/go-yjs/crdt"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
@@ -254,4 +256,151 @@ func TestManagerCloseWaitsForFinalSnapshotDrain(t *testing.T) {
 	if _, err := deps.meta.Load(context.Background(), id); err != nil {
 		t.Fatalf("metadata index not saved after shutdown drain: %v", err)
 	}
+}
+
+// TestARoomLeavesTheRegistryBeforeItsDoneChannelCloses pins the release order. A
+// caller woken by done acquires again at once; if the room were still registered
+// then, it would be handed the same dead room.
+func TestARoomLeavesTheRegistryBeforeItsDoneChannelCloses(t *testing.T) {
+	m, deps := testManager(t, RoomConfig{SendBuffer: 16, SaveDebounce: time.Hour, IdleTimeout: time.Hour})
+	room := wedgeRoom(t, m, deps, "doc-release-order")
+	remove, released := room.onReleased, false
+	room.onReleased = func() {
+		released = true
+		select {
+		case <-room.done:
+			t.Error("done closed while the room was still registered")
+		default:
+		}
+		remove()
+	}
+
+	releaseRoom(room)()
+
+	if !released || m.RoomCount() != 0 {
+		t.Fatalf("released = %v with %d rooms registered, want the room gone", released, m.RoomCount())
+	}
+	<-room.done
+}
+
+// drainingWhiteboard idles a real room out and holds its teardown inside the
+// final contribution emit: the room refuses commands but is still registered,
+// until release is called. It must run in a synctest bubble, whose clock reaches
+// the idle timeout by itself. The board it saved holds one element, "saved".
+func drainingWhiteboard(t *testing.T) (m *Manager, id uuid.UUID, release func()) {
+	t.Helper()
+	deps := newTestDeps()
+	emit := newBlockingContributor()
+	deps.Contributor = emit
+	// The window is longer than the idle timeout, so the only emit is teardown's.
+	m = NewManager(context.Background(), deps.Deps, RoomConfig{
+		SendBuffer: 16, SaveDebounce: time.Hour, IdleTimeout: time.Minute, ContributionWindow: time.Hour,
+	}, nil, zap.NewNop())
+	release = sync.OnceFunc(func() { close(emit.release) })
+	t.Cleanup(func() { release(); m.Close() })
+
+	id = uuid.New()
+	c := newFakeClientWithIdentity(t, uuid.NewString())
+	c.join(m, model.DocumentID(id.String()), model.ContentTypeWhiteboard)
+	c.observeUpdates()
+	c.addElement("saved", map[string]any{"index": "a0", "type": "rectangle"})
+	c.session.Leave()
+	<-emit.started
+	if m.RoomCount() != 1 {
+		t.Fatalf("precondition: %d rooms, want the draining room still registered", m.RoomCount())
+	}
+	return m, id, release
+}
+
+// TestJoinWaitsForADrainingRoom covers a join that arrives after teardown began
+// but before the room left the registry. It must wait for the room to finish, and
+// each way that wait can end has its own answer.
+func TestJoinWaitsForADrainingRoom(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// end acts while the join waits; the room is still held in teardown.
+		end func(m *Manager, id model.DocumentID, cancelJoin func())
+		// answersFirst is set when the join must return without the room finishing.
+		answersFirst bool
+		want         error
+	}{
+		{name: "the room finishes", want: nil},
+		{
+			name:         "the caller gives up",
+			end:          func(_ *Manager, _ model.DocumentID, cancelJoin func()) { cancelJoin() },
+			answersFirst: true,
+			want:         context.Canceled,
+		},
+		{
+			name: "the manager shuts down",
+			end:  func(m *Manager, _ model.DocumentID, _ func()) { go m.Close() },
+			want: ErrShuttingDown,
+		},
+		{
+			name: "the owner deletes the document",
+			end: func(m *Manager, id model.DocumentID, _ func()) {
+				if err := m.CloseDeleted(context.Background(), id); err != nil {
+					t.Errorf("CloseDeleted: %v", err)
+				}
+			},
+			want: errRoomUnavailable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m, board, release := drainingWhiteboard(t)
+				id := model.DocumentID(board.String())
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				joined := make(chan error, 1)
+				c := newFakeClient(t)
+				go func() {
+					_, _, err := m.Join(ctx, JoinRequest{ID: id, Content: model.ContentTypeWhiteboard, Identity: c.identity, Conn: c})
+					joined <- err
+				}()
+
+				synctest.Wait()
+				if len(joined) != 0 {
+					t.Fatalf("Join returned %v while the room was still draining, want it to wait", <-joined)
+				}
+				if tc.end != nil {
+					tc.end(m, id, cancel)
+					synctest.Wait()
+				}
+				if answered := len(joined) == 1; answered != tc.answersFirst {
+					t.Fatalf("Join answered before the room finished = %v, want %v", answered, tc.answersFirst)
+				}
+				release()
+				if err := <-joined; !errors.Is(err, tc.want) {
+					t.Fatalf("Join = %v, want %v", err, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// TestWhiteboardReadWaitsForADrainingRoom is the same window for the requests that
+// open a board without a socket: they share acquire, and used to answer "busy".
+func TestWhiteboardReadWaitsForADrainingRoom(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, id, release := drainingWhiteboard(t)
+		type answer struct {
+			scene   WhiteboardScene
+			outcome string
+		}
+		read := make(chan answer, 1)
+		go func() {
+			scene, outcome := m.ReadWhiteboardScene(context.Background(), id)
+			read <- answer{scene, outcome}
+		}()
+
+		synctest.Wait()
+		if len(read) != 0 {
+			t.Fatalf("the read answered %q while the room was still draining, want it to wait", (<-read).outcome)
+		}
+		release()
+		if got := <-read; got.outcome != "" || len(got.scene.Elements) != 1 {
+			t.Fatalf("read = outcome %q with %d elements, want the one saved element", got.outcome, len(got.scene.Elements))
+		}
+	})
 }

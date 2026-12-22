@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -153,17 +152,150 @@ func TestMatrixClassicUnreadUsesCurrentRoomAndThreadReceipts(t *testing.T) {
 	fromSaved := request(viewer, http.MethodGet, filterPath+"/"+url.PathEscape(filterID["filter_id"]), "", http.StatusOK)
 	require.Contains(t, fromSaved.Body.String(), `"unread_thread_notifications":true`)
 	require.Equal(t, threaded, pull(filterID["filter_id"]))
-	t.Run("sliding main count", func(t *testing.T) {
-		rooms := []app.ConversationSyncRoom{{ID: room}}
-		require.NoError(t, store.WithReadTransaction(conversationCreateActor(ctx, viewer), func(ctx context.Context, bound *BoundStore) error {
-			return readConversationUnread(ctx, bound, rooms, false, false)
-		}))
-		require.Equal(t, &threaded.Total, rooms[0].Unread)
-		require.Empty(t, rooms[0].UnreadThreads)
-	})
+	// Sliding sync counts thread replies as classic sync does, so both give the room one number.
+	sliding := func() app.ConversationUnread {
+		t.Helper()
+		page, err := store.WithNativeRoster(ReadNativeRosterHolders).ReadConversationSync(conversationCreateActor(ctx, viewer),
+			app.ConversationSyncRead{SelectRooms: func([]app.ConversationSyncRoom) map[uuid.UUID]app.ConversationSyncWindow {
+				return map[uuid.UUID]app.ConversationSyncWindow{room: {}}
+			}})
+		require.NoError(t, err)
+		require.Len(t, page.Rooms, 1)
+		require.Empty(t, page.Rooms[0].UnreadThreads)
+		return *page.Rooms[0].Unread
+	}
+	require.Equal(t, app.ConversationUnread{Notifications: 4, Highlights: 2}, sliding())
+	// An unthreaded receipt at the latest thread reply covers every lane, in both syncs.
+	mark(viewer, "m.read", latest, "{}")
+	require.Equal(t, unreadRoom{}, pull(""))
+	cleared := pull(threadFilter)
+	require.Zero(t, cleared.Total)
+	require.Empty(t, cleared.Threads)
+	require.Zero(t, sliding())
 	for _, bad := range []string{`"true"`, `null`} {
 		filter := `{"room":{"timeline":{"unread_thread_notifications":` + bad + `}}}`
 		out := request(viewer, http.MethodGet, "/sync?filter="+url.QueryEscape(filter), "", http.StatusBadRequest)
 		require.Contains(t, out.Body.String(), "M_BAD_JSON")
 	}
+}
+
+// A muted room counts nothing in either sync, as a Matrix server counts a room under a dont_notify override rule, whether
+// the mute is the room tag or the standard room override push rule that maps to it.
+func TestMatrixMutedRoomCountsNothingInEitherSync(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := testkit.RegistryDatabase(t)
+	store := registeredStore(t, pgscope.New(pool)).WithNativeRoster(ReadNativeRosterHolders)
+	sender, viewer, _ := creationTestActors(t, pool)
+	conversations := app.ConversationService{Rooms: store}
+	room, err := conversations.CreateConversation(conversationCreateActor(ctx, sender), app.CreateConversationInput{Invitees: []uuid.UUID{viewer}})
+	require.NoError(t, err)
+	mention := func(at int64) {
+		t.Helper()
+		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,payload)
+ SELECT $1,$2,id,$3,jsonb_build_object('body','hello','refs',jsonb_build_object('actors','[]'::jsonb,'subjects','[]'::jsonb),
+  'mentions',jsonb_build_object('actors',ARRAY[$4::uuid]))
+ FROM attribute_type WHERE namespace='native' AND kind='message' AND name='text' RETURNING id`, room, at, sender, viewer).Scan(new(uuid.UUID)))
+	}
+	mention(1)
+	var system uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='service_actor' LIMIT 1`).Scan(&system))
+	ids := matrixclient.MatrixIDs{Server: "muted.test", System: system}
+	tokens, err := matrixclient.NewSyncTokens(make([]byte, 32))
+	require.NoError(t, err)
+	routes := &matrixclient.SyncRoutes{Envelopes: matrixclient.Envelopes{IDs: ids}, Tokens: tokens,
+		Logger: zap.NewNop(), MaxRequestBytes: 65536, RoomTags: store, Preferences: store, Deliveries: store}
+	router := chi.NewRouter()
+	router.Route("/_matrix/client", func(r chi.Router) {
+		routes.ConversationStrictRoutes(store, nil)(r)
+		routes.Sliding(r, store, nil, nil)
+	})
+	request := func(method, path, body string) []byte {
+		t.Helper()
+		actorCtx := conversationCreateActor(ctx, viewer)
+		identity, _ := app.MessageIdentityFrom(actorCtx)
+		identity.DeviceID = "muted-fixture"
+		actorCtx = app.WithMessageIdentity(actorCtx, identity)
+		actorCtx = matrixclient.WithSession(actorCtx, matrixclient.Session{ActorID: viewer, DeviceID: identity.DeviceID, Authority: identity.Authority})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequestWithContext(actorCtx, method, "/_matrix/client"+path, strings.NewReader(body)))
+		require.Equal(t, http.StatusOK, w.Code, "%s: %s", path, w.Body)
+		return w.Body.Bytes()
+	}
+	roomID := ids.Room(room)
+	counts := func() (classic, sliding app.ConversationUnread) {
+		t.Helper()
+		var full struct {
+			Rooms struct {
+				Join map[string]struct {
+					Unread app.ConversationUnread `json:"unread_notifications"`
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(request(http.MethodGet, "/v3/sync", ""), &full))
+		require.Contains(t, full.Rooms.Join, roomID)
+		var window struct {
+			Rooms map[string]app.ConversationUnread
+		}
+		body := fmt.Sprintf(`{"conn_id":"muted","room_subscriptions":{%q:{}}}`, roomID)
+		require.NoError(t, json.Unmarshal(request(http.MethodPost, "/unstable/org.matrix.simplified_msc3575/sync", body), &window))
+		require.Contains(t, window.Rooms, roomID)
+		return full.Rooms.Join[roomID].Unread, window.Rooms[roomID]
+	}
+	both := func(want app.ConversationUnread, what string) {
+		t.Helper()
+		classic, sliding := counts()
+		require.Equal(t, want, classic, "classic: "+what)
+		require.Equal(t, want, sliding, "sliding: "+what)
+	}
+	unmuted := app.ConversationUnread{Notifications: 1, Highlights: 1}
+	both(unmuted, "an unmuted room counts its mention")
+
+	tag := "/v3/user/" + url.PathEscape(ids.User(viewer)) + "/rooms/" + url.PathEscape(roomID) + "/tags/" + app.MatrixMutedTag
+	request(http.MethodPut, tag, "{}")
+	both(app.ConversationUnread{}, "the mute tag zeroes both counts")
+	request(http.MethodDelete, tag, "")
+	both(unmuted, "unmuting restores the counts")
+
+	// Syncs already holding the room hear of a mute set through the room override push rule. Classic sends the room's
+	// zero at once. Sliding sends the mute at once as the room's tags; the room's zero comes with its next update, as
+	// a sliding connection keeps no counts to compare.
+	var position struct {
+		NextBatch string `json:"next_batch"`
+	}
+	require.NoError(t, json.Unmarshal(request(http.MethodGet, "/v3/sync", ""), &position))
+	const slidingPath = "/unstable/org.matrix.simplified_msc3575/sync"
+	live := fmt.Sprintf(`{"conn_id":"muted-live","room_subscriptions":{%q:{"timeline_limit":1}},"extensions":{"account_data":{"enabled":true}}}`, roomID)
+	var connection struct {
+		Pos string `json:"pos"`
+	}
+	require.NoError(t, json.Unmarshal(request(http.MethodPost, slidingPath, live), &connection))
+	rule := "/v3/pushrules/global/override/" + url.PathEscape(roomID)
+	request(http.MethodPut, rule, fmt.Sprintf(`{"actions":["dont_notify"],"conditions":[{"kind":"event_match","key":"room_id","pattern":%q}]}`, roomID))
+	var next struct {
+		Rooms struct {
+			Join map[string]struct {
+				Unread *app.ConversationUnread `json:"unread_notifications"`
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(request(http.MethodGet, "/v3/sync?since="+url.QueryEscape(position.NextBatch), ""), &next))
+	require.Contains(t, next.Rooms.Join, roomID)
+	require.Equal(t, &app.ConversationUnread{}, next.Rooms.Join[roomID].Unread, "an incremental classic sync sends the zero")
+	var window struct {
+		Pos        string `json:"pos"`
+		Rooms      map[string]*app.ConversationUnread
+		Extensions struct {
+			AccountData struct{ Rooms map[string][]json.RawMessage } `json:"account_data"`
+		}
+	}
+	require.NoError(t, json.Unmarshal(request(http.MethodPost, slidingPath+"?pos="+url.QueryEscape(connection.Pos), live), &window))
+	require.Len(t, window.Extensions.AccountData.Rooms[roomID], 1)
+	require.Contains(t, string(window.Extensions.AccountData.Rooms[roomID][0]), app.MatrixMutedTag, "sliding sends the mute at once")
+	mention(2)
+	require.NoError(t, json.Unmarshal(request(http.MethodPost, slidingPath+"?pos="+url.QueryEscape(window.Pos), live), &window))
+	require.Equal(t, &app.ConversationUnread{}, window.Rooms[roomID], "the room's next sliding update counts nothing")
+	both(app.ConversationUnread{}, "the room override push rule zeroes both counts")
+	request(http.MethodDelete, rule, "")
+	both(app.ConversationUnread{Notifications: 2, Highlights: 2}, "deleting the rule restores the counts")
 }

@@ -15,7 +15,7 @@ import (
 // ActorRepository writes actor profiles, labels and link cleanup in one transaction per intent.
 type ActorRepository interface {
 	UpdateActor(ctx context.Context, in UpdateActorInput) error
-	HandleRenameRequires(ctx context.Context, id uuid.UUID, handle string) (required []string, changing bool, err error)
+	HandleRenameRequires(ctx context.Context, id uuid.UUID, handle string) (required []string, changingSubspace, changing bool, err error)
 	SetLabels(ctx context.Context, in SetLabelsInput) error
 	LinkOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	DeleteLink(ctx context.Context, id, owner uuid.UUID) error
@@ -104,13 +104,14 @@ type ActorService struct {
 // (legacy user.resolver.mutations.ts:41-95).
 func (s *ActorService) UpdateActor(ctx context.Context, in UpdateActorInput) error {
 	var renames []string
+	var changingSubspace bool
 	if in.Handle != nil { // before the marker is taken: the stored handle is no change, so the marker may still be alone
-		required, changing, err := s.Repo.HandleRenameRequires(ctx, in.ID, *in.Handle)
+		required, subspace, changing, err := s.Repo.HandleRenameRequires(ctx, in.ID, *in.Handle)
 		if err != nil {
 			return err
 		}
 		if changing {
-			renames = required
+			renames, changingSubspace = required, subspace
 		} else {
 			in.Handle = nil // the stored handle is no rename and is not written, so a rename committed meanwhile stands
 		}
@@ -152,6 +153,9 @@ func (s *ActorService) UpdateActor(ctx context.Context, in UpdateActorInput) err
 	}
 	if err != nil { // a marker change refused with the rest of its update is a refused marker change too
 		return s.Settings.refusedServiceProfile(ctx, in.ID, marker, rule, err)
+	}
+	if err := checkSubspaceHandle(in.Handle, changingSubspace); err != nil {
+		return err
 	}
 	in.Facets, in.Author = admitted, ActorFrom(ctx).Effective
 	if marker != nil {

@@ -110,7 +110,8 @@ const NativeRosterRooms = `-- name: NativeRosterRooms :many
 WITH rooms AS MATERIALIZED (
   SELECT e.id, r.id IS NOT NULL AS has_timeline,
     (e.entity_type=ANY($2::public.authz_entity_type[])) IS TRUE AS is_space,
-    COALESCE(parent.entity_type='messaging' AND r.kind IN ('direct','group'),false) AS is_conversation
+    COALESCE(parent.entity_type='messaging' AND r.kind IN ('direct','group'),false) AS is_conversation,
+    (r.kind='direct') IS TRUE AS is_direct
   FROM unnest($3::uuid[]) requested(id)
   CROSS JOIN LATERAL (SELECT id,parent_id,entity_type FROM entity WHERE id=requested.id OFFSET 0) e
   CROSS JOIN LATERAL (SELECT entity_type FROM entity WHERE id=e.parent_id OFFSET 0) parent
@@ -135,7 +136,7 @@ WITH rooms AS MATERIALIZED (
   FROM (SELECT ARRAY(SELECT r.id FROM rooms r) AS ids WHERE $5::boolean) d
   CROSS JOIN LATERAL public.authz_public_read(d.ids) answer(target,allowed)
 )
-SELECT r.id,r.has_timeline::boolean,r.is_space::boolean,r.is_conversation::boolean,
+SELECT r.id,r.has_timeline::boolean,r.is_space::boolean,r.is_conversation::boolean,r.is_direct::boolean,
   (CASE WHEN $1::boolean THEN ARRAY['READ']::text[] ELSE ARRAY[]::text[] END
    || COALESCE(g.privileges,ARRAY[]::text[]))::text[] AS privileges,
   COALESCE(p.allowed,false)::boolean AS world_readable
@@ -155,6 +156,7 @@ type NativeRosterRoomsRow struct {
 	RHasTimeline    bool
 	RIsSpace        bool
 	RIsConversation bool
+	RIsDirect       bool
 	Privileges      []string
 	WorldReadable   bool
 }
@@ -181,6 +183,7 @@ func (q *Queries) NativeRosterRooms(ctx context.Context, arg NativeRosterRoomsPa
 			&i.RHasTimeline,
 			&i.RIsSpace,
 			&i.RIsConversation,
+			&i.RIsDirect,
 			&i.Privileges,
 			&i.WorldReadable,
 		); err != nil {

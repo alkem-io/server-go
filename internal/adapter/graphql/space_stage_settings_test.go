@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/app"
 )
 
@@ -219,6 +222,48 @@ func TestSubspacePhaseSidebarsOverHTTP(t *testing.T) {
 	result := f.do(t, f.subAdmin, deleteFirst, map[string]any{"id": later})
 	require.Empty(t, result.Errors)
 	require.JSONEq(t, `{"stages":[{"id":"`+first.String()+`","settings":{"sidebar":["community","about"],"visible":true}}]}`, string(result.Data["deleteStage"]))
+}
+
+// A subtree page looks the platform up as often for four spaces as for one, whether or not it selects settings, and
+// serves a subspace's first-phase sidebar only where it does.
+func TestSubtreePagePlatformLookupsDoNotGrowWithItsSpaces(t *testing.T) {
+	t.Parallel()
+	f := newSpaceWritesFixture(t)
+	first, _ := sidebarPhases(t, f, f.first)
+	_, err := f.pool.Exec(t.Context(), `UPDATE choice SET settings=settings||'{"sidebar":["intent","about"]}' WHERE id=$1`, first)
+	require.NoError(t, err)
+	actor := app.WithActor(t.Context(), app.ActorContext{Requester: f.admin, Effective: f.admin})
+	require.NoError(t, pgscope.New(f.pool).Read(actor, time.Minute, pgx.TxOptions{}, func(ctx context.Context, view *pgscope.View) error {
+		_, err := view.Exec(ctx, `SET LOCAL track_functions='all'`)
+		require.NoError(t, err)
+		calls := func() (n int64) {
+			require.NoError(t, view.QueryRow(ctx, `SELECT COALESCE(sum(calls),0)::bigint FROM pg_stat_xact_user_functions WHERE funcname='platform_id'`).Scan(&n))
+			return n
+		}
+		read := func(depth int32, spaces int, fields []string) (*app.SubtreeListing, int64) {
+			before := calls()
+			page, err := f.store.BindView(view).ReadSubtreePage(ctx, app.SubtreeQuery{Root: f.space, IncludeRoot: true, RequireRoot: true,
+				MaxDepth: depth, Types: []string{"space"}, Selection: app.SpaceSelection{Fields: fields}}, nil, nil, 10)
+			require.NoError(t, err)
+			require.Len(t, page.Rows, spaces)
+			return page, calls() - before
+		}
+		read(0, 1, []string{}) // planning may look the platform up once
+		for _, fields := range [][]string{{}, {"settings"}} {
+			_, one := read(0, 1, fields)
+			page, four := read(1, 4, fields)
+			require.Equal(t, one, four, "platform lookups selecting %v", fields)
+			settings := page.Headers[f.first].Details.Settings
+			if len(fields) == 0 {
+				require.Empty(t, settings)
+				continue
+			}
+			sidebar, err := json.Marshal(settings["subspace_sidebar"])
+			require.NoError(t, err)
+			require.JSONEq(t, `["intent","about"]`, string(sidebar))
+		}
+		return nil
+	}))
 }
 
 func TestRootTemplatePhaseSidebarsFollowThePhaseOverHTTP(t *testing.T) {

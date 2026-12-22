@@ -19,3 +19,4 @@ response_readers	string	post (form)
 promote	boolean	space; innovation_pack; virtual_contributor	
 contact	string	user; organization; virtual_contributor	
 email_contact	boolean	user	
+archived	boolean	forum_category	

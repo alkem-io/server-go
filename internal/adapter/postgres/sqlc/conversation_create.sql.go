@@ -87,9 +87,10 @@ WITH granted AS (
          $3::uuid
   FROM unnest(ARRAY[bound_actor()] || $4::uuid[]) AS actor
   ON CONFLICT (actor_id, role, resource_id) DO NOTHING
-  RETURNING actor_id, actor_type
+  RETURNING actor_id
 ), notified AS MATERIALIZED (
-  SELECT pg_notify($5::text, CASE actor_type WHEN 'user' THEN actor_id::text ELSE '' END) FROM granted
+  -- A conversation joins a sync only through the reader's own credential, so each participant's own syncs wake.
+  SELECT pg_notify($5::text, actor_id::text) FROM granted
 )
 SELECT (SELECT count(*) FROM granted)::bigint AS granted FROM (SELECT count(*) FROM notified) wake
 `

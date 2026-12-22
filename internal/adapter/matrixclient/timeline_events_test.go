@@ -45,6 +45,13 @@ func TestTimelineEventsRenderRelationsAndRedaction(t *testing.T) {
 	assert.Equal(t, map[string]any{}, ev["content"], "a redacted record keeps only its type")
 	assert.Contains(t, ev["unsigned"], "redacted_because")
 
+	edit.Redacted, edit.Payload = true, nil
+	ev, err = r.record(room, edit)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"m.relates_to": map[string]any{"rel_type": "m.replace", "event_id": tgt}}, ev["content"],
+		"a redacted edit keeps what it edited and nothing it said")
+	assert.Contains(t, ev["unsigned"], "redacted_because")
+
 	leave := rec("member", `{"membership":"leave","refs":{"actors":[],"subjects":[]}}`)
 	_, err = r.record(room, leave)
 	require.ErrorContains(t, err, "member event has no target")

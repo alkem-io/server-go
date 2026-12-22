@@ -238,8 +238,9 @@ func TestCreateSpaceTopLevelOverHTTP(t *testing.T) {
 		require.Equal(t, []string{"lead", "member"}, f.roles(t, f.org, node.ID), "the hosting organisation, as legacy")
 		require.Equal(t, 1, f.count(t, `SELECT count(*) FROM plan_assignment WHERE target_entity_id=$1 AND plan_id=$2`, node.ID, f.freePlan))
 	})
-	t.Run("the same handle conflicts", func(t *testing.T) {
-		f.refused(t, f.admin, map[string]any{"account": account, "handle": handle, "blueprint": blueprint("Again", nil)}, "CONFLICT")
+	t.Run("a taken handle is refused under its own code", func(t *testing.T) {
+		taken := f.refused(t, f.admin, map[string]any{"account": account, "handle": handle, "blueprint": blueprint("Again", nil)}, "HANDLE_TAKEN")
+		require.Equal(t, "handle is taken", taken.Errors[0].Message)
 	})
 	t.Run("free exhausted, the omitted plan takes plus; an explicit exhausted free never switches", func(t *testing.T) {
 		f.refused(t, f.admin, map[string]any{"account": account, "plan": f.freePlan.String(), "blueprint": blueprint("Free again", nil)}, "ENTITLEMENT")
@@ -313,6 +314,9 @@ func TestCreateSubspaceHandleLengthOverHTTP(t *testing.T) {
 		require.Empty(t, created.Errors)
 		require.Equal(t, handle, created.Data.CreateSpace.Node.Handle)
 	}
+	// in["handle"] is now a sibling's handle
+	taken := f.refused(t, f.member, in, "HANDLE_TAKEN")
+	require.Equal(t, "handle is taken", taken.Errors[0].Message)
 }
 
 func TestCreateSubspaceUsesDefaultSidebarWhenTemplateOmitsIt(t *testing.T) {

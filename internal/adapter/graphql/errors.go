@@ -125,6 +125,10 @@ func presentTypedError(err error, gqlErr *gqlerror.Error, code string) string {
 		gqlErr.Message, gqlErr.Extensions["code"] = app.ErrDuplicatePollOption.Error(), "DUPLICATE_POLL_OPTION"
 		return "DUPLICATE_POLL_OPTION"
 	}
+	if errors.Is(err, app.ErrSpaceHandleTaken) {
+		gqlErr.Message, gqlErr.Extensions["code"] = "handle is taken", "HANDLE_TAKEN"
+		return "HANDLE_TAKEN"
+	}
 	if errors.Is(err, app.ErrOfficeDocumentsNotAllowed) {
 		gqlErr.Message, gqlErr.Extensions["code"] = app.ErrOfficeDocumentsNotAllowed.Error(), "OFFICE_DOCUMENTS_NOT_ALLOWED"
 		return "OFFICE_DOCUMENTS_NOT_ALLOWED"

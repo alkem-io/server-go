@@ -104,7 +104,6 @@ func TestMatrixDeviceReadsRefuseNonStockSessions(t *testing.T) {
 				}
 				if tc.web {
 					req.Header.Set("X-Alkemio-Client", "web")
-					req.Header.Set("X-Alkemio-Client-Instance", uuid.NewString())
 				}
 				got := httptest.NewRecorder()
 				router.ServeHTTP(got, req)

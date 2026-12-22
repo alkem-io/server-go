@@ -87,6 +87,9 @@ func (room RoomMembership) ProjectedPowerLevels(actorID uuid.UUID) RoomPowerLeve
 	if room.IsSpace {
 		powers.EventsDefault = 100
 	}
+	if room.IsDirect {
+		powers.Redact = 101 // above every level: each party removes only what it sent
+	}
 	if actorID == entity.AnonymousActorID {
 		return powers
 	}

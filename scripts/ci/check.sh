@@ -95,26 +95,51 @@ PY
         ;;
     elasticsearch)
         log=/tmp/elasticsearch-start.log
-        if [[ $2 == start ]]; then
-            # nohup and the redirect let the step end while the image is still being pulled.
-            nohup bash .github/ci/sidecar.sh elasticsearch --memory 2g \
-                --tmpfs /usr/share/elasticsearch/data:rw,size=512m,uid=1000,gid=0,mode=0770 \
-                -e discovery.type=single-node -e xpack.security.enabled=false -e node.store.allow_mmap=false \
-                -e cluster.routing.allocation.disk.threshold_enabled=false -e 'ES_JAVA_OPTS=-Xms512m -Xmx512m' \
-                docker.elastic.co/elasticsearch/elasticsearch:9.5.7@sha256:8aa3b18f6a26880f4c2fa1ffb37a48213e201b0b6a1a47412c66b1f5d533de91 \
-                > "$log" 2>&1 &
-            exit
-        fi
-        for _ in $(seq 1 90); do
-            if python3 -c 'import urllib.request; urllib.request.urlopen("http://elasticsearch:9200/_cluster/health?wait_for_status=yellow&timeout=1s", timeout=4)' 2>/dev/null; then
-                echo 'elasticsearch: ready'
-                exit
-            fi
-            sleep 2
-        done
-        cat "$log" >&2 || true
-        echo 'elasticsearch: not ready after three minutes' >&2
-        exit 1
+        failed=/tmp/elasticsearch-start.failed
+        case $2 in
+            start)
+                rm -f "$failed"
+                # nohup and the redirect let the step end while the image is still being pulled.
+                nohup bash "$0" elasticsearch run > "$log" 2>&1 &
+                ;;
+            run)
+                # `wait` reads this marker, so it stops when the start fails instead of polling to its limit.
+                trap '[[ $? == 0 ]] || touch "$failed"' EXIT
+                image=docker.elastic.co/elasticsearch/elasticsearch:9.5.7@sha256:8aa3b18f6a26880f4c2fa1ffb37a48213e201b0b6a1a47412c66b1f5d533de91
+                # A pull takes about 22 s. The registry can drop or stall a download, so each try has a limit.
+                for try in 1 2 3; do
+                    if timeout 120 docker pull --quiet "$image"; then break; fi
+                    echo "elasticsearch: pull $try of 3 failed"
+                    if ((try == 3)); then exit 1; fi
+                    sleep 5
+                done
+                bash .github/ci/sidecar.sh elasticsearch --memory 2g \
+                    --tmpfs /usr/share/elasticsearch/data:rw,size=512m,uid=1000,gid=0,mode=0770 \
+                    -e discovery.type=single-node -e xpack.security.enabled=false -e node.store.allow_mmap=false \
+                    -e cluster.routing.allocation.disk.threshold_enabled=false -e 'ES_JAVA_OPTS=-Xms512m -Xmx512m' \
+                    "$image"
+                ;;
+            wait)
+                # By the clock, not by tries: one try can take seconds while the name does not resolve. Seven minutes
+                # covers three pulls at their limit and the start.
+                reason='not ready after seven minutes'
+                while ((SECONDS < 420)); do
+                    if python3 -c 'import urllib.request; urllib.request.urlopen("http://elasticsearch:9200/_cluster/health?wait_for_status=yellow&timeout=1s", timeout=4)' 2>/dev/null; then
+                        echo 'elasticsearch: ready'
+                        exit
+                    fi
+                    if [[ -e $failed ]]; then
+                        reason='the start failed'
+                        break
+                    fi
+                    sleep 2
+                done
+                cat "$log" >&2 || true
+                echo "elasticsearch: $reason" >&2
+                exit 1
+                ;;
+            *) exit 2 ;;
+        esac
         ;;
     vips-image)
         # The file image is the Dockerfile's `file` stage, which starts from alpine:$ALPINE_VERSION and installs no
