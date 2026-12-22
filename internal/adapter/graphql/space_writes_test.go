@@ -415,6 +415,45 @@ const spacePageShellDocument = `query SpacePageShell($id: UUID!) {
   }
 }`
 
+func TestPlatformResourceAdminRenamesASupportedSpaceOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newSpaceWritesFixture(t)
+	ctx := t.Context()
+	var platform, supported uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT platform_id()`).Scan(&platform))
+	facts := strings.Replace(spaceWriteFacts, `"allow_platform_support_as_admin":false`, `"allow_platform_support_as_admin":true`, 1)
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph($1,$2,'Supported',$3::jsonb,$4,$5,p_creator_roles=>true)`,
+		platform, "sw-sup-"+uuid.NewString()[:8], facts, f.hostAccount, f.admin).Scan(&supported))
+	holder := func(name string, roles ...string) (id uuid.UUID) {
+		handle := name + "-" + uuid.NewString()[:8]
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT (g->>'user_id')::uuid FROM create_user_graph($1,$2,$3,'Witness',$3) g`,
+			handle, handle+"@example.test", name).Scan(&id))
+		for _, role := range roles {
+			_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,role,resource_id,issued_by) VALUES($1,$2::text::authz_credential_role,$3,$1)`, id, role, platform)
+			require.NoError(t, err, role)
+		}
+		return id
+	}
+	both, resource, support := holder("both", "resource-admin", "support"), holder("resource", "resource-admin"), holder("support", "support")
+	rename := func(caller, space uuid.UUID) (spaceWriteResponse, string) {
+		handle := "renamed-" + uuid.NewString()[:8]
+		return f.do(t, caller, `mutation($id: UUID!, $handle: String) { updateSpace(id: $id, handle: $handle) { id } }`,
+			map[string]any{"id": space, "handle": handle}), handle
+	}
+	// updateSpace asks UPDATE (Platform Support on a space that allows it) and UPDATE_NAMEID (the Resource Admin)
+	response, _ := rename(support, supported)
+	f.refused(t, response, "FORBIDDEN")
+	response, _ = rename(resource, supported)
+	f.refused(t, response, "FORBIDDEN")
+	response, _ = rename(both, f.space)
+	f.refused(t, response, "FORBIDDEN") // this space does not allow platform support
+	response, handle := rename(both, supported)
+	require.Empty(t, response.Errors)
+	require.Equal(t, handle, f.value(t, `SELECT handle FROM entity WHERE id=$1`, supported))
+	require.Equal(t, int64(0), f.value(t, `SELECT count(*) FROM credential WHERE actor_id=$1 AND resource_id=$2`, both, supported),
+		"the holder is not that space's admin")
+}
+
 func TestSpacePageShellServesTheClientsDocumentOverHTTP(t *testing.T) {
 	t.Parallel()
 	f := newSpaceWritesFixture(t)
