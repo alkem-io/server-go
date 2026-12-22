@@ -6,10 +6,3 @@
           <br>
           <a class="action-button" href="{{.SubjectURL}}">HAVE A LOOK!</a><br><br>
         {{template "email_footer" .}}{{end}}
-{{define "chat_mention"}}{{template "email_open" .}}Hi {{.FirstName}},<br><br>
-
-          <b>{{.Author.DisplayName}}</b> mentioned you in <b>{{.Subject.DisplayName}}</b> on Alkemio.
-          Open Alkemio to read it in your messages.
-          <br><br>
-          <a class="action-button" href="{{.Origin}}" target="_blank" rel="noopener noreferrer">GO TO ALKEMIO</a><br><br>
-        {{template "email_footer" .}}{{end}}

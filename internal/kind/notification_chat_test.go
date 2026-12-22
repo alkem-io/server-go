@@ -3,8 +3,6 @@ package kind
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"mime/quotedprintable"
 	"net/mail"
 	"strings"
 	"testing"
@@ -30,6 +28,7 @@ func TestChatMentionRecipients(t *testing.T) {
 			require.Equal(t, []uuid.UUID{mentioned}, audience.Recipients)
 			require.Equal(t, &author, audience.Exclude, "the sender never hears about their own mention")
 			require.Equal(t, test.muteRoom, audience.MuteRoom, "only a muted group chat silences its mentions")
+			require.Equal(t, test.roomKind == "group", audience.NoEmail, "only a group chat mention sends no e-mail")
 		})
 	}
 }
@@ -48,7 +47,7 @@ func TestGroupChatMentionReplacesTheDigestForTheMentioned(t *testing.T) {
 			},
 			Faces: func(_ context.Context, ids ...uuid.UUID) (map[uuid.UUID]NotificationFace, error) {
 				require.Equal(t, []uuid.UUID{author, parent}, ids)
-				return map[uuid.UUID]NotificationFace{author: {DisplayName: "Ada", Email: "ada@example.test"}}, nil
+				return map[uuid.UUID]NotificationFace{author: {DisplayName: "Ada"}}, nil
 			},
 		}
 		audience, render, err := handler.Resolve(t.Context(), OutboxEvent{AggregateID: room, Payload: payload}, "https://platform.test", reads)
@@ -65,18 +64,6 @@ func TestGroupChatMentionReplacesTheDigestForTheMentioned(t *testing.T) {
 
 	_, render := resolve("mention", "group", " Design  team ", mentioned, author)
 	require.JSONEq(t, `{"title":"You were mentioned","body":"Ada mentioned you in Design team","url":"/?chat=`+room.String()+`"}`, rendered(render, "push"))
-	var raw []byte
-	require.NoError(t, json.Unmarshal([]byte(rendered(render, "email")), &raw))
-	email, err := mail.ReadMessage(strings.NewReader(string(raw)))
-	require.NoError(t, err)
-	require.Equal(t, "Ada mentioned you in Design team on Alkemio", email.Header.Get("Subject"))
-	require.Empty(t, email.Header.Get("Reply-To"), "the author's address stays private")
-	html, err := io.ReadAll(quotedprintable.NewReader(email.Body))
-	require.NoError(t, err)
-	require.Contains(t, string(html), "<b>Ada</b>")
-	require.Contains(t, string(html), "Design team")
-	require.NotContains(t, string(html), "chat=", "the e-mail nudges to the platform; the chat opens from there")
-	require.Contains(t, string(html), `href="https://platform.test"`)
 	require.JSONEq(t, `{`+refs+`,"chat_name":"Design team"}`, rendered(render, "inapp"))
 
 	for _, name := range []string{"", "group-conversation-3-members"} {

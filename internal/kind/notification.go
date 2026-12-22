@@ -67,6 +67,7 @@ type NotificationAudience struct {
 	ResourceType      string      `json:"resource_type,omitempty"`
 	FallbackToSupport bool        `json:"-"`
 	SupersededBy      string      `json:"-"`
+	NoEmail           bool        `json:"-"`
 }
 
 func recipientsNamed(ids ...uuid.UUID) NotificationAudience {

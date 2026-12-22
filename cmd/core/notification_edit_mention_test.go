@@ -136,10 +136,9 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		return textPairs(t, ctx, pool, `SELECT recipient_id::text||' '||purpose||' '||channel,COALESCE(payload->>'body','')
 			FROM notification_delivery WHERE outbox_id=$1`, id)
 	}
-	mentionDeliveries := func(actor uuid.UUID, push string) map[string]string {
-		return map[string]string{actor.String() + " mention email": "", actor.String() + " mention push": push}
+	groupMention := func(actor uuid.UUID) map[string]string {
+		return map[string]string{actor.String() + " mention push": "Edit author mentioned you in Cut 1 probe"}
 	}
-	const pushed = "Edit author mentioned you in Cut 1 probe"
 
 	t.Run("a_group_edit_notifies_the_newly_mentioned", func(t *testing.T) {
 		mentioned, _ := convOtherActor(t, pool, "edit-mention-b", "Edit mentioned")
@@ -157,8 +156,7 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		event := original(room, "edit-group-original")
 		named := []uuid.UUID{mentioned, author, stranger, org, muted}
 		id := edit(room, event, "edit-group-edit", "edited group text", named, named)
-		require.Equal(t, mentionDeliveries(mentioned, pushed), deliveries(id), "only the newly mentioned member who can read the unmuted chat is notified")
-		require.Equal(t, "Edit author mentioned you in Cut 1 probe on Alkemio", mentionSubject(t, ctx, pool, id, mentioned))
+		require.Equal(t, groupMention(mentioned), deliveries(id), "only the newly mentioned member who can read the unmuted chat is notified")
 		read := inbox(mentioned)
 		require.Equal(t, 1, strings.Count(read, `"type":"mention"`))
 		require.Contains(t, read, `"type":"mention","messageText":"edited group text"`)
@@ -170,7 +168,7 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		stack.redact(t, room, event, "edit-group-redact")
 		intake(room)
 		require.NotContains(t, inbox(mentioned), `"type":"mention"`, "the edit's mention goes with the message")
-		require.Equal(t, map[string]string{"email": "suppressed source_removed", "push": "suppressed source_removed"},
+		require.Equal(t, map[string]string{"push": "suppressed source_removed"},
 			textPairs(t, ctx, pool, `SELECT channel,state||' '||COALESCE(outcome,'') FROM notification_delivery WHERE outbox_id=$1`, id),
 			"nothing unsent goes out for a deleted message")
 	})
@@ -182,9 +180,9 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		members(room, second)
 		event := original(room, "edit-again-original")
 		id := edit(room, event, "edit-again-first", "mentions the first", []uuid.UUID{first}, []uuid.UUID{first})
-		require.Equal(t, mentionDeliveries(first, pushed), deliveries(id))
+		require.Equal(t, groupMention(first), deliveries(id))
 		id = edit(room, event, "edit-again-second", "mentions both", []uuid.UUID{second}, []uuid.UUID{first, second})
-		require.Equal(t, mentionDeliveries(second, pushed), deliveries(id), "only the newly mentioned member is notified")
+		require.Equal(t, groupMention(second), deliveries(id), "only the newly mentioned member is notified")
 		for _, actor := range []uuid.UUID{first, second} {
 			require.Equal(t, 1, strings.Count(inbox(actor), `"type":"mention"`))
 		}
@@ -195,7 +193,7 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		room := peekForumRoom(t, pool, author)
 		event := original(room, "edit-comment-original")
 		id := edit(room, event, "edit-comment-edit", "edited comment", []uuid.UUID{mentioned}, []uuid.UUID{mentioned})
-		require.Equal(t, mentionDeliveries(mentioned, "Edit author mentioned you"), deliveries(id))
+		require.Equal(t, map[string]string{mentioned.String() + " mention email": "", mentioned.String() + " mention push": "Edit author mentioned you"}, deliveries(id))
 		read := inbox(mentioned)
 		require.Equal(t, 1, strings.Count(read, `"type":"mention"`))
 		require.Contains(t, read, `"type":"mention","messageText":"edited comment"`)
@@ -218,7 +216,7 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		require.NoError(t, err)
 		event := original(room, "edit-digest-original")
 		id := edit(room, event, "edit-digest-edit", "edited digest text", []uuid.UUID{mentioned}, []uuid.UUID{mentioned})
-		require.Equal(t, mentionDeliveries(mentioned, pushed), deliveries(id))
+		require.Equal(t, groupMention(mentioned), deliveries(id))
 
 		_, err = pool.Exec(ctx, `UPDATE entity_actor_attribute a SET value=jsonb_set(a.value,'{quiet_until}',to_jsonb(now() - interval '1 second'))
 			FROM attribute_type t WHERE t.id=a.attribute_type_id AND t.name='notification_debounce' AND a.actor_id=ANY($1::uuid[])`,
@@ -233,7 +231,7 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 			return textPairs(t, ctx, pool, `SELECT channel,COALESCE(payload->>'body','') FROM notification_delivery
 				WHERE recipient_id=$1 AND purpose='user_conversation_message_group'`, actor)
 		}
-		require.Empty(t, digests(mentioned), "the only unread message reached the member as a mention")
+		require.Equal(t, map[string]string{"email": ""}, digests(mentioned), "the mention reached the member by push, so only the email digest covers it")
 		require.Equal(t, map[string]string{"email": "", "push": "1 new message"}, digests(other))
 	})
 
@@ -243,7 +241,7 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 		room := convRoom(t, pool, author, mentioned, false)
 		event := original(room, "edit-erased-original")
 		id := edit(room, event, "edit-erased-edit", "edited before erasure", []uuid.UUID{mentioned}, []uuid.UUID{mentioned})
-		require.Equal(t, mentionDeliveries(mentioned, pushed), deliveries(id))
+		require.Equal(t, groupMention(mentioned), deliveries(id))
 
 		require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role=replica`); err != nil {
@@ -265,6 +263,6 @@ func TestMatrixChatEditMentionOverHTTP(t *testing.T) {
 			require.NoError(t, err)
 		}
 		claimed := textPairs(t, ctx, pool, `SELECT channel,state||' '||COALESCE(outcome,'') FROM notification_delivery WHERE outbox_id=$1`, id)
-		require.Equal(t, map[string]string{"email": "suppressed source_or_actor_erased", "push": "suppressed source_or_actor_erased"}, claimed)
+		require.Equal(t, map[string]string{"push": "suppressed source_or_actor_erased"}, claimed)
 	})
 }

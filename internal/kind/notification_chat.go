@@ -121,8 +121,8 @@ func chatParticipants(roomKind string) chatRecipients {
 
 func mentionedUsers(fact ChatNotificationFact, room ChatNotificationSource, _ ContentNotificationSource) NotificationAudience {
 	audience := recipientsNamed(fact.Mentioned...).users().except(room.Author).when(room.Kind != "direct")
-	if room.Kind == "group" {
-		audience.MuteRoom = fact.Room
+	if room.Kind == "group" { // no setting of its own yet: in-app and push follow "You are mentioned", and it sends no e-mail
+		audience.MuteRoom, audience.NoEmail = fact.Room, true
 	}
 	return audience
 }
@@ -151,14 +151,13 @@ func chatCopy(route string, spec chatNotice) chatRenderer {
 			refs["posts"] = []uuid.UUID{source.Parent}
 		}
 		path := subject.Path
-		title, body, replyTo, email, chatName := spec.title, author.DisplayName+" "+spec.action, "", route, ""
+		title, body, replyTo, chatName := spec.title, author.DisplayName+" "+spec.action, "", ""
 		switch route {
 		case ChatMentionPurpose:
 			body, replyTo = author.DisplayName+" mentioned you", author.Email
 			if source.Kind == "group" {
 				chatName = groupChatName(source.RoomName)
-				subject.DisplayName = cmp.Or(chatName, "a group chat")
-				path, body, email, replyTo = "/?chat="+fact.Room.String(), body+" in "+subject.DisplayName, "chat_mention", ""
+				path, body = "/?chat="+fact.Room.String(), body+" in "+cmp.Or(chatName, "a group chat")
 			}
 		case "updates":
 			path += "/updates"
@@ -166,7 +165,7 @@ func chatCopy(route string, spec chatNotice) chatRenderer {
 		}
 		content := liveNoticeMail{noticeCopy: noticeCopy{Author: author, Subject: subject, Action: spec.action, ReplyTo: replyTo,
 			Message: source.Body, SubjectURL: origin + path}, ChatName: chatName}
-		return renderLiveNotice(origin, liveNotice{title, body, path, email}, content, refs), err
+		return renderLiveNotice(origin, liveNotice{title, body, path, route}, content, refs), err
 	}
 }
 

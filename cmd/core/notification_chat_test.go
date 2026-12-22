@@ -529,7 +529,7 @@ func TestMatrixChatMuteOverHTTP(t *testing.T) {
 		require.Zero(t, sent, "a muted group chat sends no mention")
 		require.Zero(t, notices)
 		sent, notices = mentions(unmuted)
-		require.Equal(t, 2, sent, "an unmuted member mentioned in the same message gets the mention email and push")
+		require.Equal(t, 1, sent, "an unmuted member mentioned in the same message gets the mention push")
 		require.Equal(t, 1, notices)
 	})
 }
@@ -643,12 +643,10 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	require.NoError(t, err)
 	const pushed = "Q6 sender mentioned you in Cut 1 probe"
 	expected := map[string]string{}
-	for _, actor := range []uuid.UUID{mentioned, quiet} {
-		expected[actor.String()+" mention email"], expected[actor.String()+" mention push"] = "", pushed
+	for _, actor := range []uuid.UUID{mentioned, mixed, quiet} {
+		expected[actor.String()+" mention push"] = pushed
 	}
-	expected[mixed.String()+" mention push"] = pushed
-	require.Equal(t, expected, deliveries(id), "only admitted mentioned peers receive their immediate channels once")
-	require.Equal(t, "Q6 sender mentioned you in Cut 1 probe on Alkemio", mentionSubject(t, ctx, pool, id, mentioned))
+	require.Equal(t, expected, deliveries(id), "only admitted mentioned peers receive the push, and nobody an email")
 	var path string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT payload->>'url' FROM notification_delivery
 		WHERE outbox_id=$1 AND recipient_id=$2 AND purpose='mention' AND channel='push'`, id, mentioned).Scan(&path))
@@ -662,17 +660,19 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	require.NotContains(t, string(inbox(sender)), `"type":"mention"`)
 	require.Contains(t, string(inbox(stranger)), `"notifications":0`)
 
-	fire(5)
-	expected[mixed.String()+" "+purpose+" email"] = ""
+	fire(6)
+	for _, actor := range []uuid.UUID{mentioned, mixed} {
+		expected[actor.String()+" "+purpose+" email"] = ""
+	}
 	for _, actor := range []uuid.UUID{other, optedOut} {
 		expected[actor.String()+" "+purpose+" email"], expected[actor.String()+" "+purpose+" push"] = "", "1 new message"
 	}
-	require.Equal(t, expected, deliveries(id), "digest email reaches the peer with mention email off and the unmentioned peers")
-	assertDigestPreview(t, ctx, pool, graph, sender, room, id, purpose, []uuid.UUID{mixed, other, optedOut}, []uuid.UUID{other, optedOut})
+	require.Equal(t, expected, deliveries(id), "the email digest covers a mention, which sends no email itself; the push digest leaves it out")
+	assertDigestPreview(t, ctx, pool, graph, sender, room, id, purpose, []uuid.UUID{mentioned, mixed, other, optedOut}, []uuid.UUID{other, optedOut})
 
 	t.Run("a_member_with_group_chat_off_still_gets_the_mention", func(t *testing.T) {
 		found := deliveries(id)
-		require.Contains(t, found, quiet.String()+" mention email")
+		require.NotContains(t, found, quiet.String()+" mention email")
 		require.Equal(t, pushed, found[quiet.String()+" mention push"])
 		for _, channel := range []string{"email", "push"} {
 			require.NotContains(t, found, quiet.String()+" "+purpose+" "+channel)
@@ -722,7 +722,6 @@ func verifyGroupChatMentions(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	_, err = store.MaterializeNotification(ctx, id, origin)
 	require.NoError(t, err)
 	require.Equal(t, "Q6 sender mentioned you in a group chat", deliveries(id)[mentioned.String()+" mention push"])
-	require.Equal(t, "Q6 sender mentioned you in a group chat on Alkemio", mentionSubject(t, ctx, pool, id, mentioned))
 	require.Nil(t, chatName(id, mentioned), "an unnamed group sends no chat name")
 }
 
@@ -739,17 +738,6 @@ func textPairs(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query stri
 	}
 	require.NoError(t, rows.Err())
 	return found
-}
-
-func mentionSubject(t *testing.T, ctx context.Context, pool *pgxpool.Pool, outboxID int64, recipient uuid.UUID) string {
-	t.Helper()
-	var raw, message []byte
-	require.NoError(t, pool.QueryRow(ctx, `SELECT payload FROM notification_delivery
-		WHERE outbox_id=$1 AND recipient_id=$2 AND purpose='mention' AND channel='email'`, outboxID, recipient).Scan(&raw))
-	require.NoError(t, json.Unmarshal(raw, &message))
-	parsed, err := mail.ReadMessage(bytes.NewReader(message))
-	require.NoError(t, err)
-	return parsed.Header.Get("Subject")
 }
 
 // A preview narrowed to the digest purpose lists only the recipients intake keeps on it.

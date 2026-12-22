@@ -93,6 +93,7 @@ type notificationPurposePlan struct {
 	muteRoom     uuid.UUID
 	excludePush  *uuid.UUID
 	supersededBy string
+	noEmail      bool
 	app.NotificationPurpose
 	Debounce        app.NotificationTimings `json:"debounce"`
 	ActorKinds      map[string][]string     `json:"channels_by_actor_kind"`
@@ -142,7 +143,8 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 			return nil, nil, err
 		}
 		plan := notificationPurposePlan{render: render,
-			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, muteRoom: audience.MuteRoom, supersededBy: audience.SupersededBy}
+			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, muteRoom: audience.MuteRoom,
+			supersededBy: audience.SupersededBy, noEmail: audience.NoEmail}
 		if err := json.Unmarshal(purpose.Options, &plan); err != nil {
 			return nil, nil, err
 		}
@@ -443,7 +445,7 @@ func (p notificationPurposePlan) appendTargets(targets []notificationTarget, row
 	for _, channel := range p.Channels {
 		if !p.ChannelEnabled(channel, overrides[channel]) || restricted && !slices.Contains(channels, channel) ||
 			channel == "push" && p.excludePush != nil && row.RecipientID == *p.excludePush ||
-			channel == "email" && (row.Address == nil || *row.Address == "") {
+			channel == "email" && (p.noEmail || row.Address == nil || *row.Address == "") {
 			continue
 		}
 		targets = append(targets, notificationTarget{row, channel})

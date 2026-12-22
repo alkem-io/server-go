@@ -174,7 +174,7 @@ A `redaction` record points at its target. An insert trigger then strips the pay
 
 `text`, `media` and `replace` payloads may declare mentions: a list of actor UUIDs and a room-wide flag. The kinds of actor that can be mentioned are set by `matrix.mentionable_actor_kinds` in `alkemio.yml`. The GraphQL query `mentionCandidates(room, prefix, …)` returns the actors eligible to read a room, filtered by name prefix, for a client's autocomplete. For a space's comment room, the nearest private space in its ancestry further limits suggestions to its current members. Open space trees and rooms outside spaces use the room-read scope.
 
-Mentioning someone in a group chat notifies them at once under "You are mentioned", naming the chat, and their group-chat digest leaves that message out on each channel the mention reached. A member who muted the group chat gets no mention notices from it; a muted comment or update room still sends them. Editing a message notifies the people its top-level `m.mentions` names, which Matrix clients fill with the newly mentioned only, under the same rules.
+Mentioning someone in a group chat notifies them at once in the app and by push under "You are mentioned", naming the chat. It sends no email, whatever that setting says. Their group-chat digest leaves that message out on each channel the mention reached. A member who muted the group chat gets no mention notices from it; a muted comment or update room still sends them. Editing a message notifies the people its top-level `m.mentions` names, which Matrix clients fill with the newly mentioned only, under the same rules.
 
 ## Attachments
 
