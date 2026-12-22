@@ -27,7 +27,7 @@ type SyncRoutes struct {
 	Sync            SyncService
 	ThreadReads     ConversationThreadReader
 	Preferences     MatrixPreferences
-	Presence        MatrixPresenceWriter
+	Presence        MatrixPresenceStore
 	RoomTags        MatrixRoomTags
 	Deliveries      matrixDeliveryStore
 	Typing          app.SyncTyping
