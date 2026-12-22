@@ -17,7 +17,7 @@ internal/adapter/postgres/matrix_media.go:associateMatrixMedia:InsertMatrixMedia
 internal/adapter/postgres/matrix_read_marks.go:writeMatrixReadMarker:WriteMatrixReadMarker	Writes typed marker operands only.
 internal/adapter/postgres/matrix_room_avatar.go:attachMatrixRoomAvatar:AdoptMatrixRoomAvatar	Uses the typed avatar admission and a generated MXC locator.
 internal/adapter/postgres/membership_request.go:SeedInvitationLanguage:SeedInvitationLanguage	Writes language preferences from validated locale values.
-internal/adapter/postgres/native_conversation_leave.go:recordConversationMembership:RecordNativeConversationDeparture	Writes server-produced membership state.
+internal/adapter/postgres/native_conversation_leave.go:recordConversationMembership:RecordNativeConversationMembership	Writes server-produced membership state.
 internal/adapter/postgres/offer.go:InsertOffer:InsertOffer	Creates an offer with an empty profile.
 internal/adapter/postgres/offer.go:InsertOfferGuest:InsertOfferGuest	Creates a guest with an empty profile.
 internal/adapter/postgres/post_write.go:ClearPostCarriers:ClearPostCarriers	Removes settings keys.

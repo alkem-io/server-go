@@ -405,7 +405,7 @@ func (s *slidingRoutes) room(sess Session, room app.ConversationSyncRoom, facts 
 	state = append(state, roomAccountEvents(room)...)
 	changed := delivery.selectedChanges(room.ID, state, !seen, limit, cfg.stateSelector(s.IDs.User(sess.ActorID)))
 	changed = slices.DeleteFunc(changed, func(event app.SyncStateEvent) bool { return aux.take(s.IDs.Room(room.ID), event) })
-	timeline, err := s.events(room, true)
+	timeline, err := s.events(room, facts, true)
 	if err != nil {
 		return nil, err
 	}

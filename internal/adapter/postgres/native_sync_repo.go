@@ -477,6 +477,12 @@ func syncRosterQuery(viewer uuid.UUID, rooms []app.ConversationSyncRoom, lazy bo
 				if event.SenderID != nil {
 					q.TimelineSenders[room.ID] = append(q.TimelineSenders[room.ID], *event.SenderID)
 				}
+				// A member event's target is in the roster as a sender is, so a join can carry the member's face.
+				if event.Kind == "member" && event.StateKey != nil {
+					if member, err := uuid.Parse(*event.StateKey); err == nil {
+						q.TimelineSenders[room.ID] = append(q.TimelineSenders[room.ID], member)
+					}
+				}
 			}
 			for _, hero := range room.Heroes {
 				q.TimelineSenders[room.ID] = append(q.TimelineSenders[room.ID], hero.ActorID)

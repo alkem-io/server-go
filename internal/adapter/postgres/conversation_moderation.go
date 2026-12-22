@@ -119,6 +119,10 @@ func (s *BoundStore) inviteConversationParticipant(ctx context.Context, in app.C
 	}); err != nil {
 		return err
 	}
+	// The join follows any earlier leave in the timeline, so the member a client applies last is the current one.
+	if err := s.recordConversationMembership(ctx, in.Room, in.Target, "join"); err != nil {
+		return err
+	}
 	return s.q.ConversationMembershipChanged(ctx, in.Room)
 }
 

@@ -49,7 +49,7 @@ func (s *BoundStore) recordConversationMembership(ctx context.Context, room, mem
 	if err != nil {
 		return err
 	}
-	recorded, err := s.q.RecordNativeConversationDeparture(ctx, sqlc.RecordNativeConversationDepartureParams{
+	recorded, err := s.q.RecordNativeConversationMembership(ctx, sqlc.RecordNativeConversationMembershipParams{
 		RoomID: room, Member: member, Payload: payload,
 	})
 	if err == nil && recorded == 0 {

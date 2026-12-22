@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,10 +13,12 @@ import (
 )
 
 // eventRender renders native records as Matrix client events for one response: the shared envelope plus this
-// response's unsigned data. Every address comes from the one ID codec.
+// response's unsigned data and a join's current face. Every address comes from the one ID codec.
 type eventRender struct {
 	Envelopes
 	now time.Time
+	// faces are the current faces a join event names its member with, as its state event does; nil serves none.
+	faces map[uuid.UUID]app.SyncProfile
 }
 
 // timeline renders a timeline event with its current relationship aggregates.
@@ -42,6 +45,11 @@ func (r eventRender) record(room uuid.UUID, rec app.MessageRecord) (map[string]a
 	ev, err := r.envelope(room, rec)
 	if err != nil {
 		return nil, err
+	}
+	// A client takes the member's name from the latest member event it applies, so a faceless join would rename them
+	// to their user ID. The envelope has parsed the target.
+	if content := ev["content"].(map[string]any); rec.Kind == "member" && content["membership"] == "join" {
+		faceContent(r.IDs, r.faces[uuid.MustParse(*rec.StateKey)], content)
 	}
 	unsigned := map[string]any{"age": r.now.Sub(rec.OriginServerTS).Milliseconds()}
 	if rec.Redacted {
@@ -140,7 +148,7 @@ func (e Envelopes) content(rec app.MessageRecord) (string, map[string]any, error
 	}
 	switch rec.Kind {
 	case "member":
-		if p.Membership != "leave" && p.Membership != "ban" {
+		if !slices.Contains([]string{"join", "leave", "ban"}, p.Membership) {
 			return "", nil, fmt.Errorf("undeclared membership %q", p.Membership)
 		}
 		return typ, map[string]any{"membership": p.Membership}, nil
