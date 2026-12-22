@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
@@ -236,6 +238,10 @@ func (t *graphCreationTx) Space(ctx context.Context, in app.NewEntity, account, 
 		ID: in.ID, Parent: in.Parent, Author: in.Author, Handle: in.Handle, DisplayName: in.Profile.Name, Tagline: in.Profile.Tagline,
 		Account: account, Origin: origin, Settings: body.Settings, Facts: facts, CreatorRoles: creatorRoles,
 	}); err != nil {
+		// The space is the only handled row this statement inserts, so the handle index names the requested handle.
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "uq_entity_handle" {
+			return fmt.Errorf("%w: %w", app.ErrSpaceHandleTaken, err)
+		}
 		return err
 	}
 	if creatorRoles && account == nil { // the creator of a subspace administers it, so it holds inviter on its parent
