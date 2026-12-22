@@ -84,8 +84,9 @@ type NativeSyncProfiles interface {
 // SyncTyping is the one shared ephemeral typing store (CS §5). The typing route writes it after actor equality and
 // the send verdict; sync delivers it to viewers with current READ. It is never durable, replayed or a message.
 type SyncTyping interface {
-	// Typists lists each room's current typists (expiry after now), in a stable order.
-	Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) (map[uuid.UUID][]uuid.UUID, error)
+	// Typists lists each room's current typists (expiry after now), in a stable order, and the earliest of their
+	// expiries, zero when nobody is typing: a waiting sync wakes then to drop that typist.
+	Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) (map[uuid.UUID][]uuid.UUID, time.Time, error)
 }
 
 // SyncReaders hold the repositories bound to the request’s repeatable-read snapshot.

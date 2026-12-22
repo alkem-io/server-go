@@ -198,8 +198,8 @@ func TestMatrixSyncTargetsCommitWakes(t *testing.T) {
 
 // A typing change wakes only the syncs holding its room, on every Core, and a wake for typing alone reads no
 // snapshot: the waiter answers, classic and sliding, from the typists in the typing store. A typist renewing its
-// typing runs no statement beyond its request's admission, reads no typing policy and publishes nothing. The syncs wait
-// on a second Core; typing goes through either.
+// typing runs no statement beyond its request's admission, reads no typing policy and publishes nothing, and a typist's
+// expiry answers the waiters by their own timers. The syncs wait on a second Core; typing goes through either.
 func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	f := newProducerFixture(t)
 	alice, aSubject := convOtherActor(t, f.pool, "typing-alice", "Typing Alice")
@@ -336,8 +336,8 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	counted("each start and stop publishes its room once")
 
 	poll := startMatrixWakePoll(t, other, "alice")
-	sliding := startSlidingWakePoll(t, other, "alice",
-		fmt.Sprintf(`{"room_subscriptions":{%q:{}},"extensions":{"typing":{"enabled":true}}}`, stack.ids.Room(roomB)))
+	slidingBody := fmt.Sprintf(`{"room_subscriptions":{%q:{}},"extensions":{"typing":{"enabled":true}}}`, stack.ids.Room(roomB))
+	sliding := startSlidingWakePoll(t, other, "alice", slidingBody)
 	typing(stack.core, roomA, true)
 	waiting("typing in room A neither wakes nor reads for a waiter of room B", poll, sliding)
 	policies, statements := typing(other.core, roomB, true)
@@ -351,6 +351,22 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	answered(sliding, "a typist leaving room B answers its sliding waiter")
 	require.Contains(t, sliding.recorder.Body.String(), `"user_ids":[]`)
 	counted("a typist leaving publishes once")
+
+	// A typist who leaves without a stop drops out when its typing expires. Nothing publishes an expiry: each waiter's
+	// own timer at the earliest typist expiry it showed answers it, with no snapshot read.
+	path := "/_matrix/client/v3/rooms/" + url.PathEscape(stack.ids.Room(roomB)) + "/typing/" + url.PathEscape(stack.ids.User(writer))
+	expires := time.Now().Add(3 * time.Second)
+	stack.call(t, stack.core, http.MethodPut, path, "uploader", "application/json", []byte(`{"typing":true,"timeout":3000}`), http.StatusOK)
+	want++
+	counted("a start publishes its room")
+	poll, sliding = startMatrixWakePoll(t, other, "alice"), startSlidingWakePoll(t, other, "alice", slidingBody)
+	waiting("a waiter that has seen the typist waits", poll, sliding)
+	time.Sleep(time.Until(expires))
+	answered(poll, "a typist's expiry answers its classic waiter")
+	require.Empty(t, typists(poll))
+	answered(sliding, "a typist's expiry answers its sliding waiter")
+	require.Contains(t, sliding.recorder.Body.String(), `"user_ids":[]`)
+	require.Equal(t, want, published.Load(), "an expiry publishes nothing")
 }
 
 func inviteMatrixWakeHolder(t *testing.T, f *producerFixture, holder uuid.UUID, role string) uuid.UUID {

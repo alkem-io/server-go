@@ -92,8 +92,8 @@ type slidingTypingFixture struct {
 	actors map[uuid.UUID][]uuid.UUID
 }
 
-func (f *slidingTypingFixture) Typists(context.Context, []uuid.UUID, time.Time) (map[uuid.UUID][]uuid.UUID, error) {
-	return f.actors, nil
+func (f *slidingTypingFixture) Typists(context.Context, []uuid.UUID, time.Time) (map[uuid.UUID][]uuid.UUID, time.Time, error) {
+	return f.actors, time.Time{}, nil
 }
 
 type slidingTestReply struct {

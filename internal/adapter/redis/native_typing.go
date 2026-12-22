@@ -76,35 +76,41 @@ func (t *Typing) Expiry(ctx context.Context, room, actor uuid.UUID) (time.Time, 
 	return time.UnixMilli(ms), nil
 }
 
-func (t *Typing) Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) (map[uuid.UUID][]uuid.UUID, error) {
+func (t *Typing) Typists(ctx context.Context, rooms []uuid.UUID, now time.Time) (map[uuid.UUID][]uuid.UUID, time.Time, error) {
 	pipe := t.rdb.Pipeline()
 	cmds := make([]*goredis.MapStringStringCmd, len(rooms))
 	for i, room := range rooms {
 		cmds[i] = pipe.HGetAll(ctx, typingKey(room))
 	}
 	if _, err := pipe.Exec(ctx); err != nil {
-		return nil, fmt.Errorf("typists: %w", err)
+		return nil, time.Time{}, fmt.Errorf("typists: %w", err)
 	}
-	out := make(map[uuid.UUID][]uuid.UUID, len(rooms))
+	out, earliest := make(map[uuid.UUID][]uuid.UUID, len(rooms)), int64(0)
 	for i, room := range rooms {
 		var typists []uuid.UUID
 		for actor, until := range cmds[i].Val() {
 			ms, err := strconv.ParseInt(until, 10, 64)
 			if err != nil {
-				return nil, fmt.Errorf("typist expiry %q: %w", until, err)
+				return nil, time.Time{}, fmt.Errorf("typist expiry %q: %w", until, err)
 			}
 			id, err := uuid.Parse(actor)
 			if err != nil {
-				return nil, fmt.Errorf("typist %q: %w", actor, err)
+				return nil, time.Time{}, fmt.Errorf("typist %q: %w", actor, err)
 			}
 			if ms > now.UnixMilli() {
 				typists = append(typists, id)
+				if earliest == 0 || ms < earliest {
+					earliest = ms
+				}
 			}
 		}
 		slices.SortFunc(typists, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
 		out[room] = typists
 	}
-	return out, nil
+	if earliest == 0 {
+		return out, time.Time{}, nil
+	}
+	return out, time.UnixMilli(earliest), nil
 }
 
 // RunTypingWakes passes each published typing change's room to wake until ctx ends; a lost subscription is

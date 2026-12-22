@@ -114,5 +114,5 @@ func (s *NativeTypingService) change(ctx context.Context, actor uuid.UUID, in Se
 	if in.TimeoutMillis != nil {
 		requested = *in.TimeoutMillis
 	}
-	return remaining < requested/2, remaining <= 0, nil
+	return remaining*2 < requested, remaining <= 0, nil
 }

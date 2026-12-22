@@ -292,7 +292,7 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 			}
 		}
 		delivery.next.Rooms = delivery.next.Rooms[:0]
-		rooms, extensions, changed, err := s.render(ctx, sess, page, selection, delivery, prior.PreferencesHash)
+		rooms, extensions, typistsUntil, changed, err := s.render(ctx, sess, page, selection, delivery, prior.PreferencesHash)
 		if err != nil {
 			return nil, err
 		}
@@ -300,7 +300,7 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 			return s.respond(ctx, sess, page, selection, delivery, prior.PresenceAcks, rooms, extensions)
 		}
 		var timedOut bool
-		if timedOut, reread, err = waitForSync(ctx, ready, timer.C); err != nil {
+		if timedOut, reread, err = waitForSync(ctx, ready, timer.C, expiryOf(typistsUntil)); err != nil {
 			return nil, err
 		}
 		if timedOut {
@@ -309,12 +309,13 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 	}
 }
 
+// render also names the earliest expiry among the typists it shows, when the wait ends to drop that typist.
 func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.ConversationSyncPage,
 	selection *slidingSelection, delivery *syncDelivery, priorPreferences string,
-) (rooms, extensions map[string]any, changed bool, err error) {
-	typists, err := s.slidingTyping(ctx, page.Rooms, selection)
+) (rooms, extensions map[string]any, typistsUntil time.Time, changed bool, err error) {
+	typists, typistsUntil, err := s.slidingTyping(ctx, page.Rooms, selection)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, typistsUntil, false, err
 	}
 	aux := slidingAuxiliary{typing: make(map[string]any), tags: make(map[string][]any)}
 	rooms = make(map[string]any, len(page.Rooms))
@@ -324,21 +325,21 @@ func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.Conve
 		}
 		roomView, err := s.room(sess, room, page.RoomFacts, selection.selected[room.ID], delivery, typists[room.ID], aux)
 		if err != nil {
-			return nil, nil, false, err
+			return nil, nil, typistsUntil, false, err
 		}
 		if roomView != nil {
 			rooms[s.IDs.Room(room.ID)] = roomView
 		}
 	}
 	if err := s.removals(sess, page.Left, rooms, selection, delivery); err != nil {
-		return nil, nil, false, err
+		return nil, nil, typistsUntil, false, err
 	}
 	preferences := preferencesHash(page)
 	if preferences == priorPreferences {
 		page.MutedRooms = nil
 	}
 	extensions, changed, err = s.extensions(sess, page, selection, aux)
-	return rooms, extensions, len(rooms) != 0 || changed || preferences != priorPreferences, err
+	return rooms, extensions, typistsUntil, len(rooms) != 0 || changed || preferences != priorPreferences, err
 }
 
 // respond completes a response that goes out, with its position and MSC4559's presence extension. Presence is read for
@@ -666,13 +667,13 @@ func extensionIncludes(selectors []string, value string) bool {
 
 func (s *slidingRoutes) slidingTyping(ctx context.Context, rooms []app.ConversationSyncRoom,
 	selection *slidingSelection,
-) (map[uuid.UUID]json.RawMessage, error) {
+) (map[uuid.UUID]json.RawMessage, time.Time, error) {
 	ext := selection.request.Extensions["typing"]
 	if !ext.Enabled {
-		return nil, nil
+		return nil, time.Time{}, nil
 	}
 	if s.typing == nil {
-		return nil, errors.New("sliding sync typing store is unbound")
+		return nil, time.Time{}, errors.New("sliding sync typing store is unbound")
 	}
 	ids := make([]uuid.UUID, 0, len(rooms))
 	for _, room := range rooms {

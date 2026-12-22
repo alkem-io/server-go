@@ -139,10 +139,13 @@ func TestNativeTypingNoOpsReadOnlyTheStore(t *testing.T) {
 	assert.Equal(t, 3, writer.sets)
 	assert.Equal(t, 2, writer.starts, "a start after expiry is a start")
 	assert.Equal(t, 1, writer.clears)
+	writer.stored = time.Now().Add(500 * time.Microsecond) // under a millisecond either way: none of it left
+	set(true, int64Pointer(1))
+	assert.Equal(t, 3, writer.starts, "even a one-millisecond start is written once nothing of the entry is left")
 
 	writer.expiryErr = errors.New("redis unavailable")
 	assert.Error(t, s.SetTyping(ctx, SetTypingInput{RoomID: room, Typing: true}))
-	assert.Equal(t, 4, repo.calls, "a failed store read fails the request before the policy read")
+	assert.Equal(t, 5, repo.calls, "a failed store read fails the request before the policy read")
 }
 
 func TestNativeTypingDenialsDoNotReachTheEphemeralStore(t *testing.T) {
