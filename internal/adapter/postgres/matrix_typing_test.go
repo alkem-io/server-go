@@ -94,7 +94,7 @@ func TestMatrixTypingUsesCurrentSendAuthorityAndSharedExpiry(t *testing.T) {
 	}
 	expectTypists := func(at time.Time, expected ...uuid.UUID) {
 		t.Helper()
-		typing, err := reader.Typists(ctx, []uuid.UUID{room}, at)
+		typing, _, err := reader.Typists(ctx, []uuid.UUID{room}, at)
 		require.NoError(t, err)
 		require.ElementsMatch(t, expected, typing[room])
 	}

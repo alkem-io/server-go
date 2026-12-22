@@ -290,14 +290,13 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 	wakes := postgres.NewNativeStreamWakes(source, logger)
 	go wakes.Run(ctx)
 	typing := redisadapter.NewTyping(rdb, cfg.Matrix.Sync.MaxWait)
-	typingWakes := redisadapter.NewTypingWakes(rdb, logger)
-	go typingWakes.Run(ctx)
+	go redisadapter.RunTypingWakes(ctx, rdb, wakes.WakeTyping, logger)
 	wire := &matrixclient.SyncRoutes{
 		Envelopes: envelopes, Tokens: tokens, Sync: matrixRoomState(store, envelopes.IDs, callsEnabled),
 		Calling:    matrixclient.CallProtocol{MatrixCalling: cfg.Matrix.Calling, Tokens: tokens},
 		MaxTimeout: cfg.Matrix.Sync.MaxWait, Logger: logger,
 		MaxRequestBytes: cfg.Matrix.MaxRequestBytes, Preferences: store, ThreadReads: store, Presence: store,
-		Deliveries: store, RoomTags: store, Typing: typing, TypingWakes: typingWakes,
+		Deliveries: store, RoomTags: store, Typing: typing,
 	}
 	hierarchy := &app.NativeHierarchyService{
 		Projection: &app.NativeProjectionService{Repository: store},
