@@ -328,18 +328,10 @@ WITH activity AS (
   SELECT * FROM advanced WHERE NOT is_receipt AND origin_server_ts>greatest(whole,lane_ts,0)
 ), mentioned AS (
   SELECT o.payload->>'message_id' AS event_key
-  FROM outbox o
-  CROSS JOIN LATERAL (
-    SELECT 1 FROM notification_delivery d
-    WHERE d.outbox_id=o.id AND d.purpose='mention' AND d.channel=sqlc.narg(mention_channel)::text
-      AND d.destination_key=sqlc.arg(recipient)::uuid::text AND d.state IN ('sending','sent','sent_unknown')
-    OFFSET 0
-  ) delivery
-  WHERE o.kind='chat.message.changed.v1'
-    AND o.payload->>'message_id'=ANY(ARRAY(
-      SELECT id::text FROM unread WHERE sqlc.narg(mention_channel)::text IS NOT NULL
-        AND payload#>'{mentions,actors}' ? sqlc.arg(recipient)::uuid::text
-    ))
+  FROM notification_delivery d JOIN outbox o ON o.id=d.outbox_id
+  WHERE sqlc.narg(mention_channel)::text IS NOT NULL
+    AND d.recipient_id=sqlc.arg(recipient)::uuid AND d.purpose='mention'
+    AND d.channel=sqlc.narg(mention_channel)::text AND d.state IN ('sending','sent','sent_unknown')
 )
 SELECT scope_id AS room_id,
   COALESCE(CASE WHEN sqlc.arg(by_thread)::boolean AND name<>'call_notify' THEN reply_root_id END,

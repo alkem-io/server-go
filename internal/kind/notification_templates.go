@@ -24,6 +24,7 @@ type liveNoticeMail struct {
 	PushTag, Outcome                         string
 	RoleChanges                              *notificationRoleChanges
 	Support                                  bool
+	ChatName                                 string
 }
 
 type notificationRoleChanges struct {
@@ -49,7 +50,8 @@ func renderLiveNotice(origin string, notice liveNotice, content liveNoticeMail, 
 				Emoji       string                   `json:"emoji,omitempty"`
 				RoleChanges *notificationRoleChanges `json:"role_changes,omitempty"`
 				Outcome     string                   `json:"outcome,omitempty"`
-			}{refs, content.Emoji, content.RoleChanges, content.Outcome})
+				ChatName    string                   `json:"chat_name,omitempty"`
+			}{refs, content.Emoji, content.RoleChanges, content.Outcome, content.ChatName})
 		case "push":
 			push := map[string]string{"title": notice.title, "body": notice.body, "url": notice.path}
 			if content.PushTag != "" {
