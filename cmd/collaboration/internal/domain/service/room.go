@@ -2366,8 +2366,8 @@ func (r *Room) persist(ctx context.Context) {
 // place teardown ordering lives, so it cannot be mis-sequenced per call site: stop
 // accepting (beginTeardown) → flush (the caller's final persist/broadcast, may
 // be nil) → cancel the room context (unblocking the decoupled fan-out) → tear down
-// the fan-out subscription → close(done) →
-// notify the Manager → mark Closed. beginTeardown is the idempotent guard: only the
+// the fan-out subscription → notify the Manager →
+// close(done) → mark Closed. beginTeardown is the idempotent guard: only the
 // first caller runs the sequence; the rest return immediately (no double close, no
 // re-notify). Runs on the run-loop goroutine.
 // armSaveTimer arms the trailing save throttle, unless periodic saving is
@@ -2577,10 +2577,12 @@ func (r *Room) teardown(end model.SessionEnd, flush func()) {
 	// teardown above: the document must stay valid for the save-on-release path.
 	// Release is idempotent.
 	r.releaseHandle()
-	close(r.done)
+	// Leave the registry BEFORE closing done: a caller woken by done acquires again
+	// at once, and must not be handed this room a second time.
 	if r.onReleased != nil {
 		r.onReleased()
 	}
+	close(r.done)
 	r.lc.finishDraining()
 }
 
