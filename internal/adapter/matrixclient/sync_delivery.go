@@ -127,13 +127,15 @@ func startSyncDelivery(ctx context.Context, store matrixDeliveryStore, position 
 func (d *syncDelivery) deliveredMembers(ids MatrixIDs) map[uuid.UUID][]uuid.UUID {
 	out := make(map[uuid.UUID][]uuid.UUID, len(d.old))
 	for room, keys := range d.old {
+		var members []uuid.UUID // every served room is listed: its leave is read from it
 		for _, key := range keys {
 			if key.Type == "m.room.member" {
 				if actor, err := ids.ParseUser(key.StateKey); err == nil {
-					out[room] = append(out[room], actor)
+					members = append(members, actor)
 				}
 			}
 		}
+		out[room] = members
 	}
 	return out
 }

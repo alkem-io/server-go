@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
+	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	deploymentconfig "github.com/alkem-io/server-go/internal/config"
 	"github.com/alkem-io/server-go/internal/testkit"
@@ -70,6 +71,109 @@ func TestNativeStreamWakesRouteNotifications(t *testing.T) {
 	awaitWake(t, a, "re-established after the listen connection dropped")
 	delivered()
 	require.Empty(t, b, "a cancelled waiter must not be woken")
+}
+
+// A private row (a read marker or a private receipt) wakes only its owner's syncs (S17); a public receipt or a
+// message wakes every sync watching its room.
+func TestMessageRowsWakeTheirRoomOrTheirOwner(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	owner, peer, _ := creationTestActors(t, pool)
+	conversations := app.ConversationService{Rooms: registeredStore(t, pgscope.New(pool))}
+	room, err := conversations.CreateConversation(conversationCreateActor(ctx, peer), app.CreateConversationInput{Invitees: []uuid.UUID{owner}})
+	require.NoError(t, err)
+	wakes := NewNativeStreamWakes(pgscope.New(pool), zap.NewNop())
+	own, watchOwn, cancelOwn := wakes.SubscribeActor(owner)
+	defer cancelOwn()
+	other, watchOther, cancelOther := wakes.SubscribeActor(peer)
+	defer cancelOther()
+	fence, watchFence, cancelFence := wakes.SubscribeActor(uuid.New())
+	defer cancelFence()
+	fenceRoom := uuid.New()
+	watchOwn([]app.ConversationSyncRoom{{ID: room}})
+	watchOther([]app.ConversationSyncRoom{{ID: room}})
+	watchFence([]app.ConversationSyncRoom{{ID: fenceRoom}})
+	go wakes.Run(ctx)
+	for _, wake := range []<-chan bool{own, other, fence} {
+		awaitWake(t, wake, "connect broadcast")
+	}
+	at := int64(0)
+	write := func(kind, relation string, owned bool, anchor *uuid.UUID, payload string) uuid.UUID {
+		t.Helper()
+		at++
+		var id uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO message(scope_id,origin_server_ts,kind_id,sender_id,owner_actor_id,
+ state_key,relation_id,relation_kind,payload)
+ SELECT $1,$2,id,$3,CASE WHEN $4 THEN $3::uuid END,CASE WHEN $5::uuid IS NULL THEN NULL ELSE $6 END,$5,NULLIF($7,''),
+ $8::jsonb || '{"refs":{"actors":[],"subjects":[]}}'
+ FROM attribute_type WHERE namespace='native' AND kind='message' AND name=$6 RETURNING id`,
+			room, at, owner, owned, anchor, kind, relation, payload).Scan(&id))
+		return id
+	}
+	anchor := write("text", "", false, nil, `{"body":"Message"}`)
+	awaitWake(t, own, "a message wakes its room")
+	awaitWake(t, other, "a message wakes its room")
+	for _, mark := range []struct{ kind, relation, payload string }{
+		{"fully_read", "fully_read", `{}`}, {"private_receipt", "receipt", `{"category":"unthreaded"}`},
+	} {
+		write(mark.kind, mark.relation, true, &anchor, mark.payload)
+		_, err := pool.Exec(ctx, "SELECT pg_notify('native_stream',$1)", fenceRoom.String())
+		require.NoError(t, err)
+		awaitWake(t, fence, "hints arrive in commit order")
+		awaitWake(t, own, mark.kind+" wakes its owner")
+		require.Empty(t, other, mark.kind+" does not wake another member")
+	}
+	write("receipt", "receipt", false, &anchor, `{"category":"unthreaded"}`)
+	awaitWake(t, own, "a public receipt wakes its room")
+	awaitWake(t, other, "a public receipt wakes its room")
+}
+
+// A conversation grant wakes the grantee's own syncs whatever its actor type, never every waiting sync: a conversation
+// joins a sync only through its reader's own credential.
+func TestConversationGrantWakesOnlyItsGrantee(t *testing.T) {
+	t.Parallel()
+	pool := testkit.RegistryDatabase(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	user, peer, _ := creationTestActors(t, pool)
+	conversations := app.ConversationService{Rooms: registeredStore(t, pgscope.New(pool))}
+	room, err := conversations.CreateConversation(conversationCreateActor(ctx, user), app.CreateConversationInput{Invitees: []uuid.UUID{peer}})
+	require.NoError(t, err)
+	var organization uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `WITH e AS (SELECT create_entity_with_profile('organization',platform_id(),NULL,
+ 'Granted organization',p_created_by=>'00000000-0000-0000-0000-00000000000b') AS id)
+ INSERT INTO organization(id) SELECT id FROM e RETURNING id`).Scan(&organization))
+	wakes := NewNativeStreamWakes(pgscope.New(pool), zap.NewNop())
+	grantee, watchGrantee, cancelGrantee := wakes.SubscribeActor(organization)
+	defer cancelGrantee()
+	bystander, watchBystander, cancelBystander := wakes.SubscribeActor(peer)
+	defer cancelBystander()
+	fence, watchFence, cancelFence := wakes.SubscribeActor(uuid.New())
+	defer cancelFence()
+	fenceRoom := uuid.New()
+	watchGrantee(nil)
+	watchBystander([]app.ConversationSyncRoom{{ID: uuid.New()}})
+	watchFence([]app.ConversationSyncRoom{{ID: fenceRoom}})
+	go wakes.Run(ctx)
+	for _, wake := range []<-chan bool{grantee, bystander, fence} {
+		awaitWake(t, wake, "connect broadcast")
+	}
+	require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.actor',$1,true),set_config('app.requester',$1,true)`, user.String()); err != nil {
+			return err
+		}
+		granted, err := sqlc.New(tx).GrantConversationRole(ctx, sqlc.GrantConversationRoleParams{
+			Rooms: []uuid.UUID{room}, Actors: []uuid.UUID{organization}, Role: "member"})
+		require.EqualValues(t, 1, granted)
+		return err
+	}))
+	_, err = pool.Exec(ctx, "SELECT pg_notify('native_stream',$1)", fenceRoom.String())
+	require.NoError(t, err)
+	awaitWake(t, fence, "hints arrive in commit order")
+	awaitWake(t, grantee, "the grant wakes its grantee")
+	require.Empty(t, bystander, "an organization's grant wakes no other sync")
 }
 
 func awaitWake(t *testing.T, wake <-chan bool, what string) {

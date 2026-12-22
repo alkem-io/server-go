@@ -114,7 +114,7 @@ func TestClassicSyncReturnsATagOnlyChangeBeforeTimeout(t *testing.T) {
 	since, first := pull("", 1)
 	require.Len(t, first, 1)
 	require.JSONEq(t, `{"type":"m.tag","content":{"tags":{"m.favourite":{}}}}`, string(first[0]))
-	since, unchanged := pull(since, 2)
+	since, unchanged := pull(since, 1) // the timer answers from the read that found nothing
 	require.Empty(t, unchanged, "an unchanged private tag waits and is not replayed")
 	reader.page.Rooms[0].TagData = json.RawMessage(`{"tags":{}}`)
 	_, changed := pull(since, 1)

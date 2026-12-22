@@ -274,8 +274,8 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 		if timedOut, reread, err = waitForSync(ctx, ready, timer.C, expiryOf(typistsUntil)); err != nil {
 			return app.ConversationSyncPage{}, err
 		}
-		if timedOut {
-			wait = 0
+		if timerAnswers(timedOut, reread, &wait) { // its position is the next start
+			return page, nil
 		}
 	}
 }

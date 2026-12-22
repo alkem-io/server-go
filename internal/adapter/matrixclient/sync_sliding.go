@@ -303,8 +303,8 @@ func (s *slidingRoutes) pollSliding(ctx context.Context, sess Session, req app.C
 		if timedOut, reread, err = waitForSync(ctx, ready, timer.C, expiryOf(typistsUntil)); err != nil {
 			return nil, err
 		}
-		if timedOut {
-			wait = 0
+		if timerAnswers(timedOut, reread, &wait) { // its position is the next start
+			return s.respond(ctx, sess, page, selection, delivery, prior.PresenceAcks, rooms, extensions)
 		}
 	}
 }

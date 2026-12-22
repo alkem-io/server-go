@@ -154,7 +154,7 @@ All sends go through `NativeMessageService` (`internal/app/native_message_write.
 2. The client transaction ID is required. It yields the row's `dedupe_key`, and a hash of the request is stored beside it; a retry with the same request returns the original event ID, and the same transaction ID with a different request is refused.
 3. Admission, insert, room summary update and any outbox rows (notifications, activity) commit together.
 4. The stored event, rendered as a client would receive it, may not exceed 65,536 bytes; a larger event rolls the write back (`M_TOO_LARGE`). In comment rooms, user-authored text, captions, replies and edits also have a 2,000-character limit (`M_INVALID_PARAM`). This uses the composer's UTF-16 count and counts each mention by its displayed label.
-5. An insert trigger issues `pg_notify('native_stream', room)` so waiting syncs wake on commit.
+5. An insert trigger issues `pg_notify('native_stream', …)` with the room, or with the owner for a private row such as a read marker or private receipt, so waiting syncs wake on commit.
 
 ### Replies, threads and edits
 
@@ -227,11 +227,13 @@ Every session, the platform web client's and a bearer client's alike, syncs one 
 
 The sync position is a PostgreSQL snapshot, not a counter. Each response's `next_batch` seals the database's system identifier, its recovery timeline and `pg_current_snapshot()`. The next request returns the messages whose writing transaction (`message.tx`) was not visible in that snapshot. This is why each message records its `xid8`: a transaction that commits late is still delivered, because visibility, not insertion order, decides what is new. If the token comes from a different database cluster or timeline, the server answers with a full state reset instead of an incremental page.
 
+An incremental read first lists, with one query on the `(scope_id, tx)` index, the rooms that have a row the client's snapshot does not show. Timelines and read markers are read only for those rooms: no other room can have anything new. Unread counts are read for every room, starting at the reader's room-wide receipt.
+
 Each sync read runs inside one read-only repeatable-read transaction, so room list, authorization verdicts, rosters and timelines are mutually consistent. The transaction ends before any waiting begins.
 
-Long-polling works as follows. If a read finds nothing new and the client sent a timeout, the request registers its actor and the rooms of that read, and waits until a hint for one of them arrives or the timeout passes. Hints come from two sources:
+Long-polling works as follows. If a read finds nothing new and the client sent a timeout, the request registers its actor and the rooms of that read, and waits until a hint for one of them arrives or the timeout passes. When the timeout passes with no hint, it answers from the read it already has, and the next request starts from that read's position. Hints come from two sources:
 
-- one process-wide `LISTEN native_stream` connection, fed by the message insert trigger and by membership and room-profile changes; such a hint reads the snapshot again;
+- one process-wide `LISTEN native_stream` connection, fed by the message insert trigger, by grants (the holder's own syncs, whatever its actor type) and by membership and room-profile changes; such a hint reads the snapshot again;
 - a Redis channel for typing changes, which names the room; such a hint wakes only the requests waiting on that room, and they read the current typists from Redis while the snapshot they already read stands.
 
 The wait is capped by `MATRIX_SYNC_MAX_WAIT`. A lost notification is harmless: the timeout ends the wait with an empty, well-formed response and the client polls again.
@@ -243,7 +245,7 @@ What a sync response contains:
 - joined rooms with their new timeline events, a `prev_batch` history token, and the state events that changed since the last response;
 - rooms the actor left or lost access to, reported as left;
 - account data: `m.direct`, plus a fixed set of client preferences (recent emoji, breadcrumbs, web settings, per-device notification settings, chat presence preference, custom chat folders `io.alkemio.chat_folders`);
-- read receipts, fully-read markers and unread notification and highlight counts, including per-thread counts when the client asks for them;
+- read receipts, fully-read markers and unread notification and highlight counts. Thread replies count in the room's numbers in both syncs, and classic sync also gives per-thread counts when the client asks for them. A room the reader muted counts 0, as a Matrix server counts a room under a `dont_notify` override push rule; sliding sync sends the mute at once as the room's tags and the zero with the room's next update;
 - typing notifications and presence of room peers.
 
 The one piece of per-connection state the server keeps is a *delivery record* per device and sync connection: the hashes of the state events already sent, stored as a row of actor state in PostgreSQL. It lets the server send only state that changed, and report a room as left when the actor no longer reaches it. Delivery records expire when idle, and a background sweep removes them.

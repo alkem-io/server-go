@@ -738,7 +738,7 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 		mentionChannel = &channel
 	}
 	unread, err := s.q.NativeSyncUnread(ctx, sqlc.NativeSyncUnreadParams{
-		Recipient: recipient, Rooms: ids, IncludeThreads: true, MentionChannel: mentionChannel,
+		Recipient: recipient, Rooms: ids, MentionChannel: mentionChannel,
 	})
 	result := make([]kind.NotificationUnreadRoom, 0, len(unread))
 	for _, row := range unread {

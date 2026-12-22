@@ -16,7 +16,8 @@ import (
 const typingEventType = "m.typing"
 
 // waitForSync reports whether the wait timed out and whether the snapshot must be read again: a wake for typing
-// alone, or the expiry of a typist the last read showed, leaves it current.
+// alone, or the expiry of a typist the last read showed, leaves it current. A timeout leaves the last read as the
+// answer unless a wake is still pending when it fires; then one more read of the snapshot and the typists answers.
 func waitForSync(ctx context.Context, wake <-chan bool, timeout, typistExpiry <-chan time.Time) (timedOut, reread bool, err error) {
 	select {
 	case <-ctx.Done():
@@ -26,8 +27,22 @@ func waitForSync(ctx context.Context, wake <-chan bool, timeout, typistExpiry <-
 	case <-typistExpiry:
 		return false, false, nil
 	case <-timeout:
-		return true, true, nil
+		select {
+		case <-wake:
+			return true, true, nil
+		default:
+			return true, false, nil
+		}
 	}
+}
+
+// timerAnswers reports whether the last read answers the poll: the timer ended the wait and no wake raced it. A wake
+// that raced the timer sets wait to 0, so the one more read it asks for answers.
+func timerAnswers(timedOut, reread bool, wait *time.Duration) bool {
+	if timedOut && reread {
+		*wait = 0
+	}
+	return timedOut && !reread
 }
 
 // expiryOf fires when the earliest typist of a read expires, since nothing publishes an expiry; nil when nobody types.
