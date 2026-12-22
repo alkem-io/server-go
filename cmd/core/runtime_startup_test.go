@@ -163,14 +163,7 @@ func runtimeStartupWithCapture(t *testing.T, registration, revocation bool) {
 		}
 	})
 	client := &http.Client{Timeout: time.Second}
-	require.Eventually(t, func() bool {
-		response, err := client.Get(address + "/healthz")
-		if err != nil {
-			return false
-		}
-		defer func() { _ = response.Body.Close() }()
-		return response.StatusCode == http.StatusOK
-	}, 5*time.Second, 20*time.Millisecond)
+	awaitCoreStartup(t, client, address, done, output)
 	if revocation {
 		assertCoreCredentialRevocation(t, owner, capture, address, internal, issuer, admin)
 		return
@@ -1227,6 +1220,40 @@ func runtimeStartupHydra(t *testing.T, origin string, hook bool) (string, string
 		return response.StatusCode == http.StatusOK
 	}, 20*time.Second, 100*time.Millisecond)
 	return issuer, admin, container
+}
+
+// awaitCoreStartup returns once core answers ready. Boot takes two to three seconds with the race detector and more than
+// five on a busy runner, so the limit only catches a boot that hangs; a boot that fails ends the wait at once. Core's own
+// log goes to a file, so both failures print it.
+func awaitCoreStartup(t *testing.T, client *http.Client, address string, done chan int, output *os.File) {
+	t.Helper()
+	const limit = 30 * time.Second
+	fail := func(reason string) {
+		t.Helper()
+		log, err := os.ReadFile(output.Name())
+		require.NoError(t, err)
+		require.FailNow(t, reason, "core log:\n%s", log)
+	}
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+	for deadline := time.After(limit); ; {
+		select {
+		case code := <-done:
+			done <- code // the caller's cleanup reads it as well
+			fail(fmt.Sprintf("core exited with code %d while starting", code))
+		case <-deadline:
+			fail(fmt.Sprintf("core was not ready after %s", limit))
+		case <-poll.C:
+			response, err := client.Get(address + "/healthz")
+			if err != nil {
+				continue
+			}
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return
+			}
+		}
+	}
 }
 
 func runtimeStartupPort(t *testing.T) int {
