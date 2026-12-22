@@ -15,6 +15,9 @@ import (
 	"github.com/alkem-io/server-go/internal/fileref"
 )
 
+// ErrSpaceHandleTaken refuses a space whose handle another space under the same parent holds.
+var ErrSpaceHandleTaken = fmt.Errorf("handle is taken: %w", domain.ErrConflict)
+
 // CreateSpaceInput is createSpace's input: a top-level space on an account or a child of a parent space.
 type CreateSpaceInput struct {
 	Parent, Account, Plan, Template *uuid.UUID
