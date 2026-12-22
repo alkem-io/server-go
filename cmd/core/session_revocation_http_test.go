@@ -84,8 +84,7 @@ func assertCoreCredentialRevocation(t *testing.T, pool *pgxpool.Pool, kratos *te
 	revocationRequest(t, client, http.MethodGet, core+"/api/auth/oidc/id-token-hint", "", nil, second, http.StatusOK, nil)
 
 	matrix := gateway + "/_matrix/client/v3/account/whoami"
-	instance := uuid.NewString()
-	matrixHeaders := map[string]string{"X-Alkemio-Client": "web", "X-Alkemio-Client-Instance": instance}
+	matrixHeaders := map[string]string{"X-Alkemio-Client": "web"}
 	revocationRequest(t, client, http.MethodGet, matrix, "", matrixHeaders, second, http.StatusOK, nil)
 
 	graphql := gateway + "/graphql"
