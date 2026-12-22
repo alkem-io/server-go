@@ -29,10 +29,12 @@ type chatMessageFact struct {
 		Effective uuid.UUID  `json:"effective"`
 		Initiator *uuid.UUID `json:"initiator,omitempty"`
 	} `json:"attribution"`
-	Refs struct {
-		Actors   []uuid.UUID `json:"actors"`
-		Subjects []uuid.UUID `json:"subjects"`
-	} `json:"refs"`
+	Refs chatFactRefs `json:"refs"`
+}
+
+type chatFactRefs struct {
+	Actors   []uuid.UUID `json:"actors"`
+	Subjects []uuid.UUID `json:"subjects"`
 }
 
 func (s *BoundStore) recordNativeMessageChange(ctx context.Context, in nativeRoomMessage, record app.MessageRecord) error {
@@ -56,10 +58,18 @@ func (s *BoundStore) recordNativeMessageChange(ctx context.Context, in nativeRoo
 }
 
 func (s *BoundStore) recordNativeTextChange(ctx context.Context, in nativeRoomMessage, original uuid.UUID) error {
-	raw, _ := json.Marshal(struct {
-		RoomID    uuid.UUID `json:"room_id"`
-		MessageID uuid.UUID `json:"message_id"`
-	}{RoomID: in.room, MessageID: original})
+	fact := struct {
+		RoomID            uuid.UUID    `json:"room_id"`
+		MessageID         uuid.UUID    `json:"message_id"`
+		MentionedActorIDs []uuid.UUID  `json:"mentioned_actor_ids,omitempty"`
+		Refs              chatFactRefs `json:"refs"`
+	}{RoomID: in.room, MessageID: original}
+	if in.intent.Mentions != nil { // an edit's top-level m.mentions: the people it newly mentions
+		fact.MentionedActorIDs = in.intent.Mentions.ActorIDs
+	}
+	// Only the author edits a message, so the refs name the author an erasure suppresses the edit's deliveries for.
+	_, fact.Refs = chatFactActors(ctx, in.room, fact.MentionedActorIDs)
+	raw, _ := json.Marshal(fact)
 	tx := transaction{BoundStore: s}
 	return tx.enqueue(ctx, []kind.OutboxEvent{{Kind: app.NativeMessageTextChangedKind, AggregateID: in.room, Payload: raw}}, &in.admission.Authoring, nil)
 }
@@ -96,19 +106,8 @@ func (s *BoundStore) recordNativeMessageText(ctx context.Context, in nativeRoomM
 }
 
 func (s *BoundStore) recordNativeChatFact(ctx context.Context, in nativeRoomMessage, messageID uuid.UUID, operation string, activity kind.OutboxEvent, observed *reporting.Snapshot) error {
-	actor := app.ActorFrom(ctx)
 	fact := chatMessageFact{RoomID: in.room, MessageID: messageID, Operation: operation}
-	fact.Attribution.Effective = actor.Effective
-	fact.Refs.Actors = []uuid.UUID{actor.Effective}
-	fact.Refs.Subjects = []uuid.UUID{in.room}
-	if actor.Requester != actor.Effective {
-		fact.Attribution.Initiator = &actor.Requester
-		fact.Refs.Actors = append(fact.Refs.Actors, actor.Requester)
-	}
-	if identity, ok := app.MessageIdentityFrom(ctx); ok && identity.Transport == app.MessageTransportServer {
-		fact.Attribution.Initiator = &identity.ServiceActorID
-		fact.Refs.Actors = append(fact.Refs.Actors, identity.ServiceActorID)
-	}
+	fact.Attribution.Effective = app.ActorFrom(ctx).Effective
 	if operation == chatMessageSent {
 		fact.ReplyToID = in.target
 		if fact.ReplyToID == nil {
@@ -116,13 +115,9 @@ func (s *BoundStore) recordNativeChatFact(ctx context.Context, in nativeRoomMess
 		}
 		if in.intent.Mentions != nil {
 			fact.MentionedActorIDs = in.intent.Mentions.ActorIDs
-			for _, id := range fact.MentionedActorIDs {
-				if !slices.Contains(fact.Refs.Actors, id) {
-					fact.Refs.Actors = append(fact.Refs.Actors, id)
-				}
-			}
 		}
 	}
+	fact.Attribution.Initiator, fact.Refs = chatFactActors(ctx, in.room, fact.MentionedActorIDs)
 	payload, _ := json.Marshal(fact) // Fixed typed fields always encode.
 	events := []kind.OutboxEvent{{Kind: chatMessageChanged, AggregateID: in.room, Payload: payload}}
 	if activity.Kind != "" {
@@ -130,6 +125,27 @@ func (s *BoundStore) recordNativeChatFact(ctx context.Context, in nativeRoomMess
 	}
 	tx := transaction{BoundStore: s}
 	return tx.enqueue(ctx, events, &in.admission.Authoring, observed)
+}
+
+// chatFactActors names the acting actor, whoever acted for it, and the mentioned actors.
+func chatFactActors(ctx context.Context, room uuid.UUID, mentioned []uuid.UUID) (*uuid.UUID, chatFactRefs) {
+	actor := app.ActorFrom(ctx)
+	var initiator *uuid.UUID
+	refs := chatFactRefs{Actors: []uuid.UUID{actor.Effective}, Subjects: []uuid.UUID{room}}
+	if actor.Requester != actor.Effective {
+		initiator = &actor.Requester
+		refs.Actors = append(refs.Actors, actor.Requester)
+	}
+	if identity, ok := app.MessageIdentityFrom(ctx); ok && identity.Transport == app.MessageTransportServer {
+		initiator = &identity.ServiceActorID
+		refs.Actors = append(refs.Actors, identity.ServiceActorID)
+	}
+	for _, id := range mentioned {
+		if !slices.Contains(refs.Actors, id) {
+			refs.Actors = append(refs.Actors, id)
+		}
+	}
+	return initiator, refs
 }
 
 func chatReportingSnapshot(in nativeRoomMessage, path []sqlc.RecordNativeMessageTextWithActivityRow) reporting.Snapshot {

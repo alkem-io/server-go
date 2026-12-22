@@ -207,7 +207,7 @@ A notification purpose is an `attribute_type` row with `kind = 'notification'`. 
 
 `db/notification-catalog.tsv` lists the user-facing purposes with their category, channels and defaults, and is read by the test fixtures in `internal/testkit`. Clients read the live registry through the `notificationKinds` query.
 
-For example, `post.published.v1` produces `post_published`, `member.joined.v1` produces `member_joined` and two others, and `chat.message.changed.v1` produces `mention`, `comment_reply`, the conversation-message purposes and several more.
+For example, `post.published.v1` produces `post_published`, `member.joined.v1` produces `member_joined` and two others, and `chat.message.changed.v1` produces `mention`, `comment_reply`, the conversation-message purposes and several more, and `chat.message.text.changed.v1` (an edit) produces `mention`.
 
 Most purposes are `immediate` on every channel. The two conversation-message purposes are `digest` on push and email, and the reaction purpose is `leading` on email.
 
