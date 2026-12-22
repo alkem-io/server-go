@@ -66,6 +66,7 @@ class Graph:
                 for name in package.get(field, ()):
                     self.embedded[os.path.relpath(os.path.join(package["Dir"], name), root)] = directory, test
         self.packages = set(self.dirs.values())
+        self.plain = {self.dirs[p["ImportPath"]] for p in plain if p["ImportPath"] in self.dirs}  # default build
         binaries = lambda listed: [p for p in listed if p["ImportPath"].endswith(".test")]
         self.links = {self.dirs[p["ImportPath"][:-5]]: self.within(p["Deps"]) for p in binaries(plain)}
         self.own = {binary: {binary} for binary in self.links}
@@ -110,8 +111,8 @@ def select(paths, graph):
         if found and found[1]:
             hit |= {binary for binary, own in graph.own.items() if found[0] in own}
         elif found:
-            changed.add(found[0])
-            hit |= {found[0]} | graph.linking(found[0])
+            changed.add(found[0])  # it runs itself unless only COLLABORATION's tags build it, which links it
+            hit |= ({found[0]} & graph.plain) | graph.linking(found[0])
         for package in hit:
             selected.setdefault(package, path)
     return selected, changed

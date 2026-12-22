@@ -42,7 +42,6 @@ PLAIN = [
     *package("cmd/tools/gen-migration/bootcatalog"),
     *package("cmd/tools/gen-migration/seed"),
     *package("cmd/collaboration/internal/app", IgnoredGoFiles=["app_integration_test.go"]),
-    *package("cmd/collaboration/test/e2e", files=(), tests=(), IgnoredGoFiles=["authz_test.go"]),
     *package("cmd/importer", ["internal/app", "internal/domain"]),
 ]
 TAGGED = [*package("cmd/collaboration/internal/app", tests=("app_test.go", "app_integration_test.go")),
@@ -72,6 +71,7 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(self.selected("internal/app/golden/out.txt"), {"internal/app"})
         self.assertEqual(self.selected("cmd/collaboration/internal/app/app_integration_test.go"),
                          {"cmd/collaboration/internal/app", "collaboration"})
+        self.assertEqual(self.selected("cmd/collaboration/test/e2e/helper.go"), {"collaboration"})  # tags only
 
     def test_an_embedded_file_testdata_or_a_deleted_go_file_is_part_of_its_package(self):
         app = self.selected("internal/app/a.go")
@@ -201,6 +201,7 @@ class SelectTests(unittest.TestCase):
                           f"{MODULE}internal/domain/d.go:1.1,2.2 5 0\n{MODULE}cmd/core/sqlc/q.go:1.1,2.2 9 0\n")
             profile.flush()
             with mock.patch("sys.stdout") as stdout:
+                self.assertEqual(coverage_merge.main([profile.name, "--packages", "[]"]), 0)  # only tests changed
                 self.assertEqual(coverage_merge.main([profile.name, "--packages", '["internal/app"]']), 0)
         printed = "".join(call.args[0] for call in stdout.write.call_args_list)
         self.assertIn("coverage: handwritten 75.0% (3/4 statements of the 1 packages this change touches)", printed)

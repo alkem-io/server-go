@@ -509,7 +509,8 @@ them, so it ran, and the figure is the one a run of every test gives. It applies
 over the whole tree. The push to `develop` and the nightly run apply it, so a pull request whose run was narrowed can
 lower total coverage unseen until then: through its changed packages, through a removed or changed test that covered
 a package it only depends on, or through a changed package whose tests now reach less of a package it did not
-change.
+change. A drop below the baseline that a narrowed pull request let through turns `develop` red, and every later run
+of every test fails on it until it is fixed.
 
 The push to `develop` and the nightly run are also the check on the rules: a failure there that no pull request
 showed is a test that reads a file by path, or builds a binary, that `BUILDS` and `READ_BY` do not name, or a flaky
