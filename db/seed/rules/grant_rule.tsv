@@ -216,7 +216,7 @@ design:S23-ROOM-ADMIN-ORDINARY admin READ	room			admin@self	READ	true
 design:S23-ROOM-ADMIN-ORDINARY admin CREATE	room			admin@self	CREATE	true			
 design:S23-ROOM-ADMIN-ORDINARY admin CONTRIBUTE	room			admin@self	CONTRIBUTE	true			
 design:S23-ROOM-ADMIN-ORDINARY admin UPDATE	room			admin@self	UPDATE	true			
-design:S23-ROOM-ADMIN-ORDINARY admin DELETE	room			admin@self	DELETE	true			
+design:S23-ROOM-ADMIN-ORDINARY admin DELETE	room			admin@self	DELETE	true	self.entity_kind in (group)		
 design:S23-ROOM-ADMIN-ORDINARY admin GRANT	room			admin@self	GRANT	true			
 stamped:grant_rule#245	virtual_contributor			content-full-access@platform	CREATE	true			
 stamped:grant_rule#246	virtual_contributor			content-full-access@platform	READ	true			

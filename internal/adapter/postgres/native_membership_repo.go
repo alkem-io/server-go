@@ -127,7 +127,7 @@ func (d nativeRosterData) admitRooms(rows []sqlc.NativeRosterRoomsRow, query app
 	for i, r := range rows {
 		readable := slices.Contains(r.Privileges, "READ")
 		d.rooms[i] = app.RoomMembership{RoomID: r.ID, Exists: true, Readable: readable, IsSpace: r.RIsSpace,
-			IsConversation: r.RIsConversation}
+			IsConversation: r.RIsConversation, IsDirect: r.RIsDirect}
 		if !readable {
 			continue
 		}
