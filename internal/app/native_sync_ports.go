@@ -167,6 +167,7 @@ type ConversationSyncRoom struct {
 	Activity       int64
 	Tags           map[string]bool
 	TagData        json.RawMessage
+	MarkedUnread   json.RawMessage // the reader's m.marked_unread content, nil when never set
 	Unread         *ConversationUnread
 	UnreadThreads  map[uuid.UUID]ConversationUnread
 	NumLive        int

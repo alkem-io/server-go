@@ -36,11 +36,45 @@ func (s *Store) SetMatrixRoomTag(ctx context.Context, room uuid.UUID, tag string
 		if err := requireRoomTagRead(ctx, bound, room, value == nil); err != nil {
 			return err
 		}
-		kind, err := roomTagsKind(ctx, bound)
+		kind, err := actorStateKind(ctx, bound, "room_tags")
 		if err != nil {
 			return err
 		}
 		if err := bound.changeMatrixRoomTag(ctx, room, kind, tag, value); err != nil || tag != app.MatrixMutedTag {
+			return err
+		}
+		return bound.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{
+			RoomID: app.VerdictActor(ctx), WakeChannel: pgscope.NativeStreamChannel,
+		})
+	})
+}
+
+// ReadMatrixMarkedUnread is the reader's m.marked_unread content for a room it may read, nil when it never set one.
+func (s *Store) ReadMatrixMarkedUnread(ctx context.Context, room uuid.UUID) (json.RawMessage, error) {
+	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (json.RawMessage, error) {
+		if err := requireRoomTagRead(ctx, bound, room, false); err != nil {
+			return nil, err
+		}
+		kind, err := actorStateKind(ctx, bound, "marked_unread")
+		if err != nil {
+			return nil, err
+		}
+		rows, err := bound.q.ReadNativeRoomTags(ctx, sqlc.ReadNativeRoomTagsParams{Rooms: []uuid.UUID{room}, Kind: kind})
+		if err != nil || len(rows) == 0 {
+			return nil, err
+		}
+		return rows[0].Value, nil
+	})
+}
+
+// SetMatrixMarkedUnread keeps the reader's m.marked_unread content for a room it may read, and wakes the reader's own
+// syncs, as a mute does, so that its other devices show the flag.
+func (s *Store) SetMatrixMarkedUnread(ctx context.Context, room uuid.UUID, value json.RawMessage) error {
+	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
+		if err := requireRoomTagRead(ctx, bound, room, false); err != nil {
+			return err
+		}
+		if err := bound.setMatrixPreference(ctx, "marked_unread", room.String(), value); err != nil {
 			return err
 		}
 		return bound.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{
@@ -123,17 +157,18 @@ func requireRoomTagRead(ctx context.Context, bound *BoundStore, room uuid.UUID, 
 }
 
 func readNativeRoomTags(ctx context.Context, bound *BoundStore, rooms []uuid.UUID) ([]sqlc.ReadNativeRoomTagsRow, error) {
-	kind, err := roomTagsKind(ctx, bound)
+	kind, err := actorStateKind(ctx, bound, "room_tags")
 	if err != nil {
 		return nil, err
 	}
 	return bound.q.ReadNativeRoomTags(ctx, sqlc.ReadNativeRoomTagsParams{Rooms: rooms, Kind: kind})
 }
 
-func roomTagsKind(ctx context.Context, bound *BoundStore) (uuid.UUID, error) {
-	kind, err := bound.q.NativeMatrixPreferenceBinding(ctx, "room_tags")
+// actorStateKind is the declared actor-state kind of a reader's per-room account data: room_tags or marked_unread.
+func actorStateKind(ctx context.Context, bound *BoundStore, name string) (uuid.UUID, error) {
+	kind, err := bound.q.NativeMatrixPreferenceBinding(ctx, name)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, fmt.Errorf("matrix room tags: %w", domain.ErrKindUnbound)
+		return uuid.Nil, fmt.Errorf("matrix %s: %w", name, domain.ErrKindUnbound)
 	}
 	return kind, err
 }

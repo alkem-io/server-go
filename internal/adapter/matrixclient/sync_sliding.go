@@ -317,11 +317,11 @@ func (s *slidingRoutes) render(ctx context.Context, sess Session, page app.Conve
 	if err != nil {
 		return nil, nil, typistsUntil, false, err
 	}
-	aux := slidingAuxiliary{typing: make(map[string]any), tags: make(map[string][]any)}
+	aux := slidingAuxiliary{typing: make(map[string]any), account: make(map[string][]any)}
 	rooms = make(map[string]any, len(page.Rooms))
 	for _, room := range page.Rooms {
 		if account := selection.request.Extensions["account_data"]; !account.Enabled || !selection.includes(account, room.ID, s.IDs) {
-			room.TagData = nil
+			room.TagData, room.MarkedUnread = nil, nil
 		}
 		roomView, err := s.room(sess, room, page.RoomFacts, selection.selected[room.ID], delivery, typists[room.ID], aux)
 		if err != nil {
@@ -402,9 +402,7 @@ func (s *slidingRoutes) room(sess Session, room app.ConversationSyncRoom, facts 
 	if typing != nil {
 		state = append(state, app.SyncStateEvent{Type: "m.typing", Content: typing})
 	}
-	if room.TagData != nil {
-		state = append(state, app.SyncStateEvent{Type: roomTagType, Content: room.TagData})
-	}
+	state = append(state, roomAccountEvents(room)...)
 	changed := delivery.selectedChanges(room.ID, state, !seen, limit, cfg.stateSelector(s.IDs.User(sess.ActorID)))
 	changed = slices.DeleteFunc(changed, func(event app.SyncStateEvent) bool { return aux.take(s.IDs.Room(room.ID), event) })
 	timeline, err := s.events(room, true)
@@ -490,7 +488,7 @@ func (c slidingRoomConfig) stateSelector(viewer string) func(app.SyncStateEvent)
 	all := slices.ContainsFunc(c.RequiredState, func(pair []string) bool { return pair[0] == "*" && pair[1] == "*" })
 	return func(event app.SyncStateEvent) bool {
 		switch event.Type {
-		case "m.room.name", "m.room.avatar", "m.room.topic", "m.room.power_levels", "m.typing", roomTagType:
+		case "m.room.name", "m.room.avatar", "m.room.topic", "m.room.power_levels", "m.typing", roomTagType, markedUnreadType:
 			return true
 		case "m.room.member":
 			// The viewer always receives its own membership. Former member changes
@@ -556,7 +554,7 @@ func (s *slidingRoutes) extensions(sess Session, page app.ConversationSyncPage,
 	records := eventRender{Envelopes: s.Envelopes}
 	changed := false
 	if ext["account_data"].Enabled {
-		data, markChange, err := s.slidingAccountData(sess, page, selection, aux.tags)
+		data, markChange, err := s.slidingAccountData(sess, page, selection, aux.account)
 		if err != nil {
 			return nil, false, err
 		}
@@ -589,16 +587,16 @@ func (s *slidingRoutes) extensions(sess Session, page app.ConversationSyncPage,
 }
 
 type slidingAuxiliary struct {
-	typing map[string]any
-	tags   map[string][]any
+	typing  map[string]any
+	account map[string][]any // each room's tags and marked-unread flag
 }
 
 func (x slidingAuxiliary) take(room string, event app.SyncStateEvent) bool {
 	switch event.Type {
 	case "m.typing":
 		x.typing[room] = map[string]any{"type": event.Type, "content": event.Content}
-	case roomTagType:
-		x.tags[room] = append(x.tags[room], roomTagAccountData(event.Content))
+	case roomTagType, markedUnreadType:
+		x.account[room] = append(x.account[room], roomAccountData(event))
 	default:
 		return false
 	}
