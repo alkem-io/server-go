@@ -229,10 +229,10 @@ The sync position is a PostgreSQL snapshot, not a counter. Each response's `next
 
 Each sync read runs inside one read-only repeatable-read transaction, so room list, authorization verdicts, rosters and timelines are mutually consistent. The transaction ends before any waiting begins.
 
-Long-polling works as follows. If a read finds nothing new and the client sent a timeout, the request subscribes to two wake sources and reads again when either fires or the timeout passes:
+Long-polling works as follows. If a read finds nothing new and the client sent a timeout, the request registers its actor and the rooms of that read, and waits until a hint for one of them arrives or the timeout passes. Hints come from two sources:
 
-- one process-wide `LISTEN native_stream` connection, fed by the message insert trigger and by membership and room-profile changes;
-- a Redis channel for typing changes.
+- one process-wide `LISTEN native_stream` connection, fed by the message insert trigger and by membership and room-profile changes; such a hint reads the snapshot again;
+- a Redis channel for typing changes, which names the room; such a hint wakes only the requests waiting on that room, and they read the current typists from Redis while the snapshot they already read stands.
 
 The wait is capped by `MATRIX_SYNC_MAX_WAIT`. A lost notification is harmless: the timeout ends the wait with an empty, well-formed response and the client polls again.
 
@@ -251,7 +251,7 @@ The one piece of per-connection state the server keeps is a *delivery record* pe
 ### Read position, typing and presence
 
 - **Receipts and read markers** are message records (`receipt`, `private_receipt`, `fully_read`) keyed by actor. They are monotone: a marker that would move the position backwards is not written. A receipt can cover the whole room, the main timeline, or one thread.
-- **Typing** is ephemeral and never stored in PostgreSQL. `PUT …/typing/{userId}` writes an expiring entry in Redis after checking the room's typing policy for the caller; sync delivers current typists to readers.
+- **Typing** is ephemeral and never stored in PostgreSQL. It is kept per device: `PUT …/typing/{userId}` writes an expiring entry in Redis for the device of the request's access token, after checking the room's typing policy for the caller, and a stop clears only that device's entry. Sync delivers current typists to readers, each user once while any of their devices types. A request that changes nothing a sync shows is answered from Redis before that check and writes nothing: a stop by a device that is not typing, or a start while the device's stored expiry still lasts half the requested timeout, as a client renewing its typing every few seconds sends. Such a renewal is not re-authorized; the entry it would have refreshed expires by itself. Only a change of whether a user shows as typing publishes the room: their first typing device starting, or their last one stopping. An expiry publishes nothing; a waiting sync wakes itself at the earliest expiry among the typing devices of the typists it showed and reads the typists again from Redis, so a typist who leaves without a stop drops out when its typing expires.
 - **Presence** comes from the delivery records, which all Core replicas share, so it needs no store and no write of its own. A connection counts as online, or as idle with `set_presence=unavailable`, until one minute plus `MATRIX_SYNC_MAX_WAIT` after its record was last written, or until its browser session ends. With `set_presence=offline` it takes no part. An online connection wins over an idle one, and an actor with neither is offline. A record is refreshed about once a minute, so `last_active_ago` is no finer than that.
   - `set_presence`, in classic sync's query or sliding sync's body or query, also takes MSC4532's `org.continuwuity.presence_v2.msc4532.active`, `…idle` and `…busy`, read as `online`, `unavailable` and `unavailable`, as ruma maps them. Any other value is refused with `400 M_INVALID_PARAM`, as Synapse does.
   - `PUT /v3/presence/{userId}/status` sets the actor's own status text, from `status_msg` or else MSC4532's `org.continuwuity.presence_v2.msc4532.status` object, and the mode of that device's connections until they sync again. It takes the same states. The show-online preference hides an actor from everyone.
@@ -382,7 +382,7 @@ Live updates for rooms and conversations are delivered through Matrix sync, not 
 | `MATRIX_MAX_REQUEST_BYTES` | request body limit for Matrix routes |
 | `MATRIX_SYNC_TOKEN_KEY` | secret (at least 32 bytes) that signs sync, history and filter tokens |
 | `MATRIX_SYNC_MAX_WAIT` | upper bound of a sync long-poll |
-| `MATRIX_SYNC_POLL`, `MATRIX_SYNC_TYPING_HORIZON` | sync probe interval and retention of the typing change log |
+| `MATRIX_SYNC_POLL`, `MATRIX_SYNC_TYPING_HORIZON` | validated but read nowhere; kept while deployment files set them |
 | `MATRIX_LIVEKIT_SERVICE_URL`, `MATRIX_TURN_URIS`, `MATRIX_TURN_SHARED_SECRET` | enable the call routes |
 | `matrix.mentionable_actor_kinds` (`alkemio.yml`) | actor kinds that can be mentioned |
 

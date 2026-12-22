@@ -536,6 +536,7 @@ type matrixMediaStack struct {
 	ids                    matrixclient.MatrixIDs
 	ingest                 *app.FileIngestService
 	sessions               *middleware.SessionConfig
+	replica                func(*testing.T) http.Handler // a second Core over the same database and Redis
 }
 
 func newMatrixMediaStack(t *testing.T, pool *pgxpool.Pool, principals matrixMediaStackPrincipals) matrixMediaStack {
@@ -574,28 +575,38 @@ func newMatrixMediaStack(t *testing.T, pool *pgxpool.Pool, principals matrixMedi
 	publicKey := coreUploadKey(t)
 	uploads, err := uploadService(store, cfg)
 	require.NoError(t, err)
-	matrix, err := conversationMatrixRoutes(ctx, cfg, authConfig, store, source, redis, system, principals, nil, logger)
-	require.NoError(t, err)
-	core := chi.NewRouter()
-	matrix.mountPublic(core)
-	internal := internalRouter(store, logger)
-	t.Run("startup requires an upload authority", func(t *testing.T) {
-		for _, missing := range []*app.UploadService{nil, {}} {
-			router := chi.NewRouter()
-			err := mountCoreInternalGateway(router, cfg, authConfig, store, missing, matrix, http.NotFoundHandler(), logger)
-			require.ErrorContains(t, err, "mount internal Matrix media: upload")
-			require.Empty(t, router.Routes(), "a failed startup must not serve staging routes")
-		}
+	// replica starts one more Core's Matrix routes, with their own wake listeners, over the same database and Redis.
+	replica := func(t *testing.T, check func(*matrixRuntime)) (http.Handler, chi.Router) {
+		matrix, err := conversationMatrixRoutes(ctx, cfg, authConfig, store, source, redis, system, principals, nil, logger)
+		require.NoError(t, err)
+		check(matrix)
+		core, internal := chi.NewRouter(), internalRouter(store, logger)
+		matrix.mountPublic(core)
+		require.NoError(t, mountCoreInternalGateway(internal, cfg, authConfig, store, uploads, matrix, http.NotFoundHandler(), logger))
+		core.Handle("/_matrix/client/*", forwardMatrixTestRequests(internal, internal, false))
+		return core, internal
+	}
+	core, internal := replica(t, func(matrix *matrixRuntime) {
+		t.Run("startup requires an upload authority", func(t *testing.T) {
+			for _, missing := range []*app.UploadService{nil, {}} {
+				router := chi.NewRouter()
+				err := mountCoreInternalGateway(router, cfg, authConfig, store, missing, matrix, http.NotFoundHandler(), logger)
+				require.ErrorContains(t, err, "mount internal Matrix media: upload")
+				require.Empty(t, router.Routes(), "a failed startup must not serve staging routes")
+			}
+		})
 	})
-	require.NoError(t, mountCoreInternalGateway(internal, cfg, authConfig, store, uploads, matrix, http.NotFoundHandler(), logger))
 	coreServer := httptest.NewUnstartedServer(internal)
 	coreServer.Config = buildInternalServer(coreServer.Listener.Addr().String(), internal)
 	coreServer.Start()
 	t.Cleanup(coreServer.Close)
-	core.Handle("/_matrix/client/*", forwardMatrixTestRequests(internal, internal, false))
 	file, ingest := matrixMediaFileRouter(t, pool, store, app.FileCachePolicy{MaxResidence: 168 * time.Hour, ReconcileInterval: 5 * time.Minute}, coreServer.URL, publicKey, system)
 	return matrixMediaStack{core: core, file: forwardMatrixTestRequests(internal, file, true), ingest: ingest,
-		ids: matrixclient.MatrixIDs{Server: cfg.Matrix.ServerName}, legacyFile: file, sessions: auth}
+		ids: matrixclient.MatrixIDs{Server: cfg.Matrix.ServerName}, legacyFile: file, sessions: auth,
+		replica: func(t *testing.T) http.Handler {
+			core, _ := replica(t, func(*matrixRuntime) {})
+			return core
+		}}
 }
 
 func matrixMediaFileRouter(t *testing.T, pool *pgxpool.Pool, store *postgres.Store, cachePolicy app.FileCachePolicy,

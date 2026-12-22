@@ -92,8 +92,8 @@ type slidingTypingFixture struct {
 	actors map[uuid.UUID][]uuid.UUID
 }
 
-func (f *slidingTypingFixture) Typists(context.Context, []uuid.UUID, time.Time) (map[uuid.UUID][]uuid.UUID, error) {
-	return f.actors, nil
+func (f *slidingTypingFixture) Typists(context.Context, []uuid.UUID, time.Time) (map[uuid.UUID][]uuid.UUID, time.Time, error) {
+	return f.actors, time.Time{}, nil
 }
 
 type slidingTestReply struct {
@@ -330,11 +330,9 @@ func TestSlidingRejectsInvalidRequestBeforeReadingTheRoomList(t *testing.T) {
 	require.Nil(t, reader.windows, "rejected requests never read room data")
 }
 
-type slidingTestWake chan struct{}
+type slidingTestWake chan bool
 
-func (w slidingTestWake) Subscribe() (<-chan struct{}, func()) { return w, func() {} }
-
-func (w slidingTestWake) SubscribeActor(uuid.UUID) (<-chan struct{}, func([]app.ConversationSyncRoom), func()) {
+func (w slidingTestWake) SubscribeActor(uuid.UUID) (<-chan bool, func([]app.ConversationSyncRoom), func()) {
 	return w, func([]app.ConversationSyncRoom) {}, func() {}
 }
 
@@ -349,10 +347,10 @@ func TestSlidingKeepsTheAdmissionForTheDurationOfThePoll(t *testing.T) {
 		page: app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: "8:8:"}}
 	tokens, err := NewSyncTokens(make([]byte, 32))
 	require.NoError(t, err)
-	wakes, typingWakes := make(slidingTestWake, 1), make(slidingTestWake, 1)
+	wakes := make(slidingTestWake, 1)
 	typing := &slidingTypingFixture{actors: map[uuid.UUID][]uuid.UUID{}}
 	routes := &SyncRoutes{Envelopes: Envelopes{IDs: ids}, Tokens: tokens, Logger: zap.NewNop(),
-		MaxRequestBytes: 65536, MaxTimeout: time.Second, TypingWakes: typingWakes,
+		MaxRequestBytes: 65536, MaxTimeout: time.Second,
 		Deliveries: slidingDeliveryFixture{rows: make(map[uuid.UUID][]byte)}}
 	router := chi.NewRouter()
 	Mount(router, RouteGroup{Authenticate: func(next http.Handler) http.Handler { return gateway.Admit(next, false) },
@@ -380,10 +378,10 @@ func TestSlidingKeepsTheAdmissionForTheDurationOfThePoll(t *testing.T) {
 		resolver.result = app.SessionResolution{State: app.SessionInvalid}
 		reader.afterRead = nil
 	}
-	typingWakes <- struct{}{}
+	wakes <- false
 	idle := post("?timeout=10&pos="+url.QueryEscape(response.Pos), http.StatusOK)
 	require.Empty(t, idle.Rooms, "an idle poll does not repeat state")
-	require.Empty(t, typingWakes)
+	require.Empty(t, wakes)
 	require.Equal(t, 3, resolver.calls, "one admission per request, including the poll that waited")
 	refused := post("?timeout=1000&pos="+url.QueryEscape(idle.Pos), http.StatusUnauthorized)
 	require.Equal(t, "M_UNKNOWN_TOKEN", refused.ErrCode)
@@ -393,7 +391,7 @@ func TestSlidingKeepsTheAdmissionForTheDurationOfThePoll(t *testing.T) {
 	reader.afterRead = func() {
 		reader.rooms[0].State.Name = renamed
 		reader.afterRead = nil
-		wakes <- struct{}{}
+		wakes <- true
 	}
 	changed := post("?timeout=1000&pos="+url.QueryEscape(idle.Pos), http.StatusOK)
 	require.Contains(t, string(changed.Rooms[ids.Room(room)]), renamed)

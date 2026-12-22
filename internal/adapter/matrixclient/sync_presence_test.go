@@ -201,7 +201,7 @@ func TestPresenceChangeWaitsForTheNextResponse(t *testing.T) {
 		}
 		waiting := poll()
 		w.store.show(w.peer, "online", "")
-		w.wakes <- struct{}{} // a wake without an event for this connection
+		w.wakes <- true // a stream wake without an event for this connection
 		time.Sleep(presenceTestWait - time.Second)
 		synctest.Wait()
 		require.Empty(t, waiting, "a presence change ends no long poll")

@@ -245,18 +245,21 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 	wait time.Duration, delivery *syncDelivery, prior conversationCursor,
 ) (app.ConversationSyncPage, error) {
 	if req.Since == nil || wait <= 0 {
-		return c.readClassicPage(ctx, req)
+		page, _, err := c.readClassicPage(ctx, req, app.ConversationSyncPage{}, true)
+		return page, err
 	}
 	ready, watch, unsubscribe := c.wakes.SubscribeActor(sess.ActorID)
 	req.WatchRooms = watch
 	defer unsubscribe()
-	wakeTyping, unsubscribeTyping := c.subscribeTyping()
-	defer unsubscribeTyping()
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 
+	var page app.ConversationSyncPage
+	reread := true
 	for {
-		page, err := c.readClassicPage(ctx, req)
+		var err error
+		var typistsUntil time.Time
+		page, typistsUntil, err = c.readClassicPage(ctx, req, page, reread)
 		if err != nil || wait == 0 || !page.Next.SameCluster(req.Since) || len(page.Left) != 0 || slices.ContainsFunc(page.Rooms, hasConversationEvents) {
 			return page, err
 		}
@@ -267,8 +270,8 @@ func (c *conversationRoutes) poll(ctx context.Context, req app.ConversationSyncR
 		if err != nil || changed {
 			return page, err
 		}
-		timedOut, err := waitForSync(ctx, ready, wakeTyping, timer.C)
-		if err != nil {
+		var timedOut bool
+		if timedOut, reread, err = waitForSync(ctx, ready, timer.C, expiryOf(typistsUntil)); err != nil {
 			return app.ConversationSyncPage{}, err
 		}
 		if timedOut {
