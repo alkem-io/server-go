@@ -152,7 +152,9 @@ func newSpaceWritesFixture(t *testing.T) *spaceWritesFixture {
 		SpaceTags:   store,
 		SpaceEvents: &app.SpaceEvents{Repo: store, Reader: reader},
 		Membership:  &app.MembershipService{Repository: store, Repo: store, Reader: store, Boot: boot},
-		Viewer:      &app.ViewerService{Reader: store, Accounts: store, Subtree: reader}}
+		Viewer:      &app.ViewerService{Reader: store, Accounts: store, Subtree: reader},
+		Actor: &app.ActorService{Repo: store.Actors(), Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: zaptest.NewLogger(t)},
+			Attributes: store, Settings: &app.SettingsService{Tx: store}}}
 	f.handler = graphadapter.NewServer(generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{Svc: svc}, Directives: resolver.Directives()}), true, false)
 	return f
 }
@@ -637,4 +639,32 @@ func TestUpdateTemplateBodyHandleLimitOverHTTP(t *testing.T) {
 	const rename = `mutation($id:UUID!){updateSpace(id:$id,handle:"ab"){id}}`
 	require.Empty(t, f.do(t, f.stranger, rename, map[string]any{"id": body(f.rootTemplate)}).Errors, "a top-level template body is no subspace")
 	f.refused(t, f.do(t, f.stranger, rename, map[string]any{"id": body(f.template)}), "VALIDATION")
+}
+
+// A subspace's handle keeps its 3 to 28 characters through updateActor as through updateSpace (FC-LEGACY-INPUT-LENGTHS),
+// and a handle-only updateActor writes the space's updated_at.
+func TestSubspaceHandleLimitOnBothEditsOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newSpaceWritesFixture(t)
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO criterion(id,subject_match,mode,resource,view) VALUES(700200,'identity','exact',$1,'direct')`, f.stranger)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(t.Context(), `INSERT INTO grant_rule(id,target_id,criterion,privilege,cascade)
+ VALUES(700200,$1,700200,'READ',false),(700201,$1,700200,'UPDATE',false),(700202,$1,700200,'UPDATE_NAMEID',false)`, f.first)
+	require.NoError(t, err)
+	stored := f.value(t, `SELECT handle FROM entity WHERE id=$1`, f.first)
+	for _, mutation := range []string{"updateSpace", "updateActor"} {
+		for _, handle := range []string{"ab", strings.Repeat("a", 29)} {
+			f.refused(t, f.do(t, f.stranger, `mutation($id:UUID!,$handle:String){`+mutation+`(id:$id,handle:$handle){id}}`,
+				map[string]any{"id": f.first, "handle": handle}), "VALIDATION")
+			require.Equal(t, stored, f.value(t, `SELECT handle FROM entity WHERE id=$1`, f.first), mutation+" "+handle)
+		}
+	}
+	_, err = f.pool.Exec(t.Context(), `UPDATE entity SET updated_at='2000-01-01' WHERE id=$1`, f.first)
+	require.NoError(t, err)
+	renamed := "renamed-" + uuid.NewString()[:8]
+	response := f.do(t, f.stranger, `mutation($id:UUID!,$handle:String){updateActor(id:$id,handle:$handle){id}}`,
+		map[string]any{"id": f.first, "handle": renamed})
+	require.Empty(t, response.Errors)
+	require.Equal(t, renamed, f.value(t, `SELECT handle FROM entity WHERE id=$1`, f.first))
+	require.Equal(t, true, f.value(t, `SELECT updated_at>'2000-01-02' FROM entity WHERE id=$1`, f.first), "the handle write sets updated_at")
 }
