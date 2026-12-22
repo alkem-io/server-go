@@ -15,15 +15,33 @@ import (
 	"github.com/alkem-io/server-go/internal/app"
 )
 
-// typingWakes watches the room's published typing changes; the check it returns expects exactly n more.
+// typingWakes watches the room's published typing changes; the check it returns expects exactly n more. It returns once
+// its own subscription has received a probe room. Counting the channel's subscribers would also count an earlier
+// test's subscription that is still closing.
 func typingWakes(ctx context.Context, t *testing.T, rdb *goredis.Client, room uuid.UUID) func(n int, what string) {
-	wakes := make(chan struct{}, 16)
+	wakes, live, probe := make(chan struct{}, 16), make(chan struct{}, 1), uuid.New()
 	go RunTypingWakes(ctx, rdb, func(changed uuid.UUID) {
-		if changed == room { // only the changed room is named; other tests may share the server
+		switch changed { // only this helper's rooms are named; other tests may share the server
+		case room:
 			wakes <- struct{}{}
+		case probe:
+			select {
+			case live <- struct{}{}:
+			default:
+			}
 		}
 	}, zap.NewNop())
-	time.Sleep(100 * time.Millisecond) // the subscription is live before the first publish
+	require.Eventually(t, func() bool {
+		if rdb.Publish(ctx, typingChannel, probe.String()).Err() != nil {
+			return false
+		}
+		select {
+		case <-live:
+			return true
+		case <-time.After(20 * time.Millisecond):
+			return false
+		}
+	}, 5*time.Second, 10*time.Millisecond, "the typing subscription is live before the first publish")
 	return func(n int, what string) {
 		t.Helper()
 		for range n {
