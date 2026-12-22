@@ -382,7 +382,7 @@ Live updates for rooms and conversations are delivered through Matrix sync, not 
 | `MATRIX_MAX_REQUEST_BYTES` | request body limit for Matrix routes |
 | `MATRIX_SYNC_TOKEN_KEY` | secret (at least 32 bytes) that signs sync, history and filter tokens |
 | `MATRIX_SYNC_MAX_WAIT` | upper bound of a sync long-poll |
-| `MATRIX_SYNC_POLL`, `MATRIX_SYNC_TYPING_HORIZON` | sync probe interval; the typing horizon is validated but read nowhere |
+| `MATRIX_SYNC_POLL`, `MATRIX_SYNC_TYPING_HORIZON` | validated but read nowhere; kept while deployment files set them |
 | `MATRIX_LIVEKIT_SERVICE_URL`, `MATRIX_TURN_URIS`, `MATRIX_TURN_SHARED_SECRET` | enable the call routes |
 | `matrix.mentionable_actor_kinds` (`alkemio.yml`) | actor kinds that can be mentioned |
 

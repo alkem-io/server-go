@@ -32,6 +32,7 @@ func (r *typingPolicyRepo) TypingPolicy(ctx context.Context, room uuid.UUID) (Na
 
 type typingWriter struct {
 	sets      int
+	starts    int // sets that started the actor's typing
 	clears    int
 	room      uuid.UUID
 	actor     uuid.UUID
@@ -41,8 +42,11 @@ type typingWriter struct {
 	expiryErr error
 }
 
-func (w *typingWriter) Set(_ context.Context, room, actor uuid.UUID, until time.Time) error {
+func (w *typingWriter) Set(_ context.Context, room, actor uuid.UUID, until time.Time, start bool) error {
 	w.sets++
+	if start {
+		w.starts++
+	}
 	w.room, w.actor, w.until, w.stored = room, actor, until, until
 	return w.err
 }
@@ -116,7 +120,7 @@ func TestNativeTypingNoOpsReadOnlyTheStore(t *testing.T) {
 	assert.Zero(t, writer.clears)
 	set(true, int64Pointer(30000))
 	assert.Equal(t, 1, repo.calls, "a start reads the policy")
-	assert.Equal(t, 1, writer.sets)
+	assert.Equal(t, 1, writer.starts, "and is written as a start")
 	set(true, int64Pointer(30000))
 	set(true, nil)
 	assert.Equal(t, 1, repo.calls, "a renewal within half the timeout reads no policy")
@@ -125,6 +129,7 @@ func TestNativeTypingNoOpsReadOnlyTheStore(t *testing.T) {
 	set(true, int64Pointer(30000))
 	assert.Equal(t, 2, repo.calls, "an expiry moving by more than half the timeout is checked and written")
 	assert.Equal(t, 2, writer.sets)
+	assert.Equal(t, 1, writer.starts, "as a renewal, not a start")
 	writer.stored = time.Now().Add(-time.Millisecond)
 	set(false, nil)
 	assert.Equal(t, 2, repo.calls, "a stop after the entry expired reads no policy")
@@ -132,6 +137,7 @@ func TestNativeTypingNoOpsReadOnlyTheStore(t *testing.T) {
 	set(false, nil)
 	assert.Equal(t, 4, repo.calls, "a start after expiry and a stop while typing read the policy")
 	assert.Equal(t, 3, writer.sets)
+	assert.Equal(t, 2, writer.starts, "a start after expiry is a start")
 	assert.Equal(t, 1, writer.clears)
 
 	writer.expiryErr = errors.New("redis unavailable")

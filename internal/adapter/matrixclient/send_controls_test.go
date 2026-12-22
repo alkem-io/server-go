@@ -80,7 +80,7 @@ type typingStore struct {
 	until        time.Time
 }
 
-func (s *typingStore) Set(_ context.Context, _, _ uuid.UUID, until time.Time) error {
+func (s *typingStore) Set(_ context.Context, _, _ uuid.UUID, until time.Time, _ bool) error {
 	s.sets++
 	s.until = until
 	return nil

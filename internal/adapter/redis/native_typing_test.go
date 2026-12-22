@@ -6,13 +6,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	goredis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+
+	"github.com/alkem-io/server-go/internal/config"
 )
 
-// Typing is ephemeral: current typists until their expiry. Only a write that starts or stops an actor's typing
-// publishes, naming its room; a renewal by a typist and a stop by an actor who was not typing wake no one.
+// Typing is ephemeral: current typists until their expiry. A start and a stop publish their room in the same
+// transaction as the write; a renewal publishes nothing.
 func TestTypingStoreSetsExpiresClearsAndWakes(t *testing.T) {
 	_, rdb := newTestStore(t, 2*time.Minute) // only the client is used
 	ctx, cancel := context.WithCancel(context.Background())
@@ -51,13 +54,13 @@ func TestTypingStoreSetsExpiresClearsAndWakes(t *testing.T) {
 	}
 	require.True(t, expiry(a).IsZero(), "an actor with no entry has no expiry")
 	before := time.Now()
-	require.NoError(t, typing.Set(ctx, room, a, before.Add(time.Hour)))
+	require.NoError(t, typing.Set(ctx, room, a, before.Add(time.Hour), true))
 	require.Equal(t, before.Add(time.Hour).UnixMilli(), expiry(a).UnixMilli())
-	require.NoError(t, typing.Set(ctx, room, b, before.Add(time.Second)))
+	require.NoError(t, typing.Set(ctx, room, b, before.Add(time.Second), true))
 	woke(2, "each actor starting to type wakes its room")
-	require.NoError(t, typing.Set(ctx, room, a, before.Add(2*time.Hour)))
-	require.NoError(t, typing.Clear(ctx, room, uuid.New()))
-	woke(0, "a renewal by a typist or a stop by an actor who was not typing wakes no one")
+	require.NoError(t, typing.Set(ctx, room, a, before.Add(2*time.Hour), false))
+	woke(0, "a renewal wakes no one")
+	require.Equal(t, before.Add(2*time.Hour).UnixMilli(), expiry(a).UnixMilli(), "a renewal extends the expiry")
 
 	got, err := typing.Typists(ctx, []uuid.UUID{room}, time.Now())
 	require.NoError(t, err)
@@ -69,7 +72,7 @@ func TestTypingStoreSetsExpiresClearsAndWakes(t *testing.T) {
 	ttl, err := rdb.PTTL(ctx, typingKey(room)).Result()
 	require.NoError(t, err)
 	assert.Greater(t, ttl, 30*time.Minute, "a shorter typist never shortens the room's lifetime")
-	require.NoError(t, typing.Set(ctx, room, b, time.Now().Add(time.Hour)))
+	require.NoError(t, typing.Set(ctx, room, b, time.Now().Add(time.Hour), true))
 	woke(1, "an actor whose typing expired starts again")
 
 	require.NoError(t, typing.Clear(ctx, room, a))
@@ -78,6 +81,33 @@ func TestTypingStoreSetsExpiresClearsAndWakes(t *testing.T) {
 	got, err = typing.Typists(ctx, []uuid.UUID{room}, time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, []uuid.UUID{b}, got[room], "a cleared typist is gone")
+}
+
+// A write and its publish are one transaction: when Redis refuses the publish, here by an ACL, the write does not
+// happen either, so the start or stop is still there for a retry to make and announce.
+func TestTypingWriteAndPublishAreOneTransaction(t *testing.T) {
+	_, rdb := newTestStore(t, 2*time.Minute) // only the client is used
+	ctx := context.Background()
+	user := "typing-no-publish-" + uuid.NewString()
+	require.NoError(t, rdb.Do(ctx, "ACL", "SETUSER", user, "on", "nopass", "~*", "&*", "+@all", "-publish").Err())
+	t.Cleanup(func() { _ = rdb.Do(context.Background(), "ACL", "DELUSER", user).Err() })
+	refusing := goredis.NewClient(&goredis.Options{Addr: config.IntegrationRedisAddr(), Username: user, Password: "unused"})
+	t.Cleanup(func() { _ = refusing.Close() })
+	typing, refused := NewTyping(rdb, time.Minute), NewTyping(refusing, time.Minute)
+	room, actor := uuid.New(), uuid.New()
+	t.Cleanup(func() { _ = rdb.Del(context.Background(), typingKey(room)).Err() })
+	typists := func() []uuid.UUID {
+		t.Helper()
+		got, err := typing.Typists(ctx, []uuid.UUID{room}, time.Now())
+		require.NoError(t, err)
+		return got[room]
+	}
+
+	require.Error(t, refused.Set(ctx, room, actor, time.Now().Add(time.Hour), true))
+	require.Empty(t, typists(), "a start whose publish is refused writes nothing")
+	require.NoError(t, typing.Set(ctx, room, actor, time.Now().Add(time.Hour), true))
+	require.Error(t, refused.Clear(ctx, room, actor))
+	require.Equal(t, []uuid.UUID{actor}, typists(), "a stop whose publish is refused leaves the typist")
 }
 
 // Corrupt typing entries surface as errors, never as silently skipped typists or rooms.

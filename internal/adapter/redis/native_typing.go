@@ -18,8 +18,8 @@ import (
 
 const typingChannel = "alkemio:ntyping"
 
-// Typing implements app.SyncTyping: a hash of typists and their expiry per room. A write that starts or stops an
-// actor's typing publishes the room on typingChannel, so that only the syncs holding it wake.
+// Typing implements app.SyncTyping and app.NativeTypingWriter: a hash of typists and their expiry per room. A write
+// that starts or stops an actor's typing publishes the room on typingChannel, so that only the syncs holding it wake.
 type Typing struct {
 	rdb     *goredis.Client
 	horizon time.Duration
@@ -36,42 +36,31 @@ func NewTyping(rdb *goredis.Client, horizon time.Duration) *Typing {
 
 func typingKey(room uuid.UUID) string { return "alkemio:ntyping:{" + room.String() + "}" }
 
-func (t *Typing) Set(ctx context.Context, room, actor uuid.UUID, until time.Time) error {
-	return t.write(ctx, room, actor, until)
-}
-
-func (t *Typing) Clear(ctx context.Context, room, actor uuid.UUID) error {
-	return t.write(ctx, room, actor, time.Time{})
-}
-
-// typingWrite sets one typist's expiry (ARGV[2], in ms) or, when it is empty, clears it, and publishes the room when
-// that starts or stops the actor's typing as judged at Redis's own time: one atomic step, so a change is never left
-// unpublished and a renewal or a stop by an actor who was not typing publishes nothing.
-var typingWrite = goredis.NewScript(`
-local t = redis.call('TIME')
-local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-local prior = tonumber(redis.call('HGET', KEYS[1], ARGV[1]))
-local typing = prior ~= nil and prior > now
-if ARGV[2] == '' then
-  redis.call('HDEL', KEYS[1], ARGV[1])
-else
-  redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
-  redis.call('PEXPIRE', KEYS[1], ARGV[3], 'NX')
-  redis.call('PEXPIRE', KEYS[1], ARGV[3], 'GT')
-end
-if typing == (ARGV[2] == '') then redis.call('PUBLISH', ARGV[4], ARGV[5]) end
-return 1
-`)
-
-// write records the actor typing until the given time, or stopped for the zero time. A new hash gets a lifetime of
-// the horizon past the expiry; an existing one only ever extends.
-func (t *Typing) write(ctx context.Context, room, actor uuid.UUID, until time.Time) error {
-	expiry, ttl := "", int64(0)
-	if !until.IsZero() {
-		expiry, ttl = strconv.FormatInt(until.UnixMilli(), 10), (time.Until(until) + t.horizon).Milliseconds()
+// Set records the actor typing until the given time. A start publishes the room in the same transaction; a renewal
+// changes no typist a sync shows and publishes nothing. A new hash gets a lifetime of the horizon past the expiry; an
+// existing one only ever extends.
+func (t *Typing) Set(ctx context.Context, room, actor uuid.UUID, until time.Time, start bool) error {
+	key, ttl := typingKey(room), time.Until(until)+t.horizon
+	pipe := t.rdb.TxPipeline()
+	pipe.HSet(ctx, key, actor.String(), until.UnixMilli())
+	pipe.ExpireNX(ctx, key, ttl)
+	pipe.ExpireGT(ctx, key, ttl)
+	if start {
+		pipe.Publish(ctx, typingChannel, room.String())
 	}
-	if err := typingWrite.Run(ctx, t.rdb, []string{typingKey(room)}, actor.String(), expiry, ttl, typingChannel, room.String()).Err(); err != nil {
-		return fmt.Errorf("typing write: %w", err)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return fmt.Errorf("typing set: %w", err)
+	}
+	return nil
+}
+
+// Clear stops the actor's typing and publishes the room in the same transaction.
+func (t *Typing) Clear(ctx context.Context, room, actor uuid.UUID) error {
+	pipe := t.rdb.TxPipeline()
+	pipe.HDel(ctx, typingKey(room), actor.String())
+	pipe.Publish(ctx, typingChannel, room.String())
+	if _, err := pipe.Exec(ctx); err != nil {
+		return fmt.Errorf("typing clear: %w", err)
 	}
 	return nil
 }

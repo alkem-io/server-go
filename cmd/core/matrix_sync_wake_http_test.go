@@ -198,8 +198,8 @@ func TestMatrixSyncTargetsCommitWakes(t *testing.T) {
 
 // A typing change wakes only the syncs holding its room, on every Core, and a wake for typing alone reads no
 // snapshot: the waiter answers, classic and sliding, from the typists in the typing store. A typist renewing its
-// typing reads nothing from the database and publishes nothing. The syncs wait on a second Core; typing goes through
-// either.
+// typing runs no statement beyond its request's admission, reads no typing policy and publishes nothing. The syncs wait
+// on a second Core; typing goes through either.
 func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	f := newProducerFixture(t)
 	alice, aSubject := convOtherActor(t, f.pool, "typing-alice", "Typing Alice")
@@ -219,13 +219,22 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 	other.core = stack.replica(t)
 	rdb := goredis.NewClient(&goredis.Options{Addr: config.IntegrationRedisAddr()})
 	t.Cleanup(func() { require.NoError(t, rdb.Close()) })
-	var published atomic.Int32
+	probe := uuid.New() // a room no sync holds, to show the counting subscriber is live
+	var published, probed atomic.Int32
 	go redisadapter.RunTypingWakes(t.Context(), rdb, func(room uuid.UUID) {
-		if room == roomB {
+		switch room {
+		case roomB:
 			published.Add(1)
+		case probe:
+			probed.Add(1)
 		}
 	}, zap.NewNop())
-	typing := func(core http.Handler, room uuid.UUID, on bool) int32 { // answers the request's policy reads
+	probes := redisadapter.NewTyping(rdb, time.Minute)
+	require.Eventually(t, func() bool {
+		require.NoError(t, probes.Set(t.Context(), probe, writer, time.Now().Add(time.Second), true))
+		return probed.Load() > 0
+	}, 5*time.Second, 50*time.Millisecond, "the counting subscriber is live")
+	typing := func(core http.Handler, room uuid.UUID, on bool) (policies, statements int32) { // of the request
 		counted := &matrixWakePoll{first: make(chan struct{}, 1)}
 		path := "/_matrix/client/v3/rooms/" + url.PathEscape(stack.ids.Room(room)) + "/typing/" + url.PathEscape(stack.ids.User(writer))
 		request := httptest.NewRequestWithContext(context.WithValue(t.Context(), matrixWakePollKey{}, counted), http.MethodPut, path,
@@ -235,7 +244,7 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		core.ServeHTTP(recorder, request)
 		require.Equal(t, http.StatusOK, recorder.Code, "%s", recorder.Body)
-		return counted.policies.Load()
+		return counted.policies.Load(), counted.statements.Load()
 	}
 	typists := func(p *matrixWakePoll) []string {
 		var result struct {
@@ -290,42 +299,58 @@ func TestMatrixSyncTypingWakesOnlyItsRoom(t *testing.T) {
 		require.EqualValues(t, 1, p.snapshots.Load(), "a typing-only wake reads no snapshot")
 	}
 
-	// The first typing answer also shows the second Core's typing subscription is live before room A is tried.
-	first := startMatrixWakePoll(t, other, "alice")
+	var want int32 // room B's publishes, each a start or a stop of the writer
+	change := func(on bool) {
+		policies, _ := typing(stack.core, roomB, on)
+		require.EqualValues(t, 1, policies, "a start or a stop reads the room's typing policy")
+		want++
+	}
+	// A stop by an actor who is not typing ends before the policy read: its statements are the request's admission.
+	policies, admission := typing(other.core, roomB, false)
+	require.Zero(t, policies, "a stop by an actor who is not typing reads no policy")
+	require.Equal(t, want, published.Load(), "and publishes nothing")
+	counted := func(what string) {
+		require.Eventually(t, func() bool { return published.Load() == want }, time.Second, 10*time.Millisecond, what)
+	}
+
+	// The first answer also shows the second Core's typing subscription is live before room A is tried. Each attempt
+	// waits on a fresh poll, begun while the writer is not typing, and the writer only starts: the answer can only be
+	// that start.
+	var first *matrixWakePoll
 	for deadline := time.Now().Add(5 * time.Second); ; {
 		require.True(t, time.Now().Before(deadline), "typing in the waiter's room answers it")
-		typing(stack.core, roomB, false)
-		typing(stack.core, roomB, true)
+		first = startMatrixWakePoll(t, other, "alice")
+		change(true)
 		select {
 		case <-first.done:
 		case <-time.After(100 * time.Millisecond):
+			first.cancel()
+			<-first.done
+			change(false)
 			continue
 		}
 		break
 	}
 	answered(first, "typing on one Core answers a waiter of its room on the other")
 	require.Equal(t, []string{stack.ids.User(writer)}, typists(first))
+	counted("each start and stop publishes its room once")
 
 	poll := startMatrixWakePoll(t, other, "alice")
 	sliding := startSlidingWakePoll(t, other, "alice",
 		fmt.Sprintf(`{"room_subscriptions":{%q:{}},"extensions":{"typing":{"enabled":true}}}`, stack.ids.Room(roomB)))
 	typing(stack.core, roomA, true)
 	waiting("typing in room A neither wakes nor reads for a waiter of room B", poll, sliding)
-	renewals := published.Load()
-	for settled := false; !settled; renewals = published.Load() { // every earlier publish is counted
-		time.Sleep(100 * time.Millisecond)
-		settled = published.Load() == renewals
-	}
-	require.Zero(t, typing(other.core, roomB, true), "a renewal reads no policy from the database")
+	policies, statements := typing(other.core, roomB, true)
+	require.Zero(t, policies, "a renewal reads no policy from the database")
+	require.Equal(t, admission, statements, "a renewal runs no statement beyond its admission")
 	waiting("a typist renewing its typing reads no statement and keeps every waiter waiting", poll, sliding)
-	require.Equal(t, renewals, published.Load(), "a renewal publishes nothing")
-	require.EqualValues(t, 1, typing(stack.core, roomB, false), "a stop reads the room's typing policy")
+	require.Equal(t, want, published.Load(), "a renewal publishes nothing")
+	change(false)
 	answered(poll, "a typist leaving room B answers its classic waiter")
 	require.Empty(t, typists(poll))
 	answered(sliding, "a typist leaving room B answers its sliding waiter")
 	require.Contains(t, sliding.recorder.Body.String(), `"user_ids":[]`)
-	require.Eventually(t, func() bool { return published.Load() == renewals+1 }, time.Second, 10*time.Millisecond,
-		"a typist leaving publishes once")
+	counted("a typist leaving publishes once")
 }
 
 func inviteMatrixWakeHolder(t *testing.T, f *producerFixture, holder uuid.UUID, role string) uuid.UUID {
