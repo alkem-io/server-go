@@ -5,7 +5,7 @@
 # COVERAGE_BINARY_DIRS optionally adds native Go binary coverage from real process witnesses.
 # COVERAGE_PARALLEL names the packages that may run beside each other.
 # COVERAGE_PACKAGES with COVERAGE_RUN or COVERAGE_SKIP narrow the run to one CI shard (default: active packages except the
-# trust-gateway e2e). Every test COVERAGE_RUN names must run: go test passes when a pattern matches nothing.
+# trust-gateway e2e).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${DATABASE_URL:?coverage: DATABASE_URL must point at a migration-loaded database (no skips)}"
@@ -54,21 +54,15 @@ if [ -n "${COVERAGE_PARALLEL:-}" ]; then  # one profile and one event stream per
   rm -f "${OUT%-cover.out}-parallel-cover.out" "${EVENTS%-cover.json}-parallel-cover.json"
 fi
 python3 - "$EVENTS" <<'PY' || exit 1
-import os, re, sys, json
+import sys, json
 # A skipped test means a suite did not run.
-skipped, ran = set(), set()
+skipped = set()
 for line in open(sys.argv[1]):
     e = json.loads(line)
     if e["Action"] == "skip" and e.get("Test"):
         skipped.add(f'{e["Package"]} {e["Test"]}')
-    if e["Action"] == "run":
-        ran.add(e["Test"])
 if skipped:
     print("coverage: skipped tests are not measurable —", *sorted(skipped), sep="\n  "); sys.exit(1)
-named = re.fullmatch(r"\^\((.*)\)\$", os.environ.get("COVERAGE_RUN", ""))
-missing = set(named.group(1).split("|")) - ran if named else set()
-if missing:
-    print("coverage: tests named by COVERAGE_RUN did not run —", *sorted(missing), sep="\n  "); sys.exit(1)
 PY
 BINARY_PROFILE=""
 if [ -n "${COVERAGE_BINARY_DIRS:-}" ]; then

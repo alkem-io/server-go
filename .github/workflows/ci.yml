@@ -16,11 +16,12 @@ on:
   # decide which tests a change runs: a rule that misses an input shows up here.
   schedule:
     - cron: '17 2 * * *'
-# A newer commit cancels the run of an older one, on a pull request and on develop or main alike: merges do not queue
-# behind each other. The nightly run has a group of its own and is never cancelled by a push.
+# A newer commit cancels the run of an older one on a pull request. Every commit pushed to develop or main gets a full
+# run of its own, as does the nightly run: none is cancelled, and none waits behind another (a group holds one pending
+# run and cancels the one before it).
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
-  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 env:
@@ -319,9 +320,9 @@ jobs:
   # The suite runs one package at a time against one database, so it is split across parallel jobs, each with its own
   # Postgres, NATS and Redis; `coverage` merges their profiles and applies the baseline. cmd/core is the largest
   # package and is split by test name.
-  # Decides which tests this run needs. A pull request into develop runs the tests of the test files its change
-  # selects (tools/gates/select_tests.py): a shard with none still has a job, which does nothing, and a shard with
-  # some runs only those. Every other run, the push to develop and the nightly run among them, runs every test.
+  # Decides which test packages this run needs. A pull request into develop runs those its change can affect
+  # (tools/gates/select_tests.py): a shard with none still has a job, which does nothing, and `rest` runs only its
+  # selected packages. Every other run, the push to develop and the nightly run among them, runs every test.
   select:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
@@ -330,11 +331,14 @@ jobs:
       contents: read
     outputs:
       shards: ${{ steps.select.outputs.shards }}
-      # The selected test files as a JSON list; empty when the run runs every test.
-      tests: ${{ steps.select.outputs.tests }}
+      # The selected packages as a JSON list, empty when the run runs every test, and those whose code changed.
+      packages: ${{ steps.select.outputs.packages }}
+      changed: ${{ steps.select.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version-file: go.mod, cache: false }
       - id: select
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -430,8 +434,8 @@ jobs:
       - name: Select the shard
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         env:
-          TESTS: ${{ needs.select.outputs.tests }}
-        run: bash scripts/ci/test-shard.sh "${{ matrix.shard }}" "$TESTS" >> "$GITHUB_ENV"
+          PACKAGES: ${{ needs.select.outputs.packages }}
+        run: bash scripts/ci/test-shard.sh "${{ matrix.shard }}" "$PACKAGES" >> "$GITHUB_ENV"
       - name: Prepare unprivileged tests
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         run: bash scripts/ci/unprivileged-tests.sh
@@ -473,9 +477,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
           path: .cache/${{ matrix.shard }}-test-times.tsv
-      # A narrowed run measures no coverage: its profile covers only the tests it ran.
       - name: Upload coverage profile
-        if: ${{ steps.docs.outputs.heavy == 'true' && needs.select.outputs.tests == '' }}
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage-${{ matrix.shard }}
@@ -494,8 +497,8 @@ jobs:
           key: go-test-${{ matrix.cache }}-${{ github.sha }}
 
 
-  # Merges the shard profiles and applies the baseline, on a run of every test. A pull request whose run was narrowed
-  # is not measured, and says so: a profile of part of the tests would read as a drop. The push to develop measures it.
+  # Merges the shard profiles and applies the baseline, on a run of every test. A narrowed run reports the coverage
+  # of the packages its change touches, which every test that links them measured, and applies no baseline.
   coverage:
     needs: [select, test]
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
@@ -507,17 +510,13 @@ jobs:
       - id: docs
         run: python3 -B tools/gates/docs_only.py "${{ github.event_name }}" "${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        if: ${{ steps.docs.outputs.heavy == 'true' && needs.select.outputs.tests == '' }}
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
         with: { pattern: coverage-*, path: shards, merge-multiple: true }
       - name: Check merged test coverage
-        if: ${{ steps.docs.outputs.heavy == 'true' && needs.select.outputs.tests == '' }}
-        run: bash scripts/ci/check.sh coverage shards
-      - name: Say that coverage was not measured
-        if: ${{ steps.docs.outputs.heavy == 'true' && needs.select.outputs.tests != '' }}
-        run: |
-          said='not measured: this pull request ran only the tests its change selects. The push to develop and the nightly run measure coverage and apply the baseline.'
-          echo "coverage: $said" | tee coverage.log
-          echo "::notice title=Coverage::$said"
+        if: ${{ steps.docs.outputs.heavy == 'true' }}
+        env:
+          CHANGED: ${{ needs.select.outputs.packages != '' && needs.select.outputs.changed || '' }}
+        run: bash scripts/ci/check.sh coverage shards "$CHANGED"
       - name: Upload the merged profile
         if: ${{ !cancelled() && steps.docs.outputs.heavy == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -530,10 +529,9 @@ jobs:
 
   # Advisory, as in server: SonarQube's analysis and quality gate never block a merge. sonarqube.alkem.io runs the
   # community branch plugin, so pull requests are analysed as pull requests and pushes to develop and main as their
-  # branches; the scanner detects which. It reads the merged coverage profile from the coverage job; a narrowed
-  # run has none, and its analysis leaves coverage out so that the missing profile does not read as no coverage.
+  # branches; the scanner detects which. It reads the merged coverage profile from the coverage job.
   sonarqube:
-    needs: [select, coverage]
+    needs: [coverage]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -551,8 +549,6 @@ jobs:
         if: ${{ steps.docs.outputs.heavy == 'true' }}
         uses: sonarsource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8
         continue-on-error: true
-        with:
-          args: ${{ needs.select.outputs.tests != '' && '-Dsonar.coverage.exclusions=**/*' || '' }}
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
