@@ -11,12 +11,17 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/alkem-io/server-go/internal/config"
 )
 
 var dockerHostnameMount = regexp.MustCompile(`/containers/([0-9a-f]{64})/hostname`)
 
 func DockerPlacement(t *testing.T) []string {
 	t.Helper()
+	if config.IntegrationDockerHostNetwork() {
+		return []string{"--network", "host"}
+	}
 	mounts, err := os.ReadFile("/proc/self/mountinfo")
 	require.NoError(t, err)
 	match := dockerHostnameMount.FindSubmatch(mounts)
@@ -28,11 +33,6 @@ func DockerPlacement(t *testing.T) []string {
 	job := string(match[1])
 	output, err := exec.CommandContext(t.Context(), "docker", "inspect", "--format",
 		"{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}", job).CombinedOutput() // #nosec G204 -- fixed inspection of the current Docker job.
-	if err != nil && strings.Contains(strings.ToLower(string(output)), "no such object: "+job) {
-		// Docker in Docker: the daemon runs inside this container, so its host network is this container's network.
-		t.Logf("the Docker daemon does not know container %s; using its host network", job)
-		return []string{"--network", "host"}
-	}
 	require.NoError(t, err, "job network: %s", output)
 	require.NotEmpty(t, strings.TrimSpace(string(output)), "Docker job has no reported network")
 	return []string{"--network", "container:" + job, "--pid", "container:" + job}
