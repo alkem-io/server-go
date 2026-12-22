@@ -95,7 +95,7 @@ Matrix power levels are not stored. `m.room.power_levels` is computed for each r
 | The viewer itself, able to read but not to send | -1 |
 | Everyone else | 0 |
 
-The thresholds are fixed: state changes, invite, kick and ban need 100; redacting others' messages and `@room` notifications need 50. In a Matrix space the level needed to send any event is 100, so spaces are read-only containers.
+The thresholds are fixed: state changes, invite, kick and ban need 100; redacting others' messages and `@room` notifications need 50. In a Matrix space the level needed to send any event is 100, so spaces are read-only containers. In a direct room the level needed to redact the other party's message is 101, which nobody reaches.
 
 ## Room name, topic and avatar
 
@@ -138,7 +138,7 @@ Order inside a room is `origin_server_ts` alone. Each insert takes `greatest(now
 | `media` | image, file, audio or video message | `CREATE_MESSAGE` and `CONTRIBUTE` |
 | `replace` | edit of the sender's own `text` message | `CONTRIBUTE` |
 | `reaction` | emoji reaction to a message | `CREATE_MESSAGE_REACTION` |
-| `redaction` | removal of a `text`, `media` or `reaction` record | `DELETE_MESSAGE`, or none beyond `READ` for the sender's own record |
+| `redaction` | removal of a `text`, `media` or `reaction` record | `DELETE_MESSAGE`, or none beyond `READ` for the sender's own record; in a direct room only the sender's own record |
 | `member` | `leave` or `ban` membership change in a conversation | written by the leave and moderation paths |
 | `receipt`, `private_receipt`, `fully_read` | read position per actor | `READ` |
 | `call_member`, `call_notify` | call signalling, when calling is configured | `CREATE_MESSAGE` |
