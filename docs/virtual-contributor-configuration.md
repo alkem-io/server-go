@@ -42,10 +42,15 @@ continues to pass an uncleared identifier to the worker. Refusing that retired
 configuration, and executing Responses requests, require the compatible worker.
 No account is migrated automatically.
 
-For a `libra-flow` persona, save the JSON object in
+The workshop is a saved graph on a generic contributor. Create the contributor
+on the `generic` engine and save the JSON object in
 [prompt-graphs/workshop-design.json](prompt-graphs/workshop-design.json) as
 `config.prompt_graph` using the same mutation. Select its intended knowledge
 source using the existing knowledge configuration before asking it a question.
+There is no separate workshop engine: `libra-flow` stays in the catalogue,
+disabled and without a route, and no contributor can be created on it. The
+migration named `vc_retire_libra_flow` moved its contributors to `generic`, giving
+the workshop graph to any that had no saved graph and leaving a saved one as it was.
 The graph retrieves `{bok_id}-knowledge`. It cannot select an unrelated collection.
 Typed graphs may contain at most 50 nodes and 100 edges. Each `retrieve` node
 accepts an optional integer `n_results` from 1 through 50 (worker default 10) and
@@ -70,8 +75,9 @@ version 1 ingestion commands and completion contract before a refresh can finish
 ## Refreshing knowledge
 
 Apply all pending migrations before starting Core: it starts only on a database at
-its newest migration. Knowledge refresh comes with the migration named
-`vc_ingestion_commands` (the numbers follow `develop`, the names are stable). A manager queues a refresh through
+its newest migration, which is the one named `vc_retire_libra_flow`. Knowledge
+refresh comes with the migration named `vc_ingestion_commands` (the numbers follow
+`develop`, the names are stable). A manager queues a refresh through
 the authenticated private API.
 
 ```graphql
@@ -141,7 +147,7 @@ plan it chooses and is not bounded by the budget: when it walks the parent's chi
 in index order it stops one key past the budget, and with other plans it can read all
 of a parent's children or more.
 
-Expert, generic and Libra Flow contributors use the selected space or owned base.
+Expert and generic contributors use the selected space or owned base.
 Guidance queues one website command containing the ordered `baseUrls` snapshot
 `["https://alkem.io","https://welcome.alkem.io","https://www.alkemio.org"]`,
 independently of any selected knowledge source. Its input contains `personaId`,
@@ -254,8 +260,8 @@ turn bound, the fixed window of the newest rows with redactions and read markers
 in it, ordering and roles, another room, private messages, redactions, future
 turns, retries and resets. The configuration test verifies an explicit identifier
 clear preserves the ciphertext, preserves partial legacy graph updates, saves the
-actual workshop graph to a `libra-flow`
-persona, and creates a keyless generic contributor.
+actual workshop graph to a generic contributor, and creates a keyless generic
+contributor.
 
 The ingestion tests cover private GraphQL denial, exact owned-base isolation,
 public-space reads, mixed-visibility descendants, admission without feed rows,

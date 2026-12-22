@@ -95,7 +95,7 @@ func ingestionType(p AgentPersona, sourceType string) (string, error) {
 	switch p.Engine {
 	case "guidance":
 		return "website", nil
-	case "expert", "generic", "libra-flow":
+	case "expert", "generic":
 		if p.Knowledge != nil && (sourceType == "space" || sourceType == "knowledge_base") {
 			return sourceType, nil
 		}
