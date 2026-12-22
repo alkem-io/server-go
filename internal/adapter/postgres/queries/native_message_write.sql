@@ -40,6 +40,8 @@ SELECT r.kind::text AS room_kind, parent.id AS owner_id, parent.entity_type::tex
   WHERE r.id = sqlc.arg(room)::uuid
     AND (r.kind NOT IN ('direct', 'group') OR parent.entity_type = 'messaging')
     AND (r.kind <> 'direct' OR recipient.id IS NOT NULL)
+    -- Both parties of a direct room administer it, which must not reach into what the other one said.
+    AND (r.kind <> 'direct' OR sqlc.arg(event_kind)::text <> 'redaction' OR m.sender_id = bound_actor())
     AND (sqlc.narg(relation_target)::uuid IS NULL OR (
       t.namespace = 'native' AND t.options->>'channel' = 'timeline'
       AND CASE sqlc.arg(event_kind)::text
