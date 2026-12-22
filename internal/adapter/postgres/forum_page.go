@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -96,7 +97,7 @@ func (s *Store) readForumPage(ctx context.Context, q app.SubtreeQuery) (*app.Sub
 			}
 			listing.Headers.Place(*r.ID, header)
 		}
-		return listing, nil
+		return listing, s.markArchivedCategories(listing.Headers)
 	})
 }
 
@@ -123,4 +124,21 @@ func (s *Store) forumHeader(r *sqlc.ReadForumPageRow, fields []string, selection
 		h.Details.SelectedReferences = map[string]*uuid.UUID{"author": r.Author, "room": r.Room}
 	}
 	return h, nil
+}
+
+// markArchivedCategories marks each forum category the type's archived_handles option names: the forum leaves such a
+// category out of its list, while the category, its discussions and their links stay readable.
+func (s *Store) markArchivedCategories(headers app.BootDocument) error {
+	raw := s.registry.TypeOption("forum_category", "archived_handles")
+	if len(raw) == 0 {
+		return nil
+	}
+	var archived []string
+	if err := json.Unmarshal(raw, &archived); err != nil {
+		return fmt.Errorf("forum_category archived_handles: %w", err)
+	}
+	for _, header := range headers {
+		header.Archived = header.Type == "forum_category" && header.Handle != nil && slices.Contains(archived, *header.Handle)
+	}
+	return nil
 }

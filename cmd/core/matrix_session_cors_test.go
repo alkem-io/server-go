@@ -23,9 +23,9 @@ func TestEntryCORSIsolatesMatrixSessionPreflight(t *testing.T) {
 		status  int
 		allowed bool
 	}{
-		{"/_matrix/client/v3/sync", "https://platform.test", "X-Alkemio-Client,X-Alkemio-Client-Instance", http.StatusOK, true},
-		{"/_matrix/client/v3/sync", "https://homepage.platform.test", "X-Alkemio-Client,X-Alkemio-Client-Instance", http.StatusForbidden, false},
-		{"/_matrix/client/v3/sync", "https://foreign.test", "X-Alkemio-Client,X-Alkemio-Client-Instance", http.StatusForbidden, false},
+		{"/_matrix/client/v3/sync", "https://platform.test", "X-Alkemio-Client", http.StatusOK, true},
+		{"/_matrix/client/v3/sync", "https://homepage.platform.test", "X-Alkemio-Client", http.StatusForbidden, false},
+		{"/_matrix/client/v3/sync", "https://foreign.test", "X-Alkemio-Client", http.StatusForbidden, false},
 	} {
 		t.Run(test.path+"/"+test.origin, func(t *testing.T) {
 			called := false

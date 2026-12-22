@@ -218,7 +218,6 @@ func TestConversationMatrixHTTP(t *testing.T) {
 	newRequest := func(method, path, body string, sessionCookie *http.Cookie) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, method, "/_matrix/client"+path, strings.NewReader(body))
 		r.Header.Set("X-Alkemio-Client", "web")
-		r.Header.Set("X-Alkemio-Client-Instance", tab)
 		if sessionCookie != nil {
 			r.AddCookie(sessionCookie)
 		}
@@ -339,13 +338,6 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 	require.Nil(t, convMatrixMetadata(t, router, nil).Viewer.Matrix)
 	versions := request(t, "GET", "/versions", "", nil, http.StatusOK)
 	require.JSONEq(t, `{"org.matrix.simplified_msc3575":true}`, string(versions["unstable_features"]))
-	// The instance header is no longer read: a web request without one is served like any other.
-	noInstance := newRequest("GET", "/v3/sync", "", memberCookie)
-	noInstance.Header.Del("X-Alkemio-Client-Instance")
-	served := httptest.NewRecorder()
-	router.ServeHTTP(served, noInstance)
-	require.Equal(t, http.StatusOK, served.Code, served.Body.String())
-
 	request(t, "GET", "/v3/sync", "", nil, 401)
 	request(t, "GET", "/v3/sync?timeout=-1", "", memberCookie, 400)
 	require.Equal(t, "M_INVALID_PARAM", convJSONString(t, request(t, "GET", "/v3/sync?filter=unknown", "", memberCookie, 400)["errcode"]))
@@ -1051,7 +1043,7 @@ WHERE entity_id=$1 AND state_key=$2 AND attribute_type_id IN (
 		served := forwardMatrixTestRequests(private, private, false)
 		callRoom := convRoom(t, pool, member, peer, false)
 		testMountedMatrixCall(t, pool, served, matrixclient.MatrixIDs{Server: cfg.Matrix.ServerName}, callRoom, member,
-			cookie(member, memberSub), cookie(peer, peerSub), tab)
+			cookie(member, memberSub), cookie(peer, peerSub))
 	})
 	t.Run("room history honors requested page sizes within the history cap", func(t *testing.T) {
 		testMatrixRoomHistoryPageSizes(t, pool, member, peer, memberCookie, request)
@@ -1109,10 +1101,9 @@ func testMatrixSharedBrowserDevice(t *testing.T, router http.Handler, cookie *ht
 	t.Helper()
 	const syncPath = "/v3/sync"
 	const whoami = "/v3/account/whoami"
-	request := func(tab, path string) map[string]json.RawMessage {
+	request := func(path string) map[string]json.RawMessage {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/_matrix/client"+path, nil)
 		req.Header.Set("X-Alkemio-Client", "web")
-		req.Header.Set("X-Alkemio-Client-Instance", tab)
 		req.AddCookie(cookie)
 		res := httptest.NewRecorder()
 		router.ServeHTTP(res, req)
@@ -1121,24 +1112,19 @@ func testMatrixSharedBrowserDevice(t *testing.T, router http.Handler, cookie *ht
 		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &body))
 		return body
 	}
-	left, right := uuid.NewString(), uuid.NewString()
-	identity := request(left, whoami)
+	identity := request(whoami)
 	require.Equal(t, actorID, convJSONString(t, identity["user_id"]))
 	device := convJSONString(t, identity["device_id"])
 	require.NotEmpty(t, device)
-	require.Equal(t, identity, request(right, whoami))
-	// Tabs closed without a release and app cold starts each bring a new instance; however many a session has
-	// seen, the next one is admitted to the same device.
-	for range 40 {
-		require.Equal(t, identity, request(uuid.NewString(), whoami))
-	}
-	leftSince := convJSONString(t, request(left, syncPath)["next_batch"])
-	rightSince := convJSONString(t, request(right, syncPath)["next_batch"])
-	require.NotEqual(t, leftSince, rightSince)
-	leftNext := request(left, syncPath+"?since="+url.QueryEscape(leftSince))
-	rightNext := request(right, syncPath+"?since="+url.QueryEscape(rightSince))
-	require.JSONEq(t, `{"join":{},"leave":{},"invite":{}}`, string(leftNext["rooms"]))
-	require.JSONEq(t, `{"join":{},"leave":{},"invite":{}}`, string(rightNext["rooms"]))
+	// Every tab and app start of one session is admitted to the same device.
+	require.Equal(t, identity, request(whoami))
+	firstSince := convJSONString(t, request(syncPath)["next_batch"])
+	secondSince := convJSONString(t, request(syncPath)["next_batch"])
+	require.NotEqual(t, firstSince, secondSince)
+	firstNext := request(syncPath + "?since=" + url.QueryEscape(firstSince))
+	secondNext := request(syncPath + "?since=" + url.QueryEscape(secondSince))
+	require.JSONEq(t, `{"join":{},"leave":{},"invite":{}}`, string(firstNext["rooms"]))
+	require.JSONEq(t, `{"join":{},"leave":{},"invite":{}}`, string(secondNext["rooms"]))
 	return device
 }
 
@@ -1153,14 +1139,12 @@ func testMatrixMatrixPresence(t *testing.T, pool *pgxpool.Pool, router http.Hand
 	actorID := ids.User(actor)
 	var sample convRequestSample
 	client := func(sessionCookie *http.Cookie) convPresenceRequest {
-		tab := uuid.NewString()
 		return func(method, path, body string, status int) map[string]json.RawMessage {
 			t.Helper()
 			sample = convRequestSample{}
 			started := time.Now()
 			r := httptest.NewRequestWithContext(context.WithValue(ctx, convRequestSampleKey{}, &sample), method, "/_matrix/client"+path, strings.NewReader(body))
 			r.Header.Set("X-Alkemio-Client", "web")
-			r.Header.Set("X-Alkemio-Client-Instance", tab)
 			r.AddCookie(sessionCookie)
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, r)
@@ -1297,11 +1281,9 @@ func testMatrixPresenceWritesDuringWaitingSync(t *testing.T, ctx context.Context
 	syncPath, statusPath, setting string,
 ) {
 	t.Helper()
-	tab := uuid.NewString()
 	send := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(ctx, method, "/_matrix/client"+path, strings.NewReader(body))
 		r.Header.Set("X-Alkemio-Client", "web")
-		r.Header.Set("X-Alkemio-Client-Instance", tab)
 		r.AddCookie(cookie)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, r)

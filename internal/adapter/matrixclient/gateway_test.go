@@ -20,51 +20,6 @@ import (
 	"github.com/alkem-io/server-go/internal/logging"
 )
 
-// Web clients release their instance when a tab closes. Nothing is kept per instance, so the release only
-// answers: 204 for the platform origin whatever the session state, and it never touches the session.
-func TestGatewayAnswersInstanceReleaseWithoutTouchingTheSession(t *testing.T) {
-	const origin = "https://platform.test"
-	const endpoint = "/api/auth/matrix/instance"
-	instance := uuid.New()
-	for _, tc := range []struct {
-		name, origin, header string
-		state                app.SessionState
-		want                 int
-	}{
-		{"signed in", origin, instance.String(), app.SessionValid, http.StatusNoContent},
-		{"foreign origin", "https://element.test", instance.String(), app.SessionValid, http.StatusForbidden},
-		{"malformed tab", origin, "invalid", app.SessionValid, http.StatusNoContent},
-		{"no tab", origin, "", app.SessionValid, http.StatusNoContent},
-		{"signed out", origin, instance.String(), app.SessionAbsent, http.StatusNoContent},
-		{"expired cookie", origin, instance.String(), app.SessionInvalid, http.StatusNoContent},
-		{"unavailable", origin, instance.String(), app.SessionUnavailable, http.StatusNoContent},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resolved := livePlatformResolution()
-			resolved.State = tc.state
-			resolver := &platformResolverWitness{result: resolved}
-			devices := &platformDevicesWitness{}
-			gateway, err := NewGateway(&SessionAuth{Resolver: resolver, Devices: devices, Logger: zap.NewNop()}, nil, origin)
-			require.NoError(t, err)
-			router := chi.NewRouter()
-			router.Delete(endpoint, gateway.ReleaseInstance)
-			request := httptest.NewRequest(http.MethodDelete, endpoint, nil)
-			request.Header.Set("Origin", tc.origin)
-			request.Header.Set("X-Alkemio-Client", "web")
-			if tc.header != "" {
-				request.Header.Set("X-Alkemio-Client-Instance", tc.header)
-			}
-			response := httptest.NewRecorder()
-			router.ServeHTTP(response, request)
-			require.Equal(t, tc.want, response.Code, response.Body.String())
-			require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
-			require.Zero(t, devices.calls, "release admits nothing")
-			require.Zero(t, resolver.calls, "release reads no session")
-			require.Empty(t, resolver.renew)
-		})
-	}
-}
-
 func TestGatewayUsesOneAdmissionForPlatformAndBearerOnTheSameURL(t *testing.T) {
 	const endpoint = "/_matrix/client/v3/account/whoami"
 	for _, tc := range []struct {
@@ -217,7 +172,6 @@ func TestGatewayLogsWhySessionResolutionFailedUnlessTheClientLeft(t *testing.T) 
 			router.Get("/_matrix/client/v3/account/whoami", gateway.Admit(http.NotFoundHandler(), false).ServeHTTP)
 			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/_matrix/client/v3/account/whoami", nil)
 			req.Header.Set("X-Alkemio-Client", "web")
-			req.Header.Set("X-Alkemio-Client-Instance", uuid.NewString())
 			res := httptest.NewRecorder()
 			router.ServeHTTP(res, req)
 			require.Equal(t, tc.want, res.Code, res.Body.String())
