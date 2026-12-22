@@ -11,12 +11,17 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/alkem-io/server-go/internal/config"
 )
 
 var dockerHostnameMount = regexp.MustCompile(`/containers/([0-9a-f]{64})/hostname`)
 
 func DockerPlacement(t *testing.T) []string {
 	t.Helper()
+	if config.IntegrationDockerHostNetwork() {
+		return []string{"--network", "host"}
+	}
 	mounts, err := os.ReadFile("/proc/self/mountinfo")
 	require.NoError(t, err)
 	match := dockerHostnameMount.FindSubmatch(mounts)

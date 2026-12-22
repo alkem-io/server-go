@@ -17,6 +17,9 @@ func IntegrationLatencyReportOnly() bool       { return os.Getenv("LATENCY_REPOR
 func IntegrationLatencyCredentials() string    { return os.Getenv("LATENCY_CREDENTIALS") }
 func IntegrationBootEvidenceDirectory() string { return os.Getenv("BOOT_EVIDENCE_DIR") }
 
+// IntegrationDockerHostNetwork is set by hand where the Docker daemon runs inside the container the tests run in.
+func IntegrationDockerHostNetwork() bool { return os.Getenv("TESTKIT_DOCKER_NETWORK") == "host" }
+
 // IntegrationDB is the database configuration of the live-database tests.
 func IntegrationDB() DB {
 	return DB{URL: IntegrationDatabaseURL(), TransactionTimeout: integrationTransactionTimeout}
