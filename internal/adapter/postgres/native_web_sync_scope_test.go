@@ -14,6 +14,7 @@ import (
 )
 
 func TestNativeWebSyncScopesBeforeRoomAndTimelineReads(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
@@ -90,76 +91,4 @@ func TestNativeWebSyncScopesBeforeRoomAndTimelineReads(t *testing.T) {
 	require.NotContains(t, extra, hidden)
 	require.Len(t, extra[discussion].Timeline, 1)
 	require.JSONEq(t, string(all[discussion].Timeline[0].Payload), string(extra[discussion].Timeline[0].Payload))
-}
-
-func TestNativeStockProjectionExcludesOnlyTheSelectedCategory(t *testing.T) {
-	ctx := t.Context()
-	pool := testkit.RegistryDatabase(t)
-	store := registeredStore(t, pgscope.New(pool))
-	viewer, peer, _ := creationTestActors(t, pool)
-	actor := conversationCreateActor(ctx, viewer)
-	conversations := app.ConversationService{Rooms: store}
-	direct, err := conversations.CreateConversation(actor, app.CreateConversationInput{Direct: true, Invitees: []uuid.UUID{peer}})
-	require.NoError(t, err)
-	group, err := conversations.CreateConversation(actor, app.CreateConversationInput{Invitees: []uuid.UUID{peer}})
-	require.NoError(t, err)
-
-	var space, forumCategory uuid.UUID
-	require.NoError(t, pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(), 'matrix-category-fixture', 'Matrix categories',
- '{"allow_subspaces":false,"allow_callouts":true,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"inherit","allow_platform_support_as_admin":false,"visibility":"active"}',
- (SELECT id FROM entity WHERE parent_id=$1 AND entity_type='account'), $1)`, viewer).Scan(&space))
-	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM entity WHERE entity_type='forum_category' ORDER BY id LIMIT 1`).Scan(&forumCategory))
-
-	post := func(parent uuid.UUID, kind string, responseKind *string) uuid.UUID {
-		t.Helper()
-		var id uuid.UUID
-		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO post(id,content_kind,starts_on,response_kind)
- VALUES(create_entity_with_profile('post',$1,NULL,'Matrix category post',p_created_by=>$2),
- $3::authz_entity_kind,CASE WHEN $3::authz_entity_kind='event' THEN CURRENT_DATE END,$4) RETURNING id`,
-			parent, viewer, kind, responseKind).Scan(&id))
-		return id
-	}
-	room := func(owner uuid.UUID, kind string) uuid.UUID {
-		t.Helper()
-		var id uuid.UUID
-		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO room(id,kind)
- VALUES(create_entity_with_profile('room',$1,NULL,'Matrix category room',p_created_by=>$2),$3) RETURNING id`, owner, viewer, kind).Scan(&id))
-		return id
-	}
-	responseKind := "text"
-	callout := post(space, "text", &responseKind)
-	categories := map[string]uuid.UUID{
-		"callout":          room(callout, "comments"),
-		"post":             room(post(callout, "text", nil), "comments"),
-		"calendar_event":   room(post(space, "event", nil), "comments"),
-		"discussion_forum": room(post(forumCategory, "text", nil), "comments"),
-		"updates":          room(space, "updates"),
-	}
-	ids := make([]uuid.UUID, 0, 4+len(categories))
-	ids = append(ids, space, forumCategory, direct, group)
-	for _, id := range categories {
-		ids = append(ids, id)
-	}
-	stock := app.WithMessageIdentity(actor, app.MessageIdentity{Transport: app.MessageTransportMatrix,
-		Authority: app.MessageAuthorityBearer, DeviceID: "stock-device",
-		GrantRef: &app.DeviceGrantRef{ClientID: "element", ConsentRequestID: uuid.New()}})
-	for category, hidden := range categories {
-		t.Run(category, func(t *testing.T) {
-			configured := store.WithMatrixContentExclusions([]string{category})
-			nodes, err := configured.ProjectedNodes(stock, app.ProjectionQuery{ActorID: viewer, IDs: ids})
-			require.NoError(t, err)
-			joined := make([]uuid.UUID, 0, len(nodes))
-			for _, node := range nodes {
-				require.True(t, node.Joined)
-				joined = append(joined, node.ID)
-			}
-			want := make([]uuid.UUID, 0, len(ids)-1)
-			for _, id := range ids {
-				if id != hidden {
-					want = append(want, id)
-				}
-			}
-			require.ElementsMatch(t, want, joined)
-		})
-	}
 }

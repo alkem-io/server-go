@@ -50,9 +50,10 @@ func (s *Store) BindView(view *pgscope.View) *BoundStore {
 
 func (s *Store) WithTx(ctx context.Context, fn func(context.Context, app.Transaction) error) error {
 	for attempt := 0; attempt < 2; attempt++ {
-		err := s.inTx(ctx, s.source, func(ctx context.Context, tx *pgscope.View) error {
-			scoped := s.BindView(tx)
-			return fn(ctx, &transaction{BoundStore: scoped})
+		err := s.inTx(ctx, s.source, func(ctx context.Context, view *pgscope.View) error {
+			return s.BindView(view).writeAccessChanges(ctx, func(ctx context.Context, scoped *BoundStore) error {
+				return fn(ctx, &transaction{BoundStore: scoped})
+			})
 		})
 		var pgErr *pgconn.PgError
 		if attempt == 0 && errors.As(err, &pgErr) && pgErr.Code == "40P01" {

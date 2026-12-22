@@ -13,6 +13,7 @@ import (
 	"github.com/alkem-io/server-go/cmd/collaboration/internal/domain/model"
 	corehttp "github.com/alkem-io/server-go/internal/adapter/http"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 	"github.com/alkem-io/server-go/internal/domain/entity"
 )
 
@@ -69,4 +70,32 @@ func TestCoreAuthorization(t *testing.T) {
 			require.False(t, result.Allowed)
 		})
 	}
+}
+
+func TestAdmissionAfterLiveAccessFailure(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/authz/live-access" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"allowed":true}`))
+	}))
+	server.Config.Protocols = new(http.Protocols)
+	server.Config.Protocols.SetUnencryptedHTTP2(true)
+	server.Start()
+	defer server.Close()
+	core, err := corehttp.NewFileCoreClient(server.URL, time.Second)
+	require.NoError(t, err)
+	defer core.Close()
+	adapter := New(core, 1, time.Minute, 1)
+
+	document, actor := uuid.New(), uuid.New()
+	_, err = adapter.LiveAccess(t.Context(), domain.LiveAccessRequest{
+		Scope: domain.AccessScope{Kind: "actor", ID: actor},
+		Pairs: []domain.LiveAccessPair{{Document: document, Actor: actor}},
+	})
+	require.Error(t, err)
+	admission, err := adapter.Evaluate(t.Context(), model.Identity{ActorID: &actor}, model.DocumentID(document.String()), model.PrivilegeRead)
+	require.NoError(t, err)
+	require.True(t, admission.Allowed)
 }

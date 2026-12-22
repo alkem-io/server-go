@@ -323,7 +323,7 @@ WITH input AS MATERIALIZED (
  SELECT owner,attribute_type_id,value,author,now() FROM input WHERE authz_fact_name IS NULL
  ON CONFLICT (entity_id,attribute_type_id)
  DO UPDATE SET value=EXCLUDED.value,updated_by=EXCLUDED.updated_by,updated_at=now()
- RETURNING entity_id
+ RETURNING entity_id,(old).value AS previous -- (old): sqlc cannot resolve old.value in a CTE insert
 ), fact AS (
  INSERT INTO entity_fact(entity_id,entity_type,fact_id,value)
  SELECT i.owner,i.entity_type,f.fact_id,ROW(f.value_kind,
@@ -339,7 +339,8 @@ WITH input AS MATERIALIZED (
  WHERE id IN (SELECT entity_id FROM attribute UNION ALL SELECT entity_id FROM fact)
  RETURNING id
 )
-SELECT EXISTS(SELECT FROM touched)::boolean AS written,EXISTS(SELECT FROM attribute)::boolean AS attribute
+SELECT EXISTS(SELECT FROM touched)::boolean AS written,EXISTS(SELECT FROM attribute)::boolean AS attribute,
+ (SELECT a.previous FROM attribute a)::jsonb AS previous
 `
 
 type SetEntitySettingParams struct {
@@ -352,8 +353,10 @@ type SetEntitySettingParams struct {
 type SetEntitySettingRow struct {
 	Written   bool
 	Attribute bool
+	Previous  []byte
 }
 
+// previous: the attribute value this write replaced, NULL on a first write or for a fact-backed setting
 func (q *Queries) SetEntitySetting(ctx context.Context, arg SetEntitySettingParams) (SetEntitySettingRow, error) {
 	row := q.db.QueryRow(ctx, SetEntitySetting,
 		arg.Value,
@@ -362,7 +365,7 @@ func (q *Queries) SetEntitySetting(ctx context.Context, arg SetEntitySettingPara
 		arg.AttributeTypeID,
 	)
 	var i SetEntitySettingRow
-	err := row.Scan(&i.Written, &i.Attribute)
+	err := row.Scan(&i.Written, &i.Attribute, &i.Previous)
 	return i, err
 }
 

@@ -2,8 +2,9 @@ package config
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
+
+	"github.com/alkem-io/server-go/internal/logging"
 )
 
 type FileStorageCredential struct {
@@ -22,7 +23,7 @@ func LoadFileStorageCredentials() (map[string]FileStorageCredential, error) {
 	}
 	var result map[string]FileStorageCredential
 	if err := json.Unmarshal([]byte(raw), &result); err != nil || result == nil {
-		return nil, errors.New("FILE_STORAGE_CREDENTIALS must be a target-keyed object")
+		return nil, logging.Diagnostic("FILE_STORAGE_CREDENTIALS must be a target-keyed object")
 	}
 	return result, nil
 }

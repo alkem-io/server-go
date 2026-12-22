@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/adapter/http/middleware"
+	"github.com/alkem-io/server-go/internal/adapter/hydra"
 	"github.com/alkem-io/server-go/internal/adapter/kratos"
 	"github.com/alkem-io/server-go/internal/adapter/matrixclient"
 	redisadapter "github.com/alkem-io/server-go/internal/adapter/redis"
@@ -32,6 +35,7 @@ import (
 )
 
 func TestSecondFactorResetCutsEverySignInOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	memberID, unaffectedID := uuid.New(), uuid.New()
@@ -152,6 +156,7 @@ func (g *resetMatrixGrant) DeviceGrant(context.Context, uuid.UUID, string) (*app
 }
 
 func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
+	// Serial: starts its own service containers.
 	f := newDocumentFixture(t)
 	provider := testkit.KratosCapture(t)
 	ctx := t.Context()
@@ -202,8 +207,47 @@ func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
 	_, err = f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'support')`, f.admin)
 	require.NoError(t, err)
 
+	const origin = "http://localhost:3000"
+	issuer, admin, _ := runtimeStartupHydra(t, origin, false)
+	hydraAdmin := hydra.NewClient(admin, issuer)
+	redirectURI := origin + "/callback"
+	_, err = hydraAdmin.CreateClient(ctx, &app.HydraClient{
+		ClientID: "reset-fixture", ClientSecret: uuid.NewString(), Scope: "openid",
+		RedirectURIs: []string{redirectURI}, GrantTypes: []string{"authorization_code"}, ResponseTypes: []string{"code"},
+	})
+	require.NoError(t, err)
+	jar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+	browser := &http.Client{Jar: jar, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	redirect := func(target string) *url.URL {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		require.NoError(t, err)
+		resp, err := browser.Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		location, err := resp.Location()
+		require.NoError(t, err)
+		return location
+	}
+	authorize := func() string {
+		t.Helper()
+		params := url.Values{"client_id": {"reset-fixture"}, "redirect_uri": {redirectURI}, "response_type": {"code"}, "scope": {"openid"}, "state": {uuid.NewString()}}
+		challenge := redirect(issuer + "/oauth2/auth?" + params.Encode()).Query().Get("login_challenge")
+		require.NotEmpty(t, challenge)
+		return challenge
+	}
+	accepted, err := hydraAdmin.AcceptLogin(ctx, authorize(), app.HydraLoginAccept{Subject: member.ID, Remember: true, RememberFor: 3600})
+	require.NoError(t, err)
+	require.NotEmpty(t, redirect(accepted).Query().Get("consent_challenge"))
+	login, err := hydraAdmin.LoginRequest(ctx, authorize())
+	require.NoError(t, err)
+	require.True(t, login.Skip)
+
+	lifecycle := &app.ActorLifecycleConsumer{Hydra: hydraAdmin}
 	f.services.SupportReset = &app.SecondFactorResetService{
 		Repository: f.store, Provider: kratos.NewClient(provider.AdminURL, provider.PublicURL),
+		RevokeProviderSessions: lifecycle.RevokeProviderSessions,
 	}
 	const query = `mutation($user: UUID!, $replace: Boolean!) {
   adminResetUserSecondFactor(resetData: {userID:$user, invalidatePassword:$replace}) {
@@ -222,6 +266,9 @@ func TestSupportFactorResetPersistsCutoffAuditAndNotice(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM audit_entry WHERE subject_id=$1 AND category='authentication'`, f.member).Scan(&effectCount))
 	require.Zero(t, effectCount)
 	require.Empty(t, f.call(t, f.admin, query, args, &result))
+	login, err = hydraAdmin.LoginRequest(ctx, authorize())
+	require.NoError(t, err)
+	require.False(t, login.Skip)
 	require.Equal(t, new(2), result.AdminResetUserSecondFactor.SessionsRevoked)
 	require.Equal(t, []identity.SecondFactorCredential{identity.SecondFactorTOTP, identity.SecondFactorWebAuthn}, result.AdminResetUserSecondFactor.RemovedCredentialTypes)
 	require.False(t, result.AdminResetUserSecondFactor.PasswordInvalidated)

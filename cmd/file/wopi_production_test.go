@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math/big"
@@ -28,6 +29,7 @@ import (
 
 	httpadapter "github.com/alkem-io/server-go/internal/adapter/http"
 	"github.com/alkem-io/server-go/internal/app"
+	"github.com/alkem-io/server-go/internal/domain"
 )
 
 const (
@@ -44,7 +46,8 @@ type mountedWOPI struct {
 	signing       atomic.Pointer[rsa.PrivateKey]
 	discoveryDown atomic.Bool
 	fetches       atomic.Int32
-	publicChecks  atomic.Int32
+	coreChecks    atomic.Int32
+	coreDenies    atomic.Bool
 }
 
 func newMountedWOPI(t *testing.T) *mountedWOPI {
@@ -63,12 +66,28 @@ func newMountedWOPI(t *testing.T) *mountedWOPI {
 	t.Setenv("WOPI_TOKEN_SECRET", "mounted-wopi-fixture")
 	port := fileContainerEnv(t, pool, t.TempDir(), t.TempDir())
 	core := startCore(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.publicChecks.Add(1)
-		if r.URL.Path != "/internal/authz/file" {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/internal/authz/live-access" {
+			// File's recheck of the stored tokens at start can land at any moment, and is no issuance check: it keeps
+			// every token unless access is denied.
+			var request domain.LiveAccessRequest
+			_ = json.NewDecoder(r.Body).Decode(&request)
+			level := domain.AccessUnchanged
+			if f.coreDenies.Load() {
+				level = domain.AccessNone
+			}
+			verdicts := make([]domain.LiveAccessVerdict, 0, len(request.Pairs))
+			for _, pair := range request.Pairs {
+				verdicts = append(verdicts, domain.LiveAccessVerdict{LiveAccessPair: pair, Level: level})
+			}
+			_ = json.NewEncoder(w).Encode(verdicts)
+			return
+		}
+		f.coreChecks.Add(1)
+		if r.URL.Path != "/internal/authz/file" && r.URL.Path != "/internal/authz/entity" {
 			t.Errorf("unexpected Core verdict request: %s", r.URL.Path)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"allowed":false}`)
+		_, _ = fmt.Fprintf(w, `{"allowed":%t}`, !f.coreDenies.Load())
 	}))
 	t.Setenv("CORE_INTERNAL_URL", "http://"+core)
 
@@ -78,6 +97,14 @@ func newMountedWOPI(t *testing.T) *mountedWOPI {
  INSERT INTO file(id,bucket_id,content_hash,mime,size,name,content_metadata,created_by,attachment_state)
  SELECT $3,entity_bucket(platform_id()),content_hash,$4,0,'notes.docx',jsonb_build_object('format',$4::text,'format_version',1),$5,'attached'
  FROM b`, hash[:], hex.EncodeToString(hash[:]), f.file, mime, f.actor)
+	require.NoError(t, err)
+	// Core's re-check of an editable token asks on the document whose content the file is
+	_, err = pool.Exec(t.Context(), `WITH s AS (SELECT create_space_graph(platform_id(),$1,'Office files',
+ '{"allow_subspaces":false,"allow_callouts":true,"inherit_membership":false,"subspace_invites":false,"parent_rights_policy":"closed","allow_platform_support_as_admin":false,"visibility":"active"}',
+ (SELECT id FROM entity WHERE parent_id=$2 AND entity_type='account'),$2) AS id), d AS (
+ INSERT INTO document(id,doc_type,role,content_file_id)
+ SELECT create_entity_with_profile('document',s.id,NULL,'Office notes',NULL,NULL,$2,'office_text'),'office_text','standalone',$3 FROM s)
+ SELECT 1`, "office-"+uuid.NewString(), f.actor, f.file)
 	require.NoError(t, err)
 	f.base = serveFileTestContainer(t, port)
 	f.issuer = httpadapter.NewWOPIEditorClient("http://" + os.Getenv("FILE_INTERNAL_ADDRESS"))
@@ -106,10 +133,11 @@ func (f *mountedWOPI) serveDiscovery(w http.ResponseWriter, r *http.Request) {
 
 func (f *mountedWOPI) issue(t *testing.T, editable bool) app.WOPIToken {
 	t.Helper()
+	before := f.coreChecks.Load()
 	token, err := f.issuer.IssueToken(t.Context(), app.WOPITokenRequest{Actor: f.actor, File: f.file, Editable: editable})
 	require.NoError(t, err)
 	require.Equal(t, wopiTestCallbackURL+"/wopi/files/"+f.file.String(), token.WOPISrc)
-	require.Zero(t, f.publicChecks.Load(), "private issuance uses Core's admitted mode without calling Core")
+	require.Equal(t, before+1, f.coreChecks.Load(), "private issuance uses Core's admitted mode and re-checks the stored token once")
 	return token
 }
 
@@ -206,9 +234,11 @@ func TestFileContainerIssuesWOPIModesOnThePrivateListener(t *testing.T) {
 	require.NoError(t, err)
 	req.Header.Set("X-Alkemio-Actor-Id", f.actor.String())
 	req.Header.Set("Content-Type", "application/json")
+	f.coreDenies.Store(true)
+	before := f.coreChecks.Load()
 	status, body := wopiTestResponse(t, req)
 	require.Equal(t, http.StatusForbidden, status, body)
-	require.EqualValues(t, 1, f.publicChecks.Load(), "public issuance still requires the Core verdict")
+	require.Equal(t, before+1, f.coreChecks.Load(), "public issuance still requires the Core verdict")
 }
 
 func signWOPICallback(t *testing.T, req *http.Request, key *rsa.PrivateKey, callback, token string) {

@@ -21,14 +21,14 @@ import (
 )
 
 func (r *queryResolver) Post(ctx context.Context, id uuid.UUID) (*model.Post, error) {
-	return r.readPost(ctx, id, app.BootFieldsFrom(ctx).PostSelections, selectedPostReadFields(ctx, false))
+	return r.readPost(ctx, id, nil, app.BootFieldsFrom(ctx).PostSelections, selectedPostReadFields(ctx, false))
 }
 
-func (r *queryResolver) readPost(ctx context.Context, id uuid.UUID, responses []app.PostSelection, fields app.PostReadFields) (*model.Post, error) {
+func (r *queryResolver) readPost(ctx context.Context, id uuid.UUID, parent *uuid.UUID, responses []app.PostSelection, fields app.PostReadFields) (*model.Post, error) {
 	if err := mounted(r.Svc.Post); err != nil {
 		return nil, err
 	}
-	result, err := r.Svc.Post.Read(ctx, app.PostFilter{ID: &id, Order: "MANUAL"}, 1, nil, responses, fields)
+	result, err := r.Svc.Post.Read(ctx, app.PostFilter{ID: &id, Parent: parent, Order: "MANUAL"}, 1, nil, responses, fields)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +133,7 @@ func bootPost(header *app.NodeHeader, headers app.BootDocument) (*model.Post, er
 	}
 	has := func(field string) bool { return slices.Contains(post.Privileges, app.PostCanPrivilege(field)) }
 	result := &model.Post{ID: post.ID, EntityType: "post", Handle: *header.Handle, URL: address, About: bootAbout(header), Tags: orEmpty(header.Tags), Links: bootLinks(post.Links), SortOrder: post.SortOrder, Status: model.PostStatus(strings.ToUpper(post.Status)), AvailableEvents: orEmpty(post.Events), PublishedAt: post.PublishedAt, CreatedAt: post.CreatedAt, UpdatedAt: post.UpdatedAt, ContentKind: post.ContentKind, ResponseKind: post.ResponseKind, ResponsePolicy: post.ResponsePolicy, ResponseDefaults: post.ResponseDefaults, ResponseCount: post.ResponseCount, CommentsEnabled: post.CommentsEnabled, Space: space, Document: headers,
-		Can: &model.PostCan{Privileges: post.Privileges, Read: has("read"), Update: has("update"), Delete: has("delete"), Respond: has("respond") && post.ResponseKind != nil, React: has("react"), Vote: has("vote"), Move: has("move"), MoveTask: has("moveTask"), Publish: has("publish"), Share: has("share"), ManageColumns: has("manageColumns")}}
+		Can: &model.PostCan{Privileges: post.Privileges, Read: has("read"), Update: has("update"), Delete: has("delete"), Respond: has("respond"), React: has("react"), Vote: has("vote"), Move: has("move"), MoveTask: has("moveTask"), Publish: has("publish"), Share: has("share"), ManageColumns: has("manageColumns")}}
 	if post.ContentKind == "form" {
 		result.ResponsePolicy = header.Details.ResponsePolicy
 		result.Can.ReadAllResponses = header.Details.ReadFieldVerdicts["can.readAllResponses"]
@@ -710,7 +710,7 @@ func (r *mutationResolver) MovePost(ctx context.Context, id uuid.UUID, parent, s
 		if !selected || read.id == nil {
 			continue
 		}
-		*read.result, err = query.readPost(ctx, *read.id, selection.responses, postReadFields(operation, selection.fields, false))
+		*read.result, err = query.readPost(ctx, *read.id, nil, selection.responses, postReadFields(operation, selection.fields, false))
 		if err != nil {
 			return nil, err
 		}

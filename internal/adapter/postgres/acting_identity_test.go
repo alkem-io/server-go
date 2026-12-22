@@ -16,6 +16,7 @@ import (
 )
 
 func TestActingIdentityUsesTheCanonicalRelationshipAndRechecksRevocation(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	requester := createTestUser(t, ctx, pool, "acting-"+uuid.NewString(), uuid.NewString()+"@example.test")

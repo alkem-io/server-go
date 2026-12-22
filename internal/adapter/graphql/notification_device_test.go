@@ -112,6 +112,7 @@ const disablePushMutation = `mutation($id:UUID!){unsubscribePush(id:$id)}`
 const enablePushMutation = `mutation($id:UUID!){enablePush(id:$id)}`
 
 func TestNotificationPushDevicesOverHTTP(t *testing.T) {
+	t.Parallel()
 	// The RFC 8291 example receiver's public subscription keys.
 	keys := app.WebPushKeys{
 		Auth:   "BTBZMqHH6r4Tts7J_aSIgg",

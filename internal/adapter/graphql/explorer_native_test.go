@@ -210,6 +210,7 @@ func (f *explorerNativeFixture) requestDocument(ctx context.Context, t *testing.
 }
 
 func TestSpacesDefaultsToActiveOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newExplorerNativeFixture(t)
 	ctx := t.Context()
 	inactive, active := f.read[0], f.read[1]
@@ -243,6 +244,7 @@ func TestSpacesDefaultsToActiveOverHTTP(t *testing.T) {
 }
 
 func TestExplorerPublicPrivacyFilterOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newExplorerNativeFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `UPDATE entity_fact SET value=ROW('string',NULL,NULL,'inherit')::authz_scalar
@@ -319,6 +321,7 @@ func TestExplorerPublicPrivacyFilterOverHTTP(t *testing.T) {
 }
 
 func TestExplorerNativeCallerPagingAndHydration(t *testing.T) {
+	t.Parallel()
 	f := newExplorerNativeFixture(t)
 	// promoted roots first, then by creation (legacy 29f3090c8 space.service.ts:764-785); the cursors page in that order
 	promoted := f.roots[len(f.roots)-1]
@@ -364,6 +367,7 @@ func TestExplorerNativeCallerPagingAndHydration(t *testing.T) {
 // space.service.ts:764-785); NEWEST pages the newest first with no promoted group (legacy 77fb57b60
 // platform.admin.service.ts:49-62). A cursor continues only its own order; NEWEST orders the top level only.
 func TestSpacesOrderOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newExplorerNativeFixture(t)
 	ctx, r := t.Context(), f.roots
 	for day, id := range []uuid.UUID{r[1], r[3], r[0], r[2]} { // creation order apart from id order
@@ -406,6 +410,7 @@ func TestSpacesOrderOverHTTP(t *testing.T) {
 }
 
 func TestExplorerMemberChildrenOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newExplorerNativeFixture(t)
 	ctx := t.Context()
 	tx, err := f.pool.Begin(ctx)
@@ -500,6 +505,7 @@ func TestExplorerMemberChildrenOverHTTP(t *testing.T) {
 }
 
 func TestExplorerAccountSpacesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newExplorerNativeFixture(t)
 	ctx := t.Context()
 	tx, err := f.pool.Begin(ctx)
@@ -601,6 +607,7 @@ func TestExplorerAccountSpacesOverHTTP(t *testing.T) {
 }
 
 func TestExplorerNativeCallerRevalidatesAnchor(t *testing.T) {
+	t.Parallel()
 	f := newExplorerNativeFixture(t)
 	anchor := f.roots[0]
 	_, err := f.pool.Exec(t.Context(), `UPDATE entity_fact SET value=ROW('string',NULL,NULL,'registered')::authz_scalar WHERE entity_id=$1 AND fact_id='parent_rights_policy'`, anchor)
@@ -658,6 +665,7 @@ func TestExplorerNativeCallerRevalidatesAnchor(t *testing.T) {
 }
 
 func TestExplorerNativeCanonicalPlatformRoles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		role    string
 		support bool
@@ -709,6 +717,7 @@ func TestExplorerNativeCanonicalPlatformRoles(t *testing.T) {
 }
 
 func TestExplorerNativeCallerOneEvaluation(t *testing.T) {
+	t.Parallel()
 	f := newExplorerNativeFixture(t)
 	ctx := app.WithActor(t.Context(), f.actor)
 	err := f.source.Read(ctx, 0, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, view *pgscope.View) error {
@@ -732,6 +741,7 @@ func TestExplorerNativeCallerOneEvaluation(t *testing.T) {
 // ordinary caller and for a holder of the platform listing privilege who does not READ the parent; under a readable
 // parent the same count shows the parent's call and one chunk.
 func TestExplorerSubspacesHiddenParentDecidesNoChild(t *testing.T) {
+	t.Parallel()
 	f := newExplorerNativeFixture(t)
 	ctx := t.Context()
 	tx, err := f.pool.Begin(ctx)
@@ -812,6 +822,7 @@ func (s explorerGeneralPage) ReadSubtreePage(ctx context.Context, query app.Subt
 }
 
 func TestExplorerTreeCardWalkMatchesGeneralPage(t *testing.T) {
+	t.Parallel()
 	f := newExplorerNativeFixture(t)
 	ctx := t.Context()
 	for _, parent := range []uuid.UUID{f.public, f.hidden} {
@@ -866,6 +877,7 @@ func TestExplorerTreeCardWalkMatchesGeneralPage(t *testing.T) {
 }
 
 func TestExplorerRootTextCardBudget(t *testing.T) {
+	t.Parallel()
 	f := newExplorerNativeFixture(t)
 	tx, err := f.pool.Begin(t.Context())
 	require.NoError(t, err)
@@ -899,7 +911,9 @@ func TestExplorerRootTextCardBudget(t *testing.T) {
 			t.Cleanup(server.Close)
 			payload, err := json.Marshal(map[string]any{"query": explorerNativeQuery, "variables": map[string]any{"first": 500, "after": nil}})
 			require.NoError(t, err)
-			for range testkit.BudgetWarmups + testkit.BudgetMeasurements {
+			// Once cold and once warm: the SQL count is the assertion here and the wall time is only logged, so the
+			// 55 samples of a latency budget proved nothing more.
+			for range 2 {
 				start := time.Now()
 				response, err := server.Client().Post(server.URL, "application/json", bytes.NewReader(payload))
 				require.NoError(t, err)
@@ -925,6 +939,7 @@ func TestExplorerRootTextCardBudget(t *testing.T) {
 }
 
 func TestExplorerNativeRoleLookupDoesNotScaleWithHeldCredentials(t *testing.T) {
+	t.Parallel()
 	f := newExplorerNativeFixture(t)
 	ctx := app.WithActor(t.Context(), f.actor)
 	resources := make([]uuid.UUID, 301)

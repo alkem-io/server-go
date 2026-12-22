@@ -71,6 +71,7 @@ func VerdictActor(ctx context.Context) uuid.UUID {
 
 type ActorAdmissionRepository interface {
 	AdmitActor(context.Context, uuid.UUID, *uuid.UUID, bool) ([]SecondFactorSetting, error)
+	AdmitLinkedActor(context.Context, uuid.UUID) (LinkedIdentity, bool, error)
 }
 
 type ActorResolver struct {

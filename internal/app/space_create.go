@@ -60,6 +60,9 @@ func (s Creation) CreateSpaceIntent(ctx context.Context, in CreateSpaceInput) (*
 	if err := json.Unmarshal(root["profile"], &input.Profile); err != nil {
 		return nil, &ValidationError{Message: "blueprint.nodes/profile", Cause: ErrValidation}
 	}
+	if err := checkSubspaceHandle(input.Handle, parent != entity.PlatformID); err != nil {
+		return nil, err
+	}
 	if input.staged, err = s.prepareTemplateDocuments(ctx, parent, actor.Effective, input, in.Tutorials); err != nil {
 		return nil, err
 	}

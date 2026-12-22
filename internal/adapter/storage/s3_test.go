@@ -299,6 +299,7 @@ func TestS3WriteProbeProvesTheWriteGrant(t *testing.T) {
 
 // TestS3ObjectErrorsNameBucketAndKey: a failed object read names the bucket and the key.
 func TestS3ObjectErrorsNameBucketAndKey(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	local, err := NewLocal(ctx, t.TempDir())
 	require.NoError(t, err)

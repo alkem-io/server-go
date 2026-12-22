@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,6 +192,7 @@ func (f *createSpaceFixture) count(t *testing.T, query string, args ...any) (n i
 }
 
 func TestCreateSpaceTopLevelOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	account := f.account.String()
 	handle := "cs-top-" + uuid.NewString()[:8]
@@ -250,6 +252,7 @@ func TestCreateSpaceTopLevelOverHTTP(t *testing.T) {
 }
 
 func TestCreateSubspaceOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	parent := f.eco1.String()
 	floor := f.count(t, `SELECT CASE WHEN count(*)=0 THEN 0 ELSE LEAST(min(s.sort_order),0)-1 END FROM space s JOIN entity e ON e.id=s.id
@@ -259,7 +262,9 @@ func TestCreateSubspaceOverHTTP(t *testing.T) {
 	child := first.Data.CreateSpace.Node
 	require.Equal(t, 1, child.Depth)
 	var sidebar []string
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT settings->'subspace_sidebar' FROM space WHERE id=$1`, child.ID).Scan(&sidebar))
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
+ JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
+ WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id LIMIT 1)`, child.ID).Scan(&sidebar))
 	require.Equal(t, []string{"intent", "about", "createPost", "community", "events", "activity", "index", "subspaceLinks", "virtualContributors", "updates"}, sidebar)
 	require.Equal(t, []string{"admin", "lead", "member"}, f.roles(t, f.member, child.ID), "a member of the parent")
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM outbox WHERE kind='activity.subspace.created.v1' AND aggregate_id=$1`, child.ID))
@@ -291,12 +296,32 @@ func TestCreateSubspaceOverHTTP(t *testing.T) {
 	require.Equal(t, -3, f.count(t, `SELECT sort_order FROM space WHERE id=$1`, siblings[2]))
 }
 
+func TestCreateSubspaceHandleLengthOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newCreateSpaceFixture(t)
+	const count = `SELECT count(*) FROM entity WHERE parent_id=$1 AND entity_type='space'`
+	before := f.count(t, count, f.eco1)
+	in := map[string]any{"parent": f.eco1, "blueprint": blueprint("Subspace handle limit", nil)}
+	for _, handle := range []string{"dd", strings.Repeat("a", 29)} {
+		in["handle"] = handle
+		f.refused(t, f.member, in, "VALIDATION")
+		require.Equal(t, before, f.count(t, count, f.eco1))
+	}
+	for _, handle := range []string{"ddd", strings.Repeat("b", 28)} {
+		in["handle"] = handle
+		created := f.create(t, f.member, in)
+		require.Empty(t, created.Errors)
+		require.Equal(t, handle, created.Data.CreateSpace.Node.Handle)
+	}
+}
+
 func TestCreateSubspaceUsesDefaultSidebarWhenTemplateOmitsIt(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	template, _ := f.templateTree(t)
 	_, err := f.pool.Exec(t.Context(), `UPDATE template SET settings='{"level":1}' WHERE id=$1`, template)
 	require.NoError(t, err)
-	create := func(name string, source *uuid.UUID) (shared, firstPhase []string) {
+	create := func(name string, source *uuid.UUID) (firstPhase []string) {
 		t.Helper()
 		input := map[string]any{"parent": f.eco1, "blueprint": blueprint(name, nil)}
 		if source != nil {
@@ -304,20 +329,14 @@ func TestCreateSubspaceUsesDefaultSidebarWhenTemplateOmitsIt(t *testing.T) {
 		}
 		result := f.create(t, f.member, input)
 		require.Empty(t, result.Errors)
-		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT s.settings->'subspace_sidebar',(
- SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
+		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT (SELECT c.settings->'sidebar' FROM choice_set cs JOIN choice c ON c.choice_set_id=cs.id
  JOIN attribute_type a ON a.id=cs.attribute_type_id AND a.namespace='core' AND a.name='stage'
- WHERE cs.owner_entity_id=s.id ORDER BY c.sort_order,c.id LIMIT 1)
- FROM space s WHERE s.id=$1`, result.Data.CreateSpace.Node.ID).Scan(&shared, &firstPhase))
-		return shared, firstPhase
+ WHERE cs.owner_entity_id=$1 ORDER BY c.sort_order,c.id LIMIT 1)`, result.Data.CreateSpace.Node.ID).Scan(&firstPhase))
+		return firstPhase
 	}
-	shared, firstPhase := create("From the platform default", nil)
-	require.Contains(t, shared, "about")
-	require.Equal(t, shared, firstPhase)
+	require.Contains(t, create("From the platform default", nil), "about")
 	generic := []string{"intent", "createPost", "applicationButton", "search", "index"}
-	shared, firstPhase = create("From an unconfigured template", &template)
-	require.Equal(t, generic, shared)
-	require.Equal(t, generic, firstPhase)
+	require.Equal(t, generic, create("From an unconfigured template", &template))
 	for _, variant := range []struct {
 		name, settings string
 		want           []string
@@ -329,21 +348,18 @@ func TestCreateSubspaceUsesDefaultSidebarWhenTemplateOmitsIt(t *testing.T) {
 		_, err := f.pool.Exec(t.Context(), `UPDATE choice c SET settings=$2::jsonb FROM choice_set cs,entity e
  WHERE c.choice_set_id=cs.id AND cs.owner_entity_id=e.id AND e.parent_id=$1 AND e.entity_type='space'`, template, variant.settings)
 		require.NoError(t, err)
-		shared, firstPhase := create(variant.name, &template)
-		require.Equal(t, variant.want, shared)
-		require.Equal(t, variant.want, firstPhase)
+		require.Equal(t, variant.want, create(variant.name, &template))
 	}
 	_, err = f.pool.Exec(t.Context(), `UPDATE space s SET settings=settings||'{"subspace_sidebar":["events"]}'
  FROM entity e WHERE e.id=s.id AND e.parent_id=$1`, template)
 	require.NoError(t, err)
-	shared, firstPhase = create("With a template-wide sidebar", &template)
-	require.Equal(t, []string{"events"}, shared)
-	require.Equal(t, generic, firstPhase)
+	require.Equal(t, generic, create("With a template-wide sidebar left over", &template))
 }
 
 // The parent type's max_children row, counting every child entity, decides whether a child is created, with no code or
 // rule edit.
 func TestCreateSubspaceFollowsTheMaxChildrenRowOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	first := f.create(t, f.eco1Admin, map[string]any{"parent": f.eco1.String(), "blueprint": blueprint("Bounded parent", nil)})
 	require.Empty(t, first.Errors)
@@ -362,6 +378,7 @@ func TestCreateSubspaceFollowsTheMaxChildrenRowOverHTTP(t *testing.T) {
 
 // The ('space','space') max_depth row decides both the flag and the write, with no code or rule edit.
 func TestCreateSubspaceFollowsTheMaxDepthRowOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	chain := []uuid.UUID{f.eco1}
 	for depth := 1; depth <= 4; depth++ {
@@ -437,6 +454,7 @@ func (f *createSpaceFixture) templateTree(t *testing.T) (template, a1 uuid.UUID)
 }
 
 func TestCreateSpaceFromTemplateTreeOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	core, err := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy()).ServiceActor(t.Context(), "core")
 	require.NoError(t, err)
@@ -507,6 +525,7 @@ func (f *createSpaceFixture) idByName(t *testing.T, name string, root uuid.UUID)
 // A subspace's default template: the root space's subspace_default, else the platform's subspace, and none refuses
 // (clearing a slot deletes its row).
 func TestCreateSubspaceDefaultTemplateInheritanceOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	core, err := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy()).ServiceActor(t.Context(), "core")
 	require.NoError(t, err)
@@ -580,6 +599,7 @@ func TestCreateSubspaceDefaultTemplateInheritanceOverHTTP(t *testing.T) {
 }
 
 func TestCreateSubspaceFromPlatformL2DefaultOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `DELETE FROM template_default WHERE owner_entity_id=platform_id() AND slot='subspace'`)
@@ -631,6 +651,7 @@ func (f *createSpaceFixture) unreadyTemplate(t *testing.T, owner uuid.UUID, sett
 // target, a post in another account's private space, only through its membership of that space (grant rule 87,
 // cascading: inherited READ): without it the reference is omitted, with it the reference is kept.
 func TestCreateSpaceReadsReferenceTargetsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	ctx := t.Context()
 	store := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy())
@@ -713,6 +734,7 @@ const createSpaceVisualConstraintsDocument = `query CreateSpaceVisualConstraints
 // reads the space plans under READ on the licensing umbrella (grant 206), the entitlement catalogue
 // and the visual constraints from the public configuration; anonymous is refused the plans.
 func TestCreateSpaceDialogPlansAndVisualConstraintsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	store := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy())
 	public, err := app.NewPublicConfig(t.Context(), store, configTestOptions())
@@ -784,6 +806,7 @@ func TestCreateSpaceDialogPlansAndVisualConstraintsOverHTTP(t *testing.T) {
 }
 
 func TestCreateSpaceCopiesTemplateEventThroughPostFactoryOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	store := postgres.NewStore(pgscope.New(f.pool), config.DefaultCorePolicy())
 	core, err := store.ServiceActor(t.Context(), "core")
@@ -851,6 +874,7 @@ func (f *createSpaceFixture) templateReference(t *testing.T, owner uuid.UUID) uu
 }
 
 func TestCreateSpaceTutorialsAppendOnlyBoundPostsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	f.planned(t, f.account, 2, 0)
 	ctx := t.Context()
@@ -879,6 +903,7 @@ func TestCreateSpaceTutorialsAppendOnlyBoundPostsOverHTTP(t *testing.T) {
 }
 
 func TestCreateSpaceUsesBundledTutorialStagesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newCreateSpaceFixture(t)
 	result := f.create(t, f.admin, map[string]any{
 		"account": f.account, "tutorials": true, "blueprint": blueprint("Bundled tutorials", nil),

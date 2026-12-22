@@ -27,6 +27,7 @@ type handlerFunc func(context.Context, app.OutboxMessage) error
 func (f handlerFunc) Handle(ctx context.Context, event app.OutboxMessage) error { return f(ctx, event) }
 
 func TestMalformedEnvelopeQuarantine(t *testing.T) {
+	t.Parallel()
 	ctx, pool, client, js := infrastructure(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	aggregate := uuid.New()
@@ -61,6 +62,7 @@ func TestMalformedEnvelopeQuarantine(t *testing.T) {
 }
 
 func TestConsumerTransactionCommitsStateAndOutboxTogether(t *testing.T) {
+	t.Parallel()
 	ctx, pool, client, js := infrastructure(t)
 	store := postgres.NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
 	source := app.ActorFrom(ctx).Requester
@@ -173,6 +175,7 @@ func TestConsumerTransactionCommitsStateAndOutboxTogether(t *testing.T) {
 }
 
 func TestDocumentDeletionConsumerRestoresOnlyPresentCorrelation(t *testing.T) {
+	t.Parallel()
 	ctx, _, client, _ := infrastructure(t)
 	type observed struct {
 		document    uuid.UUID
@@ -181,7 +184,8 @@ func TestDocumentDeletionConsumerRestoresOnlyPresentCorrelation(t *testing.T) {
 	delivered := make(chan observed, 3)
 	documents := [2]uuid.UUID{uuid.New(), uuid.New()}
 	var failedOnce atomic.Bool
-	stop, err := client.ConsumeDocumentDeletions(ctx, func(ctx context.Context, document uuid.UUID) error {
+	stop, err := client.ConsumeKind(ctx, "document.deleted.v1", "", func(ctx context.Context, event adapter.Envelope) error {
+		document := event.AggregateID
 		if document == documents[0] || document == documents[1] {
 			delivered <- observed{document, logging.CorrelationID(ctx)}
 		}
@@ -211,4 +215,107 @@ func TestDocumentDeletionConsumerRestoresOnlyPresentCorrelation(t *testing.T) {
 			}
 		}
 	}
+}
+func TestKindConsumerResumesAfterItsConsumerIsDeleted(t *testing.T) {
+	ctx, _, client, js := infrastructure(t)
+	eventKind := "test.resume." + uuid.NewString() + ".v1"
+	retried, missed := uuid.New(), uuid.New()
+	failed := make(chan struct{})
+	var failures atomic.Int32
+	delivered := make(chan uuid.UUID, 4)
+	stop, err := client.ConsumeKind(ctx, eventKind, "", func(_ context.Context, event adapter.Envelope) error {
+		aggregate := event.AggregateID
+		if aggregate == retried && failures.Add(1) == 1 {
+			close(failed)
+			return errors.New("first delivery fails")
+		}
+		delivered <- aggregate
+		return nil
+	})
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	publish := func(aggregate uuid.UUID) {
+		require.NoError(t, client.Publish(ctx, app.OutboxMessage{ID: time.Now().UnixNano(), Kind: eventKind,
+			AggregateID: aggregate, Payload: []byte(`{}`), CreatedAt: time.Now()}))
+	}
+	publish(retried)
+	select {
+	case <-failed:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	stream, err := js.Stream(ctx, adapter.StreamName)
+	require.NoError(t, err)
+	consumers := stream.ListConsumers(ctx)
+	deleted := 0
+	for info := range consumers.Info() {
+		if info.Config.FilterSubject == "alkemio."+eventKind+".*" {
+			require.NoError(t, js.DeleteConsumer(ctx, adapter.StreamName, info.Name))
+			deleted++
+		}
+	}
+	require.NoError(t, consumers.Err())
+	require.Equal(t, 1, deleted)
+	publish(missed)
+	got := map[uuid.UUID]bool{}
+	for len(got) < 2 {
+		select {
+		case id := <-delivered:
+			got[id] = true
+		case <-ctx.Done():
+			t.Fatalf("delivered %v, want the retried and the missed fact: %v", got, ctx.Err())
+		}
+	}
+	require.True(t, got[retried] && got[missed], "delivered %v", got)
+}
+
+func TestAccessChangeDeliveryUsesConsumerDeadline(t *testing.T) {
+	ctx, _, client, _ := infrastructure(t)
+	deadline, ok := ctx.Deadline()
+	require.True(t, ok)
+	document := uuid.New()
+	received := make(chan time.Time, 1)
+	stop, err := client.ConsumeKind(ctx, adapter.AccessChangedKind, "", func(ctx context.Context, event adapter.Envelope) error {
+		if event.AggregateID == document {
+			deadline, _ := ctx.Deadline()
+			received <- deadline
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	defer stop()
+	require.NoError(t, client.Publish(ctx, app.OutboxMessage{ID: time.Now().UnixNano(), Kind: adapter.AccessChangedKind,
+		AggregateID: document, Payload: []byte(`{"scope":"subtree"}`), CreatedAt: time.Now()}))
+	select {
+	case got := <-received:
+		require.Equal(t, deadline, got)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
+func TestMalformedAccessChangeTerminatesDelivery(t *testing.T) {
+	ctx, _, client, js := infrastructure(t)
+	durable := "access-scope-" + uuid.NewString()
+	kind := "test." + durable + ".v1"
+	nc, err := natsgo.Connect(deploymentconfig.IntegrationNATSURL())
+	require.NoError(t, err)
+	defer nc.Close()
+	terminal, err := nc.SubscribeSync("$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED." + adapter.StreamName + "." + durable)
+	require.NoError(t, err)
+	require.NoError(t, nc.FlushWithContext(ctx))
+
+	stop, err := client.ConsumeKind(ctx, kind, durable, func(_ context.Context, event adapter.Envelope) error {
+		_, err := event.AccessScope()
+		return err
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		stop()
+		require.NoError(t, js.DeleteConsumer(ctx, adapter.StreamName, durable))
+	})
+	require.NoError(t, client.Publish(ctx, app.OutboxMessage{ID: time.Now().UnixNano(), Kind: kind,
+		AggregateID: uuid.New(), Payload: []byte(`{"scope":"space"}`), CreatedAt: time.Now()}))
+	_, err = terminal.NextMsgWithContext(ctx)
+	require.NoError(t, err)
 }

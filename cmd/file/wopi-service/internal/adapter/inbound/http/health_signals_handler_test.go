@@ -190,7 +190,7 @@ func TestToken_MetadataLookupFailed_EmitsRecord(t *testing.T) {
 	tokenSvc := service.NewTokenService(
 		&memTokenRepo{tokens: map[string]*model.AccessToken{}},
 		&errFileSvc{findErr: errors.New("alkemio db down")},
-		&stubAuthSvc{}, testHandlerDiscoverySvc(),
+		&stubAuthSvc{}, &stubAuthSvc{}, testHandlerDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", logger,
 	)
 	rr := httptest.NewRecorder()
@@ -213,7 +213,7 @@ func TestToken_DiscoveryUnavailable503_EmitsRecord(t *testing.T) {
 	tokenSvc := service.NewTokenService(
 		&memTokenRepo{tokens: map[string]*model.AccessToken{}},
 		&errFileSvc{doc: &model.Document{ID: docID, AuthorizationPolicyID: uuid.New().String(), MimeType: docxMIME}},
-		&stubAuthSvc{}, nil, // nil discovery svc -> ErrNoDiscoveryData (503)
+		&stubAuthSvc{}, &stubAuthSvc{}, nil, // nil discovery svc -> ErrNoDiscoveryData (503)
 		"secret", "https://wopi.example.com", "https://wopi.example.com", logger,
 	)
 	rr := httptest.NewRecorder()
@@ -237,7 +237,7 @@ func TestToken_DiscoveryColdFetch500_EmitsRecord(t *testing.T) {
 	tokenSvc := service.NewTokenService(
 		&memTokenRepo{tokens: map[string]*model.AccessToken{}},
 		&errFileSvc{doc: &model.Document{ID: docID, AuthorizationPolicyID: uuid.New().String(), MimeType: docxMIME}},
-		&stubAuthSvc{}, coldDisc,
+		&stubAuthSvc{}, &stubAuthSvc{}, coldDisc,
 		"secret", "https://wopi.example.com", "https://wopi.example.com", logger,
 	)
 	rr := httptest.NewRecorder()
@@ -259,7 +259,7 @@ func TestToken_TokenPersistFailed_EmitsRecord(t *testing.T) {
 	tokenSvc := service.NewTokenService(
 		&errTokenRepo{createErr: errors.New("own db down")},
 		&errFileSvc{doc: &model.Document{ID: docID, AuthorizationPolicyID: uuid.New().String(), MimeType: docxMIME}},
-		&stubAuthSvc{}, testHandlerDiscoverySvc(),
+		&stubAuthSvc{}, &stubAuthSvc{}, testHandlerDiscoverySvc(),
 		"secret", "https://wopi.example.com", "https://wopi.example.com", logger,
 	)
 	rr := httptest.NewRecorder()
@@ -280,7 +280,7 @@ func TestToken_ClientRejections_NoRecord(t *testing.T) {
 	// document not found (nil doc) -> 404
 	tokenSvc := service.NewTokenService(
 		&memTokenRepo{tokens: map[string]*model.AccessToken{}},
-		&errFileSvc{doc: nil}, &stubAuthSvc{}, nil,
+		&errFileSvc{doc: nil}, &stubAuthSvc{}, &stubAuthSvc{}, nil,
 		"secret", "https://wopi.example.com", "https://wopi.example.com", logger,
 	)
 	rr := httptest.NewRecorder()

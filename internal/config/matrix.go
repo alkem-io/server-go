@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -21,8 +20,6 @@ type Matrix struct {
 	MaxRequestBytes     int64
 	Sync                MatrixSync
 	Calling             MatrixCalling
-
-	ExcludedContentCategories []string
 }
 
 type MatrixCalling struct {
@@ -68,11 +65,6 @@ func loadMatrix(inputs *Inputs) (Matrix, error) {
 	if m.Sync.TypingHorizon, err = optionalDuration(inputs, "MATRIX_SYNC_TYPING_HORIZON"); err != nil {
 		return Matrix{}, err
 	}
-	if value := strings.TrimSpace(inputs.String("MATRIX_EXCLUDED_CONTENT_ROOM_CATEGORIES", "post,callout")); value != "" && value != "[]" {
-		for _, category := range strings.Split(value, ",") {
-			m.ExcludedContentCategories = append(m.ExcludedContentCategories, strings.TrimSpace(category))
-		}
-	}
 	m.Calling = MatrixCalling{
 		LiveKitServiceURL: strings.TrimRight(strings.TrimSpace(inputs.Get("MATRIX_LIVEKIT_SERVICE_URL")), "/"),
 		TURNURIs:          inputs.List("MATRIX_TURN_URIS", nil),
@@ -105,13 +97,6 @@ func (m Matrix) Validate() error {
 	s, err := url.Parse("//" + m.ServerName)
 	if err != nil || !matrixServerName.MatchString(m.ServerName) || s.Host != m.ServerName {
 		return logging.Diagnostic("MATRIX_SERVER_NAME must be a host[:port]")
-	}
-	for _, category := range m.ExcludedContentCategories {
-		switch category {
-		case "post", "callout", "calendar_event", "discussion_forum", "updates":
-		default:
-			return logging.Diagnostic("MATRIX_EXCLUDED_CONTENT_ROOM_CATEGORIES: unsupported category").Annotate(fmt.Errorf("MATRIX_EXCLUDED_CONTENT_ROOM_CATEGORIES: unsupported category %q", category))
-		}
 	}
 	return m.Calling.validate()
 }

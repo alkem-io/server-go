@@ -35,6 +35,7 @@ import (
 
 // TestAdminUsersConsoleOverHTTP covers the C8 Users and Licensing Users workloads on the mounted actor listing.
 func TestAdminUsersConsoleOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	configureCollab(t)
 	f := documentFixtureWithSQLStats(t, true)
@@ -123,6 +124,7 @@ func TestAdminUsersConsoleOverHTTP(t *testing.T) {
 }
 
 func TestAdminVirtualContributorsOverHTTP(t *testing.T) {
+	t.Parallel()
 	faults := &fileFaults{}
 	f := documentFixtureWithSQLStats(t, true, faults)
 	ctx := t.Context()
@@ -218,6 +220,7 @@ func TestAdminVirtualContributorsOverHTTP(t *testing.T) {
 // TestAdminReadsMountedInCore: the admin listing and inspectAccess through core's own
 // wiring, so a spaces.go that mounts neither service fails here; one case per filter key and the organization picker.
 func TestAdminReadsMountedInCore(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	configureCollab(t)
 	f := documentFixtureWithSQLStats(t, true)
@@ -321,6 +324,26 @@ func TestAdminReadsMountedInCore(t *testing.T) {
 		require.Equal(t, []uuid.UUID{supporter}, ids(page))
 		_, codes = list(t, operator, `{types:["user"], platformRole:"support"}`)
 		require.Equal(t, []string{"FORBIDDEN"}, codes, "the users admin without the role's holders-read privilege")
+		// The role's holders-read privilege alone admits the list, without the kind's admin list privilege.
+		var tester uuid.UUID
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_organization($1,$2,p_created_by=>$3,p_creator_roles=>false)->>'organization_id')::uuid`,
+			"tester-"+uuid.NewString()[:8], "Beta tester org", f.admin).Scan(&tester))
+		platform(tester, "feature-beta-tester")
+		for _, reader := range []string{"roles-admin", "audit-reader"} {
+			holder := user("Only " + reader)
+			platform(holder, reader)
+			page, codes := list(t, holder, `{types:["user"], platformRole:"support"}`)
+			require.Empty(t, codes, reader)
+			require.Equal(t, []uuid.UUID{supporter}, ids(page))
+			page, codes = list(t, holder, `{types:["organization"], platformRole:"feature-beta-tester"}`)
+			require.Empty(t, codes, reader)
+			require.Equal(t, []uuid.UUID{tester}, ids(page))
+		}
+		page, codes = list(t, operator, `{types:["organization"], platformRole:"feature-beta-tester"}`)
+		require.Empty(t, codes, "the users admin reads feature role holders")
+		require.Equal(t, []uuid.UUID{tester}, ids(page))
+		_, codes = list(t, plain, `{types:["organization"], platformRole:"feature-beta-tester"}`)
+		require.Equal(t, []string{"FORBIDDEN"}, codes)
 	})
 
 	t.Run("canAcceptTransfer filters before paging", func(t *testing.T) {
@@ -1018,6 +1041,7 @@ func clientOperation(t *testing.T, document, name string) string {
 // native pages, each client operation run verbatim through core's handler as the fixture entitled to it and once as a
 // caller without the privilege, SpaceCommunityAdmin's SpaceCan.privileges (the verdict-set projection) included.
 func TestCreditedNativeDocumentsInCore(t *testing.T) {
+	// Serial: sets the environment for the test.
 	unsetDocumentOpen(t)
 	configureCollab(t)
 	f := newDocumentFixture(t)

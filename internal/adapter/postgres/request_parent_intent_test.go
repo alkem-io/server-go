@@ -15,6 +15,7 @@ const requestParentIntentCreate = `SELECT create_membership_request($1,
  '00000000-0000-0000-0000-000000000001',$2,NULL,$3,'{}',NULL,NULL,NULL,'00000000-0000-0000-0000-00000000000b',now(),NULL,$4)`
 
 func TestRequestFactoryPreservesExplicitParentIntent(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	for _, item := range []struct {
@@ -47,6 +48,7 @@ func TestRequestFactoryPreservesExplicitParentIntent(t *testing.T) {
 }
 
 func TestRequestParentIntentRefusalsAreAtomic(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	for _, item := range []struct {
@@ -78,6 +80,7 @@ func TestRequestParentIntentRefusalsAreAtomic(t *testing.T) {
 }
 
 func TestHistoricalRequestParentIntentRequiresActualValue(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	for _, intent := range []bool{false, true} {

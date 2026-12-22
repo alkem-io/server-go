@@ -49,13 +49,27 @@ func (r *EntityAuthzCheckRequest) UnmarshalJSON(data []byte) error {
 
 type EntityAuthzCheckService struct {
 	Guard Guard
+	// Read runs the one verdict statement with the actor binding in the same trip and no transaction frame
+	// (Store.WithQueryRead). Nil reads it in an ordinary read transaction.
+	Read func(context.Context, func(context.Context) error) error
 }
 
-func (s *EntityAuthzCheckService) Check(ctx context.Context, request EntityAuthzCheckRequest) (bool, error) {
+func (s *EntityAuthzCheckService) Check(ctx context.Context, request EntityAuthzCheckRequest) (allowed bool, err error) {
 	if request.Entity == uuid.Nil || request.Privilege == "" || request.Actor == uuid.Nil {
 		return false, domain.ErrInvalid
 	}
 	ctx = WithActor(ctx, ActorContext{Requester: request.Actor, Effective: request.Actor})
+	if s.Read == nil {
+		return s.verdict(ctx, request)
+	}
+	err = s.Read(context.WithValue(ctx, SingleStatementReadKey{}, true), func(ctx context.Context) (err error) {
+		allowed, err = s.verdict(ctx, request)
+		return err
+	})
+	return allowed, err
+}
+
+func (s *EntityAuthzCheckService) verdict(ctx context.Context, request EntityAuthzCheckRequest) (bool, error) {
 	privilege, err := credential.ParsePrivilege(request.Privilege)
 	if err != nil {
 		// No one holds a privilege the schema does not declare. The verdict still binds the stated actor, asked with no

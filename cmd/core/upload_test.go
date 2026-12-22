@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -29,22 +28,18 @@ import (
 	"github.com/alkem-io/server-go/internal/testkit"
 )
 
-// coreUploadKey gives core the dedicated upload signing key requestUpload needs.
+// coreUploadKey is the public half of the upload signing key TestMain gave the process.
 func coreUploadKey(t *testing.T) ed25519.PublicKey {
-	t.Helper()
-	public, private, err := ed25519.GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	t.Setenv("UPLOAD_KEY_ID", "core-upload-test")
-	t.Setenv("UPLOAD_PRIVATE_KEY", base64.StdEncoding.EncodeToString(private))
-	return public
-}
-
-// coreUploadPublicKeys is the file container's UPLOAD_PUBLIC_KEYS for the key coreUploadKey gave core.
-func coreUploadPublicKeys(t *testing.T) string {
 	t.Helper()
 	private, err := base64.StdEncoding.DecodeString(os.Getenv("UPLOAD_PRIVATE_KEY"))
 	require.NoError(t, err)
-	keys, err := json.Marshal(map[string]string{os.Getenv("UPLOAD_KEY_ID"): base64.StdEncoding.EncodeToString(ed25519.PrivateKey(private).Public().(ed25519.PublicKey))})
+	return ed25519.PrivateKey(private).Public().(ed25519.PublicKey)
+}
+
+// coreUploadPublicKeys is the file container's UPLOAD_PUBLIC_KEYS for the key core signs uploads with.
+func coreUploadPublicKeys(t *testing.T) string {
+	t.Helper()
+	keys, err := json.Marshal(map[string]string{os.Getenv("UPLOAD_KEY_ID"): base64.StdEncoding.EncodeToString(coreUploadKey(t))})
 	require.NoError(t, err)
 	return string(keys)
 }
@@ -53,9 +48,10 @@ func coreUploadPublicKeys(t *testing.T) string {
 // admitted-selection gate, with core's composition: the token verifies with the published key, names the owner's bucket and
 // the caller, and points at the file container's PUT; the admission refusals follow through the resolver.
 func TestRequestUploadSignsATokenTheFileContainerAccepts(t *testing.T) {
-	public := coreUploadKey(t)
+	// Serial: asserts wall time.
 	pool := testkit.RegistryDatabase(t)
 	cfg := &config.Config{}
+	public := coreUploadKey(t)
 	cfg.Public.KratosPublicBaseURL = "https://example.test/ory/kratos/public"
 	cfg.Public.Boot.AuthProviders = []string{}
 	cfg.Public.Boot.Links = []byte(`[{"key":"terms","url":"https://example.test/terms"},{"key":"privacy","url":"https://example.test/privacy"},{"key":"support","url":"https://example.test/support"},{"key":"documentation","url":"https://example.test/docs"},{"key":"domain","url":"https://example.test"}]`)

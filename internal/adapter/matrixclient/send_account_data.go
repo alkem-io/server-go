@@ -31,6 +31,7 @@ var preferenceBindings = [...]preferenceBinding{
 	{"breadcrumbs", "im.vector.setting.breadcrumbs"},
 	{"web_settings", "im.vector.web.settings"},
 	{"chat_presence", "io.alkemio.chat.presence"},
+	{"chat_folders", "io.alkemio.chat_folders"},
 	{"recent_emoji", "m.recent_emoji"},
 	{"device_notifications", deviceSettingsPrefix},
 }

@@ -12,6 +12,7 @@ import (
 // actor still holds INVITE on the organization, as the organization's admins and the platform's Support do, and withholds it
 // as standing_lost once the offerer no longer does.
 func TestOrganizationInvitationExtraRoleFollowsTheOfferersStanding(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	ctx := t.Context()
 	orgAdmin, _ := inviteUser(t, f.pool, "Oona Orgadmin")

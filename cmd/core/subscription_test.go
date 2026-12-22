@@ -157,6 +157,7 @@ func pushedID(t *testing.T, message liveMessage, field string, subscriber uuid.U
 }
 
 func TestCoreSubscriptionsPushTheSubscribersOwnRead(t *testing.T) {
+	// Serial: starts its own service containers.
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -233,16 +234,17 @@ func TestCoreSubscriptionsPushTheSubscribersOwnRead(t *testing.T) {
 		require.Contains(t, string(capped.next(t, "capped").Payload), `"code":"VALIDATION"`, "one socket holds a bounded number of subscriptions")
 		_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'support')`, f.outsider)
 		require.NoError(t, err) // now the platform administrator who edits and restores the member's discussion below
-		member := dialLive(t, server, f.member, time.Now().Add(time.Hour), "changed", "responses", "deeper", "forum", "unread")
+		member := dialLive(t, server, f.member, time.Now().Add(time.Hour), "changed", "responses", "deeper", "forum", "unread", "followed")
 		admin := dialLive(t, server, f.admin, time.Now().Add(time.Hour), "activity", "changed")
 		admin.subscribe(t, "activity", `subscription($s:UUID!){activityCreated(scope:$s){id subject{id}}}`, map[string]any{"s": f.space})
 		member.subscribe(t, "changed", `subscription($p:UUID!){postChanged(post:$p){id}}`, map[string]any{"p": poll})
 		member.subscribe(t, "responses", `subscription($p:UUID!){responseCreated(post:$p){id parentPost{id}}}`, map[string]any{"p": callout})
 		member.subscribe(t, "deeper", `subscription($p:UUID!){responseCreated(post:$p){id}}`, map[string]any{"p": f.space})
 		member.subscribe(t, "forum", `subscription($f:UUID!){forumDiscussionCreated(forum:$f){id}}`, map[string]any{"f": forum})
+		member.subscribe(t, "followed", `subscription($s:UUID!){activityCreated(scope:$s){id subject{id}}}`, map[string]any{"s": f.space})
 		member.subscribe(t, "unread", `subscription{notificationsUnreadCount}`, nil)
 		admin.subscribe(t, "changed", `subscription($p:UUID!){postChanged(post:$p){id}}`, map[string]any{"p": poll})
-		follows.wait(t, 64+5+2) // the capped socket's, the member's and the admin's subscriptions follow before the events below
+		follows.wait(t, 64+6+2) // the capped socket's, the member's and the admin's subscriptions follow before the events below
 
 		var subspace uuid.UUID
 		require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT create_space_graph($1,$2,'Live child','{"allow_subspaces":false,"allow_callouts":true,
@@ -271,7 +273,9 @@ func TestCoreSubscriptionsPushTheSubscribersOwnRead(t *testing.T) {
 		}
 		require.Empty(t, f.call(t, f.member, `query($id:UUID!){post(id:$id){parentPost{id}}}`, map[string]any{"id": response}, &read))
 		require.Equal(t, callout, read.Post.ParentPost.ID, "the plain post read answers its parent too")
-		member.quiet(t, "deeper") // the responses sit two levels below the space: no direct child of it
+		// the responses sit two levels below the space: the first push for its direct children is the post created after them
+		direct := create(f.admin, f.space, postControlsBlueprint("text", "Live sibling", map[string]any{}, nil))
+		require.Equal(t, direct, pushedID(t, member.next(t, "deeper"), "responseCreated", f.member))
 		discussion := create(f.member, category, postControlsBlueprint("text", "Live topic "+uuid.NewString(), map[string]any{}, nil))
 		require.Equal(t, discussion, pushedID(t, member.next(t, "forum"), "forumDiscussionCreated", f.member))
 		call(f.outsider, `mutation($id:UUID!){updatePost(id:$id,about:{displayName:"Live topic, edited"}){node{id}}}`, map[string]any{"id": discussion})
@@ -280,7 +284,9 @@ func TestCoreSubscriptionsPushTheSubscribersOwnRead(t *testing.T) {
 		}
 		_, err = f.pool.Exec(t.Context(), `SELECT create_entity_with_profile('forum_category',$1,'live-category','Live',NULL,NULL,$2)`, forum, f.admin)
 		require.NoError(t, err)
-		member.quiet(t, "forum") // a new category, the posts above, an edit and a restore are no new discussion
+		// a new category, the posts above, an edit and a restore are no new discussion: the next push is the next discussion
+		second := create(f.member, category, postControlsBlueprint("text", "Live topic "+uuid.NewString(), map[string]any{}, nil))
+		require.Equal(t, second, pushedID(t, member.next(t, "forum"), "forumDiscussionCreated", f.member))
 		call(f.member, `mutation($ids:[UUID!]){markNotifications(ids:$ids,state:READ){__typename}}`, map[string]any{"ids": notices[:1]})
 		var unread struct {
 			Data struct{ NotificationsUnreadCount int }
@@ -297,6 +303,35 @@ func TestCoreSubscriptionsPushTheSubscribersOwnRead(t *testing.T) {
 		call(f.admin, vote, map[string]any{"id": poll, "o": options[1:]})
 		require.Equal(t, poll, pushedID(t, admin.next(t, "changed"), "postChanged", f.admin))
 		member.quiet(t, "changed") // revoked READ: the next event's read under the member pushes nothing
+		// The response and space have separate READ grants while the followed post stays private.
+		countOutsiderReads(t, f, response)
+		countOutsiderReads(t, f, f.space)
+		var retained struct{ Post *struct{ ID uuid.UUID } }
+		const postByID = `query($id:UUID!){post(id:$id){id}}`
+		require.Empty(t, f.call(t, f.member, postByID, map[string]any{"id": response}, &retained))
+		require.NotNil(t, retained.Post)
+		require.Equal(t, response, retained.Post.ID)
+		require.Empty(t, f.call(t, f.member, postByID, map[string]any{"id": callout}, &retained))
+		require.Nil(t, retained.Post)
+		created, err := json.Marshal(app.LiveCreation{ID: response, Kind: "post", Depth: 1})
+		require.NoError(t, err)
+		broker.Signal(app.LiveCreated, callout, created)
+		member.quiet(t, "responses")
+		_, err = f.pool.Exec(t.Context(), `DELETE FROM grant_rule WHERE target_id=$1 AND id=(SELECT max(id) FROM grant_rule)`, f.space)
+		require.NoError(t, err)
+		member.next(t, "followed") // the followed scope did deliver, so the quiet check below proves a silence
+		for len(member.byID["followed"]) > 0 {
+			<-member.byID["followed"]
+		}
+		_, err = f.pool.Exec(t.Context(), `INSERT INTO grant_rule(id,target_id,criterion,privilege,cascade)
+ SELECT (SELECT max(id)+1 FROM grant_rule),$1,c.id,'READ',true FROM criterion c
+ WHERE c.subject_match='audience' AND c.audience='registered' AND c.condition IS NULL ORDER BY c.id LIMIT 1`, subspace)
+		require.NoError(t, err)
+		visibleChild := create(f.admin, subspace, postControlsBlueprint("text", "Live child after change", map[string]any{}, nil))
+		var child struct{ Post struct{ ID uuid.UUID } }
+		require.Empty(t, f.call(t, f.member, `query($id:UUID!){post(id:$id){id}}`, map[string]any{"id": visibleChild}, &child))
+		require.Equal(t, visibleChild, child.Post.ID)
+		member.quiet(t, "followed")
 		stopServing()
 		require.Equal(t, websocket.StatusNormalClosure, admin.closeStatus(t), "serving's end closes the socket")
 		return nil

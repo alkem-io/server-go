@@ -12,6 +12,7 @@ import (
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/audit"
 	"github.com/alkem-io/server-go/internal/domain/credential"
 )
 
@@ -162,12 +163,28 @@ func (t *membershipTx) admitBudget(ctx context.Context, budget sqlc.MessageBudge
 	return mapErr(err)
 }
 
-func (t *membershipTx) ClaimVerifiedEmailInvitations(ctx context.Context, actor uuid.UUID) ([]*app.MembershipRequestRecord, error) {
-	ids, err := t.q.ClaimVerifiedEmailInvitations(ctx, actor)
-	if err != nil {
+func (t *membershipTx) ClaimVerifiedEmailInvitations(ctx context.Context, actor uuid.UUID) ([]app.ClaimedEmailInvitation, error) {
+	rows, err := t.q.ClaimVerifiedEmailInvitations(ctx, actor)
+	if err != nil || len(rows) == 0 {
 		return nil, mapErr(err)
 	}
-	return membershipRequests(ctx, t.q, sqlc.MembershipRequestRowsParams{Ids: ids})
+	ids := make([]uuid.UUID, 0, len(rows))
+	offers := make(map[uuid.UUID]sqlc.ClaimVerifiedEmailInvitationsRow, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+		offers[row.ID] = row
+	}
+	requests, err := membershipRequests(ctx, t.q, sqlc.MembershipRequestRowsParams{Ids: ids})
+	if err != nil {
+		return nil, err
+	}
+	claims := make([]app.ClaimedEmailInvitation, 0, len(requests))
+	for _, request := range requests {
+		offer := offers[request.ID]
+		claims = append(claims, app.ClaimedEmailInvitation{MembershipRequestRecord: request,
+			Offerer: offer.InitiatorID, OffererRole: audit.InitiatorRole(offer.InitiatorRole)})
+	}
+	return claims, nil
 }
 
 func (t *membershipTx) SeedInvitationLanguage(ctx context.Context, actor uuid.UUID, language string) error {
@@ -305,22 +322,66 @@ func (t *membershipTx) MissingAncestors(ctx context.Context, resource, actor uui
 	return ids, mapErr(err)
 }
 
-func (s *Store) MembershipJoinPreview(ctx context.Context, resource, actor uuid.UUID) ([]app.MembershipJoinStep, error) {
-	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.MembershipJoinStep, error) {
-		rows, err := bound.q.MembershipJoinPreview(ctx, sqlc.MembershipJoinPreviewParams{Resource: resource, Actor: actor})
+// RefusedJoinTargets demands the actor's own JOIN on each parent, and each of its ancestor spaces, it is not a member of,
+// for a self-join of any child of the parent; one read and one evaluator call for all distinct parents.
+func (s *BoundStore) RefusedJoinTargets(ctx context.Context, actor uuid.UUID, parents []uuid.UUID) (map[uuid.UUID][]uuid.UUID, map[uuid.UUID]bool, error) {
+	rows, err := s.q.MembershipMissingJoinAncestors(ctx, sqlc.MembershipMissingJoinAncestorsParams{Parents: parents, Actor: actor})
+	if err != nil {
+		return nil, nil, mapErr(err)
+	}
+	missing, refused := map[uuid.UUID][]uuid.UUID{}, map[uuid.UUID]bool{}
+	var demands []app.AuthorizationDemand
+	for _, row := range rows {
+		missing[row.Parent] = append(missing[row.Parent], row.Ancestor)
+		if demand := (app.AuthorizationDemand{Target: row.Ancestor, Privilege: "JOIN"}); !slices.Contains(demands, demand) {
+			demands = append(demands, demand)
+		}
+	}
+	if len(demands) == 0 {
+		return missing, refused, nil
+	}
+	decisions, err := s.EvaluateAuthorization(ctx, demands, false)
+	allowed := map[uuid.UUID]bool{}
+	for _, decision := range decisions {
+		allowed[decision.Target] = decision.Allowed
+	}
+	for parent, ancestors := range missing {
+		refused[parent] = slices.ContainsFunc(ancestors, func(id uuid.UUID) bool { return !allowed[id] })
+	}
+	return missing, refused, err
+}
+
+func (s *Store) MembershipJoinPreview(ctx context.Context, space *app.NodeHeader, actor uuid.UUID) ([]app.MembershipJoinStep, bool, error) {
+	refused := false
+	path, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]app.MembershipJoinStep, error) {
+		rows, err := bound.q.MembershipJoinPreview(ctx, sqlc.MembershipJoinPreviewParams{Resource: space.ID, Actor: actor})
 		if err != nil {
 			return nil, mapErr(err)
+		}
+		// rows run top-down to the space itself, so a placement before the last row is an ancestor the join would add;
+		// the face's can.join, when the request read it, already carries the ancestor check
+		if i := slices.IndexFunc(rows, func(row sqlc.MembershipJoinPreviewRow) bool { return row.Placement }); i >= 0 && i < len(rows)-1 {
+			joins, read := space.Details.ReadFieldVerdicts["can.join"]
+			if !read {
+				_, denied, err := bound.RefusedJoinTargets(ctx, actor, []uuid.UUID{*space.ParentID})
+				if err != nil {
+					return nil, err
+				}
+				joins = !denied[*space.ParentID]
+			}
+			refused = !joins
 		}
 		path := make([]app.MembershipJoinStep, len(rows))
 		for i, row := range rows {
 			path[i] = app.MembershipJoinStep{
-				Handle: row.Handle, DisplayName: row.DisplayName, Placement: row.Placement, Open: row.Open,
+				Handle: row.Handle, DisplayName: row.DisplayName, Placement: row.Placement,
 				Invited: row.Invited, Admits: row.Admits,
 				Capacity: app.MembershipRoleUsage{Limit: row.MaxHolders, Limited: row.Limited, Usage: row.Usage},
 			}
 		}
 		return path, nil
 	})
+	return path, refused, err
 }
 
 func (t *transaction) RoleCapacity(ctx context.Context, actor, request uuid.UUID, role string, placements []app.MembershipPlacement) (map[uuid.UUID]app.MembershipRoleUsage, error) {
@@ -547,6 +608,31 @@ func (selected selectedPageMembership) standing(space *app.NodeHeader, request b
 func membershipDomainOrganizations(ctx context.Context, q *sqlc.Queries, actor uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
 	matches, err := q.MembershipDomainOrganizations(ctx, sqlc.MembershipDomainOrganizationsParams{Actor: actor, Organizations: ids})
 	return matches, mapErr(err)
+}
+
+// readSpaceJoin keeps a space's selected can.join only where the self-join's ancestor check admits it.
+// Siblings share their parent's check.
+func readSpaceJoin(ctx context.Context, bound *BoundStore, headers app.BootDocument) error {
+	var faces []*app.NodeHeader
+	var parents []uuid.UUID
+	for _, face := range headers {
+		if face.Type == "space" && face.Details.ReadFieldVerdicts["can.join"] && (face.Details.Depth == nil || *face.Details.Depth > 0) {
+			if faces = append(faces, face); !slices.Contains(parents, *face.ParentID) {
+				parents = append(parents, *face.ParentID)
+			}
+		}
+	}
+	if len(parents) == 0 {
+		return nil
+	}
+	_, refused, err := bound.RefusedJoinTargets(ctx, app.VerdictActor(ctx), parents)
+	if err != nil {
+		return err
+	}
+	for _, face := range faces {
+		face.Details.ReadFieldVerdicts["can.join"] = !refused[*face.ParentID]
+	}
+	return nil
 }
 
 func readActorJoin(ctx context.Context, bound *BoundStore, headers app.BootDocument, fields []string) error {

@@ -23,10 +23,11 @@ type PollOptionWrite struct {
 }
 
 type pollWriteSettings struct {
-	Status   string
-	Deadline *time.Time
-	Min, Max int
-	AllowAdd bool `json:"allow_add"`
+	authoring bool
+	Status    string
+	Deadline  *time.Time
+	Min, Max  int
+	AllowAdd  bool `json:"allow_add"`
 }
 
 const pollEditedFact = "post.poll_edited.v1"
@@ -54,7 +55,7 @@ func (s *PostService) pollTransaction(ctx context.Context, id uuid.UUID, privile
 		if err != nil {
 			return invalidCarrier("poll settings", err)
 		}
-		var settings pollWriteSettings
+		settings := pollWriteSettings{authoring: state.Authoring}
 		var values map[string]any
 		if err := json.Unmarshal(raw, &settings); err != nil {
 			return err
@@ -65,7 +66,7 @@ func (s *PostService) pollTransaction(ctx context.Context, id uuid.UUID, privile
 		gate := privilege
 		if gate == "" {
 			gate = "UPDATE"
-			if settings.AllowAdd {
+			if settings.AllowAdd && !settings.authoring { // a template's options are its editors' to write
 				gate = "CONTRIBUTE"
 			}
 		}
@@ -179,7 +180,7 @@ func (s *PostService) UpdatePollOptions(ctx context.Context, id uuid.UUID, input
 				return pollWriteChange{}, err
 			}
 		}
-		return pollWriteChange{changed: changed, affected: affected}, r.ReorderChoices(ctx, set, ids)
+		return pollWriteChange{changed: changed, affected: affected}, r.ReorderChoices(ctx, set, ids, nil)
 	})
 }
 
@@ -288,7 +289,7 @@ func (s *PostService) React(ctx context.Context, id uuid.UUID, emoji *string) er
 		if err != nil || !changed {
 			return err
 		}
-		if !fresh || state.Authoring {
+		if !fresh {
 			return postChanged(ctx, tx, id)
 		}
 		event, err := notificationOutcome(ctx, "post.reaction_added.v1", id, nil, nil,

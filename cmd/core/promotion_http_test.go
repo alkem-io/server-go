@@ -9,6 +9,7 @@ import (
 )
 
 func TestPlatformPromotionOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	ctx := t.Context()

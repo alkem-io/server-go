@@ -20,6 +20,7 @@ import (
 // A viewer already holding both parent locks must not block maintenance. The
 // old CREATE TABLE PARTITION OF path waits for ACCESS EXCLUSIVE and times out.
 func TestPartitionMaintenancePreservesReadersAndIdentity(t *testing.T) {
+	// Serial: it writes to the database DATABASE_URL names, which every package shares.
 	pool := transactionPool(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -68,6 +69,7 @@ func TestPartitionMaintenancePreservesReadersAndIdentity(t *testing.T) {
 }
 
 func TestSweeperCommitsActivityBeforeNotificationMaintenance(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx, cancel := context.WithTimeout(sweeperServiceContext(t, pool), 15*time.Second)
 	defer cancel()
@@ -98,6 +100,7 @@ func TestSweeperCommitsActivityBeforeNotificationMaintenance(t *testing.T) {
 }
 
 func TestPartitionStartupReadinessAndFailure(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	sweeper := NewSweeper(NewStore(pgscope.New(pool), config.DefaultCorePolicy()), zap.NewNop())
@@ -119,6 +122,7 @@ func TestPartitionStartupReadinessAndFailure(t *testing.T) {
 // ATTACH copies activity's FK and needs a lock on entity even with an empty default.
 // A writer must not deadlock with that job or prevent later jobs from running.
 func TestPeriodicPartitionLockTimeoutDefersOnlyBusyJob(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx, cancel := context.WithTimeout(sweeperServiceContext(t, pool), 10*time.Second)
 	defer cancel()

@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -47,6 +48,8 @@ type PostMove struct {
 
 type PostMoveFields struct{ From, To bool }
 
+var formResponseDeleteOwners = []string{"content-full-access", "support"}
+
 func (s *PostService) Delete(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
 	var parent uuid.UUID
 	err := s.Tx.WithTx(ctx, func(ctx context.Context, tx Transaction) error {
@@ -64,8 +67,18 @@ func (s *PostService) Delete(ctx context.Context, id uuid.UUID) (uuid.UUID, erro
 		if err := tx.Stages().Touch(ctx, parent); err != nil {
 			return err
 		}
-		return tx.Audit().Append(ctx, &audit.Write{Category: "entity_tombstoned", Action: "deletePost", SubjectID: &id,
-			InitiatorRole: audit.InitiatorSelf, Outcome: audit.OutcomeCommitted})
+		if state.Kind != "form_response" {
+			return tx.Audit().Append(ctx, &audit.Write{Category: "entity_tombstoned", Action: "deletePost", SubjectID: &id,
+				InitiatorRole: audit.InitiatorSelf, Outcome: audit.OutcomeCommitted})
+		}
+		// A form response is recorded only when an owning platform role moderated it, never its submitter's withdrawal.
+		role, err := tx.Audit().AuthorisingRole(ctx, &state.Author, formResponseDeleteOwners...)
+		if err != nil || role == "" {
+			return err
+		}
+		payload, _ := json.Marshal(map[string]uuid.UUID{"formId": parent})
+		return tx.Audit().Append(ctx, &audit.Write{Category: "platform_resource", Action: "delete_form_response", SubjectID: &id,
+			InitiatorRole: role, Outcome: "resource_deleted", Payload: payload})
 	})
 	return parent, err
 }

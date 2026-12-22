@@ -116,3 +116,25 @@ func TestUpdateActorUnderAnUndeclaredWritePrivilegeKeepsTheVisibilityCheck(t *te
 		})
 	}
 }
+
+type storedHandleRepo struct {
+	ActorRepository
+	written UpdateActorInput
+}
+
+func (r *storedHandleRepo) HandleRenameRequires(context.Context, uuid.UUID, string) ([]string, bool, error) {
+	return []string{"UPDATE_NAMEID"}, false, nil
+}
+
+func (r *storedHandleRepo) UpdateActor(_ context.Context, in UpdateActorInput) error {
+	r.written = in
+	return nil
+}
+
+// Resending the stored handle is no rename: the write gets no handle, so a rename committed meanwhile is not undone.
+func TestUpdateActorLeavesTheStoredHandleUnwritten(t *testing.T) {
+	repo, handle := &storedHandleRepo{}, "stored"
+	service := &ActorService{Repo: repo, Guard: &recordingActionGuard{answers: []bool{true, true}}, Attributes: writePrivilegeAdmission{}}
+	require.NoError(t, service.UpdateActor(context.Background(), UpdateActorInput{ID: uuid.New(), Handle: &handle}))
+	require.Nil(t, repo.written.Handle)
+}

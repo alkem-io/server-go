@@ -23,7 +23,9 @@ func readValue[T any](ctx context.Context, s *Store, read func(context.Context, 
 }
 
 func writeOnly(ctx context.Context, s *Store, write func(context.Context, *BoundStore) error) error {
-	return mapErr(s.inTx(ctx, s.source, func(ctx context.Context, tx *pgscope.View) error { return write(ctx, s.BindView(tx)) }))
+	return mapErr(s.inTx(ctx, s.source, func(ctx context.Context, tx *pgscope.View) error {
+		return s.BindView(tx).writeAccessChanges(ctx, write)
+	}))
 }
 
 func writeValue[T any](ctx context.Context, s *Store, write func(context.Context, *BoundStore) (T, error)) (T, error) {

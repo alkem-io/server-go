@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,13 +39,29 @@ func (r *auditRepo) BeginIntent(ctx context.Context, e *audit.Write) error {
 func (r *auditRepo) Append(ctx context.Context, e *audit.Write) error {
 	return writeOnly(ctx, r.s, func(ctx context.Context, bound *BoundStore) error {
 		actor := app.ActorFrom(ctx)
-		return appendAudit(ctx, bound.q, e, app.ActingIdentity{Requester: actor.Requester, Effective: actor.Effective})
+		requester := actor.Requester
+		if e.Initiator != nil {
+			requester = *e.Initiator
+		}
+		return appendAudit(ctx, bound.q, e, app.ActingIdentity{Requester: requester, Effective: actor.Effective})
 	})
 }
 
 func (r *auditRepo) FindByID(ctx context.Context, id uuid.UUID) (*audit.Entry, error) {
 	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) (*audit.Entry, error) {
 		row, err := bound.q.AuditEntryByID(ctx, id)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		return auditEntry(row), nil
+	})
+}
+
+func (r *auditRepo) FindCorrelated(ctx context.Context, subject uuid.UUID, category audit.Category, correlation uuid.UUID) (*audit.Entry, error) {
+	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) (*audit.Entry, error) {
+		row, err := bound.q.AuditFirstCorrelated(ctx, sqlc.AuditFirstCorrelatedParams{
+			Subject: subject, Category: string(category), Correlation: correlation,
+		})
 		if err != nil {
 			return nil, mapErr(err)
 		}
@@ -74,6 +91,20 @@ func (r *auditRepo) HasOutcome(ctx context.Context, category audit.Category, act
 			Category: string(category), Action: action, Correlation: correlation, Outcome: string(outcome),
 		})
 		return present, mapErr(err)
+	})
+}
+
+func (r *auditRepo) AuthorisingRole(ctx context.Context, subject *uuid.UUID, owners ...string) (audit.InitiatorRole, error) {
+	actor := app.ActorFrom(ctx).Effective
+	if len(owners) == 0 || (subject != nil && *subject == actor) {
+		return "", nil
+	}
+	return readValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) (audit.InitiatorRole, error) {
+		role, err := bound.q.AuditHeldPlatformRole(ctx, sqlc.AuditHeldPlatformRoleParams{Actor: actor, Owners: owners})
+		if err != nil || role == "" {
+			return "", mapErr(err)
+		}
+		return audit.InitiatorRole("platform_" + strings.ReplaceAll(role, "-", "_")), nil
 	})
 }
 

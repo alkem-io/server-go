@@ -51,6 +51,7 @@ type NotificationReads struct {
 }
 
 type NotificationAudience struct {
+	MuteRoom    uuid.UUID         `json:"-"`
 	Recipients  []uuid.UUID       `json:"recipients,omitempty"`
 	ResourceID  *uuid.UUID        `json:"resource_id,omitempty"`
 	Roles       []credential.Role `json:"roles,omitempty"`

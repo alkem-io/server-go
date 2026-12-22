@@ -16,6 +16,7 @@ import (
 
 	"github.com/alkem-io/server-go/cmd/file/wopi-service/internal/domain/model"
 	"github.com/alkem-io/server-go/cmd/file/wopi-service/internal/domain/port"
+	"github.com/alkem-io/server-go/cmd/file/wopi-service/internal/domain/service"
 )
 
 type recheckAuth struct {
@@ -32,9 +33,7 @@ func (a *recheckAuth) CheckPrivilege(_ context.Context, actor, privilege, file s
 	return &port.AuthResult{Allowed: a.allowed}, nil
 }
 
-// TestEveryChangeRechecksTheTokenActor: a save asks UPDATE_CONTENT and a rename UPDATE
-// for the token's actor, refused when the verdict is no or unavailable; reads are not re-checked.
-func TestEveryChangeRechecksTheTokenActor(t *testing.T) {
+func TestRenameRechecksTheTokenActor(t *testing.T) {
 	token := &model.AccessToken{ActorID: "actor", FileID: "file"}
 	for _, tc := range []struct {
 		name, method, path, override string
@@ -43,13 +42,13 @@ func TestEveryChangeRechecksTheTokenActor(t *testing.T) {
 		status                       int
 		asked                        string
 	}{
-		{"allowed save", http.MethodPost, "/wopi/files/file/contents", "", &recheckAuth{allowed: true}, token, http.StatusOK, "actor update-content file"},
-		{"withdrawn right", http.MethodPost, "/wopi/files/file/contents", "", &recheckAuth{}, token, http.StatusForbidden, "actor update-content file"},
-		{"verdict unavailable", http.MethodPost, "/wopi/files/file/contents", "", &recheckAuth{err: errors.New("down")}, token, http.StatusServiceUnavailable, "actor update-content file"},
+		{"token save", http.MethodPost, "/wopi/files/file/contents", "", &recheckAuth{}, token, http.StatusOK, ""},
+		{"token save override", http.MethodPost, "/wopi/files/file", "PUT", &recheckAuth{}, token, http.StatusOK, ""},
+		{"verdict unavailable", http.MethodPost, "/wopi/files/file", "RENAME_FILE", &recheckAuth{err: errors.New("down")}, token, http.StatusServiceUnavailable, "actor update file"},
 		{"allowed rename", http.MethodPost, "/wopi/files/file", "RENAME_FILE", &recheckAuth{allowed: true}, token, http.StatusOK, "actor update file"},
 		{"refused rename", http.MethodPost, "/wopi/files/file", "RENAME_FILE", &recheckAuth{}, token, http.StatusForbidden, "actor update file"},
-		{"no token", http.MethodPost, "/wopi/files/file/contents", "", &recheckAuth{allowed: true}, nil, http.StatusForbidden, ""},
-		{"no checker", http.MethodPost, "/wopi/files/file/contents", "", nil, token, http.StatusForbidden, ""},
+		{"no token", http.MethodPost, "/wopi/files/file", "RENAME_FILE", &recheckAuth{allowed: true}, nil, http.StatusForbidden, ""},
+		{"no checker", http.MethodPost, "/wopi/files/file", "RENAME_FILE", nil, token, http.StatusForbidden, ""},
 		{"a read is not re-checked", http.MethodGet, "/wopi/files/file/contents", "", &recheckAuth{}, token, http.StatusOK, ""},
 		{"a lock is not re-checked", http.MethodPost, "/wopi/files/file", "LOCK", &recheckAuth{}, token, http.StatusOK, ""},
 	} {
@@ -58,9 +57,7 @@ func TestEveryChangeRechecksTheTokenActor(t *testing.T) {
 			if tc.auth != nil {
 				auth = tc.auth
 			}
-			var saver string
-			handler := RecheckMiddleware(auth, zap.NewNop())(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				saver, _ = port.SaverFrom(r.Context())
+			handler := RecheckMiddleware(auth, zap.NewNop())(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusOK)
 			}))
 			request := httptest.NewRequest(tc.method, tc.path, nil)
@@ -71,9 +68,6 @@ func TestEveryChangeRechecksTheTokenActor(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, request)
 			require.Equal(t, tc.status, recorder.Code)
-			if tc.status == http.StatusOK && tc.asked != "" {
-				require.Equal(t, "actor", saver, "an admitted change carries the token's actor to the save")
-			}
 			if tc.auth != nil {
 				expected := []string(nil)
 				if tc.asked != "" {
@@ -121,4 +115,23 @@ func TestInternalTokenIssueUsesTheAdmittedActorAndEditorMode(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, read.Allowed)
 	require.Equal(t, []string{actor.String() + " read d"}, probe.asked, "public token issue still checks READ")
+}
+
+// The stated editor mode admits the issue; the re-check of the stored token asks Core, which may have revoked since.
+func TestInternalTokenIssueRechecksCoreAfterStoring(t *testing.T) {
+	actor, probe, files := uuid.New(), &recheckAuth{}, newHandlerMockFileService()
+	files.docs["d"] = &model.Document{ID: "d", AuthorizationPolicyID: "p",
+		MimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+	tokens := service.NewTokenService(&memTokenRepo{tokens: map[string]*model.AccessToken{}}, files,
+		TokenIssueAuth{AuthService: probe}, probe, testHandlerDiscoverySvc(), "secret", "https://wopi.example.com",
+		"https://wopi.example.com", zap.NewNop())
+
+	body := fmt.Sprintf(`{"actor":%q,"editable":true,"documentId":"d"}`, actor.String())
+	recorder := httptest.NewRecorder()
+	StatedActorMiddleware(NewTokenHandler(tokens, zap.NewNop())).ServeHTTP(recorder,
+		httptest.NewRequest(http.MethodPost, "/internal/wopi/token", strings.NewReader(body)))
+
+	require.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
+	require.NotContains(t, recorder.Body.String(), "accessToken")
+	require.Equal(t, []string{actor.String() + " update-content p"}, probe.asked)
 }

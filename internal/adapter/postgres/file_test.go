@@ -88,6 +88,7 @@ func faultState(ctx context.Context, t *testing.T, f preparedStageFixture, targe
 }
 
 func TestReplicaRetriesPermissionRefusals(t *testing.T) {
+	t.Parallel()
 	for _, fault := range []string{"cannot start work", "cannot acknowledge bytes"} {
 		t.Run(fault, func(t *testing.T) {
 			f, ctx := newPreparedStage(t.Context(), t)
@@ -136,6 +137,7 @@ func TestReplicaRetriesPermissionRefusals(t *testing.T) {
 }
 
 func TestStorageTargetStartupUsesEnabledRowsAndRefusesOutage(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	_, err := pool.Exec(ctx, `INSERT INTO storage_target(name,kind,endpoint,bucket,priority,enabled) VALUES

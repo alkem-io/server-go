@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
@@ -23,6 +25,7 @@ import (
 	redisadapter "github.com/alkem-io/server-go/internal/adapter/redis"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/config"
+	"github.com/alkem-io/server-go/internal/session"
 )
 
 func spacesRouterFixture(t *testing.T) routerDeps {
@@ -59,6 +62,7 @@ func spacesRouterFixture(t *testing.T) routerDeps {
 }
 
 func TestSpacesRouterRejectsExcludedEndpointsBeforeTransportOrAuthentication(t *testing.T) {
+	t.Parallel()
 	router, err := buildRouter(t.Context(), spacesRouterFixture(t))
 	require.NoError(t, err)
 	for _, path := range []string{"/api/public/graphql", "/api/public/oidc/hook", "/playground", "/share/token", "/rest/internal/identity/resolve",
@@ -92,6 +96,7 @@ func TestSpacesRouterRejectsExcludedEndpointsBeforeTransportOrAuthentication(t *
 }
 
 func TestNonInteractiveLoginRouteGate(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name                string
 		production, enabled bool
@@ -116,6 +121,7 @@ func TestNonInteractiveLoginRouteGate(t *testing.T) {
 }
 
 func TestSpacesRouterMountsBFFAndPrivateHookWithoutMatrix(t *testing.T) {
+	t.Parallel()
 	d := spacesRouterFixture(t)
 	router, err := buildRouter(t.Context(), d)
 	require.NoError(t, err)
@@ -149,6 +155,7 @@ func TestSpacesRouterMountsBFFAndPrivateHookWithoutMatrix(t *testing.T) {
 }
 
 func TestIssuerRevocationForwardsToHydraWithoutMatrix(t *testing.T) {
+	t.Parallel()
 	form := url.Values{"client_id": {"web"}, "token": {"test-refresh-token"}}
 	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)
@@ -169,7 +176,66 @@ func TestIssuerRevocationForwardsToHydraWithoutMatrix(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, response.Code)
 }
 
+func TestProductionGraphiQLAndPrivateIntrospection(t *testing.T) {
+	t.Parallel()
+	d := spacesRouterFixture(t)
+	d.cfg.Server.Production = true
+	now := time.Now()
+	d.sessionCfg.Store = &gatewaySessionStore{record: &session.Session{
+		ActorID: uuid.New(), Sub: uuid.New(), CreatedAt: now.Unix(),
+		AbsoluteExpiresAt: now.Add(time.Hour).Unix(), ValidUntil: now.Add(time.Hour),
+	}}
+	d.auth = middleware.AuthConfig{Session: d.sessionCfg, Resolve: func(ctx context.Context, _, _ uuid.UUID) (app.ActorContext, error) {
+		return app.ActorFrom(ctx), nil
+	}}
+	schema := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{}, Directives: resolver.Directives()})
+	d.private = middleware.Auth(d.auth, d.logger, graphadapter.NewServer(schema, d.cfg.Server.DevMode, false))
+	router, err := buildRouter(t.Context(), d)
+	require.NoError(t, err)
+
+	page := httptest.NewRequest(http.MethodGet, "/api/private/graphiql", nil)
+	anonymous := httptest.NewRecorder()
+	router.ServeHTTP(anonymous, page)
+	require.Equal(t, http.StatusUnauthorized, anonymous.Code)
+
+	cookie := gatewayTestCookie(d.sessionCfg)
+	page.AddCookie(cookie)
+	signedIn := httptest.NewRecorder()
+	router.ServeHTTP(signedIn, page)
+	require.Equal(t, http.StatusOK, signedIn.Code)
+	require.Contains(t, signedIn.Header().Get("Content-Type"), "text/html")
+	require.Empty(t, signedIn.Header().Get("Content-Security-Policy"))
+	require.Contains(t, signedIn.Body.String(), "https://cdn.jsdelivr.net/npm/graphiql@")
+	require.Contains(t, signedIn.Body.String(), `integrity="sha256-`)
+	require.Contains(t, signedIn.Body.String(), `"/api/private/graphql"`)
+
+	const query = `{"query":"{ __schema { queryType { name } } }"}`
+	request := httptest.NewRequest(http.MethodPost, "/api/private/graphql", strings.NewReader(query))
+	request.Header.Set("Content-Type", "application/json")
+	request.AddCookie(cookie)
+	private := httptest.NewRecorder()
+	router.ServeHTTP(private, request)
+	require.Equal(t, http.StatusOK, private.Code)
+	var result struct {
+		Data       json.RawMessage
+		Errors     []json.RawMessage
+		Extensions map[string]json.RawMessage
+	}
+	require.NoError(t, json.Unmarshal(private.Body.Bytes(), &result))
+	require.Empty(t, result.Errors)
+	require.JSONEq(t, `{"__schema":{"queryType":{"name":"Query"}}}`, string(result.Data))
+	require.NotContains(t, result.Extensions, "sqlQueries")
+	require.NotContains(t, result.Extensions, "dbTimeMs")
+
+	request = httptest.NewRequest(http.MethodPost, "/api/public/graphql", strings.NewReader(query))
+	request.Header.Set("Content-Type", "application/json")
+	public := httptest.NewRecorder()
+	graphadapter.NewServer(schema, d.cfg.Server.DevMode, true).ServeHTTP(public, request)
+	require.Contains(t, public.Body.String(), `"FORBIDDEN_OPERATION"`)
+}
+
 func TestSpacesRouterRejectsWholeGraphQLOperationBeforeResolvers(t *testing.T) {
+	t.Parallel()
 	d := spacesRouterFixture(t)
 	executable := generated.NewExecutableSchema(generated.Config{Resolvers: &resolver.Resolver{}, Directives: resolver.Directives()})
 	d.private = middleware.RequestID(d.logger, middleware.Auth(middleware.AuthConfig{}, d.logger,

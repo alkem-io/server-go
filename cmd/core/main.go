@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/99designs/gqlgen/graphql/playground"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -148,6 +149,7 @@ type routerDeps struct {
 	rdb          *goredis.Client
 	sessionCfg   *middleware.SessionConfig
 	private      http.Handler
+	auth         middleware.AuthConfig
 	ics          http.Handler
 	kratosLogin  http.Handler
 	offers       http.Handler
@@ -169,7 +171,16 @@ func buildRouter(ctx context.Context, d routerDeps) (chi.Router, error) {
 	// Internal routes are served only on the internal listener; the public mux answers 404 for them.
 	r.HandleFunc("/internal/*", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "not_found", http.StatusNotFound) })
 	boundary := entryCORS(d.cfg.Identity)
-	r.With(boundary).Handle("/api/private/graphql", d.private)
+	const privateGraphQL = "/api/private/graphql"
+	r.With(boundary).Handle(privateGraphQL, d.private)
+	graphiql := playground.Handler("Alkemio GraphiQL", privateGraphQL)
+	r.With(boundary).Method(http.MethodGet, "/api/private/graphiql", middleware.Auth(d.auth, d.logger, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !app.ActorFrom(req.Context()).Authentication.Authenticated {
+			http.Error(w, "Sign in to use GraphiQL.", http.StatusUnauthorized)
+			return
+		}
+		graphiql(w, req)
+	})))
 	// The stripped public mount must never become the private GraphQL surface.
 	r.With(boundary).Handle("/graphql", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("X-Forwarded-Prefix") == "/api/public" {
@@ -207,10 +218,7 @@ func buildRouter(ctx context.Context, d routerDeps) (chi.Router, error) {
 		d.matrix(r)
 	}
 	r.Get("/healthz", func(w http.ResponseWriter, req *http.Request) {
-		if err := d.pool.Ping(req.Context()); err != nil {
-			http.Error(w, "db unavailable", http.StatusServiceUnavailable)
-			return
-		}
+		// Core checks the database when it starts and exits if that fails, so readiness only asks Redis.
 		if err := d.rdb.Ping(req.Context()).Err(); err != nil {
 			http.Error(w, "redis unavailable", http.StatusServiceUnavailable)
 			return
@@ -265,11 +273,7 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 	if err != nil {
 		return nil, logging.Diagnostic("initialize Matrix sync tokens").Annotate(err)
 	}
-	policy, err := store.MatrixSessionPolicy(app.WithActor(ctx, app.ActorContext{Requester: coreActor, Effective: coreActor}))
-	if err != nil {
-		return nil, logging.Diagnostic("load Matrix session policy").Wrap(err)
-	}
-	auth, bearer, err := matrixGuards(authCfg, store, provider, policy, logger)
+	auth, bearer, err := matrixGuards(authCfg, store, provider, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +281,7 @@ func conversationMatrixRoutes(ctx context.Context, cfg *config.Config, authCfg m
 	if err != nil {
 		return nil, logging.Diagnostic("initialize Matrix gateway").Annotate(err)
 	}
-	store = store.WithNativeRoster(postgres.ReadNativeRosterHolders).WithMatrixContentExclusions(cfg.Matrix.ExcludedContentCategories)
+	store = store.WithNativeRoster(postgres.ReadNativeRosterHolders)
 	callsEnabled := cfg.Matrix.Calling.LiveKitServiceURL != ""
 	store = store.WithMatrixCalls(callsEnabled)
 	if err := startMatrixDeliverySweeper(ctx, store, coreActor, callsEnabled, logger); err != nil {
@@ -511,7 +515,9 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 		return err
 	}
 	svc.EmailChange = &app.EmailChangeService{Repository: store, Identities: identity.kratos, Audit: store.Audit()}
-	svc.SupportReset = &app.SecondFactorResetService{Repository: store, Provider: identity.kratos}
+	svc.SupportReset = &app.SecondFactorResetService{
+		Repository: store, Provider: identity.kratos, RevokeProviderSessions: svc.actorLifecycle.RevokeProviderSessions,
+	}
 	if err := svc.bootstrap(ctx, store, cfg, logger); err != nil {
 		return err
 	}
@@ -550,7 +556,7 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 	deps := routerDeps{
 		cfg: cfg, pool: pool, rdb: rdb,
 		sessionCfg: sessionCfg,
-		private:    private, logger: logger,
+		private:    private, auth: authCfg, logger: logger,
 		ics:          middleware.Auth(authCfg, logger, httpadapter.CalendarICS(svc.Boot, logger)),
 		kratosLogin:  kratosLogin,
 		offers:       httpadapter.OfferExchangeHandler(svc.Offers, authCfg, logger),
@@ -569,6 +575,7 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 	}
 
 	internal := internalRouter(store, logger)
+	internal.Post(httpadapter.LiveAccessRoute(svc.CoreServiceActor, store.LiveAccess))
 	internal.Get("/internal/ai/invocations/{invocation}", httpadapter.VCInvocationInput(svc.vcInvocations))
 	internal.Method(http.MethodGet, "/metrics", coreMetrics(ctx, pool))
 	if err := mountCoreInternalGateway(internal, cfg, authCfg, store, svc.Upload, matrix, graphql, logger); err != nil {
@@ -583,18 +590,17 @@ func startCore(ctx context.Context, cfg *config.Config, logger *zap.Logger, serv
 }
 
 func matrixGuards(authCfg middleware.AuthConfig, store *postgres.Store, provider matrixclient.MatrixAuthenticator,
-	policy app.MatrixSessionPolicy, logger *zap.Logger,
+	logger *zap.Logger,
 ) (*matrixclient.SessionAuth, *matrixclient.Auth, error) {
-	instances, ok := authCfg.Session.Store.(session.InstanceStore)
-	if !ok {
-		return nil, nil, logging.Diagnostic("platform session store does not admit Matrix client instances")
+	if authCfg.Session == nil || authCfg.Session.Store == nil {
+		return nil, nil, logging.Diagnostic("matrix platform session store is required")
 	}
 	if provider == nil || authCfg.Resolve == nil {
 		return nil, nil, logging.Diagnostic("matrix bearer authority is required")
 	}
 	auth := &matrixclient.SessionAuth{
 		Resolver: middleware.NewSessionResolver(authCfg), Logger: logger, CookieName: authCfg.Session.CookieName,
-		Devices: &app.MatrixSessionDeviceService{Policy: policy, Instances: instances},
+		Devices: &app.MatrixSessionDeviceService{},
 	}
 	bearer := &matrixclient.Auth{Provider: provider, Grants: store.DeviceGrants(), Resolve: authCfg.Resolve, Logger: logger}
 	return auth, bearer, nil
@@ -611,6 +617,6 @@ func internalRouter(store *postgres.Store, logger *zap.Logger) chi.Router {
 		return middleware.RequestID(logger, next)
 	})
 	httpadapter.CollaborationFileRoutes(router, store.PlaceCollaborationFiles)
-	httpadapter.EntityCheckRoutes(router, &app.EntityAuthzCheckService{Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: logger}})
+	httpadapter.EntityCheckRoutes(router, &app.EntityAuthzCheckService{Guard: &app.AuthzGuard{Access: store.Credentials(), Logger: logger}, Read: store.WithQueryRead})
 	return router
 }

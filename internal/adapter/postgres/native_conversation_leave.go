@@ -22,8 +22,19 @@ func (s *Store) LeaveNativeConversation(ctx context.Context, room uuid.UUID) err
 		if removed == 0 {
 			return domain.ErrForbidden
 		}
-		return bound.recordConversationMembership(ctx, room, app.VerdictActor(ctx), "leave")
+		member := app.VerdictActor(ctx)
+		if err := bound.clearConversationMute(ctx, room, member); err != nil {
+			return err
+		}
+		bound.recordAccessChange(accessActor, member)
+		return bound.recordConversationMembership(ctx, room, member, "leave")
 	}))
+}
+
+func (s *BoundStore) clearConversationMute(ctx context.Context, room, member uuid.UUID) error {
+	return s.q.RemoveMatrixMemberRoomTag(ctx, sqlc.RemoveMatrixMemberRoomTagParams{
+		Room: room, Member: member, Tag: app.MatrixMutedTag,
+	})
 }
 
 func (s *BoundStore) recordConversationMembership(ctx context.Context, room, member uuid.UUID, membership string) error {

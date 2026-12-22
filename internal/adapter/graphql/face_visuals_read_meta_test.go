@@ -27,6 +27,7 @@ import (
 // container asks for every /api/files download: a visitor who sees a private space only at its face tier reads the files in
 // its avatar and card slots, with or without the slot named, and not another file the space owns.
 func TestAFaceTierVisitorReadsTheSpacesProfileImagesOnly(t *testing.T) {
+	t.Parallel()
 	f := newNodeAboutFixture(t, true)
 	plant := func(ctx context.Context, tx pgx.Tx) uuid.UUID {
 		t.Helper()

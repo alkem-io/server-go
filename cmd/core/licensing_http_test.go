@@ -14,6 +14,7 @@ import (
 )
 
 func TestLicensingUmbrellaPrivilegesOverHTTP(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := documentFixtureWithSQLStats(t, true)
 	ctx := t.Context()
@@ -101,6 +102,7 @@ func TestLicensingUmbrellaPrivilegesOverHTTP(t *testing.T) {
 }
 
 func TestLicensingWritesUseDeclaredPrivilegesAndKeepTheAccountPlanFloor(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	faults := &fileFaults{}
 	f := newDocumentFixture(t, faults)
@@ -159,6 +161,7 @@ func TestLicensingWritesUseDeclaredPrivilegesAndKeepTheAccountPlanFloor(t *testi
 	assignmentVars := map[string]any{"input": assignmentInput}
 	baseVars := map[string]any{"id": baseAssignment}
 	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, assign, assignmentVars, &result))
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, revoke, baseVars, &result), "the account's owner reads it and may not revoke its plan")
 	assignmentInput["target"] = uuid.New()
 	require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.member, assign, assignmentVars, &result))
 	assignmentInput["target"] = f.space
@@ -184,8 +187,23 @@ func TestLicensingWritesUseDeclaredPrivilegesAndKeepTheAccountPlanFloor(t *testi
 		 WHERE entity_id=$1 AND fact_id='visibility'`
 		_, err = f.pool.Exec(ctx, visibility, f.space, "archived")
 		require.NoError(t, err)
-		require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.admin, assign, input, &result))
-		require.Equal(t, []string{"NOT_FOUND"}, f.call(t, f.admin, revoke, assignment, &result))
+		// The hosting account admin still reads an archived top-level space's about, so it is refused, not missing.
+		require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.admin, assign, input, &result))
+		require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.admin, revoke, assignment, &result))
+		// That admin also reads the archived space's licence (READ_LICENSE); a user with no role there reads nothing.
+		const licence = `query($id:UUID!){node(id:$id){... on Space{planAssignments{id}}}}`
+		var read struct {
+			Node *struct{ PlanAssignments []struct{ ID uuid.UUID } }
+		}
+		require.Empty(t, f.call(t, f.admin, licence, map[string]any{"id": f.space}, &read))
+		require.NotNil(t, read.Node)
+		require.Contains(t, read.Node.PlanAssignments, struct{ ID uuid.UUID }{assignment["id"].(uuid.UUID)})
+		var stranger uuid.UUID
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT (create_user_graph(NULL,$1,'Licence','Stranger',$1)->>'user_id')::uuid`,
+			uuid.NewString()+"@example.test").Scan(&stranger))
+		read.Node = nil
+		require.Empty(t, f.call(t, stranger, licence, map[string]any{"id": f.space}, &read))
+		require.Nil(t, read.Node)
 		_, err = f.pool.Exec(ctx, visibility, f.space, "active")
 		require.NoError(t, err)
 		require.Empty(t, f.call(t, f.outsider, revoke, assignment, &result))
@@ -234,4 +252,26 @@ func TestLicensingWritesUseDeclaredPrivilegesAndKeepTheAccountPlanFloor(t *testi
 	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.member, drop, unused, &result))
 	require.Empty(t, f.call(t, f.admin, drop, unused, &result))
 	require.True(t, result.DeletePlan)
+}
+
+// Licence plans are defined by the Platform Settings Admin only: Content Full Access, which holds platform-wide CRUD,
+// neither creates, renames nor deletes one.
+func TestLicensingPlansAreNotContentFullAccessOverHTTP(t *testing.T) {
+	unsetDocumentOpen(t)
+	f := newDocumentFixture(t)
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO credential(actor_id,resource_id,role)
+ VALUES($1,platform_id(),'settings-admin'),($2,platform_id(),'content-full-access')`, f.admin, f.outsider)
+	require.NoError(t, err)
+	const upsert = `mutation($input:PlanInput!){upsertPlan(input:$input){id}}`
+	const drop = `mutation($id:UUID!){deletePlan(id:$id)}`
+	var result struct{ UpsertPlan struct{ ID uuid.UUID } }
+	plan := map[string]any{"name": "Settings fixture plan", "scope": "SPACE"}
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, upsert, map[string]any{"input": plan}, &result))
+	require.Empty(t, f.call(t, f.admin, upsert, map[string]any{"input": plan}, &result))
+	id := result.UpsertPlan.ID
+	plan["id"], plan["name"] = id, "Renamed settings fixture plan"
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, upsert, map[string]any{"input": plan}, &result))
+	require.Equal(t, []string{"FORBIDDEN"}, f.call(t, f.outsider, drop, map[string]any{"id": id}, &result))
+	require.Empty(t, f.call(t, f.admin, upsert, map[string]any{"input": plan}, &result))
+	require.Empty(t, f.call(t, f.admin, drop, map[string]any{"id": id}, &result))
 }

@@ -25,6 +25,7 @@ import (
 )
 
 func TestAboutLocationReconcilesThroughCoreOutbox(t *testing.T) {
+	// Serial: starts its own service containers.
 	brokerURL := runtimeStartupNATS(t)
 	started, release, completed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var delftRequests atomic.Int32
@@ -89,7 +90,7 @@ func TestAboutLocationReconcilesThroughCoreOutbox(t *testing.T) {
 	require.NotEmpty(t, edit(f.space, f.outsider, space, map[string]any{"city": "Denied", "country": "NL"}).Errors)
 	addressEdit := edit(f.space, f.admin, space, map[string]any{"city": "Delft", "country": "NL"})
 	require.Empty(t, addressEdit.Errors)
-	require.Equal(t, 9, addressEdit.Extensions.SQLQueries, "includes the event-time reporting observation")
+	require.Equal(t, 10, addressEdit.Extensions.SQLQueries, "includes the event-time reporting observation and the space-only check")
 	var spaceFacts []string
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT array_agg(kind ORDER BY kind) FROM outbox
 WHERE aggregate_id=$1 AND kind IN ($2,$3,$4)`, f.space, app.AboutLocationChanged, app.EntityChangedKind, kind.SpaceContentEdited).Scan(&spaceFacts))

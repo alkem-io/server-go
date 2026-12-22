@@ -22,6 +22,7 @@ func (f *searchFixture) tag(t *testing.T, owner uuid.UUID, values ...string) {
 }
 
 func TestSearchRowsReadEachIndexedTypeAsStored(t *testing.T) {
+	t.Parallel()
 	f := newSearchFixture(t)
 	var deep uuid.UUID // a response's document: four levels below the platform
 	require.NoError(t, f.pool.QueryRow(f.ctx, `INSERT INTO document(id,doc_type,role)
@@ -83,6 +84,7 @@ func TestSearchRowsReadEachIndexedTypeAsStored(t *testing.T) {
 }
 
 func TestSearchRowsDeclarationsAndKeysetWalk(t *testing.T) {
+	t.Parallel()
 	f := newSearchFixture(t)
 	// With real statistics PostgreSQL can choose a sequential scan for the small startup catalogue.
 	_, err := f.pool.Exec(f.ctx, "ANALYZE entity_type_allowed_hierarchy")

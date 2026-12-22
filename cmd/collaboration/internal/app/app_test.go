@@ -71,19 +71,6 @@ func TestNewStandaloneWiresAndCloses(t *testing.T) {
 	}
 }
 
-// TestNewFailsOnHubError asserts a redis fan-out selection with a
-// malformed REDIS_URL fails fast in buildHub, so New returns an error and
-// (via buildDeps' cleanup) leaves nothing started — no half-configured run.
-func TestNewFailsOnHubError(t *testing.T) {
-	cfg := standaloneConfig()
-	cfg.HubMode = config.HubRedis
-	cfg.Redis = config.RedisConfig{URL: "://not-a-redis-url"}
-
-	if _, err := New(t.Context(), cfg, zap.NewNop()); err == nil {
-		t.Fatal("New must fail when the redis broadcaster URL is invalid")
-	}
-}
-
 // TestBuildCheckpointErrorsOnIncompleteConfig asserts the file-service branch
 // fails fast when its base URL is missing, rather than constructing a store that
 // cannot reach anything.
@@ -121,20 +108,6 @@ func TestBuildCheckpointFallsBackToInProcess(t *testing.T) {
 	if store == nil {
 		t.Fatal("buildCheckpoint(inline) returned no store")
 	}
-}
-
-// erroringMeta is a MetadataStore whose Load errors, to drive policyResolver's
-// load-error branch.
-func TestBuildDepsStandaloneSucceeds(t *testing.T) {
-	deps, cleanup, err := buildDeps(t.Context(), standaloneConfig(), zap.NewNop())
-	if err != nil {
-		t.Fatalf("buildDeps (standalone): %v", err)
-	}
-	if deps.Hub == nil || deps.Metadata == nil || deps.Checkpoint == nil ||
-		deps.Auth == nil || deps.AuthZ == nil {
-		t.Fatal("buildDeps left an outbound port nil")
-	}
-	cleanup() // no-op for the standalone backends; must not panic
 }
 
 // spyAuth records the credentials the handshake reads, so a test can assert

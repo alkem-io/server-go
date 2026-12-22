@@ -38,6 +38,7 @@ const bucketsDocument = `query($input:SearchInput!){search(input:$input){categor
 // TestSearchBucketsOverHTTP serves the five buckets from the search index: each actor receives what its verdict admits,
 // content needing READ on itself and every ancestor below the platform, spaces and actors their face.
 func TestSearchBucketsOverHTTP(t *testing.T) {
+	// Serial: writes to the shard's Elasticsearch.
 	endpoint := config.IntegrationElasticsearchURL()
 	require.NotEmpty(t, endpoint, "ELASTICSEARCH_URL required")
 	index := newSearchIndex(t, endpoint, "search-buckets-"+strings.ReplaceAll(uuid.NewString(), "-", ""))
@@ -214,7 +215,8 @@ func TestSearchBucketsOverHTTP(t *testing.T) {
 	require.Empty(t, answer.Errors)
 	require.ElementsMatch(t, []uuid.UUID{callout, draft}, ids(scoped[1]), "content under the scope only")
 	require.Equal(t, []uuid.UUID{user}, ids(scoped[4]), "contributors holding the scope's entry role")
-	require.Nil(t, scoped[1].Total)
+	require.Equal(t, new(2), scoped[1].Total, "content under the scope")
+	require.Equal(t, new(1), scoped[4].Total, "contributors holding the scope's entry role")
 	_, err = f.pool.Exec(ctx, `UPDATE credential SET expires_at=now()-interval '1 hour' WHERE actor_id=$1 AND resource_id=$2 AND role::text='member'`, user, root)
 	require.NoError(t, err)
 	expired, answer := searchAs(f.admin, map[string]any{"terms": []string{token}, "size": 4, "scope": root, "categories": []string{"CONTRIBUTORS"}})
@@ -233,7 +235,7 @@ func TestSearchBucketsOverHTTP(t *testing.T) {
 		for _, b := range buckets {
 			require.Empty(t, b.Hits, name)
 			require.Nil(t, b.Cursor, name)
-			require.Nil(t, b.Total, name)
+			require.Equal(t, new(0), b.Total, "counts as an empty scope: "+name)
 		}
 	}
 
@@ -349,8 +351,8 @@ func assertSearchBudget(t *testing.T, f *fileFixture, index *searchIndex, store 
 			index.entry(t, ctx, store, under, "hidden"+token, "text", "response"), index.entry(t, ctx, store, doc, "hidden"+token, "excalidraw", "callout"))
 	}
 	index.put(t, hidden...)
-	samples := make([]testkit.BudgetSample, 0, 55)
-	for range 55 {
+	samples := make([]testkit.BudgetSample, 0, testkit.BudgetWarmups+testkit.BudgetMeasurements)
+	for range testkit.BudgetWarmups + testkit.BudgetMeasurements {
 		start := time.Now()
 		answer := f.doAnonymous(t, bucketsDocument, map[string]any{"input": map[string]any{"terms": []string{"hidden" + token}, "size": 8}})
 		require.Empty(t, answer.Errors)

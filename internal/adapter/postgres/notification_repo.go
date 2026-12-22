@@ -90,6 +90,7 @@ func (s *Store) MaterializeNotification(ctx context.Context, outboxID int64, ori
 type notificationPurposePlan struct {
 	render      kind.NotificationRenderer
 	replaceKey  *uuid.UUID
+	muteRoom    uuid.UUID
 	excludePush *uuid.UUID
 	app.NotificationPurpose
 	Debounce        app.NotificationTimings `json:"debounce"`
@@ -140,7 +141,7 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 			return nil, nil, err
 		}
 		plan := notificationPurposePlan{render: render,
-			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush}
+			replaceKey: audience.ReplaceKey, excludePush: audience.ExcludePush, muteRoom: audience.MuteRoom}
 		if err := json.Unmarshal(purpose.Options, &plan); err != nil {
 			return nil, nil, err
 		}
@@ -153,7 +154,43 @@ func (s *BoundStore) notificationDecisions(ctx context.Context, event kind.Outbo
 	rows, err := s.q.NotificationRecipientDecisions(ctx, sqlc.NotificationRecipientDecisionsParams{
 		Selectors: selectorsJSON, SourceID: event.AggregateID, Privilege: sqlc.AuthzPrivilege(credential.PrivilegeRead().String()),
 	})
-	return rows, plans, err
+	if err != nil {
+		return nil, nil, err
+	}
+	var actors, rooms []uuid.UUID
+	for _, row := range rows {
+		if room := plans[row.PurposeID].muteRoom; room != uuid.Nil {
+			actors, rooms = append(actors, row.RecipientID), append(rooms, room)
+		}
+	}
+	muted, err := s.mutedRoomPairs(ctx, actors, rooms)
+	if err != nil {
+		return nil, nil, err
+	}
+	return slices.DeleteFunc(rows, func(row sqlc.NotificationRecipientDecisionsRow) bool {
+		return muted[[2]uuid.UUID{row.RecipientID, plans[row.PurposeID].muteRoom}]
+	}), plans, nil
+}
+
+func (s *BoundStore) mutedRoomPairs(ctx context.Context, actors, rooms []uuid.UUID) (map[[2]uuid.UUID]bool, error) {
+	if len(rooms) == 0 {
+		return nil, nil
+	}
+	rows, err := s.q.MatrixRoomTagsForPairs(ctx, sqlc.MatrixRoomTagsForPairsParams{Actors: actors, Rooms: rooms})
+	if err != nil {
+		return nil, err
+	}
+	muted := make(map[[2]uuid.UUID]bool, len(rows))
+	for _, row := range rows {
+		tags, err := decodeMatrixRoomTags(row.Value)
+		if err != nil {
+			return nil, err
+		}
+		if _, mutedTag := tags.Tags[app.MatrixMutedTag]; mutedTag {
+			muted[[2]uuid.UUID{row.ActorID, row.RoomID}] = true
+		}
+	}
+	return muted, nil
 }
 
 func (s *BoundStore) notificationReads() kind.NotificationReads {
@@ -218,7 +255,7 @@ func (s *BoundStore) notificationReads() kind.NotificationReads {
 				RoomID: fact.Room, MessageID: fact.Message, ReplyTo: fact.ReplyTo,
 			})
 			chatSource = kind.ChatNotificationSource{Kind: row.RoomKind, Parent: row.ParentID, ParentType: row.ParentType,
-				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, ReplyAuthor: row.ReplyAuthor}
+				Author: row.AuthorID, AuthorType: row.AuthorType, Body: row.Body, ReplyAuthor: row.ReplyAuthor, Notice: row.Notice}
 			chatErr, chatLoaded = mapErr(err), true
 		}
 		return chatSource, chatErr
@@ -654,9 +691,21 @@ func (s *BoundStore) notificationUnreadRooms(ctx context.Context, recipient uuid
 	if !settings.ChannelEnabled(channel, override) {
 		return nil, "", nil
 	}
-	ids, names := make([]uuid.UUID, 0, len(rooms)), make(map[uuid.UUID]string, len(rooms))
+	actors, ids := make([]uuid.UUID, len(rooms)), make([]uuid.UUID, len(rooms))
+	for i, room := range rooms {
+		actors[i], ids[i] = recipient, room.ID
+	}
+	muted, err := s.mutedRoomPairs(ctx, actors, ids)
+	if err != nil {
+		return nil, "", err
+	}
+	names := make(map[uuid.UUID]string, len(rooms))
 	for _, room := range rooms {
-		ids, names[room.ID] = append(ids, room.ID), room.Name
+		names[room.ID] = room.Name
+	}
+	ids = slices.DeleteFunc(ids, func(room uuid.UUID) bool { return muted[[2]uuid.UUID{recipient, room}] })
+	if len(ids) == 0 {
+		return nil, "", nil
 	}
 	var mentionChannel *string
 	if roomKind == "group" {
@@ -824,6 +873,10 @@ func (s *Store) WithSettings(ctx context.Context, apply func(context.Context, ap
 	})
 }
 
+func (t settingsTx) UpdateActor(ctx context.Context, in app.UpdateActorInput) error {
+	return t.Actors().UpdateActor(ctx, in)
+}
+
 func (r *notificationRepo) GetSettingType(ctx context.Context, namespace, name string) (app.SettingType, bool, error) {
 	var result0 app.SettingType
 	var result1 bool
@@ -859,22 +912,26 @@ func (s *BoundStore) StoredSetting(ctx context.Context, entity, attrTypeID uuid.
 	return value, mapErr(err)
 }
 
-func (r *notificationRepo) SetEntitySetting(ctx context.Context, entity, attrTypeID uuid.UUID, value json.RawMessage, updatedBy *uuid.UUID) error {
-	return writeOnly(ctx, r.s, func(ctx context.Context, bound *BoundStore) error {
+// SetEntitySetting writes a setting and returns the attribute value it replaced.
+func (r *notificationRepo) SetEntitySetting(ctx context.Context, entity, attrTypeID uuid.UUID, value json.RawMessage, updatedBy *uuid.UUID) (json.RawMessage, error) {
+	return writeValue(ctx, r.s, func(ctx context.Context, bound *BoundStore) (json.RawMessage, error) {
 		owned, err := ownTexts(ctx, bound, entity, value)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		result, err := bound.q.SetEntitySetting(ctx, sqlc.SetEntitySettingParams{
 			Entity: entity, AttributeTypeID: attrTypeID, Value: owned[0], UpdatedBy: updatedBy,
 		})
 		if err != nil {
-			return mapErr(err)
+			return nil, mapErr(err)
 		}
 		if !result.Written {
-			return domain.ErrInvalid
+			return nil, domain.ErrInvalid
 		}
-		return nil
+		if !result.Attribute {
+			bound.recordAccessChange(accessSubtree, entity)
+		}
+		return result.Previous, nil
 	})
 }
 

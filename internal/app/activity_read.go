@@ -39,6 +39,7 @@ type ActivityQuery struct {
 	Limit        int32
 	MessageText  bool
 	Total        bool // count the cursor-free readable filtered rows in the same statement
+	SpaceRead    bool // require READ on Space itself in the same statement
 }
 
 type ActivityItem struct {

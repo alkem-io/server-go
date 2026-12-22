@@ -81,6 +81,9 @@ func (s *Store) readFullPage(ctx context.Context, query app.SubtreeQuery, after 
 			return nil, err
 		}
 		membership.apply(listing.Headers)
+		if err := readSpaceJoin(ctx, bound, listing.Headers); err != nil {
+			return nil, err
+		}
 		if err := readActorJoin(ctx, bound, listing.Headers, query.Selection.ActorFields); err != nil {
 			return nil, err
 		}

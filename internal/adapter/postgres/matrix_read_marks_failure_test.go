@@ -21,6 +21,7 @@ import (
 )
 
 func TestMatrixReadMarkerBindingsRefuseIncompleteDeclarations(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	viewer, _, _ := creationTestActors(t, pool)
@@ -46,6 +47,7 @@ func TestMatrixReadMarkerBindingsRefuseIncompleteDeclarations(t *testing.T) {
 }
 
 func TestMatrixReadMarkerWriteRollsBackWhenTheSecondStatementIsCanceled(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	author, viewer, _ := creationTestActors(t, pool)

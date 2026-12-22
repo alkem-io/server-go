@@ -22,6 +22,7 @@ import (
 )
 
 func TestReadMetaStartupRejectsMissingVisualConstraints(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := t.Context()
 	_, err := pool.Exec(ctx, `UPDATE entity_type_config SET options=options-'visual_constraints' WHERE entity_type='platform'`)
@@ -37,6 +38,7 @@ const readMetaDocument = `query ReadMeta($id: UUID!) {
 // ReadMeta over HTTP: the About of a node read carries every configured extension its reader's tier admits, null when unset;
 // an extension the tier denies is absent, never null.
 func TestReadMetaOverHTTPAsAnonymousMemberAndAdmin(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `INSERT INTO entity_attribute(entity_id,attribute_type_id,value,updated_by)
@@ -87,6 +89,7 @@ func TestReadMetaOverHTTPAsAnonymousMemberAndAdmin(t *testing.T) {
 
 // ReadMeta and the tree share their formatter, including the four stored image slots.
 func TestReadMetaParentAndChildImagesOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	tx, err := f.pool.Begin(ctx)
@@ -206,6 +209,7 @@ func reloadReadMetaRegistry(t *testing.T, f *spaceWritesFixture) {
 }
 
 func TestReadMetaTypedLinksFollowDeclarationsOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	stored := map[uuid.UUID]uuid.UUID{}
 	for _, owner := range []uuid.UUID{f.space, f.admin} {
@@ -295,6 +299,7 @@ func imageFromAbout(about any, slot string) map[string]any {
 
 // About.location exposes city-level coordinates at READ_META and address details at READ_USER_SETTINGS.
 func TestReadMetaLocationOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `UPDATE profile SET location='{"city":"Delft","country":"NL","lat":52.01,"lng":4.36,
@@ -331,6 +336,7 @@ func TestReadMetaLocationOverHTTP(t *testing.T) {
 }
 
 func TestReadMetaFacetFiltersAndCursorOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO entity_attribute(entity_id,attribute_type_id,value,updated_by)
   SELECT $1,t.id,'{"why":"To learn","who":"Everyone"}',$2 FROM attribute_type t WHERE t.namespace='core' AND t.name='purpose'`, f.space, f.admin)
@@ -383,6 +389,7 @@ func TestReadMetaFacetFiltersAndCursorOverHTTP(t *testing.T) {
 }
 
 func TestReadMetaWithStagesAndStorageOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newSpaceWritesFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `INSERT INTO entity_attribute(entity_id,attribute_type_id,value,updated_by)

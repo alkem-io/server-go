@@ -56,7 +56,7 @@ func (s *SettingsService) SetSecondFactorRequirement(ctx context.Context, id uui
 			}
 		}
 		author := VerdictActor(ctx)
-		if err := tx.SetEntitySetting(ctx, id, st.ID, updated, &author); err != nil {
+		if _, err := tx.SetEntitySetting(ctx, id, st.ID, updated, &author); err != nil {
 			return err
 		}
 		payload, _ := json.Marshal(struct {

@@ -26,6 +26,10 @@ type tagStoreFixture struct {
 	puts int
 }
 
+func (*tagStoreFixture) ReadMatrixMutedRooms(context.Context) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
 func (*tagStoreFixture) ReadMatrixRoomTags(context.Context, uuid.UUID) (json.RawMessage, error) {
 	return nil, domain.ErrForbidden
 }

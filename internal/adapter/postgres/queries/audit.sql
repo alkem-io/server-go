@@ -35,3 +35,22 @@ WHERE subject_id = sqlc.arg('subject') AND category = sqlc.arg('category')
   AND (sqlc.narg('before')::timestamptz IS NULL OR created_at < sqlc.narg('before')::timestamptz)
 ORDER BY created_at DESC
 LIMIT sqlc.arg('limit');
+
+-- name: AuditHeldPlatformRole :one
+SELECT COALESCE((
+  SELECT c.role::text
+  FROM credential c
+  WHERE c.actor_id = sqlc.arg(actor)::uuid AND c.resource_id = platform_id()
+    AND c.role::authz_relation = ANY(sqlc.arg(owners)::text[]::authz_relation[])
+    AND (c.expires_at IS NULL OR c.expires_at > now())
+  ORDER BY array_position(sqlc.arg(owners)::text[], c.role::text)
+  LIMIT 1
+), '')::text AS role;
+
+-- name: AuditFirstCorrelated :one
+SELECT *
+FROM audit_entry
+WHERE subject_id = sqlc.arg(subject)::uuid AND category = sqlc.arg(category)::text
+  AND correlation_id = sqlc.arg(correlation)::uuid
+ORDER BY created_at, id
+LIMIT 1;

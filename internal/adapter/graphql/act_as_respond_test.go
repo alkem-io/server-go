@@ -14,6 +14,7 @@ import (
 // invitation and the VC becomes the member; another account's admin, an organization associate and a stranger are
 // refused and the invitations stay open.
 func TestInvitationsToActorsAreAnsweredByTheirAccountAdminsOnly(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	keeper, keeperAccount := inviteUser(t, f.pool, "Kim Keeper")
 	other, otherAccount := inviteUser(t, f.pool, "Oto Other")

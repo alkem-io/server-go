@@ -43,6 +43,7 @@ type packFace struct {
 // resolving under its pack. The page's packs take one pack-face read and one read of their hosts' faces however many packs
 // it holds, and none when neither field is selected; an unlisted pack is read directly but never listed, an unknown id is null.
 func TestInnovationPackFaceOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newTemplatesFixture(t)
 	exec := func(statement string, args ...any) {
 		t.Helper()

@@ -30,6 +30,7 @@ import (
 // the entry role of its space or organization: the entry role comes with it, and the offered role only while the link's
 // issuer still holds INVITE on the target, as for an accepted invitation.
 func TestOfferLinkGrantsTheEntryRoleWithTheOfferedRoleOverHTTP(t *testing.T) {
+	t.Parallel()
 	f := newDocumentFixture(t)
 	ctx := t.Context()
 	rdb := goredis.NewClient(&goredis.Options{Addr: config.IntegrationRedisAddr()})
@@ -138,5 +139,37 @@ func TestOfferLinkGrantsTheEntryRoleWithTheOfferedRoleOverHTTP(t *testing.T) {
  WHERE actor_id=$1 AND resource_id=$2`, guest.Actor, f.space).Scan(&held))
 		require.Equal(t, []string{string(role)}, held, "the anonymous guest of a %s link", role)
 		require.Equal(t, []string{string(role)}, open(newUser("link-guest-bearer"), token, f.space), "the signed-in bearer of a %s link", role)
+	}
+
+	// The end of a link takes what its bearer went on to hold below the space, as removing the member does. A member who
+	// came in another way keeps both memberships.
+	var root, below uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph(platform_id(),$1,'Link root',
+ '{"allow_subspaces":true,"inherit_membership":true,"visibility":"active","parent_rights_policy":"inherit"}',
+ (SELECT id FROM entity WHERE parent_id=$2 AND entity_type='account'),$2)`, "link-root-"+uuid.NewString(), f.admin).Scan(&root))
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT create_space_graph($1,'link-below','Link below',
+ '{"visibility":"active","parent_rights_policy":"inherit","membership_policy":"open"}',NULL,$2)`, root, f.admin).Scan(&below))
+	resident := newUser("link-resident")
+	exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'member'),($1,$3,'member')`, resident, root, below)
+	for _, end := range []string{"expiry", "revocation"} {
+		bearer := newUser("link-joiner")
+		require.Equal(t, []string{"lead", "member"}, open(bearer, createLink(root, f.admin, "lead", nil), root))
+		require.Empty(t, f.call(t, bearer, `mutation($actor:UUID!,$space:UUID!){joinSpace(actor:$actor,space:$space){node{id}}}`,
+			map[string]any{"actor": bearer, "space": below}, &map[string]any{}))
+		exec(`INSERT INTO credential(actor_id,resource_id,role) VALUES($1,$2,'admin'),($1,$3,'inviter')`, bearer, below, root)
+		var offer uuid.UUID
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT granted_via FROM credential WHERE actor_id=$1 AND resource_id=$2 AND role::text='member'`,
+			bearer, root).Scan(&offer))
+		if end == "expiry" {
+			exec(`UPDATE membership_request SET expires_at=now()-interval '1 second' WHERE id=$1`, offer)
+			require.NoError(t, f.store.SweepOffers(coreCtx))
+		} else {
+			require.Empty(t, f.call(t, f.admin, `mutation($id:UUID!){revokeOffer(id:$id){request{state}}}`, map[string]any{"id": offer}, &map[string]any{}))
+		}
+		var left, kept int
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE actor_id=$1),count(*) FILTER (WHERE actor_id=$2) FROM credential
+ WHERE resource_id IN ($3,$4)`, bearer, resident, root, below).Scan(&left, &kept))
+		require.Zero(t, left, end)
+		require.Equal(t, 2, kept, end)
 	}
 }

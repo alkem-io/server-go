@@ -183,7 +183,7 @@ func (s *SearchService) Search(ctx context.Context, req SearchRequest) ([]Search
 			return nil, err
 		}
 		if !readable {
-			return emptySearch(buckets), nil
+			return emptySearch(buckets, req.Count), nil
 		}
 	}
 	ictx, cancel := context.WithTimeout(ctx, searchDeadline)
@@ -302,7 +302,7 @@ func (s *SearchService) readable(ctx context.Context, scope, stage *uuid.UUID) (
 // page runs the one verdict over every bucket's candidates, keeps each bucket's readable ones in rank order and renders
 // the page through one face read. It returns the page's hit ids for the highlight query.
 func (s *SearchService) page(ctx context.Context, req SearchRequest, buckets []searchBucket) ([]SearchBucket, []uuid.UUID, error) {
-	answer := emptySearch(buckets)
+	answer := emptySearch(buckets, req.Count)
 	var hits []uuid.UUID
 	err := s.Boot.Repository.WithReadScope(ctx, func(ctx context.Context) error {
 		verdicts, members, err := s.verdicts(ctx, req.Scope, buckets)
@@ -379,7 +379,7 @@ func (b searchBucket) page(req SearchRequest, verdicts map[uuid.UUID]SearchVerdi
 	readable := slices.DeleteFunc(b.ranks, func(rank SearchRank) bool {
 		return !verdicts[rank.ID].Visible || members != nil && b.category.Members && !slices.Contains(members, rank.ID)
 	})
-	if req.Count && req.Scope == nil {
+	if req.Count {
 		out.Total = new(len(readable))
 	}
 	first := 0
@@ -414,10 +414,15 @@ func (s *SearchService) acquireSearch(ctx context.Context) (func(), error) {
 	return func() { searchSlots.Release(1) }, nil
 }
 
-func emptySearch(buckets []searchBucket) []SearchBucket {
+// emptySearch answers every bucket empty. A count asked for is 0, as for a readable scope that matches nothing, so a
+// scope or stage the caller cannot read answers as one that is empty.
+func emptySearch(buckets []searchBucket, count bool) []SearchBucket {
 	answer := make([]SearchBucket, len(buckets))
 	for i, b := range buckets {
 		answer[i] = SearchBucket{Category: b.category.Name, Hits: []SearchHit{}, Faces: BootDocument{}}
+		if count {
+			answer[i].Total = new(0)
+		}
 	}
 	return answer
 }

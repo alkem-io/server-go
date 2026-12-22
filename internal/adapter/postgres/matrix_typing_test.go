@@ -33,6 +33,7 @@ func (typingSessionAbsent) Resolve(context.Context, *http.Request) app.SessionRe
 func (typingSessionAbsent) ApplyRenewal(http.ResponseWriter, app.SessionRenewal) {}
 
 func TestMatrixTypingUsesCurrentSendAuthorityAndSharedExpiry(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
@@ -140,6 +141,7 @@ WHERE v.allowed)`, room).Scan(&readable)
 }
 
 func TestMatrixTypingUsesConfiguredMaximum(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	store := registeredStore(t, pgscope.New(pool))
 	author, recipient, _ := creationTestActors(t, pool)

@@ -100,6 +100,35 @@ func callRaw(t *testing.T, h http.Handler, target string) *httptest.ResponseReco
 	return rec
 }
 
+func TestClassicSyncDeliversPushRulesOnceToAnExistingCursor(t *testing.T) {
+	_, sess := platformEntryContext()
+	reader := &fakeClassic{page: app.ConversationSyncPage{
+		Next: app.ConversationSnapshot{SystemIdentifier: 1, Timeline: 1, Snapshot: "8:8:"}, Preferences: chatFolders(showOnline(true)),
+	}}
+	_, router := syncServer(t, reader, sess)
+	sync := func(since string) (string, string) {
+		t.Helper()
+		w := callRaw(t, router, "/_matrix/client/v3/sync?since="+url.QueryEscape(since))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var reply struct {
+			Next    string          `json:"next_batch"`
+			Account json.RawMessage `json:"account_data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &reply))
+		return reply.Next, string(reply.Account)
+	}
+
+	since, before := sync("")
+	require.Contains(t, before, `"type":"io.alkemio.chat.presence"`)
+	require.Contains(t, before, `"type":"io.alkemio.chat_folders"`)
+	require.NotContains(t, before, pushRulesType)
+	reader.page.MutedRooms = []uuid.UUID{} // Push rules are available after the server upgrades.
+	next, first := sync(since)
+	require.Equal(t, 1, strings.Count(first, `"type":"m.push_rules"`))
+	_, unchanged := sync(next)
+	require.NotContains(t, unchanged, pushRulesType)
+}
+
 func TestClassicBearerFilterBelongsToThePathOwner(t *testing.T) {
 	auth, provider := newAuthFixture()
 	ids := MatrixIDs{Server: "example.test"}

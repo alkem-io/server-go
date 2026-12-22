@@ -13,6 +13,7 @@ import (
 // it stays while the admin leads another subspace of the same parent, and it goes with the last admin credential, with the
 // deleted subspace, and moves with a moved subspace.
 func TestSubspaceAdminHoldsInviterOnTheParentSpaceOverHTTP(t *testing.T) {
+	// Serial: sets the environment for the test.
 	t.Setenv("ELASTICSEARCH_URL", "")
 	f := newDocumentFixture(t)
 	ctx := t.Context()

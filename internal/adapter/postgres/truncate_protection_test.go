@@ -12,6 +12,7 @@ import (
 )
 
 func TestTruncateProtectionCoversFinalStructuralTables(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	t.Run("complete protected set", func(t *testing.T) {

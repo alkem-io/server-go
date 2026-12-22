@@ -18,6 +18,7 @@ import (
 )
 
 func TestFormResponseIsAlwaysPrivate(t *testing.T) {
+	t.Parallel()
 	f, ctx, ids := privacyRaceFixture(t)
 	form, response := ids[0], ids[4]
 	guest := ids[5]
@@ -47,6 +48,7 @@ const responseReadersSQL = `INSERT INTO entity_fact(entity_id,entity_type,fact_i
 
 // The form-reader policy and the physical draft/response carriers can change concurrently.
 func TestContentPrivacyConcurrentWriters(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"response-create", "draft-toggle"} {
 		t.Run(name, func(t *testing.T) {
 			f, ctx, ids := privacyRaceFixture(t)
@@ -136,6 +138,7 @@ func privacyRaceWrite(ctx context.Context, source *pgscope.Source, query string,
 }
 
 func TestPostRepositoryTimestampWritesAndLifecycleRefusalStayAtomic(t *testing.T) {
+	t.Parallel()
 	f, ctx := newActorFactsFixture(t)
 	setup := f.begin(t, ctx)
 	var space, post, room uuid.UUID

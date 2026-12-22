@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	pgscope "github.com/alkem-io/server-go/internal/adapter/postgres/scope"
 	"github.com/alkem-io/server-go/internal/adapter/postgres/sqlc"
 	"github.com/alkem-io/server-go/internal/app"
 	"github.com/alkem-io/server-go/internal/domain"
@@ -16,7 +17,7 @@ import (
 
 func (s *Store) ReadMatrixRoomTags(ctx context.Context, room uuid.UUID) (json.RawMessage, error) {
 	return readValue(ctx, s, func(ctx context.Context, bound *BoundStore) (json.RawMessage, error) {
-		if err := requireRoomTagRead(ctx, bound, room); err != nil {
+		if err := requireRoomTagRead(ctx, bound, room, false); err != nil {
 			return nil, err
 		}
 		rows, err := readNativeRoomTags(ctx, bound, []uuid.UUID{room})
@@ -32,14 +33,19 @@ func (s *Store) ReadMatrixRoomTags(ctx context.Context, room uuid.UUID) (json.Ra
 
 func (s *Store) SetMatrixRoomTag(ctx context.Context, room uuid.UUID, tag string, value *app.MatrixRoomTag) error {
 	return writeOnly(ctx, s, func(ctx context.Context, bound *BoundStore) error {
-		if err := requireRoomTagRead(ctx, bound, room); err != nil {
+		if err := requireRoomTagRead(ctx, bound, room, value == nil); err != nil {
 			return err
 		}
 		kind, err := roomTagsKind(ctx, bound)
 		if err != nil {
 			return err
 		}
-		return bound.changeMatrixRoomTag(ctx, room, kind, tag, value)
+		if err := bound.changeMatrixRoomTag(ctx, room, kind, tag, value); err != nil || tag != app.MatrixMutedTag {
+			return err
+		}
+		return bound.q.NotifyConversationUpdate(ctx, sqlc.NotifyConversationUpdateParams{
+			RoomID: app.VerdictActor(ctx), WakeChannel: pgscope.NativeStreamChannel,
+		})
 	})
 }
 
@@ -73,7 +79,7 @@ func (s *BoundStore) changeMatrixRoomTag(ctx context.Context, room, kind uuid.UU
 		}
 		if value == nil {
 			if _, exists := tags.Tags[tag]; !exists {
-				return nil
+				return domain.ErrNotFound
 			}
 			delete(tags.Tags, tag)
 		} else {
@@ -97,9 +103,14 @@ func (s *BoundStore) changeMatrixRoomTag(ctx context.Context, room, kind uuid.UU
 	}
 }
 
-func requireRoomTagRead(ctx context.Context, bound *BoundStore, room uuid.UUID) error {
+// requireRoomTagRead asks for READ on the room. Removing a tag the actor holds asks nothing of the room: it may have
+// become unreadable since the tag was set, and a stale tag, a mute above all, must not outlive the access.
+func requireRoomTagRead(ctx context.Context, bound *BoundStore, room uuid.UUID, removing bool) error {
 	if app.ActorFrom(ctx).Anonymous {
 		return domain.ErrForbidden
+	}
+	if removing {
+		return nil
 	}
 	allowed, err := bound.q.MatrixRoomTagReadable(ctx, room)
 	if err != nil {

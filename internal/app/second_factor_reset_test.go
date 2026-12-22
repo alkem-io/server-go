@@ -26,11 +26,13 @@ type resetFixture struct {
 	operator, subject uuid.UUID
 	authID, intentID  uuid.UUID
 	allow             bool
+	role              audit.InitiatorRole
 	order             []string
 	audits            []audit.Write
 	facts             []kind.OutboxEvent
 	now               time.Time
 	providerFailure   string
+	bindingGone       bool
 }
 
 type resetPrivileges struct {
@@ -63,6 +65,11 @@ func (f *resetFixture) BeginIntent(_ context.Context, entry *audit.Write) error 
 	f.audits = append(f.audits, *entry)
 	return nil
 }
+func (f *resetFixture) AuthorisingRole(_ context.Context, subject *uuid.UUID, owners ...string) (audit.InitiatorRole, error) {
+	require.Equal(f.t, &f.subject, subject)
+	require.Equal(f.t, []string{"support", "users-admin"}, owners)
+	return f.role, nil
+}
 func (f *resetFixture) Append(_ context.Context, entry *audit.Write) error {
 	f.order = append(f.order, string(entry.Outcome))
 	f.audits = append(f.audits, *entry)
@@ -77,6 +84,9 @@ func (f *resetFixture) HasOutcome(_ context.Context, category audit.Category, ac
 func (f *resetFixture) CutoffPlatformSessions(_ context.Context, id uuid.UUID) (time.Time, error) {
 	require.Equal(f.t, f.authID, id)
 	f.order = append(f.order, "cutoff")
+	if f.bindingGone {
+		return time.Time{}, domain.ErrNotFound
+	}
 	return f.now, nil
 }
 func (f *resetFixture) Enqueue(_ context.Context, events []kind.OutboxEvent) error {
@@ -113,6 +123,29 @@ func (f *resetFixture) RevokeResetSessions(ctx context.Context, id uuid.UUID) (i
 	return 2, nil
 }
 
+func (f *resetFixture) ConsentSessions(_ context.Context, subject uuid.UUID) ([]uuid.UUID, error) {
+	require.Equal(f.t, f.authID, subject)
+	return []uuid.UUID{f.intentID}, nil
+}
+
+func (f *resetFixture) DeleteConsentSession(_ context.Context, grant uuid.UUID) error {
+	require.Equal(f.t, f.intentID, grant)
+	f.order = append(f.order, "Hydra consent")
+	if f.providerFailure == "consent" {
+		return resetStatusError{}
+	}
+	return nil
+}
+
+func (f *resetFixture) DeleteLoginSessions(_ context.Context, subject uuid.UUID) error {
+	require.Equal(f.t, f.authID, subject)
+	f.order = append(f.order, "Hydra login")
+	if f.providerFailure == "login" {
+		return resetStatusError{}
+	}
+	return nil
+}
+
 type resetStatusError struct{}
 
 func (resetStatusError) Error() string   { return "fixture provider unavailable" }
@@ -121,8 +154,9 @@ func (resetStatusError) HTTPStatus() int { return 503 }
 func TestSupportFactorResetRecordsTheProviderSequenceAndOneCompletion(t *testing.T) {
 	create := func(t *testing.T) (*SecondFactorResetService, *resetFixture, context.Context) {
 		t.Helper()
-		f := &resetFixture{t: t, operator: uuid.New(), subject: uuid.New(), authID: uuid.New(), intentID: uuid.New(), allow: true, now: time.Now().UTC()}
-		return &SecondFactorResetService{Repository: f, Provider: f}, f,
+		f := &resetFixture{t: t, operator: uuid.New(), subject: uuid.New(), authID: uuid.New(), intentID: uuid.New(), allow: true, role: "platform_users_admin", now: time.Now().UTC()}
+		lifecycle := &ActorLifecycleConsumer{Hydra: f}
+		return &SecondFactorResetService{Repository: f, Provider: f, RevokeProviderSessions: lifecycle.RevokeProviderSessions}, f,
 			WithActor(t.Context(), ActorContext{Requester: f.operator, Effective: f.operator})
 	}
 	t.Run("success and repeated completion", func(t *testing.T) {
@@ -133,9 +167,12 @@ func TestSupportFactorResetRecordsTheProviderSequenceAndOneCompletion(t *testing
 		require.Equal(t, new(2), result.SessionsRevoked)
 		require.Equal(t, []identity.SecondFactorCredential{identity.SecondFactorTOTP}, result.RemovedCredentialTypes)
 		require.Equal(t, []string{"requested", "password", "totp", "webauthn", "lookup_secret", "Kratos sessions",
-			"totp", "webauthn", "lookup_secret", "password", "cutoff", "completed", "notice"}, f.order)
+			"totp", "webauthn", "lookup_secret", "password", "Hydra consent", "Hydra login", "cutoff", "completed", "notice"}, f.order)
 		require.Len(t, f.audits, 2)
 		require.Equal(t, f.audits[0].CorrelationID, f.audits[1].CorrelationID)
+		for _, entry := range f.audits {
+			require.Equal(t, f.role, entry.InitiatorRole)
+		}
 		var completed secondFactorReset
 		require.NoError(t, json.Unmarshal(f.audits[1].Payload, &completed))
 		require.Equal(t, new(2), completed.SessionsRevoked)
@@ -156,6 +193,13 @@ func TestSupportFactorResetRecordsTheProviderSequenceAndOneCompletion(t *testing
 		require.Len(t, f.audits, 2)
 		require.Len(t, f.facts, 1)
 	})
+	t.Run("binding gone before a Hydra failure", func(t *testing.T) {
+		s, f, ctx := create(t)
+		f.providerFailure, f.bindingGone = "consent", true // the account was parked while Hydra was in flight
+		_, err := s.Reset(ctx, f.subject, false)
+		require.Error(t, err)
+		require.Equal(t, audit.OutcomeFailed, f.audits[len(f.audits)-1].Outcome)
+	})
 	t.Run("refused and self targets", func(t *testing.T) {
 		s, f, ctx := create(t)
 		_, err := s.Reset(ctx, f.operator, false)
@@ -167,22 +211,37 @@ func TestSupportFactorResetRecordsTheProviderSequenceAndOneCompletion(t *testing
 	})
 	for method, failedStep := range map[string]string{
 		"password": "kratos_password", "webauthn": "kratos_credentials", "sessions": "kratos_sessions",
+		"consent": "hydra_sessions", "login": "hydra_sessions",
 	} {
 		t.Run(method, func(t *testing.T) {
 			s, f, ctx := create(t)
 			f.providerFailure = method
 			_, err := s.Reset(ctx, f.subject, method == "password")
 			require.Error(t, err)
-			require.NotContains(t, f.order, "cutoff")
-			require.Empty(t, f.facts)
+			// after a Hydra failure the Kratos reset stands: earlier platform sign-ins end in the failure audit's transaction
+			if failedStep == "hydra_sessions" {
+				require.Equal(t, []string{"cutoff", "notice", string(audit.OutcomeFailed)}, f.order[len(f.order)-3:])
+				require.Len(t, f.facts, 1)
+				require.Equal(t, "identity.second_factor_changed.v1", f.facts[0].Kind)
+				require.Equal(t, f.subject, f.facts[0].AggregateID)
+			} else {
+				require.NotContains(t, f.order, "cutoff")
+				require.Empty(t, f.facts)
+			}
 			require.Len(t, f.audits, 2)
 			failure := f.audits[1]
+			require.Equal(t, f.role, failure.InitiatorRole)
 			require.Equal(t, audit.OutcomeFailed, failure.Outcome)
 			require.Equal(t, f.audits[0].CorrelationID, failure.CorrelationID)
 			var body secondFactorReset
 			require.NoError(t, json.Unmarshal(failure.Payload, &body))
 			require.Equal(t, failedStep, body.FailedStep)
-			require.Nil(t, body.SessionsRevoked)
+			if failedStep == "hydra_sessions" {
+				require.Equal(t, new(2), body.SessionsRevoked)
+				require.Equal(t, "http_503", body.FailureReason)
+			} else {
+				require.Nil(t, body.SessionsRevoked)
+			}
 			require.Equal(t, method == "password", body.PasswordInvalidated)
 			if method == "sessions" {
 				require.Equal(t, "http_503", body.FailureReason)

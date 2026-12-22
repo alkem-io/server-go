@@ -142,6 +142,7 @@ Run `make <target>` from the repository root.
 | `test` | The full test suite with the race detector, then the Python tests under `bench/etl`. Requires live services (see [Tests](#tests)). |
 | `test-coverage`, `check-coverage` | The suite with a coverage profile; `check-coverage` also applies the ratchet. |
 | `test-collaboration` | Builds the File binary and runs the Collaboration round-trip integration test against it. |
+| `test-collaboration-e2e` | Installs the JavaScript client's packages and runs the `e2e`-tagged Collaboration tests; fails when one is skipped. Needs Node. |
 | `lint` | `go vet` and golangci-lint through `scripts/lint-go.py`. |
 | `generate` | All generators in dependency order: `gen-migration`, `gen-registry`, `gen-privileges`, `gen-connections`, `sqlc`, `gqlgen`. |
 | `drift-checks` | Fails when any generated file differs from what its generator produces. |
@@ -362,8 +363,18 @@ the Makefile and the CI workflow). CI always runs the full lint.
 
 `make test` runs `go test -race -count=1` over the module. It requires `DATABASE_URL` (a migrated PostgreSQL
 with the native extension), `NATS_URL` (NATS with JetStream) and `REDIS_ADDR`, and refuses to start without
-them. Skipped tests count as failures, with the exception of a short list of latency tests that need dedicated
-fixtures. Some packages also use Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store.
+them. The CI coverage run (`scripts/coverage.sh`) counts a skipped test as a failure. Some packages also use
+Elasticsearch (`ELASTICSEARCH_URL`) and an S3-compatible object store.
+
+Most integration tests take a private database from `testkit.RegistryDatabase`. It is a copy of one migrated
+template named after the migration fingerprint, which the first fixture on a PostgreSQL server builds; no test
+runs the migration itself. The build sessions disable change counting to keep the seed rows below the
+autoanalyze threshold, and close the database to connections before publishing its name. Setting `track_counts`
+needs a superuser, so the role in `DATABASE_URL` must be one (the development stack's and CI's are). Nothing drops a
+template: on a long-lived server, list the `registry_template_*` databases of earlier migrations and any
+`registry_build_*` an interrupted build left
+(`SELECT datname FROM pg_database WHERE datname ~ '^registry_(template|build)_'`) and drop each by hand with
+`DROP DATABASE "<name>"` while no test run uses them.
 
 `scripts/dev-test.sh <go test arguments>` runs chosen packages without that setup, for example
 `scripts/dev-test.sh -run '^TestInvite' ./internal/app`. It starts the `postgres` and `nats` services of
@@ -459,16 +470,33 @@ Runs on pull requests and on pushes to `develop` and `main`.
 | `drift` | `make drift-checks`. |
 | `schema` | `scripts/schema-check.sh` against a PostgreSQL built with the native extension. |
 | `lint` | Full build, `go vet` and golangci-lint. |
-| `test` | The suite in two parallel shards (`postgres-graphql` and `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. |
+| `test` | The suite in five parallel shards (`core-1`, `core-2`, `postgres`, `graphql`, `rest`), each with its own PostgreSQL, NATS, Redis and object store. `scripts/ci/test-shard.sh` selects the packages. In `rest`, the packages `tools/gates/service_free.py` proves to use no shared service run beside each other; all others run one at a time. The `graphql` shard, the shortest, also runs `make test-collaboration test-collaboration-e2e`. Each shard uploads the time of every test (`test-times-<shard>`). |
 | `coverage` | Merges the shard profiles and applies the `coverage.baseline` ratchet. |
 | `sonarqube` | Static analysis scan using `sonar-project.properties`. Advisory. |
-| `vips` | Checks that the built File image uses the same Alpine release as the job, then runs `make vips-check`. |
+| `vips` | Checks that the File image's Alpine release (the base of the Dockerfile's `file` stage) is the job's, then runs `make vips-check`. |
 | `govulncheck` | Scans the CGO-free build and the libvips build of `cmd/file`. |
 | `trivy` | Scans the tree for dependency, secret and configuration findings. Advisory. |
 | `build-image` | Builds the `core`, `file` and `migration` images without pushing, when a pull request changes `Dockerfile`, `.dockerignore`, `go.mod` or `go.sum`. |
+| `ci-ok` | Fails when any job above, the advisory `sonarqube` and `trivy` aside, failed or was cancelled. The one check to require in branch protection. |
+| `nightly-issue` | After a failed nightly run, opens the issue "The nightly CI run on develop failed" or comments on it while it is open. |
 
-`lint`, `test`, `vips` and `build-image` wait for `gates`, `schema` and `drift`. Draft pull requests skip
-`lint`, `test` and `vips`. The Go version comes from `go.mod` in every job.
+`lint`, `test` and `vips` start together with `gates`, `schema` and `drift`; `build-image` waits for the last three.
+Draft pull requests skip `lint`, `test` and `vips`. The Go version comes from `go.mod` in every job.
+
+Every pull request starts CI, so the required checks always report. `tools/gates/docs_only.py` keeps the heavy steps
+off for a pull request that changes only Markdown, files under `docs/`, workflows other than `ci.yml`, or
+`.coderabbit.yaml`, with nothing under `db/`: the jobs start, skip those steps and pass. A push, the nightly run and
+anything the script cannot decide run everything.
+
+Each job restores the newest Go build and module cache of its kind, and a push to `develop` or `main` saves a new one
+under the commit's SHA only when the job passed: a failed or cancelled run saves nothing. Go itself drops entries
+unused for five days. `cache-prune` and `cache-prune-early` keep the newest cache of each kind and delete the older
+ones. In `test`, `core-2` restores the cache `core-1` saves; every other shard saves its own. Pull requests only restore.
+
+Every run runs every shard. Every night CI runs them again on `develop`: it repeats what a pull request's run
+already ran and is kept to show flaky tests. A newer push cancels the run of an older one, on `develop` as on a
+pull request.
+Every job has a time limit.
 
 ### Other workflows
 

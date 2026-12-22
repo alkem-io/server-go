@@ -20,6 +20,7 @@ import (
 
 // Committed hints reach only an indexed actor/room, with a broadcast on connect or empty payload.
 func TestNativeStreamWakesRouteNotifications(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -39,13 +40,21 @@ func TestNativeStreamWakesRouteNotifications(t *testing.T) {
 		_, err := pool.Exec(ctx, "SELECT pg_notify('native_stream', $1)", payload)
 		require.NoError(t, err)
 	}
+	// A broadcast holds the lock until every subscriber has its hint, so taking it after one wake means the others
+	// have theirs or never will.
+	delivered := func() {
+		wakes.mu.Lock()
+		defer wakes.mu.Unlock()
+	}
 	awaitWake(t, a, "connect broadcast")
 	awaitWake(t, b, "connect broadcast")
 	notify(roomA.String())
 	awaitWake(t, a, "room A notification")
+	delivered()
 	require.Empty(t, b, "room B did not receive room A's hint")
 	notify(actorB.String())
 	awaitWake(t, b, "actor B notification")
+	delivered()
 	require.Empty(t, a, "actor A did not receive actor B's hint")
 	watchB([]app.ConversationSyncRoom{{ID: roomA}})
 	notify(roomA.String())
@@ -59,6 +68,7 @@ func TestNativeStreamWakesRouteNotifications(t *testing.T) {
  WHERE datname = current_database() AND query = 'LISTEN "native_stream"'`)
 	require.NoError(t, err)
 	awaitWake(t, a, "re-established after the listen connection dropped")
+	delivered()
 	require.Empty(t, b, "a cancelled waiter must not be woken")
 }
 
@@ -74,6 +84,7 @@ func awaitWake(t *testing.T, wake <-chan struct{}, what string) {
 // An unreachable database fails every sync read, and the LISTEN loop keeps retrying until shutdown instead
 // of exiting or spinning.
 func TestNativeSyncReadsAndWakesUnderDatabaseOutage(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	closed, err := pgxpool.New(context.Background(), pool.Config().ConnString())
 	require.NoError(t, err)

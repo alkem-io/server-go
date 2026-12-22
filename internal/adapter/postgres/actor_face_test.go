@@ -13,6 +13,7 @@ import (
 
 // An actor face removes only masked reference leaves, refuses malformed settings, and applies its declared preference policy.
 func TestActorFaceValuesMaskLeavesAndFailClosed(t *testing.T) {
+	t.Parallel()
 	id, ref, created := uuid.New(), "actor", time.Now()
 	row := func(settings string, masked ...string) sqlc.ReadSubtreePageRow {
 		r := sqlc.ReadSubtreePageRow{ID: &id, Ref: &ref, CreatedAt: &created, AllowedFields: []string{"settings", "notificationPrefs"}, MaskedLeaves: masked}

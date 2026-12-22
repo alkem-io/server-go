@@ -44,6 +44,7 @@ func (c *tripConn) Read(b []byte) (int, error) {
 // The per-download verdict is one batch under one Sync: the same verdicts as inside a read transaction, one round trip
 // once its statements are prepared, and refused when the connection already carries another identity.
 func TestFileVerdictIsOneRoundTrip(t *testing.T) {
+	t.Parallel()
 	base := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	var platform uuid.UUID

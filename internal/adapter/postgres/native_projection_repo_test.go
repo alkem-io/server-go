@@ -24,6 +24,7 @@ import (
 )
 
 func TestNativeProjectedNodesAdmitRootAndCollapseHiddenAncestors(t *testing.T) {
+	t.Parallel()
 	f, ctx := newActorFactsFixture(t)
 	viewer, owner := f.actors[0], f.actors[1]
 	var platform, forum uuid.UUID
@@ -143,14 +144,15 @@ func assertClassicProjectedRoom(t *testing.T, pool *pgxpool.Pool, store *Store, 
 		require.Equal(t, status, w.Code, "%s: %s", path, w.Body)
 		return w.Body.String()
 	}
-	sync := get(viewer, "/v3/sync", http.StatusOK)
+	named := "/v3/sync?" + url.Values{"io.alkemio.rooms": {ids.Room(root), ids.Room(room), ids.Room(hidden)}}.Encode()
+	sync := get(viewer, named, http.StatusOK)
 	require.Contains(t, sync, ids.Room(root))
 	require.Contains(t, sync, ids.Room(room))
 	require.NotContains(t, sync, ids.Room(hidden))
 	require.Contains(t, sync, `"type":"m.space.child"`)
 	require.Contains(t, sync, `"type":"m.space.parent"`)
 	require.Contains(t, sync, `"type":"m.space"`)
-	require.NotContains(t, get(other, "/v3/sync", http.StatusOK), ids.Room(room))
+	require.NotContains(t, get(other, named, http.StatusOK), ids.Room(room), "a named room still needs READ")
 
 	roomPath := "/rooms/" + url.PathEscape(ids.Room(room))
 	anchor := url.PathEscape(matrixclient.Event(event))
@@ -272,7 +274,7 @@ func assertClassicProjectRoster(t *testing.T, pool *pgxpool.Pool, store *Store, 
 				}
 			}
 		}
-		require.NoError(t, json.Unmarshal(get(viewer, "/v3/sync?filter="+filter, http.StatusOK), &sync))
+		require.NoError(t, json.Unmarshal(get(viewer, "/v3/sync?filter="+filter+"&io.alkemio.rooms="+url.QueryEscape(ids.Room(room)), http.StatusOK), &sync))
 		events := sync.Rooms.Join[ids.Room(room)].State.Events
 		members := []string{ids.User(viewer)}
 		if limit > 0 {

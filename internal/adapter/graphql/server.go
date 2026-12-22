@@ -32,8 +32,8 @@ import (
 
 // NewServer assembles a gqlgen handler for one mount. The same executable
 // schema serves both mounts; `public` swaps the extension set: the public
-// mount is locked to the Configuration surface, the private mount
-// gets introspection in dev mode (playground/codegen).
+// mount is locked to the Configuration surface, and the private mount
+// allows introspection.
 func NewServer(es graphql.ExecutableSchema, devMode, public bool, queryRead ...func(context.Context, func(context.Context) error) error) http.Handler {
 	srv := handler.New(es)
 	for _, protocol := range []graphql.Transport{
@@ -71,7 +71,7 @@ func NewServer(es graphql.ExecutableSchema, devMode, public bool, queryRead ...f
 
 	if public {
 		extensions = append(extensions, extension.PublicOnly{})
-	} else if devMode {
+	} else {
 		extensions = append(extensions, gqlext.Introspection{})
 	}
 	if devMode {
@@ -260,6 +260,8 @@ func registerServer(srv *handler.Server, extensions []graphql.HandlerExtension) 
 	plainScalars := true
 	for _, ext := range extensions {
 		switch ext.(type) {
+		case gqlext.Introspection:
+			// Only flips DisableIntrospection. Scalar field execution is unchanged.
 		case graphql.FieldInterceptor, graphql.OperationContextMutator:
 			plainScalars = false
 		}

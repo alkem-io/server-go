@@ -15,6 +15,7 @@ import (
 // The missing-path case deletes a type-level declaration, which the kernel builds once per backend,
 // so it is asked on a fresh backend whose first build happens with the deletion in effect.
 func TestV01ServedDomainUsesArchivedRulesAndRefusesMissingPath(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := testkit.RegistryDatabase(t)
 	tx, err := pool.Begin(ctx)

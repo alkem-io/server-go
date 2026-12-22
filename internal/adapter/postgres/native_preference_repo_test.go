@@ -18,6 +18,7 @@ import (
 )
 
 func TestNativePreferencesAreLatestAndPrivateToActorAndDevice(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	_, member, outsider := modelRoom(t, pool)
 	source := pgscope.New(pool)

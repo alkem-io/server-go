@@ -32,6 +32,7 @@ func grantActAs(t *testing.T, pool *pgxpool.Pool, delegator, delegate uuid.UUID,
 // writer is after release) attributes by its reveal-performer choice both ways; an associate (no acts_for, legacy
 // actor.context.service.ts:78-140) and an unrelated actor are refused.
 func TestActingResolverReturnsTheAdmissionsAttribution(t *testing.T) {
+	t.Parallel()
 	pool := testkit.RegistryDatabase(t)
 	ctx := context.Background()
 	store := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())

@@ -31,6 +31,7 @@ JOIN entity r ON r.parent_id=e.id AND r.entity_type='room' WHERE e.id=$1`, post)
 }
 
 func TestCoreForumDiscussionReadsLikeAnyPost(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	help := forumCategory(t, f, "help")
@@ -80,6 +81,7 @@ func TestCoreForumDiscussionReadsLikeAnyPost(t *testing.T) {
 const resolvedPostDocument = `query($u:String!){resolve(url:$u){node{id ... on Post{updatedAt room{id}}} ancestors{id}}}`
 
 func TestCoreResolvedPostServesItsFace(t *testing.T) {
+	// Serial: asserts a latency budget.
 	unsetDocumentOpen(t)
 	f := documentFixtureWithSQLStats(t, true)
 	postControlsStage(t, f)
@@ -123,6 +125,7 @@ func TestCoreResolvedPostServesItsFace(t *testing.T) {
 }
 
 func TestCoreForumDiscussionMovesBetweenCategories(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t, postPageTracer{})
 	help, other := forumCategory(t, f, "help"), forumCategory(t, f, "other")
@@ -176,6 +179,7 @@ FROM entity WHERE id=$1`, help, f.admin).Scan(&undeclared))
 }
 
 func TestCoreStandaloneDocumentServesItsURLAlone(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	var space string
@@ -226,6 +230,7 @@ func standaloneDocumentReads(t *testing.T, f *documentFixture, document uuid.UUI
 }
 
 func TestCoreSpacePostMoveRefusalsUnchanged(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	postControlsStage(t, f)
@@ -254,6 +259,7 @@ func TestCoreSpacePostMoveRefusalsUnchanged(t *testing.T) {
 }
 
 func TestCoreForumDiscussionHandlesAreUniqueAcrossTheForum(t *testing.T) {
+	t.Parallel()
 	unsetDocumentOpen(t)
 	f := newDocumentFixture(t)
 	help, other := forumCategory(t, f, "help"), forumCategory(t, f, "other")

@@ -164,6 +164,9 @@ func (a templateApplication) flow(ctx context.Context) error {
 		return err
 	}
 	body := bodies[0]
+	if err := body.Body.preparePhaseSidebars(set.Subspace); err != nil {
+		return err
+	}
 	subjects, err := a.retireCallouts(ctx, target)
 	if err != nil {
 		return err
@@ -206,14 +209,6 @@ type templateFlow struct {
 
 func (f *templateFlow) write(ctx context.Context, tx Transaction, set StageWriteSet, policy StagePolicy, current []ChoiceWriteValue, source SourceSpace) error {
 	schemas := tx.Attributes().Schemas()
-	var sidebar json.RawMessage
-	if set.Subspace {
-		var err error
-		sidebar, err = source.Body.prepareSubspaceSidebar()
-		if err != nil {
-			return err
-		}
-	}
 	incoming := source.Body.Stages
 	f.destinations = make(map[string]uuid.UUID, len(incoming))
 	var changes stageChoicePatch
@@ -293,5 +288,5 @@ func (f *templateFlow) write(ctx context.Context, tx Transaction, set StageWrite
 		return err
 	}
 	f.reflowed = changes.reflowed
-	return writeStageSidebar(ctx, tx, set.Owner, sidebar)
+	return repo.Touch(ctx, set.Owner)
 }

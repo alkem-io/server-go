@@ -368,6 +368,7 @@ type ComplexityRoot struct {
 		IframeAllowlist       func(childComplexity int) int
 		Languages             func(childComplexity int) int
 		Links                 func(childComplexity int) int
+		Logo                  func(childComplexity int) int
 		Matrix                func(childComplexity int) int
 		NotificationKinds     func(childComplexity int) int
 		PlatformID            func(childComplexity int) int
@@ -3078,6 +3079,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Config.Links(childComplexity), true
+	case "Config.logo":
+		if e.ComplexityRoot.Config.Logo == nil {
+			break
+		}
+
+		return e.ComplexityRoot.Config.Logo(childComplexity), true
 	case "Config.matrix":
 		if e.ComplexityRoot.Config.Matrix == nil {
 			break
@@ -10030,6 +10037,7 @@ type Config {
   visualConstraints: [VisualConstraint!]!
   links: [ConfigLink!]!
   iframeAllowlist: [String!]!
+  logo: String!   # platform top-bar logo id chosen by a settings administrator; "" when unset. client-web owns the ids.
   geo: ConfigGeo
   vapidPublicKey: String
   versions: ConfigVersions
@@ -10818,6 +10826,8 @@ func (ec *executionContext) childFields_Config(ctx context.Context, field graphq
 		return ec.fieldContext_Config_links(ctx, field)
 	case "iframeAllowlist":
 		return ec.fieldContext_Config_iframeAllowlist(ctx, field)
+	case "logo":
+		return ec.fieldContext_Config_logo(ctx, field)
 	case "geo":
 		return ec.fieldContext_Config_geo(ctx, field)
 	case "vapidPublicKey":
@@ -22389,6 +22399,36 @@ func (ec *executionContext) _Config_iframeAllowlist(ctx context.Context, field g
 	)
 }
 func (ec *executionContext) fieldContext_Config_iframeAllowlist(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("Config", field, false, false, "String")
+}
+
+func (ec *executionContext) _Config_logo(ctx context.Context, field graphql.CollectedField, obj *model.Config) (ret graphql.Marshaler) {
+	if ec.plainScalars && obj != nil {
+		// Nil context probes the stock scalar marshal. Required null still takes the resolver error path.
+		scalar := ec.marshalNString2string(nil, field.Selections, obj.Logo)
+		if scalar != nil && scalar != graphql.Null {
+			return scalar
+		}
+	}
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Config_logo(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Logo, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Config_logo(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	return graphql.NewScalarFieldContext("Config", field, false, false, "String")
 }
 
@@ -55222,6 +55262,11 @@ func (ec *executionContext) _Config(ctx context.Context, sel ast.SelectionSet, o
 			}
 		case "iframeAllowlist":
 			out.Values[i] = ec._Config_iframeAllowlist(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "logo":
+			out.Values[i] = ec._Config_logo(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}

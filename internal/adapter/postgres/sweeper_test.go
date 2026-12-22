@@ -74,6 +74,7 @@ func (f *sweepFixture) file(ctx context.Context) uuid.UUID {
 	return id
 }
 func TestSweeperRetainsFilesAndEnsuresPartitions(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f, ctx := sweepSetup(t, ctx)
 	orphan, touched := f.file(ctx), f.file(ctx)
@@ -87,6 +88,7 @@ func TestSweeperRetainsFilesAndEnsuresPartitions(t *testing.T) {
 }
 
 func TestSweeperRetainsNeverReferencedFiles(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f, ctx := sweepSetup(t, ctx)
 	staged := f.file(ctx)

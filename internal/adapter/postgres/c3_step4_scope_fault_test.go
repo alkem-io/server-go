@@ -34,6 +34,7 @@ func (tr *c3Step4CancelQuery) TraceQueryStart(ctx context.Context, conn *pgx.Con
 }
 
 func TestC3Step4ReadCancellationWhileBindingSkipsCallback(t *testing.T) {
+	t.Parallel()
 	base := testkit.RegistryDatabase(t)
 	actor := createTestUser(t, t.Context(), base, "c3-cancel-"+uuid.NewString(), uuid.NewString()+"@example.test")
 	ctx, cancel := context.WithCancel(app.WithActor(t.Context(), app.ActorContext{Requester: actor.UserID, Effective: actor.UserID}))
@@ -56,6 +57,7 @@ func TestC3Step4ReadCancellationWhileBindingSkipsCallback(t *testing.T) {
 }
 
 func TestC3Step4ActorBindingAndSavepointKeepActualTransactionFailures(t *testing.T) {
+	t.Parallel()
 	base := testkit.RegistryDatabase(t)
 	configuration := base.Config().Copy()
 	configuration.ConnConfig.Tracer = SQLTracer{}
@@ -103,6 +105,7 @@ func TestC3Step4ActorBindingAndSavepointKeepActualTransactionFailures(t *testing
 }
 
 func TestC3Step4SessionConnectionFailureNeverRunsCallback(t *testing.T) {
+	t.Parallel()
 	base := testkit.RegistryDatabase(t)
 	configuration := base.Config().Copy()
 	configuration.ConnConfig.Database += "_missing"

@@ -12,6 +12,7 @@ import (
 )
 
 func TestPostCardResponsePagesOverHTTP(t *testing.T) {
+	// Serial: asserts a latency budget.
 	unsetDocumentOpen(t)
 	f := documentFixtureWithSQLStats(t, true)
 	postControlsStage(t, f)

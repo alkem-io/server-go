@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/alkem-io/server-go/internal/domain"
+	"github.com/alkem-io/server-go/internal/domain/audit"
 	"github.com/alkem-io/server-go/internal/domain/credential"
 	"github.com/alkem-io/server-go/internal/kind"
 )
@@ -42,6 +43,7 @@ type MembershipTx interface {
 	ValidateApplicationAnswers(json.RawMessage) (json.RawMessage, error)
 	MembershipRoles() MembershipRoleRepository
 	Credentials() credential.Repository
+	Audit() audit.Repository
 	Enqueue(context.Context, []kind.OutboxEvent) error
 	MembershipResource(context.Context, uuid.UUID) (MembershipResource, error)
 	EmailActors(context.Context, []string) (map[string]uuid.UUID, error)
@@ -52,12 +54,16 @@ type MembershipTx interface {
 	AdmitMessageBudgets(ctx context.Context, kind string, actor, resource uuid.UUID, recipient *string, units int) error
 	CreateRequest(context.Context, NewMembershipRequest) error
 	Request(context.Context, uuid.UUID) (*MembershipRequestRecord, error)
-	ClaimVerifiedEmailInvitations(context.Context, uuid.UUID) ([]*MembershipRequestRecord, error)
+	ClaimVerifiedEmailInvitations(context.Context, uuid.UUID) ([]ClaimedEmailInvitation, error)
 	SeedInvitationLanguage(ctx context.Context, actor uuid.UUID, language string) error
 	RequestTransitions(context.Context, []string) (map[string][]RequestTransition, error)
 	// SetRequestState moves the request from the state the flow read; a request that moved meanwhile is a conflict.
 	SetRequestState(ctx context.Context, id uuid.UUID, from, state string, decidedBy *uuid.UUID, withheld []byte) error
 	MissingAncestors(ctx context.Context, resource, actor uuid.UUID, entryRole string, requireOpen bool) ([]uuid.UUID, error)
+	// RefusedJoinTargets is the self-join's one ancestor check (admission, preview, can.join), keyed by the joined
+	// space's parent: the parent and its ancestor spaces the actor is not a member of, top-down, and the parents with a
+	// denied JOIN verdict on one.
+	RefusedJoinTargets(ctx context.Context, actor uuid.UUID, parents []uuid.UUID) (map[uuid.UUID][]uuid.UUID, map[uuid.UUID]bool, error)
 	MembershipGrantAdmission
 	HeldRoles(context.Context, uuid.UUID, uuid.UUID) ([]string, error)
 	RetireRequestGrants(context.Context, uuid.UUID) error
@@ -212,10 +218,17 @@ func (s *MembershipService) inviteIntent(ctx context.Context, tx MembershipTx, r
 			return nil, err
 		}
 	}
+	var role audit.InitiatorRole
+	if res.Type == "organization" && slices.ContainsFunc(plan.outcomes, func(outcome InviteOutcome) bool { return outcome.Outcome == inviteSent }) {
+		role, err = tx.Audit().AuthorisingRole(ctx, nil, organizationRequestOwners...)
+		if err != nil {
+			return nil, err
+		}
+	}
 	outcomes := make(map[inviteKey]InviteOutcome, len(plan.outcomes))
 	for i, outcome := range plan.outcomes {
 		if outcome.Outcome == inviteSent {
-			id, err := sendInvitation(ctx, tx, res, roles, in, addresses[i], res.ParentType == "space")
+			id, err := sendInvitation(ctx, tx, res, roles, in, addresses[i], res.ParentType == "space", role)
 			if err != nil {
 				return nil, err
 			}
@@ -444,7 +457,7 @@ func vcInvitationEntitled(ctx context.Context, tx MembershipTx, res MembershipRe
 
 // sendInvitation writes one request (an actor invitation, or a platform invitation for an unregistered e-mail),
 // the actor's invitee credential through the one grant path, and its membership.requested.v1 fact.
-func sendInvitation(ctx context.Context, tx MembershipTx, res MembershipResource, roles []string, in InviteInput, address inviteAddress, toParent bool) (uuid.UUID, error) {
+func sendInvitation(ctx context.Context, tx MembershipTx, res MembershipResource, roles []string, in InviteInput, address inviteAddress, toParent bool, role audit.InitiatorRole) (uuid.UUID, error) {
 	inviter := VerdictActor(ctx)
 	request := NewMembershipRequest{ID: uuid.Must(uuid.NewV7()), Resource: res.ID, Author: inviter, Kind: "membership_invitation",
 		Actor: address.actor, Roles: roles, Message: in.Message, Language: in.Language, InvitedToParent: &toParent}
@@ -452,6 +465,9 @@ func sendInvitation(ctx context.Context, tx MembershipTx, res MembershipResource
 		request.Kind, request.Email = "platform_invitation", address.email
 	}
 	if err := createAddressedInvitation(ctx, tx, res, request); err != nil {
+		return uuid.Nil, err
+	}
+	if err := recordInvitation(ctx, tx, res, request, role); err != nil {
 		return uuid.Nil, err
 	}
 	attribution := map[string]uuid.UUID{"effective": inviter}
@@ -488,13 +504,21 @@ const InvitationClaimHandlerName = "membership.invitation_claim"
 const invitationClaimVerifiedFact = "identity.email_verified.v1"
 const invitationClaimRegisteredFact = "identity.registered.v1"
 
+// ClaimedEmailInvitation keeps the original send's attribution with the claimed request.
+type ClaimedEmailInvitation struct {
+	*MembershipRequestRecord
+	Offerer     *uuid.UUID
+	OffererRole audit.InitiatorRole
+}
+
 type InvitationClaimConsumer struct {
 	Repo  MembershipRepository
 	Actor uuid.UUID
 }
 
-// Handle claims invitations for the fact's actor's current verified address.
-// Claiming converts the request, leaving membership to the normal acceptance intent.
+// Handle claims invitations for the fact's actor's current verified address and joins the organizations
+// whose domain rule that address satisfies. Claiming converts the request, leaving membership to the normal
+// acceptance intent.
 func (c *InvitationClaimConsumer) Handle(ctx context.Context, event OutboxMessage) error {
 	if event.AggregateID == uuid.Nil || (event.Kind != invitationClaimVerifiedFact && event.Kind != invitationClaimRegisteredFact) {
 		return domain.ErrInvalid
@@ -506,7 +530,7 @@ func (c *InvitationClaimConsumer) Handle(ctx context.Context, event OutboxMessag
 		if err != nil {
 			return err
 		}
-		slices.SortFunc(requests, func(a, b *MembershipRequestRecord) int {
+		slices.SortFunc(requests, func(a, b ClaimedEmailInvitation) int {
 			if order := b.CreatedAt.Compare(a.CreatedAt); order != 0 {
 				return order
 			}
@@ -522,15 +546,15 @@ func (c *InvitationClaimConsumer) Handle(ctx context.Context, event OutboxMessag
 				language = suggested
 			}
 		}
-		if event.Kind == invitationClaimRegisteredFact {
-			organizations, err := tx.DomainOrganizations(ctx, actor, nil)
-			if err != nil {
+		// The domain rule follows the verified address, not the registration: an address verified after the
+		// registration fact was handled is joined by its own verified fact. Joining an existing member is a no-op.
+		organizations, err := tx.DomainOrganizations(ctx, actor, nil)
+		if err != nil {
+			return err
+		}
+		for _, organization := range organizations {
+			if err := joinMembership(ctx, tx, actor, organization, "organization", "", false); err != nil {
 				return err
-			}
-			for _, organization := range organizations {
-				if err := joinMembership(ctx, tx, actor, organization, "organization", "", false); err != nil {
-					return err
-				}
 			}
 		}
 		if language != nil {
@@ -540,7 +564,7 @@ func (c *InvitationClaimConsumer) Handle(ctx context.Context, event OutboxMessag
 	})
 }
 
-func addressClaimedInvitation(ctx context.Context, tx MembershipTx, actor uuid.UUID, request *MembershipRequestRecord) (*string, error) {
+func addressClaimedInvitation(ctx context.Context, tx MembershipTx, actor uuid.UUID, request ClaimedEmailInvitation) (*string, error) {
 	res, err := tx.MembershipResource(ctx, request.Resource)
 	if err != nil {
 		return nil, err
@@ -562,13 +586,18 @@ func addressClaimedInvitation(ctx context.Context, tx MembershipTx, actor uuid.U
 	// CreatedBy records the effective issuer, whose INVITE covered the email address before it resolved.
 	selfClaim := res.Type == "organization" && request.CreatedBy == actor
 	if target := addresses[0]; !selfClaim && !target.Invited && !target.Member {
-		err = createAddressedInvitation(ctx, tx, res, NewMembershipRequest{
+		addressed := NewMembershipRequest{
 			ID: uuid.Must(uuid.NewV7()), Resource: res.ID, Author: request.CreatedBy, Kind: "membership_invitation",
 			Actor: &actor, Roles: request.Roles, Message: request.Message, Language: request.Language,
 			InvitedToParent: request.InvitedToParent,
-		})
-		if err != nil {
+		}
+		if err := createAddressedInvitation(ctx, tx, res, addressed); err != nil {
 			return nil, err
+		}
+		if res.Type == "organization" && request.Offerer != nil {
+			return language, recordMembership(ctx, tx, &MembershipRequestRecord{ID: addressed.ID, Resource: res.ID,
+				Kind: addressed.Kind, Actor: addressed.Actor, Roles: addressed.Roles}, "claim", request.OffererRole,
+				request.Offerer, map[string]any{"sourceRequest": request.ID})
 		}
 	}
 	return language, nil

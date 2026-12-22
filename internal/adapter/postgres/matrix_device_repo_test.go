@@ -19,6 +19,7 @@ import (
 
 // The writer selects the exact family; the declared lifecycle guard admits every change.
 func TestMatrixDeviceGrantWritesSelectTheFamilyAndTheGuardAdmitsTheLifecycle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := testkit.RegistryDatabase(t)
 	s := NewStore(pgscope.New(pool), deploymentconfig.DefaultCorePolicy())
@@ -129,6 +130,7 @@ func TestMatrixDeviceGrantWritesSelectTheFamilyAndTheGuardAdmitsTheLifecycle(t *
 }
 
 func TestMatrixDeviceGrantReadsRefuseMalformedDurableIdentity(t *testing.T) {
+	t.Parallel()
 	f := newNativeIdentityFixture(t)
 	ctx := f.context(t.Context())
 	subject, family := uuid.New(), uuid.New()

@@ -59,8 +59,13 @@ func (s *Store) RenameContentDocument(ctx context.Context, file uuid.UUID, displ
 
 // ContentDocumentOf names the one document whose content the file is; none or several answer domain.ErrNotFound.
 func (s *Store) ContentDocumentOf(ctx context.Context, file uuid.UUID) (uuid.UUID, error) {
-	documents, err := readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]uuid.UUID, error) {
-		return bound.q.ContentDocumentsOf(ctx, file)
+	var documents []uuid.UUID
+	// One statement with the actor binding in the same trip, as a live access read: no transaction frame around it.
+	err := s.WithQueryRead(context.WithValue(ctx, app.SingleStatementReadKey{}, true), func(ctx context.Context) (err error) {
+		documents, err = readValue(ctx, s, func(ctx context.Context, bound *BoundStore) ([]uuid.UUID, error) {
+			return bound.q.ContentDocumentsOf(ctx, file)
+		})
+		return err
 	})
 	switch {
 	case err != nil:

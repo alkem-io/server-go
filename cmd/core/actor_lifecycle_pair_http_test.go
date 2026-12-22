@@ -17,6 +17,7 @@ import (
 const parkActorWitness = `mutation($id:UUID!,$mode:ParkMode!){parkActor(id:$id,mode:$mode){id mode}}`
 
 func TestActorLifecycleParksAndRestoresOnlyPairedAccounts(t *testing.T) {
+	t.Parallel()
 	var store *postgres.Store
 	f := newFileFixture(t, func(_ *app.Services, st *postgres.Store) { store = st })
 	ctx := t.Context()
@@ -79,12 +80,16 @@ VALUES ($1,platform_id(),'users-admin'),($1,platform_id(),'content-full-access')
 			require.NoError(t, f.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM plan_assignment WHERE id=$1 AND target_entity_id=$2 AND expires_at IS NOT NULL)`, assignment, account).Scan(&exists))
 			require.Equal(t, want, exists)
 		}
-		require.Empty(t, park(owner.id, "KEPT"))
-		assertShape(owner.id, uuid.Nil, "parked_actor", owner.kind, "kept")
-		assertShape(account, owner.id, "parked_actor", "account", "kept")
-		hasPlan(true)
-		require.Equal(t, []string{"PARKED_PARENT"}, restore(account))
-		require.Empty(t, restore(owner.id))
+		if owner.kind == "organization" { // an organization is parked in scrub mode only
+			require.Equal(t, []string{"VALIDATION"}, park(owner.id, "KEPT"))
+		} else {
+			require.Empty(t, park(owner.id, "KEPT"))
+			assertShape(owner.id, uuid.Nil, "parked_actor", owner.kind, "kept")
+			assertShape(account, owner.id, "parked_actor", "account", "kept")
+			hasPlan(true)
+			require.Equal(t, []string{"PARKED_PARENT"}, restore(account))
+			require.Empty(t, restore(owner.id))
+		}
 		assertShape(owner.id, uuid.Nil, owner.kind, "", "")
 		assertShape(account, owner.id, "account", "", "")
 		hasPlan(true)
@@ -105,6 +110,7 @@ VALUES ($1,platform_id(),'users-admin'),($1,platform_id(),'content-full-access')
 }
 
 func TestActorLifecyclePairedKeepBudget(t *testing.T) {
+	// Serial: asserts a latency budget.
 	f := newFileFixture(t)
 	ctx := t.Context()
 	_, err := f.pool.Exec(ctx, `INSERT INTO credential(actor_id,resource_id,role) VALUES($1,platform_id(),'users-admin')`, f.admin)
@@ -131,6 +137,7 @@ func TestActorLifecyclePairedKeepBudget(t *testing.T) {
 
 // A KEPT request that reaches an actor already parked KEPT (an inactive provider observation, a retry) keeps its retained data.
 func TestActorLifecycleKeptRequestOfAKeptActorKeepsItsData(t *testing.T) {
+	t.Parallel()
 	var store *postgres.Store
 	f := newFileFixture(t, func(_ *app.Services, st *postgres.Store) { store = st })
 	ctx := t.Context()

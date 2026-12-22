@@ -21,6 +21,7 @@ import (
 )
 
 func TestIssuedMemberJoinedExcludesActingAdmin(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{"ApproveApplication", "DirectAdd"} {
 		t.Run(path, func(t *testing.T) {
 			f := newInviteFixture(t)
@@ -68,6 +69,7 @@ func TestIssuedMemberJoinedExcludesActingAdmin(t *testing.T) {
 }
 
 func TestIssuedMembershipOutcomes(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	enableIssuedNotificationGraph(t, f, nil)
 	membershipSpaceFacts(t, f, f.space, `{"membership_policy":"applications","parent_rights_policy":"inherit"}`)
@@ -175,6 +177,7 @@ func assertApplicationOutcome(t *testing.T, f *inviteFixture, recipient uuid.UUI
 }
 
 func TestIssuedOrganizationMembershipOutcomes(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	enableIssuedNotificationGraph(t, f, nil)
 	admin, _ := inviteUser(t, f.pool, "Organization decision admin")
@@ -227,6 +230,7 @@ func pendingOutcomeRequest(t *testing.T, f *inviteFixture, actor, resource uuid.
 }
 
 func TestIssuedPlatformRoleNotifications(t *testing.T) {
+	t.Parallel()
 	f := newInviteFixture(t)
 	operator, _ := inviteUser(t, f.pool, "Roles observer")
 	target, _ := inviteUser(t, f.pool, "Role recipient")
@@ -278,6 +282,7 @@ func TestIssuedPlatformRoleNotifications(t *testing.T) {
 }
 
 func TestPostReactorIdentitiesUsePlatformReadUsers(t *testing.T) {
+	t.Parallel()
 	f := newOutcomePostFixture(t)
 	member, _ := inviteUser(t, f.pool, "Reactor")
 	f.grant(t, member, f.space, "member")
@@ -304,6 +309,7 @@ func TestPostReactorIdentitiesUsePlatformReadUsers(t *testing.T) {
 }
 
 func TestIssuedForumAndReactionNotifications(t *testing.T) {
+	t.Parallel()
 	f := newOutcomePostFixture(t)
 	member, _ := inviteUser(t, f.pool, "Reaction member")
 	f.grant(t, member, f.space, "member")
@@ -398,6 +404,7 @@ func assertOutcomeRetriedAfterFaceReadFailure(t *testing.T, ctx context.Context,
 }
 
 func TestIssuedPollNotifications(t *testing.T) {
+	t.Parallel()
 	f := newOutcomePostFixture(t)
 	first, _ := inviteUser(t, f.pool, "First voter")
 	second, _ := inviteUser(t, f.pool, "Second voter")
@@ -424,6 +431,16 @@ func TestIssuedPollNotifications(t *testing.T) {
 	const vote = `mutation($id:UUID!,$choices:[UUID!]!){vote(post:$id,options:$choices){id}}`
 	require.Empty(t, f.do(t, first, vote, map[string]any{"id": poll, "choices": []uuid.UUID{morning}}).Errors)
 	firstVote := pump("post.poll_voted.v1", poll, 0)
+	// A voter's flags are the same on every read of the post: a second vote answers the flags its page load read.
+	const flags = `mutation($id:UUID!,$choices:[UUID!]!){
+ vote(post:$id,options:$choices){can{respond vote}} }`
+	const reads = `query($id:UUID!){node(id:$id){... on Post{can{respond vote}}} post(id:$id){can{respond vote}}}`
+	voted := f.do(t, first, flags, map[string]any{"id": poll, "choices": []uuid.UUID{morning}})
+	require.Empty(t, voted.Errors)
+	require.JSONEq(t, `{"vote":{"can":{"respond":true,"vote":true}}}`, string(voted.Data))
+	read := f.do(t, first, reads, map[string]any{"id": poll})
+	require.Empty(t, read.Errors)
+	require.JSONEq(t, `{"node":{"can":{"respond":true,"vote":true}},"post":{"can":{"respond":true,"vote":true}}}`, string(read.Data))
 	require.Empty(t, f.do(t, second, vote, map[string]any{"id": poll, "choices": []uuid.UUID{afternoon}}).Errors)
 	secondVote := pump("post.poll_voted.v1", poll, firstVote)
 	assertIssuedNotice(t, ctx, f, secondVote, "space_collaboration_poll_vote_cast_on_own_poll", f.admin,
