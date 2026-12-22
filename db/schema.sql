@@ -92,7 +92,8 @@ CREATE TYPE public.authz_fact_name AS ENUM (
   'contents_visible','draft_filter','content_update','comments_enabled','lifecycle_state',
   'response_readers','promote',
   'contact', -- who may start a conversation, the one copy
-  'email_contact' -- the user e-mail consent, default false
+  'email_contact', -- the user e-mail consent, default false
+  'archived' -- a forum category the forum no longer lists, default false
 );
 
 -- authz_fact_binding is dropped; entity_fact is the single carrier of rule-read facts.
@@ -6218,7 +6219,7 @@ INSERT INTO public.delete_blocker_kind (kind,meaning,resource_kinds) VALUES
  ('LAST_HOLDER','Is the last holder required by the resource role policy','{organization}'),
  ('KNOWLEDGE_USERS','Uses this space as a knowledge source','{virtual_contributor}');
 
--- fact_type: attributes/fact_type.tsv (25 rows)
+-- fact_type: attributes/fact_type.tsv (26 rows)
 INSERT INTO public.fact_type (fact_id,entity_type,default_value,machine,value_kind) VALUES
  ('allow_callouts','space',DEFAULT,DEFAULT,'boolean'),
  ('allow_guests','space','(boolean,f,,)',DEFAULT,'boolean'),
@@ -6244,7 +6245,8 @@ INSERT INTO public.fact_type (fact_id,entity_type,default_value,machine,value_ki
  ('contact','user','(string,,,any_registered)',DEFAULT,'string'),
  ('contact','organization','(string,,,any_registered)',DEFAULT,'string'),
  ('contact','virtual_contributor','(string,,,any_registered)',DEFAULT,'string'),
- ('email_contact','user','(boolean,f,,)',DEFAULT,'boolean');
+ ('email_contact','user','(boolean,f,,)',DEFAULT,'boolean'),
+ ('archived','forum_category','(boolean,f,,)',DEFAULT,'boolean');
 
 -- post_kind: types/post_kind.tsv (13 rows)
 INSERT INTO public.post_kind (kind,role,content_table,templatable,has_room,live_collab,computed,options) VALUES

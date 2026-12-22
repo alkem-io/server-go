@@ -109,41 +109,39 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 
 	aliceCookie := createRoomSessionCookie(t, cookies, alice, aliceSubject)
 	bobCookie := createRoomSessionCookie(t, cookies, bob, bobSubject)
-	aliceTab, bobTab := uuid.NewString(), uuid.NewString()
 	direct := func(peer uuid.UUID) string {
 		return fmt.Sprintf(`{"is_direct":true,"preset":"trusted_private_chat","invite":[%q],"power_level_content_override":{"invite":0,"events":{"m.call.member":0}}}`, ids.User(peer))
 	}
-	newRequest := func(ctx context.Context, method, path, body, tab string, cookie *http.Cookie) *http.Request {
+	newRequest := func(ctx context.Context, method, path, body string, cookie *http.Cookie) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, method, "/_matrix/client"+path, strings.NewReader(body))
 		r.Header.Set("X-Alkemio-Client", "web")
-		r.Header.Set("X-Alkemio-Client-Instance", tab)
 		r.Header.Set("Content-Type", "application/json")
 		if cookie != nil {
 			r.AddCookie(cookie)
 		}
 		return r
 	}
-	request := func(method, path, body, tab string, cookie *http.Cookie, status int) map[string]json.RawMessage {
+	request := func(method, path, body string, cookie *http.Cookie, status int) map[string]json.RawMessage {
 		t.Helper()
 		w := httptest.NewRecorder()
-		router.ServeHTTP(w, newRequest(ctx, method, path, body, tab, cookie))
+		router.ServeHTTP(w, newRequest(ctx, method, path, body, cookie))
 		require.Equal(t, status, w.Code, "%s", w.Body)
 		var response map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 		return response
 	}
-	createRoom := func(body, tab string, cookie *http.Cookie, status int) map[string]json.RawMessage {
-		return request(http.MethodPost, "/v3/createRoom", body, tab, cookie, status)
+	createRoom := func(body string, cookie *http.Cookie, status int) map[string]json.RawMessage {
+		return request(http.MethodPost, "/v3/createRoom", body, cookie, status)
 	}
-	before := request(http.MethodGet, "/v3/sync", "", aliceTab, aliceCookie, http.StatusOK)
-	require.NotContains(t, createRoom(direct(bob), aliceTab, nil, http.StatusUnauthorized), "room_id")
-	denied := createRoom(direct(declining), aliceTab, aliceCookie, http.StatusForbidden)
+	before := request(http.MethodGet, "/v3/sync", "", aliceCookie, http.StatusOK)
+	require.NotContains(t, createRoom(direct(bob), nil, http.StatusUnauthorized), "room_id")
+	denied := createRoom(direct(declining), aliceCookie, http.StatusForbidden)
 	require.Equal(t, "M_FORBIDDEN", convJSONString(t, denied["errcode"]))
 	require.NotContains(t, denied, "room_id")
 	pollCtx, cancelPoll := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelPoll()
 	poll := newRequest(pollCtx, http.MethodGet,
-		"/v3/sync?timeout=30000&since="+url.QueryEscape(convJSONString(t, before["next_batch"])), "", aliceTab, aliceCookie)
+		"/v3/sync?timeout=30000&since="+url.QueryEscape(convJSONString(t, before["next_batch"])), "", aliceCookie)
 	waiting := httptest.NewRecorder()
 	pollDone := make(chan struct{})
 	go func() {
@@ -168,7 +166,7 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 		t.Fatal("an unrelated room hint must not re-read sync")
 	case <-time.After(100 * time.Millisecond):
 	}
-	created := createRoom(direct(bob), aliceTab, aliceCookie, http.StatusOK)
+	created := createRoom(direct(bob), aliceCookie, http.StatusOK)
 	directID := convJSONString(t, created["room_id"])
 	select {
 	case <-pollDone:
@@ -181,13 +179,13 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 	case <-pollCtx.Done():
 		t.Fatal("creating a room with no messages did not release sync")
 	}
-	duplicate := createRoom(direct(alice), bobTab, bobCookie, http.StatusForbidden)
+	duplicate := createRoom(direct(alice), bobCookie, http.StatusForbidden)
 	require.Equal(t, "M_FORBIDDEN", convJSONString(t, duplicate["errcode"]))
 	require.NotContains(t, duplicate, "room_id")
 
 	group := createRoom(fmt.Sprintf(`{"preset":"private_chat","invite":[%q,%q],"invite_3pid":[],"name":"Launch room","topic":"Launch decisions"}`,
 		ids.User(declining), ids.User(bob)),
-		aliceTab, aliceCookie, http.StatusOK)
+		aliceCookie, http.StatusOK)
 	groupID := convJSONString(t, group["room_id"])
 	groupRoom, err := ids.ParseRoom(groupID)
 	require.NoError(t, err)
@@ -196,14 +194,14 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 		groupRoom, declining).Scan(&invited))
 	require.False(t, invited, "a denied invitee never becomes a group member")
 	for _, viewer := range []struct {
-		peer      uuid.UUID
-		path, tab string
-		cookie    *http.Cookie
+		peer   uuid.UUID
+		path   string
+		cookie *http.Cookie
 	}{
-		{bob, "/v3/sync?since=" + url.QueryEscape(convJSONString(t, before["next_batch"])), aliceTab, aliceCookie},
-		{alice, "/v3/sync", bobTab, bobCookie},
+		{bob, "/v3/sync?since=" + url.QueryEscape(convJSONString(t, before["next_batch"])), aliceCookie},
+		{alice, "/v3/sync", bobCookie},
 	} {
-		page := request(http.MethodGet, viewer.path, "", viewer.tab, viewer.cookie, http.StatusOK)
+		page := request(http.MethodGet, viewer.path, "", viewer.cookie, http.StatusOK)
 		var rooms struct {
 			Join map[string]json.RawMessage `json:"join"`
 		}
@@ -213,28 +211,28 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 		require.JSONEq(t, fmt.Sprintf(`{"events":[{"type":"m.direct","content":{%q:[%q]}}]}`, ids.User(viewer.peer), directID),
 			string(page["account_data"]))
 	}
-	request(http.MethodPost, "/v3/rooms/"+url.PathEscape(directID)+"/leave", "{}", aliceTab, aliceCookie, http.StatusOK)
-	request(http.MethodPost, "/v3/rooms/"+url.PathEscape(directID)+"/leave", "{}", bobTab, bobCookie, http.StatusOK)
-	left := request(http.MethodGet, "/v3/sync", "", aliceTab, aliceCookie, http.StatusOK)
+	request(http.MethodPost, "/v3/rooms/"+url.PathEscape(directID)+"/leave", "{}", aliceCookie, http.StatusOK)
+	request(http.MethodPost, "/v3/rooms/"+url.PathEscape(directID)+"/leave", "{}", bobCookie, http.StatusOK)
+	left := request(http.MethodGet, "/v3/sync", "", aliceCookie, http.StatusOK)
 	require.NotContains(t, string(left["account_data"]), directID)
 	setCreateRoomContact(t, pool, bob, "nobody")
-	require.NotContains(t, createRoom(direct(bob), aliceTab, aliceCookie, http.StatusForbidden), "room_id")
+	require.NotContains(t, createRoom(direct(bob), aliceCookie, http.StatusForbidden), "room_id")
 	setCreateRoomContact(t, pool, bob, "any_registered")
-	rejoined := createRoom(direct(bob), aliceTab, aliceCookie, http.StatusOK)
+	rejoined := createRoom(direct(bob), aliceCookie, http.StatusOK)
 	require.Equal(t, directID, convJSONString(t, rejoined["room_id"]))
-	afterRejoin := request(http.MethodGet, "/v3/sync", "", aliceTab, aliceCookie, http.StatusOK)
+	afterRejoin := request(http.MethodGet, "/v3/sync", "", aliceCookie, http.StatusOK)
 	require.Contains(t, string(afterRejoin["account_data"]), directID)
-	peerStillLeft := request(http.MethodGet, "/v3/sync", "", bobTab, bobCookie, http.StatusOK)
+	peerStillLeft := request(http.MethodGet, "/v3/sync", "", bobCookie, http.StatusOK)
 	require.NotContains(t, string(peerStillLeft["account_data"]), directID)
-	require.NotContains(t, createRoom(direct(bob), aliceTab, aliceCookie, http.StatusForbidden), "room_id")
+	require.NotContains(t, createRoom(direct(bob), aliceCookie, http.StatusForbidden), "room_id")
 	var count int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM room WHERE kind IN ('direct', 'group')`).Scan(&count))
 	require.Equal(t, 2, count, "neither refused request leaves a room")
 
-	require.NotContains(t, createRoom(direct(org), aliceTab, nil, http.StatusUnauthorized), "room_id")
-	require.Equal(t, "M_FORBIDDEN", convJSONString(t, createRoom(direct(org), aliceTab, aliceCookie, http.StatusForbidden)["errcode"]))
+	require.NotContains(t, createRoom(direct(org), nil, http.StatusUnauthorized), "room_id")
+	require.Equal(t, "M_FORBIDDEN", convJSONString(t, createRoom(direct(org), aliceCookie, http.StatusForbidden)["errcode"]))
 	setCreateRoomContact(t, pool, org, "any_registered")
-	organizationRoom := createRoom(direct(org), aliceTab, aliceCookie, http.StatusOK)
+	organizationRoom := createRoom(direct(org), aliceCookie, http.StatusOK)
 	organizationRoomID, err := ids.ParseRoom(convJSONString(t, organizationRoom["room_id"]))
 	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM credential WHERE resource_id=$1 AND role::text='admin' AND actor_id IN ($2,$3)`,
@@ -246,15 +244,15 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 	asOrg := func(peer uuid.UUID) string {
 		return fmt.Sprintf(`{"onBehalfOf":%q,"is_direct":true,"invite":[%q]}`, org, ids.User(peer))
 	}
-	require.Equal(t, "M_FORBIDDEN", convJSONString(t, createRoom(asOrg(alice), bobTab, bobCookie, http.StatusForbidden)["errcode"]))
+	require.Equal(t, "M_FORBIDDEN", convJSONString(t, createRoom(asOrg(alice), bobCookie, http.StatusForbidden)["errcode"]))
 	unknown := fmt.Sprintf(`{"onBehalfOf":%q,"invite":[%q]}`, uuid.New(), ids.User(bob))
-	require.Equal(t, "M_FORBIDDEN", convJSONString(t, createRoom(unknown, aliceTab, aliceCookie, http.StatusForbidden)["errcode"]))
-	require.Equal(t, "M_INVALID_PARAM", convJSONString(t, createRoom(asOrg(org), aliceTab, aliceCookie, http.StatusBadRequest)["errcode"]))
-	require.Equal(t, "M_FORBIDDEN", convJSONString(t, createRoom(asOrg(declining), aliceTab, aliceCookie, http.StatusForbidden)["errcode"]))
+	require.Equal(t, "M_FORBIDDEN", convJSONString(t, createRoom(unknown, aliceCookie, http.StatusForbidden)["errcode"]))
+	require.Equal(t, "M_INVALID_PARAM", convJSONString(t, createRoom(asOrg(org), aliceCookie, http.StatusBadRequest)["errcode"]))
+	require.Equal(t, "M_FORBIDDEN", convJSONString(t, createRoom(asOrg(declining), aliceCookie, http.StatusForbidden)["errcode"]))
 	// This is the same direct pair as Alice's earlier request in the opposite direction.
-	require.Equal(t, "M_FORBIDDEN", convJSONString(t, createRoom(asOrg(alice), aliceTab, aliceCookie, http.StatusForbidden)["errcode"]))
+	require.Equal(t, "M_FORBIDDEN", convJSONString(t, createRoom(asOrg(alice), aliceCookie, http.StatusForbidden)["errcode"]))
 
-	actingCreated := createRoom(asOrg(bob), aliceTab, aliceCookie, http.StatusOK)
+	actingCreated := createRoom(asOrg(bob), aliceCookie, http.StatusOK)
 	roomID, err := ids.ParseRoom(convJSONString(t, actingCreated["room_id"]))
 	require.NoError(t, err)
 	var creator uuid.UUID
@@ -266,7 +264,7 @@ func TestNativeConversationCreateThroughPlatformSession(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM credential WHERE resource_id=$1 AND actor_id=$2`, roomID, alice).Scan(&count))
 	require.Zero(t, count)
 
-	self := createRoom(fmt.Sprintf(`{"invite":[%q]}`, ids.User(bob)), aliceTab, aliceCookie, http.StatusOK)
+	self := createRoom(fmt.Sprintf(`{"invite":[%q]}`, ids.User(bob)), aliceCookie, http.StatusOK)
 	selfRoomID, err := ids.ParseRoom(convJSONString(t, self["room_id"]))
 	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT created_by FROM entity WHERE id=$1`, selfRoomID).Scan(&creator))

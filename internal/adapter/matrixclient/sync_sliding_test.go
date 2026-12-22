@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -53,6 +54,7 @@ type slidingReaderFixture struct {
 	left        []app.MessageRecord
 	afterRead   func()
 	last        app.ConversationSyncRead
+	joined      map[uuid.UUID][]uuid.UUID
 }
 
 func (f *slidingReaderFixture) ReadConversationSync(_ context.Context, req app.ConversationSyncRead) (app.ConversationSyncPage, error) {
@@ -60,9 +62,11 @@ func (f *slidingReaderFixture) ReadConversationSync(_ context.Context, req app.C
 		defer f.afterRead()
 	}
 	f.last = req
-	f.windows = req.SelectRooms(f.rooms)
+	if req.SelectRooms != nil { // a classic sync selects no rooms
+		f.windows = req.SelectRooms(f.rooms)
+	}
 	page := app.ConversationSyncPage{Next: f.page, Preferences: f.preferences, MutedRooms: f.mutedRooms, Left: f.left,
-		RoomFacts: &app.SyncRoomFacts{Members: make(map[uuid.UUID]app.RoomMembership), Profiles: f.profiles}}
+		RoomFacts: &app.SyncRoomFacts{Members: make(map[uuid.UUID]app.RoomMembership), Profiles: f.profiles, Joined: maps.Clone(f.joined)}}
 	for _, r := range f.rooms {
 		cfg, selected := f.windows[r.ID]
 		if !selected {
@@ -360,7 +364,6 @@ func TestSlidingKeepsTheAdmissionForTheDurationOfThePoll(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/_matrix/client"+slidingSyncPath+query, strings.NewReader(body))
 		r.Header.Set("X-Alkemio-Client", "web")
-		r.Header.Set("X-Alkemio-Client-Instance", room.String())
 		router.ServeHTTP(w, r)
 		require.Equal(t, status, w.Code, w.Body.String())
 		var response slidingTestReply

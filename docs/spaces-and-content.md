@@ -328,6 +328,8 @@ With `tutorials: true`, the posts of the template bound to the platform `tutoria
 
 The whole creation is one transaction, including the outbox events it emits.
 
+A `handle` that another space under the same parent already holds fails with the code `HANDLE_TAKEN` and the message `handle is taken`, for a top-level space and a subspace alike. The unique index on `(entity_type, parent_id, handle)` decides it, so two concurrent creations cannot both succeed. Other conflicts keep the code `CONFLICT`.
+
 ## Moving, transferring and converting
 
 | Mutation | What changes | Gate |

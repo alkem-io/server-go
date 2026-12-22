@@ -165,7 +165,6 @@ func (f *matrixRawUploadTest) request(t *testing.T, tc matrixRawUploadCase, body
 	request.Header.Set("X-Alkemio-Request-Context", "gateway-actor")
 	if f.session {
 		request.Header.Set("X-Alkemio-Client", "web")
-		request.Header.Set("X-Alkemio-Client-Instance", f.claims.FileID.String())
 		request.Header.Set("Cookie", "matrix=session")
 	} else {
 		request.Header.Set("Authorization", "Bearer element-token")
@@ -183,7 +182,6 @@ func (f *matrixRawUploadTest) admit(t *testing.T, w http.ResponseWriter, r *http
 	assert.NoError(t, json.NewDecoder(r.Body).Decode(&input))
 	assert.Empty(t, r.Header.Get("Cookie"))
 	assert.Empty(t, r.Header.Get("Authorization"))
-	assert.Empty(t, r.Header.Get("X-Alkemio-Client-Instance"))
 	if f.chunked {
 		assert.Zero(t, input.Size)
 		assert.Equal(t, "application/octet-stream", input.MIME)

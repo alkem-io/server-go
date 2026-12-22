@@ -31,7 +31,7 @@ func (g *Gateway) Boundary(next http.Handler) http.Handler {
 		AllowedOrigins:   []string{g.origin},
 		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
 		ExposedHeaders:   []string{logging.RequestHeader, logging.ErrorHeader},
-		AllowedHeaders:   []string{"Accept", "Content-Type", "X-Request-Id", "X-Alkemio-Client", "X-Alkemio-Client-Instance"},
+		AllowedHeaders:   []string{"Accept", "Content-Type", "X-Request-Id", "X-Alkemio-Client"},
 		AllowCredentials: true,
 	})(next)
 	stock := BearerBoundary()(next)
@@ -60,17 +60,6 @@ func (g *Gateway) Admit(next http.Handler, allowAnonymous bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.admit(w, r, next, allowAnonymous)
 	})
-}
-
-// ReleaseInstance answers the release web clients send when a tab closes. The server keeps no per-instance
-// state and reads no instance header, so there is nothing to release or check; the route stays so those
-// clients keep getting 204.
-func (g *Gateway) ReleaseInstance(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if !g.allowPlatformOrigin(w, r) {
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (g *Gateway) admit(w http.ResponseWriter, r *http.Request, next http.Handler, allowAnonymous bool) {
